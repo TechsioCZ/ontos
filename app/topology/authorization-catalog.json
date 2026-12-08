@@ -1812,15 +1812,6 @@
             "moduleKey": "commerce.catalog",
             "role": "api",
             "scope": "tenant"
-          },
-          "actor": {
-            "callers": [
-              "commerce-search"
-            ],
-            "subject": "identity",
-            "subjectWorkloads": [
-              "commerce.storefront-client"
-            ]
           }
         },
         {
@@ -4248,15 +4239,6 @@
             "moduleKey": "commerce.catalog",
             "role": "api",
             "scope": "tenant"
-          },
-          "actor": {
-            "callers": [
-              "commerce-search"
-            ],
-            "subject": "identity",
-            "subjectWorkloads": [
-              "commerce.storefront-client"
-            ]
           }
         },
         {

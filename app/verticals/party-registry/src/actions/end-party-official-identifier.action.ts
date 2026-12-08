@@ -36,6 +36,7 @@ import { PartyOfficialIdentifierRefSchema } from '../../shared/resources/party-o
 import { PartyRefSchema } from '../../shared/resources/party.ts';
 import { endOfficialIdentifierRecord } from '../services/party-official-identifier-persistence.service.ts';
 import { createEndPartyOfficialIdentifierPartyRegistryOfficialIdentifierEndedV1OutboxMessage } from './end-party-official-identifier.party-registry-official-identifier-ended-v1.outbox-message.ts';
+import { partyStaffIndexForTransaction } from '../search/party-staff-index.ts';
 
 export type { EndPartyOfficialIdentifierPayload } from '../../shared/actions/end-party-official-identifier.ts';
 const ErrorSchema = Schema.Union([
@@ -177,7 +178,10 @@ export const endPartyOfficialIdentifierAction = defineAction(
   },
   handle,
   (transaction, scope) =>
-    Effect.succeed({
-      end: makeEndService(transaction, scope.tenantId),
-    } satisfies Services),
+    Effect.map(partyStaffIndexForTransaction(transaction, scope), (indexParty): Services => ({
+      end: (payload) =>
+        Effect.tap(makeEndService(transaction, scope.tenantId)(payload), ({ partyRef }) =>
+          indexParty(partyRef.resourceId),
+        ),
+    })),
 );

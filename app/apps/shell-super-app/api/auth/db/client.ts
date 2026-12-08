@@ -1,5 +1,5 @@
 import { makeEffectDrizzleAuthAdapter } from '@app/better-auth-effect-drizzle/server';
-import { DatabaseConfig, configureDatabasePool } from '@app/core-runtime';
+import { DATABASE_POOLS, DatabaseConfig, configureDatabasePool, observeDatabasePool } from '@app/core-runtime';
 import { PgClient } from '@effect/sql-pg';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
 import { Context, Effect, Layer, Redacted } from 'effect';
@@ -31,14 +31,16 @@ const mapPoolConfigurationError = (error: { readonly reason: string }) =>
 export const makeAuthDatabase = Effect.fn('AuthDatabase.make')(function* makeDatabase(
   configuration: Pick<AuthConfigValue, 'connectionString'>,
 ): Effect.fn.Return<(typeof AuthDatabase)['Service'], AuthDatabaseConnectionError, Scope.Scope> {
-  const poolConfiguration = yield* configureDatabasePool(Redacted.make(configuration.connectionString)).pipe(
-    Effect.mapError(mapPoolConfigurationError),
-  );
+  const poolConfiguration = yield* configureDatabasePool(
+    Redacted.make(configuration.connectionString),
+    DATABASE_POOLS.shellAuth,
+  ).pipe(Effect.mapError(mapPoolConfigurationError));
   const reactivity = yield* Reactivity.make;
   const client = yield* PgClient.make(poolConfiguration).pipe(
     Effect.provideService(Reactivity.Reactivity, reactivity),
     Effect.mapError(connectionFailure),
   );
+  yield* observeDatabasePool(DATABASE_POOLS.shellAuth)(client.poolStats);
   const executor = yield* makeWithDefaults({ relations: authRelations }).pipe(
     Effect.provideService(PgClient.PgClient, client),
   );

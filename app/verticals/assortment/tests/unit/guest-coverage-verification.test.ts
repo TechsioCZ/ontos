@@ -35,6 +35,8 @@ const slice = { channel: 'B2C', languageTag: 'cs-CZ', marketId: 'market-cz' } as
 const basisKey = `v1:${'a'.repeat(64)}`;
 const otherKey = `v1:${'b'.repeat(64)}`;
 const buildId = '018f8b4e-35a2-7b51-8d56-91a4f37d6b02';
+const storefrontApplicationId = '018f8b4e-35a2-7b51-8d56-91a4f37d6e01';
+const otherApplicationId = '018f8b4e-35a2-7b51-8d56-91a4f37d6e02';
 const productRef = {
   moduleId: 'commerce.catalog',
   resourceId: '018f8b4e-35a2-7b51-8d56-91a4f37d6c01',
@@ -59,6 +61,7 @@ const build: CoverageBuildRow = {
   previousSetId: null,
   recordedAt: date(start),
   sliceBasisKey: basisKey,
+  storefrontApplicationId,
 };
 const sealWire = {
   ...stamps,
@@ -115,6 +118,7 @@ const context = Schema.decodeUnknownSync(GuestStorefrontDiscoveryContextSchema)(
       marketDefinitionRevisionId: 'market-revision-1',
       registryOwnerRevision: 'registry-revision-1',
     },
+    storefrontApplicationId,
     tuple: {
       ...slice,
       sellingLegalEntityId: scope.legalEntityId,
@@ -132,6 +136,7 @@ const owners = (
   policyEpoch = stamps.policyEpoch,
   admitted = context,
   classification = stamps.classificationBasis,
+  stored = build,
 ): Parameters<typeof verifyGuestCoverage<never>>[2] => ({
   admit: (selection) => {
     expect(selection.marketId).toBeUndefined();
@@ -141,7 +146,7 @@ const owners = (
   classificationBasis: () => Effect.succeed(classification),
   snapshot: (_, ids) =>
     Effect.succeed({
-      joined: { build, members: ids.includes(member.productRef) ? [member] : [], seal },
+      joined: { build: stored, members: ids.includes(member.productRef) ? [member] : [], seal },
       operationTime: DateTime.makeUnsafe(observed),
       policyEpoch,
       tenantId: scope.tenantId,
@@ -199,6 +204,51 @@ it.effect('returns UNVERIFIABLE for changed or absent Customer Context material'
     );
     expect(different).toEqual({ status: 'UNVERIFIABLE' });
     expect(absent).toEqual({ status: 'UNVERIFIABLE' });
+  }),
+);
+
+it.effect('certifies a page or an empty page only for the storefront application its build persisted', () =>
+  Effect.gen(function* check() {
+    const page = Schema.decodeUnknownSync(GuestCoverageVerifyRequestSchema)({
+      ...slice,
+      productRefs: [productRef],
+      seal: sealWire,
+    });
+    const { materialBasis, ...withoutMaterial } = context;
+    expect(materialBasis).toBeDefined();
+    const liveElsewhere = Schema.decodeUnknownSync(GuestStorefrontDiscoveryContextSchema)({
+      ...withoutMaterial,
+      evaluatedAt: start,
+      materialBasis: {
+        ...materialBasis,
+        interval: { validUntil: materialEnd },
+        storefrontApplicationId: otherApplicationId,
+      },
+      nextApplicabilityBoundary: end,
+    });
+    const storedElsewhere = { ...build, storefrontApplicationId: otherApplicationId };
+    const answers = yield* Effect.forEach(
+      [request, page],
+      (presented) =>
+        Effect.all(
+          [
+            verifyGuestCoverage(presented, scope, owners()),
+            verifyGuestCoverage(presented, scope, owners(stamps.policyEpoch, liveElsewhere)),
+            verifyGuestCoverage(
+              presented,
+              scope,
+              owners(stamps.policyEpoch, context, stamps.classificationBasis, storedElsewhere),
+            ),
+            verifyGuestCoverage(presented, scope, owners(stamps.policyEpoch, withoutMaterial)),
+          ],
+          { concurrency: 1 },
+        ),
+      { concurrency: 1 },
+    );
+    expect(answers.map((answer) => answer.map(({ status }) => status))).toEqual([
+      ['CURRENT', 'UNVERIFIABLE', 'UNVERIFIABLE', 'UNVERIFIABLE'],
+      ['CURRENT', 'UNVERIFIABLE', 'UNVERIFIABLE', 'UNVERIFIABLE'],
+    ]);
   }),
 );
 

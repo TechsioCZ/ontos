@@ -17,6 +17,8 @@ import {
   makeActionRuntimeLive,
   OperationalScopeResolver,
   makeReadRuntimeLive,
+  DATABASE_POOLS,
+  CoreDatabasePool,
 } from '@app/core-runtime';
 import {
   AccessDecisionLive,
@@ -684,7 +686,9 @@ export const marketRevisionNativeBackend = Effect.fn('MarketRevisionNative.backe
     const accessEnforcement = AccessDecisionLive.pipe(
       Layer.provideMerge(AccessEnforcementPortsLive),
       Layer.provide(TenantIntentLoaderLive),
-      Layer.provide(CorePersistenceLive),
+      Layer.provide(
+        CorePersistenceLive.pipe(Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest))),
+      ),
       Layer.provide(Layer.succeed(DatabaseConfig, scenario.databaseConfiguration)),
       Layer.provide(NodeCrypto.layer),
     );

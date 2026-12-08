@@ -1,10 +1,15 @@
 import { apiKey } from '@better-auth/api-key';
 import {
+  ASSORTMENT_REQUEST_IDENTITY,
   ActiveApplicationCompositionSnapshotSchema,
   DatabaseConfig,
   ONTOS_SHELL_CONTRIBUTION_ABI,
+  SHELL_GATEWAY_ISSUER_IDENTITY,
   applicationCompositionContentRevision,
+  loadDatabaseConnectionPair,
   validateActiveApplicationCompositionSnapshot,
+  DATABASE_POOLS,
+  CoreDatabasePool,
 } from '@app/core-runtime';
 import type { ActiveApplicationCompositionSnapshot } from '@app/core-runtime';
 import { CoreDatabase, CoreDatabaseLive } from '@app/core-runtime/db/client';
@@ -14,6 +19,7 @@ import {
   ActiveApplicationCompositionService,
   makeActiveApplicationCompositionService,
 } from '@app/core-runtime/modules/active-application-composition';
+import { makeGatewayScopeGrantRegistrar } from '@app/core-runtime/testing/gateway-scope-grant';
 import { createEffectBffTestHandler, defineEffectBff } from '@modern-js/bff-effect/effect-edge';
 import { betterAuth } from 'better-auth';
 import {
@@ -52,6 +58,8 @@ import {
   startProductOwner,
 } from '../../../../scripts/integration/support/symmy-c14-product-runtime.mts';
 import { localStorefrontValues } from '../../../../scripts/local-environment-values.mts';
+import { manifestEntryForRole } from '../../../../scripts/postgres/database-role-manifest.mts';
+import { grantExplicitRole, grantTrustAuthority } from '../../../../scripts/postgres/runtime-role-bootstrap.mts';
 import type { makeCommerceExternalIdentityDeployment } from '../../api/auth/commerce-external-identity-deployment.ts';
 import type { makeAuthDatabase } from '../../api/auth/db/client.ts';
 import { parseGatewayIssuerConfig } from '../../api/auth/gateway-issuer-config.ts';
@@ -75,6 +83,7 @@ import {
   seedRetailProfile,
   sqlOf,
 } from '../support/commerce-storefront-customer.ts';
+import { openPgPool, replacedDatabase } from '../support/access-admin-real-gate-fixture.ts';
 import type { AccessAdminCase } from '../support/access-admin-real-gate-fixture.ts';
 import { scopeGrantRegistrarLayer } from '../support/gateway-issuer-layer.ts';
 import { startNativeHttpServer } from '../support/native-http-server.ts';
@@ -226,6 +235,31 @@ const migrateOwners = Effect.fn(function* migrateOwners(accessCase: AccessAdminC
     }
   }
   yield* grantCustomerRuntimePrivileges(accessCase);
+});
+
+/** The dedicated logins of the world's hosts: the Shell issuer's and the Assortment request login. */
+const dedicatedIdentities = [SHELL_GATEWAY_ISSUER_IDENTITY, ASSORTMENT_REQUEST_IDENTITY] as const;
+
+/**
+ * Grants the dedicated logins exactly what the deployment's role bootstrap grants them, over the migrated case
+ * database: their manifest grants, then the trust routines and the gateway audiences they are enrolled for. The
+ * shared runtime login keeps the grants the world gave it.
+ */
+const grantDedicatedIdentities = Effect.fn(function* grantDedicatedIdentities(accessCase: AccessAdminCase) {
+  yield* Effect.forEach(
+    dedicatedIdentities,
+    (identity) => {
+      const entry = manifestEntryForRole(identity.role);
+      return entry?.kind === 'explicit'
+        ? grantExplicitRole(accessCase.admin, entry).pipe(Effect.orDie)
+        : Effect.fail(new ComposedFixtureFailure({ reason: `No explicit grant manifest of ${identity.role}` }));
+    },
+    { concurrency: 1, discard: true },
+  );
+  yield* grantTrustAuthority(
+    accessCase.admin,
+    dedicatedIdentities.map(({ id }) => id),
+  ).pipe(Effect.orDie);
 });
 
 /** Availability and Inventory as real processes. */
@@ -461,7 +495,10 @@ const publish = Effect.fn(function* publishRelease(
   snapshot: ActiveApplicationCompositionSnapshot,
 ) {
   const context = yield* Layer.build(
-    CoreDatabaseLive.pipe(Layer.provide(Layer.succeed(DatabaseConfig, accessCase.databases.admin))),
+    CoreDatabaseLive.pipe(
+      Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.operator)),
+      Layer.provide(Layer.succeed(DatabaseConfig, accessCase.databases.admin)),
+    ),
   );
   yield* Context.get(context, CoreDatabase).executor.transaction(
     Effect.fn(function* publishInTransaction(transaction) {
@@ -688,6 +725,7 @@ export const makeWorld = Effect.fn(function* makeWorld(
 ) {
   const sql = sqlOf(accessCase);
   yield* migrateOwners(accessCase);
+  yield* grantDedicatedIdentities(accessCase);
   const tenantA = accessCase.tenantId;
   const [foreign] = yield* accessCase.admin
     .unsafe<{ readonly legal_entity_id: string; readonly tenant_id: string }>(
@@ -825,6 +863,14 @@ export const makeWorld = Effect.fn(function* makeWorld(
     ONTOS_GATEWAY_PRIVATE_JWK: JSON.stringify({ ...jwk, d: privateJwk.d }),
   });
   const clock = yield* Clock.Clock;
+  // The issuer's own login on the case database: it persists the scope grant of a gateway audience, as in production.
+  const issuerConnection = yield* loadDatabaseConnectionPair({ identity: SHELL_GATEWAY_ISSUER_IDENTITY }).pipe(
+    Effect.orDie,
+  );
+  const issuerClient = yield* openPgPool(
+    replacedDatabase(issuerConnection.runtime.connectionString, accessCase.databases.runtime.database),
+    2,
+  );
   const issuerLayer = composed
     .makeGatewayIssuerLayer({
       currentTimeSeconds: clock.currentTimeMillis.pipe(Effect.map((milliseconds) => Math.floor(milliseconds / 1000))),
@@ -839,7 +885,7 @@ export const makeWorld = Effect.fn(function* makeWorld(
       }),
       loadConfig: Effect.succeed(issuerConfiguration),
     })
-    .pipe(Layer.provide(scopeGrantRegistrarLayer()));
+    .pipe(Layer.provide(scopeGrantRegistrarLayer(makeGatewayScopeGrantRegistrar(issuerClient))));
   const installed = yield* composed.makeInstalledModuleCatalogLoader(Effect.succeed(snapshot));
   const composition = makeActiveApplicationCompositionService(Effect.succeed(snapshot));
   // The production Commerce external-identity deployment, asking the real Customer Context process about sessions.

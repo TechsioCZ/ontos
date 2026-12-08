@@ -6,6 +6,11 @@ const noNul = Schema.makeFilter((value: string) => !value.includes('\u0000') || 
 const boundedText = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1000), Schema.isTrimmed(), noNul);
 const tenantId = uuid.pipe(Schema.brand('GuestProjectionTenantId'), Schema.decodeTo(uuid));
 const sellingLegalEntityId = uuid.pipe(Schema.brand('GuestProjectionSellingLegalEntityId'), Schema.decodeTo(uuid));
+const storefrontApplicationIdText = uuid.check(Schema.isLowercased());
+const storefrontApplicationId = storefrontApplicationIdText.pipe(
+  Schema.brand('GuestProjectionStorefrontApplicationId'),
+  Schema.decodeTo(storefrontApplicationIdText),
+);
 const storefrontAppIdText = Schema.String.check(
   Schema.isMaxLength(100),
   Schema.isPattern(/^[a-z0-9]+(?:-[a-z0-9]+)*$/u),
@@ -81,24 +86,28 @@ export const GuestMaterialBasisKeySchema = basisKeyText.pipe(
 );
 
 /**
- * Stable material facts of a Guest discovery slice. It carries no evaluation time, client, token,
- * admission evidence or default-selection evidence, so it is never an admission of a customer.
+ * Stable material facts of a Guest discovery slice before its key is issued. `storefrontApplicationId`
+ * is the canonical lowercase UUID of the active application the Storefront Registry answered with; the
+ * tuple keeps the slug a caller selects by. It carries no evaluation time, client, token, binding
+ * revision, admission evidence or default-selection evidence, so it is never an admission of a customer.
  */
+export const GuestMaterialFactsSchema = Schema.Struct({
+  interval: GuestMaterialBasisIntervalSchema,
+  revisions: GuestMaterialBasisRevisionsSchema,
+  storefrontApplicationId,
+  tuple: GuestProjectionTupleSchema,
+});
+export type GuestMaterialFacts = typeof GuestMaterialFactsSchema.Type;
+
+/** The material facts of a Guest discovery slice with the stable key issued over them. */
 export const GuestMaterialBasisSchema = Schema.Struct({
   basisKey: GuestMaterialBasisKeySchema,
   interval: GuestMaterialBasisIntervalSchema,
   revisions: GuestMaterialBasisRevisionsSchema,
+  storefrontApplicationId,
   tuple: GuestProjectionTupleSchema,
 });
 export type GuestMaterialBasis = typeof GuestMaterialBasisSchema.Type;
-
-/** A material basis before its key is issued. */
-export const GuestMaterialFactsSchema = Schema.Struct({
-  interval: GuestMaterialBasisIntervalSchema,
-  revisions: GuestMaterialBasisRevisionsSchema,
-  tuple: GuestProjectionTupleSchema,
-});
-export type GuestMaterialFacts = typeof GuestMaterialFactsSchema.Type;
 
 const guestDiscoverySliceBasisOutcome = Schema.Union([
   Schema.Struct({ basis: GuestMaterialBasisSchema, outcome: Schema.Literal('ELIGIBLE_PROJECTION_BASIS') }),

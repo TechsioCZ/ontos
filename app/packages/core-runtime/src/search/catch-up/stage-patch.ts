@@ -7,7 +7,7 @@ import type { CoreSearchCatchUpPersistence } from '../persistence.ts';
 import { coreSearchGenerationDigest, validateCoreSearchStructuredDocument } from '../projection.ts';
 import type { CoreSearchResourceRef } from '../projection.ts';
 import { coreSearchStableDigest } from '../structured/contracts.ts';
-import { removeStructuredEntry, validateStructuredPageBudget } from '../structured/persistence.ts';
+import { removeStructuredEntry, validateStructuredPageBudget } from '../structured/persistence-write.ts';
 import { CORE_SEARCH_MAX_COVERED_CHANGE_KEYS } from './contracts.ts';
 import type { CoreSearchStagingPatch } from './contracts.ts';
 import { catchUpPatchReceiptStatement, catchUpStagingProgressStatement } from './sql.ts';

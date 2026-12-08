@@ -114,6 +114,7 @@ const ownerCapabilityPrefixes = {
   availability: 'commerce.availability.',
   catalog: 'commerce.catalog.',
   'commerce-customer-context': 'commerce.customer-context.',
+  'commerce-search': 'commerce.search.',
   'payment-term-catalog': 'payment.term-catalog.',
   pricing: 'commerce.pricing.',
   'storefront-registry': 'commerce.storefront-registry.',

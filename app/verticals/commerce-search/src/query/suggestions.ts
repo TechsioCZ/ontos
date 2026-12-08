@@ -115,9 +115,7 @@ export const runSuggestions: <E, R, GroupError = never, GroupEnv = never>(
           );
     const observation = result === undefined ? undefined : readVerifiedDiscoveryPage(result.verifiedPage);
     const productResult =
-      observation === undefined
-        ? suppressed
-        : ready(yield* assembleProducts(observation, input.include.matchedMembers), productLimit);
+      observation === undefined ? suppressed : ready(yield* assembleProducts(observation), productLimit);
     const groups = {
       [categoryGroup]: { group: categoryGroup, result: categoryResult },
       [contentGroup]: { group: contentGroup, result: contentResult },

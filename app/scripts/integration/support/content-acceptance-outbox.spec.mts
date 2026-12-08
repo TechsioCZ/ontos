@@ -7,7 +7,7 @@ import type { ActiveApplicationCompositionSnapshot } from '@app/core-runtime';
 import { Deferred, Effect, Layer, Ref, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
-import { makeCoreDatabase } from '../../../packages/core-runtime/src/db/client.ts';
+import { makeCoreDatabase, DATABASE_POOLS } from '../../../packages/core-runtime/src/db/client.ts';
 import type { DatabaseConfigValue } from '../../../packages/core-runtime/src/db/config.ts';
 import {
   ActiveApplicationCompositionService,
@@ -95,7 +95,7 @@ export const makeReferenceDispatcher = Effect.fn('ContentAcceptance.referenceDis
     readonly snapshot: ActiveApplicationCompositionSnapshot;
     readonly workers: ReferenceWorkers;
   }) {
-    const { executor } = yield* makeCoreDatabase(input.runtimeDatabase);
+    const { executor } = yield* makeCoreDatabase(input.runtimeDatabase, DATABASE_POOLS.ownerRequest);
     const runtime = makeOutboxRuntime(makeOutboxRepository(executor, yield* SecureRandom.SecureRandom));
     const compositionRevision = input.snapshot.composition.revision;
     const entry = defineOutboxWorkerEntry({

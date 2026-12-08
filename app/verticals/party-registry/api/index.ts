@@ -1,13 +1,15 @@
 import { RequestSchemaProblemLive } from '@app/shared-contracts/server/http-error-seam';
 import { redactingRuntimeLoggers } from '@app/core-runtime/observability/runtime-loggers';
-import { CorePersistenceLive, makeDatabaseConfigLive, PARTY_REGISTRY_REQUEST_IDENTITY } from '@app/core-runtime';
+import { makeDatabaseConfigLive, PARTY_REGISTRY_REQUEST_IDENTITY } from '@app/core-runtime';
 import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/modules/active-application-composition-source';
 import type { ActionRuntime, ReadRuntime, GatewayAssertionRedemptionService } from '@app/core-runtime';
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
 import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
 import { HttpRouter, Layer } from '@modern-js/bff-effect/effect-edge';
 import type { EffectBffDefinition, EffectBffRuntime, EffectRuntimeLayer } from '@modern-js/bff-effect/effect-edge';
+import { PgClient } from '@effect/sql-pg';
 import { Layer as GovernedReadLayer, References, Schema, Tracer, Logger } from 'effect';
+import { Reactivity } from 'effect/reactivity';
 import { FetchHttpClient } from 'effect/http';
 
 import { partyRegistryApi } from '../shared/api.ts';
@@ -17,6 +19,7 @@ import { ActionPrincipalVerifierLive } from './auth/action-principal.ts';
 import {
   GatewayAssertionRedemptionDatabaseLive,
   GatewayAssertionRedemptionLive,
+  gatewayAssertionRedemptionPgClient,
 } from './auth/gateway-assertion-redemption.ts';
 // <generated-governed-http-handler-imports>
 import { aresLookupReadApiLive } from './ares-lookup-read-server.ts';
@@ -59,8 +62,10 @@ import { partyRegistryFoundationLive } from './party-registry-foundation.ts';
 import {
   partyRegistryActionRuntimeLive,
   partyRegistryAresSubjectServiceLive,
+  partyRegistryCorePersistenceLive,
   partyRegistryReadRuntimeLive,
   partyRegistrySearchProjectionGatewayLive,
+  partyRegistryStaffWritersLive,
 } from './party-registry-production-layers.ts';
 import { partyRelationshipDetailReadApiLive } from './party-relationship-detail-read-server.ts';
 import { personEngagementProfileReadApiLive } from './person-engagement-profile-read-server.ts';
@@ -97,7 +102,8 @@ const partyRegistryDatabaseConfigLive = makeDatabaseConfigLive(PARTY_REGISTRY_RE
 
 const gatewayAssertionRedemptionLive = GatewayAssertionRedemptionLive.pipe(
   Layer.provide(GatewayAssertionRedemptionDatabaseLive),
-  Layer.provide(partyRegistryDatabaseConfigLive),
+  Layer.provide(PgClient.layerFrom(gatewayAssertionRedemptionPgClient)),
+  Layer.provide(Layer.mergeAll(partyRegistryDatabaseConfigLive, Reactivity.layer)),
 );
 const runtimeObservabilityLive = Layer.mergeAll(
   Logger.layer(redactingRuntimeLoggers),
@@ -108,7 +114,7 @@ const runtimeObservabilityLive = Layer.mergeAll(
 const accessEnforcementLive = AccessDecisionLive.pipe(
   Layer.provideMerge(AccessEnforcementPortsLive),
   Layer.provide(TenantIntentLoaderLive),
-  Layer.provide(CorePersistenceLive),
+  Layer.provide(partyRegistryCorePersistenceLive),
   Layer.provide(partyRegistryDatabaseConfigLive),
   Layer.provide(nodeCryptoLayer),
 );
@@ -195,7 +201,11 @@ export const makePartyRegistryApiRuntime: (...args: PartyRegistryApiRuntimeArgum
     sourcePersonAdmissionReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     sourceProfileExportReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     // </generated-governed-http-handler-layers>
-  ).pipe(Layer.provide(Layer.mergeAll(actionPrincipalVerifierLive, gatewayAssertionRedemption)));
+  ).pipe(
+    Layer.provide(
+      Layer.mergeAll(actionPrincipalVerifierLive, gatewayAssertionRedemption, partyRegistryStaffWritersLive),
+    ),
+  );
   const resolvedApiHandlersLive = apiHandlersLive.pipe(
     Layer.provide(Layer.mergeAll(runtimeObservabilityLive, RequestSchemaProblemLive, nodeCryptoLayer)),
     Layer.provide(

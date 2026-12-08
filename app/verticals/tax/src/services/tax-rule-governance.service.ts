@@ -1,4 +1,5 @@
-import type { OperationalScope } from '@app/core-runtime';
+import type { ActionServiceFactory, OperationalScope } from '@app/core-runtime';
+import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import { and, eq, inArray, max } from 'drizzle-orm';
 import { DateTime, Effect } from 'effect';
 
@@ -31,6 +32,8 @@ import type {
   PersistenceUnavailable,
   ScopedTransaction,
 } from './tax-governance-persistence.ts';
+import { taxRuleStaffIndexerForTransaction, taxRuleStaffSourceForTransaction } from './tax-rule-staff-index.service.ts';
+import type { TaxRuleStaffIndexer } from './tax-rule-staff-index.service.ts';
 
 const MODULE_KEY = 'commerce.tax' as const;
 const TAX_RULE_TYPE = 'commerce.tax.tax-rule' as const;
@@ -733,5 +736,46 @@ export const taxRuleGovernancePersistenceForScope = (
   return Object.freeze({ correctTaxRuleRevision, createTaxRule, createTaxRuleRevision, endTaxRuleRevision });
 };
 
-export const taxRuleGovernanceServiceFactory = (transaction: ScopedTransaction, scope: OperationalScope) =>
-  Effect.succeed(taxRuleGovernancePersistenceForScope(transaction, scope));
+/**
+ * The Tax Rule governance of a business transaction that also writes each changed Tax Rule's OntOS
+ * Search staff entry in that transaction: creating a rule, adding a revision and correcting a
+ * revision write the rule's entry from its new state. A replay, a refused change and ending a
+ * revision (which changes no indexed fact) write nothing.
+ */
+export const indexTaxRuleWrites = (
+  persistence: TaxRuleGovernancePersistence,
+  indexer: TaxRuleStaffIndexer,
+): TaxRuleGovernancePersistence => {
+  const indexed: TaxRuleGovernancePersistence = {
+    correctTaxRuleRevision: (input) =>
+      Effect.tap(persistence.correctTaxRuleRevision(input), (outcome) =>
+        'kind' in outcome || !outcome.created ? Effect.void : indexer.ruleOfRevision(outcome.correctingRevisionId),
+      ),
+    createTaxRule: (input) =>
+      Effect.tap(persistence.createTaxRule(input), (outcome) =>
+        'kind' in outcome || !outcome.created ? Effect.void : indexer.rule(outcome.taxRuleId),
+      ),
+    createTaxRuleRevision: (input) =>
+      Effect.tap(persistence.createTaxRuleRevision(input), (outcome) =>
+        'kind' in outcome || !outcome.created ? Effect.void : indexer.rule(input.taxRuleRef.resourceId),
+      ),
+    endTaxRuleRevision: persistence.endTaxRuleRevision,
+  };
+  return Object.freeze(indexed);
+};
+
+/** The Tax Rule governance of the Actions, writing staff entries through the Core staff writer of the same transaction. */
+export const taxRuleGovernanceServiceFactory: ActionServiceFactory<
+  TaxRuleGovernancePersistence,
+  CoreSearchStaffWriters
+> = Effect.fn('TaxRuleGovernance.makeServices')(function* makeServices(transaction, scope) {
+  const staffWriters = yield* CoreSearchStaffWriters;
+  return indexTaxRuleWrites(
+    taxRuleGovernancePersistenceForScope(transaction, scope),
+    taxRuleStaffIndexerForTransaction({
+      scope,
+      source: taxRuleStaffSourceForTransaction(transaction, scope),
+      writer: staffWriters.forTransaction(transaction),
+    }),
+  );
+});

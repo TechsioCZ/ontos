@@ -103,6 +103,39 @@ const _reportContribution = (value: ReportContributionInput) =>
 const _searchContribution = (value: SearchContributionInput) =>
   Result.getOrThrow(Schema.decodeResult(ShellSearchContributionSchema)(value));
 
+/** The Inventory module: its manifest identity and the writer of its staff search units. */
+const INVENTORY_MODULE_ID = 'commerce.inventory';
+/** The staff visibility dimensions Core Access evaluates for an Inventory record. */
+const LEGAL_ENTITY = 'legal-entity';
+const RECORD_KEY = 'record-key';
+/** The visibility of a record the Tenant owns as a whole (F-8 `forbidden`): it carries no legal entity. */
+const TENANT_RECORD = { dimensions: [RECORD_KEY], legalEntityScope: 'forbidden' } as const;
+/** The visibility of a record owned by its selling legal entity (F-8 `required`). */
+const LEGAL_ENTITY_RECORD = { dimensions: [LEGAL_ENTITY, RECORD_KEY], legalEntityScope: 'required' } as const;
+
+/**
+ * OntOS Search adoption (F-4): a technical or reference record of Inventory with no text of its own
+ * to search. Staff find it through the Stock Item, Location, Reservation or Order it belongs to.
+ */
+const nothingToSearch = (
+  descriptor: { readonly key: string; readonly owningModuleId: string },
+  visibility: typeof LEGAL_ENTITY_RECORD | typeof TENANT_RECORD,
+) => ({
+  declaration: {
+    dimensions: [...visibility.dimensions],
+    exactLookup: false,
+    fieldGrantsInexpressible: false,
+    legalEntityScope: visibility.legalEntityScope,
+    searchable: false,
+  },
+  fields: { body: [], identifiers: [], secondary: [], title: 'resource-id' },
+  unit: {
+    moduleId: descriptor.owningModuleId,
+    resourceType: descriptor.key,
+    writerModuleKey: descriptor.owningModuleId,
+  },
+});
+
 export const inventoryManifest: OntosModuleManifestInput = defineOntosModuleManifest({
   activation: {
     defaultState: 'inactive',
@@ -113,7 +146,7 @@ export const inventoryManifest: OntosModuleManifestInput = defineOntosModuleMani
   module: {
     description: 'Inventory business capability.',
     displayName: 'Inventory',
-    id: 'commerce.inventory',
+    id: INVENTORY_MODULE_ID,
     implementedAs: 'ultramodern_microvertical',
     kind: 'business_module',
   },
@@ -294,5 +327,84 @@ export const inventoryManifest: OntosModuleManifestInput = defineOntosModuleMani
       ],
       timelines: [],
     },
+    // OntOS Search adoption (F-3, F-4, F-8):
+    // - An Inventory Source Conflict is a Tenant record (no legal entity) whose staff read
+    //   (inventory-source-conflict-detail, `forbidden`) has no row selector and no field gate: indexed
+    //   as a tenant-scoped unit, written with every append of a conflict revision.
+    // - An Inventory Reservation records no legal entity, but its staff read
+    //   (inventory-reservation-detail) is `required`: any selected company's decision admits it, which
+    //   no entry can name. Staff look one up by its reference: exact lookup only.
+    // - A Stock Location is a Tenant record, but no governed staff read returns one, so no LIST
+    //   decision can admit an entry: blocked.
+    // - The remaining types are technical or reference records: nothing to search.
+    staffSearch: [
+      nothingToSearch(catalogToStockBindingResourceDescriptor, TENANT_RECORD),
+      nothingToSearch(commitmentProtectionResourceDescriptor, TENANT_RECORD),
+      nothingToSearch(externalStockCorrelationResourceDescriptor, TENANT_RECORD),
+      nothingToSearch(importedCommittedObligationResourceDescriptor, TENANT_RECORD),
+      nothingToSearch(inventoryBackendConfigurationResourceDescriptor, TENANT_RECORD),
+      nothingToSearch(reservationConfirmationResourceDescriptor, TENANT_RECORD),
+      nothingToSearch(sourceProvisioningPolicyResourceDescriptor, TENANT_RECORD),
+      nothingToSearch(stockItemResourceDescriptor, TENANT_RECORD),
+      nothingToSearch(stockPositionResourceDescriptor, TENANT_RECORD),
+      nothingToSearch(stockSharingEligibilityResourceDescriptor, LEGAL_ENTITY_RECORD),
+      // <generated-module-manifest-staff-search>
+      {
+        declaration: {
+          dimensions: [LEGAL_ENTITY, RECORD_KEY, 'unrecorded-legal-entity'],
+          exactLookup: true,
+          fieldGrantsInexpressible: false,
+          legalEntityScope: 'required',
+          searchable: true,
+        },
+        fields: {
+          body: [],
+          identifiers: ['source-obligation-id', 'source-order-id'],
+          secondary: [],
+          title: 'accepted-order-id',
+        },
+        unit: {
+          moduleId: INVENTORY_MODULE_ID,
+          resourceType: 'commerce.inventory.inventory-reservation',
+          writerModuleKey: INVENTORY_MODULE_ID,
+        },
+      },
+      {
+        declaration: {
+          dimensions: [RECORD_KEY],
+          exactLookup: true,
+          fieldGrantsInexpressible: false,
+          legalEntityScope: 'forbidden',
+          searchable: true,
+        },
+        fields: {
+          body: [],
+          identifiers: ['backend-id', 'customer-configuration-id', 'external-value'],
+          secondary: ['status'],
+          title: 'conflict-type',
+        },
+        unit: {
+          moduleId: INVENTORY_MODULE_ID,
+          resourceType: 'commerce.inventory.inventory-source-conflict',
+          writerModuleKey: INVENTORY_MODULE_ID,
+        },
+      },
+      {
+        declaration: {
+          dimensions: ['no-staff-read', RECORD_KEY],
+          exactLookup: false,
+          fieldGrantsInexpressible: false,
+          legalEntityScope: 'forbidden',
+          searchable: true,
+        },
+        fields: { body: [], identifiers: ['physical-site-key'], secondary: [], title: 'display-name' },
+        unit: {
+          moduleId: INVENTORY_MODULE_ID,
+          resourceType: 'commerce.inventory.stock-location',
+          writerModuleKey: INVENTORY_MODULE_ID,
+        },
+      },
+      // </generated-module-manifest-staff-search>
+    ],
   },
 });

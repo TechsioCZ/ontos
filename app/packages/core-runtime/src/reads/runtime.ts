@@ -47,6 +47,7 @@ import { Cause, Context, DateTime, Effect, Exit, Layer, Match, Option, Predicate
 import type { AccessDeclaration, AccessFieldGroup, AccessTarget } from '../authorization/access-declaration.ts';
 import type { AccessDecision, AccessRecordTarget, ParentReadRequirement } from '../access/decision/contract.ts';
 import type { GateInput, ListGateInput } from '../access/enforcement/contract.ts';
+import type { ListManyInput } from '../access/enforcement/list-many.ts';
 import type { ListAccessResolution } from '../access/decision/engine.ts';
 import { capabilityPolicyOf } from '../access/enforcement/capability.ts';
 import { withOptional } from '../access/decision/optional.ts';
@@ -58,10 +59,12 @@ import type { ActionPolicyTarget } from '../actions/policy.ts';
 import { transportIdentifier } from '../actions/string-schemas.ts';
 import { computeCanonicalValueHash } from '../actions/repository.ts';
 import { CoreDatabase } from '../db/client.ts';
-import { trustedTransactionTime } from '../operations/transaction-time.ts';
-import { installOperationalScope } from '../db/scoped-transaction.ts';
 import type { CoreDbExecutor, CoreTransaction } from '../db/types.ts';
-import { lockApplicationCompositionAuthority } from '../modules/application-composition-authority.ts';
+import {
+  ApplicationCompositionAuthorityError,
+  lockApplicationCompositionAuthority,
+  openGovernedTransaction,
+} from '../modules/application-composition-authority.ts';
 import type { ModuleEntrypointGatewayService } from '../modules/module-entrypoint-gateway.ts';
 import { ModuleEntrypointGateway } from '../modules/module-entrypoint-gateway.ts';
 import type { OperationalScope, OperationalScopeResolverService } from '../operations/context.ts';
@@ -82,6 +85,7 @@ import type {
   ReadResourcePermissionTarget,
   ResolvedReadConditionalPermissionRequirement,
   ResolvedReadPermissionTarget,
+  ShellSystemReadAccess,
 } from './definition.ts';
 import {
   getReadAccessQuestions,
@@ -1107,17 +1111,29 @@ const unavailableReadComposition = (cause?: unknown) =>
     cause,
   );
 
-const fenceReadRevision = Effect.fn('ReadRuntime.fenceNativeRevision')(function* fenceNativeRevision(
+/**
+ * Opens the body transaction of a classic read through the governed opener. It takes the composition fence
+ * itself only for a native read with an admitted revision; with an inbound revision the enclosing governed
+ * transaction already holds that fence, so the opener's read-back still follows the lock wait. Either way
+ * the owner rule is decided at the returned post-wait `operationAt`.
+ */
+const openReadTransaction = (
   transaction: CoreTransaction,
+  scope: OperationalScope,
   inboundRevision: string | undefined,
   admittedRevision: string | undefined,
-) {
-  if (inboundRevision === undefined && admittedRevision !== undefined) {
-    yield* lockApplicationCompositionAuthority(transaction, admittedRevision, 'read').pipe(
-      Effect.mapError(unavailableReadComposition),
-    );
-  }
-});
+) =>
+  openGovernedTransaction(
+    transaction,
+    scope,
+    inboundRevision === undefined && admittedRevision !== undefined
+      ? { expectedRevision: admittedRevision, kind: 'read' }
+      : undefined,
+  ).pipe(
+    Effect.mapError((failure) =>
+      Schema.is(ApplicationCompositionAuthorityError)(failure) ? unavailableReadComposition(failure) : failure,
+    ),
+  );
 
 const isModuleRoute = Schema.is(ModuleOperationRouteSchema);
 
@@ -1978,8 +1994,13 @@ const readRuntimeFromDependencies = <
       const transactionResult = executor
         .transaction(
           Effect.fn('ReadRuntime.readTransactionBody')(function* readTransactionBody(transaction: CoreTransaction) {
-            yield* fenceReadRevision(transaction, compositionRevision, admittedCompositionRevision);
-            let scoped = yield* installOperationalScope(transaction, scope);
+            const opening = yield* openReadTransaction(
+              transaction,
+              scope,
+              compositionRevision,
+              admittedCompositionRevision,
+            );
+            let scoped = opening.executor;
             stage('scope_installed');
             const workloadAdmission = bindScopedWorkloadAdmission(
               scoped,
@@ -1988,10 +2009,9 @@ const readRuntimeFromDependencies = <
             );
             scoped = workloadAdmission.transaction;
             closeWorkloadAdmission = workloadAdmission.close;
-            const operationAt = yield* trustedTransactionTime(transaction);
             const ownerAuthorizationDecision = yield* ownerAuthorizationOverlay.authorize(
               scoped,
-              Object.freeze({ ...ownerQuestion, operationAt }),
+              Object.freeze({ ...ownerQuestion, operationAt: opening.operationAt }),
             );
             if (ownerAuthorizationDecision === 'denied') {
               return yield* new ReadPermissionDenied({
@@ -2006,10 +2026,12 @@ const readRuntimeFromDependencies = <
               });
             }
             const decideMany = accessDecision?.decideMany;
-            const shellAccess =
+            const listMany = accessDecision?.listMany;
+            const shellAccess: ShellSystemReadAccess | undefined =
               isBoundShellSystemRead(input.registration, shellSystemReads) &&
               accessDecision !== undefined &&
-              decideMany !== undefined
+              decideMany !== undefined &&
+              listMany !== undefined
                 ? {
                     decide: (question: GateInput) => accessDecision.decide({ ...question, scope }, transaction),
                     decideMany: (questions: readonly GateInput[]) =>
@@ -2018,6 +2040,12 @@ const readRuntimeFromDependencies = <
                         transaction,
                       ),
                     list: (question: ListGateInput) => accessDecision.list({ ...question, scope }, transaction),
+                    listMany: (questions: readonly ListManyInput[]) =>
+                      listMany(
+                        questions.map((question) => ({ ...question, scope })),
+                        transaction,
+                      ),
+                    now: DateTime.toDateUtc(opening.operationAt),
                   }
                 : undefined;
             const services = yield* getReadServiceFactory(input.registration)(

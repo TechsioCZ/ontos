@@ -549,7 +549,8 @@ const ShellSearchResultSchema = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal('resource'),
     ref: ResourceRefSchema,
-    title: searchTitle,
+    // The title is shown only when the caller's field grants show it (O17).
+    title: Schema.optionalKey(searchTitle),
   }),
   Schema.Struct({
     archived: Schema.Boolean,

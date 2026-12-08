@@ -226,7 +226,15 @@ export type {
   SafeLegalEntity,
 } from './auth/legal-entity-context.ts';
 export { DatabaseConnectionError } from './db/client.ts';
-export { DEFAULT_DATABASE_POOL_DEADLINES, configureDatabasePool } from './db/pool-configuration.ts';
+export {
+  CoreDatabasePool,
+  DATABASE_POOLS,
+  DEFAULT_DATABASE_POOL_DEADLINES,
+  configureDatabasePool,
+  observeDatabasePool,
+  openDatabasePool,
+} from './db/pool-configuration.ts';
+export { OwnerDatabasePool } from './db/owner-database-pool.ts';
 export { databaseRuntime } from '#database-runtime';
 export type { DatabaseConnectionPair } from './db/config.ts';
 export type { DatabaseRuntime } from './db/database-runtime.ts';
@@ -256,7 +264,7 @@ export type {
   DatabaseUrlKey,
 } from './db/database-identity-manifest.ts';
 export { gatewayScopeGrantRoleForAudience } from './db/database-identities.ts';
-export type { DatabasePoolDeadlines } from './db/pool-configuration.ts';
+export type { DatabasePoolDeadlines, DatabasePoolSettings } from './db/pool-configuration.ts';
 export { CorePersistenceLive } from './runtime-infrastructure.ts';
 export {
   DatabaseConfig,
@@ -577,6 +585,7 @@ export type {
   ReadServiceFactory,
   ResolvedReadPermissionTarget,
   ResolvedReadConditionalPermissionRequirement,
+  ShellSystemReadAccess,
 } from './reads/definition.ts';
 export type { ReadEvidenceMetadata, ReadHandlerContext, ReadHandlerResult } from './reads/context.ts';
 export type { ReadLoadContext } from './reads/definition.ts';
@@ -677,7 +686,6 @@ export {
   compareCoreSearchDecimal,
   compareCoreSearchText,
   coreSearchStructuredCursorAfter,
-  coreSearchStructuredCursorKeyFits,
   coreSearchStructuredDocumentViolation,
   coreSearchStructuredProfileFingerprint,
 } from './search/structured/contracts.ts';

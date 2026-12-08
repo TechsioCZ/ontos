@@ -25,6 +25,7 @@ import type {
   CoreSearchStructuredProfileInput,
 } from '../../src/search/structured/contracts.ts';
 import { structuredFacetUnitKey, structuredValueKey } from '../../src/search/structured/model.ts';
+import { structuredVectorFits } from '../../src/search/structured/sql/write.ts';
 import type {
   LexemeVector,
   MorphologyLexicon,
@@ -38,7 +39,7 @@ const tenantId = '10000000-0000-4000-8000-000000000001';
 const profileInput: CoreSearchStructuredProfileInput = {
   analyzer: { kind: 'none' },
   exactTitle: true,
-  formatVersion: 1,
+  formatVersion: 2,
   language: 'cs',
   metrics: ['price', 'rating'],
   roles: [
@@ -564,7 +565,7 @@ it('typo terms are the letter-only tokens of five to 32 code points in typo role
   expect(index.typoTerms).toEqual(['a'.repeat(32), 'stoly']);
 });
 
-it('the position budget is consumed in profile role order and every lexeme keeps its lowest 256 positions', () => {
+it('the position axis is consumed in profile role order and never cut: every position of every lexeme is kept', () => {
   const index = built({
     ...emptyStructured,
     fields: [
@@ -576,20 +577,21 @@ it('the position budget is consumed in profile role order and every lexeme keeps
   // The profile lists the title role first, so it is first on the axis whatever the field order.
   expect(at(index.full, 't:triko')).toEqual(['1A']);
   const a = index.full.get('t:a') ?? [];
-  expect(a.length).toBe(256);
-  expect([a[0]?.position, a[255]?.position]).toEqual([3, 258]);
+  expect(a.length).toBe(8000);
+  expect([a[0]?.position, a[7999]?.position]).toEqual([3, 8002]);
   const b = index.full.get('t:b') ?? [];
-  expect([b.length, b[0]?.position]).toEqual([256, 8004]);
-  // Position 12,000 is the last one indexed; the token after it is dropped.
+  expect([b.length, b[0]?.position]).toEqual([3996, 8004]);
+  // The logical document has no position budget: storage segments the axis instead.
   expect(at(index.full, 't:k')).toEqual(['12000D']);
-  expect(at(index.full, 't:z')).toBeUndefined();
+  expect(at(index.full, 't:z')).toEqual(['12001D']);
   expect(index.roleSpans).toEqual([
     { from: 1, role: 'title', to: 1 },
-    { from: 3, role: 'description', to: 12_000 },
+    { from: 3, role: 'description', to: 12_001 },
   ]);
+  expect(structuredVectorFits(index.full)).toBe(false);
 });
 
-it('a short role listed before a long role of a better weight class keeps its positions', () => {
+it('a short role listed before a long role of a better weight class keeps its positions, and so does every later role', () => {
   const materialBeforeBrand = Schema.decodeSync(CoreSearchStructuredProfileSchema)({
     ...profileInput,
     roles: [
@@ -612,20 +614,21 @@ it('a short role listed before a long role of a better weight class keeps its po
     },
     { profile: materialBeforeBrand },
   );
-  // Title 1, material 3, brand 5 to 7,004 and 7,006 to 12,000: weight classes do not reorder the axis.
+  // Title 1, material 3, brand 5 to 7,004 and 7,006 to 12,001: weight classes do not reorder the axis.
   expect(at(index.full, 't:triko')).toEqual(['1A']);
   expect(at(index.full, 't:bavlna')).toEqual(['3D']);
   expect(evaluateTsQuery(structuredEqualityProbe('bavlna'), index.full)).toBe(true);
   expect(at(index.short, 't:bavlna')).toBeUndefined();
   expect(index.full.get('t:z')?.[0]).toEqual({ position: 5, weight: 'B' });
-  // The long brand, not the material, is what the budget cuts; the role after it gets nothing.
+  // Nothing is cut: the long brand keeps every position and the role after it keeps its own.
   expect(at(index.full, 't:posledni')).toEqual(['12000B']);
-  expect(at(index.full, 't:mimo')).toBeUndefined();
-  expect(at(index.full, 't:popisek')).toBeUndefined();
+  expect(at(index.full, 't:mimo')).toEqual(['12001B']);
+  expect(at(index.full, 't:popisek')).toEqual(['12003C']);
   expect(index.roleSpans).toEqual([
     { from: 1, role: 'title', to: 1 },
     { from: 3, role: 'material', to: 3 },
-    { from: 5, role: 'brand', to: 12_000 },
+    { from: 5, role: 'brand', to: 12_001 },
+    { from: 12_003, role: 'description', to: 12_003 },
   ]);
   expect(index.typoTerms).toEqual(['posledni', 'triko']);
 });
@@ -652,18 +655,18 @@ const brandValues = (count: number): CoreSearchStructuredDocumentInput['facets']
     values: [brandValue(0), ...Array.from({ length: count - 1 }, (_, index) => brandValue(index + 1))],
   },
 ];
-const storageBound = 'storage bound';
 
-it('the full vector reserves worst-case bytes without a scope id', () => {
+it('no document is refused for the size of its vectors; whether one vector holds it does not depend on ids', () => {
   const hasScopeId: 'scopeId' extends keyof Parameters<typeof buildStructuredIndexDocument>[0] ? true : false = false;
   expect(hasScopeId).toBe(false);
-  // Each word needs 2 + 127 * 3 lexeme bytes, a 14-byte prefix and five position bytes.
-  // 2,608 words leave 159 bytes, enough for seven 22-byte markers, but not eight.
-  const fields = cjkFields(2608);
-  const fits = built({ ...emptyStructured, facets: brandValues(7), fields });
-  expect(fits.full.size).toBe(2615);
-  expect(reason(attempt({ ...emptyStructured, facets: brandValues(8), fields }))).toContain(storageBound);
-  expect(reason(attempt({ ...emptyStructured, fields: cjkFields(2609) }))).toContain(storageBound);
+  // Each word needs 2 + 127 * 3 lexeme bytes, a 14-byte prefix and five position bytes: 2,608
+  // words fit one PostgreSQL vector and 2,609 do not. Both are built whole; storage segments the second.
+  const fits = built({ ...emptyStructured, fields: cjkFields(2608) });
+  expect(fits.full.size).toBe(2608);
+  expect(structuredVectorFits(fits.full)).toBe(true);
+  const over = built({ ...emptyStructured, facets: brandValues(8), fields: cjkFields(2609) });
+  expect(over.full.size).toBe(2617);
+  expect(structuredVectorFits(over.full)).toBe(false);
 });
 
 /** Distinct 100-letter words; nine of them make one member label. */
@@ -686,13 +689,16 @@ const labelledMembers = (extra: number): CoreSearchStructuredDocumentInput['memb
     metrics: [],
   }));
 
-it('member-level lexemes count towards the full vector bound', () => {
+it('member-level lexemes count towards whether the full vector fits one PostgreSQL vector', () => {
   // Each distinct member-level lexeme takes 116 bytes, including the reserved prefix.
   const fits = built({ ...emptyStructured, members: labelledMembers(4) });
   expect(fits.full.size).toBe(9036);
   expect(fits.short.size).toBe(0);
   expect(fits.members[0].lexemes?.size).toBe(18);
-  expect(reason(attempt({ ...emptyStructured, members: labelledMembers(5) }))).toContain(storageBound);
+  expect(structuredVectorFits(fits.full)).toBe(true);
+  const over = built({ ...emptyStructured, members: labelledMembers(5) });
+  expect(over.full.size).toBe(9045);
+  expect(structuredVectorFits(over.full)).toBe(false);
 });
 
 it('a token longer than 128 code points is not indexed but keeps its position', () => {
@@ -720,19 +726,20 @@ it('the title key is the folded token-joined title and the title sort is the dis
   });
 });
 
-it('order keys are bounded by UTF-8 bytes', () => {
-  const withResourceId = (length: number) => ({
-    document: { ref: { ...document(emptyStructured, {}).ref, resourceId: '界'.repeat(length) } },
-  });
-  expect(Result.isSuccess(attempt(emptyStructured, withResourceId(280)))).toBe(true);
-  expect(attempt(emptyStructured, withResourceId(281))).toMatchObject({
-    failure: { _tag: 'CoreSearchProjectionInvalid', reason: expect.stringContaining('resource id') },
-  });
+const utf8Length = (text: string): number => new TextEncoder().encode(text).length;
+
+it('keeps a long resource id, title key and title whole, whatever their UTF-8 length', () => {
+  // 281 CJK characters: 843 bytes, past the former 840-byte order key bound.
+  const resourceId = '\u754C'.repeat(281);
+  const longId = built(emptyStructured, { document: { ref: { ...document(emptyStructured, {}).ref, resourceId } } });
+  expect(utf8Length(resourceId)).toBeGreaterThan(840);
+  expect(longId.resourceId).toBe(resourceId);
+  // A title whose folding expands: 300 code points of one ligature fold to far more than 900 bytes.
   const title = '\uFDFA'.repeat(300);
-  expect(new TextEncoder().encode(structuredTitleKey(title)).length).toBeGreaterThan(900);
-  expect(attempt(emptyStructured, { title })).toMatchObject({
-    failure: { _tag: 'CoreSearchProjectionInvalid', reason: expect.stringContaining('title key') },
-  });
+  const index = built(emptyStructured, { title });
+  expect(index.titleKey).toBe(structuredTitleKey(title));
+  expect(utf8Length(index.titleKey)).toBeGreaterThan(900);
+  expect(index.titleSort).toBe(title);
 });
 
 it('a NUL in the outer title makes the document invalid', () => {

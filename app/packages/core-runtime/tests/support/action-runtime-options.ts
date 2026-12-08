@@ -1,6 +1,7 @@
 import { Effect, Option } from 'effect';
 import type { AnyActionRegistration } from '../../src/actions/definition.ts';
 import type { AnyReadRegistration } from '../../src/reads/definition.ts';
+import { openGovernedTransaction } from '../../src/modules/application-composition-authority.ts';
 import { defineOntosModuleManifest, decodeOntosModuleDeploymentContract } from '../../src/modules/manifest.ts';
 import type { OntosModuleRequirements } from '../../src/modules/manifest.ts';
 import {
@@ -43,11 +44,11 @@ export const openActionRuntimeOptions = {
   moduleStateGate: openModuleStateGate,
   // These fixtures test unrelated Action boundaries. Composition fencing has its own native
   // PostgreSQL suite; the fixture authority must never become the production default.
-  lockCompositionAuthority: () => Effect.succeed([]),
+  openGovernedTransaction: (transaction, scope) => openGovernedTransaction(transaction, scope),
   resolveCompositionRevision: () => Effect.succeed('a'.repeat(64)),
 } satisfies Pick<
   ActionRuntimeOptions,
-  'moduleEntrypointGateway' | 'moduleStateGate' | 'lockCompositionAuthority' | 'resolveCompositionRevision'
+  'moduleEntrypointGateway' | 'moduleStateGate' | 'openGovernedTransaction' | 'resolveCompositionRevision'
 >;
 
 /** Exact TEST registrations and their truthful published projection; never a Core-operation brand. */

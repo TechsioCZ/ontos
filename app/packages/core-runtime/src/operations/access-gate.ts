@@ -17,6 +17,7 @@ import type {
   SelectableLegalEntitiesInput,
 } from '../access/enforcement/contract.ts';
 import { AccessDecisionGate } from '../access/enforcement/contract.ts';
+import type { ListManyInput, UnitListAccess } from '../access/enforcement/list-many.ts';
 import { withOptional } from '../access/decision/optional.ts';
 import { AccessIntent } from '../access/decision/authority.ts';
 import type { AccessIntentSource } from '../access/decision/authority.ts';
@@ -54,6 +55,15 @@ export interface BoundAccessGate {
    */
   readonly list: (input: ListGateInput, transaction?: CoreTransaction) => Effect.Effect<ListAccessResolution>;
   /**
+   * Many list questions of one request (one search over many row-scoped units), one answer per unit
+   * in input order, for a composition that supplies a gate with batch support. `transaction` joins a
+   * transaction the caller already owns, exactly as for `list`.
+   */
+  readonly listMany?: (
+    input: readonly ListManyInput[],
+    transaction?: CoreTransaction,
+  ) => Effect.Effect<readonly UnitListAccess[]>;
+  /**
    * The companies whose context this actor may select (O28). An unreadable authority stays a typed
    * failure, so the caller answers a retryable 503 and never "none".
    */
@@ -72,6 +82,9 @@ export interface UnboundAccessGate {
     input: readonly GateInput[],
   ) => Effect.Effect<readonly AccessDecision[], never, AccessDecisionRequirements>;
   readonly list: (input: ListGateInput) => Effect.Effect<ListAccessResolution, never, AccessDecisionRequirements>;
+  readonly listMany: (
+    input: readonly ListManyInput[],
+  ) => Effect.Effect<readonly UnitListAccess[], never, AccessDecisionRequirements>;
   /**
    * The same seam over other ports (O75): a binding that joins a caller's transaction rebinds the
    * gate to ports that read through it. A gate that carries no ports of its own leaves it out.
@@ -247,6 +260,10 @@ export const bindAccessGate = (gate: UnboundAccessGate, ports: AccessEnforcement
     list: (input: ListGateInput, transaction?: CoreTransaction) => {
       const bound = boundTo(transaction);
       return bound.seam.list(input).pipe(Effect.provideContext(bound.context));
+    },
+    listMany: (input: readonly ListManyInput[], transaction?: CoreTransaction) => {
+      const bound = boundTo(transaction);
+      return bound.seam.listMany(input).pipe(Effect.provideContext(bound.context));
     },
     selectableLegalEntities: (input: SelectableLegalEntitiesInput) =>
       gate.selectableLegalEntities(input).pipe(Effect.provideContext(context)),

@@ -9,7 +9,7 @@ import {
   getActionAccessTargetResolver,
   scopedRoutineInvokerFromTransaction,
 } from '@app/core-runtime';
-import { DateTime, Effect, Schema } from 'effect';
+import { DateTime, Effect, Layer, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
@@ -25,6 +25,7 @@ import {
   outboxMessages,
   principalAuthBindings,
   principals,
+  searchStructuredScopes,
   tenants,
 } from '../../../../packages/core-runtime/src/db/schema.ts';
 import { openActionRuntimeOptions } from '../../../../packages/core-runtime/tests/support/action-runtime-options.ts';
@@ -47,6 +48,7 @@ import { priceGroupSourcePersistenceForScope } from '../../src/persistence/price
 import { PriceGroupIdempotencyReuseConflict, PriceGroupCodeConflict } from '../../shared/domain/price-group-errors.ts';
 import { retirePriceGroupAction } from '../../src/actions/retire-price-group.action.ts';
 import { priceGroupCatalogRegistration } from '../../vertical.registration.ts';
+import { priceGroupStaffWritersLive, provisionPriceGroupStaffCorpus } from '../support/price-group-staff-corpus.ts';
 import {
   priceGroupCatalogLedger,
   priceGroupCatalogRelations,
@@ -175,6 +177,7 @@ it.live('commits a scheduled retirement with server-trusted acceptance chronolog
             yield* transaction.delete(principals).where(eq(principals.tenantId, tenantId));
             yield* transaction.delete(accessScopeFences).where(eq(accessScopeFences.tenantId, tenantId));
             yield* transaction.delete(accessScopes).where(eq(accessScopes.tenantId, tenantId));
+            yield* transaction.delete(searchStructuredScopes).where(eq(searchStructuredScopes.tenantId, tenantId));
             yield* transaction.delete(tenants).where(eq(tenants.tenantId, tenantId));
           }),
         );
@@ -192,6 +195,10 @@ it.live('commits a scheduled retirement with server-trusted acceptance chronolog
       // scope with a Ready fence as Core bootstrap does.
       yield* admin.insert(accessScopes).values({ scopeId: accessScopeId, tenantContextId: tenantId, tenantId });
       yield* admin.insert(accessScopeFences).values({ revision: 1, scopeId: accessScopeId, state: 'Ready', tenantId });
+      // The fixture seeds the Tenant without Core's activation path, so it provisions the OntOS Search
+      // corpus the Price Group Actions write their staff entries into, as activation does (F-8).
+      const coreAdmin = yield* makeTestDatabaseFromClient(adminClient, coreRelations);
+      yield* coreAdmin.transaction((transaction) => provisionPriceGroupStaffCorpus(transaction, tenantId));
       yield* admin.insert(principals).values({
         displayName: 'Scheduled retirement operator',
         kind: 'human',
@@ -569,5 +576,5 @@ it.live('commits a scheduled retirement with server-trusted acceptance chronolog
       );
       expect(persistedRetirement.recordedAt.getTime()).toBe(Date.parse(accepted.verifiedAt));
     }),
-  ).pipe(Effect.provide(NodeCrypto.layer)),
+  ).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, priceGroupStaffWritersLive))),
 );

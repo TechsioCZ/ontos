@@ -1,4 +1,4 @@
-import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
+import type { OperationalScope, ScopedRoutineInvoker } from '@app/core-runtime';
 import { OperationContextUnavailable, defineScopedRoutine } from '@app/core-runtime';
 import type { Option } from 'effect';
 import { Effect, Schema } from 'effect';
@@ -20,7 +20,8 @@ import type {
 } from '../../shared/domain/payment-term-source.ts';
 import { PaymentTermCatalogPersistenceUnavailable } from './errors.ts';
 
-type Transaction = Parameters<ReadServiceFactory<Readonly<Record<string, never>>>>[0];
+/** The owner transaction the persistence runs on: it only invokes the owner's governed routines. */
+type Transaction = ScopedRoutineInvoker;
 interface MutationContext {
   readonly actingPrincipalId: string;
   readonly actionInvocationId: string;

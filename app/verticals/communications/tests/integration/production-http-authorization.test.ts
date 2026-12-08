@@ -7,6 +7,7 @@ import {
   OutboxRepositoryLive,
   OutboxRuntime,
   OutboxRuntimeLive,
+  DATABASE_POOLS,
 } from '@app/core-runtime';
 import type {
   OutboxCycleError,
@@ -1133,7 +1134,7 @@ describe('Communications templates, Privacy owner Reads and the owner evidence l
               'objects',
             ),
           );
-          const coreRuntime = yield* makeCoreDatabase(connections.runtime);
+          const coreRuntime = yield* makeCoreDatabase(connections.runtime, DATABASE_POOLS.ownerRequest);
           const outboxServices = yield* Layer.build(
             OutboxRuntimeLive.pipe(
               Layer.provide(OutboxRepositoryLive),

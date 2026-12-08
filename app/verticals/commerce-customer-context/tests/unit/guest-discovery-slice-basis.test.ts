@@ -32,6 +32,7 @@ const seller = '44444444-4444-4444-8444-444444444444';
 const otherSeller = '88888888-8888-4888-8888-888888888888';
 const runReference = '55555555-5555-4555-8555-555555555555';
 const notApplicable = 'NOT_APPLICABLE';
+const storefrontApplicationId = '99999999-aaaa-4bbb-8ccc-dddddddddddd';
 const scope: OperationalScope = {
   authContextRef: `job:${jobKey}:run:${runReference}`,
   authMethod: 'system',
@@ -109,7 +110,13 @@ const ownerFacts = (caller: OperationalScope, tuple: GuestProjectionRequestedTup
         marketDefinitionRevisionId: 'revision-cz',
         supportedLocales: ['cs-CZ'],
       },
-      registry: { ...tuple, effectiveAt, kind: 'CURRENT', ownerRevision: 'storefront-revision-cz' },
+      registry: {
+        ...tuple,
+        effectiveAt,
+        kind: 'CURRENT',
+        ownerRevision: 'storefront-revision-cz',
+        storefrontApplicationId: storefrontApplicationId.toUpperCase(),
+      },
       tuple,
     } as const;
   });
@@ -143,11 +150,13 @@ it.effect('decodes an eligible HTTP response and rejects excess fields at every 
         marketDefinitionRevisionId: 'revision-cz',
         registryOwnerRevision: 'storefront-revision-cz',
       },
+      storefrontApplicationId,
       tuple: { ...request, sellingLegalEntityId: seller, tenantId },
     };
+    const { storefrontApplicationId: _omitted, ...basisWithoutApplication } = basis;
     const response = { basis, outcome: 'ELIGIBLE_PROJECTION_BASIS' };
     const authorization = 'Bearer test-assertion';
-    const execute = (body: typeof response) =>
+    const execute = <Body>(body: Body) =>
       executeGuestDiscoverySliceBasisWithAuthorization(request, authorization, scope.correlationId, {
         baseUrl: 'https://customer-context.example',
       }).pipe(
@@ -167,10 +176,13 @@ it.effect('decodes an eligible HTTP response and rejects excess fields at every 
         { ...response, basis: { ...basis, interval: { ...basis.interval, principalId } } },
         { ...response, basis: { ...basis, revisions: { ...basis.revisions, principalId } } },
         { ...response, basis: { ...basis, tuple: { ...basis.tuple, principalId } } },
+        { ...response, basis: basisWithoutApplication },
+        { ...response, basis: { ...basis, storefrontApplicationId: storefrontApplicationId.toUpperCase() } },
+        { ...response, basis: { ...basis, storefrontApplicationId: request.storefrontAppId } },
       ],
       (body) => Effect.exit(execute(body)),
     );
-    expect(failures.map(Exit.isFailure)).toEqual([true, true, true, true, true]);
+    expect(failures.map(Exit.isFailure)).toEqual([true, true, true, true, true, true, true, true]);
   }),
 );
 
@@ -183,25 +195,34 @@ it('declares the read under the identity of the published operation', () => {
   expect(descriptor.entrypoint.entrypointKey).toBe(descriptor.readKey);
 });
 
-it.effect('returns the seller’s material projection basis, not customer admission, for both build sources', () =>
-  Effect.gen(function* verifyRead() {
-    const direct = yield* runGuestDiscoverySliceBasis(request, { scope: verified(search, searchApp) }, ownerFacts);
-    const delegated = yield* runGuestDiscoverySliceBasis(
-      request,
-      { scope: verified(assortment, assortmentApp) },
-      ownerFacts,
-    );
-    expect(Object.keys(direct.result).toSorted()).toEqual(['basis', 'outcome']);
-    expect(direct.result.outcome).toBe('ELIGIBLE_PROJECTION_BASIS');
-    if (direct.result.outcome !== 'ELIGIBLE_PROJECTION_BASIS') {
-      return;
-    }
-    expect(direct.result.basis.tuple).toEqual({ ...request, sellingLegalEntityId: seller, tenantId });
-    const forbiddenBasisKeys = new Set(['evaluatedAt', 'guestEvidence', 'subject', 'sellingLegalEntityId', 'tenantId']);
-    expect(Object.keys(direct.result.basis).filter((key) => forbiddenBasisKeys.has(key))).toEqual([]);
-    expect(direct.evidence.resultCount).toBe(1);
-    expect(delegated.result).toEqual(direct.result);
-  }),
+it.effect(
+  'returns the seller’s material projection basis with the owner application UUID, not customer admission',
+  () =>
+    Effect.gen(function* verifyRead() {
+      const direct = yield* runGuestDiscoverySliceBasis(request, { scope: verified(search, searchApp) }, ownerFacts);
+      const delegated = yield* runGuestDiscoverySliceBasis(
+        request,
+        { scope: verified(assortment, assortmentApp) },
+        ownerFacts,
+      );
+      expect(Object.keys(direct.result).toSorted()).toEqual(['basis', 'outcome']);
+      expect(direct.result.outcome).toBe('ELIGIBLE_PROJECTION_BASIS');
+      if (direct.result.outcome !== 'ELIGIBLE_PROJECTION_BASIS') {
+        return;
+      }
+      expect(direct.result.basis.tuple).toEqual({ ...request, sellingLegalEntityId: seller, tenantId });
+      expect(direct.result.basis.storefrontApplicationId).toBe(storefrontApplicationId);
+      const forbiddenBasisKeys = new Set([
+        'evaluatedAt',
+        'guestEvidence',
+        'subject',
+        'sellingLegalEntityId',
+        'tenantId',
+      ]);
+      expect(Object.keys(direct.result.basis).filter((key) => forbiddenBasisKeys.has(key))).toEqual([]);
+      expect(direct.evidence.resultCount).toBe(1);
+      expect(delegated.result).toEqual(direct.result);
+    }),
 );
 
 it.effect('refuses verified workloads from the wrong source and unverified scopes', () =>

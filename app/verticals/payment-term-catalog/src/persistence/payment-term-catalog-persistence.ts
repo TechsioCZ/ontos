@@ -1,4 +1,4 @@
-import type { OperationalScope, ReadServiceFactory, ScopedRoutineInvocationError } from '@app/core-runtime';
+import type { OperationalScope, ScopedRoutineInvocationError, ScopedRoutineInvoker } from '@app/core-runtime';
 import { OperationContextUnavailable } from '@app/core-runtime';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
@@ -23,11 +23,13 @@ import {
   reconcilePaymentTermRoutine,
   resolvePaymentTermReferenceRoutine,
   retirePaymentTermRoutine,
+  staffIndexPaymentTermsRoutine,
 } from './scoped-routine.ts';
 
 export { PaymentTermCatalogPersistenceConflict, PaymentTermCatalogPersistenceUnavailable } from './errors.ts';
 
-type ScopedTransaction = Parameters<ReadServiceFactory<Readonly<Record<string, never>>>>[0];
+/** The owner transaction the persistence runs on: it only invokes the owner's governed routines. */
+type ScopedTransaction = ScopedRoutineInvoker;
 
 const PaymentTermIdSchema = Schema.String.check(Schema.isUUID()).pipe(Schema.brand('PaymentTermId'));
 const MetadataRevisionSchema = Schema.Finite.check(
@@ -421,3 +423,41 @@ export const paymentTermCatalogPersistenceForScope = (
     }),
   );
 };
+
+/** One Payment Term of the Tenant as the OntOS Search staff index rebuild reads it. */
+export interface PaymentTermStaffIndexSourceRow {
+  readonly definition: StoredPaymentTermDefinition;
+  readonly legalEntityId: string;
+}
+
+/** The tenant-wide owner read the OntOS Search staff index rebuild pages through. */
+export interface PaymentTermStaffIndexSource {
+  /** Up to `limit` Payment Terms of the Tenant after the Payment Term id `after` (all when null), in id order. */
+  readonly page: (
+    after: string | null,
+    limit: number,
+  ) => Effect.Effect<readonly PaymentTermStaffIndexSourceRow[], PaymentTermCatalogPersistenceUnavailable>;
+}
+
+/** Decodes one staff index source row: the term's current definition in its Legal Entity. */
+const decodeStaffIndexRow = ({
+  legal_entity_id: legalEntityId,
+  payload,
+}: typeof staffIndexPaymentTermsRoutine.resultSchema.Type): Effect.Effect<
+  PaymentTermStaffIndexSourceRow,
+  PaymentTermCatalogPersistenceUnavailable
+> =>
+  Schema.decodeUnknownEffect(PaymentTermDefinitionSchema)(payload).pipe(
+    Effect.map((definition) => ({ definition, legalEntityId })),
+    Effect.mapError(unavailable),
+  );
+
+export const paymentTermStaffIndexSourceForTransaction = (
+  transaction: ScopedTransaction,
+): PaymentTermStaffIndexSource => ({
+  page: (after, limit) =>
+    transaction.invoke(staffIndexPaymentTermsRoutine, [after, limit]).pipe(
+      Effect.mapError(unavailable),
+      Effect.flatMap((rows) => Effect.forEach(rows, decodeStaffIndexRow, { concurrency: 1 })),
+    ),
+});

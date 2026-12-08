@@ -6,9 +6,11 @@ import {
   ReadRuntime,
   runAction,
   TrustedPrincipalContextSchema,
+  DATABASE_POOLS,
 } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
+import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
 import { partyRegistryBackendRegistration } from '../../vertical.runtime-declaration.ts';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
@@ -29,6 +31,7 @@ import { addPartyOfficialIdentifierAction } from '../../src/actions/add-party-of
 import { partyOfficialIdentifierHistoryRead } from '../../src/api/party-official-identifier-history.read.ts';
 import { makePartyDatabase } from '../../src/db/client.ts';
 import { partyOfficialIdentifiers } from '../../src/db/schema.ts';
+import { partyStaffIndexUnit } from '../../src/search/party-staff-search-registration.ts';
 import {
   makePartyReconciliationGateway,
   preparePartyReconciliationNative,
@@ -52,8 +55,11 @@ it.layer(nativeServices, { excludeTestServices: true })('original ICO input upgr
         purpose: 'stabilization-1281-party-legacy',
       });
       yield* isolated.migrateCoreSchema();
-      const { executor: admin } = yield* makePartyDatabase(isolated.connections.admin);
-      const { executor: database } = yield* makePartyDatabase(isolated.connections.runtime);
+      const { executor: admin } = yield* makePartyDatabase(isolated.connections.admin, DATABASE_POOLS.operator);
+      const { executor: database } = yield* makePartyDatabase(
+        isolated.connections.runtime,
+        DATABASE_POOLS.ownerPrivate,
+      );
       const [identity] = yield* database.execute<{ readonly database: string }>(
         sql`select current_database() as database`,
         'objects',
@@ -219,7 +225,10 @@ it.layer(nativeServices, { excludeTestServices: true })('original ICO input upgr
         ...fixture.manager,
         legalEntityId: fixture.legalEntityId,
       });
-      const context = yield* Layer.build(fixture.layer);
+      // Party-changing Actions write the Party's OntOS Search staff entry in their transaction.
+      const context = yield* Layer.build(
+        Layer.merge(fixture.layer, CoreSearchStaffWritersLive(partyStaffIndexUnit.writerModuleKey)),
+      );
       const readRuntime = yield* ReadRuntime.pipe(Effect.provideContext(context));
       const partyRef = makePartyRef(fixture.tenantId, partyId);
       const history = () =>

@@ -1,3 +1,5 @@
+import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
+import type { CoreSearchStaffWritersService } from '@app/core-runtime/search/foundation/contracts';
 import { NodeCrypto } from '@effect/platform-node';
 import { Struct, Clock, DateTime, Effect, Option, Predicate, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
@@ -334,7 +336,8 @@ const makeHarness = Effect.fn(function* makeHarness(options: HarnessOptions = {}
         rollbackCount += 1;
       }
       if (sql.includes("current_setting('transaction_isolation')")) {
-        return Effect.succeed([{ isolation: 'read committed' }]);
+        // The governed opener's fence statement also reports the connected role.
+        return Effect.succeed([{ isolation: 'read committed', role: 'ontos_runtime' }]);
       }
       if (sql.includes('pg_advisory_xact_lock_shared')) {
         return Effect.succeed([]);
@@ -352,12 +355,15 @@ const makeHarness = Effect.fn(function* makeHarness(options: HarnessOptions = {}
         );
       }
       if (sql.includes('current_setting')) {
+        // The governed opener's scope read-back also carries the trusted operation time.
         return Effect.succeed([
-          { legal_entity_id: installedLegalEntityId, role: 'ontos_runtime', tenant_id: installedTenantId },
+          {
+            legal_entity_id: installedLegalEntityId,
+            operation_at: new Date('2026-11-30T00:00:00.000Z'),
+            role: 'ontos_runtime',
+            tenant_id: installedTenantId,
+          },
         ]);
-      }
-      if (sql.includes('transaction_timestamp')) {
-        return Effect.succeed([{ operation_at: new Date('2026-11-30T00:00:00.000Z') }]);
       }
       // The shared access fence every Action transaction pins its authority to: one resolved access
       // scope for this tenant/company, locked through the routine and reported Ready, as the production
@@ -447,6 +453,11 @@ const makeHarness = Effect.fn(function* makeHarness(options: HarnessOptions = {}
     serviceResolutionCount += 1;
     return Effect.succeed(persistence);
   };
+  // The registered handlers require the Price Group staff writers; this harness substitutes the
+  // owner persistence itself, so no staff entry is ever written through them.
+  const staffWriters: CoreSearchStaffWritersService = {
+    forTransaction: () => Effect.die('The harness persistence writes no OntOS Search staff entry'),
+  };
   const createRegistration = defineAction(
     createPriceGroupAction.descriptor,
     getActionHandler(createPriceGroupAction),
@@ -488,26 +499,32 @@ const makeHarness = Effect.fn(function* makeHarness(options: HarnessOptions = {}
     principal: typeof legalPrincipal = tenantPrincipal,
     candidate: CreatePriceGroupPayload = createPayload,
   ) =>
-    runtime.runAction({
-      payload: candidate,
-      principal: trustVerifiedGatewayPrincipalContext(principal, approvedComposition.composition.revision),
-      registration: createRegistration,
-      transport: { correlationId: 'create-price-group', idempotencyKey: 'create-dealer' },
-    });
+    runtime
+      .runAction({
+        payload: candidate,
+        principal: trustVerifiedGatewayPrincipalContext(principal, approvedComposition.composition.revision),
+        registration: createRegistration,
+        transport: { correlationId: 'create-price-group', idempotencyKey: 'create-dealer' },
+      })
+      .pipe(Effect.provideService(CoreSearchStaffWriters, staffWriters));
   const runRevision = (candidate: CreatePriceGroupDefinitionRevisionPayload = revisionPayload) =>
-    runtime.runAction({
-      payload: candidate,
-      principal: admittedTenantPrincipal,
-      registration: revisionRegistration,
-      transport: { correlationId: 'revise-price-group', idempotencyKey: 'revise-dealer' },
-    });
+    runtime
+      .runAction({
+        payload: candidate,
+        principal: admittedTenantPrincipal,
+        registration: revisionRegistration,
+        transport: { correlationId: 'revise-price-group', idempotencyKey: 'revise-dealer' },
+      })
+      .pipe(Effect.provideService(CoreSearchStaffWriters, staffWriters));
   const runRetirement = (candidate: RetirePriceGroupPayload = retirementPayload) =>
-    runtime.runAction({
-      payload: candidate,
-      principal: admittedTenantPrincipal,
-      registration: retirementRegistration,
-      transport: { correlationId: 'retire-price-group', idempotencyKey: 'retire-dealer' },
-    });
+    runtime
+      .runAction({
+        payload: candidate,
+        principal: admittedTenantPrincipal,
+        registration: retirementRegistration,
+        transport: { correlationId: 'retire-price-group', idempotencyKey: 'retire-dealer' },
+      })
+      .pipe(Effect.provideService(CoreSearchStaffWriters, staffWriters));
 
   return {
     askedCapabilities: () =>

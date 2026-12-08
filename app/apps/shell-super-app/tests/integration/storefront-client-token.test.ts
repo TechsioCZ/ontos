@@ -5,6 +5,8 @@ import {
   DatabaseConfig,
   applicationCompositionContentRevision,
   validateActiveApplicationCompositionSnapshot,
+  DATABASE_POOLS,
+  CoreDatabasePool,
 } from '@app/core-runtime';
 import { PrincipalIdSchema, TenantIdSchema } from '@app/core-runtime/access/ids';
 import { AuthenticationNamespaceRegistrationSchema } from '@app/core-runtime/auth/external-identity-contracts';
@@ -248,7 +250,10 @@ const publish = Effect.fn('StorefrontClientToken.publish')(function* publishRele
     composition: { ...composition, revision: yield* applicationCompositionContentRevision(composition) },
   });
   const context = yield* Layer.build(
-    CoreDatabaseLive.pipe(Layer.provide(Layer.succeed(DatabaseConfig, accessCase.databases.admin))),
+    CoreDatabaseLive.pipe(
+      Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.operator)),
+      Layer.provide(Layer.succeed(DatabaseConfig, accessCase.databases.admin)),
+    ),
   );
   yield* Context.get(context, CoreDatabase).executor.transaction(
     Effect.fn('StorefrontClientToken.publishInTransaction')(function* publishInTransaction(transaction) {
@@ -981,7 +986,13 @@ const operatorEnrollment = Effect.fn('StorefrontClientToken.operatorEnrollment')
   const shop = world.noWorkload;
   const decision = { operator: 'ops@example.test', principalId: shop.principalId, tenantId: shop.tenantId };
   const context = yield* Layer.build(
-    Layer.merge(NodeCrypto.layer, CoreDatabaseLive.pipe(Layer.provide(Layer.succeed(DatabaseConfig, world.admin)))),
+    Layer.merge(
+      NodeCrypto.layer,
+      CoreDatabaseLive.pipe(
+        Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.operator)),
+        Layer.provide(Layer.succeed(DatabaseConfig, world.admin)),
+      ),
+    ),
   );
   const enroll = (command: Parameters<typeof changeStorefrontClientEnrollment>[1]) =>
     changeStorefrontClientEnrollment(Context.get(context, CoreDatabase).executor, command).pipe(

@@ -1,7 +1,6 @@
 import { CoreSearchResourceRefSchema, TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { catalogSearchRefKey } from '@app/catalog-selection-contracts/catalog-search-member';
 import { coreSearchStableJson } from '@app/core-runtime/search/structured/contracts';
-import { STRUCTURED_UNPINNED_ORDER } from '@app/core-runtime/search/structured/model';
 import type { CoreSearchResourceRef } from '@app/core-runtime';
 import {
   defaultOrdinaryPriority,
@@ -104,8 +103,9 @@ const row = (ref: typeof firstProduct) => {
       sourceRevision: productRevision,
       title: 'Vrtačka',
     },
-    key: { k1: 1, k2: STRUCTURED_UNPINNED_ORDER, k3: '1234', k4: '', k5: ref.resourceId },
+    key: { rowId: ref.resourceId },
     matchedMembers: [],
+    pinned: false,
     protected: false,
     slots: [{ mechanism: 'direct', roles: ['t'] }],
     tier: 'exact_title',
@@ -258,7 +258,6 @@ const codeRow = (
   const hit = {
     ...sourceRow.hit,
     codeMatches: [code],
-    key: { ...sourceRow.hit.key, k1: state === 'current' ? 0 : 1 },
     protected: state === 'current',
   };
   return { hit, witness, witnesses: [...sourceRow.witnesses, witness] as const };
@@ -553,7 +552,7 @@ describe('Commerce discovery retrieval', () => {
       ]);
       expect(yield* adjust('boost', source(secondProduct).ref.resourceId)).toEqual({ kind: 'unavailable' });
       expect(yield* adjust('bury', source(thirdProduct).ref.resourceId)).toEqual({ kind: 'unavailable' });
-      const pinned = { ...typo, hit: { ...typo.hit, key: { ...typo.hit.key, k2: 0 } } };
+      const pinned = { ...typo, hit: { ...typo.hit, pinned: true } };
       const pinnedBatch = yield* toRetrievalBatch({ group, request, rows: [protectedRow, pinned] });
       expect(
         ids(

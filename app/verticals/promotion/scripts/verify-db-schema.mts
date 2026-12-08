@@ -1,4 +1,4 @@
-import { DatabaseConfig, loadDatabaseConnectionPair } from '@app/core-runtime';
+import { DATABASE_POOLS, DatabaseConfig, OwnerDatabasePool, loadDatabaseConnectionPair } from '@app/core-runtime';
 import { sql } from 'drizzle-orm';
 import { getTableConfig } from 'drizzle-orm/pg-core';
 import { Array as EffectArray, Console, Effect, Layer, Order, Schema } from 'effect';
@@ -101,6 +101,7 @@ await Effect.runPromise(
     Effect.provide(
       PromotionDatabaseLive.pipe(
         Layer.provide(PromotionPgClientLive),
+        Layer.provide(Layer.succeed(OwnerDatabasePool, DATABASE_POOLS.operator)),
         Layer.provide(Reactivity.layer),
         Layer.provide(configuration),
       ),

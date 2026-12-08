@@ -1,3 +1,6 @@
+import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
+import { Reactivity } from 'effect/reactivity';
+import { PgClient } from '@effect/sql-pg';
 import { readFileSync, writeSync } from 'node:fs';
 import {
   ActionRuntime,
@@ -8,6 +11,8 @@ import {
   TenantModuleStateServiceLive,
   makeActionRuntimeLive,
   parseDatabaseConfig,
+  DATABASE_POOLS,
+  CoreDatabasePool,
 } from '@app/core-runtime';
 import {
   AccessDecisionLive,
@@ -32,9 +37,11 @@ import { ActionPrincipalVerifierLive } from '../../api/auth/action-principal.ts'
 import {
   GatewayAssertionRedemptionDatabaseLive,
   GatewayAssertionRedemptionLive,
+  gatewayAssertionRedemptionPgClient,
 } from '../../api/auth/gateway-assertion-redemption.ts';
 import { ultramodernApiMarker, ultramodernDeliveryUnit } from '../../shared/ultramodern-build.ts';
 import { commerceMarketCatalogBackendRegistration } from '../../vertical.runtime-declaration.ts';
+import { marketsStaffIndexUnit } from '../../src/search/markets.staff-index.ts';
 import { createMarketAction } from '../../src/actions/create-market.action.ts';
 import { associateStorefrontAction } from '../../src/actions/associate-storefront.action.ts';
 import {
@@ -88,7 +95,10 @@ const main = Effect.scoped(
       yield* unavailable();
     }
     const database = Layer.succeed(DatabaseConfig, configuration);
-    const persistence = CorePersistenceLive.pipe(Layer.provide(database));
+    const persistence = CorePersistenceLive.pipe(
+      Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
+      Layer.provide(database),
+    );
     const states = TenantModuleStateServiceLive.pipe(Layer.provide(persistence));
     const gate = ModuleStateGateLive.pipe(Layer.provide(states));
     const gateway = ModuleEntrypointGatewayLive.pipe(Layer.provide(gate));
@@ -107,11 +117,17 @@ const main = Effect.scoped(
       ),
       Layer.provide(persistence),
       Layer.provide(ActionPrincipalVerifierLive),
+      // The Market actions write the staff search index in their own transaction.
+      Layer.provideMerge(CoreSearchStaffWritersLive(marketsStaffIndexUnit.writerModuleKey)),
     );
     const live = Layer.mergeAll(
       actions,
       ActionPrincipalVerifierLive,
-      GatewayAssertionRedemptionLive.pipe(Layer.provide(GatewayAssertionRedemptionDatabaseLive)),
+      GatewayAssertionRedemptionLive.pipe(
+        Layer.provide(GatewayAssertionRedemptionDatabaseLive),
+        Layer.provide(PgClient.layerFrom(gatewayAssertionRedemptionPgClient)),
+        Layer.provide(Reactivity.layer),
+      ),
     ).pipe(
       Layer.provide(database),
       Layer.provide(

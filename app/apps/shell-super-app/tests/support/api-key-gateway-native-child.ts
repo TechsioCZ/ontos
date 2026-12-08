@@ -13,7 +13,9 @@ import { issueApiKeyGatewayContext } from '@app/shared-contracts/server/gateway-
 import { dispatchEffectBffRequest } from '@modern-js/bff-effect/effect-edge';
 
 import {
+  CoreDatabasePool,
   CorePersistenceLive,
+  DATABASE_POOLS,
   GatewayScopeGrantRegistrarLive,
   DatabaseConfig,
   DatabaseConfigLive,
@@ -50,6 +52,7 @@ import {
   Stream,
   Tracer,
 } from 'effect';
+import { Reactivity } from 'effect/reactivity';
 import { SecureRandom } from 'effect/crypto';
 import { Socket } from 'effect/socket';
 import { FetchHttpClient, HttpClientError, HttpServer, HttpServerRequest, HttpServerResponse } from 'effect/http';
@@ -415,7 +418,10 @@ const serve = Effect.scoped(
     const configuration = yield* loadAuthConfig({ envPath: '/dev/null' });
     yield* startupStage('creating_authentication');
     const database = yield* makeAuthDatabase(configuration);
-    const core = CorePersistenceLive.pipe(Layer.provide(Layer.succeed(DatabaseConfig, connections.runtime)));
+    const core = CorePersistenceLive.pipe(
+      Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
+      Layer.provide(Layer.succeed(DatabaseConfig, connections.runtime)),
+    );
     const resolver = yield* Layer.build(
       PrincipalResolverLive({ authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID }).pipe(Layer.provide(core)),
     );
@@ -516,7 +522,11 @@ const serve = Effect.scoped(
     const setupKeyBound = yield* Ref.make(false);
     const selectedCookies = new Map<string, string>();
     yield* startupStage('composing_runtime');
-    const runtimeCore = CorePersistenceLive.pipe(Layer.provide(DatabaseConfigLive));
+    const runtimeCore = CorePersistenceLive.pipe(
+      Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
+      Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.shellRuntime)),
+      Layer.provide(DatabaseConfigLive),
+    );
     const runtimeResolver = PrincipalResolverLive({
       authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
     }).pipe(Layer.provide(runtimeCore));
@@ -528,7 +538,7 @@ const serve = Effect.scoped(
     );
     const issuer = GatewayIssuerLive.pipe(
       Layer.provide(ShellInstalledModuleCatalogLive.pipe(Layer.provide(composition))),
-      Layer.provide(GatewayScopeGrantRegistrarLive),
+      Layer.provide(GatewayScopeGrantRegistrarLive.pipe(Layer.provide(Reactivity.layer))),
     );
     // The child scripts one access gate for the fixture's own manager journey: a scripted ALLOW, and the
     // tenant's own companies for the company question.

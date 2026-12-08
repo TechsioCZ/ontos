@@ -8,6 +8,7 @@ import {
   CoreSearchStructuredProfileSchema,
   coreSearchStableDigest,
   coreSearchStableJson,
+  coreSearchStructuredCursorAfter,
   coreSearchStructuredProfileFingerprint,
 } from '@app/core-runtime/search/structured/contracts';
 import { ProductRefSchema } from '@app/catalog-selection-contracts/resources/product';
@@ -20,7 +21,6 @@ import {
   RetrievalGroupSchema,
   RetrievalHardPredicateSchema,
 } from '@app/core-runtime/search/retrieval/contracts';
-import { STRUCTURED_UNPINNED_ORDER } from '@app/core-runtime/search/structured/model';
 import type { CoreSearchStructuredHit } from '@app/core-runtime/search/structured/contracts';
 import type { StructuredSourceWitness } from '../../src/query/j-consumer/evidence.ts';
 import { structuredMatchEvidence } from '../../src/query/j-consumer/evidence.ts';
@@ -107,6 +107,7 @@ const makeGuest = (guestTuple: GuestTuple, guestBasisKey: string) =>
         marketDefinitionRevisionId: legalEntityId,
         registryOwnerRevision: '1',
       },
+      storefrontApplicationId: legalEntityId,
       tuple: guestTuple,
     },
     nextApplicabilityBoundary: DateTime.formatIso(at(2000)),
@@ -616,8 +617,9 @@ const makeRow = (ref: typeof firstRef) => {
   const hit: CoreSearchStructuredHit = {
     codeMatches: [],
     document: { archived: false, facets: [], metadata: [], ref, sourceRevision: revision, title: 'Vrtačka' },
-    key: { k1: 1, k2: STRUCTURED_UNPINNED_ORDER, k3: '1234', k4: '', k5: ref.resourceId },
+    key: { rowId: ref.resourceId },
     matchedMembers: [],
+    pinned: false,
     protected: false,
     slots: [{ mechanism: 'direct', roles: ['t'] }],
     tier: 'exact_title',
@@ -754,7 +756,7 @@ it.effect('certifies two ordered distinct Products and fails closed on each loca
           },
         },
       },
-      { ...nonempty, page: { ...nonempty.page, next: { ...basis, key: second.hit.key, version: 1 as const } } },
+      { ...nonempty, page: { ...nonempty.page, next: coreSearchStructuredCursorAfter(basis, second.hit.key) } },
       { ...nonempty, members: [first.member] },
       withFirstMember({
         ...first.member,
@@ -949,7 +951,7 @@ const makeClassificationDocument = Effect.fn('Test.buildClassificationDocument')
   const profile = Schema.decodeUnknownSync(CoreSearchStructuredProfileSchema)({
     analyzer: { kind: 'none' },
     exactTitle: true,
-    formatVersion: 1,
+    formatVersion: 2,
     language: locale,
     metrics: ['price'],
     roles: [{ key: 't', typo: false, weightClass: 'A' }],

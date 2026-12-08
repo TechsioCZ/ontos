@@ -17,6 +17,7 @@ import { expect, it } from 'effect-rstest';
 import {
   GatewayAssertionRedemptionDatabaseLive,
   GatewayAssertionRedemptionLive,
+  gatewayAssertionRedemptionPgClient,
 } from '../../src/auth/gateway-assertion-redemption-runtime.ts';
 
 class RedemptionNativeSetupFailed extends Schema.TaggedError<RedemptionNativeSetupFailed>()(
@@ -62,6 +63,8 @@ const fixture = Effect.fn('payment-term-catalog.RedemptionNative.fixture')(funct
     const services = yield* Layer.build(
       GatewayAssertionRedemptionLive.pipe(
         Layer.provide(GatewayAssertionRedemptionDatabaseLive),
+        Layer.provide(PgClient.layerFrom(gatewayAssertionRedemptionPgClient)),
+        Layer.provide(Reactivity.layer),
         Layer.provide(Layer.succeed(DatabaseConfig, isolated.connections.runtime)),
       ),
     );
@@ -160,11 +163,13 @@ it.layer(services, { excludeTestServices: true })('Payment Term Catalog durable 
             if (Result.isFailure(replay)) {
               expect(Schema.is(GatewayAssertionReplayError)(replay.failure)).toBe(true);
             }
-            yield* restarted.consume({ ...input, audience: 'other-owned-audience' });
+            // Another audience's assertion is never redeemed by this owner and leaves no ledger row.
+            const foreign = yield* restarted.consume({ ...input, audience: 'other-owned-audience' }).pipe(Effect.flip);
+            expect(Schema.is(GatewayAssertionReplayError)(foreign)).toBe(true);
             const rows = yield* test.runtime.unsafe(
               'select audience from payment_term_catalog.gateway_assertion_redemptions order by audience',
             );
-            expect(rows).toHaveLength(2);
+            expect(rows).toHaveLength(1);
 
             // Expired input is rejected before any cleanup runs; the next accepted redemption
             // removes only the expired identity and leaves the live ones above untouched.

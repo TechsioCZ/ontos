@@ -12,6 +12,8 @@ import {
   ContextAccessLive,
   CorePersistenceLive,
   DatabaseConfigLive,
+  DATABASE_POOLS,
+  CoreDatabasePool,
 } from '@app/core-runtime';
 import { environmentTestAccessTarget, grantTestTenantRoleAccess } from '@app/core-runtime/testing/tenant-access';
 import { ResendEmailDeliveryConfig } from '@app/email-delivery/resend';
@@ -266,7 +268,9 @@ const preparationAuthorityLive = Effect.fnUntraced(function* preparationAuthorit
   const transactionRunnerLive = CommerceEnrollmentOwnerTransactionRunnerLive.pipe(
     Layer.provide(
       ActionAuthorizationPreflightDatabaseLive.pipe(
-        Layer.provideMerge(CorePersistenceLive),
+        Layer.provideMerge(
+          CorePersistenceLive.pipe(Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest))),
+        ),
         Layer.provide(DatabaseConfigLive),
       ),
     ),
@@ -433,7 +437,9 @@ const continuationLive = Effect.fnUntraced(function* continuationLive(
   const transactionRunnerLive = CommerceEnrollmentOwnerTransactionRunnerLive.pipe(
     Layer.provide(
       ActionAuthorizationPreflightDatabaseLive.pipe(
-        Layer.provideMerge(CorePersistenceLive),
+        Layer.provideMerge(
+          CorePersistenceLive.pipe(Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest))),
+        ),
         Layer.provide(DatabaseConfigLive),
       ),
     ),
@@ -1879,7 +1885,7 @@ interface GovernedStartSubject {
  */
 const seedGovernedStartSubject = Effect.fnUntraced(function* seedGovernedStartSubject(tenantId: string) {
   const connections = yield* loadDatabaseConnectionPair();
-  const admin = yield* makeCoreDatabase(connections.admin);
+  const admin = yield* makeCoreDatabase(connections.admin, DATABASE_POOLS.operator);
   const subject: GovernedStartSubject = {
     authBindingId: randomUUID(),
     legalEntityId: randomUUID(),
@@ -1977,7 +1983,7 @@ const seedSecondGovernedStartPrincipal = Effect.fnUntraced(function* seedSecondG
   legalEntityId: string,
 ) {
   const connections = yield* loadDatabaseConnectionPair();
-  const admin = yield* makeCoreDatabase(connections.admin);
+  const admin = yield* makeCoreDatabase(connections.admin, DATABASE_POOLS.operator);
   const subject: GovernedStartSubject = {
     authBindingId: randomUUID(),
     legalEntityId,

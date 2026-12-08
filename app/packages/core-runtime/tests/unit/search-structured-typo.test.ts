@@ -5,7 +5,12 @@ import { MorphologyIdentitySchema } from '../../src/search/lexical/contracts.ts'
 import type { LexicalPolicy } from '../../src/search/lexical/contracts.ts';
 import { typoBudget } from '../../src/search/lexical/match.ts';
 import { boundedLexicalEditDistance, tokenizeLexicalText } from '../../src/search/lexical/text.ts';
-import type { MorphologyLexicon, TypoCandidate, TypoCandidateSource } from '../../src/search/structured/model.ts';
+import type {
+  MorphologyLexicon,
+  TypoCandidate,
+  TypoCandidateSource,
+  TypoPublicCandidateSource,
+} from '../../src/search/structured/model.ts';
 import {
   countTypoTerms,
   diffTypoTerms,
@@ -23,6 +28,7 @@ import {
 } from '../../src/search/structured/typo.ts';
 
 const scopeId = '7';
+type PublicTypoSource = Extract<TypoCandidateSource, { readonly mode: 'public' }>;
 const policy: LexicalPolicy = {
   morphology: { kind: 'disabled' },
   prefix: true,
@@ -44,13 +50,14 @@ const makeSource = (scope: string, vocabulary: ReadonlyMap<string, number>) => {
     rows
       .filter((row) => keys.some((key) => row.keys.has(key)))
       .map(({ documentFrequency, term }): TypoCandidate => ({ documentFrequency, term }));
-  const source: TypoCandidateSource = {
+  const lookup: TypoPublicCandidateSource = {
     lookup: (keys) =>
       Effect.sync(() => {
         calls.push(keys);
         return matching(keys);
       }),
   };
+  const source: PublicTypoSource = { mode: 'public', source: lookup };
   return { calls, source };
 };
 
@@ -114,19 +121,29 @@ it('bounds long probes by the delete keys of their first 32 code points', () => 
   expect(isTypoProbeToken(distinct(32), 0)).toBe(false);
 });
 
-it('derives a scope-salted signed int64 key from sha256', () => {
-  // Reference values: first 8 bytes, big-endian signed, of sha256(scope + U+0000 + text).
-  expect(typoDeleteKey(scopeId, 'mleko')).toBe(-4_472_471_893_009_505_582n);
-  expect(typoDeleteKey(scopeId, 'žluťoučký')).toBe(4_488_318_282_792_728_850n);
-  expect(typoDeleteKey(scopeId, 'cokolada')).toBe(2_679_121_901_756_748_120n);
-  expect(typoDeleteKey(scopeId, 'mlko')).toBe(7_027_694_805_019_510_449n);
-  expect(typoDeleteKey(scopeId, 'a')).toBe(349_140_216_504_465_869n);
-  expect(typoDeleteKey(scopeId, 'kava')).toBe(-8_150_222_723_273_926_064n);
+it('derives a scope-salted signed int64 key with FNV-1a', () => {
+  // Reference values of an independent implementation (Python, arbitrary-precision integers) that
+  // reproduces the published FNV-1a 64 vectors: signed int64 of fnv1a64(UTF-8(scope + U+0000 + text)).
+  expect(typoDeleteKey(scopeId, 'mleko')).toBe(1_363_087_121_527_405_244n);
+  expect(typoDeleteKey(scopeId, 'žluťoučký')).toBe(3_635_706_544_173_499_280n);
+  expect(typoDeleteKey(scopeId, 'cokolada')).toBe(6_207_575_971_462_942_014n);
+  expect(typoDeleteKey(scopeId, 'mlko')).toBe(-1_026_539_804_946_724_427n);
+  expect(typoDeleteKey(scopeId, 'a')).toBe(3_798_946_917_712_832_409n);
+  expect(typoDeleteKey(scopeId, 'kava')).toBe(-4_898_508_693_723_100_037n);
+  expect(typoDeleteKey(scopeId, '')).toBe(572_509_140_609_700_834n);
+  expect(typoDeleteKey(scopeId, 'a\u{1F600}b')).toBe(-7_610_073_899_324_370_702n);
   // The same string in another slice has another key.
-  expect(typoDeleteKey('8', 'mleko')).toBe(5_835_365_002_012_894_751n);
+  expect(typoDeleteKey('8', 'mleko')).toBe(6_476_905_671_978_819_149n);
   // The separator keeps scope 1 + "2xxxx" apart from scope 12 + "xxxx".
-  expect(typoDeleteKey('1', '2xxxx')).toBe(6_425_323_484_957_959_939n);
-  expect(typoDeleteKey('12', 'xxxx')).toBe(-7_846_415_380_926_138_708n);
+  expect(typoDeleteKey('1', '2xxxx')).toBe(6_417_107_248_195_951_282n);
+  expect(typoDeleteKey('12', 'xxxx')).toBe(-8_320_241_060_308_930_434n);
+  // The write side and the query side derive the same keys.
+  const written = typoDeleteStrings('mleko', 1).map((text) => typoDeleteKey(scopeId, text));
+  expect(typoIndexKeys(scopeId, 'mleko')).toEqual(written);
+  expect(typoQueryKeys(scopeId, 'mleko', 1)).toEqual(written);
+  // No key of one scope's term is a key of the same term in another scope.
+  const other = new Set(typoIndexKeys('8', 'cokolada'));
+  expect(typoIndexKeys(scopeId, 'cokolada').filter((key) => other.has(key))).toEqual([]);
 });
 
 const alphabet = ['a', 'b', 'c'];
@@ -324,6 +341,62 @@ it('verifies distance, drops exceptions and dead terms, and ranks by distance, f
     }),
   ).toEqual([]);
 });
+
+const selectMleko = (exceptions: ReadonlySet<string>) =>
+  selectTypoTerms({
+    budget: 1,
+    candidates: [{ documentFrequency: 5, term: 'mleka' }],
+    exceptions,
+    normalized: 'mleko',
+    prefix: false,
+  });
+
+it('gives a protected original no correction, even when the caller passes a budget', () => {
+  expect(selectMleko(new Set(['mleko']))).toEqual([]);
+  // Without the exception the live candidate qualifies.
+  expect(selectMleko(none)).toEqual([{ distance: 1, documentFrequency: 5, term: 'mleka' }]);
+});
+
+it.effect('rejects a key collision by exact distance and keeps the winners', () =>
+  Effect.gen(function* collisions() {
+    const { source } = makeSource(
+      scopeId,
+      new Map([
+        ['mleka', 4],
+        ['mleku', 2],
+      ]),
+    );
+    // A collision answers far terms for the probe keys, however frequent.
+    const colliding: PublicTypoSource = {
+      mode: 'public',
+      source: {
+        lookup: (keys) =>
+          source.source
+            .lookup(keys)
+            .pipe(
+              Effect.map((candidates) => [
+                ...candidates,
+                { documentFrequency: 999, term: 'kolac' },
+                { documentFrequency: 999, term: 'mlekarna' },
+              ]),
+            ),
+      },
+    };
+    const run = (typo: PublicTypoSource) =>
+      expandTypoTokens({ exceptions: none, policy, scopeId, source: typo, tokens: tokensOf('mleko') });
+    const winners = [
+      {
+        terms: [
+          { distance: 1, documentFrequency: 4, term: 'mleka' },
+          { distance: 1, documentFrequency: 2, term: 'mleku' },
+        ],
+        token: 'mleko',
+      },
+    ];
+    expect(yield* run(source)).toEqual(winners);
+    expect(yield* run(colliding)).toEqual(winners);
+  }),
+);
 
 it('ranks distance before frequency, code points before UTF-16 units, and caps at six', () => {
   // Distances in order: 2, 1, 1 (supplementary), 1 (BMP above the surrogates), 1, 1, 2, 2.

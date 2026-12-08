@@ -1,21 +1,31 @@
-import { catalogSearchRefKey } from '@app/catalog-selection-contracts/catalog-search-member';
-import { CatalogRevisionNumberSchema } from '@app/catalog-selection-contracts/catalog-resource-reference';
+import type { CatalogSearchRefIdentity } from '@app/catalog-selection-contracts/catalog-search-member';
+import { CoreSearchResourceRefSchema } from '@app/core-runtime';
 import type { CoreSearchResourceRef } from '@app/core-runtime';
-import { CURRENT_EXACT_CODE, EXACT_PUBLIC_TITLE, HISTORICAL_CODE } from '@app/core-runtime/search/retrieval/contracts';
-import type {
-  RetrievalEvidence,
-  RetrievalSourceBasis,
+import {
+  CURRENT_EXACT_CODE,
+  EXACT_PUBLIC_TITLE,
+  HISTORICAL_CODE,
   OWNER_SOURCE,
+  RetrievalSourceBasisSchema,
 } from '@app/core-runtime/search/retrieval/contracts';
+import type { RetrievalEvidence, RetrievalSourceBasis } from '@app/core-runtime/search/retrieval/contracts';
 import type { MergedRetrievalHit } from '@app/core-runtime/search/retrieval/merge';
-import { coreSearchStableJson } from '@app/core-runtime/search/structured/contracts';
-import type { CoreSearchStructuredHit } from '@app/core-runtime/search/structured/contracts';
+import { coreSearchStableDigest, coreSearchStableJson } from '@app/core-runtime/search/structured/contracts';
+import type {
+  CoreSearchStructuredHit,
+  CoreSearchStructuredOccurrenceDecision,
+} from '@app/core-runtime/search/structured/contracts';
 import { Match, Option, Schema } from 'effect';
 
 import { MatchReasonFieldKindSchema } from '../../../shared/domain/match-reasons.ts';
+import { decodeDiscoveryCodeMatch, decodeDiscoveryOccurrence } from '../../projection/document/evidence.ts';
+import type {
+  DiscoveryCodeBinding,
+  DiscoveryCodeOccurrence,
+  DiscoveryTextOccurrence,
+} from '../../projection/document/evidence.ts';
 import {
   CommerceSearchCatalogTargetSchema,
-  CommerceSearchPackageDefinitionRefSchema,
   DiscoveryCatalogVariantRefSchema,
 } from '../../../shared/domain/target-hint.ts';
 import type { CommerceSearchCatalogTarget } from '../../../shared/domain/target-hint.ts';
@@ -43,94 +53,57 @@ export interface StructuredSourceWitness {
   readonly productRef: CoreSearchResourceRef;
 }
 
-const packageFields = {
-  contentRevision: CatalogRevisionNumberSchema,
-  definitionRef: CommerceSearchPackageDefinitionRefSchema,
-};
-const decodeCodeTarget = Schema.decodeUnknownOption(
-  Schema.fromJsonString(
-    Schema.Struct({
-      display: Schema.Boolean,
-      target: Schema.Union([
-        Schema.Struct({ kind: Schema.Literal('VARIANT'), variantRef: DiscoveryCatalogVariantRefSchema }),
-        Schema.Struct({ ...packageFields, kind: Schema.Literal('PACKAGE_LEVEL') }),
-        Schema.Struct({
-          ...packageFields,
-          kind: Schema.Literal('PACKAGE_OPTION'),
-          roleRevision: CatalogRevisionNumberSchema,
-        }),
-      ]),
-    }),
-  ),
-  QUERY_PARSE_OPTIONS,
-);
 const decodeMember = Schema.decodeUnknownOption(DiscoveryCatalogVariantRefSchema, QUERY_PARSE_OPTIONS);
+const decodePublicTarget = Schema.decodeUnknownOption(CommerceSearchCatalogTargetSchema, QUERY_PARSE_OPTIONS);
 
+/** A matched code bound to its recorded Variant and its original target in the public vocabulary. */
 interface CodeBinding {
   readonly attributedRef: { readonly [Key in keyof CoreSearchResourceRef]: string };
+  /** Whether the original target may be shown; independent of the code's own grants. */
   readonly display: boolean;
   readonly target: CommerceSearchCatalogTarget;
   readonly variantRef: typeof DiscoveryCatalogVariantRefSchema.Type;
 }
 
-const displayMatchesMember = (display: boolean, visibility: string) => display === (visibility === 'display');
+const publicTargetOf = ({ member, target }: DiscoveryCodeBinding) =>
+  Match.value(target).pipe(
+    Match.discriminatorsExhaustive('kind')({
+      PACKAGE_LEVEL: ({ definitionRef }) => ({ kind: 'package_level', packageDefinitionRef: definitionRef }),
+      PACKAGE_OPTION: ({ definitionRef }) => ({
+        kind: 'package_option',
+        packageDefinitionRef: definitionRef,
+        variantRef: member.ref,
+      }),
+      VARIANT: ({ variantRef }) => ({ kind: 'variant', variantRef }),
+    }),
+  );
 
-type EncodedCodeTarget = NonNullable<
-  ReturnType<typeof decodeCodeTarget> extends Option.Option<infer T> ? T : never
->['target'];
-const bindPackageTarget = (
-  codeKind: string,
-  target: Exclude<EncodedCodeTarget, { kind: 'VARIANT' }>,
-  variantRef: CodeBinding['variantRef'],
-  display: boolean,
-): CodeBinding | undefined => {
-  const packageDefinitionRef = target.definitionRef;
-  if (packageDefinitionRef.tenantId !== variantRef.tenantId) {
-    return undefined;
-  }
-  if (target.kind === 'PACKAGE_OPTION' && codeKind === 'sku') {
-    return {
-      attributedRef: packageDefinitionRef,
-      display,
-      target: { kind: 'package_option', packageDefinitionRef, variantRef } as const,
-      variantRef,
-    };
-  }
-  return target.kind === 'PACKAGE_LEVEL' && codeKind === 'gtin'
-    ? {
-        attributedRef: packageDefinitionRef,
-        display,
-        target: { kind: 'package_level', packageDefinitionRef } as const,
-        variantRef,
-      }
-    : undefined;
-};
-
-export const structuredCodeTarget = (code: CoreSearchStructuredHit['codeMatches'][number]): CodeBinding | undefined => {
-  const [visibility, tenantId, moduleId, resourceType, resourceId, ...rest] = code.member?.split('/') ?? [];
-  const member = decodeMember({ moduleId, resourceId, resourceType, tenantId });
-  const encoded = decodeCodeTarget(code.target);
-  if (
-    rest.length !== 0 ||
-    (visibility !== 'display' && visibility !== 'internal') ||
-    Option.isNone(member) ||
-    Option.isNone(encoded)
-  ) {
-    return undefined;
-  }
-  const variantRef = member.value;
-  const { display, target } = encoded.value;
-  if ((display && visibility !== 'display') || (code.state === 'historical' && (!display || code.kind !== 'sku'))) {
-    return undefined;
-  }
-  if (target.kind === 'VARIANT') {
-    return catalogSearchRefKey(target.variantRef) === catalogSearchRefKey(variantRef) &&
-      displayMatchesMember(display, visibility)
-      ? { attributedRef: variantRef, display, target: { kind: 'variant', variantRef } as const, variantRef }
-      : undefined;
-  }
-  return bindPackageTarget(code.kind, target, variantRef, display);
-};
+/**
+ * The binding of a code match of the discovery document of `productRef`, read with the
+ * projection's one code decoder (`decodeDiscoveryCodeMatch`): its recorded Variant, its original
+ * typed target and whether that target may be shown.
+ */
+export const structuredCodeTarget = (
+  code: CoreSearchStructuredHit['codeMatches'][number],
+  productRef: CatalogSearchRefIdentity,
+): CodeBinding | undefined =>
+  Option.getOrUndefined(
+    decodeDiscoveryCodeMatch(code, productRef).pipe(
+      Option.flatMap((binding) =>
+        Option.all({
+          target: decodePublicTarget(publicTargetOf(binding)),
+          variantRef: decodeMember(binding.member.ref),
+        }).pipe(
+          Option.map(({ target, variantRef }) => ({
+            attributedRef: binding.attributedRef,
+            display: binding.targetDisplay,
+            target,
+            variantRef,
+          })),
+        ),
+      ),
+    ),
+  );
 
 export interface VerifiedCodeTarget {
   readonly display: boolean;
@@ -147,7 +120,7 @@ const codeEvidence = (
 ): RetrievalEvidence | undefined => {
   const { ref } = hit.document;
   const { attributedRef, code } = match;
-  const binding = structuredCodeTarget(code);
+  const binding = structuredCodeTarget(code, ref);
   if (
     binding === undefined ||
     binding.variantRef.tenantId !== ref.tenantId ||
@@ -195,6 +168,192 @@ export const structuredMatchEvidence = (
   return codeEvidence(hit, witness, match);
 };
 
+const matchUse = 'MATCH';
+const nonlinguistic = 'und';
+const unique = 'unique';
+const decodeRef = Schema.decodeUnknownOption(CoreSearchResourceRefSchema, QUERY_PARSE_OPTIONS);
+const decodeRepresentationId = Schema.decodeUnknownOption(
+  RetrievalSourceBasisSchema.fields.representationId,
+  QUERY_PARSE_OPTIONS,
+);
+const decodeRevision = Schema.decodeUnknownOption(RetrievalSourceBasisSchema.fields.revision, QUERY_PARSE_OPTIONS);
+
+/** The owner basis of one matched Catalog fact; the representation is the owner field itself. */
+const sourceBasis = (
+  ref: CoreSearchResourceRef,
+  revision: number,
+  field: string,
+  locale: string,
+  definitionRef?: CatalogSearchRefIdentity,
+): Option.Option<StructuredSourceWitness['basis']> =>
+  Option.all({
+    id: decodeRepresentationId(
+      definitionRef === undefined
+        ? `${discoveryRefKey(ref)}:${field}`
+        : coreSearchStableDigest([ref, field, definitionRef]),
+    ),
+    parsed: decodeRevision(String(revision)),
+  }).pipe(
+    Option.map(({ id, parsed }) => ({
+      field,
+      locale,
+      origin: OWNER_SOURCE,
+      ref,
+      representationId: id,
+      representationRevision: parsed,
+      revision: parsed,
+      use: matchUse,
+    })),
+  );
+
+type MemberOccurrence = NonNullable<DiscoveryTextOccurrence['member']>;
+
+/** One page row's attested match: its witness, whether it may be shown, its member locus and code binding. */
+export interface StructuredMatchObservation {
+  readonly binding?: CodeBinding;
+  readonly display: boolean;
+  readonly locus: { readonly level?: 'member'; readonly variantRef?: MemberOccurrence['ref'] };
+  readonly witness: StructuredSourceWitness;
+}
+
+const memberLocus = (member: MemberOccurrence | undefined): StructuredMatchObservation['locus'] => {
+  if (member === undefined) {
+    return {};
+  }
+  return member.display ? { variantRef: member.ref } : { level: 'member' };
+};
+
+const uniqueOccurrence = <Kind extends 'code' | 'text'>(
+  hit: CoreSearchStructuredHit,
+  decision: CoreSearchStructuredOccurrenceDecision | undefined,
+  kind: Kind,
+): Option.Option<Extract<DiscoveryCodeOccurrence | DiscoveryTextOccurrence, { readonly kind: Kind }>> =>
+  decision?.kind === unique
+    ? decodeDiscoveryOccurrence(decision.occurrence, hit.document.ref).pipe(
+        Option.filter(
+          (occurrence): occurrence is Extract<DiscoveryCodeOccurrence | DiscoveryTextOccurrence, { kind: Kind }> =>
+            occurrence.kind === kind,
+        ),
+      )
+    : Option.none();
+
+/** The text fact Core decided for one role of a slot over every qualifying occurrence of that role; ambiguity is no witness. */
+const textObservation = (
+  hit: CoreSearchStructuredHit,
+  documentRevision: string,
+  slot: number,
+  role: string,
+  decision: CoreSearchStructuredOccurrenceDecision | undefined,
+): Option.Option<StructuredMatchObservation> =>
+  uniqueOccurrence(hit, decision, 'text').pipe(
+    Option.filter((text) => text.role === role),
+    Option.flatMap((text) =>
+      Option.all({
+        basis: decodeRef(text.ownerRef).pipe(
+          Option.flatMap((owner) =>
+            sourceBasis(owner, text.revision, text.field.kind, text.locale ?? nonlinguistic, text.definitionRef),
+          ),
+        ),
+        subject: decodeRef(text.member?.ref ?? hit.document.ref),
+      }).pipe(
+        Option.map(({ basis, subject }) => ({
+          display: text.display,
+          locus: memberLocus(text.member),
+          witness: {
+            basis,
+            coherentSubject: subject,
+            documentRevision,
+            match: { kind: lexical, role, slot },
+            productRef: hit.document.ref,
+          },
+        })),
+      ),
+    ),
+  );
+
+/** One observation per role of a slot, from the decision Core made for that role; a slot without them is undisclosed. */
+const slotObservations = (
+  hit: CoreSearchStructuredHit,
+  documentRevision: string,
+  slot: number,
+  { occurrences, roles }: NonNullable<CoreSearchStructuredHit['slots']>[number],
+): readonly Option.Option<StructuredMatchObservation>[] =>
+  occurrences?.length === roles.length
+    ? roles.map((role, index) => textObservation(hit, documentRevision, slot, role, occurrences[index]))
+    : [Option.none()];
+
+/**
+ * The code Core decided over the occurrences behind every code match; it must be exactly one match
+ * and Catalog must grant the code MATCH. A code found by its LOOKUP grant alone keeps the hit but is
+ * never a witness, a reason or a target hint.
+ */
+const codeObservation = (
+  hit: CoreSearchStructuredHit,
+  documentRevision: string,
+): Option.Option<StructuredMatchObservation> => {
+  const { codeOccurrence } = hit;
+  const target = codeOccurrence?.kind === unique ? codeOccurrence.occurrence.target : undefined;
+  return uniqueOccurrence(hit, codeOccurrence, 'code').pipe(
+    Option.filter(({ reasonEligible }) => reasonEligible),
+    Option.flatMap((decoded) => {
+      const [code, other] = hit.codeMatches.filter(
+        (match) =>
+          target?.kind === 'code' &&
+          match.kind === target.code.kind &&
+          match.state === target.code.state &&
+          match.target === target.code.target &&
+          match.member === decoded.member.key,
+      );
+      const binding = code === undefined ? undefined : structuredCodeTarget(code, hit.document.ref);
+      return code === undefined ||
+        other !== undefined ||
+        binding === undefined ||
+        discoveryRefKey(binding.attributedRef) !== discoveryRefKey(decoded.attributedRef)
+        ? Option.none()
+        : Option.all({
+            owner: decodeRef(binding.attributedRef),
+            subject: decodeRef(decoded.member.ref),
+          }).pipe(
+            Option.flatMap(({ owner, subject }) =>
+              sourceBasis(owner, decoded.revision, code.kind, nonlinguistic).pipe(
+                Option.map((basis): StructuredMatchObservation => ({
+                  binding,
+                  display: decoded.display,
+                  locus: {},
+                  witness: {
+                    basis,
+                    coherentSubject: subject,
+                    documentRevision,
+                    match: { attributedRef: owner, code, kind: 'code' },
+                    productRef: hit.document.ref,
+                  },
+                })),
+              ),
+            ),
+          );
+    }),
+  );
+};
+
+/**
+ * The attested matches of one page row, read from the occurrence evidence Core returns for page
+ * rows only: one entry per role of every lexical slot and one for the code matches. `none` is a
+ * match whose source is ambiguous, undeclared, not a reason or not one the Commerce projection
+ * writes; it is never disclosed.
+ */
+export const structuredHitObservations = (
+  hit: CoreSearchStructuredHit,
+): readonly Option.Option<StructuredMatchObservation>[] => {
+  const revision = hit.document.sourceRevision;
+  if (revision === undefined) {
+    return [...(hit.slots ?? []).map(() => Option.none()), ...(hit.codeMatches.length === 0 ? [] : [Option.none()])];
+  }
+  return [
+    ...(hit.slots ?? []).flatMap((slot, index) => slotObservations(hit, revision, index, slot)),
+    ...(hit.codeMatches.length === 0 ? [] : [codeObservation(hit, revision)]),
+  ];
+};
+
 /** Matching a source does not itself permit revealing it. */
 export interface PublicMatchGrant {
   readonly evidence: RetrievalEvidence;
@@ -204,14 +363,13 @@ export interface PublicMatchGrant {
 }
 
 const isPublicField = Schema.is(MatchReasonFieldKindSchema);
-const decodeTarget = Schema.decodeUnknownOption(CommerceSearchCatalogTargetSchema, QUERY_PARSE_OPTIONS);
 
 const publicTarget = (
   hit: DiscoveryEvidenceHit,
   evidence: RetrievalEvidence,
   target: PublicMatchGrant['target'],
 ): Option.Option<CommerceSearchCatalogTarget> => {
-  const decoded = decodeTarget(target);
+  const decoded = decodePublicTarget(target);
   if (Option.isNone(decoded)) {
     return Option.none();
   }

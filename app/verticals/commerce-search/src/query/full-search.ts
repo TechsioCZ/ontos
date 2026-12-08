@@ -162,7 +162,7 @@ export const runFullSearch: <E, R, GroupError = never, GroupEnv = never>(
       return yield* mapDiscoveryOutcome(intent, result);
     }
     const observation = readVerifiedDiscoveryPage(result.verifiedPage);
-    const hits = yield* assembleProducts(observation, input.include.matchedMembers);
+    const hits = yield* assembleProducts(observation);
     const response = yield* mapDiscoveryOutcome(intent, {
       categories: categoryResult,
       content: contentResult,

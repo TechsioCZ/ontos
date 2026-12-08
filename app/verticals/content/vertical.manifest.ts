@@ -55,6 +55,9 @@ const storefrontCurrentRequirement = (entrypointKey: string, name: string) => ({
   },
 });
 
+/** The Content module: its manifest identity and the writer of its staff search units. */
+const contentModuleId = 'commerce.content';
+
 export const contentManifest = defineOntosModuleManifest({
   activation: {
     defaultState: 'inactive',
@@ -65,7 +68,7 @@ export const contentManifest = defineOntosModuleManifest({
   module: {
     description: 'Content business capability.',
     displayName: 'Content',
-    id: 'commerce.content',
+    id: contentModuleId,
     implementedAs: 'ultramodern_microvertical',
     kind: 'business_module',
   },
@@ -185,6 +188,67 @@ export const contentManifest = defineOntosModuleManifest({
       ],
       timelines: [],
     },
+    /*
+     * OntOS Search (F-3, F-8). Every Content record is a Tenant record: its reads and changes refuse a legal entity
+     * (`legalEntityScope: 'forbidden'`), so every unit is tenant-scoped and its entries carry no legal entity.
+     * - A Content is indexed. Its staff LIST read (`commerce.content.content.list`) has no row selector, so its whole
+     *   visibility is the tenant-wide LIST decision and the record key. The entry holds what that list shows: the
+     *   internal name (title), the kind (secondary) and the content id (exact code). Creating and renaming a Content
+     *   write it in the same transaction (`src/search/content-staff-index.ts`).
+     * - A revision's document and editorial note are shown only by the revision preview, a detail read decided per
+     *   variant under its own permission (`commerce.content.revision.preview`); no LIST decision evaluates that
+     *   grant, so a revision is exact lookup only, by `contentId`, `variantId` and `revisionId`.
+     * - A variant is a language and scope slot of its Content with no name or text of its own: nothing to search.
+     */
+    staffSearch: [
+      // <generated-module-manifest-staff-search>
+      {
+        declaration: {
+          dimensions: [],
+          exactLookup: false,
+          fieldGrantsInexpressible: false,
+          legalEntityScope: 'forbidden',
+          searchable: false,
+        },
+        fields: { body: [], identifiers: [], secondary: [], title: 'language' },
+        unit: {
+          moduleId: contentModuleId,
+          resourceType: 'commerce.content.content-variant',
+          writerModuleKey: contentModuleId,
+        },
+      },
+      {
+        declaration: {
+          dimensions: ['record-key', 'variant-revision-preview-grant'],
+          exactLookup: true,
+          fieldGrantsInexpressible: false,
+          legalEntityScope: 'forbidden',
+          searchable: true,
+        },
+        fields: { body: ['document-body'], identifiers: [], secondary: ['editorial-note'], title: 'document-title' },
+        unit: {
+          moduleId: contentModuleId,
+          resourceType: 'commerce.content.content-revision',
+          writerModuleKey: contentModuleId,
+        },
+      },
+      {
+        declaration: {
+          dimensions: ['record-key'],
+          exactLookup: true,
+          fieldGrantsInexpressible: false,
+          legalEntityScope: 'forbidden',
+          searchable: true,
+        },
+        fields: { body: [], identifiers: ['content-id'], secondary: ['kind'], title: 'internal-name' },
+        unit: {
+          moduleId: contentModuleId,
+          resourceType: 'commerce.content.content',
+          writerModuleKey: contentModuleId,
+        },
+      },
+      // </generated-module-manifest-staff-search>
+    ],
   },
   requirements: {
     coreCapabilities: [ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY],

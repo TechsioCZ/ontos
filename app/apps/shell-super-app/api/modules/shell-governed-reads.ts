@@ -12,25 +12,19 @@ import type {
   ReadCoreError,
   ReadHandlerResult,
   ReadServiceFactory,
+  ShellSystemReadAccess,
   TrustedPrincipalContext,
   TenantModuleStateServiceContract,
   makeTenantModuleStateService,
 } from '@app/core-runtime';
-import { Context, Effect, Layer, Schema } from 'effect';
+import { Context, Effect, Layer, Schema, Struct } from 'effect';
 
-import {
-  ResourceRefSchema,
-  ShellCompositionSchema,
-  ShellResourceResponseSchema,
-  ShellSearchPayloadSchema,
-  ShellSearchResponseSchema,
-} from '../../shared/browser-api.ts';
+import { ResourceRefSchema, ShellCompositionSchema, ShellResourceResponseSchema } from '../../shared/browser-api.ts';
 import type {
   ResourceRef,
   ResolvedModuleTarget,
   ShellComposition,
   ShellResourceResponse,
-  ShellSearchResponse,
 } from '../../shared/browser-api.ts';
 import { capturedShellCatalog } from './captured-shell-catalog.ts';
 import { ShellGovernedReadDefinitions } from './shell-governed-read-definitions.ts';
@@ -42,16 +36,10 @@ import {
 } from './shell-governed-read-schemas.ts';
 import { ShellResourceServicesFactory } from './shell-resources.ts';
 import type { ShellProviderAssertionIssuer, ShellResourceGateways } from './shell-resources.ts';
+import type { OntosSearchRequest, OntosSearchRequestRejected, OntosSearchResponse } from '../ontos-search/contracts.ts';
+import { defineOntosSearchRead } from '../ontos-search/module.ts';
+import type { OntosSearchReadServices } from '../ontos-search/module.ts';
 import { OntosSearchFactory } from '../ontos-search/service.ts';
-import type { ShellProviderAssertionIssuer as SearchProviderAssertionIssuer } from '../ontos-search/provider-contracts.ts';
-
-const withOptionalProperty = <Base extends object, Key extends PropertyKey, Value, Trailing extends object>(
-  base: Base,
-  condition: boolean,
-  key: Key,
-  value: Value,
-  trailing: Trailing,
-) => (condition ? { ...base, [key]: value, ...trailing } : { ...base, ...trailing });
 
 type MutableModuleTargetSelector = {
   -readonly [Key in keyof ShellModuleTargetSelector]: ShellModuleTargetSelector[Key];
@@ -80,13 +68,8 @@ export interface ShellGovernedReadsService {
     input: ShellReadRequest & { readonly ref: ResourceRef },
   ) => Effect.Effect<ShellResourceResponse, ReadCoreError>;
   readonly search: (
-    input: ShellReadRequest & {
-      readonly compositionRevision: string;
-      readonly includeArchived?: boolean;
-      readonly query: string;
-      readonly role?: 'CUSTOMER' | 'SUPPLIER';
-    },
-  ) => Effect.Effect<ShellSearchResponse, ReadCoreError>;
+    input: ShellReadRequest & OntosSearchRequest & { readonly compositionRevision: string },
+  ) => Effect.Effect<OntosSearchResponse, ReadCoreError | OntosSearchRequestRejected>;
 }
 
 export class ShellGovernedReads extends Context.Service<ShellGovernedReads, ShellGovernedReadsService>()(
@@ -100,13 +83,6 @@ const compositionEntrypoint = defineSystemModuleEntrypoint({
   entrypointKey: 'core.shell.composition',
   moduleKey: 'core.shell',
   role: 'api',
-});
-const searchEntrypoint = defineSystemModuleEntrypoint({
-  access: 'read',
-  authorization: { kind: 'protected' },
-  entrypointKey: 'core.shell.search',
-  moduleKey: 'core.shell',
-  role: 'search',
 });
 const moduleTargetEntrypoint = defineSystemModuleEntrypoint({
   access: 'read',
@@ -123,12 +99,24 @@ const resourceDetailEntrypoint = defineSystemModuleEntrypoint({
   role: 'api',
 });
 
+/** A Shell system read runs only with the transaction-bound access gate the read runtime supplies it. */
+const shellAccessOf = (
+  access: ShellSystemReadAccess | undefined,
+): Effect.Effect<ShellSystemReadAccess, OperationContextUnavailable> =>
+  access === undefined
+    ? Effect.fail(
+        new OperationContextUnavailable({
+          code: 'operation_context_unavailable',
+          reason: 'The transaction-bound Shell access gate is unavailable',
+        }),
+      )
+    : Effect.succeed(access);
+
 const makeRegistrations = Effect.fn('ShellGovernedReads.makeRegistrations')(function* makeShellRegistrations(
-  ...[gateways, assertionIssuer, scopedModuleStateFactory, searchAssertionIssuer]: readonly [
+  ...[gateways, assertionIssuer, scopedModuleStateFactory]: readonly [
     ShellResourceGateways,
     ShellProviderAssertionIssuer,
     ShellScopedModuleStateFactory,
-    SearchProviderAssertionIssuer,
   ]
 ) {
   const moduleStates = yield* TenantModuleStateService;
@@ -142,28 +130,35 @@ const makeRegistrations = Effect.fn('ShellGovernedReads.makeRegistrations')(func
   };
   const serviceFactory = (
     ...[transaction, _scope, _compositionRevision, _listAccess, access]: Parameters<ReadServiceFactory<unknown>>
-  ) => {
-    if (access === undefined) {
-      return Effect.fail(
-        new OperationContextUnavailable({
-          code: 'operation_context_unavailable',
-          reason: 'The transaction-bound Shell access gate is unavailable',
-        }),
-      );
-    }
-    const scopedDependencies = {
-      ...dependencies,
-      access,
-      moduleStates: scopedModuleStateFactory(transaction),
-    };
-    return Effect.succeed(
-      Object.freeze({
-        composition: compositionFactory.create(scopedDependencies),
-        resourceDetail: resourceServicesFactory.createResourceDetail(scopedDependencies, gateways.resource),
-        search: searchFactory.create({ ...scopedDependencies, ...searchAssertionIssuer }, gateways.search),
+  ) =>
+    shellAccessOf(access).pipe(
+      Effect.map((bound) => {
+        const scopedDependencies = {
+          ...dependencies,
+          access: bound,
+          moduleStates: scopedModuleStateFactory(transaction),
+        };
+        return Object.freeze({
+          composition: compositionFactory.create(scopedDependencies),
+          resourceDetail: resourceServicesFactory.createResourceDetail(scopedDependencies, gateways.resource),
+        });
       }),
     );
-  };
+  const searchServiceFactory: ReadServiceFactory<OntosSearchReadServices> = (
+    ...[transaction, _scope, _compositionRevision, _listAccess, access]
+  ) =>
+    shellAccessOf(access).pipe(
+      Effect.map((bound) =>
+        Object.freeze({
+          now: bound.now,
+          search: searchFactory.create({
+            access: bound,
+            catalog: capturedShellCatalog,
+            moduleStates: scopedModuleStateFactory(transaction),
+          }),
+        }),
+      ),
+    );
   const composition = defineRead(
     {
       accessDeclaration: {
@@ -205,47 +200,7 @@ const makeRegistrations = Effect.fn('ShellGovernedReads.makeRegistrations')(func
       ),
     serviceFactory,
   );
-  const search = defineRead(
-    {
-      accessDeclaration: {
-        key: 'core.shell.resources.search',
-        kind: 'read',
-        modes: ['run'],
-        placement: { group: 'resources', level: 'extended' },
-        risk: 'sensitive',
-        selectors: [],
-      },
-      accessKind: 'search',
-      entrypoint: searchEntrypoint,
-      evidencePolicy: {
-        captureMode: 'metadata_only',
-        policyKey: 'core.shell.search.evidence.v1',
-      },
-      inputSchema: ShellSearchPayloadSchema,
-      legalEntityScope: 'optional',
-      owningModuleKey: 'core.shell',
-      policies: [],
-      readKey: 'core.shell.search',
-      resultSchema: ShellSearchResponseSchema,
-      schemaVersion: '1',
-    },
-    (request, context) =>
-      context.services.search.search(context.scope, request).pipe(
-        Effect.map((result) => ({
-          evidence: { resultCount: result.results.length },
-          result,
-        })),
-        Effect.catchTag('ShellProviderUnavailableError', () =>
-          Effect.fail(
-            new ReadHandlerUnavailable({
-              code: 'read_handler_unavailable',
-              reason: 'Shell search is temporarily unavailable',
-            }),
-          ),
-        ),
-      ),
-    serviceFactory,
-  );
+  const search = defineOntosSearchRead(searchServiceFactory);
   const moduleTarget = defineRead(
     {
       accessDeclaration: {
@@ -430,17 +385,12 @@ const makeRegistrations = Effect.fn('ShellGovernedReads.makeRegistrations')(func
 export type ShellGovernedReadRegistrationSet = Effect.Success<ReturnType<typeof makeRegistrations>>;
 
 export const createShellGovernedReadDefinitionsLayer = (
-  ...[gateways, assertionIssuer, scopedModuleStateFactory, searchAssertionIssuer]: readonly [
+  ...[gateways, assertionIssuer, scopedModuleStateFactory]: readonly [
     ShellResourceGateways,
     ShellProviderAssertionIssuer,
     ShellScopedModuleStateFactory,
-    SearchProviderAssertionIssuer,
   ]
-) =>
-  Layer.effect(
-    ShellGovernedReadDefinitions,
-    makeRegistrations(gateways, assertionIssuer, scopedModuleStateFactory, searchAssertionIssuer),
-  );
+) => Layer.effect(ShellGovernedReadDefinitions, makeRegistrations(gateways, assertionIssuer, scopedModuleStateFactory));
 
 export const createShellGovernedReadsLayer = (registrations: ShellGovernedReadRegistrationSet) =>
   Layer.effect(
@@ -488,27 +438,13 @@ export const createShellGovernedReadsLayer = (registrations: ShellGovernedReadRe
               targetResourceType: request.ref.resourceType,
             },
           }),
-        search: (request) => {
-          const { compositionRevision, includeArchived, query, role } = request;
-          return runtime.runRead({
-            input: withOptionalProperty(
-              withOptionalProperty(
-                { compositionRevision, query },
-                includeArchived !== undefined,
-                'includeArchived',
-                includeArchived,
-                {},
-              ),
-              role !== undefined,
-              'role',
-              role,
-              {},
-            ),
+        search: (request) =>
+          runtime.runRead({
+            input: Struct.omit(request, ['correlationId', 'principal']),
             principal: request.principal,
             registration: registrations.search,
             transport: { correlationId: request.correlationId },
-          });
-        },
+          }),
       })),
     ),
   );

@@ -550,8 +550,21 @@ export type ReadServiceFactory<Services, Requirements = never> = (
    */
   listAccess?: ListAccessPredicate,
   /** The transaction-bound access gate is supplied only to registered Shell system reads. */
-  shellAccess?: Pick<AccessDecisionService, 'decide' | 'decideMany' | 'list'>,
+  shellAccess?: ShellSystemReadAccess,
 ) => Effect.Effect<Services, OperationContextUnavailable, Requirements>;
+
+/**
+ * The access gate of one registered Shell system read: bound to the read's transaction and trusted
+ * scope, with the post-wait trusted operation time the read decides at, so every access question the
+ * read asks is decided at the same instant as the read itself.
+ */
+export interface ShellSystemReadAccess extends Pick<
+  AccessDecisionService,
+  'decide' | 'decideMany' | 'list' | 'listMany'
+> {
+  /** The read's post-wait trusted operation time. */
+  readonly now: Date;
+}
 
 export type ReadHandler<
   InputSchema extends Schema.ConstraintDecoder<unknown>,

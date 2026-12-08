@@ -1,6 +1,7 @@
 import { findPostgresFailure } from '@app/core-runtime';
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
-import { and, desc, eq } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, notExists } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import { DateTime, Effect, Option, Schema } from 'effect';
 
 import {
@@ -160,3 +161,57 @@ export const inventorySourceConflictPersistenceForScope = (
 
   return Object.freeze({ appendOpen, appendResolution, findLatest });
 };
+
+/** Where the OntOS Search staff entries of Inventory Source Conflicts are rebuilt from. */
+export interface InventorySourceConflictStaffSource {
+  /**
+   * The current (latest) revision of the next Inventory Source Conflicts of the Tenant after
+   * `after` in conflict id order, at most `limit`, read as one statement.
+   */
+  readonly page: (
+    after: string | undefined,
+    limit: number,
+  ) => Effect.Effect<readonly InventorySourceConflict[], InventorySourceConflictUnavailable>;
+}
+
+const newerRevisions = alias(inventorySourceConflictRevisions, 'newer_revisions');
+
+/**
+ * The staff source of the transaction's Tenant. Every row is checked against the Tenant before it
+ * is decoded: a row of another Tenant is unavailable, never an entry of this one.
+ */
+export const inventorySourceConflictStaffSourceForScope = (
+  transaction: ScopedTransaction,
+  scope: Pick<OperationalScope, 'tenantId'>,
+): InventorySourceConflictStaffSource => ({
+  page: Effect.fn('InventorySourceConflictStaffSource.page')(function* readStaffSourcePage(after, limit) {
+    const rows = yield* transaction
+      .select()
+      .from(inventorySourceConflictRevisions)
+      .where(
+        and(
+          eq(inventorySourceConflictRevisions.tenantId, scope.tenantId),
+          after === undefined ? undefined : gt(inventorySourceConflictRevisions.conflictId, after),
+          notExists(
+            transaction
+              .select({ revision: newerRevisions.revision })
+              .from(newerRevisions)
+              .where(
+                and(
+                  eq(newerRevisions.tenantId, inventorySourceConflictRevisions.tenantId),
+                  eq(newerRevisions.conflictId, inventorySourceConflictRevisions.conflictId),
+                  gt(newerRevisions.revision, inventorySourceConflictRevisions.revision),
+                ),
+              ),
+          ),
+        ),
+      )
+      .orderBy(asc(inventorySourceConflictRevisions.conflictId))
+      .limit(limit)
+      .pipe(Effect.mapError((cause) => unavailable('Inventory Source Conflict evidence is unavailable', cause)));
+    if (rows.some(({ tenantId }) => tenantId !== scope.tenantId)) {
+      return yield* unavailable('Inventory Source Conflict evidence is outside the trusted Tenant scope');
+    }
+    return yield* Effect.forEach(rows, (row) => decode(row), { concurrency: 1 });
+  }),
+});

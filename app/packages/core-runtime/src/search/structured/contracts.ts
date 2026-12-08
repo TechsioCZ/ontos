@@ -8,6 +8,13 @@ import type { OperationalScope } from '../../operations/context.ts';
 import type { OutboxWorkerHandlerContext } from '../../outbox/definition.ts';
 import { LexicalRequestSchema, MorphologyIdentitySchema } from '../lexical/contracts.ts';
 import type { LexicalFailure } from '../lexical/contracts.ts';
+import {
+  STRUCTURED_MAX_CODES,
+  STRUCTURED_MAX_FACET_VALUES,
+  STRUCTURED_MAX_FIELD_TEXT_LENGTH,
+  STRUCTURED_MAX_LEVEL_FACETS,
+  STRUCTURED_MAX_MEMBERS,
+} from './model.ts';
 import type {
   CoreSearchProjectionHit,
   CoreSearchProjectionInvalid,
@@ -58,6 +65,25 @@ export const CoreSearchResourceTypeSchema = stableKey.pipe(Schema.brand('Resourc
 export const CoreSearchTenantIdSchema = Schema.String.check(Schema.isUUID()).pipe(Schema.brand('TenantId'));
 /** Decimal text of a non-negative counter (active revision, invalidation revision, scope id). */
 export const CoreSearchRevisionSchema = Schema.String.check(Schema.isPattern(revisionPattern));
+/** Largest PostgreSQL `bigint`, as decimal text. */
+const POSTGRES_BIGINT_MAX = '9223372036854775807';
+/** Whether canonical decimal digits stay at or below `POSTGRES_BIGINT_MAX`; equal lengths compare as numbers. */
+const withinPostgresBigint = (digits: string): boolean =>
+  digits.length < POSTGRES_BIGINT_MAX.length ||
+  (digits.length === POSTGRES_BIGINT_MAX.length && digits <= POSTGRES_BIGINT_MAX);
+/**
+ * Decimal text of a positive PostgreSQL signed `bigint`: `1` to `9223372036854775807`, without a
+ * leading zero. The one domain of every version and epoch a store keeps in a `bigint` column
+ * (projection versions, staff entry and tombstone versions, unit, rebuild and next epochs), so a
+ * value is refused at decode time rather than by the database. Opaque fact revisions stored as
+ * text keep `CoreSearchRevisionSchema`.
+ */
+export const CoreSearchPositiveBigintSchema = Schema.String.check(
+  Schema.isPattern(/^[1-9]\d*$/u),
+  Schema.makeFilter(withinPostgresBigint),
+);
+/** A serving or expected epoch: a positive `bigint`, or exactly `0` for a unit that never flipped. */
+export const CoreSearchServingEpochSchema = Schema.Union([Schema.Literal(ZERO), CoreSearchPositiveBigintSchema]);
 /** Allocated id of one structured scope (one generation of one projection unit), decimal text. */
 export const CoreSearchStructuredScopeIdSchema = CoreSearchRevisionSchema.pipe(
   Schema.brand('CoreSearchStructuredScopeId'),
@@ -172,7 +198,18 @@ const opaqueKey = Schema.String.check(
 const facetKey = stableKey;
 const metricKey = stableKey;
 const memberKey = opaqueKey;
-const codeValue = opaqueKey;
+/** Longest code value and code probe, in Unicode scalar values. */
+const MAX_CODE_SCALARS = 240;
+/**
+ * An owner-issued SKU or other exact code: 1 to 240 Unicode scalar values PostgreSQL can store,
+ * compared exactly. Unlike `opaqueKey` it admits internal control characters other than U+0000;
+ * Core never trims, folds, normalizes or hashes it (the owner normalizes).
+ */
+const codeValue = Schema.String.check(
+  representable,
+  Schema.isMinLength(1),
+  Schema.makeFilter((value: string) => (value.match(/./gsu)?.length ?? 0) <= MAX_CODE_SCALARS),
+);
 const termValue = opaqueKey;
 const unitKey = opaqueKey;
 
@@ -202,7 +239,7 @@ export const CoreSearchStructuredProfileSchema = Schema.Struct({
   ]),
   /** Whether a folded title equal to the folded query forms the `exact_title` tier. */
   exactTitle: Schema.Boolean,
-  formatVersion: Schema.Literal(1),
+  formatVersion: Schema.Literal(2),
   language: Schema.Literals(STRUCTURED_LANGUAGES),
   metrics: Schema.Array(metricKey).check(Schema.isMaxLength(16), Schema.makeFilter(hasUniqueTexts)),
   roles: Schema.NonEmptyArray(
@@ -234,9 +271,11 @@ export type CoreSearchStructuredFacetValue = typeof CoreSearchStructuredFacetVal
 const structuredFacets = Schema.Array(
   Schema.Struct({
     facet: facetKey,
-    values: Schema.NonEmptyArray(CoreSearchStructuredFacetValueSchema).check(Schema.isMaxLength(64)),
+    values: Schema.NonEmptyArray(CoreSearchStructuredFacetValueSchema).check(
+      Schema.isMaxLength(STRUCTURED_MAX_FACET_VALUES),
+    ),
   }),
-).check(Schema.isMaxLength(64));
+).check(Schema.isMaxLength(STRUCTURED_MAX_LEVEL_FACETS));
 const structuredMetrics = Schema.Array(
   Schema.Struct({
     key: metricKey,
@@ -248,12 +287,55 @@ const structuredMetrics = Schema.Array(
 ).check(Schema.isMaxLength(16));
 const structuredCodeState = Schema.Literals([CURRENT, HISTORICAL]);
 
+/** A BCP 47 language tag as the owner states it; Core never folds or matches it. */
+const localeTag = Schema.String.check(
+  Schema.isMaxLength(35),
+  Schema.isPattern(/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{1,8})*$/u),
+);
+/**
+ * Where an indexed field value or code comes from: the owner fact and its revision, the locale
+ * and the representation locus (page, region, cell or offset, opaque to Core) of the text, and the
+ * owner's MATCH and DISPLAY grants of this occurrence. MATCH is the owner's authority to index
+ * the value, and what it authorizes depends on the target: on a field it authorizes indexing the
+ * text for lexical matching; on a code it authorizes indexing the value for an exact code probe
+ * (the owner's governed LOOKUP of an identifier, never lexical matching of it). A document that
+ * names a source denying MATCH, on a field or on a code, is refused
+ * (`coreSearchStructuredDocumentViolation`); an owner omits an input it may not index rather than
+ * submitting it unsourced. DISPLAY, independent of MATCH, decides only whether the reason may be
+ * shown and never follows from a successful lookup. A value without a source has no occurrence and
+ * is never a reason.
+ */
+export const CoreSearchFactSourceSchema = Schema.Struct({
+  fact: opaqueKey,
+  grants: Schema.Struct({ display: Schema.Boolean, match: Schema.Boolean }),
+  locale: Schema.optionalKey(localeTag),
+  locus: Schema.optionalKey(opaqueKey),
+  revision: CoreSearchRevisionSchema,
+});
+export type CoreSearchFactSource = typeof CoreSearchFactSourceSchema.Type;
+
+const structuredField = Schema.Struct({
+  role: roleKey,
+  source: Schema.optionalKey(CoreSearchFactSourceSchema),
+  text: Schema.String.check(Schema.isMaxLength(STRUCTURED_MAX_FIELD_TEXT_LENGTH), representable),
+});
+/**
+ * The field values of one level. A logical value is one owner value, not one storage row: the
+ * number of values of a level has no bound of its own (a category closure or a compatibility
+ * member carries as many labels as the owner has), only each value, the profile, the facets, the
+ * members and the codes are bounded. Storage splits the values into bounded segments that keep
+ * their logical slots.
+ */
+const structuredFields = Schema.Array(structuredField);
+
 /**
  * Structured content of one projection document. Product-level facets and metrics are inherited by
  * every member; a document without members is evaluated as one virtual member. Category facets
  * carry the full ancestor closure (consumer duty). Code values are consumer-normalized. No text
  * (field text, code target, any key) may contain U+0000: both stores refuse it at decode time,
- * before anything is staged.
+ * before anything is staged. The bounds are the logical bounds of `model.ts`: the product and
+ * every member have the same field and facet bounds. A field value or code may name its fact
+ * source; that is what occurrence evidence reports.
  */
 export const CoreSearchStructuredDocumentSchema = Schema.Struct({
   codes: Schema.Array(
@@ -261,31 +343,22 @@ export const CoreSearchStructuredDocumentSchema = Schema.Struct({
       kind: stableKey,
       /** Absent = product-level code. */
       member: Schema.optionalKey(memberKey),
+      source: Schema.optionalKey(CoreSearchFactSourceSchema),
       state: structuredCodeState,
       target: CoreSearchBoundedTextSchema.check(representable),
       value: codeValue,
     }),
-  ).check(Schema.isMaxLength(4000)),
+  ).check(Schema.isMaxLength(STRUCTURED_MAX_CODES)),
   facets: structuredFacets,
-  fields: Schema.Array(
-    Schema.Struct({
-      role: roleKey,
-      text: Schema.String.check(Schema.isMaxLength(16_000), representable),
-    }),
-  ).check(Schema.isMaxLength(64)),
+  fields: structuredFields,
   members: Schema.Array(
     Schema.Struct({
       facets: structuredFacets,
-      fields: Schema.Array(
-        Schema.Struct({
-          role: roleKey,
-          text: Schema.String.check(Schema.isMaxLength(1000), representable),
-        }),
-      ).check(Schema.isMaxLength(8)),
+      fields: structuredFields,
       key: memberKey,
       metrics: structuredMetrics,
     }),
-  ).check(Schema.isMaxLength(1000)),
+  ).check(Schema.isMaxLength(STRUCTURED_MAX_MEMBERS)),
   metrics: structuredMetrics,
 });
 export type CoreSearchStructuredDocument = typeof CoreSearchStructuredDocumentSchema.Type;
@@ -308,12 +381,22 @@ const fieldsViolate = (fields: StructuredFields, roles: ReadonlySet<string>): bo
 const metricsViolate = (metrics: StructuredMetrics, declared: ReadonlySet<string>): boolean =>
   !hasUniqueTexts(metrics.map(({ key }) => key)) || metrics.some(({ key }) => !declared.has(key));
 
+const fieldsDenyMatch = (fields: StructuredFields): boolean =>
+  fields.some(({ source }) => source !== undefined && !source.grants.match);
+/** Whether any field value of any level or any code names a source whose owner denies MATCH. */
+const deniesMatch = (document: CoreSearchStructuredDocument): boolean =>
+  fieldsDenyMatch(document.fields) ||
+  document.members.some(({ fields }) => fieldsDenyMatch(fields)) ||
+  document.codes.some(({ source }) => source !== undefined && !source.grants.match);
+
 /**
  * Bounds a schema cannot express, checked against the registered profile. Returns the reason of
- * the first violation, or `undefined` when these checks pass. The builder may still refuse the document for
- * storage bounds, which are part of the contract and identical in both stores. Numeric facet values are compared in canonical form, so `1.5` and `1.50` repeat a value.
+ * the first violation, or `undefined` when these checks pass. A document that passes them and the
+ * schema is legal: storage segments it and never refuses or cuts it for a storage bound. Numeric
+ * facet values are compared in canonical form, so `1.5` and `1.50` repeat a value.
  * A code is identified by (kind, value, state, target), the key of the stored code row: the same
- * code on one target may not be listed again for another member.
+ * code on one target may not be listed again for another member. No field value or code may name
+ * a source that denies MATCH: a fact without the owner's authority to match is not indexed.
  */
 export const coreSearchStructuredDocumentViolation = (
   document: CoreSearchStructuredDocument,
@@ -346,6 +429,9 @@ export const coreSearchStructuredDocumentViolation = (
     )
   ) {
     return 'Core Search structured document repeats a code';
+  }
+  if (deniesMatch(document)) {
+    return 'Core Search structured document indexes a value or code whose source denies MATCH';
   }
   return undefined;
 };
@@ -427,7 +513,7 @@ export const CoreSearchStructuredCountRequestSchema = Schema.Union([
 ]);
 export type CoreSearchStructuredCountRequest = typeof CoreSearchStructuredCountRequestSchema.Type;
 
-/** Highest pin position; a relevance cursor key holds a pin position or `MAX_PIN_KEY`. */
+/** Highest pin position. */
 const MAX_PIN_ORDER = 19;
 const rankSelector = Schema.Union([
   Schema.Struct({
@@ -487,7 +573,8 @@ const pinsAreDistinct = (adjustments: readonly CoreSearchRankAdjustment[]): bool
  * `name`: folded title key, then title, in `compareCoreSearchText` order, both ascending or both
  * descending; `{ kind: 'name' }` without a direction decodes to ascending, so the implicit and the
  * explicit ascending request are one value and one cursor fingerprint.
- * The resource id is the last tie-break and ascends in every order and direction.
+ * The resource id, and after it in a staff corpus the unit key, are the last tie-breaks and ascend
+ * in every order and direction.
  */
 export const CoreSearchStructuredOrderSchema = Schema.Union([
   Schema.Struct({
@@ -514,67 +601,19 @@ export type CoreSearchStructuredOrder = typeof CoreSearchStructuredOrderSchema.T
 export type CoreSearchStructuredOrderInput = typeof CoreSearchStructuredOrderSchema.Encoded;
 export type CoreSearchStructuredOrderDirection = typeof orderDirection.Type;
 
-/** `k2` of a hit no pin matches, and of every hit outside a relevance order's pins. */
-const MAX_PIN_KEY = 32_767;
-/** Bounds a folded title key: a 300-character title may grow under compatibility folding. */
-const MAX_TITLE_KEY_LENGTH = 6000;
-const MAX_TITLE_LENGTH = 300;
-const scoreKeyPattern = /^(?:0|-?[1-9]\d{0,7})$/u;
-
 /**
- * Keyset position of one hit. The parts compare left to right:
- * - relevance: `k1` 0 for the protected current-code tier else 1; `k2` 32767, or the pin order
- *   (0 to 19) of a pinned hit outside the protected tier; `k3` the negated rank score as integer
- *   text; `k4` title (empty when titles are hidden). All parts ascend.
- * - metric: `k1` 0 for a known metric, 1 for unknown; `k2` 0; `k3` the canonical metric decimal,
- *   empty when unknown; `k4` empty; `k1` and `k5` ascend; `k3` ascends or descends with the
- *   order direction; equal and unknown metrics are ordered by resource id alone.
- * - name: `k1` 0; `k2` 0; `k3` the folded title key, built for every document whatever the
- *   profile's `exactTitle`; `k4` title. `k3` and `k4` both ascend or both descend with the order
- *   direction.
- * `k5` is always the resource id and always ascends. `k3` of relevance and metric orders compares
- * numerically; every other text part compares with `compareCoreSearchText` (code points, equal to
- * UTF-8 bytes and PostgreSQL `COLLATE "C"`).
+ * The opaque row handle of one hit: a canonical lowercase UUID identifying the entry inside its
+ * scope (the stored entry id; a stable per-entry handle in the memory generation). It is not an
+ * ordinal of the sorted results and carries no order component: the order of the anchor is
+ * derived again, inside the same authorized, filtered and ranked read, from the entry itself.
  */
-export const CoreSearchStructuredCursorKeySchema = Schema.Struct({
-  k1: Schema.Int.check(Schema.isBetween({ maximum: 1, minimum: 0 })),
-  k2: Schema.Int.check(Schema.isBetween({ maximum: MAX_PIN_KEY, minimum: 0 })),
-  k3: Schema.String.check(Schema.isMaxLength(MAX_TITLE_KEY_LENGTH), representable),
-  k4: Schema.String.check(Schema.isMaxLength(MAX_TITLE_LENGTH), representable),
-  k5: structuredResourceId,
-});
+export const CoreSearchStructuredRowIdSchema = Schema.String.check(
+  Schema.isPattern(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u),
+).pipe(Schema.brand('CoreSearchStructuredRowId'));
+/** Keyset position of one hit: its row handle. */
+export const CoreSearchStructuredCursorKeySchema = Schema.Struct({ rowId: CoreSearchStructuredRowIdSchema });
 export type CoreSearchStructuredCursorKey = typeof CoreSearchStructuredCursorKeySchema.Type;
 export type CoreSearchStructuredCursorKeyInput = typeof CoreSearchStructuredCursorKeySchema.Encoded;
-
-const isDecimalText = Schema.is(CoreSearchDecimalSchema);
-
-/**
- * Whether a client-held key is one the order kind can emit. The schema bounds the parts; this
- * binds `k1` to `k3` to the order: under relevance a protected row is never pinned and any other
- * row holds a legal pin position or the unpinned sentinel. A request whose `after.key` does not
- * fit its order is `CoreSearchProjectionInvalid` (continuation) before any SQL runs.
- */
-export const coreSearchStructuredCursorKeyFits = (
-  order: Pick<CoreSearchStructuredOrder, 'kind'>,
-  key: Pick<CoreSearchStructuredCursorKeyInput, 'k1' | 'k2' | 'k3' | 'k4'>,
-): boolean => {
-  if (order.kind === RELEVANCE) {
-    return (
-      scoreKeyPattern.test(key.k3) &&
-      (key.k2 === MAX_PIN_KEY || (key.k1 === 1 && key.k2 >= 0 && key.k2 <= MAX_PIN_ORDER))
-    );
-  }
-  if (key.k2 !== 0) {
-    return false;
-  }
-  if (order.kind === METRIC) {
-    return (
-      key.k4 === '' &&
-      (key.k1 === 0 ? isDecimalText(key.k3) && canonicalCoreSearchDecimal(key.k3) === key.k3 : key.k3 === '')
-    );
-  }
-  return key.k1 === 0;
-};
 
 /**
  * What a page was read from: the active scope, its revisions and the request fingerprint. A
@@ -588,8 +627,12 @@ export const CoreSearchStructuredPageBasisSchema = Schema.Struct({
 });
 export type CoreSearchStructuredPageBasis = typeof CoreSearchStructuredPageBasisSchema.Encoded;
 
-const CURSOR_VERSION = 1;
-/** Opaque continuation: the basis of the page plus the key of the hit to continue after. */
+const CURSOR_VERSION = 2;
+/**
+ * Opaque continuation: the basis of the page plus the row handle of the hit to continue after. The
+ * read resolves the handle at the pinned basis; a changed basis, or an anchor that is removed, no
+ * longer visible or no longer matching, means the client restarts.
+ */
 export const CoreSearchStructuredCursorSchema = Schema.Struct({
   ...CoreSearchStructuredPageBasisSchema.fields,
   key: CoreSearchStructuredCursorKeySchema,
@@ -673,7 +716,6 @@ export const CoreSearchStructuredPageRequestSchema = Schema.Struct({
     ({ codes, lexical, order }) => order.kind !== RELEVANCE || lexical !== undefined || codes !== undefined,
   ),
   Schema.makeFilter(({ counts, filters, order }) => metricPoliciesAgree([...filters, ...counts, order])),
-  Schema.makeFilter(({ after, order }) => after === undefined || coreSearchStructuredCursorKeyFits(order, after.key)),
 );
 export type CoreSearchStructuredPageRequest = typeof CoreSearchStructuredPageRequestSchema.Type;
 export type CoreSearchStructuredPageRequestInput = typeof CoreSearchStructuredPageRequestSchema.Encoded;
@@ -689,6 +731,60 @@ export interface CoreSearchStructuredCodeMatch {
   readonly target: string;
 }
 /**
+ * What one occurrence row is incident on: a text field value or a code. A field target is stated
+ * inside its own role on its level and never depends on the text of another role: its logical
+ * positions are the role span's first indexed position plus `from` to `to`.
+ */
+export type CoreSearchStructuredOccurrenceTarget =
+  | {
+      /** Offset of the value's first indexed position from the first indexed position of its role. */
+      readonly from: number;
+      readonly kind: 'field';
+      /** The level whose role span the offsets are in: the product, or the member of `members`. */
+      readonly level: 'member' | 'product';
+      readonly role: string;
+      /** Offset of the value's last indexed position from the first indexed position of its role, inclusive. */
+      readonly to: number;
+      /** Index of the value among the values of its role on its level. */
+      readonly value: number;
+    }
+  | {
+      readonly code: {
+        readonly kind: string;
+        readonly state: CoreSearchStructuredCodeState;
+        readonly target: string;
+        readonly value: string;
+      };
+      readonly kind: 'code';
+    };
+/**
+ * One occurrence of a declared fact source: the members it is incident on (ordinals, inclusive;
+ * a product-level value is incident on every path), what it is incident on, and the source. A
+ * product-level text inherited by 1,000 members is one occurrence with 1,000 logical incidences.
+ */
+export interface CoreSearchStructuredOccurrence {
+  readonly fact: string;
+  readonly grants: { readonly display: boolean; readonly match: boolean };
+  readonly locale?: string;
+  readonly locus?: string;
+  readonly members: { readonly from: number; readonly to: number };
+  readonly revision: string;
+  readonly target: CoreSearchStructuredOccurrenceTarget;
+}
+/**
+ * Occurrence evidence of one reason, decided over ALL qualifying occurrences (incident on a
+ * matched path, satisfying the consulted operand), never over a truncated sample. Occurrences that
+ * differ only in their positions or in their value slot are one reason; a different member
+ * incidence or a different DISPLAY grant is another reason. `unique` carries the first qualifying
+ * occurrence in document order; whether it may be shown is its DISPLAY grant. `ambiguous` names
+ * how many distinct reasons qualified.
+ */
+export type CoreSearchStructuredOccurrenceDecision =
+  | { readonly kind: 'ambiguous'; readonly reasons: number }
+  | { readonly kind: 'none' }
+  | { readonly kind: 'unique'; readonly occurrence: CoreSearchStructuredOccurrence };
+
+/**
  * What matched one lexical slot. `mechanism` is `synonym` for an approved rule edge, otherwise the
  * worst token mechanism of the original edge (word-prefix belongs to `direct`). `roles` are the
  * profile roles whose own field text satisfies that edge, in profile role order, never empty: two
@@ -697,15 +793,27 @@ export interface CoreSearchStructuredCodeMatch {
  */
 export interface CoreSearchStructuredSlotEvidence {
   readonly mechanism: LexicalTierMechanism;
+  /**
+   * Occurrence evidence of the slot, one decision per entry of `roles` in the same order: over
+   * every field occurrence of that role on every matched path that satisfies the slot's consulted
+   * operand, never a sample or the first displayable one. Present exactly when the document
+   * declares occurrences.
+   */
+  readonly occurrences?: readonly CoreSearchStructuredOccurrenceDecision[];
   readonly roles: readonly string[];
   readonly synonym?: { readonly ruleRef: string; readonly ruleRevision: string };
 }
 export interface CoreSearchStructuredHit {
   readonly codeMatches: readonly CoreSearchStructuredCodeMatch[];
+  /**
+   * Occurrence evidence of the code matches over the code occurrences behind `codeMatches`;
+   * present exactly when the document declares occurrences and the hit has a code match.
+   */
+  readonly codeOccurrence?: CoreSearchStructuredOccurrenceDecision;
   readonly document: CoreSearchProjectionHit;
   /**
-   * Keyset position of this hit. `coreSearchStructuredCursorAfter(page.basis, hit.key)` continues
-   * the read after it, so a consumer that drops hits can resume from the last one it returned.
+   * Row handle of this hit. `coreSearchStructuredCursorAfter(page.basis, hit.key)` continues the
+   * read after it, so a consumer that drops hits can resume from the last one it returned.
    */
   readonly key: CoreSearchStructuredCursorKeyInput;
   /**
@@ -719,6 +827,8 @@ export interface CoreSearchStructuredHit {
    * selects. `value` is canonical decimal text; absent = unknown.
    */
   readonly metric?: { readonly key: string; readonly value?: string };
+  /** True only for a hit a relevance pin places, outside the protected tier. */
+  readonly pinned: boolean;
   /** True only for a current exact code match under a relevance order. */
   readonly protected: boolean;
   /**

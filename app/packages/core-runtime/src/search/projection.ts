@@ -33,6 +33,7 @@ import {
   CoreSearchDigestSchema,
   CoreSearchModuleIdSchema,
   CoreSearchProjectionIdentitySchema,
+  CoreSearchPositiveBigintSchema,
   CoreSearchProjectionUnitSchema,
   CoreSearchResourceIdSchema,
   CoreSearchResourceTypeSchema,
@@ -71,14 +72,8 @@ const resourceId = CoreSearchResourceIdSchema;
 const resourceType = CoreSearchResourceTypeSchema;
 const selectedLegalEntityId = Schema.String.check(Schema.isUUID()).pipe(Schema.brand('SelectedLegalEntityId'));
 const tenantId = CoreSearchTenantIdSchema;
-const MAX_PROJECTION_VERSION = '9223372036854775807';
-const projectionVersion = Schema.String.check(
-  Schema.isPattern(/^[1-9]\d*$/u),
-  Schema.isMaxLength(MAX_PROJECTION_VERSION.length),
-  Schema.makeFilter(
-    (version: string) => version.length < MAX_PROJECTION_VERSION.length || version <= MAX_PROJECTION_VERSION,
-  ),
-);
+/** Projection, rebuild and expected versions: the one positive PostgreSQL `bigint` domain. */
+const projectionVersion = CoreSearchPositiveBigintSchema;
 type UnparsedCoreSearchInput = typeof Schema.Unknown.Type;
 
 const projectionUnavailableReason = 'Core Search projection is temporarily unavailable';
@@ -222,7 +217,8 @@ export const CoreSearchProjectionHitSchema = Schema.Struct({
   sourceRevision: Schema.optionalKey(boundedText),
   subjectRef: Schema.optionalKey(CoreSearchResourceRefSchema),
   temporalFacets: Schema.optionalKey(Schema.Array(CoreSearchTemporalFacetSchema).check(Schema.isMaxLength(100))),
-  title: boundedText,
+  /** The returned title: the document title, or empty where the caller's field grants hide it. */
+  title: Schema.Union([Schema.Literal(''), boundedText]),
 });
 export type CoreSearchProjectionHit = typeof CoreSearchProjectionHitSchema.Type;
 

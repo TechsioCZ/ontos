@@ -5,7 +5,7 @@ import { DateTime, Deferred, Effect, Exit, Fiber, Option, Schema } from 'effect'
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
-import { makeCoreDatabase } from '../../src/db/client.ts';
+import { DATABASE_POOLS, makeCoreDatabase } from '../../src/db/client.ts';
 import { loadDatabaseConnectionPair } from '../../src/db/config.ts';
 import { applicationCompositionAuthority, applicationCompositionDurableWork } from '../../src/db/schema.ts';
 import type { CoreTransaction } from '../../src/db/types.ts';
@@ -17,8 +17,8 @@ import {
 const revision = 'd'.repeat(64);
 const fixture = Effect.gen(function* durableWorkFixture() {
   const configuration = yield* loadDatabaseConnectionPair();
-  const { executor: database } = yield* makeCoreDatabase(configuration.runtime);
-  const { executor: adminDatabase } = yield* makeCoreDatabase(configuration.admin);
+  const { executor: database } = yield* makeCoreDatabase(configuration.runtime, DATABASE_POOLS.ownerRequest);
+  const { executor: adminDatabase } = yield* makeCoreDatabase(configuration.admin, DATABASE_POOLS.operator);
   const workId = yield* SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
   yield* Effect.acquireRelease(Effect.void, () =>
     Effect.gen(function* removeOwnedDurableWorkFixture() {

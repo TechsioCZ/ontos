@@ -16,7 +16,7 @@ import {
   CategoryActionErrorSchema,
   CategoryAuditEvidenceSchema,
   categoryEventPayload,
-  categoryPersistenceServiceFactory,
+  productCategoryWriteServiceFactory,
   crossTenantFailure,
   mutationFailure,
   recordCategoryAccess,
@@ -113,7 +113,7 @@ export const moveProductCategoryAction = defineAction(
   },
   handleMoveProductCategory,
   (transaction, scope) =>
-    categoryPersistenceServiceFactory(transaction, scope).pipe(
+    productCategoryWriteServiceFactory(transaction, scope).pipe(
       Effect.map(
         (
           services,

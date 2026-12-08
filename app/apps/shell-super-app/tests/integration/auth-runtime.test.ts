@@ -36,6 +36,8 @@ import {
   PrincipalResolverLive,
   runAction,
   makeActiveApplicationCompositionService,
+  DATABASE_POOLS,
+  CoreDatabasePool,
 } from '@app/core-runtime';
 import type { DatabaseConnectionPair } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
@@ -799,7 +801,6 @@ it.live(
       observedContextAccessLayer,
       {
         resource: { detail: unavailableObservedProvider, timeline: unavailableObservedProvider },
-        search: { search: unavailableObservedProvider },
       },
       undefined,
       undefined,
@@ -2735,7 +2736,9 @@ const prepareTenantPartyCase = Effect.fn('TenantPartyGatewayTest.prepareCase')(f
   const authPersistence = yield* makeAuthDatabase(configuration);
   const resolverContext = yield* Layer.build(
     PrincipalResolverLive({ authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID }).pipe(
-      Layer.provide(CorePersistenceLive),
+      Layer.provide(
+        CorePersistenceLive.pipe(Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest))),
+      ),
       Layer.provide(Layer.succeed(DatabaseConfig, isolated.connections.runtime)),
     ),
   );

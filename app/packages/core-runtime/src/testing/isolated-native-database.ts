@@ -20,7 +20,7 @@ import { ChildProcess } from 'effect/process';
 import type { PlatformError } from 'effect';
 
 import type { CoreTransaction } from '../db/types.ts';
-import { makeCoreDatabase } from '../db/client.ts';
+import { DATABASE_POOLS, makeCoreDatabase } from '../db/client.ts';
 import { DATABASE_IDENTITIES, SHARED_RUNTIME_IDENTITY, TRUST_ROUTINES } from '../db/database-identities.ts';
 import { loadDatabaseConnectionPair, parseDatabaseConnectionPair } from '../db/config.ts';
 import type { DatabaseConnectionPair, DatabaseConfigValue } from '../db/config.ts';
@@ -395,7 +395,7 @@ export const makeIsolatedNativeDatabaseFixture = Effect.fn('IsolatedNativeDataba
     // A separate pool scope outlives cleanup. Later owner/process scopes close first.
     const sourceScope = yield* Scope.make();
     yield* Effect.addFinalizer((exit) => Scope.close(sourceScope, exit));
-    const admin = yield* makeCoreDatabase(source.admin).pipe(
+    const admin = yield* makeCoreDatabase(source.admin, DATABASE_POOLS.operator).pipe(
       Scope.provide(sourceScope),
       Effect.mapError((cause) => unavailable(undefined, cause)),
     );
@@ -467,14 +467,14 @@ export const makeIsolatedNativeDatabaseFixture = Effect.fn('IsolatedNativeDataba
     yield* Effect.addFinalizer((exit) => Scope.close(isolatedScope, exit));
     const { clone, runtimeRole } = yield* Effect.all(
       {
-        clone: makeCoreDatabase(connections.admin).pipe(
+        clone: makeCoreDatabase(connections.admin, DATABASE_POOLS.operator).pipe(
           Scope.provide(isolatedScope),
           Effect.mapError((cause) => unavailable(undefined, cause)),
         ),
         // Role validation is the only use of this runtime pool. Close it before any caller observes a baseline.
         runtimeRole: Effect.scoped(
           Effect.gen(function* validateIsolatedRuntimeRole() {
-            const runtime = yield* makeCoreDatabase(connections.runtime);
+            const runtime = yield* makeCoreDatabase(connections.runtime, DATABASE_POOLS.ownerRequest);
             return yield* runtime.executor.execute<{
               readonly rolbypassrls: boolean;
               readonly rolsuper: boolean;

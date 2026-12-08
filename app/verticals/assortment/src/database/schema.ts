@@ -740,6 +740,8 @@ const guestCoverageSets = {
    * A catch-up names the seal it continues by identity and digest; that seal exists in the same tenant and
    * selling Legal Entity, so a seal of another seller can never be continued
    * (`guest_coverage_builds_previous_seal_fk`, onto `guest_coverage_seals_scope_digest_uk`).
+   * The build names the Storefront Application it was proven for twice: by its slug and by the Registry UUID
+   * of the owner material. The UUID has no default and no foreign key: Registry owns it.
    */
   builds: assortmentSchema.table.withRLS(
     'guest_coverage_builds',
@@ -753,6 +755,7 @@ const guestCoverageSets = {
       languageTag: text('language_tag').notNull(),
       marketId: text('market_id').notNull(),
       storefrontAppId: text('storefront_app_id').notNull(),
+      storefrontApplicationId: uuid('storefront_application_id').notNull(),
       sliceBasisKey: text('slice_basis_key').notNull(),
       previousSetId: uuid('previous_set_id'),
       previousDigest: text('previous_digest'),

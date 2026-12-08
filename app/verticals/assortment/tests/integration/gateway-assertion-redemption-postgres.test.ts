@@ -12,7 +12,7 @@ import {
   makeTestPgClient,
 } from '../../../../packages/core-runtime/tests/support/database.ts';
 import { GatewayAssertionRedemptionLive } from '../../api/auth/gateway-assertion-redemption.ts';
-import { AssortmentDatabase } from '../../src/database/client.ts';
+import { GatewayAssertionRedemptionDatabase } from '../../src/auth/gateway-assertion-redemption-runtime.ts';
 import { assortmentRelations, gatewayAssertionRedemptions } from '../../src/database/schema.ts';
 
 it.live('atomically redeems one current assertion and refuses the replay, wrong audience and stale assertions', () =>
@@ -32,7 +32,7 @@ it.live('atomically redeems one current assertion and refuses the replay, wrong 
         GatewayAssertionRedemptionService.pipe(
           Effect.flatMap((service) => service.consume(input)),
           Effect.provide(GatewayAssertionRedemptionLive),
-          Effect.provideService(AssortmentDatabase, { executor }),
+          Effect.provideService(GatewayAssertionRedemptionDatabase, { client: runtime }),
         );
       const attempts = yield* Effect.all(
         [consume(assertion).pipe(Effect.result), consume(assertion).pipe(Effect.result)],

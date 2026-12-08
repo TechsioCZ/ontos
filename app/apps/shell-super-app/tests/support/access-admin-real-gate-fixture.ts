@@ -8,6 +8,8 @@ import {
   loadDatabaseConnectionPair,
   parseDatabaseConfig,
   parseDatabaseConnectionPair,
+  DATABASE_POOLS,
+  CoreDatabasePool,
 } from '@app/core-runtime';
 import type { AccessDeclaration, DatabaseConnectionPair } from '@app/core-runtime';
 import { AccessCatalogModulesSchema } from '@app/core-runtime/access/catalog';
@@ -717,7 +719,10 @@ interface AccessGraph {
 const buildAccessGraph = (input: { readonly adminUrl: string; readonly configuration: SpiceDbConfigValue }) =>
   Effect.gen(function* buildGraph() {
     const databaseConfiguration = yield* parseDatabaseConfig({ DATABASE_URL: input.adminUrl }).pipe(Effect.orDie);
-    const database = CoreDatabaseLive.pipe(Layer.provide(Layer.succeed(DatabaseConfig, databaseConfiguration)));
+    const database = CoreDatabaseLive.pipe(
+      Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
+      Layer.provide(Layer.succeed(DatabaseConfig, databaseConfiguration)),
+    );
     const engine = Layer.effect(
       AccessProjectionCompiler,
       Effect.acquireRelease(

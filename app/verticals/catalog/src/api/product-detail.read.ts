@@ -87,6 +87,10 @@ export const productDetailRead = defineRead(
       selectors: [],
     },
     accessKind: 'detail',
+    accessWorkload: {
+      reason: 'The registered Commerce Search title projection reads the current Catalog Product translation',
+      workloads: ['commerce.search.product-title-projection'],
+    },
     entrypoint: productDetailEntrypoint,
     evidencePolicy: {
       captureMode: 'metadata_only',

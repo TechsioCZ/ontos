@@ -3,6 +3,8 @@ import { taxRegistration } from '../vertical.registration.ts';
 import { RequestSchemaProblemLive } from '@app/shared-contracts/server/http-error-seam';
 import {
   ContextAccessLive,
+  CoreDatabasePool,
+  DATABASE_POOLS,
   CorePersistenceLive,
   DatabaseConfigLive,
   makeReadRuntimeLive,
@@ -28,13 +30,19 @@ import { Effect, HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge
 import type { EffectBffDefinition, EffectBffRuntime } from '@modern-js/bff-effect/effect-edge';
 import { Layer as GovernedReadLayer, Logger, References, Tracer } from 'effect';
 import { FetchHttpClient } from 'effect/http';
+import { PgClient } from '@effect/sql-pg';
 import { Reactivity } from 'effect/reactivity';
 import { taxApi, taxOperationContexts } from '../shared/api.ts';
 import { ultramodernApiMarker, ultramodernDeliveryUnit } from '../shared/ultramodern-build.ts';
-import { TaxDatabaseLive, TaxPgClientLive } from '../src/database/client.ts';
+import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
+import { taxRulesStaffIndexUnit } from '../src/search/tax-rules.staff-index.ts';
 // <generated-governed-http-handler-support-imports>
 import { ActionPrincipalVerifierLive as GovernedActionPrincipalVerifierLive } from './auth/action-principal.ts';
-import { GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLive } from './auth/gateway-assertion-redemption.ts';
+import {
+  GatewayAssertionRedemptionDatabaseLive,
+  GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLive,
+  gatewayAssertionRedemptionPgClient,
+} from './auth/gateway-assertion-redemption.ts';
 // </generated-governed-http-handler-support-imports>
 
 // <generated-governed-http-handler-imports>
@@ -55,6 +63,11 @@ import { taxMaterialityComparisonReadApiLive } from './tax-materiality-compariso
 import { taxPrivacyOwnerCoverageReadApiLive } from './tax-privacy-owner-coverage-read-server.ts';
 import { taxRuleHistoryReadApiLive } from './tax-rule-history-read-server.ts';
 // </generated-governed-http-handler-imports>
+
+/** This host's Core pool, stated once: every Core persistence layer of the host opens it. */
+const corePersistenceLive = CorePersistenceLive.pipe(
+  Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
+);
 
 const taxReadinessLayer = HttpApiBuilder.group(taxApi, 'foundation', (handlers) =>
   handlers.handle('readiness', () =>
@@ -82,21 +95,21 @@ const runtimeObservabilityLive = Layer.mergeAll(
   Layer.succeed(Tracer.Tracer, Tracer.make({ span: (options) => new Tracer.NativeSpan(options) })),
   Layer.succeed(References.MinimumLogLevel, 'Info'),
 );
-const tenantModuleStateServiceLive = TenantModuleStateServiceLive.pipe(Layer.provide(CorePersistenceLive));
+const tenantModuleStateServiceLive = TenantModuleStateServiceLive.pipe(Layer.provide(corePersistenceLive));
 const moduleStateGateLive = ModuleStateGateLive.pipe(Layer.provide(tenantModuleStateServiceLive));
 const accessEnforcementLive = AccessDecisionLive.pipe(
   Layer.provideMerge(AccessEnforcementPortsLive),
   Layer.provide(TenantIntentLoaderLive),
-  Layer.provide(CorePersistenceLive),
+  Layer.provide(corePersistenceLive),
   Layer.provide(DatabaseConfigLive),
   Layer.provide(nodeCryptoLayer),
 );
 const operationalScopeResolverLive = OperationalScopeResolverLive.pipe(
-  Layer.provide(Layer.mergeAll(CorePersistenceLive, ContextAccessLive, accessEnforcementLive)),
+  Layer.provide(Layer.mergeAll(corePersistenceLive, ContextAccessLive, accessEnforcementLive)),
 );
 const moduleEntrypointGatewayLive = ModuleEntrypointGatewayLive.pipe(Layer.provide(moduleStateGateLive));
 const readRuntimeDependenciesLive = Layer.mergeAll(
-  CorePersistenceLive,
+  corePersistenceLive,
   ContextAccessLive,
   moduleEntrypointGatewayLive,
   operationalScopeResolverLive,
@@ -122,7 +135,7 @@ const actionRuntimeLive = makeActionRuntimeLive(ultramodernDeliveryUnit, taxRegi
   Layer.provide(
     Layer.mergeAll(
       activeApplicationCompositionLive,
-      CorePersistenceLive,
+      corePersistenceLive,
       ActionRepositoryLive,
       ActionPermissionLive,
       ContextAccessLive,
@@ -130,6 +143,7 @@ const actionRuntimeLive = makeActionRuntimeLive(ultramodernDeliveryUnit, taxRegi
       moduleEntrypointGatewayLive,
       operationalScopeResolverLive,
       accessEnforcementLive,
+      CoreSearchStaffWritersLive(taxRulesStaffIndexUnit.writerModuleKey),
     ),
   ),
   Layer.provide(DatabaseConfigLive),
@@ -138,8 +152,8 @@ const actionRuntimeLive = makeActionRuntimeLive(ultramodernDeliveryUnit, taxRegi
 export const governedActionRuntimeLive = actionRuntimeLive;
 
 const productionGatewayAssertionRedemptionLive = GovernedGatewayAssertionRedemptionLive.pipe(
-  Layer.provide(TaxDatabaseLive),
-  Layer.provide(TaxPgClientLive),
+  Layer.provide(GatewayAssertionRedemptionDatabaseLive),
+  Layer.provide(PgClient.layerFrom(gatewayAssertionRedemptionPgClient)),
   Layer.provide(Layer.mergeAll(DatabaseConfigLive, Reactivity.layer)),
 );
 

@@ -33,7 +33,7 @@ import {
   staffAuthenticationNamespaceRegistryLayer,
 } from '../auth/staff-authentication-namespace.ts';
 import { AuthenticationNamespaceRegistry } from '../auth/external-identity/verifier.ts';
-import { makeCoreDatabase } from '../db/client.ts';
+import { DATABASE_POOLS, makeCoreDatabase } from '../db/client.ts';
 import { NativeReadTestOwnerRegistration } from './native-read-owner-registration.ts';
 import { SHARED_RUNTIME_IDENTITY } from '../db/database-identities.ts';
 import { loadDatabaseConfig, loadDatabaseConnectionPair, parseDatabaseConnectionPair } from '../db/config.ts';
@@ -308,8 +308,11 @@ export const makeNativeReadTestContext = Effect.fn('NativeReadTestContext.make')
   yield* Effect.addFinalizer((exit) => Scope.close(resourcesScope, exit));
   const { admin, database } = yield* Effect.all(
     {
-      admin: makeCoreDatabase(configuration.admin).pipe(Scope.provide(resourcesScope), Effect.mapError(unavailable)),
-      database: makeCoreDatabase(configuration.runtime).pipe(
+      admin: makeCoreDatabase(configuration.admin, DATABASE_POOLS.operator).pipe(
+        Scope.provide(resourcesScope),
+        Effect.mapError(unavailable),
+      ),
+      database: makeCoreDatabase(configuration.runtime, DATABASE_POOLS.ownerRequest).pipe(
         Scope.provide(resourcesScope),
         Effect.mapError(unavailable),
       ),
@@ -805,7 +808,9 @@ export const withVerifiedNativeReadScope = Effect.fn('NativeReadTestContext.with
     const configuration = yield* loadDatabaseConfig({ envPath: '/dev/null', identity: SHARED_RUNTIME_IDENTITY }).pipe(
       Effect.mapError((cause) => unavailable(cause, 'Native verified Read runtime configuration failed')),
     );
-    const database = yield* makeCoreDatabase(configuration).pipe(Effect.mapError(unavailable));
+    const database = yield* makeCoreDatabase(configuration, DATABASE_POOLS.ownerRequest).pipe(
+      Effect.mapError(unavailable),
+    );
     const role = yield* database.executor.execute<{
       readonly rolbypassrls: boolean;
       readonly role_name: string;

@@ -25,6 +25,7 @@ import {
   ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY,
   ONTOS_SHELL_CONTRIBUTION_ABI,
   makeActiveApplicationCompositionService,
+  DATABASE_POOLS,
 } from '@app/core-runtime';
 import type { GatewayAssertionRedemptionInput, OperationalScope } from '@app/core-runtime';
 import { defineOutboxWorkerEntry } from '@app/core-runtime/outbox/worker';
@@ -453,8 +454,8 @@ it.live('keeps native Privacy governance company authority separate from Symmy T
         mode: 'schema-only',
         purpose: 'implementation-1096-registered-workload-gateway',
       });
-      const admin = yield* makeCoreDatabase(fixture.connections.admin);
-      const runtime = yield* makeCoreDatabase(fixture.connections.runtime);
+      const admin = yield* makeCoreDatabase(fixture.connections.admin, DATABASE_POOLS.operator);
+      const runtime = yield* makeCoreDatabase(fixture.connections.runtime, DATABASE_POOLS.ownerRequest);
       const tenantId = yield* crypto.uuidV4();
       const legalEntityId = yield* crypto.uuidV4();
       const holders = yield* Effect.forEach(['authorized', 'company-only'], (name) =>

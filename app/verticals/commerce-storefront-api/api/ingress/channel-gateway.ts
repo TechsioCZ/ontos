@@ -58,7 +58,7 @@ import { HttpApiError } from 'effect/http-api';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 import { admitChannelBodyLength, admitChannelRequestHeaders, channelBodyLimit } from './channel-admission.ts';
 import { ChannelClientSlots, clientInFlightLimit, clientRequestRate } from './channel-concurrency.ts';
-import { channelRouteKeys, channelRouteLimits, channelRoutes } from './channel-routes.ts';
+import { channelRouteCorrelation, channelRouteKeys, channelRouteLimits, channelRoutes } from './channel-routes.ts';
 import type { ChannelRouteKey } from './channel-routes.ts';
 import { answeredOutcome, ownerFactsOf, recordChannelRequest } from './channel-telemetry.ts';
 import type { ChannelRequestRecord, OwnerTrail } from './channel-telemetry.ts';
@@ -608,10 +608,13 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
   // record below names the route key instead.
   yield* HttpMiddleware.withLoggerDisabled(Effect.void);
   const startedAt = yield* Clock.currentTimeMillis;
-  const identity = yield* resolveChannelRequestIdentity(request.headers).pipe(Effect.orDie);
+  const routeKey = Option.getOrUndefined(decodeRouteKey(operationName));
+  const identity = yield* resolveChannelRequestIdentity(
+    request.headers,
+    routeKey === undefined ? undefined : channelRouteCorrelation(routeKey),
+  ).pipe(Effect.orDie);
   const { correlationId } = identity;
   const propagation = yield* channelTracePropagation;
-  const routeKey = Option.getOrUndefined(decodeRouteKey(operationName));
   yield* addResponseHeader('cache-control', 'no-store');
   yield* addResponseHeader('x-correlation-id', correlationId);
 

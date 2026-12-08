@@ -79,17 +79,22 @@ export const tokenizeLexicalText = (text: string): readonly LexicalToken[] => {
   return tokens;
 };
 
+/** The code points of a text, in order. */
+export const lexicalCodePoints = (text: string): readonly string[] => text.match(/./gsu) ?? [];
+
 /**
- * Bounded optimal-string-alignment distance: insertion, deletion, substitution and adjacent
- * transposition. It compares code points and returns undefined outside the requested budget.
+ * `boundedLexicalEditDistance` of two texts already split into code points
+ * (`lexicalCodePoints`), so a caller comparing one text with many splits each text once.
  */
-export const boundedLexicalEditDistance = (left: string, right: string, maximum: 0 | 1 | 2): number | undefined => {
-  const a = left.match(/./gsu) ?? [];
-  const b = right.match(/./gsu) ?? [];
+export const boundedCodePointEditDistance = (
+  a: readonly string[],
+  b: readonly string[],
+  maximum: 0 | 1 | 2,
+): number | undefined => {
   if (Math.abs(a.length - b.length) > maximum) {
     return undefined;
   }
-  if (left === right) {
+  if (a.length === b.length && a.every((point, index) => point === b[index])) {
     return 0;
   }
   if (maximum === 0) {
@@ -122,3 +127,10 @@ export const boundedLexicalEditDistance = (left: string, right: string, maximum:
   const distance = previous[b.length] ?? outside;
   return distance <= maximum ? distance : undefined;
 };
+
+/**
+ * Bounded optimal-string-alignment distance: insertion, deletion, substitution and adjacent
+ * transposition. It compares code points and returns undefined outside the requested budget.
+ */
+export const boundedLexicalEditDistance = (left: string, right: string, maximum: 0 | 1 | 2): number | undefined =>
+  boundedCodePointEditDistance(lexicalCodePoints(left), lexicalCodePoints(right), maximum);

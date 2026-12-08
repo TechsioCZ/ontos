@@ -13,9 +13,11 @@ import { ProductCorrectionRequired, ProductPersistenceConflict } from '../../sha
 import { CatalogPersistenceConflict } from '../persistence/errors.ts';
 import { captureCatalogActionResult } from '../persistence/catalog-action-result-snapshot.ts';
 import { ProductActionErrorSchema, recordProductAccess, recordProductEvent } from './product-action-support.ts';
+import type { ProductWriteActionRequirements } from './product-action-support.ts';
 import { catalogPersistenceForScope } from '../persistence/catalog-persistence.ts';
 import type { CatalogPersistence } from '../persistence/catalog-persistence.ts';
 import { catalogSourceCorrelationForScope } from '../persistence/catalog-source-correlation.ts';
+import { indexCatalogProductWrites } from '../search/catalog-staff-writes.ts';
 
 export { CreateProductPayloadSchema } from '../../shared/actions/create-product.ts';
 export type { CreateProductPayload } from '../../shared/actions/create-product.ts';
@@ -37,9 +39,11 @@ type CreateProductServices = CatalogPersistence & {
 const createProductServiceFactory = (
   transaction: Parameters<typeof catalogPersistenceForScope>[0],
   scope: Parameters<typeof catalogPersistenceForScope>[1],
-) =>
-  // Creation and predecessor identity do not require Current purchase readiness.
+): Effect.Effect<CreateProductServices, never, ProductWriteActionRequirements> =>
+  // Creation and predecessor identity do not require Current purchase readiness. The created
+  // Product's OntOS Search staff entry is written in the creating transaction.
   catalogPersistenceForScope(transaction, scope).pipe(
+    Effect.flatMap((persistence) => indexCatalogProductWrites(persistence, transaction, scope)),
     Effect.map((services): CreateProductServices => ({
       ...services,
       captureResult: (actionInvocationId, result) =>

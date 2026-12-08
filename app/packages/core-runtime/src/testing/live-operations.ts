@@ -45,7 +45,7 @@ import {
   AuthenticationNamespaceRegistry,
   makeAuthenticationNamespaceRegistry,
 } from '../auth/external-identity/verifier.ts';
-import { CoreDatabase, makeCoreDatabase } from '../db/client.ts';
+import { CoreDatabase, DATABASE_POOLS, makeCoreDatabase } from '../db/client.ts';
 import { parseDatabaseConfig } from '../db/config.ts';
 import {
   actionInvocations,
@@ -59,6 +59,7 @@ import {
   tenantModuleStates,
   tenants,
 } from '../db/schema.ts';
+import { openGovernedTransaction } from '../modules/application-composition-authority.ts';
 import { makeModuleEntrypointGateway } from '../modules/module-entrypoint-gateway.ts';
 import { makeModuleStateGate } from '../modules/module-state-gate.ts';
 import type { ActiveApplicationCompositionServiceContract } from '../modules/active-application-composition.ts';
@@ -924,7 +925,7 @@ const makeFixtureConfiguredModuleStateSetter = (
     }
     return yield* Effect.scoped(
       Effect.gen(function* mutateFixtureModuleState() {
-        const admin = yield* makeCoreDatabase({ ...adminConfiguration, maxConnections: 2 }).pipe(
+        const admin = yield* makeCoreDatabase(adminConfiguration, DATABASE_POOLS.operator).pipe(
           Effect.mapError((cause) =>
             fixtureFailure('Unable to initialize the fixture module-state admin database', cause),
           ),
@@ -1301,7 +1302,8 @@ const makeLiveOperationRuntime = Effect.fn('LiveOperations.makeRuntime')(functio
         // exercised separately against its own disposable composition authority.
         actionOptions = {
           ...actionOptions,
-          lockCompositionAuthority: () => Effect.succeed([]),
+          openGovernedTransaction: (transaction, operationalScope) =>
+            openGovernedTransaction(transaction, operationalScope),
           resolveCompositionRevision: () => Effect.succeed(configuration.compositionRevision),
         };
       }
@@ -1506,7 +1508,7 @@ const makeLiveOperationFixtureEffect = Effect.fn('LiveOperations.makeLiveOperati
       [parseFixtureDatabaseConfig(runtimeConnectionString), parseFixtureDatabaseConfig(adminConnectionString)],
       { concurrency: 1 },
     );
-    const { executor } = yield* makeCoreDatabase({ ...databaseConfiguration, maxConnections: 8 }).pipe(
+    const { executor } = yield* makeCoreDatabase(databaseConfiguration, DATABASE_POOLS.ownerRequest).pipe(
       Scope.provide(databaseScope),
       Effect.mapError((cause) => fixtureFailure('Unable to initialize fixture database', cause)),
     );
@@ -1540,7 +1542,7 @@ const makeLiveOperationFixtureEffect = Effect.fn('LiveOperations.makeLiveOperati
     // Seed through a short-lived admin pool; the runtimes keep the runtime role's connection.
     yield* Effect.scoped(
       Effect.gen(function* seedLiveOperationFixture() {
-        const admin = yield* makeCoreDatabase({ ...adminDatabaseConfiguration, maxConnections: 2 }).pipe(
+        const admin = yield* makeCoreDatabase(adminDatabaseConfiguration, DATABASE_POOLS.operator).pipe(
           Effect.mapError((cause) => fixtureFailure('Unable to initialize the fixture admin database', cause)),
         );
         yield* setupLiveOperationFixture({
@@ -1729,7 +1731,7 @@ export const makeLiveOperationFixtureRuntime = Effect.fn('LiveOperations.attachR
     }
     const databaseScope = yield* Scope.make();
     yield* Effect.addFinalizer((exit) => Scope.close(databaseScope, exit));
-    const { executor } = yield* makeCoreDatabase({ ...configuration, maxConnections: 8 }).pipe(
+    const { executor } = yield* makeCoreDatabase(configuration, DATABASE_POOLS.ownerRequest).pipe(
       Scope.provide(databaseScope),
     );
     // Native role metadata cannot be represented by an owner-table query builder.

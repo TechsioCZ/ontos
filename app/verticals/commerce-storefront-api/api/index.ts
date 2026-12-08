@@ -9,7 +9,9 @@ import { Layer, References, Tracer, Logger } from 'effect';
 
 import { redactingRuntimeLoggers } from '@app/core-runtime/observability/runtime-loggers';
 import {
+  CoreDatabasePool,
   CorePersistenceLive,
+  DATABASE_POOLS,
   DatabaseConfigLive,
   ModuleStateGateLive,
   TenantModuleStateServiceLive,
@@ -126,6 +128,7 @@ const channelGatewayDependenciesLive = Layer.mergeAll(
   ModuleStateGateLive.pipe(
     Layer.provide(TenantModuleStateServiceLive),
     Layer.provide(CorePersistenceLive),
+    Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
     Layer.provide(DatabaseConfigLive),
   ),
   ActiveApplicationCompositionConfigLive.pipe(Layer.provide(compositionSourceLive)),

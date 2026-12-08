@@ -82,7 +82,15 @@ export {
   tenantRlsPolicies,
 } from '../db/scoped-transaction.ts';
 export { DatabaseConfigLive, makeDatabaseConfigLive } from '../db/config.ts';
-export { configureDatabasePool } from '../db/pool-configuration.ts';
+export {
+  CoreDatabasePool,
+  DATABASE_POOLS,
+  configureDatabasePool,
+  observeDatabasePool,
+  openDatabasePool,
+} from '../db/pool-configuration.ts';
+export { OwnerDatabasePool } from '../db/owner-database-pool.ts';
+export type { DatabasePoolDeadlines, DatabasePoolSettings } from '../db/pool-configuration.ts';
 export { PARTY_REGISTRY_REQUEST_IDENTITY, PARTY_REGISTRY_WORKER_IDENTITY } from '../db/database-identity-manifest.ts';
 export { CorePersistenceLive } from '../runtime-infrastructure.ts';
 export { CoreSearchIngestion, CoreSearchIngestionLive } from '../search/ingestion.ts';

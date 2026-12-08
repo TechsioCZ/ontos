@@ -12,6 +12,7 @@ import {
 } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
 import {
   CoreSearchProjectionStore,
+  CoreSearchQueryRuntime,
   CoreSearchResourceRefSchema,
   makeInMemoryCoreSearchProjectionStore,
   trustVerifiedGatewayPrincipalContext,
@@ -30,10 +31,13 @@ import {
   CoreSearchStructuredStore,
   coreSearchStableDigest,
   coreSearchStableJson,
+  coreSearchStructuredCursorAfter,
   coreSearchStructuredProfileFingerprint,
 } from '@app/core-runtime/search/structured/contracts';
-import type { CoreSearchStructuredPageRequestInput } from '@app/core-runtime/search/structured/contracts';
-import { STRUCTURED_UNPINNED_ORDER } from '@app/core-runtime/search/structured/model';
+import type {
+  CoreSearchStructuredHit,
+  CoreSearchStructuredPageRequestInput,
+} from '@app/core-runtime/search/structured/contracts';
 import { makeInMemoryCoreSearchStructuredSearch } from '@app/core-runtime/search/structured/in-memory';
 import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
 import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
@@ -47,11 +51,17 @@ import type { SearchOptionsPatch } from '../../shared/configuration/policy.ts';
 import { BUSINESS_DEFAULTS_VERSION, discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
 import { discoveryFieldRole, discoveryStructuredProfile } from '../../src/configuration/policy/profile.ts';
 import { facetKeyOf } from '../../src/facets/model.ts';
-import { buildDiscoveryDocument, decodeDiscoveryMatchSources } from '../../src/projection/document/build.ts';
+import {
+  SearchCostRecorder,
+  recordSearchCost,
+} from '../../../../packages/core-runtime/tests/support/search-cost-recorder.ts';
+import { buildDiscoveryDocument } from '../../src/projection/document/build.ts';
+import { discoveryTextFactSource } from '../../src/projection/document/evidence.ts';
 import { discoveryProjectionUnit, discoveryProjectionWorker } from '../../src/projection/run/registration.ts';
 import { EffectiveConfigurationCacheLive } from '../../src/query/configuration.ts';
 import type { QueryConfigurationReads } from '../../src/query/configuration.ts';
 import { CursorKeyring, cursorKeyringLayer } from '../../src/query/cursor-keyring.ts';
+import { openDiscoveryCursor, sealDiscoveryCursor } from '../../src/query/cursor.ts';
 import { runFullSearch } from '../../src/query/full-search.ts';
 import type { OptionalGroupReaders } from '../../src/query/full-search.ts';
 import {
@@ -71,6 +81,7 @@ import { decodeListing } from '../../src/query/request.ts';
 import { DiscoveryResponseSchema, QueryUnavailable } from '../../src/query/outcome.ts';
 import type { SliceDirectory } from '../../src/query/slice-directory.ts';
 import { runSuggestions } from '../../src/query/suggestions.ts';
+import { detectCodes } from '../../src/query/codes.ts';
 import { discoveryQueryCalls } from '../../src/requirements/query-calls.ts';
 
 const id = (digit: string) =>
@@ -80,6 +91,7 @@ const legalEntityId = id('b');
 const principalId = id('c');
 const laneId = id('d');
 const storefrontAppId = 'shop-test';
+const storefrontApplicationId = id('0');
 const languageTag = 'en';
 const categoryKind = 'category';
 const encodeFacet = facetKeyOf({ kind: categoryKind });
@@ -164,10 +176,91 @@ const packageLevel = { contentRevision: 3, definitionRef: packageLevelRef };
 const packageSku = 'PACK-12';
 const packageGtin = '4006381333931';
 
+const CodeScenarioSchema = Schema.Literals(['ambiguous', 'hidden-target', 'lookup']);
+type CodeScenario = typeof CodeScenarioSchema.Type;
+/** The codes of a fixture Variant: every code kind on the first, a SKU equal to its package GTIN on the second when ambiguous. */
+const memberCodes = (
+  memberIndex: number,
+  variantRef: typeof redVariant,
+  uses: readonly string[],
+  codeScenario: CodeScenario | undefined,
+) => {
+  if (memberIndex === 0) {
+    return [
+      {
+        _tag: 'CURRENT_SKU',
+        comparisonKey: 'RED-01',
+        displayCode: 'RED-01',
+        sourceRevision: 1,
+        target: redTarget,
+        uses,
+      },
+      {
+        _tag: 'CONFIRMED_GTIN',
+        digits: packageGtin,
+        sourceRevision: 3,
+        target: { ...packageLevel, kind: 'PACKAGE_LEVEL' },
+        uses,
+      },
+      {
+        _tag: 'CURRENT_SKU',
+        comparisonKey: packageSku,
+        displayCode: packageSku,
+        sourceRevision: 1,
+        target: { ...packageOption, kind: 'PACKAGE_OPTION' },
+        uses,
+      },
+      {
+        _tag: 'HISTORICAL_SKU',
+        comparisonKey: 'OLD-01',
+        displayCode: 'OLD-01',
+        sourceRevision: 1,
+        target: redTarget,
+        uses,
+      },
+    ];
+  }
+  // Catalog reserves a normalized SKU once per Product, but SKU and GTIN are separate namespaces: a
+  // SKU spelled like the first Variant's package GTIN is a second, legal source of the same probe.
+  return codeScenario === 'ambiguous' && memberIndex === 1
+    ? [
+        {
+          _tag: 'CURRENT_SKU',
+          comparisonKey: packageGtin,
+          displayCode: packageGtin,
+          sourceRevision: 1,
+          target: { kind: 'VARIANT', variantRef },
+          uses,
+        },
+      ]
+    : [];
+};
+
+/** Occurrence decisions Core returns with a page: one per role of a slot, one for the code matches. */
+const pageEvidenceRows = (hits: readonly CoreSearchStructuredHit[]) =>
+  hits.reduce(
+    (rows, hit) =>
+      rows +
+      (hit.slots ?? []).reduce((total, slot) => total + (slot.occurrences?.length ?? 0), 0) +
+      (hit.codeOccurrence === undefined ? 0 : 1),
+    0,
+  );
+
+/** Reports the occurrence evidence of a page to the cost recorder recording the execution, if any. */
+const reportEvidenceRows = ({ hits }: { readonly hits: readonly CoreSearchStructuredHit[] }) =>
+  Effect.serviceOption(SearchCostRecorder).pipe(
+    Effect.flatMap((recorder) =>
+      Option.isSome(recorder) ? recorder.value.evidenceRows(pageEvidenceRows(hits)) : Effect.void,
+    ),
+  );
+
+const titlesOf = (hits: readonly { readonly title: string }[]) => hits.map(({ title }) => title);
+
 const fixture = Effect.fnUntraced(function* fixture({
   ambiguousCategory = false,
   ambiguousMember = false,
   attributeScenario,
+  codeScenario,
   guestDurationMs = 60_000,
   matchOnly = false,
   patch,
@@ -181,6 +274,8 @@ const fixture = Effect.fnUntraced(function* fixture({
   readonly ambiguousCategory?: boolean;
   readonly ambiguousMember?: boolean;
   readonly attributeScenario?: 'product' | 'distinct' | 'competing' | 'saturated';
+  /** `lookup`: the Variant's codes are granted LOOKUP and DISPLAY but not MATCH; `hidden-target`: the Variant's identity is not displayable; `ambiguous`: a second, undisplayable Variant has a SKU spelled like the package GTIN. */
+  readonly codeScenario?: CodeScenario;
   readonly guestDurationMs?: number;
   readonly matchOnly?: boolean;
   readonly patch?: SearchOptionsPatch;
@@ -219,6 +314,7 @@ const fixture = Effect.fnUntraced(function* fixture({
         marketDefinitionRevisionId: laneId,
         registryOwnerRevision: '1',
       },
+      storefrontApplicationId,
       tuple,
     },
     nextApplicabilityBoundary: DateTime.formatIso(DateTime.add(now, { milliseconds: guestDurationMs })),
@@ -302,6 +398,9 @@ const fixture = Effect.fnUntraced(function* fixture({
     worker,
   );
   const categoryKey = { kind: categoryKind } as const;
+  const codeUses = codeScenario === 'lookup' ? ['DISPLAY', 'LOOKUP'] : ['DISPLAY', 'MATCH', 'LOOKUP'];
+  const identityUses = (memberIndex: number) =>
+    memberIndex === 0 && codeScenario !== 'hidden-target' ? ['DISPLAY', 'MATCH'] : ['MATCH'];
   const facetValues = ['2', '3'].map((digit) => ({
     key: categoryKey,
     value: {
@@ -362,45 +461,10 @@ const fixture = Effect.fnUntraced(function* fixture({
                       },
                     ]
                   : [],
-                codes:
-                  memberIndex === 0
-                    ? [
-                        {
-                          _tag: 'CURRENT_SKU',
-                          comparisonKey: 'RED-01',
-                          displayCode: 'RED-01',
-                          sourceRevision: 1,
-                          target: redTarget,
-                          uses: [...uses, 'LOOKUP'],
-                        },
-                        {
-                          _tag: 'CONFIRMED_GTIN',
-                          digits: packageGtin,
-                          sourceRevision: 3,
-                          target: { ...packageLevel, kind: 'PACKAGE_LEVEL' },
-                          uses: [...uses, 'LOOKUP'],
-                        },
-                        {
-                          _tag: 'CURRENT_SKU',
-                          comparisonKey: packageSku,
-                          displayCode: packageSku,
-                          sourceRevision: 1,
-                          target: { ...packageOption, kind: 'PACKAGE_OPTION' },
-                          uses: [...uses, 'LOOKUP'],
-                        },
-                        {
-                          _tag: 'HISTORICAL_SKU',
-                          comparisonKey: 'OLD-01',
-                          displayCode: 'OLD-01',
-                          sourceRevision: 1,
-                          target: redTarget,
-                          uses: [...uses, 'LOOKUP'],
-                        },
-                      ]
-                    : [],
+                codes: memberCodes(memberIndex, variantRef, codeUses, codeScenario),
                 effectiveValues:
                   attributeScenario !== undefined && memberIndex !== 0 ? [attribute(attributeB, 'red', 'VARIANT')] : [],
-                identityUses: memberIndex === 0 ? uses : ['MATCH'],
+                identityUses: identityUses(memberIndex),
                 lifecycle: 'ACTIVE',
                 packages:
                   memberIndex === 0
@@ -543,6 +607,16 @@ const fixture = Effect.fnUntraced(function* fixture({
   const publication = yield* memory.projectionStore.readGeneration(unit, scope);
   const requests: CoreSearchStructuredPageRequestInput[] = [];
   const localLaneReads: string[] = [];
+  /** Owner calls, lane reads and Core page reads of the execution, in the order they ran. */
+  const events: string[] = [];
+  /** An owner call at its actual boundary, counted by the cost recorder when one records the execution. */
+  const ownerCall = <A>(name: string, answer: Effect.Effect<A>) =>
+    Effect.serviceOption(SearchCostRecorder).pipe(
+      Effect.flatMap((recorder) => {
+        const run = Effect.sync(() => events.push(`call:${name}`)).pipe(Effect.andThen(answer));
+        return Option.isSome(recorder) ? recorder.value.ownerCall(name)(run) : run;
+      }),
+    );
   const generationNumber = Number(effectivePatch !== undefined);
   const standIn = makeExecutionStandIn<
     { readonly configuration: QueryConfigurationReads; readonly directory: SliceDirectory },
@@ -550,11 +624,18 @@ const fixture = Effect.fnUntraced(function* fixture({
   >(calls, {
     answers: {
       coverage: () =>
-        DateTime.now.pipe(
-          Effect.map((validFrom) => ({ _tag: 'Ok', value: { status: 'CURRENT', validFrom, validUntil: until } })),
+        ownerCall(
+          'coverage',
+          DateTime.now.pipe(
+            Effect.map(
+              (validFrom) => ({ _tag: 'Ok', value: { status: 'CURRENT', validFrom, validUntil: until } }) as const,
+            ),
+          ),
         ),
-      currentness: () => Effect.succeed({ _tag: 'Ok', value: { _tag: stale ? 'STALE' : 'CURRENT' } }),
-      guest: () => Effect.succeed({ _tag: 'Ok', value: { context: guest, outcome: 'ADMITTED' } }),
+      currentness: () =>
+        ownerCall('currentness', Effect.succeed({ _tag: 'Ok', value: { _tag: stale ? 'STALE' : 'CURRENT' } } as const)),
+      guest: () =>
+        ownerCall('guest', Effect.succeed({ _tag: 'Ok', value: { context: guest, outcome: 'ADMITTED' } } as const)),
     },
     operationAt: now,
     services: () => ({
@@ -577,6 +658,7 @@ const fixture = Effect.fnUntraced(function* fixture({
         lookup: () =>
           Effect.sync(() => {
             localLaneReads.push(laneId);
+            events.push('lane');
             return Option.some({
               configurationGeneration: generationNumber,
               lane: {
@@ -614,7 +696,9 @@ const fixture = Effect.fnUntraced(function* fixture({
     queryPage: (request, readScope) =>
       Effect.suspend(() => {
         requests.push(request);
-        const result = memory.structuredStore.queryPage(request, readScope);
+        events.push('page');
+        // Occurrence evidence is read for page rows only.
+        const result = memory.structuredStore.queryPage(request, readScope).pipe(Effect.tap(reportEvidenceRows));
         if (topK === undefined) {
           return result;
         }
@@ -650,6 +734,7 @@ const fixture = Effect.fnUntraced(function* fixture({
     );
   return {
     context,
+    events,
     facetValues,
     listingOptions,
     localLaneReads,
@@ -895,6 +980,222 @@ describe('commerce discovery groups', () => {
     }),
   );
 
+  it.effect('releases a code reason only for an actual Catalog MATCH grant and a hint only for a shown target', () =>
+    Effect.gen(function* checkCodeGrants() {
+      const read = Effect.fnUntraced(function* readCode(codeScenario: CodeScenario | undefined, text: string) {
+        const { context, listingOptions, provide } = yield* fixture(
+          codeScenario === undefined ? { withVariants: true } : { codeScenario, withVariants: true },
+        );
+        const response = yield* provide(runProductListing({ ...listing, query: text }, listingOptions, context));
+        return response.state === 'results' && 'appliedSort' in response ? response.products.hits : undefined;
+      });
+      const product = { identity: { kind: 'product', productRef: catalogRef('product', '4') }, title: 'Table 0' };
+      const optionTarget = { kind: 'package_option', packageDefinitionRef: packageOptionRef, variantRef: redVariant };
+      // LOOKUP + MATCH + DISPLAY: the reason, and the shown target as the selectable hint.
+      expect(yield* read(undefined, 'RED-01')).toEqual([
+        {
+          ...product,
+          matchReasons: [{ codeKind: 'sku', kind: 'current_code', target: publicRedTarget }],
+          targetHint: publicRedTarget,
+        },
+      ]);
+      // LOOKUP + DISPLAY: the exact hit stays, with neither a reason nor an indirectly derived hint.
+      expect(yield* read('lookup', 'RED-01')).toEqual([{ ...product, matchReasons: [] }]);
+      expect(yield* read('lookup', packageSku)).toEqual([{ ...product, matchReasons: [] }]);
+      expect(yield* read('lookup', packageGtin)).toEqual([{ ...product, matchReasons: [] }]);
+      expect(yield* read('lookup', 'OLD-01')).toEqual([{ ...product, matchReasons: [] }]);
+      // A target that may not be shown is neither disclosed nor offered as a hint.
+      expect(yield* read('hidden-target', 'RED-01')).toEqual([
+        { ...product, matchReasons: [{ codeKind: 'sku', kind: 'current_code' }] },
+      ]);
+      expect(yield* read('hidden-target', packageSku)).toEqual([
+        { ...product, matchReasons: [{ codeKind: 'sku', kind: 'current_code' }] },
+      ]);
+      // A historical SKU is indexed only where its original target may be shown.
+      expect(yield* read(undefined, 'OLD-01')).toEqual([
+        { ...product, matchReasons: [{ codeKind: 'sku', kind: 'historical_code', originalTarget: publicRedTarget }] },
+      ]);
+      expect(yield* read('hidden-target', 'OLD-01')).toEqual([]);
+      // A competing, undisplayable Variant whose SKU is spelled like the GTIN makes the probe ambiguous:
+      // the hit stays, with no reason and no hint; the unique SKU of the same fixture keeps its reason.
+      expect(yield* read('ambiguous', packageGtin)).toEqual([{ ...product, matchReasons: [] }]);
+      expect(yield* read('ambiguous', 'RED-01')).toEqual([
+        {
+          ...product,
+          matchReasons: [{ codeKind: 'sku', kind: 'current_code', target: publicRedTarget }],
+          targetHint: publicRedTarget,
+        },
+      ]);
+      expect(yield* read(undefined, packageSku)).toEqual([
+        {
+          ...product,
+          matchReasons: [{ codeKind: 'sku', kind: 'current_code', target: optionTarget }],
+          targetHint: optionTarget,
+        },
+      ]);
+    }),
+  );
+
+  it.effect('decides title and brand per role and discloses only the independently displayable brand', () =>
+    Effect.gen(function* checkRoles() {
+      const { context, listingOptions, provide } = yield* fixture();
+      const intent = yield* decodeListing(query);
+      const result = yield* provide(runDiscoveryQuery(productQueryInput(intent, listingOptions, 24, true), context));
+      if (result.kind !== 'page') {
+        yield* Effect.die('Expected a Product page');
+        return;
+      }
+      const observation = readVerifiedDiscoveryPage(result.verifiedPage);
+      const title = discoveryFieldRole({ kind: 'PRODUCT_TITLE' });
+      const brand = discoveryFieldRole({ kind: 'BRAND_NAME' });
+      expect(
+        observation.page.hits.map(({ slots }) =>
+          slots?.map(({ occurrences, roles }) => ({
+            decisions: occurrences?.map((decision) =>
+              decision.kind === 'unique' ? decision.occurrence.grants.display : decision.kind,
+            ),
+            roles,
+          })),
+        ),
+      ).toEqual(Array.from({ length: 2 }, () => [{ decisions: [false, true], roles: [title, brand] }]));
+      expect((yield* assembleProducts(observation)).map(({ matchReasons }) => matchReasons)).toEqual(
+        Array.from({ length: 2 }, () => [{ field: 'BRAND_NAME', kind: 'text', mechanism: 'direct' }]),
+      );
+    }),
+  );
+
+  it.effect('probes a legal storefront query whose uppercase form exceeds the query bound', () =>
+    Effect.gen(function* checkLongProbe() {
+      const text = 'ß'.repeat(110);
+      expect(detectCodes(text)).toEqual(['SS'.repeat(110)]);
+      expect(detectCodes('ß'.repeat(121))).toEqual([]);
+      expect(detectCodes(`a\u0001b`)).toEqual([`A\u0001B`]);
+      expect(detectCodes(`a\u0000b`)).toEqual([]);
+      const { context, listingOptions, provide, requests } = yield* fixture();
+      yield* Effect.exit(provide(runProductListing({ ...query, query: text }, listingOptions, context)));
+      expect(requests.map(({ codes }) => codes)).toEqual([{ compatibility: 'strict', probes: ['SS'.repeat(110)] }]);
+    }),
+  );
+
+  it.effect('reads one direct structured page per operation, after admission and before the release checks', () =>
+    Effect.gen(function* checkHotPathCost() {
+      const installed = { adapterRevision: 'tests', kind: 'installed' } as const;
+      const states = {
+        ...commerceSearchCapabilityStates,
+        'catalog.category-public': installed,
+        'content.publication': installed,
+        'storefront.route': installed,
+      };
+      const generic = { search: () => Effect.die('generic search'), searchPage: () => Effect.die('generic search') };
+      const operations = {
+        full: (selected: Effect.Success<ReturnType<typeof fixture>>) =>
+          runFullSearch(query, selected.options, selected.context),
+        listing: (selected: Effect.Success<ReturnType<typeof fixture>>) =>
+          runProductListing(query, selected.listingOptions, selected.context),
+        suggestions: (selected: Effect.Success<ReturnType<typeof fixture>>) =>
+          runSuggestions(query, selected.options, selected.context),
+      };
+      const measured = yield* Effect.forEach(
+        Object.entries(operations),
+        ([name, operation]) =>
+          Effect.gen(function* measureOperation() {
+            const selected = yield* fixture({ patch: disabledOptions, states });
+            const { exit, ledger } = yield* recordSearchCost(
+              selected.provide(operation(selected)).pipe(Effect.provideService(CoreSearchQueryRuntime, generic)),
+            );
+            const answer = yield* exit;
+            const groups = 'groups' in answer ? answer.groups : [];
+            const hits =
+              'products' in answer ? titlesOf(answer.products.hits) : groups.flatMap((group) => titlesOf(group.hits));
+            return {
+              begins: selected.steps.filter(({ kind }) => kind === 'begin').length,
+              events: selected.events,
+              hits,
+              ledger: {
+                causalDepth: ledger.causalDepth,
+                commits: ledger.commits,
+                evidenceRows: ledger.evidenceRows,
+                mints: ledger.mints,
+                ownerCalls: ledger.ownerCalls,
+                ownerCallTargets: ledger.ownerCallTargets,
+                redemptions: ledger.redemptions,
+                statements: ledger.statements,
+                transactions: ledger.transactions,
+              },
+              name,
+              pages: selected.requests.length,
+            };
+          }),
+        { concurrency: 1 },
+      );
+      const ordered = ['call:guest', 'lane', 'page', 'call:coverage', 'call:currentness', 'lane'];
+      expect(measured).toEqual(
+        Object.keys(operations).map((name) => ({
+          // Binding, then the final release recheck after the last owner answer; nothing else opens.
+          begins: 2,
+          events: ordered,
+          hits: ['Table 0', 'Table 1'],
+          ledger: {
+            causalDepth: 3,
+            commits: 0,
+            evidenceRows: 4,
+            mints: 0,
+            ownerCalls: 3,
+            ownerCallTargets: [
+              { count: 1, key: 'coverage' },
+              { count: 1, key: 'currentness' },
+              { count: 1, key: 'guest' },
+            ],
+            redemptions: 0,
+            statements: 0,
+            transactions: 0,
+          },
+          name,
+          pages: 1,
+        })),
+      );
+    }).pipe(Effect.provide(keyring)),
+  );
+
+  it.effect('seals a worst-width Core row-handle continuation within the Commerce token bound', () =>
+    Effect.gen(function* checkCursorWidth() {
+      const largest = '9223372036854775807';
+      const cursor = coreSearchStructuredCursorAfter(
+        { activeRevision: largest, fingerprint: 'f'.repeat(64), invalidationRevision: largest, scopeId: largest },
+        { rowId: 'ffffffff-ffff-4fff-bfff-ffffffffffff' },
+      );
+      const binding = {
+        group: 'product',
+        intent: { intentDigest: 'a'.repeat(64), requestDigest: 'b'.repeat(64) },
+        laneId,
+        languageTag,
+        operation: 'listing',
+        purpose: 'query',
+        scope: {
+          channel: tuple.channel,
+          customer: { kind: 'guest' },
+          marketId: tuple.marketId,
+          sellingLegalEntityId: legalEntityId,
+          storefrontAppId,
+          tenantId,
+        },
+        stamps: {
+          analyzer: 'none',
+          assortmentBasis: 'c'.repeat(64),
+          catalogBasis: 'd'.repeat(64),
+          configuration: largest,
+          guestBasis: basisKey,
+          invalidationRevision: largest,
+          lexicon: 'e'.repeat(64),
+          projectionGeneration: largest,
+        },
+      } as const;
+      const token = yield* sealDiscoveryCursor({ binding, cursor });
+      expect(token.length).toBeLessThanOrEqual(1024);
+      expect(yield* openDiscoveryCursor({ binding, token })).toEqual(cursor);
+    }).pipe(Effect.provide(keyring)),
+  );
+
   it.effect('does not preselect a broad SKU when an undisclosed Variant satisfies the attribute filter', () =>
     Effect.gen(function* checkConflictingWitness() {
       const { context, listingOptions, provide } = yield* fixture({
@@ -1030,16 +1331,11 @@ describe('commerce discovery groups', () => {
         ]);
         const hit = Option.getOrThrow(Option.fromUndefinedOr(observation.page.hits[0]));
         expect(hit.matchedMembers).toHaveLength(attributeScenario === 'saturated' ? 50 : 2);
-        const axisLoci = decodeDiscoveryMatchSources(hit.document)?.fields.filter(
-          (entry) => entry.field.kind === field,
-        );
-        if (attributeScenario === 'saturated') {
-          expect(axisLoci).toHaveLength(2);
-          expect(
-            axisLoci?.filter(({ member }) => member !== undefined && hit.matchedMembers.includes(member.key)),
-          ).toHaveLength(1);
-        }
         const unique = attributeScenario === 'distinct';
+        // Core decides the role over every qualifying member, also those past the matched-member cap.
+        expect(hit.slots?.map(({ occurrences }) => occurrences?.map(({ kind }) => kind))).toEqual([
+          [unique ? 'unique' : 'ambiguous'],
+        ]);
         const response = yield* provide(runProductListing(redQuery, listingOptions, context));
         expect(response.state === 'results' && 'appliedSort' in response && response.products.hits).toEqual([
           {
@@ -1079,12 +1375,11 @@ describe('commerce discovery groups', () => {
       const field = 'VARIANT_AXIS_VALUE';
       expect(hit.matchedMembers).toHaveLength(1);
       expect(hit.slots?.map(({ roles }) => roles)).toEqual([[discoveryFieldRole({ kind: field })]]);
-      const axisLoci = decodeDiscoveryMatchSources(hit.document)?.fields.filter((entry) => entry.field.kind === field);
-      expect(axisLoci).toHaveLength(2);
-      const visibleAxis = axisLoci?.find(
-        ({ member }) => member !== undefined && hit.matchedMembers.includes(member.key),
-      );
-      expect(visibleAxis?.member?.ref).toEqual(redVariant);
+      // The capped member list is not evidence: the competing Variant still makes the role ambiguous.
+      expect(hit.slots?.map(({ occurrences }) => occurrences)).toEqual([[{ kind: 'ambiguous', reasons: 2 }]]);
+      expect(yield* assembleProducts(observation)).toEqual([
+        { identity: { kind: 'product', productRef: catalogRef('product', '4') }, matchReasons: [], title: 'Table 0' },
+      ]);
       expect(() => Reflect.construct(completePage.constructor, [capped.verifiedPage, 50])).toThrow();
       expect(
         yield* readListingClassificationRoot(
@@ -1116,7 +1411,7 @@ describe('commerce discovery groups', () => {
     }),
   );
 
-  it('maps independently granted stored title evidence in the Core exact-title tier', () => {
+  it('maps independently granted title evidence in the Core exact-title tier', () => {
     const field = { kind: 'PRODUCT_TITLE' } as const;
     const role = discoveryFieldRole(field);
     const ref = Schema.decodeUnknownSync(CoreSearchResourceRefSchema)(catalogRef('product', '4'));
@@ -1127,34 +1422,40 @@ describe('commerce discovery groups', () => {
       text: 'Granted table',
       uses: ['DISPLAY', 'MATCH'],
     });
-    const json = coreSearchStableJson({
-      codes: [],
-      fields: [{ field, locale, ownerRef: ref, revision, role, sourceUses: uses, text }],
-      productRef: ref,
-      sourceRevision,
-    });
-    // Isolated stored-evidence fixture, not a row produced by today's Catalog publisher.
+    // The fact source the Commerce projection writes for a Product title read through its own grant.
+    const source = discoveryTextFactSource({ field: field.kind, grants: [uses], locale, owner: ref, revision });
+    const occurrence = {
+      ...source,
+      members: { from: 0, to: 0 },
+      target: { from: 0, kind: 'field', level: 'product', role, to: 1, value: 0 },
+    } as const;
     const hit = {
       codeMatches: [],
-      document: {
-        archived: false,
-        facets: [],
-        metadata: [{ key: 'commerce.match-sources.v1.0', kind: 'strings', value: json.match(/.{1,300}/gu) ?? [] }],
-        ref,
-        sourceRevision,
-        title: text,
-      },
-      key: { k1: 1, k2: STRUCTURED_UNPINNED_ORDER, k3: '1234', k4: '', k5: ref.resourceId },
+      document: { archived: false, facets: [], metadata: [], ref, sourceRevision, title: text },
+      key: { rowId: id('7') },
       matchedMembers: [],
+      pinned: false,
       protected: false,
-      slots: [{ mechanism: 'direct', roles: [role] }],
+      slots: [{ mechanism: 'direct', occurrences: [{ kind: 'unique', occurrence }], roles: [role] }],
       tier: 'exact_title',
     } as const;
-    expect(decodeDiscoveryMatchSources(hit.document)).toBeDefined();
     expect(publicReasons(hit, ['slot-0'])).toEqual({
       reasons: [{ field: 'PRODUCT_TITLE', kind: 'text', mechanism: 'exact_title' }],
       undisclosed: false,
     });
+    // Two title sources of one role are ambiguous: no reason, and the hit stays undisclosed.
+    const ambiguous = {
+      ...hit,
+      slots: [{ ...hit.slots[0], occurrences: [{ kind: 'ambiguous', reasons: 2 }] }],
+    } as const;
+    expect(publicReasons(ambiguous, ['slot-0'])).toEqual({ reasons: [], undisclosed: true });
+    // A title without its own DISPLAY grant (the publisher's gate) is a witness that is never shown.
+    const gated = discoveryTextFactSource({ field: field.kind, grants: [], locale, owner: ref, revision });
+    const hidden = {
+      ...hit,
+      slots: [{ ...hit.slots[0], occurrences: [{ kind: 'unique', occurrence: { ...occurrence, ...gated } }] }],
+    } as const;
+    expect(publicReasons(hidden, ['slot-0'])).toEqual({ reasons: [], undisclosed: true });
   });
 
   it.effect('does not read cursor credentials on a nonterminal suggestions page', () =>

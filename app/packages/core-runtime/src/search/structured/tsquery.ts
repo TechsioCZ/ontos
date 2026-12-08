@@ -502,3 +502,145 @@ const evaluateSimplified = (node: TsQueryNode, vector: LexemeVector): boolean =>
  */
 export const evaluateTsQuery = (node: TsQueryNode, vector: LexemeVector): boolean =>
   evaluateSimplified(simplifyTsQuery(node), vector);
+
+/** Every lexeme a simplified node can only hold with: lexemes, kept items of exclusions, phrase operands. */
+const requiredLexemes = (node: TsQueryNode, found: Map<string, TsQueryLexemeNode>, seen: Set<TsQueryNode>): void => {
+  if (seen.has(node)) {
+    return;
+  }
+  seen.add(node);
+  if (node.kind === KIND_LEXEME || node.kind === KIND_EXCEPT) {
+    const { prefix, text } = node.kind === KIND_LEXEME ? node : node.item;
+    found.set(`${prefix ? PREFIX_MODIFIER : ''}${text}`, { kind: KIND_LEXEME, prefix, text });
+    return;
+  }
+  for (const item of ITEMS_KEY in node ? node.items : []) {
+    requiredLexemes(item, found, seen);
+  }
+};
+
+/**
+ * A necessary condition of `node` that a single lexeme decides: the `or` of every lexeme the
+ * query can only hold with (each lexeme, the kept item of each exclusion, each phrase operand),
+ * without weight restriction. Every vector, and every set of vector segments of one logical
+ * vector, that satisfies `node` holds one of them in some segment, so a lookup of this query is a
+ * candidate superset where the operators of `node` cannot be decided on one physical vector.
+ * `false` for a query that never holds; `undefined` for one that holds on every vector, which has
+ * no narrower superset.
+ */
+export const anyRequiredLexemeOfTsQuery = (node: TsQueryNode): TsQueryNode | undefined => {
+  const simplified = simplifyTsQuery(node);
+  if (simplified.kind === KIND_TRUE) {
+    return undefined;
+  }
+  const found = new Map<string, TsQueryLexemeNode>();
+  requiredLexemes(simplified, found, new Set());
+  const lexemes = [...found.values()];
+  const [only] = lexemes;
+  if (only === undefined) {
+    return FALSE_NODE;
+  }
+  return lexemes.length === 1 ? only : { items: lexemes, kind: KIND_OR };
+};
+
+/** The lexeme texts of queries, once each: exact operands and prefix operands. */
+export interface TsQueryOperandTexts {
+  readonly exact: readonly string[];
+  readonly prefixes: readonly string[];
+}
+
+/**
+ * Every lexeme operand of the queries, positive or excluded, without weight restriction: the
+ * lexemes, the items and the excluded lexemes of exclusions and every phrase operand. A vector
+ * restricted to the lexemes these texts match gives every one of the queries the answer the whole
+ * vector gives, so evidence reads only those lexemes.
+ */
+/** Every lexeme operand of one node, positive or excluded, in node order. */
+const operandLexemes = (node: TsQueryNode): readonly TsQueryLexemeNode[] => {
+  if (node.kind === KIND_LEXEME) {
+    return [node];
+  }
+  if (node.kind === KIND_EXCEPT) {
+    return [node.item, ...node.excluded];
+  }
+  return ITEMS_KEY in node ? node.items.flatMap(operandLexemes) : [];
+};
+
+export const tsQueryOperandTexts = (nodes: readonly TsQueryNode[]): TsQueryOperandTexts => {
+  const operands = nodes.flatMap(operandLexemes);
+  return {
+    exact: [...new Set(operands.flatMap(({ prefix, text }) => (prefix ? [] : [text])))],
+    prefixes: [...new Set(operands.flatMap(({ prefix, text }) => (prefix ? [text] : [])))],
+  };
+};
+
+/** The exclusions a positional node holds: itself, or the alternatives of its phrase slots. */
+export const tsQueryExclusions = (node: TsQueryNode): readonly ExceptNode[] => {
+  if (node.kind === KIND_EXCEPT) {
+    return [node];
+  }
+  return ITEMS_KEY in node ? node.items.flatMap(tsQueryExclusions) : [];
+};
+
+/**
+ * A candidate superset of a query over segmented vectors, as a set expression over lookups of
+ * single lexemes (each lexeme without weight restriction): `and` intersects, `or` unites, a phrase
+ * needs every operand, an exclusion its item. `all` stands for every segmented entry (no lexeme
+ * narrows it) and `none` for no entry. The lookups of one `or` of lexemes are one lookup.
+ */
+export type TsQuerySegmentPlan<Relation> =
+  | { readonly kind: 'all' }
+  | { readonly kind: 'none' }
+  | { readonly kind: 'set'; readonly set: Relation };
+
+/** A lexeme lookup operand: the lexeme without its weight restriction. */
+const bareLexeme = ({ prefix, text }: TsQueryLexemeNode): TsQueryLexemeNode => ({ kind: KIND_LEXEME, prefix, text });
+
+export const planTsQuerySegments = <Relation>(
+  node: TsQueryNode,
+  operations: {
+    readonly intersect: (sets: readonly Relation[]) => Relation;
+    readonly lookup: (query: TsQueryNode) => Relation;
+    readonly unite: (sets: readonly Relation[]) => Relation;
+  },
+): TsQuerySegmentPlan<Relation> => {
+  const ALL: TsQuerySegmentPlan<Relation> = { kind: 'all' };
+  const NONE: TsQuerySegmentPlan<Relation> = { kind: 'none' };
+  const required = (items: readonly TsQuerySegmentPlan<Relation>[]): TsQuerySegmentPlan<Relation> => {
+    if (items.some(({ kind }) => kind === 'none')) {
+      return NONE;
+    }
+    const sets = items.flatMap((item) => (item.kind === 'set' ? [item.set] : []));
+    const [only] = sets;
+    if (only === undefined) {
+      return ALL;
+    }
+    return { kind: 'set', set: sets.length === 1 ? only : operations.intersect(sets) };
+  };
+  const plan = (current: TsQueryNode): TsQuerySegmentPlan<Relation> => {
+    if (current.kind === KIND_LEXEME || current.kind === KIND_EXCEPT) {
+      return { kind: 'set', set: operations.lookup(bareLexeme(current.kind === KIND_LEXEME ? current : current.item)) };
+    }
+    if (!(ITEMS_KEY in current)) {
+      return current.kind === KIND_TRUE ? ALL : NONE;
+    }
+    if (current.kind === KIND_AND || current.kind === KIND_PHRASE) {
+      return required(current.items.map(plan));
+    }
+    const lexemes = current.items.flatMap((item) => (item.kind === KIND_LEXEME ? [bareLexeme(item)] : []));
+    if (lexemes.length === current.items.length) {
+      return { kind: 'set', set: operations.lookup({ items: lexemes, kind: KIND_OR }) };
+    }
+    const items = current.items.map(plan);
+    if (items.some(({ kind }) => kind === 'all')) {
+      return ALL;
+    }
+    const sets = items.flatMap((item) => (item.kind === 'set' ? [item.set] : []));
+    const [only] = sets;
+    if (only === undefined) {
+      return NONE;
+    }
+    return { kind: 'set', set: sets.length === 1 ? only : operations.unite(sets) };
+  };
+  return plan(simplifyTsQuery(node));
+};

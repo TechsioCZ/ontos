@@ -1,5 +1,12 @@
-import type { ActionHandlerContext, DomainEventContractMap } from '@app/core-runtime';
+import type {
+  ActionHandlerContext,
+  DomainEventContractMap,
+  OperationalScope,
+  ScopedTransactionExecutor,
+} from '@app/core-runtime';
+import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import { Effect, Schema } from 'effect';
+import type { SecureRandom } from 'effect/crypto';
 
 import {
   ProductCorrectionRequired,
@@ -12,8 +19,27 @@ import {
 import type { ProductRef } from '@app/catalog-selection-contracts/resources/product';
 import { CatalogPersistenceConflict, CatalogPersistenceUnavailable } from '../persistence/errors.ts';
 import type { CatalogPersistence } from '../persistence/catalog-persistence.ts';
+import { catalogPersistenceWithCurrentSelectionEvidenceForScope } from '../persistence/catalog-persistence.ts';
+import { indexCatalogProductWrites } from '../search/catalog-staff-writes.ts';
 
-export { catalogPersistenceWithCurrentSelectionEvidenceForScope as catalogPersistenceServiceFactory } from '../persistence/catalog-persistence.ts';
+/**
+ * What a Product-changing Action needs from its runtime: the staff writers its services write the
+ * Product's entry with and the randomness its Product services draw identities from.
+ */
+export type ProductWriteActionRequirements = CoreSearchStaffWriters | SecureRandom.SecureRandom;
+
+/**
+ * The Product persistence of the Product-changing Actions, with Current selection evidence bound to
+ * the same owner transaction: every Product change also writes the Product's OntOS Search staff
+ * entry through the staff writer of that transaction.
+ */
+export const productWriteServiceFactory = (
+  transaction: ScopedTransactionExecutor,
+  scope: OperationalScope,
+): Effect.Effect<CatalogPersistence, never, ProductWriteActionRequirements> =>
+  catalogPersistenceWithCurrentSelectionEvidenceForScope(transaction, scope).pipe(
+    Effect.flatMap((persistence) => indexCatalogProductWrites(persistence, transaction, scope)),
+  );
 
 const CATALOG_MODULE_KEY = 'commerce.catalog' as const;
 const PRODUCT_RESOURCE_TYPE = 'commerce.catalog.product' as const;

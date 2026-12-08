@@ -29,6 +29,8 @@ import {
   parseDatabaseConnectionPair,
   validateActiveApplicationCompositionSnapshot,
   makeActiveApplicationCompositionService,
+  DATABASE_POOLS,
+  CoreDatabasePool,
 } from '@app/core-runtime';
 import { DecisionLogIdSchema, LegalEntityIdSchema } from '@app/core-runtime/access/ids';
 import { parseSpiceDbConfig } from '@app/core-runtime/access/spicedb-config';
@@ -2507,7 +2509,10 @@ export const makeRegisteredPreproposalNativeFixture = Effect.fn('PreproposalNati
       DatabaseConfig,
       yield* parseDatabaseConfig({ DATABASE_URL: owned.connections.runtime.connectionString }),
     );
-    const persistence = CorePersistenceLive.pipe(Layer.provide(database));
+    const persistence = CorePersistenceLive.pipe(
+      Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
+      Layer.provide(database),
+    );
     const states = TenantModuleStateServiceLive.pipe(Layer.provide(persistence));
     const gate = ModuleStateGateLive.pipe(Layer.provide(states));
     const gateway = ModuleEntrypointGatewayLive.pipe(Layer.provide(gate));

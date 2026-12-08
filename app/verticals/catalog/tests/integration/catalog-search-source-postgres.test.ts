@@ -1221,10 +1221,10 @@ it.live(
 
 const factFamilies = [
   'heads',
-  'classifications.fence',
-  'classifications.closure',
   'profile.grants',
   'profile.labels',
+  'classifications.fence',
+  'classifications.closure',
   'codes.gtins',
   'members.allowances',
   'members.axes',

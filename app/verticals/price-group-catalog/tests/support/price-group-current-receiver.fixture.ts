@@ -1,8 +1,12 @@
+import { Reactivity } from 'effect/reactivity';
+import { PgClient } from '@effect/sql-pg';
 import { FailedResponseSchema, version } from './price-group-current-failure.ts';
 import type { FailedResponseCode } from './price-group-current-failure.ts';
 import { CapabilityKeySchema } from '@app/core-runtime/access/ids';
 import { makeTestAccessGateLayers } from '@app/core-runtime/testing/access-gate';
 import { priceGroupCatalogRegistration } from '../../vertical.registration.ts';
+import { makeCoreDatabase } from '@app/core-runtime/db/client';
+import { priceGroupStaffWritersLive, provisionPriceGroupStaffCorpus } from './price-group-staff-corpus.ts';
 import { catalogInputFrameLimitStage, priceGroupCurrentInputGuard } from './price-group-current-input.ts';
 import { Socket } from 'effect/socket';
 import { NodeSocket, NodeCrypto, NodeHttpServer, NodeRuntime, NodeServices } from '@effect/platform-node';
@@ -15,6 +19,9 @@ import {
   TrustedPrincipalContextSchema,
   makeActionRuntimeLive,
   parseDatabaseConnectionPair,
+  DATABASE_POOLS,
+  CoreDatabasePool,
+  OwnerDatabasePool,
 } from '@app/core-runtime';
 import {
   ActionPermissionLive,
@@ -56,6 +63,7 @@ import { ActionPrincipalVerifierLive } from '../../api/auth/action-principal.ts'
 import {
   GatewayAssertionRedemptionDatabaseLive,
   GatewayAssertionRedemptionLive,
+  gatewayAssertionRedemptionPgClient,
 } from '../../api/auth/gateway-assertion-redemption.ts';
 import { createPriceGroupActionApiLive } from '../../api/create-price-group-action-server.ts';
 import { priceGroupCatalogOwnerAuthorizationOverlayLive } from '../../api/index.ts';
@@ -201,7 +209,10 @@ const guardOwnedDatabase = Effect.fn('PriceGroupCurrentFixture.guardOwnedDatabas
     ['runtime', connections.runtime],
   ] as const) {
     const databaseContext = yield* Layer.build(
-      PriceGroupCatalogDatabaseLive.pipe(Layer.provide(Layer.succeed(DatabaseConfig, configuration))),
+      PriceGroupCatalogDatabaseLive.pipe(
+        Layer.provide(Layer.succeed(OwnerDatabasePool, DATABASE_POOLS.ownerPrivate)),
+        Layer.provide(Layer.succeed(DatabaseConfig, configuration)),
+      ),
     ).pipe(Effect.mapError(() => fail('database-identity-connect')));
     const database = Context.get(databaseContext, PriceGroupCatalogDatabase);
     const identity = yield* database.executor
@@ -331,8 +342,19 @@ const serveOwner = Effect.fn('PriceGroupCurrentFixture.serveOwner')(function* se
   const fixedCa = yield* Config.String('SPICEDB_CA_CERT').pipe(Config.withDefault(''));
   yield* demand(fixedCa === (bootstrap.spiceDb.caCertificate ?? ''), 'captured-spicedb-ca');
   yield* migrateOwner(bootstrap);
+  // The parent seeds the Tenant without Core's activation path, so the owner provisions the OntOS Search
+  // corpus its Price Group Actions write staff entries into, exactly as activation does (F-8).
+  const coreAdmin = yield* makeCoreDatabase(connections.admin, DATABASE_POOLS.ownerPrivate).pipe(
+    Effect.mapError(() => fail('staff-corpus-connect')),
+  );
+  yield* coreAdmin.executor
+    .transaction((transaction) => provisionPriceGroupStaffCorpus(transaction, bootstrap.actor.tenantId))
+    .pipe(Effect.mapError(() => fail('staff-corpus-provision')));
   const databaseConfig = Layer.succeed(DatabaseConfig, connections.runtime);
-  const persistence = CorePersistenceLive.pipe(Layer.provide(databaseConfig));
+  const persistence = CorePersistenceLive.pipe(
+    Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
+    Layer.provide(databaseConfig),
+  );
   const states = TenantModuleStateServiceLive.pipe(Layer.provide(persistence));
   const gate = ModuleStateGateLive.pipe(Layer.provide(states));
   const gateway = ModuleEntrypointGatewayLive.pipe(Layer.provide(gate));
@@ -374,6 +396,8 @@ const serveOwner = Effect.fn('PriceGroupCurrentFixture.serveOwner')(function* se
   const source = Layer.succeed(ActiveApplicationCompositionSource, { load: Effect.succeed(encodedComposition) });
   const redemption = GatewayAssertionRedemptionLive.pipe(
     Layer.provide(GatewayAssertionRedemptionDatabaseLive),
+    Layer.provide(PgClient.layerFrom(gatewayAssertionRedemptionPgClient)),
+    Layer.provide(Reactivity.layer),
     Layer.provide(databaseConfig),
   );
   const handlers = Layer.mergeAll(
@@ -384,7 +408,17 @@ const serveOwner = Effect.fn('PriceGroupCurrentFixture.serveOwner')(function* se
     validatePriceGroupCompatibilityReadApiLive,
   ).pipe(
     Layer.provide(ActionPrincipalVerifierLive.pipe(Layer.provide(actions))),
-    Layer.provide(Layer.mergeAll(actions, reads, namespace, redemption, source, RequestSchemaProblemLive)),
+    Layer.provide(
+      Layer.mergeAll(
+        actions,
+        reads,
+        namespace,
+        redemption,
+        source,
+        RequestSchemaProblemLive,
+        priceGroupStaffWritersLive,
+      ),
+    ),
   );
   const app = yield* Effect.acquireRelease(
     Effect.sync(() =>

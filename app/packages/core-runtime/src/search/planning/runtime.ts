@@ -188,9 +188,13 @@ interface ReadInput<A, P> {
   readonly preferences: UntrustedSearchPlan['preferences'];
   readonly sort: UntrustedSearchPlan['sort'];
 }
+/**
+ * Every evidence item of one owner read's output, authorized together for one use: the owner answers the
+ * whole set in one governed call, and the set is allowed only when every item in it is.
+ */
 interface EvidenceAuthorizationInput {
   readonly context: PlanningContext;
-  readonly evidence: PlanningEvidence;
+  readonly evidence: readonly PlanningEvidence[];
   readonly use: PlanningEvidenceUse;
 }
 interface PlanningReadCost {
@@ -202,7 +206,9 @@ interface PlanningReadCost {
  * Pure owner-contract mappings around direct declared Core calls; no owner executor or grants.
  * The owner applies Current row/field restrictions before matching, ranking and counts, honors
  * every hard predicate, and certifies its applied IDs. evidenceCall decides the exact fieldset,
- * scope and purpose (including model use); these adapters cannot create grants or owner facts.
+ * scope and purpose (including model use) for the whole evidence set of one read output and one use in
+ * one call, and evidenceAllowed is true only when the owner allowed every item of that set; these
+ * adapters cannot create grants or owner facts.
  */
 export interface PlanningReadDefinition<A, P extends PlanningPredicate, RQ, RS, AQ, AS> {
   readonly argumentsSchema: Schema.Codec<A, unknown>;
@@ -231,6 +237,11 @@ export interface PlanningReadDefinition<A, P extends PlanningPredicate, RQ, RS, 
 }
 type SpendCalls = (count: number) => Effect.Effect<void, SearchPlanningBudgetExceededError>;
 interface PreparedRead {
+  /**
+   * Returns an UNRELEASED owner output, checked only against the owner contract (limit, mode, applied
+   * predicate ids, tenant, sources, fields). It is for the planning runtime: evidence is released only by
+   * `SearchPlanningRuntime.executePlan` (result use) and `prepareModelInput` (model-input use).
+   */
   readonly run: (
     dependencies: readonly PlanningEvidence[],
     spend: SpendCalls,
@@ -245,6 +256,11 @@ export interface RegisteredPlanningRead {
   readonly authorizeEvidence: AuthorizeEvidence;
   readonly cost: PlanningReadCost;
   readonly operation: string;
+  /**
+   * Prepares the read; its `run` returns an UNRELEASED owner output, checked only against the owner
+   * contract (limit, mode, applied predicate ids, tenant, sources, fields). Evidence is released only by
+   * `SearchPlanningRuntime.executePlan` (result use) and `prepareModelInput` (model-input use).
+   */
   readonly prepare: (input: {
     readonly context: PlanningContext;
     readonly plan: UntrustedSearchPlan;
@@ -268,7 +284,6 @@ const evidenceMatches = (evidence: PlanningEvidence, context: PlanningContext, c
   evidence.fields.every((field) => contract.fields.has(field.key));
 
 interface RegisteredReadExecution<A, P extends PlanningPredicate, RQ, RS, AQ, AS> {
-  readonly authorize: AuthorizeEvidence;
   readonly contract: EvidenceContract;
   readonly definition: PlanningReadDefinition<A, P, RQ, RS, AQ, AS>;
   readonly dependencies: readonly PlanningEvidence[];
@@ -286,7 +301,7 @@ const runRegisteredRead = Effect.fn('SearchPlanning.ownerRead')(function* runPla
 >(
   execution: RegisteredReadExecution<A, P, RQ, RS, AQ, AS>,
 ): Effect.fn.Return<PlanningReadResult, SearchPlanningFailure> {
-  const { authorize, contract, definition, dependencies, input, spend, step } = execution;
+  const { contract, definition, dependencies, input, spend, step } = execution;
   yield* definition.validate(input);
   yield* spend(definition.cost.subqueries);
   const response = yield* definition.readCall.invoke(definition.toReadRequest({ ...input, dependencies }));
@@ -304,14 +319,12 @@ const runRegisteredRead = Effect.fn('SearchPlanning.ownerRead')(function* runPla
   ) {
     return yield* ownerInvalid();
   }
-  yield* Effect.forEach(
-    result.evidence,
-    (evidence) =>
-      evidenceMatches(evidence, input.context, contract)
-        ? authorize({ context: input.context, evidence, use: resultUse }, spend)
-        : Effect.fail(ownerInvalid()),
-    { concurrency: 1 },
-  );
+  // Only the owner contract here: the result use is authorized once, for every output together, at the
+  // release boundary (`executePrepared`), after the last owner read; a dependent read authorizes its own
+  // use of this output before it receives it (`dependenciesFor`).
+  if (!result.evidence.every((evidence) => evidenceMatches(evidence, input.context, contract))) {
+    return yield* ownerInvalid();
+  }
   return result;
 });
 
@@ -331,6 +344,9 @@ export const makePlanningRead = <A, P extends PlanningPredicate, RQ, RS, AQ, AS>
     input: EvidenceAuthorizationInput,
     spend: SpendCalls,
   ) {
+    if (input.evidence.length === 0) {
+      return yield* Effect.void;
+    }
     if (input.context.scope !== definition.evidenceCall.scope) {
       return yield* contextOverride();
     }
@@ -380,7 +396,6 @@ export const makePlanningRead = <A, P extends PlanningPredicate, RQ, RS, AQ, AS>
       spend: SpendCalls,
     ) {
       return yield* runRegisteredRead({
-        authorize: authorizeEvidence,
         contract,
         definition,
         dependencies,
@@ -585,18 +600,13 @@ const makeCallAllowance = Effect.fn('SearchPlanning.callAllowance')(function* ma
     return yield* Effect.void;
   });
 });
-const authorizeOutput = Effect.fn('SearchPlanning.authorizeOutput')(function* authorizePlanningOutput(
-  output: ExecutedStep,
-  context: PlanningContext,
-  use: PlanningEvidenceUse,
-  spend: SpendCalls,
-) {
-  yield* Effect.forEach(
-    output.result.evidence,
-    (evidence) => output.read.authorizeEvidence({ context, evidence, use }, spend),
-    { concurrency: 1 },
-  );
-});
+/** One owner call for the whole evidence set of one output and one use; none for an empty output. */
+const authorizeOutput = (output: ExecutedStep, context: PlanningContext, use: PlanningEvidenceUse, spend: SpendCalls) =>
+  output.read.authorizeEvidence({ context, evidence: output.result.evidence, use }, spend);
+/**
+ * The producing owner's `owner-read` answer for the consuming operation is the sole gate for handing an
+ * output to a dependent read; the result use is not asked before hand-off (it is decided once, at release).
+ */
 const dependenciesFor = Effect.fn('SearchPlanning.dependencies')(function* collectPlanningDependencies(
   step: PreparedStep,
   outputs: ReadonlyMap<string, ExecutedStep>,
@@ -646,8 +656,8 @@ const executePrepared = Effect.fn('SearchPlanning.executePrepared')(function* ex
     (state, step) => executeStep(state, step, prepared.context, spend),
   );
   const steps = [...outputs.values()];
-  // Recheck every accumulated result at the final release boundary. A later owner read may have
-  // revoked an earlier result after its initial authorization; never release that stale grant.
+  // The ONLY result-use authorization: one owner call per output, after the last owner read. Nothing
+  // leaves `executePlan` unless every output is allowed.
   yield* Effect.forEach(steps, (output) => authorizeOutput(output, prepared.context, resultUse, spend), {
     concurrency: 1,
   });

@@ -19,6 +19,8 @@ import {
   OutboxRuntime,
   OutboxRuntimeLive,
   OutboxWorkerDescriptorError,
+  DATABASE_POOLS,
+  CoreDatabasePool,
 } from '@app/core-runtime';
 import type { ActiveApplicationCompositionUnavailableError, OutboxCycleError } from '@app/core-runtime';
 import { defineOutboxWorkerEntry } from '@app/core-runtime/outbox/worker';
@@ -274,7 +276,9 @@ const run = Effect.scoped(
       Layer.provide(outboxWorkerHandlerLayers.searchProjectionStore),
       Layer.provide(outboxWorkerHandlerLayers.searchWorkerSnapshot),
       Layer.provide(OutboxRepositoryLive),
-      Layer.provide(CorePersistenceLive),
+      Layer.provide(
+        CorePersistenceLive.pipe(Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest))),
+      ),
       Layer.provide(Layer.mergeAll(DatabaseConfigLive, NodeCrypto.layer)),
     );
     const context = yield* Layer.build(runtime);

@@ -20,6 +20,7 @@ const basis = {
     marketDefinitionRevisionId: 'definition-revision-7',
     registryOwnerRevision: 'registry-revision-5',
   },
+  storefrontApplicationId: '44444444-4444-4444-8444-44444444abcd',
   tuple,
 };
 
@@ -60,4 +61,13 @@ it('rejects a basis for the B2B channel', () => {
       tuple: { ...tuple, channel: 'B2B' },
     }),
   ).toThrow();
+});
+
+it('requires the canonical lowercase storefront application UUID on the material basis', () => {
+  const decode = Schema.decodeUnknownSync(guestProjectionBasis.GuestMaterialBasisSchema);
+  const { storefrontApplicationId, ...withoutApplicationId } = basis;
+  expect(decode(basis).storefrontApplicationId).toBe(storefrontApplicationId);
+  expect(() => decode(withoutApplicationId)).toThrow();
+  expect(() => decode({ ...basis, storefrontApplicationId: storefrontApplicationId.toUpperCase() })).toThrow();
+  expect(() => decode({ ...basis, storefrontApplicationId: tuple.storefrontAppId })).toThrow();
 });

@@ -104,14 +104,21 @@ export interface RunnerStore {
     leaseDurationMs: number;
     runnerId: string;
   }) => Effect.Effect<boolean, InstanceType<typeof CoreSearchProjectionUnavailable>>;
-  /** Atomic and idempotent by requestId, including redelivery after acknowledgement. */
-  readonly mergeRequest: (
-    request: RunnerRequest,
-  ) => Effect.Effect<void, InstanceType<typeof CoreSearchProjectionUnavailable>>;
   /** Read the durable request snapshot and hold the verified lease row lock through this transaction. */
   readonly readRequests: (
     runnerId: string,
   ) => Effect.Effect<readonly RunnerRequest[], InstanceType<typeof CoreSearchProjectionUnavailable>>;
+  /**
+   * Seller-fenced release at the end of a delivery. It reads the queue and the latched due time under the
+   * runner row lock, so an admission or notice that committed before it is seen; none when another delivery
+   * has taken the lease over and therefore owns the continuation.
+   */
+  readonly release: (
+    runnerId: string,
+  ) => Effect.Effect<
+    Option.Option<{ readonly dueAtMs: number | null; readonly pending: boolean }>,
+    ProjectionUnavailable
+  >;
   /** Move these outstanding IDs to the tail of the current locked queue in relative order. */
   readonly rotateEnrollment: (input: {
     requestIds: readonly string[];
@@ -135,7 +142,6 @@ interface RunnerOptions<E, R> {
   readonly context: OutboxWorkerHandlerContext;
   readonly leaseDurationMs: number;
   readonly maxDeferralMs: number;
-  readonly request: RunnerRequest;
   readonly scoped: (scope: SellerIdentity) => RunnerSteps<E, R>;
   readonly sellingLegalEntityId: string;
 }
@@ -387,15 +393,22 @@ const dispatchWake = Effect.fn('CommerceSearch.dispatchProjectionRunnerWake')(fu
   return yield* Ref.get(outcome);
 });
 
+/**
+ * The delivery's runner key orders by its message sequence, then its delivery, as fixed-width text. A
+ * released seller lease passes only to a newer key, so each new admission wakes the seller at once and a
+ * superseded continuation completes on its next wake instead of deferring beside the newer one.
+ */
+const runnerKey = ({ deliveryId, tenantSequenceNo }: OutboxWorkerHandlerContext) =>
+  `${tenantSequenceNo.toString().padStart(19, '0')}:${deliveryId}`;
+
 const runScope = Effect.fn('CommerceSearch.runProjectionSellerScope')(function* runScope<E, R>(
   options: RunnerOptions<E, R>,
   transaction: WithSellerTransaction,
 ) {
-  const runnerId = options.context.deliveryId;
+  const runnerId = runnerKey(options.context);
   const deadline = yield* Deferred.make<number>();
   const preflight = yield* transaction(
     Effect.fn('CommerceSearch.claimProjectionSellerLease')(function* claimLease(scope, store) {
-      yield* store.mergeRequest(options.request);
       const claimStartMs = yield* Clock.currentTimeMillis;
       const deadlineMs = claimStartMs + Math.floor(options.leaseDurationMs * budgetFraction);
       yield* Deferred.succeed(deadline, deadlineMs);
@@ -427,10 +440,24 @@ const runScope = Effect.fn('CommerceSearch.runProjectionSellerScope')(function* 
   }
   const { deadlineMs, legalEntityId, requests, tenantId } = claim.value;
   const steps = options.scoped({ legalEntityId, tenantId });
-  return Option.some(yield* dispatchWake(steps, { deadlineMs, initialRequests: requests, runnerId, transaction }));
+  const outcome = yield* dispatchWake(steps, { deadlineMs, initialRequests: requests, runnerId, transaction });
+  const released = yield* transaction((_scope, store) => store.release(runnerId));
+  return released.pipe(
+    Option.map(({ dueAtMs, pending }): RunnerStepResult => ({
+      pending: outcome.pending || pending,
+      wakeAtMs: Math.min(outcome.wakeAtMs ?? Infinity, dueAtMs ?? Infinity),
+    })),
+  );
 });
 
-/** A verified seller-scoped delivery either joins the existing runner or defers itself. */
+/**
+ * A verified seller-scoped delivery is a wake, never an admission: the governed action enqueued its
+ * request in the action transaction, so a redelivered or deferred payload cannot recreate acknowledged
+ * work. A delivery that cannot claim the lease completes: a live owner's release sees its request, and a
+ * released lease held by a newer delivery belongs to that delivery's continuation. The lease owner releases
+ * its lease and defers itself to the earliest of its own due time, the latched reconciliation due time a
+ * notice may have advanced, and a short wake for queued work.
+ */
 export const runDiscoveryProjection = Effect.fn('CommerceSearch.runDiscoveryProjection')(
   function* runDiscoveryProjection<E, R>(options: RunnerOptions<E, R>) {
     const fanout = yield* OutboxWorkerLegalEntityScopeFanout;

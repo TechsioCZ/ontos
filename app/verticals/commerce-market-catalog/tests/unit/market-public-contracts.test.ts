@@ -1,12 +1,13 @@
 import { ReadPermissionDenied } from '@app/core-runtime';
 import { describe, expect, it } from 'effect-rstest';
-import { DateTime, Effect, Schema } from 'effect';
+import { DateTime, Effect, Option, Schema } from 'effect';
 import {
   RegisteredGatewayWorkloadSchema,
   trustVerifiedGatewayPrincipalContext,
 } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { matchesGuestMarketPredicate } from '@app/commerce-market-catalog/api/eligible-market-tuples';
 import {
+  GuestProjectionMarketTupleExchangeSchema,
   guestProjectionMarketTupleOperation,
   GuestProjectionMarketTupleOutcomeSchema,
   GuestProjectionMarketTupleRequestSchema,
@@ -711,6 +712,141 @@ describe('Guest projection Market tuple publication', () => {
       'commerce.customer-context.discovery-build-facts',
     ]);
     expect(guestProjectionMarketTupleRead.descriptor.legalEntityScope).toBe('required');
+  });
+
+  it('establishes a request only from an answer stamped with its exact Guest predicate', () => {
+    const instant = '2026-09-21T10:00:00.000Z';
+    const boundary = '2026-10-01T00:00:00.000Z';
+    const guestPredicate = (at: string, seller = sellerId, appId: string = storefrontRef.appId, tenant = tenantId) =>
+      `market-eligibility:v1:${tenant}:${appId}:B2C:${at}:${seller}:guest-or-unrestricted:none:none`;
+    const request = { languageTag: 'cs-CZ', marketRef, sellingLegalEntityRef: sellerRef, storefrontRef };
+    const stamp = {
+      completenessEvidence: {
+        nextApplicabilityBoundary: boundary,
+        observedAt: instant,
+        ownerRevision: 'market-snapshot-7',
+        scope: { kind: 'EXACT_PREDICATE', predicateRef: guestPredicate(instant) } as const,
+      },
+      effectiveAt: instant,
+      evaluatedAt: instant,
+      nextApplicabilityBoundary: boundary,
+    };
+    const tuple = {
+      associationRef: eligibleTuple.associationRef,
+      associationRevision: 1,
+      channel: 'B2C',
+      languageTag: 'cs-CZ',
+      marketDefinitionRevisionRef: definitionRevisionRef,
+      marketRef,
+      sellingLegalEntityRef: sellerRef,
+      storefrontRef,
+    } as const;
+    const current = { ...stamp, outcome: 'GUEST_PROJECTION_MARKET_TUPLE_CURRENT', tuple } as const;
+    const negative = {
+      ...stamp,
+      cause: 'ASSOCIATION_MISSING',
+      outcome: 'GUEST_PROJECTION_MARKET_TUPLE_NOT_ELIGIBLE',
+    } as const;
+    const unavailable = {
+      outcome: 'GUEST_PROJECTION_MARKET_TUPLE_UNAVAILABLE',
+      reason: 'SNAPSHOT_NOT_FOR_REQUEST',
+      retryable: true,
+    } as const;
+    type WireExchange = typeof GuestProjectionMarketTupleExchangeSchema.Encoded;
+    const establishes = (response: WireExchange['response'], selection: WireExchange['request'] = request) =>
+      Option.isSome(
+        Schema.decodeUnknownOption(GuestProjectionMarketTupleExchangeSchema)({ request: selection, response }),
+      );
+    const withPredicate = (response: typeof current | typeof negative, predicateRef: string) => ({
+      ...response,
+      completenessEvidence: {
+        ...stamp.completenessEvidence,
+        scope: { kind: 'EXACT_PREDICATE', predicateRef } as const,
+      },
+    });
+    const later = '2026-09-21T10:00:00.001Z';
+    const otherSeller = '77777777-7777-4777-8777-777777777777';
+
+    expect([current, negative, unavailable].map((response) => establishes(response))).toEqual([true, true, true]);
+    // A Current answer alone must carry the exact Guest predicate of its own tuple at its own instant.
+    expect(
+      [
+        guestPredicate(instant),
+        guestPredicate(later),
+        guestPredicate(instant, otherSeller),
+        `${guestPredicate(instant)}:extra`,
+      ].map((predicateRef) =>
+        Option.isSome(
+          Schema.decodeUnknownOption(GuestProjectionMarketTupleOutcomeSchema)(withPredicate(current, predicateRef)),
+        ),
+      ),
+    ).toEqual([true, false, false, false]);
+    const broader = {
+      ...current,
+      completenessEvidence: {
+        ...stamp.completenessEvidence,
+        scope: {
+          declaredScopeRef: 'market:all',
+          kind: 'SAFELY_BROADER_SCOPE',
+          predicateRef: guestPredicate(instant),
+        } as const,
+      },
+    };
+    expect(establishes(broader)).toBe(false);
+
+    const foreignStorefront = { appId: storefrontRef.appId, tenantId: foreignTenantId };
+    const wrongRequests = [
+      {
+        ...request,
+        marketRef: { ...marketRef, tenantId: foreignTenantId },
+        sellingLegalEntityRef: { ...sellerRef, tenantId: foreignTenantId },
+        storefrontRef: foreignStorefront,
+      },
+      { ...request, storefrontRef: { ...storefrontRef, appId: 'other-shop' } },
+      { ...request, sellingLegalEntityRef: { ...sellerRef, resourceId: otherSeller } },
+    ];
+    // The same negative answer, stamped for another Tenant, slug or seller, says nothing about this request.
+    expect(wrongRequests.map((selection) => establishes(negative, selection))).toEqual([false, false, false]);
+    expect(wrongRequests.map((selection) => establishes(current, selection))).toEqual([false, false, false]);
+    expect(
+      [
+        guestPredicate(instant, sellerId, storefrontRef.appId, foreignTenantId),
+        guestPredicate(instant, sellerId, 'other-shop'),
+        guestPredicate(instant, otherSeller),
+        guestPredicate(later),
+      ].map((predicateRef) => establishes(withPredicate(negative, predicateRef))),
+    ).toEqual([false, false, false, false]);
+
+    // Two matching-looking stamps at different instants: the observation and evaluation must be the answer's.
+    const shifted = [
+      { ...negative, evaluatedAt: later },
+      { ...negative, completenessEvidence: { ...stamp.completenessEvidence, observedAt: later } },
+      { ...current, evaluatedAt: later },
+    ];
+    expect(shifted.map((response) => establishes(response))).toEqual([false, false, false]);
+    const unbounded = {
+      ...negative,
+      completenessEvidence: {
+        observedAt: instant,
+        ownerRevision: 'market-snapshot-7',
+        scope: stamp.completenessEvidence.scope,
+      },
+    };
+    expect(
+      [
+        unbounded,
+        { ...negative, nextApplicabilityBoundary: '2026-09-30T00:00:00.000Z' },
+        { ...current, nextApplicabilityBoundary: '2026-09-30T00:00:00.000Z' },
+      ].map((response) => establishes(response)),
+    ).toEqual([false, false, false]);
+
+    const otherMarket = '88888888-8888-4888-8888-888888888888';
+    expect(establishes({ ...current, tuple: { ...tuple, marketRef: { ...marketRef, resourceId: otherMarket } } })).toBe(
+      false,
+    );
+    expect(establishes({ ...current, tuple: { ...tuple, languageTag: 'en-GB' } })).toBe(false);
+    expect(establishes(current, { ...request, languageTag: 'en-GB' })).toBe(false);
+    expect(establishes(current, { ...request, marketRef: { ...marketRef, resourceId: otherMarket } })).toBe(false);
   });
 
   it.effect('allows only the verified Customer Context build for the requested seller', () =>

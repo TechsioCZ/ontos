@@ -1,3 +1,4 @@
+import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
 import { ModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-call-route';
 import { Socket } from 'node:net';
 import { promisify } from 'node:util';
@@ -18,6 +19,8 @@ import {
   OntosOperationContractSchema,
   parseDatabaseConnectionPair,
   validateActiveApplicationCompositionSnapshot,
+  DATABASE_POOLS,
+  CoreDatabasePool,
 } from '@app/core-runtime';
 import {
   ActionPermissionLive,
@@ -83,6 +86,7 @@ import {
   searchSourceImpacts,
 } from '../../src/database/schema.ts';
 import { catalogRegistration } from '../../vertical.registration.ts';
+import { catalogProductStaffUnit } from '../../src/search/catalog-staff-index.ts';
 
 export const mediaOrderingProtocol = 'ontos.catalog.media-ordering.fixture.v1' as const;
 export const MediaOrderingDescriptionSchema = Schema.Struct({
@@ -442,7 +446,10 @@ const serveCatalog = Effect.fn('MediaOrdering.serveCatalog')(function* serveCata
     DATABASE_URL: Redacted.value(bootstrap.database.runtimeUrl),
   });
   const database = Layer.succeed(DatabaseConfig, pair.runtime);
-  const persistence = CorePersistenceLive.pipe(Layer.provide(database));
+  const persistence = CorePersistenceLive.pipe(
+    Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
+    Layer.provide(database),
+  );
   const stateGate = ModuleStateGateLive.pipe(
     Layer.provide(TenantModuleStateServiceLive.pipe(Layer.provide(persistence))),
   );
@@ -505,6 +512,8 @@ const serveCatalog = Effect.fn('MediaOrdering.serveCatalog')(function* serveCata
   ).pipe(
     Layer.provide(ActionPrincipalVerifierLive.pipe(Layer.provide(composition))),
     Layer.provide(Layer.mergeAll(actions, reads, namespace, redemption, source, RequestSchemaProblemLive)),
+    // The Catalog Product Actions write their OntOS Search staff entries through these writers.
+    Layer.provide(CoreSearchStaffWritersLive(catalogProductStaffUnit.writerModuleKey)),
   );
   const app = yield* Effect.acquireRelease(
     Effect.sync(() =>

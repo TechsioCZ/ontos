@@ -6,7 +6,7 @@ import {
   makeAccessWorkloadBindingDrizzleStore,
 } from '@app/core-runtime/access/enforcement';
 import { PrincipalIdSchema, TenantIdSchema } from '@app/core-runtime/access/ids';
-import { makeCoreDatabase } from '@app/core-runtime/db/client';
+import { DATABASE_POOLS, makeCoreDatabase } from '@app/core-runtime/db/client';
 import { stageScopeOf } from '@app/core-runtime/install/stage-context-bootstrap';
 import { issueApiKeyGatewayContext } from '@app/shared-contracts/server/gateway-context-api-key';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
@@ -450,7 +450,7 @@ export const enrollDiscoveryProjection = Effect.fn('CommerceSearchDiscovery.enro
     if (origin === undefined) {
       return yield* Effect.fail(new Error('Missing native Commerce Search owner'));
     }
-    const database = yield* makeCoreDatabase({ ...ingress.database.admin, maxConnections: 1 });
+    const database = yield* makeCoreDatabase(ingress.database.admin, { ...DATABASE_POOLS.operator, maxConnections: 1 });
     const ownerScope = yield* stageScopeOf(ingress.staff);
     const answer = yield* ingress.shell.changeFixtureSystemWorkloadEnrollment({
       idempotencyKey: randomUUID(),

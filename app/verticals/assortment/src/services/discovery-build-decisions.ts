@@ -5,6 +5,7 @@ import {
   AssortmentTrustedCommerceContextSchema,
 } from '../../shared/domain/decision-contracts.ts';
 import type { AssortmentTrustedCommerceContext, CatalogProductRef } from '../../shared/domain/decision-contracts.ts';
+import { hasCanonicalAssortmentScopeReferences } from '../../shared/domain/canonical-references.ts';
 import { AssortmentOrdinaryCandidateQueryV1Schema } from '../../shared/domain/decision-set-query.ts';
 import { GuestCoverageProductRefSchema } from '../../shared/domain/guest-coverage-set.ts';
 import {
@@ -55,9 +56,9 @@ const earliestPolicyBoundary = (rows: readonly OrdinaryCandidateRow[], operation
  * the storefront read uses, including the Bindings scheduled to start later. The candidate rows are shared across the
  * slice; every exact Product gets its own ordinary decision set and proof through the released reader.
  *
- * The slice names its storefront by the external app slug, not by the Storefront Registry application id a Binding
- * stores, so the population is read without an attested storefront: a slice with any storefront-narrowed Binding in
- * its Channel is unprovable and never seals.
+ * The storefront is the Storefront Registry application id Customer Context attested for the slice, so a Binding
+ * narrowed to it applies and one narrowed to another application does not. A context whose Channel, Market or
+ * Storefront is not its owner's canonical identity cannot be compared with any Binding and is refused.
  */
 export const readGuestDecisionSetSnapshot = Effect.fn('AssortmentDiscoveryBuild.readGuestSnapshot')(
   function* readGuestSnapshot(transaction: DecisionSetReadTransaction, input: GuestPolicyContext) {
@@ -69,6 +70,7 @@ export const readGuestDecisionSetSnapshot = Effect.fn('AssortmentDiscoveryBuild.
     if (
       trustedContext.commerceMarketRef === undefined ||
       trustedContext.storefrontRef === undefined ||
+      !hasCanonicalAssortmentScopeReferences(trustedContext) ||
       legalEntityId === undefined ||
       transaction.scope.tenantId !== tenantId ||
       String(sellingLegalEntityRef.resourceId) !== legalEntityId ||
@@ -94,7 +96,7 @@ export const readGuestDecisionSetSnapshot = Effect.fn('AssortmentDiscoveryBuild.
       includeScheduled: true,
       marketResourceId: String(trustedContext.commerceMarketRef.resourceId),
       operationTime,
-      storefrontResourceId: Option.none(),
+      storefrontResourceId: Option.some(trustedContext.storefrontRef.resourceId),
     };
     const { policyEpoch, rows } = yield* readDecisionSetFenceToken(transaction).pipe(
       Effect.flatMap((lockedGeneration) =>

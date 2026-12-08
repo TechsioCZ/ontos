@@ -2,7 +2,7 @@ import { sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { pgPolicy } from 'drizzle-orm/pg-core';
-import { Context, Effect, Option, Predicate, Redacted } from 'effect';
+import { Context, Effect, Option, Predicate, Redacted, Schema } from 'effect';
 
 import { readVerifiedGatewayScopeAssertion } from '../auth/system-principal-context-provenance.ts';
 import type { GatewayScopeAssertion } from '../auth/system-principal-context-provenance.ts';
@@ -16,7 +16,11 @@ import type { CoreTransaction } from './types.ts';
 
 const scopedTransaction: unique symbol = Symbol('@app/core-runtime/db/scoped-transaction');
 type ScopedRoutineRawRow = Record<string, never>;
-type OperationalScopeRawTransaction = Pick<CoreTransaction, 'delete' | 'execute' | 'insert' | 'select' | 'update'>;
+/** The statements a scope install needs from a driver transaction or a lifetime-bound executor over one. */
+export type OperationalScopeRawTransaction = Pick<
+  CoreTransaction,
+  'delete' | 'execute' | 'insert' | 'select' | 'update'
+>;
 
 /** Private owner-factory capability. It is never supplied to an Action or read handler. */
 export interface ScopedTransactionExecutor extends ScopedRoutineInvoker {
@@ -63,13 +67,18 @@ const operationContextUnavailable = (cause?: unknown) => {
   return failure;
 };
 
-interface OperationalScopeAuthority {
-  readonly install: (scope: OperationalScope) => Effect.Effect<void, OperationContextUnavailable>;
-  readonly verify: Effect.Effect<Option.Option<SettingRow>, OperationContextUnavailable>;
-}
-
 interface ScopeVerificationRow extends SettingRow {
   readonly role: string;
+}
+
+interface OperationalScopeAuthority {
+  readonly install: (scope: OperationalScope) => Effect.Effect<void, OperationContextUnavailable>;
+  /**
+   * One statement after the install: the installed scope and the connected role, followed by `columns`
+   * (further select-list items with a leading comma, and optionally a FROM clause). The row counts only
+   * when the connected role installs scope through this authority.
+   */
+  readonly readBack: (columns: SQL) => Effect.Effect<Option.Option<ScopeVerificationRow>, OperationContextUnavailable>;
 }
 
 const readSettingRow = (statement: SQL, transaction: OperationalScopeRawTransaction) =>
@@ -77,6 +86,9 @@ const readSettingRow = (statement: SQL, transaction: OperationalScopeRawTransact
     Effect.mapError(operationContextUnavailable),
     Effect.map((rows) => Option.fromUndefinedOr(rows[0])),
   );
+
+const scopeAuthorityOfRole = (role: string): DatabaseScopeAuthority =>
+  DATABASE_IDENTITIES.find((candidate) => candidate.role === role)?.scopeAuthority ?? 'session_setting';
 
 /**
  * Reads the installed scope together with the connected role. The scope counts only when that role's
@@ -93,12 +105,10 @@ const readVerifiedScope = (
     Effect.mapError(operationContextUnavailable),
     Effect.flatMap(([row]) => {
       if (row === undefined) {
-        return Effect.succeed(Option.none<SettingRow>());
+        return Effect.succeed(Option.none<ScopeVerificationRow>());
       }
-      const identityAuthority =
-        DATABASE_IDENTITIES.find((candidate) => candidate.role === row.role)?.scopeAuthority ?? 'session_setting';
-      return identityAuthority === authority
-        ? Effect.succeed(Option.some<SettingRow>({ legal_entity_id: row.legal_entity_id, tenant_id: row.tenant_id }))
+      return scopeAuthorityOfRole(row.role) === authority
+        ? Effect.succeed(Option.some(row))
         : Effect.fail(operationContextUnavailable());
     }),
   );
@@ -112,16 +122,17 @@ const sessionSettingScopeAuthority = (transaction: OperationalScopeRawTransactio
         'objects',
       )
       .pipe(Effect.mapError(operationContextUnavailable), Effect.asVoid),
-  verify: readVerifiedScope(
-    sql`
+  readBack: (columns) =>
+    readVerifiedScope(
+      sql`
       select
         current_user::text as role,
         current_setting('ontos.tenant_id', true) as tenant_id,
-        current_setting('ontos.legal_entity_id', true) as legal_entity_id
+        current_setting('ontos.legal_entity_id', true) as legal_entity_id${columns}
     `,
-    transaction,
-    'session_setting',
-  ),
+      transaction,
+      'session_setting',
+    ),
 });
 
 /** Establishes the gateway-grant scope and returns the tenant and legal entity the database derived. */
@@ -138,16 +149,48 @@ const gatewayGrantScopeAuthority = (
 ): OperationalScopeAuthority => ({
   install: () =>
     readSettingRow(establishGatewayScopeStatement(scopeAssertion.assertion), transaction).pipe(Effect.asVoid),
-  verify: readVerifiedScope(
-    sql`select current_user::text as role, coalesce(trust.current_tenant_id()::text, '') as tenant_id, coalesce(trust.current_legal_entity_id()::text, '') as legal_entity_id`,
-    transaction,
-    'gateway_grant',
-  ),
+  readBack: (columns) =>
+    readVerifiedScope(
+      sql`select current_user::text as role, coalesce(trust.current_tenant_id()::text, '') as tenant_id, coalesce(trust.current_legal_entity_id()::text, '') as legal_entity_id${columns}`,
+      transaction,
+      'gateway_grant',
+    ),
 });
 
-interface CurrentDatabaseRoleRow extends Record<string, unknown> {
-  readonly role: string;
+/** A row of a statement that selected `current_user::text as role`, possibly beside other columns. */
+export interface ConnectedRoleRow extends Record<string, unknown> {
+  readonly role?: unknown;
 }
+
+/** The connected role exactly as one statement reported it: one row with a non-empty role name. */
+export const requireConnectedDatabaseRole = (
+  rows: readonly ConnectedRoleRow[],
+): Effect.Effect<string, OperationContextUnavailable> => {
+  const [row] = rows;
+  return rows.length === 1 && row !== undefined && Predicate.isString(row.role) && row.role.length > 0
+    ? Effect.succeed(row.role)
+    : Effect.fail(operationContextUnavailable());
+};
+
+/** Chooses how `role` installs `scope`: session settings, or the gateway grant of the role's own audience. */
+const operationalScopeAuthorityOfRole = (
+  transaction: OperationalScopeRawTransaction,
+  scope: OperationalScope,
+  role: string,
+): Effect.Effect<OperationalScopeAuthority, OperationContextUnavailable> => {
+  const authority = scopeAuthorityOfRole(role);
+  if (authority === 'session_setting') {
+    return Effect.succeed(sessionSettingScopeAuthority(transaction));
+  }
+  if (authority === 'none') {
+    return Effect.fail(operationContextUnavailable());
+  }
+  const scopeAssertion = readVerifiedGatewayScopeAssertion(scope);
+  return scopeAssertion !== undefined &&
+    Option.contains(gatewayScopeGrantRoleForAudience(scopeAssertion.audience), role)
+    ? Effect.succeed(gatewayGrantScopeAuthority(transaction, scopeAssertion))
+    : Effect.fail(operationContextUnavailable());
+};
 
 const operationalScopeAuthority = Effect.fn('OperationalScope.resolveDatabaseAuthority')(
   function* operationalScopeAuthority(
@@ -155,30 +198,17 @@ const operationalScopeAuthority = Effect.fn('OperationalScope.resolveDatabaseAut
     scope: OperationalScope,
   ): Effect.fn.Return<OperationalScopeAuthority, OperationContextUnavailable> {
     const rows = yield* transaction
-      .execute<CurrentDatabaseRoleRow>(sql`select current_user::text as role`, 'objects')
+      .execute<ConnectedRoleRow>(sql`select current_user::text as role`, 'objects')
       .pipe(Effect.mapError(operationContextUnavailable));
-    const [row] = rows;
-    if (rows.length !== 1 || row === undefined || !Predicate.isString(row.role) || row.role.length === 0) {
-      return yield* operationContextUnavailable();
-    }
-    const authority =
-      DATABASE_IDENTITIES.find((candidate) => candidate.role === row.role)?.scopeAuthority ?? 'session_setting';
-    if (authority === 'session_setting') {
-      return sessionSettingScopeAuthority(transaction);
-    }
-    if (authority === 'none') {
-      return yield* operationContextUnavailable();
-    }
-    const scopeAssertion = readVerifiedGatewayScopeAssertion(scope);
-    if (
-      scopeAssertion === undefined ||
-      !Option.contains(gatewayScopeGrantRoleForAudience(scopeAssertion.audience), row.role)
-    ) {
-      return yield* operationContextUnavailable();
-    }
-    return gatewayGrantScopeAuthority(transaction, scopeAssertion);
+    const role = yield* requireConnectedDatabaseRole(rows);
+    return yield* operationalScopeAuthorityOfRole(transaction, scope, role);
   },
 );
+
+const settingOf = (row: ScopeVerificationRow): SettingRow => ({
+  legal_entity_id: row.legal_entity_id,
+  tenant_id: row.tenant_id,
+});
 
 const operationalScopeTransactionFromCoreTransaction = (
   transaction: OperationalScopeRawTransaction,
@@ -201,9 +231,38 @@ const operationalScopeTransactionFromCoreTransaction = (
     select: transaction.select.bind(transaction),
     update: transaction.update.bind(transaction),
     verify: Effect.suspend(() =>
-      installedAuthority === undefined ? Effect.fail(operationContextUnavailable()) : installedAuthority.verify,
+      installedAuthority === undefined
+        ? Effect.fail(operationContextUnavailable())
+        : installedAuthority.readBack(sql.empty()).pipe(Effect.map(Option.map(settingOf))),
     ),
   };
+};
+
+/** Exactly the requested tenant and legal entity (none reads back as ''). */
+const settingMatchesScope = (setting: SettingRow, scope: OperationalScope) =>
+  setting.tenant_id === scope.tenantId && setting.legal_entity_id === (scope.legalEntityId ?? '');
+
+const scopedTransactionExecutor = (
+  transaction: Pick<
+    OperationalScopeTransactionService,
+    'delete' | 'insert' | 'scopedRoutineInvoker' | 'select' | 'update'
+  >,
+  scope: OperationalScope,
+): ScopedTransactionExecutor => {
+  const routineInvoker = transaction.scopedRoutineInvoker(scope);
+  return Object.freeze({
+    delete: transaction.delete.bind(transaction),
+    insert: transaction.insert.bind(transaction),
+    invoke: routineInvoker.invoke,
+    scope: Object.freeze(
+      scope.legalEntityId === undefined
+        ? { tenantId: scope.tenantId }
+        : { legalEntityId: scope.legalEntityId, tenantId: scope.tenantId },
+    ),
+    [scopedTransaction]: true as const,
+    select: transaction.select.bind(transaction),
+    update: transaction.update.bind(transaction),
+  });
 };
 
 export const installOperationalScopeFromTransactionService = Effect.fn('installOperationalScopeFromTransactionService')(
@@ -211,27 +270,10 @@ export const installOperationalScopeFromTransactionService = Effect.fn('installO
     const transaction = yield* OperationalScopeTransaction;
     yield* transaction.install(scope);
     const setting = yield* transaction.verify;
-    if (
-      Option.isNone(setting) ||
-      setting.value.tenant_id !== scope.tenantId ||
-      setting.value.legal_entity_id !== (scope.legalEntityId ?? '')
-    ) {
+    if (Option.isNone(setting) || !settingMatchesScope(setting.value, scope)) {
       return yield* operationContextUnavailable();
     }
-    const routineInvoker = transaction.scopedRoutineInvoker(scope);
-    return Object.freeze({
-      delete: transaction.delete.bind(transaction),
-      insert: transaction.insert.bind(transaction),
-      invoke: routineInvoker.invoke,
-      scope: Object.freeze(
-        scope.legalEntityId === undefined
-          ? { tenantId: scope.tenantId }
-          : { legalEntityId: scope.legalEntityId, tenantId: scope.tenantId },
-      ),
-      [scopedTransaction]: true as const,
-      select: transaction.select.bind(transaction),
-      update: transaction.update.bind(transaction),
-    });
+    return scopedTransactionExecutor(transaction, scope);
   },
 );
 
@@ -248,6 +290,50 @@ export const installOperationalScope = (
       ),
     ),
   );
+
+/**
+ * What the governed opener reads in the scope read-back statement besides the scope: `columns` are further
+ * select-list items with a leading comma (and optionally a FROM clause); `schema` decodes exactly those
+ * columns and refuses any other.
+ */
+export interface ScopeReadBackObservation<Observed> {
+  readonly columns: SQL;
+  readonly schema: Schema.Decoder<Observed>;
+}
+
+/** A scope installed and read back by the governed opener, with what its read-back also observed. */
+export interface GovernedOperationalScope<Observed> {
+  readonly executor: ScopedTransactionExecutor;
+  readonly observed: Observed;
+}
+
+/**
+ * The scope steps of the governed transaction opener: the install through the authority of `role` (the
+ * connected role the opener already read in its first statement), then ONE read-back statement that
+ * verifies the installed scope under the role's own authority and also returns `observation`. Install and read-back stay two
+ * statements: the read-back is what proves the install took effect for this role.
+ */
+export const installGovernedOperationalScope = Effect.fn('OperationalScope.installGoverned')(
+  function* installGovernedOperationalScopeEffect<Observed>(
+    transaction: OperationalScopeRawTransaction,
+    scope: OperationalScope,
+    role: string,
+    observation: ScopeReadBackObservation<Observed>,
+  ): Effect.fn.Return<GovernedOperationalScope<Observed>, OperationContextUnavailable> {
+    const authority = yield* operationalScopeAuthorityOfRole(transaction, scope, role);
+    yield* authority.install(scope);
+    const readBack = yield* authority.readBack(observation.columns);
+    if (Option.isNone(readBack) || !settingMatchesScope(readBack.value, scope)) {
+      return yield* operationContextUnavailable();
+    }
+    const { legal_entity_id: _legalEntityId, role: _role, tenant_id: _tenantId, ...columns } = readBack.value;
+    const observed = yield* Schema.decodeUnknownEffect(observation.schema, { onExcessProperty: 'error' })(columns).pipe(
+      Effect.mapError(operationContextUnavailable),
+    );
+    const service = operationalScopeTransactionFromCoreTransaction(transaction, scope);
+    return { executor: scopedTransactionExecutor(service, scope), observed };
+  },
+);
 
 const operationalRlsPolicies = (prefix: string, predicate: SQL, role: string) =>
   [

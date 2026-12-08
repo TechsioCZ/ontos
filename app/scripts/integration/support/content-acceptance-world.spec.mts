@@ -30,6 +30,7 @@ import {
   OntosShellRuntimeContractSchema,
   applicationCompositionContentRevision,
   validateActiveApplicationCompositionSnapshot,
+  DATABASE_POOLS,
 } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
@@ -352,7 +353,7 @@ const seedWorld = Effect.fn('ContentAcceptance.world')(function* seedWorld() {
     tenantId,
   });
 
-  const core = yield* makeCoreDatabase(database.connections.admin);
+  const core = yield* makeCoreDatabase(database.connections.admin, DATABASE_POOLS.operator);
   const workloadBindings = Context.get(
     yield* Layer.build(AccessWorkloadBindingStoreLive.pipe(Layer.provide(Layer.succeed(CoreDatabase, core)))),
     AccessWorkloadBindingStore,

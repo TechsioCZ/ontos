@@ -27,6 +27,7 @@ import {
 } from '../../shared/domain/merge-alias-resolution.ts';
 import { resolveDuplicateCandidateMatch } from '../services/party-matching-persistence.service.ts';
 import { publishAttachedOfficialIdentifiers } from './attached-official-identifier-events.ts';
+import { partyStaffIndexForTransaction } from '../search/party-staff-index.ts';
 
 export type { ResolveDuplicateCandidateMatchPayload } from '../../shared/actions/resolve-duplicate-candidate-match.ts';
 const ErrorSchema = Schema.Union([
@@ -106,7 +107,7 @@ export const resolveDuplicateCandidateMatchAction = defineAction(
   },
   handle,
   (transaction, scope) =>
-    Effect.succeed({
+    Effect.map(partyStaffIndexForTransaction(transaction, scope), (indexParty) => ({
       resolve: (payload: ResolveDuplicateCandidateMatchPayload, invocationId: string) => {
         const input: Parameters<typeof resolveDuplicateCandidateMatch>[1] = {
           actionInvocationId: invocationId,
@@ -123,10 +124,12 @@ export const resolveDuplicateCandidateMatchAction = defineAction(
           Object.assign(input, { legalEntityId: scope.legalEntityId });
         }
         return resolveDuplicateCandidateMatch(transaction, input).pipe(
+          // The resolved Party (selected, possibly unarchived or given identifiers) is refreshed.
+          Effect.tap(({ partyRef }) => (partyRef === null ? Effect.void : indexParty(partyRef.resourceId))),
           withPartyClientSourcePrivacyRequirement('party.registry.resolve-duplicate-candidate-match'),
         );
       },
-    }),
+    })),
 );
 // <generated-outbox-message-exports>
 // </generated-outbox-message-exports>

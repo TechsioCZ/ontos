@@ -1,3 +1,5 @@
+import { Reactivity } from 'effect/reactivity';
+import { PgClient } from '@effect/sql-pg';
 import { randomUUID } from 'node:crypto';
 
 import {
@@ -39,6 +41,7 @@ import { ActionPrincipalVerifierLive } from '../../api/auth/action-principal.ts'
 import {
   GatewayAssertionRedemptionDatabaseLive,
   GatewayAssertionRedemptionLive,
+  gatewayAssertionRedemptionPgClient,
 } from '../../api/auth/gateway-assertion-redemption.ts';
 import { makePriceGroupCatalogApiRuntime } from '../../api/index.ts';
 import { priceGroupDefinitionReadApiLive } from '../../api/price-group-definition-read-server.ts';
@@ -868,6 +871,8 @@ describe('Price Group governed Read HTTP integration', () => {
       const actionLayer = Layer.succeed(ActionRuntime, unusedActionRuntime);
       const redemptionLayer = GatewayAssertionRedemptionLive.pipe(
         Layer.provide(GatewayAssertionRedemptionDatabaseLive),
+        Layer.provide(PgClient.layerFrom(gatewayAssertionRedemptionPgClient)),
+        Layer.provide(Reactivity.layer),
         Layer.provide(Layer.succeed(DatabaseConfig, connections.runtime)),
       );
       const assembled = makePriceGroupCatalogApiRuntime(readLayer, actionLayer, redemptionLayer);

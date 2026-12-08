@@ -7,22 +7,19 @@ import { Clock, Context, Effect, Layer, Result, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
-import {
-  makeTestDatabaseFromClient,
-  testDatabaseClients,
-} from '../../../../packages/core-runtime/tests/support/database.ts';
+import { testDatabaseClients } from '../../../../packages/core-runtime/tests/support/database.ts';
 import { GatewayAssertionRedemptionLive } from '../../api/auth/gateway-assertion-redemption.ts';
-import { ContentDatabase } from '../../src/database/client.ts';
-import { contentRelations } from '../../src/database/schema.ts';
+import { GatewayAssertionRedemptionDatabase } from '../../src/auth/gateway-assertion-redemption-runtime.ts';
 
 it.layer(NodeCrypto.layer, { excludeTestServices: true })('Content gateway assertion redemption', (suite) => {
   suite.effect('redeems the same assertion exactly once across concurrent transactions', () =>
     Effect.scoped(
       Effect.gen(function* verifyContentAssertionRedemption() {
         const { runtime } = yield* testDatabaseClients;
-        const executor = yield* makeTestDatabaseFromClient(runtime, contentRelations);
         const services = yield* Layer.build(
-          GatewayAssertionRedemptionLive.pipe(Layer.provide(Layer.succeed(ContentDatabase, { executor }))),
+          GatewayAssertionRedemptionLive.pipe(
+            Layer.provide(Layer.succeed(GatewayAssertionRedemptionDatabase, { client: runtime })),
+          ),
         );
         const redemption = Context.get(services, GatewayAssertionRedemptionService);
         const now = Math.floor((yield* Clock.currentTimeMillis) / 1000);

@@ -7,9 +7,15 @@ import {
   searchStructuredCodes,
   searchStructuredEntries,
   searchStructuredKeys,
+  searchStructuredMemberPostings,
   searchStructuredMembers,
+  searchStructuredOccurrences,
   searchStructuredScopes,
+  searchStructuredStaffVersions,
+  searchStructuredTextSegments,
   searchStructuredTypoTerms,
+  searchStructuredUnits,
+  searchStructuredValueSegments,
 } from '../../../db/schema.ts';
 import { structuredScopePredicate, structuredTextArray } from './candidates.ts';
 import type { StructuredSqlScope } from './candidates.ts';
@@ -27,16 +33,34 @@ import type { StructuredUnitColumns } from './write.ts';
  * so no delete cascades into rows outside its own limit.
  */
 
-/** The structured tables of a scope in deletion order: children before the rows they reference. */
-export const STRUCTURED_RETIRE_TABLES = ['codes', 'members', 'typo-terms', 'keys', 'entries'] as const;
+/**
+ * The structured tables of a scope in deletion order: children before the rows they reference.
+ * Occurrences reference codes; every child of an entry (occurrences, codes, members, text and value
+ * segments, member postings) goes before the entries.
+ */
+export const STRUCTURED_RETIRE_TABLES = [
+  'occurrences',
+  'codes',
+  'members',
+  'text-segments',
+  'value-segments',
+  'member-postings',
+  'typo-terms',
+  'keys',
+  'entries',
+] as const;
 export type StructuredRetireTable = (typeof STRUCTURED_RETIRE_TABLES)[number];
 
 const RETIRE_TABLES = {
   codes: searchStructuredCodes,
   entries: searchStructuredEntries,
   keys: searchStructuredKeys,
+  'member-postings': searchStructuredMemberPostings,
   members: searchStructuredMembers,
+  occurrences: searchStructuredOccurrences,
+  'text-segments': searchStructuredTextSegments,
   'typo-terms': searchStructuredTypoTerms,
+  'value-segments': searchStructuredValueSegments,
 } satisfies Record<StructuredRetireTable, PgTable>;
 
 const SQL_AND = sql` and `;
@@ -101,4 +125,16 @@ const scopeTableEmpty = (table: StructuredRetireTable): SQL =>
 export const structuredRetireScopeStatement = (scope: StructuredSqlScope): SQL =>
   countDeleted(
     sql`delete from ${searchStructuredScopes} t where ${structuredScopePredicate(scope, 't')} and not exists (select 1 from ${searchIndexEntries} i where i.tenant_id = t.tenant_id and i.source_module_key = t.source_module_key and i.source_resource_type = t.source_resource_type and i.writer_module_key = t.writer_module_key and i.projection_key = t.projection_key and i.slice_key = t.slice_key and i.generation_key = t.generation_key and i.structured_scope_id = t.scope_id) and ${sql.join(STRUCTURED_RETIRE_TABLES.map(scopeTableEmpty), SQL_AND)}`,
+  );
+
+/**
+ * Deletes up to `limit` version ledger rows of a staff corpus scope whose epoch is neither the
+ * serving nor the building epoch of their unit (an abandoned rebuild, or the epoch a flip
+ * replaced). Column: `deleted`. The delete cascades to the epoch's entry of the resource and its
+ * child rows; the shared runtime may delete exactly these rows and no live one. Readers never see
+ * such rows (they filter on the serving epoch), so retirement is only storage work.
+ */
+export const structuredRetireStaffEpochsStatement = (scope: StructuredSqlScope, limit: number): SQL =>
+  countDeleted(
+    sql`delete from ${searchStructuredStaffVersions} t where ${structuredScopePredicate(scope, 't')} and t.ctid = any(array(select v.ctid from ${searchStructuredStaffVersions} v join ${searchStructuredUnits} u on u.tenant_id = v.tenant_id and u.scope_id = v.scope_id and u.unit_id = v.unit_id where ${structuredScopePredicate(scope, 'v')} and v.unit_epoch <> u.serving_epoch and v.unit_epoch is distinct from u.building_epoch limit ${limit}::integer))`,
   );

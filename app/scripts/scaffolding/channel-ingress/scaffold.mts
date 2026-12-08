@@ -59,7 +59,7 @@ export interface ChannelIngressScaffoldConfig {
   readonly channels: readonly string[];
   /** Customer endpoints as `name=METHOD:path`; none of both lists generates the group's one public read. */
   readonly endpoints?: readonly string[];
-  /** Public reads as `name=GET:path`, without a customer session. */
+  /** Public reads as `name=GET:path` or, with a strict JSON body, `name=POST:path`, without a customer session. */
   readonly publicEndpoints?: readonly string[];
   readonly routeGroup: string;
   readonly vertical: string;
@@ -284,13 +284,14 @@ const requireEndpoints = Effect.fn('ChannelIngressScaffold.endpoints')(function*
   if (new Set(endpoints.map(({ name }) => name)).size !== endpoints.length) {
     return yield* scaffoldFailure('endpoint names must be distinct');
   }
-  if (new Set(endpoints.map(({ method }) => method === 'GET')).size > 1) {
-    return yield* scaffoldFailure('one group has one access class: either GET reads or POST and PUT changes');
-  }
   return endpoints;
 });
 
-/** One group has one access path: customer endpoints behind the session handoff, or public reads. */
+/**
+ * One group has one access path: customer endpoints behind the session handoff, or public reads. A customer group is
+ * all GET reads or all POST and PUT changes. A public group only reads: a GET read states its question in path and
+ * query selectors, a POST read in a strict JSON body, so free text such as a search query never travels in the URL.
+ */
 const requireGroupEndpoints = Effect.fn('ChannelIngressScaffold.groupEndpoints')(function* requireGroupEndpoints({
   endpoints: customer = [],
   publicEndpoints = [],
@@ -299,14 +300,17 @@ const requireGroupEndpoints = Effect.fn('ChannelIngressScaffold.groupEndpoints')
     return yield* scaffoldFailure('one group has either customer endpoints or public endpoints');
   }
   if (publicEndpoints.length === 0) {
-    return {
-      access: customer.length === 0 ? ('public' as const) : ('customer' as const),
-      endpoints: yield* requireEndpoints(customer),
-    };
+    const endpoints = yield* requireEndpoints(customer);
+    if (new Set(endpoints.map(({ method }) => method === 'GET')).size > 1) {
+      return yield* scaffoldFailure('one group has one access class: either GET reads or POST and PUT changes');
+    }
+    return { access: customer.length === 0 ? ('public' as const) : ('customer' as const), endpoints };
   }
   const endpoints = yield* requireEndpoints(publicEndpoints);
-  if (endpoints.some(({ method }) => method !== 'GET')) {
-    return yield* scaffoldFailure('a public endpoint is a GET read; a change needs a customer session');
+  if (endpoints.some(({ method }) => method === 'PUT')) {
+    return yield* scaffoldFailure(
+      'a public endpoint is a GET read or a POST read with a JSON body; a change needs a customer session',
+    );
   }
   return { access: 'public' as const, endpoints };
 });

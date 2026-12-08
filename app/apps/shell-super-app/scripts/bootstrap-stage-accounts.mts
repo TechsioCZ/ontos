@@ -13,7 +13,7 @@ import { AccessProjectionCompiler } from '@app/core-runtime/access/intent/projec
 import { AccessProjectionWriterLive } from '@app/core-runtime/access/intent/projection-writer';
 import { TenantIntentLoaderLive } from '@app/core-runtime/access/intent/tenant-intent-loader';
 import { AccessWriteJournalStoreLive } from '@app/core-runtime/access/lifecycle/persistence/journal-store';
-import { CoreDatabaseLive } from '@app/core-runtime/db/client';
+import { CoreDatabaseLive, CoreDatabasePool, DATABASE_POOLS } from '@app/core-runtime/db/client';
 import { readStageAccountsFileContents } from '@app/core-runtime/install/stage-accounts-file';
 import { loadStageContextBootstrapConfiguration } from '@app/core-runtime/install/stage-context-bootstrap';
 import type { InstallationRuntime } from '@app/core-runtime/install/stage-context-bootstrap';
@@ -100,7 +100,10 @@ const stageInstallationRuntime = Effect.gen(function* buildStageInstallationRunt
   );
   // The privileged pool is opened once, at the startup root: a database that cannot be opened is a defect
   // of the process, not a decision of the bootstrap.
-  const database = CoreDatabaseLive.pipe(Layer.provide(Layer.succeed(DatabaseConfig, databaseConfiguration)));
+  const database = CoreDatabaseLive.pipe(
+    Layer.provide(Layer.succeed(DatabaseConfig, databaseConfiguration)),
+    Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.operator)),
+  );
   // The engine transport belongs to this run: it is opened with the layer and closed when the run ends.
   const engine = Layer.effect(
     AccessProjectionCompiler,

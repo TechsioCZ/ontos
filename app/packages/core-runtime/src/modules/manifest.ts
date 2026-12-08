@@ -27,6 +27,7 @@ import type { OntosMcpContributionInput } from './mcp-contribution.ts';
 import { ModuleEntrypointSchema } from './module-entrypoint.ts';
 import { OntosShellContributionsSchema, validateShellContributions } from './shell-contribution.ts';
 import { LEGAL_ENTITY_SCOPES } from '../operations/legal-entity-scope.ts';
+import { CoreSearchStaffUnitSchema } from '../search/foundation/contracts.ts';
 import type { OntosShellContributions } from './shell-contribution.ts';
 import {
   OntosModuleIdSchema,
@@ -201,6 +202,72 @@ export const OntosOutboxSubscriptionContractSchema = Schema.Struct({
   workerKey: OntosModuleIdSchema,
 });
 
+/**
+ * How the module takes part in OntOS staff search, one registration per unit: the unit (the module,
+ * its resource type and its writer, both this module), what the owner declares about the unit's
+ * visibility, and the fields that fill the title and the identifier, secondary and body roles.
+ * `declaration.legalEntityScope` is the `legalEntityScope` of the owner's staff LIST read (F-8): the
+ * company scope of the unit's entries, provisioned on the Core unit row when the module is
+ * activated. A `forbidden` (tenant-scoped) unit's visibility never depends on the `legal-entity`
+ * dimension; a `required` or `optional` unit's always does.
+ */
+export const OntosStaffSearchRegistrationSchema = Schema.Struct({
+  declaration: Schema.Struct({
+    dimensions: Schema.Array(Schema.String),
+    exactLookup: Schema.Boolean,
+    fieldGrantsInexpressible: Schema.Boolean,
+    legalEntityScope: Schema.Literals(LEGAL_ENTITY_SCOPES),
+    searchable: Schema.Boolean,
+  }),
+  fields: Schema.Struct({
+    body: Schema.Array(Schema.String),
+    identifiers: Schema.Array(Schema.String),
+    secondary: Schema.Array(Schema.String),
+    title: Schema.String,
+  }),
+  unit: CoreSearchStaffUnitSchema,
+});
+
+/** The staff visibility dimension that names the company of an entry. */
+const STAFF_LEGAL_ENTITY_DIMENSION = 'legal-entity';
+
+/**
+ * Each unit is this module's own, written by it, of a declared resource type, registered once, and
+ * its declared dimensions agree with its company scope.
+ */
+const staffSearchRegistrationsIssue = (
+  registrations: readonly {
+    readonly declaration: {
+      readonly dimensions: readonly string[];
+      readonly legalEntityScope: (typeof LEGAL_ENTITY_SCOPES)[number];
+    };
+    readonly unit: typeof CoreSearchStaffUnitSchema.Encoded;
+  }[],
+  moduleId: string,
+  resourceTypes: ReadonlySet<string>,
+): string | undefined => {
+  const registered = new Set<string>();
+  for (const { declaration, unit } of registrations) {
+    if (unit.moduleId !== moduleId || unit.writerModuleKey !== moduleId) {
+      return `staff search unit ${unit.resourceType} must be owned and written by manifest module ${moduleId}`;
+    }
+    if (
+      declaration.dimensions.includes(STAFF_LEGAL_ENTITY_DIMENSION) !==
+      (declaration.legalEntityScope !== 'forbidden')
+    ) {
+      return `staff search unit ${unit.resourceType} declares the ${STAFF_LEGAL_ENTITY_DIMENSION} dimension against its ${declaration.legalEntityScope} company scope`;
+    }
+    if (!resourceTypes.has(unit.resourceType)) {
+      return `staff search unit references undeclared resource type ${unit.resourceType}`;
+    }
+    if (registered.has(unit.resourceType)) {
+      return `duplicate staff search unit ${unit.resourceType}`;
+    }
+    registered.add(unit.resourceType);
+  }
+  return undefined;
+};
+
 export const OntosSerializedPublicSurfaceSchema = Schema.Struct({
   actions: Schema.Array(OntosActionContractSchema),
   api: Schema.Array(OntosApiContractSchema),
@@ -214,6 +281,8 @@ export const OntosSerializedPublicSurfaceSchema = Schema.Struct({
   resourceTypes: Schema.Array(OntosResourceTypeSchema),
   search: Schema.Array(OntosSearchDescriptorSchema),
   shellContributions: OntosShellContributionsSchema,
+  /** Staff search registrations (absent: the module declares no staff search participation). */
+  staffSearch: Schema.optionalKey(Schema.Array(OntosStaffSearchRegistrationSchema)),
 });
 
 export const OntosSerializedModuleManifestSchema = Schema.Struct({
@@ -254,6 +323,13 @@ export const OntosSerializedModuleManifestSchema = Schema.Struct({
       .map((workloadKey) => systemWorkloadKeyIssue(workloadKey, manifest.module.id))
       .find((issue) => issue !== undefined),
   ),
+  Schema.makeFilter((manifest) =>
+    staffSearchRegistrationsIssue(
+      manifest.publicSurface.staffSearch ?? [],
+      manifest.module.id,
+      new Set(manifest.publicSurface.resourceTypes.map(({ key }) => key)),
+    ),
+  ),
 );
 
 export const OntosDeploymentIdentitySchema = Schema.Struct({
@@ -287,6 +363,8 @@ export type OntosResourceType = typeof OntosResourceTypeSchema.Type;
 export type OntosPublicEventContract = typeof OntosPublicEventContractSchema.Type;
 export type OntosSearchDescriptor = typeof OntosSearchDescriptorSchema.Type;
 export type OntosReportDescriptor = typeof OntosReportDescriptorSchema.Type;
+export type OntosStaffSearchRegistration = typeof OntosStaffSearchRegistrationSchema.Type;
+export type OntosStaffSearchRegistrationInput = typeof OntosStaffSearchRegistrationSchema.Encoded;
 export type OntosOutboxSubscriptionContract = typeof OntosOutboxSubscriptionContractSchema.Type;
 export type OntosSerializedModuleManifest = typeof OntosSerializedModuleManifestSchema.Type;
 export type OntosModuleDeploymentContract = typeof OntosModuleDeploymentContractSchema.Type;
@@ -322,6 +400,7 @@ export interface OntosAuthoredPublicSurface {
   readonly resourceTypes: readonly OntosResourceType[];
   readonly search: readonly OntosSearchDescriptor[];
   readonly shellContributions: OntosShellContributions;
+  readonly staffSearch?: readonly OntosStaffSearchRegistrationInput[];
 }
 
 export interface OntosModuleManifestInput {
@@ -533,6 +612,7 @@ export const validateOntosModuleManifestFields = <Input extends object, PublicSu
       'resourceTypes',
       'search',
       'shellContributions',
+      'staffSearch',
     ],
     'manifest public surface',
   );
@@ -695,6 +775,14 @@ export const defineOntosModuleManifest = <const Input extends OntosModuleManifes
     validateSearchDescriptorReferences(descriptor, input.module.id, resourceSet);
   }
 
+  const staffSearch = input.publicSurface.staffSearch?.map((registration) =>
+    exactDecode(OntosStaffSearchRegistrationSchema, registration),
+  );
+  const staffSearchIssue = staffSearchRegistrationsIssue(staffSearch ?? [], input.module.id, resourceSet);
+  if (staffSearchIssue !== undefined) {
+    throw invalidManifest(staffSearchIssue);
+  }
+
   const reports = input.publicSurface.reports.map((descriptor) => exactDecode(OntosReportDescriptorSchema, descriptor));
   assertUnique(
     reports.map(({ key }) => key),
@@ -758,6 +846,24 @@ export const defineOntosModuleManifest = <const Input extends OntosModuleManifes
     Object.assign(publicSurface, {
       operationContracts: Object.freeze(
         input.publicSurface.operationContracts.map((binding) => Object.freeze({ ...binding })),
+      ),
+    });
+  }
+  if (staffSearch !== undefined) {
+    Object.assign(publicSurface, {
+      staffSearch: Object.freeze(
+        staffSearch.map(({ declaration, fields, unit }) =>
+          freezePlain({
+            declaration: { ...declaration, dimensions: [...declaration.dimensions] },
+            fields: {
+              ...fields,
+              body: [...fields.body],
+              identifiers: [...fields.identifiers],
+              secondary: [...fields.secondary],
+            },
+            unit: { ...unit },
+          }),
+        ),
       ),
     });
   }

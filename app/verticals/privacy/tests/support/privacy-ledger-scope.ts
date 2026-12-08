@@ -1,4 +1,4 @@
-import { DatabaseConfigLive, TrustedPrincipalContextSchema } from '@app/core-runtime';
+import { DatabaseConfigLive, TrustedPrincipalContextSchema, DATABASE_POOLS, CoreDatabasePool } from '@app/core-runtime';
 import { CoreDatabase, CoreDatabaseLive } from '@app/core-runtime/testing/owner-evidence';
 import { Effect, Layer, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
@@ -43,4 +43,7 @@ export const inPrivacyLedger = <Value, Failure, Requirements>(
   );
 
 /** The runtime-role database of the isolated local PostgreSQL named by the shell environment. */
-export const privacyLedgerDatabaseLive = CoreDatabaseLive.pipe(Layer.provide(DatabaseConfigLive));
+export const privacyLedgerDatabaseLive = CoreDatabaseLive.pipe(
+  Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
+  Layer.provide(DatabaseConfigLive),
+);

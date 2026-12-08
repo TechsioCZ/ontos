@@ -4,7 +4,13 @@ import type {
   guestStorefrontDiscoveryContextOperation,
 } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
 import type { OperationalScope } from '@app/core-runtime';
-import { ReadHandlerUnavailable, ReadPermissionDenied, isVerifiedGatewayPrincipalContext } from '@app/core-runtime';
+import {
+  ReadHandlerUnavailable,
+  ReadPermissionDenied,
+  isVerifiedGatewayPrincipalContext,
+  readVerifiedGatewayActor,
+} from '@app/core-runtime';
+import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { CallForbiddenSchema, callAnswer } from '@app/core-runtime/sdk';
 import type { CallFailure, DeclaredCall } from '@app/core-runtime/sdk';
 import type { NoAccessQuestions, ReadRunContext } from '@app/core-runtime/sdk/read';
@@ -14,6 +20,9 @@ export type GuestAdmissionContext = Pick<
   ReadRunContext<unknown, { guest: DeclaredCall<typeof guestStorefrontDiscoveryContextOperation> }, NoAccessQuestions>,
   'call' | 'scope'
 >;
+
+/** The only app the Shell may sign as the immediate caller of a Guest discovery read. */
+const storefrontEdgeApp = 'commerce-storefront-api';
 
 const denied = () =>
   new ReadPermissionDenied({
@@ -108,6 +117,11 @@ const matchesGuestScope = (
   admitted.languageTag === Intl.getCanonicalLocales(languageTag)[0] &&
   (requestedMarketId === undefined || admitted.marketId === requestedMarketId);
 
+/**
+ * Only the storefront edge relaying its D24 managed storefront client is admitted: a Shell-signed
+ * immediate actor and a staff-namespace API-key subject with a signed seller and storefront. The
+ * subject's active `commerce.storefront-client` enrollment is checked by the governed read boundary.
+ */
 export const admitStorefrontGuest = Effect.fn('CommerceSearch.admitStorefrontGuest')(function* admitStorefrontGuest(
   languageTag: string,
   context: GuestAdmissionContext,
@@ -116,7 +130,9 @@ export const admitStorefrontGuest = Effect.fn('CommerceSearch.admitStorefrontGue
   const { scope } = context;
   if (
     !isVerifiedGatewayPrincipalContext(scope) ||
+    readVerifiedGatewayActor(scope)?.appId !== storefrontEdgeApp ||
     scope.authMethod !== 'api_key' ||
+    scope.authenticationNamespaceId !== STAFF_AUTHENTICATION_NAMESPACE_ID ||
     scope.trustedStorefrontId === undefined ||
     scope.legalEntityId === undefined
   ) {

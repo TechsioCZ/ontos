@@ -16,6 +16,15 @@ import { storefrontApplicationResourceDescriptor } from './shared/resources/stor
 import { VerifyCurrentStorefrontApplicationV1Api } from '@app/storefront-registry-contracts/verify-current-storefront-application-v1';
 // </generated-module-manifest-imports>
 
+/**
+ * The Storefront Registry module: its manifest identity and the writer of its staff search unit.
+ * Storefront applications are indexed for OntOS Search (F-8): every staff read of one is decided on
+ * the read-current grant under the `optional` company scope of Read Current Storefront Application,
+ * and an application belongs to its Tenant, so every entry is written without a legal entity and
+ * is visible to a caller that read admits tenant-wide (`src/search/storefront-application-staff-index.ts`).
+ */
+const storefrontRegistryModuleId = 'commerce.storefront-registry';
+
 export const storefrontRegistryManifest: OntosModuleManifestInput = defineOntosModuleManifest({
   activation: {
     defaultState: 'inactive',
@@ -26,7 +35,7 @@ export const storefrontRegistryManifest: OntosModuleManifestInput = defineOntosM
   module: {
     description: 'Canonical Storefront application registration authority.',
     displayName: 'Storefront Registry',
-    id: 'commerce.storefront-registry',
+    id: storefrontRegistryModuleId,
     implementedAs: 'ultramodern_microvertical',
     kind: 'business_module',
   },
@@ -107,6 +116,25 @@ export const storefrontRegistryManifest: OntosModuleManifestInput = defineOntosM
       ],
       timelines: [],
     },
+    staffSearch: [
+      // <generated-module-manifest-staff-search>
+      {
+        declaration: {
+          dimensions: ['legal-entity', 'record-key'],
+          exactLookup: true,
+          fieldGrantsInexpressible: false,
+          legalEntityScope: 'optional',
+          searchable: true,
+        },
+        fields: { body: [], identifiers: [], secondary: ['allowed-channels', 'lifecycle'], title: 'storefront-app-id' },
+        unit: {
+          moduleId: storefrontRegistryModuleId,
+          resourceType: 'commerce.storefront-registry.storefront-application',
+          writerModuleKey: storefrontRegistryModuleId,
+        },
+      },
+      // </generated-module-manifest-staff-search>
+    ],
   },
   requirements: {
     coreCapabilities: [ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY],

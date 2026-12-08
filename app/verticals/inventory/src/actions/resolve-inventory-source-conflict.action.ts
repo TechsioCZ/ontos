@@ -15,8 +15,8 @@ import { makeExternalStockCorrelationResolver } from '../../shared/domain/extern
 import { inventoryBackendConfigurationPersistenceForScope } from '../persistence/inventory-backend-configuration-repository.ts';
 import { externalStockCorrelationPersistenceForScope } from '../persistence/external-stock-correlation-repository.ts';
 import { inventorySourceAssertionPersistenceForScope } from '../persistence/inventory-source-assertion-repository.ts';
-import { inventorySourceConflictPersistenceForScope } from '../persistence/inventory-source-conflict-repository.ts';
 import { stockPositionPersistenceForScope } from '../persistence/stock-position-repository.ts';
+import { inventorySourceConflictWritePersistenceForScope } from '../search/inventory-source-conflict-staff-index.ts';
 import type { InventorySourceConflictService } from '../services/inventory-source-conflict.service.ts';
 import { makeInventorySourceConflictService } from '../services/inventory-source-conflict.service.ts';
 
@@ -87,11 +87,11 @@ export const resolveInventorySourceConflictAction = defineAction(
   },
   handleResolveInventorySourceConflict,
   (transaction, scope) =>
-    Effect.succeed(
+    Effect.map(inventorySourceConflictWritePersistenceForScope(transaction, scope), (conflicts) =>
       makeInventorySourceConflictService({
         assertions: inventorySourceAssertionPersistenceForScope(transaction, scope),
         backendConfigurations: inventoryBackendConfigurationPersistenceForScope(transaction, scope),
-        conflicts: inventorySourceConflictPersistenceForScope(transaction, scope),
+        conflicts,
         correlations: makeExternalStockCorrelationResolver(
           externalStockCorrelationPersistenceForScope(transaction, scope),
         ),

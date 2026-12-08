@@ -1,7 +1,9 @@
 import type { ActionRuntime, ReadRuntime } from '@app/core-runtime';
-import type { PgClient } from '@effect/sql-pg';
+import { PgClient } from '@effect/sql-pg';
 import {
   ContextAccessLive,
+  CoreDatabasePool,
+  DATABASE_POOLS,
   CorePersistenceLive,
   CoreSearchQueryRuntimeLive,
   DatabaseConfigLive,
@@ -47,6 +49,7 @@ import { ActionPrincipalVerifierLive as GovernedActionPrincipalVerifierLive } fr
 import {
   GatewayAssertionRedemptionDatabaseLive,
   GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLive,
+  gatewayAssertionRedemptionPgClient,
 } from './auth/gateway-assertion-redemption.ts';
 // </generated-governed-http-handler-support-imports>
 // <generated-governed-http-handler-imports>
@@ -67,6 +70,11 @@ import { storefrontSearchSuggestionsReadApiLive } from './storefront-search-sugg
 import { validateSearchConfigurationActionApiLive } from './validate-search-configuration-action-server.ts';
 // </generated-governed-http-handler-imports>
 
+/** This host's Core pool, stated once: every Core persistence layer of the host opens it. */
+const corePersistenceLive = CorePersistenceLive.pipe(
+  Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.searchRequest)),
+);
+
 const runtimeObservabilityLive = Layer.mergeAll(
   Logger.layer(redactingRuntimeLoggers),
   Layer.succeed(Tracer.Tracer, Tracer.make({ span: (options) => new Tracer.NativeSpan(options) })),
@@ -83,18 +91,18 @@ const compositionLive = ActiveApplicationCompositionConfigLive.pipe(Layer.provid
 const accessEnforcementLive = AccessDecisionLive.pipe(
   Layer.provideMerge(AccessEnforcementPortsLive),
   Layer.provide(TenantIntentLoaderLive),
-  Layer.provide(CorePersistenceLive),
+  Layer.provide(corePersistenceLive),
 );
 const moduleStateGateLive = ModuleStateGateLive.pipe(
-  Layer.provide(TenantModuleStateServiceLive.pipe(Layer.provide(CorePersistenceLive))),
+  Layer.provide(TenantModuleStateServiceLive.pipe(Layer.provide(corePersistenceLive))),
 );
 const governedReadRuntimeDependenciesLive = Layer.mergeAll(
-  CorePersistenceLive,
+  corePersistenceLive,
   ContextAccessLive,
   accessEnforcementLive,
   ModuleEntrypointGatewayLive.pipe(Layer.provide(moduleStateGateLive)),
   OperationalScopeResolverLive.pipe(
-    Layer.provide(Layer.mergeAll(CorePersistenceLive, ContextAccessLive, accessEnforcementLive)),
+    Layer.provide(Layer.mergeAll(corePersistenceLive, ContextAccessLive, accessEnforcementLive)),
   ),
 );
 const productionReadRuntimeLive = makeReadRuntimeLive(ultramodernDeliveryUnit, commerceSearchRegistration).pipe(
@@ -158,17 +166,20 @@ const governedReadApiHandlersLive = Layer.effectContext(
   // </generated-governed-http-handler-support-layers>
 );
 
+/** The audience's own redemption pool under its runtime login, sized by Core's host pool budget. */
+const redemptionPoolLive = PgClient.layerFrom(gatewayAssertionRedemptionPgClient);
+
 type CommerceSearchApiRuntimeArguments = readonly [
   readRuntime: Layer.Layer<ReadRuntime, Layer.Error<typeof productionReadRuntimeLive>>,
   actionRuntime: Layer.Layer<ActionRuntime, Layer.Error<typeof productionActionRuntimeLive>>,
-  redemptionDatabase: Layer.Layer<
+  redemptionPool: Layer.Layer<
     PgClient.PgClient,
-    Layer.Error<typeof GatewayAssertionRedemptionDatabaseLive>,
-    Layer.Services<typeof GatewayAssertionRedemptionDatabaseLive>
+    Layer.Error<typeof redemptionPoolLive>,
+    Layer.Services<typeof redemptionPoolLive>
   >,
   capabilities: typeof CommerceSearchCapabilitiesLive,
   infrastructure: typeof httpInfrastructureLive,
-  persistence: typeof CorePersistenceLive,
+  persistence: typeof corePersistenceLive,
   productTitleQuery: typeof productTitleQueryLive,
 ];
 
@@ -176,7 +187,7 @@ export const makeCommerceSearchApiRuntime = (...args: CommerceSearchApiRuntimeAr
   const [
     governedReadRuntimeLive,
     governedActionRuntimeLive,
-    redemptionDatabase,
+    redemptionPool,
     capabilities,
     infrastructure,
     persistence,
@@ -205,7 +216,7 @@ export const makeCommerceSearchApiRuntime = (...args: CommerceSearchApiRuntimeAr
     Layer.provide(commerceSearchHttpCapabilities.pipe(Layer.provide(capabilities))),
     Layer.provide(productTitleQuery),
     Layer.provide(persistence),
-    Layer.provide(redemptionDatabase),
+    Layer.provide(GatewayAssertionRedemptionDatabaseLive.pipe(Layer.provide(redemptionPool))),
     Layer.provide(infrastructure),
     Layer.orDie,
   );
@@ -228,10 +239,10 @@ export const makeCommerceSearchApiRuntime = (...args: CommerceSearchApiRuntimeAr
 const apiRuntime = makeCommerceSearchApiRuntime(
   productionReadRuntimeLive,
   productionActionRuntimeLive,
-  GatewayAssertionRedemptionDatabaseLive,
+  redemptionPoolLive,
   CommerceSearchCapabilitiesLive,
   httpInfrastructureLive,
-  CorePersistenceLive,
+  corePersistenceLive,
   productTitleQueryLive,
 );
 

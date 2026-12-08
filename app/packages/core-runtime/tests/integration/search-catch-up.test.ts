@@ -42,7 +42,10 @@ import type { StructuredFixture } from '../support/structured-fixtures.ts';
  * write of every catch-up command, retirement of an abandoned patched generation and activation of
  * empty generations. Sequential steps run against the in-memory oracle as well; interleavings are
  * made deterministic with a statement hook that pauses the observed fiber, or by observing the
- * native lock wait, never by timing.
+ * native lock wait, never by timing. A paused activation holds the unit advisory lock that
+ * lockProjectionUnit takes, not the shared composition-authority lock every worker transaction
+ * takes first. Every forked command is scope-owned, so a failed expectation interrupts it before
+ * the connection pools close.
  */
 
 type Store = StructuredFixture['postgres'] & { readonly catchUpStore: CoreSearchCatchUpStoreService };
@@ -261,12 +264,17 @@ const stageCoveredCatchUp = Effect.fn('CatchUpProof.stageCoveredCatchUp')(functi
 const SELECT = /^\s*select\b/iu;
 const afterFirstSelect = (earlier: readonly string[]) => earlier.some((statement) => SELECT.test(statement));
 const atFirstStatement = (earlier: readonly string[]) => earlier.length === 0;
-const afterUnitLock = (earlier: readonly string[]) =>
-  earlier.some((statement) => statement.includes('pg_advisory_xact_lock'));
+/** The unit lock call of lockProjectionUnit as the statement hook sees it; its key is always a parameter. */
+const UNIT_LOCK_CALL = 'pg_advisory_xact_lock(hashtextextended($1, 0))';
+const isUnitLock = (statement: string) => statement.includes(UNIT_LOCK_CALL);
+/** Due after the unit lock of lockProjectionUnit was taken, while the transaction still holds it. */
+const afterUnitLock = (earlier: readonly string[]) => earlier.some(isUnitLock);
+/** Due at the unit lock statement of lockProjectionUnit, before it is sent. */
+const atUnitLock = (_earlier: readonly string[], statement: string) => isUnitLock(statement);
 
 /** Pauses the observed fiber once, before the first statement for which `due` holds. */
 const statementPause = Effect.fn('CatchUpProof.statementPause')(function* statementPause(
-  due: (earlier: readonly string[]) => boolean,
+  due: (earlier: readonly string[], statement: string) => boolean,
 ) {
   const paused = yield* Deferred.make<null>();
   const resume = yield* Deferred.make<null>();
@@ -274,7 +282,7 @@ const statementPause = Effect.fn('CatchUpProof.statementPause')(function* statem
   const hook: StatementFaultHook = (statement) =>
     Ref.getAndUpdate(seen, (earlier) => [...earlier, statement]).pipe(
       Effect.flatMap((earlier) =>
-        due(earlier)
+        due(earlier, statement)
           ? Deferred.succeed(paused, null).pipe(
               Effect.flatMap((first) => (first ? Deferred.await(resume) : Effect.void)),
             )
@@ -284,14 +292,24 @@ const statementPause = Effect.fn('CatchUpProof.statementPause')(function* statem
   return { hook, paused, resume };
 });
 type StatementPause = Effect.Success<ReturnType<typeof statementPause>>;
-const awaitPause = ({ paused }: StatementPause) => Deferred.await(paused);
+/** Waits until the observed fiber reaches its pause; fails the proof at once if the fiber ends first. */
+const awaitPause = Effect.fn('CatchUpProof.awaitPause')(function* awaitPause(
+  { paused }: StatementPause,
+  observed: Fiber.Fiber<unknown, unknown>,
+) {
+  const reached = yield* Effect.raceFirst(
+    Deferred.await(paused).pipe(Effect.as(true)),
+    Fiber.await(observed).pipe(Effect.as(false)),
+  );
+  expect(reached).toBe(true);
+});
 const release = ({ resume }: StatementPause) => Deferred.succeed(resume, null);
 
 /** A page read of the live store paused after its first SELECT, when its snapshot is taken. */
 const pausedRead = Effect.fn('CatchUpProof.pausedRead')(function* pausedRead(fixture: StructuredFixture, live: Store) {
   const pause = yield* statementPause(afterFirstSelect);
-  const reading = yield* Effect.forkChild(pageOf(fixture)(live).pipe(injectStatementFaults(pause.hook)));
-  yield* awaitPause(pause);
+  const reading = yield* Effect.forkScoped(pageOf(fixture)(live).pipe(injectStatementFaults(pause.hook)));
+  yield* awaitPause(pause, reading);
   return { pause, reading };
 });
 
@@ -330,10 +348,10 @@ const proveRefusedPromotion = Effect.fn('CatchUpProof.refusedPromotion')(functio
   const activation = yield* stageCoveredCatchUp(fixture, both);
   const served = yield* both(pageOf(fixture));
   const pause = yield* statementPause(atFirstStatement);
-  const promoting = yield* Effect.forkChild(
+  const promoting = yield* Effect.forkScoped(
     live.catchUpStore.activateCovered(activation, context).pipe(injectStatementFaults(pause.hook)),
   );
-  yield* awaitPause(pause);
+  yield* awaitPause(pause, promoting);
   yield* live.projectionStore.invalidate({ ...unit, changeKey: lateKey }, context);
   const invalidated = yield* generationOf(fixture)(live);
   yield* release(pause);
@@ -378,7 +396,11 @@ const observeUnitLockWaiter = (
       ),
     );
 
-/** The invalidation queues behind the activation that holds the unit lock. */
+/**
+ * The invalidation queues behind the activation paused after the unit lock of lockProjectionUnit.
+ * The invalidation itself is paused at its own unit lock statement first, so the lock observation
+ * covers one statement, not a connection handshake.
+ */
 const proveQueuedInvalidation = Effect.fn('CatchUpProof.queuedInvalidation')(function* proveQueuedInvalidation({
   both,
   fixture,
@@ -387,13 +409,16 @@ const proveQueuedInvalidation = Effect.fn('CatchUpProof.queuedInvalidation')(fun
   const { context, unit } = fixture;
   const activation = yield* stageCoveredCatchUp(fixture, both);
   const pause = yield* statementPause(afterUnitLock);
-  const promoting = yield* Effect.forkChild(
+  const promoting = yield* Effect.forkScoped(
     live.catchUpStore.activateCovered(activation, context).pipe(injectStatementFaults(pause.hook)),
   );
-  yield* awaitPause(pause);
-  const invalidating = yield* Effect.forkChild(
-    live.projectionStore.invalidate({ ...unit, changeKey: lateKey }, context),
+  yield* awaitPause(pause, promoting);
+  const queued = yield* statementPause(atUnitLock);
+  const invalidating = yield* Effect.forkScoped(
+    live.projectionStore.invalidate({ ...unit, changeKey: lateKey }, context).pipe(injectStatementFaults(queued.hook)),
   );
+  yield* awaitPause(queued, invalidating);
+  yield* release(queued);
   expect(yield* observeUnitLockWaiter(fixture, LOCK_OBSERVATIONS)).toBe(true);
   expect(invalidating.pollUnsafe()).toBeUndefined();
   yield* release(pause);
@@ -602,12 +627,14 @@ const proveUnchangedProgress = Effect.fn('CatchUpProof.unchangedProgress')(funct
   );
   const advanced = yield* both(({ catchUpStore }) => catchUpStore.applyCoveredChange(partial, context));
   const advancedRevision = (BigInt(applied.invalidationRevision) + 1n).toString();
+  const advancedActive = (BigInt(applied.activeRevision) + 1n).toString();
   expect(advanced).toEqual({
     ...applied,
-    activeRevision: (BigInt(applied.activeRevision) + 1n).toString(),
+    activeRevision: advancedActive,
     coveredInvalidationRevision: advancedRevision,
     invalidationRevision: advancedRevision,
     latestProjectionVersion: '7',
+    stage: { ...applied.stage, activeRevision: advancedActive },
   });
   const later = yield* durableState(fixture, live);
   expect(later.ledger).toEqual([

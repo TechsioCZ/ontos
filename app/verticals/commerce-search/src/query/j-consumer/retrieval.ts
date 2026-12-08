@@ -16,7 +16,6 @@ import type { RetrievalMergeOutcome } from '@app/core-runtime/search/retrieval/m
 import { mergeRetrievalCandidates } from '@app/core-runtime/search/retrieval/merge';
 import { CoreHybridRetrievalRead, resolveRetrievalReadiness } from '@app/core-runtime/search/retrieval/ports';
 import type { CoreSearchStructuredHit, CoreSearchStructuredOrder } from '@app/core-runtime/search/structured/contracts';
-import { STRUCTURED_UNPINNED_ORDER } from '@app/core-runtime/search/structured/model';
 import { coreSearchStableJson } from '@app/core-runtime/search/structured/contracts';
 import { Effect, Option, Schema } from 'effect';
 
@@ -167,7 +166,7 @@ export const toRetrievalBatch = Effect.fn('CommerceSearch.toRetrievalBatch')(fun
     }
     const required = rankWitnesses(hit, bound);
     const codeTargets = bound.flatMap(({ coherentSubject, evidence, match }) => {
-      const target = match.kind === 'code' ? structuredCodeTarget(match.code) : undefined;
+      const target = match.kind === 'code' ? structuredCodeTarget(match.code, ref) : undefined;
       return target === undefined
         ? []
         : [{ coherentSubject, display: target.display, evidence, target: target.target }];
@@ -313,7 +312,7 @@ const insertSemantic = (
   const priority = policies.find(({ group }) => group === products)?.ordinaryPriority ?? defaultOrdinaryPriority;
   const semanticIndex = priority.indexOf(semantic);
   const before = rows.map(({ rank }) => {
-    if (rank.hit.protected || rank.hit.key.k2 !== STRUCTURED_UNPINNED_ORDER) {
+    if (rank.hit.protected || rank.hit.pinned) {
       return true;
     }
     const reason = ordinaryReason(rank.hit.tier);

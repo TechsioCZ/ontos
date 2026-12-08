@@ -1,5 +1,6 @@
 import { NodeRuntime, NodeServices } from '@effect/platform-node';
 import { Effect, Layer, Schema, Stdio, Stream } from 'effect';
+import { Reactivity } from 'effect/reactivity';
 import { GatewayScopeGrantRegistrar, GatewayScopeGrantRegistrarLive } from '../../src/auth/gateway-scope-grant.ts';
 import { PrincipalIdSchema, TenantIdSchema } from '../../src/auth/external-identity-contracts.ts';
 
@@ -44,7 +45,9 @@ const serve = Effect.gen(function* serveSignedAssertionRegistration() {
 NodeRuntime.runMain(
   Effect.scoped(
     Effect.gen(function* scopeGrantMain() {
-      const services = yield* Layer.build(GatewayScopeGrantRegistrarLive.pipe(Layer.provideMerge(NodeServices.layer)));
+      const services = yield* Layer.build(
+        GatewayScopeGrantRegistrarLive.pipe(Layer.provide(Reactivity.layer), Layer.provideMerge(NodeServices.layer)),
+      );
       yield* serve.pipe(
         Effect.catchCause(() =>
           Effect.sync(() => {

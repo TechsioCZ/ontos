@@ -128,6 +128,7 @@ const marketAnswer = (world: OwnerWorld, fixture: GuestVisibilityFixture, reques
       resourceType: 'core.identity.legal-entity',
       tenantId,
     },
+    supportedLocales: ['cs-CZ'],
   });
   const base = { completenessEvidence, effectiveAt: at, evaluatedAt: at };
   const response =

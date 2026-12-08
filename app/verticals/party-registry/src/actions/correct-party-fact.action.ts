@@ -26,6 +26,7 @@ import {
 } from '../services/party-client-source-evidence.service.ts';
 import { correctPartyFactRecord } from '../services/party-correction.service.ts';
 import { createCorrectPartyFactPartyRegistryPartyFactCorrectedV1OutboxMessage } from './correct-party-fact.party-registry-party-fact-corrected-v1.outbox-message.ts';
+import { partyStaffIndexForTransaction } from '../search/party-staff-index.ts';
 
 const ErrorSchema = Schema.Union([
   PartyCorrectionConflict,
@@ -125,7 +126,7 @@ export const correctPartyFactAction = defineAction(
   },
   handle,
   (transaction, scope) =>
-    Effect.succeed({
+    Effect.map(partyStaffIndexForTransaction(transaction, scope), (indexParty) => ({
       correct: (payload: PartyCorrectionCommand, actionInvocationId: string) =>
         requireAdmittedPartySourceReference(
           transaction,
@@ -147,7 +148,9 @@ export const correctPartyFactAction = defineAction(
               sourceScope: scope,
             }),
           ),
+          // A relationship correction changes no indexed Party fact; every other one may.
+          Effect.tap(() => (payload.factKind === 'RELATIONSHIP' ? Effect.void : indexParty(payload.partyId))),
           withPartyClientSourcePrivacyRequirement('party.registry.correct-party-fact'),
         ),
-    }),
+    })),
 );

@@ -12,7 +12,7 @@ import { executePartySourceEffectReceiptWithAuthorization } from '../../src/api/
 import { partyRegistryBackendRegistration } from '../../vertical.runtime-declaration.ts';
 // @rstest-environment happy-dom
 // @rstest-environment-options {"url":"https://party.ontos.test"}
-import { DatabaseConfig, findPostgresFailure } from '@app/core-runtime';
+import { DatabaseConfig, findPostgresFailure, DATABASE_POOLS } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { makeActiveApplicationCompositionLayer } from '@app/core-runtime/modules/active-application-composition';
 import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/modules/active-application-composition-source';
@@ -44,6 +44,7 @@ import { ActionPrincipalVerifierLive } from '../../api/auth/action-principal.ts'
 import {
   GatewayAssertionRedemptionDatabaseLive,
   GatewayAssertionRedemptionLive,
+  gatewayAssertionRedemptionPgClient,
 } from '../../api/auth/gateway-assertion-redemption.ts';
 import { partyRegistryCommandsLive, partyRegistryCommandRecoveryLive } from '../../api/party-command-server.ts';
 import { partyMatchDecisionReadApiLive } from '../../api/party-match-decision-read-server.ts';
@@ -133,7 +134,7 @@ it.layer(
       );
       const adminContext = yield* Layer.build(adminLayer);
       const coreEvidenceExecutor = yield* testCoreDatabase.pipe(Effect.provide(adminContext));
-      const { executor: admin } = yield* makePartyDatabase(connections.admin);
+      const { executor: admin } = yield* makePartyDatabase(connections.admin, DATABASE_POOLS.operator);
       const principal = { ...fixture.manager, legalEntityId: fixture.legalEntityId };
       const source = {
         issuer: 'internal-contract-fixture',
@@ -169,6 +170,8 @@ it.layer(
         gateway.authorization(actor);
       const redemption = GatewayAssertionRedemptionLive.pipe(
         Layer.provide(GatewayAssertionRedemptionDatabaseLive),
+        Layer.provide(PgClient.layerFrom(gatewayAssertionRedemptionPgClient)),
+        Layer.provide(Reactivity.layer),
         Layer.provide(Layer.succeed(DatabaseConfig, connections.runtime)),
       );
       const api = HttpApi.make('PartyRegistryApi')

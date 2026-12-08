@@ -110,8 +110,11 @@ const ownerRef = (tenantId: string, moduleId: string, resourceType: string, reso
 
 const customerContextModule = 'commerce.customer-context';
 
-/** The slice dimensions exactly as Customer Context attested them, never as a caller wrote them. */
-const sliceRefs = ({ tuple }: GuestBuildSliceBasis) => ({
+/**
+ * The slice dimensions exactly as Customer Context attested them, never as a caller wrote them. The storefront is
+ * the Storefront Registry application UUID of the owner material; the app slug only selects the slice.
+ */
+const sliceRefs = ({ storefrontApplicationId, tuple }: GuestBuildSliceBasis) => ({
   channelRef: ownerRef(tuple.tenantId, 'commerce.channel', 'commerce.channel.channel', tuple.channel),
   commerceMarketRef: ownerRef(
     tuple.tenantId,
@@ -129,7 +132,7 @@ const sliceRefs = ({ tuple }: GuestBuildSliceBasis) => ({
     tuple.tenantId,
     'commerce.storefront-registry',
     'commerce.storefront-registry.storefront-application',
-    tuple.storefrontAppId,
+    storefrontApplicationId,
   ),
 });
 
@@ -188,7 +191,13 @@ const sliceBases = Effect.fn('GuestCoverageEvaluator.sliceBases')(function* slic
     { concurrency: 1 },
   ).pipe(Effect.mapError(rejectWith(BUILD_INCONSISTENT)));
   const policyContext: GuestPolicyContext = context;
-  return { applicability, context: policyContext, sliceBasisKey, sliceEnd: basis.interval.validUntil };
+  return {
+    applicability,
+    context: policyContext,
+    sliceBasisKey,
+    sliceEnd: basis.interval.validUntil,
+    storefrontApplicationId: basis.storefrontApplicationId,
+  };
 });
 type SliceBases = Effect.Success<ReturnType<typeof sliceBases>>;
 
@@ -224,6 +233,14 @@ const storedSlice = (build: CoverageBuildRow) =>
     marketId: build.marketId,
     storefrontAppId: build.storefrontAppId,
   }).pipe(Effect.mapError(rejectWith(BUILD_INCONSISTENT)));
+
+/** The stored build and the fresh owner material name the same Storefront Registry application. */
+const sameApplication = (build: Pick<CoverageBuildRow, 'storefrontApplicationId'>, bases: SliceBases) =>
+  build.storefrontApplicationId === bases.storefrontApplicationId;
+
+/** Coverage of one application never continues under another application behind the same slug. */
+const requireSameApplication = (build: Pick<CoverageBuildRow, 'storefrontApplicationId'>, bases: SliceBases) =>
+  sameApplication(build, bases) ? Effect.void : Effect.fail(reject(BASIS_CHANGED));
 
 interface ClassifiedPart {
   readonly classificationBasis: Option.Option<string>;
@@ -326,7 +343,8 @@ const recheckOwnerStamps = Effect.fn('GuestCoverageEvaluator.recheckOwnerStamps'
 ) {
   const again = yield* env.owners.sliceBasis(input.slice);
   const unchangedSlice = Match.valueTags(again, {
-    ELIGIBLE: ({ basis }) => basis.basisKey === bases.sliceBasisKey,
+    ELIGIBLE: ({ basis }) =>
+      basis.basisKey === bases.sliceBasisKey && basis.storefrontApplicationId === bases.storefrontApplicationId,
     NOT_APPLICABLE: () => false,
   });
   if (!unchangedSlice) {
@@ -452,7 +470,9 @@ const respond = (response: GuestCoverageBuildResponse) =>
 
 const begin = Effect.fn('GuestCoverageEvaluator.begin')(function* begin(env: Environment, request: Request<'BEGIN'>) {
   const basis = yield* eligibleSlice(env, request.slice);
-  const row = yield* env.store(() => beginGuestCoverage(request, basis.basisKey));
+  const row = yield* env.store(() =>
+    beginGuestCoverage(request, { basisKey: basis.basisKey, storefrontApplicationId: basis.storefrontApplicationId }),
+  );
   const sliceBasisKey = yield* decodeSliceBasisKey(row.sliceBasisKey).pipe(
     Effect.mapError(rejectWith(BUILD_INCONSISTENT)),
   );
@@ -483,6 +503,7 @@ const page = Effect.fn('GuestCoverageEvaluator.page')(function* page(env: Enviro
   const [bases, part] = yield* Effect.all([eligibleBases(env, slice), classifyPart(env, request.productRefs)], {
     concurrency: 1,
   });
+  yield* requireSameApplication(build, bases);
   const previousBasis = request.pageOrdinal === 0 ? undefined : latest?.classificationBasis;
   const included = yield* evaluateAndStage(
     env,
@@ -558,6 +579,7 @@ const patch = Effect.fn('GuestCoverageEvaluator.patch')(function* patch(env: Env
     ],
     { concurrency: 1 },
   );
+  yield* requireSameApplication(previous.build, bases);
   const cover = { catalogBasis: request.catalogBasis, previousCatalogBasis, productRefs: changed };
   const { included, seal: sealed } = yield* evaluateAndStage(
     env,
@@ -623,6 +645,7 @@ const seal = Effect.fn('GuestCoverageEvaluator.seal')(function* seal(env: Enviro
     return yield* reject(BUILD_UNKNOWN);
   }
   const bases = yield* eligibleBases(env, yield* storedSlice(build));
+  yield* requireSameApplication(build, bases);
   const row = yield* env.store((transaction) => sealUnderFence(env, bases, request, transaction));
   const published = yield* publishedSeal(row).pipe(Effect.mapError(rejectWith(BUILD_INCONSISTENT)));
   return yield* respond({ outcome: SEALED, seal: published, step: request.step });
@@ -637,7 +660,7 @@ const readStatus = Effect.fn('GuestCoverageEvaluator.readStatus')(function* read
     matchesSeal(stored, request.seal) &&
     sameSlice(stored.build, request.slice) &&
     env.isCatalogBasis(stored.seal.catalogBasis)
-    ? stored.seal
+    ? stored
     : undefined;
 });
 
@@ -651,7 +674,10 @@ const statusBases = (env: Environment, slice: GuestCoverageSlice) =>
     ),
   );
 
-/** CURRENT only while the slice basis, the policy epoch and the interval of the stored seal all still hold. */
+/**
+ * CURRENT only while the Storefront Registry application, the slice basis, the policy epoch and the interval of the
+ * stored seal all still hold.
+ */
 const status = Effect.fn('GuestCoverageEvaluator.status')(function* status(
   env: Environment,
   request: Request<'STATUS'>,
@@ -663,23 +689,24 @@ const status = Effect.fn('GuestCoverageEvaluator.status')(function* status(
   const bases = yield* statusBases(env, request.slice);
   const checked = yield* env.store(
     Effect.fnUntraced(function* checkStatus(transaction: DecisionSetReadTransaction) {
-      const record = yield* readStatus(env, request);
-      if (record === undefined || record.buildId !== initial.buildId) {
+      const stored = yield* readStatus(env, request);
+      if (stored === undefined || stored.seal.buildId !== initial.seal.buildId) {
         return Option.none();
       }
       const policy = Option.isSome(bases)
         ? yield* readGuestPolicyValidity(transaction, bases.value.context)
         : undefined;
-      return Option.some({ policy, record });
+      return Option.some({ build: stored.build, policy, record: stored.seal });
     }),
   );
   if (Option.isNone(checked)) {
     return UNVERIFIABLE;
   }
-  const { policy, record } = checked.value;
+  const { build, policy, record } = checked.value;
   const current =
     Option.isSome(bases) &&
     policy !== undefined &&
+    sameApplication(build, bases.value) &&
     record.sliceBasisKey === bases.value.sliceBasisKey &&
     record.policyEpoch === policy.policyEpoch &&
     isCoverageIntervalCurrent(

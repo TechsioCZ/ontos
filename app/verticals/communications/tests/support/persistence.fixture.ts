@@ -1,4 +1,4 @@
-import { TrustedPrincipalContextSchema, loadDatabaseConnectionPair } from '@app/core-runtime';
+import { TrustedPrincipalContextSchema, loadDatabaseConnectionPair, DATABASE_POOLS } from '@app/core-runtime';
 import type { DatabaseConnectionPair, ScopedTransactionExecutor } from '@app/core-runtime';
 import { makeCoreDatabase } from '@app/core-runtime/db/client';
 import { installOperationalScope } from '@app/core-runtime/testing/actions';
@@ -85,7 +85,7 @@ export const makeRuntimeDatabase = Effect.fn('CommunicationsTest.runtimeDatabase
   other?: DatabaseConnectionPair,
 ) {
   const connections = other ?? (yield* loadDatabaseConnectionPair());
-  const { executor } = yield* makeCoreDatabase(connections.runtime);
+  const { executor } = yield* makeCoreDatabase(connections.runtime, DATABASE_POOLS.ownerRequest);
   const inTenant = <Value, Failure, Requirements>(
     tenantId: string,
     program: (transaction: ScopedTransactionExecutor) => Effect.Effect<Value, Failure, Requirements>,

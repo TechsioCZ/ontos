@@ -1,5 +1,5 @@
 // @effect-diagnostics globalConsole:off strictEffectProvide:off -- Operator verifier boundary; expires: 2027-03-31.
-import { DatabaseConfig, loadDatabaseConnectionPair } from '@app/core-runtime';
+import { DATABASE_POOLS, DatabaseConfig, OwnerDatabasePool, loadDatabaseConnectionPair } from '@app/core-runtime';
 import { sql } from 'drizzle-orm';
 import { Array as EffectArray, Effect, Layer, Order, Schema } from 'effect';
 import { getTableConfig } from 'drizzle-orm/pg-core';
@@ -129,13 +129,15 @@ const coverageChecks = [
   'page_key',
   'one_seal_per_build',
   'previous_seal_scope',
+  'storefront_application_id',
 ] as const;
 
 /**
  * Guest coverage rows are written once: every table is under forced RLS with one select and one insert policy
  * for the Assortment request identity, which holds exactly select and insert and never update or delete.
  * Each policy expression must equal the tenant-and-seller conjunction as a whole: a predicate that only
- * mentions both trust functions (for example joined by OR) is a mismatch.
+ * mentions both trust functions (for example joined by OR) is a mismatch. A build names its Storefront
+ * Application by the required Registry UUID, without a default, next to the required slug.
  */
 const verifyGuestCoverage = Effect.gen(function* verifyAssortmentGuestCoverage() {
   const database = yield* AssortmentDatabase;
@@ -176,7 +178,15 @@ const verifyGuestCoverage = Effect.gen(function* verifyAssortmentGuestCoverage()
             and pg_catalog.pg_get_constraintdef(key.oid) = 'UNIQUE (build_id)') as one_seal_per_build,
         exists(select from pg_catalog.pg_constraint as key
           where key.conrelid = 'assortment.guest_coverage_builds'::regclass and key.contype = 'f'
-            and pg_catalog.pg_get_constraintdef(key.oid) = 'FOREIGN KEY (tenant_id, legal_entity_id, previous_set_id, previous_digest) REFERENCES assortment.guest_coverage_seals(tenant_id, legal_entity_id, set_id, digest) ON DELETE RESTRICT') as previous_seal_scope
+            and pg_catalog.pg_get_constraintdef(key.oid) = 'FOREIGN KEY (tenant_id, legal_entity_id, previous_set_id, previous_digest) REFERENCES assortment.guest_coverage_seals(tenant_id, legal_entity_id, set_id, digest) ON DELETE RESTRICT') as previous_seal_scope,
+        exists(select from pg_catalog.pg_attribute as attribute
+          where attribute.attrelid = 'assortment.guest_coverage_builds'::regclass
+            and attribute.attname = 'storefront_application_id' and not attribute.attisdropped
+            and attribute.atttypid = 'uuid'::regtype and attribute.attnotnull and not attribute.atthasdef)
+          and exists(select from pg_catalog.pg_attribute as attribute
+            where attribute.attrelid = 'assortment.guest_coverage_builds'::regclass
+              and attribute.attname = 'storefront_app_id' and not attribute.attisdropped
+              and attribute.atttypid = 'text'::regtype and attribute.attnotnull) as storefront_application_id
       from pg_catalog.pg_class as relation
       join pg_catalog.pg_namespace as namespace on namespace.oid = relation.relnamespace
       where namespace.nspname = ${ASSORTMENT_SCHEMA_NAME} and relation.relkind = 'r'
@@ -446,6 +456,7 @@ const verification = Effect.gen(function* verifyAssortmentDatabase() {
 
 const runtime = AssortmentDatabaseLive.pipe(
   Layer.provide(AssortmentPgClientLive),
+  Layer.provide(Layer.succeed(OwnerDatabasePool, DATABASE_POOLS.operator)),
   Layer.provide(
     Layer.mergeAll(
       Layer.effect(DatabaseConfig, loadDatabaseConnectionPair().pipe(Effect.map(({ admin }) => admin))),

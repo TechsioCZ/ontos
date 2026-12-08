@@ -15,7 +15,12 @@ import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '../packages/core-runtime/src/
 import { AuthConfig } from '../apps/shell-super-app/api/auth/config.ts';
 import { AuthDatabase, AuthDatabaseLive } from '../apps/shell-super-app/api/auth/db/client.ts';
 import { account, user } from '../apps/shell-super-app/api/auth/db/schema.ts';
-import { CoreDatabase, CoreDatabaseLive } from '../packages/core-runtime/src/db/client.ts';
+import {
+  CoreDatabase,
+  CoreDatabaseLive,
+  CoreDatabasePool,
+  DATABASE_POOLS,
+} from '../packages/core-runtime/src/db/client.ts';
 import {
   DatabaseConfig,
   parseDatabaseConfig,
@@ -739,7 +744,10 @@ export const initializeLocalDevelopment = (
     }).pipe(
       Effect.mapError(() => failure('local_configuration_invalid', 'The local Core database configuration is invalid')),
     );
-    const databaseLayers = CoreDatabaseLive.pipe(Layer.provide(Layer.succeed(DatabaseConfig, databaseConfiguration)));
+    const databaseLayers = CoreDatabaseLive.pipe(
+      Layer.provide(Layer.succeed(DatabaseConfig, databaseConfiguration)),
+      Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.operator)),
+    );
     yield* Effect.gen(function* initializeCore() {
       const database = yield* CoreDatabase;
       yield* reconcileCoreContext(database.executor, authUser.userId, installedModuleKeys);

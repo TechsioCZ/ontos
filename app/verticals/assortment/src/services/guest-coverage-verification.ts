@@ -50,18 +50,27 @@ interface ActorScope {
   readonly tenantId: string;
 }
 
-const applicability = (scope: ActorScope, channel: string, marketId: string) => ({
+/** The storefront dimension is the Registry application UUID; its slug is checked separately. */
+interface ApplicabilityIdentity {
+  readonly channel: string;
+  readonly legalEntityId: string;
+  readonly marketId: string;
+  readonly storefrontApplicationId: string;
+  readonly tenantId: string;
+}
+
+const applicability = (identity: ApplicabilityIdentity) => ({
   ...guestApplicability,
-  channelRef: ref(scope.tenantId, 'commerce.channel', 'commerce.channel.channel', channel),
-  commerceMarketRef: marketRef(scope.tenantId, marketId),
-  sellingLegalEntityRef: ref(scope.tenantId, 'core.identity', 'core.identity.legal-entity', scope.legalEntityId),
+  channelRef: ref(identity.tenantId, 'commerce.channel', 'commerce.channel.channel', identity.channel),
+  commerceMarketRef: marketRef(identity.tenantId, identity.marketId),
+  sellingLegalEntityRef: ref(identity.tenantId, 'core.identity', 'core.identity.legal-entity', identity.legalEntityId),
   storefrontRef: ref(
-    scope.tenantId,
+    identity.tenantId,
     'commerce.storefront-registry',
     'commerce.storefront-registry.storefront-application',
-    scope.storefrontAppId,
+    identity.storefrontApplicationId,
   ),
-  tenantId: scope.tenantId,
+  tenantId: identity.tenantId,
 });
 
 const validity = (row: Pick<CoverageSealRow, 'validFrom' | 'validUntil'>) => ({
@@ -216,10 +225,18 @@ export const verifyGuestCoverage = Effect.fn('GuestCoverageVerification.verify')
   }
   const { joined, operationTime, policyEpoch } = snapshot;
   const { build, members: rows, seal } = joined;
+  // The seal applies to the storefront application its immutable build persisted; the live side names the
+  // application of the renewed Customer Context material. Neither is derived from the caller's scope.
   const record = {
     ...seal,
     ...validity(seal),
-    applicability: applicability(scope, build.channel, build.marketId),
+    applicability: applicability({
+      channel: build.channel,
+      legalEntityId: build.legalEntityId,
+      marketId: build.marketId,
+      storefrontApplicationId: build.storefrontApplicationId,
+      tenantId: build.tenantId,
+    }),
     state: 'SEALED',
   };
   const [set, members, productRefs, presented] = yield* Effect.all(
@@ -248,7 +265,13 @@ export const verifyGuestCoverage = Effect.fn('GuestCoverageVerification.verify')
   );
   const nextApplicabilityBoundary = earlierBoundary(admitted.nextApplicabilityBoundary, material.interval.validUntil);
   const observed = {
-    ...applicability(scope, admitted.channel, admitted.marketId),
+    ...applicability({
+      channel: admitted.channel,
+      legalEntityId: admitted.sellingLegalEntityId,
+      marketId: admitted.marketId,
+      storefrontApplicationId: material.storefrontApplicationId,
+      tenantId: admitted.tenantId,
+    }),
     admittedAt: admitted.evaluatedAt,
     classificationBasis,
     operationTime,

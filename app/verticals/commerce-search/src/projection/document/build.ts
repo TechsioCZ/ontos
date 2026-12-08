@@ -3,10 +3,7 @@ import type {
   GuestCoverageBuildResponse,
 } from '@app/assortment-contracts/guest-discovery-coverage';
 import { CatalogSearchProductRefSchema } from '@app/catalog-selection-contracts/catalog-search-basis';
-import {
-  CatalogSearchDocDigestSchema,
-  CatalogSearchRowSchema,
-} from '@app/catalog-selection-contracts/catalog-search-facts';
+import { CatalogSearchRowSchema } from '@app/catalog-selection-contracts/catalog-search-facts';
 import type { CatalogSearchPublicClassification } from '@app/catalog-selection-contracts/catalog-search-facts';
 import {
   CATALOG_SEARCH_PARSE_OPTIONS,
@@ -25,29 +22,13 @@ import type {
   CoreSearchProjectionHit,
   CoreSearchStructuredBinding,
 } from '@app/core-runtime';
-import {
-  compareCoreSearchText,
-  coreSearchStableDigest,
-  coreSearchStableJson,
-} from '@app/core-runtime/search/structured/contracts';
-import { Array as Arr, Effect, Predicate, Result, Schema } from 'effect';
+import { coreSearchStableDigest, coreSearchStableJson } from '@app/core-runtime/search/structured/contracts';
+import { Array as Arr, Effect, Predicate, Schema } from 'effect';
 
 import { mapAuthorizedFacetValues } from '../../facets/evidence.ts';
 import type { FacetMappingOptionsSchema } from '../../facets/evidence.ts';
-import {
-  DiscoveryTextSourceSchema,
-  discoveryMemberLocus,
-  discoveryProductFields,
-  hasConsistentCategoryAssignments,
-  isDiscoveryMemberLocus,
-  isDiscoveryTextSource,
-} from './fields.ts';
-import {
-  DiscoveryCodeSourceSchema,
-  discoveryIndexedCode,
-  discoveryMemberCodes,
-  discoveryMemberFields,
-} from './members.ts';
+import { discoveryProductFields } from './fields.ts';
+import { discoveryMemberCodes, discoveryMemberFields, discoveryMemberPlace } from './members.ts';
 
 export class DiscoveryDocumentInvalid extends Schema.TaggedError<DiscoveryDocumentInvalid>()(
   'DiscoveryDocumentInvalid',
@@ -117,26 +98,54 @@ const unknownMetrics = (keys: readonly string[]) => keys.map((key) => ({ key, va
 const unrepresentable = (cause: typeof Schema.Unknown.Type) =>
   new DiscoveryDocumentInvalid({ cause, reason: 'UNREPRESENTABLE' });
 
+/*
+ * The DISPLAY direct categories of a Product, stated under its classification basis. Every id is
+ * a canonical UUID of fixed width, so ids are packed whole and unseparated into Core's bounded
+ * metadata texts: 8 ids per 300-character text, 50 texts per field, 400 ids per field. The 49
+ * fields beside the basis hold 19,600 ids, more than the 4,096 direct assignments Catalog admits
+ * (`CATALOG_SEARCH_MAX_CHILD_FACTS`), so no classification Catalog can state is cut or refused.
+ * The layout is canonical: a reader accepts only the exact packing of the ids it recovers.
+ */
 const classificationBasisKey = 'commerce.classification.v2.basis';
 const directCategoryPrefix = 'commerce.classification.v2.direct.';
-const directCategoryChunkSize = 50;
+/** Characters of a canonical UUID. */
+const categoryIdWidth = 36;
+/** Longest Core metadata text (`CoreSearchBoundedTextSchema`). */
+const metadataTextLength = 300;
+/** Texts of one Core `strings` metadata field. */
+const metadataFieldTexts = 50;
+const idsPerText = Math.floor(metadataTextLength / categoryIdWidth);
+const idsPerField = idsPerText * metadataFieldTexts;
 const directCategoryKey = (ordinal: number) => `${directCategoryPrefix}${ordinal}`;
 const isClassificationBasis = Schema.is(DiscoveryClassificationBasisSchema);
-const isDirectCategoryChunk = Schema.is(
-  Schema.Array(catalogSearchTypedRef('commerce.catalog.product-category').fields.resourceId).check(
-    Schema.isMaxLength(directCategoryChunkSize),
-  ),
-);
+const isCategoryId = Schema.is(catalogSearchTypedRef('commerce.catalog.product-category').fields.resourceId);
+
+/** The field values of `ids`; a proven empty set is one field without texts. */
+const packDirectCategoryIds = (ids: readonly string[]): readonly (readonly string[])[] =>
+  ids.length === 0
+    ? [[]]
+    : Arr.chunksOf(ids, idsPerField).map((field) => Arr.chunksOf(field, idsPerText).map((text) => text.join('')));
+
+/** The ids of one packed text, or undefined when it is not whole canonical category ids. */
+const unpackDirectCategoryIds = (text: string): readonly string[] | undefined => {
+  const ids = Array.from({ length: Math.ceil(text.length / categoryIdWidth) }, (_, index) =>
+    text.slice(index * categoryIdWidth, (index + 1) * categoryIdWidth),
+  );
+  return ids.every(isCategoryId) ? ids : undefined;
+};
 
 const directCategoryMetadata = ({
   direct,
   revision,
 }: CatalogSearchPublicClassification): readonly CoreSearchMetadataField[] => {
   const ids = direct.flatMap(({ categoryRef, uses }) => (uses.includes('DISPLAY') ? [categoryRef.resourceId] : []));
-  const chunks = ids.length === 0 ? [[]] : Arr.chunksOf(ids, directCategoryChunkSize);
   return [
     { key: classificationBasisKey, kind: 'string', value: formatDiscoveryClassificationBasis(revision) },
-    ...chunks.map((value, ordinal) => ({ key: directCategoryKey(ordinal), kind: 'strings' as const, value })),
+    ...packDirectCategoryIds(ids).map((value, ordinal) => ({
+      key: directCategoryKey(ordinal),
+      kind: 'strings' as const,
+      value,
+    })),
   ];
 };
 
@@ -154,127 +163,20 @@ export const decodeDiscoveryDirectCategoryIds = (
     return undefined;
   }
   const chunks = document.metadata.filter(({ key }) => key.startsWith(directCategoryPrefix));
-  if (chunks.length === 0) {
-    return undefined;
-  }
   const byKey = new Map(chunks.map((chunk) => [chunk.key, chunk]));
-  const ids = chunks.flatMap((_, ordinal) => {
+  const fields = chunks.flatMap((_, ordinal) => {
     const chunk = byKey.get(directCategoryKey(ordinal));
-    return chunk?.kind === 'strings' &&
-      isDirectCategoryChunk(chunk.value) &&
-      (chunk.value.length > 0 || chunks.length === 1)
-      ? [chunk.value]
-      : [];
+    return chunk?.kind === 'strings' ? [chunk.value] : [];
   });
-  const flattened = ids.flat();
-  if (flattened.length > 0 && expectedBasis.startsWith('assignments:0;')) {
-    return undefined;
-  }
-  return ids.length === chunks.length && new Set(flattened).size === flattened.length ? flattened : undefined;
-};
-
-const matchSourcePrefix = 'commerce.match-sources.';
-const matchSourceVersionPrefix = `${matchSourcePrefix}v1.`;
-const maxMetadataFields = 50;
-const maxChunkStrings = 50;
-const maxStringLength = 300;
-const MatchSourceJson = Schema.fromJsonString(
-  Schema.Struct({
-    codes: Schema.Array(DiscoveryCodeSourceSchema),
-    fields: Schema.Array(DiscoveryTextSourceSchema),
-    productRef: CatalogSearchProductRefSchema,
-    sourceRevision: CatalogSearchDocDigestSchema,
-  }),
-);
-type DiscoveryMatchSources = typeof MatchSourceJson.Type;
-const decodeMatchSourceJson = Schema.decodeUnknownResult(MatchSourceJson, CATALOG_SEARCH_PARSE_OPTIONS);
-const sortedSources = <Source>(sources: readonly Source[]): readonly Source[] =>
-  sources
-    .map((source) => ({ json: coreSearchStableJson(source), source }))
-    .toSorted((left, right) => compareCoreSearchText(left.json, right.json))
-    .map(({ source }) => source);
-
-const splitSourceJson = (json: string): readonly string[] => {
-  const chunks: string[] = [];
-  let offset = 0;
-  while (offset < json.length) {
-    const end = offset + maxStringLength;
-    const next = json.codePointAt(end) ?? 0;
-    const boundary = next >= 0xdc_00 && next <= 0xdf_ff ? end - 1 : end;
-    chunks.push(json.slice(offset, boundary));
-    offset = boundary;
-  }
-  return chunks;
-};
-
-const sourceMetadata = (sources: DiscoveryMatchSources): readonly CoreSearchMetadataField[] => {
-  const json = coreSearchStableJson({
-    ...sources,
-    codes: sortedSources(sources.codes),
-    fields: sortedSources(sources.fields),
-  });
-  // Avoid splitting surrogate pairs: PostgreSQL independently persists each metadata string.
-  const chunks = splitSourceJson(json);
-  return Arr.chunksOf(chunks, maxChunkStrings).map((value, ordinal) => ({
-    key: `${matchSourceVersionPrefix}${ordinal}`,
-    kind: 'strings',
-    value,
-  }));
-};
-
-const isSourceChunk = Schema.is(
-  Schema.Array(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(maxStringLength))).check(
-    Schema.isMinLength(1),
-    Schema.isMaxLength(maxChunkStrings),
-  ),
-);
-
-/** Stored-only evidence. The caller must independently verify the publication and the actual Core match. */
-export const decodeDiscoveryMatchSources = (
-  document: Pick<CoreSearchProjectionHit, 'metadata' | 'ref' | 'sourceRevision'>,
-): DiscoveryMatchSources | undefined => {
-  const chunks = document.metadata.filter(({ key }) => key.startsWith(matchSourcePrefix));
-  if (chunks.length === 0 || document.metadata.length > maxMetadataFields) {
-    return undefined;
-  }
-  const byKey = new Map(chunks.map((chunk) => [chunk.key, chunk]));
-  const values = chunks.flatMap((_, ordinal) => {
-    const chunk = byKey.get(`${matchSourceVersionPrefix}${ordinal}`);
-    return chunk?.kind === 'strings' && isSourceChunk(chunk.value) ? [chunk.value] : [];
-  });
-  if (values.length !== chunks.length) {
-    return undefined;
-  }
-  const decoded = decodeMatchSourceJson(values.flat().join(''));
-  if (Result.isFailure(decoded)) {
-    return undefined;
-  }
-  const sources = decoded.success;
-  const stamps = document.metadata.filter(({ key }) => key === classificationBasisKey);
-  const [stamp] = stamps;
-  if (
-    catalogSearchRefKey(sources.productRef) !== catalogSearchRefKey(document.ref) ||
-    sources.sourceRevision !== document.sourceRevision ||
-    !sources.fields.every((source) => isDiscoveryTextSource(source, sources.productRef)) ||
-    stamps.length > 1 ||
-    (stamp !== undefined && stamp.kind !== 'string') ||
-    !hasConsistentCategoryAssignments(sources.fields, stamp?.value) ||
-    !sources.codes.every(
-      (source) =>
-        isDiscoveryMemberLocus(source.member, sources.productRef.tenantId) &&
-        discoveryIndexedCode(source) !== undefined,
-    )
-  ) {
-    return undefined;
-  }
-  return coreSearchStableJson(sourceMetadata(sources)) ===
-    coreSearchStableJson(
-      [...byKey.values()].toSorted(
-        (a, b) =>
-          Number(a.key.slice(matchSourceVersionPrefix.length)) - Number(b.key.slice(matchSourceVersionPrefix.length)),
-      ),
-    )
-    ? sources
+  const texts = fields.flat().map(unpackDirectCategoryIds);
+  const ids = texts.flatMap((text) => text ?? []);
+  return chunks.length > 0 &&
+    fields.length === chunks.length &&
+    texts.every(Predicate.isNotUndefined) &&
+    new Set(ids).size === ids.length &&
+    (ids.length === 0 || !expectedBasis.startsWith('assignments:0;')) &&
+    coreSearchStableJson(packDirectCategoryIds(ids)) === coreSearchStableJson(fields)
+    ? ids
     : undefined;
 };
 
@@ -318,51 +220,34 @@ export const buildDiscoveryDocument = Effect.fn('CommerceSearch.buildDiscoveryDo
     const facetsByMember = new Map(mapped.members.map((member) => [member.key, member.facets]));
     const productFields = discoveryProductFields(candidate, roles, lexicalAttributeKeys);
     if (productFields === null) {
-      return yield* unrepresentable('Contradictory Category match sources');
+      return yield* unrepresentable('Contradictory Category grants');
     }
-    const memberFields = candidate.variants.map((member) => ({
-      fields: discoveryMemberFields(member, roles, lexicalAttributeKeys),
-      member,
-    }));
-    const members = memberFields.map(({ fields, member }) => ({
+    const members = candidate.variants.map((member) => ({
       facets: facetsByMember.get(catalogSearchRefKey(member.variantRef)),
-      fields: fields.map(({ field }) => field),
-      key: discoveryMemberLocus(member).key,
+      fields: discoveryMemberFields(member, roles, lexicalAttributeKeys),
+      key: discoveryMemberPlace(member).key,
       metrics,
     }));
-    const codes = candidate.variants.flatMap(discoveryMemberCodes);
-    const metadata = [
-      ...directCategoryMetadata(candidate.categories),
-      ...sourceMetadata({
-        codes: codes.map(({ source }) => source),
-        fields: [...productFields, ...memberFields.flatMap(({ fields }) => fields)].map(({ source }) => source),
-        productRef: candidate.productRef,
-        sourceRevision: candidate.docDigest,
-      }),
-    ];
     const document = yield* Schema.decodeUnknownEffect(
       CoreSearchProjectionDocumentSchema,
       CATALOG_SEARCH_PARSE_OPTIONS,
     )({
       archived: false,
       facets: [],
-      metadata,
+      metadata: directCategoryMetadata(candidate.categories),
       projectionVersion,
       ref: candidate.productRef,
       searchableText: [],
       sourceRevision: candidate.docDigest,
       structured: {
-        codes: codes.map(({ indexed }) => indexed),
+        codes: candidate.variants.flatMap(discoveryMemberCodes),
         facets: mapped.facets,
-        fields: productFields.map(({ field }) => field),
+        fields: productFields,
         members,
         metrics: members.length === 0 ? metrics : [],
       },
       title: candidate.title.text,
     }).pipe(Effect.mapError(unrepresentable));
-    if (decodeDiscoveryMatchSources(document) === undefined) {
-      return yield* unrepresentable('Invalid stored match sources');
-    }
     yield* Effect.fromResult(validateCoreSearchStructuredDocument(document, binding)).pipe(
       Effect.mapError(unrepresentable),
     );

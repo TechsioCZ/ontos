@@ -217,6 +217,44 @@ export const paymentManifest: OntosModuleManifestInput = defineOntosModuleManife
       ],
       timelines: [],
     },
+    // OntOS Search adoption (F-4): a Payment is exact-lookup only (not searchable, exact lookup): it carries
+    // identifiers, amounts and correlation keys, no staff-searchable text, and staff read one Payment by its paymentId
+    // through the governed current-payment read. The Payment root holds no record of its own and has no read: nothing
+    // to search. The registry reports the Payment blocked with its reason until a Shell resource detail binds that read.
+    staffSearch: [
+      {
+        declaration: {
+          dimensions: ['legal-entity', 'record-key'],
+          exactLookup: true,
+          fieldGrantsInexpressible: false,
+          legalEntityScope: 'required',
+          searchable: false,
+        },
+        fields: { body: [], identifiers: [], secondary: [], title: 'payment-id' },
+        unit: {
+          moduleId: paymentResourceDescriptor.owningModuleId,
+          resourceType: paymentResourceDescriptor.key,
+          writerModuleKey: paymentResourceDescriptor.owningModuleId,
+        },
+      },
+      {
+        declaration: {
+          dimensions: ['legal-entity', 'record-key'],
+          exactLookup: false,
+          fieldGrantsInexpressible: false,
+          legalEntityScope: 'required',
+          searchable: false,
+        },
+        fields: { body: [], identifiers: [], secondary: [], title: 'payment-root-id' },
+        unit: {
+          moduleId: paymentRootResourceDescriptor.owningModuleId,
+          resourceType: paymentRootResourceDescriptor.key,
+          writerModuleKey: paymentRootResourceDescriptor.owningModuleId,
+        },
+      },
+      // <generated-module-manifest-staff-search>
+      // </generated-module-manifest-staff-search>
+    ],
   },
   registeredWorkloadCalls: paymentRegisteredWorkloadCalls,
   requirements: {

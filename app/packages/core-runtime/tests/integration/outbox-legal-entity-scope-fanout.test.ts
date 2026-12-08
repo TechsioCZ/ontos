@@ -1,7 +1,7 @@
 import { expect, it } from 'effect-rstest';
 import { eq, inArray, sql } from 'drizzle-orm';
 import { Effect, Predicate, Schema } from 'effect';
-import { makeCoreDatabase } from '../../src/db/client.ts';
+import { DATABASE_POOLS, makeCoreDatabase } from '../../src/db/client.ts';
 import { loadDatabaseConfig, loadDatabaseConnectionPair } from '../../src/db/config.ts';
 import { SHARED_RUNTIME_IDENTITY } from '../../src/db/database-identities.ts';
 import { applicationCompositionAuthority, coreRelations, legalEntities, tenants } from '../../src/db/schema.ts';
@@ -64,7 +64,7 @@ const context = attestOutboxWorkerHandlerContext({
 it.live('runs owner callbacks once inside every current legal-entity scope of the exact Tenant', () =>
   Effect.gen(function* legalEntityFanoutIntegration() {
     const configuration = yield* loadDatabaseConfig({ identity: SHARED_RUNTIME_IDENTITY });
-    const database = yield* makeCoreDatabase(configuration);
+    const database = yield* makeCoreDatabase(configuration, DATABASE_POOLS.worker);
     const connections = yield* loadDatabaseConnectionPair();
     const admin = yield* makeTestPgClient(connections.admin.connectionString);
     const adminDatabase = yield* makeTestDatabaseFromClient(admin, coreRelations);

@@ -23,6 +23,8 @@ import {
   makeActionRuntimeLive,
   parseDatabaseConnectionPair,
   validateActiveApplicationCompositionSnapshot,
+  DATABASE_POOLS,
+  CoreDatabasePool,
 } from '@app/core-runtime';
 import {
   ActionPermissionLive,
@@ -1007,7 +1009,10 @@ const serveCommerce = Effect.fn('PriceGroupTemporal.serveCommerce')(function* se
     commerceCustomerContextOwnerAuthorizationOverlayLive.pipe(Layer.provide(ContextAccessLive)),
   );
   const databaseConfig = Layer.succeed(DatabaseConfig, pair.runtime);
-  const persistence = CorePersistenceLive.pipe(Layer.provide(databaseConfig));
+  const persistence = CorePersistenceLive.pipe(
+    Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
+    Layer.provide(databaseConfig),
+  );
   const states = TenantModuleStateServiceLive.pipe(Layer.provide(persistence));
   const stateGate = ModuleStateGateLive.pipe(Layer.provide(states));
   const gateway = ModuleEntrypointGatewayLive.pipe(Layer.provide(stateGate));

@@ -11,7 +11,7 @@ import type {
 import { AccessDecisionLog } from '../access/enforcement/decision-log.ts';
 import { AccessIntent } from '../access/decision/authority.ts';
 import { LegalEntityCandidates } from '../access/enforcement/legal-entities.ts';
-import { makeTestAccessDecision } from '../access/enforcement/testing.ts';
+import { listManyOverList, makeTestAccessDecision } from '../access/enforcement/testing.ts';
 import type { TestAccessDecision, TestAccessDecisionSpec } from '../access/enforcement/testing.ts';
 import { accessDecisionUnavailable } from '../access/decision/errors.ts';
 import type { AccessDecision } from '../access/decision/contract.ts';
@@ -221,19 +221,22 @@ export const makeTestAccessGateLayers = (options: TestAccessGateScript = {}): Te
     return scopeAccess?.decide(input) ?? scripted.decide(input);
   };
 
+  const listOf: AccessDecisionService['list'] = (input: ListGateInput) => {
+    if (unavailable) {
+      return Effect.succeed({ decision: scopeDecisionOf('unavailable') });
+    }
+    if (refusedThisCapability(input.scope.principalId)) {
+      // A refusal carries no owner predicate: it never widens into an unfiltered read (O25).
+      return Effect.succeed({ decision: scopeDecisionOf('denied') });
+    }
+    return scripted.list(input);
+  };
+
   const gate: AccessDecisionService = {
     decide: decideOf,
     decideMany: (input) => Effect.forEach(input, decideOf, { concurrency: 1 }),
-    list: (input: ListGateInput) => {
-      if (unavailable) {
-        return Effect.succeed({ decision: scopeDecisionOf('unavailable') });
-      }
-      if (refusedThisCapability(input.scope.principalId)) {
-        // A refusal carries no owner predicate: it never widens into an unfiltered read (O25).
-        return Effect.succeed({ decision: scopeDecisionOf('denied') });
-      }
-      return scripted.list(input);
-    },
+    list: listOf,
+    listMany: listManyOverList(listOf),
     selectableLegalEntities: (input: SelectableLegalEntitiesInput) => {
       if (unavailable) {
         // An unreadable authority stays a typed failure, so the caller answers a retryable 503.

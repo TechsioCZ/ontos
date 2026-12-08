@@ -4,7 +4,7 @@ import { ConfigProvider, DateTime, Deferred, Effect, Fiber, Layer, Option, Ref, 
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
-import { CoreDatabaseLive, makeCoreDatabase } from '../../src/db/client.ts';
+import { CoreDatabaseLive, CoreDatabasePool, DATABASE_POOLS, makeCoreDatabase } from '../../src/db/client.ts';
 import { DatabaseConfigLive, loadDatabaseConnectionPair } from '../../src/db/config.ts';
 import {
   applicationCompositionAuthority,
@@ -154,6 +154,7 @@ const cleanupTenant = (database: CoreDatabaseExecutor, tenantId: string) =>
 const ownerWorkerLayer = OutboxRuntimeLive.pipe(
   Layer.provide(OutboxRepositoryLive),
   Layer.provide(CoreDatabaseLive),
+  Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.worker)),
   Layer.provide(DatabaseConfigLive),
   Layer.provide(NodeCrypto.layer),
 );
@@ -162,8 +163,8 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('outbox worker host', 
   suite.effect('two hosts each running both owners claim only their own deliveries under their own claim owners', () =>
     Effect.gen(function* noCrossClaiming() {
       const configuration = yield* loadDatabaseConnectionPair();
-      const { executor: database } = yield* makeCoreDatabase(configuration.runtime);
-      const { executor: adminDatabase } = yield* makeCoreDatabase(configuration.admin);
+      const { executor: database } = yield* makeCoreDatabase(configuration.runtime, DATABASE_POOLS.worker);
+      const { executor: adminDatabase } = yield* makeCoreDatabase(configuration.admin, DATABASE_POOLS.operator);
       const suffix = (yield* nextUuid).slice(0, 8);
       const tenantId = yield* Effect.acquireRelease(
         Effect.gen(function* insertTenant() {

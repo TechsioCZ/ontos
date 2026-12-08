@@ -2,7 +2,8 @@
 // @ontos-deployment-app-id commerce-market-catalog
 // @ontos-module-id commerce.market-catalog
 import { defineOntosModuleManifest } from '@app/core-runtime';
-import type { OntosModuleManifestInput } from '@app/core-runtime';
+import type { OntosModuleManifestInput, OntosResourceType } from '@app/core-runtime';
+import type { OntosStaffSearchRegistrationInput } from '@app/core-runtime/modules/manifest';
 // <generated-module-manifest-imports>
 import { marketCatalogRootResourceDescriptor } from './shared/resources/market-catalog-root.ts';
 import { marketDefinitionRevisionResourceDescriptor } from './shared/resources/market-definition-revision.ts';
@@ -10,6 +11,22 @@ import { marketResourceDescriptor } from './shared/resources/market.ts';
 import { storefrontAssociationResourceDescriptor } from './shared/resources/storefront-association.ts';
 // </generated-module-manifest-imports>
 import { commerceMarketCatalogRuntimeManifest } from './vertical.runtime-declaration.ts';
+
+/**
+ * A resource type with no records of its own to search: the staff corpus holds no entry of it. Every
+ * Market Catalog staff read runs in one company (`legalEntityScope: 'required'`).
+ */
+const nothingToSearch = (resource: OntosResourceType, title: string): OntosStaffSearchRegistrationInput => ({
+  declaration: {
+    dimensions: ['legal-entity', 'record-key'],
+    exactLookup: false,
+    fieldGrantsInexpressible: false,
+    legalEntityScope: 'required',
+    searchable: false,
+  },
+  fields: { body: [], identifiers: [], secondary: [], title },
+  unit: { moduleId: resource.owningModuleId, resourceType: resource.key, writerModuleKey: resource.owningModuleId },
+});
 
 export const commerceMarketCatalogManifest: OntosModuleManifestInput = defineOntosModuleManifest({
   ...commerceMarketCatalogRuntimeManifest,
@@ -45,6 +62,38 @@ export const commerceMarketCatalogManifest: OntosModuleManifestInput = defineOnt
     search: [
       // <generated-module-manifest-search>
       // </generated-module-manifest-search>
+    ],
+    staffSearch: [
+      // The catalog root keeps no record of its own: the Markets are the catalog.
+      nothingToSearch(marketCatalogRootResourceDescriptor, 'market-catalog-root-id'),
+      // A definition revision is found through its Market: the Market entry carries the current
+      // definition, and a superseded one stays in the Market history, never a hit of its own.
+      nothingToSearch(marketDefinitionRevisionResourceDescriptor, 'market-definition-revision-id'),
+      // A storefront association only links a Market revision to a Storefront: it carries
+      // references and provenance, no text of its own; both ends are found through their owners.
+      nothingToSearch(storefrontAssociationResourceDescriptor, 'storefront-association-id'),
+      // <generated-module-manifest-staff-search>
+      {
+        declaration: {
+          dimensions: ['legal-entity', 'record-key'],
+          exactLookup: true,
+          fieldGrantsInexpressible: false,
+          legalEntityScope: 'required',
+          searchable: true,
+        },
+        fields: {
+          body: [],
+          identifiers: ['market-code'],
+          secondary: ['jurisdictions', 'channels', 'supported-locales'],
+          title: 'purpose',
+        },
+        unit: {
+          moduleId: 'commerce.market-catalog',
+          resourceType: 'commerce.market-catalog.market',
+          writerModuleKey: 'commerce.market-catalog',
+        },
+      },
+      // </generated-module-manifest-staff-search>
     ],
   },
 });

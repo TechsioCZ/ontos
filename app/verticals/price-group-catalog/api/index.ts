@@ -6,6 +6,8 @@ import {
   makeActionRuntimeLive,
   OwnerAuthorizationOverlay,
   ContextAccessLive,
+  CoreDatabasePool,
+  DATABASE_POOLS,
   CorePersistenceLive,
   DatabaseConfigLive,
   makeReadRuntimeLive,
@@ -31,17 +33,21 @@ import {
 } from '@app/core-runtime/actions/runtime-wiring';
 import { ActiveApplicationCompositionConfigLive } from '@app/core-runtime/modules/active-application-composition';
 import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/modules/active-application-composition-source';
+import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
 import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
 import { Effect, HttpApiBuilder, HttpRouter, Layer } from '@modern-js/bff-effect/effect-edge';
 import type { EffectBffDefinition, EffectBffRuntime } from '@modern-js/bff-effect/effect-edge';
+import { PgClient } from '@effect/sql-pg';
 import { Layer as GovernedReadLayer, Logger, References, Schema, Tracer } from 'effect';
+import { Reactivity } from 'effect/reactivity';
 import { FetchHttpClient } from 'effect/http';
 
 // <generated-governed-http-handler-support-imports>
 import { ActionPrincipalVerifierLive as GovernedActionPrincipalVerifierLive } from './auth/action-principal.ts';
 import {
-  GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLive,
   GatewayAssertionRedemptionDatabaseLive,
+  GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLive,
+  gatewayAssertionRedemptionPgClient,
 } from './auth/gateway-assertion-redemption.ts';
 // </generated-governed-http-handler-support-imports>
 
@@ -59,12 +65,18 @@ import { validatePriceGroupCompatibilityReadApiLive } from './validate-price-gro
 import { microVerticalOperationAttributes } from '@app/shared-contracts';
 import { priceGroupCatalogApi, priceGroupCatalogOperationContexts } from '../shared/api.ts';
 import { ultramodernApiMarker, ultramodernDeliveryUnit } from '../shared/ultramodern-build.ts';
+import { priceGroupStaffIndexUnit } from '../src/search/price-group-staff-index.ts';
 import {
   priceGroupCatalogCorsAllowedHeaders,
   priceGroupCatalogCorsAllowedMethods,
   priceGroupCatalogCorsAllowedOrigins,
   resolvePriceGroupCatalogShellOrigin,
 } from './runtime-support.ts';
+
+/** This host's Core pool, stated once: every Core persistence layer of the host opens it. */
+const corePersistenceLive = CorePersistenceLive.pipe(
+  Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
+);
 
 const priceGroupCatalogReadinessLayer = HttpApiBuilder.group(priceGroupCatalogApi, 'foundation', (handlers) =>
   handlers.handle('readiness', () =>
@@ -112,17 +124,17 @@ const activeApplicationCompositionLive = ActiveApplicationCompositionConfigLive.
   Layer.provide(compositionSourceLive),
 );
 
-const tenantModuleStateServiceLive = TenantModuleStateServiceLive.pipe(Layer.provide(CorePersistenceLive));
+const tenantModuleStateServiceLive = TenantModuleStateServiceLive.pipe(Layer.provide(corePersistenceLive));
 const moduleStateGateLive = ModuleStateGateLive.pipe(Layer.provide(tenantModuleStateServiceLive));
 const accessEnforcementLive = AccessDecisionLive.pipe(
   Layer.provideMerge(AccessEnforcementPortsLive),
   Layer.provide(TenantIntentLoaderLive),
-  Layer.provide(CorePersistenceLive),
+  Layer.provide(corePersistenceLive),
   Layer.provide(DatabaseConfigLive),
   Layer.provide(nodeCryptoLayer),
 );
 const operationalScopeResolverLive = OperationalScopeResolverLive.pipe(
-  Layer.provide(Layer.mergeAll(CorePersistenceLive, ContextAccessLive, accessEnforcementLive)),
+  Layer.provide(Layer.mergeAll(corePersistenceLive, ContextAccessLive, accessEnforcementLive)),
 );
 const moduleEntrypointGatewayLive = ModuleEntrypointGatewayLive.pipe(Layer.provide(moduleStateGateLive));
 const priceGroupCatalogOwnerOperations = [
@@ -211,7 +223,7 @@ const priceGroupCatalogReadRuntimeLive = makeReadRuntimeLive(
 ).pipe(
   Layer.provide(
     Layer.mergeAll(
-      CorePersistenceLive,
+      corePersistenceLive,
       ContextAccessLive,
       moduleEntrypointGatewayLive,
       operationalScopeResolverLive,
@@ -231,7 +243,7 @@ const priceGroupCatalogActionRuntimeLive = makeActionRuntimeLive(
   Layer.provide(
     Layer.mergeAll(
       activeApplicationCompositionLive,
-      CorePersistenceLive,
+      corePersistenceLive,
       ActionRepositoryLive,
       ActionPermissionLive,
       priceGroupCatalogOwnerAuthorizationOverlayLive,
@@ -247,7 +259,8 @@ const priceGroupCatalogActionRuntimeLive = makeActionRuntimeLive(
 
 const priceGroupCatalogGatewayAssertionRedemptionLive = GovernedGatewayAssertionRedemptionLive.pipe(
   Layer.provide(GatewayAssertionRedemptionDatabaseLive),
-  Layer.provide(DatabaseConfigLive),
+  Layer.provide(PgClient.layerFrom(gatewayAssertionRedemptionPgClient)),
+  Layer.provide(Layer.mergeAll(DatabaseConfigLive, Reactivity.layer)),
 );
 
 type PriceGroupCatalogApiRuntimeArguments = readonly [
@@ -278,7 +291,17 @@ export const makePriceGroupCatalogApiRuntime = (
     retirePriceGroupActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     validatePriceGroupCompatibilityReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     // </generated-governed-http-handler-layers>
-  ).pipe(Layer.provide(Layer.mergeAll(actionPrincipalVerifierLive, gatewayAssertionRedemption)));
+  ).pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        actionPrincipalVerifierLive,
+        gatewayAssertionRedemption,
+        // The Actions that create or revise a Price Group write its staff entry in their own transaction:
+        // their handlers run with the Core staff writers bound to this module's writer key.
+        CoreSearchStaffWritersLive(priceGroupStaffIndexUnit.writerModuleKey),
+      ),
+    ),
+  );
   const resolvedApiHandlersLive = apiHandlersLive.pipe(
     Layer.provide(Layer.mergeAll(runtimeObservabilityLive, RequestSchemaProblemLive, compositionSourceLive)),
     Layer.orDie,

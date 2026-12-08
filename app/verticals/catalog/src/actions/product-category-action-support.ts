@@ -1,4 +1,9 @@
-import type { ActionHandlerContext, DomainEventContractMap } from '@app/core-runtime';
+import type {
+  ActionHandlerContext,
+  DomainEventContractMap,
+  OperationalScope,
+  ScopedTransactionExecutor,
+} from '@app/core-runtime';
 import { Effect, Match, Schema } from 'effect';
 
 import type { ProductCategoryRef } from '@app/catalog-selection-contracts/resources/product-category';
@@ -10,7 +15,8 @@ import type {
   CategoryMutationOutcome,
   CategoryPersistence,
 } from '../persistence/category-persistence.ts';
-import { CategoryPersistenceUnavailable } from '../persistence/category-persistence.ts';
+import { CategoryPersistenceUnavailable, categoryPersistenceForScope } from '../persistence/category-persistence.ts';
+import { indexCatalogProductCategoryWrites } from '../search/catalog-staff-writes.ts';
 
 export const CategoryAuditEvidenceSchema = Schema.Struct({ reason: CategoryReasonSchema });
 
@@ -153,3 +159,13 @@ export const recordCategoryEvent = Effect.fn('CategoryAction.recordEvent')(funct
 });
 
 export { categoryPersistenceForScope as categoryPersistenceServiceFactory } from '../persistence/category-persistence.ts';
+
+/**
+ * The Category persistence of the Category-changing Actions: every creation, rename, move and
+ * retirement also writes the Category's OntOS Search staff entry through the staff writer of the
+ * same owner transaction.
+ */
+export const productCategoryWriteServiceFactory = (transaction: ScopedTransactionExecutor, scope: OperationalScope) =>
+  categoryPersistenceForScope(transaction, scope).pipe(
+    Effect.flatMap((persistence) => indexCatalogProductCategoryWrites(persistence, transaction, scope)),
+  );

@@ -111,6 +111,49 @@ export const paymentTermCatalogManifest: OntosModuleManifestInput = defineOntosM
       ],
       timelines: [],
     },
+    staffSearch: [
+      // OntOS Search adoption (F-3, F-8): indexed. Every Payment Term read and action is legal-entity scoped
+      // ('required') with no selector, no row condition and no field grant, so a staff caller who may read the
+      // Payment Terms of a legal entity may read every one of them (scheduled, active, retired or an alias, as
+      // payment-term-history does by reference). Complete visibility is the legal entity and the record key.
+      // The effective period decides which term is usable at an instant, not who may see it. The entry is
+      // written in the business transaction of create, correct and the source acceptance that creates a term
+      // (src/search/payment-term-staff-index.ts); retirement and reconciliation change no indexed field.
+      {
+        declaration: {
+          dimensions: ['legal-entity', 'record-key'],
+          exactLookup: true,
+          fieldGrantsInexpressible: false,
+          legalEntityScope: 'required',
+          searchable: true,
+        },
+        fields: { body: ['description'], identifiers: ['code'], secondary: [], title: 'name' },
+        unit: {
+          moduleId: paymentTermResourceDescriptor.owningModuleId,
+          resourceType: paymentTermResourceDescriptor.key,
+          writerModuleKey: paymentTermResourceDescriptor.owningModuleId,
+        },
+      },
+      // Nothing to search: the catalog root is the legal entity's anchor of source authority and statements; it
+      // holds no staff-searchable text of its own.
+      {
+        declaration: {
+          dimensions: ['legal-entity', 'record-key'],
+          exactLookup: false,
+          fieldGrantsInexpressible: false,
+          legalEntityScope: 'required',
+          searchable: false,
+        },
+        fields: { body: [], identifiers: [], secondary: [], title: 'payment-term-catalog-root-id' },
+        unit: {
+          moduleId: paymentTermCatalogRootResourceDescriptor.owningModuleId,
+          resourceType: paymentTermCatalogRootResourceDescriptor.key,
+          writerModuleKey: paymentTermCatalogRootResourceDescriptor.owningModuleId,
+        },
+      },
+      // <generated-module-manifest-staff-search>
+      // </generated-module-manifest-staff-search>
+    ],
   },
   requirements: {
     coreCapabilities: [ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY],

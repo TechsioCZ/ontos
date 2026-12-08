@@ -6,6 +6,8 @@ import {
   ActionAuthorizationPreflightDatabaseLive,
   makeActionRuntimeLive,
   ContextAccessLive,
+  CoreDatabasePool,
+  DATABASE_POOLS,
   CorePersistenceLive,
   ASSORTMENT_REQUEST_IDENTITY,
   makeDatabaseConfigLive,
@@ -29,6 +31,7 @@ import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
 import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
 import { Effect, HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
 import type { EffectBffDefinition, EffectBffRuntime } from '@modern-js/bff-effect/effect-edge';
+import { PgClient } from '@effect/sql-pg';
 import { Layer as GovernedReadLayer, References, Result, Schema, Tracer, Logger } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient, HttpClient } from 'effect/http';
@@ -47,10 +50,13 @@ import {
   assortmentOwnerAuthorizationOverlayLive,
 } from '../src/services/assortment-currentness.ts';
 import { AssortmentProposedOwnerCurrentness } from '../src/services/assortment-proposed-owner-currentness.ts';
-import { AssortmentDatabaseLive, AssortmentPgClientLive } from '../src/database/client.ts';
 // <generated-governed-http-handler-support-imports>
 import { ActionPrincipalVerifierLive as GovernedActionPrincipalVerifierLive } from './auth/action-principal.ts';
-import { GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLive } from './auth/gateway-assertion-redemption.ts';
+import {
+  GatewayAssertionRedemptionDatabaseLive,
+  GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLive,
+  gatewayAssertionRedemptionPgClient,
+} from './auth/gateway-assertion-redemption.ts';
 // </generated-governed-http-handler-support-imports>
 
 // <generated-governed-http-handler-imports>
@@ -75,6 +81,11 @@ import { storefrontProductVisibilityReadApiLive } from './storefront-product-vis
 import { verifyGuestDiscoveryCoverageReadApiLive } from './verify-guest-discovery-coverage-read-server.ts';
 import { visibilityReadApiLive } from './visibility-read-server.ts';
 // </generated-governed-http-handler-imports>
+
+/** This host's Core pool, stated once: every Core persistence layer of the host opens it. */
+const corePersistenceLive = CorePersistenceLive.pipe(
+  Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
+);
 
 const operationAttributes = (operationContext: OperationContext) => {
   const attributes = {
@@ -121,21 +132,21 @@ const activeApplicationCompositionLive = ActiveApplicationCompositionConfigLive.
   Layer.provide(compositionSourceLive),
 );
 
-const tenantModuleStateServiceLive = TenantModuleStateServiceLive.pipe(Layer.provide(CorePersistenceLive));
+const tenantModuleStateServiceLive = TenantModuleStateServiceLive.pipe(Layer.provide(corePersistenceLive));
 const moduleStateGateLive = ModuleStateGateLive.pipe(Layer.provide(tenantModuleStateServiceLive));
 const accessEnforcementLive = AccessDecisionLive.pipe(
   Layer.provideMerge(AccessEnforcementPortsLive),
   Layer.provide(TenantIntentLoaderLive),
-  Layer.provide(CorePersistenceLive),
+  Layer.provide(corePersistenceLive),
   Layer.provide(assortmentDatabaseConfigLive),
   Layer.provide(nodeCryptoLayer),
 );
 const operationalScopeResolverLive = OperationalScopeResolverLive.pipe(
-  Layer.provide(Layer.mergeAll(CorePersistenceLive, ContextAccessLive, accessEnforcementLive)),
+  Layer.provide(Layer.mergeAll(corePersistenceLive, ContextAccessLive, accessEnforcementLive)),
 );
 const moduleEntrypointGatewayLive = ModuleEntrypointGatewayLive.pipe(Layer.provide(moduleStateGateLive));
 const readRuntimeDependenciesLive = Layer.mergeAll(
-  CorePersistenceLive,
+  corePersistenceLive,
   ContextAccessLive,
   moduleEntrypointGatewayLive,
   operationalScopeResolverLive,
@@ -191,10 +202,10 @@ const productionReadRuntimeLive = withAssortmentOwnerAuthorizationOverlay(
 );
 
 const actionAuthorizationPreflightDatabaseLive = ActionAuthorizationPreflightDatabaseLive.pipe(
-  Layer.provideMerge(CorePersistenceLive),
+  Layer.provideMerge(corePersistenceLive),
 );
 const actionRuntimeDependenciesLive = Layer.mergeAll(
-  CorePersistenceLive,
+  corePersistenceLive,
   ActionRepositoryLive,
   ActionPermissionLive,
   ContextAccessLive,
@@ -218,8 +229,8 @@ const productionActionRuntimeLive = actionRuntimeCoreLive.pipe(
   Layer.provide(Layer.mergeAll(assortmentDatabaseConfigLive, nodeCryptoLayer)),
 );
 const productionGatewayAssertionRedemptionLive = GovernedGatewayAssertionRedemptionLive.pipe(
-  Layer.provide(AssortmentDatabaseLive),
-  Layer.provide(AssortmentPgClientLive),
+  Layer.provide(GatewayAssertionRedemptionDatabaseLive),
+  Layer.provide(PgClient.layerFrom(gatewayAssertionRedemptionPgClient)),
   Layer.provide(Layer.mergeAll(assortmentDatabaseConfigLive, Reactivity.layer)),
 );
 const runtimeObservabilityLive = Layer.mergeAll(

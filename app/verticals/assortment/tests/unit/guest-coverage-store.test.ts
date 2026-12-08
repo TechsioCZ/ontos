@@ -49,6 +49,8 @@ const b = '018f8b4e-35a2-7b51-8d56-91a4f37d6c02';
 const c = '018f8b4e-35a2-7b51-8d56-91a4f37d6c03';
 const market = 'market-cz';
 const storefront = 'storefront-1';
+const storefrontApplicationId = '60000000-0000-4000-8000-000000000001';
+const substitutedApplicationId = '60000000-0000-4000-8000-000000000002';
 const locale = 'cs-CZ';
 const catalogStart = Schema.decodeUnknownSync(CatalogSearchBasisSchema)({
   incarnation: id,
@@ -66,6 +68,7 @@ const catalogNext = Schema.decodeUnknownSync(CatalogSearchBasisSchema)({
 const initialBasis = catalogSearchBasisStamp(catalogStart);
 const nextBasis = catalogSearchBasisStamp(catalogNext);
 const sliceKey = 'slice-basis-1';
+const material = { basisKey: sliceKey, storefrontApplicationId };
 const validFrom = '2026-09-22T10:00:00.000Z';
 const validUntil = '2026-09-22T11:00:00.000Z';
 const recordedAt = DateTime.toDateUtc(DateTime.makeUnsafe(validFrom));
@@ -85,7 +88,11 @@ const applicability = Schema.decodeUnknownSync(GuestCoverageApplicabilitySchema)
   commerceMarketRef: ref('commerce.market-catalog', 'commerce.market-catalog.market', market),
   decisionPurpose: 'VISIBILITY',
   sellingLegalEntityRef: ref('core.identity', 'core.identity.legal-entity', scope.legalEntityId),
-  storefrontRef: ref('commerce.storefront-registry', 'commerce.storefront-registry.storefront-application', storefront),
+  storefrontRef: ref(
+    'commerce.storefront-registry',
+    'commerce.storefront-registry.storefront-application',
+    storefrontApplicationId,
+  ),
   subjectClass: 'GUEST',
   tenantId: scope.tenantId,
 });
@@ -253,7 +260,7 @@ const fixture = () => {
     scope,
     seal: (buildId) => Effect.sync(() => (conflicts.seal ? undefined : seals.get(buildId))),
   });
-  return { conflicts, members, pageReads, pages, repo, seals };
+  return { builds, conflicts, members, pageReads, pages, repo, seals };
 };
 
 const first = stageGuestCoveragePage(firstPage, { basis, positives: [positive] }, root);
@@ -262,8 +269,8 @@ const second = stageGuestCoveragePage(secondPage, { basis, positives: [] }, suff
 it.effect('records an empty-positive interval, rejects holes and forged ends, and replays without writes', () => {
   const { members, pages, repo } = fixture();
   return Effect.gen(function* scenario() {
-    const started = yield* beginGuestCoverage(begin, sliceKey);
-    expect(yield* beginGuestCoverage(begin, sliceKey)).toEqual(started);
+    const started = yield* beginGuestCoverage(begin, material);
+    expect(yield* beginGuestCoverage(begin, material)).toEqual(started);
     expect(yield* Effect.flip(second)).toMatchObject({ reason: 'PAGE_OUT_OF_ORDER' });
     const inserted = yield* first;
     expect(yield* first).toEqual(inserted);
@@ -301,11 +308,13 @@ const moved = { ...basis, policyEpoch: 'policy-2' };
 const later = DateTime.makeUnsafe('2026-09-22T10:30:00.000Z');
 const decodeApplicability = Schema.decodeUnknownSync(GuestCoverageApplicabilitySchema);
 const decodeOwnerRef = Schema.decodeUnknownSync(GuestCoverageApplicabilitySchema.fields.channelRef);
+const withApplication = (resourceId: string) =>
+  decodeApplicability({ ...applicability, storefrontRef: { ...applicability.storefrontRef, resourceId } });
+const substituted = withApplication(substitutedApplicationId);
 const invalidApplicabilities = [
-  decodeApplicability({
-    ...applicability,
-    storefrontRef: { ...applicability.storefrontRef, resourceId: 'storefront-2' },
-  }),
+  withApplication('storefront-2'),
+  withApplication(storefront),
+  substituted,
   decodeApplicability({ ...applicability, channelRef: { ...applicability.channelRef, resourceId: 'other-channel' } }),
   decodeApplicability({
     ...applicability,
@@ -327,7 +336,7 @@ const each = Effect.forEach;
 it.effect('rejects a wrong applicability for new pages, replays, and a COVER seal', () => {
   const { members, pages, repo, seals } = fixture();
   return Effect.gen(function* scenario() {
-    yield* beginGuestCoverage(begin, sliceKey);
+    yield* beginGuestCoverage(begin, material);
     yield* each(invalidApplicabilities, (wrong) =>
       Effect.flip(wrongPage(wrong)).pipe(
         Effect.tap((error) => Effect.sync(() => expect(error).toMatchObject({ reason: 'BASIS_CHANGED' }))),
@@ -354,7 +363,7 @@ it.effect('rejects a wrong applicability for new pages, replays, and a COVER sea
 it.effect('validates replay stamps, exact positives, and half-open evidence, including insert conflicts', () => {
   const { conflicts, members, pages, repo } = fixture();
   return Effect.gen(function* scenario() {
-    yield* beginGuestCoverage(begin, sliceKey);
+    yield* beginGuestCoverage(begin, material);
     const original = yield* first;
     const touching = { validFrom: basis.validUntil, validUntil: DateTime.add(basis.validUntil, { hours: 1 }) };
     yield* each(['direct', 'reread', 'insert'], (race) =>
@@ -388,7 +397,7 @@ it.effect('validates replay stamps, exact positives, and half-open evidence, inc
 it.effect('rejects a real gap, forged terminal and Product claims, and a moved page basis', () => {
   const { members, pages, repo, seals } = fixture();
   return Effect.gen(function* scenario() {
-    yield* beginGuestCoverage(begin, sliceKey);
+    yield* beginGuestCoverage(begin, material);
     const afterB = {
       ...suffix,
       interval: { _tag: suffix.interval._tag, afterProductId: suffix.interval.throughProductId },
@@ -426,7 +435,7 @@ it.effect(
   () => {
     const { conflicts, repo, seals } = fixture();
     return Effect.gen(function* scenario() {
-      yield* beginGuestCoverage(begin, sliceKey);
+      yield* beginGuestCoverage(begin, material);
       yield* first;
       yield* second;
       conflicts.missingSeal = true;
@@ -462,7 +471,7 @@ const makePositive = (buildId: typeof id, pageOrdinal: number, productId: string
     validUntil,
   });
 const preparePatch = Effect.fn('GuestCoverageStoreTest.preparePatch')(function* preparePatch() {
-  yield* beginGuestCoverage(begin, sliceKey);
+  yield* beginGuestCoverage(begin, material);
   yield* first;
   const last = page(1, { afterProductId: a, kind: 'after', terminal: true, throughProductId: c }, [
     product(b),
@@ -677,7 +686,7 @@ it.effect('validates later PATCH receipts before releasing an early replay', () 
 it.effect('does not query page members for an empty request, including replay', () => {
   const { pageReads, pages, repo } = fixture();
   return Effect.gen(function* scenario() {
-    yield* beginGuestCoverage(begin, sliceKey);
+    yield* beginGuestCoverage(begin, material);
     const empty = stageGuestCoveragePage(
       page(0, { kind: 'root', terminal: true }, []),
       { basis, positives: [] },
@@ -692,6 +701,85 @@ it.effect('does not query page members for an empty request, including replay', 
     expect(yield* empty).toEqual([]);
     expect(pageReads).toEqual([]);
     expect(pages).toHaveLength(1);
+  }).pipe(Effect.provideService(GuestCoverageRepository, repo));
+});
+
+const storeCounts = (store: ReturnType<typeof fixture>) => ({
+  builds: store.builds.size,
+  members: store.members.length,
+  pages: store.pages.length,
+  seals: store.seals.size,
+});
+
+it.effect('replays identical BEGIN and PATCH; a substituted application UUID cannot replay or continue', () => {
+  const store = fixture();
+  const { builds, repo } = store;
+  return Effect.gen(function* scenario() {
+    const { cover, part, updated } = yield* preparePatch();
+    const started = builds.get(id);
+    expect(started).toMatchObject({ storefrontAppId: storefront, storefrontApplicationId });
+    expect(yield* beginGuestCoverage(begin, material)).toEqual(started);
+    const sealedCover = storeCounts(store);
+    expect(
+      yield* Effect.flip(beginGuestCoverage(begin, { ...material, storefrontApplicationId: substitutedApplicationId })),
+    ).toMatchObject({ reason: 'BUILD_INCONSISTENT' });
+    expect(builds.get(id)).toEqual(started);
+    const forged = { ...updated, applicability: substituted };
+    const firstPart = part(0, false, [product(a)]);
+    const forge = (request: typeof firstPart) =>
+      patchGuestCoverage(request, { basis: forged, positives: [] }, cover, forged);
+    expect(yield* Effect.flip(forge(firstPart))).toMatchObject({ reason: 'BASIS_CHANGED' });
+    expect(storeCounts(store)).toEqual(sealedCover);
+    const keep = patchGuestCoverage(firstPart, { basis: updated, positives: [] }, cover, updated);
+    const kept = yield* keep;
+    expect(yield* keep).toEqual(kept);
+    const patched = builds.get(patchId);
+    expect(patched).toMatchObject({ storefrontAppId: storefront, storefrontApplicationId });
+    const staged = storeCounts(store);
+    expect(yield* Effect.flip(forge(firstPart))).toMatchObject({ reason: 'BASIS_CHANGED' });
+    expect(yield* Effect.flip(forge(part(1, true, [product(b)])))).toMatchObject({ reason: 'BASIS_CHANGED' });
+    expect(storeCounts(store)).toEqual(staged);
+    if (patched === undefined) {
+      yield* Effect.die('Expected the staged PATCH build');
+      return;
+    }
+    builds.set(patchId, { ...patched, storefrontApplicationId: substitutedApplicationId });
+    expect(yield* Effect.flip(keep)).toMatchObject({ reason: 'BUILD_INCONSISTENT' });
+    expect(storeCounts(store)).toEqual(staged);
+  }).pipe(Effect.provideService(GuestCoverageRepository, repo));
+});
+
+it.effect('seals under an application UUID distinct from the slug; a changed UUID never stages or seals', () => {
+  const store = fixture();
+  const { builds, repo, seals } = store;
+  const forged = { ...basis, applicability: substituted };
+  const emptyCover = { ...root, interval: { _tag: 'ROOT' }, position: suffix.position, productRefs: [] } as const;
+  const empty = (fresh: GuestCoverageBuildBasis) =>
+    stageGuestCoveragePage(page(0, { kind: 'root', terminal: true }, []), { basis: fresh, positives: [] }, emptyCover);
+  const emptySeal = Schema.decodeUnknownSync(GuestCoverageBuildRequestSchema.members[3])({
+    buildId: id,
+    catalogBasis: initialBasis,
+    pageCount: 1,
+    step: 'SEAL',
+  });
+  return Effect.gen(function* scenario() {
+    const started = yield* beginGuestCoverage(begin, material);
+    expect(started.storefrontAppId).not.toBe(started.storefrontApplicationId);
+    expect(yield* Effect.flip(empty(forged))).toMatchObject({ reason: 'BASIS_CHANGED' });
+    expect(storeCounts(store)).toMatchObject({ pages: 0 });
+    expect(yield* empty(basis)).toEqual([]);
+    expect(yield* Effect.flip(empty(forged))).toMatchObject({ reason: 'BASIS_CHANGED' });
+    expect(yield* Effect.flip(sealGuestCoverage(emptySeal, forged))).toMatchObject({ reason: 'BASIS_CHANGED' });
+    expect(seals.size).toBe(0);
+    const sealed = yield* sealGuestCoverage(emptySeal, basis);
+    expect(sealed).toMatchObject({ memberCount: 0, pageCount: 1 });
+    expect(yield* Effect.flip(sealGuestCoverage(emptySeal, forged))).toMatchObject({ reason: 'BASIS_CHANGED' });
+    expect(yield* sealGuestCoverage(emptySeal, basis)).toEqual(sealed);
+    builds.set(id, { ...started, storefrontApplicationId: substitutedApplicationId });
+    expect(yield* Effect.flip(sealGuestCoverage(emptySeal, basis))).toMatchObject({ reason: 'BASIS_CHANGED' });
+    expect(yield* Effect.flip(empty(basis))).toMatchObject({ reason: 'BASIS_CHANGED' });
+    expect([...seals.values()]).toEqual([sealed]);
+    expect(storeCounts(store)).toEqual({ builds: 1, members: 0, pages: 1, seals: 1 });
   }).pipe(Effect.provideService(GuestCoverageRepository, repo));
 });
 

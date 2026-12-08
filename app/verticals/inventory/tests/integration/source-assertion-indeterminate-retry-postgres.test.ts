@@ -77,6 +77,8 @@ import {
 } from '../../src/persistence/stock-item-repository.ts';
 import { stockLocationPersistenceForScope } from '../../src/persistence/stock-location-repository.ts';
 import { stockPositionPersistenceForScope } from '../../src/persistence/stock-position-repository.ts';
+import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
+import { inventorySourceConflictStaffIndexUnit } from '../../src/search/inventory-source-conflict-staff-index.ts';
 import {
   importSourceAssertionOwnerAuthorizationOverlay,
   importSourceAssertionOwnerAuthorizationOverlayLive,
@@ -484,6 +486,7 @@ it.live(
         ),
         Layer.provide(redemption),
         Layer.provide(ownerRuntimeLayer),
+        Layer.provide(CoreSearchStaffWritersLive(inventorySourceConflictStaffIndexUnit.writerModuleKey)),
         Layer.provide(
           ConfigProvider.layer(
             ConfigProvider.fromUnknown({ ONTOS_GATEWAY_ISSUER: tokenIssuer, ONTOS_GATEWAY_PUBLIC_JWKS: jwks }),

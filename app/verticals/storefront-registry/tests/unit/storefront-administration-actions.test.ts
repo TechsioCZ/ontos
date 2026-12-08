@@ -1,4 +1,5 @@
 import { PersistenceFailure, ScopedRoutineInvocationError } from '@app/core-runtime';
+import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import { describe, expect, it } from 'effect-rstest';
 import { Effect, Option, Predicate, Schema } from 'effect';
 import { createActionCollector } from '../../../../packages/core-runtime/src/actions/collector.ts';
@@ -48,6 +49,13 @@ const revisePayload = Schema.decodeSync(ReviseStorefrontApplicationPayloadSchema
   storefrontApplicationRef: applicationRef,
 });
 const unexpected = () => Effect.die('unexpected Storefront administration service call');
+/**
+ * These handler runs stub the persistence that writes the staff entry, so they never ask for a staff
+ * writer; the staff index itself is proven in storefront-application-staff-index.test.ts.
+ */
+const withoutStaffWriters = Effect.provideService(CoreSearchStaffWriters, {
+  forTransaction: () => Effect.die('unexpected staff writer request'),
+});
 const unavailableServices: StorefrontAdministrationService = {
   bindClient: unexpected,
   register: unexpected,
@@ -147,7 +155,7 @@ describe('Storefront Registry administration Actions', () => {
       expect(replay.evidence.auditEvidence).toMatchObject({ changed: false });
       expect(replay.evidence.domainEvents).toHaveLength(0);
       expect(replay.evidence.outboxMessages).toHaveLength(0);
-    }),
+    }).pipe(withoutStaffWriters),
   );
 
   it.effect('requires the observed revision and publishes a lifecycle revision only after optimistic success', () =>
@@ -206,7 +214,7 @@ describe('Storefront Registry administration Actions', () => {
       expect(successCollector.snapshot().auditEvidence).toMatchObject({ operation: 'REVISE', revision: 2 });
       expect(successCollector.snapshot().domainEvents).toHaveLength(1);
       expect(successCollector.snapshot().outboxMessages).toHaveLength(1);
-    }),
+    }).pipe(withoutStaffWriters),
   );
 
   it.effect('keeps the routine failure as the cause and out of the contract error', () =>
@@ -254,6 +262,6 @@ describe('Storefront Registry administration Actions', () => {
       expect(encoded).not.toHaveProperty('cause');
       expect(encoded).toHaveProperty('code', 'storefront_administration_persistence_unavailable');
       expect(collector.snapshot().domainEvents).toHaveLength(0);
-    }),
+    }).pipe(withoutStaffWriters),
   );
 });

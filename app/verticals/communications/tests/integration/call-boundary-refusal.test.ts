@@ -1,4 +1,4 @@
-import { loadDatabaseConnectionPair } from '@app/core-runtime';
+import { loadDatabaseConnectionPair, DATABASE_POOLS } from '@app/core-runtime';
 import { makeCoreDatabase } from '@app/core-runtime/db/client';
 import { sql } from 'drizzle-orm';
 import { Cause, Deferred, Effect, Exit, Fiber } from 'effect';
@@ -158,7 +158,7 @@ const slowBeginCommit = <Value, Failure, Requirements>(
 /** Waits until a COMMIT of this database sleeps in that trigger. */
 const beginCommitting = Effect.gen(function* watchCommit() {
   const { admin } = yield* loadDatabaseConnectionPair();
-  const { executor } = yield* makeCoreDatabase(admin);
+  const { executor } = yield* makeCoreDatabase(admin, DATABASE_POOLS.operator);
   // every turn is one round trip to the database, which is the only wait; the test timeout bounds the loop
   let committing = false;
   while (!committing) {

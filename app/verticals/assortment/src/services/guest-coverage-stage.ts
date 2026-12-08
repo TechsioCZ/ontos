@@ -4,6 +4,7 @@ import type {
   CatalogSearchInterval,
   CatalogSearchPosition,
 } from '@app/catalog-selection-contracts/catalog-search-basis';
+import type { GuestMaterialBasis } from '@app/commerce-customer-context-contracts/guest-projection-basis';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
 import { DateTime, Effect, Match, Option, Schema } from 'effect';
@@ -94,12 +95,13 @@ const proofFields = (basis: Omit<ProofBasis, 'catalogBasis'>) => ({
   sliceBasisKey: basis.sliceBasisKey,
 });
 const coverFields = (basis: ProofBasis) => ({ catalogBasis: basis.catalogBasis, ...proofFields(basis) });
+/** The storefront ref names the attested Registry application UUID; the slug is checked separately by `sameSlice`. */
 const ownerMatches = (
   scope: Pick<CoverageBuildRow, 'tenantId' | 'legalEntityId'>,
   basis: GuestCoverageBuildBasis,
   build: Pick<
     CoverageBuildRow,
-    'buildId' | 'catalogBasis' | 'channel' | 'marketId' | 'sliceBasisKey' | 'storefrontAppId'
+    'buildId' | 'catalogBasis' | 'channel' | 'marketId' | 'sliceBasisKey' | 'storefrontApplicationId'
   >,
 ) => {
   const { applicability } = basis;
@@ -124,7 +126,7 @@ const ownerMatches = (
       applicability.storefrontRef,
       'commerce.storefront-registry',
       'commerce.storefront-registry.storefront-application',
-      build.storefrontAppId,
+      build.storefrontApplicationId,
     ) &&
     basis.buildId === build.buildId &&
     basis.catalogBasis === build.catalogBasis &&
@@ -144,14 +146,19 @@ const start = Effect.fn('GuestCoverageStage.start')(function* start(input: Persi
     row.catalogBasis !== input.catalogBasis ||
     row.previousDigest !== input.previousDigest ||
     row.previousSetId !== input.previousSetId ||
-    row.sliceBasisKey !== input.sliceBasisKey
+    row.sliceBasisKey !== input.sliceBasisKey ||
+    row.storefrontApplicationId !== input.storefrontApplicationId
   ) {
     return yield* reject(BUILD_INCONSISTENT);
   }
   return row;
 });
 
-export const beginGuestCoverage = (request: Request<'BEGIN'>, sliceBasisKey: string) =>
+/** The application UUID comes only from the owner-attested material basis, never from the request slice. */
+export const beginGuestCoverage = (
+  request: Request<'BEGIN'>,
+  basis: Pick<GuestMaterialBasis, 'basisKey' | 'storefrontApplicationId'>,
+) =>
   start({
     ...request.slice,
     buildId: request.buildId,
@@ -160,7 +167,8 @@ export const beginGuestCoverage = (request: Request<'BEGIN'>, sliceBasisKey: str
     catalogBasis: request.catalogBasis,
     previousDigest: null,
     previousSetId: null,
-    sliceBasisKey,
+    sliceBasisKey: basis.basisKey,
+    storefrontApplicationId: basis.storefrontApplicationId,
   });
 
 /** Catalog's terminal empty AFTER interval has no through-ID, not a copy of its cursor. */
@@ -640,7 +648,11 @@ export const patchGuestCoverage = Effect.fn('GuestCoverageStage.patch')(function
   if (previous === undefined || !sameSlice(previous.build, request.slice)) {
     return yield* reject(BUILD_UNKNOWN);
   }
-  if (!patchBasisMatches(request, basis, current, previous, cover)) {
+  const storefrontApplicationId = basis.applicability.storefrontRef.resourceId;
+  if (
+    previous.build.storefrontApplicationId !== storefrontApplicationId ||
+    !patchBasisMatches(request, basis, current, previous, cover)
+  ) {
     return yield* reject(BASIS_CHANGED);
   }
   const expected = new Set(cover.productRefs.map(({ resourceId }) => resourceId));
@@ -660,6 +672,7 @@ export const patchGuestCoverage = Effect.fn('GuestCoverageStage.patch')(function
     previousDigest: request.previous.digest,
     previousSetId: request.previous.setId,
     sliceBasisKey: basis.sliceBasisKey,
+    storefrontApplicationId,
   };
   if (!ownerMatches(repo.scope, basis, buildInput)) {
     return yield* reject(BASIS_CHANGED);

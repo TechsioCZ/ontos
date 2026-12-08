@@ -7,6 +7,8 @@ import { RequestSchemaProblemLive } from '@app/shared-contracts/server/http-erro
 import {
   makeActionRuntimeLive,
   ContextAccessLive,
+  CoreDatabasePool,
+  DATABASE_POOLS,
   CorePersistenceLive,
   DatabaseConfigLive,
   makeReadRuntimeLive,
@@ -28,7 +30,9 @@ import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
 import type { EffectBffRuntimeAssembly } from '@modern-js/bff-effect/assembly';
 import { Effect, HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
 import type { EffectBffDefinition, EffectBffRuntime, HttpRouter } from '@modern-js/bff-effect/effect-edge';
+import { PgClient } from '@effect/sql-pg';
 import { Layer as GovernedReadLayer, Logger, References, Tracer } from 'effect';
+import { Reactivity } from 'effect/reactivity';
 import type { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient } from 'effect/http';
 import { pricingApi, pricingOperationContexts } from '../shared/api.ts';
@@ -43,8 +47,9 @@ import { pricingFinalizationCustomerContextGatewayIssuerLive } from '../src/inte
 // <generated-governed-http-handler-support-imports>
 import { ActionPrincipalVerifierLive as GovernedActionPrincipalVerifierLive } from './auth/action-principal.ts';
 import {
-  GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLive,
   GatewayAssertionRedemptionDatabaseLive,
+  GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLive,
+  gatewayAssertionRedemptionPgClient,
 } from './auth/gateway-assertion-redemption.ts';
 // </generated-governed-http-handler-support-imports>
 
@@ -82,6 +87,11 @@ import { setSupportedCurrenciesActionApiLive } from './set-supported-currencies-
 import { zeroFloorAuthorizationResultLookupReadApiLive } from './zero-floor-authorization-result-lookup-read-server.ts';
 // </generated-governed-http-handler-imports>
 
+/** This host's Core pool, stated once: every Core persistence layer of the host opens it. */
+const corePersistenceLive = CorePersistenceLive.pipe(
+  Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
+);
+
 const pricingReadinessLayer = HttpApiBuilder.group(pricingApi, 'foundation', (handlers) =>
   handlers.handle('readiness', () =>
     Effect.succeed({
@@ -116,23 +126,23 @@ const activeApplicationCompositionLive = ActiveApplicationCompositionConfigLive.
   Layer.provide(compositionSourceLive),
 );
 
-const tenantModuleStateServiceLive = TenantModuleStateServiceLive.pipe(Layer.provide(CorePersistenceLive));
+const tenantModuleStateServiceLive = TenantModuleStateServiceLive.pipe(Layer.provide(corePersistenceLive));
 const moduleStateGateLive = ModuleStateGateLive.pipe(Layer.provide(tenantModuleStateServiceLive));
 const accessEnforcementLive = AccessDecisionLive.pipe(
   Layer.provideMerge(AccessEnforcementPortsLive),
   Layer.provide(TenantIntentLoaderLive),
-  Layer.provide(CorePersistenceLive),
+  Layer.provide(corePersistenceLive),
   Layer.provide(DatabaseConfigLive),
   Layer.provide(nodeCryptoLayer),
 );
 const operationalScopeResolverLive = OperationalScopeResolverLive.pipe(
-  Layer.provide(Layer.mergeAll(CorePersistenceLive, ContextAccessLive, accessEnforcementLive)),
+  Layer.provide(Layer.mergeAll(corePersistenceLive, ContextAccessLive, accessEnforcementLive)),
 );
 const moduleEntrypointGatewayLive = ModuleEntrypointGatewayLive.pipe(Layer.provide(moduleStateGateLive));
 const pricingActionRuntimeLive = makeActionRuntimeLive(ultramodernDeliveryUnit, pricingRegistration).pipe(
   Layer.provide(
     Layer.mergeAll(
-      CorePersistenceLive,
+      corePersistenceLive,
       activeApplicationCompositionLive,
       ActionRepositoryLive,
       ActionPermissionLive,
@@ -160,7 +170,7 @@ export const productionActionRuntimeLive = pricingActionRuntimeLive.pipe(
 const governedActionRuntimeLive = productionActionRuntimeLive;
 const actionPrincipalVerifierLive = GovernedActionPrincipalVerifierLive.pipe(Layer.provide(governedActionRuntimeLive));
 const readRuntimeDependenciesLive = Layer.mergeAll(
-  CorePersistenceLive,
+  corePersistenceLive,
   ContextAccessLive,
   moduleEntrypointGatewayLive,
   operationalScopeResolverLive,
@@ -177,7 +187,8 @@ const readRuntimeLive = makeReadRuntimeLive(ultramodernDeliveryUnit, pricingRegi
 
 const governedReadRuntimeLive = readRuntimeLive;
 const pricingGatewayAssertionRedemptionDatabaseLive = GatewayAssertionRedemptionDatabaseLive.pipe(
-  Layer.provide(DatabaseConfigLive),
+  Layer.provide(PgClient.layerFrom(gatewayAssertionRedemptionPgClient)),
+  Layer.provide(Layer.mergeAll(DatabaseConfigLive, Reactivity.layer)),
 );
 
 // Without it the current decision Read cannot ask Customer Context about its subject and answers unavailable.

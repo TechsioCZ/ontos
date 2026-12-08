@@ -4,6 +4,8 @@ import {
   makeActionRuntimeLive,
   ActionAuthorizationPreflightDatabaseLive,
   ContextAccessLive as GovernedContextAccessLive,
+  CoreDatabasePool,
+  DATABASE_POOLS,
   CorePersistenceLive as GovernedCorePersistenceLive,
   DatabaseConfigLive as GovernedDatabaseConfigLive,
   makeReadRuntimeLive as GovernedMakeReadRuntimeLive,
@@ -35,6 +37,8 @@ import { ActionPrincipalVerifierLive as GovernedActionPrincipalVerifierLive } fr
 import { GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLive } from './auth/gateway-assertion-redemption.ts';
 // </generated-governed-http-handler-support-imports>
 import { projectDestinationAuthorityLive } from '../src/access/project-destination-authority.ts';
+import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
+import { projectStaffIndexUnit } from '../src/search/project-staff-index.ts';
 
 // <generated-governed-http-handler-imports>
 import { archiveProjectActionApiLive } from './archive-project-action-server.ts';
@@ -46,8 +50,13 @@ import { unarchiveProjectActionApiLive } from './unarchive-project-action-server
 import { updateProjectActionApiLive } from './update-project-action-server.ts';
 // </generated-governed-http-handler-imports>
 
+/** This host's Core pool, stated once: every Core persistence layer of the host opens it. */
+const governedCorePersistenceLive = GovernedCorePersistenceLive.pipe(
+  GovernedReadLayer.provide(GovernedReadLayer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
+);
+
 const governedTenantModuleStateServiceLive = GovernedTenantModuleStateServiceLive.pipe(
-  GovernedReadLayer.provide(GovernedCorePersistenceLive),
+  GovernedReadLayer.provide(governedCorePersistenceLive),
 );
 const governedModuleStateGateLive = GovernedModuleStateGateLive.pipe(
   GovernedReadLayer.provide(governedTenantModuleStateServiceLive),
@@ -55,17 +64,17 @@ const governedModuleStateGateLive = GovernedModuleStateGateLive.pipe(
 const accessEnforcementLive = AccessDecisionLive.pipe(
   GovernedReadLayer.provideMerge(AccessEnforcementPortsLive),
   GovernedReadLayer.provide(TenantIntentLoaderLive),
-  GovernedReadLayer.provide(GovernedCorePersistenceLive),
+  GovernedReadLayer.provide(governedCorePersistenceLive),
   GovernedReadLayer.provide(GovernedDatabaseConfigLive),
   GovernedReadLayer.provide(nodeCryptoLayer),
 );
 const governedReadRuntimeDependenciesLive = GovernedReadLayer.mergeAll(
-  GovernedCorePersistenceLive,
+  governedCorePersistenceLive,
   GovernedContextAccessLive,
   GovernedModuleEntrypointGatewayLive.pipe(GovernedReadLayer.provide(governedModuleStateGateLive)),
   GovernedOperationalScopeResolverLive.pipe(
     GovernedReadLayer.provide(
-      GovernedReadLayer.mergeAll(GovernedCorePersistenceLive, GovernedContextAccessLive, accessEnforcementLive),
+      GovernedReadLayer.mergeAll(governedCorePersistenceLive, GovernedContextAccessLive, accessEnforcementLive),
     ),
   ),
   accessEnforcementLive,
@@ -107,7 +116,7 @@ const governedOwnerAuthorizationLive = projectDestinationAuthorityLive.pipe(
 const governedActionRuntimeLive = makeActionRuntimeLive(ultramodernDeliveryUnit, projectsBackendRegistration).pipe(
   GovernedReadLayer.provide(
     GovernedReadLayer.mergeAll(
-      GovernedCorePersistenceLive,
+      governedCorePersistenceLive,
       ActionRepositoryLive,
       ActionPermissionLive,
       GovernedContextAccessLive,
@@ -115,13 +124,15 @@ const governedActionRuntimeLive = makeActionRuntimeLive(ultramodernDeliveryUnit,
       GovernedModuleEntrypointGatewayLive.pipe(GovernedReadLayer.provide(governedModuleStateGateLive)),
       GovernedOperationalScopeResolverLive.pipe(
         GovernedReadLayer.provide(
-          GovernedReadLayer.mergeAll(GovernedCorePersistenceLive, GovernedContextAccessLive, accessEnforcementLive),
+          GovernedReadLayer.mergeAll(governedCorePersistenceLive, GovernedContextAccessLive, accessEnforcementLive),
         ),
       ),
-      ActionAuthorizationPreflightDatabaseLive.pipe(GovernedReadLayer.provideMerge(GovernedCorePersistenceLive)),
+      ActionAuthorizationPreflightDatabaseLive.pipe(GovernedReadLayer.provideMerge(governedCorePersistenceLive)),
       activeApplicationCompositionLive,
       accessEnforcementLive,
       governedOwnerAuthorizationLive,
+      // Project actions write the Project's OntOS Search staff entry through this writer, bound to the module's key.
+      CoreSearchStaffWritersLive(projectStaffIndexUnit.writerModuleKey),
     ),
   ),
   GovernedReadLayer.provide(GovernedDatabaseConfigLive),

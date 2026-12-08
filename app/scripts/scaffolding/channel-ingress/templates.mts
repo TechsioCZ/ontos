@@ -229,7 +229,9 @@ export class StorefrontChannelBoundary extends HttpApiMiddleware.Service<
 
 /** The host composes what the gateway needs at the unit's composition root, `api/index.ts`. */
 export const channelGatewayHostImports = `import {
+  CoreDatabasePool,
   CorePersistenceLive,
+  DATABASE_POOLS,
   DatabaseConfigLive,
   ModuleStateGateLive,
   TenantModuleStateServiceLive,
@@ -251,6 +253,7 @@ const channelGatewayDependenciesLive = Layer.mergeAll(
   ModuleStateGateLive.pipe(
     Layer.provide(TenantModuleStateServiceLive),
     Layer.provide(CorePersistenceLive),
+    Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
     Layer.provide(DatabaseConfigLive),
   ),
   ActiveApplicationCompositionConfigLive.pipe(Layer.provide(compositionSourceLive)),
@@ -325,7 +328,42 @@ const pascalOf = (name: string): string =>
 const selectorsOf = (path: string): readonly string[] =>
   [...path.matchAll(/:(?<name>[A-Za-z0-9]+)/gu)].map(({ groups }) => groups?.['name'] ?? '');
 
-const isChange = ({ method }: ChannelIngressEndpoint): boolean => method !== 'GET';
+/** A POST or PUT states its question or change as a JSON body; a GET has none. */
+const hasBody = ({ method }: ChannelIngressEndpoint): boolean => method !== 'GET';
+
+/** A public read stated as the strict JSON body of a POST, because its question is free text. */
+const isPublicQuestion = (names: ChannelIngressGroupNames, endpoint: ChannelIngressEndpoint): boolean =>
+  names.access === 'public' && hasBody(endpoint);
+
+/**
+ * The URL parameters a public read accepts. A POST read accepts none: its whole question is the body. An empty
+ * `Schema.Struct` would accept any object, so that query is a record whose every value is refused.
+ */
+const renderQuerySchema = (
+  names: ChannelIngressGroupNames,
+  endpoint: ChannelIngressEndpoint,
+  prefix: string,
+): string => {
+  if (names.access !== 'public') {
+    return '';
+  }
+  const [guidance, schema] = isPublicQuestion(names, endpoint)
+    ? [
+        '/** The URL of this read carries no query parameter; any one is refused. */',
+        'Schema.Record(Schema.String, Schema.Never)',
+      ]
+    : ['/** The accepted query selectors; an undeclared one is refused. */', 'Schema.Struct({})'];
+  return `${guidance}
+export const ${prefix}QuerySchema = ${schema};
+export type ${prefix}Query = typeof ${prefix}QuerySchema.Type;
+`;
+};
+
+/** What the body of an endpoint is: a customer's change, or the whole question of a public read. */
+const bodyGuidance = (names: ChannelIngressGroupNames): string =>
+  names.access === 'public'
+    ? '/** The whole question of this public read, as a strict JSON body: never in the URL, a header or a log. */'
+    : '/** The change the client may state; owner references are built from the token and the path. */';
 
 const renderEndpointSchemas = (names: ChannelIngressGroupNames, endpoint: ChannelIngressEndpoint): string => {
   const prefix = `Storefront${names.pascal}${pascalOf(endpoint.name)}`;
@@ -337,15 +375,9 @@ const renderEndpointSchemas = (names: ChannelIngressGroupNames, endpoint: Channe
 ${selectors.map((selector) => `  ${selector}: selector,`).join('\n')}
 });
 `;
-  const query =
-    names.access === 'public'
-      ? `/** The accepted query selectors; an undeclared one is refused. */
-export const ${prefix}QuerySchema = Schema.Struct({});
-export type ${prefix}Query = typeof ${prefix}QuerySchema.Type;
-`
-      : '';
-  const request = isChange(endpoint)
-    ? `/** The change the client may state; owner references are built from the token and the path. */
+  const query = renderQuerySchema(names, endpoint, prefix);
+  const request = hasBody(endpoint)
+    ? `${bodyGuidance(names)}
 export const ${prefix}RequestSchema = Schema.Struct({});
 export type ${prefix}Request = typeof ${prefix}RequestSchema.Type;
 `
@@ -361,14 +393,24 @@ const renderEndpoint = (names: ChannelIngressGroupNames, endpoint: ChannelIngres
   const members = [
     'error: storefrontProblemSchemas,',
     ...(selectorsOf(endpoint.path).length === 0 ? [] : [`params: ${prefix}ParamsSchema,`]),
-    ...(isChange(endpoint) ? [`payload: ${prefix}RequestSchema,`] : []),
+    ...(hasBody(endpoint) ? [`payload: ${prefix}RequestSchema,`] : []),
     ...(names.access === 'public' ? [`query: ${prefix}QuerySchema,`] : []),
     `success: ${prefix}ResponseSchema,`,
   ];
+  /*
+   * A public read's body is its whole question: a member the contract does not declare is refused, never dropped. A
+   * caller could repeat that question as its correlation header or as a URL parameter the read refuses, so the request's
+   * server span redacts that header and the value of every URL parameter, the refused request's included.
+   */
+  const strictBody = isPublicQuestion(names, endpoint)
+    ? `
+        .annotate(HttpApi.PayloadParseOptions, { onExcessProperty: 'error' })
+        .annotate(HttpApi.RedactedNames, { headers: ['x-correlation-id'], query: [/^/u] })`
+    : '';
   return `    .add(
       HttpApiEndpoint.${endpoint.method.toLowerCase()}('${endpoint.name}', '/storefront/v1/${endpoint.path}', {
 ${members.map((member) => `        ${member}`).join('\n')}
-      }),
+      })${strictBody},
     )`;
 };
 
@@ -405,7 +447,8 @@ const handlerFormOf = (names: ChannelIngressGroupNames) => {
       refusal: "{ code: 'AUTHORIZATION_UNAVAILABLE' }",
     };
   }
-  const change = names.endpoints.some((endpoint) => isChange(endpoint));
+  // A customer group with a body is a group of changes.
+  const change = names.endpoints.some((endpoint) => hasBody(endpoint));
   return {
     channel: change ? 'StorefrontChangeChannelContext' : 'StorefrontCustomerChannelContext',
     form: change ? 'customerAction' : 'customerRead',

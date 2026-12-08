@@ -1,102 +1,90 @@
-import {
-  CatalogSearchCodeSchema,
-  CatalogSearchPackageSchema,
-  catalogSearchRefKey,
-} from '@app/catalog-selection-contracts/catalog-search-member';
+import { catalogSearchRefKey } from '@app/catalog-selection-contracts/catalog-search-member';
 import type {
-  CatalogSearchPackage,
+  CatalogSearchCode,
   CatalogSearchRecordedMember,
 } from '@app/catalog-selection-contracts/catalog-search-member';
 import { coreSearchStableJson } from '@app/core-runtime/search/structured/contracts';
 import type { CoreSearchStructuredDocument } from '@app/core-runtime/search/structured/contracts';
-import { Predicate, Schema } from 'effect';
+import { Predicate } from 'effect';
 
-import {
-  DiscoveryMemberLocusSchema,
-  discoveryAttributeFields,
-  discoveryMemberLocus,
-  discoveryValueField,
-} from './fields.ts';
+import { discoveryCodeFactSource, discoveryMemberKey } from './evidence.ts';
+import { discoveryAttributeFields, discoveryValueField } from './fields.ts';
+import type { DiscoveryField, DiscoveryMemberPlace } from './fields.ts';
 
 const displayUse = 'DISPLAY';
-const lookupUse = 'LOOKUP';
-const variant = 'VARIANT';
 
-export const DiscoveryCodeSourceSchema = Schema.Struct({
-  code: CatalogSearchCodeSchema,
-  member: DiscoveryMemberLocusSchema,
-  package: Schema.optionalKey(CatalogSearchPackageSchema),
+type DiscoveryCode = CoreSearchStructuredDocument['codes'][number];
+
+export const discoveryMemberPlace = (member: CatalogSearchRecordedMember): DiscoveryMemberPlace => ({
+  key: discoveryMemberKey(member.variantRef, member.identityUses),
+  ref: member.variantRef,
 });
-type CodeSource = typeof DiscoveryCodeSourceSchema.Type;
 
+/** The member-level fields of one Variant: every granted axis value and opted-in descriptive value. */
 export const discoveryMemberFields = (
   member: CatalogSearchRecordedMember,
   roles: ReadonlySet<string>,
   lexicalAttributeKeys: ReadonlySet<string>,
-) => {
-  const locus = discoveryMemberLocus(member);
+): readonly DiscoveryField[] => {
+  const place = discoveryMemberPlace(member);
   return [
-    ...member.axes.flatMap(({ definitionRef, definitionRevision, values }) =>
+    ...member.axes.flatMap(({ definitionRef, values }) =>
       values.flatMap(({ uses, value }) =>
         discoveryValueField(roles, { kind: 'VARIANT_AXIS_VALUE' }, value, {
-          definition: { ref: definitionRef, revision: definitionRevision },
-          member: locus,
-          ownerRef: member.variantRef,
+          definition: definitionRef,
+          grants: [uses],
+          member: place.key,
+          owner: member.variantRef,
           revision: member.revision,
-          sourceUses: uses,
         }),
       ),
     ),
-    ...discoveryAttributeFields(roles, lexicalAttributeKeys, member.effectiveValues, member.productRef, locus),
+    ...discoveryAttributeFields(roles, lexicalAttributeKeys, member.effectiveValues, member.productRef, place),
   ];
 };
 
-const targetIsRecorded = (source: CodeSource, pack: CatalogSearchPackage | undefined) => {
-  const {
-    code: { target },
-    member,
-  } = source;
-  if (target.kind === variant) {
-    return pack === undefined && catalogSearchRefKey(target.variantRef) === catalogSearchRefKey(member.ref);
+/**
+ * Whether the code's target may be shown: the Variant's identity and, for a package target, the
+ * Package Definition's DISPLAY grant. Independent of the code's own DISPLAY grant.
+ */
+const targetDisplayable = (code: CatalogSearchCode, member: CatalogSearchRecordedMember): boolean => {
+  const { target } = code;
+  const identity = member.identityUses.includes(displayUse);
+  if (target.kind === 'VARIANT') {
+    return identity;
   }
+  const key = catalogSearchRefKey(target.definitionRef);
   return (
-    pack !== undefined &&
-    catalogSearchRefKey(pack.definitionRef) === catalogSearchRefKey(target.definitionRef) &&
-    pack.definitionRef.tenantId === member.ref.tenantId &&
-    pack.contentRevision === target.contentRevision &&
-    (target.kind !== 'PACKAGE_OPTION' || ('roleRevision' in pack && pack.roleRevision === target.roleRevision))
+    identity &&
+    member.packages.some(
+      ({ definitionRef, uses }) => catalogSearchRefKey(definitionRef) === key && uses.includes(displayUse),
+    )
   );
 };
 
-/** Derive exactly the identity that Core observed; the spelling grant is independent of target disclosure. */
-export const discoveryIndexedCode = (source: CodeSource): CoreSearchStructuredDocument['codes'][number] | undefined => {
-  const { code, member, package: pack } = source;
-  if (!code.uses.includes(lookupUse) || !targetIsRecorded(source, pack)) {
-    return undefined;
-  }
-  const historical = Predicate.isTagged(code, 'HISTORICAL_SKU');
-  const display = member.identityUses.includes(displayUse) && (pack === undefined || pack.uses.includes(displayUse));
-  if (historical && !display) {
-    return undefined;
-  }
-  return {
-    kind: Predicate.isTagged(code, 'CONFIRMED_GTIN') ? 'gtin' : 'sku',
-    member: member.key,
-    state: historical ? 'historical' : 'current',
-    target: coreSearchStableJson({ display, target: code.target }),
-    value: 'digits' in code ? code.digits : code.comparisonKey,
-  };
-};
-
-export const discoveryMemberCodes = (member: CatalogSearchRecordedMember) => {
-  const locus = discoveryMemberLocus(member);
-  const packages = new Map(member.packages.map((pack) => [catalogSearchRefKey(pack.definitionRef), pack]));
-  return member.codes.flatMap((code) => {
-    const pack =
-      code.target.kind === variant ? undefined : packages.get(catalogSearchRefKey(code.target.definitionRef));
-    const base = { code, member: locus };
-    const source: CodeSource = pack === undefined ? base : { ...base, package: pack };
-    const indexed = discoveryIndexedCode(source);
-    return indexed === undefined ? [] : [{ indexed, source }];
+/**
+ * The exact codes of one Variant the owner admits to lookup. Catalog has already bound every code
+ * to its recorded target (the Variant or a recorded package of it). A historical SKU is indexed
+ * only where its original target may be shown.
+ */
+export const discoveryMemberCodes = (member: CatalogSearchRecordedMember): readonly DiscoveryCode[] => {
+  const key = discoveryMemberKey(member.variantRef, member.identityUses);
+  return member.codes.flatMap((code): readonly DiscoveryCode[] => {
+    const source = discoveryCodeFactSource(code, key);
+    const historical = Predicate.isTagged(code, 'HISTORICAL_SKU');
+    const display = targetDisplayable(code, member);
+    if (!source.grants.match || (historical && !display)) {
+      return [];
+    }
+    return [
+      {
+        kind: Predicate.isTagged(code, 'CONFIRMED_GTIN') ? 'gtin' : 'sku',
+        member: key,
+        source,
+        state: historical ? 'historical' : 'current',
+        target: coreSearchStableJson({ display, target: code.target }),
+        value: 'digits' in code ? code.digits : code.comparisonKey,
+      },
+    ];
   });
 };

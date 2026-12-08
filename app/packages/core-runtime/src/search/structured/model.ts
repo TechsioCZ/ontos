@@ -1,12 +1,14 @@
 import { Context } from 'effect';
 import type { Effect } from 'effect';
 
+import type { CoreSearchStaffEntryColumns, CoreSearchStaffVisibility } from '../foundation/contracts.ts';
 import type { MorphologyIdentity } from '../lexical/contracts.ts';
 import type { CoreSearchProjectionHit, CoreSearchProjectionUnavailableError } from '../projection.ts';
 import type {
   CoreSearchStructuredCodeCompatibility,
   CoreSearchStructuredCodeState,
   CoreSearchStructuredMetricMembers,
+  CoreSearchStructuredOccurrence,
   CoreSearchStructuredOrderDirection,
   CoreSearchStructuredProfile,
   CoreSearchTierMechanism,
@@ -34,11 +36,55 @@ export const STRUCTURED_SCOPE_SEPARATOR = '|';
 /** Separates facet from value, and facet from unit, in dictionary keys. */
 export const STRUCTURED_KEY_SEPARATOR = '\u0000';
 
+/*
+ * Logical bounds of one structured document. Core accepts everything inside them: up to 1,000
+ * members and 4,000 codes, more than 64 values in one facet and any number of text field values
+ * per level included (a logical value is one owner value, not one storage row, so the number of
+ * values of a level has no bound of its own). Nothing inside them is rejected for a storage reason
+ * or cut to fit: storage splits the logical document into bounded physical segments that keep the
+ * logical field, value and phrase identity (`search/foundation/contracts.ts`). One value can span
+ * segments; one phrase never crosses two values. One more member or code than the bound is
+ * invalid.
+ */
+
+/** Members of one document. */
+export const STRUCTURED_MAX_MEMBERS = 1000;
+/** Codes of one document, product-level and member-level together. */
+export const STRUCTURED_MAX_CODES = 4000;
+/** UTF-16 code units of one text field value, on either level. */
+export const STRUCTURED_MAX_FIELD_TEXT_LENGTH = 16_000;
+/** Facets of one level. */
+export const STRUCTURED_MAX_LEVEL_FACETS = 64;
+/** Values of one facet on one level (a category facet carries the whole ancestor closure). */
+export const STRUCTURED_MAX_FACET_VALUES = 4000;
+
+/*
+ * Physical segment bounds. A logical value set or position axis that exceeds one physical row or
+ * vector is stored as several segments; every segment carries its logical identity (first slot,
+ * or the logical position of its physical position zero), so evaluation over the segments equals
+ * evaluation over the logical document.
+ */
+
+/** Facet values of one physical facet segment. */
+export const STRUCTURED_SEGMENT_FACET_VALUES = 64;
+/** Text field slots of one physical field segment of one level. */
+export const STRUCTURED_SEGMENT_FIELDS = 8;
+/** Physical positions of one vector segment (PostgreSQL keeps positions up to 16,383). */
+export const STRUCTURED_SEGMENT_POSITIONS = 8192;
+/**
+ * Longest phrase, in positions from its first to its last item, a positional operator may span.
+ * The compiler refuses a longer phrase (`LexicalTooComplex`), so every phrase that can match lies
+ * inside one vector segment.
+ */
+export const STRUCTURED_MAX_PHRASE_POSITIONS = 128;
+/** Positions two consecutive vector segments share: every legal phrase fits one segment. */
+export const STRUCTURED_SEGMENT_OVERLAP_POSITIONS = STRUCTURED_MAX_PHRASE_POSITIONS - 1;
+
 /** Tokens whose normalized form is longer are not indexed and never match. */
 export const STRUCTURED_MAX_TOKEN_CODE_POINTS = 128;
 /** A rendered lexeme never exceeds this many bytes (PostgreSQL limit is 2046). */
 export const STRUCTURED_MAX_LEXEME_BYTES = 2046;
-/** PostgreSQL bound of the lexeme area of one tsvector (MAXSTRPOS). */
+/** PostgreSQL bound of the lexeme area of one tsvector (MAXSTRPOS); the byte bound of one segment. */
 export const STRUCTURED_MAX_VECTOR_BYTES = 1_048_575;
 /** Longest scope prefix: base 36 of the largest bigint scope id plus `|`. */
 export const STRUCTURED_MAX_SCOPE_PREFIX_BYTES = 14;
@@ -52,9 +98,13 @@ export const STRUCTURED_MAX_TITLE_KEY_BYTES = 900;
 export const STRUCTURED_MAX_TITLE_BYTES = 900;
 /** Each field value starts this many positions after the previous value; no phrase crosses values. */
 export const STRUCTURED_VALUE_POSITION_GAP = 2;
-/** Position budget of one document, consumed in profile role order. */
+/**
+ * Position budget of the single-vector builder, consumed in profile role order. It is not a bound
+ * of the contract: the logical position axis of a document inside the logical bounds is uncut and
+ * is stored as vector segments (`segmentCoreSearchVector`).
+ */
 export const STRUCTURED_MAX_DOCUMENT_POSITIONS = 12_000;
-/** Positions kept per lexeme (the lowest ones). */
+/** Positions one lexeme holds in one physical vector segment (PostgreSQL MAXNUMPOS). */
 export const STRUCTURED_MAX_LEXEME_POSITIONS = 256;
 
 /** Typo vocabulary: letters only, this many code points inclusive. */
@@ -222,6 +272,12 @@ export interface StructuredIndexDocument {
   readonly hasMemberText: boolean;
   readonly hit: CoreSearchProjectionHit;
   readonly members: readonly [StructuredIndexMember, ...StructuredIndexMember[]];
+  /**
+   * Occurrence rows of the fact sources the document declares (`coreSearchDocumentOccurrences`),
+   * in document order; absent when it declares none. Occurrence evidence is computed over all of
+   * them, for page hits only.
+   */
+  readonly occurrences?: readonly CoreSearchStructuredOccurrence[];
   /** Positional by `profile.metrics`, `canonicalCoreSearchDecimal` text; null = unknown. */
   readonly productMetrics: readonly (string | null)[];
   /** `structuredValueKey` of the product-level term values, sorted. */
@@ -231,6 +287,14 @@ export interface StructuredIndexDocument {
   readonly roleSpans: readonly StructuredRoleSpan[];
   /** Weight classes A to C positional, plus distinct member lexemes at one position each. */
   readonly short: LexemeVector;
+  /** Visibility columns of an entry of a staff corpus; absent in a public slice. */
+  readonly staff?: CoreSearchStaffEntryColumns;
+  /**
+   * Set only on the caller view of a staff entry whose title the caller's field grants deny
+   * (`coreSearchStaffCallerDocument`): the title takes no part, `titleKey`, `titleSort` and the
+   * hit title are empty and the exact-title tier never holds.
+   */
+  readonly titleHidden?: true;
   /**
    * Folded token-joined title, always built: it is the first key of the name order. The profile's
    * `exactTitle` decides only whether the `exact_title` tier is evaluated against it.
@@ -250,6 +314,14 @@ export interface StructuredScopeSnapshot {
   readonly scopeId: string;
   /** Term to document frequency; only terms with a positive frequency. */
   readonly typoTerms: ReadonlyMap<string, number>;
+  /**
+   * Row visibility of a staff corpus: the caller's authorized unit set and the serving epoch of
+   * every unit. It is applied before matching, ordering, counting and limiting, and so are the
+   * field parts the caller's grants hide (`coreSearchStaffCallerDocument`); a document without
+   * staff columns is never visible. Absent for a public slice, whose slice is its
+   * visibility partition.
+   */
+  readonly visibility?: CoreSearchStaffVisibility;
 }
 
 export interface ResolvedBound {
@@ -405,9 +477,24 @@ export interface TypoCandidate {
   readonly documentFrequency: number;
   readonly term: string;
 }
-/** Slice-scoped symmetric-delete lookup: every term sharing one of the delete keys. */
-export interface TypoCandidateSource {
+/** Symmetric-delete lookup of a public slice: every term sharing one of the delete keys, with its slice frequency. */
+export interface TypoPublicCandidateSource {
   readonly lookup: (
     keys: readonly bigint[],
   ) => Effect.Effect<readonly TypoCandidate[], CoreSearchProjectionUnavailableError>;
 }
+/**
+ * Symmetric-delete lookup of a corpus with row visibility (the staff corpus): every term sharing
+ * one of the delete keys with its document frequency over the caller-visible population as the
+ * caller sees it, counted at the lookup itself in one set-based read. Only positive frequencies
+ * are returned and nothing is cut before verification; a term only hidden entries carry is absent.
+ */
+export interface TypoStaffCandidateSource {
+  readonly lookupVisible: (
+    keys: readonly bigint[],
+  ) => Effect.Effect<readonly TypoCandidate[], CoreSearchProjectionUnavailableError>;
+}
+/** The typo candidate source of one read: a public slice's dictionary or the caller-visible staff lookup. */
+export type TypoCandidateSource =
+  | { readonly mode: 'public'; readonly source: TypoPublicCandidateSource }
+  | { readonly mode: 'staff'; readonly source: TypoStaffCandidateSource };

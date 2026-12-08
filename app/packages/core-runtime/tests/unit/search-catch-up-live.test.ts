@@ -25,11 +25,7 @@ import { makePostgresCoreSearchCatchUpStore } from '../../src/search/catch-up/li
 import { makePostgresCoreSearchProjectionStore, recordCoreSearchRetirement } from '../../src/search/persistence.ts';
 import type { CoreSearchPersistenceDatabase } from '../../src/search/persistence.ts';
 import { attestOutboxWorkerHandlerContext } from '../../src/outbox/definition.ts';
-import {
-  applicationCompositionAuthority,
-  searchProjectionInvalidations,
-  searchProjectionRebuilds,
-} from '../../src/db/schema.ts';
+import { searchProjectionInvalidations, searchProjectionRebuilds } from '../../src/db/schema.ts';
 import type { searchIndexEntries } from '../../src/db/schema.ts';
 import {
   CORE_SEARCH_EMPTY_GENERATION_DIGEST,
@@ -105,6 +101,7 @@ const generationExecutor = (
   const responses = [
     [{ isolation: 'read committed' }],
     [],
+    [{ phase: 'active', revision: compositionRevision, unexpired: true }],
     [{ legal_entity_id: '', tenant_id: unit.tenantId }],
     [],
     [],
@@ -121,16 +118,7 @@ const generationExecutor = (
         findFirst: () => ({ execute: () => Effect.succeed({ ...row, stagingJson: writes[0] }) }),
       },
     },
-    select: () => ({
-      from: (table: typeof applicationCompositionAuthority) => ({
-        where: () =>
-          Effect.succeed(
-            table === applicationCompositionAuthority
-              ? [{ phase: 'active', revision: compositionRevision, subscriptionsJson: [], unexpired: true }]
-              : [],
-          ),
-      }),
-    }),
+    select: () => ({ from: () => ({ where: () => Effect.succeed([]) }) }),
     update: () => ({ set }),
   };
   const executor: CoreSearchPersistenceDatabase['executor'] = Object.assign(Object.create(null), {
@@ -579,6 +567,15 @@ const catchUpExecutor = (
     if (sql.includes('pg_advisory_xact_lock_shared')) {
       return read('authority-lock', []);
     }
+    if (sql.includes('application_composition_authority')) {
+      return read('authority', [
+        {
+          phase: 'active',
+          revision: options.authority === 'superseded' ? 'b'.repeat(64) : catchUpContext().compositionRevision,
+          unexpired: options.authority !== 'expired',
+        },
+      ]);
+    }
     if (sql.includes('set_config')) {
       return read('scope', [{ legal_entity_id: '', tenant_id: unit.tenantId }]);
     }
@@ -611,7 +608,7 @@ const catchUpExecutor = (
     return read('coverage', [{ changeKey: receipt.changeKey, revision: receipt.revision }]);
   };
   const selectRows = (
-    table: typeof applicationCompositionAuthority | typeof searchProjectionInvalidations | typeof searchIndexEntries,
+    table: typeof searchProjectionInvalidations | typeof searchIndexEntries,
     fields: MockSelectFields = {},
   ) => {
     if (table === searchProjectionInvalidations) {
@@ -685,23 +682,8 @@ const catchUpExecutor = (
       searchProjectionRebuilds: { findFirst: () => ({ execute: () => read('rebuild', snapshot) }) },
     },
     select: (fields?: MockSelectFields) => ({
-      from: (
-        table:
-          | typeof applicationCompositionAuthority
-          | typeof searchProjectionInvalidations
-          | typeof searchIndexEntries,
-      ) => ({
-        where: () =>
-          table === applicationCompositionAuthority
-            ? read('authority', [
-                {
-                  phase: 'active',
-                  revision: options.authority === 'superseded' ? 'b'.repeat(64) : catchUpContext().compositionRevision,
-                  subscriptionsJson: [],
-                  unexpired: options.authority !== 'expired',
-                },
-              ])
-            : selectRows(table, fields),
+      from: (table: typeof searchProjectionInvalidations | typeof searchIndexEntries) => ({
+        where: () => selectRows(table, fields),
       }),
     }),
     update: () => ({

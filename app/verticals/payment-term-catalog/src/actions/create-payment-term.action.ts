@@ -17,8 +17,8 @@ import { paymentTermCompatibilityId } from '../domain/payment-term-behavior.ts';
 import {
   PaymentTermCatalogPersistenceConflict,
   PaymentTermCatalogPersistenceUnavailable,
-  paymentTermCatalogPersistenceForScope,
 } from '../persistence/payment-term-catalog-persistence.ts';
+import { paymentTermCatalogIndexedPersistenceForScope } from '../search/payment-term-staff-index.ts';
 import { createCreatePaymentTermPaymentTermCatalogPaymentTermCreatedV1OutboxMessage } from './create-payment-term.payment-term-catalog-payment-term-created-v1.outbox-message.ts';
 
 export { CreatePaymentTermPayloadSchema } from '../../shared/actions/create-payment-term.ts';
@@ -150,7 +150,7 @@ export const createPaymentTermAction = defineAction(
     schemaVersion: '1',
   },
   handleCreatePaymentTerm,
-  paymentTermCatalogPersistenceForScope,
+  paymentTermCatalogIndexedPersistenceForScope,
 );
 
 // <generated-outbox-message-exports>

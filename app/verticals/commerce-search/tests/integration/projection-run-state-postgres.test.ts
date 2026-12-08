@@ -7,6 +7,7 @@ import {
   findPostgresFailure,
   loadDatabaseConnectionPair,
   makeCoreSearchProjectionStoreLive,
+  DATABASE_POOLS,
 } from '@app/core-runtime';
 import type { CoreSearchProjectionRegistration } from '@app/core-runtime';
 import { CoreDatabase, makeCoreDatabase } from '@app/core-runtime/db/client';
@@ -738,8 +739,14 @@ it.live('withholds a fenced Core page between Core commit and the seller seal CA
       })),
       correlationId: lane,
     };
-    const writerDb = yield* makeCoreDatabase({ ...connections.runtime, maxConnections: 1 });
-    const readerDb = yield* makeCoreDatabase({ ...connections.runtime, maxConnections: 1 });
+    const writerDb = yield* makeCoreDatabase(connections.runtime, {
+      ...DATABASE_POOLS.ownerRequest,
+      maxConnections: 1,
+    });
+    const readerDb = yield* makeCoreDatabase(connections.runtime, {
+      ...DATABASE_POOLS.ownerRequest,
+      maxConnections: 1,
+    });
     const projection = Context.get(
       yield* Layer.build(
         makeCoreSearchProjectionStoreLive(registrations).pipe(Layer.provide(Layer.succeed(CoreDatabase, writerDb))),

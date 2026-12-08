@@ -3,8 +3,11 @@ import { catalogBackendRegistration } from '../vertical.runtime-declaration.ts';
 import { RequestSchemaProblemLive } from '@app/shared-contracts/server/http-error-seam';
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
 import { redactingRuntimeLoggers } from '@app/core-runtime/observability/runtime-loggers';
+import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
 import {
   ContextAccessLive,
+  CoreDatabasePool,
+  DATABASE_POOLS,
   CorePersistenceLive,
   DatabaseConfigLive,
   makeReadRuntimeLive,
@@ -28,19 +31,23 @@ import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
 import type { EffectBffRuntimeAssembly } from '@modern-js/bff-effect/assembly';
 import { Effect, HttpApiBuilder, HttpRouter, Layer } from '@modern-js/bff-effect/effect-edge';
 import type { EffectBffDefinition, EffectBffRuntime } from '@modern-js/bff-effect/effect-edge';
+import { PgClient } from '@effect/sql-pg';
 import { Layer as GovernedReadLayer, References, Schema, Tracer, Logger } from 'effect';
+import { Reactivity } from 'effect/reactivity';
 import { FetchHttpClient } from 'effect/http';
 import { microVerticalOperationAttributes } from '@app/shared-contracts';
 import { catalogImportAcceptanceServiceFactoryLive } from '../src/persistence/catalog-import-acceptance-service.ts';
 import { catalogLocalOverrideServiceFactoryLive } from '../src/persistence/catalog-local-override-service.ts';
 import { catalogSourceActionPersistenceFactoryLive } from '../src/persistence/catalog-source-action-persistence.ts';
 import { catalogExternalCorrelationResolverLive } from '../src/persistence/external-correlation-resolver.ts';
+import { catalogProductStaffUnit } from '../src/search/catalog-staff-index.ts';
 import { cartOpenSelectionPopulationLive } from './cart-open-selection-population.ts';
 // <generated-governed-http-handler-support-imports>
 import { ActionPrincipalVerifierLive as GovernedActionPrincipalVerifierLive } from './auth/action-principal.ts';
 import {
-  GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLive,
   GatewayAssertionRedemptionDatabaseLive,
+  GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLive,
+  gatewayAssertionRedemptionPgClient,
 } from './auth/gateway-assertion-redemption.ts';
 // </generated-governed-http-handler-support-imports>
 
@@ -272,6 +279,11 @@ import {
   resolveCatalogShellOrigin,
 } from './runtime-support.ts';
 
+/** This host's Core pool, stated once: every Core persistence layer of the host opens it. */
+const corePersistenceLive = CorePersistenceLive.pipe(
+  Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
+);
+
 const catalogReadinessLayer = HttpApiBuilder.group(catalogApi, 'foundation', (handlers) =>
   handlers.handle('readiness', () =>
     // The typed build marker is still decoded against the published readiness schema.
@@ -314,18 +326,18 @@ const runtimeObservabilityLayers = [
   Layer.succeed(References.MinimumLogLevel, 'Info'),
 ] as const;
 const runtimeObservabilityLive = Layer.mergeAll(...runtimeObservabilityLayers);
-const tenantModuleStateServiceLive = TenantModuleStateServiceLive.pipe(Layer.provide(CorePersistenceLive));
+const tenantModuleStateServiceLive = TenantModuleStateServiceLive.pipe(Layer.provide(corePersistenceLive));
 const moduleStateGateLive = ModuleStateGateLive.pipe(Layer.provide(tenantModuleStateServiceLive));
 const accessEnforcementLive = AccessDecisionLive.pipe(
   Layer.provideMerge(AccessEnforcementPortsLive),
   Layer.provide(TenantIntentLoaderLive),
-  Layer.provide(CorePersistenceLive),
+  Layer.provide(corePersistenceLive),
   Layer.provide(DatabaseConfigLive),
   Layer.provide(nodeCryptoLayer),
 );
 const operationalScopeResolverLive = Layer.provide(
   OperationalScopeResolverLive,
-  Layer.mergeAll(CorePersistenceLive, ContextAccessLive, accessEnforcementLive),
+  Layer.mergeAll(corePersistenceLive, ContextAccessLive, accessEnforcementLive),
 );
 const moduleEntrypointGatewayLive = ModuleEntrypointGatewayLive.pipe(Layer.provide(moduleStateGateLive));
 const catalogSourceActionPersistenceLive = catalogSourceActionPersistenceFactoryLive.pipe(
@@ -347,7 +359,7 @@ const activeApplicationCompositionLive = ActiveApplicationCompositionConfigLive.
 const catalogReadRuntime = makeReadRuntimeLive(ultramodernDeliveryUnit, catalogBackendRegistration).pipe(
   Layer.provide(Layer.mergeAll(catalogExternalCorrelationResolverLive, accessEnforcementLive)),
   Layer.provide(
-    Layer.mergeAll(CorePersistenceLive, ContextAccessLive, moduleEntrypointGatewayLive, operationalScopeResolverLive),
+    Layer.mergeAll(corePersistenceLive, ContextAccessLive, moduleEntrypointGatewayLive, operationalScopeResolverLive),
   ),
   // Scoped owner factories execute after receiving; their Crypto requirement must stay visible in the runtime context.
   Layer.provideMerge(nodeCryptoLayer),
@@ -363,7 +375,7 @@ const catalogActionRuntime = makeActionRuntimeLive(ultramodernDeliveryUnit, cata
   Layer.provide(Layer.mergeAll(catalogSourceActionPersistenceLive, accessEnforcementLive)),
   Layer.provide(
     Layer.mergeAll(
-      CorePersistenceLive,
+      corePersistenceLive,
       activeApplicationCompositionLive,
       ActionRepositoryLive,
       ActionPermissionLive,
@@ -378,9 +390,16 @@ const catalogActionRuntime = makeActionRuntimeLive(ultramodernDeliveryUnit, cata
   Layer.provide(DatabaseConfigLive),
 );
 
+/**
+ * The Catalog's own OntOS Search staff writers, bound to its writer key: the Product and Product
+ * Category Actions write their entries through them in their own business transactions.
+ */
+const catalogStaffWritersLive = CoreSearchStaffWritersLive(catalogProductStaffUnit.writerModuleKey);
+
 const productionGatewayAssertionRedemptionLive = GovernedGatewayAssertionRedemptionLive.pipe(
   Layer.provide(GatewayAssertionRedemptionDatabaseLive),
-  Layer.provide(DatabaseConfigLive),
+  Layer.provide(PgClient.layerFrom(gatewayAssertionRedemptionPgClient)),
+  Layer.provide(Layer.mergeAll(DatabaseConfigLive, Reactivity.layer)),
 );
 
 type CatalogApiRuntimeArguments = readonly [
@@ -643,7 +662,9 @@ export const makeCatalogApiRuntime = (
     CatalogApiGroups,
     CatalogHandlerRequirements
   >['handlers'] = apiHandlersLive.pipe(
-    Layer.provide(Layer.mergeAll(runtimeObservabilityLive, RequestSchemaProblemLive, nodeCryptoLayer)),
+    Layer.provide(
+      Layer.mergeAll(runtimeObservabilityLive, RequestSchemaProblemLive, nodeCryptoLayer, catalogStaffWritersLive),
+    ),
     Layer.orDie,
   );
   const transportLive = HttpRouter.cors({

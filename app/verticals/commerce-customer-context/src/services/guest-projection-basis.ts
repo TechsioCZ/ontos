@@ -32,6 +32,7 @@ type OwnerFactAbsent = { readonly kind: typeof notApplicable } | { readonly kind
 /**
  * Storefront Registry: the active application itself, never a client binding. Identity and
  * `effectiveAt` are the values the owner returned, not the ones the caller asked for.
+ * `storefrontApplicationId` is the application UUID the owner returned; a caller never supplies it.
  * `unchangedUntil` is the exclusive owner boundary after which `ownerRevision` may no longer be
  * current. The owner does not attest when the revision started, so no start is taken.
  */
@@ -43,6 +44,7 @@ export type GuestProjectionRegistryFact =
       readonly kind: 'CURRENT';
       readonly ownerRevision: string;
       readonly storefrontAppId: string;
+      readonly storefrontApplicationId: string;
       readonly tenantId: string;
       readonly unchangedUntil?: DateTime.Utc;
     };
@@ -84,6 +86,7 @@ const encodeKeyBasis = Schema.encodeEffect(
   Schema.fromJsonString(Schema.Array(Schema.Union([Schema.String, Schema.Finite, Schema.Null]))),
 );
 const decodeTuple = Schema.decodeUnknownOption(GuestProjectionTupleSchema, GUEST_PROJECTION_BASIS_PARSE_OPTIONS);
+const decodeRegistryUuid = Schema.decodeUnknownOption(Schema.String.check(Schema.isUUID()));
 const decodeMaterialFacts = Schema.decodeUnknownEffect(GuestMaterialFactsSchema, GUEST_PROJECTION_BASIS_PARSE_OPTIONS);
 const decodeOutcome = Schema.decodeUnknownEffect(
   GuestDiscoverySliceBasisOutcomeSchema,
@@ -91,13 +94,14 @@ const decodeOutcome = Schema.decodeUnknownEffect(
 );
 
 /**
- * The stable key of a material basis: business dimensions, exact-tuple owner versions and the
- * common exclusive end. No instant of a read enters it, so two differently timed owner answers for
- * one unchanged tuple give the same key.
+ * The stable key of a material basis: business dimensions, the Registry application UUID, exact-tuple
+ * owner versions and the common exclusive end. No instant of a read enters it, so two differently timed
+ * owner answers for one unchanged tuple give the same key.
  */
 export const guestMaterialBasisKey = Effect.fn('GuestProjectionBasis.key')(function* guestMaterialBasisKey({
   interval,
   revisions,
+  storefrontApplicationId,
   tuple,
 }: GuestMaterialFacts) {
   const encoded = yield* encodeKeyBasis([
@@ -105,6 +109,7 @@ export const guestMaterialBasisKey = Effect.fn('GuestProjectionBasis.key')(funct
     tuple.tenantId.toLowerCase(),
     tuple.sellingLegalEntityId.toLowerCase(),
     tuple.storefrontAppId,
+    storefrontApplicationId.toLowerCase(),
     tuple.channel,
     tuple.marketId,
     tuple.languageTag,
@@ -180,7 +185,15 @@ export const assessGuestProjectionBasis = Effect.fn('GuestProjectionBasis.assess
     if (registry.kind === unavailable || (registry.kind === 'CURRENT' && market.kind === unavailable)) {
       return unavailableOutcome;
     }
-    if (registry.kind !== 'CURRENT' || market.kind !== 'ELIGIBLE') {
+    if (registry.kind !== 'CURRENT') {
+      return notApplicableOutcome;
+    }
+    // A current application without its own readable UUID is unverifiable, never an owner negative.
+    const storefrontApplicationId = decodeRegistryUuid(registry.storefrontApplicationId);
+    if (Option.isNone(storefrontApplicationId)) {
+      return unavailableOutcome;
+    }
+    if (market.kind !== 'ELIGIBLE') {
       return notApplicableOutcome;
     }
     // Owner answers for another instant prove nothing about this one, not even an absence.
@@ -207,6 +220,7 @@ export const assessGuestProjectionBasis = Effect.fn('GuestProjectionBasis.assess
         marketDefinitionRevisionId: market.marketDefinitionRevisionId,
         registryOwnerRevision: registry.ownerRevision,
       },
+      storefrontApplicationId: storefrontApplicationId.value.toLowerCase(),
       tuple: slice,
     };
     // Owner data that cannot be keyed or does not satisfy the contract is unverifiable, never eligible.

@@ -8,7 +8,7 @@ import { Socket } from 'effect/socket';
 
 import { loadDatabaseConfig } from '../../src/db/config.ts';
 import { SHARED_RUNTIME_IDENTITY } from '../../src/db/database-identities.ts';
-import { configureDatabasePool } from '../../src/db/pool-configuration.ts';
+import { DATABASE_POOLS, configureDatabasePool } from '../../src/db/pool-configuration.ts';
 
 /**
  * A TCP listener that reads the startup packet and never answers, so only the connect deadline ends it.
@@ -27,8 +27,8 @@ it.live('applies PostgreSQL connect and statement deadlines', () =>
   Effect.gen(function* poolDeadlines1() {
     const databaseConfiguration = yield* loadDatabaseConfig({ identity: SHARED_RUNTIME_IDENTITY });
     const clientConfiguration = yield* configureDatabasePool(Redacted.make(databaseConfiguration.connectionString), {
-      connectTimeoutMillis: 200,
-      statement_timeout: 120,
+      ...DATABASE_POOLS.ownerRequest,
+      deadlines: { connectTimeoutMillis: 200, statement_timeout: 120 },
     });
     const reactivity = yield* Reactivity.make;
     // One physical session per client, so backend identity and transaction state are observable.

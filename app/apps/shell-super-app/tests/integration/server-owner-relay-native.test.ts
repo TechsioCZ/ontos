@@ -1205,7 +1205,7 @@ const fixtureStorefrontIssuer = Effect.fn('ServerOwnerRelayNative.fixtureStorefr
           ONTOS_GATEWAY_ISSUER: input.gateway.issuer,
           ONTOS_GATEWAY_PRIVATE_JWK: Redacted.value(input.gateway.privateJwk),
         }),
-      }).pipe(Layer.provide(GatewayScopeGrantRegistrarLive)),
+      }).pipe(Layer.provide(GatewayScopeGrantRegistrarLive.pipe(Layer.provide(Reactivity.layer)))),
     ).pipe(Effect.mapError(fixtureSigningFailure));
     return Context.get(issuerContext, GatewayIssuer);
   },

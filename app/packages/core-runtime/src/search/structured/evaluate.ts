@@ -1,19 +1,26 @@
 import { Result } from 'effect';
 
+import {
+  coreSearchStaffUnitKey,
+  coreSearchStaffVisibleDocuments,
+  decideCoreSearchOccurrences,
+} from '../foundation/contracts.ts';
 import { CoreSearchProjectionInvalid } from '../projection.ts';
 import {
   compareCoreSearchDecimal,
   compareCoreSearchText,
   CORE_SEARCH_TIER_MECHANISMS,
+  coreSearchStableDigest,
   coreSearchStructuredCursorAfter,
 } from './contracts.ts';
 import type {
   CoreSearchStructuredCodeMatch,
   CoreSearchStructuredCount,
   CoreSearchStructuredCountBucket,
-  CoreSearchStructuredCursorKeyInput,
   CoreSearchStructuredHit,
   CoreSearchStructuredMetricMembers,
+  CoreSearchStructuredOccurrence,
+  CoreSearchStructuredOccurrenceDecision,
   CoreSearchStructuredPage,
   CoreSearchStructuredPageBasis,
   CoreSearchStructuredPageRequest,
@@ -42,6 +49,7 @@ import type {
   StructuredIndexMember,
   StructuredRoleSpan,
   StructuredScopeSnapshot,
+  TsQueryNode,
   WeightClass,
 } from './model.ts';
 import { evaluateTsQuery } from './tsquery.ts';
@@ -58,6 +66,17 @@ import { evaluateTsQuery } from './tsquery.ts';
  * Every prospective count is defined by one rule: replace the count's own filter by a hypothetical
  * one and evaluate the real membership rule again, metrics included. The extremes of a range count
  * lift the own filter instead: they are the values on the selected paths of that wider result.
+ * Totals and counts are taken over the whole visible population; the cursor never narrows them.
+ *
+ * Row visibility of a staff corpus (`StructuredScopeSnapshot.visibility`) is applied first: an
+ * invisible document is not a candidate, a path, a count, a rank neighbour or a total, and a
+ * visible one is evaluated as the caller sees it (`coreSearchStaffCallerDocument`): text of a
+ * hidden weight class and a hidden title do not exist for the caller.
+ *
+ * Occurrence evidence (`StructuredIndexDocument.occurrences`) is decided for page hits only, over
+ * all qualifying occurrences: incident on a matched path and satisfying the consulted operand (the
+ * slot's leaf inside the value's span, or a probed code of the hit). Every indexed occurrence has
+ * the owner's MATCH grant; a source that denies it is never indexed.
  */
 
 type RangeFilter = Extract<ResolvedFilter, { readonly kind: 'range' }>;
@@ -75,7 +94,26 @@ type MutableRangeCount = { -readonly [Key in keyof RangeCountResult]: RangeCount
 type MutableMetricCount = { -readonly [Key in keyof MetricCountResult]: MetricCountResult[Key] };
 type MutableHit = { -readonly [Key in keyof CoreSearchStructuredHit]: CoreSearchStructuredHit[Key] };
 type MutablePage = { -readonly [Key in keyof CoreSearchStructuredPage]: CoreSearchStructuredPage[Key] };
-type KeyComparison = (left: CoreSearchStructuredCursorKeyInput, right: CoreSearchStructuredCursorKeyInput) => number;
+/**
+ * The private order of one hit, never sent to a client. The parts compare left to right:
+ * - relevance: `k1` 0 for the protected current-code tier else 1; `k2` the unpinned sentinel or
+ *   the pin order of a pinned hit outside the protected tier; `k3` the negated rank score; `k4`
+ *   title (empty when hidden). All parts ascend.
+ * - metric: `k1` 0 for a known metric, 1 for unknown; `k3` the metric decimal, empty when unknown;
+ *   equal and unknown metrics are ordered by the identity alone.
+ * - name: `k3` the complete folded title key, `k4` the complete title, both in the order direction.
+ * `k5` is the resource id and `k6` the unit key of a staff entry (absent in a public slice): the
+ * identity, always ascending, the last tie-breaks of every order.
+ */
+interface RankKey {
+  readonly k1: number;
+  readonly k2: number;
+  readonly k3: string;
+  readonly k4: string;
+  readonly k5: string;
+  readonly k6?: string;
+}
+type KeyComparison = (left: RankKey, right: RankKey) => number;
 
 const TERMS = 'terms';
 const TERM = 'term';
@@ -128,8 +166,12 @@ interface ResultEntry {
   readonly matched: readonly PathState[];
 }
 interface RankedEntry extends ResultEntry {
-  readonly key: CoreSearchStructuredCursorKeyInput;
+  readonly key: RankKey;
+  /** A relevance pin places the hit, outside the protected tier. */
+  readonly pinned: boolean;
   readonly protectedTier: boolean;
+  /** The row handle of the entry (`structuredMemoryRowId`). */
+  readonly rowId: string;
   readonly textLevel: number | null;
   readonly tier: CoreSearchTierMechanism | undefined;
 }
@@ -661,6 +703,7 @@ const bestTier = (
   const candidates = new Set<CoreSearchTierMechanism>();
   if (
     snapshot.profile.exactTitle &&
+    result.entry.document.titleHidden !== true &&
     compiled.queryKey !== null &&
     result.entry.document.titleKey === compiled.queryKey
   ) {
@@ -678,6 +721,30 @@ const bestTier = (
 
 const negatedScore = (score: number): string => String(score === 0 ? 0 : -score);
 
+const UUID_VARIANT = '8';
+const UUID_VERSION = '8';
+
+/**
+ * The stable row handle of an entry in the memory generation, a canonical lowercase UUID: a digest
+ * of the scope and the entry identity (resource id; for a staff entry also its unit and epoch,
+ * whose ledger identity is stable within the epoch). It names the entry, never its rank.
+ */
+export const structuredMemoryRowId = (scopeId: string, document: StructuredIndexDocument): string => {
+  const { staff } = document;
+  const hex = coreSearchStableDigest(
+    staff === undefined
+      ? [scopeId, document.resourceId]
+      : [scopeId, coreSearchStaffUnitKey(staff.unit), staff.unitEpoch, document.resourceId],
+  );
+  return [
+    hex.slice(0, 8),
+    hex.slice(8, 12),
+    `${UUID_VERSION}${hex.slice(13, 16)}`,
+    `${UUID_VARIANT}${hex.slice(17, 20)}`,
+    hex.slice(20, 32),
+  ].join('-');
+};
+
 const rank = (
   snapshot: StructuredScopeSnapshot,
   compiled: CompiledStructuredQuery,
@@ -687,22 +754,29 @@ const rank = (
   const { document } = result.entry;
   const textLevel = bestTextLevel(result.matched);
   const tier = isBrowse(compiled) ? undefined : bestTier(snapshot, compiled, result, textLevel);
-  const base = { ...result, textLevel, tier };
-  const tail = { k4: order.kind === METRIC ? '' : document.titleSort, k5: document.resourceId };
+  const base = { ...result, pinned: false, rowId: structuredMemoryRowId(snapshot.scopeId, document), textLevel, tier };
+  const k4 = order.kind === METRIC ? '' : document.titleSort;
+  // The identity of a staff entry is (unit, resource id); a public slice key has no unit part.
+  const tail: Pick<RankKey, 'k4' | 'k5' | 'k6'> =
+    document.staff === undefined
+      ? { k4, k5: document.resourceId }
+      : { k4, k5: document.resourceId, k6: coreSearchStaffUnitKey(document.staff.unit) };
   if (order.kind === RELEVANCE) {
     const protectedTier = result.matched.some(({ currentCode }) => currentCode);
     const score = fieldScore(order, compiled, document, textLevel);
     const tierBase =
       tier === undefined ? 0 : (LAST_TIER_POSITION - order.priorities.indexOf(tier)) * STRUCTURED_TIER_SCORE_STEP;
     const ordinary = tierBase + score + rankAdjustment(order, result);
+    const pin = protectedTier ? STRUCTURED_UNPINNED_ORDER : pinOrder(order, result);
     return {
       ...base,
       key: {
         k1: protectedTier ? 0 : 1,
-        k2: protectedTier ? STRUCTURED_UNPINNED_ORDER : pinOrder(order, result),
+        k2: pin,
         k3: negatedScore(protectedTier ? score : ordinary),
         ...tail,
       },
+      pinned: pin !== STRUCTURED_UNPINNED_ORDER,
       protectedTier,
     };
   }
@@ -713,8 +787,11 @@ const rank = (
   return { ...base, key: { k1: 0, k2: 0, k3: document.titleKey, ...tail }, protectedTier: false };
 };
 
+/** The last tie-breaks of every order: resource id, then the unit key of a staff entry. */
+const compareIdentity: KeyComparison = (left, right) =>
+  compareCoreSearchText(left.k5, right.k5) || compareCoreSearchText(left.k6 ?? '', right.k6 ?? '');
 const compareTail: KeyComparison = (left, right) =>
-  compareCoreSearchText(left.k4, right.k4) || compareCoreSearchText(left.k5, right.k5);
+  compareCoreSearchText(left.k4, right.k4) || compareIdentity(left, right);
 
 const keyComparison = (order: ResolvedOrder): KeyComparison => {
   if (order.kind === RELEVANCE) {
@@ -727,12 +804,12 @@ const keyComparison = (order: ResolvedOrder): KeyComparison => {
     return (left, right) =>
       left.k1 - right.k1 ||
       (left.k1 === 0 ? direction * compareCoreSearchDecimal(left.k3, right.k3) : 0) ||
-      compareCoreSearchText(left.k5, right.k5);
+      compareIdentity(left, right);
   }
   return (left, right) =>
     direction * compareCoreSearchText(left.k3, right.k3) ||
     direction * compareCoreSearchText(left.k4, right.k4) ||
-    compareCoreSearchText(left.k5, right.k5);
+    compareIdentity(left, right);
 };
 
 /** The vector restricted to the positions of one role; positionless lexemes belong to no role. */
@@ -752,13 +829,64 @@ const edgeLeafHolds = (edge: StructuredCompiledEdge, level: number, path: PathSt
   return leaf !== null && path.leafBits[leaf] === true;
 };
 
+type FieldOccurrenceTarget = Extract<CoreSearchStructuredOccurrence['target'], { readonly kind: 'field' }>;
+
+/** The logical span of a field target: its offsets placed on the role span of its level. */
+const targetSpan = (
+  spans: readonly StructuredRoleSpan[],
+  target: FieldOccurrenceTarget,
+): StructuredRoleSpan | undefined => {
+  const start = spans.find(({ role }) => role === target.role)?.from;
+  return start === undefined ? undefined : { from: start + target.from, role: target.role, to: start + target.to };
+};
+
+/** The field occurrence's value: the leaf restricted to its span, on the axis of its level. */
+const occurrenceHolds = (
+  document: StructuredIndexDocument,
+  matched: ReadonlyMap<number, StructuredIndexMember>,
+  occurrence: CoreSearchStructuredOccurrence,
+  target: FieldOccurrenceTarget,
+  leaf: TsQueryNode,
+): boolean => {
+  if (target.level === 'product') {
+    const span = targetSpan(document.roleSpans, target);
+    return span !== undefined && evaluateTsQuery(leaf, withinSpan(document.full, span));
+  }
+  const member = matched.get(occurrence.members.from);
+  const span = member === undefined ? undefined : targetSpan(member.roleSpans, target);
+  const lexemes = member?.lexemes ?? null;
+  return span !== undefined && lexemes !== null && evaluateTsQuery(leaf, withinSpan(lexemes, span));
+};
+
+/**
+ * Slot occurrence evidence, one decision per role in `roles` order: over the field occurrences of
+ * that role on every matched path that satisfy `leaf`.
+ */
+const slotOccurrences = (
+  document: StructuredIndexDocument,
+  occurrences: readonly CoreSearchStructuredOccurrence[],
+  matchedPaths: readonly PathState[],
+  leaf: TsQueryNode,
+  roles: readonly string[],
+): readonly CoreSearchStructuredOccurrenceDecision[] => {
+  const matched = new Map(matchedPaths.map(({ member }) => [member.ordinal, member]));
+  const qualifying = occurrences.filter(
+    (occurrence) =>
+      occurrence.target.kind === 'field' && occurrenceHolds(document, matched, occurrence, occurrence.target, leaf),
+  );
+  return roles.map((role) =>
+    decideCoreSearchOccurrences(qualifying.filter(({ target }) => target.kind === 'field' && target.role === role)),
+  );
+};
+
 const edgeEvidence = (
   snapshot: StructuredScopeSnapshot,
   compiled: CompiledStructuredQuery,
-  document: StructuredIndexDocument,
+  ranked: RankedEntry,
   path: PathState,
   edge: StructuredCompiledEdge,
 ): CoreSearchStructuredSlotEvidence | undefined => {
+  const { document } = ranked.entry;
   const level = compiled.tierFormulas.findIndex((_, index) => edgeLeafHolds(edge, index, path));
   const leafIndex = edge.leaves[level] ?? null;
   const leaf = leafIndex === null ? undefined : compiled.leaves[leafIndex];
@@ -779,7 +907,11 @@ const edgeEvidence = (
     }
   }
   const roles = snapshot.profile.roles.flatMap(({ key }) => (satisfied.has(key) ? [key] : []));
-  return edge.synonym === undefined ? { mechanism, roles } : { mechanism: SYNONYM, roles, synonym: edge.synonym };
+  const evidence: CoreSearchStructuredSlotEvidence =
+    edge.synonym === undefined ? { mechanism, roles } : { mechanism: SYNONYM, roles, synonym: edge.synonym };
+  return document.occurrences === undefined
+    ? evidence
+    : { ...evidence, occurrences: slotOccurrences(document, document.occurrences, ranked.matched, leaf, roles) };
 };
 
 /** Slot evidence on the lowest-ordinal matched path that reaches the hit's best lexical level. */
@@ -811,7 +943,7 @@ const slotEvidence = (
   while (slot < slotCount) {
     const current = slot;
     const edge = usable.find((candidate) => candidate.start === current && reaches(candidate.end));
-    const found = edge === undefined ? undefined : edgeEvidence(snapshot, compiled, ranked.entry.document, path, edge);
+    const found = edge === undefined ? undefined : edgeEvidence(snapshot, compiled, ranked, path, edge);
     if (edge === undefined || found === undefined) {
       return undefined;
     }
@@ -820,6 +952,32 @@ const slotEvidence = (
   }
   return evidence;
 };
+
+/** The probed codes of the hit: product-level ones, those of matched members, all under broad compatibility. */
+const hitCodes = (compiled: CompiledStructuredQuery, ranked: RankedEntry): readonly StructuredIndexCode[] => {
+  const broad = compiled.codes?.compatibility === BROAD;
+  const matchedOrdinals = new Set(ranked.matched.map(({ member }) => member.ordinal));
+  return ranked.entry.codes.filter(({ ordinal }) => ordinal === null || broad || matchedOrdinals.has(ordinal));
+};
+
+/** Code occurrence evidence over the occurrences of the hit's probed codes. */
+const codeOccurrence = (
+  occurrences: readonly CoreSearchStructuredOccurrence[],
+  codes: readonly StructuredIndexCode[],
+): CoreSearchStructuredOccurrenceDecision =>
+  decideCoreSearchOccurrences(
+    occurrences.filter(
+      ({ target }) =>
+        target.kind === 'code' &&
+        codes.some(
+          ({ kind, state, target: codeTarget, value }) =>
+            target.code.kind === kind &&
+            target.code.state === state &&
+            target.code.target === codeTarget &&
+            target.code.value === value,
+        ),
+    ),
+  );
 
 const compareCodes = (left: StructuredIndexCode, right: StructuredIndexCode): number =>
   compareCoreSearchText(left.kind, right.kind) ||
@@ -832,24 +990,14 @@ const compareCodes = (left: StructuredIndexCode, right: StructuredIndexCode): nu
  * matched members; every probed code of the document under broad compatibility.
  */
 const codeMatches = (
-  compiled: CompiledStructuredQuery,
+  codes: readonly StructuredIndexCode[],
   ranked: RankedEntry,
 ): readonly CoreSearchStructuredCodeMatch[] => {
-  const broad = compiled.codes?.compatibility === BROAD;
   const memberKeys = new Map(ranked.entry.document.members.map(({ key, ordinal }) => [ordinal, key]));
-  const matchedOrdinals = new Set(ranked.matched.map(({ member }) => member.ordinal));
-  return ranked.entry.codes
-    .toSorted(compareCodes)
-    .flatMap(({ kind, ordinal, state, target }): readonly CoreSearchStructuredCodeMatch[] => {
-      if (ordinal === null) {
-        return [{ kind, state, target }];
-      }
-      const member = memberKeys.get(ordinal) ?? null;
-      if (!(broad || matchedOrdinals.has(ordinal))) {
-        return [];
-      }
-      return member === null ? [{ kind, state, target }] : [{ kind, member, state, target }];
-    });
+  return codes.toSorted(compareCodes).map(({ kind, ordinal, state, target }): CoreSearchStructuredCodeMatch => {
+    const member = ordinal === null ? null : (memberKeys.get(ordinal) ?? null);
+    return member === null ? { kind, state, target } : { kind, member, state, target };
+  });
 };
 
 /** The order metric under a metric order, else the metric of the first metric-range filter. */
@@ -871,15 +1019,21 @@ const hitOf = (
   request: StructuredPageWindow,
   ranked: RankedEntry,
 ): CoreSearchStructuredHit => {
+  const codes = hitCodes(compiled, ranked);
+  const { occurrences } = ranked.entry.document;
   const hit: MutableHit = {
-    codeMatches: codeMatches(compiled, ranked),
+    codeMatches: codeMatches(codes, ranked),
     document: ranked.entry.document.hit,
-    key: ranked.key,
+    key: { rowId: ranked.rowId },
     matchedMembers: ranked.matched
       .flatMap(({ member }) => (member.key === null ? [] : [member.key]))
       .slice(0, request.include.matchedMembers),
+    pinned: ranked.pinned,
     protected: ranked.protectedTier,
   };
+  if (occurrences !== undefined && codes.length > 0) {
+    hit.codeOccurrence = codeOccurrence(occurrences, codes);
+  }
   const metric = hitMetric(compiled, ranked);
   if (metric !== undefined) {
     hit.metric = metric;
@@ -904,10 +1058,14 @@ const continuationFits = (
   after.invalidationRevision === basis.invalidationRevision &&
   after.scopeId === basis.scopeId;
 
+const continuationInvalid = (): CoreSearchProjectionInvalid =>
+  new CoreSearchProjectionInvalid({ code: 'core_search_projection_invalid', reason: CONTINUATION_REASON });
+
 /**
  * One page of a structured read over a scope snapshot. `compiled` is the compiled form of
  * `request`; the request itself contributes the continuation, the page size and what to include.
- * A cursor of another basis is `CoreSearchProjectionInvalid`.
+ * A cursor of another basis, or whose anchor row is not a hit of this read, is
+ * `CoreSearchProjectionInvalid`: the client restarts.
  * Rank adjustments only reorder: membership, total and counts never depend on them.
  */
 export const evaluateStructuredPage = (
@@ -923,11 +1081,13 @@ export const evaluateStructuredPage = (
   };
   const { after } = request;
   if (after !== undefined && !continuationFits(basis, after)) {
-    return Result.fail(
-      new CoreSearchProjectionInvalid({ code: 'core_search_projection_invalid', reason: CONTINUATION_REASON }),
-    );
+    return Result.fail(continuationInvalid());
   }
-  const entries = snapshot.documents.map((document) => pathStates(document, compiled));
+  const population =
+    snapshot.visibility === undefined
+      ? snapshot.documents
+      : coreSearchStaffVisibleDocuments(snapshot.documents, snapshot.visibility, snapshot.profile);
+  const entries = population.map((document) => pathStates(document, compiled));
   const compare = keyComparison(compiled.order);
   const ranked = entries
     .flatMap((entry): readonly RankedEntry[] => {
@@ -935,7 +1095,13 @@ export const evaluateStructuredPage = (
       return matched === undefined ? [] : [rank(snapshot, compiled, { entry, matched })];
     })
     .toSorted((left, right) => compare(left.key, right.key));
-  const remaining = after === undefined ? ranked : ranked.filter(({ key }) => compare(key, after.key) > 0);
+  // The anchor is resolved in the authorized, filtered and ranked population of this read; an
+  // anchor that is gone, no longer visible or no longer matching restarts the client.
+  const anchor = after === undefined ? -1 : ranked.findIndex(({ rowId }) => rowId === after.key.rowId);
+  if (after !== undefined && anchor === -1) {
+    return Result.fail(continuationInvalid());
+  }
+  const remaining = ranked.slice(anchor + 1);
   const hits = remaining.slice(0, request.pageSize);
   const last = hits.at(-1);
   const page: MutablePage = {
@@ -944,7 +1110,7 @@ export const evaluateStructuredPage = (
     hits: hits.map((entry) => hitOf(snapshot, compiled, request, entry)),
   };
   if (last !== undefined && remaining.length > hits.length) {
-    page.next = coreSearchStructuredCursorAfter(basis, last.key);
+    page.next = coreSearchStructuredCursorAfter(basis, { rowId: last.rowId });
   }
   if (request.include.total) {
     page.total = ranked.length;

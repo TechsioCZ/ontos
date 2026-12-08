@@ -21,8 +21,8 @@ import type { PaymentTermCatalogPersistence } from '../persistence/payment-term-
 import {
   PaymentTermCatalogPersistenceConflict,
   PaymentTermCatalogPersistenceUnavailable,
-  paymentTermCatalogPersistenceForScope,
 } from '../persistence/payment-term-catalog-persistence.ts';
+import { paymentTermCatalogIndexedPersistenceForScope } from '../search/payment-term-staff-index.ts';
 import { createCorrectPaymentTermPaymentTermCatalogPaymentTermMetadataCorrectedV1OutboxMessage } from './correct-payment-term.payment-term-catalog-payment-term-metadata-corrected-v1.outbox-message.ts';
 
 export { CorrectPaymentTermPayloadSchema } from '../../shared/actions/correct-payment-term.ts';
@@ -204,5 +204,5 @@ export const correctPaymentTermAction = defineAction(
     schemaVersion: '1',
   },
   handleCorrectPaymentTerm,
-  paymentTermCatalogPersistenceForScope,
+  paymentTermCatalogIndexedPersistenceForScope,
 );

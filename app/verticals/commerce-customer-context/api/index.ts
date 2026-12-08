@@ -40,6 +40,8 @@ import {
   makeActionRuntimeLive,
   ActionAuthorizationPreflightDatabaseLive,
   ContextAccessLive,
+  CoreDatabasePool,
+  DATABASE_POOLS,
   CorePersistenceLive,
   DatabaseConfigLive,
   ActionCommitLookupLive,
@@ -72,11 +74,13 @@ import { AccessProjectionWriterLive } from '@app/core-runtime/access/intent/proj
 import { AccessWriteJournalStoreLive } from '@app/core-runtime/access/lifecycle/persistence/journal-store';
 import { AccessPortalAdmissionsLive, AccessPortalProjectionLive } from '@app/core-runtime/access/portal/runtime';
 import { loadSpiceDbConfig } from '@app/core-runtime/access/spicedb-config';
+import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
 import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
 import { Effect, HttpApiBuilder, HttpRouter, Layer } from '@modern-js/bff-effect/effect-edge';
 import type { EffectBffDefinition, EffectBffRuntime } from '@modern-js/bff-effect/effect-edge';
 import { Context, Layer as GovernedReadLayer, Logger, Option, Redacted, References, Schema, Tracer } from 'effect';
 import { CommercePortalAuthDatabaseLive } from '../src/portal-auth/persistence/portal-auth-database.ts';
+import { customerGroupStaffIndexUnit } from '../src/search/customer-group.staff-index.ts';
 import { CommercePortalAuthAuditLive } from '../src/portal-auth/audit/audit.ts';
 import { CommercePortalAuthAccountLookupLive } from '../src/portal-auth/persistence/portal-auth-account-lookup.ts';
 import { CommercePortalAuthAccountCreationReconciliationLive } from '../src/portal-auth/persistence/portal-auth-account-creation-reconciliation.ts';
@@ -383,6 +387,11 @@ import { microVerticalOperationAttributes } from '@app/shared-contracts';
 import { commerceCustomerContextApi, commerceCustomerContextOperationContexts } from '../shared/api.ts';
 import { ultramodernApiMarker, ultramodernDeliveryUnit } from '../shared/ultramodern-build.ts';
 
+/** This host's Core pool, stated once: every Core persistence layer of the host opens it. */
+const corePersistenceLive = CorePersistenceLive.pipe(
+  Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
+);
+
 const workloadRejectedProblem = () => Effect.fail(commercePortalAuthVerificationForbiddenProblem);
 const workloadUnavailableProblem = () => Effect.fail(commercePortalAuthVerificationUnavailableProblem);
 const providerInvalidProblem = () => Effect.fail(commercePortalAuthVerificationInvalidProblem);
@@ -644,7 +653,7 @@ const commercePortalAuthRealmServicesLive = Layer.mergeAll(
 ).pipe(Layer.provideMerge(commercePortalAuthLifecycleLive));
 
 const actionAuthorizationPreflightDatabaseWithCoreLive = ActionAuthorizationPreflightDatabaseLive.pipe(
-  Layer.provideMerge(CorePersistenceLive),
+  Layer.provideMerge(corePersistenceLive),
 );
 /**
  * The vertical's own governed transaction seam. The Enrollment Attempt journal is Commerce business
@@ -762,17 +771,17 @@ const runtimeObservabilityLive = Layer.mergeAll(
   Layer.effect(Tracer.Tracer, Tracer.Tracer),
   Layer.succeed(References.MinimumLogLevel, 'Info'),
 );
-const tenantModuleStateServiceLive = TenantModuleStateServiceLive.pipe(Layer.provide(CorePersistenceLive));
+const tenantModuleStateServiceLive = TenantModuleStateServiceLive.pipe(Layer.provide(corePersistenceLive));
 const moduleStateGateLive = ModuleStateGateLive.pipe(Layer.provide(tenantModuleStateServiceLive));
 const accessEnforcementLive = AccessDecisionLive.pipe(
   Layer.provideMerge(AccessEnforcementPortsLive),
   Layer.provide(TenantIntentLoaderLive),
-  Layer.provide(CorePersistenceLive),
+  Layer.provide(corePersistenceLive),
   Layer.provide(DatabaseConfigLive),
   Layer.provide(commercePortalAuthPlatformCryptoLive),
 );
 const operationalScopeResolverLive = OperationalScopeResolverLive.pipe(
-  Layer.provide(Layer.mergeAll(CorePersistenceLive, ContextAccessLive, accessEnforcementLive)),
+  Layer.provide(Layer.mergeAll(corePersistenceLive, ContextAccessLive, accessEnforcementLive)),
 );
 const moduleEntrypointGatewayLive = ModuleEntrypointGatewayLive.pipe(Layer.provide(moduleStateGateLive));
 const compositionHttpClientLive = FetchHttpClient.layer.pipe(
@@ -785,7 +794,7 @@ const activeApplicationCompositionLive = ActiveApplicationCompositionConfigLive.
 const readRuntimeCoreLive = makeReadRuntimeLive(ultramodernDeliveryUnit, commerceCustomerContextRegistration).pipe(
   Layer.provide(
     Layer.mergeAll(
-      CorePersistenceLive,
+      corePersistenceLive,
       ContextAccessLive,
       moduleEntrypointGatewayLive,
       operationalScopeResolverLive,
@@ -801,7 +810,7 @@ const readRuntimeCoreLive = makeReadRuntimeLive(ultramodernDeliveryUnit, commerc
 );
 
 const productionOwnerRuntimeServicesLive = commerceCustomerContextOwnerRuntimeServicesLive.pipe(
-  Layer.provide(Layer.mergeAll(CorePersistenceLive, ContextAccessLive)),
+  Layer.provide(Layer.mergeAll(corePersistenceLive, ContextAccessLive)),
   Layer.provide(profileReconfirmationPolicyUnavailableLive),
 );
 const productionOwnerAuthorizationOverlayLive = commerceCustomerContextOwnerAuthorizationOverlayLive.pipe(
@@ -877,6 +886,7 @@ const actionRuntimeDependenciesLive = Layer.mergeAll(
   moduleStateGateLive,
   moduleEntrypointGatewayLive,
   operationalScopeResolverLive,
+  CoreSearchStaffWritersLive(customerGroupStaffIndexUnit.writerModuleKey),
 );
 const actionRuntimeCoreLive = makeActionRuntimeLive(ultramodernDeliveryUnit, commerceCustomerContextRegistration).pipe(
   Layer.provide(
@@ -1098,7 +1108,7 @@ const accessPortalRuntimeLive = Layer.mergeAll(
     Layer.provide(Layer.mergeAll(TenantIntentLoaderLive, AccessWriteJournalStoreLive, accessProjectionCompilerLive)),
   ),
   AccessPortalAdmissionsLive,
-).pipe(Layer.provide(Layer.mergeAll(CorePersistenceLive, commercePortalAuthPlatformCryptoLive)));
+).pipe(Layer.provide(Layer.mergeAll(corePersistenceLive, commercePortalAuthPlatformCryptoLive)));
 /** The owner preflight remains an explicit input to the enrollment-aware runtime. */
 const actionRuntimeAwaitingOwnerPreflight = commerceEnrollmentActionRuntimeLive.pipe(
   Layer.provideMerge(activeApplicationCompositionLive),
@@ -1205,7 +1215,7 @@ export const commerceCustomerContextInvitationClaimPreflightLive = invitationCla
 );
 /** Reads the caller's own invocation for the customer's change lookup Read; it needs persistence only. */
 const productionActionCommitLookupLive = ActionCommitLookupLive.pipe(
-  Layer.provide(Layer.mergeAll(CorePersistenceLive, ActionRepositoryLive)),
+  Layer.provide(Layer.mergeAll(corePersistenceLive, ActionRepositoryLive)),
   Layer.provide(Layer.mergeAll(DatabaseConfigLive, commercePortalAuthPlatformCryptoLive)),
 );
 const productionActionRuntimeLive = commerceCustomerContextActionRuntime.pipe(

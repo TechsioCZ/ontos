@@ -22,7 +22,7 @@ import { Reactivity } from 'effect/reactivity';
 import { expect, it } from 'effect-rstest';
 import { parse } from 'yaml';
 
-import { makeCoreDatabase } from '../../packages/core-runtime/src/db/client.ts';
+import { makeCoreDatabase, DATABASE_POOLS } from '../../packages/core-runtime/src/db/client.ts';
 import { parseDatabaseConnectionPair } from '../../packages/core-runtime/src/db/config.ts';
 import { applicationCompositionAuthority } from '../../packages/core-runtime/src/db/schema.ts';
 import { ApplicationCompositionAuthorityError } from '../../packages/core-runtime/src/modules/application-composition-authority.ts';
@@ -179,7 +179,7 @@ it.live(
         DATABASE_ADMIN_URL: adminUrl,
         DATABASE_URL: runtimeUrl,
       });
-      const observer = yield* makeCoreDatabase(connections.admin);
+      const observer = yield* makeCoreDatabase(connections.admin, DATABASE_POOLS.operator);
       expect(yield* observer.executor.select().from(applicationCompositionAuthority)).toEqual([]);
       yield* Effect.addFinalizer(() =>
         observer.executor

@@ -1,5 +1,5 @@
 // @effect-diagnostics globalConsole:off strictEffectProvide:off -- Operator verifier is an executable boundary; expires: 2026-12-31.
-import { DatabaseConfig, loadDatabaseConnectionPair } from '@app/core-runtime';
+import { DATABASE_POOLS, DatabaseConfig, OwnerDatabasePool, loadDatabaseConnectionPair } from '@app/core-runtime';
 import { sql } from 'drizzle-orm';
 import { getTableConfig } from 'drizzle-orm/pg-core';
 import { Array as EffectArray, Effect, Layer, Order, Schema } from 'effect';
@@ -218,6 +218,7 @@ const verification = Effect.gen(function* verifyDatabase() {
 
 const runtime = CommerceMarketCatalogDatabaseLive.pipe(
   Layer.provide(Layer.effect(DatabaseConfig, loadDatabaseConnectionPair().pipe(Effect.map(({ admin }) => admin)))),
+  Layer.provide(Layer.succeed(OwnerDatabasePool, DATABASE_POOLS.operator)),
 );
 const result = await Effect.runPromise(Effect.provide(verification, runtime));
 console.log(

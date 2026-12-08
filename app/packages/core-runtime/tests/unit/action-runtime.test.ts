@@ -223,7 +223,7 @@ interface HarnessOptions {
   readonly createRecord?: ActionInvocationRecord;
   readonly expectedDeployment?: ActionRuntimeOptions['expectedDeployment'];
   readonly failCompositionAuthorityLock?: boolean;
-  readonly failTransactionTimestamp?: boolean;
+  readonly failOperationTime?: boolean;
   readonly legalEntityPermissionDecision?: PermissionDecision;
   readonly lockedModuleState?: 'active' | 'denied' | 'unavailable';
   readonly moduleState?: TenantModuleState | 'missing' | 'unavailable';
@@ -295,7 +295,7 @@ const makeHarness = Effect.fn(function* makeHarness(options: HarnessOptions = {}
   let handlerResolutionCount = 0;
   let rejectionCount = 0;
   let transitionCount = 0;
-  let transactionTimestampReadCount = 0;
+  let operationTimeReadCount = 0;
   let transactionCount = 0;
   let committedTransactionCount = 0;
   let rolledBackTransactionCount = 0;
@@ -445,6 +445,25 @@ const makeHarness = Effect.fn(function* makeHarness(options: HarnessOptions = {}
     });
   const sourceExecutionFenceAllowed = () =>
     options.readSourceExecutionFence?.() ?? options.sourceExecutionFenceOpen !== false;
+  /** The scope read-back; the governed opener's also carries the trusted operation time. */
+  const scopeReadBack = Effect.fn(function* scopeReadBack(text: string) {
+    if (text.includes('statement_timestamp()')) {
+      operationTimeReadCount += 1;
+      if (options.failOperationTime === true) {
+        return yield* new SqlError({
+          reason: new ConnectionError({ cause: new Error('statement clock unavailable') }),
+        });
+      }
+    }
+    return [
+      {
+        legal_entity_id: installedLegalEntityId,
+        operation_at: transactionOperationAt,
+        role: 'ontos_runtime',
+        tenant_id: installedTenantId,
+      },
+    ];
+  });
   const query = Effect.fn(function* executeQuery(statement: string, values: readonly unknown[]) {
     const text = statement.toLowerCase();
     if (text.includes('set_config')) {
@@ -488,7 +507,8 @@ const makeHarness = Effect.fn(function* makeHarness(options: HarnessOptions = {}
         });
       }
       compositionAuthorityLockHeld = true;
-      return [];
+      // The governed opener's fence statement also reports the isolation and the connected role.
+      return [{ isolation: options.compositionIsolation ?? 'read committed', role: 'ontos_runtime' }];
     }
     if (text.includes('application_composition_authority')) {
       const authority = options.compositionAuthority ?? {
@@ -511,22 +531,7 @@ const makeHarness = Effect.fn(function* makeHarness(options: HarnessOptions = {}
       return [{ isolation: options.compositionIsolation ?? 'read committed' }];
     }
     if (text.includes('current_setting')) {
-      return [
-        {
-          legal_entity_id: installedLegalEntityId,
-          role: 'ontos_runtime',
-          tenant_id: installedTenantId,
-        },
-      ];
-    }
-    if (text.includes('transaction_timestamp')) {
-      transactionTimestampReadCount += 1;
-      if (options.failTransactionTimestamp === true) {
-        return yield* new SqlError({
-          reason: new ConnectionError({ cause: new Error('transaction clock unavailable') }),
-        });
-      }
-      return [{ operation_at: transactionOperationAt }];
+      return yield* scopeReadBack(text);
     }
     if (text.includes('lock_access_scope_fence')) {
       return [{ state: 'Ready' }];
@@ -751,6 +756,7 @@ const makeHarness = Effect.fn(function* makeHarness(options: HarnessOptions = {}
     }),
     invocationState: () => currentInvocation,
     legalEntityChecks,
+    operationTimeReads: () => operationTimeReadCount,
     ownerPermissionChecks,
     ownerPermissionInputs,
     permissionChecks,
@@ -767,7 +773,6 @@ const makeHarness = Effect.fn(function* makeHarness(options: HarnessOptions = {}
       rolledBackTransactionCount,
     }),
     transactionSteps,
-    transactionTimestampReads: () => transactionTimestampReadCount,
   };
 });
 
@@ -1211,7 +1216,8 @@ it.effect('rejects owner transactions whose isolation could conceal a newly prom
         }),
       );
       expect(Schema.is(ActionTransactionError)(failure)).toBe(true);
-      expect(harness.compositionAuthority()).toEqual({ lockCount: 0, lockHeld: false });
+      // The opener's fence statement takes the lock and reports the isolation together; the rollback releases it.
+      expect(harness.compositionAuthority()).toEqual({ lockCount: 1, lockHeld: false });
       expect(harness.counts().lockCount).toBe(0);
       expect(harness.gateCounts().handlerResolutionCount).toBe(0);
       expect(harness.flushed).toHaveLength(0);
@@ -1249,7 +1255,8 @@ it.effect('fails closed when the database cannot acquire the composition fence',
         transport: transport('unavailable-composition-lock'),
       }),
     );
-    expect(Schema.is(ActionTransactionError)(failure)).toBe(true);
+    // An opener statement the database refuses is an unavailable operation context.
+    expect(Schema.is(OperationContextUnavailable)(failure)).toBe(true);
     expect(harness.counts().lockCount).toBe(0);
     expect(harness.gateCounts().handlerResolutionCount).toBe(0);
     expect(harness.flushed).toHaveLength(0);
@@ -1315,7 +1322,7 @@ it.effect(
     expect(Schema.is(ActionPermissionDenied)(failure)).toBe(true);
     expect(ownerInputs).toHaveLength(1);
     expect(ownerInputs[0]?.operationAt).toEqual(DateTime.makeUnsafe(Date.parse('2026-09-28T09:00:00.000Z')));
-    expect(harness.transactionTimestampReads()).toBe(1);
+    expect(harness.operationTimeReads()).toBe(1);
     expect(harness.gateCounts().handlerResolutionCount).toBe(0);
     expect(harness.counts()).toEqual({
       createCount: 1,
@@ -1331,7 +1338,7 @@ it.effect('fails closed before owner authorization when PostgreSQL cannot provid
   Effect.gen(function* transactionTimeUnavailable() {
     let overlayCalls = 0;
     const harness = yield* makeHarness({
-      failTransactionTimestamp: true,
+      failOperationTime: true,
       ownerAuthorizationOverlay: {
         authorize: () => {
           overlayCalls += 1;
@@ -1351,7 +1358,7 @@ it.effect('fails closed before owner authorization when PostgreSQL cannot provid
     expect(Schema.is(OperationContextUnavailable)(failure)).toBe(true);
     expect(overlayCalls).toBe(0);
     expect(harness.gateCounts().handlerResolutionCount).toBe(0);
-    expect(harness.transactionTimestampReads()).toBe(1);
+    expect(harness.operationTimeReads()).toBe(1);
   }),
 );
 

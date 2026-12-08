@@ -6,6 +6,7 @@ import type { ActionAuthMethod } from '../db/schema.ts';
 import { tenantModuleStateChanges, tenantModuleStates, tenants } from '../db/schema.ts';
 import type { ScopedTransactionExecutor } from '../db/scoped-transaction.ts';
 import type { CoreDatabaseExecutor } from '../db/types.ts';
+import { provisionOntosSearchStaffCorpus } from '../search/foundation/staff-provisioning.ts';
 import type { InstalledModuleCatalog } from './catalog.ts';
 import { tenantModuleIntrinsicDependencyClosure } from './module-dependency-contracts.ts';
 
@@ -398,6 +399,16 @@ export const persistTenantModuleStateChange = Effect.fn('TenantModuleStateServic
       if (updated[0] === undefined) {
         return yield* persistenceUnavailable();
       }
+    }
+
+    // Activating a contributing module provisions the tenant's OntOS Search corpus scope and the
+    // module's staff units in this same transaction (F-8), idempotently; owner writes are refused
+    // until then, never provisioned on a business write.
+    if (input.newState === 'active') {
+      yield* provisionOntosSearchStaffCorpus(transaction, {
+        registrations: input.catalog.getByModuleId(input.moduleKey)?.manifest.publicSurface.staffSearch ?? [],
+        tenantId: input.tenantId,
+      }).pipe(Effect.mapError(persistenceUnavailable));
     }
 
     return {

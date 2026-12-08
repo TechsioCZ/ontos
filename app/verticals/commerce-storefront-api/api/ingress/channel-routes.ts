@@ -8,6 +8,11 @@ import { Config, Effect, Schema, Struct } from 'effect';
  */
 interface ChannelRouteDeclaration {
   readonly channels: readonly [StorefrontChannel, ...StorefrontChannel[]];
+  /**
+   * `generated` on a route whose question is free text: the request never keeps a caller's correlation, so nothing the
+   * caller sends can travel on in a header or a log line.
+   */
+  readonly correlation?: 'generated';
   readonly form: 'customerAction' | 'customerRead' | 'publicRead';
   /**
    * The most owner attempts one request makes, where it calls a declared owner more than once, or only some of the
@@ -74,6 +79,17 @@ const storefrontPurchasingContext = 'commerce.customer-context.api.storefront-pu
 const customerPurchasingContext = 'commerce.customer-context.api.customer-purchasing-context';
 const quantityPreparation = 'commerce.catalog.api.quantity-preparation';
 const currentPricingDecision = 'commerce.pricing.api.current-pricing-decision';
+
+/**
+ * A Guest discovery read of Commerce Search (D26), B2C only: Storefront Registry admits the application first, then
+ * Commerce Search answers the whole question in one call. The question is the strict JSON body of a POST.
+ */
+const searchRead = (capability: string) => ({
+  channels: retailOnly,
+  correlation: 'generated' as const,
+  form: 'publicRead' as const,
+  ownerCalls: [currentApplication, `commerce.search.api.${capability}`] as const,
+});
 
 /*
  * The Product list scan. These are constants, not deployment configuration, because they decide what a page may reveal.
@@ -184,6 +200,9 @@ export const channelRoutes = {
   'retail-profile.address.list': retailProfileRead(addressList),
   'retail-profile.address.read': retailProfileRead(addressDetail),
   'retail-profile.read': retailProfileRead(profileRead),
+  'search.full': searchRead('storefront-search'),
+  'search.list': searchRead('storefront-product-search'),
+  'search.suggestions': searchRead('storefront-search-suggestions'),
 } as const satisfies Record<string, ChannelRouteDeclaration>;
 
 export type ChannelRouteKey = keyof typeof channelRoutes;
@@ -194,6 +213,12 @@ export const channelRouteKeys = Struct.keys(channelRoutes);
 export const channelRouteOwnerAttempts = (routeKey: ChannelRouteKey): number => {
   const { ownerAttempts, ownerCalls }: ChannelRouteDeclaration = channelRoutes[routeKey];
   return ownerAttempts ?? ownerCalls.length;
+};
+
+/** How a route's correlation is resolved: `generated` when it never keeps a caller's correlation. */
+export const channelRouteCorrelation = (routeKey: ChannelRouteKey): ChannelRouteDeclaration['correlation'] => {
+  const { correlation }: ChannelRouteDeclaration = channelRoutes[routeKey];
+  return correlation;
 };
 
 const positive = Schema.Int.check(Schema.isGreaterThan(0));

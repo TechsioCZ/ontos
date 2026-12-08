@@ -4551,6 +4551,8 @@ import { Layer } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import {
   ActiveApplicationCompositionConfigLive,
+  CoreDatabasePool,
+  DATABASE_POOLS,
   defineOutboxWorkerEntry,
   extractOutboxWorkerSubscriptions,
 } from '@app/core-runtime/outbox/worker';
@@ -4586,6 +4588,7 @@ export const outboxWorkerEntry = defineOutboxWorkerEntry({
   ).pipe(
     Layer.provide(outboxWorkerRepositoryLive),
     Layer.provide(outboxWorkerCorePersistenceLive),
+    Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.worker)),
     Layer.provide(outboxWorkerDatabaseConfigLive),
     Layer.provide(NodeCrypto.layer),
   ),
@@ -6278,6 +6281,8 @@ const typecheckGeneratedWorkspace = (fixture: Fixture): Effect.Effect<void, unkn
           ['packages/core-runtime/src/authorization', 'packages/core-runtime/src/authorization', 'dir'],
           ['packages/core-runtime/src/execution', 'packages/core-runtime/src/execution', 'dir'],
           ['packages/core-runtime/src/sdk', 'packages/core-runtime/src/sdk', 'dir'],
+          // Module manifests validate staff search registrations against the Core Search contracts.
+          ['packages/core-runtime/src/search', 'packages/core-runtime/src/search', 'dir'],
           ['packages/core-runtime/src/themes', 'packages/core-runtime/src/themes', 'dir'],
           [coreRuntimeModuleEntrypointFile, coreRuntimeModuleEntrypointFile, 'file'],
         ] as const

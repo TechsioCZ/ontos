@@ -21,7 +21,7 @@ import {
 import { expect, it } from 'effect-rstest';
 import { HttpClient, HttpClientResponse } from 'effect/http';
 
-import { CoreDatabase, makeCoreDatabase } from '../../packages/core-runtime/src/db/client.ts';
+import { CoreDatabase, makeCoreDatabase, DATABASE_POOLS } from '../../packages/core-runtime/src/db/client.ts';
 import { parseDatabaseConnectionPair } from '../../packages/core-runtime/src/db/config.ts';
 import {
   applicationCompositionAuthority,
@@ -205,7 +205,7 @@ it.live(
         DATABASE_ADMIN_URL: adminUrl,
         DATABASE_URL: runtimeUrl,
       });
-      const observer = yield* makeCoreDatabase(connections.admin);
+      const observer = yield* makeCoreDatabase(connections.admin, DATABASE_POOLS.operator);
       const existing = yield* observer.executor.select().from(applicationCompositionAuthority);
       expect(existing).toEqual([]);
       yield* Effect.addFinalizer(() =>
@@ -244,7 +244,10 @@ it.live(
         expect(yield* Ref.get(initialPointerCalls)).toBe(0);
       }
 
-      const runtime = yield* makeCoreDatabase({ ...connections.runtime, maxConnections: 1 });
+      const runtime = yield* makeCoreDatabase(connections.runtime, {
+        ...DATABASE_POOLS.ownerRequest,
+        maxConnections: 1,
+      });
       const runtimeEntered = yield* Deferred.make<boolean>();
       const releaseRuntime = yield* Deferred.make<boolean>();
       yield* Effect.addFinalizer(() => Deferred.succeed(releaseRuntime, true));

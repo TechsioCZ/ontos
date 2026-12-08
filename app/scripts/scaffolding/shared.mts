@@ -1777,8 +1777,8 @@ export const validRuntimeDeclarationViews = (
       manifest,
       `${manifestName}.publicSurface`,
       ['components', 'events', 'reports', 'resourceTypes', 'search'],
-      // `mcp` is the module's agent tool classification; it stays on the full manifest view.
-      ['businessPermissions', 'mcp'],
+      // `mcp` (agent tool classification) and `staffSearch` (staff search registrations) stay on the full manifest view.
+      ['businessPermissions', 'mcp', 'staffSearch'],
     ),
     ownerObjectView(fullRegistration, registration, declarationName, ['entrypoints', 'manifest']),
     ownerReference(ownerProperty(fullRegistration, 'manifest'), registration, `${prefix}Manifest`),

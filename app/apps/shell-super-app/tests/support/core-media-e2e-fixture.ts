@@ -9,6 +9,8 @@ import {
   parseDatabaseConfig,
   parseDatabaseConnectionPair,
   registerSystemWorkload,
+  DATABASE_POOLS,
+  CoreDatabasePool,
 } from '@app/core-runtime';
 import type { DatabaseConnectionPair } from '@app/core-runtime';
 import { AccessDecisionLive } from '@app/core-runtime/access/enforcement';
@@ -75,6 +77,7 @@ import { EMPTY_PAYLOAD_SHA256, signS3Request } from '../../../../packages/core-r
 import { deriveMediaStorageKey } from '../../../../packages/core-runtime/src/media/storage-key.ts';
 import {
   lockApplicationCompositionPublication,
+  openGovernedTransaction,
   publishApplicationCompositionAuthority,
 } from '../../../../packages/core-runtime/src/modules/application-composition-authority.ts';
 import { bindLiveAccessGate } from '../../../../packages/core-runtime/src/operations/access-gate.ts';
@@ -584,7 +587,10 @@ const openAccessGraph = (runtimeUrl: string) =>
   Effect.gen(function* openGraph() {
     const configuration = yield* loadSpiceDbConfig().pipe(Effect.orDie);
     const runtimeConfiguration = yield* parseDatabaseConfig({ DATABASE_URL: runtimeUrl }).pipe(Effect.orDie);
-    const database = CoreDatabaseLive.pipe(Layer.provide(Layer.succeed(DatabaseConfig, runtimeConfiguration)));
+    const database = CoreDatabaseLive.pipe(
+      Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
+      Layer.provide(Layer.succeed(DatabaseConfig, runtimeConfiguration)),
+    );
     const engine = Layer.effect(
       AccessProjectionCompiler,
       Effect.acquireRelease(
@@ -635,9 +641,9 @@ const openRuntimes = (platform: E2ePlatform, graph: AccessGraph) =>
       testOperationalScopeResolver,
       {
         accessDecision: boundGate,
-        lockCompositionAuthority: () => Effect.succeed([]),
         moduleEntrypointGateway: openModuleEntrypointGateway,
         moduleStateGate: openModuleStateGate,
+        openGovernedTransaction: (transaction, scope) => openGovernedTransaction(transaction, scope),
         ownerAuthorizationOverlay: ownerAllowedOverlay,
         resolveCompositionRevision: () => Effect.succeed('a'.repeat(64)),
       },
@@ -880,7 +886,10 @@ export const withMediaE2eWorld = <Value, Failure>(
       const graph = yield* openAccessGraph(runtimeUrl);
       const adminConfiguration = yield* parseDatabaseConfig({ DATABASE_URL: caseAdminUrl }).pipe(Effect.orDie);
       const adminContext = yield* Layer.build(
-        CoreDatabaseLive.pipe(Layer.provide(Layer.succeed(DatabaseConfig, adminConfiguration))),
+        CoreDatabaseLive.pipe(
+          Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.operator)),
+          Layer.provide(Layer.succeed(DatabaseConfig, adminConfiguration)),
+        ),
       );
       const composition = yield* publishComposition(
         platform,

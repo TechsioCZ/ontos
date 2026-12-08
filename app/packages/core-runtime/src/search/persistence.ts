@@ -73,22 +73,20 @@ import { coreSearchStableDigest } from './structured/contracts.ts';
 import {
   applyStructuredEntry,
   beginStructuredScope,
+  removeStructuredEntry,
+  stageStructuredPage,
+  validateStructuredPageBudget,
+  verifyStructuredScope,
+} from './structured/persistence-write.ts';
+import type { StructuredRetirement, StructuredWrite } from './structured/persistence-write.ts';
+import {
   coreSearchStructuredEnvironment,
   readPinnedStructuredScope,
   readStructuredScope,
-  removeStructuredEntry,
   resolveStructuredLexicon,
-  stageStructuredPage,
-  validateStructuredPageBudget,
   validateStructuredSlicePin,
-  verifyStructuredScope,
 } from './structured/persistence.ts';
-import type {
-  CoreSearchStructuredEnvironment,
-  StructuredRetirement,
-  StructuredScope,
-  StructuredWrite,
-} from './structured/persistence.ts';
+import type { CoreSearchStructuredEnvironment, StructuredScope } from './structured/persistence.ts';
 import type { StructuredUnitColumns } from './structured/sql/write.ts';
 import type { CoreSearchAuthorization } from './visibility.ts';
 import { searchVisibilitySql, SearchTitleEvidenceSchema } from './visibility.ts';

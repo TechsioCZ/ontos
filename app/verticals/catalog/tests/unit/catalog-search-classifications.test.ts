@@ -1,9 +1,16 @@
+import type { AssortmentProductClassificationFactsV1Schema } from '@app/catalog-selection-contracts/assortment-product-classification-v1';
 import { CATALOG_SEARCH_PARSE_OPTIONS } from '@app/catalog-selection-contracts/catalog-search-facts';
 import { CatalogSearchGrantedTextSchema } from '@app/catalog-selection-contracts/catalog-search-member';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { DateTime, Effect, Option, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
+import type {
+  AssortmentClassificationBatchObservationV1,
+  AssortmentProductClassificationBatchV1Response,
+} from '../../shared/apis/assortment-product-classification-batch-v1.ts';
+import { observeOrVerifyAssortmentProductClassificationBatchV1 } from '../../src/persistence/assortment-product-classification-batch-v1.ts';
+import type { AssortmentClassificationBatchSnapshot } from '../../src/persistence/assortment-product-classification-batch-v1.ts';
 import {
   assembleDiscoveryClassifications,
   catalogSearchClassificationStatements,
@@ -291,6 +298,151 @@ describe('Catalog discovery classification batches', () => {
       expect(depth.oversizedProductIds).toEqual(new Set([emptyProduct]));
       expect(depth.owner.has(productId)).toBe(true);
       expect(depth.owner.has(emptyProduct)).toBe(false);
+    }),
+  );
+});
+
+/** One tenant-scoped fixture, rendered into each implementation's own source shape. */
+const shared = {
+  assignments: [
+    { categoryId: first, productId },
+    { categoryId: second, productId },
+  ],
+  categories: [
+    { categoryId: root, lifecycleState: 'ACTIVE', parentCategoryId: null },
+    { categoryId: intermediate, lifecycleState: 'ACTIVE', parentCategoryId: root },
+    { categoryId: first, lifecycleState: 'ACTIVE', parentCategoryId: intermediate },
+    { categoryId: second, lifecycleState: 'ACTIVE', parentCategoryId: root },
+    { categoryId: uuid(11), lifecycleState: 'ACTIVE', parentCategoryId: null },
+  ],
+  products: [productId, emptyProduct],
+} as const;
+const categoryById = new Map(shared.categories.map((category) => [category.categoryId, category]));
+
+/** D24 source: the fence-bracketed assignment and whole-hierarchy read. */
+const d24Snapshot = (proof: Option.Option<typeof revision>): AssortmentClassificationBatchSnapshot => ({
+  assignments: Option.isSome(proof) ? shared.assignments : [],
+  categories: Option.isSome(proof) ? shared.categories : [],
+  existingProductIds: new Set(shared.products),
+  fence: proof,
+});
+
+/** D26 source: the bounded upward closure from each page assignment, as the closure statement walks it. */
+const walk = (product: string, directId: string, nodeId: string): ReturnType<typeof row>[] => {
+  const node = categoryById.get(nodeId);
+  const parentId = node?.parentCategoryId ?? null;
+  const lifecycle = node?.lifecycleState ?? null;
+  const current = { ...row(directId, nodeId, parentId, lifecycle), productId: product };
+  return lifecycle === 'ACTIVE' && parentId !== null ? [current, ...walk(product, directId, parentId)] : [current];
+};
+const d26Closure = shared.products.flatMap(
+  (product): readonly (ReturnType<typeof anchor> | ReturnType<typeof row>)[] => {
+    const directs = shared.assignments.filter((assignment) => assignment.productId === product);
+    return directs.length === 0
+      ? [anchor(product)]
+      : directs.flatMap(({ categoryId }) => walk(product, categoryId, categoryId));
+  },
+);
+
+interface CategoryRef {
+  readonly moduleId: string;
+  readonly resourceId: string;
+  readonly resourceType: string;
+  readonly tenantId: string;
+}
+interface SharedFacts {
+  readonly ancestors: readonly (readonly [string, readonly string[]])[];
+  readonly direct: readonly CategoryRef[];
+}
+const idsOf = (refs: readonly { readonly resourceId: string }[]) => refs.map(({ resourceId }) => resourceId).toSorted();
+/** Full direct refs (tenant, owner, type and ID), ordered by resource ID. */
+const refsOf = (refs: readonly CategoryRef[]) =>
+  refs
+    .map(({ moduleId, resourceId, resourceType, tenantId: refTenantId }) => ({
+      moduleId,
+      resourceId,
+      resourceType,
+      tenantId: refTenantId,
+    }))
+    .toSorted((left, right) => left.resourceId.localeCompare(right.resourceId));
+const expectedRef = (resourceId: string): CategoryRef => ({
+  moduleId: 'commerce.catalog',
+  resourceId,
+  resourceType: 'commerce.catalog.product-category',
+  tenantId,
+});
+
+const observationOf = (response: AssortmentProductClassificationBatchV1Response) =>
+  Effect.fromOption(response.operation === 'OBSERVE' ? Option.some(response.observation) : Option.none());
+
+/** D24 reports one chain per referenced category; regroup it by the direct category it originates from. */
+const d24ProductFacts = (
+  product: AssortmentClassificationBatchObservationV1['products'][number],
+): (readonly [string, SharedFacts])[] => {
+  if (product.status !== 'CLASSIFIED') {
+    return [];
+  }
+  const direct = refsOf(product.directCategories);
+  const directIds = idsOf(direct);
+  const chains = new Map(
+    product.ancestries.map(({ ancestors, categoryRef }) => [categoryRef.resourceId, idsOf(ancestors)]),
+  );
+  const originating = (ancestorId: string) => directIds.filter((id) => chains.get(id)?.includes(ancestorId) === true);
+  const ancestorIds = [...new Set(directIds.flatMap((id) => chains.get(id) ?? []))].toSorted();
+  const ancestors = ancestorIds.map((ancestorId) => [ancestorId, originating(ancestorId)] as const);
+  return [[product.productRef.resourceId, { ancestors, direct }]];
+};
+const d24Facts = (response: AssortmentProductClassificationBatchV1Response) =>
+  observationOf(response).pipe(Effect.map(({ products }) => new Map(products.flatMap(d24ProductFacts))));
+
+const d26Facts = (owner: ReadonlyMap<string, typeof AssortmentProductClassificationFactsV1Schema.Type>) =>
+  new Map(
+    [...owner].map(([id, facts]): readonly [string, SharedFacts] => [
+      id,
+      {
+        ancestors: facts.ancestors
+          .map(({ ancestorRef, viaDirectCategories }) => [ancestorRef.resourceId, idsOf(viaDirectCategories)] as const)
+          .toSorted(([left], [right]) => left.localeCompare(right)),
+        direct: refsOf(facts.directCategories),
+      },
+    ]),
+  );
+
+const observeD24 = (proof: Option.Option<typeof revision>) =>
+  observeOrVerifyAssortmentProductClassificationBatchV1(
+    { effectiveAt: at, operation: 'OBSERVE', productIds: [...shared.products] },
+    tenantId,
+    { read: () => Effect.succeed(d24Snapshot(proof)) },
+  );
+
+describe('Catalog D24 batch and D26 discovery classification share one fact set', () => {
+  it.effect('derive the same direct refs, ancestors, originating directs and fence for ACTIVE Products', () =>
+    Effect.gen(function* sameFacts() {
+      const response = yield* observeD24(Option.some(revision));
+      const observed = yield* observationOf(response);
+      const discovery = yield* assembleDiscoveryClassifications(page, fence, d26Closure);
+      expect(observed.classification).toMatchObject({ revision, state: 'PROVEN' });
+      expect(discovery.revision).toEqual(revision);
+      const owner = d26Facts(discovery.owner);
+      expect(yield* d24Facts(response)).toEqual(owner);
+      expect(owner.get(productId)).toEqual({
+        ancestors: [
+          [intermediate, [first]],
+          [root, [first, second]],
+        ],
+        direct: [expectedRef(first), expectedRef(second)],
+      });
+      expect(owner.get(emptyProduct)).toEqual({ ancestors: [], direct: [] });
+    }),
+  );
+
+  it.effect('never turns a missing fence into a proven empty classification', () =>
+    Effect.gen(function* missingFence() {
+      const observed = yield* observationOf(yield* observeD24(Option.none()));
+      expect(observed.classification).toEqual({ state: 'UNPROVEN' });
+      expect(observed.products.map(({ status }) => status)).toEqual(['UNAVAILABLE', 'UNAVAILABLE']);
+      const refused = yield* Effect.flip(assembleDiscoveryClassifications(page, [], d26Closure));
+      expect(refused.reason).toBe('MISSING_FENCE');
     }),
   );
 });

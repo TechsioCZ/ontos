@@ -16,9 +16,11 @@ import {
   findPostgresFailure,
   makeActiveApplicationCompositionService,
 } from '@app/core-runtime';
+import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
 import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
 import { computeCanonicalValueHash } from '@app/core-runtime/access/enforcement';
 import { OrganizationBusinessApplicabilityCurrentSchema } from '@app/privacy/api/organization-business-applicability';
+import { customerGroupStaffIndexUnit } from '../../src/search/customer-group.staff-index.ts';
 import { CommerceOrganizationBusinessEligibility } from '../../src/integrations/organization-business-eligibility.ts';
 import type { CommerceOrganizationBusinessRequest } from '../../src/integrations/organization-business-eligibility.ts';
 import { validateOrganizationBusinessDecision } from '../../src/integrations/organization-business-decision.ts';
@@ -705,6 +707,7 @@ const nativeFixture = Effect.fn('GroupArchive.nativeFixture')(function* nativeFi
     profileReactivationEligibilityEvaluatorFactoryLive,
     partyRegistryGuestResolverFactoryLive,
     partyRegistryRetailPartyResolverFactoryLive,
+    CoreSearchStaffWritersLive(customerGroupStaffIndexUnit.writerModuleKey),
   ).pipe(Layer.provideMerge(ContextAccessLive), Layer.provide(profileReconfirmationPolicyUnavailableLive));
   // O70: the v2 capability is scope-wide, so one principal no longer differs from another by a
   // SpiceDB tuple. The owner overlay is the per-request seam where the acting principal is known;

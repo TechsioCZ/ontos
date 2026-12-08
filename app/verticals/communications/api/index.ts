@@ -6,6 +6,8 @@ import {
 } from '../shared/ultramodern-build.ts';
 import {
   ContextAccessLive as GovernedContextAccessLive,
+  CoreDatabasePool,
+  DATABASE_POOLS,
   CorePersistenceLive as GovernedCorePersistenceLive,
   DatabaseConfigLive as GovernedDatabaseConfigLive,
   makeReadRuntimeLive as GovernedMakeReadRuntimeLive,
@@ -28,10 +30,10 @@ import { ActiveApplicationCompositionSourceLive as GovernedApplicationCompositio
 import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
 import { Effect, HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
+import { PgClient } from '@effect/sql-pg';
 import { ConfigProvider, Layer as GovernedReadLayer, Logger, References, Tracer } from 'effect';
 import { FetchHttpClient as GovernedFetchHttpClient } from 'effect/http';
 import { Reactivity } from 'effect/reactivity';
-import { CommunicationsDatabaseLive, CommunicationsPgClientLive } from '../src/database/client.ts';
 import { communicationsApi, communicationsOperationContexts } from '../shared/api.ts';
 import {
   communicationsHistoryReadPortsLive,
@@ -43,7 +45,11 @@ import { ProviderEvidenceIngestLive } from '../src/integrations/resend/resend-ev
 
 // <generated-governed-http-handler-support-imports>
 import { ActionPrincipalVerifierLive as GovernedActionPrincipalVerifierLive } from './auth/action-principal.ts';
-import { GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLive } from './auth/gateway-assertion-redemption.ts';
+import {
+  GatewayAssertionRedemptionDatabaseLive,
+  GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLive,
+  gatewayAssertionRedemptionPgClient,
+} from './auth/gateway-assertion-redemption.ts';
 // </generated-governed-http-handler-support-imports>
 
 // <generated-governed-http-handler-imports>
@@ -66,24 +72,29 @@ import { submitCommunicationRequestActionApiLive } from './submit-communication-
 import { templateRevisionListReadApiLive } from './template-revision-list-read-server.ts';
 // </generated-governed-http-handler-imports>
 
+/** This host's Core pool, stated once: every Core persistence layer of the host opens it. */
+const governedCorePersistenceLive = GovernedCorePersistenceLive.pipe(
+  GovernedReadLayer.provide(GovernedReadLayer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
+);
+
 const governedTenantModuleStateServiceLive = GovernedTenantModuleStateServiceLive.pipe(
-  GovernedReadLayer.provide(GovernedCorePersistenceLive),
+  GovernedReadLayer.provide(governedCorePersistenceLive),
 );
 const governedModuleStateGateLive = GovernedModuleStateGateLive.pipe(
   GovernedReadLayer.provide(governedTenantModuleStateServiceLive),
 );
 const governedReadRuntimeDependenciesLive = GovernedReadLayer.mergeAll(
-  GovernedCorePersistenceLive,
+  governedCorePersistenceLive,
   GovernedContextAccessLive,
   GovernedModuleEntrypointGatewayLive.pipe(GovernedReadLayer.provide(governedModuleStateGateLive)),
   GovernedOperationalScopeResolverLive.pipe(
-    GovernedReadLayer.provide(GovernedReadLayer.mergeAll(GovernedCorePersistenceLive, GovernedContextAccessLive)),
+    GovernedReadLayer.provide(GovernedReadLayer.mergeAll(governedCorePersistenceLive, GovernedContextAccessLive)),
   ),
 );
 const governedAccessEnforcementLive = GovernedAccessDecisionLive.pipe(
   GovernedReadLayer.provideMerge(GovernedAccessEnforcementPortsLive),
   GovernedReadLayer.provide(GovernedTenantIntentLoaderLive),
-  GovernedReadLayer.provide(GovernedCorePersistenceLive),
+  GovernedReadLayer.provide(governedCorePersistenceLive),
   GovernedReadLayer.provide(GovernedDatabaseConfigLive),
   GovernedReadLayer.provide(nodeCryptoLayer),
 );
@@ -167,7 +178,7 @@ const providerWebhookLive = providerWebhookApiLive.pipe(
   GovernedReadLayer.provide(ProviderEvidenceIngestLive),
   GovernedReadLayer.provide(governedActionRuntimeLive),
   GovernedReadLayer.provide(
-    SystemPrincipalContextResolverLive.pipe(GovernedReadLayer.provide(GovernedCorePersistenceLive)),
+    SystemPrincipalContextResolverLive.pipe(GovernedReadLayer.provide(governedCorePersistenceLive)),
   ),
 );
 
@@ -228,8 +239,8 @@ export const makeCommunicationsApiRuntime = (configuration?: ConfigProvider.Conf
     api: communicationsApi,
     handlers: governedReadApiHandlersLive.pipe(
       GovernedReadLayer.provide(
-        CommunicationsDatabaseLive.pipe(
-          GovernedReadLayer.provide(CommunicationsPgClientLive),
+        GatewayAssertionRedemptionDatabaseLive.pipe(
+          GovernedReadLayer.provide(PgClient.layerFrom(gatewayAssertionRedemptionPgClient)),
           GovernedReadLayer.provide(Reactivity.layer),
         ),
       ),

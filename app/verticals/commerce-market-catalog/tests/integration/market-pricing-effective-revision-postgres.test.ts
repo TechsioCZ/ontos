@@ -25,6 +25,7 @@ import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/module
 import { bindGatewayPrincipalVerifier } from '@app/gateway-principal-verifier/server';
 import { issueApiKeyGatewayContext } from '@app/shared-contracts/server/gateway-context-api-key';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
+import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
 import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
 import { testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
@@ -70,7 +71,9 @@ import { ActionPrincipalVerifierLive } from '../../api/auth/action-principal.ts'
 import {
   GatewayAssertionRedemptionDatabaseLive,
   GatewayAssertionRedemptionLive,
+  gatewayAssertionRedemptionPgClient,
 } from '../../api/auth/gateway-assertion-redemption.ts';
+import { marketsStaffIndexUnit } from '../../src/search/markets.staff-index.ts';
 import { StorefrontApplicationValidationUnavailable } from '../../src/integrations/current-storefront-application.ts';
 import { ultramodernApiMarker, ultramodernDeliveryUnit } from '../../shared/ultramodern-build.ts';
 
@@ -512,7 +515,12 @@ const makeScenario = Effect.fn('MarketRevisionNative.makeScenario')(function* ma
     authorize: (_transaction, input) => Effect.succeed(managerAdmission(input)),
   });
   // Build scoped Core clients once; retained Registry callbacks use this same live context.
-  const baseContext = yield* Layer.build(fixture.layer.pipe(Layer.provide(ownerAuthorization)));
+  const baseContext = yield* Layer.build(
+    Layer.merge(
+      fixture.layer.pipe(Layer.provide(ownerAuthorization)),
+      CoreSearchStaffWritersLive(marketsStaffIndexUnit.writerModuleKey),
+    ),
+  );
   const binding =
     shell === undefined ? undefined : yield* shell.issueAndBind(principal).pipe(Effect.provideContext(baseContext));
   const associationRuntime = yield* Effect.gen(function* verifiedAssociationContext() {
@@ -549,6 +557,8 @@ const makeScenario = Effect.fn('MarketRevisionNative.makeScenario')(function* ma
     );
     const redemptionLayer = GatewayAssertionRedemptionLive.pipe(
       Layer.provide(GatewayAssertionRedemptionDatabaseLive),
+      Layer.provide(PgClient.layerFrom(gatewayAssertionRedemptionPgClient)),
+      Layer.provide(Reactivity.layer),
       Layer.provide(databaseConfig),
     );
     const compositionSource = ActiveApplicationCompositionSourceLive.pipe(Layer.provide(FetchHttpClient.layer));

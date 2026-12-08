@@ -27,6 +27,7 @@ import { pricingPriceGroupCreatePermission } from './shared/permissions/pricing-
 import { pricingPriceGroupReadPermission } from './shared/permissions/pricing-price-group-read.ts';
 import { pricingPriceGroupRetirePermission } from './shared/permissions/pricing-price-group-retire.ts';
 import { pricingPriceGroupRevisionCreatePermission } from './shared/permissions/pricing-price-group-revision-create.ts';
+import { priceGroupStaffIndexUnit } from './src/search/price-group-staff-index.ts';
 
 export const priceGroupCatalogManifest: OntosModuleManifestInput = defineOntosModuleManifest({
   activation: {
@@ -153,6 +154,46 @@ export const priceGroupCatalogManifest: OntosModuleManifestInput = defineOntosMo
       ],
       timelines: [],
     },
+    staffSearch: [
+      // Indexed, tenant-scoped (F-8): a Price Group carries no legal entity, exactly as every Price Group
+      // read refuses one, and one access gate decides every Price Group of the Tenant; its entry holds
+      // the business code and the texts of every accepted definition revision.
+      {
+        declaration: {
+          dimensions: ['record-key'],
+          exactLookup: true,
+          fieldGrantsInexpressible: false,
+          legalEntityScope: 'forbidden',
+          searchable: true,
+        },
+        fields: {
+          body: ['description'],
+          identifiers: ['business-code'],
+          secondary: ['classification-purpose'],
+          title: 'display-name',
+        },
+        unit: priceGroupStaffIndexUnit,
+      },
+      // Nothing to search: the catalog root is the Tenant's one implicit catalog head, a revision fence
+      // with no searchable text of its own.
+      {
+        declaration: {
+          dimensions: ['record-key'],
+          exactLookup: false,
+          fieldGrantsInexpressible: false,
+          legalEntityScope: 'forbidden',
+          searchable: false,
+        },
+        fields: { body: [], identifiers: [], secondary: [], title: 'catalog-revision' },
+        unit: {
+          moduleId: priceGroupCatalogRootResourceDescriptor.owningModuleId,
+          resourceType: priceGroupCatalogRootResourceDescriptor.key,
+          writerModuleKey: priceGroupCatalogRootResourceDescriptor.owningModuleId,
+        },
+      },
+      // <generated-module-manifest-staff-search>
+      // </generated-module-manifest-staff-search>
+    ],
   },
   requirements: {
     coreCapabilities: [ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY],

@@ -7,7 +7,7 @@ import { Reactivity } from 'effect/reactivity';
 
 import type { CatalogEntry } from '../src/db/catalog.ts';
 import { compareApplicationCatalog } from '../src/db/catalog.ts';
-import { CoreDatabase, CoreDatabaseLive } from '../src/db/client.ts';
+import { CoreDatabase, CoreDatabaseLive, CoreDatabasePool, DATABASE_POOLS } from '../src/db/client.ts';
 import { DatabaseConfigLive, loadDatabaseConnectionPair } from '../src/db/config.ts';
 import {
   ASSORTMENT_REQUEST_IDENTITY,
@@ -1849,7 +1849,10 @@ const verifyDatabase = Effect.gen(function* verifyDatabaseEffect() {
   };
 });
 
-const DatabaseRuntimeLive = CoreDatabaseLive.pipe(Layer.provide(DatabaseConfigLive));
+const DatabaseRuntimeLive = CoreDatabaseLive.pipe(
+  Layer.provide(DatabaseConfigLive),
+  Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.operator)),
+);
 const result = await Effect.runPromise(
   verifyDatabase.pipe(Effect.provide(Layer.merge(Reactivity.layer, DatabaseRuntimeLive))),
 );

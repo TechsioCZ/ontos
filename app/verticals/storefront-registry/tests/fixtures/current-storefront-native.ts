@@ -1,3 +1,5 @@
+import { Reactivity } from 'effect/reactivity';
+import { PgClient } from '@effect/sql-pg';
 import { Hex } from 'effect/encoding';
 import { storefrontRegistryRegistration } from '../../vertical.registration.ts';
 import { storefrontRegistryManifest } from '../../vertical.manifest.ts';
@@ -18,6 +20,8 @@ import {
   OwnerAuthorizationOverlay,
   makeActionRuntimeLive,
   makeReadRuntimeLive,
+  DATABASE_POOLS,
+  CoreDatabasePool,
 } from '@app/core-runtime';
 import {
   AccessDecisionLive,
@@ -31,6 +35,8 @@ import {
 } from '@app/core-runtime/actions/runtime-wiring';
 import { ActiveApplicationCompositionConfigLive } from '@app/core-runtime/modules/active-application-composition';
 import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/modules/active-application-composition-source';
+import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
+import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
 import { defineEffectBff, dispatchEffectBffRequest } from '@modern-js/bff-effect/effect-edge';
 import {
   Array as EffectArray,
@@ -55,6 +61,7 @@ import { FetchHttpClient, HttpServer, HttpServerRequest, HttpServerResponse } fr
 import {
   GatewayAssertionRedemptionDatabaseLive,
   GatewayAssertionRedemptionLive,
+  gatewayAssertionRedemptionPgClient,
 } from '../../api/auth/gateway-assertion-redemption.ts';
 import { storefrontRegistryApiRuntimeFromContext } from '../../api/index.ts';
 import { storefrontRegistryApiContract } from '../../shared/api.ts';
@@ -62,6 +69,7 @@ import { ultramodernApiMarker, ultramodernDeliveryUnit } from '../../shared/ultr
 
 import type { RegisterStorefrontApplicationPayloadSchema } from '../../shared/action-contracts.ts';
 import { registerStorefrontApplicationAction } from '../../src/actions/register-storefront-application.action.ts';
+import { storefrontApplicationStaffIndexUnit } from '../../src/search/storefront-application-staff-index.ts';
 
 export class CurrentStorefrontNativeFixtureError extends Schema.TaggedError<CurrentStorefrontNativeFixtureError>()(
   'CurrentStorefrontNativeFixtureError',
@@ -113,7 +121,9 @@ export const makeCurrentStorefrontNativeFixture = Effect.fn('CurrentStorefrontNa
     const overlay = Option.isSome(inheritedOverlay)
       ? Layer.succeed(OwnerAuthorizationOverlay, inheritedOverlay.value)
       : Layer.empty;
-    const persistence = CorePersistenceLive;
+    const persistence = CorePersistenceLive.pipe(
+      Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
+    );
     const states = TenantModuleStateServiceLive.pipe(Layer.provide(persistence));
     const gate = ModuleStateGateLive.pipe(Layer.provide(states));
     const gateway = ModuleEntrypointGatewayLive.pipe(Layer.provide(gate));
@@ -149,16 +159,24 @@ export const makeCurrentStorefrontNativeFixture = Effect.fn('CurrentStorefrontNa
         Layer.provide(Layer.mergeAll(common, ActionRepositoryLive, ActionPermissionLive)),
       ),
       makeReadRuntimeLive(ultramodernDeliveryUnit, storefrontRegistryRegistration).pipe(Layer.provide(common)),
+      // The Registry's own staff writers, as its host binds them: the application's OntOS Search
+      // entry commits with it, in a Tenant whose corpus Core provisioned on module activation.
+      CoreSearchStaffWritersLive(storefrontApplicationStaffIndexUnit.writerModuleKey),
     ).pipe(Layer.provide(NodeCrypto.layer));
     const ownerContext = yield* Layer.build(runtimes).pipe(
       Effect.provideService(ConfigProvider.ConfigProvider, provider),
     );
     const actionRuntime = Context.get(ownerContext, ActionRuntime);
     const readRuntime = Context.get(ownerContext, ReadRuntime);
+    const staffWriters = Context.get(ownerContext, CoreSearchStaffWriters);
     const closed = yield* Ref.make(false);
     yield* Effect.addFinalizer(() => Ref.set(closed, true));
     const redemption = yield* Layer.build(
-      GatewayAssertionRedemptionLive.pipe(Layer.provide(GatewayAssertionRedemptionDatabaseLive)),
+      GatewayAssertionRedemptionLive.pipe(
+        Layer.provide(GatewayAssertionRedemptionDatabaseLive),
+        Layer.provide(PgClient.layerFrom(gatewayAssertionRedemptionPgClient)),
+        Layer.provide(Reactivity.layer),
+      ),
     );
     // Static imports describe the owner runtime; acquire it only after validated fixture setup.
     const runtime = yield* storefrontRegistryApiRuntimeFromContext.pipe(
@@ -216,15 +234,17 @@ export const makeCurrentStorefrontNativeFixture = Effect.fn('CurrentStorefrontNa
         if (input.storefrontAppId !== options.storefrontAppId) {
           return yield* unavailable();
         }
-        return yield* actionRuntime.runAction({
-          payload: input,
-          principal: options.principal,
-          registration: registerStorefrontApplicationAction,
-          transport: {
-            correlationId: 'registry-native-register',
-            idempotencyKey: `registry-native:${options.storefrontAppId}`,
-          },
-        });
+        return yield* actionRuntime
+          .runAction({
+            payload: input,
+            principal: options.principal,
+            registration: registerStorefrontApplicationAction,
+            transport: {
+              correlationId: 'registry-native-register',
+              idempotencyKey: `registry-native:${options.storefrontAppId}`,
+            },
+          })
+          .pipe(Effect.provideService(CoreSearchStaffWriters, staffWriters));
       }),
     });
   },

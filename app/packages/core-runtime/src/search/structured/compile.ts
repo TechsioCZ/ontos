@@ -656,19 +656,23 @@ const prefilterTooLarge = (query: TsQueryNode): boolean => {
 // Only used for measuring: every facet marker is budgeted at its maximum encoded width.
 const BUDGET_MARKER = lexemeNode('f'.repeat(STRUCTURED_MAX_FACET_MARKER_BYTES));
 
+/** The lexical prefilter, if any, AND one OR of markers per mandatory group; never empty. */
 const withMarkers = (
-  prefilter: TsQueryNode,
+  prefilter: TsQueryNode | undefined,
   groups: readonly (readonly number[])[],
   marker: (id: number) => TsQueryLexemeNode,
-): TsQueryNode =>
-  groups.length === 0
-    ? prefilter
-    : {
-        items: [prefilter, ...groups.map((ids): TsQueryNode => ({ items: ids.map(marker), kind: KIND_OR }))],
-        kind: KIND_AND,
-      };
+): TsQueryNode => {
+  const items = [
+    ...(prefilter === undefined ? [] : [prefilter]),
+    ...groups.map((ids): TsQueryNode => ({ items: ids.map(marker), kind: KIND_OR })),
+  ];
+  const [only] = items;
+  return items.length === 1 && only !== undefined ? only : { items, kind: KIND_AND };
+};
 
 type CandidatePlanParts = Pick<CompiledStructuredQuery, 'counts' | 'filters'>;
+/** What the candidate query of a read is finalized from. */
+type CandidateQueryParts = Pick<CompiledStructuredQuery, 'codes' | 'counts' | 'filters' | 'prefilter'>;
 
 /**
  * Indexes in `filters` of the `terms` filters whose facet marker every candidate must carry. The
@@ -690,30 +694,33 @@ const markerValueKeys = (parts: CandidatePlanParts): readonly (readonly string[]
   });
 
 /**
- * The candidate query the store sends to the GIN lookup: the compiled prefilter AND, for each
- * filter of `structuredMarkerFilters`, the OR of the markers of its selected values. `keyIds`
+ * The candidate query the store sends to the GIN lookup: the compiled prefilter (absent in a
+ * browse) AND, for each filter of `structuredMarkerFilters`, the OR of the markers of its selected
+ * values: an AND of OR groups, so a filtered browse reads only the entries carrying a selected
+ * value of every mandatory filter. A filter a prospective count must lift is not a group. `keyIds`
  * maps a `structuredValueKey` to the dictionary key id the scope allocated; a value without an id
  * is carried by no document of the scope, and a marker filter without any known value makes the
- * query `false`. Undefined without `lexical`: browse and code-only reads have no text prefilter.
- * The operand and storage caps are checked on this final query, with the markers the scope
- * really has, using the maximum widths of marker text and scope prefixes. Over a cap is
- * `LexicalTooComplex` (`work`) and nothing may be rendered. Unallocated values add no operands.
+ * query `false`. Undefined when nothing narrows the candidates: a browse without mandatory groups,
+ * and a code-only read, whose candidates are the probed codes. The operand and storage caps are
+ * checked on this final query, with the markers the scope really has, using the maximum widths of
+ * marker text and scope prefixes. Over a cap is `LexicalTooComplex` (`work`) and nothing may be
+ * rendered. Unallocated values add no operands.
  */
 export const finalizeStructuredPrefilter = (input: {
-  readonly compiled: Pick<CompiledStructuredQuery, 'counts' | 'filters' | 'prefilter'>;
+  readonly compiled: CandidateQueryParts;
   readonly keyIds: ReadonlyMap<string, number>;
 }): Result.Result<TsQueryNode | undefined, LexicalTooComplex> => {
   const { compiled, keyIds } = input;
   const { prefilter } = compiled;
-  if (prefilter === undefined) {
-    return Result.succeed(prefilter);
-  }
   const groups = markerValueKeys(compiled).map((valueKeys) =>
     valueKeys.flatMap((valueKey) => {
       const keyId = keyIds.get(valueKey);
       return keyId === undefined ? [] : [keyId];
     }),
   );
+  if (prefilter === undefined && (compiled.codes !== undefined || groups.length === 0)) {
+    return Result.succeed(prefilter);
+  }
   if (groups.some((markers) => markers.length === 0)) {
     return Result.succeed(FALSE_QUERY);
   }

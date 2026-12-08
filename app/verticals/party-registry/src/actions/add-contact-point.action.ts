@@ -35,6 +35,7 @@ import type {
   PartyPersistenceUnavailableError,
 } from '../../shared/domain/identity-contracts.ts';
 import { createAddContactPointPartyRegistryContactPointAddedV1OutboxMessage } from './add-contact-point.party-registry-contact-point-added-v1.outbox-message.ts';
+import { partyStaffIndexForTransaction } from '../search/party-staff-index.ts';
 
 export { AddContactPointPayloadSchema } from '../../shared/actions/add-contact-point.ts';
 export type { AddContactPointPayload } from '../../shared/actions/add-contact-point.ts';
@@ -194,11 +195,12 @@ export const addContactPointAction = defineAction(
   },
   handleAddContactPoint,
   (transaction, scope) =>
-    Effect.succeed({
+    Effect.map(partyStaffIndexForTransaction(transaction, scope), (indexParty): Services => ({
       add: (command: AddContactPointCommand) =>
         requireAdmittedPartySourceReference(transaction, scope, command.sourceReference).pipe(
           Effect.andThen(addContactPointSourceRecord(transaction, scope, command)),
+          Effect.tap(({ storedPartyRef }) => indexParty(storedPartyRef.resourceId)),
           withPartyClientSourcePrivacyRequirement('party.registry.add-contact-point'),
         ),
-    }),
+    })),
 );

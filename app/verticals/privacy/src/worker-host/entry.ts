@@ -6,6 +6,8 @@ import { Layer } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import {
   ActiveApplicationCompositionConfigLive,
+  CoreDatabasePool,
+  DATABASE_POOLS,
   defineOutboxWorkerEntry,
   extractOutboxWorkerSubscriptions,
 } from '@app/core-runtime/outbox/worker';
@@ -39,6 +41,7 @@ export const outboxWorkerEntry = defineOutboxWorkerEntry({
   ).pipe(
     Layer.provide(outboxWorkerRepositoryLive),
     Layer.provide(outboxWorkerCorePersistenceLive),
+    Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.worker)),
     Layer.provide(outboxWorkerDatabaseConfigLive),
     Layer.provide(NodeCrypto.layer),
   ),

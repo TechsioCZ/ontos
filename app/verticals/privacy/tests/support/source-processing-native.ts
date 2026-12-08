@@ -1,7 +1,7 @@
 import { PrivacySourceRecordIdentitySchema } from '@app/privacy-contracts/source-processing-identity';
 import type { PrivacySourceRecordIdentity } from '@app/privacy-contracts/source-processing-identity';
 import type { DatabaseConnectionPair } from '@app/core-runtime';
-import { configureDatabasePool } from '@app/core-runtime';
+import { configureDatabasePool, DATABASE_POOLS } from '@app/core-runtime';
 import { PgClient } from '@effect/sql-pg';
 import {
   CustomerProfileSourceRequestSchema,
@@ -674,8 +674,8 @@ const seedNativeProcessing = Effect.fn('PrivacyNativeFixture.seedSourceProcessin
       return yield* unavailable();
     }
     const [adminConfiguration, runtimeConfiguration] = yield* Effect.all([
-      configureDatabasePool(Redacted.make(admin.connectionString)),
-      configureDatabasePool(Redacted.make(runtime.connectionString)),
+      configureDatabasePool(Redacted.make(admin.connectionString), DATABASE_POOLS.operator),
+      configureDatabasePool(Redacted.make(runtime.connectionString), DATABASE_POOLS.ownerRequest),
     ]).pipe(Effect.mapError(unavailable));
     const adminClient = yield* PgClient.make({ ...adminConfiguration, maxConnections: 1 }).pipe(
       Effect.mapError(unavailable),

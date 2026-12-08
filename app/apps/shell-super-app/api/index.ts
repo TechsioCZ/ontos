@@ -39,7 +39,9 @@ import {
   makeReadRuntimeLive,
   ContextAccessLive,
   OperationalScopeResolver,
+  CoreDatabasePool,
   CorePersistenceLive,
+  DATABASE_POOLS,
   DatabaseConfigLive,
   DatabaseConfig,
   GatewayScopeGrantRegistrarLive,
@@ -103,6 +105,7 @@ import {
   Tracer,
   Logger,
 } from 'effect';
+import { Reactivity } from 'effect/reactivity';
 import { FetchHttpClient, HttpClient, HttpServerRequest } from 'effect/http';
 import { flow } from 'effect/Function';
 import type { TrustedPrincipalContext } from '@app/core-runtime/actions/principal-context';
@@ -344,14 +347,9 @@ import type {
 } from './modules/installed-module-catalog.ts';
 import { InstalledOutboxMatcherLive } from './modules/installed-outbox-matcher.ts';
 import { ShellCompositionFactoryLive } from './modules/shell-composition.ts';
-import { PartyRegistrySearchClientLive } from '@app/party-registry/apis/search/client';
+import { OntosSearchRequestRejected } from './ontos-search/contracts.ts';
+import { OntosSearchCorpusLive } from './ontos-search/corpus.ts';
 import { OntosSearchFactoryLive } from './ontos-search/service.ts';
-import {
-  OntosSearchGateway,
-  OntosSearchGatewayLive,
-  OntosSearchNativeHttpClientLive,
-} from './ontos-search/transport.ts';
-import { OntosSearchReleaseFetchLive } from './ontos-search/release-fetch.ts';
 import { CapturedShellCompositionCatalog, narrowToCapturedRelease } from './modules/captured-shell-catalog.ts';
 import { ShellGovernedReadDefinitions } from './modules/shell-governed-read-definitions.ts';
 import { makeGovernedReadHttpHandler } from '@app/core-runtime/http/governed-read';
@@ -1068,6 +1066,8 @@ const shellReadProblem = (
     Match.exhaustive,
   );
 
+const isOntosSearchRequestRejected = Schema.is(OntosSearchRequestRejected);
+
 const shellListReadProblem = (error: ReadCoreError) => {
   const mappedProblem = shellReadProblem(error);
   return Predicate.isTagged(mappedProblem, 'ShellTargetNotFoundProblem') ? shellInternalProblem() : mappedProblem;
@@ -1498,7 +1498,12 @@ const resourcesGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'resourc
           .pipe(
             Effect.provideService(CapturedShellCompositionCatalog, catalog),
             Effect.provideService(HttpClient.TracerPropagationEnabled, false),
-            Effect.catch((error) => pipe(error, shellListReadProblem, failShellProblem)),
+            // A request the module cannot answer as asked is never retried as is: 422, not 503.
+            Effect.catch((error) =>
+              failShellProblem(
+                isOntosSearchRequestRejected(error) ? shellPolicyUnprocessableProblem() : shellListReadProblem(error),
+              ),
+            ),
           );
         return yield* decodeResponse(ShellSearchResponseSchema, response, shellInternalProblem);
       }).pipe(
@@ -2539,7 +2544,11 @@ const storefrontClientTokenHandlersLive = storefrontClientTokenGroupLive.pipe(
   Layer.provide(storefrontClientTokenBoundaryLive),
 );
 
-const corePersistenceLive = CorePersistenceLive.pipe(Layer.provide(DatabaseConfigLive));
+/** The Shell's Core pool, stated once: every Core persistence layer of the Shell opens it. */
+const shellCorePersistenceLive = CorePersistenceLive.pipe(
+  Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.shellRuntime)),
+);
+const corePersistenceLive = shellCorePersistenceLive.pipe(Layer.provide(DatabaseConfigLive));
 /**
  * The five enforcement ports this composition reads its authority through (CUTOVER-PLAN §3.1).
  * They stay in the output on purpose: the Action and Read runtimes bind the same gate through
@@ -2547,7 +2556,7 @@ const corePersistenceLive = CorePersistenceLive.pipe(Layer.provide(DatabaseConfi
  */
 const accessEnforcementPortsLive = AccessEnforcementPortsLive.pipe(
   Layer.provide(TenantIntentLoaderLive),
-  Layer.provide(CorePersistenceLive),
+  Layer.provide(shellCorePersistenceLive),
   Layer.provide(DatabaseConfigLive),
   Layer.provide(ShellCryptoLive),
 );
@@ -3388,7 +3397,7 @@ const shellReadAuthorityLayerFor = (shellReadAuthority: ActiveApplicationComposi
     : Layer.succeed(ActiveApplicationCompositionService, shellReadAuthority);
 const approvedGatewayIssuerLive = GatewayIssuerLive.pipe(
   Layer.provide(approvedModuleCatalogLive),
-  Layer.provide(GatewayScopeGrantRegistrarLive),
+  Layer.provide(GatewayScopeGrantRegistrarLive.pipe(Layer.provide(Reactivity.layer))),
 );
 type ShellGatewayIssuerLayer = Layer.Layer<GatewayIssuer, Layer.Error<typeof approvedGatewayIssuerLive>>;
 
@@ -3431,7 +3440,7 @@ export const makeShellAuthenticationApiRuntime = (
   const runtimeCorePersistenceLive =
     runtimeDatabase === undefined
       ? corePersistenceLive
-      : CorePersistenceLive.pipe(Layer.provide(Layer.succeed(DatabaseConfig, runtimeDatabase.runtime)));
+      : shellCorePersistenceLive.pipe(Layer.provide(Layer.succeed(DatabaseConfig, runtimeDatabase.runtime)));
   const runtimeAuthConfigLive =
     runtimeDatabase === undefined
       ? AuthConfigLive
@@ -3528,20 +3537,14 @@ export const makeShellAuthenticationApiRuntime = (
   const identityLifecycleLayer = IdentityLifecycleLive.pipe(
     Layer.provide(Layer.mergeAll(actionRuntimeLayer, runtimeApiKeyServiceLive, runtimePrincipalResolverLive)),
   );
-  const ontosSearchGatewayLayer = OntosSearchGatewayLive.pipe(
-    Layer.provide(
-      PartyRegistrySearchClientLive.pipe(
-        Layer.provide(OntosSearchNativeHttpClientLive.pipe(Layer.provide(OntosSearchReleaseFetchLive))),
-      ),
-    ),
+  // OntOS Search reads the tenant's staff corpus in-process over the Shell's Core pool; it calls no owner.
+  const ontosSearchFactoryLayer = OntosSearchFactoryLive.pipe(
+    Layer.provide(OntosSearchCorpusLive.pipe(Layer.provide(runtimeCorePersistenceLive))),
   );
   const shellGovernedReadsLayer = Layer.unwrap(
     Effect.gen(function* composeShellGovernedReads() {
       const gatewayIssuer = yield* GatewayIssuer;
-      const gateways = resourceGateways ?? {
-        resource: unavailableResourceGateway,
-        search: yield* OntosSearchGateway,
-      };
+      const gateways = resourceGateways ?? { resource: unavailableResourceGateway };
       const issueProviderAssertion = ({
         appId,
         compositionRevision,
@@ -3572,15 +3575,10 @@ export const makeShellAuthenticationApiRuntime = (
         issueAssertion: (input: Parameters<typeof issueProviderAssertion>[0]) =>
           issueProviderAssertion(input).pipe(Effect.map(({ token }) => `Bearer ${token}`)),
       };
-      const searchAssertionIssuer = {
-        issueAssertion: (input: Parameters<typeof issueProviderAssertion>[0]) =>
-          issueProviderAssertion(input).pipe(Effect.map(({ token }) => Redacted.make(`Bearer ${token}`))),
-      };
       const definitionsLayer = createShellGovernedReadDefinitionsLayer(
         gateways,
         providerAssertionIssuer,
         scopedModuleStateFactory,
-        searchAssertionIssuer,
       );
       return Layer.unwrap(
         Effect.gen(function* makeShellHostedReadRuntime() {
@@ -3608,8 +3606,7 @@ export const makeShellAuthenticationApiRuntime = (
         contextAccessLayer,
         accessEnforcementLive,
         ShellCompositionFactoryLive,
-        OntosSearchFactoryLive,
-        ontosSearchGatewayLayer,
+        ontosSearchFactoryLayer,
         ShellResourceServicesFactoryLive,
       ),
     ),

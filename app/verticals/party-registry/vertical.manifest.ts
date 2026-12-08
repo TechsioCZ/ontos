@@ -23,6 +23,10 @@ import { personEngagementProfileResourceDescriptor } from './shared/resources/pe
 
 import { partyRegistryRuntimeManifest } from './vertical.runtime-declaration.ts';
 import { partyRegistryRegisteredWorkloadCalls } from './src/registered-workload-calls.ts';
+import {
+  partyRegistryNothingToSearch,
+  partyStaffSearchRegistration,
+} from './src/search/party-staff-search-registration.ts';
 
 export const partyRegistryManifest: OntosModuleManifestInput = defineOntosModuleManifest({
   ...partyRegistryRuntimeManifest,
@@ -87,6 +91,41 @@ export const partyRegistryManifest: OntosModuleManifestInput = defineOntosModule
         tenantPermission: 'read_party_identity',
       },
       // </generated-module-manifest-search>
+    ],
+    /*
+     * OntOS Search staff adoption (F-3, F-4, F-8), one registration per resource type. The O3
+     * index-contribution generator emits neither a unit's company scope nor a writer for a unit
+     * without a Legal Entity, so these registrations and the Party writer are owner-authored.
+     *
+     * - A Party is indexed (src/search/party-staff-index.ts). It is a tenant-wide record, so its
+     *   entries carry no Legal Entity under the `optional` scope of its LIST read (Party Search);
+     *   that read has no row selector. Its one field gate (`party.registry.party-search-identity.read`)
+     *   hides the name together with the alias names, identifiers and public contacts (O17, O25), so
+     *   all of them are text roles (title, secondary, body), never exact codes.
+     * - Every other resource type has no text of its own to search: a Counterparty, a role period
+     *   and the identifiers, contacts, aliases, merges, relationships, corrections, match decisions,
+     *   duplicate cases and engagement profiles are facts of a Party, found through the Party entry
+     *   and opened by their governed exact read where the module serves one. A Counterparty in
+     *   particular is not indexed per company: its searchable identity is its tenant-wide Party's,
+     *   and a Party change made under company A may not rewrite company B's entries (F-8), so
+     *   company entries would go stale; the Party entry finds it instead.
+     */
+    staffSearch: [
+      partyStaffSearchRegistration,
+      partyRegistryNothingToSearch(counterpartyResourceDescriptor, 'required', true),
+      partyRegistryNothingToSearch(counterpartyRolePeriodResourceDescriptor, 'optional', false),
+      partyRegistryNothingToSearch(duplicateCandidateCaseResourceDescriptor, 'optional', true),
+      partyRegistryNothingToSearch(organizationEngagementProfileResourceDescriptor, 'required', true),
+      partyRegistryNothingToSearch(partyAliasResourceDescriptor, 'optional', false),
+      partyRegistryNothingToSearch(partyContactPointResourceDescriptor, 'optional', true),
+      partyRegistryNothingToSearch(partyCorrectionResourceDescriptor, 'optional', true),
+      partyRegistryNothingToSearch(partyMatchDecisionResourceDescriptor, 'optional', true),
+      partyRegistryNothingToSearch(partyMergeResourceDescriptor, 'optional', false),
+      partyRegistryNothingToSearch(partyOfficialIdentifierResourceDescriptor, 'optional', true),
+      partyRegistryNothingToSearch(partyRelationshipResourceDescriptor, 'optional', true),
+      partyRegistryNothingToSearch(personEngagementProfileResourceDescriptor, 'required', true),
+      // <generated-module-manifest-staff-search>
+      // </generated-module-manifest-staff-search>
     ],
   },
   registeredWorkloadCalls: partyRegistryRegisteredWorkloadCalls,

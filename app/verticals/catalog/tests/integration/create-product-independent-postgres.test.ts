@@ -1,3 +1,4 @@
+import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
 import { PgClient } from '@effect/sql-pg';
 import { Reactivity } from 'effect/reactivity';
 import { generateKeyPairSync, sign } from 'node:crypto';
@@ -114,6 +115,7 @@ import {
   productVariants,
   products,
 } from '../../src/database/schema.ts';
+import { catalogProductStaffUnit } from '../../src/search/catalog-staff-index.ts';
 
 const nativeServices = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
@@ -189,7 +191,11 @@ it.live(
       // The one access gate this suite scripts (the native database carries no v2 access intent and
       // reaches no engine), plus the per-principal refusal it names (see `live-access-authority`).
       const deniedAccess = createCatalogDeniedAccess();
-      const accessLayer = fixture.layer.pipe(Layer.provide(deniedAccess.layer));
+      const accessLayer = fixture.layer.pipe(
+        Layer.provide(deniedAccess.layer),
+        // The Catalog Product Actions write their OntOS Search staff entries through these writers.
+        Layer.provideMerge(CoreSearchStaffWritersLive(catalogProductStaffUnit.writerModuleKey)),
+      );
       const permissions = yield* makeContextPermissionRelationshipMutationLive();
       const principal = { principalId: fixture.manager.principalId, tenantId };
       const targets = [

@@ -1,12 +1,10 @@
-import { CoreSearchResourceRefSchema } from '@app/core-runtime';
 import type { CoreSearchCompleteSetReadService } from '@app/core-runtime/search/retrieval/complete-set-read';
 import {
+  RetrievalMergedHitSchema,
   RetrievalRequestSchema,
-  RetrievalSourceBasisSchema,
   CURRENT_EXACT_CODE,
   EXACT_PUBLIC_TITLE,
   HISTORICAL_CODE,
-  OWNER_SOURCE,
 } from '@app/core-runtime/search/retrieval/contracts';
 import { coreSearchStableDigest, coreSearchStableJson } from '@app/core-runtime/search/structured/contracts';
 import type { CoreSearchStructuredHit } from '@app/core-runtime/search/structured/contracts';
@@ -17,8 +15,6 @@ import { DiscoveryProductHitSchema, discoveryTargetHint } from '../../shared/dom
 import { CommerceSearchCatalogTargetSchema } from '../../shared/domain/target-hint.ts';
 import { MatchReasonSchema } from '../../shared/domain/match-reasons.ts';
 import { facetKeyOf, facetTermOf } from '../facets/model.ts';
-import { decodeDiscoveryMatchSources } from '../projection/document/build.ts';
-import { discoveryIndexedCode } from '../projection/document/members.ts';
 import { buildCoreQuery } from './core-query.ts';
 import {
   CompleteListingPlanner,
@@ -29,11 +25,11 @@ import {
 import type { DiscoveryQueryInput, runDiscoveryQuery } from './discovery-pipeline.ts';
 import {
   discoveryRefKey,
-  structuredCodeTarget,
+  structuredHitObservations,
   structuredMatchEvidence,
   toPublicMatchEvidence,
 } from './j-consumer/evidence.ts';
-import type { PublicMatchGrant, StructuredSourceWitness } from './j-consumer/evidence.ts';
+import type { PublicMatchGrant } from './j-consumer/evidence.ts';
 import { commerceCompleteSetRead } from './j-consumer/complete-read.ts';
 import type { SealedCompleteListing } from './j-consumer/complete-read.ts';
 import { commerceDiscoveryOperation } from './j-consumer/plan.ts';
@@ -45,172 +41,19 @@ import { QUERY_PARSE_OPTIONS, decodeListing } from './request.ts';
 import type { DiscoveryIntent, ListingRequestSchema } from './request.ts';
 
 export const productGroup = 'PRODUCTS';
-const displayUse = 'DISPLAY';
-const matchUse = 'MATCH';
-const nonlinguistic = 'und';
 const decodeReason = Schema.decodeUnknownOption(MatchReasonSchema, QUERY_PARSE_OPTIONS);
 const decodeHit = Schema.decodeUnknownEffect(DiscoveryProductHitSchema, QUERY_PARSE_OPTIONS);
 
 type Observation = ReturnType<typeof readVerifiedDiscoveryPage>;
-const decodeRef = Schema.decodeUnknownOption(CoreSearchResourceRefSchema);
-const decodeRepresentationId = Schema.decodeUnknownOption(RetrievalSourceBasisSchema.fields.representationId);
-const decodeReleasedTarget = Schema.decodeUnknownOption(Schema.Struct({ target: CommerceSearchCatalogTargetSchema }));
-const decodeRevision = Schema.decodeUnknownOption(RetrievalSourceBasisSchema.fields.revision);
-type Sources = NonNullable<ReturnType<typeof decodeDiscoveryMatchSources>>;
-type TextSource = Sources['fields'][number];
-type CodeSource = Sources['codes'][number];
+// Projects the released target out of a public explanation entry; the entry's other keys are its own.
+const decodeReleasedTarget = Schema.decodeUnknownOption(Schema.Struct({ target: CommerceSearchCatalogTargetSchema }), {
+  onExcessProperty: 'ignore',
+});
+const decodeRevision = Schema.decodeUnknownOption(RetrievalMergedHitSchema.fields.revision, QUERY_PARSE_OPTIONS);
 
-const sourceBasis = (
-  ref: StructuredSourceWitness['productRef'],
-  revision: number,
-  field: string,
-  locale: string,
-  definition?: TextSource['definition'],
-): Option.Option<StructuredSourceWitness['basis']> => {
-  const parsed = decodeRevision(String(revision));
-  const id = decodeRepresentationId(
-    definition === undefined
-      ? `${discoveryRefKey(ref)}:${field}`
-      : coreSearchStableDigest([ref, field, definition.ref]),
-  );
-  if (Option.isNone(parsed) || Option.isNone(id)) {
-    return Option.none();
-  }
-  return Option.some({
-    field,
-    locale,
-    origin: OWNER_SOURCE,
-    ref,
-    representationId: id.value,
-    representationRevision: parsed.value,
-    revision: parsed.value,
-    use: matchUse,
-  });
-};
-
-const textAllows = (source: TextSource, use: typeof displayUse | typeof matchUse) =>
-  source.sourceUses?.includes(use) === true &&
-  (source.labelUses === undefined || source.labelUses.includes(use)) &&
-  (source.assignment === undefined || source.assignment.uses.includes(use)) &&
-  (source.categoryPath === undefined || source.categoryPath.via.every(({ uses }) => uses.includes(use)));
-
-type CodeBinding = NonNullable<ReturnType<typeof structuredCodeTarget>>;
-interface MatchObservation {
-  readonly binding?: CodeBinding;
-  readonly display: boolean;
-  readonly locus: { readonly level?: 'member'; readonly variantRef?: NonNullable<TextSource['member']>['ref'] };
-  readonly witness: StructuredSourceWitness;
-}
-
-const memberLocus = (member: TextSource['member']): MatchObservation['locus'] => {
-  if (member === undefined) {
-    return {};
-  }
-  return member.identityUses.includes(displayUse) ? { variantRef: member.ref } : { level: 'member' };
-};
-
-const lexicalObservations = (
-  hit: CoreSearchStructuredHit,
-  sources: Sources,
-  memberLimit?: number,
-): readonly Option.Option<MatchObservation>[] => {
-  const matched = new Set(hit.matchedMembers);
-  const exhaustive = memberLimit !== undefined && hit.matchedMembers.length < memberLimit;
-  return (hit.slots ?? []).flatMap(({ roles }, slot) =>
-    roles.map((role): Option.Option<MatchObservation> => {
-      // Slot roles identify a path, not which qualifying member supplied it.
-      const [source, other] = sources.fields.filter(
-        (entry) => entry.role === role && (entry.member === undefined || !exhaustive || matched.has(entry.member.key)),
-      );
-      if (source === undefined || other !== undefined || !textAllows(source, matchUse)) {
-        return Option.none();
-      }
-      const owner = decodeRef(source.ownerRef);
-      const subject = decodeRef(source.member?.ref ?? hit.document.ref);
-      const basis = Option.isNone(owner)
-        ? Option.none()
-        : sourceBasis(
-            owner.value,
-            source.revision,
-            source.field.kind,
-            source.locale ?? nonlinguistic,
-            source.definition,
-          );
-      if (Option.isNone(basis) || Option.isNone(subject)) {
-        return Option.none();
-      }
-      return Option.some({
-        display: textAllows(source, displayUse),
-        locus: memberLocus(source.member),
-        witness: {
-          basis: basis.value,
-          coherentSubject: subject.value,
-          documentRevision: sources.sourceRevision,
-          match: { kind: 'lexical', role, slot },
-          productRef: hit.document.ref,
-        },
-      });
-    }),
-  );
-};
-
-const matchesCode = (source: CodeSource, actual: CoreSearchStructuredHit['codeMatches'][number]) => {
-  const indexed = discoveryIndexedCode(source);
-  return (
-    indexed !== undefined &&
-    indexed.kind === actual.kind &&
-    indexed.member === actual.member &&
-    indexed.state === actual.state &&
-    indexed.target === actual.target
-  );
-};
-
-const codeObservations = (hit: CoreSearchStructuredHit, sources: Sources): readonly Option.Option<MatchObservation>[] =>
-  hit.codeMatches.map((code): Option.Option<MatchObservation> => {
-    const [source, other] = sources.codes.filter((entry) => matchesCode(entry, code));
-    const binding = structuredCodeTarget(code);
-    if (source === undefined || other !== undefined || binding === undefined) {
-      return Option.none();
-    }
-    const uses = new Set(source.code.uses);
-    if (!uses.has(matchUse)) {
-      return Option.none();
-    }
-    const owner = decodeRef(binding.attributedRef);
-    const subject = decodeRef(source.member.ref);
-    const basis = Option.isNone(owner)
-      ? Option.none()
-      : sourceBasis(owner.value, source.code.sourceRevision, code.kind, nonlinguistic);
-    if (Option.isNone(basis) || Option.isNone(subject) || Option.isNone(owner)) {
-      return Option.none();
-    }
-    return Option.some({
-      binding,
-      display: uses.has(displayUse),
-      locus: {},
-      witness: {
-        basis: basis.value,
-        coherentSubject: subject.value,
-        documentRevision: sources.sourceRevision,
-        match: { attributedRef: owner.value, code, kind: 'code' },
-        productRef: hit.document.ref,
-      },
-    });
-  });
-
-const observedSources = (hit: CoreSearchStructuredHit, memberLimit?: number) => {
-  const sources = decodeDiscoveryMatchSources(hit.document);
-  return sources === undefined
-    ? Option.none()
-    : Option.some([...lexicalObservations(hit, sources, memberLimit), ...codeObservations(hit, sources)]);
-};
-
-export const publicReasons = (hit: CoreSearchStructuredHit, slots: readonly string[], memberLimit?: number) => {
-  const observations = observedSources(hit, memberLimit);
-  if (Option.isNone(observations)) {
-    return { reasons: [], undisclosed: true };
-  }
-  const choices = observations.value.map((observation) => {
+/** Public reasons of one page row from the occurrence evidence Core decided for it. */
+export const publicReasons = (hit: CoreSearchStructuredHit, slots: readonly string[]) => {
+  const choices = structuredHitObservations(hit).map((observation) => {
     if (Option.isNone(observation) || !observation.value.display) {
       return Option.none();
     }
@@ -274,17 +117,15 @@ export const publicReasons = (hit: CoreSearchStructuredHit, slots: readonly stri
 
 export const assembleProducts: (
   observation: Observation,
-  memberLimit?: number,
 ) => Effect.Effect<readonly (typeof DiscoveryProductHitSchema.Type)[], Unavailable> = Effect.fnUntraced(
   function* assembleProducts(
     observation: Observation,
-    memberLimit?: number,
   ): Effect.fn.Return<readonly (typeof DiscoveryProductHitSchema.Type)[], Unavailable> {
     const slots = observation.slots.map(({ id }) => id);
     const products = yield* Effect.forEach(
       observation.page.hits,
       (hit) => {
-        const { reasons, undisclosed } = publicReasons(hit, slots, memberLimit);
+        const { reasons, undisclosed } = publicReasons(hit, slots);
         // Under broad compatibility an exact-code witness can be outside the filtered member set.
         const competingMember = hit.codeMatches.some(({ member }) => hit.matchedMembers.some((key) => key !== member));
         const targetHint = undisclosed || competingMember ? undefined : discoveryTargetHint(reasons);
@@ -313,36 +154,24 @@ export const ensureGroupRelease: (observation: Observation) => Effect.Effect<voi
 );
 
 type VerifiedPage = Parameters<typeof readVerifiedDiscoveryPage>[0];
-interface ListingObservation {
-  readonly memberLimit?: number;
-  readonly observation: Observation;
-}
 
-// Only the listing operation pairs a verified page with its actual request limit.
+// Only the complete listing operation mints a root page for the internal composition.
 const completeListingPageMint = Symbol('complete listing page mint');
 
 class CompleteListingPage {
   readonly #page: VerifiedPage;
-  readonly #memberLimit: number | undefined;
 
-  constructor(mint: typeof completeListingPageMint, page: VerifiedPage, memberLimit: number | undefined) {
+  constructor(mint: typeof completeListingPageMint, page: VerifiedPage) {
     assert.ok(mint === completeListingPageMint);
     this.#page = page;
-    this.#memberLimit = memberLimit;
   }
 
   get verifiedPage(): VerifiedPage {
     return this.#page;
   }
 
-  static readonly read = (page: CompleteListingPage | VerifiedPage): ListingObservation => {
-    if (!(#page in page)) {
-      return { observation: readVerifiedDiscoveryPage(page) };
-    }
-    const observation = readVerifiedDiscoveryPage(page.#page);
-    const memberLimit = page.#memberLimit;
-    return memberLimit === undefined ? { observation } : { memberLimit, observation };
-  };
+  static readonly read = (page: CompleteListingPage | VerifiedPage): Observation =>
+    readVerifiedDiscoveryPage(#page in page ? page.#page : page);
 }
 
 const readCompleteListingPage = CompleteListingPage.read;
@@ -375,7 +204,7 @@ export const readListingClassificationRoot: (
   input: ListingClassificationInput,
 ) => Effect.Effect<ListingClassificationRoot | typeof noClassification> = Effect.fnUntraced(
   function* readRoot(page, input) {
-    const { memberLimit, observation } = readCompleteListingPage(page);
+    const observation = readCompleteListingPage(page);
     const { authority, coreScopeId, members, scope } = input;
     const complete = observation.completeInput;
     const { guest } = observation.evidence;
@@ -396,12 +225,9 @@ export const readListingClassificationRoot: (
     ) {
       return noClassification;
     }
-    const witnesses = observation.page.hits.map((hit) => {
-      const sources = observedSources(hit, memberLimit);
-      return Option.isNone(sources)
-        ? []
-        : sources.value.flatMap((source) => (Option.isNone(source) ? [] : [source.value.witness]));
-    });
+    const witnesses = observation.page.hits.map((hit) =>
+      structuredHitObservations(hit).flatMap((source) => (Option.isNone(source) ? [] : [source.value.witness])),
+    );
     const reader = yield* commerceCompleteSetRead(
       {
         read: (readScope, request) =>
@@ -573,7 +399,7 @@ export const runCompleteListingPage: <E, R>(
     if (observation.completeInput === undefined) {
       return yield* unavailableCoreQuery();
     }
-    return new CompleteListingPage(completeListingPageMint, result.verifiedPage, input.include.matchedMembers);
+    return new CompleteListingPage(completeListingPageMint, result.verifiedPage);
   },
 );
 
@@ -604,7 +430,7 @@ export const runProductListing: <E, R>(
       return yield* mapDiscoveryOutcome(intent, result);
     }
     const observation = readVerifiedDiscoveryPage(result.verifiedPage);
-    const hits = yield* assembleProducts(observation, input.include.matchedMembers);
+    const hits = yield* assembleProducts(observation);
     const outcome = {
       appliedSort: intent.sort ?? binding.configuration.options.defaultSort ?? RELEVANCE,
       kind: intent.kind,

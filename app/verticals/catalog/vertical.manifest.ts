@@ -20,6 +20,16 @@ import { variantResourceDescriptor } from './shared/resources/variant.ts';
 import { catalogMcpContribution } from './shared/mcp/contribution.ts';
 import { catalogRuntimeManifest } from './vertical.runtime-declaration.ts';
 
+/** The Catalog module: its manifest identity and the writer of its staff search units. */
+const catalogModuleId = 'commerce.catalog';
+const recordKeyDimension = 'record-key';
+/** A Catalog record: a Tenant record without a legal entity, listed by its record key. */
+const catalogTenantRecord = [recordKeyDimension] as const;
+/** A Catalog record no governed staff read returns: Core Access declares no staff visibility for it. */
+const catalogUnreadRecord = ['no-governed-staff-read', recordKeyDimension] as const;
+/** A Brand: a Tenant record that every legal entity of the Tenant reads in its own company scope. */
+const catalogCompanyReadTenantRecord = ['every-legal-entity', 'legal-entity', recordKeyDimension] as const;
+
 export const catalogManifest: OntosModuleManifestInput = defineOntosModuleManifest({
   ...catalogRuntimeManifest,
   activation: {
@@ -63,6 +73,163 @@ export const catalogManifest: OntosModuleManifestInput = defineOntosModuleManife
     search: [
       // <generated-module-manifest-search>
       // </generated-module-manifest-search>
+    ],
+    /*
+     * OntOS Search adoption (F-3, F-4, F-8). Catalog records belong to their Tenant and no legal
+     * entity, so the Catalog units are tenant-scoped (`legalEntityScope: 'forbidden'`) and their
+     * entries name no legal entity.
+     * - Product and Product Category are indexed: their staff reads (product-detail,
+     *   product-category-history) are tenant-wide with no row selector, and every Action that
+     *   changes a Product's name, description or lifecycle, or a Category's name, place or
+     *   lifecycle, writes the entry in its own transaction (`src/search/catalog-staff-writes.ts`).
+     * - Brand is exact-lookup only (brand-history): its reads require a company scope although a
+     *   Brand belongs to no company, so every legal entity of the Tenant reads it and no entry can
+     *   name the one company it belongs to.
+     * - Variant and Package Definition are read exactly by reference (variant-history,
+     *   package-definition-history) and found through their Product; they have no text of their own.
+     * - Attribute Definition, Controlled Attribute Value, Product Type and Product Unit are blocked:
+     *   no governed staff read returns one of them, so Core Access declares no visibility to index.
+     * The Catalog root is the Tenant's container and the Configuration Unit descriptor key is not a
+     * resource of its own; neither is a searchable record.
+     */
+    staffSearch: [
+      // <generated-module-manifest-staff-search>
+      {
+        declaration: {
+          dimensions: [...catalogUnreadRecord],
+          exactLookup: false,
+          fieldGrantsInexpressible: false,
+          legalEntityScope: 'forbidden',
+          searchable: true,
+        },
+        fields: { body: [], identifiers: [], secondary: [], title: 'name' },
+        unit: {
+          moduleId: catalogModuleId,
+          resourceType: 'commerce.catalog.attribute-definition',
+          writerModuleKey: catalogModuleId,
+        },
+      },
+      {
+        declaration: {
+          dimensions: [...catalogCompanyReadTenantRecord],
+          exactLookup: true,
+          fieldGrantsInexpressible: false,
+          legalEntityScope: 'required',
+          searchable: true,
+        },
+        fields: { body: [], identifiers: [], secondary: ['lifecycle-state'], title: 'name' },
+        unit: {
+          moduleId: catalogModuleId,
+          resourceType: 'commerce.catalog.brand',
+          writerModuleKey: catalogModuleId,
+        },
+      },
+      {
+        declaration: {
+          dimensions: [...catalogUnreadRecord],
+          exactLookup: false,
+          fieldGrantsInexpressible: false,
+          legalEntityScope: 'forbidden',
+          searchable: true,
+        },
+        fields: { body: [], identifiers: [], secondary: [], title: 'name' },
+        unit: {
+          moduleId: catalogModuleId,
+          resourceType: 'commerce.catalog.controlled-attribute-value',
+          writerModuleKey: catalogModuleId,
+        },
+      },
+      {
+        declaration: {
+          dimensions: [...catalogTenantRecord],
+          exactLookup: true,
+          fieldGrantsInexpressible: false,
+          legalEntityScope: 'forbidden',
+          searchable: false,
+        },
+        fields: { body: [], identifiers: [], secondary: [], title: 'amount' },
+        unit: {
+          moduleId: catalogModuleId,
+          resourceType: 'commerce.catalog.package-definition',
+          writerModuleKey: catalogModuleId,
+        },
+      },
+      {
+        declaration: {
+          dimensions: [...catalogTenantRecord],
+          exactLookup: true,
+          fieldGrantsInexpressible: false,
+          legalEntityScope: 'forbidden',
+          searchable: true,
+        },
+        fields: { body: ['description'], identifiers: [], secondary: [], title: 'name' },
+        unit: {
+          moduleId: catalogModuleId,
+          resourceType: 'commerce.catalog.product',
+          writerModuleKey: catalogModuleId,
+        },
+      },
+      {
+        declaration: {
+          dimensions: [...catalogTenantRecord],
+          exactLookup: true,
+          fieldGrantsInexpressible: false,
+          legalEntityScope: 'forbidden',
+          searchable: true,
+        },
+        fields: { body: [], identifiers: [], secondary: [], title: 'name' },
+        unit: {
+          moduleId: catalogModuleId,
+          resourceType: 'commerce.catalog.product-category',
+          writerModuleKey: catalogModuleId,
+        },
+      },
+      {
+        declaration: {
+          dimensions: [...catalogUnreadRecord],
+          exactLookup: false,
+          fieldGrantsInexpressible: false,
+          legalEntityScope: 'forbidden',
+          searchable: true,
+        },
+        fields: { body: [], identifiers: [], secondary: [], title: 'name' },
+        unit: {
+          moduleId: catalogModuleId,
+          resourceType: 'commerce.catalog.product-type',
+          writerModuleKey: catalogModuleId,
+        },
+      },
+      {
+        declaration: {
+          dimensions: [...catalogUnreadRecord],
+          exactLookup: false,
+          fieldGrantsInexpressible: false,
+          legalEntityScope: 'forbidden',
+          searchable: true,
+        },
+        fields: { body: [], identifiers: ['unit-code'], secondary: [], title: 'label' },
+        unit: {
+          moduleId: catalogModuleId,
+          resourceType: 'commerce.catalog.product-unit',
+          writerModuleKey: catalogModuleId,
+        },
+      },
+      {
+        declaration: {
+          dimensions: [...catalogTenantRecord],
+          exactLookup: true,
+          fieldGrantsInexpressible: false,
+          legalEntityScope: 'forbidden',
+          searchable: false,
+        },
+        fields: { body: [], identifiers: [], secondary: [], title: 'name' },
+        unit: {
+          moduleId: catalogModuleId,
+          resourceType: 'commerce.catalog.variant',
+          writerModuleKey: catalogModuleId,
+        },
+      },
+      // </generated-module-manifest-staff-search>
     ],
   },
 });

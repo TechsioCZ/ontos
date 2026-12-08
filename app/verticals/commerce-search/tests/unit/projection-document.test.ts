@@ -10,12 +10,15 @@ import type { CoreSearchProjectionHit } from '@app/core-runtime';
 import { LexicalScopeSchema } from '@app/core-runtime/search/lexical/contracts';
 import {
   CoreSearchStructuredProfileSchema,
-  compareCoreSearchText,
   coreSearchStableJson,
   coreSearchStructuredDocumentViolation,
   coreSearchStructuredProfileFingerprint,
 } from '@app/core-runtime/search/structured/contracts';
-import { Array as Arr, Effect, Schema } from 'effect';
+import type {
+  CoreSearchStructuredDocument,
+  CoreSearchStructuredOccurrence,
+} from '@app/core-runtime/search/structured/contracts';
+import { Effect, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { discoveryFieldRole } from '../../src/configuration/policy/profile.ts';
@@ -23,9 +26,9 @@ import { facetKeyOf, facetTermOf } from '../../src/facets/model.ts';
 import {
   buildDiscoveryDocument,
   decodeDiscoveryDirectCategoryIds,
-  decodeDiscoveryMatchSources,
   discoveryDocumentDigest,
 } from '../../src/projection/document/build.ts';
+import { decodeDiscoveryCodeMatch, decodeDiscoveryOccurrence } from '../../src/projection/document/evidence.ts';
 
 const tenantId = 'ab111111-1111-4111-8111-111111111111';
 const ref = <const Kind extends string>(kind: Kind, digit: string) => ({
@@ -97,7 +100,7 @@ const makeProfile = (keys: readonly string[], language = 'cs') =>
   Schema.decodeUnknownSync(CoreSearchStructuredProfileSchema, { onExcessProperty: 'error' })({
     analyzer: { kind: 'none' },
     exactTitle: true,
-    formatVersion: 1,
+    formatVersion: 2,
     language,
     metrics: ['price'],
     roles: keys.map((key) => ({ key, typo: false, weightClass: 'A' })),
@@ -142,6 +145,41 @@ const input = {
   lexicalAttributeRefs: [],
   projectionVersion: '1',
   row: candidate,
+};
+
+type Field = CoreSearchStructuredDocument['fields'][number];
+type Code = CoreSearchStructuredDocument['codes'][number];
+const memberKey = `display/${catalogSearchRefKey(variantRef)}`;
+const variantFact = (kind: string, definition = definitionRef) =>
+  `${kind}/commerce.catalog.variant/${variantRef.resourceId}/${definition.resourceId}`;
+const codeFact = (tag: string, reason: '0' | '1') =>
+  `${tag}/commerce.catalog.variant/${variantRef.resourceId}/${reason}`;
+const textOf = (fields: readonly Field[] | undefined) => fields?.map(({ role, text }) => ({ role, text }));
+
+/** The occurrence Core keeps of a field value of the only member (or of the Product level). */
+const fieldOccurrence = (field: Field, level: 'member' | 'product'): CoreSearchStructuredOccurrence | undefined =>
+  field.source === undefined
+    ? undefined
+    : {
+        ...field.source,
+        members: { from: 0, to: 0 },
+        target: { from: 0, kind: 'field', level, role: field.role, to: 0, value: 0 },
+      };
+const codeOccurrence = ({ kind, source, state, target, value }: Code): CoreSearchStructuredOccurrence | undefined =>
+  source === undefined
+    ? undefined
+    : { ...source, members: { from: 0, to: 0 }, target: { code: { kind, state, target, value }, kind: 'code' } };
+const decodeField = (field: Field | undefined, level: 'member' | 'product') => {
+  const occurrence = field === undefined ? undefined : fieldOccurrence(field, level);
+  return occurrence === undefined
+    ? undefined
+    : Option.getOrUndefined(decodeDiscoveryOccurrence(occurrence, productRef));
+};
+const decodeCode = (code: Code | undefined) => {
+  const occurrence = code === undefined ? undefined : codeOccurrence(code);
+  return occurrence === undefined
+    ? undefined
+    : Option.getOrUndefined(decodeDiscoveryOccurrence(occurrence, productRef));
 };
 
 it.effect('indexes only positively covered candidates from matching PAGE and PATCH receipts', () =>
@@ -205,20 +243,48 @@ it.effect('keeps match and facet uses independent and retains exact code attribu
         values: [{ kind: 'term', value: facetTermOf({ kind: 'text', text: 'red' }) }],
       },
     ]);
-    expect(structured?.members[0]?.fields).toEqual([{ role: 'v', text: 'blue' }]);
-    const sources = document === null ? undefined : decodeDiscoveryMatchSources(document);
-    expect(sources?.fields.find(({ role }) => role === 'v')).toMatchObject({
-      definition: { ref: definitionRef, revision: 1 },
-      member: { identityUses: ['DISPLAY'], ref: variantRef },
+    expect(structured?.members[0]?.fields).toEqual([
+      {
+        role: 'v',
+        source: {
+          fact: variantFact('VARIANT_AXIS_VALUE'),
+          grants: { display: false, match: true },
+          locus: memberKey,
+          revision: '1',
+        },
+        text: 'blue',
+      },
+    ]);
+    expect(decodeField(structured?.members[0]?.fields[0], 'member')).toStrictEqual({
+      definitionRef,
+      display: false,
+      field: { kind: 'VARIANT_AXIS_VALUE' },
+      kind: 'text',
+      member: { display: true, key: memberKey, ref: variantRef },
       ownerRef: variantRef,
       revision: 1,
-      sourceUses: ['MATCH'],
-      text: 'blue',
+      role: 'v',
     });
-    expect(sources?.codes.map(({ code }) => code.uses)).toEqual([['LOOKUP'], ['LOOKUP']]);
-    expect(sources?.codes.map(({ code }) => ('comparisonKey' in code ? code.comparisonKey : undefined))).toEqual(
-      expect.arrayContaining(['AB-0012', 'OLD-0012']),
-    );
+    expect(structured?.codes.map(({ source }) => source)).toEqual([
+      { fact: codeFact('CURRENT_SKU', '0'), grants: { display: false, match: true }, locus: memberKey, revision: '4' },
+      {
+        fact: codeFact('HISTORICAL_SKU', '0'),
+        grants: { display: false, match: true },
+        locus: memberKey,
+        revision: '4',
+      },
+    ]);
+    expect(decodeCode(structured?.codes[1])).toStrictEqual({
+      attributedRef: variantRef,
+      code: 'HISTORICAL_SKU',
+      display: false,
+      kind: 'code',
+      member: { display: true, key: memberKey, ref: variantRef },
+      reasonEligible: false,
+      revision: 4,
+      target: historicalAndCurrentSku.target,
+      targetDisplay: true,
+    });
     const target = coreSearchStableJson({ display: true, target: historicalAndCurrentSku.target });
     expect(structured?.codes).toMatchObject([
       { kind: 'sku', member: `display/${catalogSearchRefKey(variantRef)}`, state: 'current', target, value: 'AB-0012' },
@@ -237,7 +303,7 @@ it.effect('keeps match and facet uses independent and retains exact code attribu
   }),
 );
 
-it.effect('rejects oversize rows and Core member field bounds without truncating', () =>
+it.effect('rejects oversize rows and keeps the longest member value whole', () =>
   Effect.gen(function* verifyDocument() {
     const oversize = yield* buildDiscoveryDocument({ ...input, row: { _tag: 'OVERSIZE', productRef } }).pipe(
       Effect.flip,
@@ -258,7 +324,7 @@ it.effect('rejects oversize rows and Core member field bounds without truncating
                   value: {
                     kind: 'TEXT',
                     language: { kind: 'NONLINGUISTIC' },
-                    text: 'x'.repeat(1001),
+                    text: 'x'.repeat(4000),
                   },
                 },
               ],
@@ -267,8 +333,8 @@ it.effect('rejects oversize rows and Core member field bounds without truncating
         },
       ],
     };
-    const violation = yield* buildDiscoveryDocument({ ...input, row }).pipe(Effect.flip);
-    expect(violation.reason).toBe('UNREPRESENTABLE');
+    const document = yield* buildDiscoveryDocument({ ...input, row });
+    expect(document?.structured?.members[0]?.fields.map(({ text }) => text.length)).toEqual([4000]);
   }),
 );
 
@@ -302,13 +368,27 @@ it.effect('admits only LOOKUP for exact SKU and confirmed GTIN', () =>
           ...input,
           row: withMember({ codes: [sku, { ...gtin, uses: [use] }] }),
         });
-        const key = `display/${catalogSearchRefKey(variantRef)}`;
         const target = coreSearchStableJson({ display: true, target: currentSku.target });
+        const grants = { display: false, match: true };
         expect(document?.structured?.codes).toEqual(
           use === 'LOOKUP'
             ? [
-                { kind: 'sku', member: key, state: 'current', target, value: currentSku.comparisonKey },
-                { kind: 'gtin', member: key, state: 'current', target, value: gtin.digits },
+                {
+                  kind: 'sku',
+                  member: memberKey,
+                  source: { fact: codeFact('CURRENT_SKU', '0'), grants, locus: memberKey, revision: '4' },
+                  state: 'current',
+                  target,
+                  value: currentSku.comparisonKey,
+                },
+                {
+                  kind: 'gtin',
+                  member: memberKey,
+                  source: { fact: codeFact('CONFIRMED_GTIN', '0'), grants, locus: memberKey, revision: '3' },
+                  state: 'current',
+                  target,
+                  value: gtin.digits,
+                },
               ]
             : [],
         );
@@ -366,8 +446,9 @@ it.effect('carries identity and package disclosure independently of matching and
           const key = `${identityDisplay ? 'display' : 'internal'}/${catalogSearchRefKey(variantRef)}`;
           const optionDisplay = identityDisplay && roleDisplay;
           const packagePayload = coreSearchStableJson({ display: optionDisplay, target: optionTarget });
+          const codes = document?.structured?.codes ?? [];
           expect(document?.structured?.members.map((entry) => entry.key)).toEqual([key]);
-          expect(document?.structured?.codes).toEqual([
+          expect(codes.map(({ source: _source, ...code }) => code)).toEqual([
             { kind: 'sku', member: key, state: 'current', target, value: 'AB-0012' },
             { kind: 'sku', member: key, state: 'current', target: packagePayload, value: 'PACK-12' },
             {
@@ -381,18 +462,31 @@ it.effect('carries identity and package disclosure independently of matching and
               ? [{ kind: 'sku', member: key, state: 'historical', target: packagePayload, value: 'OLD-PACK' }]
               : []),
           ]);
-          const sources = document === null ? undefined : decodeDiscoveryMatchSources(document);
+          const codeMember = { display: identityDisplay, key, ref: variantRef };
+          const [variantSku, optionSku, levelGtin] = codes;
+          expect(decodeCode(optionSku)).toStrictEqual({
+            attributedRef: packageRef,
+            code: 'CURRENT_SKU',
+            display: true,
+            kind: 'code',
+            member: codeMember,
+            reasonEligible: false,
+            revision: 4,
+            target: optionTarget,
+            targetDisplay: optionDisplay,
+          });
+          expect(decodeCode(levelGtin)).toMatchObject({
+            attributedRef: levelRef,
+            code: 'CONFIRMED_GTIN',
+            display: false,
+            reasonEligible: false,
+            target: levelTarget,
+            targetDisplay: identityDisplay,
+          });
+          expect(decodeCode(variantSku)).toMatchObject({ member: codeMember, targetDisplay: identityDisplay });
           expect(
-            sources?.codes.find(({ code }) => code.target.kind === 'PACKAGE_OPTION' && 'displayCode' in code),
-          ).toMatchObject({
-            code: { displayCode: 'pack-12', target: optionTarget, uses: ['LOOKUP', 'DISPLAY'] },
-            member: { identityUses, ref: variantRef },
-            package: { ...option, uses: roleDisplay ? ['DISPLAY'] : ['MATCH'] },
-          });
-          expect(sources?.codes.find(({ code }) => 'digits' in code)).toMatchObject({
-            code: { sourceRevision: gtin.sourceRevision, target: levelTarget, uses: ['LOOKUP'] },
-            package: level,
-          });
+            codes.map((code) => Option.getOrUndefined(decodeDiscoveryCodeMatch(code, productRef))?.target),
+          ).toEqual([currentSku.target, optionTarget, levelTarget, ...(optionDisplay ? [optionTarget] : [])]);
           const witness = yield* buildDiscoveryDocument({ ...input, row: withMember({ codes: [], identityUses }) });
           expect(witness?.structured?.members.map((entry) => entry.key)).toEqual([key]);
           expect(witness?.structured?.codes).toEqual([]);
@@ -403,30 +497,6 @@ it.effect('carries identity and package disclosure independently of matching and
 );
 
 const label = (text: string, use = 'MATCH') => ({ locale: candidate.locale, revision: 1, text, uses: [use] });
-
-const matchSourcePrefix = 'commerce.match-sources.v1.';
-type StoredSources = NonNullable<ReturnType<typeof decodeDiscoveryMatchSources>>;
-const sortedSources = (entries: readonly unknown[]) =>
-  entries.toSorted((a, b) => compareCoreSearchText(coreSearchStableJson(a), coreSearchStableJson(b)));
-const withStoredSources = (document: Parameters<typeof decodeDiscoveryMatchSources>[0], sources: StoredSources) => {
-  const json = coreSearchStableJson({
-    ...sources,
-    codes: sortedSources(sources.codes),
-    fields: sortedSources(sources.fields),
-  });
-  const parts = json.match(/[\s\S]{1,300}/gu) ?? [];
-  return {
-    ...document,
-    metadata: [
-      ...document.metadata.filter(({ key }) => !key.startsWith(matchSourcePrefix)),
-      ...Arr.chunksOf(parts, 50).map((value, index) => ({
-        key: `${matchSourcePrefix}${index}`,
-        kind: 'strings' as const,
-        value,
-      })),
-    ],
-  };
-};
 
 it.effect('keeps lexical ATTRIBUTE opt-in exact even when short roles collide', () =>
   Effect.gen(function* verifyAttributes() {
@@ -455,24 +525,36 @@ it.effect('keeps lexical ATTRIBUTE opt-in exact even when short roles collide', 
       ...options,
       row: { ...candidate, productValues: values, variants: [], vector: { ...candidate.vector, members: empty } },
     });
-    expect(product?.structured?.fields).toEqual([{ role, text: 'alpha' }]);
+    const productFact = `ATTRIBUTE/commerce.catalog.product/${productRef.resourceId}/${definitionRef.resourceId}`;
+    const productLevelSource = { fact: productFact, grants: { display: false, match: true }, revision: '6' };
+    expect(product?.structured?.fields).toEqual([{ role, source: productLevelSource, text: 'alpha' }]);
     const recorded = yield* buildDiscoveryDocument({
       ...options,
       row: withMember({ axes: [], effectiveValues: values }),
     });
-    expect(recorded?.structured?.members[0]?.fields).toEqual([{ role, text: 'alpha' }]);
-    const productSource = product === null ? undefined : decodeDiscoveryMatchSources(product)?.fields[0];
-    const inherited = recorded === null ? undefined : decodeDiscoveryMatchSources(recorded)?.fields[0];
-    expect(productSource).toMatchObject({ ownerRef: productRef, revision: 6, sourceUses: ['MATCH'] });
-    expect(inherited).toMatchObject({ ...productSource, member: { identityUses: ['DISPLAY'], ref: variantRef } });
+    expect(recorded?.structured?.members[0]?.fields).toEqual([
+      { role, source: { ...productLevelSource, locus: memberKey }, text: 'alpha' },
+    ]);
+    const productSource = decodeField(product?.structured?.fields[0], 'product');
+    expect(productSource).toStrictEqual({
+      definitionRef,
+      display: false,
+      field: { definitionRef, kind: 'ATTRIBUTE' },
+      kind: 'text',
+      ownerRef: productRef,
+      revision: 6,
+      role,
+    });
+    expect(decodeField(recorded?.structured?.members[0]?.fields[0], 'member')).toStrictEqual({
+      ...productSource,
+      member: { display: true, key: memberKey, ref: variantRef },
+    });
+    // The Product-level fact read on a member is not the Product-level occurrence.
+    expect(decodeField(recorded?.structured?.members[0]?.fields[0], 'product')).toBeUndefined();
 
     const uses = ['MATCH', 'DISPLAY'];
-    const value = {
-      kind: 'CONTROLLED',
-      label: { ...label('Azurová'), revision: 14 },
-      revision: 13,
-      valueRef: ref('controlled-attribute-value', '8'),
-    };
+    const valueRef = ref('controlled-attribute-value', '8');
+    const value = { kind: 'CONTROLLED', label: { ...label('Azurová'), revision: 14 }, revision: 13, valueRef };
     const controlled = yield* Effect.fromNullishOr(
       yield* buildDiscoveryDocument({
         ...options,
@@ -485,45 +567,66 @@ it.effect('keeps lexical ATTRIBUTE opt-in exact even when short roles collide', 
         }),
       }),
     );
-    const locus = {
-      identityUses: ['DISPLAY'],
-      key: `display/${catalogSearchRefKey(variantRef)}`,
-      ref: variantRef,
-      revision: 9,
-    };
     expect(controlled.structured?.fields).toEqual([]);
+    const controlledFact = (kind: string) => `${variantFact(kind)}/${valueRef.resourceId}/13/14`;
+    const labelGrants = { display: false, match: true };
     expect(controlled.structured?.members[0]).toMatchObject({
       fields: [
-        { role: 'v', text: value.label.text },
-        { role, text: value.label.text },
+        {
+          role: 'v',
+          source: {
+            fact: controlledFact('VARIANT_AXIS_VALUE'),
+            grants: labelGrants,
+            locale: candidate.locale,
+            locus: memberKey,
+            revision: '9',
+          },
+          text: value.label.text,
+        },
+        {
+          role,
+          source: {
+            fact: controlledFact('ATTRIBUTE'),
+            grants: labelGrants,
+            locale: candidate.locale,
+            locus: memberKey,
+            revision: '10',
+          },
+          text: value.label.text,
+        },
       ],
-      key: locus.key,
+      key: memberKey,
     });
-    const source = {
-      labelUses: ['MATCH'],
+    const [axisField, attributeField] = controlled.structured?.members[0]?.fields ?? [];
+    const decodedControlled = { labelRevision: 14, valueRef, valueRevision: 13 };
+    expect(decodeField(axisField, 'member')).toStrictEqual({
+      controlled: decodedControlled,
+      definitionRef,
+      display: false,
+      field: { kind: 'VARIANT_AXIS_VALUE' },
+      kind: 'text',
       locale: candidate.locale,
-      member: locus,
+      member: { display: true, key: memberKey, ref: variantRef },
       ownerRef: variantRef,
-      sourceUses: uses,
-      text: value.label.text,
-      value,
-    };
-    expect(decodeDiscoveryMatchSources(controlled)?.fields).toEqual([
-      {
-        ...source,
-        definition: { ref: definitionRef, revision: 11 },
-        field: { definitionRef, kind: 'ATTRIBUTE' },
-        revision: 10,
-        role,
-      },
-      {
-        ...source,
-        definition: { ref: definitionRef, revision: 12 },
-        field: { kind: 'VARIANT_AXIS_VALUE' },
-        revision: 9,
-        role: 'v',
-      },
-    ]);
+      revision: 9,
+      role: 'v',
+    });
+    expect(decodeField(attributeField, 'member')).toMatchObject({
+      controlled: decodedControlled,
+      field: { definitionRef, kind: 'ATTRIBUTE' },
+      revision: 10,
+    });
+    // A controlled fact is decoded whole or not at all: a missing, extra or malformed part is no source.
+    const withFact = (fact: string) =>
+      axisField?.source === undefined ? undefined : { ...axisField, source: { ...axisField.source, fact } };
+    const malformedFacts = [
+      `${variantFact('VARIANT_AXIS_VALUE')}/${valueRef.resourceId}/13`,
+      `${controlledFact('VARIANT_AXIS_VALUE')}/1`,
+      `${variantFact('VARIANT_AXIS_VALUE')}/${valueRef.resourceId}/13/014`,
+      `${variantFact('VARIANT_AXIS_VALUE')}/not-a-value/13/14`,
+      `PRODUCT_TITLE/commerce.catalog.product/${productRef.resourceId}/${valueRef.resourceId}/13/14`,
+    ];
+    expect(malformedFacts.filter((fact) => decodeField(withFact(fact), 'member') !== undefined)).toEqual([]);
   }),
 );
 
@@ -591,40 +694,39 @@ it.effect('indexes exact-locale direct and ancestor category labels only with bo
     const enabled = yield* Effect.fromNullishOr(
       yield* buildDiscoveryDocument({ ...input, binding: bindingFor(makeProfile(['c', 't', 'v'])), row }),
     );
-    expect(enabled.structured?.fields.filter(({ role }) => role === 'c')).toEqual([
+    const categoryFields = enabled.structured?.fields.filter(({ role }) => role === 'c');
+    expect(textOf(categoryFields)).toEqual([
       { role: 'c', text: 'Direct' },
       { role: 'c', text: 'Dual' },
       { role: 'c', text: 'Match only' },
       { role: 'c', text: 'Ancestor' },
     ]);
-    expect(decodeDiscoveryMatchSources(enabled)?.fields.filter(({ role }) => role === 'c')).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          categoryPath: { ...revision, via: [] },
-          labelUses: ['MATCH'],
-          locale: candidate.locale,
-          ownerRef: direct,
-          revision: 1,
-          sourceUses: extraUses,
-        }),
-        expect.objectContaining({ labelUses: dualUses, ownerRef: dual, sourceUses: dualUses }),
-        expect.objectContaining({
-          categoryPath: {
-            ...revision,
-            via: [
-              { ref: direct, uses: extraUses },
-              { ref: dual, uses: dualUses },
-            ],
-          },
-          labelUses: ['MATCH'],
-          ownerRef: ancestorRef,
-          sourceUses: dualUses,
-          text: 'Ancestor',
-        }),
-      ]),
-    );
+    // DISPLAY needs every grant a label is read through: its path, every direct edge and the label.
+    const categorySource = (category: typeof direct, shown: boolean) => ({
+      fact: `CATEGORY_TITLE/commerce.catalog.product-category/${category.resourceId}`,
+      grants: { display: shown, match: true },
+      locale: candidate.locale,
+      revision: '1',
+    });
+    expect(categoryFields?.map(({ source }) => source)).toEqual([
+      categorySource(direct, false),
+      categorySource(dual, true),
+      categorySource(ref('product-category', '6'), false),
+      categorySource(ancestorRef, false),
+    ]);
+    expect(decodeField(categoryFields?.[1], 'product')).toStrictEqual({
+      display: true,
+      field: { kind: 'CATEGORY_TITLE' },
+      kind: 'text',
+      locale: candidate.locale,
+      ownerRef: dual,
+      revision: 1,
+      role: 'c',
+    });
+    expect(decodeField(categoryFields?.[3], 'product')).toMatchObject({ display: false, ownerRef: ancestorRef });
+    expect(decodeField(categoryFields?.[3], 'member')).toBeUndefined();
     const disabled = yield* buildDiscoveryDocument({ ...input, row });
-    expect(disabled?.structured?.fields).toEqual([{ role: 't', text: candidate.title.text }]);
+    expect(textOf(disabled?.structured?.fields)).toEqual([{ role: 't', text: candidate.title.text }]);
     const basis = 'assignments:1;hierarchy:1';
     const hit: CoreSearchProjectionHit = {
       archived: enabled.archived,
@@ -638,99 +740,26 @@ it.effect('indexes exact-locale direct and ancestor category labels only with bo
       dual.resourceId,
       display.resourceId,
     ]);
-    const sources = yield* Effect.fromNullishOr(decodeDiscoveryMatchSources(enabled));
-    expect(decodeDiscoveryMatchSources(withStoredSources(enabled, sources))).toEqual(sources);
-    const ancestorSource = yield* Effect.fromNullishOr(sources.fields.find(({ text }) => text === 'Ancestor'));
-    const path = yield* Effect.fromNullishOr(ancestorSource.categoryPath);
     const ancestor = yield* Effect.fromNullishOr(row.categories.ancestors[0]);
-    const directSource = yield* Effect.fromNullishOr(sources.fields.find(({ text }) => text === 'Direct'));
-    const storedFields = (fields: StoredSources['fields']) =>
-      decodeDiscoveryMatchSources(withStoredSources(enabled, { ...sources, fields }));
-    expect(storedFields([directSource, { ...directSource, text: 'Different label' }])).toBeUndefined();
-    expect(storedFields([ancestorSource, ancestorSource])).toBeUndefined();
-    const unstamped = {
-      ...enabled,
-      metadata: enabled.metadata.filter(({ key }) => key !== 'commerce.classification.v2.basis'),
-    };
-    expect(decodeDiscoveryMatchSources(unstamped)).toEqual(sources);
-    const rejectMixedBasis = (categoryPath: typeof path) => {
-      const fields = sources.fields.map((source) => (source === ancestorSource ? { ...source, categoryPath } : source));
-      expect(storedFields(fields)).toBeUndefined();
-      expect(decodeDiscoveryMatchSources(withStoredSources(unstamped, { ...sources, fields }))).toBeUndefined();
-    };
-    rejectMixedBasis({ ...path, hierarchy: 2 });
-    rejectMixedBasis({ ...path, assignments: 2 });
-    expect(
-      storedFields(
-        sources.fields.map((source) =>
-          source.categoryPath === undefined
-            ? source
-            : { ...source, categoryPath: { ...source.categoryPath, hierarchy: 2 } },
-        ),
-      ),
-    ).toBeUndefined();
-    const conflictingDirect = { ...directSource, sourceUses: ['MATCH'] } as const;
-    expect(
-      decodeDiscoveryMatchSources(withStoredSources(enabled, { ...sources, fields: [conflictingDirect] })),
-    ).toBeDefined();
-    expect(
-      decodeDiscoveryMatchSources(withStoredSources(enabled, { ...sources, fields: [ancestorSource] })),
-    ).toBeDefined();
-    expect(
-      decodeDiscoveryMatchSources(
-        withStoredSources(enabled, { ...sources, fields: [conflictingDirect, ancestorSource] }),
-      ),
-    ).toBeUndefined();
-    const directAncestorRow = {
-      ...row,
-      categories: {
-        ...row.categories,
-        ancestors: [{ ...ancestor, ancestorRef: display, label: { ...label('Display assignment'), uses: dualUses } }],
-      },
-    };
-    const directAncestor = yield* buildDiscoveryDocument({
-      ...input,
-      binding: bindingFor(makeProfile(['c', 't', 'v'])),
-      row: directAncestorRow,
-    }).pipe(Effect.flip);
+    const rejected = (categories: { readonly ancestors?: readonly unknown[]; readonly direct?: readonly unknown[] }) =>
+      buildDiscoveryDocument({
+        ...input,
+        binding: bindingFor(makeProfile(['c', 't', 'v'])),
+        row: { ...row, categories: { ...row.categories, ...categories } },
+      }).pipe(Effect.flip);
+    // An ancestor view of a direct category that widens its grants contradicts the classification.
+    const directAncestor = yield* rejected({
+      ancestors: [{ ...ancestor, ancestorRef: display, label: { ...label('Display assignment'), uses: dualUses } }],
+    });
     expect(directAncestor.reason).toBe('UNREPRESENTABLE');
-    const labelAncestor = {
-      ...ancestorSource,
-      categoryPath: { ...path, via: [{ ref: dual, uses: dualUses }] },
-      labelUses: dualUses,
-      ownerRef: direct,
-      text: directSource.text,
-    };
-    expect(
-      decodeDiscoveryMatchSources(withStoredSources(enabled, { ...sources, fields: [directSource, labelAncestor] })),
-    ).toBeUndefined();
-    expect(storedFields([directSource, { ...labelAncestor, labelUses: ['MATCH'] }])).toBeDefined();
     const directLabel = { ...label('Direct'), uses: dualUses };
-    const conflictingLabelRow = {
-      ...row,
-      categories: {
-        ...row.categories,
-        ancestors: [{ ancestorRef: direct, label: directLabel, uses: dualUses, viaDirectCategories: [dual] }],
-        direct: row.categories.direct.map((entry) =>
-          entry.categoryRef === direct ? { ...entry, label: { ...directLabel, uses: ['DISPLAY'] } } : entry,
-        ),
-      },
-    };
-    const conflictingLabel = yield* buildDiscoveryDocument({
-      ...input,
-      binding: bindingFor(makeProfile(['c', 't', 'v'])),
-      row: conflictingLabelRow,
-    }).pipe(Effect.flip);
+    const conflictingLabel = yield* rejected({
+      ancestors: [{ ancestorRef: direct, label: directLabel, uses: dualUses, viaDirectCategories: [dual] }],
+      direct: row.categories.direct.map((entry) =>
+        entry.categoryRef === direct ? { ...entry, label: { ...directLabel, uses: ['DISPLAY'] } } : entry,
+      ),
+    });
     expect(conflictingLabel.reason).toBe('UNREPRESENTABLE');
-    const cycle = [
-      labelAncestor,
-      {
-        ...ancestorSource,
-        categoryPath: { ...path, via: [{ ref: direct, uses: dualUses }] },
-        ownerRef: dual,
-      },
-    ];
-    expect(decodeDiscoveryMatchSources(withStoredSources(enabled, { ...sources, fields: cycle }))).toBeUndefined();
     const badPaths = [
       [{ ref: display, uses: ['DISPLAY'] }],
       [
@@ -746,14 +775,6 @@ it.effect('indexes exact-locale direct and ancestor category labels only with bo
     yield* Effect.all(
       badPaths.map((via) =>
         Effect.gen(function* rejectBadPath() {
-          expect(
-            decodeDiscoveryMatchSources(
-              withStoredSources(enabled, {
-                ...sources,
-                fields: [{ ...ancestorSource, categoryPath: { ...path, via } }],
-              }),
-            ),
-          ).toBeUndefined();
           const uses = new Map(via.map((edge) => [catalogSearchRefKey(edge.ref), edge.uses]));
           const badRow = {
             ...row,
@@ -770,22 +791,9 @@ it.effect('indexes exact-locale direct and ancestor category labels only with bo
         }),
       ),
     );
-    expect(
-      decodeDiscoveryMatchSources(
-        withStoredSources(enabled, {
-          ...sources,
-          fields: [{ ...ancestorSource, labelUses: ['MATCH', 'FACET'] }],
-        }),
-      ),
-    ).toBeUndefined();
-    const badLabelRow = {
-      ...row,
-      categories: {
-        ...row.categories,
-        ancestors: [{ ...ancestor, label: { ...label('Ancestor'), uses: ['MATCH', 'FACET'] } }],
-      },
-    };
-    const badLabel = yield* buildDiscoveryDocument({ ...input, row: badLabelRow }).pipe(Effect.flip);
+    const badLabel = yield* rejected({
+      ancestors: [{ ...ancestor, label: { ...label('Ancestor'), uses: ['MATCH', 'FACET'] } }],
+    });
     expect(badLabel.reason).toBe('UNREPRESENTABLE');
     expect(decodeDiscoveryDirectCategoryIds(enabled, 'assignments:1;hierarchy:2')).toBeUndefined();
     expect(enabled.sourceRevision).toBe(candidate.docDigest);
@@ -807,36 +815,6 @@ it.effect('indexes exact-locale direct and ancestor category labels only with bo
       ),
     };
     expect(decodeDiscoveryDirectCategoryIds(gap, basis)).toBeUndefined();
-  }),
-);
-
-it.effect('rejects a stored category source at assignment revision zero', () =>
-  Effect.gen(function* verifyCategoryRevision() {
-    const categoryRef = ref('product-category', '4');
-    const revision = { assignments: 1, hierarchy: 0 };
-    const uses = ['MATCH', 'DISPLAY'];
-    const document = yield* Effect.fromNullishOr(
-      yield* buildDiscoveryDocument({
-        ...input,
-        binding: bindingFor(makeProfile(['c', 't', 'v'])),
-        row: {
-          ...candidate,
-          categories: { ancestors: [], direct: [{ categoryRef, label: { ...label('Direct'), uses }, uses }], revision },
-          vector: { ...candidate.vector, classification: revision },
-        },
-      }),
-    );
-    expect(decodeDiscoveryMatchSources(document)?.fields.find(({ role }) => role === 'c')).toMatchObject({
-      categoryPath: { ...revision, via: [] },
-      ownerRef: categoryRef,
-    });
-    const metadata = document.metadata.map((field) =>
-      field.kind === 'strings' && field.key.startsWith(matchSourcePrefix)
-        ? { ...field, value: field.value.map((part) => part.replace('"assignments":1', '"assignments":0')) }
-        : field,
-    );
-    expect(metadata).not.toEqual(document.metadata);
-    expect(decodeDiscoveryMatchSources({ ...document, metadata })).toBeUndefined();
   }),
 );
 
@@ -895,48 +873,55 @@ it.effect('requires MATCH separately on the brand assignment and localized label
       { assignment: 'MATCH', text: 'DISPLAY' },
       { assignment: 'MATCH', text: 'MATCH' },
     ];
+    const brandRef = ref('brand', '5');
     yield* Effect.all(
-      grants.map((grant) =>
+      grants.map(({ assignment, text }) =>
         Effect.gen(function* verifyGrants() {
-          const { assignment, text } = grant;
-          const brand = {
-            brandRef: ref('brand', '5'),
-            kind: 'ASSIGNED',
-            label: label('Brand', text),
-            revision: 1,
-            uses: [assignment],
-          };
+          const brand = { brandRef, kind: 'ASSIGNED', label: label('Brand', text), revision: 1, uses: [assignment] };
           const row = { ...candidate, brand, vector: { ...candidate.vector, brand: family } };
           const document = yield* buildDiscoveryDocument({
             ...input,
             binding: bindingFor(makeProfile(['b', 't', 'v'])),
             row,
           });
-          expect(document?.structured?.fields.filter(({ role }) => role === 'b')).toEqual(
-            assignment === 'MATCH' && text === 'MATCH' ? [{ role: 'b', text: 'Brand' }] : [],
+          const fields = document?.structured?.fields.filter(({ role }) => role === 'b');
+          const indexed = assignment === 'MATCH' && text === 'MATCH';
+          expect(fields).toEqual(
+            indexed
+              ? [
+                  {
+                    role: 'b',
+                    source: {
+                      fact: `BRAND_NAME/commerce.catalog.brand/${brandRef.resourceId}`,
+                      grants: { display: false, match: true },
+                      locale: candidate.locale,
+                      revision: '1',
+                    },
+                    text: 'Brand',
+                  },
+                ]
+              : [],
           );
-          const source =
-            document === null
-              ? undefined
-              : decodeDiscoveryMatchSources(document)?.fields.find(({ role }) => role === 'b');
-          if (assignment === 'MATCH' && text === 'MATCH') {
-            expect(source).toMatchObject({
-              assignment: { revision: 1, uses: [assignment] },
-              locale: candidate.locale,
-              ownerRef: brand.brandRef,
-              revision: 1,
-              sourceUses: [text],
-            });
-          } else {
-            expect(source).toBeUndefined();
-          }
+          expect(decodeField(fields?.[0], 'product')).toStrictEqual(
+            indexed
+              ? {
+                  display: false,
+                  field: { kind: 'BRAND_NAME' },
+                  kind: 'text',
+                  locale: candidate.locale,
+                  ownerRef: brandRef,
+                  revision: 1,
+                  role: 'b',
+                }
+              : undefined,
+          );
         }),
       ),
     );
   }),
 );
 
-it.effect('validates canonical localized metadata without granting legacy Product text', () =>
+it.effect('keeps whole localized texts with Product sources that are indexed but never shown', () =>
   Effect.gen(function* verifyLocalizedText() {
     const uses = ['MATCH', 'DISPLAY'];
     const title = { ...candidate.title, text: 't'.repeat(240) };
@@ -948,24 +933,48 @@ it.effect('validates canonical localized metadata without granting legacy Produc
       title,
       vector: { ...candidate.vector, brand: family },
     };
-    const binding = bindingFor(makeProfile(['b', discoveryFieldRole({ kind: 'PRODUCT_DESCRIPTION' }), 't', 'v']));
+    const descriptionRole = discoveryFieldRole({ kind: 'PRODUCT_DESCRIPTION' });
+    const binding = bindingFor(makeProfile(['b', descriptionRole, 't', 'v']));
     const document = yield* Effect.fromNullishOr(yield* buildDiscoveryDocument({ ...input, binding, row }));
-    const sources = yield* Effect.fromNullishOr(decodeDiscoveryMatchSources(document));
-    expect(decodeDiscoveryMatchSources(withStoredSources(document, sources))).toEqual(sources);
-    const titleSource = yield* Effect.fromNullishOr(sources.fields.find(({ role }) => role === 't'));
-    const brandSource = yield* Effect.fromNullishOr(sources.fields.find(({ role }) => role === 'b'));
-    expect(titleSource.text).toBe(title.text);
-    expect(titleSource.sourceUses).toBeUndefined();
-    expect(sources.fields.some(({ text }) => text === description.text)).toBe(true);
-    expect(brandSource.sourceUses).toEqual(uses);
-    const invalidTitle = { ...titleSource, text: 't'.repeat(241) };
-    const invalidBrand = { ...brandSource, text: '' };
+    const fields = document.structured?.fields ?? [];
+    const productSource = (kind: string) => ({
+      fact: `${kind}/commerce.catalog.product/${productRef.resourceId}`,
+      grants: { display: false, match: true },
+      locale: candidate.locale,
+      revision: '1',
+    });
+    expect(fields.find(({ role }) => role === 't')).toEqual({
+      role: 't',
+      source: productSource('PRODUCT_TITLE'),
+      text: title.text,
+    });
+    expect(fields.find(({ role }) => role === descriptionRole)).toEqual({
+      role: descriptionRole,
+      source: productSource('PRODUCT_DESCRIPTION'),
+      text: description.text,
+    });
+    expect(fields.find(({ role }) => role === 'b')?.source?.grants).toEqual({ display: true, match: true });
     expect(
-      decodeDiscoveryMatchSources(withStoredSources(document, { ...sources, fields: [invalidTitle] })),
-    ).toBeUndefined();
-    expect(
-      decodeDiscoveryMatchSources(withStoredSources(document, { ...sources, fields: [invalidBrand] })),
-    ).toBeUndefined();
+      decodeField(
+        fields.find(({ role }) => role === 't'),
+        'product',
+      ),
+    ).toStrictEqual({
+      display: false,
+      field: { kind: 'PRODUCT_TITLE' },
+      kind: 'text',
+      locale: candidate.locale,
+      ownerRef: productRef,
+      revision: 1,
+      role: 't',
+    });
+    // A Product text is the occurrence of its own Product, never of another one.
+    const titleOccurrence = yield* Effect.fromNullishOr(
+      fieldOccurrence(yield* Effect.fromNullishOr(fields[0]), 'product'),
+    );
+    const otherProduct = { ...productRef, resourceId: variantRef.resourceId };
+    expect(Option.isNone(decodeDiscoveryOccurrence(titleOccurrence, otherProduct))).toBe(true);
+    expect(document.metadata.some(({ key }) => key.includes('match-sources'))).toBe(false);
     const error = yield* buildDiscoveryDocument({
       ...input,
       binding,
@@ -975,49 +984,19 @@ it.effect('validates canonical localized metadata without granting legacy Produc
   }),
 );
 
-it.effect('binds match evidence to the exact Product revision and rejects malformed or old chunks', () =>
-  Effect.gen(function* verifyStoredMatchSources() {
-    const row = { ...candidate, description: { ...candidate.title, text: 'Popis' } };
-    const binding = bindingFor(makeProfile([discoveryFieldRole({ kind: 'PRODUCT_DESCRIPTION' }), 't', 'v']));
-    const document = yield* Effect.fromNullishOr(yield* buildDiscoveryDocument({ ...input, binding, row }));
-    const sources = decodeDiscoveryMatchSources(document);
-    expect(sources).toMatchObject({ productRef, sourceRevision: candidate.docDigest });
-    expect(sources?.fields).toEqual(
-      expect.arrayContaining(
-        ['PRODUCT_TITLE', 'PRODUCT_DESCRIPTION'].map((kind) =>
-          expect.objectContaining({ field: { kind }, locale: candidate.locale, ownerRef: productRef, revision: 1 }),
-        ),
-      ),
-    );
-    // The currently installed Catalog wire has no use vector on these localized facts.
-    expect(sources?.fields.find(({ role }) => role === 't')?.sourceUses).toBeUndefined();
-    const prefix = matchSourcePrefix;
-    const old = { ...document, metadata: document.metadata.filter(({ key }) => !key.startsWith(prefix)) };
-    const chunk = yield* Effect.fromNullishOr(document.metadata.find(({ key }) => key.startsWith(prefix)));
-    expect(decodeDiscoveryMatchSources(old)).toBeUndefined();
-    expect(decodeDiscoveryMatchSources({ ...document, sourceRevision: '0'.repeat(64) })).toBeUndefined();
-    expect(decodeDiscoveryMatchSources({ ...old, metadata: [...old.metadata, chunk, chunk] })).toBeUndefined();
-    expect(
-      decodeDiscoveryMatchSources({ ...old, metadata: [...old.metadata, { ...chunk, key: `${prefix}1` }] }),
-    ).toBeUndefined();
-    expect(
-      decodeDiscoveryMatchSources({
-        ...old,
-        metadata: [...old.metadata, { key: chunk.key, kind: 'strings', value: ['{}'] }],
-      }),
-    ).toBeUndefined();
-    expect(discoveryDocumentDigest(document)).not.toBe(discoveryDocumentDigest(old));
-  }),
-);
-
-it.effect('rejects match evidence that cannot fit even though the exact codes fit Core', () =>
-  Effect.gen(function* verifyMatchSourceBounds() {
+it.effect('projects thousands of long exact codes, each with its own occurrence source', () =>
+  Effect.gen(function* verifyCodeSources() {
     const codes = Array.from({ length: 2000 }, (_, index) => ({
       ...currentSku,
       _tag: 'HISTORICAL_SKU',
-      comparisonKey: `${'A'.repeat(220)}-${index}`,
+      comparisonKey: `${'A'.repeat(190)}-${index}`,
     }));
-    const failure = yield* buildDiscoveryDocument({ ...input, row: withMember({ codes }) }).pipe(Effect.flip);
-    expect(failure.reason).toBe('UNREPRESENTABLE');
+    const document = yield* Effect.fromNullishOr(
+      yield* buildDiscoveryDocument({ ...input, row: withMember({ codes }) }),
+    );
+    const projected = document.structured?.codes ?? [];
+    expect(projected.map(({ value }) => value)).toEqual(codes.map(({ comparisonKey }) => comparisonKey));
+    expect(projected.every(({ source }) => source?.fact === codeFact('HISTORICAL_SKU', '0'))).toBe(true);
+    expect(decodeCode(projected.at(-1))).toMatchObject({ code: 'HISTORICAL_SKU', reasonEligible: false });
   }),
 );

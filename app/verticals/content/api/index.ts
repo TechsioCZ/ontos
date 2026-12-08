@@ -5,6 +5,8 @@ import {
 } from '../shared/ultramodern-build.ts';
 import {
   ContextAccessLive as GovernedContextAccessLive,
+  CoreDatabasePool,
+  DATABASE_POOLS,
   CorePersistenceLive as GovernedCorePersistenceLive,
   DatabaseConfigLive as GovernedDatabaseConfigLive,
   makeReadRuntimeLive as GovernedMakeReadRuntimeLive,
@@ -24,12 +26,18 @@ import {
 import { ActiveApplicationCompositionConfigLive as GovernedApplicationCompositionConfigLive } from '@app/core-runtime/modules/active-application-composition';
 import { ActiveApplicationCompositionSourceLive as GovernedApplicationCompositionSourceLive } from '@app/core-runtime/modules/active-application-composition-source';
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
+import { PgClient } from '@effect/sql-pg';
 import { ConfigProvider, Layer as GovernedReadLayer, Logger, References, Tracer } from 'effect';
 import { FetchHttpClient as GovernedFetchHttpClient } from 'effect/http';
 import { ModuleCallRouteLive as GovernedModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-call-route';
+import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
 // <generated-governed-http-handler-support-imports>
 import { ActionPrincipalVerifierLive as GovernedActionPrincipalVerifierLive } from './auth/action-principal.ts';
-import { GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLive } from './auth/gateway-assertion-redemption.ts';
+import {
+  GatewayAssertionRedemptionDatabaseLive,
+  GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLive,
+  gatewayAssertionRedemptionPgClient,
+} from './auth/gateway-assertion-redemption.ts';
 // </generated-governed-http-handler-support-imports>
 
 // <generated-governed-http-handler-imports>
@@ -59,27 +67,32 @@ import { Reactivity } from 'effect/reactivity';
 
 import { contentApi, contentOperationContexts } from '../shared/api.ts';
 import type { OperationContext } from '../shared/api.ts';
-import { ContentDatabaseLive, ContentPgClientLive } from '../src/database/client.ts';
 import { StorefrontContextVerifierLive } from '../src/integrations/storefront-context-verifier.ts';
+import { contentStaffIndexUnit } from '../src/search/content-staff-index.ts';
+
+/** This host's Core pool, stated once: every Core persistence layer of the host opens it. */
+const governedCorePersistenceLive = GovernedCorePersistenceLive.pipe(
+  GovernedReadLayer.provide(GovernedReadLayer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
+);
 
 const governedTenantModuleStateServiceLive = GovernedTenantModuleStateServiceLive.pipe(
-  GovernedReadLayer.provide(GovernedCorePersistenceLive),
+  GovernedReadLayer.provide(governedCorePersistenceLive),
 );
 const governedModuleStateGateLive = GovernedModuleStateGateLive.pipe(
   GovernedReadLayer.provide(governedTenantModuleStateServiceLive),
 );
 const governedReadRuntimeDependenciesLive = GovernedReadLayer.mergeAll(
-  GovernedCorePersistenceLive,
+  governedCorePersistenceLive,
   GovernedContextAccessLive,
   GovernedModuleEntrypointGatewayLive.pipe(GovernedReadLayer.provide(governedModuleStateGateLive)),
   GovernedOperationalScopeResolverLive.pipe(
-    GovernedReadLayer.provide(GovernedReadLayer.mergeAll(GovernedCorePersistenceLive, GovernedContextAccessLive)),
+    GovernedReadLayer.provide(GovernedReadLayer.mergeAll(governedCorePersistenceLive, GovernedContextAccessLive)),
   ),
 );
 const governedAccessEnforcementLive = GovernedAccessDecisionLive.pipe(
   GovernedReadLayer.provideMerge(GovernedAccessEnforcementPortsLive),
   GovernedReadLayer.provide(GovernedTenantIntentLoaderLive),
-  GovernedReadLayer.provide(GovernedCorePersistenceLive),
+  GovernedReadLayer.provide(governedCorePersistenceLive),
   GovernedReadLayer.provide(GovernedDatabaseConfigLive),
   GovernedReadLayer.provide(nodeCryptoLayer),
 );
@@ -154,6 +167,8 @@ const governedActionRuntimeLive = GovernedMakeActionRuntimeLive(
       GovernedActionRepositoryLive,
       GovernedActionPermissionLive,
       governedActiveApplicationCompositionLive,
+      // Content writes its OntOS Search staff entries in its own Action transactions, as its own writer only.
+      CoreSearchStaffWritersLive(contentStaffIndexUnit.writerModuleKey),
     ),
   ),
 );
@@ -211,10 +226,10 @@ export const makeContentApiRuntime = (configuration?: ConfigProvider.ConfigProvi
   assembleEffectBffRuntime({
     api: contentApi,
     handlers: governedReadApiHandlersLive.pipe(
-      // The owner database serves assertion redemption; business handlers receive only Core's scoped transaction.
+      // Assertion redemption opens its own pool under this audience's login; business handlers receive only Core's scoped transaction.
       GovernedReadLayer.provide(
-        ContentDatabaseLive.pipe(
-          GovernedReadLayer.provide(ContentPgClientLive),
+        GatewayAssertionRedemptionDatabaseLive.pipe(
+          GovernedReadLayer.provide(PgClient.layerFrom(gatewayAssertionRedemptionPgClient)),
           GovernedReadLayer.provide(Reactivity.layer),
         ),
       ),

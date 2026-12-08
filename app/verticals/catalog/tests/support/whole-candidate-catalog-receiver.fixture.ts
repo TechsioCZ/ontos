@@ -1,3 +1,4 @@
+import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
 import { ModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-call-route';
 import { catalogRegistration } from '../../vertical.registration.ts';
 import {
@@ -14,6 +15,8 @@ import {
   TrustedPrincipalContextSchema,
   makeActionRuntimeLive,
   parseDatabaseConfig,
+  DATABASE_POOLS,
+  CoreDatabasePool,
 } from '@app/core-runtime';
 import type { ActionRegistration, DomainEventContractMap } from '@app/core-runtime';
 import {
@@ -82,6 +85,7 @@ import { VariantRefSchema } from '@app/catalog-selection-contracts/resources/var
 import { catalogApi } from '../../shared/api.ts';
 import { ultramodernApiMarker, ultramodernDeliveryUnit } from '../../shared/ultramodern-build.ts';
 import { makeTestAccessGateLayers } from '@app/core-runtime/testing/access-gate';
+import { catalogProductStaffUnit } from '../../src/search/catalog-staff-index.ts';
 
 const readOnlyBootstrapType = 'bootstrap-read-only' as const;
 const configurationChoiceKey = 'fixture-finish';
@@ -240,7 +244,10 @@ const wholeCandidateCatalogRuntime = (bootstrap: Omit<typeof WholeCandidateCatal
     DatabaseConfig,
     parseDatabaseConfig({ DATABASE_URL: Redacted.value(bootstrap.runtimeConnectionString) }),
   );
-  const persistence = CorePersistenceLive.pipe(Layer.provide(databaseConfig));
+  const persistence = CorePersistenceLive.pipe(
+    Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
+    Layer.provide(databaseConfig),
+  );
   const states = TenantModuleStateServiceLive.pipe(Layer.provide(persistence));
   const stateGate = ModuleStateGateLive.pipe(Layer.provide(states));
   const gateway = ModuleEntrypointGatewayLive.pipe(Layer.provide(stateGate));
@@ -274,7 +281,8 @@ const wholeCandidateCatalogRuntime = (bootstrap: Omit<typeof WholeCandidateCatal
     Layer.provide(NodeCrypto.layer),
     Layer.provide(ModuleCallRouteLive.pipe(Layer.provide(Layer.mergeAll(NodeCrypto.layer, FetchHttpClient.layer)))),
   );
-  return Layer.mergeAll(actions, reads, namespace);
+  // The Catalog Product and Category Actions write their OntOS Search staff entries through these writers.
+  return Layer.mergeAll(actions, reads, namespace, CoreSearchStaffWritersLive(catalogProductStaffUnit.writerModuleKey));
 };
 
 const runOwnerAction = <

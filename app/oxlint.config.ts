@@ -684,6 +684,7 @@ export default defineConfig({
     {
       // These files own cohesive Context service/failure vocabularies for one atomic owner boundary.
       files: [
+        'packages/core-runtime/src/search/foundation/contracts.ts',
         'verticals/commerce-customer-context/src/services/pricing-purchase-context-owner-authority.ts',
         'verticals/pricing/src/services/current-pricing-decision-evaluation.service.ts',
         'verticals/pricing/src/services/current-pricing-decision-subject-authority.service.ts',

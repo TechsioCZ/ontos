@@ -1080,3 +1080,96 @@ it('refuses a protected Action contract that carries no access at all (O62)', ()
     }),
   ).toBe(true);
 });
+
+const staffSearchRegistration = (unit: { moduleId: string; resourceType: string; writerModuleKey: string }) => ({
+  declaration: {
+    dimensions: ['legal-entity', 'record-key'],
+    exactLookup: true,
+    fieldGrantsInexpressible: false,
+    legalEntityScope: 'required' as const,
+    searchable: true,
+  },
+  fields: { body: ['notes'], identifiers: ['code'], secondary: ['address'], title: 'name' },
+  unit,
+});
+const ownUnit = { moduleId: 'property.registry', resourceType: 'property.unit', writerModuleKey: 'property.registry' };
+const staffSearchSurface = (staffSearch: readonly ReturnType<typeof staffSearchRegistration>[]) => ({
+  ...searchableUnitSurface('property.registry.unit.search'),
+  staffSearch,
+});
+
+it('declares staff search registrations and carries them unchanged into the deployment contract', () => {
+  const registration = staffSearchRegistration(ownUnit);
+  const manifest = defineOntosModuleManifest({
+    ...emptyManifestInput(),
+    publicSurface: staffSearchSurface([registration]),
+  });
+  expect(manifest.publicSurface.staffSearch).toStrictEqual([registration]);
+  expect(Object.isFrozen(manifest.publicSurface.staffSearch?.[0]?.fields.identifiers)).toBe(true);
+  // A module without staff search keeps the slot absent.
+  expect(defineOntosModuleManifest(emptyManifestInput()).publicSurface).not.toHaveProperty('staffSearch');
+
+  const { resourceTypes, search } = manifest.publicSurface;
+  const contract = {
+    deployment: { appId: 'property-registry', buildMarker: 'build-1' },
+    manifest: {
+      ...emptyManifestInput(),
+      publicSurface: {
+        actions: [],
+        api: [],
+        components: [],
+        events: [],
+        reports: [],
+        resourceTypes,
+        search,
+        shellContributions: emptyManifestInput().publicSurface.shellContributions,
+        staffSearch: manifest.publicSurface.staffSearch,
+      },
+    },
+    runtime: { outboxSubscriptions: [] },
+    schemaVersion: ONTOS_MODULE_CONTRACT_SCHEMA_VERSION,
+  };
+  const decoded = decodeOntosModuleDeploymentContract(contract);
+  expect(decoded.manifest.publicSurface.staffSearch).toStrictEqual([registration]);
+  const wire = Schema.fromJsonString(OntosModuleDeploymentContractSchema);
+  expect(Schema.decodeSync(wire)(Schema.encodeSync(wire)(decoded))).toStrictEqual(decoded);
+
+  // The serialized slot keeps strict keys and the same ownership and uniqueness rules.
+  const withStaffSearch = (staffSearch: readonly object[]) => ({
+    ...contract,
+    manifest: { ...contract.manifest, publicSurface: { ...contract.manifest.publicSurface, staffSearch } },
+  });
+  expect(() => decodeOntosModuleDeploymentContract(withStaffSearch([{ ...registration, listRead: {} }]))).toThrow();
+  expect(() => decodeOntosModuleDeploymentContract(withStaffSearch([registration, registration]))).toThrow();
+  expect(() =>
+    decodeOntosModuleDeploymentContract(
+      withStaffSearch([staffSearchRegistration({ ...ownUnit, moduleId: 'billing.invoice' })]),
+    ),
+  ).toThrow();
+});
+
+it('refuses duplicate, foreign, foreign-written, undeclared and widened staff search registrations', () => {
+  const define = (staffSearch: readonly ReturnType<typeof staffSearchRegistration>[]) => () =>
+    defineOntosModuleManifest({ ...emptyManifestInput(), publicSurface: staffSearchSurface(staffSearch) });
+  expect(define([staffSearchRegistration(ownUnit), staffSearchRegistration(ownUnit)])).toThrow(
+    /duplicate staff search unit property\.unit/u,
+  );
+  expect(define([staffSearchRegistration({ ...ownUnit, moduleId: 'billing.invoice' })])).toThrow(
+    /must be owned and written by manifest module property\.registry/u,
+  );
+  expect(define([staffSearchRegistration({ ...ownUnit, writerModuleKey: 'billing.invoice' })])).toThrow(
+    /must be owned and written by manifest module property\.registry/u,
+  );
+  expect(define([staffSearchRegistration({ ...ownUnit, resourceType: 'property.building' })])).toThrow(
+    /undeclared resource type property\.building/u,
+  );
+  expect(() =>
+    defineOntosModuleManifest({
+      ...emptyManifestInput(),
+      publicSurface: {
+        ...searchableUnitSurface('property.registry.unit.search'),
+        staffSearch: [{ ...staffSearchRegistration(ownUnit), listRead: {} }],
+      },
+    }),
+  ).toThrow();
+});

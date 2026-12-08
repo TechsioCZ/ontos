@@ -504,6 +504,9 @@ const deriveContract = (workspaceRoot: string, vertical: string, owner: LoadedOw
     if (owner.manifest.publicSurface.operationContracts !== undefined) {
       Object.assign(publicSurface, { operationContracts: safeRuntime.operationContracts });
     }
+    if (owner.manifest.publicSurface.staffSearch !== undefined) {
+      Object.assign(publicSurface, { staffSearch: owner.manifest.publicSurface.staffSearch });
+    }
     const manifest = {
       activation: owner.manifest.activation,
       module: owner.manifest.module,

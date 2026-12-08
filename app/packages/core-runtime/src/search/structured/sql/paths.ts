@@ -1,34 +1,79 @@
 import { sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 
-import { searchStructuredEntries, searchStructuredMembers } from '../../../db/schema.ts';
-import type { CoreSearchStructuredMetricMembers } from '../contracts.ts';
-import { STRUCTURED_KEY_SEPARATOR, structuredScopePrefix } from '../model.ts';
-import type { CompiledStructuredQuery, LeafFormula, ResolvedBound, ResolvedFilter } from '../model.ts';
 import {
-  STRUCTURED_NO_KEY_ID,
+  searchStructuredMembers,
+  searchStructuredValueSegments,
+  searchStructuredValueSummaries,
+  STRUCTURED_SUMMARY_KINDS,
+  STRUCTURED_SUMMARY_STATES,
+} from '../../../db/schema.ts';
+import { structuredFacetMarkerLexeme } from '../build.ts';
+import type { CoreSearchStructuredMetricMembers } from '../contracts.ts';
+import { STRUCTURED_KEY_SEPARATOR } from '../model.ts';
+import type {
+  CompiledStructuredQuery,
+  LeafFormula,
+  ResolvedBound,
+  ResolvedFilter,
+  TsQueryLexemeNode,
+  TsQueryNode,
+} from '../model.ts';
+import {
+  STRUCTURED_HIDDEN_TITLE_BIT,
+  STRUCTURED_KEY_KIND_NUMBER,
+  STRUCTURED_KEY_KIND_TERM,
+  structuredCallerColumns,
+  structuredDocumentHoldsSql,
   structuredIntegerArray,
-  structuredScopePredicate,
+  structuredMarkerHoldsSql,
+  structuredMemberHoldsSql,
+  structuredPopulationSql,
   structuredSqlAll,
   structuredSqlAny,
+  structuredSqlColumn,
   structuredSqlInteger,
   structuredSqlList,
   structuredSqlName,
-  structuredTsQueryParam,
+  structuredTextArray,
+  structuredTextSource,
 } from './candidates.ts';
 import type { StructuredSqlPlan } from './candidates.ts';
 
 /*
- * Document leaves, member paths, per-entry aggregation and the result relation.
+ * Entry-first evaluation: the visible entries, their entry-level decisions, the paths that need
+ * member evaluation, per-entry aggregation and the result relation.
  *
  * Relations, in statement order:
- * - `doc`: one row per candidate entry with one boolean per leaf (`l<i>`): the leaf holds on the
- *   document text. The short vector is tried first, the scope-prefixed full vector only on a miss.
- * - `paths`: one row per member of a candidate entry (every member, live or not, because a metric
- *   over all members reads them all) with the best lexical level, the probed code states, the
- *   filter failure mask (`fails`, bit = index of the filter) and `live`.
- * - `agg`: one row per candidate entry: what its matched paths (`live and fails = 0`) give.
+ * - `doc`: one row per visible candidate entry: its order and caller columns, the summary state of
+ *   every key the request names (`search_structured_value_summaries`: no row = the key is absent on
+ *   every path, `uniform` = every path carries the same values, held as level-3 value segments, or
+ *   the same metric, `varying` = paths differ), one boolean per leaf (`l<i>`, the leaf holds on the
+ *   document text as the caller sees it), the probed codes it carries, the entry-level decision of
+ *   every term filter and term rank selector (`t<j>`, `v<n>`) and of every range filter (`r<j>`):
+ *   2 = every path passes, 1 = only some members can tell, 0 = no path passes; and `needs_members`.
+ * - `paths`: an entry whose request-relevant parts are the same on all its paths is ONE virtual path
+ *   evaluated from `doc` (its values are the common values of its summaries); every other entry has
+ *   one row per member, evaluated coherently: text, strict code and filters on the same member
+ *   path, so red on member A and size M on member B is no red/M hit. Each row has the best lexical
+ *   level, the probed code states, the filter failure mask (`fails`, bit = index of the filter),
+ *   the selector flags and `live`.
+ * - `agg`: one row per entry: what its matched paths (`live and fails = 0`) give.
  * - `result`: the entries that are hits.
+ *
+ * Member sensitivity is decided per entry and per requested key, never scope-wide: an entry takes
+ * member paths only when member text can change its lexical level, a probed member-level code
+ * decides under strict compatibility, a term filter or selector of a varying facet is not decided by
+ * the product values, a range filter of a varying number key is not passed by the product values,
+ * or a terms count, range count or metric names a key the entry's summary marks varying. A
+ * member-owned value on another entry, or a varying key the request does not name, changes nothing.
+ * Nothing per member is read for any other entry, and no per-entry array of members is built here:
+ * matched members and evidence are read for the rows of the page only
+ * (`structuredPageDetailsStatement`).
+ *
+ * Values are never reassembled into logical arrays before the page limit. A predicate on the values
+ * of one level is a keyed probe: the inline array of the row, or an EXISTS over the value segments
+ * of exactly that entry, level, member, kind and key (the leading columns of their key).
  */
 
 const TERMS = 'terms';
@@ -38,29 +83,56 @@ const METRIC_RANGE = 'metric-range';
 const METRIC = 'metric';
 const RELEVANCE = 'relevance';
 const ALL_MEMBERS: CoreSearchStructuredMetricMembers = 'all';
-const BROAD = 'broad';
+const STRICT = 'strict';
 const PIN = 'pin';
 const KIND_LEAF = 'leaf';
 const KIND_AND = 'and';
+const KIND_OR = 'or';
+const KIND_LEXEME = 'lexeme';
 const KIND_TRUE = 'true';
 const ITEMS_KEY = 'items';
 const DOC = 'd';
-const MEMBER = 'm';
-const PATH = 'p';
+const DOC_ROW = 'r0';
+const POPULATION = 'x';
 const SQL_TRUE = sql`true`;
 const SQL_FALSE = sql`false`;
 const SQL_SPACE = sql` `;
+const SQL_ZERO = sql`0`;
+const SQL_NULL_NUMERIC = sql`null::numeric`;
+const EMPTY_INTEGERS = sql`'{}'::integer[]`;
+const EMPTY_NUMERICS = sql`'{}'::numeric[]`;
+const NUMBER_VALUE = sql`n.v`;
+const ENTRY_COLUMNS = sql`e.*`;
+const [SUMMARY_TERMS, SUMMARY_NUMBER, SUMMARY_METRIC] = STRUCTURED_SUMMARY_KINDS;
+const [SUMMARY_UNIFORM] = STRUCTURED_SUMMARY_STATES;
+
+/** `value_level` of `search_structured_value_segments`. */
+const PRODUCT_VALUES = 1;
+const MEMBER_VALUES = 2;
+const UNIFORM_VALUES = 3;
 
 interface Bounds {
   readonly max?: ResolvedBound;
   readonly min?: ResolvedBound;
 }
 type MetricFilter = Extract<ResolvedFilter, { readonly kind: 'metric-range' }>;
+type TermsFilter = Extract<ResolvedFilter, { readonly kind: 'terms' }>;
+type RangeFilter = Extract<ResolvedFilter, { readonly kind: 'range' }>;
 
 /** One metric the statement computes per entry, as column `u<metricIndex>` of `agg`. */
 export interface StructuredMetricUse {
   readonly members: CoreSearchStructuredMetricMembers;
+  readonly metric: string;
   readonly metricIndex: number;
+}
+
+/** How a relation of paths is built: for a whole page read, or for the rows of a page only. */
+export interface StructuredPathsMode {
+  /**
+   * Evaluate every entry on its member paths and carry the leaf bits of each path (`bits`): the
+   * read of the page rows, where matched members and evidence are taken from the paths.
+   */
+  readonly details: boolean;
 }
 
 /** No text and no codes: every path is live and no hit has a tier. */
@@ -76,7 +148,9 @@ export const structuredFilterBit = (filterIndex: number): number => 2 ** filterI
  */
 export const structuredMetricUses = (compiled: CompiledStructuredQuery): readonly StructuredMetricUse[] => {
   const uses = [...compiled.filters, ...compiled.counts, compiled.order].flatMap((use): StructuredMetricUse[] =>
-    use.kind === METRIC_RANGE || use.kind === METRIC ? [{ members: use.members, metricIndex: use.metricIndex }] : [],
+    use.kind === METRIC_RANGE || use.kind === METRIC
+      ? [{ members: use.members, metric: use.metric, metricIndex: use.metricIndex }]
+      : [],
   );
   const seen = new Set<number>();
   return uses.filter(({ metricIndex }) => {
@@ -168,49 +242,120 @@ export const structuredSelectorColumn = (plan: StructuredSqlPlan, alias: string,
   return index === -1 || !plan.termKeyIds.has(valueKey) ? SQL_FALSE : sql.raw(`${alias}.s${index}`);
 };
 
+/** The allocated ids of value keys; an unallocated value is carried by no row. */
+const termIds = (plan: StructuredSqlPlan, valueKeys: readonly string[]): readonly number[] =>
+  valueKeys.flatMap((valueKey) => {
+    const id = plan.termKeyIds.get(valueKey);
+    return id === undefined ? [] : [id];
+  });
+
+const terms = (
+  compiled: CompiledStructuredQuery,
+): readonly { readonly filter: TermsFilter; readonly index: number }[] =>
+  compiled.filters.flatMap((filter, index) => (filter.kind === TERMS ? [{ filter, index }] : []));
+
+const ranges = (
+  compiled: CompiledStructuredQuery,
+): readonly { readonly filter: RangeFilter; readonly index: number }[] =>
+  compiled.filters.flatMap((filter, index) => (filter.kind === RANGE ? [{ filter, index }] : []));
+
+/** Selector value keys the scope allocated, with their facet and index among `structuredSelectorValueKeys`. */
+const selectors = (
+  plan: StructuredSqlPlan,
+): readonly { readonly facet: string; readonly id: number; readonly index: number }[] =>
+  structuredSelectorValueKeys(plan.compiled).flatMap((valueKey, index) => {
+    const id = plan.termKeyIds.get(valueKey);
+    return id === undefined ? [] : [{ facet: facetOfValueKey(valueKey), id, index }];
+  });
+
+/* Summary keys -------------------------------------------------------------------------------- */
+
 /**
- * The member-less fast path (performance only, same result). An entry without member text has
- * the same text level on every path. When nothing in the request can tell its members apart, it
- * is evaluated as one virtual path on its `doc` row with the product-level values, and its member
- * rows are not read. That holds when the request:
- * - asks for no matched members and probes no code under strict compatibility (both name members);
- * - has no numeric range filter or count (numeric values are stored on member rows only);
- * - uses no metric in a filter, a count or the order (a member may carry an own metric);
- * - names no term facet with a member-level value in a filter, a count or a rank selector.
+ * The summary keys the request names, each once: the term facets of its term filters, terms
+ * counts and term selectors (`qt<i>` of `doc`), the numeric (facet, unit) keys of its range
+ * filters and counts (`qn<i>`), and the metrics it uses (`qm<metricIndex>`, with the common
+ * metric `mv<metricIndex>` of a uniform summary).
  */
-export const structuredFastPath = (plan: StructuredSqlPlan): boolean => {
-  const { compiled, memberLevelFacets, window } = plan;
-  const facets = [
-    ...compiled.filters.flatMap((filter) => (filter.kind === TERMS ? [filter.facet] : [])),
-    ...compiled.counts.flatMap((count) => (count.kind === TERMS ? [count.facet] : [])),
-    ...structuredSelectorValueKeys(compiled).map(facetOfValueKey),
-  ];
-  return (
-    window.include.matchedMembers === 0 &&
-    (compiled.codes === undefined || compiled.codes.compatibility === BROAD) &&
-    structuredMetricUses(compiled).length === 0 &&
-    [...compiled.filters, ...compiled.counts].every(({ kind }) => kind === TERMS) &&
-    facets.every((facet) => !memberLevelFacets.has(facet))
-  );
+interface SummaryKeys {
+  readonly facets: readonly string[];
+  readonly metrics: readonly StructuredMetricUse[];
+  readonly numbers: readonly string[];
+}
+
+const summaryKeys = (plan: StructuredSqlPlan): SummaryKeys => {
+  const { compiled } = plan;
+  const named = [...compiled.filters, ...compiled.counts];
+  return {
+    facets: [
+      ...new Set([
+        ...named.flatMap((use) => (use.kind === TERMS ? [use.facet] : [])),
+        ...selectors(plan).map(({ facet }) => facet),
+      ]),
+    ],
+    metrics: structuredMetricUses(compiled),
+    numbers: [...new Set(named.flatMap((use) => (use.kind === RANGE ? [use.facetUnit] : [])))],
+  };
 };
 
-const leafColumn = (alias: string, prefix: string, index: number): SQL => sql.raw(`${alias}.${prefix}${index}`);
+/** `<alias>.<prefix><index>` of a column the builders derive themselves. */
+const indexedColumn = (alias: string, prefix: string, index: number): SQL =>
+  structuredSqlColumn(alias, [prefix, Math.trunc(index)].join(''));
 
-/** Columns: `entry_id, resource_id, title_sort, title_key, has_member_text, product_value_ids, product_metrics, l<i>`. */
-export const structuredDocSql = (plan: StructuredSqlPlan, candidates: boolean): SQL => {
-  const { compiled, scope } = plan;
-  const prefix = structuredScopePrefix(scope.scopeId);
-  const leaves = compiled.leaves.map(
-    (leaf, index) =>
-      sql`(e.lex_short @@ ${structuredTsQueryParam(leaf)} or e.lex_full @@ ${structuredTsQueryParam(leaf, prefix)}) as ${structuredSqlName('l', index)}`,
+const facetState = (keys: SummaryKeys, alias: string, facet: string): SQL =>
+  indexedColumn(alias, 'qt', keys.facets.indexOf(facet));
+
+const numberState = (keys: SummaryKeys, alias: string, facetUnit: string): SQL =>
+  indexedColumn(alias, 'qn', keys.numbers.indexOf(facetUnit));
+
+const summaryOf = (kind: string, key: string): SQL =>
+  sql`${searchStructuredValueSummaries} y where y.entry_id = e.entry_id and y.summary_kind = ${kind}::text and y.summary_key = ${key}::text`;
+
+/** The summary state of a key on entry `e`: 2 uniform, 1 varying, 0 absent on every path. */
+const summaryStateSql = (kind: string, key: string): SQL =>
+  sql`coalesce((select case when y.state = ${SUMMARY_UNIFORM}::text then 2 else 1 end from ${summaryOf(kind, key)}), 0)`;
+
+/** The common metric of a uniform metric summary of entry `e`; null when unknown, absent or varying. */
+const summaryMetricSql = (metric: string): SQL =>
+  sql`(select y.metric_value from ${summaryOf(SUMMARY_METRIC, metric)} and y.state = ${SUMMARY_UNIFORM}::text)`;
+
+/** The summary columns of the visible population row: `qt<i>`, `qn<i>`, `qm<n>`, `mv<n>`. */
+const summaryColumns = (keys: SummaryKeys): readonly SQL[] => [
+  ...keys.facets.map(
+    (facet, index) => sql`${summaryStateSql(SUMMARY_TERMS, facet)} as ${structuredSqlName('qt', index)}`,
+  ),
+  ...keys.numbers.map(
+    (facetUnit, index) => sql`${summaryStateSql(SUMMARY_NUMBER, facetUnit)} as ${structuredSqlName('qn', index)}`,
+  ),
+  ...keys.metrics.flatMap(({ metric, metricIndex }) => [
+    sql`${summaryStateSql(SUMMARY_METRIC, metric)} as ${structuredSqlName('qm', metricIndex)}`,
+    sql`${summaryMetricSql(metric)} as ${structuredSqlName('mv', metricIndex)}`,
+  ]),
+];
+
+/** The summary columns carried from the population row to `doc`. */
+const carriedSummaryColumns = (keys: SummaryKeys): readonly SQL[] => [
+  ...keys.facets.map((_, index) => indexedColumn(POPULATION, 'qt', index)),
+  ...keys.numbers.map((_, index) => indexedColumn(POPULATION, 'qn', index)),
+  ...keys.metrics.map(({ metricIndex }) => indexedColumn(POPULATION, 'qm', metricIndex)),
+];
+
+/**
+ * The metrics of the virtual path, positional by `profile.metrics` up to the last used one: the
+ * common metric of each used metric's uniform summary, unknown where it has none.
+ */
+const virtualMetricsSql = (keys: SummaryKeys): SQL => {
+  const used = new Set(keys.metrics.map(({ metricIndex }) => metricIndex));
+  const width = Math.max(-1, ...used) + 1;
+  if (width === 0) {
+    return EMPTY_NUMERICS;
+  }
+  const elements = Array.from({ length: width }, (_, metricIndex) =>
+    used.has(metricIndex) ? indexedColumn(POPULATION, 'mv', metricIndex) : SQL_NULL_NUMERIC,
   );
-  const columns = structuredSqlList([
-    sql`e.entry_id, e.resource_id, e.title_sort, e.title_key, e.has_member_text, e.product_value_ids, e.product_metrics`,
-    ...leaves,
-  ]);
-  const restriction = candidates ? sql` and e.entry_id in (select c.entry_id from cand c)` : sql.empty();
-  return sql`select ${columns} from ${searchStructuredEntries} e where ${structuredScopePredicate(scope, 'e')}${restriction}`;
+  return sql`array[${structuredSqlList(elements)}]::numeric[]`;
 };
+
+/* Leaves and lexical levels ------------------------------------------------------------------ */
 
 const formulaSql = (formula: LeafFormula, bit: (index: number) => SQL): SQL => {
   if (formula.kind === KIND_LEAF) {
@@ -224,7 +369,7 @@ const formulaSql = (formula: LeafFormula, bit: (index: number) => SQL): SQL => {
 };
 
 /** Best lexical level of a path: the first level whose formula holds; null = no text match. */
-const tierSql = (compiled: CompiledStructuredQuery, bit: (index: number) => SQL): SQL => {
+export const structuredTierSql = (compiled: CompiledStructuredQuery, bit: (index: number) => SQL): SQL => {
   if (compiled.tierFormulas.length === 0) {
     return sql`null::integer`;
   }
@@ -234,117 +379,417 @@ const tierSql = (compiled: CompiledStructuredQuery, bit: (index: number) => SQL)
   return sql`case ${sql.join(cases, SQL_SPACE)} end`;
 };
 
-/** What one kind of path row reads its values from. */
-interface PathSource {
-  /** Row alias carrying `entry_id`. */
-  readonly alias: string;
-  readonly bit: (index: number) => SQL;
-  /** Absent = the row has no numeric values. */
-  readonly numbers?: { readonly ids: SQL; readonly values: SQL };
-  /** Member ordinal a strict code must belong to; undefined = any probed code of the entry. */
-  readonly ordinal?: SQL;
-  readonly valueIds: SQL;
-}
+const docBit = (index: number): SQL => indexedColumn(DOC, 'l', index);
 
-const codeSql = (plan: StructuredSqlPlan, source: PathSource, column: string): SQL => {
-  const { codes } = plan.compiled;
-  if (codes === undefined) {
-    return SQL_FALSE;
-  }
-  const member =
-    codes.compatibility === BROAD || source.ordinal === undefined
-      ? sql.empty()
-      : sql` and (c.member_ordinal is null or c.member_ordinal = ${source.ordinal})`;
-  return sql`exists (select 1 from code c where c.entry_id = ${sql.raw(source.alias)}.entry_id and c.${sql.raw(column)}${member})`;
+/** A summary state or an entry-level decision of 1: only member paths can tell. */
+const varying = (state: SQL): SQL => sql`${state} = 1`;
+
+/**
+ * Whether the entry needs member paths for this request (see the module comment), as an expression
+ * over a row `alias` with the `doc` columns.
+ */
+const needsMembersSql = (plan: StructuredSqlPlan, keys: SummaryKeys, alias: string): SQL => {
+  const { compiled } = plan;
+  const [first] = compiled.tierFormulas;
+  const bit = (index: number): SQL => indexedColumn(alias, 'l', index);
+  const reasons: SQL[] = [
+    ...(first === undefined
+      ? []
+      : [sql`(${structuredSqlColumn(alias, 'has_member_text')} and not ${formulaSql(first.formula, bit)})`]),
+    ...(compiled.codes?.compatibility === STRICT ? [structuredSqlColumn(alias, 'mc')] : []),
+    ...terms(compiled).map(({ index }) => varying(indexedColumn(alias, 't', index))),
+    ...ranges(compiled).map(({ index }) => varying(indexedColumn(alias, 'r', index))),
+    ...selectors(plan).map(({ index }) => varying(indexedColumn(alias, 'v', index))),
+    ...compiled.counts.flatMap((count) => {
+      if (count.kind === TERMS) {
+        return [varying(facetState(keys, alias, count.facet))];
+      }
+      return count.kind === RANGE ? [varying(numberState(keys, alias, count.facetUnit))] : [];
+    }),
+    ...keys.metrics.map(({ metricIndex }) => varying(indexedColumn(alias, 'qm', metricIndex))),
+  ];
+  return structuredSqlAny(reasons);
 };
 
-const rangeBoundsSql = (bounds: Bounds): SQL => {
+/* Value segments ------------------------------------------------------------------------------ */
+
+/**
+ * The stored values of one level of an entry or a member: inline arrays (empty where the level is
+ * segmented), or its keyed value segments. Level 3 is the common values of the entry's uniform
+ * summaries, always segmented and keyed by the summary key.
+ */
+export interface StructuredValueSource {
+  /** The `entry_id` of the entry. */
+  readonly entry: SQL;
+  readonly level: number;
+  /** The member ordinal of a member level; 0 for the entry levels. */
+  readonly member: SQL;
+  readonly numIds: SQL;
+  readonly numValues: SQL;
+  readonly segmented: SQL;
+  readonly termIds: SQL;
+}
+
+/** The product values of an entry row `alias` with the stored entry columns. */
+const productValues = (alias: string): StructuredValueSource => ({
+  entry: structuredSqlColumn(alias, 'entry_id'),
+  level: PRODUCT_VALUES,
+  member: SQL_ZERO,
+  numIds: structuredSqlColumn(alias, 'product_num_ids'),
+  numValues: structuredSqlColumn(alias, 'product_num_values'),
+  segmented: structuredSqlColumn(alias, 'values_segmented'),
+  termIds: structuredSqlColumn(alias, 'product_value_ids'),
+});
+
+/** The common values of the uniform summaries of the entry of row `alias`. */
+const uniformValues = (alias: string): StructuredValueSource => ({
+  entry: structuredSqlColumn(alias, 'entry_id'),
+  level: UNIFORM_VALUES,
+  member: SQL_ZERO,
+  numIds: EMPTY_INTEGERS,
+  numValues: EMPTY_NUMERICS,
+  segmented: SQL_TRUE,
+  termIds: EMPTY_INTEGERS,
+});
+
+/** The own values of a member row `alias` of `search_structured_members`. */
+const memberValues = (alias: string): StructuredValueSource => ({
+  entry: structuredSqlColumn(alias, 'entry_id'),
+  level: MEMBER_VALUES,
+  member: structuredSqlColumn(alias, 'ordinal'),
+  numIds: structuredSqlColumn(alias, 'num_ids'),
+  numValues: structuredSqlColumn(alias, 'num_values'),
+  segmented: structuredSqlColumn(alias, 'values_segmented'),
+  termIds: structuredSqlColumn(alias, 'value_ids'),
+});
+
+/** The own values a row `alias` of `paths` carries (none on a virtual path). */
+export const structuredPathValues = (alias: string): StructuredValueSource => ({
+  entry: structuredSqlColumn(alias, 'entry_id'),
+  level: MEMBER_VALUES,
+  member: structuredSqlColumn(alias, 'ordinal'),
+  numIds: structuredSqlColumn(alias, 'own_num_ids'),
+  numValues: structuredSqlColumn(alias, 'own_num_values'),
+  segmented: structuredSqlColumn(alias, 'own_segmented'),
+  termIds: structuredSqlColumn(alias, 'own_ids'),
+});
+
+const MEMBER = memberValues('m');
+
+/** `from` and `where` of the value segments `s` of one level, kind and key set of a source. */
+const segmentsOf = (source: StructuredValueSource, kind: number, keys: SQL): SQL =>
+  sql`${searchStructuredValueSegments} s where ${source.segmented} and s.entry_id = ${source.entry} and s.value_level = ${structuredSqlInteger(source.level)} and s.member_ordinal = ${source.member} and s.value_kind = ${structuredSqlInteger(kind)} and s.facet_key ${keys}`;
+
+const oneKey = (key: string): SQL => sql`= ${key}::text`;
+
+/** Some term value of `ids` (all of one facet) on the level of `source`; a keyed probe. */
+const termsHeldSql = (source: StructuredValueSource, facet: string, ids: readonly number[]): SQL => {
+  if (ids.length === 0) {
+    return SQL_FALSE;
+  }
+  const selected = structuredIntegerArray(ids);
+  const segmented = sql`exists (select 1 from ${segmentsOf(source, STRUCTURED_KEY_KIND_TERM, oneKey(facet))} and s.key_ids && ${selected})`;
+  return source.level === UNIFORM_VALUES
+    ? segmented
+    : sql`(case when ${source.segmented} then ${segmented} else coalesce(${source.termIds} && ${selected}, false) end)`;
+};
+
+const rangeBoundsSql = (value: SQL, bounds: Bounds): SQL => {
   const conditions: SQL[] = [];
   if (bounds.min !== undefined) {
     conditions.push(
       bounds.min.inclusive
-        ? sql` and x.v >= ${bounds.min.value}::numeric`
-        : sql` and x.v > ${bounds.min.value}::numeric`,
+        ? sql` and ${value} >= ${bounds.min.value}::numeric`
+        : sql` and ${value} > ${bounds.min.value}::numeric`,
     );
   }
   if (bounds.max !== undefined) {
     conditions.push(
       bounds.max.inclusive
-        ? sql` and x.v <= ${bounds.max.value}::numeric`
-        : sql` and x.v < ${bounds.max.value}::numeric`,
+        ? sql` and ${value} <= ${bounds.max.value}::numeric`
+        : sql` and ${value} < ${bounds.max.value}::numeric`,
     );
   }
   return sql.join(conditions, sql.empty());
 };
 
-/** Whether the path fails one filter. A metric-range filter never fails a path. */
-const filterFailsSql = (plan: StructuredSqlPlan, source: PathSource, filter: ResolvedFilter): SQL | undefined => {
-  if (filter.kind === TERMS) {
-    const ids = filter.valueKeys.flatMap((valueKey) => {
-      const id = plan.termKeyIds.get(valueKey);
-      return id === undefined ? [] : [id];
-    });
-    return sql`not (${source.valueIds} && ${structuredIntegerArray(ids)})`;
-  }
-  if (filter.kind !== RANGE) {
-    return undefined;
-  }
-  if (source.numbers === undefined) {
-    return SQL_TRUE;
-  }
-  const keyId = plan.numberKeyIds.get(filter.facetUnit) ?? STRUCTURED_NO_KEY_ID;
-  return sql`not exists (select 1 from unnest(${source.numbers.ids}, ${source.numbers.values}) x(i, v) where x.i = ${keyId}::integer${rangeBoundsSql(filter)})`;
-};
+/** A numeric (facet, unit) key: the facet keys the product and member segments, the summary key level 3. */
+export interface StructuredNumberKey {
+  readonly facet: string;
+  readonly facetUnit: string;
+  readonly keyId: number;
+}
 
-/** The failure mask: bit `2^j` is set when the path fails filter j. */
-const failsSql = (plan: StructuredSqlPlan, source: PathSource): SQL => {
-  const bits = plan.compiled.filters.flatMap((filter, index) => {
-    const fails = filterFailsSql(plan, source, filter);
-    return fails === undefined
-      ? []
-      : [sql`(case when ${fails} then ${structuredSqlInteger(structuredFilterBit(index))} else 0 end)`];
-  });
-  return bits.length === 0 ? sql`0` : sql.join(bits, sql` | `);
-};
-
-const evaluatedColumns = (plan: StructuredSqlPlan, source: PathSource): SQL =>
-  sql`${tierSql(plan.compiled, source.bit)} as text_tier, ${codeSql(plan, source, 'cur')} as code_current, ${codeSql(plan, source, 'hist')} as code_historical, ${failsSql(plan, source)} as fails`;
-
-const memberRowsSql = (plan: StructuredSqlPlan, fast: boolean): SQL => {
-  const { compiled, scope } = plan;
-  const source: PathSource = {
-    alias: MEMBER,
-    bit: (index) => leafColumn('b', 'b', index),
-    numbers: { ids: sql`m.num_ids`, values: sql`m.num_values` },
-    ordinal: sql`m.ordinal`,
-    valueIds: sql`m.value_ids`,
-  };
-  const bits = compiled.leaves.map(
-    (leaf, index) =>
-      sql`(${leafColumn(DOC, 'l', index)} or coalesce(m.lexemes @@ ${structuredTsQueryParam(leaf)}, false)) as ${structuredSqlName('b', index)}`,
-  );
-  const lateral = bits.length === 0 ? sql.empty() : sql` cross join lateral (select ${structuredSqlList(bits)}) b`;
-  const slow = fast ? sql` and d.has_member_text` : sql.empty();
-  return sql`select m.entry_id, m.ordinal, m.member_key, m.value_ids, m.num_ids, m.num_values, m.metrics, ${evaluatedColumns(plan, source)} from ${searchStructuredMembers} m join doc d on d.entry_id = m.entry_id${lateral} where ${structuredScopePredicate(scope, MEMBER)}${slow}`;
-};
-
-/** The one virtual path of an entry on the fast path, read from its `doc` row. */
-const virtualRowsSql = (plan: StructuredSqlPlan): SQL => {
-  const source: PathSource = {
-    alias: DOC,
-    bit: (index) => leafColumn(DOC, 'l', index),
-    valueIds: sql`d.product_value_ids`,
-  };
-  return sql`select d.entry_id, 0 as ordinal, null::text as member_key, d.product_value_ids as value_ids, '{}'::integer[] as num_ids, '{}'::numeric[] as num_values, d.product_metrics as metrics, ${evaluatedColumns(plan, source)} from doc d where not d.has_member_text`;
+/**
+ * The values of one (facet, unit) on the level of `source`, as a relation of column `v`: the
+ * matching items of the inline arrays, or of the segments of that key only.
+ */
+export const structuredNumberIncidencesSql = (source: StructuredValueSource, key: StructuredNumberKey): SQL => {
+  const id = sql`${key.keyId}::integer`;
+  const segmentKey = oneKey(source.level === UNIFORM_VALUES ? key.facetUnit : key.facet);
+  const segmented = sql`select n.v from ${segmentsOf(source, STRUCTURED_KEY_KIND_NUMBER, segmentKey)} cross join lateral unnest(s.key_ids, s.num_values) n(i, v) where n.i = ${id}`;
+  return source.level === UNIFORM_VALUES
+    ? segmented
+    : sql`select n.v from unnest(${source.numIds}, ${source.numValues}) n(i, v) where n.i = ${id} union all ${segmented}`;
 };
 
 /**
- * Columns: `entry_id, ordinal, member_key, value_ids, num_ids, num_values, metrics, text_tier,
- * code_current, code_historical, fails, live`.
+ * The term value ids of the facets `facets` on the level of `source`, as a relation of column
+ * `key_id`: the inline array, or the segments of those facets only.
  */
-export const structuredPathsSql = (plan: StructuredSqlPlan): SQL => {
-  const fast = structuredFastPath(plan);
-  const rows = fast ? sql`${memberRowsSql(plan, fast)} union all ${virtualRowsSql(plan)}` : memberRowsSql(plan, fast);
+export const structuredTermIncidencesSql = (source: StructuredValueSource, facets: readonly string[]): SQL => {
+  const facetKeys = sql`= any(${structuredTextArray(facets)})`;
+  const segmented = sql`select v.key_id from ${segmentsOf(source, STRUCTURED_KEY_KIND_TERM, facetKeys)} cross join lateral unnest(s.key_ids) v(key_id)`;
+  return source.level === UNIFORM_VALUES
+    ? segmented
+    : sql`select v.key_id from unnest(${source.termIds}) v(key_id) union all ${segmented}`;
+};
+
+/**
+ * The values every path of a `doc` row `alias` carries for the counted term facets, as a relation
+ * of column `key_id`: the product values of an entry on member paths (each path adds its own), the
+ * common values of its uniform summaries on its virtual path.
+ */
+export const structuredEntryTermIncidencesSql = (alias: string, facets: readonly string[]): SQL => {
+  const needs = structuredSqlColumn(alias, 'needs_members');
+  return sql`select z.key_id from (${structuredTermIncidencesSql(productValues(alias), facets)}) z where ${needs} union all select z.key_id from (${structuredTermIncidencesSql(uniformValues(alias), facets)}) z where not ${needs}`;
+};
+
+/** The same for the values of one numeric key, as a relation of column `v`. */
+export const structuredEntryNumberIncidencesSql = (alias: string, key: StructuredNumberKey): SQL => {
+  const needs = structuredSqlColumn(alias, 'needs_members');
+  return sql`select z.v from (${structuredNumberIncidencesSql(productValues(alias), key)}) z where ${needs} union all select z.v from (${structuredNumberIncidencesSql(uniformValues(alias), key)}) z where not ${needs}`;
+};
+
+/* The doc relation ---------------------------------------------------------------------------- */
+
+const lexemeNode = (text: string): TsQueryLexemeNode => ({ kind: KIND_LEXEME, prefix: false, text });
+
+/** The numeric key of a range filter; undefined when the scope never allocated it. */
+const numberKeyOf = (plan: StructuredSqlPlan, filter: RangeFilter): StructuredNumberKey | undefined => {
+  const keyId = plan.numberKeyIds.get(filter.facetUnit);
+  return keyId === undefined ? undefined : { facet: filter.facet, facetUnit: filter.facetUnit, keyId };
+};
+
+/** Some value of the key of the filter within its bounds on the level of `source`. */
+const numberHeldSql = (source: StructuredValueSource, key: StructuredNumberKey, filter: RangeFilter): SQL =>
+  sql`exists (select 1 from (${structuredNumberIncidencesSql(source, key)}) n where true${rangeBoundsSql(NUMBER_VALUE, filter)})`;
+
+/** The facet markers of value ids, as one query. */
+const markersQuery = (ids: readonly number[]): TsQueryNode => ({
+  items: ids.map((id) => lexemeNode(structuredFacetMarkerLexeme(id))),
+  kind: KIND_OR,
+});
+
+/**
+ * Entry-level decision of a term condition (any of `ids`) on a population row `x` with summary
+ * state `state`: a uniform facet passes every path or none by its common values; a varying one
+ * passes every path when a product value is selected (every path carries it), may pass some member
+ * when the facet marker of the full vector says the product or some member carries a selected
+ * value, else none; an absent facet passes no path.
+ */
+const termDecisionSql = (plan: StructuredSqlPlan, state: SQL, facet: string, ids: readonly number[]): SQL => {
+  if (ids.length === 0) {
+    return SQL_ZERO;
+  }
+  const uniform = termsHeldSql(uniformValues(POPULATION), facet, ids);
+  const product = termsHeldSql(productValues(POPULATION), facet, ids);
+  const marker = structuredMarkerHoldsSql(plan.scope, POPULATION, markersQuery(ids));
+  return sql`(case ${state} when 2 then (case when ${uniform} then 2 else 0 end) when 1 then (case when ${product} then 2 when ${marker} then 1 else 0 end) else 0 end)`;
+};
+
+/**
+ * Entry-level decision of a range filter: a uniform key by its common values; a varying key passes
+ * every path when a product value is within the bounds, else only members can tell; an absent key
+ * passes no path.
+ */
+const rangeDecisionSql = (plan: StructuredSqlPlan, keys: SummaryKeys, filter: RangeFilter): SQL => {
+  const key = numberKeyOf(plan, filter);
+  if (key === undefined) {
+    return SQL_ZERO;
+  }
+  const uniform = numberHeldSql(uniformValues(POPULATION), key, filter);
+  const product = numberHeldSql(productValues(POPULATION), key, filter);
+  return sql`(case ${numberState(keys, POPULATION, filter.facetUnit)} when 2 then (case when ${uniform} then 2 else 0 end) when 1 then (case when ${product} then 2 else 1 end) else 0 end)`;
+};
+
+/** Code columns of an entry from the `code` relation: product-level, any and member-level probes. */
+const docCodesSql = (plan: StructuredSqlPlan): { readonly columns: SQL; readonly join: SQL } =>
+  plan.compiled.codes === undefined
+    ? { columns: sql`false as pc, false as ph, false as ac, false as ah, false as mc`, join: sql.empty() }
+    : {
+        columns: sql`coalesce(k.pc, false) as pc, coalesce(k.ph, false) as ph, coalesce(k.ac, false) as ac, coalesce(k.ah, false) as ah, coalesce(k.mc, false) as mc`,
+        join: sql` left join lateral (select bool_or(c.cur) filter (where c.member_ordinal is null) as pc, bool_or(c.hist) filter (where c.member_ordinal is null) as ph, bool_or(c.cur) as ac, bool_or(c.hist) as ah, bool_or(c.member_ordinal is not null) as mc from code c where c.entry_id = ${structuredSqlColumn(POPULATION, 'entry_id')}) k on true`,
+      };
+
+/**
+ * The `doc` relation over the visible population restricted by `restriction` (a condition on entry
+ * `e`). Columns: `entry_id, resource_id, title_key, title_sort, hidden_title, member_count,
+ * has_member_text, source_revision, hidden, unit_key, module_key, resource_type, values_segmented,
+ * product_value_ids, product_num_ids, product_num_values, virtual_metrics, pc, ph, ac, ah, mc,
+ * qt<i>, qn<i>, qm<n>, l<i>, t<j>, r<j>, v<n>, needs_members`. The title columns are empty where
+ * the caller's grants hide the title; `pc`, `ph` are the probed current and historical
+ * product-level codes, `ac`, `ah` any probed codes, `mc` a probed member-level code.
+ */
+export const structuredDocSql = (plan: StructuredSqlPlan, restriction: SQL): SQL => {
+  const { compiled, scope } = plan;
+  const keys = summaryKeys(plan);
+  const population = structuredPopulationSql(plan, restriction);
+  const caller = structuredCallerColumns(plan, POPULATION);
+  const hiddenTitle =
+    plan.visibility === undefined
+      ? SQL_FALSE
+      : sql`(x.hidden & ${structuredSqlInteger(STRUCTURED_HIDDEN_TITLE_BIT)} <> 0)`;
+  const leaves = compiled.leaves.map(
+    (leaf, index) =>
+      sql`${structuredDocumentHoldsSql(scope, structuredTextSource(POPULATION, caller), leaf)} as ${structuredSqlName('l', index)}`,
+  );
+  const decisions = [
+    ...terms(compiled).map(
+      ({ filter, index }) =>
+        sql`${termDecisionSql(plan, facetState(keys, POPULATION, filter.facet), filter.facet, termIds(plan, filter.valueKeys))} as ${structuredSqlName('t', index)}`,
+    ),
+    ...ranges(compiled).map(
+      ({ filter, index }) => sql`${rangeDecisionSql(plan, keys, filter)} as ${structuredSqlName('r', index)}`,
+    ),
+    ...selectors(plan).map(
+      ({ facet, id, index }) =>
+        sql`${termDecisionSql(plan, facetState(keys, POPULATION, facet), facet, [id])} as ${structuredSqlName('v', index)}`,
+    ),
+  ];
+  const codes = docCodesSql(plan);
+  const columns = structuredSqlList([
+    sql`x.entry_id, x.resource_id, (case when ${hiddenTitle} then '' else x.title_key end) as title_key, (case when ${hiddenTitle} then '' else x.title_sort end) as title_sort, ${hiddenTitle} as hidden_title`,
+    sql`x.member_count, x.has_member_text, x.source_revision, x.hidden, x.unit_key, x.module_key, x.resource_type`,
+    sql`x.values_segmented, x.product_value_ids, x.product_num_ids, x.product_num_values`,
+    sql`${virtualMetricsSql(keys)} as virtual_metrics`,
+    codes.columns,
+    ...carriedSummaryColumns(keys),
+    ...leaves,
+    ...decisions,
+  ]);
+  const visibleColumns = structuredSqlList([ENTRY_COLUMNS, population.columns, ...summaryColumns(keys)]);
+  const visible = sql`select ${visibleColumns} from ${population.from} where ${population.where}`;
+  const decided = sql`select ${columns} from (${visible}) x${codes.join}`;
+  return sql`select ${sql.raw(DOC_ROW)}.*, ${needsMembersSql(plan, keys, DOC_ROW)} as needs_members from (${decided}) ${sql.raw(DOC_ROW)}`;
+};
+
+/* The paths relation -------------------------------------------------------------------------- */
+
+const pathBit = (index: number): SQL => indexedColumn('b', 'b', index);
+
+/** The code state of a path: product-level probes and, under strict compatibility, the member's own. */
+const memberCodeSql = (plan: StructuredSqlPlan, state: 'cur' | 'hist'): SQL => {
+  const { codes } = plan.compiled;
+  if (codes === undefined) {
+    return SQL_FALSE;
+  }
+  if (codes.compatibility !== STRICT) {
+    return state === 'cur' ? sql`d.ac` : sql`d.ah`;
+  }
+  return sql`exists (select 1 from code c where c.entry_id = m.entry_id and c.${sql.raw(state)} and (c.member_ordinal is null or c.member_ordinal = m.ordinal))`;
+};
+
+/** The code state of a virtual path: an entry with one is never under strict member-level codes. */
+const virtualCodeSql = (plan: StructuredSqlPlan, state: 'cur' | 'hist'): SQL => {
+  const { codes } = plan.compiled;
+  if (codes === undefined) {
+    return SQL_FALSE;
+  }
+  if (codes.compatibility === STRICT) {
+    return state === 'cur' ? sql`d.pc` : sql`d.ph`;
+  }
+  return state === 'cur' ? sql`d.ac` : sql`d.ah`;
+};
+
+const failBit = (index: number, fails: SQL): SQL =>
+  sql`(case when ${fails} then ${structuredSqlInteger(structuredFilterBit(index))} else 0 end)`;
+
+const failsOf = (bits: readonly SQL[]): SQL => (bits.length === 0 ? SQL_ZERO : sql.join([...bits], sql` | `));
+
+/** The failure mask of a virtual path: the entry-level decisions alone. */
+const virtualFailsSql = (compiled: CompiledStructuredQuery): SQL =>
+  failsOf(
+    compiled.filters.flatMap((filter, index) =>
+      filter.kind === TERMS || filter.kind === RANGE
+        ? [failBit(index, sql`${indexedColumn(DOC, filter.kind === TERMS ? 't' : 'r', index)} = 0`)]
+        : [],
+    ),
+  );
+
+/** The failure mask of a member path: the entry-level decision, else the member's own values. */
+const memberFailsSql = (plan: StructuredSqlPlan): SQL =>
+  failsOf(
+    plan.compiled.filters.flatMap((filter, index) => {
+      if (filter.kind === TERMS) {
+        const decision = indexedColumn(DOC, 't', index);
+        const own = termsHeldSql(MEMBER, filter.facet, termIds(plan, filter.valueKeys));
+        return [failBit(index, sql`not (${decision} = 2 or (${decision} = 1 and ${own}))`)];
+      }
+      if (filter.kind !== RANGE) {
+        return [];
+      }
+      const decision = indexedColumn(DOC, 'r', index);
+      const key = numberKeyOf(plan, filter);
+      const own = key === undefined ? SQL_FALSE : numberHeldSql(MEMBER, key, filter);
+      return [failBit(index, sql`not (${decision} = 2 or (${decision} = 1 and ${own}))`)];
+    }),
+  );
+
+const virtualSelectorsSql = (plan: StructuredSqlPlan): readonly SQL[] =>
+  selectors(plan).map(({ index }) => sql`${indexedColumn(DOC, 'v', index)} = 2 as ${structuredSqlName('s', index)}`);
+
+const memberSelectorsSql = (plan: StructuredSqlPlan): readonly SQL[] =>
+  selectors(plan).map(({ facet, id, index }) => {
+    const decision = indexedColumn(DOC, 'v', index);
+    return sql`(${decision} = 2 or (${decision} = 1 and ${termsHeldSql(MEMBER, facet, [id])})) as ${structuredSqlName('s', index)}`;
+  });
+
+/** The one virtual path of an entry that needs no member paths, read from its `doc` row. */
+const virtualRowsSql = (plan: StructuredSqlPlan): SQL => {
+  const { compiled } = plan;
+  const columns = structuredSqlList([
+    sql`d.entry_id, null::integer as ordinal, null::text as member_key, false as own_segmented, ${EMPTY_INTEGERS} as own_ids, ${EMPTY_INTEGERS} as own_num_ids, ${EMPTY_NUMERICS} as own_num_values, d.virtual_metrics as metrics`,
+    sql`${structuredTierSql(compiled, docBit)} as text_tier, ${virtualCodeSql(plan, 'cur')} as code_current, ${virtualCodeSql(plan, 'hist')} as code_historical, ${virtualFailsSql(compiled)} as fails`,
+    ...virtualSelectorsSql(plan),
+  ]);
+  return sql`select ${columns} from doc d where not d.needs_members`;
+};
+
+/** Member paths: every member of the entries that need them (all entries in details mode). */
+const memberRowsSql = (plan: StructuredSqlPlan, mode: StructuredPathsMode): SQL => {
+  const { compiled } = plan;
+  const caller = structuredCallerColumns(plan, DOC);
+  const bits = compiled.leaves.map(
+    (leaf, index) =>
+      sql`(${docBit(index)} or ${structuredMemberHoldsSql(caller, 'm', leaf)}) as ${structuredSqlName('b', index)}`,
+  );
+  const lateral = bits.length === 0 ? sql.empty() : sql` cross join lateral (select ${structuredSqlList(bits)}) b`;
+  const bitArray =
+    compiled.leaves.length === 0
+      ? sql`'{}'::boolean[]`
+      : sql`array[${structuredSqlList(compiled.leaves.map((_, index) => pathBit(index)))}]::boolean[]`;
+  const columns = structuredSqlList([
+    sql`m.entry_id, m.ordinal, m.member_key, m.values_segmented as own_segmented, m.value_ids as own_ids, m.num_ids as own_num_ids, m.num_values as own_num_values, m.metrics`,
+    sql`${structuredTierSql(compiled, pathBit)} as text_tier, ${memberCodeSql(plan, 'cur')} as code_current, ${memberCodeSql(plan, 'hist')} as code_historical, ${memberFailsSql(plan)} as fails`,
+    ...memberSelectorsSql(plan),
+    ...(mode.details ? [sql`${bitArray} as bits`] : []),
+  ]);
+  const needed = mode.details ? sql.empty() : sql` where d.needs_members`;
+  return sql`select ${columns} from doc d join ${searchStructuredMembers} m on m.entry_id = d.entry_id${lateral}${needed}`;
+};
+
+/**
+ * Columns: `entry_id, ordinal (null for a virtual path), member_key, own_segmented, own_ids,
+ * own_num_ids, own_num_values, metrics, text_tier, code_current, code_historical, fails, s<n>, live`
+ * (and `bits` in details mode). The `own_*` columns are the member's stored own value columns
+ * (`structuredPathValues`; none on a virtual path); the values of a member path are its entry's
+ * product values and its own, those of a virtual path its entry's common summary values
+ * (`structuredEntryTermIncidencesSql`, `structuredEntryNumberIncidencesSql`).
+ */
+export const structuredPathsSql = (plan: StructuredSqlPlan, mode: StructuredPathsMode): SQL => {
+  const members = memberRowsSql(plan, mode);
+  const rows = mode.details ? members : sql`${virtualRowsSql(plan)} union all ${members}`;
   const live = structuredIsBrowse(plan.compiled)
     ? SQL_TRUE
     : sql`(q.text_tier is not null or q.code_current or q.code_historical)`;
@@ -368,35 +813,27 @@ export const structuredMetricMinimumSql = (alias: string, metricIndex: number, s
 };
 
 /**
- * Columns: `entry_id, matched_count, text_tier, current_code, historical_code, matched_members,
- * matched_ordinals, evidence_ordinal, u<metricIndex>, s<n>`. `evidence_ordinal` is the
- * lowest-ordinal matched path that reaches the best lexical level of the entry.
+ * Columns: `entry_id, matched_count, text_tier, current_code, historical_code, u<metricIndex>,
+ * s<n>`. No per-entry array is built.
  */
 export const structuredAggSql = (plan: StructuredSqlPlan): SQL => {
-  const { compiled, termKeyIds } = plan;
+  const { compiled } = plan;
   const metrics = structuredMetricUses(compiled).map(
     ({ members, metricIndex }) =>
-      sql`${structuredMetricMinimumSql(PATH, metricIndex, members === ALL_MEMBERS ? undefined : STRUCTURED_MATCHED_PATH)} as ${structuredSqlName('u', metricIndex)}`,
+      sql`${structuredMetricMinimumSql('p', metricIndex, members === ALL_MEMBERS ? undefined : STRUCTURED_MATCHED_PATH)} as ${structuredSqlName('u', metricIndex)}`,
   );
-  const selectors = structuredSelectorValueKeys(compiled).flatMap((valueKey, index) => {
-    const id = termKeyIds.get(valueKey);
-    return id === undefined
-      ? []
-      : [
-          sql`coalesce(bool_or(p.value_ids @> ${structuredIntegerArray([id])}) filter (where ${STRUCTURED_MATCHED_PATH}), false) as ${structuredSqlName('s', index)}`,
-        ];
-  });
+  const selected = selectors(plan).map(
+    ({ index }) =>
+      sql`coalesce(bool_or(${indexedColumn('p', 's', index)}) filter (where ${STRUCTURED_MATCHED_PATH}), false) as ${structuredSqlName('s', index)}`,
+  );
   const columns = structuredSqlList([
     sql`p.entry_id`,
     sql`count(*) filter (where ${STRUCTURED_MATCHED_PATH}) as matched_count`,
     sql`min(p.text_tier) filter (where ${STRUCTURED_MATCHED_PATH}) as text_tier`,
     sql`coalesce(bool_or(p.code_current) filter (where ${STRUCTURED_MATCHED_PATH}), false) as current_code`,
     sql`coalesce(bool_or(p.code_historical) filter (where ${STRUCTURED_MATCHED_PATH}), false) as historical_code`,
-    sql`array_agg(p.member_key order by p.ordinal) filter (where ${STRUCTURED_MATCHED_PATH} and p.member_key is not null) as matched_members`,
-    sql`array_agg(p.ordinal order by p.ordinal) filter (where ${STRUCTURED_MATCHED_PATH}) as matched_ordinals`,
-    sql`(array_agg(p.ordinal order by p.text_tier, p.ordinal) filter (where ${STRUCTURED_MATCHED_PATH} and p.text_tier is not null))[1] as evidence_ordinal`,
     ...metrics,
-    ...selectors,
+    ...selected,
   ]);
   return sql`select ${columns} from paths p group by p.entry_id`;
 };

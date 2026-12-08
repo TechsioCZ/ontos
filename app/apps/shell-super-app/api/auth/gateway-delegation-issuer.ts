@@ -51,9 +51,15 @@ import {
 } from './gateway-organization-governance-evidence.ts';
 import { admitPrivacyDispatch, readAdmittedPrivacyDispatch } from './gateway-privacy-dispatch-evidence.ts';
 import { GatewayDelegationExchangeLedger } from './gateway-delegation-exchanges.service.ts';
+import type { GatewayDelegationExchangeInput } from './gateway-delegation-exchanges.service.ts';
 import { admitExternalSessionDelegation } from './gateway-delegation-external-session.ts';
 import type { RevalidatedSubjectContext } from './external-identity/delegated-session.ts';
-import { gatewayPublishedOperationAccess, loadGatewayModuleBindings } from './gateway-delegation-policy.ts';
+import {
+  GatewayModuleBindingSchema,
+  gatewayPublishedOperationAccess,
+  loadGatewayModuleCredentialBindings,
+} from './gateway-delegation-policy.ts';
+import { withRegisteredWorkloadCalls } from './gateway-registered-workload-calls.ts';
 import type { GatewayModuleBinding } from './gateway-delegation-policy.ts';
 import { GatewayOriginatorEvidence } from './gateway-originator-evidence.ts';
 import { GatewayDelegationError, delegationForbidden, delegationUnavailable } from './gateway-delegation-errors.ts';
@@ -219,6 +225,20 @@ const exchangeFingerprint = (input: {
     ),
   )(input).pipe(Effect.map((json) => bytesToHex(sha256(utf8ToBytes(json)))));
 
+/**
+ * Reserves the exchange slot just in time, after every admission check and immediately before signing: a refused or
+ * unavailable mint never holds a slot, and a replayed exchange is a refusal.
+ */
+const reserveExchange = (input: GatewayDelegationExchangeInput) =>
+  GatewayDelegationExchangeLedger.pipe(
+    Effect.flatMap((ledger) => ledger.reserve(input)),
+    Effect.mapError((cause) =>
+      Predicate.isTagged(cause, 'GatewayDelegationExchangeReplay')
+        ? delegationForbidden(cause)
+        : delegationUnavailable(cause),
+    ),
+  );
+
 const issueRegisteredGatewayAssertion = Effect.fn('GatewayDelegation.issueRegistered')(
   function* issueRegistered(input: {
     readonly binding: GatewayModuleBinding;
@@ -332,20 +352,12 @@ const issueRegisteredGatewayAssertion = Effect.fn('GatewayDelegation.issueRegist
       workload: admitted.workload,
     }).pipe(Effect.mapError(delegationUnavailable));
     const fingerprint = bytesToHex(sha256(utf8ToBytes(fingerprintJson)));
-    yield* (yield* GatewayDelegationExchangeLedger)
-      .reserve({
-        exchangeId: payload.exchangeId,
-        expiresAtEpochSeconds: now + GATEWAY_ASSERTION_TTL_SECONDS,
-        requestFingerprint: fingerprint,
-        sourceJti: admitted.sourceKey,
-      })
-      .pipe(
-        Effect.mapError((cause) =>
-          Predicate.isTagged(cause, 'GatewayDelegationExchangeReplay')
-            ? delegationForbidden(cause)
-            : delegationUnavailable(cause),
-        ),
-      );
+    yield* reserveExchange({
+      exchangeId: payload.exchangeId,
+      expiresAtEpochSeconds: now + GATEWAY_ASSERTION_TTL_SECONDS,
+      requestFingerprint: fingerprint,
+      sourceJti: admitted.sourceKey,
+    });
     if (admitted.organizationProcessingWitness !== null) {
       return yield* issueOrganizationProcessingReadGatewayContextAssertion(admitted.organizationProcessingWitness);
     }
@@ -431,20 +443,12 @@ const issueFinitePrivacyDispatch = Effect.fn('GatewayDelegation.issueFinitePriva
       Effect.map((json) => bytesToHex(sha256(utf8ToBytes(json)))),
       Effect.mapError(delegationUnavailable),
     );
-    yield* (yield* GatewayDelegationExchangeLedger)
-      .reserve({
-        exchangeId: payload.exchangeId,
-        expiresAtEpochSeconds: now + GATEWAY_ASSERTION_TTL_SECONDS,
-        requestFingerprint: fingerprint,
-        sourceJti: admitted.sourceKey,
-      })
-      .pipe(
-        Effect.mapError((cause) =>
-          Predicate.isTagged(cause, 'GatewayDelegationExchangeReplay')
-            ? delegationForbidden(cause)
-            : delegationUnavailable(cause),
-        ),
-      );
+    yield* reserveExchange({
+      exchangeId: payload.exchangeId,
+      expiresAtEpochSeconds: now + GATEWAY_ASSERTION_TTL_SECONDS,
+      requestFingerprint: fingerprint,
+      sourceJti: admitted.sourceKey,
+    });
     return yield* issuePrivacyDispatchGatewayContextAssertion(witness, {
       actor,
       audience: payload.audience,
@@ -523,20 +527,12 @@ const issueFiniteOrganizationGovernanceRead = Effect.fn('GatewayDelegation.issue
       Effect.map((json) => bytesToHex(sha256(utf8ToBytes(json)))),
       Effect.mapError(delegationUnavailable),
     );
-    yield* (yield* GatewayDelegationExchangeLedger)
-      .reserve({
-        exchangeId: payload.exchangeId,
-        expiresAtEpochSeconds: admitted.sourceValidity.expiresAt,
-        requestFingerprint: fingerprint,
-        sourceJti: admitted.sourceKey,
-      })
-      .pipe(
-        Effect.mapError((cause) =>
-          Predicate.isTagged(cause, 'GatewayDelegationExchangeReplay')
-            ? delegationForbidden(cause)
-            : delegationUnavailable(cause),
-        ),
-      );
+    yield* reserveExchange({
+      exchangeId: payload.exchangeId,
+      expiresAtEpochSeconds: admitted.sourceValidity.expiresAt,
+      requestFingerprint: fingerprint,
+      sourceJti: admitted.sourceKey,
+    });
     return yield* issueOrganizationGovernanceReadGatewayContextAssertion(witness, {
       actor,
       audience: payload.audience,
@@ -552,11 +548,17 @@ export const issueDelegatedGatewayContextAssertion = Effect.fn('GatewayDelegatio
     readonly verifiedProviderKeyId: string;
   }) {
     const { payload } = input;
-    const bindings = yield* loadGatewayModuleBindings.pipe(Effect.mapError(delegationUnavailable));
-    const binding = bindings.find((candidate) => candidate.providerKeyId === input.verifiedProviderKeyId);
-    if (binding === undefined) {
+    // One approved composition instant decides the whole mint: the caller's binding, its registered calls, the source
+    // and destination contracts and the release the context names are all read from this one snapshot.
+    const installed = yield* (yield* ShellInstalledModuleCatalog).load.pipe(Effect.mapError(delegationUnavailable));
+    const credentials = yield* loadGatewayModuleCredentialBindings.pipe(Effect.mapError(delegationUnavailable));
+    const credential = credentials.find((candidate) => candidate.providerKeyId === input.verifiedProviderKeyId);
+    if (credential === undefined) {
       return yield* delegationForbidden();
     }
+    const binding = yield* Schema.decodeUnknownEffect(GatewayModuleBindingSchema)(
+      withRegisteredWorkloadCalls(credential, installed),
+    ).pipe(Effect.mapError(delegationUnavailable));
     const principalResolver = yield* PrincipalResolver;
     const caller = yield* principalResolver
       .resolveBetterAuthApiKey(input.verifiedProviderKeyId)
@@ -572,8 +574,6 @@ export const issueDelegatedGatewayContextAssertion = Effect.fn('GatewayDelegatio
 
     const currentDate = DateTime.toDateUtc(yield* DateTime.now);
     const now = Math.floor(currentDate.getTime() / 1000);
-    const catalog = yield* ShellInstalledModuleCatalog;
-    const installed = yield* catalog.load.pipe(Effect.mapError(delegationUnavailable));
     const sourceContract = installed.contracts.find((contract) => contract.deployment.appId === binding.sourceAppId);
     if (Schema.is(GatewayOrganizationGovernanceReadSubjectSchema)(payload.subject)) {
       return yield* issueFiniteOrganizationGovernanceRead({
@@ -682,7 +682,6 @@ export const issueDelegatedGatewayContextAssertion = Effect.fn('GatewayDelegatio
       return yield* delegationForbidden();
     }
 
-    const ledger = yield* GatewayDelegationExchangeLedger;
     const requestFingerprint = yield* exchangeFingerprint({
       actor,
       audience: payload.audience,
@@ -690,20 +689,12 @@ export const issueDelegatedGatewayContextAssertion = Effect.fn('GatewayDelegatio
       principal,
       requestCorrelation: input.requestCorrelation,
     }).pipe(Effect.mapError(delegationUnavailable));
-    yield* ledger
-      .reserve({
-        exchangeId: payload.exchangeId,
-        expiresAtEpochSeconds: subject.expiresAtEpochSeconds,
-        requestFingerprint,
-        sourceJti: subject.sourceKey,
-      })
-      .pipe(
-        Effect.mapError((cause) =>
-          Predicate.isTagged(cause, 'GatewayDelegationExchangeReplay')
-            ? delegationForbidden(cause)
-            : delegationUnavailable(cause),
-        ),
-      );
+    yield* reserveExchange({
+      exchangeId: payload.exchangeId,
+      expiresAtEpochSeconds: subject.expiresAtEpochSeconds,
+      requestFingerprint,
+      sourceJti: subject.sourceKey,
+    });
 
     const issuer = yield* GatewayIssuer;
     return yield* issuer.issue({

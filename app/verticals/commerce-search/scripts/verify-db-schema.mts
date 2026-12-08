@@ -1,11 +1,10 @@
-import { DatabaseConfig, loadDatabaseConnectionPair } from '@app/core-runtime';
+import { DATABASE_POOLS, loadDatabaseConnectionPair, openDatabasePool } from '@app/core-runtime';
 import { PgClient } from '@effect/sql-pg';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
 import { getTableConfig } from 'drizzle-orm/pg-core';
-import { Array as EffectArray, Effect, Layer, Order, Schema } from 'effect';
+import { Array as EffectArray, Effect, Layer, Order, Redacted, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 
-import { GatewayAssertionRedemptionDatabaseLive } from '../src/auth/gateway-assertion-redemption-runtime.ts';
 import {
   COMMERCE_SEARCH_RUNTIME_TABLE_PRIVILEGES,
   COMMERCE_SEARCH_SCHEMA_NAME,
@@ -544,10 +543,12 @@ export const verifyCommerceSearchSchema = Effect.gen(function* verifyCommerceSea
   return yield* verifyProjectionRoutines;
 });
 
-const adminLive = Layer.effect(DatabaseConfig, loadDatabaseConnectionPair().pipe(Effect.map(({ admin }) => admin)));
-const verifierLive = GatewayAssertionRedemptionDatabaseLive.pipe(
-  Layer.provide(Layer.mergeAll(adminLive, Reactivity.layer)),
-);
+/** The verifier's own operator pool on the admin login. */
+const verifierLive = PgClient.layerFrom(
+  loadDatabaseConnectionPair().pipe(
+    Effect.flatMap(({ admin }) => openDatabasePool(Redacted.make(admin.connectionString), DATABASE_POOLS.operator)),
+  ),
+).pipe(Layer.provide(Reactivity.layer));
 if (process.argv[1] === import.meta.filename) {
   await Effect.runPromise(verifyCommerceSearchSchema.pipe(Effect.provide(verifierLive)));
 }

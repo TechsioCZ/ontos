@@ -1,4 +1,10 @@
-import { CorePersistenceLive, DatabaseConfigLive, LegalEntityContextLive } from '@app/core-runtime';
+import {
+  CorePersistenceLive,
+  DatabaseConfigLive,
+  LegalEntityContextLive,
+  DATABASE_POOLS,
+  CoreDatabasePool,
+} from '@app/core-runtime';
 import { createEffectBffTestHandler, defineEffectBff } from '@modern-js/bff-effect/effect-edge';
 import { NodeHttpServer, NodeRuntime, NodeServices } from '@effect/platform-node';
 import { Cause, Effect, Exit, Layer, Predicate, Schema, Tracer } from 'effect';
@@ -63,7 +69,9 @@ const serve = Effect.scoped(
           ...shellProductionRuntimeArguments,
           nativeShellAccessGateLive.pipe(
             Layer.provide(LegalEntityContextLive),
-            Layer.provide(CorePersistenceLive),
+            Layer.provide(
+              CorePersistenceLive.pipe(Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest))),
+            ),
             Layer.provide(DatabaseConfigLive),
           ),
         );

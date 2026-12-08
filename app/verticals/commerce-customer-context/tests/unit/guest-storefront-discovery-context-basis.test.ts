@@ -1,21 +1,50 @@
-import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime';
-import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
+import {
+  defineOntosModuleManifest,
+  defineTenantModuleEntrypoint,
+  defineVerticalRuntimeRegistration,
+  extractVerticalRuntimeSafeDescriptors,
+  ONTOS_SHELL_CONTRIBUTION_ABI,
+  trustVerifiedGatewayPrincipalContext,
+  validateActiveApplicationCompositionSnapshot,
+} from '@app/core-runtime';
+import { makeActiveApplicationCompositionService } from '@app/core-runtime/modules/active-application-composition';
+import {
+  makeModuleContractFixture,
+  makePublishedApplicationCompositionSnapshotFixture,
+} from '@app/core-runtime/testing/module-contract';
+import {
+  STAFF_AUTHENTICATION_NAMESPACE_ID,
+  staffAuthenticationNamespaceRegistryLayer,
+} from '@app/core-runtime/auth/staff-authentication-namespace';
 import { RequestExecutionSchema } from '@app/core-runtime/sdk';
+import { makeReadTestHarness } from '@app/core-runtime/testing/reads';
 import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
 import {
+  GuestStorefrontDiscoveryContextApi,
   GuestStorefrontDiscoveryContextRequestSchema,
   GuestStorefrontDiscoveryContextResponseSchema,
 } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
 import type { OwnerVerifiableSetCompletenessEvidence } from '@app/shared-contracts';
-import { DateTime, Effect, Schema } from 'effect';
+import type { CallOutcome } from '@app/core-runtime/sdk';
+import { CurrentStorefrontApplicationCurrentSchema } from '@app/storefront-registry-contracts/current-storefront-application';
+import type {
+  CurrentStorefrontApplicationRequest,
+  CurrentStorefrontApplicationResponse,
+} from '@app/storefront-registry-contracts/current-storefront-application';
+import { NodeCrypto } from '@effect/platform-node';
+import { DateTime, Effect, Option, Schema } from 'effect';
+import type { Duration } from 'effect';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 import {
   guestStorefrontDiscoveryContextCalls,
+  guestStorefrontDiscoveryContextRead,
   runGuestStorefrontDiscoveryContext,
 } from '../../src/api/guest-storefront-discovery-context.read.ts';
-import type { GuestStorefrontDiscoveryContextRunContext } from '../../src/api/guest-storefront-discovery-context.read.ts';
-import type { MarketBootstrapResolutionServices } from '../../src/api/market-bootstrap-resolution.read.ts';
+import type {
+  GuestStorefrontDiscoveryContextRunContext,
+  GuestStorefrontDiscoveryContextServices,
+} from '../../src/api/guest-storefront-discovery-context.read.ts';
 import { assessGuestProjectionBasis } from '../../src/services/guest-projection-basis.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
@@ -31,6 +60,8 @@ const oauthBoundary = DateTime.makeUnsafe('2030-07-15T00:00:00.000Z');
 const earlierOauthBoundary = DateTime.subtract(oauthBoundary, { days: 1 });
 const policyBoundary = DateTime.makeUnsafe('2030-07-01T00:00:00.000Z');
 const registryRevision = 'storefront-application:retail-web:r1:g1';
+const storefrontApplicationId = 'c8888888-8888-4888-8888-88888888888a';
+const otherStorefrontApplicationId = 'c9999999-9999-4999-8999-99999999999b';
 const admitted = 'ADMITTED';
 const firstAt = DateTime.makeUnsafe(start);
 const secondAt = DateTime.add(firstAt, { minutes: 1 });
@@ -66,6 +97,18 @@ const marketTuple = (index: number) =>
     sellingLegalEntityRef,
     supportedLocales: [languageTag],
   }) as const;
+const foreignTenantId = '12121212-1212-4212-8212-121212121212';
+/** The same resource IDs, revisions, channel and locales, but every ref belongs to another tenant. */
+const foreignTenantTuple = (index: number) => {
+  const tuple = marketTuple(index);
+  return {
+    ...tuple,
+    associationRef: { ...tuple.associationRef, tenantId: foreignTenantId },
+    marketDefinitionRevisionRef: { ...tuple.marketDefinitionRevisionRef, tenantId: foreignTenantId },
+    marketRef: { ...tuple.marketRef, tenantId: foreignTenantId },
+    sellingLegalEntityRef: { ...tuple.sellingLegalEntityRef, tenantId: foreignTenantId },
+  } as const;
+};
 const first = marketTuple(1);
 const replacement = marketTuple(2);
 const request = Schema.decodeUnknownSync(GuestStorefrontDiscoveryContextRequestSchema)({
@@ -103,18 +146,49 @@ const marketSnapshot = (effectiveAt: DateTime.Utc, evaluatedAt: DateTime.Utc): M
   nextApplicabilityBoundary: marketBoundary,
 });
 
+type RegistryCurrent = Extract<CurrentStorefrontApplicationResponse, { readonly outcome: 'CURRENT' }>;
+type RegistryAnswer = (
+  leg: number,
+  current: RegistryCurrent,
+  input: CurrentStorefrontApplicationRequest,
+) => CallOutcome<CurrentStorefrontApplicationResponse>;
+
+interface RelayedPrincipal {
+  readonly authenticationNamespaceId?: string;
+  readonly authMethod?: 'api_key' | 'session';
+  /** False signs the otherwise-valid API key without the binding it was issued under. */
+  readonly bound?: boolean;
+  /** The immediate caller Shell signed as actor; `none` carries the subject without an actor. */
+  readonly relay?: 'assortment' | 'commerce-search' | 'commerce-storefront-api' | 'none';
+}
+
+type EligibleTuple = ReturnType<typeof marketTuple> | ReturnType<typeof foreignTenantTuple>;
+
+const compositionRevision = 'a'.repeat(64);
+
 const fixture = ({
+  advanceAfterRecheck,
   eligibleSnapshot = marketSnapshot,
+  eligibleTuples = [first, replacement],
   oauthExpiry,
+  principal = {},
   recheckExpiry = oauthExpiry,
+  registry = (_leg, current) => ({ _tag: 'Ok', value: current }),
   registryExpiry,
   resolveSnapshot = marketSnapshot,
+  storefrontClientAdmission = Option.some(true),
 }: {
+  /** Time that passes after the second Registry leg answers, before CCC publishes its admission. */
+  readonly advanceAfterRecheck?: Duration.Input;
   readonly eligibleSnapshot?: typeof marketSnapshot;
+  readonly eligibleTuples?: readonly EligibleTuple[];
   readonly oauthExpiry?: DateTime.Utc | undefined;
+  readonly principal?: RelayedPrincipal;
   readonly recheckExpiry?: DateTime.Utc | undefined;
+  readonly registry?: RegistryAnswer;
   readonly registryExpiry?: DateTime.Utc | undefined;
   readonly resolveSnapshot?: typeof marketSnapshot;
+  readonly storefrontClientAdmission?: Option.Option<boolean>;
 } = {}) => {
   let current = first;
   let policyReads = 0;
@@ -125,7 +199,8 @@ const fixture = ({
   const standIn = makeExecutionStandIn(guestStorefrontDiscoveryContextCalls, {
     answers: {
       currentStorefront: (input) => {
-        const expiry = registryRead % 2 === 0 ? oauthExpiry : recheckExpiry;
+        const leg = registryRead;
+        const expiry = leg % 2 === 0 ? oauthExpiry : recheckExpiry;
         registryRead += 1;
         const fact = {
           ...input,
@@ -138,11 +213,16 @@ const fixture = ({
           observedAt: input.effectiveAt,
           outcome: 'CURRENT' as const,
           ownerRevision: registryRevision,
+          storefrontApplicationId,
         };
-        return Effect.succeed({
-          _tag: 'Ok',
-          value: expiry === undefined ? fact : { ...fact, nextApplicabilityBoundary: DateTime.formatIso(expiry) },
-        });
+        const answer = registry(
+          leg,
+          expiry === undefined ? fact : { ...fact, nextApplicabilityBoundary: DateTime.formatIso(expiry) },
+          input,
+        );
+        return leg % 2 === 1 && advanceAfterRecheck !== undefined
+          ? Effect.as(TestClock.adjust(advanceAfterRecheck), answer)
+          : Effect.succeed(answer);
       },
       eligibleTuples: ({ effectiveAt }) =>
         Effect.succeed({
@@ -151,7 +231,7 @@ const fixture = ({
             ...eligibleSnapshot(effectiveAt, effectiveAt),
             effectiveAt,
             outcome: 'ELIGIBLE_MARKET_TUPLES',
-            tuples: [first, replacement],
+            tuples: eligibleTuples,
           },
         }),
       resolveMarket: ({ bootstrapDefault, effectiveAt, explicitSelection }) => {
@@ -183,7 +263,7 @@ const fixture = ({
       },
     },
     operationAt: firstAt,
-    services: (): MarketBootstrapResolutionServices => ({
+    services: (): GuestStorefrontDiscoveryContextServices => ({
       loadPolicyCandidates: (_sellerIds, at) =>
         Effect.sync(() => {
           policyReads += 1;
@@ -211,10 +291,21 @@ const fixture = ({
             ],
           };
         }),
+      storefrontClientAdmission,
     }),
   });
-  const compositionRevision = 'a'.repeat(64);
+  const { relay = 'assortment' } = principal;
   const readKey = 'commerce.customer-context.api.guest-storefront-discovery-context';
+  const signed = {
+    authContextRef: 'unit:shop-service',
+    authenticationNamespaceId: principal.authenticationNamespaceId ?? STAFF_AUTHENTICATION_NAMESPACE_ID,
+    authMethod: principal.authMethod ?? 'api_key',
+    correlationId: 'guest-basis-test',
+    legalEntityId: sellerId,
+    principalId,
+    tenantId,
+    trustedStorefrontId: storefrontAppId,
+  };
   const context: GuestStorefrontDiscoveryContextRunContext = {
     access: {},
     call: standIn.call,
@@ -226,24 +317,14 @@ const fixture = ({
     },
     readKey,
     scope: trustVerifiedGatewayPrincipalContext(
-      {
-        authBindingId: '88888888-8888-4888-8888-888888888888',
-        authContextRef: 'unit:shop-service',
-        authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
-        authMethod: 'api_key',
-        correlationId: 'guest-basis-test',
-        legalEntityId: sellerId,
-        principalId,
-        tenantId,
-        trustedStorefrontId: storefrontAppId,
-      },
+      principal.bound === false ? signed : { ...signed, authBindingId: '88888888-8888-4888-8888-888888888888' },
       compositionRevision,
       undefined,
-      { appId: 'assortment', buildMarker: 'assortment-build', principalId },
+      relay === 'none' ? undefined : { appId: relay, buildMarker: `${relay}-build`, principalId },
     ),
     transaction: standIn.transaction,
   };
-  return { context, policyReads: () => policyReads, selectDefault };
+  return { context, policyReads: () => policyReads, selectDefault, steps: () => standIn.steps };
 };
 
 const requireAdmission = Effect.fn('GuestBasisTest.requireAdmission')(function* requireAdmission(
@@ -280,6 +361,7 @@ const compareLiveAndBuild = (registryExpiry?: DateTime.Utc, oauthExpiry?: DateTi
       kind: 'CURRENT',
       ownerRevision: registryRevision,
       storefrontAppId,
+      storefrontApplicationId,
       tenantId,
     } as const;
     const build = yield* assessGuestProjectionBasis({
@@ -302,6 +384,8 @@ const compareLiveAndBuild = (registryExpiry?: DateTime.Utc, oauthExpiry?: DateTi
       tuple,
     });
     expect(initial.materialBasis.interval.validUntil).toEqual(registryExpiry ?? marketBoundary);
+    expect(initial.materialBasis.storefrontApplicationId).toBe(storefrontApplicationId);
+    expect(initial.materialBasis.tuple.storefrontAppId).toBe(storefrontAppId);
     expect(build).toEqual({ basis: initial.materialBasis, outcome: 'ELIGIBLE_PROJECTION_BASIS' });
     yield* TestClock.setTime(DateTime.toEpochMillis(secondAt));
     const later = yield* requireAdmission(explicit, context);
@@ -444,4 +528,447 @@ it.effect('rejects a Market stamp whose boundary differs from the one reported i
       nextApplicabilityBoundary: DateTime.add(marketBoundary, { days: 1 }),
     },
   })),
+);
+
+const deniedOutcome = { outcome: 'DENIED' } as const;
+const unavailableOutcome = { outcome: 'UNAVAILABLE', retryable: true } as const;
+const ownerCalls = (steps: ReturnType<ReturnType<typeof fixture>['steps']>) =>
+  steps.flatMap((step) => (step.kind === 'call' ? [step.name] : []));
+
+it.effect.each(['assortment', 'commerce-search'] as const)('admits the managed client relayed by %s', (relay) =>
+  Effect.gen(function* admitRelay() {
+    const { context, steps } = fixture({ principal: { relay } });
+    yield* TestClock.setTime(DateTime.toEpochMillis(firstAt));
+    const admission = yield* requireAdmission(explicit, context);
+    expect(admission.materialBasis.storefrontApplicationId).toBe(storefrontApplicationId);
+    const registryRequests = steps().flatMap((step) =>
+      step.kind === 'call' && step.name === 'currentStorefront' ? [step.input] : [],
+    );
+    expect(registryRequests).toHaveLength(2);
+    expect(registryRequests).toEqual([
+      expect.objectContaining({ requestedChannel: channel, storefrontAppId, tenantId }),
+      expect.objectContaining({ requestedChannel: channel, storefrontAppId, tenantId }),
+    ]);
+    expect(registryRequests).not.toContainEqual(
+      expect.objectContaining({ expectedStorefrontApplicationId: storefrontApplicationId }),
+    );
+  }),
+);
+
+const expectRefusedBeforeOwners = (
+  options: Parameters<typeof fixture>[0],
+  expected: typeof deniedOutcome | typeof unavailableOutcome,
+  input: typeof request = explicit,
+) =>
+  Effect.gen(function* refuseScope() {
+    const { context, steps } = fixture(options);
+    yield* TestClock.setTime(DateTime.toEpochMillis(firstAt));
+    const { result } = yield* runGuestStorefrontDiscoveryContext(input, context);
+    expect(result).toStrictEqual(expected);
+    expect(ownerCalls(steps())).toEqual([]);
+  });
+
+it.effect.each([
+  ['the edge as immediate actor', { principal: { relay: 'commerce-storefront-api' } }],
+  ['a subject without an actor', { principal: { relay: 'none' } }],
+  ['a session credential', { principal: { authMethod: 'session' } }],
+  ['an unrelated credential namespace', { principal: { authenticationNamespaceId: 'unit.other-namespace.v1' } }],
+  ['a governed decision without the storefront-client enrollment', { storefrontClientAdmission: Option.some(false) }],
+] as const)('denies %s before any owner call', ([, options]) => expectRefusedBeforeOwners(options, deniedOutcome));
+
+it.effect.each(['assortment', 'commerce-search'] as const)(
+  'refuses a %s relay of an API key signed without its bound credential before any owner call',
+  (relay) =>
+    Effect.gen(function* unboundCredential() {
+      yield* TestClock.setTime(DateTime.toEpochMillis(firstAt));
+      const control = yield* requireAdmission(explicit, fixture({ principal: { relay } }).context);
+      expect(control.storefrontAppId).toBe(storefrontAppId);
+      // Core never verifies an API key context without its binding, so no verified scope reaches the relay guard.
+      yield* expectRefusedBeforeOwners({ principal: { bound: false, relay } }, unavailableOutcome);
+    }),
+);
+
+it.effect('returns retryable unavailability when the subject branch cannot be read', () =>
+  expectRefusedBeforeOwners({ storefrontClientAdmission: Option.none() }, unavailableOutcome),
+);
+
+it.effect('denies a B2B request before any owner call', () =>
+  expectRefusedBeforeOwners({}, deniedOutcome, { ...explicit, channel: 'B2B' }),
+);
+
+const forbidden = { _tag: 'Forbidden', reason: 'The client binding does not admit this request' } as const;
+const withoutApplicationId = ({ storefrontApplicationId: _omitted, ...current }: RegistryCurrent) => current;
+
+const expectRegistryOutcome = (
+  registry: RegistryAnswer,
+  expected: typeof deniedOutcome | typeof unavailableOutcome,
+  expectedCalls: readonly string[],
+) =>
+  Effect.gen(function* checkRegistry() {
+    const { context, steps } = fixture({ registry });
+    yield* TestClock.setTime(DateTime.toEpochMillis(firstAt));
+    const { result } = yield* runGuestStorefrontDiscoveryContext(explicit, context);
+    expect(result).toStrictEqual(expected);
+    expect(ownerCalls(steps())).toEqual(expectedCalls);
+  });
+
+const firstLegOnly = ['currentStorefront'] as const;
+const bothLegs = ['currentStorefront', 'eligibleTuples', 'resolveMarket', 'currentStorefront'] as const;
+
+it.effect('denies a binding the Registry refuses for the signed seller before Market', () =>
+  expectRegistryOutcome(
+    (leg, current) => (leg === 0 ? forbidden : { _tag: 'Ok', value: current }),
+    deniedOutcome,
+    firstLegOnly,
+  ),
+);
+
+it.effect('denies when the Registry authoritatively refuses B2C for the bound application', () =>
+  expectRegistryOutcome(
+    (_leg, current) => ({
+      _tag: 'Ok',
+      value: {
+        allowedChannels: ['B2B'],
+        effectiveAt: current.effectiveAt,
+        outcome: 'CHANNEL_NOT_ALLOWED',
+        ownerRevision: current.ownerRevision,
+        reason: 'The Storefront application is not registered for the requested channel',
+        requestedChannel: current.requestedChannel,
+        storefrontAppId: current.storefrontAppId,
+        tenantId: current.tenantId,
+      },
+    }),
+    deniedOutcome,
+    firstLegOnly,
+  ),
+);
+
+it.effect('denies when the binding is revoked before the second Registry leg', () =>
+  expectRegistryOutcome(
+    (leg, current) => (leg === 1 ? forbidden : { _tag: 'Ok', value: current }),
+    deniedOutcome,
+    bothLegs,
+  ),
+);
+
+it.effect.each([
+  [
+    'the same slug names another application UUID',
+    (current: RegistryCurrent) => ({ ...current, storefrontApplicationId: otherStorefrontApplicationId }),
+  ],
+  [
+    'the application revision changed',
+    (current: RegistryCurrent) => ({ ...current, ownerRevision: 'storefront-application:retail-web:r2:g1' }),
+  ],
+  ['the second leg omits the application UUID', withoutApplicationId],
+] as const)('returns retryable unavailability when %s between the Registry legs', ([, change]) =>
+  expectRegistryOutcome(
+    (leg, current) => ({ _tag: 'Ok', value: leg === 1 ? change(current) : current }),
+    unavailableOutcome,
+    bothLegs,
+  ),
+);
+
+it.effect('returns retryable unavailability when a current application has no UUID', () =>
+  expectRegistryOutcome(
+    (_leg, current) => ({ _tag: 'Ok', value: withoutApplicationId(current) }),
+    unavailableOutcome,
+    firstLegOnly,
+  ),
+);
+
+it.effect.each([
+  ['the call is unavailable', () => ({ _tag: 'Unavailable', reason: 'Registry is down', retryable: true }) as const],
+  [
+    'the owner reports an outage',
+    (current: RegistryCurrent) =>
+      ({
+        _tag: 'Ok',
+        value: {
+          effectiveAt: current.effectiveAt,
+          outcome: 'UNAVAILABLE',
+          reason: 'Current Storefront application authority is temporarily unavailable',
+          requestedChannel: current.requestedChannel,
+          retryable: true,
+          storefrontAppId: current.storefrontAppId,
+          tenantId: current.tenantId,
+        },
+      }) as const,
+  ],
+] as const)('returns retryable unavailability when %s', ([, answer]) =>
+  Effect.gen(function* registryOutage() {
+    yield* expectRegistryOutcome((_leg, current) => answer(current), unavailableOutcome, firstLegOnly);
+    yield* expectRegistryOutcome(
+      (leg, current) => (leg === 1 ? answer(current) : { _tag: 'Ok', value: current }),
+      unavailableOutcome,
+      bothLegs,
+    );
+  }),
+);
+
+/** The production Guest read hosted as its own owner release, with its two declared providers composed. */
+const guestReadComposition = Effect.gen(function* guestReadComposition() {
+  const { entrypoint } = guestStorefrontDiscoveryContextRead.descriptor;
+  const consumer = makeModuleContractFixture({ appId: 'commerce-customer-context', moduleId: entrypoint.moduleKey });
+  // The read's own declared calls, relayed as the subject (the whole vertical manifest is not needed here).
+  const requirements = {
+    coreCapabilities: [],
+    intrinsic: [],
+    operations: Object.values(guestStorefrontDiscoveryContextCalls).map(({ operation, requirementKey }) => ({
+      callers: [{ kind: 'person' as const, legalEntityScope: 'subject' as const }],
+      condition: 'commerce.customer-context.condition.guest-storefront-discovery',
+      entrypointKey: entrypoint.entrypointKey,
+      evidence: [requirementKey.replace('.requirement.', '.evidence.')],
+      key: requirementKey,
+      provider: operation.provider,
+    })),
+    schemaVersion: '1' as const,
+  };
+  const host = defineVerticalRuntimeRegistration({
+    actions: [],
+    manifest: defineOntosModuleManifest({
+      ...consumer.manifest,
+      publicSurface: {
+        ...consumer.manifest.publicSurface,
+        actions: [],
+        api: { 'guest-storefront-discovery-context': GuestStorefrontDiscoveryContextApi },
+        components: {},
+        operationContracts: [
+          {
+            apiKey: 'guest-storefront-discovery-context',
+            operationKey: 'guestStorefrontDiscoveryContext.execute',
+            registration: guestStorefrontDiscoveryContextRead,
+          },
+        ],
+      },
+      requirements,
+    }),
+    outboxWorkers: [],
+    reads: [guestStorefrontDiscoveryContextRead],
+  });
+  const providers = Object.values(guestStorefrontDiscoveryContextCalls).map(({ operation }) => operation.provider);
+  const providerContracts = [
+    { appId: 'storefront-registry', moduleId: 'commerce.storefront-registry' },
+    { appId: 'commerce-market-catalog', moduleId: marketModule },
+  ].map(({ appId, moduleId }) => {
+    const module = makeModuleContractFixture({ appId, moduleId });
+    const operations = providers
+      .filter((provider) => provider.moduleId === moduleId)
+      .map((provider) => ({
+        apiKey: `${moduleId}.current`,
+        entrypoint: defineTenantModuleEntrypoint({
+          access: 'read',
+          authorization: { kind: 'protected' },
+          entrypointKey: provider.entrypointKey,
+          moduleKey: moduleId,
+          role: 'api',
+        }),
+        operationKey: provider.entrypointKey,
+        schemaVersion: provider.schemaVersion,
+      }));
+    return {
+      ...module,
+      manifest: {
+        ...module.manifest,
+        publicSurface: {
+          ...module.manifest.publicSurface,
+          api: [{ key: `${moduleId}.current`, operationKeys: operations.map(({ operationKey }) => operationKey) }],
+          operationContracts: operations,
+        },
+      },
+    };
+  });
+  const receiverDeployment = { appId: 'shell-super-app', buildMarker: 'guest-basis-shell' } as const;
+  const snapshot = yield* makePublishedApplicationCompositionSnapshotFixture({
+    contractInputs: [
+      {
+        ...consumer,
+        manifest: {
+          ...consumer.manifest,
+          publicSurface: {
+            ...consumer.manifest.publicSurface,
+            api: [
+              {
+                key: 'commerce.customer-context.guest-storefront-discovery-context',
+                operationKeys: ['guestStorefrontDiscoveryContext.execute'],
+              },
+            ],
+            operationContracts: extractVerticalRuntimeSafeDescriptors(host).operationContracts,
+          },
+          requirements,
+        },
+      },
+      ...providerContracts,
+    ],
+    publishedShellRuntime: {
+      document: Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))({
+        contributionAbi: ONTOS_SHELL_CONTRIBUTION_ABI,
+        coreCapabilities: [],
+        deployment: receiverDeployment,
+        schemaVersion: '2',
+      }),
+      receiverDeployment,
+    },
+    validityMs: 3_600_000,
+  }).pipe(Effect.flatMap(validateActiveApplicationCompositionSnapshot));
+  return { deployment: consumer.deployment, host, snapshot };
+});
+
+it.effect(
+  'denies through the production read when the governed decision selected no storefront-client enrollment',
+  () =>
+    Effect.gen(function* governedWithoutEnrollment() {
+      const { deployment, host, snapshot } = yield* guestReadComposition;
+      const { revision } = snapshot.composition;
+      // The scripted gate allows the read but seals no subject workload, so Core's own factory selects none.
+      const relayed = fixture({ principal: { relay: 'commerce-search' } }).context.scope;
+      const principal = trustVerifiedGatewayPrincipalContext(relayed, revision, undefined, {
+        appId: 'commerce-search',
+        buildMarker: 'commerce-search-build',
+        principalId,
+      });
+      const harness = yield* makeReadTestHarness({
+        access: 'allowed',
+        applicationComposition: makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
+        compositionRevision: revision,
+        executeOwnerQuery: () => Effect.die('Guest discovery has no local business query'),
+        expectedDeployment: deployment,
+        moduleCallRoute: { send: () => Effect.die('No owner call may run without the subject enrollment') },
+        operationTime: DateTime.toDateUtc(firstAt),
+        ownerAuthorizationDecision: 'allowed',
+        ownerRegistration: host,
+        scope: principal,
+        scopeAccess: 'allowed',
+      });
+      const result = yield* harness.runtime.runRead({
+        audience: 'commerce-customer-context',
+        input: explicit,
+        principal,
+        registration: guestStorefrontDiscoveryContextRead,
+        transport: { correlationId: principal.correlationId },
+      });
+      expect(result).toStrictEqual(deniedOutcome);
+      expect(harness.snapshot().routedCalls).toEqual([]);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide([NodeCrypto.layer, staffAuthenticationNamespaceRegistryLayer(['commerce-customer-context'])]),
+    ),
+);
+
+const laterRecheckBoundary = DateTime.makeUnsafe('2030-08-15T00:00:00.000Z');
+const applicationFirst = { oauthExpiry: laterRecheckBoundary, registryExpiry: registryBoundary } as const;
+
+it.effect('ends admission at the application end when it precedes the Registry recheck boundary', () =>
+  Effect.gen(function* applicationEndFirst() {
+    yield* TestClock.setTime(DateTime.toEpochMillis(firstAt));
+    const admission = yield* requireAdmission(explicit, fixture(applicationFirst).context);
+    expect(admission.nextApplicabilityBoundary).toEqual(registryBoundary);
+    expect(admission.materialBasis.interval.validUntil).toEqual(registryBoundary);
+
+    // Both legs answer before the application ends; the answer is ready only after it ended.
+    const afterApplicationEnd =
+      DateTime.toEpochMillis(DateTime.add(registryBoundary, { days: 1 })) - DateTime.toEpochMillis(firstAt);
+    const late = fixture({ ...applicationFirst, advanceAfterRecheck: afterApplicationEnd });
+    yield* TestClock.setTime(DateTime.toEpochMillis(firstAt));
+    const { result } = yield* runGuestStorefrontDiscoveryContext(explicit, late.context);
+    expect(result).toStrictEqual(deniedOutcome);
+  }),
+);
+
+it.effect('denies when eligibility proves only another tenant tuple with the same IDs and stamps', () =>
+  Effect.gen(function* foreignTenantEligibility() {
+    const { context } = fixture({ eligibleTuples: [foreignTenantTuple(1), foreignTenantTuple(2)] });
+    yield* TestClock.setTime(DateTime.toEpochMillis(firstAt));
+    const results = yield* Effect.forEach([explicit, request], (input) =>
+      runGuestStorefrontDiscoveryContext(input, context),
+    );
+    expect(results.map(({ result }) => result)).toStrictEqual([deniedOutcome, deniedOutcome]);
+  }),
+);
+
+const registryResponse = guestStorefrontDiscoveryContextCalls.currentStorefront.operation.response;
+const decodeRegistryWire = Schema.decodeUnknownOption(registryResponse);
+const encodeRegistry = Schema.encodeSync(CurrentStorefrontApplicationCurrentSchema);
+const undecodable = 'The provider answer does not match the operation response';
+/** Core's call step 5: an answer that fails the operation response schema is a non-retryable outage. */
+const throughRegistryDecoder = (
+  wire: (typeof registryResponse)['Encoded'],
+): CallOutcome<CurrentStorefrontApplicationResponse> =>
+  Option.match(decodeRegistryWire(wire), {
+    onNone: () => ({ _tag: 'Unavailable', reason: undecodable, retryable: false }),
+    onSome: (value) => ({ _tag: 'Ok', value }),
+  });
+
+it.effect.each([
+  ['the first', 0, firstLegOnly],
+  ['the second', 1, bothLegs],
+] as const)(
+  'returns retryable unavailability for a malformed wire UUID on %s Registry leg',
+  ([, malformedLeg, calls]) =>
+    expectRegistryOutcome(
+      (leg, current) =>
+        throughRegistryDecoder(
+          leg === malformedLeg
+            ? { ...encodeRegistry(current), storefrontApplicationId: `${storefrontApplicationId}-x` }
+            : encodeRegistry(current),
+        ),
+      unavailableOutcome,
+      calls,
+    ),
+);
+
+const admitThroughRegistryWire = (registry: RegistryAnswer) =>
+  Effect.gen(function* admitThroughWire() {
+    yield* TestClock.setTime(DateTime.toEpochMillis(firstAt));
+    return yield* requireAdmission(explicit, fixture({ registry }).context);
+  });
+
+it.effect('admits one canonical application when the Registry legs spell its UUID in different case', () =>
+  Effect.gen(function* canonicalApplicationId() {
+    const uppercaseApplicationId = storefrontApplicationId.toUpperCase();
+    expect(uppercaseApplicationId).not.toBe(storefrontApplicationId);
+    const control = yield* admitThroughRegistryWire((_leg, current) => throughRegistryDecoder(encodeRegistry(current)));
+    const mixed = yield* admitThroughRegistryWire((leg, current) =>
+      throughRegistryDecoder(
+        leg === 0
+          ? { ...encodeRegistry(current), storefrontApplicationId: uppercaseApplicationId }
+          : encodeRegistry(current),
+      ),
+    );
+    expect(mixed.materialBasis.storefrontApplicationId).toBe(storefrontApplicationId);
+    expect(mixed.materialBasis.basisKey).toBe(control.materialBasis.basisKey);
+    expect(mixed.materialBasis).toEqual(control.materialBasis);
+  }),
+);
+
+const earlierStart = '2030-05-01T00:00:00.000Z';
+const registryEnd = DateTime.formatIso(registryBoundary);
+const laterRegistryEnd = DateTime.formatIso(laterRecheckBoundary);
+
+it.effect.each([
+  [
+    'the registered starts differ',
+    { effectiveFrom: start, effectiveTo: registryEnd },
+    { effectiveFrom: earlierStart, effectiveTo: registryEnd },
+  ],
+  [
+    'the second finite end is earlier',
+    { effectiveFrom: start, effectiveTo: laterRegistryEnd },
+    { effectiveFrom: start, effectiveTo: registryEnd },
+  ],
+  // The finite end precedes the Market boundary, so taking it as agreed would shorten the material interval.
+  ['an open end becomes finite', { effectiveFrom: start }, { effectiveFrom: start, effectiveTo: registryEnd }],
+  ['a finite end becomes open', { effectiveFrom: start, effectiveTo: registryEnd }, { effectiveFrom: start }],
+] as const)(
+  'returns retryable unavailability without a basis when %s between the Registry legs',
+  ([, initialInterval, recheckInterval]) =>
+    expectRegistryOutcome(
+      (leg, current) =>
+        throughRegistryDecoder({
+          ...encodeRegistry(current),
+          effectiveInterval: leg === 0 ? initialInterval : recheckInterval,
+        }),
+      unavailableOutcome,
+      bothLegs,
+    ),
 );

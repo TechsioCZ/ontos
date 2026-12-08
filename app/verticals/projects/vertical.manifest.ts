@@ -55,5 +55,27 @@ export const projectsManifest: OntosModuleManifestInput = defineOntosModuleManif
       // <generated-module-manifest-search>
       // </generated-module-manifest-search>
     ],
+    /*
+     * OntOS Search staff corpus (F-3, F-4, F-8). A Project is a Tenant record without a Legal Entity,
+     * read under `projects.core.project.read` with `legalEntityScope: 'optional'`: its entries name no
+     * Legal Entity and are visible to a caller that read admits tenant-wide, row by record key. The
+     * name, prefix and short text are indexed; Project actions write the entry in their own business
+     * transaction (`src/search/project-staff-index.ts`).
+     */
+    staffSearch: [
+      // <generated-module-manifest-staff-search>
+      {
+        declaration: {
+          dimensions: ['legal-entity', 'record-key'],
+          exactLookup: true,
+          fieldGrantsInexpressible: false,
+          legalEntityScope: 'optional',
+          searchable: true,
+        },
+        fields: { body: [], identifiers: ['prefix'], secondary: ['short-text'], title: 'name' },
+        unit: { moduleId: 'projects.core', resourceType: 'projects.project', writerModuleKey: 'projects.core' },
+      },
+      // </generated-module-manifest-staff-search>
+    ],
   },
 });

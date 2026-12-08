@@ -1,4 +1,5 @@
-import { ReadHandlerUnavailable } from '@app/core-runtime';
+import { ReadHandlerUnavailable, TrustedPrincipalContextSchema } from '@app/core-runtime';
+import { installOperationalScope } from '@app/core-runtime/testing/actions';
 import { scriptedPgClientLayer, testSqlConnection } from '@app/core-runtime/testing/scripted-pg-client';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
 import { DateTime, Effect, Layer, Schema } from 'effect';
@@ -20,6 +21,7 @@ import { readAssortmentDecisionSetV1 } from '../../src/services/decision-set-rea
 import type { DecisionSetReadTransaction } from '../../src/services/decision-set-reader.ts';
 import type { GuestPolicyContext } from '../../src/services/discovery-build-decisions.ts';
 import { evaluateGuestBuildBatch, readGuestPolicyValidity } from '../../src/services/discovery-build-decisions.ts';
+import { readAssortmentGuestVisibilityCandidatesV1 } from '../../src/services/guest-visibility-candidates.ts';
 
 const id = (sequence: number) => `018f8b4e-35a2-7b51-8d56-${String(sequence).padStart(12, '0')}`;
 const tenantId = id(1);
@@ -36,6 +38,11 @@ const generation = '12';
 const catalogModule = 'commerce.catalog';
 const productType = 'commerce.catalog.product';
 const categoryType = 'commerce.catalog.product-category';
+const storefrontModule = 'commerce.storefront-registry';
+const storefrontType = 'commerce.storefront-registry.storefront-application';
+/** The Storefront Registry application Customer Context attested for the slice. */
+const storefrontId = id(6);
+const otherStorefrontId = id(7);
 const product = (sequence: number) =>
   Schema.decodeUnknownSync(CatalogProductRefSchema)(ownerRef(catalogModule, productType, id(sequence)));
 const firstProduct = product(11);
@@ -63,16 +70,12 @@ const queryFor = (productRef: typeof firstProduct) =>
       commerceMarketRef: ownerRef('commerce.market-catalog', 'commerce.market-catalog.market', id(5)),
       operationTime: at,
       sellingLegalEntityRef: ownerRef('core.identity', 'core.identity.legal-entity', legalEntityId),
-      storefrontRef: ownerRef(
-        'commerce.storefront-registry',
-        'commerce.storefront-registry.storefront-application',
-        id(6),
-      ),
+      storefrontRef: ownerRef(storefrontModule, storefrontType, storefrontId),
       tenantId,
     },
     version: 1,
   });
-const context = (): GuestPolicyContext => {
+const context = (storefrontRef = ownerRef(storefrontModule, storefrontType, storefrontId)): GuestPolicyContext => {
   const { subject, trustedContext } = queryFor(firstProduct);
   expect(subject.kind).toBe('GUEST_PURCHASE_CONTEXT');
   return Schema.decodeUnknownSync(
@@ -86,7 +89,7 @@ const context = (): GuestPolicyContext => {
         }),
       }),
     ),
-  )({ subject, trustedContext });
+  )({ subject, trustedContext: { ...trustedContext, storefrontRef } });
 };
 
 const row = (
@@ -141,6 +144,10 @@ const isCurrent =
     (includesScheduled || effectiveFrom.getTime() <= operationAt) &&
     (bindingEnd === null || bindingEnd.getTime() > operationAt);
 const instant = (value: Date | null) => (value === null ? null : value.toISOString());
+/** The jsonb input of `read_guest_visibility_candidates`: only a build asks for scheduled Bindings. */
+const PopulationInputSchema = Schema.Tuple([
+  Schema.Struct({ includeScheduled: Schema.optionalKey(Schema.Literal(true)), operationTime: Schema.String }),
+]);
 /** A Binding as the owner routine `read_guest_visibility_candidates` states it. */
 const routineBinding = (stored: StoredRow) => ({
   bindingEnd: instant(stored.bindingEnd),
@@ -181,12 +188,17 @@ const fakeTransaction = Effect.fnUntraced(function* makeTransaction(
         calls.push('lock');
         return Schema.decodeUnknownEffect(Schema.Array(routine.resultSchema))([{ generation }]).pipe(Effect.orDie);
       }
-      const includesScheduled = JSON.stringify(values).includes('"includeScheduled":true');
-      calls.push(includesScheduled ? 'population:scheduled' : 'population');
-      const bindings = stored.filter(isCurrent(includesScheduled)).map(routineBinding);
-      return Schema.decodeUnknownEffect(Schema.Array(routine.resultSchema))([
-        { payload: { bindings, generation: populationGeneration } },
-      ]).pipe(Effect.orDie);
+      return Schema.decodeUnknownEffect(PopulationInputSchema, { onExcessProperty: 'error' })(values).pipe(
+        Effect.flatMap(([{ includeScheduled }]) => {
+          const includesScheduled = includeScheduled === true;
+          calls.push(includesScheduled ? 'population:scheduled' : 'population');
+          const bindings = stored.filter(isCurrent(includesScheduled)).map(routineBinding);
+          return Schema.decodeUnknownEffect(Schema.Array(routine.resultSchema))([
+            { payload: { bindings, generation: populationGeneration } },
+          ]);
+        }),
+        Effect.orDie,
+      );
     },
     scope: { legalEntityId, tenantId },
     select: database.select.bind(database),
@@ -347,13 +359,78 @@ const assertUnprovable = Effect.fnUntraced(function* checkUnprovable(
   expect(Schema.is(AssortmentPolicyPersistenceUnavailable)(validityFailure)).toBe(true);
 });
 
-it.effect('never seals a slice with a storefront-narrowed Binding it cannot compare with the slice storefront', () =>
-  // The slice names its storefront by app slug, never by the Registry application id the Binding stores.
-  assertUnprovable([...rows, { ...row(140, firstProduct, 'DENY', at), storefrontResourceId: id(6) }]),
+const narrowedTo = (
+  storefrontResourceId: string,
+  productRef: typeof firstProduct,
+  revisionEffect: 'ALLOW' | 'DENY',
+  effectiveFrom: string,
+  sequence = 140,
+): StoredRow => ({ ...row(sequence, productRef, revisionEffect, effectiveFrom), storefrontResourceId });
+const outcomesOf = (batch: Effect.Success<ReturnType<typeof evaluateGuestBuildBatch>>) =>
+  batch.decisions.map(({ outcome }) => outcome);
+
+it.effect('applies a DENY narrowed to the attested storefront application', () =>
+  Effect.gen(function* checkMatchingStore() {
+    const { calls, transaction } = yield* fakeTransaction([
+      ...rows,
+      narrowedTo(storefrontId, firstProduct, 'DENY', at),
+    ]);
+    const batch = yield* evaluateGuestBuildBatch(transaction, context(), [
+      { productRef: firstProduct },
+      { productRef: secondProduct },
+    ]);
+    expect(calls).toEqual(['lock', 'population:scheduled']);
+    expect(outcomesOf(batch)).toEqual(['INELIGIBLE', 'ELIGIBLE']);
+  }),
 );
 
-it.effect('fails the whole batch for a Binding of the Seller stored in a form it cannot compare', () =>
-  assertUnprovable([...rows, { ...row(140, firstProduct, 'DENY', at), channelResourceId: 'b2c' }]),
+it.effect('ignores a valid Binding narrowed to another storefront application', () =>
+  Effect.gen(function* checkOtherStore() {
+    const products = [{ productRef: firstProduct }, { productRef: secondProduct }];
+    const baseline = yield* fakeTransaction();
+    const expected = yield* evaluateGuestBuildBatch(baseline.transaction, context(), products);
+    const { calls, transaction } = yield* fakeTransaction([
+      ...rows,
+      narrowedTo(otherStorefrontId, firstProduct, 'DENY', at),
+    ]);
+    const batch = yield* evaluateGuestBuildBatch(transaction, context(), products);
+    expect(calls).toEqual(['lock', 'population:scheduled']);
+    expect(outcomesOf(batch)).toEqual(['ELIGIBLE', 'ELIGIBLE']);
+    // The foreign Binding is not part of the proved set at all, so the proofs are the ones without it.
+    expect(batch).toEqual(expected);
+  }),
+);
+
+const assertInvalidStorefront = Effect.fnUntraced(function* checkStorefront(
+  moduleId: string,
+  resourceType: string,
+  resourceId: string,
+) {
+  const { calls, transaction } = yield* fakeTransaction();
+  const invalid = context(ownerRef(moduleId, resourceType, resourceId));
+  const buildFailure = yield* Effect.flip(
+    evaluateGuestBuildBatch(transaction, invalid, [{ productRef: firstProduct }]),
+  );
+  const validityFailure = yield* Effect.flip(readGuestPolicyValidity(transaction, invalid));
+  expect(Schema.is(AssortmentPolicyPersistenceUnavailable)(buildFailure)).toBe(true);
+  expect(Schema.is(AssortmentPolicyPersistenceUnavailable)(validityFailure)).toBe(true);
+  expect(calls).toHaveLength(0);
+});
+
+it.effect('refuses a storefront named by its app slug before touching the transaction', () =>
+  assertInvalidStorefront(storefrontModule, storefrontType, 'shop-cz'),
+);
+
+it.effect('refuses a storefront application id in uppercase hex before touching the transaction', () =>
+  assertInvalidStorefront(storefrontModule, storefrontType, storefrontId.toUpperCase()),
+);
+
+it.effect('refuses a storefront ref of another owner before touching the transaction', () =>
+  assertInvalidStorefront('commerce.customer-context', storefrontType, storefrontId),
+);
+
+it.effect('fails the whole batch for a Binding narrowed to a storefront stored in a form it cannot compare', () =>
+  assertUnprovable([...rows, narrowedTo('shop-cz', firstProduct, 'DENY', at)]),
 );
 
 it.effect('fails a future Binding stored in a form it cannot compare instead of skipping it', () =>
@@ -361,3 +438,92 @@ it.effect('fails a future Binding stored in a form it cannot compare instead of 
 );
 
 it.effect('refuses a population read under another fence generation than the lock', () => assertUnprovable(rows, '13'));
+
+const unrelatedEarlyBoundary = '2026-09-22T10:00:30.000Z';
+const laterBoundary = '2026-09-22T10:07:00.000Z';
+const assertMatchingBoundary = Effect.fnUntraced(function* checkBoundary(matchingFrom: string, expected: string) {
+  const stored = [
+    ...rows,
+    narrowedTo(otherStorefrontId, secondProduct, 'DENY', unrelatedEarlyBoundary, 140),
+    narrowedTo(storefrontId, secondProduct, 'DENY', matchingFrom, 150),
+  ];
+  const build = yield* fakeTransaction(stored);
+  const batch = yield* evaluateGuestBuildBatch(build.transaction, context(), [{ productRef: secondProduct }]);
+  const validity = yield* fakeTransaction(stored);
+  const policy = yield* readGuestPolicyValidity(validity.transaction, context());
+  expect(outcomesOf(batch)).toEqual(['ELIGIBLE']);
+  expect(batch.validUntil).toEqual(DateTime.makeUnsafe(expected));
+  expect(policy).toEqual({ policyEpoch: generation, validUntil: DateTime.makeUnsafe(expected) });
+});
+
+it.effect('ends validity at a scheduled Binding of the attested storefront before the shared one', () =>
+  assertMatchingBoundary(earlyBoundary, earlyBoundary),
+);
+
+it.effect('ends validity at the shared scheduled Binding before a later one of the attested storefront', () =>
+  assertMatchingBoundary(laterBoundary, scheduled),
+);
+
+const role = 'assortment_test_admin';
+const scope = {
+  ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
+    authBindingId: id(8),
+    authContextRef: 'api-key:discovery-build-decisions-test',
+    authMethod: 'api_key',
+    legalEntityId,
+    principalId: id(9),
+    tenantId,
+    trustedStorefrontId: 'shop-cz',
+  }),
+  correlationId: 'discovery-build-decisions-test',
+};
+/** The jsonb argument as the scoped routine invoker binds it. */
+const JsonbParameterSchema = Schema.Struct({ oid: Schema.Number, value: Schema.Record(Schema.String, Schema.Unknown) });
+const jsonbOid = 3802;
+
+it.effect('reads the storefront candidates without scheduled Bindings and without the build fence lock', () =>
+  Effect.gen(function* checkOrdinaryPath() {
+    const stored = [...rows, narrowedTo(storefrontId, secondProduct, 'DENY', at)];
+    const owned: { readonly params: readonly unknown[]; readonly sql: string }[] = [];
+    const connection = testSqlConnection((sql, params) =>
+      Effect.sync(() => {
+        if (sql.includes('current_setting')) {
+          return [{ legal_entity_id: legalEntityId, role, tenant_id: tenantId }];
+        }
+        if (sql.includes('current_user')) {
+          return [{ role }];
+        }
+        if (!sql.includes('"assortment"')) {
+          return [];
+        }
+        owned.push({ params, sql });
+        return [{ payload: { bindings: stored.filter(isCurrent(false)).map(routineBinding), generation } }];
+      }),
+    );
+    const { subject, trustedContext } = context();
+    const sets = yield* Effect.gen(function* transact() {
+      const database = yield* makeWithDefaults();
+      return yield* database.transaction((transaction) =>
+        installOperationalScope(transaction, scope).pipe(
+          Effect.flatMap((executor) =>
+            readAssortmentGuestVisibilityCandidatesV1(executor, {
+              productRefs: [firstProduct, secondProduct],
+              subject,
+              trustedContext,
+            }),
+          ),
+        ),
+      );
+    }).pipe(Effect.provide(scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provide(Reactivity.layer))));
+    // One candidate read and no `lock_decision_set_fence`: browsing never takes the build lock.
+    expect(owned).toHaveLength(1);
+    const [invocation] = owned;
+    expect(invocation?.sql).toContain('"assortment"."read_guest_visibility_candidates"(');
+    const input = Schema.decodeUnknownSync(JsonbParameterSchema)(invocation?.params[2]);
+    expect(input.oid).toBe(jsonbOid);
+    // The key is absent, not merely false: only a build asks for scheduled Bindings.
+    expect(Object.keys(input.value)).toEqual(['operationTime']);
+    expect(input.value).toStrictEqual({ operationTime: at });
+    expect(sets).toHaveLength(2);
+  }),
+);

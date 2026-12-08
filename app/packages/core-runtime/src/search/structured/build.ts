@@ -22,16 +22,7 @@ import {
   STRUCTURED_LEXEME_MEMBER_SURFACE,
   STRUCTURED_LEXEME_MORPHOLOGY,
   STRUCTURED_LEXEME_SURFACE,
-  STRUCTURED_MAX_DOCUMENT_POSITIONS,
-  STRUCTURED_MAX_FACET_MARKER_BYTES,
-  STRUCTURED_MAX_LEXEME_POSITIONS,
-  STRUCTURED_MAX_RESOURCE_ID_BYTES,
-  STRUCTURED_MAX_SCOPE_PREFIX_BYTES,
-  STRUCTURED_MAX_TITLE_KEY_BYTES,
   STRUCTURED_MAX_TOKEN_CODE_POINTS,
-  STRUCTURED_MAX_VECTOR_BYTES,
-  STRUCTURED_TYPO_MAX_CODE_POINTS,
-  STRUCTURED_TYPO_MIN_CODE_POINTS,
   STRUCTURED_VALUE_POSITION_GAP,
   structuredFacetUnitKey,
   structuredId36,
@@ -49,6 +40,7 @@ import type {
   TsQueryNode,
   WeightClass,
 } from './model.ts';
+import { isTypoVocabularyToken } from './typo.ts';
 
 type StructuredFacets = CoreSearchStructuredDocument['facets'];
 type StructuredFields = CoreSearchStructuredDocument['fields'];
@@ -78,9 +70,6 @@ export const STRUCTURED_LEXEME_MEMBER_EXACT_SURFACE = 'y:';
 
 /** The single position every member-level lexeme takes in the short vector; it only carries the weight. */
 const MEMBER_LEXEME_POSITION = 1;
-const POSITION_COUNT_BYTES = 2;
-const POSITION_BYTES = 2;
-const POSITION_ALIGNMENT = 2;
 const NAMESPACE_LENGTH = STRUCTURED_LEXEME_SURFACE.length;
 const TITLE_KEY_SEPARATOR = ' ';
 const WEIGHT_ORDER: readonly WeightClass[] = ['A', 'B', 'C', 'D'];
@@ -117,12 +106,13 @@ const sortedTexts = (values: Iterable<string>): readonly string[] =>
 const sortedVector = (vector: ReadonlyMap<string, readonly LexemePosition[]>): LexemeVector =>
   new Map([...vector].toSorted(([left], [right]) => compareCoreSearchText(left, right)));
 
+/** Positions arrive ascending; every one is kept, however many a lexeme has. */
 const addPosition = (vector: MutableVector, lexeme: string, position: LexemePosition): void => {
-  const positions = vector.get(lexeme) ?? [];
-  // Positions arrive ascending, so the first ones kept are the lowest ones.
-  if (positions.length < STRUCTURED_MAX_LEXEME_POSITIONS) {
+  const positions = vector.get(lexeme);
+  if (positions === undefined) {
+    vector.set(lexeme, [position]);
+  } else {
     positions.push(position);
-    vector.set(lexeme, positions);
   }
 };
 
@@ -156,19 +146,14 @@ export const structuredPrefixProbe = (normalized: string): TsQueryNode =>
 
 const weightRank = (weight: WeightClass): number => WEIGHT_ORDER.indexOf(weight);
 
-const isTypoTerm = (token: LexicalToken): boolean => {
-  const length = codePointLength(token.normalized);
-  return token.expandable && length >= STRUCTURED_TYPO_MIN_CODE_POINTS && length <= STRUCTURED_TYPO_MAX_CODE_POINTS;
-};
-
 /**
- * Lays the field values out on one position axis. Positions are consumed in profile role order,
- * whatever the weight classes, so every role owns one contiguous span and the profile alone
- * decides which role the budget cuts; the spans are reported in the same order. A value
- * starts `STRUCTURED_VALUE_POSITION_GAP` after the last position of the previous value, so
- * no phrase crosses values, fields or roles. A token past the position budget is not indexed. A
- * token longer than the lexeme bound keeps its position (a phrase never closes over it) but is
- * not indexed.
+ * Lays the field values out on one position axis, exactly as `layoutCoreSearchFieldValues`, so
+ * occurrence spans and vectors agree. Positions are consumed in profile role order, whatever the
+ * weight classes, so every role owns one contiguous span; the spans are reported in the same order.
+ * A value starts `STRUCTURED_VALUE_POSITION_GAP` after the last position of the previous value, so
+ * no phrase crosses values, fields or roles. The axis is not cut: every position of every token is
+ * indexed, and storage splits the vector into segments (`segmentCoreSearchVector`). A token longer
+ * than the lexeme bound keeps its position (a phrase never closes over it) but is not indexed.
  */
 const indexFields = (
   fields: StructuredFields,
@@ -187,9 +172,6 @@ const indexFields = (
       const tokens = field.role === role.key ? tokenizeLexicalText(field.text) : [];
       let position = last === 0 ? 1 : last + STRUCTURED_VALUE_POSITION_GAP;
       for (const token of tokens) {
-        if (position > STRUCTURED_MAX_DOCUMENT_POSITIONS) {
-          break;
-        }
         last = position;
         if (codePointLength(token.normalized) <= STRUCTURED_MAX_TOKEN_CODE_POINTS) {
           const entry: LexemePosition = { position, weight: role.weightClass };
@@ -197,7 +179,7 @@ const indexFields = (
           for (const lexemeId of new Set(morphology(token))) {
             addPosition(vector, `${STRUCTURED_LEXEME_MORPHOLOGY}${structuredId36(lexemeId)}`, entry);
           }
-          if (role.typo && isTypoTerm(token)) {
+          if (role.typo && isTypoVocabularyToken(token)) {
             typoTerms.add(token.normalized);
           }
           from = from === 0 ? position : from;
@@ -227,12 +209,23 @@ const numberValues = (facets: StructuredFacets): readonly StructuredIndexNumber[
     ),
   );
 
+/** The identity of one numeric value of a path: its facet and unit, and its canonical value. */
+export const structuredNumberKey = (entry: StructuredIndexNumber): string =>
+  coreSearchStableJson([entry.facetUnit, entry.value]);
+
 /** Distinct (facet and unit, value) pairs, by key in text order and then by numeric value. */
 const sortedNumbers = (numbers: readonly StructuredIndexNumber[]): readonly StructuredIndexNumber[] =>
-  [...new Map(numbers.map((entry) => [coreSearchStableJson([entry.facetUnit, entry.value]), entry])).values()].toSorted(
+  [...new Map(numbers.map((entry) => [structuredNumberKey(entry), entry])).values()].toSorted(
     (left, right) =>
       compareCoreSearchText(left.facetUnit, right.facetUnit) || compareCoreSearchDecimal(left.value, right.value),
   );
+
+/**
+ * The product-level numeric facet values of a document, distinct and sorted as every path carries
+ * them (`StructuredIndexMember.numbers` holds them together with the member's own values).
+ */
+export const structuredProductNumbers = (structured: CoreSearchStructuredDocument): readonly StructuredIndexNumber[] =>
+  sortedNumbers(numberValues(structured.facets));
 
 /**
  * Positional by `profile.metrics`. A stated metric, known or unknown, wins; only a metric the
@@ -390,33 +383,6 @@ const fullVector = (
     ]),
   );
 
-const utf8 = new TextEncoder();
-
-/** PostgreSQL stores lexemes in byte order, aligning each position list to an even offset. */
-const vectorBytes = (vector: LexemeVector, full: boolean): number => {
-  let bytes = 0;
-  for (const [lexeme, positions] of vector) {
-    bytes +=
-      full && lexeme.startsWith(STRUCTURED_LEXEME_FACET)
-        ? STRUCTURED_MAX_FACET_MARKER_BYTES
-        : utf8.encode(lexeme).length;
-    if (full) {
-      bytes += STRUCTURED_MAX_SCOPE_PREFIX_BYTES;
-    }
-    if (positions.length > 0) {
-      const padding = full ? POSITION_ALIGNMENT - 1 : bytes % POSITION_ALIGNMENT;
-      bytes += padding + POSITION_COUNT_BYTES + positions.length * POSITION_BYTES;
-    }
-  }
-  return bytes;
-};
-
-/** Full vectors reserve the worst-case prefix, marker and padding sizes, independent of allocated ids. */
-const vectorsFit = (index: StructuredIndexDocument): boolean =>
-  vectorBytes(index.full, true) <= STRUCTURED_MAX_VECTOR_BYTES &&
-  vectorBytes(index.short, false) <= STRUCTURED_MAX_VECTOR_BYTES &&
-  index.members.every(({ lexemes }) => lexemes === null || vectorBytes(lexemes, false) <= STRUCTURED_MAX_VECTOR_BYTES);
-
 const buildCodes = (structured: CoreSearchStructuredDocument): readonly StructuredIndexCode[] => {
   const ordinals = new Map<string, number>(structured.members.map(({ key }, ordinal) => [key, ordinal]));
   return structured.codes
@@ -528,7 +494,7 @@ const build = ({ binding, document, markers, morphology, structured }: BuildPart
   const hit = buildHit(document);
   const product: ProductValues = {
     metrics: levelMetrics(structured.metrics, profile, []),
-    numbers: sortedNumbers(numberValues(structured.facets)),
+    numbers: structuredProductNumbers(structured),
     valueKeys: sortedTexts(termKeys(structured.facets)),
   };
   const text = indexFields(structured.fields, profile, morphology);
@@ -573,8 +539,11 @@ const build = ({ binding, document, markers, morphology, structured }: BuildPart
  * - `full` keeps every document position, the member-level lexemes without positions and the
  *   facet marker of every term value, made from `keyIds` (`structuredDocumentValueKeys` names the
  *   values that need an id). There is no index document without its markers.
- * - A document exceeding the order key or vector storage bounds is invalid; nothing is cut to
- *   fit. The full vector is bounded independently of scope and dictionary key ids.
+ * - The result is the uncut LOGICAL document: every position of every token, any number of
+ *   positions per lexeme, no vector byte bound. Storage applies the physical bounds by segmenting
+ *   it (`structuredDocumentRows`), so both stores index exactly the same logical document. The
+ *   resource id, folded title key and title are kept whole, whatever their byte length: the name
+ *   order compares the complete values, and storage narrows on a bounded prefix only.
  * - A member inherits every product term value, numeric value and unstated metric; a document
  *   without members is one virtual member with the product values.
  */
@@ -597,16 +566,5 @@ export const buildStructuredIndexDocument = (input: {
         build({ binding, document, markers, morphology, structured }),
       ),
     ),
-    Result.flatMap((index) => {
-      if (utf8.encode(index.resourceId).length > STRUCTURED_MAX_RESOURCE_ID_BYTES) {
-        return Result.fail(invalid('Core Search structured resource id exceeds the order key storage bound'));
-      }
-      if (utf8.encode(index.titleKey).length > STRUCTURED_MAX_TITLE_KEY_BYTES) {
-        return Result.fail(invalid('Core Search structured title key exceeds the order key storage bound'));
-      }
-      return vectorsFit(index)
-        ? Result.succeed(index)
-        : Result.fail(invalid('Core Search structured document text exceeds the storage bound of a search vector'));
-    }),
   );
 };

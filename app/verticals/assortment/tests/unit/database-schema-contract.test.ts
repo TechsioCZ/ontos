@@ -556,6 +556,44 @@ it('lets a catch-up continue only an existing seal of its own tenant and selling
   );
 });
 
+it('names the Storefront Application of a build by its Registry UUID next to the slug', () => {
+  const { columns } = getTableConfig(guestCoverageBuilds);
+  const application = columns.find(({ name }) => name === 'storefront_application_id');
+  expect(application?.getSQLType()).toBe('uuid');
+  expect(application?.notNull).toBe(true);
+  expect(application?.hasDefault).toBe(false);
+  const slug = columns.find(({ name }) => name === 'storefront_app_id');
+  expect(slug?.getSQLType()).toBe('text');
+  expect(slug?.notNull).toBe(true);
+  // The build carries the identity once: pages, members and seals reach it through the build.
+  for (const table of [guestCoveragePages, guestCoverageMembers, guestCoverageSeals]) {
+    expect(columnNames(table)).not.toContain('storefront_application_id');
+  }
+  const sql = onlyMigration('_guest-coverage-set');
+  expect(sql).toContain('\t"storefront_app_id" text NOT NULL,\n\t"storefront_application_id" uuid NOT NULL,\n');
+  expect(coverageMigration()).not.toMatch(/storefront_application_id[^,\n]*DEFAULT/u);
+  // The build row is immutable: no grant, policy or routine updates it after BEGIN.
+  expect(coverageMigration()).not.toMatch(/UPDATE\s+"?assortment"?\."?guest_coverage_builds/u);
+});
+
+const SnapshotIdSchema = Schema.String.pipe(Schema.brand('DrizzleSnapshotId'));
+const decodeSnapshotLineage = Schema.decodeUnknownSync(
+  Schema.fromJsonString(Schema.Struct({ id: SnapshotIdSchema, prevIds: Schema.Array(SnapshotIdSchema) })),
+);
+
+it('chains the Guest coverage migrations onto the last released Assortment snapshot', () => {
+  const folders = EffectArray.sort(readdirSync(migrationRoot), Order.String);
+  const snapshotOf = (folder: string | undefined) =>
+    decodeSnapshotLineage(readFileSync(new URL(`${folder ?? ''}/snapshot.json`, migrationRoot), 'utf-8'));
+  const [released, set, routines] = folders.slice(
+    folders.findIndex((name) => name.endsWith('_guest_visibility_read_without_lock')),
+  );
+  expect(set).toMatch(/_guest-coverage-set$/u);
+  expect(routines).toMatch(/_guest-coverage-routines$/u);
+  expect(snapshotOf(set).prevIds).toEqual([snapshotOf(released).id]);
+  expect(snapshotOf(routines).prevIds).toEqual([snapshotOf(set).id]);
+});
+
 it('stores every version, ordinal and count the coverage contract admits', () => {
   const admits = Schema.is(Schema.toEncoded(GuestCoverageBuildRequestSchema));
   const buildId = '0b9f6c1e-7a54-4d1b-9c3e-5f2a8d6e4b10';

@@ -9,7 +9,7 @@ import { isSqlError, LockTimeoutError } from 'effect/sql/SqlError';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
-import { makeCoreDatabase } from '../../src/db/client.ts';
+import { DATABASE_POOLS, makeCoreDatabase } from '../../src/db/client.ts';
 import {
   applicationCompositionAuthority,
   domainEvents,
@@ -220,8 +220,8 @@ const tenantFixture = Effect.gen(function* tenantFixture() {
   });
   yield* isolated.migrateCoreSchema();
   const configuration = isolated.connections;
-  const { executor: database } = yield* makeCoreDatabase(configuration.runtime);
-  const { executor: adminDatabase } = yield* makeCoreDatabase(configuration.admin);
+  const { executor: database } = yield* makeCoreDatabase(configuration.runtime, DATABASE_POOLS.worker);
+  const { executor: adminDatabase } = yield* makeCoreDatabase(configuration.admin, DATABASE_POOLS.operator);
   yield* Effect.acquireRelease(Effect.void, () =>
     adminDatabase
       .delete(applicationCompositionAuthority)
@@ -1403,7 +1403,7 @@ it.layer(nativeServices, { excludeTestServices: true })('outbox runtime', (suite
       } = yield* matchedWorker(adminDatabase, database, tenantId, 'consumer.fixture.operation-clock', { messages: 5 });
       const clock = yield* TestClock.make();
       yield* clock.setTime(now.getTime());
-      const { executor: competitorExecutor } = yield* makeCoreDatabase(configuration.runtime);
+      const { executor: competitorExecutor } = yield* makeCoreDatabase(configuration.runtime, DATABASE_POOLS.worker);
       const competitor = makeOutboxRuntime(
         makeOutboxRepository(competitorExecutor, yield* SecureRandom.SecureRandom, claimFixture),
       );
@@ -1618,7 +1618,7 @@ it.layer(nativeServices, { excludeTestServices: true })('outbox runtime', (suite
       );
       const first = yield* Effect.scoped(
         Effect.gen(function* firstRuntimeScope() {
-          const { executor } = yield* makeCoreDatabase(configuration.runtime);
+          const { executor } = yield* makeCoreDatabase(configuration.runtime, DATABASE_POOLS.worker);
           const originalRepository = makeOutboxRepository(executor, yield* SecureRandom.SecureRandom, claimFixture);
           const probeRepository = observeClaims(originalRepository, entered);
           const running = yield* makeOutboxRuntime(probeRepository)
@@ -1637,7 +1637,7 @@ it.layer(nativeServices, { excludeTestServices: true })('outbox runtime', (suite
         }),
       );
       yield* clock.setTime(now.getTime() + 999);
-      const { executor: restartedExecutor } = yield* makeCoreDatabase(configuration.runtime);
+      const { executor: restartedExecutor } = yield* makeCoreDatabase(configuration.runtime, DATABASE_POOLS.worker);
       const restarted = makeOutboxRepository(restartedExecutor, yield* SecureRandom.SecureRandom, claimFixture);
       const input = {
         claimOwner: 'after-restart',

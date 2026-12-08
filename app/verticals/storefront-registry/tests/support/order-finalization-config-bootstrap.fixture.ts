@@ -1,4 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off -- Native proof bootstrap child reads its private config file before any Effect layer exists; expires: 2027-03-31.
+import { Reactivity } from 'effect/reactivity';
+import { PgClient } from '@effect/sql-pg';
 import { readFileSync, writeSync } from 'node:fs';
 import {
   ActionRuntime,
@@ -9,6 +11,8 @@ import {
   TenantModuleStateServiceLive,
   makeActionRuntimeLive,
   parseDatabaseConfig,
+  DATABASE_POOLS,
+  CoreDatabasePool,
 } from '@app/core-runtime';
 import {
   AccessDecisionLive,
@@ -25,6 +29,7 @@ import {
   loadActiveApplicationComposition,
 } from '@app/core-runtime/modules/active-application-composition';
 import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/modules/active-application-composition-source';
+import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
 import { bindGatewayPrincipalVerifier } from '@app/gateway-principal-verifier/server';
 import { NodeCrypto, NodeRuntime, NodeServices } from '@effect/platform-node';
 import { Cause, Effect, Layer, Logger, Redacted, Schema } from 'effect';
@@ -33,10 +38,12 @@ import { ActionPrincipalVerifierLive } from '../../api/auth/action-principal.ts'
 import {
   GatewayAssertionRedemptionDatabaseLive,
   GatewayAssertionRedemptionLive,
+  gatewayAssertionRedemptionPgClient,
 } from '../../api/auth/gateway-assertion-redemption.ts';
 import { ultramodernApiMarker, ultramodernDeliveryUnit } from '../../shared/ultramodern-build.ts';
 import { storefrontRegistryRegistration } from '../../vertical.registration.ts';
 import { registerStorefrontApplicationAction } from '../../src/actions/register-storefront-application.action.ts';
+import { storefrontApplicationStaffIndexUnit } from '../../src/search/storefront-application-staff-index.ts';
 import {
   RegisterStorefrontApplicationPayloadSchema,
   RegisterStorefrontApplicationResultSchema,
@@ -78,7 +85,10 @@ const main = Effect.scoped(
       return yield* unavailable();
     }
     const database = Layer.succeed(DatabaseConfig, configuration);
-    const persistence = CorePersistenceLive.pipe(Layer.provide(database));
+    const persistence = CorePersistenceLive.pipe(
+      Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
+      Layer.provide(database),
+    );
     const states = TenantModuleStateServiceLive.pipe(Layer.provide(persistence));
     const gate = ModuleStateGateLive.pipe(Layer.provide(states));
     const gateway = ModuleEntrypointGatewayLive.pipe(Layer.provide(gate));
@@ -110,7 +120,14 @@ const main = Effect.scoped(
     const live = Layer.mergeAll(
       actions,
       ActionPrincipalVerifierLive,
-      GatewayAssertionRedemptionLive.pipe(Layer.provide(GatewayAssertionRedemptionDatabaseLive)),
+      // The Registry's own staff writers, as its host binds them: the application's OntOS Search entry
+      // commits with it.
+      CoreSearchStaffWritersLive(storefrontApplicationStaffIndexUnit.writerModuleKey),
+      GatewayAssertionRedemptionLive.pipe(
+        Layer.provide(GatewayAssertionRedemptionDatabaseLive),
+        Layer.provide(PgClient.layerFrom(gatewayAssertionRedemptionPgClient)),
+        Layer.provide(Reactivity.layer),
+      ),
     ).pipe(
       Layer.provide(database),
       Layer.provide(

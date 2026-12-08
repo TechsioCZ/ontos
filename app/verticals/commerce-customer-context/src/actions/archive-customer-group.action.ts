@@ -22,7 +22,7 @@ import {
   OutboxPayloadSchema as CustomerGroupArchivedEventSchema,
   outboxProducerModuleKey as MODULE_KEY,
 } from '../../shared/outbox/commerce-customer-context-customer-group-archived-v1.ts';
-import { customerGroupServiceFactory } from './customer-group-action-support.ts';
+import { customerGroupWriteServiceFactory } from './customer-group-action-support.ts';
 import { executeCustomerGroupAction } from './customer-group-action-handler.ts';
 import { createArchiveCustomerGroupCommerceCustomerContextCustomerGroupArchivedV1OutboxMessage as createCustomerGroupArchivedOutboxMessage } from './archive-customer-group.commerce-customer-context-customer-group-archived-v1.outbox-message.ts';
 
@@ -130,5 +130,5 @@ export const archiveCustomerGroupAction = defineAction(
     schemaVersion: '1',
   },
   handleArchiveCustomerGroup,
-  customerGroupServiceFactory,
+  customerGroupWriteServiceFactory,
 );

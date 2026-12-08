@@ -1,4 +1,6 @@
 // @effect-diagnostics asyncFunction:off -- Native proof fixture child owns a Node HTTP listener and its lifecycle at the process entrypoint; expires: 2027-03-31.
+import { Reactivity } from 'effect/reactivity';
+import { PgClient } from '@effect/sql-pg';
 import { makeDatabaseConfigLive, PARTY_REGISTRY_REQUEST_IDENTITY } from '@app/core-runtime';
 import { createEffectBffTestHandler, defineEffectBff } from '@modern-js/bff-effect/effect-edge';
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
@@ -10,6 +12,7 @@ import { partyRegistryApiRuntime } from './party-registry-api-runtime.ts';
 import {
   GatewayAssertionRedemptionDatabaseLive,
   GatewayAssertionRedemptionLive,
+  gatewayAssertionRedemptionPgClient,
 } from '../../api/auth/gateway-assertion-redemption.ts';
 import {
   partyRegistryActionRuntimeLive,
@@ -63,6 +66,8 @@ const accessGate = partyTestAccessGate();
 const runtimeDependenciesLive = Layer.mergeAll(partyRegistryDatabaseConfigLive, nodeCryptoLayer, accessGate.layer);
 const gatewayAssertionRedemptionLive = GatewayAssertionRedemptionLive.pipe(
   Layer.provide(GatewayAssertionRedemptionDatabaseLive),
+  Layer.provide(PgClient.layerFrom(gatewayAssertionRedemptionPgClient)),
+  Layer.provide(Reactivity.layer),
   Layer.provide(partyRegistryDatabaseConfigLive),
 );
 const testPartyRuntime = partyRegistryApiRuntime(

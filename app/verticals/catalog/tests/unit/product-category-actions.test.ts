@@ -3,8 +3,9 @@ import { NodeCrypto } from '@effect/platform-node';
 import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
 import type { ActionHandlerContext, DomainEventContractMap } from '@app/core-runtime';
 import { ActionTransactionError, TrustedPrincipalContextSchema } from '@app/core-runtime';
+import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import { bindActionTestServices, makeActionTestHarness } from '@app/core-runtime/testing/actions';
-import { Effect, Schema } from 'effect';
+import { Effect, Layer, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
@@ -68,6 +69,13 @@ const scope = {
 };
 
 const unexpected = () => Effect.die('Unexpected persistence call');
+/**
+ * The staff writers the Category Actions require; the bound test services stand in for the Action's
+ * service factory, so no staff entry is ever written through them.
+ */
+const boundServicesStaffWriters = Layer.succeed(CoreSearchStaffWriters, {
+  forTransaction: () => Effect.die('The bound Category services write no staff entry'),
+});
 const defaultServices: CategoryPersistence = {
   addAssignment: unexpected,
   createCategory: unexpected,
@@ -156,7 +164,7 @@ describe('Catalog Product Category Actions', () => {
       expect(harness.snapshot().committed).toHaveLength(1);
       yield* harness.runtime.runAction(request).pipe(Effect.flip);
       expect(captured).toHaveLength(1);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, boundServicesStaffWriters))),
   );
 
   it.effect('does not commit a category Action when result capture fails', () =>
@@ -194,7 +202,7 @@ describe('Catalog Product Category Actions', () => {
         .pipe(Effect.flip);
       expect(failure).toMatchObject({ code: 'action_transaction_failed' });
       expect(harness.snapshot().committed).toHaveLength(0);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, boundServicesStaffWriters))),
   );
 
   it('keeps six exact tenant Actions idempotent and legal-entity independent', () => {
@@ -246,7 +254,7 @@ describe('Catalog Product Category Actions', () => {
       expect(recorded).toMatchObject({ name: 'Wall shelves', principalId: scope.principalId, tenantId });
       expect(run.events).toHaveLength(1);
       expect(run.reads).toHaveLength(1);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, boundServicesStaffWriters))),
   );
 
   it.effect('rejects a cross-tenant move before persistence', () =>

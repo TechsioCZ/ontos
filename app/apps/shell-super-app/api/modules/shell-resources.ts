@@ -16,7 +16,6 @@ import { shellAccessOutcome } from './shell-access-decisions.ts';
 import type { ShellAccessGate } from './shell-access-decisions.ts';
 import type { InstalledModuleCatalogUnavailableError, ShellInstalledCatalog } from './installed-module-catalog.ts';
 import { ShellProviderUnavailableError } from '../ontos-search/provider-contracts.ts';
-import type { ShellSearchProviderHandler } from '../ontos-search/provider-contracts.ts';
 
 export { ShellProviderUnavailableError } from '../ontos-search/provider-contracts.ts';
 
@@ -75,7 +74,6 @@ interface ShellResourceProviderHandler {
 
 export interface ShellResourceGateways {
   readonly resource: ShellResourceProviderHandler;
-  readonly search: ShellSearchProviderHandler;
 }
 
 type LoadStateArguments = readonly [

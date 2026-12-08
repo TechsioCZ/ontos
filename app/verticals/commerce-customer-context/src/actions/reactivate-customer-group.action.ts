@@ -22,7 +22,7 @@ import {
   OutboxPayloadSchema as CustomerGroupReactivatedEventSchema,
   outboxProducerModuleKey as MODULE_KEY,
 } from '../../shared/outbox/commerce-customer-context-customer-group-reactivated-v1.ts';
-import { customerGroupServiceFactory } from './customer-group-action-support.ts';
+import { customerGroupWriteServiceFactory } from './customer-group-action-support.ts';
 import { executeCustomerGroupAction } from './customer-group-action-handler.ts';
 import { createReactivateCustomerGroupCommerceCustomerContextCustomerGroupReactivatedV1OutboxMessage as createCustomerGroupReactivatedOutboxMessage } from './reactivate-customer-group.commerce-customer-context-customer-group-reactivated-v1.outbox-message.ts';
 
@@ -126,7 +126,7 @@ export const reactivateCustomerGroupAction = defineAction(
     schemaVersion: '1',
   },
   handleReactivateCustomerGroup,
-  customerGroupServiceFactory,
+  customerGroupWriteServiceFactory,
 );
 
 // <generated-outbox-message-exports>

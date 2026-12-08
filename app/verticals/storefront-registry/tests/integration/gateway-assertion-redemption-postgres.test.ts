@@ -17,6 +17,7 @@ import { expect, it } from 'effect-rstest';
 import {
   GatewayAssertionRedemptionDatabaseLive,
   GatewayAssertionRedemptionLive,
+  gatewayAssertionRedemptionPgClient,
 } from '../../src/auth/gateway-assertion-redemption-runtime.ts';
 
 class RedemptionNativeSetupFailed extends Schema.TaggedError<RedemptionNativeSetupFailed>()(
@@ -62,6 +63,8 @@ const fixture = Effect.fn('storefront-registry.RedemptionNative.fixture')(functi
     const services = yield* Layer.build(
       GatewayAssertionRedemptionLive.pipe(
         Layer.provide(GatewayAssertionRedemptionDatabaseLive),
+        Layer.provide(PgClient.layerFrom(gatewayAssertionRedemptionPgClient)),
+        Layer.provide(Reactivity.layer),
         Layer.provide(Layer.succeed(DatabaseConfig, isolated.connections.runtime)),
       ),
     );
@@ -135,7 +138,7 @@ it.layer(services, { excludeTestServices: true })('Storefront Registry durable g
   );
 
   suite.effect(
-    '#1257 storefront-registry atomically rejects concurrent and cross-instance replay while separating audience identities',
+    '#1257 storefront-registry atomically rejects concurrent and cross-instance replay and refuses another audience',
     () =>
       fixture().pipe(
         Effect.flatMap((test) =>
@@ -160,11 +163,13 @@ it.layer(services, { excludeTestServices: true })('Storefront Registry durable g
             if (Result.isFailure(replay)) {
               expect(Schema.is(GatewayAssertionReplayError)(replay.failure)).toBe(true);
             }
-            yield* restarted.consume({ ...input, audience: 'other-owned-audience' });
+            // Another audience's assertion is never redeemed by this owner and leaves no ledger row.
+            const foreign = yield* restarted.consume({ ...input, audience: 'other-owned-audience' }).pipe(Effect.flip);
+            expect(Schema.is(GatewayAssertionReplayError)(foreign)).toBe(true);
             const rows = yield* test.runtime.unsafe(
               'select audience from storefront_registry.gateway_assertion_redemptions order by audience',
             );
-            expect(rows).toHaveLength(2);
+            expect(rows).toHaveLength(1);
           }),
         ),
         Effect.scoped,

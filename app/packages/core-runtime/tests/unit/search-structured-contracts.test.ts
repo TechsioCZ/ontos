@@ -39,7 +39,6 @@ import {
   compareCoreSearchText,
   coreSearchStableJson,
   coreSearchStructuredCursorAfter,
-  coreSearchStructuredCursorKeyFits,
   coreSearchStructuredDocumentViolation,
   coreSearchStructuredProfileFingerprint,
 } from '../../src/search/structured/contracts.ts';
@@ -53,7 +52,6 @@ import {
   STRUCTURED_KEY_SEPARATOR,
   STRUCTURED_MAX_FACET_MARKER_BYTES,
   STRUCTURED_MAX_SCOPE_PREFIX_BYTES,
-  STRUCTURED_UNPINNED_ORDER,
   structuredFacetUnitKey,
   structuredId36,
   structuredScopePrefix,
@@ -109,7 +107,7 @@ const otherRoles: readonly ProfileRole[] = [
 const profileInput: CoreSearchStructuredProfileInput = {
   analyzer: { kind: 'none' },
   exactTitle: true,
-  formatVersion: 1,
+  formatVersion: 2,
   language: 'cs',
   metrics: ['price'],
   roles: [titleRole, brandRole, ...otherRoles],
@@ -349,7 +347,7 @@ it('the profile rejects duplicate roles, duplicate metrics and unknown weight cl
     { ...profileInput, roles: [{ key: 'Title', typo: true, weightClass: 'A' }] },
     { ...profileInput, metrics: ['price', 'price'] },
     { ...profileInput, metrics: Array.from({ length: 17 }, (_, index) => `metric-${index}`) },
-    { ...profileInput, formatVersion: 2 },
+    { ...profileInput, formatVersion: 1 },
     { ...profileInput, language: 'de' },
     { ...profileInput, stemmer: 'suffix' },
     // English has no attested inflection lexicon.
@@ -370,22 +368,12 @@ it('a structured document decodes within its bounds and rejects out-of-bound con
     { ...shirt, facets: [{ facet: 'brand', values: [{ kind: 'number', unit: 'cm', value: '1e2' }] }] },
     { ...shirt, facets: [{ facet: 'brand', values: [{ kind: 'term', value: `a${STRUCTURED_KEY_SEPARATOR}b` }] }] },
     { ...shirt, fields: [{ role: 'title', text: 'x'.repeat(16_001) }] },
-    { ...shirt, members: [{ ...redMember, fields: [{ role: 'variant-label', text: 'x'.repeat(1001) }] }] },
+    { ...shirt, members: [{ ...redMember, fields: [{ role: 'variant-label', text: 'x'.repeat(16_001) }] }] },
     { ...shirt, members: Array.from({ length: 1001 }, (_, index) => ({ ...redMember, key: `variant-${index}` })) },
     { ...shirt, metrics: [{ key: 'price', value: { kind: 'known' } }] },
     { ...shirt, searchableText: ['legacy'] },
     { ...shirt, codes: Array.from({ length: 4001 }, (_, index) => ({ ...historicalCode, value: `old-${index}` })) },
     { ...shirt, facets: Array.from({ length: 65 }, (_, index) => ({ ...brandFacet, facet: `facet-${index}` })) },
-    {
-      ...shirt,
-      facets: [
-        { facet: 'tag', values: Array.from({ length: 65 }, (_, index) => ({ kind: 'term', value: `tag-${index}` })) },
-      ],
-    },
-    {
-      ...shirt,
-      members: [{ ...redMember, fields: Array.from({ length: 9 }, () => ({ role: 'variant-label', text: 'x' })) }],
-    },
     {
       ...shirt,
       metrics: Array.from({ length: 17 }, (_, index) => ({ key: `metric-${index}`, value: { kind: 'unknown' } })),
@@ -842,110 +830,40 @@ it('relevance order needs all six ordinary tiers once, bounded weights and disti
   ]);
 });
 
+const ROW_ID = '50000000-0000-4000-8000-00000000000a';
+
 it('a cursor round-trips unchanged and rejects a malformed position', () => {
   const cursor = {
     activeRevision: '4',
     fingerprint: 'c'.repeat(64),
     invalidationRevision: '2',
-    key: { k1: 1, k2: 32_767, k3: '-300410', k4: 'Triko Basic', k5: 'p1' },
+    key: { rowId: ROW_ID },
     scopeId: '17',
-    version: 1,
+    version: 2,
   };
   const decoded = Schema.decodeUnknownSync(CoreSearchStructuredCursorSchema, { onExcessProperty: 'error' })(cursor);
   expect(Schema.encodeSync(CoreSearchStructuredCursorSchema)(decoded)).toStrictEqual(cursor);
   expect(Result.isSuccess(decodeRequest({ ...browse, after: cursor, codes, order: relevance }))).toBe(true);
-  expect(Result.isFailure(decodeRequest({ ...browse, after: cursor }))).toBe(true);
   const rejected = [
-    { ...cursor, version: 2 },
+    { ...cursor, version: 1 },
     { ...cursor, scopeId: '017' },
     { ...cursor, activeRevision: '-1' },
     { ...cursor, fingerprint: 'C'.repeat(64) },
-    { ...cursor, key: { ...cursor.key, k1: 0.5 } },
-    { ...cursor, key: { ...cursor.key, k5: '' } },
+    { ...cursor, key: { rowId: ROW_ID.toUpperCase() } },
+    { ...cursor, key: { rowId: '' } },
+    { ...cursor, key: { ...cursor.key, k1: 0 } },
     { ...cursor, query: 'triko' },
-    { ...cursor, key: { ...cursor.key, k1: 2 } },
-    { ...cursor, key: { ...cursor.key, k2: 2 ** 40 } },
-    { ...cursor, key: { ...cursor.key, k2: -1 } },
-    { ...cursor, key: { ...cursor.key, k3: 'x'.repeat(6001) } },
-    { ...cursor, key: { ...cursor.key, k4: 'x'.repeat(301) } },
   ];
   expect(
     rejected.map((after) => Result.isFailure(decodeRequest({ ...browse, after, codes, order: relevance }))),
   ).toStrictEqual(rejected.map(() => true));
 });
 
-it('page requests require canonical numeric cursor spellings', () => {
-  const cursor = {
-    activeRevision: '4',
-    fingerprint: 'c'.repeat(64),
-    invalidationRevision: '2',
-    key: { k1: 0, k2: 0, k3: '1', k4: 'Triko Basic', k5: 'p1' },
-    scopeId: '17',
-    version: 1,
-  };
-  const metric = { direction: 'asc', kind: 'metric', members: 'matching', metric: 'price' } as const;
-  const metricKey = (k3: string, k4 = '') =>
-    decodeRequest({ ...browse, after: { ...cursor, key: { ...cursor.key, k3, k4 } }, order: metric });
-  const relevanceKey = (k3: string) =>
-    decodeRequest({
-      ...browse,
-      after: { ...cursor, key: { ...cursor.key, k2: STRUCTURED_UNPINNED_ORDER, k3 } },
-      codes,
-      order: relevance,
-    });
-
-  expect(Result.isFailure(metricKey('1.00'))).toBe(true);
-  expect(Result.isSuccess(metricKey('1'))).toBe(true);
-  expect(Result.isFailure(metricKey('1', cursor.key.k4))).toBe(true);
-  expect(Result.isFailure(relevanceKey('-0'))).toBe(true);
-  expect(Result.isSuccess(relevanceKey('0'))).toBe(true);
-});
-
-it('a cursor key must have the shape its order produces', () => {
-  const key = { k1: 1, k2: STRUCTURED_UNPINNED_ORDER, k3: '-300410', k4: 'Triko Basic' };
-  const fits = coreSearchStructuredCursorKeyFits;
-  expect(fits(relevance, key)).toBe(true);
-  // A protected row is never pinned; an ordinary row is unpinned or holds a pin position 0 to 19.
-  expect(fits(relevance, { ...key, k1: 0, k3: '0' })).toBe(true);
-  expect(fits(relevance, { ...key, k2: 0 })).toBe(true);
-  expect(fits(relevance, { ...key, k2: 19 })).toBe(true);
-  expect(
-    [
-      { ...key, k3: 'abc' },
-      { ...key, k3: '' },
-      { ...key, k3: '-1.5' },
-      { ...key, k3: '123456789' },
-      { ...key, k1: 0, k2: 3, k3: '0' },
-      { ...key, k1: 0, k2: 0 },
-      { ...key, k2: 20 },
-      { ...key, k2: STRUCTURED_UNPINNED_ORDER - 1 },
-    ].map((bad) => fits(relevance, bad)),
-  ).toStrictEqual([false, false, false, false, false, false, false, false]);
-  const metric = { kind: 'metric' } as const;
-  expect(fits(metric, { k1: 0, k2: 0, k3: '299.5', k4: '' })).toBe(true);
-  expect(fits(metric, { k1: 1, k2: 0, k3: '', k4: '' })).toBe(true);
-  expect(
-    [
-      { k1: 0, k2: 0, k3: '', k4: '' },
-      { k1: 0, k2: 0, k3: 'abc', k4: '' },
-      { k1: 1, k2: 0, k3: '299.5', k4: '' },
-      { k1: 0, k2: 7, k3: '299.5', k4: '' },
-    ].map((bad) => fits(metric, bad)),
-  ).toStrictEqual([false, false, false, false]);
-  expect(fits(metric, { k1: 0, k2: 0, k3: '299.5', k4: key.k4 })).toBe(false);
-  expect(fits(metric, { k1: 1, k2: 0, k3: '', k4: 'x' })).toBe(false);
-  const name = { kind: 'name' } as const;
-  expect(fits(name, { k1: 0, k2: 0, k3: 'triko basic', k4: key.k4 })).toBe(true);
-  expect(fits(name, { k1: 0, k2: 0, k3: '', k4: key.k4 })).toBe(true);
-  expect(fits(name, { k1: 1, k2: 0, k3: 'triko basic', k4: key.k4 })).toBe(false);
-  expect(fits(name, { k1: 0, k2: STRUCTURED_UNPINNED_ORDER, k3: 'triko basic', k4: key.k4 })).toBe(false);
-});
-
 it('a consumer continues after any returned hit', () => {
   const basis = { activeRevision: '4', fingerprint: 'c'.repeat(64), invalidationRevision: '2', scopeId: '17' };
-  const key = { k1: 0, k2: 0, k3: 'triko basic', k4: 'Triko Basic', k5: 'p2' };
+  const key = { rowId: ROW_ID };
   const after = coreSearchStructuredCursorAfter(basis, key);
-  expect(after).toStrictEqual({ ...basis, key, version: 1 });
+  expect(after).toStrictEqual({ ...basis, key, version: 2 });
   expect(Result.isSuccess(decodeRequest({ ...browse, after }))).toBe(true);
 });
 
@@ -1237,50 +1155,41 @@ it('restricts slice readability by tenant, storefront, or legal entity', () => {
   expect(coreSearchStructuredSliceReadable(restricted, principal(otherEntityId))).toBe(false);
 });
 
-it('rejects PostgreSQL-incompatible text without rejecting a literal replacement character', () => {
-  const cursor = {
-    activeRevision: '4',
-    fingerprint: 'c'.repeat(64),
-    invalidationRevision: '2',
-    key: { k1: 0, k2: 0, k3: 'basic', k4: 'Basic', k5: 'p1' },
-    scopeId: '17',
-    version: 1,
-  };
-  const checks = (text: string) =>
-    [
-      decodeRequest({ ...browse, filters: [{ facet: 'length', kind: 'range', unit: text }] }),
-      decodeRequest({ ...browse, counts: [{ facet: 'length', kind: 'range', unit: text }] }),
-      decodeRequest({ ...browse, filters: [{ facet: 'color', kind: 'terms', values: [text] }] }),
-      decodeRequest({ ...browse, codes: { ...codes, probes: [text] } }),
-      Schema.decodeUnknownResult(CoreSearchStructuredDocumentSchema)({
-        ...shirt,
-        members: shirt.members.map((member, index) => (index === 0 ? { ...member, key: text } : member)),
-      }),
-      ...(['k3', 'k4', 'k5'] as const).map((part) =>
-        decodeRequest({ ...browse, after: { ...cursor, key: { ...cursor.key, [part]: text } } }),
-      ),
-      decodeRequest({ ...browse, codes, order: { ...relevance, adjustments: [pin(text, 0)] } }),
-      decodeRequest({
-        ...browse,
-        codes,
-        order: { ...relevance, adjustments: [{ ...boost(1), selector: { kind: 'resources', resourceIds: [text] } }] },
-      }),
-      decodeRequest({
-        ...browse,
-        lexical: {
-          query: text,
-          request: {
-            policy: { morphology: { kind: 'disabled' }, prefix: true, synonyms: false, typo: { kind: 'disabled' } },
-            rules: [],
-            scope: lexicalScope,
-            slots: [{ alternatives: [{ kind: 'token', text: 'triko' }], id: 's0' }],
-          },
+/** Whether each request or document part that stores `text` accepts it. */
+const textChecks = (text: string) =>
+  [
+    decodeRequest({ ...browse, filters: [{ facet: 'length', kind: 'range', unit: text }] }),
+    decodeRequest({ ...browse, counts: [{ facet: 'length', kind: 'range', unit: text }] }),
+    decodeRequest({ ...browse, filters: [{ facet: 'color', kind: 'terms', values: [text] }] }),
+    decodeRequest({ ...browse, codes: { ...codes, probes: [text] } }),
+    Schema.decodeUnknownResult(CoreSearchStructuredDocumentSchema)({
+      ...shirt,
+      members: shirt.members.map((member, index) => (index === 0 ? { ...member, key: text } : member)),
+    }),
+    decodeRequest({ ...browse, codes, order: { ...relevance, adjustments: [pin(text, 0)] } }),
+    decodeRequest({
+      ...browse,
+      codes,
+      order: { ...relevance, adjustments: [{ ...boost(1), selector: { kind: 'resources', resourceIds: [text] } }] },
+    }),
+    decodeRequest({
+      ...browse,
+      lexical: {
+        query: text,
+        request: {
+          policy: { morphology: { kind: 'disabled' }, prefix: true, synonyms: false, typo: { kind: 'disabled' } },
+          rules: [],
+          scope: lexicalScope,
+          slots: [{ alternatives: [{ kind: 'token', text: 'triko' }], id: 's0' }],
         },
-      }),
-    ].map((result) => Result.isSuccess<unknown, Schema.SchemaError>(result));
-  expect(checks('�')).toStrictEqual(Array.from({ length: 11 }, () => true));
-  expect(checks('\uD800')).toStrictEqual(Array.from({ length: 11 }, () => false));
-  expect(checks(STRUCTURED_KEY_SEPARATOR)).toStrictEqual(Array.from({ length: 11 }, () => false));
+      },
+    }),
+  ].map((result) => Result.isSuccess<unknown, Schema.SchemaError>(result));
+
+it('rejects PostgreSQL-incompatible text without rejecting a literal replacement character', () => {
+  expect(textChecks('�')).toStrictEqual(Array.from({ length: 8 }, () => true));
+  expect(textChecks('\uD800')).toStrictEqual(Array.from({ length: 8 }, () => false));
+  expect(textChecks(STRUCTURED_KEY_SEPARATOR)).toStrictEqual(Array.from({ length: 8 }, () => false));
 });
 
 it.effect('refuses unstorable outer text and leaves the stage page available for retry', () =>

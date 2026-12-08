@@ -58,7 +58,8 @@ import { VisibilityApi } from './shared/apis/visibility.ts';
 // </generated-module-manifest-imports>
 import { guestProductClassificationOperation } from '@app/catalog-selection-contracts/guest-product-classification';
 import { guestStorefrontDiscoveryContextOperation } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
-import type { OntosOperationRequirementSchema } from '@app/core-runtime';
+import type { OntosOperationRequirementSchema, OntosResourceType } from '@app/core-runtime';
+import type { OntosStaffSearchRegistrationInput } from '@app/core-runtime/modules/manifest';
 import { assortmentDiscoveryRequirements } from './src/adapters/discovery-disclosure-calls.ts';
 import { guestBuildOperationRequirements } from './src/adapters/guest-build-owner-calls.ts';
 import { assortmentMcpContribution } from './shared/mcp/contribution.ts';
@@ -152,6 +153,41 @@ const storefrontVisibilityRequirements = [storefrontProductListingRead, storefro
   },
 );
 
+/** The Assortment module: its manifest identity and the writer of its staff search units. */
+const assortmentModuleId = 'commerce.assortment';
+/** Every Assortment record is read through the configuration read, whose company scope is `required`. */
+const assortmentRecordVisibility = ['legal-entity', 'record-key'] as const;
+/** The record stops or starts being readable at an instant of its own, without a write. */
+const effectivePeriod = 'effective-period';
+/** A Tenant record without a Legal Entity that a `required` read serves under every selected company. */
+const everyLegalEntity = 'every-legal-entity';
+/** The record is readable only while the foreign owners it names attest currentness. */
+const foreignOwnerCurrentness = 'foreign-owner-currentness';
+
+/**
+ * One Assortment record type in the OntOS Search staff corpus (F-3, F-8). Its only governed staff
+ * read is the configuration read: a `detail` read with `legalEntityScope: 'required'`, so the unit's
+ * company scope is `required` and its visibility depends on `dimensions` beyond the record and its
+ * company. Core indexes none of them; an owner exact lookup makes the unit exact-lookup only,
+ * otherwise it is blocked.
+ */
+const configurationStaffUnit = (
+  resource: Pick<OntosResourceType, 'key'>,
+  dimensions: readonly string[],
+  exactLookup: boolean,
+  title: string,
+): OntosStaffSearchRegistrationInput => ({
+  declaration: {
+    dimensions: [...dimensions, ...assortmentRecordVisibility],
+    exactLookup,
+    fieldGrantsInexpressible: false,
+    legalEntityScope: 'required',
+    searchable: true,
+  },
+  fields: { body: [], identifiers: [], secondary: [], title },
+  unit: { moduleId: assortmentModuleId, resourceType: resource.key, writerModuleKey: assortmentModuleId },
+});
+
 export const assortmentManifest = defineOntosModuleManifest({
   activation: {
     defaultState: 'inactive',
@@ -162,7 +198,7 @@ export const assortmentManifest = defineOntosModuleManifest({
   module: {
     description: 'Assortment business capability.',
     displayName: 'Assortment',
-    id: 'commerce.assortment',
+    id: assortmentModuleId,
     implementedAs: 'ultramodern_microvertical',
     kind: 'business_module',
   },
@@ -292,6 +328,40 @@ export const assortmentManifest = defineOntosModuleManifest({
       ],
       timelines: [],
     },
+    staffSearch: [
+      // A Stable Rule is a Tenant record without a Legal Entity that the `required` configuration read
+      // serves under every selected company: a `required` unit's entry names one company, and an entry
+      // without one is admitted only tenant-wide, which a `required` read refuses (every-legal-entity).
+      // A Rule retired with a future effective instant stops being readable then, without a write
+      // (effective-period). The configuration read returns a live Rule: exact-lookup only.
+      configurationStaffUnit(stableRuleResourceDescriptor, [effectivePeriod, everyLegalEntity], true, 'stable-code'),
+      // A Binding and a Boundary are dated (effective-period) and always depend on the currentness of
+      // the foreign owners they name; the configuration read answers foreign currentness unavailable
+      // for every live one until those owners publish currentness contracts: blocked.
+      configurationStaffUnit(
+        applicabilityBindingResourceDescriptor,
+        [effectivePeriod, foreignOwnerCurrentness],
+        false,
+        'rule-revision',
+      ),
+      configurationStaffUnit(
+        closedAssortmentBoundaryResourceDescriptor,
+        [effectivePeriod, foreignOwnerCurrentness],
+        false,
+        'subject',
+      ),
+      // A Rule Revision is a Tenant record served under every selected company like its Rule
+      // (every-legal-entity), and one whose selector is not ALL is readable only while its foreign owners
+      // attest currentness. The configuration read returns an ALL-selector Revision: exact-lookup only.
+      configurationStaffUnit(
+        ruleRevisionResourceDescriptor,
+        [everyLegalEntity, foreignOwnerCurrentness],
+        true,
+        'revision',
+      ),
+      // <generated-module-manifest-staff-search>
+      // </generated-module-manifest-staff-search>
+    ],
   },
   registeredWorkloadCalls: assortmentRegisteredWorkloadCalls,
   requirements: {

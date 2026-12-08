@@ -7,7 +7,7 @@ import { AuthorizationError, isSqlError, SqlError, UnknownError } from 'effect/s
 import { expect, it } from 'effect-rstest';
 
 import { findPostgresFailure } from '../../src/database/postgres-failure.ts';
-import { makeCoreDatabase } from '../../src/db/client.ts';
+import { DATABASE_POOLS, makeCoreDatabase } from '../../src/db/client.ts';
 import {
   applicationCompositionAuthority,
   applicationCompositionDurableWork,
@@ -101,8 +101,8 @@ const fixture = Effect.gen(function* admissionRollbackFixture() {
   yield* isolated.migrateCoreSchema();
   const snapshot = yield* makeApplicationCompositionSnapshotFixture([], 'core-outbox-admission-rollback');
   yield* isolated.publishInitialComposition(snapshot);
-  const { executor: admin } = yield* makeCoreDatabase(isolated.connections.admin);
-  const { executor: runtime } = yield* makeCoreDatabase(isolated.connections.runtime);
+  const { executor: admin } = yield* makeCoreDatabase(isolated.connections.admin, DATABASE_POOLS.operator);
+  const { executor: runtime } = yield* makeCoreDatabase(isolated.connections.runtime, DATABASE_POOLS.worker);
   // Real validated test subscription; no owner business data or foreign deployment imports.
   yield* admin
     .update(applicationCompositionAuthority)

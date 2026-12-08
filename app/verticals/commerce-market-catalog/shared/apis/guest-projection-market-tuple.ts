@@ -4,8 +4,9 @@ import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@ap
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
 import { OwnerVerifiableSetCompletenessEvidenceSchema } from '@app/shared-contracts';
-import { Schema } from 'effect';
-import { guestMarketChannel } from './eligible-market-tuples.ts';
+import type { OwnerVerifiableSetCompletenessEvidence } from '@app/shared-contracts';
+import { DateTime, Schema } from 'effect';
+import { guestMarketChannel, matchesGuestMarketPredicate } from './eligible-market-tuples.ts';
 import {
   MarketLifecycleSchema,
   MarketStoredLocaleSchema,
@@ -106,12 +107,58 @@ const snapshotStamp = {
   nextApplicabilityBoundary: Schema.optionalKey(Schema.DateTimeUtcFromString),
 };
 
+interface SnapshotStamp {
+  readonly completenessEvidence: OwnerVerifiableSetCompletenessEvidence;
+  readonly effectiveAt: DateTime.Utc;
+  readonly evaluatedAt: DateTime.Utc;
+  readonly nextApplicabilityBoundary?: DateTime.Utc;
+}
+
+interface OwnerRef {
+  readonly resourceId: string;
+  readonly tenantId: string;
+}
+
+type GuestPredicateSelection = Pick<GuestProjectionMarketTupleRequest, 'sellingLegalEntityRef' | 'storefrontRef'>;
+
+const sameRef = (left: OwnerRef, right: OwnerRef): boolean =>
+  left.resourceId === right.resourceId && left.tenantId === right.tenantId;
+
+const sameInstant = (left: DateTime.Utc, right: DateTime.Utc): boolean =>
+  DateTime.toEpochMillis(left) === DateTime.toEpochMillis(right);
+
+const sameEnd = (left: DateTime.Utc | undefined, right: DateTime.Utc | undefined): boolean =>
+  left === undefined || right === undefined ? left === right : sameInstant(left, right);
+
+/** The stamp's evidence is the exact seller-restricted, no-subject B2C predicate at the stamp's own instant. */
+const stampAnswersPredicate = (stamp: SnapshotStamp, selection: GuestPredicateSelection): boolean =>
+  matchesGuestMarketPredicate(stamp.completenessEvidence, {
+    effectiveAt: stamp.effectiveAt,
+    sellingLegalEntityRef: selection.sellingLegalEntityRef,
+    storefrontRef: selection.storefrontRef,
+  });
+
+/** The owner observed, evaluated and bounded its answer at one instant with one exclusive end. */
+const stampAtOneInstant = (stamp: SnapshotStamp): boolean =>
+  sameInstant(stamp.effectiveAt, stamp.evaluatedAt) &&
+  sameInstant(stamp.completenessEvidence.observedAt, stamp.effectiveAt) &&
+  sameEnd(stamp.completenessEvidence.nextApplicabilityBoundary, stamp.nextApplicabilityBoundary);
+
+/** A Current tuple is the owner's answer to the exact Guest predicate for its own Storefront and seller. */
+const GuestProjectionMarketTupleCurrentSchema = Schema.Struct({
+  ...snapshotStamp,
+  outcome: Schema.Literal(currentOutcome),
+  tuple: GuestProjectionMarketTupleSchema,
+}).check(
+  Schema.makeFilter((current) =>
+    stampAnswersPredicate(current, current.tuple)
+      ? undefined
+      : 'A Current Guest projection tuple requires evidence of its exact Guest predicate at its effective instant',
+  ),
+);
+
 export const GuestProjectionMarketTupleOutcomeSchema = Schema.Union([
-  Schema.Struct({
-    ...snapshotStamp,
-    outcome: Schema.Literal(currentOutcome),
-    tuple: GuestProjectionMarketTupleSchema,
-  }),
+  GuestProjectionMarketTupleCurrentSchema,
   Schema.Struct({
     ...snapshotStamp,
     cause: GuestProjectionMarketTupleIneligibilitySchema,
@@ -128,6 +175,46 @@ export type GuestProjectionMarketTupleOutcome = typeof GuestProjectionMarketTupl
 
 export const GuestProjectionMarketTupleResponseSchema = GuestProjectionMarketTupleOutcomeSchema;
 export type GuestProjectionMarketTupleResponse = typeof GuestProjectionMarketTupleResponseSchema.Type;
+
+const tupleAnswersRequest = (request: GuestProjectionMarketTupleRequest, tuple: GuestProjectionMarketTuple): boolean =>
+  tuple.languageTag === request.languageTag &&
+  sameRef(tuple.marketRef, request.marketRef) &&
+  sameRef(tuple.sellingLegalEntityRef, request.sellingLegalEntityRef) &&
+  tuple.storefrontRef.appId === request.storefrontRef.appId &&
+  tuple.storefrontRef.tenantId === request.storefrontRef.tenantId;
+
+const answersRequest = (
+  request: GuestProjectionMarketTupleRequest,
+  response: GuestProjectionMarketTupleResponse,
+): boolean => {
+  if (response.outcome === unavailableOutcome) {
+    return true;
+  }
+  return (
+    stampAtOneInstant(response) &&
+    stampAnswersPredicate(response, request) &&
+    (response.outcome !== currentOutcome || tupleAnswersRequest(request, response.tuple))
+  );
+};
+
+/**
+ * One answer validated against the request it was given for. A stamped answer, Current or not eligible, is
+ * evidence only when its exact Guest predicate names the request's Tenant, Storefront slug and seller at the
+ * answer's single owner instant with one consistent exclusive end; a Current tuple must also be the requested
+ * Market, seller, Storefront and language. An unavailable answer carries no stamp and proves nothing.
+ * This is local validation of a decoded pair, not an HTTP envelope.
+ */
+export const GuestProjectionMarketTupleExchangeSchema = Schema.Struct({
+  request: GuestProjectionMarketTupleRequestSchema,
+  response: GuestProjectionMarketTupleResponseSchema,
+}).check(
+  Schema.makeFilter(({ request, response }) =>
+    answersRequest(request, response)
+      ? undefined
+      : 'The Guest projection Market answer does not establish the requested tuple',
+  ),
+);
+export type GuestProjectionMarketTupleExchange = typeof GuestProjectionMarketTupleExchangeSchema.Type;
 
 /** The typed operation reference a consumer passes to the Core SDK's `call`. */
 export const guestProjectionMarketTupleOperation = moduleOperation({

@@ -5,7 +5,7 @@ import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
 import type { CoreDatabase } from '../../src/db/client.ts';
-import { makeCoreDatabase } from '../../src/db/client.ts';
+import { DATABASE_POOLS, makeCoreDatabase } from '../../src/db/client.ts';
 import { loadDatabaseConfig } from '../../src/db/config.ts';
 import { SHARED_RUNTIME_IDENTITY } from '../../src/db/database-identities.ts';
 import {
@@ -55,7 +55,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('module state gate', (
         const stateModuleKey = (state: (typeof TENANT_MODULE_STATES)[number]): string =>
           `${moduleKey}.${state.replaceAll('_', '-')}`;
         const configuration = yield* loadDatabaseConfig({ identity: SHARED_RUNTIME_IDENTITY });
-        const database = yield* makeCoreDatabase(configuration);
+        const database = yield* makeCoreDatabase(configuration, DATABASE_POOLS.ownerRequest);
         yield* Effect.addFinalizer(() =>
           Effect.forEach(
             [tenantModuleStates, tenants],
@@ -212,10 +212,10 @@ const concurrentGateFixture = Effect.gen(function* concurrentGateFixtureEffect()
   const moduleKey = `gate.concurrent-${tenantId}`;
   const configuration = yield* loadDatabaseConfig({ identity: SHARED_RUNTIME_IDENTITY });
   // Distinct one-connection pools make each transaction's physical connection explicit.
-  const observer = yield* makeCoreDatabase({ ...configuration, maxConnections: 1 });
-  const writer = yield* makeCoreDatabase({ ...configuration, maxConnections: 1 });
-  const transition = yield* makeCoreDatabase({ ...configuration, maxConnections: 1 });
-  const evidence = yield* makeCoreDatabase({ ...configuration, maxConnections: 1 });
+  const observer = yield* makeCoreDatabase(configuration, { ...DATABASE_POOLS.ownerRequest, maxConnections: 1 });
+  const writer = yield* makeCoreDatabase(configuration, { ...DATABASE_POOLS.ownerRequest, maxConnections: 1 });
+  const transition = yield* makeCoreDatabase(configuration, { ...DATABASE_POOLS.ownerRequest, maxConnections: 1 });
+  const evidence = yield* makeCoreDatabase(configuration, { ...DATABASE_POOLS.ownerRequest, maxConnections: 1 });
   yield* Effect.addFinalizer(() =>
     Effect.gen(function* cleanupConcurrentGateFixture() {
       for (const table of [

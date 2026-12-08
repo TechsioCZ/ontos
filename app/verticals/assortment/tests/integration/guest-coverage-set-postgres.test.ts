@@ -22,7 +22,9 @@ import { GuestDiscoverySliceBasisResponseSchema } from '@app/commerce-customer-c
 import { GuestStorefrontDiscoveryContextSchema } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
 import {
   ASSORTMENT_REQUEST_IDENTITY,
+  SHARED_RUNTIME_IDENTITY,
   SHELL_GATEWAY_ISSUER_IDENTITY,
+  findPostgresFailure,
   loadDatabaseIdentityConnections,
 } from '@app/core-runtime';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
@@ -39,7 +41,7 @@ import {
 import { NodeCrypto } from '@effect/platform-node';
 import type { PgClient } from '@effect/sql-pg';
 import { and, eq } from 'drizzle-orm';
-import { Array as Arr, DateTime, Effect, Ref, Schema } from 'effect';
+import { Array as Arr, DateTime, Effect, Option, Ref, Schema } from 'effect';
 import { Statement } from 'effect/sql';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
@@ -69,6 +71,8 @@ import {
   verifyGuestCoverage,
 } from '../../src/services/guest-coverage-verification.ts';
 import { assortmentPolicyPersistenceForScope } from '../../src/services/policy-administration.service.ts';
+import { guestVisibilityFixture } from '../support/guest-visibility-fixture.ts';
+import type { GuestVisibilityDatabases, GuestVisibilityFixture } from '../support/guest-visibility-fixture.ts';
 
 const audience = 'assortment';
 const searchWorkload = 'commerce.search.discovery-projection';
@@ -76,6 +80,8 @@ const searchJob = 'commerce.search.run-search-projection-work';
 const slice = { channel: 'B2C', languageTag: 'cs-CZ', marketId: 'market-cz', storefrontAppId: 'shop-cz' } as const;
 const classificationBasis = 'assignments:3;hierarchy:2';
 const basisKey = `v1:${'a'.repeat(64)}`;
+/** The Registry UUID of the active Storefront Application the Customer Context material names; the slice keeps the slug. */
+const storefrontApplicationId = randomUUID();
 const before = '2020-01-01T00:00:00.000Z';
 const transitionAt = DateTime.makeUnsafe('2090-01-01T00:00:00.000Z');
 const candidateDigest = `v1-${'0'.repeat(64)}`;
@@ -167,7 +173,7 @@ const seedPolicy = (admin: Database, scope: Seller, effect: 'ALLOW' | 'DENY', ef
       if (!('initialRuleRevisionId' in created)) {
         expect.unreachable('Expected a new rule revision');
       }
-      yield* store.createBinding({
+      const bound = yield* store.createBinding({
         ...Schema.decodeUnknownSync(CreateApplicabilityBindingPayloadSchema)({
           ...metadata,
           audience: { kind: 'SHARED' },
@@ -201,10 +207,14 @@ const seedPolicy = (admin: Database, scope: Seller, effect: 'ALLOW' | 'DENY', ef
         actionInvocationId: randomUUID(),
         legalEntityId,
       });
+      if (!('bindingId' in bound)) {
+        expect.unreachable('Expected a new Applicability Binding');
+      }
+      return bound.bindingId;
     }),
   );
 
-const materialFor = (scope: Seller) =>
+const materialFor = (scope: Seller, applicationId = storefrontApplicationId) =>
   Schema.decodeUnknownSync(GuestDiscoverySliceBasisResponseSchema.members[0].fields.basis)({
     basisKey,
     interval: {},
@@ -214,6 +224,7 @@ const materialFor = (scope: Seller) =>
       marketDefinitionRevisionId: 'definition-1',
       registryOwnerRevision: 'registry-1',
     },
+    storefrontApplicationId: applicationId,
     tuple: { ...slice, sellingLegalEntityId: scope.legalEntityId, tenantId: scope.tenantId },
   });
 
@@ -304,7 +315,13 @@ const verificationRequest = (
     GUEST_COVERAGE_PARSE_OPTIONS,
   );
 
-const verify = (runtime: Database, scope: Seller, request: GuestCoverageVerifyRequest, at?: DateTime.Utc) =>
+const verify = (
+  runtime: Database,
+  scope: Seller,
+  request: GuestCoverageVerifyRequest,
+  at?: DateTime.Utc,
+  applicationId = storefrontApplicationId,
+) =>
   Effect.gen(function* verifyInDatabase() {
     const actor = {
       legalEntityId: scope.legalEntityId,
@@ -324,7 +341,7 @@ const verify = (runtime: Database, scope: Seller, request: GuestCoverageVerifyRe
         ownerModuleId: 'commerce.customer-context',
       },
       materialBasis: Schema.encodeSync(GuestDiscoverySliceBasisResponseSchema.members[0].fields.basis)(
-        materialFor(scope),
+        materialFor(scope, applicationId),
       ),
       sellingLegalEntityId: scope.legalEntityId,
       subject: { kind: 'GUEST', subjectRef: basisKey },
@@ -378,6 +395,18 @@ const buildCoverage = Effect.fnUntraced(function* buildCoverage(
     );
   const build = { buildId, catalogBasis };
   expect((yield* run({ ...build, buildVersion: 1, slice, step: 'BEGIN' })).result.outcome).toBe('STARTED');
+  // BEGIN persists both storefront identities: the slug the caller selected and the Registry UUID of the material.
+  expect(
+    yield* inScope(runtime, scope, (tx) =>
+      tx
+        .select({
+          storefrontAppId: guestCoverageBuilds.storefrontAppId,
+          storefrontApplicationId: guestCoverageBuilds.storefrontApplicationId,
+        })
+        .from(guestCoverageBuilds)
+        .where(eq(guestCoverageBuilds.buildId, buildId)),
+    ),
+  ).toEqual([{ storefrontAppId: slice.storefrontAppId, storefrontApplicationId }]);
   const pages = Arr.chunksOf(productRefs, CATALOG_SEARCH_REF_LIMIT);
   const sealInput = { ...build, pageCount: pages.length, step: 'SEAL' as const, throughProductId };
   expect((yield* run(sealInput)).result).toMatchObject({ outcome: 'REJECTED', reason: 'COVER_INCOMPLETE' });
@@ -494,6 +523,94 @@ const explainJoin = (client: PgClient.PgClient, runtime: Database, scope: Seller
     }),
   );
 
+interface RoutineTarget {
+  readonly legalEntityId: string;
+  readonly tenantId: string;
+}
+
+/** One owner routine call, by its exact signature: the statement takes the target Tenant and Seller first. */
+interface OwnerRoutineCall {
+  readonly parameters: (target: RoutineTarget) => readonly string[];
+  readonly signature: string;
+  readonly statement: string;
+}
+
+const insufficientPrivilege = '42501';
+const browseOperationTime = '2030-01-01T00:00:00.000Z';
+const browseContextId = `v1-${'b'.repeat(64)}`;
+const evidenceFingerprint = 'e'.repeat(64);
+
+const browseRoutine = (name: string, payload: string, values: readonly string[]): OwnerRoutineCall => ({
+  parameters: ({ legalEntityId, tenantId }) => [tenantId, legalEntityId, ...values],
+  signature: `assortment.${name}(uuid,uuid,jsonb)`,
+  statement: `select payload from assortment.${name}($1::uuid, $2::uuid, ${payload})`,
+});
+
+/** D24 browsing reads current candidates only and takes no fence lock. */
+const candidateRead = browseRoutine(
+  'read_guest_visibility_candidates',
+  `jsonb_build_object('operationTime', $3::text)`,
+  [browseOperationTime],
+);
+
+/** The three D24 storefront browse routines with a payload each one accepts. */
+const browseRoutines: readonly OwnerRoutineCall[] = [
+  candidateRead,
+  browseRoutine(
+    'record_guest_browse_context',
+    `jsonb_build_object('channelResourceId', 'B2C', 'guestBrowseContextId', $3::text, 'marketAssociationRevision', 1,
+      'marketDefinitionRevisionResourceId', $4::text, 'marketOwnerRevision', $4::text, 'marketResourceId', $4::text,
+      'storefrontAppId', 'guest-shop', 'storefrontOwnerRevision', $4::text, 'storefrontResourceId', $5::text)`,
+    [browseContextId, randomUUID(), storefrontApplicationId],
+  ),
+  browseRoutine(
+    'record_guest_visibility_decision_evidence',
+    `jsonb_build_object('decisionJson', '{}'::jsonb, 'materialFingerprint', $3::text, 'outcome', 'ELIGIBLE',
+      'requestFingerprint', $3::text, 'requestJson', jsonb_build_object('decisionPurpose', 'VISIBILITY',
+      'subject', jsonb_build_object('kind', 'GUEST_PURCHASE_CONTEXT')))`,
+    [evidenceFingerprint],
+  ),
+];
+
+/** The build fence lock and the three browse routines: the four signatures only the Assortment request login runs. */
+const ownerRoutines: readonly OwnerRoutineCall[] = [
+  {
+    parameters: ({ tenantId }) => [tenantId],
+    signature: 'assortment.lock_decision_set_fence(uuid)',
+    statement: 'select generation from assortment.lock_decision_set_fence($1::uuid)',
+  },
+  ...browseRoutines,
+];
+
+const ApplicabilityBindingIdSchema = Schema.String.pipe(Schema.brand('ApplicabilityBindingId'));
+const CandidateRowsSchema = Schema.Array(
+  Schema.Struct({
+    payload: Schema.Struct({ bindings: Schema.Array(Schema.Struct({ bindingId: ApplicabilityBindingIdSchema })) }),
+  }),
+);
+
+/**
+ * Call `routine` for `target` as the Assortment request login inside the scope sealed for `fixture`, after the
+ * caller has pointed the writable session settings at `settings`. Only the sealed scope may decide.
+ */
+const underSealedScope = (
+  client: PgClient.PgClient,
+  fixture: GuestVisibilityFixture,
+  settings: RoutineTarget,
+  target: RoutineTarget,
+  routine: OwnerRoutineCall,
+) =>
+  fixture.asRuntime(() =>
+    Effect.gen(function* conflictingSettings() {
+      yield* client`select set_config('ontos.tenant_id', ${settings.tenantId}, true), set_config('ontos.legal_entity_id', ${settings.legalEntityId}, true)`;
+      return yield* client.unsafe<{ readonly payload: unknown }>(routine.statement, routine.parameters(target));
+    }),
+  );
+
+/** The SQLSTATE the database refused `attempt` with. */
+const refusalState = <A, E, R>(attempt: Effect.Effect<A, E, R>) =>
+  Effect.flip(attempt).pipe(Effect.map((failure) => Option.map(findPostgresFailure(failure), ({ code }) => code)));
+
 it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
   suite.effect('stages and verifies seller-scoped Guest coverage with one indexed join for 30 Products', () =>
     Effect.scoped(
@@ -512,11 +629,20 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
         yield* seedIdentity(adminClient, other, false);
         yield* seedIdentity(adminClient, foreign, true);
         yield* addTestGatewayScopeGrantCleanup(adminClient, [own.tenantId, foreign.tenantId]);
-        yield* seedPolicy(admin, own, 'ALLOW');
-        yield* seedPolicy(admin, own, 'DENY', DateTime.formatIso(transitionAt));
+        const currentAllow = yield* seedPolicy(admin, own, 'ALLOW');
+        const scheduledDeny = yield* seedPolicy(admin, own, 'DENY', DateTime.formatIso(transitionAt));
         yield* seedPolicy(admin, other, 'DENY');
         yield* seedPolicy(admin, foreign, 'ALLOW');
         const primary = yield* workerScope(issuer, own);
+        // D24 browsing at an instant inside the current ALLOW, before the scheduled DENY starts, sees only the Bindings
+        // current then; the build below must still end its validity at the scheduled start.
+        expect(DateTime.isLessThan(DateTime.makeUnsafe(browseOperationTime), transitionAt)).toBe(true);
+        const browsed = Schema.decodeUnknownSync(CandidateRowsSchema)(
+          yield* inScope(runtime, primary, () => client.unsafe(candidateRead.statement, candidateRead.parameters(own))),
+        );
+        const browsedIds = browsed.flatMap(({ payload }) => payload.bindings.map(({ bindingId }) => bindingId));
+        expect(browsedIds).toEqual([currentAllow]);
+        expect(browsedIds).not.toContain(scheduledDeny);
         const sameTenant = yield* workerScope(issuer, other);
         const differentTenant = yield* workerScope(issuer, foreign);
         const full = yield* buildCoverage(runtime, primary, CATALOG_SEARCH_REF_LIMIT + 1, CATALOG_SEARCH_REF_LIMIT + 1);
@@ -555,6 +681,11 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
         const immediatelyBefore = DateTime.makeUnsafe(DateTime.toEpochMillis(transitionAt) - 1);
         expect((yield* verify(runtime, primary, issued, immediatelyBefore)).status).toBe('CURRENT');
         expect(yield* verify(runtime, primary, issued, transitionAt)).toEqual({ status: 'STALE' });
+        // Renewed material for another Storefront Application under the same slug speaks for nothing this seal covers.
+        expect(yield* verify(runtime, primary, issued, undefined, randomUUID())).toEqual(unavailable);
+        expect(yield* verify(runtime, sameTenant, verificationRequest(empty.seal), undefined, randomUUID())).toEqual(
+          unavailable,
+        );
 
         const { joins, value } = yield* recordJoins(verify(runtime, primary, issued));
         expect(value.status).toBe('CURRENT');
@@ -568,5 +699,95 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
         );
       }),
     ),
+  );
+
+  suite.effect(
+    'runs the D24 browse routines only as the Assortment request login, in its sealed Tenant and Seller',
+    () =>
+      Effect.scoped(
+        Effect.gen(function* browseRoutinesPostgres() {
+          const connections = yield* loadDatabaseIdentityConnections({ envPath: '/dev/null' });
+          const adminClient = yield* makeTestPgClient(connections.admin.connectionString);
+          const issuer = yield* makeTestPgClient(
+            connections.runtime[SHELL_GATEWAY_ISSUER_IDENTITY.id].connectionString,
+          );
+          const client = yield* makeTestPgClient(connections.runtime[ASSORTMENT_REQUEST_IDENTITY.id].connectionString);
+          const shared = yield* makeTestPgClient(connections.runtime[SHARED_RUNTIME_IDENTITY.id].connectionString);
+          expect(yield* client`select session_user as role`).toEqual([{ role: ASSORTMENT_REQUEST_IDENTITY.role }]);
+          expect(yield* shared`select session_user as role`).toEqual([{ role: SHARED_RUNTIME_IDENTITY.role }]);
+          const databases: GuestVisibilityDatabases = {
+            admin: yield* makeTestDatabaseFromClient(adminClient, coreRelations),
+            gateway: { admin: adminClient, issuer },
+            runtime: yield* makeTestDatabaseFromClient(client, coreRelations),
+          };
+          const own = guestVisibilityFixture(databases, { storefrontApplicationId });
+          const sameTenant = guestVisibilityFixture(databases, { storefrontApplicationId, tenantId: own.tenantId });
+          const foreign = guestVisibilityFixture(databases, { storefrontApplicationId });
+          yield* addTestGatewayScopeGrantCleanup(adminClient, [own.tenantId]);
+          const allowed = yield* own.bind({ effect: 'ALLOW' });
+          yield* sameTenant.bind({ effect: 'DENY' });
+          yield* foreign.bind({ effect: 'DENY' });
+
+          // EXECUTE, as the bootstrap left it: exactly the owner and the request login; no PUBLIC, no shared runtime.
+          yield* Effect.forEach(
+            ownerRoutines,
+            (routine) =>
+              Effect.gen(function* executors() {
+                expect(
+                  yield* adminClient`select distinct case when acl.grantee = 0 then 'PUBLIC' else pg_get_userbyid(acl.grantee)::text end as grantee,
+                    acl.grantee = routine.proowner as owner
+                  from pg_proc as routine
+                  cross join lateral aclexplode(coalesce(routine.proacl, acldefault('f', routine.proowner))) as acl
+                  where routine.oid = ${routine.signature}::regprocedure and acl.privilege_type = 'EXECUTE'
+                  order by owner desc`,
+                ).toEqual([
+                  { grantee: expect.any(String), owner: true },
+                  { grantee: ASSORTMENT_REQUEST_IDENTITY.role, owner: false },
+                ]);
+                expect(
+                  yield* adminClient`select
+                  has_function_privilege(${SHARED_RUNTIME_IDENTITY.role}::name, ${routine.signature}::regprocedure::oid, 'EXECUTE') as shared,
+                  has_function_privilege(${ASSORTMENT_REQUEST_IDENTITY.role}::name, ${routine.signature}::regprocedure::oid, 'EXECUTE') as request`,
+                ).toEqual([{ request: true, shared: false }]);
+                expect(yield* refusalState(shared.unsafe(routine.statement, routine.parameters(own)))).toEqual(
+                  Option.some(insufficientPrivilege),
+                );
+              }),
+            { concurrency: 1, discard: true },
+          );
+
+          // The caller points the writable settings at another Seller of the same Tenant, at another Tenant, or at
+          // another Tenant under the sealed Seller's ID: the routines must check the sealed Tenant, not only the Seller.
+          const ownSeller = { legalEntityId: own.legalEntityId, tenantId: own.tenantId };
+          const others = [
+            ...[sameTenant, foreign].map(({ legalEntityId, tenantId }) => ({ legalEntityId, tenantId })),
+            { legalEntityId: own.legalEntityId, tenantId: foreign.tenantId },
+          ];
+          yield* Effect.forEach(
+            browseRoutines.flatMap((routine) => others.map((other) => ({ other, routine }))),
+            ({ other, routine }) =>
+              Effect.gen(function* sealedScope() {
+                expect(yield* underSealedScope(client, own, other, ownSeller, routine)).toHaveLength(1);
+                expect(yield* refusalState(underSealedScope(client, own, other, other, routine))).toEqual(
+                  Option.some(insufficientPrivilege),
+                );
+              }),
+            { concurrency: 1, discard: true },
+          );
+          // Only the sealed Seller's Bindings are candidates, whatever the settings name.
+          const candidates = Schema.decodeUnknownSync(CandidateRowsSchema)(
+            yield* underSealedScope(
+              client,
+              own,
+              { legalEntityId: sameTenant.legalEntityId, tenantId: own.tenantId },
+              ownSeller,
+              candidateRead,
+            ),
+          );
+          expect(candidates.flatMap(({ payload }) => payload.bindings.map(({ bindingId }) => bindingId))).toEqual([
+            allowed.bindingId,
+          ]);
+        }),
+      ),
   );
 });

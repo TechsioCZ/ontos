@@ -1,6 +1,17 @@
 import { tenantRlsPolicies } from '@app/core-runtime';
 import { defineRelations, sql } from 'drizzle-orm';
-import { check, foreignKey, index, pgSchema, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import {
+  bigint,
+  check,
+  foreignKey,
+  index,
+  pgSchema,
+  text,
+  timestamp,
+  unique,
+  uniqueIndex,
+  uuid,
+} from 'drizzle-orm/pg-core';
 
 export const PROJECTS_SCHEMA_NAME = 'projects';
 export const PROJECTS_TABLE_INVENTORY = ['projects'] as const;
@@ -19,6 +30,11 @@ export const projects = projectsSchema.table.withRLS(
     parentProjectId: uuid('parent_project_id'),
     prefix: text('prefix').notNull(),
     projectId: uuid('project_id').defaultRandom().primaryKey(),
+    /**
+     * The owner revision of the Project: 1 when created, one more with every change of the row. It
+     * orders the Project's OntOS Search staff entries (their version), so it only ever grows.
+     */
+    revision: bigint('revision', { mode: 'number' }).default(1).notNull(),
     shortText: text('short_text'),
     tenantId: uuid('tenant_id').notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
@@ -39,6 +55,7 @@ export const projects = projectsSchema.table.withRLS(
       'projects_projects_not_own_parent_ck',
       sql`${table.parentProjectId} is null or ${table.parentProjectId} <> ${table.projectId}`,
     ),
+    check('projects_projects_revision_ck', sql`${table.revision} > 0`),
     check('projects_projects_lifecycle_state_ck', sql`${table.lifecycleState} in ('active', 'archived')`),
     ...tenantRlsPolicies('projects_projects_tenant', table.tenantId),
   ],

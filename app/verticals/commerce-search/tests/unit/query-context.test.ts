@@ -4,8 +4,15 @@ import {
   guestDiscoveryOwner,
   guestStorefrontDiscoveryContextOperation,
 } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
-import { ReadPermissionDenied, trustVerifiedGatewayPrincipalContext } from '@app/core-runtime';
+import {
+  CoreSearchProjectionStore,
+  ReadPermissionDenied,
+  makeInMemoryCoreSearchProjectionStore,
+  trustVerifiedGatewayPrincipalContext,
+} from '@app/core-runtime';
+import type { OperationalScope, VerifiedGatewayActor } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
+import { CoreSearchStructuredStore } from '@app/core-runtime/search/structured/contracts';
 import type { TransactionAborted } from '@app/core-runtime/sdk';
 import { declaredCall } from '@app/core-runtime/sdk';
 import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
@@ -16,39 +23,50 @@ import type { EffectPgQueryEffectHKT } from 'drizzle-orm/effect-postgres';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import type { PreparedQueryConfig } from 'drizzle-orm/pg-core';
 import { PgEffectPreparedQuery, PgEffectSession } from 'drizzle-orm/pg-core/effect';
-import { DateTime, Effect, Layer, Logger, Option, Schema } from 'effect';
+import { DateTime, Effect, Layer, Logger, Option, Result, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
-import { CommerceSearchCapabilities, CommerceSearchCapabilitiesLive } from '../../src/capabilities/registry.ts';
+import {
+  CommerceSearchCapabilities,
+  CommerceSearchCapabilitiesLive,
+  commerceSearchCapabilitiesLayer,
+  commerceSearchCapabilityStates,
+} from '../../src/capabilities/registry.ts';
 import { BUSINESS_DEFAULTS_VERSION, discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
 import { OptionsSectionSchema } from '../../src/configuration/policy/schema.ts';
 import { EffectiveConfigurationCacheLive, readEffectiveConfiguration } from '../../src/query/configuration.ts';
 import type { QueryConfigurationReads } from '../../src/query/configuration.ts';
 import { establishDiscoveryContext, withDiscoveryContext } from '../../src/query/context.ts';
 import { QueryUnavailable } from '../../src/query/outcome.ts';
+import { previewDiscovery } from '../../src/query/preview.ts';
+import type { GuestPreviewServices } from '../../src/query/preview.ts';
+import { decodeFullSearch } from '../../src/query/request.ts';
 import { makeSliceDirectory, readBoundLane, readServingLane } from '../../src/query/slice-directory.ts';
 import type { SliceDirectory } from '../../src/query/slice-directory.ts';
+import { discoveryQueryCalls } from '../../src/requirements/query-calls.ts';
 
 const tenantId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const sellerId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 const principalId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+const edgePrincipalId = 'ffffffff-ffff-4fff-8fff-ffffffffffff';
 const storefrontAppId = 'kitchen-shop';
-const scope = trustVerifiedGatewayPrincipalContext(
-  {
-    authBindingId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
-    authContextRef: 'unit:kitchen-shop',
-    authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
-    authMethod: 'api_key',
-    correlationId: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
-    legalEntityId: sellerId,
-    principalId,
-    tenantId,
-    trustedStorefrontId: storefrontAppId,
-  },
-  'a'.repeat(64),
-  undefined,
-  { appId: 'commerce-storefront-api', buildMarker: 'search-test', principalId },
-);
+const edgeApp = 'commerce-storefront-api';
+const subjectFields = {
+  authBindingId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+  authContextRef: 'unit:kitchen-shop',
+  authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+  authMethod: 'api_key',
+  correlationId: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+  legalEntityId: sellerId,
+  principalId,
+  tenantId,
+  trustedStorefrontId: storefrontAppId,
+} as const;
+const edgeActor = { appId: edgeApp, buildMarker: 'search-test', principalId: edgePrincipalId };
+const relayed = (fields: OperationalScope, actor?: VerifiedGatewayActor) =>
+  trustVerifiedGatewayPrincipalContext(fields, 'a'.repeat(64), undefined, actor);
+/** The storefront edge, signed as the immediate actor, relaying its distinct managed storefront client. */
+const scope = relayed(subjectFields, edgeActor);
 const calls = {
   guest: declaredCall(guestStorefrontDiscoveryContextOperation, 'commerce.search.requirement.guest-discovery-context'),
 };
@@ -102,31 +120,39 @@ const readyEntry = (now: DateTime.Utc, configurationGeneration = 1) => ({
   lane: laneAt(now),
   sliceState: activeSlice,
 });
+const AdmissionSchema = Schema.Literals(['admitted', 'denied', 'revoked', 'unavailable']);
+type Admission = typeof AdmissionSchema.Type;
+const ownerValue = (admission: Admission, guest: ReturnType<typeof guestAt>) => {
+  if (admission === 'revoked') {
+    return { outcome: 'DENIED' } as const;
+  }
+  return admission === 'unavailable'
+    ? ({ outcome: 'UNAVAILABLE', retryable: true } as const)
+    : ({ context: guest, outcome: 'ADMITTED' } as const);
+};
 const fixture = (
   now: DateTime.Utc,
   lookup: SliceDirectory['lookup'],
-  admission: 'admitted' | 'denied' | 'unavailable' = 'admitted',
+  admission: Admission = 'admitted',
+  callerScope: OperationalScope = scope,
+  guest = guestAt(now),
 ) => {
-  const guest = guestAt(now);
   const standIn = makeExecutionStandIn(calls, {
     answers: {
       guest: () =>
         Effect.succeed(
           admission === 'denied'
             ? { _tag: 'Forbidden', reason: admission }
-            : {
-                _tag: 'Ok',
-                value:
-                  admission === 'unavailable'
-                    ? { outcome: 'UNAVAILABLE', retryable: true }
-                    : { context: guest, outcome: 'ADMITTED' },
-              },
+            : { _tag: 'Ok', value: ownerValue(admission, guest) },
         ),
     },
     operationAt: now,
     services: () => ({ directory: { lookup } }),
   });
-  return { context: { call: standIn.call, scope, transaction: standIn.transaction }, steps: standIn.steps };
+  return {
+    context: { call: standIn.call, scope: callerScope, transaction: standIn.transaction },
+    steps: standIn.steps,
+  };
 };
 
 const runRequest = (
@@ -175,6 +201,92 @@ describe('guest discovery context', () => {
       expect(accepted.steps).toEqual([
         { input: { channel: 'B2C', languageTag: 'cs', storefrontAppId, tenantId }, kind: 'call', name: 'guest' },
       ]);
+    }),
+  );
+
+  it.effect('admits only the signed edge actor relaying a seller-scoped managed storefront client', () =>
+    Effect.gen(function* checkEdgeRelay() {
+      const now = yield* testNow;
+      const lookup = () => Effect.succeed(Option.some(readyEntry(now)));
+      const genuine = fixture(now, lookup);
+      expect(yield* runRequest('table', undefined, genuine.context)).toBe(laneAt(now).laneId);
+      expect(genuine.steps[0]?.kind).toBe('call');
+      const { legalEntityId: _seller, ...withoutSeller } = subjectFields;
+      const { trustedStorefrontId: _storefront, ...withoutStorefront } = subjectFields;
+      const rejected = [
+        relayed(subjectFields),
+        relayed(subjectFields, { ...edgeActor, appId: 'commerce-search' }),
+        relayed({ ...subjectFields, authMethod: 'session' }, edgeActor),
+        relayed({ ...subjectFields, authenticationNamespaceId: 'unit.other-namespace' }, edgeActor),
+        relayed(withoutSeller, edgeActor),
+        relayed(withoutStorefront, edgeActor),
+        { ...subjectFields },
+      ];
+      yield* Effect.forEach(
+        rejected.flatMap(
+          (callerScope) =>
+            [
+              [callerScope, ' ', undefined],
+              [callerScope, 'table', 'opaque-cursor'],
+            ] as const,
+        ),
+        ([callerScope, query, cursor]) =>
+          Effect.gen(function* checkRejected() {
+            const { context, steps } = fixture(now, unexpectedLookup, 'admitted', callerScope);
+            expect(Schema.is(ReadPermissionDenied)(yield* Effect.flip(runRequest(query, cursor, context)))).toBe(true);
+            expect(steps).toEqual([]);
+          }),
+        { concurrency: 1, discard: true },
+      );
+    }),
+  );
+
+  it.effect('stops blank and continuation requests on an owner refusal such as a revoked binding', () =>
+    Effect.gen(function* checkRevoked() {
+      const now = yield* testNow;
+      const requests = [
+        [' ', undefined],
+        ['table', 'opaque-cursor'],
+      ] as const;
+      yield* Effect.forEach(
+        requests,
+        ([query, cursor]) =>
+          Effect.gen(function* checkRefusal() {
+            const { context, steps } = fixture(now, unexpectedLookup, 'revoked');
+            expect(Schema.is(ReadPermissionDenied)(yield* Effect.flip(runRequest(query, cursor, context)))).toBe(true);
+            expect(steps.map(({ kind }) => kind)).toEqual(['call']);
+          }),
+        { concurrency: 1, discard: true },
+      );
+    }),
+  );
+
+  it.effect('proceeds only on an admission for the signed tenant, seller, storefront and requested locale', () =>
+    Effect.gen(function* checkAdmittedTuple() {
+      const now = yield* testNow;
+      const genuine = guestAt(now);
+      const answers = [
+        { ...genuine, tenantId: edgePrincipalId },
+        { ...genuine, sellingLegalEntityId: edgePrincipalId },
+        { ...genuine, storefrontAppId: 'another-shop' },
+        { ...genuine, languageTag: 'en' },
+      ];
+      yield* Effect.forEach(
+        answers,
+        (answer) =>
+          Effect.gen(function* checkAnswer() {
+            const { context, steps } = fixture(now, unexpectedLookup, 'admitted', scope, answer);
+            const messages: string[] = [];
+            const failure = yield* runRequest(' ', undefined, context).pipe(
+              Effect.flip,
+              Effect.provide(captureDiagnostics(messages)),
+            );
+            expectRetryableUnavailable(failure);
+            expect(messages).toEqual([diagnostic('GuestScopeMismatch')]);
+            expect(steps.map(({ kind }) => kind)).toEqual(['call']);
+          }),
+        { concurrency: 1, discard: true },
+      );
     }),
   );
 
@@ -554,5 +666,82 @@ describe('guest discovery context', () => {
       expect(baseline.businessDefaultsVersion).toBe(currentVersion);
       expectRetryableUnavailable(yield* Effect.flip(read(2, 'unsupported-defaults')));
     }).pipe(Effect.provide(configurationLayers)),
+  );
+});
+
+const unexpectedRead = () => Effect.die('Blank preview must not read configuration');
+const unexpectedConfiguration: QueryConfigurationReads = {
+  loadActive: unexpectedRead,
+  loadHead: unexpectedRead,
+  loadRetirements: unexpectedRead,
+  loadRevision: unexpectedRead,
+  loadSections: unexpectedRead,
+};
+const unexpectedCore = () => Effect.die('Blank preview must not query Core');
+
+describe('guest configuration preview admission', () => {
+  const previewLayer = commerceSearchCapabilitiesLayer({
+    ...commerceSearchCapabilityStates,
+    'preview.guest-test-scope': { adapterRevision: 'test-v1', kind: 'installed' },
+  });
+  /** The verified staff caller who asks for a preview; it is never admitted as the Guest. */
+  const staffScope = relayed({ ...subjectFields, authMethod: 'session', principalId: edgePrincipalId });
+  const previewRun = (now: DateTime.Utc, authorizedScope: OperationalScope) =>
+    Effect.gen(function* runPreview() {
+      const authorizations: (readonly string[])[] = [];
+      const standIn = makeExecutionStandIn(discoveryQueryCalls('commerce.search.api.storefront-product-search'), {
+        answers: { guest: () => Effect.succeed({ _tag: 'Ok', value: { context: guestAt(now), outcome: 'ADMITTED' } }) },
+        operationAt: now,
+        services: () => ({ configuration: unexpectedConfiguration, directory: { lookup: unexpectedLookup } }),
+      });
+      const services: GuestPreviewServices<never, never> = {
+        authorizeGuestTest: (tenant, storefront) =>
+          Effect.sync(() => {
+            authorizations.push([tenant, storefront]);
+            return Option.some({ call: standIn.call, scope: authorizedScope, transaction: standIn.transaction });
+          }),
+        readSliceProfile: () => Effect.die('Blank preview must not read a slice profile'),
+        resolveTerms: () => Effect.die('Blank preview must not plan a query'),
+      };
+      const intent = yield* decodeFullSearch({ languageTag: 'cs', query: ' ' });
+      const outcome = yield* previewDiscovery(
+        { intent, revisionId: principalId, storefrontAppId },
+        staffScope,
+        services,
+      ).pipe(
+        Effect.provide([previewLayer, EffectiveConfigurationCacheLive]),
+        Effect.provideService(CoreSearchProjectionStore, makeInMemoryCoreSearchProjectionStore([])),
+        Effect.provideService(
+          CoreSearchStructuredStore,
+          CoreSearchStructuredStore.of({ queryPage: unexpectedCore, retireGenerations: unexpectedCore }),
+        ),
+        Effect.result,
+      );
+      return { authorizations, outcome, steps: standIn.steps };
+    });
+
+  it.effect('admits through the independently authorized Guest context, never the staff caller', () =>
+    Effect.gen(function* checkPreviewGuest() {
+      const now = yield* testNow;
+      const genuine = yield* previewRun(now, scope);
+      expect(genuine.outcome).toEqual(Result.succeed({ kind: 'empty_query' }));
+      expect(genuine.authorizations).toEqual([[tenantId, storefrontAppId]]);
+      expect(genuine.steps).toEqual([
+        { input: { channel: 'B2C', languageTag: 'cs', storefrontAppId, tenantId }, kind: 'call', name: 'guest' },
+      ]);
+      yield* Effect.forEach(
+        [staffScope, relayed(subjectFields)],
+        (authorizedScope) =>
+          Effect.gen(function* checkRejectedPreview() {
+            const rejected = yield* previewRun(now, authorizedScope);
+            expect(
+              Result.isFailure(rejected.outcome) && Schema.is(ReadPermissionDenied)(rejected.outcome.failure),
+            ).toBe(true);
+            expect(rejected.authorizations).toEqual([[tenantId, storefrontAppId]]);
+            expect(rejected.steps).toEqual([]);
+          }),
+        { concurrency: 1, discard: true },
+      );
+    }),
   );
 });

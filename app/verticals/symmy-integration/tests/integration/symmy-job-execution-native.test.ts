@@ -48,7 +48,10 @@ import type { SymmyJobNotificationPolicy } from '../../shared/domain/symmy-job-n
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 import { admitSymmyJobAction } from '../../src/actions/admit-symmy-job.action.ts';
 import { symmyJobStatusRead } from '../../src/api/symmy-job-status.read.ts';
-import { GatewayAssertionRedemptionLive } from '../../src/auth/gateway-assertion-redemption-runtime.ts';
+import {
+  GatewayAssertionRedemptionDatabase,
+  GatewayAssertionRedemptionLive,
+} from '../../src/auth/gateway-assertion-redemption-runtime.ts';
 import {
   SymmyEffectAdapters,
   SymmyJobWorkerError,
@@ -204,7 +207,9 @@ it.live(
         });
         const redemption = Context.get(
           yield* Layer.build(
-            GatewayAssertionRedemptionLive.pipe(Layer.provide(Layer.succeed(PgClient.PgClient, redemptionClient))),
+            GatewayAssertionRedemptionLive.pipe(
+              Layer.provide(Layer.succeed(GatewayAssertionRedemptionDatabase, { client: redemptionClient })),
+            ),
           ),
           GatewayAssertionRedemptionService,
         );

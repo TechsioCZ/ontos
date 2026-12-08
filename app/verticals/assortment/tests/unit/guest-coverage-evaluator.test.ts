@@ -31,7 +31,7 @@ import { DateTime, Effect, Exit, Layer, Match, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 import { TestClock } from 'effect/testing';
 import { FetchHttpClient } from 'effect/http';
-import { expect, it } from 'effect-rstest';
+import { expect, it, rs } from 'effect-rstest';
 
 import {
   REVIEWED_REGISTERED_WORKLOAD_CALLS,
@@ -73,6 +73,10 @@ const otherPatchId = '018f8b4e-35a2-7b51-8d56-91a4f37d6b04';
 const a = '018f8b4e-35a2-7b51-8d56-91a4f37d6c01';
 const b = '018f8b4e-35a2-7b51-8d56-91a4f37d6c02';
 const c = '018f8b4e-35a2-7b51-8d56-91a4f37d6c03';
+const marketId = '018f8b4e-35a2-7b51-8d56-91a4f37d6f01';
+/** Two Storefront Registry applications of the same seller and Market; the slice names either by the same slug. */
+const storeA = '018f8b4e-35a2-7b51-8d56-91a4f37d6f0a';
+const storeB = '018f8b4e-35a2-7b51-8d56-91a4f37d6f0b';
 const locale = 'cs-CZ';
 const at = '2026-09-22T10:00:00.000Z';
 const compositionRevision = 'c'.repeat(64);
@@ -111,20 +115,24 @@ const product = (resourceId: string) =>
     resourceType: 'commerce.catalog.product',
     tenantId,
   });
-const slice = { channel: 'B2C', languageTag: locale, marketId: 'market-cz', storefrontAppId: 'shop-cz' } as const;
+const slice = { channel: 'B2C', languageTag: locale, marketId, storefrontAppId: 'shop-cz' } as const;
 
-const sliceBasis = (basisKey: string, validUntil?: string) =>
-  Schema.decodeUnknownSync(GuestDiscoverySliceBasisResponseSchema.members[0].fields.basis)({
-    basisKey,
-    interval: validUntil === undefined ? {} : { validUntil },
-    revisions: {
-      marketAssociationId: 'association-1',
-      marketAssociationRevision: 1,
-      marketDefinitionRevisionId: 'definition-1',
-      registryOwnerRevision: 'registry-1',
-    },
-    tuple: { ...slice, sellingLegalEntityId: legalEntityId, tenantId },
-  });
+const sliceBasisWire = (basisKey: string, validUntil?: string, storefrontApplicationId = storeA) => ({
+  basisKey,
+  interval: validUntil === undefined ? {} : { validUntil },
+  revisions: {
+    marketAssociationId: 'association-1',
+    marketAssociationRevision: 1,
+    marketDefinitionRevisionId: 'definition-1',
+    registryOwnerRevision: 'registry-1',
+  },
+  storefrontApplicationId,
+  tuple: { ...slice, sellingLegalEntityId: legalEntityId, tenantId },
+});
+const sliceBasis = (basisKey: string, validUntil?: string, storefrontApplicationId = storeA) =>
+  Schema.decodeUnknownSync(GuestDiscoverySliceBasisResponseSchema.members[0].fields.basis)(
+    sliceBasisWire(basisKey, validUntil, storefrontApplicationId),
+  );
 
 const observation = (resourceId: string, effectiveAt = at) =>
   Schema.decodeUnknownSync(DiscoveryClassificationObservationSchema)({
@@ -286,7 +294,7 @@ const memoryStore = () => {
 };
 
 /** One shared ALLOW rule per Product, effective before the build instant: every evaluated Product is positive. */
-const policyRow = (sequence: number, productId: string) => ({
+const policyRow = (sequence: number, productId: string, narrowed?: { readonly storefront: string }) => ({
   bindingEnd: null,
   bindingId: `018f8b4e-35a2-7b51-8d56-${String(sequence).padStart(12, '0')}`,
   bindingKind: 'SHARED',
@@ -295,7 +303,7 @@ const policyRow = (sequence: number, productId: string) => ({
   effectiveFrom: DateTime.toDateUtc(DateTime.makeUnsafe('2026-09-22T09:00:00.000Z')),
   legalEntityId,
   marketResourceId: null,
-  revisionEffect: 'ALLOW',
+  revisionEffect: narrowed === undefined ? 'ALLOW' : 'DENY',
   revisionId: `018f8b4e-35a2-7b51-8d56-${String(sequence + 1).padStart(12, '0')}`,
   revisionNumber: 1,
   revisionPurpose: 'VISIBILITY',
@@ -306,7 +314,7 @@ const policyRow = (sequence: number, productId: string) => ({
   semanticFingerprint: `rule-${sequence}`,
   stableRuleId: `018f8b4e-35a2-7b51-8d56-${String(sequence + 2).padStart(12, '0')}`,
   stableRuleRetiredAt: null,
-  storefrontResourceId: null,
+  storefrontResourceId: narrowed?.storefront ?? null,
   subjectKind: null,
   subjectResourceId: null,
   tenantId,
@@ -314,6 +322,9 @@ const policyRow = (sequence: number, productId: string) => ({
 const policyRows = [policyRow(100, a), policyRow(110, b), policyRow(120, c)];
 
 interface Script {
+  /** The Registry application UUID of each next Customer Context answer, then `application`. */
+  application: string;
+  applications: string[];
   cover?: GuestBuildCoverAnswer;
   coverUnavailable: boolean;
   epochs: string[];
@@ -321,6 +332,7 @@ interface Script {
   impacted: GuestBuildImpactAnswer;
   inactive: Set<string>;
   observe?: GuestBuildObserveAnswer;
+  policy: typeof policyRows;
   sliceEnd?: string;
   sliceKeys: string[];
   verify: GuestBuildVerifyAnswer;
@@ -356,11 +368,14 @@ const harness = Effect.fnUntraced(function* makeHarness(policyEnd?: string) {
   const calls: string[] = [];
   const impactedArgs: (readonly [string, string])[] = [];
   const script: Script = {
+    application: storeA,
+    applications: [],
     coverUnavailable: false,
     epochs: [],
     fences: [],
     impacted: { _tag: 'IMPACTED', productRefs: [product(a), product(b)] },
     inactive: new Set(),
+    policy: policyRows,
     sliceKeys: [],
     verify: { _tag: 'CURRENT' },
   };
@@ -403,7 +418,11 @@ const harness = Effect.fnUntraced(function* makeHarness(policyEnd?: string) {
     sliceBasis: () =>
       record('slice', (): GuestBuildSliceAnswer => ({
         _tag: 'ELIGIBLE',
-        basis: sliceBasis(script.sliceKeys.shift() ?? sliceKey, script.sliceEnd),
+        basis: sliceBasis(
+          script.sliceKeys.shift() ?? sliceKey,
+          script.sliceEnd,
+          script.applications.shift() ?? script.application,
+        ),
       })),
     verify: () => record('verify', () => script.verify),
   };
@@ -419,7 +438,7 @@ const harness = Effect.fnUntraced(function* makeHarness(policyEnd?: string) {
    */
   let lockedEpoch = '12';
   const routineBindings = () =>
-    policyRows.map((row) => ({
+    script.policy.map((row) => ({
       bindingEnd: policyEnd ?? null,
       bindingId: row.bindingId,
       channelResourceId: row.channelResourceId,
@@ -855,6 +874,103 @@ it.effect('refuses a malformed or foreign-tenant Catalog stamp without any owner
   }),
 );
 
+const storeANarrowedDeny = [policyRow(100, a), policyRow(200, a, { storefront: storeA })];
+
+/** The typed Storefront Registry application ref every policy read and seal applicability must name. */
+const registryApplicationRef = (resourceId: string) => ({
+  moduleId: 'commerce.storefront-registry',
+  resourceId,
+  resourceType: 'commerce.storefront-registry.storefront-application',
+  tenantId,
+});
+
+it.effect('keeps the slug in the slice and the owner application UUID in BEGIN, policy and seal applicability', () =>
+  Effect.gen(function* ownerApplications() {
+    const decisions = yield* Effect.promise(() => import('../../src/services/discovery-build-decisions.ts'));
+    const staging = yield* Effect.promise(() => import('../../src/services/guest-coverage-stage.ts'));
+    const spies = {
+      batch: rs.spyOn(decisions, 'evaluateGuestBuildBatch'),
+      begin: rs.spyOn(staging, 'beginGuestCoverage'),
+      seal: rs.spyOn(staging, 'sealGuestCoverage'),
+      validity: rs.spyOn(decisions, 'readGuestPolicyValidity'),
+    };
+    yield* Effect.forEach(
+      [
+        { application: storeA, included: [] },
+        { application: storeB, included: [product(a)] },
+      ],
+      ({ application, included }) =>
+        Effect.gen(function* ownerApplication() {
+          spies.batch.mockClear();
+          spies.begin.mockClear();
+          spies.seal.mockClear();
+          spies.validity.mockClear();
+          const { run, script, store } = yield* harness();
+          script.application = application;
+          script.policy = storeANarrowedDeny;
+          expect(yield* run(begin)).toMatchObject({ outcome: 'STARTED' });
+          expect(spies.begin.mock.calls.map(([request, basis]) => [request.slice.storefrontAppId, basis])).toEqual([
+            [slice.storefrontAppId, { basisKey: sliceKey, storefrontApplicationId: application }],
+          ]);
+          expect(store.builds.get(buildId)).toMatchObject({
+            storefrontAppId: slice.storefrontAppId,
+            storefrontApplicationId: application,
+          });
+          expect(yield* run(terminalRoot)).toMatchObject({ includedProductRefs: included, outcome: 'STAGED' });
+          expect(yield* run(sealRequest(1, a))).toMatchObject({ outcome: 'SEALED' });
+          expect(store.seals.size).toBe(1);
+          const policyRefs = [...spies.batch.mock.calls, ...spies.validity.mock.calls].map(
+            ([, context]) => context.trustedContext.storefrontRef,
+          );
+          expect(spies.batch.mock.calls).toHaveLength(1);
+          expect(spies.validity.mock.calls).toHaveLength(2);
+          expect(policyRefs).toEqual(policyRefs.map(() => registryApplicationRef(application)));
+          expect(spies.seal.mock.calls.map(([, basis]) => basis.applicability.storefrontRef)).toEqual([
+            registryApplicationRef(application),
+          ]);
+        }),
+      { discard: true },
+    ).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          spies.batch.mockRestore();
+          spies.begin.mockRestore();
+          spies.seal.mockRestore();
+          spies.validity.mockRestore();
+        }),
+      ),
+    );
+  }),
+);
+
+it.effect('never continues or reports coverage of one application under another behind the same slug', () =>
+  Effect.gen(function* swappedApplication() {
+    const { run, script, store } = yield* harness();
+    yield* run(begin);
+    script.applications = [storeB];
+    expect(yield* run(terminalRoot)).toEqual(basisChanged);
+    script.applications = [storeA, storeB];
+    expect(yield* run(terminalRoot)).toEqual(basisChanged);
+    expect(store.pages).toHaveLength(0);
+    expect(yield* run(terminalRoot)).toMatchObject({ outcome: 'STAGED' });
+    script.application = storeB;
+    expect(yield* run(sealRequest(1, a))).toEqual(refusal('SEAL', 'BASIS_CHANGED'));
+    expect(store.seals.size).toBe(0);
+    script.application = storeA;
+    expect(yield* run(sealRequest(1, a))).toMatchObject({ outcome: 'SEALED' });
+    const row = store.seals.get(buildId);
+    expect(row).toBeDefined();
+    const previous = { digest: row?.digest ?? '', setId: row?.setId ?? '' };
+    const status = Schema.decodeUnknownSync(statusSchema)({ seal: previous, slice, step: 'STATUS' });
+    expect(yield* run(status)).toMatchObject({ outcome: 'CURRENT' });
+    script.application = storeB;
+    expect(yield* run(status)).toEqual({ outcome: 'STALE', step: 'STATUS' });
+    expect(yield* run(patchPart(patchId, 0, true, [a, b], previous))).toEqual(refusal('PATCH', 'BASIS_CHANGED'));
+    expect(store.builds.has(patchId)).toBe(false);
+    expect(store.seals.size).toBe(1);
+  }),
+);
+
 const verifiedScope = trustVerifiedGatewayPrincipalContext(
   { ...scope },
   compositionRevision,
@@ -968,7 +1084,9 @@ it.effect('issues one fresh delegated assertion per owner call and refuses one o
     yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe(at)));
     const current = delegatedPorts(compositionRevision);
     const owners = guestBuildOwnerCalls(verifiedScope, current.ports);
-    expect(yield* owners.sliceBasis(slice)).toMatchObject({ basis: { basisKey: sliceKey } });
+    expect(yield* owners.sliceBasis(slice)).toMatchObject({
+      basis: { basisKey: sliceKey, storefrontApplicationId: storeA, tuple: { storefrontAppId: slice.storefrontAppId } },
+    });
     expect(yield* owners.sliceBasis(slice)).toMatchObject({ basis: { basisKey: sliceKey } });
     const rootInterval = { kind: 'root', terminal: false, throughProductId: a } as const;
     const covered = yield* owners.coverPage(initialStamp, rootInterval, [product(a)]);
@@ -1216,6 +1334,45 @@ const strictOwnerTransport = Effect.fnUntraced(function* strictOwnerTransport(ow
     expect(store.pages).toHaveLength(1);
   }
 });
+
+it.effect('never begins a build on Customer Context material without a valid owner application UUID', () =>
+  Effect.gen(function* invalidOwnerApplication() {
+    const { run, store } = yield* harness();
+    const { acquire } = delegatedPorts(compositionRevision).ports;
+    const clients = guestBuildOwnerCalls(verifiedScope, {
+      acquire,
+      classifications: executeDiscoveryClassificationsWithAuthorization,
+      sliceBasis: executeGuestDiscoverySliceBasisWithAuthorization,
+    });
+    const { storefrontApplicationId: _omitted, ...withoutApplication } = sliceBasisWire(sliceKey);
+    type WireBasis = Partial<ReturnType<typeof sliceBasisWire>>;
+    const answers: readonly WireBasis[] = [
+      withoutApplication,
+      sliceBasisWire(sliceKey, undefined, storeA.toUpperCase()),
+      sliceBasisWire(sliceKey, undefined, slice.storefrontAppId),
+    ];
+    const evaluate = (basis: WireBasis) =>
+      run(begin, clients, undefined, verifiedScope).pipe(
+        Effect.provideService(FetchHttpClient.Fetch, () =>
+          Promise.resolve(Response.json({ basis, outcome: 'ELIGIBLE_PROJECTION_BASIS' })),
+        ),
+        Effect.exit,
+      );
+    yield* Effect.forEach(
+      answers,
+      Effect.fnUntraced(function* refuseMaterial(basis) {
+        expect(Exit.isFailure(yield* evaluate(basis))).toBe(true);
+      }),
+      { discard: true },
+    );
+    expect(store.builds.size).toBe(0);
+    expect(yield* evaluate(sliceBasisWire(sliceKey, undefined, storeB))).toMatchObject({
+      _tag: 'Success',
+      value: { outcome: 'STARTED' },
+    });
+    expect(store.builds.get(buildId)).toMatchObject({ storefrontApplicationId: storeB });
+  }),
+);
 
 it.effect('rejects a raw Customer Context tuple with an unknown key before writing a build', () =>
   strictOwnerTransport('Customer Context'),

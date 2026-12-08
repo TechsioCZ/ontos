@@ -29,8 +29,12 @@ import type {
 import { OperationContextUnavailable, ReadPermissionDenied, TrustedPrincipalContextSchema } from '@app/core-runtime';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
+import { makeAccessDecisionService } from '@app/core-runtime/access/enforcement';
+import type { AccessPrincipalKind } from '@app/core-runtime/access/enforcement';
+import { AccessScopeIdSchema } from '@app/core-runtime/access/ids';
 import {
   RegisteredGatewayWorkloadSchema,
+  preserveSystemPrincipalContextTrust,
   trustVerifiedGatewayPrincipalContext,
 } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { installOperationalScope } from '@app/core-runtime/testing/actions';
@@ -43,6 +47,7 @@ import { Reactivity } from 'effect/reactivity';
 import { SqlError, UnknownError } from 'effect/sql/SqlError';
 import { describe, expect, it } from 'effect-rstest';
 
+import { bindScopedWorkloadAdmission } from '../../../../packages/core-runtime/src/access/enforcement/workload-admission.ts';
 import { getReadRun } from '../../../../packages/core-runtime/src/reads/definition.ts';
 import { catalogApi } from '../../shared/api.ts';
 import {
@@ -359,6 +364,12 @@ const transactionFailure = <E>(error: E | SqlError | OperationContextUnavailable
     ? new TransactionAborted({ reason: 'database_unavailable' })
     : error;
 
+/** Core's main decision for one read, sealed onto its scoped executor exactly as the read runtime seals it. */
+interface Admission {
+  readonly carrier: Parameters<typeof bindScopedWorkloadAdmission>[1]['carrier'];
+  readonly decision: Parameters<typeof bindScopedWorkloadAdmission>[2];
+}
+
 /** The registered run's scoped callback installs the exact caller before building its services. */
 const transactionFor =
   <Services>(
@@ -369,12 +380,20 @@ const transactionFor =
       scope: OperationalScope,
       revision: string,
     ) => Effect.Effect<Services, OperationContextUnavailable>,
+    admission?: Admission,
   ): ReadRunContext<Services, NoReadCalls, NoAccessQuestions>['transaction'] =>
   (work) =>
     scoped(
       script,
       (executor) =>
-        factory(executor, scope, compositionRevision).pipe(
+        factory(
+          admission === undefined
+            ? executor
+            : bindScopedWorkloadAdmission(executor, { carrier: admission.carrier, scope }, admission.decision)
+                .transaction,
+          scope,
+          compositionRevision,
+        ).pipe(
           Effect.flatMap((services) => work(services, { operationAt: DateTime.makeUnsafe(instant), sequence: 1 })),
         ),
       scope,
@@ -390,19 +409,30 @@ const classificationsRead = (
     transaction: transactionFor(scope, script, getReadServiceFactory(discoveryClassificationsRead)),
   });
 
-const currentnessRead = (scope: OperationalScope, script: ReturnType<typeof fixture>) =>
+const currentnessRead = (
+  scope: OperationalScope,
+  script: ReturnType<typeof fixture>,
+  decision?: Admission['decision'],
+) =>
   runCatalogSearchCurrentness(
     { expectedBasis: basis },
     {
       scope,
-      transaction: transactionFor(scope, script, getReadServiceFactory(catalogSearchCurrentnessRead)),
+      transaction: transactionFor(scope, script, getReadServiceFactory(catalogSearchCurrentnessRead), {
+        carrier: catalogSearchCurrentnessRead.descriptor,
+        decision,
+      }),
     },
   );
 
 const currentnessOf = (expectedBasis: typeof basis, script: ReturnType<typeof fixture>, expectNoStatements = false) =>
   scoped(script, (executor) => {
+    const sealed = bindScopedWorkloadAdmission(executor, {
+      carrier: catalogSearchCurrentnessRead.descriptor,
+      scope: executorScope,
+    }).transaction;
     const run = () =>
-      catalogSearchCurrentnessForScope(executor, executorScope).pipe(
+      catalogSearchCurrentnessForScope(sealed, executorScope).pipe(
         Effect.flatMap((binding) => binding.verify({ expectedBasis })),
       );
     return expectNoStatements ? withoutStatements(script, run) : run();
@@ -535,35 +565,179 @@ describe('discovery-classifications admission', () => {
   );
 });
 
+/**
+ * Core's actor gate for the currentness carrier: the subject's principal kind, its active workload keys and
+ * (for a human) its tenant membership are scripted; everything else is the real gate. A tenant member is
+ * admitted on its identity alone, without any enrollment, so only the gate's sealed branch tells them apart.
+ */
+const currentnessDecision = (scope: OperationalScope, keys: readonly string[], kind: AccessPrincipalKind = 'service') =>
+  makeAccessDecisionService({
+    authorityFor: () => ({
+      readCells: () => Effect.succeed([]),
+      readConnection: () => Effect.succeedNone,
+      readScope: (query) =>
+        Effect.succeed(
+          query.tenantId === tenantId
+            ? Option.some({
+                deadlines: [],
+                holderDeadlines: [],
+                scope: { _tag: 'TenantContext', tenantId: query.tenantId },
+                scopeId: AccessScopeIdSchema.make(uuid('abbbbbbb', 1)),
+                tenantId: query.tenantId,
+              })
+            : Option.none(),
+        ),
+      readTeamIds: () => Effect.succeed([]),
+    }),
+    check: { checkBulk: () => Effect.die('A storefront client subject must not request human grants') },
+    decisionLog: { record: () => Effect.void },
+    legalEntities: { listCandidateIds: () => Effect.succeed([]) },
+    principalKinds: { readKind: () => Effect.succeed(Option.some(kind)) },
+    workloadBindings: {
+      readActiveWorkloadKeys: (query) =>
+        Effect.succeed(new Set(query.principalId === principalId && query.tenantId === tenantId ? keys : [])),
+    },
+  }).decide({
+    carrier: catalogSearchCurrentnessRead.descriptor,
+    legalEntityScope: catalogSearchCurrentnessRead.descriptor.legalEntityScope,
+    now: new Date(instant),
+    scope,
+  });
+
+const decideCurrentness = (scope: OperationalScope, keys: readonly string[], kind?: AccessPrincipalKind) =>
+  currentnessDecision(scope, keys, kind).pipe(Effect.map(({ outcome }) => outcome));
+
+/** The read exactly as Core runs it after its gate allowed the call: the gate's decision sealed on the executor. */
+const admittedCurrentnessRead = (
+  scope: OperationalScope,
+  script: ReturnType<typeof fixture>,
+  { keys = [storefrontClient], kind }: { readonly keys?: readonly string[]; readonly kind?: AccessPrincipalKind } = {},
+) =>
+  Effect.gen(function* admitted() {
+    const decision = yield* currentnessDecision(scope, keys, kind);
+    expect(decision.outcome).toBe('ALLOWED');
+    return yield* currentnessRead(scope, script, decision);
+  });
+
 describe('catalog-search-currentness admission', () => {
   it.effect('reaches the binding for Search relaying a storefront client without a seller', () =>
     Effect.gen(function* reaches() {
       const script = fixture();
-      const read = yield* currentnessRead(relayedScope(searchApp), script);
+      const read = yield* admittedCurrentnessRead(relayedScope(searchApp), script);
       expect([read.result, read.evidence.resultCount]).toEqual([current, 0]);
       expect(script.owned).toHaveLength(1);
     }),
   );
 
-  it.effect('refuses Assortment, a system workload, a staff session and a seller scope before any statement', () =>
-    Effect.gen(function* refuses() {
-      const refused: readonly OperationalScope[] = [
-        relayedScope(assortmentApp),
-        workloadScope(),
-        staffScope,
-        relayedScope(searchApp, { legalEntityId: seller }),
-      ];
+  it.effect('reaches only the basis verification for a Guest relay whose seller and storefront Shell dropped', () =>
+    Effect.gen(function* tenantOnlyRelay() {
+      const guest: OperationalScope = relayedScope(searchApp, {
+        legalEntityId: seller,
+        trustedStorefrontId: 'search-storefront',
+      });
+      // Shell's tenant-only delegation (`tenantScopedPrincipal`) strips exactly these two claims.
+      const { legalEntityId: _seller, trustedStorefrontId: _storefront, ...tenantPrincipal } = guest;
+      const relayed = preserveSystemPrincipalContextTrust(guest, tenantPrincipal);
+      expect(['legalEntityId' in relayed, 'trustedStorefrontId' in relayed, relayed.authMethod]).toEqual([
+        false,
+        false,
+        'api_key',
+      ]);
+      const script = fixture();
+      const read = yield* admittedCurrentnessRead(relayed, script);
+      expect([read.result, read.evidence.resultCount]).toEqual([current, 0]);
+      expect(script.owned).toHaveLength(1);
+      expect(normalized(script.owned[0]?.sql ?? '')).toContain('from "catalog"."search_source_basis"() as basis');
+    }),
+  );
+
+  it.effect('the actor gate admits only Search relaying an enrolled storefront client, tenant-wide', () =>
+    Effect.gen(function* gate() {
+      expect(
+        yield* Effect.forEach(
+          [
+            decideCurrentness(relayedScope(searchApp), [storefrontClient]),
+            decideCurrentness(relayedScope(searchApp), []),
+            decideCurrentness(relayedScope(searchApp), [assortmentBuild, searchBuild]),
+            decideCurrentness(relayedScope(assortmentApp), [storefrontClient]),
+            // Core admits a tenant member's personal API key on its identity alone, enrolled or not.
+            decideCurrentness(relayedScope(searchApp), [], 'human'),
+            decideCurrentness(relayedScope(assortmentApp), [], 'human'),
+          ],
+          (decision) => decision,
+          { concurrency: 1 },
+        ),
+      ).toEqual(['ALLOWED', 'DENIED', 'DENIED', 'DENIED', 'ALLOWED', 'DENIED']);
+    }),
+  );
+
+  it.effect('refuses a relayed tenant member’s API key the gate admitted on identity, before any Catalog query', () =>
+    Effect.gen(function* humanRelay() {
+      const guest: OperationalScope = relayedScope(searchApp, {
+        legalEntityId: seller,
+        trustedStorefrontId: 'search-storefront',
+      });
+      const { legalEntityId: _seller, trustedStorefrontId: _storefront, ...tenantPrincipal } = guest;
+      const relayed = preserveSystemPrincipalContextTrust(guest, tenantPrincipal);
       yield* Effect.forEach(
-        refused,
+        [relayedScope(searchApp), relayed],
         (scope) =>
           Effect.gen(function* refusal() {
-            const script = fixture();
-            expect(yield* Effect.flip(currentnessRead(scope, script))).toBeInstanceOf(permissionDenied);
-            expect(script.statements).toEqual([]);
+            const human = fixture();
+            expect(
+              yield* Effect.flip(admittedCurrentnessRead(scope, human, { keys: [], kind: 'human' })),
+            ).toBeInstanceOf(permissionDenied);
+            expect(human.owned).toEqual([]);
+            // An ungated transaction selects no branch either.
+            const unsealed = fixture();
+            expect(yield* Effect.flip(currentnessRead(scope, unsealed))).toBeInstanceOf(permissionDenied);
+            expect(unsealed.owned).toEqual([]);
+            // The enrolled service subject through the same relay is the positive control.
+            const enrolled = fixture();
+            const read = yield* admittedCurrentnessRead(scope, enrolled);
+            expect([read.result, enrolled.owned.length]).toEqual([current, 1]);
           }),
         { concurrency: 1 },
       );
     }),
+  );
+
+  it.effect(
+    'refuses a wrong actor, a session or build subject and seller-bearing currentness before any statement',
+    () =>
+      Effect.gen(function* refuses() {
+        const unrelayed = {
+          ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
+            authBindingId: uuid('a8888888', 1),
+            authContextRef: 'better-auth-api-key:storefront',
+            authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+            authMethod: 'api_key',
+            principalId,
+            tenantId,
+          }),
+          correlationId: 'discovery-read-admission-test',
+        };
+        const refused: readonly OperationalScope[] = [
+          unrelayed,
+          relayedScope(assortmentApp),
+          relayedScope(searchApp, { authContextRef: 'better-auth-session:storefront', authMethod: 'session' }),
+          workloadScope(),
+          workloadScope({ sourceAppId: searchApp, workloadKey: searchBuild }),
+          staffScope,
+          relayedScope(searchApp, { legalEntityId: seller }),
+          relayedScope(searchApp, { legalEntityId: seller, trustedStorefrontId: 'search-storefront' }),
+        ];
+        yield* Effect.forEach(
+          refused,
+          (scope) =>
+            Effect.gen(function* refusal() {
+              const script = fixture();
+              expect(yield* Effect.flip(currentnessRead(scope, script))).toBeInstanceOf(permissionDenied);
+              expect(script.statements).toEqual([]);
+            }),
+          { concurrency: 1 },
+        );
+      }),
   );
 });
 

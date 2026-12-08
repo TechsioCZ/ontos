@@ -205,16 +205,21 @@ it('does not attach illegal generic result filtering to business-permission Read
 it.effect('runs the handler only after the gate allows and fails closed when it denies', () =>
   Effect.gen(function* runtimeAuthorization() {
     const database = {
-      executor: yield* makeTestDatabase((text) => {
-        if (text.includes('transaction_timestamp')) {
-          return Effect.succeed([{ operation_at: new Date('2026-09-21T10:00:00.000Z') }]);
-        }
-        return Effect.succeed(
+      // The governed opener's scope read-back also carries the trusted operation time.
+      executor: yield* makeTestDatabase((text) =>
+        Effect.succeed(
           text.includes('current_setting')
-            ? [{ legal_entity_id: scope.legalEntityId, role: 'ontos_runtime', tenant_id: tenantId }]
+            ? [
+                {
+                  legal_entity_id: scope.legalEntityId,
+                  operation_at: new Date('2026-09-21T10:00:00.000Z'),
+                  role: 'ontos_runtime',
+                  tenant_id: tenantId,
+                },
+              ]
             : [],
-        );
-      }),
+        ),
+      ),
     };
     const contextAccess: ContextAccessService = {
       legalEntities: ({ legalEntityIds }) =>

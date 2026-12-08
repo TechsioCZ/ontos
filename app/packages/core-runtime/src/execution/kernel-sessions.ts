@@ -13,7 +13,10 @@ import type { KernelExecution, KernelSession, OwnerBinding } from './contract.ts
  *   (sequence 0) before returning the session, so a `{ run }` read with no transaction, or one that
  *   calls first, never runs module code or a call for an execution its owner rule denies. Its failure
  *   (`owner_denied`, `owner_unavailable`, `composition_changed`, `database_unavailable`) is the failure
- *   of `open`; no session exists then.
+ *   of `open`; no session exists then. The check opens like every transaction of the session, through
+ *   the governed opener (`openGovernedTransaction`: composition fence, post-lock authority snapshot,
+ *   scope install and read-back, trusted post-wait time); it is never a substitute for the owner rule of
+ *   a later transaction, which `KernelTransactions.open` decides again in that transaction.
  * - Keeps one ledger per session: open-transaction flag, in-flight call count, call count,
  *   transaction count, start time, whether any transaction has ended (for `Placement`), the sticky
  *   owner denial, call records.

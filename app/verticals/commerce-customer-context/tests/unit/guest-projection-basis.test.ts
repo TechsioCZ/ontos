@@ -13,6 +13,8 @@ const tenantId = 'a1111111-1111-4111-8111-111111111111';
 const sellingLegalEntityId = 'b2222222-2222-4222-8222-222222222222';
 const otherSellerId = '55555555-5555-4555-8555-555555555555';
 const otherTenantId = '77777777-7777-4777-8777-777777777777';
+const storefrontApplicationId = 'c8888888-8888-4888-8888-88888888888a';
+const otherStorefrontApplicationId = 'd9999999-9999-4999-8999-999999999999';
 const instant = (value: string) => DateTime.makeUnsafe(value);
 const firstEvaluation = instant('2026-11-09T10:00:00.000Z');
 const secondEvaluation = instant('2026-11-09T18:30:00.000Z');
@@ -36,6 +38,7 @@ const openRegistry = {
   kind: 'CURRENT',
   ownerRevision: 'registry-revision-7',
   storefrontAppId: 'retail-web',
+  storefrontApplicationId,
   tenantId,
 } as const;
 const registry = { ...openRegistry, unchangedUntil: registryBoundary } as const;
@@ -226,7 +229,13 @@ it.effect('excludes the evaluation time, client token and default-selection evid
     const live = yield* eligibleBasis(liveAdmissionFacts);
 
     expect(live).toStrictEqual(base);
-    expect(Object.keys(live).toSorted()).toStrictEqual(['basisKey', 'interval', 'revisions', 'tuple']);
+    expect(Object.keys(live).toSorted()).toStrictEqual([
+      'basisKey',
+      'interval',
+      'revisions',
+      'storefrontApplicationId',
+      'tuple',
+    ]);
     expect(Object.keys(live.revisions).toSorted()).toStrictEqual([
       'marketAssociationId',
       'marketAssociationRevision',
@@ -378,5 +387,93 @@ it.effect('rejects NUL in PostgreSQL-backed market identity and revisions', () =
       [{ ...facts, market: { ...market, marketDefinitionRevisionId: invalidText } }, unavailable],
       [{ ...facts, registry: { ...registry, ownerRevision: invalidText } }, unavailable],
     ]);
+  }),
+);
+
+it.effect('keys the basis by the Registry application UUID, canonical and separate from the slug', () =>
+  Effect.gen(function* applicationUuid() {
+    const base = yield* eligibleBasis(facts);
+    expect(base.storefrontApplicationId).toBe(storefrontApplicationId);
+    expect(base.tuple.storefrontAppId).toBe('retail-web');
+
+    const otherApplication = yield* eligibleBasis({
+      ...facts,
+      registry: { ...registry, storefrontApplicationId: otherStorefrontApplicationId },
+    });
+    expect(otherApplication.basisKey).not.toBe(base.basisKey);
+    expect({ ...otherApplication, basisKey: base.basisKey, storefrontApplicationId }).toStrictEqual(base);
+
+    const aliased = yield* eligibleBasis({
+      ...facts,
+      registry: { ...registry, storefrontApplicationId: storefrontApplicationId.toUpperCase() },
+    });
+    expect(aliased).toStrictEqual(base);
+    expect(
+      yield* guestMaterialBasisKey({ ...base, storefrontApplicationId: storefrontApplicationId.toUpperCase() }),
+    ).toBe(base.basisKey);
+    expect((yield* eligibleBasis(factsAt(secondEvaluation))).basisKey).toBe(base.basisKey);
+  }),
+);
+
+it.effect('never issues a positive basis from a current Registry answer without a readable UUID', () =>
+  Effect.gen(function* missingUuid() {
+    // The fact type cannot omit the UUID; an owner answer on the wire still can.
+    const withoutUuid = { ...registry };
+    Reflect.deleteProperty(withoutUuid, 'storefrontApplicationId');
+    const absentMarket = { kind: notApplicable } as const;
+    const outcomes = yield* outcomesOf([
+      [{ ...facts, registry: withoutUuid }, unavailable],
+      [{ ...facts, registry: { ...registry, storefrontApplicationId: '' } }, unavailable],
+      [{ ...facts, registry: { ...registry, storefrontApplicationId: 'retail-web' } }, unavailable],
+      [{ ...facts, registry: { ...registry, storefrontApplicationId: `${storefrontApplicationId} ` } }, unavailable],
+      [
+        { ...facts, market: absentMarket, registry: { ...registry, storefrontApplicationId: 'retail-web' } },
+        unavailable,
+      ],
+    ]);
+    expect(outcomes).toStrictEqual(Array.from({ length: 5 }, () => ({ outcome: unavailable, retryable: true })));
+  }),
+);
+
+it.effect('gives the build read and the live actor read one strict wire basis despite different evidence', () =>
+  Effect.gen(function* buildAndLive() {
+    // Each read carries its own ephemeral evidence; none of it is material.
+    const buildMarket = { ...market, completenessOwnerRevision: 'sha256:all-sellers', sellersInSnapshot: 2 };
+    const buildRegistry = { ...registry, generation: 12 };
+    const liveMarket = { ...market, effectiveAt: secondEvaluation, selectionSource: 'BOOTSTRAP_DEFAULT' };
+    const liveRegistry = {
+      ...registry,
+      bindingRevision: 3,
+      effectiveAt: secondEvaluation,
+      storefrontApplicationId: storefrontApplicationId.toUpperCase(),
+    };
+    const build = yield* eligibleBasis({ ...facts, market: buildMarket, registry: buildRegistry });
+    const liveFacts = {
+      ...factsAt(secondEvaluation),
+      admissionDeadline: '2026-11-09T18:30:05.000Z',
+      market: liveMarket,
+      registry: liveRegistry,
+      subject: { actorAppId: 'commerce-search', clientId: 'storefront-client-1' },
+    };
+    const live = yield* eligibleBasis(liveFacts);
+    expect(live).toStrictEqual(build);
+    expect(build.storefrontApplicationId).not.toBe(build.tuple.storefrontAppId);
+
+    const wireBasis = yield* encodeBasis(build);
+    expect(wireBasis.storefrontApplicationId).toBe(storefrontApplicationId);
+    expect(wireBasis.tuple.storefrontAppId).toBe('retail-web');
+    const roundTrip = decodeEligible(wireBasis);
+    expect(roundTrip).toStrictEqual(Exit.succeed({ basis: build, outcome: eligible }));
+
+    const { storefrontApplicationId: _omitted, ...withoutUuid } = wireBasis;
+    expect(Exit.isFailure(decodeOutcome({ basis: withoutUuid, outcome: eligible }))).toBe(true);
+    expect(Exit.isFailure(decodeBasis({ ...wireBasis, storefrontApplicationId: 'retail-web' }))).toBe(true);
+    expect(
+      Exit.isFailure(decodeBasis({ ...wireBasis, storefrontApplicationId: storefrontApplicationId.toUpperCase() })),
+    ).toBe(true);
+    expect(
+      Exit.isFailure(decodeBasis({ ...withoutUuid, tuple: { ...wireBasis.tuple, storefrontApplicationId } })),
+    ).toBe(true);
+    expect(Exit.isFailure(decodeTuple({ ...tuple, storefrontApplicationId }))).toBe(true);
   }),
 );

@@ -356,6 +356,41 @@ const effectiveMembershipsRoutine = defineScopedRoutine({
   schema: 'commerce_customer_context',
 });
 
+/*
+ * The owner source of a Customer Group staff search rebuild. Both routines are SECURITY DEFINER
+ * owner reads under the scope Core installs: the sellers read is tenant-wide and answers every
+ * Legal Entity of the Tenant that has a persisted Group; the page read is seller-scoped and answers
+ * the seller's persisted Groups (active and archived) after a Group id, in Group id order, each with
+ * the tenant and seller of its row and its document read in one statement.
+ */
+const staffIndexSellersRoutine = defineScopedRoutine({
+  name: 'read_customer_group_staff_index_sellers',
+  ownerModuleKey: MODULE_KEY,
+  parameters: [{ source: 'tenantId', type: 'uuid' }],
+  resultSchema: Schema.Struct({ legal_entity_id: Schema.String }),
+  routineKey: 'customer-group.read-staff-index-sellers',
+  schema: 'commerce_customer_context',
+});
+
+const staffIndexPageRoutine = defineScopedRoutine({
+  name: 'read_customer_group_staff_index_page',
+  ownerModuleKey: MODULE_KEY,
+  parameters: [
+    { source: 'tenantId', type: 'uuid' },
+    { source: 'legalEntityId', type: 'uuid' },
+    { nullable: true, source: 'input', type: 'uuid' },
+    { source: 'input', type: 'integer' },
+  ],
+  resultSchema: Schema.Struct({
+    customer_group_id: Schema.String,
+    group_json: JsonObjectSchema,
+    legal_entity_id: Schema.String,
+    tenant_id: Schema.String,
+  }),
+  routineKey: 'customer-group.read-staff-index-page',
+  schema: 'commerce_customer_context',
+});
+
 const unavailable = (failure: ScopedRoutineInvocationError | string): CustomerGroupPersistenceUnavailableError =>
   new CustomerGroupPersistenceUnavailable({
     code: 'customer_group_persistence_unavailable',
@@ -915,6 +950,50 @@ export const customerGroupPersistenceForTransaction = (
         Effect.flatMap(mapUpdateRow),
       );
   },
+});
+
+/** One persisted Group of a rebuild page with the tenant and the seller of its row. */
+export interface CustomerGroupStaffIndexSourceRow {
+  readonly group: CommerceCustomerGroup;
+  readonly legalEntityId: string;
+  readonly tenantId: string;
+}
+
+/** The owner reads a Customer Group staff search rebuild runs on, in the transaction it is given. */
+export interface CustomerGroupStaffIndexSource {
+  /** One keyset page of the seller's persisted Groups after `after`, in Group id order (seller-scoped). */
+  readonly page: (
+    after: string | null,
+    limit: number,
+  ) => Effect.Effect<readonly CustomerGroupStaffIndexSourceRow[], CustomerGroupPersistenceUnavailableError>;
+  /** Every Legal Entity of the Tenant with a persisted Group, in id order (tenant-wide). */
+  readonly sellers: Effect.Effect<readonly string[], CustomerGroupPersistenceUnavailableError>;
+}
+
+/** One page row with its Group document decoded; the document must be the row's own Group. */
+const decodeStaffIndexRow = (
+  row: typeof staffIndexPageRoutine.resultSchema.Type,
+): Effect.Effect<CustomerGroupStaffIndexSourceRow, CustomerGroupPersistenceUnavailableError> =>
+  decodeGroup(row.group_json).pipe(
+    Effect.flatMap((group) =>
+      group.groupRef.resourceId === row.customer_group_id
+        ? Effect.succeed({ group, legalEntityId: row.legal_entity_id, tenantId: row.tenant_id })
+        : Effect.fail(unavailable('The Customer Group staff index page returned another Group document')),
+    ),
+  );
+
+export const customerGroupStaffIndexSourceForTransaction = (
+  transaction: CustomerGroupScopedRoutineInvoker,
+): CustomerGroupStaffIndexSource => ({
+  page: (after, limit) =>
+    transaction.invoke(staffIndexPageRoutine, [after, limit]).pipe(
+      Effect.mapError(unavailable),
+      Effect.flatMap((rows) => Effect.forEach(rows, decodeStaffIndexRow, { concurrency: 1 })),
+    ),
+  sellers: transaction.invoke(staffIndexSellersRoutine, []).pipe(
+    Effect.mapError(unavailable),
+    Effect.map((rows) => rows.map(({ legal_entity_id: legalEntityId }) => legalEntityId)),
+  ),
 });
 
 export const customerGroupRoutineAllowlist = Object.freeze([

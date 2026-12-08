@@ -1,8 +1,9 @@
+import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
 import {
   makePartyReconciliationGateway,
   preparePartyReconciliationNative,
 } from '../support/party-reconciliation-native.fixture.ts';
-import { ActionRuntime, ReadRuntime } from '@app/core-runtime';
+import { ActionRuntime, ReadRuntime, DATABASE_POOLS } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
 import { makePartyDeniedAccess } from '../support/live-access-authority.ts';
@@ -26,6 +27,7 @@ import { resolveDuplicateCandidateMatchAction } from '../../src/actions/resolve-
 import { guestPartyResolutionRead } from '../../src/api/guest-party-resolution.read.ts';
 import { makePartyDatabase } from '../../src/db/client.ts';
 import { duplicateCandidateCases, parties, partyContactPoints, partyMatchDecisions } from '../../src/db/schema.ts';
+import { partyStaffIndexUnit } from '../../src/search/party-staff-search-registration.ts';
 
 const services = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
@@ -64,7 +66,13 @@ const nativeGuestEvidenceAuthority = Effect.fn('GuestEvidenceTest.nativeGuestEvi
       (resource) => resource.close().pipe(Effect.orDie),
     );
     const deniedAccess = makePartyDeniedAccess();
-    const context = yield* Layer.build(fixture.layer.pipe(Layer.provide(deniedAccess.layer)));
+    // Party-changing Actions write the Party's OntOS Search staff entry in their transaction.
+    const context = yield* Layer.build(
+      Layer.merge(
+        fixture.layer.pipe(Layer.provide(deniedAccess.layer)),
+        CoreSearchStaffWritersLive(partyStaffIndexUnit.writerModuleKey),
+      ),
+    );
     const runtime = yield* ActionRuntime.pipe(Effect.provideContext(context));
     const reads = yield* ReadRuntime.pipe(Effect.provideContext(context));
     const adminLayer = PgClient.layer({ url: Redacted.make(isolated.connections.admin.connectionString) }).pipe(
@@ -72,7 +80,7 @@ const nativeGuestEvidenceAuthority = Effect.fn('GuestEvidenceTest.nativeGuestEvi
     );
     const adminContext = yield* Layer.build(adminLayer);
     const coreEvidenceExecutor = yield* testCoreDatabase.pipe(Effect.provide(adminContext));
-    const { executor: admin } = yield* makePartyDatabase(isolated.connections.admin);
+    const { executor: admin } = yield* makePartyDatabase(isolated.connections.admin, DATABASE_POOLS.operator);
     const principal = { ...fixture.manager, legalEntityId: fixture.legalEntityId };
     const transport = Effect.gen(function* transport() {
       return { correlationId: yield* nextId, idempotencyKey: yield* nextId, targetModuleKey: 'party.registry' };
