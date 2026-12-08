@@ -799,6 +799,11 @@ const stoppedBy: readonly (readonly [string, boolean, string])[] = [
   ['RECIPIENT_INVALID', true, 'RECIPIENT_OWNER'],
   ['DOCUMENT_OWNER_UNAVAILABLE', false, 'DOCUMENT_OWNER'],
   ['DOCUMENT_NOT_APPROVED_FOR_TYPE', true, 'COMMUNICATIONS'],
+  // the document owner approved it for another recipient: its own answer (T3-37)
+  ['DOCUMENT_RECIPIENT_MISMATCH', true, 'DOCUMENT_OWNER'],
+  // the source owner's release left the value out that carried the link paragraph (T3-37)
+  ['DOCUMENT_LINK_SLOT_OMITTED', false, 'SOURCE_OWNER'],
+  ['PROTECTED_RELEASE_INCOMPLETE', false, 'SOURCE_OWNER'],
   ['PROVIDER_SUPPRESSED', true, 'MESSAGING_ADAPTER'],
   ['TYPE_RULE_CHANGED', true, 'COMMUNICATIONS'],
 ];
