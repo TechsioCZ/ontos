@@ -312,6 +312,7 @@ const preparedContentOf = ({
       });
 };
 
+const decodeCallTimeout = Schema.decodeUnknownEffect(Schema.Int.check(Schema.isGreaterThan(0)));
 const decodeBinding = Schema.decodeUnknownEffect(ProviderBindingSchema, { onExcessProperty: 'error' });
 
 /**
@@ -322,12 +323,15 @@ const boundSnapshot = (bound: BindResult): Effect.Effect<BindResult> => {
   if (bound.kind === 'NOT_SUBMITTED') {
     return Effect.succeed({ kind: bound.kind, result: bound.result });
   }
-  return decodeBinding(bound.binding).pipe(
+  // the adapter's own object, whatever it is: a binding or a call timeout outside the contract is a defect of the
+  // adapter, never a planning answer such as no time left
+  return Effect.all([decodeBinding(bound.binding), decodeCallTimeout(bound.callTimeoutMs)], {
+    concurrency: 1,
+  }).pipe(
     Effect.orDie,
-    // called on the adapter's own object, whatever it is; a timeout that is no number never covers a call (fail closed)
-    Effect.map((binding) => ({
+    Effect.map(([binding, callTimeoutMs]) => ({
       binding,
-      callTimeoutMs: bound.callTimeoutMs,
+      callTimeoutMs,
       kind: bound.kind,
       submit: (call: CallAuthorization) => bound.submit(call),
     })),

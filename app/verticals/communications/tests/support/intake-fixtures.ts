@@ -264,7 +264,7 @@ export const providerBindingOf = ({ attemptId }: PreparedSubmission, providerKey
     contentDigest: 'fixture-content-digest',
     digestKeyRef: 'fixture-digest-key',
     environment: 'fixture',
-    idempotencyKey: `ontos-attempt-${attemptId}`,
+    idempotencyKey: `ontos-fixture-attempt-${attemptId}`,
     providerKey: ProviderKeySchema.make(providerKey),
   });
 

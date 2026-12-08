@@ -8,13 +8,14 @@ import type {
   PreparedSubmission,
   ProviderBinding,
 } from '@app/communications-contracts/prepared-submission';
-import { makeResendEmailDelivery, RESEND_EMAILS_ENDPOINT } from '@app/email-delivery/resend';
+import { DEFAULT_RESEND_TIMEOUT, makeResendEmailDelivery, RESEND_EMAILS_ENDPOINT } from '@app/email-delivery/resend';
 import type { EmailDeliveryMessage, EmailDeliveryServiceContract } from '@app/email-delivery/server';
 import { Cause, Duration, Effect, Exit, Option, Redacted } from 'effect';
 import { HttpClient, HttpClientError } from 'effect/http';
 
 import type { ProviderConfiguration, ProviderSender } from './configuration.ts';
 import { contentDigestOf } from './content-digest.ts';
+import { idempotencyKeyOf } from './idempotency-key.ts';
 import { providerReferenceOf } from './provider-reference.ts';
 
 /**
@@ -27,12 +28,6 @@ import { providerReferenceOf } from './provider-reference.ts';
 /** A provider that answered; a status outside the range the published outcome holds is not carried. */
 const providerStatusOf = (status: number | undefined) =>
   status !== undefined && status >= 100 && status <= 599 ? { providerStatus: status } : {};
-
-/**
- * The bound of one submission request when the sender states none: the adapter states it and hands it to the email transport
- * itself, so the timeout the caller plans with is the one the request is held to.
- */
-const SUBMISSION_TIMEOUT: Duration.Input = '10 seconds';
 
 /**
  * A client that never makes a request. The email transport over it checks a message exactly as a submission does and stops
@@ -56,7 +51,8 @@ interface Transport {
 }
 
 const transportOf = Effect.fnUntraced(function* transport([tenant, sender]: readonly [string, ProviderSender]) {
-  const timeout = sender.delivery.timeout ?? SUBMISSION_TIMEOUT;
+  // the transport's own default, handed to it explicitly: the timeout the caller plans with is the one the request is held to
+  const timeout = sender.delivery.timeout ?? DEFAULT_RESEND_TIMEOUT;
   const delivery = { ...sender.delivery, timeout };
   const [{ send }, { send: check }] = yield* Effect.all(
     [
@@ -102,17 +98,30 @@ const answerOf = (
           reason,
         }),
       // the outcome keeps no status, and a bad credential must be told apart from a bad message
-      EmailDeliveryRejected: ({ reason, status }) =>
-        Effect.logError('PROVIDER_SUBMISSION_REFUSED').pipe(
-          Effect.annotateLogs({ attemptId, status }),
-          Effect.as<MessageHandoffOutcome>({ kind: 'REJECTED', reason }),
-        ),
-      EmailDeliveryUnavailable: ({ reason, status }) =>
-        Effect.succeed<MessageHandoffOutcome>(
+      // a quota and a rate limit's wait are closed facts of the refusal; the outcome cannot hold them, the log line does
+      EmailDeliveryRejected: ({ quota, reason, retryAfterSeconds, status }) => {
+        let refused = Effect.logError('PROVIDER_SUBMISSION_REFUSED').pipe(Effect.annotateLogs({ attemptId, status }));
+        if (quota !== undefined) {
+          refused = refused.pipe(Effect.annotateLogs('quota', quota));
+        }
+        if (retryAfterSeconds !== undefined) {
+          refused = refused.pipe(Effect.annotateLogs('retryAfterSeconds', retryAfterSeconds));
+        }
+        return refused.pipe(Effect.as<MessageHandoffOutcome>({ kind: 'REJECTED', reason }));
+      },
+      EmailDeliveryUnavailable: ({ conflict, reason, status }) => {
+        const outcome: MessageHandoffOutcome =
           reason === 'configuration'
             ? { kind: 'UNAVAILABLE', reason }
-            : { kind: 'UNAVAILABLE', reason, ...providerStatusOf(status) },
-        ),
+            : { kind: 'UNAVAILABLE', reason, ...providerStatusOf(status) };
+        // which of Resend's two idempotency conflicts answered (#1649 GOLD F3): a closed fact the outcome cannot hold
+        return conflict === undefined
+          ? Effect.succeed(outcome)
+          : Effect.logWarning('PROVIDER_SUBMISSION_CONFLICT').pipe(
+              Effect.annotateLogs({ attemptId, conflict }),
+              Effect.as(outcome),
+            );
+      },
     }),
     // the client would record the URL and the request headers, the idempotency key among them, in a span of its own
     Effect.updateService(HttpClient.TracerDisabledWhen, () => () => true),
@@ -176,8 +185,8 @@ const bindingOf = (message: PreparedSubmission, { sender }: Transport): Provider
     ),
     digestKeyRef: digestKey.ref,
     environment,
-    // one key for one attempt: it stays the same when a credential of the account is rotated
-    idempotencyKey: `ontos-attempt-${message.attemptId}`,
+    // one key for one attempt in one environment: it stays the same when a credential of the account is rotated
+    idempotencyKey: idempotencyKeyOf(environment, message.attemptId),
     providerKey,
   };
 };

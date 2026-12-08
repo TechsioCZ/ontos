@@ -835,7 +835,9 @@ describe('Operational diagnostics are the same safe history (#1672, #1660)', () 
           },
         ]);
         // no digest, idempotency key, configuration or content travels with it
-        expect(JSON.stringify(detail)).not.toMatch(/ontos-attempt-|fixture-content-digest|fixture-digest-key/u);
+        expect(JSON.stringify(detail)).not.toMatch(
+          /ontos-(?:[a-z0-9]+-)?attempt-|fixture-content-digest|fixture-digest-key/u,
+        );
         const page = yield* granted.list().pipe(Effect.provide(visibility.layer));
         expect(page.items).toHaveLength(1);
         expect(page.items[0]).not.toHaveProperty('providerCorrelation');

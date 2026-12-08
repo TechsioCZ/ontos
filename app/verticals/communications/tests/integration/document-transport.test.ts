@@ -164,8 +164,8 @@ describe('a document message on the wire of the composed Messaging Adapter (#168
       expect(texts).toHaveLength(2);
       expect(texts[1]).toBe(texts[0]?.replaceAll(first?.attemptId ?? 'none', second?.attemptId ?? 'none'));
       expect(adapter.requests.map(({ headers }) => headers['idempotency-key'])).toEqual([
-        `ontos-attempt-${first?.attemptId ?? ''}`,
-        `ontos-attempt-${second?.attemptId ?? ''}`,
+        `ontos-production-attempt-${first?.attemptId ?? ''}`,
+        `ontos-production-attempt-${second?.attemptId ?? ''}`,
       ]);
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );

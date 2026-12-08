@@ -116,13 +116,34 @@ describe('the binding of one attempt (#1641, #1643)', () => {
         contentDigest: bound.contentDigest,
         digestKeyRef: 'digest-key-1',
         environment: 'production',
-        idempotencyKey: `ontos-attempt-${ATTEMPT}`,
+        idempotencyKey: `ontos-production-attempt-${ATTEMPT}`,
         providerKey: 'resend:account-a:production',
       });
       expect(bound.contentDigest).toMatch(/^hmac-sha256:[0-9a-f]{64}$/u);
       yield* Schema.decodeUnknownEffect(ProviderBindingSchema, { onExcessProperty: 'error' })(bound);
       // binding does no I/O
       expect(provider.requests).toStrictEqual([]);
+    }),
+  );
+
+  // [#1643 GOLD F2] two deployments that share a provider account never send the same key for the same attempt
+  it.effect('gives the same attempt in two environments two keys, on the binding and on the wire', () =>
+    Effect.gen(function* perEnvironment() {
+      const production = providerDouble();
+      const staging = providerDouble();
+      const inProduction = yield* submitted(production, preparedMessage(), twoSenders([senderA]));
+      const inStaging = yield* submitted(
+        staging,
+        preparedMessage(),
+        twoSenders([{ ...senderA, environment: 'staging' }]),
+      );
+      expect([inProduction.binding.idempotencyKey, inStaging.binding.idempotencyKey]).toStrictEqual([
+        `ontos-production-attempt-${ATTEMPT}`,
+        `ontos-staging-attempt-${ATTEMPT}`,
+      ]);
+      expect(
+        [...production.requests, ...staging.requests].map(({ headers }) => headers['idempotency-key']),
+      ).toStrictEqual([inProduction.binding.idempotencyKey, inStaging.binding.idempotencyKey]);
     }),
   );
 
@@ -287,7 +308,7 @@ describe('the one authorized call (#1638, #1643)', () => {
           },
           headers: expect.objectContaining({
             authorization: `Bearer ${senderA.apiKey}`,
-            'idempotency-key': `ontos-attempt-${ATTEMPT}`,
+            'idempotency-key': `ontos-production-attempt-${ATTEMPT}`,
           }),
           method: 'POST',
           url: 'https://api.resend.com/emails',
