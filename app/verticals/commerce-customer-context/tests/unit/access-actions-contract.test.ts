@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'effect-rstest';
 import { Effect, Schema } from 'effect';
+import { TestClock } from 'effect/testing';
 import { bootstrapCounterpartyAccessAdministratorAction } from '../../src/actions/bootstrap-counterparty-access-administrator.action.ts';
 import { claimCounterpartyAccessInvitationAction } from '../../src/actions/claim-counterparty-access-invitation.action.ts';
 import {
@@ -113,6 +114,14 @@ describe('Counterparty Commerce Access Actions', () => {
 });
 
 const ruleTenantId = '10000000-0000-4000-8000-000000000001';
+
+/** A Counterparty-wide invitation of one delegable permission that lapses at `expiresAt`. */
+const intent = (expiresAt: string) =>
+  validateInvitationIntent({
+    expiresAt,
+    intendedPermissions: ['counterparty.profile.read'],
+    scope: { kind: 'counterparty' },
+  });
 const storefrontScope = { kind: 'storefront', storefrontKey: 'b2b-eu' } as const;
 
 const refusal = (input: {
@@ -180,11 +189,23 @@ describe('Counterparty delegation rules (#328)', () => {
     Effect.gen(function* invitationRefused() {
       const failure = yield* Effect.flip(
         validateInvitationIntent({
+          expiresAt: '2099-01-01T00:00:00.000Z',
           intendedPermissions: ['counterparty.purchase.prepare', 'counterparty.approval.request.manage'],
           scope: storefrontScope,
         }),
       );
       expect(failure.code).toBe('permission_not_delegable');
+    }),
+  );
+
+  it.effect('refuses an invitation that expires no later than now as invalid, never as unavailable', () =>
+    Effect.gen(function* expiryRefused() {
+      yield* TestClock.setTime(Date.parse('2026-12-08T10:00:00.000Z'));
+      for (const expiresAt of ['2026-12-08T09:59:59.999Z', '2026-12-08T10:00:00.000Z', '2020-01-01T00:00:00.000Z']) {
+        const failure = yield* Effect.flip(intent(expiresAt));
+        expect(failure.code).toBe('invitation_invalid');
+      }
+      yield* intent('2026-12-08T10:00:00.001Z');
     }),
   );
 

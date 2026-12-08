@@ -1,4 +1,4 @@
-import { Effect } from 'effect';
+import { DateTime, Effect } from 'effect';
 import type { CounterpartyAccessInvitation } from '../../shared/domain/invitation-contract.ts';
 import { invitationHasUniquePermissions } from '../../shared/domain/invitation-contract.ts';
 import { invitationContactPointOf } from '../../shared/domain/invitation-contact-reference.ts';
@@ -7,7 +7,23 @@ import { CounterpartyAccessContractViolation } from '../../shared/domain/access-
 import type { CounterpartyInvitationDeliveryRequest } from '../../shared/domain/access-port.ts';
 import { permissionAllowsScope, permissionDescriptor } from '../../shared/domain/permission-catalog.ts';
 
-export const validateInvitationIntent = (
+/** An invitation that lapses no later than now is no invitation: refused as invalid input, never as unavailable. */
+const requireFutureExpiry = (expiresAt: string): Effect.Effect<void, CounterpartyAccessContractViolation> =>
+  DateTime.now.pipe(
+    Effect.flatMap((now) =>
+      // both are canonical UTC instants (`2026-12-15T10:00:00.000Z`), so they order as strings, as the owner's own checks do
+      DateTime.formatIso(now) < expiresAt
+        ? Effect.void
+        : Effect.fail(
+            new CounterpartyAccessContractViolation({
+              code: 'invitation_invalid',
+              reason: 'An invitation must expire in the future',
+            }),
+          ),
+    ),
+  );
+
+const validatePermissionIntent = (
   invitation: Pick<CounterpartyAccessInvitation, 'intendedPermissions' | 'scope'>,
 ): Effect.Effect<void, CounterpartyAccessContractViolation> => {
   if (!invitationHasUniquePermissions(invitation.intendedPermissions)) {
@@ -34,6 +50,11 @@ export const validateInvitationIntent = (
   }
   return Effect.void;
 };
+
+export const validateInvitationIntent = (
+  invitation: Pick<CounterpartyAccessInvitation, 'expiresAt' | 'intendedPermissions' | 'scope'>,
+): Effect.Effect<void, CounterpartyAccessContractViolation> =>
+  validatePermissionIntent(invitation).pipe(Effect.andThen(requireFutureExpiry(invitation.expiresAt)));
 
 /**
  * Create and Resend refuse a delivery binding no message could ever be sent to (#1405), so none is queued for it, and
