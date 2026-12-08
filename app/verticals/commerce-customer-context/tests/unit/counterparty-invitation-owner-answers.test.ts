@@ -42,6 +42,7 @@ const PROOF = 'FICTIONAL-proof-value';
 const LINK = `https://portal.example.test/claim#${PROOF}`;
 
 const releasable = {
+  contactRule: 'COMPANY_TIE' as const,
   kind: 'RELEASABLE' as const,
   sealBinding: {
     counterpartyResourceId: 'counterparty-one',
@@ -58,6 +59,7 @@ const releasable = {
   sealed: 'v1.c2VhbA.bWF0ZXJpYWw',
 };
 const released = {
+  contactRule: 'COMPANY_TIE' as const,
   deliveryMethod: 'VERIFIED_CONTACT_POINT' as const,
   deliveryReference: 'contact-point-one',
   kind: 'RELEASED' as const,
@@ -303,4 +305,37 @@ it.effect('refuses for good a contact that no longer belongs to the company, rel
     expect(Exit.isFailure(yield* Effect.exit(counterpartyInvitationReleaseAnswer(request, down)))).toBe(true);
     expect(Exit.isFailure(yield* Effect.exit(counterpartyInvitationAssessmentAnswer(request, down)))).toBe(true);
   }),
+);
+
+/** A Current proof admitted by `contactRule`, whose contact is tied to no company. */
+const untied = (calls: Calls, asked: string[], contactRule: 'COMPANY_TIE' | 'PARTY_READ') =>
+  services(calls, {
+    decide: () => Effect.succeed({ ...releasable, contactRule }),
+    facts: facts(calls, {
+      contactTied: () =>
+        Effect.sync(() => {
+          asked.push('tie');
+          return false;
+        }),
+    }),
+    release: () => Effect.succeed({ ...released, contactRule }),
+  });
+
+it.effect(
+  'asks the company tie only of a proof the company rule admitted; staff-admitted proofs keep the read rule (T2-9)',
+  () =>
+    Effect.gen(function* tieByRule() {
+      const staffAsked: string[] = [];
+      const staff = untied(noCalls(), staffAsked, 'PARTY_READ');
+      expect(yield* counterpartyInvitationAssessmentAnswer(request, staff)).toMatchObject({ kind: 'CURRENT' });
+      expect((yield* counterpartyInvitationReleaseAnswer(request, staff)).kind).toBe('RELEASED');
+      expect(staffAsked).toEqual([]);
+
+      const portalAsked: string[] = [];
+      const portal = untied(noCalls(), portalAsked, 'COMPANY_TIE');
+      const notTied = { kind: 'REFUSED', reason: 'CONTACT_NOT_TIED' };
+      expect(yield* counterpartyInvitationAssessmentAnswer(request, portal)).toEqual(notTied);
+      expect(yield* counterpartyInvitationReleaseAnswer(request, portal)).toEqual(notTied);
+      expect(portalAsked).toEqual(['tie', 'tie']);
+    }),
 );

@@ -4,7 +4,7 @@
 import type { ActionHandlerContext } from '@app/core-runtime';
 import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { reconcileAccessPortalAfterAttempt } from '@app/core-runtime/access/portal';
-import { Effect } from 'effect';
+import { Effect, Option } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import {
   ResendCounterpartyAccessInvitationPayloadSchema,
@@ -18,10 +18,8 @@ import {
 } from '../../shared/domain/access-port.ts';
 import type { CounterpartyAccessPortService } from '../../shared/domain/access-port.ts';
 import { counterpartyAccessServicesForTransaction } from '../access-services.ts';
-import {
-  inviterManagesCounterpartyOver,
-  invitationContactAccessForScope,
-} from '../integrations/invitation-contact-access.ts';
+import { invitationContactRuleOf } from '../../shared/domain/invitation-contact-reference.ts';
+import { invitationContactAccessForScope } from '../integrations/invitation-contact-access.ts';
 import type { RequireReadableInvitationContact } from '../integrations/invitation-contact-access.ts';
 import { RESEND_INVITATION_CONTACT_REQUIREMENTS } from '../portal-auth/communications/requirement-keys.ts';
 import {
@@ -35,7 +33,8 @@ import {
 import {
   INVITATION_DELIVERY_COMPLETION,
   invitationDeliveryRequestedPayload,
-  validateInvitationDelivery,
+  invitationMessageContactOf,
+  recordInvitationMessageNotDeliverable,
 } from './invitation-action-support.ts';
 import {
   ResendCounterpartyAccessInvitationCommerceCustomerContextCounterpartyAccessInvitationResentV1OutboxPayloadSchema as AccessInvitationResentEventSchema,
@@ -49,6 +48,10 @@ const domainEvents = {
 } as const;
 
 interface Services {
+  readonly recordMessageNotDeliverable: (input: {
+    readonly invitationId: string;
+    readonly proofReference: string;
+  }) => ReturnType<typeof recordInvitationMessageNotDeliverable>;
   readonly requireReadableContact: RequireReadableInvitationContact;
   readonly resend: CounterpartyAccessPortService['resendInvitation'];
 }
@@ -68,9 +71,12 @@ const handle = Effect.fn('ResendCounterpartyAccessInvitation.handle')(function* 
       reason: 'The invitation must belong to the trusted Tenant',
     });
   }
+  // the rule is the resending inviter's own kind; the contact it admits is asked once the stored binding is known
+  const contactRule = invitationContactRuleOf(context.scope);
   const result = yield* context.services.resend({
     actionInvocationId: context.actionInvocationId,
     actor,
+    contactRule,
     counterpartyRef: payload.counterpartyRef,
     expectedRevision: payload.expectedRevision,
     invitationRef: payload.invitationRef,
@@ -79,10 +85,12 @@ const handle = Effect.fn('ResendCounterpartyAccessInvitation.handle')(function* 
     scope: payload.scope,
   });
   const { invitation } = result;
-  // the binding is the stored one, known only now; refusing it here rolls the new proof back with everything else
-  if (result.outcome === 'RESENT') {
+  // the binding is the stored one, known only now; refusing it here rolls the new proof back with everything else. A
+  // binding no message can be sent to is resent as before D22 and only its message stops (AD-2).
+  const contactPoint = invitationMessageContactOf(invitation);
+  if (result.outcome === 'RESENT' && Option.isSome(contactPoint)) {
     yield* context.services.requireReadableContact({
-      contactPoint: yield* validateInvitationDelivery(invitation),
+      contactPoint: contactPoint.value,
       counterpartyRef: invitation.counterpartyRef,
       inviter: actor,
       scope: invitation.scope,
@@ -121,7 +129,12 @@ const handle = Effect.fn('ResendCounterpartyAccessInvitation.handle')(function* 
     });
     yield* context.addOutboxMessage(event, createInvitationResentOutboxMessage(eventPayload));
     // Commits with the invitation and the sealed proof; a rollback leaves no work that could release it (#1661).
-    if (result.deliveryRequest !== undefined) {
+    if (result.deliveryRequest !== undefined && Option.isNone(contactPoint)) {
+      yield* context.services.recordMessageNotDeliverable({
+        invitationId: invitation.invitationRef.resourceId,
+        proofReference: result.deliveryRequest.proofReference,
+      });
+    } else if (result.deliveryRequest !== undefined) {
       yield* context.addOutboxMessage(
         event,
         createDeliveryRequestedOutboxMessage(
@@ -192,12 +205,9 @@ export const resendCounterpartyAccessInvitationAction = defineAction(
       const crypto = yield* SecureRandom.SecureRandom;
       const port = yield* counterpartyAccessServicesForTransaction(transaction, scope);
       return {
-        requireReadableContact: invitationContactAccessForScope(
-          scope,
-          crypto,
-          RESEND_INVITATION_CONTACT_REQUIREMENTS,
-          inviterManagesCounterpartyOver(port.check),
-        ),
+        recordMessageNotDeliverable: (input: { readonly invitationId: string; readonly proofReference: string }) =>
+          recordInvitationMessageNotDeliverable(transaction, input),
+        requireReadableContact: invitationContactAccessForScope(scope, crypto, RESEND_INVITATION_CONTACT_REQUIREMENTS),
         resend: port.resendInvitation,
       };
     },

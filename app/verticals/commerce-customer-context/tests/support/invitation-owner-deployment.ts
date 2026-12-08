@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
+import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { makeGatewayScopeGrantRegistrar } from '@app/core-runtime/testing/gateway-scope-grant';
 import { environmentTestAccessTarget, grantTestTenantRoleAccess } from '@app/core-runtime/testing/tenant-access';
 import { GatewayDelegatedContextRequestSchema, shellGatewayContextContract } from '@app/shared-contracts';
@@ -40,6 +41,8 @@ export type PartyRegistryDeployment = Effect.Effect<(request: Request) => Effect
 export interface InvitationScenario {
   readonly fixture: EnrollmentAcceptanceFixture;
   readonly gateway: AcceptanceGatewayIssuer;
+  /** Who invites: a portal (customer) administrator by default, or a staff user (#1405 inviter rule, T2-9). */
+  readonly inviterKind?: 'PORTAL' | 'STAFF';
   readonly label: string;
   readonly realm: CounterpartyInvitationRealm;
   readonly snapshot: ActiveApplicationCompositionSnapshot;
@@ -100,7 +103,7 @@ export const readableContactPartyDouble: PartyRegistryDeployment = Effect.succee
  * grant. The APIs build their layers once per process, so a file deploys this once.
  */
 export const deployedInvitationOwner = Effect.fnUntraced(function* deployedInvitationOwner(
-  { fixture, gateway, label, realm, snapshot }: InvitationScenario,
+  { fixture, gateway, inviterKind = 'PORTAL', label, realm, snapshot }: InvitationScenario,
   partyRegistry: PartyRegistryDeployment,
 ) {
   const { revision } = snapshot.composition;
@@ -144,11 +147,15 @@ export const deployedInvitationOwner = Effect.fnUntraced(function* deployedInvit
   const issuerClient = yield* acquireFixturePgClient(issuerUrl, 2);
   const scopeGrants = makeGatewayScopeGrantRegistrar(issuerClient);
 
-  /** The inviting administrator's own portal session, the only person this deployment serves. */
+  /** The inviting administrator's own session (portal or staff), the only person this deployment serves. */
   const inviter = {
     authBindingId: realm.inviterAuthBindingId,
-    authContextRef: `portal-session:${realm.inviterPrincipalId}`,
-    authenticationNamespaceId: COMMERCE_AUTHENTICATION_NAMESPACE_ID,
+    authContextRef:
+      inviterKind === 'STAFF'
+        ? `staff-session:${realm.inviterPrincipalId}`
+        : `portal-session:${realm.inviterPrincipalId}`,
+    authenticationNamespaceId:
+      inviterKind === 'STAFF' ? STAFF_AUTHENTICATION_NAMESPACE_ID : COMMERCE_AUTHENTICATION_NAMESPACE_ID,
     authMethod: 'session' as const,
     legalEntityId: realm.legalEntityId,
     principalId: realm.inviterPrincipalId,
@@ -338,6 +345,7 @@ export const deployedInvitationOwner = Effect.fnUntraced(function* deployedInvit
   const createPayload = Effect.fnUntraced(function* createPayload(
     deliveryReference: string,
     intendedPermissions: readonly string[] = ['counterparty.purchase.submit'],
+    deliveryMethod: 'VERIFIED_CONTACT_POINT' | 'APPROVED_RECIPIENT_DISCOVERY' = 'VERIFIED_CONTACT_POINT',
   ) {
     const [clock] = yield* fixture.admin.execute<{ readonly expires_at: string }>(
       sql`select to_char((statement_timestamp() + interval '1 day') at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as expires_at`,
@@ -345,7 +353,7 @@ export const deployedInvitationOwner = Effect.fnUntraced(function* deployedInvit
     );
     return {
       counterpartyRef,
-      deliveryMethod: 'VERIFIED_CONTACT_POINT' as const,
+      deliveryMethod,
       deliveryReference,
       expiresAt: clock?.expires_at ?? '',
       intendedPermissions,
