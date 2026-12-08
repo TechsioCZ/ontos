@@ -150,6 +150,7 @@ const privacyMcpContributionWith = (
       'organization-ico-applicability': OntosMcpHidden,
       // Owner-to-owner or enrolled source-workload integration read; never a general agent tool.
       'organization-profile-ico-applicability': OntosMcpHidden,
+      'own-consents': OntosMcpHidden,
       'owner-inventory': { title: { cs: 'Přehled vlastníků osobních údajů', en: 'Personal data owner inventory' } },
       // A Privacy operator's locate Read of a pre-verification binding; no product approval for an agent tool exists yet.
       'pre-verification-bindings': OntosMcpHidden,

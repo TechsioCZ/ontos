@@ -26,6 +26,7 @@ export const ConsentSelfServiceActionForbiddenProblemSchema = makeProblemDetails
       'module_state_denied',
       'operation_context_denied',
       'operation_context_invalid',
+      'privacy_own_consent_denied',
     ]),
     reasons: Schema.optionalKey(Schema.Array(Schema.String)),
   },
@@ -33,17 +34,30 @@ export const ConsentSelfServiceActionForbiddenProblemSchema = makeProblemDetails
 export const ConsentSelfServiceActionNotFoundProblemSchema = makeProblemDetailsSchema(
   'ConsentSelfServiceActionNotFoundProblem',
   404,
-  { code: Schema.Literal('action_invocation_not_found') },
+  { code: Schema.Literals(['action_invocation_not_found', 'privacy_own_consent_not_found']) },
 );
 export const ConsentSelfServiceActionConflictProblemSchema = makeProblemDetailsSchema(
   'ConsentSelfServiceActionConflictProblem',
   409,
-  { code: Schema.Literals(['action_request_hash_conflict', 'action_invocation_state_invalid']) },
+  {
+    code: Schema.Literals([
+      'action_request_hash_conflict',
+      'action_invocation_state_invalid',
+      'privacy_own_consent_stale',
+    ]),
+  },
 );
 export const ConsentSelfServiceActionIneligibleProblemSchema = makeProblemDetailsSchema(
   'ConsentSelfServiceActionIneligibleProblem',
   422,
-  { code: Schema.Literals(['action_policy_denied', 'privacy_action_rejected', 'privacy_action_scope_required']) },
+  {
+    code: Schema.Literals([
+      'action_policy_denied',
+      'privacy_action_rejected',
+      'privacy_action_scope_required',
+      'privacy_own_consent_notice_invalid',
+    ]),
+  },
 );
 export const ConsentSelfServiceActionPreconditionProblemSchema = makeProblemDetailsSchema(
   'ConsentSelfServiceActionPreconditionProblem',
@@ -64,6 +78,7 @@ export const ConsentSelfServiceActionUnavailableProblemSchema = makeRetryablePro
       'privacy_operation_not_found',
       'privacy_operation_persistence_unavailable',
       'privacy_operation_scope_mismatch',
+      'privacy_own_consent_unavailable',
     ]),
   },
 );

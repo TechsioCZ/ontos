@@ -104,6 +104,14 @@ interface DsrWorkflowRecords {
   readonly verifications: readonly DsrVerification[];
 }
 
+/** One Consent scope bound to a Privacy Subject, with its decisions in effective order and their resolution. */
+export interface SubjectConsentHistory {
+  readonly decisions: readonly ConsentDecision[];
+  readonly privacySubjectId: string;
+  readonly resolution: ConsentCurrentResolution;
+  readonly scopeRef: string;
+}
+
 export interface PrivacyOperationScope {
   readonly legalEntityId: string;
   readonly tenantId: string;
@@ -201,6 +209,12 @@ export interface PrivacyOperationRepositoryService {
     tenantId: string,
     legalEntityId: string,
   ) => Effect.Effect<readonly PrivacyApplicabilityPolicy[], PrivacyOperationPersistenceError>;
+  /** The retained decision history of every Consent scope bound to one of these Privacy Subjects. */
+  readonly listConsentHistories: (
+    tenantId: string,
+    legalEntityId: string,
+    privacySubjectIds: readonly string[],
+  ) => Effect.Effect<readonly SubjectConsentHistory[], PrivacyOperationPersistenceError>;
   readonly listDsrCases: (
     tenantId: string,
     legalEntityId: string,
