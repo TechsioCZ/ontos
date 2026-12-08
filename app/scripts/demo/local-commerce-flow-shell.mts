@@ -13,16 +13,21 @@ import {
   SwitchLegalEntityPayloadSchema,
   SwitchTenantPayloadSchema,
 } from '../../apps/shell-super-app/shared/browser-api.ts';
-import { akrosDemoLegalEntityId, demoId, demoTenantId } from './fixture-ids.mts';
+import { akrosDemoLegalEntityId, demoTenantId } from './fixture-ids.mts';
 import { DemoSeedError } from './seed-client.mts';
 
 export const localCommerceOperator = 'operator@local-demo.example';
+export const localCommerceCoreAdmin = 'obchod@demo.ontos';
 const Empty = Schema.Struct({});
 const Composition = Schema.Struct({ compositionRevision: GatewayContextRequestSchema.fields.compositionRevision });
 
 /** Cart authority must be initialized with a tenant-only assertion, rather than a company assertion with the ID omitted. */
-export const openCommerceOperatorSession = (origin: string, password: Redacted.Redacted) =>
-  Effect.gen(function* openOperator() {
+export const openCommerceSession = (
+  origin: string,
+  password: Redacted.Redacted,
+  email: typeof localCommerceOperator | typeof localCommerceCoreAdmin,
+) =>
+  Effect.gen(function* openSession() {
     const http = yield* HttpClient.HttpClient;
     const root = `${origin}/shell-super-app-api`;
     let cookies = Cookies.empty;
@@ -50,7 +55,7 @@ export const openCommerceOperatorSession = (origin: string, password: Redacted.R
         }),
         value,
       ).pipe(Effect.flatMap(send));
-    yield* post('/auth/sign-in', SignInPayloadSchema, { email: localCommerceOperator, password });
+    yield* post('/auth/sign-in', SignInPayloadSchema, { email, password });
     yield* Effect.addFinalizer(() => post('/auth/sign-out', Empty, {}).pipe(Effect.ignore));
     const tenant = yield* Schema.decodeUnknownEffect(SwitchTenantPayloadSchema)({ tenantId: demoTenantId });
     yield* post('/auth/tenant/switch', SwitchTenantPayloadSchema, tenant);
@@ -60,7 +65,7 @@ export const openCommerceOperatorSession = (origin: string, password: Redacted.R
     );
     if (session.state !== 'tenant_authenticated' || session.identity.tenantId !== demoTenantId) {
       return yield* new DemoSeedError({
-        reason: 'Cart initialization requires the authenticated sales-demo tenant context.',
+        reason: 'The local commerce session must be in the authenticated sales-demo tenant context.',
       });
     }
     const { compositionRevision } = yield* send(HttpClientRequest.get(`${root}/shell/composition`)).pipe(
@@ -69,27 +74,28 @@ export const openCommerceOperatorSession = (origin: string, password: Redacted.R
     const selectCompany = Schema.decodeUnknownEffect(SwitchLegalEntityPayloadSchema)({
       legalEntityId: akrosDemoLegalEntityId,
     }).pipe(Effect.flatMap((company) => post('/auth/legal-entity/switch', SwitchLegalEntityPayloadSchema, company)));
-    const tenantCartAction = <P extends Schema.Top, R extends Schema.Top>(
-      slug: string,
+    const tenantCall = <P extends Schema.Top, R extends Schema.Top>(
+      audience: string,
+      route: string,
       input: P,
       payload: P['Type'],
       output: R,
+      idempotencyKey?: string,
     ) =>
-      Effect.gen(function* callTenantCart() {
-        const audience = 'commerce-cart';
+      Effect.gen(function* callTenantOwner() {
         const body = yield* Schema.decodeUnknownEffect(GatewayContextRequestSchema)({ audience, compositionRevision });
         const assertion = yield* post('/auth/gateway-context', GatewayContextRequestSchema, body).pipe(
           Effect.flatMap(HttpClientResponse.schemaBodyJson(GatewayContextResponseSchema)),
         );
         const url = new URL(assertion.apiBaseUrl, origin);
         if (url.origin !== origin || !assertion.apiBaseUrl.startsWith('/') || url.search || url.hash) {
-          return yield* new DemoSeedError({ reason: 'Cart API is not published on the local Shell origin.' });
+          return yield* new DemoSeedError({ reason: 'Tenant owner API is not published on the local Shell origin.' });
         }
         const request = yield* HttpClientRequest.schemaBodyJson(input)(
-          HttpClientRequest.post(`${url.href.replace(/\/$/u, '')}/commerce-cart/actions/${slug}`, {
+          HttpClientRequest.post(`${url.href.replace(/\/$/u, '')}${route}`, {
             headers: {
               authorization: `Bearer ${assertion.token}`,
-              'idempotency-key': demoId('local-commerce-flow.tenant-cart', slug),
+              'idempotency-key': idempotencyKey,
               'x-ontos-composition-revision': assertion.compositionRevision,
             },
           }),
@@ -97,5 +103,5 @@ export const openCommerceOperatorSession = (origin: string, password: Redacted.R
         );
         return yield* send(request).pipe(Effect.flatMap(HttpClientResponse.schemaBodyJson(output)));
       });
-    return { post, selectCompany, tenantCartAction };
+    return { post, selectCompany, tenantCall };
   });
