@@ -188,6 +188,38 @@ unfiltered list or a detail, the history comes without `coreDeliveries` and stil
 ([Deployment](../architecture/DEPLOYMENT.md#dead-outbox-deliveries-during-a-composition-drain)), which runs
 through the administrative database identity.
 
+## Privacy requests at the provider
+
+Provider documentation read: 2026-12-08, official Resend pages only. Nothing was asked of Resend and
+no request was tried. This states what a Privacy Measure (#1677) can and cannot reach at Resend.
+
+| Question               | Resend documents                                                                                                                                                                                                                                                                                                           |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| What it keeps          | "Email and log data is retained for 30 days" on the Free, Pro and Scale plans while the account is active; Enterprise has "flexible data retention" ([GDPR](https://resend.com/security/gdpr), [pricing](https://resend.com/pricing)). Backups "are persisted for 7 days" ([security](https://resend.com/security))        |
+| After the account ends | Remaining customer data "is deleted within 90 days of account termination" ([GDPR](https://resend.com/security/gdpr), [DPA](https://resend.com/legal/dpa) Exhibit A)                                                                                                                                                       |
+| Delete one sent email  | "There is no API endpoint to delete an individual email." Specific sent emails can be removed before the retention window ends only by contacting Resend with their email ids ([GDPR](https://resend.com/security/gdpr)). [Cancel](https://resend.com/docs/api-reference/emails/cancel-email) only stops a scheduled email |
+| Restrict processing    | No self-service restriction of sent email. Resend is the processor for customer email ([DPA](https://resend.com/legal/dpa) 2.1); the customer answers data subject requests, and Resend notifies and assists on request (DPA 7.1, 7.2)                                                                                     |
+| Proof of the result    | None for a single email or log. A certification of deletion is given "only upon Customer's request", under the SCC deletion clauses (DPA 2.4)                                                                                                                                                                              |
+
+Contacts and audiences have their own [delete](https://resend.com/docs/api-reference/contacts/delete-contact)
+endpoint. Communications sends no contact or audience data, and that endpoint says nothing about
+sent-email history.
+
+**The limit.** D22 can neither execute nor prove a provider-side measure at Resend. A `200`, a queue
+receipt or a support reply is at most an acknowledgement, never an execution effect. The 30-day expiry
+is the provider's plan setting, not a Privacy disposition, and no proof of it is documented.
+
+**What the owner Read says.** Every external copy holder in the Communications privacy-owner coverage
+Read carries `providerMeasureCapability`: `MANUAL_REQUEST_NO_PROOF_DOCUMENTED` for a Resend account,
+`NONE_DOCUMENTED` for a subprocessor behind it and for a copy whose provider no stored fact names. It
+also carries `providerSideObligation`, always `OPEN`.
+
+**Next owner (AD-11).** Privacy stays the process owner and records the obligation through its
+External Obligation Action. The Communications module (the D22 Messaging Adapter owner) is the
+responsible owner. It makes the manual request to Resend and records what Resend returns. Only an
+`EXECUTION_EFFECT` issued by the role holder or that owner, about the exact holder, closes the
+obligation in Privacy's ledger.
+
 ## Proof and limits
 
 With labelled doubles, on PostgreSQL, under `verticals/communications/tests/integration/`:
