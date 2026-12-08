@@ -1147,7 +1147,8 @@ What a missing one does to the delivery is [below](#what-stops-an-invitation-mes
   one entry per company and Storefront; omit `storefrontId` for Counterparty-wide invitations. `{proof}` stands
   exactly once, after the `#`; `{invitationId}` and `{proofReference}` stand exactly once each, because a signed-in
   customer accepts with all three (`PUT /storefront/v1/invitations/{invitationId}/acceptance`). A template without
-  them releases nothing.
+  them releases nothing. **No storefront claim page exists yet**: the acceptance route is published, but no
+  storefront has a page that opens the link and calls it, so do not set a template until the storefront has one.
 - Both variables are read by the `commerce-customer-context` request service; a value that is unset, unreadable
   or an unresolved `${...}` reference counts as not set.
 - The invitation's `deliveryMethod` is `VERIFIED_CONTACT_POINT` and its `deliveryReference` is
