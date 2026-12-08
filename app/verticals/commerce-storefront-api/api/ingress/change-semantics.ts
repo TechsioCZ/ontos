@@ -135,7 +135,10 @@ const revisionHeader = (revision: StorefrontRevision | undefined) => (revision =
 export const storefrontLocation = (path: `/storefront/v1/${string}`) =>
   `${commerceStorefrontApiApiContract.apiPrefix}${path}`;
 
-/** A `201` create: `Location` of the created resource and, where the owner answered one, its first revision. */
+/**
+ * A create: `Location` of the resource and, where the owner answered one, its revision. The definition decides the
+ * status by the body: `201` for a created resource, `200` where it declares an answer for one that already existed.
+ */
 export const answerCreated = <Body>(
   body: Body,
   { location, revision }: { readonly location: string; readonly revision?: StorefrontRevision },

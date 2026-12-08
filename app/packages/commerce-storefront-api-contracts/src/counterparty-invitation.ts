@@ -33,7 +33,11 @@ import {
 import { StorefrontNoticesSchema } from './notices.ts';
 import { StorefrontPaymentTermInstantSchema } from './payment-term.ts';
 import { storefrontProblemSchemas } from './problems.ts';
-import { StorefrontRemovedSuccessSchema, storefrontCreatedSuccess } from './request-headers.ts';
+import {
+  StorefrontOwnerRemovedSuccessSchema,
+  storefrontOwnerCreatedSuccess,
+  storefrontOwnerExistingSuccess,
+} from './request-headers.ts';
 import { StorefrontSelectorSchema } from './retail-address.ts';
 
 const CURRENT_APPLICATION = 'commerce.storefront-registry.api.current-storefront-application';
@@ -92,7 +96,10 @@ export const StorefrontInvitationContactPointSchema = Schema.Struct({
 
 export const StorefrontCounterpartyInvitationCreateRequestSchema = Schema.Struct({
   contactPoint: StorefrontInvitationContactPointSchema,
-  /** When the invitation lapses unclaimed; the owner decides how far ahead it may be. */
+  /**
+   * When the invitation lapses unclaimed: an instant in the future, or the owner refuses it as ACTION_INVALID_INPUT.
+   * No maximum lifetime exists yet; neither the edge nor the owner limits how far ahead it may be (an owner gap).
+   */
   expiresAt: instant,
   permissions: Schema.Array(StorefrontGrantableCounterpartyPermissionSchema).check(
     Schema.isMinLength(1),
@@ -123,12 +130,29 @@ export const StorefrontCounterpartyInvitationSchema = Schema.Struct({
 });
 export type StorefrontCounterpartyInvitation = typeof StorefrontCounterpartyInvitationSchema.Type;
 
-/** `ALREADY_PENDING`: a pending invitation of the same contact, Permissions and scope is answered as it is. */
-export const StorefrontCounterpartyInvitationCreateResponseSchema = Schema.Struct({
+/** `CREATED`: a new invitation, answered `201`. */
+export const StorefrontCounterpartyInvitationCreatedResponseSchema = Schema.Struct({
   invitation: StorefrontCounterpartyInvitationSchema,
   notices: StorefrontNoticesSchema,
-  outcome: Schema.Literals(['CREATED', 'ALREADY_PENDING']),
+  outcome: Schema.Literal('CREATED'),
 });
+
+/**
+ * `ALREADY_PENDING`, answered `200` with nothing created: the Counterparty already has a pending invitation to the same
+ * contact revision (the owner matches the Counterparty and the delivery reference only). That invitation is answered as
+ * it is, so its Permissions, scope and expiry can differ from the request's, and it can have been made through another
+ * storefront or Counterparty-wide; a new delivery or a revoke of it names its own scope.
+ */
+export const StorefrontCounterpartyInvitationAlreadyPendingResponseSchema = Schema.Struct({
+  invitation: StorefrontCounterpartyInvitationSchema,
+  notices: StorefrontNoticesSchema,
+  outcome: Schema.Literal('ALREADY_PENDING'),
+});
+
+export const StorefrontCounterpartyInvitationCreateResponseSchema = Schema.Union([
+  StorefrontCounterpartyInvitationCreatedResponseSchema,
+  StorefrontCounterpartyInvitationAlreadyPendingResponseSchema,
+]);
 export type StorefrontCounterpartyInvitationCreateResponse =
   typeof StorefrontCounterpartyInvitationCreateResponseSchema.Type;
 
@@ -184,7 +208,10 @@ const counterpartyInvitationEndpoints = [
     error: storefrontProblemSchemas,
     params: StorefrontCounterpartyInvitationsParamsSchema,
     payload: StorefrontCounterpartyInvitationCreateRequestSchema,
-    success: storefrontCreatedSuccess(StorefrontCounterpartyInvitationCreateResponseSchema),
+    success: [
+      storefrontOwnerCreatedSuccess(StorefrontCounterpartyInvitationCreatedResponseSchema),
+      storefrontOwnerExistingSuccess(StorefrontCounterpartyInvitationAlreadyPendingResponseSchema),
+    ],
   }),
   HttpApiEndpoint.post(
     'deliver',
@@ -193,14 +220,14 @@ const counterpartyInvitationEndpoints = [
       error: storefrontProblemSchemas,
       params: StorefrontCounterpartyInvitationParamsSchema,
       query: StorefrontCounterpartyInvitationQuerySchema,
-      success: storefrontCreatedSuccess(StorefrontCounterpartyInvitationDeliveryResponseSchema),
+      success: storefrontOwnerCreatedSuccess(StorefrontCounterpartyInvitationDeliveryResponseSchema),
     },
   ),
   HttpApiEndpoint.delete('revoke', '/storefront/v1/counterparties/:counterpartyId/invitations/:invitationId', {
     error: storefrontProblemSchemas,
     params: StorefrontCounterpartyInvitationParamsSchema,
     query: StorefrontCounterpartyInvitationQuerySchema,
-    success: StorefrontRemovedSuccessSchema,
+    success: StorefrontOwnerRemovedSuccessSchema,
   }),
 ] as const;
 
@@ -214,7 +241,7 @@ export const CounterpartyInvitationChannelApi = HttpApi.make('CounterpartyInvita
           action: 'create-counterparty-access-invitation',
           errorCodes: createCodes,
           permission: `${CUSTOMER_CONTEXT}.counterparty-access-invitation.create; Counterparty permission counterparty.access.manage for the Counterparty in the stated scope; only customer-delegable permissions; Customer Context then asks ${CONTACT_POINT_COUNTERPARTY_LINK} as the customer (Shell customer delegation, ADR-0035)`,
-          purpose: `Invites the person behind one e-mail Contact Point revision to the Counterparty with the stated permissions, Counterparty-wide or for this storefront. Answers \`201\` with \`Location\` and \`ETag\` of the invitation. A contact Party Registry does not tie to the Counterparty's company is refused as ACTION_INVALID_INPUT, revealing nothing about it.${unconfirmedDelivery}${ownerIdempotentRepeat}`,
+          purpose: `Invites the person behind one e-mail Contact Point revision to the Counterparty with the stated permissions, Counterparty-wide or for this storefront, until \`expiresAt\` (in the future; no maximum yet). Answers \`201\` with \`Location\` and \`ETag\` of the new invitation. When the Counterparty already has a pending invitation to the same contact revision, whatever its permissions, scope or storefront, nothing is created and that invitation is answered \`200\` \`ALREADY_PENDING\` with its \`Location\` and \`ETag\`; a new delivery or a revoke of it names its own scope. A contact Party Registry does not tie to the Counterparty's company, or an expiry that is not in the future, is refused as ACTION_INVALID_INPUT, revealing nothing about the contact.${unconfirmedDelivery}${ownerIdempotentRepeat}`,
         }),
         deliver: invitationChange({
           action: 'resend-counterparty-access-invitation',
@@ -225,7 +252,7 @@ export const CounterpartyInvitationChannelApi = HttpApi.make('CounterpartyInvita
         revoke: invitationChange({
           action: 'revoke-counterparty-access-invitation',
           errorCodes: versionedCodes,
-          permission: `${CUSTOMER_CONTEXT}.revoke-counterparty-access-invitation; Counterparty permission counterparty.access.manage for the Counterparty in the stated scope`,
+          permission: `${CUSTOMER_CONTEXT}.counterparty-access-invitation.revoke; Counterparty permission counterparty.access.manage for the Counterparty in the stated scope`,
           purpose: `Revokes a pending invitation to the Counterparty, against the revision in \`If-Match\`. An invitation already revoked answers the same \`204\`; a claimed or expired one is refused.${ownerIdempotentRepeat}`,
         }),
       }),

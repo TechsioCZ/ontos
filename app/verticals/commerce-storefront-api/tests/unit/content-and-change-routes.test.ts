@@ -603,7 +603,7 @@ describe('Counterparty invitation create', () => {
   );
 
   it.effect(
-    'answers the owner refusals: a foreign Counterparty, an untied contact, an unreachable Party Registry',
+    'answers the owner refusals: a foreign Counterparty, an untied contact, a past expiry, an unreachable Party Registry',
     () =>
       Effect.gen(function* refusals() {
         const cases = [
@@ -620,6 +620,23 @@ describe('Counterparty invitation create', () => {
           [
             // a contact Party Registry does not tie to the Counterparty's company, as the owner answers it
             ownerProblem('CreateCounterpartyAccessInvitationActionIneligibleProblem', 422, 'invitation_invalid'),
+            'ACTION_INVALID_INPUT',
+            422,
+          ],
+          [
+            // an expiry that is not in the future, refused by the owner before it writes: input, never unavailable
+            () =>
+              Response.json(
+                {
+                  _tag: 'CreateCounterpartyAccessInvitationActionIneligibleProblem',
+                  code: 'invitation_invalid',
+                  detail: 'An invitation must expire in the future',
+                  status: 422,
+                  title: 'refused',
+                  type: 'https://ontos.dev/problems/owner',
+                },
+                { headers: { 'content-type': 'application/problem+json' }, status: 422 },
+              ),
             'ACTION_INVALID_INPUT',
             422,
           ],

@@ -2896,6 +2896,59 @@
             "headers": {
               "ontos-channel": "B2B",
               "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-2"
+            },
+            "body": {
+              "contactPoint": {
+                "contactPointId": "55555555-5555-4555-8555-555555555555",
+                "revision": 2
+              },
+              "expiresAt": "2026-12-15T10:00:00.000Z",
+              "permissions": [
+                "counterparty.profile.read"
+              ],
+              "scope": "STOREFRONT"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "invitation": {
+                "createdAt": "2026-12-08T10:00:00.000Z",
+                "expiresAt": "2026-12-15T10:00:00.000Z",
+                "invitationId": "77777777-7777-4777-8777-777777777777",
+                "permissions": [
+                  "counterparty.profile.read",
+                  "counterparty.address_book.use"
+                ],
+                "revision": 1,
+                "scope": "COUNTERPARTY",
+                "state": "PENDING"
+              },
+              "notices": [
+                {
+                  "code": "INVITATION_DELIVERY_UNCONFIRMED",
+                  "component": "invitation",
+                  "messageKey": "storefront.invitation.deliveryUnconfirmed",
+                  "retryable": false,
+                  "severity": "warning"
+                }
+              ],
+              "outcome": "ALREADY_PENDING"
+            },
+            "headers": {
+              "etag": "\"1\"",
+              "location": "/commerce-storefront-api-api/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/invitations/77777777-7777-4777-8777-777777777777"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/invitations",
+            "headers": {
+              "ontos-channel": "B2B",
+              "x-correlation-id": "example-correlation-1",
               "idempotency-key": "example-intent-1"
             },
             "body": {

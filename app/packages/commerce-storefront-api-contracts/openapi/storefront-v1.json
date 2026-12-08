@@ -16824,6 +16824,558 @@
         ],
         "security": [],
         "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "invitation": {
+                      "type": "object",
+                      "properties": {
+                        "createdAt": {
+                          "type": "string",
+                          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+                        },
+                        "expiresAt": {
+                          "type": "string",
+                          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+                        },
+                        "invitationId": {
+                          "type": "string",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                          "format": "uuid"
+                        },
+                        "permissions": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "enum": [
+                              "counterparty.profile.read",
+                              "counterparty.purchase.prepare",
+                              "counterparty.purchase.submit",
+                              "counterparty.approval.decide",
+                              "counterparty.approval.request.manage",
+                              "counterparty.access.read",
+                              "counterparty.access.manage",
+                              "counterparty.settings.price_group.manage",
+                              "counterparty.settings.payment_terms.manage",
+                              "counterparty.address_book.use",
+                              "counterparty.address_book.manage",
+                              "counterparty.history.read_own",
+                              "counterparty.history.read_all",
+                              "counterparty.purchase_limit.manage",
+                              "counterparty.approval_hierarchy.manage"
+                            ]
+                          }
+                        },
+                        "revision": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 9007199254740991
+                        },
+                        "scope": {
+                          "type": "string",
+                          "enum": [
+                            "COUNTERPARTY",
+                            "STOREFRONT"
+                          ]
+                        },
+                        "state": {
+                          "type": "string",
+                          "enum": [
+                            "PENDING",
+                            "CLAIMING",
+                            "CLAIMED",
+                            "REVOKED",
+                            "EXPIRED"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "createdAt",
+                        "expiresAt",
+                        "invitationId",
+                        "permissions",
+                        "revision",
+                        "scope",
+                        "state"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "notices": {
+                      "type": "array",
+                      "items": {
+                        "anyOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "code": {
+                                "type": "string",
+                                "enum": [
+                                  "AVAILABILITY_INDETERMINATE"
+                                ]
+                              },
+                              "component": {
+                                "type": "string",
+                                "enum": [
+                                  "availability"
+                                ]
+                              },
+                              "messageKey": {
+                                "type": "string",
+                                "enum": [
+                                  "storefront.availability.indeterminate"
+                                ]
+                              },
+                              "retryable": {
+                                "type": "boolean",
+                                "enum": [
+                                  true
+                                ]
+                              },
+                              "severity": {
+                                "type": "string",
+                                "enum": [
+                                  "warning"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "code",
+                              "component",
+                              "messageKey",
+                              "retryable",
+                              "severity"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "code": {
+                                "type": "string",
+                                "enum": [
+                                  "INVITATION_DELIVERY_UNCONFIRMED"
+                                ]
+                              },
+                              "component": {
+                                "type": "string",
+                                "enum": [
+                                  "invitation"
+                                ]
+                              },
+                              "messageKey": {
+                                "type": "string",
+                                "enum": [
+                                  "storefront.invitation.deliveryUnconfirmed"
+                                ]
+                              },
+                              "retryable": {
+                                "type": "boolean",
+                                "enum": [
+                                  false
+                                ]
+                              },
+                              "severity": {
+                                "type": "string",
+                                "enum": [
+                                  "warning"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "code",
+                              "component",
+                              "messageKey",
+                              "retryable",
+                              "severity"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "code": {
+                                "type": "string",
+                                "enum": [
+                                  "OPTIONAL_CONTENT_UNAVAILABLE"
+                                ]
+                              },
+                              "component": {
+                                "type": "string",
+                                "enum": [
+                                  "content"
+                                ]
+                              },
+                              "messageKey": {
+                                "type": "string",
+                                "enum": [
+                                  "storefront.content.unavailable"
+                                ]
+                              },
+                              "retryable": {
+                                "type": "boolean",
+                                "enum": [
+                                  true
+                                ]
+                              },
+                              "severity": {
+                                "type": "string",
+                                "enum": [
+                                  "warning"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "code",
+                              "component",
+                              "messageKey",
+                              "retryable",
+                              "severity"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "code": {
+                                "type": "string",
+                                "enum": [
+                                  "PRICE_CONFIGURATION_ERROR"
+                                ]
+                              },
+                              "component": {
+                                "type": "string",
+                                "enum": [
+                                  "price"
+                                ]
+                              },
+                              "messageKey": {
+                                "type": "string",
+                                "enum": [
+                                  "storefront.price.configurationError"
+                                ]
+                              },
+                              "retryable": {
+                                "type": "boolean",
+                                "enum": [
+                                  false
+                                ]
+                              },
+                              "severity": {
+                                "type": "string",
+                                "enum": [
+                                  "warning"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "code",
+                              "component",
+                              "messageKey",
+                              "retryable",
+                              "severity"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "code": {
+                                "type": "string",
+                                "enum": [
+                                  "PRICE_CONTEXT_CONFLICT"
+                                ]
+                              },
+                              "component": {
+                                "type": "string",
+                                "enum": [
+                                  "price"
+                                ]
+                              },
+                              "messageKey": {
+                                "type": "string",
+                                "enum": [
+                                  "storefront.price.contextConflict"
+                                ]
+                              },
+                              "retryable": {
+                                "type": "boolean",
+                                "enum": [
+                                  false
+                                ]
+                              },
+                              "severity": {
+                                "type": "string",
+                                "enum": [
+                                  "warning"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "code",
+                              "component",
+                              "messageKey",
+                              "retryable",
+                              "severity"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "code": {
+                                "type": "string",
+                                "enum": [
+                                  "PRICE_NOT_APPLICABLE"
+                                ]
+                              },
+                              "component": {
+                                "type": "string",
+                                "enum": [
+                                  "price"
+                                ]
+                              },
+                              "messageKey": {
+                                "type": "string",
+                                "enum": [
+                                  "storefront.price.notApplicable"
+                                ]
+                              },
+                              "retryable": {
+                                "type": "boolean",
+                                "enum": [
+                                  false
+                                ]
+                              },
+                              "severity": {
+                                "type": "string",
+                                "enum": [
+                                  "info"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "code",
+                              "component",
+                              "messageKey",
+                              "retryable",
+                              "severity"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "code": {
+                                "type": "string",
+                                "enum": [
+                                  "PRICE_STALE"
+                                ]
+                              },
+                              "component": {
+                                "type": "string",
+                                "enum": [
+                                  "price"
+                                ]
+                              },
+                              "messageKey": {
+                                "type": "string",
+                                "enum": [
+                                  "storefront.price.stale"
+                                ]
+                              },
+                              "retryable": {
+                                "type": "boolean",
+                                "enum": [
+                                  true
+                                ]
+                              },
+                              "severity": {
+                                "type": "string",
+                                "enum": [
+                                  "warning"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "code",
+                              "component",
+                              "messageKey",
+                              "retryable",
+                              "severity"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "code": {
+                                "type": "string",
+                                "enum": [
+                                  "PRICE_TEMPORARILY_UNAVAILABLE"
+                                ]
+                              },
+                              "component": {
+                                "type": "string",
+                                "enum": [
+                                  "price"
+                                ]
+                              },
+                              "messageKey": {
+                                "type": "string",
+                                "enum": [
+                                  "storefront.price.temporarilyUnavailable"
+                                ]
+                              },
+                              "retryable": {
+                                "type": "boolean",
+                                "enum": [
+                                  true
+                                ]
+                              },
+                              "severity": {
+                                "type": "string",
+                                "enum": [
+                                  "warning"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "code",
+                              "component",
+                              "messageKey",
+                              "retryable",
+                              "severity"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "code": {
+                                "type": "string",
+                                "enum": [
+                                  "PRODUCT_NOT_AVAILABLE"
+                                ]
+                              },
+                              "component": {
+                                "type": "string",
+                                "enum": [
+                                  "availability"
+                                ]
+                              },
+                              "messageKey": {
+                                "type": "string",
+                                "enum": [
+                                  "storefront.availability.notAvailable"
+                                ]
+                              },
+                              "retryable": {
+                                "type": "boolean",
+                                "enum": [
+                                  false
+                                ]
+                              },
+                              "severity": {
+                                "type": "string",
+                                "enum": [
+                                  "info"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "code",
+                              "component",
+                              "messageKey",
+                              "retryable",
+                              "severity"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "code": {
+                                "type": "string",
+                                "enum": [
+                                  "PRODUCT_TRANSLATION_MISSING"
+                                ]
+                              },
+                              "component": {
+                                "type": "string",
+                                "enum": [
+                                  "translation"
+                                ]
+                              },
+                              "messageKey": {
+                                "type": "string",
+                                "enum": [
+                                  "storefront.product.translationMissing"
+                                ]
+                              },
+                              "retryable": {
+                                "type": "boolean",
+                                "enum": [
+                                  false
+                                ]
+                              },
+                              "severity": {
+                                "type": "string",
+                                "enum": [
+                                  "info"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "code",
+                              "component",
+                              "messageKey",
+                              "retryable",
+                              "severity"
+                            ],
+                            "additionalProperties": false
+                          }
+                        ]
+                      },
+                      "maxItems": 10
+                    },
+                    "outcome": {
+                      "type": "string",
+                      "enum": [
+                        "ALREADY_PENDING"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "invitation",
+                    "notices",
+                    "outcome"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "headers": {
+              "etag": {
+                "schema": {
+                  "type": "string",
+                  "pattern": "^\"(?:0|[1-9]\\d{0,15})\"$"
+                },
+                "required": false
+              },
+              "location": {
+                "schema": {
+                  "type": "string",
+                  "maxLength": 2048,
+                  "pattern": "^\\/(?!\\/)[\\w~.%/:@!$&'()*+,;=-]*$"
+                },
+                "required": true
+              }
+            }
+          },
           "201": {
             "description": "Success",
             "content": {
@@ -17345,8 +17897,7 @@
                     "outcome": {
                       "type": "string",
                       "enum": [
-                        "CREATED",
-                        "ALREADY_PENDING"
+                        "CREATED"
                       ]
                     }
                   },
@@ -17360,15 +17911,6 @@
               }
             },
             "headers": {
-              "idempotent-replayed": {
-                "schema": {
-                  "type": "string",
-                  "enum": [
-                    "true"
-                  ]
-                },
-                "required": false
-              },
               "etag": {
                 "schema": {
                   "type": "string",
@@ -17548,7 +18090,7 @@
             }
           }
         },
-        "description": "Invites the person behind one e-mail Contact Point revision to the Counterparty with the stated permissions, Counterparty-wide or for this storefront. Answers `201` with `Location` and `ETag` of the invitation. A contact Party Registry does not tie to the Counterparty's company is refused as ACTION_INVALID_INPUT, revealing nothing about it. The answer carries the INVITATION_DELIVERY_UNCONFIRMED notice: delivery state comes only from the owner, and no owner answer confirms one yet. The invitation secret is never in the answer. A repeat with the same Idempotency-Key and body is answered by the owner Action from its saved reply (or ACTION_ALREADY_COMMITTED once that is gone), never sent twice; the same key with another body is ACTION_IDEMPOTENCY_CONFLICT. No change record covers invitations, so the answer carries no `Idempotent-Replayed`.",
+        "description": "Invites the person behind one e-mail Contact Point revision to the Counterparty with the stated permissions, Counterparty-wide or for this storefront, until `expiresAt` (in the future; no maximum yet). Answers `201` with `Location` and `ETag` of the new invitation. When the Counterparty already has a pending invitation to the same contact revision, whatever its permissions, scope or storefront, nothing is created and that invitation is answered `200` `ALREADY_PENDING` with its `Location` and `ETag`; a new delivery or a revoke of it names its own scope. A contact Party Registry does not tie to the Counterparty's company, or an expiry that is not in the future, is refused as ACTION_INVALID_INPUT, revealing nothing about the contact. The answer carries the INVITATION_DELIVERY_UNCONFIRMED notice: delivery state comes only from the owner, and no owner answer confirms one yet. The invitation secret is never in the answer. A repeat with the same Idempotency-Key and body is answered by the owner Action from its saved reply (or ACTION_ALREADY_COMMITTED once that is gone), never sent twice; the same key with another body is ACTION_IDEMPOTENCY_CONFLICT. No change record covers invitations, so the answer carries no `Idempotent-Replayed`.",
         "requestBody": {
           "content": {
             "application/json": {
@@ -18273,15 +18815,6 @@
               }
             },
             "headers": {
-              "idempotent-replayed": {
-                "schema": {
-                  "type": "string",
-                  "enum": [
-                    "true"
-                  ]
-                },
-                "required": false
-              },
               "etag": {
                 "schema": {
                   "type": "string",
@@ -18577,18 +19110,7 @@
         "security": [],
         "responses": {
           "204": {
-            "description": "<No Content>",
-            "headers": {
-              "idempotent-replayed": {
-                "schema": {
-                  "type": "string",
-                  "enum": [
-                    "true"
-                  ]
-                },
-                "required": false
-              }
-            }
+            "description": "<No Content>"
           },
           "400": {
             "description": "StorefrontInvalidRequestProblem",
@@ -18822,7 +19344,7 @@
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.customer-context.revoke-counterparty-access-invitation"
         ],
-        "x-ontos-permission": "commerce.customer-context.revoke-counterparty-access-invitation; Counterparty permission counterparty.access.manage for the Counterparty in the stated scope"
+        "x-ontos-permission": "commerce.customer-context.counterparty-access-invitation.revoke; Counterparty permission counterparty.access.manage for the Counterparty in the stated scope"
       }
     },
     "/storefront/v1/retail-profiles/{profileId}/payment-term-preference": {

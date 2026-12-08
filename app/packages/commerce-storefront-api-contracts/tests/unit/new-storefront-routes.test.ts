@@ -1,5 +1,6 @@
 import { Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
+import { OpenApi } from 'effect/http-api';
 
 import { readStorefrontEndpoints } from '../../src/annotations.ts';
 import { StorefrontContentReadQuerySchema } from '../../src/contents.ts';
@@ -83,6 +84,16 @@ describe('Content, invitation and payment term preference routes', () => {
     ]) {
       expect(Schema.is(StorefrontCounterpartyInvitationCreateRequestSchema)(refused)).toBe(false);
     }
+    // Each change names the Customer Context capability that runs it.
+    for (const [operationId, capability] of [
+      ['counterparty-invitation.create', 'create'],
+      ['counterparty-invitation.deliver', 'resend'],
+      ['counterparty-invitation.revoke', 'revoke'],
+    ] as const) {
+      expect(routeOf(operationId)?.annotations.permission).toMatch(
+        new RegExp(`^commerce\\.customer-context\\.counterparty-access-invitation\\.${capability};`, 'u'),
+      );
+    }
     const answered = Object.keys(StorefrontCounterpartyInvitationSchema.fields);
     for (const forbidden of ['claimProof', 'deliveryReference', 'invitedBy', 'reason', 'claimant']) {
       expect(answered).not.toContain(forbidden);
@@ -123,5 +134,33 @@ describe('Content, invitation and payment term preference routes', () => {
         variantId: id,
       }),
     ).toBe(true);
+  });
+});
+
+const headersOf = (response: OpenApi.OpenApiSpecResponse | undefined) =>
+  Object.keys(response?.headers ?? {}).toSorted();
+
+describe('Counterparty invitation answers', () => {
+  const { paths } = OpenApi.fromApi(StorefrontApi);
+  const invitations = paths['/storefront/v1/counterparties/{counterpartyId}/invitations'];
+  const invitation = paths['/storefront/v1/counterparties/{counterpartyId}/invitations/{invitationId}'];
+  const deliveries = paths['/storefront/v1/counterparties/{counterpartyId}/invitations/{invitationId}/deliveries'];
+
+  it('answers a create 201, and 200 when a pending invitation to the contact already exists', () => {
+    expect(Object.keys(invitations?.post?.responses ?? {})).toEqual(expect.arrayContaining(['200', '201']));
+    expect(Object.keys(deliveries?.post?.responses ?? {})).toContain('201');
+    expect(Object.keys(deliveries?.post?.responses ?? {})).not.toContain('200');
+  });
+
+  it('declares no Idempotent-Replayed: the owner Action answers a repeat itself', () => {
+    for (const response of [
+      invitations?.post?.responses['201'],
+      invitations?.post?.responses['200'],
+      deliveries?.post?.responses['201'],
+      invitation?.delete?.responses['204'],
+    ]) {
+      expect(response).toBeDefined();
+      expect(headersOf(response)).not.toContain('idempotent-replayed');
+    }
   });
 });

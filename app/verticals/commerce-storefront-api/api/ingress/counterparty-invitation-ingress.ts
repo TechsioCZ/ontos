@@ -5,13 +5,14 @@ import type { StorefrontChangeChannelContext } from '@app/commerce-storefront-ap
 import type {
   StorefrontCounterpartyInvitation,
   StorefrontCounterpartyInvitationCreateRequest,
+  StorefrontCounterpartyInvitationCreateResponse,
   StorefrontCounterpartyInvitationParams,
   StorefrontCounterpartyInvitationQuery,
   StorefrontCounterpartyInvitationsParams,
 } from '@app/commerce-storefront-api-contracts/counterparty-invitation';
 import { defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
-import { Effect } from 'effect';
+import { Effect, Match } from 'effect';
 
 import { commerceStorefrontApiApi } from '../../shared/api.ts';
 import { CHANGE_REASON } from './address-book-changes.ts';
@@ -129,9 +130,22 @@ export const answerCreate = Effect.fn('CounterpartyInvitationIngress.create')(fu
     'invitation',
   );
   const projected = projectInvitation(invitation);
-  return answerCreated(
-    { invitation: projected, notices: DELIVERY_NOTICES, outcome },
-    { location: invitationLocation(params.counterpartyId, projected.invitationId), revision: projected.revision },
+  const located = {
+    location: invitationLocation(params.counterpartyId, projected.invitationId),
+    revision: projected.revision,
+  };
+  const body: StorefrontCounterpartyInvitationCreateResponse = {
+    invitation: projected,
+    notices: DELIVERY_NOTICES,
+    outcome,
+  };
+  // The definition answers `CREATED` as `201` and `ALREADY_PENDING` (a pending invitation to the same contact, answered
+  // as it is, nothing created) as `200`: each is its own declared answer.
+  return Match.value(body).pipe(
+    Match.discriminatorsExhaustive('outcome')({
+      ALREADY_PENDING: (existing) => answerCreated(existing, located),
+      CREATED: (created) => answerCreated(created, located),
+    }),
   );
 });
 

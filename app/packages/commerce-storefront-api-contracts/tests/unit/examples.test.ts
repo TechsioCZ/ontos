@@ -3,7 +3,7 @@ import {
   StorefrontClientTokenRequestSchema,
   StorefrontClientTokenResponseSchema,
 } from '@app/shared-contracts/storefront-client-token';
-import { Effect, Schema } from 'effect';
+import { Effect, Exit, Schema } from 'effect';
 import { HttpApiSchema, OpenApi } from 'effect/http-api';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -28,7 +28,8 @@ const inventory = new Map(definition.map((endpoint) => [endpoint.operationId, en
 
 /** The success status each operation documents, as the derived OpenAPI states it. */
 const methods = ['delete', 'get', 'patch', 'post', 'put'] as const;
-const successStatus = new Map(
+/** The success statuses each route documents: one, or `201` and `200` for a create that can find what exists. */
+const successStatuses = new Map(
   Object.values(OpenApi.fromApi(StorefrontApi).paths).flatMap((item) =>
     methods.flatMap((method) => {
       const operation = item[method];
@@ -39,7 +40,7 @@ const successStatus = new Map(
               operation.operationId,
               Object.keys(operation.responses)
                 .map(Number)
-                .find((status) => status < 400),
+                .filter((status) => status < 400),
             ] as const,
           ];
     }),
@@ -137,16 +138,36 @@ const checkRequest = Effect.fnUntraced(function* checkRequest(routeKey: string, 
   return channels.includes(headers['ontos-channel'] ?? '');
 });
 
+/** The body a success declares, inside its headers where it has them. */
+const bodyOf = (schema: Schema.Top) => (HttpApiSchema.isWithHeaders(schema) ? schema.schema : schema);
+
 /**
- * A success answers the declared status with the declared body, and the declared headers (`ETag`, `Location`,
+ * A success answers a declared status with the body declared for it, and the declared headers (`ETag`, `Location`,
  * `Idempotent-Replayed`) where the route has them; a `204` has no body.
  */
 const checkSuccess = Effect.fnUntraced(function* checkSuccess(
   routeKey: string,
-  declared: Schema.Top,
+  successes: readonly Schema.Top[],
   response: typeof Exchange.Type.response,
 ) {
-  expect(response.status).toBe(successStatus.get(routeKey));
+  expect(successStatuses.get(routeKey)).toContain(response.status);
+  // A route with two successes (an invitation create: 201 CREATED, 200 ALREADY_PENDING) tells them apart by the body.
+  const matching: Schema.Top[] = [];
+  for (const schema of successes) {
+    const body = bodyOf(schema);
+    const fits = HttpApiSchema.isNoContent(body.ast)
+      ? response.body === undefined
+      : Exit.isSuccess(yield* Effect.exit(exactly(body, response.body ?? null)));
+    if (fits) {
+      matching.push(schema);
+    }
+  }
+  const [declared, ...others] = matching;
+  expect(declared).toBeDefined();
+  expect(others).toStrictEqual([]);
+  if (declared === undefined) {
+    return;
+  }
   if (!HttpApiSchema.isWithHeaders(declared)) {
     expect(response.headers).toBeUndefined();
     yield* exactly(declared, response.body ?? null);
@@ -205,12 +226,10 @@ describe('Commerce Storefront published examples', () => {
         const channelRefused = exchange.response.body?.['code'] === 'STOREFRONT_CHANNEL_FORBIDDEN';
         expect(admitted).toBe(!channelRefused);
       }
-      const [success] = inventory.get(routeKey)?.schemas.successes ?? [];
-      expect(success).toBeDefined();
+      const declared = inventory.get(routeKey)?.schemas.successes ?? [];
+      expect(declared.length).toBeGreaterThan(0);
       for (const { response } of successes) {
-        if (success !== undefined) {
-          yield* checkSuccess(routeKey, success, response);
-        }
+        yield* checkSuccess(routeKey, declared, response);
       }
       for (const exchange of refusals) {
         yield* checkRefusal(routeKey, exchange);

@@ -7,12 +7,15 @@ import { storefrontBodyMethods, storefrontMethodCarriesBody } from '../../src/ch
 import {
   StorefrontEntityTagSchema,
   StorefrontLocationSchema,
+  StorefrontOwnerRemovedSuccessSchema,
   StorefrontRemovedSuccessSchema,
   StorefrontVersionedChangeRequestHeadersSchema,
   storefrontChangeMethods,
   storefrontChangedSuccess,
   storefrontCreatedSuccess,
   storefrontHeaderNames,
+  storefrontOwnerCreatedSuccess,
+  storefrontOwnerExistingSuccess,
   storefrontResponseHeaderNames,
   storefrontVersionedReadSuccess,
 } from '../../src/request-headers.ts';
@@ -193,5 +196,77 @@ describe('Commerce Storefront change answers', () => {
     expect(headersOf(paths['/things']?.post?.responses['201'])).toEqual(['etag', 'idempotent-replayed', 'location']);
     expect(headersOf(paths['/things/:id']?.patch?.responses['200'])).toEqual(['etag', 'idempotent-replayed']);
     expect(headersOf(paths['/things/:id']?.delete?.responses['204'])).toEqual(['idempotent-replayed']);
+  });
+});
+
+/*
+ * A change whose owner Action answers a repeat itself (Counterparty invitations): never `Idempotent-Replayed`, and a
+ * create that created nothing (`ALREADY_PENDING`) is `200` with the existing resource's `Location`, not `201`.
+ */
+const Outcome = (outcome: string) => Schema.Struct({ id: Schema.String, outcome: Schema.Literal(outcome) });
+
+const ownerApi = HttpApi.make('OwnerIdempotentProbe').add(
+  HttpApiGroup.make('things')
+    .add(
+      HttpApiEndpoint.post('create', '/things', {
+        success: [
+          storefrontOwnerCreatedSuccess(Outcome('CREATED')),
+          storefrontOwnerExistingSuccess(Outcome('PENDING')),
+        ],
+      }),
+    )
+    .add(HttpApiEndpoint.delete('remove', '/things/:id', { success: StorefrontOwnerRemovedSuccessSchema })),
+);
+
+const ownerHandlers = (outcome: 'CREATED' | 'PENDING') =>
+  HttpApiBuilder.group(ownerApi, 'things', (builder) =>
+    builder
+      .handle('create', () =>
+        Effect.succeed(
+          HttpApiSchema.withHeaders({
+            body: { id: 't-1', outcome },
+            headers: { etag: 1, location: '/storefront/v1/things/t-1' },
+          }),
+        ),
+      )
+      .handle('remove', () => Effect.void.pipe(Effect.map((body) => HttpApiSchema.withHeaders({ body, headers: {} })))),
+  );
+
+const serveOwner = (outcome: 'CREATED' | 'PENDING') =>
+  Effect.acquireRelease(
+    Effect.sync(() =>
+      HttpRouter.toWebHandler(
+        HttpApiBuilder.layer(ownerApi).pipe(
+          Layer.provide(ownerHandlers(outcome)),
+          Layer.provide(HttpServer.layerServices),
+        ),
+        { disableLogger: true },
+      ),
+    ),
+    (server) => Effect.promise(() => server.dispose()),
+  );
+
+describe('Commerce Storefront owner-idempotent change answers', () => {
+  it.effect('answers 201 for what was created, 200 for what already existed, both with Location', () =>
+    Effect.gen(function* ownerAnswers() {
+      const created = yield* send(yield* serveOwner('CREATED'), 'POST', '/things');
+      expect(created).toEqual({
+        body: '{"id":"t-1","outcome":"CREATED"}',
+        etag: '"1"',
+        location: '/storefront/v1/things/t-1',
+        replayed: null,
+        status: 201,
+      });
+      const existing = yield* send(yield* serveOwner('PENDING'), 'POST', '/things');
+      expect(existing).toEqual({ ...created, body: '{"id":"t-1","outcome":"PENDING"}', status: 200 });
+      expect((yield* send(yield* serveOwner('CREATED'), 'DELETE', '/things/t-1')).status).toBe(204);
+    }).pipe(Effect.scoped),
+  );
+
+  it('declares no Idempotent-Replayed on any of them', () => {
+    const { paths } = OpenApi.fromApi(ownerApi);
+    expect(headersOf(paths['/things']?.post?.responses['201'])).toEqual(['etag', 'location']);
+    expect(headersOf(paths['/things']?.post?.responses['200'])).toEqual(['etag', 'location']);
+    expect(headersOf(paths['/things/:id']?.delete?.responses['204'])).toEqual([]);
   });
 });
