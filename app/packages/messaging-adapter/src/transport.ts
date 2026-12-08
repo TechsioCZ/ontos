@@ -10,7 +10,7 @@ import type {
 } from '@app/communications-contracts/prepared-submission';
 import { makeResendEmailDelivery, RESEND_EMAILS_ENDPOINT } from '@app/email-delivery/resend';
 import type { EmailDeliveryMessage, EmailDeliveryServiceContract } from '@app/email-delivery/server';
-import { Cause, Effect, Exit, Option, Redacted } from 'effect';
+import { Cause, Duration, Effect, Exit, Option, Redacted } from 'effect';
 import { HttpClient } from 'effect/http';
 
 import type { ProviderConfiguration, ProviderSender } from './configuration.ts';
@@ -28,15 +28,24 @@ import { providerReferenceOf } from './provider-reference.ts';
 const providerStatusOf = (status: number | undefined) =>
   status !== undefined && status >= 100 && status <= 599 ? { providerStatus: status } : {};
 
+/**
+ * The bound of one submission request when the sender states none: the adapter states it and hands it to the email transport
+ * itself, so the timeout the caller plans with is the one the request is held to.
+ */
+const SUBMISSION_TIMEOUT: Duration.Input = '10 seconds';
+
 /** The sender of one Tenant with the email transport built for exactly its account. */
 interface Transport {
+  readonly callTimeoutMs: number;
   readonly send: EmailDeliveryServiceContract['send'];
   readonly sender: ProviderSender;
 }
 
 const transportOf = Effect.fnUntraced(function* transport([tenant, sender]: readonly [string, ProviderSender]) {
-  const { send } = yield* makeResendEmailDelivery(sender.delivery);
-  return [tenant, { send, sender } satisfies Transport] as const;
+  const timeout = sender.delivery.timeout ?? SUBMISSION_TIMEOUT;
+  const { send } = yield* makeResendEmailDelivery({ ...sender.delivery, timeout });
+  const callTimeoutMs = Duration.toMillis(Duration.fromInputUnsafe(timeout));
+  return [tenant, { callTimeoutMs, send, sender } satisfies Transport] as const;
 });
 
 /** Only the declared fields of the published result: nothing of a receipt or an error is ever spread into it. */
@@ -133,7 +142,7 @@ const emailOf = (
 const sameCall = (left: CallAuthorization, right: CallAuthorization) =>
   left.tenantId === right.tenantId && left.intentId === right.intentId && left.attemptId === right.attemptId;
 
-const boundTo = (message: PreparedSubmission, { send, sender }: Transport): BindResult => {
+const boundTo = (message: PreparedSubmission, { callTimeoutMs, send, sender }: Transport): BindResult => {
   const { accountRef, configurationRef, delivery, digestKey, environment, providerKey } = sender;
   const tags = tagsOf(message);
   const binding: ProviderBinding = {
@@ -152,6 +161,7 @@ const boundTo = (message: PreparedSubmission, { send, sender }: Transport): Bind
   };
   return {
     binding,
+    callTimeoutMs,
     kind: 'BOUND',
     submit: (authorization) =>
       sameCall(authorization, message)

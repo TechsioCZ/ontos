@@ -185,10 +185,10 @@ describe('a stalled owner (#1656 AC3: a stale worker never starts a call)', () =
         expect(yield* Effect.flip(requireRedeliveryWhenRetryDue(late))).toEqual(
           new CallNotAuthorizedRetryDue({ intentId }),
         );
-        // the owner wakes with the whole message in hand: its attempt is closed, so it touches nothing and calls nothing
+        // the owner wakes with the whole message in hand: no time is left and its attempt is closed, so nothing is called
         yield* stall.release;
         const woke = yield* Fiber.join(stalled);
-        expect(woke.kind).toBe('HISTORY_MOVED');
+        expect(woke).toMatchObject({ evidence: { outcome: refusedEvidence }, followUp: 'CALL_DUE' });
         expect(handoff.calls).toEqual([]);
         expect(yield* permitsOf(world, intentId)).toEqual([]);
         expect(yield* statesOf(world, intentId)).toEqual(['NOT_ATTEMPTED']);

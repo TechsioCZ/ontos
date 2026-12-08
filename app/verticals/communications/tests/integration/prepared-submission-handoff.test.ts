@@ -46,6 +46,7 @@ import { scopedIn } from '../support/history-world.ts';
 import type { World } from '../support/history-world.ts';
 import {
   communicationRequest,
+  DOUBLE_CALL_TIMEOUT_MS,
   faithfulReleaseOf,
   handoffDouble,
   handoffResultOf,
@@ -282,6 +283,7 @@ const answeringFor = (other: Partial<CallAuthorization>) => {
     bind: (message) =>
       Effect.succeed({
         binding: providerBindingOf(message),
+        callTimeoutMs: DOUBLE_CALL_TIMEOUT_MS,
         kind: 'BOUND',
         submit: (authorization: CallAuthorization) =>
           Effect.sync(() => {
