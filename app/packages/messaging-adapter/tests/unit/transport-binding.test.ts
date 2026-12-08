@@ -343,3 +343,12 @@ describe('the one authorized call (#1638, #1643)', () => {
     }),
   );
 });
+
+describe('the bound message declares how long its one request may take (#1605)', () => {
+  it.effect('the declared timeout is the one the request is held to', () =>
+    Effect.gen(function* declared() {
+      const bound = yield* boundOf(providerDouble());
+      expect(bound.callTimeoutMs).toBe(10_000);
+    }),
+  );
+});

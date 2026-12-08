@@ -44,6 +44,7 @@ import { historyOf } from '../support/history-world.ts';
 import type { World } from '../support/history-world.ts';
 import {
   communicationRequest,
+  DOUBLE_CALL_TIMEOUT_MS,
   faithfulReleaseOf,
   handoffResultOf,
   originalRecipient,
@@ -186,6 +187,7 @@ const adapter = (
       ((message) =>
         Effect.succeed({
           binding: providerBindingOf(message),
+          callTimeoutMs: DOUBLE_CALL_TIMEOUT_MS,
           kind: 'BOUND',
           submit: () =>
             Effect.suspend(() => {

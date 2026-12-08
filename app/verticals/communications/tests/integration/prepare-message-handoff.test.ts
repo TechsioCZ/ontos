@@ -43,6 +43,7 @@ import { historyOf } from '../support/history-world.ts';
 import { companyA, domainFor, fictionalDraft, fixtureTemplateTypes } from '../support/template-fixtures.ts';
 import {
   communicationRequest,
+  DOUBLE_CALL_TIMEOUT_MS,
   handoffDouble,
   handoffResultOf,
   originalRecipient,
@@ -282,6 +283,7 @@ describe('Pre-handoff step of a Message Intent (#1401)', () => {
             bind: (message) =>
               Effect.succeed({
                 binding: providerBindingOf(message),
+                callTimeoutMs: DOUBLE_CALL_TIMEOUT_MS,
                 kind: 'BOUND',
                 submit: () =>
                   Effect.sync(() => {

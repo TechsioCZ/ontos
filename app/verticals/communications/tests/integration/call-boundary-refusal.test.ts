@@ -295,7 +295,7 @@ const linesOf = (logs: readonly string[], code: string) => logs.filter((line) =>
 
 describe('a refused call says why, in one closed line (#1656 L3)', () => {
   it.live.each([
-    ['WINDOW_CLOSED', 0],
+    ['NO_TIME_LEFT', 0],
     ['PERMIT_NOT_CONFIRMED', 30_000],
   ] as const)('%s', ([refusal, callLeaseMs]) =>
     Effect.gen(function* said() {

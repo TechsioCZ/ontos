@@ -1169,6 +1169,13 @@ const finishAttempt = Effect.fn('Communications.finishAttempt')(function* finish
 /** The attempt whose call is being decided. */
 type BoundAttempt = Extract<Prepared, { readonly kind: 'BOUND' }>;
 
+/**
+ * Whether `remainingMs` leaves the call the whole time its transport may take (#1605, #1656 GOLD F5). Less would end the call
+ * as a timeout, an unknown effect that may never be resolved, where refusing it is a proven non-submission.
+ */
+const coversCall = ({ bound }: BoundAttempt, remainingMs: number) =>
+  remainingMs > 0 && remainingMs >= bound.callTimeoutMs;
+
 /** The call may be made until the deadline, or nothing is called and this is what the step ends with. */
 type CallPermit =
   | { readonly deadlineMs: number; readonly kind: 'CALL' }
@@ -1238,6 +1245,10 @@ const authorizeCall = Effect.fn('Communications.authorizeCall')(function* author
   }
   // read before the permit is asked, so the time the database states is never counted from later than it measured it
   const askedAtMs = yield* Clock.currentTimeMillis;
+  // a call that cannot get the time the transport bounds it by would only manufacture an unknown effect: no permit is taken
+  if (!coversCall(attempt, leaseDeadlineMs - askedAtMs)) {
+    return endingWith(yield* refuseCall(invoker, attempt, { intentId, refusal: 'NO_TIME_LEFT' }));
+  }
   const rows = yield* invoker
     .invoke(workerAuthorizeCallRoutine, [intentId, attempt.attemptId, leaseMs])
     .pipe(Effect.mapError((cause) => storeUnavailable('The call could not be authorized', cause)));
@@ -1649,9 +1660,9 @@ const permitAndSubmit = Effect.fnUntraced(function* permitThenSubmit(attempt: Bo
   if (permit.kind === 'END') {
     return permit.processing;
   }
-  // the permit transaction and its commit took time too: with none left, nothing is called
+  // the permit transaction and its commit took time too: with less left than the call may take, nothing is called
   const remainingMs = permit.deadlineMs - (yield* Clock.currentTimeMillis);
-  if (remainingMs <= 0) {
+  if (!coversCall(attempt, remainingMs)) {
     return yield* scoped((invoker) => refuseCall(invoker, attempt, { intentId, refusal: 'NO_TIME_LEFT' }));
   }
   const finished = yield* submitAndRecord(attempt, scoped, { intentId, remainingMs });

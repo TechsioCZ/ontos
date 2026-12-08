@@ -264,8 +264,13 @@ const boundSnapshot = (bound: BindResult): Effect.Effect<BindResult> => {
   }
   return decodeBinding(bound.binding).pipe(
     Effect.orDie,
-    // called on the adapter's own object, whatever it is
-    Effect.map((binding) => ({ binding, kind: bound.kind, submit: (call: CallAuthorization) => bound.submit(call) })),
+    // called on the adapter's own object, whatever it is; a timeout that is no number never covers a call (fail closed)
+    Effect.map((binding) => ({
+      binding,
+      callTimeoutMs: bound.callTimeoutMs,
+      kind: bound.kind,
+      submit: (call: CallAuthorization) => bound.submit(call),
+    })),
   );
 };
 
