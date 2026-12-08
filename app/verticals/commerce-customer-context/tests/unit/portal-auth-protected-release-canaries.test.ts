@@ -20,6 +20,8 @@ import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 import { inspect } from 'node:util';
 
+import { ledgerProbeOver } from '../../api/portal-auth/provider/communications-ledger-probe.ts';
+import { CommercePortalAuthRecoveryUnavailable } from '../../api/portal-auth/provider/recovery/unavailable.ts';
 import { withSafeCause } from '../../api/portal-auth/provider/safe-failure.ts';
 import { PortalAuthIssuanceRefSchema } from '../../shared/portal-auth-communications.ts';
 import { portalAuthProtectedReleaseAnswer } from '../../src/api/portal-auth-protected-release.read.ts';
@@ -30,6 +32,7 @@ import {
   CommercePortalAuthProtectedHandoff,
   protectedHandoffLayer,
 } from '../../src/portal-auth/communications/protected-handoff.ts';
+import type { IssuanceLedgerProbe } from '../../src/portal-auth/communications/protected-handoff.ts';
 import { portalAuthCommunicationRequest } from '../../src/portal-auth/communications/request.ts';
 import {
   communicationStoreLayers,
@@ -41,8 +44,9 @@ import type { CommunicationStoreDouble } from '../support/portal-auth-communicat
 /**
  * T3-18: leak canaries on every failure path of Auth's protected release. The issuance carries a marked link, its marker token,
  * a marked ledger token and a marked address; whatever the release answers on an unsealable value, an expired issuance, a
- * refusal or a store failure, none of them may appear in a log line, an error (with every cause it keeps), a span, a stored
- * row or the problem the Read renders. The store is the labelled double; a store failure is built exactly as the PostgreSQL
+ * refusal, a ledger probe answering other than CURRENT, a store failure (including the content pin), a failing ledger read, a
+ * crashing sealer or any other defect carrying them, none of them may appear in a log line, an error (with every cause it
+ * keeps, hidden ones too), a span, a stored row or the problem the Read renders. The store is the labelled double; a store failure is built exactly as the PostgreSQL
  * store builds one (`withSafeCause` over a driver error that echoes its parameters). Every value is FICTIONAL.
  */
 
@@ -77,6 +81,20 @@ const echoingDriverFailure = () =>
   withSafeCause(
     new PortalAuthIssuanceStateUnavailable({ flow: 'stored-issuance' }),
     Object.assign(new Error(`insert failed: params [${CANARIES.join(', ')}]`), { parameters: [...CANARIES] }),
+  );
+
+/** An error that carries every canary in its message, its own properties and its cause: a crashing library's error. */
+const canaryError = () =>
+  Object.assign(new Error(`crashed on ${CANARIES.join(' ')}`, { cause: new Error(`inner ${CANARIES.join(' ')}`) }), {
+    held: [...CANARIES],
+  });
+
+/** A recovery-store read that fails with the material it was asked about, in its reason and its cause. */
+const echoingLedgerRead = () =>
+  Effect.fail(
+    Object.assign(new CommercePortalAuthRecoveryUnavailable({ operation: 'ledger', reason: CANARIES.join(' ') }), {
+      cause: canaryError(),
+    }),
   );
 
 /** Everything an operator or a stored row could ever see of one run, as text. */
@@ -116,11 +134,27 @@ const expectNoCanary = (where: string, text: string) => {
  * Runs one release over `store` the way the host runs the Read: every span is recorded, and a failure is logged with its whole
  * cause as the host's error log does. Answers the exit and everything observed.
  */
+interface Collaborators {
+  /** Auth's ledger probe; CURRENT unless a test says otherwise. */
+  readonly probe?: IssuanceLedgerProbe;
+}
+
+/**
+ * Core's outer governed-read HTTP seam (`core-runtime/src/http/governed-read.ts`): a defect is never converted inside Auth
+ * (repository rule A4/A6), it reaches this one seam, which logs only a fixed line with the correlation and renders the internal
+ * problem. Any other failure is logged here with its whole cause, the most talkative host there could be.
+ */
+const hostLogOf = (cause: Cause.Cause<unknown>) =>
+  Cause.hasDies(cause)
+    ? Effect.annotateLogs(Effect.logError('Unexpected governed-read HTTP defect'), { correlationId: 'correlation-1' })
+    : Effect.logError('Portal Auth protected release failed', cause);
+
 const observedRelease = (
   store: CommunicationStoreDouble,
   service: PortalAuthCommunicationStoreService,
   binding: typeof BINDING,
   prepare: Effect.Effect<void, unknown, CommercePortalAuthProtectedHandoff>,
+  collaborators: Collaborators = {},
 ) =>
   Effect.gen(function* run() {
     const observed: Observed = { logs: [], spans: [] };
@@ -146,14 +180,13 @@ const observedRelease = (
           slot: 'verification_link',
         }),
         { handoff: Option.some(handoff) },
-      ).pipe(
-        Effect.tapCause((cause) => Effect.logError('Portal Auth protected release failed', cause)),
-        Effect.exit,
-      );
+      ).pipe(Effect.tapCause(hostLogOf), Effect.exit);
     }).pipe(
       Effect.provide(
         Layer.mergeAll(
-          protectedHandoffLayer(() => Effect.succeed('CURRENT')).pipe(Layer.provide(communicationStoreLayers(service))),
+          protectedHandoffLayer(collaborators.probe ?? (() => Effect.succeed('CURRENT'))).pipe(
+            Layer.provide(communicationStoreLayers(service)),
+          ),
           Logger.layer([logger]),
         ),
       ),
@@ -206,7 +239,7 @@ const expectNothingLeaked = (outcome: Effect.Success<ReturnType<typeof observedR
 
 const failingWith = (
   service: PortalAuthCommunicationStoreService,
-  key: 'decisionOf' | 'find',
+  key: 'decisionOf' | 'find' | 'pinReleasedContent',
 ): PortalAuthCommunicationStoreService => ({
   ...service,
   [key]: () => Effect.fail(echoingDriverFailure()),
@@ -272,7 +305,7 @@ describe('[T3-18] Leak canaries on the Portal Auth protected release failure pat
     }).pipe(Effect.provide(TestClock.layer())),
   );
 
-  it.effect.each(['find', 'decisionOf'] as const)(
+  it.effect.each(['find', 'decisionOf', 'pinReleasedContent'] as const)(
     "a store failure in '%s' whose driver echoes every parameter is the unavailable problem and leaks nothing",
     (key) =>
       Effect.gen(function* storeFailure() {
@@ -282,6 +315,85 @@ describe('[T3-18] Leak canaries on the Portal Auth protected release failure pat
         expect(expectNothingLeaked(outcome)).toStrictEqual({
           problem: { code: 'read_handler_unavailable', reason: 'The Portal Auth protected release is unavailable' },
         });
+      }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect.each(['CONSUMED', 'EXPIRED', 'NOT_RESUMABLE', 'SUPERSEDED'] as const)(
+    'a ledger probe answering %s is refused with its own reason and leaks nothing',
+    (state) =>
+      Effect.gen(function* notCurrent() {
+        yield* TestClock.setTime(ISSUED_AT.epochMilliseconds);
+        const store = makeCommunicationStoreDouble();
+        const outcome = yield* observedRelease(store, store.service, BINDING, holdAndDecide(store), {
+          probe: () => Effect.succeed(state),
+        });
+        expect(expectNothingLeaked(outcome)).toStrictEqual({ answer: { kind: 'REFUSED', reason: `SOURCE_${state}` } });
+      }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect(
+    'a failing ledger read whose driver echoes the ledger token is the unavailable problem and leaks nothing',
+    () =>
+      Effect.gen(function* probeFailure() {
+        yield* TestClock.setTime(ISSUED_AT.epochMilliseconds);
+        const store = makeCommunicationStoreDouble();
+        // the production probe over a recovery store whose every read fails with the material it was asked about
+        const probe = ledgerProbeOver({
+          readEmailVerificationIssuanceState: echoingLedgerRead,
+          readOtpIssuanceState: echoingLedgerRead,
+          readPasswordResetIssuanceState: echoingLedgerRead,
+        });
+        const outcome = yield* observedRelease(store, store.service, BINDING, holdAndDecide(store), { probe });
+        expect(expectNothingLeaked(outcome)).toStrictEqual({
+          problem: { code: 'read_handler_unavailable', reason: 'The Portal Auth protected release is unavailable' },
+        });
+      }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect('a sealer whose cipher fails with the canaries is NOT_RESUMABLE and leaks nothing', () =>
+    Effect.gen(function* sealerFailure() {
+      yield* TestClock.setTime(ISSUED_AT.epochMilliseconds);
+      const store = makeCommunicationStoreDouble();
+      const { subtle } = globalThis.crypto;
+      // the platform cipher of the real sealer rejects every opening with an error that carries every canary
+      const failingDecrypt = Effect.sync(() => {
+        Object.defineProperty(subtle, 'decrypt', { configurable: true, value: () => Promise.reject(canaryError()) });
+      });
+      const outcome = yield* observedRelease(
+        store,
+        store.service,
+        BINDING,
+        holdAndDecide(store).pipe(Effect.andThen(failingDecrypt)),
+      ).pipe(Effect.ensuring(Effect.sync(() => Reflect.deleteProperty(subtle, 'decrypt'))));
+      expect(expectNothingLeaked(outcome)).toStrictEqual({
+        answer: { kind: 'REFUSED', reason: 'SOURCE_NOT_RESUMABLE' },
+      });
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect(
+    'a defect carrying the canaries (the ledger probe dies holding them) reaches the outer seam, which logs and renders none',
+    () =>
+      Effect.gen(function* defect() {
+        yield* TestClock.setTime(ISSUED_AT.epochMilliseconds);
+        const store = makeCommunicationStoreDouble();
+        const { exit, observed, rows } = yield* observedRelease(store, store.service, BINDING, holdAndDecide(store), {
+          probe: () => Effect.die(canaryError()),
+        });
+        // Auth never converts a defect itself: it stays a defect in the Cause until Core's outer seam
+        expect(Exit.isFailure(exit) && Cause.hasDies(exit.cause)).toBe(true);
+        expect(observed.logs).toHaveLength(1);
+        for (const line of observed.logs) {
+          expectNoCanary('log', line);
+        }
+        // what a span exporter sends: the attributes and events of every span, never the in-memory exit
+        for (const span of observed.spans) {
+          expectNoCanary(
+            `span ${span.name}`,
+            textOf({ attributes: span.attributes, events: span.events, name: span.name }),
+          );
+        }
+        expectNoCanary('stored rows', rows);
       }).pipe(Effect.provide(TestClock.layer())),
   );
 });
