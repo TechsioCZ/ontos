@@ -17,7 +17,8 @@
 // commit every workload runs; it disables the project's own rule and nothing else.
 //
 // Zerops endpoints (base URL and request shapes as app/scripts/zerops-public-api.mts sends them): GET /project/{id},
-// GET /service-stack/{id}, PUT /service-stack/{id}/stop, GET /process/{id}, GET /project/{id}/env-file. Present in zcli
+// GET /service-stack/{id}, PUT /service-stack/{id}/stop, GET /process/{id}, GET /project/{id}/env-file,
+// GET and POST /service-stack/{id}/backup (ListBackups, BackupServiceStack: gha-bootstrap.mjs accounts). Present in zcli
 // 1.1.3's Zerops SDK but not yet called elsewhere in this repository: PUT /service-stack/{id}/start
 // (PutServiceStackStart) and PUT /service-stack/{id}/disable-subdomain-access. This tool stays standalone Node,
 // outside the app's Effect runtime, so it repeats that module's base URL and env-file line format.
@@ -59,6 +60,7 @@ const SETTLED_SERVICE = new Set(['ACTIVE', 'STOPPED', 'READY_TO_DEPLOY']);
 const NOT_RUNNING = new Set(['STOPPED', 'READY_TO_DEPLOY']);
 const REQUEST_TIMEOUT_MS = 30_000;
 
+const isRecordList = (value) => Array.isArray(value) && value.every((entry) => typeof entry?.name === 'string');
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const statusText = (value) => (typeof value === 'string' && /^[A-Z][A-Z_]{0,31}$/u.test(value) ? value : 'unknown');
 
@@ -75,12 +77,17 @@ export const createZeropsClient = ({
   settleTimeoutMs = 5 * 60_000,
 }) => {
   if (typeof token !== 'string' || token.length === 0) throw new MaintenanceError('ZEROPS_TOKEN is required');
-  const request = async (method, route, label) => {
+  const request = async (method, route, label, body) => {
     let response;
     try {
       response = await fetchImpl(`${apiUrl}${route}`, {
         method,
-        headers: { accept: 'application/json', authorization: `Bearer ${token}` },
+        headers: {
+          accept: 'application/json',
+          authorization: `Bearer ${token}`,
+          ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });
     } catch (error) {
@@ -151,6 +158,19 @@ export const createZeropsClient = ({
     disableSubdomainAccess: async (serviceId) => {
       await act(`/service-stack/${encodeURIComponent(serviceId)}/disable-subdomain-access`, 'subdomain disable');
       if ((await service(serviceId)).subdomainAccess) throw new MaintenanceError('Zerops subdomain access is still enabled');
+    },
+    /** The service's native backups (ListBackups): each file's name, the time it was taken. */
+    listBackups: async (serviceId) => {
+      const body = await request('GET', `/service-stack/${encodeURIComponent(serviceId)}/backup`, 'backup list');
+      const files = body?.files ?? [];
+      if (!isRecordList(files)) throw new MaintenanceError('Zerops backup list returned no files');
+      return files.map(({ name, size }) => ({ name, size }));
+    },
+    /** Triggers a native backup (BackupServiceStack); `async` means it still runs in the background. */
+    backupService: async (serviceId) => {
+      const body = await request('POST', `/service-stack/${encodeURIComponent(serviceId)}/backup`, 'service backup', {});
+      if (body?.success !== true) throw new MaintenanceError('Zerops service backup was not triggered');
+      return { async: body.async === true };
     },
     /** The project variables as a KEY → value map, secrets unrevealed (the request zerops-public-api.mts sends). */
     projectEnvFile: async (projectId) => {
