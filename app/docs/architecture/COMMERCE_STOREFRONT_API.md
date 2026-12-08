@@ -573,24 +573,41 @@ Customer Context answers with the customer's own Active binding to the profile, 
 Party, while the binding holds `retail.consent.manage`. Privacy matches its Data Subjects of that Party itself, and
 Party Registry is not asked. Both capabilities come from Privacy's portal role `privacy.core.consent-subject`, which
 Customer Context assigns with each Retail binding activation and ends with it. Neither is the broad
-`privacy.core.consent.read`.
+`privacy.core.consent.read`. The Consent Self-Service Action authorizes through Customer Context only a change it
+built itself from the customer's own request; a stated `CURRENT_PROFILE_BINDING` request stays unavailable to every
+caller.
+
+**Rollout.** A binding activated before Privacy's role was assigned at activation, or while no published release
+carried Privacy's capabilities (Customer Context binds the customer without the role then), has no assignment. After
+Privacy is released, an operator holding `commerce.customer-context.consent-portal-roles.assign` runs Customer
+Context's Action `commerce.customer-context.assign-consent-portal-roles` per Selling Legal Entity, page by page
+(`{ "limit": 1..100 }`, then `afterBindingId` from the previous answer's `nextAfterBindingId` until it is absent).
+Each page assigns the role to the ACTIVE bindings listed under the source of their current activation, so ending
+the activation ends it too, and a repeated page assigns nothing again. While Privacy is unreleased the page is
+refused with `CONSENT_ROLE_UNRELEASED`.
 
 **List.** One item per marketing scope of the customer's own Data Subjects, and one `NOT_GIVEN` item, revision `0`,
 for each offered channel they have decided nothing on. Each item has `consentId`, `channel`, `purposeMeaning`,
 `state` (`GIVEN`, `WITHDRAWN`, `NOT_GIVEN` or `UNRESOLVED`) and `revision`, plus `decisionId` and `effectiveAt` once
-decided. Where the item can be given now, it also has the `notice` to show (`noticeId`, `language`, `wording`).
-Without `language`, a Notice is shown only where the shop has it in one language. No Subject, Party, Controller,
-scope dimension or evidence is published. A foreign or unknown profile is `403` `PROFILE_ACCESS_DENIED`.
+given or withdrawn. A Consent the customer refused is `NOT_GIVEN` with neither, exactly like one never decided. Where
+the item can be given now, it also has the `notice` to show (`noticeId`, `language`, `wording`). Without `language`,
+a Notice is shown only where the shop has it in one language. Every other own Consent (another purpose, or more than
+a channel) is listed without `channel` and `notice` while it is `GIVEN` or `UNRESOLVED`, only to withdraw. An
+`UNRESOLVED` Consent Privacy could not record a withdrawal for is not listed. `consentId` is an opaque id Privacy
+derives from the scope; no Subject, Party, Controller, scope reference, scope dimension or evidence is published. A
+foreign or unknown profile is `403` `PROFILE_ACCESS_DENIED`.
 
 **Change.** `{ "state": "GIVEN", "noticeId" }` or `{ "state": "WITHDRAWN" }`, with `If-Match: "<revision>"` and an
-`Idempotency-Key`. The edge forwards it once with that key, and Privacy answers a repeat itself.
+`Idempotency-Key`. The edge forwards it once with that key, and Privacy answers a repeat itself with the committed
+answer. Privacy holds the scope and compares the revision again just before it appends, so of two changes made on one
+revision exactly one is recorded and the other is `412`.
 
 | Situation                                                               | Answer                                                |
 | ----------------------------------------------------------------------- | ----------------------------------------------------- |
 | No `If-Match`                                                           | `428` `ACTION_REVISION_REQUIRED`                      |
 | A revision Privacy no longer holds                                      | `412` `ACTION_REVISION_CONFLICT`                      |
 | A give whose Notice is not the scope's current marketing Consent Notice | `422` `CONSENT_NOTICE_INVALID` (Czech text proposed)  |
-| A foreign, unknown or not giveable scope                                | `404` `CONSENT_NOT_FOUND` alike (Czech text proposed) |
+| A foreign, unknown, already given or not giveable scope                 | `404` `CONSENT_NOT_FOUND` alike (Czech text proposed) |
 | A profile the customer is not bound to                                  | `403` `ACTION_PERMISSION_DENIED`                      |
 
 A give records the Notice Provision of the Notice shown, in the same transaction as the decision, and the decision
