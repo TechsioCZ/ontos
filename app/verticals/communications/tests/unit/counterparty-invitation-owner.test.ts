@@ -15,8 +15,12 @@ import { templateContractOf } from '../../src/domain/catalog/template-contract.t
 import { CommunicationResourceRefSchema } from '../../src/domain/catalog/vocabulary.ts';
 import type { ProtectedReleaseRequest } from '../../src/domain/handoff/protected-release.ts';
 import { ProtectedReleaseAnswer } from '../../src/domain/handoff/protected-release.ts';
+import { ProtectedReleaseUnavailable } from '../../src/domain/handoff/protected-release-errors.ts';
 import { releaseStopOf } from '../../src/domain/handoff/release-checks.ts';
 import { decideRequest } from '../../src/domain/intake/decide-request.ts';
+import { decodeIntakeInput } from '../../src/domain/intake/intake-input.ts';
+import { SourceOccurrenceAuthority } from '../../src/domain/intake/source-authority.ts';
+import { SourceOccurrenceUnavailable } from '../../src/domain/intake/source-authority-errors.ts';
 import { renderPinnedRevision } from '../../src/domain/language/handoff-render.ts';
 import type { BoundEndpoint } from '../../src/domain/recipient/original-binding.ts';
 import { OWNER_ASK_CONSUMERS } from '../../src/handoff/requirement-keys.ts';
@@ -188,6 +192,37 @@ describe('The invitation decision over the production owner ports (#1405 AC-01)'
       }),
   );
 
+  it.effect.each([
+    ['UNCONFIRMED', 'SOURCE_UNCONFIRMED'],
+    ['OUTAGE', 'OWNER_UNAVAILABLE'],
+  ] as const)(
+    'the source read reports %s as %s, so history tells a not-yet-committed source from an outage',
+    ([state, reason]) =>
+      Effect.gen(function* sourceReason() {
+        const request = invitationCommunicationRequest({
+          privacy: INVITATION_PRIVACY_REFERENCES,
+          tenantId: FIXTURE_TENANT_ID,
+        });
+        const { decisionRequest } = yield* decodeIntakeInput(request);
+        const failure = yield* Effect.gen(function* readSource() {
+          const authority = yield* SourceOccurrenceAuthority;
+          return yield* authority.read(decisionRequest);
+        }).pipe(
+          Effect.provide(
+            communicationsOwnerPortsOver({
+              invitation: invitationOwnerDouble(state).assessment,
+              portalAuth: () => Effect.die('not asked'),
+              privacy: allowingPrivacy,
+            }),
+          ),
+          underOwnerCall(ownerCall),
+          withSoleRecipientReading(request.originalRecipients),
+          Effect.flip,
+        );
+        expect(failure).toEqual(new SourceOccurrenceUnavailable({ reason }));
+      }).pipe(Effect.provide(NodeCrypto.layer)),
+  );
+
   it.effect('sends the request’s own contact to the owner, which refuses a contact of another proof', () =>
     Effect.gen(function* mismatch() {
       const owner = invitationOwnerDouble('BINDING_MISMATCH');
@@ -347,10 +382,13 @@ describe('The invitation protected release adapter (#1405 AC-04/AC-05, #1665)', 
     }),
   );
 
-  it.effect.each(['UNCONFIRMED', 'OUTAGE'] as const)('%s is unavailable, never a refusal', (state) =>
+  it.effect.each([
+    ['UNCONFIRMED', 'SOURCE_UNCONFIRMED'],
+    ['OUTAGE', 'OWNER_UNAVAILABLE'],
+  ] as const)('%s is unavailable, never a refusal, and keeps its own reason %s (T3-34)', ([state, reason]) =>
     Effect.gen(function* unavailable() {
       const failure = yield* Effect.flip(release(invitationOwnerDouble(state).release));
-      expect(failure).toMatchObject({ reason: 'OWNER_UNAVAILABLE' });
+      expect(failure).toEqual(new ProtectedReleaseUnavailable({ reason }));
     }),
   );
 
