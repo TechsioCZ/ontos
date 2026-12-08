@@ -35,6 +35,12 @@ const PRICING = { appId: 'pricing', moduleId: 'commerce.pricing' } as const;
 
 /** The only owner pairs a customer may be relayed over. Reviewed code, never deployment configuration. */
 const CUSTOMER_DELEGATION_PAIRS = [
+  // A signed-in customer's own payment term preference (ADR-0035, amendment of 8 December 2026): Customer Context asks
+  // the catalog for the Current definition of the term the customer prefers, and nothing else.
+  {
+    destination: { appId: 'payment-term-catalog', moduleId: 'payment.term-catalog' },
+    source: CUSTOMER_CONTEXT,
+  },
   // A signed-in customer's own display price (ADR-0036): the owners one Pricing decision asks, and no other.
   {
     destination: CUSTOMER_CONTEXT,

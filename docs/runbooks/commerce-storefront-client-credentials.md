@@ -104,6 +104,8 @@ limits are **per instance**: N instances together admit N times a limit that say
   `counterparty-change-resolution.profile` and `counterparty-change-resolution.access`. `products.detail`
   needs only 3 now. A route without its key answers 503; no other route is affected.
 
+  The payment term preference set (8 December 2026) adds `retail-payment-term-preference.set` (at least 3).
+
 - `ONTOS_STOREFRONT_MAX_IN_FLIGHT_PER_CLIENT`: optional positive whole number, default `32`: the most
   requests one Storefront Client (one application of one Tenant, with all its Sellers) may have in
   flight **on one instance** of the edge. N instances admit up to N times as many together. A request
@@ -590,4 +592,19 @@ Off until an operator switches it on by name
 
 Removing an entry with `"sourceAudience": "pricing"` switches that relay off again and leaves the
 other entries as they are. An older Shell does not know `sourceAudience` and does not start with it.
+
+### Payment term preference: Customer Context to Payment Term Catalog
+
+Restored on 8 December 2026 (ADR-0035 amendment) for `PUT retail-profiles/{profileId}/payment-term-preference`; off
+until an operator grants it, **after** the security review named in the ADR. Beside the list above, with the same
+revalidation Principal and its Customer Context realm entry:
+
+- one `delegation-revalidate` entry with `"targetAudience": "payment-term-catalog"` and **no** `sourceAudience`
+  (a Pricing entry never admits Customer Context);
+- the storefront's `gateway-context` entry with `"targetAudience": "commerce-customer-context"`, which every
+  signed-in route already needs;
+- Customer Context's module credential and its entry in `ONTOS_GATEWAY_MODULE_BINDINGS`, as for any of its calls.
+
+Without the entry the set answers the owner's refusal and changes nothing; the read and the clear are not affected.
+Removing the entry switches the relay off again.
 

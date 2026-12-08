@@ -97,3 +97,21 @@ storefront's client with Core and Shell's own configuration.**
    modules.
 4. **Register the external namespace in the delegation registry.** Rejected: asynchronous work could
    then act for a customer with no live session.
+
+## Amendment, 8 December 2026: the payment term preference pair
+
+Approved by the user as Product Owner on 8 December 2026 (chat instruction to the Storefront REST rework, lane
+srest-07: restore the Shell customer-delegation pair Customer Context → Payment Term Catalog removed on 2 December).
+
+- **Pair:** `commerce-customer-context` to `payment-term-catalog` is restored to the reviewed list in code, for the
+  published route `PUT /storefront/v1/retail-profiles/{profileId}/payment-term-preference`. When a signed-in Retail
+  customer sets a preference, Customer Context's `change-retail-payment-term-preference` asks the catalog, as that
+  customer, for the Current definition of the term, which the profile must already hold.
+- **What it allows:** Payment Term Catalog accepts the Commerce portal namespace for its own audience only, and its
+  only operation that admits caller `commerce-customer-context` is the Current read
+  `payment.term-catalog.api.current-payment-terms` (subject `identity`: the Tenant's term definitions, nothing of a
+  customer). No catalog Action is reachable; a unit test of the catalog fails if that list grows.
+- **Opt-in:** the operator's `delegation-revalidate` grant for Tenant and destination `payment-term-catalog`, naming no
+  source; Pricing's own named opt-in does not admit it. Every other rule above applies unchanged.
+- **Why:** the preference is a customer's own choice among terms it holds, which the owner validates against the
+  catalog; without the relay the route could only refuse. The Consent pairs (Privacy) stay removed.

@@ -141,6 +141,14 @@ const pricingGrants: readonly Grant[] = [
 ];
 const operatorGrants = pricingGrants;
 /**
+ * What a customer who first reached Customer Context needs for its payment term preference: the storefront's grant
+ * there and the operator's opt-in for Payment Term Catalog, which names no source (ADR-0035, 8 December 2026).
+ */
+const customerContextGrants: readonly Grant[] = [
+  workloadGrant('gateway-context', storefrontPrincipalId, customerContext),
+  workloadGrant('delegation-revalidate', verifierPrincipalId, 'payment-term-catalog'),
+];
+/**
  * What an operator who had granted the pairs of an earlier release still holds: every destination, for every source.
  * The reviewed list in code, not the grants, decides which pair is relayed.
  */
@@ -616,6 +624,7 @@ const expectRefusals = Effect.fn(function* expectRefusals(
 it.effect('relays a signed-in shop customer once, over each allowlisted owner pair, unchanged', () =>
   Effect.gen(function* relaysCustomer() {
     const pairs = [
+      { audience: 'payment-term-catalog', caller: customerContext, grants: customerContextGrants },
       { audience: customerContext, caller: 'pricing', grants: pricingGrants },
       { audience: 'catalog', caller: 'pricing', grants: pricingGrants },
       { audience: 'commerce-market-catalog', caller: 'pricing', grants: pricingGrants },
@@ -678,11 +687,6 @@ it.effect('refuses the pairs withdrawn from the reviewed list although an operat
   Effect.gen(function* withdrawnPairs() {
     yield* expectRefusals(
       {
-        'Customer Context to Payment Term Catalog': {
-          audience: 'payment-term-catalog',
-          caller: customerContext,
-          grants: formerGrants,
-        },
         'Privacy to Customer Context': { audience: customerContext, caller: 'privacy', grants: formerGrants },
         'Privacy to Party Registry': { audience: 'party-registry', caller: 'privacy', grants: formerGrants },
       },
@@ -737,6 +741,11 @@ it.effect('keeps Pricing’s relay off until an opt-in names it, whatever the Te
           grants: unnamed,
         },
         // The other way round: switching Pricing on switches nothing else on.
+        'Pricing’s opt-in alone admits no relay of Customer Context': {
+          audience: 'payment-term-catalog',
+          caller: customerContext,
+          grants: [customerContextGrants[0] ?? storefront, pricingRevalidation('payment-term-catalog')],
+        },
         'Pricing’s opt-in alone admits no relay of Privacy': {
           caller: 'privacy',
           grants: [...formerGrants, pricingRevalidation(customerContext)],
@@ -812,6 +821,11 @@ it.effect('relays nothing but a single-hop customer session over an allowlisted 
         'a support impersonation of the customer': {
           principal: { authMethod: 'support_impersonation', impersonatedByPrincipalId: modulePrincipalId },
         },
+        'Customer Context to a destination of another pair': {
+          audience: 'catalog',
+          caller: customerContext,
+          grants: [...customerContextGrants, workloadGrant('delegation-revalidate', verifierPrincipalId, 'catalog')],
+        },
         'Customer Context to itself': {
           audience: customerContext,
           caller: customerContext,
@@ -819,6 +833,11 @@ it.effect('relays nothing but a single-hop customer session over an allowlisted 
         },
         'no company': { principal: { legalEntityId: null, trustedStorefrontId: null } },
         'no trusted storefront': { principal: { trustedStorefrontId: null } },
+        'Payment Term Catalog from another module than Customer Context': {
+          audience: 'payment-term-catalog',
+          caller: 'pricing',
+          grants: [...pricingGrants, pricingRevalidation('payment-term-catalog')],
+        },
         'Pricing to a destination of another pair': {
           audience: 'party-registry',
           caller: 'pricing',
