@@ -60,5 +60,54 @@ These cases are covered by edge unit tests only:
 
 - A set that answers `UNCHANGED`.
 - A reused key with another body (`422` `ACTION_IDEMPOTENCY_CONFLICT`).
-- A repeat sent while the first send is still running, or after a refused send. It states a new `effectiveFrom`, so
-  the owner may refuse it, just as a repeated clear may be refused.
+- A repeat sent while the first send is still running, or after a refused send (see the review fixes below).
+
+## Review fixes, branch `srest/07-fixes`
+
+An independent review found that the set and the clear sent the edge's own clock as the instant of the change
+(`effectiveFrom`, `effectiveAt`). Core hashes the whole payload, so a repeat while the first send still ran, or after
+the owner refused it, carried another instant and was `422` `ACTION_IDEMPOTENCY_CONFLICT` instead of waiting for the
+first send or getting its recorded refusal (ADR-0037 decision 4). Fixed on the owner side:
+
+- Customer Context's `change-retail-payment-term-preference` takes both instants as optional. An instant left out is
+  the handler's commit instant; a set of the term that is already the open preference at that instant keeps it and
+  answers `UNCHANGED`. Explicit instants keep working.
+- The edge states no instant, so every repeat is the same content. It marks `Idempotent-Replayed: true` only from the
+  owner's answer: a committed change at a revision its own read already held. A term already preferred skips the
+  edge's own `412` check, so the repeat of a committed set replays instead of answering `412`.
+- The Retail and Counterparty payment terms reads answer their revision as `ETag` (ADR-0037 decision 2). The body
+  `revision` stays.
+- The Shell's opt-in for the Customer Context to Payment Term Catalog pair must name
+  `sourceAudience: "commerce-customer-context"`, as Pricing's names `pricing`.
+- No owner Action grants a Retail profile a payment term (`change-customer-payment-terms` takes Counterparty
+  profiles only). In production every set therefore answers `422` until a staff or owner path exists. The composed
+  test's seed stands in for that path; it now binds its payload as a query parameter.
+
+### Runs of the review fixes
+
+Private PostgreSQL 18.6 on `localhost:5543` (tmpfs) and SpiceDB v1.57.0 (gRPC 50543, HTTP 8543, memory datastore),
+containers `ontos-srest07f-db` and `ontos-srest07f-spicedb`, removed afterwards; the same recipe as above, SpiceDB
+restarted before each file. Final tree of `srest/07-fixes`, 11:46 to 11:49 CET.
+
+| File                              | Result | Passed / failed | Seconds | New in this run                                                                                                                                                                                            |
+| --------------------------------- | ------ | --------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| commerce-storefront-payment-terms | pass   | 1 / 0           | 102     | Both reads answer `ETag` (Counterparty `"2"`, Retail `"1"`, `"2"`, `"3"`, `"4"`); the set and clear quote the read's `ETag`; the same term again with a new key answers `UNCHANGED` at `"3"`, not replayed |
+| commerce-storefront-refusals      | pass   | 1 / 0           | 108     | Unchanged scenario on the fixed tree                                                                                                                                                                       |
+
+| Check                                                                                                                | Result | Passed / failed                      |
+| -------------------------------------------------------------------------------------------------------------------- | ------ | ------------------------------------ |
+| `rstest run --project unit` in `packages/commerce-storefront-api-contracts`                                          | pass   | 181 / 0                              |
+| `rstest run --project unit` in `packages/commerce-customer-context-contracts`                                        | pass   | 2 / 0                                |
+| `rstest run --project unit` in `verticals/commerce-storefront-api`                                                   | pass   | 355 / 0                              |
+| `rstest run --project unit` in `verticals/commerce-customer-context`                                                 | fail   | 1751 / 11 (known, need build output) |
+| `rstest run --project unit` in `verticals/payment-term-catalog`                                                      | pass   | 57 / 0                               |
+| `gateway-delegation-customer-session.test.ts` (Shell unit)                                                           | pass   | 13 / 0                               |
+| `channel-ingress-boundary`, `check-module-entrypoint-boundaries`, `check-ontos-api-boundaries`                       | pass   |                                      |
+| `pnpm lint`, knip (`quality-audit.mts --tool knip`), `pnpm api:check`                                                | pass   |                                      |
+| `ultramodern typecheck --build` for the edge, both contracts packages, Customer Context, Shell, Payment Term Catalog | pass   | 0 errors                             |
+
+The eleven Customer Context failures are `enrollment-continuation-release-admission` (7),
+`native-crypto-http-composition` (1) and `price-group-temporal-transport` (3), which need build output; none touches
+payment terms. The repeat while a first send runs and the repeat after a refusal stay unit-tested at the edge, now
+against a stand-in for Core that binds the key to its first content: every repeat states the same content and gets
+the first outcome, for the set and the clear.

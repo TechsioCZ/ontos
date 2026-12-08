@@ -545,8 +545,8 @@ held term the catalog has retired. Nothing else the catalog answers is published
 catalog cannot name exactly, or in the current calculation rule, makes the whole answer
 `CUSTOMER_DATA_UNAVAILABLE`. A missing profile, another Counterparty's profile and an inactive
 profile are all `CUSTOMER_DATA_NOT_FOUND`. This is what the profile holds, not the Payment Terms
-resolution of a purchase, which is not published. The read answers no `ETag`; its body `revision`, quoted, is the
-`If-Match` of a preference change.
+resolution of a purchase, which is not published. The read answers its revision as `ETag`, the `If-Match` of a
+preference change; the body `revision` states the same number.
 
 **Clearing the preference** (`DELETE retail-profiles/{profileId}/payment-term-preference`, `B2C`, with
 `If-Match`, Permission `retail.settings.payment_term_preference.manage`). The edge first reads the entitlements as
@@ -556,14 +556,23 @@ and the owner Action answers a repeat itself.
 
 **Setting the preference** (`PUT retail-profiles/{profileId}/payment-term-preference` `{ "paymentTermId" }`, `B2C`,
 with `If-Match`, the same Permission). The edge reads the entitlements as the customer first: a term the profile
-does not hold now is `422` `ACTION_INVALID_INPUT` and a revision other than `If-Match` is `412`, both before anything
-is sent. Customer Context's `change-retail-payment-term-preference` is then sent once with `SET_PREFERENCE` effective
-now; the owner asks Payment Term Catalog, as the customer over the [relay](#delegating-a-signed-in-customer), for
-the Current definition of the term. The answer is `200` `{ "outcome": "SET" | "UNCHANGED", "preference":
-{ "paymentTermId", "effectiveFrom", "effectiveTo"? } }` with the new revision as `ETag`. A term that is already the
-preference is restated from the stored one (its `effectiveFrom`, the `If-Match` revision), so the repeat of a
-committed set is the owner's saved reply under the same key, answered with `Idempotent-Replayed: true`; a request
-that repeats nothing is `UNCHANGED` at the current revision, or the owner's `412` for a stale one.
+does not hold now is `422` `ACTION_INVALID_INPUT` before anything is sent, and so is a revision other than
+`If-Match` (`412`), unless the term already is the preference: then the owner checks the revision itself. Customer
+Context's `change-retail-payment-term-preference` is then sent once with `SET_PREFERENCE` and no instant; the owner
+asks Payment Term Catalog, as the customer over the [relay](#delegating-a-signed-in-customer), for the Current
+definition of the term. The answer is `200` `{ "outcome": "SET" | "UNCHANGED", "preference": { "paymentTermId",
+"effectiveFrom" } }` with the new revision as `ETag`.
+
+The set and the clear state no instant: Customer Context takes its own commit instant (a set of the term that is
+already the open preference keeps it and answers `UNCHANGED`). So every repeat under the same Idempotency-Key is the
+same content, and Core binds it to the first send: a repeat while the first send still runs waits for it, a repeat
+of a refused change answers the recorded refusal, and a repeat of a committed set answers the saved reply, which the
+edge marks `Idempotent-Replayed: true` when its revision is one the edge's own read already held.
+
+**No Retail profile can hold a payment term yet.** Customer Context's only Action that grants a payment term
+entitlement, `change-customer-payment-terms`, takes Counterparty profiles only, and no staff or owner path grants one
+to a Retail profile. Until one exists, every set answers `422` `ACTION_INVALID_INPUT` in production, and the read
+lists no term. The composed test seeds the entitlement directly in Customer Context's store.
 
 ### Delegating a signed-in customer
 
@@ -584,8 +593,8 @@ Shell (`api/auth/gateway-delegation-external-session.ts`) requires, in this orde
    8 December 2026), `commerce-customer-context` to `payment-term-catalog`, whose only operation admitting
    Customer Context is the Current read `current-payment-terms`; in the admitted release. No other pair exists.
 3. Exactly one `delegation-revalidate` grant for that Tenant with `targetAudience` equal to the
-   destination: for Pricing naming `sourceAudience: "pricing"`, for Customer Context naming no source; a Pricing
-   grant that names no source admits no relay
+   destination, naming the source: `sourceAudience: "pricing"` for Pricing, `sourceAudience:
+   "commerce-customer-context"` for Customer Context; a grant that names no source admits no relay
    ([operator step](../../../docs/runbooks/commerce-storefront-client-credentials.md#display-price-pricing-to-customer-context-catalog-and-market-catalog)).
 4. The trusted Storefront still Current for the company: client binding, workload binding, company,
    edge module, an active key binding of its Principal, and its `gateway-context` grant for the
@@ -1083,9 +1092,9 @@ owner answers. Before the nine saved address and Counterparty access Actions, it
 
 A versioned change whose `If-Match` no longer matches is `412` `ACTION_REVISION_CONFLICT`, unless the record is a
 refusal. Invitation revoke and the payment term preference set and clear have no lookup: the owner Action answers a
-repeat from its own idempotency (its saved reply, or `ACTION_ALREADY_COMMITTED`), and such an answer never carries
-`Idempotent-Replayed`, except a preference set restated from the stored preference whose saved reply records a
-change ([Payment terms](#payment-terms)).
+repeat from its own idempotency (its saved reply, its recorded refusal, or `ACTION_ALREADY_COMMITTED`), and such an
+answer carries no `Idempotent-Replayed`, except a preference set whose saved reply records a change at a revision the
+edge's own read already held ([Payment terms](#payment-terms)).
 
 A commit the owner cannot confirm is `503` `ACTION_COMMIT_UNCONFIRMED` with `resolution: "RETRY_READ"` and
 `retryCommand: true`: send the same request again with the same key, or read the Current state. The

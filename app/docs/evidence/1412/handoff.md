@@ -25,7 +25,9 @@ The rework removed the three `change-resolutions` routes: a client that lost an 
 same `Idempotency-Key`
 ([design](../../architecture/COMMERCE_STOREFRONT_API.md#repeating-a-change)). Five designed operations are not
 published, and nothing serves them: invitation create, its deliveries, invitation acceptance, and the Consent read
-and change (#326, #1405, #332). The payment term preference set was published on 8 December 2026. The
+and change (#326, #1405, #332). The payment term preference set was published on 8 December 2026, but no owner
+Action grants a Retail profile a payment term (`change-customer-payment-terms` takes Counterparty profiles only), so
+in production every set answers `422` `ACTION_INVALID_INPUT` until a staff or owner path for that exists. The
 [consumer reference](../../architecture/COMMERCE_STOREFRONT_API_CONSUMER.md) states the context and owners of each
 route, caching, diagnostic records, access, retention and limits, and what each unpublished operation waits on.
 Mechanics: [Commerce Storefront API](../../architecture/COMMERCE_STOREFRONT_API.md); decisions:
