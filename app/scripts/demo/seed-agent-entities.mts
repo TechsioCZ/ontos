@@ -327,7 +327,7 @@ let commandExitCode = 0;
 const command = Command.make(
   'seed-agent-entities',
   {
-    help: Flag.Boolean('help').pipe(Flag.withAlias('h')),
+    help: Flag.Boolean('help').pipe(Flag.withAlias('h'), Flag.withDefault(false)),
     operator: Flag.String('operator').pipe(Flag.atLeast(0)),
     role: Flag.String('role').pipe(Flag.atLeast(0)),
     rolesAdmin: Flag.String('roles-admin').pipe(Flag.optional),
