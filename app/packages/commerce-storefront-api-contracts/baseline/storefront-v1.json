@@ -2269,6 +2269,83 @@
         }
       }
     },
+    "invitation-acceptance.accept": {
+      "method": "PUT",
+      "path": "/storefront/v1/invitations/{invitationId}/acceptance",
+      "request": {
+        "body": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "body.claimProof": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "body.proofReference": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "path.invitationId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        }
+      },
+      "response": {
+        "200": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.counterpartyId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.invitationId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.permissions": {
+          "enum": [],
+          "required": true,
+          "type": "array"
+        },
+        "200.permissions[]": {
+          "enum": [
+            "counterparty.access.manage",
+            "counterparty.access.read",
+            "counterparty.address_book.manage",
+            "counterparty.address_book.use",
+            "counterparty.approval.decide",
+            "counterparty.approval.request.manage",
+            "counterparty.approval_hierarchy.manage",
+            "counterparty.history.read_all",
+            "counterparty.history.read_own",
+            "counterparty.profile.read",
+            "counterparty.purchase.prepare",
+            "counterparty.purchase.submit",
+            "counterparty.purchase_limit.manage",
+            "counterparty.settings.payment_terms.manage",
+            "counterparty.settings.price_group.manage"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "200.scope": {
+          "enum": [
+            "COUNTERPARTY",
+            "STOREFRONT"
+          ],
+          "required": true,
+          "type": "string"
+        }
+      }
+    },
     "me.read": {
       "method": "GET",
       "path": "/storefront/v1/me",

@@ -32,6 +32,7 @@ import { ChangeCustomerProfileIcoActionApi } from './apis/change-customer-profil
 import { ChangeOrganizationCustomerProfileIcoActionApi } from './apis/change-organization-customer-profile-ico-action.ts';
 import { ChangePrincipalPurchaseLimitOverrideActionApi } from './apis/change-principal-purchase-limit-override-action.ts';
 import { ChangeRetailPaymentTermPreferenceActionApi } from './apis/change-retail-payment-term-preference-action.ts';
+import { AcceptCounterpartyAccessInvitationApi } from './invitation-acceptance/acceptance-api.ts';
 import { ClaimCounterpartyAccessInvitationActionApi } from './apis/claim-counterparty-access-invitation-action.ts';
 import { ClaimPortalEnrollmentTransitionActionApi } from './apis/claim-portal-enrollment-transition-action.ts';
 import { ClearDefaultBillingAddressActionApi } from './apis/clear-default-billing-address-action.ts';
@@ -239,6 +240,7 @@ type CommerceCustomerContextApiGroups = GroupsOf<
   | typeof ChangeCustomerProfileIcoActionApi
   | typeof ChangePrincipalPurchaseLimitOverrideActionApi
   | typeof ChangeRetailPaymentTermPreferenceActionApi
+  | typeof AcceptCounterpartyAccessInvitationApi
   | typeof ClaimCounterpartyAccessInvitationActionApi
   | typeof ClaimPortalEnrollmentTransitionActionApi
   | typeof ClearDefaultBillingAddressActionApi
@@ -411,6 +413,7 @@ export const commerceCustomerContextApi: CommerceCustomerContextHttpApi = HttpAp
   .addHttpApi(ChangeOrganizationCustomerProfileIcoActionApi)
   .addHttpApi(ChangePrincipalPurchaseLimitOverrideActionApi)
   .addHttpApi(ChangeRetailPaymentTermPreferenceActionApi)
+  .addHttpApi(AcceptCounterpartyAccessInvitationApi)
   .addHttpApi(ClaimCounterpartyAccessInvitationActionApi)
   .addHttpApi(ClaimPortalEnrollmentTransitionActionApi)
   .addHttpApi(ClearDefaultBillingAddressActionApi)

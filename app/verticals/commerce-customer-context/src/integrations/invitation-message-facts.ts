@@ -56,7 +56,8 @@ export const INVITATION_COMPANY_NAMES_VARIABLE = 'ONTOS_COMMERCE_INVITATION_COMP
 /**
  * `[{ tenantId, legalEntityId, storefrontId?, template }]`, one entry per company and Storefront; the entry without a
  * Storefront serves Counterparty-wide invitations only. `{proof}` stands exactly once in the template, in its fragment,
- * so no server ever receives it in a request line; `{invitationId}` and `{proofReference}` are optional.
+ * so no server ever receives it in a request line. `{invitationId}` and `{proofReference}` also stand exactly once each:
+ * a signed-in customer accepts with all three (`PUT /storefront/v1/invitations/{invitationId}/acceptance`).
  */
 export const INVITATION_CLAIM_LINK_TEMPLATES_VARIABLE = 'ONTOS_COMMERCE_INVITATION_CLAIM_LINK_TEMPLATES';
 
@@ -128,7 +129,9 @@ const usableTemplate = (template: string): boolean => {
     url.password.length === 0 &&
     !/\s|[{}]/u.test(filled) &&
     placeholders.every((placeholder) => PLACEHOLDERS.has(placeholder)) &&
-    placeholders.filter((placeholder) => placeholder === '{proof}').length === 1 &&
+    [...PLACEHOLDERS].every(
+      (required) => placeholders.filter((placeholder) => placeholder === required).length === 1,
+    ) &&
     fragmentStart !== -1 &&
     proofStart > fragmentStart &&
     // no placeholder may form the origin

@@ -6,6 +6,7 @@
   "type": "module",
   "exports": {
     "./counterparty-access": "./src/counterparty-access.ts",
+    "./counterparty-access-invitation-acceptance": "./src/counterparty-access-invitation-acceptance.ts",
     "./counterparty-access-invitations": "./src/counterparty-access-invitations.ts",
     "./counterparty-profile": "./src/counterparty-profile.ts",
     "./counterparty-refs": "./src/counterparty-refs.ts",

@@ -1,3 +1,4 @@
+import type { GatewayOperation } from '@app/shared-contracts';
 import { Context, Schema } from 'effect';
 import type { Effect, Redacted } from 'effect';
 
@@ -30,9 +31,16 @@ export interface StorefrontOwnerDelegation {
 export const StorefrontDelegationScopeSchema = Schema.Literals(['subject', 'tenant']);
 export type StorefrontDelegationScope = typeof StorefrontDelegationScopeSchema.Type;
 
-/** The proven customer of one request: a fresh single-use credential of that customer per owner call. */
+/**
+ * The proven customer of one request: a fresh single-use credential of that customer per owner call. With `operation`,
+ * the credential is good for that one owner operation only, and Shell issues it without the company selector (ADR-0035
+ * amendment of 8 December 2026).
+ */
 export interface StorefrontCustomerAccess {
-  readonly delegate: (audience: string) => Effect.Effect<StorefrontOwnerDelegation, StorefrontProblem>;
+  readonly delegate: (
+    audience: string,
+    operation?: GatewayOperation,
+  ) => Effect.Effect<StorefrontOwnerDelegation, StorefrontProblem>;
 }
 
 /** A change of the customer, forwarded once with the storefront's own idempotency key. */

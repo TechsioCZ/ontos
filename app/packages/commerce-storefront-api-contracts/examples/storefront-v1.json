@@ -3117,6 +3117,126 @@
         }
       ]
     },
+    "invitation-acceptance.accept": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "PUT",
+            "path": "/storefront/v1/invitations/77777777-7777-4777-8777-777777777777/acceptance",
+            "headers": {
+              "ontos-channel": "B2B",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            },
+            "body": {
+              "claimProof": "example-claim-proof-not-real",
+              "proofReference": "example-proof-reference-1"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "counterpartyId": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+              "invitationId": "77777777-7777-4777-8777-777777777777",
+              "permissions": [
+                "counterparty.profile.read",
+                "counterparty.purchase.prepare"
+              ],
+              "scope": "COUNTERPARTY"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "PUT",
+            "path": "/storefront/v1/invitations/77777777-7777-4777-8777-777777777777/acceptance",
+            "headers": {
+              "ontos-channel": "B2B",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            },
+            "body": {
+              "claimProof": "example-claim-proof-not-real",
+              "proofReference": "example-proof-reference-1"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "counterpartyId": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+              "invitationId": "77777777-7777-4777-8777-777777777777",
+              "permissions": [
+                "counterparty.profile.read",
+                "counterparty.purchase.prepare"
+              ],
+              "scope": "COUNTERPARTY"
+            },
+            "headers": {
+              "idempotent-replayed": "true"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "PUT",
+            "path": "/storefront/v1/invitations/77777777-7777-4777-8777-777777777777/acceptance",
+            "headers": {
+              "ontos-channel": "B2B",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            },
+            "body": {
+              "claimProof": "example-claim-proof-not-real",
+              "proofReference": "example-proof-reference-1"
+            }
+          },
+          "response": {
+            "status": 404,
+            "body": {
+              "_tag": "StorefrontNotFoundProblem",
+              "detail": "Pozvánka nebyla nalezena nebo už není platná.",
+              "status": 404,
+              "title": "invitation not found",
+              "type": "https://ontos.dev/problems/commerce-storefront/invitation-not-found",
+              "code": "INVITATION_NOT_FOUND",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.invitation.notFound",
+              "severity": "error"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "PUT",
+            "path": "/storefront/v1/invitations/77777777-7777-4777-8777-777777777777/acceptance",
+            "headers": {
+              "ontos-channel": "B2B",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            },
+            "body": {
+              "claimProof": "example-claim-proof-not-real",
+              "proofReference": "example-proof-reference-1"
+            }
+          },
+          "response": {
+            "status": 403,
+            "body": {
+              "_tag": "StorefrontForbiddenProblem",
+              "detail": "Pozvánka byla zaslána na jinou e-mailovou adresu, než se kterou jste přihlášeni.",
+              "status": 403,
+              "title": "invitation recipient mismatch",
+              "type": "https://ontos.dev/problems/commerce-storefront/invitation-recipient-mismatch",
+              "code": "INVITATION_RECIPIENT_MISMATCH",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.invitation.recipientMismatch",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
     "retail-payment-term-preference.clear": {
       "availability": "PUBLISHED",
       "exchanges": [

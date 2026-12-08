@@ -557,7 +557,51 @@ that scope and delegate the permissions.
   `Idempotent-Replayed` on any invitation answer.
 - **Contact Point ids** have no source here: no storefront route publishes them, so they come from outside.
 
-Not published: acceptance. No owner Action redeems a claim proof for a signed-in customer.
+_Implemented_: accepting an invitation as the signed-in customer it was sent to,
+`PUT /storefront/v1/invitations/{invitationId}/acceptance` (`B2B`, product owner, 8 December 2026). The path is not
+under `/counterparties/{id}`: the customer holds no Counterparty access before it succeeds, and may hold only a
+Retail profile, which stays as it is. The storefront's claim page sends what the invitation link carried,
+`{ "proofReference", "claimProof" }`, with an `Idempotency-Key`; the edge forwards it once to Customer Context's
+`accept-counterparty-access-invitation` under the customer's own assertion and answers `200`
+`{ "counterpartyId", "invitationId", "permissions", "scope" }`.
+
+- Customer Context redeems the secret for the customer, compares the customer's own verified email address with the
+  address the proof was released to, and runs its claim Action as the customer. Only missing Permissions are granted;
+  other grants stay.
+- Every invitation the secret does not open (unknown, revoked, used by someone else, wrong secret) is one `404`
+  `INVITATION_NOT_FOUND`. Only with the right secret: `422` `INVITATION_EXPIRED`; `403`
+  `INVITATION_EMAIL_UNVERIFIED` when the customer has no verified email address, or its verification expired
+  (product owner, 8 December 2026; the Czech text is `proposed`); `403` `INVITATION_RECIPIENT_MISMATCH` for another
+  verified address. Attempts are throttled per customer as the enrollment claim is (`429` `ACTION_RATE_LIMITED`).
+  Today the Commerce portal keeps no session for an account without a verified address, so such a customer is
+  refused first with `401` `CUSTOMER_SESSION_EXPIRED`; `INVITATION_EMAIL_UNVERIFIED` is Customer Context's own check
+  behind that, for a verification withdrawn while a request is under way.
+- Both addresses are compared after trimming and lower-casing, the portal's own normalisation; no Unicode (NFC)
+  normalisation is applied. An address written in another Unicode form therefore does not match, and the acceptance
+  fails closed (`403` `INVITATION_RECIPIENT_MISMATCH`), never open.
+- A Counterparty-wide invitation is accepted on any storefront of the inviting company, a storefront invitation
+  only on its own storefront (`404` elsewhere).
+- A signed-in person with no portal role in the inviting company yet may accept (product owner, 8 December 2026;
+  [ADR-0034 amendment](../../../docs/adr/0034-commerce-storefront-api-edge.md)). For this route only, the edge asks
+  Shell for a customer assertion restricted to this one owner operation; Shell then checks only that the company is
+  active, not that the customer may select it, and every other route and owner refuses that assertion. The secret and
+  the verified address still decide.
+- Accepting again with the same secret answers `200` with the same acceptance. Only the same request again under the
+  Idempotency-Key whose claim committed is marked `Idempotent-Replayed`; the same acceptance under a new key is not.
+  Two requests sent at the same time with the same secret both answer the acceptance: the one that lost the race
+  finds the committed acceptance in the same transaction, and no failed attempt is counted.
+- Same Idempotency-Key, different body (a deviation from [Repeating a change](#repeating-a-change), which
+  compares the whole body first). The edge cannot hash the body before the owner call without keeping the secret, so
+  the owner decides in this order: a body whose secret opens no invitation answers `404` `INVITATION_NOT_FOUND`; a
+  verified secret of another invitation, under a key whose claim already committed, answers `422`
+  `ACTION_IDEMPOTENCY_CONFLICT` before anything stays redeemed. A key whose first claim is still running (not yet
+  committed) is caught only by Core's request-hash check on the claim, with the same `422`: the second invitation's
+  secret then stays redeemed for this customer alone, unclaimed, and the customer completes it by accepting again
+  under a new key.
+- The secret is never logged, stored by the edge, answered or named in a problem.
+- Accepted leftover: the throttle tells an existing invitation from an unknown one. Five wrong secrets for an
+  existing invitation answer `429`, while an unknown invitation id answers `404` forever. The signal costs five
+  attempts per customer and reveals only that an id exists, never its company or recipient.
 
 ### Payment terms
 

@@ -2,8 +2,7 @@
  * Counterparty access invitations (D21 #326 lifecycle, D22 #1405 delivery) as the storefront changes them: inviting a
  * person, sending a pending invitation again (a new delivery) and revoking one.
  *
- * Accepting one waits on an owner piece this edge cannot supply: the raw `claimProof` is redeemed only inside Customer
- * Context's portal enrollment journey; no owner Action redeems it for a signed-in customer.
+ * Acceptance by a signed-in customer is published in `invitation-acceptance.ts`.
  *
  * Rules the edge keeps:
  * - The invitation secret is never answered, logged or returned; neither are the delivery reference, the inviter or

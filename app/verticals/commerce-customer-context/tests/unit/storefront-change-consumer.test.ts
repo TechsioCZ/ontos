@@ -1,4 +1,9 @@
 import {
+  AcceptCounterpartyAccessInvitationViewRequestSchema,
+  AcceptCounterpartyAccessInvitationViewSchema,
+  CounterpartyAccessInvitationAcceptanceViewApi,
+} from '@app/commerce-customer-context-contracts/counterparty-access-invitation-acceptance';
+import {
   CounterpartyAccessInvitationActionViewApi,
   CreateCounterpartyAccessInvitationViewRequestSchema,
   CreateCounterpartyAccessInvitationViewSchema,
@@ -28,6 +33,10 @@ import {
   ResendCounterpartyAccessInvitationResultSchema,
 } from '../../shared/actions/resend-counterparty-access-invitation.ts';
 import { RevokeCounterpartyAccessInvitationPayloadSchema } from '../../shared/actions/revoke-counterparty-access-invitation.ts';
+import {
+  AcceptCounterpartyAccessInvitationPayloadSchema,
+  AcceptCounterpartyAccessInvitationResultSchema,
+} from '../../shared/invitation-acceptance/acceptance-api.ts';
 import { commerceCustomerContextApi } from '../../shared/api.ts';
 
 /*
@@ -57,14 +66,17 @@ const invitationRef = ref(
   '44444444-4444-4444-8444-444444444444',
 );
 
-/** A view request is exactly what the edge sends: the owner must accept it without any member of its own. */
+/**
+ * A view request is exactly what the edge sends, in its wire form (a secret travels as its plain value): the owner must
+ * accept it without any member of its own.
+ */
 const acceptedByOwner = <View, Owner>(
   view: Schema.ConstraintDecoder<View>,
   owner: Schema.ConstraintDecoder<Owner>,
   request: Schema.Json,
 ) =>
   Schema.decodeUnknownEffect(view)(request, { onExcessProperty: 'error' }).pipe(
-    Effect.flatMap((sent) => Schema.decodeUnknownEffect(owner)(sent, { onExcessProperty: 'error' })),
+    Effect.andThen(Schema.decodeUnknownEffect(owner)(request, { onExcessProperty: 'error' })),
   );
 
 const literalOf = (schema: Schema.Top, member: string): string => {
@@ -82,13 +94,14 @@ const problemsOf = (errors: ReadonlySet<Schema.Top>): readonly string[] =>
   );
 
 const viewGroups = {
+  ...CounterpartyAccessInvitationAcceptanceViewApi.groups,
   ...CounterpartyAccessInvitationActionViewApi.groups,
   ...RetailPaymentTermPreferenceActionViewApi.groups,
 };
 
 it('publishes each change view on the owner path and declares every problem the owner endpoint declares', () => {
   const names = Struct.keys(viewGroups);
-  expect(names).toHaveLength(4);
+  expect(names).toHaveLength(5);
   for (const name of names) {
     const view = viewGroups[name].endpoints.execute;
     const owner = commerceCustomerContextApi.groups[name].endpoints.execute;
@@ -100,6 +113,15 @@ it('publishes each change view on the owner path and declares every problem the 
 
 it.effect('sends each owner only change requests it accepts', () =>
   Effect.gen(function* ownerAcceptsViewRequests() {
+    yield* acceptedByOwner(
+      AcceptCounterpartyAccessInvitationViewRequestSchema,
+      Schema.toCodecJson(AcceptCounterpartyAccessInvitationPayloadSchema),
+      {
+        claimProofReference: 'safe-proof-reference',
+        invitationId: invitationRef.resourceId,
+        invitationSecret: 'invitation-secret-value-0123456789',
+      },
+    );
     for (const scope of [{ kind: 'counterparty' }, { kind: 'storefront', storefrontKey: 'b2b-main' }]) {
       yield* acceptedByOwner(
         RevokeCounterpartyAccessInvitationViewRequestSchema,
@@ -216,6 +238,25 @@ it.effect('reads the owner invitation answers as the view states them, without t
       expect(read).toStrictEqual({ invitation: shown, outcome });
       expect(JSON.stringify(read)).not.toContain(ownerInvitation.deliveryReference);
       expect(JSON.stringify(read)).not.toContain(ownerInvitation.invitedBy.principalId);
+    }
+  }),
+);
+
+it.effect('reads the owner acceptance answer as the view states it', () =>
+  Effect.gen(function* acceptanceAnswer() {
+    for (const scope of [{ kind: 'counterparty' }, { kind: 'storefront', storefrontKey: 'b2b-main' }] as const) {
+      const answered = {
+        counterpartyId: counterpartyRef.resourceId,
+        invitationId: invitationRef.resourceId,
+        outcome: 'ACCEPTED',
+        permissions: ['counterparty.access.read'],
+        scope,
+      };
+      const owned = yield* Schema.decodeUnknownEffect(AcceptCounterpartyAccessInvitationResultSchema)(answered);
+      const encoded = yield* Schema.encodeEffect(AcceptCounterpartyAccessInvitationResultSchema)(owned);
+      expect(yield* Schema.decodeUnknownEffect(AcceptCounterpartyAccessInvitationViewSchema)(encoded)).toStrictEqual(
+        answered,
+      );
     }
   }),
 );

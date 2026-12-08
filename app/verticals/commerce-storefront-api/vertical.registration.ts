@@ -22,6 +22,7 @@ export const commerceStorefrontApiRegistration = defineVerticalRuntimeRegistrati
       'counterparty-invitation': () => import('./api/ingress/counterparty-invitation-ingress.ts'),
       'counterparty-payment-terms': () => import('./api/ingress/counterparty-payment-terms-ingress.ts'),
       'counterparty-profile': () => import('./api/ingress/counterparty-profile-ingress.ts'),
+      'invitation-acceptance': () => import('./api/ingress/invitation-acceptance-ingress.ts'),
       me: () => import('./api/ingress/me-ingress.ts'),
       products: () => import('./api/ingress/products-ingress.ts'),
       'retail-address-book': () => import('./api/ingress/retail-address-book-ingress.ts'),

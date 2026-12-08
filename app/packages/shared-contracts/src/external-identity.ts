@@ -16,6 +16,7 @@ import {
   GatewayAudienceSchema,
   GatewayContextRequestSchema,
   GatewayContextResponseSchema,
+  GatewayOperationSchema,
   GatewayReloadRequiredProblemSchema,
 } from './gateway-context.ts';
 import { problemDetailsContentType, problemDetailsFields } from './problem-details.ts';
@@ -117,6 +118,12 @@ export const ExternalGatewayContextRequestSchema = Schema.Struct({
    */
   channelClient: Schema.optionalKey(Schema.Redacted(Schema.String.check(Schema.isPattern(/^[!-~]{1,8192}$/u)))),
   legalEntityId: Schema.optionalKey(LegalEntityIdSchema),
+  /**
+   * The one owner operation the customer context is asked for. Only a channel client may name it, only for the
+   * operation's own audience; the assertion is then restricted to it and is issued without the company selector
+   * (ADR-0034 amendment of 8 December 2026).
+   */
+  operation: Schema.optionalKey(GatewayOperationSchema),
   sessionCredential: ExternalSessionCredentialSchema,
 });
 

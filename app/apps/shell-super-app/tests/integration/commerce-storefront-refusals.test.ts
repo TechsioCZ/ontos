@@ -76,9 +76,12 @@ const bodyOf = (routeKey: string, { addressId, id, principalId }: Targets, lapse
     permissions: ['counterparty.profile.read'],
     scope: 'COUNTERPARTY',
   };
+  // what an invitation link carries; no invitation has this secret
+  const acceptance = { claimProof: 'refused-claim-proof-0000', proofReference: 'refused-proof-reference' };
   return new Map<string, Schema.JsonObject>([
     ['counterparty-access-change.grant', access],
     ['counterparty-invitation.create', invitation],
+    ['invitation-acceptance.accept', acceptance],
     ['retail-consent-change.change', { state: 'WITHDRAWN' }],
     ['retail-payment-term-preference.set', { paymentTermId: id }],
   ]).get(routeKey);
@@ -130,7 +133,7 @@ const pathOf = (route: Route, targets: Targets) => {
     [route.path.endsWith('/contents'), ''],
     [route.path.includes('/contents/'), 'language=cs'],
     [route.path.startsWith('/storefront/v1/products'), 'locale=en'],
-    [route.path.includes('/invitations/'), 'scope=COUNTERPARTY'],
+    [route.path.includes('/counterparties/') && route.path.includes('/invitations/'), 'scope=COUNTERPARTY'],
   ];
   const [, query = ''] = queries.find(([matches]) => matches) ?? [];
   return query === '' ? path : `${path}?${query}`;
@@ -242,6 +245,8 @@ const refusesAtTheBoundary = Effect.fn(function* refusesAtTheBoundary(caller: Ca
  */
 const foreignChangeRefusals = new Map<string, { readonly code: string; readonly status: number }>([
   ['counterparty-access-change.revoke', { code: 'PROFILE_ACCESS_DENIED', status: 403 }],
+  // An invitation the secret does not open is one neutral answer, whoever asks (product owner, 8 December 2026).
+  ['invitation-acceptance.accept', { code: 'INVITATION_NOT_FOUND', status: 404 }],
 ]);
 
 /** The owner's refusal of a Current customer who holds nothing on the named subject. */

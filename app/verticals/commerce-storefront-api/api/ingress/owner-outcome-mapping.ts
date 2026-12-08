@@ -182,9 +182,23 @@ const invitationCodeCauses = {
   permission_not_delegable: { code: 'INVITATION_NOT_AUTHORIZED' },
 } as const satisfies Record<string, StorefrontProblemCause>;
 
+/**
+ * The acceptance's own wording on top of the invitation's. An invitation the administering customer names but the
+ * owner does not find stays `CUSTOMER_DATA_NOT_FOUND` on a create, delivery or revoke.
+ */
+const acceptanceCodeCauses = {
+  ...invitationCodeCauses,
+  /** The secret is right, but the customer has no verified address to compare with the invited one. */
+  invitation_email_unverified: { code: 'INVITATION_EMAIL_UNVERIFIED' },
+  /** Every invitation an accepting customer's secret does not open: one answer, whatever the reason. */
+  invitation_not_found: { code: 'INVITATION_NOT_FOUND' },
+  invitation_recipient_mismatch: { code: 'INVITATION_RECIPIENT_MISMATCH' },
+} as const satisfies Record<string, StorefrontProblemCause>;
+
 const isDefiniteCategory = Schema.is(Schema.Literals(Struct.keys(definiteCategoryCauses)));
 const isOwnerCode = Schema.is(Schema.Literals(Struct.keys(ownerCodeCauses)));
 const isInvitationCode = Schema.is(Schema.Literals(Struct.keys(invitationCodeCauses)));
+const isAcceptanceCode = Schema.is(Schema.Literals(Struct.keys(acceptanceCodeCauses)));
 
 /** Unavailability codes that prove nothing was committed. Any other one leaves the commit unknown. */
 const uncommittedUnavailableCodes: ReadonlySet<string> = new Set([
@@ -215,7 +229,7 @@ type OwnerActionProblem =
  */
 export const mapOwnerActionProblem = (
   problem: OwnerActionProblem,
-  operation: 'invitation' | 'other',
+  operation: 'invitation' | 'invitation-acceptance' | 'other',
 ): StorefrontProblemCause => {
   if (problem.category === 'already_committed') {
     return { code: 'ACTION_ALREADY_COMMITTED', invocationId: problem.invocationId };
@@ -235,6 +249,9 @@ export const mapOwnerActionProblem = (
   }
   if (!isDefiniteCategory(category)) {
     return unconfirmed;
+  }
+  if (operation === 'invitation-acceptance' && isAcceptanceCode(code)) {
+    return acceptanceCodeCauses[code];
   }
   if (operation === 'invitation' && isInvitationCode(code)) {
     return invitationCodeCauses[code];
@@ -305,7 +322,7 @@ const OwnerChangeProblemSchema = Schema.Struct({
  */
 export const mapOwnerChangeFailure = <Failure>(
   failure: Failure,
-  operation: 'invitation' | 'other' = 'other',
+  operation: 'invitation' | 'invitation-acceptance' | 'other' = 'other',
 ): OwnerCause => {
   const problem = Option.getOrUndefined(Schema.decodeUnknownOption(OwnerChangeProblemSchema)(failure));
   if (problem === undefined) {

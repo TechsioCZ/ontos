@@ -6,6 +6,7 @@ import { makeGovernedEffectBffClient } from '@app/shared-contracts/client-runtim
 import type { Redacted } from 'effect';
 
 import { CounterpartyAccessActionViewApi, CounterpartyAccessReadApi } from './counterparty-access.ts';
+import { CounterpartyAccessInvitationAcceptanceViewApi } from './counterparty-access-invitation-acceptance.ts';
 import { CounterpartyAccessInvitationActionViewApi } from './counterparty-access-invitations.ts';
 import { CounterpartyProfileReadApi } from './counterparty-profile.ts';
 import { CustomerChangeCommitViewApi } from './customer-change-commits.ts';
@@ -74,6 +75,16 @@ export const counterpartyAccessInvitationActionClient = (
 ) =>
   makeGovernedEffectBffClient(
     { api: CounterpartyAccessInvitationActionViewApi, ...clientConfiguration(request), idempotencyKey },
+    transport(request),
+  );
+
+/** Accepting an invitation as the signed-in customer; the secret travels only in this one request body. */
+export const counterpartyAccessInvitationAcceptanceClient = (
+  request: RetailCustomerClientRequest,
+  idempotencyKey: string,
+) =>
+  makeGovernedEffectBffClient(
+    { api: CounterpartyAccessInvitationAcceptanceViewApi, ...clientConfiguration(request), idempotencyKey },
     transport(request),
   );
 

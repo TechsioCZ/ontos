@@ -254,6 +254,30 @@ export const storefrontProblemCatalogue = {
     retry: 'no',
     statuses: [403],
   }),
+  /** The secret is right, but the signed-in customer has no verified email address to compare with the invited one. */
+  INVITATION_EMAIL_UNVERIFIED: proposed({
+    csCZ: 'Nejprve si prosím ověřte svou e-mailovou adresu, pak pozvánku přijměte.',
+    messageKey: 'storefront.invitation.emailUnverified',
+    recovery: 'NONE',
+    retry: 'no',
+    statuses: [403],
+  }),
+  /** Every invitation the presented secret does not open: unknown, revoked, used by someone else, or a wrong secret. */
+  INVITATION_NOT_FOUND: proposed({
+    csCZ: 'Pozvánka nebyla nalezena nebo už není platná.',
+    messageKey: 'storefront.invitation.notFound',
+    recovery: 'NONE',
+    retry: 'no',
+    statuses: [404],
+  }),
+  /** The secret is right, but the signed-in customer's verified address is not the one the invitation was sent to. */
+  INVITATION_RECIPIENT_MISMATCH: proposed({
+    csCZ: 'Pozvánka byla zaslána na jinou e-mailovou adresu, než se kterou jste přihlášeni.',
+    messageKey: 'storefront.invitation.recipientMismatch',
+    recovery: 'NONE',
+    retry: 'no',
+    statuses: [403],
+  }),
   MARKET_SELECTION_REQUIRED: problem({
     csCZ: 'Vyberte prosím obchodní trh, pro který chcete pokračovat.',
     messageKey: 'storefront.market.selectionRequired',

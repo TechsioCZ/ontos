@@ -8,6 +8,7 @@ import {
   GatewayActorClaimSchema,
   GatewayContextClaimsSchema,
   GatewayContextV2ClaimsSchema,
+  INVITATION_ACCEPTANCE_GATEWAY_OPERATION,
   STOREFRONT_ACCESS_TOKEN_USE,
 } from '@app/shared-contracts';
 
@@ -30,6 +31,7 @@ import {
   GatewayIssuer,
   GatewayIssuerError,
   issueGatewayContextAssertion,
+  issueOperationRestrictedGatewayContextAssertion,
   issueRouteScopedGatewayContextAssertion,
   issueStorefrontAccessTokenAssertion,
   issueSymmyGatewayContextAssertion,
@@ -1277,5 +1279,133 @@ it.effect('issues the storefront access token only for a complete API-key storef
       ),
     );
     expect(decodeJwt(ordinary.token)).not.toHaveProperty('tokenUse');
+  }),
+);
+
+it.effect('restricts a customer assertion to the invitation acceptance, which only that route accepts', () =>
+  Effect.gen(function* operationRestricted() {
+    // ADR-0034 amendment of 8 December 2026: a signed-in Commerce portal customer with no portal role in the company yet.
+    const { configuration } = yield* makeConfiguration();
+    const contracts = [
+      makeModuleContractFixture({ appId: 'commerce-customer-context', moduleId: 'commerce.customer-context' }),
+    ];
+    const snapshot = yield* makeCompositionSnapshot(contracts);
+    const { revision } = snapshot.composition;
+    const customer = {
+      authBindingId: '10000000-0000-4000-8000-000000000002',
+      authContextRef: 'commerce-session:safe-reference',
+      authenticationNamespaceId: 'ontos.commerce.portal.better-auth.v1',
+      authMethod: 'session' as const,
+      legalEntityId: '30000000-0000-4000-8000-000000000001',
+      principalId: '40000000-0000-4000-8000-000000000002',
+      tenantId: '50000000-0000-4000-8000-000000000001',
+      trustedStorefrontId: 'shop-b2b',
+    };
+    const layer = makeGatewayIssuerLayer(
+      dependencies(configuration, {
+        loadAdmission: Effect.succeed({
+          audiences: new Map([
+            ['commerce-customer-context', 'commerce-customer-context-build'],
+            ['property-registry', 'property-registry-build'],
+          ]),
+          revision,
+        }),
+      }),
+    ).pipe(Layer.provide(scopeGrantRegistrarLayer()));
+    const operation = INVITATION_ACCEPTANCE_GATEWAY_OPERATION;
+    const issued = yield* issueOperationRestrictedGatewayContextAssertion({
+      audience: 'commerce-customer-context',
+      compositionRevision: revision,
+      operation,
+      principal: customer,
+    }).pipe(Effect.provide(layer));
+    const claims = Schema.decodeUnknownSync(GatewayContextV2ClaimsSchema)(decodeJwt(issued.token));
+    expect(claims.operation).toBe(operation);
+    expect(claims.principal).toEqual(customer);
+
+    // Only the operation's own audience, and only a customer session of one company and Storefront, is restricted.
+    const { trustedStorefrontId: _storefront, ...withoutStorefront } = customer;
+    for (const [audience, candidate] of [
+      ['property-registry', customer],
+      ['commerce-customer-context', withoutStorefront],
+      [
+        'commerce-customer-context',
+        {
+          ...customer,
+          authMethod: 'support_impersonation' as const,
+          impersonatedByPrincipalId: '20000000-0000-4000-8000-000000000001',
+        },
+      ],
+    ] as const) {
+      const refused = yield* issueOperationRestrictedGatewayContextAssertion({
+        audience,
+        compositionRevision: revision,
+        operation,
+        principal: candidate,
+      }).pipe(Effect.exit, Effect.provide(layer));
+      expect(Exit.isFailure(refused)).toBe(true);
+    }
+    // An ordinary issuance cannot set the claim.
+    const smuggled = yield* issueGatewayContextAssertion({
+      audience: 'commerce-customer-context',
+      compositionRevision: revision,
+      operation,
+      principal: customer,
+    }).pipe(Effect.exit, Effect.provide(layer));
+    expect(Exit.isFailure(smuggled)).toBe(true);
+    const ordinary = yield* issueGatewayContextAssertion({
+      audience: 'commerce-customer-context',
+      compositionRevision: revision,
+      principal: customer,
+    }).pipe(Effect.provide(layer));
+    expect(decodeJwt(ordinary.token)).not.toHaveProperty('operation');
+
+    const receiverLayer = makeGatewayPrincipalVerifierLayer(
+      ConfigProvider.fromUnknown({
+        ONTOS_GATEWAY_ISSUER: issuer,
+        ONTOS_GATEWAY_PUBLIC_JWKS: JSON.stringify({
+          keys: [
+            {
+              alg: configuration.privateJwk.alg,
+              crv: configuration.privateJwk.crv,
+              kid: configuration.privateJwk.kid,
+              kty: configuration.privateJwk.kty,
+              use: configuration.privateJwk.use,
+              x: configuration.privateJwk.x,
+            },
+          ],
+        }),
+      }),
+    );
+    const receiver = bindGatewayPrincipalVerifier('commerce-customer-context', {
+      appId: 'commerce-customer-context',
+      buildMarker: 'commerce-customer-context-build',
+    });
+    const now = { currentTimeSeconds: Effect.succeed(1_700_000_001) };
+    const bearer = Redacted.make(`Bearer ${issued.token}`);
+    const redemption: GatewayAssertionRedemption = { consume: () => Effect.void };
+    const composition = makeActiveApplicationCompositionLayer(makeCompositionSnapshot(contracts));
+    // Every route that names no operation refuses it, before it is trusted or redeemed.
+    const refusals = [
+      yield* receiver.verify(bearer, now).pipe(Effect.flip, Effect.provide(receiverLayer), Effect.provide(composition)),
+      yield* receiver
+        .verifyAssertionClaims(bearer, now)
+        .pipe(Effect.flip, Effect.provide(receiverLayer), Effect.provide(composition)),
+      yield* receiver
+        .verifyAndRedeem(bearer, { ...now, redemption })
+        .pipe(Effect.flip, Effect.provide(receiverLayer), Effect.provide(composition)),
+    ];
+    for (const failure of refusals) {
+      expect(Schema.is(ActionPrincipalScopeErrorSchema)(failure)).toBe(true);
+    }
+    // The acceptance route accepts it, and an ordinary assertion as before.
+    const accepted = yield* receiver
+      .verifyAndRedeem(bearer, { ...now, acceptsOperation: operation, redemption })
+      .pipe(Effect.provide(receiverLayer), Effect.provide(composition));
+    expect(accepted).toEqual(customer);
+    const ordinaryAccepted = yield* receiver
+      .verify(Redacted.make(`Bearer ${ordinary.token}`), { ...now, acceptsOperation: operation })
+      .pipe(Effect.provide(receiverLayer), Effect.provide(composition));
+    expect(ordinaryAccepted).toEqual(customer);
   }),
 );

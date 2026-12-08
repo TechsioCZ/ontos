@@ -1980,6 +1980,12 @@ const counterpartyInvitationClaimProofs = commerceCustomerContextSchema.table.wi
     lifecycle: text('lifecycle').default('ISSUED').notNull(),
     proofReference: text('proof_reference').notNull(),
     proofVersion: text('proof_version').default('commerce-invitation-proof.v1').notNull(),
+    /**
+     * The address the released message of this proof went to, as a digest keyed by the raw proof (never the address):
+     * it lets a signed-in customer's own verified address be compared with it once the secret is presented, and nobody
+     * without the secret can test an address against it. Written once at the first release; absent until then.
+     */
+    recipientDigest: text('recipient_digest'),
     redeemedAt: timestamp('redeemed_at', { withTimezone: true }),
     /** The proof sealed by the owner, written once with `STAGED`; absent only on rows staged before it existed. */
     sealedDeliveryMaterial: text('sealed_delivery_material'),
@@ -2021,6 +2027,10 @@ const counterpartyInvitationClaimProofs = commerceCustomerContextSchema.table.wi
       sql`${table.sealedDeliveryMaterial} is null or (${table.deliveryState} = 'STAGED' and ${table.sealedDeliveryMaterial} ~ '^v1[.][A-Za-z0-9_-]+[.][A-Za-z0-9_-]+$')`,
     ),
     check('ccc_invitation_claim_proofs_version_ck', sql`${table.proofVersion} = 'commerce-invitation-proof.v1'`),
+    check(
+      'ccc_invitation_claim_proofs_recipient_ck',
+      sql`${table.recipientDigest} is null or (${table.deliveryState} = 'STAGED' and ${table.recipientDigest} ~ '^[0-9a-f]{64}$')`,
+    ),
     check(
       'ccc_invitation_claim_proofs_communication_outcome_ck',
       sql`(${table.communicationOutcome} is null and ${table.communicationOutcomeCodes} is null and ${table.communicationOutcomeObservedAt} is null) or (${table.communicationOutcome} is not null and ${table.communicationOutcome} in ('SENT', 'NOT_SENT', 'FAILED', 'PENDING', 'UNCERTAIN', 'NOT_SUBMITTED') and ${table.communicationOutcomeObservedAt} is not null and (${table.communicationOutcomeCodes} is null or ${table.communicationOutcomeCodes} ~ '^[A-Za-z][A-Za-z0-9_]{0,79}(,[A-Za-z][A-Za-z0-9_]{0,79}){0,31}$'))`,

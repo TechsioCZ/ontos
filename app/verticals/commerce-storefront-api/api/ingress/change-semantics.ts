@@ -70,7 +70,11 @@ export interface ChangeAnswer<Value> {
 
 /** A versioned change sent with `If-Match` answers a stale revision as `412`. */
 const restCauseOf =
-  (channel: Pick<StorefrontChangeChannelContext, 'change'>, record: ChangeRecord, operation: 'invitation' | 'other') =>
+  (
+    channel: Pick<StorefrontChangeChannelContext, 'change'>,
+    record: ChangeRecord,
+    operation: 'invitation' | 'invitation-acceptance' | 'other',
+  ) =>
   <Failure>(failure: Failure) =>
     restChangeCause(mapOwnerChangeFailure(failure, operation), {
       record,
@@ -113,7 +117,7 @@ export const repeatOrForwardChange = Effect.fnUntraced(function* repeatOrForward
 export const forwardOwnerIdempotentChange = <Value, Failure, Requirements>(
   channel: StorefrontChangeChannelContext,
   send: Effect.Effect<Value, Failure, Requirements>,
-  operation: 'invitation' | 'other' = 'other',
+  operation: 'invitation' | 'invitation-acceptance' | 'other' = 'other',
 ) => forwardCustomerChange(channel, send, restCauseOf(channel, 'UNRECORDED', operation));
 
 /**

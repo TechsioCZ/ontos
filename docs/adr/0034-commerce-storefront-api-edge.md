@@ -67,6 +67,34 @@ of deployment or generator for an external channel.
 - **Missing owners stay missing.** A route is published when its owner capability is real. The edge
   does not compute, cache or substitute owner facts, and it holds no authorization cache.
 
+## Amendment, 8 December 2026: a customer with no portal role may accept an invitation
+
+Product owner decision of 8 December 2026 (chat instruction to the implementing session, lane srest-09 of
+[ADR-0037](0037-storefront-api-is-rest-defined-by-effect-httpapi.md)): a signed-in Commerce Portal customer who holds
+no portal role in the selling company yet may accept a Counterparty access invitation. Before it, Shell issued a
+customer assertion for the token's company only to a person who may select that company, so such a person was
+refused (`403`) before Customer Context was asked.
+
+- **One owner operation.** The edge may ask Shell for a customer context restricted to
+  `commerce.customer-context.accept-counterparty-access-invitation`. Shell accepts that request only through a
+  storefront channel client, for the `commerce-customer-context` audience, for a Commerce Portal session of a user
+  subject. Everything else naming an operation is refused as invalid.
+- **What is not asked.** For that request alone, Shell checks only that the company is an active one of the Tenant,
+  not that the person may select it. The session, the binding, the storefront client and the trusted Storefront are
+  verified exactly as before. Impersonation is never restricted this way.
+- **Signed and narrow.** The version 2 assertion carries `operation`. It requires a session principal with a company
+  and a trusted Storefront, no route scope and no storefront token use, and no other issuance path can set it.
+- **Refused everywhere else.** Every receiving verifier refuses an assertion with `operation`, before it is trusted
+  or redeemed, unless the route names that operation. Only Customer Context's acceptance route does. Shell never
+  takes it as a delegation subject ([ADR-0035](0035-delegation-for-signed-in-shop-customers.md)).
+- **The owner still decides.** The invitation secret and the match of the customer's verified email with the
+  invited address decide the acceptance. Only after it is the customer admitted as the invitee and claims the
+  invitation, which gives the company access as it does for an enrolling invitee.
+
+Residual risk: a person with no role in the company can now make Customer Context redeem a secret for them. The
+redemption is throttled per customer (five wrong secrets end in `429`), and every invitation the secret does not
+open is one neutral `404`. No person has security-reviewed this change.
+
 ## Settled by the product owner
 
 - **Anonymous visibility.** Anonymous visitors see Products: a public B2C Product read needs no

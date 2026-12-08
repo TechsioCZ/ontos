@@ -13,6 +13,7 @@ import { RetailProductPriceChannelApi } from '@app/commerce-storefront-api-contr
 import { RetailProfileChannelApi } from '@app/commerce-storefront-api-contracts/retail-profile';
 import { ContentsChannelApi } from '@app/commerce-storefront-api-contracts/contents';
 import { CounterpartyInvitationChannelApi } from '@app/commerce-storefront-api-contracts/counterparty-invitation';
+import { InvitationAcceptanceChannelApi } from '@app/commerce-storefront-api-contracts/invitation-acceptance';
 import { RetailConsentChangeChannelApi } from '@app/commerce-storefront-api-contracts/retail-consent-change';
 import { RetailConsentsChannelApi } from '@app/commerce-storefront-api-contracts/retail-consents';
 import { RetailPaymentTermPreferenceChannelApi } from '@app/commerce-storefront-api-contracts/retail-payment-term-preference';
@@ -62,6 +63,7 @@ export const commerceStorefrontApiApi = HttpApi.make('CommerceStorefrontApiApi')
   .addHttpApi(RetailProfileChannelApi)
   .addHttpApi(ContentsChannelApi)
   .addHttpApi(CounterpartyInvitationChannelApi)
+  .addHttpApi(InvitationAcceptanceChannelApi)
   .addHttpApi(RetailPaymentTermPreferenceChannelApi)
   .addHttpApi(RetailConsentsChannelApi)
   .addHttpApi(RetailConsentChangeChannelApi)

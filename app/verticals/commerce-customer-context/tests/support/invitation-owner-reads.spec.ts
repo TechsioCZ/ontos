@@ -20,6 +20,7 @@ import { CommerceAuthenticationNamespaceRegistryLive } from '../../api/portal-au
 import { CounterpartyInvitationMessageFacts } from '../../shared/domain/invitation-release-owner-ports.ts';
 import { counterpartyInvitationAssessmentRead } from '../../src/api/counterparty-invitation-assessment.read.ts';
 import { counterpartyInvitationReleaseRead } from '../../src/api/counterparty-invitation-release.read.ts';
+import { commerceAuthSha256Live } from '../../src/portal-auth/sha256.ts';
 import { asWorkload, readRuntimeOver } from './communications-owner-read-caller.spec.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 import { makeEnrollmentApplicationCompositionSnapshot } from './enrollment-application-composition.ts';
@@ -119,7 +120,7 @@ export const attachInvitationOwnerReads = Effect.fn('InvitationOwnerReads.attach
         ),
       ),
       CommerceAuthenticationNamespaceRegistryLive,
-      NodeCrypto.layer,
+      commerceAuthSha256Live.pipe(Layer.provideMerge(NodeCrypto.layer)),
     ),
   );
   const originalSealer = yield* Layer.build(invitationProofSealerLayer(attachment.sealSecret));

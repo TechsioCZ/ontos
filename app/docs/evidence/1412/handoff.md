@@ -3,7 +3,7 @@
 The route list is the [Storefront API definition](../../../packages/commerce-storefront-api-contracts/src/storefront-api.ts)
 and the OpenAPI document generated from it,
 [`openapi/storefront-v1.json`](../../../packages/commerce-storefront-api-contracts/openapi/storefront-v1.json), served by
-the edge at `/storefront/v1/openapi.json`: 46 published operations (41 after the REST rework of 7 December 2026; on 8 December the preference set, invitation create and new delivery, and the own Consent read and change)
+the edge at `/storefront/v1/openapi.json`: 47 published operations (41 after the REST rework of 7 December 2026; on 8 December the preference set, invitation create and new delivery, the own Consent read and change, and invitation acceptance)
 ([ADR-0037](../../../../docs/adr/0037-storefront-api-is-rest-defined-by-effect-httpapi.md)). Before the rework the list
 was a route inventory of 35 routes. Test revisions are those of the [acceptance evidence](acceptance.md), and what ran
 on the final tree of the rework is stated by its [run output](run-output/2026-12-07.md). Development input only: no
@@ -21,18 +21,21 @@ signed-in Retail customer it holds profile and saved address reads and changes, 
 term read, the payment term preference set and clear, and the list and change of their own marketing Consent (since
 8 December 2026). For a signed-in B2B representative it holds the Counterparty
 profile, shared address book, access list, grant and revocation, the payment term read, and an invitation's create,
-new delivery and revoke (create and delivery since 8 December 2026).
+new delivery and revoke (create and delivery since 8 December 2026). The signed-in customer an invitation was sent to
+accepts it with `PUT /storefront/v1/invitations/{invitationId}/acceptance` (`B2B`, since 8 December 2026), also without
+a portal role in the inviting company yet.
 
 The rework removed the three `change-resolutions` routes: a client that lost an answer repeats the change with the
 same `Idempotency-Key`
-([design](../../architecture/COMMERCE_STOREFRONT_API.md#repeating-a-change)). One designed operation is not
-published, and nothing serves it: invitation acceptance (#326). The Consent read and change were published on
+([design](../../architecture/COMMERCE_STOREFRONT_API.md#repeating-a-change)). Every designed operation is
+published: invitation acceptance was the last, on 8 December 2026
+([acceptance](acceptance.md#invitation-acceptance-8-december-2026)). The Consent read and change were published on
 8 December 2026 ([acceptance](acceptance.md#own-marketing-consent-8-december-2026)). The payment
 term preference set was published on 8 December 2026, but no owner Action grants a Retail profile a payment term
 (`change-customer-payment-terms` takes Counterparty profiles only), so in production every set answers `422`
 `ACTION_INVALID_INPUT` until a staff or owner path for that exists. The
 [consumer reference](../../architecture/COMMERCE_STOREFRONT_API_CONSUMER.md) states the context and owners of each
-route, caching, diagnostic records, access, retention and limits, and what each unpublished operation waits on.
+route, caching, diagnostic records, access, retention and limits, and what each operation without a route waits on.
 Mechanics: [Commerce Storefront API](../../architecture/COMMERCE_STOREFRONT_API.md); decisions:
 [ADR-0034](../../../../docs/adr/0034-commerce-storefront-api-edge.md) and ADR-0037.
 
@@ -101,7 +104,7 @@ the user.
 | Guest Quotation                        | Quotation use of a price is not published on the storefront                                                                     | not D24                 |
 | Availability                           | Production Catalog selection meaning and Assortment `PURCHASE` eligibility, so the answer is `INDETERMINATE`                    | #874 and its owners     |
 | Content and media                      | Content reads are published since 7 December 2026; no media is served                                                           | #1460/#1462             |
-| Invitations                            | Only revoke is published; create, deliveries and acceptance wait on the lifecycle and real delivery                             | #326, #1405             |
+| Invitations                            | Create, deliveries, revoke and acceptance are published; no owner read confirms a delivery, and none is sent before #1405 runs  | #326, #1405             |
 | Reconciliation completion              | `APPROVAL` and `CONNECTOR_CORRELATION` evidence                                                                                 | Their owners, #327      |
 | Production exposure of customer routes | #325, #327, #328, #332 (and #326 for invitations) accepted and closed per #253                                                  | Owner issues, PO        |
 
@@ -153,8 +156,8 @@ and [Deployment](../../architecture/DEPLOYMENT.md). An operator must, before fir
    `products.availability` (at least 5), `contents.read`, `contents.list` and `contents.changes` (at least 4),
    `contents.product-read` and `contents.variant-read` (at least 6), `counterparty-invitation.create`,
    `counterparty-invitation.deliver` and `counterparty-invitation.revoke` (at least 2 each),
-   `retail-payment-term-preference.clear` and `retail-payment-term-preference.set` (at least 3), and drops the three
-   `change-resolution` keys.
+   `retail-payment-term-preference.clear` and `retail-payment-term-preference.set` (at least 3),
+   `invitation-acceptance.accept` (at least 2), and drops the three `change-resolution` keys.
    `products.list` needs at least 49, and its deadline also bounds its candidate scan
    ([runbook](../../../../docs/runbooks/commerce-storefront-client-credentials.md#deployment-configuration-commerce-storefront-api-edge)).
    A Tenant that already has the Retail or Counterparty portal role adopts the change lookup capability into it
@@ -178,7 +181,10 @@ and [Deployment](../../architecture/DEPLOYMENT.md). An operator must, before fir
    from an earlier release with one that names its source, or remove it. Without the grant Shell refuses the relay
    and Customer Context cannot ask Party Registry, so a create or delivery is expected to answer 503
    `ACTION_SERVICE_UNAVAILABLE`; that case is not composed. Nothing sends the message until Communications and its
-   worker run (#1405). An invitation lives at most 7 days (Product Owner decision of 8 December 2026).
+   worker run (#1405). An invitation lives at most 7 days (Product Owner decision of 8 December 2026). For a customer
+   to accept one, each claim link template of `ONTOS_COMMERCE_INVITATION_CLAIM_LINK_TEMPLATES` states `{invitationId}`,
+   `{proofReference}` and `{proof}` exactly once ([Deployment](../../architecture/DEPLOYMENT.md)); a template without
+   them releases nothing.
 8. Limit requests without a valid token at the ingress, verify the trusted proxy hop count, size
    `ONTOS_STOREFRONT_REQUEST_RATE_PER_CLIENT` and `ONTOS_STOREFRONT_MAX_IN_FLIGHT_PER_CLIENT` for the
    number of edge instances, and replace placeholder limits with measured values.

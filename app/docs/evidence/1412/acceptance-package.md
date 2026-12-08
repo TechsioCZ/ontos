@@ -66,7 +66,8 @@ is not proven. The contract D24 prepared states what the owner must deliver; it 
 
 _Superseded on 7 December 2026 by the REST rework (ADR-0037): the five Content reads and the invitation revoke are
 published operations of the definition, and the drafts below were replaced by their schemas. Invitation create,
-deliveries were published on 8 December 2026; acceptance is still not published. See the [REST rework](acceptance.md#rest-rework-7-december-2026).
+deliveries and acceptance were published on 8 December 2026, so every designed operation is published (47). See the
+[REST rework](acceptance.md#rest-rework-7-december-2026).
 The section is kept as it was written._
 
 Typed schemas that state what the edge will publish once the owners deliver; none is in the route inventory, manifest,

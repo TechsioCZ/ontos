@@ -1143,10 +1143,11 @@ What a missing one does to the delivery is [below](#what-stops-an-invitation-mes
   `[{ "tenantId": "<uuid>", "legalEntityId": "<uuid>", "displayName": "<approved name>" }]`. Exactly one entry
   per company. The legal name and Party display names are never used instead.
 - `ONTOS_COMMERCE_INVITATION_CLAIM_LINK_TEMPLATES` (not secret):
-  `[{ "tenantId": "<uuid>", "legalEntityId": "<uuid>", "storefrontId": "<key>", "template": "https://…#{proof}" }]`,
+  `[{ "tenantId": "<uuid>", "legalEntityId": "<uuid>", "storefrontId": "<key>", "template": "https://…/{invitationId}#reference={proofReference}&proof={proof}" }]`,
   one entry per company and Storefront; omit `storefrontId` for Counterparty-wide invitations. `{proof}` stands
-  exactly once, after the `#`; `{invitationId}` and `{proofReference}` are optional. **No claim page exists yet**
-  (D24/D25), so do not set a template before one does.
+  exactly once, after the `#`; `{invitationId}` and `{proofReference}` stand exactly once each, because a signed-in
+  customer accepts with all three (`PUT /storefront/v1/invitations/{invitationId}/acceptance`). A template without
+  them releases nothing.
 - Both variables are read by the `commerce-customer-context` request service; a value that is unset, unreadable
   or an unresolved `${...}` reference counts as not set.
 - The invitation's `deliveryMethod` is `VERIFIED_CONTACT_POINT` and its `deliveryReference` is

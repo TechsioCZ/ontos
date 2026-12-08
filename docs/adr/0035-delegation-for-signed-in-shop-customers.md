@@ -60,6 +60,9 @@ storefront's client with Core and Shell's own configuration.**
   registry; an external namespace exists only for the subject just revalidated.
 - **Fail closed.** A missing or withdrawn fact is refused; an authority that cannot be read is
   unavailable (503).
+- **Never an operation-restricted assertion** (8 December 2026). A customer assertion restricted to one owner
+  operation ([ADR-0034 amendment](0034-commerce-storefront-api-edge.md#amendment-8-december-2026-a-customer-with-no-portal-role-may-accept-an-invitation))
+  is never a delegation subject, so it is not relayed to any owner.
 
 ## Consequences and residual risk
 
