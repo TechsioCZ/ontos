@@ -40,6 +40,7 @@ type OwnerEvidence = typeof OwnerEvidenceSchema.Type;
 
 /** Why the owner evaluated nothing: facts about its configuration or about facts that do not belong together. */
 const NotEvaluatedCauseSchema = Schema.Literals([
+  'CHANNEL_NOT_COVERED',
   'CONTEXT_NOT_CURRENT',
   'DATA_CATEGORY_OUTSIDE_USE',
   'INTENDED_USE_NOT_CURRENT',

@@ -633,9 +633,10 @@ describe('#1752 Privacy resolves the intended use by its reference from the dyna
 
   it.live('evaluates the channel against the intended use: another channel is never covered (T3-41)', () =>
     Effect.gen(function* channels() {
-      // the policy covers e-mail only: an SMS question is not an evaluation of that use, never an ALLOWED echoing `sms`
+      // the policy covers e-mail only: an SMS question is not an evaluation of that use, never an ALLOWED echoing `sms`,
+      // and it names its own reason: the use is current, only its channel is not covered
       expect(yield* askAs('communications', requestOf({ channel: 'sms' }))).toMatchObject(
-        notEvaluatedFor('INTENDED_USE_NOT_CURRENT'),
+        notEvaluatedFor('CHANNEL_NOT_COVERED'),
       );
       expect(yield* askAs('communications', requestOf({ channel: 'email' }))).toMatchObject({
         facts: { channel: 'email' },
