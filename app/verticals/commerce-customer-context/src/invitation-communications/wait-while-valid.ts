@@ -14,8 +14,10 @@ export const INVITATION_HOP_RETRY_STEP_MS = OUTBOX_WORKER_GENERATED_DEFAULTS.ret
  * What an invitation hop does with an outage of the owner it asks (#1664, #1598 BR-09, T3-31): while the invitation is
  * valid, it asks again one step later, as a deferral Core never charges to the retry budget, so a longer outage that ends
  * before the expiry still requests the message. Once the invitation has expired, nothing valid is left to request: the
- * delivery ends with a warning and nothing is requested. A revocation is not visible here; the owner's release refuses it
- * downstream. The hop messages carry no completion debt, so a waiting delivery holds no release drain.
+ * delivery ends with a warning and nothing is requested. Once the relay has committed, the outcome observer records that
+ * on the proof at its hard stop (`NOT_SUBMITTED` / `NOT_SUBMITTED_BY_EXPIRY`); a relay that never committed leaves only
+ * this warning, as the Tenant-wide relay hop has no company scope to record in. A revocation is not visible here; the
+ * owner's release refuses it downstream. The hop messages carry no completion debt, so a waiting delivery holds no release drain.
  */
 export const waitWhileInvitationValid = Effect.fn('InvitationHop.waitWhileValid')(function* waitWhileValid(
   delivery: Pick<InvitationDeliveryReference, 'expiresAt' | 'invitationRef' | 'proofReference'>,

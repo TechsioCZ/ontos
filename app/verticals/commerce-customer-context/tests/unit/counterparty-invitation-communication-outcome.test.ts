@@ -447,6 +447,24 @@ describe('the invitation outcome observer', () => {
     }).pipe(Effect.provide(TestClock.layer())),
   );
 
+  it.effect(
+    'records why nothing was sent when no request reached Communications before the hard stop (an outage outlasting it)',
+    () =>
+      Effect.gen(function* notSubmittedByExpiry() {
+        // the source hop waited on an owner outage for the invitation's whole life: Communications never held a request
+        const fanout = fanoutDouble();
+        const gateway = gatewayDouble(() => Effect.succeed(Option.none()));
+        yield* TestClock.setTime(STOP_MS - 10 * 60_000);
+        yield* observe(gateway, fanout).pipe(Effect.flip);
+        yield* TestClock.setTime(STOP_MS);
+        yield* observe(gateway, fanout);
+        expect(fanout.recorded).toStrictEqual([
+          { legalEntityId: LEGAL_ENTITY, values: [INVITATION, PROOF, 'NOT_SUBMITTED', null] },
+          { legalEntityId: LEGAL_ENTITY, values: [INVITATION, PROOF, 'NOT_SUBMITTED', 'NOT_SUBMITTED_BY_EXPIRY'] },
+        ]);
+      }).pipe(Effect.provide(TestClock.layer())),
+  );
+
   it.effect('ends a short-lived invitation one grace after its expiry, never waking at a time already past', () =>
     Effect.gen(function* expiry() {
       const expiresMs = ISSUED_MS + 5 * 60_000;
