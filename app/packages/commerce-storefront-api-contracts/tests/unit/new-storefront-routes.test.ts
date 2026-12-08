@@ -5,6 +5,10 @@ import { readStorefrontEndpoints } from '../../src/annotations.ts';
 import { StorefrontContentReadQuerySchema } from '../../src/contents.ts';
 import { StorefrontCounterpartyInvitationRevokeQuerySchema } from '../../src/counterparty-invitation.ts';
 import {
+  StorefrontRetailPaymentTermPreferenceSetRequestSchema,
+  StorefrontRetailPaymentTermPreferenceSetResponseSchema,
+} from '../../src/retail-payment-term-preference.ts';
+import {
   StorefrontContentChangeSchema,
   StorefrontContentEntrySchema,
   StorefrontContentPageSchema,
@@ -17,7 +21,7 @@ const published = readStorefrontEndpoints(StorefrontApi).endpoints;
 const routeOf = (operationId: string) => published.find((endpoint) => endpoint.operationId === operationId);
 
 describe('Content, invitation and payment term preference routes', () => {
-  it('publishes the Content reads to anonymous visitors and the two changes to their customers', () => {
+  it('publishes the Content reads to anonymous visitors and the changes to their customers', () => {
     expect(
       published
         .filter(({ group }) =>
@@ -32,16 +36,39 @@ describe('Content, invitation and payment term preference routes', () => {
       'GET /storefront/v1/products/:productId/variants/:variantId/contents/:useKey guest',
       'DELETE /storefront/v1/counterparties/:counterpartyId/invitations/:invitationId b2b',
       'DELETE /storefront/v1/retail-profiles/:profileId/payment-term-preference retail',
+      'PUT /storefront/v1/retail-profiles/:profileId/payment-term-preference retail',
     ]);
     expect(readStorefrontEndpoints(StorefrontApi).gaps).toStrictEqual([]);
   });
 
-  it('names no create, resend or acceptance of an invitation and no payment term set', () => {
+  it('names no create, resend or acceptance of an invitation', () => {
     expect(published.some(({ path }) => path.endsWith('/invitations') || path.endsWith('/acceptance'))).toBe(false);
     expect(published.some(({ path }) => path.endsWith('/deliveries'))).toBe(false);
     expect(routeOf('retail-payment-term-preference.clear')?.method).toBe('DELETE');
     expect(Schema.is(StorefrontCounterpartyInvitationRevokeQuerySchema)({ scope: 'STOREFRONT' })).toBe(true);
     expect(Schema.is(StorefrontCounterpartyInvitationRevokeQuerySchema)({})).toBe(false);
+  });
+
+  it('sets a payment term preference by the term alone and answers the preference it holds', () => {
+    const set = routeOf('retail-payment-term-preference.set');
+    expect(set?.method).toBe('PUT');
+    expect(set?.annotations.ownerOperations).toStrictEqual([
+      'commerce.storefront-registry.api.current-storefront-application',
+      'commerce.customer-context.api.customer-payment-term-entitlement-read',
+      'commerce.customer-context.change-retail-payment-term-preference',
+    ]);
+    expect(set?.annotations.errorCodes).toEqual(
+      expect.arrayContaining(['ACTION_REVISION_REQUIRED', 'ACTION_REVISION_CONFLICT', 'ACTION_INVALID_INPUT']),
+    );
+    expect(Schema.is(StorefrontRetailPaymentTermPreferenceSetRequestSchema)({ paymentTermId: id })).toBe(true);
+    // The revision travels in `If-Match`, and no owner reference or Tenant is stated by the storefront.
+    expect(Object.keys(StorefrontRetailPaymentTermPreferenceSetRequestSchema.fields)).toStrictEqual(['paymentTermId']);
+    expect(
+      Schema.is(StorefrontRetailPaymentTermPreferenceSetResponseSchema)({
+        outcome: 'SET',
+        preference: { effectiveFrom: '2026-12-08T10:00:00.000Z', paymentTermId: id },
+      }),
+    ).toBe(true);
   });
 
   it('reads Content in exactly one stated language and Product visibility before a subject', () => {

@@ -10,8 +10,8 @@ domain decisions in ADR-0034; REST shape in
 the anonymous [Product list, detail and Variant price and availability](#anonymous-product-list-and-detail),
 the anonymous [Content reads](#content), and for a signed-in Retail customer
 [`GET /storefront/v1/me`](#signed-in-customers-profiles), the profile, saved address reads and the seven saved
-address changes under `/storefront/v1/retail-profiles/{profileId}`, its price, payment terms and the clear of its
-payment term preference, and for a signed-in Counterparty representative
+address changes under `/storefront/v1/retail-profiles/{profileId}`, its price, payment terms and the set and clear
+of its payment term preference, and for a signed-in Counterparty representative
 [the same under `/storefront/v1/counterparties/{counterpartyId}`](#counterparty-routes), with access grants, the
 revoke of an invitation and [payment terms](#payment-terms). The statement of them is the HttpApi definition
 `packages/commerce-storefront-api-contracts/src/storefront-api.ts` ([definition seam](#definition-seam)); what a
@@ -132,7 +132,7 @@ _Implemented_ for every published route.
   body, also for a resource that is already gone, so a repeat never reads as a failure.
 - **Revisions.** A read of a versioned resource (a profile, a saved address, the default addresses) answers
   `ETag`, one strong tag holding the owner's revision in quotes, for example `"3"`. A `PATCH`, `PUT` or `DELETE`
-  of a versioned resource, and the clear of a payment term preference and the revoke of an invitation, need
+  of a versioned resource, and the set and clear of a payment term preference and the revoke of an invitation, need
   `If-Match` with that tag: without it the edge answers `428` `ACTION_REVISION_REQUIRED` before any owner is asked;
   a weak tag, a list or `*` is `400` `REQUEST_INVALID`; an owner revision other than the stated one is `412`
   `ACTION_REVISION_CONFLICT`. A changed versioned resource answers its new `ETag`. Lists, `me` and the context
@@ -545,19 +545,31 @@ held term the catalog has retired. Nothing else the catalog answers is published
 catalog cannot name exactly, or in the current calculation rule, makes the whole answer
 `CUSTOMER_DATA_UNAVAILABLE`. A missing profile, another Counterparty's profile and an inactive
 profile are all `CUSTOMER_DATA_NOT_FOUND`. This is what the profile holds, not the Payment Terms
-resolution of a purchase, which is not published.
+resolution of a purchase, which is not published. The read answers no `ETag`; its body `revision`, quoted, is the
+`If-Match` of a preference change.
 
 **Clearing the preference** (`DELETE retail-profiles/{profileId}/payment-term-preference`, `B2C`, with
 `If-Match`, Permission `retail.settings.payment_term_preference.manage`). The edge first reads the entitlements as
 the customer: a profile without a preference is already cleared and answers `204` without a change; a revision
 other than `If-Match` is `412`. Only then is Customer Context's `change-retail-payment-term-preference` sent once,
-and the owner Action answers a repeat itself. Setting a preference is not published: Customer Context has no Shell
-pair to Payment Term Catalog to verify the term.
+and the owner Action answers a repeat itself.
+
+**Setting the preference** (`PUT retail-profiles/{profileId}/payment-term-preference` `{ "paymentTermId" }`, `B2C`,
+with `If-Match`, the same Permission). The edge reads the entitlements as the customer first: a term the profile
+does not hold now is `422` `ACTION_INVALID_INPUT` and a revision other than `If-Match` is `412`, both before anything
+is sent. Customer Context's `change-retail-payment-term-preference` is then sent once with `SET_PREFERENCE` effective
+now; the owner asks Payment Term Catalog, as the customer over the [relay](#delegating-a-signed-in-customer), for
+the Current definition of the term. The answer is `200` `{ "outcome": "SET" | "UNCHANGED", "preference":
+{ "paymentTermId", "effectiveFrom", "effectiveTo"? } }` with the new revision as `ETag`. A term that is already the
+preference is restated from the stored one (its `effectiveFrom`, the `If-Match` revision), so the repeat of a
+committed set is the owner's saved reply under the same key, answered with `Idempotent-Replayed: true`; a request
+that repeats nothing is `UNCHANGED` at the current revision, or the owner's `412` for a stale one.
 
 ### Delegating a signed-in customer
 
 _Implemented in Shell, dormant_ ([ADR-0035](../../../docs/adr/0035-delegation-for-signed-in-shop-customers.md)).
-No deployment grants it. Its only published user is the signed-in [price](#price). The ADR is proposed: a
+No deployment grants it. Its published users are the signed-in [price](#price) and the Retail
+[payment term preference set](#payment-terms). The ADR is proposed: a
 Product Owner security review of this relay is required before it is released.
 
 An owner that calls another owner while serving a customer relays the customer assertion through
@@ -568,9 +580,12 @@ Shell (`api/auth/gateway-delegation-external-session.ts`) requires, in this orde
    reference, no impersonator, `legalEntityId` and `trustedStorefrontId`, and `legalEntityScope:
    "subject"`.
 2. A reviewed pair: for a [display price](#price), `pricing` to `commerce-customer-context`, `catalog` or
-   `commerce-market-catalog`, in the admitted release. No other pair exists.
+   `commerce-market-catalog`; for the [payment term preference set](#payment-terms) (ADR-0035 amendment of
+   8 December 2026), `commerce-customer-context` to `payment-term-catalog`, whose only operation admitting
+   Customer Context is the Current read `current-payment-terms`; in the admitted release. No other pair exists.
 3. Exactly one `delegation-revalidate` grant for that Tenant with `targetAudience` equal to the
-   destination, naming `sourceAudience: "pricing"`; a grant that names no source admits no relay
+   destination: for Pricing naming `sourceAudience: "pricing"`, for Customer Context naming no source; a Pricing
+   grant that names no source admits no relay
    ([operator step](../../../docs/runbooks/commerce-storefront-client-credentials.md#display-price-pricing-to-customer-context-catalog-and-market-catalog)).
 4. The trusted Storefront still Current for the company: client binding, workload binding, company,
    edge module, an active key binding of its Principal, and its `gateway-context` grant for the
@@ -1067,9 +1082,10 @@ owner answers. Before the nine saved address and Counterparty access Actions, it
 | The record cannot be read       | Refused (`503` `ACTION_SERVICE_UNAVAILABLE`, or the owner's `400`, `401`, `403`, `429`); the change is never forwarded on an unknown record.                                                                                |
 
 A versioned change whose `If-Match` no longer matches is `412` `ACTION_REVISION_CONFLICT`, unless the record is a
-refusal. Invitation revoke and the payment term preference clear have no lookup: the owner Action answers a repeat
-from its own idempotency (its saved reply, or `ACTION_ALREADY_COMMITTED`), and such an answer never carries
-`Idempotent-Replayed`.
+refusal. Invitation revoke and the payment term preference set and clear have no lookup: the owner Action answers a
+repeat from its own idempotency (its saved reply, or `ACTION_ALREADY_COMMITTED`), and such an answer never carries
+`Idempotent-Replayed`, except a preference set restated from the stored preference whose saved reply records a
+change ([Payment terms](#payment-terms)).
 
 A commit the owner cannot confirm is `503` `ACTION_COMMIT_UNCONFIRMED` with `resolution: "RETRY_READ"` and
 `retryCommand: true`: send the same request again with the same key, or read the Current state. The

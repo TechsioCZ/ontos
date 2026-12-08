@@ -1,4 +1,7 @@
-import { ClearRetailPaymentTermPreferenceViewRequestSchema } from '@app/commerce-customer-context-contracts/retail-payment-term-preference';
+import {
+  ClearRetailPaymentTermPreferenceViewRequestSchema,
+  SetRetailPaymentTermPreferenceViewRequestSchema,
+} from '@app/commerce-customer-context-contracts/retail-payment-term-preference';
 import { RevokeCounterpartyAccessInvitationViewRequestSchema } from '@app/commerce-customer-context-contracts/counterparty-access-invitations';
 import { makeStorefrontProblem } from '@app/commerce-storefront-api-contracts';
 import type {
@@ -8,13 +11,14 @@ import type {
 import { StorefrontContentSchema } from '@app/commerce-storefront-api-contracts/product-content';
 import { PublishedContentSetCursorSchema } from '@app/content-contracts/published-content-set';
 import { PublishedContentSchema } from '@app/content-contracts/published-projection';
-import { Effect, Layer, Option, Redacted, Schema } from 'effect';
+import { Context, Effect, Layer, Option, Redacted, Ref, Schema } from 'effect';
 import { Aead, SecureRandom } from 'effect/crypto';
 import { describe, expect, it } from 'effect-rstest';
 import { FetchHttpClient } from 'effect/http';
 
-import { answerRemoved } from '../../api/ingress/change-semantics.ts';
-import { channelOutboundTransport } from '../../api/ingress/channel-gateway.ts';
+import { answerChanged, answerRemoved } from '../../api/ingress/change-semantics.ts';
+import { ChannelRequestState, channelOutboundTransport } from '../../api/ingress/channel-gateway.ts';
+import type { ChannelRequestRecord, OwnerTrail } from '../../api/ingress/channel-telemetry.ts';
 import { ContentCursorRefused, openContentCursor, sealContentCursor } from '../../api/ingress/content-cursor.ts';
 import type { ContentCursorBinding } from '../../api/ingress/content-cursor.ts';
 import { contentOutcomeRefusals, mapContentReadFailure } from '../../api/ingress/content-outcome-mapping.ts';
@@ -22,7 +26,12 @@ import { namedCatalog, projectContent } from '../../api/ingress/content-withhold
 import type { ShownCatalog } from '../../api/ingress/content-withholding.ts';
 import { answerChanges, answerRead, answerVariantRead } from '../../api/ingress/contents-ingress.ts';
 import { answerRevoke, revokeInvitationPayload } from '../../api/ingress/counterparty-invitation-ingress.ts';
-import { answerClear, clearPreferencePayload } from '../../api/ingress/retail-payment-term-preference-ingress.ts';
+import {
+  answerClear,
+  answerSet,
+  clearPreferencePayload,
+  setPreferencePayload,
+} from '../../api/ingress/retail-payment-term-preference-ingress.ts';
 
 /*
  * The Content routes answer only what the storefront's public visibility shows, and the two change routes forward one
@@ -261,7 +270,7 @@ const channelOf = (expectedRevision?: number): StorefrontChangeChannelContext =>
 /** Runs one route against owners scripted by path and records every question that reached them. */
 const run = <Answer, Failure, Requirements>(
   route: (channel: StorefrontChangeChannelContext) => Effect.Effect<Answer, Failure, Requirements>,
-  owners: Readonly<Record<string, () => Response>>,
+  owners: Readonly<Record<string, (sent: string) => Response>>,
   expectedRevision?: number,
 ) =>
   Effect.gen(function* runRoute() {
@@ -269,19 +278,30 @@ const run = <Answer, Failure, Requirements>(
     const fetch: typeof globalThis.fetch = async (input, init) => {
       const outbound = new Request(input, init);
       const text = await outbound.text();
-      calls.push({ body: text === '' ? undefined : decodeSentBody(text), url: outbound.url });
+      const body = text === '' ? undefined : decodeSentBody(text);
+      calls.push({ body, url: outbound.url });
       const owner = Object.entries(owners).find(([path]) => outbound.url.endsWith(path))?.[1];
-      return owner === undefined ? new Response(null, { status: 599 }) : owner();
+      return owner === undefined ? new Response(null, { status: 599 }) : owner(text);
+    };
+    const replayed = yield* Ref.make(false);
+    const state = {
+      answered: yield* Ref.make<Pick<ChannelRequestRecord, 'outcomeCode' | 'status'>>({
+        outcomeCode: 'SUCCESS',
+        status: 200,
+      }),
+      owners: yield* Ref.make<OwnerTrail>({ called: [] }),
+      replayed,
     };
     const result = yield* route(channelOf(expectedRevision)).pipe(
       Effect.match({
         onFailure: (problem) => ({ problem }),
         onSuccess: (answer) => ({ answer }),
       }),
+      Effect.provideContext(Context.make(ChannelRequestState, state)),
       Effect.provideContext(channelOutboundTransport),
       Effect.provide(Layer.succeed(FetchHttpClient.Fetch, fetch)),
     );
-    return { calls, result };
+    return { calls, replayed: yield* Ref.get(replayed), result };
   });
 
 const ownerProblem = (tag: string, status: number, code?: string) => () => {
@@ -481,7 +501,7 @@ describe('Retail payment term preference clear', () => {
         clear,
         {
           '/actions/change-retail-payment-term-preference': () =>
-            Response.json({ changed: true, state: { revision: 4 } }),
+            Response.json({ changed: true, state: { preferences: [], revision: 4 } }),
           [entitlementRead]: termsOf(3, true),
         },
         3,
@@ -492,6 +512,176 @@ describe('Retail payment term preference clear', () => {
       ]);
       expect(calls[1]?.body).toMatchObject({ change: { _tag: 'CLEAR_PREFERENCE' }, expectedRevision: 3 });
       expect(result).toStrictEqual({ answer: yield* answerRemoved });
+    }),
+  );
+});
+
+const preferenceAction = '/actions/change-retail-payment-term-preference';
+const heldTerm = contentId;
+const otherTerm = shownProduct;
+const storedFrom = '2026-12-01T08:00:00.000Z';
+const set = (paymentTermId: string) => (channel: StorefrontChangeChannelContext) =>
+  answerSet({ params: { profileId }, payload: { paymentTermId } }, channel);
+/** The profile holds `heldTerm` and `otherTerm`; `preferred` is its stored preference, if any. */
+const holding = (revision: number, preferred?: string) => () => {
+  const terms = {
+    _tag: 'CUSTOMER_PAYMENT_TERMS',
+    currentEntitlements: [heldTerm, otherTerm].map((resourceId) => ({
+      effectiveFrom: '2026-01-01T00:00:00.000Z',
+      paymentTermRef: { resourceId },
+      semanticRevisionId: variantId,
+    })),
+    state: { revision },
+  };
+  return Response.json(
+    preferred === undefined
+      ? terms
+      : { ...terms, currentPreference: { effectiveFrom: storedFrom, paymentTermRef: { resourceId: preferred } } },
+  );
+};
+/** An owner answer that states no preference. */
+const answered = (changed: boolean, revision: number) => () =>
+  Response.json({ changed, state: { preferences: [], revision } });
+/** The owner stores the preference from the instant the edge sent. */
+const echoing = (changed: boolean, revision: number) => (sent: string) => {
+  const { change } = Schema.decodeUnknownSync(Schema.fromJsonString(SetRetailPaymentTermPreferenceViewRequestSchema))(
+    sent,
+  );
+  return Response.json({
+    changed,
+    state: {
+      preferences: [{ effectiveFrom: change.effectiveFrom, paymentTermRef: { resourceId: heldTerm } }],
+      revision,
+    },
+  });
+};
+
+describe('Retail payment term preference set', () => {
+  it('states a SET_PREFERENCE of a catalog term the owner view accepts, and nothing the storefront chose', () => {
+    const payload = setPreferencePayload(channelOf(2), { profileId }, { paymentTermId: heldTerm }, 2, storedFrom);
+    expect(Schema.is(SetRetailPaymentTermPreferenceViewRequestSchema)(payload)).toBe(true);
+    expect(payload.change.paymentTermRef).toStrictEqual({
+      moduleId: 'payment.term-catalog',
+      resourceId: heldTerm,
+      resourceType: 'payment.term-catalog.payment-term',
+      tenantId,
+    });
+  });
+
+  it.effect('refuses a set without If-Match before the owner is asked', () =>
+    Effect.gen(function* withoutRevision() {
+      const { calls, result } = yield* run(set(heldTerm), {});
+      expect(calls).toStrictEqual([]);
+      expect(result).toMatchObject({ problem: { code: 'ACTION_REVISION_REQUIRED', status: 428 } });
+    }),
+  );
+
+  it.effect('refuses a term the profile does not hold as 422 without forwarding', () =>
+    Effect.gen(function* notHeld() {
+      const { calls, result } = yield* run(set(hiddenProduct), { [entitlementRead]: holding(2) }, 2);
+      expect(calls.map(({ url }) => new URL(url).pathname)).toStrictEqual([entitlementRead]);
+      expect(result).toMatchObject({ problem: { code: 'ACTION_INVALID_INPUT', status: 422 } });
+    }),
+  );
+
+  it.effect('refuses a revision other than If-Match as 412 without forwarding', () =>
+    Effect.gen(function* stale() {
+      const { calls, result } = yield* run(set(heldTerm), { [entitlementRead]: holding(3, otherTerm) }, 2);
+      expect(calls).toHaveLength(1);
+      expect(result).toMatchObject({ problem: { code: 'ACTION_REVISION_CONFLICT', status: 412 } });
+    }),
+  );
+
+  it.effect('refuses another profile as the owner’s read refuses it, before any change', () =>
+    Effect.gen(function* foreign() {
+      const { calls, result } = yield* run(
+        set(heldTerm),
+        { [entitlementRead]: ownerProblem('CustomerPaymentTermEntitlementReadForbiddenProblem', 403) },
+        2,
+      );
+      expect(calls).toHaveLength(1);
+      expect(result).toMatchObject({ problem: { code: 'ACTION_PERMISSION_DENIED', status: 403 } });
+    }),
+  );
+
+  it.effect('forwards one set against the read revision and answers the stored preference with its ETag', () =>
+    Effect.gen(function* setOnce() {
+      const { calls, replayed, result } = yield* run(
+        set(heldTerm),
+        { [entitlementRead]: holding(2, otherTerm), [preferenceAction]: echoing(true, 3) },
+        2,
+      );
+      expect(calls.map(({ url }) => new URL(url).pathname)).toStrictEqual([
+        entitlementRead,
+        expect.stringMatching(/actions\/change-retail-payment-term-preference$/u),
+      ]);
+      const sent = Schema.decodeUnknownSync(SetRetailPaymentTermPreferenceViewRequestSchema)(calls[1]?.body);
+      expect(sent).toMatchObject({ change: { _tag: 'SET_PREFERENCE' }, expectedRevision: 2 });
+      expect(sent.change.effectiveFrom).not.toBe(storedFrom);
+      expect(replayed).toBe(false);
+      expect(result).toMatchObject({ answer: { body: { outcome: 'SET', preference: { paymentTermId: heldTerm } } } });
+    }),
+  );
+
+  it.effect('restates a repeat from the stored preference and marks the owner’s saved reply as replayed', () =>
+    Effect.gen(function* repeat() {
+      const { calls, replayed, result } = yield* run(
+        set(heldTerm),
+        { [entitlementRead]: holding(3, heldTerm), [preferenceAction]: echoing(true, 3) },
+        2,
+      );
+      expect(calls[1]?.body).toMatchObject({
+        change: { _tag: 'SET_PREFERENCE', effectiveFrom: storedFrom },
+        expectedRevision: 2,
+      });
+      expect(replayed).toBe(true);
+      expect(result).toStrictEqual({
+        answer: answerChanged(
+          { outcome: 'SET', preference: { effectiveFrom: storedFrom, paymentTermId: heldTerm } },
+          3,
+        ),
+      });
+    }),
+  );
+
+  it.effect('answers a term already preferred at the read revision UNCHANGED, never as a replay', () =>
+    Effect.gen(function* unchanged() {
+      const { replayed, result } = yield* run(
+        set(heldTerm),
+        { [entitlementRead]: holding(3, heldTerm), [preferenceAction]: echoing(false, 3) },
+        3,
+      );
+      expect(replayed).toBe(false);
+      expect(result).toMatchObject({ answer: { body: { outcome: 'UNCHANGED' } } });
+    }),
+  );
+
+  it.effect('answers the owner’s refusal of a key reused with another term as 422', () =>
+    Effect.gen(function* reused() {
+      const { result } = yield* run(
+        set(heldTerm),
+        {
+          [entitlementRead]: holding(3, heldTerm),
+          [preferenceAction]: ownerProblem(
+            'ChangeRetailPaymentTermPreferenceActionConflictProblem',
+            409,
+            'action_request_hash_conflict',
+          ),
+        },
+        2,
+      );
+      expect(result).toMatchObject({ problem: { code: 'ACTION_IDEMPOTENCY_CONFLICT', status: 422 } });
+    }),
+  );
+
+  it.effect('never answers a preference the owner did not state', () =>
+    Effect.gen(function* unconfirmed() {
+      const { result } = yield* run(
+        set(heldTerm),
+        { [entitlementRead]: holding(2), [preferenceAction]: answered(true, 3) },
+        2,
+      );
+      expect(result).toMatchObject({ problem: { code: 'ACTION_COMMIT_UNCONFIRMED' } });
     }),
   );
 });
