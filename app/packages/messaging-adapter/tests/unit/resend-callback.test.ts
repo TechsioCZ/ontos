@@ -204,6 +204,20 @@ describe('the one attempt comes from the tags, inside the route Tenant (#1652)',
       }),
   );
 
+  it.effect.each([
+    ['over the 4 KiB bound', 'a'.repeat(4097)],
+    ['that is empty', ''],
+  ] as const)(
+    'a signed event naming the exact attempt with an e-mail id %s is its observation without a reference',
+    ([_case, emailId]) =>
+      Effect.gen(function* unrepresentableEmailId() {
+        const observation = yield* observationOf(eventBody('email.delivered', { email_id: emailId }));
+        expect(observation).toMatchObject({ attemptId: ATTEMPT, evidence: { kind: 'DELIVERY_PROVEN' } });
+        expect(observation).not.toHaveProperty('providerRef');
+        expect(Schema.is(ProviderObservationInputSchema)(observation)).toBe(true);
+      }),
+  );
+
   it.effect('a signed event without an e-mail id is the observation of its attempt without a reference (T2-11)', () =>
     Effect.gen(function* noEmailId() {
       const text = `{"type":"email.delivered","created_at":"${EVENT_CREATED_AT}","data":{"tags":{"ontos_attempt":"${ATTEMPT}","ontos_intent":"${INTENT}","ontos_tenant":"${TENANT}"}}}`;
@@ -355,12 +369,6 @@ describe('an event says only what it proves (#1653)', () => {
   it.effect.each([
     ['not JSON', 'to=delivered@resend.dev', undefined],
     ['no type', '{"data":{}}', undefined],
-    [
-      'an e-mail id over the 4 KiB bound',
-      eventBody('email.delivered', { email_id: 'a'.repeat(4097) }),
-      'email.delivered',
-    ],
-    ['an empty e-mail id', eventBody('email.delivered', { email_id: '' }), 'email.delivered'],
     ['no event time', '{"type":"email.sent","data":{"email_id":"1"}}', 'email.sent'],
     ['tags that are not an object', eventBody('email.bounced', {}, ['ontos_attempt', ATTEMPT]), 'email.bounced'],
   ] as const)(
