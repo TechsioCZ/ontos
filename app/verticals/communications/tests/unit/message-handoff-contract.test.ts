@@ -64,6 +64,9 @@ describe('the handoff contract and the provider seam name the same closed reason
 
   it('lists exactly the field and reason of an invalid message', () => {
     expect(sorted(HandoffMessageInvalidSchema.fields.reason.literals)).toEqual(sorted(Object.keys(invalidReason)));
-    expect(sorted(HandoffMessageInvalidSchema.fields.field.literals)).toEqual(sorted(Object.keys(invalidField)));
+    // and the one field only the adapter itself proves: a prepared document it cannot carry (#1649 GOLD F7)
+    expect(sorted(HandoffMessageInvalidSchema.fields.field.literals)).toEqual(
+      sorted([...Object.keys(invalidField), 'documents']),
+    );
   });
 });

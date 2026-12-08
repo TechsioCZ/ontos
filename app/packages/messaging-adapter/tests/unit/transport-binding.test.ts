@@ -94,7 +94,7 @@ describe('nothing is bound without a usable configuration (#1638)', () => {
         {
           ...identities,
           outcome: {
-            field: 'text',
+            field: 'documents',
             kind: 'MESSAGE_INVALID',
             proof: 'PROVIDER_NOT_ASKED',
             reason: 'invalid_format',
@@ -183,7 +183,8 @@ describe('the content digest covers what the provider is given (#1643)', () => {
     Effect.gen(function* noHtml() {
       const { html: _html, ...textOnly } = preparedMessage();
       expect(yield* digestOf(textOnly)).not.toBe(yield* digestOf(preparedMessage()));
-      expect(yield* digestOf(textOnly)).not.toBe(yield* digestOf(preparedMessage({ html: Redacted.make('') })));
+      // an empty HTML is refused when it is bound, so the nearest bindable one stands for it
+      expect(yield* digestOf(textOnly)).not.toBe(yield* digestOf(preparedMessage({ html: Redacted.make(' ') })));
     }),
   );
 
