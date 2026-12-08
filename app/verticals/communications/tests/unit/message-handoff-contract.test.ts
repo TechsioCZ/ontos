@@ -56,7 +56,7 @@ describe('the handoff contract and the provider seam name the same closed reason
   });
 
   it('names the two cases only Communications and the call boundary produce, and no preparation stop (#1617)', () => {
-    expect(sorted(HandoffNotAttemptedSchema.fields.reason.literals)).toEqual([
+    expect(sorted(HandoffNotAttemptedSchema.members.map(({ fields }) => fields.reason.literal))).toEqual([
       'CALL_NOT_AUTHORIZED',
       'NO_ADAPTER_CONFIGURED',
     ]);

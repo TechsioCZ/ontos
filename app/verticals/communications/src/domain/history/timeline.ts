@@ -81,8 +81,8 @@ export interface StoredStopReason {
 const SHOWN_BY_CAUSE: ReadonlySet<string> = new Set(['LANGUAGE_GATE', 'TEMPLATE_CONTENT', 'TEMPLATE_PIN']);
 
 /**
- * A release that could not be used and a release that left the message incomplete share the category of an owner that could
- * not be asked, which keeps both redelivered, but they are different facts for whoever has to act.
+ * A release that could not be used (the category of an owner that could not be asked) and a release that left the message
+ * incomplete (`CONTENT_INCOMPLETE`) are each shown as their own cause: they are different facts for whoever has to act.
  */
 const SHOWN_RELEASE_CAUSES: ReadonlySet<string> = new Set(
   [RELEASE_INCOMPLETE, RELEASE_UNAVAILABLE].map(({ cause }) => cause),

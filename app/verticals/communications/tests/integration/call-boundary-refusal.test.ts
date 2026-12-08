@@ -22,7 +22,7 @@ import {
   makeStall,
   PERMIT,
   permitsOf,
-  refusedEvidence,
+  refusedBy,
   setup,
   statesOf,
   stepOf,
@@ -89,7 +89,7 @@ describe('the permit honours every stop the retry begin honours (#1656 M1)', () 
           recoveryStop(world, intentId, firstAttemptId).pipe(Effect.orDie, Effect.andThen(transaction)),
         ),
       });
-      expect(processing).toMatchObject({ evidence: { outcome: refusedEvidence }, followUp: 'CALL_DUE' });
+      expect(processing).toMatchObject({ evidence: { outcome: refusedBy('BLOCKED') }, followUp: 'CALL_DUE' });
       expect(kindOf(yield* stepOf(world, handoff, intentId))).toBe('SKIPPED:ALREADY_STOPPED');
       expect(handoff.calls).toHaveLength(1);
       expect(yield* statesOf(world, intentId)).toEqual(['REJECTED', 'NOT_ATTEMPTED']);
@@ -111,7 +111,7 @@ describe('the permit honours every stop the retry begin honours (#1656 M1)', () 
           change(world, intentId).pipe(Effect.orDie, Effect.andThen(transaction)),
         ),
       });
-      expect(processing).toMatchObject({ evidence: { outcome: refusedEvidence }, followUp: 'CALL_DUE' });
+      expect(processing).toMatchObject({ evidence: { outcome: refusedBy('BLOCKED') }, followUp: 'CALL_DUE' });
       expect(handoff.calls).toEqual([]);
       expect(yield* permitsOf(world, intentId)).toEqual([]);
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
@@ -206,7 +206,7 @@ describe('the holder that never called records so, and the intent continues (#16
       expect(Exit.isFailure(yield* Effect.exit(failed))).toBe(true);
       expect(handoff.calls).toEqual([]);
       expect(yield* statesOf(world, intentId)).toEqual(['NOT_ATTEMPTED']);
-      expect((yield* attemptsOf(world, intentId))[0]?.evidence).toEqual(refusedEvidence);
+      expect((yield* attemptsOf(world, intentId))[0]?.evidence).toEqual(refusedBy('PERMIT_NOT_CONFIRMED'));
       expect(yield* permitsOf(world, intentId)).toHaveLength(permits);
       expect(kindOf(yield* stepOf(world, handoff, intentId))).toBe('HANDED_OFF');
       expect(handoff.calls).toHaveLength(1);
@@ -247,7 +247,7 @@ describe('the holder that never called records so, and the intent continues (#16
       expect(exit).toBe(true);
       expect(handoff.calls).toEqual([]);
       expect(yield* statesOf(world, intentId)).toEqual(['NOT_ATTEMPTED']);
-      expect((yield* attemptsOf(world, intentId))[0]?.evidence).toEqual(refusedEvidence);
+      expect((yield* attemptsOf(world, intentId))[0]?.evidence).toEqual(refusedBy('PERMIT_NOT_CONFIRMED'));
       expect(yield* permitsOf(world, intentId)).toEqual([]);
       expect(kindOf(yield* stepOf(world, handoff, intentId))).toBe('HANDED_OFF');
       expect(handoff.calls).toHaveLength(1);

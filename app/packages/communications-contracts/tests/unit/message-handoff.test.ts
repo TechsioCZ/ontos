@@ -31,6 +31,29 @@ describe('the handoff result the Messaging Adapter returns (step 21 contract, #1
     expect(accepts(MessageHandoffResultSchema)({ attemptId, outcome: outcomes[0] })).toBe(false);
   });
 
+  it('keeps why the call boundary refused a call, from a closed list, and only for a refused call (T3-8)', () => {
+    const refused = { kind: 'NOT_ATTEMPTED', reason: 'CALL_NOT_AUTHORIZED' } as const;
+    for (const refusal of [
+      'BLOCKED',
+      'CURRENT_GATE',
+      'NO_TIME_LEFT',
+      'PERMIT_NOT_CONFIRMED',
+      'TEMPLATE_GATE',
+      'WINDOW_CLOSED',
+    ]) {
+      expect(Schema.decodeUnknownSync(MessageHandoffOutcomeSchema)({ ...refused, refusal })).toEqual({
+        ...refused,
+        refusal,
+      });
+    }
+    expect(accepts(MessageHandoffOutcomeSchema)({ ...refused, refusal: 'SOMETHING_ELSE' })).toBe(false);
+    // no adapter is not a refusal of the call boundary: a refusal given with it is never kept
+    const noAdapter = { kind: 'NOT_ATTEMPTED', reason: 'NO_ADAPTER_CONFIGURED' } as const;
+    expect(Schema.decodeUnknownSync(MessageHandoffOutcomeSchema)({ ...noAdapter, refusal: 'BLOCKED' })).toEqual(
+      noAdapter,
+    );
+  });
+
   it('says CALL_NOT_AUTHORIZED when the call boundary refused, and may carry the HTTP status of an unusable provider (#1617)', () => {
     expect(accepts(MessageHandoffOutcomeSchema)({ kind: 'NOT_ATTEMPTED', reason: 'CALL_NOT_AUTHORIZED' })).toBe(true);
     expect(accepts(MessageHandoffOutcomeSchema)({ kind: 'NOT_ATTEMPTED', reason: 'PREPARATION_STOPPED' })).toBe(false);

@@ -15,7 +15,7 @@ import {
   makeStall,
   PERMIT,
   permitsOf,
-  refusedEvidence,
+  refusedBy,
   routinesOf,
   setup,
   statesOf,
@@ -68,7 +68,7 @@ describe('what blocks a permit (#1656 M3)', () => {
           ),
         ),
       });
-      expect(processing).toMatchObject({ evidence: { outcome: refusedEvidence }, followUp: 'CALL_DUE' });
+      expect(processing).toMatchObject({ evidence: { outcome: refusedBy('BLOCKED') }, followUp: 'CALL_DUE' });
       expect(handoff.calls).toHaveLength(1);
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
@@ -128,7 +128,7 @@ describe('the intent lock of the permit and of the close (#1656 M3)', () => {
       expect(yield* stillWaiting(calling, stall.release)).toBe(true);
       yield* Fiber.join(ingesting);
       const processing = yield* Fiber.join(calling);
-      expect(processing).toMatchObject({ evidence: { outcome: refusedEvidence } });
+      expect(processing).toMatchObject({ evidence: { outcome: refusedBy('BLOCKED') } });
       expect(handoff.calls).toHaveLength(1);
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
@@ -222,7 +222,7 @@ describe('no call starts with less time than the transport may take (#1605, #165
         yield* Effect.sleep(SLOW_RELEASE);
         yield* releasing.release;
         const processing = yield* Fiber.join(calling);
-        expect(processing).toMatchObject({ evidence: { outcome: refusedEvidence }, followUp: 'CALL_DUE' });
+        expect(processing).toMatchObject({ evidence: { outcome: refusedBy('NO_TIME_LEFT') }, followUp: 'CALL_DUE' });
         expect(handoff.calls).toEqual([]);
         expect(yield* permitsOf(world, intentId)).toEqual([]);
         expect(yield* statesOf(world, intentId)).toEqual(['NOT_ATTEMPTED']);
@@ -236,7 +236,7 @@ describe('no call starts with less time than the transport may take (#1605, #165
       const handoff = handoffDouble(undefined, undefined, 60_000);
       const { intentId } = yield* decideOne(world);
       const processing = yield* stepOf(world, handoff, intentId);
-      expect(processing).toMatchObject({ evidence: { outcome: refusedEvidence }, followUp: 'CALL_DUE' });
+      expect(processing).toMatchObject({ evidence: { outcome: refusedBy('NO_TIME_LEFT') }, followUp: 'CALL_DUE' });
       expect(handoff.calls).toEqual([]);
       expect(yield* permitsOf(world, intentId)).toEqual([]);
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),

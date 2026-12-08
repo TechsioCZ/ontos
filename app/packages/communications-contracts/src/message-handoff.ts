@@ -19,8 +19,9 @@ import { DeliveryAttemptIdSchema, MessageIntentIdSchema } from './communication-
  *   is unknown, nothing is ever resent blindly and only a reconciliation (a `ProviderObservationInput` proving acceptance or
  *   non-acceptance) ends the doubt;
  * - NOT_ATTEMPTED: nothing was submitted. `NO_ADAPTER_CONFIGURED`: no adapter exists in the deployment.
- *   `CALL_NOT_AUTHORIZED`: the call boundary refused the call before any request was possible. It is a fact of that boundary
- *   only, never of a message stopped during its preparation;
+ *   `CALL_NOT_AUTHORIZED`: the call boundary refused the call before any request was possible, and `refusal` keeps which of
+ *   its checks refused it (absent on an attempt recorded before the refusal was kept). It is a fact of that boundary only,
+ *   never of a message stopped during its preparation;
  * - MESSAGE_INVALID: our own message was malformed and the provider was NEVER asked. The adapter must state that proof
  *   (`proof: 'PROVIDER_NOT_ASKED'`); Communications never infers it from a provider answer or a worker guess, so a failure
  *   that was not proven this way stays INDETERMINATE.
@@ -54,10 +55,32 @@ export const HandoffIndeterminateSchema = Schema.Struct({
   kind: Schema.Literal('INDETERMINATE'),
   reason: Schema.Literals(['response_invalid', 'timeout', 'transport']),
 });
-export const HandoffNotAttemptedSchema = Schema.Struct({
-  kind: Schema.Literal('NOT_ATTEMPTED'),
-  reason: Schema.Literals(['CALL_NOT_AUTHORIZED', 'NO_ADAPTER_CONFIGURED']),
-});
+/**
+ * Why the call boundary refused a bound message (added under the same contract): the pinned template or the language mode no
+ * longer allows it, the final Current reading (source, recipient, Privacy, documents) no longer allows it, the database refused
+ * the permit or the window closed without one, no time was left for the call, or the permit was never confirmed to its holder.
+ */
+export const CallRefusalSchema = Schema.Literals([
+  'BLOCKED',
+  'CURRENT_GATE',
+  'NO_TIME_LEFT',
+  'PERMIT_NOT_CONFIRMED',
+  'TEMPLATE_GATE',
+  'WINDOW_CLOSED',
+]);
+export type CallRefusal = typeof CallRefusalSchema.Type;
+
+export const HandoffNotAttemptedSchema = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal('NOT_ATTEMPTED'),
+    reason: Schema.Literal('CALL_NOT_AUTHORIZED'),
+    refusal: Schema.optionalKey(CallRefusalSchema),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal('NOT_ATTEMPTED'),
+    reason: Schema.Literal('NO_ADAPTER_CONFIGURED'),
+  }),
+]);
 export const HandoffRejectedSchema = Schema.Struct({
   kind: Schema.Literal('REJECTED'),
   reason: Schema.Literals(['provider_rejected', 'rate_limited']),

@@ -20,9 +20,12 @@ export const RELEASE_UNAVAILABLE: RecoveryStopReason = {
   proven: false,
 };
 
-/** A value or slot the message needs was not released. Nothing is proven against the message. */
+/**
+ * A value or slot the message needs was not released. Nothing is proven against the message, but the owner did answer: this is
+ * not an outage, so Core is not asked to deliver the same message again. It is evaluated again when the step runs again.
+ */
 export const RELEASE_INCOMPLETE: RecoveryStopReason = {
-  category: 'SOURCE_AUTHORITY_UNAVAILABLE',
+  category: 'CONTENT_INCOMPLETE',
   cause: 'PROTECTED_RELEASE_INCOMPLETE',
   proven: false,
 };

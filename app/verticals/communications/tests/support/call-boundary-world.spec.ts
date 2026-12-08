@@ -1,5 +1,6 @@
 import { loadDatabaseConnectionPair } from '@app/core-runtime';
 import { makeCoreDatabase } from '@app/core-runtime/db/client';
+import type { CallRefusal } from '@app/communications-contracts/message-handoff';
 import { NodeCrypto } from '@effect/platform-node';
 import { eq, sql } from 'drizzle-orm';
 import { Deferred, Effect, Layer, Schema } from 'effect';
@@ -46,6 +47,8 @@ export const PERMIT = 3;
 export const ANSWER = 4;
 
 export const refusedEvidence = { kind: 'NOT_ATTEMPTED', reason: 'CALL_NOT_AUTHORIZED' };
+/** The refused evidence with the check of the call boundary that refused it (T3-8). */
+export const refusedBy = (refusal: CallRefusal) => ({ ...refusedEvidence, refusal });
 
 /** A world of the recoverable fixture type, unless other types are given. */
 export const setup = (types: readonly ReturnType<typeof recoverableType>[] = [recoverableType()]) =>
