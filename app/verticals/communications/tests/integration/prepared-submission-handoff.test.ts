@@ -581,10 +581,11 @@ describe('a release that is not exactly the bound attempt stops before the attem
       yield* nothingSubmitted(world, handoff, intentId);
       expect((yield* stopsOf(world, intentId)).map(({ reasons }) => reasons)).toEqual([[{ category, cause, proven }]]);
       expect(world.release.requests).toHaveLength(1);
-      // only an owner that could not release is delivered again; a proven stop is final and nothing is looked up instead
+      // only an owner that could not release is delivered again; an incomplete release is the owner's answer (T3-7), and a
+      // proven stop is final and nothing is looked up instead
       const redelivery = yield* Effect.flip(requireRedeliveryWhenRetryDue(processing)).pipe(Effect.option);
       expect(redelivery.pipe(Option.map(({ _tag }) => _tag))).toEqual(
-        proven ? Option.none() : Option.some('OwnerUnavailableRetryDue'),
+        category === 'SOURCE_AUTHORITY_UNAVAILABLE' ? Option.some('OwnerUnavailableRetryDue') : Option.none(),
       );
       expect(kindOf(yield* stepWith(world, handoff, intentId))).toBe(proven ? 'SKIPPED:ALREADY_STOPPED' : 'STOPPED');
       expect(world.release.requests).toHaveLength(proven ? 1 : 2);
