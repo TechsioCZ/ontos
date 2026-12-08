@@ -66,7 +66,7 @@ Account passwords are private, not in this repository or workflow artifacts.
 The operator's generated account files are under gitignored `app/.zerops-stable/` with owner-only permissions.
 
 DEV and STABLE have separate login databases; a push never copies or syncs accounts.
-DEV's accounts are data: the `STABLE_BOOTSTRAP_JSON` accounts file, unchanged, plus `DEV_EXTRA_ACCOUNTS_JSON` (new tenants, and non-owner accounts added to a bundle tenant).
+DEV's accounts are data: the `STABLE_BOOTSTRAP_JSON` accounts file, unchanged, plus `DEV_EXTRA_ACCOUNTS_JSON` (DEV-only tenants and the modules they run).
 Apply them with `mode=accounts-plan` (checked dry run, writes nothing) and then `mode=accounts` (dry run, plan check, native db18 backup, commit, verifying dry run):
 
 ```bash
@@ -74,7 +74,14 @@ gh workflow run zerops-dev.yml --repo TechsioCZ/ontos --ref demo/sales-crm -f mo
 gh workflow run zerops-dev.yml --repo TechsioCZ/ontos --ref demo/sales-crm -f mode=accounts
 ```
 
-The run refuses an email used twice, a reused identifier, a replaced password and anybody leaving.
+The run refuses an email used twice, a reused identifier, a replaced password, anybody leaving and Core's own `ontos-platform` slug.
+
+DEV's own service accounts (no stage people are copied) live in two DEV-only tenants:
+
+- `ontos-platform-admin` (OntOS Platform Admin): `superadmin@`, owner with `full_access`; also the tenant for cross-tenant isolation checks.
+- `ontos-demo` (OntOS Demo; modules work.tasks, demo.crm, crm.activities, demo.sales-pipeline, demo.merchandise, commerce.inventory, finance.billing): `demo-owner@` (owner, `full_access`, administers access), `demo-admin@` (`full_access` without ownership, so access administration answers 403), `demo-sales@` / `demo-warehouse@` / `demo-finance@` (no accounts-file role; the owner gave each the company role Obchod / Sklad / Finance plus the tenant role "Navigace v aplikaci" through the Shell's access administration), and `demo-norole@` (no role: its session is `access_blocked`).
+
+All emails are `@ontos.web-revolution.cz`. The accounts file schema accepts only `full_access`, so business roles are tenant roles created in the Shell, not accounts-file data. Their passwords are in the operator's private `~/.config/ontos-dev/accounts.json`, never in this repository.
 
 ## Configure GitHub Actions
 
