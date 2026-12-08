@@ -18,7 +18,7 @@ const origins = {
 
 test('every demo branch push installs dev, without paths or candidate promotion machinery', () => {
   assert.deepEqual(workflow.on.push, { branches: ['demo/sales-crm'] });
-  assert.equal(workflow.jobs.pin.if, "github.ref == 'refs/heads/demo/sales-crm' && inputs.mode != 'start' && inputs.mode != 'stop'");
+  assert.equal(workflow.jobs.pin.if, "github.ref == 'refs/heads/demo/sales-crm' && (github.event_name == 'push' || inputs.mode == 'build' || inputs.mode == 'deploy' || inputs.mode == 'verify')");
   assert.equal(workflow.jobs.build.if, "github.event_name == 'push' || inputs.mode == 'build' || inputs.mode == 'deploy'");
   assert.equal(workflow.jobs.deploy.if, "github.event_name == 'push' || inputs.mode == 'deploy'");
   assert.equal(workflow.jobs.verify.if, "inputs.mode == 'verify'");
@@ -106,7 +106,7 @@ test('power controls share the delivery queue and never build, deploy or reseed 
   assert.match(job.if, /workflow_dispatch/u);
   assert.match(job.if, /refs\/heads\/demo\/sales-crm/u);
   assert.equal(job.environment.name, 'sales-stable');
-  assert.deepEqual(workflow.on.workflow_dispatch.inputs.mode.options, ['build', 'deploy', 'verify', 'start', 'stop']);
+  assert.deepEqual(workflow.on.workflow_dispatch.inputs.mode.options, ['build', 'deploy', 'verify', 'start', 'stop', 'accounts-plan', 'accounts']);
   assert.equal(workflow.on.workflow_dispatch.inputs.include_datastores.default, false);
   const script = job.steps.find((step) => step.env?.ACTION).run;
   assert.match(script, /ops\/zerops-dev\/lifecycle\.mjs/u);
@@ -128,7 +128,7 @@ test('delivery wakes DEV, guards the reduced topology and retires old runtimes o
 });
 
 test('all config consumers allow only the DEV project and exact DEV origins before operations', () => {
-  for (const name of ['build', 'deploy', 'verify']) {
+  for (const name of ['build', 'deploy', 'verify', 'accounts']) {
     const job = workflow.jobs[name];
     assert.equal(job.environment.name, 'sales-stable', 'reuse existing dev-project credentials without extracting secrets');
     const configIndex = job.steps.findIndex((step) => step.run?.includes("printf '%s\\n' \"$STABLE_CONFIG_JSON\""));
@@ -165,4 +165,26 @@ test('all config consumers allow only the DEV project and exact DEV origins befo
       assert.ok(config.run.indexOf('jq -e') < config.run.indexOf('node ops/zerops-stable/'), name);
     }
   }
+});
+
+test('account reconciliation is dispatch-only, shares the delivery queue and reuses the first install VPN and bootstrap', () => {
+  const job = workflow.jobs.accounts;
+  assert.equal(job.needs, undefined, 'reconciling accounts never pins, builds or deploys a release');
+  assert.match(job.if, /refs\/heads\/demo\/sales-crm/u);
+  assert.match(job.if, /workflow_dispatch.*inputs\.mode == 'accounts-plan'.*inputs\.mode == 'accounts'/u);
+  assert.equal(job.environment.name, 'sales-stable');
+  const deploy = workflow.jobs.deploy.steps;
+  const same = (name) => [deploy.find((step) => step.name === name), job.steps.find((step) => step.name === name)];
+  for (const name of ['Write the sales-stable config outside the repository', 'Join the DEV project VPN', "Clear this runner's VPN key and configuration"]) {
+    const [first, again] = same(name);
+    assert.equal(again.run, first.run, name);
+  }
+  assert.deepEqual(same("Clear this runner's VPN key and configuration")[1].env, same("Clear this runner's VPN key and configuration")[0].env);
+  const names = job.steps.map((step) => step.name);
+  const reconcile = job.steps.find((step) => step.name === 'Reconcile the DEV accounts');
+  assert.ok(names.indexOf('Join the DEV project VPN') < names.indexOf('Reconcile the DEV accounts'));
+  assert.match(reconcile.run, /gha-bootstrap\.mjs "\$\{args\[@\]\}"/u);
+  assert.match(reconcile.run, /MODE" == accounts \]\]; then args\+=\(--apply\)/u);
+  assert.deepEqual(Object.keys(reconcile.env).sort(), ['DEV_EXTRA_ACCOUNTS_JSON', 'MODE', 'STABLE_BOOTSTRAP_JSON', 'ZEROPS_TOKEN']);
+  assert.doesNotMatch(JSON.stringify(job), /deploy\.mjs|release\.mjs|route-stage|CLOUDFLARE/u);
 });

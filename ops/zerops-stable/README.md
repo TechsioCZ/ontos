@@ -11,7 +11,7 @@ These deployment checks prove release identity and availability, not authenticat
 
 ## Existing DEV release machinery
 
-The DEV workflow uses immutable `sales-stable/YYYY-MM-DD[-N]` tags from `demo/sales-crm`; existing tags never move. Its push path selects deployment automatically. Its manual interface accepts `ref` and `mode=build|deploy|verify|start|stop`; `verify` requires an existing release tag and checks versions/public addresses without installing. Power controls neither build releases nor bootstrap accounts.
+The DEV workflow uses immutable `sales-stable/YYYY-MM-DD[-N]` tags from `demo/sales-crm`; existing tags never move. Its push path selects deployment automatically. Its manual interface accepts `ref` and `mode=build|deploy|verify|start|stop|accounts-plan|accounts`; `verify` requires an existing release tag and checks versions/public addresses without installing. Power controls neither build releases nor bootstrap accounts.
 
 The first deployment initializes database roles and SpiceDB over the project VPN on the hosted runner.
 It installs the app, routes its public address, creates the configured accounts and storefront identities, and then installs only the configured fronts. DEV has one storefront; the full STABLE topology remains supported separately.
@@ -65,12 +65,24 @@ Replace them with the customer's actual details before using them for legal docu
 Account passwords are private, not in this repository or workflow artifacts.
 The operator's generated account files are under gitignored `app/.zerops-stable/` with owner-only permissions.
 
+DEV and STABLE have separate login databases; a push never copies or syncs accounts.
+DEV's accounts are data: the `STABLE_BOOTSTRAP_JSON` accounts file, unchanged, plus `DEV_EXTRA_ACCOUNTS_JSON` (new tenants, and non-owner accounts added to a bundle tenant).
+Apply them with `mode=accounts-plan` (checked dry run, writes nothing) and then `mode=accounts` (dry run, plan check, native db18 backup, commit, verifying dry run):
+
+```bash
+gh workflow run zerops-dev.yml --repo TechsioCZ/ontos --ref demo/sales-crm -f mode=accounts-plan
+gh workflow run zerops-dev.yml --repo TechsioCZ/ontos --ref demo/sales-crm -f mode=accounts
+```
+
+The run refuses an email used twice, a reused identifier, a replaced password and anybody leaving.
+
 ## Configure GitHub Actions
 
 The `sales-stable` GitHub environment holds these secrets:
 
 - `STABLE_CONFIG_JSON`: validated schema-version-1 config for the existing DEV project and service IDs, public origins, and non-secret variables.
 - `STABLE_BOOTSTRAP_JSON`: the private bootstrap bundle, including database admin URL, service secrets, accounts, module selections, and opted-in synthetic data.
+- `DEV_EXTRA_ACCOUNTS_JSON`: DEV accounts beyond the bundle's, `{"schemaVersion":1,"kind":"ontos.dev.extra-accounts","tenants":[…],"tenantAccounts":{"<bundle tenant slug>":[…]}}` in the accounts file's tenant and account shapes.
 - `ZEROPS_TOKEN`: deployment access to the project.
 - `CLOUDFLARE_API_TOKEN`: access to the configured zone's DNS.
 - `STAGE_SMTP_PASSWORD`: legacy-named mail credential input; see the source-backed transport notes below. Its name is not proof of SMTP transport or live delivery.
@@ -122,7 +134,7 @@ Keep private JSON files outside tracked paths or under gitignored `app/.zerops-s
 | `bootstrap.mjs`                                                            | Prepare native account inputs and issue managed storefront keys.                              |
 | `secrets.mjs`                                                              | Generate and synchronize service secrets without accidental rotation.                         |
 | `initialize.mjs`                                                           | Initialize a fresh project's database roles and SpiceDB.                                      |
-| `gha-bootstrap.mjs`                                                        | Run the before-app and after-app first-install phases on the Actions runner.                  |
+| `gha-bootstrap.mjs`                                                        | Run the before-app and after-app first-install phases, and DEV account reconciliation.        |
 | `release.mjs`                                                              | Pin and inspect immutable annotated release tags.                                             |
 | `deploy.mjs build --config CONFIG --tag TAG --output DIR`                  | Build tagged release packages.                                                                |
 | `deploy.mjs install --config CONFIG --tag TAG --artifacts DIR [--execute]` | Plan or install tagged packages.                                                              |

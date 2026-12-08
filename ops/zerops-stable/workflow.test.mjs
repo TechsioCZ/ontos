@@ -14,7 +14,7 @@ const runs = (name) => workflow.jobs[name].steps.map((step) => step.run ?? '').j
 
 test('every demo push pins its exact commit and deploys DEV without path filtering or cancellation', () => {
   assert.deepEqual(workflow.on.push, { branches: ['demo/sales-crm'] });
-  assert.equal(workflow.jobs.pin.if, "github.ref == 'refs/heads/demo/sales-crm' && inputs.mode != 'start' && inputs.mode != 'stop'");
+  assert.equal(workflow.jobs.pin.if, "github.ref == 'refs/heads/demo/sales-crm' && (github.event_name == 'push' || inputs.mode == 'build' || inputs.mode == 'deploy' || inputs.mode == 'verify')");
   const pin = workflow.jobs.pin.steps.find((step) => step.id === 'pin');
   assert.equal(pin.env.REF, "${{ github.event_name == 'push' && github.sha || inputs.ref }}");
   assert.equal(pin.env.MODE, "${{ github.event_name == 'push' && 'deploy' || inputs.mode }}");
@@ -26,9 +26,9 @@ test('every demo push pins its exact commit and deploys DEV without path filteri
 test('release dispatch modes pin a release while power controls do not build or deploy', () => {
   const { ref, mode } = workflow.on.workflow_dispatch.inputs;
   assert.equal(ref.default, 'demo/sales-crm');
-  assert.deepEqual(mode.options, ['build', 'deploy', 'verify', 'start', 'stop']);
+  assert.deepEqual(mode.options, ['build', 'deploy', 'verify', 'start', 'stop', 'accounts-plan', 'accounts']);
   assert.equal(mode.default, 'build', 'manual runs must explicitly select a live deployment');
-  assert.equal(workflow.jobs.pin.if, "github.ref == 'refs/heads/demo/sales-crm' && inputs.mode != 'start' && inputs.mode != 'stop'");
+  assert.equal(workflow.jobs.pin.if, "github.ref == 'refs/heads/demo/sales-crm' && (github.event_name == 'push' || inputs.mode == 'build' || inputs.mode == 'deploy' || inputs.mode == 'verify')");
   assert.equal(workflow.jobs.build.if, "github.event_name == 'push' || inputs.mode == 'build' || inputs.mode == 'deploy'");
   assert.equal(workflow.jobs.power.needs, undefined, 'power controls must not pin or depend on a release build');
   assert.match(workflow.jobs.power.if, /workflow_dispatch.*inputs\.mode == 'start'.*inputs\.mode == 'stop'/u);

@@ -8,8 +8,14 @@ import { fileURLToPath } from 'node:url';
 import { buildAccountsFile, loadCatalog, storefrontServiceVariables } from './bootstrap.mjs';
 import { validateStableConfig } from './config.mjs';
 import {
+  accountsRunScript,
   accountsScript,
   afterApp,
+  backupService,
+  checkAccountsPlan,
+  mergeExtraAccounts,
+  parseBundleAccounts,
+  reconcileAccounts,
   beforeApp,
   ensureCommercePortal,
   ensureStorefrontSecrets,
@@ -518,4 +524,169 @@ test('STABLE after-app restarts before dependent steps, even when no secrets cha
 test('reduced after-app keeps native first-install behavior for only the real AKROS tenant', async () => {
   const reduced = reducedFixture();
   await checkAfterApp(reduced.config, reduced.bundle);
+});
+
+const extraAccount = (email, n, owner = false) => ({
+  authBindingId: `00000000-0000-4000-8000-0000000009${String(n).padStart(2, '0')}`,
+  displayName: email,
+  email,
+  grants: { owner, roles: owner ? ['full_access'] : [] },
+  password: `secret-password-of-${email}`,
+  principalId: `00000000-0000-4000-8000-0000000008${String(n).padStart(2, '0')}`,
+});
+const platformTenant = {
+  accounts: [extraAccount('superadmin@ontos.example', 1, true)],
+  defaultLocale: 'cs',
+  displayName: 'OntOS Platform',
+  legalEntity: { legalEntityId: '00000000-0000-4000-8000-000000000701', legalName: 'OntOS Platform', registrationCountry: 'CZ', registrationNumber: 'DEV-ONTOS-PLATFORM' },
+  moduleKey: 'party.registry',
+  moduleStateId: '00000000-0000-4000-8000-000000000702',
+  slug: 'ontos-platform',
+  tenantId: '00000000-0000-4000-8000-000000000703',
+};
+const extraText = (overrides = {}) =>
+  JSON.stringify({
+    kind: 'ontos.dev.extra-accounts',
+    schemaVersion: 1,
+    tenantAccounts: { akros: [extraAccount('admin@akros.example', 2)] },
+    tenants: [platformTenant],
+    ...overrides,
+  });
+const mergeRefusal = (text, base = accounts) => {
+  try {
+    mergeExtraAccounts(base, text);
+  } catch (error) {
+    return error.message;
+  }
+  return assert.fail('the extra accounts were accepted');
+};
+
+test('reconciliation reads only the bundle accounts, so a reduced DEV topology does not refuse a full bundle', () => {
+  const reduced = reducedFixture();
+  assert.deepEqual(parseBundleAccounts(JSON.stringify(bundleValue()), { config: reduced.config }), accounts);
+  assert.throws(() => parseBundleAccounts(JSON.stringify(bundleValue({ projectId: 'another' })), { config }), /another project/u);
+  assert.throws(() => parseBundleAccounts(undefined, { config }), /STABLE_BOOTSTRAP_JSON is required/u);
+});
+
+test('extra accounts add tenants and non-owner accounts, and never change an existing entry', () => {
+  const before = structuredClone(accounts);
+  const merged = mergeExtraAccounts(accounts, extraText());
+  assert.deepEqual(accounts, before, 'the bundle file itself is not modified');
+  assert.equal(merged.tenants.length, accounts.tenants.length + 1);
+  for (const tenant of accounts.tenants) {
+    const after = merged.tenants.find(({ slug }) => slug === tenant.slug);
+    assert.deepEqual(after.accounts.slice(0, tenant.accounts.length), tenant.accounts, tenant.slug);
+    assert.deepEqual({ ...after, accounts: undefined }, { ...tenant, accounts: undefined }, tenant.slug);
+  }
+  assert.deepEqual(merged.tenants.find(({ slug }) => slug === 'akros').accounts.at(-1).email, 'admin@akros.example');
+  assert.deepEqual(merged.tenants.at(-1), platformTenant);
+  assert.deepEqual(Object.keys(merged).sort(), Object.keys(accounts).sort());
+});
+
+test('extra accounts refuse a second use of an email or identifier, an unknown tenant and an added owner', () => {
+  const existing = accounts.tenants[0].accounts[0];
+  assert.match(mergeRefusal(extraText({ tenantAccounts: { akros: [extraAccount(existing.email.toUpperCase(), 3)] } })), /email .* more than once/u);
+  assert.match(mergeRefusal(extraText({ tenantAccounts: { akros: [extraAccount('superadmin@ontos.example', 3)] } })), /email superadmin@ontos\.example more than once/u);
+  assert.match(mergeRefusal(extraText({ tenants: [{ ...platformTenant, slug: 'akros' }] })), /a tenant slug more than once/u);
+  assert.match(mergeRefusal(extraText({ tenants: [{ ...platformTenant, tenantId: accounts.tenants[0].tenantId }] })), /a tenant id more than once/u);
+  assert.match(mergeRefusal(extraText({ tenants: [{ ...platformTenant, moduleStateId: accounts.tenants[0].moduleStateId }] })), /a module state id more than once/u);
+  assert.match(mergeRefusal(extraText({ tenantAccounts: { akros: [{ ...extraAccount('x@akros.example', 3), principalId: existing.principalId }] } })), /a principal id more than once/u);
+  assert.match(mergeRefusal(extraText({ tenantAccounts: { akros: [{ ...extraAccount('x@akros.example', 3), authBindingId: existing.authBindingId }] } })), /an auth binding id more than once/u);
+  assert.match(mergeRefusal(extraText({ tenantAccounts: { nowhere: [extraAccount('x@akros.example', 3)] } })), /unknown tenant nowhere/u);
+  assert.match(mergeRefusal(extraText({ tenantAccounts: { akros: [extraAccount('x@akros.example', 3, true)] } })), /may not add an owner/u);
+  assert.match(mergeRefusal(extraText({ kind: 'other' })), /must be schemaVersion 1/u);
+  assert.match(mergeRefusal(extraText({ extra: true })), /unknown keys extra/u);
+  assert.match(mergeRefusal(undefined), /DEV_EXTRA_ACCOUNTS_JSON is required/u);
+  assert.match(mergeRefusal('{"kind":"ontos.dev.extra-accounts","schemaVersion":1,"tenants":[],"x":"secret-password-value"}'), /unknown keys x$/u);
+  const withRetired = { ...accounts, retiredAccountEmails: ['gone@example.com'] };
+  assert.match(mergeRefusal(extraText({ tenantAccounts: { akros: [extraAccount('gone@example.com', 3)] } }), withRetired), /gone@example\.com more than once/u);
+});
+
+const planOf = (file, action = () => 'leave its password', extra = []) =>
+  [
+    "Stage accounts dry run: the move transaction took the real run's locks and made its writes, then rolled back; nothing was written",
+    'Would write 0 audit events (oauth.connection.revoked)',
+    ...file.tenants.flatMap(({ accounts: list }) => list.map(({ email }) => `Dry run skipped the Better Auth account ${email}: the run would ${action(email)}`)),
+    ...extra,
+    'Nothing was written. Check every line above; the real run of the same, unchanged file is `node scripts/bootstrap-stage-accounts.mts --commit`',
+  ].join('\n');
+
+test('the plan check refuses a replaced password, a departure or a partial plan, and verifies the commit', () => {
+  const merged = mergeExtraAccounts(accounts, extraText());
+  const fresh = new Set(['superadmin@ontos.example', 'admin@akros.example']);
+  const creating = (email) => (fresh.has(email) ? 'create it and mark its email verified' : 'leave its password');
+  assert.deepEqual(checkAccountsPlan(planOf(merged, creating), merged).created, ['admin@akros.example', 'superadmin@ontos.example']);
+  assert.throws(() => checkAccountsPlan(planOf(merged, creating), merged, { committed: true }), /still do not exist/u);
+  assert.equal(checkAccountsPlan(planOf(merged), merged, { committed: true }).kept.length, merged.tenants.flatMap(({ accounts: list }) => list).length);
+  const owner = accounts.tenants[0].accounts[0].email;
+  assert.throws(() => checkAccountsPlan(planOf(merged, (email) => (email === owner ? 'replace its password and end its sessions' : 'leave its password')), merged), new RegExp(`replace the password of ${owner}`, 'u'));
+  for (const line of [
+    'Would retire the Principal of x@y.z: tenant=t principal=p writes',
+    'Would end connected app "a" (c) of x@y.z: tenant=t grant=g was=active lastUsed=never',
+    'Would write 2 audit events (oauth.connection.revoked)',
+    'Dry run skipped the authorization reconcile of tenant t, which somebody leaves',
+  ]) {
+    assert.throws(() => checkAccountsPlan(planOf(merged, undefined, [line]), merged), /end somebody's access/u, line);
+  }
+  assert.throws(() => checkAccountsPlan(planOf(accounts), merged), /does not match the file \(admin@akros\.example, superadmin@ontos\.example\)/u);
+  assert.throws(() => checkAccountsPlan('Stage accounts bootstrap failed (x): y', merged), /no complete plan/u);
+});
+
+test('reconciliation backs up db18 before the commit and runs the native bootstrap with the first install environment', async () => {
+  const merged = mergeExtraAccounts(accounts, extraText());
+  const fresh = new Set(['superadmin@ontos.example', 'admin@akros.example']);
+  const calls = [];
+  let committed = false;
+  const deps = {
+    assertServices: async () => ({ app: { status: 'ACTIVE' } }),
+    backup: async (serviceId) => {
+      calls.push(`backup ${serviceId}`);
+      return '2026-12-08 01:00:00';
+    },
+    remote: (script, options) => {
+      assert.deepEqual(options, { capture: true });
+      assert.doesNotMatch(script, /secret-password/u);
+      assert.ok(script.includes('export NODE_ENV=production ULTRAMODERN_DEPLOYMENT_ENVIRONMENT=stage'));
+      assert.ok(script.includes('BETTER_AUTH_SECRET="$(node -e'));
+      if (script.endsWith('--commit')) {
+        calls.push('commit');
+        committed = true;
+        return 'Stage accounts bootstrap complete';
+      }
+      calls.push('dry run');
+      return planOf(merged, (email) => (!committed && fresh.has(email) ? 'create it' : 'leave its password'));
+    },
+  };
+  const planned = await reconcileAccounts({ apply: false, accounts: merged, config, deps, log: () => {} });
+  assert.deepEqual(calls, ['dry run']);
+  assert.equal(planned.applied, false);
+  calls.length = 0;
+  const result = await reconcileAccounts({ apply: true, accounts: merged, config, deps, log: () => {} });
+  assert.deepEqual(calls, ['dry run', `backup ${config.services.db18}`, 'commit', 'dry run']);
+  assert.deepEqual(result, { applied: true, backup: '2026-12-08 01:00:00', created: ['admin@akros.example', 'superadmin@ontos.example'], kept: 6 });
+  calls.length = 0;
+  committed = false;
+  await assert.rejects(reconcileAccounts({ apply: true, accounts: merged, config, deps: { ...deps, backup: async () => { throw new Error('backup refused'); } }, log: () => {} }), /backup refused/u);
+  assert.deepEqual(calls, ['dry run'], 'no commit without a backup');
+  await assert.rejects(reconcileAccounts({ apply: true, accounts: merged, config, deps: { ...deps, assertServices: async () => ({ app: { status: 'STOPPED' } }) }, log: () => {} }), /start DEV/u);
+  for (const run of ['dry-run', 'commit']) assert.equal(spawnSync('sh', ['-n'], { encoding: 'utf8', input: accountsRunScript(merged, run) }).status, 0);
+});
+
+test('the db18 backup is waited for until a new native backup is listed', async () => {
+  const listed = [[{ name: 'old' }], [{ name: 'old' }], [{ name: 'old' }, { name: '2026-12-08 01:00:00' }]];
+  const seen = [];
+  const client = {
+    backupService: async (serviceId) => {
+      seen.push(`trigger ${serviceId}`);
+      return { async: true };
+    },
+    listBackups: async (serviceId) => {
+      seen.push(`list ${serviceId}`);
+      return listed.shift();
+    },
+  };
+  assert.equal(await backupService({ client, log: () => {}, pollMs: 1, serviceId: 'db' }), '2026-12-08 01:00:00');
+  assert.deepEqual(seen, ['list db', 'trigger db', 'list db', 'list db']);
+  const never = { backupService: async () => ({ async: true }), listBackups: async () => [{ name: 'old' }] };
+  await assert.rejects(backupService({ client: never, log: () => {}, pollMs: 1, serviceId: 'db', timeoutMs: 5 }), /did not appear in time/u);
 });
