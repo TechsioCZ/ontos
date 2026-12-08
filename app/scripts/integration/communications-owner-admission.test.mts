@@ -815,6 +815,7 @@ const world = Effect.gen(function* admissionWorld() {
   const policies = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Array(PreVerificationBindingPolicySchema)))(
     yield* Schema.decodeUnknownEffect(Schema.Array(PreVerificationBindingPolicySchema))([
       {
+        channelRefs: ['email'],
         effectiveFrom: '2026-01-01T00:00:00.000Z',
         legalBasisRef: 'fictional-legal-basis:contract',
         policyRef: 'fictional-policy:l2',
@@ -835,6 +836,7 @@ const world = Effect.gen(function* admissionWorld() {
         validUntil: FAR_FUTURE,
       },
       {
+        channelRefs: ['email'],
         effectiveFrom: '2026-01-01T00:00:00.000Z',
         legalBasisRef: 'fictional-legal-basis:contract',
         legalEntityId,

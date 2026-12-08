@@ -62,7 +62,9 @@ SET
         '[]'::jsonb
       ),
       'executionStatus', 'INDETERMINATE',
-      'reason', 'Recorded before evidence was typed: no execution effect evidence proves the stated effect',
+      'reason', 'Was ' || (obligation."obligation_record"->>'executionStatus')
+        || ', recorded before evidence was typed: no execution effect evidence proves the stated effect'
+        || coalesce('. Earlier reason: ' || (obligation."obligation_record"->>'reason'), ''),
       'responsibleOwnerRef', NULL,
       'revision', obligation."revision" + 1,
       'updatedAt', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')

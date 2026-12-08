@@ -138,6 +138,7 @@ export const worldServices = Layer.mergeAll(nativeServices, preVerificationPriva
 /** A FICTIONAL Privacy owner policy for one Auth flow in one Tenant, with no Legal Entity: test data, never a product value. */
 const fictionalPolicy = (tenantId: string, flow: PortalAuthEmailFlow, legalBasis: 'CONSENT' | 'CONTRACT') =>
   ({
+    channelRefs: ['email'],
     effectiveFrom: '2026-01-01T00:00:00.000Z',
     legalBasisRef: `fictional-legal-basis:${legalBasis.toLowerCase()}`,
     policyRef: `fictional-policy:${flow}`,
