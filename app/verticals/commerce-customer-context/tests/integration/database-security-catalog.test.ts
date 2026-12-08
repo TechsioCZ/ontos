@@ -138,6 +138,7 @@ const grantedRoutines = [
   'read_access_invitation_claim_reconciliation',
   'read_address_defaults',
   'read_counterparty_invitation_claimability',
+  'read_invitation_acceptance_replay',
   'read_current_purchase_approval_revalidation',
   'read_current_purchase_proposal_revision',
   'read_customer_group',
@@ -191,6 +192,7 @@ const grantedRoutines = [
   'record_saved_address_source_receipt',
   'recover_buyer_approval_revalidation',
   'recover_market_retirement_reservation',
+  'record_invitation_proof_recipient',
   'redeem_invitation_claim_secret',
   'register_invitation_claim_proof',
   'remove_customer_group_membership',
@@ -214,6 +216,7 @@ const grantedRoutines = [
   'update_saved_address',
   'verify_address_book_reconciliation',
   'verify_invitation_claim_authority',
+  'verify_invitation_proof_recipient',
   'verify_payment_terms_reconciliation_owner',
 ] as const;
 

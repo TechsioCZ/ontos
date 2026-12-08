@@ -1,0 +1,236 @@
+import type { OperationalScope } from '@app/core-runtime';
+import { DateTime, Effect, Option, Schema } from 'effect';
+import type { Redacted } from 'effect';
+
+import type { ClaimCounterpartyAccessInvitationPayload } from '../../shared/actions/claim-counterparty-access-invitation.ts';
+import type { CounterpartyPermissionScope, CounterpartyRef } from '../../shared/domain/access-contract.ts';
+import { CounterpartyAccessContractViolation } from '../../shared/domain/access-error.ts';
+import type { CounterpartyAccessDomainError } from '../../shared/domain/access-error.ts';
+import type { CounterpartyAccessUnavailable } from '../../shared/domain/counterparty-access-unavailable.ts';
+import type { InvitationClaimProofReference } from '../../shared/domain/invitation-contract.ts';
+import type { CounterpartyPermissionCode } from '../../shared/domain/permission-catalog.ts';
+import { readCounterpartyAccessInvitationForScope } from '../persistence/access-persistence.ts';
+import {
+  readInvitationAcceptanceReplay,
+  verifyInvitationProofRecipient,
+} from '../persistence/invitation-acceptance-persistence.ts';
+import { counterpartyInvitationClaimRedemptionForTransaction } from '../persistence/invitation-claim-authority-persistence.ts';
+import type { InvitationClaimScopedRoutineInvoker } from '../persistence/invitation-claim-authority-persistence.ts';
+import type { CommerceAuthSha256 } from '../portal-auth/sha256.ts';
+import { invitationRecipientDigest, invitationSecretDigest } from './recipient-digest.ts';
+
+/**
+ * Accepting a Counterparty access invitation as an already signed-in storefront customer (product owner, 8 December 2026).
+ *
+ * The enrollment journey's pattern, for a session that already exists: the presented secret is redeemed for the customer,
+ * the redeemed recipient is admitted as an invitee, and the governed claim Action grants the invited Permissions. What the
+ * enrollment journey does not need, this one adds before anything stays redeemed:
+ *
+ * - the customer's own verified address must be the one the invitation message was released to;
+ * - a Storefront invitation is accepted only on its Storefront; a Counterparty-wide one on any Storefront of the inviting
+ *   company (the customer's assertion names that company, and an invitation of another one is not found).
+ *
+ * Redemption, those two checks and the replay check share one owner transaction. A wrong, unknown, revoked or used secret
+ * commits only its attempt count and is not found; an expired one commits the proof's expiry. A refusal after the secret
+ * was verified rolls the redemption back, so a customer who is not the recipient never holds the proof for anybody else.
+ * The same customer accepting again with the same secret is answered from the claimed invitation, counting no attempt.
+ */
+
+export interface AcceptedInvitation {
+  readonly counterpartyResourceId: string;
+  readonly invitationId: string;
+  readonly permissions: readonly CounterpartyPermissionCode[];
+  /** The earlier acceptance of this customer, answered again. */
+  readonly replayed: boolean;
+  readonly scope: CounterpartyPermissionScope;
+}
+
+/** A refusal decided by the owner. `NOT_FOUND` is every invitation the presented secret does not open. */
+export class InvitationAcceptanceRefused extends Schema.TaggedError<InvitationAcceptanceRefused>()(
+  'InvitationAcceptanceRefused',
+  {
+    reason: Schema.Literals(['EXPIRED', 'NOT_FOUND', 'RATE_LIMITED', 'RECIPIENT_MISMATCH']),
+  },
+) {}
+
+/** One owner transaction in the customer's company. A failure rolls everything it wrote back. */
+export type InvitationAcceptanceTransaction = <Value, Failure>(
+  operation: (transaction: InvitationClaimScopedRoutineInvoker) => Effect.Effect<Value, Failure>,
+) => Effect.Effect<Value, Failure | CounterpartyAccessUnavailable>;
+
+export interface InvitationAcceptanceSeams<ClaimFailure> {
+  /** Core gives the redeemed recipient the invitee portal role until the proof expires or the claim consumes it. */
+  readonly admitRecipient: (redeemed: {
+    readonly invitationId: string;
+    readonly proofReference: InvitationClaimProofReference;
+    readonly validUntil: Date;
+  }) => Effect.Effect<void, CounterpartyAccessUnavailable>;
+  readonly digest: CommerceAuthSha256['Service'];
+  /** The governed claim Action, as the customer, for the invitation's scope. */
+  readonly runClaimAction: (
+    payload: ClaimCounterpartyAccessInvitationPayload,
+  ) => Effect.Effect<unknown, ClaimFailure | CounterpartyAccessContractViolation>;
+  readonly transaction: InvitationAcceptanceTransaction;
+}
+
+export interface InvitationAcceptanceInput {
+  /** The customer, from the verified assertion: its company is the inviting company the invitation must belong to. */
+  readonly customer: OperationalScope & { readonly legalEntityId: string };
+  /** The customer's own address, only when its owner holds it as verified. */
+  readonly customerVerifiedEmail: Option.Option<Redacted.Redacted>;
+  readonly invitationId: string;
+  readonly proofReference: InvitationClaimProofReference;
+  readonly secret: Redacted.Redacted;
+}
+
+const refused = (reason: InvitationAcceptanceRefused['reason']) => new InvitationAcceptanceRefused({ reason });
+
+/** Redemption refusals that commit what the routine wrote: the attempt count, or the proof's expiry. */
+const committedRefusal = (failure: CounterpartyAccessDomainError) => {
+  if (!Schema.is(CounterpartyAccessContractViolation)(failure)) {
+    return Effect.fail(failure);
+  }
+  if (failure.code === 'invitation_expired') {
+    return Effect.succeed({ kind: 'REFUSED' as const, refusal: refused('EXPIRED') });
+  }
+  if (failure.code === 'invitation_rate_limited') {
+    return Effect.succeed({ kind: 'REFUSED' as const, refusal: refused('RATE_LIMITED') });
+  }
+  return Effect.succeed({ kind: 'REFUSED' as const, refusal: refused('NOT_FOUND') });
+};
+
+/** The claim Action's own refusals of an invitation the redemption just found current: it changed meanwhile. */
+const goneSinceRedemption: ReadonlySet<string> = new Set([
+  'invitation_claim_proof_consumed',
+  'invitation_claim_proof_invalid',
+  'invitation_claimant_mismatch',
+  'invitation_invalid',
+]);
+
+const claimRefusal = <ClaimFailure>(
+  failure: ClaimFailure | CounterpartyAccessContractViolation,
+): Effect.Effect<never, ClaimFailure | CounterpartyAccessContractViolation | InvitationAcceptanceRefused> => {
+  if (Schema.is(CounterpartyAccessContractViolation)(failure)) {
+    if (failure.code === 'invitation_expired') {
+      return Effect.fail(refused('EXPIRED'));
+    }
+    if (goneSinceRedemption.has(failure.code)) {
+      return Effect.fail(refused('NOT_FOUND'));
+    }
+  }
+  return Effect.fail(failure);
+};
+
+const storefrontAllows = (customer: InvitationAcceptanceInput['customer'], scope: CounterpartyPermissionScope) =>
+  scope.kind === 'counterparty' || customer.trustedStorefrontId === scope.storefrontKey;
+
+export const acceptCounterpartyAccessInvitation = Effect.fn('CounterpartyInvitationAcceptance.accept')(function* accept<
+  ClaimFailure,
+>(
+  seams: InvitationAcceptanceSeams<ClaimFailure>,
+  input: InvitationAcceptanceInput,
+): Effect.fn.Return<
+  AcceptedInvitation,
+  ClaimFailure | CounterpartyAccessContractViolation | CounterpartyAccessUnavailable | InvitationAcceptanceRefused
+> {
+  const { customer, invitationId, proofReference, secret } = input;
+  const { principalId, tenantId } = customer;
+  const invitationRef = {
+    moduleId: 'commerce.customer-context' as const,
+    resourceId: invitationId,
+    resourceType: 'commerce.customer-context.counterparty-access-invitation' as const,
+    tenantId,
+  };
+  const secretDigest = yield* invitationSecretDigest(seams.digest, secret);
+  // computed before the transaction from the customer's own address; compared only once the secret was verified
+  const recipientDigest = yield* Option.match(input.customerVerifiedEmail, {
+    onNone: () => Effect.succeedNone,
+    onSome: (email) => invitationRecipientDigest(seams.digest, secret, email).pipe(Effect.map(Option.some)),
+  });
+
+  const phase = yield* seams.transaction(
+    Effect.fn('CounterpartyInvitationAcceptance.redeemPhase')(function* redeemPhase(transaction) {
+      const replay = yield* readInvitationAcceptanceReplay(transaction, {
+        claimantPrincipalId: principalId,
+        invitationId,
+        proofReference,
+        secretDigest,
+      });
+      if (replay !== undefined) {
+        return { kind: 'REPLAYED' as const, replay };
+      }
+      const redemption = yield* counterpartyInvitationClaimRedemptionForTransaction(transaction, seams.digest, customer)
+        .redeem({ invitationRef, proofReference, rawProof: secret })
+        .pipe(
+          Effect.map((redeemed) => ({ kind: 'REDEEMED' as const, redeemed })),
+          Effect.catch(committedRefusal),
+        );
+      if (redemption.kind === 'REFUSED') {
+        return redemption;
+      }
+      const { redeemed } = redemption;
+      // From here the secret is verified. Every refusal fails the transaction, so the redemption does not stay.
+      if (!storefrontAllows(customer, redeemed.scope)) {
+        return yield* refused('NOT_FOUND');
+      }
+      const recipient = Option.getOrUndefined(recipientDigest);
+      const matches =
+        recipient !== undefined &&
+        (yield* verifyInvitationProofRecipient(transaction, {
+          invitationId,
+          proofReference: redeemed.proofReference,
+          recipientDigest: recipient,
+        }));
+      if (!matches) {
+        return yield* refused('RECIPIENT_MISMATCH');
+      }
+      const invitation = yield* readCounterpartyAccessInvitationForScope(transaction, tenantId, {
+        counterpartyRef: redeemed.counterpartyRef,
+        invitationId,
+        scope: redeemed.scope,
+      }).pipe(Effect.catchTag('CounterpartyAccessContractViolation', () => Effect.fail(refused('NOT_FOUND'))));
+      return { invitation, kind: 'CLAIMABLE' as const, redeemed };
+    }),
+  );
+
+  if (phase.kind === 'REFUSED') {
+    return yield* phase.refusal;
+  }
+  if (phase.kind === 'REPLAYED') {
+    const { replay } = phase;
+    return {
+      counterpartyResourceId: replay.counterpartyResourceId,
+      invitationId,
+      permissions: replay.intendedPermissions,
+      replayed: true,
+      scope:
+        replay.storefrontResourceId === null
+          ? { kind: 'counterparty' }
+          : { kind: 'storefront', storefrontKey: replay.storefrontResourceId },
+    };
+  }
+
+  const { invitation, redeemed } = phase;
+  yield* seams.admitRecipient({
+    invitationId,
+    proofReference: redeemed.proofReference,
+    validUntil: DateTime.toDateUtc(DateTime.makeUnsafe(redeemed.expiresAt)),
+  });
+  yield* seams
+    .runClaimAction({
+      claimant: { principalId, tenantId },
+      claimProofReference: redeemed.proofReference,
+      counterpartyRef: redeemed.counterpartyRef satisfies CounterpartyRef,
+      expectedRevision: invitation.revision,
+      invitationRef,
+      scope: redeemed.scope,
+    })
+    .pipe(Effect.catch(claimRefusal));
+  return {
+    counterpartyResourceId: redeemed.counterpartyRef.resourceId,
+    invitationId,
+    permissions: redeemed.intendedPermissions,
+    replayed: false,
+    scope: redeemed.scope,
+  };
+});

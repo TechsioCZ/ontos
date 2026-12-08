@@ -67,6 +67,8 @@ const released = {
 interface Calls {
   decide: number;
   links: number;
+  /** The proof and address each recorded recipient was computed from. */
+  recipients: (readonly [string, string])[];
   release: number;
 }
 
@@ -97,6 +99,11 @@ const services = (calls: Calls, overrides: Overrides = {}): CounterpartyInvitati
   facts: facts(calls),
   operation,
   owner,
+  recordRecipient: (_subject, proof, address) =>
+    Effect.sync(() => {
+      calls.recipients.push([Redacted.value(proof), Redacted.value(address)]);
+      return 'RECORDED' as const;
+    }),
   release: () =>
     Effect.sync(() => {
       calls.release += 1;
@@ -105,7 +112,7 @@ const services = (calls: Calls, overrides: Overrides = {}): CounterpartyInvitati
   ...overrides,
 });
 
-const noCalls = (): Calls => ({ decide: 0, links: 0, release: 0 });
+const noCalls = (): Calls => ({ decide: 0, links: 0, recipients: [], release: 0 });
 
 const isUnavailable = (result: Result.Result<unknown, ReadHandlerUnavailable>) =>
   Result.isFailure(result) && Schema.is(ReadHandlerUnavailable)(result.failure);
@@ -120,7 +127,7 @@ it.effect('assesses without opening the proof or composing a link, and discloses
       kind: 'CURRENT',
     });
     expect(JSON.stringify(answer)).not.toContain(ADDRESS);
-    expect(calls).toEqual({ decide: 1, links: 0, release: 0 });
+    expect(calls).toEqual({ decide: 1, links: 0, recipients: [], release: 0 });
 
     const missing = yield* counterpartyInvitationAssessmentAnswer(
       request,
@@ -142,6 +149,23 @@ it.effect('answers a contact that is not the occurrence proof as a mismatch with
     expect(yield* counterpartyInvitationAssessmentAnswer(other, services(calls))).toEqual(mismatch);
     expect(yield* counterpartyInvitationReleaseAnswer(other, services(calls))).toEqual(mismatch);
     expect(calls).toEqual(noCalls());
+  }),
+);
+
+it.effect('records the address a proof is released to before composing its link, and releases nothing else', () =>
+  Effect.gen(function* recordedRecipient() {
+    const calls = noCalls();
+    expect((yield* counterpartyInvitationReleaseAnswer(request, services(calls))).kind).toBe('RELEASED');
+    expect(calls.recipients).toStrictEqual([[PROOF, ADDRESS]]);
+    for (const outcome of ['CONFLICT', 'NOT_FOUND'] as const) {
+      const refused = noCalls();
+      const answer = yield* counterpartyInvitationReleaseAnswer(
+        request,
+        services(refused, { recordRecipient: () => Effect.succeed(outcome) }),
+      ).pipe(Effect.result);
+      expect(isUnavailable(answer), outcome).toBe(true);
+      expect(refused.links, outcome).toBe(0);
+    }
   }),
 );
 

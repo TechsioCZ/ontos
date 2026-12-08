@@ -37,6 +37,7 @@ import {
 } from '../support/counterparty-invitation-acceptance.ts';
 import type { CounterpartyInvitationRealm } from '../support/counterparty-invitation-acceptance.ts';
 import { makeCapturingCounterpartyInvitationProofSealer } from '../support/counterparty-invitation-proof-capture.ts';
+import { CommerceAuthSha256, makeCommerceAuthSha256 } from '../../src/portal-auth/sha256.ts';
 import { portalAuthIssuanceSourceRead } from '../../src/api/portal-auth-issuance-source.read.ts';
 import { portalAuthProtectedReleaseRead } from '../../src/api/portal-auth-protected-release.read.ts';
 import {
@@ -375,6 +376,8 @@ const world = Effect.gen(function* admissionWorld() {
   const services = runtime.pipe(
     Context.merge(yield* Layer.build(capture.live)),
     Context.merge(invitationMessageFactsDouble),
+    // the release records the digest of the address it releases a proof to
+    Context.add(CommerceAuthSha256, makeCommerceAuthSha256(globalThis.crypto)),
     Context.add(CommercePortalAuthProtectedHandoff, handoff),
     // the realm of this deployment operates in ONE Tenant
     Context.add(CommercePortalAuthTrustedScope, { current: Effect.succeed({ tenantId: tenant.tenantId }) }),

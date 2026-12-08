@@ -160,6 +160,35 @@ read rather than a second dispatch. The `provider.account.create` transition is 
 there — its credential-carrying dispatch belongs to the start route alone — and a transition this
 deployment registers no owner effect for halts the journey with the Attempt untouched.
 
+## Counterparty invitation acceptance by a signed-in customer
+
+`POST /commerce-customer-context/counterparty-access-invitation-acceptance`
+(`accept-counterparty-access-invitation`, product owner, 8 December 2026) accepts an invitation for a customer who is
+already signed in to the Commerce portal, with no enrollment. The storefront edge
+(`PUT /storefront/v1/invitations/{invitationId}/acceptance`) forwards `{ invitationId, claimProofReference,
+invitationSecret }` under the customer's own Shell-issued assertion. That assertion names the inviting company and
+the Storefront, so no delegation pair and no ADR-0035 amendment are involved. `Idempotency-Key` is required.
+
+`src/invitation-acceptance/accept-invitation.ts` reuses the enrollment claim's steps in one owner transaction:
+
+1. An acceptance this customer already completed with the same secret is answered again as `ALREADY_ACCEPTED`
+   (`read_invitation_acceptance_replay`).
+2. The secret is redeemed for the customer. A wrong one counts an attempt, which stays, and so does a rate limit or
+   an expiry. Every invitation the secret does not open is one `invitation_not_found`.
+3. Only then are two checks made. A Storefront invitation must be for the customer's own trusted Storefront, or it
+   is `invitation_not_found`; a Counterparty-wide one may be accepted on any Storefront of the company. The
+   customer's own verified email, read from the portal session the assertion names
+   (`src/portal-auth/persistence/portal-auth-verified-address.ts`, trimmed and lower-cased), must give the proof's
+   recipient digest (`verify_invitation_proof_recipient`), or it is `invitation_recipient_mismatch`. A refusal from
+   here on rolls back to a savepoint taken before the redemption, so the secret does not stay redeemed for a
+   customer the invitation refused.
+4. The customer is admitted as the invitation's invitee for as long as the proof is valid, and the governed claim
+   Action runs as the customer. Its grants are `APPLIED` or `ALREADY_ACTIVE`; other grants and any Retail profile
+   are untouched.
+
+The secret leaves the handler only as its digests; no answer or problem names it. A refused request is recorded
+under the caller's correlation id as `An Action request did not succeed`, with tags and codes only.
+
 ## Counterparty invitation proof delivery — `COMMERCE_INVITATION_PROOF_SEAL_KEY`
 
 Creating or resending a Counterparty Access Invitation seals its one-time proof with a key derived from
@@ -264,7 +293,13 @@ The three facts the module does not hold come from `src/integrations/invitation-
   that Read as a declared follow-up of the Read Communications asked, under the same system Principal;
 - the company display name from `ONTOS_COMMERCE_INVITATION_COMPANY_NAMES`, with no default and no legal name;
 - the claim link from the https template in `ONTOS_COMMERCE_INVITATION_CLAIM_LINK_TEMPLATES`, per company and
-  Storefront. **The claim page it points to does not exist yet.**
+  Storefront. It names `{invitationId}`, `{proofReference}` and `{proof}` once each, because the storefront's
+  acceptance needs all three. **The claim page it points to does not exist yet.**
+
+The release also records, once per proof, a digest of the address it releases to, keyed by the raw proof
+(`record_invitation_proof_recipient`; `recipient_digest`, never the address). A repeat to the same address is
+replayed; another address writes nothing, and the release answers unavailable. A proof released before this existed
+has no digest: its acceptance by a signed-in customer is refused as another address, and the inviter resends.
 
 Create and Resend accept only `VERIFIED_CONTACT_POINT` with that shape, and only a contact the inviter is entitled
 to (`src/integrations/invitation-contact-access.ts`), always decided by Party Registry with the inviter's own relayed

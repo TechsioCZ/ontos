@@ -14,8 +14,11 @@ import { Cause, DateTime, Effect, Exit, Option, Redacted, Schema } from 'effect'
 
 import { CounterpartyInvitationProofSealer } from '../../shared/domain/invitation-proof-sealer.ts';
 import { CounterpartyInvitationMessageFacts } from '../../shared/domain/invitation-release-owner-ports.ts';
+import { invitationRecipientDigest } from '../invitation-acceptance/recipient-digest.ts';
+import { recordInvitationProofRecipient } from '../persistence/invitation-acceptance-persistence.ts';
 import type { CounterpartyInvitationReleaseSubject } from '../persistence/invitation-claim-authority-persistence.ts';
 import { isReaderOf } from '../portal-auth/communications/communications-reader.ts';
+import { CommerceAuthSha256 } from '../portal-auth/sha256.ts';
 import type { CommunicationsReaderRule } from '../portal-auth/communications/communications-reader.ts';
 import { maskedAddressOf } from '../portal-auth/communications/owner-facts.ts';
 import {
@@ -84,15 +87,38 @@ export const counterpartyInvitationReadServicesForTransaction = (
   }
   const owner: CounterpartyInvitationReleaseScope = { legalEntityId, tenantId };
   return Effect.all(
-    { facts: Effect.serviceOption(CounterpartyInvitationMessageFacts), sealer: CounterpartyInvitationProofSealer },
+    {
+      digest: CommerceAuthSha256,
+      facts: Effect.serviceOption(CounterpartyInvitationMessageFacts),
+      sealer: CounterpartyInvitationProofSealer,
+    },
     { concurrency: 1 },
   ).pipe(
-    Effect.map(({ facts, sealer }) => ({
+    Effect.map(({ digest, facts, sealer }) => ({
       decide: (subject: CounterpartyInvitationReleaseSubject) =>
         decideCounterpartyInvitationRelease(transaction, owner, subject),
       facts,
       operation: scope,
       owner,
+      /**
+       * The address this release sends the proof to, kept as a digest keyed by the proof so that the signed-in customer
+       * who accepts it can be compared with it (product owner, 8 December 2026). The first release records it; a release
+       * to another address than the one recorded releases nothing.
+       */
+      recordRecipient: (
+        subject: CounterpartyInvitationReleaseSubject,
+        proof: Redacted.Redacted,
+        address: Redacted.Redacted,
+      ) =>
+        invitationRecipientDigest(digest, proof, address).pipe(
+          Effect.flatMap((recipientDigest) =>
+            recordInvitationProofRecipient(transaction, {
+              invitationId: subject.invitationId,
+              proofReference: subject.proofReference,
+              recipientDigest,
+            }),
+          ),
+        ),
       release: (subject: CounterpartyInvitationReleaseSubject) =>
         releaseCounterpartyInvitationProof(transaction, owner, subject, sealer),
     })),
@@ -256,6 +282,10 @@ export const counterpartyInvitationReleaseAnswer = Effect.fn('CounterpartyInvita
     }
     const company = yield* approvedCompanyName(services, input);
     if (Option.isNone(company)) {
+      return yield* unavailable();
+    }
+    const recorded = yield* contained(() => services.recordRecipient(subjectOf(input), released.proof, endpoint.value));
+    if (recorded !== 'RECORDED' && recorded !== 'REPLAYED') {
       return yield* unavailable();
     }
     const facts = yield* messageFacts(services);

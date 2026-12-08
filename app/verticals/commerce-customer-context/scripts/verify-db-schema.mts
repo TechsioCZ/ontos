@@ -129,6 +129,7 @@ const EXPECTED_RUNTIME_ROUTINES = [
   'read_effective_customer_group_memberships',
   'read_enrollment_invitation_claim',
   'read_guest_attribution',
+  'read_invitation_acceptance_replay',
   'read_invitation_claim_redemptions',
   'read_invitation_proof_release',
   'read_order_commitment_approval_evidence',
@@ -157,6 +158,7 @@ const EXPECTED_RUNTIME_ROUTINES = [
   'record_customer_price_group_assignment_receipt',
   'record_guest_attribution',
   'record_invitation_communication_outcome',
+  'record_invitation_proof_recipient',
   'record_portal_enrollment_outcome',
   'record_privacy_measure_execution',
   'record_profile_reconciliation_owner_outcome',
@@ -186,6 +188,7 @@ const EXPECTED_RUNTIME_ROUTINES = [
   'update_saved_address',
   'verify_address_book_reconciliation',
   'verify_invitation_claim_authority',
+  'verify_invitation_proof_recipient',
   'verify_payment_terms_reconciliation_owner',
 ] as const;
 

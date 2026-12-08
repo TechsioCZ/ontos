@@ -137,6 +137,7 @@ import {
 import { commerceCustomerContextRegistration } from '../../verticals/commerce-customer-context/vertical.registration.ts';
 import { counterpartyInvitationAssessmentRead } from '../../verticals/commerce-customer-context/src/api/counterparty-invitation-assessment.read.ts';
 import { counterpartyInvitationReleaseRead } from '../../verticals/commerce-customer-context/src/api/counterparty-invitation-release.read.ts';
+import { commerceAuthSha256Live } from '../../verticals/commerce-customer-context/src/portal-auth/sha256.ts';
 import { invitationDeliveryRequestedPayload } from '../../verticals/commerce-customer-context/src/actions/invitation-action-support.ts';
 import { OutboxPayloadSchema as DeliveryReferenceSchema } from '../../verticals/commerce-customer-context/shared/outbox/commerce-customer-context-counterparty-invitation-delivery-requested-v1.ts';
 import { counterpartyInvitationCommunicationRequest } from '../../verticals/commerce-customer-context/src/invitation-communications/communication-request.ts';
@@ -1596,7 +1597,12 @@ describe('The company invitation chain (#1405, owner decision OD-5 option B)', (
           ONTOS_GATEWAY_MODULE_API_KEY: 'l2-customer-context-module-api-key',
           ONTOS_SHELL_GATEWAY_BASE_URL: `http://127.0.0.1:${server.address.port}/shell-super-app-api`,
         });
-        const facts = yield* Layer.build(counterpartyInvitationMessageFactsLive.pipe(Layer.provide(NodeCrypto.layer)));
+        // the release records the recipient digest with the owner's SHA-256, as the deployment's platform crypto gives it
+        const facts = yield* Layer.build(
+          Layer.merge(counterpartyInvitationMessageFactsLive, commerceAuthSha256Live).pipe(
+            Layer.provide(NodeCrypto.layer),
+          ),
+        );
         const invitationServices = w.customerContext.pipe(
           Context.merge(yield* Layer.build(c.capture.live)),
           Context.merge(facts),
