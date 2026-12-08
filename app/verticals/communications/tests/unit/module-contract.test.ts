@@ -140,7 +140,8 @@ describe('Communications module contract', () => {
       provider: {
         entrypointKey: 'communications.core.api.privacy-owner-coverage',
         moduleId: 'communications.core',
-        schemaVersion: '1',
+        // 2: PRIOR_ACCOUNT_SAME_PROVIDER, the provider capability and the obligation handoff without a status (AD-7)
+        schemaVersion: '2',
       },
     });
     const actionKeys = communicationsManifest.publicSurface.actions.map((action) => action.descriptor.actionKey);
@@ -166,6 +167,7 @@ describe('Communications module contract', () => {
       legalEntityScope: 'optional',
     });
     // the coverage Read is decided the same way: on the requester's own scope-wide grant, never on identity alone
+    expect(privacyOwnerCoverageRead.descriptor.schemaVersion).toBe('2');
     expect(privacyOwnerCoverageRead.descriptor).toMatchObject({
       accessActor: { callers: ['privacy'], subject: 'rights' },
       accessDeclaration: { key: 'communications.core.privacy-owner-coverage.read', kind: 'read', selectors: [] },

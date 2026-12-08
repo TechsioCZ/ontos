@@ -11,6 +11,7 @@ import {
   updateExternalObligationDelivery,
 } from '../../shared/domain/external-obligations.ts';
 import type { ExternalObligation } from '../../shared/domain/external-obligations.ts';
+import { RecordExternalObligationPayloadSchema } from '../../shared/actions/record-external-obligation.ts';
 import {
   handleRecordExternalObligation,
   recordExternalObligationAction,
@@ -362,5 +363,30 @@ describe('Privacy external recipient and processor obligations', () => {
     expect(descriptor.accessActor).toBeUndefined();
     expect(descriptor.accessWorkload).toBeUndefined();
     expect(descriptor.legalEntityScope).toBe('required');
+  });
+});
+
+/**
+ * [AD-7, review #6] The payload changed incompatibly (`evidenceRefs` became typed `evidence`, `responsibleOwnerRef` was
+ * added), so the Action is published as schema version 2 and a version 1 payload is refused, never read as version 2.
+ */
+describe('record-external-obligation schema version 2', () => {
+  const decodePayload = Schema.decodeUnknownExit(RecordExternalObligationPayloadSchema, { onExcessProperty: 'error' });
+  const encoded = Schema.encodeSync(ExternalObligationSchema)(base);
+
+  it('publishes the Action as schema version 2', () => {
+    expect(recordExternalObligationAction.descriptor.schemaVersion).toBe('2');
+  });
+
+  it('accepts the version 2 payload', () => {
+    expect(Exit.isSuccess(decodePayload({ obligation: encoded }))).toBe(true);
+  });
+
+  it('refuses a version 1 payload: untyped evidence references and no responsible owner', () => {
+    const { evidence: _typed, responsibleOwnerRef: _owner, ...rest } = encoded;
+    const versionOne = { ...rest, evidenceRefs: ['evidence-a'] };
+    expect(Exit.isFailure(decodePayload({ obligation: versionOne }))).toBe(true);
+    // untyped references next to the typed ones are refused too, so a version 1 caller cannot slip them in
+    expect(Exit.isFailure(decodePayload({ obligation: { ...encoded, evidenceRefs: ['evidence-a'] } }))).toBe(true);
   });
 });
