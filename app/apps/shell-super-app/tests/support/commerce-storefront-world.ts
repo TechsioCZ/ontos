@@ -107,6 +107,9 @@ export const inventory = 'inventory';
 export const availability = 'availability';
 export const pricing = 'pricing';
 export const content = 'content';
+export const privacy = 'privacy';
+/** Installed beside Privacy, whose Subject Actions require it; no proof here runs it. */
+const partyRegistry = 'party-registry';
 export const owners = [registry, customerContext, marketCatalog, catalog, assortment, edge] as const;
 export type Unit =
   | (typeof owners)[number]
@@ -114,7 +117,8 @@ export type Unit =
   | typeof inventory
   | typeof content
   | typeof paymentTermCatalog
-  | typeof pricing;
+  | typeof pricing
+  | typeof privacy;
 const prefixes = {
   [assortment]: '/assortment-api',
   [availability]: '/availability-api',
@@ -126,6 +130,7 @@ const prefixes = {
   [marketCatalog]: '/commerce-market-catalog-api',
   [paymentTermCatalog]: '/payment-term-catalog-api',
   [pricing]: '/pricing-api',
+  [privacy]: '/privacy-api',
   [registry]: '/storefront-registry-api',
 } as const;
 const moduleKeys = [
@@ -266,6 +271,11 @@ export interface WorldOptions {
   /** Payment Term Catalog as a real process, which the edge asks as the storefront workload. */
   readonly paymentTerms?: boolean;
   readonly pricing?: PricingOption;
+  /**
+   * Privacy as a real process, the storefront's customer context for it, and the operator's opt-in that lets the Shell
+   * relay that customer from Privacy to Customer Context by name.
+   */
+  readonly privacy?: boolean;
   /** The deadline of every route, for a suite whose proof is not about time and must hold on a loaded machine. */
   readonly routeDeadlineMillis?: number;
   /** A suite's own fault or limit setting of one process, applied over the environment the world gives it. */
@@ -302,7 +312,8 @@ interface ConfiguredStorefront {
 const revalidation = 'delegation-revalidate';
 
 interface DelegationSetup {
-  readonly grants: readonly ReturnType<typeof externalIdentityGrant>[];
+  /** `sourceAudience` names the one source module an operator's relay opt-in is for. */
+  readonly grants: readonly (ReturnType<typeof externalIdentityGrant> & { readonly sourceAudience?: string })[];
   readonly installedApps: readonly string[];
   readonly moduleKeys: readonly string[];
   readonly relayingModules: readonly { readonly appId: Unit; readonly key: { readonly providerKeyId: string } }[];
@@ -399,6 +410,49 @@ const withPricing = (
     verifiers: [input.revalidator],
   };
 };
+
+/** Privacy installed, the storefront's customer context for it, and the one destination its relay reaches. */
+const withPrivacy = (
+  setup: ReturnType<typeof withPaymentTerms>,
+  options: WorldOptions,
+  input: {
+    readonly privacyModule: { readonly providerKeyId: string };
+    readonly revalidator: { readonly principalId: string; readonly tenantId: string };
+    readonly storefrontPrincipalId: string;
+  },
+): ReturnType<typeof withPaymentTerms> => {
+  if (options.privacy !== true) {
+    return setup;
+  }
+  const { principalId, tenantId } = input.revalidator;
+  return {
+    ...setup,
+    grants: [
+      ...setup.grants,
+      externalIdentityGrant(storefrontContext, input.storefrontPrincipalId, tenantId, privacy),
+      { ...externalIdentityGrant(revalidation, principalId, tenantId, customerContext), sourceAudience: privacy },
+    ],
+    installedApps: [...setup.installedApps, privacy, partyRegistry],
+    moduleKeys: [...setup.moduleKeys, 'privacy.core', 'party.registry'],
+    relayingModules: [...setup.relayingModules, { appId: privacy, key: input.privacyModule }],
+    units: [...setup.units, privacy],
+    verifiers: [...setup.verifiers.filter((verifier) => verifier.principalId !== principalId), input.revalidator],
+  };
+};
+
+/** Privacy's own migrations and the runtime role's grants, when a suite runs Privacy. */
+const preparePrivacy = Effect.fn(function* preparePrivacy(accessCase: AccessAdminCase, options: WorldOptions) {
+  if (options.privacy !== true) {
+    return yield* Effect.void;
+  }
+  const sql = sqlOf(accessCase);
+  yield* applyMigrations(accessCase, `${c14AppRoot}/verticals/${privacy}/drizzle`);
+  yield* sql('grant usage on schema privacy to ontos_runtime');
+  yield* sql('grant select, insert, update, delete on all tables in schema privacy to ontos_runtime');
+  yield* sql('grant usage, select on all sequences in schema privacy to ontos_runtime');
+  yield* sql('grant execute on all functions in schema privacy to ontos_runtime');
+  return yield* Effect.void;
+});
 
 const preparePricing = Effect.fn(function* preparePricing(accessCase: AccessAdminCase, options: WorldOptions) {
   if (options.pricing === undefined) {
@@ -741,8 +795,13 @@ export const makeWorld = Effect.fn(function* makeWorld(
   // A service Principal that exists only so the Shell can ask Commerce about a customer session.
   const revalidator = yield* principal(tenantA, 'module');
   const pricingModule = yield* principal(tenantA, 'module');
+  const privacyModule = yield* principal(tenantA, 'module');
   const delegation = withPricing(
-    withContent(withPaymentTerms(delegationSetupOf(), worldOptions), worldOptions),
+    withPrivacy(withContent(withPaymentTerms(delegationSetupOf(), worldOptions), worldOptions), worldOptions, {
+      privacyModule,
+      revalidator,
+      storefrontPrincipalId: storefront.principalId,
+    }),
     worldOptions,
     {
       revalidator,
@@ -750,6 +809,7 @@ export const makeWorld = Effect.fn(function* makeWorld(
     },
   );
   yield* preparePricing(accessCase, worldOptions);
+  yield* preparePrivacy(accessCase, worldOptions);
   yield* prepareContent(accessCase, worldOptions);
   const stock = yield* prepareStockOwners(accessCase, worldOptions, yield* principal(tenantA, 'module'));
   for (const tenant of [tenantA, tenantB]) {
@@ -1014,7 +1074,7 @@ export const makeWorld = Effect.fn(function* makeWorld(
     localStorefrontValues([]);
   const routeLimits = withDeadlines(localLimits, worldOptions);
   expect(routeLimits).not.toBe(localLimits);
-  /** Only the three modules that call other modules hold a module credential. */
+  /** Only the modules that call other modules hold a module credential. */
   const environmentOf = (unit: Unit) => {
     if (unit === edge) {
       return {
@@ -1030,6 +1090,9 @@ export const makeWorld = Effect.fn(function* makeWorld(
     }
     if (unit === pricing) {
       return { ...ownerEnvironment, ONTOS_GATEWAY_MODULE_API_KEY: pricingModule.secret };
+    }
+    if (unit === privacy) {
+      return { ...ownerEnvironment, ONTOS_GATEWAY_MODULE_API_KEY: privacyModule.secret };
     }
     return unit === customerContext
       ? {
