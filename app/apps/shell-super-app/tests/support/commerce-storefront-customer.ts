@@ -160,6 +160,8 @@ const ownerRoutine = Effect.fn(function* ownerRoutine(
   accessCase: AccessAdminCase,
   scope: { readonly legalEntityId: string; readonly tenantId: string },
   call: string,
+  /** Values of the call's `$1`, `$2`, ... placeholders, bound by the driver. */
+  params: readonly unknown[] = [],
 ) {
   return yield* accessCase.admin
     .withTransaction(
@@ -172,6 +174,7 @@ const ownerRoutine = Effect.fn(function* ownerRoutine(
           Effect.andThen(
             accessCase.admin.unsafe<{ readonly outcome: string; readonly payload: unknown }>(
               `select outcome, payload from commerce_customer_context.${call}`,
+              params,
             ),
           ),
         ),
@@ -306,11 +309,11 @@ export const seedRetailPaymentTerm = Effect.fn(function* seedRetailPaymentTerm(
     reason: 'Composed proof',
     state,
   });
-  const [row] = yield* ownerRoutine(
-    accessCase,
-    scope,
-    `persist_customer_payment_terms('${tenantId}', '${legalEntityId}', '${persisted}'::jsonb)`,
-  );
+  const [row] = yield* ownerRoutine(accessCase, scope, 'persist_customer_payment_terms($1, $2, $3::jsonb)', [
+    tenantId,
+    legalEntityId,
+    persisted,
+  ]);
   return row?.outcome;
 });
 
