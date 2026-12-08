@@ -17,10 +17,16 @@ import {
 } from '../../src/actions/record-external-obligation.action.ts';
 
 const obligationOf = Schema.decodeUnknownSync(ExternalObligationSchema);
+const at = '2026-09-14T10:00:00Z';
+/** Typed evidence: only an EXECUTION_EFFECT of the role holder or responsible owner about its exact target is an effect. */
+const effect = (ref: string, issuerRef = 'processor-a', targetRef = 'processor-a') =>
+  ({ issuerRef, kind: 'EXECUTION_EFFECT', observedAt: at, ref, targetRef }) as const;
+const ack = (ref: string) =>
+  ({ issuerRef: 'processor-a', kind: 'ACKNOWLEDGEMENT', observedAt: at, ref, targetRef: 'processor-a' }) as const;
 const base = obligationOf({
   affectedScopeRefs: ['scope-a'],
   createdAt: '2026-09-14T10:00:00Z',
-  evidenceRefs: ['evidence-a'],
+  evidence: [effect('evidence-a')],
   executionStatus: 'ACHIEVED',
   forwardingStatus: 'ACKNOWLEDGED',
   measureId: 'measure-1',
@@ -30,6 +36,7 @@ const base = obligationOf({
   provenanceRefs: ['activity-a', 'transfer-a'],
   reason: null,
   requiredResult: 'downstream deletion',
+  responsibleOwnerRef: null,
   revision: 1,
   roleHolder: { holderKnown: true, holderRef: 'processor-a', role: 'PROCESSOR', unknownReason: null },
   sourceDecisionRef: 'decision-1',
@@ -50,11 +57,17 @@ describe('Privacy external recipient and processor obligations', () => {
   it.effect('keeps processor and known subprocessor obligations separate', () =>
     Effect.gen(function* separate() {
       const a = yield* createExternalObligation(base);
-      const b = yield* createExternalObligation({
+      const subprocessor = {
         ...base,
         obligationId: 'obligation-b',
         processingRelationshipRef: 'disclosure-b',
         roleHolder: { holderKnown: true, holderRef: 'subprocessor-b', role: 'PROCESSOR', unknownReason: null },
+      } as const;
+      // the processor's effect says nothing about its subprocessor's copy
+      expect(yield* reasonOf(createExternalObligation(subprocessor))).toContain('execution effect evidence');
+      const b = yield* createExternalObligation({
+        ...subprocessor,
+        evidence: [effect('evidence-b', 'subprocessor-b', 'subprocessor-b')],
       });
       expect(assessExternalObligations([a, b]).complete).toBe(true);
       expect(a.roleHolder.holderRef).not.toBe(b.roleHolder.holderRef);
@@ -71,14 +84,14 @@ describe('Privacy external recipient and processor obligations', () => {
     Effect.gen(function* acknowledgement() {
       const pending = yield* createExternalObligation({
         ...base,
-        evidenceRefs: [],
+        evidence: [],
         executionStatus: 'PENDING',
         forwardingStatus: 'ACKNOWLEDGED',
         notificationStatus: 'ACKNOWLEDGED',
       });
       expect(assessExternalObligations([pending]).complete).toBe(false);
       const receipt = updateExternalObligationDelivery(pending, {
-        evidenceRefs: ['receipt'],
+        evidence: [ack('receipt')],
         forwardingStatus: 'SENT',
         notificationStatus: 'SENT',
         reason: null,
@@ -92,19 +105,81 @@ describe('Privacy external recipient and processor obligations', () => {
     '%s needs effect evidence: an acknowledgement or a claim without any evidence reference is refused',
     (executionStatus) =>
       Effect.gen(function* noEvidence() {
-        const claimed = { ...base, evidenceRefs: [], executionStatus };
+        const claimed = { ...base, evidence: [], executionStatus };
         expect(yield* reasonOf(createExternalObligation(claimed))).toContain('evidence');
-        const pending = { ...base, evidenceRefs: [], executionStatus: 'PENDING' } as const;
+        const pending = { ...base, evidence: [], executionStatus: 'PENDING' } as const;
         const revised = { ...pending, executionStatus, revision: 2 };
         expect(yield* reasonOf(reviseExternalObligation(pending, revised))).toContain('evidence');
         const evidenced = yield* reviseExternalObligation(pending, {
           ...revised,
-          evidenceRefs: ['fictional-effect-evidence', 'fictional-effect-evidence'],
+          evidence: [effect('fictional-effect-evidence'), effect('fictional-effect-evidence')],
         });
-        expect(evidenced.evidenceRefs).toEqual(['fictional-effect-evidence']);
+        expect(evidenced.evidence).toEqual([effect('fictional-effect-evidence')]);
         // partial progress is never the whole obligation
         expect(assessExternalObligations([evidenced]).complete).toBe(executionStatus === 'ACHIEVED');
       }),
+  );
+
+  it.effect('an acknowledgement or a human claim alone never records an achieved first record or revision (T2-3)', () =>
+    Effect.gen(function* acknowledgementOnly() {
+      const ackOnly = { ...base, evidence: [ack('provider-ack-123')], executionStatus: 'ACHIEVED' } as const;
+      expect(yield* reasonOf(createExternalObligation(ackOnly))).toContain('execution effect evidence');
+      const approvalOnly = {
+        ...base,
+        evidence: [{ ...ack('privacy-approval-1'), kind: 'APPROVAL' }],
+        executionStatus: 'PARTIAL',
+      } as const;
+      expect(yield* reasonOf(createExternalObligation(approvalOnly))).toContain('execution effect evidence');
+      // a person who is neither the role holder nor the responsible owner states an effect: a claim, not an effect
+      const claimOnly = {
+        ...base,
+        evidence: [effect('human-confirmation-1', 'privacy-operator-1')],
+        executionStatus: 'ACHIEVED',
+      } as const;
+      expect(yield* reasonOf(createExternalObligation(claimOnly))).toContain('execution effect evidence');
+      const pending = { ...base, evidence: [], executionStatus: 'PENDING' } as const;
+      const acknowledged = {
+        ...pending,
+        evidence: [ack('provider-ack-123')],
+        executionStatus: 'ACHIEVED',
+        revision: 2,
+      } as const;
+      expect(yield* reasonOf(reviseExternalObligation(pending, acknowledged))).toContain('evidence');
+      const claimed = { ...acknowledged, evidence: [effect('human-confirmation-1', 'privacy-operator-1')] };
+      expect(yield* reasonOf(reviseExternalObligation(pending, claimed))).toContain('evidence');
+    }),
+  );
+
+  it.effect('an effect counts only from the holder or responsible owner, about its exact target, with a time', () =>
+    Effect.gen(function* typedEffect() {
+      const foreignTarget = { ...base, evidence: [effect('effect-1', 'processor-a', 'processor-z')] };
+      expect(yield* reasonOf(createExternalObligation(foreignTarget))).toContain('execution effect evidence');
+      expect(
+        yield* reasonOf(
+          createExternalObligation({ ...base, evidence: [effect('effect-1', 'processor-a', 'scope-a')] }),
+        ),
+      ).toBe('ACCEPTED');
+      const untimed = { ...base, evidence: [{ ...effect('effect-1'), observedAt: null }] };
+      expect(yield* reasonOf(createExternalObligation(untimed))).toContain('issuer, target and observation time');
+      // the owner Privacy handed the measure to may evidence it: the Communications module for provider-side copies
+      const handed = { ...base, responsibleOwnerRef: 'communications.core' };
+      expect(
+        yield* reasonOf(createExternalObligation({ ...handed, evidence: [effect('effect-2', 'communications.core')] })),
+      ).toBe('ACCEPTED');
+      expect(
+        yield* reasonOf(createExternalObligation({ ...base, evidence: [effect('effect-2', 'communications.core')] })),
+      ).toContain('execution effect evidence');
+      // the responsible owner is fixed: a revision cannot name a new one to make its own claim count
+      const pending = { ...base, evidence: [], executionStatus: 'PENDING' } as const;
+      const reassigned = {
+        ...pending,
+        evidence: [effect('effect-2', 'communications.core')],
+        executionStatus: 'ACHIEVED',
+        responsibleOwnerRef: 'communications.core',
+        revision: 2,
+      } as const;
+      expect(yield* reasonOf(reviseExternalObligation(pending, reassigned))).toContain('identity');
+    }),
   );
 
   it.effect.each([
@@ -118,11 +193,10 @@ describe('Privacy external recipient and processor obligations', () => {
     ['provenance', 'transfer-a'],
   ] as const)('never takes the %s reference of the obligation itself as evidence of its effect', ([, ownRef]) =>
     Effect.gen(function* ownRecord() {
-      expect(yield* reasonOf(createExternalObligation({ ...base, evidenceRefs: [ownRef] }))).toContain('evidence');
+      expect(yield* reasonOf(createExternalObligation({ ...base, evidence: [effect(ownRef)] }))).toContain('evidence');
       // beside real effect evidence the approval or other record may be carried: one receipt may hold both
-      expect(yield* reasonOf(createExternalObligation({ ...base, evidenceRefs: [ownRef, 'fictional-effect'] }))).toBe(
-        'ACCEPTED',
-      );
+      const carried = { ...base, evidence: [effect(ownRef), effect('fictional-effect')] };
+      expect(yield* reasonOf(createExternalObligation(carried))).toBe('ACCEPTED');
     }),
   );
 
@@ -134,20 +208,22 @@ describe('Privacy external recipient and processor obligations', () => {
   ] as const)('from %s, states %s only on a reference the obligation did not already hold', ([from, to]) =>
     Effect.gen(function* newEvidence() {
       // what is already held may be the acknowledgement, or may have proven only a part
-      const current = { ...base, evidenceRefs: ['fictional-ack'], executionStatus: from } as const;
+      // a PARTIAL already holds its effect: a later ACHIEVED needs a new one
+      const held = from === 'PARTIAL' ? effect('fictional-ack') : ack('fictional-ack');
+      const current = { ...base, evidence: [held], executionStatus: from } as const;
       const next = { ...current, executionStatus: to, revision: 2 } as const;
       expect(yield* reasonOf(reviseExternalObligation(current, next))).toContain('evidence');
-      const relabelled = { ...next, evidenceRefs: ['fictional-ack', 'activity-a'] };
+      const relabelled = { ...next, evidence: [held, effect('activity-a')] };
       expect(yield* reasonOf(reviseExternalObligation(current, relabelled))).toContain('evidence');
-      const evidenced = { ...next, evidenceRefs: ['fictional-ack', 'fictional-effect'] };
+      const evidenced = { ...next, evidence: [held, effect('fictional-effect')] };
       expect(yield* reasonOf(reviseExternalObligation(current, evidenced))).toBe('ACCEPTED');
     }),
   );
 
   it.effect('keeps every earlier evidence reference, and lets a claim stay or shrink without a new one', () =>
     Effect.gen(function* kept() {
-      const pending = { ...base, evidenceRefs: ['fictional-ack'], executionStatus: 'PENDING' } as const;
-      const dropped = { ...pending, evidenceRefs: [], revision: 2 };
+      const pending = { ...base, evidence: [ack('fictional-ack')], executionStatus: 'PENDING' } as const;
+      const dropped = { ...pending, evidence: [], revision: 2 };
       expect(yield* reasonOf(reviseExternalObligation(pending, dropped))).toContain('earlier evidence');
       for (const executionStatus of ['ACHIEVED', 'PARTIAL', 'INDETERMINATE'] as const) {
         const next = { ...base, executionStatus, reason: 'fictional correction', revision: 2 };
@@ -206,6 +282,8 @@ describe('Privacy external recipient and processor obligations', () => {
     Effect.gen(function* unknownHolder() {
       const unknown = yield* createExternalObligation({
         ...base,
+        evidence: [],
+        executionStatus: 'PENDING',
         obligationId: 'unknown',
         roleHolder: {
           holderKnown: false,
@@ -223,7 +301,7 @@ describe('Privacy external recipient and processor obligations', () => {
     Effect.gen(function* routeChange() {
       const original = yield* createExternalObligation(base);
       const updated = updateExternalObligationDelivery(original, {
-        evidenceRefs: ['new-route-proof'],
+        evidence: [ack('new-route-proof')],
         forwardingStatus: 'ACKNOWLEDGED',
         notificationStatus: 'ACKNOWLEDGED',
         reason: null,
@@ -271,7 +349,7 @@ describe('Privacy external recipient and processor obligations', () => {
             },
           },
         );
-      const refused = yield* Effect.flip(run({ ...base, evidenceRefs: [] }));
+      const refused = yield* Effect.flip(run({ ...base, evidence: [ack('provider-ack-123')] }));
       expect(refused).toMatchObject({ code: 'privacy_action_rejected' });
       expect(recorded).toEqual([]);
       yield* run(base);

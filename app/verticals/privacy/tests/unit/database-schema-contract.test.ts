@@ -565,3 +565,16 @@ it('retains one immutable acknowledgement per scoped presentation and invocation
     'privacy_notice_ack_session_digest_ck',
   ]);
 });
+
+it('types stored External Obligation evidence: an untyped reference is an acknowledgement and keeps no effect (T2-3)', () => {
+  const migration = readFileSync(
+    new URL('../../drizzle/20261208203228_typed-external-obligation-evidence/migration.sql', import.meta.url),
+    'utf-8',
+  );
+  expect(migration).toContain("'kind', 'ACKNOWLEDGEMENT'");
+  expect(migration).not.toContain("'kind', 'EXECUTION_EFFECT'");
+  expect(migration).toContain("'executionStatus', 'INDETERMINATE'");
+  expect(migration).toContain(`"status" = 'INDETERMINATE'`);
+  expect(migration).toContain("IN ('ACHIEVED', 'PARTIAL')");
+  expect(migration).toContain('RAISE NOTICE');
+});
