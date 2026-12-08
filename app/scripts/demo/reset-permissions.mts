@@ -426,23 +426,6 @@ const localOperatorAccess = (
     }
     const label = 'Správce místního dema';
     const cells = yield* Effect.fromResult(policyRoleCellRows({ label, modules }, entries)).pipe(Effect.mapError(fail));
-    const integrationAdmin = yield* Effect.fromResult(
-      policyRoleCellRows(
-        {
-          capabilityKeys: {
-            'core.identity': [
-              'core.identity.principal.list-managed',
-              'core.identity.principal.read-authentication-metadata',
-            ],
-          },
-          label,
-          modules: { 'core.identity': 'read' },
-          restrictedModules: ['core.identity'],
-        },
-        release,
-      ),
-    ).pipe(Effect.mapError(fail));
-    const integrationAdminRole = 'local-demo-symmy-read-credentials';
     const roles = [
       { cells, key: 'local-demo-operator-tenant', label },
       ...demoLegalEntityIds.map((legalEntityId) => ({
@@ -461,7 +444,6 @@ const localOperatorAccess = (
       assignments: [
         ...access.assignments,
         { principalId: localOperator.principalId, roleKey: demoShellRoutingRoleKey },
-        { principalId: headOfSales.principalId, roleKey: integrationAdminRole },
         ...assignments,
       ],
       memberships: [
@@ -474,7 +456,7 @@ const localOperatorAccess = (
           principalId: localOperator.principalId,
         },
       ],
-      roles: [...access.roles, ...roles, { cells: integrationAdmin, key: integrationAdminRole, label }],
+      roles: [...access.roles, ...roles],
     };
   });
 
