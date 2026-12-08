@@ -71,6 +71,12 @@ applied once; one still running is waited for. The same key with another body is
 `ACTION_IDEMPOTENCY_CONFLICT`. The repeat of an invitation change (create, new delivery, revoke) or a preference
 clear is answered by the owner from its own idempotency and carries no `Idempotent-Replayed`. A new intent takes a new key.
 
+An invitation create answers `200`, not `201`, with `outcome` `ALREADY_PENDING` when the Counterparty already has a
+pending invitation to the same Contact Point revision: nothing is created, and `Location` and `ETag` name that
+invitation. It is matched by the contact alone, so its `permissions`, `scope` and `expiresAt` can differ from the
+request's and it can have been made through another storefront; send its own `scope` to resend or revoke it. An
+`expiresAt` that is not in the future is `422` `ACTION_INVALID_INPUT`; no maximum lifetime is enforced yet.
+
 ## Versions and compatibility
 
 The path carries the major version (`/storefront/v1`). The OpenAPI document has `info.version` and the
@@ -182,6 +188,8 @@ Operations a storefront may need that have no route, and what each waits on:
 
 - The Contact Point ids an invitation names: no route publishes them, so a storefront that invites a person gets
   them from outside this API.
+- A maximum invitation lifetime: neither the edge nor Customer Context limits how far ahead `expiresAt` may be; it
+  waits on a Product Owner decision.
 - Invitation acceptance (`PUT invitations/{invitationId}/acceptance`): no owner Action redeems a claim proof for
   a signed-in customer.
 - Setting the Retail payment term preference (`PUT retail-profiles/{profileId}/payment-term-preference`):

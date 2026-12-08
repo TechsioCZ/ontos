@@ -164,10 +164,14 @@ and [Deployment](../../architecture/DEPLOYMENT.md). An operator must, before fir
    `commerce.assortment` active, and visibility rules with at least one `ALLOW`; D24 delivers no
    way for staff to publish them ([runbook](../../../../docs/runbooks/commerce-storefront-client-credentials.md#visibility-rules)).
 7. For invitation create and delivery: set Customer Context's `COMMERCE_INVITATION_PROOF_SEAL_KEY`, and per Tenant
-   grant `delegation-revalidate` for the `party-registry` destination, naming no source (ADR-0035 amendment of
-   8 December 2026). Without the grant Shell refuses the relay and Customer Context cannot ask Party Registry, so a
-   create or delivery is expected to answer 503 `ACTION_SERVICE_UNAVAILABLE`; that case is not composed. Nothing
-   sends the message until Communications and its worker run (#1405).
+   grant `delegation-revalidate` for the `party-registry` destination with `"sourceAudience":
+   "commerce-customer-context"` (ADR-0035 amendment of 8 December 2026,
+   [runbook](../../../../docs/runbooks/commerce-storefront-client-credentials.md#invitation-contact-customer-context-to-party-registry)).
+   A grant that names no source admits no relay of any pair: replace any unnamed `delegation-revalidate` entry left
+   from an earlier release with one that names its source, or remove it. Without the grant Shell refuses the relay
+   and Customer Context cannot ask Party Registry, so a create or delivery is expected to answer 503
+   `ACTION_SERVICE_UNAVAILABLE`; that case is not composed. Nothing sends the message until Communications and its
+   worker run (#1405). No maximum invitation lifetime is enforced (owner gap, Product Owner decision pending).
 8. Limit requests without a valid token at the ingress, verify the trusted proxy hop count, size
    `ONTOS_STOREFRONT_REQUEST_RATE_PER_CLIENT` and `ONTOS_STOREFRONT_MAX_IN_FLIGHT_PER_CLIENT` for the
    number of edge instances, and replace placeholder limits with measured values.

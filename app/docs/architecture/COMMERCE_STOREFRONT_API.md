@@ -525,12 +525,19 @@ that scope and delegate the permissions.
 - **Create.** `POST invitations` takes `{ "contactPoint": { "contactPointId", "revision" }, "expiresAt",
   "permissions", "scope" }` and an edge-fixed reason. The edge states the one delivery the owner supports,
   `VERIFIED_CONTACT_POINT` to that Contact Point revision, and the expiry as the owner's canonical instant; a date
-  that does not exist is `400` `REQUEST_INVALID` before any owner is asked. Customer Context asks Party Registry, as
-  the customer, whether the contact belongs to the Counterparty's company
+  that does not exist is `400` `REQUEST_INVALID` before any owner is asked. Customer Context refuses an `expiresAt`
+  that is not in the future as `422` `ACTION_INVALID_INPUT` before it writes. No maximum lifetime exists: neither the
+  edge nor the owner limits how far ahead `expiresAt` may be (owner gap, Product Owner decision pending). Customer
+  Context asks Party Registry, as the customer, whether the contact belongs to the Counterparty's company
   ([delegation](#delegating-a-signed-in-customer)). A contact it does not tie, or one that is not a Current e-mail
-  revision, is `422` `ACTION_INVALID_INPUT`, the same answer whatever the reason. A create answers `201` with
-  `Location` (the invitation's path), `ETag` and `{ "invitation", "notices", "outcome" }`, `outcome` being the
-  owner's `CREATED` or `ALREADY_PENDING`.
+  revision, is `422` `ACTION_INVALID_INPUT`, the same answer whatever the reason. A new invitation answers `201`
+  with `Location` (the invitation's path), `ETag` and `{ "invitation", "notices", "outcome": "CREATED" }`.
+- **Already pending.** The owner matches a pending invitation by the Counterparty's purchasing profile and the
+  delivery reference (the Contact Point revision) only, not by Permissions, scope or storefront. When one exists it
+  creates nothing and the edge answers `200` with that invitation's `Location` and `ETag` and `outcome`
+  `ALREADY_PENDING`. The invitation answered is the existing one, so its `permissions`, `scope` and `expiresAt` can
+  differ from the request's, and it can have been made through another storefront or Counterparty-wide; a new
+  delivery or a revoke of it names its own `scope`.
 - **A new delivery.** `POST invitations/{invitationId}/deliveries?scope=COUNTERPARTY|STOREFRONT` with `If-Match`
   and no body sends the invitation again, with a new secret, to the stored contact, which Party Registry is asked
   about again. It answers `201` with the invitation's new `ETag` and `outcome` `RESENT` or `ALREADY_SENT`. A delivery
@@ -545,7 +552,8 @@ that scope and delegate the permissions.
   yet, so every create and delivery answer carries the notice `INVITATION_DELIVERY_UNCONFIRMED`.
 - **Repeats.** No lookup covers invitations, so the owner Action answers a repeat itself
   ([Repeating a change](#repeating-a-change)): the same key and body answer the stored result again, without
-  `Idempotent-Replayed`, and another body is `422` `ACTION_IDEMPOTENCY_CONFLICT`.
+  `Idempotent-Replayed`, and another body is `422` `ACTION_IDEMPOTENCY_CONFLICT`. The definition declares no
+  `Idempotent-Replayed` on any invitation answer.
 - **Contact Point ids** have no source here: no storefront route publishes them, so they come from outside.
 
 Not published: acceptance. No owner Action redeems a claim proof for a signed-in customer.
@@ -597,10 +605,12 @@ Shell (`api/auth/gateway-delegation-external-session.ts`) requires, in this orde
    contact, `commerce-customer-context` to `party-registry` (ADR-0035 amendment of 8 December 2026). No other pair
    exists.
 3. Exactly one `delegation-revalidate` grant for that Tenant with `targetAudience` equal to the
-   destination. Pricing's pairs need it to name `sourceAudience: "pricing"`, and a grant that names no source admits
-   no Pricing relay
-   ([operator step](../../../docs/runbooks/commerce-storefront-client-credentials.md#display-price-pricing-to-customer-context-catalog-and-market-catalog));
-   the Party Registry pair needs one that names no source.
+   destination and `sourceAudience` equal to the calling module: `"pricing"` for Pricing's pairs
+   ([operator step](../../../docs/runbooks/commerce-storefront-client-credentials.md#display-price-pricing-to-customer-context-catalog-and-market-catalog)),
+   `"commerce-customer-context"` for the Party Registry pair
+   ([operator step](../../../docs/runbooks/commerce-storefront-client-credentials.md#invitation-contact-customer-context-to-party-registry)).
+   A grant that names no source, or another source, admits no relay, so an unnamed grant left from an earlier
+   release switches no pair on.
 4. The trusted Storefront still Current for the company: client binding, workload binding, company,
    edge module, an active key binding of its Principal, and its `gateway-context` grant for the
    calling module.
@@ -618,7 +628,9 @@ one exchange per `exchangeId`, version 3 with `act` and the source validity wind
 Every other customer delegation is refused, including `Originator`, registered evidence, and any owner
 that is not in the list. Delegation is addressed to a module, not an operation: the destination decides
 per operation through `accessActor`, and each destination pins the operations admitting its calling
-module in a test.
+module in a test. Party Registry lets a relayed customer reach only `contact-point-counterparty-link`: its other
+operations that admit Customer Context by identity alone (`counterparty-read`, `party-match`, `create-party`)
+refuse a Commerce Portal session themselves.
 
 ## Guest
 

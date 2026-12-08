@@ -37,7 +37,8 @@ storefront's client with Core and Shell's own configuration.**
 
 - **Dormant.** Nothing is relayed until the operator adds a `delegation-revalidate` grant for one
   Tenant and one destination. Pricing's relay needs a grant that also names it as the source
-  ([ADR-0036](0036-display-price-before-a-cart.md)).
+  ([ADR-0036](0036-display-price-before-a-cart.md)); since the amendment of 8 December 2026 every pair's
+  grant must name its source.
 - **Reviewed pairs in code:** for a display price ([ADR-0036](0036-display-price-before-a-cart.md)),
   `pricing` to `commerce-customer-context`, `catalog` and `commerce-market-catalog`. Configuration cannot
   add a pair.
@@ -115,16 +116,23 @@ this pair.
   Context no Party Registry permission of its own.
 - **The read it needs.** Only `party.registry.api.contact-point-counterparty-link`. It answers `TIED` or `NOT_TIED`
   with the contact's type and revision, and never the contact's value.
-- **What else the pair reaches.** Delegation is addressed to a module (see the consequences above), so a relayed
-  customer can also reach the other Party Registry operations that admit Customer Context by identity alone:
-  `party.registry.api.counterparty-read` (the Counterparty's company, Party reference, display name and current
-  roles, which Customer Context asks during profile, purchase limit and approval checks), and
-  `party.registry.api.party-match` and `party.registry.create-party`, which Customer Context asks only for an
-  enrolment Attempt as `Originator`, a subject Shell never relays for a customer.
+- **Nothing else the pair reaches.** Delegation is addressed to a module (see the consequences above), so Party
+  Registry itself refuses a Commerce Portal session (`authMethod: session` in the Commerce namespace) in the other
+  operations that admit Customer Context by identity alone: `party.registry.api.counterparty-read`,
+  `party.registry.api.party-match` and `party.registry.create-party` (a policy before the handler). Customer Context
+  asks the first during profile, purchase limit and approval checks as the subject of the request it serves, which
+  could not be a Commerce Portal session before this pair existed, and the other two only for an enrolment Attempt as
+  `Originator` (its Storefront workload). No working caller is refused by this.
 - **What stays refused.** The nine Party Registry operations that admit Customer Context by the subject's own rights
   need a Party Registry Permission that a shop customer does not hold. These include Contact Point and Party
   detail, organization facts, ICO facts and inventories, guest Party resolution, and source person admission.
 - **Pinned.** `verticals/party-registry/tests/unit/customer-context-delegation-surface.test.ts` lists every
-  operation the pair can reach. A change to that list needs the security review of this pair.
-- **Dormant until opted in.** The pair relays nothing until the operator grants `delegation-revalidate` for the
-  Tenant and the `party-registry` destination, without naming a source.
+  operation that admits Customer Context and proves that a relayed customer reaches exactly one,
+  `contact-point-counterparty-link`. A change to either needs the security review of this pair.
+- **Dormant until opted in, by name.** The pair relays nothing until the operator grants `delegation-revalidate`
+  for the Tenant and the `party-registry` destination with `sourceAudience: "commerce-customer-context"`
+  ([runbook](../runbooks/commerce-storefront-client-credentials.md#invitation-contact-customer-context-to-party-registry)).
+- **Every pair is opted in by name.** As ADR-0036 did for Pricing, every pair's grant must name its source in
+  `sourceAudience`; a grant that names no source admits no relay. An unnamed `party-registry` grant left from an
+  earlier release therefore switches neither this pair nor any later pair into Party Registry on, and an operator's
+  decision for one source never opens another.
