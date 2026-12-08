@@ -21,7 +21,7 @@ RETURNS TABLE (
 )
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = pg_catalog, commerce_customer_context
+SET search_path = pg_catalog, commerce_customer_context, pg_temp
 AS $function$
 DECLARE v_profile_id uuid; v_invitation_id uuid; v_outcome text;
 BEGIN
