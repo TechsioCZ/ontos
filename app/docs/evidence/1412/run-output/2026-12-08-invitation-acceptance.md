@@ -97,3 +97,25 @@ and the document states the order.
 | Typecheck of every touched project and its tests (`ultramodern typecheck --build`)             | clean                                                                      |
 | `channel-ingress-boundary`, `check-module-entrypoint-boundaries`, `check-ontos-api-boundaries` | passed                                                                     |
 | OpenAPI document, contract baseline, examples and consumer route table                         | regenerated, then compared equal                                           |
+| `pnpm lint` (oxlint, Effect diagnostics, semantic lint)                                        | 0 findings                                                                 |
+| knip (`quality-audit.mts --tool knip`)                                                         | 0 remaining records                                                        |
+| `pnpm api:check`                                                                               | passed                                                                     |
+
+### Integration suites that need build output
+
+Only the verticals these suites compose were built, each on its own (`pnpm run build`; a filtered build of several
+is refused for a workspace dependency cycle). Customer Context, Communications and Party Registry wrote their
+`dist` module contracts. Their final `modern deploy` step refused, as did Shell's: Ultramodern treats a tree as
+`workspace` while `git status --untracked-files=all` lists anything. This worktree holds a separate repository,
+`app/ontos-analysis`, untracked, which was left alone. Privacy failed on the known `src/routes/[lang]/page.tsx`
+TS2353/TS2820 error, the same one that stops Catalog.
+
+| Suite                                                                                                | Result  | Passed / failed    | Reason                                                                                                                                                                                                                                                                                                                            |
+| ---------------------------------------------------------------------------------------------------- | ------- | ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `scripts/integration/communications-owner-admission.test.mts`                                        | pass    | 3 / 0              | It first failed: the claim-link template of the suite had only `{proof}`, while this lane made `{invitationId}` and `{proofReference}` required too, so the release answered `MISSING`. The template was fixed, and the suite now also proves that the release records exactly the recipient digest the acceptance compares with. |
+| `scripts/integration/invitation-communications-transport.test.mts`                                   | not run | 0 / 0 (22 skipped) | It needs `dist/bundles/mf-manifest.json` of Customer Context, which only the deploy step writes                                                                                                                                                                                                                                   |
+| `verticals/commerce-customer-context/tests/integration/communications-owner-reads-admission.test.ts` | not run | 0 / 5              | the same missing bundle manifest (`ActiveApplicationCompositionUnavailableError` before any assertion)                                                                                                                                                                                                                            |
+
+With that build output present, 7 of the 11 known Customer Context unit failures passed. The other 4 need
+`.output/ultramodern-build.json`, which also only the deploy step writes. The containers and every build output made
+for these runs were removed afterwards.
