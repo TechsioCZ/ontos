@@ -340,10 +340,6 @@ step company-welcome "${WITH_ENV[@]}" node scripts/demo/company-welcome.mts
 step ai-profiles env ONTOS_AGENT_SETUP_EMAIL=obchod@demo.ontos \
   "ONTOS_AGENT_SETUP_PASSWORD=${ONTOS_DEMO_PASSWORD:-password1234}" \
   "${WITH_ENV[@]}" node scripts/demo/ai-profiles.mts --mode apply
-# Native human-oversight intent only. Roles and current connection consent are separate prerequisites for MCP.
-step agent-operators env ONTOS_AGENT_SETUP_EMAIL=obchod@demo.ontos \
-  "ONTOS_AGENT_SETUP_PASSWORD=${ONTOS_DEMO_PASSWORD:-password1234}" \
-  "${WITH_ENV[@]}" node scripts/demo/setup-agent-operators.mts --mode apply
 # ŠroubShop customer accounts: publish the two workload identities/keys and Shell provider configuration first.
 step commerce-portal pnpm_ demo:commerce-portal
 reload_env_keys COMMERCE_CORE_IDENTITY_BASE_URL COMMERCE_TENANT_CREDENTIALS ONTOS_COMMERCE_EXTERNAL_IDENTITY_DEPLOYMENT \
@@ -364,32 +360,6 @@ if printf '%s\n' "${VERTICALS[@]}" | grep -qx commerce-customer-context; then
   # The demo newsletter is saved by Commerce; no Privacy catalog or callback setup is needed.
   restart_server commerce-customer-context verticals/commerce-customer-context
   wait_http "http://127.0.0.1:$(port_of commerce-customer-context)/.well-known/ontos-module-manifest.json" 180 commerce-customer-context
-fi
-# Explicit operator conversion of seeded guest contacts through Party matching and CUSTOMER owners.
-# Real visitor orders are never converted by bootstrap; staff confirm those in the order detail.
-if printf '%s\n' "${VERTICALS[@]}" | grep -qx merchandise &&
-  printf '%s\n' "${VERTICALS[@]}" | grep -qx party-registry; then
-  step demo-seed-order-customers env "ONTOS_DEMO_SEED_URL=http://localhost:$SHELL_PORT" \
-    "ONTOS_DEMO_SEED_PASSWORD=${ONTOS_DEMO_PASSWORD:-password1234}" \
-    "${WITH_ENV[@]}" node scripts/demo/seed-order-customers.mts --apply
-fi
-# Rental data uses public reads/Actions, so it must run AFTER composition, company setup and grants.
-if [ "${DEMO_RESET:-1}" != 0 ]; then
-  step demo-seed-rental env \
-    "ONTOS_DEMO_SEED_URL=http://localhost:$SHELL_PORT" \
-    ONTOS_DEMO_SEED_TENANT_ID=70000000-0000-4000-8000-000000000020 \
-    ONTOS_DEMO_SEED_LEGAL_ENTITY_ID=71000000-0000-4000-8000-000000000021 \
-    ONTOS_DEMO_SEED_EMAIL=management@najempark.demo \
-    "ONTOS_DEMO_SEED_PASSWORD=${ONTOS_DEMO_PASSWORD:-password1234}" \
-    mise exec -- pnpm demo:seed:rental --apply
-  # S00: Nájempark business cases; the three owned by „Externí obchodník“ are entrusted to external@najempark.demo.
-  step demo-seed-siampark-cases env "ONTOS_DEMO_SEED_URL=http://localhost:$SHELL_PORT" \
-    ONTOS_DEMO_SEED_EMAIL=management@najempark.demo \
-    "ONTOS_DEMO_SEED_PASSWORD=${ONTOS_DEMO_PASSWORD:-password1234}" \
-    "${WITH_ENV[@]}" node scripts/demo/seed-siampark-cases.mts --apply
-  # Štítky and Úkoly of Nájempark and Velkoobchod Hanák through the public Actions (adds missing names/titles only).
-  step demo-seed-company-content env "ONTOS_DEMO_SEED_URL=http://localhost:$SHELL_PORT" \
-    "${WITH_ENV[@]}" node scripts/demo/seed-company-content.mts --apply
 fi
 # ŠroubShop remains an independent Next.js app. Its helper owns :3070 and registers the PID for down.sh.
 step akros-storefront "$APP/akros-storefront/scripts/demo-restart.sh"
