@@ -16,7 +16,8 @@ const counterpartyId = Schema.toEncoded(
  * Accepting a Counterparty access invitation as an already signed-in customer (product owner, 8 December 2026). The
  * customer presents the secret the invitation message carried; the owner redeems it for the customer, checks that the
  * customer's own verified address is the one the message went to, and claims the invitation through the governed claim
- * Action as the customer. The secret is `Redacted` from decode to redemption and no answer ever names it.
+ * Action as the customer. The secret travels as plain JSON from the edge; once decoded it is `Redacted`, is unwrapped
+ * only to compute its digest, and only that digest reaches redemption. No answer ever names it.
  *
  * Every invitation the presented secret does not open — unknown, revoked, claimed by somebody else, of another company
  * or Storefront, or a wrong secret — is one `invitation_not_found`. Only a verified secret can learn that the invitation
@@ -33,8 +34,11 @@ export const AcceptCounterpartyAccessInvitationPayloadSchema = Schema.Struct({
 export const AcceptCounterpartyAccessInvitationResultSchema = Schema.Struct({
   counterpartyId,
   invitationId,
-  /** `ALREADY_ACCEPTED` repeats an acceptance this same customer completed with this same secret. */
-  outcome: Schema.Literals(['ACCEPTED', 'ALREADY_ACCEPTED']),
+  /**
+   * `ALREADY_ACCEPTED` repeats an acceptance this same customer completed with this same secret; `REPLAYED` is that
+   * same request again under the Idempotency-Key it committed with.
+   */
+  outcome: Schema.Literals(['ACCEPTED', 'ALREADY_ACCEPTED', 'REPLAYED']),
   permissions: Schema.Array(CounterpartyPermissionCodeSchema),
   scope: CounterpartyPermissionScopeSchema,
 });
@@ -59,6 +63,7 @@ export const AcceptCounterpartyAccessInvitationActionForbiddenProblemSchema = ma
       'operation_context_denied',
       'operation_context_invalid',
       'counterparty_scope_mismatch',
+      'invitation_email_unverified',
       'invitation_recipient_mismatch',
       'principal_scope_mismatch',
     ]),

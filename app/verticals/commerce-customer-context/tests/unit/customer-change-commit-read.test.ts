@@ -90,6 +90,7 @@ const ask = Effect.fn(function* ask(input: {
       ? run
       : run.pipe(
           Effect.provideService(ActionCommitLookup, {
+            committedInvocationOfKey: () => Effect.die('The change lookup never asks for a key alone'),
             resolveByKey: (request) => {
               asked.push(request);
               return answer(request);

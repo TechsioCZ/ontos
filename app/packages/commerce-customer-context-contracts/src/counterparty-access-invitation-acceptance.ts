@@ -28,7 +28,8 @@ export type AcceptCounterpartyAccessInvitationViewRequest =
 export const AcceptCounterpartyAccessInvitationViewSchema = Schema.Struct({
   counterpartyId: resourceId,
   invitationId,
-  outcome: Schema.Literals(['ACCEPTED', 'ALREADY_ACCEPTED']),
+  /** `REPLAYED`: the same request again under its Idempotency-Key; `ALREADY_ACCEPTED`: accepted earlier under another. */
+  outcome: Schema.Literals(['ACCEPTED', 'ALREADY_ACCEPTED', 'REPLAYED']),
   permissions: Schema.Array(Schema.String),
   scope: CounterpartyPermissionScopeViewSchema,
 });

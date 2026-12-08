@@ -173,6 +173,8 @@ const ownerCodeCauses = {
 const invitationCodeCauses = {
   administrative_scope_exceeded: { code: 'INVITATION_NOT_AUTHORIZED' },
   grantor_not_authorized: { code: 'INVITATION_NOT_AUTHORIZED' },
+  /** The secret is right, but the customer has no verified address to compare with the invited one. */
+  invitation_email_unverified: { code: 'INVITATION_EMAIL_UNVERIFIED' },
   invitation_expired: { code: 'INVITATION_EXPIRED' },
   /** Every invitation an accepting customer's secret does not open: one answer, whatever the reason. */
   invitation_not_found: { code: 'INVITATION_NOT_FOUND' },

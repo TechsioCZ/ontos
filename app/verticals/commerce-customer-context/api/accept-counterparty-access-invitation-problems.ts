@@ -183,7 +183,9 @@ export const acceptCounterpartyAccessInvitationSchemaErrorLive = HttpApiMiddlewa
 
 /** The owner's own refusals: one not-found for every invitation the secret does not open. */
 const refusalProblems = {
+  EMAIL_UNVERIFIED: () => acceptCounterpartyAccessInvitationProblem.forbidden('invitation_email_unverified'),
   EXPIRED: () => acceptCounterpartyAccessInvitationProblem.ineligible('invitation_expired'),
+  KEY_REUSED: () => acceptCounterpartyAccessInvitationProblem.conflict('action_request_hash_conflict'),
   NOT_FOUND: () => acceptCounterpartyAccessInvitationProblem.notFound('invitation_not_found'),
   RATE_LIMITED: () => acceptCounterpartyAccessInvitationProblem.rateLimited('invitation_rate_limited'),
   RECIPIENT_MISMATCH: () => acceptCounterpartyAccessInvitationProblem.forbidden('invitation_recipient_mismatch'),

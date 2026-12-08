@@ -30,7 +30,11 @@ import {
   privacyDispatchAuthorityPolicy,
   privacyDispatchOperationContract,
 } from '@app/shared-contracts';
-import type { STOREFRONT_ACCESS_TOKEN_USE, SupportedGatewayContextClaims } from '@app/shared-contracts';
+import type {
+  GatewayOperation,
+  STOREFRONT_ACCESS_TOKEN_USE,
+  SupportedGatewayContextClaims,
+} from '@app/shared-contracts';
 import {
   Clock,
   Config,
@@ -78,6 +82,11 @@ export type ActionPrincipalError =
   | ActionPrincipalUnavailableError;
 
 export interface GatewayPrincipalVerificationOptions {
+  /**
+   * The one owner operation this route performs, when it also accepts a customer assertion restricted to it (ADR-0035
+   * amendment of 8 December 2026). Without it, every operation-restricted assertion is refused.
+   */
+  readonly acceptsOperation?: GatewayOperation;
   readonly currentTimeSeconds?: Effect.Effect<number>;
   readonly environment?: GatewayPrincipalVerificationEnvironment;
 }
@@ -320,6 +329,8 @@ interface VerifiedGatewayPrincipal {
   readonly expiresAtEpochSeconds: number;
   readonly issuer: string;
   readonly jti: string;
+  /** The one owner operation a customer assertion is restricted to. */
+  readonly operation?: GatewayOperation | undefined;
   readonly organizationGovernanceRead?: RegisteredGatewayOrganizationGovernanceRead | undefined;
   readonly principal: TrustedPrincipalContext;
   readonly privacyDispatch?: RegisteredGatewayPrivacyDispatch | undefined;
@@ -580,6 +591,7 @@ const verifyAuthenticatedToken = Effect.fn('GatewayPrincipalVerifier.verifyAuthe
     let actor: VerifiedGatewayActor | undefined;
     let workload: RegisteredGatewayWorkload | undefined;
     let routeScope: RegisteredGatewayRouteScope | undefined;
+    let operation: GatewayOperation | undefined;
     let organizationGovernanceRead: RegisteredGatewayOrganizationGovernanceRead | undefined;
     let privacyDispatch: RegisteredGatewayPrivacyDispatch | undefined;
     let tokenUse: typeof STOREFRONT_ACCESS_TOKEN_USE | undefined;
@@ -612,7 +624,7 @@ const verifyAuthenticatedToken = Effect.fn('GatewayPrincipalVerifier.verifyAuthe
         return yield* Effect.fail(invalidError());
       }
       principalFromClaims = claims.principal;
-      ({ routeScope, tokenUse } = claims);
+      ({ operation, routeScope, tokenUse } = claims);
     } else if (claims.ver === WORKLOAD_GATEWAY_ASSERTION_VERSION) {
       const sourceDeployment = approvedDeploymentOf(claims.workload.sourceAppId);
       if (!signedSourceBuildIsApproved(sourceDeployment, claims.workload.sourceBuildMarker)) {
@@ -688,6 +700,7 @@ const verifyAuthenticatedToken = Effect.fn('GatewayPrincipalVerifier.verifyAuthe
       expiresAtEpochSeconds: claims.exp,
       issuer: claims.iss,
       jti: claims.jti,
+      operation,
       organizationGovernanceRead,
       principal: principalFromClaims,
       privacyDispatch,
@@ -710,6 +723,22 @@ const refuseStorefrontAccessToken = (
     : Effect.fail(
         ActionPrincipalScopeErrorSchema.make({
           reason: 'A storefront access token is not an assertion for this operation',
+        }),
+      );
+
+/**
+ * An assertion restricted to one owner operation authenticates only the route that names that operation: every other
+ * route, and every verification that names none, refuses it before anything trusts or redeems it.
+ */
+const refuseOperationOutsideItsRoute = (
+  verified: VerifiedGatewayPrincipal,
+  acceptsOperation: GatewayOperation | undefined,
+): Effect.Effect<VerifiedGatewayPrincipal, ActionPrincipalError> =>
+  verified.operation === undefined || verified.operation === acceptsOperation
+    ? Effect.succeed(verified)
+    : Effect.fail(
+        ActionPrincipalScopeErrorSchema.make({
+          reason: 'This assertion is restricted to another operation',
         }),
       );
 
@@ -740,6 +769,7 @@ export const bindGatewayPrincipalVerifier = <const Audience extends string>(
   > {
     const verification = readBearer(authorization).pipe(
       Effect.flatMap((token) => verifyAuthenticatedToken(expectedAudience, receivingDeployment, token, options)),
+      Effect.flatMap((verified) => refuseOperationOutsideItsRoute(verified, options.acceptsOperation)),
     );
     return options.environment === undefined
       ? verification

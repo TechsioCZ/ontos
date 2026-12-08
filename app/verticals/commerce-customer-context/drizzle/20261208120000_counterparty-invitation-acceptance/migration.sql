@@ -97,13 +97,14 @@ GRANT EXECUTE ON FUNCTION "commerce_customer_context"."verify_invitation_proof_r
 -- An acceptance this same Principal already completed with this same proof and secret: the invitation is CLAIMED by it
 -- and the attestation it finished with is the one this proof's consumption issued. It returns the claimed invitation's
 -- facts so the repeat answers what the first did, and nothing at all for anyone else, any other proof or a wrong secret.
--- It writes nothing and counts no attempt.
+-- It also names the claim Action invocation that consumed the proof, so the owner can tell whether a repeat is that very
+-- request again under its Idempotency-Key. It writes nothing and counts no attempt.
 CREATE FUNCTION "commerce_customer_context"."read_invitation_acceptance_replay"(
   p_tenant_id uuid, p_legal_entity_id uuid, p_invitation_id uuid, p_proof_reference text, p_secret_digest text,
   p_claimant_principal_id uuid
 )
 RETURNS TABLE (
-  counterparty_resource_id text, intended_permission_codes jsonb, storefront_resource_id text
+  claim_invocation_id uuid, counterparty_resource_id text, intended_permission_codes jsonb, storefront_resource_id text
 )
 LANGUAGE plpgsql
 STABLE
@@ -118,7 +119,8 @@ BEGIN
     RAISE EXCEPTION 'invalid scoped invitation acceptance replay' USING ERRCODE = '42501';
   END IF;
   RETURN QUERY
-  SELECT proof.counterparty_resource_id, proof.intended_permission_codes, proof.storefront_resource_id
+  SELECT proof.consume_action_invocation_id, proof.counterparty_resource_id, proof.intended_permission_codes,
+    proof.storefront_resource_id
   FROM commerce_customer_context.counterparty_access_invitations AS invitation
   JOIN commerce_customer_context.counterparty_invitation_claim_proofs AS proof
     ON proof.tenant_id = invitation.tenant_id AND proof.legal_entity_id = invitation.legal_entity_id

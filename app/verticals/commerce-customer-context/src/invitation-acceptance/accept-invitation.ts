@@ -17,6 +17,7 @@ import {
 import { counterpartyInvitationClaimRedemptionForTransaction } from '../persistence/invitation-claim-authority-persistence.ts';
 import type { InvitationClaimScopedRoutineInvoker } from '../persistence/invitation-claim-authority-persistence.ts';
 import type { CommerceAuthSha256 } from '../portal-auth/sha256.ts';
+import { AcceptedMeanwhile } from './accepted-meanwhile.ts';
 import { invitationRecipientDigest, invitationSecretDigest } from './recipient-digest.ts';
 
 /**
@@ -33,15 +34,19 @@ import { invitationRecipientDigest, invitationSecretDigest } from './recipient-d
  * Redemption, those two checks and the replay check share one owner transaction. A wrong, unknown, revoked or used secret
  * commits only its attempt count and is not found; an expired one commits the proof's expiry. A refusal after the secret
  * was verified rolls the redemption back, so a customer who is not the recipient never holds the proof for anybody else.
- * The same customer accepting again with the same secret is answered from the claimed invitation, counting no attempt.
+ * The same customer accepting again with the same secret is answered from the claimed invitation, counting no attempt;
+ * so is a repeat that waited on the invitation while the first request's claim committed (ADR-0037 decision 4).
  */
 
 export interface AcceptedInvitation {
   readonly counterpartyResourceId: string;
   readonly invitationId: string;
+  /**
+   * `ALREADY_ACCEPTED` answers an earlier acceptance of this customer again; `REPLAYED` is that earlier request itself
+   * again, under the Idempotency-Key its claim Action committed with.
+   */
+  readonly outcome: 'ACCEPTED' | 'ALREADY_ACCEPTED' | 'REPLAYED';
   readonly permissions: readonly CounterpartyPermissionCode[];
-  /** The earlier acceptance of this customer, answered again. */
-  readonly replayed: boolean;
   readonly scope: CounterpartyPermissionScope;
 }
 
@@ -49,7 +54,14 @@ export interface AcceptedInvitation {
 export class InvitationAcceptanceRefused extends Schema.TaggedError<InvitationAcceptanceRefused>()(
   'InvitationAcceptanceRefused',
   {
-    reason: Schema.Literals(['EXPIRED', 'NOT_FOUND', 'RATE_LIMITED', 'RECIPIENT_MISMATCH']),
+    reason: Schema.Literals([
+      'EMAIL_UNVERIFIED',
+      'EXPIRED',
+      'KEY_REUSED',
+      'NOT_FOUND',
+      'RATE_LIMITED',
+      'RECIPIENT_MISMATCH',
+    ]),
   },
 ) {}
 
@@ -65,6 +77,8 @@ export interface InvitationAcceptanceSeams<ClaimFailure> {
     readonly proofReference: InvitationClaimProofReference;
     readonly validUntil: Date;
   }) => Effect.Effect<void, CounterpartyAccessUnavailable>;
+  /** The claim Action invocation this request's Idempotency-Key already committed, if any. */
+  readonly claimCommittedUnderKey: Effect.Effect<Option.Option<string>, CounterpartyAccessUnavailable>;
   readonly digest: CommerceAuthSha256['Service'];
   /** The governed claim Action, as the customer, for the invitation's scope. */
   readonly runClaimAction: (
@@ -148,61 +162,83 @@ export const acceptCounterpartyAccessInvitation = Effect.fn('CounterpartyInvitat
     onSome: (email) => invitationRecipientDigest(seams.digest, secret, email).pipe(Effect.map(Option.some)),
   });
 
-  const phase = yield* seams.transaction(
-    Effect.fn('CounterpartyInvitationAcceptance.redeemPhase')(function* redeemPhase(transaction) {
-      const replay = yield* readInvitationAcceptanceReplay(transaction, {
-        claimantPrincipalId: principalId,
-        invitationId,
-        proofReference,
-        secretDigest,
-      });
-      if (replay !== undefined) {
-        return { kind: 'REPLAYED' as const, replay };
-      }
-      const redemption = yield* counterpartyInvitationClaimRedemptionForTransaction(transaction, seams.digest, customer)
-        .redeem({ invitationRef, proofReference, rawProof: secret })
-        .pipe(
-          Effect.map((redeemed) => ({ kind: 'REDEEMED' as const, redeemed })),
-          Effect.catch(committedRefusal),
-        );
-      if (redemption.kind === 'REFUSED') {
-        return redemption;
-      }
-      const { redeemed } = redemption;
-      // From here the secret is verified. Every refusal fails the transaction, so the redemption does not stay.
-      if (!storefrontAllows(customer, redeemed.scope)) {
-        return yield* refused('NOT_FOUND');
-      }
-      const recipient = Option.getOrUndefined(recipientDigest);
-      const matches =
-        recipient !== undefined &&
-        (yield* verifyInvitationProofRecipient(transaction, {
+  const phase = yield* seams
+    .transaction(
+      Effect.fn('CounterpartyInvitationAcceptance.redeemPhase')(function* redeemPhase(transaction) {
+        const readReplay = readInvitationAcceptanceReplay(transaction, {
+          claimantPrincipalId: principalId,
+          invitationId,
+          proofReference,
+          secretDigest,
+        });
+        const replay = yield* readReplay;
+        if (replay !== undefined) {
+          return { kind: 'REPLAYED' as const, replay };
+        }
+        const redemption = yield* counterpartyInvitationClaimRedemptionForTransaction(
+          transaction,
+          seams.digest,
+          customer,
+        )
+          .redeem({ invitationRef, proofReference, rawProof: secret })
+          .pipe(
+            Effect.map((redeemed) => ({ kind: 'REDEEMED' as const, redeemed })),
+            Effect.catch(committedRefusal),
+          );
+        if (redemption.kind === 'REFUSED') {
+          if (redemption.refusal.reason === 'NOT_FOUND') {
+            // The redemption waited on the invitation's lock; the first request's claim may have committed meanwhile.
+            // Read again with the lock held: this customer's own acceptance answers as a replay and counts no attempt.
+            const settled = yield* readReplay;
+            if (settled !== undefined) {
+              return yield* new AcceptedMeanwhile({ replay: settled });
+            }
+          }
+          return redemption;
+        }
+        const { redeemed } = redemption;
+        // From here the secret is verified. Every refusal fails the transaction, so the redemption does not stay.
+        if (!storefrontAllows(customer, redeemed.scope)) {
+          return yield* refused('NOT_FOUND');
+        }
+        // A customer whose own address the provider does not hold as verified cannot be compared with the recipient.
+        if (Option.isNone(recipientDigest)) {
+          return yield* refused('EMAIL_UNVERIFIED');
+        }
+        const matches = yield* verifyInvitationProofRecipient(transaction, {
           invitationId,
           proofReference: redeemed.proofReference,
-          recipientDigest: recipient,
-        }));
-      if (!matches) {
-        return yield* refused('RECIPIENT_MISMATCH');
-      }
-      const invitation = yield* readCounterpartyAccessInvitationForScope(transaction, tenantId, {
-        counterpartyRef: redeemed.counterpartyRef,
-        invitationId,
-        scope: redeemed.scope,
-      }).pipe(Effect.catchTag('CounterpartyAccessContractViolation', () => Effect.fail(refused('NOT_FOUND'))));
-      return { invitation, kind: 'CLAIMABLE' as const, redeemed };
-    }),
-  );
+          recipientDigest: recipientDigest.value,
+        });
+        if (!matches) {
+          return yield* refused('RECIPIENT_MISMATCH');
+        }
+        // This customer's acceptance of this invitation was not found above, so a claim this Idempotency-Key already
+        // committed was another acceptance: the same key with another body, refused before anything stays redeemed.
+        if (Option.isSome(yield* seams.claimCommittedUnderKey)) {
+          return yield* refused('KEY_REUSED');
+        }
+        const invitation = yield* readCounterpartyAccessInvitationForScope(transaction, tenantId, {
+          counterpartyRef: redeemed.counterpartyRef,
+          invitationId,
+          scope: redeemed.scope,
+        }).pipe(Effect.catchTag('CounterpartyAccessContractViolation', () => Effect.fail(refused('NOT_FOUND'))));
+        return { invitation, kind: 'CLAIMABLE' as const, redeemed };
+      }),
+    )
+    .pipe(Effect.catchTag('AcceptedMeanwhile', ({ replay }) => Effect.succeed({ kind: 'REPLAYED' as const, replay })));
 
   if (phase.kind === 'REFUSED') {
     return yield* phase.refusal;
   }
   if (phase.kind === 'REPLAYED') {
     const { replay } = phase;
+    const thisRequest = Option.contains(yield* seams.claimCommittedUnderKey, replay.claimInvocationId);
     return {
       counterpartyResourceId: replay.counterpartyResourceId,
       invitationId,
+      outcome: thisRequest ? 'REPLAYED' : 'ALREADY_ACCEPTED',
       permissions: replay.intendedPermissions,
-      replayed: true,
       scope:
         replay.storefrontResourceId === null
           ? { kind: 'counterparty' }
@@ -229,8 +265,8 @@ export const acceptCounterpartyAccessInvitation = Effect.fn('CounterpartyInvitat
   return {
     counterpartyResourceId: redeemed.counterpartyRef.resourceId,
     invitationId,
+    outcome: 'ACCEPTED',
     permissions: redeemed.intendedPermissions,
-    replayed: false,
     scope: redeemed.scope,
   };
 });

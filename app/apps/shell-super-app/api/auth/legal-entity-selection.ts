@@ -94,6 +94,33 @@ const failForbiddenSelection = () => Effect.fail(new LegalEntitySelectionForbidd
 const failUnavailableSelection = (failureCause: LegalEntityContextUnavailableError) =>
   Effect.fail(new LegalEntitySelectionUnavailableErrorValue({ failureCause }));
 
+/**
+ * Only that the company is an active one of the Tenant, without asking whether the person may select it. Used for an
+ * assertion restricted to the one owner operation that admits a person with no portal role there yet (ADR-0035
+ * amendment of 8 December 2026); every other context keeps `validateAuthorizedLegalEntity`.
+ */
+export const validateActiveLegalEntity = Effect.fn('LegalEntitySelection.validateActiveLegalEntity')(
+  function* validateActiveLegalEntityEffect(input: {
+    readonly legalEntityId: string;
+    readonly scope: OperationalScope;
+  }): Effect.fn.Return<
+    SafeLegalEntity,
+    LegalEntitySelectionForbiddenError | LegalEntitySelectionUnavailableError,
+    LegalEntityContext
+  > {
+    const legalEntityContext = yield* LegalEntityContext;
+    return yield* legalEntityContext.validateSelection(input.scope.tenantId, input.legalEntityId).pipe(
+      Effect.catchTags({
+        LegalEntityContextAmbiguousError: failForbiddenSelection,
+        LegalEntityContextInactiveError: failForbiddenSelection,
+        LegalEntityContextInvalidError: failForbiddenSelection,
+        LegalEntityContextMissingError: failForbiddenSelection,
+        LegalEntityContextUnavailableError: failUnavailableSelection,
+      }),
+    );
+  },
+);
+
 export const validateAuthorizedLegalEntity = Effect.fn('LegalEntitySelection.validateAuthorizedLegalEntity')(
   function* validateAuthorizedLegalEntityEffect(input: {
     readonly legalEntityId: string;

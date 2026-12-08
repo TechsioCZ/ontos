@@ -57,6 +57,7 @@ const verifyRecipientRoutine = defineScopedRoutine({
 });
 
 const AcceptanceReplayRowSchema = Schema.Struct({
+  claim_invocation_id: Schema.String.check(Schema.isUUID()),
   counterparty_resource_id: Schema.String,
   intended_permission_codes: Schema.Array(CounterpartyPermissionCodeSchema),
   // oxlint-disable-next-line effect-native/no-nullable-schema-field -- PostgreSQL returns SQL NULL for an invitation that names no Storefront; tracked in: #1663; expires: 2027-03-31.
@@ -100,6 +101,8 @@ export const verifyInvitationProofRecipient = (transaction: InvitationClaimScope
   );
 
 export interface InvitationAcceptanceReplay {
+  /** The claim Action invocation that completed the acceptance. */
+  readonly claimInvocationId: string;
   readonly counterpartyResourceId: string;
   readonly intendedPermissions: readonly (typeof CounterpartyPermissionCodeSchema.Type)[];
   readonly storefrontResourceId: string | null;
@@ -128,6 +131,7 @@ export const readInvitationAcceptanceReplay = (
         row === undefined
           ? undefined
           : ({
+              claimInvocationId: row.claim_invocation_id,
               counterpartyResourceId: row.counterparty_resource_id,
               intendedPermissions: row.intended_permission_codes,
               storefrontResourceId: row.storefront_resource_id,

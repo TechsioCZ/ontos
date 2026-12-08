@@ -47,6 +47,7 @@ describe('Content, invitation and payment term preference routes', () => {
     expect(routeOf('invitation-acceptance.accept')?.annotations.errorCodes).toEqual(
       expect.arrayContaining([
         'ACTION_IDEMPOTENCY_KEY_REQUIRED',
+        'INVITATION_EMAIL_UNVERIFIED',
         'INVITATION_NOT_FOUND',
         'INVITATION_RECIPIENT_MISMATCH',
       ]),

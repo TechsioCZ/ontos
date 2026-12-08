@@ -240,6 +240,14 @@ export const storefrontProblemCatalogue = {
     retry: 'no',
     statuses: [403],
   }),
+  /** The secret is right, but the signed-in customer has no verified email address to compare with the invited one. */
+  INVITATION_EMAIL_UNVERIFIED: proposed({
+    csCZ: 'Nejprve si prosím ověřte svou e-mailovou adresu, pak pozvánku přijměte.',
+    messageKey: 'storefront.invitation.emailUnverified',
+    recovery: 'NONE',
+    retry: 'no',
+    statuses: [403],
+  }),
   /** Every invitation the presented secret does not open: unknown, revoked, used by someone else, or a wrong secret. */
   INVITATION_NOT_FOUND: proposed({
     csCZ: 'Pozvánka nebyla nalezena nebo už není platná.',

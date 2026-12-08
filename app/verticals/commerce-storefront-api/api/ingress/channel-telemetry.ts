@@ -48,6 +48,7 @@ const outcomeClasses = {
   CUSTOMER_SESSION_INVALID: 'rejected',
   CUSTOMER_SESSION_REQUIRED: 'rejected',
   INTERNAL_ERROR: 'defect',
+  INVITATION_EMAIL_UNVERIFIED: 'rejected',
   INVITATION_EXPIRED: 'rejected',
   INVITATION_NOT_AUTHORIZED: 'rejected',
   INVITATION_NOT_FOUND: 'rejected',

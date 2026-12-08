@@ -20,6 +20,7 @@ import {
 } from '@app/gateway-principal-verifier/server';
 import type { GatewayAssertionClaimsVerification } from '@app/gateway-principal-verifier/server';
 import { EXTERNAL_GATEWAY_ASSERTION_VERSION, STOREFRONT_ACCESS_TOKEN_USE } from '@app/shared-contracts';
+import type { GatewayOperation } from '@app/shared-contracts';
 import { ExternalGatewayContextRequestSchema } from '@app/shared-contracts/external-identity';
 import { issueExternalGatewayContext } from '@app/shared-contracts/server/external-identity-client';
 import { issueDelegatedGatewayContext } from '@app/shared-contracts/server/gateway-context-api-key';
@@ -400,14 +401,17 @@ const makeCustomerDelegate = Effect.fnUntraced(function* makeCustomerDelegate(
   input: DelegationInput & { readonly change: boolean; readonly session: VerifiedCustomerSession },
 ) {
   const { correlationId } = yield* ChannelRequestIdentity;
-  return Effect.fn('ChannelGateway.delegateCustomer')(function* delegateCustomer(audience: string) {
+  return Effect.fn('ChannelGateway.delegateCustomer')(function* delegateCustomer(
+    audience: string,
+    operation?: GatewayOperation,
+  ) {
     const { change, claimAttempt, owners, refuse, session, token } = input;
     yield* claimAttempt;
     yield* noteOwnerCalled(owners, audience);
     const configuration = yield* ownerCallConfiguration.pipe(
       Effect.catchTag('ConfigError', () => refuse(configurationUnavailable)),
     );
-    const payload = yield* Schema.decodeUnknownEffect(ExternalGatewayContextRequestSchema)({
+    const customerRequest = {
       audience,
       authenticationNamespaceId: COMMERCE_PORTAL_AUTHENTICATION_NAMESPACE_ID,
       authenticationRef: session.sessionRef,
@@ -417,7 +421,11 @@ const makeCustomerDelegate = Effect.fnUntraced(function* makeCustomerDelegate(
       providerSubjectId: session.providerSubjectId,
       sessionCredential: session.credential,
       subjectType: 'user',
-    }).pipe(Effect.catchTag('SchemaError', () => refuse(authorizationUnavailable)));
+    };
+    const request = operation === undefined ? customerRequest : { ...customerRequest, operation };
+    const payload = yield* Schema.decodeUnknownEffect(ExternalGatewayContextRequestSchema)(request).pipe(
+      Effect.catchTag('SchemaError', () => refuse(authorizationUnavailable)),
+    );
     const issued = yield* issueExternalGatewayContext(payload, {
       apiKey: configuration.apiKey,
       baseUrl: configuration.shellBaseUrl,

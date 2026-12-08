@@ -1223,10 +1223,11 @@ export const commerceCustomerContextInvitationClaimPreflightLive = invitationCla
   Layer.provide(configuredProductionExternalPortsLive),
 );
 /** Reads the caller's own invocation for the customer's change lookup Read; it needs persistence only. */
-const productionActionCommitLookupLive = ActionCommitLookupLive.pipe(
+const actionCommitLookupLive = ActionCommitLookupLive.pipe(
   Layer.provide(Layer.mergeAll(CorePersistenceLive, ActionRepositoryLive)),
-  Layer.provide(Layer.mergeAll(DatabaseConfigLive, commercePortalAuthPlatformCryptoLive)),
+  Layer.provide(commercePortalAuthPlatformCryptoLive),
 );
+const productionActionCommitLookupLive = actionCommitLookupLive.pipe(Layer.provide(DatabaseConfigLive));
 const productionActionRuntimeLive = commerceCustomerContextActionRuntime.pipe(
   Layer.provideMerge(configuredProductionExternalPortsLive),
   Layer.provideMerge(ProfileReconciliationOwnerVerifierUnavailableLive),
@@ -1377,6 +1378,8 @@ export const makeCommerceCustomerContextApiRuntime = (
      */
     acceptCounterpartyAccessInvitationApiLive.pipe(
       GovernedReadLayer.provide(deploymentVerifiedAddressLive),
+      // a repeat tells whether it is the same request again by the claim invocation its Idempotency-Key committed
+      GovernedReadLayer.provide(actionCommitLookupLive.pipe(GovernedReadLayer.provide(databaseConfiguration))),
       GovernedReadLayer.provide(commercePortalAuthPlatformCryptoLive),
       GovernedReadLayer.provide(contextAccess),
       GovernedReadLayer.provide(

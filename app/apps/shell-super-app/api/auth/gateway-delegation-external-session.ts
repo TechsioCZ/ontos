@@ -65,6 +65,8 @@ const relayableCustomer = (source: SupportedGatewayContextClaims) => {
     source.ver !== EXTERNAL_GATEWAY_ASSERTION_VERSION ||
     source.tokenUse !== undefined ||
     source.routeScope !== undefined ||
+    // an assertion restricted to one owner operation is never relayed to another owner
+    source.operation !== undefined ||
     principal.impersonatedByPrincipalId !== undefined ||
     authBindingId === undefined ||
     authContextRef === undefined ||

@@ -8,6 +8,7 @@ import type {
 } from '@app/commerce-storefront-api-contracts/invitation-acceptance';
 import { StorefrontCounterpartyPermissionSchema } from '@app/commerce-storefront-api-contracts/counterparty-access-grant';
 import { defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { INVITATION_ACCEPTANCE_GATEWAY_OPERATION } from '@app/shared-contracts';
 import { HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
 import { Effect, Redacted, Schema } from 'effect';
 
@@ -49,8 +50,12 @@ export const projectAcceptance = (
  * The invited, signed-in customer accepts a Counterparty access invitation (product owner, 8 December 2026). Customer
  * Context decides everything: whether the secret opens the invitation, whether the customer's verified address is the
  * invited one, whether this storefront may accept it, and the grants. The secret travels only in the one owner request
- * body; it is never logged, stored or answered. A repeat with the same secret is the owner's ALREADY_ACCEPTED, answered
- * as the first acceptance was and marked `Idempotent-Replayed`.
+ * body; it is never logged, stored or answered.
+ *
+ * The customer's credential is restricted to this one owner operation, so Shell issues it to a signed-in person who
+ * holds no portal role in the company yet (ADR-0034 amendment of 8 December 2026). A repeat with the same secret is
+ * answered as the first acceptance was; only the owner's REPLAYED, the same request again under its Idempotency-Key, is
+ * marked `Idempotent-Replayed`.
  */
 export const answerAccept = Effect.fn('InvitationAcceptanceIngress.accept')(function* acceptInvitation(
   {
@@ -59,7 +64,7 @@ export const answerAccept = Effect.fn('InvitationAcceptanceIngress.accept')(func
   }: { readonly params: StorefrontInvitationAcceptanceParams; readonly payload: StorefrontInvitationAcceptanceRequest },
   channel: StorefrontChangeChannelContext,
 ) {
-  const owner = yield* retailOwnerRequest(channel);
+  const owner = yield* retailOwnerRequest(channel, INVITATION_ACCEPTANCE_GATEWAY_OPERATION);
   const accepted = yield* forwardOwnerIdempotentChange(
     channel,
     counterpartyAccessInvitationAcceptanceClient(owner, channel.change.idempotencyKey).pipe(
@@ -69,7 +74,7 @@ export const answerAccept = Effect.fn('InvitationAcceptanceIngress.accept')(func
     ),
     'invitation',
   );
-  if (accepted.outcome === 'ALREADY_ACCEPTED') {
+  if (accepted.outcome === 'REPLAYED') {
     yield* markIdempotentReplay;
   }
   return answerChanged(projectAcceptance(accepted));

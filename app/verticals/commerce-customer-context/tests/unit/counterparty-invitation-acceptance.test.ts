@@ -72,9 +72,15 @@ const decodeRoutineRows = <
 
 const RedeemOutcomeSchema = Schema.Literals(['EXPIRED', 'INVALID', 'RATE_LIMITED', 'REDEEMED', 'REPLAYED']);
 
+const claimInvocationId = '90000000-0000-4000-8000-000000000001';
+
 interface World {
+  /** The first request's claim commits while this one waits on the invitation in the redemption. */
+  claimedMeanwhile?: boolean;
   claimFailure?: CounterpartyAccessContractViolation;
   readonly claims: ClaimCounterpartyAccessInvitationPayload[];
+  /** The claim invocation this request's Idempotency-Key committed, if any. */
+  committedUnderThisKey?: string;
   /** The routines asked, the owner transaction's end, and the seams run, in order. */
   readonly events: string[];
   /** The digest the release recorded for the proof; absent for a proof released before addresses were recorded. */
@@ -117,6 +123,7 @@ const answer = (world: World, routineKey: string, values: readonly unknown[]): r
     return world.replayed
       ? [
           {
+            claim_invocation_id: claimInvocationId,
             counterparty_resource_id: counterpartyId,
             intended_permission_codes: ['counterparty.access.read'],
             storefront_resource_id: world.storefront,
@@ -125,6 +132,9 @@ const answer = (world: World, routineKey: string, values: readonly unknown[]): r
       : [];
   }
   if (routineKey === 'counterparty-invitation-proof.redeem') {
+    if (world.claimedMeanwhile === true) {
+      world.replayed = true;
+    }
     const opened = world.redeemOutcome === 'REDEEMED' || world.redeemOutcome === 'REPLAYED';
     return [
       {
@@ -168,6 +178,10 @@ const accept = (world: World, input: Partial<InvitationAcceptanceInput> = {}) =>
         Effect.sync(() => {
           world.events.push('admit');
         }),
+      claimCommittedUnderKey: Effect.sync(() => {
+        world.events.push('key?');
+        return Option.fromUndefinedOr(world.committedUnderThisKey);
+      }),
       digest,
       runClaimAction: (payload) =>
         Effect.suspend(() => {
@@ -211,14 +225,15 @@ it.effect('accepts for the invited address, compared trimmed and case-insensitiv
     expect(accepted).toStrictEqual({
       counterpartyResourceId: counterpartyId,
       invitationId,
+      outcome: 'ACCEPTED',
       permissions: ['counterparty.access.read'],
-      replayed: false,
       scope: { kind: 'counterparty' },
     });
     expect(world.events).toStrictEqual([
       'counterparty-invitation-proof.read-acceptance-replay',
       'counterparty-invitation-proof.redeem',
       'counterparty-invitation-proof.verify-recipient',
+      'key?',
       'counterparty-access.read-invitation',
       'commit',
       'admit',
@@ -263,13 +278,24 @@ it.effect('refuses another address only after the secret was verified, and keeps
   }),
 );
 
-it.effect('refuses a customer without a verified address, and a proof released before addresses were recorded', () =>
-  Effect.gen(function* noAddress() {
+it.effect('tells a customer without a verified address so, only once the secret was verified', () =>
+  Effect.gen(function* unverifiedAddress() {
     const unverified = worldOf({ recipientDigest: yield* releasedTo(invitedAddress) });
-    expect(yield* refusalOf(unverified, { customerVerifiedEmail: Option.none() })).toBe('RECIPIENT_MISMATCH');
-    expect(unverified.events).not.toContain('counterparty-invitation-proof.verify-recipient');
-    expect(unverified.events.at(-1)).toBe('rollback');
+    expect(yield* refusalOf(unverified, { customerVerifiedEmail: Option.none() })).toBe('EMAIL_UNVERIFIED');
+    expect(unverified.events).toStrictEqual([
+      'counterparty-invitation-proof.read-acceptance-replay',
+      'counterparty-invitation-proof.redeem',
+      'rollback',
+    ]);
 
+    // a wrong secret stays the neutral answer, verified address or not
+    const wrong = worldOf({ redeemOutcome: 'INVALID' });
+    expect(yield* refusalOf(wrong, { customerVerifiedEmail: Option.none() })).toBe('NOT_FOUND');
+  }),
+);
+
+it.effect('refuses a proof released before addresses were recorded as another address', () =>
+  Effect.gen(function* noRecordedAddress() {
     const unrecorded = worldOf();
     expect(yield* refusalOf(unrecorded)).toBe('RECIPIENT_MISMATCH');
     expect(unrecorded.events).not.toContain('claim');
@@ -282,10 +308,11 @@ it.effect(
     Effect.gen(function* wrongSecret() {
       const world = worldOf({ recipientDigest: yield* releasedTo(invitedAddress), redeemOutcome: 'INVALID' });
       expect(yield* refusalOf(world)).toBe('NOT_FOUND');
-      // the routine's attempt count commits; the address is never compared
+      // the routine's attempt count commits after one more replay read under the lock; the address is never compared
       expect(world.events).toStrictEqual([
         'counterparty-invitation-proof.read-acceptance-replay',
         'counterparty-invitation-proof.redeem',
+        'counterparty-invitation-proof.read-acceptance-replay',
         'commit',
       ]);
     }),
@@ -333,18 +360,69 @@ it.effect('answers a repeated acceptance from the claimed invitation, redeeming 
     expect(repeated).toStrictEqual({
       counterpartyResourceId: counterpartyId,
       invitationId,
+      outcome: 'ALREADY_ACCEPTED',
       permissions: ['counterparty.access.read'],
-      replayed: true,
       scope: { kind: 'counterparty' },
     });
-    expect(world.events).toStrictEqual(['counterparty-invitation-proof.read-acceptance-replay', 'commit']);
+    expect(world.events).toStrictEqual(['counterparty-invitation-proof.read-acceptance-replay', 'commit', 'key?']);
+
+    // the same request again, under the key its claim committed with, is the replay of that request
+    const sameKey = worldOf({ committedUnderThisKey: claimInvocationId, replayed: true });
+    expect((yield* accept(sameKey)).outcome).toBe('REPLAYED');
+  }),
+);
+
+it.effect(
+  'refuses a key that already committed another acceptance, once the secret was verified, keeping nothing',
+  () =>
+    Effect.gen(function* keyReused() {
+      const world = worldOf({
+        committedUnderThisKey: claimInvocationId,
+        recipientDigest: yield* releasedTo(invitedAddress),
+      });
+      expect(yield* refusalOf(world)).toBe('KEY_REUSED');
+      expect(world.events.slice(-2)).toStrictEqual(['key?', 'rollback']);
+      expect(world.claims).toStrictEqual([]);
+      // a wrong secret under the same key stays the neutral answer: the secret is checked first
+      const wrong = worldOf({ committedUnderThisKey: claimInvocationId, redeemOutcome: 'INVALID' });
+      expect(yield* refusalOf(wrong)).toBe('NOT_FOUND');
+      expect(wrong.events).not.toContain('key?');
+    }),
+);
+
+it.effect('answers a repeat that waited on the invitation while the first claim committed, counting no attempt', () =>
+  Effect.gen(function* doubleSubmit() {
+    // Request 2 read no acceptance, then waited on the invitation's lock in the redemption while request 1's claim
+    // committed; the redemption then found the invitation claimed. Read again with the lock held, it is request 1's
+    // acceptance: the same key is its replay, and the attempt the redemption counted is rolled back.
+    const world = worldOf({
+      claimedMeanwhile: true,
+      committedUnderThisKey: claimInvocationId,
+      recipientDigest: yield* releasedTo(invitedAddress),
+      redeemOutcome: 'INVALID',
+    });
+    expect(yield* accept(world)).toStrictEqual({
+      counterpartyResourceId: counterpartyId,
+      invitationId,
+      outcome: 'REPLAYED',
+      permissions: ['counterparty.access.read'],
+      scope: { kind: 'counterparty' },
+    });
+    expect(world.events).toStrictEqual([
+      'counterparty-invitation-proof.read-acceptance-replay',
+      'counterparty-invitation-proof.redeem',
+      'counterparty-invitation-proof.read-acceptance-replay',
+      'rollback',
+      'key?',
+    ]);
+    expect(world.claims).toStrictEqual([]);
   }),
 );
 
 it.effect('continues a redemption the same customer made earlier and did not finish', () =>
   Effect.gen(function* resumed() {
     const world = worldOf({ recipientDigest: yield* releasedTo(invitedAddress), redeemOutcome: 'REPLAYED' });
-    expect((yield* accept(world)).replayed).toBe(false);
+    expect((yield* accept(world)).outcome).toBe('ACCEPTED');
     expect(world.events).toContain('claim');
   }),
 );

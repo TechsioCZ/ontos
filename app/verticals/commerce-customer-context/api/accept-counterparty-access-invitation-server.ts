@@ -4,8 +4,9 @@ import { bindGovernedActionHttp, decodeActionEndpointHeaders } from '@app/core-r
 import { Effect, HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
 import type { HttpServerRequest } from 'effect/http';
 import type { SecureRandom } from 'effect/crypto';
+import { ActionCommitLookup } from '@app/core-runtime';
 import type { ActionRuntime, PrincipalEligibility } from '@app/core-runtime';
-import { Redacted, Schema } from 'effect';
+import { Option, Redacted, Schema } from 'effect';
 
 import { commerceCustomerContextApi } from '../shared/api.ts';
 import { AcceptCounterpartyAccessInvitationPayloadSchema } from '../shared/invitation-acceptance/acceptance-api.ts';
@@ -30,7 +31,7 @@ import {
   acceptCounterpartyAccessInvitationSchemaErrorLive,
   mapAcceptCounterpartyAccessInvitationProblem,
 } from './accept-counterparty-access-invitation-problems.ts';
-import { authenticateDirectOperationPrincipal } from './auth/action-principal.ts';
+import { authenticateInvitationAcceptancePrincipal } from './invitation-acceptance/acceptance-principal.ts';
 import { recordedUnderCorrelation } from './invitation-acceptance/request-identity-seam.ts';
 
 /**
@@ -55,6 +56,16 @@ const ownerFailureProblem = (
   }
   return mapAcceptCounterpartyAccessInvitationProblem(failure);
 };
+
+const repeatUnreadable = (cause?: unknown) =>
+  Object.defineProperty(
+    new CounterpartyAccessUnavailable({
+      code: 'counterparty_access_unavailable',
+      reason: 'What this Idempotency-Key already committed cannot be read',
+    }),
+    'cause',
+    { enumerable: false, value: cause },
+  );
 
 const admissionUnavailable = (cause: unknown) =>
   Object.defineProperty(
@@ -83,7 +94,7 @@ const execute = Effect.fn('AcceptCounterpartyAccessInvitationServer.execute')(fu
   const input = yield* Schema.decodeEffect(AcceptCounterpartyAccessInvitationPayloadSchema, {
     onExcessProperty: 'error',
   })(payload).pipe(Effect.mapError(problem.invalid));
-  const principal = yield* authenticateDirectOperationPrincipal(Redacted.make(request.headers['authorization']), {
+  const principal = yield* authenticateInvitationAcceptancePrincipal(Redacted.make(request.headers['authorization']), {
     authentication: problem.authentication,
     unavailable: () => problem.unavailable('operation_context_unavailable'),
   });
@@ -121,6 +132,19 @@ const execute = Effect.fn('AcceptCounterpartyAccessInvitationServer.execute')(fu
     | CommerceAuthSha256
     | PrincipalEligibility
   >();
+  const commitLookup = yield* Effect.serviceOption(ActionCommitLookup);
+  /** The claim this request's own Idempotency-Key already committed, if any. */
+  const claimCommittedUnderKey = Option.match(commitLookup, {
+    onNone: () => Effect.fail(repeatUnreadable()),
+    onSome: (lookup) =>
+      lookup
+        .committedInvocationOfKey({
+          actionKey: claimCounterpartyAccessInvitationAction.descriptor.actionKey,
+          idempotencyKey: endpointHeaders.idempotencyKey,
+          principal: claimPrincipal,
+        })
+        .pipe(Effect.mapError(repeatUnreadable)),
+  });
   const customerVerifiedEmail = yield* addresses
     .ofSession(principal.authContextRef)
     .pipe(Effect.mapError(ownerFailureProblem));
@@ -137,6 +161,7 @@ const execute = Effect.fn('AcceptCounterpartyAccessInvitationServer.execute')(fu
             validUntil: redeemed.validUntil,
           })
           .pipe(Effect.andThen(projection.project(customer)), Effect.mapError(admissionUnavailable)),
+      claimCommittedUnderKey,
       digest,
       runClaimAction: (claimPayload: ClaimCounterpartyAccessInvitationPayload) =>
         runActionHttp({
@@ -172,7 +197,7 @@ const execute = Effect.fn('AcceptCounterpartyAccessInvitationServer.execute')(fu
   return {
     counterpartyId: accepted.counterpartyResourceId,
     invitationId: accepted.invitationId,
-    outcome: accepted.replayed ? 'ALREADY_ACCEPTED' : 'ACCEPTED',
+    outcome: accepted.outcome,
     permissions: accepted.permissions,
     scope: accepted.scope,
   } satisfies AcceptCounterpartyAccessInvitationResult;

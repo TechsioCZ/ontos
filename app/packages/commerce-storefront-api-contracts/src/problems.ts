@@ -70,6 +70,7 @@ export const StorefrontForbiddenProblemSchema = problemSchema(
   extensions([
     'ACTION_APPROVAL_REQUIRED',
     'ACTION_PERMISSION_DENIED',
+    'INVITATION_EMAIL_UNVERIFIED',
     'INVITATION_NOT_AUTHORIZED',
     'INVITATION_RECIPIENT_MISMATCH',
     'PROFILE_ACCESS_DENIED',

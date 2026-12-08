@@ -9,10 +9,13 @@
  * Rules the edge keeps:
  * - The secret is never answered, logged or stored, and no refusal names it.
  * - Every invitation the secret does not open, of any kind, is one `404` INVITATION_NOT_FOUND. Only the holder of the
- *   secret learns that the invitation expired, or that it was sent to another address than the customer's own verified
- *   one (`403` INVITATION_RECIPIENT_MISMATCH).
- * - Idempotency-Key is required. Accepting again with the same secret answers the same acceptance, marked
- *   `Idempotent-Replayed`.
+ *   secret learns that the invitation expired, that the customer has no verified email address (`403`
+ *   INVITATION_EMAIL_UNVERIFIED), or that it was sent to another address than the customer's own verified one (`403`
+ *   INVITATION_RECIPIENT_MISMATCH).
+ * - A signed-in person with no portal role in the inviting company yet may accept: the edge asks Shell for a customer
+ *   credential restricted to this one owner operation (ADR-0034 amendment of 8 December 2026).
+ * - Idempotency-Key is required. Accepting again with the same secret answers the same acceptance; only the same
+ *   request again under its Idempotency-Key is marked `Idempotent-Replayed`.
  */
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
@@ -65,6 +68,7 @@ const acceptCodes = [
   'CUSTOMER_SESSION_EXPIRED',
   'CUSTOMER_SESSION_INVALID',
   'INTERNAL_ERROR',
+  'INVITATION_EMAIL_UNVERIFIED',
   'INVITATION_EXPIRED',
   'INVITATION_NOT_AUTHORIZED',
   'INVITATION_NOT_FOUND',

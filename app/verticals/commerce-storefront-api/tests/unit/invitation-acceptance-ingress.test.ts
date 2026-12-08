@@ -1,11 +1,13 @@
 import { AcceptCounterpartyAccessInvitationViewRequestSchema } from '@app/commerce-customer-context-contracts/counterparty-access-invitation-acceptance';
 import { makeStorefrontProblem } from '@app/commerce-storefront-api-contracts';
 import type { StorefrontChangeChannelContext } from '@app/commerce-storefront-api-contracts/channel-request';
-import { Effect, Layer, Logger, Redacted, Schema } from 'effect';
+import { INVITATION_ACCEPTANCE_GATEWAY_OPERATION } from '@app/shared-contracts';
+import { Effect, Layer, Logger, Redacted, Ref, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { FetchHttpClient } from 'effect/http';
 
-import { channelOutboundTransport } from '../../api/ingress/channel-gateway.ts';
+import { ChannelRequestState, channelOutboundTransport } from '../../api/ingress/channel-gateway.ts';
+import type { ChannelRequestRecord, OwnerTrail } from '../../api/ingress/channel-telemetry.ts';
 import { acceptInvitationPayload, answerAccept } from '../../api/ingress/invitation-acceptance-ingress.ts';
 
 /*
@@ -30,11 +32,20 @@ const delegation = (audience: string) => ({
   compositionRevision: 'revision-1',
 });
 
+/** The customer credentials asked for, by audience and the operation they are restricted to. */
+const customerDelegations: (readonly [string, string | undefined])[] = [];
+
 const channel: StorefrontChangeChannelContext = {
   change: { forwarding: Effect.void, idempotencyKey: 'storefront intent #1' },
   channel: 'B2B',
   correlationId: 'support-42',
-  customer: { delegate: (audience) => Effect.succeed(delegation(audience)) },
+  customer: {
+    delegate: (audience, operation) =>
+      Effect.sync(() => {
+        customerDelegations.push([audience, operation]);
+        return delegation(audience);
+      }),
+  },
   delegate: (audience) => Effect.succeed(delegation(audience)),
   refuse: (cause) => makeStorefrontProblem(cause, 'support-42').pipe(Effect.flatMap((problem) => Effect.fail(problem))),
   sellingLegalEntityId: company,
@@ -54,6 +65,16 @@ const accept = (owner: () => Response) =>
   Effect.gen(function* acceptOnce() {
     const calls: OwnerCall[] = [];
     const logs: unknown[] = [];
+    const replayed = yield* Ref.make(false);
+    const state = {
+      answered: yield* Ref.make<Pick<ChannelRequestRecord, 'invocationId' | 'noticeCodes' | 'outcomeCode' | 'status'>>({
+        outcomeCode: 'SUCCESS',
+        status: 200,
+      }),
+      owners: yield* Ref.make<OwnerTrail>({ called: [] }),
+      replayed,
+    };
+    customerDelegations.length = 0;
     const fetch: typeof globalThis.fetch = async (input, init) => {
       const outbound = new Request(input, init);
       const text = await outbound.text();
@@ -70,6 +91,7 @@ const accept = (owner: () => Response) =>
     ).pipe(
       Effect.match({ onFailure: (problem) => ({ problem }), onSuccess: (answer) => ({ answer }) }),
       Effect.provideContext(channelOutboundTransport),
+      Effect.provideService(ChannelRequestState, state),
       Effect.provide(Layer.succeed(FetchHttpClient.Fetch, fetch)),
       Effect.provide(
         Logger.layer([
@@ -79,7 +101,7 @@ const accept = (owner: () => Response) =>
         ]),
       ),
     );
-    return { calls, logs, result };
+    return { calls, delegations: [...customerDelegations], logs, replayed: yield* Ref.get(replayed), result };
   });
 
 const ownerProblem = (tag: string, status: number, code: string) => () =>
@@ -88,7 +110,7 @@ const ownerProblem = (tag: string, status: number, code: string) => () =>
     { headers: { 'content-type': 'application/problem+json' }, status },
   );
 
-const accepted = (outcome: 'ACCEPTED' | 'ALREADY_ACCEPTED') => () =>
+const accepted = (outcome: 'ACCEPTED' | 'ALREADY_ACCEPTED' | 'REPLAYED') => () =>
   Response.json({
     counterpartyId,
     invitationId,
@@ -108,9 +130,13 @@ describe('Counterparty invitation acceptance', () => {
 
   it.effect('forwards one acceptance with the idempotency key and answers the public Permissions only', () =>
     Effect.gen(function* acceptedOnce() {
-      for (const outcome of ['ACCEPTED', 'ALREADY_ACCEPTED'] as const) {
-        const { calls, logs, result } = yield* accept(accepted(outcome));
+      for (const outcome of ['ACCEPTED', 'ALREADY_ACCEPTED', 'REPLAYED'] as const) {
+        const { calls, delegations, logs, replayed, result } = yield* accept(accepted(outcome));
         expect(calls).toHaveLength(1);
+        // the one owner call goes with a credential restricted to the acceptance
+        expect(delegations).toStrictEqual([['commerce-customer-context', INVITATION_ACCEPTANCE_GATEWAY_OPERATION]]);
+        // only the same request again under its key is marked; an acceptance repeated under a new key is not
+        expect(replayed).toBe(outcome === 'REPLAYED');
         expect(calls[0]?.body).toStrictEqual({
           claimProofReference: proofReference,
           invitationId,
@@ -142,6 +168,10 @@ describe('Counterparty invitation acceptance', () => {
             'invitation_recipient_mismatch',
           ),
           { code: 'INVITATION_RECIPIENT_MISMATCH', status: 403 },
+        ],
+        [
+          ownerProblem('AcceptCounterpartyAccessInvitationActionForbiddenProblem', 403, 'invitation_email_unverified'),
+          { code: 'INVITATION_EMAIL_UNVERIFIED', status: 403 },
         ],
         [
           ownerProblem('AcceptCounterpartyAccessInvitationActionIneligibleProblem', 422, 'invitation_expired'),
