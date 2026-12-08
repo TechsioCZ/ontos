@@ -82,7 +82,7 @@ The `sales-stable` GitHub environment holds these secrets:
 
 - `STABLE_CONFIG_JSON`: validated schema-version-1 config for the existing DEV project and service IDs, public origins, and non-secret variables.
 - `STABLE_BOOTSTRAP_JSON`: the private bootstrap bundle, including database admin URL, service secrets, accounts, module selections, and opted-in synthetic data.
-- `DEV_EXTRA_ACCOUNTS_JSON`: DEV accounts beyond the bundle's, `{"schemaVersion":1,"kind":"ontos.dev.extra-accounts","tenants":[…],"tenantAccounts":{"<bundle tenant slug>":[…]}}` in the accounts file's tenant and account shapes.
+- `DEV_EXTRA_ACCOUNTS_JSON`: DEV-only tenants and their accounts beyond the bundle's, `{"schemaVersion":1,"kind":"ontos.dev.extra-accounts","tenants":[…],"modules":{"<slug>":["<module key>",…]}}` in the accounts file's tenant shape; `mode=accounts` activates each listed tenant's modules as its owner after the commit.
 - `ZEROPS_TOKEN`: deployment access to the project.
 - `CLOUDFLARE_API_TOKEN`: access to the configured zone's DNS.
 - `STAGE_SMTP_PASSWORD`: legacy-named mail credential input; see the source-backed transport notes below. Its name is not proof of SMTP transport or live delivery.

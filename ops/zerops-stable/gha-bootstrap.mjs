@@ -28,7 +28,7 @@
 // accounts (any time on a running project; the first install is not repeated): the bundle's accounts file, unchanged,
 //   plus the extra accounts of DEV_EXTRA_ACCOUNTS_JSON (mergeExtraAccounts), through the same native bootstrap on the
 //   app container: dry run, a plan check that refuses a replaced password or anybody leaving, a native db18 backup,
-//   the commit and the verifying dry run.
+//   the commit and the verifying dry run, then each extra tenant's modules, activated by its owner.
 // Every step is idempotent and no issued key exists only in memory, so after-app reruns until it completes (the
 // workflow runs it again on a `bootstrap-fronts` install).
 //
@@ -774,49 +774,34 @@ export const afterApp = async ({ apply, bundle, config, deps, log }) => {
 };
 
 /**
- * DEV_EXTRA_ACCOUNTS_JSON (a private GitHub secret; parsed here, never printed or written): the accounts DEV holds
- * beyond the bundle's, in the accounts file's own tenant and account shapes.
- *   { "schemaVersion": 1, "kind": "ontos.dev.extra-accounts",
- *     "tenants": [<a new tenant of the accounts file>],
- *     "tenantAccounts": { "<slug of a bundle tenant>": [<a further, non-owner account of it>] } }
+ * DEV_EXTRA_ACCOUNTS_JSON (a private GitHub secret; parsed here, never printed or written): the DEV-only tenants and
+ * their accounts beyond the bundle's, in the accounts file's own tenant and account shapes, and the modules each of
+ * those tenants runs (activated by its owner after the commit, as the bundle's `modules` are).
+ *   { "schemaVersion": 1, "kind": "ontos.dev.extra-accounts", "tenants": [<a new tenant of the accounts file>],
+ *     "modules": { "<slug of one of these tenants>": ["<module key>", …] } }
  */
 export const EXTRA_ACCOUNTS_KIND = 'ontos.dev.extra-accounts';
 
 /**
- * The bundle's accounts file with the extra accounts added: every bundle tenant and account entry is kept exactly as
- * it is (so no existing password changes), new tenants come after them and extra accounts after a tenant's own. An
- * email appears once in the whole file, and no identifier of a new tenant or account is one the file already uses.
+ * The bundle's accounts file with the DEV tenants added after its own: every bundle tenant and account entry is kept
+ * exactly as it is (so no existing password changes). An email appears once in the whole file, and no identifier of a new tenant or account is one the file already uses.
  * Errors name fields and emails, never passwords.
  */
 export const mergeExtraAccounts = (base, text) => {
   const extra = parseJsonSecret('DEV_EXTRA_ACCOUNTS_JSON', text);
-  const unknown = Object.keys(extra).filter((key) => !['schemaVersion', 'kind', 'tenants', 'tenantAccounts'].includes(key));
+  const unknown = Object.keys(extra).filter((key) => !['schemaVersion', 'kind', 'tenants', 'modules'].includes(key));
   if (unknown.length > 0) fail(`DEV_EXTRA_ACCOUNTS_JSON has unknown keys ${unknown.join(', ')}`);
   if (extra.schemaVersion !== 1 || extra.kind !== EXTRA_ACCOUNTS_KIND) {
     fail(`DEV_EXTRA_ACCOUNTS_JSON must be schemaVersion 1 of kind ${EXTRA_ACCOUNTS_KIND}`);
   }
-  const tenants = extra.tenants ?? [];
-  const tenantAccounts = extra.tenantAccounts ?? {};
+  const tenants = extra.tenants;
   if (!Array.isArray(tenants) || !tenants.every(isRecord)) fail('DEV_EXTRA_ACCOUNTS_JSON tenants must be a list of tenants');
-  if (!isRecord(tenantAccounts)) fail('DEV_EXTRA_ACCOUNTS_JSON tenantAccounts must map tenant slugs to accounts');
-  const isAccountList = (value) => Array.isArray(value) && value.length > 0 && value.every(isRecord);
   for (const tenant of tenants) {
-    if (!isAccountList(tenant.accounts)) fail(`DEV_EXTRA_ACCOUNTS_JSON tenant ${tenant.slug} needs its accounts`);
+    if (!Array.isArray(tenant.accounts) || tenant.accounts.length === 0 || !tenant.accounts.every(isRecord)) {
+      fail(`DEV_EXTRA_ACCOUNTS_JSON tenant ${tenant.slug} needs its accounts`);
+    }
   }
-  for (const [slug, accounts] of Object.entries(tenantAccounts)) {
-    if (!base.tenants.some((tenant) => tenant.slug === slug)) fail(`DEV_EXTRA_ACCOUNTS_JSON tenantAccounts names unknown tenant ${slug}`);
-    if (!isAccountList(accounts)) fail(`DEV_EXTRA_ACCOUNTS_JSON tenantAccounts.${slug} must be a non-empty list of accounts`);
-    if (accounts.some(({ grants }) => grants?.owner !== false)) fail(`DEV_EXTRA_ACCOUNTS_JSON tenantAccounts.${slug} may not add an owner`);
-  }
-  const merged = {
-    ...base,
-    tenants: [
-      ...base.tenants.map((tenant) =>
-        tenantAccounts[tenant.slug] === undefined ? tenant : { ...tenant, accounts: [...tenant.accounts, ...tenantAccounts[tenant.slug]] },
-      ),
-      ...tenants,
-    ],
-  };
+  const merged = { ...base, tenants: [...base.tenants, ...tenants] };
   const once = (label, values) => {
     const seen = new Set();
     for (const value of values) {
@@ -837,6 +822,28 @@ export const mergeExtraAccounts = (base, text) => {
   once('a principal id', [...accounts.map(({ principalId }) => principalId), ...(base.retiredTenants ?? []).flatMap(({ principalIds }) => principalIds)]);
   once('an auth binding id', accounts.map(({ authBindingId }) => authBindingId));
   return merged;
+};
+
+/**
+ * The module activations of DEV_EXTRA_ACCOUNTS_JSON: per tenant of its own, the shipped module keys, in order, and the
+ * owner who activates them. Errors name fields and slugs, never passwords.
+ */
+export const extraModuleActivations = (text, { catalog }) => {
+  const extra = parseJsonSecret('DEV_EXTRA_ACCOUNTS_JSON', text);
+  const modules = extra.modules ?? {};
+  if (!isRecord(modules)) fail('DEV_EXTRA_ACCOUNTS_JSON modules must map tenant slugs to module keys');
+  return Object.entries(modules).map(([slug, moduleKeys]) => {
+    const tenant = (extra.tenants ?? []).find((candidate) => candidate.slug === slug);
+    if (tenant === undefined) fail(`DEV_EXTRA_ACCOUNTS_JSON modules names ${slug}, which is not one of its tenants`);
+    if (!Array.isArray(moduleKeys) || moduleKeys.length === 0 || new Set(moduleKeys).size !== moduleKeys.length) {
+      fail(`DEV_EXTRA_ACCOUNTS_JSON modules.${slug} must be a non-empty list of unique module keys`);
+    }
+    const unshipped = moduleKeys.filter((key) => !catalog.moduleIds.has(key));
+    if (unshipped.length > 0) fail(`DEV_EXTRA_ACCOUNTS_JSON modules.${slug} names modules the catalog does not ship: ${unshipped.join(', ')}`);
+    const owner = tenant.accounts.find(({ grants }) => grants?.owner === true);
+    if (owner === undefined) fail(`DEV_EXTRA_ACCOUNTS_JSON tenant ${slug} has no owner to activate its modules`);
+    return { email: owner.email, moduleKeys, password: owner.password, slug, tenantId: tenant.tenantId };
+  });
 };
 
 const ACCOUNT_PLAN_LINE =
@@ -903,9 +910,10 @@ export const backupService = async ({ client, log, pollMs = 10_000, serviceId, t
 /**
  * DEV account reconciliation, repeatable on a running project: the bundle's accounts file merged with the extra
  * accounts, then on the app container the native bootstrap's dry run, the plan check, (apply) a db18 backup, the
- * commit and the verifying dry run, with exactly the environment the first install runs it with.
+ * commit and the verifying dry run, with exactly the environment the first install runs it with; then each extra
+ * tenant's owner activates its modules (idempotent: active modules are skipped).
  */
-export const reconcileAccounts = async ({ apply, accounts, config, deps, log }) => {
+export const reconcileAccounts = async ({ activations = [], apply, accounts, config, deps, log }) => {
   const services = await deps.assertServices(config);
   if (services.app.status !== 'ACTIVE') fail(`app is ${services.app.status}; start DEV before reconciling accounts`);
   for (const tenant of accounts.tenants) {
@@ -915,6 +923,7 @@ export const reconcileAccounts = async ({ apply, accounts, config, deps, log }) 
   log('accounts: dry run of the merged file on the app container');
   const plan = checkAccountsPlan(deps.remote(accountsRunScript(accounts, 'dry-run'), { capture: true }), accounts);
   log(`plan: create ${plan.created.join(', ') || 'nothing'}; keep ${plan.kept.length} existing accounts unchanged`);
+  for (const { moduleKeys, slug } of activations) log(`modules ${slug} (after the commit): ${moduleKeys.join(', ')}`);
   if (!apply) {
     log('dry run only: rerun with --apply to back up db18 and commit');
     return { applied: false, ...plan };
@@ -926,6 +935,10 @@ export const reconcileAccounts = async ({ apply, accounts, config, deps, log }) 
   log('accounts: verifying dry run');
   const verified = checkAccountsPlan(deps.remote(accountsRunScript(accounts, 'dry-run'), { capture: true }), accounts, { committed: true });
   log(`verified: all ${verified.kept.length} accounts exist and keep their passwords`);
+  for (const { email, moduleKeys, password, slug, tenantId } of activations) {
+    log(`modules ${slug}: ${moduleKeys.join(', ')}`);
+    deps.remote(modulesScript({ email, moduleKeys, password, tenantId }, true));
+  }
   return { applied: true, backup, created: plan.created, kept: verified.kept.length };
 };
 
@@ -948,6 +961,7 @@ export const main = async (argv, { env = process.env, log = (line) => process.st
   if (phase === 'accounts') {
     const accounts = mergeExtraAccounts(parseBundleAccounts(env.STABLE_BOOTSTRAP_JSON, { config }), env.DEV_EXTRA_ACCOUNTS_JSON);
     return reconcileAccounts({
+      activations: extraModuleActivations(env.DEV_EXTRA_ACCOUNTS_JSON, { catalog: loadCatalog() }),
       apply: values.apply,
       accounts,
       config,
