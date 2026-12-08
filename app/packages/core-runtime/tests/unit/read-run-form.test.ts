@@ -44,6 +44,7 @@ import type { OperationalScope } from '../../src/operations/context.ts';
 import {
   ReadEvidencePersistenceError,
   ReadHandlerUnavailable,
+  ReadInputValidationError,
   ReadPermissionDenied,
   ReadPolicyEvaluationError,
 } from '../../src/reads/errors.ts';
@@ -605,6 +606,25 @@ it.effect('passes a declared domain error and sanitizes any other failure of run
       );
       expect(Predicate.isTagged(undeclared, 'ReadHandlerExecutionError')).toBe(true);
       expect(Predicate.hasProperty(undeclared, 'reason') ? undeclared.reason : '').not.toMatch(/secret/u);
+    }),
+  ),
+);
+
+it.effect('passes a refusal of the input as invalid input without the owner reason', () =>
+  Effect.scoped(
+    Effect.gen(function* inputRefusal() {
+      const harness = yield* makeRunFormHarness();
+      const refused = failureOf(
+        yield* Effect.exit(
+          harness.execute(
+            runRead(() =>
+              Effect.fail(new ReadInputValidationError({ code: 'read_input_invalid', reason: 'secret owner detail' })),
+            ),
+          ),
+        ),
+      );
+      expect(Predicate.isTagged(refused, 'ReadInputValidationError')).toBe(true);
+      expect(Predicate.hasProperty(refused, 'reason') ? refused.reason : '').not.toMatch(/secret/u);
     }),
   ),
 );

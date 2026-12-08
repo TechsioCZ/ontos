@@ -524,13 +524,11 @@ const validatesAndAudits = Effect.fn(function* validatesAndAudits(world: World, 
     { code: 'ACTION_REVISION_CONFLICT', status: 412 },
     shopper.change(`addresses/${addressId}`, { label: 'Staré' }, 'act01-stale', 'PATCH', entityTag(9)),
   );
-  // Well formed for the edge but blank once the owner trims it: refused, and nothing is saved or published. The exact
-  // answer is not stated: Customer Context's `customer-change-commit` read, asked before the Action, fails on this
-  // content instead of refusing it (`read_handler_execution_failed`), so the edge answers ACTION_SERVICE_UNAVAILABLE
-  // where the Action itself answers ACTION_INVALID_INPUT (owner defect, srest-05 report).
+  // Well formed for the edge but blank once the owner trims it: Customer Context's `customer-change-commit` read, asked
+  // before the Action, refuses the content as invalid input, and nothing is saved or published.
   const blankBefore = yield* effectsOf(world, shopper);
   const blank = yield* shopper.change('addresses', addition('Auditní 8', ['DELIVERY'], '   '), 'act01-blank-label');
-  expect(blank.status, blank.text).toBeGreaterThanOrEqual(400);
+  yield* expectCatalogued(world, blank, { code: 'ACTION_INVALID_INPUT', status: 400 });
   expect(blank.text).not.toContain('Auditní');
   expect({ ...(yield* effectsOf(world, shopper)), invocations: 0 }).toStrictEqual({ ...blankBefore, invocations: 0 });
   // Refused by the declared request contract before any owner Action: no invocation is recorded at all.
