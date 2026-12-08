@@ -340,8 +340,6 @@ step company-welcome "${WITH_ENV[@]}" node scripts/demo/company-welcome.mts
 step ai-profiles env ONTOS_AGENT_SETUP_EMAIL=obchod@demo.ontos \
   "ONTOS_AGENT_SETUP_PASSWORD=${ONTOS_DEMO_PASSWORD:-password1234}" \
   "${WITH_ENV[@]}" node scripts/demo/ai-profiles.mts --mode apply
-# Agentní entity: one presentable agent per company through the shell's admin endpoint (idempotent by name).
-step seed-agent-entities env "ONTOS_DEMO_SEED_URL=http://localhost:$SHELL_PORT" "${WITH_ENV[@]}" node scripts/demo/seed-agent-entities.mts
 # Native human-oversight intent only. Roles and current connection consent are separate prerequisites for MCP.
 step agent-operators env ONTOS_AGENT_SETUP_EMAIL=obchod@demo.ontos \
   "ONTOS_AGENT_SETUP_PASSWORD=${ONTOS_DEMO_PASSWORD:-password1234}" \
