@@ -3,6 +3,7 @@ import { describe, expect, it } from 'effect-rstest';
 import { HttpClientError } from 'effect/http';
 
 import { EmailDeliveryAcceptanceIndeterminate, EmailDeliveryUnavailable } from '../../src/server.ts';
+import type { EmailDeliveryError } from '../../src/server.ts';
 import { configuration, json, providerDouble, sendOnce } from '../support/resend-fixture.ts';
 import type { Respond } from '../support/resend-fixture.ts';
 
@@ -16,10 +17,18 @@ import type { Respond } from '../support/resend-fixture.ts';
 const failureOf = <Value, Failure>(result: Result.Result<Value, Failure>) =>
   Option.getOrThrow(Result.getFailure(result));
 
+/** The declared fields an error carries, so a test also proves which optional ones it does NOT carry. */
+const fieldsOf = (failure: EmailDeliveryError) =>
+  Object.keys(failure)
+    .filter((key) => key !== '_tag')
+    .toSorted();
+
 const body =
   (content: BodyInit): Respond =>
   () =>
     Effect.succeed(new Response(content, { headers: { 'content-type': 'application/json' }, status: 200 }));
+
+const unreadableConflictAnswer: Respond = () => Effect.succeed(new Response('<html></html>', { status: 409 }));
 
 describe('a server error after the provider received the submission (#1616)', () => {
   it.live.each([500, 502, 503, 504])('HTTP %s is one request and an unavailable provider', (status) =>
@@ -60,6 +69,41 @@ describe('a status that documents no refusal (#1649)', () => {
       expect(provider.requests).toHaveLength(1);
     }),
   );
+
+  // [#1649 GOLD F4] both kinds of 409 stay unknown, and the evidence says which one it was
+  it.live.each([
+    ['invalid_idempotent_request', 'invalid_idempotent_request'],
+    ['concurrent_idempotent_requests', 'concurrent_idempotent_requests'],
+    ['resource_locked', undefined],
+  ] as const)('HTTP 409 %s records its conflict kind only when Resend names one', ([name, conflict]) =>
+    Effect.gen(function* conflicted() {
+      const failure = failureOf(yield* sendOnce(providerDouble(json(409, { message: 'conflict', name }))));
+      expect(Schema.is(EmailDeliveryUnavailable)(failure)).toBe(true);
+      const expected = conflict === undefined ? {} : { conflict };
+      expect(failure).toMatchObject({ ...expected, reason: 'provider_unavailable', status: 409 });
+      expect(fieldsOf(failure)).toStrictEqual([...Object.keys(expected), 'reason', 'status']);
+    }),
+  );
+
+  it.live('a 409 whose body is not JSON keeps the plain unknown answer', () =>
+    Effect.gen(function* unreadableConflict() {
+      const failure = failureOf(yield* sendOnce(providerDouble(unreadableConflictAnswer)));
+      expect(failure).toMatchObject({ reason: 'provider_unavailable', status: 409 });
+      expect(fieldsOf(failure)).toStrictEqual(['reason', 'status']);
+    }),
+  );
+});
+
+describe('a submission id longer than 256 characters is still an acceptance (#1650 GOLD G)', () => {
+  it.live.each([257, 4096])('an id of %i characters is a receipt', (length) =>
+    Effect.gen(function* longId() {
+      const id = 'a'.repeat(length);
+      expect(Result.getOrThrow(yield* sendOnce(providerDouble(json(200, { id }))))).toStrictEqual({
+        accepted: true,
+        id,
+      });
+    }),
+  );
 });
 
 describe('a lost or unreadable answer (#1616)', () => {
@@ -82,7 +126,7 @@ describe('a lost or unreadable answer (#1616)', () => {
     ['the answer is not JSON', body('<html>Bad gateway</html>'), 'response_invalid'],
     ['the answer names no submission', body('{}'), 'response_invalid'],
     ['the answer names an empty submission', body('{"id":""}'), 'response_invalid'],
-    ['the answer names an oversized submission', body(`{"id":"${'a'.repeat(257)}"}`), 'response_invalid'],
+    ['the answer names a submission over the 4 KiB bound', body(`{"id":"${'a'.repeat(4097)}"}`), 'response_invalid'],
     ['the answer is an opaque redirect, without a status', () => Effect.succeed(Response.error()), 'response_invalid'],
     ['no answer arrives in time', () => Effect.never, 'timeout'],
   ];

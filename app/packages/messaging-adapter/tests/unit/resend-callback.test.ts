@@ -291,7 +291,7 @@ describe('an event says only what it proves (#1653)', () => {
       'a supported type without its e-mail id',
       '{"type":"email.delivered","created_at":"2026-11-22T23:41:12.126Z","data":{}}',
     ],
-    ['an e-mail id that is too long', eventBody('email.delivered', { email_id: 'a'.repeat(257) })],
+    ['an e-mail id over the 4 KiB bound', eventBody('email.delivered', { email_id: 'a'.repeat(4097) })],
     ['no event time', '{"type":"email.sent","data":{"email_id":"1"}}'],
   ] as const)('%s is refused without quoting it', ([_case, text]) =>
     Effect.gen(function* unreadable() {
