@@ -23,6 +23,8 @@ import {
   seedCounterpartyProfile,
   seedCounterpartyRepresentative,
   seedPortalAccount,
+  seedPortalIdentity,
+  sqlOf,
 } from '../support/commerce-storefront-customer.ts';
 import {
   captureShellLog,
@@ -53,7 +55,10 @@ import { makeAuthenticationServiceDouble } from '../support/impersonation-servic
  * invite Action and the release would leave them; creating one needs Party Registry's contact reads, which this proof
  * does not run. The signed-in customer it was sent to, who holds only a Retail profile, accepts it on a B2B storefront
  * of the inviting company and then reads the Counterparty; another signed-in person holding the same secret is refused,
- * and a repeat answers the same acceptance.
+ * and a repeat answers the same acceptance. The same customer then accepts an invitation of a second Counterparty and
+ * keeps the first one's grants; a signed-in person with no portal role in the company at all accepts too (ADR-0035
+ * amendment of 8 December 2026) while every other route still refuses that person; and a person whose address is not
+ * verified is told so.
  */
 
 const B2B_APP = 'shop-b2b';
@@ -239,6 +244,51 @@ const acceptsTheInvitationSentToIt = Effect.fn(function* acceptsTheInvitationSen
   yield* expectProblem(world, yield* other.accept(invitation, yield* uuid), 404, 'INVITATION_NOT_FOUND');
 });
 
+/**
+ * Several companies (rule 3): the customer, already a member of the first Counterparty, accepts an invitation of a
+ * second one; the first Counterparty's grants are unaffected.
+ */
+const acceptsASecondCounterparty = Effect.fn(function* acceptsASecondCounterparty(
+  world: World,
+  customer: Session,
+  input: { readonly first: string; readonly invitation: Invitation; readonly second: string },
+) {
+  const accepted = yield* decoded(
+    world,
+    yield* customer.accept(input.invitation, yield* uuid),
+    StorefrontInvitationAcceptanceResponseSchema,
+  );
+  expect(accepted).toMatchObject({ counterpartyId: input.second, scope: 'COUNTERPARTY' });
+  const subjects = yield* counterpartiesOf(world, customer);
+  expect(subjects.map(({ counterpartyId }) => counterpartyId).toSorted()).toStrictEqual(
+    [input.first, input.second].toSorted(),
+  );
+  const first = subjects.find(({ counterpartyId }) => counterpartyId === input.first);
+  expect(first?.permissions.toSorted()).toStrictEqual([...INVITED_PERMISSIONS].toSorted());
+  const second = subjects.find(({ counterpartyId }) => counterpartyId === input.second);
+  expect(second?.permissions).toStrictEqual(['counterparty.profile.read']);
+});
+
+/**
+ * A signed-in person with no portal role in the company (ADR-0034 amendment of 8 December 2026): every customer route
+ * still refuses that person, and only the invitation acceptance admits them; the claim then grants access as it does.
+ */
+const aPersonWithNoRoleAccepts = Effect.fn(function* aPersonWithNoRoleAccepts(
+  world: World,
+  newcomer: Session,
+  input: { readonly counterpartyId: string; readonly invitation: Invitation },
+) {
+  yield* expectProblem(world, yield* newcomer.call('me'), 403, 'PROFILE_ACCESS_DENIED');
+  const accepted = yield* decoded(
+    world,
+    yield* newcomer.accept(input.invitation, yield* uuid),
+    StorefrontInvitationAcceptanceResponseSchema,
+  );
+  expect(accepted).toMatchObject({ counterpartyId: input.counterpartyId, permissions: ['counterparty.profile.read'] });
+  const [subject] = yield* counterpartiesOf(world, newcomer);
+  expect(subject).toMatchObject({ counterpartyId: input.counterpartyId, permissions: ['counterparty.profile.read'] });
+});
+
 /** The Retail profile of the customer stays as it was (rule 2). */
 const keepsTheRetailProfile = Effect.fn(function* keepsTheRetailProfile(world: World, customer: Session) {
   const answer = yield* customer.call(`retail-profiles/${world.customer.profileId}`, 'B2C');
@@ -248,7 +298,7 @@ const keepsTheRetailProfile = Effect.fn(function* keepsTheRetailProfile(world: W
 
 /**
  * A storefront invitation is accepted only on its own storefront (rule 5), and a customer who already holds some of its
- * permissions gains only the missing ones while keeping every other grant (rules 3 and 4).
+ * permissions gains only the missing ones while keeping every other grant (rule 4).
  */
 const acceptsAStorefrontInvitationOnItsStorefrontOnly = Effect.fn(function* acceptsOnItsStorefront(
   world: World,
@@ -310,37 +360,57 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 secon
               const scope = { legalEntityId: world.companyA, tenantId: world.tenantA };
               const inviter = yield* seedCounterpartyRepresentative(accessCase, scope);
               const company = yield* seedCounterpartyProfile(accessCase, scope, inviter.principalId);
-              for (const permissionCode of [
-                ...INVITED_PERMISSIONS,
-                'counterparty.access.read',
-                'counterparty.access.manage',
-              ]) {
-                yield* grantCounterpartyPermission(accessCase, {
-                  actorPrincipalId: inviter.principalId,
-                  counterpartyId: company.counterpartyId,
-                  permissionCode,
-                  principalId: inviter.principalId,
-                  ...scope,
-                });
+              const secondCompany = yield* seedCounterpartyProfile(accessCase, scope, inviter.principalId);
+              for (const counterpartyId of [company.counterpartyId, secondCompany.counterpartyId]) {
+                for (const permissionCode of [
+                  ...INVITED_PERMISSIONS,
+                  'counterparty.access.read',
+                  'counterparty.access.manage',
+                ]) {
+                  yield* grantCounterpartyPermission(accessCase, {
+                    actorPrincipalId: inviter.principalId,
+                    counterpartyId,
+                    permissionCode,
+                    principalId: inviter.principalId,
+                    ...scope,
+                  });
+                }
               }
               // another Retail customer of the company: the Shell answers a gateway context only to a portal member
               const otherPerson = yield* seedPortalAccount(accessCase, scope);
-              const invite = (permissions: readonly string[], storefrontKey?: string) =>
+              // a signed-in person with no portal role in the company at all, and one whose address is not verified
+              const newcomerPerson = yield* seedPortalIdentity(accessCase, scope);
+              const unverifiedPerson = yield* seedPortalIdentity(accessCase, scope);
+              const invite = (
+                permissions: readonly string[],
+                storefrontKey?: string,
+                to: { readonly counterpartyId?: string; readonly recipient?: string } = {},
+              ) =>
                 seedInvitation(world, {
-                  counterpartyId: company.counterpartyId,
+                  counterpartyId: to.counterpartyId ?? company.counterpartyId,
                   inviterPrincipalId: inviter.principalId,
                   permissions,
-                  recipient: world.customer.email,
+                  recipient: to.recipient ?? world.customer.email,
                   storefrontKey,
                 });
               const invitation = yield* invite(INVITED_PERMISSIONS);
               const elsewhere = yield* invite(['counterparty.access.read'], 'another-storefront');
               const here = yield* invite(['counterparty.profile.read', 'counterparty.access.read'], B2B_APP);
-              for (const seeded of [invitation, elsewhere, here]) {
+              const ofSecondCompany = yield* invite(['counterparty.profile.read'], undefined, {
+                counterpartyId: secondCompany.counterpartyId,
+              });
+              const forNewcomer = yield* invite(['counterparty.profile.read'], undefined, {
+                recipient: newcomerPerson.email,
+              });
+              const forUnverified = yield* invite(['counterparty.profile.read'], undefined, {
+                recipient: unverifiedPerson.email,
+              });
+              for (const seeded of [invitation, elsewhere, here, ofSecondCompany, forNewcomer, forUnverified]) {
                 remember(ledger, 'invitation secret', seeded.secret);
               }
-              remember(ledger, 'personal value', world.customer.email);
-              remember(ledger, 'personal value', otherPerson.email);
+              for (const person of [world.customer, otherPerson, newcomerPerson, unverifiedPerson]) {
+                remember(ledger, 'personal value', person.email);
+              }
 
               const customer = sessionOf(world, b2bBearer, yield* signIn(world));
               const other = sessionOf(world, b2bBearer, yield* signIn(world, otherPerson.email));
@@ -349,6 +419,11 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 secon
                 { customer, other },
                 { counterpartyId: company.counterpartyId, invitation, profileId: company.profileId },
               );
+              yield* acceptsASecondCounterparty(world, customer, {
+                first: company.counterpartyId,
+                invitation: ofSecondCompany,
+                second: secondCompany.counterpartyId,
+              });
               const retail = sessionOf(world, yield* world.accessToken(world.storefront), yield* signIn(world));
               yield* keepsTheRetailProfile(world, retail);
               yield* acceptsAStorefrontInvitationOnItsStorefrontOnly(world, customer, {
@@ -356,6 +431,24 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 secon
                 elsewhere,
                 here,
               });
+              const newcomer = sessionOf(world, b2bBearer, yield* signIn(world, newcomerPerson.email));
+              yield* aPersonWithNoRoleAccepts(world, newcomer, {
+                counterpartyId: company.counterpartyId,
+                invitation: forNewcomer,
+              });
+              // An account whose address the provider no longer holds as verified has no usable portal session at all:
+              // the edge refuses it before Customer Context is asked. INVITATION_EMAIL_UNVERIFIED is the owner's own
+              // refusal behind that check, proven by the owner's and the edge's unit tests.
+              const unverified = sessionOf(world, b2bBearer, yield* signIn(world, unverifiedPerson.email));
+              yield* sqlOf(accessCase)(
+                `update commerce_auth."user" set email_verified = false where email = '${unverifiedPerson.email}'`,
+              );
+              yield* expectProblem(
+                world,
+                yield* unverified.accept(forUnverified, yield* uuid),
+                401,
+                'CUSTOMER_SESSION_EXPIRED',
+              );
               const logs = yield* logsOf(world, shellLog);
               keepsSecretsOutOfLogs(ledger, logs, [edge, registry, customerContext, 'shell']);
             }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
