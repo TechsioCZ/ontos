@@ -202,6 +202,14 @@ time where different. Publication, a render/send attempt, queue receipt, or a pa
 been visited is not proof for that interaction. Each supported channel defines sufficient provision
 evidence; proof of reading or comprehension is not invented as a universal technical requirement.
 
+**Marketing Consent Notice** — The one Privacy Notice Version a shop shows every customer before they give
+marketing Consent on one Communication Channel, for one Purpose Version of one Controller. Its applicability is
+closed: the operation `MARKETING_CONSENT_OFFER` and exactly one Controller, Processing Purpose, Purpose Version and
+channel fact, nothing else. It names no Privacy Subject and no Consent Scope; the Privacy Notice Provision recorded
+when a customer gives Consent after seeing it binds it to their Subject and scope.
+_Avoid_: a Notice stating a further condition (a jurisdiction, a site, a recipient) as a marketing Consent Notice:
+that condition cannot be verified when the customer gives Consent.
+
 **Material Privacy Change** — Change in meaning or material processing conditions, not textual diff
 size. Affected subjects must be informed no later than application of that changed condition under the
 approved contract. Where the new scope requires Consent, information alone is insufficient: a new
@@ -276,6 +284,30 @@ linking cannot rewrite who historically made a decision. Retail portal self-serv
 Retail Portal Profile Binding and the concrete `retail.consent.manage` Permission under Commerce
 contracts; non-account flows are strictly operation-scoped and still use governed system entrypoints.
 A verification token is sensitive access material, not durable Consent evidence.
+
+**Own Marketing Consent** — What a signed-in storefront customer sees and decides about themselves (#332, #1412).
+Each term below is decided by Privacy on every request.
+
+- _Own_: a Consent Scope of any Data Subject whose Party is the Party of the Retail profile the customer is bound
+  to. Customer Context states the binding and its `retail.consent.manage` grant to Privacy, as the customer.
+- _Offered_: a Communication Channel of a marketing Purpose. That Purpose is an ACTIVE Processing Purpose whose
+  current Purpose Version requires the Communication Channel dimension and Consent, and for which a Marketing
+  Consent Notice with wording is effective now.
+- The customer is listed their own marketing scopes, one per channel. They are also listed each offered channel
+  they have decided nothing on, as not given. A scope whose decisions contradict each other is listed as
+  unresolved.
+- The customer gives only an offered scope, stating the Notice they were shown. That Notice must be the current
+  Marketing Consent Notice of the scope. Privacy records its Notice Provision with the decision, and the decision
+  cites it.
+- The customer may withdraw any own scope, also one that is no longer offered or is unresolved. The withdrawal cites
+  the evidence of the decision it withdraws.
+- A foreign or unknown scope is not listed, and changing one is refused exactly like an unknown one. A refusal is
+  never not given.
+- The storefront names a Consent by its scope and a revision, which is the number of retained decisions. A change
+  that names another revision is refused as stale.
+- Only a customer signed in through a storefront qualifies. Support impersonation, staff sessions and keys do not.
+_Avoid_: reading the list as a subscription or communication preference. Neither the list nor a change touches
+Communications.
 
 ## Processing Eligibility
 

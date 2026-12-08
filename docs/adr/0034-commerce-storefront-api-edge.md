@@ -84,11 +84,16 @@ decides.
 
 1. **Customer-specific visibility.** A public route refuses a presented customer session; whether and
    how a signed-in customer browses is not decided.
-2. **Customer consent across modules.** The routes to view and change a customer's own Consent are
-   not published. They wait for the owner's Consent Self-Service Action
-   ([#332](https://github.com/TechsioCZ/ontos/issues/332)), which Privacy owns; this edge neither
-   implements nor copies it. The earlier Action built in this branch is kept on the local branch
-   `d24/privacy-own-consent`.
+2. **Customer consent across modules (implemented, decided 8 December 2026).** On 3 December 2026 the Product
+   Owner put the customer's own Consent out of D24's scope. On 8 December 2026 the Product Owner ordered it
+   built. The routes `GET /storefront/v1/retail-profiles/{profileId}/consents` and
+   `PUT /storefront/v1/retail-profiles/{profileId}/consents/{consentId}` are published, and Privacy owns both
+   ([#332](https://github.com/TechsioCZ/ontos/issues/332), `retail.consent.manage`). The list is Privacy's
+   own-Consent Read. A give or withdrawal is Privacy's Consent Self-Service Action, in its own-profile form, against
+   the revision in `If-Match`. The edge forwards, projects only allowlisted fields and implements no Consent rule.
+   Privacy asks Customer Context about the customer's binding through the Shell pair of the
+   [ADR-0035 amendment](0035-delegation-for-signed-in-shop-customers.md#amendment-8-december-2026-privacy-to-customer-context).
+   Mechanics: [Commerce Storefront API](../../app/docs/architecture/COMMERCE_STOREFRONT_API.md).
 3. **Anonymous list page filling (implemented, settled by default).** The implementer's design, changed on
    2 December 2026 by decision AD-5 (a default of the remediation, not asked of the Product Owner): a page lists
    up to `limit` visible Products and is complete, or the whole request is a declared retryable 503

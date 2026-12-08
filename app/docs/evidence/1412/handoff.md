@@ -83,7 +83,9 @@ Mechanics: [Commerce Storefront API](../../architecture/COMMERCE_STOREFRONT_API.
 On 3 December 2026 the Product Owner (the user, in chat) decided that scope owned by other issues does not block D24
 acceptance: ID-06, the Guest half of RD-04, RD-05 (#874), RD-07 and the Content part of RD-03 (#1460/#1462), ACT-02
 (#332), ACT-06 (#326/#1405) and the owner-backed Guest reader (#895/#1419). Each stays BLOCKED in the
-[acceptance evidence](acceptance.md#acceptance-of-d24) and re-enters acceptance only when its owner delivers. The same
+[acceptance evidence](acceptance.md#acceptance-of-d24) and re-enters acceptance only when its owner delivers. On
+8 December 2026 the Product Owner ordered the customer's own Consent (ACT-02) built, and it is implemented
+([acceptance](acceptance.md#own-marketing-consent-8-december-2026)); its status awaits a re-grade. The same
 day RD-10, SEC-03 and SEC-04 were accepted without a deployment; the handoff link from #1427 is a GitHub write left to
 the user.
 
