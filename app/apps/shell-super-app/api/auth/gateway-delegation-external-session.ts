@@ -32,9 +32,16 @@ import { API_KEY_REFERENCE_PREFIX, optionalStorefrontClientAdmission } from './s
 
 const CUSTOMER_CONTEXT = { appId: 'commerce-customer-context', moduleId: 'commerce.customer-context' } as const;
 const PRICING = { appId: 'pricing', moduleId: 'commerce.pricing' } as const;
+const PRIVACY = { appId: 'privacy', moduleId: 'privacy.core' } as const;
 
 /** The only owner pairs a customer may be relayed over. Reviewed code, never deployment configuration. */
 const CUSTOMER_DELEGATION_PAIRS = [
+  // A signed-in customer's own Consent (#332, ADR-0035 amendment of 8 December 2026): Privacy asks Customer Context
+  // for the customer's own binding and its `retail.consent.manage` permission, and nothing else.
+  {
+    destination: CUSTOMER_CONTEXT,
+    source: PRIVACY,
+  },
   // A signed-in customer's own display price (ADR-0036): the owners one Pricing decision asks, and no other.
   {
     destination: CUSTOMER_CONTEXT,
@@ -112,9 +119,10 @@ const grantsOf = (
   );
 
 /**
- * The operator's opt-in for one Tenant and destination: it names exactly one revalidation Principal. Pricing's relay is
- * switched on by itself (ADR-0036): only a grant that names it in `sourceAudience` admits it, and that grant admits no
- * other source.
+ * The operator's opt-in for one Tenant and destination: it names exactly one revalidation Principal. Each source's relay
+ * is switched on by itself (Pricing ADR-0036, Privacy ADR-0035 amendment of 8 December 2026): only a grant that names
+ * it in `sourceAudience` admits it, and that grant admits no other source. A grant of an earlier release, naming no
+ * source, admits neither.
  */
 const requireOptIn = Effect.fn('GatewayDelegation.requireCustomerOptIn')(function* requireOptIn(input: {
   readonly audience: string;
@@ -125,7 +133,7 @@ const requireOptIn = Effect.fn('GatewayDelegation.requireCustomerOptIn')(functio
   if (Option.isNone(configuration)) {
     return yield* delegationForbidden();
   }
-  const namedSource = input.sourceAppId === PRICING.appId ? PRICING.appId : undefined;
+  const namedSource = [PRICING.appId, PRIVACY.appId].find((appId) => appId === input.sourceAppId);
   const [grant, ...others] = grantsOf(configuration.value, 'delegation-revalidate', {
     targetAudience: input.audience,
     tenantId: input.tenantId,

@@ -132,6 +132,11 @@ const pricingRevalidation = (destination: string): Grant => ({
   sourceAudience: 'pricing',
 });
 const storefrontGrant = workloadGrant('gateway-context', storefrontPrincipalId, 'pricing');
+/** Privacy's own opt-in for a customer's own Consent (#332): the storefront reaches Privacy, Privacy asks Customer Context. */
+const privacyGrants: readonly Grant[] = [
+  workloadGrant('gateway-context', storefrontPrincipalId, 'privacy'),
+  { ...workloadGrant('delegation-revalidate', verifierPrincipalId, customerContext), sourceAudience: 'privacy' },
+];
 /** What a customer who first reached Pricing needs: the storefront's grant there and the three destinations. */
 const pricingGrants: readonly Grant[] = [
   storefrontGrant,
@@ -683,7 +688,12 @@ it.effect('refuses the pairs withdrawn from the reviewed list although an operat
           caller: customerContext,
           grants: formerGrants,
         },
-        'Privacy to Customer Context': { audience: customerContext, caller: 'privacy', grants: formerGrants },
+        // Reinstated for a customer's own Consent, but only by an opt-in that names Privacy.
+        'Privacy to Customer Context without its own opt-in': {
+          audience: customerContext,
+          caller: 'privacy',
+          grants: formerGrants,
+        },
         'Privacy to Party Registry': { audience: 'party-registry', caller: 'privacy', grants: formerGrants },
       },
       'forbidden',
@@ -709,6 +719,40 @@ it.effect('stays dormant until an operator grants the destination in the custome
     );
     const outcome = yield* customerCase({ grants: [storefrontGrant] });
     expect(outcome.subjectReads).toStrictEqual([]);
+  }),
+);
+
+/*
+ * Privacy relays a customer only to Customer Context, to ask for their own binding before it serves or changes their
+ * own Consent (#332, ADR-0035 amendment of 8 December 2026), and only once an operator opts in naming Privacy.
+ */
+it.effect('relays Privacy to Customer Context only under an opt-in naming Privacy', () =>
+  Effect.gen(function* privacyOwnOptIn() {
+    expect(
+      failureCode(yield* customerCase({ audience: customerContext, caller: 'privacy', grants: privacyGrants })),
+    ).toBe('issued');
+    yield* expectRefusals(
+      {
+        'an opt-in naming Pricing': {
+          audience: customerContext,
+          caller: 'privacy',
+          grants: [privacyGrants[0] ?? storefrontGrant, pricingRevalidation(customerContext)],
+        },
+        'Privacy to Party Registry': {
+          audience: 'party-registry',
+          caller: 'privacy',
+          grants: [
+            ...privacyGrants,
+            {
+              ...workloadGrant('delegation-revalidate', verifierPrincipalId, 'party-registry'),
+              sourceAudience: 'privacy',
+            },
+          ],
+        },
+      },
+      'forbidden',
+      { commerceAsked: false },
+    );
   }),
 );
 
