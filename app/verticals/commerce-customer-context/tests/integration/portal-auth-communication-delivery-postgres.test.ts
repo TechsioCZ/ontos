@@ -495,6 +495,9 @@ const scenario = Effect.fn('PortalAuthCommunicationDeliveryTest.scenario')(funct
   const reported = yield* Ref.make<readonly (PortalAuthSubmission | { readonly refused: string })[]>([]);
   const reporter = Layer.succeed(CommercePortalAuthCommunicationDecisionReporter, {
     decided: (_request, submission) => Ref.update(reported, (all) => [...all, submission]),
+    // the pin is the outbox suite's and the unit suite's; this double pins nothing, as a host without Auth's store
+    pinnedSubmission: () => Effect.succeedNone,
+    pinSubmission: (_request, body) => Effect.succeed(body),
     refused: (_request, code) => Ref.update(reported, (all) => [...all, { refused: code }]),
   });
   const gateway = Layer.mergeAll(

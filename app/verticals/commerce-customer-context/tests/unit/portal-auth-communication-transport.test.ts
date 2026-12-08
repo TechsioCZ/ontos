@@ -168,6 +168,9 @@ const gatewayDouble = (
         reported.push(submission);
         return reportAnswer();
       },
+      // no Auth outbox row behind this double: nothing is pinned, every delivery submits the body it builds
+      pinnedSubmission: () => Effect.succeedNone,
+      pinSubmission: (_request, body) => Effect.succeed(body),
       refused: (request, code) => {
         order.push(`refused:${request.occurrence.occurrenceId}`);
         reported.push({ refused: code });

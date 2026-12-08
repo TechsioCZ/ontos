@@ -94,6 +94,16 @@ export interface PortalAuthCommunicationStoreService {
     readonly templateContentDigest: string;
   }) => Effect.Effect<boolean, PortalAuthIssuanceStateUnavailable>;
   /**
+   * Pins the body the source worker submits for the issuance's request, at its first submission (T3-17, #1752): a row without
+   * a pin takes `request`; a row that has one keeps it. Answers the body now pinned (this one or the earlier one), or `None`
+   * when Auth's outbox holds no row for the issuance.
+   */
+  readonly pinSubmittedRequest: (input: {
+    readonly issuanceRef: PortalAuthIssuanceRef;
+    readonly now: DateTime.Utc;
+    readonly request: string;
+  }) => Effect.Effect<Option.Option<string>, PortalAuthCommunicationUnavailable>;
+  /**
    * ONE Auth transaction: the issuance with its sealed value, its Communication Request in the Auth-local outbox and, when the
    * flow replaces earlier issuances, the SUPERSEDED settlement of every earlier unsettled issuance of the same flow and subject
    * (their protected values cleared). Either everything is committed or nothing is.
@@ -132,6 +142,10 @@ export interface PortalAuthCommunicationStoreService {
     readonly issuanceRef: PortalAuthIssuanceRef;
     readonly state: 'CONSUMED' | 'REVOKED';
   }) => Effect.Effect<void, PortalAuthIssuanceStateUnavailable>;
+  /** The body pinned for the issuance's request (`pinSubmittedRequest`); `None` while nothing is pinned or no row exists. */
+  readonly submittedRequestOf: (
+    issuanceRef: PortalAuthIssuanceRef,
+  ) => Effect.Effect<Option.Option<string>, PortalAuthCommunicationUnavailable>;
 }
 
 /** Auth's own durable record of the issuances it routes through Communications and of their requests (D1, D2). */
