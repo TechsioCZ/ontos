@@ -571,7 +571,7 @@ Retail profile, which stays as it is. The storefront's claim page sends what the
 - Every invitation the secret does not open (unknown, revoked, used by someone else, wrong secret) is one `404`
   `INVITATION_NOT_FOUND`. Only with the right secret: `422` `INVITATION_EXPIRED`; `403`
   `INVITATION_EMAIL_UNVERIFIED` when the customer has no verified email address, or its verification expired
-  (product owner, 8 December 2026; the Czech text is `proposed`); `403` `INVITATION_RECIPIENT_MISMATCH` for another
+  (product owner, 8 December 2026, who also approved the Czech texts); `403` `INVITATION_RECIPIENT_MISMATCH` for another
   verified address. Attempts are throttled per customer as the enrollment claim is (`429` `ACTION_RATE_LIMITED`).
   Today the Commerce portal keeps no session for an account without a verified address, so such a customer is
   refused first with `401` `CUSTOMER_SESSION_EXPIRED`; `INVITATION_EMAIL_UNVERIFIED` is Customer Context's own check
@@ -702,13 +702,13 @@ foreign or unknown profile is `403` `PROFILE_ACCESS_DENIED`.
 answer. Privacy holds the scope and compares the revision again just before it appends, so of two changes made on one
 revision exactly one is recorded and the other is `412`.
 
-| Situation                                                               | Answer                                                |
-| ----------------------------------------------------------------------- | ----------------------------------------------------- |
-| No `If-Match`                                                           | `428` `ACTION_REVISION_REQUIRED`                      |
-| A revision Privacy no longer holds                                      | `412` `ACTION_REVISION_CONFLICT`                      |
-| A give whose Notice is not the scope's current marketing Consent Notice | `422` `CONSENT_NOTICE_INVALID` (Czech text proposed)  |
-| A foreign, unknown, already given or not giveable scope                 | `404` `CONSENT_NOT_FOUND` alike (Czech text proposed) |
-| A profile the customer is not bound to                                  | `403` `ACTION_PERMISSION_DENIED`                      |
+| Situation                                                               | Answer                           |
+| ----------------------------------------------------------------------- | -------------------------------- |
+| No `If-Match`                                                           | `428` `ACTION_REVISION_REQUIRED` |
+| A revision Privacy no longer holds                                      | `412` `ACTION_REVISION_CONFLICT` |
+| A give whose Notice is not the scope's current marketing Consent Notice | `422` `CONSENT_NOTICE_INVALID`   |
+| A foreign, unknown, already given or not giveable scope                 | `404` `CONSENT_NOT_FOUND` alike  |
+| A profile the customer is not bound to                                  | `403` `ACTION_PERMISSION_DENIED` |
 
 A give records the Notice Provision of the Notice shown, in the same transaction as the decision, and the decision
 cites it. A withdrawal cites the evidence of the decision it withdraws. The answer is

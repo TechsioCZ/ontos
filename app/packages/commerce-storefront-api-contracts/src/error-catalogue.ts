@@ -149,14 +149,14 @@ export const storefrontProblemCatalogue = {
     retry: 'yes',
     statuses: [503],
   }),
-  CONSENT_NOT_FOUND: proposed({
+  CONSENT_NOT_FOUND: problem({
     csCZ: 'Tento souhlas nelze změnit.',
     messageKey: 'storefront.consent.notFound',
     recovery: 'REFRESH_GOVERNED_READS',
     retry: 'no',
     statuses: [404],
   }),
-  CONSENT_NOTICE_INVALID: proposed({
+  CONSENT_NOTICE_INVALID: problem({
     csCZ: 'Souhlas lze udělit jen s aktuálním poučením. Načtěte souhlasy znovu.',
     messageKey: 'storefront.consent.noticeInvalid',
     recovery: 'REFRESH_GOVERNED_READS',
@@ -255,7 +255,7 @@ export const storefrontProblemCatalogue = {
     statuses: [403],
   }),
   /** The secret is right, but the signed-in customer has no verified email address to compare with the invited one. */
-  INVITATION_EMAIL_UNVERIFIED: proposed({
+  INVITATION_EMAIL_UNVERIFIED: problem({
     csCZ: 'Nejprve si prosím ověřte svou e-mailovou adresu, pak pozvánku přijměte.',
     messageKey: 'storefront.invitation.emailUnverified',
     recovery: 'NONE',
@@ -263,7 +263,7 @@ export const storefrontProblemCatalogue = {
     statuses: [403],
   }),
   /** Every invitation the presented secret does not open: unknown, revoked, used by someone else, or a wrong secret. */
-  INVITATION_NOT_FOUND: proposed({
+  INVITATION_NOT_FOUND: problem({
     csCZ: 'Pozvánka nebyla nalezena nebo už není platná.',
     messageKey: 'storefront.invitation.notFound',
     recovery: 'NONE',
@@ -271,7 +271,7 @@ export const storefrontProblemCatalogue = {
     statuses: [404],
   }),
   /** The secret is right, but the signed-in customer's verified address is not the one the invitation was sent to. */
-  INVITATION_RECIPIENT_MISMATCH: proposed({
+  INVITATION_RECIPIENT_MISMATCH: problem({
     csCZ: 'Pozvánka byla zaslána na jinou e-mailovou adresu, než se kterou jste přihlášeni.',
     messageKey: 'storefront.invitation.recipientMismatch',
     recovery: 'NONE',

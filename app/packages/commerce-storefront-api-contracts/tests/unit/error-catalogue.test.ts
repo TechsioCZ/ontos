@@ -50,6 +50,12 @@ const specifiedProblemTexts = {
   CONTENT_LANGUAGE_MISSING: 'Tento obsah není v požadovaném jazyce k dispozici.',
   CONTENT_NOT_FOUND: 'Požadovaný obsah není k dispozici.',
   CONTENT_UNAVAILABLE: 'Obsah teď nelze načíst. Zkuste to prosím později.',
+  // Approved by the product owner on 8 December 2026: own Consent and invitation acceptance (ADR-0037)
+  CONSENT_NOT_FOUND: 'Tento souhlas nelze změnit.',
+  CONSENT_NOTICE_INVALID: 'Souhlas lze udělit jen s aktuálním poučením. Načtěte souhlasy znovu.',
+  INVITATION_EMAIL_UNVERIFIED: 'Nejprve si prosím ověřte svou e-mailovou adresu, pak pozvánku přijměte.',
+  INVITATION_NOT_FOUND: 'Pozvánka nebyla nalezena nebo už není platná.',
+  INVITATION_RECIPIENT_MISMATCH: 'Pozvánka byla zaslána na jinou e-mailovou adresu, než se kterou jste přihlášeni.',
 };
 
 const specifiedNoticeTexts = {
