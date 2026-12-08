@@ -76,7 +76,8 @@ const handle = Effect.fn('CreateCounterpartyAccessInvitation.handle')(function* 
     { concurrency: 15, discard: true },
   );
   // asked only once the inviter may invite here at all, and before anything is written; a binding no message can be
-  // sent to is no message contact, so there is nothing to ask (AD-2)
+  // sent to is no message contact, so there is nothing to ask (AD-2): no rule is asked, the strictest is recorded and
+  // the message stops anyway
   const contactRule = Option.isSome(contactPoint)
     ? yield* context.services.requireReadableContact({
         contactPoint: contactPoint.value,
@@ -84,7 +85,7 @@ const handle = Effect.fn('CreateCounterpartyAccessInvitation.handle')(function* 
         inviter: actor,
         scope: payload.scope,
       })
-    : invitationContactRuleOf(context.scope);
+    : Option.getOrElse(invitationContactRuleOf(context.scope), () => 'COMPANY_TIE' as const);
   const result = yield* context.services.create({
     actionInvocationId: context.actionInvocationId,
     actor,

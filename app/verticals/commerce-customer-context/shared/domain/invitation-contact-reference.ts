@@ -1,3 +1,4 @@
+import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { Option, Schema } from 'effect';
 
 import { COMMERCE_AUTHENTICATION_NAMESPACE_ID } from '../portal-auth-contracts.ts';
@@ -39,8 +40,18 @@ export const invitationContactPointOf = (delivery: {
 export const InvitationContactRuleSchema = Schema.Literals(['COMPANY_TIE', 'PARTY_READ']);
 export type InvitationContactRule = typeof InvitationContactRuleSchema.Type;
 
-/** The rule of an inviter, by the kind of principal (a Commerce portal session or not), never by the grants they hold. */
+/**
+ * The rule of an inviter, by the namespace the principal signed in through, never by the grants they hold: the Commerce
+ * portal namespace is held to the company tie, the Shell's staff namespace keeps the Party-read rule. Any other
+ * principal, including one that names no namespace, has no rule, and its invitation contact is refused.
+ */
 export const invitationContactRuleOf = (scope: {
   readonly authenticationNamespaceId?: string | undefined;
-}): InvitationContactRule =>
-  scope.authenticationNamespaceId === COMMERCE_AUTHENTICATION_NAMESPACE_ID ? 'COMPANY_TIE' : 'PARTY_READ';
+}): Option.Option<InvitationContactRule> => {
+  if (scope.authenticationNamespaceId === COMMERCE_AUTHENTICATION_NAMESPACE_ID) {
+    return Option.some('COMPANY_TIE');
+  }
+  return scope.authenticationNamespaceId === STAFF_AUTHENTICATION_NAMESPACE_ID
+    ? Option.some('PARTY_READ')
+    : Option.none();
+};

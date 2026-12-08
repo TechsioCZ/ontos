@@ -70,8 +70,9 @@ const handle = Effect.fn('ResendCounterpartyAccessInvitation.handle')(function* 
       reason: 'The invitation must belong to the trusted Tenant',
     });
   }
-  // the rule is the resending inviter's own kind; the contact it admits is asked once the stored binding is known
-  const contactRule = invitationContactRuleOf(context.scope);
+  // the rule is the resending inviter's own kind; the contact it admits is asked once the stored binding is known, and an
+  // inviter of no known kind is refused there. Without a message contact nothing is asked and the strictest is recorded.
+  const contactRule = Option.getOrElse(invitationContactRuleOf(context.scope), () => 'COMPANY_TIE' as const);
   const result = yield* context.services.resend({
     actionInvocationId: context.actionInvocationId,
     actor,

@@ -5,6 +5,7 @@ import { SecureRandom } from 'effect/crypto';
 import { createActionCollector } from '../../../../packages/core-runtime/src/actions/collector.ts';
 import type { ActionCollector } from '../../../../packages/core-runtime/src/actions/collector.ts';
 import { AccessPortalProjection } from '@app/core-runtime/access/portal';
+import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { getActionHandler } from '@app/core-runtime/testing/actions';
 import type { DomainEventContractMap } from '../../../../packages/core-runtime/src/actions/events.ts';
 import {
@@ -177,6 +178,7 @@ const actionContext = <DomainEvents extends DomainEventContractMap, Services>(
     {
       authBindingId: '80000000-0000-4000-8000-000000000008',
       authContextRef: 'better-auth-api-key:access-outbox-contract',
+      authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
       authMethod: 'api_key' as const,
       correlationId: 'access-outbox-contract',
       legalEntityId,

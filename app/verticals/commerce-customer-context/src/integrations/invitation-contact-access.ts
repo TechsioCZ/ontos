@@ -19,7 +19,7 @@ import {
 import type { ContactPointCounterpartyLinkRequest } from '@app/party-registry/apis/contact-point-counterparty-link';
 import { executeContactPointCounterpartyLinkWithAuthorization } from '@app/party-registry/apis/contact-point-counterparty-link/client';
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
-import { Effect, Schema } from 'effect';
+import { Effect, Option, Schema } from 'effect';
 import type { SecureRandom } from 'effect/crypto';
 
 import { withSafeCause } from '../../api/portal-auth/provider/safe-failure.ts';
@@ -232,7 +232,17 @@ export const requireInvitationContactUsing =
       : requireReadableInvitationContact(input.tenantId, question.contactPoint, input.readContact)
     ).pipe(Effect.as(input.rule));
 
-/** The rule as the deployed Actions ask it: by the inviter's kind, with the inviter's own relayed identity. */
+/** An inviter that is neither a portal administrator nor staff: no rule admits any contact of theirs. */
+const unknownInviter = () =>
+  new CounterpartyAccessContractViolation({
+    code: 'inviter_authority_denied',
+    reason: 'This sign-in cannot choose an invitation contact',
+  });
+
+/**
+ * The rule as the deployed Actions ask it: by the inviter's kind, with the inviter's own relayed identity. An inviter of
+ * no known kind is refused before any Read is asked, so no proof is issued for them.
+ */
 export const invitationContactAccessForScope = (
   scope: OperationalScope,
   crypto: SecureRandom.SecureRandom['Service'],
@@ -241,9 +251,13 @@ export const invitationContactAccessForScope = (
     readonly read: ContactReadRequirementKey;
   },
 ): RequireReadableInvitationContact =>
-  requireInvitationContactUsing({
-    readContact: askAsInviter(scope, crypto, requirements.read),
-    readLink: askLinkAsInviter(scope, crypto, requirements.link),
-    rule: invitationContactRuleOf(scope),
-    tenantId: scope.tenantId,
+  Option.match(invitationContactRuleOf(scope), {
+    onNone: () => () => Effect.fail(unknownInviter()),
+    onSome: (rule) =>
+      requireInvitationContactUsing({
+        readContact: askAsInviter(scope, crypto, requirements.read),
+        readLink: askLinkAsInviter(scope, crypto, requirements.link),
+        rule,
+        tenantId: scope.tenantId,
+      }),
   });
