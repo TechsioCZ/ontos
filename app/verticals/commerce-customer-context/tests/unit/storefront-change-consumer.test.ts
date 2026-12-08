@@ -6,6 +6,7 @@ import {
   ChangeRetailPaymentTermPreferenceViewSchema,
   ClearRetailPaymentTermPreferenceViewRequestSchema,
   RetailPaymentTermPreferenceActionViewApi,
+  SetRetailPaymentTermPreferenceViewRequestSchema,
 } from '@app/commerce-customer-context-contracts/retail-payment-term-preference';
 import { Array as EffectArray, Effect, Order, Schema, SchemaAST, Struct } from 'effect';
 import { expect, it } from 'effect-rstest';
@@ -18,7 +19,8 @@ import { RevokeCounterpartyAccessInvitationPayloadSchema } from '../../shared/ac
 import { commerceCustomerContextApi } from '../../shared/api.ts';
 
 /*
- * The Storefront API edge forwards revoking a Counterparty invitation and clearing a Retail payment term preference
+ * The Storefront API edge forwards revoking a Counterparty invitation and setting or clearing a Retail payment term
+ * preference
  * through consumer views kept in `commerce-customer-context-contracts`. Each view must name the owner's own path, send
  * only what the owner accepts and declare every problem the owner can answer.
  */
@@ -36,6 +38,7 @@ const retailProfileRef = ref(
   'commerce.customer-context.retail-customer-profile',
   '33333333-3333-4333-8333-333333333333',
 );
+const paymentTermId = '55555555-5555-4555-8555-555555555555';
 const invitationRef = ref(
   'commerce.customer-context',
   'commerce.customer-context.counterparty-access-invitation',
@@ -96,7 +99,19 @@ it.effect('sends each owner only change requests it accepts', () =>
       ClearRetailPaymentTermPreferenceViewRequestSchema,
       ChangeRetailPaymentTermPreferencePayloadSchema,
       {
-        change: { _tag: 'CLEAR_PREFERENCE', effectiveAt: '2026-12-07T10:00:00.000Z' },
+        change: { _tag: 'CLEAR_PREFERENCE' },
+        expectedRevision: 2,
+        profileRef: retailProfileRef,
+      },
+    );
+    yield* acceptedByOwner(
+      SetRetailPaymentTermPreferenceViewRequestSchema,
+      ChangeRetailPaymentTermPreferencePayloadSchema,
+      {
+        change: {
+          _tag: 'SET_PREFERENCE',
+          paymentTermRef: ref('payment.term-catalog', 'payment.term-catalog.payment-term', paymentTermId),
+        },
         expectedRevision: 2,
         profileRef: retailProfileRef,
       },
@@ -108,12 +123,25 @@ it.effect('reads the owner preference answer as the view states it', () =>
   Effect.gen(function* preferenceAnswer() {
     const owned = yield* Schema.decodeUnknownEffect(ChangeRetailPaymentTermPreferenceResultSchema)({
       changed: true,
-      state: { entitlements: [], preferences: [], profileRef: retailProfileRef, revision: 3 },
+      state: {
+        entitlements: [],
+        preferences: [
+          {
+            effectiveFrom: '2026-12-08T10:00:00.000Z',
+            paymentTermRef: ref('payment.term-catalog', 'payment.term-catalog.payment-term', paymentTermId),
+          },
+        ],
+        profileRef: retailProfileRef,
+        revision: 3,
+      },
     });
     const encoded = yield* Schema.encodeEffect(ChangeRetailPaymentTermPreferenceResultSchema)(owned);
     expect(yield* Schema.decodeUnknownEffect(ChangeRetailPaymentTermPreferenceViewSchema)(encoded)).toStrictEqual({
       changed: true,
-      state: { revision: 3 },
+      state: {
+        preferences: [{ effectiveFrom: '2026-12-08T10:00:00.000Z', paymentTermRef: { resourceId: paymentTermId } }],
+        revision: 3,
+      },
     });
   }),
 );

@@ -34,6 +34,7 @@ const RETAIL_ROUTE_CAPABILITIES = [
   'delivery-destination.clear-default',
   'delivery-destination.set-default',
   'portal-access-subjects.read',
+  'retail-payment-term-preference.change',
   'saved-address-detail.personal.read',
   'saved-address-list.personal.read',
   'saved-address.add',
@@ -159,6 +160,8 @@ const ownerRoutine = Effect.fn(function* ownerRoutine(
   accessCase: AccessAdminCase,
   scope: { readonly legalEntityId: string; readonly tenantId: string },
   call: string,
+  /** Values of the call's `$1`, `$2`, ... placeholders, bound by the driver. */
+  params: readonly unknown[] = [],
 ) {
   return yield* accessCase.admin
     .withTransaction(
@@ -171,6 +174,7 @@ const ownerRoutine = Effect.fn(function* ownerRoutine(
           Effect.andThen(
             accessCase.admin.unsafe<{ readonly outcome: string; readonly payload: unknown }>(
               `select outcome, payload from commerce_customer_context.${call}`,
+              params,
             ),
           ),
         ),
@@ -225,6 +229,91 @@ export const revokeRetailPermission = Effect.fn(function* revokeRetailPermission
        '${input.permissionCode}', 1, 1, 'REVOKE', '${CATALOG_REVISION}', 'Composed proof', '${randomUUID()}',
        '${input.actorPrincipalId}')`,
   );
+  return row?.outcome;
+});
+
+/**
+ * Grants one atomic Retail Portal Permission outside the Self-Service baseline to the ACTIVE binding of revision 1,
+ * through the owner's own routine, as an administrator would.
+ */
+export const grantRetailPermission = Effect.fn(function* grantRetailPermission(
+  accessCase: AccessAdminCase,
+  input: {
+    readonly actorPrincipalId: string;
+    readonly bindingId: string;
+    readonly legalEntityId: string;
+    readonly permissionCode: 'retail.settings.payment_term_preference.manage';
+    readonly tenantId: string;
+  },
+) {
+  const [row] = yield* ownerRoutine(
+    accessCase,
+    input,
+    `mutate_retail_portal_permission('${input.tenantId}', '${input.legalEntityId}', '${input.bindingId}',
+       '${input.permissionCode}', 1, null, 'GRANT', '${CATALOG_REVISION}', 'Composed proof', '${randomUUID()}',
+       '${input.actorPrincipalId}')`,
+  );
+  return row?.outcome;
+});
+
+/**
+ * Makes a Retail profile hold one payment term through the owner's own persistence routine. No owner operation grants a
+ * Retail profile a payment term, so this stands in for the staff process that will; it writes revision 2 over the
+ * profile's first payment terms revision.
+ */
+export const seedRetailPaymentTerm = Effect.fn(function* seedRetailPaymentTerm(
+  accessCase: AccessAdminCase,
+  scope: { readonly legalEntityId: string; readonly tenantId: string },
+  input: {
+    readonly actorPrincipalId: string;
+    readonly effectiveFrom: string;
+    readonly paymentTermRef: Schema.JsonObject;
+    readonly profileId: string;
+    readonly semanticRevisionId: string;
+  },
+) {
+  const { legalEntityId, tenantId } = scope;
+  const state = {
+    entitlements: [
+      {
+        effectiveFrom: input.effectiveFrom,
+        entitlementRef: {
+          moduleId: 'commerce.customer-context',
+          resourceId: randomUUID(),
+          resourceType: 'commerce.customer-context.customer-payment-term-entitlement',
+          tenantId,
+        },
+        originalEffectiveTo: null,
+        paymentTermRef: input.paymentTermRef,
+        semanticRevisionId: input.semanticRevisionId,
+        status: 'ACTIVE',
+      },
+    ],
+    preferences: [],
+    profileRef: {
+      moduleId: 'commerce.customer-context',
+      resourceId: input.profileId,
+      resourceType: 'commerce.customer-context.retail-customer-profile',
+      tenantId,
+    },
+    revision: 2,
+  };
+  const persisted = JSON.stringify({
+    actionInvocationId: randomUUID(),
+    changed: true,
+    counterpartyResourceId: null,
+    expectedRevision: 1,
+    principalId: input.actorPrincipalId,
+    profileKind: 'RETAIL',
+    profileResourceId: input.profileId,
+    reason: 'Composed proof',
+    state,
+  });
+  const [row] = yield* ownerRoutine(accessCase, scope, 'persist_customer_payment_terms($1, $2, $3::jsonb)', [
+    tenantId,
+    legalEntityId,
+    persisted,
+  ]);
   return row?.outcome;
 });
 

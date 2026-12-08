@@ -2054,6 +2054,9 @@
               "profileId": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
               "revision": 1,
               "terms": []
+            },
+            "headers": {
+              "etag": "\"1\""
             }
           }
         },
@@ -2306,6 +2309,9 @@
                 "effectiveFrom": "2026-01-01T00:00:00.000Z",
                 "paymentTermId": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
               }
+            },
+            "headers": {
+              "etag": "\"1\""
             }
           }
         },
@@ -2922,6 +2928,97 @@
               "code": "ACTION_REVISION_REQUIRED",
               "correlationId": "example-correlation-1",
               "messageKey": "storefront.action.revisionRequired",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "retail-payment-term-preference.set": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "PUT",
+            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/payment-term-preference",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1",
+              "if-match": "\"2\""
+            },
+            "body": {
+              "paymentTermId": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "outcome": "SET",
+              "preference": {
+                "effectiveFrom": "2026-12-08T10:00:00.000Z",
+                "paymentTermId": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+              }
+            },
+            "headers": {
+              "etag": "\"3\""
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "PUT",
+            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/payment-term-preference",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1",
+              "if-match": "\"2\""
+            },
+            "body": {
+              "paymentTermId": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "outcome": "SET",
+              "preference": {
+                "effectiveFrom": "2026-12-08T10:00:00.000Z",
+                "paymentTermId": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+              }
+            },
+            "headers": {
+              "etag": "\"3\"",
+              "idempotent-replayed": "true"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "PUT",
+            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/payment-term-preference",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1",
+              "if-match": "\"2\""
+            },
+            "body": {
+              "paymentTermId": "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+            }
+          },
+          "response": {
+            "status": 422,
+            "body": {
+              "_tag": "StorefrontIneligibleProblem",
+              "detail": "Některé zadané údaje nejsou platné. Zkontrolujte je prosím.",
+              "status": 422,
+              "title": "action invalid input",
+              "type": "https://ontos.dev/problems/commerce-storefront/action-invalid-input",
+              "code": "ACTION_INVALID_INPUT",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.action.invalidInput",
               "severity": "error"
             }
           }

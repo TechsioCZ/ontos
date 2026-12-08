@@ -3,9 +3,9 @@
 // @ontos-action-slug change-retail-payment-term-preference
 import type { ActionHandlerContext } from '@app/core-runtime';
 import { OperationContextUnavailable, defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
-import { Effect, Match, Schema } from 'effect';
+import { DateTime, Effect, Match, Schema } from 'effect';
 import { PaymentTermReferenceSchema, PaymentTermsTimestampSchema } from '../../shared/domain/payment-term-contracts.ts';
-import { isEffectiveAt } from '../../shared/domain/payment-terms.ts';
+import { isEffectiveAt, settlePreferenceChange } from '../../shared/domain/payment-terms.ts';
 import type { CustomerPaymentTermsState, PaymentTermReference } from '../../shared/domain/payment-term-contracts.ts';
 import { RetailCustomerProfileRefSchema } from '../../shared/resources/retail-customer-profile.ts';
 import {
@@ -73,7 +73,8 @@ const RetailPaymentTermPreferenceAuditEvidenceSchema = Schema.Struct({
 
 export interface RetailPaymentTermPreferenceActionServices {
   /**
-   * Applies the preference change and revision check in one transaction. For SET_PREFERENCE, the
+   * Applies the preference change and revision check in one transaction. An instant the payload leaves out is
+   * `committedAt`, settled against the stored preferences (`settlePreferenceChange`). For SET_PREFERENCE, the
    * selected Payment Term must be validated as an active entitlement at change.effectiveFrom in
    * that same transaction; callers cannot grant or end entitlements through this interface.
    */
@@ -81,6 +82,7 @@ export interface RetailPaymentTermPreferenceActionServices {
     payload: ChangeRetailPaymentTermPreferencePayload,
     attribution: {
       readonly actionInvocationId: string;
+      readonly committedAt: string;
       readonly legalEntityId: string;
       readonly principalId: string;
       readonly tenantId: string;
@@ -137,11 +139,12 @@ const preferenceChangeEvidence = (change: RetailPaymentTermPreferenceChange) =>
 const preferenceOutcomeMatchesProfile = (
   result: ChangeRetailPaymentTermPreferenceResult,
   payload: ChangeRetailPaymentTermPreferencePayload,
+  change: RetailPaymentTermPreferenceChange,
 ): boolean =>
   result.state.profileRef.resourceType === 'commerce.customer-context.retail-customer-profile' &&
   result.state.profileRef.tenantId === payload.profileRef.tenantId &&
   result.state.profileRef.resourceId === payload.profileRef.resourceId &&
-  resultConfirmsPreferenceChange(result.state, payload.change);
+  resultConfirmsPreferenceChange(result.state, change);
 
 const recordRetailPaymentTermPreferenceOutcome = Effect.fn('ChangeRetailPaymentTermPreferenceAction.recordOutcome')(
   function* recordOutcome(
@@ -212,10 +215,13 @@ const handleChangeRetailPaymentTermPreference = Effect.fn('ChangeRetailPaymentTe
     payload: ChangeRetailPaymentTermPreferencePayload,
     context: ActionHandlerContext<typeof domainEvents, RetailPaymentTermPreferenceActionServices>,
   ) {
-    const changeEvidence = preferenceChangeEvidence(payload.change);
+    const selectedTerm = Match.value(payload.change).pipe(
+      Match.tag('SET_PREFERENCE', ({ paymentTermRef }) => paymentTermRef),
+      Match.orElse(() => null),
+    );
     if (
       payload.profileRef.tenantId !== context.scope.tenantId ||
-      (changeEvidence.paymentTermRef !== null && changeEvidence.paymentTermRef.tenantId !== context.scope.tenantId)
+      (selectedTerm !== null && selectedTerm.tenantId !== context.scope.tenantId)
     ) {
       return yield* new RetailPaymentTermPreferenceRejected({
         code: 'SCOPE_MISMATCH',
@@ -224,13 +230,17 @@ const handleChangeRetailPaymentTermPreference = Effect.fn('ChangeRetailPaymentTe
       });
     }
 
+    // An instant the caller left out is this commit's own, so a repeat under the same key states the same content.
+    const committedAt = DateTime.formatIso(yield* DateTime.now);
     const result = yield* context.services.changePreference(payload, {
       actionInvocationId: context.actionInvocationId,
+      committedAt,
       legalEntityId: context.scope.legalEntityId ?? '',
       principalId: context.scope.principalId,
       tenantId: context.scope.tenantId,
     });
-    if (!preferenceOutcomeMatchesProfile(result, payload)) {
+    const change = settlePreferenceChange(payload.change, committedAt, result.state.preferences);
+    if (!preferenceOutcomeMatchesProfile(result, payload, change)) {
       return yield* new RetailPaymentTermPreferenceRejected({
         code: 'OUTCOME_INDETERMINATE',
         reason: 'Persistence returned Payment Terms for a different retail customer profile',
@@ -238,7 +248,7 @@ const handleChangeRetailPaymentTermPreference = Effect.fn('ChangeRetailPaymentTe
       });
     }
 
-    yield* recordRetailPaymentTermPreferenceOutcome(payload, result, changeEvidence, context);
+    yield* recordRetailPaymentTermPreferenceOutcome(payload, result, preferenceChangeEvidence(change), context);
     return result;
   },
 );

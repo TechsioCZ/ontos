@@ -3059,6 +3059,62 @@
       },
       "response": {}
     },
+    "retail-payment-term-preference.set": {
+      "method": "PUT",
+      "path": "/storefront/v1/retail-profiles/{profileId}/payment-term-preference",
+      "request": {
+        "body": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "body.paymentTermId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "path.profileId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        }
+      },
+      "response": {
+        "200": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.outcome": {
+          "enum": [
+            "SET",
+            "UNCHANGED"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "200.preference": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.preference.effectiveFrom": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.preference.effectiveTo": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.preference.paymentTermId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        }
+      }
+    },
     "retail-payment-terms.read": {
       "method": "GET",
       "path": "/storefront/v1/retail-profiles/{profileId}/payment-terms",

@@ -10,6 +10,7 @@ import {
   StorefrontPaymentTermsRevisionSchema,
 } from './payment-term.ts';
 import { storefrontProblemSchemas } from './problems.ts';
+import { storefrontVersionedReadSuccess } from './request-headers.ts';
 import { StorefrontSelectorSchema } from './retail-address.ts';
 
 const profileParams = Schema.Struct({ counterpartyId: StorefrontSelectorSchema, profileId: StorefrontSelectorSchema });
@@ -29,7 +30,7 @@ const counterpartyPaymentTermsEndpoints = [
   HttpApiEndpoint.get('read', '/storefront/v1/counterparties/:counterpartyId/profiles/:profileId/payment-terms', {
     error: storefrontProblemSchemas,
     params: profileParams,
-    success: StorefrontCounterpartyPaymentTermsReadResponseSchema,
+    success: storefrontVersionedReadSuccess(StorefrontCounterpartyPaymentTermsReadResponseSchema),
   }),
 ] as const;
 

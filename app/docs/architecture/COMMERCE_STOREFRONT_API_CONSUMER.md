@@ -31,9 +31,10 @@ The examples are fictional and are not evidence that a route works in a deployme
 4. Every `POST`, `PUT`, `PATCH` and `DELETE` needs `Idempotency-Key` (1 to 200 characters, no control
    characters); a `GET` takes none. Keep the key for the same intent. Only `POST`, `PUT` and `PATCH` carry a
    JSON body, with `Content-Length`.
-5. A `PATCH`, `PUT` or `DELETE` of a versioned resource (a saved address, the default addresses), the clear of
-   the payment term preference and the revoke of an invitation need `If-Match` with the `ETag` the read of that
-   resource answered, for example `"3"` ([REST conventions](./COMMERCE_STOREFRONT_API.md#rest-conventions)).
+5. A `PATCH`, `PUT` or `DELETE` of a versioned resource (a saved address, the default addresses), the set and
+   clear of the payment term preference and the revoke of an invitation need `If-Match` with the `ETag` the read
+   of that resource answered, for example `"3"`; for the payment term preference that is the `ETag` of the payment
+   terms read ([REST conventions](./COMMERCE_STOREFRONT_API.md#rest-conventions)).
 6. `x-correlation-id` and `traceparent` are optional. Quote the answered `x-correlation-id` when
    reporting a request.
 
@@ -68,7 +69,9 @@ A change that got no answer, or `503` `ACTION_COMMIT_UNCONFIRMED`, is sent again
 change the owner recorded answers as the first send did, with `Idempotent-Replayed: true`; one it never recorded is
 applied once; one still running is waited for. The same key with another body is `422`
 `ACTION_IDEMPOTENCY_CONFLICT`. The repeat of an invitation revoke or a preference clear is answered by the owner
-from its own idempotency and carries no `Idempotent-Replayed`. A new intent takes a new key.
+from its own idempotency and carries no `Idempotent-Replayed`; the repeat of a preference set that committed is the
+owner's saved reply and carries `Idempotent-Replayed: true`, and the repeat of a refused one is the same refusal. A
+new intent takes a new key.
 
 ## Versions and compatibility
 
@@ -90,23 +93,23 @@ or format (#1415).
 
 ## What is published
 
-| Customer function                                       | State                                                        |
-| ------------------------------------------------------- | ------------------------------------------------------------ |
-| Business context (Seller, Channel, Market)              | Published                                                    |
-| Product list and detail                                 | Published for anonymous `B2C` visitors only                  |
-| Product browsing of a signed-in customer                | Not published; visibility for it is undecided                |
-| Display price (before Tax, no Quotation)                | Routes published, `B2C` only; owner gate #895 open; no `B2B` |
-| Guest Quotation                                         | Not published                                                |
-| Availability                                            | On Product detail, on request; production is `INDETERMINATE` |
-| Content and media                                       | Not published; no owner contract is consumed (#1460, #1462)  |
-| The signed-in customer's subjects (`/me`)               | Published                                                    |
-| Retail profile and saved addresses                      | Published, including the seven address changes               |
-| Retail Consent                                          | Not published; blocked on the Privacy owner Action (#332)    |
-| Payment terms                                           | Read published for `B2C` and `B2B`                           |
-| Counterparty profile, address book and access           | Published, including access grant and revocation             |
-| What happened to an unconfirmed change                  | Published for every published change                         |
-| Counterparty invitations: create, resend, revoke, claim | Not published; blocked on delivery (#326, #1405)             |
-| Cart, Checkout, Order, Approval, history, Search        | Not part of this API version; later roadmap steps            |
+| Customer function                                       | State                                                                                                                                                |
+| ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Business context (Seller, Channel, Market)              | Published                                                                                                                                            |
+| Product list and detail                                 | Published for anonymous `B2C` visitors only                                                                                                          |
+| Product browsing of a signed-in customer                | Not published; visibility for it is undecided                                                                                                        |
+| Display price (before Tax, no Quotation)                | Routes published, `B2C` only; owner gate #895 open; no `B2B`                                                                                         |
+| Guest Quotation                                         | Not published                                                                                                                                        |
+| Availability                                            | On Product detail, on request; production is `INDETERMINATE`                                                                                         |
+| Content and media                                       | Not published; no owner contract is consumed (#1460, #1462)                                                                                          |
+| The signed-in customer's subjects (`/me`)               | Published                                                                                                                                            |
+| Retail profile and saved addresses                      | Published, including the seven address changes                                                                                                       |
+| Retail Consent                                          | Not published; blocked on the Privacy owner Action (#332)                                                                                            |
+| Payment terms                                           | Read published for `B2C` and `B2B`; Retail preference set and clear published (`B2C`); no Retail profile can hold a term yet, so a set answers `422` |
+| Counterparty profile, address book and access           | Published, including access grant and revocation                                                                                                     |
+| What happened to an unconfirmed change                  | Published for every published change                                                                                                                 |
+| Counterparty invitations: create, resend, revoke, claim | Not published; blocked on delivery (#326, #1405)                                                                                                     |
+| Cart, Checkout, Order, Approval, history, Search        | Not part of this API version; later roadmap steps                                                                                                    |
 
 Published does not mean released. Publication decision (AD-11): all routes stay mounted; per-Tenant
 module activation (inactive by default) is the publication gate; approved by the user on 2026-12-02
@@ -160,6 +163,7 @@ and the #1427 acceptance rows it asserts; the last entry of each route is its ne
 | `retail-address-book.set-default-delivery`         | PUT `/commerce-storefront-api-api/storefront/v1/retail-profiles/:profileId/default-addresses/delivery`                            | B2C      | Blocked on owner | #325, #327, #332          | `commerce-storefront-actions.test.ts` (ACT-01, ACT-04, ACT-05); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                         |
 | `retail-address-book.update`                       | PATCH `/commerce-storefront-api-api/storefront/v1/retail-profiles/:profileId/addresses/:addressId`                                | B2C      | Blocked on owner | #325, #327, #332          | `commerce-storefront-actions.test.ts` (ACT-01, ACT-04, ACT-05); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                         |
 | `retail-payment-term-preference.clear`             | DELETE `/commerce-storefront-api-api/storefront/v1/retail-profiles/:profileId/payment-term-preference`                            | B2C      | Blocked on owner | #325, #332                | `commerce-storefront-payment-terms.test.ts` (ACT-01); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                                   |
+| `retail-payment-term-preference.set`               | PUT `/commerce-storefront-api-api/storefront/v1/retail-profiles/:profileId/payment-term-preference`                               | B2C      | Blocked on owner | #325, #332                | `commerce-storefront-payment-terms.test.ts` (ACT-01, ACT-04); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                           |
 | `retail-payment-terms.read`                        | GET `/commerce-storefront-api-api/storefront/v1/retail-profiles/:profileId/payment-terms`                                         | B2C      | Blocked on owner | #325, #327, #332          | `commerce-storefront-payment-terms.test.ts` (RD-06); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                                    |
 | `retail-product-price.read`                        | GET `/commerce-storefront-api-api/storefront/v1/retail-profiles/:profileId/products/:productId/variants/:variantId/price`         | B2C      | Blocked on owner | #325, #332, #895          | `commerce-storefront-price.test.ts` (ID-06, RD-04); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                                     |
 | `retail-profile.address-defaults.read`             | GET `/commerce-storefront-api-api/storefront/v1/retail-profiles/:profileId/default-addresses`                                     | B2C      | Blocked on owner | #325, #327, #332          | `commerce-storefront-api-context.test.ts` (RD-06); `commerce-storefront-diagnostics.test.ts` (RD-06); `commerce-storefront-permission-context.test.ts` (ID-07); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)         |
@@ -176,13 +180,15 @@ annotation and regenerate this table with
 
 Operations a storefront may need that have no route, and what each waits on:
 
+- A payment term for a Retail profile: no owner Action grants one (Customer Context's
+  `change-customer-payment-terms` takes Counterparty profiles only) and no staff path does. Until one exists, the
+  Retail payment terms read lists no term and every preference set (`PUT retail-profiles/{profileId}/payment-term-preference`)
+  answers `422` `ACTION_INVALID_INPUT`; the clear answers `204`.
 - Counterparty invitation create (`POST counterparties/{counterpartyId}/invitations`) and resend
   (`POST .../invitations/{invitationId}/deliveries`): Customer Context has no Shell pair to Party Registry to
   read the invited contact; adding one needs an ADR-0035 amendment and a security review (#326, #1405).
 - Invitation acceptance (`PUT invitations/{invitationId}/acceptance`): no owner Action redeems a claim proof for
   a signed-in customer.
-- Setting the Retail payment term preference (`PUT retail-profiles/{profileId}/payment-term-preference`):
-  Customer Context has no Shell pair to Payment Term Catalog to verify the term. Clearing it is published.
 - Retail consent list and change (`GET retail-profiles/{profileId}/consents`,
   `PUT .../consents/{scopeId}`): Privacy has no portal role grant, narrowing or relay pair for a signed-in
   customer (#332); until it does, a consent route would answer `403`.

@@ -247,6 +247,19 @@ export const channelRoutes = {
       `${customerContext}.change-retail-payment-term-preference`,
     ],
   },
+  /**
+   * The same read first: only a term the profile holds is sent, and a term already preferred restates the first
+   * request from the stored preference, so the owner Action's own idempotency answers a repeat.
+   */
+  'retail-payment-term-preference.set': {
+    channels: retailOnly,
+    form: 'customerAction',
+    ownerCalls: [
+      currentApplication,
+      paymentTermEntitlements,
+      `${customerContext}.change-retail-payment-term-preference`,
+    ],
+  },
 } as const satisfies Record<string, ChannelRouteDeclaration>;
 
 export type ChannelRouteKey = keyof typeof channelRoutes;
