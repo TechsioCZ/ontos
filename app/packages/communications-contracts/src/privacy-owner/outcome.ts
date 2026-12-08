@@ -636,6 +636,74 @@ export interface ExternalProcessingRelationship {
   readonly validUntilMillis?: number;
 }
 
+/**
+ * What a provider DOCUMENTS it can do about a Privacy request on its copies of messages (#1677, T2-4). Closed values only;
+ * none of them says that anything was deleted, restricted or proven:
+ * - `MANUAL_REQUEST_NO_PROOF_DOCUMENTED`: the provider documents a manual request (no API) to remove specific copies, and no
+ *   proof of the result for a single copy (Resend; see `docs/integrations/resend.md`, "Privacy requests at the provider");
+ * - `NONE_DOCUMENTED`: nothing is documented to Communications (another provider, a subprocessor behind the provider, or a
+ *   copy whose provider no stored fact names).
+ */
+export const ProviderMeasureCapabilitySchema = Schema.Literals([
+  'MANUAL_REQUEST_NO_PROOF_DOCUMENTED',
+  'NONE_DOCUMENTED',
+]);
+export type ProviderMeasureCapability = typeof ProviderMeasureCapabilitySchema.Type;
+
+/** The documented capability of each provider, by the provider part of its key (`<provider>:<account>:<environment>`). */
+const DOCUMENTED_PROVIDER_MEASURE_CAPABILITY: Readonly<Record<string, ProviderMeasureCapability>> = Object.freeze({
+  resend: 'MANUAL_REQUEST_NO_PROOF_DOCUMENTED',
+});
+
+/**
+ * The open obligation for the provider-side copies of one holder, handed to Privacy (AD-11). Privacy stays the process owner
+ * and records it through its own External Obligation Action; the Communications module (the D22 Messaging Adapter owner) is
+ * responsible for the provider-side request and its evidence. It is always OPEN here: Communications can neither execute
+ * nor prove a provider-side measure, so only Privacy's ledger, on an execution effect, ever closes it.
+ */
+export const ProviderSideObligationSchema = Schema.Struct({
+  nextStep: Schema.Literals([
+    'RESPONSIBLE_OWNER_ESTABLISHES_A_PROVIDER_PROCEDURE',
+    'RESPONSIBLE_OWNER_REQUESTS_THE_PROVIDER_MEASURE_MANUALLY',
+  ]),
+  processOwner: Schema.Literal('privacy.core'),
+  recordedThrough: Schema.Literal('privacy.core.record-external-obligation'),
+  requiredResult: Schema.Literal('PROVIDER_SIDE_COPY_MEASURE_EVIDENCED'),
+  responsibleOwner: Schema.Literal(COMMUNICATIONS_OWNER_CAPABILITY),
+  status: Schema.Literal('OPEN'),
+});
+export type ProviderSideObligation = typeof ProviderSideObligationSchema.Type;
+
+const providerSideObligationOf = (capability: ProviderMeasureCapability): ProviderSideObligation => ({
+  nextStep:
+    capability === 'MANUAL_REQUEST_NO_PROOF_DOCUMENTED'
+      ? 'RESPONSIBLE_OWNER_REQUESTS_THE_PROVIDER_MEASURE_MANUALLY'
+      : 'RESPONSIBLE_OWNER_ESTABLISHES_A_PROVIDER_PROCEDURE',
+  processOwner: 'privacy.core',
+  recordedThrough: 'privacy.core.record-external-obligation',
+  requiredResult: 'PROVIDER_SIDE_COPY_MEASURE_EVIDENCED',
+  responsibleOwner: COMMUNICATIONS_OWNER_CAPABILITY,
+  status: 'OPEN',
+});
+
+/** The provider part of a provider key; a key without one names no provider family. */
+const providerOf = (providerKey: string | undefined): string | undefined => {
+  const [provider] = providerKey?.split(':') ?? [];
+  return provider === undefined || provider === '' ? undefined : provider;
+};
+
+const capabilityOf = (providerKey: string | undefined): ProviderMeasureCapability => {
+  const provider = providerOf(providerKey);
+  return (provider === undefined ? undefined : DOCUMENTED_PROVIDER_MEASURE_CAPABILITY[provider]) ?? 'NONE_DOCUMENTED';
+};
+
+export const ExternalCopyRelationshipSchema = Schema.Literals([
+  'CURRENT_TRANSPORT',
+  'HISTORICAL_TRANSPORT',
+  'PRIOR_ACCOUNT_SAME_PROVIDER',
+  'PRIOR_PROVIDER',
+]);
+
 export interface ExternalCopyHolder {
   readonly accountRef?: string;
   readonly disclosures: readonly ExternalDisclosure[];
@@ -645,15 +713,21 @@ export interface ExternalCopyHolder {
   readonly holderRef: string;
   readonly lastObservedAt: DateTime.Utc;
   readonly processingRelationshipRef?: string;
+  /** What this holder documents it can do about a Privacy request on its copies; never a result. */
+  readonly providerMeasureCapability: ProviderMeasureCapability;
   /** A provider request is never evidence of provider-side disposition: that evidence is step 22's. */
   readonly providerSideDispositionEvidence: 'NOT_HELD_BY_COMMUNICATIONS';
+  /** The open obligation for this holder's copies, handed to Privacy with its responsible owner (AD-11). */
+  readonly providerSideObligation: ProviderSideObligation;
   /**
    * - `CURRENT_TRANSPORT`: the deployment SAID that this is the provider it uses now;
+   * - `PRIOR_ACCOUNT_SAME_PROVIDER`: it was handed messages under another account or environment of the provider the
+   *   deployment says is current: the route to that provider changed, the provider was not replaced (#1671);
    * - `PRIOR_PROVIDER`: it was handed messages and the deployment says a DIFFERENT provider is current now;
    * - `HISTORICAL_TRANSPORT`: it was handed messages and nobody told Communications which provider is current, so it
    *   claims neither. The latest fact is never taken for the current transport: it only says who was handed a message last.
    */
-  readonly relationship: 'CURRENT_TRANSPORT' | 'HISTORICAL_TRANSPORT' | 'PRIOR_PROVIDER';
+  readonly relationship: typeof ExternalCopyRelationshipSchema.Type;
   /** No authoritative Processing Relationship was supplied: who legally holds the copy is open. */
   readonly unresolvedHolder: boolean;
 }
@@ -704,7 +778,13 @@ const relationshipOf = (
   if (providerKey === undefined || currentProviderKey === undefined) {
     return 'HISTORICAL_TRANSPORT';
   }
-  return providerKey === currentProviderKey ? 'CURRENT_TRANSPORT' : 'PRIOR_PROVIDER';
+  if (providerKey === currentProviderKey) {
+    return 'CURRENT_TRANSPORT';
+  }
+  const provider = providerOf(providerKey);
+  return provider !== undefined && provider === providerOf(currentProviderKey)
+    ? 'PRIOR_ACCOUNT_SAME_PROVIDER'
+    : 'PRIOR_PROVIDER';
 };
 
 const byPreparation = (left: ExternalDisclosure, right: ExternalDisclosure): number =>
@@ -729,7 +809,9 @@ const holdersOfProvider = (
     firstObservedAt: DateTime.makeUnsafe(first),
     holderRef: `step-22-provider:${providerKey ?? 'unresolved'}`,
     lastObservedAt: DateTime.makeUnsafe(last),
+    providerMeasureCapability: capabilityOf(providerKey),
     providerSideDispositionEvidence: 'NOT_HELD_BY_COMMUNICATIONS',
+    providerSideObligation: providerSideObligationOf(capabilityOf(providerKey)),
     relationship: relationshipOf(providerKey, currentProviderKey),
   };
   if (accountRef !== undefined) {
@@ -761,8 +843,18 @@ const holdersOfProvider = (
       heldAt(relationship, millisOf(disclosure)) ? [{ ...disclosure, certainty: 'POSSIBLE' }] : [],
     );
     const applies = listed.length === 0 ? heldThroughout(relationship, first, last) : possible.length > 0;
+    // what the provider documents binds the provider only: nothing is documented for a processor behind it
     return subprocessor === true && applies
-      ? [{ ...held, disclosures: possible, processingRelationshipRef, unresolvedHolder: false }]
+      ? [
+          {
+            ...held,
+            disclosures: possible,
+            processingRelationshipRef,
+            providerMeasureCapability: 'NONE_DOCUMENTED',
+            providerSideObligation: providerSideObligationOf('NONE_DOCUMENTED'),
+            unresolvedHolder: false,
+          },
+        ]
       : [];
   });
   return [...directHolders, ...furtherHolders];

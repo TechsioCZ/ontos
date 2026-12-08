@@ -333,8 +333,18 @@ describe('Privacy owner inventory with Communications coverage', () => {
           firstObservedAt: DateTime.makeUnsafe('2026-11-01T00:00:00.000Z'),
           holderRef: 'step-22-provider:fixture',
           lastObservedAt: DateTime.makeUnsafe('2026-11-02T00:00:00.000Z'),
+          providerMeasureCapability: 'MANUAL_REQUEST_NO_PROOF_DOCUMENTED' as const,
           providerSideDispositionEvidence: 'NOT_HELD_BY_COMMUNICATIONS' as const,
-          relationship: 'HISTORICAL_TRANSPORT' as const,
+          // the open provider-side obligation reaches Privacy with its responsible owner (AD-11)
+          providerSideObligation: {
+            nextStep: 'RESPONSIBLE_OWNER_REQUESTS_THE_PROVIDER_MEASURE_MANUALLY' as const,
+            processOwner: 'privacy.core' as const,
+            recordedThrough: 'privacy.core.record-external-obligation' as const,
+            requiredResult: 'PROVIDER_SIDE_COPY_MEASURE_EVIDENCED' as const,
+            responsibleOwner: 'communications.core' as const,
+            status: 'OPEN' as const,
+          },
+          relationship: 'PRIOR_ACCOUNT_SAME_PROVIDER' as const,
           unresolvedHolder: true,
         };
         const configuration = [

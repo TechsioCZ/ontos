@@ -13,7 +13,12 @@ import {
   REQUIRED_INPUT_KEYS,
   scopePartRefs,
 } from '../privacy-owner/inventory.ts';
-import { ExternalDisclosureSchema } from '../privacy-owner/outcome.ts';
+import {
+  ExternalCopyRelationshipSchema,
+  ExternalDisclosureSchema,
+  ProviderMeasureCapabilitySchema,
+  ProviderSideObligationSchema,
+} from '../privacy-owner/outcome.ts';
 
 const LookupRefSchema = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1000), Schema.isTrimmed());
 const ResourceKeySchema = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200), Schema.isTrimmed()).pipe(
@@ -200,8 +205,12 @@ export const PrivacyOwnerCoverageResponseSchema = Schema.Struct({
       holderRef: Schema.String,
       lastObservedAt: Schema.DateTimeUtcFromString,
       processingRelationshipRef: Schema.optionalKey(Schema.String),
+      /** What the holder documents it can do about a Privacy request on its copies (#1677); never a result. */
+      providerMeasureCapability: ProviderMeasureCapabilitySchema,
       providerSideDispositionEvidence: Schema.Literal('NOT_HELD_BY_COMMUNICATIONS'),
-      relationship: Schema.Literals(['CURRENT_TRANSPORT', 'HISTORICAL_TRANSPORT', 'PRIOR_PROVIDER']),
+      /** The open obligation for the holder's copies, handed to Privacy with the Communications module as its owner. */
+      providerSideObligation: ProviderSideObligationSchema,
+      relationship: ExternalCopyRelationshipSchema,
       unresolvedHolder: Schema.optionalKey(Schema.Boolean),
     }),
   ),
