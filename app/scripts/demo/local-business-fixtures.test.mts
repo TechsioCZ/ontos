@@ -2,6 +2,7 @@ import { Effect, Exit } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { findBusinessFixture } from './local-business-fixtures.mts';
+import { localRootProjectSpecs, projectSpecs } from './seed-projects.mts';
 
 const viewing = 'R101 viewing';
 
@@ -23,3 +24,9 @@ it.effect('a duplicate or mismatched fixture key fails rather than overwriting o
     }
   }),
 );
+
+it('limits the local Projects scenario to the four original roots without changing the hierarchical seed', () => {
+  expect(localRootProjectSpecs.map(({ prefix }) => prefix)).toEqual(['REK', 'KAR', 'SKL', 'ESH']);
+  expect(localRootProjectSpecs.every(({ parent }) => parent === undefined)).toBe(true);
+  expect(projectSpecs.filter(({ parent }) => parent !== undefined)).toHaveLength(4);
+});

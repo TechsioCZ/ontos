@@ -5,7 +5,19 @@ import {
   NoticeVersionsRequestSchema,
   NoticeVersionsResponseSchema,
 } from '@app/privacy/api';
-import { Config, ConfigProvider, Console, DateTime, Effect, Exit, FileSystem, Layer, Redacted, Schema } from 'effect';
+import {
+  Config,
+  ConfigProvider,
+  Console,
+  DateTime,
+  Effect,
+  Exit,
+  FileSystem,
+  Layer,
+  Redacted,
+  Result,
+  Schema,
+} from 'effect';
 import { Command, Flag } from 'effect/cli';
 import { FetchHttpClient } from 'effect/http';
 import { fileURLToPath } from 'node:url';
@@ -16,6 +28,10 @@ import {
   ApplyCommandResultSchema as ActivityResult,
 } from '../../verticals/crm-activities/shared/actions/apply-command.ts';
 import { RecordsResponseSchema as Activities } from '../../verticals/crm-activities/shared/apis/records.ts';
+import {
+  RecordsRequestSchema as FacilityRequest,
+  RecordsResponseSchema as FacilityRecords,
+} from '../../verticals/facility-operations/shared/apis/records.ts';
 import { ApplyCommandPayloadSchema as MetricPayload } from '../../verticals/sales-insights/shared/actions/apply-command.ts';
 import { RecordsResponseSchema as Metrics } from '../../verticals/sales-insights/shared/apis/records.ts';
 import { resetChildEnvironment, resetEnvironment } from '../siampark/reset-configuration.mts';
@@ -26,7 +42,7 @@ import { existingSeedCustomer, seedCustomerList } from './rental-seed-customer.m
 import { seedCheckpointDirectory, seedWriteCheckpoint } from './seed-checkpoint.mts';
 import { connectSeedClient, DemoSeedError, ownerAction } from './seed-client.mts';
 import type { SeedClient } from './seed-client.mts';
-import { seedProjects } from './seed-projects.mts';
+import { localRootProjectSpecs, seedProjects } from './seed-projects.mts';
 import { seedSiamparkCaseRecords } from './seed-siampark-cases.mts';
 import { seedFacilityOperations } from './seed-siampark-ops.mts';
 
@@ -170,6 +186,43 @@ const seedMetric = Effect.fn('LocalBusinessFixtures.metric')(function* seedMetri
   return yield* Console.log(`Sales Insights: R101 metric verified; ${records.indicators.open} open in Nájempark.`);
 });
 
+const verifyFacility = Effect.fn('LocalBusinessFixtures.facility')(function* verifyFacility(client: SeedClient) {
+  const { agendas } = yield* client.call('facility-operations', '/reads/records', FacilityRequest, {}, FacilityRecords);
+  const counts = {
+    agenda: agendas.agenda?.state.events.length ?? 0,
+    assets: agendas.assets?.state.assets.length ?? 0,
+    documents: agendas.documents?.state.documents.length ?? 0,
+    meters: agendas.meters?.state.meters.length ?? 0,
+    purchasing: agendas.purchasing?.state.items.length ?? 0,
+    security: agendas.security?.state.devices.length ?? 0,
+  };
+  const entries = Object.entries(counts);
+  const missing = entries.filter(([, count]) => count === 0).map(([agenda]) => agenda);
+  if (missing.length > 0) {
+    return yield* fail(`Facility owner readback has no records for: ${missing.join(', ')}.`);
+  }
+  const summary = entries.map(([agenda, count]) => `${agenda} ${count}`).join(', ');
+  return yield* Console.log(`Facility Operations: ${summary}.`);
+});
+
+const describeFailure = (failure: { readonly _tag: string }) =>
+  Schema.is(DemoSeedError)(failure)
+    ? failure.reason
+        .split(/(?<status>: HTTP \d+)/u)
+        .slice(0, 2)
+        .join('')
+    : `Local business fixtures stopped (${failure._tag}).`;
+
+const ownerStep = <E extends { readonly _tag: string }, R>(name: string, run: Effect.Effect<void, E, R>) =>
+  Effect.gen(function* runOwnerStep() {
+    const checked = yield* Effect.result(run);
+    if (Result.isFailure(checked)) {
+      yield* Console.error(`${name}: ${describeFailure(checked.failure)}`);
+      return [name];
+    }
+    return [];
+  });
+
 const main = (apply: boolean) =>
   Effect.gen(function* runBusinessFixtures() {
     if (!apply) {
@@ -191,29 +244,53 @@ const main = (apply: boolean) =>
       target,
       `.scratch/local-business-fixtures/${environment.ONTOS_DEMO_DATABASE_NAME}`,
     );
-    const operator = yield* Effect.acquireRelease(
-      connectSeedClient(target, localOperatorEmail, password, seedWriteCheckpoint(fs, `${directory}/operator`)),
-      (session) => Effect.ignore(session.signOut),
-    );
-    const management = yield* Effect.acquireRelease(
-      connectSeedClient(target, managementEmail, password, seedWriteCheckpoint(fs, directory)),
-      (session) => Effect.ignore(session.signOut),
-    );
-    yield* seedProjects(shellOrigin, localOperatorEmail, password, true);
-    yield* seedFacilityOperations(environment, { missingOnly: true, salesDemo: true, validateOnly: false });
-    yield* seedNotice(operator);
-    const cases = yield* seedSiamparkCaseRecords(
-      management,
-      target,
-      {
-        external: demoId('workforce.employee', 'siampark-external'),
-        management: demoId('workforce.employee', 'siampark-management'),
-      },
-      directory,
-    );
-    yield* Console.log(`Nájempark: reviewed rental opportunities verified (${cases.items.length} total).`);
-    yield* seedActivities(management);
-    return yield* seedMetric(operator);
+    const session = (email: string, checkpoint: string) =>
+      Effect.acquireRelease(connectSeedClient(target, email, password, seedWriteCheckpoint(fs, checkpoint)), (client) =>
+        Effect.ignore(client.signOut),
+      );
+    const operator = session(localOperatorEmail, `${directory}/operator`);
+    const management = session(managementEmail, directory);
+    const steps = [
+      ownerStep(
+        'Projects (roots only)',
+        Effect.scoped(seedProjects(shellOrigin, localOperatorEmail, password, true, localRootProjectSpecs)),
+      ),
+      ownerStep(
+        'Facility Operations',
+        seedFacilityOperations(environment, { missingOnly: true, salesDemo: true, validateOnly: false }).pipe(
+          Effect.andThen(Effect.scoped(management.pipe(Effect.flatMap(verifyFacility)))),
+        ),
+      ),
+      ownerStep('Privacy', Effect.scoped(operator.pipe(Effect.flatMap(seedNotice)))),
+      ownerStep(
+        'Rental cases',
+        Effect.scoped(
+          management.pipe(
+            Effect.flatMap((client) =>
+              seedSiamparkCaseRecords(
+                client,
+                target,
+                {
+                  external: demoId('workforce.employee', 'siampark-external'),
+                  management: demoId('workforce.employee', 'siampark-management'),
+                },
+                directory,
+              ),
+            ),
+            Effect.flatMap(({ items }) =>
+              Console.log(`Nájempark: reviewed rental opportunities verified (${items.length} total).`),
+            ),
+          ),
+        ),
+      ),
+      ownerStep('CRM Activities', Effect.scoped(management.pipe(Effect.flatMap(seedActivities)))),
+      ownerStep('Sales Insights', Effect.scoped(operator.pipe(Effect.flatMap(seedMetric)))),
+    ];
+    const blocked = (yield* Effect.all(steps)).flat();
+    if (blocked.length > 0) {
+      return yield* fail(`Business fixtures blocked: ${blocked.join(', ')}.`);
+    }
+    return yield* Effect.void;
   });
 
 if (import.meta.main) {
@@ -221,22 +298,17 @@ if (import.meta.main) {
     'local-business-fixtures',
     { apply: Flag.Boolean('apply').pipe(Flag.withDefault(false)) },
     ({ apply }) => main(apply),
+  ).pipe(
+    Command.withDescription(
+      'Seed the local business demo. Projects are root-only: nested creates remain blocked by the Projects destination-authority HTTP 503.',
+    ),
   );
   const exit = await Effect.runPromiseExit(
     Command.run(command, { version: '1.0.0' }).pipe(
       Effect.scoped,
       Effect.provideService(FetchHttpClient.RequestInit, { redirect: 'error' }),
       Effect.provide(Layer.mergeAll(NodeServices.layer, FetchHttpClient.layer)),
-      Effect.tapError((failure) =>
-        Console.error(
-          Schema.is(DemoSeedError)(failure)
-            ? failure.reason
-                .split(/(?<status>: HTTP \d+)/u)
-                .slice(0, 2)
-                .join('')
-            : `Local business fixtures stopped (${failure._tag}).`,
-        ),
-      ),
+      Effect.tapError((failure) => Console.error(describeFailure(failure))),
     ),
   );
   process.exitCode = Exit.isFailure(exit) ? 1 : 0;
