@@ -19,13 +19,14 @@ configuration name. The document holds `GET /storefront/v1/context`; the anonymo
 by use key, a Product's and a Variant's text, the list of uses and the change feed); and `GET /storefront/v1/me`. For a
 signed-in Retail customer it holds profile and saved address reads and changes, the display price read, the payment
 term read and the payment term preference clear. For a signed-in B2B representative it holds the Counterparty
-profile, shared address book, access list, grant and revocation, the payment term read and an invitation revoke.
+profile, shared address book, access list, grant and revocation, the payment term read, and an invitation's create,
+new delivery and revoke (create and delivery since 8 December 2026).
 
 The rework removed the three `change-resolutions` routes: a client that lost an answer repeats the change with the
 same `Idempotency-Key`
-([design](../../architecture/COMMERCE_STOREFRONT_API.md#repeating-a-change)). Six designed operations are not
-published, and nothing serves them: invitation create, its deliveries, invitation acceptance, the payment term
-preference change, and the Consent read and change (#326, #1405, #332). The
+([design](../../architecture/COMMERCE_STOREFRONT_API.md#repeating-a-change)). Four designed operations are not
+published, and nothing serves them: invitation acceptance, the payment term preference change, and the Consent read
+and change (#326, #332). The
 [consumer reference](../../architecture/COMMERCE_STOREFRONT_API_CONSUMER.md) states the context and owners of each
 route, caching, diagnostic records, access, retention and limits, and what each unpublished operation waits on.
 Mechanics: [Commerce Storefront API](../../architecture/COMMERCE_STOREFRONT_API.md); decisions:
@@ -144,8 +145,9 @@ and [Deployment](../../architecture/DEPLOYMENT.md). An operator must, before fir
    `ONTOS_STOREFRONT_CURSOR_KEY`. A route without its key answers 503 `STOREFRONT_CONFIGURATION_UNAVAILABLE`, and no
    other route is affected. The REST rework adds `products.price` (`maxOwnerAttempts` at least 6),
    `products.availability` (at least 5), `contents.read`, `contents.list` and `contents.changes` (at least 4),
-   `contents.product-read` and `contents.variant-read` (at least 6), `counterparty-invitation.revoke` (at least 2)
-   and `retail-payment-term-preference.clear` (at least 3), and drops the three `change-resolution` keys.
+   `contents.product-read` and `contents.variant-read` (at least 6), `counterparty-invitation.create`,
+   `counterparty-invitation.deliver` and `counterparty-invitation.revoke` (at least 2 each) and
+   `retail-payment-term-preference.clear` (at least 3), and drops the three `change-resolution` keys.
    `products.list` needs at least 49, and its deadline also bounds its candidate scan
    ([runbook](../../../../docs/runbooks/commerce-storefront-client-credentials.md#deployment-configuration-commerce-storefront-api-edge)).
    A Tenant that already has the Retail or Counterparty portal role adopts the change lookup capability into it
@@ -161,7 +163,12 @@ and [Deployment](../../architecture/DEPLOYMENT.md). An operator must, before fir
    `commerce.storefront-registry`, `commerce.market-catalog`, `commerce.catalog` and
    `commerce.assortment` active, and visibility rules with at least one `ALLOW`; D24 delivers no
    way for staff to publish them ([runbook](../../../../docs/runbooks/commerce-storefront-client-credentials.md#visibility-rules)).
-7. Limit requests without a valid token at the ingress, verify the trusted proxy hop count, size
+7. For invitation create and delivery: set Customer Context's `COMMERCE_INVITATION_PROOF_SEAL_KEY`, and per Tenant
+   grant `delegation-revalidate` for the `party-registry` destination, naming no source (ADR-0035 amendment of
+   8 December 2026). Without the grant Shell refuses the relay and Customer Context cannot ask Party Registry, so a
+   create or delivery is expected to answer 503 `ACTION_SERVICE_UNAVAILABLE`; that case is not composed. Nothing
+   sends the message until Communications and its worker run (#1405).
+8. Limit requests without a valid token at the ingress, verify the trusted proxy hop count, size
    `ONTOS_STOREFRONT_REQUEST_RATE_PER_CLIENT` and `ONTOS_STOREFRONT_MAX_IN_FLIGHT_PER_CLIENT` for the
    number of edge instances, and replace placeholder limits with measured values.
 

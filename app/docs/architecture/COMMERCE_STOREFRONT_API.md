@@ -12,8 +12,8 @@ the anonymous [Content reads](#content), and for a signed-in Retail customer
 [`GET /storefront/v1/me`](#signed-in-customers-profiles), the profile, saved address reads and the seven saved
 address changes under `/storefront/v1/retail-profiles/{profileId}`, its price, payment terms and the clear of its
 payment term preference, and for a signed-in Counterparty representative
-[the same under `/storefront/v1/counterparties/{counterpartyId}`](#counterparty-routes), with access grants, the
-revoke of an invitation and [payment terms](#payment-terms). The statement of them is the HttpApi definition
+[the same under `/storefront/v1/counterparties/{counterpartyId}`](#counterparty-routes), with access grants,
+[invitations](#counterparty-invitations) (create, a new delivery and revoke) and [payment terms](#payment-terms). The statement of them is the HttpApi definition
 `packages/commerce-storefront-api-contracts/src/storefront-api.ts` ([definition seam](#definition-seam)); what a
 storefront backend needs is in
 [Commerce Storefront API for storefront backends](./COMMERCE_STOREFRONT_API_CONSUMER.md).
@@ -132,7 +132,8 @@ _Implemented_ for every published route.
   body, also for a resource that is already gone, so a repeat never reads as a failure.
 - **Revisions.** A read of a versioned resource (a profile, a saved address, the default addresses) answers
   `ETag`, one strong tag holding the owner's revision in quotes, for example `"3"`. A `PATCH`, `PUT` or `DELETE`
-  of a versioned resource, and the clear of a payment term preference and the revoke of an invitation, need
+  of a versioned resource, and the clear of a payment term preference and a new delivery or the revoke of an
+  invitation, need
   `If-Match` with that tag: without it the edge answers `428` `ACTION_REVISION_REQUIRED` before any owner is asked;
   a weak tag, a list or `*` is `400` `REQUEST_INVALID`; an owner revision other than the stated one is `412`
   `ACTION_REVISION_CONFLICT`. A changed versioned resource answers its new `ETag`. Lists, `me` and the context
@@ -490,6 +491,8 @@ Under `/storefront/v1/counterparties/{counterpartyId}`, with `{p}` for `profiles
 | `GET access-grants`                                              | `counterparty-commerce-access-list`     | `counterparty.access.read`         |
 | `POST access-grants`                                             | `grant-counterparty-commerce-access`    | `counterparty.access.manage`       |
 | `DELETE access-grants/{grantId}`                                 | `revoke-counterparty-commerce-access`   | `counterparty.access.manage`       |
+| `POST invitations`                                               | `create-counterparty-access-invitation` | `counterparty.access.manage`       |
+| `POST invitations/{invitationId}/deliveries?scope=`              | `resend-counterparty-access-invitation` | `counterparty.access.manage`       |
 | `DELETE invitations/{invitationId}?scope=`                       | `revoke-counterparty-access-invitation` | `counterparty.access.manage`       |
 
 - The owner checks that `{profileId}` is the purchasing profile of `{counterpartyId}`.
@@ -511,19 +514,41 @@ Under `/storefront/v1/counterparties/{counterpartyId}`, with `{p}` for `profiles
   owner's `LAST_ADMIN_PROTECTED` is `403` `ACTION_PERMISSION_DENIED` and `SCOPE_MISMATCH` `404`
   `CUSTOMER_DATA_NOT_FOUND`; neither changes anything.
 - `principalId` of a new colleague has no source here: it comes from the access list or from
-  outside. Inviting someone is [not published](#counterparty-invitations).
+  outside. A person who has no Principal yet is [invited](#counterparty-invitations).
 
 #### Counterparty invitations
 
-_Implemented_: revoking a pending invitation, `DELETE invitations/{invitationId}?scope=COUNTERPARTY|STOREFRONT`
-with `If-Match`, is one owner Action (`revoke-counterparty-access-invitation`) sent as the customer. Customer
-Context decides whether the customer may administer the Counterparty in that scope; an invitation already revoked
-answers `204`, a claimed or expired one is refused. No lookup covers invitations, so the owner Action answers a
-repeat itself ([Repeating a change](#repeating-a-change)).
+_Implemented_: inviting a person, sending the invitation again and revoking it (#326, #1405). Each is one owner
+Action sent as the customer, and Customer Context decides whether the customer may administer the Counterparty in
+that scope and delegate the permissions.
 
-Not published: create, resend and acceptance. Creating and resending need a Shell pair from Customer Context to
-Party Registry that does not exist (an ADR-0035 amendment and a security review), and no owner Action redeems a
-claim proof for a signed-in customer (#326, #1405).
+- **Create.** `POST invitations` takes `{ "contactPoint": { "contactPointId", "revision" }, "expiresAt",
+  "permissions", "scope" }` and an edge-fixed reason. The edge states the one delivery the owner supports,
+  `VERIFIED_CONTACT_POINT` to that Contact Point revision, and the expiry as the owner's canonical instant; a date
+  that does not exist is `400` `REQUEST_INVALID` before any owner is asked. Customer Context asks Party Registry, as
+  the customer, whether the contact belongs to the Counterparty's company
+  ([delegation](#delegating-a-signed-in-customer)). A contact it does not tie, or one that is not a Current e-mail
+  revision, is `422` `ACTION_INVALID_INPUT`, the same answer whatever the reason. A create answers `201` with
+  `Location` (the invitation's path), `ETag` and `{ "invitation", "notices", "outcome" }`, `outcome` being the
+  owner's `CREATED` or `ALREADY_PENDING`.
+- **A new delivery.** `POST invitations/{invitationId}/deliveries?scope=COUNTERPARTY|STOREFRONT` with `If-Match`
+  and no body sends the invitation again, with a new secret, to the stored contact, which Party Registry is asked
+  about again. It answers `201` with the invitation's new `ETag` and `outcome` `RESENT` or `ALREADY_SENT`. A delivery
+  has no address of its own, so `Location` names the invitation.
+- **Revoke.** `DELETE invitations/{invitationId}?scope=COUNTERPARTY|STOREFRONT` with `If-Match` answers `204`, also
+  for an invitation already revoked; a claimed or expired one is refused. An invitation that the administered
+  Counterparty does not have is `422` `ACTION_INVALID_INPUT`; one of a Counterparty that the customer does not
+  administer is `403` `ACTION_PERMISSION_DENIED`.
+- **What is answered.** `{ "invitationId", "permissions", "scope", "state", "revision", "createdAt", "expiresAt" }`.
+  The claim proof, the delivery reference, the inviter and the reason stay with the owner.
+- **Delivery is unconfirmed.** Whether a message was delivered comes only from the owner, and no owner read says so
+  yet, so every create and delivery answer carries the notice `INVITATION_DELIVERY_UNCONFIRMED`.
+- **Repeats.** No lookup covers invitations, so the owner Action answers a repeat itself
+  ([Repeating a change](#repeating-a-change)): the same key and body answer the stored result again, without
+  `Idempotent-Replayed`, and another body is `422` `ACTION_IDEMPOTENCY_CONFLICT`.
+- **Contact Point ids** have no source here: no storefront route publishes them, so they come from outside.
+
+Not published: acceptance. No owner Action redeems a claim proof for a signed-in customer.
 
 ### Payment terms
 
@@ -557,8 +582,8 @@ pair to Payment Term Catalog to verify the term.
 ### Delegating a signed-in customer
 
 _Implemented in Shell, dormant_ ([ADR-0035](../../../docs/adr/0035-delegation-for-signed-in-shop-customers.md)).
-No deployment grants it. Its only published user is the signed-in [price](#price). The ADR is proposed: a
-Product Owner security review of this relay is required before it is released.
+No deployment grants it. Its published users are the signed-in [price](#price) and the
+[invitation](#counterparty-invitations) create and new delivery. No person has security-reviewed either relay.
 
 An owner that calls another owner while serving a customer relays the customer assertion through
 `POST /auth/delegated/gateway-context`. For a Commerce-namespace session subject, `Assertion` only,
@@ -567,11 +592,15 @@ Shell (`api/auth/gateway-delegation-external-session.ts`) requires, in this orde
 1. The caller's own version 2 assertion with no `act`, `authMethod: session`, a Commerce session
    reference, no impersonator, `legalEntityId` and `trustedStorefrontId`, and `legalEntityScope:
    "subject"`.
-2. A reviewed pair: for a [display price](#price), `pricing` to `commerce-customer-context`, `catalog` or
-   `commerce-market-catalog`, in the admitted release. No other pair exists.
+2. A reviewed pair, in the admitted release: for a [display price](#price), `pricing` to
+   `commerce-customer-context`, `catalog` or `commerce-market-catalog`; for an [invitation](#counterparty-invitations)'s
+   contact, `commerce-customer-context` to `party-registry` (ADR-0035 amendment of 8 December 2026). No other pair
+   exists.
 3. Exactly one `delegation-revalidate` grant for that Tenant with `targetAudience` equal to the
-   destination, naming `sourceAudience: "pricing"`; a grant that names no source admits no relay
-   ([operator step](../../../docs/runbooks/commerce-storefront-client-credentials.md#display-price-pricing-to-customer-context-catalog-and-market-catalog)).
+   destination. Pricing's pairs need it to name `sourceAudience: "pricing"`, and a grant that names no source admits
+   no Pricing relay
+   ([operator step](../../../docs/runbooks/commerce-storefront-client-credentials.md#display-price-pricing-to-customer-context-catalog-and-market-catalog));
+   the Party Registry pair needs one that names no source.
 4. The trusted Storefront still Current for the company: client binding, workload binding, company,
    edge module, an active key binding of its Principal, and its `gateway-context` grant for the
    calling module.

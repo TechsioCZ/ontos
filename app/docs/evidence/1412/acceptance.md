@@ -33,8 +33,10 @@ re-grade, and none is made. What the rework changes in the evidence:
 | The five Content reads are published; four are composed (content suite), the Variant's text read is not. RD-07 stays BLOCKED on its owner issues until a re-grade.                                                                                                                                                                   | RD-03, RD-07    |
 | Invitation revoke is published and composed only as refusals: no invitation can be created on this path (Party Registry). Create, deliveries and acceptance are not published. ACT-06 stays BLOCKED.                                                                                                                                 | ACT-06          |
 | The payment term preference clear is published and composed for a profile without a preference and for another profile. The preference change and both Consent operations are not published. ACT-02 stays BLOCKED.                                                                                                                   | ACT-02          |
+| 8 December 2026: invitation create and new delivery are published, and create, a new delivery and a successful revoke are composed with Party Registry running (invitations suite). No owner read confirms a delivery, and acceptance is not published. ACT-06 stays BLOCKED.                                                        | ACT-06          |
 
-Run output of the rework: [run output of 7 December 2026](run-output/2026-12-07.md). The dated sections and matrix
+Run output of the rework: [run output of 7 December 2026](run-output/2026-12-07.md) and, for the invitation create
+and new delivery, [run output of 8 December 2026](run-output/2026-12-08-invitations.md). The dated sections and matrix
 cells below describe the tree they name.
 
 ### Status changes in this re-grade
