@@ -26,5 +26,5 @@ if [ -d "$PID_DIR" ]; then
 fi
 
 if [ "${1:-}" = "--containers" ]; then
-  docker --context orbstack compose -f "$APP/docker-compose.yml" -f "$APP/scripts/demo/compose.demo.yml" stop
+  docker compose -f "$APP/docker-compose.yml" -f "$APP/scripts/demo/compose.demo.yml" stop
 fi

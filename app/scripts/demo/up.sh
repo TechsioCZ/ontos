@@ -10,9 +10,6 @@
 #
 # Re-running stops the previous demo processes first. Logs: app/.scratch/demo-logs/*.log.
 set -euo pipefail
-# Demo builds skip the build-time type checker (lint suggestions in tests would fail them); typecheck per package.
-export DEMO_DISABLE_TS_CHECKER="${DEMO_DISABLE_TS_CHECKER:-1}"
-export TMPDIR="${TMPDIR:-/Volumes/TraceDecayKingston/techsio-demo/tmp}"
 export pnpm_config_verify_deps_before_run=false
 
 APP="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -25,14 +22,13 @@ LOG_DIR="$SCRATCH/demo-logs"
 PID_DIR="$SCRATCH/demo-pids"
 STAMP_DIR="$SCRATCH/demo-build"
 STUB_DIR="$SCRATCH/demo-bin"
-# Not Nájempark's 3031: on the demo machine launchd still owns 3031 for the old Nájempark composition service.
 COMPOSITION_PORT="${DEMO_COMPOSITION_PORT:-3041}"
 export ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL="http://127.0.0.1:$COMPOSITION_PORT/active"
 SHELL_PORT=3020
 BUILD_JOBS="${DEMO_BUILD_JOBS:-2}"
 [[ "$BUILD_JOBS" =~ ^[1-9][0-9]*$ ]] || { echo "DEMO_BUILD_JOBS must be a positive integer" >&2; exit 1; }
-DOCKER=(docker --context orbstack)
-COMPOSE=("${DOCKER[@]}" compose -f docker-compose.yml -f scripts/demo/compose.demo.yml)
+# Docker selects its current context (or the caller's DOCKER_CONTEXT / DOCKER_HOST).
+COMPOSE=(docker compose -f docker-compose.yml -f scripts/demo/compose.demo.yml)
 mkdir -p "$LOG_DIR" "$PID_DIR" "$STAMP_DIR" "$STUB_DIR"
 # The composition publisher retains native legacy completion evidence for every authority transition.
 export ONTOS_LEGACY_COMPLETION_EVIDENCE_DIRECTORY="$SCRATCH/legacy-completion-evidence"
@@ -91,7 +87,13 @@ chmod +x "$STUB_DIR/git"
 NO_GIT=(env "PATH=$STUB_DIR:$PATH")
 
 port_of() { # topology manifest port for a vertical id
-  node -e 'const t=require(process.argv[1]);const v=t.verticals.find((x)=>x.id===process.argv[2]);if(!v){process.exit(3)}console.log(new URL(v.moduleFederation.manifestUrl).port)' \
+  # API-only owners still belong in the composition; they have no frontend federation manifest.
+  "${WITH_ENV[@]}" node -e '
+    const t = require(process.argv[1]);
+    const v = t.verticals.find((x) => x.id === process.argv[2]);
+    if (!v) process.exit(3);
+    console.log(new URL(v.backendFederation.executionSurfaces.node.manifestUrl).port);
+  ' \
     "$APP/topology/reference-topology.json" "$1"
 }
 dir_of() { [ "$1" = shell-super-app ] && echo apps/shell-super-app || echo "verticals/$1"; }
@@ -126,14 +128,13 @@ if [ ! -f .env ]; then
     -e "s#^COMMERCE_PORTAL_AUTH_SECRET=.*#COMMERCE_PORTAL_AUTH_SECRET=$(openssl rand -hex 32)#" \
     -e 's#^COMMERCE_PORTAL_AUTH_TRUSTED_ORIGINS=.*#COMMERCE_PORTAL_AUTH_TRUSTED_ORIGINS=http://localhost:3020,http://127.0.0.1:3070#' \
     -e '/^COMMERCE_CORE_IDENTITY_/d' .env.example >.env
-  printf '\nULTRAMODERN_DEPLOYMENT_ENVIRONMENT=development\n' >>.env
   chmod 600 .env
 fi
 step env-local-ensure pnpm_ env:local:ensure
-step spicedb-tls pnpm_ spicedb:tls:local
 load_env
+step demo-reset-validate pnpm_ demo:reset --validate-only
 
-# 2. Containers (OrbStack). Isolated project/volume: ontos-demo-db + ontos-demo-spicedb on 5433/50051/8443, ontos-demo-mailpit on 1025/8025, ontos-demo-mailpit-test (test/QA recipients) on 1026/8026.
+# 2. Containers. Isolated project/volume: ontos-demo-db + ontos-demo-spicedb on 5433/50051/8443, ontos-demo-mailpit on 1025/8025, ontos-demo-mailpit-test (test/QA recipients) on 1026/8026.
 step containers "${COMPOSE[@]}" up -d --wait
 
 # 3. Schema, base context, Nájempark baseline, authorization. SpiceDB is in-memory: grants are re-written
@@ -144,7 +145,7 @@ if [ "${DEMO_RESET:-1}" != 0 ]; then
   step demo-reset pnpm_ demo:reset
 fi
 # 4. Native development builds, only when missing, stale, or forced.
-SHARED_SOURCE_DIGEST="$(node "$APP/scripts/demo/shared-build-source-digest.mts")"
+SHARED_SOURCE_DIGEST="$("${WITH_ENV[@]}" node "$APP/scripts/demo/shared-build-source-digest.mts")"
 needs_build() {
   local id="$1" dir stamp
   dir="$(dir_of "$id")"
@@ -158,12 +159,12 @@ needs_build() {
   [ -n "$(find "$dir" packages pnpm-lock.yaml -newer "$stamp" -type f \
     -not -path '*/node_modules/*' -not -path '*/dist/*' -not -path '*/.dev-public/*' \
     -not -path '*/cloudflare-dist/*' -not -path '*/.output/*' -not -path '*/.modern/*' \
+    -not -path '*/.modern-js/*' -not -name '.tsgo.*.resolved.json' \
     -not -path '*/tsconfig.tsbuildinfo' -print -quit 2>/dev/null)" ]
 }
-# The package `build` script minus its trailing `modern deploy` step: deploy emits a promotable release
-# envelope, which a "workspace" build cannot produce, and `modern serve` only needs dist/.
+# Use the package build up to deployment. The local server needs dist/, not the release envelope or packaging.
 build_script() {
-  node -e 'const s=require(process.argv[1]).scripts.build;const c=s.replace(/ && modern deploy --skip-build --deploy-target node$/u,"");if(c===s){process.exit(3)}console.log(c)' \
+  "${WITH_ENV[@]}" node -e 'const s=require(process.argv[1]).scripts.build;const c=s.replace(/ && (?:modern|ultramodern) deploy --skip-build --deploy-target node(?: && .*)?$/u,"");if(c===s){process.exit(3)}console.log(c)' \
     "$APP/$(dir_of "$1")/package.json"
 }
 build_pids=()
@@ -176,7 +177,7 @@ for id in "${APPS[@]}"; do
     say "building $id (log: $LOG_DIR/build-$id.log)"
     touch "$STAMP_DIR/$id.building"
     ("${NO_GIT[@]}" "${WITH_ENV[@]}" pnpm --dir "$(dir_of "$id")" exec sh -c "$script" >"$LOG_DIR/build-$id.log" 2>&1 &&
-      [ "$(node "$APP/scripts/demo/shared-build-source-digest.mts")" = "$SHARED_SOURCE_DIGEST" ] &&
+      [ "$("${WITH_ENV[@]}" node "$APP/scripts/demo/shared-build-source-digest.mts")" = "$SHARED_SOURCE_DIGEST" ] &&
       printf '%s\n' "$SHARED_SOURCE_DIGEST" >"$(dir_of "$id")/dist/.ontos-shared-source-digest" &&
       mv "$STAMP_DIR/$id.building" "$STAMP_DIR/$id.stamp") &
     build_pids+=($!)
@@ -187,8 +188,8 @@ failed=()
 for i in "${!build_pids[@]}"; do
   wait "${build_pids[$i]}" || failed+=("${build_ids[$i]}")
 done
-for id in "${failed[@]}"; do
-  tail -15 "$LOG_DIR/build-$id.log" >&2
+for i in "${!failed[@]}"; do
+  tail -15 "$LOG_DIR/build-${failed[$i]}.log" >&2
 done
 [ ${#failed[@]} -eq 0 ] || die "build failed: ${failed[*]} (logs: $LOG_DIR/build-<id>.log)"
 
@@ -197,7 +198,7 @@ done
 #     for that module's build and the composition revision. The keys stay in this shell's memory (never exported) and
 #     reach each process only on its private channel, file descriptor 3: a private FIFO for a calling module's server,
 #     a pipe for the Outbox host. No key is ever in an environment variable, an argument or a file.
-MODULE_CALLERS=" $(node -e 'import("./scripts/zerops/module-credentials.mts").then((m) => console.log(m.MODULE_CREDENTIAL_CALLERS.join(" ")))') "
+MODULE_CALLERS=" $("${WITH_ENV[@]}" node -e 'import("./scripts/zerops/module-credentials.mts").then((m) => console.log(m.MODULE_CREDENTIAL_CALLERS.join(" ")))') "
 # shellcheck source=module-credential-channels.sh
 . "$APP/scripts/demo/module-credential-channels.sh"
 is_caller() { case "$MODULE_CALLERS" in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
@@ -221,7 +222,7 @@ start() { # start <name> <command...>
 start_module() { # start_module <app-id> <directory>: a module's own server; a calling module holds only its own key
   if is_caller "$1"; then
     # Its API bundle carries its own credential store copy; expose that copy's claim for serve-module (idempotent).
-    node scripts/zerops/hosted-credential-claim-cli.mts expose "$2" >/dev/null || die "credential claim of $1 not exposable"
+    "${WITH_ENV[@]}" node scripts/zerops/hosted-credential-claim-cli.mts expose "$2" >/dev/null || die "credential claim of $1 not exposable"
     # The server keeps its channel open (read-write, so it never sees an end); hand_over fills it later.
     channel_open "$1"
     ONTOS_MODULE_CREDENTIAL_HANDOVER=fd3 start "$1" "${WITH_ENV[@]}" node scripts/demo/serve-module.mts "$1" "$2" \
@@ -318,9 +319,10 @@ MODULE_CREDENTIALS="$(ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL="http://127.0.0.1
 for id in "${VERTICALS[@]}"; do
   if is_caller "$id"; then hand_over_credential "$id" || true; fi
 done
-# The access catalog release activation the stage migrator runs: "Plný přístup" follows the workspace catalog and
-# every other role gets Novinky (scripts/activate-access-catalog-release.mts).
-step access-release "${WITH_ENV[@]}" node scripts/activate-access-catalog-release.mts
+if [ "${DEMO_RESET:-1}" = 0 ]; then
+  # The reset command activates this release before seeding. On a restart, activate it here instead.
+  step access-release "${WITH_ENV[@]}" node scripts/activate-access-catalog-release.mts
+fi
 # People administration (Lidé a role): company administrators may run core.identity.manage-demo-account.
 step accounts-admin-grants "${WITH_ENV[@]}" node scripts/demo/accounts-admin-grants.mts
 step demo-seed-work-people "${WITH_ENV[@]}" node scripts/demo/seed-work-people.mts
@@ -333,7 +335,7 @@ step ai-profiles env ONTOS_AGENT_SETUP_EMAIL=obchod@demo.ontos \
   "ONTOS_AGENT_SETUP_PASSWORD=${ONTOS_DEMO_PASSWORD:-password1234}" \
   "${WITH_ENV[@]}" node scripts/demo/ai-profiles.mts --mode apply
 # Agentní entity: one presentable agent per company through the shell's admin endpoint (idempotent by name).
-step seed-agent-entities env "ONTOS_DEMO_SEED_URL=http://localhost:$SHELL_PORT" node scripts/demo/seed-agent-entities.mts
+step seed-agent-entities env "ONTOS_DEMO_SEED_URL=http://localhost:$SHELL_PORT" "${WITH_ENV[@]}" node scripts/demo/seed-agent-entities.mts
 # Native human-oversight intent only. Roles and current connection consent are separate prerequisites for MCP.
 step agent-operators env ONTOS_AGENT_SETUP_EMAIL=obchod@demo.ontos \
   "ONTOS_AGENT_SETUP_PASSWORD=${ONTOS_DEMO_PASSWORD:-password1234}" \
@@ -380,10 +382,10 @@ if [ "${DEMO_RESET:-1}" != 0 ]; then
   step demo-seed-siampark-cases env "ONTOS_DEMO_SEED_URL=http://localhost:$SHELL_PORT" \
     ONTOS_DEMO_SEED_EMAIL=management@najempark.demo \
     "ONTOS_DEMO_SEED_PASSWORD=${ONTOS_DEMO_PASSWORD:-password1234}" \
-    node scripts/demo/seed-siampark-cases.mts --apply
+    "${WITH_ENV[@]}" node scripts/demo/seed-siampark-cases.mts --apply
   # Štítky and Úkoly of Nájempark and Velkoobchod Hanák through the public Actions (adds missing names/titles only).
   step demo-seed-company-content env "ONTOS_DEMO_SEED_URL=http://localhost:$SHELL_PORT" \
-    node scripts/demo/seed-company-content.mts --apply
+    "${WITH_ENV[@]}" node scripts/demo/seed-company-content.mts --apply
 fi
 # ŠroubShop remains an independent Next.js app. Its helper owns :3070 and registers the PID for down.sh.
 step akros-storefront "$APP/akros-storefront/scripts/demo-restart.sh"

@@ -10,49 +10,43 @@ Local only. Nothing here deploys. Run everything from `app/`.
 ./scripts/demo/down.sh --containers  # also stop the containers
 ```
 
-`up.sh` runs these steps in order and stops at the first failure:
+Install the pinned dependencies with `mise run deps` and start your Docker engine. The scripts use your
+current Docker context, or `DOCKER_CONTEXT` / `DOCKER_HOST` if you set one. Use a local Docker engine:
+Postgres and SpiceDB must be reachable over loopback.
 
-1. Creates `app/.env` from `.env.example` when it is missing. Both database URLs point at the
-   isolated `siampark_demo` database, with a random auth secret and no Commerce portal realm.
-   Then it runs `pnpm env:local:ensure` and `pnpm spicedb:tls:local`.
-2. `docker --context orbstack compose -f docker-compose.yml -f scripts/demo/compose.demo.yml up -d --wait`.
-   This starts `ontos-demo-db` (Postgres 18) and `ontos-demo-spicedb` (in-memory) in a separate
-   project with its own `ontos_demo_postgres_data` volume.
-3. `pnpm db:migrate`, `pnpm local:initialize`, `pnpm demo:reset`, `pnpm demo:reset:sales`
-   (including the CRM and Nájempark operations owner seeds), `pnpm demo:seed:eshop`, and `pnpm db:verify`.
-   Early fixtures create identities and data, not Action execution grants.
-4. Native builds of the shell and each selected vertical, run only when an app has no build or its
-   sources (or `packages/`, or the lockfile) changed since its last build. At most two native builds run
-   concurrently (`DEMO_BUILD_JOBS`); the standalone storefront is built separately.
-5. Starts `modern serve` for the shell and each vertical. Then it starts the composition publisher
-   (`scripts/siampark/development-composition.mts`) and the outbox worker host
-   (`scripts/outbox-worker-host.generated.mts`).
-6. `node scripts/demo/reset-permissions.mts`: all four companies, 14 staff personas, role grants and the
-   agent/storefront API keys. The shared tenant is labelled **OntOS DEMO**; each company retains its own name.
-7. `pnpm demo:ai-profiles` records the AI A/B/C identities and display profiles through native Actions;
-   `setup-agent-operators.mts` records human oversight. Neither command grants agent access or creates consent.
-   A one-off repair of the reviewed human access is `node scripts/demo/local-repair.mts`.
-8. Unless `DEMO_RESET=0`, `pnpm demo:seed:rental --apply` against the running local shell, authenticated as
-   `management@najempark.demo`, fixed Nájempark company `…0021`. This uses public reads/Actions, not private DB writes.
-9. Restarts the ŠroubShop storefront on **http://localhost:3070** (`akros-storefront/scripts/demo-restart.sh`). Its
-   managed key is read server-side; Kavárna Doma has no customer storefront.
+`up.sh` stops at the first failure:
 
-The CRM and operations seeds are already wired through `scripts/demo/reset-demo.mts`; their standalone entrypoints
-are `pnpm demo:seed:crm` and `pnpm demo:seed:facility-operations`. Do not run full resets while other lanes are testing.
-On the shared sales-demo machine, only the orchestrator runs `up.sh`/`down.sh`; contributors commit first and use
-`rebuild-one.sh <app>` instead. Cold startup has been source-verified, not run against the live shared demo.
+1. Creates `app/.env` from `.env.example` if it is missing, with random auth secrets and database URLs
+   pointing at `siampark_demo`. It prepares local SpiceDB TLS and validates reset settings before
+   starting Docker or changing the database.
+2. Starts a separate Docker Compose project with Postgres, SpiceDB and two Mailpit instances. The
+   Postgres volume is `ontos_demo_postgres_data`; stopping the stack keeps the volume.
+3. Migrates the database, initializes the local account and Core context, and restores the Nájempark
+   baseline. Schema migrations use the admin login; Auth and scoped Core operations use the runtime login.
+4. Builds and starts the Shell and selected verticals, then publishes their composition. API-only
+   verticals such as `commerce-customer-context` contribute their backend contract, not a frontend manifest.
+5. Seeds Sales fixtures against the running composition, verifies the database, starts the worker and
+   e-mail dispatcher, and configures accounts, grants, portal access and the standalone ŠroubShop storefront.
+
+`up.sh` never replaces an existing `.env`. If you already have one for the regular `ontos` database,
+move it aside before starting the demo so the script can create a demo-specific file. To check a demo
+`.env` without changing the database, run `mise exec -- pnpm demo:reset --validate-only`. It names the
+rejected setting without logging configured values.
+
+On the shared sales-demo machine, only the orchestrator runs `up.sh`/`down.sh`; contributors commit
+first and use `rebuild-one.sh <app>` instead.
 
 Every step and server writes a log to `app/.scratch/demo-logs/<name>.log` (gitignored). PIDs go in
 `.scratch/demo-pids/` and build stamps in `.scratch/demo-build/`.
 
 ### Options
 
-| Variable                | Default                                                                                                                                                                                                        | Effect                                                                                                                                                                                                           |
-| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `DEMO_VERTICALS`        | `party-registry property-portfolio property-leasing legal-agreements work-tasks finance-billing commerce-customer-context workforce tagging sales-pipeline merchandise sales-insights crm facility-operations` | Verticals to build, serve and compose. Takes vertical IDs from `topology/reference-topology.json`, separated by spaces or commas.                                                                                |
-| `DEMO_REBUILD=1`        | off                                                                                                                                                                                                            | Rebuilds every selected app.                                                                                                                                                                                     |
-| `DEMO_RESET=0`          | on                                                                                                                                                                                                             | Skips all data resets and rental/CRM/operations/e-shop seeds; re-applies demo account grants and AI profiles. Use the default reset after a fresh in-memory SpiceDB restart to restore baseline resource grants. |
-| `DEMO_COMPOSITION_PORT` | `3041`                                                                                                                                                                                                         | Composition publisher port.                                                                                                                                                                                      |
+| Variable                | Default                                                                                                                                                                                                                | Effect                                                                                                                                                                                                           |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DEMO_VERTICALS`        | `party-registry privacy property-portfolio property-leasing legal-agreements work-tasks finance-billing commerce-customer-context workforce tagging sales-pipeline merchandise sales-insights crm facility-operations` | Verticals to build, serve and compose. Takes vertical IDs from `topology/reference-topology.json`, separated by spaces or commas.                                                                                |
+| `DEMO_REBUILD=1`        | off                                                                                                                                                                                                                    | Rebuilds every selected app.                                                                                                                                                                                     |
+| `DEMO_RESET=0`          | on                                                                                                                                                                                                                     | Skips all data resets and rental/CRM/operations/e-shop seeds; re-applies demo account grants and AI profiles. Use the default reset after a fresh in-memory SpiceDB restart to restore baseline resource grants. |
+| `DEMO_COMPOSITION_PORT` | `3041`                                                                                                                                                                                                                 | Composition publisher port.                                                                                                                                                                                      |
 
 Example: `DEMO_VERTICALS="party-registry work-tasks finance-billing commerce-customer-context workforce tagging" ./scripts/demo/up.sh`.
 The composition publisher reads the same list through `ONTOS_DEMO_VERTICALS`.
@@ -62,7 +56,7 @@ The composition publisher reads the same list through `ONTOS_DEMO_VERTICALS`.
 | Port            | Service                                                                                                     |
 | --------------- | ----------------------------------------------------------------------------------------------------------- |
 | 3020            | Shell: http://localhost:3020/cs                                                                             |
-| 3041            | Development composition (`/active`). Nájempark used 3031, but launchd still holds 3031 on this machine.     |
+| 3041            | Development composition (`/active`).                                                                        |
 | 4125 / 4126     | CRM / facility operations                                                                                   |
 | 4101            | commerce-customer-context (API only)                                                                        |
 | 4102            | party-registry                                                                                              |
