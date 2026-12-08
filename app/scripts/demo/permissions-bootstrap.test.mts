@@ -174,5 +174,5 @@ it('derives the fixture role key of a persona from its stable identity, never fr
   expect(demoPrincipalRoleKey(demoHumanAccounts[0].principalId)).toBe('sales-leadership');
   expect(demoPrincipalRoleKey(companyHumanAccounts[0].principalId)).toBe('crm-administration');
   expect(demoPrincipalRoleKey('72000000-0000-4000-8000-000000000021')).toBe('management');
-  expect(demoPrincipalRoleKey('unknown-principal')).toBe('demo:unknown-principal');
+  expect(demoPrincipalRoleKey('unknown-principal')).toBe('demo-unknown-principal');
 });

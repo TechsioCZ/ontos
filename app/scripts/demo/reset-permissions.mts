@@ -76,6 +76,7 @@ import {
   reviewedMachinePrincipals,
   reviewedWorkloadBindings,
   storefrontPrincipal,
+  tenantAdministratorCrmMemberships,
 } from './permissions.mts';
 import { ProcessDatabasePoolsLive } from '../zerops/process-database-pools.mts';
 
@@ -360,6 +361,7 @@ const reviewedDemoAccess = (
       principalId,
     })),
     ...demoTenantMemberships,
+    ...tenantAdministratorCrmMemberships,
     ...managementMemberships,
   ];
   const membershipsByKey = new Map<string, PolicyMembershipRow>();
@@ -376,11 +378,9 @@ const reviewedDemoAccess = (
   }
   const memberships = [...membershipsByKey.values()];
   return Result.succeed({
-    assignments: assignments.map(({ legalEntityId, principalId, roleKey }) => ({
-      legalEntityId,
-      principalId,
-      roleKey,
-    })),
+    assignments: assignments.map(({ legalEntityId, principalId, roleKey }) =>
+      legalEntityId === undefined ? { principalId, roleKey } : { legalEntityId, principalId, roleKey },
+    ),
     legalEntityIds: [...demoLegalEntityIds],
     memberships,
     modules: wireModules.success,

@@ -1,11 +1,11 @@
 import { fileURLToPath } from 'node:url';
 
 import { NodeServices } from '@effect/platform-node';
-import { Effect, Result } from 'effect';
+import { Effect, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { compileFullAccessRole } from '@app/core-runtime/access/bootstrap';
 import { buildAccessCatalogRelease } from '@app/core-runtime/access/catalog';
-import { ModuleKeySchema } from '@app/core-runtime/access/ids';
+import { ModuleKeySchema, RoleTemplateKeySchema } from '@app/core-runtime/access/ids';
 
 import { bootstrapDemoPermissionContexts } from '../demo/reset-permissions.mts';
 import { demoLegalEntityId, demoTenantId } from '../demo/fixture-ids.mts';
@@ -201,6 +201,19 @@ it.effect('carries routing Roles, tenant memberships and assignments through the
         }
         if (context.tenant.tenantId !== demoTenantId) {
           return;
+        }
+        for (const assignment of context.access.assignments) {
+          expect(Schema.is(RoleTemplateKeySchema)(assignment.roleKey), assignment.roleKey).toBe(true);
+          if (assignment.legalEntityId === undefined) {
+            expect(assignment).not.toHaveProperty('legalEntityId');
+          }
+          expect(
+            context.access.memberships.some(
+              ({ legalEntityId, principalId }) =>
+                principalId === assignment.principalId && legalEntityId === assignment.legalEntityId,
+            ),
+            assignment.roleKey,
+          ).toBe(true);
         }
         sawDemo = true;
         const role = context.access.roles.find(({ key }) => key === demoShellRoutingRoleKey);

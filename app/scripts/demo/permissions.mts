@@ -399,7 +399,7 @@ export const demoPrincipalRoleKey = (principalId: string): string => {
       return roleKey;
     }
   }
-  return literalProfiles.get(principalId) ?? `demo:${principalId}`;
+  return literalProfiles.get(principalId) ?? `demo-${principalId}`;
 };
 
 export const crmReadCapability = 'demo.crm.api-records.read';
@@ -523,6 +523,7 @@ const withFacilityOperations = (role: DemoRole): DemoRole => ({
 });
 export const siamparkRentalPersonas = [
   {
+    affiliation: 'employee',
     email: 'management@najempark.demo',
     principalId: '72000000-0000-4000-8000-000000000021',
     // S00: Vedení keeps every CRM contact and entrusts chosen ones to the external salesperson (demo.crm.client-owner.assign).
@@ -538,16 +539,19 @@ export const siamparkRentalPersonas = [
     })(),
   },
   {
+    affiliation: 'employee',
     email: 'operations@najempark.demo',
     principalId: '72000000-0000-4000-8000-000000000022',
     role: withFacilityOperations(rentalDemoRoles.salesRep),
   },
   {
+    affiliation: 'employee',
     email: 'finance@najempark.demo',
     principalId: '72000000-0000-4000-8000-000000000023',
     role: withFacilityOperations(rentalDemoRoles.accountant),
   },
   {
+    affiliation: 'external',
     email: 'external@najempark.demo',
     principalId: '72000000-0000-4000-8000-000000000024',
     // External partners read entrusted CRM records and update only their own facility inbox/preferences.
@@ -567,11 +571,17 @@ export const siamparkRentalPersonas = [
   {
     // Second Provoz login: the same role and grants as operations@ (index 1), applied through the index-4
     // entries in `scripts/siampark/reset-demo.mts` and the operations-execution grants.
+    affiliation: 'employee',
     email: 'provoz@najempark.demo',
     principalId: '72000000-0000-4000-8000-000000000025',
     role: withFacilityOperations(rentalDemoRoles.salesRep),
   },
-] as const satisfies readonly { readonly email: string; readonly principalId: string; readonly role: DemoRole }[];
+] as const satisfies readonly {
+  readonly affiliation: 'employee' | 'external';
+  readonly email: string;
+  readonly principalId: string;
+  readonly role: DemoRole;
+}[];
 
 /**
  * CRM company „Velkoobchod Hanák s.r.o.“ (0022). `demo.crm` is not a generic read_all/write_all module: managers
@@ -823,26 +833,11 @@ export const demoCompanyMemberships = [
     legalEntityId,
     principalId,
   })),
-  {
-    affiliation: 'employee' as const,
+  ...siamparkRentalPersonas.map(({ affiliation, principalId }) => ({
+    affiliation,
     legalEntityId: rentalDemoLegalEntityId,
-    principalId: '72000000-0000-4000-8000-000000000021',
-  },
-  {
-    affiliation: 'employee' as const,
-    legalEntityId: rentalDemoLegalEntityId,
-    principalId: '72000000-0000-4000-8000-000000000022',
-  },
-  {
-    affiliation: 'employee' as const,
-    legalEntityId: rentalDemoLegalEntityId,
-    principalId: '72000000-0000-4000-8000-000000000023',
-  },
-  {
-    affiliation: 'external' as const,
-    legalEntityId: rentalDemoLegalEntityId,
-    principalId: '72000000-0000-4000-8000-000000000024',
-  },
+    principalId,
+  })),
 ] as const;
 
 const COMMERCE_PORTAL = 'commerce-portal';
@@ -896,13 +891,18 @@ export const reviewedWorkloadBindings = (): readonly ReviewedWorkloadBinding[] =
 /**
  * Tenant superadmin (obchod@demo.ontos): administrators can do everything, so in every company that uses the CRM
  * (Obchodní firma, Nájempark, Velkoobchod Hanák) it opens `demo.crm` with the CRM manager capabilities and its write
- * capabilities. Additive only: no SQL membership and no Tenant or company membership edge.
+ * capabilities. Its company-local Roles require explicit access membership, not SQL employment.
  */
 export const tenantAdministratorCrmLegalEntityIds: readonly string[] = [
   demoLegalEntityId,
   rentalDemoLegalEntityId,
   crmDemoLegalEntityId,
 ];
+export const tenantAdministratorCrmMemberships = tenantAdministratorCrmLegalEntityIds.map((legalEntityId) => ({
+  kind: 'member' as const,
+  legalEntityId,
+  principalId: demoHumanAccounts[0].principalId,
+}));
 export const tenantAdministratorCrmRole: DemoRole = {
   capabilityKeys: { [crmModule]: crmManagerKeys },
   capabilitySelectors: { [crmReadCapability]: 'all' },
