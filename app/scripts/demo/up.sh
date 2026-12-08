@@ -332,7 +332,6 @@ if [ "${DEMO_RESET:-1}" = 0 ]; then
 fi
 # People administration (Lidé a role): company administrators may run core.identity.manage-demo-account.
 step accounts-admin-grants "${WITH_ENV[@]}" node scripts/demo/accounts-admin-grants.mts
-step demo-seed-work-people "${WITH_ENV[@]}" node scripts/demo/seed-work-people.mts
 # Per-company navigation (core.legal_entity_navigation_exclusions): pages a demo company does not offer.
 step navigation-exclusions "${WITH_ENV[@]}" node scripts/demo/navigation-exclusions.mts
 # What each demo company says about itself on Home (core.legal_entities.welcome).

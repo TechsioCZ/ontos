@@ -1,4 +1,4 @@
-import { isBuiltin } from 'node:module';
+import { createRequire, isBuiltin } from 'node:module';
 
 import { NodeServices } from '@effect/platform-node';
 import {
@@ -14,6 +14,7 @@ import { parse as parseYaml } from 'yaml';
 import { readOutboxWorkerHost, renderOutboxWorkerHostEntry } from './generate-outbox-worker-deployment.mjs';
 import { OUTBOX_WORKER_BUNDLE, OUTBOX_WORKER_HOST } from './outbox-worker-delivery.mjs';
 
+const PACKAGE_MANIFEST = 'package.json';
 const TOPOLOGY_PATH = 'topology/reference-topology.json';
 const UnitIdSchema = Schema.String.pipe(Schema.brand('UnitId'));
 const BuildConstantSchema = Schema.fromJsonString(Schema.String);
@@ -343,13 +344,14 @@ const resolveOwnerReleaseIdentity = ({ declared, keptRevision, ownerId, sourceRe
 
 /**
  * @param {{
+ *   nodeWorkspaceBuilds?: boolean,
  *   packages: Map<string, { manifest: Schema.Schema.Type<typeof PackageManifestSchema> }>,
  *   path: import('effect/Path').Path,
  *   workspaceRoot: string,
  * }} context Plugin dependencies.
  * @returns {import('esbuild').Plugin} Production dependency externalization plugin.
  */
-export const makeProductionDependenciesPlugin = ({ packages, path, workspaceRoot }) => ({
+export const makeProductionDependenciesPlugin = ({ nodeWorkspaceBuilds = false, packages, path, workspaceRoot }) => ({
   name: 'worker-production-dependencies',
   setup(builder) {
     builder.onResolve({ filter: esbuildFilter(/^@effect\/platform-node$/u) }, () => ({
@@ -373,6 +375,7 @@ export const makeProductionDependenciesPlugin = ({ packages, path, workspaceRoot
         resolveDir: workspaceRoot,
       }),
     );
+    const workspaceRequire = createRequire(path.join(workspaceRoot, PACKAGE_MANIFEST));
     // Package specifiers only: relative paths and `#` package imports (a package's own
     // condition-mapped modules, such as Core's `#spicedb-transport`) resolve through esbuild.
     builder.onResolve({ filter: esbuildFilter(/^[^./#]/u) }, (args) => {
@@ -387,6 +390,14 @@ export const makeProductionDependenciesPlugin = ({ packages, path, workspaceRoot
       }
       if (name !== undefined && packages.has(name)) {
         return null;
+      }
+      if (nodeWorkspaceBuilds) {
+        try {
+          workspaceRequire.resolve(args.path);
+        } catch {
+          // Workspace package dependencies not installed at the root must resolve from their owner at bundle time.
+          return null;
+        }
       }
       return { external: true, path: args.path };
     });
@@ -468,7 +479,7 @@ const resolveOutboxWorkerEffect = ({ appId, packageDir, packageName, servedUnits
       return yield* Effect.fail(failure('Worker identity must be the generated Outbox Worker host'));
     }
     const rootPackage = yield* Schema.decodeUnknownEffect(PackageManifestSchema)(
-      yield* fs.readFileString(path.join(workspaceRoot, 'package.json')),
+      yield* fs.readFileString(path.join(workspaceRoot, PACKAGE_MANIFEST)),
     );
     if (packageDir !== '.' || packageName !== rootPackage.name) {
       return yield* Effect.fail(failure('Worker identity must match the generated Outbox Worker host'));
@@ -605,7 +616,7 @@ const materializeOutboxWorkerEffect = ({
           continue;
         }
         for (const entry of yield* fs.readDirectory(parent)) {
-          const manifestPath = path.join(parent, entry, 'package.json');
+          const manifestPath = path.join(parent, entry, PACKAGE_MANIFEST);
           if (!(yield* fs.exists(manifestPath))) {
             continue;
           }
@@ -645,6 +656,7 @@ const materializeOutboxWorkerEffect = ({
             plugins: [
               makeOwnerBuildIdentityPlugin({ compiledMarkers, markers, path }),
               makeProductionDependenciesPlugin({
+                nodeWorkspaceBuilds,
                 packages,
                 path,
                 workspaceRoot,
