@@ -1,6 +1,6 @@
 import { CommunicationRequestSchema } from '@app/communications-contracts/communication-request';
 import { MessageHandoffResultSchema } from '@app/communications-contracts/message-handoff';
-import type { MessageHandoffResult } from '@app/communications-contracts/message-handoff';
+import type { CallRefusal, MessageHandoffResult } from '@app/communications-contracts/message-handoff';
 import type { BoundSubmission, CallAuthorization } from '@app/communications-contracts/prepared-submission';
 import type { ScopedRoutineInvoker } from '@app/core-runtime';
 import { OutboxWorkerDeferred } from '@app/core-runtime/outbox/worker';
@@ -957,7 +957,7 @@ const closeUnpermitted = Effect.fnUntraced(function* close(
   const evidence = yield* Schema.decodeUnknownEffect(MessageHandoffResultSchema)({
     attemptId,
     intentId,
-    outcome: { kind: 'NOT_ATTEMPTED', reason: 'CALL_NOT_AUTHORIZED' },
+    outcome: { kind: 'NOT_ATTEMPTED', reason: 'CALL_NOT_AUTHORIZED', refusal: 'WINDOW_CLOSED' },
     tenantId,
   }).pipe(Effect.mapError((cause) => storeUnavailable('The closed attempt was unreadable', cause)));
   yield* Effect.logWarning('CALL_REFUSED' satisfies HandoffLogCode).pipe(
@@ -1188,24 +1188,9 @@ type CallPermit =
 const endingWith = (processing: HandoffProcessing): CallPermit => ({ kind: 'END', processing });
 
 /**
- * Why a bound message is not submitted, a closed vocabulary for one log line: the pinned template or the language mode no
- * longer allows it, the final Current reading (source, recipient, Privacy, documents) no longer allows it, the database
- * refused the permit, no time was left, or the permit was never confirmed to the holder (its transaction failed, its
- * acknowledgement was lost or the process is shutting down).
- */
-const CallRefusalSchema = Schema.Literals([
-  'BLOCKED',
-  'CURRENT_GATE',
-  'NO_TIME_LEFT',
-  'PERMIT_NOT_CONFIRMED',
-  'TEMPLATE_GATE',
-  'WINDOW_CLOSED',
-]);
-type CallRefusal = typeof CallRefusalSchema.Type;
-
-/**
- * Closes an attempt this caller did not and will not call as NOT_ATTEMPTED / CALL_NOT_AUTHORIZED (#1656): only the one holder
- * of the bound handle calls it, so it knows no request was made. The delivery then fails and everything is evaluated again.
+ * Closes an attempt this caller did not and will not call as NOT_ATTEMPTED / CALL_NOT_AUTHORIZED (#1656), keeping which check
+ * refused it (T3-8): only the one holder of the bound handle calls it, so it knows no request was made. The delivery then fails
+ * and everything is evaluated again.
  */
 const refuseCall = Effect.fn('Communications.refuseCall')(function* refuse(
   invoker: ScopedRoutineInvoker,
@@ -1216,7 +1201,7 @@ const refuseCall = Effect.fn('Communications.refuseCall')(function* refuse(
   const refused = {
     attemptId,
     intentId,
-    outcome: { kind: 'NOT_ATTEMPTED', reason: 'CALL_NOT_AUTHORIZED' },
+    outcome: { kind: 'NOT_ATTEMPTED', reason: 'CALL_NOT_AUTHORIZED', refusal },
     tenantId: authorization.tenantId,
   } satisfies MessageHandoffResult;
   const finished = yield* finishAttempt(invoker, attemptId, refused, intentId);

@@ -120,9 +120,14 @@ interface PreparationStop {
   readonly types?: () => readonly ReturnType<typeof fixtureType>[];
 }
 
-/** The two release causes share the category of an owner that could not be asked, and are each shown as themselves. */
+/** The two release causes are each shown as themselves; only an unavailable release is an owner that could not be asked. */
 const releaseStop = (cause: 'PROTECTED_RELEASE_INCOMPLETE' | 'PROTECTED_RELEASE_UNAVAILABLE') =>
-  ({ category: 'SOURCE_AUTHORITY_UNAVAILABLE', cause, proven: false, shown: cause }) as const;
+  ({
+    category: cause === 'PROTECTED_RELEASE_INCOMPLETE' ? 'CONTENT_INCOMPLETE' : 'SOURCE_AUTHORITY_UNAVAILABLE',
+    cause,
+    proven: false,
+    shown: cause,
+  }) as const;
 const channel = { category: 'CHANNEL_UNUSABLE', proven: true, shown: 'CHANNEL_UNUSABLE' } as const;
 
 const STOPS: readonly PreparationStop[] = [

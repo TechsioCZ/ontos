@@ -37,6 +37,7 @@ import {
   PAST_SHORT_LEASE,
   PERMIT,
   permitsOf,
+  refusedBy,
   refusedEvidence,
   routinesOf,
   setup,
@@ -181,7 +182,7 @@ describe('a stalled owner (#1656 AC3: a stale worker never starts a call)', () =
         yield* Effect.sleep(PAST_SHORT_LEASE);
         // after the window no permit can be written any more: the permit table proves the attempt was never called
         const late = yield* stepOf(world, handoff, intentId, { callLeaseMs: SHORT_LEASE_MS });
-        expect(late).toMatchObject({ evidence: { outcome: refusedEvidence }, followUp: 'CALL_DUE' });
+        expect(late).toMatchObject({ evidence: { outcome: refusedBy('WINDOW_CLOSED') }, followUp: 'CALL_DUE' });
         expect(yield* Effect.flip(requireRedeliveryWhenRetryDue(late))).toEqual(
           new CallNotAuthorizedRetryDue({ intentId }),
         );
@@ -220,7 +221,7 @@ describe('a stalled owner (#1656 AC3: a stale worker never starts a call)', () =
       yield* Effect.sleep(PAST_SHORT_LEASE);
       yield* stall.release;
       expect(yield* Fiber.join(stalled)).toMatchObject({
-        evidence: { outcome: refusedEvidence },
+        evidence: { outcome: refusedBy('NO_TIME_LEFT') },
         followUp: 'CALL_DUE',
       });
       expect(handoff.calls).toEqual([]);
@@ -279,7 +280,7 @@ describe('a lost acknowledgement, a crash and an interrupt (#1656 AC2 AC3)', () 
         // after the window no permit can ever be written: the durable permit table proves nothing was asked
         yield* Effect.sleep(PAST_SHORT_LEASE);
         const closed = yield* stepOf(world, handoff, intentId, lease);
-        expect(closed).toMatchObject({ evidence: { outcome: refusedEvidence }, followUp: 'CALL_DUE' });
+        expect(closed).toMatchObject({ evidence: { outcome: refusedBy('WINDOW_CLOSED') }, followUp: 'CALL_DUE' });
         expect(yield* deliveryAfter(closed)).toBe('CallNotAuthorizedRetryDue');
         expect(yield* statesOf(world, intentId)).toEqual(['NOT_ATTEMPTED']);
         expect(yield* stopsOf(world, intentId)).toEqual([]);
@@ -366,7 +367,7 @@ describe('evidence arrives while a retry is being considered (#1656 AC4, GOLD I)
           ingest(world, acceptance).pipe(Effect.orDie, Effect.andThen(transaction)),
         ),
       });
-      expect(processing).toMatchObject({ evidence: { outcome: refusedEvidence }, followUp: 'CALL_DUE' });
+      expect(processing).toMatchObject({ evidence: { outcome: refusedBy('BLOCKED') }, followUp: 'CALL_DUE' });
       yield* stepOf(world, handoff, intentId);
       expect(handoff.calls).toHaveLength(1);
       expect(yield* statesOf(world, intentId)).toEqual(['REJECTED', 'NOT_ATTEMPTED']);
@@ -497,7 +498,7 @@ describe('the pinned template and the language mode are checked again at the per
       const processing = yield* stepOf(world, handoff, intentId, {
         scoped: around(world, PERMIT, (transaction) => change.pipe(Effect.orDie, Effect.andThen(transaction))),
       });
-      expect(processing).toMatchObject({ evidence: { outcome: refusedEvidence }, followUp: 'CALL_DUE' });
+      expect(processing).toMatchObject({ evidence: { outcome: refusedBy('TEMPLATE_GATE') }, followUp: 'CALL_DUE' });
       expect(handoff.calls).toEqual([]);
       expect(yield* permitsOf(world, intentId)).toEqual([]);
       const redelivered = yield* stepOf(world, handoff, intentId);

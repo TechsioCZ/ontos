@@ -468,7 +468,7 @@ const releasing =
     Effect.succeed(ProtectedReleaseAnswer.Released(change(faithfulReleaseOf(request), request)));
 
 const unavailableRelease = ['SOURCE_AUTHORITY_UNAVAILABLE', 'PROTECTED_RELEASE_UNAVAILABLE', false] as const;
-const incompleteRelease = ['SOURCE_AUTHORITY_UNAVAILABLE', 'PROTECTED_RELEASE_INCOMPLETE', false] as const;
+const incompleteRelease = ['CONTENT_INCOMPLETE', 'PROTECTED_RELEASE_INCOMPLETE', false] as const;
 const channelStop = (cause: string) => ['CHANNEL_UNUSABLE', cause, true] as const;
 
 const RELEASE_STOPS: readonly (readonly [string, ReleaseScript, readonly [string, string, boolean]])[] = [
@@ -968,7 +968,7 @@ describe('the final Current reading runs after the begin, right before the call 
         }),
       );
       expect(refused).toMatchObject({
-        evidence: { outcome: { kind: 'NOT_ATTEMPTED', reason: 'CALL_NOT_AUTHORIZED' } },
+        evidence: { outcome: { kind: 'NOT_ATTEMPTED', reason: 'CALL_NOT_AUTHORIZED', refusal: 'CURRENT_GATE' } },
         followUp: 'CALL_DUE',
       });
       expect(handoff.calls).toEqual([]);
@@ -996,7 +996,7 @@ describe('the final Current reading runs after the begin, right before the call 
         undefined,
         revokedAfterBegin(world, () => world.documents.assign('doc-1', assetRef('asset-2'))),
       );
-      expect(refused).toMatchObject({ followUp: 'CALL_DUE' });
+      expect(refused).toMatchObject({ evidence: { outcome: { refusal: 'CURRENT_GATE' } }, followUp: 'CALL_DUE' });
       expect(handoff.calls).toEqual([]);
       expect(yield* permitsOf(world, intentId)).toEqual([]);
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),

@@ -47,7 +47,7 @@ BEGIN
   END IF;
   UPDATE "communications"."delivery_attempts"
     SET "state" = 'NOT_ATTEMPTED',
-      "evidence" = jsonb_build_object('kind', 'NOT_ATTEMPTED', 'reason', 'CALL_NOT_AUTHORIZED'),
+      "evidence" = jsonb_build_object('kind', 'NOT_ATTEMPTED', 'reason', 'CALL_NOT_AUTHORIZED', 'refusal', 'WINDOW_CLOSED'),
       "finished_at" = clock_timestamp()
     WHERE "tenant_id" = p_tenant_id AND "attempt_id" = p_attempt_id;
   RETURN QUERY SELECT jsonb_build_object('outcome', 'CLOSED');
