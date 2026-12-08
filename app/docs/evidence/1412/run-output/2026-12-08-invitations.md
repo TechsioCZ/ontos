@@ -84,7 +84,8 @@ base already, as the [run output of 7 December 2026](2026-12-07.md) records.
   (`commerce-portal-customer-refusal`, `customer-context-delegation-surface`), not composed.
 - Customer Context refuses an invitation whose `expiresAt` is not in the future as `invitation_invalid`, which the
   edge answers `422` `ACTION_INVALID_INPUT`. Shown by unit tests of the owner and the edge, not composed.
-- **Owner gap:** no maximum invitation lifetime. An expiry years ahead is accepted; the documents state it.
+- **Owner gap at this run, since closed:** no maximum invitation lifetime; an expiry years ahead was accepted. The
+  Product Owner set 7 days the same day, enforced by [lane srest-11](2026-12-08-invitation-lifetime.md).
 
 ## Not composed
 
