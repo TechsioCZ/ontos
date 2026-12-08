@@ -1,9 +1,14 @@
 import { Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
+import { OpenApi } from 'effect/http-api';
 
 import { readStorefrontEndpoints } from '../../src/annotations.ts';
 import { StorefrontContentReadQuerySchema } from '../../src/contents.ts';
-import { StorefrontCounterpartyInvitationRevokeQuerySchema } from '../../src/counterparty-invitation.ts';
+import {
+  StorefrontCounterpartyInvitationCreateRequestSchema,
+  StorefrontCounterpartyInvitationQuerySchema,
+  StorefrontCounterpartyInvitationSchema,
+} from '../../src/counterparty-invitation.ts';
 import {
   StorefrontRetailPaymentTermPreferenceSetRequestSchema,
   StorefrontRetailPaymentTermPreferenceSetResponseSchema,
@@ -34,6 +39,8 @@ describe('Content, invitation and payment term preference routes', () => {
       'GET /storefront/v1/products/:productId/contents/:useKey guest',
       'GET /storefront/v1/contents/:useKey guest',
       'GET /storefront/v1/products/:productId/variants/:variantId/contents/:useKey guest',
+      'POST /storefront/v1/counterparties/:counterpartyId/invitations b2b',
+      'POST /storefront/v1/counterparties/:counterpartyId/invitations/:invitationId/deliveries b2b',
       'DELETE /storefront/v1/counterparties/:counterpartyId/invitations/:invitationId b2b',
       'DELETE /storefront/v1/retail-profiles/:profileId/payment-term-preference retail',
       'PUT /storefront/v1/retail-profiles/:profileId/payment-term-preference retail',
@@ -41,12 +48,61 @@ describe('Content, invitation and payment term preference routes', () => {
     expect(readStorefrontEndpoints(StorefrontApi).gaps).toStrictEqual([]);
   });
 
-  it('names no create, resend or acceptance of an invitation', () => {
-    expect(published.some(({ path }) => path.endsWith('/invitations') || path.endsWith('/acceptance'))).toBe(false);
-    expect(published.some(({ path }) => path.endsWith('/deliveries'))).toBe(false);
+  it('names no acceptance of an invitation', () => {
+    expect(published.some(({ path }) => path.endsWith('/acceptance'))).toBe(false);
     expect(routeOf('retail-payment-term-preference.clear')?.method).toBe('DELETE');
-    expect(Schema.is(StorefrontCounterpartyInvitationRevokeQuerySchema)({ scope: 'STOREFRONT' })).toBe(true);
-    expect(Schema.is(StorefrontCounterpartyInvitationRevokeQuerySchema)({})).toBe(false);
+    expect(Schema.is(StorefrontCounterpartyInvitationQuerySchema)({ scope: 'STOREFRONT' })).toBe(true);
+    expect(Schema.is(StorefrontCounterpartyInvitationQuerySchema)({})).toBe(false);
+  });
+
+  it('creates and resends an invitation over Customer Context, which asks Party Registry for the customer', () => {
+    for (const [operationId, action] of [
+      ['counterparty-invitation.create', 'create-counterparty-access-invitation'],
+      ['counterparty-invitation.deliver', 'resend-counterparty-access-invitation'],
+    ] as const) {
+      const route = routeOf(operationId);
+      expect(route?.method).toBe('POST');
+      expect(route?.annotations.ownerOperations).toStrictEqual([
+        'commerce.storefront-registry.api.current-storefront-application',
+        `commerce.customer-context.${action}`,
+      ]);
+      expect(route?.annotations.permission).toContain('party.registry.api.contact-point-counterparty-link');
+      // The owner Action answers a repeat itself; no change record is asked first.
+      expect(route?.annotations.ownerOperations).not.toContain('commerce.customer-context.api.customer-change-commit');
+      expect(route?.annotations.purpose).toContain('INVITATION_DELIVERY_UNCONFIRMED');
+    }
+    expect(routeOf('counterparty-invitation.deliver')?.annotations.errorCodes).toContain('ACTION_REVISION_REQUIRED');
+    expect(routeOf('counterparty-invitation.create')?.annotations.errorCodes).not.toContain('ACTION_REVISION_REQUIRED');
+    const contactPoint = { contactPointId: id, revision: 2 };
+    const body = { contactPoint, expiresAt: '2026-12-15T10:00:00.000Z', permissions: ['counterparty.profile.read'] };
+    expect(Schema.is(StorefrontCounterpartyInvitationCreateRequestSchema)({ ...body, scope: 'COUNTERPARTY' })).toBe(
+      true,
+    );
+    for (const refused of [
+      { ...body, permissions: [], scope: 'COUNTERPARTY' },
+      { ...body, permissions: ['counterparty.purchase.submit'], scope: 'COUNTERPARTY' },
+      { ...body, contactPoint: { contactPointId: id, revision: 0 }, scope: 'COUNTERPARTY' },
+      { ...body, expiresAt: 'tomorrow', scope: 'COUNTERPARTY' },
+      { ...body, expiresAt: '2026-02-30T10:00:00.000Z', scope: 'COUNTERPARTY' },
+      { ...body, expiresAt: '2026-12-15T10:00:00Z', scope: 'COUNTERPARTY' },
+      body,
+    ]) {
+      expect(Schema.is(StorefrontCounterpartyInvitationCreateRequestSchema)(refused)).toBe(false);
+    }
+    // Each change names the Customer Context capability that runs it.
+    for (const [operationId, capability] of [
+      ['counterparty-invitation.create', 'create'],
+      ['counterparty-invitation.deliver', 'resend'],
+      ['counterparty-invitation.revoke', 'revoke'],
+    ] as const) {
+      expect(routeOf(operationId)?.annotations.permission).toMatch(
+        new RegExp(`^commerce\\.customer-context\\.counterparty-access-invitation\\.${capability};`, 'u'),
+      );
+    }
+    const answered = Object.keys(StorefrontCounterpartyInvitationSchema.fields);
+    for (const forbidden of ['claimProof', 'deliveryReference', 'invitedBy', 'reason', 'claimant']) {
+      expect(answered).not.toContain(forbidden);
+    }
   });
 
   it('sets a payment term preference by the term alone and answers the preference it holds', () => {
@@ -105,5 +161,33 @@ describe('Content, invitation and payment term preference routes', () => {
         variantId: id,
       }),
     ).toBe(true);
+  });
+});
+
+const headersOf = (response: OpenApi.OpenApiSpecResponse | undefined) =>
+  Object.keys(response?.headers ?? {}).toSorted();
+
+describe('Counterparty invitation answers', () => {
+  const { paths } = OpenApi.fromApi(StorefrontApi);
+  const invitations = paths['/storefront/v1/counterparties/{counterpartyId}/invitations'];
+  const invitation = paths['/storefront/v1/counterparties/{counterpartyId}/invitations/{invitationId}'];
+  const deliveries = paths['/storefront/v1/counterparties/{counterpartyId}/invitations/{invitationId}/deliveries'];
+
+  it('answers a create 201, and 200 when a pending invitation to the contact already exists', () => {
+    expect(Object.keys(invitations?.post?.responses ?? {})).toEqual(expect.arrayContaining(['200', '201']));
+    expect(Object.keys(deliveries?.post?.responses ?? {})).toContain('201');
+    expect(Object.keys(deliveries?.post?.responses ?? {})).not.toContain('200');
+  });
+
+  it('declares no Idempotent-Replayed: the owner Action answers a repeat itself', () => {
+    for (const response of [
+      invitations?.post?.responses['201'],
+      invitations?.post?.responses['200'],
+      deliveries?.post?.responses['201'],
+      invitation?.delete?.responses['204'],
+    ]) {
+      expect(response).toBeDefined();
+      expect(headersOf(response)).not.toContain('idempotent-replayed');
+    }
   });
 });

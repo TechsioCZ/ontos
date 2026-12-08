@@ -1262,6 +1262,558 @@
         }
       }
     },
+    "counterparty-invitation.create": {
+      "method": "POST",
+      "path": "/storefront/v1/counterparties/{counterpartyId}/invitations",
+      "request": {
+        "body": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "body.contactPoint": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "body.contactPoint.contactPointId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "body.contactPoint.revision": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "body.expiresAt": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "body.permissions": {
+          "enum": [],
+          "required": true,
+          "type": "array"
+        },
+        "body.permissions[]": {
+          "enum": [
+            "counterparty.access.manage",
+            "counterparty.access.read",
+            "counterparty.address_book.manage",
+            "counterparty.address_book.use",
+            "counterparty.approval.decide",
+            "counterparty.approval.request.manage",
+            "counterparty.approval_hierarchy.manage",
+            "counterparty.history.read_all",
+            "counterparty.history.read_own",
+            "counterparty.profile.read",
+            "counterparty.purchase.prepare",
+            "counterparty.purchase.submit",
+            "counterparty.purchase_limit.manage",
+            "counterparty.settings.payment_terms.manage",
+            "counterparty.settings.price_group.manage"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "body.scope": {
+          "enum": [
+            "COUNTERPARTY",
+            "STOREFRONT"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "path.counterpartyId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        }
+      },
+      "response": {
+        "200": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "201": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.invitation": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.invitation.createdAt": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.invitation.expiresAt": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.invitation.invitationId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.invitation.permissions": {
+          "enum": [],
+          "required": true,
+          "type": "array"
+        },
+        "200.invitation.permissions[]": {
+          "enum": [
+            "counterparty.access.manage",
+            "counterparty.access.read",
+            "counterparty.address_book.manage",
+            "counterparty.address_book.use",
+            "counterparty.approval.decide",
+            "counterparty.approval.request.manage",
+            "counterparty.approval_hierarchy.manage",
+            "counterparty.history.read_all",
+            "counterparty.history.read_own",
+            "counterparty.profile.read",
+            "counterparty.purchase.prepare",
+            "counterparty.purchase.submit",
+            "counterparty.purchase_limit.manage",
+            "counterparty.settings.payment_terms.manage",
+            "counterparty.settings.price_group.manage"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "200.invitation.revision": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "200.invitation.scope": {
+          "enum": [
+            "COUNTERPARTY",
+            "STOREFRONT"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "200.invitation.state": {
+          "enum": [
+            "CLAIMED",
+            "CLAIMING",
+            "EXPIRED",
+            "PENDING",
+            "REVOKED"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "200.notices": {
+          "enum": [],
+          "required": true,
+          "type": "array"
+        },
+        "200.notices[]": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.notices[].code": {
+          "enum": [
+            "AVAILABILITY_INDETERMINATE",
+            "INVITATION_DELIVERY_UNCONFIRMED",
+            "OPTIONAL_CONTENT_UNAVAILABLE",
+            "PRICE_CONFIGURATION_ERROR",
+            "PRICE_CONTEXT_CONFLICT",
+            "PRICE_NOT_APPLICABLE",
+            "PRICE_STALE",
+            "PRICE_TEMPORARILY_UNAVAILABLE",
+            "PRODUCT_NOT_AVAILABLE",
+            "PRODUCT_TRANSLATION_MISSING"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "200.notices[].component": {
+          "enum": [
+            "availability",
+            "content",
+            "invitation",
+            "price",
+            "translation"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "200.notices[].messageKey": {
+          "enum": [
+            "storefront.availability.indeterminate",
+            "storefront.availability.notAvailable",
+            "storefront.content.unavailable",
+            "storefront.invitation.deliveryUnconfirmed",
+            "storefront.price.configurationError",
+            "storefront.price.contextConflict",
+            "storefront.price.notApplicable",
+            "storefront.price.stale",
+            "storefront.price.temporarilyUnavailable",
+            "storefront.product.translationMissing"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "200.notices[].retryable": {
+          "enum": [
+            "false",
+            "true"
+          ],
+          "required": true,
+          "type": "boolean"
+        },
+        "200.notices[].severity": {
+          "enum": [
+            "info",
+            "warning"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "200.outcome": {
+          "enum": [
+            "ALREADY_PENDING"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "201.invitation": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "201.invitation.createdAt": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "201.invitation.expiresAt": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "201.invitation.invitationId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "201.invitation.permissions": {
+          "enum": [],
+          "required": true,
+          "type": "array"
+        },
+        "201.invitation.permissions[]": {
+          "enum": [
+            "counterparty.access.manage",
+            "counterparty.access.read",
+            "counterparty.address_book.manage",
+            "counterparty.address_book.use",
+            "counterparty.approval.decide",
+            "counterparty.approval.request.manage",
+            "counterparty.approval_hierarchy.manage",
+            "counterparty.history.read_all",
+            "counterparty.history.read_own",
+            "counterparty.profile.read",
+            "counterparty.purchase.prepare",
+            "counterparty.purchase.submit",
+            "counterparty.purchase_limit.manage",
+            "counterparty.settings.payment_terms.manage",
+            "counterparty.settings.price_group.manage"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "201.invitation.revision": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "201.invitation.scope": {
+          "enum": [
+            "COUNTERPARTY",
+            "STOREFRONT"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "201.invitation.state": {
+          "enum": [
+            "CLAIMED",
+            "CLAIMING",
+            "EXPIRED",
+            "PENDING",
+            "REVOKED"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "201.notices": {
+          "enum": [],
+          "required": true,
+          "type": "array"
+        },
+        "201.notices[]": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "201.notices[].code": {
+          "enum": [
+            "AVAILABILITY_INDETERMINATE",
+            "INVITATION_DELIVERY_UNCONFIRMED",
+            "OPTIONAL_CONTENT_UNAVAILABLE",
+            "PRICE_CONFIGURATION_ERROR",
+            "PRICE_CONTEXT_CONFLICT",
+            "PRICE_NOT_APPLICABLE",
+            "PRICE_STALE",
+            "PRICE_TEMPORARILY_UNAVAILABLE",
+            "PRODUCT_NOT_AVAILABLE",
+            "PRODUCT_TRANSLATION_MISSING"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "201.notices[].component": {
+          "enum": [
+            "availability",
+            "content",
+            "invitation",
+            "price",
+            "translation"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "201.notices[].messageKey": {
+          "enum": [
+            "storefront.availability.indeterminate",
+            "storefront.availability.notAvailable",
+            "storefront.content.unavailable",
+            "storefront.invitation.deliveryUnconfirmed",
+            "storefront.price.configurationError",
+            "storefront.price.contextConflict",
+            "storefront.price.notApplicable",
+            "storefront.price.stale",
+            "storefront.price.temporarilyUnavailable",
+            "storefront.product.translationMissing"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "201.notices[].retryable": {
+          "enum": [
+            "false",
+            "true"
+          ],
+          "required": true,
+          "type": "boolean"
+        },
+        "201.notices[].severity": {
+          "enum": [
+            "info",
+            "warning"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "201.outcome": {
+          "enum": [
+            "CREATED"
+          ],
+          "required": true,
+          "type": "string"
+        }
+      }
+    },
+    "counterparty-invitation.deliver": {
+      "method": "POST",
+      "path": "/storefront/v1/counterparties/{counterpartyId}/invitations/{invitationId}/deliveries",
+      "request": {
+        "path.counterpartyId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "path.invitationId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "query.scope": {
+          "enum": [
+            "COUNTERPARTY",
+            "STOREFRONT"
+          ],
+          "required": true,
+          "type": "string"
+        }
+      },
+      "response": {
+        "201": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "201.invitation": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "201.invitation.createdAt": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "201.invitation.expiresAt": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "201.invitation.invitationId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "201.invitation.permissions": {
+          "enum": [],
+          "required": true,
+          "type": "array"
+        },
+        "201.invitation.permissions[]": {
+          "enum": [
+            "counterparty.access.manage",
+            "counterparty.access.read",
+            "counterparty.address_book.manage",
+            "counterparty.address_book.use",
+            "counterparty.approval.decide",
+            "counterparty.approval.request.manage",
+            "counterparty.approval_hierarchy.manage",
+            "counterparty.history.read_all",
+            "counterparty.history.read_own",
+            "counterparty.profile.read",
+            "counterparty.purchase.prepare",
+            "counterparty.purchase.submit",
+            "counterparty.purchase_limit.manage",
+            "counterparty.settings.payment_terms.manage",
+            "counterparty.settings.price_group.manage"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "201.invitation.revision": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "201.invitation.scope": {
+          "enum": [
+            "COUNTERPARTY",
+            "STOREFRONT"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "201.invitation.state": {
+          "enum": [
+            "CLAIMED",
+            "CLAIMING",
+            "EXPIRED",
+            "PENDING",
+            "REVOKED"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "201.notices": {
+          "enum": [],
+          "required": true,
+          "type": "array"
+        },
+        "201.notices[]": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "201.notices[].code": {
+          "enum": [
+            "AVAILABILITY_INDETERMINATE",
+            "INVITATION_DELIVERY_UNCONFIRMED",
+            "OPTIONAL_CONTENT_UNAVAILABLE",
+            "PRICE_CONFIGURATION_ERROR",
+            "PRICE_CONTEXT_CONFLICT",
+            "PRICE_NOT_APPLICABLE",
+            "PRICE_STALE",
+            "PRICE_TEMPORARILY_UNAVAILABLE",
+            "PRODUCT_NOT_AVAILABLE",
+            "PRODUCT_TRANSLATION_MISSING"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "201.notices[].component": {
+          "enum": [
+            "availability",
+            "content",
+            "invitation",
+            "price",
+            "translation"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "201.notices[].messageKey": {
+          "enum": [
+            "storefront.availability.indeterminate",
+            "storefront.availability.notAvailable",
+            "storefront.content.unavailable",
+            "storefront.invitation.deliveryUnconfirmed",
+            "storefront.price.configurationError",
+            "storefront.price.contextConflict",
+            "storefront.price.notApplicable",
+            "storefront.price.stale",
+            "storefront.price.temporarilyUnavailable",
+            "storefront.product.translationMissing"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "201.notices[].retryable": {
+          "enum": [
+            "false",
+            "true"
+          ],
+          "required": true,
+          "type": "boolean"
+        },
+        "201.notices[].severity": {
+          "enum": [
+            "info",
+            "warning"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "201.outcome": {
+          "enum": [
+            "ALREADY_SENT",
+            "RESENT"
+          ],
+          "required": true,
+          "type": "string"
+        }
+      }
+    },
     "counterparty-invitation.revoke": {
       "method": "DELETE",
       "path": "/storefront/v1/counterparties/{counterpartyId}/invitations/{invitationId}",

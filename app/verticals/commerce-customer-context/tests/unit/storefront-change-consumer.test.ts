@@ -1,5 +1,9 @@
 import {
   CounterpartyAccessInvitationActionViewApi,
+  CreateCounterpartyAccessInvitationViewRequestSchema,
+  CreateCounterpartyAccessInvitationViewSchema,
+  ResendCounterpartyAccessInvitationViewRequestSchema,
+  ResendCounterpartyAccessInvitationViewSchema,
   RevokeCounterpartyAccessInvitationViewRequestSchema,
 } from '@app/commerce-customer-context-contracts/counterparty-access-invitations';
 import {
@@ -15,12 +19,20 @@ import {
   ChangeRetailPaymentTermPreferencePayloadSchema,
   ChangeRetailPaymentTermPreferenceResultSchema,
 } from '../../shared/actions/change-retail-payment-term-preference.ts';
+import {
+  CreateCounterpartyAccessInvitationPayloadSchema,
+  CreateCounterpartyAccessInvitationResultSchema,
+} from '../../shared/actions/create-counterparty-access-invitation.ts';
+import {
+  ResendCounterpartyAccessInvitationPayloadSchema,
+  ResendCounterpartyAccessInvitationResultSchema,
+} from '../../shared/actions/resend-counterparty-access-invitation.ts';
 import { RevokeCounterpartyAccessInvitationPayloadSchema } from '../../shared/actions/revoke-counterparty-access-invitation.ts';
 import { commerceCustomerContextApi } from '../../shared/api.ts';
 
 /*
- * The Storefront API edge forwards revoking a Counterparty invitation and setting or clearing a Retail payment term
- * preference
+ * The Storefront API edge forwards creating, resending and revoking a Counterparty invitation and setting or clearing a
+ * Retail payment term preference
  * through consumer views kept in `commerce-customer-context-contracts`. Each view must name the owner's own path, send
  * only what the owner accepts and declare every problem the owner can answer.
  */
@@ -76,7 +88,7 @@ const viewGroups = {
 
 it('publishes each change view on the owner path and declares every problem the owner endpoint declares', () => {
   const names = Struct.keys(viewGroups);
-  expect(names).toHaveLength(2);
+  expect(names).toHaveLength(4);
   for (const name of names) {
     const view = viewGroups[name].endpoints.execute;
     const owner = commerceCustomerContextApi.groups[name].endpoints.execute;
@@ -93,6 +105,24 @@ it.effect('sends each owner only change requests it accepts', () =>
         RevokeCounterpartyAccessInvitationViewRequestSchema,
         RevokeCounterpartyAccessInvitationPayloadSchema,
         { counterpartyRef, expectedRevision: 3, invitationRef, reason: 'storefront-customer-request', scope },
+      );
+      yield* acceptedByOwner(
+        ResendCounterpartyAccessInvitationViewRequestSchema,
+        ResendCounterpartyAccessInvitationPayloadSchema,
+        { counterpartyRef, expectedRevision: 3, invitationRef, reason: 'storefront-customer-request', scope },
+      );
+      yield* acceptedByOwner(
+        CreateCounterpartyAccessInvitationViewRequestSchema,
+        CreateCounterpartyAccessInvitationPayloadSchema,
+        {
+          counterpartyRef,
+          deliveryMethod: 'VERIFIED_CONTACT_POINT',
+          deliveryReference: '55555555-5555-4555-8555-555555555555:2',
+          expiresAt: '2026-12-15T10:00:00.000Z',
+          intendedPermissions: ['counterparty.profile.read', 'counterparty.purchase.submit'],
+          reason: 'storefront-customer-request',
+          scope,
+        },
       );
     }
     yield* acceptedByOwner(
@@ -143,5 +173,49 @@ it.effect('reads the owner preference answer as the view states it', () =>
         revision: 3,
       },
     });
+  }),
+);
+
+/** A pending invitation as the owner answers it, with everything the view must leave behind. */
+const ownerInvitation = {
+  catalogVersion: '1',
+  claimProofVersion: 'commerce-invitation-proof.v1',
+  counterpartyRef,
+  createdAt: '2026-12-08T10:00:00.000Z',
+  deliveryMethod: 'VERIFIED_CONTACT_POINT',
+  deliveryReference: '55555555-5555-4555-8555-555555555555:2',
+  expiresAt: '2026-12-15T10:00:00.000Z',
+  grantProgress: [],
+  intendedPermissions: ['counterparty.profile.read'],
+  invitationRef,
+  invitedBy: { principalId: '66666666-6666-4666-8666-666666666666', tenantId },
+  reason: 'storefront-customer-request',
+  revision: 2,
+  scope: { kind: 'counterparty' },
+  state: 'PENDING',
+};
+
+it.effect('reads the owner invitation answers as the view states them, without the delivery or the inviter', () =>
+  Effect.gen(function* invitationAnswers() {
+    const shown = {
+      createdAt: ownerInvitation.createdAt,
+      expiresAt: ownerInvitation.expiresAt,
+      intendedPermissions: ownerInvitation.intendedPermissions,
+      invitationRef: { resourceId: invitationRef.resourceId },
+      revision: 2,
+      scope: { kind: 'counterparty' },
+      state: 'PENDING',
+    };
+    for (const [owner, view, outcome] of [
+      [CreateCounterpartyAccessInvitationResultSchema, CreateCounterpartyAccessInvitationViewSchema, 'CREATED'],
+      [ResendCounterpartyAccessInvitationResultSchema, ResendCounterpartyAccessInvitationViewSchema, 'RESENT'],
+    ] as const) {
+      const owned = yield* Schema.decodeUnknownEffect(owner)({ invitation: ownerInvitation, outcome });
+      const encoded = yield* Schema.encodeEffect(owner)(owned);
+      const read = yield* Schema.decodeUnknownEffect(view)(encoded);
+      expect(read).toStrictEqual({ invitation: shown, outcome });
+      expect(JSON.stringify(read)).not.toContain(ownerInvitation.deliveryReference);
+      expect(JSON.stringify(read)).not.toContain(ownerInvitation.invitedBy.principalId);
+    }
   }),
 );

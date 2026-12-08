@@ -154,3 +154,26 @@ export const StorefrontRemovedSuccessSchema = HttpApiSchema.WithHeaders(
   HttpApiSchema.NoContent,
   StorefrontRemovedResponseHeadersSchema,
 );
+
+/*
+ * The answers of a change whose owner Action answers a repeat itself (no change record covers it): nothing tells the
+ * edge that an answer is a repeat, so these never declare `Idempotent-Replayed`.
+ */
+const StorefrontOwnerLocatedResponseHeadersSchema = Schema.Struct({
+  etag: Schema.optionalKey(StorefrontEntityTagSchema),
+  location: StorefrontLocationSchema,
+});
+
+/** A `201` of an owner-idempotent change: `Location` of what it created and, where it has one, its revision. */
+export const storefrontOwnerCreatedSuccess = <Body extends Schema.Top>(body: Body) =>
+  HttpApiSchema.WithHeaders(body.pipe(HttpApiSchema.status(201)), StorefrontOwnerLocatedResponseHeadersSchema);
+
+/** A `200` of an owner-idempotent create that created nothing: `Location` and revision of the existing resource. */
+export const storefrontOwnerExistingSuccess = <Body extends Schema.Top>(body: Body) =>
+  HttpApiSchema.WithHeaders(body, StorefrontOwnerLocatedResponseHeadersSchema);
+
+/** A `204` DELETE of an owner-idempotent change, with no body and no `Idempotent-Replayed`. */
+export const StorefrontOwnerRemovedSuccessSchema = HttpApiSchema.WithHeaders(
+  HttpApiSchema.NoContent,
+  Schema.Struct({}),
+);

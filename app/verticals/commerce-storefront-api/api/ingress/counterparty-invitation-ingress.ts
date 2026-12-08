@@ -1,16 +1,28 @@
+import { storefrontNotice } from '@app/commerce-storefront-api-contracts';
+import type { CounterpartyAccessInvitationView } from '@app/commerce-customer-context-contracts/counterparty-access-invitations';
 import { counterpartyAccessInvitationActionClient } from '@app/commerce-customer-context-contracts/retail-customer/client';
 import type { StorefrontChangeChannelContext } from '@app/commerce-storefront-api-contracts/channel-request';
 import type {
+  StorefrontCounterpartyInvitation,
+  StorefrontCounterpartyInvitationCreateRequest,
+  StorefrontCounterpartyInvitationCreateResponse,
   StorefrontCounterpartyInvitationParams,
-  StorefrontCounterpartyInvitationRevokeQuery,
+  StorefrontCounterpartyInvitationQuery,
+  StorefrontCounterpartyInvitationsParams,
 } from '@app/commerce-storefront-api-contracts/counterparty-invitation';
 import { defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
-import { Effect } from 'effect';
+import { Effect, Match } from 'effect';
 
 import { commerceStorefrontApiApi } from '../../shared/api.ts';
 import { CHANGE_REASON } from './address-book-changes.ts';
-import { answerRemoved, forwardOwnerIdempotentChange, requireExpectedRevision } from './change-semantics.ts';
+import {
+  answerCreated,
+  answerRemoved,
+  forwardOwnerIdempotentChange,
+  requireExpectedRevision,
+  storefrontLocation,
+} from './change-semantics.ts';
 import { customerAction, storefrontChannelBoundaryLive } from './channel-gateway.ts';
 import { counterpartyRef, ownerPermissionScope } from './counterparty-projection.ts';
 import { retailOwnerRequest } from './retail-owner.ts';
@@ -23,23 +35,149 @@ export const counterpartyInvitationChannelEntrypoint = defineTenantModuleEntrypo
   role: 'api',
 });
 
-/** What a revoke states to the owner: references from the token and the path, the revision from `If-Match`. */
-export const revokeInvitationPayload = (
-  channel: Pick<StorefrontChangeChannelContext, 'storefrontAppId' | 'tenantId'>,
+type InvitationChannel = Pick<StorefrontChangeChannelContext, 'storefrontAppId' | 'tenantId'>;
+
+const invitationRef = ({ tenantId }: InvitationChannel, invitationId: string) => ({
+  moduleId: 'commerce.customer-context' as const,
+  resourceId: invitationId,
+  resourceType: 'commerce.customer-context.counterparty-access-invitation' as const,
+  tenantId,
+});
+
+interface CreateInvitationRequest {
+  readonly params: StorefrontCounterpartyInvitationsParams;
+  readonly payload: StorefrontCounterpartyInvitationCreateRequest;
+}
+
+/**
+ * What a create states to the owner: the Counterparty from the path, the scope against this storefront, the invitee as
+ * the one delivery the owner sends to (`<contact point id>:<revision>`), the expiry as the owner's own instant (the
+ * contract admits no other) and the edge's own reason.
+ */
+export const createInvitationPayload = (channel: InvitationChannel, { params, payload }: CreateInvitationRequest) => ({
+  counterpartyRef: counterpartyRef(channel, params.counterpartyId),
+  deliveryMethod: 'VERIFIED_CONTACT_POINT' as const,
+  deliveryReference: `${payload.contactPoint.contactPointId}:${payload.contactPoint.revision}`,
+  expiresAt: payload.expiresAt,
+  intendedPermissions: payload.permissions,
+  reason: CHANGE_REASON,
+  scope: ownerPermissionScope(channel, payload.scope),
+});
+
+/**
+ * What a resend or a revoke states to the owner: references from the token and the path, the invitation's scope from the
+ * query and the revision from `If-Match`.
+ */
+export const invitationChangePayload = (
+  channel: InvitationChannel,
   { counterpartyId, invitationId }: StorefrontCounterpartyInvitationParams,
-  { scope }: StorefrontCounterpartyInvitationRevokeQuery,
+  { scope }: StorefrontCounterpartyInvitationQuery,
   expectedRevision: number,
 ) => ({
   counterpartyRef: counterpartyRef(channel, counterpartyId),
   expectedRevision,
-  invitationRef: {
-    moduleId: 'commerce.customer-context' as const,
-    resourceId: invitationId,
-    resourceType: 'commerce.customer-context.counterparty-access-invitation' as const,
-    tenantId: channel.tenantId,
-  },
+  invitationRef: invitationRef(channel, invitationId),
   reason: CHANGE_REASON,
   scope: ownerPermissionScope(channel, scope),
+});
+
+/** The invitation as the storefront may see it: never the proof, the delivery reference, the inviter or the reason. */
+export const projectInvitation = (invitation: CounterpartyAccessInvitationView): StorefrontCounterpartyInvitation => ({
+  createdAt: invitation.createdAt,
+  expiresAt: invitation.expiresAt,
+  invitationId: invitation.invitationRef.resourceId,
+  permissions: invitation.intendedPermissions,
+  revision: invitation.revision,
+  scope: invitation.scope.kind === 'storefront' ? 'STOREFRONT' : 'COUNTERPARTY',
+  state: invitation.state,
+});
+
+/**
+ * Delivery state comes only from the owner, and no owner answer confirms a delivery yet: a created or resent
+ * invitation is answered with the unconfirmed delivery notice.
+ */
+const DELIVERY_NOTICES = [storefrontNotice('INVITATION_DELIVERY_UNCONFIRMED')];
+
+/** Where the storefront addresses the invitation: the path its revoke and resend name. */
+const invitationLocation = (counterpartyId: string, invitationId: string) =>
+  storefrontLocation(`/storefront/v1/counterparties/${counterpartyId}/invitations/${invitationId}`);
+
+/** One invitation Action as the signed-in customer, with the storefront's own Idempotency-Key. */
+const invitationActions = Effect.fn('CounterpartyInvitationIngress.actions')(function* invitationActions(
+  channel: StorefrontChangeChannelContext,
+) {
+  const owner = yield* retailOwnerRequest(channel);
+  return yield* counterpartyAccessInvitationActionClient(owner, channel.change.idempotencyKey);
+});
+
+/*
+ * Inviting a person to the Counterparty (#326, #1405). Customer Context decides whether the customer may administer the
+ * Counterparty in that scope and delegate the Permissions, and asks Party Registry, as the customer, whether the contact
+ * belongs to the Counterparty's company; a contact it does not is refused as invalid input. The owner Action answers a
+ * repeat itself.
+ */
+export const answerCreate = Effect.fn('CounterpartyInvitationIngress.create')(function* createInvitation(
+  request: CreateInvitationRequest,
+  channel: StorefrontChangeChannelContext,
+) {
+  const { params } = request;
+  const payload = createInvitationPayload(channel, request);
+  const { invitation, outcome } = yield* forwardOwnerIdempotentChange(
+    channel,
+    invitationActions(channel).pipe(
+      Effect.flatMap((actions) => actions.createCounterpartyAccessInvitationAction.execute({ payload })),
+    ),
+    'invitation',
+  );
+  const projected = projectInvitation(invitation);
+  const located = {
+    location: invitationLocation(params.counterpartyId, projected.invitationId),
+    revision: projected.revision,
+  };
+  const body: StorefrontCounterpartyInvitationCreateResponse = {
+    invitation: projected,
+    notices: DELIVERY_NOTICES,
+    outcome,
+  };
+  // The definition answers `CREATED` as `201` and `ALREADY_PENDING` (a pending invitation to the same contact, answered
+  // as it is, nothing created) as `200`: each is its own declared answer.
+  return Match.value(body).pipe(
+    Match.discriminatorsExhaustive('outcome')({
+      ALREADY_PENDING: (existing) => answerCreated(existing, located),
+      CREATED: (created) => answerCreated(created, located),
+    }),
+  );
+});
+
+/*
+ * Sending a pending invitation again: a new delivery with a new secret, against the revision in `If-Match`. Customer
+ * Context asks Party Registry again, as the customer, whether the stored contact still belongs to the Counterparty.
+ * The answer is the invitation's new revision; a delivery has no address of its own.
+ */
+export const answerDeliver = Effect.fn('CounterpartyInvitationIngress.deliver')(function* deliverInvitation(
+  {
+    params,
+    query,
+  }: {
+    readonly params: StorefrontCounterpartyInvitationParams;
+    readonly query: StorefrontCounterpartyInvitationQuery;
+  },
+  channel: StorefrontChangeChannelContext,
+) {
+  const expectedRevision = yield* requireExpectedRevision(channel);
+  const payload = invitationChangePayload(channel, params, query, expectedRevision);
+  const { invitation, outcome } = yield* forwardOwnerIdempotentChange(
+    channel,
+    invitationActions(channel).pipe(
+      Effect.flatMap((actions) => actions.resendCounterpartyAccessInvitationAction.execute({ payload })),
+    ),
+    'invitation',
+  );
+  const projected = projectInvitation(invitation);
+  return answerCreated(
+    { invitation: projected, notices: DELIVERY_NOTICES, outcome },
+    { location: invitationLocation(params.counterpartyId, projected.invitationId), revision: projected.revision },
+  );
 });
 
 /*
@@ -53,16 +191,15 @@ export const answerRevoke = Effect.fn('CounterpartyInvitationIngress.revoke')(fu
     query,
   }: {
     readonly params: StorefrontCounterpartyInvitationParams;
-    readonly query: StorefrontCounterpartyInvitationRevokeQuery;
+    readonly query: StorefrontCounterpartyInvitationQuery;
   },
   channel: StorefrontChangeChannelContext,
 ) {
   const expectedRevision = yield* requireExpectedRevision(channel);
-  const payload = revokeInvitationPayload(channel, params, query, expectedRevision);
-  const owner = yield* retailOwnerRequest(channel);
+  const payload = invitationChangePayload(channel, params, query, expectedRevision);
   yield* forwardOwnerIdempotentChange(
     channel,
-    counterpartyAccessInvitationActionClient(owner, channel.change.idempotencyKey).pipe(
+    invitationActions(channel).pipe(
       Effect.flatMap((actions) => actions.revokeCounterpartyAccessInvitationAction.execute({ payload })),
     ),
     'invitation',
@@ -74,8 +211,14 @@ export const counterpartyInvitationChannelIngressLive = HttpApiBuilder.group(
   commerceStorefrontApiApi,
   'counterparty-invitation',
   (handlers) =>
-    handlers.handle(
-      'revoke',
-      customerAction({ channels: ['B2B'], routeKey: 'counterparty-invitation.revoke' }, answerRevoke),
-    ),
+    handlers
+      .handle('create', customerAction({ channels: ['B2B'], routeKey: 'counterparty-invitation.create' }, answerCreate))
+      .handle(
+        'deliver',
+        customerAction({ channels: ['B2B'], routeKey: 'counterparty-invitation.deliver' }, answerDeliver),
+      )
+      .handle(
+        'revoke',
+        customerAction({ channels: ['B2B'], routeKey: 'counterparty-invitation.revoke' }, answerRevoke),
+      ),
 ).pipe(Layer.provide(storefrontChannelBoundaryLive(counterpartyInvitationChannelEntrypoint)));

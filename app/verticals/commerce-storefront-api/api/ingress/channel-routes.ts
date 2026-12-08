@@ -227,8 +227,20 @@ export const channelRoutes = {
   'retail-profile.address.list': retailProfileRead(addressList),
   'retail-profile.address.read': retailProfileRead(addressDetail),
   'retail-profile.read': retailProfileRead(profileRead),
-  /** Customer Context answers a repeat itself; no change lookup covers invitations. */
-  /** The owner Action answers a repeat itself (no change record covers invitations), so no record is asked. */
+  /**
+   * The owner Action answers a repeat itself (no change record covers invitations), so no record is asked. Customer
+   * Context asks Party Registry for a create and a resend itself, relaying the customer; the edge does not.
+   */
+  'counterparty-invitation.create': {
+    channels: counterpartyOnly,
+    form: 'customerAction',
+    ownerCalls: [currentApplication, `${customerContext}.create-counterparty-access-invitation`],
+  },
+  'counterparty-invitation.deliver': {
+    channels: counterpartyOnly,
+    form: 'customerAction',
+    ownerCalls: [currentApplication, `${customerContext}.resend-counterparty-access-invitation`],
+  },
   'counterparty-invitation.revoke': {
     channels: counterpartyOnly,
     form: 'customerAction',

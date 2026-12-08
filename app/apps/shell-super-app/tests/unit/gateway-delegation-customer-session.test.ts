@@ -126,11 +126,12 @@ const workloadGrant = (
 });
 type Grant = ReturnType<typeof workloadGrant> & { readonly sourceAudience?: string };
 
-/** Pricing's own opt-in names it as the source; the opt-in of a destination alone never admits it. */
-const pricingRevalidation = (destination: string): Grant => ({
+/** An operator's opt-in for one pair names its source; the opt-in of a destination alone never admits a relay. */
+const sourcedRevalidation = (destination: string, sourceAudience: string): Grant => ({
   ...workloadGrant('delegation-revalidate', verifierPrincipalId, destination),
-  sourceAudience: 'pricing',
+  sourceAudience,
 });
+const pricingRevalidation = (destination: string): Grant => sourcedRevalidation(destination, 'pricing');
 const storefrontGrant = workloadGrant('gateway-context', storefrontPrincipalId, 'pricing');
 /** What a customer who first reached Pricing needs: the storefront's grant there and the three destinations. */
 const pricingGrants: readonly Grant[] = [
@@ -163,6 +164,15 @@ const formerGrants: readonly Grant[] = [
   workloadGrant('delegation-revalidate', verifierPrincipalId, customerContext),
   workloadGrant('delegation-revalidate', verifierPrincipalId, 'party-registry'),
   workloadGrant('delegation-revalidate', verifierPrincipalId, 'payment-term-catalog'),
+];
+
+/**
+ * What a Counterparty Access Administrator who first reached Customer Context needs to invite a person: the storefront's
+ * grant there and the operator's opt-in for Party Registry, which names Customer Context as its source.
+ */
+const invitationGrants: readonly Grant[] = [
+  workloadGrant('gateway-context', storefrontPrincipalId, customerContext),
+  sourcedRevalidation('party-registry', customerContext),
 ];
 
 const alsoGranting = (destination: string) => [
@@ -633,6 +643,7 @@ it.effect('relays a signed-in shop customer once, over each allowlisted owner pa
       { audience: customerContext, caller: 'pricing', grants: pricingGrants },
       { audience: 'catalog', caller: 'pricing', grants: pricingGrants },
       { audience: 'commerce-market-catalog', caller: 'pricing', grants: pricingGrants },
+      { audience: 'party-registry', caller: customerContext, grants: invitationGrants },
     ] as const;
     for (const { audience, caller, grants } of pairs) {
       const outcome = yield* customerCase({ audience, caller, grants });
@@ -694,6 +705,82 @@ it.effect('refuses the pairs withdrawn from the reviewed list although an operat
       {
         'Privacy to Customer Context': { audience: customerContext, caller: 'privacy', grants: formerGrants },
         'Privacy to Party Registry': { audience: 'party-registry', caller: 'privacy', grants: formerGrants },
+      },
+      'forbidden',
+      { commerceAsked: false },
+    );
+  }),
+);
+
+it.effect('relays Customer Context to Party Registry only, and to no other destination or from no other source', () =>
+  Effect.gen(function* invitationPair() {
+    // Every destination opted in for Customer Context, and Party Registry for every other source: only the reviewed
+    // list refuses these. Payment Term Catalog keeps an opt-in that names no source, which admits no relay whichever
+    // pairs the list holds.
+    const everyDestination = [
+      ...invitationGrants,
+      ...['catalog', 'commerce-market-catalog', 'pricing', 'privacy'].map((destination) =>
+        sourcedRevalidation(destination, customerContext),
+      ),
+      workloadGrant('delegation-revalidate', verifierPrincipalId, 'payment-term-catalog'),
+      sourcedRevalidation('party-registry', 'catalog'),
+      sourcedRevalidation('party-registry', 'privacy'),
+    ];
+    yield* expectRefusals(
+      {
+        'an opt-in for Party Registry that names another source': {
+          audience: 'party-registry',
+          caller: customerContext,
+          grants: [invitationGrants[0] ?? storefrontGrant, sourcedRevalidation('party-registry', 'privacy')],
+        },
+        // An opt-in left over from an earlier release names no source, so it would switch this pair on without a
+        // decision of its own.
+        'an opt-in for Party Registry that names no source': {
+          audience: 'party-registry',
+          caller: customerContext,
+          grants: formerGrants,
+        },
+        'Catalog to Party Registry': {
+          audience: 'party-registry',
+          caller: 'catalog',
+          grants: [...everyDestination, workloadGrant('gateway-context', storefrontPrincipalId, 'catalog')],
+        },
+        'Customer Context to Catalog': { audience: 'catalog', caller: customerContext, grants: everyDestination },
+        'Customer Context to Payment Term Catalog': {
+          audience: 'payment-term-catalog',
+          caller: customerContext,
+          grants: everyDestination,
+        },
+        'Customer Context to Pricing': { audience: 'pricing', caller: customerContext, grants: everyDestination },
+        'Customer Context to Privacy': { audience: 'privacy', caller: customerContext, grants: everyDestination },
+        'Pricing’s opt-in for Party Registry alone': {
+          audience: 'party-registry',
+          caller: customerContext,
+          grants: [invitationGrants[0] ?? storefrontGrant, pricingRevalidation('party-registry')],
+        },
+        'Privacy to Party Registry': {
+          audience: 'party-registry',
+          caller: 'privacy',
+          grants: [...everyDestination, workloadGrant('gateway-context', storefrontPrincipalId, 'privacy')],
+        },
+        'the storefront holds no grant for Customer Context': {
+          audience: 'party-registry',
+          caller: customerContext,
+          grants: invitationGrants.slice(1),
+        },
+      },
+      'forbidden',
+      { commerceAsked: false },
+    );
+    // Asynchronous work of Customer Context never relays a customer, whatever the operator granted.
+    yield* expectRefusals(
+      {
+        'an Originator of Customer Context': {
+          audience: 'party-registry',
+          caller: customerContext,
+          grants: invitationGrants,
+          originator: true,
+        },
       },
       'forbidden',
       { commerceAsked: false },

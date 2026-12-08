@@ -6,6 +6,7 @@ import { Effect } from 'effect';
 
 import { PartyMatchRequestSchema, PartyMatchResponseSchema } from '../../shared/apis/party-match.ts';
 import type { PartyCandidate } from '../../shared/domain/identity-contracts.ts';
+import { refuseCommercePortalCustomer } from '../access/commerce-portal-customer.ts';
 import { previewPartyMatch } from '../services/party-matching-persistence.service.ts';
 import { readUnavailable } from './read-outcome.ts';
 
@@ -52,8 +53,8 @@ export const partyMatchRead = defineRead(
     schemaVersion: '1',
   },
   (input, context: ReadHandlerContext<Services>) =>
-    context.services.preview(input.candidate).pipe(
-      Effect.mapError(partyMatchUnavailable),
+    refuseCommercePortalCustomer(context.scope).pipe(
+      Effect.andThen(() => context.services.preview(input.candidate).pipe(Effect.mapError(partyMatchUnavailable))),
       Effect.map((result) => ({
         evidence: { resultCount: result.candidateParties.length },
         result,

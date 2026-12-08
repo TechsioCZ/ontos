@@ -54,6 +54,16 @@ const CUSTOMER_DELEGATION_PAIRS = [
     destination: { appId: 'commerce-market-catalog', moduleId: 'commerce.market-catalog' },
     source: PRICING,
   },
+  /*
+   * A Counterparty Access Administrator invites a person or sends an invitation again (ADR-0035 amendment of
+   * 8 December 2026): Customer Context asks Party Registry, as that customer, whether the named e-mail contact belongs
+   * to the Counterparty's company (`party.registry.api.contact-point-counterparty-link`). Party Registry's
+   * `customer-context-delegation-surface` test pins every operation this relay can reach.
+   */
+  {
+    destination: { appId: 'party-registry', moduleId: 'party.registry' },
+    source: CUSTOMER_CONTEXT,
+  },
 ] as const;
 
 /** A person's session in the Commerce Portal namespace; every other subject keeps Shell's own revalidation. */
@@ -118,9 +128,9 @@ const grantsOf = (
   );
 
 /**
- * The operator's opt-in for one Tenant and destination: it names exactly one revalidation Principal. Each source's relay
- * is switched on by itself (ADR-0035, ADR-0036): only a grant that names that source in `sourceAudience` admits it, and
- * that grant admits no other source.
+ * The operator's opt-in for one Tenant, source and destination: it names exactly one revalidation Principal. Every pair
+ * is switched on by itself (ADR-0036 for Pricing, ADR-0035 for every pair): only a grant that names the calling module
+ * in `sourceAudience` admits it, and that grant admits no other source. A grant that names no source admits no relay.
  */
 const requireOptIn = Effect.fn('GatewayDelegation.requireCustomerOptIn')(function* requireOptIn(input: {
   readonly audience: string;

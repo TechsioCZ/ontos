@@ -104,7 +104,9 @@ limits are **per instance**: N instances together admit N times a limit that say
   `counterparty-change-resolution.profile` and `counterparty-change-resolution.access`. `products.detail`
   needs only 3 now. A route without its key answers 503; no other route is affected.
 
-  The payment term preference set (8 December 2026) adds `retail-payment-term-preference.set` (at least 3).
+  The payment term preference set and the invitation create and new delivery (8 December 2026) add
+  `retail-payment-term-preference.set` (at least 3), `counterparty-invitation.create` and
+  `counterparty-invitation.deliver` (2 each).
 
 - `ONTOS_STOREFRONT_MAX_IN_FLIGHT_PER_CLIENT`: optional positive whole number, default `32`: the most
   requests one Storefront Client (one application of one Tenant, with all its Sellers) may have in
@@ -547,22 +549,26 @@ For a leaked secret, revoke the key first, then rotate.
 
 ## Delegating a signed-in customer between owners
 
-Off by default ([ADR-0035](../adr/0035-delegation-for-signed-in-shop-customers.md)). Its one published
-use is the signed-in customer's display price, and it needs the security review named in the ADR before it
-is switched on. Each Tenant then needs all of the following; each missing part fails closed.
+Off by default ([ADR-0035](../adr/0035-delegation-for-signed-in-shop-customers.md)). Its published uses
+are the signed-in customer's [display price](#display-price-pricing-to-customer-context-catalog-and-market-catalog),
+a Retail [payment term preference](#payment-term-preference-customer-context-to-payment-term-catalog) and a
+Counterparty [invitation's contact](#invitation-contact-customer-context-to-party-registry), and each
+needs the security review named in the ADR before it is switched on. Each pair is switched on by itself: a
+`delegation-revalidate` entry admits only the source module it names in `sourceAudience`, and an entry that
+names no source admits no relay. Each Tenant then needs all of the following; each missing part fails closed.
 
 1. **A revalidation Principal:** a new service Principal with one managed API key. It exists only for
    this: give it no workload binding, role or other grant, and never enrol its key as a module
    credential. Nobody needs to keep the key secret value. Disabling the key stops the Tenant's
    delegations.
-2. **Shell,** in `ONTOS_COMMERCE_EXTERNAL_IDENTITY_DEPLOYMENT.grants`, one entry for each destination
-   (`commerce-customer-context`, `catalog`, `commerce-market-catalog`), each with
-   `"sourceAudience": "pricing"` added to this shape:
+2. **Shell,** in `ONTOS_COMMERCE_EXTERNAL_IDENTITY_DEPLOYMENT.grants`, one entry for each pair the
+   Tenant switches on, naming its source module and its destination:
 
    ```json
    {
      "operation": "delegation-revalidate",
      "receivingAudience": "commerce-customer-context",
+     "sourceAudience": "<source module>",
      "targetAudience": "<destination>",
      "targetAuthenticationNamespaceId": "ontos.commerce.portal.better-auth.v1",
      "tenantId": "<tenant id>",
@@ -573,14 +579,18 @@ is switched on. Each Tenant then needs all of the following; each missing part f
 
 3. **Customer Context,** one entry of `COMMERCE_PORTAL_VERIFICATION_WORKLOAD_GRANTS.grants` for the
    same Principal, so the realm answers it.
-4. The storefront's own `gateway-context` entry with `"targetAudience": "pricing"`.
+4. The storefront's own `gateway-context` entry with `"targetAudience"` the source module.
 
-Removing a `delegation-revalidate` grant (a deployment change) turns the delegation off.
+Removing a `delegation-revalidate` grant (a deployment change) turns that pair off. An entry left from an
+earlier release without `sourceAudience` admits nothing: replace it with one that names its source, or
+remove it.
 
 ### Display price: Pricing to Customer Context, Catalog and Market Catalog
 
 Off until an operator switches it on by name
-([ADR-0036](../adr/0036-display-price-before-a-cart.md)), **after** a security review of the relay. A
+([ADR-0036](../adr/0036-display-price-before-a-cart.md)), **after** a security review of the relay: one
+entry for each destination (`commerce-customer-context`, `catalog`, `commerce-market-catalog`), each with
+`"sourceAudience": "pricing"`, and the storefront's `gateway-context` entry for `pricing`. A
 `delegation-revalidate` entry without `sourceAudience`, including one already granted for
 `commerce-customer-context`, never admits Pricing. Beside the list above:
 
@@ -608,4 +618,24 @@ revalidation Principal and its Customer Context realm entry:
 
 Without the entry the set answers the owner's refusal and changes nothing; the read and the clear are not affected.
 Removing the entry switches the relay off again.
+
+### Invitation contact: Customer Context to Party Registry
+
+Off until an operator switches it on by name (ADR-0035,
+[amendment of 8 December 2026](../adr/0035-delegation-for-signed-in-shop-customers.md#amendment-8-december-2026-customer-context-to-party-registry-for-an-invitations-contact)),
+**after** a security review of the relay. It serves the storefront's invitation create and new delivery
+(`POST …/counterparties/{counterpartyId}/invitations` and `…/invitations/{invitationId}/deliveries`):
+Customer Context asks Party Registry, as the inviting customer, whether the named e-mail contact belongs to
+the Counterparty's company. Beside the list above:
+
+- one `delegation-revalidate` entry with `"sourceAudience": "commerce-customer-context"` and
+  `"targetAudience": "party-registry"`; an entry for `party-registry` that names no source, or another
+  source, never admits it;
+- the storefront's `gateway-context` entry for `commerce-customer-context`, which every signed-in route
+  already needs;
+- Customer Context's `COMMERCE_INVITATION_PROOF_SEAL_KEY`.
+
+Without the entry the Shell refuses the relay, Customer Context cannot ask Party Registry, and a create
+or a new delivery answers `503` `ACTION_SERVICE_UNAVAILABLE`. Removing the entry switches the relay off
+again and leaves Pricing's entries as they are.
 
