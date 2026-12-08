@@ -208,7 +208,7 @@ export const PrivacyOwnerCoverageResponseSchema = Schema.Struct({
       /** What the holder documents it can do about a Privacy request on its copies (#1677); never a result. */
       providerMeasureCapability: ProviderMeasureCapabilitySchema,
       providerSideDispositionEvidence: Schema.Literal('NOT_HELD_BY_COMMUNICATIONS'),
-      /** The open obligation for the holder's copies, handed to Privacy with the Communications module as its owner. */
+      /** The obligation for the holder's copies, handed to Privacy with the Communications module as its owner (no status). */
       providerSideObligation: ProviderSideObligationSchema,
       relationship: ExternalCopyRelationshipSchema,
       unresolvedHolder: Schema.optionalKey(Schema.Boolean),
@@ -237,7 +237,7 @@ export const privacyOwnerCoverageOperation = moduleOperation({
   provider: {
     entrypointKey: 'communications.core.api.privacy-owner-coverage',
     moduleId: 'communications.core',
-    schemaVersion: '1',
+    schemaVersion: '2',
   },
   request: PrivacyOwnerCoverageRequestSchema,
   response: PrivacyOwnerCoverageResponseSchema,

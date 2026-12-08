@@ -96,27 +96,24 @@ const OwnerExternalCopySchema = Schema.Struct({
   lastObservedAt: Timestamp,
   processingRelationshipRef: Schema.optionalKey(Text),
   /** What the holder documents it can do about a Privacy request on its copies (#1677); never a result. */
-  providerMeasureCapability: Schema.optionalKey(
-    Schema.Literals(['MANUAL_REQUEST_NO_PROOF_DOCUMENTED', 'NONE_DOCUMENTED']),
-  ),
+  providerMeasureCapability: Schema.Literals(['MANUAL_REQUEST_NO_PROOF_DOCUMENTED', 'NONE_DOCUMENTED']),
   providerSideDispositionEvidence: Schema.Literal('NOT_HELD_BY_COMMUNICATIONS'),
   /**
-   * The open obligation for the holder's copies the owner hands over (AD-11): Privacy stays the process owner and records it
-   * as an External Obligation naming the responsible owner; only an execution effect in that ledger ever closes it.
+   * The obligation for the holder's copies the owner hands over (AD-11), required on every copy: Privacy stays the process
+   * owner and records it as an External Obligation naming the responsible owner. It carries no status: only Privacy's
+   * External Obligation ledger states one, and only an execution effect there ever achieves it.
    */
-  providerSideObligation: Schema.optionalKey(
-    Schema.Struct({
-      nextStep: Schema.Literals([
-        'RESPONSIBLE_OWNER_ESTABLISHES_A_PROVIDER_PROCEDURE',
-        'RESPONSIBLE_OWNER_REQUESTS_THE_PROVIDER_MEASURE_MANUALLY',
-      ]),
-      processOwner: Schema.Literal('privacy.core'),
-      recordedThrough: Schema.Literal('privacy.core.record-external-obligation'),
-      requiredResult: Schema.Literal('PROVIDER_SIDE_COPY_MEASURE_EVIDENCED'),
-      responsibleOwner: Schema.Literal('communications.core'),
-      status: Schema.Literal('OPEN'),
-    }),
-  ),
+  providerSideObligation: Schema.Struct({
+    nextStep: Schema.Literals([
+      'RESPONSIBLE_OWNER_ESTABLISHES_A_PROVIDER_PROCEDURE',
+      'RESPONSIBLE_OWNER_REQUESTS_THE_PROVIDER_MEASURE_MANUALLY',
+    ]),
+    processOwner: Schema.Literal('privacy.core'),
+    recordedThrough: Schema.Literal('privacy.core.record-external-obligation'),
+    requiredResult: Schema.Literal('PROVIDER_SIDE_COPY_MEASURE_EVIDENCED'),
+    responsibleOwner: Schema.Literal('communications.core'),
+    statusAuthority: Schema.Literal('PRIVACY_EXTERNAL_OBLIGATION_LEDGER'),
+  }),
   relationship: Schema.Literals([
     'CURRENT_TRANSPORT',
     'HISTORICAL_TRANSPORT',

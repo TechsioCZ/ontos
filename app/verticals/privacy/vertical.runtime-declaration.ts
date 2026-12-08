@@ -416,7 +416,7 @@ export const privacyRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
         provider: {
           entrypointKey: 'communications.core.api.privacy-owner-coverage',
           moduleId: communicationsOwnerModule,
-          schemaVersion: '1',
+          schemaVersion: '2',
         },
       },
       {

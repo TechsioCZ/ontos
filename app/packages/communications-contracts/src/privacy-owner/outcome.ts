@@ -656,10 +656,11 @@ const DOCUMENTED_PROVIDER_MEASURE_CAPABILITY: Readonly<Record<string, ProviderMe
 });
 
 /**
- * The open obligation for the provider-side copies of one holder, handed to Privacy (AD-11). Privacy stays the process owner
- * and records it through its own External Obligation Action; the Communications module (the D22 Messaging Adapter owner) is
- * responsible for the provider-side request and its evidence. It is always OPEN here: Communications can neither execute
- * nor prove a provider-side measure, so only Privacy's ledger, on an execution effect, ever closes it.
+ * The handoff of the obligation for the provider-side copies of one holder to Privacy (AD-11). It is a descriptor, not a
+ * status: Privacy stays the process owner and records the obligation through its own External Obligation Action, with the
+ * Communications module (the D22 Messaging Adapter owner) as the owner responsible for the provider-side request and its
+ * evidence. Whether it is open, achieved or anything else is stated ONLY by Privacy's External Obligation ledger
+ * (`statusAuthority`); this Read never claims a status, so it can never contradict that ledger.
  */
 export const ProviderSideObligationSchema = Schema.Struct({
   nextStep: Schema.Literals([
@@ -670,7 +671,7 @@ export const ProviderSideObligationSchema = Schema.Struct({
   recordedThrough: Schema.Literal('privacy.core.record-external-obligation'),
   requiredResult: Schema.Literal('PROVIDER_SIDE_COPY_MEASURE_EVIDENCED'),
   responsibleOwner: Schema.Literal(COMMUNICATIONS_OWNER_CAPABILITY),
-  status: Schema.Literal('OPEN'),
+  statusAuthority: Schema.Literal('PRIVACY_EXTERNAL_OBLIGATION_LEDGER'),
 });
 export type ProviderSideObligation = typeof ProviderSideObligationSchema.Type;
 
@@ -683,7 +684,7 @@ const providerSideObligationOf = (capability: ProviderMeasureCapability): Provid
   recordedThrough: 'privacy.core.record-external-obligation',
   requiredResult: 'PROVIDER_SIDE_COPY_MEASURE_EVIDENCED',
   responsibleOwner: COMMUNICATIONS_OWNER_CAPABILITY,
-  status: 'OPEN',
+  statusAuthority: 'PRIVACY_EXTERNAL_OBLIGATION_LEDGER',
 });
 
 /** The provider part of a provider key; a key without one names no provider family. */
@@ -717,7 +718,7 @@ export interface ExternalCopyHolder {
   readonly providerMeasureCapability: ProviderMeasureCapability;
   /** A provider request is never evidence of provider-side disposition: that evidence is step 22's. */
   readonly providerSideDispositionEvidence: 'NOT_HELD_BY_COMMUNICATIONS';
-  /** The open obligation for this holder's copies, handed to Privacy with its responsible owner (AD-11). */
+  /** The obligation for this holder's copies, handed to Privacy with its responsible owner; its status is Privacy's (AD-11). */
   readonly providerSideObligation: ProviderSideObligation;
   /**
    * - `CURRENT_TRANSPORT`: the deployment SAID that this is the provider it uses now;

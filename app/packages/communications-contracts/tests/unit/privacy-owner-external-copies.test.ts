@@ -37,6 +37,19 @@ describe('External copy holders across accounts of one provider', () => {
     ]);
   });
 
+  it('keeps PRIOR_ACCOUNT_SAME_PROVIDER when only the environment of the provider key changes (review #8b)', () => {
+    const staging = 'resend:fictional-account-1:staging';
+    const production = 'resend:fictional-account-1:production';
+    const moved = [
+      { observedAtMillis: at('2026-01-01T00:00:00Z'), providerKey: staging },
+      { observedAtMillis: at('2026-06-01T00:00:00Z'), providerKey: production },
+    ];
+    expect(relationships(externalCopyInventoryOf(moved, production))).toEqual([
+      [`step-22-provider:${production}`, 'CURRENT_TRANSPORT'],
+      [`step-22-provider:${staging}`, 'PRIOR_ACCOUNT_SAME_PROVIDER'],
+    ]);
+  });
+
   it('claims neither without a named current transport', () => {
     expect(relationships(externalCopyInventoryOf(facts))).toEqual([
       [`step-22-provider:${ACCOUNT_1}`, 'HISTORICAL_TRANSPORT'],
@@ -84,7 +97,7 @@ describe('Provider-side Privacy measure capability and the open obligation per h
     ]);
   });
 
-  it('hands every holder to Privacy as an OPEN obligation the Communications module answers for', () => {
+  it('hands every holder to Privacy as an obligation the Communications module answers for, claiming no status (AD-11)', () => {
     expect(holders.length).toBeGreaterThan(0);
     for (const holder of holders) {
       expect(holder.providerSideObligation).toEqual({
@@ -96,8 +109,9 @@ describe('Provider-side Privacy measure capability and the open obligation per h
         recordedThrough: 'privacy.core.record-external-obligation',
         requiredResult: 'PROVIDER_SIDE_COPY_MEASURE_EVIDENCED',
         responsibleOwner: 'communications.core',
-        status: 'OPEN',
+        statusAuthority: 'PRIVACY_EXTERNAL_OBLIGATION_LEDGER',
       });
+      expect(holder.providerSideObligation).not.toHaveProperty('status');
       expect(holder.providerSideDispositionEvidence).toBe('NOT_HELD_BY_COMMUNICATIONS');
     }
   });
@@ -110,15 +124,23 @@ describe('Provider-side Privacy measure capability and the open obligation per h
     expect(encoded).toMatchObject([
       {
         providerMeasureCapability: 'MANUAL_REQUEST_NO_PROOF_DOCUMENTED',
-        providerSideObligation: { responsibleOwner: 'communications.core', status: 'OPEN' },
+        providerSideObligation: {
+          responsibleOwner: 'communications.core',
+          statusAuthority: 'PRIVACY_EXTERNAL_OBLIGATION_LEDGER',
+        },
       },
     ]);
     expect(Schema.decodeUnknownExit(ExternalCopiesSchema)(encoded)._tag).toBe('Success');
-    // closed values: no capability claims a result and no obligation is anything but open
+    // closed values: no capability claims a result, and the Read states no status of the obligation: Privacy's ledger owns it
     expect(Schema.is(ProviderMeasureCapabilitySchema)('DELETED_AT_PROVIDER')).toBe(false);
-    expect(Schema.is(ProviderSideObligationSchema)({ ...holder?.providerSideObligation, status: 'CLOSED' })).toBe(
-      false,
-    );
+    for (const status of ['OPEN', 'CLOSED']) {
+      expect(
+        Schema.decodeUnknownExit(ProviderSideObligationSchema, { onExcessProperty: 'error' })({
+          ...holder?.providerSideObligation,
+          status,
+        })._tag,
+      ).toBe('Failure');
+    }
     expect(Schema.is(ExternalCopyRelationshipSchema)('PRIOR_ACCOUNT_SAME_PROVIDER')).toBe(true);
   });
 });
