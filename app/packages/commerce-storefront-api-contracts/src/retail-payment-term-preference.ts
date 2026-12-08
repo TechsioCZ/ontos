@@ -12,7 +12,7 @@ import { composed, CUSTOMER_CONTEXT, retail, retailGates } from './endpoint-fact
 import type { StorefrontProblemCode } from './error-catalogue.ts';
 import { StorefrontPaymentTermPreferenceSchema } from './payment-term.ts';
 import { storefrontProblemSchemas } from './problems.ts';
-import { StorefrontRemovedSuccessSchema, storefrontChangedSuccess } from './request-headers.ts';
+import { StorefrontOwnerRemovedSuccessSchema, storefrontChangedSuccess } from './request-headers.ts';
 import { StorefrontSelectorSchema } from './retail-address.ts';
 
 const CURRENT_APPLICATION = 'commerce.storefront-registry.api.current-storefront-application';
@@ -82,7 +82,7 @@ const retailPaymentTermPreferenceEndpoints = [
   HttpApiEndpoint.delete('clear', '/storefront/v1/retail-profiles/:profileId/payment-term-preference', {
     error: storefrontProblemSchemas,
     params: StorefrontRetailPaymentTermPreferenceParamsSchema,
-    success: StorefrontRemovedSuccessSchema,
+    success: StorefrontOwnerRemovedSuccessSchema,
   }),
 ] as const;
 

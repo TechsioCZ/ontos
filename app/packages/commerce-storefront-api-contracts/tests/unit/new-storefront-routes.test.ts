@@ -191,3 +191,14 @@ describe('Counterparty invitation answers', () => {
     }
   });
 });
+
+describe('Retail payment term preference answers', () => {
+  const preference =
+    OpenApi.fromApi(StorefrontApi).paths['/storefront/v1/retail-profiles/{profileId}/payment-term-preference'];
+
+  it('declares Idempotent-Replayed on the set only: a clear answers a committed repeat from the read, as a 204', () => {
+    expect(headersOf(preference?.put?.responses['200'])).toContain('idempotent-replayed');
+    expect(preference?.delete?.responses['204']).toBeDefined();
+    expect(headersOf(preference?.delete?.responses['204'])).not.toContain('idempotent-replayed');
+  });
+});

@@ -588,8 +588,9 @@ no other Permission is implied.
 Permission from a Principal for one Counterparty and optional Storefront scope. V1 revocation is
 immediate for new operations and does not erase historical attribution or unrelated Permissions.
 
-**Counterparty Access Invitation** — Time-limited, one-time, revocable invitation to complete
-Commerce Portal Account/Principal enrollment and then invoke explicit Counterparty Access Grants.
+**Counterparty Access Invitation** — Time-limited (at most 7 days from its creation; a resend keeps
+its expiry), one-time, revocable invitation to complete Commerce Portal Account/Principal enrollment
+and then invoke explicit Counterparty Access Grants.
 The invitation is not a Permission or Current access. Delivery endpoint, email domain, Party
 Relationship, account existence, or invitation delivery alone never grant authority.
 

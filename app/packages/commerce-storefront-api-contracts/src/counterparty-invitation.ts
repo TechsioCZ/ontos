@@ -97,8 +97,8 @@ export const StorefrontInvitationContactPointSchema = Schema.Struct({
 export const StorefrontCounterpartyInvitationCreateRequestSchema = Schema.Struct({
   contactPoint: StorefrontInvitationContactPointSchema,
   /**
-   * When the invitation lapses unclaimed: an instant in the future, or the owner refuses it as ACTION_INVALID_INPUT.
-   * No maximum lifetime exists yet; neither the edge nor the owner limits how far ahead it may be (an owner gap).
+   * When the invitation lapses unclaimed: an instant in the future and no later than 7 days from now, or the owner
+   * refuses it as ACTION_INVALID_INPUT. An invitation lives at most 7 days.
    */
   expiresAt: instant,
   permissions: Schema.Array(StorefrontGrantableCounterpartyPermissionSchema).check(
@@ -241,13 +241,13 @@ export const CounterpartyInvitationChannelApi = HttpApi.make('CounterpartyInvita
           action: 'create-counterparty-access-invitation',
           errorCodes: createCodes,
           permission: `${CUSTOMER_CONTEXT}.counterparty-access-invitation.create; Counterparty permission counterparty.access.manage for the Counterparty in the stated scope; only customer-delegable permissions; Customer Context then asks ${CONTACT_POINT_COUNTERPARTY_LINK} as the customer (Shell customer delegation, ADR-0035)`,
-          purpose: `Invites the person behind one e-mail Contact Point revision to the Counterparty with the stated permissions, Counterparty-wide or for this storefront, until \`expiresAt\` (in the future; no maximum yet). Answers \`201\` with \`Location\` and \`ETag\` of the new invitation. When the Counterparty already has a pending invitation to the same contact revision, whatever its permissions, scope or storefront, nothing is created and that invitation is answered \`200\` \`ALREADY_PENDING\` with its \`Location\` and \`ETag\`; a new delivery or a revoke of it names its own scope. A contact Party Registry does not tie to the Counterparty's company, or an expiry that is not in the future, is refused as ACTION_INVALID_INPUT, revealing nothing about the contact.${unconfirmedDelivery}${ownerIdempotentRepeat}`,
+          purpose: `Invites the person behind one e-mail Contact Point revision to the Counterparty with the stated permissions, Counterparty-wide or for this storefront, until \`expiresAt\` (in the future and at most 7 days ahead). Answers \`201\` with \`Location\` and \`ETag\` of the new invitation. When the Counterparty already has a pending invitation to the same contact revision, whatever its permissions, scope or storefront, nothing is created and that invitation is answered \`200\` \`ALREADY_PENDING\` with its \`Location\` and \`ETag\`; a new delivery or a revoke of it names its own scope. A contact Party Registry does not tie to the Counterparty's company, or an expiry that is not in the future or is more than 7 days ahead, is refused as ACTION_INVALID_INPUT, revealing nothing about the contact.${unconfirmedDelivery}${ownerIdempotentRepeat}`,
         }),
         deliver: invitationChange({
           action: 'resend-counterparty-access-invitation',
           errorCodes: versionedCodes,
           permission: `${CUSTOMER_CONTEXT}.counterparty-access-invitation.resend; Counterparty permission counterparty.access.manage for the Counterparty in the invitation's scope; Customer Context then asks ${CONTACT_POINT_COUNTERPARTY_LINK} about the stored contact as the customer (Shell customer delegation, ADR-0035)`,
-          purpose: `Sends a pending invitation again, as a new delivery with a new secret, against the revision in \`If-Match\`. Answers \`201\` with \`Location\` and the new \`ETag\` of the invitation; a delivery has no address of its own. An invitation that is not pending, or not the Counterparty's, is refused.${unconfirmedDelivery}${ownerIdempotentRepeat}`,
+          purpose: `Sends a pending invitation again, as a new delivery with a new secret, against the revision in \`If-Match\`. Answers \`201\` with \`Location\` and the new \`ETag\` of the invitation; a delivery has no address of its own. The invitation keeps its expiry. An invitation that is not pending, or not the Counterparty's, is refused.${unconfirmedDelivery}${ownerIdempotentRepeat}`,
         }),
         revoke: invitationChange({
           action: 'revoke-counterparty-access-invitation',

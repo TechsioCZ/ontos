@@ -37,7 +37,8 @@ re-grade, and none is made. What the rework changes in the evidence:
 
 Run output of the rework: [run output of 7 December 2026](run-output/2026-12-07.md), for the preference set
 [run output of 8 December 2026](run-output/2026-12-08-payment-term-preference.md), and for the invitation create and
-new delivery [run output of 8 December 2026](run-output/2026-12-08-invitations.md). The dated sections and matrix
+new delivery [run output of 8 December 2026](run-output/2026-12-08-invitations.md), and for the 7-day invitation
+lifetime [run output of 8 December 2026](run-output/2026-12-08-invitation-lifetime.md). The dated sections and matrix
 cells below describe the tree they name.
 
 ### Own marketing Consent, 8 December 2026

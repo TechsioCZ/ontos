@@ -178,7 +178,7 @@ and [Deployment](../../architecture/DEPLOYMENT.md). An operator must, before fir
    from an earlier release with one that names its source, or remove it. Without the grant Shell refuses the relay
    and Customer Context cannot ask Party Registry, so a create or delivery is expected to answer 503
    `ACTION_SERVICE_UNAVAILABLE`; that case is not composed. Nothing sends the message until Communications and its
-   worker run (#1405). No maximum invitation lifetime is enforced (owner gap, Product Owner decision pending).
+   worker run (#1405). An invitation lives at most 7 days (Product Owner decision of 8 December 2026).
 8. Limit requests without a valid token at the ingress, verify the trusted proxy hop count, size
    `ONTOS_STOREFRONT_REQUEST_RATE_PER_CLIENT` and `ONTOS_STOREFRONT_MAX_IN_FLIGHT_PER_CLIENT` for the
    number of edge instances, and replace placeholder limits with measured values.

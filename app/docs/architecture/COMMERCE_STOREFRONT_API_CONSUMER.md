@@ -77,7 +77,8 @@ An invitation create answers `200`, not `201`, with `outcome` `ALREADY_PENDING` 
 pending invitation to the same Contact Point revision: nothing is created, and `Location` and `ETag` name that
 invitation. It is matched by the contact alone, so its `permissions`, `scope` and `expiresAt` can differ from the
 request's and it can have been made through another storefront; send its own `scope` to resend or revoke it. An
-`expiresAt` that is not in the future is `422` `ACTION_INVALID_INPUT`; no maximum lifetime is enforced yet.
+invitation lives at most 7 days: an `expiresAt` that is not in the future, or that is more than 7 days from now, is
+`422` `ACTION_INVALID_INPUT`. A resend keeps the invitation's expiry.
 
 ## Versions and compatibility
 
@@ -197,8 +198,6 @@ Operations a storefront may need that have no route, and what each waits on:
   answers `422` `ACTION_INVALID_INPUT`; the clear answers `204`.
 - The Contact Point ids an invitation names: no route publishes them, so a storefront that invites a person gets
   them from outside this API.
-- A maximum invitation lifetime: neither the edge nor Customer Context limits how far ahead `expiresAt` may be; it
-  waits on a Product Owner decision.
 - Invitation acceptance (`PUT invitations/{invitationId}/acceptance`): no owner Action redeems a claim proof for
   a signed-in customer.
 - Retail consent list and change (`GET retail-profiles/{profileId}/consents`,

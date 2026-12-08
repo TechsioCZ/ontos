@@ -18108,7 +18108,7 @@
             }
           }
         },
-        "description": "Invites the person behind one e-mail Contact Point revision to the Counterparty with the stated permissions, Counterparty-wide or for this storefront, until `expiresAt` (in the future; no maximum yet). Answers `201` with `Location` and `ETag` of the new invitation. When the Counterparty already has a pending invitation to the same contact revision, whatever its permissions, scope or storefront, nothing is created and that invitation is answered `200` `ALREADY_PENDING` with its `Location` and `ETag`; a new delivery or a revoke of it names its own scope. A contact Party Registry does not tie to the Counterparty's company, or an expiry that is not in the future, is refused as ACTION_INVALID_INPUT, revealing nothing about the contact. The answer carries the INVITATION_DELIVERY_UNCONFIRMED notice: delivery state comes only from the owner, and no owner answer confirms one yet. The invitation secret is never in the answer. A repeat with the same Idempotency-Key and body is answered by the owner Action from its saved reply (or ACTION_ALREADY_COMMITTED once that is gone), never sent twice; the same key with another body is ACTION_IDEMPOTENCY_CONFLICT. No change record covers invitations, so the answer carries no `Idempotent-Replayed`.",
+        "description": "Invites the person behind one e-mail Contact Point revision to the Counterparty with the stated permissions, Counterparty-wide or for this storefront, until `expiresAt` (in the future and at most 7 days ahead). Answers `201` with `Location` and `ETag` of the new invitation. When the Counterparty already has a pending invitation to the same contact revision, whatever its permissions, scope or storefront, nothing is created and that invitation is answered `200` `ALREADY_PENDING` with its `Location` and `ETag`; a new delivery or a revoke of it names its own scope. A contact Party Registry does not tie to the Counterparty's company, or an expiry that is not in the future or is more than 7 days ahead, is refused as ACTION_INVALID_INPUT, revealing nothing about the contact. The answer carries the INVITATION_DELIVERY_UNCONFIRMED notice: delivery state comes only from the owner, and no owner answer confirms one yet. The invitation secret is never in the answer. A repeat with the same Idempotency-Key and body is answered by the owner Action from its saved reply (or ACTION_ALREADY_COMMITTED once that is gone), never sent twice; the same key with another body is ACTION_IDEMPOTENCY_CONFLICT. No change record covers invitations, so the answer carries no `Idempotent-Replayed`.",
         "requestBody": {
           "content": {
             "application/json": {
@@ -19012,7 +19012,7 @@
             }
           }
         },
-        "description": "Sends a pending invitation again, as a new delivery with a new secret, against the revision in `If-Match`. Answers `201` with `Location` and the new `ETag` of the invitation; a delivery has no address of its own. An invitation that is not pending, or not the Counterparty's, is refused. The answer carries the INVITATION_DELIVERY_UNCONFIRMED notice: delivery state comes only from the owner, and no owner answer confirms one yet. The invitation secret is never in the answer. A repeat with the same Idempotency-Key and body is answered by the owner Action from its saved reply (or ACTION_ALREADY_COMMITTED once that is gone), never sent twice; the same key with another body is ACTION_IDEMPOTENCY_CONFLICT. No change record covers invitations, so the answer carries no `Idempotent-Replayed`.",
+        "description": "Sends a pending invitation again, as a new delivery with a new secret, against the revision in `If-Match`. Answers `201` with `Location` and the new `ETag` of the invitation; a delivery has no address of its own. The invitation keeps its expiry. An invitation that is not pending, or not the Counterparty's, is refused. The answer carries the INVITATION_DELIVERY_UNCONFIRMED notice: delivery state comes only from the owner, and no owner answer confirms one yet. The invitation secret is never in the answer. A repeat with the same Idempotency-Key and body is answered by the owner Action from its saved reply (or ACTION_ALREADY_COMMITTED once that is gone), never sent twice; the same key with another body is ACTION_IDEMPOTENCY_CONFLICT. No change record covers invitations, so the answer carries no `Idempotent-Replayed`.",
         "x-ontos-acceptance": {
           "negative": [
             {
@@ -19726,18 +19726,7 @@
         "security": [],
         "responses": {
           "204": {
-            "description": "<No Content>",
-            "headers": {
-              "idempotent-replayed": {
-                "schema": {
-                  "type": "string",
-                  "enum": [
-                    "true"
-                  ]
-                },
-                "required": false
-              }
-            }
+            "description": "<No Content>"
           },
           "400": {
             "description": "StorefrontInvalidRequestProblem",
