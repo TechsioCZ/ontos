@@ -340,13 +340,19 @@ const up = Effect.gen(function* up() {
   );
   if (options.reset && full) {
     const business = run('local-business-fixtures', node, ['scripts/demo/local-business-fixtures.mts', '--apply']);
-    const commerce = run('local-commerce-catalog-fixtures', node, [
-      'scripts/demo/local-commerce-catalog-fixtures.mts',
-    ]).pipe(
-      Effect.andThen(run('local-commerce-flow-fixtures', node, ['scripts/demo/local-commerce-flow-fixtures.mts'])),
+    const commerce = Effect.all(
+      [
+        Effect.result(
+          run('local-commerce-catalog-fixtures', node, ['scripts/demo/local-commerce-catalog-fixtures.mts']),
+        ),
+        Effect.result(run('local-commerce-flow-fixtures', node, ['scripts/demo/local-commerce-flow-fixtures.mts'])),
+      ],
+      { concurrency: 1 },
     );
-    const results = yield* Effect.all([Effect.result(business), Effect.result(commerce)], { concurrency: 2 });
-    const failed = results.filter(Result.isFailure).map(({ failure }) => failure.message);
+    const [businessResult, commerceResults] = yield* Effect.all([Effect.result(business), commerce], {
+      concurrency: 2,
+    });
+    const failed = [businessResult, ...commerceResults].filter(Result.isFailure).map(({ failure }) => failure.message);
     if (failed.length > 0) {
       return yield* new StackStartupError({
         message: `Local fixture seeding failed; the stack is still running.\n${failed.join('\n')}`,
