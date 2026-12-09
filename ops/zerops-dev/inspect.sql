@@ -41,3 +41,42 @@ where tenant.tenant_id in (
   select attempt.tenant_id from commerce_customer_context.portal_enrollment_attempts attempt
   where attempt.state not in ('COMPLETE', 'TERMINATED', 'FAILED')
 );
+
+-- Demo Symmy intake state (ids, keys and namespaces only): routes, membership sources, Privacy route authority.
+select tenant.slug, route.tenant_id, route.route_key, route.fixture_ids, route.active,
+  (select string_agg(distinct item #>> '{source,sourceNamespace}', ',')
+     from jsonb_array_elements(case when jsonb_typeof(route.fixture_plan -> 'items') = 'array'
+       then route.fixture_plan -> 'items' else '[]'::jsonb end) item) as namespaces,
+  count(*) as routes
+from symmy_integration.job_routes route
+join core.tenants tenant on tenant.tenant_id = route.tenant_id
+group by 1, 2, 3, 4, 5, 6
+order by 1, 3
+limit 100;
+
+select tenant.slug, membership.issuer, membership.source_namespace, membership.active, count(*) as routes
+from commerce_customer_context.customer_group_membership_source_routes membership
+join core.tenants tenant on tenant.tenant_id = membership.tenant_id
+group by 1, 2, 3, 4
+order by 1
+limit 50;
+
+select tenant.slug, policy.policy_id, policy.recorded_at
+from privacy.demo_source_processing_policies policy
+join core.tenants tenant on tenant.tenant_id = policy.tenant_id
+order by 1
+limit 20;
+
+select tenant.slug, authorization_row.source_issuer, authorization_row.source_namespace,
+  authorization_row.source_route_ref, authorization_row.lifecycle
+from privacy.source_processing_authorizations authorization_row
+join core.tenants tenant on tenant.tenant_id = authorization_row.tenant_id
+order by 1
+limit 50;
+
+select tenant.slug, purpose.lifecycle, count(*) as purposes
+from privacy.processing_purposes purpose
+join core.tenants tenant on tenant.tenant_id = purpose.tenant_id
+group by 1, 2
+order by 1
+limit 50;
