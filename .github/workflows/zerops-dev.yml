@@ -13,7 +13,7 @@ on:
         required: true
         default: demo/sales-crm
       mode:
-        description: Build/deploy/verify a release, explicitly start/stop DEV (a push wakes DEV), or plan/reconcile DEV accounts
+        description: Build/deploy/verify a release, explicitly start/stop DEV (a push wakes DEV), plan/reconcile DEV accounts, or inspect DEV durable work read-only
         type: choice
         required: true
         default: build
@@ -25,6 +25,7 @@ on:
           - stop
           - accounts-plan
           - accounts
+          - inspect
       include_datastores:
         description: Also stop DEV database and authorization services (stop only; preserves data)
         type: boolean
@@ -523,6 +524,48 @@ jobs:
           if [[ "$MODE" == accounts ]]; then args+=(--apply); fi
           node ops/zerops-stable/gha-bootstrap.mjs "${args[@]}" >"$RUNNER_TEMP/dev-accounts.json"
           jq -r '"### DEV accounts (\(if .applied then "committed" else "dry run" end))\n", "- Created: \(.created | join(", ") | if . == "" then "none" else . end)", (if .backup then "- db18 backup: \(.backup)" else empty end)' "$RUNNER_TEMP/dev-accounts.json" >>"$GITHUB_STEP_SUMMARY"
+      - name: Clear this runner's VPN key and configuration
+        if: always() && steps.vpn.outputs.state-directory != ''
+        env: *vpn-clear-env
+        run: *vpn-clear
+  # Read-only DEV diagnosis: ops/zerops-dev/inspect.sql over the project VPN in a read-only transaction.
+  # Workflow logs are public, so the SQL selects identifiers, states and timestamps only.
+  inspect:
+    name: Inspect DEV durable work
+    if: github.ref == 'refs/heads/demo/sales-crm' && github.event_name == 'workflow_dispatch' && inputs.mode == 'inspect'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment:
+      name: sales-stable
+      deployment: false
+    steps:
+      - name: Checkout the dispatched DEV revision
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Install the app workspace dependencies
+        uses: ./.github/actions/install-app
+        with:
+          install-args: --trust-lockfile --filter app
+      - name: Write the sales-stable config outside the repository
+        env:
+          STABLE_CONFIG_JSON: ${{ secrets.STABLE_CONFIG_JSON }}
+        run: *dev-config
+      - name: Join the DEV project VPN
+        id: vpn
+        env:
+          ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
+        run: *vpn-up
+      - name: Read DEV durable work
+        env:
+          STABLE_BOOTSTRAP_JSON: ${{ secrets.STABLE_BOOTSTRAP_JSON }}
+        run: |
+          set -euo pipefail
+          umask 077
+          url="$(jq -er .databaseAdminUrl <<<"$STABLE_BOOTSTRAP_JSON")"
+          echo "::add-mask::$url"
+          PGOPTIONS='-c default_transaction_read_only=on' psql "$url" --no-psqlrc --set ON_ERROR_STOP=1 --file ops/zerops-dev/inspect.sql
       - name: Clear this runner's VPN key and configuration
         if: always() && steps.vpn.outputs.state-directory != ''
         env: *vpn-clear-env
