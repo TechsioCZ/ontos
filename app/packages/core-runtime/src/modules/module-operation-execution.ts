@@ -187,6 +187,9 @@ const readActiveExecutionLease = Effect.fn('ModuleOperation.readActiveLease')(fu
 /** One Core operation a module may `call`: its public reference and the governed Core read that answers it. */
 export interface CoreOperationRegistration {
   /**
+   * The `bindsCaller` route kind is an approved platform extension (AD-8, docs/pr-2211-d22-audit-decisions.md): only the outbox
+   * delivery-state Read declares it, and `execution-core-route.test.ts` fails if any other registration does.
+   *
    * True for a read whose answer is the caller's own data: Core runs it with `{ consumerModuleKey, request }`, the
    * calling operation's own owning module from the execution facts and the encoded request, so no caller can name
    * another module. Such a read is tenant-wide: Core runs it without the caller's company.
