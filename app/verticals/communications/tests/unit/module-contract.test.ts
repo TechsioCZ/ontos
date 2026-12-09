@@ -234,6 +234,13 @@ describe('Communications module contract', () => {
   it('[D-2] declares one operation requirement per consuming entrypoint and owner Read it asks, with the keys the adapters send', () => {
     const operations = communicationsManifest.requirements?.operations ?? [];
     const consumers = Object.values(OWNER_ASK_CONSUMERS);
+    // T4-7: the reconcile worker asks no owner, so no requirement of it is declared and it is no owner-ask consumer
+    expect(consumers).toEqual([
+      'communications.core.prepare-message-handoff',
+      'communications.core.submit-communication-request',
+    ]);
+    expect(operations.filter(({ key }) => key.includes('reconcile-evidence'))).toEqual([]);
+    expect(operations.filter(({ entrypointKey }) => entrypointKey.includes('reconcile-provider-evidence'))).toEqual([]);
     const asks = [
       'AUTH_ISSUANCE_SOURCE',
       'INVITATION_ASSESSMENT',
@@ -249,7 +256,6 @@ describe('Communications module contract', () => {
     expect(operations).toHaveLength(4 + asks.length * consumers.length + releases.length);
     for (const release of releases) {
       expect(ownerAskRequirementKey(OWNER_ASK_CONSUMERS.SUBMIT, release)).toBeUndefined();
-      expect(ownerAskRequirementKey(OWNER_ASK_CONSUMERS.RECONCILE_EVIDENCE, release)).toBeUndefined();
     }
     expect(operations.filter(({ key }) => key.includes('invitation-release'))).toEqual([
       expect.objectContaining({
@@ -345,9 +351,6 @@ describe('Communications module contract', () => {
     const question = { ask: 'AUTH_ISSUANCE_SOURCE', declarationKey: 'x.read', decodedRequest: {} } as const;
     expect(workerOwnerCall(context, OWNER_ASK_CONSUMERS.PREPARE_HANDOFF).subjectFor(question)).toMatchObject({
       operationRequirementKey: 'communications.core.requirement.prepare-handoff-auth-issuance-source',
-    });
-    expect(workerOwnerCall(context, OWNER_ASK_CONSUMERS.RECONCILE_EVIDENCE).subjectFor(question)).toMatchObject({
-      operationRequirementKey: 'communications.core.requirement.reconcile-evidence-auth-issuance-source',
     });
   });
 

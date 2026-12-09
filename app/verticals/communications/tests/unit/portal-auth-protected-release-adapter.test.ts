@@ -264,7 +264,7 @@ describe("Communications' adapter of Auth's protected release (#1632, #1633)", (
       const { asked, transport } = scripted(() => Effect.succeed(answered(wire())));
       const withoutCall = portalAuthProtectedReleaseOver(SETTINGS, transport).release(releaseRequest());
       expect(Predicate.isTagged('ProtectedReleaseUnavailable')(yield* Effect.flip(withoutCall))).toBe(true);
-      // the reconcile worker runs the same step but declares no release requirement, and neither does intake
+      // the intake Action declares no release requirement (the reconcile worker has no owner call at all, T4-7)
       const intake = actionOwnerCall({
         ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
           authBindingId: '30000000-0000-4000-8000-000000000004',
@@ -276,10 +276,8 @@ describe("Communications' adapter of Auth's protected release (#1632, #1633)", (
         }),
         correlationId: 'fixture:portal-auth-release',
       });
-      for (const call of [workerOwnerCall(workerContext, OWNER_ASK_CONSUMERS.RECONCILE_EVIDENCE), intake]) {
-        const refused = yield* Effect.flip(release(transport, releaseRequest(), call));
-        expect(Predicate.isTagged('ProtectedReleaseUnavailable')(refused)).toBe(true);
-      }
+      const refusedIntake = yield* Effect.flip(release(transport, releaseRequest(), intake));
+      expect(Predicate.isTagged('ProtectedReleaseUnavailable')(refusedIntake)).toBe(true);
       const otherSource = Schema.decodeUnknownSync(CommunicationDecisionRequestSchema)({
         occurrence: { occurrenceId: 'pa-1', revision: 1 },
         purpose: `${AUTH}.portal-auth.reset-password`,
