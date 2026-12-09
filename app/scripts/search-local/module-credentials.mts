@@ -28,7 +28,7 @@ const IssuedSchema = Schema.Struct({
     Schema.Struct({
       appId: AppIdSchema,
       providerKeyId: ProviderKeyIdSchema,
-      secret: Schema.Redacted(Schema.String),
+      secret: Schema.RedactedFromValue(Schema.String, { label: 'module credential' }),
       unit: Schema.String,
     }),
   ),
