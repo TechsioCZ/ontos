@@ -132,6 +132,20 @@ const requestPolicies = (prefix: string, predicate: ReturnType<typeof trustedTen
   }),
 ];
 
+/**
+ * The coverage verification routine runs as the owner under FORCE RLS; it sees only the calling Assortment request
+ * session's own seller rows, and nothing for any other session.
+ */
+const verificationRoutinePolicy = (
+  prefix: string,
+  table: Readonly<Record<'tenantId' | 'legalEntityId', AnyPgColumn>>,
+) =>
+  pgPolicy(`${prefix}_verification_routine`, {
+    for: 'select',
+    to: 'public',
+    using: sql`session_user = 'assortment_runtime' and ${trustedSeller(table)}`,
+  });
+
 const nonFixtureProvenance = (column: AnyPgColumn) => sql`not starts_with(${column}, 'internal-c14-assortment:')`;
 
 const scopedPolicies = (
@@ -729,6 +743,16 @@ const coverageCount = (name: string, column: AnyPgColumn) => check(name, sql`${c
 export const GUEST_COVERAGE_SCOPE_PREDICATE =
   'tenant_id = (( SELECT trust.current_tenant_id() AS current_tenant_id)) AND legal_entity_id = (( SELECT trust.current_legal_entity_id() AS current_legal_entity_id))';
 
+/** The coverage tables the live verification routine reads as their owner, each through one select policy. */
+export const GUEST_COVERAGE_VERIFICATION_TABLES = [
+  'guest_coverage_builds',
+  'guest_coverage_members',
+  'guest_coverage_seals',
+] as const;
+
+/** The deployed `USING` text of those policies: only the request session, only its own seller's rows. */
+export const GUEST_COVERAGE_VERIFICATION_PREDICATE = `SESSION_USER = 'assortment_runtime'::name AND ${GUEST_COVERAGE_SCOPE_PREDICATE}`;
+
 /**
  * Builds and seals reference each other, so the two tables are declared together. Each constraint list states
  * its type so that neither table's type depends on the other's constraints.
@@ -785,6 +809,7 @@ const guestCoverageSets = {
       trimmed('guest_coverage_builds_storefront_ck', table.storefrontAppId),
       trimmed('guest_coverage_builds_slice_basis_key_ck', table.sliceBasisKey),
       ...requestPolicies('guest_coverage_builds_scope', trustedSeller(table)),
+      verificationRoutinePolicy('guest_coverage_builds_scope', table),
     ],
   ),
   /**
@@ -824,6 +849,7 @@ const guestCoverageSets = {
       coverageCount('guest_coverage_seals_page_count_ck', table.pageCount),
       coverageOrdinal('guest_coverage_seals_member_count_ck', table.memberCount),
       ...requestPolicies('guest_coverage_seals_scope', trustedSeller(table)),
+      verificationRoutinePolicy('guest_coverage_seals_scope', table),
     ],
   ),
 };
@@ -919,6 +945,7 @@ export const guestCoverageMembers = assortmentSchema.table.withRLS(
     ),
     ...coverageBasisChecks('guest_coverage_members', table),
     ...requestPolicies('guest_coverage_members_scope', trustedSeller(table)),
+    verificationRoutinePolicy('guest_coverage_members_scope', table),
   ],
 );
 

@@ -5,13 +5,13 @@ import { CatalogRevisionInstantSchema, CatalogRevisionNumberSchema } from './cat
 import { CatalogSearchProductRefSchema } from './catalog-search-basis.ts';
 import {
   CatalogSearchGrantedTextSchema,
-  CatalogSearchLocalizedTextSchema,
   CatalogSearchPublicUsesSchema,
   CatalogSearchPublicValueSchema,
   CatalogSearchRecordedMemberSchema,
+  CATALOG_SEARCH_MAX_CODES,
+  CATALOG_SEARCH_MAX_MEMBERS,
   CATALOG_SEARCH_PARSE_OPTIONS,
   catalogSearchAllDistinct,
-  catalogSearchBounded,
   catalogSearchCanonicalUuid,
   catalogSearchCodeAttributionProblem,
   catalogSearchMemberLocales,
@@ -25,10 +25,16 @@ import {
   catalogSearchTypedRef,
   catalogSearchValueIsMeasured,
 } from './catalog-search-member.ts';
-import type { CatalogSearchPublicValue, CatalogSearchRefIdentity } from './catalog-search-member.ts';
+import type {
+  CatalogSearchPublicValue,
+  CatalogSearchRefIdentity,
+  CatalogSearchLocalizedTextSchema,
+} from './catalog-search-member.ts';
 import { ProductLifecycleSchema, StoredCatalogLocaleSchema } from './product-current.ts';
 
 export {
+  CATALOG_SEARCH_MAX_CODES,
+  CATALOG_SEARCH_MAX_MEMBERS,
   CATALOG_SEARCH_PARSE_OPTIONS,
   CatalogSearchCodeSchema,
   CatalogSearchPublicValueSchema,
@@ -114,18 +120,21 @@ const ancestryIsAcyclic = (reached: ReadonlyMap<string, readonly string[]>): boo
 /**
  * Public category view: direct assignments and ancestors grouped by the direct categories they are
  * reached through. No primary category. Every path is present only by a grant and carries its uses;
- * a label is present only when Catalog approved one and carries the uses of its own grant.
+ * an ancestor reached through paths with different effective uses or label grants appears once per
+ * (use set, label grant), with the disjoint via paths granting exactly those uses and that label. A
+ * label is present only when Catalog approved one and carries the uses of its own grant. Neither the
+ * depth nor the number of paths is a logical bound.
  */
 export const CatalogSearchPublicClassificationSchema = Schema.Struct({
-  ancestors: catalogSearchBounded(
+  ancestors: Schema.Array(
     Schema.Struct({
       ancestorRef: CatalogSearchCategoryRefSchema,
       label: CategoryLabelSchema,
       uses: CatalogSearchPublicUsesSchema,
-      viaDirectCategories: catalogSearchBounded(CatalogSearchCategoryRefSchema).check(Schema.isMinLength(1)),
+      viaDirectCategories: Schema.Array(CatalogSearchCategoryRefSchema).check(Schema.isMinLength(1)),
     }),
   ),
-  direct: catalogSearchBounded(
+  direct: Schema.Array(
     Schema.Struct({
       categoryRef: CatalogSearchCategoryRefSchema,
       label: CategoryLabelSchema,
@@ -150,11 +159,22 @@ export const CatalogSearchPublicClassificationSchema = Schema.Struct({
     }
     const directKeys = direct.map(({ categoryRef }) => catalogSearchRefKey(categoryRef));
     const directSet = new Set(directKeys);
-    if (
-      !catalogSearchAllDistinct(directKeys) ||
-      !catalogSearchAllDistinct(ancestors.map(({ ancestorRef }) => catalogSearchRefKey(ancestorRef)))
-    ) {
-      return 'A category appears once among the direct assignments and once among the ancestors';
+    if (!catalogSearchAllDistinct(directKeys)) {
+      return 'A category appears once among the direct assignments';
+    }
+    // One group per ancestor, effective use set and label grant: a use or a label use is joined only to
+    // the via paths that grant it.
+    const groupKeys = ancestors.map(
+      ({ ancestorRef, label, uses }) =>
+        `${catalogSearchRefKey(ancestorRef)}|${[...uses].toSorted().join(' ')}|${
+          label === undefined ? '' : [...label.uses].toSorted().join(' ')
+        }`,
+    );
+    const pairKeys = ancestors.flatMap(({ ancestorRef, viaDirectCategories }) =>
+      viaDirectCategories.map((via) => `${catalogSearchRefKey(ancestorRef)}|${catalogSearchRefKey(via)}`),
+    );
+    if (!catalogSearchAllDistinct(groupKeys) || !catalogSearchAllDistinct(pairKeys)) {
+      return 'An ancestor appears once per effective use and label grant and once per direct category it is reached through';
     }
     const reachedLocally = ancestors.every(({ ancestorRef, viaDirectCategories }) => {
       const viaKeys = viaDirectCategories.map(catalogSearchRefKey);
@@ -307,6 +327,9 @@ const sourceValueViewsAgree = (row: CandidateFacts): boolean =>
   ]);
 
 const candidateProblem = (row: CandidateFacts): string | undefined => {
+  if (row.variants.reduce((count, { codes }) => count + codes.length, 0) > CATALOG_SEARCH_MAX_CODES) {
+    return `A discovery row carries at most ${CATALOG_SEARCH_MAX_CODES} indexed codes over all its members`;
+  }
   if (!candidateRefs(row).every(({ tenantId }) => tenantId === row.productRef.tenantId)) {
     return 'Every ref of a discovery row belongs to the Tenant of its Product';
   }
@@ -339,22 +362,24 @@ const candidateProblem = (row: CandidateFacts): string | undefined => {
 
 /**
  * A Product that may be indexed for Guest discovery: ACTIVE, with an approved factual title in
- * exactly the row locale. Everything else on the row is present only by an owner grant.
+ * exactly the row locale. Everything else on the row is present only by an owner grant. The title and
+ * description carry the uses Catalog's publication gate actually decided for them, so the digest
+ * changes with them and a consumer explains a match only from a text whose uses allow it.
  */
 export const CatalogSearchCandidateSchema = Schema.TaggedStruct('CANDIDATE', {
   brand: BrandClaimSchema,
   categories: CatalogSearchPublicClassificationSchema,
-  description: Schema.optionalKey(CatalogSearchLocalizedTextSchema),
+  description: Schema.optionalKey(CatalogSearchGrantedTextSchema),
   docDigest: CatalogSearchDocDigestSchema,
   lifecycle: Schema.Literal(activeLifecycle),
   locale: StoredCatalogLocaleSchema,
   productRef: CatalogSearchProductRefSchema,
-  productValues: catalogSearchBounded(CatalogSearchPublicValueSchema),
-  title: CatalogSearchLocalizedTextSchema.check(
+  productValues: Schema.Array(CatalogSearchPublicValueSchema),
+  title: CatalogSearchGrantedTextSchema.check(
     Schema.makeFilter(({ text }) => (text.length <= 240 ? undefined : 'A Product title has at most 240 characters')),
   ),
   validUntil: ValidityBoundarySchema,
-  variants: catalogSearchBounded(CatalogSearchRecordedMemberSchema),
+  variants: Schema.Array(CatalogSearchRecordedMemberSchema).check(Schema.isMaxLength(CATALOG_SEARCH_MAX_MEMBERS)),
   vector: CatalogSearchSourceVectorSchema,
 }).check(Schema.makeFilter(candidateProblem));
 export type CatalogSearchCandidate = typeof CatalogSearchCandidateSchema.Type;

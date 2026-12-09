@@ -8,6 +8,7 @@ import {
   STRUCTURED_KEY_KIND_TERM,
   STRUCTURED_NO_KEY_ID,
   structuredIntegerArray,
+  structuredNumberSummaryKey,
   structuredNumericArray,
   structuredScopePredicate,
   structuredSqlAll,
@@ -278,8 +279,8 @@ const rangeCountSql = (plan: StructuredSqlPlan, request: RangeCount): SQL => {
   const { compiled } = plan;
   const key: StructuredNumberKey = {
     facet: request.facet,
-    facetUnit: request.facetUnit,
     keyId: plan.numberKeyIds.get(request.facetUnit) ?? STRUCTURED_NO_KEY_ID,
+    summaryKey: structuredNumberSummaryKey(request.facet, request.unit),
   };
   const lifted = liftedPath(request.filterIndex);
   const holds = structuredSqlAll([fixedMetricsHold(compiled), foldsHold(compiled, 'e')]);

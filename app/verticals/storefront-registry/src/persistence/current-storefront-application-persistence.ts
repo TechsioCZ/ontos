@@ -15,9 +15,7 @@ const StoredCurrentSchema = Schema.Struct({
   lifecycle: Schema.Literals(['DRAFT', 'ACTIVE', 'SUSPENDED', 'RETIRED']),
   observedAt: instant,
   revision: positiveRevision,
-  storefrontApplicationId: Schema.optionalKey(
-    Schema.String.check(Schema.isUUID()).pipe(Schema.brand('StoredStorefrontApplicationId')),
-  ),
+  storefrontApplicationId: Schema.String.check(Schema.isUUID()).pipe(Schema.brand('StoredStorefrontApplicationId')),
 });
 const SnapshotPayloadSchema = Schema.Union([
   Schema.TaggedStruct('found', { current: StoredCurrentSchema }),
@@ -45,7 +43,7 @@ export interface CurrentStorefrontApplicationSnapshot {
   readonly lifecycle: 'ACTIVE' | 'DRAFT' | 'RETIRED' | 'SUSPENDED';
   readonly observedAt: string;
   readonly revision: number;
-  readonly storefrontApplicationId?: string;
+  readonly storefrontApplicationId: string;
 }
 
 export interface CurrentStorefrontApplicationPersistenceResult {
@@ -75,21 +73,18 @@ const decodeCurrentSnapshot = Effect.fn('CurrentStorefrontApplicationPersistence
   function* decodeCurrentSnapshot({
     current,
   }: FoundSnapshotPayload): Effect.fn.Return<CurrentStorefrontApplicationPersistenceResult, PersistenceFailure> {
-    const snapshotBase = {
+    const snapshotBase: CurrentStorefrontApplicationSnapshot = {
       allowedChannels: current.allowedChannels,
       effectiveFrom: yield* canonicalInstant(current.effectiveFrom),
       generation: current.generation,
       lifecycle: current.lifecycle,
       observedAt: yield* canonicalInstant(current.observedAt),
       revision: current.revision,
+      storefrontApplicationId: current.storefrontApplicationId,
     };
-    const identified =
-      current.storefrontApplicationId === undefined
-        ? snapshotBase
-        : { ...snapshotBase, storefrontApplicationId: current.storefrontApplicationId };
     const snapshot: CurrentStorefrontApplicationSnapshot = yield* Option.match(current.effectiveTo, {
-      onNone: () => Effect.succeed(identified),
-      onSome: (value) => canonicalInstant(value).pipe(Effect.map((effectiveTo) => ({ ...identified, effectiveTo }))),
+      onNone: () => Effect.succeed(snapshotBase),
+      onSome: (value) => canonicalInstant(value).pipe(Effect.map((effectiveTo) => ({ ...snapshotBase, effectiveTo }))),
     });
     return {
       generation: current.generation,

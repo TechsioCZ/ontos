@@ -1,10 +1,7 @@
 import type { OperationalScope } from '@app/core-runtime';
 import { OperationContextUnavailable } from '@app/core-runtime';
 import { readScopedAdmittedWorkload } from '@app/core-runtime/access/enforcement';
-import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
-import type { CoreSearchStaffWriterTransaction } from '@app/core-runtime/search/foundation/contracts';
 import { DateTime, Effect } from 'effect';
-import { indexCustomerGroupWrites } from '../persistence/customer-group-staff-writes.ts';
 import type { CustomerGroupPersistence } from '../../shared/domain/group-service.ts';
 import { CustomerGroupPersistenceUnavailable, CustomerGroupScopeMismatch } from '../../shared/domain/group-errors.ts';
 import { customerGroupPersistenceForTransaction } from '../persistence/group-persistence.ts';
@@ -24,19 +21,18 @@ export const requireCustomerGroupLegalEntityId = (
       )
     : Effect.succeed(legalEntityId);
 
-const legalEntityScopeUnavailable = () =>
-  new OperationContextUnavailable({
-    code: 'operation_context_unavailable',
-    reason: 'Commerce Customer Group operations require a trusted Legal Entity scope',
-  });
-
 export const customerGroupServiceFactory = (
   transaction: CustomerGroupScopedRoutineInvoker,
   scope: OperationalScope,
 ): Effect.Effect<CustomerGroupPersistence, OperationContextUnavailable> => {
   const { legalEntityId } = scope;
   if (legalEntityId === undefined) {
-    return Effect.fail(legalEntityScopeUnavailable());
+    return Effect.fail(
+      new OperationContextUnavailable({
+        code: 'operation_context_unavailable',
+        reason: 'Commerce Customer Group operations require a trusted Legal Entity scope',
+      }),
+    );
   }
   const base = customerGroupPersistenceForTransaction(transaction, scope);
   const admittedSource = readScopedAdmittedWorkload(transaction, scope, 'commerce.customer-context.source-write').pipe(
@@ -79,26 +75,6 @@ export const customerGroupServiceFactory = (
             ),
           )
         : base.update(command),
-  });
-};
-
-/**
- * The Group persistence of the Group-changing Actions: every create, change, archive and
- * reactivation also writes the Group's OntOS Search staff entry through the staff writer of the
- * same business transaction, so the corpus changes in the commit that changes the Group.
- */
-export const customerGroupWriteServiceFactory = (
-  transaction: CoreSearchStaffWriterTransaction,
-  scope: OperationalScope,
-): Effect.Effect<CustomerGroupPersistence, OperationContextUnavailable, CoreSearchStaffWriters> => {
-  const { legalEntityId } = scope;
-  if (legalEntityId === undefined) {
-    return Effect.fail(legalEntityScopeUnavailable());
-  }
-  return Effect.gen(function* customerGroupWriteServices() {
-    const services = yield* customerGroupServiceFactory(transaction, scope);
-    const writers = yield* CoreSearchStaffWriters;
-    return indexCustomerGroupWrites(services, writers.forTransaction(transaction), scope, legalEntityId);
   });
 };
 

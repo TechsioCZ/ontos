@@ -1,4 +1,4 @@
-import { Effect, Option, Result, Schema, Semaphore, Struct } from 'effect';
+import { Effect, Option, Ref, Result, Schema, Semaphore, Struct } from 'effect';
 
 import type { OperationalScope } from '../../operations/context.ts';
 import type { OutboxWorkerHandlerContext } from '../../outbox/definition.ts';
@@ -15,7 +15,7 @@ import type {
   CoreSearchStagingPatch,
 } from '../catch-up/contracts.ts';
 import {
-  admitCoreSearchStaffUnit,
+  admitCoreSearchStaffRegistration,
   CORE_SEARCH_STAFF_NO_EPOCH,
   coreSearchDocumentOccurrences,
   CoreSearchStaffEntryWriteSchema,
@@ -23,6 +23,8 @@ import {
   coreSearchStaffAuthorizationDigest,
   coreSearchStaffEffectiveAuthorization,
   coreSearchStaffLegalEntityFits,
+  coreSearchStaffRegisteredAuthorization,
+  coreSearchStaffRegistrationFingerprint,
   coreSearchStaffUnitKey,
   coreSearchStaffVisibleDocuments,
 } from '../foundation/contracts.ts';
@@ -33,7 +35,9 @@ import type {
   CoreSearchStaffEpochState,
   CoreSearchStaffLegalEntityScope,
   CoreSearchStaffPage,
+  CoreSearchStaffRebuildTarget,
   CoreSearchStaffUnit,
+  CoreSearchStaffUnitInput,
   CoreSearchStaffUnitRegistration,
   CoreSearchStaffVisibility,
 } from '../foundation/contracts.ts';
@@ -91,6 +95,10 @@ import {
   StructuredMorphologyLexicons,
 } from './model.ts';
 import type { MorphologyLexicon, StructuredIndexDocument, TypoCandidateSource } from './model.ts';
+import { STRUCTURED_RETIRE_TABLES } from './sql/retire.ts';
+import type { StructuredRetireTable } from './sql/retire.ts';
+import { structuredDocumentRows } from './sql/write.ts';
+import type { StructuredDocumentRows } from './sql/write.ts';
 import { countTypoTerms, typoIndexKeys } from './typo.ts';
 
 /*
@@ -112,6 +120,9 @@ export interface InMemoryCoreSearchStructuredSearch {
   readonly structuredStore: CoreSearchStructuredStoreService;
 }
 
+/** The physical child rows of one entry per table, as the SQL writer lays the entry out. */
+type EntryLayout = Readonly<Record<Exclude<keyof StructuredDocumentRows, 'entry'>, number>>;
+
 /** The structured rows of one generation. Never mutated: every write replaces it. */
 interface Scope {
   readonly binding: CoreSearchStructuredBinding;
@@ -119,6 +130,8 @@ interface Scope {
   readonly documents: ReadonlyMap<string, StructuredIndexDocument>;
   /** Dictionary key id of every term value the scope has seen; ids are never reused. */
   readonly keyIds: ReadonlyMap<string, number>;
+  /** The physical layout of every entry of `documents` (`structuredDocumentRows`), by resource id. */
+  readonly layouts: ReadonlyMap<string, EntryLayout>;
   /** Every numeric facet and unit key the scope has seen; a key row outlives its documents. */
   readonly numberKeys: ReadonlySet<string>;
   readonly scopeId: string;
@@ -141,8 +154,8 @@ interface Generation {
 interface RetiredGeneration {
   readonly generation: Generation;
   /**
-   * Rows left, per table in deletion order: codes, members, typo terms, keys, structured entries,
-   * index entries, scope row.
+   * Rows left, per table in deletion order: the structured tables in `STRUCTURED_RETIRE_TABLES`
+   * order, then the index entries, then the scope row.
    */
   readonly remaining: readonly number[];
 }
@@ -279,11 +292,37 @@ const typoSourceOf = (scopeId: string, typoTerms: ReadonlyMap<string, number>): 
   source: { lookup: typoLookupOf(scopeId, typoTerms) },
 });
 
-/** The staff lookup: `typoTerms` are counted over the caller-visible population as the caller sees it. */
-const staffTypoSourceOf = (scopeId: string, typoTerms: ReadonlyMap<string, number>): TypoCandidateSource => ({
-  mode: 'staff',
-  source: { lookupVisible: typoLookupOf(scopeId, typoTerms) },
-});
+/**
+ * The staff lookup of one page snapshot: candidate terms are discovered in the scope dictionary
+ * (`dictionary`, the terms of every stored entry) without a frequency; only the terms the caller
+ * asks for after verification are counted, over the caller-visible population as the caller sees
+ * it (`visibleTerms`). A term no visible entry carries is absent from the count.
+ */
+const staffTypoSourceOf = (
+  scopeId: string,
+  dictionary: ReadonlySet<string>,
+  visibleTerms: ReadonlyMap<string, number>,
+): TypoCandidateSource => {
+  let derived: ReadonlyMap<bigint, string[]> | undefined;
+  return {
+    mode: 'staff',
+    source: {
+      countVisible: (terms) =>
+        Effect.sync(() =>
+          [...new Set(terms)].flatMap((term) => {
+            const documentFrequency = visibleTerms.get(term) ?? 0;
+            return documentFrequency > 0 ? [{ documentFrequency, term }] : [];
+          }),
+        ),
+      lookupTerms: (keys) =>
+        Effect.sync(() => {
+          derived ??= typoTermsByKey(scopeId, new Map([...dictionary].map((term) => [term, 0])));
+          const termsByKey = derived;
+          return [...new Set(keys.flatMap((key) => termsByKey.get(key) ?? []))];
+        }),
+    },
+  };
+};
 
 const viewOf = (scope: Scope): ScopeView => {
   const documents = [...scope.documents.values()].toSorted((left, right) =>
@@ -315,6 +354,39 @@ const withOccurrences = (
 };
 
 /**
+ * The physical layout of one entry: the rows the SQL writer writes for it (`structuredDocumentRows`,
+ * the one layout both stores account with), counted per table. A document the SQL writer cannot
+ * lay out is refused here too.
+ */
+const entryLayoutOf = (
+  document: StructuredIndexDocument,
+  structured: CoreSearchStructuredDocument | undefined,
+  profile: CoreSearchStructuredProfile,
+  termKeyIds: ReadonlyMap<string, number>,
+  numberKeys: ReadonlySet<string>,
+): Result.Result<EntryLayout, CoreSearchProjectionInvalid> =>
+  structured === undefined
+    ? Result.fail(invalid('Core Search structured index needs structured content on the document'))
+    : structuredDocumentRows({
+        document,
+        entryId: document.resourceId,
+        entryOrdinal: null,
+        numberKeyIds: new Map([...numberKeys].map((key, index) => [key, index + 1])),
+        profile,
+        structured,
+        termKeyIds,
+      }).pipe(
+        Result.map((rows) => ({
+          codes: rows.codes.length,
+          members: rows.members.length,
+          occurrences: rows.occurrences.length,
+          summaries: rows.summaries.length,
+          textSegments: rows.textSegments.length,
+          valueSegments: rows.valueSegments.length,
+        })),
+      );
+
+/**
  * The scope after the documents are indexed: key ids are allocated for new term values, each
  * document is built by the real builder and replaces the entry of its resource; the numeric keys
  * and typo terms it brings are kept for as long as the scope lives. Nothing is committed on failure.
@@ -328,6 +400,7 @@ const indexDocuments = (
   const numberKeys = new Set(scope.numberKeys);
   const typoTerms = new Set(scope.typoTerms);
   const indexed = new Map(scope.documents);
+  const layouts = new Map(scope.layouts);
   for (const document of documents) {
     const valueKeys = document.structured === undefined ? [] : structuredDocumentValueKeys(document.structured);
     for (const valueKey of valueKeys) {
@@ -351,9 +424,14 @@ const indexDocuments = (
     for (const term of built.success.typoTerms) {
       typoTerms.add(term);
     }
+    const layout = entryLayoutOf(indexedDocument, document.structured, scope.binding.profile, keyIds, numberKeys);
+    if (Result.isFailure(layout)) {
+      return Result.fail(layout.failure);
+    }
     indexed.set(indexedDocument.resourceId, indexedDocument);
+    layouts.set(indexedDocument.resourceId, layout.success);
   }
-  return Result.succeed({ ...scope, documents: indexed, keyIds, numberKeys, typoTerms });
+  return Result.succeed({ ...scope, documents: indexed, keyIds, layouts, numberKeys, typoTerms });
 };
 
 /** The generation with an index row for every document, and their structured rows in a scope. */
@@ -387,8 +465,10 @@ const withoutDocument = (generation: Generation, resourceId: string, version: st
     return { ...generation, entryVersions, liveDocumentIds };
   }
   const documents = new Map(scope.documents);
+  const layouts = new Map(scope.layouts);
   documents.delete(resourceId);
-  return { ...generation, entryVersions, liveDocumentIds, scope: { ...scope, documents } };
+  layouts.delete(resourceId);
+  return { ...generation, entryVersions, liveDocumentIds, scope: { ...scope, documents, layouts } };
 };
 
 const removeGenerationDocuments = (
@@ -403,7 +483,11 @@ const removeGenerationDocuments = (
   const scope =
     generation.scope === undefined
       ? undefined
-      : { ...generation.scope, documents: new Map(generation.scope.documents) };
+      : {
+          ...generation.scope,
+          documents: new Map(generation.scope.documents),
+          layouts: new Map(generation.scope.layouts),
+        };
   for (const { resourceId, version } of removals) {
     if (version === undefined) {
       entryVersions.delete(resourceId);
@@ -412,27 +496,48 @@ const removeGenerationDocuments = (
     }
     liveDocumentIds.delete(resourceId);
     scope?.documents.delete(resourceId);
+    scope?.layouts.delete(resourceId);
   }
   return scope === undefined
     ? { ...generation, entryVersions, liveDocumentIds }
     : { ...generation, entryVersions, liveDocumentIds, scope };
 };
 
-/** The physical rows of a generation, which are more than its searchable view after changes. */
+/**
+ * The physical rows of the structured tables of a scope: the entries with their laid-out child rows,
+ * and the dictionary and typo rows, which outlive their documents. Only rows the writer creates are
+ * counted: no member posting or keyed set is written.
+ */
+const scopeRows = (scope: Scope) => {
+  const layouts = [...scope.layouts.values()];
+  const total = (table: keyof EntryLayout): number => sum(layouts.map((layout) => layout[table]));
+  return {
+    codes: total('codes'),
+    entries: layouts.length,
+    'keyed-set-segments': 0,
+    'keyed-sets': 0,
+    keys: scope.keyIds.size + scope.numberKeys.size,
+    'member-postings': 0,
+    members: total('members'),
+    occurrences: total('occurrences'),
+    'text-segments': total('textSegments'),
+    'typo-terms': scope.typoTerms.size,
+    'value-segments': total('valueSegments'),
+    'value-summaries': total('summaries'),
+  } as const satisfies Record<StructuredRetireTable, number>;
+};
+
+/**
+ * The physical rows of a generation, which are more than its searchable view after changes, per
+ * table in the deletion order of the SQL retirement: the structured tables, the index rows, the
+ * scope row.
+ */
 const retiredRowsOf = ({ entryVersions, scope }: Generation): readonly number[] => {
   if (scope === undefined) {
-    return [0, 0, 0, 0, 0, entryVersions.size, 0];
+    return [...STRUCTURED_RETIRE_TABLES.map(() => 0), entryVersions.size, 0];
   }
-  const documents = [...scope.documents.values()];
-  return [
-    sum(documents.map((document) => document.codes.length)),
-    sum(documents.map((document) => document.members.length)),
-    scope.typoTerms.size,
-    scope.keyIds.size + scope.numberKeys.size,
-    documents.length,
-    entryVersions.size,
-    1,
-  ];
+  const rows = scopeRows(scope);
+  return [...STRUCTURED_RETIRE_TABLES.map((table) => rows[table]), entryVersions.size, 1];
 };
 
 /** The retirement queue once `generation` is superseded or abandoned; a rowless one adds nothing. */
@@ -551,6 +656,7 @@ export const makeInMemoryCoreSearchStructuredSearch = Effect.fn('CoreSearchStruc
           binding,
           documents: new Map(),
           keyIds: new Map(),
+          layouts: new Map(),
           numberKeys: new Set(),
           scopeId: allocatedScopes.toString(),
           typoTerms: new Set(),
@@ -1155,14 +1261,28 @@ export const makeInMemoryCoreSearchStructuredSearch = Effect.fn('CoreSearchStruc
 /*
  * The in-memory staff corpus: the oracle of the unified OntOS Search corpus. One scope holds the
  * entries of every registered unit, each with its unit epoch and visibility columns; the identity
- * of an entry is (unit, resource id). Each registered unit keeps its company scope (F-8), and an
- * entry whose legal entity presence contradicts it is refused. A write is one atomic step, as the owner's write through the
- * Core routine is part of the owner's business transaction: a revoked or reassigned row is
- * invisible from the write on, in the serving and in the building epoch alike. A read applies the
- * caller's authorization and hidden field parts first and then runs the same compiler and
- * evaluator as every other read, over the caller-visible population only: typo statistics and
- * dictionary ids come from that population, so hidden entries and hidden text cannot change an
- * answer.
+ * of an entry is (unit, resource id). Each registered unit keeps its company scope (F-8) and its
+ * registration fingerprint, and an entry whose legal entity presence contradicts its unit is
+ * refused. A write is one atomic step, as the owner's write through the Core routine is part of
+ * the owner's business transaction: a revoked or reassigned row is invisible from the write on, in
+ * the serving and in the building epoch alike. A read applies the caller's authorization (only the
+ * decisions taken under a unit's current registration), and hidden field parts first and then runs
+ * the same compiler and evaluator as every other read, over the caller-visible population only:
+ * typo statistics and dictionary ids come from that population, so hidden entries and hidden text
+ * cannot change an answer.
+ *
+ * `provision` is the oracle of `provisionOntosSearchStaffCorpus`: it reconciles one module's units
+ * with its complete current registration set. An identical registration keeps its unit, epochs and
+ * entries; a changed one is a new incarnation without an epoch and without the old entries; a
+ * withdrawn one is gone. Each provisioned incarnation has an id of its own, never reused within the
+ * corpus. Epoch tokens come from one sequence shared by every unit of every in-memory staff corpus
+ * (as the one PostgreSQL sequence serves every unit, tenant and corpus generation), so no token is
+ * ever handed out twice, and a token of another incarnation, build or corpus never names a build.
+ *
+ * Company authority is judged before any version (F-8): every write names the owner of its
+ * resource, fitting the unit's company scope; a stored resource keeps its owner after deletion; a
+ * company-selected scope never touches a resource another company owns, and a tombstone must name
+ * the stored owner in every target epoch. Backfill, begin and flip run tenant-wide.
  */
 
 export interface InMemoryCoreSearchStaffCorpusInput {
@@ -1171,13 +1291,31 @@ export interface InMemoryCoreSearchStaffCorpusInput {
   /** Identity of the corpus scope; every page request names exactly this unit. */
   readonly corpus: CoreSearchProjectionUnit;
   /**
-   * The units offered to the corpus, as Core provisions them: only the admitted ones (`indexed`)
-   * are registered, each with its declared company scope.
+   * The units offered to the corpus, as Core provisions them: only the admitted ones
+   * (`admitCoreSearchStaffRegistration` is `indexed`) are registered, each with its declared
+   * company scope and its registration fingerprint.
    */
   readonly units: readonly CoreSearchStaffUnitRegistration[];
 }
+/** One module's complete current registration set; an empty set withdraws every unit of the module. */
+export interface InMemoryCoreSearchStaffProvisioning {
+  readonly moduleKey: string;
+  readonly registrations: readonly CoreSearchStaffUnitRegistration[];
+}
 export interface InMemoryCoreSearchStaffCorpus extends CoreSearchStaffCorpusService {
-  /** The writer service bound to one writer module key, as composition binds it. */
+  /**
+   * Reconciles the units of one module with its registration set and answers the admitted units of
+   * the module without a serving epoch, in `coreSearchStaffUnitKey` order: the rebuild work the
+   * reconciliation records. A registration of another module is invalid and changes nothing.
+   */
+  readonly provision: (
+    input: InMemoryCoreSearchStaffProvisioning,
+  ) => Effect.Effect<readonly CoreSearchStaffRebuildTarget[], CoreSearchProjectionInvalid>;
+  /**
+   * The writer service bound to one writer module key, as composition binds it: it carries the
+   * registration fingerprints its units have when it is bound, and refuses every write and epoch
+   * command of a unit registered under another one since (`CoreSearchStaffNotProvisioned`).
+   */
   readonly writer: (writerModuleKey: string) => CoreSearchStaffWriterService;
 }
 
@@ -1187,12 +1325,25 @@ interface StaffEntry {
   /** Absent for a tombstone. */
   readonly document?: StructuredIndexDocument;
   readonly epoch: string;
+  /** The legal entity owning the resource, kept on a tombstone as on an entry; absent: the tenant. */
+  readonly owner?: string;
   readonly unitKey: string;
   readonly version: string;
 }
 interface StaffEpochs {
   readonly building?: string;
   readonly serving: string;
+}
+/** A registered unit: the module it belongs to, its company scope and its registration fingerprint. */
+interface StaffRegistration {
+  readonly fingerprint: string;
+  readonly legalEntityScope: CoreSearchStaffLegalEntityScope;
+  readonly moduleId: string;
+  readonly unit: CoreSearchStaffUnitInput;
+}
+/** A provisioned incarnation of a unit: its registration and its own id. */
+interface StaffIncarnation extends StaffRegistration {
+  readonly incarnation: string;
 }
 type StaffUpsert = Extract<CoreSearchStaffEntryWrite, { readonly kind: 'upsert' }>;
 
@@ -1210,6 +1361,8 @@ const epochsOf = ({ building, serving }: StaffEpochs): CoreSearchStaffEpochState
 const contentOf = (write: CoreSearchStaffEntryWrite): string =>
   coreSearchStableJson(write.kind === 'upsert' ? Struct.omit(write, ['rebuildEpoch']) : write);
 const STALE_WRITE = 'Core Search staff write is older than the stored entry';
+const FOREIGN_TOMBSTONE = 'Core Search staff tombstone names another owner than the stored one of its resource';
+const TENANT_WIDE_BACKFILL = 'Core Search staff backfill requires a tenant-wide scope';
 const OUTSIDE_LEGAL_ENTITY = 'Core Search staff entry is outside the established legal entity';
 const SCOPE_CONTRADICTION = 'Core Search staff entry contradicts the company scope of its unit';
 const isPositiveBigint = Schema.is(CoreSearchPositiveBigintSchema);
@@ -1243,20 +1396,30 @@ const withinScope = (scope: OperationalScope, legalEntityId: string | undefined)
   scope.legalEntityId === undefined || legalEntityId === undefined || legalEntityId === scope.legalEntityId;
 
 /**
- * `epochTakes` behind the scope's legal entity: under a company-scoped scope, a live entry the
- * write replaces or tombstones must belong to that legal entity or to none, whatever its version;
- * a tenant-wide scope may replace any.
+ * `epochTakes` behind company authority, whatever the version: under a company-scoped scope, the
+ * stored resource (entry or tombstone) must belong to that legal entity or to the tenant; a
+ * tenant-wide scope may replace any. A tombstone must name exactly the stored owner.
  */
 const epochJudges = (
   prior: StaffEntry | undefined,
   write: CoreSearchStaffEntryWrite,
+  owner: string | undefined,
   content: string,
-  backfill: boolean,
   scope: OperationalScope,
-): Result.Result<boolean, CoreSearchProjectionInvalid> =>
-  prior?.document === undefined || withinScope(scope, prior.document.staff?.legalEntityId)
-    ? epochTakes(prior, write, content, backfill)
-    : Result.fail(invalid(OUTSIDE_LEGAL_ENTITY));
+): Result.Result<boolean, CoreSearchProjectionInvalid> => {
+  if (prior !== undefined && !withinScope(scope, prior.owner)) {
+    return Result.fail(invalid(OUTSIDE_LEGAL_ENTITY));
+  }
+  if (prior !== undefined && write.kind === 'tombstone' && prior.owner !== owner) {
+    return Result.fail(invalid(FOREIGN_TOMBSTONE));
+  }
+  return epochTakes(prior, write, content, write.kind === 'upsert' && write.rebuildEpoch !== undefined);
+};
+
+/** The epoch state an epoch command answers. */
+const stateOfCommand = ({ state }: { readonly state: CoreSearchStaffEpochState }): CoreSearchStaffEpochState => state;
+/** The last building epoch handed out by any in-memory staff corpus, as by one PostgreSQL sequence. */
+const staffEpochSequence = Ref.makeUnsafe(0n);
 
 /** The projection document an upsert is indexed as: its facts, and nothing of the legacy envelope. */
 type ProjectionDocumentInput = {
@@ -1306,12 +1469,30 @@ export const makeInMemoryCoreSearchStaffCorpus = Effect.fn('CoreSearchStaffCorpu
     if (binding.lexicalScope.consumer !== STAFF_CONSUMER || lexicalTenant !== corpus.tenantId) {
       return yield* invalid('Core Search staff corpus needs an ontos-search lexical scope of its own tenant');
     }
-    const registered: ReadonlyMap<string, CoreSearchStaffLegalEntityScope> = new Map(
-      input.units.flatMap(({ declaration, unit }) =>
-        admitCoreSearchStaffUnit(declaration).kind === 'indexed'
-          ? [[coreSearchStaffUnitKey(unit), declaration.legalEntityScope] as const]
+    const admittedOf = (registrations: readonly CoreSearchStaffUnitRegistration[]) =>
+      registrations.flatMap((registration): [string, StaffRegistration][] =>
+        admitCoreSearchStaffRegistration(registration).kind === 'indexed'
+          ? [
+              [
+                coreSearchStaffUnitKey(registration.unit),
+                {
+                  fingerprint: coreSearchStaffRegistrationFingerprint(registration, binding.fingerprint),
+                  legalEntityScope: registration.declaration.legalEntityScope,
+                  moduleId: registration.unit.moduleId,
+                  unit: registration.unit,
+                },
+              ],
+            ]
           : [],
-      ),
+      );
+    /** The last incarnation id handed out: every provisioned incarnation has its own. */
+    let lastIncarnation = 0;
+    const incarnate = (registration: StaffRegistration): StaffIncarnation => {
+      lastIncarnation += 1;
+      return { ...registration, incarnation: String(lastIncarnation) };
+    };
+    const registered = new Map<string, StaffIncarnation>(
+      admittedOf(input.units).map(([unitKey, registration]) => [unitKey, incarnate(registration)]),
     );
     const epochs = new Map<string, StaffEpochs>();
     const entries = new Map<string, StaffEntry>();
@@ -1328,11 +1509,20 @@ export const makeInMemoryCoreSearchStaffCorpus = Effect.fn('CoreSearchStaffCorpu
         : Result.fail(unavailable());
     };
 
-    /** The tenant, then the bound writer, then the provisioned unit and its company scope. */
+    /** The writer deployment: what a unit is registered as, and the module key it is bound to. */
+    interface WriterDeployment {
+      readonly fingerprints: ReadonlyMap<string, string>;
+      readonly writerModuleKey: string;
+    }
+
+    /**
+     * The tenant, then the bound writer, then the provisioned unit under the registration the writer
+     * was deployed with, and its company scope.
+     */
     const admitUnit = (
       unit: CoreSearchStaffUnit,
       scope: OperationalScope,
-      writerModuleKey: string,
+      deployment: WriterDeployment,
     ): Result.Result<
       { readonly legalEntityScope: CoreSearchStaffLegalEntityScope; readonly unitKey: string },
       CoreSearchProjectionInvalid | CoreSearchStaffNotProvisioned
@@ -1340,30 +1530,87 @@ export const makeInMemoryCoreSearchStaffCorpus = Effect.fn('CoreSearchStaffCorpu
       if (scope.tenantId !== corpus.tenantId) {
         return Result.fail(invalid('Core Search staff corpus belongs to another tenant'));
       }
-      if (unit.writerModuleKey !== writerModuleKey) {
+      if (unit.writerModuleKey !== deployment.writerModuleKey) {
         return Result.fail(invalid('Core Search staff unit belongs to another writer'));
       }
       const unitKey = coreSearchStaffUnitKey(unit);
-      const legalEntityScope = registered.get(unitKey);
-      return legalEntityScope === undefined
-        ? Result.fail(
+      const current = registered.get(unitKey);
+      if (current === undefined) {
+        return Result.fail(
+          new CoreSearchStaffNotProvisioned({
+            code: 'core_search_staff_not_provisioned',
+            reason: 'Core Search staff corpus has not provisioned this unit',
+            unit,
+          }),
+        );
+      }
+      return current.fingerprint === deployment.fingerprints.get(unitKey)
+        ? Result.succeed({ legalEntityScope: current.legalEntityScope, unitKey })
+        : Result.fail(
             new CoreSearchStaffNotProvisioned({
               code: 'core_search_staff_not_provisioned',
-              reason: 'Core Search staff corpus has not provisioned this unit',
+              reason: 'Core Search staff corpus has provisioned another registration of this unit',
               unit,
             }),
-          )
-        : Result.succeed({ legalEntityScope, unitKey });
+          );
     };
 
-    /** Drops every entry of one epoch of one unit. */
-    const dropEpoch = (unitKey: string, epoch: string | undefined): void => {
+    /** Drops every entry of one epoch of one unit, or of every epoch when `epoch` is absent. */
+    const dropEntries = (unitKey: string, epoch?: string): void => {
       for (const [key, entry] of entries) {
-        if (entry.unitKey === unitKey && entry.epoch === epoch) {
+        if (entry.unitKey === unitKey && (epoch === undefined || entry.epoch === epoch)) {
           entries.delete(key);
         }
       }
     };
+    /** Drops every entry of one epoch of one unit; nothing when the unit builds no epoch. */
+    const dropEpoch = (unitKey: string, epoch: string | undefined): void => {
+      if (epoch !== undefined) {
+        dropEntries(unitKey, epoch);
+      }
+    };
+    /** Retires an incarnation: its epochs and every entry of them; the epoch allocator stays. */
+    const retireIncarnation = (unitKey: string): void => {
+      dropEntries(unitKey);
+      epochs.delete(unitKey);
+    };
+
+    const applyProvisioning = (provisioning: InMemoryCoreSearchStaffProvisioning) =>
+      Result.gen(function* applyStaffProvisioning() {
+        const { moduleKey } = provisioning;
+        if (provisioning.registrations.some(({ unit }) => unit.moduleId !== moduleKey)) {
+          return yield* Result.fail(invalid('Core Search staff registration belongs to another module'));
+        }
+        const desired = new Map(admittedOf(provisioning.registrations));
+        for (const [unitKey, current] of registered) {
+          const next = desired.get(unitKey);
+          if (current.moduleId === moduleKey && next?.fingerprint !== current.fingerprint) {
+            // Withdrawn, or another incarnation: the old one is neither served nor written from now on.
+            retireIncarnation(unitKey);
+            registered.delete(unitKey);
+          }
+        }
+        for (const [unitKey, next] of desired) {
+          if (!registered.has(unitKey)) {
+            registered.set(unitKey, incarnate(next));
+          }
+        }
+        return [...desired.keys()]
+          .filter((unitKey) => (epochs.get(unitKey) ?? NO_EPOCHS).serving === CORE_SEARCH_STAFF_NO_EPOCH)
+          .toSorted(compareCoreSearchText)
+          .flatMap((unitKey): CoreSearchStaffRebuildTarget[] => {
+            const current = registered.get(unitKey);
+            return current === undefined
+              ? []
+              : [
+                  {
+                    incarnation: current.incarnation,
+                    registrationFingerprint: current.fingerprint,
+                    unit: current.unit,
+                  },
+                ];
+          });
+      });
 
     /** The index document of an upsert, built against the dictionary ids it allocates. */
     const indexUpsert = (write: StaffUpsert) =>
@@ -1394,23 +1641,30 @@ export const makeInMemoryCoreSearchStaffCorpus = Effect.fn('CoreSearchStaffCorpu
       }
     };
 
-    const applyWrite = (writeInput: CoreSearchStaffEntryWriteInput, scope: OperationalScope, writerModuleKey: string) =>
+    const applyWrite = (
+      writeInput: CoreSearchStaffEntryWriteInput,
+      scope: OperationalScope,
+      deployment: WriterDeployment,
+    ) =>
       Result.gen(function* applyStaffWrite() {
         const write = yield* decodeStaffWrite(writeInput).pipe(
           Result.mapError(() => invalid('Core Search staff write is invalid')),
         );
         const unit = write.kind === 'upsert' ? write.columns.unit : write.unit;
-        const { legalEntityScope, unitKey } = yield* admitUnit(unit, scope, writerModuleKey);
-        if (write.kind === 'upsert') {
-          if (!coreSearchStaffLegalEntityFits(legalEntityScope, write.columns.legalEntityId)) {
-            return yield* Result.fail(invalid(SCOPE_CONTRADICTION));
-          }
-          if (!withinScope(scope, write.columns.legalEntityId)) {
-            return yield* Result.fail(invalid(OUTSIDE_LEGAL_ENTITY));
-          }
+        const owner = write.kind === 'upsert' ? write.columns.legalEntityId : write.legalEntityId;
+        const backfill = write.kind === 'upsert' ? write.rebuildEpoch : undefined;
+        // A backfill writes every legal entity of the unit.
+        if (backfill !== undefined && scope.legalEntityId !== undefined) {
+          return yield* Result.fail(invalid(TENANT_WIDE_BACKFILL));
+        }
+        const { legalEntityScope, unitKey } = yield* admitUnit(unit, scope, deployment);
+        if (!coreSearchStaffLegalEntityFits(legalEntityScope, owner)) {
+          return yield* Result.fail(invalid(SCOPE_CONTRADICTION));
+        }
+        if (!withinScope(scope, owner)) {
+          return yield* Result.fail(invalid(OUTSIDE_LEGAL_ENTITY));
         }
         const state = epochs.get(unitKey) ?? NO_EPOCHS;
-        const backfill = write.kind === 'upsert' ? write.rebuildEpoch : undefined;
         if (backfill !== undefined && backfill !== state.building) {
           return yield* Result.fail(invalid('Core Search staff backfill names an epoch its unit is not building'));
         }
@@ -1418,23 +1672,20 @@ export const makeInMemoryCoreSearchStaffCorpus = Effect.fn('CoreSearchStaffCorpu
         const targets =
           backfill === undefined ? [...serving, ...(state.building === undefined ? [] : [state.building])] : [backfill];
         const content = contentOf(write);
-        // Every epoch judges the write, its legal entity first, before any epoch takes it.
+        // Every epoch judges the write, company authority first, before any epoch takes it.
         const takes = yield* Result.all(
           targets.map((epoch) =>
-            epochJudges(
-              entries.get(staffEntryKey(unitKey, epoch, write.resourceId)),
-              write,
-              content,
-              backfill !== undefined,
-              scope,
-            ),
+            epochJudges(entries.get(staffEntryKey(unitKey, epoch, write.resourceId)), write, owner, content, scope),
           ),
         );
         const applying = targets.filter((_, index) => takes[index] === true);
         if (applying.length === 0) {
           return { applied: false };
         }
-        const entryOf = (epoch: string): StaffEntry => ({ content, epoch, unitKey, version: write.version });
+        const entryOf = (epoch: string): StaffEntry =>
+          owner === undefined
+            ? { content, epoch, unitKey, version: write.version }
+            : { content, epoch, owner, unitKey, version: write.version };
         if (write.kind === 'upsert') {
           const { allocated, index } = yield* indexUpsert(write);
           keyIds = allocated;
@@ -1449,32 +1700,34 @@ export const makeInMemoryCoreSearchStaffCorpus = Effect.fn('CoreSearchStaffCorpu
         return { applied: true };
       });
 
+    /** One epoch command; a `begin` opens `nextEpoch` and answers it as `issued`. */
     const applyEpochCommand = (
       commandInput: CoreSearchStaffEpochCommandInput,
       scope: OperationalScope,
-      writerModuleKey: string,
+      deployment: WriterDeployment,
+      nextEpoch: bigint,
     ) =>
       Result.gen(function* applyStaffEpochCommand() {
         const command = yield* decodeStaffEpochCommand(commandInput).pipe(
           Result.mapError(() => invalid('Core Search staff epoch command is invalid')),
         );
-        const { unitKey } = yield* admitUnit(command.unit, scope, writerModuleKey);
+        const { unitKey } = yield* admitUnit(command.unit, scope, deployment);
         // An epoch change affects every legal entity of the unit.
         if (scope.legalEntityId !== undefined) {
           return yield* Result.fail(invalid('Core Search staff epoch change requires a tenant-wide scope'));
         }
         const state = epochs.get(unitKey) ?? NO_EPOCHS;
         if (command.kind === 'begin') {
-          // An open building epoch is always above the serving one, so it is the highest epoch.
-          const building = String(BigInt(state.building ?? state.serving) + 1n);
-          // An exhausted epoch is refused before the abandoned building epoch is dropped.
+          // The next token of the one sequence: never one any unit, incarnation, build or corpus was given.
+          const building = String(nextEpoch);
+          // An exhausted sequence is refused before the abandoned building epoch is dropped.
           if (!isPositiveBigint(building)) {
-            return yield* Result.fail(invalid('Core Search staff unit has exhausted its epochs'));
+            return yield* Result.fail(invalid('Core Search staff epochs are exhausted'));
           }
           dropEpoch(unitKey, state.building);
           const next: StaffEpochs = { building, serving: state.serving };
           epochs.set(unitKey, next);
-          return epochsOf(next);
+          return { issued: nextEpoch, state: epochsOf(next) };
         }
         if (command.expectedEpoch !== state.serving || command.nextEpoch !== state.building) {
           return yield* Result.fail(invalid('Core Search staff epoch flip lost its compare-and-set'));
@@ -1482,16 +1735,32 @@ export const makeInMemoryCoreSearchStaffCorpus = Effect.fn('CoreSearchStaffCorpu
         dropEpoch(unitKey, state.serving);
         const next: StaffEpochs = { serving: command.nextEpoch };
         epochs.set(unitKey, next);
-        return epochsOf(next);
+        return { issued: null, state: epochsOf(next) };
       });
 
-    const writer: InMemoryCoreSearchStaffCorpus['writer'] = (writerModuleKey) =>
-      Object.freeze({
+    const writer: InMemoryCoreSearchStaffCorpus['writer'] = (writerModuleKey) => {
+      const deployment: WriterDeployment = {
+        fingerprints: new Map(
+          [...registered].flatMap(([unitKey, { fingerprint, unit }]) =>
+            unit.writerModuleKey === writerModuleKey ? [[unitKey, fingerprint] as const] : [],
+          ),
+        ),
+        writerModuleKey,
+      };
+      return Object.freeze({
+        // The sequence advances exactly when a begin opened its next value.
         changeEpoch: (commandInput, scope) =>
-          Effect.suspend(() => Effect.fromResult(applyEpochCommand(commandInput, scope, writerModuleKey))),
+          Ref.modify(staffEpochSequence, (last) => {
+            const applied = applyEpochCommand(commandInput, scope, deployment, last + 1n);
+            return [applied, Result.isSuccess(applied) ? (applied.success.issued ?? last) : last] as const;
+          }).pipe(Effect.flatMap(Effect.fromResult), Effect.map(stateOfCommand)),
         write: (writeInput, scope) =>
-          Effect.suspend(() => Effect.fromResult(applyWrite(writeInput, scope, writerModuleKey))),
+          Effect.suspend(() => Effect.fromResult(applyWrite(writeInput, scope, deployment))),
       } satisfies CoreSearchStaffWriterService);
+    };
+
+    const provision: InMemoryCoreSearchStaffCorpus['provision'] = (provisioning) =>
+      Effect.suspend(() => Effect.fromResult(applyProvisioning(provisioning)));
 
     const queryPage: CoreSearchStaffCorpusService['queryPage'] = Effect.fn('CoreSearchStaffCorpus.queryPageMemory')(
       function* queryStaffPage(requestInput, authorization, scope) {
@@ -1517,11 +1786,21 @@ export const makeInMemoryCoreSearchStaffCorpus = Effect.fn('CoreSearchStaffCorpu
         const resolved = yield* Effect.fromResult(lexicon());
         // The caller's authorization within the scope's legal entity decides everything below.
         const effective = coreSearchStaffEffectiveAuthorization(authorization, scope);
+        // Only decisions taken under a unit's current registration serve, before anything is read.
+        const servable = coreSearchStaffRegisteredAuthorization(
+          effective,
+          new Map([...registered].map(([unitKey, { fingerprint }]) => [unitKey, fingerprint])),
+        );
+        const servableUnits = new Set(servable.units.map(({ unit }) => coreSearchStaffUnitKey(unit)));
         // One snapshot of the epochs, rows and dictionary ids: hits, counts and cursor are taken from it alone.
         const visibility: CoreSearchStaffVisibility = {
-          authorization: effective,
+          authorization: servable,
           servingEpochs: new Map([...epochs].map(([unitKey, { serving }]) => [unitKey, serving])),
         };
+        const servingOf = (unitKey: string): string =>
+          servableUnits.has(unitKey)
+            ? (visibility.servingEpochs.get(unitKey) ?? CORE_SEARCH_STAFF_NO_EPOCH)
+            : CORE_SEARCH_STAFF_NO_EPOCH;
         const allocatedKeyIds = keyIds;
         const documents = [...entries.values()]
           .flatMap(({ document }) => (document === undefined ? [] : [document]))
@@ -1533,6 +1812,7 @@ export const makeInMemoryCoreSearchStaffCorpus = Effect.fn('CoreSearchStaffCorpu
         // Statistics the compiler sees come from the caller-visible population, as the caller sees it.
         const visible = coreSearchStaffVisibleDocuments(documents, visibility, profile);
         const typoTerms = countTypoTerms(visible.map((document) => document.typoTerms));
+        const dictionary = new Set(documents.flatMap((document) => document.typoTerms));
         const visibleValueKeys = new Set(
           visible.flatMap((document) => document.members.flatMap(({ valueKeys }) => valueKeys)),
         );
@@ -1543,7 +1823,7 @@ export const makeInMemoryCoreSearchStaffCorpus = Effect.fn('CoreSearchStaffCorpu
           request,
           scope,
           scopeId: STAFF_SCOPE_ID,
-          typo: staffTypoSourceOf(STAFF_SCOPE_ID, typoTerms),
+          typo: staffTypoSourceOf(STAFF_SCOPE_ID, dictionary, typoTerms),
         });
         yield* Effect.fromResult(
           finalizeStructuredPrefilter({
@@ -1555,7 +1835,7 @@ export const makeInMemoryCoreSearchStaffCorpus = Effect.fn('CoreSearchStaffCorpu
         // every authorized unit. Nothing of an entry, unit or epoch the caller may not see enters it.
         const authorizedEpochs = [...new Set(effective.units.map(({ unit }) => coreSearchStaffUnitKey(unit)))]
           .toSorted(compareCoreSearchText)
-          .map((unitKey) => [unitKey, visibility.servingEpochs.get(unitKey) ?? CORE_SEARCH_STAFF_NO_EPOCH]);
+          .map((unitKey) => [unitKey, servingOf(unitKey)]);
         const bound = {
           ...compiled,
           fingerprint: coreSearchStableDigest([
@@ -1579,15 +1859,12 @@ export const makeInMemoryCoreSearchStaffCorpus = Effect.fn('CoreSearchStaffCorpu
             request,
           ),
         );
-        // Effectively authorized units that serve nothing: unregistered, or registered without a serving epoch.
+        // Effectively authorized units that serve nothing: unregistered, registered under another
+        // registration than the decision, or registered without a serving epoch.
         const unavailableUnits = [
           ...new Map(effective.units.map(({ unit }) => [coreSearchStaffUnitKey(unit), unit])).entries(),
         ]
-          .filter(
-            ([unitKey]) =>
-              !registered.has(unitKey) ||
-              (visibility.servingEpochs.get(unitKey) ?? CORE_SEARCH_STAFF_NO_EPOCH) === CORE_SEARCH_STAFF_NO_EPOCH,
-          )
+          .filter(([unitKey]) => servingOf(unitKey) === CORE_SEARCH_STAFF_NO_EPOCH)
           .toSorted(([left], [right]) => compareCoreSearchText(left, right))
           .map(([, unit]) => ({
             moduleId: unit.moduleId,
@@ -1599,6 +1876,6 @@ export const makeInMemoryCoreSearchStaffCorpus = Effect.fn('CoreSearchStaffCorpu
       },
     );
 
-    return Object.freeze({ queryPage, writer });
+    return Object.freeze({ provision, queryPage, writer });
   },
 );

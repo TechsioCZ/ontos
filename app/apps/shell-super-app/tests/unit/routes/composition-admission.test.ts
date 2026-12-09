@@ -4,7 +4,7 @@ import { expect, it } from 'effect-rstest';
 import {
   ShellReloadRequiredProblemSchema,
   ShellResourceResponseSchema,
-  ShellSearchResponseSchema,
+  OntosSearchResponseSchema,
 } from '../../../shared/browser-api.ts';
 import { loader as resourceLoader } from '../../../src/routes/[lang]/resources/[moduleId]/[resourceType]/[resourceId]/page.data.client.ts';
 import { loader as searchLoader } from '../../../src/routes/[lang]/search/page.data.client.ts';
@@ -46,7 +46,10 @@ const ownerBff = (overrides: ShellBffScript = {}) =>
           timeline: [],
         }),
       ),
-    search: () => Effect.succeed(Schema.decodeUnknownSync(ShellSearchResponseSchema)({ partial: false, results: [] })),
+    search: () =>
+      Effect.succeed(
+        Schema.decodeUnknownSync(OntosSearchResponseSchema)({ partial: false, reports: [], results: [], total: 0 }),
+      ),
     ...overrides,
   });
 const sent = (bff: ReturnType<typeof ownerBff>, endpoint: ShellBffEndpoint) =>

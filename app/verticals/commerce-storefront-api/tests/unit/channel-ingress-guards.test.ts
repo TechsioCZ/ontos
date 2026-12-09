@@ -18,6 +18,12 @@ import {
 import type { ChannelRouteKey } from '../../api/ingress/channel-routes.ts';
 
 const routeKeys = Struct.keys(channelRoutes);
+/** The Guest discovery reads of Commerce Search: B2C only. */
+const searchRouteKeys = [
+  'search.full',
+  'search.list',
+  'search.suggestions',
+] as const satisfies readonly ChannelRouteKey[];
 
 const rejection = <Value, Failure, Requirements>(effect: Effect.Effect<Value, Failure, Requirements>) =>
   effect.pipe(
@@ -42,10 +48,11 @@ describe('Commerce Storefront route table', () => {
     }
   });
 
-  it('keeps Retail profile and anonymous Product routes B2C only and Counterparty routes B2B only', () => {
+  it('keeps Retail profile, anonymous Product and Search routes B2C only and Counterparty routes B2B only', () => {
+    expect(routeKeys.filter((routeKey) => routeKey.startsWith('search.')).toSorted()).toEqual(searchRouteKeys);
     for (const routeKey of routeKeys) {
       const { channels, form } = channelRoutes[routeKey];
-      if (routeKey.startsWith('retail-') || routeKey.startsWith('products.')) {
+      if (routeKey.startsWith('retail-') || routeKey.startsWith('products.') || routeKey.startsWith('search.')) {
         expect(channels).toEqual(['B2C']);
       } else if (routeKey.startsWith('counterparty')) {
         expect(channels).toEqual(['B2B']);
@@ -132,6 +139,13 @@ describe('Commerce Storefront header admission', () => {
       expect(yield* rejection(admit('counterparty-profile.read', { 'ontos-channel': 'B2C' }))).toBe(
         'STOREFRONT_CHANNEL_FORBIDDEN',
       );
+      // A Search question is B2C only; the market context answers both Channels.
+      for (const routeKey of searchRouteKeys) {
+        expect(yield* admit(routeKey, { 'ontos-channel': 'B2C' })).toEqual({ channel: 'B2C' });
+        expect(yield* rejection(admit(routeKey, { 'ontos-channel': 'B2B' }))).toBe('STOREFRONT_CHANNEL_FORBIDDEN');
+      }
+      expect(yield* admit('context.read', { 'ontos-channel': 'B2B' })).toEqual({ channel: 'B2B' });
+      expect(yield* admit('context.read', { 'ontos-channel': 'B2C' })).toEqual({ channel: 'B2C' });
       for (const headers of [{}, { 'ontos-channel': 'b2c' }, { 'ontos-channel': 'B2C, B2B' }]) {
         expect(yield* rejection(admit('context.read', headers))).toBe('REQUEST_INVALID');
       }

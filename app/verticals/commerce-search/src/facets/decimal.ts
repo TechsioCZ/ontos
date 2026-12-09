@@ -1,7 +1,7 @@
 import { CoreSearchDecimalSchema, canonicalCoreSearchDecimal } from '@app/core-runtime/search/structured/contracts';
 import { Effect, Schema } from 'effect';
 
-import { FacetDecimalSchema } from '../../shared/domain/facets.ts';
+import { FacetDecimalSchema } from '@app/commerce-search-contracts/domain/facets';
 
 export class FacetDecimalInvalid extends Schema.TaggedError<FacetDecimalInvalid>()('FacetDecimalInvalid', {
   code: Schema.Literal('facet_decimal_unrepresentable'),

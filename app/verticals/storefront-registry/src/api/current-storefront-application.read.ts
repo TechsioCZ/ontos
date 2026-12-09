@@ -61,7 +61,9 @@ const resolveSnapshot = (
     return { ...request, outcome: 'NOT_FOUND', reason: 'No Storefront application is registered for this Tenant' };
   }
   const current = result.snapshot.value;
-  const ownerRevision = `storefront-application:${input.storefrontAppId}:r${current.revision}:g${current.generation}`;
+  // Material identity is the immutable application UUID and its own revision: never the slug or the Tenant's
+  // collection generation, so another application's change cannot move it and a recreated slug cannot reuse it.
+  const ownerRevision = `storefront-application:${current.storefrontApplicationId}:r${current.revision}`;
   const effectiveAt = DateTime.toEpochMillis(DateTime.makeUnsafe(input.effectiveAt));
   const effectiveFrom = DateTime.toEpochMillis(DateTime.makeUnsafe(current.effectiveFrom));
   const effectiveTo =
@@ -103,12 +105,10 @@ const resolveSnapshot = (
     observedAt: current.observedAt,
     outcome: 'CURRENT',
     ownerRevision,
+    storefrontApplicationId: current.storefrontApplicationId,
   };
   if (current.effectiveTo !== undefined) {
     Object.assign(response, { nextApplicabilityBoundary: current.effectiveTo });
-  }
-  if (current.storefrontApplicationId !== undefined) {
-    Object.assign(response, { storefrontApplicationId: current.storefrontApplicationId });
   }
   return response;
 };

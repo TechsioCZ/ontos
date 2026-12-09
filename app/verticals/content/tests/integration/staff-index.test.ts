@@ -1,6 +1,5 @@
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
-import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
 import { sql } from 'drizzle-orm';
 import { Effect, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
@@ -13,6 +12,7 @@ import type { ContentStaffRebuildTransactions } from '../../src/services/content
 import { makeContentActions } from '../support/actions.fixture.ts';
 import { makeContentDatabase, nativeServices } from '../support/persistence.fixture.ts';
 import type { ContentTestDatabase } from '../support/persistence.fixture.ts';
+import { contentStaffWritersLive } from '../support/staff-corpus.fixture.ts';
 
 /*
  * The Content unit of the OntOS Search staff corpus on native PostgreSQL (F-3, F-8): Core
@@ -23,7 +23,7 @@ import type { ContentTestDatabase } from '../support/persistence.fixture.ts';
  * before the unit had an epoch.
  */
 
-const writersLive = CoreSearchStaffWritersLive(contentStaffIndexUnit.writerModuleKey);
+const writersLive = contentStaffWritersLive;
 
 /** The tenant-wide scope of a rebuild: Content is a Tenant record. */
 const rebuildScope = (tenantId: string): OperationalScope => ({

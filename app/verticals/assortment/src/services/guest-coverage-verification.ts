@@ -9,8 +9,9 @@ import type {
   GuestStorefrontDiscoveryContextRequest,
   GuestStorefrontDiscoveryContextResponse,
 } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
-import type { ScopedTransactionExecutor } from '@app/core-runtime';
-import { Context, DateTime, Effect, Option, Schema } from 'effect';
+import { parseCatalogSearchBasisStamp } from '@app/catalog-selection-contracts/catalog-search-basis';
+import type { CatalogSearchBasis } from '@app/catalog-selection-contracts/catalog-search-basis';
+import { DateTime, Effect, Option, Result, Schema } from 'effect';
 import {
   checkCoverageEquivalence,
   GuestCoverageLiveContextSchema,
@@ -20,13 +21,7 @@ import {
   GuestCoverageSetSchema,
 } from '../../shared/domain/guest-coverage-set.ts';
 import type { GuestCoverageEquivalence } from '../../shared/domain/guest-coverage-set.ts';
-import { readDecisionSetFenceToken } from './decision-set-proof.ts';
-import {
-  GuestCoverageRepository,
-  guestCoverageRepositoryForTransaction,
-  readGuestCoverageSeal,
-} from './guest-coverage-set.repository.ts';
-import type { CoverageBuildRow, CoverageSealRow } from './guest-coverage-set.repository.ts';
+import type { readGuestCoverageVerificationSnapshot } from './guest-coverage-verification-snapshot.ts';
 
 export class GuestCoverageAdmissionUnavailable extends Schema.TaggedError<GuestCoverageAdmissionUnavailable>()(
   'GuestCoverageAdmissionUnavailable',
@@ -73,11 +68,6 @@ const applicability = (identity: ApplicabilityIdentity) => ({
   tenantId: identity.tenantId,
 });
 
-const validity = (row: Pick<CoverageSealRow, 'validFrom' | 'validUntil'>) => ({
-  validFrom: DateTime.fromDateUnsafe(row.validFrom),
-  validUntil: DateTime.fromDateUnsafe(row.validUntil),
-});
-
 const matchesAdmission = (
   admitted: GuestStorefrontDiscoveryContext,
   scope: ActorScope,
@@ -92,9 +82,8 @@ const matchesAdmission = (
   admitted.marketId === input.marketId;
 
 const matchesBuild = (
-  build: Pick<
-    CoverageBuildRow,
-    'channel' | 'languageTag' | 'legalEntityId' | 'marketId' | 'storefrontAppId' | 'tenantId'
+  build: Readonly<
+    Record<'channel' | 'languageTag' | 'legalEntityId' | 'marketId' | 'storefrontAppId' | 'tenantId', string>
   >,
   scope: ActorScope,
   input: GuestCoverageVerifyRequest,
@@ -113,33 +102,30 @@ const earlierBoundary = (left: DateTime.Utc | undefined, right: DateTime.Utc | u
   return right === undefined ? left : DateTime.min(left, right);
 };
 
-/** Read the policy fence and the bounded indexed join in the same seller-scoped transaction. */
-export const readGuestCoverageVerificationSnapshot = Effect.fn('GuestCoverageVerification.snapshot')(function* snapshot(
-  tx: ScopedTransactionExecutor,
-  seal: GuestCoverageVerifyRequest['seal'],
-  productIds: readonly string[],
-) {
-  const { tenantId } = tx.scope;
-  const [repo, policyEpoch] = yield* Effect.all(
-    [guestCoverageRepositoryForTransaction(tx), readDecisionSetFenceToken(tx)],
-    { concurrency: 1 },
-  );
-  const joined = yield* readGuestCoverageSeal(seal, productIds).pipe(
-    Effect.provideContext(Context.make(GuestCoverageRepository, repo)),
-  );
-  const operationTime = yield* DateTime.now;
-  return { joined, operationTime, policyEpoch, tenantId };
-});
-
 type Snapshot = Effect.Success<ReturnType<typeof readGuestCoverageVerificationSnapshot>>;
+
+/** Catalog's fence and its verdict on the presented basis. */
+export interface CatalogFenceObservation {
+  readonly classificationBasis: string;
+  readonly searchBasis: 'CURRENT' | 'STALE';
+}
+
+/** The presented stamp as Catalog's own basis, bound to the verified Tenant and the requested language. */
+const presentedCatalogBasis = (stamp: string, scope: ActorScope, languageTag: string) =>
+  Result.getSuccess(parseCatalogSearchBasisStamp(stamp)).pipe(
+    Option.filter((basis) => basis.tenantId === scope.tenantId && basis.locale === languageTag),
+  );
 
 /** Trusted bindings of the protected read, never fields on Search's request. */
 interface VerificationOwnerReads<E> {
   readonly admit: (
     request: GuestStorefrontDiscoveryContextRequest,
   ) => Effect.Effect<GuestStorefrontDiscoveryContextResponse, E>;
-  /** Fresh whole-tenant Catalog classification fence, using the same stamp as the coverage builder. */
-  readonly classificationBasis: () => Effect.Effect<string, E>;
+  /**
+   * Fresh whole-tenant Catalog classification fence, using the same stamp as the coverage builder, and Catalog's
+   * verdict on the exact presented search basis, observed by Catalog at one owner instant.
+   */
+  readonly classificationFence: (expectedBasis: CatalogSearchBasis) => Effect.Effect<CatalogFenceObservation, E>;
   readonly snapshot: (
     seal: GuestCoverageVerifyRequest['seal'],
     productIds: readonly string[],
@@ -204,11 +190,15 @@ export const verifyGuestCoverage = Effect.fn('GuestCoverageVerification.verify')
   ) {
     return UNVERIFIABLE;
   }
+  const expectedBasis = presentedCatalogBasis(input.seal.catalogBasis, scope, input.languageTag);
+  if (Option.isNone(expectedBasis)) {
+    return UNVERIFIABLE;
+  }
   // Observe Catalog after admission and before the policy snapshot. An unchanged monotone
   // policy fence at the later snapshot establishes overlap at the Catalog observation.
-  const [classificationBasis, snapshot] = yield* Effect.all(
+  const [fence, snapshot] = yield* Effect.all(
     [
-      owners.classificationBasis(),
+      owners.classificationFence(expectedBasis.value),
       owners.snapshot(
         input.seal,
         input.productRefs.map(({ resourceId }) => resourceId),
@@ -229,7 +219,6 @@ export const verifyGuestCoverage = Effect.fn('GuestCoverageVerification.verify')
   // application of the renewed Customer Context material. Neither is derived from the caller's scope.
   const record = {
     ...seal,
-    ...validity(seal),
     applicability: applicability({
       channel: build.channel,
       legalEntityId: build.legalEntityId,
@@ -247,7 +236,6 @@ export const verifyGuestCoverage = Effect.fn('GuestCoverageVerification.verify')
         (row) =>
           decodeMember({
             ...row,
-            ...validity(row),
             coverageRef: ref(
               row.tenantId,
               'commerce.assortment',
@@ -273,7 +261,8 @@ export const verifyGuestCoverage = Effect.fn('GuestCoverageVerification.verify')
       tenantId: admitted.tenantId,
     }),
     admittedAt: admitted.evaluatedAt,
-    classificationBasis,
+    catalogSearchBasis: { stamp: input.seal.catalogBasis, verdict: fence.searchBasis },
+    classificationBasis: fence.classificationBasis,
     operationTime,
     policyEpoch,
     sliceBasisKey: material.basisKey,

@@ -38,7 +38,6 @@ import {
   CatalogSearchBasisSchema,
   catalogSearchBasisStamp,
 } from '@app/catalog-selection-contracts/catalog-search-basis';
-import type { CatalogSearchCurrentnessResponse } from '@app/catalog-selection-contracts/catalog-search-basis';
 import {
   GuestStorefrontDiscoveryContextSchema,
   guestDiscoveryEvidenceType,
@@ -53,6 +52,7 @@ import { QueryUnavailable } from '../../src/query/outcome.ts';
 import type { DiscoveryReleaseEvidence } from '../../src/query/release.ts';
 import { buildDiscoveryDocument } from '../../src/projection/document/build.ts';
 import { discoveryQueryCalls } from '../../src/requirements/query-calls.ts';
+import { discoveryCodeTarget } from '../../src/projection/document/evidence.ts';
 
 const entrypoints = [
   'commerce.search.api.storefront-product-search',
@@ -161,13 +161,11 @@ const evidence: DiscoveryReleaseEvidence = {
   seal: coverageRequest.seal,
 };
 const currentCoverage = { status: 'CURRENT', validFrom: at(-50), validUntil: at(1000) } as const;
-const currentCatalog = { _tag: 'CURRENT' } as const;
 
-const withAnswers = (coverage: GuestCoverageVerifyResponse, catalog: CatalogSearchCurrentnessResponse) =>
+const withAnswers = (coverage: GuestCoverageVerifyResponse) =>
   makeExecutionStandIn(calls, {
     answers: {
       coverage: () => Effect.succeed({ _tag: 'Ok', value: coverage }),
-      currentness: () => Effect.succeed({ _tag: 'Ok', value: catalog }),
       guest: () => Effect.die('Release must not replay Guest admission'),
     },
     operationAt: readAt,
@@ -219,7 +217,6 @@ const observePublication = ({ identity }: DiscoveryReleaseEvidence) =>
 const verifyFixture = (
   { page, publication: { coreScopeId, release }, root, ...value }: ListingFixture,
   coverage: GuestCoverageVerifyResponse,
-  catalog: CatalogSearchCurrentnessResponse,
   options: {
     readonly afterVerification?: SealedCompleteListing['observation']['rereadIdentity'] | undefined;
     readonly completeInput: CompleteInput | undefined;
@@ -228,7 +225,7 @@ const verifyFixture = (
   },
 ) => {
   const { afterVerification, completeInput, onOwner, proofScope = scope } = options;
-  const { call } = withAnswers(coverage, catalog);
+  const { call } = withAnswers(coverage);
   let samples = 0;
   const rereadIdentity = () =>
     Effect.suspend(() => {
@@ -267,7 +264,6 @@ const read = Effect.fn('Test.readCompleteListing')(function* read(
   value: ListingFixture,
   options: {
     readonly bound?: CompleteInput | null;
-    readonly catalog?: CatalogSearchCurrentnessResponse;
     readonly core?: SealedCompleteListing['observation']['rereadIdentity'];
     readonly coverage?: GuestCoverageVerifyResponse | undefined;
     readonly forbidListing?: boolean;
@@ -281,7 +277,7 @@ const read = Effect.fn('Test.readCompleteListing')(function* read(
       read: () =>
         options.forbidListing === true
           ? Effect.die('Unexpected listing read')
-          : verifyFixture(value, options.coverage ?? currentCoverage, options.catalog ?? currentCatalog, {
+          : verifyFixture(value, options.coverage ?? currentCoverage, {
               afterVerification:
                 options.forbidReread === true ? () => Effect.die('Unexpected local reread') : options.core,
               completeInput: options.bound === null ? undefined : (options.bound ?? options.query ?? input),
@@ -394,7 +390,6 @@ const checkForeignGuest = Effect.fn('Test.checkForeignGuest')(function* checkFor
   const foreign = yield* verifyFixture(
     { ...listing, publication: { ...listing.publication, release } },
     currentCoverage,
-    currentCatalog,
     {
       completeInput: input,
       onOwner: (name) => {
@@ -413,13 +408,13 @@ const checkForeignGuest = Effect.fn('Test.checkForeignGuest')(function* checkFor
   yield* rejectForeignListing(foreign, false);
   // Check the actual Guest independently, even if a wrapper reports the correct scope association.
   yield* rejectForeignListing(foreign, true);
-  expect(owners).toEqual(['coverage', 'currentness']);
+  expect(owners).toEqual(['coverage']);
 });
 
 it.effect('binds even an empty complete read to the original scope and actual Guest tuple', () =>
   Effect.gen(function* verifyGuestScope() {
     yield* TestClock.setTime(epoch);
-    const copy = yield* verifyFixture(listing, currentCoverage, currentCatalog, {
+    const copy = yield* verifyFixture(listing, currentCoverage, {
       completeInput: input,
       proofScope: { ...scope },
     });
@@ -468,7 +463,7 @@ it.effect('requires the complete plan bound before the page read', () =>
       kind: 'ready',
     });
     expect(rereads).toBe(1);
-    expect(owners).toEqual(['coverage', 'currentness']);
+    expect(owners).toEqual(['coverage']);
   }),
 );
 
@@ -504,7 +499,7 @@ it.effect('checks the bound identity locally without replaying owners', () =>
         },
       }),
     ).toEqual({ kind: 'unavailable' });
-    expect(owners).toEqual(['coverage', 'currentness']);
+    expect(owners).toEqual(['coverage']);
     expect(changedSamples).toBe(1);
     expect(
       yield* read(listing, { core: () => Effect.succeed({ ...evidence.identity, releaseDeadline: at(250) }) }),
@@ -568,13 +563,13 @@ it.effect('samples all exclusive validity ends after the final Core wait', () =>
           yield* TestClock.setTime(epoch);
           const owners: string[] = [];
           expect(yield* checkSample(value, coverage, 499, owners)).toMatchObject({ kind: 'ready' });
-          expect(owners.splice(0)).toEqual(['coverage', 'currentness']);
+          expect(owners.splice(0)).toEqual(['coverage']);
           yield* TestClock.setTime(epoch);
           expect(yield* checkSample(value, coverage, 500, owners)).toEqual({ kind: 'unavailable' });
-          expect(owners.splice(0)).toEqual(['coverage', 'currentness']);
+          expect(owners.splice(0)).toEqual(['coverage']);
           yield* TestClock.setTime(epoch);
           expect(yield* checkSample(value, coverage, 501, owners)).toEqual({ kind: 'unavailable' });
-          expect(owners).toEqual(['coverage', 'currentness']);
+          expect(owners).toEqual(['coverage']);
         }),
       ),
     );
@@ -784,8 +779,6 @@ it.effect('certifies two ordered distinct Products and fails closed on each loca
     );
     expect(yield* read(nonempty, { coverage: { status: 'STALE' }, query })).toEqual({ kind: 'unavailable' });
     expect(yield* read(nonempty, { coverage: { status: 'UNVERIFIABLE' }, query })).toEqual({ kind: 'unavailable' });
-    expect(yield* read(nonempty, { catalog: { _tag: 'STALE' }, query })).toEqual({ kind: 'unavailable' });
-    expect(yield* read(nonempty, { catalog: { _tag: 'UNAVAILABLE' }, query })).toEqual({ kind: 'unavailable' });
   }),
 );
 
@@ -802,7 +795,7 @@ it.effect('requires the full evidence union and strongest membership from the ve
       kind: 'sku',
       member: `display/${catalogSearchRefKey(variantRef)}`,
       state: 'current' as const,
-      target: coreSearchStableJson({ display: true, target: { kind: 'VARIANT', variantRef } }),
+      target: discoveryCodeTarget(true, { kind: 'VARIANT', variantRef }),
     };
     const certifiedRows = rows.map(({ hit, member, witness }, index) => {
       const slot = { mechanism: 'direct', roles: ['t'] } as const;
@@ -997,7 +990,7 @@ const makeClassificationDocument = Effect.fn('Test.buildClassificationDocument')
         locale,
         productRef: ref,
         productValues: [],
-        title: { locale, revision: 1, text: 'Vrtačka' },
+        title: { locale, revision: 1, text: 'Vrtačka', uses: ['DISPLAY', 'MATCH'] },
         validUntil: { kind: 'UNBOUNDED' },
         variants: [],
         vector: {
@@ -1036,7 +1029,7 @@ const classificationReader = (value: ListingFixture, onOwner: (name: string) => 
   commerceCompleteSetRead(
     {
       read: () =>
-        verifyFixture(value, classificationCoverage, currentCatalog, { completeInput: nonemptyInput, onOwner }).pipe(
+        verifyFixture(value, classificationCoverage, { completeInput: nonemptyInput, onOwner }).pipe(
           Effect.mapError(() => ({ kind: 'unavailable' as const })),
         ),
     },
@@ -1075,7 +1068,7 @@ it.effect('traverses a real local registration with only independently disclosed
       categories: [edge.target],
       kind: 'available',
     });
-    expect(owners).toEqual(['coverage', 'currentness']);
+    expect(owners).toEqual(['coverage']);
   }),
 );
 
@@ -1115,7 +1108,7 @@ it.effect('rejects copied and foreign-reader complete results without consulting
       ),
     ).toEqual({ kind: 'unavailable' });
     expect(disclosures).toBe(0);
-    expect(owners).toEqual(['coverage', 'currentness']);
+    expect(owners).toEqual(['coverage']);
   }),
 );
 
@@ -1191,7 +1184,7 @@ it.effect('withholds all categories when the final disclosure crosses the durati
           );
         }),
     );
-    expect(owners).toEqual(['coverage', 'currentness']);
+    expect(owners).toEqual(['coverage']);
   }),
 );
 

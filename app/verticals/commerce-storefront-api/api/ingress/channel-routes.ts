@@ -9,8 +9,8 @@ import { Config, Effect, Schema, Struct } from 'effect';
 interface ChannelRouteDeclaration {
   /**
    * `question` on a public read whose whole question is the JSON body of a POST, because it is free text a customer
-   * typed. Such a request never keeps a caller's correlation, so nothing the caller sends can travel on in a header or
-   * a log line.
+   * typed. Such a request never keeps a caller's correlation or trace context: it starts a new root trace, so nothing the
+   * caller sends can travel on in a header, a span or a log line.
    */
   readonly body?: 'question';
   readonly channels: readonly [StorefrontChannel, ...StorefrontChannel[]];

@@ -20,7 +20,7 @@ import { ProductAuditEvidenceSchema } from '../../shared/domain/product.ts';
 import { ProductCorrectionRequired } from '../../shared/domain/product-errors.ts';
 import {
   ProductActionErrorSchema,
-  productWriteServiceFactory,
+  catalogPersistenceServiceFactory,
   invalidCrossTenantProduct,
   productLifecycleConflict,
   productNotFound,
@@ -209,7 +209,7 @@ export const correctProductAction = defineAction(
   },
   handleCorrectProduct,
   (transaction, scope) =>
-    productWriteServiceFactory(transaction, scope).pipe(
+    catalogPersistenceServiceFactory(transaction, scope).pipe(
       Effect.map((services): CorrectProductServices => ({
         ...services,
         captureResult: (actionInvocationId: string, result: CorrectProductResult) =>

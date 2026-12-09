@@ -9,12 +9,12 @@ import {
   CatalogSearchPublicClassificationSchema,
 } from '@app/catalog-selection-contracts/catalog-search-facts';
 import { CatalogSearchProductRefSchema } from '@app/catalog-selection-contracts/catalog-search-basis';
-import { CATALOG_SEARCH_MAX_CHILD_FACTS } from '@app/catalog-selection-contracts/catalog-search-member';
 import type {
   CatalogSearchGrantedText,
   CatalogSearchPublicUses,
 } from '@app/catalog-selection-contracts/catalog-search-member';
 import type { CatalogSearchBasisExecutor } from './catalog-search-currentness.ts';
+import type { SQL } from 'drizzle-orm';
 import { sql } from 'drizzle-orm';
 import { DateTime, Effect, Option, Schema } from 'effect';
 
@@ -27,12 +27,14 @@ import {
 
 const active = 'ACTIVE';
 const retired = 'RETIRED';
-const oversize = 'OVERSIZE';
 const publicUnavailable = 'PUBLIC_UNAVAILABLE';
 const invalidSnapshot = 'INVALID_SNAPSHOT';
 const idSchema = CatalogSearchProductRefSchema.fields.resourceId;
-const maxRows = CATALOG_SEARCH_MAX_CHILD_FACTS;
-const maxDepth = 128;
+/**
+ * The most category identities one hierarchy statement reads. A physical batch size only: a hierarchy of any depth
+ * and a Product with any number of paths is walked completely, in as many bounded statements as it needs.
+ */
+export const CATEGORY_NODE_BATCH = 1000;
 const PageSchema = Schema.Struct({
   productIds: Schema.Array(idSchema),
   tenantId: CatalogSearchProductRefSchema.fields.tenantId,
@@ -55,15 +57,7 @@ export class DiscoveryClassificationUnavailable extends Schema.TaggedError<Disco
   'DiscoveryClassificationUnavailable',
   {
     cause: Schema.optionalKey(Schema.Defect()),
-    reason: Schema.Literals([
-      'MISSING_FENCE',
-      invalidSnapshot,
-      'CYCLE',
-      'ORPHAN',
-      retired,
-      oversize,
-      publicUnavailable,
-    ]),
+    reason: Schema.Literals(['MISSING_FENCE', invalidSnapshot, 'CYCLE', 'ORPHAN', retired, publicUnavailable]),
   },
 ) {}
 const failure = (reason: DiscoveryClassificationUnavailable['reason']) =>
@@ -82,9 +76,19 @@ const decodeClassificationRevision = (rows: readonly unknown[]) => {
   );
 };
 
-const classificationFenceStatement = (tenantId: string) => sql`
+const classificationFenceRow = (tenantId: string) => sql`
     select assignment_revision as assignments, hierarchy_revision as hierarchy
-    from ${productCategoryHierarchyRevisions} where tenant_id = ${tenantId}::uuid for share`;
+    from ${productCategoryHierarchyRevisions} where tenant_id = ${tenantId}::uuid`;
+
+const classificationFenceStatement = (tenantId: string) => sql`${classificationFenceRow(tenantId)} for share`;
+
+/** The fence row of one Tenant as one nullable jsonb value, read without any row lock. */
+export const observedClassificationFence = (tenantId: string) =>
+  sql<unknown>`(select to_jsonb(fence) from (${classificationFenceRow(tenantId)}) as fence)`;
+
+/** The formatted fence of zero or one fence row; absence is MISSING_FENCE, never zero. */
+export const decodeDiscoveryClassificationBasis = (rows: readonly unknown[]) =>
+  decodeClassificationRevision(rows).pipe(Effect.map(formatDiscoveryClassificationBasis));
 
 /** Resolve only the fence row for the executor's verified tenant; absence is not zero. */
 export const readDiscoveryClassificationBasis = (executor: CatalogSearchBasisExecutor) =>
@@ -97,31 +101,141 @@ export const readDiscoveryClassificationBasis = (executor: CatalogSearchBasisExe
       Effect.option,
     );
 
-/** Execute fence first, then closure in the SAME pinned transaction. A later statement snapshot
- * cannot trail the fence lock after a concurrent writer, unlike a join with the lock in a CTE. */
+/**
+ * The fence first, then the direct assignments of the page, then the hierarchy in bounded batches, all in the SAME
+ * pinned transaction: a later statement snapshot cannot trail the fence lock after a concurrent writer.
+ */
 export const catalogSearchClassificationStatements = ({ productIds, tenantId }: Page) => ({
-  closure: sql`
-    select p.product_id as "productId", p.lifecycle_state as "productLifecycle",
-      r.direct_id as "directId", r.node_id as "categoryId", r.parent_id as "parentId", r.lifecycle
+  direct: sql`
+    select p.product_id as "productId", p.lifecycle_state as "productLifecycle", a.category_id as "directId"
     from unnest(${sql.param(productIds)}::uuid[]) as page(product_id)
     join ${products} p on (p.tenant_id, p.product_id) = (${tenantId}::uuid, page.product_id)
-    left join lateral (
-      with recursive closure (direct_id, node_id, parent_id, lifecycle, visited) as (
-        select a.category_id, a.category_id, c.parent_category_id, c.lifecycle_state, array[a.category_id]
-        from ${productCategoryAssignments} a
-        left join ${productCategories} c on (c.tenant_id, c.category_id) = (a.tenant_id, a.category_id)
-        where (a.tenant_id, a.product_id) = (p.tenant_id, p.product_id) and p.lifecycle_state = ${active}
-        union all
-        select r.direct_id, r.parent_id, c.parent_category_id, c.lifecycle_state, r.visited || r.parent_id
-        from closure r
-        left join ${productCategories} c on (c.tenant_id, c.category_id) = (p.tenant_id, r.parent_id)
-        where r.lifecycle = ${active} and r.parent_id is not null
-          and not (r.parent_id = any(r.visited)) and cardinality(r.visited) < ${maxDepth}
-      )
-      select direct_id, node_id, parent_id, lifecycle from closure limit ${maxRows + 1}
-    ) r on true`,
+    left join ${productCategoryAssignments} a
+      on (a.tenant_id, a.product_id) = (p.tenant_id, p.product_id) and p.lifecycle_state = ${active}`,
   fence: classificationFenceStatement(tenantId),
 });
+
+/** One bounded hierarchy batch: each requested category once, with its parent and lifecycle, or none when absent. */
+export const catalogSearchCategoryNodeStatement = (tenantId: string, categoryIds: readonly string[]) => sql`
+    select node.category_id as "categoryId", c.parent_category_id as "parentId", c.lifecycle_state as "lifecycle"
+    from unnest(${sql.param(categoryIds)}::uuid[]) as node(category_id)
+    left join ${productCategories} c on (c.tenant_id, c.category_id) = (${tenantId}::uuid, node.category_id)`;
+
+const DirectRowSchema = Schema.Struct({
+  directId: Schema.OptionFromNullOr(idSchema),
+  productId: idSchema,
+  productLifecycle: ClosureRowSchema.fields.productLifecycle,
+});
+type DirectRow = typeof DirectRowSchema.Type;
+const NodeRowSchema = Schema.Struct({
+  categoryId: idSchema,
+  lifecycle: ClosureRowSchema.fields.lifecycle,
+  parentId: ClosureRowSchema.fields.parentId,
+});
+type NodeRow = typeof NodeRowSchema.Type;
+
+/** Runs one owner statement of this read on the caller's pinned executor and returns its rows. */
+export type ClassificationStatementRunner<E> = (statement: SQL, family: string) => Effect.Effect<readonly unknown[], E>;
+
+const decodeRows = <S extends Schema.Top>(schema: S, rows: readonly unknown[]) =>
+  Schema.decodeUnknownEffect(Schema.Array(schema))(rows, CATALOG_SEARCH_PARSE_OPTIONS).pipe(Effect.mapError(invalid));
+
+/**
+ * Walks upward from the direct assignments until every reached category is known: each category is read once, in
+ * batches of at most `CATEGORY_NODE_BATCH`. A missing category is kept as an orphan and a retired one as retired;
+ * the walk never climbs past either, and a category already reached is never read again, so a cycle terminates.
+ */
+const walkHierarchy = <E>(
+  tenantId: string,
+  run: ClassificationStatementRunner<E>,
+  nodes: Map<string, NodeRow>,
+  pending: readonly string[],
+): Effect.Effect<ReadonlyMap<string, NodeRow>, E | DiscoveryClassificationUnavailable> => {
+  if (pending.length === 0) {
+    return Effect.succeed(nodes);
+  }
+  const batch = pending.slice(0, CATEGORY_NODE_BATCH);
+  const rest = pending.slice(CATEGORY_NODE_BATCH);
+  return run(catalogSearchCategoryNodeStatement(tenantId, batch), 'classifications.nodes').pipe(
+    Effect.flatMap((rows) => decodeRows(NodeRowSchema, rows)),
+    Effect.flatMap((rows) => {
+      const requested = new Set(batch);
+      if (rows.length !== batch.length || rows.some(({ categoryId }) => !requested.has(categoryId))) {
+        return Effect.fail(failure(invalidSnapshot));
+      }
+      const queued = new Set(rest);
+      for (const row of rows) {
+        nodes.set(row.categoryId, row);
+      }
+      const parents = rows.flatMap(({ lifecycle, parentId }) =>
+        Option.isSome(parentId) && Option.getOrUndefined(lifecycle) === active ? [parentId.value] : [],
+      );
+      const next = [...new Set(parents)].filter((id) => !nodes.has(id) && !queued.has(id));
+      return walkHierarchy(tenantId, run, nodes, [...rest, ...next]);
+    }),
+  );
+};
+
+const nullable = <A>(value: Option.Option<A>) => Option.getOrNull(value);
+
+/** The closure rows of one direct assignment: each category on its path, up to the root, an orphan or a retired one. */
+const pathRows = (row: DirectRow, directId: string, nodes: ReadonlyMap<string, NodeRow>) => {
+  const emitted: object[] = [];
+  const visited = new Set<string>();
+  let current: string | undefined = directId;
+  while (current !== undefined && !visited.has(current)) {
+    visited.add(current);
+    const node = nodes.get(current);
+    const lifecycle = node === undefined ? Option.none() : node.lifecycle;
+    const parentId = node === undefined ? Option.none<string>() : node.parentId;
+    emitted.push({
+      categoryId: current,
+      directId,
+      lifecycle: nullable(lifecycle),
+      parentId: nullable(parentId),
+      productId: row.productId,
+      productLifecycle: row.productLifecycle,
+    });
+    current = Option.getOrUndefined(lifecycle) === active ? Option.getOrUndefined(parentId) : undefined;
+  }
+  return emitted;
+};
+
+/**
+ * The complete closure of one page, in bounded statements on the caller's executor: the direct assignments, then the
+ * hierarchy batch by batch. Rows have the shape `assembleDiscoveryClassifications` validates: one bare row for an
+ * existing Product that is not ACTIVE or has no assignment, and one row per category on each direct path.
+ */
+const closureRowsOf = (direct: readonly DirectRow[], nodes: ReadonlyMap<string, NodeRow>) =>
+  direct.flatMap((row) =>
+    Option.match(row.directId, {
+      onNone: () => [
+        {
+          categoryId: null,
+          directId: null,
+          lifecycle: null,
+          parentId: null,
+          productId: row.productId,
+          productLifecycle: row.productLifecycle,
+        },
+      ],
+      onSome: (directId) => pathRows(row, directId, nodes),
+    }),
+  );
+
+export const readCatalogSearchClassificationClosure = <E>(
+  page: Page,
+  run: ClassificationStatementRunner<E>,
+): Effect.Effect<readonly object[], E | DiscoveryClassificationUnavailable> =>
+  run(catalogSearchClassificationStatements(page).direct, 'classifications.direct').pipe(
+    Effect.flatMap((rows) => decodeRows(DirectRowSchema, rows)),
+    Effect.flatMap((direct) =>
+      walkHierarchy(page.tenantId, run, new Map(), [
+        ...new Set(direct.flatMap(({ directId }) => Option.toArray(directId))),
+      ]).pipe(Effect.map((nodes) => closureRowsOf(direct, nodes))),
+    ),
+    Effect.withSpan('Catalog.readCatalogSearchClassificationClosure'),
+  );
 
 const catalogModule = 'commerce.catalog';
 const categoryRef = (tenantId: string, resourceId: string) =>
@@ -144,9 +258,6 @@ const follow = (directId: string, nodes: ReadonlyMap<string, PathNode>) => {
   while (current !== null) {
     if (path.has(current)) {
       return Effect.fail(failure('CYCLE'));
-    }
-    if (path.size >= maxDepth) {
-      return Effect.fail(failure(oversize));
     }
     const node: PathNode | undefined = nodes.get(current);
     if (node === undefined || Option.isNone(node.lifecycle)) {
@@ -303,33 +414,42 @@ const publicFor = (
     );
     return via !== undefined && pathUses.length > 0 ? [{ uses: new Set(pathUses), via }] : [];
   });
-  const ancestors = [];
-  for (const [id, eligible] of ancestorPaths) {
-    const [first] = eligible;
-    if (first === undefined) {
-      continue;
+  // An ancestor reached through paths with different effective uses or label grants is one group per
+  // (uses, label uses): each use and each label use stays joined to the via paths that grant it, never
+  // widened to their union, narrowed to their intersection or lent from one path to another.
+  const ancestors = ancestorPaths.flatMap(([id, eligible]) => {
+    const groups = new Map<
+      string,
+      { readonly label: ReturnType<typeof labelFor>; readonly uses: readonly PublicUse[]; readonly vias: string[] }
+    >();
+    for (const { uses, via } of eligible) {
+      const ordered = [...uses].toSorted();
+      const label = labelFor(grants.get(id)?.label, uses);
+      const key = `${ordered.join(' ')}|${label.label === undefined ? '' : [...label.label.uses].toSorted().join(' ')}`;
+      const group = groups.get(key) ?? { label, uses: ordered, vias: [] };
+      group.vias.push(via);
+      groups.set(key, group);
     }
-    if (!eligible.every(({ uses }) => uses.size === first.uses.size && [...first.uses].every((use) => uses.has(use)))) {
-      return Effect.fail(failure(publicUnavailable));
-    }
-    ancestors.push({
-      ancestorRef: categoryRef(tenantId, id),
-      ...labelFor(grants.get(id)?.label, first.uses),
-      uses: [...first.uses],
-      viaDirectCategories: eligible.map(({ via }) => categoryRef(tenantId, via)),
-    });
-  }
+    return [...groups.entries()]
+      .toSorted(([left], [right]) => left.localeCompare(right))
+      .map(([, { label, uses, vias }]) => ({
+        ancestorRef: categoryRef(tenantId, id),
+        ...label,
+        uses: [...uses],
+        viaDirectCategories: vias.map((via) => categoryRef(tenantId, via)),
+      }));
+  });
   return Schema.decodeUnknownEffect(CatalogSearchPublicClassificationSchema)(
     { ancestors, direct, revision },
     CATALOG_SEARCH_PARSE_OPTIONS,
   ).pipe(Effect.mapError(invalid));
 };
 
-/** Input rows must come from the two statements above, not an optional or stale category lookup.
- * Omit authority for Assortment; a public build must supply a pinned publication source.
- * Every requested Product lands in exactly one place: `owner` when it is ACTIVE (or the public
- * build's `oversizedProductIds`), `inactive` when it exists and is not ACTIVE (answered
- * `INACTIVE`, with no fact), and nowhere when the Tenant has no such Product. */
+/** Input rows must come from the fence statement and `readCatalogSearchClassificationClosure`, not an optional
+ * or stale category lookup. Omit authority for Assortment; a public build must supply a pinned publication source.
+ * Every requested Product lands in exactly one place: `owner` when it is ACTIVE, `inactive` when it exists and is
+ * not ACTIVE (answered `INACTIVE`, with no fact), and nowhere when the Tenant has no such Product. No depth or path
+ * count refuses a Product: every acyclic path is assembled. */
 export const assembleDiscoveryClassifications = Effect.fn('Catalog.assembleDiscoveryClassifications')(
   function* assembleDiscoveryClassifications(
     input: Page,
@@ -355,35 +475,16 @@ export const assembleDiscoveryClassifications = Effect.fn('Catalog.assembleDisco
         grouping.inactive.has(id) ? [[id, inactiveAnswer(page.tenantId, id)] as const] : [],
       ),
     );
-    const oversizedProductIds = new Set<string>();
     const productPaths = yield* Effect.forEach(
       grouped,
-      ([productId, { count, paths }]) => {
-        if (count > 0 && revision.assignments === 0) {
-          return Effect.fail(failure(invalidSnapshot));
-        }
-        const complete =
-          count > maxRows
-            ? Effect.fail(failure(oversize))
-            : Effect.forEach(
-                [...paths].toSorted(([left], [right]) => left.localeCompare(right)),
-                ([id, nodes]) => follow(id, nodes),
-                sequential,
-              );
-        return complete.pipe(
-          Effect.map((resolvedPaths) => [[productId, resolvedPaths] as const]),
-          Effect.catchIf(
-            (error) => error.reason === oversize,
-            (error) => {
-              if (authority === undefined) {
-                return Effect.fail(error);
-              }
-              oversizedProductIds.add(productId);
-              return Effect.succeed([]);
-            },
-          ),
-        );
-      },
+      ([productId, { count, paths }]) =>
+        count > 0 && revision.assignments === 0
+          ? Effect.fail(failure(invalidSnapshot))
+          : Effect.forEach(
+              [...paths].toSorted(([left], [right]) => left.localeCompare(right)),
+              ([id, nodes]) => follow(id, nodes),
+              sequential,
+            ).pipe(Effect.map((resolvedPaths) => [[productId, resolvedPaths] as const])),
       sequential,
     );
     const entries = productPaths.flat();
@@ -422,6 +523,6 @@ export const assembleDiscoveryClassifications = Effect.fn('Catalog.assembleDisco
     const validUntil = earliestExpiry(
       authority.validUntil === undefined ? expiries : [...expiries, authority.validUntil],
     );
-    return { inactive, oversizedProductIds, owner, public: new Map(publicEntries), revision, validUntil };
+    return { inactive, owner, public: new Map(publicEntries), revision, validUntil };
   },
 );

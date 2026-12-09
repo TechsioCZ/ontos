@@ -51,8 +51,12 @@ import type { FieldKey } from '../../configuration/policy/schema.ts';
  * - `grants.display`: DISPLAY on every grant the source is read through (its own, its label, its
  *   assignment, every category edge). A text that carries no grant of its own (the Product title
  *   and description, admitted by the owner's publication gate) is indexed but never displayable.
- * - A code's target is `{display, target}` (`decodeDiscoveryCodeMatch`): the original typed Catalog
- *   target and whether that target may be shown, independent of the code's own grants.
+ * - A code's target is one versioned text (`discoveryCodeTarget`, read by `decodeDiscoveryCodeMatch`):
+ *   `1/v/<bit>/<variant id>`, `1/l/<bit>/<package definition id>/<content revision>` or
+ *   `1/o/<bit>/<package definition id>/<content revision>/<role revision>`, the bit stating whether
+ *   the original typed Catalog target may be shown, independent of the code's own grants. Tenant,
+ *   module and resource type are the Product's and the target kind's; at most 64 characters, so
+ *   every revision Catalog admits fits Core's bounded target.
  */
 
 const DISPLAY = 'DISPLAY';
@@ -68,6 +72,7 @@ const FIELD = 'field';
 const MEMBER_LEVEL = 'member';
 const CATALOG_MODULE = 'commerce.catalog';
 const VARIANT_TYPE = 'commerce.catalog.variant';
+const PACKAGE_DEFINITION_TYPE = 'commerce.catalog.package-definition';
 const PRODUCT_TYPE = 'commerce.catalog.product';
 const BRAND_TYPE = 'commerce.catalog.brand';
 const CATEGORY_TYPE = 'commerce.catalog.product-category';
@@ -105,7 +110,7 @@ export interface DiscoveryTextFact {
   /** The attribute definition of an ATTRIBUTE or VARIANT_AXIS_VALUE value. */
   readonly definition?: CatalogSearchRefIdentity;
   readonly field: FieldKey['kind'];
-  /** Every owner grant the text is read through; empty for a text admitted by the publication gate. */
+  /** Every owner grant the text is read through. */
   readonly grants: readonly CatalogSearchPublicUses[];
   readonly locale?: string;
   /** Member key of the Variant a member-level value is recorded on. */
@@ -243,12 +248,6 @@ const DiscoveryCodeTargetSchema = Schema.Union([
   }),
 ]);
 
-/** The stored code target: whether the target may be shown, and the target. */
-const DiscoveryCodeTargetEnvelopeSchema = Schema.Struct({
-  display: Schema.Boolean,
-  target: DiscoveryCodeTargetSchema,
-});
-
 const DiscoveryCodeTagSchema = Schema.Literals([CONFIRMED_GTIN, CURRENT_SKU, HISTORICAL_SKU]);
 
 /**
@@ -283,10 +282,6 @@ export type DiscoveryOccurrence = DiscoveryCodeOccurrence | DiscoveryTextOccurre
 const decodeText = Schema.decodeUnknownOption(DiscoveryTextOccurrenceSchema, CATALOG_SEARCH_PARSE_OPTIONS);
 const decodeCode = Schema.decodeUnknownOption(DiscoveryCodeOccurrenceSchema, CATALOG_SEARCH_PARSE_OPTIONS);
 const decodeBinding = Schema.decodeUnknownOption(DiscoveryCodeBindingSchema, CATALOG_SEARCH_PARSE_OPTIONS);
-const decodeTargetEnvelope = Schema.decodeUnknownOption(
-  Schema.fromJsonString(DiscoveryCodeTargetEnvelopeSchema),
-  CATALOG_SEARCH_PARSE_OPTIONS,
-);
 
 type DecoderInput = typeof Schema.Unknown.Type;
 /** The parts of a text occurrence before they are decoded. */
@@ -304,6 +299,108 @@ const refIn = (
   resourceType,
   tenantId: product.tenantId,
 });
+
+type DiscoveryCodeTarget = typeof DiscoveryCodeTargetSchema.Type;
+
+const TARGET_GRAMMAR = '1';
+const targetLetters = { PACKAGE_LEVEL: 'l', PACKAGE_OPTION: 'o', VARIANT: 'v' } as const satisfies Record<
+  DiscoveryCodeTarget['kind'],
+  string
+>;
+const displayBits: ReadonlyMap<string, boolean> = new Map([
+  ['0', false],
+  ['1', true],
+]);
+const canonicalUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
+const canonicalRevision = /^[1-9]\d{0,9}$/u;
+
+/** The identity parts of a code target that its stored spelling names; Catalog's typed target satisfies it. */
+type DiscoveryCodeTargetSpelling =
+  | { readonly kind: typeof VARIANT_TARGET; readonly variantRef: { readonly resourceId: string } }
+  | {
+      readonly contentRevision: number;
+      readonly definitionRef: { readonly resourceId: string };
+      readonly kind: typeof PACKAGE_LEVEL;
+    }
+  | {
+      readonly contentRevision: number;
+      readonly definitionRef: { readonly resourceId: string };
+      readonly kind: typeof PACKAGE_OPTION;
+      readonly roleRevision: number;
+    };
+
+/** The stored target of a code: the grammar version, the target kind, whether it may be shown and its identity. */
+export const discoveryCodeTarget = (display: boolean, target: DiscoveryCodeTargetSpelling): string => {
+  const head = [TARGET_GRAMMAR, targetLetters[target.kind], display ? '1' : '0'];
+  return Match.value(target)
+    .pipe(
+      Match.discriminatorsExhaustive('kind')({
+        PACKAGE_LEVEL: ({ contentRevision, definitionRef }) => [
+          ...head,
+          definitionRef.resourceId,
+          String(contentRevision),
+        ],
+        PACKAGE_OPTION: ({ contentRevision, definitionRef, roleRevision }) => [
+          ...head,
+          definitionRef.resourceId,
+          String(contentRevision),
+          String(roleRevision),
+        ],
+        VARIANT: ({ variantRef }) => [...head, variantRef.resourceId],
+      }),
+    )
+    .join(SEPARATOR);
+};
+
+/** The typed target parts of a stored code target, rebuilt only as the fixed Catalog types in the Product Tenant. */
+const targetParts = (
+  product: CatalogSearchRefIdentity,
+  [letter, id, contentRevision, roleRevision, ...rest]: readonly string[],
+): Option.Option<DecoderInput> => {
+  const revisions = [contentRevision, roleRevision].filter((part) => part !== undefined);
+  if (
+    rest.length > 0 ||
+    id === undefined ||
+    !canonicalUuid.test(id) ||
+    !revisions.every((revision) => canonicalRevision.test(revision))
+  ) {
+    return Option.none();
+  }
+  const definitionRef = refIn(product, PACKAGE_DEFINITION_TYPE, id);
+  if (letter === targetLetters.VARIANT && revisions.length === 0) {
+    return Option.some({ kind: VARIANT_TARGET, variantRef: refIn(product, VARIANT_TYPE, id) });
+  }
+  if (letter === targetLetters.PACKAGE_LEVEL && revisions.length === 1) {
+    return Option.some({ contentRevision: Number(contentRevision), definitionRef, kind: PACKAGE_LEVEL });
+  }
+  return letter === targetLetters.PACKAGE_OPTION && revisions.length === 2
+    ? Option.some({
+        contentRevision: Number(contentRevision),
+        definitionRef,
+        kind: PACKAGE_OPTION,
+        roleRevision: Number(roleRevision),
+      })
+    : Option.none();
+};
+
+const decodeCodeTarget = Schema.decodeUnknownOption(DiscoveryCodeTargetSchema, CATALOG_SEARCH_PARSE_OPTIONS);
+
+/** The stored target of a code of `product`, accepted only in its one canonical spelling. */
+const decodeTargetText = (
+  text: string,
+  product: CatalogSearchRefIdentity,
+): Option.Option<{ readonly display: boolean; readonly target: DiscoveryCodeTarget }> => {
+  const [grammar, letter, bit, ...identity] = text.split(SEPARATOR);
+  const display = bit === undefined ? undefined : displayBits.get(bit);
+  if (grammar !== TARGET_GRAMMAR || letter === undefined || display === undefined) {
+    return Option.none();
+  }
+  return targetParts(product, [letter, ...identity]).pipe(
+    Option.flatMap(decodeCodeTarget),
+    Option.filter((target) => discoveryCodeTarget(display, target) === text),
+    Option.map((target) => ({ display, target })),
+  );
+};
 
 /** A Catalog revision spelled exactly as the projection wrote it. */
 const revisionOf = (text: string | undefined): number | undefined => {
@@ -437,14 +534,14 @@ const bindingHolds =
 /**
  * The typed binding of a code of the discovery document of `product`, or none when the code is
  * not one this projection writes: kind and state name the code tag, the member key the recorded
- * Variant, and the target the strict `{display, target}` envelope. A reader binds both a code
- * match and a code occurrence with it.
+ * Variant, and the target its one versioned grammar (`discoveryCodeTarget`). A reader binds both a
+ * code match and a code occurrence with it.
  */
 export const decodeDiscoveryCodeMatch = (
   match: Omit<CoreSearchStructuredCodeMatch, 'member'> & { readonly member?: string | undefined },
   product: CatalogSearchRefIdentity,
 ): Option.Option<DiscoveryCodeBinding> =>
-  decodeTargetEnvelope(match.target).pipe(
+  decodeTargetText(match.target, product).pipe(
     Option.flatMap(({ display, target }) =>
       decodeBinding({
         attributedRef: target.kind === VARIANT_TARGET ? target.variantRef : target.definitionRef,

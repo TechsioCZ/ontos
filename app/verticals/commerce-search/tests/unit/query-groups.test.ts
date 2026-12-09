@@ -46,7 +46,10 @@ import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 import { commerceSearchCapabilitiesLayer, commerceSearchCapabilityStates } from '../../src/capabilities/registry.ts';
 import type { CommerceSearchCapabilityStates } from '../../src/capabilities/registry.ts';
-import { CommerceSearchCategoryHitSchema, CommerceSearchContentHitSchema } from '../../shared/domain/identity.ts';
+import {
+  CommerceSearchCategoryHitSchema,
+  CommerceSearchContentHitSchema,
+} from '@app/commerce-search-contracts/domain/identity';
 import type { SearchOptionsPatch } from '../../shared/configuration/policy.ts';
 import { BUSINESS_DEFAULTS_VERSION, discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
 import { discoveryFieldRole, discoveryStructuredProfile } from '../../src/configuration/policy/profile.ts';
@@ -176,8 +179,10 @@ const packageLevel = { contentRevision: 3, definitionRef: packageLevelRef };
 const packageSku = 'PACK-12';
 const packageGtin = '4006381333931';
 
-const CodeScenarioSchema = Schema.Literals(['ambiguous', 'hidden-target', 'lookup']);
+const CodeScenarioSchema = Schema.Literals(['ambiguous', 'hidden-target', 'long-sku', 'lookup']);
 type CodeScenario = typeof CodeScenarioSchema.Type;
+/** 129 code points in one token: one more than Core prepares lexically, well inside the Catalog SKU domain. */
+const longSku = `SKU-${'7'.repeat(125)}`;
 /** The codes of a fixture Variant: every code kind on the first, a SKU equal to its package GTIN on the second when ambiguous. */
 const memberCodes = (
   memberIndex: number,
@@ -186,11 +191,12 @@ const memberCodes = (
   codeScenario: CodeScenario | undefined,
 ) => {
   if (memberIndex === 0) {
+    const currentSku = codeScenario === 'long-sku' ? longSku : 'RED-01';
     return [
       {
         _tag: 'CURRENT_SKU',
-        comparisonKey: 'RED-01',
-        displayCode: 'RED-01',
+        comparisonKey: currentSku,
+        displayCode: currentSku,
         sourceRevision: 1,
         target: redTarget,
         uses,
@@ -268,6 +274,7 @@ const fixture = Effect.fnUntraced(function* fixture({
   sealDurationMs = 60_000,
   stale = false,
   states = commerceSearchCapabilityStates,
+  titleUses = ['MATCH'],
   topK,
   withVariants = false,
 }: {
@@ -283,6 +290,8 @@ const fixture = Effect.fnUntraced(function* fixture({
   readonly sealDurationMs?: number;
   readonly stale?: boolean;
   readonly states?: CommerceSearchCapabilityStates;
+  /** The uses Catalog's publication gate decided for every Product title; MATCH alone is never shown. */
+  readonly titleUses?: readonly ('DISPLAY' | 'MATCH')[];
   readonly topK?: number;
   readonly withVariants?: boolean;
 } = {}) {
@@ -565,7 +574,7 @@ const fixture = Effect.fnUntraced(function* fixture({
             productValues: attributeProduct(index)
               ? [attribute(attributeA, 'green', 'PRODUCT'), attribute(attributeB, 'red', 'PRODUCT')]
               : [],
-            title: { locale: languageTag, revision: 1, text: title },
+            title: { locale: languageTag, revision: 1, text: title, uses: titleUses },
             validUntil: { kind: 'UNBOUNDED' },
             variants,
             vector: {
@@ -623,17 +632,18 @@ const fixture = Effect.fnUntraced(function* fixture({
     typeof calls
   >(calls, {
     answers: {
+      // The combined verifier: a stale Catalog basis observed inside it makes the whole population STALE.
       coverage: () =>
         ownerCall(
           'coverage',
           DateTime.now.pipe(
-            Effect.map(
-              (validFrom) => ({ _tag: 'Ok', value: { status: 'CURRENT', validFrom, validUntil: until } }) as const,
+            Effect.map((validFrom) =>
+              stale
+                ? ({ _tag: 'Ok', value: { status: 'STALE' } } as const)
+                : ({ _tag: 'Ok', value: { status: 'CURRENT', validFrom, validUntil: until } } as const),
             ),
           ),
         ),
-      currentness: () =>
-        ownerCall('currentness', Effect.succeed({ _tag: 'Ok', value: { _tag: stale ? 'STALE' : 'CURRENT' } } as const)),
       guest: () =>
         ownerCall('guest', Effect.succeed({ _tag: 'Ok', value: { context: guest, outcome: 'ADMITTED' } } as const)),
     },
@@ -926,7 +936,6 @@ describe('commerce discovery groups', () => {
         'guest',
         'guest',
         'coverage',
-        'currentness',
       ]);
     }),
   );
@@ -1128,7 +1137,7 @@ describe('commerce discovery groups', () => {
           }),
         { concurrency: 1 },
       );
-      const ordered = ['call:guest', 'lane', 'page', 'call:coverage', 'call:currentness', 'lane'];
+      const ordered = ['call:guest', 'lane', 'page', 'call:coverage', 'lane'];
       expect(measured).toEqual(
         Object.keys(operations).map((name) => ({
           // Binding, then the final release recheck after the last owner answer; nothing else opens.
@@ -1136,14 +1145,14 @@ describe('commerce discovery groups', () => {
           events: ordered,
           hits: ['Table 0', 'Table 1'],
           ledger: {
-            causalDepth: 3,
+            // Guest admission, then the one combined coverage proof: no third top-level hop.
+            causalDepth: 2,
             commits: 0,
             evidenceRows: 4,
             mints: 0,
-            ownerCalls: 3,
+            ownerCalls: 2,
             ownerCallTargets: [
               { count: 1, key: 'coverage' },
-              { count: 1, key: 'currentness' },
               { count: 1, key: 'guest' },
             ],
             redemptions: 0,
@@ -1194,6 +1203,47 @@ describe('commerce discovery groups', () => {
       expect(token.length).toBeLessThanOrEqual(1024);
       expect(yield* openDiscoveryCursor({ binding, token })).toEqual(cursor);
     }).pipe(Effect.provide(keyring)),
+  );
+
+  it.effect('answers a 129-character current SKU through the filtered storefront release with its exact target', () =>
+    Effect.gen(function* checkLongSku() {
+      const { context, listingOptions, provide } = yield* fixture({ codeScenario: 'long-sku', withVariants: true });
+      const category = catalogRef('product-category', '2');
+      const categoryFilter = {
+        key: { kind: categoryKind },
+        kind: 'terms',
+        values: [{ categoryRef: category, kind: categoryKind }],
+      } as const;
+      const run = (text: string) =>
+        provide(
+          runProductListing(
+            { ...listing, filters: { categories: [category] }, query: text },
+            {
+              ...listingOptions,
+              resolveTerms: () =>
+                listingOptions.resolveTerms().pipe(
+                  Effect.map((terms) => ({
+                    ...terms,
+                    listingTerms: { ...terms.listingTerms, filters: [categoryFilter] },
+                  })),
+                ),
+            },
+            context,
+          ),
+        );
+      const product = { identity: { kind: 'product', productRef: catalogRef('product', '4') }, title: 'Table 0' };
+      const exact = yield* run(longSku);
+      expect(exact.state === 'results' && 'appliedSort' in exact ? exact.products.hits : undefined).toEqual([
+        {
+          ...product,
+          matchReasons: [{ codeKind: 'sku', kind: 'current_code', target: publicRedTarget }],
+          targetHint: publicRedTarget,
+        },
+      ]);
+      // A nonmatching code of the same length is a released, verified zero, never a match of everything.
+      const other = yield* run(`SKU-${'8'.repeat(125)}`);
+      expect(other).toMatchObject({ products: { hits: [], total: { kind: 'exact', value: 0 } }, state: 'results' });
+    }),
   );
 
   it.effect('does not preselect a broad SKU when an undisclosed Variant satisfies the attribute filter', () =>
@@ -1405,6 +1455,27 @@ describe('commerce discovery groups', () => {
         {
           identity: { kind: 'product', productRef: catalogRef('product', '4') },
           matchReasons: [],
+          title: 'Table 0',
+        },
+      ]);
+    }),
+  );
+
+  it.effect('explains an exact title only from the title the Catalog candidate granted for DISPLAY and MATCH', () =>
+    Effect.gen(function* checkGrantedTitle() {
+      const { context, listingOptions, provide } = yield* fixture({ matchOnly: true, titleUses: ['DISPLAY', 'MATCH'] });
+      const intent = yield* decodeListing({ ...query, query: 'Table 0' });
+      const result = yield* provide(runDiscoveryQuery(productQueryInput(intent, listingOptions, 24, true), context));
+      if (result.kind !== 'page') {
+        yield* Effect.die('Expected exact-title page');
+        return;
+      }
+      const observation = readVerifiedDiscoveryPage(result.verifiedPage);
+      expect(observation.page.hits.map(({ tier }) => tier)).toEqual(['exact_title']);
+      expect(yield* assembleProducts(observation)).toEqual([
+        {
+          identity: { kind: 'product', productRef: catalogRef('product', '4') },
+          matchReasons: [{ field: 'PRODUCT_TITLE', kind: 'text', mechanism: 'exact_title' }],
           title: 'Table 0',
         },
       ]);

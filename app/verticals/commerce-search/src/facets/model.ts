@@ -7,7 +7,11 @@ import {
 import type { CoreSearchStructuredFilter } from '@app/core-runtime/search/structured/contracts';
 import { Effect, Schema } from 'effect';
 
-import { FacetAttributeDefinitionRefSchema, FacetDecimalSchema, FacetValueSchema } from '../../shared/domain/facets.ts';
+import {
+  FacetAttributeDefinitionRefSchema,
+  FacetDecimalSchema,
+  FacetValueSchema,
+} from '@app/commerce-search-contracts/domain/facets';
 import type { FacetDecimalInvalid } from './decimal.ts';
 import { toCoreDecimal } from './decimal.ts';
 

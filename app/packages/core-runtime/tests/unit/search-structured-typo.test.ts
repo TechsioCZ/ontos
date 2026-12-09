@@ -13,11 +13,9 @@ import type {
 } from '../../src/search/structured/model.ts';
 import {
   countTypoTerms,
-  diffTypoTerms,
   expandTypoTokens,
   isTypoProbeToken,
   isTypoVocabularyToken,
-  selectTypoTerms,
   typoDeleteKey,
   typoDeleteStrings,
   typoIndexDeletions,
@@ -188,6 +186,23 @@ const budgetOf = (probe: string): 0 | 1 | 2 => {
   return token === undefined ? 0 : typoBudget(token, policy, none);
 };
 
+/**
+ * The terms the production expansion selects for one query token when the lookup answers exactly
+ * `candidates`: verification and ranking as every read runs them, prefix off.
+ */
+const selectedTerms = (
+  normalized: string,
+  candidates: readonly TypoCandidate[],
+  options: { readonly exceptions?: ReadonlySet<string>; readonly typo?: LexicalPolicy['typo'] } = {},
+) =>
+  expandTypoTokens({
+    exceptions: options.exceptions ?? none,
+    policy: { ...policy, prefix: false, typo: options.typo ?? policy.typo },
+    scopeId,
+    source: { mode: 'public', source: { lookup: () => Effect.succeed(candidates) } },
+    tokens: tokensOf(normalized),
+  }).pipe(Effect.map((expansions) => expansions.flatMap(({ terms }) => terms)));
+
 /** Unbounded optimal string alignment distance, written independently of the engine. */
 const oracleDistance = (left: string, right: string): number => {
   const rows = Array.from({ length: left.length + 1 }, (_, row) =>
@@ -245,117 +260,87 @@ it('reaches through shared keys every term the bounded distance accepts', () => 
   ).toEqual(asymmetricPairs.map(() => true));
 });
 
-it('selects from the shared-key candidates exactly the ranked, capped terms of a distance oracle', () => {
-  const vocabulary = new Map(oracleVocabulary.map((term, index) => [term, (index % 7) + 1]));
-  const rows = [...vocabulary].map(([term, documentFrequency]) => ({
-    documentFrequency,
-    keys: new Set(typoIndexKeys(scopeId, term)),
-    term,
-  }));
-  const sharing = (probe: string): readonly TypoCandidate[] => {
-    const keys = typoQueryKeys(scopeId, probe, budgetOf(probe));
-    return rows
-      .filter((row) => keys.some((key) => row.keys.has(key)))
-      .map(({ documentFrequency, term }): TypoCandidate => ({ documentFrequency, term }));
-  };
-  const expected = (probe: string) =>
-    [...vocabulary]
-      .map(([term, documentFrequency]) => ({ distance: oracleDistance(probe, term), documentFrequency, term }))
-      .filter(({ distance }) => distance >= 1 && distance <= budgetOf(probe))
-      .toSorted(
-        (left, right) =>
-          left.distance - right.distance ||
-          right.documentFrequency - left.documentFrequency ||
-          (left.term < right.term ? -1 : 1),
-      )
-      .slice(0, 6);
-  const select = (probe: string) =>
-    selectTypoTerms({
-      budget: budgetOf(probe),
-      candidates: sharing(probe),
-      exceptions: none,
-      normalized: probe,
-      prefix: false,
-    });
-  expect(oracleProbes.map((probe) => [probe, select(probe)])).toEqual(
-    oracleProbes.map((probe) => [probe, expected(probe)]),
-  );
-  // The cap is exercised and so is the room below it.
-  expect(oracleProbes.some((probe) => expected(probe).length === 6)).toBe(true);
-  expect(oracleProbes.some((probe) => expected(probe).length > 0 && expected(probe).length < 6)).toBe(true);
+it.effect('selects from the shared-key candidates exactly the ranked, capped terms of a distance oracle', () =>
+  Effect.gen(function* oracleSelection() {
+    const vocabulary = new Map(oracleVocabulary.map((term, index) => [term, (index % 7) + 1]));
+    const rows = [...vocabulary].map(([term, documentFrequency]) => ({
+      documentFrequency,
+      keys: new Set(typoIndexKeys(scopeId, term)),
+      term,
+    }));
+    const sharing = (probe: string): readonly TypoCandidate[] => {
+      const keys = typoQueryKeys(scopeId, probe, budgetOf(probe));
+      return rows
+        .filter((row) => keys.some((key) => row.keys.has(key)))
+        .map(({ documentFrequency, term }): TypoCandidate => ({ documentFrequency, term }));
+    };
+    const expected = (probe: string) =>
+      [...vocabulary]
+        .map(([term, documentFrequency]) => ({ distance: oracleDistance(probe, term), documentFrequency, term }))
+        .filter(({ distance }) => distance >= 1 && distance <= budgetOf(probe))
+        .toSorted(
+          (left, right) =>
+            left.distance - right.distance ||
+            right.documentFrequency - left.documentFrequency ||
+            (left.term < right.term ? -1 : 1),
+        )
+        .slice(0, 6);
+    const select = (probe: string) => selectedTerms(probe, sharing(probe));
+    const selections = yield* Effect.all(
+      oracleProbes.map((probe) => select(probe).pipe(Effect.map((selected) => [probe, selected] as const))),
+    );
+    expect(selections).toEqual(oracleProbes.map((probe) => [probe, expected(probe)] as const));
+    // The cap is exercised and so is the room below it.
+    expect(oracleProbes.some((probe) => expected(probe).length === 6)).toBe(true);
+    expect(oracleProbes.some((probe) => expected(probe).length > 0 && expected(probe).length < 6)).toBe(true);
 
-  // A shared key is not a match: `aaaab` and `baaaa` meet in `aaaa` but are two edits apart.
-  expect(budgetOf('aaaab')).toBe(1);
-  expect(oracleDistance('aaaab', 'baaaa')).toBe(2);
-  expect(sharing('aaaab').map(({ term }) => term)).toContain('baaaa');
-  expect(
-    selectTypoTerms({
-      budget: 1,
-      candidates: [{ documentFrequency: 99, term: 'baaaa' }],
-      exceptions: none,
-      normalized: 'aaaab',
-      prefix: false,
-    }),
-  ).toEqual([]);
-  // Unverified lookup rows would differ from the oracle for many probes, not only this one.
-  const falsePositives = oracleProbes.flatMap((probe) =>
-    sharing(probe).filter(({ term }) => term !== probe && oracleDistance(probe, term) > budgetOf(probe)),
-  );
-  expect(falsePositives.length).toBeGreaterThan(20);
-});
+    // A shared key is not a match: `aaaab` and `baaaa` meet in `aaaa` but are two edits apart.
+    expect(budgetOf('aaaab')).toBe(1);
+    expect(oracleDistance('aaaab', 'baaaa')).toBe(2);
+    expect(sharing('aaaab').map(({ term }) => term)).toContain('baaaa');
+    expect(yield* selectedTerms('aaaab', [{ documentFrequency: 99, term: 'baaaa' }])).toEqual([]);
+    // Unverified lookup rows would differ from the oracle for many probes, not only this one.
+    const falsePositives = oracleProbes.flatMap((probe) =>
+      sharing(probe).filter(({ term }) => term !== probe && oracleDistance(probe, term) > budgetOf(probe)),
+    );
+    expect(falsePositives.length).toBeGreaterThan(20);
+  }),
+);
 
-it('verifies distance, drops exceptions and dead terms, and ranks by distance, frequency, bytes', () => {
-  // In order: the token itself (distance 0), distance 2 over budget 1, three real typos, a term
-  // retired from the slice, an exception, an unrelated key collision, a duplicate row of lower frequency.
-  const candidates: readonly TypoCandidate[] = [
-    { documentFrequency: 50, term: 'mleko' },
-    { documentFrequency: 3, term: 'mlekem' },
-    { documentFrequency: 9, term: 'mleka' },
-    { documentFrequency: 9, term: 'mleku' },
-    { documentFrequency: 40, term: 'mlekو' },
-    { documentFrequency: 0, term: 'mlekx' },
-    { documentFrequency: 99, term: 'mleky' },
-    { documentFrequency: 99, term: 'kolac' },
-    { documentFrequency: 2, term: 'mleka' },
-  ];
-  expect(
-    selectTypoTerms({
-      budget: 1,
-      candidates,
-      exceptions: new Set(['mleky']),
-      normalized: 'mleko',
-      prefix: false,
-    }),
-  ).toEqual([
-    { distance: 1, documentFrequency: 40, term: 'mlekو' },
-    { distance: 1, documentFrequency: 9, term: 'mleka' },
-    { distance: 1, documentFrequency: 9, term: 'mleku' },
-  ]);
-  expect(
-    selectTypoTerms({
-      budget: 0,
-      candidates,
-      exceptions: none,
-      normalized: 'mleko',
-      prefix: false,
-    }),
-  ).toEqual([]);
-});
+it.effect('verifies distance, drops exceptions and dead terms, and ranks by distance, frequency, bytes', () =>
+  Effect.gen(function* verification() {
+    // In order: the token itself (distance 0), distance 2 over budget 1, three real typos, a term
+    // retired from the slice, an exception, an unrelated key collision, a duplicate row of lower frequency.
+    const candidates: readonly TypoCandidate[] = [
+      { documentFrequency: 50, term: 'mleko' },
+      { documentFrequency: 3, term: 'mlekem' },
+      { documentFrequency: 9, term: 'mleka' },
+      { documentFrequency: 9, term: 'mleku' },
+      { documentFrequency: 40, term: 'mlekو' },
+      { documentFrequency: 0, term: 'mlekx' },
+      { documentFrequency: 99, term: 'mleky' },
+      { documentFrequency: 99, term: 'kolac' },
+      { documentFrequency: 2, term: 'mleka' },
+    ];
+    expect(yield* selectedTerms('mleko', candidates, { exceptions: new Set(['mleky']) })).toEqual([
+      { distance: 1, documentFrequency: 40, term: 'mlekو' },
+      { distance: 1, documentFrequency: 9, term: 'mleka' },
+      { distance: 1, documentFrequency: 9, term: 'mleku' },
+    ]);
+    expect(yield* selectedTerms('mleko', candidates, { typo: { kind: 'disabled' } })).toEqual([]);
+  }),
+);
 
 const selectMleko = (exceptions: ReadonlySet<string>) =>
-  selectTypoTerms({
-    budget: 1,
-    candidates: [{ documentFrequency: 5, term: 'mleka' }],
-    exceptions,
-    normalized: 'mleko',
-    prefix: false,
-  });
+  selectedTerms('mleko', [{ documentFrequency: 5, term: 'mleka' }], { exceptions });
 
-it('gives a protected original no correction, even when the caller passes a budget', () => {
-  expect(selectMleko(new Set(['mleko']))).toEqual([]);
-  // Without the exception the live candidate qualifies.
-  expect(selectMleko(none)).toEqual([{ distance: 1, documentFrequency: 5, term: 'mleka' }]);
-});
+it.effect('gives a protected original no correction, even when the caller passes a budget', () =>
+  Effect.gen(function* protectedOriginal() {
+    expect(yield* selectMleko(new Set(['mleko']))).toEqual([]);
+    // Without the exception the live candidate qualifies.
+    expect(yield* selectMleko(none)).toEqual([{ distance: 1, documentFrequency: 5, term: 'mleka' }]);
+  }),
+);
 
 it.effect('rejects a key collision by exact distance and keeps the winners', () =>
   Effect.gen(function* collisions() {
@@ -398,34 +383,32 @@ it.effect('rejects a key collision by exact distance and keeps the winners', () 
   }),
 );
 
-it('ranks distance before frequency, code points before UTF-16 units, and caps at six', () => {
-  // Distances in order: 2, 1, 1 (supplementary), 1 (BMP above the surrogates), 1, 1, 2, 2.
-  const candidates: readonly TypoCandidate[] = [
-    { documentFrequency: 500, term: 'cokolaaaa' },
-    { documentFrequency: 1, term: 'cokolady' },
-    { documentFrequency: 1, term: 'cokolad\u{1F600}' },
-    { documentFrequency: 1, term: 'cokoladＡ' },
-    { documentFrequency: 7, term: 'cokolad' },
-    { documentFrequency: 7, term: 'cokoladax' },
-    { documentFrequency: 400, term: 'cokolxdx' },
-    { documentFrequency: 300, term: 'cokoxxda' },
-  ];
-  const selected = selectTypoTerms({
-    budget: 2,
-    candidates,
-    exceptions: none,
-    normalized: 'cokolada',
-    prefix: false,
-  });
-  expect(selected.map(({ distance, term }) => `${distance}:${term}`)).toEqual([
-    '1:cokolad',
-    '1:cokoladax',
-    '1:cokolady',
-    '1:cokoladＡ',
-    '1:cokolad\u{1F600}',
-    '2:cokolaaaa',
-  ]);
-});
+it.effect('ranks distance before frequency, code points before UTF-16 units, and caps at six', () =>
+  Effect.gen(function* ranking() {
+    // A nine code point token takes budget 2. Distances in order: 2, 1, 1 (supplementary), 1 (BMP
+    // above the surrogates), 1, 1, 2, 2.
+    const candidates: readonly TypoCandidate[] = [
+      { documentFrequency: 500, term: 'cokoladkaaa' },
+      { documentFrequency: 1, term: 'cokoladky' },
+      { documentFrequency: 1, term: 'cokoladk\u{1F600}' },
+      { documentFrequency: 1, term: 'cokoladkＡ' },
+      { documentFrequency: 7, term: 'cokoladk' },
+      { documentFrequency: 7, term: 'cokoladkax' },
+      { documentFrequency: 400, term: 'cokolxdkx' },
+      { documentFrequency: 300, term: 'cokoxxdka' },
+    ];
+    expect(budgetOf('cokoladka')).toBe(2);
+    const selected = yield* selectedTerms('cokoladka', candidates);
+    expect(selected.map(({ distance, term }) => `${distance}:${term}`)).toEqual([
+      '1:cokoladk',
+      '1:cokoladkax',
+      '1:cokoladky',
+      '1:cokoladkＡ',
+      '1:cokoladk\u{1F600}',
+      '2:cokoladkaaa',
+    ]);
+  }),
+);
 
 it.effect('expands all budgeted tokens with one lookup scoped to the slice', () =>
   Effect.gen(function* expands() {
@@ -709,14 +692,108 @@ it.effect('keeps inflections of an attested token out of the six typo terms', ()
   }),
 );
 
-it('diffs entry terms and counts page frequencies for maintenance', () => {
-  expect(diffTypoTerms(['mleko', 'kakao', 'mleko'], ['kakao', 'cokolada', 'cokolada'])).toEqual({
-    added: ['cokolada'],
-    removed: ['mleko'],
-  });
-  expect(diffTypoTerms([3, 5, 8], [8, 13])).toEqual({ added: [13], removed: [3, 5] });
-  expect(diffTypoTerms([1, 2], [2, 1])).toEqual({ added: [], removed: [] });
-  expect(diffTypoTerms<string>([], ['mleko'])).toEqual({ added: ['mleko'], removed: [] });
+type StaffTypoSource = Extract<TypoCandidateSource, { readonly mode: 'staff' }>;
+
+/** A lexicon lookup over attested forms. */
+const lexemesOf =
+  (forms: ReadonlyMap<string, readonly number[]>) =>
+  (folded: string): readonly number[] =>
+    forms.get(folded) ?? [];
+
+/**
+ * A staff dictionary with the contract of the SQL statements: discovery answers the terms sharing a
+ * key and reads no frequency; the count answers the caller-visible frequency of exactly the named
+ * terms (absent when no visible entry carries one). Every call is recorded.
+ */
+const makeStaffSource = (scope: string, dictionary: readonly string[], visible: ReadonlyMap<string, number>) => {
+  const counted: (readonly string[])[] = [];
+  const discovered: (readonly bigint[])[] = [];
+  const rows = dictionary.map((term) => ({ keys: new Set(typoIndexKeys(scope, term)), term }));
+  const reached = (keys: readonly bigint[]): readonly string[] => {
+    const probed = new Set(keys);
+    return rows.filter((row) => [...row.keys].some((key) => probed.has(key))).map(({ term }) => term);
+  };
+  const visibleCount = (term: string): readonly TypoCandidate[] => {
+    const documentFrequency = visible.get(term) ?? 0;
+    return documentFrequency > 0 ? [{ documentFrequency, term }] : [];
+  };
+  const source: StaffTypoSource = {
+    mode: 'staff',
+    source: {
+      countVisible: (terms) =>
+        Effect.sync(() => {
+          counted.push(terms);
+          return terms.flatMap(visibleCount);
+        }),
+      lookupTerms: (keys) =>
+        Effect.sync(() => {
+          discovered.push(keys);
+          return reached(keys);
+        }),
+    },
+  };
+  return { counted, discovered, source };
+};
+
+it.effect('verifies every discovered staff term before the visible count, which counts only the survivors', () =>
+  Effect.gen(function* verifiedBeforeCounted() {
+    // Exact, prefix, protected and inflected neighbours, each far more frequent than the one real
+    // misspelling, and six hidden-only misspellings no visible entry carries.
+    const hiddenOnly = ['cokolaba', 'cokolaca', 'cokolaga', 'cokolana', 'cokolasa', 'cokolava'];
+    const dictionary = ['cokolada', 'cokoladas', 'cokoladz', 'cokolady', 'cokolata', ...hiddenOnly];
+    const visible = new Map([
+      ['cokolada', 1000],
+      ['cokoladas', 500],
+      ['cokoladz', 400],
+      ['cokolady', 300],
+      ['cokolata', 2],
+    ]);
+    const forms = new Map<string, readonly number[]>([
+      ['cokolada', [42]],
+      ['cokolady', [42]],
+    ]);
+    const { counted, discovered, source } = makeStaffSource(scopeId, dictionary, visible);
+    const expansion = yield* expandTypoTokens({
+      exceptions: new Set(['cokoladz']),
+      lexicon: { identity, lookup: lexemesOf(forms) },
+      policy: { ...policy, morphology: { identity, kind: 'enabled' } },
+      scopeId,
+      source,
+      tokens: tokensOf('cokolada'),
+    });
+    expect(discovered).toHaveLength(1);
+    // The exact term, the prefix extension, the protected target and the inflection never reach the count.
+    expect(counted).toEqual([[...hiddenOnly, 'cokolata'].toSorted()]);
+    // Hidden-only candidates have no visible frequency and never displace the visible misspelling.
+    expect(expansion).toEqual([
+      { terms: [{ distance: 1, documentFrequency: 2, term: 'cokolata' }], token: 'cokolada' },
+    ]);
+  }),
+);
+
+it.effect('counts nothing when no discovered staff term survives verification', () =>
+  Effect.gen(function* nothingCounted() {
+    const { counted, discovered, source } = makeStaffSource(
+      scopeId,
+      ['cokolada', 'cokoladas'],
+      new Map([
+        ['cokolada', 1000],
+        ['cokoladas', 500],
+      ]),
+    );
+    const expansion = yield* expandTypoTokens({
+      exceptions: none,
+      policy,
+      scopeId,
+      source,
+      tokens: tokensOf('cokolada'),
+    });
+    expect([discovered.length, counted]).toEqual([1, []]);
+    expect(expansion).toEqual([{ terms: [], token: 'cokolada' }]);
+  }),
+);
+
+it('counts page frequencies for maintenance', () => {
   expect([...countTypoTerms([['mleko', 'kakao'], ['mleko', 'mleko'], []])]).toEqual([
     ['mleko', 2],
     ['kakao', 1],

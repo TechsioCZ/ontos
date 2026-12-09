@@ -622,6 +622,8 @@ export const projectionRunners = commerceSearchSchema.table.withRLS(
     leaseExpiresAt: leaseExpiresAt(),
     leaseOwner: leaseOwner(),
     nextReconcileAt: instant('next_reconcile_at'),
+    /** Counts accepted owner notices; a reconciliation pass is current only for the generation it observed. */
+    noticeGeneration: bigint('notice_generation', { mode: 'bigint' }).default(0n).notNull(),
     reconcilePass: jsonb('reconcile_pass'),
     recoveryEpoch: bigint('recovery_epoch', { mode: 'bigint' }).default(0n).notNull(),
     requested: jsonb('requested')

@@ -10,7 +10,6 @@ import {
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { makeGatewayScopeGrantRegistrar, makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
 import { makePartyDeniedAccess } from '../support/live-access-authority.ts';
-import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
 import { addTestGatewayScopeGrantCleanup } from '@app/core-runtime/testing/gateway-scope-grant';
 import { deleteTestCoreOutbox } from '@app/core-runtime/testing/owner-evidence';
 import { bindGatewayPrincipalVerifier } from '@app/gateway-principal-verifier/server';
@@ -27,10 +26,10 @@ import { createPartyAction } from '../../src/actions/create-party.action.ts';
 import { partyDetailRead } from '../../src/api/party-detail.read.ts';
 import { counterpartyReadRead } from '../../src/api/counterparty-read.read.ts';
 import { makeGatewayAssertionRedemption } from '../../src/auth/gateway-assertion-redemption-runtime.ts';
-import { partyStaffIndexUnit } from '../../src/search/party.staff-index.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 import { partyRegistryBackendRegistration } from '../../vertical.runtime-declaration.ts';
 import { partyCompositionSnapshot } from './application-composition.setup.ts';
+import { partyRegistryStaffWritersLive } from '../../api/party-registry-production-layers.ts';
 
 it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
   suite.effect(
@@ -90,10 +89,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
         const deniedAccess = makePartyDeniedAccess();
         // Party-changing Actions write the Party's OntOS Search staff entry in their transaction.
         const context = yield* Layer.build(
-          Layer.merge(
-            fixture.layer.pipe(Layer.provide(deniedAccess.layer)),
-            CoreSearchStaffWritersLive(partyStaffIndexUnit.writerModuleKey),
-          ),
+          Layer.merge(fixture.layer.pipe(Layer.provide(deniedAccess.layer)), partyRegistryStaffWritersLive),
         );
         const runtime = yield* ReadRuntime.pipe(Effect.provideContext(context));
         const crypto = yield* SecureRandom.SecureRandom;

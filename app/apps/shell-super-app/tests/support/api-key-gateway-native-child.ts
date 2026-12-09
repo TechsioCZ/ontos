@@ -61,7 +61,7 @@ import { AuthConfig, AuthConfigLive, loadAuthConfig } from '../../api/auth/confi
 import { AuthDatabase, makeAuthDatabase } from '../../api/auth/db/client.ts';
 import { AuthenticationServiceLive, makeAuthenticationService } from '../../api/auth/service.ts';
 import { makeApiKeyService } from '../../api/auth/api-key-service.ts';
-import { GatewayIssuer, GatewayIssuerLive } from '../../api/auth/gateway-issuer.ts';
+import { GatewayIssuer, GatewayIssuerError, GatewayIssuerLive } from '../../api/auth/gateway-issuer.ts';
 import { ShellGatewayReleaseObserver } from '../../api/auth/gateway-release-diagnostic.ts';
 import { GatewayModuleCredentialBindingSchema } from '../../api/auth/gateway-delegation-policy.ts';
 import { ShellInstalledModuleCatalogLive } from '../../api/modules/installed-module-catalog.ts';
@@ -353,12 +353,15 @@ const observeProductionIssuer = (outcomes: Ref.Ref<readonly (typeof ShellNativeI
     Effect.gen(function* observeActualProductionIssuer() {
       const actual = yield* GatewayIssuer;
       return GatewayIssuer.of({
-        issue: (input) => {
+        issue: (input, delegation) => {
           const audience = Schema.is(ShellNativeModuleAppIdSchema)(input.audience) ? input.audience : 'other';
-          return actual.issue(input).pipe(
+          return actual.issue(input, delegation).pipe(
             Effect.tap(() => appendIssuerOutcome(outcomes, { audience, outcome: 'success' })),
+            // A delegated mint's own reservation refusal is not an issuer outcome.
             Effect.tapError((failure) =>
-              appendIssuerOutcome(outcomes, { audience, ...describeShellNativeIssuerFailure(failure) }),
+              Schema.is(GatewayIssuerError)(failure)
+                ? appendIssuerOutcome(outcomes, { audience, ...describeShellNativeIssuerFailure(failure) })
+                : Effect.void,
             ),
           );
         },

@@ -3,6 +3,8 @@ import type { Pool, Scope } from 'effect';
 import { Context, Duration, Effect, Metric, Redacted, Schedule } from 'effect';
 import type { Reactivity } from 'effect/reactivity';
 
+import { DatabaseConnectionCapacityError } from './connection-capacity-error.ts';
+import type { DatabaseConnectionCapacity } from './connection-capacity-error.ts';
 import { DatabaseConnectionError } from './connection-error.ts';
 
 export interface DatabasePoolDeadlines {
@@ -83,7 +85,9 @@ const BACKGROUND_ACQUIRE_TIMEOUT_MILLIS = DEFAULT_DATABASE_POOL_DEADLINES.statem
  * 4 more; the 10 worker hosts at most `worker` 4 + `workerPrivate` 4 = 8 each, 80; the migrator
  * `operator` 2; SpiceDB's default datastore pools 20 + 10; 3 superuser sessions. That is 613, so stage
  * `db18` needs `max_connections` of at least 650 (PostgreSQL's default is 100). Production runs at
- * least two containers per runtime service, so its budget doubles.
+ * least two containers per runtime service, so its budget doubles. `DATABASE_CONNECTION_TOPOLOGIES`
+ * declares both budgets (`requiredDatabaseConnections`), and the schema verification of a deployment
+ * that names its topology refuses a node whose `max_connections` is below it.
  */
 export const DATABASE_POOLS = Object.freeze({
   assertionRedemption: {
@@ -106,6 +110,106 @@ export const DATABASE_POOLS = Object.freeze({
     name: 'worker-private',
   },
 } satisfies Readonly<Record<string, DatabasePoolSettings>>);
+
+/** One kind of container of a deployment: the pools each container opens and how many containers run. */
+export interface DatabaseHostPools {
+  /** Containers of this kind on the node: services of the kind times their replicas. */
+  readonly containers: number;
+  readonly name: string;
+  readonly pools: readonly DatabasePoolSettings[];
+}
+
+/** Everything that may hold a connection on the shared PostgreSQL node in one deployment. */
+export interface DatabaseConnectionTopology {
+  /** Connections of clients without a host pool here, such as SpiceDB's datastore pools. */
+  readonly auxiliaryConnections: number;
+  readonly hosts: readonly DatabaseHostPools[];
+  readonly name: string;
+  /** Sessions kept free for superusers and operators. */
+  readonly reservedConnections: number;
+}
+
+/** The most connections a topology may hold on the node: every pool maximum on every container, plus the rest. */
+export const requiredDatabaseConnections = (topology: DatabaseConnectionTopology): number =>
+  topology.hosts.reduce(
+    (total, host) => total + host.containers * host.pools.reduce((pools, pool) => pools + pool.maxConnections, 0),
+    topology.auxiliaryConnections + topology.reservedConnections,
+  );
+
+/**
+ * Compares the node's configured `max_connections` with the declared topology's requirement and
+ * refuses a node that cannot admit every pool at its maximum. It reports the configured capacity as
+ * measured; it never infers an outage from it.
+ */
+export const verifyDatabaseConnectionCapacity = (
+  topology: DatabaseConnectionTopology,
+  configured: number,
+): Effect.Effect<DatabaseConnectionCapacity, DatabaseConnectionCapacityError> => {
+  const capacity: DatabaseConnectionCapacity = {
+    configured,
+    required: requiredDatabaseConnections(topology),
+    topology: topology.name,
+  };
+  return capacity.configured >= capacity.required
+    ? Effect.succeed(capacity)
+    : Effect.fail(
+        new DatabaseConnectionCapacityError({
+          capacity,
+          reason: `PostgreSQL max_connections is ${capacity.configured}, but the ${capacity.topology} topology may open ${capacity.required} connections`,
+        }),
+      );
+};
+
+/** The request hosts besides the Shell and Commerce Search, and the worker hosts, of `zerops-import.yaml`. */
+const OWNER_REQUEST_SERVICES = 22;
+const WORKER_SERVICES = 10;
+/** SpiceDB's default datastore pools (read 20, write 10). */
+const SPICEDB_CONNECTIONS = 30;
+/** PostgreSQL's `superuser_reserved_connections` default. */
+const SUPERUSER_RESERVED_CONNECTIONS = 3;
+
+/** The request hosts of one replica set: the Shell, Commerce Search and the other owner request hosts. */
+const requestHosts = (replicas: number): readonly DatabaseHostPools[] => [
+  {
+    containers: replicas,
+    name: 'shell',
+    pools: [DATABASE_POOLS.shellRuntime, DATABASE_POOLS.shellAuth, DATABASE_POOLS.gatewayIssuer],
+  },
+  {
+    containers: replicas,
+    name: 'commerce-search',
+    pools: [DATABASE_POOLS.searchRequest, DATABASE_POOLS.ownerPrivate, DATABASE_POOLS.assertionRedemption],
+  },
+  {
+    containers: OWNER_REQUEST_SERVICES * replicas,
+    name: 'owner-request',
+    pools: [DATABASE_POOLS.ownerRequest, DATABASE_POOLS.ownerPrivate, DATABASE_POOLS.assertionRedemption],
+  },
+  { containers: replicas, name: 'portal-authentication', pools: [DATABASE_POOLS.portalAuth] },
+  {
+    containers: WORKER_SERVICES * replicas,
+    name: 'worker',
+    pools: [DATABASE_POOLS.worker, DATABASE_POOLS.workerPrivate],
+  },
+  { containers: 1, name: 'migrator', pools: [DATABASE_POOLS.operator] },
+];
+
+const topologyOf = (name: string, replicas: number): DatabaseConnectionTopology => ({
+  auxiliaryConnections: SPICEDB_CONNECTIONS,
+  hosts: requestHosts(replicas),
+  name,
+  reservedConnections: SUPERUSER_RESERVED_CONNECTIONS,
+});
+
+/**
+ * The declared deployment topologies (the budget of `DATABASE_POOLS`): stage runs one container per
+ * runtime service, production at least two. The deployment names its topology to the schema
+ * verification, which compares it with the node; an isolated test database declares none.
+ */
+export const DATABASE_CONNECTION_TOPOLOGIES = Object.freeze({
+  production: topologyOf('production', 2),
+  stage: topologyOf('stage', 1),
+} satisfies Readonly<Record<string, DatabaseConnectionTopology>>);
 
 // PostgreSQL treats zero as disabled; oversized Node timers overflow to 1ms.
 const isTimerMillis = (value: number): boolean => Number.isInteger(value) && value > 0 && value <= 2_147_483_647;

@@ -45,7 +45,7 @@ import {
   StorefrontListingResponseSchema,
   StorefrontSuggestionsRequestSchema,
   StorefrontSuggestionsResponseSchema,
-} from '../../shared/storefront-search-contracts.ts';
+} from '@app/commerce-search-contracts/domain/storefront-search';
 
 import {
   commerceSearchCapabilitiesRevision,
@@ -170,14 +170,13 @@ describe('Commerce Search public contracts', () => {
   it('bounds pagination and rejects additional fields and uninstalled sorts', () => {
     const full = Schema.decodeUnknownOption(StorefrontFullSearchRequestSchema, STOREFRONT_SEARCH_PARSE_OPTIONS);
     const listing = Schema.decodeUnknownOption(StorefrontListingRequestSchema, STOREFRONT_SEARCH_PARSE_OPTIONS);
-    for (const decode of [full, listing]) {
-      for (const pageSize of [1, 24]) {
-        expect(Option.isSome(decode({ ...request, pageSize }))).toBe(true);
-      }
-      for (const pageSize of [0, 25, 1.5]) {
-        expect(Option.isNone(decode({ ...request, pageSize }))).toBe(true);
-      }
-    }
+    const decodedPages = (pageSizes: readonly number[]) =>
+      pageSizes.flatMap((pageSize) => [
+        Option.isSome(full({ ...request, pageSize })),
+        Option.isSome(listing({ ...request, pageSize })),
+      ]);
+    expect(decodedPages([1, 24])).toEqual([true, true, true, true]);
+    expect(decodedPages([0, 25, 1.5]).some(Boolean)).toBe(false);
     expect(Option.isNone(full({ ...request, tenantId: 'another tenant' }))).toBe(true);
     expect(Option.isNone(listing({ ...request, sort: 'PRICE_ASC' }))).toBe(true);
     expect(Option.isSome(listing({ ...request, sort: 'TITLE_ASC' }))).toBe(true);

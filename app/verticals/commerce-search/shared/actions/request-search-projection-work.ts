@@ -16,6 +16,12 @@ export const RequestSearchProjectionWorkPayloadSchema = Schema.Struct({
 });
 export type RequestSearchProjectionWorkPayload = typeof RequestSearchProjectionWorkPayloadSchema.Type;
 
+/** The selling legal entity whose queue a request joins: the verified scope of the Action, a canonical UUID. */
+export const ProjectionWorkSellerSchema = Schema.String.check(
+  Schema.isUUID(),
+  Schema.makeFilter((value) => value === value.toLowerCase()),
+).pipe(Schema.brand('ProjectionWorkSeller'));
+
 export const RequestSearchProjectionWorkResultSchema = Schema.Struct({
   requestId: Schema.String.check(
     Schema.isUUID(),

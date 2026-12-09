@@ -19,7 +19,6 @@ import {
 import {
   CATALOG_SEARCH_PARSE_OPTIONS,
   catalogSearchAllDistinct,
-  catalogSearchBounded,
   catalogSearchCanonicalUuid,
 } from './catalog-search-member.ts';
 
@@ -92,14 +91,18 @@ const impactedTag = 'IMPACTED';
 const rebuildTag = 'REBUILD';
 const unavailableTag = 'UNAVAILABLE';
 
+/**
+ * A Product's complete classification: every direct assignment and every acyclic ancestor path, however deep or
+ * wide. Its size is not a logical bound; Catalog walks the hierarchy in bounded physical batches.
+ */
 export const DiscoveryClassificationFactsSchema = Schema.Struct({
-  ancestors: catalogSearchBounded(
+  ancestors: Schema.Array(
     Schema.Struct({
       ancestorRef: categoryRef,
-      viaDirectCategories: catalogSearchBounded(categoryRef).check(Schema.isMinLength(1)),
+      viaDirectCategories: Schema.Array(categoryRef).check(Schema.isMinLength(1)),
     }),
   ),
-  directCategories: catalogSearchBounded(categoryRef),
+  directCategories: Schema.Array(categoryRef),
   revision: DiscoveryClassificationRevisionSchema,
 });
 

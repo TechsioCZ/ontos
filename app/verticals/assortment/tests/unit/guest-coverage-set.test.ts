@@ -114,6 +114,7 @@ const presented = (overrides: Partial<typeof GuestCoveragePresentedSealSchema.En
 const live = (overrides: Partial<typeof GuestCoverageLiveContextSchema.Encoded> = {}) =>
   Schema.decodeUnknownSync(GuestCoverageLiveContextSchema)({
     admittedAt: overrides.operationTime ?? verifiedAt,
+    catalogSearchBasis: { stamp: stamps.catalogBasis, verdict: 'CURRENT' },
     channelRef: applicability.channelRef,
     classificationBasis: stamps.classificationBasis,
     commerceMarketRef: applicability.commerceMarketRef,
@@ -297,6 +298,8 @@ it('refuses a guessed, altered or unsealed set, a missing material basis and a f
     statusOf({ live: withoutBasis, members: [], productRefs: [] }),
     statusOf({ live: live({ sliceBasisKey: 'slice-basis-2' }), members: [], productRefs: [] }),
     statusOf({ live: live({ operationTime: '2026-09-22T09:59:59.999Z' }) }),
+    // A Catalog verdict about another basis than the sealed one speaks for nothing, even CURRENT.
+    statusOf({ live: live({ catalogSearchBasis: { stamp: 'catalog-other', verdict: 'CURRENT' } }) }),
   ];
   expect(refused).toStrictEqual(refused.map(() => 'UNVERIFIABLE'));
 });
@@ -305,6 +308,11 @@ it('is STALE after an off-page change and when a served Product has no current p
   const staleCases = [
     statusOf({ live: live({ policyEpoch: 'policy-42' }), members: [], productRefs: [] }),
     statusOf({ live: live({ classificationBasis: 'classification-4' }), members: [], productRefs: [] }),
+    statusOf({
+      live: live({ catalogSearchBasis: { stamp: stamps.catalogBasis, verdict: 'STALE' } }),
+      members: [],
+      productRefs: [],
+    }),
     statusOf({ live: live({ operationTime: '2026-09-22T11:00:00.001Z' }) }),
     statusOf({ productRefs: [productRef(productA), productRef(productC)] }),
     statusOf({ members: [member(productA), member(productB, { policyEpoch: 'policy-40' })] }),

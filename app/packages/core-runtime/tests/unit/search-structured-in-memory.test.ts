@@ -1421,18 +1421,50 @@ describe('generation retirement', () => {
 
       yield* rebuild(search, generationTwo, [phone], '20', { active: '1', invalidation: '0' });
       /*
-       * Generation one: 1 code, 4 members (two, one and a virtual one), 4 typo terms (drzak, stenu,
-       * policka, phone), 4 value keys, 3 structured entries, 3 index entries and the scope row.
+       * Generation one, as the SQL writer lays it out: 1 code, 4 members (two, one and a virtual
+       * one), 2 level-3 value segments (the uniform color and size of the shelf), 7 per-key
+       * summaries (color, size and price of the holder and of the shelf, price of the phone), 4 typo
+       * terms (drzak, stenu, policka, phone), 4 value keys, 3 structured entries, 3 index entries and
+       * the scope row: 29 rows. The scope row is the last one, alone in the last batch.
        */
       expect(yield* retire(7)).toEqual({ deletedRows: 7, done: false });
       expect(yield* retire(7)).toEqual({ deletedRows: 7, done: false });
-      expect(yield* retire(7)).toEqual({ deletedRows: 6, done: true });
+      expect(yield* retire(7)).toEqual({ deletedRows: 7, done: false });
+      expect(yield* retire(7)).toEqual({ deletedRows: 7, done: false });
+      expect(yield* retire(7)).toEqual({ deletedRows: 1, done: true });
       expect(yield* retire(7)).toEqual({ deletedRows: 0, done: true });
       expect(ids(yield* read(search))).toEqual(['p-phone']);
 
       expect(yield* failureTag(retire(0))).toBe(INVALID);
       expect(yield* failureTag(retire(10_001))).toBe(INVALID);
       expect(yield* failureTag(retire(7, worker({ consumerModuleKey: 'test.foreign' })))).toBe(INVALID);
+    }),
+  );
+
+  it.effect('retires a sourced virtual-member entry by the rows the SQL writer lays out', () =>
+    Effect.gen(function* sourcedVirtualMember() {
+      const search = yield* stores();
+      const retire = (maxRows: number) =>
+        search.structuredStore.retireGenerations({ maxRows, unit: retiredUnit }, worker());
+      // One sourced title field, no code, no facet, a title too short for the typo vocabulary.
+      const boxed = product('p-box', 'Box', {
+        fields: [
+          {
+            role: 'title',
+            source: { fact: 'box-title', grants: { display: true, match: true }, revision: '1' },
+            text: 'Box',
+          },
+        ],
+      });
+      yield* rebuild(search, generationOne, [boxed]);
+      const fence = { active: '2', invalidation: '0' };
+      yield* rebuild(search, generationTwo, [phone], '20', { active: '1', invalidation: '0' });
+      // The occurrence, the virtual member, the price summary and the entry fill the first batch.
+      expect(yield* retire(4)).toEqual({ deletedRows: 4, done: false });
+      // The key is not new again while its index row and scope row remain.
+      expect(yield* failureTag(begin(search, generationOne, '30', fence))).toBe(UNAVAILABLE);
+      expect(yield* retire(4)).toEqual({ deletedRows: 2, done: true });
+      yield* begin(search, generationOne, '30', fence);
     }),
   );
 
@@ -1449,8 +1481,8 @@ describe('generation retirement', () => {
       expect(yield* retire).toEqual({ deletedRows: 0, done: true });
 
       yield* begin(search, generationTwo, '10');
-      // One member, one typo term, one structured entry, one index entry and the scope row.
-      expect(yield* retire).toEqual({ deletedRows: 5, done: true });
+      // One member, the price summary, one typo term, one structured entry, one index entry and the scope row.
+      expect(yield* retire).toEqual({ deletedRows: 6, done: true });
     }),
   );
 
@@ -1477,12 +1509,13 @@ describe('generation retirement', () => {
 
       yield* begin(search, generationThree, '10');
       /*
-       * Generation one: two members, two typo terms, two value keys, two structured entries, two
+       * Generation one: two members, two level-3 value segments and three summaries of the shelf,
+       * the price summary of the phone, two typo terms, two value keys, two structured entries, two
        * index entries and the scope row. A key whose retirement started cannot be begun.
        */
       expect(yield* retire(1)).toEqual({ deletedRows: 1, done: false });
       expect(yield* failureTag(begin(search, generationOne, '10'))).toBe(UNAVAILABLE);
-      expect(yield* retire(100)).toEqual({ deletedRows: 10, done: true });
+      expect(yield* retire(100)).toEqual({ deletedRows: 16, done: true });
 
       // Retired to the last row, the key is new again and gets a new scope.
       yield* begin(search, generationOne, '10');
@@ -1669,11 +1702,12 @@ describe('generation retirement', () => {
       expect((yield* Fiber.join(activating)).status).toBe('active');
 
       /*
-       * Generation one: the virtual member, one typo term, the entry, the index entry and the
-       * scope row. Generation two: one member, one typo term, two value keys, the entry, the
-       * index entry and the scope row. Each is deleted exactly once.
+       * Generation one: the virtual member, the price summary, one typo term, the entry, the index
+       * entry and the scope row. Generation two: one member, two level-3 value segments and three
+       * summaries, one typo term, two value keys, the entry, the index entry and the scope row. Each
+       * is deleted exactly once.
        */
-      expect(yield* Fiber.join(retiring)).toEqual({ deletedRows: 12, done: true });
+      expect(yield* Fiber.join(retiring)).toEqual({ deletedRows: 18, done: true });
       expect(yield* retire).toEqual({ deletedRows: 0, done: true });
       expect(ids(yield* read(search))).toEqual(['p-holder']);
     }),

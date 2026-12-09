@@ -28,7 +28,6 @@ import {
   registerTestGatewayScopeGrant,
 } from '@app/core-runtime/testing/gateway-scope-grant';
 import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime/auth/system-principal-context-provenance';
-import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
 import { NodeCrypto } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { Config, DateTime, Deferred, Effect, Layer, Predicate, Redacted, Schema } from 'effect';
@@ -53,7 +52,6 @@ import { createPartyAction } from '../../src/actions/create-party.action.ts';
 import { partyContactPointsRead } from '../../src/api/party-contact-points.read.ts';
 import { counterpartiesRead } from '../../src/search/counterparties.provider.ts';
 import { PartySearchProjectionGatewayLive } from '../../src/search/parties.provider.ts';
-import { partyStaffIndexUnit } from '../../src/search/party.staff-index.ts';
 import {
   outboxWorkerCorePersistenceLive,
   outboxWorkerDatabaseConfigLive,
@@ -63,6 +61,7 @@ import {
 } from '../../src/worker-host/layer.ts';
 import { outboxWorkers } from '../../src/workers/index.ts';
 import { partyCompositionSnapshot } from './application-composition.setup.ts';
+import { partyRegistryStaffWritersLive } from '../../api/party-registry-production-layers.ts';
 
 type EncodedPartyCandidate = typeof PartyCandidateSchema.Encoded;
 type EncodedFixturePrincipal = typeof TrustedPrincipalContextSchema.Encoded;
@@ -248,7 +247,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
           );
           const deniedAccess = makePartyDeniedAccess();
           // Party-changing Actions write the Party's OntOS Search staff entry in their transaction.
-          const staffWritersLive = CoreSearchStaffWritersLive(partyStaffIndexUnit.writerModuleKey);
+          const staffWritersLive = partyRegistryStaffWritersLive;
           const fixtureContext = yield* Layer.build(
             Layer.merge(fixture.layer.pipe(Layer.provide(deniedAccess.layer)), staffWritersLive),
           );

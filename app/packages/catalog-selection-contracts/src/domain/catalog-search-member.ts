@@ -9,8 +9,13 @@ import {
 import { CatalogSearchProductRefSchema } from './catalog-search-basis.ts';
 import { StoredCatalogLocaleSchema } from './product-current.ts';
 
-/** Upper bound of child facts one discovery row may carry in any single family. */
-export const CATALOG_SEARCH_MAX_CHILD_FACTS = 4096;
+/**
+ * The logical envelope of one discovery row, Core's: at most this many indexed members and,
+ * independently, this many indexed codes over all its members. Nothing else (categories, ancestor
+ * paths, values, field occurrences, provenance or bytes) is a logical bound of a row.
+ */
+export const CATALOG_SEARCH_MAX_MEMBERS = 1000;
+export const CATALOG_SEARCH_MAX_CODES = 4000;
 
 /**
  * Parse options of every discovery-row decode. Effect strips unknown properties unless the decoder
@@ -48,9 +53,6 @@ export const catalogSearchTypedRef = <Type extends string>(resourceType: Type) =
     resourceType: Schema.Literal(resourceType),
     tenantId: CatalogRevisionTenantIdSchema.check(catalogSearchCanonicalUuid),
   });
-
-export const catalogSearchBounded = <S extends Schema.Top>(schema: S) =>
-  Schema.Array(schema).check(Schema.isMaxLength(CATALOG_SEARCH_MAX_CHILD_FACTS));
 
 export const CatalogSearchAttributeDefinitionRefSchema = catalogSearchTypedRef('commerce.catalog.attribute-definition');
 export const CatalogSearchControlledValueRefSchema = catalogSearchTypedRef(
@@ -377,9 +379,9 @@ export type CatalogSearchPackage = typeof CatalogSearchPackageSchema.Type;
 const CatalogSearchAxisSchema = Schema.Struct({
   definitionRef: CatalogSearchAttributeDefinitionRefSchema,
   definitionRevision: CatalogRevisionNumberSchema,
-  values: catalogSearchBounded(
-    Schema.Struct({ uses: CatalogSearchPublicUsesSchema, value: CatalogSearchValueSchema }),
-  ).check(Schema.isMinLength(1)),
+  values: Schema.Array(Schema.Struct({ uses: CatalogSearchPublicUsesSchema, value: CatalogSearchValueSchema })).check(
+    Schema.isMinLength(1),
+  ),
 });
 
 /**
@@ -401,13 +403,13 @@ export const CatalogSearchMemberLocalizedFactsSchema = Schema.Struct({
 );
 
 const MemberFactsSchema = Schema.Struct({
-  axes: catalogSearchBounded(CatalogSearchAxisSchema),
-  codes: catalogSearchBounded(CatalogSearchCodeSchema),
-  effectiveValues: catalogSearchBounded(CatalogSearchPublicValueSchema),
+  axes: Schema.Array(CatalogSearchAxisSchema),
+  codes: Schema.Array(CatalogSearchCodeSchema).check(Schema.isMaxLength(CATALOG_SEARCH_MAX_CODES)),
+  effectiveValues: Schema.Array(CatalogSearchPublicValueSchema),
   identityUses: CatalogSearchPublicUsesSchema,
   lifecycle: Schema.Literal('ACTIVE'),
   localized: Schema.optionalKey(CatalogSearchMemberLocalizedFactsSchema),
-  packages: catalogSearchBounded(CatalogSearchPackageSchema),
+  packages: Schema.Array(CatalogSearchPackageSchema),
   productRef: CatalogSearchProductRefSchema,
   revision: CatalogRevisionNumberSchema,
   variantRef: CatalogSearchVariantRefSchema,

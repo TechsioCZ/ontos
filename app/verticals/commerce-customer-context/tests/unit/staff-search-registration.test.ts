@@ -1,27 +1,24 @@
-import { OntosStaffSearchRegistrationSchema } from '@app/core-runtime/modules/manifest';
-import { admitCoreSearchStaffUnit } from '@app/core-runtime/search/foundation/contracts';
-import { Schema } from 'effect';
+import { projectOntosStaffSearchRegistrations } from '@app/core-runtime/modules/manifest';
+import { admitCoreSearchStaffRegistration } from '@app/core-runtime/search/foundation/contracts';
 import { describe, expect, it } from 'effect-rstest';
-import { customerGroupStaffIndexUnit } from '../../src/search/customer-group.staff-index.ts';
+import { customerGroupHistoryRead } from '../../src/api/customer-group-history.read.ts';
 import { commerceCustomerContextManifest } from '../../vertical.manifest.ts';
 
 /*
- * How Commerce Customer Context takes part in OntOS Search, read from its module manifest. Only a
- * unit whose complete staff visibility Core Access evaluates is indexed; a unit whose visibility
- * depends on the owner's own access facts (Counterparty and Retail Portal grants of the record) is
- * served only by the owner's governed exact lookup, with the reason.
+ * How Commerce Customer Context takes part in OntOS Search, from the registrations exactly as the
+ * deployment contract publishes them. No unit is indexed: a unit whose visibility depends on the
+ * owner's own access facts (Counterparty and Retail Portal grants of the record) is served only by the
+ * owner's governed exact lookup, and a Customer Group binds no governed LIST read (its history read
+ * lists the memberships of one Group, never the Groups of a seller), each with the reason.
  */
 
 const OWNER_FACTS_REASON = 'Core Access does not evaluate the visibility dimension owner-access-facts';
-/** The staff search registrations the module manifest publishes, as Core admits and indexes them. */
-const registrations = Schema.decodeUnknownSync(
-  Schema.Struct({ staffSearch: Schema.Array(OntosStaffSearchRegistrationSchema) }),
-  { onExcessProperty: 'ignore' },
-)(commerceCustomerContextManifest.publicSurface).staffSearch;
+const CUSTOMER_GROUP = 'commerce.customer-context.customer-group';
+const registrations = projectOntosStaffSearchRegistrations(commerceCustomerContextManifest) ?? [];
 const adoptionOf = (resourceType: string) =>
   registrations
     .filter(({ unit }) => unit.resourceType === resourceType)
-    .map(({ declaration }) => admitCoreSearchStaffUnit(declaration));
+    .map((registration) => admitCoreSearchStaffRegistration(registration));
 
 describe('Commerce Customer Context staff search registration', () => {
   it('registers every unit once, written by the module itself', () => {
@@ -44,19 +41,13 @@ describe('Commerce Customer Context staff search registration', () => {
     );
   });
 
-  it('indexes Customer Groups through the generated writer of exactly that unit', () => {
-    expect(adoptionOf(customerGroupStaffIndexUnit.resourceType)).toStrictEqual([{ kind: 'indexed' }]);
-    expect(registrations.find(({ unit }) => unit.resourceType === customerGroupStaffIndexUnit.resourceType)).toEqual(
-      expect.objectContaining({
-        fields: {
-          body: ['membership-criteria', 'purpose'],
-          identifiers: ['business-code'],
-          secondary: ['description'],
-          title: 'name',
-        },
-        unit: customerGroupStaffIndexUnit,
-      }),
-    );
+  it('keeps Customer Groups exact lookup only: no governed LIST read enumerates the Groups of a seller', () => {
+    expect(adoptionOf(CUSTOMER_GROUP)).toStrictEqual([
+      { kind: 'exact-lookup-only', reason: 'the unit binds no governed list read' },
+    ]);
+    expect(registrations.find(({ unit }) => unit.resourceType === CUSTOMER_GROUP)?.listRead).toBeUndefined();
+    // The one Group read that lists anything lists the memberships of one Group the caller names.
+    expect(customerGroupHistoryRead.descriptor.readKey).toBe('commerce.customer-context.api.customer-group-history');
   });
 
   it('declares the profile and address units exact-lookup only with the reason Core cannot index them', () => {

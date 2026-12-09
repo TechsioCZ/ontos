@@ -29,7 +29,6 @@ import {
   loadActiveApplicationComposition,
 } from '@app/core-runtime/modules/active-application-composition';
 import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/modules/active-application-composition-source';
-import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
 import { bindGatewayPrincipalVerifier } from '@app/gateway-principal-verifier/server';
 import { NodeCrypto, NodeRuntime, NodeServices } from '@effect/platform-node';
 import { Cause, Effect, Layer, Logger, Redacted, Schema } from 'effect';
@@ -43,7 +42,6 @@ import {
 import { ultramodernApiMarker, ultramodernDeliveryUnit } from '../../shared/ultramodern-build.ts';
 import { storefrontRegistryRegistration } from '../../vertical.registration.ts';
 import { registerStorefrontApplicationAction } from '../../src/actions/register-storefront-application.action.ts';
-import { storefrontApplicationStaffIndexUnit } from '../../src/search/storefront-application.staff-index.ts';
 import {
   RegisterStorefrontApplicationPayloadSchema,
   RegisterStorefrontApplicationResultSchema,
@@ -120,9 +118,6 @@ const main = Effect.scoped(
     const live = Layer.mergeAll(
       actions,
       ActionPrincipalVerifierLive,
-      // The Registry's own staff writers, as its host binds them: the application's OntOS Search entry
-      // commits with it.
-      CoreSearchStaffWritersLive(storefrontApplicationStaffIndexUnit.writerModuleKey),
       GatewayAssertionRedemptionLive.pipe(
         Layer.provide(GatewayAssertionRedemptionDatabaseLive),
         Layer.provide(PgClient.layerFrom(gatewayAssertionRedemptionPgClient)),

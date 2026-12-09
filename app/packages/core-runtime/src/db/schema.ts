@@ -1370,6 +1370,19 @@ const structuredUnitEpoch = () => bigint('unit_epoch', { mode: 'bigint' });
 export const searchStructuredStaffRevisions = coreSchema.sequence('search_structured_staff_revision_seq');
 
 /**
+ * The building epochs of every staff unit. `core.search_structured_staff_change_epoch` takes the next
+ * value under the unit lock, so an epoch is an opaque positive bigint that is never reused, across
+ * replaced, withdrawn and readmitted units, abandoned builds and corpus generations alike. The
+ * sequence never cycles: once exhausted a begin fails and changes nothing.
+ */
+export const searchStructuredStaffEpochs = coreSchema.sequence('search_structured_staff_epoch_seq', {
+  cycle: false,
+  increment: 1,
+  minValue: 1,
+  startWith: 1,
+});
+
+/**
  * The dictionary key ids and typo term ids of every staff corpus scope. The staff routines take
  * them from this sequence instead of the scope counter `next_key_id`, so owner transactions writing
  * into one staff scope never serialize on, or deadlock over, the scope row. Ids are unique across
@@ -1506,11 +1519,13 @@ export const searchStructuredScopes = enableCoreGovernedRls(
       ),
       uniqueIndex('core_search_structured_scopes_tenant_uk').on(table.tenantId, table.scopeId),
       uniqueIndex('core_search_structured_scopes_corpus_uk').on(table.tenantId, table.scopeId, table.corpusKind),
+      /** The corpus kind, index profile and generation a staff unit names its scope by. */
       uniqueIndex('core_search_structured_scopes_profile_uk').on(
         table.tenantId,
         table.scopeId,
         table.corpusKind,
         table.profileFingerprint,
+        table.generationKey,
       ),
       uniqueIndex('core_search_structured_scopes_generation_uk').on(
         table.tenantId,
@@ -1568,19 +1583,25 @@ const structuredCorpusScopeForeignKey = (
  * the constant `staff`, so a unit references only a staff scope. `serving_epoch` is the epoch
  * readers see (0 until the first flip); `building_epoch` is the rebuild in progress, written
  * together with the serving one and made serving by compare-and-set. Epochs change only through
- * `core.search_structured_staff_change_epoch`: `begin` opens `coalesce(building, serving) + 1`, so
- * an epoch number is never reused, and `flip` serves the building epoch. Neither routine deletes the
- * rows of an abandoned or previous epoch; readers filter on the serving epoch, so those rows are
- * invisible until the runtime retires them. A public slice scope has no unit. `profile_fingerprint`
- * is the index profile of the unit's scope, bound to it by the foreign key, so the staff routines
- * verify a writer's expected profile on the locked unit row without reading the (forced) scope,
- * and resolve a writer's scope from its units (`core.search_structured_staff_scope`).
- * `legal_entity_scope` is the company scope of the unit's entries (F-8): the `legalEntityScope` of
- * the owner's staff LIST read. `required` entries name one legal entity, `forbidden` entries none,
- * `optional` entries either; the staff write refuses an entry that contradicts it. It is fixed for
- * the life of the unit row (`core_search_structured_units_legal_entity_scope_guard`, 55000), so it
- * holds for every epoch; Core re-registers a unit whose declared scope changed, and the new unit
- * serves nothing until its owner rebuilds it.
+ * `core.search_structured_staff_change_epoch`: `begin` opens the next value of
+ * `search_structured_staff_epoch_seq`, so an epoch is never reused by any unit, incarnation or
+ * generation, and `flip` serves the building epoch. Neither routine deletes the rows of an
+ * abandoned or previous epoch; readers filter on the serving epoch, so those rows are invisible
+ * until the runtime retires them. A public slice scope has no unit. `profile_fingerprint` and
+ * `generation_key` are the index profile and corpus generation of the unit's scope, bound to it by
+ * the foreign key, so the staff routines verify a writer's expected profile on the locked unit row
+ * without reading the (forced) scope, and resolve a writer's scope of one generation and profile
+ * from its units (`core.search_structured_staff_scope`).
+ * `registration_fingerprint` is the `coreSearchStaffRegistrationFingerprint` of the registration
+ * the unit was provisioned under. Every staff write, preparation and epoch command names the
+ * registration its writer was deployed with and is refused (55000) under the unit lock unless it
+ * is this one, so an old incarnation of a unit is never written. `legal_entity_scope` is the
+ * company scope of the unit's entries (F-8): the `legalEntityScope` of the owner's staff LIST read.
+ * `required` entries name one legal entity, `forbidden` entries none, `optional` entries either; the
+ * staff write refuses an entry or tombstone that contradicts it. Both are fixed for the life of the
+ * unit row (`core_search_structured_units_registration_guard`, 55000), so they hold for every epoch;
+ * Core re-registers a unit whose registration changed, and the new unit serves nothing until its
+ * owner rebuilds it.
  * Row security is enabled but not forced: the routines read and lock the row as the table owner.
  * Core provisions units on module activation (`provisionOntosSearchStaffCorpus`) as the shared
  * runtime: it reads units, registers one with no epoch (`serving_epoch` 0, no building epoch) and
@@ -1601,6 +1622,8 @@ export const searchStructuredUnits = enableCoreGovernedRls(
         .notNull(),
       buildingEpoch: bigint('building_epoch', { mode: 'bigint' }),
       profileFingerprint: text('profile_fingerprint').notNull(),
+      generationKey: text('generation_key').notNull(),
+      registrationFingerprint: text('registration_fingerprint').notNull(),
       legalEntityScope: text('legal_entity_scope').notNull(),
       createdAt: createdAt(),
       /** Always `staff`; declared last because it is computed. */
@@ -1618,12 +1641,13 @@ export const searchStructuredUnits = enableCoreGovernedRls(
         table.writerModuleKey,
       ),
       foreignKey({
-        columns: [table.tenantId, table.scopeId, table.corpusKind, table.profileFingerprint],
+        columns: [table.tenantId, table.scopeId, table.corpusKind, table.profileFingerprint, table.generationKey],
         foreignColumns: [
           searchStructuredScopes.tenantId,
           searchStructuredScopes.scopeId,
           searchStructuredScopes.corpusKind,
           searchStructuredScopes.profileFingerprint,
+          searchStructuredScopes.generationKey,
         ],
         name: 'core_search_structured_units_tenant_scope_fk',
       }).onDelete('cascade'),
@@ -1635,6 +1659,7 @@ export const searchStructuredUnits = enableCoreGovernedRls(
         'core_search_structured_units_legal_entity_scope_ck',
         sql`${table.legalEntityScope} in (${STAFF_LEGAL_ENTITY_SCOPES})`,
       ),
+      check('core_search_structured_units_registration_ck', sql`${table.registrationFingerprint} ~ '^[a-f0-9]{64}$'`),
       ...structuredSearchPolicies('search_structured_units', {
         delete: structuredTenantPredicate(table.tenantId),
         insert: sql`${table.tenantId} = ${SESSION_TENANT_ID} and ${table.servingEpoch} = 0 and ${table.buildingEpoch} is null`,
@@ -1648,9 +1673,13 @@ export const searchStructuredUnits = enableCoreGovernedRls(
  * The version ledger of a staff unit epoch: the last version an owner wrote for one resource,
  * upsert or tombstone. A tombstone keeps its row, so an older version can never resurrect the
  * resource (a rebuild reading before a delete commits after it). An equal version is a replay of
- * the same content (`fingerprint`, null for a tombstone); a lower one is refused from a live write
- * and kept from a backfill. `entry_id` is the stable id of the epoch's entry of the resource. The
- * resource id is bounded by the staff resource id contract (1 to 300 characters).
+ * the same content (`fingerprint`, null for a tombstone, and `legal_entity_id`); a lower one is
+ * refused from a live write and kept from a backfill. `legal_entity_id` is the company that owns
+ * the resource in the epoch (null: owned by the tenant), kept on a tombstone as on an upsert: the
+ * staff routines check it before any version, so a company never takes over another company's
+ * resource by advancing its version, and a tombstone must name the owner it removes the resource
+ * of. `entry_id` is the stable id of the epoch's entry of the resource. The resource id is bounded
+ * by the staff resource id contract (1 to 300 characters).
  * Written only by `core.search_structured_staff_write`, which never deletes the rows of an abandoned
  * or previous epoch: readers filter on the serving epoch, so those rows are invisible. Row security
  * is enabled but not forced. The shared runtime reads the rows of its tenant and may delete only a
@@ -1671,6 +1700,7 @@ export const searchStructuredStaffVersions = enableCoreGovernedRls(
       revision: bigint('revision', { mode: 'bigint' }).notNull(),
       live: boolean('live').notNull(),
       fingerprint: text('fingerprint'),
+      legalEntityId: legalEntityId(),
     },
     (table) => [
       primaryKey({
@@ -1683,6 +1713,11 @@ export const searchStructuredStaffVersions = enableCoreGovernedRls(
         foreignColumns: [searchStructuredUnits.tenantId, searchStructuredUnits.scopeId, searchStructuredUnits.unitId],
         name: 'core_search_structured_staff_versions_unit_fk',
       }).onDelete('cascade'),
+      foreignKey({
+        columns: [table.tenantId, table.legalEntityId],
+        foreignColumns: [legalEntities.tenantId, legalEntities.legalEntityId],
+        name: 'core_search_structured_staff_versions_legal_entity_fk',
+      }).onDelete('restrict'),
       check(
         'core_search_structured_staff_versions_ck',
         sql`${table.unitEpoch} > 0 and ${table.version} > 0 and ${table.revision} > 0 and ${table.live} = (${table.fingerprint} is not null) and length(${table.resourceId}) between 1 and ${STRUCTURED_STAFF_RESOURCE_ID_LENGTH}`,

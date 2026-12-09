@@ -17,7 +17,7 @@ import type {
 } from '@app/core-runtime/search/structured/contracts';
 import { Match, Option, Schema } from 'effect';
 
-import { MatchReasonFieldKindSchema } from '../../../shared/domain/match-reasons.ts';
+import { MatchReasonFieldKindSchema } from '@app/commerce-search-contracts/domain/match-reasons';
 import { decodeDiscoveryCodeMatch, decodeDiscoveryOccurrence } from '../../projection/document/evidence.ts';
 import type {
   DiscoveryCodeBinding,
@@ -27,8 +27,8 @@ import type {
 import {
   CommerceSearchCatalogTargetSchema,
   DiscoveryCatalogVariantRefSchema,
-} from '../../../shared/domain/target-hint.ts';
-import type { CommerceSearchCatalogTarget } from '../../../shared/domain/target-hint.ts';
+} from '@app/commerce-search-contracts/domain/target-hint';
+import type { CommerceSearchCatalogTarget } from '@app/commerce-search-contracts/domain/target-hint';
 import { QUERY_PARSE_OPTIONS } from '../request.ts';
 
 const lexical = 'lexical';

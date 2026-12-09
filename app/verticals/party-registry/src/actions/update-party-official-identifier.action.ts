@@ -39,7 +39,6 @@ import { PartyRefSchema } from '../../shared/resources/party.ts';
 import { endOfficialIdentifierRecord } from '../services/party-official-identifier-persistence.service.ts';
 import { makePartyOfficialIdentifierRef } from '../services/party-official-identifier-reference.ts';
 import { createUpdatePartyOfficialIdentifierPartyRegistryOfficialIdentifierUpdatedV1OutboxMessage } from './update-party-official-identifier.party-registry-official-identifier-updated-v1.outbox-message.ts';
-import { partyStaffIndexForTransaction } from '../services/party-staff-index.service.ts';
 
 export { UpdatePartyOfficialIdentifierPayloadSchema } from '../../shared/actions/update-party-official-identifier.ts';
 export type { UpdatePartyOfficialIdentifierPayload } from '../../shared/actions/update-party-official-identifier.ts';
@@ -187,7 +186,7 @@ export const updatePartyOfficialIdentifierAction = defineAction(
   },
   handleUpdatePartyOfficialIdentifier,
   (transaction, scope) =>
-    Effect.map(partyStaffIndexForTransaction(transaction, scope), (indexParty) => ({
+    Effect.succeed({
       update: Effect.fn('updatePartyOfficialIdentifierAction.update')(function* update(
         payload: UpdatePartyOfficialIdentifierPayload,
       ) {
@@ -197,7 +196,7 @@ export const updatePartyOfficialIdentifierAction = defineAction(
           payload.officialIdentifierRef.resourceId,
           DateTime.formatIso(payload.change.validTo),
         );
-        const updated = yield* Match.value(result).pipe(
+        return yield* Match.value(result).pipe(
           Match.tag('not_found', () =>
             Effect.fail(
               new PartyOfficialIdentifierNotFound({
@@ -235,8 +234,6 @@ export const updatePartyOfficialIdentifierAction = defineAction(
           }),
           Match.exhaustive,
         );
-        yield* indexParty(updated.result.partyRef.resourceId);
-        return updated;
       }),
-    })),
+    } satisfies Services),
 );

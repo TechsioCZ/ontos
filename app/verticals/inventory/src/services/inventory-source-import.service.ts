@@ -42,6 +42,7 @@ import { makeInventorySourceAssertionEvaluator } from '../domain/inventory-sourc
 import { inventoryBackendConfigurationPersistenceForScope } from '../persistence/inventory-backend-configuration-repository.ts';
 import { externalStockCorrelationPersistenceForScope } from '../persistence/external-stock-correlation-repository.ts';
 import { inventorySourceAssertionPersistenceForScope } from '../persistence/inventory-source-assertion-repository.ts';
+import { inventorySourceConflictPersistenceForScope } from '../persistence/inventory-source-conflict-repository.ts';
 import { inventorySourceImportLedgerPersistenceForScope } from '../persistence/inventory-source-import-ledger-repository.ts';
 import { inventoryPhysicalStockEffects } from '../persistence/physical-stock-effect-table.ts';
 import { stockPositionPersistenceForScope } from '../persistence/stock-position-repository.ts';
@@ -49,7 +50,6 @@ import { stockPositionPersistenceForScope } from '../persistence/stock-position-
 import { makeInventorySourceConflictOutcomeFinalizer } from './inventory-source-conflict-import.service.ts';
 // oxlint-disable-next-line anti-slop-effect/no-service-constructor-imports -- The same transaction owns conflict evidence and affected Position projection; expires: 2027-03-31.
 import { makeInventorySourceConflictService } from './inventory-source-conflict.service.ts';
-import type { InventorySourceConflictPersistence } from './inventory-source-conflict.service.ts';
 
 type ScopedTransaction = Parameters<ReadServiceFactory<Readonly<Record<string, never>>>>[0];
 
@@ -243,16 +243,8 @@ const sourceAssertionUnavailable = (cause: unknown) => {
   return failure;
 };
 
-/**
- * Core calls this factory only after installing the trusted transaction-local Inventory scope.
- * `conflicts` is the conflict persistence of the same transaction, which also writes each
- * registered conflict's staff search entry.
- */
-export const inventorySourceImportService = (
-  transaction: ScopedTransaction,
-  scope: OperationalScope,
-  conflicts: InventorySourceConflictPersistence,
-) => {
+/** Core calls this factory only after installing the trusted transaction-local Inventory scope. */
+export const inventorySourceImportService = (transaction: ScopedTransaction, scope: OperationalScope) => {
   const correlations = makeExternalStockCorrelationResolver(
     externalStockCorrelationPersistenceForScope(transaction, scope),
   );
@@ -304,7 +296,7 @@ export const inventorySourceImportService = (
     conflicts: makeInventorySourceConflictService({
       assertions,
       backendConfigurations: configurations,
-      conflicts,
+      conflicts: inventorySourceConflictPersistenceForScope(transaction, scope),
       correlations,
       positions,
     }),

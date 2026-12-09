@@ -324,7 +324,7 @@ const candidate = (productRef: CatalogSearchProductRef, title = 'Lamp') =>
     locale: basis.locale,
     productRef,
     productValues: [],
-    title: { locale: basis.locale, revision: 1, text: title },
+    title: { locale: basis.locale, revision: 1, text: title, uses: ['DISPLAY', 'MATCH'] },
     validUntil: { kind: 'UNBOUNDED' },
     variants: [],
     vector: {
@@ -878,7 +878,6 @@ const makeStorefront = (world: World, lane: LaneHolder) =>
             expect(request.productRefs).toEqual([]);
             return { _tag: 'Ok', value: { status: 'CURRENT', validFrom: now, validUntil: until } } as const;
           }),
-        currentness: () => Effect.succeed({ _tag: 'Ok', value: { _tag: 'CURRENT' } } as const),
         guest: () => Effect.succeed({ _tag: 'Ok', value: { context: guest, outcome: 'ADMITTED' } } as const),
       },
       operationAt: now,

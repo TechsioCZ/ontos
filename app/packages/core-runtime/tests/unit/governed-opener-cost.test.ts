@@ -24,7 +24,7 @@ import type { OperationalScope } from '../../src/operations/context.ts';
 import { OperationContextUnavailable } from '../../src/operations/errors.ts';
 import type { ContextAccessService } from '../../src/permissions/context-access.ts';
 import { defineRead } from '../../src/reads/definition.ts';
-import { ReadPermissionDenied } from '../../src/reads/errors.ts';
+import { ReadHandlerUnavailable, ReadPermissionDenied } from '../../src/reads/errors.ts';
 import { makeReadRuntime } from '../../src/reads/runtime.ts';
 import { TransactionAborted } from '../../src/sdk/index.ts';
 import { makeModuleContractFixture } from '../../src/testing/module-contract.ts';
@@ -831,4 +831,87 @@ it.effect('a classic read whose grant outlives the opener runs its handler once'
       expect(model.statements.filter((statement) => statement.includes(FENCE_LOCK))).toHaveLength(1);
     }),
   ),
+);
+
+const EVIDENCE_INSERT = 'insert into "core"."data_access_events"';
+const isSavepointControl = (statement: string) =>
+  /^(?:savepoint|release savepoint|rollback to savepoint)/iu.test(statement);
+
+it.effect(
+  'an inbound classic read completes its admission opening with the entry: four statements, no second opener',
+  () =>
+    Effect.scoped(
+      Effect.gen(function* inboundClassicOpener() {
+        const model = yield* makeModel({ role: sessionRole });
+        const read = runClassicRead(model, clockOrigin + publisherHoldMillis / 2);
+        expect(yield* read.reading).toEqual(['owner-row']);
+        const work = model.statements.filter((statement) => !isControl(statement) && !isSavepointControl(statement));
+        const [fence = '', authority = '', install = '', readBack = '', evidence = ''] = work;
+        expect(work).toHaveLength(FENCED_OPENER_STATEMENTS + 1);
+        expect(fence).toContain(FENCE_LOCK);
+        expect(fence).toContain('transaction_isolation');
+        expect(authority).toContain(AUTHORITY_TABLE);
+        expect(install).toContain(SESSION_INSTALL);
+        expect(isScopeReadBack(readBack)).toBe(true);
+        expect(readBack).toContain(STATEMENT_CLOCK);
+        expect(evidence).toContain(EVIDENCE_INSERT);
+        // The body reuses the role and isolation of the admission fence: no role, isolation or fence again.
+        expect(model.statements).not.toContain('select current_user::text as role');
+        expect(model.statements.filter((statement) => statement.includes('transaction_isolation'))).toEqual([fence]);
+        expect(model.statements.filter((statement) => statement.includes(FENCE_LOCK))).toEqual([fence]);
+        // The owner rule is decided at the read-back's post-wait statement time.
+        expect(read.decidedAt.map(DateTime.toEpochMillis)).toEqual([
+          clockOrigin + model.statements.indexOf(readBack) + 1,
+        ]);
+        expect(model.statements.at(-1)).toMatch(COMMIT);
+      }),
+    ),
+);
+
+it.effect('an inbound classic read denied after its opening rolls its body back and commits the denial evidence', () =>
+  Effect.scoped(
+    Effect.gen(function* inboundClassicDenial() {
+      const model = yield* makeModel({ role: sessionRole });
+      // The grant ended before the read began: the owner rule denies at the opener's instant.
+      const read = runClassicRead(model, clockOrigin);
+      const exit = yield* Effect.exit(read.reading);
+      expect(Exit.isFailure(exit) && Schema.is(ReadPermissionDenied)(Cause.squash(exit.cause))).toBe(true);
+      expect(read.ran.count).toBe(0);
+      const rolledBack = model.statements.findIndex((statement) => /^rollback to savepoint/iu.test(statement));
+      const readBack = model.statements.findIndex(
+        (statement) => isScopeReadBack(statement) && statement.includes(STATEMENT_CLOCK),
+      );
+      const evidence = model.statements.findIndex((statement) => statement.includes(EVIDENCE_INSERT));
+      expect(readBack).toBeGreaterThan(model.statements.findIndex((statement) => statement.includes(FENCE_LOCK)));
+      expect(rolledBack).toBeGreaterThan(readBack);
+      expect(evidence).toBeGreaterThan(rolledBack);
+      expect(model.statements.filter((statement) => statement.includes(FENCE_LOCK))).toHaveLength(1);
+      // Only the denial evidence's own scoped write asks for the role, after the body rolled back.
+      expect(model.statements.indexOf('select current_user::text as role')).toBeGreaterThan(rolledBack);
+      expect(model.statements.at(-1)).toMatch(COMMIT);
+    }),
+  ),
+);
+
+it.effect(
+  'an inbound classic read whose composition changed while it waited is refused before any scope statement',
+  () =>
+    Effect.scoped(
+      Effect.gen(function* inboundClassicChanged() {
+        const publisher = yield* makePublisher;
+        const model = yield* makeModel({ publisher, role: sessionRole });
+        const read = runClassicRead(model, clockOrigin + publisherHoldMillis * 2);
+        const reading = yield* Effect.forkChild(Effect.exit(read.reading));
+        yield* Deferred.await(publisher.queued);
+        yield* model.publish({ revision: nextRevision });
+        yield* Deferred.succeed(publisher.committed, null);
+        const exit = yield* Fiber.join(reading);
+        expect(Exit.isFailure(exit) && Schema.is(ReadHandlerUnavailable)(Cause.squash(exit.cause))).toBe(true);
+        expect(read.ran.count).toBe(0);
+        expect(read.decidedAt).toEqual([]);
+        expect(model.statements.some(isScopeInstall)).toBe(false);
+        expect(model.statements.some((statement) => statement.includes(EVIDENCE_INSERT))).toBe(false);
+        expect(model.statements.at(-1)).toMatch(ROLLBACK);
+      }),
+    ),
 );

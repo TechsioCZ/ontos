@@ -43,7 +43,6 @@ import {
   lockOfficialIdentifierPartyRecord,
 } from '../services/party-official-identifier-persistence.service.ts';
 import { createAddPartyOfficialIdentifierPartyRegistryOfficialIdentifierAddedV1OutboxMessage } from './add-party-official-identifier.party-registry-official-identifier-added-v1.outbox-message.ts';
-import { partyStaffIndexForTransaction } from '../services/party-staff-index.service.ts';
 
 export type { AddPartyOfficialIdentifierPayload } from '../../shared/actions/add-party-official-identifier.ts';
 const ErrorSchema = Schema.Union([
@@ -138,7 +137,7 @@ export const addPartyOfficialIdentifierAction = defineAction(
   },
   handle,
   (transaction, scope) =>
-    Effect.map(partyStaffIndexForTransaction(transaction, scope), (indexParty) => ({
+    Effect.succeed({
       add: Effect.fn('addPartyOfficialIdentifierAction.add')(function* add(
         payload: AddPartyOfficialIdentifierPayload,
         actionInvocationId: string,
@@ -195,7 +194,6 @@ export const addPartyOfficialIdentifierAction = defineAction(
             validFrom: DateTime.formatIso(DateTime.makeUnsafe(payload.validFrom)),
           },
         );
-        yield* indexParty(record.partyId);
         return {
           officialIdentifierRef: PartyOfficialIdentifierRefSchema.make({
             moduleId: 'party.registry',
@@ -211,5 +209,5 @@ export const addPartyOfficialIdentifierAction = defineAction(
           }),
         };
       }),
-    })),
+    }),
 );

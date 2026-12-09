@@ -308,6 +308,21 @@ const memberNamespace = (lexeme: string): string => {
 const memberLexeme = (lexeme: string): string => `${memberNamespace(lexeme)}${lexeme.slice(NAMESPACE_LENGTH)}`;
 
 /**
+ * The namespaces of the member-level lexemes inside the document vectors: weighted presence
+ * markers at one synthetic position of the short vector, positionless in the full vector. They are
+ * never document phrase positions.
+ */
+export const STRUCTURED_MEMBER_LEXEME_NAMESPACES: readonly string[] = [
+  STRUCTURED_LEXEME_MEMBER_SURFACE,
+  STRUCTURED_LEXEME_MEMBER_EXACT_SURFACE,
+  STRUCTURED_LEXEME_MEMBER_MORPHOLOGY,
+];
+
+/** Whether an unprefixed document-vector lexeme is a member-level marker. */
+export const isStructuredMemberLexeme = (lexeme: string): boolean =>
+  STRUCTURED_MEMBER_LEXEME_NAMESPACES.includes(lexeme.slice(0, NAMESPACE_LENGTH));
+
+/**
  * Member-level form of a probe, for the document vectors: every lexeme takes its member namespace
  * and a phrase becomes the conjunction of its items. Same-position exclusions are dropped
  * because member-level lexemes carry no usable positions (one shared position in the short vector, none in the full vector).

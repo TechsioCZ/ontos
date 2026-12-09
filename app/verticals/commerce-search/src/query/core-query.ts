@@ -12,8 +12,12 @@ import type {
 import { Effect, Match, Schema } from 'effect';
 import type { DateTime } from 'effect';
 
-import { FacetAttributeDefinitionRefSchema, compareFacetDecimals, facetValueKey } from '../../shared/domain/facets.ts';
-import type { FacetDecimal, FacetValue } from '../../shared/domain/facets.ts';
+import {
+  FacetAttributeDefinitionRefSchema,
+  compareFacetDecimals,
+  facetValueKey,
+} from '@app/commerce-search-contracts/domain/facets';
+import type { FacetDecimal, FacetValue } from '@app/commerce-search-contracts/domain/facets';
 import type { ValidatedMerchandisingRuleSet } from '../configuration/merchandising/rules.ts';
 import type { EffectivePolicy } from '../configuration/policy/effective.ts';
 import { facetSelectionKeyText, lexicalTierOrder } from '../configuration/policy/schema.ts';
@@ -29,6 +33,7 @@ import {
 } from '../facets/model.ts';
 import type { DiscoveryFacetKey, DiscoveryFacetValue, DiscoveryFilter } from '../facets/model.ts';
 import { detectCodes } from './codes.ts';
+import { lexicalTokensFitCore } from './lexical-plan.ts';
 import type { LexicalPlan } from './lexical-plan.ts';
 import { rankAdjustments } from './merchandising.ts';
 import type { MerchandisingSelectorTerms } from './merchandising.ts';
@@ -339,16 +344,22 @@ const textEvidence = Effect.fn('CommerceSearch.coreTextEvidence')(function* text
   const query = intent.purpose === 'text' ? intent.query : undefined;
   const lexical =
     lexicalPlan.kind === 'lexical' ? { query: lexicalPlan.query, request: lexicalPlan.request } : undefined;
-  if (
-    lexical === undefined
-      ? query !== undefined && tokenizeLexicalText(query.trim()).length > 0
-      : lexical.query !== query?.trim()
-  ) {
-    return yield* invalidCoreQuery();
-  }
+  // Whole-input exact code eligibility is decided apart from lexical representability.
   const [probe, ...otherProbes] = group === 'PRODUCTS' && query !== undefined ? detectCodes(query) : [];
   const { compatibility } = memberPolicy(policy.options);
   const codes = probe === undefined ? undefined : { compatibility, probes: [probe, ...otherProbes] as const };
+  const consistent = Match.value(lexicalPlan).pipe(
+    Match.discriminatorsExhaustive('kind')({
+      lexical: (planned) => planned.query === query?.trim(),
+      'no-terms': () => query === undefined || tokenizeLexicalText(query.trim()).length === 0,
+      // A token Core cannot prepare leaves only the exact code probe of the whole input, never a cut token.
+      unrepresentable: () =>
+        query !== undefined && !lexicalTokensFitCore(tokenizeLexicalText(query.trim())) && codes !== undefined,
+    }),
+  );
+  if (!consistent) {
+    return yield* invalidCoreQuery();
+  }
   const hasTextEvidence = lexical !== undefined || codes !== undefined;
   if (intent.purpose === 'text' && !hasTextEvidence) {
     return yield* invalidCoreQuery();

@@ -21,6 +21,7 @@ import {
   CoreSearchDecimalSchema,
   CoreSearchModuleIdSchema,
   CoreSearchResourceTypeSchema,
+  coreSearchStableDigest,
   CoreSearchStructuredProfileSchema,
   canonicalCoreSearchDecimal,
 } from '../../src/search/structured/contracts.ts';
@@ -868,6 +869,10 @@ export const searchWorstCaseStaffColumns = (
   unitEpoch: unit.unitEpoch,
 });
 
+/** The registration fingerprint the fixture's decisions on one unit are taken under. */
+export const searchWorstCaseRegistrationFingerprint = (key: string): string =>
+  coreSearchStableDigest(['search-worst-case-registration', key]);
+
 /**
  * What decides one caller's visible staff population: each granted unit with the caller's legal
  * entities and list predicate, and the serving epoch of every indexed unit.
@@ -891,6 +896,7 @@ export const searchWorstCaseStaffVisibility = (
                 hiddenWeightClasses: [],
                 legalEntityIds: caller.legalEntityIds,
                 predicate,
+                registrationFingerprint: searchWorstCaseRegistrationFingerprint(unit),
                 tenantWide: false,
                 unit: identity,
               },

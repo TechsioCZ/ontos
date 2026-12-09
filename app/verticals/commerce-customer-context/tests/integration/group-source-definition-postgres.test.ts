@@ -6,7 +6,6 @@ import {
   runAction,
   makeActiveApplicationCompositionService,
 } from '@app/core-runtime';
-import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
 import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
 import { testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
@@ -25,7 +24,6 @@ import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 import { createCustomerGroupAction } from '../../src/actions/create-customer-group.action.ts';
 import { updateCustomerGroupAction } from '../../src/actions/update-customer-group.action.ts';
 import { customerGroupDefinitionSourceRead } from '../../src/api/customer-group-definition-source.read.ts';
-import { customerGroupStaffIndexUnit } from '../../src/search/customer-group.staff-index.ts';
 import type { CustomerGroupDefinitionSourceRequest } from '../../shared/apis/customer-group-definition-source.ts';
 import {
   commerceCustomerContextRelations,
@@ -87,9 +85,7 @@ it.live('commits and recovers source Group definitions through the registered ow
         }),
         (resource) => resource.close().pipe(Effect.orDie),
       );
-      const runtimeContext = yield* Layer.build(
-        Layer.merge(fixture.layer, CoreSearchStaffWritersLive(customerGroupStaffIndexUnit.writerModuleKey)),
-      );
+      const runtimeContext = yield* Layer.build(fixture.layer);
       const principal = { ...fixture.manager, legalEntityId: fixture.legalEntityId };
 
       // INTERNAL_CONTRACT only: these facts are not a claim about Symmy's current payload.

@@ -103,6 +103,7 @@ import {
   makeGatewayIssuerLayer,
   issuePrivacyDispatchGatewayContextAssertion,
 } from '../../api/auth/gateway-issuer.ts';
+import { loadGatewayDelegationAuthority } from '../../api/auth/gateway-delegation-authority.ts';
 import { admitPrivacyDispatch, readAdmittedPrivacyDispatch } from '../../api/auth/gateway-privacy-dispatch-evidence.ts';
 import { GatewayModuleBindingSchema } from '../../api/auth/gateway-delegation-policy.ts';
 import { parseGatewayIssuerConfig } from '../../api/auth/gateway-issuer-config.ts';
@@ -997,14 +998,22 @@ it.live('keeps native Privacy governance company authority separate from Symmy T
           buildMarker: 'symmy-integration-build',
           principalId: modulePrincipal.principalId,
         });
+        // A genuine mint of the Shell delegation authority never signs a reflected witness.
+        const authority = yield* loadGatewayDelegationAuthority.pipe(Effect.provide(services));
+        const mint = authority.mint({
+          exchangeId: 'c0000000-0000-4000-8000-000000000001',
+          expiresAtEpochSeconds: Math.floor(DateTime.toEpochMillis(snapshot.observedAt) / 1000) + 60,
+          requestFingerprint: 'c'.repeat(64),
+          sourceJti: 'c0000000-0000-4000-8000-000000000002',
+        });
         expect(
           Exit.isFailure(
             yield* Effect.exit(
-              issuePrivacyDispatchGatewayContextAssertion(reflectedClone, {
-                actor,
-                audience: 'symmy-integration',
-                compositionRevision: snapshot.composition.revision,
-              }).pipe(Effect.provide(signer)),
+              issuePrivacyDispatchGatewayContextAssertion(
+                reflectedClone,
+                { actor, audience: 'symmy-integration', compositionRevision: snapshot.composition.revision },
+                mint,
+              ).pipe(Effect.provide(signer)),
             ),
           ),
         ).toBe(true);

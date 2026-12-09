@@ -75,7 +75,11 @@ it('publishes the Guest and build classification wire shapes in Catalog OpenAPI'
         ...closed,
         properties: {
           channel: openApiLiteral('B2C'),
-          request: { ...closed, properties: { operation: openApiLiteral(fence) }, required: ['operation'] },
+          request: {
+            ...closed,
+            properties: { expectedBasis: { type: 'object' }, operation: openApiLiteral(fence) },
+            required: ['expectedBasis', 'operation'],
+          },
           storefrontAppId: stamp,
         },
         required: ['channel', 'request', 'storefrontAppId'],
@@ -90,7 +94,11 @@ it('publishes the Guest and build classification wire shapes in Catalog OpenAPI'
       })),
       {
         ...guestVerdict('OBSERVED'),
-        properties: { ...guestVerdict('OBSERVED').properties, classificationBasis: stamp },
+        properties: {
+          ...guestVerdict('OBSERVED').properties,
+          classificationBasis: stamp,
+          searchBasis: { enum: ['CURRENT', 'STALE'] },
+        },
       },
       guestVerdict(unavailable),
     ],

@@ -6,8 +6,7 @@ import type {
   ScopedRoutineInvocationError,
 } from '@app/core-runtime';
 import { OperationContextUnavailable } from '@app/core-runtime';
-import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
-import { Effect, Match, Schema } from 'effect';
+import { Effect, Schema } from 'effect';
 import type {
   AssociateStorefrontPayload,
   CreateMarketPayload,
@@ -25,8 +24,6 @@ import {
   reviseStorefrontAssociationRoutine,
   transitionMarketLifecycleRoutine,
 } from './scoped-routine.ts';
-import { indexMarketDefinition } from '../services/market-staff-index.service.ts';
-import type { MarketStaffIndexUnavailable } from '../services/market-staff-index.service.ts';
 
 const UuidSchema = Schema.String.check(Schema.isUUID());
 const DefinitionRevisionIdSchema = UuidSchema.pipe(
@@ -156,25 +153,15 @@ export interface MarketAdministrationPersistence {
   readonly associateStorefront: (
     input: AssociateCommand,
   ) => Effect.Effect<StorefrontAssociationPersistenceOutcome, MarketAdministrationPersistenceUnavailable>;
-  /** Indexes a created Market through the staff writers of this module in the same transaction. */
   readonly createMarket: (
     input: CreateCommand,
-  ) => Effect.Effect<
-    CreateMarketPersistenceOutcome,
-    MarketAdministrationPersistenceUnavailable,
-    CoreSearchStaffWriters
-  >;
+  ) => Effect.Effect<CreateMarketPersistenceOutcome, MarketAdministrationPersistenceUnavailable>;
   readonly removeStorefrontAssociation: (
     input: RemoveAssociationCommand,
   ) => Effect.Effect<StorefrontAssociationPersistenceOutcome, MarketAdministrationPersistenceUnavailable>;
-  /** Indexes a changed definition through the staff writers of this module in the same transaction. */
   readonly reviseMarketDefinition: (
     input: ReviseDefinitionCommand,
-  ) => Effect.Effect<
-    ReviseMarketDefinitionPersistenceOutcome,
-    MarketAdministrationPersistenceUnavailable,
-    CoreSearchStaffWriters
-  >;
+  ) => Effect.Effect<ReviseMarketDefinitionPersistenceOutcome, MarketAdministrationPersistenceUnavailable>;
   readonly reviseStorefrontAssociation: (
     input: ReviseAssociationCommand,
   ) => Effect.Effect<StorefrontAssociationPersistenceOutcome, MarketAdministrationPersistenceUnavailable>;
@@ -246,51 +233,6 @@ const marketAdministrationPersistenceForTransaction = (
       : Effect.fail(unavailable({ reason: 'The Market lifecycle scope is inconsistent' })),
 });
 
-/**
- * Indexes in the Market unit of the OntOS staff corpus every definition revision a command of this
- * business transaction committed: a created Market and a changed definition, each once. A replayed
- * create or an unchanged revision commits no new revision and writes nothing. A staff write that
- * fails fails the command, so the Market and its entry commit or roll back together.
- */
-const indexingMarketAdministration = (
-  persistence: MarketAdministrationPersistence,
-  index: (
-    marketId: string,
-    definitionRevisionId: string,
-  ) => Effect.Effect<unknown, MarketStaffIndexUnavailable, CoreSearchStaffWriters>,
-): MarketAdministrationPersistence => {
-  const indexed = (marketId: string, definitionRevisionId: string) =>
-    index(marketId, definitionRevisionId).pipe(Effect.mapError(unavailable));
-  return {
-    ...persistence,
-    createMarket: (input) =>
-      persistence.createMarket(input).pipe(
-        Effect.tap((outcome) =>
-          Match.value(outcome).pipe(
-            Match.tag('created', ({ definitionRevisionId }) => indexed(input.marketId, definitionRevisionId)),
-            Match.orElse(() => Effect.void),
-          ),
-        ),
-      ),
-    reviseMarketDefinition: (input) =>
-      persistence.reviseMarketDefinition(input).pipe(
-        Effect.tap((outcome) =>
-          Match.value(outcome).pipe(
-            Match.tag('revised', ({ changed, definitionRevisionId }) =>
-              changed ? indexed(input.marketRef.resourceId, definitionRevisionId) : Effect.void,
-            ),
-            Match.orElse(() => Effect.void),
-          ),
-        ),
-      ),
-  };
-};
-
-/**
- * The Market administration of one business transaction. A command that commits a new definition
- * revision indexes it through the Core staff writer of exactly this transaction; every other
- * command never asks for a staff writer.
- */
 export const marketAdministrationPersistenceForScope: ActionServiceFactory<MarketAdministrationPersistence> = (
   transaction,
   scope,
@@ -303,11 +245,5 @@ export const marketAdministrationPersistenceForScope: ActionServiceFactory<Marke
           reason: 'Market administration requires a trusted Legal Entity scope',
         }),
       )
-    : Effect.succeed(
-        indexingMarketAdministration(
-          marketAdministrationPersistenceForTransaction(transaction, { ...scope, legalEntityId }),
-          (marketId, definitionRevisionId) =>
-            indexMarketDefinition({ definitionRevisionId, marketId, scope, transaction }),
-        ),
-      );
+    : Effect.succeed(marketAdministrationPersistenceForTransaction(transaction, { ...scope, legalEntityId }));
 };

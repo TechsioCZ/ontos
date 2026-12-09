@@ -1,0 +1,149 @@
+name: Search Capacity
+
+# The DEV capacity job of the Core Search foundation (P-8 G-CAPACITY, F-7 T4): fixed scheduled attempts per request
+# class and worst-case cohort, 50 in flight, three windows, no retries, caches off, against the real Commerce Storefront
+# API edge and the real Shell staff entry. It is never triggered by a push or a pull request: a full-scale run needs the
+# owner's budget approval, and it measures whatever DEV is running, so it only starts by hand. `dry_run` (the default)
+# decodes the fixture manifest, builds the schedule and records the pins without sending a request.
+#
+# Secrets are referenced by name and only ever reach the run through environment variables or a 0600 file under
+# RUNNER_TEMP. The repository is public, so no step echoes one, and the report carries question identifiers, never
+# question text.
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Deployment to measure
+        type: choice
+        options:
+          - dev
+        default: dev
+      sha:
+        description: Commit DEV must be running (empty = the commit this run checks out)
+        type: string
+        default: ''
+      manifest:
+        description: Seeded fixture manifest, relative to app/
+        type: string
+        required: true
+      search_attempts:
+        description: Attempts per window for each of the five search classes
+        type: number
+        default: 1000
+      operator_attempts:
+        description: Attempts per window for the operator class (< 1 s)
+        type: number
+        default: 300
+      interleave_seed:
+        description: Seed of the fixed interleaving
+        type: number
+        default: 1599
+      timeout_ms:
+        description: Client timeout of one attempt; a timeout is a failure
+        type: number
+        default: 10000
+      window_gap_seconds:
+        description: Pause between the three windows
+        type: number
+        default: 60
+      dry_run:
+        description: Record the plan and pins only; send no request
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+    working-directory: app
+
+# One capacity run at a time against one deployment: two would measure each other.
+concurrency:
+  group: search-capacity-${{ inputs.target }}
+  cancel-in-progress: false
+
+jobs:
+  capacity:
+    name: Search capacity (${{ inputs.target }})
+    runs-on: ubuntu-latest
+    # The DEV account bundle lives in this environment beside the other DEV delivery secrets.
+    environment: sales-stable
+    timeout-minutes: 180
+    env:
+      # The one deployment the job may measure; a new target is a new option with its origin here.
+      ORIGIN: ${{ inputs.target == 'dev' && 'https://ontos.web-revolution.cz' || '' }}
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+        with:
+          egress-policy: audit
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Install the app workspace without lifecycle scripts
+        uses: ./.github/actions/install-app
+        with:
+          install-args: --ignore-scripts
+          mise-env: "false"
+
+      - name: Write the DEV account bundle
+        if: ${{ !inputs.dry_run }}
+        env:
+          DEV_ACCOUNTS: ${{ secrets.DEV_EXTRA_ACCOUNTS_JSON }}
+        run: |
+          umask 077
+          printf '%s' "$DEV_ACCOUNTS" > "$RUNNER_TEMP/search-capacity-accounts.json"
+
+      - name: Measure
+        id: measure
+        env:
+          INPUT_MANIFEST: ${{ inputs.manifest }}
+          INPUT_SHA: ${{ inputs.sha }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          SEARCH_ATTEMPTS: ${{ inputs.search_attempts }}
+          OPERATOR_ATTEMPTS: ${{ inputs.operator_attempts }}
+          INTERLEAVE_SEED: ${{ inputs.interleave_seed }}
+          TIMEOUT_MS: ${{ inputs.timeout_ms }}
+          WINDOW_GAP_SECONDS: ${{ inputs.window_gap_seconds }}
+          ONTOS_CAPACITY_STOREFRONT_CLIENT_ID: ${{ secrets.ONTOS_CAPACITY_STOREFRONT_CLIENT_ID }}
+          ONTOS_CAPACITY_STOREFRONT_API_KEY: ${{ secrets.ONTOS_CAPACITY_STOREFRONT_API_KEY }}
+        run: |
+          report_dir="$RUNNER_TEMP/search-capacity"
+          mkdir -p "$report_dir"
+          sha="${INPUT_SHA:-$GITHUB_SHA}"
+          flags=(
+            --manifest "$INPUT_MANIFEST"
+            --origin "$ORIGIN"
+            --sha "$sha"
+            --accounts "$RUNNER_TEMP/search-capacity-accounts.json"
+            --search-attempts "$SEARCH_ATTEMPTS"
+            --operator-attempts "$OPERATOR_ATTEMPTS"
+            --interleave-seed "$INTERLEAVE_SEED"
+            --timeout-ms "$TIMEOUT_MS"
+            --window-gap-seconds "$WINDOW_GAP_SECONDS"
+            --report "$report_dir/report.json"
+            --summary "$GITHUB_STEP_SUMMARY"
+          )
+          if [[ "$INPUT_DRY_RUN" == 'true' ]]; then
+            flags+=(--dry-run)
+          fi
+          mise exec -- node ./scripts/bench/search-foundation/run.mts "${flags[@]}"
+
+      - name: Remove the DEV account bundle
+        if: ${{ always() }}
+        run: rm -f "$RUNNER_TEMP/search-capacity-accounts.json"
+
+      - name: Upload the capacity report
+        if: ${{ always() && (steps.measure.outcome == 'success' || steps.measure.outcome == 'failure') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: search-capacity-${{ inputs.target }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/search-capacity/
+          if-no-files-found: warn
+          retention-days: 30

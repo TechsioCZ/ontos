@@ -29,7 +29,6 @@ import type {
   PartyPersistenceUnavailableError,
 } from '../../shared/domain/identity-contracts.ts';
 import { createEndContactPointPartyRegistryContactPointEndedV1OutboxMessage } from './end-contact-point.party-registry-contact-point-ended-v1.outbox-message.ts';
-import { partyStaffIndexForTransaction } from '../services/party-staff-index.service.ts';
 
 export { EndContactPointPayloadSchema } from '../../shared/actions/end-contact-point.ts';
 export type { EndContactPointPayload } from '../../shared/actions/end-contact-point.ts';
@@ -166,12 +165,11 @@ export const endContactPointAction = defineAction(
   },
   handleEndContactPoint,
   (transaction, scope) =>
-    Effect.map(partyStaffIndexForTransaction(transaction, scope), (indexParty): Services => ({
+    Effect.succeed<Services>({
       end: (command: EndContactPointCommand) =>
         requireAdmittedPartySourceReference(transaction, scope, command.sourceReference).pipe(
           Effect.andThen(endContactPointSourceRecord(transaction, scope, command)),
-          Effect.tap(({ contactPoint }) => indexParty(contactPoint.storedPartyRef.resourceId)),
           withPartyClientSourcePrivacyRequirement('party.registry.end-contact-point'),
         ),
-    })),
+    }),
 );

@@ -38,7 +38,7 @@ const basis = {
   inventoryEpoch: '12',
   locale: 'cs-CZ',
   nextBoundary: '2026-12-05T00:00:00.000000Z',
-  schemaVersion: '1',
+  schemaVersion: '1' as const,
   sourceEpoch: '48',
   tenantId,
 };
@@ -326,7 +326,7 @@ const candidate = (index: number, revision = classificationRevision, locale = ba
   locale,
   productRef: productRef(index),
   productValues: [],
-  title: { locale, revision: 5, text: 'Kladivo' },
+  title: { locale, revision: 5, text: 'Kladivo', uses: ['DISPLAY', 'MATCH'] },
   validUntil: { kind: 'UNBOUNDED' },
   variants: [],
   vector: {
@@ -550,10 +550,10 @@ it.effect('rejects excess fence fields through the public Guest HTTP client', ()
   Effect.gen(function* checkGuestFenceClient() {
     const payload = {
       channel: 'B2C',
-      request: { operation: 'OBSERVE_FENCE' },
+      request: { expectedBasis: basis, operation: 'OBSERVE_FENCE' },
       storefrontAppId: 'storefront',
     } as const;
-    const fenceAnswer = { classificationBasis, operation: 'OBSERVE_FENCE', status: 'OBSERVED' };
+    const fenceAnswer = { classificationBasis, operation: 'OBSERVE_FENCE', searchBasis: 'CURRENT', status: 'OBSERVED' };
     let includeRevision = false;
     let requests = 0;
     const httpClient = HttpClient.make((outgoing) => {
@@ -629,7 +629,11 @@ it.effect('decodes raw verdicts through the authorized generated clients', () =>
     const baseUrl = 'https://catalog.example/catalog-api';
     const credentials = ['Bearer fixture', 'classification-client-test', { baseUrl }] as const;
     const build = { _tag: 'OBSERVE_FENCE' } as const;
-    const guest = { channel: 'B2C', request: { operation: 'OBSERVE_FENCE' }, storefrontAppId: 'storefront' } as const;
+    const guest = {
+      channel: 'B2C',
+      request: { expectedBasis: basis, operation: 'OBSERVE_FENCE' },
+      storefrontAppId: 'storefront',
+    } as const;
     const buildVerdict = { _tag: 'UNAVAILABLE' };
     const guestVerdict = { operation: 'OBSERVE_FENCE', status: 'UNAVAILABLE' };
     yield* assertRaw(executeGuestProductClassificationWithAuthorization(guest, ...credentials), guestVerdict);

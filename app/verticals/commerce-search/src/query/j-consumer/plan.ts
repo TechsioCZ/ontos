@@ -10,7 +10,8 @@ import { Effect, Schema } from 'effect';
 
 import type { GroupLimitsSchema, SearchSort } from '../../configuration/policy/schema.ts';
 import type { DiscoveryIntent } from '../request.ts';
-import { DiscoveryIntentSchema, ListingRequestSchema, QUERY_PARSE_OPTIONS } from '../request.ts';
+import { DiscoveryIntentSchema, QUERY_PARSE_OPTIONS } from '../request.ts';
+import { StorefrontListingRequestSchema } from '@app/commerce-search-contracts/domain/storefront-search';
 import { deriveHardPredicates } from './intent.ts';
 import type { CommercePredicateAuthority } from './intent.ts';
 
@@ -20,11 +21,11 @@ const relevance = 'RELEVANCE';
 const ascending = new Set<SearchSort>(['TITLE_ASC', 'PRICE_ASC']);
 
 export const CommerceDiscoveryArgumentsSchema = Schema.Struct({
-  cursor: ListingRequestSchema.fields.cursor,
-  facets: ListingRequestSchema.fields.facets,
+  cursor: StorefrontListingRequestSchema.fields.cursor,
+  facets: StorefrontListingRequestSchema.fields.facets,
   kind: Schema.Literals(DiscoveryIntentSchema.members.map(({ fields }) => fields.kind.literal)),
-  languageTag: ListingRequestSchema.fields.languageTag,
-  query: ListingRequestSchema.fields.query,
+  languageTag: StorefrontListingRequestSchema.fields.languageTag,
+  query: StorefrontListingRequestSchema.fields.query,
 });
 type MutableDiscoveryArguments = {
   -readonly [

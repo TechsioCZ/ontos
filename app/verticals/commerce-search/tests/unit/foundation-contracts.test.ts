@@ -8,7 +8,7 @@ import {
   CommerceSearchCategoryIdentitySchema,
   CommerceSearchContentIdentitySchema,
   CommerceSearchProductIdentitySchema,
-} from '../../shared/domain/identity.ts';
+} from '@app/commerce-search-contracts/domain/identity';
 import { CommerceSearchSourceRevisionSchema } from '../../shared/domain/owner-evidence.ts';
 import { storefrontProductSearchOperation } from '@app/commerce-search-contracts/storefront-product-search';
 import { storefrontSearchSuggestionsOperation } from '@app/commerce-search-contracts/storefront-search-suggestions';
@@ -422,7 +422,7 @@ describe('truthful public outcomes', () => {
 });
 
 describe('storefront read calls', () => {
-  it('declares exactly the Guest, coverage and currentness calls of the discovery pipeline', () => {
+  it('declares exactly the Guest and combined coverage calls of the discovery pipeline', () => {
     for (const [read, entrypointKey] of [
       [storefrontProductSearchRead, 'commerce.search.api.storefront-product-search'],
       [storefrontSearchRead, 'commerce.search.api.storefront-search'],
@@ -430,7 +430,7 @@ describe('storefront read calls', () => {
     ] as const) {
       const calls = getReadCalls(read);
       expect(read.descriptor.entrypoint.entrypointKey).toBe(entrypointKey);
-      expect(Object.keys(calls)).toEqual(['coverage', 'currentness', 'guest']);
+      expect(Object.keys(calls)).toEqual(['coverage', 'guest']);
       expect(calls).toEqual(discoveryQueryCalls(entrypointKey));
     }
   });

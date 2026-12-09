@@ -13,9 +13,12 @@ import type { ScopedRoutineSqlExecution } from '../../src/db/scoped-routine.ts';
 import type { CoreTransaction } from '../../src/db/types.ts';
 import type { OperationalScope } from '../../src/operations/context.ts';
 import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
+import { AccessDeclarationSchema } from '../../src/authorization/access-declaration.ts';
 import {
   coreSearchDocumentOccurrences,
   CoreSearchStaffEntryWriteColumnsSchema,
+  coreSearchStaffRegistrationFingerprint,
+  coreSearchStaffUnitKey,
   joinCoreSearchSlots,
 } from '../../src/search/foundation/contracts.ts';
 import type {
@@ -35,7 +38,7 @@ import {
   CoreSearchProjectionInvalid,
   CoreSearchProjectionUnavailable,
 } from '../../src/search/projection.ts';
-import type { CoreSearchStructuredBinding } from '../../src/search/projection.ts';
+import type { CoreSearchProjectionUnavailableError, CoreSearchStructuredBinding } from '../../src/search/projection.ts';
 import {
   buildStructuredIndexDocument,
   structuredDocumentValueKeys,
@@ -43,6 +46,7 @@ import {
 } from '../../src/search/structured/build.ts';
 import {
   compareCoreSearchText,
+  CORE_SEARCH_TIER_MECHANISMS,
   CoreSearchProjectionUnitSchema,
   coreSearchStableJson,
   CoreSearchStructuredDocumentSchema,
@@ -57,7 +61,10 @@ import type {
   CoreSearchStructuredProfileInput,
 } from '../../src/search/structured/contracts.ts';
 import { makeInMemoryCoreSearchStaffCorpus } from '../../src/search/structured/in-memory.ts';
-import { makePostgresCoreSearchStaffCorpus } from '../../src/search/structured/live.ts';
+import {
+  makePostgresCoreSearchStaffCorpus,
+  makePostgresCoreSearchStaffEpochRetirement,
+} from '../../src/search/structured/live.ts';
 import {
   STRUCTURED_MAX_CODES,
   STRUCTURED_MAX_MEMBERS,
@@ -75,7 +82,6 @@ import {
   structuredDocumentRows,
   structuredStaffEntryJson,
 } from '../../src/search/structured/sql/write.ts';
-import { typoIndexKeys } from '../../src/search/structured/typo.ts';
 import { registerTestGatewayScopeGrant } from '../../src/testing/gateway-scope-grant.ts';
 import { makeTestDatabaseFromClient, makeTestPgClient } from '../support/database.ts';
 
@@ -332,6 +338,38 @@ const makeWriteStorage = Effect.gen(function* writeStorage() {
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 
 /**
+ * The indexed registration of `unit` with company scope `legalEntityScope`: its title, label and
+ * body fields, listed under the unit's own LIST read with no field gate.
+ */
+const scopedRegistration = (
+  unit: StaffUnit,
+  legalEntityScope: CoreSearchStaffLegalEntityScope,
+): CoreSearchStaffUnitRegistration => ({
+  declaration: {
+    dimensions: legalEntityScope === 'forbidden' ? ['record-key'] : ['legal-entity', 'record-key'],
+    exactLookup: false,
+    fieldGrantsInexpressible: false,
+    legalEntityScope,
+    searchable: true,
+  },
+  fields: { body: [BODY], identifiers: [], secondary: [LABEL], title: TITLE },
+  listRead: {
+    accessDeclaration: Schema.decodeSync(AccessDeclarationSchema)({
+      key: `${unit.resourceType}.staff.list`,
+      kind: 'read',
+      modes: ['run'],
+      placement: { group: 'staff-write', level: 'basic' },
+      risk: 'routine',
+      selectors: [],
+    }),
+    accessFieldGroups: [],
+    fieldGates: [TITLE, LABEL, BODY].map((field) => ({ field, gates: [] })),
+    readKey: `${unit.resourceType}.staff.list`,
+  },
+  unit,
+});
+
+/**
  * A staff scope of its own generation pinned to `pinned`, with the given units, epochs and company
  * scopes (`required` unless named).
  */
@@ -362,8 +400,8 @@ const createStaffScope = Effect.fn('SearchStructuredWriteTest.createStaffScope')
       admin.unsafe(
         `insert into core.search_structured_units
            (tenant_id, scope_id, source_module_key, source_resource_type, writer_module_key, serving_epoch, building_epoch,
-            profile_fingerprint, legal_entity_scope)
-         values ($1, $2::bigint, $3, $4, $5, $6::bigint, $7::bigint, $8, $9)`,
+            profile_fingerprint, generation_key, registration_fingerprint, legal_entity_scope)
+         values ($1, $2::bigint, $3, $4, $5, $6::bigint, $7::bigint, $8, $9, $10, $11)`,
         [
           tenantA,
           scopeId,
@@ -373,6 +411,11 @@ const createStaffScope = Effect.fn('SearchStructuredWriteTest.createStaffScope')
           serving,
           building,
           pinned.fingerprint,
+          generation,
+          coreSearchStaffRegistrationFingerprint(
+            scopedRegistration(unit, legalEntityScope ?? 'required'),
+            pinned.fingerprint,
+          ),
           legalEntityScope ?? 'required',
         ],
       ),
@@ -404,6 +447,30 @@ interface OwnerTransaction {
   readonly grantLegalEntityId?: string;
 }
 
+/**
+ * The registration fingerprint of every unit of a scope, by unit key, read as the table owner: the
+ * trusted deployment of a writer built from the registrations Core provisioned.
+ */
+const registeredFingerprints = (scopeId: string) =>
+  Effect.gen(function* registeredFingerprintsEffect() {
+    const { admin } = yield* WriteStorage;
+    const rows = yield* admin.unsafe<{
+      fingerprint: string;
+      moduleId: string;
+      resourceType: string;
+      writerModuleKey: string;
+    }>(
+      `select source_module_key as "moduleId", source_resource_type as "resourceType",
+              writer_module_key as "writerModuleKey", registration_fingerprint as fingerprint
+         from core.search_structured_units where scope_id = $1::bigint`,
+      [scopeId],
+    );
+    const fingerprints: ReadonlyMap<string, string> = new Map(
+      rows.map(({ fingerprint, ...unit }) => [coreSearchStaffUnitKey(unit), fingerprint]),
+    );
+    return fingerprints;
+  });
+
 /** The scoped routine executor of an owner transaction whose established scope is `scope`. */
 const ownerExecutor = (transaction: CoreTransaction, scope: OperationalScope) => {
   const routineScope =
@@ -421,6 +488,8 @@ const ownerExecutor = (transaction: CoreTransaction, scope: OperationalScope) =>
 const inOwnerTransaction = <A, E, R = never>(
   deployment: {
     readonly binding: CoreSearchStructuredBinding;
+    /** The registration fingerprints the writer is deployed with; the scope's registered ones unless named. */
+    readonly registrationFingerprints?: ReadonlyMap<string, string>;
     readonly scopeId: typeof CoreSearchStructuredScopeIdSchema.Type;
     readonly writerModuleKey?: string;
   },
@@ -442,6 +511,8 @@ const inOwnerTransaction = <A, E, R = never>(
     );
     const database = yield* makeTestDatabaseFromClient(party, coreRelations);
     const executorScope = options.executorScope ?? tenantWide;
+    const registrationFingerprints =
+      deployment.registrationFingerprints ?? (yield* registeredFingerprints(deployment.scopeId));
     return yield* database.transaction((transaction) =>
       Effect.gen(function* businessTransaction() {
         yield* transaction.execute(
@@ -452,6 +523,7 @@ const inOwnerTransaction = <A, E, R = never>(
         const writer = yield* makeCoreSearchStaffWriter({
           binding: deployment.binding,
           executor,
+          registrationFingerprints,
           scopeId: deployment.scopeId,
           writerModuleKey: deployment.writerModuleKey ?? PARTY,
         });
@@ -629,7 +701,10 @@ const throughWriters = (entry: CoreSearchStaffEntryWriteInput) =>
           sql`select established_tenant_id from trust.establish_gateway_scope(${Redacted.value(grant.assertion)})`,
           'objects',
         );
-        const writers = yield* makeCoreSearchStaffWriters(PARTY);
+        const writers = yield* makeCoreSearchStaffWriters({
+          registrations: [scopedRegistration(partyUnit, 'forbidden')],
+          writerModuleKey: PARTY,
+        });
         const writer = yield* writers.forTransaction(ownerExecutor(transaction, tenantWide));
         return yield* writer.write(entry, tenantWide);
       }),
@@ -637,14 +712,20 @@ const throughWriters = (entry: CoreSearchStaffEntryWriteInput) =>
   });
 
 /** An upsert of `unit` without a legal entity: a record without a company. */
-const withoutCompanyOf = (unit: StaffUnit, resourceId: string, title: string): CoreSearchStaffEntryWriteInput => ({
+const withoutCompanyOf = (
+  unit: StaffUnit,
+  resourceId: string,
+  title: string,
+  structured: CoreSearchStructuredDocumentInput = small(title),
+): CoreSearchStaffEntryWriteInput => ({
   columns: { listAccess: { recordKey: resourceId, teamIds: [] }, unit },
   kind: 'upsert',
   resourceId,
-  structured: small(title),
+  structured,
   title,
   version: '1',
 });
+
 /** An upsert of `unit` in `legalEntityId`. */
 const inCompanyOf = (
   unit: StaffUnit,
@@ -659,29 +740,28 @@ const inCompanyOf = (
   title,
   version: '1',
 });
-/** A LIST decision of `unit` admitting every row: per company (`legalEntityIds`) or tenant-wide. */
+/**
+ * A LIST decision of `unit` admitting every row: per company (`legalEntityIds`) or tenant-wide,
+ * taken under the registration of `unit` with company scope `legalEntityScope` (or under the
+ * registration fingerprint `registrationFingerprint` when named).
+ */
 const admission = (
   unit: StaffUnit,
-  coverage: { readonly legalEntityIds?: readonly string[]; readonly tenantWide?: boolean },
+  coverage: {
+    readonly legalEntityIds?: readonly string[];
+    readonly legalEntityScope: CoreSearchStaffLegalEntityScope;
+    readonly registrationFingerprint?: string;
+    readonly tenantWide?: boolean;
+  },
 ): CoreSearchStaffAuthorizedUnit => ({
   hiddenTitle: false,
   hiddenWeightClasses: [],
   legalEntityIds: coverage.legalEntityIds ?? [],
   predicate: { groups: [] },
+  registrationFingerprint:
+    coverage.registrationFingerprint ??
+    coreSearchStaffRegistrationFingerprint(scopedRegistration(unit, coverage.legalEntityScope), binding.fingerprint),
   tenantWide: coverage.tenantWide ?? false,
-  unit,
-});
-const scopedRegistration = (
-  unit: StaffUnit,
-  legalEntityScope: CoreSearchStaffLegalEntityScope,
-): CoreSearchStaffUnitRegistration => ({
-  declaration: {
-    dimensions: legalEntityScope === 'forbidden' ? ['record-key'] : ['legal-entity', 'record-key'],
-    exactLookup: false,
-    fieldGrantsInexpressible: false,
-    legalEntityScope,
-    searchable: true,
-  },
   unit,
 });
 const STAFF_GENERATION = 'staff-visibility-differential';
@@ -723,11 +803,202 @@ const staffRequest = (query?: string): CoreSearchStructuredPageRequestInput => {
         },
       };
 };
+/* Value summaries: every path shape the summary model distinguishes -------------------------------- */
+
+const KG_M2 = 'kg/m²';
+type SummaryMember = CoreSearchStructuredDocumentInput['members'][number];
+type SummaryFacet = CoreSearchStructuredDocumentInput['facets'][number];
+const termFacet = (facet: string, first: string, ...rest: readonly string[]): SummaryFacet => ({
+  facet,
+  values: [{ kind: 'term', value: first }, ...rest.map((value) => ({ kind: 'term' as const, value }))],
+});
+const weightFacet = (value: string): SummaryFacet => ({
+  facet: 'weight',
+  values: [{ kind: 'number', unit: KG_M2, value }],
+});
+const priceOf = (value: string | null) => ({
+  key: 'price',
+  value: value === null ? { kind: 'unknown' as const } : { kind: 'known' as const, value },
+});
+const summaryMember = (key: string, facets: SummaryMember['facets'], price: string | null): SummaryMember => ({
+  facets,
+  fields: [],
+  key,
+  metrics: [priceOf(price)],
+});
+const summaryDocument = (
+  members: readonly SummaryMember[],
+  facets: CoreSearchStructuredDocumentInput['facets'] = [],
+  metrics: CoreSearchStructuredDocumentInput['metrics'] = [],
+): CoreSearchStructuredDocumentInput => ({
+  codes: [],
+  facets,
+  fields: [{ role: TITLE, source: source('summary-title'), text: 'Souhrn' }],
+  members: [...members],
+  metrics,
+});
+const commonCategories = Array.from({ length: 69 }, (_, index) => `c${index + 1}`);
+/** Uniform, varying, inherited, memberless, absent, partial and multi-segment common values. */
+const summaryEntries: readonly (readonly [string, CoreSearchStructuredDocumentInput])[] = [
+  [
+    'uniform',
+    summaryDocument([
+      summaryMember('u-1', [termFacet('color', 'red'), termFacet('size', 'm'), weightFacet('1.5')], '100'),
+      summaryMember('u-2', [termFacet('color', 'red'), termFacet('size', 'm'), weightFacet('1.5')], '200'),
+    ]),
+  ],
+  [
+    'varying',
+    summaryDocument([
+      summaryMember('v-1', [termFacet('color', 'red'), weightFacet('1.5')], '100'),
+      summaryMember('v-2', [termFacet('color', 'blue'), weightFacet('3')], null),
+    ]),
+  ],
+  [
+    'inherited',
+    summaryDocument(
+      [summaryMember('i-1', [termFacet('size', 'm')], '80'), summaryMember('i-2', [termFacet('size', 'l')], '90')],
+      [termFacet('color', 'red')],
+    ),
+  ],
+  ['memberless', summaryDocument([], [termFacet('color', 'blue'), weightFacet('2.5')], [priceOf('50')])],
+  ['absent', summaryDocument([], [], [priceOf(null)])],
+  [
+    'partial',
+    summaryDocument([summaryMember('p-1', [termFacet('color', 'red')], '70'), summaryMember('p-2', [], '75')]),
+  ],
+  [
+    'wide-common',
+    summaryDocument([
+      summaryMember('w-1', [termFacet('category', 'c0', ...commonCategories)], '300'),
+      summaryMember('w-2', [termFacet('category', 'c0', ...commonCategories)], '300'),
+    ]),
+  ],
+];
+const summaryRequestOf = (
+  overrides: Partial<CoreSearchStructuredPageRequestInput>,
+): CoreSearchStructuredPageRequestInput => ({
+  binding: 'staff-summary',
+  counts: [
+    { facet: 'color', kind: 'terms', limit: 10 },
+    { buckets: ['2'], facet: 'weight', kind: 'range', unit: KG_M2 },
+    { buckets: ['100'], kind: 'metric-range', members: 'all', metric: 'price' },
+  ],
+  filters: [],
+  // Matched members make every page read its details statement too.
+  include: { matchedMembers: 5, total: true },
+  order: { direction: 'asc', kind: 'name' },
+  pageSize: 100,
+  profileFingerprint: binding.fingerprint,
+  unit: staffCorpusInput,
+  ...overrides,
+});
+const summaryRequests: readonly CoreSearchStructuredPageRequestInput[] = [
+  summaryRequestOf({ filters: [{ facet: 'color', kind: 'terms', values: ['red'] }] }),
+  summaryRequestOf({}),
+  summaryRequestOf({
+    filters: [
+      { facet: 'color', kind: 'terms', values: ['red'] },
+      { facet: 'size', kind: 'terms', values: ['m'] },
+    ],
+  }),
+  summaryRequestOf({
+    filters: [{ facet: 'weight', kind: 'range', min: { inclusive: true, value: '2' }, unit: KG_M2 }],
+  }),
+  // A unit no entry carries is an unallocated pair: nothing matches, nothing is counted.
+  summaryRequestOf({ filters: [{ facet: 'weight', kind: 'range', min: { inclusive: true, value: '0' }, unit: 'g' }] }),
+  summaryRequestOf({ filters: [{ facet: 'category', kind: 'terms', values: ['c65'] }] }),
+  summaryRequestOf({ order: { direction: 'asc', kind: 'metric', members: 'all', metric: 'price' } }),
+  summaryRequestOf({ order: { direction: 'desc', kind: 'metric', members: 'all', metric: 'price' } }),
+  summaryRequestOf({
+    filters: [{ facet: 'color', kind: 'terms', values: ['red'] }],
+    order: { direction: 'asc', kind: 'metric', members: 'matching', metric: 'price' },
+  }),
+  summaryRequestOf({
+    filters: [{ kind: 'metric-range', max: { inclusive: true, value: '100' }, members: 'all', metric: 'price' }],
+  }),
+];
+
 /** What a caller learns from a page: its hits in order and the exact total. */
 const answerOf = (page: CoreSearchStructuredPage) => ({
   hits: page.hits.map(({ document }) => `${document.ref.resourceType}/${document.ref.resourceId}:${document.title}`),
   total: page.total,
 });
+/** What a caller learns from a page with counts: its hits, the exact total and every count. */
+const answerWithCounts = (page: CoreSearchStructuredPage) => ({
+  ...answerOf(page),
+  counts: page.counts,
+  members: page.hits.map(({ matchedMembers }) => matchedMembers),
+});
+
+/** Titles sharing 128-character prefixes, duplicates, a supplementary-plane run and a long BMP run. */
+const pagingPrefix = 'a'.repeat(140);
+const pagingTitles = [
+  `${pagingPrefix} b`,
+  `${pagingPrefix} a`,
+  `${pagingPrefix} \u00C1`,
+  `${'a'.repeat(127)}\u{1D49C} z`,
+  `${'a'.repeat(127)}\u{1D49C} y`,
+  '\uFDFA'.repeat(300),
+  `${pagingPrefix} a`,
+  '\u{1F600}'.repeat(80),
+  `${'\u{1F600}'.repeat(80)} b`,
+];
+const pagingResourceIds = ['\u754C'.repeat(281), 'r-2', 'r-3', 'r-4', 'r-5', 'r-6', 'r-1', 'r-8', 'r-7'];
+/** A relevance read of `query`, as one token or one phrase slot. */
+const relevanceRequest = (query: string, kind: 'phrase' | 'token'): CoreSearchStructuredPageRequestInput => {
+  const base = staffRequest(query);
+  const lexical = base.lexical ?? expect.fail('a lexical read');
+  return {
+    ...base,
+    lexical: {
+      ...lexical,
+      request: { ...lexical.request, slots: [{ alternatives: [{ kind, text: query }], id: 'slot-0' }] },
+    },
+    order: {
+      adjustments: [],
+      classWeights: { A: 1000, B: 300, C: 100, D: 10 },
+      kind: 'relevance',
+      priorities: CORE_SEARCH_TIER_MECHANISMS,
+    },
+  };
+};
+/** Label, title and body words of the wide entry, and a phrase across two members. */
+const wideRequests: readonly CoreSearchStructuredPageRequestInput[] = [
+  relevanceRequest('stitek', 'token'),
+  relevanceRequest(word(0), 'token'),
+  relevanceRequest(word(8 * 1700 - 1), 'token'),
+  relevanceRequest(`${word(8)} stitek`, 'phrase'),
+  relevanceRequest(`stitek ${word(9)}`, 'phrase'),
+];
+/** A name browse of two hits per page in `direction`. */
+const browse = (direction: 'asc' | 'desc'): CoreSearchStructuredPageRequestInput => ({
+  ...staffRequest(),
+  order: { direction, kind: 'name' },
+  pageSize: 2,
+});
+type StaffPage = CoreSearchStructuredPage & { readonly next?: CoreSearchStructuredPageRequestInput['after'] };
+/** Every hit of a browse, page after page along the continuation, as `answerOf` lists them. */
+const pagesOf = <E>(
+  read: (after: CoreSearchStructuredPageRequestInput['after']) => Effect.Effect<StaffPage, E>,
+  after?: CoreSearchStructuredPageRequestInput['after'],
+): Effect.Effect<readonly string[], E> =>
+  read(after).pipe(
+    Effect.flatMap((page) => {
+      const { hits } = answerOf(page);
+      return page.next === undefined
+        ? Effect.succeed(hits)
+        : pagesOf(read, page.next).pipe(Effect.map((rest) => [...hits, ...rest]));
+    }),
+  );
+
+/** The backfill of `party-1` and `party-2` at `version` into the building epoch `rebuildEpoch`. */
+const backfillAll = (writer: CoreSearchStaffWriterService, rebuildEpoch: string, version: string) =>
+  Effect.forEach(
+    ['party-1', 'party-2'],
+    (resourceId) => writer.write({ ...upsertOf(resourceId, version, small(resourceId)), rebuildEpoch }, tenantWide),
+    { concurrency: 1, discard: true },
+  );
 
 it.layer(writeStorageLayer, { excludeTestServices: true, timeout: '300 seconds' })(
   'the structured staff write path on PostgreSQL',
@@ -807,7 +1078,7 @@ it.layer(writeStorageLayer, { excludeTestServices: true, timeout: '300 seconds' 
           fingerprint: logical.fingerprint,
           rows,
           scopeId,
-          typoTerms: logical.typoTerms.map((term) => ({ deleteKeys: typoIndexKeys(scopeId, term), term })),
+          typoTerms: logical.typoTerms,
         });
         expect({
           codes: yield* differingCodes(
@@ -995,7 +1266,8 @@ it.layer(writeStorageLayer, { excludeTestServices: true, timeout: '300 seconds' 
         const begun = yield* inOwnerTransaction({ binding, scopeId }, (writer) =>
           writer.changeEpoch({ kind: 'begin', unit: partyUnit }, tenantWide),
         );
-        expect(begun).toEqual({ buildingEpoch: '1', servingEpoch: '0' });
+        // An opaque token from the Core epoch sequence: the caller uses it, never computes one.
+        expect(begun).toEqual({ buildingEpoch: expect.stringMatching(/^[1-9]\d*$/u), servingEpoch: '0' });
         const rebuildEpoch = begun.buildingEpoch ?? expect.fail('begin opens a building epoch');
         const backfilled = yield* inOwnerTransaction({ binding, scopeId }, (writer) =>
           writer.write({ ...upsertOf('party-b', '1', small('Zpětně')), rebuildEpoch }, tenantWide),
@@ -1007,9 +1279,32 @@ it.layer(writeStorageLayer, { excludeTestServices: true, timeout: '300 seconds' 
             tenantWide,
           ),
         );
-        expect(flipped).toEqual({ servingEpoch: '1' });
-        expect(yield* liveEntries(scopeId, 'party-b')).toEqual([expect.objectContaining({ unitEpoch: '1' })]);
+        expect(flipped).toEqual({ servingEpoch: rebuildEpoch });
+        expect(yield* liveEntries(scopeId, 'party-b')).toEqual([expect.objectContaining({ unitEpoch: rebuildEpoch })]);
         expect(yield* scopeRows(other)).toEqual(otherBefore);
+        // A writer deployed with another registration of the unit writes, backfills and flips nothing.
+        const before = yield* scopeRows(scopeId);
+        const otherRegistration = new Map([
+          [
+            coreSearchStaffUnitKey(partyUnit),
+            coreSearchStaffRegistrationFingerprint(scopedRegistration(partyUnit, 'optional'), binding.fingerprint),
+          ],
+        ]);
+        const staleDeployment = { binding, registrationFingerprints: otherRegistration, scopeId };
+        const stale = [
+          yield* Effect.flip(
+            inOwnerTransaction(staleDeployment, (writer) =>
+              writer.write(upsertOf('party-s', '1', small('Stará')), tenantWide),
+            ),
+          ),
+          yield* Effect.flip(
+            inOwnerTransaction(staleDeployment, (writer) =>
+              writer.changeEpoch({ kind: 'begin', unit: partyUnit }, tenantWide),
+            ),
+          ),
+        ];
+        expect(stale.every(isNotProvisioned)).toBe(true);
+        expect(yield* scopeRows(scopeId)).toEqual(before);
       }),
     );
 
@@ -1090,6 +1385,84 @@ it.layer(writeStorageLayer, { excludeTestServices: true, timeout: '300 seconds' 
         expect(yield* order('desc')).toEqual(logical.toReversed());
       }),
     );
+    suite.effect('dead staff epochs drain in bounded batches after an interruption; serving and building stay', () =>
+      Effect.gen(function* epochRetirement() {
+        const { admin } = yield* WriteStorage;
+        const scopeId = yield* createStaffScope(binding, [{ building: null, serving: '0', unit: partyUnit }]);
+        const owner = <A, E>(body: (writer: CoreSearchStaffWriterService) => Effect.Effect<A, E>) =>
+          inOwnerTransaction({ binding, scopeId }, body);
+        const begin = owner((writer) => writer.changeEpoch({ kind: 'begin', unit: partyUnit }, tenantWide)).pipe(
+          Effect.map(({ buildingEpoch }) => buildingEpoch ?? expect.fail('begin opens a building epoch')),
+        );
+        const backfill = (rebuildEpoch: string, version: string) =>
+          owner((writer) => backfillAll(writer, rebuildEpoch, version));
+        const flip = (expectedEpoch: string, nextEpoch: string) =>
+          owner((writer) =>
+            writer.changeEpoch({ expectedEpoch, kind: 'flip', nextEpoch, unit: partyUnit }, tenantWide),
+          );
+        // Epoch 1 serves; epoch 2 is abandoned by the next begin; epoch 3 serves after the second flip,
+        // then party-2 is tombstoned (its old copy in epoch 1 is dead); epoch 4 stays open.
+        const first = yield* begin;
+        yield* backfill(first, '1');
+        yield* flip('0', first);
+        const abandoned = yield* begin;
+        yield* backfill(abandoned, '1');
+        const third = yield* begin;
+        yield* backfill(third, '1');
+        yield* flip(first, third);
+        yield* owner((writer) => writer.write(tombstoneOf('party-2', '3'), tenantWide));
+        const building = yield* begin;
+        yield* owner((writer) => writer.write(upsertOf('party-1', '4', small('party-1 renamed')), tenantWide));
+        /** Ledger records, entries and member rows per epoch, as the table owner sees them. */
+        const perEpoch = admin.unsafe<{ entries: number; epoch: string; ledger: number; members: number }>(
+          `select l.unit_epoch::text as epoch, count(*)::integer as ledger, count(e.entry_id)::integer as entries,
+                  coalesce(sum((select count(*) from core.search_structured_members m where m.entry_id = e.entry_id)), 0)::integer
+                    as members
+             from core.search_structured_staff_versions l
+             left join core.search_structured_entries e on e.entry_id = l.entry_id
+            where l.scope_id = $1::bigint group by l.unit_epoch order by l.unit_epoch`,
+          [scopeId],
+        );
+        const before = yield* perEpoch;
+        expect(before.map(({ epoch, ledger }) => [epoch, ledger])).toEqual([
+          [first, 2],
+          [abandoned, 2],
+          [third, 2],
+          [building, 1],
+        ]);
+        const retirement = makePostgresCoreSearchStaffEpochRetirement({
+          executor: yield* makeTestDatabaseFromClient(admin, coreRelations),
+        });
+        expect(yield* retirement.pendingScopes(tenantA)).toContain(scopeId);
+        // One batch of one ledger record, then the cleanup is interrupted.
+        const batch = yield* retirement.retire({ maxRows: 1, scopeId, tenantId: tenantA });
+        expect(batch).toEqual({ deletedLedgerRows: 1, done: false });
+        // The interrupted cleanup is rediscovered from the ledger and drained batch by batch.
+        expect(yield* retirement.pendingScopes(tenantA)).toContain(scopeId);
+        const drain = (
+          deleted: number,
+        ): Effect.Effect<number, CoreSearchProjectionInvalid | CoreSearchProjectionUnavailableError> =>
+          retirement
+            .retire({ maxRows: 1, scopeId, tenantId: tenantA })
+            .pipe(
+              Effect.flatMap((next) =>
+                next.done ? Effect.succeed(deleted + next.deletedLedgerRows) : drain(deleted + next.deletedLedgerRows),
+              ),
+            );
+        expect(yield* drain(0)).toBe(3);
+        expect(yield* retirement.pendingScopes(tenantA)).not.toContain(scopeId);
+        // Only the dead epochs are gone, with their entries and child rows; serving and building are untouched.
+        const after = yield* perEpoch;
+        expect(after).toEqual(before.filter(({ epoch }) => epoch === third || epoch === building));
+        const [orphans] = yield* admin.unsafe<{ orphans: number }>(
+          `select count(*)::integer as orphans from core.search_structured_entries e
+            where e.scope_id = $1::bigint and e.unit_epoch <> all($2::bigint[])`,
+          [scopeId, [third, building]],
+        );
+        expect(orphans).toEqual({ orphans: 0 });
+      }),
+    );
+
     suite.effect('a unit company scope decides the legal entity of its entries; an unprovisioned unit is refused', () =>
       Effect.gen(function* companyScopes() {
         const scopeId = yield* createStaffScope(binding, [
@@ -1172,12 +1545,12 @@ it.layer(writeStorageLayer, { excludeTestServices: true, timeout: '300 seconds' 
           const { admin } = yield* WriteStorage;
           const database = yield* makeTestDatabaseFromClient(admin, coreRelations);
           const blocked: CoreSearchStaffUnitRegistration = {
+            ...scopedRegistration(contactUnit, 'required'),
             declaration: { ...scopedRegistration(contactUnit, 'required').declaration, dimensions: ['region'] },
-            unit: contactUnit,
           };
           const provision = (registrations: readonly CoreSearchStaffUnitRegistration[]) =>
             database.transaction((transaction) =>
-              provisionOntosSearchStaffCorpus(transaction, { registrations, tenantId: tenantB }),
+              provisionOntosSearchStaffCorpus(transaction, { moduleKey: PARTY, registrations, tenantId: tenantB }),
             );
           const units = admin.unsafe<{ legalEntityScope: string; resourceType: string; unitId: number }>(
             `select u.source_resource_type as "resourceType", u.legal_entity_scope as "legalEntityScope", u.unit_id as "unitId"
@@ -1291,19 +1664,37 @@ it.layer(writeStorageLayer, { excludeTestServices: true, timeout: '300 seconds' 
         );
         // The party unit is admitted tenant-wide, the counterparty unit in company A only, the contact
         // unit tenant-wide and in company A.
+        const forbidden = 'forbidden' as const;
+        const optional = 'optional' as const;
         const mixed: CoreSearchStaffAuthorization = {
           units: [
-            admission(partyUnit, { tenantWide: true }),
-            admission(counterpartyUnit, { legalEntityIds: [entityA] }),
-            admission(contactUnit, { tenantWide: true }),
-            admission(contactUnit, { legalEntityIds: [entityA, entityB] }),
+            admission(partyUnit, { legalEntityScope: forbidden, tenantWide: true }),
+            admission(counterpartyUnit, { legalEntityIds: [entityA], legalEntityScope: 'required' }),
+            admission(contactUnit, { legalEntityScope: optional, tenantWide: true }),
+            admission(contactUnit, { legalEntityIds: [entityA, entityB], legalEntityScope: optional }),
           ],
         };
         // A company decision of the party unit never admits its entries without a company.
         const companyOnly: CoreSearchStaffAuthorization = {
           units: [
-            admission(partyUnit, { legalEntityIds: [entityA] }),
-            admission(contactUnit, { legalEntityIds: [entityA] }),
+            admission(partyUnit, { legalEntityIds: [entityA], legalEntityScope: forbidden }),
+            admission(contactUnit, { legalEntityIds: [entityA], legalEntityScope: optional }),
+          ],
+        };
+        // A decision taken under an earlier registration of the contact unit serves nothing of it
+        // (no hit, count or typo statistic), while the party decision of the current one still serves.
+        const stale: CoreSearchStaffAuthorization = {
+          units: [
+            admission(partyUnit, { legalEntityScope: forbidden, tenantWide: true }),
+            admission(contactUnit, {
+              legalEntityIds: [entityA, entityB],
+              legalEntityScope: optional,
+              registrationFingerprint: coreSearchStaffRegistrationFingerprint(
+                scopedRegistration(contactUnit, 'required'),
+                binding.fingerprint,
+              ),
+              tenantWide: true,
+            }),
           ],
         };
         const inA = operationalScope(tenantA, entityA);
@@ -1311,7 +1702,11 @@ it.layer(writeStorageLayer, { excludeTestServices: true, timeout: '300 seconds' 
           { authorization: mixed, scope: inA },
           { authorization: companyOnly, scope: inA },
           { authorization: companyOnly, scope: tenantWide },
-          { authorization: { units: [admission(contactUnit, { tenantWide: true })] }, scope: inA },
+          {
+            authorization: { units: [admission(contactUnit, { legalEntityScope: optional, tenantWide: true })] },
+            scope: inA,
+          },
+          { authorization: stale, scope: tenantWide },
         ];
         const reads = cases.flatMap(({ authorization, scope }) =>
           [staffRequest(), staffRequest('kratka'), staffRequest('kratky')].map((request) => ({
@@ -1337,6 +1732,188 @@ it.layer(writeStorageLayer, { excludeTestServices: true, timeout: '300 seconds' 
         ]);
         // Under company A the company-only admission sees company A, never an entry without a company.
         expect(expected[3]?.hits).toEqual([`${contactUnit.resourceType}/contact-a:Kratka adresa`]);
+        // The stale decision of the contact unit serves only the party entry, and names the contact unit unavailable.
+        expect(expected.at(-3)?.hits).toEqual([`${partyUnit.resourceType}/party-t:Kratka strana`]);
+        const staleUnavailable = yield* Effect.forEach([oracle, postgres], (store) =>
+          store
+            .queryPage(staffRequest(), stale, tenantWide)
+            .pipe(Effect.map(({ unavailableUnits }) => unavailableUnits)),
+        );
+        expect(staleUnavailable).toEqual([[contactUnit], [contactUnit]]);
+      }),
+    );
+
+    suite.effect('staff value summaries written by the writer filter, count and order as the oracle', () =>
+      Effect.gen(function* summaryDifferential() {
+        const { admin } = yield* WriteStorage;
+        const generation = 'staff-summary-differential';
+        const units = [{ building: null, legalEntityScope: 'forbidden', serving: '1', unit: partyUnit }] as const;
+        const summaryScope = yield* createStaffScope(binding, units, generation);
+        const entries = summaryEntries.map(([resourceId, structured]) =>
+          withoutCompanyOf(partyUnit, resourceId, `Souhrn ${resourceId}`, structured),
+        );
+        yield* inOwnerTransaction({ binding, scopeId: summaryScope }, (writer) =>
+          Effect.forEach(entries, (entry) => writer.write(entry, tenantWide), { concurrency: 1, discard: true }),
+        );
+        // The writer persisted a uniform header and two level-3 segments for the 70 common categories.
+        const [common] = yield* admin.unsafe<{ segments: number; state: string; values: number }>(
+          `select y.state, y.value_count as values,
+                  (select count(*)::integer from core.search_structured_value_segments g
+                    where g.entry_id = y.entry_id and g.value_level = 3 and g.facet_key = y.summary_key) as segments
+             from core.search_structured_value_summaries y join core.search_structured_entries e on e.entry_id = y.entry_id
+            where e.scope_id = $1::bigint and e.resource_id = 'wide-common' and y.summary_kind = 'terms'
+              and y.summary_key = 'category'`,
+          [summaryScope],
+        );
+        expect(common).toEqual({ segments: 2, state: 'uniform', values: 70 });
+        const oracle = yield* makeInMemoryCoreSearchStaffCorpus({
+          binding,
+          corpus: staffCorpus,
+          units: units.map(({ legalEntityScope, unit }) => scopedRegistration(unit, legalEntityScope)),
+        });
+        const oracleWriter = oracle.writer(PARTY);
+        const begun = yield* oracleWriter.changeEpoch({ kind: 'begin', unit: partyUnit }, tenantWide);
+        yield* oracleWriter.changeEpoch(
+          { expectedEpoch: '0', kind: 'flip', nextEpoch: begun.buildingEpoch ?? '1', unit: partyUnit },
+          tenantWide,
+        );
+        yield* Effect.forEach(entries, (entry) => oracleWriter.write(entry, tenantWide), {
+          concurrency: 1,
+          discard: true,
+        });
+        const postgres = makePostgresCoreSearchStaffCorpus(
+          { executor: yield* makeTestDatabaseFromClient(admin, coreRelations) },
+          { binding, corpus: staffCorpus, generationKey: generation },
+        );
+        const authorization: CoreSearchStaffAuthorization = {
+          units: [admission(partyUnit, { legalEntityScope: 'forbidden', tenantWide: true })],
+        };
+        const answers = (store: typeof postgres) =>
+          Effect.forEach(
+            summaryRequests,
+            (request) => store.queryPage(request, authorization, tenantWide).pipe(Effect.map(answerWithCounts)),
+            { concurrency: 1 },
+          );
+        const expected = yield* answers(oracle);
+        expect(yield* answers(postgres)).toEqual(expected);
+        // The red filter admits only entries where every path is red: uniform and inherited.
+        expect(expected[0]?.hits).toEqual([
+          `${partyUnit.resourceType}/inherited:Souhrn inherited`,
+          `${partyUnit.resourceType}/uniform:Souhrn uniform`,
+        ]);
+      }),
+    );
+
+    suite.effect(
+      'a staff name browse pages over shared long prefixes, duplicates and supplementary characters as the oracle',
+      () =>
+        Effect.gen(function* namePaging() {
+          const { admin } = yield* WriteStorage;
+          const generation = 'staff-name-paging';
+          const units = [{ building: null, legalEntityScope: 'forbidden', serving: '1', unit: partyUnit }] as const;
+          const scopeId = yield* createStaffScope(binding, units, generation);
+          const entries = pagingTitles.map((title, index) =>
+            withoutCompanyOf(partyUnit, pagingResourceIds[index] ?? `r-${index}`, title),
+          );
+          yield* inOwnerTransaction({ binding, scopeId }, (writer) =>
+            Effect.forEach(entries, (entry) => writer.write(entry, tenantWide), { concurrency: 1, discard: true }),
+          );
+          const oracle = yield* makeInMemoryCoreSearchStaffCorpus({
+            binding,
+            corpus: staffCorpus,
+            units: units.map(({ legalEntityScope, unit }) => scopedRegistration(unit, legalEntityScope)),
+          });
+          const oracleWriter = oracle.writer(PARTY);
+          const begun = yield* oracleWriter.changeEpoch({ kind: 'begin', unit: partyUnit }, tenantWide);
+          yield* oracleWriter.changeEpoch(
+            { expectedEpoch: '0', kind: 'flip', nextEpoch: begun.buildingEpoch ?? '1', unit: partyUnit },
+            tenantWide,
+          );
+          yield* Effect.forEach(entries, (entry) => oracleWriter.write(entry, tenantWide), {
+            concurrency: 1,
+            discard: true,
+          });
+          const postgres = makePostgresCoreSearchStaffCorpus(
+            { executor: yield* makeTestDatabaseFromClient(admin, coreRelations) },
+            { binding, corpus: staffCorpus, generationKey: generation },
+          );
+          const authorization: CoreSearchStaffAuthorization = {
+            units: [admission(partyUnit, { legalEntityScope: 'forbidden', tenantWide: true })],
+          };
+          const pages = (store: typeof postgres, direction: 'asc' | 'desc') =>
+            pagesOf((after) =>
+              store.queryPage(
+                after === undefined ? browse(direction) : { ...browse(direction), after },
+                authorization,
+                tenantWide,
+              ),
+            );
+          const directions = ['asc', 'desc'] as const;
+          const expected = yield* Effect.all(directions.map((direction) => pages(oracle, direction)));
+          expect(expected.map((hits) => hits.length)).toEqual([pagingTitles.length, pagingTitles.length]);
+          expect(yield* Effect.all(directions.map((direction) => pages(postgres, direction)))).toEqual(expected);
+        }),
+    );
+
+    suite.effect('the 1,000-member entry ranks, masks and refuses cross-member phrases as the oracle', () =>
+      Effect.gen(function* wideDifferential() {
+        const { admin } = yield* WriteStorage;
+        const generation = 'staff-wide-differential';
+        const units = [{ building: null, legalEntityScope: 'forbidden', serving: '1', unit: partyUnit }] as const;
+        const scopeId = yield* createStaffScope(binding, units, generation);
+        // The wide entry carries the word in a member label (B); the light one in its title (A).
+        const entries = [
+          withoutCompanyOf(partyUnit, 'wide', HEAVY_TITLE, heavyStructured()),
+          withoutCompanyOf(partyUnit, 'light', `stitek ${word(0)}`),
+        ];
+        yield* inOwnerTransaction({ binding, scopeId }, (writer) =>
+          Effect.forEach(entries, (entry) => writer.write(entry, tenantWide), { concurrency: 1, discard: true }),
+        );
+        const oracle = yield* makeInMemoryCoreSearchStaffCorpus({
+          binding,
+          corpus: staffCorpus,
+          units: units.map(({ legalEntityScope, unit }) => scopedRegistration(unit, legalEntityScope)),
+        });
+        const oracleWriter = oracle.writer(PARTY);
+        const begun = yield* oracleWriter.changeEpoch({ kind: 'begin', unit: partyUnit }, tenantWide);
+        yield* oracleWriter.changeEpoch(
+          { expectedEpoch: '0', kind: 'flip', nextEpoch: begun.buildingEpoch ?? '1', unit: partyUnit },
+          tenantWide,
+        );
+        yield* Effect.forEach(entries, (entry) => oracleWriter.write(entry, tenantWide), {
+          concurrency: 1,
+          discard: true,
+        });
+        const postgres = makePostgresCoreSearchStaffCorpus(
+          { executor: yield* makeTestDatabaseFromClient(admin, coreRelations) },
+          { binding, corpus: staffCorpus, generationKey: generation },
+        );
+        const decision = admission(partyUnit, { legalEntityScope: 'forbidden', tenantWide: true });
+        const authorizations: readonly CoreSearchStaffAuthorization[] = [
+          { units: [decision] },
+          { units: [{ ...decision, hiddenWeightClasses: ['B'] }] },
+        ];
+        const reads = authorizations.flatMap((authorization) =>
+          wideRequests.map((request) => ({ authorization, request })),
+        );
+        const answers = (store: typeof postgres) =>
+          Effect.forEach(
+            reads,
+            ({ authorization, request }) =>
+              store.queryPage(request, authorization, tenantWide).pipe(Effect.map(answerOf)),
+            { concurrency: 1 },
+          );
+        const expected = yield* answers(oracle);
+        expect(yield* answers(postgres)).toEqual(expected);
+        // Both entries match the label word; the weighted order is the oracle's, compared above.
+        expect(expected[0]?.hits.toSorted()).toEqual([
+          `${partyUnit.resourceType}/light:stitek ${word(0)}`,
+          `${partyUnit.resourceType}/wide:${HEAVY_TITLE}`,
+        ]);
+        // A phrase never joins the last label of one member to the first word of the next.
+        expect(expected[3]?.hits).toEqual([]);
+        // Hidden member labels: the wide entry no longer matches a word only its labels carry.
+        expect(expected[wideRequests.length]?.hits).toEqual([`${partyUnit.resourceType}/light:stitek ${word(0)}`]);
       }),
     );
   },

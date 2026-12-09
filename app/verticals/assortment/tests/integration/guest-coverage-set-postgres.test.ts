@@ -40,8 +40,8 @@ import {
 } from '@app/core-runtime/testing/gateway-scope-grant';
 import { NodeCrypto } from '@effect/platform-node';
 import type { PgClient } from '@effect/sql-pg';
-import { and, eq } from 'drizzle-orm';
-import { Array as Arr, DateTime, Effect, Option, Ref, Schema } from 'effect';
+import { and, eq, sql } from 'drizzle-orm';
+import { Array as Arr, DateTime, Deferred, Effect, Fiber, Option, Ref, Schema } from 'effect';
 import { Statement } from 'effect/sql';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
@@ -66,10 +66,8 @@ import {
   guestCoverageSeals,
 } from '../../src/database/schema.ts';
 import { resolveGuestBuildCoverage } from '../../src/services/guest-coverage-evaluator.ts';
-import {
-  readGuestCoverageVerificationSnapshot,
-  verifyGuestCoverage,
-} from '../../src/services/guest-coverage-verification.ts';
+import { verifyGuestCoverage } from '../../src/services/guest-coverage-verification.ts';
+import { readGuestCoverageVerificationSnapshot } from '../../src/services/guest-coverage-verification-snapshot.ts';
 import { assortmentPolicyPersistenceForScope } from '../../src/services/policy-administration.service.ts';
 import { guestVisibilityFixture } from '../support/guest-visibility-fixture.ts';
 import type { GuestVisibilityDatabases, GuestVisibilityFixture } from '../support/guest-visibility-fixture.ts';
@@ -349,7 +347,7 @@ const verify = (
     });
     return yield* verifyGuestCoverage(request, actor, {
       admit: () => Effect.succeed({ context, outcome: 'ADMITTED' }),
-      classificationBasis: () => Effect.succeed(classificationBasis),
+      classificationFence: () => Effect.succeed({ classificationBasis, searchBasis: 'CURRENT' as const }),
       snapshot: (seal, ids) => {
         const read = inScope(runtime, scope, (tx) => readGuestCoverageVerificationSnapshot(tx, seal, ids));
         return at === undefined
@@ -493,35 +491,13 @@ const recordJoins = <A, E, R>(work: Effect.Effect<A, E, R>) =>
     const value = yield* Effect.provideService(work, Statement.CurrentTransformer, (statement) => {
       const [text, params] = statement.compile();
       return (
-        /"guest_coverage_(?:builds|members|pages|seals)"/u.test(text)
+        /"guest_coverage_(?:builds|members|pages|seals)"|read_guest_coverage_verification/u.test(text)
           ? Ref.update(joins, (entries) => [...entries, { params, text }])
           : Effect.void
       ).pipe(Effect.as(statement));
     });
     return { joins: yield* Ref.get(joins), value };
   });
-
-// Small fixtures favor sequential scans by cost. Force index eligibility only in this EXPLAIN transaction.
-const explainJoin = (client: PgClient.PgClient, runtime: Database, scope: Seller, join: RecordedJoin) =>
-  inScope(runtime, scope, () =>
-    Effect.gen(function* explainVerification() {
-      yield* client.unsafe('set local enable_seqscan = off');
-      const lines = yield* client.unsafe<{ readonly 'QUERY PLAN': string }>(
-        `explain (analyze, buffers) ${join.text}`,
-        join.params,
-      );
-      const plan = lines.map((line) => line['QUERY PLAN']);
-      const membersCondition = plan.find(
-        (line, index) =>
-          /(?:Index (?:Only )?Scan using|Bitmap Index Scan on) guest_coverage_members_pk\b/u.test(line) &&
-          /^\s*Index Cond:/u.test(plan[index + 1] ?? ''),
-      );
-      const condition = membersCondition === undefined ? '' : (plan[plan.indexOf(membersCondition) + 1] ?? '');
-      expect(condition).toMatch(/\bbuild_id\s*=\s*(?:\w+\.)?build_id\b/u);
-      expect(condition).toMatch(/\bproduct_ref\s*(?:=\s*ANY\b|IN\s*\()/u);
-      return plan.join('\n');
-    }),
-  );
 
 interface RoutineTarget {
   readonly legalEntityId: string;
@@ -572,13 +548,21 @@ const browseRoutines: readonly OwnerRoutineCall[] = [
   ),
 ];
 
-/** The build fence lock and the three browse routines: the four signatures only the Assortment request login runs. */
+/**
+ * The build fence lock, the live coverage verification and the three browse routines: the signatures only the
+ * Assortment request login runs.
+ */
 const ownerRoutines: readonly OwnerRoutineCall[] = [
   {
     parameters: ({ tenantId }) => [tenantId],
     signature: 'assortment.lock_decision_set_fence(uuid)',
     statement: 'select generation from assortment.lock_decision_set_fence($1::uuid)',
   },
+  browseRoutine(
+    'read_guest_coverage_verification',
+    `jsonb_build_object('digest', $3::text, 'productRefs', '[]'::jsonb, 'setId', $4::text)`,
+    [`v1-${'c'.repeat(64)}`, randomUUID()],
+  ),
   ...browseRoutines,
 ];
 
@@ -687,16 +671,46 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
           unavailable,
         );
 
+        // One local statement: the verification routine, with no row-lock clause and no separate fence lock.
         const { joins, value } = yield* recordJoins(verify(runtime, primary, issued));
         expect(value.status).toBe('CURRENT');
         expect(joins).toHaveLength(1);
         const join = joins[0] ?? expect.unreachable('Expected the actual verification statement');
-        expect(join.text).toContain('left join');
-        expect(join.params).toEqual(expect.arrayContaining(productIds));
-        const plan = yield* explainJoin(client, runtime, primary, join);
-        expect(plan).toMatch(
-          /(?:Index (?:Only )?Scan using|Bitmap Index Scan on) guest_coverage_seals_(?:pkey|scope_(?:digest|id)_uk)\b/u,
+        expect(join.text).toContain('read_guest_coverage_verification');
+        expect(join.text).not.toMatch(/\bfor\s+(?:share|update|no\s+key\s+update|key\s+share)\b/iu);
+
+        // A policy writer holds the decision-set fence row of an uncommitted change. The live verification completes
+        // under a 50 ms lock timeout beside it and sees the last committed generation; after the commit the next
+        // read sees the new one.
+        const committed = yield* inScope(runtime, primary, (tx) =>
+          readGuestCoverageVerificationSnapshot(tx, issued.seal, productIds),
         );
+        const writerStarted = yield* Deferred.make<boolean>();
+        const writerRelease = yield* Deferred.make<boolean>();
+        const writer = yield* adminClient
+          .withTransaction(
+            Effect.gen(function* holdPolicyFence() {
+              yield* adminClient`update assortment.assortment_decision_set_fences
+                set generation = gen_random_uuid(), updated_at = now() where tenant_id = ${own.tenantId}::uuid`;
+              yield* Deferred.succeed(writerStarted, true);
+              yield* Deferred.await(writerRelease);
+            }),
+          )
+          .pipe(Effect.forkScoped);
+        yield* Deferred.await(writerStarted);
+        const beside = yield* runtime.transaction((tx) =>
+          tx.execute(sql`set local lock_timeout = '50ms'`).pipe(
+            Effect.andThen(installOperationalScope(tx, primary)),
+            Effect.flatMap((scoped) => readGuestCoverageVerificationSnapshot(scoped, issued.seal, productIds)),
+          ),
+        );
+        expect(beside.policyEpoch).toBe(committed.policyEpoch);
+        yield* Deferred.succeed(writerRelease, true);
+        yield* Fiber.join(writer);
+        const after = yield* inScope(runtime, primary, (tx) =>
+          readGuestCoverageVerificationSnapshot(tx, issued.seal, productIds),
+        );
+        expect(after.policyEpoch).not.toBe(committed.policyEpoch);
       }),
     ),
   );

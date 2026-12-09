@@ -38,9 +38,10 @@ export const STRUCTURED_KEY_SEPARATOR = '\u0000';
 
 /*
  * Logical bounds of one structured document. Core accepts everything inside them: up to 1,000
- * members and 4,000 codes, more than 64 values in one facet and any number of text field values
- * per level included (a logical value is one owner value, not one storage row, so the number of
- * values of a level has no bound of its own). Nothing inside them is rejected for a storage reason
+ * members and 4,000 codes, any number of distinct values in one facet and any number of text field
+ * values per level included (a logical value is one owner value, not one storage row, so neither
+ * the values of a facet nor those of a level have a bound of their own; a category facet carries
+ * the whole ancestor closure, however many categories that is). Nothing inside them is rejected for a storage reason
  * or cut to fit: storage splits the logical document into bounded physical segments that keep the
  * logical field, value and phrase identity (`search/foundation/contracts.ts`). One value can span
  * segments; one phrase never crosses two values. One more member or code than the bound is
@@ -55,8 +56,6 @@ export const STRUCTURED_MAX_CODES = 4000;
 export const STRUCTURED_MAX_FIELD_TEXT_LENGTH = 16_000;
 /** Facets of one level. */
 export const STRUCTURED_MAX_LEVEL_FACETS = 64;
-/** Values of one facet on one level (a category facet carries the whole ancestor closure). */
-export const STRUCTURED_MAX_FACET_VALUES = 4000;
 
 /*
  * Physical segment bounds. A logical value set or position axis that exceeds one physical row or
@@ -67,23 +66,24 @@ export const STRUCTURED_MAX_FACET_VALUES = 4000;
 
 /** Facet values of one physical facet segment. */
 export const STRUCTURED_SEGMENT_FACET_VALUES = 64;
-/** Text field slots of one physical field segment of one level. */
-export const STRUCTURED_SEGMENT_FIELDS = 8;
 /** Physical positions of one vector segment (PostgreSQL keeps positions up to 16,383). */
 export const STRUCTURED_SEGMENT_POSITIONS = 8192;
 /**
- * Longest phrase, in positions from its first to its last item, a positional operator may span.
- * The compiler refuses a longer phrase (`LexicalTooComplex`), so every phrase that can match lies
- * inside one vector segment.
+ * Longest span, in positions from its first to its last item, a compiled positional operator may
+ * have. It is the one owner of the segment overlap: whatever the lexical token budget of a phrase
+ * (tighter today), a compiled phrase over more positions than this is `LexicalTooComplex`, so every
+ * phrase that can match lies inside one vector segment.
  */
 export const STRUCTURED_MAX_PHRASE_POSITIONS = 128;
-/** Positions two consecutive vector segments share: every legal phrase fits one segment. */
+/**
+ * Positions two consecutive vector segments share, the longest compiled span minus one: a phrase of
+ * at most `STRUCTURED_MAX_PHRASE_POSITIONS` positions that crosses the end of one segment lies
+ * wholly inside the next.
+ */
 export const STRUCTURED_SEGMENT_OVERLAP_POSITIONS = STRUCTURED_MAX_PHRASE_POSITIONS - 1;
 
 /** Tokens whose normalized form is longer are not indexed and never match. */
 export const STRUCTURED_MAX_TOKEN_CODE_POINTS = 128;
-/** A rendered lexeme never exceeds this many bytes (PostgreSQL limit is 2046). */
-export const STRUCTURED_MAX_LEXEME_BYTES = 2046;
 /** PostgreSQL bound of the lexeme area of one tsvector (MAXSTRPOS); the byte bound of one segment. */
 export const STRUCTURED_MAX_VECTOR_BYTES = 1_048_575;
 /** Longest scope prefix: base 36 of the largest bigint scope id plus `|`. */
@@ -92,12 +92,6 @@ export const STRUCTURED_MAX_SCOPE_PREFIX_BYTES = 14;
 export const STRUCTURED_MAX_FACET_MARKER_BYTES = 8;
 /** Each field value starts this many positions after the previous value; no phrase crosses values. */
 export const STRUCTURED_VALUE_POSITION_GAP = 2;
-/**
- * Position budget of the single-vector builder, consumed in profile role order. It is not a bound
- * of the contract: the logical position axis of a document inside the logical bounds is uncut and
- * is stored as vector segments (`segmentCoreSearchVector`).
- */
-export const STRUCTURED_MAX_DOCUMENT_POSITIONS = 12_000;
 /** Positions one lexeme holds in one physical vector segment (PostgreSQL MAXNUMPOS). */
 export const STRUCTURED_MAX_LEXEME_POSITIONS = 256;
 
@@ -181,6 +175,22 @@ export type TsQueryNode =
       readonly kind: 'except';
     }
   | { readonly kind: 'true' | 'false' };
+
+/**
+ * The positions the widest positional operator of a query spans, from its first to its last item:
+ * a phrase of n slots spans n positions, an exclusion or a lone lexeme one, a constant none. A
+ * compiled query is inside the segment overlap exactly when this is at most
+ * `STRUCTURED_MAX_PHRASE_POSITIONS`.
+ */
+export const structuredPositionalSpan = (node: TsQueryNode): number => {
+  if (node.kind === 'phrase') {
+    return Math.max(node.items.length, ...node.items.map(structuredPositionalSpan));
+  }
+  if (node.kind === 'except' || node.kind === 'lexeme') {
+    return 1;
+  }
+  return 'items' in node ? Math.max(0, ...node.items.map(structuredPositionalSpan)) : 0;
+};
 
 /** Boolean formula over leaf indexes of `CompiledStructuredQuery.leaves`. */
 export type LeafFormula =
@@ -478,15 +488,25 @@ export interface TypoPublicCandidateSource {
   ) => Effect.Effect<readonly TypoCandidate[], CoreSearchProjectionUnavailableError>;
 }
 /**
- * Symmetric-delete lookup of a corpus with row visibility (the staff corpus): every term sharing
- * one of the delete keys with its document frequency over the caller-visible population as the
- * caller sees it, counted at the lookup itself in one set-based read. Only positive frequencies
- * are returned and nothing is cut before verification; a term only hidden entries carry is absent.
+ * Symmetric-delete lookup of a corpus with row visibility (the staff corpus), in two steps over one
+ * page snapshot, so that candidate discovery never needs a frequency:
+ *
+ * 1. `lookupTerms` discovers every term of the scope dictionary sharing one of the delete keys,
+ *    without a frequency and without cutting anything. The reader verifies every reached term
+ *    against each token's distance budget, exceptions, prefix and inflection.
+ * 2. `countVisible` counts exactly the union of the verified terms: the document frequency of each
+ *    over the caller-visible population as the caller sees it, in one set-based read. A term no
+ *    visible entry carries is absent; nothing hidden or global is ever counted or returned.
+ *
+ * The reader then drops absent terms and ranks and cuts per token (`STRUCTURED_TYPO_TERMS_PER_TOKEN`).
  */
 export interface TypoStaffCandidateSource {
-  readonly lookupVisible: (
-    keys: readonly bigint[],
+  readonly countVisible: (
+    terms: readonly string[],
   ) => Effect.Effect<readonly TypoCandidate[], CoreSearchProjectionUnavailableError>;
+  readonly lookupTerms: (
+    keys: readonly bigint[],
+  ) => Effect.Effect<readonly string[], CoreSearchProjectionUnavailableError>;
 }
 /** The typo candidate source of one read: a public slice's dictionary or the caller-visible staff lookup. */
 export type TypoCandidateSource =

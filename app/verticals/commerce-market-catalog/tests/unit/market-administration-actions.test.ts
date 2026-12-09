@@ -1,8 +1,7 @@
-import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import { makeActionTestHarness } from '@app/core-runtime/testing/actions';
 import { NodeCrypto } from '@effect/platform-node';
 import { describe, expect, it } from 'effect-rstest';
-import { Effect, Layer, Predicate, Schema } from 'effect';
+import { Effect, Predicate, Schema } from 'effect';
 import { createActionCollector } from '../../../../packages/core-runtime/src/actions/collector.ts';
 import { getActionHandler } from '../../../../packages/core-runtime/src/actions/definition.ts';
 import { activateMarketAction } from '../../src/actions/activate-market.action.ts';
@@ -153,14 +152,6 @@ const unavailableServices: RetireMarketServices = {
   transitionLifecycle: unexpected,
 };
 
-/**
- * The staff writers the create-Market Action requires; the stubbed persistence stands in for the
- * Action's service factory, so no staff entry is ever written through them.
- */
-const stubbedPersistenceStaffWriters = Layer.succeed(CoreSearchStaffWriters, {
-  forTransaction: () => Effect.die('The stubbed Market persistence writes no staff entry'),
-});
-
 const collectCreate = (changed: boolean) =>
   Effect.gen(function* collectCreateEvidence() {
     const collector = createActionCollector(
@@ -245,7 +236,7 @@ describe('Market administration Actions', () => {
       expect(replay.evidence.auditEvidence).toMatchObject({ changed: false, completenessGeneration: 1 });
       expect(replay.evidence.domainEvents).toHaveLength(0);
       expect(replay.evidence.outboxMessages).toHaveLength(0);
-    }).pipe(Effect.provide(stubbedPersistenceStaffWriters)),
+    }),
   );
 
   it.effect('runs only local transition and receipt writes after locking the exact prepared admission', () =>
@@ -413,6 +404,6 @@ describe('Market administration Actions', () => {
           expect(harness.snapshot().transactionCount).toBe(0);
           expect(harness.snapshot().stages).not.toContain('handler_executed');
         }
-      }).pipe(Effect.provide(stubbedPersistenceStaffWriters)),
+      }),
   );
 });

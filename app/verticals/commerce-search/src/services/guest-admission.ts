@@ -164,9 +164,11 @@ export const admitStorefrontGuest = Effect.fn('CommerceSearch.admitStorefrontGue
   if (!matchesGuestScope(admitted, scope, languageTag, requestedMarketId)) {
     return yield* productSearchUnavailable(scope, 'GuestScopeMismatch');
   }
+  // Owner instants are not ordered against this host's clock (W7-4): the answer arrived after the call was
+  // issued. Only the exclusive applicability boundary the owner names ends the admission.
   if (
-    DateTime.Order(now, admitted.evaluatedAt) < 0 ||
-    (admitted.nextApplicabilityBoundary !== undefined && DateTime.Order(now, admitted.nextApplicabilityBoundary) >= 0)
+    admitted.nextApplicabilityBoundary !== undefined &&
+    DateTime.Order(now, admitted.nextApplicabilityBoundary) >= 0
   ) {
     return yield* productSearchUnavailable(scope, 'GuestNotCurrent');
   }

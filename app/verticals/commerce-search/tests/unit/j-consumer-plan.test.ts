@@ -18,7 +18,7 @@ import {
   makeCommerceDiscoveryValidator,
   proposeDiscoveryPlan,
 } from '../../src/query/j-consumer/plan.ts';
-import type { ListingRequestSchema } from '../../src/query/request.ts';
+import type { StorefrontListingRequestSchema } from '@app/commerce-search-contracts/domain/storefront-search';
 import { QUERY_PARSE_OPTIONS, decodeFullSearch, decodeListing, decodeSuggestions } from '../../src/query/request.ts';
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
@@ -68,7 +68,7 @@ const listing = {
   filters: { attributes: [attribute], brands: [brandRef] },
   languageTag: 'cs-CZ',
   query,
-  sort: 'PRICE_ASC' as const,
+  sort: 'TITLE_ASC' as const,
 };
 const authority: CommercePredicateAuthority = {
   ambiguities: [],
@@ -113,7 +113,7 @@ const candidate = Effect.fn('CommercePlanningTest.candidate')(function* candidat
   return { ...built, runtime };
 });
 const plan = Effect.fn('CommercePlanningTest.plan')(function* makePlan(
-  input: typeof ListingRequestSchema.Encoded = listing,
+  input: typeof StorefrontListingRequestSchema.Encoded = listing,
   trusted = authority,
 ) {
   const intent = yield* decodeListing(input);
@@ -478,11 +478,7 @@ it.effect('reserves the sum of effective suggestion caps and rejects an insuffic
 it.effect('does not plan empty queries and omits blank text from filter-only browse', () =>
   Effect.gen(function* verifyEmpty() {
     const blank = { languageTag: 'cs-CZ', query: '  ' };
-    const intents = yield* Effect.all([
-      decodeFullSearch(blank),
-      decodeSuggestions(blank),
-      decodeListing({ languageTag: blank.languageTag }),
-    ]);
+    const intents = yield* Effect.all([decodeFullSearch(blank), decodeSuggestions(blank), decodeListing(blank)]);
     yield* Effect.forEach(
       intents,
       (intent) =>

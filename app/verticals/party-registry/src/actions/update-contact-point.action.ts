@@ -43,7 +43,6 @@ import type {
   PartyPersistenceUnavailableError,
 } from '../../shared/domain/identity-contracts.ts';
 import { createUpdateContactPointPartyRegistryContactPointUpdatedV1OutboxMessage } from './update-contact-point.party-registry-contact-point-updated-v1.outbox-message.ts';
-import { partyStaffIndexForTransaction } from '../services/party-staff-index.service.ts';
 
 export { UpdateContactPointPayloadSchema } from '../../shared/actions/update-contact-point.ts';
 export type { UpdateContactPointPayload } from '../../shared/actions/update-contact-point.ts';
@@ -259,12 +258,11 @@ export const updateContactPointAction = defineAction(
   },
   handleUpdateContactPoint,
   (transaction, scope) =>
-    Effect.map(partyStaffIndexForTransaction(transaction, scope), (indexParty) => ({
+    Effect.succeed({
       update: (command: UpdateContactPointCommand) =>
         requireAdmittedPartySourceReference(transaction, scope, command.sourceReference).pipe(
           Effect.andThen(updateContactPointSourceRecord(transaction, scope, command)),
-          Effect.tap(({ storedPartyRef }) => indexParty(storedPartyRef.resourceId)),
           withPartyClientSourcePrivacyRequirement('party.registry.update-contact-point'),
         ),
-    })),
+    }),
 );

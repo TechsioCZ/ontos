@@ -581,11 +581,15 @@ describe('projection run state', () => {
     );
   });
 
-  it('scopes child identifiers to their owning slice and never touches notices', () => {
+  it('scopes child identifiers to their owning slice and counts notices only at notice intake', () => {
     for (const operation of ['claimSliceRun', 'finishRun', 'promoteLane', 'recordRunPage', 'sealLane'] as const) {
       expect(sqlFor(operation)).toContain('s.tenant_id = $1 AND s.selling_legal_entity_id = $2');
     }
-    expect(COMMERCE_SEARCH_ROUTINE_SQL).not.toMatch(/notice|disclosure_stale/iu);
+    expect(COMMERCE_SEARCH_ROUTINE_SQL).not.toMatch(/commerce_search\.\w*notice|disclosure_stale/iu);
+    const generationWriters = Object.entries(runRoutines).flatMap(([operation, { body }]) =>
+      /(?<!\.)notice_generation = /u.test(body) ? [operation] : [],
+    );
+    expect(generationWriters).toEqual(['noteRunnerWake']);
     for (const { name } of Object.values(runRoutines)) {
       expect(COMMERCE_SEARCH_ROUTINE_SQL).toMatch(
         new RegExp(`REVOKE ALL ON FUNCTION commerce_search\\.${name}\\([^)]*\\) FROM PUBLIC;`, 'u'),

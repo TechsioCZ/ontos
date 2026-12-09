@@ -116,6 +116,7 @@ const laneRunEpoch = 'r.tenant_id = l.tenant_id AND r.lane_id = l.lane_id AND r.
 const epochMs = (instant: string) => `floor(extract(epoch FROM ${instant}) * 1000)::bigint`;
 const instantOf = (millis: string) => `(timestamptz 'epoch' + ${millis} * interval '1 millisecond')`;
 const dueAt = 'runner.next_reconcile_at';
+const noticeGeneration = 'runner.notice_generation';
 // The serving evidence of a lane: any reseal, Core revision or generation change replaces it.
 const laneEvidenceKey =
   "l.seal_revision::text || ':' || l.core_active_revision::text || ':' || l.core_invalidation_revision::text";
@@ -266,15 +267,17 @@ export const runRoutines = {
     WHERE ${sliceScope} AND s.slice_id = $3
     RETURNING s.version_counter::text`,
   ),
-  // Notice intake: a hint only advances the seller's reconciliation due time, without a lease, a request
-  // or a runner row of its own. Owner stamps decide what changed when the pass runs.
+  // Notice intake: a hint counts one more notice generation and advances the seller's reconciliation due time,
+  // without a lease, a request or a runner row of its own. Owner stamps decide what changed when the pass runs;
+  // the generation tells a pass that already observed an overdue schedule that it must check again.
   noteRunnerWake: routine(
     'note_runner_wake',
     [],
     '"dueAtMs" text',
     `
     UPDATE commerce_search.projection_runners runner
-    SET next_reconcile_at = least(${dueAt}, date_trunc('milliseconds', clock_timestamp()))
+    SET next_reconcile_at = least(${dueAt}, date_trunc('milliseconds', clock_timestamp())),
+        notice_generation = ${noticeGeneration} + 1
     WHERE ${runnerScope}
     RETURNING ${epochMs(dueAt)}::text`,
     lockRunner(),
@@ -322,21 +325,24 @@ export const runRoutines = {
     'read_reconcile_lanes',
     [],
     `"laneId" uuid, "catalogBasis" jsonb, "coverageSetId" uuid, "coverageDigest" text, "sliceBasisKey" text,
-      "validUntilMs" text, "evidenceKey" text, "languageTag" text, "marketId" text, "storefrontAppId" text`,
+      "validUntilMs" text, "releaseDeadlineMs" text, "evidenceKey" text, "languageTag" text, "marketId" text,
+      "storefrontAppId" text`,
     `
     SELECT l.lane_id, l.catalog_basis, l.coverage_set_id, l.coverage_digest, l.slice_basis_key,
-      ${epochMs('l.valid_until')}::text, ${laneEvidenceKey}, s.language_tag, s.market_id, s.storefront_app_id
+      ${epochMs('l.valid_until')}::text, ${epochMs('l.release_deadline')}::text, ${laneEvidenceKey},
+      s.language_tag, s.market_id, s.storefront_app_id
     FROM commerce_search.discovery_slices s, commerce_search.slice_lanes l
     WHERE ${servingLane}
     ORDER BY l.lane_id`,
   ),
-  // The seller's reconciliation checkpoint and its due time, only while $3 holds the live lease.
+  // The seller's reconciliation checkpoint, its due time and the notice generation the pass observes, only
+  // while $3 holds the live lease.
   readReconcileSchedule: routine(
     'read_reconcile_schedule',
     [text],
-    'pass jsonb, "dueAtMs" text',
+    'pass jsonb, "dueAtMs" text, "noticeGeneration" text',
     `
-    SELECT runner.reconcile_pass, ${epochMs(dueAt)}::text
+    SELECT runner.reconcile_pass, ${epochMs(dueAt)}::text, ${noticeGeneration}::text
     FROM commerce_search.projection_runners runner
     WHERE ${runnerLease}`,
     `${leaseInput}${lockRunner()}${requireRunnerLease}`,
@@ -484,7 +490,8 @@ export const runRoutines = {
     lockLiveSlice(sliceById),
   ),
   // Queue one REBUILD of the lane's slice under the live lease, only while the lane still serves with
-  // this exact evidence. The request ID is derived from the lane snapshot, so a repeat is one entry.
+  // this exact evidence. The request ID is derived from the lane snapshot, so a repeat is one entry. Success
+  // is the append itself or the identical entry already pending under the same fence, never the lane alone.
   requestLaneRebuild: routine(
     'request_lane_rebuild',
     [text, uuid, text],
@@ -505,8 +512,15 @@ export const runRoutines = {
       WHERE ${runnerLease} AND NOT EXISTS (
         SELECT 1 FROM ${queueEntries} WHERE entry.item->>'requestId' = t.request_id
       )
+      RETURNING true
+    ), pending AS (
+      SELECT true FROM commerce_search.projection_runners runner, target t
+      WHERE ${runnerLease} AND EXISTS (
+        SELECT 1 FROM ${queueEntries}
+        WHERE ${isPendingEntry} AND entry.item = jsonb_build_object('request', t.request, 'requestId', t.request_id)
+      )
     )
-    SELECT EXISTS (SELECT 1 FROM target)`,
+    SELECT EXISTS (SELECT 1 FROM appended) OR EXISTS (SELECT 1 FROM pending)`,
     `${leaseInput}
     IF $4 IS NULL OR $5 IS NULL THEN RETURN; END IF;${lockRunner()}${requireRunnerLease}`,
   ),
@@ -595,23 +609,24 @@ export const runRoutines = {
     RETURNING s.slice_id`,
     lockConfigurationHead,
   ),
-  // Stores the whole reconciliation pass and its due time under the live lease. A due time advanced by a
-  // notice since $6 was observed is kept when it is earlier, so a hint is consumed only by a pass that saw it.
+  // Stores the whole reconciliation pass, stamped with the notice generation $6 it observed before its checks,
+  // under the live lease. Only while $6 is still the seller's generation may the due time move later; after a
+  // newer notice the stored pass names the older generation, so the next pass re-enrolls every lane at once.
   writeReconcilePass: routine(
     'write_reconcile_pass',
-    [text, json, bigint, { ...bigint, nullable: true }],
-    '"dueAtMs" text',
+    [text, json, bigint, bigint],
+    '"dueAtMs" text, "noticeGeneration" text',
     `
     UPDATE commerce_search.projection_runners runner
-    SET reconcile_pass = $4,
+    SET reconcile_pass = jsonb_set($4, '{noticeGeneration}', to_jsonb($6::text)),
         next_reconcile_at = CASE
-          WHEN ${epochMs(dueAt)} IS NOT DISTINCT FROM $6 THEN ${instantOf('$5')}
+          WHEN ${noticeGeneration} = $6 THEN ${instantOf('$5')}
           ELSE least(${dueAt}, ${instantOf('$5')})
         END
-    WHERE ${runnerLease}
-    RETURNING ${epochMs(dueAt)}::text`,
+    WHERE ${runnerLease} AND $6 <= ${noticeGeneration}
+    RETURNING ${epochMs(dueAt)}::text, ${noticeGeneration}::text`,
     `${leaseInput}
-    IF $4 IS NULL OR jsonb_typeof($4) <> 'object' OR $5 IS NULL THEN RETURN; END IF;${lockRunner()}${requireRunnerLease}`,
+    IF $4 IS NULL OR jsonb_typeof($4) <> 'object' OR $5 IS NULL OR $6 IS NULL OR $6 < 0 THEN RETURN; END IF;${lockRunner()}${requireRunnerLease}`,
   ),
   // Typed write-ahead records of one run in slice_runs.owner_cursor: a compare-and-set of one section
   // under the seller lease and the section's fence. Writing the stored value again is an exact replay.
@@ -690,7 +705,8 @@ export const SELLER_CONFIGURATION_FENCE_SQL = [
 
 /**
  * The runner queue, seller reads, lease release, notice wake, reconciliation pass and run write-ahead
- * records, created once after the lane core basis migration together with projection_runners.reconcile_pass,
+ * records, created once after the lane core basis migration together with projection_runners.reconcile_pass
+ * and projection_runners.notice_generation,
  * and the claim that hands a released lease only to a newer runner key, replacing the installed claim.
  */
 export const RUNNER_WIRING_ROUTINE_SQL = [

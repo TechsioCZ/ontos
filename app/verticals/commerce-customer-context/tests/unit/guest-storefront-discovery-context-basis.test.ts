@@ -59,8 +59,8 @@ const registryBoundary = DateTime.makeUnsafe('2030-08-01T00:00:00.000Z');
 const oauthBoundary = DateTime.makeUnsafe('2030-07-15T00:00:00.000Z');
 const earlierOauthBoundary = DateTime.subtract(oauthBoundary, { days: 1 });
 const policyBoundary = DateTime.makeUnsafe('2030-07-01T00:00:00.000Z');
-const registryRevision = 'storefront-application:retail-web:r1:g1';
 const storefrontApplicationId = 'c8888888-8888-4888-8888-88888888888a';
+const registryRevision = `storefront-application:${storefrontApplicationId}:r1`;
 const otherStorefrontApplicationId = 'c9999999-9999-4999-8999-99999999999b';
 const admitted = 'ADMITTED';
 const firstAt = DateTime.makeUnsafe(start);
@@ -658,7 +658,10 @@ it.effect.each([
   ],
   [
     'the application revision changed',
-    (current: RegistryCurrent) => ({ ...current, ownerRevision: 'storefront-application:retail-web:r2:g1' }),
+    (current: RegistryCurrent) => ({
+      ...current,
+      ownerRevision: `storefront-application:${storefrontApplicationId}:r2`,
+    }),
   ],
   ['the second leg omits the application UUID', withoutApplicationId],
 ] as const)('returns retryable unavailability when %s between the Registry legs', ([, change]) =>

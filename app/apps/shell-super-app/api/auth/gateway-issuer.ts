@@ -55,6 +55,8 @@ import { SignJWT, importJWK } from 'jose';
 
 import { ShellInstalledModuleCatalog } from '../modules/installed-module-catalog.ts';
 import type { InstalledModuleCatalogUnavailableError } from '../modules/installed-module-catalog.ts';
+import { admissionFieldsOf, takeDelegatedMint } from './gateway-delegation-authority.ts';
+import type { GatewayDelegatedMint, GatewayIssuerAdmissionFields } from './gateway-delegation-authority.ts';
 import { loadGatewayIssuerConfig } from './gateway-issuer-config.ts';
 import type { GatewayIssuerConfigError, GatewayIssuerConfigValue } from './gateway-issuer-config.ts';
 import { readAdmittedPrivacyDispatch } from './gateway-privacy-dispatch-evidence.ts';
@@ -121,8 +123,9 @@ export interface IssueGatewayAssertionInput<Principal = GatewayTrustedPrincipalC
 export interface GatewayIssuerLayerOptions {
   readonly currentTimeSeconds: Effect.Effect<number>;
   readonly generateJti: Effect.Effect<string, GatewayIssuerError>;
+  /** The nondelegated issuance's own trusted admission. */
   readonly loadAdmission: Effect.Effect<
-    { readonly audiences: ReadonlyMap<string, string>; readonly revision: string },
+    GatewayIssuerAdmissionFields,
     InstalledModuleCatalogUnavailableError | GatewayIssuerError
   >;
   readonly loadConfig: Effect.Effect<GatewayIssuerConfigValue, GatewayIssuerConfigError>;
@@ -135,9 +138,15 @@ interface GatewaySigningMaterial {
 }
 
 interface GatewayIssuerService {
-  readonly issue: <Principal>(
+  /**
+   * One assertion. A delegated mint only (`issueReservedGatewayContextAssertion`) supplies the
+   * opaque mint of the Shell delegation authority; without one the issuer loads its own trusted
+   * admission and reserves nothing.
+   */
+  readonly issue: <Principal, ReservationError = never>(
     input: IssueGatewayAssertionInput<Principal>,
-  ) => Effect.Effect<GatewayContextResponse, GatewayIssuerError>;
+    delegation?: GatewayDelegatedMint<ReservationError>,
+  ) => Effect.Effect<GatewayContextResponse, GatewayIssuerError | ReservationError>;
 }
 
 export class GatewayIssuer extends Context.Service<GatewayIssuer, GatewayIssuerService>()(
@@ -512,14 +521,23 @@ const makeGatewayIssuer = Effect.fn('GatewayIssuer.make')(function* gatewayIssue
     );
   };
 
-  const issue = Effect.fn('GatewayIssuer.issue')(function* issueGatewayAssertion<Principal>(
+  const issue = Effect.fn('GatewayIssuer.issue')(function* issueGatewayAssertion<Principal, ReservationError = never>(
     input: IssueGatewayAssertionInput<Principal>,
+    mint?: GatewayDelegatedMint<ReservationError>,
   ) {
     const { actor, organizationGovernanceRead, principal, privacyDispatch, routeScope, workload } =
       yield* decodeIssuanceIdentity(input);
-    const admission = yield* options.loadAdmission.pipe(
-      Effect.mapError((failureCause) => unavailable('audience', failureCause)),
-    );
+    const delegated = mint === undefined ? undefined : takeDelegatedMint(mint);
+    if (mint !== undefined && delegated === undefined) {
+      // Not a mint of the delegation authority, or one an issuance already took.
+      return yield* unavailable('principal');
+    }
+    // A delegated mint signs under the admission its delegation was decided under; any other mint
+    // loads its own trusted admission.
+    const admission =
+      delegated === undefined
+        ? yield* options.loadAdmission.pipe(Effect.mapError((failureCause) => unavailable('audience', failureCause)))
+        : delegated.admission;
     const targetBuildMarker = admission.audiences.get(input.audience);
     if (targetBuildMarker === undefined) {
       return yield* new GatewayIssuerErrorConstructor({
@@ -596,6 +614,10 @@ const makeGatewayIssuer = Effect.fn('GatewayIssuer.make')(function* gatewayIssue
       .setExpirationTime(expiresAt)
       .setJti(jti);
 
+    // Every pre-sign step succeeded: the one exchange reservation of a delegated mint, then signing.
+    if (delegated !== undefined) {
+      yield* delegated.reserve;
+    }
     const token = yield* fromPromise(
       signer.sign.bind(signer, preparedSigningMaterial.key, undefined),
       (failureCause) => unavailable('signing', failureCause),
@@ -663,20 +685,22 @@ export const GatewayIssuerLive = Layer.unwrap(
       makeGatewayIssuerLayer({
         currentTimeSeconds: Clock.currentTimeMillis.pipe(Effect.map((milliseconds) => Math.floor(milliseconds / 1000))),
         generateJti: gatewayCrypto.uuidV4(),
-        loadAdmission: catalog.load.pipe(
-          Effect.map(({ composition, contracts }) => ({
-            audiences: new Map([
-              [composition.shell.deployment.appId, composition.shell.deployment.buildMarker],
-              ...contracts.map(({ deployment }) => [deployment.appId, deployment.buildMarker] as const),
-            ]),
-            revision: composition.revision,
-          })),
-        ),
+        loadAdmission: catalog.load.pipe(Effect.map(admissionFieldsOf)),
         loadConfig: loadGatewayIssuerConfig(),
       }),
     ),
   ),
 );
+
+/**
+ * Shell-private: a delegated mint, prepared and signed under the request-local admission its
+ * delegation was decided under, reserving its exchange once immediately before signing.
+ */
+export const issueReservedGatewayContextAssertion = <Principal, ReservationError>(
+  input: IssueGatewayAssertionInput<Principal>,
+  delegation: GatewayDelegatedMint<ReservationError>,
+): Effect.Effect<GatewayContextResponse, GatewayIssuerError | ReservationError, GatewayIssuer> =>
+  GatewayIssuer.pipe(Effect.flatMap((issuer) => issuer.issue(input, delegation)));
 
 export const issueGatewayContextAssertion = Effect.fn('GatewayIssuer.issueGatewayContextAssertion')(
   function* issueGatewayContextAssertionEffect<Principal>(input: IssueGatewayAssertionInput<Principal>) {
@@ -686,69 +710,69 @@ export const issueGatewayContextAssertion = Effect.fn('GatewayIssuer.issueGatewa
 );
 
 /** Shell-private: only the native evidence module's opaque witness may request finite human issuance. */
-export const issuePrivacyDispatchGatewayContextAssertion: (
+export const issuePrivacyDispatchGatewayContextAssertion = <ReservationError>(
   witness: AdmittedPrivacyDispatch,
   input: { readonly actor: GatewayActorClaim; readonly audience: string; readonly compositionRevision: string },
-) => Effect.Effect<GatewayContextResponse, GatewayIssuerError, GatewayIssuer> = Effect.fn(
-  'GatewayIssuer.issuePrivacyDispatch',
-)(function* issuePrivacyDispatchGatewayContextAssertion(
-  witness: AdmittedPrivacyDispatch,
-  input: { readonly actor: GatewayActorClaim; readonly audience: string; readonly compositionRevision: string },
-) {
-  const admitted = readAdmittedPrivacyDispatch(witness);
-  if (admitted === undefined) {
-    return yield* unavailable('principal');
-  }
-  return yield* (yield* GatewayIssuer).issue({
-    ...input,
-    principal: admitted.principal,
-    privacyDispatch: admitted.privacyDispatch,
-    [privacyDispatchIssuance]: true,
+  delegation: GatewayDelegatedMint<ReservationError>,
+): Effect.Effect<GatewayContextResponse, GatewayIssuerError | ReservationError, GatewayIssuer> =>
+  Effect.suspend(() => {
+    const admitted = readAdmittedPrivacyDispatch(witness);
+    return admitted === undefined
+      ? Effect.fail(unavailable('principal'))
+      : issueReservedGatewayContextAssertion(
+          {
+            ...input,
+            principal: admitted.principal,
+            privacyDispatch: admitted.privacyDispatch,
+            [privacyDispatchIssuance]: true,
+          },
+          delegation,
+        );
   });
-});
 
 /** Shell-private: identity and validity come only from the complete current-human Read witness. */
-export const issueOrganizationGovernanceReadGatewayContextAssertion: (
+export const issueOrganizationGovernanceReadGatewayContextAssertion = <ReservationError>(
   witness: AdmittedOrganizationGovernanceRead,
   input: { readonly actor: GatewayActorClaim; readonly audience: string; readonly compositionRevision: string },
-) => Effect.Effect<GatewayContextResponse, GatewayIssuerError, GatewayIssuer> = Effect.fn(
-  'GatewayIssuer.issueOrganizationGovernanceRead',
-)(function* issueOrganizationGovernanceReadGatewayContextAssertion(
-  witness: AdmittedOrganizationGovernanceRead,
-  input: { readonly actor: GatewayActorClaim; readonly audience: string; readonly compositionRevision: string },
-) {
-  const admitted = readAdmittedOrganizationGovernanceRead(witness);
-  if (admitted === undefined) {
-    return yield* unavailable('principal');
-  }
-  return yield* (yield* GatewayIssuer).issue({
-    ...input,
-    organizationGovernanceRead: admitted.organizationGovernanceRead,
-    [organizationGovernanceReadIssuance]: true,
-    principal: admitted.principal,
-    sourceValidity: admitted.sourceValidity,
+  delegation: GatewayDelegatedMint<ReservationError>,
+): Effect.Effect<GatewayContextResponse, GatewayIssuerError | ReservationError, GatewayIssuer> =>
+  Effect.suspend(() => {
+    const admitted = readAdmittedOrganizationGovernanceRead(witness);
+    return admitted === undefined
+      ? Effect.fail(unavailable('principal'))
+      : issueReservedGatewayContextAssertion(
+          {
+            ...input,
+            organizationGovernanceRead: admitted.organizationGovernanceRead,
+            [organizationGovernanceReadIssuance]: true,
+            principal: admitted.principal,
+            sourceValidity: admitted.sourceValidity,
+          },
+          delegation,
+        );
   });
-});
 
 /** Shell-private: the one-use witness is minted only after the exact native V4 conditional admission. */
-export const issueOrganizationProcessingReadGatewayContextAssertion: (
+export const issueOrganizationProcessingReadGatewayContextAssertion = <ReservationError>(
   witness: AdmittedOrganizationProcessingRead,
-) => Effect.Effect<GatewayContextResponse, GatewayIssuerError, GatewayIssuer> = Effect.fn(
-  'GatewayIssuer.issueOrganizationProcessingRead',
-)(function* issueOrganizationProcessingReadGatewayContextAssertion(witness: AdmittedOrganizationProcessingRead) {
-  const admitted = takeAdmittedOrganizationProcessingRead(witness);
-  if (admitted === undefined) {
-    return yield* unavailable('principal');
-  }
-  return yield* (yield* GatewayIssuer).issue({
-    audience: SYMMY_INGRESS_AUDIENCE,
-    compositionRevision: admitted.compositionRevision,
-    [organizationProcessingReadIssuance]: true,
-    principal: admitted.principal,
-    sourceValidity: admitted.sourceValidity,
-    workload: admitted.workload,
+  delegation: GatewayDelegatedMint<ReservationError>,
+): Effect.Effect<GatewayContextResponse, GatewayIssuerError | ReservationError, GatewayIssuer> =>
+  Effect.suspend(() => {
+    const admitted = takeAdmittedOrganizationProcessingRead(witness);
+    return admitted === undefined
+      ? Effect.fail(unavailable('principal'))
+      : issueReservedGatewayContextAssertion(
+          {
+            audience: SYMMY_INGRESS_AUDIENCE,
+            compositionRevision: admitted.compositionRevision,
+            [organizationProcessingReadIssuance]: true,
+            principal: admitted.principal,
+            sourceValidity: admitted.sourceValidity,
+            workload: admitted.workload,
+          },
+          delegation,
+        );
   });
-});
 
 export const issueSymmyGatewayContextAssertion = Effect.fn('GatewayIssuer.issueSymmyGatewayContextAssertion')(
   function* issueSymmyGatewayContextAssertionEffect<Principal>({

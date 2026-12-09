@@ -19,6 +19,7 @@ import { DateTime, Effect, Match, Option, Schema } from 'effect';
 import {
   assembleDiscoveryClassifications,
   catalogSearchClassificationStatements,
+  readCatalogSearchClassificationClosure,
   readDiscoveryClassificationBasis,
 } from './catalog-search-classifications.ts';
 import { captureCatalogSearchReadInstant } from './catalog-search-currentness.ts';
@@ -83,15 +84,18 @@ const statementRows = (executor: CatalogSearchBasisExecutor, statement: SQL) =>
     );
 
 /**
- * The fence (share-locked) and then the closure of the requested Products, sequentially on the same
- * executor, assembled without a publication authority: Assortment receives owner facts only.
+ * The fence (share-locked) and then the complete closure of the requested Products in bounded statements,
+ * sequentially on the same executor, assembled without a publication authority: Assortment receives owner facts only.
  */
 const readOwnerClassifications = Effect.fn('Catalog.readOwnerDiscoveryClassifications')(
   function* readOwnerClassifications(executor: CatalogSearchBasisExecutor, productIds: readonly string[]) {
     const page = { productIds, tenantId: executor.scope.tenantId };
-    const statements = catalogSearchClassificationStatements(page);
+    // The fence lock comes first; the closure statements run after it on the same executor.
     const [fence, closure] = yield* Effect.all(
-      [statementRows(executor, statements.fence), statementRows(executor, statements.closure)],
+      [
+        statementRows(executor, catalogSearchClassificationStatements(page).fence),
+        readCatalogSearchClassificationClosure(page, (statement) => statementRows(executor, statement)),
+      ],
       sequential,
     );
     return yield* assembleDiscoveryClassifications(page, fence, closure);

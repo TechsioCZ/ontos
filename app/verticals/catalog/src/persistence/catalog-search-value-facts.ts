@@ -2,7 +2,6 @@ import { CatalogRevisionNumberSchema } from '@app/catalog-selection-contracts/ca
 import { isDeepStrictEqual } from 'node:util';
 
 import {
-  CATALOG_SEARCH_MAX_CHILD_FACTS,
   CATALOG_SEARCH_PARSE_OPTIONS,
   CatalogSearchPublicValueSchema,
 } from '@app/catalog-selection-contracts/catalog-search-member';
@@ -68,7 +67,6 @@ const required = 'REQUIRED';
 const attributeType = 'commerce.catalog.attribute-definition';
 const controlledType = 'commerce.catalog.controlled-attribute-value';
 const unitType = 'commerce.catalog.unit';
-const limit = CATALOG_SEARCH_MAX_CHILD_FACTS;
 
 interface ValuePage {
   readonly asOf: DateTime.Utc;
@@ -88,7 +86,7 @@ export const catalogSearchValueStatements = ({ asOf, productIds, tenantId }: Val
       and v.lifecycle_state = ${active}))`;
   const bounded = (query: SQL) => sql`
     select family.* from unnest(${sql.param(productIds)}::uuid[]) as requested(product_id)
-    cross join lateral (${query} limit ${limit + 1}) as family`;
+    cross join lateral (${query}) as family`;
   return {
     rules: bounded(sql`
       select p.tenant_id as "tenantId", p.product_id as "productId", p.attribute_definition_id as "attributeDefinitionId",
@@ -656,23 +654,16 @@ export const assembleCatalogSearchValues = Effect.fn('Catalog.assembleCatalogSea
     ),
   );
   const unitRows = rows.units.filter((row) => inPage(row) && neededUnits.has(unitKey(row, row.unitSymbol)));
-  const oversizedProductIds = new Set(
-    [byProduct(rows.rules), byProduct(pageSets), byProduct(unitRows), variantRows].flatMap((family) =>
-      [...family].flatMap(([productId, entries]) => (entries.length > limit ? [productId] : [])),
-    ),
-  );
   const sets = Map.groupBy(pageSets, setKey);
   const setsByRule = Map.groupBy(pageSets, ruleKey);
   const ruleKeys = new Set(rules.map(ruleKey));
-  if (pageSets.some((row) => !oversizedProductIds.has(row.productId) && !ruleKeys.has(ruleKey(row)))) {
+  if (pageSets.some((row) => !ruleKeys.has(ruleKey(row)))) {
     return yield* incomplete();
   }
   const units = Map.groupBy(unitRows, ruleKey);
   if (
     unitRows.some(
-      (row) =>
-        !oversizedProductIds.has(row.productId) &&
-        (row.verifiedBindingRevision !== row.revision || row.unitRevision === null || row.eligible === null),
+      (row) => row.verifiedBindingRevision !== row.revision || row.unitRevision === null || row.eligible === null,
     )
   ) {
     return yield* incomplete();
@@ -684,15 +675,6 @@ export const assembleCatalogSearchValues = Effect.fn('Catalog.assembleCatalogSea
       destination.set(id, [...(destination.get(id) ?? []), ...values]);
     }
   };
-  const expanded = new Map<string, number>();
-  const account = (productId: string, count: number) => {
-    const total = (expanded.get(productId) ?? 0) + count;
-    expanded.set(productId, total);
-    if (total > limit) {
-      oversizedProductIds.add(productId);
-    }
-    return total <= limit;
-  };
   yield* Effect.forEach(
     rules.toSorted((left, right) =>
       left.attributeDefinitionId < right.attributeDefinitionId
@@ -701,9 +683,6 @@ export const assembleCatalogSearchValues = Effect.fn('Catalog.assembleCatalogSea
     ),
     Effect.fn('Catalog.assembleSearchAttributeRule')(function* assembleRule(rule: RuleRow) {
       const { attributeDefinitionId, productId, tenantId } = rule;
-      if (oversizedProductIds.has(productId)) {
-        return yield* Effect.void;
-      }
       const productItems = sets.get(setKey({ ...rule, variantId: null })) ?? [];
       const ruleSets = setsByRule.get(ruleKey(rule)) ?? [];
       const verified = yield* prepareRule(page, rule, productItems, ruleSets);
@@ -787,16 +766,10 @@ export const assembleCatalogSearchValues = Effect.fn('Catalog.assembleCatalogSea
               variantId: null,
             })
           : [];
-      if (!account(productId, productFacts.length)) {
-        return yield* Effect.void;
-      }
       append(productValues, productId, productFacts);
       yield* Effect.forEach(
         variantIds,
         Effect.fn('Catalog.assembleSearchVariantAttribute')(function* assembleVariant(variantId: string) {
-          if (oversizedProductIds.has(productId)) {
-            return yield* Effect.void;
-          }
           const items = sets.get(setKey({ ...rule, variantId })) ?? [];
           const variantSet = readSet(items, rule);
           if (variantSet === undefined || (!variantAllowed && variantSet?.state === set)) {
@@ -828,9 +801,7 @@ export const assembleCatalogSearchValues = Effect.fn('Catalog.assembleCatalogSea
             values: result.values,
             variantId,
           });
-          if (account(productId, facts.length)) {
-            append(variantValues, variantId, facts);
-          }
+          append(variantValues, variantId, facts);
           return yield* Effect.void;
         }),
         { concurrency: 1, discard: true },
@@ -840,13 +811,7 @@ export const assembleCatalogSearchValues = Effect.fn('Catalog.assembleCatalogSea
     { concurrency: 1, discard: true },
   );
   return {
-    oversizedProductIds,
-    productValues: new Map([...productValues].filter(([id]) => !oversizedProductIds.has(id))),
-    variantValues: new Map(
-      [...variantValues].filter(([id]) => {
-        const owner = admittedVariants.get(id);
-        return owner !== undefined && !oversizedProductIds.has(owner);
-      }),
-    ),
+    productValues,
+    variantValues: new Map([...variantValues].filter(([id]) => admittedVariants.has(id))),
   };
 });

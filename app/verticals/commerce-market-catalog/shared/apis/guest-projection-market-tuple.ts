@@ -144,6 +144,15 @@ const stampAtOneInstant = (stamp: SnapshotStamp): boolean =>
   sameInstant(stamp.completenessEvidence.observedAt, stamp.effectiveAt) &&
   sameEnd(stamp.completenessEvidence.nextApplicabilityBoundary, stamp.nextApplicabilityBoundary);
 
+/**
+ * The selection the owner evaluated for a negative answer. The stamped predicate names only the Tenant,
+ * Storefront and seller, so a negative proves absence only for this exact Market and canonical language.
+ */
+export const GuestProjectionMarketTupleSelectionSchema = Schema.Struct({
+  languageTag: GuestProjectionMarketTupleRequestSchema.fields.languageTag,
+  marketRef: GuestProjectionMarketTupleRequestSchema.fields.marketRef,
+});
+
 /** A Current tuple is the owner's answer to the exact Guest predicate for its own Storefront and seller. */
 const GuestProjectionMarketTupleCurrentSchema = Schema.Struct({
   ...snapshotStamp,
@@ -164,6 +173,7 @@ export const GuestProjectionMarketTupleOutcomeSchema = Schema.Union([
     cause: GuestProjectionMarketTupleIneligibilitySchema,
     marketLifecycle: Schema.optionalKey(MarketLifecycleSchema),
     outcome: Schema.Literal(notEligibleOutcome),
+    selection: GuestProjectionMarketTupleSelectionSchema,
   }),
   Schema.Struct({
     outcome: Schema.Literal(unavailableOutcome),
@@ -193,7 +203,10 @@ const answersRequest = (
   return (
     stampAtOneInstant(response) &&
     stampAnswersPredicate(response, request) &&
-    (response.outcome !== currentOutcome || tupleAnswersRequest(request, response.tuple))
+    (response.outcome === currentOutcome
+      ? tupleAnswersRequest(request, response.tuple)
+      : response.selection.languageTag === request.languageTag &&
+        sameRef(response.selection.marketRef, request.marketRef))
   );
 };
 
@@ -201,7 +214,8 @@ const answersRequest = (
  * One answer validated against the request it was given for. A stamped answer, Current or not eligible, is
  * evidence only when its exact Guest predicate names the request's Tenant, Storefront slug and seller at the
  * answer's single owner instant with one consistent exclusive end; a Current tuple must also be the requested
- * Market, seller, Storefront and language. An unavailable answer carries no stamp and proves nothing.
+ * Market, seller, Storefront and language, and a negative must name the requested Market and language it
+ * evaluated. An unavailable answer carries no stamp and proves nothing.
  * This is local validation of a decoded pair, not an HTTP envelope.
  */
 export const GuestProjectionMarketTupleExchangeSchema = Schema.Struct({

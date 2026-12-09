@@ -3,7 +3,6 @@ import {
   GuestCoverageBuildResponseSchema,
 } from '@app/assortment-contracts/guest-discovery-coverage';
 import {
-  CATALOG_SEARCH_MAX_CHILD_FACTS,
   CatalogSearchAttributeDefinitionRefSchema,
   catalogSearchRefKey,
 } from '@app/catalog-selection-contracts/catalog-search-member';
@@ -29,7 +28,11 @@ import {
   decodeDiscoveryDirectCategoryIds,
   discoveryDocumentDigest,
 } from '../../src/projection/document/build.ts';
-import { decodeDiscoveryCodeMatch, decodeDiscoveryOccurrence } from '../../src/projection/document/evidence.ts';
+import {
+  decodeDiscoveryCodeMatch,
+  decodeDiscoveryOccurrence,
+  discoveryCodeTarget,
+} from '../../src/projection/document/evidence.ts';
 
 const tenantId = 'ab111111-1111-4111-8111-111111111111';
 const ref = <const Kind extends string>(kind: Kind, digit: string) => ({
@@ -44,7 +47,7 @@ const definitionRef = ref('attribute-definition', '7');
 const historicalAndCurrentSku = {
   comparisonKey: 'AB-0012',
   sourceRevision: 4,
-  target: { kind: 'VARIANT', variantRef },
+  target: { kind: 'VARIANT' as const, variantRef },
   uses: ['LOOKUP'],
 };
 const member = {
@@ -81,7 +84,7 @@ const candidate = {
   locale: 'cs-CZ',
   productRef,
   productValues: [],
-  title: { locale: 'cs-CZ', revision: 1, text: 'Nářadí' },
+  title: { locale: 'cs-CZ', revision: 1, text: 'Nářadí', uses: ['DISPLAY', 'MATCH'] },
   validUntil: { kind: 'UNBOUNDED' },
   variants: [member],
   vector: {
@@ -286,7 +289,7 @@ it.effect('keeps match and facet uses independent and retains exact code attribu
       target: historicalAndCurrentSku.target,
       targetDisplay: true,
     });
-    const target = coreSearchStableJson({ display: true, target: historicalAndCurrentSku.target });
+    const target = discoveryCodeTarget(true, historicalAndCurrentSku.target);
     expect(structured?.codes).toMatchObject([
       { kind: 'sku', member: `display/${catalogSearchRefKey(variantRef)}`, state: 'current', target, value: 'AB-0012' },
       {
@@ -369,7 +372,7 @@ it.effect('admits only LOOKUP for exact SKU and confirmed GTIN', () =>
           ...input,
           row: withMember({ codes: [sku, { ...gtin, uses: [use] }] }),
         });
-        const target = coreSearchStableJson({ display: true, target: currentSku.target });
+        const target = discoveryCodeTarget(true, currentSku.target);
         const grants = { display: false, match: true };
         expect(document?.structured?.codes).toEqual(
           use === 'LOOKUP'
@@ -398,103 +401,139 @@ it.effect('admits only LOOKUP for exact SKU and confirmed GTIN', () =>
   }),
 );
 
-it.effect('carries identity and package disclosure independently of matching and spelling', () =>
+const maximalRevision = 2_147_483_647;
+
+interface PackageRevisions {
+  readonly level: number;
+  readonly option: number;
+  readonly role: number;
+}
+
+const verifyDisclosureAt = (
+  revisions: PackageRevisions,
+  { identityDisplay, roleDisplay }: { readonly identityDisplay: boolean; readonly roleDisplay: boolean },
+) =>
   Effect.gen(function* verifyDisclosure() {
     const packageRef = ref('package-definition', '5');
-    const option = { contentRevision: 5, definitionRef: packageRef, role: 'SELECTABLE_OPTION', roleRevision: 2 };
-    const optionTarget = { contentRevision: 5, definitionRef: packageRef, kind: 'PACKAGE_OPTION', roleRevision: 2 };
+    const option = {
+      contentRevision: revisions.option,
+      definitionRef: packageRef,
+      role: 'SELECTABLE_OPTION',
+      roleRevision: revisions.role,
+    };
+    const optionTarget = {
+      contentRevision: revisions.option,
+      definitionRef: packageRef,
+      kind: 'PACKAGE_OPTION' as const,
+      roleRevision: revisions.role,
+    };
     const levelRef = ref('package-definition', '6');
-    const level = { contentRevision: 3, definitionRef: levelRef, role: 'PACKAGE_LEVEL', uses: ['DISPLAY'] };
-    const levelTarget = { contentRevision: 3, definitionRef: levelRef, kind: 'PACKAGE_LEVEL' };
-    const disclosures = [
-      { identityDisplay: true, roleDisplay: true },
-      { identityDisplay: false, roleDisplay: true },
-      { identityDisplay: true, roleDisplay: false },
-    ];
-    yield* Effect.all(
-      disclosures.map((disclosure) =>
-        Effect.gen(function* verifyGrants() {
-          const { identityDisplay, roleDisplay } = disclosure;
-          const identityUses = identityDisplay ? ['DISPLAY'] : ['MATCH'];
-          const target = coreSearchStableJson({ display: identityDisplay, target: currentSku.target });
-          const variants = {
-            ...member,
-            identityUses,
-            packages: [{ ...option, uses: roleDisplay ? ['DISPLAY'] : ['MATCH'] }, level],
-          };
-          const row = {
-            ...candidate,
-            variants: [
-              {
-                ...variants,
-                codes: [
-                  currentSku,
-                  {
-                    ...currentSku,
-                    comparisonKey: 'PACK-12',
-                    displayCode: 'pack-12',
-                    target: optionTarget,
-                    uses: ['LOOKUP', 'DISPLAY'],
-                  },
-                  { ...gtin, target: levelTarget },
-                  { ...currentSku, _tag: 'HISTORICAL_SKU', comparisonKey: 'OLD-PACK', target: optionTarget },
-                ],
-              },
-            ],
-            vector: { ...candidate.vector, packages: family },
-          };
-          const document = yield* buildDiscoveryDocument({ ...input, row });
-          const key = `${identityDisplay ? 'display' : 'internal'}/${catalogSearchRefKey(variantRef)}`;
-          const optionDisplay = identityDisplay && roleDisplay;
-          const packagePayload = coreSearchStableJson({ display: optionDisplay, target: optionTarget });
-          const codes = document?.structured?.codes ?? [];
-          expect(document?.structured?.members.map((entry) => entry.key)).toEqual([key]);
-          expect(codes.map(({ source: _source, ...code }) => code)).toEqual([
-            { kind: 'sku', member: key, state: 'current', target, value: 'AB-0012' },
-            { kind: 'sku', member: key, state: 'current', target: packagePayload, value: 'PACK-12' },
+    const level = {
+      contentRevision: revisions.level,
+      definitionRef: levelRef,
+      role: 'PACKAGE_LEVEL',
+      uses: ['DISPLAY'],
+    };
+    const levelTarget = { contentRevision: revisions.level, definitionRef: levelRef, kind: 'PACKAGE_LEVEL' as const };
+    const identityUses = identityDisplay ? ['DISPLAY'] : ['MATCH'];
+    const target = discoveryCodeTarget(identityDisplay, currentSku.target);
+    const variants = {
+      ...member,
+      identityUses,
+      packages: [{ ...option, uses: roleDisplay ? ['DISPLAY'] : ['MATCH'] }, level],
+    };
+    const row = {
+      ...candidate,
+      variants: [
+        {
+          ...variants,
+          codes: [
+            currentSku,
             {
-              kind: 'gtin',
-              member: key,
-              state: 'current',
-              target: coreSearchStableJson({ display: identityDisplay, target: levelTarget }),
-              value: gtin.digits,
+              ...currentSku,
+              comparisonKey: 'PACK-12',
+              displayCode: 'pack-12',
+              target: optionTarget,
+              uses: ['LOOKUP', 'DISPLAY'],
             },
-            ...(optionDisplay
-              ? [{ kind: 'sku', member: key, state: 'historical', target: packagePayload, value: 'OLD-PACK' }]
-              : []),
-          ]);
-          const codeMember = { display: identityDisplay, key, ref: variantRef };
-          const [variantSku, optionSku, levelGtin] = codes;
-          expect(decodeCode(optionSku)).toStrictEqual({
-            attributedRef: packageRef,
-            code: 'CURRENT_SKU',
-            display: true,
-            kind: 'code',
-            member: codeMember,
-            reasonEligible: false,
-            revision: 4,
-            target: optionTarget,
-            targetDisplay: optionDisplay,
-          });
-          expect(decodeCode(levelGtin)).toMatchObject({
-            attributedRef: levelRef,
-            code: 'CONFIRMED_GTIN',
-            display: false,
-            reasonEligible: false,
-            target: levelTarget,
-            targetDisplay: identityDisplay,
-          });
-          expect(decodeCode(variantSku)).toMatchObject({ member: codeMember, targetDisplay: identityDisplay });
-          expect(
-            codes.map((code) => Option.getOrUndefined(decodeDiscoveryCodeMatch(code, productRef))?.target),
-          ).toEqual([currentSku.target, optionTarget, levelTarget, ...(optionDisplay ? [optionTarget] : [])]);
-          const witness = yield* buildDiscoveryDocument({ ...input, row: withMember({ codes: [], identityUses }) });
-          expect(witness?.structured?.members.map((entry) => entry.key)).toEqual([key]);
-          expect(witness?.structured?.codes).toEqual([]);
-        }),
-      ),
-    );
-  }),
+            { ...gtin, target: levelTarget },
+            { ...currentSku, _tag: 'HISTORICAL_SKU', comparisonKey: 'OLD-PACK', target: optionTarget },
+          ],
+        },
+      ],
+      vector: { ...candidate.vector, packages: family },
+    };
+    const document = yield* buildDiscoveryDocument({ ...input, row });
+    const key = `${identityDisplay ? 'display' : 'internal'}/${catalogSearchRefKey(variantRef)}`;
+    const optionDisplay = identityDisplay && roleDisplay;
+    const packagePayload = discoveryCodeTarget(optionDisplay, optionTarget);
+    const codes = document?.structured?.codes ?? [];
+    // Every target Catalog can state fits Core's bounded target with room to spare.
+    expect(Math.max(...codes.map((code) => code.target.length))).toBeLessThanOrEqual(64);
+    expect(document?.structured?.members.map((entry) => entry.key)).toEqual([key]);
+    expect(codes.map(({ source: _source, ...code }) => code)).toEqual([
+      { kind: 'sku', member: key, state: 'current', target, value: 'AB-0012' },
+      { kind: 'sku', member: key, state: 'current', target: packagePayload, value: 'PACK-12' },
+      {
+        kind: 'gtin',
+        member: key,
+        state: 'current',
+        target: discoveryCodeTarget(identityDisplay, levelTarget),
+        value: gtin.digits,
+      },
+      ...(optionDisplay
+        ? [{ kind: 'sku', member: key, state: 'historical', target: packagePayload, value: 'OLD-PACK' }]
+        : []),
+    ]);
+    const codeMember = { display: identityDisplay, key, ref: variantRef };
+    const [variantSku, optionSku, levelGtin] = codes;
+    expect(decodeCode(optionSku)).toStrictEqual({
+      attributedRef: packageRef,
+      code: 'CURRENT_SKU',
+      display: true,
+      kind: 'code',
+      member: codeMember,
+      reasonEligible: false,
+      revision: 4,
+      target: optionTarget,
+      targetDisplay: optionDisplay,
+    });
+    expect(decodeCode(levelGtin)).toMatchObject({
+      attributedRef: levelRef,
+      code: 'CONFIRMED_GTIN',
+      display: false,
+      reasonEligible: false,
+      target: levelTarget,
+      targetDisplay: identityDisplay,
+    });
+    expect(decodeCode(variantSku)).toMatchObject({ member: codeMember, targetDisplay: identityDisplay });
+    expect(codes.map((code) => Option.getOrUndefined(decodeDiscoveryCodeMatch(code, productRef))?.target)).toEqual([
+      currentSku.target,
+      optionTarget,
+      levelTarget,
+      ...(optionDisplay ? [optionTarget] : []),
+    ]);
+    const witness = yield* buildDiscoveryDocument({ ...input, row: withMember({ codes: [], identityUses }) });
+    expect(witness?.structured?.members.map((entry) => entry.key)).toEqual([key]);
+    expect(witness?.structured?.codes).toEqual([]);
+  });
+
+const packageRevisions: readonly PackageRevisions[] = [
+  { level: 3, option: 5, role: 2 },
+  { level: maximalRevision, option: maximalRevision, role: maximalRevision },
+];
+const disclosures = [
+  { identityDisplay: true, roleDisplay: true },
+  { identityDisplay: false, roleDisplay: true },
+  { identityDisplay: true, roleDisplay: false },
+];
+
+it.effect('carries identity and package disclosure independently of matching and spelling at every revision', () =>
+  Effect.forEach(
+    packageRevisions.flatMap((revisions) => disclosures.map((disclosure) => [revisions, disclosure] as const)),
+    ([revisions, disclosure]) => verifyDisclosureAt(revisions, disclosure),
+    { discard: true },
+  ),
 );
 
 const label = (text: string, use = 'MATCH') => ({ locale: candidate.locale, revision: 1, text, uses: [use] });
@@ -839,7 +878,10 @@ it.effect('attests empty direct assignments and rejects evidence that exceeds th
     ).toBeUndefined();
 
     const revision = { assignments: 2, hierarchy: 3 };
-    const direct = Array.from({ length: CATALOG_SEARCH_MAX_CHILD_FACTS + 1 }, (_, index) => ({
+    // Catalog states every direct assignment; only the Core metadata layout (49 fields of 400 ids beside the
+    // basis) bounds what a document can carry, and a Product beyond it is withheld whole, never cut.
+    const metadataCapacity = 49 * 400;
+    const direct = Array.from({ length: metadataCapacity + 1 }, (_, index) => ({
       categoryRef: {
         ...ref('product-category', '4'),
         resourceId: `44444444-4444-4444-8444-${String(index).padStart(12, '0')}`,
@@ -862,8 +904,17 @@ it.effect('attests empty direct assignments and rejects evidence that exceeds th
     expect(decodeDiscoveryDirectCategoryIds(chunked, 'assignments:2;hierarchy:3')).toEqual(
       direct.slice(0, 401).map(({ categoryRef }) => categoryRef.resourceId),
     );
+    const manyDirectCategories = 4097;
+    const large = yield* Effect.fromNullishOr(
+      yield* buildDiscoveryDocument({ ...input, row: row(manyDirectCategories) }),
+    );
+    expect(decodeDiscoveryDirectCategoryIds(large, 'assignments:2;hierarchy:3')).toEqual(
+      direct.slice(0, manyDirectCategories).map(({ categoryRef }) => categoryRef.resourceId),
+    );
+    const full = yield* Effect.fromNullishOr(yield* buildDiscoveryDocument({ ...input, row: row(metadataCapacity) }));
+    expect(decodeDiscoveryDirectCategoryIds(full, 'assignments:2;hierarchy:3')).toHaveLength(metadataCapacity);
     const overflow = yield* buildDiscoveryDocument({ ...input, row: row(direct.length) }).pipe(Effect.flip);
-    expect(overflow.reason).toBe('INVALID_CATALOG_ROW');
+    expect(overflow.reason).toBe('UNREPRESENTABLE');
   }),
 );
 
@@ -922,11 +973,12 @@ it.effect('requires MATCH separately on the brand assignment and localized label
   }),
 );
 
-it.effect('keeps whole localized texts with Product sources that are indexed but never shown', () =>
+it.effect('keeps whole localized texts with Product sources that carry their own text grants', () =>
   Effect.gen(function* verifyLocalizedText() {
     const uses = ['MATCH', 'DISPLAY'];
-    const title = { ...candidate.title, text: 't'.repeat(240) };
-    const description = { ...candidate.title, text: 'd'.repeat(241) };
+    // The title is granted MATCH only; the description is granted MATCH and DISPLAY separately.
+    const title = { ...candidate.title, text: 't'.repeat(240), uses: ['MATCH'] };
+    const description = { ...candidate.title, text: 'd'.repeat(241), uses };
     const row = {
       ...candidate,
       brand: { brandRef: ref('brand', '5'), kind: 'ASSIGNED', label: { ...label('Brand'), uses }, revision: 1, uses },
@@ -938,22 +990,27 @@ it.effect('keeps whole localized texts with Product sources that are indexed but
     const binding = bindingFor(makeProfile(['b', descriptionRole, 't', 'v']));
     const document = yield* Effect.fromNullishOr(yield* buildDiscoveryDocument({ ...input, binding, row }));
     const fields = document.structured?.fields ?? [];
-    const productSource = (kind: string) => ({
+    const productSource = (kind: string, display: boolean) => ({
       fact: `${kind}/commerce.catalog.product/${productRef.resourceId}`,
-      grants: { display: false, match: true },
+      grants: { display, match: true },
       locale: candidate.locale,
       revision: '1',
     });
     expect(fields.find(({ role }) => role === 't')).toEqual({
       role: 't',
-      source: productSource('PRODUCT_TITLE'),
+      source: productSource('PRODUCT_TITLE', false),
       text: title.text,
     });
     expect(fields.find(({ role }) => role === descriptionRole)).toEqual({
       role: descriptionRole,
-      source: productSource('PRODUCT_DESCRIPTION'),
+      source: productSource('PRODUCT_DESCRIPTION', true),
       text: description.text,
     });
+    // A text the gate admitted for DISPLAY only is shown, never indexed as a match.
+    const shownOnly = yield* Effect.fromNullishOr(
+      yield* buildDiscoveryDocument({ ...input, binding, row: { ...row, title: { ...title, uses: ['DISPLAY'] } } }),
+    );
+    expect(shownOnly.structured?.fields.some(({ role }) => role === 't')).toBe(false);
     expect(fields.find(({ role }) => role === 'b')?.source?.grants).toEqual({ display: true, match: true });
     expect(
       decodeField(

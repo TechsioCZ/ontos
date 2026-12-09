@@ -15,15 +15,13 @@
     "./api/search-configuration-revisions-client": "./src/api/search-configuration-revisions-client.ts",
     "./api/search-projection-status": "./shared/apis/search-projection-status.ts",
     "./api/search-projection-status-client": "./src/api/search-projection-status-client.ts",
-    "./contracts": "./shared/search-contracts.ts",
     "./contracts/context": "./shared/domain/context.ts",
-    "./contracts/identity": "./shared/domain/identity.ts",
     "./contracts/infrastructure-health": "./shared/infrastructure-health.ts",
     "./contracts/owner-evidence": "./shared/domain/owner-evidence.ts",
-    "./contracts/storefront-search": "./shared/storefront-search-contracts.ts",
     "./module": "./src/module.ts",
+    "./outbox-worker-host": "./src/worker-host/entry.ts",
     "./outbox/commerce-search-product-title-projection-rebuild-requested-v1": "./shared/outbox/commerce-search-product-title-projection-rebuild-requested-v1.ts",
-    "./outbox-worker-host": "./src/worker-host/entry.ts"
+    "./outbox/commerce-search-projection-work-requested-v1": "./shared/outbox/commerce-search-projection-work-requested-v1.ts"
   },
   "scripts": {
     "build": "ultramodern build --deploy-target node && node ../../scripts/generate-ontos-module-contract.mts --vertical commerce-search --target dist && pnpm --dir ../.. exec ultramodern-create ultramodern public-surface --app commerce-search --target dist && ultramodern deploy --skip-build --deploy-target node",

@@ -1,4 +1,3 @@
-import { marketEligibilityPredicateRef } from '@app/commerce-market-catalog/api/eligible-market-tuples';
 import { GuestProjectionMarketTupleOutcomeSchema } from '@app/commerce-market-catalog/api/guest-projection-market-tuple';
 import type { OperationalScope } from '@app/core-runtime';
 import {
@@ -88,6 +87,11 @@ const otherStorefrontApplicationId = '99999999-aaaa-4bbb-8ccc-eeeeeeeeeeee';
 const laterBoundary = '2099-01-03T00:00:00.000Z';
 const initialClock = DateTime.makeUnsafe('2099-01-01T00:00:00.000Z');
 
+const otherTenantId = '12121212-1212-4121-8121-121212121212';
+/** Market's Guest predicate as it appears on the wire, written out independently of Market's formatter. */
+const wirePredicate = (at: string, seller: string, appId: string, tenant: string) =>
+  `market-eligibility:v1:${tenant}:${appId}:B2C:${at}:${seller}:guest-or-unrestricted:none:none`;
+
 const harness = ({
   answerAt,
   changedRegistryEnd,
@@ -97,6 +101,8 @@ const harness = ({
   marketOffset = 1,
   mismatchedMarketId = false,
   negative = false,
+  negativeSelection,
+  observationShift = 0,
   registryApplication = 'stable',
   registryBoundary = boundary,
   registryChannelDenied = false,
@@ -112,12 +118,14 @@ const harness = ({
   marketOffset?: number;
   mismatchedMarketId?: boolean;
   negative?: boolean;
+  negativeSelection?: 'language' | 'market' | 'tenant';
+  observationShift?: number;
   registryApplication?: 'absent' | 'changed' | 'stable';
   registryBoundary?: string | null;
   registryChannelDenied?: boolean;
   registryEnd?: string;
   safelyBroaderScope?: boolean;
-  wrongPredicate?: 'instant' | 'seller' | 'storefront';
+  wrongPredicate?: 'instant' | 'seller' | 'storefront' | 'tenant';
 } = {}) => {
   const calls: string[] = [];
   const requests: Parameters<Ports['acquire']>[0][] = [];
@@ -136,8 +144,9 @@ const harness = ({
           expiresAt: 4_102_444_800,
         };
       }),
+    // The wire answer is decoded as the client decodes it: an answer the published schema rejects is a failure.
     market: (request, credential, correlation, options) =>
-      Effect.sync(() => {
+      Effect.suspend(() => {
         calls.push(`market:${credential}`);
         expect(correlation).toBe(scope.correlationId);
         expect(options).toEqual({ baseUrl: 'https://commerce-market-catalog.example', compositionRevision });
@@ -145,18 +154,25 @@ const harness = ({
         const effectiveAt = DateTime.add(DateTime.makeUnsafe(firstRegistryInstant), { milliseconds: marketOffset });
         marketInstant = DateTime.formatIso(effectiveAt);
         const evidenceBoundary = evidenceEnd === undefined ? marketEnd : evidenceEnd;
-        const predicateRef = marketEligibilityPredicateRef({
-          channel: tuple.channel,
-          effectiveAt: wrongPredicate === 'instant' ? DateTime.add(effectiveAt, { milliseconds: 1 }) : effectiveAt,
-          sellingLegalEntityRestriction:
-            wrongPredicate === 'seller'
-              ? { ...request.sellingLegalEntityRef, resourceId: principalId }
-              : request.sellingLegalEntityRef,
-          storefrontRef:
-            wrongPredicate === 'storefront' ? { ...request.storefrontRef, appId: 'other-shop' } : request.storefrontRef,
-        });
+        const predicateRef = wirePredicate(
+          wrongPredicate === 'instant'
+            ? DateTime.formatIso(DateTime.add(effectiveAt, { milliseconds: 1 }))
+            : marketInstant,
+          wrongPredicate === 'seller' ? principalId : request.sellingLegalEntityRef.resourceId,
+          wrongPredicate === 'storefront' ? 'other-shop' : request.storefrontRef.appId,
+          wrongPredicate === 'tenant' ? otherTenantId : request.storefrontRef.tenantId,
+        );
+        const selectedMarkets = {
+          language: request.marketRef,
+          market: { ...request.marketRef, resourceId: principalId },
+          tenant: { ...request.marketRef, tenantId: otherTenantId },
+        };
+        const selection = {
+          languageTag: negativeSelection === 'language' ? 'de-DE' : request.languageTag,
+          marketRef: negativeSelection === undefined ? request.marketRef : selectedMarkets[negativeSelection],
+        };
         const completenessEvidence = {
-          observedAt: marketInstant,
+          observedAt: DateTime.formatIso(DateTime.add(effectiveAt, { milliseconds: observationShift })),
           ownerRevision: 'market-snapshot-7',
           scope: safelyBroaderScope
             ? { declaredScopeRef: 'market:all-current-storefronts', kind: 'SAFELY_BROADER_SCOPE', predicateRef }
@@ -173,12 +189,13 @@ const harness = ({
         if (marketEnd !== null) {
           Object.assign(stamp, { nextApplicabilityBoundary: marketEnd });
         }
-        return Schema.decodeUnknownSync(GuestProjectionMarketTupleOutcomeSchema)(
+        return Schema.decodeUnknownEffect(GuestProjectionMarketTupleOutcomeSchema)(
           negative
             ? {
                 ...stamp,
                 cause: 'ASSOCIATION_MISSING',
                 outcome: 'GUEST_PROJECTION_MARKET_TUPLE_NOT_ELIGIBLE',
+                selection,
               }
             : {
                 ...stamp,
@@ -484,6 +501,49 @@ it.effect('rejects wrong Market predicates and contradictory optional boundaries
   }),
 );
 
+it.effect('treats a negative swapped in any bound coordinate as unavailable, never as absence', () =>
+  Effect.gen(function* checkNegativeBinding() {
+    yield* TestClock.setTime(DateTime.toEpochMillis(initialClock));
+    const swaps = [
+      { negativeSelection: 'language' },
+      { negativeSelection: 'market' },
+      { negativeSelection: 'tenant' },
+      { wrongPredicate: 'tenant' },
+      { wrongPredicate: 'seller' },
+      { wrongPredicate: 'storefront' },
+      { wrongPredicate: 'instant' },
+      { observationShift: 1 },
+      { evidenceEnd: laterBoundary },
+    ] as const;
+    yield* Effect.forEach([...swaps], (swap) =>
+      Effect.gen(function* rejectSwap() {
+        const { ports } = harness({ ...swap, negative: true });
+        const failure = yield* Effect.flip(readGuestProjectionOwnerFacts(searchSource(), tuple, ports));
+        expect({ failure: Schema.is(GuestProjectionOwnerFactsUnavailable)(failure), swap }).toEqual({
+          failure: true,
+          swap,
+        });
+      }),
+    );
+    const positiveSwaps = [
+      { wrongPredicate: 'tenant' },
+      { observationShift: 1 },
+      { mismatchedMarketId: true },
+    ] as const;
+    yield* Effect.forEach([...positiveSwaps], (swap) =>
+      Effect.gen(function* rejectPositiveSwap() {
+        const { ports } = harness(swap);
+        const failure = yield* Effect.flip(readGuestProjectionOwnerFacts(searchSource(), tuple, ports));
+        expect(Schema.is(GuestProjectionOwnerFactsUnavailable)(failure)).toBe(true);
+      }),
+    );
+    const negative = yield* readGuestProjectionOwnerFacts(searchSource(), tuple, harness({ negative: true }).ports);
+    expect(negative.market).toEqual({ kind: 'NOT_APPLICABLE' });
+    const positive = yield* readGuestProjectionOwnerFacts(searchSource(), tuple, harness().ports);
+    expect(positive.market).toMatchObject({ kind: 'ELIGIBLE', marketId: tuple.marketId });
+  }),
+);
+
 it.effect('classifies seller refusal and noncanonical input distinctly before acquiring credentials', () =>
   Effect.gen(function* checkClassifications() {
     const { calls, ports } = harness();
@@ -513,8 +573,8 @@ it.effect('preserves the Market fact when Registry denies the channel and reject
     const mismatched = harness({ mismatchedMarketId: true, registryChannelDenied: true });
     const failure = yield* Effect.flip(readGuestProjectionOwnerFacts(searchSource(), tuple, mismatched.ports));
     expect(Schema.is(GuestProjectionOwnerFactsUnavailable)(failure)).toBe(true);
-    expect(failure).toMatchObject({ reason: 'Market did not answer the exact projection tuple' });
-    expect(mismatched.calls.at(-1)).toBe('registry:Bearer assertion-3');
+    expect(failure).toMatchObject({ reason: 'Market answer does not establish the requested projection tuple' });
+    expect(mismatched.calls.at(-1)).toBe('market:Bearer assertion-2');
   }),
 );
 

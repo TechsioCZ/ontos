@@ -38,20 +38,19 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 
 import type { ShellInstalledCatalog } from '../modules/installed-module-catalog.ts';
-import { ShellInstalledModuleCatalog } from '../modules/installed-module-catalog.ts';
+import { loadGatewayDelegationAuthority } from './gateway-delegation-authority.ts';
+import type { GatewayDelegationAuthority } from './gateway-delegation-authority.ts';
 import {
-  GatewayIssuer,
   issuePrivacyDispatchGatewayContextAssertion,
   issueOrganizationGovernanceReadGatewayContextAssertion,
   issueOrganizationProcessingReadGatewayContextAssertion,
+  issueReservedGatewayContextAssertion,
 } from './gateway-issuer.ts';
 import {
   admitOrganizationGovernanceRead,
   readAdmittedOrganizationGovernanceRead,
 } from './gateway-organization-governance-evidence.ts';
 import { admitPrivacyDispatch, readAdmittedPrivacyDispatch } from './gateway-privacy-dispatch-evidence.ts';
-import { GatewayDelegationExchangeLedger } from './gateway-delegation-exchanges.service.ts';
-import type { GatewayDelegationExchangeInput } from './gateway-delegation-exchanges.service.ts';
 import { admitExternalSessionDelegation } from './gateway-delegation-external-session.ts';
 import type { RevalidatedSubjectContext } from './external-identity/delegated-session.ts';
 import {
@@ -225,29 +224,16 @@ const exchangeFingerprint = (input: {
     ),
   )(input).pipe(Effect.map((json) => bytesToHex(sha256(utf8ToBytes(json)))));
 
-/**
- * Reserves the exchange slot just in time, after every admission check and immediately before signing: a refused or
- * unavailable mint never holds a slot, and a replayed exchange is a refusal.
- */
-const reserveExchange = (input: GatewayDelegationExchangeInput) =>
-  GatewayDelegationExchangeLedger.pipe(
-    Effect.flatMap((ledger) => ledger.reserve(input)),
-    Effect.mapError((cause) =>
-      Predicate.isTagged(cause, 'GatewayDelegationExchangeReplay')
-        ? delegationForbidden(cause)
-        : delegationUnavailable(cause),
-    ),
-  );
-
 const issueRegisteredGatewayAssertion = Effect.fn('GatewayDelegation.issueRegistered')(
   function* issueRegistered(input: {
+    readonly authority: GatewayDelegationAuthority;
     readonly binding: GatewayModuleBinding;
     readonly currentDate: Date;
-    readonly installed: ShellInstalledCatalog;
     readonly now: number;
     readonly payload: RegisteredPayload;
   }) {
-    const { binding, currentDate, installed, now, payload } = input;
+    const { authority, binding, currentDate, now, payload } = input;
+    const { installed } = authority;
     const sourceContract = installed.contracts.find((contract) => contract.deployment.appId === binding.sourceAppId);
     if (installed.composition.revision !== payload.compositionRevision) {
       return yield* delegationForbidden();
@@ -352,35 +338,42 @@ const issueRegisteredGatewayAssertion = Effect.fn('GatewayDelegation.issueRegist
       workload: admitted.workload,
     }).pipe(Effect.mapError(delegationUnavailable));
     const fingerprint = bytesToHex(sha256(utf8ToBytes(fingerprintJson)));
-    yield* reserveExchange({
+    const mint = authority.mint({
       exchangeId: payload.exchangeId,
       expiresAtEpochSeconds: now + GATEWAY_ASSERTION_TTL_SECONDS,
       requestFingerprint: fingerprint,
       sourceJti: admitted.sourceKey,
     });
     if (admitted.organizationProcessingWitness !== null) {
-      return yield* issueOrganizationProcessingReadGatewayContextAssertion(admitted.organizationProcessingWitness);
+      return yield* issueOrganizationProcessingReadGatewayContextAssertion(
+        admitted.organizationProcessingWitness,
+        mint,
+      );
     }
-    return yield* (yield* GatewayIssuer).issue({
-      audience: payload.audience,
-      compositionRevision: payload.compositionRevision,
-      principal: admitted.principal,
-      workload: admitted.workload,
-    });
+    return yield* issueReservedGatewayContextAssertion(
+      {
+        audience: payload.audience,
+        compositionRevision: payload.compositionRevision,
+        principal: admitted.principal,
+        workload: admitted.workload,
+      },
+      mint,
+    );
   },
 );
 
 const issueFinitePrivacyDispatch = Effect.fn('GatewayDelegation.issueFinitePrivacyDispatch')(
   function* issueFinitePrivacyDispatch(input: {
     readonly actor: GatewayActorClaim;
+    readonly authority: GatewayDelegationAuthority;
     readonly binding: GatewayModuleBinding;
-    readonly installed: ShellInstalledCatalog;
     readonly now: number;
     readonly payload: GatewayDelegationRequestPayload & {
       readonly subject: typeof GatewayPrivacyDispatchSubjectSchema.Type;
     };
   }) {
-    const { actor, binding, installed, now, payload } = input;
+    const { actor, authority, binding, now, payload } = input;
+    const { installed } = authority;
     const source = installed.contracts.find((contract) => contract.deployment.appId === binding.sourceAppId);
     const approvedTarget = privacyDispatchOperationContract(payload.subject.operation._tag);
     const destination = installed.contracts.find((contract) => contract.deployment.appId === payload.audience);
@@ -443,17 +436,17 @@ const issueFinitePrivacyDispatch = Effect.fn('GatewayDelegation.issueFinitePriva
       Effect.map((json) => bytesToHex(sha256(utf8ToBytes(json)))),
       Effect.mapError(delegationUnavailable),
     );
-    yield* reserveExchange({
+    const mint = authority.mint({
       exchangeId: payload.exchangeId,
       expiresAtEpochSeconds: now + GATEWAY_ASSERTION_TTL_SECONDS,
       requestFingerprint: fingerprint,
       sourceJti: admitted.sourceKey,
     });
-    return yield* issuePrivacyDispatchGatewayContextAssertion(witness, {
-      actor,
-      audience: payload.audience,
-      compositionRevision: payload.compositionRevision,
-    });
+    return yield* issuePrivacyDispatchGatewayContextAssertion(
+      witness,
+      { actor, audience: payload.audience, compositionRevision: payload.compositionRevision },
+      mint,
+    );
   },
 );
 
@@ -465,13 +458,14 @@ const issueFinitePrivacyDispatch = Effect.fn('GatewayDelegation.issueFinitePriva
 const issueFiniteOrganizationGovernanceRead = Effect.fn('GatewayDelegation.issueOrganizationGovernanceRead')(
   function* issueFiniteOrganizationGovernanceRead(input: {
     readonly actor: GatewayActorClaim;
+    readonly authority: GatewayDelegationAuthority;
     readonly binding: GatewayModuleBinding;
-    readonly installed: ShellInstalledCatalog;
     readonly payload: GatewayDelegationRequestPayload & {
       readonly subject: typeof GatewayOrganizationGovernanceReadSubjectSchema.Type;
     };
   }) {
-    const { actor, binding, installed, payload } = input;
+    const { actor, authority, binding, payload } = input;
+    const { installed } = authority;
     const target = organizationGovernanceReadOperationContract();
     const source = installed.contracts.find((contract) => contract.deployment.appId === binding.sourceAppId);
     const destination = installed.contracts.find((contract) => contract.deployment.appId === payload.audience);
@@ -527,17 +521,17 @@ const issueFiniteOrganizationGovernanceRead = Effect.fn('GatewayDelegation.issue
       Effect.map((json) => bytesToHex(sha256(utf8ToBytes(json)))),
       Effect.mapError(delegationUnavailable),
     );
-    yield* reserveExchange({
+    const mint = authority.mint({
       exchangeId: payload.exchangeId,
       expiresAtEpochSeconds: admitted.sourceValidity.expiresAt,
       requestFingerprint: fingerprint,
       sourceJti: admitted.sourceKey,
     });
-    return yield* issueOrganizationGovernanceReadGatewayContextAssertion(witness, {
-      actor,
-      audience: payload.audience,
-      compositionRevision: payload.compositionRevision,
-    });
+    return yield* issueOrganizationGovernanceReadGatewayContextAssertion(
+      witness,
+      { actor, audience: payload.audience, compositionRevision: payload.compositionRevision },
+      mint,
+    );
   },
 );
 
@@ -549,8 +543,10 @@ export const issueDelegatedGatewayContextAssertion = Effect.fn('GatewayDelegatio
   }) {
     const { payload } = input;
     // One approved composition instant decides the whole mint: the caller's binding, its registered calls, the source
-    // and destination contracts and the release the context names are all read from this one snapshot.
-    const installed = yield* (yield* ShellInstalledModuleCatalog).load.pipe(Effect.mapError(delegationUnavailable));
+    // and destination contracts, the release the context names and the signer's audience, build and revision are all
+    // read from this one request-local snapshot; the signer loads no catalog of its own for it.
+    const authority = yield* loadGatewayDelegationAuthority;
+    const { installed } = authority;
     const credentials = yield* loadGatewayModuleCredentialBindings.pipe(Effect.mapError(delegationUnavailable));
     const credential = credentials.find((candidate) => candidate.providerKeyId === input.verifiedProviderKeyId);
     if (credential === undefined) {
@@ -578,25 +574,25 @@ export const issueDelegatedGatewayContextAssertion = Effect.fn('GatewayDelegatio
     if (Schema.is(GatewayOrganizationGovernanceReadSubjectSchema)(payload.subject)) {
       return yield* issueFiniteOrganizationGovernanceRead({
         actor,
+        authority,
         binding,
-        installed,
         payload: { ...payload, subject: payload.subject },
       });
     }
     if (Schema.is(GatewayPrivacyDispatchSubjectSchema)(payload.subject)) {
       return yield* issueFinitePrivacyDispatch({
         actor,
+        authority,
         binding,
-        installed,
         now,
         payload: { ...payload, subject: payload.subject },
       });
     }
     if (Schema.is(RegisteredSubjectSchema)(payload.subject)) {
       return yield* issueRegisteredGatewayAssertion({
+        authority,
         binding,
         currentDate,
-        installed,
         now,
         payload: { ...payload, subject: payload.subject },
       });
@@ -689,20 +685,21 @@ export const issueDelegatedGatewayContextAssertion = Effect.fn('GatewayDelegatio
       principal,
       requestCorrelation: input.requestCorrelation,
     }).pipe(Effect.mapError(delegationUnavailable));
-    yield* reserveExchange({
+    const mint = authority.mint({
       exchangeId: payload.exchangeId,
       expiresAtEpochSeconds: subject.expiresAtEpochSeconds,
       requestFingerprint,
       sourceJti: subject.sourceKey,
     });
-
-    const issuer = yield* GatewayIssuer;
-    return yield* issuer.issue({
-      actor,
-      audience: payload.audience,
-      compositionRevision: payload.compositionRevision,
-      principal,
-      sourceValidity: subject.sourceValidity,
-    });
+    return yield* issueReservedGatewayContextAssertion(
+      {
+        actor,
+        audience: payload.audience,
+        compositionRevision: payload.compositionRevision,
+        principal,
+        sourceValidity: subject.sourceValidity,
+      },
+      mint,
+    );
   },
 );

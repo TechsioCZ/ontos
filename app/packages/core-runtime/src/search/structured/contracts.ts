@@ -10,7 +10,6 @@ import { LexicalRequestSchema, MorphologyIdentitySchema } from '../lexical/contr
 import type { LexicalFailure } from '../lexical/contracts.ts';
 import {
   STRUCTURED_MAX_CODES,
-  STRUCTURED_MAX_FACET_VALUES,
   STRUCTURED_MAX_FIELD_TEXT_LENGTH,
   STRUCTURED_MAX_LEVEL_FACETS,
   STRUCTURED_MAX_MEMBERS,
@@ -271,9 +270,7 @@ export type CoreSearchStructuredFacetValue = typeof CoreSearchStructuredFacetVal
 const structuredFacets = Schema.Array(
   Schema.Struct({
     facet: facetKey,
-    values: Schema.NonEmptyArray(CoreSearchStructuredFacetValueSchema).check(
-      Schema.isMaxLength(STRUCTURED_MAX_FACET_VALUES),
-    ),
+    values: Schema.NonEmptyArray(CoreSearchStructuredFacetValueSchema),
   }),
 ).check(Schema.isMaxLength(STRUCTURED_MAX_LEVEL_FACETS));
 const structuredMetrics = Schema.Array(

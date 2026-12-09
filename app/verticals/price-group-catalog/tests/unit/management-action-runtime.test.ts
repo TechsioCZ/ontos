@@ -1,5 +1,3 @@
-import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
-import type { CoreSearchStaffWritersService } from '@app/core-runtime/search/foundation/contracts';
 import { NodeCrypto } from '@effect/platform-node';
 import { Struct, Clock, DateTime, Effect, Option, Predicate, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
@@ -453,11 +451,6 @@ const makeHarness = Effect.fn(function* makeHarness(options: HarnessOptions = {}
     serviceResolutionCount += 1;
     return Effect.succeed(persistence);
   };
-  // The registered handlers require the Price Group staff writers; this harness substitutes the
-  // owner persistence itself, so no staff entry is ever written through them.
-  const staffWriters: CoreSearchStaffWritersService = {
-    forTransaction: () => Effect.die('The harness persistence writes no OntOS Search staff entry'),
-  };
   const createRegistration = defineAction(
     createPriceGroupAction.descriptor,
     getActionHandler(createPriceGroupAction),
@@ -499,32 +492,26 @@ const makeHarness = Effect.fn(function* makeHarness(options: HarnessOptions = {}
     principal: typeof legalPrincipal = tenantPrincipal,
     candidate: CreatePriceGroupPayload = createPayload,
   ) =>
-    runtime
-      .runAction({
-        payload: candidate,
-        principal: trustVerifiedGatewayPrincipalContext(principal, approvedComposition.composition.revision),
-        registration: createRegistration,
-        transport: { correlationId: 'create-price-group', idempotencyKey: 'create-dealer' },
-      })
-      .pipe(Effect.provideService(CoreSearchStaffWriters, staffWriters));
+    runtime.runAction({
+      payload: candidate,
+      principal: trustVerifiedGatewayPrincipalContext(principal, approvedComposition.composition.revision),
+      registration: createRegistration,
+      transport: { correlationId: 'create-price-group', idempotencyKey: 'create-dealer' },
+    });
   const runRevision = (candidate: CreatePriceGroupDefinitionRevisionPayload = revisionPayload) =>
-    runtime
-      .runAction({
-        payload: candidate,
-        principal: admittedTenantPrincipal,
-        registration: revisionRegistration,
-        transport: { correlationId: 'revise-price-group', idempotencyKey: 'revise-dealer' },
-      })
-      .pipe(Effect.provideService(CoreSearchStaffWriters, staffWriters));
+    runtime.runAction({
+      payload: candidate,
+      principal: admittedTenantPrincipal,
+      registration: revisionRegistration,
+      transport: { correlationId: 'revise-price-group', idempotencyKey: 'revise-dealer' },
+    });
   const runRetirement = (candidate: RetirePriceGroupPayload = retirementPayload) =>
-    runtime
-      .runAction({
-        payload: candidate,
-        principal: admittedTenantPrincipal,
-        registration: retirementRegistration,
-        transport: { correlationId: 'retire-price-group', idempotencyKey: 'retire-dealer' },
-      })
-      .pipe(Effect.provideService(CoreSearchStaffWriters, staffWriters));
+    runtime.runAction({
+      payload: candidate,
+      principal: admittedTenantPrincipal,
+      registration: retirementRegistration,
+      transport: { correlationId: 'retire-price-group', idempotencyKey: 'retire-dealer' },
+    });
 
   return {
     askedCapabilities: () =>

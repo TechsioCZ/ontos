@@ -156,9 +156,10 @@ export const priceGroupCatalogManifest: OntosModuleManifestInput = defineOntosMo
       timelines: [],
     },
     staffSearch: [
-      // Indexed, tenant-scoped (F-8), registered in the generated slot below: a Price Group carries no legal
-      // entity, exactly as every Price Group read refuses one, and one access gate decides every Price Group of
-      // the Tenant; its entry holds the business code and the texts of every accepted definition revision.
+      // Exact lookup only, tenant-scoped (F-8), registered in the generated slot below: a Price Group carries no
+      // legal entity, exactly as every Price Group read refuses one. Every Price Group read is a detail read of
+      // one Price Group; with no governed LIST read of Price Groups, no registration binds the list authority a
+      // staff entry would be shown under, so nothing writes a Price Group staff entry (decision 2).
       // Nothing to search: the catalog root is the Tenant's one implicit catalog head, a revision fence
       // with no searchable text of its own.
       {

@@ -34,8 +34,11 @@ export interface DiscoveryReconciliationLane {
   /** Changes whenever the pinned generation or its serving evidence changes. */
   readonly evidenceKey: string;
   readonly laneId: string;
+  /** The lane's local release horizon (a merchandising edge), earlier than the seal it never shortens. */
+  readonly releaseDeadlineMs?: number;
   readonly slice: Request<'sliceBasis'>;
   readonly sliceBasisKey: string;
+  /** The end of the Assortment seal the lane serves under. */
   readonly validUntilMs?: number;
 }
 
@@ -53,14 +56,18 @@ interface LaneProgress {
   readonly refreshStamps?: boolean;
 }
 
+/** A SEAL end refreshes the owner stamps; a reached local RELEASE edge always requests a fresh publication. */
 interface LaneExpiry {
+  readonly edge: 'RELEASE' | 'SEAL';
+  readonly endMs: number;
   readonly laneId: string;
-  readonly validUntilMs: number;
 }
 
 export interface ReconciliationPass {
   readonly enrolledExpiries: readonly LaneExpiry[];
   readonly nextPassMs: number;
+  /** The seller's notice generation this pass enrolled against; a newer one re-enrolls every lane. */
+  readonly noticeGeneration: string;
   readonly remaining: readonly LaneProgress[];
   readonly requestIds: readonly string[];
 }
@@ -73,15 +80,29 @@ export interface DiscoveryReconciliationPorts {
     offset: number,
     limit: number,
   ) => Effect.Effect<readonly DocumentEvidence[], OwnerFailure>;
-  /** Read the seller checkpoint and current lanes; initialize the checkpoint with empty work and enrollment. */
+  /**
+   * Read the seller checkpoint, the seller's current notice generation and the current lanes under the lease;
+   * initialize the checkpoint with empty work and enrollment.
+   */
   readonly readSchedule: () => Effect.Effect<
-    { readonly lanes: readonly DiscoveryReconciliationLane[]; readonly pass: ReconciliationPass },
+    {
+      readonly lanes: readonly DiscoveryReconciliationLane[];
+      readonly noticeGeneration: string;
+      readonly pass: ReconciliationPass;
+    },
     OwnerFailure
   >;
   /** A durable V-25 rebuild request, fenced against the lane snapshot. */
   readonly requestRebuild: (lane: DiscoveryReconciliationLane) => Effect.Effect<void, OwnerFailure>;
-  /** Atomically persist work and its enrollment edges under the seller lease, even when work is empty. */
-  readonly writePass: (pass: ReconciliationPass) => Effect.Effect<void, OwnerFailure>;
+  /**
+   * Atomically persist work, its enrollment edges and the due time under the seller lease, even when work is
+   * empty. The store postpones the due time only while `pass.noticeGeneration` is still the seller's current
+   * generation and returns that current generation.
+   */
+  readonly writePass: (
+    pass: ReconciliationPass,
+    dueAtMs: number,
+  ) => Effect.Effect<{ readonly noticeGeneration: string }, OwnerFailure>;
 }
 
 const retry = 'RETRY';
@@ -91,15 +112,20 @@ const restart = 'RESTART';
 const rebuild = 'REBUILD';
 const nextGroup = 'NEXT_GROUP';
 
-const pendingExpiries = (lanes: readonly DiscoveryReconciliationLane[], enrolled: ReadonlyMap<string, number>) =>
-  lanes.flatMap(({ laneId, validUntilMs }) =>
-    validUntilMs === undefined || enrolled.get(laneId) === validUntilMs ? [] : [{ laneId, validUntilMs }],
-  );
+const edgeKey = ({ edge, laneId }: Pick<LaneExpiry, 'edge' | 'laneId'>) => `${edge}:${laneId}`;
+
+const laneEdges = ({ laneId, releaseDeadlineMs, validUntilMs }: DiscoveryReconciliationLane): readonly LaneExpiry[] => [
+  ...(validUntilMs === undefined ? [] : [{ edge: 'SEAL' as const, endMs: validUntilMs, laneId }]),
+  ...(releaseDeadlineMs === undefined ? [] : [{ edge: 'RELEASE' as const, endMs: releaseDeadlineMs, laneId }]),
+];
+
+const pendingExpiries = (lanes: readonly DiscoveryReconciliationLane[], enrolled: ReadonlyMap<string, LaneExpiry>) =>
+  lanes.flatMap((lane) => laneEdges(lane).filter((expiry) => enrolled.get(edgeKey(expiry))?.endMs !== expiry.endMs));
 
 const earliest = (nextPassMs: number, expiries: readonly LaneExpiry[]) => {
   let wake = nextPassMs;
-  for (const { validUntilMs } of expiries) {
-    wake = Math.min(wake, validUntilMs);
+  for (const { endMs } of expiries) {
+    wake = Math.min(wake, endMs);
   }
   return wake;
 };
@@ -226,15 +252,16 @@ const compareStamps = Effect.fn('CommerceSearch.compareDiscoveryStamps')(functio
 const mergeEnrollment = (
   current: readonly DiscoveryReconciliationLane[],
   remaining: Map<string, LaneProgress>,
-  enrolled: Map<string, number>,
+  enrolled: Map<string, LaneExpiry>,
   due: readonly LaneExpiry[],
-  intervalDue: boolean,
-  fresh: readonly RunnerRequest[],
+  enrollment: { readonly fresh: readonly RunnerRequest[]; readonly intervalDue: boolean; readonly noticed: boolean },
 ) => {
-  const dueIds = new Set(due.map(({ laneId }) => laneId));
+  const { fresh, intervalDue, noticed } = enrollment;
+  const dueIds = new Set(due.flatMap(({ edge, laneId }) => (edge === 'SEAL' ? [laneId] : [])));
   for (const { laneId, slice } of current) {
     const previous = remaining.get(laneId);
     if (
+      noticed ||
       fresh.some(
         ({ request }) =>
           request.languageTag === slice.languageTag &&
@@ -252,8 +279,15 @@ const mergeEnrollment = (
       remaining.set(laneId, { laneId, offset: 0, ...previous, refreshStamps: true });
     }
   }
-  for (const { laneId, validUntilMs } of due) {
-    enrolled.set(laneId, validUntilMs);
+  // The owner stamps cannot move a reached local edge: only a fresh publication may serve past it.
+  const lanes = new Map(current.map((lane) => [lane.laneId, lane]));
+  for (const expiry of due) {
+    const lane = lanes.get(expiry.laneId);
+    if (expiry.edge === 'RELEASE' && lane !== undefined) {
+      const refresh = remaining.get(lane.laneId)?.refreshStamps === true ? { refreshStamps: true } : {};
+      remaining.set(lane.laneId, { laneId: lane.laneId, offset: 0, rebuildEvidenceKey: lane.evidenceKey, ...refresh });
+    }
+    enrolled.set(edgeKey(expiry), expiry);
   }
 };
 
@@ -262,34 +296,46 @@ export const reconcileDiscoveryLanes = Effect.fn('CommerceSearch.reconcileDiscov
   ports: DiscoveryReconciliationPorts,
 ) {
   const now = yield* Clock.currentTimeMillis;
-  const { lanes: current, pass } = yield* ports.readSchedule();
+  const { lanes: current, noticeGeneration, pass } = yield* ports.readSchedule();
   const lanes = new Map(current.map((lane) => [lane.laneId, lane]));
-  const enrolled = new Map(pass.enrolledExpiries.map(({ laneId, validUntilMs }) => [laneId, validUntilMs]));
-  const expiries = pendingExpiries(current, enrolled);
-  const due = expiries.filter(({ validUntilMs }) => validUntilMs <= now);
+  const enrolled = new Map(pass.enrolledExpiries.map((expiry) => [edgeKey(expiry), expiry]));
+  const due = pendingExpiries(current, enrolled).filter(({ endMs }) => endMs <= now);
   const intervalDue = pass.nextPassMs <= now;
+  // A notice accepted after this pass enrolled re-checks every lane, the ones already checked included.
+  const noticed = noticeGeneration !== pass.noticeGeneration;
   const requests = input.requests.filter(({ request }) => request.kind === 'RECONCILE');
   const previousIds = new Set(pass.requestIds);
   const fresh = requests.filter(({ requestId }) => !previousIds.has(requestId));
   let checkpoint = pass;
+  let superseded = false;
   // Replacing an existing entry resets its stamps without moving its place in line.
   const remaining = new Map(pass.remaining.map((work) => [work.laneId, work]));
-  const persist = () => ports.writePass({ ...checkpoint, remaining: [...remaining.values()] });
-  if (intervalDue || due.length > 0 || fresh.length > 0) {
-    mergeEnrollment(current, remaining, enrolled, due, intervalDue, fresh);
+  if (intervalDue || due.length > 0 || fresh.length > 0 || noticed) {
+    mergeEnrollment(current, remaining, enrolled, due, { fresh, intervalDue, noticed });
     checkpoint = {
-      enrolledExpiries: [...enrolled].flatMap(([laneId, validUntilMs]) =>
-        lanes.has(laneId) ? [{ laneId, validUntilMs }] : [],
-      ),
+      enrolledExpiries: [...enrolled.values()].filter(({ laneId }) => lanes.has(laneId)),
       nextPassMs: intervalDue ? now + PROJECTION_RECONCILIATION_INTERVAL_MS : pass.nextPassMs,
+      noticeGeneration,
       remaining: [],
       requestIds: requests.map(({ requestId }) => requestId),
     };
+  }
+  // The earliest applicable end of every lane edge not yet enrolled, or the next periodic pass.
+  const wakeAtMs = earliest(checkpoint.nextPassMs, pendingExpiries(current, enrolled));
+  // A notice accepted during this turn leaves the due time unpostponed; the next turn enrolls it.
+  const persist = () =>
+    ports.writePass({ ...checkpoint, remaining: [...remaining.values()] }, wakeAtMs).pipe(
+      Effect.flatMap(({ noticeGeneration: stored }) =>
+        Effect.sync(() => {
+          superseded ||= stored !== checkpoint.noticeGeneration;
+        }),
+      ),
+    );
+  if (checkpoint !== pass) {
     yield* persist();
   }
-  const wakeAtMs = earliest(checkpoint.nextPassMs, pendingExpiries(current, enrolled));
   const visit = Effect.fn('CommerceSearch.visitReconciliationLane')(function* visit(work: LaneProgress) {
-    if ((yield* Clock.currentTimeMillis) >= input.deadlineMs) {
+    if (superseded || (yield* Clock.currentTimeMillis) >= input.deadlineMs) {
       return;
     }
     // Rotate durably before any owner can stall or the dispatcher interrupts this turn.
@@ -388,6 +434,6 @@ export const reconcileDiscoveryLanes = Effect.fn('CommerceSearch.reconcileDiscov
     }
   });
   yield* Effect.forEach([...remaining.values()], visit, { concurrency: 1, discard: true });
-  const pending = remaining.size > 0;
+  const pending = superseded || remaining.size > 0;
   return { pending, wakeAtMs: pending ? Math.min(now, wakeAtMs) : wakeAtMs };
 });

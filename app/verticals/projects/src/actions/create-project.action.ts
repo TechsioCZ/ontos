@@ -18,7 +18,6 @@ import type { ProjectOwnerEligibility } from '../services/project-owner-eligibil
 import { projectDestinationParentFacts } from '../access/project-destination-facts.ts';
 import { makeProjectPersistenceService } from '../services/project-persistence.service.ts';
 import type { ProjectPersistenceError } from '../services/project-persistence.service.ts';
-import { projectStaffIndexerForTransaction } from '../services/project-staff-index.service.ts';
 import { CreateProjectPayloadSchema, CreateProjectResultSchema } from '../../shared/actions/create-project.ts';
 import type { CreateProjectPayload } from '../../shared/actions/create-project.ts';
 import { ProjectOwnerNotEligible } from '../../shared/domain/project-owner-not-eligible.ts';
@@ -153,20 +152,16 @@ export const createProjectAction = defineAction(
       operationId: scope.principalId,
       tenantId: scope.tenantId,
     });
-    // The new Project's OntOS Search staff entry is written in this same business transaction.
-    const staffIndex = yield* projectStaffIndexerForTransaction(transaction, scope);
     return {
       create: (payload: CreateProjectPayload, createdByPrincipalId: string) =>
-        persistence
-          .create({
-            createdByPrincipalId,
-            name: payload.name,
-            owner: { eligibilityChecked: true, principalId: payload.ownerPrincipalId },
-            parentProjectId: Option.getOrNull(payload.parentProjectId ?? Option.none()),
-            prefix: payload.prefix,
-            shortText: Option.getOrNull(payload.shortText ?? Option.none()),
-          })
-          .pipe(Effect.tap((project) => staffIndex.index(project.projectId))),
+        persistence.create({
+          createdByPrincipalId,
+          name: payload.name,
+          owner: { eligibilityChecked: true, principalId: payload.ownerPrincipalId },
+          parentProjectId: Option.getOrNull(payload.parentProjectId ?? Option.none()),
+          prefix: payload.prefix,
+          shortText: Option.getOrNull(payload.shortText ?? Option.none()),
+        }),
       ownerEligibility: ownerEligibility.check,
     };
   }),

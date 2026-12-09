@@ -7,9 +7,11 @@ import {
   findPostgresFailure,
   loadDatabaseConnectionPair,
   makeCoreSearchProjectionStoreLive,
+  scopedRoutineInvokerFromTransaction,
   DATABASE_POOLS,
 } from '@app/core-runtime';
-import type { CoreSearchProjectionRegistration } from '@app/core-runtime';
+import type { CoreSearchProjectionRegistration, ScopedRoutineInvoker } from '@app/core-runtime';
+import { CatalogSearchBasisSchema } from '@app/catalog-selection-contracts/catalog-search-basis';
 import { CoreDatabase, makeCoreDatabase } from '@app/core-runtime/db/client';
 import { LexicalScopeSchema } from '@app/core-runtime/search/lexical/contracts';
 import {
@@ -19,10 +21,25 @@ import {
 import { makeCoreSearchStructuredStoreLive } from '@app/core-runtime/search/structured/live';
 import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
 import { PgClient } from '@effect/sql-pg';
-import { Context, Deferred, Effect, Fiber, Layer, Option, Redacted, Schema } from 'effect';
+import { sql } from 'drizzle-orm';
+import { Context, DateTime, Deferred, Effect, Fiber, Layer, Option, Redacted, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 import { expect, it } from 'effect-rstest';
 import { discoveryProjectionUnit, discoveryProjectionWorker } from '../../src/projection/run/registration.ts';
+import {
+  acknowledgeProjectionRequests,
+  claimRunnerLease,
+  enqueueProjectionRequest,
+  makeRunState,
+  noteRunnerWake,
+  readProjectionRequests,
+  readReconcileLanes,
+  readReconcileSchedule,
+  releaseRunnerLease,
+  requestLaneRebuild,
+  rotateProjectionRequests,
+  writeReconcilePass,
+} from '../../src/projection/run/run-state.ts';
 
 const connect = (url: string) => PgClient.make({ maxConnections: 1, url: Redacted.make(url) });
 const owner = 'runner-first';
@@ -1304,5 +1321,348 @@ it.live('fences only the scoped seller and replays the original committed receip
       },
     ]);
     expect(yield* readSlice(a.seller, requested.slice)).toEqual([{ lane: fresh, state: 'ACTIVE', version: '0' }]);
+  }).pipe(Effect.provide(Reactivity.layer)),
+);
+
+/**
+ * The runner routines through their typed callers, as the runtime role in a seller-scoped transaction: the
+ * same decoding and refusal the runner relies on, not a fake store or the rendered SQL text.
+ */
+const governedRoutines = Effect.fn('CommerceSearchTest.governedRoutines')(function* governedRoutines(
+  connections: Effect.Success<ReturnType<typeof loadDatabaseConnectionPair>>,
+  tenant: string,
+) {
+  const database = yield* makeCoreDatabase(connections.runtime, { ...DATABASE_POOLS.ownerRequest, maxConnections: 1 });
+  return <A, E>(seller: string, work: (invoker: ScopedRoutineInvoker) => Effect.Effect<A, E>) =>
+    database.executor.transaction((transaction) =>
+      transaction
+        .execute(
+          sql`select set_config('ontos.tenant_id', ${tenant}, true), set_config('ontos.legal_entity_id', ${seller}, true)`,
+          'objects',
+        )
+        .pipe(
+          Effect.andThen(
+            work(
+              scopedRoutineInvokerFromTransaction(
+                (statement) => transaction.execute<Record<string, never>>(statement, 'objects'),
+                { legalEntityId: seller, tenantId: tenant },
+              ),
+            ),
+          ),
+        ),
+    );
+});
+
+const leaseLost = { reason: 'Projection runner does not hold a live lease' };
+const leasedState = (invoker: ScopedRoutineInvoker, runnerId = owner) => makeRunState(invoker, { runnerId });
+
+it.live('admits requests once, keeps receipts and rewrites the queue only under the live lease', () =>
+  Effect.gen(function* queueProof() {
+    const { admin, connections, seed, tenant } = yield* fixture;
+    const governed = yield* governedRoutines(connections, tenant);
+    const { seller } = yield* seed(crypto.randomUUID());
+    const other = yield* seed(crypto.randomUUID());
+    const [first, second, third] = [queued('RECONCILE'), queued('RECONCILE'), queued('RECOVER')];
+    const enqueue = (entry: ReturnType<typeof queued>, target = seller) =>
+      governed(target, (invoker) => enqueueProjectionRequest(invoker, entry));
+    const read = (runnerId = owner, target = seller) =>
+      governed(target, (invoker) => readProjectionRequests(invoker, runnerId));
+    const claimAs = (runnerId: string) =>
+      governed(seller, (invoker) => claimRunnerLease(invoker, { leaseDurationMs: liveLease, runnerId }));
+    const rewrite = (
+      operation: typeof acknowledgeProjectionRequests | typeof rotateProjectionRequests,
+      requestIds: readonly string[],
+      runnerId = owner,
+    ) => governed(seller, (invoker) => operation(invoker, { requestIds, runnerId }));
+    const recoverAs = (requestId: string) =>
+      governed(seller, (invoker) => makeRunState(invoker, { runnerId: owner }).recoverSeller({ requestId }));
+
+    expect(yield* enqueue(first)).toBe(true);
+    expect(yield* enqueue(second)).toBe(true);
+    expect(yield* enqueue(first)).toBe(false);
+    expect(yield* enqueue(third)).toBe(true);
+    expect(yield* enqueue(queued('RECONCILE'), other.seller)).toBe(true);
+    // The action-created runner row starts released: no delivery holds its queue yet.
+    expect(yield* Effect.flip(read())).toMatchObject(leaseLost);
+    expect(yield* claimAs(owner)).toEqual(applied);
+    expect(yield* read()).toEqual([first, second, third]);
+    yield* rewrite(rotateProjectionRequests, [first.requestId]);
+    expect(yield* read()).toEqual([second, third, first]);
+
+    // A recovery receipt is no pending work: acknowledgement keeps it, it replays, and its ID stays known.
+    const recovery = crypto.randomUUID();
+    expect(yield* recoverAs(recovery)).toBe('1');
+    yield* rewrite(acknowledgeProjectionRequests, [second.requestId, recovery]);
+    expect(yield* read()).toEqual([third, first]);
+    expect(yield* recoverAs(recovery)).toBe('1');
+    expect(yield* enqueue({ request: first.request, requestId: recovery })).toBe(false);
+    expect(yield* read()).toEqual([third, first]);
+
+    yield* admin`update commerce_search.projection_runners set lease_expires_at = ${expired}
+      where tenant_id = ${tenant} and selling_legal_entity_id = ${seller}`;
+    expect(yield* Effect.flip(read())).toMatchObject(leaseLost);
+    expect(yield* Effect.flip(rewrite(acknowledgeProjectionRequests, [third.requestId]))).toMatchObject(leaseLost);
+    expect(yield* Effect.flip(rewrite(rotateProjectionRequests, [third.requestId]))).toMatchObject(leaseLost);
+    // A competing seller's scope reaches neither this queue nor this lease.
+    expect(yield* Effect.flip(read(owner, other.seller))).toMatchObject(leaseLost);
+    expect(yield* claimAs(successor)).toEqual(applied);
+    expect(yield* Effect.flip(read(owner))).toMatchObject(leaseLost);
+    expect(yield* read(successor)).toEqual([third, first]);
+  }).pipe(Effect.provide(Reactivity.layer)),
+);
+
+it.live('hands a released lease only to a newer runner key and an expired lease to any key', () =>
+  Effect.gen(function* releaseProof() {
+    const { admin, connections, seed, tenant } = yield* fixture;
+    const governed = yield* governedRoutines(connections, tenant);
+    const { seller } = yield* seed(crypto.randomUUID());
+    const [older, middle, newer] = ['0000000000000000001:a', '0000000000000000002:b', '0000000000000000003:c'];
+    const claimAs = (runnerId: string) =>
+      governed(seller, (invoker) => claimRunnerLease(invoker, { leaseDurationMs: liveLease, runnerId }));
+    const release = (runnerId: string) =>
+      governed(seller, (invoker) => releaseRunnerLease(invoker, runnerId)).pipe(Effect.map(Option.getOrNull));
+
+    expect(yield* claimAs(middle)).toEqual(applied);
+    expect(yield* claimAs(newer)).toEqual([]);
+    expect(yield* release(newer)).toBeNull();
+    expect(yield* governed(seller, (invoker) => enqueueProjectionRequest(invoker, queued('RECONCILE')))).toBe(true);
+    expect(yield* release(middle)).toEqual({ dueAtMs: null, pending: true });
+    expect(yield* claimAs(older)).toEqual([]);
+    expect(yield* claimAs(middle)).toEqual(applied);
+    expect(yield* release(middle)).toEqual({ dueAtMs: null, pending: true });
+    expect(yield* claimAs(newer)).toEqual(applied);
+    expect(yield* claimAs(middle)).toEqual([]);
+    yield* admin`update commerce_search.projection_runners set lease_expires_at = ${expired}
+      where tenant_id = ${tenant} and selling_legal_entity_id = ${seller}`;
+    expect(yield* claimAs(older)).toEqual(applied);
+    expect(yield* release(newer)).toBeNull();
+  }).pipe(Effect.provide(Reactivity.layer)),
+);
+
+it.live('keeps a notice accepted during an overdue pass due until a pass that observed it checkpoints', () =>
+  Effect.gen(function* noticeProof() {
+    const { admin, connections, seed, tenant } = yield* fixture;
+    const governed = yield* governedRoutines(connections, tenant);
+    const { seller } = yield* seed(crypto.randomUUID());
+    const other = yield* seed(crypto.randomUUID());
+    const overdue = 978_307_200_000;
+    const later = 4_102_444_800_000;
+    const schedule = () => governed(seller, (invoker) => readReconcileSchedule(invoker, owner));
+    const write = (observedNoticeGeneration: string, dueAtMs: number, marker: string) =>
+      governed(seller, (invoker) =>
+        writeReconcilePass(invoker, { dueAtMs, observedNoticeGeneration, pass: { marker }, runnerId: owner }),
+      );
+    const notice = (target = seller) => governed(target, noteRunnerWake).pipe(Effect.map(Option.getOrNull));
+
+    expect(yield* notice(other.seller)).toBeNull();
+    expect(
+      yield* governed(seller, (invoker) => claimRunnerLease(invoker, { leaseDurationMs: liveLease, runnerId: owner })),
+    ).toEqual(applied);
+    const initial = yield* schedule();
+    expect(initial).toMatchObject({ dueAtMs: null, noticeGeneration: '0' });
+    expect(Option.isNone(initial.pass)).toBe(true);
+    expect(yield* write('0', overdue, 'first')).toEqual({ dueAtMs: overdue, noticeGeneration: '0' });
+
+    // The pass reads an already overdue schedule, then a notice commits while it checks its lanes.
+    const observed = yield* schedule();
+    expect(observed).toMatchObject({ dueAtMs: overdue, noticeGeneration: '0' });
+    expect(yield* notice()).toBe(overdue);
+    expect(yield* write(observed.noticeGeneration, later, 'checked')).toEqual({
+      dueAtMs: overdue,
+      noticeGeneration: '1',
+    });
+    const next = yield* schedule();
+    expect(next).toMatchObject({ dueAtMs: overdue, noticeGeneration: '1' });
+    expect(Option.getOrNull(next.pass)).toEqual({ marker: 'checked', noticeGeneration: '0' });
+    expect(yield* write(next.noticeGeneration, later, 'rechecked')).toEqual({ dueAtMs: later, noticeGeneration: '1' });
+    const latched = yield* notice();
+    expect(latched).not.toBeNull();
+    expect(latched ?? later).toBeLessThan(later);
+    expect((yield* schedule()).noticeGeneration).toBe('2');
+
+    expect(yield* Effect.flip(write('3', later, 'forged'))).toMatchObject(leaseLost);
+    yield* admin`update commerce_search.projection_runners set lease_expires_at = ${expired}
+      where tenant_id = ${tenant} and selling_legal_entity_id = ${seller}`;
+    expect(yield* Effect.flip(write('2', later, 'expired'))).toMatchObject(leaseLost);
+    expect(yield* Effect.flip(schedule())).toMatchObject(leaseLost);
+  }).pipe(Effect.provide(Reactivity.layer)),
+);
+
+const sealedReconcileLane = Effect.fn('CommerceSearchTest.sealedReconcileLane')(function* sealedReconcileLane(
+  governed: Effect.Success<ReturnType<typeof governedRoutines>>,
+  tenant: string,
+  { lane, run, seller }: { readonly lane: string; readonly run: string; readonly seller: string },
+  releaseDeadlineMs: number,
+) {
+  const catalogBasis = yield* Schema.decodeUnknownEffect(CatalogSearchBasisSchema)({
+    incarnation: crypto.randomUUID(),
+    inventoryEpoch: '1',
+    locale: 'cs',
+    schemaVersion: '1',
+    sourceEpoch: '1',
+    tenantId: tenant,
+  });
+  const state = leasedState;
+  expect(
+    yield* governed(seller, (invoker) => claimRunnerLease(invoker, { leaseDurationMs: liveLease, runnerId: owner })),
+  ).toEqual(applied);
+  expect(
+    yield* governed(seller, (invoker) =>
+      state(invoker).claimSliceRun({
+        generationKey: crypto.randomUUID(),
+        laneId: lane,
+        leaseDurationMs: liveLease,
+        rebuildVersion: '1',
+        runId: run,
+        runnerId: owner,
+      }),
+    ),
+  ).toEqual([{ runId: run }]);
+  expect(
+    yield* governed(seller, (invoker) =>
+      state(invoker).sealLane({
+        analyzerIdentity: 'analyzer',
+        attributeRoleBindings: {},
+        catalogBasis,
+        classificationBasis: 'classification',
+        coreActiveRevision: '1',
+        coreInvalidationRevision: '0',
+        coverageDigest: `v1-${'a'.repeat(64)}`,
+        coverageSetId: crypto.randomUUID(),
+        expectedSealRevision: '0',
+        laneId: lane,
+        policyEpoch: 'policy',
+        releaseDeadline: DateTime.makeUnsafe(releaseDeadlineMs),
+        runnerId: owner,
+        sliceBasisKey: `v1:${'a'.repeat(64)}`,
+        validFrom: issuedInterval.validFrom,
+        validUntil: issuedInterval.validUntil,
+      }),
+    ),
+  ).toEqual(applied);
+  expect(
+    yield* governed(seller, (invoker) =>
+      state(invoker).promoteLane({
+        attributeRoleBindings: {},
+        expectedConfigurationGeneration: 0,
+        expectedProfileFingerprint: profile,
+        laneId: lane,
+      }),
+    ),
+  ).toEqual(applied);
+});
+
+it.live('acknowledges a lane rebuild only for the exact request appended or pending under the live fence', () =>
+  Effect.gen(function* rebuildProof() {
+    const { admin, connections, seed, tenant } = yield* fixture;
+    const governed = yield* governedRoutines(connections, tenant);
+    const target = yield* seed(crypto.randomUUID());
+    const { lane, seller } = target;
+    const releaseDeadlineMs = 4_070_908_800_000;
+    yield* sealedReconcileLane(governed, tenant, target, releaseDeadlineMs);
+    const lanes = yield* governed(seller, readReconcileLanes);
+    expect(lanes.map(({ laneId }) => laneId)).toEqual([lane]);
+    const [serving] = lanes;
+    expect(Option.getOrNull(serving?.releaseDeadlineMs ?? Option.none())).toBe(String(releaseDeadlineMs));
+    const evidenceKey = serving?.evidenceKey ?? '';
+    expect(evidenceKey).toBe('1:1:0');
+    const rebuild = (evidence: string, runnerId = owner) =>
+      governed(seller, (invoker) => requestLaneRebuild(invoker, { evidenceKey: evidence, laneId: lane, runnerId }));
+    const read = (runnerId = owner) => governed(seller, (invoker) => readProjectionRequests(invoker, runnerId));
+    const rebuildRequest = {
+      kind: 'REBUILD',
+      languageTag: 'cs',
+      marketId: 'sample-market',
+      storefrontAppId: 'sample-store',
+    };
+
+    expect(yield* rebuild(evidenceKey)).toBe(true);
+    const appended = yield* read();
+    expect(appended.map(({ request }) => request)).toEqual([rebuildRequest]);
+    expect(yield* rebuild(evidenceKey)).toBe(true);
+    expect(yield* read()).toEqual(appended);
+    expect(yield* rebuild('2:1:0')).toBe(false);
+    expect(yield* read()).toEqual(appended);
+    expect(yield* Effect.flip(rebuild(evidenceKey, successor))).toMatchObject(leaseLost);
+    expect(yield* read()).toEqual(appended);
+
+    // Once acknowledged, a lapsed fence with an empty queue neither appends nor reports success.
+    yield* governed(seller, (invoker) =>
+      acknowledgeProjectionRequests(invoker, {
+        requestIds: appended.map(({ requestId }) => requestId),
+        runnerId: owner,
+      }),
+    );
+    yield* admin`update commerce_search.projection_runners set lease_expires_at = ${expired}
+      where tenant_id = ${tenant} and selling_legal_entity_id = ${seller}`;
+    expect(yield* Effect.flip(rebuild(evidenceKey))).toMatchObject(leaseLost);
+    expect(
+      yield* governed(seller, (invoker) =>
+        claimRunnerLease(invoker, { leaseDurationMs: liveLease, runnerId: successor }),
+      ),
+    ).toEqual(applied);
+    expect(yield* read(successor)).toEqual([]);
+    expect(yield* rebuild(evidenceKey, successor)).toBe(true);
+    expect(yield* read(successor)).toEqual(appended);
+  }).pipe(Effect.provide(Reactivity.layer)),
+);
+
+it.live('replays write-ahead records exactly and refuses a wrong expected value or section fence', () =>
+  Effect.gen(function* recordProof() {
+    const { admin, connections, seed, tenant } = yield* fixture;
+    const governed = yield* governedRoutines(connections, tenant);
+    const { lane, run, seller } = yield* seed(crypto.randomUUID());
+    const state = leasedState;
+    expect(
+      yield* governed(seller, (invoker) => claimRunnerLease(invoker, { leaseDurationMs: liveLease, runnerId: owner })),
+    ).toEqual(applied);
+    expect(
+      yield* governed(seller, (invoker) =>
+        state(invoker).claimSliceRun({
+          generationKey: crypto.randomUUID(),
+          laneId: lane,
+          leaseDurationMs: liveLease,
+          rebuildVersion: '1',
+          runId: run,
+          runnerId: owner,
+        }),
+      ),
+    ).toEqual([{ runId: run }]);
+    type Section = Parameters<ReturnType<typeof makeRunState>['writeRunRecord']>[0]['section'];
+    const write = (
+      section: Section,
+      expected: Readonly<Record<string, number>> | null,
+      value: Readonly<Record<string, number>>,
+      runnerId = owner,
+    ) =>
+      governed(seller, (invoker) => state(invoker, runnerId).writeRunRecord({ expected, runId: run, section, value }));
+    const records = () =>
+      governed(seller, (invoker) => state(invoker).readRunRecord({ runId: run })).pipe(
+        Effect.map((row) => Option.getOrNull(row)?.records),
+      );
+    const base = { page: 1 };
+    const advanced = { page: 2 };
+
+    expect(yield* write('base', null, base)).toBe(true);
+    expect(yield* write('base', null, base)).toBe(true);
+    expect(yield* write('base', null, advanced)).toBe(false);
+    expect(yield* write('base', { page: 3 }, advanced)).toBe(false);
+    expect(yield* write('base', base, advanced)).toBe(true);
+    expect(yield* write('serving', null, { served: 1 })).toBe(false);
+    expect(yield* write('retirement', null, { retired: 1 })).toBe(true);
+    expect(yield* write('base', advanced, { page: 3 }, successor)).toBe(false);
+    expect(yield* records()).toEqual({ base: advanced, retirement: { retired: 1 } });
+
+    expect(
+      yield* governed(seller, (invoker) =>
+        state(invoker).finishRun({ runId: run, runnerId: owner, status: 'ACTIVATED' }),
+      ),
+    ).toEqual(applied);
+    expect(yield* write('serving', null, { served: 1 })).toBe(true);
+    expect(yield* write('base', advanced, { page: 3 })).toBe(false);
+    yield* admin`update commerce_search.projection_runners set lease_expires_at = ${expired}
+      where tenant_id = ${tenant} and selling_legal_entity_id = ${seller}`;
+    expect(yield* write('retirement', { retired: 1 }, { retired: 2 })).toBe(false);
+    expect(yield* records()).toEqual({ base: advanced, retirement: { retired: 1 }, serving: { served: 1 } });
   }).pipe(Effect.provide(Reactivity.layer)),
 );

@@ -71,7 +71,7 @@ const applicationAnswer = (
     storefrontAppId: request.storefrontAppId,
     tenantId: request.tenantId,
   };
-  const ownerRevision = `storefront-application:guest-shop:r${world.applicationRevision}:g1`;
+  const ownerRevision = `storefront-application:${fixture.storefrontApplicationId}:r${world.applicationRevision}`;
   if (!world.applicationChannels.includes(request.requestedChannel)) {
     return answered(CurrentStorefrontApplicationResponseSchema, {
       ...identity,

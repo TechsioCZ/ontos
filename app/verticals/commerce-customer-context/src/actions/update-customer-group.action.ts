@@ -26,7 +26,7 @@ import {
   OutboxPayloadSchema as CustomerGroupUpdatedEventSchema,
   outboxProducerModuleKey as MODULE_KEY,
 } from '../../shared/outbox/commerce-customer-context-customer-group-updated-v1.ts';
-import { customerGroupWriteServiceFactory } from './customer-group-action-support.ts';
+import { customerGroupServiceFactory } from './customer-group-action-support.ts';
 import { executeCustomerGroupAction } from './customer-group-action-handler.ts';
 import { createUpdateCustomerGroupCommerceCustomerContextCustomerGroupUpdatedV1OutboxMessage as createCustomerGroupUpdatedOutboxMessage } from './update-customer-group.commerce-customer-context-customer-group-updated-v1.outbox-message.ts';
 
@@ -180,5 +180,5 @@ export const updateCustomerGroupAction = defineAction(
     schemaVersion: '1',
   },
   handleUpdateCustomerGroup,
-  customerGroupWriteServiceFactory,
+  customerGroupServiceFactory,
 );

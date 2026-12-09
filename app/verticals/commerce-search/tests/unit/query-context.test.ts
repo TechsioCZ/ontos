@@ -338,6 +338,35 @@ describe('guest discovery context', () => {
     }),
   );
 
+  it.effect('admits a Guest context evaluated on a clock ahead of Search until its exclusive boundary', () =>
+    Effect.gen(function* checkOwnerClock() {
+      const now = yield* testNow;
+      const ahead = DateTime.add(now, { minutes: 5 });
+      const guestAhead = (boundary: DateTime.Utc) =>
+        Schema.decodeUnknownSync(GuestStorefrontDiscoveryContextSchema, { onExcessProperty: 'error' })({
+          ...Schema.encodeSync(GuestStorefrontDiscoveryContextSchema)(guestAt(ahead)),
+          nextApplicabilityBoundary: DateTime.formatIso(boundary),
+        });
+      const admitted = fixture(
+        now,
+        unexpectedLookup,
+        'admitted',
+        scope,
+        guestAhead(DateTime.add(now, { minutes: 10 })),
+      );
+      expect(yield* runRequest(' ', undefined, admitted.context)).toBe('empty_query');
+      const atBoundary = fixture(now, unexpectedLookup, 'admitted', scope, guestAhead(now));
+      const messages: string[] = [];
+      const failure = yield* runRequest(' ', undefined, atBoundary.context).pipe(
+        Effect.flip,
+        Effect.provide(captureDiagnostics(messages)),
+      );
+      expectRetryableUnavailable(failure);
+      expect(messages).toEqual([diagnostic('GuestNotCurrent')]);
+      expect(atBoundary.steps.map(({ kind }) => kind)).toEqual(['call']);
+    }),
+  );
+
   it.effect('translates unavailable admission once and does not open a directory transaction', () =>
     Effect.gen(function* checkUnavailableAdmission() {
       const now = yield* testNow;

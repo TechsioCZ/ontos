@@ -101,7 +101,6 @@ const expectedFunctions = [
   'read_price_group_containment_projection_intent(uuid, uuid)',
   'read_price_group_operation_receipt(uuid, jsonb)',
   'read_price_group_source_associations(uuid, jsonb)',
-  'read_price_group_staff_index_entries(uuid, jsonb)',
   'reject_append_only_mutation()',
   'retire_price_group(uuid, jsonb)',
   'retirement_acceptance_json(uuid, uuid)',
@@ -121,7 +120,6 @@ const expectedRuntimeFunctions = [
   'read_price_group_containment_projection_intent(uuid, uuid)',
   'read_price_group_operation_receipt(uuid, jsonb)',
   'read_price_group_source_associations(uuid, jsonb)',
-  'read_price_group_staff_index_entries(uuid, jsonb)',
   'retire_price_group(uuid, jsonb)',
   'validate_compatibility(uuid, uuid, text, bigint, timestamp with time zone, jsonb)',
 ] as const;
@@ -147,7 +145,6 @@ const expectedSecurityDefinerFunctions = new Set([
   'read_price_group_containment_projection_intent(uuid, uuid)',
   'read_price_group_operation_receipt(uuid, jsonb)',
   'read_price_group_source_associations(uuid, jsonb)',
-  'read_price_group_staff_index_entries(uuid, jsonb)',
   'retire_price_group(uuid, jsonb)',
   'retirement_acceptance_json(uuid, uuid)',
   'validate_compatibility(uuid, uuid, text, bigint, timestamp with time zone, jsonb)',

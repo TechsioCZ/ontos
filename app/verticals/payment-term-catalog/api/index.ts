@@ -25,7 +25,6 @@ import {
 } from '@app/core-runtime/actions/runtime-wiring';
 import { ActiveApplicationCompositionConfigLive } from '@app/core-runtime/modules/active-application-composition';
 import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/modules/active-application-composition-source';
-import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
 import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
 import { Effect, HttpApiBuilder, HttpRouter, Layer } from '@modern-js/bff-effect/effect-edge';
@@ -43,7 +42,6 @@ import {
 } from './auth/gateway-assertion-redemption.ts';
 // </generated-governed-http-handler-support-imports>
 import { unavailableCustomerContextGatewayCredentialLive } from './payment-term-catalog-production-layers.ts';
-import { paymentTermStaffIndexUnit } from '../src/search/payment-term.staff-index.ts';
 import {
   paymentTermCatalogCorsAllowedHeaders,
   paymentTermCatalogCorsAllowedMethods,
@@ -165,7 +163,6 @@ const paymentTermCatalogActionRuntime = makeActionRuntimeLive(
       moduleEntrypointGatewayLive,
       operationalScopeResolverLive,
       accessEnforcementLive,
-      CoreSearchStaffWritersLive(paymentTermStaffIndexUnit.writerModuleKey),
     ),
   ),
   Layer.provide(Layer.mergeAll(DatabaseConfigLive, nodeCryptoLayer)),

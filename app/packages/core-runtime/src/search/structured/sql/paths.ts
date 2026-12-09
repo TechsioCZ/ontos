@@ -28,6 +28,7 @@ import {
   structuredIntegerArray,
   structuredMarkerHoldsSql,
   structuredMemberHoldsSql,
+  structuredNumberSummaryKey,
   structuredPopulationSql,
   structuredSqlAll,
   structuredSqlAny,
@@ -279,12 +280,20 @@ const selectors = (
 interface SummaryKeys {
   readonly facets: readonly string[];
   readonly metrics: readonly StructuredMetricUse[];
+  /** `structuredFacetUnitKey` of each numeric key, the identity the request names it by in JavaScript. */
   readonly numbers: readonly string[];
+  /** `structuredNumberSummaryKey` of each numeric key, parallel to `numbers`: what PostgreSQL stores. */
+  readonly numberSummaries: readonly string[];
 }
 
 const summaryKeys = (plan: StructuredSqlPlan): SummaryKeys => {
   const { compiled } = plan;
   const named = [...compiled.filters, ...compiled.counts];
+  const numbers = new Map(
+    named.flatMap((use) =>
+      use.kind === RANGE ? [[use.facetUnit, structuredNumberSummaryKey(use.facet, use.unit)] as const] : [],
+    ),
+  );
   return {
     facets: [
       ...new Set([
@@ -293,7 +302,8 @@ const summaryKeys = (plan: StructuredSqlPlan): SummaryKeys => {
       ]),
     ],
     metrics: structuredMetricUses(compiled),
-    numbers: [...new Set(named.flatMap((use) => (use.kind === RANGE ? [use.facetUnit] : [])))],
+    numbers: [...numbers.keys()],
+    numberSummaries: [...numbers.values()],
   };
 };
 
@@ -323,8 +333,8 @@ const summaryColumns = (keys: SummaryKeys): readonly SQL[] => [
   ...keys.facets.map(
     (facet, index) => sql`${summaryStateSql(SUMMARY_TERMS, facet)} as ${structuredSqlName('qt', index)}`,
   ),
-  ...keys.numbers.map(
-    (facetUnit, index) => sql`${summaryStateSql(SUMMARY_NUMBER, facetUnit)} as ${structuredSqlName('qn', index)}`,
+  ...keys.numberSummaries.map(
+    (summaryKey, index) => sql`${summaryStateSql(SUMMARY_NUMBER, summaryKey)} as ${structuredSqlName('qn', index)}`,
   ),
   ...keys.metrics.flatMap(({ metric, metricIndex }) => [
     sql`${summaryStateSql(SUMMARY_METRIC, metric)} as ${structuredSqlName('qm', metricIndex)}`,
@@ -476,9 +486,16 @@ export const structuredPathValues = (alias: string): StructuredValueSource => ({
 
 const MEMBER = memberValues('m');
 
-/** `from` and `where` of the value segments `s` of one level, kind and key set of a source. */
-const segmentsOf = (source: StructuredValueSource, kind: number, keys: SQL): SQL =>
-  sql`${searchStructuredValueSegments} s where ${source.segmented} and s.entry_id = ${source.entry} and s.value_level = ${structuredSqlInteger(source.level)} and s.member_ordinal = ${source.member} and s.value_kind = ${structuredSqlInteger(kind)} and s.facet_key ${keys}`;
+/** The value segments relation `s`; its restriction is `segmentsWhere`. */
+const SEGMENTS = sql`${searchStructuredValueSegments} s`;
+
+/**
+ * The restriction of the value segments `s` to one level, kind and key set of a source: the
+ * leading columns of their key. Kept apart from the relation, so a lateral join of `s` comes
+ * before the one `where` that combines this restriction with any further predicate.
+ */
+const segmentsWhere = (source: StructuredValueSource, kind: number, keys: SQL): SQL =>
+  sql`${source.segmented} and s.entry_id = ${source.entry} and s.value_level = ${structuredSqlInteger(source.level)} and s.member_ordinal = ${source.member} and s.value_kind = ${structuredSqlInteger(kind)} and s.facet_key ${keys}`;
 
 const oneKey = (key: string): SQL => sql`= ${key}::text`;
 
@@ -488,7 +505,7 @@ const termsHeldSql = (source: StructuredValueSource, facet: string, ids: readonl
     return SQL_FALSE;
   }
   const selected = structuredIntegerArray(ids);
-  const segmented = sql`exists (select 1 from ${segmentsOf(source, STRUCTURED_KEY_KIND_TERM, oneKey(facet))} and s.key_ids && ${selected})`;
+  const segmented = sql`exists (select 1 from ${SEGMENTS} where ${segmentsWhere(source, STRUCTURED_KEY_KIND_TERM, oneKey(facet))} and s.key_ids && ${selected})`;
   return source.level === UNIFORM_VALUES
     ? segmented
     : sql`(case when ${source.segmented} then ${segmented} else coalesce(${source.termIds} && ${selected}, false) end)`;
@@ -513,11 +530,15 @@ const rangeBoundsSql = (value: SQL, bounds: Bounds): SQL => {
   return sql.join(conditions, sql.empty());
 };
 
-/** A numeric (facet, unit) key: the facet keys the product and member segments, the summary key level 3. */
+/**
+ * A numeric (facet, unit) key: the facet keys the product and member segments, the stored summary
+ * key (`structuredNumberSummaryKey`) keys its summary and its level-3 segments, and the dictionary
+ * id pairs every numeric value with its key.
+ */
 export interface StructuredNumberKey {
   readonly facet: string;
-  readonly facetUnit: string;
   readonly keyId: number;
+  readonly summaryKey: string;
 }
 
 /**
@@ -526,8 +547,8 @@ export interface StructuredNumberKey {
  */
 export const structuredNumberIncidencesSql = (source: StructuredValueSource, key: StructuredNumberKey): SQL => {
   const id = sql`${key.keyId}::integer`;
-  const segmentKey = oneKey(source.level === UNIFORM_VALUES ? key.facetUnit : key.facet);
-  const segmented = sql`select n.v from ${segmentsOf(source, STRUCTURED_KEY_KIND_NUMBER, segmentKey)} cross join lateral unnest(s.key_ids, s.num_values) n(i, v) where n.i = ${id}`;
+  const segmentKey = oneKey(source.level === UNIFORM_VALUES ? key.summaryKey : key.facet);
+  const segmented = sql`select n.v from ${SEGMENTS} cross join lateral unnest(s.key_ids, s.num_values) n(i, v) where ${segmentsWhere(source, STRUCTURED_KEY_KIND_NUMBER, segmentKey)} and n.i = ${id}`;
   return source.level === UNIFORM_VALUES
     ? segmented
     : sql`select n.v from unnest(${source.numIds}, ${source.numValues}) n(i, v) where n.i = ${id} union all ${segmented}`;
@@ -539,7 +560,7 @@ export const structuredNumberIncidencesSql = (source: StructuredValueSource, key
  */
 export const structuredTermIncidencesSql = (source: StructuredValueSource, facets: readonly string[]): SQL => {
   const facetKeys = sql`= any(${structuredTextArray(facets)})`;
-  const segmented = sql`select v.key_id from ${segmentsOf(source, STRUCTURED_KEY_KIND_TERM, facetKeys)} cross join lateral unnest(s.key_ids) v(key_id)`;
+  const segmented = sql`select v.key_id from ${SEGMENTS} cross join lateral unnest(s.key_ids) v(key_id) where ${segmentsWhere(source, STRUCTURED_KEY_KIND_TERM, facetKeys)}`;
   return source.level === UNIFORM_VALUES
     ? segmented
     : sql`select v.key_id from unnest(${source.termIds}) v(key_id) union all ${segmented}`;
@@ -568,7 +589,9 @@ const lexemeNode = (text: string): TsQueryLexemeNode => ({ kind: KIND_LEXEME, pr
 /** The numeric key of a range filter; undefined when the scope never allocated it. */
 const numberKeyOf = (plan: StructuredSqlPlan, filter: RangeFilter): StructuredNumberKey | undefined => {
   const keyId = plan.numberKeyIds.get(filter.facetUnit);
-  return keyId === undefined ? undefined : { facet: filter.facet, facetUnit: filter.facetUnit, keyId };
+  return keyId === undefined
+    ? undefined
+    : { facet: filter.facet, keyId, summaryKey: structuredNumberSummaryKey(filter.facet, filter.unit) };
 };
 
 /** Some value of the key of the filter within its bounds on the level of `source`. */

@@ -7,7 +7,7 @@ import { CatalogSearchBasisSchema } from '@app/catalog-selection-contracts/catal
 import type { CatalogSearchBasis } from '@app/catalog-selection-contracts/catalog-search-basis';
 import { CoreSearchProjectionUnavailable, defineScopedRoutine } from '@app/core-runtime';
 import type { ScopedRoutineInvoker, ScopedRoutineParameter } from '@app/core-runtime';
-import { Data, DateTime, Effect, Option, Schema } from 'effect';
+import { Data, DateTime, Effect, Layer, Option, Schema } from 'effect';
 
 import {
   PROJECTION_WORK_PARSE_OPTIONS,
@@ -20,6 +20,7 @@ import type { SliceMetricLayout } from '../../configuration/lifecycle/lane-routi
 import { DiscoverySliceKeySchema } from '../slice/identity.ts';
 import type { StoredSlice } from '../slice/planner.ts';
 import { runRoutines } from './routines.sql.ts';
+import { RunStateService } from './run-state-service.ts';
 
 const define = <
   Row extends Schema.ConstraintDecoder<object>,
@@ -93,10 +94,20 @@ const SliceRowSchema = Schema.Struct({
 });
 const SliceWireRowSchema = Schema.toEncoded(SliceRowSchema.mapFields((fields) => ({ ...fields, key: Schema.Json })));
 const DueRowSchema = Schema.Struct({ dueAtMs: Schema.OptionFromNullOr(EpochMillisSchema) });
+/** A bigint counter crosses the routine boundary as canonical decimal text. */
+const NoticeGenerationSchema = Schema.String.check(
+  Schema.isPattern(/^(?:0|[1-9]\d{0,18})$/u),
+  postgresBigintUpperBound,
+);
 const ScheduleRowSchema = Schema.Struct({
   dueAtMs: Schema.OptionFromNullOr(EpochMillisSchema),
+  noticeGeneration: NoticeGenerationSchema,
   // Absent before the first pass of the seller.
   pass: Schema.OptionFromNullOr(Schema.Json),
+});
+const PassRowSchema = Schema.Struct({
+  dueAtMs: Schema.OptionFromNullOr(EpochMillisSchema),
+  noticeGeneration: NoticeGenerationSchema,
 });
 const ReleaseRowSchema = Schema.Struct({
   dueAtMs: Schema.OptionFromNullOr(EpochMillisSchema),
@@ -119,6 +130,8 @@ const ReconcileLaneRowSchema = Schema.Struct({
   laneId: DiscoveryLaneIdSchema,
   languageTag: GuestCoverageSliceSchema.fields.languageTag,
   marketId: GuestCoverageSliceSchema.fields.marketId,
+  // The lane's own local release horizon, separate from the seal interval; absent when none applies.
+  releaseDeadlineMs: Schema.OptionFromNullOr(EpochMillisSchema),
   sliceBasisKey: DiscoverySliceBasisKeySchema,
   storefrontAppId: GuestCoverageSliceSchema.fields.storefrontAppId,
   validUntilMs: EpochMillisSchema,
@@ -137,6 +150,7 @@ const RunRecordRowSchema = Schema.Struct({
 
 const decodeRows = {
   due: Schema.decodeUnknownEffect(Schema.Array(DueRowSchema), PROJECTION_WORK_PARSE_OPTIONS),
+  pass: Schema.decodeUnknownEffect(Schema.Array(PassRowSchema), PROJECTION_WORK_PARSE_OPTIONS),
   reconcileLanes: Schema.decodeUnknownEffect(Schema.Array(ReconcileLaneRowSchema), PROJECTION_WORK_PARSE_OPTIONS),
   release: Schema.decodeUnknownEffect(Schema.Array(ReleaseRowSchema), PROJECTION_WORK_PARSE_OPTIONS),
   schedule: Schema.decodeUnknownEffect(Schema.Array(ScheduleRowSchema), PROJECTION_WORK_PARSE_OPTIONS),
@@ -182,7 +196,7 @@ const definitions = {
     runRoutines.upsertSlicePlan,
     Schema.Struct({ sliceId: Schema.String.pipe(Schema.brand('DiscoverySliceId')) }),
   ),
-  writeReconcilePass: define(runRoutines.writeReconcilePass, Schema.toEncoded(DueRowSchema)),
+  writeReconcilePass: define(runRoutines.writeReconcilePass, Schema.toEncoded(PassRowSchema)),
   writeRunRecord: define(runRoutines.writeRunRecord, applied),
 };
 
@@ -283,7 +297,10 @@ export const releaseRunnerLease = (invoker: ScopedRoutineInvoker, runnerId: stri
       );
 };
 
-/** Notice intake: latch the seller's reconciliation due time at now; none when the seller has no runner. */
+/**
+ * Notice intake: count one more notice generation and latch the seller's reconciliation due time at now; none
+ * when the seller has no runner.
+ */
 export const noteRunnerWake = (invoker: ScopedRoutineInvoker) => {
   const { routineKey } = runRoutines.noteRunnerWake;
   return invoker.invoke(definitions.noteRunnerWake, []).pipe(
@@ -294,7 +311,10 @@ export const noteRunnerWake = (invoker: ScopedRoutineInvoker) => {
   );
 };
 
-/** The seller's stored reconciliation pass (null before the first) and its due time, under the live lease. */
+/**
+ * The seller's stored reconciliation pass (null before the first), its due time and the current notice
+ * generation the pass must observe before its checks, under the live lease.
+ */
 export const readReconcileSchedule = (invoker: ScopedRoutineInvoker, runnerId: string) => {
   const { routineKey } = runRoutines.readReconcileSchedule;
   return runnerId.length === 0
@@ -303,7 +323,7 @@ export const readReconcileSchedule = (invoker: ScopedRoutineInvoker, runnerId: s
         Effect.mapError(failedRoutine(routineKey)),
         Effect.flatMap((rows) => decodeRows.schedule(rows).pipe(Effect.mapError(rejectedRow(routineKey)))),
         Effect.flatMap(leasedRow),
-        Effect.map(({ dueAtMs, pass }) => ({ dueAtMs: millis(dueAtMs), pass })),
+        Effect.map(({ dueAtMs, noticeGeneration, pass }) => ({ dueAtMs: millis(dueAtMs), noticeGeneration, pass })),
       );
 };
 
@@ -316,12 +336,18 @@ export const readReconcileLanes = (invoker: ScopedRoutineInvoker) => {
   );
 };
 
-/** Store the whole pass and its due time; returns the stored due time, which a newer notice may keep earlier. */
+const isNoticeGeneration = Schema.is(NoticeGenerationSchema);
+
+/**
+ * Store the whole pass, stamped with the notice generation observed before its checks, and its due time. The
+ * due time moves later only while that generation is still current; returns the stored due time and the
+ * seller's current generation, which is newer when a notice arrived during the pass.
+ */
 export const writeReconcilePass = (
   invoker: ScopedRoutineInvoker,
   input: {
     readonly dueAtMs: number;
-    readonly observedDueAtMs: number | null;
+    readonly observedNoticeGeneration: string;
     readonly pass: Readonly<Record<string, Schema.Json>>;
     readonly runnerId: string;
   },
@@ -329,30 +355,34 @@ export const writeReconcilePass = (
   if (input.runnerId.length === 0) {
     return Effect.fail(unboundRunner());
   }
-  if (
-    !Number.isSafeInteger(input.dueAtMs) ||
-    (input.observedDueAtMs !== null && !Number.isSafeInteger(input.observedDueAtMs))
-  ) {
+  if (!Number.isSafeInteger(input.dueAtMs)) {
     return Effect.fail(invalidDue());
+  }
+  if (!isNoticeGeneration(input.observedNoticeGeneration)) {
+    return Effect.fail(unavailable('Projection notice generation is not a canonical counter'));
   }
   return invoker
     .invoke(definitions.writeReconcilePass, [
       input.runnerId,
       input.pass,
       String(input.dueAtMs),
-      input.observedDueAtMs === null ? null : String(input.observedDueAtMs),
+      input.observedNoticeGeneration,
     ])
     .pipe(
       Effect.mapError(failedRoutine(runRoutines.writeReconcilePass.routineKey)),
       Effect.flatMap((rows) =>
-        decodeRows.due(rows).pipe(Effect.mapError(rejectedRow(runRoutines.writeReconcilePass.routineKey))),
+        decodeRows.pass(rows).pipe(Effect.mapError(rejectedRow(runRoutines.writeReconcilePass.routineKey))),
       ),
       Effect.flatMap(leasedRow),
-      Effect.map(({ dueAtMs }) => millis(dueAtMs)),
+      Effect.map(({ dueAtMs, noticeGeneration }) => ({ dueAtMs: millis(dueAtMs), noticeGeneration })),
     );
 };
 
-/** Queue a REBUILD of the lane's slice while the lane still serves with this evidence; false when it moved on. */
+/**
+ * Queue a REBUILD of the lane's slice while the lane still serves with this evidence. True only when this call
+ * appended the request or the identical request is already pending under the live lease; false when the lane
+ * moved on or the lease lapsed before the append. A lease lost before the call is a failure.
+ */
 export const requestLaneRebuild = (
   invoker: ScopedRoutineInvoker,
   input: { readonly evidenceKey: string; readonly laneId: string; readonly runnerId: string },
@@ -604,3 +634,5 @@ export const makeRunState = (
 });
 
 export type RunState = ReturnType<typeof makeRunState>;
+
+export const RunStateLive = Layer.succeed(RunStateService, { forScope: makeRunState });

@@ -60,7 +60,7 @@ const schemaInfrastructureIsValid = (infrastructure: InfrastructureRow): boolean
   infrastructure.append_only_trigger_count === 6 &&
   infrastructure.identity_trigger_count === 2 &&
   infrastructure.journal_count === 1 &&
-  infrastructure.governed_routine_count === 13 &&
+  infrastructure.governed_routine_count === 12 &&
   infrastructure.unexpected_runtime_routine_count === 0;
 
 const runtimePrivilegesAreValid = (infrastructure: InfrastructureRow): boolean =>
@@ -233,8 +233,7 @@ const verification = Effect.gen(function* verifyPaymentTermCatalogDatabase() {
                 ${'payment_term_catalog.list_current(uuid,uuid,integer,timestamp with time zone)'},
                 ${'payment_term_catalog.reconcile_term(uuid,uuid,jsonb)'},
                 ${'payment_term_catalog.resolve_reference(uuid,uuid,uuid,timestamp with time zone,text)'},
-                ${'payment_term_catalog.retire_term(uuid,uuid,jsonb)'},
-                ${'payment_term_catalog.staff_index_page(uuid,uuid,integer)'}
+                ${'payment_term_catalog.retire_term(uuid,uuid,jsonb)'}
               )
               and routine.prosecdef
               and routine.proconfig @> array[${'search_path=pg_catalog, pg_temp'}]::text[]
@@ -255,8 +254,7 @@ const verification = Effect.gen(function* verifyPaymentTermCatalogDatabase() {
                 ${'payment_term_catalog.list_current(uuid,uuid,integer,timestamp with time zone)'},
                 ${'payment_term_catalog.reconcile_term(uuid,uuid,jsonb)'},
                 ${'payment_term_catalog.resolve_reference(uuid,uuid,uuid,timestamp with time zone,text)'},
-                ${'payment_term_catalog.retire_term(uuid,uuid,jsonb)'},
-                ${'payment_term_catalog.staff_index_page(uuid,uuid,integer)'}
+                ${'payment_term_catalog.retire_term(uuid,uuid,jsonb)'}
               )) as unexpected_runtime_routine_count,
           has_function_privilege(${'ontos_runtime'}, ${'payment_term_catalog.definition_json(uuid,uuid,uuid,integer)'}, ${'EXECUTE'})
             or has_function_privilege(${'ontos_runtime'}, ${'payment_term_catalog.assert_operation_scope(uuid,uuid)'}, ${'EXECUTE'})

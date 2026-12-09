@@ -1,5 +1,6 @@
 import type {
   AccessDeclaration,
+  LegalEntityScope,
   OperationalScope,
   TenantModuleState,
   TenantModuleStateServiceContract,
@@ -27,11 +28,14 @@ export interface ShellProviderAssertionIssuer {
   }) => Effect.Effect<string, ShellProviderUnavailableError>;
 }
 
-interface ShellResourceDependencies extends ShellProviderAssertionIssuer {
+/** What the governed admission of one resource opening reads, all bound to its one transaction. */
+interface ShellResourceAdmissionDependencies {
   readonly access: ShellAccessGate;
   readonly catalog: Effect.Effect<ShellInstalledCatalog, InstalledModuleCatalogUnavailableError>;
   readonly moduleStates: Pick<TenantModuleStateServiceContract, 'getTenantModuleStates'>;
 }
+
+interface ShellResourceDependencies extends ShellProviderAssertionIssuer, ShellResourceAdmissionDependencies {}
 
 const stableKey = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300));
 
@@ -77,7 +81,7 @@ export interface ShellResourceGateways {
 }
 
 type LoadStateArguments = readonly [
-  dependencies: ShellResourceDependencies,
+  dependencies: ShellResourceAdmissionDependencies,
   context: ShellResourceContext,
   moduleId: string,
 ];
@@ -109,8 +113,17 @@ const contributionGate = (input: {
   scope: input.scope,
 });
 
-/** A resource surface is company-owned data, so a company must be selected before it is decided. */
-const RESOURCE_LEGAL_ENTITY_SCOPE = 'required' as const;
+type InstalledContract = ShellInstalledCatalog['contracts'][number];
+
+/**
+ * The company scope of a resource's records, as its owner declares it: the company scope of the
+ * owner's staff registration of the resource type (F-8). A tenant-scoped resource is decided in the
+ * tenant context, so opening it never needs an unrelated company; a resource whose owner declares
+ * no scope is company data, decided in the selected company.
+ */
+const resourceLegalEntityScope = (contract: InstalledContract, resourceType: string): LegalEntityScope =>
+  contract.manifest.publicSurface.staffSearch?.find(({ unit }) => unit.resourceType === resourceType)?.declaration
+    .legalEntityScope ?? 'required';
 
 const loadState = (
   ...[dependencies, context, moduleId]: LoadStateArguments
@@ -145,16 +158,36 @@ const mediaAffordance = (state: TenantModuleState, attachable: boolean): MediaAf
 const hasMediaBinding = <Binding>(attachable: boolean, binding: Binding | undefined): boolean =>
   attachable && binding !== undefined;
 
-type ShellResourceDetailArguments = readonly [
-  dependencies: ShellResourceDependencies,
-  gateway: ShellResourceProviderHandler,
-];
+/**
+ * The governed admission of one resource opening: immutable data only, never an executor, a gate or
+ * a provider call. `allowed` names the owner release, its detail and (when its own declaration
+ * allows) timeline API and the composition it was admitted under.
+ */
+export type ShellResourceAdmission =
+  | { readonly outcome: 'forbidden' | 'not_found' | 'unavailable' }
+  | {
+      readonly appId: string;
+      readonly compositionRevision: string;
+      readonly detailApi: string;
+      readonly media: MediaAffordance;
+      readonly outcome: 'allowed';
+      readonly timelineApi: string | undefined;
+      readonly timelineVisible: boolean;
+    };
 
-export const makeShellResourceDetail = (...[dependencies, gateway]: ShellResourceDetailArguments) => {
-  const resolveGate = Effect.fn('ShellResourceDetail.resolveGate')(function* shellResourceGate(
+/**
+ * The admission of a resource opening, inside the governed read's transaction: the installed
+ * catalog, the tenant module state and the owner's own detail (and timeline) declaration, decided in
+ * the company scope the owner declares for the resource's records. Discovery never runs it: a hit
+ * is a reference, and opening it is this separate, freshly authorized decision.
+ */
+export const makeShellResourceAdmission = (
+  ...[dependencies]: readonly [dependencies: ShellResourceAdmissionDependencies]
+) => ({
+  admit: Effect.fn('ShellResourceDetail.admit')(function* shellResourceGate(
     context: ShellResourceContext,
     ref: ResourceRef,
-  ) {
+  ): Effect.fn.Return<ShellResourceAdmission> {
     const catalogResult = yield* capture(dependencies.catalog);
     if (!catalogResult.ok) {
       return { outcome: 'unavailable' } as const;
@@ -172,6 +205,7 @@ export const makeShellResourceDetail = (...[dependencies, gateway]: ShellResourc
     if (detailBinding === undefined) {
       return { outcome: 'not_found' } as const;
     }
+    const legalEntityScope = resourceLegalEntityScope(contract, ref.resourceType);
     const stateResult = yield* capture(loadState(dependencies, context, ref.moduleId));
     if (!stateResult.ok) {
       return { outcome: 'unavailable' } as const;
@@ -187,7 +221,7 @@ export const makeShellResourceDetail = (...[dependencies, gateway]: ShellResourc
       yield* dependencies.access.decide(
         contributionGate({
           contribution: detailBinding,
-          legalEntityScope: RESOURCE_LEGAL_ENTITY_SCOPE,
+          legalEntityScope,
           now,
           scope: context,
         }),
@@ -200,8 +234,8 @@ export const makeShellResourceDetail = (...[dependencies, gateway]: ShellResourc
       return { outcome: 'unavailable' } as const;
     }
     if (outcome !== 'allowed') {
-      // `selection_required`: the resource read is company-scoped, so a missing company is an
-      // unavailable surface here rather than a new page outcome.
+      // `selection_required`: the owner declares the resource's records company-scoped, so a missing
+      // company is an unavailable surface here rather than a new page outcome.
       return { outcome: 'unavailable' } as const;
     }
     const mediaBinding = contributions.mediaAttachments.find(({ resourceType: key }) => key === ref.resourceType);
@@ -220,7 +254,7 @@ export const makeShellResourceDetail = (...[dependencies, gateway]: ShellResourc
             yield* dependencies.access.decide(
               contributionGate({
                 contribution: timelineBinding,
-                legalEntityScope: RESOURCE_LEGAL_ENTITY_SCOPE,
+                legalEntityScope,
                 now,
                 scope: context,
               }),
@@ -232,100 +266,121 @@ export const makeShellResourceDetail = (...[dependencies, gateway]: ShellResourc
     return {
       appId: contract.deployment.appId,
       compositionRevision: catalogResult.value.composition.revision,
-      detailApiKey: detailBinding.apiKey,
+      detailApi: detailBinding.apiKey,
       media,
       outcome: 'allowed',
-      timelineApiKey: timelineOutcome === 'allowed' ? timelineBinding?.apiKey : undefined,
+      timelineApi: timelineOutcome === 'allowed' ? timelineBinding?.apiKey : undefined,
       timelineVisible: resourceType.capabilities.timelineVisible,
     } as const;
-  });
+  }),
+});
 
-  return {
-    resolve: Effect.fn('ShellResourceDetail.resolve')(function* shellResourceDetail(
-      context: ShellResourceContext,
-      ref: ResourceRef,
-    ) {
-      const gate = yield* resolveGate(context, ref);
-      if (gate.outcome === 'forbidden') {
-        return { outcome: 'forbidden' } as const;
-      }
-      if (gate.outcome === 'not_found') {
-        return { outcome: 'not_found' } as const;
-      }
-      if (gate.outcome === 'unavailable') {
-        return { outcome: 'unavailable' } as const;
-      }
-      const decodedDetail = yield* capture(
-        dependencies.issueAssertion({ appId: gate.appId, compositionRevision: gate.compositionRevision, context }).pipe(
-          Effect.flatMap((authorization) =>
-            gateway.detail({
-              apiKey: gate.detailApiKey,
-              appId: gate.appId,
-              authorization,
-              correlationId: context.correlationId,
-              ref,
-            }),
-          ),
-          Effect.flatMap((detail) =>
-            Schema.decodeUnknownEffect(ShellResourceDetailSchema, {
-              onExcessProperty: 'error',
-            })(detail).pipe(Effect.mapError(unavailable)),
+type ShellResourceOpenerArguments = readonly [
+  dependencies: ShellProviderAssertionIssuer,
+  gateway: ShellResourceProviderHandler,
+];
+
+/**
+ * The opening of an admitted resource through the owner's governed transport, after the admission's
+ * transaction ended: a fresh audience-scoped assertion for each provider attempt, never a SQL
+ * connection held across the call.
+ */
+export const makeShellResourceOpener = (...[dependencies, gateway]: ShellResourceOpenerArguments) => ({
+  open: Effect.fn('ShellResourceDetail.open')(function* shellResourceOpen(
+    context: ShellResourceContext,
+    ref: ResourceRef,
+    gate: ShellResourceAdmission,
+  ) {
+    if (gate.outcome !== 'allowed') {
+      return { outcome: gate.outcome } as const;
+    }
+    const decodedDetail = yield* capture(
+      dependencies.issueAssertion({ appId: gate.appId, compositionRevision: gate.compositionRevision, context }).pipe(
+        Effect.flatMap((authorization) =>
+          gateway.detail({
+            apiKey: gate.detailApi,
+            appId: gate.appId,
+            authorization,
+            correlationId: context.correlationId,
+            ref,
+          }),
+        ),
+        Effect.flatMap((detail) =>
+          Schema.decodeUnknownEffect(ShellResourceDetailSchema, {
+            onExcessProperty: 'error',
+          })(detail).pipe(Effect.mapError(unavailable)),
+        ),
+      ),
+    );
+    if (!decodedDetail.ok) {
+      return { outcome: 'unavailable' } as const;
+    }
+    const { timelineApi } = gate;
+    if (timelineApi === undefined || !gate.timelineVisible) {
+      return {
+        detail: decodedDetail.value,
+        media: gate.media,
+        outcome: 'resolved',
+        projectionLagging: false,
+        timeline: [],
+      } as const;
+    }
+    const timelineResult = yield* capture(
+      dependencies.issueAssertion({ appId: gate.appId, compositionRevision: gate.compositionRevision, context }).pipe(
+        Effect.flatMap((authorization) =>
+          gateway.timeline({
+            apiKey: timelineApi,
+            appId: gate.appId,
+            authorization,
+            correlationId: context.correlationId,
+            ref,
+          }),
+        ),
+        Effect.flatMap(({ entries, projectionLagging }) =>
+          Schema.decodeUnknownEffect(Schema.Array(ShellTimelineEntrySchema), {
+            onExcessProperty: 'error',
+          })(entries).pipe(
+            Effect.map((timeline) => ({
+              projectionLagging,
+              timeline: timeline.toSorted((left, right) => {
+                const occurredAtOrder =
+                  DateTime.toEpochMillis(right.occurredAt) - DateTime.toEpochMillis(left.occurredAt);
+                return occurredAtOrder === 0
+                  ? left.timelineEntryId.localeCompare(right.timelineEntryId)
+                  : occurredAtOrder;
+              }),
+            })),
+            Effect.mapError(unavailable),
           ),
         ),
-      );
-      if (!decodedDetail.ok) {
-        return { outcome: 'unavailable' } as const;
-      }
-      const { timelineApiKey } = gate;
-      if (timelineApiKey === undefined || !gate.timelineVisible) {
-        return {
+      ),
+    );
+    return timelineResult.ok
+      ? ({
           detail: decodedDetail.value,
           media: gate.media,
           outcome: 'resolved',
-          projectionLagging: false,
-          timeline: [],
-        } as const;
-      }
-      const timelineResult = yield* capture(
-        dependencies.issueAssertion({ appId: gate.appId, compositionRevision: gate.compositionRevision, context }).pipe(
-          Effect.flatMap((authorization) =>
-            gateway.timeline({
-              apiKey: timelineApiKey,
-              appId: gate.appId,
-              authorization,
-              correlationId: context.correlationId,
-              ref,
-            }),
-          ),
-          Effect.flatMap(({ entries, projectionLagging }) =>
-            Schema.decodeUnknownEffect(Schema.Array(ShellTimelineEntrySchema), {
-              onExcessProperty: 'error',
-            })(entries).pipe(
-              Effect.map((timeline) => ({
-                projectionLagging,
-                timeline: timeline.toSorted((left, right) => {
-                  const occurredAtOrder =
-                    DateTime.toEpochMillis(right.occurredAt) - DateTime.toEpochMillis(left.occurredAt);
-                  return occurredAtOrder === 0
-                    ? left.timelineEntryId.localeCompare(right.timelineEntryId)
-                    : occurredAtOrder;
-                }),
-              })),
-              Effect.mapError(unavailable),
-            ),
-          ),
-        ),
-      );
-      return timelineResult.ok
-        ? ({
-            detail: decodedDetail.value,
-            media: gate.media,
-            outcome: 'resolved',
-            projectionLagging: timelineResult.value.projectionLagging,
-            timeline: timelineResult.value.timeline,
-          } as const)
-        : ({ outcome: 'unavailable' } as const);
-    }),
+          projectionLagging: timelineResult.value.projectionLagging,
+          timeline: timelineResult.value.timeline,
+        } as const)
+      : ({ outcome: 'unavailable' } as const);
+  }),
+});
+
+type ShellResourceDetailArguments = readonly [
+  dependencies: ShellResourceDependencies,
+  gateway: ShellResourceProviderHandler,
+];
+
+/** The whole opening of a resource: its admission and, once admitted, the owner's transport. */
+export const makeShellResourceDetail = (...[dependencies, gateway]: ShellResourceDetailArguments) => {
+  const { admit } = makeShellResourceAdmission(dependencies);
+  const { open } = makeShellResourceOpener(dependencies, gateway);
+  return {
+    admit,
+    open,
+    resolve: (context: ShellResourceContext, ref: ResourceRef) =>
+      admit(context, ref).pipe(Effect.flatMap((gate) => open(context, ref, gate))),
   };
 };
 
@@ -343,10 +398,12 @@ export const attachShellMedia = (
 
 export interface ShellResourceServicesFactoryService {
   readonly createResourceDetail: typeof makeShellResourceDetail;
+  readonly createResourceOpener: typeof makeShellResourceOpener;
 }
 
 const shellResourceServicesFactory = Object.freeze({
   createResourceDetail: makeShellResourceDetail,
+  createResourceOpener: makeShellResourceOpener,
 });
 
 export const ShellResourceServicesFactory = Context.Reference<ShellResourceServicesFactoryService>(

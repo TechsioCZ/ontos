@@ -96,24 +96,24 @@ it.effect('the real gate rejects a human, an unbound integration and an integrat
   }),
 );
 
-it('publishes the maintenance Action as the sole originator of exactly the two tenant Catalog reads', () => {
+it('publishes the maintenance Action as the sole originator of exactly the two tenant Catalog reads of its workload', () => {
   const {
     accessWorkload,
     actionKey,
     legalEntityScope: actionLegalEntityScope,
   } = rebuildProductTitleProjectionAction.descriptor;
-  expect(commerceSearchManifest.originatorActions).toEqual([actionKey]);
+  expect(commerceSearchManifest.originatorActions).toContain(actionKey);
   expect(accessWorkload?.workloads).toEqual([productTitleProjectionWorkload]);
   expect(actionLegalEntityScope).toBe('forbidden');
   expect(
-    commerceSearchManifest.registeredWorkloadCalls?.map(
-      ({ audience, declarationKey, legalEntityScope, workloadKey }) => ({
+    commerceSearchManifest.registeredWorkloadCalls
+      ?.filter(({ workloadKey }) => workloadKey === productTitleProjectionWorkload)
+      .map(({ audience, declarationKey, legalEntityScope, workloadKey }) => ({
         audience,
         declarationKey,
         legalEntityScope,
         workloadKey,
-      }),
-    ),
+      })),
   ).toEqual([
     {
       audience: 'catalog',

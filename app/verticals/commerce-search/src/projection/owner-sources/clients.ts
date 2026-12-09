@@ -4,7 +4,7 @@ import { executeGuestDiscoverySliceBasisWithAuthorization } from '@app/commerce-
 import { CoreSearchProjectionUnavailable } from '@app/core-runtime';
 import type { OutboxWorkerHandlerContext } from '@app/core-runtime';
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
-import { Effect } from 'effect';
+import { Context, Effect, Layer } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
 import { discoveryBuildDestinations } from './requirements.ts';
@@ -65,3 +65,13 @@ export const makeDiscoveryBuildSources = (
     sliceBasis: call(discoveryBuildDestinations.sliceBasis, executeGuestDiscoverySliceBasisWithAuthorization),
   };
 };
+
+/** The governed owner reads of one verified delivery; the runner yields it instead of constructing it. */
+export class DiscoveryBuildSourcesService extends Context.Service<
+  DiscoveryBuildSourcesService,
+  { readonly forDelivery: typeof makeDiscoveryBuildSources }
+>()('@app/commerce-search/projection/owner-sources/clients/DiscoveryBuildSourcesService') {}
+
+export const DiscoveryBuildSourcesLive = Layer.succeed(DiscoveryBuildSourcesService, {
+  forDelivery: makeDiscoveryBuildSources,
+});

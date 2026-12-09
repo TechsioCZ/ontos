@@ -1,7 +1,7 @@
 import { DateTime, Effect } from 'effect';
 
-import { commerceSearchIdentityKey } from '../../shared/domain/discovery-result.ts';
-import type { CommerceSearchResultIdentity } from '../../shared/domain/identity.ts';
+import { commerceSearchIdentityKey } from '@app/commerce-search-contracts/domain/discovery-result';
+import type { CommerceSearchResultIdentity } from '@app/commerce-search-contracts/domain/identity';
 import { CommerceSearchCapabilities } from '../capabilities/registry.ts';
 import {
   readVerifiedDiscoveryPage,
@@ -23,7 +23,7 @@ import type {
 import { unavailableCoreQuery } from './order.ts';
 import { mapDiscoveryOutcome } from './outcome.ts';
 import { decodeSuggestions } from './request.ts';
-import type { SuggestionsRequestSchema } from './request.ts';
+import type { StorefrontSuggestionsRequestSchema } from '@app/commerce-search-contracts/domain/storefront-search';
 
 const categoryGroup = 'CATEGORIES';
 const contentGroup = 'CONTENT';
@@ -43,13 +43,13 @@ const ready = <Hit extends { readonly identity: CommerceSearchResultIdentity }>(
 };
 
 export const runSuggestions: <E, R, GroupError = never, GroupEnv = never>(
-  request: typeof SuggestionsRequestSchema.Encoded,
+  request: typeof StorefrontSuggestionsRequestSchema.Encoded,
   options: ProductQueryOptions<E, R>,
   context: GroupQueryContext,
   readers?: OptionalGroupReaders<GroupError, GroupEnv>,
 ) => Effect.Effect<GroupResponse, E | GroupReaderError | BindingError, R | GroupReaderEnv | GroupEnv> =
   Effect.fnUntraced(function* execute<E, R, GroupError, GroupEnv>(
-    request: typeof SuggestionsRequestSchema.Encoded,
+    request: typeof StorefrontSuggestionsRequestSchema.Encoded,
     options: ProductQueryOptions<E, R>,
     context: GroupQueryContext,
     readers: OptionalGroupReaders<GroupError, GroupEnv> = {},

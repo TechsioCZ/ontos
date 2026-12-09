@@ -113,22 +113,3 @@ export const resolvePaymentTermReferenceRoutine = defineScopedRoutine({
   routineKey: 'catalog.resolve-reference',
   schema,
 });
-
-/**
- * One page of every Payment Term of the Tenant, in Payment Term id order after the given id, each
- * with its Legal Entity and current definition (canonical or alias, active, scheduled or retired).
- * It runs only in a tenant-wide transaction: the OntOS Search staff index rebuild reads the owner
- * across every Legal Entity.
- */
-export const staffIndexPaymentTermsRoutine = defineScopedRoutine({
-  name: 'staff_index_page',
-  ownerModuleKey,
-  parameters: [
-    { source: 'tenantId', type: 'uuid' },
-    { nullable: true, source: 'input', type: 'uuid' },
-    { source: 'input', type: 'integer' },
-  ],
-  resultSchema: Schema.Struct({ legal_entity_id: Schema.String, payload: Schema.Unknown }),
-  routineKey: 'catalog.staff-index-page',
-  schema,
-});

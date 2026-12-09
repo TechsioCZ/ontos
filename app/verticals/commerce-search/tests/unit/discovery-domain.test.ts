@@ -6,16 +6,20 @@ import {
   DiscoveryProductHitsSchema,
   commerceSearchIdentityKey,
   discoveryTargetHint,
-} from '../../shared/domain/discovery-result.ts';
-import { FacetGroupSchema, FacetGroupsSchema, compareFacetDecimals } from '../../shared/domain/facets.ts';
-import { MatchReasonSchema, memberMatchVariantRefs } from '../../shared/domain/match-reasons.ts';
-import type { MatchReason } from '../../shared/domain/match-reasons.ts';
+} from '@app/commerce-search-contracts/domain/discovery-result';
+import {
+  FacetGroupSchema,
+  FacetGroupsSchema,
+  compareFacetDecimals,
+} from '@app/commerce-search-contracts/domain/facets';
+import { MatchReasonSchema, memberMatchVariantRefs } from '@app/commerce-search-contracts/domain/match-reasons';
+import type { MatchReason } from '@app/commerce-search-contracts/domain/match-reasons';
 import {
   CommerceSearchCatalogTargetSchema,
   TargetHintSchema,
   commerceSearchCatalogTargetKey,
-} from '../../shared/domain/target-hint.ts';
-import { StorefrontSuggestionsResponseSchema } from '../../shared/storefront-search-contracts.ts';
+} from '@app/commerce-search-contracts/domain/target-hint';
+import { StorefrontSuggestionsResponseSchema } from '@app/commerce-search-contracts/domain/storefront-search';
 
 const upperResource = <Ref extends { resourceId: string }>(ref: Ref) => ({
   ...ref,

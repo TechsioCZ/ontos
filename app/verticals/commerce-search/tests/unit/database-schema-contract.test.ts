@@ -524,20 +524,34 @@ describe('Commerce Search database contract', () => {
     expect(ddl).toContain('ADD CONSTRAINT "commerce_search_slice_lanes_serving_stamps_ck"');
   });
 
-  it('installs the runner wiring routines and the reconcile pass column as the sole final migration', () => {
+  it('installs the runner wiring routines, the reconcile pass and the notice generation as the final migration', () => {
     const folders = migrationFolders();
     const [laneCoreBasis, folder] = folders.slice(-2);
     expect(laneCoreBasis).toMatch(/_lane_core_basis$/u);
     expect(folder).toMatch(/_runner_wiring$/u);
     const installed = readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8');
     expect(installed).toBe(
-      `ALTER TABLE "commerce_search"."projection_runners" ADD COLUMN "reconcile_pass" jsonb;\n--> statement-breakpoint\n${RUNNER_WIRING_ROUTINE_SQL}\n`,
+      [
+        'ALTER TABLE "commerce_search"."projection_runners" ADD COLUMN "notice_generation" bigint DEFAULT 0 NOT NULL;--> statement-breakpoint',
+        'ALTER TABLE "commerce_search"."projection_runners" ADD COLUMN "reconcile_pass" jsonb;',
+        '--> statement-breakpoint',
+        `${RUNNER_WIRING_ROUTINE_SQL}\n`,
+      ].join('\n'),
     );
     const finalSnapshot = decodeSnapshot(snapshot(folder));
     const predecessor = decodeSnapshot(snapshot(laneCoreBasis));
     expect(finalSnapshot.prevIds).toEqual([predecessor.id]);
     expect(finalSnapshot.ddl).toEqual(expect.arrayContaining([...predecessor.ddl]));
-    expect(finalSnapshot.ddl).toHaveLength(predecessor.ddl.length + 1);
+    expect(finalSnapshot.ddl).toHaveLength(predecessor.ddl.length + 2);
+    expect(finalSnapshot.ddl).toContainEqual(
+      expect.objectContaining({
+        entityType: 'columns',
+        name: 'notice_generation',
+        notNull: true,
+        table: 'projection_runners',
+        type: 'bigint',
+      }),
+    );
     expect(finalSnapshot.ddl).toContainEqual(
       expect.objectContaining({
         entityType: 'columns',
@@ -934,6 +948,7 @@ describe('Commerce Search projection schema', () => {
         'lease_expires_at:timestamp with time zone:true',
         'lease_owner:text:true',
         'next_reconcile_at:timestamp with time zone:false',
+        'notice_generation:bigint:true',
         'reconcile_pass:jsonb:false',
         'recovery_epoch:bigint:true',
         'requested:jsonb:true',

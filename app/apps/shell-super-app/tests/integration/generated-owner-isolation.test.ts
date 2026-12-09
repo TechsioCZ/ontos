@@ -1162,15 +1162,11 @@ it.live(
         ref: resourceRef,
       })
       .pipe(Effect.provideService(CapturedShellCompositionCatalog, catalog));
-    // The generated owner registers no staff search unit: Shell search reports it as blocked and
-    // matches none of its records for either tenant, never searching them as visible to everyone.
+    // The generated owner registers no staff search unit: Shell search matches none of its records for
+    // either tenant, never searching them as visible to everyone. Without a list read of its own no
+    // caller's visibility of the unit is established, so it is no coverage these callers lack.
     for (const search of [searchA, searchB]) {
-      expect(search.results).toEqual([]);
-      expect(search.total).toBe(0);
-      expect(search.partial).toBe(true);
-      expect(search.reports).toContainEqual(
-        expect.objectContaining({ moduleId: GENERATED_OWNER.moduleId, state: 'blocked' }),
-      );
+      expect(search).toEqual({ partial: false, reports: [], results: [], total: 0 });
     }
     expect(detailA.detail.title).toBe('A1 searchable');
     expect(detailA.timeline.map(({ summary }) => summary)).toEqual(['Tenant A list']);

@@ -8,6 +8,8 @@ import { activateStorefrontSearchConfigurationAction } from './src/actions/activ
 import { activateTenantSearchConfigurationAction } from './src/actions/activate-tenant-search-configuration.action.ts';
 import { rebuildProductTitleProjectionAction } from './src/actions/rebuild-product-title-projection.action.ts';
 import { rebuildProductTitleProjectionWorkerWorker } from './src/workers/rebuild-product-title-projection-worker.worker.ts';
+import { requestSearchProjectionWorkAction } from './src/actions/request-search-projection-work.action.ts';
+import { runSearchProjectionWorkWorker } from './src/workers/run-search-projection-work.worker.ts';
 import { saveSearchConfigurationDraftAction } from './src/actions/save-search-configuration-draft.action.ts';
 import { saveSearchLexiconDraftAction } from './src/actions/save-search-lexicon-draft.action.ts';
 import { saveSearchMerchandisingDraftAction } from './src/actions/save-search-merchandising-draft.action.ts';
@@ -28,6 +30,7 @@ export const commerceSearchRegistration = defineVerticalRuntimeRegistration({
     activateStorefrontSearchConfigurationAction,
     activateTenantSearchConfigurationAction,
     rebuildProductTitleProjectionAction,
+    requestSearchProjectionWorkAction,
     saveSearchConfigurationDraftAction,
     saveSearchLexiconDraftAction,
     saveSearchMerchandisingDraftAction,
@@ -70,6 +73,7 @@ export const commerceSearchRegistration = defineVerticalRuntimeRegistration({
   outboxWorkers: [
     // <generated-module-registration-workers>
     rebuildProductTitleProjectionWorkerWorker,
+    runSearchProjectionWorkWorker,
     // </generated-module-registration-workers>
   ],
   reads: [

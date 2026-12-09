@@ -1,4 +1,3 @@
-import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
 import { ModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-call-route';
 import { Socket } from 'node:net';
 import { promisify } from 'node:util';
@@ -86,7 +85,6 @@ import {
   searchSourceImpacts,
 } from '../../src/database/schema.ts';
 import { catalogRegistration } from '../../vertical.registration.ts';
-import { productStaffIndexUnit } from '../../src/search/product.staff-index.ts';
 
 export const mediaOrderingProtocol = 'ontos.catalog.media-ordering.fixture.v1' as const;
 export const MediaOrderingDescriptionSchema = Schema.Struct({
@@ -512,8 +510,6 @@ const serveCatalog = Effect.fn('MediaOrdering.serveCatalog')(function* serveCata
   ).pipe(
     Layer.provide(ActionPrincipalVerifierLive.pipe(Layer.provide(composition))),
     Layer.provide(Layer.mergeAll(actions, reads, namespace, redemption, source, RequestSchemaProblemLive)),
-    // The Catalog Product Actions write their OntOS Search staff entries through these writers.
-    Layer.provide(CoreSearchStaffWritersLive(productStaffIndexUnit.writerModuleKey)),
   );
   const app = yield* Effect.acquireRelease(
     Effect.sync(() =>

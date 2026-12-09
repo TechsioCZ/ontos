@@ -241,8 +241,8 @@ import {
   ResolvedModuleTargetSchema,
   SelfApiKeyListResponseSchema,
   ShellCompositionSchema,
+  OntosSearchResponseSchema,
   ShellResourceResponseSchema,
-  ShellSearchResponseSchema,
   SignInResponseSchema,
   SupportImpersonationResponseSchema,
   SwitchLegalEntityResponseSchema,
@@ -265,6 +265,7 @@ import type {
   ShellPolicyConflictProblem,
   ShellPolicyUnprocessableProblem,
   ShellPreconditionRequiredProblem,
+  ShellSearchRestartRequiredProblem,
   ShellSelectionRequiredProblem,
   ShellReloadRequiredProblem,
   ShellTargetForbiddenProblem,
@@ -898,6 +899,27 @@ const shellPolicyUnprocessableProblem = (): ShellPolicyUnprocessableProblem =>
     'https://ontos.dev/problems/policy-violation',
   );
 
+/**
+ * A search continuation that is not the caller's continuation of the request under its current
+ * access: a 422 the client tells apart from a refused filter and answers by restarting from the
+ * first page, never a reload of the application.
+ */
+const shellSearchRestartRequiredProblem = (): ShellSearchRestartRequiredProblem =>
+  extendedProblemDetails(
+    'ShellSearchRestartRequiredProblem',
+    'The search continuation no longer matches your access or the results. Restart from the first page.',
+    422,
+    'Search restart required',
+    'https://ontos.dev/problems/search-restart-required',
+    { reason: 'cursor' as const },
+  );
+
+/** A discovery request refused as asked: a stale continuation restarts; anything else is a policy refusal. */
+const ontosSearchRefusalProblem = (
+  refusal: OntosSearchRequestRejected,
+): ShellPolicyUnprocessableProblem | ShellSearchRestartRequiredProblem =>
+  refusal.code === 'cursor' ? shellSearchRestartRequiredProblem() : shellPolicyUnprocessableProblem();
+
 const shellInvalidRequestProblem = (): ShellInvalidRequestProblem =>
   problemDetails(
     'ShellInvalidRequestProblem',
@@ -1093,6 +1115,7 @@ type ShellProblem =
   | ShellInternalProblem
   | ShellPolicyConflictProblem
   | ShellPolicyUnprocessableProblem
+  | ShellSearchRestartRequiredProblem
   | ShellSelectionRequiredProblem
   | ShellTargetForbiddenProblem
   | ShellTargetNotFoundProblem;
@@ -1476,6 +1499,11 @@ const compositionGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'compo
 
 export type { ShellResourceGateways } from './modules/shell-resources.ts';
 
+/**
+ * The owner transport of an admitted resource opening when the composition installs no typed owner
+ * detail adapter: a truthful, retryable unavailable answer, never a guessed owner URL. A resource
+ * whose owner installs no detail binding never reaches it (not found during the admission).
+ */
 const unavailableResourceGateway: ShellResourceGateways['resource'] = {
   detail: () => Effect.fail(new ShellProviderUnavailableError()),
   timeline: () => Effect.fail(new ShellProviderUnavailableError()),
@@ -1497,14 +1525,15 @@ const resourcesGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'resourc
           .pipe(
             Effect.provideService(CapturedShellCompositionCatalog, catalog),
             Effect.provideService(HttpClient.TracerPropagationEnabled, false),
-            // A request the module cannot answer as asked is never retried as is: 422, not 503.
+            // A request the module cannot answer as asked is never retried as is: 422, not 503. A stale
+            // continuation is its own 422 the client answers by restarting from the first page.
             Effect.catch((error) =>
               failShellProblem(
-                isOntosSearchRequestRejected(error) ? shellPolicyUnprocessableProblem() : shellListReadProblem(error),
+                isOntosSearchRequestRejected(error) ? ontosSearchRefusalProblem(error) : shellListReadProblem(error),
               ),
             ),
           );
-        return yield* decodeResponse(ShellSearchResponseSchema, response, shellInternalProblem);
+        return yield* decodeResponse(OntosSearchResponseSchema, response, shellInternalProblem);
       }).pipe(
         recoverUnexpectedDefect(request, 'Unexpected Shell search defect', () =>
           failShellProblem(shellInternalProblem()),

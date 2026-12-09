@@ -4,6 +4,7 @@ import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@ap
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
+import { CatalogSearchBasisSchema } from '../domain/catalog-search-basis.ts';
 import {
   DiscoveryClassificationBasisSchema,
   strictClassificationCodec,
@@ -21,19 +22,24 @@ const StorefrontScopeIdSchema = storefrontId.pipe(
 
 export const GUEST_CLASSIFICATION_OBSERVE_FENCE = 'OBSERVE_FENCE';
 const observeFence = Schema.Literal(GUEST_CLASSIFICATION_OBSERVE_FENCE);
+const guestChannel = Schema.Literal('B2C');
 
+/**
+ * Every Guest branch is B2C only. `OBSERVE_FENCE` names the exact Catalog search basis of the presented seal;
+ * Catalog answers its classification fence and whether that basis is still the owner's, at one owner instant.
+ */
 export const GuestProductClassificationRequestSchema = Schema.Union([
   strictClassificationCodec(
     Schema.Struct({
-      channel: Schema.Literals(['B2B', 'B2C']),
+      channel: guestChannel,
       request: AssortmentProductClassificationV1OperationRequestSchema,
       storefrontAppId: StorefrontScopeIdSchema,
     }),
   ),
   strictClassificationCodec(
     Schema.Struct({
-      channel: Schema.Literal('B2C'),
-      request: Schema.Struct({ operation: observeFence }),
+      channel: guestChannel,
+      request: Schema.Struct({ expectedBasis: CatalogSearchBasisSchema, operation: observeFence }),
       storefrontAppId: StorefrontScopeIdSchema,
     }),
   ),
@@ -45,6 +51,7 @@ export const GuestProductClassificationResponseSchema = Schema.Union([
     Schema.Struct({
       classificationBasis: DiscoveryClassificationBasisSchema,
       operation: observeFence,
+      searchBasis: Schema.Literals(['CURRENT', 'STALE']),
       status: Schema.Literal('OBSERVED'),
     }),
   ),

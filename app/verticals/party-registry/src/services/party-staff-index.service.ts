@@ -7,13 +7,12 @@ import type {
 } from '@app/core-runtime/search/foundation/contracts';
 import { CoreSearchStaffNotProvisioned } from '@app/core-runtime/search/foundation/staff-not-provisioned';
 import { CoreSearchStaffWriter } from '@app/core-runtime/search/foundation/staff-writer';
-import { compareCoreSearchText } from '@app/core-runtime/search/structured/contracts';
 import { and, asc, eq, gt, inArray, notExists, sql } from 'drizzle-orm';
 import { Context, Effect, Schema } from 'effect';
 
 import { PartyPersistenceUnavailable } from '../../shared/domain/identity-contracts.ts';
 import type { PartyPersistenceUnavailableError } from '../../shared/domain/identity-contracts.ts';
-import { parties, partyAliases, partyContactPoints, partyOfficialIdentifiers } from '../db/schema.ts';
+import { parties, partyAliases } from '../db/schema.ts';
 import type { PartyTransaction } from '../db/types.ts';
 import {
   backfillPartyStaffIndexEntry,
@@ -22,7 +21,7 @@ import {
   tombstonePartyStaffIndexEntry,
   upsertPartyStaffIndexEntry,
 } from '../search/party.staff-index.ts';
-import type { PartyStaffIndexEntry, PartyStaffIndexOccurrence } from '../search/party.staff-index.ts';
+import type { PartyStaffIndexEntry } from '../search/party.staff-index.ts';
 
 /*
  * The Party unit of the OntOS Search staff corpus (F-3, F-8).
@@ -33,28 +32,39 @@ import type { PartyStaffIndexEntry, PartyStaffIndexOccurrence } from '../search/
  * admits the tenant-wide context. That read has no row selector, so the visibility is complete in
  * the record key.
  *
- * One entry per canonical, unarchived Party: its display name (title, weight class A), the display
- * names of the Parties merged into it (secondary, B), and the current official identifiers and the
- * current PUBLIC e-mail and phone contacts of the Party and of those aliases (body, C). The
- * identifiers and contacts are body text, not exact codes: the Party name field grant
- * (`party.registry.party-search-identity.read`) hides the name, the alias names and the identity
- * evidence together (O17, O25), so all three roles carry exactly that one gate, and a hidden weight
- * class can hide them where an exact code could not. Private or business-sensitive contacts,
- * addresses, provenance and display values are never read here.
+ * One entry per canonical, unarchived Party: its display name, the `title` field of Party Search
+ * (title, weight class A) under that read's name field grant
+ * (`party.registry.party-search-identity.read`, O17, O25). Nothing else is indexed: the names of
+ * Parties merged into it are matched by Party Search but never returned by it, so no field of the
+ * LIST read proves their gate; official identifiers and contacts have a validity interval (a future
+ * start, a scheduled end) that a stored entry cannot follow without a later write. Both stay
+ * available only through the governed Party reads that decide them. Addresses, provenance and
+ * display values are never read here either.
  *
- * Every Party Registry Action that changes one of those facts (or archives, unarchives or merges a
- * Party) refreshes the entry of its canonical Party in its own business transaction
- * (`partyStaffIndexForTransaction`), so a revoked contact or identifier, a renamed Party or an
- * archived Party leaves the corpus in the same commit. A refresh locks the canonical Party row and
- * only then reads the facts and the entry version (`clock_timestamp()` in microseconds), so two
- * refreshes of one Party, and a refresh and a rebuild page, are serialized and the later one
- * carries both the later facts and the larger version. An archived Party and a Party merged into
- * another are tombstoned.
+ * Every Party Registry Action that changes one of those facts (renames, creates, archives,
+ * unarchives, corrects or resolves a Party) refreshes the entry of its canonical Party in its own
+ * business transaction (`partyStaffIndexForTransaction`), so a renamed or archived Party leaves
+ * the corpus in the same commit. A refresh locks the Party and its canonical Party for update,
+ * re-resolves the canonical Party after the lock (a merge that committed while it waited moves the
+ * refresh to the new canonical Party) and allocates the entry revision of each locked Party
+ * (`parties.staff_entry_revision`) in the same owner write: one more than the stored revision, never
+ * a clock reading. Two refreshes of one Party family are serialized by the row locks, so the later
+ * one carries both the later facts and the larger revision whatever the clock does. An archived
+ * Party and a Party merged into another are tombstoned at their own revision.
+ *
+ * The stored revisions start at 1 and never compare with the clock versions an earlier Party
+ * registration wrote: that registration (it also indexed alias names, identifiers and contacts and
+ * bound no LIST read) has another registration fingerprint, so Core's reconciliation replaces its unit with a new
+ * incarnation (dropping every epoch and entry of the old one) before this writer may write, and the
+ * new incarnation serves nothing until a rebuild under this registration flips its first epoch.
  *
  * A rebuild (`rebuildPartyStaffIndex`) opens a new unit epoch tenant-wide, backfills every
- * canonical unarchived Party page by page from the owner (each page locks its Party rows for
- * share before it reads them) and serves the epoch by compare-and-set; live refreshes reach both
- * epochs meanwhile, and a backfill never replaces a newer live entry.
+ * canonical unarchived Party page by page from the owner without locking it and serves the epoch
+ * by compare-and-set; live refreshes reach both epochs meanwhile. A backfill page reads its Parties'
+ * revisions, names and archive states in one statement, so in one consistent owner snapshot; it
+ * never locks and never allocates a revision. A Party changed after that snapshot carries a newer
+ * revision, and its live refresh has written the building epoch, which a stale backfill never
+ * replaces.
  */
 
 /** Core's bound of a hit title in UTF-16 code units. */
@@ -67,10 +77,10 @@ export const UNNAMED_PARTY_TITLE = 'Unnamed Party';
 export const PARTY_STAFF_INDEX_PAGE_SIZE = 200;
 /** A merge chain longer than this is broken data, never followed further. */
 const MAX_ALIAS_DEPTH = 64;
-/** Every value of a Party is shown and matched for every caller who sees the Party and its name. */
+/** Merges that may move the canonical Party of a refresh while it waits for its locks. */
+const MAX_CANONICAL_MOVES = 8;
+/** The Party name is shown and matched for every caller who sees the Party and its name. */
 const SHOWN = { display: true, match: true } as const;
-const PUBLIC_CONTACT_TYPES = ['EMAIL', 'PHONE'] as const;
-const ACTIVE = 'ACTIVE';
 
 const NOT_PROVISIONED =
   'The OntOS Search staff corpus of this tenant is not provisioned for Parties; activate Party Registry for the tenant to provision it';
@@ -97,24 +107,18 @@ const staffWriteUnavailable = (cause: unknown): PartyPersistenceUnavailableError
 
 /**
  * The owner transaction a Party staff index runs on: it reads the Party facts with the owner's own
- * tables and writes the entry through the granted Core definer routines of the same transaction.
+ * tables, allocates the entry revisions on them and writes the entry through the granted Core
+ * definer routines of the same transaction.
  */
-export type PartyStaffIndexTransaction = Pick<PartyTransaction, 'select'> & CoreSearchStaffWriterTransaction;
+export type PartyStaffIndexTransaction = Pick<PartyTransaction, 'select' | 'update'> & CoreSearchStaffWriterTransaction;
 
-/** The facts of one Party identity the entry indexes. */
-export interface PartyStaffIndexIdentity {
-  /** Current ACTIVE official identifiers, normalized by the owner. */
-  readonly identifiers: readonly string[];
-  readonly displayName: string | null;
-  /** Current ACTIVE PUBLIC e-mail and phone contacts, normalized by the owner. */
-  readonly publicContacts: readonly string[];
-}
-
-/** One canonical Party with the identities merged into it, as the staff corpus indexes it. */
-export interface PartyStaffIndexSource extends PartyStaffIndexIdentity {
-  readonly aliases: readonly PartyStaffIndexIdentity[];
+/** One canonical Party as the staff corpus indexes it. */
+export interface PartyStaffIndexSource {
   readonly archived: boolean;
+  readonly displayName: string | null;
   readonly partyId: string;
+  /** The Party's entry revision: the version of its entry. */
+  readonly revision: string;
 }
 
 /** One generated Core staff writer operation; it runs on the writer bound to the owner transaction. */
@@ -136,37 +140,17 @@ export const partyStaffIndexTitle = (displayName: string | null): string => {
   return displayName.slice(0, straddling ? HIT_TITLE_UNITS - 1 : HIT_TITLE_UNITS);
 };
 
-/** Distinct non-empty values in ordinal text order: an equal-version replay is the same content. */
-const canonicalValues = (values: readonly (string | null)[]): readonly string[] =>
-  [...new Set(values.flatMap((value) => (value === null || value === '' ? [] : [value])))].toSorted(
-    compareCoreSearchText,
-  );
-
-/** Every distinct value of a canonical list as its own occurrence, shown and matched. */
-const occurrences = (values: readonly (string | null)[]): readonly PartyStaffIndexOccurrence[] =>
-  canonicalValues(values).map((value) => ({ grants: SHOWN, value }));
-
 /**
- * The staff entry of one canonical, unarchived Party at `version`: its display name as title and
- * hit title, the display names of the Parties merged into it as secondary text, and the current
- * official identifiers and public contacts of the Party and of those aliases as body text, each
- * value one occurrence in ordinal text order. The entry names no Legal Entity: a Party has none.
+ * The staff entry of one canonical, unarchived Party at its entry revision: its display name as the
+ * `title` text and hit title. The entry names no Legal Entity: a Party has none.
  */
-export const partyStaffIndexEntry = (source: PartyStaffIndexSource, version: string): PartyStaffIndexEntry => {
-  const identities = [source, ...source.aliases];
-  return {
-    fields: {
-      aliasName: occurrences(source.aliases.map(({ displayName }) => displayName)),
-      displayName: { grants: SHOWN, value: source.displayName ?? '' },
-      officialIdentifier: occurrences(identities.flatMap(({ identifiers }) => identifiers)),
-      publicContact: occurrences(identities.flatMap(({ publicContacts }) => publicContacts)),
-    },
-    listAccess: { recordKey: source.partyId },
-    resourceId: source.partyId,
-    title: partyStaffIndexTitle(source.displayName),
-    version,
-  };
-};
+export const partyStaffIndexEntry = (source: PartyStaffIndexSource): PartyStaffIndexEntry => ({
+  fields: { title: { grants: SHOWN, value: source.displayName ?? '' } },
+  listAccess: { recordKey: source.partyId },
+  resourceId: source.partyId,
+  title: partyStaffIndexTitle(source.displayName),
+  version: source.revision,
+});
 
 /** The transaction runs exactly in `scope`: the same Tenant and the same Legal Entity, or none for a tenant-wide one. */
 const requireScope = (
@@ -176,21 +160,6 @@ const requireScope = (
   transaction.scope.tenantId === scope.tenantId && transaction.scope.legalEntityId === scope.legalEntityId
     ? Effect.void
     : Effect.fail(unavailable(SCOPE_MISMATCH));
-
-/**
- * The entry version: the database clock in microseconds, read in its own statement after the
- * canonical Party rows are locked, so a later holder of the lock reads a larger version.
- */
-const readVersion = (transaction: PartyStaffIndexTransaction) =>
-  transaction
-    .select({ version: sql<string>`(floor(extract(epoch from clock_timestamp()) * 1000000))::bigint::text` })
-    .from(sql`(values (1)) as party_staff_index_clock(value)`)
-    .pipe(
-      Effect.mapError(sourceUnavailable),
-      Effect.flatMap(([row]) =>
-        row === undefined ? Effect.fail(unavailable(SOURCE_UNAVAILABLE)) : Effect.succeed(row.version),
-      ),
-    );
 
 /** The Party `partyId` is merged into: its alias row's canonical Party, or none. */
 const readMergeTarget = (transaction: PartyStaffIndexTransaction, tenantId: string, partyId: string) =>
@@ -222,148 +191,100 @@ const resolveCanonicalPartyId = (
       : resolveCanonicalPartyId(transaction, tenantId, target, new Set([...visited, target]));
   });
 
-/** Locks the rows of `partyIds` for the rest of the transaction: for update on a live change, for share on a rebuild page. */
-const lockParties = (
-  transaction: PartyStaffIndexTransaction,
-  tenantId: string,
-  partyIds: readonly string[],
-  strength: 'share' | 'update',
-) =>
+/** Locks the rows of `partyIds` for update for the rest of the transaction, in ascending Party order. */
+const lockParties = (transaction: PartyStaffIndexTransaction, tenantId: string, partyIds: readonly string[]) =>
   transaction
     .select({ partyId: parties.partyId })
     .from(parties)
     .where(and(eq(parties.tenantId, tenantId), inArray(parties.partyId, partyIds)))
     .orderBy(asc(parties.partyId))
-    .for(strength)
+    .for('update')
     .pipe(Effect.mapError(sourceUnavailable), Effect.asVoid);
 
-/**
- * Every Party merged into one of `canonicalIds`, directly or through a chain, with its canonical
- * Party: one merge level per step, at most `MAX_ALIAS_DEPTH` levels; a Party reached twice is
- * broken data.
- */
-const readAliasFamilies = (
-  transaction: PartyStaffIndexTransaction,
-  tenantId: string,
-  frontier: readonly string[],
-  canonicalOf: ReadonlyMap<string, string>,
-  depth = 0,
-): Effect.Effect<ReadonlyMap<string, string>, PartyPersistenceUnavailableError> => {
-  if (frontier.length === 0) {
-    return Effect.succeed(canonicalOf);
-  }
-  if (depth >= MAX_ALIAS_DEPTH) {
-    return Effect.fail(unavailable(BROKEN_MERGE_CHAIN));
-  }
-  return transaction
-    .select({ aliasPartyId: partyAliases.aliasPartyId, canonicalPartyId: partyAliases.canonicalPartyId })
-    .from(partyAliases)
-    .where(and(eq(partyAliases.tenantId, tenantId), inArray(partyAliases.canonicalPartyId, [...frontier])))
-    .pipe(
-      Effect.mapError(sourceUnavailable),
-      Effect.flatMap((rows) => {
-        const next = new Map(canonicalOf);
-        for (const { aliasPartyId, canonicalPartyId } of rows) {
-          const root = next.get(canonicalPartyId);
-          if (root === undefined || next.has(aliasPartyId)) {
-            return Effect.fail(unavailable(BROKEN_MERGE_CHAIN));
-          }
-          next.set(aliasPartyId, root);
-        }
-        return readAliasFamilies(
-          transaction,
-          tenantId,
-          rows.map(({ aliasPartyId }) => aliasPartyId),
-          next,
-          depth + 1,
-        );
-      }),
-    );
-};
+/** The distinct ids of a Party and its canonical Party. */
+const familyHead = (partyId: string, canonicalId: string): readonly string[] =>
+  canonicalId === partyId ? [partyId] : [partyId, canonicalId];
 
 /**
- * The staff index sources of the canonical Parties `canonicalIds` of the transaction's Tenant,
- * read after their rows are locked: each Party's own facts and those of every Party merged into
- * it. A canonical id without a Party row has no source.
+ * Locks `partyId` and its canonical Party for update and answers the canonical Party as it
+ * resolves after the locks: a merge that committed while the refresh waited moves it to the new
+ * canonical Party, which is locked in turn, at most `MAX_CANONICAL_MOVES` times.
  */
-const readSources = Effect.fn('PartyStaffIndex.readSources')(function* readSources(
+const lockCanonicalParty = (
   transaction: PartyStaffIndexTransaction,
   tenantId: string,
-  canonicalIds: readonly string[],
-) {
-  if (canonicalIds.length === 0) {
-    return new Map<string, PartyStaffIndexSource>();
-  }
-  const canonicalOf = yield* readAliasFamilies(
-    transaction,
-    tenantId,
-    canonicalIds,
-    new Map(canonicalIds.map((id) => [id, id])),
+  partyId: string,
+  canonicalId: string,
+  moves = 0,
+): Effect.Effect<string, PartyPersistenceUnavailableError> =>
+  lockParties(transaction, tenantId, familyHead(partyId, canonicalId)).pipe(
+    Effect.andThen(resolveCanonicalPartyId(transaction, tenantId, partyId)),
+    Effect.flatMap((resolved) => {
+      if (resolved === canonicalId) {
+        return Effect.succeed(canonicalId);
+      }
+      return moves + 1 >= MAX_CANONICAL_MOVES
+        ? Effect.fail(unavailable(BROKEN_MERGE_CHAIN))
+        : lockCanonicalParty(transaction, tenantId, partyId, resolved, moves + 1);
+    }),
   );
-  const familyIds = [...canonicalOf.keys()];
-  const [rows, identifiers, contacts] = yield* Effect.all(
-    [
-      transaction
-        .select({
-          archivedAt: parties.archivedAt,
-          displayName: parties.currentDisplayName,
-          partyId: parties.partyId,
-        })
-        .from(parties)
-        .where(and(eq(parties.tenantId, tenantId), inArray(parties.partyId, familyIds)))
-        .pipe(Effect.mapError(sourceUnavailable)),
-      transaction
-        .select({ partyId: partyOfficialIdentifiers.partyId, value: partyOfficialIdentifiers.normalizedValue })
-        .from(partyOfficialIdentifiers)
-        .where(
-          and(
-            eq(partyOfficialIdentifiers.tenantId, tenantId),
-            inArray(partyOfficialIdentifiers.partyId, familyIds),
-            eq(partyOfficialIdentifiers.state, ACTIVE),
-            eq(partyOfficialIdentifiers.isCurrent, true),
-          ),
-        )
-        .pipe(Effect.mapError(sourceUnavailable)),
-      // Never select ADDRESS columns, display values, provenance or non-PUBLIC contact values.
-      transaction
-        .select({ partyId: partyContactPoints.partyId, value: partyContactPoints.normalizedValue })
-        .from(partyContactPoints)
-        .where(
-          and(
-            eq(partyContactPoints.tenantId, tenantId),
-            inArray(partyContactPoints.partyId, familyIds),
-            inArray(partyContactPoints.contactPointType, [...PUBLIC_CONTACT_TYPES]),
-            eq(partyContactPoints.privacyClassification, 'PUBLIC'),
-            eq(partyContactPoints.state, ACTIVE),
-            eq(partyContactPoints.isCurrent, true),
-          ),
-        )
-        .pipe(Effect.mapError(sourceUnavailable)),
-    ],
-    { concurrency: 1 },
+
+/** Allocates the next entry revision of each locked Party of `partyIds` in the owner write: one more than its stored revision. */
+const allocateRevisions = (transaction: PartyStaffIndexTransaction, tenantId: string, partyIds: readonly string[]) =>
+  transaction
+    .update(parties)
+    .set({ staffEntryRevision: sql`${parties.staffEntryRevision} + 1` })
+    .where(and(eq(parties.tenantId, tenantId), inArray(parties.partyId, [...partyIds])))
+    .returning({ partyId: parties.partyId, revision: parties.staffEntryRevision })
+    .pipe(
+      Effect.mapError(sourceUnavailable),
+      Effect.map((rows) => new Map(rows.map(({ partyId, revision }) => [partyId, String(revision)] as const))),
+    );
+
+/** No alias row merges the Party into another: it is canonical. */
+const isCanonical = (transaction: PartyStaffIndexTransaction) =>
+  notExists(
+    transaction
+      .select({ aliasPartyId: partyAliases.aliasPartyId })
+      .from(partyAliases)
+      .where(and(eq(partyAliases.tenantId, parties.tenantId), eq(partyAliases.aliasPartyId, parties.partyId))),
   );
-  const identity = (partyId: string, displayName: string | null): PartyStaffIndexIdentity => ({
-    displayName,
-    identifiers: identifiers.flatMap((row) => (row.partyId === partyId ? [row.value] : [])),
-    publicContacts: contacts.flatMap((row) => (row.partyId === partyId && row.value !== null ? [row.value] : [])),
-  });
-  const sources = new Map<string, PartyStaffIndexSource>();
-  for (const canonicalId of canonicalIds) {
-    const row = rows.find(({ partyId }) => partyId === canonicalId);
-    if (row !== undefined) {
-      sources.set(canonicalId, {
-        ...identity(canonicalId, row.displayName),
-        aliases: rows
-          .filter(({ partyId }) => partyId !== canonicalId && canonicalOf.get(partyId) === canonicalId)
-          .toSorted((left, right) => compareCoreSearchText(left.partyId, right.partyId))
-          .map(({ displayName, partyId }) => identity(partyId, displayName)),
-        archived: row.archivedAt !== null,
-        partyId: canonicalId,
-      });
-    }
-  }
-  return sources;
+
+/** The columns of a Party the staff entry is made of, with its entry revision. */
+const sourceColumns = {
+  archivedAt: parties.archivedAt,
+  displayName: parties.currentDisplayName,
+  partyId: parties.partyId,
+  revision: parties.staffEntryRevision,
+};
+
+type StoredParty = typeof parties.$inferSelect;
+
+const sourceOf = (row: {
+  readonly archivedAt: StoredParty['archivedAt'];
+  readonly displayName: StoredParty['currentDisplayName'];
+  readonly partyId: StoredParty['partyId'];
+  readonly revision: StoredParty['staffEntryRevision'];
+}): PartyStaffIndexSource => ({
+  archived: row.archivedAt !== null,
+  displayName: row.displayName,
+  partyId: row.partyId,
+  revision: String(row.revision),
 });
+
+/**
+ * The staff index source of the canonical Party `canonicalId` of the transaction's Tenant, read in
+ * one statement; a Party without a row, or merged into another Party, has none.
+ */
+const readSource = (transaction: PartyStaffIndexTransaction, tenantId: string, canonicalId: string) =>
+  transaction
+    .select(sourceColumns)
+    .from(parties)
+    .where(and(eq(parties.tenantId, tenantId), eq(parties.partyId, canonicalId), isCanonical(transaction)))
+    .pipe(
+      Effect.mapError(sourceUnavailable),
+      Effect.map(([row]) => (row === undefined ? undefined : sourceOf(row))),
+    );
 
 /**
  * Runs `writes` with the staff writer composition binds to Party Registry for exactly this owner
@@ -401,20 +322,11 @@ const changeEpoch = Effect.fn('PartyStaffIndex.changeEpoch')(function* changeEpo
 });
 
 /**
- * The facts of the canonical Parties `canonicalIds` and the entry version, read after the rows are
- * locked, in that order: the version and the facts are of one locked state.
- */
-const readLockedSources = (
-  transaction: PartyStaffIndexTransaction,
-  tenantId: string,
-  canonicalIds: readonly string[],
-) => Effect.all([readVersion(transaction), readSources(transaction, tenantId, canonicalIds)], { concurrency: 1 });
-
-/**
  * Refreshes the staff entry of the canonical Party of `partyId` in the owner's business
- * transaction: locks the canonical Party, reads its facts and the version, and upserts the entry
- * (or tombstones an archived Party). A Party merged into another is tombstoned in the same write
- * set. A Party that does not exist leaves nothing to index and asks for no writer.
+ * transaction: locks the Party and its canonical Party, allocates their entry revisions, reads the
+ * facts and upserts the entry (or tombstones an archived Party). A Party merged into another is
+ * tombstoned at its own revision in the same write set. A Party that does not exist leaves
+ * nothing to index and asks for no writer.
  */
 const refreshPartyStaffEntry = Effect.fn('PartyStaffIndex.refresh')(function* refreshPartyStaffEntry(
   transaction: PartyStaffIndexTransaction,
@@ -423,18 +335,27 @@ const refreshPartyStaffEntry = Effect.fn('PartyStaffIndex.refresh')(function* re
 ) {
   yield* requireScope(transaction, scope);
   const { tenantId } = scope;
-  const canonicalId = yield* resolveCanonicalPartyId(transaction, tenantId, partyId);
-  yield* lockParties(transaction, tenantId, canonicalId === partyId ? [partyId] : [partyId, canonicalId], 'update');
-  const [version, sources] = yield* readLockedSources(transaction, tenantId, [canonicalId]);
-  const source = sources.get(canonicalId);
+  const resolved = yield* resolveCanonicalPartyId(transaction, tenantId, partyId);
+  const canonicalId = yield* lockCanonicalParty(transaction, tenantId, partyId, resolved);
+  // In this order: the facts read after the allocation carry the allocated revisions.
+  const [revisions, source] = yield* Effect.all(
+    [
+      allocateRevisions(transaction, tenantId, familyHead(partyId, canonicalId)),
+      readSource(transaction, tenantId, canonicalId),
+    ],
+    { concurrency: 1 },
+  );
+  const mergedRevision = revisions.get(partyId);
   const writes: StaffWrite[] = [
-    ...(canonicalId === partyId ? [] : [tombstonePartyStaffIndexEntry(partyId, version, scope)]),
+    ...(canonicalId === partyId || mergedRevision === undefined
+      ? []
+      : [tombstonePartyStaffIndexEntry(partyId, mergedRevision, scope)]),
     ...(source === undefined
       ? []
       : [
           source.archived
-            ? tombstonePartyStaffIndexEntry(source.partyId, version, scope)
-            : upsertPartyStaffIndexEntry(partyStaffIndexEntry(source, version), scope),
+            ? tombstonePartyStaffIndexEntry(source.partyId, source.revision, scope)
+            : upsertPartyStaffIndexEntry(partyStaffIndexEntry(source), scope),
         ]),
   ];
   if (writes.length > 0) {
@@ -488,9 +409,12 @@ export interface PartyStaffIndexRebuild<DriverError, DriverRequirements> {
 }
 
 /**
- * One page of canonical Parties after `afterPartyId` (ascending), locked for share and backfilled
- * into the building epoch. Archived Parties are skipped: a backfill writes upserts only, and the
- * new epoch holds no entry of them. Answers the page's Party ids.
+ * One page of canonical Parties after `afterPartyId` (ascending), backfilled into the building
+ * epoch: one statement reads the page's revisions, names and archive states in one owner snapshot,
+ * without a lock, and each entry is written at exactly the revision its facts were read with. A
+ * Party changed after that snapshot carries a newer revision, and its live refresh has written the
+ * building epoch. Archived Parties are skipped: a backfill writes upserts only, and the new epoch
+ * holds no entry of them. Answers the page's Party ids.
  */
 const backfillPage = Effect.fn('PartyStaffIndex.backfillPage')(function* backfillPage(
   transaction: PartyStaffIndexTransaction,
@@ -499,41 +423,27 @@ const backfillPage = Effect.fn('PartyStaffIndex.backfillPage')(function* backfil
   afterPartyId: string | null,
 ) {
   yield* requireScope(transaction, scope);
-  const { tenantId } = scope;
   const page = yield* transaction
-    .select({ partyId: parties.partyId })
+    .select(sourceColumns)
     .from(parties)
     .where(
       and(
-        eq(parties.tenantId, tenantId),
+        eq(parties.tenantId, scope.tenantId),
         afterPartyId === null ? undefined : gt(parties.partyId, afterPartyId),
-        notExists(
-          transaction
-            .select({ aliasPartyId: partyAliases.aliasPartyId })
-            .from(partyAliases)
-            .where(and(eq(partyAliases.tenantId, parties.tenantId), eq(partyAliases.aliasPartyId, parties.partyId))),
-        ),
+        isCanonical(transaction),
       ),
     )
     .orderBy(asc(parties.partyId))
     .limit(PARTY_STAFF_INDEX_PAGE_SIZE)
     .pipe(Effect.mapError(sourceUnavailable));
-  const partyIds = page.map(({ partyId }) => partyId);
-  if (partyIds.length === 0) {
-    return partyIds;
-  }
-  yield* lockParties(transaction, tenantId, partyIds, 'share');
-  const [version, sources] = yield* readLockedSources(transaction, tenantId, partyIds);
-  const upserts = partyIds.flatMap((partyId): StaffWrite[] => {
-    const source = sources.get(partyId);
-    return source === undefined || source.archived
-      ? []
-      : [backfillPartyStaffIndexEntry(partyStaffIndexEntry(source, version), buildingEpoch, scope)];
+  const upserts = page.flatMap((row): StaffWrite[] => {
+    const source = sourceOf(row);
+    return source.archived ? [] : [backfillPartyStaffIndexEntry(partyStaffIndexEntry(source), buildingEpoch, scope)];
   });
   if (upserts.length > 0) {
     yield* writeEntries(transaction, upserts);
   }
-  return partyIds;
+  return page.map(({ partyId }) => partyId);
 });
 
 /**

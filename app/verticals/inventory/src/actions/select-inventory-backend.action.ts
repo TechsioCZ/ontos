@@ -15,7 +15,7 @@ import type { InventoryBackendConfigurationService } from '../services/inventory
 import { makeInventoryBackendConfigurationService } from '../services/inventory-backend-configuration.service.ts';
 import { inventoryBackendConfigurationPersistenceForScope } from '../persistence/inventory-backend-configuration-repository.ts';
 import { inventorySourceAssertionPersistenceForScope } from '../persistence/inventory-source-assertion-repository.ts';
-import { inventorySourceConflictWritePersistenceForScope } from '../persistence/inventory-source-conflict-staff-index.ts';
+import { inventorySourceConflictPersistenceForScope } from '../persistence/inventory-source-conflict-repository.ts';
 import { stockPositionPersistenceForScope } from '../persistence/stock-position-repository.ts';
 import { makeInventorySourceConflictService } from '../services/inventory-source-conflict.service.ts';
 
@@ -76,14 +76,14 @@ export const selectInventoryBackendAction = defineAction(
   },
   handleSelectInventoryBackend,
   (transaction, scope) =>
-    Effect.map(inventorySourceConflictWritePersistenceForScope(transaction, scope), (conflicts) => {
+    Effect.sync(() => {
       const backendConfigurations = inventoryBackendConfigurationPersistenceForScope(transaction, scope);
       return makeInventoryBackendConfigurationService(
         backendConfigurations,
         makeInventorySourceConflictService({
           assertions: inventorySourceAssertionPersistenceForScope(transaction, scope),
           backendConfigurations,
-          conflicts,
+          conflicts: inventorySourceConflictPersistenceForScope(transaction, scope),
           positions: stockPositionPersistenceForScope(transaction, scope),
         }),
       );

@@ -242,6 +242,14 @@ export const contentManifest: OntosModuleManifestInput = defineOntosModuleManife
           searchable: true,
         },
         fields: { body: [], identifiers: ['content-id'], secondary: ['kind'], title: 'internal-name' },
+        listRead: {
+          fieldGates: [
+            { field: 'content-id', gates: [] },
+            { field: 'internal-name', gates: [] },
+            { field: 'kind', gates: [] },
+          ],
+          read: contentManagementListRead,
+        },
         unit: {
           moduleId: contentModuleId,
           resourceType: 'commerce.content.content',

@@ -19,7 +19,7 @@ import type { CoreSearchStructuredHit, CoreSearchStructuredOrder } from '@app/co
 import { coreSearchStableJson } from '@app/core-runtime/search/structured/contracts';
 import { Effect, Option, Schema } from 'effect';
 
-import { DiscoveryCatalogProductRefSchema } from '../../../shared/domain/target-hint.ts';
+import { DiscoveryCatalogProductRefSchema } from '@app/commerce-search-contracts/domain/target-hint';
 import type { CommerceSearchCapabilityStates } from '../../capabilities/registry.ts';
 import type { EffectivePolicy } from '../../configuration/policy/effective.ts';
 import { QUERY_PARSE_OPTIONS } from '../request.ts';

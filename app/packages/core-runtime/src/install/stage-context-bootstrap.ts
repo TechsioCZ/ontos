@@ -29,6 +29,8 @@ import { installOperationalScope } from '../db/scoped-transaction.ts';
 import type { OperationalScope } from '../operations/context.ts';
 import { parseSpiceDbConfig } from '../permissions/config.ts';
 import type { SpiceDbConfigValue } from '../permissions/config.ts';
+import { reconcileTenantStaffSearch } from '../modules/tenant-module-state-service.ts';
+import type { TenantStaffSearchComposition } from '../modules/tenant-module-state-service.ts';
 import { installedModuleKeysOf } from './installation-runtime.ts';
 import type { InstallationRuntime } from './installation-runtime.ts';
 import {
@@ -113,6 +115,11 @@ export interface StageContextBootstrapResult {
 export interface StageContextBootstrapOptions {
   /** A validated deployment registration value supplied by Shell composition. */
   readonly authenticationNamespaceId: string;
+  /**
+   * The installed deployment contracts of the running composition: the OntOS Search staff registrations
+   * every tenant's corpus is reconciled with in the transaction that establishes its module states (F-8).
+   */
+  readonly composition: TenantStaffSearchComposition;
   /**
    * The declarations of every module the running composition serves (O69). A new tenant's release is
    * compiled from them, so a stage run receives them explicitly rather than Core reading a repository.
@@ -397,7 +404,10 @@ const reconcileTenantIdentity = Effect.fn('StageContextBootstrap.reconcileTenant
     transaction: CoreTransaction,
     input: {
       readonly accounts: readonly StageAccountIdentity[];
+      readonly composition: TenantStaffSearchComposition;
       readonly installedModuleKeys: readonly string[];
+      /** The owner's operational scope the tenant's staff corpus is reconciled under. */
+      readonly scope: OperationalScope;
       readonly tenant: StageTenantIdentity;
     },
     authenticationNamespaceId: string,
@@ -464,6 +474,15 @@ const reconcileTenantIdentity = Effect.fn('StageContextBootstrap.reconcileTenant
       input.installedModuleKeys,
       (moduleKey) => reconcileModuleState(transaction, tenant, moduleKey),
       { concurrency: 1, discard: true },
+    );
+    // The module states this run established (or found) are active, so in this same transaction the
+    // tenant's OntOS Search staff corpus becomes exactly the installed composition's admitted units, as an
+    // activation would leave it; a re-run keeps every unchanged unit with its epochs (decision 3).
+    const scoped = yield* installOperationalScope(transaction, input.scope).pipe(
+      Effect.mapError(bootstrapFailureFromCause),
+    );
+    yield* reconcileTenantStaffSearch(scoped, { composition: input.composition, tenantId: tenant.tenantId }).pipe(
+      Effect.mapError(bootstrapFailureFromCause),
     );
     return yield* Effect.void;
   },
@@ -580,17 +599,23 @@ const reconcileTenant = Effect.fn('StageContextBootstrap.reconcileTenant')(funct
   if (owner === undefined) {
     return yield* failure('Every stage Tenant needs exactly one owner account');
   }
-  yield* runTenantTransaction(executor, (transaction) =>
-    reconcileTenantIdentity(
-      transaction,
-      { accounts: tenant.accounts, installedModuleKeys: input.installedModuleKeys, tenant: tenant.tenant },
-      options.authenticationNamespaceId,
-    ),
-  );
   const ownerScope = yield* stageScopeOf({
     principalId: owner.principalId,
     tenantId: tenant.tenant.tenantId,
   });
+  yield* runTenantTransaction(executor, (transaction) =>
+    reconcileTenantIdentity(
+      transaction,
+      {
+        accounts: tenant.accounts,
+        composition: options.composition,
+        installedModuleKeys: input.installedModuleKeys,
+        scope: ownerScope,
+        tenant: tenant.tenant,
+      },
+      options.authenticationNamespaceId,
+    ),
+  );
   const bootstrapped = yield* bootstrap
     .bootstrapTenantAccess({
       legalEntityIds: [LegalEntityIdSchema.make(tenant.tenant.legalEntity.legalEntityId)],

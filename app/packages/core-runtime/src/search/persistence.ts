@@ -7,6 +7,7 @@ import { PrincipalIdSchema } from '../access/ids.ts';
 import { CoreDatabase } from '../db/client.ts';
 import { searchIndexEntries, searchProjectionRebuilds, searchProjectionInvalidations } from '../db/schema.ts';
 import { installOperationalScope } from '../db/scoped-transaction.ts';
+import type { ScopedTransactionExecutor } from '../db/scoped-transaction.ts';
 import type { CoreDatabaseExecutor, CoreTransaction } from '../db/types.ts';
 import { lockApplicationCompositionAuthority } from '../modules/application-composition-authority.ts';
 import type { OperationalScope } from '../operations/context.ts';
@@ -17,6 +18,7 @@ import type {
   CoreSearchProjectionMutation,
   CoreSearchProjectionReplacement,
   CoreSearchProjectionStoreService,
+  CoreSearchProjectionUnavailableError,
   CoreSearchQuery,
   CoreSearchResourceRef,
   CoreSearchProjectionIdentity,
@@ -748,6 +750,17 @@ const generationProgress = (
   status,
 });
 
+/** The state of a unit that has no rebuild row yet. */
+const UNBUILT_GENERATION_STATE: CoreSearchGenerationState = {
+  activeGenerationKey: 'live',
+  activeRevision: '0',
+  coverageVerified: false,
+  coveredInvalidationRevision: '0',
+  invalidationRevision: '0',
+  latestProjectionVersion: '0',
+  rebuildVersion: '0',
+};
+
 const generationStateWithStage = Effect.fn('CoreSearchPersistence.generationStateWithStage')(
   function* generationStateWithStage(active: ProjectionRebuild) {
     const state = generationState(active);
@@ -765,6 +778,13 @@ const generationStateWithStage = Effect.fn('CoreSearchPersistence.generationStat
     };
   },
 );
+
+/** The generation state of a unit from its rebuild row, if it has one: the one decoding every read shares. */
+const generationStateOf = (rebuild: Option.Option<ProjectionRebuild>) =>
+  Option.match(rebuild, {
+    onNone: () => Effect.succeed(UNBUILT_GENERATION_STATE),
+    onSome: generationStateWithStage,
+  });
 export const coreSearchReadTransaction = {
   accessMode: 'read only',
   isolationLevel: 'repeatable read',
@@ -2027,19 +2047,7 @@ const makeTransactionOperations = (
   );
   const readGenerationState = Effect.fn('CoreSearchPersistence.readGenerationState')(
     function* readGenerationStateEffect(transaction: CoreTransaction, input: CoreSearchProjectionUnit) {
-      const current = yield* currentRebuild(transaction, input);
-      if (Option.isNone(current)) {
-        return {
-          activeGenerationKey: 'live',
-          activeRevision: '0',
-          coverageVerified: false,
-          coveredInvalidationRevision: '0',
-          invalidationRevision: '0',
-          latestProjectionVersion: '0',
-          rebuildVersion: '0',
-        };
-      }
-      return yield* generationStateWithStage(current.value);
+      return yield* generationStateOf(yield* currentRebuild(transaction, input));
     },
   );
   const readGenerationTransaction = Effect.fn('CoreSearchPersistence.readGenerationTransaction')(
@@ -2560,6 +2568,56 @@ export const makeCoreSearchProjectionStoreLive = (
   );
 
 export const CoreSearchProjectionStoreLive = makeCoreSearchProjectionStoreLive([]);
+
+/**
+ * The generation read of one owner transaction Core already scoped: `readGeneration(unit)` with the
+ * registration and tenant checks and the result of `CoreSearchProjectionStoreService.readGeneration`
+ * for the transaction's own tenant, observed inside that transaction (same snapshot as the rest of
+ * its body). It opens no transaction, changes no isolation and installs no scope.
+ */
+export interface CoreSearchScopedGenerationReader {
+  readonly readGeneration: (
+    input: CoreSearchProjectionInput,
+  ) => Effect.Effect<CoreSearchGenerationState, CoreSearchProjectionInvalid | CoreSearchProjectionUnavailableError>;
+}
+
+/**
+ * Binds the generation read of the deployment registrations to a scoped transaction; an owner's
+ * scoped service factory calls it with the transaction Core gives the factory, never with an
+ * executor a request supplies.
+ */
+export const makeCoreSearchScopedGenerationReader =
+  (registrations: readonly CoreSearchProjectionRegistration[]) =>
+  (transaction: ScopedTransactionExecutor): CoreSearchScopedGenerationReader => ({
+    readGeneration: Effect.fn('CoreSearchScopedGeneration.read')(function* readScopedGeneration(
+      input: CoreSearchProjectionInput,
+    ) {
+      const unit = yield* decodeProjectionUnit(input);
+      if (
+        unit.tenantId !== transaction.scope.tenantId ||
+        findCoreSearchProjectionRegistration(registrations, unit.projection, unit) === undefined
+      ) {
+        return yield* unavailable();
+      }
+      const location = projectionLocation(unit.projection);
+      const rows = yield* transaction
+        .select()
+        .from(searchProjectionRebuilds)
+        .where(
+          and(
+            eq(searchProjectionRebuilds.tenantId, unit.tenantId),
+            eq(searchProjectionRebuilds.sourceModuleKey, unit.moduleId),
+            eq(searchProjectionRebuilds.sourceResourceType, unit.resourceType),
+            eq(searchProjectionRebuilds.writerModuleKey, location.writerModuleKey),
+            eq(searchProjectionRebuilds.projectionKey, location.projectionKey),
+            eq(searchProjectionRebuilds.sliceKey, location.sliceKey),
+          ),
+        )
+        .limit(1)
+        .pipe(Effect.mapError(privateQueryUnavailable));
+      return yield* generationStateOf(Option.fromNullishOr(rows[0]));
+    }),
+  });
 
 /** Query layer exposes its store requirement for composition at the application boundary. */
 export const CoreSearchQueryRuntimeLive = Layer.effect(CoreSearchQueryRuntime, createCoreSearchQueryRuntime);

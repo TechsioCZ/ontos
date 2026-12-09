@@ -1,8 +1,7 @@
 import { projectsRegistration } from '../../vertical.registration.ts';
-import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import { bindActionTestServices, makeActionTestHarness } from '@app/core-runtime/testing/actions';
 import { NodeCrypto } from '@effect/platform-node';
-import { Effect, Layer, Predicate } from 'effect';
+import { Effect, Predicate } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { createProjectAction } from '../../src/actions/create-project.action.ts';
 import { updateProjectAction } from '../../src/actions/update-project.action.ts';
@@ -16,11 +15,8 @@ const principal = {
   tenantId,
 } as const;
 const transport = { correlationId: 'projects-runtime', idempotencyKey: 'projects-create-once' };
-const actionRuntimeStaffWriters = Layer.succeed(CoreSearchStaffWriters, {
-  forTransaction: () => Effect.die('Projects action-runtime test writes no staff entry'),
-});
 
-it.layer(Layer.mergeAll(NodeCrypto.layer, actionRuntimeStaffWriters))('Projects Action lifecycle', (test) => {
+it.layer(NodeCrypto.layer)('Projects Action lifecycle', (test) => {
   test.effect('Create uses trusted actor metadata, settles evidence, and never repeats a committed write', () =>
     Effect.gen(function* createThroughRuntime() {
       const project = yield* projectFixture;

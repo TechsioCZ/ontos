@@ -93,19 +93,27 @@ const unavailable = (reason: GuestProjectionMarketTupleUnavailability): GuestPro
   retryable: true,
 });
 
+type NotEligibleOutcome = Extract<GuestProjectionMarketTupleOutcome, { readonly outcome: typeof notEligibleOutcome }>;
+
+/** A negative names the selection the owner evaluated, so it can never stand for another Market or language. */
 const notEligible = (
+  { languageTag, marketRef }: GuestProjectionMarketTupleRequest,
   stamp: SnapshotStamp,
   cause: GuestProjectionMarketTupleIneligibility,
-): GuestProjectionMarketTupleOutcome => ({ ...stamp, cause, outcome: notEligibleOutcome });
+): NotEligibleOutcome => ({
+  ...stamp,
+  cause,
+  outcome: notEligibleOutcome,
+  selection: { languageTag, marketRef },
+});
 
 const inactive = (
+  request: GuestProjectionMarketTupleRequest,
   stamp: SnapshotStamp,
   marketLifecycle: 'RETIRED' | 'SUSPENDED',
-): GuestProjectionMarketTupleOutcome => ({
-  ...stamp,
-  cause: marketLifecycle === 'RETIRED' ? 'MARKET_RETIRED' : 'MARKET_SUSPENDED',
+): NotEligibleOutcome => ({
+  ...notEligible(request, stamp, marketLifecycle === 'RETIRED' ? 'MARKET_RETIRED' : 'MARKET_SUSPENDED'),
   marketLifecycle,
-  outcome: notEligibleOutcome,
 });
 
 const current = (
@@ -161,10 +169,12 @@ const refused = (
   );
   const [association] = requested;
   if (association === undefined) {
-    return notEligible(stamp, 'ASSOCIATION_MISSING');
+    return notEligible(request, stamp, 'ASSOCIATION_MISSING');
   }
   const notActive = requested.map(({ lifecycle }) => lifecycle).find((lifecycle) => lifecycle !== 'ACTIVE');
-  return notActive === undefined ? notEligible(stamp, 'ASSOCIATION_AMBIGUOUS') : inactive(stamp, notActive);
+  return notActive === undefined
+    ? notEligible(request, stamp, 'ASSOCIATION_AMBIGUOUS')
+    : inactive(request, stamp, notActive);
 };
 
 /**
@@ -191,5 +201,5 @@ export const resolveGuestProjectionMarketTuple = (
   }
   return selected.supportedLocales.includes(request.languageTag)
     ? current(request, stamp, selected)
-    : notEligible(stamp, 'LOCALE_NOT_SUPPORTED');
+    : notEligible(request, stamp, 'LOCALE_NOT_SUPPORTED');
 };

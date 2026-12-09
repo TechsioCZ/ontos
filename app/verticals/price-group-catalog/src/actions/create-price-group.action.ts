@@ -17,7 +17,7 @@ import type {
   CreatePriceGroupInput,
   PriceGroupCatalogPersistence,
 } from '../persistence/price-group-catalog-persistence.ts';
-import { priceGroupCatalogWriteServiceFactory } from '../persistence/price-group-staff-index.ts';
+import { priceGroupCatalogPersistenceForScope } from '../persistence/price-group-catalog-persistence.ts';
 import { createCreatePriceGroupPricingPriceGroupContainmentProjectionRequestedOutboxMessage } from './create-price-group-pricing-price-group-containment-projection-requested.outbox-message.ts';
 
 export type { CreatePriceGroupPayload } from '../../shared/actions/create-price-group.ts';
@@ -149,7 +149,7 @@ export const createPriceGroupAction = defineAction(
     schemaVersion: '1',
   },
   handleCreatePriceGroup,
-  priceGroupCatalogWriteServiceFactory,
+  priceGroupCatalogPersistenceForScope,
 );
 
 // <generated-outbox-message-exports>

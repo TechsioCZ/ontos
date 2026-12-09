@@ -1,4 +1,4 @@
-import { CATALOG_SEARCH_MAX_CHILD_FACTS } from '@app/catalog-selection-contracts/catalog-search-member';
+import { CATALOG_SEARCH_MAX_MEMBERS } from '@app/catalog-selection-contracts/catalog-search-member';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { DateTime, Effect, Option } from 'effect';
 import { expect, it } from 'effect-rstest';
@@ -158,9 +158,6 @@ it('bounds all statements by the same composite Tenant and Product page, regardl
     );
     expect(query.params).toContain(tenantId);
     expect(query.params).toContainEqual(productIds);
-    expect(query.sql).toContain('partition by "tenantId", "productId"');
-    const limitParameter = /where bounded\.family_row <= \$(?<limit>\d+)$/u.exec(query.sql)?.groups?.['limit'];
-    expect(query.params[Number(limitParameter) - 1]).toBe(CATALOG_SEARCH_MAX_CHILD_FACTS + 1);
   }
 });
 
@@ -432,7 +429,7 @@ it('retains the Variant before scheduled package activation and establishes the 
   });
 });
 
-it('reduces package history to one checked summary before the Product family bound', () => {
+it('reduces package history to one checked summary', () => {
   const { sql } = render('packages');
   expect(sql).toContain('row_number() over definition_order as history_position');
   expect(sql).toContain('lag(h.effective_at) over definition_order as previous_at');
@@ -445,14 +442,14 @@ it('reduces package history to one checked summary before the Product family bou
   expect(sql).toContain('bool_or(revision = current_revision)');
   expect(sql).toContain('count(*) filter (where revision > current_revision) <= 1');
   expect(sql).toMatch(
-    /max\(revision\) filter \(where effective_at <= \$\d+::timestamptz\)[\s\S]+min\(effective_at\) filter \(where effective_at > \$\d+::timestamptz\)[\s\S]+bounded\.family_row/u,
+    /max\(revision\) filter \(where effective_at <= \$\d+::timestamptz\)[\s\S]+min\(effective_at\) filter \(where effective_at > \$\d+::timestamptz\)/u,
   );
   expect(sql).toContain('from ordered_history group by tenant_id, product_id, variant_id, package_definition_id');
   expect(sql).toMatch(
     /left join [^\n]+ c\s+on \(c\.tenant_id, c\.product_id, c\.variant_id, c\.package_definition_id, c\.revision\) =\s+\(r\.tenant_id, r\.product_id, r\.variant_id, r\.package_definition_id, history\.effective_revision\)/u,
   );
   expect(sql).not.toMatch(/(?:jsonb?_agg|array_agg)\(/u);
-  const revision = CATALOG_SEARCH_MAX_CHILD_FACTS + 1;
+  const revision = 4097;
   const summary = { ...firstPackage, currentRevision: revision, revision, roleContentRevision: revision };
   expect(assembleCatalogSearchMembers(page, { ...firstMemberRows, packages: [summary] })).toMatchObject({
     products: [
@@ -611,7 +608,7 @@ const populationPack = (id: string, count: number): CatalogSearchMemberRows => {
   };
 };
 
-it('bounds each Product independently without certifying a partial overflow or counting retired Variant sets', () => {
+it('assembles each Product independently without certifying partial families or counting retired Variant sets', () => {
   const { params, sql } = render('values');
   expect(sql).toContain('r.variant_id is null or exists (');
   expect(sql).toContain('(v.tenant_id, v.product_id, v.variant_id) = (r.tenant_id, r.product_id, r.variant_id)');
@@ -638,14 +635,14 @@ it('bounds each Product independently without certifying a partial overflow or c
       ? result.products.map((entry) => (entry.status === 'VERIFIED' ? entry.members.length : entry.status))
       : result.status,
   ).toEqual(productIds.map(() => 150));
-  const large = populationPack(productId, CATALOG_SEARCH_MAX_CHILD_FACTS + 1);
+  const large = populationPack(productId, CATALOG_SEARCH_MAX_MEMBERS + 1);
   const neighbor = populationPack(otherProductId, 1);
   const overflow = assembleCatalogSearchMembers(
     { ...page, productIds: [productId, otherProductId] },
     { ...neighbor, variants: [...large.variants, ...neighbor.variants] },
   );
   expect(overflow.status).toBe('VERIFIED');
-  expect(overflow.status === 'VERIFIED' && overflow.products[0]).toStrictEqual({ productId, status: 'OVERSIZE' });
+  expect(overflow.status === 'VERIFIED' && overflow.products[0]).toStrictEqual({ productId, status: 'UNVERIFIED' });
   expect(overflow.status === 'VERIFIED' && overflow.products[1]).toMatchObject({
     members: [{ variantId: required(neighbor.variants[0]).variantId }],
     productId: otherProductId,
@@ -653,14 +650,14 @@ it('bounds each Product independently without certifying a partial overflow or c
   });
 });
 
-it('filters retained rows before bounding Variant-owned families but keeps live rows with broken proofs', () => {
+it('filters retained rows of retired Variants but keeps live rows with broken proofs', () => {
   const lineage =
     /exists \(\s*select 1 from [^\n]+ v\s+join [^\n]+ p using \(tenant_id, product_id\)\s+where \(v\.tenant_id, v\.product_id, v\.variant_id\) = \(r\.tenant_id, r\.product_id, r\.variant_id\)\s+and v\.lifecycle_state = \$(?<variantState>\d+) and p\.lifecycle_state = \$(?<productState>\d+)\s*\)/u;
   for (const family of ['localized', 'packages', 'variants'] as const) {
     const { params, sql } = render(family);
     const match =
       family === 'variants'
-        ? /where [\s\S]+and r\.lifecycle_state = \$(?<variantState>\d+) and p\.lifecycle_state = \$(?<productState>\d+)\s*\) family/u.exec(
+        ? /where [\s\S]+and r\.lifecycle_state = \$(?<variantState>\d+) and p\.lifecycle_state = \$(?<productState>\d+)\s*$/u.exec(
             sql,
           )
         : lineage.exec(family === 'packages' ? (sql.split('), ordered_history')[0] ?? '') : sql);
@@ -670,7 +667,7 @@ it('filters retained rows before bounding Variant-owned families but keeps live 
     ).toEqual([active, active]);
   }
   const sibling = required(fixture.variants[1]);
-  const kept = Array.from({ length: CATALOG_SEARCH_MAX_CHILD_FACTS }, () => sibling.variantId);
+  const kept = Array.from({ length: CATALOG_SEARCH_MAX_MEMBERS }, () => sibling.variantId);
   const rows = {
     ...firstMemberRows,
     localized: [...fixture.localized, ...kept.map((id) => ({ ...required(fixture.localized[0]), variantId: id }))],
@@ -683,7 +680,7 @@ it('filters retained rows before bounding Variant-owned families but keeps live 
   expect(
     assembleCatalogSearchMembers(page, { ...rows, variants: [firstVariant, { ...sibling, complete: false }] }),
   ).toStrictEqual({
-    products: [{ productId, status: 'OVERSIZE' }],
+    products: [{ productId, status: 'UNVERIFIED' }],
     status: 'VERIFIED',
   });
 });

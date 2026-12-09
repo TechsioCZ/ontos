@@ -11,7 +11,7 @@ import {
   defineTenantModuleEntrypoint,
   isVerifiedGatewayPrincipalContext,
 } from '@app/core-runtime';
-import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
+import type { OperationalScope, ScopedTransactionExecutor, ReadHandlerUnavailable } from '@app/core-runtime';
 import { callAnswer, declaredCall } from '@app/core-runtime/sdk';
 import { readAnswer } from '@app/core-runtime/sdk/read';
 import type { NoAccessQuestions, ReadRunContext } from '@app/core-runtime/sdk/read';
@@ -66,7 +66,19 @@ const denied = () =>
     reason: 'Storefront discovery is outside the trusted scope',
   });
 
-const admittedContext = (admitted: GuestStorefrontDiscoveryContext, operationAt: DateTime.Utc) => {
+/** The Registry application UUID Customer Context renewed for this admission; a slug is never a storefront ref. */
+const admittedApplicationId = (
+  admitted: GuestStorefrontDiscoveryContext,
+): Effect.Effect<string, ReadHandlerUnavailable> =>
+  admitted.materialBasis === undefined
+    ? Effect.fail(discoveryDisclosureUnavailable())
+    : Effect.succeed(admitted.materialBasis.storefrontApplicationId);
+
+const trustedDisclosureContext = (
+  admitted: GuestStorefrontDiscoveryContext,
+  storefrontApplicationId: string,
+  operationAt: DateTime.Utc,
+) => {
   const { tenantId } = admitted;
   const reference = (moduleId: string, resourceType: string, resourceId: string) => ({
     moduleId,
@@ -96,12 +108,19 @@ const admittedContext = (admitted: GuestStorefrontDiscoveryContext, operationAt:
       storefrontRef: reference(
         'commerce.storefront-registry',
         'commerce.storefront-registry.storefront-application',
-        admitted.storefrontAppId,
+        storefrontApplicationId,
       ),
       tenantId,
     },
   }).pipe(Effect.mapError(discoveryDisclosureUnavailable));
 };
+
+const admittedContext = (admitted: GuestStorefrontDiscoveryContext, operationAt: DateTime.Utc) =>
+  admittedApplicationId(admitted).pipe(
+    Effect.flatMap((storefrontApplicationId) =>
+      trustedDisclosureContext(admitted, storefrontApplicationId, operationAt),
+    ),
+  );
 
 const admitDiscovery = Effect.fn('AssortmentDiscoveryDisclosureRead.admit')(function* admit(
   input: DiscoveryDisclosureRequest,
@@ -189,7 +208,9 @@ const readmittedDiscovery = Effect.fn('AssortmentDiscoveryDisclosureRead.readmit
     current.channel !== admitted.channel ||
     current.marketId !== admitted.marketId ||
     current.languageTag !== admitted.languageTag ||
-    current.subject.subjectRef !== admitted.subject.subjectRef
+    current.subject.subjectRef !== admitted.subject.subjectRef ||
+    current.materialBasis === undefined ||
+    current.materialBasis.storefrontApplicationId !== admitted.materialBasis?.storefrontApplicationId
   ) {
     return yield* discoveryDisclosureUnavailable();
   }
@@ -205,6 +226,7 @@ const runDiscoveryDisclosure = Effect.fn('AssortmentDiscoveryDisclosureRead.run'
   if (
     !isVerifiedGatewayPrincipalContext(scope) ||
     scope.authMethod !== 'api_key' ||
+    input.channel !== 'B2C' ||
     legalEntityId === undefined ||
     trustedStorefrontId === undefined ||
     input.productRefs.some(
@@ -221,6 +243,7 @@ const runDiscoveryDisclosure = Effect.fn('AssortmentDiscoveryDisclosureRead.run'
     storefrontAppId: trustedStorefrontId,
     tenantId,
   });
+  const storefrontApplicationId = yield* admittedApplicationId(admitted);
   const productRefs = yield* Schema.decodeUnknownEffect(Schema.Array(CatalogProductRefSchema))(input.productRefs).pipe(
     Effect.mapError(discoveryDisclosureUnavailable),
   );
@@ -251,15 +274,14 @@ const runDiscoveryDisclosure = Effect.fn('AssortmentDiscoveryDisclosureRead.run'
           [admittedContext(admitted, operationAt), readDecisionSetFenceToken(transaction)],
           { concurrency: 1 },
         );
-        // Customer Context attests the storefront by its app slug, never by the Storefront Registry application id a
-        // Binding stores. The same SHARED population the storefront read checks must therefore contain no Binding this
-        // request cannot compare, a storefront-narrowed DENY above all; otherwise nothing is disclosed.
+        // Customer Context renews the Registry application UUID a Binding stores, so the SHARED population is
+        // narrowed by that exact application: a Binding of another application never enters it.
         const population = yield* readAssortmentGuestVisibilityPopulationV1(transaction, {
           channelResourceId: admitted.channel,
           includeScheduled: false,
           marketResourceId: admitted.marketId,
           operationTime: operationAt,
-          storefrontResourceId: Option.none(),
+          storefrontResourceId: Option.some(storefrontApplicationId),
         });
         if (population.generation !== generation) {
           return yield* discoveryDisclosureUnavailable();

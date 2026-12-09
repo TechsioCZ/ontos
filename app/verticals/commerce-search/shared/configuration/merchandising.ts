@@ -2,8 +2,8 @@ import { CatalogSearchProductRefSchema } from '@app/catalog-selection-contracts/
 import { ProductCategoryRefSchema } from '@app/catalog-selection-contracts/resources/product-category';
 import { Schema } from 'effect';
 
-import { FacetBrandRefSchema } from '../domain/facets.ts';
-import { canonicalCatalogRefCheck } from '../domain/target-hint.ts';
+import { FacetBrandRefSchema } from '@app/commerce-search-contracts/domain/facets';
+import { canonicalCatalogRefCheck } from '@app/commerce-search-contracts/domain/target-hint';
 import { SearchLanguageTagSchema } from './policy.ts';
 
 export const MAX_MERCHANDISING_PINS = 20;

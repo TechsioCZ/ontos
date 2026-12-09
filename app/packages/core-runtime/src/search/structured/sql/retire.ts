@@ -6,6 +6,8 @@ import {
   searchIndexEntries,
   searchStructuredCodes,
   searchStructuredEntries,
+  searchStructuredKeyedSetSegments,
+  searchStructuredKeyedSets,
   searchStructuredKeys,
   searchStructuredMemberPostings,
   searchStructuredMembers,
@@ -16,27 +18,31 @@ import {
   searchStructuredTypoTerms,
   searchStructuredUnits,
   searchStructuredValueSegments,
+  searchStructuredValueSummaries,
+  STRUCTURED_CORPUS_KINDS,
 } from '../../../db/schema.ts';
-import { structuredScopePredicate, structuredTextArray } from './candidates.ts';
+import { structuredScopePredicate } from './candidates.ts';
 import type { StructuredSqlScope } from './candidates.ts';
 import { structuredUnitPredicate } from './write.ts';
 import type { StructuredUnitColumns } from './write.ts';
 
 /*
- * Bounded retirement of superseded and abandoned generations.
+ * Bounded retirement of superseded and abandoned generations, and of dead staff unit epochs.
  *
- * One retirement transaction deletes at most `maxRows` rows. Every delete picks its rows by ctid
- * from a limited subquery and reports how many it removed (column `deleted`), so the caller can
- * spend the remaining budget on the next step and stop when it is used up. The steps of one
- * generation run in `STRUCTURED_RETIRE_TABLES` order, then the index rows of the generation,
+ * One public retirement transaction deletes at most `maxRows` physical rows. Every delete picks its
+ * rows by ctid from a limited subquery and reports how many it removed (column `deleted`), so the
+ * caller can spend the remaining budget on the next step and stop when it is used up. The steps of
+ * one generation run in `STRUCTURED_RETIRE_TABLES` order, then the index rows of the generation,
  * then the scope row: a table is reached only when the tables before it are empty for the scope,
  * so no delete cascades into rows outside its own limit.
  */
 
 /**
  * The structured tables of a scope in deletion order: children before the rows they reference.
- * Occurrences reference codes; every child of an entry (occurrences, codes, members, text and value
- * segments, member postings) goes before the entries.
+ * Occurrences reference codes; level-3 value segments reference their summary and keyed-set
+ * segments their set; every child of an entry (occurrences, codes, members, text and value
+ * segments, value summaries, keyed-set segments and keyed sets, member postings) goes before the
+ * entries.
  */
 export const STRUCTURED_RETIRE_TABLES = [
   'occurrences',
@@ -44,6 +50,9 @@ export const STRUCTURED_RETIRE_TABLES = [
   'members',
   'text-segments',
   'value-segments',
+  'value-summaries',
+  'keyed-set-segments',
+  'keyed-sets',
   'member-postings',
   'typo-terms',
   'keys',
@@ -54,6 +63,8 @@ export type StructuredRetireTable = (typeof STRUCTURED_RETIRE_TABLES)[number];
 const RETIRE_TABLES = {
   codes: searchStructuredCodes,
   entries: searchStructuredEntries,
+  'keyed-set-segments': searchStructuredKeyedSetSegments,
+  'keyed-sets': searchStructuredKeyedSets,
   keys: searchStructuredKeys,
   'member-postings': searchStructuredMemberPostings,
   members: searchStructuredMembers,
@@ -61,28 +72,14 @@ const RETIRE_TABLES = {
   'text-segments': searchStructuredTextSegments,
   'typo-terms': searchStructuredTypoTerms,
   'value-segments': searchStructuredValueSegments,
+  'value-summaries': searchStructuredValueSummaries,
 } satisfies Record<StructuredRetireTable, PgTable>;
 
 const SQL_AND = sql` and `;
+const [, STAFF_CORPUS] = STRUCTURED_CORPUS_KINDS;
 
 const countDeleted = (deletion: SQL): SQL =>
   sql`with removed as (${deletion} returning 1) select count(*)::integer as deleted from removed`;
-
-/**
- * Generations of the unit that hold index rows and are not in `keep` (the active generation and
- * the staging one). Column: `generation_key`. Covers structured and unstructured projections.
- * The collated key is the selected expression itself: PostgreSQL orders a DISTINCT query only by
- * an expression of its select list.
- */
-export const structuredRetirableGenerationsStatement = (unit: StructuredUnitColumns, keep: readonly string[]): SQL =>
-  sql`select distinct i.generation_key collate "C" as generation_key from ${searchIndexEntries} i where ${structuredUnitPredicate(unit, 'i')} and i.generation_key <> all(${structuredTextArray(keep)}) order by 1`;
-
-/**
- * Scopes of the unit whose generation is not in `keep`, oldest first. Columns: `scope_id`
- * (decimal text), `generation_key`. A scope can outlive its index rows, so it is listed apart.
- */
-export const structuredRetirableScopesStatement = (unit: StructuredUnitColumns, keep: readonly string[]): SQL =>
-  sql`select s.scope_id::text as scope_id, s.generation_key from ${searchStructuredScopes} s where ${structuredUnitPredicate(unit, 's')} and s.generation_key <> all(${structuredTextArray(keep)}) order by s.scope_id`;
 
 /** Deletes up to `limit` rows of one structured table of a retired scope. Column: `deleted`. */
 export const structuredRetireTableStatement = (
@@ -128,13 +125,28 @@ export const structuredRetireScopeStatement = (scope: StructuredSqlScope): SQL =
   );
 
 /**
+ * The epochs of the ledger rows `v` of unit `u` that are neither serving nor building, as three
+ * ranges of the ledger key around the live epochs, so a lookup never walks the live rows.
+ */
+const deadEpochSql = sql`(v.unit_epoch < least(u.serving_epoch, coalesce(u.building_epoch, u.serving_epoch)) or (v.unit_epoch > least(u.serving_epoch, coalesce(u.building_epoch, u.serving_epoch)) and v.unit_epoch < greatest(u.serving_epoch, coalesce(u.building_epoch, u.serving_epoch))) or v.unit_epoch > greatest(u.serving_epoch, coalesce(u.building_epoch, u.serving_epoch)))`;
+
+/**
  * Deletes up to `limit` version ledger rows of a staff corpus scope whose epoch is neither the
  * serving nor the building epoch of their unit (an abandoned rebuild, or the epoch a flip
- * replaced). Column: `deleted`. The delete cascades to the epoch's entry of the resource and its
- * child rows; the shared runtime may delete exactly these rows and no live one. Readers never see
- * such rows (they filter on the serving epoch), so retirement is only storage work.
+ * replaced). Column: `deleted`, the ledger rows deleted. The delete cascades to the epoch's entry
+ * of the resource and its child rows; the limit counts ledger records, each with its cascade. The
+ * shared runtime may delete exactly these rows and no live one. Readers never see such rows (they
+ * filter on the serving epoch), so retirement is only storage work.
  */
 export const structuredRetireStaffEpochsStatement = (scope: StructuredSqlScope, limit: number): SQL =>
   countDeleted(
-    sql`delete from ${searchStructuredStaffVersions} t where ${structuredScopePredicate(scope, 't')} and t.ctid = any(array(select v.ctid from ${searchStructuredStaffVersions} v join ${searchStructuredUnits} u on u.tenant_id = v.tenant_id and u.scope_id = v.scope_id and u.unit_id = v.unit_id where ${structuredScopePredicate(scope, 'v')} and v.unit_epoch <> u.serving_epoch and v.unit_epoch is distinct from u.building_epoch limit ${limit}::integer))`,
+    sql`delete from ${searchStructuredStaffVersions} t where ${structuredScopePredicate(scope, 't')} and t.ctid = any(array(select v.ctid from ${searchStructuredUnits} u join ${searchStructuredStaffVersions} v on v.tenant_id = u.tenant_id and v.scope_id = u.scope_id and v.unit_id = u.unit_id and ${deadEpochSql} where ${structuredScopePredicate(scope, 'u')} limit ${limit}::integer))`,
   );
+
+/**
+ * The staff corpus scopes of the tenant that hold a dead epoch (a ledger row of an epoch that is
+ * neither serving nor building), the rediscovery of cleanup a crash or an interrupted retirement
+ * left pending. One bounded probe per unit, by the ledger key. Column: `scope_id` (decimal text).
+ */
+export const structuredStaffRetirableScopesStatement = (tenantId: string): SQL =>
+  sql`select s.scope_id::text as scope_id from ${searchStructuredScopes} s where s.tenant_id = ${tenantId}::uuid and s.corpus_kind = ${STAFF_CORPUS}::text and exists (select 1 from ${searchStructuredUnits} u where u.tenant_id = s.tenant_id and u.scope_id = s.scope_id and exists (select 1 from ${searchStructuredStaffVersions} v where v.tenant_id = u.tenant_id and v.scope_id = u.scope_id and v.unit_id = u.unit_id and ${deadEpochSql})) order by s.scope_id`;

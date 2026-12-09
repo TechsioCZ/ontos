@@ -11,14 +11,13 @@ import {
   CreateProductCategoryResultSchema,
 } from '../../shared/actions/create-product-category.ts';
 import type { CreateProductCategoryPayload } from '../../shared/actions/create-product-category.ts';
-import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import type { CategoryPersistence } from '../persistence/category-persistence.ts';
 import { captureCatalogActionResult } from '../persistence/catalog-action-result-snapshot.ts';
 import {
   CategoryActionErrorSchema,
   CategoryAuditEvidenceSchema,
   categoryEventPayload,
-  productCategoryWriteServiceFactory,
+  categoryPersistenceServiceFactory,
   crossTenantFailure,
   mutationFailure,
   recordCategoryAccess,
@@ -29,13 +28,6 @@ export { CreateProductCategoryPayloadSchema } from '../../shared/actions/create-
 export type { CreateProductCategoryPayload } from '../../shared/actions/create-product-category.ts';
 
 const domainEvents = { 'commerce.catalog.product-category-created.v1': CreateProductCategoryResultSchema } as const;
-
-type CreateProductCategoryServices = CategoryPersistence & {
-  readonly captureResult: (
-    actionInvocationId: string,
-    result: typeof CreateProductCategoryResultSchema.Type,
-  ) => Effect.Effect<void, ActionTransactionError>;
-};
 
 export const handleCreateProductCategory = Effect.fn('CreateProductCategoryAction.handle')(
   function* handleCreateProductCategory(
@@ -117,35 +109,41 @@ export const createProductCategoryAction = defineAction(
     schemaVersion: '1',
   },
   handleCreateProductCategory,
-  (
-    transaction,
-    scope,
-  ): Effect.Effect<CreateProductCategoryServices, never, CoreSearchStaffWriters | SecureRandom.SecureRandom> =>
-    productCategoryWriteServiceFactory(transaction, scope).pipe(
-      Effect.map((services): CreateProductCategoryServices => ({
-        ...services,
-        captureResult: (actionInvocationId: string, result: typeof CreateProductCategoryResultSchema.Type) =>
-          captureCatalogActionResult(
-            transaction,
-            scope,
-            { actionInvocationId, actionKey: ACTION_KEY, schemaVersion: 1 },
-            {
-              decode: Schema.decodeUnknownEffect(CreateProductCategoryResultSchema),
-              encode: Schema.encodeEffect(CreateProductCategoryResultSchema),
-            },
-            result,
-          ).pipe(
-            Effect.mapError((cause) =>
-              Object.assign(
-                new ActionTransactionError({
-                  code: 'action_transaction_failed',
-                  reason: 'Catalog result capture failed',
-                }),
-                { cause },
+  (transaction, scope) =>
+    categoryPersistenceServiceFactory(transaction, scope).pipe(
+      Effect.map(
+        (
+          services,
+        ): CategoryPersistence & {
+          readonly captureResult: (
+            actionInvocationId: string,
+            result: typeof CreateProductCategoryResultSchema.Type,
+          ) => Effect.Effect<void, ActionTransactionError>;
+        } => ({
+          ...services,
+          captureResult: (actionInvocationId: string, result: typeof CreateProductCategoryResultSchema.Type) =>
+            captureCatalogActionResult(
+              transaction,
+              scope,
+              { actionInvocationId, actionKey: ACTION_KEY, schemaVersion: 1 },
+              {
+                decode: Schema.decodeUnknownEffect(CreateProductCategoryResultSchema),
+                encode: Schema.encodeEffect(CreateProductCategoryResultSchema),
+              },
+              result,
+            ).pipe(
+              Effect.mapError((cause) =>
+                Object.assign(
+                  new ActionTransactionError({
+                    code: 'action_transaction_failed',
+                    reason: 'Catalog result capture failed',
+                  }),
+                  { cause },
+                ),
               ),
             ),
-          ),
-      })),
+        }),
+      ),
     ),
   ({ actionInvocationId, result, services }) => services.captureResult(actionInvocationId, result),
 );

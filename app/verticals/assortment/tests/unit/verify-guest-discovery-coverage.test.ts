@@ -3,6 +3,10 @@ import {
   GUEST_CLASSIFICATION_OBSERVE_FENCE,
   guestProductClassificationOperation,
 } from '@app/catalog-selection-contracts/guest-product-classification';
+import {
+  CatalogSearchBasisSchema,
+  catalogSearchBasisStamp,
+} from '@app/catalog-selection-contracts/catalog-search-basis';
 import { guestStorefrontDiscoveryContextOperation } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
 import { ReadHandlerUnavailable, ReadPermissionDenied } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
@@ -13,7 +17,6 @@ import {
 } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { CallUnavailableSchema, callOkSchema } from '@app/core-runtime/sdk';
 import { scriptedPgClientLayer, testSqlConnection } from '@app/core-runtime/testing/scripted-pg-client';
-import { getTableColumns } from 'drizzle-orm';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
 import { DateTime, Effect, Layer, Option, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
@@ -26,8 +29,7 @@ import {
 import { getReadCalls, getReadRun } from '../../../../packages/core-runtime/src/reads/definition.ts';
 import { verifyGuestDiscoveryCoverageRead } from '../../src/api/verify-guest-discovery-coverage.read.ts';
 
-import { guestCoverageBuilds, guestCoverageMembers, guestCoverageSeals } from '../../src/database/schema.ts';
-
+const storefrontApplicationId = '018f8b4e-35a2-7b51-8d56-91a4f37d6a15';
 const scope = {
   legalEntityId: '018f8b4e-35a2-7b51-8d56-91a4f37d6a12',
   storefrontAppId: 'storefront-1',
@@ -40,8 +42,16 @@ const start = '2026-09-22T10:00:00.000Z';
 const materialEnd = '2026-09-22T10:30:00.000Z';
 const end = '2026-09-22T11:00:00.000Z';
 const classificationBasis = 'assignments:1;hierarchy:5';
+const catalogBasis = Schema.decodeUnknownSync(CatalogSearchBasisSchema)({
+  incarnation: '018f8b4e-35a2-7b51-8d56-91a4f37d6c01',
+  inventoryEpoch: '3',
+  locale: slice.languageTag,
+  schemaVersion: '1',
+  sourceEpoch: '7',
+  tenantId: scope.tenantId,
+});
 const sealWire = {
-  catalogBasis: 'catalog-1',
+  catalogBasis: catalogSearchBasisStamp(catalogBasis),
   classificationBasis,
   digest: `v1-${'a'.repeat(64)}`,
   policyEpoch: 'policy-1',
@@ -50,11 +60,13 @@ const sealWire = {
   validFrom: start,
   validUntil: end,
 };
-const request = Schema.decodeUnknownSync(VerifyGuestDiscoveryCoverageRequestSchema)({
-  ...slice,
-  productRefs: [],
-  seal: sealWire,
-});
+const requestWith = (presented: typeof sealWire) =>
+  Schema.decodeUnknownSync(VerifyGuestDiscoveryCoverageRequestSchema)({
+    ...slice,
+    productRefs: [],
+    seal: presented,
+  });
+const request = requestWith(sealWire);
 const admissionContext = {
   ...slice,
   evaluatedAt: start,
@@ -76,6 +88,7 @@ const admissionContext = {
       marketDefinitionRevisionId: 'market-revision-1',
       registryOwnerRevision: 'registry-revision-1',
     },
+    storefrontApplicationId,
     tuple: {
       ...slice,
       sellingLegalEntityId: scope.legalEntityId,
@@ -160,52 +173,19 @@ it('requires a Search actor with a Guest identity in a selling legal entity', ()
 });
 
 const observedAt = DateTime.makeUnsafe('2026-09-22T10:05:00.000Z');
-const date = (instant: string) => DateTime.toDateUtc(DateTime.makeUnsafe(instant));
 const buildId = '018f8b4e-35a2-7b51-8d56-91a4f37d6b02';
-const build = {
-  ...scope,
-  ...slice,
-  buildId,
-  buildKind: 'COVER',
-  buildVersion: 1,
-  catalogBasis: sealWire.catalogBasis,
-  previousDigest: null,
-  previousSetId: null,
-  recordedAt: date(start),
-  sliceBasisKey: basisKey,
+/** The sealed build and its seal as the verification routine states them, for a request with no members. */
+const verificationPayload = {
+  generation: sealWire.policyEpoch,
+  sealed: {
+    build: { ...scope, ...slice, buildId, storefrontApplicationId },
+    members: [],
+    seal: { ...sealWire, buildId },
+  },
 };
-const seal = {
-  ...sealWire,
-  buildId,
-  legalEntityId: scope.legalEntityId,
-  memberCount: 0,
-  pageCount: 1,
-  sealedAt: date(start),
-  tenantId: scope.tenantId,
-  validFrom: date(start),
-  validUntil: date(end),
-};
-const joinValues = (
-  table: typeof guestCoverageBuilds | typeof guestCoverageMembers | typeof guestCoverageSeals,
-  index: number,
-  row?: typeof build | typeof seal,
-) => {
-  const values = new Map(Object.entries(row ?? {}));
-  return Object.keys(getTableColumns(table)).map((key) => [`${index}:${key}`, values.get(key) ?? null] as const);
-};
-const emptySealRow = Object.fromEntries([
-  ...joinValues(guestCoverageBuilds, 0, build),
-  ...joinValues(guestCoverageMembers, 1),
-  ...joinValues(guestCoverageSeals, 2, seal),
-]);
 
 const transaction = Effect.fnUntraced(function* makeTransaction() {
-  const connection = testSqlConnection((statement) =>
-    Effect.sync(() => {
-      expect(statement).toContain('from "assortment"."guest_coverage_seals" inner join');
-      return [emptySealRow];
-    }),
-  );
+  const connection = testSqlConnection(() => Effect.die('Coverage verification issues no SQL of its own'));
   const database = yield* makeWithDefaults().pipe(
     Effect.provide(scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provide(Reactivity.layer))),
   );
@@ -217,10 +197,10 @@ const transaction = Effect.fnUntraced(function* makeTransaction() {
       scopedRoutineInvoker: () => ({
         invoke: (routine) =>
           Effect.sync(() => {
-            expect(routine.name).toBe('lock_decision_set_fence');
+            expect(routine.name).toBe('read_guest_coverage_verification');
           }).pipe(
             Effect.andThen(
-              Schema.decodeUnknownEffect(Schema.Array(routine.resultSchema))([{ generation: seal.policyEpoch }]),
+              Schema.decodeUnknownEffect(Schema.Array(routine.resultSchema))([{ payload: verificationPayload }]),
             ),
             Effect.orDie,
           ),
@@ -248,11 +228,12 @@ const decodeCall = <Output>(response: Schema.Decoder<Output>, value: AdmissionWi
 const runRegistered = (
   subject: OperationalScope,
   fixture?: { readonly admission?: AdmissionWire; readonly fence?: FenceWire; readonly steps: string[] },
+  input = request,
 ) => {
   const run = getReadRun(verifyGuestDiscoveryCoverageRead);
   return run === undefined
     ? Effect.die('Coverage verifier must register a run step')
-    : run(request, {
+    : run(input, {
         access: {},
         call: (name, ...args) => {
           if (fixture === undefined) {
@@ -275,11 +256,13 @@ const runRegistered = (
           if (name === 'classification') {
             fixture.steps.push(name);
             const operation = guestProductClassificationOperation;
-            expect(Schema.decodeUnknownSync(operation.request)(args[0])).toStrictEqual({
-              channel: slice.channel,
-              request: { operation: GUEST_CLASSIFICATION_OBSERVE_FENCE },
-              storefrontAppId: scope.storefrontAppId,
-            });
+            // Catalog is asked about the exact basis of the presented seal, never a caller boolean.
+            const asked = Schema.decodeUnknownSync(operation.request)(args[0]);
+            expect(asked).toMatchObject({ channel: slice.channel, storefrontAppId: scope.storefrontAppId });
+            expect(
+              asked.request.operation === GUEST_CLASSIFICATION_OBSERVE_FENCE &&
+                catalogSearchBasisStamp(asked.request.expectedBasis) === input.seal.catalogBasis,
+            ).toBe(true);
             return decodeCall(operation.response, fixture.fence);
           }
           return unexpected();
@@ -320,21 +303,67 @@ it.effect.each([
   }),
 );
 
-const observedFence = (basis: string) => ({
+const observedFence = (basis: string, searchBasis: 'CURRENT' | 'STALE' = 'CURRENT') => ({
   classificationBasis: basis,
   operation: GUEST_CLASSIFICATION_OBSERVE_FENCE,
+  searchBasis,
   status: 'OBSERVED' as const,
 });
 
 it.effect.each([
-  [classificationBasis, 'CURRENT'],
-  ['assignments:2;hierarchy:5', 'STALE'],
-] as const)('compares a fresh Catalog fence %s with the stored empty seal', ([basis, status]) =>
+  [classificationBasis, 'CURRENT', 'CURRENT'],
+  ['assignments:2;hierarchy:5', 'CURRENT', 'STALE'],
+  [classificationBasis, 'STALE', 'STALE'],
+] as const)(
+  'compares a fresh Catalog fence %s and search basis %s with the stored empty seal',
+  ([basis, search, status]) =>
+    Effect.gen(function* check() {
+      yield* TestClock.setTime(DateTime.toEpochMillis(observedAt));
+      const steps: string[] = [];
+      const answer = yield* runRegistered(relay({ ...seller }), { fence: observedFence(basis, search), steps });
+      expect(answer.result.status).toBe(status);
+      // E2 admission, then Catalog, then the Assortment snapshot: zero members is a legal question.
+      expect(steps).toStrictEqual(['admission', 'classification', 'snapshot']);
+    }),
+);
+
+const restamped = (changes: Partial<typeof catalogBasis>) => catalogSearchBasisStamp({ ...catalogBasis, ...changes });
+
+it.effect.each([
+  ['a malformed seal stamp', 'catalog-1'],
+  ['a seal stamp of another Tenant', restamped({ tenantId: '018f8b4e-35a2-7b51-8d56-91a4f37d6a99' })],
+  ['a seal stamp of another language', restamped({ locale: 'en-GB' })],
+] as const)('answers UNVERIFIABLE for %s without asking Catalog', ([, stamp]) =>
   Effect.gen(function* check() {
     yield* TestClock.setTime(DateTime.toEpochMillis(observedAt));
     const steps: string[] = [];
-    const answer = yield* runRegistered(relay({ ...seller }), { fence: observedFence(basis), steps });
-    expect(answer.result.status).toBe(status);
+    const swapped = requestWith({ ...sealWire, catalogBasis: stamp });
+    const answer = yield* runRegistered(
+      relay({ ...seller }),
+      { fence: observedFence(classificationBasis), steps },
+      swapped,
+    );
+    expect(answer.result.status).toBe('UNVERIFIABLE');
+    expect(steps).toStrictEqual(['admission']);
+  }),
+);
+
+it.effect.each([
+  ['epoch', { sourceEpoch: '8' }],
+  ['incarnation', { incarnation: '018f8b4e-35a2-7b51-8d56-91a4f37d6c02' }],
+  ['boundary', { nextBoundary: '2026-09-22T12:00:00.000000Z' }],
+] as const)('never takes a valid stamp with a changed %s for the persisted seal', ([, changes]) =>
+  Effect.gen(function* check() {
+    yield* TestClock.setTime(DateTime.toEpochMillis(observedAt));
+    const steps: string[] = [];
+    // Catalog confirms the presented basis, but it is not the basis this seal was persisted with.
+    const swapped = requestWith({ ...sealWire, catalogBasis: restamped(changes) });
+    const answer = yield* runRegistered(
+      relay({ ...seller }),
+      { fence: observedFence(classificationBasis), steps },
+      swapped,
+    );
+    expect(answer.result.status).toBe('UNVERIFIABLE');
     expect(steps).toStrictEqual(['admission', 'classification', 'snapshot']);
   }),
 );

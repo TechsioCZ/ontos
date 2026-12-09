@@ -5,8 +5,6 @@ import type { FailedResponseCode } from './price-group-current-failure.ts';
 import { CapabilityKeySchema } from '@app/core-runtime/access/ids';
 import { makeTestAccessGateLayers } from '@app/core-runtime/testing/access-gate';
 import { priceGroupCatalogRegistration } from '../../vertical.registration.ts';
-import { makeCoreDatabase } from '@app/core-runtime/db/client';
-import { priceGroupStaffWritersLive, provisionPriceGroupStaffCorpus } from './price-group-staff-corpus.ts';
 import { catalogInputFrameLimitStage, priceGroupCurrentInputGuard } from './price-group-current-input.ts';
 import { Socket } from 'effect/socket';
 import { NodeSocket, NodeCrypto, NodeHttpServer, NodeRuntime, NodeServices } from '@effect/platform-node';
@@ -342,14 +340,6 @@ const serveOwner = Effect.fn('PriceGroupCurrentFixture.serveOwner')(function* se
   const fixedCa = yield* Config.String('SPICEDB_CA_CERT').pipe(Config.withDefault(''));
   yield* demand(fixedCa === (bootstrap.spiceDb.caCertificate ?? ''), 'captured-spicedb-ca');
   yield* migrateOwner(bootstrap);
-  // The parent seeds the Tenant without Core's activation path, so the owner provisions the OntOS Search
-  // corpus its Price Group Actions write staff entries into, exactly as activation does (F-8).
-  const coreAdmin = yield* makeCoreDatabase(connections.admin, DATABASE_POOLS.ownerPrivate).pipe(
-    Effect.mapError(() => fail('staff-corpus-connect')),
-  );
-  yield* coreAdmin.executor
-    .transaction((transaction) => provisionPriceGroupStaffCorpus(transaction, bootstrap.actor.tenantId))
-    .pipe(Effect.mapError(() => fail('staff-corpus-provision')));
   const databaseConfig = Layer.succeed(DatabaseConfig, connections.runtime);
   const persistence = CorePersistenceLive.pipe(
     Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
@@ -408,17 +398,7 @@ const serveOwner = Effect.fn('PriceGroupCurrentFixture.serveOwner')(function* se
     validatePriceGroupCompatibilityReadApiLive,
   ).pipe(
     Layer.provide(ActionPrincipalVerifierLive.pipe(Layer.provide(actions))),
-    Layer.provide(
-      Layer.mergeAll(
-        actions,
-        reads,
-        namespace,
-        redemption,
-        source,
-        RequestSchemaProblemLive,
-        priceGroupStaffWritersLive,
-      ),
-    ),
+    Layer.provide(Layer.mergeAll(actions, reads, namespace, redemption, source, RequestSchemaProblemLive)),
   );
   const app = yield* Effect.acquireRelease(
     Effect.sync(() =>

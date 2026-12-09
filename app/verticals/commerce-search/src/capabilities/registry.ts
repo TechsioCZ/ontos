@@ -4,6 +4,7 @@ import { Context, Effect, Layer, Option, Schema } from 'effect';
 import { SearchLanguageTagSchema } from '../../shared/configuration/policy.ts';
 import type { ConfigurationScopeFacts } from '../configuration/lifecycle/operations.ts';
 import type { LexiconBoundsSchema } from '../configuration/lexicon/validate.ts';
+import { CURSOR_KEY_DERIVATION_INFO, moduleCursorKeyring } from '../query/cursor-keyring.ts';
 
 interface ScopeIdentity {
   readonly languageTag: string;
@@ -197,4 +198,21 @@ export const commerceSearchCapabilitiesLayer = (
     }),
   );
 
-export const CommerceSearchCapabilitiesLive = commerceSearchCapabilitiesLayer(commerceSearchCapabilityStates);
+/** The keyring is installed exactly when the host derived one from its provisioned module credential. */
+const cursorKeyringInstalled: CapabilityState = { adapterRevision: CURSOR_KEY_DERIVATION_INFO, kind: installedKind };
+
+/**
+ * The capabilities of this host. `cursor.keyring` reports the same installation the host's storefront reads use
+ * (`moduleCursorKeyring`), never a static claim.
+ */
+export const CommerceSearchCapabilitiesLive = Layer.unwrap(
+  moduleCursorKeyring.pipe(
+    Effect.map((keyring) =>
+      commerceSearchCapabilitiesLayer(
+        Option.isSome(keyring)
+          ? { ...commerceSearchCapabilityStates, 'cursor.keyring': cursorKeyringInstalled }
+          : commerceSearchCapabilityStates,
+      ),
+    ),
+  ),
+);

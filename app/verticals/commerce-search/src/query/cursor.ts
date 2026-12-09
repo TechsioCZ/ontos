@@ -8,7 +8,7 @@ import { DateTime, Effect, Redacted, Schema } from 'effect';
 import { Base64Url } from 'effect/encoding';
 
 import { CommerceSearchCustomerClaimsSchema } from '../../shared/domain/context.ts';
-import { CommerceSearchLanguageSchema } from '../../shared/domain/identity.ts';
+import { CommerceSearchLanguageSchema } from '@app/commerce-search-contracts/domain/identity';
 import {
   CURSOR_BINDING_ALGORITHM,
   CURSOR_ENCRYPTION_ALGORITHM,

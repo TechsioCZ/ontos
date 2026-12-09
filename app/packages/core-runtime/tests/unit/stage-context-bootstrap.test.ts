@@ -180,7 +180,7 @@ it.effect('refuses a stage run with no tenant, no declaration set or no owner ac
     if (tenant === undefined) {
       return yield* Effect.die(new Error('the fixture must declare one tenant'));
     }
-    const options = { authenticationNamespaceId: 'namespace', modules };
+    const options = { authenticationNamespaceId: 'namespace', composition: { contracts: [] }, modules };
     expect(stageBootstrapRefusal({ retiredTenants: [], tenants: [] }, options)?.reason).toMatch(/At least one/u);
     // A composition that declares nothing would publish an empty release and deny the owner everything.
     expect(stageBootstrapRefusal({ retiredTenants: [], tenants }, { ...options, modules: [] })?.reason).toMatch(

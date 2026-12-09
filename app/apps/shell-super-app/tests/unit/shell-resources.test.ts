@@ -1,9 +1,10 @@
 import type { TenantModuleState } from '@app/core-runtime';
+import type { CoreSearchStaffUnitRegistration } from '@app/core-runtime/search/foundation/contracts';
 import { DateTime, Duration, Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { TestClock } from 'effect/testing';
 
-import { ShellSearchPayloadSchema } from '../../shared/browser-api.ts';
+import { OntosSearchReadInputSchema } from '../../shared/browser-api.ts';
 import { makeCompositionSnapshot } from '../fixtures/application-composition.ts';
 import { makeInstalledModuleCatalogLoader } from '../../api/modules/installed-module-catalog.ts';
 import {
@@ -24,7 +25,7 @@ const principalId = '30000000-0000-4000-8000-000000000001';
 const context = shellTestScope({ legalEntityId, principalId, tenantId });
 
 it('rejects oversized search input before it becomes a provider outage', () => {
-  const accepts = Schema.is(ShellSearchPayloadSchema);
+  const accepts = Schema.is(OntosSearchReadInputSchema);
   const payload = { compositionRevision: 'a'.repeat(64), query: 'a'.repeat(200) };
   expect(accepts(payload)).toBe(true);
   expect(accepts({ ...payload, query: 'a'.repeat(201) })).toBe(false);
@@ -537,5 +538,143 @@ it.effect('acquires a fresh audience-scoped assertion for each provider attempt'
       { appId: 'property-registry', compositionRevision: approved.composition.revision, context },
       { appId: 'property-registry', compositionRevision: approved.composition.revision, context },
     ]);
+  }),
+);
+
+/* ------------------------------------------------------------------------------------------------ */
+/* Opening a discovery hit: a reference, then a separate, freshly authorized owner detail          */
+/* ------------------------------------------------------------------------------------------------ */
+
+const LIST_KEY = 'property.registry.unit.list';
+
+/** The owner's staff registration of the unit, in the company scope it declares for its records. */
+const staffRegistration = (legalEntityScope: 'forbidden' | 'required'): CoreSearchStaffUnitRegistration => ({
+  declaration: {
+    dimensions: ['record-key'],
+    exactLookup: false,
+    fieldGrantsInexpressible: false,
+    legalEntityScope,
+    searchable: true,
+  },
+  fields: { body: [], identifiers: [], secondary: [], title: 'name' },
+  unit: { moduleId, resourceType, writerModuleKey: moduleId },
+});
+
+/** The registration slot as the manifest serializes it next to the public surface of the module. */
+const withStaffSearch = <Surface extends object>(
+  surface: Surface,
+  staffSearch: readonly CoreSearchStaffUnitRegistration[],
+): Surface => ({ ...surface, staffSearch });
+
+/** The installed catalog with the owner's staff registration beside its decoded public surface. */
+const registeredCatalog = (legalEntityScope: 'forbidden' | 'required') =>
+  catalog().pipe(
+    Effect.map((loaded) => {
+      const contracts = loaded.contracts.map((contract) => ({
+        ...contract,
+        manifest: {
+          ...contract.manifest,
+          publicSurface: withStaffSearch(contract.manifest.publicSurface, [staffRegistration(legalEntityScope)]),
+        },
+      }));
+      return {
+        ...loaded,
+        contracts,
+        getByModuleId: (id: string) => contracts.find((contract) => contract.manifest.module.id === id),
+      };
+    }),
+  );
+
+/** A hit exactly as discovery returns it: a typed reference of the caller's tenant. */
+const hit = Schema.decodeUnknownSync(ResourceRefSchema)({ moduleId, resourceId: 'unit-7', resourceType, tenantId });
+
+/** A recording owner transport: every detail and timeline call it is asked. */
+const recordingOwner = () => {
+  const calls: string[] = [];
+  return {
+    calls,
+    gateway: {
+      detail: () =>
+        Effect.sync(() => {
+          calls.push('detail');
+          return { fields: [], title: 'Unit 7' };
+        }),
+      timeline: () =>
+        Effect.sync(() => {
+          calls.push('timeline');
+          return { entries: [], projectionLagging: false };
+        }),
+    },
+  };
+};
+
+it.effect('opens an allowed hit through the owner transport only after its admission, never during it', () =>
+  Effect.gen(function* allowedHitOpens() {
+    const owner = recordingOwner();
+    const opened = makeShellResourceDetail(dependencies({ access: 'allowed' }), owner.gateway);
+    const admission = yield* opened.admit(context, hit);
+    expect(admission.outcome).toBe('allowed');
+    // The admission is immutable data: no owner call, no assertion, nothing to run later.
+    expect(owner.calls).toEqual([]);
+    const result = yield* opened.open(context, hit, admission);
+    expect(result).toMatchObject({ detail: { fields: [], title: 'Unit 7' }, outcome: 'resolved' });
+    expect(owner.calls).toEqual(['detail']);
+  }),
+);
+
+it.effect('a hit the caller may list but not open is forbidden without an owner call', () =>
+  Effect.gen(function* listAllowedDetailDenied() {
+    const owner = recordingOwner();
+    const listOnly = dependencies({ access: 'denied', extraAnswers: { [LIST_KEY]: 'allowed' } });
+    expect(yield* makeShellResourceDetail(listOnly, owner.gateway).resolve(context, hit)).toEqual({
+      outcome: 'forbidden',
+    });
+    // The owner's own detail declaration decided, never the list grant the hit was found under.
+    expect(listOnly.access.singleDecisions.map(({ carrier }) => carrier.accessDeclaration?.key)).toEqual([
+      RESOURCE_DETAIL_KEY,
+    ]);
+    expect(owner.calls).toEqual([]);
+  }),
+);
+
+it.effect('a tenant-scoped hit opens without a selected company, decided in the tenant context', () =>
+  Effect.gen(function* tenantScopedHitOpens() {
+    const owner = recordingOwner();
+    const tenantScoped = { ...dependencies({ access: 'allowed' }), catalog: registeredCatalog('forbidden') };
+    const result = yield* makeShellResourceDetail(tenantScoped, owner.gateway).resolve(tenantContext, hit);
+    expect(result.outcome).toBe('resolved');
+    expect(tenantScoped.access.singleDecisions[0]?.legalEntityScope).toBe('forbidden');
+    expect(owner.calls).toEqual(['detail']);
+    // A company-scoped registration still needs the company: no owner call without one.
+    const companyScoped = { ...dependencies({ access: 'allowed' }), catalog: registeredCatalog('required') };
+    expect(yield* makeShellResourceDetail(companyScoped, owner.gateway).resolve(tenantContext, hit)).toEqual({
+      outcome: 'unavailable',
+    });
+    expect(owner.calls).toEqual(['detail']);
+  }),
+);
+
+it.effect('a hit whose owner installs no detail binding stays unsupported: not found, no owner call', () =>
+  Effect.gen(function* missingBinding() {
+    const owner = recordingOwner();
+    const unbound = {
+      ...propertyContract,
+      manifest: {
+        ...propertyContract.manifest,
+        publicSurface: {
+          ...propertyContract.manifest.publicSurface,
+          shellContributions: { ...propertyContract.manifest.publicSurface.shellContributions, resourceDetails: [] },
+        },
+      },
+    };
+    const baseline = {
+      ...dependencies({ access: 'allowed' }),
+      catalog: makeInstalledModuleCatalogLoader(makeCompositionSnapshot([unbound])),
+    };
+    expect(yield* makeShellResourceDetail(baseline, owner.gateway).resolve(context, hit)).toEqual({
+      outcome: 'not_found',
+    });
+    expect(owner.calls).toEqual([]);
+    expect(baseline.access.decisions).toEqual([]);
   }),
 );

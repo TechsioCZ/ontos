@@ -4,7 +4,6 @@ import {
   CatalogSearchBasisSchema,
   catalogSearchBasisStamp,
 } from '@app/catalog-selection-contracts/catalog-search-basis';
-import type { CatalogSearchCurrentnessResponse } from '@app/catalog-selection-contracts/catalog-search-basis';
 import {
   GuestStorefrontDiscoveryContextSchema,
   guestDiscoveryEvidenceType,
@@ -154,13 +153,11 @@ const withCatalogBasis = (basis: DiscoveryReleaseEvidence['catalogBasis']): Disc
   seal: { ...evidence.seal, catalogBasis: catalogSearchBasisStamp(basis) },
 });
 const currentCoverage = { status: 'CURRENT', validFrom: at(-50), validUntil: at(1000) } as const;
-const currentCatalog = { _tag: 'CURRENT' } as const;
 
-const withAnswers = (coverage: GuestCoverageVerifyResponse, catalog: CatalogSearchCurrentnessResponse) =>
+const withAnswers = (coverage: GuestCoverageVerifyResponse) =>
   makeExecutionStandIn(calls, {
     answers: {
       coverage: () => Effect.succeed({ _tag: 'Ok', value: coverage }),
-      currentness: () => Effect.succeed({ _tag: 'Ok', value: catalog }),
       guest: () => Effect.die('Release must not replay Guest admission'),
     },
     operationAt: readAt,
@@ -172,12 +169,8 @@ const verifyPage = (page: DiscoveryReleaseEvidence, context: DiscoveryReleaseCon
     Effect.sync(() => ({ ...page.identity, catalogBasis: { ...page.identity.catalogBasis } })),
   );
 
-const expectUnavailable = (
-  page: DiscoveryReleaseEvidence,
-  coverage: GuestCoverageVerifyResponse,
-  catalog: CatalogSearchCurrentnessResponse,
-) => {
-  const { call } = withAnswers(coverage, catalog);
+const expectUnavailable = (page: DiscoveryReleaseEvidence, coverage: GuestCoverageVerifyResponse) => {
+  const { call } = withAnswers(coverage);
   return verifyPage(page, { call, scope }).pipe(
     Effect.flip,
     Effect.tap((failure) =>
@@ -188,17 +181,17 @@ const expectUnavailable = (
 
 const rejectChange = (initial: DateTime.Utc | null, fresh: DateTime.Utc | null) =>
   Effect.gen(function* recheckDeadline() {
-    const { call, steps } = withAnswers(currentCoverage, currentCatalog);
+    const { call, steps } = withAnswers(currentCoverage);
     const page = withDeadline(initial);
     const failure = yield* verifyDiscoveryRelease(page, { call, scope }, () =>
       Effect.succeed({ ...page.identity, releaseDeadline: fresh }),
     ).pipe(Effect.flip);
     expect(failure).toMatchObject({ code: 'commerce_search_unavailable', retryable: true });
-    expect(steps).toHaveLength(2);
+    expect(steps).toHaveLength(1);
   });
 
 describe('discovery release', () => {
-  it('declares the same three owner calls with distinct requirements for every storefront read', () => {
+  it('declares exactly the Guest and combined coverage calls with distinct requirements for every storefront read', () => {
     const operations = entrypoints.flatMap(discoveryQueryRequirements);
     const requirements = Schema.decodeUnknownSync(OntosModuleRequirementsSchema)({
       coreCapabilities: [],
@@ -214,7 +207,7 @@ describe('discovery release', () => {
         requirements,
       }),
     ).toBeUndefined();
-    expect(new Set(operations.map(({ key }) => key)).size).toBe(9);
+    expect(new Set(operations.map(({ key }) => key)).size).toBe(6);
     for (const consumerEntrypointKey of entrypoints) {
       const declared = discoveryQueryCalls(consumerEntrypointKey);
       expect(
@@ -240,11 +233,6 @@ describe('discovery release', () => {
           [{ kind: 'person', legalEntityScope: 'subject' }],
         ],
         [
-          'currentness',
-          'commerce.catalog.api.catalog-search-currentness',
-          [{ kind: 'person', legalEntityScope: 'tenant' }],
-        ],
-        [
           'guest',
           'commerce.customer-context.api.guest-storefront-discovery-context',
           [{ kind: 'person', legalEntityScope: 'subject' }],
@@ -253,7 +241,7 @@ describe('discovery release', () => {
     }
   });
 
-  it.effect('waits for coverage before Catalog and rechecks after both, even for zero hits', () =>
+  it.effect('makes only the combined coverage call at top level and rechecks after it, even for zero hits', () =>
     Effect.gen(function* orderedRelease() {
       yield* TestClock.setTime(epoch);
       const finishCoverage = yield* Deferred.make<boolean>();
@@ -268,12 +256,6 @@ describe('discovery release', () => {
               yield* Deferred.await(finishCoverage);
               order.push('coverage');
               return { _tag: 'Ok', value: { ...currentCoverage, validFrom: at(2) } } as const;
-            }),
-          currentness: (request) =>
-            Effect.sync(() => {
-              expect(request).toEqual({ expectedBasis: catalogBasis });
-              order.push('currentness');
-              return { _tag: 'Ok', value: currentCatalog } as const;
             }),
           guest: () => Effect.die('Release must not replay Guest admission'),
         },
@@ -297,12 +279,13 @@ describe('discovery release', () => {
       expect(proof.releasedAt).toEqual(at(4));
       expect(proof.allowsReleaseAt(at(3))).toBe(false);
       expect(proof.allowsReleaseAt(at(4))).toBe(true);
-      expect(order).toEqual(['coverage', 'currentness', 'recheck']);
+      expect(order).toEqual(['coverage', 'recheck']);
       expect(proof.allowsReleaseAt(at(999))).toBe(true);
       expect(proof.allowsReleaseAt(at(1000))).toBe(false);
       expect(proof.allowsReleaseAt(at(999))).toBe(true);
-      expect(order).toEqual(['coverage', 'currentness', 'recheck']);
-      expect(steps).toHaveLength(2);
+      expect(order).toEqual(['coverage', 'recheck']);
+      // Exactly one top-level owner call: Catalog's basis is observed inside Assortment's verifier.
+      expect(steps).toHaveLength(1);
     }),
   );
 
@@ -317,7 +300,6 @@ describe('discovery release', () => {
             expect(request).toEqual({ ...coverageRequest, requestedMarketId });
             return Effect.succeed({ _tag: 'Ok', value: currentCoverage });
           },
-          currentness: () => Effect.succeed({ _tag: 'Ok', value: currentCatalog }),
         },
         operationAt: readAt,
         services: () => ({}),
@@ -341,7 +323,7 @@ describe('discovery release', () => {
   it.effect('rejects a first identity that does not match the evidence before calling owners', () =>
     Effect.gen(function* mismatchedIdentity() {
       yield* TestClock.setTime(epoch);
-      const { call, steps } = withAnswers(currentCoverage, currentCatalog);
+      const { call, steps } = withAnswers(currentCoverage);
       yield* Effect.forEach(
         [
           { releaseDeadline: null },
@@ -366,13 +348,12 @@ describe('discovery release', () => {
     }),
   );
 
-  it.effect('discards the whole response for every non-current verdict', () =>
+  it.effect('discards the whole response for every non-current combined verdict, including a zero-hit page', () =>
     Effect.gen(function* rejectedVerdicts() {
       yield* TestClock.setTime(epoch);
-      yield* expectUnavailable(evidence, { status: 'STALE' }, currentCatalog);
-      yield* expectUnavailable(evidence, { status: 'UNVERIFIABLE' }, currentCatalog);
-      yield* expectUnavailable(evidence, currentCoverage, { _tag: 'STALE' });
-      yield* expectUnavailable(evidence, currentCoverage, { _tag: 'UNAVAILABLE' });
+      yield* expectUnavailable(evidence, { status: 'STALE' });
+      yield* expectUnavailable(evidence, { status: 'UNVERIFIABLE' });
+      yield* expectUnavailable({ ...evidence, productRefs }, { status: 'STALE' });
     }),
   );
 
@@ -402,9 +383,9 @@ describe('discovery release', () => {
           },
         ],
       });
-      const local = withAnswers(currentCoverage, currentCatalog);
+      const local = withAnswers(currentCoverage);
       expect((yield* verifyPage(page(tenantId), { call: local.call, scope })).releasedAt).toEqual(readAt);
-      const foreign = withAnswers(currentCoverage, currentCatalog);
+      const foreign = withAnswers(currentCoverage);
       const failure = yield* verifyPage(page(legalEntityId), { call: foreign.call, scope }).pipe(Effect.flip);
       expect(failure).toMatchObject({ code: 'commerce_search_unavailable', retryable: true });
       expect(foreign.steps).toEqual([]);
@@ -422,7 +403,6 @@ describe('discovery release', () => {
               expect(request.productRefs).toEqual(productRefs);
               return Effect.succeed({ _tag: 'Ok', value: coverage });
             },
-            currentness: () => Effect.succeed({ _tag: 'Ok', value: currentCatalog }),
           },
           operationAt: readAt,
           services: () => ({}),
@@ -440,22 +420,11 @@ describe('discovery release', () => {
       yield* TestClock.setTime(epoch);
       const ownerUnavailable = { _tag: 'Unavailable', reason: 'Owner unavailable', retryable: true } as const;
       const coverageFailure = makeExecutionStandIn(calls, {
-        answers: {
-          coverage: () => Effect.succeed(ownerUnavailable),
-          currentness: () => Effect.die('Catalog must not run after failed coverage'),
-        },
+        answers: { coverage: () => Effect.succeed(ownerUnavailable) },
         operationAt: readAt,
         services: () => ({}),
       });
-      const catalogFailure = makeExecutionStandIn(calls, {
-        answers: {
-          coverage: () => Effect.succeed({ _tag: 'Ok', value: currentCoverage }),
-          currentness: () => Effect.succeed(ownerUnavailable),
-        },
-        operationAt: readAt,
-        services: () => ({}),
-      });
-      yield* Effect.forEach([coverageFailure, catalogFailure], ({ call }) =>
+      yield* Effect.forEach([coverageFailure], ({ call }) =>
         verifyDiscoveryRelease(evidence, { call, scope }, () =>
           Effect.die('Must not recheck after owner failure'),
         ).pipe(
@@ -472,16 +441,15 @@ describe('discovery release', () => {
     Effect.gen(function* checkIntervals() {
       yield* TestClock.setTime(epoch);
       yield* TestClock.setTime(epoch - 1);
-      yield* expectUnavailable(evidence, currentCoverage, currentCatalog);
+      yield* expectUnavailable(evidence, currentCoverage);
       yield* TestClock.setTime(epoch);
-      yield* expectUnavailable(withDeadline(readAt), currentCoverage, currentCatalog);
+      yield* expectUnavailable(withDeadline(readAt), currentCoverage);
       yield* expectUnavailable(
         { ...evidence, guest: { ...guest, nextApplicabilityBoundary: readAt } },
         currentCoverage,
-        currentCatalog,
       );
       yield* TestClock.setTime(epoch + 1000);
-      yield* expectUnavailable(evidence, currentCoverage, currentCatalog);
+      yield* expectUnavailable(evidence, currentCoverage);
     }),
   );
   it.effect('keeps the issued seal separate from the local deadline and expires the same proof without new calls', () =>
@@ -493,7 +461,6 @@ describe('discovery release', () => {
             expect(request).toStrictEqual(coverageRequest);
             return Effect.succeed({ _tag: 'Ok', value: currentCoverage });
           },
-          currentness: () => Effect.succeed({ _tag: 'Ok', value: currentCatalog }),
         },
         operationAt: readAt,
         services: () => ({}),
@@ -510,7 +477,7 @@ describe('discovery release', () => {
       const shorterSeal = yield* verifyPage(
         { ...page, seal: { ...page.seal, validUntil: at(5) } },
         {
-          call: withAnswers(currentCoverage, currentCatalog).call,
+          call: withAnswers(currentCoverage).call,
           scope,
         },
       );
@@ -522,12 +489,12 @@ describe('discovery release', () => {
       expect(proof.allowsReleaseAt(yield* DateTime.now)).toBe(false);
       yield* TestClock.setTime(epoch + 11);
       expect(proof.allowsReleaseAt(yield* DateTime.now)).toBe(false);
-      expect(steps).toHaveLength(4);
-      yield* expectUnavailable(page, currentCoverage, currentCatalog);
+      expect(steps).toHaveLength(2);
+      yield* expectUnavailable(page, currentCoverage);
     }),
   );
 
-  it.effect('rejects each deadline change after both owners confirm currentness', () =>
+  it.effect('rejects each deadline change after the combined owner proof confirms currentness', () =>
     Effect.gen(function* changedDeadline() {
       yield* TestClock.setTime(epoch);
       yield* rejectChange(null, at(10));
@@ -544,9 +511,9 @@ describe('discovery release', () => {
           ...catalogBasis,
           nextBoundary: DateTime.formatIso(readAt).replace(/\.000Z$/u, fraction),
         });
-      yield* expectUnavailable(bounded('.000000Z'), currentCoverage, currentCatalog);
-      yield* expectUnavailable(bounded('.000500Z'), currentCoverage, currentCatalog);
-      const { call } = withAnswers(currentCoverage, currentCatalog);
+      yield* expectUnavailable(bounded('.000000Z'), currentCoverage);
+      yield* expectUnavailable(bounded('.000500Z'), currentCoverage);
+      const { call } = withAnswers(currentCoverage);
       const exact = yield* verifyPage(bounded('.002000Z'), { call, scope });
       const inside = yield* verifyPage(bounded('.001500Z'), { call, scope });
       expect(exact.releasedAt).toEqual(readAt);
@@ -558,7 +525,7 @@ describe('discovery release', () => {
   it.effect('rejects independently invalid material, scope and exclusive validity edges', () =>
     Effect.gen(function* evidenceGuards() {
       yield* TestClock.setTime(epoch);
-      const { call } = withAnswers(currentCoverage, currentCatalog);
+      const { call } = withAnswers(currentCoverage);
       const page = { ...evidence, productRefs };
       expect((yield* verifyPage(page, { call, scope })).releasedAt).toEqual(readAt);
       const { materialBasis, ...guestWithoutMaterial } = guest;
@@ -581,11 +548,9 @@ describe('discovery release', () => {
         { ...page, seal: { ...page.seal, validUntil: readAt } },
         { ...page, guest: { ...guest, materialBasis: { ...materialBasis, interval: { validUntil: readAt } } } },
       ];
-      return yield* Effect.forEach(
-        invalidPages,
-        (invalidPage) => expectUnavailable(invalidPage, currentCoverage, currentCatalog),
-        { discard: true },
-      );
+      return yield* Effect.forEach(invalidPages, (invalidPage) => expectUnavailable(invalidPage, currentCoverage), {
+        discard: true,
+      });
     }),
   );
 });

@@ -117,13 +117,13 @@ const candidate = {
     ],
     revision: { assignments: 4, hierarchy: 9 },
   },
-  description: { locale: 'cs-CZ', revision: 5, text: 'Kovové kladivo s dřevěnou násadou.' },
+  description: { locale: 'cs-CZ', revision: 5, text: 'Kovové kladivo s dřevěnou násadou.', uses: ['DISPLAY', 'MATCH'] },
   docDigest: digest('a'),
   lifecycle: 'ACTIVE',
   locale: 'cs-CZ',
   productRef,
   productValues: [measuredLength],
-  title: { locale: 'cs-CZ', revision: 5, text: 'Kladivo' },
+  title: { locale: 'cs-CZ', revision: 5, text: 'Kladivo', uses: ['DISPLAY', 'MATCH'] },
   validUntil: { kind: 'UNBOUNDED' },
   variants: [member],
   vector: {
@@ -561,6 +561,59 @@ it('rejects an ancestor reached through itself or twice through one direct categ
       twoDirectCategories([{ ancestorRef: hardwareRef, uses: ['FACET'], viaDirectCategories: [toolsRef, toolsRef] }]),
     ),
   ).toThrow();
+});
+
+it('groups one ancestor per effective use set and never repeats an ancestor and via pair', () => {
+  const facetThroughTools = { ancestorRef: hardwareRef, uses: ['FACET'], viaDirectCategories: [toolsRef] };
+  const matchThroughGarden = { ancestorRef: hardwareRef, uses: ['MATCH'], viaDirectCategories: [gardenRef] };
+  const pathSpecific = twoDirectCategories([facetThroughTools, matchThroughGarden]);
+  expect(facts(decodeRow(pathSpecific))).toEqual(facts(pathSpecific));
+  // The same use set twice is one group, and one via path cannot carry two use sets of the same ancestor.
+  expect(() =>
+    decodeRow(twoDirectCategories([facetThroughTools, { ...facetThroughTools, viaDirectCategories: [gardenRef] }])),
+  ).toThrow();
+  expect(() =>
+    decodeRow(twoDirectCategories([facetThroughTools, { ...matchThroughGarden, viaDirectCategories: [toolsRef] }])),
+  ).toThrow();
+});
+
+it('keeps a labelled and an unlabelled path with the same uses as two groups of one ancestor', () => {
+  const label = { locale: candidate.locale, revision: 1, text: 'Nářadí' };
+  const labelledThroughTools = {
+    ancestorRef: hardwareRef,
+    label: { ...label, uses: ['DISPLAY'] },
+    uses: ['FACET'],
+    viaDirectCategories: [toolsRef],
+  };
+  const unlabelledThroughGarden = { ancestorRef: hardwareRef, uses: ['FACET'], viaDirectCategories: [gardenRef] };
+  const split = twoDirectCategories([labelledThroughTools, unlabelledThroughGarden]);
+  expect(facts(decodeRow(split))).toEqual(facts(split));
+  const otherLabelUse = {
+    ...labelledThroughTools,
+    label: { ...label, uses: ['MATCH'] },
+    viaDirectCategories: [gardenRef],
+  };
+  const byLabelUse = twoDirectCategories([labelledThroughTools, otherLabelUse]);
+  expect(facts(decodeRow(byLabelUse))).toEqual(facts(byLabelUse));
+  // Identical uses and label grants are one group; a via path never carries two groups of one ancestor.
+  expect(() =>
+    decodeRow(
+      twoDirectCategories([labelledThroughTools, { ...labelledThroughTools, viaDirectCategories: [gardenRef] }]),
+    ),
+  ).toThrow();
+  expect(() =>
+    decodeRow(
+      twoDirectCategories([labelledThroughTools, { ...unlabelledThroughGarden, viaDirectCategories: [toolsRef] }]),
+    ),
+  ).toThrow();
+});
+
+it('carries the decided uses of the title and description and refuses a text without them', () => {
+  const { uses: _titleUses, ...ungrantedTitle } = candidate.title;
+  expect(() => decodeRow({ ...candidate, title: ungrantedTitle })).toThrow();
+  expect(() => decodeRow({ ...candidate, title: { ...candidate.title, uses: [] } })).toThrow();
+  const reordered = { ...candidate, title: { ...candidate.title, uses: ['MATCH', 'DISPLAY'] } };
+  expect(facts(decodeRow(reordered))).toEqual(facts(reordered));
 });
 
 it('rejects a package level presented as a selectable Option', () => {

@@ -12,16 +12,19 @@ import {
   searchStructuredTextSegments,
   searchStructuredTypoTerms,
   searchStructuredValueSegments,
+  searchStructuredValueSummaries,
+  STRUCTURED_SUMMARY_KINDS,
+  STRUCTURED_SUMMARY_STATES,
 } from '../../../db/schema.ts';
-import type { CoreSearchStaffEntryWriteColumnsSchema } from '../../foundation/contracts.ts';
+import type { CoreSearchStaffEntryWriteColumnsSchema, CoreSearchVectorSegment } from '../../foundation/contracts.ts';
 import {
   coreSearchDocumentOccurrences,
   segmentCoreSearchFacetValues,
   segmentCoreSearchVector,
 } from '../../foundation/contracts.ts';
 import { CoreSearchProjectionInvalid } from '../../projection.ts';
-import { structuredNumberKey, structuredProductNumbers } from '../build.ts';
-import { coreSearchStableJson, coreSearchStructuredProfileFingerprint } from '../contracts.ts';
+import { isStructuredMemberLexeme, structuredNumberKey, structuredProductNumbers } from '../build.ts';
+import { compareCoreSearchText, coreSearchStableJson, coreSearchStructuredProfileFingerprint } from '../contracts.ts';
 import type {
   CoreSearchStructuredDocument,
   CoreSearchStructuredOccurrence,
@@ -38,6 +41,7 @@ import {
   structuredScopePrefix,
 } from '../model.ts';
 import type {
+  LexemePosition,
   LexemeVector,
   StructuredIndexDocument,
   StructuredIndexMember,
@@ -48,8 +52,12 @@ import { renderTsVector } from '../tsquery.ts';
 import {
   STRUCTURED_KEY_KIND_NUMBER,
   STRUCTURED_KEY_KIND_TERM,
+  STRUCTURED_VECTOR_FULL,
+  STRUCTURED_VECTOR_MEMBER,
+  STRUCTURED_VECTOR_SHORT,
   structuredIntegerArray,
   structuredNumberArrayLiteral,
+  structuredNumberSummaryKey,
   structuredScopeParam,
   structuredScopePredicate,
   structuredSqlList,
@@ -75,7 +83,11 @@ import type { StructuredSqlScope } from './candidates.ts';
  *   is in slot segments (`segmentCoreSearchFacetValues`) in `search_structured_value_segments`;
  * - every declared fact source is one occurrence row (`coreSearchDocumentOccurrences`), written
  *   with the entry, so evidence is decided over all of them;
- * - every code is one row with its logical slot in document order.
+ * - every code is one row with its logical slot in document order;
+ * - the member weight markers of the short vector are byte-bounded groups apart from its position
+ *   windows (`shortSegments`): they are presence summaries, not phrase positions;
+ * - every key carried by some path has a per-key summary (`entrySummaries`), the common values of
+ *   a uniform one in level-3 value segments under its summary key.
  * Members store their OWN values; the product values are stored once on the entry. A path carries
  * both, so the stored rows describe every path of the logical document exactly.
  *
@@ -117,19 +129,42 @@ export interface StructuredTypoTermRow {
   readonly termId: number;
 }
 
-/** `vector_kind` of a text segment: the document full vector, the document short vector, a member vector. */
-export const STRUCTURED_VECTOR_FULL = 1;
-export const STRUCTURED_VECTOR_SHORT = 2;
-export const STRUCTURED_VECTOR_MEMBER = 3;
 export type StructuredVectorKind =
   | typeof STRUCTURED_VECTOR_FULL
   | typeof STRUCTURED_VECTOR_MEMBER
   | typeof STRUCTURED_VECTOR_SHORT;
 
-/** `value_level` of a value segment: the product values, a member's own values. */
+/**
+ * `value_level` of a value segment: the product values, a member's own values, the common values of
+ * a uniform `terms` or `number` summary (keyed by its summary key).
+ */
 export const STRUCTURED_VALUES_PRODUCT = 1;
 export const STRUCTURED_VALUES_MEMBER = 2;
-export type StructuredValueLevel = typeof STRUCTURED_VALUES_MEMBER | typeof STRUCTURED_VALUES_PRODUCT;
+export const STRUCTURED_VALUES_UNIFORM = 3;
+export type StructuredValueLevel =
+  | typeof STRUCTURED_VALUES_MEMBER
+  | typeof STRUCTURED_VALUES_PRODUCT
+  | typeof STRUCTURED_VALUES_UNIFORM;
+
+export type StructuredSummaryKind = (typeof STRUCTURED_SUMMARY_KINDS)[number];
+export type StructuredSummaryState = (typeof STRUCTURED_SUMMARY_STATES)[number];
+
+/**
+ * One per-key value summary of an entry (`search_structured_value_summaries`): whether every path
+ * carries the same effective values of the key. `uniform` terms and number summaries hold their
+ * `valueCount` distinct common values as level-3 value segments under `key`; a uniform metric
+ * summary holds the common metric (null = unknown on every path). `varying` carries nothing.
+ */
+export interface StructuredSummaryRow {
+  readonly entryId: string;
+  /** The facet (`terms`), `structuredNumberSummaryKey` (`number`) or metric key (`metric`). */
+  readonly key: string;
+  readonly kind: StructuredSummaryKind;
+  /** Canonical decimal of a uniform metric; null otherwise. */
+  readonly metric: string | null;
+  readonly state: StructuredSummaryState;
+  readonly valueCount: number;
+}
 
 export interface StructuredEntryRow {
   readonly entryId: string;
@@ -248,6 +283,8 @@ export interface StructuredDocumentRows {
   readonly entry: StructuredEntryRow;
   readonly members: readonly StructuredMemberRow[];
   readonly occurrences: readonly StructuredOccurrenceRow[];
+  /** Every per-key summary of the entry; written before the value segments (level 3 references them). */
+  readonly summaries: readonly StructuredSummaryRow[];
   readonly textSegments: readonly StructuredTextSegmentRow[];
   readonly valueSegments: readonly StructuredValueSegmentRow[];
 }
@@ -414,8 +451,8 @@ export const structuredTypoTermsUpsertStatement = (
   sql`insert into ${searchStructuredTypoTerms} as t (tenant_id, scope_id, term_id, term, doc_frequency, delete_keys) select ${structuredTenantParam(scope)}, ${structuredScopeParam(scope)}, x.term_id, x.term, x.documents, x.delete_keys::bigint[] from unnest(${structuredIntegerArray(rows.map(({ termId }) => termId))}, ${structuredTextArray(rows.map(({ term }) => term))}, ${structuredIntegerArray(rows.map(({ documents }) => documents))}, ${structuredTextArray(rows.map(({ deleteKeys }) => structuredNumberArrayLiteral(deleteKeys)))}) x(term_id, term, documents, delete_keys) on conflict (tenant_id, scope_id, term) do update set doc_frequency = t.doc_frequency + excluded.doc_frequency returning t.term_id, t.term`;
 
 /**
- * Applies `diffTypoTerms` of a changed entry: every id in `added` gains one document, every id in
- * `removed` loses one. A term at zero stays; the lookup skips it and it goes with the scope.
+ * Applies the typo term changes of a changed entry: every id in `added` gains one document, every
+ * id in `removed` loses one. A term at zero stays; the lookup skips it and it goes with the scope.
  */
 export const structuredTypoFrequencyStatement = (
   scope: StructuredSqlScope,
@@ -528,6 +565,22 @@ export const structuredValueSegmentsInsertStatement = (
     ],
   )}) x(entry_id, value_level, member_ordinal, value_kind, facet_key, first_slot, key_ids, num_values, num_values_null)`;
 
+/** Inserts the value summaries of a batch; before their level-3 value segments, which reference them. */
+export const structuredValueSummariesInsertStatement = (
+  scope: StructuredSqlScope,
+  rows: readonly StructuredSummaryRow[],
+): SQL =>
+  sql`insert into ${searchStructuredValueSummaries} (entry_id, summary_kind, summary_key, tenant_id, scope_id, state, value_count, metric_value) select x.entry_id, x.summary_kind, x.summary_key, ${structuredTenantParam(scope)}, ${structuredScopeParam(scope)}, x.state, x.value_count, case when x.metric_null then null else x.metric_value::numeric end from unnest(${structuredSqlList(
+    [
+      uuidArray(rows.map(({ entryId }) => entryId)),
+      structuredTextArray(rows.map(({ kind }) => kind)),
+      structuredTextArray(rows.map(({ key }) => key)),
+      structuredTextArray(rows.map(({ state }) => state)),
+      structuredIntegerArray(rows.map(({ valueCount }) => valueCount)),
+      ...nullableTexts(rows.map(({ metric }) => metric)),
+    ],
+  )}) x(entry_id, summary_kind, summary_key, state, value_count, metric_value, metric_null)`;
+
 /** Inserts the occurrence rows of a batch. */
 export const structuredOccurrencesInsertStatement = (
   scope: StructuredSqlScope,
@@ -557,8 +610,8 @@ export const structuredOccurrencesInsertStatement = (
 
 /**
  * Removes the structured rows of one entry before an applied change replaces or deletes it; its
- * members, codes, segments and occurrences go with it. Returns `typo_term_ids` of the removed entry
- * for `diffTypoTerms`.
+ * members, codes, summaries, segments and occurrences go with it. Returns `typo_term_ids` of the
+ * removed entry, each of which loses one document.
  */
 export const structuredEntryDeleteStatement = (scope: StructuredSqlScope, entryId: string): SQL =>
   sql`delete from ${searchStructuredEntries} e where ${structuredScopePredicate(scope, 'e')} and e.entry_id = ${entryId}::uuid returning e.typo_term_ids`;
@@ -574,8 +627,11 @@ export interface StructuredDocumentRowsInput {
   readonly entryOrdinal: number | null;
   /** `structuredFacetUnitKey` to the id of the kind 3 key. */
   readonly numberKeyIds: ReadonlyMap<string, number>;
-  /** The profile of the scope; its roles in profile order name the role spans and occurrences. */
-  readonly profile: Pick<CoreSearchStructuredProfile, 'roles'>;
+  /**
+   * The profile of the scope: its roles in profile order name the role spans and occurrences, its
+   * metrics in profile order the metric summaries.
+   */
+  readonly profile: Pick<CoreSearchStructuredProfile, 'metrics' | 'roles'>;
   /** The structured content the document was built from: codes in document order and fact sources. */
   readonly structured: CoreSearchStructuredDocument;
   /** `structuredValueKey` to the id of the kind 2 key. */
@@ -660,6 +716,21 @@ const valueSegments = (
     })),
   );
 
+const segmentRows = (
+  entryId: string,
+  vectorKind: StructuredVectorKind,
+  memberOrdinal: number,
+  segments: readonly CoreSearchVectorSegment[],
+): readonly StructuredTextSegmentRow[] =>
+  segments.map((segment): StructuredTextSegmentRow => ({
+    basePosition: segment.base,
+    entryId,
+    memberOrdinal,
+    segmentOrdinal: segment.ordinal,
+    vector: segment.vector,
+    vectorKind,
+  }));
+
 /** The text segments of one logical vector. */
 const textSegments = (
   entryId: string,
@@ -668,17 +739,175 @@ const textSegments = (
   vector: LexemeVector,
 ): Result.Result<readonly StructuredTextSegmentRow[], CoreSearchProjectionInvalid> =>
   segmentCoreSearchVector(vector).pipe(
-    Result.map((segments) =>
-      segments.map((segment): StructuredTextSegmentRow => ({
-        basePosition: segment.base,
-        entryId,
-        memberOrdinal,
-        segmentOrdinal: segment.ordinal,
-        vector: segment.vector,
-        vectorKind,
-      })),
+    Result.map((segments) => segmentRows(entryId, vectorKind, memberOrdinal, segments)),
+  );
+
+type VectorEntry = readonly [string, readonly LexemePosition[]];
+
+/** Bytes of one lexeme with its positions as stored, counted as `segmentCoreSearchVector` counts them. */
+const entryBytes = ([lexeme, positions]: VectorEntry): number =>
+  utf8.encode(lexeme).length +
+  STRUCTURED_MAX_SCOPE_PREFIX_BYTES +
+  (positions.length === 0 ? 0 : POSITION_HEADER_BYTES + positions.length * POSITION_BYTES);
+
+/**
+ * The member weight markers of the short vector in byte-bounded groups, one segment each with
+ * base 0, so every marker keeps its logical position and weight. A marker is a weighted presence
+ * summary of member text, not a document phrase position: the groups are cut by bytes alone,
+ * independently of the overlapping position windows, and no phrase is ever evaluated across them.
+ */
+const markerGroups = (markers: readonly VectorEntry[], firstOrdinal: number): readonly CoreSearchVectorSegment[] => {
+  const groups: VectorEntry[][] = [];
+  let bytes = STRUCTURED_MAX_VECTOR_BYTES;
+  for (const marker of markers) {
+    const size = entryBytes(marker);
+    if (bytes + size > STRUCTURED_MAX_VECTOR_BYTES) {
+      groups.push([]);
+      bytes = 0;
+    }
+    groups.at(-1)?.push(marker);
+    bytes += size;
+  }
+  return groups.map((group, index) => ({ base: 0, ordinal: firstOrdinal + index, vector: new Map(group) }));
+};
+
+/**
+ * The segments of the logical short vector: its real document positions in the overlapping
+ * position windows (`segmentCoreSearchVector`), then its member weight markers in byte-bounded
+ * groups (`markerGroups`). Joining them gives back the logical short vector.
+ */
+const shortSegments = (
+  entryId: string,
+  vector: LexemeVector,
+): Result.Result<readonly StructuredTextSegmentRow[], CoreSearchProjectionInvalid> => {
+  const entries = [...vector];
+  const markers = entries.filter(([lexeme]) => isStructuredMemberLexeme(lexeme));
+  const real: LexemeVector = new Map(entries.filter(([lexeme]) => !isStructuredMemberLexeme(lexeme)));
+  return segmentCoreSearchVector(real).pipe(
+    Result.map((windows) =>
+      segmentRows(entryId, STRUCTURED_VECTOR_SHORT, DOCUMENT_ORDINAL, [
+        ...windows,
+        ...markerGroups(markers, windows.length),
+      ]),
     ),
   );
+};
+
+/* Per-key summaries ------------------------------------------------------------------------------ */
+
+interface EntrySummaries {
+  readonly summaries: readonly StructuredSummaryRow[];
+  /** The level-3 common values of the uniform `terms` and `number` summaries. */
+  readonly valueSegments: readonly StructuredValueSegmentRow[];
+}
+
+const [SUMMARY_TERMS, SUMMARY_NUMBER, SUMMARY_METRIC] = STRUCTURED_SUMMARY_KINDS;
+const [SUMMARY_UNIFORM, SUMMARY_VARYING] = STRUCTURED_SUMMARY_STATES;
+
+const unitOf = (key: string): string => key.slice(key.indexOf(STRUCTURED_KEY_SEPARATOR) + 1);
+
+/** The items of `items` by `keyOf`, each group in the order of `items`. */
+const groupedBy = <Item>(
+  items: readonly Item[],
+  keyOf: (item: Item) => string,
+): ReadonlyMap<string, readonly Item[]> => {
+  const groups = new Map<string, Item[]>();
+  for (const item of items) {
+    const key = keyOf(item);
+    groups.set(key, [...(groups.get(key) ?? []), item]);
+  }
+  return groups;
+};
+
+/** The one list every path carries, or undefined when two paths differ (a path without values included). */
+const commonList = (lists: readonly (readonly string[])[]): readonly string[] | undefined => {
+  const [first = [], ...rest] = lists;
+  const signature = coreSearchStableJson(first);
+  return rest.every((list) => coreSearchStableJson(list) === signature) ? first : undefined;
+};
+
+const sortedKeys = (maps: readonly ReadonlyMap<string, unknown>[]): readonly string[] =>
+  [...new Set(maps.flatMap((map) => [...map.keys()]))].toSorted(compareCoreSearchText);
+
+interface KeyedValues {
+  /** The stored summary key. */
+  readonly key: string;
+  readonly kind: typeof SUMMARY_NUMBER | typeof SUMMARY_TERMS;
+  /** The common values with their dictionary ids; null when the key varies. */
+  readonly values: readonly LevelValue[] | null;
+}
+
+const summaryOf = (entryId: string, { key, kind, values }: KeyedValues): StructuredSummaryRow =>
+  values === null
+    ? { entryId, key, kind, metric: null, state: SUMMARY_VARYING, valueCount: 0 }
+    : { entryId, key, kind, metric: null, state: SUMMARY_UNIFORM, valueCount: values.length };
+
+/**
+ * The per-key summaries of one entry from the EFFECTIVE values of every path (each real member
+ * with the product values it inherits, or the one virtual member). A term facet or numeric (facet,
+ * unit) no path carries has no summary; one every path carries with the same nonempty set of
+ * distinct canonical values is `uniform`, with those values as level-3 segments under its key; any
+ * difference, a path without values included, is `varying`. Every declared metric is `uniform`
+ * with the common metric of every path (null when unknown on every path) or `varying`; an unknown
+ * is never read as a value. A common value without a dictionary id fails.
+ */
+const entrySummaries = (
+  input: StructuredDocumentRowsInput,
+): Result.Result<EntrySummaries, CoreSearchProjectionInvalid> => {
+  const { entryId } = input;
+  const paths = input.document.members;
+  const termsByPath = paths.map((path) => groupedBy(path.valueKeys, facetOf));
+  const numbersByPath = paths.map((path) => groupedBy(path.numbers, ({ facetUnit }) => facetUnit));
+  const facets = sortedKeys(termsByPath);
+  const facetUnits = sortedKeys(numbersByPath);
+  // A key whose common values lack a dictionary id yields nothing, and the document fails below.
+  const terms = facets.flatMap((facet): KeyedValues[] => {
+    const common = commonList(termsByPath.map((pathTerms) => pathTerms.get(facet) ?? []));
+    if (common === undefined) {
+      return [{ key: facet, kind: SUMMARY_TERMS, values: null }];
+    }
+    const values = common.flatMap((valueKey) => {
+      const keyId = input.termKeyIds.get(valueKey);
+      return keyId === undefined ? [] : [{ facet, keyId, value: null }];
+    });
+    return values.length === common.length ? [{ key: facet, kind: SUMMARY_TERMS, values }] : [];
+  });
+  const numbers = facetUnits.flatMap((facetUnit): KeyedValues[] => {
+    const key = structuredNumberSummaryKey(facetOf(facetUnit), unitOf(facetUnit));
+    const keyId = input.numberKeyIds.get(facetUnit);
+    const common = commonList(numbersByPath.map((byKey) => (byKey.get(facetUnit) ?? []).map(({ value }) => value)));
+    if (common === undefined) {
+      return [{ key, kind: SUMMARY_NUMBER, values: null }];
+    }
+    return keyId === undefined
+      ? []
+      : [{ key, kind: SUMMARY_NUMBER, values: common.map((value) => ({ facet: key, keyId, value })) }];
+  });
+  const keyed = [...terms, ...numbers];
+  if (keyed.length !== facets.length + facetUnits.length) {
+    return Result.fail(invalid(MISSING_ID_REASON));
+  }
+  const metrics = input.profile.metrics.map((metric, index): StructuredSummaryRow => {
+    const [first = null, ...rest] = paths.map((path) => path.metrics[index] ?? null);
+    return rest.every((value) => value === first)
+      ? { entryId, key: metric, kind: SUMMARY_METRIC, metric: first, state: SUMMARY_UNIFORM, valueCount: 0 }
+      : { entryId, key: metric, kind: SUMMARY_METRIC, metric: null, state: SUMMARY_VARYING, valueCount: 0 };
+  });
+  return Result.succeed({
+    summaries: [...keyed.map((item) => summaryOf(entryId, item)), ...metrics],
+    valueSegments: keyed.flatMap(({ kind, values }) =>
+      values === null
+        ? []
+        : valueSegments(
+            entryId,
+            STRUCTURED_VALUES_UNIFORM,
+            DOCUMENT_ORDINAL,
+            kind === SUMMARY_TERMS ? STRUCTURED_KEY_KIND_TERM : STRUCTURED_KEY_KIND_NUMBER,
+            values,
+          ),
+    ),
+  });
+};
 
 const NO_SEGMENTS: Result.Result<readonly StructuredTextSegmentRow[], CoreSearchProjectionInvalid> = Result.succeed([]);
 
@@ -817,12 +1046,13 @@ const occurrenceRows = (
 
 /**
  * Every physical row of one logical index document: the entry (vectors inline or segmented,
- * product values inline or in value segments), each member with its own
- * values, the codes in document order, the text and value segments and the occurrence rows. Joining
- * the segments of a vector (`joinCoreSearchVectorSegments`) or of a facet (`joinCoreSearchSlots`)
- * gives back the logical vector or value sequence. A dictionary key without an id, a role span of
- * a role outside the profile, or a text that cannot be segmented is `CoreSearchProjectionInvalid`:
- * nothing is written for a document that is not fully described.
+ * product values inline or in value segments), each member with its own values, the codes in
+ * document order, the per-key summaries with the level-3 common values of the uniform ones, the
+ * text and value segments and the occurrence rows. Joining the segments of a vector
+ * (`joinCoreSearchVectorSegments`) or of a facet (`joinCoreSearchSlots`) gives back the logical
+ * vector or value sequence. A dictionary key without an id, a role span of a role outside the
+ * profile, or a text that cannot be segmented is `CoreSearchProjectionInvalid`: nothing is written
+ * for a document that is not fully described. Both writers persist exactly these rows.
  */
 export const structuredDocumentRows = (
   input: StructuredDocumentRowsInput,
@@ -848,11 +1078,12 @@ export const structuredDocumentRows = (
     const members = yield* Result.all(
       document.members.map((member) => memberRows(input, member, productNumberKeys, roles)),
     );
+    const summaries = yield* entrySummaries(input);
     const documentSegments = inlineText
       ? []
       : [
           ...(yield* textSegments(entryId, STRUCTURED_VECTOR_FULL, DOCUMENT_ORDINAL, document.full)),
-          ...(yield* textSegments(entryId, STRUCTURED_VECTOR_SHORT, DOCUMENT_ORDINAL, document.short)),
+          ...(yield* shortSegments(entryId, document.short)),
         ];
     const entryValueSegments = inlineValues
       ? []
@@ -896,8 +1127,13 @@ export const structuredDocumentRows = (
       },
       members: members.map(({ member }) => member),
       occurrences: occurrenceRows(entryId, structured, input.profile),
+      summaries: summaries.summaries,
       textSegments: [...documentSegments, ...members.flatMap((member) => member.textSegments)],
-      valueSegments: [...entryValueSegments, ...members.flatMap((member) => member.valueSegments)],
+      valueSegments: [
+        ...entryValueSegments,
+        ...members.flatMap((member) => member.valueSegments),
+        ...summaries.valueSegments,
+      ],
     };
     return rows;
   });
@@ -907,12 +1143,6 @@ export const structuredDocumentRows = (
 
 type StaffColumns = typeof CoreSearchStaffEntryWriteColumnsSchema.Type;
 type StaffHolder = NonNullable<StaffColumns['listAccess']['assigned']>;
-
-/** One typo term of a staff entry with its delete keys, as decimal texts (no JSON number loses a bigint). */
-export interface StructuredStaffTypoTerm {
-  readonly deleteKeys: readonly bigint[];
-  readonly term: string;
-}
 
 const holderJson = (holder: StaffHolder | undefined) =>
   holder === undefined
@@ -925,8 +1155,10 @@ const holderJson = (holder: StaffHolder | undefined) =>
 
 /**
  * The `p_entry` document of `core.search_structured_staff_write` for one upsert: the physical rows
- * of the entry (`structuredDocumentRows` without an entry ordinal), its visibility columns and its
- * typo terms with their delete keys, as JSON the routine reads with `jsonb_to_record`. Vectors are
+ * of the entry (`structuredDocumentRows` without an entry ordinal; `summaries` is always an array,
+ * empty when the entry has none), its visibility columns and its
+ * typo terms as bare `{term}` objects (the routine derives their delete keys on the trusted side,
+ * `core.search_structured_typo_index_keys`), as JSON the routine reads with `jsonb_to_record`. Vectors are
  * tsvector text (the full vector with the scope prefix), bigints and decimals are texts. The
  * fingerprint is the content the replay rule compares (`structuredFingerprint` of the rows is not
  * used: a staff ledger compares the whole logical write).
@@ -937,7 +1169,7 @@ export const structuredStaffEntryJson = (input: {
   readonly rows: StructuredDocumentRows;
   readonly scopeId: string;
   readonly sourceRevision?: string | undefined;
-  readonly typoTerms: readonly StructuredStaffTypoTerm[];
+  readonly typoTerms: readonly string[];
 }) => {
   const { columns, rows } = input;
   const prefix = structuredScopePrefix(input.scopeId);
@@ -956,7 +1188,6 @@ export const structuredStaffEntryJson = (input: {
     })),
     entrusted: holderJson(columns.listAccess.entrusted),
     has_member_text: entry.hasMemberText,
-    legal_entity_id: columns.legalEntityId ?? null,
     lex_full: vectorText(entry.lexFull, prefix),
     lex_short: vectorText(entry.lexShort),
     member_count: entry.memberCount,
@@ -1006,13 +1237,17 @@ export const structuredStaffEntryJson = (input: {
     })),
     source_revision: input.sourceRevision ?? null,
     structured_fingerprint: input.fingerprint,
+    summaries: rows.summaries.map((summary) => ({
+      key: summary.key,
+      kind: summary.kind,
+      metric: summary.metric,
+      state: summary.state,
+      value_count: summary.valueCount,
+    })),
     team_ids: columns.listAccess.teamIds,
     title_key: entry.titleKey,
     title_sort: entry.titleSort,
-    typo_terms: input.typoTerms.map(({ deleteKeys, term }) => ({
-      delete_keys: deleteKeys.map((key) => key.toString()),
-      term,
-    })),
+    typo_terms: input.typoTerms.map((term) => ({ term })),
     value_segments: rows.valueSegments.map((segment) => ({
       facet_key: segment.facetKey,
       first_slot: segment.firstSlot,

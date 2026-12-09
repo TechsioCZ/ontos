@@ -1,11 +1,9 @@
 import { CatalogRevisionNumberSchema } from '@app/catalog-selection-contracts/catalog-resource-reference';
 import {
-  CATALOG_SEARCH_MAX_CHILD_FACTS,
   CATALOG_SEARCH_PARSE_OPTIONS,
   CatalogSearchPublicUsesSchema,
 } from '@app/catalog-selection-contracts/catalog-search-member';
 import { sql } from 'drizzle-orm';
-import type { SQL } from 'drizzle-orm';
 import { DateTime, Effect, Option, Schema } from 'effect';
 
 import { AttributeDefinitionSchema, AttributeValueSchema } from '../../shared/domain/attribute-values.ts';
@@ -57,8 +55,6 @@ const packageLevel = 'PACKAGE_LEVEL';
 const selectableOption = 'SELECTABLE_OPTION';
 const unverified = 'UNVERIFIED';
 const verified = 'VERIFIED';
-const oversize = 'OVERSIZE';
-const maxRows = CATALOG_SEARCH_MAX_CHILD_FACTS;
 const removed = 'REMOVED';
 const draft = 'DRAFT';
 const retired = 'RETIRED';
@@ -68,12 +64,6 @@ const packageType = 'commerce.catalog.package-definition';
 
 const attributeDefinitionType = 'commerce.catalog.attribute-definition';
 const productUnitType = 'commerce.catalog.product-unit';
-
-const bound = (query: SQL) => sql`
-  select bounded.* from (
-    select family.*, row_number() over (partition by "tenantId", "productId") as family_row
-    from (${query}) family
-  ) bounded where bounded.family_row <= ${maxRows + 1}`;
 
 interface MemberPage {
   readonly asOf: DateTime.Utc;
@@ -97,7 +87,7 @@ export const catalogSearchMemberStatements = ({ asOf, locale, productIds, tenant
     select ${tenantId}::uuid, unnest(${sql.param(productIds)}::uuid[])
   )`;
   return {
-    allowances: bound(sql`
+    allowances: sql`
       select r.tenant_id as "tenantId", r.product_id as "productId",
         r.attribute_definition_id as "attributeDefinitionId", h.axis_revision as "axisRevision",
         h.definition_revision as "definitionRevision", h.allowance_revision as "allowanceRevision",
@@ -111,8 +101,8 @@ export const catalogSearchMemberStatements = ({ asOf, locale, productIds, tenant
       left join ${productVariantAxisAllowedValues} a
         on (a.tenant_id, a.product_id, a.attribute_definition_id, a.allowance_revision, a.axis_revision) =
            (h.tenant_id, h.product_id, h.attribute_definition_id, h.allowance_revision, h.axis_revision)
-      where ${page}`),
-    axes: bound(sql`
+      where ${page}`,
+    axes: sql`
       select r.tenant_id as "tenantId", r.product_id as "productId", r.ordinal,
         r.attribute_definition_id as "attributeDefinitionId", r.axis_revision as "axisRevision",
         dh.current_revision as "definitionHeadRevision", r.definition_revision as "definitionRevision",
@@ -171,14 +161,14 @@ export const catalogSearchMemberStatements = ({ asOf, locale, productIds, tenant
         on (app_revision.tenant_id, app_revision.product_id, app_revision.attribute_definition_id,
             app_revision.revision, app_revision.variant_level, app_revision.product_level) =
            (r.tenant_id, r.product_id, r.attribute_definition_id, app.current_revision, app.variant_level, app.product_level)
-      where ${page}`),
-    axisHeads: bound(sql`
+      where ${page}`,
+    axisHeads: sql`
       select distinct on (r.tenant_id, r.product_id) r.tenant_id as "tenantId", r.product_id as "productId",
         r.axis_revision as "axisRevision", r.attribute_definition_ids as "definitionIds",
         r.attribute_definition_revisions as "definitionRevisions"
       from ${productVariantAxisEvents} r where ${page}
-      order by r.tenant_id, r.product_id, r.axis_revision desc`),
-    localized: bound(sql`
+      order by r.tenant_id, r.product_id, r.axis_revision desc`,
+    localized: sql`
       select r.tenant_id as "tenantId", r.product_id as "productId", r.variant_id as "variantId",
         r.current_revision as revision, r.locale, r.name, r.description, r.state,
         (h.revision is not null and h.state = r.state and h.name is not distinct from r.name
@@ -187,8 +177,8 @@ export const catalogSearchMemberStatements = ({ asOf, locale, productIds, tenant
       left join ${variantLocalizedFactRevisions} h
         on (h.tenant_id, h.product_id, h.variant_id, h.locale, h.revision) =
            (r.tenant_id, r.product_id, r.variant_id, r.locale, r.current_revision)
-      where ${page} and ${liveVariant} and r.locale = ${locale}`),
-    packages: bound(sql`
+      where ${page} and ${liveVariant} and r.locale = ${locale}`,
+    packages: sql`
       with page_definitions as (
         select r.* from ${packageDefinitions} r where ${page} and ${liveVariant}
       ), ordered_history as (
@@ -231,8 +221,8 @@ export const catalogSearchMemberStatements = ({ asOf, locale, productIds, tenant
           and c.unit_resource_type = ${productUnitType}
       left join ${packageOptionRoleRevisions} o
         on (o.tenant_id, o.product_id, o.variant_id, o.package_definition_id, o.revision) =
-           (r.tenant_id, r.product_id, r.variant_id, r.package_definition_id, r.current_option_revision)`),
-    values: bound(sql`
+           (r.tenant_id, r.product_id, r.variant_id, r.package_definition_id, r.current_option_revision)`,
+    values: sql`
       select r.tenant_id as "tenantId", r.product_id as "productId", r.variant_id as "variantId",
         r.attribute_definition_id as "attributeDefinitionId", r.attribute_value_set_id as "attributeValueSetId",
         r.current_state as state, r.current_revision as revision,
@@ -265,8 +255,8 @@ export const catalogSearchMemberStatements = ({ asOf, locale, productIds, tenant
            (cv.tenant_id, cv.attribute_definition_id, cv.controlled_attribute_value_id, cv.current_revision,
             cv.lifecycle_state, cv.specialization, cv.name, cv.meaning)
            and cvh.effective_at <= ${at}
-      where ${page} and (r.variant_id is null or ${liveVariant})`),
-    variants: bound(sql`
+      where ${page} and (r.variant_id is null or ${liveVariant})`,
+    variants: sql`
       select r.tenant_id as "tenantId", r.product_id as "productId", r.variant_id as "variantId",
         r.current_revision as revision, r.lifecycle_state as lifecycle, p.lifecycle_state as "productLifecycle",
         r.combination_axis_revision as "axisRevision", r.combination_key as "combinationKey",
@@ -276,7 +266,7 @@ export const catalogSearchMemberStatements = ({ asOf, locale, productIds, tenant
       left join ${productVariantRevisions} h
         on (h.tenant_id, h.product_id, h.variant_id, h.revision) =
            (r.tenant_id, r.product_id, r.variant_id, r.current_revision)
-      where ${page} and r.lifecycle_state = ${active} and p.lifecycle_state = ${active}`),
+      where ${page} and r.lifecycle_state = ${active} and p.lifecycle_state = ${active}`,
   };
 };
 
@@ -700,12 +690,8 @@ export const assembleCatalogSearchMembers = (page: MemberPage, rows: CatalogSear
     ),
     variants: keyBy(recorded, (row) => row.productId),
   };
-  const groupedFamilies: readonly ReadonlyMap<string, readonly ProductKey[]>[] = Object.values(grouped);
   return {
     products: [...scope].map((productId) => {
-      if (groupedFamilies.some((family) => (family.get(productId)?.length ?? 0) > maxRows)) {
-        return { productId, status: oversize } as const;
-      }
       const basis = readAxes(
         grouped.axes.get(productId) ?? [],
         grouped.axisHeads.get(productId) ?? [],

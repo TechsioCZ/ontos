@@ -306,6 +306,8 @@ export type GuestCoverageSet = typeof GuestCoverageSetSchema.Type;
  */
 export const GuestCoverageLiveContextSchema = Schema.Struct({
   admittedAt: InstantSchema,
+  /** Catalog's verdict on one exact search basis stamp, observed with the classification fence. */
+  catalogSearchBasis: Schema.Struct({ stamp: StampSchema, verdict: Schema.Literals(['CURRENT', 'STALE']) }),
   channelRef: AssortmentOwnerResourceRefSchema,
   classificationBasis: StampSchema,
   commerceMarketRef: CoverageMarketRefSchema,
@@ -404,13 +406,14 @@ const membersAreProven = (
 /**
  * Temporal equivalence of a sealed set for one live Guest request.
  *
- * UNVERIFIABLE: nothing the owner sealed speaks for this request (guessed or altered seal, unsealed build,
+ * UNVERIFIABLE: nothing the owner sealed speaks for this request (guessed or altered seal, a Catalog verdict
+ * about another search basis than the sealed one, unsealed build,
  * another subject class, purpose, tenant, seller, storefront, channel or market, a default market selection
  * that now resolves elsewhere, an absent or different material basis, an instant before the set starts, or an instant the
  * fresh admission does not speak for). A rebuild of the same slice cannot change that.
  *
  * STALE: the set was issued for this request but no longer holds (the interval ended,
- * the policy epoch or the classification basis moved, or a served Product has no current
+ * the policy epoch, the Catalog search basis or the classification basis moved, or a served Product has no current
  * proof of its own in this set). The slice must be re-sealed.
  *
  * CURRENT: the set holds on the overlap of its interval and the fresh admission, and only that overlap is
@@ -434,6 +437,7 @@ export const checkCoverageEquivalence = (input: {
     !presentedMatchesRecord(input.presented, set) ||
     !appliesToLiveContext(set.applicability, live) ||
     live.sliceBasisKey !== set.sliceBasisKey ||
+    live.catalogSearchBasis.stamp !== set.catalogBasis ||
     !admissionCovers(live) ||
     DateTime.isLessThan(live.operationTime, set.validFrom)
   ) {
@@ -442,6 +446,7 @@ export const checkCoverageEquivalence = (input: {
   if (
     !isCoverageIntervalCurrent(set, live.operationTime) ||
     live.policyEpoch !== set.policyEpoch ||
+    live.catalogSearchBasis.verdict !== 'CURRENT' ||
     live.classificationBasis !== set.classificationBasis ||
     !membersAreProven(set, input.members, input.productRefs, live.operationTime)
   ) {

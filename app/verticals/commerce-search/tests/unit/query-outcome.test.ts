@@ -3,7 +3,7 @@ import { tokenizeLexicalText } from '@app/core-runtime/search/lexical/text';
 import { describe, expect, it } from 'effect-rstest';
 import { Effect, Schema } from 'effect';
 
-import { DiscoveryProductHitSchema } from '../../shared/domain/discovery-result.ts';
+import { DiscoveryProductHitSchema } from '@app/commerce-search-contracts/domain/discovery-result';
 import { QueryUnavailable, RestartRequired, mapDiscoveryOutcome } from '../../src/query/outcome.ts';
 import {
   DiscoveryIntentSchema,
@@ -55,7 +55,8 @@ describe('operation-specific strict intent decoding', () => {
         concurrency: 'unbounded',
       });
       expect(intents.map(({ purpose }) => purpose)).toEqual(['empty_query', 'empty_query', 'empty_query']);
-      expect((yield* decodeListing({ languageTag: request.languageTag })).purpose).toBe('empty_query');
+      // The published listing contract refuses a listing with neither a query nor a filter.
+      yield* expectInvalid({ languageTag: request.languageTag });
       expect((yield* decodeListing({ ...blank, filters: { attributes: [], categories: [] } })).purpose).toBe(
         'empty_query',
       );

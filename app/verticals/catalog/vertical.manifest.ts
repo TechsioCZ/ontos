@@ -78,10 +78,10 @@ export const catalogManifest: OntosModuleManifestInput = defineOntosModuleManife
      * OntOS Search adoption (F-3, F-4, F-8). Catalog records belong to their Tenant and no legal
      * entity, so the Catalog units are tenant-scoped (`legalEntityScope: 'forbidden'`) and their
      * entries name no legal entity.
-     * - Product and Product Category are indexed: their staff reads (product-detail,
-     *   product-category-history) are tenant-wide with no row selector, and every Action that
-     *   changes a Product's name, description or lifecycle, or a Category's name, place or
-     *   lifecycle, writes the entry in its own transaction (`src/persistence/catalog-staff-writes.ts`).
+     * - Product and Product Category are exact lookup only: their staff reads (product-detail,
+     *   product-category-history) are tenant-wide detail reads of one record, and the Catalog has no
+     *   governed LIST read of either, so no registration binds the list authority an entry would be
+     *   shown under (decision 2) and nothing writes a Catalog staff entry.
      * - Brand is exact-lookup only (brand-history): its reads require a company scope although a
      *   Brand belongs to no company, so every legal entity of the Tenant reads it and no entry can
      *   name the one company it belongs to.

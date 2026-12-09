@@ -80,8 +80,9 @@ export const makeTestOperationOwner = ({
   );
   // `base` is a decoded deployment contract, so its `publicSurface` carries the serialized `mcp`
   // contribution, which is not an authored `OntosMcpContributionInput`. These fixtures test Action
-  // mechanics, so the serialized contribution is dropped rather than re-authored.
-  const { mcp: _serializedMcp, ...baseSurface } = base.manifest.publicSurface;
+  // mechanics, so the serialized contribution is dropped rather than re-authored. Its staff search
+  // registrations are the projected deployment form, not the authored list read bindings, so they go too.
+  const { mcp: _serializedMcp, staffSearch: _serializedStaffSearch, ...baseSurface } = base.manifest.publicSurface;
   // Its `systemWorkloads` are the published keys, not authored registrations, so they are dropped the same way.
   const { systemWorkloads: _serializedSystemWorkloads, ...baseManifest } = base.manifest;
   const authored = {

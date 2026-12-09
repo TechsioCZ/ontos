@@ -15,7 +15,7 @@ import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/iso
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
 import { and, eq } from 'drizzle-orm';
 import { readMigrationFiles } from 'drizzle-orm/migrator';
-import { Effect, Layer, Schema } from 'effect';
+import { Deferred, Effect, Fiber, Layer, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
@@ -208,23 +208,11 @@ it.live(
           ownerRegistration: catalogRegistration,
         },
       );
-      const guestFenceInput = Schema.encodeSync(guestProductClassificationOperation.request)({
-        channel: 'B2C',
-        request: { operation: observeFence },
-        storefrontAppId,
-      });
       const buildRead = (correlationId: string) =>
         runtime.runRead({
           input: { _tag: observeFence },
           principal: buildPrincipal(correlationId),
           registration: discoveryClassificationsRead,
-          transport: { correlationId },
-        });
-      const guestRead = (correlationId: string, appId = assortment) =>
-        runtime.runRead({
-          input: guestFenceInput,
-          principal: clientPrincipal(appId, correlationId, true),
-          registration: guestProductClassificationRead,
           transport: { correlationId },
         });
       const [seededBasis] = yield* admin.unsafe<{
@@ -241,16 +229,25 @@ it.live(
         [tenantId],
       );
       expect(seededBasis).toBeDefined();
+      const expectedBasis = { ...seededBasis, locale: 'cs', schemaVersion: '1', tenantId };
+      const guestFenceInput = () =>
+        Schema.encodeSync(guestProductClassificationOperation.request)(
+          Schema.decodeUnknownSync(guestProductClassificationOperation.request)({
+            channel: 'B2C',
+            request: { expectedBasis, operation: observeFence },
+            storefrontAppId,
+          }),
+        );
+      const guestRead = (correlationId: string, appId = assortment) =>
+        runtime.runRead({
+          input: guestFenceInput(),
+          principal: clientPrincipal(appId, correlationId, true),
+          registration: guestProductClassificationRead,
+          transport: { correlationId },
+        });
       const currentnessRead = (correlationId: string) =>
         runtime.runRead({
-          input: {
-            expectedBasis: {
-              ...seededBasis,
-              locale: 'cs',
-              schemaVersion: '1',
-              tenantId,
-            },
-          },
+          input: { expectedBasis },
           principal: clientPrincipal('commerce-search', correlationId, false),
           registration: catalogSearchCurrentnessRead,
           transport: { correlationId },
@@ -277,8 +274,43 @@ it.live(
       const healthyGuest = yield* guestRead(yield* uuid);
       const healthyCurrentness = yield* currentnessRead(yield* uuid);
       expect({ healthyBuild }).toEqual({ healthyBuild: { _tag: 'FENCE_OBSERVED', classificationBasis: basis } });
-      expect(healthyGuest).toEqual({ classificationBasis: basis, operation: observeFence, status: 'OBSERVED' });
+      expect(healthyGuest).toEqual({
+        classificationBasis: basis,
+        operation: observeFence,
+        searchBasis: 'CURRENT',
+        status: 'OBSERVED',
+      });
       expect({ healthyCurrentness }).toEqual({ healthyCurrentness: { _tag: 'CURRENT' } });
+
+      // A Catalog writer holds the fence row of an uncommitted classification change. The live Guest fence takes
+      // no row lock, so it completes beside it and sees the last committed fence; the next read after the commit
+      // sees the new one.
+      const writerStarted = yield* Deferred.make<boolean>();
+      const writerRelease = yield* Deferred.make<boolean>();
+      const writer = yield* admin
+        .withTransaction(
+          Effect.gen(function* holdFence() {
+            yield* admin.unsafe(
+              'update catalog.product_category_hierarchy_revisions set assignment_revision = 2 where tenant_id = $1',
+              [tenantId],
+            );
+            yield* Deferred.succeed(writerStarted, true);
+            yield* Deferred.await(writerRelease);
+          }),
+        )
+        .pipe(Effect.forkScoped);
+      yield* Deferred.await(writerStarted);
+      // A locking read would wait for the writer, which is released only after this read: the test cannot pass.
+      const besideWriter = yield* guestRead(yield* uuid);
+      expect(besideWriter).toMatchObject({ classificationBasis: basis, status: 'OBSERVED' });
+      yield* Deferred.succeed(writerRelease, true);
+      yield* Fiber.join(writer);
+      const afterCommit = yield* guestRead(yield* uuid);
+      expect(afterCommit).toMatchObject({ classificationBasis: 'assignments:2;hierarchy:2', status: 'OBSERVED' });
+      yield* admin.unsafe(
+        'update catalog.product_category_hierarchy_revisions set assignment_revision = 1 where tenant_id = $1',
+        [tenantId],
+      );
 
       // Rename only in this isolated fixture. The actual SELECT now fails with undefined_table,
       // aborting the owner transaction while leaving a separate evidence transaction healthy.

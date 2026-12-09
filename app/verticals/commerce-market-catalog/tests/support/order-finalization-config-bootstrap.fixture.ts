@@ -1,4 +1,3 @@
-import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
 import { Reactivity } from 'effect/reactivity';
 import { PgClient } from '@effect/sql-pg';
 import { readFileSync, writeSync } from 'node:fs';
@@ -41,7 +40,6 @@ import {
 } from '../../api/auth/gateway-assertion-redemption.ts';
 import { ultramodernApiMarker, ultramodernDeliveryUnit } from '../../shared/ultramodern-build.ts';
 import { commerceMarketCatalogBackendRegistration } from '../../vertical.runtime-declaration.ts';
-import { marketsStaffIndexUnit } from '../../src/search/markets.staff-index.ts';
 import { createMarketAction } from '../../src/actions/create-market.action.ts';
 import { associateStorefrontAction } from '../../src/actions/associate-storefront.action.ts';
 import {
@@ -117,8 +115,6 @@ const main = Effect.scoped(
       ),
       Layer.provide(persistence),
       Layer.provide(ActionPrincipalVerifierLive),
-      // The Market actions write the staff search index in their own transaction.
-      Layer.provideMerge(CoreSearchStaffWritersLive(marketsStaffIndexUnit.writerModuleKey)),
     );
     const live = Layer.mergeAll(
       actions,

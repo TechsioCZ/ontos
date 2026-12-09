@@ -115,7 +115,9 @@ export {
   OutboxWorkerInfrastructureLive,
   startOutboxWorkerHost,
 } from './process.ts';
-export { OutboxRepositoryLive } from './repository.ts';
+export { OutboxRepositoryLive, OutboxWakeLive } from './repository.ts';
+export { OutboxWake } from './wake.ts';
+export type { OutboxWakeRequest, OutboxWakeService } from './wake.ts';
 export {
   makeOutboxWorkerLegalEntityScopeFanout,
   OutboxWorkerLegalEntityScopeError,

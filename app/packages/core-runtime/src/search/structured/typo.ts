@@ -41,12 +41,6 @@ export interface TypoTokenExpansion {
   readonly token: string;
 }
 
-/** Changes of one entry's typo terms; each side is distinct and keeps its input order. */
-export interface TypoFrequencyDiff<Key> {
-  readonly added: readonly Key[];
-  readonly removed: readonly Key[];
-}
-
 /** Separates the scope id from the delete string in the hashed key input. */
 const TYPO_KEY_SALT_SEPARATOR = '\u0000';
 
@@ -199,27 +193,25 @@ const compareTypoTerms = (left: TypoTerm, right: TypoTerm): number =>
   right.documentFrequency - left.documentFrequency ||
   compareCoreSearchText(left.term, right.term);
 
-/** A distinct lookup candidate, split into code points once for every token it is verified against. */
-interface TypoCandidateTerm extends TypoCandidate {
+/** A distinct dictionary term, split into code points once for every token it is verified against. */
+interface TypoVocabularyTerm {
   readonly points: readonly string[];
+  readonly term: string;
 }
 
-/**
- * The distinct candidates of one lookup, each with its largest reported frequency, by code point
- * length: a token is compared only with terms whose length is within its budget.
- */
-const candidatesByLength = (
-  candidates: readonly TypoCandidate[],
-): ReadonlyMap<number, readonly TypoCandidateTerm[]> => {
-  const frequencies = new Map<string, number>();
-  for (const { documentFrequency, term } of candidates) {
-    frequencies.set(term, Math.max(frequencies.get(term) ?? documentFrequency, documentFrequency));
-  }
-  const byLength = new Map<number, TypoCandidateTerm[]>();
-  for (const [term, documentFrequency] of frequencies) {
+/** A term verified for one token, before any frequency is known. */
+interface TypoMatch {
+  readonly distance: 1 | 2;
+  readonly term: string;
+}
+
+/** Distinct dictionary terms by code point length: a token is compared only with terms within its budget. */
+const termsByLength = (terms: Iterable<string>): ReadonlyMap<number, readonly TypoVocabularyTerm[]> => {
+  const byLength = new Map<number, TypoVocabularyTerm[]>();
+  for (const term of new Set(terms)) {
     const points = lexicalCodePoints(term);
     const sameLength = byLength.get(points.length) ?? [];
-    sameLength.push({ documentFrequency, points, term });
+    sameLength.push({ points, term });
     byLength.set(points.length, sameLength);
   }
   return byLength;
@@ -227,7 +219,7 @@ const candidatesByLength = (
 
 interface TypoVerification {
   readonly budget: TypoDeletions;
-  readonly candidates: ReadonlyMap<number, readonly TypoCandidateTerm[]>;
+  readonly candidates: ReadonlyMap<number, readonly TypoVocabularyTerm[]>;
   readonly exceptions: ReadonlySet<string>;
   readonly lexicon: MorphologyLexicon | undefined;
   readonly normalized: string;
@@ -235,13 +227,13 @@ interface TypoVerification {
 }
 
 /**
- * Every candidate within the budget of one token, with the candidate's frequency and not yet cut;
- * none when the token itself is a typo exception (a protected original). Otherwise a candidate at
- * distance 1 to the budget by exact optimal-string-alignment distance, not a typo exception
- * (a protected target), not a term an earlier mechanism already matches (with `prefix` on, a term
- * that starts with the token; with a `lexicon`, a term that shares an attested lexeme with it).
+ * Every dictionary term within the budget of one token, uncut and without a frequency; none when
+ * the token itself is a typo exception (a protected original). Otherwise a term at distance 1 to
+ * the budget by exact optimal-string-alignment distance, not a typo exception (a protected
+ * target), not a term an earlier mechanism already matches (with `prefix` on, a term that starts
+ * with the token; with a `lexicon`, a term that shares an attested lexeme with it).
  */
-const verifyTypoTerms = (input: TypoVerification): readonly TypoTerm[] => {
+const verifyTypoTerms = (input: TypoVerification): readonly TypoMatch[] => {
   const { budget, candidates, exceptions, lexicon, normalized, prefix } = input;
   // A protected original is never corrected, whatever budget the caller passes.
   if (exceptions.has(normalized)) {
@@ -251,14 +243,14 @@ const verifyTypoTerms = (input: TypoVerification): readonly TypoTerm[] => {
   const lexemes = new Set(lexicon?.lookup(normalized));
   const inflects = (term: string): boolean =>
     lexemes.size > 0 && lexicon !== undefined && lexicon.lookup(term).some((lexeme) => lexemes.has(lexeme));
-  const verified: TypoTerm[] = [];
+  const verified: TypoMatch[] = [];
   for (let length = points.length - budget; length <= points.length + budget; length += 1) {
     for (const candidate of candidates.get(length) ?? []) {
-      const { documentFrequency, term } = candidate;
+      const { term } = candidate;
       if (!exceptions.has(term) && !(prefix && term.startsWith(normalized))) {
         const distance = boundedCodePointEditDistance(points, candidate.points, budget);
         if ((distance === 1 || distance === 2) && !inflects(term)) {
-          verified.push({ distance, documentFrequency, term });
+          verified.push({ distance, term });
         }
       }
     }
@@ -267,42 +259,27 @@ const verifyTypoTerms = (input: TypoVerification): readonly TypoTerm[] => {
 };
 
 /**
- * The best K of verified terms: a term no counted document carries takes no place; then
- * distance ascending, document frequency descending, term in code point order.
+ * The best K of the verified terms of one token: a term no counted document carries (absent from
+ * `frequencies`, or zero) takes no place; then distance ascending, document frequency descending,
+ * term in code point order.
  */
-const rankTypoTerms = (terms: readonly TypoTerm[]): readonly TypoTerm[] =>
-  terms
-    .filter(({ documentFrequency }) => documentFrequency > 0)
+const rankTypoTerms = (matches: readonly TypoMatch[], frequencies: ReadonlyMap<string, number>): readonly TypoTerm[] =>
+  matches
+    .flatMap(({ distance, term }): TypoTerm[] => {
+      const documentFrequency = frequencies.get(term) ?? 0;
+      return documentFrequency > 0 ? [{ distance, documentFrequency, term }] : [];
+    })
     .toSorted(compareTypoTerms)
     .slice(0, STRUCTURED_TYPO_TERMS_PER_TOKEN);
 
-/**
- * Verifies lookup candidates against one query token and keeps the best K: distance ascending,
- * document frequency descending, term in code point order. A token that is itself a typo exception
- * has no terms. A term is kept only when its distance is between 1 and the budget, it is live in
- * the slice and it is not a typo exception. A term an
- * earlier mechanism already matches takes no place among the K: with `prefix` on, a term that
- * starts with the token; with a `lexicon`, a term that shares an attested lexeme with the token.
- */
-export const selectTypoTerms = (input: {
-  readonly budget: TypoDeletions;
-  readonly candidates: readonly TypoCandidate[];
-  readonly exceptions: ReadonlySet<string>;
-  /** The morphology lexicon when the policy enables morphology, else absent. */
-  readonly lexicon?: MorphologyLexicon | undefined;
-  readonly normalized: string;
-  readonly prefix: boolean;
-}): readonly TypoTerm[] =>
-  rankTypoTerms(
-    verifyTypoTerms({ ...input, candidates: candidatesByLength(input.candidates), lexicon: input.lexicon }),
-  );
-
-/** One lookup of every probe key, called on its own source so that the source keeps its receiver. */
-const lookupTypoCandidates = (
-  typo: TypoCandidateSource,
-  keys: readonly bigint[],
-): Effect.Effect<readonly TypoCandidate[], CoreSearchProjectionUnavailableError> =>
-  typo.mode === 'public' ? typo.source.lookup(keys) : typo.source.lookupVisible(keys);
+/** The largest reported frequency of each distinct term. */
+const frequenciesOf = (candidates: readonly TypoCandidate[]): ReadonlyMap<string, number> => {
+  const frequencies = new Map<string, number>();
+  for (const { documentFrequency, term } of candidates) {
+    frequencies.set(term, Math.max(frequencies.get(term) ?? documentFrequency, documentFrequency));
+  }
+  return frequencies;
+};
 
 interface TypoProbe {
   readonly budget: 1 | 2;
@@ -340,13 +317,13 @@ const typoBudgets = (
   return budgets;
 };
 
-/** The verified terms of every probing token, uncut. */
+/** The verified terms of every probing token over the discovered dictionary terms, uncut. */
 const verifyProbes = (
   probes: ReadonlyMap<string, TypoProbe>,
-  candidates: readonly TypoCandidate[],
+  terms: Iterable<string>,
   context: Pick<TypoVerification, 'exceptions' | 'lexicon' | 'prefix'>,
-): ReadonlyMap<string, readonly TypoTerm[]> => {
-  const byLength = candidatesByLength(candidates);
+): ReadonlyMap<string, readonly TypoMatch[]> => {
+  const byLength = termsByLength(terms);
   return new Map(
     [...probes].map(([normalized, { budget }]) => [
       normalized,
@@ -355,26 +332,60 @@ const verifyProbes = (
   );
 };
 
+/** The verified terms of every probing token and the frequencies they are ranked on. */
+interface TypoDiscovery {
+  readonly frequencies: ReadonlyMap<string, number>;
+  readonly verified: ReadonlyMap<string, readonly TypoMatch[]>;
+}
+
 /**
- * Typo terms of the original query tokens with one lookup for all of them. A token without a typo
- * budget (too short, not letters only, an exception, typo disabled) is absent from the result. A
- * budgeted token that does not probe has no terms and is never verified against candidates: one
- * too long to reach a vocabulary term or one after the first eight that probe. The lookup is
- * skipped when no token probes. `lexicon` is the morphology lexicon of the query, absent when
- * morphology does not apply; it is used only when the policy enables morphology.
+ * Discovery, verification and frequency of one read. A public slice's one lookup reports each
+ * term with its slice frequency. A staff corpus first discovers the dictionary terms the keys
+ * reach, without a frequency; every reached term is verified for every probing token; only the
+ * distinct union of the verified terms is counted over the caller-visible population, and nothing
+ * is counted when no term survives. A term verification rejects (exact, prefix, protected or
+ * inflected) never reaches the visible frequency.
+ */
+const discoverTypoTerms = Effect.fn('CoreSearch.structured.discoverTypoTerms')(function* discoverTypoTerms(
+  typo: TypoCandidateSource,
+  probes: ReadonlyMap<string, TypoProbe>,
+  context: Pick<TypoVerification, 'exceptions' | 'lexicon' | 'prefix'>,
+): Effect.fn.Return<TypoDiscovery, CoreSearchProjectionUnavailableError> {
+  const keys = [...new Set([...probes.values()].flatMap((probe) => probe.keys))];
+  if (keys.length === 0) {
+    return { frequencies: new Map(), verified: new Map() };
+  }
+  if (typo.mode === 'public') {
+    const frequencies = frequenciesOf(yield* typo.source.lookup(keys));
+    return { frequencies, verified: verifyProbes(probes, frequencies.keys(), context) };
+  }
+  const verified = verifyProbes(probes, yield* typo.source.lookupTerms(keys), context);
+  const survivors = [...new Set([...verified.values()].flatMap((matches) => matches.map(({ term }) => term)))].toSorted(
+    compareCoreSearchText,
+  );
+  const counted = survivors.length === 0 ? [] : yield* typo.source.countVisible(survivors);
+  return { frequencies: frequenciesOf(counted), verified };
+});
+
+/**
+ * Typo terms of the original query tokens with one discovery for all of them. A token without a
+ * typo budget (too short, not letters only, an exception, typo disabled) is absent from the result.
+ * A budgeted token that does not probe has no terms and is never verified against candidates: one
+ * too long to reach a vocabulary term or one after the first eight that probe. Nothing is looked up
+ * when no token probes. `lexicon` is the morphology lexicon of the query, absent when morphology
+ * does not apply; it is used only when the policy enables morphology.
  *
- * Every candidate is verified by exact distance before anything is cut; protected originals (an
- * exception has no budget) and protected targets (an exception is never a term) take no place.
- * The K cut ranks on the frequencies the one lookup reports: the slice frequencies of a public
- * slice, the caller-visible counts of a staff corpus, whose lookup runs whenever a token probes,
- * whatever its dictionary holds.
+ * Every candidate is verified by exact distance before anything is counted or cut; protected
+ * originals (an exception has no budget) and protected targets (an exception is never a term) take
+ * no place. The K cut ranks on the slice frequencies of a public slice, and on the caller-visible
+ * counts of the verified terms of a staff corpus (`discoverTypoTerms`).
  */
 export const expandTypoTokens = Effect.fn('CoreSearch.structured.expandTypoTokens')(function* expandTypoTokens(input: {
   readonly exceptions: ReadonlySet<string>;
   readonly lexicon?: MorphologyLexicon | undefined;
   readonly policy: LexicalPolicy;
   readonly scopeId: string;
-  /** The public slice dictionary, or for a staff read only the caller-visible lookup. */
+  /** The public slice dictionary, or for a staff read the term discovery and the caller-visible count. */
   readonly source: TypoCandidateSource;
   readonly tokens: readonly LexicalToken[];
 }) {
@@ -382,30 +393,16 @@ export const expandTypoTokens = Effect.fn('CoreSearch.structured.expandTypoToken
   const lexicon = policy.morphology.kind === 'enabled' ? input.lexicon : undefined;
   const budgets = typoBudgets(tokens, policy, exceptions);
   const probes = typoProbes(scopeId, budgets);
-  const keys = new Set([...probes.values()].flatMap((probe) => probe.keys));
-  const candidates = keys.size === 0 ? [] : yield* lookupTypoCandidates(source, [...keys]);
-  const verified = verifyProbes(probes, candidates, { exceptions, lexicon, prefix: policy.prefix });
+  const { frequencies, verified } = yield* discoverTypoTerms(source, probes, {
+    exceptions,
+    lexicon,
+    prefix: policy.prefix,
+  });
   return [...budgets.keys()].map((normalized): TypoTokenExpansion => ({
-    terms: rankTypoTerms(verified.get(normalized) ?? []),
+    terms: rankTypoTerms(verified.get(normalized) ?? [], frequencies),
     token: normalized,
   }));
 });
-
-/**
- * Frequency maintenance of a changed entry: every key in `added` gains one document, every key in
- * `removed` loses one. Works on terms and on stored term ids alike.
- */
-export const diffTypoTerms = <Key extends number | string>(
-  previous: readonly Key[],
-  next: readonly Key[],
-): TypoFrequencyDiff<Key> => {
-  const before = new Set(previous);
-  const after = new Set(next);
-  return {
-    added: [...after].filter((key) => !before.has(key)),
-    removed: [...before].filter((key) => !after.has(key)),
-  };
-};
 
 /** Document frequency gained by each term over the documents of one staged page. */
 export const countTypoTerms = (documents: readonly (readonly string[])[]): ReadonlyMap<string, number> => {

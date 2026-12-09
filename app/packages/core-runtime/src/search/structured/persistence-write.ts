@@ -18,12 +18,15 @@ import type { OperationalScope } from '../../operations/context.ts';
 import {
   CoreSearchStaffEntryWriteSchema,
   CoreSearchStaffEpochCommandSchema,
+  coreSearchStaffRegistrationFingerprint,
+  coreSearchStaffUnitKey,
   CoreSearchStaffWriters,
 } from '../foundation/contracts.ts';
 import type {
   CoreSearchStaffEntryWrite,
   CoreSearchStaffEpochState,
   CoreSearchStaffUnit,
+  CoreSearchStaffUnitRegistration,
   CoreSearchStaffWriteFailure,
   CoreSearchStaffWriteResult,
   CoreSearchStaffWritersService,
@@ -67,6 +70,7 @@ import {
   structuredRetireScopeStatement,
   structuredRetireStaffEpochsStatement,
   structuredRetireTableStatement,
+  structuredStaffRetirableScopesStatement,
 } from './sql/retire.ts';
 import {
   structuredAllocateEntryOrdinalsStatement,
@@ -87,6 +91,7 @@ import {
   structuredTypoTermsUpsertStatement,
   structuredUnitPredicate,
   structuredValueSegmentsInsertStatement,
+  structuredValueSummariesInsertStatement,
 } from './sql/write.ts';
 import type { StructuredDocumentRows, StructuredPublicEntryRow, StructuredUnitColumns } from './sql/write.ts';
 import { countTypoTerms, typoIndexKeys } from './typo.ts';
@@ -406,6 +411,12 @@ export const stageStructuredPage = Effect.fn('CoreSearchStructuredPersistence.st
     rows.flatMap((row) => row.textSegments),
     (segments) => structuredTextSegmentsInsertStatement(scope, segments),
   );
+  // Level-3 value segments reference their summary, so summaries go first.
+  yield* insertRows(
+    transaction,
+    rows.flatMap((row) => row.summaries),
+    (summaries) => structuredValueSummariesInsertStatement(scope, summaries),
+  );
   yield* insertRows(
     transaction,
     rows.flatMap((row) => row.valueSegments),
@@ -645,12 +656,27 @@ export const retireStructuredGenerations = Effect.fn('CoreSearchStructuredPersis
  * One bounded retirement batch of a staff corpus scope: deletes at most `maxRows` version ledger
  * rows (each with the entry and child rows of its epoch) of epochs that are neither serving nor
  * building. The staff routines never delete an abandoned or replaced epoch; readers filter on the
- * serving epoch, so this is storage work only. Returns the rows deleted; fewer than `maxRows`
- * means nothing retirable is left.
+ * serving epoch, so this is storage work only. Returns the ledger rows deleted; fewer than
+ * `maxRows` means nothing retirable is left.
  */
 export const retireStaffEpochs = Effect.fn('CoreSearchStructuredPersistence.retireStaffEpochs')(
   function* retireStaffEpochs(transaction: CoreTransaction, scope: StructuredSqlScope, maxRows: number) {
     return yield* deletedBy(transaction, structuredRetireStaffEpochsStatement(scope, maxRows));
+  },
+);
+
+const decodeScopeIdRows = structuredRowsDecoder(Schema.Struct({ scope_id: CoreSearchStructuredScopeIdSchema }));
+
+/**
+ * The staff corpus scopes of the tenant that still hold a dead epoch: the cleanup an interrupted
+ * or never-woken retirement left pending, rediscovered from the ledger itself.
+ */
+export const staffRetirableScopes = Effect.fn('CoreSearchStructuredPersistence.staffRetirableScopes')(
+  function* staffRetirableScopes(transaction: CoreTransaction, tenantId: string) {
+    const rows = yield* executeStructured(transaction, structuredStaffRetirableScopesStatement(tenantId)).pipe(
+      Effect.flatMap(decodeScopeIdRows),
+    );
+    return rows.map(({ scope_id: scopeId }) => scopeId);
   },
 );
 
@@ -664,6 +690,7 @@ const TENANT_PARAMETER = { source: 'tenantId', type: 'uuid' } as const;
 const BIGINT_PARAMETER = { source: 'input', type: 'bigint' } as const;
 const TEXT_PARAMETER = { source: 'input', type: 'text' } as const;
 const NULLABLE_BIGINT_PARAMETER = { nullable: true, source: 'input', type: 'bigint' } as const;
+const NULLABLE_UUID_PARAMETER = { nullable: true, source: 'input', type: 'uuid' } as const;
 /** A unit's serving epoch as the Core driver decodes the `bigint` column: `0n` until the first flip. */
 const ServingEpochColumnSchema = Schema.BigInt.check(Schema.isGreaterThanOrEqualToBigInt(0n));
 /**
@@ -711,11 +738,12 @@ const staffPrepareRoutine = defineScopedRoutine({
     TEXT_PARAMETER,
     TEXT_PARAMETER,
     TEXT_PARAMETER,
+    TEXT_PARAMETER,
     NULLABLE_BIGINT_PARAMETER,
     TEXT_PARAMETER,
     BIGINT_PARAMETER,
     { nullable: true, source: 'input', type: 'text' },
-    { nullable: true, source: 'input', type: 'uuid' },
+    NULLABLE_UUID_PARAMETER,
   ] as const,
   resultSchema: Schema.Struct({ takes_write: Schema.Boolean }),
   routineKey: 'core.search-structured.staff-prepare',
@@ -731,9 +759,11 @@ const staffWriteRoutine = defineScopedRoutine({
     TEXT_PARAMETER,
     TEXT_PARAMETER,
     TEXT_PARAMETER,
+    TEXT_PARAMETER,
     NULLABLE_BIGINT_PARAMETER,
     TEXT_PARAMETER,
     BIGINT_PARAMETER,
+    NULLABLE_UUID_PARAMETER,
     { nullable: true, source: 'input', type: 'jsonb' },
   ] as const,
   resultSchema: Schema.Struct({ applied: Schema.Boolean }),
@@ -747,6 +777,7 @@ const staffChangeEpochRoutine = defineScopedRoutine({
   parameters: [
     TENANT_PARAMETER,
     BIGINT_PARAMETER,
+    TEXT_PARAMETER,
     TEXT_PARAMETER,
     TEXT_PARAMETER,
     TEXT_PARAMETER,
@@ -767,14 +798,14 @@ export const CORE_SEARCH_STAFF_NOT_PROVISIONED_SQLSTATE = 'P7S01';
 
 /**
  * The staff corpus scope of a writer (`core.search_structured_staff_scope`): the scope of the
- * writer's provisioned units under the expected profile, resolved by a definer routine with the
- * admission of every staff routine, so a dedicated owner login reads no Core table. No row: Core
- * has not provisioned the writer's units in a corpus of that profile.
+ * writer's provisioned units in the named corpus generation under the expected profile, resolved
+ * by a definer routine with the admission of every staff routine, so a dedicated owner login reads
+ * no Core table. No row: Core has not provisioned the writer's units in that generation and profile.
  */
 const staffScopeRoutine = defineScopedRoutine({
   name: 'search_structured_staff_scope',
   ownerModuleKey: STAFF_OWNER_MODULE,
-  parameters: [TENANT_PARAMETER, TEXT_PARAMETER, TEXT_PARAMETER] as const,
+  parameters: [TENANT_PARAMETER, TEXT_PARAMETER, TEXT_PARAMETER, TEXT_PARAMETER] as const,
   resultSchema: Schema.Struct({ scope_id: Schema.BigInt.check(Schema.isGreaterThanBigInt(0n)) }),
   routineKey: 'core.search-structured.staff-scope',
   schema: STAFF_ROUTINE_SCHEMA,
@@ -848,11 +879,20 @@ export type CoreSearchStaffWriterExecutor = Pick<ScopedTransactionExecutor, 'inv
 
 /**
  * The one trusted staff corpus deployment a writer addresses: one (tenant, staff corpus scope,
- * generation, profile, writer). Composition binds it; no owner record or request names it.
+ * generation, profile, writer) and the registrations the writer was deployed with. Composition
+ * binds it; no owner record or request names it.
  */
 export interface CoreSearchStaffWriterDeployment {
   /** The neutral OntOS Search profile the scope is pinned to; the preflight verifies the pin. */
   readonly binding: CoreSearchStructuredBinding;
+  /**
+   * The registration fingerprint (`coreSearchStaffRegistrationFingerprint` under the binding's
+   * profile) of every unit the writer is deployed for, by `coreSearchStaffUnitKey`: the mapping,
+   * company scope and LIST authority its entries are built under. Every routine compares it with
+   * the locked unit row before anything is read or written, so an entry built under another
+   * registration never reaches a unit; a unit without one is `CoreSearchStaffNotProvisioned`.
+   */
+  readonly registrationFingerprints: ReadonlyMap<string, string>;
   /** The staff corpus scope (one generation) of the deployment. */
   readonly scopeId: typeof CoreSearchStructuredScopeIdSchema.Type;
   /** The one writer module key composition binds this writer to; no payload can name another. */
@@ -933,6 +973,15 @@ const staffKeyRequests = (structured: CoreSearchStructuredDocument) => {
 const writeUnit = (write: CoreSearchStaffEntryWrite): StaffUnit =>
   write.kind === 'upsert' ? write.columns.unit : write.unit;
 
+/**
+ * The company a write attributes its resource to (`p_legal_entity_id`; null: the tenant), sent to
+ * the preparation and the write alike: the upsert's legal entity. The tombstone schema carries no
+ * attribution, so a tombstone attributes its resource to the tenant. The routines check it against
+ * the stored owner of every target before any version.
+ */
+const writeAttribution = (write: CoreSearchStaffEntryWrite): string | undefined =>
+  write.kind === 'upsert' ? write.columns.legalEntityId : undefined;
+
 /** The replay fingerprint of an upsert: the digest of the whole logical write without `rebuildEpoch`. */
 const upsertFingerprint = (write: StaffUpsert): string => coreSearchStableDigest(Struct.omit(write, ['rebuildEpoch']));
 
@@ -941,7 +990,7 @@ const staffWriter = (
   environment: CoreSearchStructuredEnvironment,
   input: CoreSearchStaffWriterInput,
 ): CoreSearchStaffWriterService => {
-  const { binding, executor, scopeId, writerModuleKey } = input;
+  const { binding, executor, registrationFingerprints, scopeId, writerModuleKey } = input;
   const { profile } = binding;
 
   const invoke = <
@@ -955,15 +1004,27 @@ const staffWriter = (
 
   /**
    * The caller's scope is exactly the transaction's (tenant and legal entity, an absent legal
-   * entity on either side included), and the unit names the bound writer: both before any call.
+   * entity on either side included), the unit names the bound writer and the writer is deployed
+   * with a registration of the unit: all before any call. The registration fingerprint goes to
+   * every routine, which compares it with the locked unit.
    */
-  const admit = (unit: StaffUnit, scope: OperationalScope) => {
+  const admit = (
+    unit: StaffUnit,
+    scope: OperationalScope,
+  ): Result.Result<
+    { readonly registrationFingerprint: string; readonly unit: StaffUnit },
+    CoreSearchProjectionInvalid | CoreSearchStaffNotProvisioned
+  > => {
     if (scope.tenantId !== executor.scope.tenantId || scope.legalEntityId !== executor.scope.legalEntityId) {
       return Result.fail(structuredInvalid(STAFF_OUTSIDE_TRANSACTION));
     }
-    return unit.writerModuleKey === writerModuleKey
-      ? Result.succeed(unit)
-      : Result.fail(structuredInvalid('Core Search staff unit belongs to another writer'));
+    if (unit.writerModuleKey !== writerModuleKey) {
+      return Result.fail(structuredInvalid('Core Search staff unit belongs to another writer'));
+    }
+    const registrationFingerprint = registrationFingerprints.get(coreSearchStaffUnitKey(unit));
+    return registrationFingerprint === undefined
+      ? Result.fail(notProvisioned(unit))
+      : Result.succeed({ registrationFingerprint, unit });
   };
 
   /**
@@ -1027,7 +1088,7 @@ const staffWriter = (
       rows,
       scopeId,
       sourceRevision: write.sourceRevision,
-      typoTerms: index.typoTerms.map((term) => ({ deleteKeys: typoIndexKeys(scopeId, term), term })),
+      typoTerms: index.typoTerms,
     });
   });
 
@@ -1036,16 +1097,12 @@ const staffWriter = (
       const decoded = yield* Effect.fromResult(
         decodeStaffWrite(writeInput).pipe(Result.mapError(() => structuredInvalid(STAFF_INVALID_WRITE))),
       );
-      const unit = yield* Effect.fromResult(admit(writeUnit(decoded), scope));
+      const { registrationFingerprint, unit } = yield* Effect.fromResult(admit(writeUnit(decoded), scope));
       const upsert = decoded.kind === 'upsert' ? decoded : undefined;
-      // Under a company scope an upsert names that company or no company; its unit's company scope
-      // is judged by the routine on the locked unit row.
-      if (
-        upsert !== undefined &&
-        scope.legalEntityId !== undefined &&
-        upsert.columns.legalEntityId !== undefined &&
-        upsert.columns.legalEntityId !== scope.legalEntityId
-      ) {
+      const attribution = writeAttribution(decoded) ?? null;
+      // Under a company scope a write names that company or no company; its unit's company scope
+      // and the stored owner of every target are judged by the routine on the locked rows.
+      if (scope.legalEntityId !== undefined && attribution !== null && attribution !== scope.legalEntityId) {
         return yield* structuredInvalid(STAFF_OUTSIDE_LEGAL_ENTITY);
       }
       const fingerprint = upsert === undefined ? null : upsertFingerprint(upsert);
@@ -1056,12 +1113,13 @@ const staffWriter = (
         unit.moduleId,
         unit.resourceType,
         unit.writerModuleKey,
+        registrationFingerprint,
         binding.fingerprint,
         rebuildEpoch,
         decoded.resourceId,
         decoded.version,
         fingerprint,
-        upsert?.columns.legalEntityId ?? null,
+        attribution,
       ]).pipe(Effect.flatMap((rows) => Effect.fromResult(singleRow(rows))));
       if (!prepared.takes_write) {
         const skipped: CoreSearchStaffWriteResult = { applied: false };
@@ -1073,9 +1131,11 @@ const staffWriter = (
         unit.moduleId,
         unit.resourceType,
         unit.writerModuleKey,
+        registrationFingerprint,
         rebuildEpoch,
         decoded.resourceId,
         decoded.version,
+        attribution,
         entry,
       ]);
       const result: CoreSearchStaffWriteResult = { applied: results.some(({ applied }) => applied) };
@@ -1090,7 +1150,7 @@ const staffWriter = (
           Result.mapError(() => structuredInvalid('Core Search staff epoch command is invalid')),
         ),
       );
-      const unit = yield* Effect.fromResult(admit(command.unit, scope));
+      const { registrationFingerprint, unit } = yield* Effect.fromResult(admit(command.unit, scope));
       // An epoch change affects every legal entity of the unit.
       if (scope.legalEntityId !== undefined) {
         return yield* structuredInvalid('Core Search staff epoch change requires a tenant-wide scope');
@@ -1100,6 +1160,7 @@ const staffWriter = (
         unit.moduleId,
         unit.resourceType,
         unit.writerModuleKey,
+        registrationFingerprint,
         command.kind,
         command.kind === 'flip' ? command.nextEpoch : null,
         command.kind === 'flip' ? command.expectedEpoch : null,
@@ -1134,8 +1195,8 @@ const staffWriter = (
  *   only). A tombstone stores no entry and removes the live one in the same commit as the owner's
  *   change.
  * - `begin` and `flip` go through `core.search_structured_staff_change_epoch` on the bound scope
- *   only (compare-and-set for `flip`); abandoned and replaced epochs are retired later
- *   (`retireStaffEpochs`).
+ *   only (compare-and-set for `flip`); abandoned and replaced epochs are retired later by Core
+ *   maintenance (`CoreSearchStaffEpochRetirement`), never in the owner's transaction.
  *
  * A refusal of a routine is `CoreSearchProjectionInvalid`; any other failure is
  * `CoreSearchProjectionUnavailable`.
@@ -1151,22 +1212,22 @@ export const makeCoreSearchStaffWriter = Effect.fn('CoreSearchStaffWriter.make')
 const decodeStaffScopeId = Schema.decodeUnknownEffect(CoreSearchStructuredScopeIdSchema);
 
 /**
- * The staff corpus scope of the transaction's tenant for one writer: the binding of
- * `ontosSearchCorpusDeployment` and the scope Core provisioned the writer's units in under that
- * binding's profile, resolved by `core.search_structured_staff_scope` in the owner's transaction
- * (the owner's login reads no Core table). No such scope is `CoreSearchStaffNotProvisioned`: Core
- * provisions it when the contributing module is activated, never here. Two scopes under one
- * profile are an unavailable store.
+ * The staff corpus scope of the transaction's tenant for one writer: the binding and corpus
+ * generation of `ontosSearchCorpusDeployment` and the scope Core provisioned the writer's units in
+ * in that generation under that binding's profile, resolved by `core.search_structured_staff_scope`
+ * in the owner's transaction (the owner's login reads no Core table). No such scope is
+ * `CoreSearchStaffNotProvisioned`: Core provisions it when the contributing module is activated,
+ * never here. Two scopes of one generation and profile are an unavailable store.
  */
 const staffCorpusScope = Effect.fn('CoreSearchStaffWriters.corpusScope')(function* staffCorpusScope(
   transaction: CoreSearchStaffWriterTransaction,
   writerModuleKey: string,
 ) {
-  const { binding } = yield* ontosSearchCorpusDeployment(transaction.scope.tenantId).pipe(
+  const { binding, generationKey } = yield* ontosSearchCorpusDeployment(transaction.scope.tenantId).pipe(
     Effect.mapError(structuredPrivateUnavailable),
   );
   const scopes = yield* transaction
-    .invoke(staffScopeRoutine, [writerModuleKey, binding.fingerprint])
+    .invoke(staffScopeRoutine, [writerModuleKey, generationKey, binding.fingerprint])
     .pipe(Effect.mapError(structuredPrivateUnavailable));
   const [scope] = scopes;
   if (scope === undefined) {
@@ -1182,20 +1243,58 @@ const staffCorpusScope = Effect.fn('CoreSearchStaffWriters.corpusScope')(functio
 });
 
 /**
+ * The deployment of one owner's staff writers: the writer module key composition binds and the
+ * owner's own staff registrations (its manifest's `staffSearch`). Only the registrations of units
+ * the bound writer writes are part of it.
+ */
+export interface CoreSearchStaffWritersDeployment {
+  readonly registrations: readonly CoreSearchStaffUnitRegistration[];
+  readonly writerModuleKey: string;
+}
+
+/**
+ * The registration fingerprint of every unit of `writerModuleKey` under the profile
+ * `profileFingerprint`, by `coreSearchStaffUnitKey`, as provisioning stores it on the unit.
+ */
+const deployedRegistrationFingerprints = (
+  deployment: CoreSearchStaffWritersDeployment,
+  profileFingerprint: string,
+): ReadonlyMap<string, string> =>
+  new Map(
+    deployment.registrations.flatMap((registration): [string, string][] =>
+      registration.unit.writerModuleKey === deployment.writerModuleKey
+        ? [
+            [
+              coreSearchStaffUnitKey(registration.unit),
+              coreSearchStaffRegistrationFingerprint(registration, profileFingerprint),
+            ],
+          ]
+        : [],
+    ),
+  );
+
+/**
  * The staff writers of one owner (`CoreSearchStaffWritersService`), bound to the writer module key
- * composition gives it and to the lexicons of the composition environment: the writer of each
- * business transaction addresses the staff corpus scope Core provisioned for the writer in that
- * transaction's tenant.
+ * and the registrations composition gives it and to the lexicons of the composition environment:
+ * the writer of each business transaction addresses the staff corpus scope Core provisioned for
+ * the writer in that transaction's tenant, under the registration fingerprints of its deployment.
  */
 export const makeCoreSearchStaffWriters = Effect.fn('CoreSearchStaffWriters.make')(function* makeCoreSearchStaffWriters(
-  writerModuleKey: string,
+  deployment: CoreSearchStaffWritersDeployment,
 ) {
   const environment = yield* coreSearchStructuredEnvironment();
+  const { writerModuleKey } = deployment;
   const writers: CoreSearchStaffWritersService = {
     forTransaction: (transaction) =>
       staffCorpusScope(transaction, writerModuleKey).pipe(
         Effect.map(({ binding, scopeId }) =>
-          staffWriter(environment, { binding, executor: transaction, scopeId, writerModuleKey }),
+          staffWriter(environment, {
+            binding,
+            executor: transaction,
+            registrationFingerprints: deployedRegistrationFingerprints(deployment, binding.fingerprint),
+            scopeId,
+            writerModuleKey,
+          }),
         ),
       ),
   };
@@ -1204,8 +1303,8 @@ export const makeCoreSearchStaffWriters = Effect.fn('CoreSearchStaffWriters.make
 
 /**
  * The live staff writers of one owner deployment (`CoreSearchStaffWriters`): composition provides
- * it once, bound to the owner's own writer module key; the database login of the owner's business
- * transaction is the identity the Core staff routines admit.
+ * it once, bound to the owner's own writer module key and staff registrations; the database login
+ * of the owner's business transaction is the identity the Core staff routines admit.
  */
-export const CoreSearchStaffWritersLive = (writerModuleKey: string) =>
-  Layer.effect(CoreSearchStaffWriters, makeCoreSearchStaffWriters(writerModuleKey));
+export const CoreSearchStaffWritersLive = (deployment: CoreSearchStaffWritersDeployment) =>
+  Layer.effect(CoreSearchStaffWriters, makeCoreSearchStaffWriters(deployment));

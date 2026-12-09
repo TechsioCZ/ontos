@@ -74,13 +74,11 @@ import { AccessProjectionWriterLive } from '@app/core-runtime/access/intent/proj
 import { AccessWriteJournalStoreLive } from '@app/core-runtime/access/lifecycle/persistence/journal-store';
 import { AccessPortalAdmissionsLive, AccessPortalProjectionLive } from '@app/core-runtime/access/portal/runtime';
 import { loadSpiceDbConfig } from '@app/core-runtime/access/spicedb-config';
-import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
 import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
 import { Effect, HttpApiBuilder, HttpRouter, Layer } from '@modern-js/bff-effect/effect-edge';
 import type { EffectBffDefinition, EffectBffRuntime } from '@modern-js/bff-effect/effect-edge';
 import { Context, Layer as GovernedReadLayer, Logger, Option, Redacted, References, Schema, Tracer } from 'effect';
 import { CommercePortalAuthDatabaseLive } from '../src/portal-auth/persistence/portal-auth-database.ts';
-import { customerGroupStaffIndexUnit } from '../src/search/customer-group.staff-index.ts';
 import { CommercePortalAuthAuditLive } from '../src/portal-auth/audit/audit.ts';
 import { CommercePortalAuthAccountLookupLive } from '../src/portal-auth/persistence/portal-auth-account-lookup.ts';
 import { CommercePortalAuthAccountCreationReconciliationLive } from '../src/portal-auth/persistence/portal-auth-account-creation-reconciliation.ts';
@@ -886,7 +884,6 @@ const actionRuntimeDependenciesLive = Layer.mergeAll(
   moduleStateGateLive,
   moduleEntrypointGatewayLive,
   operationalScopeResolverLive,
-  CoreSearchStaffWritersLive(customerGroupStaffIndexUnit.writerModuleKey),
 );
 const actionRuntimeCoreLive = makeActionRuntimeLive(ultramodernDeliveryUnit, commerceCustomerContextRegistration).pipe(
   Layer.provide(

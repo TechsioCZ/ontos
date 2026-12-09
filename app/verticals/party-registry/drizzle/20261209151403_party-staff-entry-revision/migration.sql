@@ -1,0 +1,2 @@
+ALTER TABLE "party"."parties" ADD COLUMN "staff_entry_revision" bigint DEFAULT 1 NOT NULL;--> statement-breakpoint
+ALTER TABLE "party"."parties" ADD CONSTRAINT "party_parties_staff_entry_revision_ck" CHECK ("staff_entry_revision" > 0);

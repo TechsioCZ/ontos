@@ -1,5 +1,4 @@
 import { verifyGuestDiscoveryCoverageOperation } from '@app/assortment-contracts/verify-guest-discovery-coverage';
-import { catalogSearchCurrentnessOperation } from '@app/catalog-selection-contracts/catalog-search-currentness';
 import { guestStorefrontDiscoveryContextOperation } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
 import type { OntosOperationRequirementSchema } from '@app/core-runtime';
 import { declaredCall } from '@app/core-runtime/sdk';
@@ -13,10 +12,6 @@ export const discoveryQueryCalls = (entrypointKey: DiscoveryQueryEntrypointKey) 
   coverage: declaredCall(
     verifyGuestDiscoveryCoverageOperation,
     `${entrypointKey}.requirement.verify-guest-discovery-coverage`,
-  ),
-  currentness: declaredCall(
-    catalogSearchCurrentnessOperation,
-    `${entrypointKey}.requirement.catalog-search-currentness`,
   ),
   guest: declaredCall(guestStorefrontDiscoveryContextOperation, `${entrypointKey}.requirement.guest-discovery-context`),
 });
@@ -33,14 +28,6 @@ export const discoveryQueryRequirements = (entrypointKey: DiscoveryQueryEntrypoi
       evidence: ['commerce.assortment.evidence.guest-discovery-coverage-current'],
       key: calls.coverage.requirementKey,
       provider: calls.coverage.operation.provider,
-    },
-    {
-      callers: [{ kind: 'person', legalEntityScope: 'tenant' }],
-      condition: 'commerce.search.condition.catalog-search-currentness-required',
-      entrypointKey,
-      evidence: ['commerce.catalog.evidence.catalog-search-currentness'],
-      key: calls.currentness.requirementKey,
-      provider: calls.currentness.operation.provider,
     },
     {
       callers: [{ kind: 'person', legalEntityScope: 'subject' }],

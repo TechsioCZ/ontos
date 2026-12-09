@@ -11,6 +11,10 @@ import {
   productTitleCatalogWorkloadCalls,
   productTitleCatalogWorkloadRequirements,
 } from './src/workers/product-title-catalog-workload-calls.ts';
+import {
+  discoveryBuildOperationRequirements,
+  discoveryBuildWorkloadCalls,
+} from './src/projection/owner-sources/requirements.ts';
 import { discoveryQueryRequirements } from './src/requirements/query-calls.ts';
 // <generated-module-manifest-imports>
 import { activateStorefrontSearchConfigurationAction } from './src/actions/activate-storefront-search-configuration.action.ts';
@@ -19,6 +23,10 @@ import {
   rebuildProductTitleProjectionAction,
   rebuildProductTitleProjectionActionKey,
 } from './src/actions/rebuild-product-title-projection.action.ts';
+import {
+  requestSearchProjectionWorkAction,
+  requestSearchProjectionWorkActionKey,
+} from './src/actions/request-search-projection-work.action.ts';
 import { saveSearchConfigurationDraftAction } from './src/actions/save-search-configuration-draft.action.ts';
 import { saveSearchLexiconDraftAction } from './src/actions/save-search-lexicon-draft.action.ts';
 import { saveSearchMerchandisingDraftAction } from './src/actions/save-search-merchandising-draft.action.ts';
@@ -81,13 +89,14 @@ export const commerceSearchManifest: CommerceSearchManifest = defineOntosModuleM
     implementedAs: 'ultramodern_microvertical',
     kind: 'business_module',
   },
-  originatorActions: [rebuildProductTitleProjectionActionKey],
+  originatorActions: [rebuildProductTitleProjectionActionKey, requestSearchProjectionWorkActionKey],
   publicSurface: {
     actions: [
       // <generated-module-manifest-actions>
       activateStorefrontSearchConfigurationAction,
       activateTenantSearchConfigurationAction,
       rebuildProductTitleProjectionAction,
+      requestSearchProjectionWorkAction,
       saveSearchConfigurationDraftAction,
       saveSearchLexiconDraftAction,
       saveSearchMerchandisingDraftAction,
@@ -116,6 +125,7 @@ export const commerceSearchManifest: CommerceSearchManifest = defineOntosModuleM
         'activate-storefront-search-configuration': OntosMcpHidden,
         'activate-tenant-search-configuration': OntosMcpHidden,
         'rebuild-product-title-projection': OntosMcpHidden,
+        'request-search-projection-work': OntosMcpHidden,
         'save-search-configuration-draft': OntosMcpHidden,
         'save-search-lexicon-draft': OntosMcpHidden,
         'save-search-merchandising-draft': OntosMcpHidden,
@@ -220,12 +230,13 @@ export const commerceSearchManifest: CommerceSearchManifest = defineOntosModuleM
       // </generated-module-manifest-staff-search>
     ],
   },
-  registeredWorkloadCalls: productTitleCatalogWorkloadCalls,
+  registeredWorkloadCalls: [...productTitleCatalogWorkloadCalls, ...discoveryBuildWorkloadCalls],
   requirements: {
     coreCapabilities: [ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY],
     intrinsic: [],
     operations: [
       ...productTitleCatalogWorkloadRequirements,
+      ...discoveryBuildOperationRequirements,
       ...discoveryQueryRequirements('commerce.search.api.storefront-product-search'),
       ...discoveryQueryRequirements('commerce.search.api.storefront-search'),
       ...discoveryQueryRequirements('commerce.search.api.storefront-search-suggestions'),

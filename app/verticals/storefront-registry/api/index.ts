@@ -18,7 +18,6 @@ import {
   TenantModuleStateServiceLive,
 } from '@app/core-runtime';
 import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/modules/active-application-composition-source';
-import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
 import {
   AccessDecisionLive,
   AccessEnforcementPortsLive,
@@ -40,7 +39,6 @@ import { FetchHttpClient } from 'effect/http';
 
 import { storefrontRegistryApi, storefrontRegistryOperationContexts } from '../shared/api.ts';
 import { ultramodernApiMarker, ultramodernDeliveryUnit } from '../shared/ultramodern-build.ts';
-import { storefrontApplicationStaffIndexUnit } from '../src/search/storefront-application.staff-index.ts';
 // <generated-governed-http-handler-support-imports>
 import { ActionPrincipalVerifierLive as GovernedActionPrincipalVerifierLive } from './auth/action-principal.ts';
 import {
@@ -168,13 +166,6 @@ const productionActionRuntimeLive = makeActionRuntimeLive(ultramodernDeliveryUni
   Layer.provide(Layer.mergeAll(DatabaseConfigLive, nodeCryptoLayer)),
 );
 
-/**
- * The OntOS Search staff writers of this deployment, bound once to its own writer module key: the
- * Storefront application Actions write their staff entry through the writer of their own business
- * transaction.
- */
-const staffWritersLive = CoreSearchStaffWritersLive(storefrontApplicationStaffIndexUnit.writerModuleKey);
-
 const productionGatewayAssertionRedemptionLive = GovernedGatewayAssertionRedemptionLive.pipe(
   Layer.provide(GatewayAssertionRedemptionDatabaseLive),
   Layer.provide(PgClient.layerFrom(gatewayAssertionRedemptionPgClient)),
@@ -208,9 +199,7 @@ export const makeStorefrontRegistryApiRuntime = (
     // </generated-governed-http-handler-layers>
   ).pipe(Layer.provide(Layer.mergeAll(actionPrincipalVerifierLive, gatewayAssertionRedemption)));
   const resolvedApiHandlersLive = apiHandlersLive.pipe(
-    Layer.provide(
-      Layer.mergeAll(runtimeObservabilityLive, RequestSchemaProblemLive, nativeCompositionSourceLive, staffWritersLive),
-    ),
+    Layer.provide(Layer.mergeAll(runtimeObservabilityLive, RequestSchemaProblemLive, nativeCompositionSourceLive)),
     Layer.orDie,
   );
   const transportLive = HttpRouter.cors({

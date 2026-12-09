@@ -1,4 +1,3 @@
-import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
 import type { DatabaseConnectionPair } from '@app/core-runtime';
 import { PgClient } from '@effect/sql-pg';
 import { DatabaseConfig, makeContextPermissionRelationshipMutationLive } from '@app/core-runtime';
@@ -44,7 +43,7 @@ import { executePartyContactPointDetailWithAuthorization } from '../../src/api/p
 import { executePartyContactPointsWithAuthorization } from '../../src/api/party-contact-points-client.ts';
 import { partyRegistryBackendRegistration } from '../../vertical.runtime-declaration.ts';
 import type { PartyReconciliationGateway } from './party-reconciliation-native.fixture.ts';
-import { partyStaffIndexUnit } from '../../src/search/party.staff-index.ts';
+import { partyRegistryStaffWritersLive } from '../../api/party-registry-production-layers.ts';
 
 const nextId = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
 const emptyContext = Context.makeUnsafe<unknown>(new Map());
@@ -119,7 +118,7 @@ export const makeGovernedContactFixture = Effect.fn('GovernedContactFixture.make
       Layer.provide(redemption),
       Layer.provide(fixture.layer),
       // Party-changing commands write the Party's OntOS Search staff entry in their transaction.
-      Layer.provide(CoreSearchStaffWritersLive(partyStaffIndexUnit.writerModuleKey)),
+      Layer.provide(partyRegistryStaffWritersLive),
       Layer.provide(
         ConfigProvider.layer(
           ConfigProvider.fromUnknown({ ONTOS_GATEWAY_ISSUER: gateway.issuer, ONTOS_GATEWAY_PUBLIC_JWKS: gateway.jwks }),

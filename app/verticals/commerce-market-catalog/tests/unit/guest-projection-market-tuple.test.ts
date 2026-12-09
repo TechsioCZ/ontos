@@ -192,6 +192,7 @@ describe('Guest projection Market tuple resolution', () => {
       cause: 'MARKET_SUSPENDED',
       marketLifecycle: 'SUSPENDED',
       outcome: 'GUEST_PROJECTION_MARKET_TUPLE_NOT_ELIGIBLE',
+      selection: { languageTag: 'cs-CZ', marketRef: marketRef(1) },
     });
   });
 
@@ -444,6 +445,7 @@ describe('Guest projection Market tuple contract', () => {
     expect(resolveGuestProjectionMarketTuple(unsupported, facts)).toMatchObject({
       cause: 'LOCALE_NOT_SUPPORTED',
       outcome: 'GUEST_PROJECTION_MARKET_TUPLE_NOT_ELIGIBLE',
+      selection: { languageTag: 'es-419', marketRef: marketRef(1) },
     });
     expect(verdict(resolveGuestProjectionMarketTuple(request(), facts))).toBe(currentVerdict);
   });

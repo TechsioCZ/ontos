@@ -746,6 +746,7 @@ describe('Guest projection Market tuple publication', () => {
       ...stamp,
       cause: 'ASSOCIATION_MISSING',
       outcome: 'GUEST_PROJECTION_MARKET_TUPLE_NOT_ELIGIBLE',
+      selection: { languageTag: 'cs-CZ', marketRef },
     } as const;
     const unavailable = {
       outcome: 'GUEST_PROJECTION_MARKET_TUPLE_UNAVAILABLE',
@@ -847,6 +848,26 @@ describe('Guest projection Market tuple publication', () => {
     expect(establishes({ ...current, tuple: { ...tuple, languageTag: 'en-GB' } })).toBe(false);
     expect(establishes(current, { ...request, languageTag: 'en-GB' })).toBe(false);
     expect(establishes(current, { ...request, marketRef: { ...marketRef, resourceId: otherMarket } })).toBe(false);
+    // A negative evaluated for one Market and language is never absence of another Market or language.
+    const localeNegative = { ...negative, cause: 'LOCALE_NOT_SUPPORTED' } as const;
+    expect([
+      establishes(localeNegative, { ...request, languageTag: 'de-DE' }),
+      establishes({ ...localeNegative, selection: { languageTag: 'de-DE', marketRef } }),
+      establishes(negative, { ...request, marketRef: { ...marketRef, resourceId: otherMarket } }),
+      establishes({
+        ...negative,
+        selection: { languageTag: 'cs-CZ', marketRef: { ...marketRef, resourceId: otherMarket } },
+      }),
+      establishes({
+        ...negative,
+        selection: { languageTag: 'cs-CZ', marketRef: { ...marketRef, tenantId: foreignTenantId } },
+      }),
+      establishes(localeNegative),
+    ]).toEqual([false, false, false, false, false, true]);
+    const { selection: _unbound, ...withoutSelection } = negative;
+    expect(Option.isSome(Schema.decodeUnknownOption(GuestProjectionMarketTupleOutcomeSchema)(withoutSelection))).toBe(
+      false,
+    );
   });
 
   it.effect('allows only the verified Customer Context build for the requested seller', () =>

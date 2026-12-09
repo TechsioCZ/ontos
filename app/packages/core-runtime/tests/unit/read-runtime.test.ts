@@ -1444,7 +1444,7 @@ it.effect('leaves owner-local Reads independent from composition authority queri
   }),
 );
 
-it.effect('rejects unsafe Read transaction isolation before acquiring authority or executing owner code', () =>
+it.effect('rejects unsafe Read transaction isolation before reading authority or executing owner code', () =>
   Effect.gen(function* rejectSnapshotReadAuthority() {
     const harness = yield* makeHarness({ compositionIsolation: 'repeatable read' });
     const failure = yield* Effect.flip(
@@ -1456,7 +1456,9 @@ it.effect('rejects unsafe Read transaction isolation before acquiring authority 
       }),
     );
     expect(Schema.is(ReadHandlerUnavailable)(failure)).toBe(true);
-    expect(harness.authorityCounts()).toEqual({ authorityLocks: 0, authorityReads: 0, scopeInstalls: 0 });
+    // The governed opener reads the isolation in its fence statement, so the shared lock is taken there and the
+    // refusal follows before the authority row, the scope or any owner code.
+    expect(harness.authorityCounts()).toEqual({ authorityLocks: 1, authorityReads: 0, scopeInstalls: 0 });
     expect(harness.stages).toEqual(['input_decoded']);
     expect(harness.evidence()).toBe(0);
   }),

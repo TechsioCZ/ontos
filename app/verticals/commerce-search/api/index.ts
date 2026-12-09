@@ -5,7 +5,6 @@ import {
   CoreDatabasePool,
   DATABASE_POOLS,
   CorePersistenceLive,
-  CoreSearchQueryRuntimeLive,
   DatabaseConfigLive,
   TenantModuleStateServiceLive,
   makeActionRuntimeLive,
@@ -36,12 +35,12 @@ import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
 import { FetchHttpClient, HttpRouter } from 'effect/http';
 import { Reactivity } from 'effect/reactivity';
 import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
-import { Context, Effect, Layer, Layer as GovernedReadLayer, Logger, References, Tracer } from 'effect';
+import { Context, Effect, Layer, Layer as GovernedReadLayer, Logger, Option, References, Tracer } from 'effect';
 
 import { CommerceSearchCapabilities, CommerceSearchCapabilitiesLive } from '../src/capabilities/registry.ts';
 import { commerceSearchApi } from '../shared/api.ts';
+import { CursorKeyring, moduleCursorKeyring } from '../src/query/cursor-keyring.ts';
 import { ultramodernDeliveryUnit } from '../shared/ultramodern-build.ts';
-import { productTitleProjectionStoreLive } from '../src/projection/product-title-store.ts';
 import { commerceSearchRegistration } from '../vertical.registration.ts';
 import { commerceSearchReadinessLive } from './infrastructure-health.ts';
 // <generated-governed-http-handler-support-imports>
@@ -56,6 +55,7 @@ import {
 import { activateStorefrontSearchConfigurationActionApiLive } from './activate-storefront-search-configuration-action-server.ts';
 import { activateTenantSearchConfigurationActionApiLive } from './activate-tenant-search-configuration-action-server.ts';
 import { rebuildProductTitleProjectionActionApiLive } from './rebuild-product-title-projection-action-server.ts';
+import { requestSearchProjectionWorkActionApiLive } from './request-search-projection-work-action-server.ts';
 import { saveSearchConfigurationDraftActionApiLive } from './save-search-configuration-draft-action-server.ts';
 import { saveSearchLexiconDraftActionApiLive } from './save-search-lexicon-draft-action-server.ts';
 import { saveSearchMerchandisingDraftActionApiLive } from './save-search-merchandising-draft-action-server.ts';
@@ -80,8 +80,6 @@ const runtimeObservabilityLive = Layer.mergeAll(
   Layer.succeed(Tracer.Tracer, Tracer.make({ span: (options) => new Tracer.NativeSpan(options) })),
   Layer.succeed(References.MinimumLogLevel, 'Info'),
 );
-
-const productTitleQueryLive = CoreSearchQueryRuntimeLive.pipe(Layer.provide(productTitleProjectionStoreLive));
 
 const nativeHttpClientLive = FetchHttpClient.layer.pipe(
   Layer.provide(Layer.succeed(FetchHttpClient.RequestInit, { cache: 'no-store', redirect: 'manual' })),
@@ -127,10 +125,19 @@ const productionActionRuntimeLive = makeActionRuntimeLive(ultramodernDeliveryUni
   Layer.provide(DatabaseConfigLive),
 );
 
-// Group layers produce route values; the shared router supplies the service when executing them.
+/*
+ * Group layers produce route values; the shared router supplies the services when executing them. The cursor
+ * keyring of the host's provisioned module credential reaches the storefront reads only when the host has one, the
+ * same installation `CommerceSearchCapabilities` reports.
+ */
 const commerceSearchHttpCapabilities = HttpRouter.middleware<{ provides: CommerceSearchCapabilities }>()(
-  CommerceSearchCapabilities.pipe(
-    Effect.map((service) => (request) => Effect.provideService(request, CommerceSearchCapabilities, service)),
+  Effect.all([CommerceSearchCapabilities, moduleCursorKeyring], { concurrency: 2 }).pipe(
+    Effect.map(([service, keyring]) => (request) => {
+      const withCapabilities = Effect.provideService(request, CommerceSearchCapabilities, service);
+      return Option.isSome(keyring)
+        ? Effect.provideService(withCapabilities, CursorKeyring, keyring.value)
+        : withCapabilities;
+    }),
   ),
   { global: true },
 );
@@ -180,7 +187,6 @@ type CommerceSearchApiRuntimeArguments = readonly [
   capabilities: typeof CommerceSearchCapabilitiesLive,
   infrastructure: typeof httpInfrastructureLive,
   persistence: typeof corePersistenceLive,
-  productTitleQuery: typeof productTitleQueryLive,
 ];
 
 export const makeCommerceSearchApiRuntime = (...args: CommerceSearchApiRuntimeArguments) => {
@@ -191,13 +197,13 @@ export const makeCommerceSearchApiRuntime = (...args: CommerceSearchApiRuntimeAr
     capabilities,
     infrastructure,
     persistence,
-    productTitleQuery,
   ] = args;
   const configurationHandlersLive = Layer.mergeAll(
     // <generated-governed-http-handler-layers>
     activateStorefrontSearchConfigurationActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     activateTenantSearchConfigurationActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     rebuildProductTitleProjectionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    requestSearchProjectionWorkActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     saveSearchConfigurationDraftActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     saveSearchLexiconDraftActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     saveSearchMerchandisingDraftActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
@@ -214,7 +220,6 @@ export const makeCommerceSearchApiRuntime = (...args: CommerceSearchApiRuntimeAr
   ).pipe(
     Layer.provide(governedReadApiHandlersLive),
     Layer.provide(commerceSearchHttpCapabilities.pipe(Layer.provide(capabilities))),
-    Layer.provide(productTitleQuery),
     Layer.provide(persistence),
     Layer.provide(GatewayAssertionRedemptionDatabaseLive.pipe(Layer.provide(redemptionPool))),
     Layer.provide(infrastructure),
@@ -243,7 +248,6 @@ const apiRuntime = makeCommerceSearchApiRuntime(
   CommerceSearchCapabilitiesLive,
   httpInfrastructureLive,
   corePersistenceLive,
-  productTitleQueryLive,
 );
 
 export default apiRuntime;

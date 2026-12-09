@@ -11,9 +11,9 @@ import type { CoreSearchStructuredHit } from '@app/core-runtime/search/structure
 import { DateTime, Effect, Layer, Option, Schema } from 'effect';
 import assert from 'node:assert/strict';
 
-import { DiscoveryProductHitSchema, discoveryTargetHint } from '../../shared/domain/discovery-result.ts';
-import { CommerceSearchCatalogTargetSchema } from '../../shared/domain/target-hint.ts';
-import { MatchReasonSchema } from '../../shared/domain/match-reasons.ts';
+import { DiscoveryProductHitSchema, discoveryTargetHint } from '@app/commerce-search-contracts/domain/discovery-result';
+import { CommerceSearchCatalogTargetSchema } from '@app/commerce-search-contracts/domain/target-hint';
+import { MatchReasonSchema } from '@app/commerce-search-contracts/domain/match-reasons';
 import { facetKeyOf, facetTermOf } from '../facets/model.ts';
 import { buildCoreQuery } from './core-query.ts';
 import {
@@ -38,7 +38,8 @@ import type { SealedClassificationIndex } from './j-consumer/relations.ts';
 import { RELEVANCE, unavailableCoreQuery } from './order.ts';
 import { mapDiscoveryOutcome } from './outcome.ts';
 import { QUERY_PARSE_OPTIONS, decodeListing } from './request.ts';
-import type { DiscoveryIntent, ListingRequestSchema } from './request.ts';
+import type { DiscoveryIntent } from './request.ts';
+import type { StorefrontListingRequestSchema } from '@app/commerce-search-contracts/domain/storefront-search';
 
 export const productGroup = 'PRODUCTS';
 const decodeReason = Schema.decodeUnknownOption(MatchReasonSchema, QUERY_PARSE_OPTIONS);
@@ -377,7 +378,7 @@ type CompleteListingPageEnv<R> = R | GroupReaderEnv | Effect.Services<typeof Com
 
 /** Internal root read. The installed complete planner sees the same admitted Core plan before queryPage. */
 export const runCompleteListingPage: <E, R>(
-  request: typeof ListingRequestSchema.Encoded,
+  request: typeof StorefrontListingRequestSchema.Encoded,
   options: ProductQueryOptions<E, R>,
   context: GroupQueryContext,
 ) => Effect.Effect<CompleteListingPage, CompleteListingPageError<E>, CompleteListingPageEnv<R>> = Effect.fnUntraced(
@@ -404,12 +405,12 @@ export const runCompleteListingPage: <E, R>(
 );
 
 export const runProductListing: <E, R>(
-  request: typeof ListingRequestSchema.Encoded,
+  request: typeof StorefrontListingRequestSchema.Encoded,
   options: PagedProductOptions<E, R>,
   context: GroupQueryContext,
 ) => Effect.Effect<GroupResponse, E | GroupReaderError | BindingError, R | GroupReaderEnv> = Effect.fnUntraced(
   function* executeListing<E, R>(
-    request: typeof ListingRequestSchema.Encoded,
+    request: typeof StorefrontListingRequestSchema.Encoded,
     options: PagedProductOptions<E, R>,
     context: GroupQueryContext,
   ): Effect.fn.Return<

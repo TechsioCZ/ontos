@@ -101,8 +101,17 @@ interface Statement {
   readonly params: readonly unknown[];
   readonly sql: string;
 }
+/** One closure row of the fixture, as the walker's statements are answered from it. */
+interface ClosureFixtureRow {
+  readonly categoryId: string | null;
+  readonly directId: string | null;
+  readonly lifecycle: string | null;
+  readonly parentId: string | null;
+  readonly productId: string;
+  readonly productLifecycle: string;
+}
 interface Script {
-  readonly closure?: readonly unknown[];
+  readonly closure?: readonly ClosureFixtureRow[];
   readonly fail?: boolean;
   readonly fence?: readonly unknown[];
   readonly fenceTenant?: string;
@@ -141,18 +150,44 @@ const scopedRows = (sql: string, installedTenant: string, installedSeller: strin
   return sql.includes('current_user') ? [{ role }] : [];
 };
 
+const fenceRows = (params: readonly unknown[], script: Script): readonly unknown[] =>
+  script.fenceTenant !== undefined && !params.includes(script.fenceTenant) ? [] : (script.fence ?? [revision]);
+
+/** The direct statement's rows: one per assignment, or one bare row for a Product without an ACTIVE assignment. */
+const directRowsOf = (closure: readonly ClosureFixtureRow[]) => {
+  const seen = new Set<string>();
+  return closure.flatMap(({ directId, productId, productLifecycle }) => {
+    const key = `${productId}/${directId ?? ''}`;
+    if (seen.has(key)) {
+      return [];
+    }
+    seen.add(key);
+    return [{ directId, productId, productLifecycle }];
+  });
+};
+const categoryNodeOf = (categoryId: string, closure: readonly ClosureFixtureRow[]) => {
+  const entry = closure.find((row) => row.categoryId === categoryId);
+  return { categoryId, lifecycle: entry?.lifecycle ?? null, parentId: entry?.parentId ?? null };
+};
+
 const rowsFor = (sql: string, params: readonly unknown[], script: Script): readonly object[] => {
+  if (sql.includes('search_source_basis') && sql.includes('product_category_hierarchy_revisions')) {
+    // The Guest fence: one row with the basis and the scalar fence, null when the Tenant has none.
+    const [fence = null] = fenceRows(params, script);
+    return [positional([...(script.verdict ?? ownerBasis), fence])];
+  }
   if (sql.includes('search_source_basis')) {
     return [positional(script.verdict ?? ownerBasis)];
   }
   if (sql.includes('product_category_hierarchy_revisions')) {
-    if (script.fenceTenant !== undefined && !params.includes(script.fenceTenant)) {
-      return [];
-    }
-    return (script.fence ?? [revision]).map((row) => positional([row]));
+    return fenceRows(params, script).map((row) => positional([row]));
   }
   if (sql.includes('product_category_assignments')) {
-    return (script.closure ?? pageRows).map((row) => positional([row]));
+    return directRowsOf(script.closure ?? pageRows).map((row) => positional([row]));
+  }
+  if (sql.includes('"product_categories"')) {
+    const ids = Schema.decodeUnknownSync(Schema.Array(Schema.String))(params.find((param) => Array.isArray(param)));
+    return ids.map((id) => positional([categoryNodeOf(id, script.closure ?? pageRows)]));
   }
   return [positional([instant])];
 };
@@ -785,15 +820,24 @@ describe('discovery-classifications binding', () => {
       });
       expect(emptyClassification?.facts).toEqual({ ancestors: [], directCategories: [], revision });
 
+      // The instant, the fence lock, the direct assignments, then one hierarchy batch per level (first and
+      // second, then their shared root): bounded statements, each reading every category once.
       const statements = script.owned.map(({ sql }) => normalized(sql));
       const fence = statements.findIndex((sql) => sql.includes('product_category_hierarchy_revisions'));
-      const closure = statements.findIndex((sql) => sql.includes('product_category_assignments'));
-      expect(statements).toHaveLength(3);
+      const direct = statements.findIndex((sql) => sql.includes('product_category_assignments'));
+      const batches = script.owned.filter(({ sql }) => sql.includes('"product_categories"'));
+      expect(statements).toHaveLength(5);
       expect(statements[0]).toContain('clock_timestamp');
-      expect([fence, closure]).toEqual([1, 2]);
+      expect([fence, direct]).toEqual([1, 2]);
       expect(statements[fence]).toContain('for share');
-      expect(statements[fence]).toContain('to_jsonb(x)');
-      expect(statements[closure]).toContain('to_jsonb(x)');
+      expect(batches.map(({ params }) => params.find((param) => Array.isArray(param)))).toEqual([
+        [second, first],
+        [root],
+      ]);
+      for (const statement of statements.slice(direct)) {
+        expect(statement).toContain('to_jsonb(x)');
+        expect(statement).not.toMatch(/ for share| limit | recursive /u);
+      }
     }),
   );
 
@@ -952,22 +996,34 @@ describe('catalog-search-currentness binding', () => {
 
 const storefrontAppId = 'guest-fence-storefront';
 const fenceRequest = decodeRequest({ _tag: 'OBSERVE_FENCE' });
-const guestFenceRequest = Schema.decodeUnknownSync(GuestProductClassificationRequestSchema)({
-  channel: 'B2C',
-  request: { operation: 'OBSERVE_FENCE' },
-  storefrontAppId,
-});
+const guestFenceRequestFor = (expectedBasis: typeof basis) =>
+  Schema.decodeUnknownSync(GuestProductClassificationRequestSchema)({
+    channel: 'B2C',
+    request: { expectedBasis, operation: 'OBSERVE_FENCE' },
+    storefrontAppId,
+  });
 const guestScope = (scope: Partial<OperationalScope> = {}) =>
   relayedScope(assortmentApp, {
     legalEntityId: seller,
     trustedStorefrontId: storefrontAppId,
     ...scope,
   });
-const guestFenceRead = (scope: OperationalScope, script: ReturnType<typeof fixture>) =>
-  runGuestProductClassification(guestFenceRequest, {
+const guestFenceRead = (scope: OperationalScope, script: ReturnType<typeof fixture>, expectedBasis = basis) =>
+  runGuestProductClassification(guestFenceRequestFor(expectedBasis), {
     scope,
     transaction: transactionFor(scope, script, getReadServiceFactory(guestProductClassificationRead)),
   });
+
+/** The Guest fence is one statement: basis and fence together, with no row lock. */
+const expectGuestFenceOnly = (script: ReturnType<typeof fixture>) => {
+  expect(script.owned).toHaveLength(1);
+  const statement = normalized(script.owned[0]?.sql ?? '');
+  expect(statement).toContain('"catalog"."search_source_basis"() as basis');
+  expect(statement).toContain(
+    'select assignment_revision as assignments, hierarchy_revision as hierarchy from "catalog"."product_category_hierarchy_revisions" where tenant_id = $',
+  );
+  expect(statement).not.toMatch(/ for (?:share|update|no key update|key share)/u);
+};
 
 const expectFenceOnly = (script: ReturnType<typeof fixture>) => {
   expect(script.owned).toHaveLength(1);
@@ -995,10 +1051,11 @@ it.effect('reads fresh build and Guest fences without reading any Products, incl
         expect((yield* guestFenceRead(guestScope(), guest)).result).toEqual({
           classificationBasis,
           operation: 'OBSERVE_FENCE',
+          searchBasis: 'CURRENT',
           status: 'OBSERVED',
         });
         expectFenceOnly(build);
-        expectFenceOnly(guest);
+        expectGuestFenceOnly(guest);
       }),
     { discard: true },
   ),
@@ -1023,7 +1080,7 @@ it.effect('does not substitute zero or a foreign tenant’s fence for missing or
           status: 'UNAVAILABLE',
         });
         expectFenceOnly(build);
-        expectFenceOnly(guest);
+        expectGuestFenceOnly(guest);
       }),
     { discard: true },
   ),
@@ -1039,6 +1096,32 @@ it.effect('rejects fence calls across Guest and build authorities before executi
     expect(
       yield* Effect.flip(guestFenceRead(guestScope({ trustedStorefrontId: 'another-storefront' }), script)),
     ).toBeInstanceOf(ReadPermissionDenied);
+    expect(
+      yield* Effect.flip(guestFenceRead(guestScope(), script, { ...basis, tenantId: foreignTenantId })),
+    ).toBeInstanceOf(ReadPermissionDenied);
     expect(script.statements).toEqual([]);
   }),
+);
+
+it.effect(
+  'judges the exact presented basis at the fence instant: a changed epoch, incarnation or boundary is STALE',
+  () =>
+    Effect.forEach(
+      [
+        { ...basis, sourceEpoch: '42' },
+        { ...basis, inventoryEpoch: '8' },
+        { ...basis, incarnation: '99999999-9999-4999-8999-999999999999' },
+        { ...basis, nextBoundary: '2027-01-01T00:00:00.000000Z' },
+      ],
+      (presented) =>
+        Effect.gen(function* staleBasis() {
+          const guest = fixture({ fence: [revision] });
+          expect((yield* guestFenceRead(guestScope(), guest, presented)).result).toMatchObject({
+            searchBasis: 'STALE',
+            status: 'OBSERVED',
+          });
+          expectGuestFenceOnly(guest);
+        }),
+      { discard: true },
+    ),
 );

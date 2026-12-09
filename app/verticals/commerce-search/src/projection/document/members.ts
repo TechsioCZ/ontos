@@ -3,11 +3,10 @@ import type {
   CatalogSearchCode,
   CatalogSearchRecordedMember,
 } from '@app/catalog-selection-contracts/catalog-search-member';
-import { coreSearchStableJson } from '@app/core-runtime/search/structured/contracts';
 import type { CoreSearchStructuredDocument } from '@app/core-runtime/search/structured/contracts';
 import { Predicate } from 'effect';
 
-import { discoveryCodeFactSource, discoveryMemberKey } from './evidence.ts';
+import { discoveryCodeFactSource, discoveryCodeTarget, discoveryMemberKey } from './evidence.ts';
 import { discoveryAttributeFields, discoveryValueField } from './fields.ts';
 import type { DiscoveryField, DiscoveryMemberPlace } from './fields.ts';
 
@@ -82,7 +81,7 @@ export const discoveryMemberCodes = (member: CatalogSearchRecordedMember): reado
         member: key,
         source,
         state: historical ? 'historical' : 'current',
-        target: coreSearchStableJson({ display, target: code.target }),
+        target: discoveryCodeTarget(display, code.target),
         value: 'digits' in code ? code.digits : code.comparisonKey,
       },
     ];

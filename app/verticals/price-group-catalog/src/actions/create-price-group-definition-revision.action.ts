@@ -17,7 +17,7 @@ import {
   PriceGroupReasonSchema,
 } from '../../shared/domain/price-group.ts';
 import type { PriceGroupCatalogPersistence } from '../persistence/price-group-catalog-persistence.ts';
-import { priceGroupCatalogWriteServiceFactory } from '../persistence/price-group-staff-index.ts';
+import { priceGroupCatalogPersistenceForScope } from '../persistence/price-group-catalog-persistence.ts';
 import { createCreatePriceGroupDefinitionRevisionPricingPriceGroupDefinitionRevisionCreatedOutboxMessage } from './create-price-group-definition-revision-pricing-price-group-definition-revision-created.outbox-message.ts';
 
 export type { CreatePriceGroupDefinitionRevisionPayload } from '../../shared/actions/create-price-group-definition-revision.ts';
@@ -147,7 +147,7 @@ export const createPriceGroupDefinitionRevisionAction = defineAction(
     schemaVersion: '1',
   },
   handleCreatePriceGroupDefinitionRevision,
-  priceGroupCatalogWriteServiceFactory,
+  priceGroupCatalogPersistenceForScope,
 );
 
 // <generated-outbox-message-exports>

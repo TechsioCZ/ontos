@@ -329,8 +329,9 @@ export const inventoryManifest: OntosModuleManifestInput = defineOntosModuleMani
     },
     // OntOS Search adoption (F-3, F-4, F-8):
     // - An Inventory Source Conflict is a Tenant record (no legal entity) whose staff read
-    //   (inventory-source-conflict-detail, `forbidden`) has no row selector and no field gate: indexed
-    //   as a tenant-scoped unit, written with every append of a conflict revision.
+    //   (inventory-source-conflict-detail, `forbidden`) is a detail read of one conflict: with no governed
+    //   LIST read of conflicts, no registration binds the list authority an entry would be shown under
+    //   (decision 2), so it is exact lookup only and nothing writes a staff entry for it.
     // - An Inventory Reservation records no legal entity, but its staff read
     //   (inventory-reservation-detail) is `required`: any selected company's decision admits it, which
     //   no entry can name. Staff look one up by its reference: exact lookup only.

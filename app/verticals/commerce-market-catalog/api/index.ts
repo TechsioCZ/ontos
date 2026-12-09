@@ -1,5 +1,4 @@
 import { redactingRuntimeLoggers } from '@app/core-runtime/observability/runtime-loggers';
-import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
 import {
   ActionCoreErrorSchema,
   ActionPayloadValidationError,
@@ -51,7 +50,6 @@ import { MarketRetirementImpactAssessmentStale } from '../src/actions/market-ret
 import type { MarketRetirementImpactAssessmentUnavailable } from '../src/actions/market-retirement-impact-assessment-unavailable.ts';
 import { marketRetirementEffectRecoveryRead } from '../src/api/market-retirement-effect-recovery.read.ts';
 import { MarketRetirementImpactAuthorityLive } from '../src/integrations/market-retirement-impact.ts';
-import { marketsStaffIndexUnit } from '../src/search/markets.staff-index.ts';
 import { MarketRetirementImpactAuthorityFactory } from '../src/services/market-retirement-impact-authority.ts';
 import {
   PreparedMarketRetirementImpact,
@@ -225,11 +223,8 @@ export const commerceMarketCatalogActionRuntimeDependenciesLive: Layer.Layer<
   operationalScopeResolverLive,
   activeApplicationCompositionLive,
 );
-const actionRuntimeDependenciesLive = Layer.merge(
-  commerceMarketCatalogActionRuntimeDependenciesLive.pipe(
-    Layer.provide(Layer.mergeAll(DatabaseConfigLive, nodeCryptoLayer)),
-  ),
-  CoreSearchStaffWritersLive(marketsStaffIndexUnit.writerModuleKey),
+const actionRuntimeDependenciesLive = commerceMarketCatalogActionRuntimeDependenciesLive.pipe(
+  Layer.provide(Layer.mergeAll(DatabaseConfigLive, nodeCryptoLayer)),
 );
 const baseProductionActionRuntimeLive = makeActionRuntimeLive(
   ultramodernDeliveryUnit,

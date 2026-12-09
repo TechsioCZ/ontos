@@ -15,7 +15,7 @@ import { QueryUnavailable } from '../src/query/outcome.ts';
 import type { DiscoveryResponse, QueryInvalid } from '../src/query/outcome.ts';
 import { makeSliceDirectory } from '../src/query/slice-directory.ts';
 import type { SliceDirectory } from '../src/query/slice-directory.ts';
-import type { StorefrontListingRequest } from '../shared/storefront-search-contracts.ts';
+import type { StorefrontListingRequest } from '@app/commerce-search-contracts/domain/storefront-search';
 
 const unavailable = () => new QueryUnavailable({ code: 'commerce_search_unavailable', retryable: true });
 const terms = 'terms';

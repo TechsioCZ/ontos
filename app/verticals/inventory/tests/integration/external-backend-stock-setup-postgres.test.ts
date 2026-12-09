@@ -82,8 +82,6 @@ import { stockLocationPersistenceForScope } from '../../src/persistence/stock-lo
 import { inventoryRegistration } from '../../vertical.registration.ts';
 import { requireExecutionResult } from '../support/action-execution-result.ts';
 import { sourceImportCompositionFixture } from '../support/source-import-composition.fixture.ts';
-import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
-import { inventorySourceConflictStaffIndexUnit } from '../../src/search/inventory-source-conflict.staff-index.ts';
 
 const nextId = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
 const emptyContext = Context.makeUnsafe<unknown>(new Map());
@@ -202,7 +200,6 @@ it.live('operator Actions set up one external-backend Stock Position whose sourc
       ),
       Layer.provide(redemption),
       Layer.provide(ownerRuntimeLayer),
-      Layer.provide(CoreSearchStaffWritersLive(inventorySourceConflictStaffIndexUnit.writerModuleKey)),
       Layer.provide(
         ConfigProvider.layer(
           ConfigProvider.fromUnknown({ ONTOS_GATEWAY_ISSUER: tokenIssuer, ONTOS_GATEWAY_PUBLIC_JWKS: jwks }),

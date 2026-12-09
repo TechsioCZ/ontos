@@ -1,0 +1,503 @@
+import { Clock, Effect, Match, Option, Redacted, Ref, Result, Schema } from 'effect';
+import type { Duration } from 'effect';
+import { Headers, HttpClient, HttpClientRequest } from 'effect/http';
+import type { Cookies, HttpClientError, HttpClientResponse } from 'effect/http';
+
+import { OntosSearchRequestSchema, ShellCompositionSchema } from '../../../apps/shell-super-app/shared/browser-api.ts';
+import {
+  StorefrontProductSearchRequestSchema,
+  StorefrontSearchRequestSchema,
+  StorefrontSearchSuggestionsRequestSchema,
+} from '../../../packages/commerce-storefront-api-contracts/src/search.ts';
+import { GatewayContextResponseSchema } from '../../../packages/shared-contracts/src/gateway-context.ts';
+import { SearchConfigurationCurrentRequestSchema } from '../../../verticals/commerce-search/shared/apis/search-configuration-current.ts';
+import { SearchConfigurationRevisionsRequestSchema } from '../../../verticals/commerce-search/shared/apis/search-configuration-revisions.ts';
+import type { OperatorOperation, StaffAccount, StaffRef } from './manifest.mts';
+import type { AttemptOutcome, AttemptRecord } from './measure.mts';
+import { judgeAnswer } from './oracles.mts';
+import type { ScheduledAttempt } from './schedule.mts';
+
+/*
+ * The real entries the capacity job measures, to the last byte: the Commerce Storefront API edge (D24 identity: the
+ * Storefront Registry managed key exchanged at the Shell token endpoint for a client access token) and the Shell's
+ * staff entry (a signed-in session, OntOS Search in process). Setup work (sign-in, company selection, the composition
+ * revision, token issuance) happens before or beside the schedule and is never timed. A Commerce Search operator read
+ * includes its gateway mint, because a staff operator pays that mint on every read.
+ */
+
+export class CapacityTargetError extends Schema.TaggedError<CapacityTargetError>()('CapacityTargetError', {
+  reason: Schema.String,
+}) {
+  override get message() {
+    return this.reason;
+  }
+}
+
+/** A storefront question as it travels: the encoded body of one of the three D24 Search routes. */
+type StorefrontQuestionBody =
+  | typeof StorefrontProductSearchRequestSchema.Encoded
+  | typeof StorefrontSearchRequestSchema.Encoded
+  | typeof StorefrontSearchSuggestionsRequestSchema.Encoded;
+/** A Commerce Search operator read body: one of its read requests, or the empty projection-status request. */
+type OperatorReadBody =
+  | typeof SearchConfigurationCurrentRequestSchema.Encoded
+  | typeof SearchConfigurationRevisionsRequestSchema.Encoded
+  | Readonly<Record<string, never>>;
+
+const shellApi = '/shell-super-app-api';
+const storefrontApi = '/commerce-storefront-api-api';
+/** The three D24 Search routes (M-4 REVISED): the question is the strict JSON body of a POST, never a URL. */
+const storefrontRoutes = {
+  'storefront.full': '/storefront/v1/searches',
+  'storefront.listing': '/storefront/v1/product-searches',
+  'storefront.suggestions': '/storefront/v1/search-suggestions',
+} as const;
+const COMMERCE_SEARCH_AUDIENCE = 'commerce-search';
+
+/** Headers a shared cache sets when it answered instead of the origin. */
+const cacheHitHeaders = ['age', 'cf-cache-status', 'x-cache', 'x-cache-status'] as const;
+const cacheMiss = /^(?:0|miss|bypass|dynamic|expired)$/iu;
+
+export interface CapacityTarget {
+  readonly origin: URL;
+  readonly timeout: Duration.Duration;
+}
+
+/** One signed-in staff caller: its own cookie jar and the composition revision its session currently has. */
+export interface StaffSession {
+  readonly account: StaffAccount;
+  readonly client: HttpClient.HttpClient;
+  readonly compositionRevision: string;
+}
+
+export interface CapacityClients {
+  readonly http: HttpClient.HttpClient;
+  readonly staff: ReadonlyMap<string, StaffSession>;
+  /** The current storefront access token; renewed beside the schedule, never inside a timed attempt. */
+  readonly storefrontToken: Ref.Ref<Redacted.Redacted>;
+}
+
+const urlOf = (target: CapacityTarget, path: string) => new URL(path, target.origin).toString();
+
+const setupFailure = (what: string) => (error: { readonly _tag: string }) =>
+  new CapacityTargetError({ reason: `${what} failed (${error._tag})` });
+
+/** Reads a setup answer: 2xx and the schema, or a typed failure naming the step and the status only. */
+const setupAnswer =
+  <A, I>(what: string, schema: Schema.Codec<A, I>) =>
+  (response: HttpClientResponse.HttpClientResponse) =>
+    response.status < 200 || response.status > 299
+      ? Effect.fail(new CapacityTargetError({ reason: `${what} answered ${String(response.status)}` }))
+      : response.text.pipe(
+          Effect.mapError(setupFailure(what)),
+          Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(schema))),
+          Effect.mapError(() => new CapacityTargetError({ reason: `${what} answered outside its schema` })),
+        );
+
+const requireOk = (what: string) => (response: HttpClientResponse.HttpClientResponse) =>
+  response.status === 200
+    ? Effect.void
+    : Effect.fail(new CapacityTargetError({ reason: `${what} answered ${String(response.status)}` }));
+
+const SessionSchema = Schema.Struct({ state: Schema.String });
+
+const availableRevision = (account: StaffAccount, composition: typeof ShellCompositionSchema.Type) =>
+  composition.state === 'available'
+    ? Effect.succeed(composition.compositionRevision)
+    : Effect.fail(new CapacityTargetError({ reason: `composition of ${account.key} is ${composition.state}` }));
+
+/**
+ * Signs one staff account in with its own cookie jar, selects its company when the manifest names one, and reads the
+ * composition revision the Shell currently serves to it. The password is used only as the sign-in body.
+ */
+export const signInStaff = Effect.fn('SearchCapacity.signInStaff')(function* signIn(
+  target: CapacityTarget,
+  account: StaffAccount,
+  password: Redacted.Redacted,
+) {
+  const jar = yield* Ref.make<readonly Cookies.Cookie[]>([]);
+  const client = (yield* HttpClient.HttpClient).pipe(
+    HttpClient.mapRequest(HttpClientRequest.setHeaders({ origin: target.origin.origin })),
+    HttpClient.withCookiesRef(jar),
+  );
+  const signInStep = `sign-in of ${account.key}`;
+  yield* client
+    .execute(
+      HttpClientRequest.post(urlOf(target, `${shellApi}/auth/sign-in`)).pipe(
+        HttpClientRequest.bodyJsonUnsafe({ email: account.email, password: Redacted.value(password) }),
+      ),
+    )
+    .pipe(Effect.mapError(setupFailure(signInStep)), Effect.flatMap(requireOk(signInStep)));
+  const sessionStep = `session of ${account.key}`;
+  const session = yield* client
+    .execute(HttpClientRequest.get(urlOf(target, `${shellApi}/auth/session`)))
+    .pipe(Effect.mapError(setupFailure(sessionStep)), Effect.flatMap(setupAnswer(sessionStep, SessionSchema)));
+  if (session.state !== 'authenticated') {
+    return yield* new CapacityTargetError({ reason: `session of ${account.key} is ${session.state}` });
+  }
+  if (account.legalEntityId !== undefined) {
+    const switchStep = `company selection of ${account.key}`;
+    yield* client
+      .execute(
+        HttpClientRequest.post(urlOf(target, `${shellApi}/auth/legal-entity/switch`)).pipe(
+          HttpClientRequest.bodyJsonUnsafe({ legalEntityId: account.legalEntityId }),
+        ),
+      )
+      .pipe(Effect.mapError(setupFailure(switchStep)), Effect.flatMap(requireOk(switchStep)));
+  }
+  const compositionStep = `composition of ${account.key}`;
+  const composition = yield* client
+    .execute(HttpClientRequest.get(urlOf(target, `${shellApi}/shell/composition`)))
+    .pipe(
+      Effect.mapError(setupFailure(compositionStep)),
+      Effect.flatMap(setupAnswer(compositionStep, ShellCompositionSchema)),
+    );
+  const compositionRevision = yield* availableRevision(account, composition);
+  return { account, client, compositionRevision } satisfies StaffSession;
+});
+
+const TokenSchema = Schema.Struct({ access_token: Schema.String.check(Schema.isMinLength(1)) });
+
+export interface StorefrontClientCredentials {
+  readonly clientId: string;
+  readonly legalEntityId: string | null;
+  readonly secret: Redacted.Redacted;
+}
+
+/**
+ * One storefront client access token from the Shell token endpoint (OAuth 2.0 Client Credentials): the managed API key
+ * of the client Principal authenticates with HTTP Basic, each part form-encoded (RFC 6749 2.3.1).
+ */
+export const issueStorefrontToken = Effect.fn('SearchCapacity.issueStorefrontToken')(function* issueToken(
+  target: CapacityTarget,
+  credentials: StorefrontClientCredentials,
+) {
+  const client = yield* HttpClient.HttpClient;
+  const parameters =
+    credentials.legalEntityId === null
+      ? { grant_type: 'client_credentials' }
+      : { grant_type: 'client_credentials', legal_entity_id: credentials.legalEntityId };
+  const step = 'storefront token issuance';
+  const issued = yield* client
+    .execute(
+      HttpClientRequest.post(urlOf(target, `${shellApi}/auth/oauth2/token`)).pipe(
+        HttpClientRequest.basicAuth(
+          encodeURIComponent(credentials.clientId),
+          Redacted.make(encodeURIComponent(Redacted.value(credentials.secret))),
+        ),
+        HttpClientRequest.bodyUrlParams(parameters),
+      ),
+    )
+    .pipe(Effect.mapError(setupFailure(step)), Effect.flatMap(setupAnswer(step, TokenSchema)));
+  return Redacted.make(issued.access_token);
+});
+
+const MarkerSchema = Schema.Struct({
+  marker: Schema.Struct({ buildMarker: Schema.String, sourceRevision: Schema.String }),
+});
+
+/** The source revision and build a deployed unit reports on its readiness endpoint. */
+export const readDeployedMarker = Effect.fn('SearchCapacity.readDeployedMarker')(function* readMarker(
+  target: CapacityTarget,
+  readinessPath: string,
+) {
+  const client = yield* HttpClient.HttpClient;
+  const answer = yield* client
+    .execute(HttpClientRequest.get(urlOf(target, readinessPath)))
+    .pipe(Effect.mapError(setupFailure(readinessPath)), Effect.flatMap(setupAnswer(readinessPath, MarkerSchema)));
+  return { buildMarker: answer.marker.buildMarker, path: readinessPath, sourceRevision: answer.marker.sourceRevision };
+});
+
+/** Elapsed milliseconds of an effect on the monotonic clock, with its result. */
+const timed = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.gen(function* measureElapsed() {
+    const started = yield* Clock.monotonicTimeNanos;
+    const result = yield* Effect.result(effect);
+    const ended = yield* Clock.monotonicTimeNanos;
+    return { elapsedMs: Number(ended - started) / 1_000_000, result };
+  });
+
+/** The network floor between the runner and the origin: sequential readiness round trips, reported, never subtracted. */
+export const measureNetworkFloor = Effect.fn('SearchCapacity.networkFloor')(function* networkFloor(
+  target: CapacityTarget,
+  readinessPath: string,
+) {
+  const client = yield* HttpClient.HttpClient;
+  const roundTrip = timed(
+    client.execute(HttpClientRequest.get(urlOf(target, readinessPath))).pipe(Effect.flatMap(({ text }) => text)),
+  );
+  const samples = yield* Effect.forEach(
+    Array.from({ length: 20 }, (_, index) => index),
+    () => roundTrip,
+  );
+  const sorted = samples
+    .flatMap(({ elapsedMs, result }) => (Result.isSuccess(result) ? [elapsedMs] : []))
+    .toSorted((left, right) => left - right);
+  return {
+    medianMs: sorted[Math.floor(sorted.length / 2)] ?? null,
+    minMs: sorted[0] ?? null,
+    samples: sorted.length,
+  };
+});
+
+/** One raw HTTP exchange of an attempt: what the timed part of an attempt hands to the oracle. */
+interface Exchange {
+  readonly body: string;
+  readonly cacheHeader: string | null;
+  readonly status: number;
+}
+
+const cacheHeaderOf = (headers: Headers.Headers) =>
+  cacheHitHeaders.find((name) =>
+    Option.match(Headers.get(headers, name), { onNone: () => false, onSome: (value) => !cacheMiss.test(value) }),
+  ) ?? null;
+
+const exchange = (
+  client: HttpClient.HttpClient,
+  request: HttpClientRequest.HttpClientRequest,
+): Effect.Effect<Exchange, HttpClientError.HttpClientError> =>
+  client
+    .execute(request.pipe(HttpClientRequest.setHeader('cache-control', 'no-store')))
+    .pipe(
+      Effect.flatMap((response) =>
+        response.text.pipe(
+          Effect.map((body) => ({ body, cacheHeader: cacheHeaderOf(response.headers), status: response.status })),
+        ),
+      ),
+    );
+
+const ProblemCodeSchema = Schema.fromJsonString(
+  Schema.Struct({ code: Schema.optionalKey(Schema.String), error: Schema.optionalKey(Schema.String) }),
+);
+
+const refusal = (completed: Exchange): AttemptOutcome =>
+  Result.match(Schema.decodeUnknownResult(ProblemCodeSchema)(completed.body), {
+    onFailure: (): AttemptOutcome => ({ kind: 'refused', status: completed.status }),
+    onSuccess: ({ code, error }): AttemptOutcome => {
+      const named = code ?? error;
+      return named === undefined
+        ? { kind: 'refused', status: completed.status }
+        : { code: named, kind: 'refused', status: completed.status };
+    },
+  });
+
+/** The outcome of a completed exchange: a cache hit, a refusal with its status and code, or the oracle's verdict. */
+const outcomeOf = (attempt: ScheduledAttempt, completed: Exchange): AttemptOutcome => {
+  if (completed.cacheHeader !== null) {
+    return { header: completed.cacheHeader, kind: 'cached' };
+  }
+  if (completed.status < 200 || completed.status > 299) {
+    return refusal(completed);
+  }
+  return judgeAnswer(attempt.question, completed.body);
+};
+
+const storefrontRequest = (
+  target: CapacityTarget,
+  route: keyof typeof storefrontRoutes,
+  body: StorefrontQuestionBody,
+  token: Redacted.Redacted,
+) =>
+  HttpClientRequest.post(urlOf(target, `${storefrontApi}${storefrontRoutes[route]}`)).pipe(
+    HttpClientRequest.bearerToken(token),
+    HttpClientRequest.setHeader('ontos-channel', 'B2C'),
+    HttpClientRequest.bodyJsonUnsafe(body),
+  );
+
+const correlationOf = (attempt: ScheduledAttempt) =>
+  `search-capacity-${String(attempt.window)}-${String(attempt.sequence)}`;
+
+const gatewayMintBody = (session: StaffSession) =>
+  session.account.legalEntityId === undefined
+    ? { audience: COMMERCE_SEARCH_AUDIENCE, compositionRevision: session.compositionRevision }
+    : {
+        audience: COMMERCE_SEARCH_AUDIENCE,
+        compositionRevision: session.compositionRevision,
+        legalEntityId: session.account.legalEntityId,
+      };
+
+/** A gateway mint that answered 200 with an unusable body: counted as a refusal of the operation. */
+const unusableMint: Exchange = { body: '', cacheHeader: null, status: 502 };
+
+interface GovernedRead {
+  readonly body: OperatorReadBody;
+  readonly path: string;
+}
+
+const readWithContext = (
+  session: StaffSession,
+  target: CapacityTarget,
+  attempt: ScheduledAttempt,
+  read: GovernedRead,
+  context: typeof GatewayContextResponseSchema.Type,
+) =>
+  exchange(
+    session.client,
+    HttpClientRequest.post(urlOf(target, `${context.apiBaseUrl}${read.path}`)).pipe(
+      HttpClientRequest.bearerToken(context.token),
+      HttpClientRequest.setHeaders({
+        'x-correlation-id': correlationOf(attempt),
+        'x-ontos-composition-revision': context.compositionRevision,
+      }),
+      HttpClientRequest.bodyJsonUnsafe(read.body),
+    ),
+  );
+
+const decodeGatewayContext = Schema.decodeUnknownResult(Schema.fromJsonString(GatewayContextResponseSchema));
+
+/** The governed read of a Commerce Search operator endpoint with a freshly minted single-use assertion. */
+const governedRead = (session: StaffSession, target: CapacityTarget, attempt: ScheduledAttempt, read: GovernedRead) =>
+  exchange(
+    session.client,
+    HttpClientRequest.post(urlOf(target, `${shellApi}/auth/gateway-context`)).pipe(
+      HttpClientRequest.bodyJsonUnsafe(gatewayMintBody(session)),
+    ),
+  ).pipe(
+    Effect.flatMap((minted) => {
+      if (minted.status !== 200) {
+        return Effect.succeed(minted);
+      }
+      const context = decodeGatewayContext(minted.body);
+      return Result.isSuccess(context)
+        ? readWithContext(session, target, attempt, read, context.success)
+        : Effect.succeed(unusableMint);
+    }),
+  );
+
+const encoded = <A, I>(schema: Schema.Codec<A, I>, value: A) =>
+  Schema.encodeEffect(schema)(value).pipe(
+    Effect.mapError(() => new CapacityTargetError({ reason: 'a manifest request does not encode' })),
+  );
+
+const openHit = (session: StaffSession, target: CapacityTarget, ref: StaffRef) =>
+  exchange(
+    session.client,
+    HttpClientRequest.post(urlOf(target, `${shellApi}/shell/resource`)).pipe(
+      HttpClientRequest.bodyJsonUnsafe({ ...ref, compositionRevision: session.compositionRevision }),
+    ),
+  );
+
+/** The send of one operator operation, as the staff operator performs it. */
+const operatorSend = (
+  session: StaffSession,
+  target: CapacityTarget,
+  attempt: ScheduledAttempt,
+  operation: OperatorOperation,
+) =>
+  Match.value(operation).pipe(
+    Match.discriminatorsExhaustive('kind')({
+      'configuration-current': ({ request }) =>
+        encoded(SearchConfigurationCurrentRequestSchema, request).pipe(
+          Effect.map((body) =>
+            governedRead(session, target, attempt, { body, path: '/reads/search-configuration-current' }),
+          ),
+        ),
+      'configuration-revisions': ({ request }) =>
+        encoded(SearchConfigurationRevisionsRequestSchema, request).pipe(
+          Effect.map((body) =>
+            governedRead(session, target, attempt, { body, path: '/reads/search-configuration-revisions' }),
+          ),
+        ),
+      'open-hit': ({ ref }) => Effect.succeed(openHit(session, target, ref)),
+      'projection-status': () =>
+        Effect.succeed(governedRead(session, target, attempt, { body: {}, path: '/reads/search-projection-status' })),
+    }),
+  );
+
+const sessionOf = (clients: CapacityClients, key: string): Effect.Effect<StaffSession, CapacityTargetError> => {
+  const session = clients.staff.get(key);
+  return session === undefined
+    ? Effect.fail(new CapacityTargetError({ reason: `account ${key} has no session` }))
+    : Effect.succeed(session);
+};
+
+const staffSearchExchange = (
+  session: StaffSession,
+  target: CapacityTarget,
+  body: typeof OntosSearchRequestSchema.Encoded,
+) =>
+  exchange(
+    session.client,
+    HttpClientRequest.post(urlOf(target, `${shellApi}/shell/search`)).pipe(
+      HttpClientRequest.bodyJsonUnsafe({ ...body, compositionRevision: session.compositionRevision }),
+    ),
+  );
+
+const staffSearch = (
+  clients: CapacityClients,
+  target: CapacityTarget,
+  account: string,
+  request: typeof OntosSearchRequestSchema.Type,
+) =>
+  Effect.all([sessionOf(clients, account), encoded(OntosSearchRequestSchema, request)]).pipe(
+    Effect.map(([session, body]) => staffSearchExchange(session, target, body)),
+  );
+
+const storefrontSend = (
+  clients: CapacityClients,
+  target: CapacityTarget,
+  route: keyof typeof storefrontRoutes,
+  body: Effect.Effect<StorefrontQuestionBody, CapacityTargetError>,
+) =>
+  Effect.all([Ref.get(clients.storefrontToken), body]).pipe(
+    Effect.map(([token, encodedBody]) => exchange(clients.http, storefrontRequest(target, route, encodedBody, token))),
+  );
+
+type Send = Effect.Effect<Exchange, HttpClientError.HttpClientError>;
+
+/** The timed send of one attempt; everything it needs (session, token, encoded body) is resolved before the clock. */
+const prepareSend = (
+  target: CapacityTarget,
+  clients: CapacityClients,
+  attempt: ScheduledAttempt,
+): Effect.Effect<Send, CapacityTargetError> =>
+  Match.value(attempt.question).pipe(
+    Match.discriminatorsExhaustive('class')({
+      operator: ({ account, operation }) =>
+        sessionOf(clients, account).pipe(
+          Effect.flatMap((session) => operatorSend(session, target, attempt, operation)),
+        ),
+      'staff.full': ({ account, request }) => staffSearch(clients, target, account, request),
+      'staff.suggestions': ({ account, request }) => staffSearch(clients, target, account, request),
+      'storefront.full': ({ request }) =>
+        storefrontSend(clients, target, 'storefront.full', encoded(StorefrontSearchRequestSchema, request)),
+      'storefront.listing': ({ request }) =>
+        storefrontSend(clients, target, 'storefront.listing', encoded(StorefrontProductSearchRequestSchema, request)),
+      'storefront.suggestions': ({ request }) =>
+        storefrontSend(
+          clients,
+          target,
+          'storefront.suggestions',
+          encoded(StorefrontSearchSuggestionsRequestSchema, request),
+        ),
+    }),
+  );
+
+const finishedOutcome = (
+  attempt: ScheduledAttempt,
+  result: Result.Result<Option.Option<Exchange>, HttpClientError.HttpClientError>,
+): AttemptOutcome => {
+  if (Result.isFailure(result)) {
+    return { kind: 'transport', reason: result.failure._tag };
+  }
+  return Option.isSome(result.success) ? outcomeOf(attempt, result.success.value) : { kind: 'timeout' };
+};
+
+/**
+ * Runs one scheduled attempt exactly once. The clock covers sending the request and reading the last byte of the
+ * answer; decoding and the oracle run after it stops. A timeout ends the attempt as a failure at the timeout.
+ */
+export const runAttempt = (target: CapacityTarget, clients: CapacityClients, attempt: ScheduledAttempt) =>
+  Effect.gen(function* attemptOnce() {
+    const send = yield* prepareSend(target, clients, attempt);
+    const { elapsedMs, result } = yield* timed(send.pipe(Effect.timeoutOption(target.timeout)));
+    return {
+      capacityClass: attempt.question.class,
+      cohort: attempt.cohort,
+      elapsedMs,
+      outcome: finishedOutcome(attempt, result),
+      questionId: attempt.question.id,
+      sequence: attempt.sequence,
+      window: attempt.window,
+    } satisfies AttemptRecord;
+  });

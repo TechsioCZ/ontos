@@ -25,7 +25,6 @@ import {
 } from '@app/core-runtime/actions/runtime-wiring';
 import { ActiveApplicationCompositionConfigLive } from '@app/core-runtime/modules/active-application-composition';
 import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/modules/active-application-composition-source';
-import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
 import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
 import type { EffectBffRuntimeAssembly } from '@modern-js/bff-effect/assembly';
@@ -91,7 +90,6 @@ import { microVerticalOperationAttributes } from '@app/shared-contracts';
 import { defineSourceProvisioningPolicyCommitApiLive } from './define-source-provisioning-policy-commit-server.ts';
 import { inventoryApi, inventoryOperationContexts } from '../shared/api.ts';
 import { importSourceAssertionOwnerAuthorizationOverlayLive } from '../src/persistence/import-source-assertion-owner-authorization.ts';
-import { inventorySourceConflictStaffIndexUnit } from '../src/search/inventory-source-conflict.staff-index.ts';
 import { ultramodernApiMarker, ultramodernDeliveryUnit } from '../shared/ultramodern-build.ts';
 
 /** This host's Core pool, stated once: every Core persistence layer of the host opens it. */
@@ -260,8 +258,6 @@ export const makeInventoryApiRuntime = (
   ).pipe(
     Layer.provide(Layer.mergeAll(actionPrincipalVerifierLive, gatewayAssertionRedemption)),
     Layer.provide(compositionSourceLive),
-    // The Source Conflict Actions write the conflict's staff search entry in their own transaction.
-    Layer.provide(CoreSearchStaffWritersLive(inventorySourceConflictStaffIndexUnit.writerModuleKey)),
   );
   type InventoryHandlerRequirements =
     | (typeof apiHandlersLive extends Layer.Layer<infer _Services, infer _Error, infer Requirements>

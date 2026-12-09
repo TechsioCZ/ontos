@@ -2,10 +2,15 @@ import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import type { CoreSearchStructuredBinding } from '@app/core-runtime';
 import type { ListAccessPredicate } from '@app/core-runtime/access/decision/list-access';
 import type { OperationalScope } from '@app/core-runtime/operations/context';
-import { admitCoreSearchStaffUnit, CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
+import {
+  admitCoreSearchStaffRegistration,
+  coreSearchStaffRegistrationFingerprint,
+  CoreSearchStaffWriters,
+} from '@app/core-runtime/search/foundation/contracts';
 import type {
   CoreSearchStaffAuthorization,
   CoreSearchStaffAuthorizedUnit,
+  CoreSearchStaffUnitRegistration,
   CoreSearchStaffWritersService,
 } from '@app/core-runtime/search/foundation/contracts';
 import { CoreSearchStaffNotProvisioned } from '@app/core-runtime/search/foundation/staff-not-provisioned';
@@ -22,7 +27,10 @@ import type {
   CoreSearchStructuredPageRequestInput,
 } from '@app/core-runtime/search/structured/contracts';
 import { makeInMemoryCoreSearchStaffCorpus } from '@app/core-runtime/search/structured/in-memory';
-import { OntosStaffSearchRegistrationSchema } from '@app/core-runtime/modules/manifest';
+import {
+  OntosStaffSearchRegistrationSchema,
+  projectOntosStaffSearchRegistrations,
+} from '@app/core-runtime/modules/manifest';
 import { scriptedPgClientLayer, testSqlConnection } from '@app/core-runtime/testing/scripted-pg-client';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
 import { Effect, Layer, Schema } from 'effect';
@@ -32,6 +40,7 @@ import { describe, expect, it } from 'effect-rstest';
 import { PartyPersistenceUnavailable } from '../../shared/domain/identity-contracts.ts';
 import { partyRelations } from '../../src/db/schema.ts';
 import {
+  PARTY_STAFF_INDEX_PAGE_SIZE,
   partyStaffIndexEntry,
   partyStaffIndexForTransaction,
   partyStaffIndexTitle,
@@ -39,17 +48,18 @@ import {
   UNNAMED_PARTY_TITLE,
 } from '../../src/services/party-staff-index.service.ts';
 import type { PartyStaffIndexTransaction } from '../../src/services/party-staff-index.service.ts';
+import { partiesRead } from '../../src/search/parties.provider.ts';
 import { partyStaffIndexUnit } from '../../src/search/party.staff-index.ts';
 import { partyRegistryManifest } from '../../vertical.manifest.ts';
 
 /*
  * The Party unit of the OntOS Search staff corpus, read from the real module manifest and written
  * through the real refresh and rebuild of Party Registry. The owner database below is a scripted
- * PostgreSQL client over an in-memory Party store: every statement the refresh issues (merge chain,
- * row lock, clock, Party rows, current identifiers, current PUBLIC e-mail and phone contacts) is
- * answered from that store, and the staff writer is Core's in-memory staff corpus (the oracle of
- * the Core routines) bound to Party Registry. A refresh runs on exactly the transaction of the
- * owner change, so the entry changes with the facts.
+ * PostgreSQL client over an in-memory Party store: every statement the refresh and the rebuild
+ * issue (merge chain, row lock, revision allocation, Party rows) is answered from that store, a
+ * paused statement lets a live change commit in the middle of a rebuild page, and the staff writer
+ * is Core's in-memory staff corpus (the oracle of the Core routines) bound to Party Registry. A
+ * refresh runs on exactly the transaction of the owner change, so the entry changes with the facts.
  */
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
@@ -64,7 +74,11 @@ const DVORAK = 'Dvořák a syn';
 const OLD_NAME = 'Novák obchod';
 const REGISTRATION_NUMBER = '27082440';
 const PUBLIC_EMAIL = 'info@novak.example';
-const PRIVATE_EMAIL = 'jan@novak.example';
+/** One edit away from the domain of the public e-mail the earlier release indexed. */
+const TYPO_EMAIL_DOMAIN = 'exampla';
+/** A version the earlier release took from the database clock in microseconds. */
+const LEGACY_CLOCK_VERSION = '1765238400000000';
+const partyRegistryModuleId = 'party.registry';
 
 const decodePrincipal = Schema.decodeSync(TrustedPrincipalContextSchema);
 const isText = Schema.is(Schema.String);
@@ -85,14 +99,40 @@ const companyScope = (legalEntityId: string): OperationalScope => ({
 
 /* The registrations ------------------------------------------------------------------------- */
 
-const registrations = Schema.decodeUnknownSync(
-  Schema.Struct({ staffSearch: Schema.Array(OntosStaffSearchRegistrationSchema) }),
-  { onExcessProperty: 'ignore' },
-)(partyRegistryManifest.publicSurface).staffSearch;
+/** The Party Registry registrations exactly as the deployment contract publishes them (the installed contract). */
+const registrations = projectOntosStaffSearchRegistrations(partyRegistryManifest) ?? [];
 const adoptionByType = Object.fromEntries(
-  registrations.map(({ declaration, unit }) => [unit.resourceType, admitCoreSearchStaffUnit(declaration)]),
+  registrations.map((registration) => [registration.unit.resourceType, admitCoreSearchStaffRegistration(registration)]),
 );
-const partyRegistration = registrations.find(({ unit }) => unit.resourceType === partyStaffIndexUnit.resourceType);
+const installedPartyRegistration = registrations.find(
+  ({ unit }) => unit.resourceType === partyStaffIndexUnit.resourceType,
+);
+if (installedPartyRegistration?.listRead === undefined) {
+  throw new Error('The installed Party registration binds no governed LIST read');
+}
+const partyRegistration = installedPartyRegistration;
+/** The field read group of Party Search that hides every Party name. */
+const PARTY_NAME_GATE = 'party.registry.party-search-identity.read';
+/**
+ * The Party registration of the earlier release: it also indexed official identifiers and public
+ * contacts as body text, so its served epochs may hold facts whose validity has since changed.
+ */
+const legacyPartyRegistration = Schema.decodeUnknownSync(OntosStaffSearchRegistrationSchema)({
+  ...partyRegistration,
+  fields: {
+    body: ['official-identifier', 'public-contact'],
+    identifiers: [],
+    secondary: ['alias-name'],
+    title: 'title',
+  },
+  listRead: {
+    ...partyRegistration.listRead,
+    fieldGates: ['alias-name', 'official-identifier', 'public-contact', 'title'].map((field) => ({
+      field,
+      gates: [PARTY_NAME_GATE],
+    })),
+  },
+});
 
 /* The staff corpus ---------------------------------------------------------------------------- */
 
@@ -128,11 +168,13 @@ const corpusInput = {
   resourceType: 'ontos-search.entry',
   tenantId,
 } as const;
-const makeCorpus = makeInMemoryCoreSearchStaffCorpus({
-  binding,
-  corpus: Schema.decodeSync(CoreSearchProjectionUnitSchema)(corpusInput),
-  units: registrations.map(({ declaration, unit }) => ({ declaration, unit })),
-});
+const corpusOf = (units: readonly CoreSearchStaffUnitRegistration[]) =>
+  makeInMemoryCoreSearchStaffCorpus({
+    binding,
+    corpus: Schema.decodeSync(CoreSearchProjectionUnitSchema)(corpusInput),
+    units,
+  });
+const makeCorpus = corpusOf(registrations);
 
 const everyRow: ListAccessPredicate = { groups: [{ clauses: [{ conditions: [{ _tag: 'AllInScope' }] }] }] };
 /** One Party LIST decision of a caller: tenant-wide (it admits the company-less entries) or of companies. */
@@ -143,6 +185,7 @@ const decision = (overrides: Partial<CoreSearchStaffAuthorizedUnit>): CoreSearch
       hiddenWeightClasses: [],
       legalEntityIds: [],
       predicate: everyRow,
+      registrationFingerprint: coreSearchStaffRegistrationFingerprint(partyRegistration, profileFingerprint),
       tenantWide: true,
       unit: partyStaffIndexUnit,
       ...overrides,
@@ -152,8 +195,8 @@ const decision = (overrides: Partial<CoreSearchStaffAuthorizedUnit>): CoreSearch
 const tenantWideReader = decision({});
 /** A caller the Party read admits only in companies, never tenant-wide: no Party entry is theirs. */
 const companyOnlyReader = decision({ legalEntityIds: [legalEntityA, legalEntityB], tenantWide: false });
-/** A caller denied the Party name field: the name, alias names, identifiers and contacts are hidden. */
-const nameDeniedReader = decision({ hiddenTitle: true, hiddenWeightClasses: ['A', 'B', 'C'] });
+/** A caller denied the Party name field: the title and the name's weight class A are hidden. */
+const nameDeniedReader = decision({ hiddenTitle: true, hiddenWeightClasses: ['A'] });
 
 const pageRequest = (
   overrides: Partial<CoreSearchStructuredPageRequestInput>,
@@ -180,6 +223,26 @@ const textQuery = (query: string) =>
       } satisfies LexicalRequestInput,
     },
   });
+/** A text query with typo correction enabled, so a fact anywhere in the epoch could steer it. */
+const typoQuery = (query: string) =>
+  pageRequest({
+    lexical: {
+      query,
+      request: {
+        policy: {
+          morphology: { kind: 'disabled' },
+          prefix: false,
+          synonyms: false,
+          typo: { exceptions: [], kind: 'enabled', long: 2, medium: 1 },
+        },
+        rules: [],
+        scope: lexicalScopeInput,
+        slots: [{ alternatives: [{ kind: 'token', text: query }], id: 'slot-0' }],
+      } satisfies LexicalRequestInput,
+    },
+  });
+/** The hits and the total of each page. */
+const totals = (pages: readonly CoreSearchStructuredPage[]) => pages.map(({ hits, total }) => [hits, total]);
 const hitIds = (page: CoreSearchStructuredPage): readonly string[] =>
   page.hits.map(({ document }) => document.ref.resourceId);
 
@@ -188,84 +251,84 @@ const hitIds = (page: CoreSearchStructuredPage): readonly string[] =>
 interface StoredParty {
   archived: boolean;
   displayName: string | null;
+  revision: bigint;
 }
-interface StoredContact {
+/**
+ * An identifier or contact the owner holds with its validity interval. The staff index never reads
+ * one: the store fails any statement that would.
+ */
+interface StoredTemporalFact {
   readonly partyId: string;
-  privacy: 'BUSINESS_SENSITIVE' | 'PERSONAL' | 'PUBLIC';
-  state: 'ACTIVE' | 'ENDED';
-  readonly type: 'ADDRESS' | 'EMAIL' | 'PHONE';
+  readonly validFrom: string;
+  readonly validTo: string | null;
   readonly value: string;
 }
-interface StoredIdentifier {
-  readonly partyId: string;
-  state: 'ACTIVE' | 'ENDED';
-  readonly value: string;
+/** A change run before the first statement `before` matches: a live write while a rebuild is paused. */
+interface Pause {
+  readonly before: (sql: string) => boolean;
+  readonly run: Effect.Effect<unknown>;
 }
 
 /** The committed Party facts the scripted owner database answers from. */
 const makeOwnerStore = () => {
   const parties = new Map<string, StoredParty>();
   const aliases = new Map<string, string>();
-  const contacts: StoredContact[] = [];
-  const identifiers: StoredIdentifier[] = [];
+  const temporalFacts: StoredTemporalFact[] = [];
   const statements: string[] = [];
-  let clock = 1_000_000;
+  const pauses: Pause[] = [];
   const named = (params: readonly unknown[]): readonly string[] =>
     params.filter(isText).filter((param) => parties.has(param));
   const execute = (sql: string, params: readonly unknown[]): readonly object[] => {
     statements.push(sql);
-    if (sql.includes('party_staff_index_clock')) {
-      clock += 1;
-      return [{ version: String(clock) }];
+    if (sql.includes('party_official_identifiers') || sql.includes('party_contact_points')) {
+      throw new Error(`The staff index read an identifier or a contact: ${sql}`);
+    }
+    if (sql.startsWith('update "party"."parties"')) {
+      return named(params).map((partyId) => {
+        const party = parties.get(partyId);
+        const revision = party === undefined ? 0n : party.revision + 1n;
+        if (party !== undefined) {
+          party.revision = revision;
+        }
+        return { party_id: partyId, staff_entry_revision: String(revision) };
+      });
     }
     if (sql.includes('not exists')) {
-      const [after] = named(params);
-      return [...parties.keys()]
-        .filter((partyId) => !aliases.has(partyId) && (after === undefined || partyId > after))
-        .toSorted()
-        .map((partyId) => ({ party_id: partyId }));
+      const [target] = named(params);
+      const paged = sql.includes(' limit ');
+      return [...parties]
+        .filter(
+          ([partyId]) =>
+            !aliases.has(partyId) && (paged ? target === undefined || partyId > target : partyId === target),
+        )
+        .toSorted(([left], [right]) => (left < right ? -1 : 1))
+        .slice(0, PARTY_STAFF_INDEX_PAGE_SIZE)
+        .map(([partyId, party]) => ({
+          archived_at: party.archived ? '2026-12-01T00:00:00.000Z' : null,
+          current_display_name: party.displayName,
+          party_id: partyId,
+          staff_entry_revision: String(party.revision),
+        }));
     }
     if (sql.includes('from "party"."party_aliases"')) {
-      if (sql.includes('"alias_party_id" = ')) {
-        const target = aliases.get(String(params[1]));
-        return target === undefined ? [] : [{ canonical_party_id: target }];
-      }
-      const frontier = new Set(params.map(String));
-      return [...aliases]
-        .filter(([, canonical]) => frontier.has(canonical))
-        .map(([alias, canonical]) => ({ alias_party_id: alias, canonical_party_id: canonical }));
+      const target = aliases.get(String(params[1]));
+      return target === undefined ? [] : [{ canonical_party_id: target }];
     }
-    if (sql.includes('from "party"."parties"')) {
-      if (sql.includes(' for update') || sql.includes(' for share')) {
-        return named(params).map((partyId) => ({ party_id: partyId }));
-      }
-      return named(params).map((partyId) => ({
-        archived_at: parties.get(partyId)?.archived === true ? '2026-12-01T00:00:00.000Z' : null,
-        current_display_name: parties.get(partyId)?.displayName ?? null,
-        party_id: partyId,
-      }));
-    }
-    if (sql.includes('from "party"."party_official_identifiers"')) {
-      const family = new Set(named(params));
-      return identifiers
-        .filter((identifier) => family.has(identifier.partyId) && identifier.state === 'ACTIVE')
-        .map(({ partyId, value }) => ({ party_id: partyId, normalized_value: value }));
-    }
-    if (sql.includes('from "party"."party_contact_points"')) {
-      const family = new Set(named(params));
-      return contacts
-        .filter(
-          (contact) =>
-            family.has(contact.partyId) &&
-            contact.state === 'ACTIVE' &&
-            contact.privacy === 'PUBLIC' &&
-            contact.type !== 'ADDRESS',
-        )
-        .map(({ partyId, value }) => ({ party_id: partyId, normalized_value: value }));
+    if (sql.includes('from "party"."parties"') && sql.includes(' for update')) {
+      return named(params).map((partyId) => ({ party_id: partyId }));
     }
     throw new Error(`Unexpected owner statement: ${sql}`);
   };
-  return { aliases, contacts, execute, identifiers, parties, statements };
+  /** The pause registered for `sql`, removed so that it runs once. */
+  const takePause = (sql: string): Effect.Effect<unknown> => {
+    const index = pauses.findIndex(({ before }) => before(sql));
+    const [pause] = index === -1 ? [] : pauses.splice(index, 1);
+    return pause?.run ?? Effect.void;
+  };
+  const putParty = (partyId: string, displayName: string | null, archived = false) => {
+    parties.set(partyId, { archived, displayName, revision: parties.get(partyId)?.revision ?? 1n });
+  };
+  return { aliases, execute, parties, pauses, putParty, statements, takePause, temporalFacts };
 };
 type OwnerStore = ReturnType<typeof makeOwnerStore>;
 
@@ -274,7 +337,11 @@ const ownerTransaction = (store: OwnerStore, scope: OperationalScope) =>
   Effect.gen(function* openOwnerTransaction() {
     const client = yield* Layer.build(
       scriptedPgClientLayer(
-        Effect.succeed(testSqlConnection((sql, params) => Effect.sync(() => store.execute(sql, params)))),
+        Effect.succeed(
+          testSqlConnection((sql, params) =>
+            store.takePause(sql).pipe(Effect.andThen(Effect.sync(() => store.execute(sql, params)))),
+          ),
+        ),
       ).pipe(Layer.provide(Reactivity.layer)),
     );
     const database = yield* makeWithDefaults({ relations: partyRelations }).pipe(Effect.provideContext(client));
@@ -282,19 +349,39 @@ const ownerTransaction = (store: OwnerStore, scope: OperationalScope) =>
       invoke: () => Effect.die('The Party staff index invokes no Core routine of its own'),
       scope: scope.legalEntityId === undefined ? { tenantId } : { legalEntityId: scope.legalEntityId, tenantId },
       select: database.select.bind(database),
+      update: database.update.bind(database),
     };
     return transaction;
   }).pipe(Effect.scoped, Effect.orDie);
 
-const staffWritersOf = (corpus: Effect.Success<typeof makeCorpus>): CoreSearchStaffWritersService => ({
-  forTransaction: () => Effect.succeed(corpus.writer(partyStaffIndexUnit.writerModuleKey)),
+/**
+ * The Party writers of the corpus. A change queued in `beforeBackfill` commits after a backfill page
+ * read its snapshot and before that page's first entry is written: a live write racing a paused page.
+ */
+const staffWritersOf = (
+  corpus: Effect.Success<typeof makeCorpus>,
+  beforeBackfill: Effect.Effect<unknown>[],
+): CoreSearchStaffWritersService => ({
+  forTransaction: () => {
+    const writer = corpus.writer(partyStaffIndexUnit.writerModuleKey);
+    return Effect.succeed({
+      ...writer,
+      write: (input, scope) =>
+        Effect.suspend(() =>
+          input.kind === 'upsert' && input.rebuildEpoch !== undefined
+            ? Effect.all(beforeBackfill.splice(0), { discard: true })
+            : Effect.void,
+        ).pipe(Effect.andThen(writer.write(input, scope))),
+    });
+  },
 });
 
 /** A world: the owner store, the staff corpus, a Party change refreshed in its transaction, and reads. */
 const makeWorld = Effect.gen(function* makeWorld() {
   const store = makeOwnerStore();
   const corpus = yield* makeCorpus;
-  const writers = staffWritersOf(corpus);
+  const beforeBackfill: Effect.Effect<unknown>[] = [];
+  const writers = staffWritersOf(corpus, beforeBackfill);
   /** One Party change: `change` mutates the facts, then the transaction refreshes the Party's entry. */
   const change = (scope: OperationalScope, partyId: string, apply: () => void) =>
     Effect.gen(function* partyChange() {
@@ -302,25 +389,25 @@ const makeWorld = Effect.gen(function* makeWorld() {
       const transaction = yield* ownerTransaction(store, scope);
       const indexParty = yield* partyStaffIndexForTransaction(transaction, scope);
       yield* indexParty(partyId);
-    }).pipe(Effect.provideService(CoreSearchStaffWriters, writers));
+    }).pipe(Effect.provideService(CoreSearchStaffWriters, writers), Effect.orDie);
   const rebuild = rebuildPartyStaffIndex<never, never>({
     scope: tenantScope,
     transaction: (scope, use) =>
       ownerTransaction(store, scope).pipe(Effect.flatMap(use), Effect.provideService(CoreSearchStaffWriters, writers)),
   });
+  const page = (query: string, authorization: CoreSearchStaffAuthorization, scope = tenantScope) =>
+    corpus.queryPage(textQuery(query), authorization, scope).pipe(Effect.orDie);
   const search = (query: string, authorization: CoreSearchStaffAuthorization, scope = tenantScope) =>
-    corpus.queryPage(textQuery(query), authorization, scope).pipe(Effect.map(hitIds), Effect.orDie);
-  return { change, corpus, rebuild, search, store };
+    Effect.map(page(query, authorization, scope), hitIds);
+  return { beforeBackfill, change, corpus, page, rebuild, search, store };
 });
 
 const seedNovak = (store: OwnerStore) => {
-  store.parties.set(partyNovak, { archived: false, displayName: NOVAK });
-  store.identifiers.push({ partyId: partyNovak, state: 'ACTIVE', value: REGISTRATION_NUMBER });
-  store.contacts.push(
-    { partyId: partyNovak, privacy: 'PUBLIC', state: 'ACTIVE', type: 'EMAIL', value: PUBLIC_EMAIL },
-    { partyId: partyNovak, privacy: 'PERSONAL', state: 'ACTIVE', type: 'EMAIL', value: PRIVATE_EMAIL },
-  );
+  store.putParty(partyNovak, NOVAK);
 };
+
+/** Before a rebuild page after the first: the first page is read and backfilled. */
+const beforeLaterPage = (sql: string): boolean => sql.includes(' limit ') && sql.includes('"party_id" > ');
 
 describe('Party Registry OntOS Search staff adoption', () => {
   it('registers every resource type: the Party indexed, every other one with nothing of its own to search', () => {
@@ -329,17 +416,20 @@ describe('Party Registry OntOS Search staff adoption', () => {
     );
     expect(registrations.every(({ unit }) => unit.moduleId === 'party.registry')).toBe(true);
     expect(registrations.every(({ unit }) => unit.writerModuleKey === 'party.registry')).toBe(true);
-    expect(adoptionByType).toStrictEqual(
-      Object.fromEntries(
-        registrations.map(({ unit }) => [
-          unit.resourceType,
-          unit.resourceType === partyStaffIndexUnit.resourceType ? { kind: 'indexed' } : { kind: 'nothing-to-search' },
-        ]),
-      ),
-    );
+    // Only the Party is indexed; every other resource type has nothing of its own to search (read exactly when it can be).
+    expect(
+      Object.entries(adoptionByType)
+        .filter(([, { kind }]) => kind === 'indexed')
+        .map(([resourceType]) => resourceType),
+    ).toStrictEqual([partyStaffIndexUnit.resourceType]);
+    expect(
+      registrations
+        .filter(({ unit }) => unit.resourceType !== partyStaffIndexUnit.resourceType)
+        .every(({ declaration }) => !declaration.searchable),
+    ).toBe(true);
   });
 
-  it('declares the Party with the optional company scope of its LIST read and one gate over all its text', () => {
+  it('declares the Party with the optional company scope of its LIST read and its name only', () => {
     expect(partyRegistration).toStrictEqual({
       declaration: {
         dimensions: ['legal-entity', 'record-key'],
@@ -348,36 +438,24 @@ describe('Party Registry OntOS Search staff adoption', () => {
         legalEntityScope: 'optional',
         searchable: true,
       },
-      fields: {
-        body: ['official-identifier', 'public-contact'],
-        identifiers: [],
-        secondary: ['alias-name'],
-        title: 'display-name',
+      fields: { body: [], identifiers: [], secondary: [], title: 'title' },
+      // Bound to the owner's own Party Search read: its declaration, company scope and the name gate on its `title`.
+      listRead: {
+        accessDeclaration: partiesRead.descriptor.accessDeclaration,
+        accessFieldGroups: partiesRead.descriptor.accessFieldGroups,
+        fieldGates: [{ field: 'title', gates: [PARTY_NAME_GATE] }],
+        readKey: 'party.registry.search.parties',
       },
       unit: partyStaffIndexUnit,
     });
+    expect(partiesRead.descriptor.legalEntityScope).toBe(partyRegistration.declaration.legalEntityScope);
+    expect(partiesRead.descriptor.accessFieldGroups?.map(({ key }) => key)).toStrictEqual([PARTY_NAME_GATE]);
   });
 
-  it('maps a canonical Party with its aliases to one company-less entry and an archived one to a tombstone', () => {
-    const source = {
-      aliases: [{ displayName: OLD_NAME, identifiers: ['CZ12345678'], publicContacts: [] }],
-      archived: false,
-      displayName: NOVAK,
-      identifiers: [REGISTRATION_NUMBER, REGISTRATION_NUMBER],
-      partyId: partyNovak,
-      publicContacts: [PUBLIC_EMAIL],
-    };
-    const grants = { display: true, match: true };
-    expect(partyStaffIndexEntry(source, '7')).toStrictEqual({
-      fields: {
-        aliasName: [{ grants, value: OLD_NAME }],
-        displayName: { grants, value: NOVAK },
-        officialIdentifier: [
-          { grants, value: '27082440' },
-          { grants, value: 'CZ12345678' },
-        ],
-        publicContact: [{ grants, value: PUBLIC_EMAIL }],
-      },
+  it('maps a canonical Party to one company-less entry with its display name as the title text', () => {
+    const source = { archived: false, displayName: NOVAK, partyId: partyNovak, revision: '7' };
+    expect(partyStaffIndexEntry(source)).toStrictEqual({
+      fields: { title: { grants: { display: true, match: true }, value: NOVAK } },
       listAccess: { recordKey: partyNovak },
       resourceId: partyNovak,
       title: NOVAK,
@@ -397,63 +475,164 @@ describe('Party Registry OntOS Search staff adoption', () => {
     Effect.gen(function* rebuildFromOwner() {
       const world = yield* makeWorld;
       seedNovak(world.store);
-      world.store.parties.set(partyDvorak, { archived: true, displayName: DVORAK });
-      world.store.parties.set(partyMerged, { archived: false, displayName: OLD_NAME });
+      world.store.putParty(partyDvorak, DVORAK, true);
+      world.store.putParty(partyMerged, OLD_NAME);
       world.store.aliases.set(partyMerged, partyNovak);
       expect(yield* world.search('Novák', tenantWideReader)).toStrictEqual([]);
 
       const served = yield* world.rebuild;
       expect(served.buildingEpoch).toBeUndefined();
       expect(yield* world.search('Novák', tenantWideReader)).toStrictEqual([partyNovak]);
-      // The merged Party is found as its canonical Party; the archived Party is not served.
-      expect(yield* world.search('obchod', tenantWideReader)).toStrictEqual([partyNovak]);
+      // The name of a merged Party is not staff text (Party Search never returns it); the archived Party is not served.
+      expect(yield* world.search('obchod', tenantWideReader)).toStrictEqual([]);
       expect(yield* world.search('Dvořák', tenantWideReader)).toStrictEqual([]);
-      expect(yield* world.search(REGISTRATION_NUMBER, tenantWideReader)).toStrictEqual([partyNovak]);
-      expect(world.store.statements.filter((sql) => sql.includes(' for share'))).toHaveLength(1);
+      // A backfill neither locks a page nor allocates a revision.
+      expect(world.store.statements.filter((sql) => sql.includes(' for '))).toHaveLength(0);
+      expect(world.store.statements.filter((sql) => sql.startsWith('update '))).toHaveLength(0);
     }),
   );
 
-  it.effect('writes every change in the transaction of the change: create, rename, revoke and archive', () =>
+  it.effect('writes every change in the transaction of the change: create, rename and archive', () =>
     Effect.gen(function* writeOnChange() {
       const world = yield* makeWorld;
       yield* world.rebuild;
 
       yield* world.change(companyScope(legalEntityA), partyNovak, () => seedNovak(world.store));
       expect(yield* world.search('Novák', tenantWideReader)).toStrictEqual([partyNovak]);
-      expect(yield* world.search(PUBLIC_EMAIL, tenantWideReader)).toStrictEqual([partyNovak]);
-      // A personal contact never reaches the corpus.
-      expect(yield* world.search(PRIVATE_EMAIL, tenantWideReader)).toStrictEqual([]);
 
-      yield* world.change(tenantScope, partyNovak, () => {
-        world.store.parties.set(partyNovak, { archived: false, displayName: DVORAK });
-      });
+      yield* world.change(tenantScope, partyNovak, () => world.store.putParty(partyNovak, DVORAK));
       expect(yield* world.search('Novák', tenantWideReader)).toStrictEqual([]);
       expect(yield* world.search('Dvořák', tenantWideReader)).toStrictEqual([partyNovak]);
 
-      // Revoking a public contact (it becomes personal) removes it in the same refresh.
-      yield* world.change(companyScope(legalEntityB), partyNovak, () => {
-        for (const contact of world.store.contacts) {
-          contact.privacy = 'PERSONAL';
-        }
-      });
-      expect(yield* world.search(PUBLIC_EMAIL, tenantWideReader)).toStrictEqual([]);
-      expect(yield* world.search(REGISTRATION_NUMBER, tenantWideReader)).toStrictEqual([partyNovak]);
-
-      // Ending the identifier removes it; archiving the Party removes the entry.
-      yield* world.change(tenantScope, partyNovak, () => {
-        for (const identifier of world.store.identifiers) {
-          identifier.state = 'ENDED';
-        }
-      });
-      expect(yield* world.search(REGISTRATION_NUMBER, tenantWideReader)).toStrictEqual([]);
-      yield* world.change(tenantScope, partyNovak, () => {
-        world.store.parties.set(partyNovak, { archived: true, displayName: DVORAK });
-      });
+      yield* world.change(companyScope(legalEntityB), partyNovak, () => world.store.putParty(partyNovak, DVORAK, true));
       expect(yield* world.search('Dvořák', tenantWideReader)).toStrictEqual([]);
 
-      // Each refresh locked the Party row before it read the facts and the version.
-      const locks = world.store.statements.filter((sql) => sql.includes(' for update'));
-      expect(locks).toHaveLength(5);
+      // Each refresh locked the Party row before it allocated the revision and read the facts.
+      expect(world.store.statements.filter((sql) => sql.includes(' for update'))).toHaveLength(3);
+    }),
+  );
+
+  it.effect('never indexes an identifier or a contact on either side of its validity, live or rebuilt', () =>
+    Effect.gen(function* temporalFactsStayOut() {
+      const world = yield* makeWorld;
+      seedNovak(world.store);
+      // An identifier that starts tomorrow and a public e-mail whose scheduled end is tomorrow.
+      world.store.temporalFacts.push(
+        { partyId: partyNovak, validFrom: '2026-12-10T00:00:00.000Z', validTo: null, value: REGISTRATION_NUMBER },
+        {
+          partyId: partyNovak,
+          validFrom: '2026-11-01T00:00:00.000Z',
+          validTo: '2026-12-10T00:00:00.000Z',
+          value: PUBLIC_EMAIL,
+        },
+      );
+      const absent = Effect.forEach([REGISTRATION_NUMBER, PUBLIC_EMAIL], (value) =>
+        world.search(value, tenantWideReader),
+      );
+      yield* world.rebuild;
+      yield* world.change(tenantScope, partyNovak, () => world.store.putParty(partyNovak, NOVAK));
+      // Before and after either boundary (no second write follows it), neither value is a staff match.
+      expect(yield* absent).toStrictEqual([[], []]);
+      yield* world.rebuild;
+      expect(yield* absent).toStrictEqual([[], []]);
+      // The authorized Party name stays searchable, and no owner statement read the facts.
+      expect(yield* world.search('Novák', tenantWideReader)).toStrictEqual([partyNovak]);
+      expect(world.store.statements.some((sql) => sql.includes('party_official_identifiers'))).toBe(false);
+      expect(world.store.statements.some((sql) => sql.includes('party_contact_points'))).toBe(false);
+    }),
+  );
+
+  it.effect('indexes no name of a merged Party, live or rebuilt, and finds its canonical Party by its own name', () =>
+    Effect.gen(function* mergedNames() {
+      const world = yield* makeWorld;
+      seedNovak(world.store);
+      world.store.putParty(partyMerged, OLD_NAME);
+      world.store.putParty(partyDvorak, OLD_NAME);
+      world.store.aliases.set(partyMerged, partyNovak);
+      world.store.aliases.set(partyDvorak, partyNovak);
+      yield* world.rebuild;
+      expect(yield* world.search('obchod', tenantWideReader)).toStrictEqual([]);
+      // Refreshing an alias tombstones it and replays the canonical entry at a new revision.
+      yield* world.change(tenantScope, partyMerged, () => {});
+      expect(yield* world.search('obchod', tenantWideReader)).toStrictEqual([]);
+      const page = yield* world.page('Novák', tenantWideReader);
+      expect(hitIds(page)).toStrictEqual([partyNovak]);
+      expect(page.total).toBe(1);
+    }),
+  );
+
+  it.effect('orders two serialized refreshes by the durable revision, one more than the stored one', () =>
+    Effect.gen(function* serializedRevisions() {
+      const world = yield* makeWorld;
+      yield* world.rebuild;
+      yield* world.change(tenantScope, partyNovak, () => seedNovak(world.store));
+      yield* world.change(tenantScope, partyNovak, () => world.store.putParty(partyNovak, DVORAK));
+      yield* world.change(tenantScope, partyNovak, () => world.store.putParty(partyNovak, OLD_NAME));
+      // Each later refresh carries a larger revision; no statement reads the clock.
+      expect(world.store.parties.get(partyNovak)?.revision).toBe(4n);
+      expect(world.store.statements.some((sql) => sql.includes('clock_timestamp'))).toBe(false);
+      expect(yield* world.search('obchod', tenantWideReader)).toStrictEqual([partyNovak]);
+      expect(yield* world.search('Dvořák', tenantWideReader)).toStrictEqual([]);
+    }),
+  );
+
+  it.effect('tombstones a merged Party and serves its target at their own revisions', () =>
+    Effect.gen(function* mergeRevisions() {
+      const world = yield* makeWorld;
+      seedNovak(world.store);
+      world.store.putParty(partyMerged, OLD_NAME);
+      yield* world.rebuild;
+      expect(yield* world.search('obchod', tenantWideReader)).toStrictEqual([partyMerged]);
+      yield* world.change(tenantScope, partyMerged, () => world.store.aliases.set(partyMerged, partyNovak));
+      // The merged Party is tombstoned; its target is replayed at its own new revision.
+      expect(yield* world.search('obchod', tenantWideReader)).toStrictEqual([]);
+      expect(yield* world.search('Novák', tenantWideReader)).toStrictEqual([partyNovak]);
+      expect(world.store.parties.get(partyMerged)?.revision).toBe(2n);
+      expect(world.store.parties.get(partyNovak)?.revision).toBe(2n);
+    }),
+  );
+
+  it.effect('keeps the newest entry when a merge or an archive commits after a backfill page read its snapshot', () =>
+    Effect.gen(function* pausedMerge() {
+      const world = yield* makeWorld;
+      seedNovak(world.store);
+      world.store.putParty(partyMerged, OLD_NAME);
+      world.store.putParty(partyDvorak, DVORAK);
+      world.beforeBackfill.push(
+        world.change(tenantScope, partyMerged, () => world.store.aliases.set(partyMerged, partyNovak)),
+        world.change(tenantScope, partyDvorak, () => world.store.putParty(partyDvorak, DVORAK, true)),
+      );
+      yield* world.rebuild;
+      expect(world.beforeBackfill).toHaveLength(0);
+      // The page's stale upserts of the merged and the archived Party never replace their newer tombstones.
+      expect(yield* world.search('obchod', tenantWideReader)).toStrictEqual([]);
+      expect(yield* world.search('Dvořák', tenantWideReader)).toStrictEqual([]);
+      expect(yield* world.search('Novák', tenantWideReader)).toStrictEqual([partyNovak]);
+      // The page read its revisions and facts in one statement, without a lock.
+      const pageReads = world.store.statements.filter((sql) => sql.includes(' limit '));
+      expect(pageReads).toHaveLength(1);
+    }),
+  );
+
+  it.effect('serves the live write that commits while a 200-Party backfill page is paused', () =>
+    Effect.gen(function* pausedRename() {
+      const world = yield* makeWorld;
+      const partyIds = Array.from(
+        { length: PARTY_STAFF_INDEX_PAGE_SIZE + 1 },
+        (_, index) => `66666666-6666-4666-8666-${String(index).padStart(12, '0')}`,
+      );
+      for (const partyId of partyIds) {
+        world.store.putParty(partyId, `Firma ${partyId.slice(-3)}`);
+      }
+      const renamed = partyIds[0] ?? partyNovak;
+      world.store.pauses.push({
+        before: beforeLaterPage,
+        run: world.change(tenantScope, renamed, () => world.store.putParty(renamed, DVORAK)),
+      });
+      yield* world.rebuild;
+      expect(yield* world.search('Dvořák', tenantWideReader)).toStrictEqual([renamed]);
+      expect(yield* world.search('000', tenantWideReader)).toStrictEqual([]);
+      expect(yield* world.search('200', tenantWideReader)).toStrictEqual([partyIds.at(-1)]);
     }),
   );
 
@@ -466,11 +645,110 @@ describe('Party Registry OntOS Search staff adoption', () => {
       expect(yield* world.search('Novák', tenantWideReader, companyScope(legalEntityA))).toStrictEqual([partyNovak]);
       expect(yield* world.search('Novák', companyOnlyReader)).toStrictEqual([]);
       expect(yield* world.search('Novák', companyOnlyReader, companyScope(legalEntityA))).toStrictEqual([]);
-      // A denied name hides the name, the alias names, the identifiers and the public contacts alike.
-      expect(yield* world.search('Novák', nameDeniedReader)).toStrictEqual([]);
-      expect(yield* world.search(PUBLIC_EMAIL, nameDeniedReader)).toStrictEqual([]);
-      expect(yield* world.search(REGISTRATION_NUMBER, nameDeniedReader)).toStrictEqual([]);
+      // A denied name hides the name: the Party is neither found nor counted by it.
+      const denied = yield* world.page('Novák', nameDeniedReader);
+      expect([hitIds(denied), denied.total]).toStrictEqual([[], 0]);
     }),
+  );
+
+  it.effect('withdraws an epoch of the earlier registration before it serves, then rebuilds names only', () =>
+    Effect.gen(function* upgradeWithdrawsLegacyEpoch() {
+      const corpus = yield* corpusOf([legacyPartyRegistration]);
+      const legacyWriter = corpus.writer(partyStaffIndexUnit.writerModuleKey);
+      // The earlier release served an epoch with a clock version and the identifier and e-mail as body text.
+      const opened = yield* legacyWriter.changeEpoch({ kind: 'begin', unit: partyStaffIndexUnit }, tenantScope);
+      const legacyEpoch = opened.buildingEpoch ?? opened.servingEpoch;
+      const legacyFact = (fact: string, role: string, text: string) => ({
+        role,
+        source: { fact, grants: { display: true, match: true }, revision: LEGACY_CLOCK_VERSION },
+        text,
+      });
+      yield* legacyWriter.write(
+        {
+          columns: { listAccess: { recordKey: partyNovak, teamIds: [] }, unit: partyStaffIndexUnit },
+          kind: 'upsert',
+          rebuildEpoch: legacyEpoch,
+          resourceId: partyNovak,
+          structured: {
+            codes: [],
+            facets: [],
+            fields: [
+              legacyFact('title', 'title', NOVAK),
+              legacyFact('official-identifier', 'body', REGISTRATION_NUMBER),
+              legacyFact('public-contact', 'body', PUBLIC_EMAIL),
+            ],
+            members: [],
+            metrics: [],
+          },
+          title: NOVAK,
+          version: LEGACY_CLOCK_VERSION,
+        },
+        tenantScope,
+      );
+      yield* legacyWriter.changeEpoch(
+        {
+          expectedEpoch: opened.servingEpoch,
+          kind: 'flip',
+          nextEpoch: legacyEpoch,
+          unit: partyStaffIndexUnit,
+        },
+        tenantScope,
+      );
+      const legacyReader = decision({
+        registrationFingerprint: coreSearchStaffRegistrationFingerprint(legacyPartyRegistration, profileFingerprint),
+      });
+      const legacyPage = yield* corpus.queryPage(textQuery(REGISTRATION_NUMBER), legacyReader, tenantScope);
+      expect(hitIds(legacyPage)).toStrictEqual([partyNovak]);
+
+      // The upgrade reconciles the module with its installed registrations: the changed registration is a
+      // new incarnation, so the earlier epoch and every fact of it go before anything is served.
+      const rebuildWork = yield* corpus.provision({ moduleKey: partyRegistryModuleId, registrations });
+      expect(rebuildWork).toStrictEqual([
+        {
+          incarnation: expect.any(String),
+          registrationFingerprint: coreSearchStaffRegistrationFingerprint(partyRegistration, profileFingerprint),
+          unit: partyStaffIndexUnit,
+        },
+      ]);
+      const removedFacts = Effect.forEach(
+        [textQuery(REGISTRATION_NUMBER), textQuery(PUBLIC_EMAIL), typoQuery(TYPO_EMAIL_DOMAIN), textQuery('Novák')],
+        (request) => corpus.queryPage(request, tenantWideReader, tenantScope).pipe(Effect.orDie),
+      );
+      expect(totals(yield* removedFacts)).toStrictEqual([
+        [[], 0],
+        [[], 0],
+        [[], 0],
+        [[], 0],
+      ]);
+
+      // The rebuild under the installed registration starts the durable revisions at 1, never below a clock version.
+      const store = makeOwnerStore();
+      seedNovak(store);
+      const writers: CoreSearchStaffWritersService = {
+        forTransaction: () => Effect.succeed(corpus.writer(partyStaffIndexUnit.writerModuleKey)),
+      };
+      yield* rebuildPartyStaffIndex<never, never>({
+        scope: tenantScope,
+        transaction: (scope, use) =>
+          ownerTransaction(store, scope).pipe(
+            Effect.flatMap(use),
+            Effect.provideService(CoreSearchStaffWriters, writers),
+          ),
+      });
+      expect(totals(yield* removedFacts)).toStrictEqual([
+        [[], 0],
+        [[], 0],
+        [[], 0],
+        [
+          [
+            expect.objectContaining({
+              document: expect.objectContaining({ ref: expect.objectContaining({ resourceId: partyNovak }) }),
+            }),
+          ],
+          1,
+        ],
+      ]);
+    }).pipe(Effect.orDie),
   );
 
   it.effect('fails the owner change with the not-provisioned refusal when Core has not provisioned the tenant', () =>

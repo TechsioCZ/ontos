@@ -186,18 +186,18 @@ export const discoveryProductFields = (
   if (categories === null) {
     return null;
   }
-  // The owner's publication gate admits the title and description; it awards no use set to show.
-  const presented = (text: NonNullable<CatalogSearchCandidate['description']>) => ({
-    grants: [],
+  // The title and description carry the uses Catalog's publication gate decided for them; only those grant a match.
+  const granted = (text: NonNullable<CatalogSearchCandidate['description']>) => ({
+    grants: [text.uses],
     locale: text.locale,
     owner: productRef,
     revision: text.revision,
   });
   return [
-    ...discoveryField(roles, { kind: 'PRODUCT_TITLE' }, title.text, presented(title)),
+    ...discoveryField(roles, { kind: 'PRODUCT_TITLE' }, title.text, granted(title)),
     ...(description === undefined
       ? []
-      : discoveryField(roles, { kind: 'PRODUCT_DESCRIPTION' }, description.text, presented(description))),
+      : discoveryField(roles, { kind: 'PRODUCT_DESCRIPTION' }, description.text, granted(description))),
     ...(brand.kind !== 'ASSIGNED' || brand.label?.locale !== row.locale
       ? []
       : discoveryField(roles, { kind: 'BRAND_NAME' }, brand.label.text, {

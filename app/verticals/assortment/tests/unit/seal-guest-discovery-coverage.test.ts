@@ -124,7 +124,12 @@ const product = Schema.decodeUnknownSync(GuestCoverageProductRefSchema)({
   resourceType: 'commerce.catalog.product',
   tenantId,
 });
-const slice = { channel: 'B2C', languageTag: locale, marketId: 'market-cz', storefrontAppId: 'shop-cz' } as const;
+const slice = {
+  channel: 'B2C',
+  languageTag: locale,
+  marketId: '018f8b4e-35a2-7b51-8d56-91a4f37d6f01',
+  storefrontAppId: 'shop-cz',
+} as const;
 const decodeRequest = Schema.decodeUnknownSync(SealGuestDiscoveryCoverageRequestSchema);
 const begin = decodeRequest({ buildId, buildVersion: 1, catalogBasis, slice, step: 'BEGIN' });
 const rootPage = decodeRequest({
@@ -424,6 +429,7 @@ const owners: GuestBuildOwnerCalls = {
           marketDefinitionRevisionId: 'definition-1',
           registryOwnerRevision: 'registry-1',
         },
+        storefrontApplicationId: '018f8b4e-35a2-7b51-8d56-91a4f37d6a15',
         tuple: { ...slice, sellingLegalEntityId: legalEntityId, tenantId },
       }),
     }),

@@ -13,6 +13,8 @@ import {
   GUEST_COVERAGE_SCOPE_PREDICATE,
   GUEST_COVERAGE_TABLES,
   GUEST_COVERAGE_TABLE_INVENTORY,
+  GUEST_COVERAGE_VERIFICATION_PREDICATE,
+  GUEST_COVERAGE_VERIFICATION_TABLES,
   c14RuleFixturePermits,
   gatewayAssertionRedemptions,
 } from '../src/database/schema.ts';
@@ -43,6 +45,7 @@ interface InfrastructureRow extends Readonly<Record<string, boolean | number>> {
 /** The owner routines the runtime role reaches policy, browse contexts and Decision Evidence through. */
 const runtimeRoutines = [
   'lock_decision_set_fence(uuid)',
+  'read_guest_coverage_verification(uuid,uuid,jsonb)',
   'read_guest_visibility_candidates(uuid,uuid,jsonb)',
   'record_guest_browse_context(uuid,uuid,jsonb)',
   'record_guest_visibility_decision_evidence(uuid,uuid,jsonb)',
@@ -116,10 +119,15 @@ const coverageTables = sql.join(
   GUEST_COVERAGE_TABLE_INVENTORY.map((name) => sql`${name}`),
   sql`, `,
 );
+const verificationTables = sql.join(
+  GUEST_COVERAGE_VERIFICATION_TABLES.map((name) => sql`${name}`),
+  sql`, `,
+);
 const coverageChecks = [
   'table_count',
   'forced_rls',
   'request_policies',
+  'verification_policies',
   'no_other_policy',
   'request_grants',
   'request_append_only',
@@ -134,7 +142,9 @@ const coverageChecks = [
 
 /**
  * Guest coverage rows are written once: every table is under forced RLS with one select and one insert policy
- * for the Assortment request identity, which holds exactly select and insert and never update or delete.
+ * for the Assortment request identity, which holds exactly select and insert and never update or delete. The
+ * build, member and seal tables add one select policy through which the live verification routine, as owner,
+ * reads only the calling request session's own seller rows.
  * Each policy expression must equal the tenant-and-seller conjunction as a whole: a predicate that only
  * mentions both trust functions (for example joined by OR) is a mismatch. A build names its Storefront
  * Application by the required Registry UUID, without a default, next to the required slug.
@@ -155,7 +165,14 @@ const verifyGuestCoverage = Effect.gen(function* verifyAssortmentGuestCoverage()
             and pg_catalog.regexp_replace(
               pg_catalog.pg_get_expr(coalesce(policy.polqual, policy.polwithcheck), policy.polrelid, true),
               '[[:space:]]+', ' ', 'g') = ${GUEST_COVERAGE_SCOPE_PREDICATE})), false) as request_policies,
-        coalesce(bool_and((select count(*) = 2 from pg_catalog.pg_policy as policy
+        coalesce(bool_and((select count(*) = case when relation.relname in (${verificationTables}) then 1 else 0 end
+          from pg_catalog.pg_policy as policy
+          where policy.polrelid = relation.oid and policy.polpermissive and policy.polcmd = 'r'
+            and policy.polwithcheck is null and policy.polroles = array[0::oid]
+            and pg_catalog.regexp_replace(pg_catalog.pg_get_expr(policy.polqual, policy.polrelid, true),
+              '[[:space:]]+', ' ', 'g') = ${GUEST_COVERAGE_VERIFICATION_PREDICATE})), false) as verification_policies,
+        coalesce(bool_and((select count(*) = case when relation.relname in (${verificationTables}) then 3 else 2 end
+          from pg_catalog.pg_policy as policy
           where policy.polrelid = relation.oid)), false) as no_other_policy,
         coalesce(bool_and(has_table_privilege('assortment_runtime', relation.oid, 'SELECT')
           and has_table_privilege('assortment_runtime', relation.oid, 'INSERT')), false) as request_grants,

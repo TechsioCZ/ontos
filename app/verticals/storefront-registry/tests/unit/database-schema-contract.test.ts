@@ -113,26 +113,6 @@ describe('Storefront Registry database contract', () => {
     expect(migration).not.toMatch(/grant\s+(?:select|insert|update|delete)\s+on/iu);
   });
 
-  it('publishes the OntOS Search head source as one least-privilege Tenant-bound security definer', () => {
-    const migration = readFileSync(
-      new URL('../../drizzle/20261208075003_storefront_application_staff_index/migration.sql', import.meta.url),
-      'utf-8',
-    );
-    expect(migration).toContain('security definer');
-    expect(migration).toContain('set search_path = pg_catalog, pg_temp');
-    expect(migration).toContain(
-      "p_tenant_id is distinct from nullif(current_setting('ontos.tenant_id', true), '')::uuid",
-    );
-    expect(migration).toContain('revision.revision_number = application.current_revision');
-    expect(migration).toContain(
-      'revoke all on function storefront_registry.read_storefront_application_staff_index_heads(uuid, jsonb) from public',
-    );
-    expect(migration).toContain(
-      'grant execute on function storefront_registry.read_storefront_application_staff_index_heads(uuid, jsonb) to ontos_runtime',
-    );
-    expect(migration).not.toMatch(/grant\s+(?:select|insert|update|delete)\s+on/iu);
-  });
-
   it('publishes one least-privilege currentness routine over append-only history', () => {
     const migration = readFileSync(
       new URL('../../drizzle/20260922090000_storefront_registry_owner/migration.sql', import.meta.url),

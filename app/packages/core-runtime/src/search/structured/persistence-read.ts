@@ -6,6 +6,7 @@ import type { OperationalScope } from '../../operations/context.ts';
 import {
   CORE_SEARCH_STAFF_NO_EPOCH,
   coreSearchStaffAuthorizationDigest,
+  coreSearchStaffRegisteredAuthorization,
   coreSearchStaffUnitKey,
   decideCoreSearchOccurrences,
   joinCoreSearchVectorSegments,
@@ -44,7 +45,6 @@ import type {
   CoreSearchStructuredProfile,
   CoreSearchStructuredSlotEvidence,
 } from './contracts.ts';
-import { structuredFacetUnitKey, structuredValueKey } from './model.ts';
 import type {
   CompiledStructuredQuery,
   LexemePosition,
@@ -59,20 +59,20 @@ import type {
 import {
   distinctTexts,
   executeStructured,
+  lookupStructuredKeys,
   structuredInvalid,
-  structuredKeyReference,
   structuredPrivateUnavailable,
   structuredRowsDecoder,
   structuredUnavailable,
 } from './persistence.ts';
-import type { StructuredKeyKind, StructuredScope } from './persistence.ts';
+import type { StructuredScope } from './persistence.ts';
 import {
   STRUCTURED_HIDDEN_CLASS_BITS,
   STRUCTURED_HIDDEN_TITLE_BIT,
   STRUCTURED_KEY_KIND_NUMBER,
   STRUCTURED_KEY_KIND_TERM,
-  structuredKeyLookupStatement,
-  structuredStaffTypoLookupStatement,
+  structuredStaffTypoFrequencyStatement,
+  structuredStaffTypoTermsStatement,
   structuredStaffUnitsStatement,
   structuredStaffVisibleKeysStatement,
   structuredTypoLookupStatement,
@@ -116,17 +116,11 @@ const UNSCORED_WEIGHT: LexemePosition['weight'] = 'D';
 const decodeTypoLookupRows = structuredRowsDecoder(
   Schema.Struct({ doc_frequency: Schema.Number, term: Schema.String }),
 );
+const decodeTypoTermRows = structuredRowsDecoder(Schema.Struct({ term: Schema.String }));
 const decodeVisibleKeyRows = structuredRowsDecoder(Schema.Struct({ key_id: Schema.Number }));
-const decodeKeyRows = structuredRowsDecoder(
-  Schema.Struct({
-    facet_key: Schema.String,
-    key_id: Schema.Number,
-    unit_key: Schema.String,
-    value_key: Schema.String,
-  }),
-);
 const decodeUnitRows = structuredRowsDecoder(
   Schema.Struct({
+    registration_fingerprint: Schema.String,
     serving_epoch: CoreSearchRevisionSchema,
     source_module_key: Schema.String,
     source_resource_type: Schema.String,
@@ -685,36 +679,6 @@ const countOf = Effect.fn('CoreSearchStructuredPersistence.countOf')(function* c
 
 /* Dictionary ------------------------------------------------------------------------------------ */
 
-/** Ids of the named dictionary keys of one kind the scope allocated. */
-const lookupKeys = Effect.fn('CoreSearchStructuredPersistence.lookupReadKeys')(function* lookupKeys(
-  transaction: CoreTransaction,
-  scope: StructuredSqlScope,
-  kind: StructuredKeyKind,
-  keys: readonly string[],
-) {
-  if (keys.length === 0) {
-    const none: ReadonlyMap<string, number> = new Map();
-    return none;
-  }
-  const rows = yield* executeStructured(
-    transaction,
-    structuredKeyLookupStatement(
-      scope,
-      kind,
-      keys.map((key) => structuredKeyReference(kind, key)),
-    ),
-  ).pipe(Effect.flatMap(decodeKeyRows));
-  const ids: ReadonlyMap<string, number> = new Map(
-    rows.map((row) => [
-      kind === STRUCTURED_KEY_KIND_TERM
-        ? structuredValueKey(row.facet_key, row.value_key)
-        : structuredFacetUnitKey(row.facet_key, row.unit_key),
-      row.key_id,
-    ]),
-  );
-  return ids;
-});
-
 /** The dictionary ids of everything the compiled request names. */
 const requestDictionary = Effect.fn('CoreSearchStructuredPersistence.requestDictionary')(function* requestDictionary(
   transaction: CoreTransaction,
@@ -726,13 +690,13 @@ const requestDictionary = Effect.fn('CoreSearchStructuredPersistence.requestDict
   // One snapshot and one connection: the lookups run one after another.
   return yield* Effect.all(
     {
-      numberKeyIds: lookupKeys(
+      numberKeyIds: lookupStructuredKeys(
         transaction,
         scope,
         STRUCTURED_KEY_KIND_NUMBER,
         distinctTexts(named.flatMap((use) => (use.kind === RANGE ? [use.facetUnit] : []))),
       ),
-      termKeyIds: lookupKeys(
+      termKeyIds: lookupStructuredKeys(
         transaction,
         scope,
         STRUCTURED_KEY_KIND_TERM,
@@ -784,8 +748,10 @@ export interface StructuredPageResult {
 const lexemeNode = (text: string): TsQueryNode => ({ kind: 'lexeme', prefix: false, text });
 
 /**
- * Typo statistics of a staff corpus: one statement per lookup, counted over the caller-visible
- * population as the caller sees it (`structuredStaffTypoLookupStatement`).
+ * Typo statistics of a staff corpus, in the snapshot of the page: one dictionary discovery of the
+ * probe keys (`structuredStaffTypoTermsStatement`, no frequency), then one count of exactly the
+ * verified terms over the caller-visible population as the caller sees it
+ * (`structuredStaffTypoFrequencyStatement`).
  */
 const staffTypoSource = (
   transaction: CoreTransaction,
@@ -796,10 +762,15 @@ const staffTypoSource = (
   return {
     mode: 'staff',
     source: {
-      lookupVisible: (keys) =>
-        executeStructured(transaction, structuredStaffTypoLookupStatement(plan, keys, typoRoles)).pipe(
+      countVisible: (terms) =>
+        executeStructured(transaction, structuredStaffTypoFrequencyStatement(plan, terms, typoRoles)).pipe(
           Effect.flatMap(decodeTypoLookupRows),
           Effect.map((rows) => rows.map((row) => ({ documentFrequency: row.doc_frequency, term: row.term }))),
+        ),
+      lookupTerms: (keys) =>
+        executeStructured(transaction, structuredStaffTypoTermsStatement(plan.scope, keys)).pipe(
+          Effect.flatMap(decodeTypoTermRows),
+          Effect.map((rows) => rows.map(({ term }) => term)),
         ),
     },
   };
@@ -823,6 +794,7 @@ const staffVisibility = (authorization: CoreSearchStaffAuthorization): Structure
     hiddenWeightClasses: unit.hiddenWeightClasses,
     legalEntityIds: unit.legalEntityIds,
     predicate: unit.predicate,
+    registrationFingerprint: unit.registrationFingerprint,
     tenantWide: unit.tenantWide,
     unit: unit.unit,
     unitKey: coreSearchStaffUnitKey(unit.unit),
@@ -830,34 +802,59 @@ const staffVisibility = (authorization: CoreSearchStaffAuthorization): Structure
 });
 
 /**
- * The basis of a staff page and its unavailable units: no generation revisions; the fingerprint
- * binds the request, the effective authorization and the serving epoch of every authorized unit
- * (`0` for a unit without one), read in the snapshot of the page. An authorized unit the corpus
- * does not register, or registers without a serving epoch, serves nothing yet.
+ * The registered units of a staff corpus scope in the snapshot of the page: the decisions they
+ * serve (`coreSearchStaffRegisteredAuthorization` of the effective authorization: only those taken
+ * under a unit's current registration fingerprint) and the serving epoch of each authorized unit
+ * that serves them (`0` for a unit that serves none). Read before anything else of the page, so no
+ * statistic, hit or count reads a unit for a decision taken under another registration.
  */
-const staffBasis = Effect.fn('CoreSearchStructuredPersistence.staffBasis')(function* staffBasis(
+const staffRegistrations = Effect.fn('CoreSearchStructuredPersistence.staffRegistrations')(function* staffRegistrations(
   transaction: CoreTransaction,
   scope: StructuredScope,
-  compiled: CompiledStructuredQuery,
   authorization: CoreSearchStaffAuthorization,
 ) {
   const rows = yield* executeStructured(transaction, structuredStaffUnitsStatement(scope)).pipe(
     Effect.flatMap(decodeUnitRows),
   );
-  const epochs = new Map(
-    rows.map((row) => [
-      coreSearchStaffUnitKey({
-        moduleId: row.source_module_key,
-        resourceType: row.source_resource_type,
-        writerModuleKey: row.writer_module_key,
-      }),
-      row.serving_epoch,
-    ]),
+  const registered = rows.map((row) => ({
+    fingerprint: row.registration_fingerprint,
+    servingEpoch: row.serving_epoch,
+    unitKey: coreSearchStaffUnitKey({
+      moduleId: row.source_module_key,
+      resourceType: row.source_resource_type,
+      writerModuleKey: row.writer_module_key,
+    }),
+  }));
+  const servable = coreSearchStaffRegisteredAuthorization(
+    authorization,
+    new Map(registered.map(({ fingerprint, unitKey }) => [unitKey, fingerprint])),
   );
+  const servableUnits = new Set(servable.units.map(({ unit }) => coreSearchStaffUnitKey(unit)));
+  const servingEpochs: ReadonlyMap<string, string> = new Map(
+    registered.flatMap(({ servingEpoch, unitKey }): [string, string][] =>
+      servableUnits.has(unitKey) ? [[unitKey, servingEpoch]] : [],
+    ),
+  );
+  return { servable, servingEpochs };
+});
+
+/**
+ * The basis of a staff page and its unavailable units: no generation revisions; the fingerprint
+ * binds the request, the effective authorization and the serving epoch of every authorized unit
+ * (`0` for a unit that serves the caller nothing), read in the snapshot of the page. An authorized
+ * unit the corpus does not register, registers under another registration than the decision, or
+ * registers without a serving epoch, serves nothing yet.
+ */
+const staffBasis = (
+  scope: StructuredScope,
+  compiled: CompiledStructuredQuery,
+  authorization: CoreSearchStaffAuthorization,
+  servingEpochs: ReadonlyMap<string, string>,
+) => {
   const authorized = [...new Map(authorization.units.map(({ unit }) => [coreSearchStaffUnitKey(unit), unit]))].toSorted(
     ([left], [right]) => compareCoreSearchText(left, right),
   );
-  const servingOf = (unitKey: string): string => epochs.get(unitKey) ?? CORE_SEARCH_STAFF_NO_EPOCH;
+  const servingOf = (unitKey: string): string => servingEpochs.get(unitKey) ?? CORE_SEARCH_STAFF_NO_EPOCH;
   const basis: CoreSearchStructuredPageBasis = {
     activeRevision: CORE_SEARCH_STAFF_NO_EPOCH,
     fingerprint: coreSearchStableDigest([
@@ -874,7 +871,7 @@ const staffBasis = Effect.fn('CoreSearchStructuredPersistence.staffBasis')(funct
       : [],
   );
   return { basis, unavailableUnits };
-});
+};
 
 /** A continuation continues only the page basis it was issued for. */
 const continuationFits = (
@@ -1012,8 +1009,13 @@ export const readStructuredPage = Effect.fn('CoreSearchStructuredPersistence.rea
   const { binding, corpus, request, structuredScope } = read;
   const { profile } = binding;
   const { scopeId } = structuredScope;
-  const visibility = corpus.kind === 'staff' ? staffVisibility(corpus.authorization) : undefined;
-  const population = visibility === undefined ? { scope: structuredScope } : { scope: structuredScope, visibility };
+  // A staff read serves only the decisions taken under each unit's current registration, from here on.
+  const staff =
+    corpus.kind === 'staff' ? yield* staffRegistrations(transaction, structuredScope, corpus.authorization) : undefined;
+  const population =
+    staff === undefined
+      ? { scope: structuredScope }
+      : { scope: structuredScope, visibility: staffVisibility(staff.servable) };
   const compiled = yield* compileStructuredQuery({
     lexicalScope: binding.lexicalScope,
     lexicon: read.lexicon,
@@ -1028,7 +1030,7 @@ export const readStructuredPage = Effect.fn('CoreSearchStructuredPersistence.rea
   });
   const { basis, unavailableUnits } =
     corpus.kind === 'staff'
-      ? yield* staffBasis(transaction, structuredScope, compiled, corpus.authorization)
+      ? staffBasis(structuredScope, compiled, corpus.authorization, staff?.servingEpochs ?? new Map())
       : {
           basis: {
             activeRevision: corpus.activeRevision,

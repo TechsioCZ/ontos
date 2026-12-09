@@ -1,0 +1,207 @@
+import { Match, Result, Schema } from 'effect';
+
+import {
+  OntosSearchResponseSchema,
+  ShellResourceResponseSchema,
+} from '../../../apps/shell-super-app/shared/browser-api.ts';
+import type { OntosSearchResponse } from '../../../apps/shell-super-app/shared/browser-api.ts';
+import {
+  StorefrontProductSearchResponseSchema,
+  StorefrontSearchResponseSchema,
+  StorefrontSearchSuggestionsResponseSchema,
+} from '../../../packages/commerce-storefront-api-contracts/src/search.ts';
+import type {
+  StorefrontProductSearchResponse,
+  StorefrontSearchResponse,
+  StorefrontSearchSuggestionsResponse,
+} from '../../../packages/commerce-storefront-api-contracts/src/search.ts';
+import { SearchConfigurationCurrentResponseSchema } from '../../../verticals/commerce-search/shared/apis/search-configuration-current.ts';
+import { SearchConfigurationRevisionsResponseSchema } from '../../../verticals/commerce-search/shared/apis/search-configuration-revisions.ts';
+import { SearchProjectionStatusResponseSchema } from '../../../verticals/commerce-search/shared/apis/search-projection-status.ts';
+import type { ProjectionStatus } from '../../../verticals/commerce-search/shared/configuration-contracts.ts';
+import type {
+  CapacityQuestion,
+  FullExpectation,
+  ListingExpectation,
+  OperatorOperation,
+  ProductPageExpectation,
+  StaffExpectation,
+  StaffRef,
+  SuggestionsExpectation,
+  TotalExpectation,
+} from './manifest.mts';
+import type { AttemptOutcome } from './measure.mts';
+
+/*
+ * The oracles of the capacity job: each answer is decoded with the very schema of its public contract and compared
+ * with what the seeding recorded. A body outside the schema, a missing required hit, an excluded or foreign hit, a wrong
+ * first hit or a wrong total is a wrong answer and counts as a failure of its class, however fast it came. Nothing here
+ * is derived from another response.
+ */
+
+/** A mismatch names what differs; `null` is an answer that matches its oracle. */
+type Mismatch = string | null;
+
+const answered: AttemptOutcome = { kind: 'answered' };
+const wrong = (reason: string): AttemptOutcome => ({ kind: 'wrong-answer', reason });
+
+const totalMismatch = (expected: TotalExpectation | undefined, actual: number | undefined): Mismatch => {
+  if (expected === undefined) {
+    return null;
+  }
+  if (actual === undefined) {
+    return 'total is absent';
+  }
+  if ('exact' in expected) {
+    return actual === expected.exact ? null : `total ${String(actual)} is not ${String(expected.exact)}`;
+  }
+  return actual >= expected.atLeast ? null : `total ${String(actual)} is below ${String(expected.atLeast)}`;
+};
+
+const missingIds = (label: string, required: readonly string[] | undefined, present: readonly string[]): Mismatch => {
+  const seen = new Set(present);
+  const missing = (required ?? []).filter((id) => !seen.has(id));
+  return missing.length === 0 ? null : `${String(missing.length)} required ${label} missing`;
+};
+
+const firstMismatch = (checks: readonly (() => Mismatch)[]): Mismatch => {
+  for (const check of checks) {
+    const mismatch = check();
+    if (mismatch !== null) {
+      return mismatch;
+    }
+  }
+  return null;
+};
+
+interface ProductPage {
+  readonly items: readonly { readonly productId: string }[];
+  readonly total?: number;
+}
+
+const productPageMismatch = (expected: ProductPageExpectation, page: ProductPage): Mismatch => {
+  const ids = page.items.map(({ productId }) => productId);
+  const excluded = new Set<string>(expected.excludedProductIds);
+  return firstMismatch([
+    () => missingIds('Products', expected.requiredProductIds, ids),
+    () => (ids.some((id) => excluded.has(id)) ? 'an excluded Product was answered' : null),
+    () =>
+      expected.firstProductId === undefined || ids[0] === expected.firstProductId
+        ? null
+        : 'the first Product is not the expected one',
+    () => totalMismatch(expected.total, page.total),
+  ]);
+};
+
+const checkListing = (expected: ListingExpectation, answer: StorefrontProductSearchResponse): Mismatch => {
+  if (expected.state === 'empty_query' || answer.state === 'empty_query') {
+    return expected.state === answer.state ? null : `state ${answer.state} instead of ${expected.state}`;
+  }
+  const facetsAnswered = answer.facets === undefined ? 'absent' : 'present';
+  return firstMismatch([
+    () => productPageMismatch(expected, answer),
+    () => (expected.facets === undefined || expected.facets === facetsAnswered ? null : `facets are ${facetsAnswered}`),
+  ]);
+};
+
+const readyCategoryIds = (answer: Extract<StorefrontSearchResponse, { readonly state: 'results' }>) =>
+  answer.categories.state === 'ready' ? answer.categories.items.map(({ categoryId }) => categoryId) : [];
+
+const checkFull = (expected: FullExpectation, answer: StorefrontSearchResponse): Mismatch => {
+  if (expected.state === 'empty_query' || answer.state === 'empty_query') {
+    return expected.state === answer.state ? null : `state ${answer.state} instead of ${expected.state}`;
+  }
+  return firstMismatch([
+    () => productPageMismatch(expected.products, answer.products),
+    () => missingIds('Categories', expected.requiredCategoryIds, readyCategoryIds(answer)),
+  ]);
+};
+
+const checkSuggestions = (expected: SuggestionsExpectation, answer: StorefrontSearchSuggestionsResponse): Mismatch => {
+  if (expected.state !== 'suggestions' || answer.state !== 'suggestions') {
+    return expected.state === answer.state ? null : `state ${answer.state} instead of ${expected.state}`;
+  }
+  const productIds: string[] = [];
+  const categoryIds: string[] = [];
+  for (const group of answer.groups) {
+    if (group.group === 'PRODUCTS') {
+      productIds.push(...group.items.map(({ productId }) => productId));
+    }
+    if (group.group === 'CATEGORIES') {
+      categoryIds.push(...group.items.map(({ categoryId }) => categoryId));
+    }
+  }
+  return firstMismatch([
+    () => missingIds('Products', expected.requiredProductIds, productIds),
+    () => missingIds('Categories', expected.requiredCategoryIds, categoryIds),
+  ]);
+};
+
+const refKey = ({ moduleId, resourceId, resourceType }: StaffRef) =>
+  `${moduleId}\u0000${resourceType}\u0000${resourceId}`;
+
+/**
+ * A staff page: a record outside the caller's units is a disclosure and fails the attempt before anything else; the
+ * `partial` flag must be the one the seeding recorded for this caller.
+ */
+const checkStaff = (expected: StaffExpectation, answer: OntosSearchResponse): Mismatch => {
+  const answeredRefs = new Set(answer.results.map(({ ref }) => refKey(ref)));
+  const leaked = (expected.forbiddenRefs ?? []).filter((ref) => answeredRefs.has(refKey(ref)));
+  const missing = (expected.requiredRefs ?? []).filter((ref) => !answeredRefs.has(refKey(ref)));
+  return firstMismatch([
+    () => (leaked.length === 0 ? null : `${String(leaked.length)} records outside the caller's units were answered`),
+    () => (missing.length === 0 ? null : `${String(missing.length)} required records missing`),
+    () =>
+      expected.partial === undefined || expected.partial === answer.partial
+        ? null
+        : `partial is ${String(answer.partial)}`,
+    () => totalMismatch(expected.total, answer.total),
+  ]);
+};
+
+const servingSlices = (status: ProjectionStatus) =>
+  status.slices.filter((slice) => slice.state === 'ACTIVE' && slice.servingLaneId !== undefined).length;
+
+/** Decodes an answer with its contract's schema and applies the oracle; a body outside the schema is a wrong answer. */
+const judge = <A, I>(schema: Schema.Codec<A, I>, body: string, oracle: (answer: A) => Mismatch): AttemptOutcome =>
+  Result.match(Schema.decodeUnknownResult(Schema.fromJsonString(schema))(body), {
+    onFailure: () => wrong('the answer is outside its schema'),
+    onSuccess: (answer) => {
+      const mismatch = oracle(answer);
+      return mismatch === null ? answered : wrong(mismatch);
+    },
+  });
+
+const operatorOracle = (operation: OperatorOperation, body: string): AttemptOutcome =>
+  Match.value(operation).pipe(
+    Match.discriminatorsExhaustive('kind')({
+      'configuration-current': () => judge(SearchConfigurationCurrentResponseSchema, body, () => null),
+      'configuration-revisions': () => judge(SearchConfigurationRevisionsResponseSchema, body, () => null),
+      'open-hit': ({ ref }) =>
+        judge(ShellResourceResponseSchema, body, (answer) =>
+          refKey(answer.ref) === refKey(ref) ? null : 'another record was opened',
+        ),
+      'projection-status': ({ minServingSlices }) =>
+        judge(SearchProjectionStatusResponseSchema, body, (answer) => {
+          const serving = servingSlices(answer);
+          return serving >= minServingSlices ? null : `${String(serving)} slices are serving`;
+        }),
+    }),
+  );
+
+/** The verdict on the body of a 2xx answer to one question. */
+export const judgeAnswer = (question: CapacityQuestion, body: string): AttemptOutcome =>
+  Match.value(question).pipe(
+    Match.discriminatorsExhaustive('class')({
+      operator: ({ operation }) => operatorOracle(operation, body),
+      'staff.full': ({ expect }) => judge(OntosSearchResponseSchema, body, (answer) => checkStaff(expect, answer)),
+      'staff.suggestions': ({ expect }) =>
+        judge(OntosSearchResponseSchema, body, (answer) => checkStaff(expect, answer)),
+      'storefront.full': ({ expect }) =>
+        judge(StorefrontSearchResponseSchema, body, (answer) => checkFull(expect, answer)),
+      'storefront.listing': ({ expect }) =>
+        judge(StorefrontProductSearchResponseSchema, body, (answer) => checkListing(expect, answer)),
+      'storefront.suggestions': ({ expect }) =>
+        judge(StorefrontSearchSuggestionsResponseSchema, body, (answer) => checkSuggestions(expect, answer)),
+    }),
+  );

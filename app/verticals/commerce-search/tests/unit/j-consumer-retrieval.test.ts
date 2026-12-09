@@ -19,7 +19,7 @@ import { describe, expect, it } from 'effect-rstest';
 import {
   CommerceSearchCatalogTargetSchema,
   DiscoveryCatalogProductRefSchema,
-} from '../../shared/domain/target-hint.ts';
+} from '@app/commerce-search-contracts/domain/target-hint';
 import { commerceSearchCapabilityStates } from '../../src/capabilities/registry.ts';
 import { discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
 import {
@@ -34,6 +34,7 @@ import {
   toRetrievalBatch,
 } from '../../src/query/j-consumer/retrieval.ts';
 import { QUERY_PARSE_OPTIONS } from '../../src/query/request.ts';
+import { discoveryCodeTarget } from '../../src/projection/document/evidence.ts';
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
 const scope = {
@@ -229,9 +230,14 @@ const variant = 'commerce.catalog.variant';
 const variantA = catalogRef(variant, '30000000-0000-4000-8000-000000000001');
 const variantB = catalogRef(variant, '30000000-0000-4000-8000-000000000002');
 const packageRef = catalogRef('commerce.catalog.package-definition', '30000000-0000-4000-8000-000000000003');
-const variantTarget = { kind: 'VARIANT', variantRef: variantA };
-const optionTarget = { contentRevision: 3, definitionRef: packageRef, kind: 'PACKAGE_OPTION', roleRevision: 2 };
-const levelTarget = { contentRevision: 3, definitionRef: packageRef, kind: 'PACKAGE_LEVEL' };
+const variantTarget = { kind: 'VARIANT' as const, variantRef: variantA };
+const optionTarget = {
+  contentRevision: 3,
+  definitionRef: packageRef,
+  kind: 'PACKAGE_OPTION' as const,
+  roleRevision: 2,
+};
+const levelTarget = { contentRevision: 3, definitionRef: packageRef, kind: 'PACKAGE_LEVEL' as const };
 const codeRow = (
   sourceRow: ReturnType<typeof row>,
   options: {
@@ -247,7 +253,7 @@ const codeRow = (
     kind,
     member: `display/${catalogSearchRefKey(variantA)}`,
     state,
-    target: coreSearchStableJson({ display, target }),
+    target: discoveryCodeTarget(display, target),
   };
   const [title] = sourceRow.witnesses;
   const witness: StructuredSourceWitness & { match: Extract<StructuredSourceWitness['match'], { kind: 'code' }> } = {

@@ -2,13 +2,14 @@
 import { PgClient } from '@effect/sql-pg';
 import { getTableName, sql } from 'drizzle-orm';
 import type { EffectDrizzleQueryError } from 'drizzle-orm/effect-core';
-import { Effect, Layer, Redacted, Schema } from 'effect';
+import { Config, Effect, Layer, Option, Redacted, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 
 import type { CatalogEntry } from '../src/db/catalog.ts';
 import { compareApplicationCatalog } from '../src/db/catalog.ts';
 import { CoreDatabase, CoreDatabaseLive, CoreDatabasePool, DATABASE_POOLS } from '../src/db/client.ts';
 import { DatabaseConfigLive, loadDatabaseConnectionPair } from '../src/db/config.ts';
+import { DATABASE_CONNECTION_TOPOLOGIES, verifyDatabaseConnectionCapacity } from '../src/db/pool-configuration.ts';
 import {
   ASSORTMENT_REQUEST_IDENTITY,
   PARTY_REGISTRY_REQUEST_IDENTITY,
@@ -719,19 +720,23 @@ const STRUCTURED_SEARCH_ROUTINES: readonly StructuredSearchRoutine[] = [
   readRoutine('core.search_structured_candidates(uuid,bigint,tsquery)'),
   readRoutine('core.search_structured_segment_candidates(uuid,bigint,tsquery)'),
   readRoutine('core.search_structured_typo_lookup(uuid,bigint,bigint[])'),
-  staffRoutine('core.search_structured_staff_scope(uuid,text,text)', 's'),
-  staffRoutine('core.search_structured_staff_keys(uuid,bigint,text,text,text,jsonb)', 'v'),
+  staffRoutine('core.search_structured_staff_scope(uuid,text,text,text)', 's'),
+  staffRoutine('core.search_structured_staff_keys(uuid,bigint,text,text,text,text,jsonb)', 'v'),
   staffRoutine(
-    'core.search_structured_staff_prepare(uuid,bigint,text,text,text,text,bigint,text,bigint,text,uuid)',
+    'core.search_structured_staff_prepare(uuid,bigint,text,text,text,text,text,bigint,text,bigint,text,uuid)',
     'v',
   ),
-  staffRoutine('core.search_structured_staff_write(uuid,bigint,text,text,text,bigint,text,bigint,jsonb)', 'v'),
-  staffRoutine('core.search_structured_staff_change_epoch(uuid,bigint,text,text,text,text,bigint,bigint)', 'v'),
+  staffRoutine(
+    'core.search_structured_staff_write(uuid,bigint,text,text,text,text,bigint,text,bigint,uuid,jsonb)',
+    'v',
+  ),
+  staffRoutine('core.search_structured_staff_change_epoch(uuid,bigint,text,text,text,text,text,bigint,bigint)', 'v'),
   internalStaffRoutine('core.search_structured_staff_admit(uuid,text)', 's'),
   internalStaffRoutine(
-    'core.search_structured_staff_judge(uuid,bigint,text,text,text,text,bigint,text,bigint,text,uuid)',
+    'core.search_structured_staff_judge(uuid,bigint,text,text,text,text,text,bigint,text,bigint,text,uuid)',
     'v',
   ),
+  internalStaffRoutine('core.search_structured_typo_index_keys(bigint,text)', 's'),
 ];
 
 /**
@@ -1308,6 +1313,8 @@ const UNIT_EPOCH_COLUMN = 'unit_epoch';
 const ENTRY_ORDINAL_COLUMN = 'entry_ordinal';
 const CORPUS_KIND_COLUMN = 'corpus_kind';
 const CODE_ORDINAL_COLUMN = 'code_ordinal';
+const PROFILE_FINGERPRINT_COLUMN = 'profile_fingerprint';
+const GENERATION_KEY_COLUMN = 'generation_key';
 const STRUCTURED_SCOPE_COLUMN = 'structured_scope_id';
 const SEARCH_INDEX_ENTRY_COLUMN = 'search_index_entry_id';
 const TENANT_SCOPE_COLUMNS = [TENANT_COLUMN, SCOPE_COLUMN];
@@ -1323,7 +1330,7 @@ const UNIT_GENERATION_COLUMNS = [
   'writer_module_key',
   'projection_key',
   'slice_key',
-  'generation_key',
+  GENERATION_KEY_COLUMN,
 ];
 /** An index key with a collation other than the database default is reported with this suffix. */
 const INDEX_KEY_COLLATION_SEPARATOR = ' collate ';
@@ -1379,6 +1386,9 @@ const STRUCTURED_COLUMNS = [
   { column: 'delete_keys', notNull: true, table: STRUCTURED_TYPO_TERMS_TABLE, type: 'bigint[]' },
   { column: 'lexemes', notNull: true, table: STRUCTURED_TEXT_SEGMENTS_TABLE, type: TSVECTOR_TYPE },
   { column: 'member_bits', notNull: true, table: STRUCTURED_MEMBER_POSTINGS_TABLE, type: 'bit varying' },
+  { column: GENERATION_KEY_COLUMN, notNull: true, table: STRUCTURED_UNITS_TABLE, type: 'text' },
+  { column: 'registration_fingerprint', notNull: true, table: STRUCTURED_UNITS_TABLE, type: 'text' },
+  { column: LEGAL_ENTITY_COLUMN, notNull: false, table: STRUCTURED_STAFF_VERSIONS_TABLE, type: 'uuid' },
 ] as const;
 
 const COVERED_LEDGER_CHECK = 'core_search_projection_invalidations_covered_ck';
@@ -1533,7 +1543,7 @@ const STRUCTURED_INDEXES = [
     unique: true,
   },
   {
-    columns: [...TENANT_SCOPE_CORPUS_COLUMNS, 'profile_fingerprint'],
+    columns: [...TENANT_SCOPE_CORPUS_COLUMNS, PROFILE_FINGERPRINT_COLUMN, GENERATION_KEY_COLUMN],
     method: BTREE,
     name: 'core_search_structured_scopes_profile_uk',
     predicate: null,
@@ -1722,6 +1732,14 @@ const STRUCTURED_FOREIGN_KEYS = [
   },
   entryChildForeignKey(STRUCTURED_OCCURRENCES_TABLE),
   {
+    columns: [TENANT_COLUMN, LEGAL_ENTITY_COLUMN],
+    deleteAction: FOREIGN_KEY_RESTRICT,
+    name: 'core_search_structured_staff_versions_legal_entity_fk',
+    parent: LEGAL_ENTITIES_TABLE,
+    parentColumns: [TENANT_COLUMN, LEGAL_ENTITY_COLUMN],
+    table: STRUCTURED_STAFF_VERSIONS_TABLE,
+  },
+  {
     columns: TENANT_SCOPE_UNIT_COLUMNS,
     deleteAction: FOREIGN_KEY_CASCADE,
     name: 'core_search_structured_staff_versions_unit_fk',
@@ -1739,11 +1757,11 @@ const STRUCTURED_FOREIGN_KEYS = [
     table: STRUCTURED_TYPO_TERMS_TABLE,
   },
   {
-    columns: [...TENANT_SCOPE_CORPUS_COLUMNS, 'profile_fingerprint'],
+    columns: [...TENANT_SCOPE_CORPUS_COLUMNS, PROFILE_FINGERPRINT_COLUMN, GENERATION_KEY_COLUMN],
     deleteAction: FOREIGN_KEY_CASCADE,
     name: 'core_search_structured_units_tenant_scope_fk',
     parent: STRUCTURED_SCOPES_TABLE,
-    parentColumns: [...TENANT_SCOPE_CORPUS_COLUMNS, 'profile_fingerprint'],
+    parentColumns: [...TENANT_SCOPE_CORPUS_COLUMNS, PROFILE_FINGERPRINT_COLUMN, GENERATION_KEY_COLUMN],
     table: STRUCTURED_UNITS_TABLE,
   },
   {
@@ -2211,6 +2229,47 @@ const verifyAuthBindingIndexes = Effect.gen(function* verifyAuthBindingIndexesEf
   return yield* Effect.void;
 });
 
+/**
+ * The deployment topology the verified node serves (`stage` or `production`); unset for an isolated
+ * database, which serves no topology and only reports its configured capacity.
+ */
+const DATABASE_CONNECTION_TOPOLOGY = Config.option(
+  Config.schema(Schema.Literals(['production', 'stage']), 'DATABASE_CONNECTION_TOPOLOGY'),
+);
+
+/**
+ * The node's configured `max_connections`, compared with the connections the declared deployment
+ * topology may open (every pool maximum on every container, auxiliary clients and reserved
+ * sessions): a deployment whose node cannot admit them fails here instead of at runtime.
+ */
+const verifyConnectionCapacity = Effect.gen(function* verifyConnectionCapacityEffect() {
+  const database = yield* CoreDatabase;
+  const [setting] = yield* database.executor
+    .execute<{ max_connections: number }>(
+      sql`select pg_catalog.current_setting('max_connections')::integer as max_connections`,
+      'objects',
+    )
+    .pipe(
+      Effect.mapError(
+        () => new DatabaseVerificationError({ reason: 'Unable to read the PostgreSQL max_connections setting' }),
+      ),
+    );
+  const configured = setting?.max_connections ?? 0;
+  const topology = yield* DATABASE_CONNECTION_TOPOLOGY.pipe(
+    Effect.mapError(
+      () => new DatabaseVerificationError({ reason: 'DATABASE_CONNECTION_TOPOLOGY must be stage or production' }),
+    ),
+  );
+  if (Option.isNone(topology)) {
+    return `PostgreSQL max_connections ${configured}; no deployment topology declared`;
+  }
+  const capacity = yield* verifyDatabaseConnectionCapacity(
+    DATABASE_CONNECTION_TOPOLOGIES[topology.value],
+    configured,
+  ).pipe(Effect.mapError((error) => new DatabaseVerificationError({ reason: error.reason })));
+  return `PostgreSQL max_connections ${capacity.configured} admits the ${capacity.topology} topology's ${capacity.required}`;
+});
+
 const verifyDatabase = Effect.gen(function* verifyDatabaseEffect() {
   const database = yield* CoreDatabase;
   yield* verifyRuntimeRole;
@@ -2277,8 +2336,10 @@ const verifyDatabase = Effect.gen(function* verifyDatabaseEffect() {
   }
 
   yield* verifyCatalog;
+  const capacity = yield* verifyConnectionCapacity;
 
   return {
+    capacity,
     tableCount: typedQueries.length,
   };
 });
@@ -2292,3 +2353,4 @@ const result = await Effect.runPromise(
 );
 
 console.log(`Verified ${result.tableCount} typed tables in PostgreSQL schema ${CORE_SCHEMA_NAME}`);
+console.log(result.capacity);

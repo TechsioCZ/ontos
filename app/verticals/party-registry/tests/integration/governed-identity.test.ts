@@ -19,7 +19,6 @@ import {
 } from '@app/core-runtime/testing/gateway-scope-grant';
 import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime/auth/system-principal-context-provenance';
 import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
-import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
 import { NodeCrypto } from '@effect/platform-node';
 import { and, eq } from 'drizzle-orm';
 import { Effect, Exit, Layer, Option, Redacted, Predicate, Schema } from 'effect';
@@ -64,8 +63,8 @@ import {
   partyRelations,
 } from '../../src/db/schema.ts';
 import { partiesRead, PartySearchProjectionGatewayLive } from '../../src/search/parties.provider.ts';
-import { partyStaffIndexUnit } from '../../src/search/party.staff-index.ts';
 import { partyCompositionSnapshot } from './application-composition.setup.ts';
+import { partyRegistryStaffWritersLive } from '../../api/party-registry-production-layers.ts';
 
 type EncodedPartyCandidate = typeof PartyCandidateSchema.Encoded;
 const testAuthenticationNamespaceId = 'test.party.better-auth.v1';
@@ -189,7 +188,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
           yield* addTestGatewayScopeGrantCleanup(adminClient, [fixture.tenantId, other.tenantId]);
           const deniedAccess = makePartyDeniedAccess();
           // Party-changing Actions write the Party's OntOS Search staff entry in their transaction.
-          const staffWritersLive = CoreSearchStaffWritersLive(partyStaffIndexUnit.writerModuleKey);
+          const staffWritersLive = partyRegistryStaffWritersLive;
           const fixtureContext = yield* Layer.build(
             Layer.merge(fixture.layer.pipe(Layer.provide(deniedAccess.layer)), staffWritersLive),
           );

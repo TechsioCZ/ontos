@@ -9,6 +9,11 @@
  * to the edge's own schemas: nothing of the owner's contract is passed through.
  */
 import type { StorefrontChannelRequestContext } from '@app/commerce-storefront-api-contracts/channel-request';
+import {
+  StorefrontProductSearchResponseSchema,
+  StorefrontSearchResponseSchema,
+  StorefrontSearchSuggestionsResponseSchema,
+} from '@app/commerce-storefront-api-contracts/search';
 import type {
   StorefrontProductSearchRequest,
   StorefrontProductSearchResponse,
@@ -34,6 +39,7 @@ import type {
   CommerceSearchContentHit,
 } from '@app/commerce-search-contracts/domain/identity';
 import type { MatchReason } from '@app/commerce-search-contracts/domain/match-reasons';
+import { STOREFRONT_SEARCH_PARSE_OPTIONS } from '@app/commerce-search-contracts/domain/storefront-search';
 import type {
   StorefrontFullSearchRequest,
   StorefrontFullSearchResponse,
@@ -44,13 +50,19 @@ import type {
   StorefrontSuggestionsResponse,
 } from '@app/commerce-search-contracts/domain/storefront-search';
 import type { TargetHint } from '@app/commerce-search-contracts/domain/target-hint';
+import { StorefrontProductSearchRequestSchema as SearchListingRequestSchema } from '@app/commerce-search-contracts/storefront-product-search';
 import { executeStorefrontProductSearchWithAuthorization } from '@app/commerce-search-contracts/storefront-product-search/client';
+import { StorefrontSearchRequestSchema as SearchFullRequestSchema } from '@app/commerce-search-contracts/storefront-search';
+import { StorefrontSearchSuggestionsRequestSchema as SearchSuggestionsRequestSchema } from '@app/commerce-search-contracts/storefront-search-suggestions';
 import { executeStorefrontSearchSuggestionsWithAuthorization } from '@app/commerce-search-contracts/storefront-search-suggestions/client';
 import { executeStorefrontSearchWithAuthorization } from '@app/commerce-search-contracts/storefront-search/client';
-import { Effect, Match, Record } from 'effect';
+import { Cause, Clock, Context, Duration, Effect, Match, MutableRef, Record, Schema } from 'effect';
+import { FetchHttpClient } from 'effect/http';
 
-import { callStorefrontOwner } from './channel-gateway.ts';
-import { mapSearchReadFailure, searchStateRefusals } from './search-outcome-mapping.ts';
+import { callStorefrontOwner, refuseOwnerFailure } from './channel-gateway.ts';
+import { channelRouteLimits } from './channel-routes.ts';
+import type { ChannelRouteKey } from './channel-routes.ts';
+import { mapSearchReadFailure, searchStateRefusals, searchUnavailable } from './search-outcome-mapping.ts';
 import { ownerCall } from './visible-product.ts';
 
 /** The member when its value is stated, otherwise none: an optional member is never `undefined`. */
@@ -363,26 +375,104 @@ export const projectSuggestionsAnswer = (answer: StorefrontSuggestionsResponse):
     }),
   );
 
+type SearchRouteKey = Extract<ChannelRouteKey, `search.${string}`>;
+
 /** Commerce Search decides for the storefront and selling company of the token. */
 const searchCredential = (channel: StorefrontChannelRequestContext) => channel.delegate('commerce-search');
+
+/**
+ * The mapped question, strictly as Search's published request codec reads it, before any Search credential is taken: a
+ * question Search's contract refuses is the storefront's invalid request, never a Search outage.
+ */
+const ownerQuestion = <Question>(
+  schema: Schema.Codec<Question, unknown>,
+  question: Question,
+  channel: Pick<StorefrontChannelRequestContext, 'refuse'>,
+) =>
+  Schema.decodeUnknownEffect(schema)(question, STOREFRONT_SEARCH_PARSE_OPTIONS).pipe(
+    Effect.catchTag('SchemaError', () => channel.refuse({ code: 'REQUEST_INVALID' })),
+  );
+
+/**
+ * The transport of one Search read: `fetch` run in the read's own context and bounded by the route's deadline, as the
+ * request is, keeping the `Retry-After` of each answer. It answers what `run` answers.
+ */
+const retryAfterKeepingTransport =
+  <Answer>(
+    run: (send: Effect.Effect<Response, Cause.TimeoutError | Cause.UnknownError>) => Answer,
+    transport: { readonly deadlineMillis: number; readonly fetch: typeof globalThis.fetch },
+    retryAfter: MutableRef.MutableRef<string | null>,
+  ) =>
+  (input: Parameters<typeof globalThis.fetch>[0], init?: RequestInit): Answer =>
+    run(
+      Effect.tryPromise({
+        catch: (cause) => new Cause.UnknownError(cause),
+        try: transport.fetch.bind(globalThis, input, init),
+      }).pipe(
+        Effect.timeout(Duration.millis(transport.deadlineMillis)),
+        Effect.tap((response) => Effect.sync(() => MutableRef.set(retryAfter, response.headers.get('retry-after')))),
+      ),
+    );
+
+/**
+ * One Search read through its published client. The client keeps no response header, so the read observes the
+ * `Retry-After` of Search's HTTP answer on the request's own transport: an actual limit and a declared outage state the
+ * delay Search gave, and nothing else states one.
+ */
+const callSearch = Effect.fnUntraced(function* callSearch<Value, Failure, Requirements>(
+  channel: Pick<StorefrontChannelRequestContext, 'refuse'>,
+  routeKey: SearchRouteKey,
+  call: Effect.Effect<Value, Failure, Requirements>,
+) {
+  const fetch = yield* FetchHttpClient.Fetch;
+  const { deadlineMillis } = yield* channelRouteLimits(routeKey).pipe(Effect.orDie);
+  const run = Effect.runPromiseWith(yield* Effect.context());
+  const retryAfter = MutableRef.make<string | null>(null);
+  const observed = retryAfterKeepingTransport(run, { deadlineMillis, fetch }, retryAfter);
+  const read = call.pipe(
+    Effect.provideContext(Context.make(FetchHttpClient.Fetch, observed)),
+    Effect.matchEffect({
+      onFailure: (failure) =>
+        Clock.currentTimeMillis.pipe(
+          Effect.flatMap((nowMillis) =>
+            Effect.fail(mapSearchReadFailure(failure, { nowMillis, retryAfter: MutableRef.get(retryAfter) })),
+          ),
+        ),
+      onSuccess: Effect.succeed,
+    }),
+  );
+  return yield* callStorefrontOwner(channel, read, (cause) => cause);
+});
+
+/**
+ * Search's answer as the public answer states it. An answer Search's contract admits but the public one cannot state,
+ * such as more hits than a public page holds, is an unusable answer of Search: never truncated, and never the
+ * storefront's invalid request.
+ */
+const answerable =
+  <Answer>(schema: Schema.Schema<Answer>, channel: Pick<StorefrontChannelRequestContext, 'refuse'>) =>
+  (answer: Answer) =>
+    Schema.is(schema)(answer) ? Effect.succeed(answer) : refuseOwnerFailure(channel, searchUnavailable);
 
 /** The Product listing: a query, a browse of filters, or both, with sort, facets and a page. */
 export const answerSearchList = Effect.fn('StorefrontSearch.list')(function* answerSearchList(
   { payload }: { readonly payload: StorefrontProductSearchRequest },
   channel: StorefrontChannelRequestContext,
 ) {
-  const [credential, options] = ownerCall(yield* searchCredential(channel));
-  const answer = yield* callStorefrontOwner(
+  const question = yield* ownerQuestion(
+    SearchListingRequestSchema,
+    productSearchQuestion(payload, channel.tenantId),
     channel,
-    executeStorefrontProductSearchWithAuthorization(
-      productSearchQuestion(payload, channel.tenantId),
-      credential,
-      channel.correlationId,
-      options,
-    ),
-    mapSearchReadFailure,
   );
-  return yield* projectProductSearchAnswer(answer, channel);
+  const [credential, options] = ownerCall(yield* searchCredential(channel));
+  const answer = yield* callSearch(
+    channel,
+    'search.list',
+    executeStorefrontProductSearchWithAuthorization(question, credential, channel.correlationId, options),
+  );
+  return yield* projectProductSearchAnswer(answer, channel).pipe(
+    Effect.flatMap(answerable(StorefrontProductSearchResponseSchema, channel)),
+  );
 });
 
 /** Full Search: Products, Categories and Content for one query. */
@@ -390,13 +480,16 @@ export const answerSearchFull = Effect.fn('StorefrontSearch.full')(function* ans
   { payload }: { readonly payload: StorefrontSearchRequest },
   channel: StorefrontChannelRequestContext,
 ) {
+  const question = yield* ownerQuestion(SearchFullRequestSchema, searchQuestion(payload), channel);
   const [credential, options] = ownerCall(yield* searchCredential(channel));
-  const answer = yield* callStorefrontOwner(
+  const answer = yield* callSearch(
     channel,
-    executeStorefrontSearchWithAuthorization(searchQuestion(payload), credential, channel.correlationId, options),
-    mapSearchReadFailure,
+    'search.full',
+    executeStorefrontSearchWithAuthorization(question, credential, channel.correlationId, options),
   );
-  return yield* projectSearchAnswer(answer, channel);
+  return yield* projectSearchAnswer(answer, channel).pipe(
+    Effect.flatMap(answerable(StorefrontSearchResponseSchema, channel)),
+  );
 });
 
 /** Suggestions for the text typed so far. */
@@ -404,16 +497,12 @@ export const answerSearchSuggestions = Effect.fn('StorefrontSearch.suggestions')
   { payload }: { readonly payload: StorefrontSearchSuggestionsRequest },
   channel: StorefrontChannelRequestContext,
 ) {
+  const question = yield* ownerQuestion(SearchSuggestionsRequestSchema, suggestionsQuestion(payload), channel);
   const [credential, options] = ownerCall(yield* searchCredential(channel));
-  const answer = yield* callStorefrontOwner(
+  const answer = yield* callSearch(
     channel,
-    executeStorefrontSearchSuggestionsWithAuthorization(
-      suggestionsQuestion(payload),
-      credential,
-      channel.correlationId,
-      options,
-    ),
-    mapSearchReadFailure,
+    'search.suggestions',
+    executeStorefrontSearchSuggestionsWithAuthorization(question, credential, channel.correlationId, options),
   );
-  return projectSuggestionsAnswer(answer);
+  return yield* answerable(StorefrontSearchSuggestionsResponseSchema, channel)(projectSuggestionsAnswer(answer));
 });

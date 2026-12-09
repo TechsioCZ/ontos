@@ -114,13 +114,10 @@ export const paymentTermCatalogManifest: OntosModuleManifestInput = defineOntosM
       timelines: [],
     },
     staffSearch: [
-      // OntOS Search adoption (F-3, F-8): the Payment Term is indexed and registered in the generated slot below.
-      // Every Payment Term read and action is legal-entity scoped ('required') with no selector, no row condition
-      // and no field grant, so a staff caller who may read the Payment Terms of a legal entity may read every one of
-      // them (scheduled, active, retired or an alias, as payment-term-history does by reference). Complete visibility
-      // is the legal entity and the record key. The entry is written in the business transaction of create, correct
-      // and the source acceptance that creates a term (src/persistence/payment-term-staff-index.ts); retirement and
-      // reconciliation change no indexed field.
+      // OntOS Search adoption (F-3, F-8): the Payment Term, registered in the generated slot below, is exact lookup
+      // only. Every Payment Term read is a legal-entity scoped ('required') detail read of one term by reference;
+      // the module has no governed LIST read of Payment Terms, so no registration binds the list authority a staff
+      // entry would be shown under (decision 2), and nothing writes or enumerates Payment Terms for staff search.
       // Nothing to search: the catalog root is the legal entity's anchor of source authority and statements; it
       // holds no staff-searchable text of its own.
       {

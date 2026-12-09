@@ -747,7 +747,8 @@ it.effect('refuses a replay of a slot swept on the database clock while the Shel
     expect(replay.auth).toHaveLength(2);
     expect(writesOf(replay.auth)).toHaveLength(1);
     expect(pools.auth.slots).toEqual([]);
-    expect(replay.counters.jtis).toBe(0);
+    // The reservation is the last step before signing: the replay was prepared, never signed or registered.
+    expect(replay.counters.jtis).toBe(1);
     expect(replay.issuer).toEqual([]);
   }),
 );
@@ -764,7 +765,8 @@ it.effect('refuses a replayed exchange after one insert attempt, without signing
     expect(transactionControlsOf(replay.auth)).toEqual([]);
     expect(replay.issuer).toEqual([]);
     expect(writesOf(replay.core.map((statement) => statement.sql))).toEqual([]);
-    expect(replay.counters.jtis).toBe(0);
+    // Prepared up to the reservation, never signed: no grant above, no token below.
+    expect(replay.counters.jtis).toBe(1);
     expect(pools.auth.slots).toHaveLength(1);
   }),
 );

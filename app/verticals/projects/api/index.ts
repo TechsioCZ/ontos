@@ -37,8 +37,6 @@ import { ActionPrincipalVerifierLive as GovernedActionPrincipalVerifierLive } fr
 import { GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLive } from './auth/gateway-assertion-redemption.ts';
 // </generated-governed-http-handler-support-imports>
 import { projectDestinationAuthorityLive } from '../src/access/project-destination-authority.ts';
-import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
-import { projectStaffIndexUnit } from '../src/search/project.staff-index.ts';
 
 // <generated-governed-http-handler-imports>
 import { archiveProjectActionApiLive } from './archive-project-action-server.ts';
@@ -131,8 +129,6 @@ const governedActionRuntimeLive = makeActionRuntimeLive(ultramodernDeliveryUnit,
       activeApplicationCompositionLive,
       accessEnforcementLive,
       governedOwnerAuthorizationLive,
-      // Project actions write the Project's OntOS Search staff entry through this writer, bound to the module's key.
-      CoreSearchStaffWritersLive(projectStaffIndexUnit.writerModuleKey),
     ),
   ),
   GovernedReadLayer.provide(GovernedDatabaseConfigLive),

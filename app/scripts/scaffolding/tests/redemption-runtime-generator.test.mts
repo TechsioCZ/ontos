@@ -1,34 +1,33 @@
-import { mkdtemp, readdir, symlink } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, stat, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { NodeServices } from '@effect/platform-node';
+import { PgClient } from '@effect/sql-pg';
 import { Context, Effect, FileSystem, Layer, Option, Predicate, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { Reactivity } from 'effect/reactivity';
 import type { SqlClient } from 'effect/sql';
+import { ConnectionError, SqlError } from 'effect/sql/SqlError';
 import { TestClock } from 'effect/testing';
 
 import { GatewayAssertionRedemptionService } from '../../../packages/core-runtime/src/auth/gateway-assertion-redemption.ts';
-import type { GatewayAssertionRedemptionInput } from '../../../packages/core-runtime/src/auth/gateway-assertion-redemption.ts';
+import type {
+  GatewayAssertionRedemption,
+  GatewayAssertionRedemptionInput,
+} from '../../../packages/core-runtime/src/auth/gateway-assertion-redemption.ts';
 import {
   scriptedPgClientLayer,
   testSqlConnection,
 } from '../../../packages/core-runtime/src/testing/scripted-pg-client.ts';
-import {
-  GatewayAssertionRedemptionDatabase,
-  GatewayAssertionRedemptionDatabaseLive,
-  GatewayAssertionRedemptionLive,
-  makeGatewayAssertionRedemption,
-  sweepExpiredGatewayAssertionRedemptions,
-} from '../../../verticals/commerce-search/src/auth/gateway-assertion-redemption-runtime.ts';
 import {
   discoverGatewayAssertionRedemptionLedger,
   planActionBoundaryScaffold,
   renderGatewayAssertionRedemptionFacade,
   renderGatewayAssertionRedemptionRuntime,
 } from '../microvertical-action-boundary/scaffold.mts';
+import type { GatewayAssertionRedemptionSweep } from '../microvertical-action-boundary/scaffold.mts';
 import {
   formatGeneratedMutationContent,
   MODULE_CONTRACT_GENERATOR_HEADER,
@@ -51,6 +50,7 @@ const acceptedUntilEpochSeconds = expiresAtEpochSeconds + skewSeconds;
 const deadlineMillis = acceptedUntilEpochSeconds * 1000;
 const localNowMillis = deadlineMillis - 60_000;
 const replayTag = 'GatewayAssertionReplayError';
+const unavailableTag = 'GatewayAssertionRedemptionUnavailableError';
 const fixtureAppId = 'commerce-search';
 const fixtureVertical = { appId: fixtureAppId };
 const runtimeRelativePath = path.join('src', 'auth', 'gateway-assertion-redemption-runtime.ts');
@@ -65,17 +65,24 @@ const assertion: GatewayAssertionRedemptionInput = {
 };
 
 /** The complete redemption statement, whitespace-normalized as the scripted client records it. */
-const INSERT_STATEMENT = `INSERT INTO ${ledgerTable} (audience, expires_at, issuer, jti) SELECT $1, to_timestamp($2::double precision), $3, $4::uuid WHERE clock_timestamp() < to_timestamp($5::double precision) ON CONFLICT DO NOTHING RETURNING clock_timestamp() < to_timestamp($6::double precision) AS accepted`;
-/** The complete direct sweep statement, whitespace-normalized as the scripted client records it. */
-const SWEEP_STATEMENT = `DELETE FROM ${ledgerTable} WHERE ctid = ANY (ARRAY ( SELECT ctid FROM ${ledgerTable} WHERE expires_at < statement_timestamp() - make_interval(secs => $1::double precision) ORDER BY expires_at LIMIT $2::integer )) RETURNING true AS swept`;
+const INSERT_STATEMENT = `INSERT INTO ${ledgerTable} (audience, expires_at, issuer, jti) SELECT $1, to_timestamp($2::double precision), $3, $4::uuid WHERE clock_timestamp() < to_timestamp($5::double precision) ON CONFLICT (issuer, audience, jti) DO NOTHING RETURNING clock_timestamp() < to_timestamp($6::double precision) AS accepted`;
+/**
+ * The complete direct sweep statement: a bounded oldest-first selection, claimed with FOR UPDATE SKIP LOCKED so two
+ * sweepers take disjoint rows, deleted by its full nonce identity.
+ */
+const SWEEP_STATEMENT = `DELETE FROM ${ledgerTable} AS redemption USING ( SELECT issuer, audience, jti FROM ${ledgerTable} WHERE expires_at < statement_timestamp() - make_interval(secs => $1::double precision) ORDER BY expires_at LIMIT $2::integer FOR UPDATE SKIP LOCKED ) AS expired WHERE redemption.issuer = expired.issuer AND redemption.audience = expired.audience AND redemption.jti = expired.jti RETURNING true AS swept`;
 /** The complete routine sweep statement of an owner whose ledger is restricted. */
 const ROUTINE_SWEEP_STATEMENT = `SELECT "${ledgerSchema}"."sweep_expired_gateway_assertion_redemptions"($1::double precision, $2::integer) AS swept`;
+/** PostgreSQL's answer to a conflict target no unique index arbitrates. */
+const MISSING_ARBITER = 'there is no unique or exclusion constraint matching the ON CONFLICT specification';
 
 const normalizeStatement = (sql: string): string => sql.replaceAll(/\s+/gu, ' ').trim();
 
 interface LedgerRow {
   readonly expiresAtEpochSeconds: number;
   readonly key: string;
+  /** The physical row address inside its partition; equal addresses in two partitions are two rows. */
+  readonly partition: string;
 }
 
 interface RecordedStatement {
@@ -89,12 +96,16 @@ const PackageDependenciesSchema = Schema.fromJsonString(
   Schema.Struct({ dependencies: Schema.Record(Schema.String, Schema.String) }),
 );
 
+const withTemporaryDirectory = withCreatedFixture(
+  Effect.promise(() => mkdtemp(path.join(tmpdir(), 'ontos-redemption-generator-'))),
+);
+
 /**
- * A PostgreSQL stand-in for one audience ledger: the unique (issuer, audience, jti) key, the database
- * clock before the insert and after it, and the ordered expiry index the sweep descends. It answers only
- * the two complete statements of the generated runtime; any other text dies as unexpected.
+ * A PostgreSQL stand-in for one partitioned audience ledger: the (issuer, audience, jti) arbiter when the ledger
+ * declares it, the database clock before the insert and after it, and the ordered expiry index the sweep descends.
+ * It answers only the complete statements of the generated runtime; any other text dies as unexpected.
  */
-const makeLedger = () => {
+const makeLedger = (arbiter = true) => {
   const rows = new Map<string, LedgerRow>();
   const statements: RecordedStatement[] = [];
   const clock = { afterInsertEpochSeconds: databaseNowEpochSeconds, epochSeconds: databaseNowEpochSeconds };
@@ -105,25 +116,27 @@ const makeLedger = () => {
     if (clock.epochSeconds >= Number(admittedUntil) || rows.has(key)) {
       return [];
     }
-    rows.set(key, { expiresAtEpochSeconds: Number(expiresAt), key });
+    rows.set(key, { expiresAtEpochSeconds: Number(expiresAt), key, partition: String(expiresAt) });
     return [{ accepted: clock.afterInsertEpochSeconds < Number(confirmedUntil) }];
   };
   const sweep = (params: readonly unknown[]) => {
     const [retention, batch] = params;
-    const swept = [...rows.values()]
+    const expired = [...rows.values()]
       .filter((row) => row.expiresAtEpochSeconds < clock.epochSeconds - Number(retention))
       .toSorted((left, right) => left.expiresAtEpochSeconds - right.expiresAtEpochSeconds)
       .slice(0, Number(batch));
-    for (const row of swept) {
+    for (const row of expired) {
       rows.delete(row.key);
     }
-    return swept.map(() => ({ swept: true }));
+    return expired.map(() => ({ swept: true }));
   };
   const execute = (sql: string, params: readonly unknown[]) => {
     statements.push({ params, sql });
     const statement = normalizeStatement(sql);
     if (statement === INSERT_STATEMENT) {
-      return Effect.sync(() => insert(params)).pipe(Effect.tap(() => delivery.beforeAnswer));
+      return arbiter
+        ? Effect.sync(() => insert(params)).pipe(Effect.tap(() => delivery.beforeAnswer))
+        : Effect.fail(new SqlError({ reason: new ConnectionError({ cause: MISSING_ARBITER }) }));
     }
     if (statement === SWEEP_STATEMENT) {
       return Effect.succeed(sweep(params));
@@ -141,181 +154,282 @@ type Ledger = ReturnType<typeof makeLedger>;
 const seedRows = (ledger: Ledger, expiries: readonly number[]): void => {
   for (const [index, expiresAt] of expiries.entries()) {
     const key = `issuer|${fixtureAppId}|${index}`;
-    ledger.rows.set(key, { expiresAtEpochSeconds: expiresAt, key });
+    ledger.rows.set(key, { expiresAtEpochSeconds: expiresAt, key, partition: String(index % 2) });
   }
 };
 
+/** The service the rendered runtime declares for its dedicated redemption connection. */
+type RenderedRedemptionDatabase = 'GatewayAssertionRedemptionDatabase';
+
+interface RenderedRuntime {
+  readonly GatewayAssertionRedemptionDatabaseLive: Layer.Layer<RenderedRedemptionDatabase, never, PgClient.PgClient>;
+  readonly GatewayAssertionRedemptionLive: Layer.Layer<
+    GatewayAssertionRedemptionService,
+    never,
+    RenderedRedemptionDatabase
+  >;
+  readonly makeGatewayAssertionRedemption: (client: SqlClient.SqlClient) => GatewayAssertionRedemption;
+  readonly sweepExpiredGatewayAssertionRedemptions: (client: SqlClient.SqlClient) => Effect.Effect<number, unknown>;
+}
+
+const RenderedRuntimeSchema = Schema.Struct({
+  GatewayAssertionRedemptionDatabaseLive: Schema.declare<RenderedRuntime['GatewayAssertionRedemptionDatabaseLive']>(
+    (value): value is RenderedRuntime['GatewayAssertionRedemptionDatabaseLive'] => Predicate.isObject(value),
+  ),
+  GatewayAssertionRedemptionLive: Schema.declare<RenderedRuntime['GatewayAssertionRedemptionLive']>(
+    (value): value is RenderedRuntime['GatewayAssertionRedemptionLive'] => Predicate.isObject(value),
+  ),
+  makeGatewayAssertionRedemption: Schema.declare<RenderedRuntime['makeGatewayAssertionRedemption']>(
+    (value): value is RenderedRuntime['makeGatewayAssertionRedemption'] => Predicate.isFunction(value),
+  ),
+  sweepExpiredGatewayAssertionRedemptions: Schema.declare<RenderedRuntime['sweepExpiredGatewayAssertionRedemptions']>(
+    (value): value is RenderedRuntime['sweepExpiredGatewayAssertionRedemptions'] => Predicate.isFunction(value),
+  ),
+});
+
+/** The imports a rendered runtime module needs, from the leaf modules that load without the workspace bundler. */
+const RENDERED_RUNTIME_IMPORTS = `import {
+  GatewayAssertionRedemptionService,
+  GatewayAssertionRedemptionUnavailableError,
+  GatewayAssertionReplayError,
+} from '@app/core-runtime/auth/gateway-assertion-redemption';
+import type {
+  GatewayAssertionRedemption,
+  GatewayAssertionRedemptionInput,
+} from '@app/core-runtime/auth/gateway-assertion-redemption';
+import { PgClient } from '@effect/sql-pg';
+import { Clock, Context, Duration, Effect, Layer, Schedule, Schema } from 'effect';
+import type { SqlClient } from 'effect/sql';
+
+const GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS = ${skewSeconds};
+`;
+
+/**
+ * The runtime exactly as the generator renders it, written as a module beside the workspace Effect so its
+ * redemption, sweep and layers run instead of being read. Only its import block is replaced by the leaf modules
+ * and its host pool constructor is left out; every statement and every layer is the rendered text.
+ */
+const renderedRuntime = (directory: string, sweep: GatewayAssertionRedemptionSweep) =>
+  Effect.gen(function* renderRuntime() {
+    const source = renderGatewayAssertionRedemptionRuntime(fixtureVertical, ledgerSchema, sweep);
+    const importsEnd = "import type { SqlClient } from 'effect/sql';\n";
+    const poolStart = source.lastIndexOf('/**', source.indexOf('export const gatewayAssertionRedemptionPgClient'));
+    const poolEnd = source.indexOf('export const GatewayAssertionRedemptionDatabaseLive');
+    const body = `${source.slice(source.indexOf(importsEnd) + importsEnd.length, poolStart)}${source.slice(poolEnd)}`;
+    yield* Effect.promise(() =>
+      symlink(path.join(verticalsRoot, fixtureAppId, 'node_modules'), path.join(directory, 'node_modules'), 'dir'),
+    );
+    yield* write(directory, packageManifest, '{ "type": "module" }\n');
+    const runtimeModule = path.join('src', `runtime-${sweep}.ts`);
+    yield* write(directory, runtimeModule, `${RENDERED_RUNTIME_IMPORTS}${body}`);
+    return yield* Schema.decodeUnknownEffect(RenderedRuntimeSchema)(
+      yield* Effect.promise(() => import(pathToFileURL(path.join(directory, runtimeModule)).href)),
+    );
+  });
+
+/** Runs one scenario against the rendered runtime of the given sweep form. */
+const withRenderedRuntime =
+  (sweep: GatewayAssertionRedemptionSweep) => (run: (runtime: RenderedRuntime) => Effect.Effect<void, unknown>) =>
+    withTemporaryDirectory((directory) => renderedRuntime(directory, sweep).pipe(Effect.flatMap(run)));
+
 const ledgerClient = (ledger: Pick<Ledger, 'pgClient'>) =>
-  GatewayAssertionRedemptionDatabase.pipe(
-    Effect.map(({ client }) => client),
-    Effect.provide(GatewayAssertionRedemptionDatabaseLive.pipe(Layer.provide(ledger.pgClient))),
+  PgClient.PgClient.pipe(
+    Effect.map((client): SqlClient.SqlClient => client),
+    Effect.provide(ledger.pgClient),
   );
 
-const consume = (ledger: Ledger, input: GatewayAssertionRedemptionInput = assertion) =>
-  ledgerClient(ledger).pipe(Effect.flatMap((client) => makeGatewayAssertionRedemption(client).consume(input)));
+const consumeWith =
+  (runtime: RenderedRuntime) =>
+  (ledger: Ledger, input: GatewayAssertionRedemptionInput = assertion) =>
+    ledgerClient(ledger).pipe(
+      Effect.flatMap((client) => runtime.makeGatewayAssertionRedemption(client).consume(input)),
+    );
 
-const sweepOnce = (ledger: Ledger) =>
-  ledgerClient(ledger).pipe(Effect.flatMap(sweepExpiredGatewayAssertionRedemptions));
+const sweepOnceWith = (runtime: RenderedRuntime) => (ledger: Ledger) =>
+  ledgerClient(ledger).pipe(Effect.flatMap((client) => runtime.sweepExpiredGatewayAssertionRedemptions(client)));
 
-const refusal = (ledger: Ledger, input: GatewayAssertionRedemptionInput = assertion) =>
-  consume(ledger, input).pipe(
-    Effect.flip,
-    Effect.map((error) => error._tag),
-  );
+const refusalWith =
+  (runtime: RenderedRuntime) =>
+  (ledger: Ledger, input: GatewayAssertionRedemptionInput = assertion) =>
+    consumeWith(runtime)(ledger, input).pipe(
+      Effect.flip,
+      Effect.map((error) => error._tag),
+    );
 
 const sweepStatements = (ledger: Ledger) =>
   ledger.statements.filter(({ sql }) => normalizeStatement(sql) === SWEEP_STATEMENT);
 
-it.effect('redeems an assertion with exactly one insert-once statement and refuses its replay', () =>
-  Effect.gen(function* redeemOnce() {
-    const ledger = makeLedger();
-    yield* TestClock.setTime(localNowMillis);
+it.effect(
+  'redeems an assertion with exactly one insert-once statement on the nonce arbiter and refuses its replay',
+  () =>
+    withRenderedRuntime('ledger')((runtime) =>
+      Effect.gen(function* redeemOnce() {
+        const ledger = makeLedger();
+        yield* TestClock.setTime(localNowMillis);
 
-    yield* consume(ledger);
-    expect(ledger.statements).toHaveLength(1);
-    const [redemption] = ledger.statements;
-    expect(normalizeStatement(redemption?.sql ?? '')).toBe(INSERT_STATEMENT);
-    expect(redemption?.params).toEqual([
-      assertion.audience,
-      assertion.expiresAtEpochSeconds,
-      assertion.issuer,
-      assertion.jti,
-      acceptedUntilEpochSeconds,
-      acceptedUntilEpochSeconds,
-    ]);
+        yield* consumeWith(runtime)(ledger);
+        expect(ledger.statements).toHaveLength(1);
+        const [redemption] = ledger.statements;
+        expect(normalizeStatement(redemption?.sql ?? '')).toBe(INSERT_STATEMENT);
+        expect(redemption?.params).toEqual([
+          assertion.audience,
+          assertion.expiresAtEpochSeconds,
+          assertion.issuer,
+          assertion.jti,
+          acceptedUntilEpochSeconds,
+          acceptedUntilEpochSeconds,
+        ]);
 
-    expect(yield* refusal(ledger)).toBe(replayTag);
-    expect(ledger.statements).toHaveLength(2);
-    expect(ledger.rows.size).toBe(1);
-  }),
+        expect(yield* refusalWith(runtime)(ledger)).toBe(replayTag);
+        expect(ledger.statements).toHaveLength(2);
+        expect(ledger.rows.size).toBe(1);
+      }),
+    ),
 );
 
-it.effect('refuses an assertion past expiry plus skew on the local clock without a statement', () =>
-  Effect.gen(function* refuseLocallyExpired() {
-    const ledger = makeLedger();
-    yield* TestClock.setTime(deadlineMillis);
+it.effect('fails closed as unavailable, never accepted, when the ledger has no nonce arbiter', () =>
+  withRenderedRuntime('ledger')((runtime) =>
+    Effect.gen(function* missingArbiter() {
+      const ledger = makeLedger(false);
+      yield* TestClock.setTime(localNowMillis);
 
-    expect(yield* refusal(ledger)).toBe(replayTag);
-    expect(ledger.statements).toHaveLength(0);
-  }),
+      expect(yield* refusalWith(runtime)(ledger)).toBe(unavailableTag);
+      expect(yield* refusalWith(runtime)(ledger)).toBe(unavailableTag);
+      expect(ledger.statements.map(({ sql }) => normalizeStatement(sql))).toEqual([INSERT_STATEMENT, INSERT_STATEMENT]);
+      expect(ledger.rows.size).toBe(0);
+    }),
+  ),
 );
 
-it.effect('refuses another audience without a statement', () =>
-  Effect.gen(function* refuseAudience() {
-    const ledger = makeLedger();
-    yield* TestClock.setTime(localNowMillis);
+it.effect(
+  'refuses an assertion past expiry plus skew on the local clock, or for another audience, without a statement',
+  () =>
+    withRenderedRuntime('ledger')((runtime) =>
+      Effect.gen(function* refuseLocally() {
+        const expired = makeLedger();
+        yield* TestClock.setTime(deadlineMillis);
+        expect(yield* refusalWith(runtime)(expired)).toBe(replayTag);
+        expect(expired.statements).toHaveLength(0);
 
-    expect(yield* refusal(ledger, { ...assertion, audience: 'catalog' })).toBe(replayTag);
-    expect(ledger.statements).toHaveLength(0);
-  }),
+        const foreign = makeLedger();
+        yield* TestClock.setTime(localNowMillis);
+        expect(yield* refusalWith(runtime)(foreign, { ...assertion, audience: 'catalog' })).toBe(replayTag);
+        expect(foreign.statements).toHaveLength(0);
+      }),
+    ),
 );
 
 it.effect('lets the database clock decide expiry before the insert and after it', () =>
-  Effect.gen(function* databaseTimeExpiry() {
-    yield* TestClock.setTime(localNowMillis);
+  withRenderedRuntime('ledger')((runtime) =>
+    Effect.gen(function* databaseTimeExpiry() {
+      yield* TestClock.setTime(localNowMillis);
 
-    const expiredInDatabase = makeLedger();
-    expiredInDatabase.clock.epochSeconds = acceptedUntilEpochSeconds;
-    expiredInDatabase.clock.afterInsertEpochSeconds = acceptedUntilEpochSeconds;
-    expect(yield* refusal(expiredInDatabase)).toBe(replayTag);
-    expect(expiredInDatabase.statements).toHaveLength(1);
-    expect(expiredInDatabase.rows.size).toBe(0);
+      const expiredInDatabase = makeLedger();
+      expiredInDatabase.clock.epochSeconds = acceptedUntilEpochSeconds;
+      expiredInDatabase.clock.afterInsertEpochSeconds = acceptedUntilEpochSeconds;
+      expect(yield* refusalWith(runtime)(expiredInDatabase)).toBe(replayTag);
+      expect(expiredInDatabase.statements).toHaveLength(1);
+      expect(expiredInDatabase.rows.size).toBe(0);
 
-    const completedLate = makeLedger();
-    completedLate.clock.epochSeconds = acceptedUntilEpochSeconds - 1;
-    completedLate.clock.afterInsertEpochSeconds = acceptedUntilEpochSeconds;
-    expect(yield* refusal(completedLate)).toBe(replayTag);
-    expect(completedLate.statements).toHaveLength(1);
-    expect(completedLate.rows.size).toBe(1);
-  }),
+      const completedLate = makeLedger();
+      completedLate.clock.epochSeconds = acceptedUntilEpochSeconds - 1;
+      completedLate.clock.afterInsertEpochSeconds = acceptedUntilEpochSeconds;
+      expect(yield* refusalWith(runtime)(completedLate)).toBe(replayTag);
+      expect(completedLate.statements).toHaveLength(1);
+      expect(completedLate.rows.size).toBe(1);
+    }),
+  ),
 );
 
-it.effect('refuses a redemption whose accepted answer is delivered at the local deadline', () =>
-  Effect.gen(function* deliveredAtDeadline() {
-    const ledger = makeLedger();
-    ledger.delivery.beforeAnswer = TestClock.setTime(deadlineMillis);
-    yield* TestClock.setTime(deadlineMillis - 1000);
+it.effect('refuses an answer delivered at the local deadline and accepts one a millisecond before it', () =>
+  withRenderedRuntime('ledger')((runtime) =>
+    Effect.gen(function* deliveredAtDeadline() {
+      const late = makeLedger();
+      late.delivery.beforeAnswer = TestClock.setTime(deadlineMillis);
+      yield* TestClock.setTime(deadlineMillis - 1000);
+      expect(yield* refusalWith(runtime)(late)).toBe(replayTag);
+      expect(late.rows.size).toBe(1);
 
-    expect(yield* refusal(ledger)).toBe(replayTag);
-    expect(ledger.statements).toHaveLength(1);
-    expect(ledger.rows.size).toBe(1);
-  }),
-);
-
-it.effect('accepts a redemption whose answer is delivered one millisecond before the local deadline', () =>
-  Effect.gen(function* deliveredBeforeDeadline() {
-    const ledger = makeLedger();
-    ledger.delivery.beforeAnswer = TestClock.setTime(deadlineMillis - 1);
-    yield* TestClock.setTime(deadlineMillis - 1000);
-
-    yield* consume(ledger);
-    expect(ledger.statements).toHaveLength(1);
-    expect(ledger.rows.size).toBe(1);
-  }),
+      const inTime = makeLedger();
+      inTime.delivery.beforeAnswer = TestClock.setTime(deadlineMillis - 1);
+      yield* TestClock.setTime(deadlineMillis - 1000);
+      yield* consumeWith(runtime)(inTime);
+      expect(inTime.statements).toHaveLength(1);
+      expect(inTime.rows.size).toBe(1);
+    }),
+  ),
 );
 
 it.effect('maps a ledger answer it cannot decode to redemption unavailability', () =>
-  Effect.gen(function* unavailableLedger() {
-    yield* TestClock.setTime(localNowMillis);
-    const ledger = {
-      ...makeLedger(),
-      pgClient: scriptedPgClientLayer(
-        Effect.succeed(testSqlConnection(() => Effect.succeed([{ accepted: 'yes' }]))),
-      ).pipe(Layer.provideMerge(Reactivity.layer)),
-    };
+  withRenderedRuntime('ledger')((runtime) =>
+    Effect.gen(function* unavailableLedger() {
+      yield* TestClock.setTime(localNowMillis);
+      const ledger = {
+        ...makeLedger(),
+        pgClient: scriptedPgClientLayer(
+          Effect.succeed(testSqlConnection(() => Effect.succeed([{ accepted: 'yes' }]))),
+        ).pipe(Layer.provideMerge(Reactivity.layer)),
+      };
 
-    expect(yield* refusal(ledger)).toBe('GatewayAssertionRedemptionUnavailableError');
-  }),
+      expect(yield* refusalWith(runtime)(ledger)).toBe(unavailableTag);
+    }),
+  ),
 );
 
 it.effect('sweeps only nonces past expiry, skew and the in-flight bound, one bounded batch at a time', () =>
-  Effect.gen(function* boundedSweep() {
-    const ledger = makeLedger();
-    const retainedExpiries = [databaseNowEpochSeconds - retentionSeconds, databaseNowEpochSeconds - skewSeconds];
-    seedRows(ledger, [
-      ...Array.from({ length: 1500 }, (_, offset) => databaseNowEpochSeconds - retentionSeconds - 1 - offset),
-      ...retainedExpiries,
-    ]);
+  withRenderedRuntime('ledger')((runtime) =>
+    Effect.gen(function* boundedSweep() {
+      const ledger = makeLedger();
+      const retainedExpiries = [databaseNowEpochSeconds - retentionSeconds, databaseNowEpochSeconds - skewSeconds];
+      seedRows(ledger, [
+        ...Array.from({ length: 1500 }, (_, offset) => databaseNowEpochSeconds - retentionSeconds - 1 - offset),
+        ...retainedExpiries,
+      ]);
+      yield* TestClock.setTime(localNowMillis);
+      yield* consumeWith(runtime)(ledger);
 
-    const swept = [yield* sweepOnce(ledger), yield* sweepOnce(ledger), yield* sweepOnce(ledger)];
+      const sweep = sweepOnceWith(runtime);
+      const swept = [yield* sweep(ledger), yield* sweep(ledger), yield* sweep(ledger)];
 
-    expect(swept).toEqual([sweepBatch, 500, 0]);
-    expect(ledger.statements.map(({ params }) => params)).toEqual(
-      Array.from({ length: 3 }, () => [retentionSeconds, sweepBatch]),
-    );
-    expect(ledger.statements.map(({ sql }) => normalizeStatement(sql))).toEqual(
-      Array.from({ length: 3 }, () => SWEEP_STATEMENT),
-    );
-    expect(
-      [...ledger.rows.values()].map((row) => row.expiresAtEpochSeconds).toSorted((left, right) => left - right),
-    ).toEqual(retainedExpiries);
-  }),
+      expect(swept).toEqual([sweepBatch, 500, 0]);
+      expect(sweepStatements(ledger).map(({ params }) => params)).toEqual(
+        Array.from({ length: 3 }, () => [retentionSeconds, sweepBatch]),
+      );
+      expect(
+        [...ledger.rows.values()].map((row) => row.expiresAtEpochSeconds).toSorted((left, right) => left - right),
+      ).toEqual([...retainedExpiries, assertion.expiresAtEpochSeconds]);
+      // The live nonce is still recorded after cleanup: its replay is refused.
+      expect(yield* refusalWith(runtime)(ledger)).toBe(replayTag);
+    }),
+  ),
 );
 
 it.effect('sweeps in the background of the redemption layer, never on the request path', () =>
-  Effect.gen(function* backgroundSweep() {
-    const ledger = makeLedger();
-    yield* TestClock.setTime(localNowMillis);
-    yield* Effect.scoped(
-      Effect.gen(function* useRedemptionLayer() {
-        const context = yield* Layer.build(
-          GatewayAssertionRedemptionLive.pipe(
-            Layer.provide(GatewayAssertionRedemptionDatabaseLive),
-            Layer.provide(ledger.pgClient),
-          ),
-        );
-        yield* TestClock.adjust('1 second');
-        expect(sweepStatements(ledger)).toHaveLength(1);
+  withRenderedRuntime('ledger')((runtime) =>
+    Effect.gen(function* backgroundSweep() {
+      const ledger = makeLedger();
+      yield* TestClock.setTime(localNowMillis);
+      yield* Effect.scoped(
+        Effect.gen(function* useRedemptionLayer() {
+          const context = yield* Layer.build(
+            runtime.GatewayAssertionRedemptionLive.pipe(
+              Layer.provide(runtime.GatewayAssertionRedemptionDatabaseLive),
+              Layer.provide(ledger.pgClient),
+            ),
+          );
+          yield* TestClock.adjust('1 second');
+          expect(sweepStatements(ledger)).toHaveLength(1);
 
-        yield* Context.get(context, GatewayAssertionRedemptionService).consume(assertion);
-        expect(normalizeStatement(ledger.statements.at(-1)?.sql ?? '')).toBe(INSERT_STATEMENT);
-        expect(sweepStatements(ledger)).toHaveLength(1);
+          yield* Context.get(context, GatewayAssertionRedemptionService).consume(assertion);
+          expect(normalizeStatement(ledger.statements.at(-1)?.sql ?? '')).toBe(INSERT_STATEMENT);
+          expect(sweepStatements(ledger)).toHaveLength(1);
 
-        yield* TestClock.adjust('1 minute');
-        expect(sweepStatements(ledger)).toHaveLength(2);
-      }),
-    );
-  }),
+          yield* TestClock.adjust('1 minute');
+          expect(sweepStatements(ledger)).toHaveLength(2);
+        }),
+      );
+    }),
+  ),
 );
 
 /** The sweep section of a rendered runtime: everything between the redemption and the background loop. */
@@ -340,7 +454,7 @@ const renderedSweepStatement = (section: string) => {
   return { names, sql: normalizeStatement(sql) };
 };
 
-it.effect('renders the routine sweep of a restricted ledger with the same redemption and no delete', () =>
+it.effect('renders both sweeps with the same redemption; the direct one deletes by the full nonce identity', () =>
   Effect.sync(() => {
     const ledgerForm = renderGatewayAssertionRedemptionRuntime(fixtureVertical, ledgerSchema, 'ledger');
     const routineForm = renderGatewayAssertionRedemptionRuntime(fixtureVertical, ledgerSchema, 'routine');
@@ -348,9 +462,10 @@ it.effect('renders the routine sweep of a restricted ledger with the same redemp
     const routine = renderedSweepSection(routineForm);
 
     expect(routineForm).not.toContain('DELETE');
+    expect(ledgerForm).not.toContain('ctid');
     expect(routine.before).toBe(direct.before);
     expect(routine.after).toBe(direct.after);
-    expect(routine.before).toContain('INSERT INTO');
+    expect(routine.before).toContain('ON CONFLICT (issuer, audience, jti) DO NOTHING');
     expect(routine.section).toContain('Schema.Struct({ swept: Schema.Int })');
     expect(routine.section).toContain("onExcessProperty: 'error'");
 
@@ -366,57 +481,6 @@ it.effect('renders the routine sweep of a restricted ledger with the same redemp
   }),
 );
 
-const ledgerMigrationFile = 'drizzle/0000_ledger/migration.sql';
-const sweepMigrationFile = 'drizzle/0001_sweep/migration.sql';
-const contactsLedgerMigrationFile = 'drizzle-contacts/0000_ledger/migration.sql';
-const ledgerMigration = (schema: string) =>
-  `CREATE TABLE "${schema}"."gateway_assertion_redemptions" (\n\t"audience" text NOT NULL\n);\n`;
-const routineMigration = (schema: string, replace: boolean) =>
-  `CREATE ${replace ? 'OR REPLACE ' : ''}FUNCTION "${schema}"."sweep_expired_gateway_assertion_redemptions"(retention_seconds double precision, batch integer) RETURNS integer LANGUAGE sql AS $$ SELECT 0 $$;\n`;
-
-const withTemporaryDirectory = withCreatedFixture(
-  Effect.promise(() => mkdtemp(path.join(tmpdir(), 'ontos-redemption-generator-'))),
-);
-
-type GeneratedSweep = (client: SqlClient.SqlClient) => Effect.Effect<number, unknown>;
-
-const GeneratedSweepModuleSchema = Schema.Struct({
-  sweepExpiredGatewayAssertionRedemptions: Schema.declare<GeneratedSweep>((value): value is GeneratedSweep =>
-    Predicate.isFunction(value),
-  ),
-});
-
-/**
- * The routine sweep exactly as the generator renders it, written as a module beside the workspace Effect with
- * the constants the generated runtime binds, so its handling of the routine's answer runs instead of being read.
- */
-const renderedRoutineSweep = (directory: string) =>
-  Effect.gen(function* renderRoutineSweep() {
-    const { section } = renderedSweepSection(
-      renderGatewayAssertionRedemptionRuntime(fixtureVertical, ledgerSchema, 'routine'),
-    );
-    yield* Effect.promise(() =>
-      symlink(path.join(verticalsRoot, fixtureAppId, 'node_modules'), path.join(directory, 'node_modules'), 'dir'),
-    );
-    yield* write(directory, packageManifest, '{ "type": "module" }\n');
-    const sweepModule = path.join('src', 'routine-sweep.ts');
-    yield* write(
-      directory,
-      sweepModule,
-      `import { Effect, Schema } from 'effect';
-import type { SqlClient } from 'effect/sql';
-
-const RETENTION_SECONDS = ${retentionSeconds};
-const SWEEP_BATCH = ${sweepBatch};
-
-${section}`,
-    );
-    const generated = yield* Schema.decodeUnknownEffect(GeneratedSweepModuleSchema)(
-      yield* Effect.promise(() => import(pathToFileURL(path.join(directory, sweepModule)).href)),
-    );
-    return generated.sweepExpiredGatewayAssertionRedemptions;
-  });
-
 /** A restricted ledger whose sweep routine answers with the given rows. */
 const routineLedger = (rows: readonly object[]) => {
   const statements: RecordedStatement[] = [];
@@ -431,11 +495,10 @@ const routineLedger = (rows: readonly object[]) => {
 };
 
 it.live('the rendered routine sweep returns the count its routine reports and fails on any other answer', () =>
-  withTemporaryDirectory((directory) =>
+  withRenderedRuntime('routine')((runtime) =>
     Effect.gen(function* routineSweepAnswer() {
-      const sweep = yield* renderedRoutineSweep(directory);
       const sweepWith = (ledger: ReturnType<typeof routineLedger>) =>
-        ledgerClient(ledger).pipe(Effect.flatMap((client) => sweep(client)));
+        ledgerClient(ledger).pipe(Effect.flatMap((client) => runtime.sweepExpiredGatewayAssertionRedemptions(client)));
 
       const fullBatch = routineLedger([{ swept: sweepBatch }]);
       expect(yield* sweepWith(fullBatch)).toBe(sweepBatch);
@@ -461,149 +524,381 @@ it.live('the rendered routine sweep returns the count its routine reports and fa
   ),
 );
 
-const discoveredSweep = (directory: string) =>
-  discoverGatewayAssertionRedemptionLedger(directory).pipe(Effect.provide(NodeServices.layer));
+const ledgerMigrationFile = 'drizzle/0000_ledger/migration.sql';
+const grantMigrationFile = 'drizzle/0001_grants/migration.sql';
+const sweepMigrationFile = 'drizzle/0002_sweep/migration.sql';
+const laterMigrationFile = 'drizzle/0003_later/migration.sql';
+const ownerSchema = 'fixture_owner';
+const identityConstraint = 'CONSTRAINT "ledger_identity_uk" UNIQUE("issuer","audience","jti")';
+/** A direct sweep needs DELETE, SELECT on what it reads and the UPDATE its FOR UPDATE SKIP LOCKED claim requires. */
+const fullGrant = 'SELECT, INSERT, UPDATE (expires_at), DELETE';
+const noCleanupMessage = 'has no authorized cleanup';
+const unexecutableMessage = 'cannot execute it';
+const unenforcedMessage = 'does not enforce its nonce identity';
+const unsupportedHistoryMessage = 'unsupported migration history';
+const ownerAudience = 'fixture-owner';
+const sharedRuntime = 'ontos_runtime';
+const sweepRoutine = (schema: string) => `"${schema}"."sweep_expired_gateway_assertion_redemptions"`;
+const sweepSignature = (schema: string) => `${sweepRoutine(schema)}(double precision, integer)`;
 
-it.live('discovers the sweep form of the ledger from the committed migrations', () =>
-  Effect.gen(function* discoverSweepForm() {
-    yield* withTemporaryDirectory((directory) =>
-      Effect.gen(function* ledgerOnly() {
-        yield* write(directory, ledgerMigrationFile, ledgerMigration(ledgerSchema));
-        expect(yield* discoveredSweep(directory)).toEqual(Option.some({ schema: ledgerSchema, sweep: 'ledger' }));
-        yield* write(directory, sweepMigrationFile, routineMigration(ledgerSchema, false));
-        expect(yield* discoveredSweep(directory)).toEqual(Option.some({ schema: ledgerSchema, sweep: 'routine' }));
-      }),
+/** A schema with USAGE for the redeeming login, as an owner migration creates and grants it. */
+const schemaMigration = (schema: string, role = sharedRuntime) =>
+  `CREATE SCHEMA "${schema}";\n--> statement-breakpoint\nGRANT USAGE ON SCHEMA "${schema}" TO ${role};\n--> statement-breakpoint\n`;
+
+/** A complete ledger in its schema: the inserted columns, NOT NULL, and the nonce identity named by `identity`. */
+const ledgerMigration = (
+  schema: string,
+  identity = 'CONSTRAINT "ledger_identity_uk" UNIQUE("issuer","audience","jti")',
+) =>
+  `${schemaMigration(schema)}CREATE TABLE "${schema}"."gateway_assertion_redemptions" (
+\t"audience" text NOT NULL,
+\t"expires_at" timestamp with time zone NOT NULL,
+\t"issuer" text NOT NULL,
+\t"jti" uuid NOT NULL,
+\t"redeemed_at" timestamp with time zone DEFAULT now() NOT NULL${identity === '' ? '' : `,\n\t${identity}`}
+);
+`;
+const tableGrant = (schema: string, privileges: string, role = sharedRuntime) =>
+  `GRANT ${privileges} ON TABLE "${schema}"."gateway_assertion_redemptions" TO ${role};\n`;
+/** The vetted routine, with EXECUTE only for `executor`. */
+const routineMigration = (
+  schema: string,
+  options: {
+    readonly arguments?: string;
+    readonly executor?: string;
+    readonly returns?: string;
+    readonly security?: string;
+  } = {},
+) => `CREATE OR REPLACE FUNCTION ${sweepRoutine(schema)}(retention_seconds ${options.arguments ?? 'double precision, batch_size integer'}) RETURNS ${options.returns ?? 'integer'} LANGUAGE sql ${options.security ?? 'SECURITY DEFINER'} SET search_path = pg_catalog, pg_temp AS $$ SELECT 0 $$;
+--> statement-breakpoint
+REVOKE ALL ON FUNCTION ${sweepRoutine(schema)}(${options.arguments === undefined ? 'double precision, integer' : `double precision, ${options.arguments.split(', ').at(-1)?.split(' ').at(-1) ?? 'integer'}`}) FROM PUBLIC;
+--> statement-breakpoint
+GRANT EXECUTE ON FUNCTION ${sweepSignature(schema)} TO ${options.executor ?? sharedRuntime};
+`;
+
+const discovered = (directory: string, audience = ownerAudience) =>
+  discoverGatewayAssertionRedemptionLedger(directory, audience).pipe(Effect.provide(NodeServices.layer));
+
+const discoveredMode = (directory: string, audience = ownerAudience) =>
+  discovered(directory, audience).pipe(Effect.map(Option.map(({ sweep }) => sweep)));
+
+const refusalOf = (directory: string, audience = ownerAudience) =>
+  Effect.flip(discovered(directory, audience)).pipe(Effect.map(({ message }) => message));
+
+/** Writes the migration files of one scenario in a fresh vertical directory and answers what discovery decides. */
+const writeFiles = (directory: string, files: Readonly<Record<string, string>>) =>
+  Effect.forEach(Object.entries(files), ([file, sql]) => write(directory, file, sql), { discard: true });
+
+const scenario = <Answer,>(
+  files: Readonly<Record<string, string>>,
+  decide: (directory: string) => Effect.Effect<Answer, unknown>,
+) =>
+  Effect.acquireUseRelease(
+    Effect.promise(() => mkdtemp(path.join(tmpdir(), 'ontos-redemption-history-'))),
+    (directory) => writeFiles(directory, files).pipe(Effect.andThen(decide(directory))),
+    (directory) => Effect.promise(() => rm(directory, { force: true, recursive: true })),
+  );
+
+const modeOf = (files: Readonly<Record<string, string>>, audience = ownerAudience) =>
+  scenario(files, (directory) => discoveredMode(directory, audience));
+
+const refusedWith = (files: Readonly<Record<string, string>>, audience = ownerAudience) =>
+  scenario(files, (directory) => refusalOf(directory, audience));
+
+const directGrant = { [grantMigrationFile]: tableGrant(ownerSchema, fullGrant) };
+const redeemOnlyGrant = { [grantMigrationFile]: tableGrant(ownerSchema, 'SELECT, INSERT') };
+const ownerLedger = { [ledgerMigrationFile]: ledgerMigration(ownerSchema) };
+const vettedRoutine = { [sweepMigrationFile]: routineMigration(ownerSchema) };
+
+it.live('selects the cleanup the redeeming login is authorized to run, and refuses when none is', () =>
+  Effect.gen(function* authorizedCleanup() {
+    expect(yield* modeOf({ ...ownerLedger, ...directGrant })).toEqual(Option.some('ledger'));
+    expect(yield* modeOf({ ...ownerLedger, ...redeemOnlyGrant, ...vettedRoutine })).toEqual(Option.some('routine'));
+    // A routine the login may execute wins over a direct grant; the direct DELETE is never a fallback.
+    expect(yield* modeOf({ ...ownerLedger, ...directGrant, ...vettedRoutine })).toEqual(Option.some('routine'));
+
+    const noCleanup = yield* refusedWith({ ...ownerLedger, ...redeemOnlyGrant });
+    expect(noCleanup).toContain(noCleanupMessage);
+    // DELETE and SELECT alone cannot claim a batch FOR UPDATE SKIP LOCKED: the direct sweep is not authorized.
+    expect(
+      yield* refusedWith({ ...ownerLedger, [grantMigrationFile]: tableGrant(ownerSchema, 'SELECT, INSERT, DELETE') }),
+    ).toContain(noCleanupMessage);
+    // A SECURITY DEFINER routine left at PostgreSQL's default PUBLIC EXECUTE is callable by every login: refused.
+    const publicRoutine = yield* refusedWith({
+      ...ownerLedger,
+      ...redeemOnlyGrant,
+      [sweepMigrationFile]: routineMigration(ownerSchema).replace(/REVOKE ALL ON FUNCTION [^;]*;/u, 'SELECT 1;'),
+    });
+    expect(publicRoutine).toContain('executable by PUBLIC');
+    expect(noCleanup).toContain(
+      `${ownerSchema}.sweep_expired_gateway_assertion_redemptions(double precision, integer)`,
     );
-    yield* withTemporaryDirectory((directory) =>
-      Effect.gen(function* namedMigrationRoot() {
-        yield* write(directory, contactsLedgerMigrationFile, ledgerMigration('contacts'));
-        yield* write(directory, 'drizzle-contacts/0001_sweep/migration.sql', routineMigration('contacts', true));
-        expect(yield* discoveredSweep(directory)).toEqual(Option.some({ schema: 'contacts', sweep: 'routine' }));
+
+    const routineForAnother = yield* refusedWith({
+      ...ownerLedger,
+      ...redeemOnlyGrant,
+      [sweepMigrationFile]: routineMigration(ownerSchema, { executor: 'another_runtime' }),
+    });
+    expect(routineForAnother).toContain(unexecutableMessage);
+
+    // Cart's committed grants: INSERT and SELECT (jti) cannot name the (issuer, audience, jti) arbiter.
+    const narrowSelect = yield* refusedWith({
+      ...ownerLedger,
+      [grantMigrationFile]: `${tableGrant(ownerSchema, 'INSERT')}${tableGrant(ownerSchema, 'SELECT (jti)')}`,
+    });
+    expect(narrowSelect).toContain('cannot redeem');
+    expect(
+      yield* modeOf({
+        ...ownerLedger,
+        ...vettedRoutine,
+        [grantMigrationFile]: `${tableGrant(ownerSchema, 'INSERT')}${tableGrant(ownerSchema, 'SELECT (issuer, audience, jti)')}`,
       }),
+    ).toEqual(Option.some('routine'));
+  }),
+);
+
+it.live("reads effective grants through the role manifest of the audience's actual login", () =>
+  Effect.gen(function* manifestAuthority() {
+    // Party Registry redeems as party_registry_runtime; the manifest manages contacts, so a migrated DELETE is
+    // revoked at bootstrap and only the manifest's SELECT, INSERT remain.
+    const party = yield* refusedWith(
+      {
+        [grantMigrationFile]: tableGrant('contacts', fullGrant, 'party_registry_runtime'),
+        [ledgerMigrationFile]: ledgerMigration('contacts'),
+      },
+      'party-registry',
     );
-    yield* withTemporaryDirectory((directory) =>
-      Effect.gen(function* foreignRoutine() {
-        yield* write(directory, ledgerMigrationFile, ledgerMigration(ledgerSchema));
-        yield* write(directory, sweepMigrationFile, routineMigration('public', false));
-        const error = yield* Effect.flip(discoveredSweep(directory));
-        expect(error.message).toContain('public');
-        expect(error.message).toContain(ledgerSchema);
+    expect(party).toContain('party_registry_runtime has no authorized cleanup');
+    // The manifest grants a routine only by its exact signature; the migrated EXECUTE alone is revoked at bootstrap.
+    expect(
+      yield* refusedWith(
+        {
+          [ledgerMigrationFile]: ledgerMigration('contacts'),
+          [sweepMigrationFile]: routineMigration('contacts', { executor: 'party_registry_runtime' }),
+        },
+        'party-registry',
+      ),
+    ).toContain(unexecutableMessage);
+    // Assortment's manifest grants its login SELECT, INSERT, DELETE and no UPDATE: no direct claim, no cleanup.
+    expect(yield* refusedWith({ [ledgerMigrationFile]: ledgerMigration('assortment') }, 'assortment')).toContain(
+      'assortment_runtime has no authorized cleanup',
+    );
+    // A shared-runtime table exception pins Symmy to SELECT, INSERT whatever its migrations grant.
+    expect(
+      yield* refusedWith(
+        {
+          [grantMigrationFile]: tableGrant('symmy_integration', fullGrant),
+          [ledgerMigrationFile]: ledgerMigration('symmy_integration'),
+        },
+        'symmy-integration',
+      ),
+    ).toContain('ontos_runtime has no authorized cleanup');
+    expect(
+      yield* modeOf(
+        {
+          [ledgerMigrationFile]: ledgerMigration('symmy_integration'),
+          [sweepMigrationFile]: routineMigration('symmy_integration'),
+        },
+        'symmy-integration',
+      ),
+    ).toEqual(Option.some('routine'));
+  }),
+);
+
+it.live('requires the ledger to enforce the (issuer, audience, jti) nonce identity on NOT NULL columns', () =>
+  Effect.gen(function* nonceArbiter() {
+    const withIdentity = (identity: string, extra = '') =>
+      ({ [ledgerMigrationFile]: `${ledgerMigration(ownerSchema, identity)}${extra}`, ...directGrant }) as const;
+    const missing = yield* refusedWith(withIdentity(''));
+    expect(missing).toContain(unenforcedMessage);
+    expect(yield* refusedWith(withIdentity('CONSTRAINT "partial" UNIQUE("issuer","jti")'))).toContain(
+      unenforcedMessage,
+    );
+    expect(
+      yield* refusedWith(
+        withIdentity('CONSTRAINT "deferred" UNIQUE("issuer","audience","jti") DEFERRABLE INITIALLY DEFERRED'),
+      ),
+    ).toContain(unenforcedMessage);
+    expect(yield* modeOf(withIdentity('CONSTRAINT "ledger_pkey" PRIMARY KEY("issuer","audience","jti")'))).toEqual(
+      Option.some('ledger'),
+    );
+    expect(
+      yield* modeOf(
+        withIdentity(
+          '',
+          `CREATE UNIQUE INDEX "ledger_identity_idx" ON "${ownerSchema}"."gateway_assertion_redemptions" ("jti", "issuer", "audience");\n`,
+        ),
+      ),
+    ).toEqual(Option.some('ledger'));
+    // A later migration that drops the arbiter or a NOT NULL takes the guarantee away at the head.
+    expect(
+      yield* refusedWith({
+        ...withIdentity(identityConstraint),
+        [laterMigrationFile]: `ALTER TABLE "${ownerSchema}"."gateway_assertion_redemptions" DROP CONSTRAINT "ledger_identity_uk";\n`,
       }),
-    );
-    yield* withTemporaryDirectory((directory) =>
-      Effect.gen(function* newlineBeforeQuotedName() {
-        yield* write(directory, ledgerMigrationFile, ledgerMigration(ledgerSchema));
-        yield* write(
-          directory,
-          sweepMigrationFile,
-          `CREATE OR REPLACE FUNCTION\n\t"${ledgerSchema}" /* owner schema */ .\n"sweep_expired_gateway_assertion_redemptions" -- bounded\n(retention_seconds double precision, batch integer) RETURNS integer LANGUAGE sql AS $$ SELECT 0 $$;\n`,
-        );
-        expect(yield* discoveredSweep(directory)).toEqual(Option.some({ schema: ledgerSchema, sweep: 'routine' }));
+    ).toContain(unenforcedMessage);
+    expect(
+      yield* refusedWith({
+        ...withIdentity(identityConstraint),
+        [laterMigrationFile]: `ALTER TABLE "${ownerSchema}"."gateway_assertion_redemptions" ALTER COLUMN "jti" DROP NOT NULL;\n`,
       }),
-    );
-    yield* withTemporaryDirectory((directory) =>
-      Effect.gen(function* carriageReturnEndsLineComment() {
-        yield* write(directory, ledgerMigrationFile, ledgerMigration(ledgerSchema));
-        yield* write(directory, sweepMigrationFile, `-- sweep\r${routineMigration(ledgerSchema, false)}`);
-        expect(yield* discoveredSweep(directory)).toEqual(Option.some({ schema: ledgerSchema, sweep: 'routine' }));
+    ).toContain(unenforcedMessage);
+    expect(
+      yield* refusedWith({
+        [ledgerMigrationFile]: `CREATE TABLE "${ownerSchema}"."gateway_assertion_redemptions" ("audience" text NOT NULL);\n`,
       }),
-    );
-    yield* withTemporaryDirectory((directory) =>
-      Effect.gen(function* commentedOutRoutine() {
-        yield* write(directory, ledgerMigrationFile, ledgerMigration(ledgerSchema));
-        yield* write(
-          directory,
-          sweepMigrationFile,
-          [
-            `-- ${routineMigration(ledgerSchema, false)}`,
-            `/* retired: /* nested */ ${routineMigration(ledgerSchema, true)} */\n`,
-            `COMMENT ON TABLE "${ledgerSchema}"."gateway_assertion_redemptions" IS 'see ${routineMigration(ledgerSchema, false).trim()}';\n`,
-            `DO $body$ BEGIN EXECUTE '${routineMigration(ledgerSchema, false).trim()}'; END $body$;\n`,
-            `SELECT E'it\\'s ${routineMigration(ledgerSchema, false).trim()}';\n`,
-          ].join(''),
-        );
-        expect(yield* discoveredSweep(directory)).toEqual(Option.some({ schema: ledgerSchema, sweep: 'ledger' }));
+    ).toContain('lacks the columns');
+    // A unique index created IF NOT EXISTS is skipped when a non-unique index already owns its name: the arbiter it
+    // declares cannot be proved, so the history is refused rather than certified.
+    const namesake = `CREATE INDEX "ledger_identity_idx" ON "${ownerSchema}"."gateway_assertion_redemptions" ("jti");\n--> statement-breakpoint\n`;
+    const uniqueIfAbsent = `CREATE UNIQUE INDEX IF NOT EXISTS "ledger_identity_idx" ON "${ownerSchema}"."gateway_assertion_redemptions" ("issuer", "audience", "jti");\n`;
+    expect(yield* refusedWith(withIdentity('', `${namesake}${uniqueIfAbsent}`))).toContain(unenforcedMessage);
+    expect(yield* refusedWith(withIdentity('', uniqueIfAbsent))).toContain('IF NOT EXISTS');
+  }),
+);
+
+it.live('resolves the ledger and the sweep routine at the migration head, not from historical CREATE statements', () =>
+  Effect.gen(function* migrationHead() {
+    const dropTable = `DROP TABLE "${ownerSchema}"."gateway_assertion_redemptions";\n`;
+    // A dropped ledger is absent: the owner keeps the fail-closed seam.
+    expect(yield* modeOf({ ...ownerLedger, ...directGrant, [laterMigrationFile]: dropTable })).toEqual(Option.none());
+    // Renamed away, it is no ledger; renamed in from another table, its declaration is unknown.
+    expect(
+      yield* modeOf({
+        ...ownerLedger,
+        ...directGrant,
+        [laterMigrationFile]: `ALTER TABLE "${ownerSchema}"."gateway_assertion_redemptions" RENAME TO "retired_redemptions";\n`,
       }),
-    );
-    yield* withTemporaryDirectory((directory) =>
-      Effect.gen(function* continuedEscapeString() {
-        yield* write(directory, contactsLedgerMigrationFile, ledgerMigration('contacts'));
-        yield* write(
-          directory,
-          'drizzle-contacts/0001_example/migration.sql',
-          `SELECT E'example:'\n'owner\\'; CREATE FUNCTION contacts.sweep_expired_gateway_assertion_redemptions()';\n`,
-        );
-        expect(yield* discoveredSweep(directory)).toEqual(Option.some({ schema: 'contacts', sweep: 'ledger' }));
+    ).toEqual(Option.none());
+    expect(
+      yield* refusedWith({
+        [ledgerMigrationFile]: `CREATE TABLE "${ownerSchema}"."receipts" ("jti" uuid NOT NULL);\nALTER TABLE "${ownerSchema}"."receipts" RENAME TO "gateway_assertion_redemptions";\n`,
       }),
-    );
-    yield* withTemporaryDirectory((directory) =>
-      Effect.gen(function* routineAcrossBreakpoint() {
-        yield* write(directory, ledgerMigrationFile, ledgerMigration(ledgerSchema));
-        yield* write(
-          directory,
-          sweepMigrationFile,
-          `SELECT 1\n--> statement-breakpoint\n${routineMigration(ledgerSchema, false)}--> statement-breakpoint\n`,
-        );
-        expect(yield* discoveredSweep(directory)).toEqual(Option.some({ schema: ledgerSchema, sweep: 'routine' }));
+    ).toContain(unsupportedHistoryMessage);
+    // A schema move carries the ledger and its grants into the new schema, but not USAGE on that schema: PostgreSQL
+    // rejects the insert and the sweep there before any table grant applies, so the move needs its own USAGE grant.
+    const moveTable = `ALTER TABLE "${ownerSchema}"."gateway_assertion_redemptions" SET SCHEMA "fixture_moved";\n`;
+    expect(
+      yield* refusedWith({
+        ...ownerLedger,
+        ...directGrant,
+        [laterMigrationFile]: `CREATE SCHEMA "fixture_moved";\n${moveTable}`,
       }),
+    ).toContain('cannot use schema fixture_moved');
+    const moved = yield* scenario(
+      {
+        ...ownerLedger,
+        ...directGrant,
+        [laterMigrationFile]: `${schemaMigration('fixture_moved')}${moveTable}`,
+      },
+      (directory) => discovered(directory),
     );
-    yield* withTemporaryDirectory((directory) =>
-      Effect.gen(function* procedureIsNoSweep() {
-        yield* write(directory, ledgerMigrationFile, ledgerMigration(ledgerSchema));
-        yield* write(
-          directory,
-          sweepMigrationFile,
-          `CREATE PROCEDURE "${ledgerSchema}"."sweep_expired_gateway_assertion_redemptions"() LANGUAGE sql AS $$ SELECT 0 $$;\n`,
-        );
-        expect(yield* discoveredSweep(directory)).toEqual(Option.some({ schema: ledgerSchema, sweep: 'ledger' }));
+    expect(moved).toEqual(Option.some({ schema: 'fixture_moved', sweep: 'ledger' }));
+    // A revoked schema USAGE takes the ledger away from the login whatever its table grants.
+    expect(
+      yield* refusedWith({
+        ...ownerLedger,
+        ...directGrant,
+        [laterMigrationFile]: `REVOKE USAGE ON SCHEMA "${ownerSchema}" FROM ${sharedRuntime};\n`,
       }),
-    );
-    yield* withTemporaryDirectory((directory) =>
-      Effect.gen(function* unparseableMigration() {
-        yield* write(directory, ledgerMigrationFile, ledgerMigration(ledgerSchema));
-        yield* write(directory, sweepMigrationFile, `/* unterminated ${routineMigration(ledgerSchema, false)}`);
-        const error = yield* Effect.flip(discoveredSweep(directory));
-        expect(error.message).toContain('failed to parse');
+    ).toContain(`cannot use schema ${ownerSchema}`);
+    // A dropped routine is no routine; the direct grant then decides.
+    expect(
+      yield* modeOf({
+        ...ownerLedger,
+        ...directGrant,
+        ...vettedRoutine,
+        [laterMigrationFile]: `DROP FUNCTION ${sweepSignature(ownerSchema)};\n`,
       }),
-    );
-    yield* withTemporaryDirectory((directory) =>
-      Effect.gen(function* commentedOutLedger() {
-        yield* write(directory, ledgerMigrationFile, `/* ${ledgerMigration('retired')} */\n`);
-        expect(yield* discoveredSweep(directory)).toEqual(Option.none());
+    ).toEqual(Option.some('ledger'));
+    expect(
+      yield* refusedWith({
+        ...ownerLedger,
+        ...redeemOnlyGrant,
+        ...vettedRoutine,
+        [laterMigrationFile]: `ALTER FUNCTION ${sweepSignature(ownerSchema)} RENAME TO "retired_sweep";\n`,
       }),
-    );
-    yield* withTemporaryDirectory((directory) =>
-      Effect.gen(function* foreignRoutineAcrossLines() {
-        yield* write(directory, ledgerMigrationFile, ledgerMigration(ledgerSchema));
-        yield* write(
-          directory,
-          sweepMigrationFile,
-          `-- the owner sweep\nCREATE\nFUNCTION\n"public"."sweep_expired_gateway_assertion_redemptions"\n(retention_seconds double precision, batch integer) RETURNS integer LANGUAGE sql AS $$ SELECT 0 $$;\n`,
-        );
-        const error = yield* Effect.flip(discoveredSweep(directory));
-        expect(error.message).toContain('public');
-        expect(error.message).toContain(ledgerSchema);
+    ).toContain(noCleanupMessage);
+    // A revoked EXECUTE is no authority.
+    expect(
+      yield* refusedWith({
+        ...ownerLedger,
+        ...redeemOnlyGrant,
+        ...vettedRoutine,
+        [laterMigrationFile]: `REVOKE EXECUTE ON FUNCTION ${sweepSignature(ownerSchema)} FROM ${sharedRuntime};\n`,
       }),
-    );
-    yield* withTemporaryDirectory((directory) =>
-      Effect.gen(function* twoLedgers() {
-        yield* write(directory, ledgerMigrationFile, ledgerMigration(ledgerSchema));
-        yield* write(
-          directory,
-          'drizzle/0001_ledger/migration.sql',
-          `CREATE TABLE IF NOT EXISTS\n${ledgerMigration('other').slice('CREATE TABLE '.length)}`,
-        );
-        const error = yield* Effect.flip(discoveredSweep(directory));
-        expect(error.message).toContain('more than one');
+    ).toContain(unexecutableMessage);
+    // A wrong overload is not the vetted routine; a wrong return type or an invoker routine is refused.
+    expect(
+      yield* refusedWith({
+        ...ownerLedger,
+        ...redeemOnlyGrant,
+        [sweepMigrationFile]: `CREATE FUNCTION ${sweepRoutine(ownerSchema)}(batch_size integer) RETURNS integer LANGUAGE sql SECURITY DEFINER AS $$ SELECT 0 $$;\n`,
       }),
-    );
-    yield* withTemporaryDirectory((directory) =>
-      Effect.gen(function* routineWithoutLedger() {
-        yield* write(directory, 'drizzle/0000_sweep/migration.sql', routineMigration(ledgerSchema, false));
-        const error = yield* Effect.flip(discoveredSweep(directory));
-        expect(error.message).toContain(ledgerSchema);
+    ).toContain(noCleanupMessage);
+    expect(
+      yield* refusedWith({
+        ...ownerLedger,
+        ...redeemOnlyGrant,
+        [sweepMigrationFile]: routineMigration(ownerSchema, { returns: 'bigint' }),
       }),
+    ).toContain('returns int8, not integer');
+    expect(
+      yield* refusedWith({
+        ...ownerLedger,
+        ...redeemOnlyGrant,
+        [sweepMigrationFile]: routineMigration(ownerSchema, { security: 'SECURITY INVOKER' }),
+      }),
+    ).toContain('is not SECURITY DEFINER');
+    // An unqualified reference to the ledger cannot be attributed to a schema.
+    expect(
+      yield* refusedWith({
+        ...ownerLedger,
+        ...directGrant,
+        [laterMigrationFile]: 'DROP TABLE gateway_assertion_redemptions;\n',
+      }),
+    ).toContain(unsupportedHistoryMessage);
+  }),
+);
+
+it.live('reads only the top-level statements PostgreSQL parses from each runner fragment', () =>
+  Effect.gen(function* parsedDeclarations() {
+    const routineText = routineMigration(ownerSchema).split('\n')[0] ?? '';
+    // Text inside comments, strings and routine bodies is never a declaration.
+    expect(
+      yield* modeOf({
+        ...ownerLedger,
+        ...directGrant,
+        [sweepMigrationFile]: [
+          `-- ${routineText}\n`,
+          `/* retired: /* nested */ ${routineText} */\n`,
+          `COMMENT ON TABLE "${ownerSchema}"."gateway_assertion_redemptions" IS 'see ${routineText.replaceAll("'", "''")}';\n`,
+          `DO $body$ BEGIN EXECUTE 'SELECT 1'; END $body$;\n`,
+        ].join(''),
+      }),
+    ).toEqual(Option.some('ledger'));
+    expect(yield* refusedWith({ ...ownerLedger, [sweepMigrationFile]: `/* unterminated ${routineText}` })).toContain(
+      'failed to parse',
     );
+    expect(
+      yield* modeOf({
+        [ledgerMigrationFile]: `/* ${ledgerMigration('retired').replaceAll('--> statement-breakpoint\n', '')} */\n`,
+      }),
+    ).toEqual(Option.none());
+    expect(
+      yield* refusedWith({ ...ownerLedger, ...redeemOnlyGrant, [sweepMigrationFile]: routineMigration('public') }),
+    ).toContain('declared in schema public');
+    expect(
+      yield* refusedWith({ ...ownerLedger, 'drizzle/0001_ledger/migration.sql': ledgerMigration('other_owner') }),
+    ).toContain('more than one ledger');
+    expect(yield* refusedWith({ [sweepMigrationFile]: routineMigration(ownerSchema) })).toContain('no schema');
+    // Named migration roots are replayed too.
+    expect(
+      yield* modeOf({
+        'drizzle-contacts/0000_ledger/migration.sql': ledgerMigration(ownerSchema),
+        'drizzle-contacts/0001_grants/migration.sql': tableGrant(ownerSchema, fullGrant),
+      }),
+    ).toEqual(Option.some('ledger'));
   }),
 );
 
@@ -675,16 +970,28 @@ const applyMutations = (mutations: readonly Mutation[]) =>
     mutations,
     (mutation) =>
       mutation.kind === 'delete'
-        ? Effect.die(`unexpected deletion: ${mutation.path}`)
+        ? Effect.promise(() => rm(mutation.path))
         : write(path.dirname(mutation.path), path.basename(mutation.path), mutation.content),
     { discard: true },
   );
 
+/**
+ * The fixture owner's ledger. Commerce Search's role manifest pins its runtime to SELECT, INSERT, DELETE on the ledger,
+ * which cannot claim a direct batch, so the owner sweeps through its vetted routine.
+ */
 const writeLedgerMigration = (root: string) =>
   write(
     root,
     path.join(fixtureVerticalDirectory, 'drizzle', '0000_redemption', 'migration.sql'),
-    ledgerMigration(ledgerSchema),
+    `${ledgerMigration(ledgerSchema)}--> statement-breakpoint\n${tableGrant(ledgerSchema, fullGrant)}--> statement-breakpoint\n${routineMigration(ledgerSchema)}`,
+  );
+
+/** A later owner migration that drops the ledger and its sweep routine. */
+const writeLedgerDrop = (root: string) =>
+  write(
+    root,
+    path.join(fixtureVerticalDirectory, 'drizzle', '0001_drop_redemption', 'migration.sql'),
+    `DROP TABLE "${ledgerSchema}"."gateway_assertion_redemptions";\n--> statement-breakpoint\nDROP FUNCTION ${sweepSignature(ledgerSchema)};\n`,
   );
 
 const facadeOwner = `// @generated by OntOS Codesmith MicroVertical Action Boundary v1
@@ -737,7 +1044,7 @@ it.live('switches the fail-closed seam to the generated runtime facade once the 
       expect(contentOf(runtime, runtimeRelativePath)).toBe(
         yield* formatGeneratedMutationContent(
           path.join(root, fixtureVerticalDirectory, runtimeRelativePath),
-          renderGatewayAssertionRedemptionRuntime(fixtureVertical, ledgerSchema, 'ledger'),
+          renderGatewayAssertionRedemptionRuntime(fixtureVertical, ledgerSchema, 'routine'),
         ),
       );
       const { dependencies } = yield* Schema.decodeUnknownEffect(PackageDependenciesSchema)(
@@ -746,6 +1053,20 @@ it.live('switches the fail-closed seam to the generated runtime facade once the 
       expect(dependencies['@effect/sql-pg']).toBe('4.1.4');
       yield* applyMutations(runtime);
 
+      expect(yield* planBoundary(root)).toEqual([]);
+
+      // A forward drop of the ledger returns the facade to the fail-closed seam and retires the generated runtime.
+      yield* writeLedgerDrop(root);
+      const dropped = yield* planBoundary(root);
+      expect(plannedFiles(root, dropped)).toEqual([`update:${facadeRelativePath}`, `delete:${runtimeRelativePath}`]);
+      expect(contentOf(dropped, facadeRelativePath)).toBe(contentOf(seam, facadeRelativePath));
+      yield* applyMutations(dropped);
+      const runtimeGone = yield* Effect.promise(() =>
+        stat(path.join(root, fixtureVerticalDirectory, runtimeRelativePath))
+          .then(() => false)
+          .catch(() => true),
+      );
+      expect(runtimeGone).toBe(true);
       expect(yield* planBoundary(root)).toEqual([]);
     }),
   ),
@@ -782,6 +1103,78 @@ it.live('updates a generated one-name runtime re-export to the complete facade',
       expect(planned.map((plan) => plan.facade)).toEqual(spellings.map(() => facade));
     }),
   ),
+);
+
+const rootRelativePath = path.join('api', 'index.ts');
+
+const ownerWiredWith = (config: string, configImport: string) => `import { ${configImport} } from '@app/core-runtime';
+import { GatewayAssertionRedemptionDatabaseLive, GatewayAssertionRedemptionLive, gatewayAssertionRedemptionPgClient } from './auth/gateway-assertion-redemption.ts';
+import { PgClient } from '@effect/sql-pg';
+import { Layer } from 'effect';
+import { Reactivity } from 'effect/reactivity';
+export const redemptionLive = GatewayAssertionRedemptionLive.pipe(
+  Layer.provide(GatewayAssertionRedemptionDatabaseLive),
+  Layer.provide(PgClient.layerFrom(gatewayAssertionRedemptionPgClient)),
+  Layer.provide(Layer.mergeAll(${config}, Reactivity.layer)),
+);
+`;
+
+it.live(
+  'keeps a custom root that provides the redemption database and refuses one that does not, without mutation',
+  () =>
+    withBoundaryWorkspace((root) =>
+      Effect.gen(function* customRootWiring() {
+        yield* applyMutations(yield* planBoundary(root));
+        const rootPath = path.join(root, fixtureVerticalDirectory, rootRelativePath);
+        const facadePath = path.join(root, fixtureVerticalDirectory, facadeRelativePath);
+        const seamFacade = yield* Effect.promise(() => readFile(facadePath, 'utf-8'));
+        yield* writeLedgerMigration(root);
+
+        const unwired = `import { GatewayAssertionRedemptionLive } from './auth/gateway-assertion-redemption.ts';\nexport const redemptionLive = GatewayAssertionRedemptionLive;\n`;
+        yield* write(path.dirname(rootPath), path.basename(rootPath), unwired);
+        const refusal = yield* Effect.flip(planBoundary(root));
+        expect(refusal.message).toContain('custom API root');
+        expect(refusal.message).toContain('GatewayAssertionRedemptionDatabaseLive');
+        expect(yield* Effect.promise(() => readFile(rootPath, 'utf-8'))).toBe(unwired);
+        expect(yield* Effect.promise(() => readFile(facadePath, 'utf-8'))).toBe(seamFacade);
+
+        // The wiring named only in a comment and a string is no wiring: refused, nothing changes.
+        const markerOnly = `import { GatewayAssertionRedemptionDatabaseLive, GatewayAssertionRedemptionLive } from './auth/gateway-assertion-redemption.ts';
+// GatewayAssertionRedemptionLive.pipe(Layer.provide(PgClient.layerFrom(gatewayAssertionRedemptionPgClient)), Reactivity.layer)
+export const note = 'PgClient.layerFrom(gatewayAssertionRedemptionPgClient) DatabaseConfigLive Reactivity.layer';
+export const redemptionLive = [GatewayAssertionRedemptionLive, GatewayAssertionRedemptionDatabaseLive];
+`;
+        // This audience redeems on the shared runtime login: another identity's request config is the wrong pool.
+        const wrongConfig = ownerWiredWith(
+          'makeDatabaseConfigLive(PARTY_REGISTRY_REQUEST_IDENTITY)',
+          'makeDatabaseConfigLive, PARTY_REGISTRY_REQUEST_IDENTITY',
+        );
+        const withoutReactivity = ownerWiredWith('DatabaseConfigLive', 'DatabaseConfigLive').replace(
+          'Layer.mergeAll(DatabaseConfigLive, Reactivity.layer)',
+          'DatabaseConfigLive',
+        );
+        for (const incompatible of [markerOnly, wrongConfig, withoutReactivity]) {
+          yield* write(path.dirname(rootPath), path.basename(rootPath), incompatible);
+          const refused = yield* Effect.flip(planBoundary(root));
+          expect(refused.message).toContain('custom API root');
+          expect(yield* Effect.promise(() => readFile(rootPath, 'utf-8'))).toBe(incompatible);
+          expect(yield* Effect.promise(() => readFile(facadePath, 'utf-8'))).toBe(seamFacade);
+        }
+
+        const ownerWired = ownerWiredWith('DatabaseConfigLive', 'DatabaseConfigLive');
+        yield* write(path.dirname(rootPath), path.basename(rootPath), ownerWired);
+        const upgrade = yield* planBoundary(root);
+        expect(plannedFiles(root, upgrade)).toContain(`update:${facadeRelativePath}`);
+        expect(plannedFiles(root, upgrade)).not.toContain(`update:${rootRelativePath}`);
+        yield* applyMutations(upgrade);
+        expect(yield* planBoundary(root)).toEqual([]);
+
+        // After the ledger is dropped, the owner-wired root still composes a database the seam no longer exports.
+        yield* writeLedgerDrop(root);
+        expect((yield* Effect.flip(planBoundary(root))).message).toContain('no redemption ledger');
+        expect(yield* Effect.promise(() => readFile(rootPath, 'utf-8'))).toBe(ownerWired);
+      }),
+    ),
 );
 
 /** Writes one facade, plans the boundary, and answers the refusal and whether the facade is still as written. */
@@ -827,15 +1220,19 @@ const regeneratedRuntime = (vertical: string) =>
     const fileSystem = yield* FileSystem.FileSystem;
     const directory = path.join(verticalsRoot, vertical);
     const target = path.join(directory, runtimeRelativePath);
-    const ledger = yield* discoverGatewayAssertionRedemptionLedger(directory);
+    const manifestPath = path.join(directory, packageManifest);
+    if (!(yield* fileSystem.exists(manifestPath))) {
+      return [];
+    }
+    const { modernjs } = yield* Schema.decodeUnknownEffect(PackageAppIdSchema)(
+      yield* fileSystem.readFileString(manifestPath),
+    );
+    const ledger = yield* discoverGatewayAssertionRedemptionLedger(directory, modernjs.appId);
     const exists = yield* fileSystem.exists(target);
     if (Option.isNone(ledger)) {
       expect(exists).toBe(false);
       return [];
     }
-    const { modernjs } = yield* Schema.decodeUnknownEffect(PackageAppIdSchema)(
-      yield* fileSystem.readFileString(path.join(directory, packageManifest)),
-    );
     const expected = yield* formatGeneratedMutationContent(
       target,
       renderGatewayAssertionRedemptionRuntime({ appId: modernjs.appId }, ledger.value.schema, ledger.value.sweep),

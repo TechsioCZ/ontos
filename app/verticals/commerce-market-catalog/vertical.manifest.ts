@@ -66,12 +66,15 @@ export const commerceMarketCatalogManifest: OntosModuleManifestInput = defineOnt
     staffSearch: [
       // The catalog root keeps no record of its own: the Markets are the catalog.
       nothingToSearch(marketCatalogRootResourceDescriptor, 'market-catalog-root-id'),
-      // A definition revision is found through its Market: the Market entry carries the current
-      // definition, and a superseded one stays in the Market history, never a hit of its own.
+      // A definition revision is read through its Market: the current definition by the Market's exact
+      // reads, a superseded one in the Market history, never a hit of its own.
       nothingToSearch(marketDefinitionRevisionResourceDescriptor, 'market-definition-revision-id'),
       // A storefront association only links a Market revision to a Storefront: it carries
       // references and provenance, no text of its own; both ends are found through their owners.
       nothingToSearch(storefrontAssociationResourceDescriptor, 'storefront-association-id'),
+      // The Market is exact lookup only (decision 2): every Market read is a detail read of one Market,
+      // and the module has no governed LIST read of Markets, so no registration binds the list authority a
+      // staff entry would be shown under, and nothing writes or enumerates Markets for staff search.
       // <generated-module-manifest-staff-search>
       {
         declaration: {

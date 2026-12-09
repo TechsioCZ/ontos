@@ -116,8 +116,13 @@ export interface TenantIntentLoaderService {
    * answers with one built over `callerTransactions(transaction)`, so a decision taken inside an
    * owner Action's transaction reads that transaction instead of opening a second connection; a
    * reader already joined to a transaction is re-joined to the transaction named here.
+   *
+   * `operationAt` is the caller transaction's trusted instant (a governed opener's post-wait
+   * `operationAt`): when named, every time-dependent read of the joined reader (memberships,
+   * assignments, delegations, agent connections) is evaluated at exactly that instant instead of the
+   * application clock, so all questions of one transaction agree on every deadline.
    */
-  readonly joined?: (transaction: CoreTransaction) => TenantIntentLoaderService;
+  readonly joined?: (transaction: CoreTransaction, operationAt?: DateTime.Utc) => TenantIntentLoaderService;
   /** Claim down to what intent records, for one exact capability, holder and mode (guarantee 9). */
   readonly loadAuthorityCells: (
     scope: OperationalScope,
@@ -740,7 +745,10 @@ const newestEntryByKey = (
   return [...newest.values()];
 };
 
-const makeIntentLoaderOver = (transactions: AccessTransactions): TenantIntentLoaderService => {
+const makeIntentLoaderOver = (
+  transactions: AccessTransactions,
+  operationAt?: DateTime.Utc,
+): TenantIntentLoaderService => {
   /**
    * Every read of this loader runs in one transaction under the caller's scope (O66, D13), and that
    * transaction is REPEATABLE READ when the source opens it: the loader never answers a request from
@@ -752,7 +760,8 @@ const makeIntentLoaderOver = (transactions: AccessTransactions): TenantIntentLoa
     scope: OperationalScope,
     body: (transaction: CoreTransaction, at: Date) => Effect.Effect<Value, AccessIntentStoreFailure>,
   ) {
-    const at = yield* now();
+    // A fresh `Date` per read: a body that mutates its instant never moves the trusted one.
+    const at = operationAt === undefined ? yield* now() : DateTime.toDateUtc(operationAt);
     return yield* transactions.scopedRead(scope, new Set<string>(), (transaction) => body(transaction, at));
   });
 
@@ -1346,7 +1355,8 @@ const makeIntentLoaderOver = (transactions: AccessTransactions): TenantIntentLoa
   );
 
   return Object.freeze({
-    joined: (transaction: CoreTransaction) => makeIntentLoaderOver(callerTransactions(transaction)),
+    joined: (transaction: CoreTransaction, joinedAt?: DateTime.Utc) =>
+      makeIntentLoaderOver(callerTransactions(transaction), joinedAt),
     loadAuthorityCells,
     loadConfigureBases,
     loadConnection,

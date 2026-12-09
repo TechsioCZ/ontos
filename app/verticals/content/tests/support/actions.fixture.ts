@@ -9,16 +9,14 @@ import type {
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { makeCoreDatabase } from '@app/core-runtime/db/client';
 import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
-import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
 import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
 import { Effect, Layer, Predicate, Redacted } from 'effect';
 import type { Schema, Scope } from 'effect';
 import type { SecureRandom } from 'effect/crypto';
 import { randomUUID } from 'node:crypto';
 
-import { contentStaffIndexUnit } from '../../src/search/content.staff-index.ts';
 import { contentRegistration } from '../../vertical.registration.ts';
-import { provisionContentStaffCorpus } from './staff-corpus.fixture.ts';
+import { contentStaffWritersLive, provisionContentStaffCorpus } from './staff-corpus.fixture.ts';
 
 /** The audit evidence rows Content recorded with one outcome. */
 export const auditsWithOutcome = <Audit extends { readonly evidenceJson: unknown }>(
@@ -117,7 +115,7 @@ const acquireContentActions = Effect.fn('ContentTest.actions')(function* content
   const admin = yield* makeCoreDatabase(connections.admin, DATABASE_POOLS.operator);
   yield* provisionContentStaffCorpus(admin, fixture.tenantId);
   /** The fixture's runtime with the staff writers the production host binds to Content. */
-  const layer = Layer.merge(fixture.layer, CoreSearchStaffWritersLive(contentStaffIndexUnit.writerModuleKey));
+  const layer = Layer.merge(fixture.layer, contentStaffWritersLive);
   const run: ContentActions['run'] = (registration, payload, idempotencyKey) =>
     Effect.gen(function* runContentAction() {
       const key = idempotencyKey ?? randomUUID();

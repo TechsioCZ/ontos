@@ -15,7 +15,7 @@ import type { SqlError } from 'effect/sql/SqlError';
 
 import { CoreDatabase } from '../db/client.ts';
 import { coreRelations } from '../db/schema.ts';
-import type { CoreDatabaseExecutor } from '../db/types.ts';
+import type { CoreDatabaseExecutor, CoreTransaction } from '../db/types.ts';
 import {
   ApplicationCompositionAuthorityError,
   openGovernedTransaction,
@@ -25,7 +25,7 @@ import { OperationContextUnavailable } from '../operations/errors.ts';
 import { TransactionAborted } from '../sdk/index.ts';
 import type { TransactionFacts } from '../sdk/index.ts';
 import { ExecutionRuleViolation } from './contract.ts';
-import type { OwnerBinding, TransactionRequest } from './contract.ts';
+import type { OwnerBinding, OwnerTransactionOpening, TransactionRequest } from './contract.ts';
 import { KernelTransactions } from './kernel-transactions.ts';
 
 /** The Core database the transactions open on; the caller owns the pool and its deadlines. */
@@ -256,14 +256,24 @@ const ownerTransaction = Effect.fn('KernelTransactions.ownerTransaction')(functi
   R,
 >(
   database: KernelDatabase,
+  driverTransaction: CoreTransaction,
   request: TransactionRequest,
   owner: OwnerBinding<Services, FactoryRequirements>,
   body: (services: Services, facts: TransactionFacts) => Effect.Effect<A, E, R>,
   frame: TransactionFrame<A, E>,
 ) {
   const opened = yield* openOwnerScope(database, request, owner, frame);
+  const opening: OwnerTransactionOpening = Object.freeze({
+    operationAt: opened.facts.operationAt,
+    transaction: driverTransaction,
+    whileOpen: <Value, Failure, Requirements>(effect: Effect.Effect<Value, Failure, Requirements>) =>
+      Effect.suspend(() => {
+        frame.lifetime.assertLive();
+        return effect;
+      }),
+  });
   const services = yield* owner
-    .build(opened.transaction, request.execution.scope, request.execution.facts.compositionRevision)
+    .build(opened.transaction, request.execution.scope, request.execution.facts.compositionRevision, opening)
     .pipe(Effect.mapError(abortedBy('database_unavailable')));
   const exit = yield* Effect.exit(
     runJoined(Effect.suspend(() => body(services, opened.facts))).pipe(Effect.ensuring(endFrame(frame))),
@@ -293,7 +303,10 @@ const openTransaction = Effect.fn('KernelTransactions.open')(function* openTrans
   const frame = makeFrame<A, E>(request.sequence);
   const driverExit = yield* Effect.exit(
     executor.transaction(
-      () => ownerTransaction(database, request, owner, body, frame).pipe(Effect.ensuring(endFrame(frame))),
+      (driverTransaction) =>
+        ownerTransaction(database, driverTransaction, request, owner, body, frame).pipe(
+          Effect.ensuring(endFrame(frame)),
+        ),
       driverConfig(request),
     ),
   );

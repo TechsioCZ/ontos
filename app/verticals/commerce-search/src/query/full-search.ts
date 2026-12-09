@@ -1,7 +1,11 @@
-import type { FullSearchRequestSchema, FullSearchIntent, SuggestionIntent } from './request.ts';
+import type { FullSearchIntent, SuggestionIntent } from './request.ts';
+import type { StorefrontFullSearchRequestSchema } from '@app/commerce-search-contracts/domain/storefront-search';
 import { DateTime, Effect, Predicate } from 'effect';
 
-import type { CommerceSearchCategoryHit, CommerceSearchContentHit } from '../../shared/domain/identity.ts';
+import type {
+  CommerceSearchCategoryHit,
+  CommerceSearchContentHit,
+} from '@app/commerce-search-contracts/domain/identity';
 import { CommerceSearchCapabilities } from '../capabilities/registry.ts';
 import type { CommerceSearchCapabilityStates } from '../capabilities/registry.ts';
 import {
@@ -121,13 +125,13 @@ const readFullGroup = Effect.fnUntraced(function* readFullGroup<Group extends Op
 });
 
 export const runFullSearch: <E, R, GroupError = never, GroupEnv = never>(
-  request: typeof FullSearchRequestSchema.Encoded,
+  request: typeof StorefrontFullSearchRequestSchema.Encoded,
   options: PagedProductOptions<E, R>,
   context: GroupQueryContext,
   readers?: OptionalGroupReaders<GroupError, GroupEnv>,
 ) => Effect.Effect<GroupResponse, E | GroupReaderError | BindingError, R | GroupReaderEnv | GroupEnv> =
   Effect.fnUntraced(function* execute<E, R, GroupError, GroupEnv>(
-    request: typeof FullSearchRequestSchema.Encoded,
+    request: typeof StorefrontFullSearchRequestSchema.Encoded,
     options: PagedProductOptions<E, R>,
     context: GroupQueryContext,
     readers: OptionalGroupReaders<GroupError, GroupEnv> = {},

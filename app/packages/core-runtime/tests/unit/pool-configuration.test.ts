@@ -5,12 +5,15 @@ import { Reactivity } from 'effect/reactivity';
 import { TestClock } from 'effect/testing';
 
 import {
+  DATABASE_CONNECTION_TOPOLOGIES,
   DATABASE_POOLS,
   DEFAULT_DATABASE_POOL_DEADLINES,
   configureDatabasePool,
   openDatabasePool,
+  requiredDatabaseConnections,
+  verifyDatabaseConnectionCapacity,
 } from '../../src/db/pool-configuration.ts';
-import type { DatabasePoolSettings } from '../../src/db/pool-configuration.ts';
+import type { DatabaseConnectionTopology, DatabasePoolSettings } from '../../src/db/pool-configuration.ts';
 import { serveScriptedPostgres } from '../support/native-postgres-wire.ts';
 
 const runtimeUrl = 'postgresql://runtime:secret@localhost:5432/ontos';
@@ -72,6 +75,56 @@ it('the page pools carry 50 requests in flight at the designed elapsed hold', ()
   expect(DATABASE_POOLS.shellRuntime.maxConnections).toBeGreaterThanOrEqual(staffSearchBusy + delegationMintBusy);
   expect(DATABASE_POOLS.shellRuntime.maxConnections).toBeLessThanOrEqual(requestsInFlight);
 });
+
+it('the declared topologies require every pool maximum on every container, auxiliary clients and reserved sessions', () => {
+  const single: DatabaseConnectionTopology = {
+    auxiliaryConnections: 30,
+    hosts: [
+      { containers: 1, name: 'shell', pools: [DATABASE_POOLS.shellRuntime, DATABASE_POOLS.shellAuth] },
+      { containers: 3, name: 'owner', pools: [DATABASE_POOLS.ownerRequest, DATABASE_POOLS.ownerPrivate] },
+    ],
+    name: 'single',
+    reservedConnections: 3,
+  };
+  expect(requiredDatabaseConnections(single)).toBe(40 + 4 + 3 * (8 + 8) + 30 + 3);
+  expect(
+    requiredDatabaseConnections({
+      ...single,
+      hosts: single.hosts.map((host) => ({ ...host, containers: host.containers * 2 })),
+    }),
+  ).toBe(2 * (40 + 4 + 3 * (8 + 8)) + 30 + 3);
+  // Stage: Shell 48, Commerce Search 50, 22 request hosts of 18, portal 4, 10 workers of 8, the
+  // migrator 2, SpiceDB 30 and 3 reserved sessions. Production doubles every runtime container.
+  expect(requiredDatabaseConnections(DATABASE_CONNECTION_TOPOLOGIES.stage)).toBe(613);
+  expect(requiredDatabaseConnections(DATABASE_CONNECTION_TOPOLOGIES.production)).toBe(2 * 578 + 2 + 30 + 3);
+});
+
+it.effect('the capacity check refuses a short node and reports the configured capacity of a sufficient one', () =>
+  Effect.gen(function* verifyCapacity() {
+    const { production, stage } = DATABASE_CONNECTION_TOPOLOGIES;
+    const short = yield* Effect.flip(verifyDatabaseConnectionCapacity(stage, 100));
+    expect(Predicate.isTagged(short, 'DatabaseConnectionCapacityError')).toBe(true);
+    expect(short.capacity).toStrictEqual({ configured: 100, required: 613, topology: 'stage' });
+    expect(short.reason).toBe('PostgreSQL max_connections is 100, but the stage topology may open 613 connections');
+    expect(yield* verifyDatabaseConnectionCapacity(stage, 650)).toStrictEqual({
+      configured: 650,
+      required: 613,
+      topology: 'stage',
+    });
+    expect(yield* verifyDatabaseConnectionCapacity(stage, 613)).toStrictEqual({
+      configured: 613,
+      required: 613,
+      topology: 'stage',
+    });
+    const multi = yield* Effect.flip(verifyDatabaseConnectionCapacity(production, 650));
+    expect(multi.capacity).toStrictEqual({ configured: 650, required: 1191, topology: 'production' });
+    expect(yield* verifyDatabaseConnectionCapacity(production, 1200)).toStrictEqual({
+      configured: 1200,
+      required: 1191,
+      topology: 'production',
+    });
+  }),
+);
 
 it.effect('a pool without a positive integer size is refused before any connection', () =>
   Effect.gen(function* verifySizeRequired() {

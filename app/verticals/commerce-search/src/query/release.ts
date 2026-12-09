@@ -8,7 +8,7 @@ import type { GuestStorefrontDiscoveryContext } from '@app/commerce-customer-con
 import { callAnswer } from '@app/core-runtime/sdk';
 import type { NoAccessQuestions, ReadRunContext } from '@app/core-runtime/sdk/read';
 import { DateTime, Effect, Match, Option, Schema } from 'effect';
-import type { FacetGroup } from '../../shared/domain/facets.ts';
+import type { FacetGroup } from '@app/commerce-search-contracts/domain/facets';
 import type { DiscoveryQueryCallSet } from '../requirements/query-calls.ts';
 import type { QueryUnavailable } from './outcome.ts';
 import { queryUnavailable } from './slice-directory.ts';
@@ -72,8 +72,6 @@ const facetBelongsTo = (facet: FacetGroup, tenantId: string): boolean => {
 };
 
 const beforeEnd = (at: DateTime.Utc, end?: DateTime.Utc): boolean => end === undefined || DateTime.isLessThan(at, end);
-
-const isCurrentCatalogAnswer = Schema.is(Schema.TaggedStruct('CURRENT', {}));
 
 const sameCatalogBasis = Schema.toEquivalence(CatalogSearchBasisSchema);
 
@@ -140,16 +138,14 @@ export const verifyDiscoveryRelease = Effect.fn('CommerceSearch.verifyDiscoveryR
       seal,
     };
 
+    // One combined owner proof: Assortment re-admits the Guest and has Catalog observe the presented search basis and
+    // classification fence at one owner instant, so CURRENT already covers the Catalog basis (decision 7).
     const coverage = yield* call(
       'coverage',
       requestedMarketId === undefined ? request : { ...request, requestedMarketId },
     );
     const coverageAnswer = Option.getOrUndefined(callAnswer(coverage));
     if (coverageAnswer?.status !== 'CURRENT') {
-      return yield* unavailable;
-    }
-    const currentness = yield* call('currentness', { expectedBasis: catalogBasis });
-    if (!isCurrentCatalogAnswer(Option.getOrUndefined(callAnswer(currentness)))) {
       return yield* unavailable;
     }
     const fresh = yield* recheck();

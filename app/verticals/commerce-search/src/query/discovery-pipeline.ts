@@ -28,8 +28,8 @@ import {
   compareFacetDecimals,
   facetGroupKey,
   facetValueKey,
-} from '../../shared/domain/facets.ts';
-import type { FacetGroup, FacetKey } from '../../shared/domain/facets.ts';
+} from '@app/commerce-search-contracts/domain/facets';
+import type { FacetGroup, FacetKey } from '@app/commerce-search-contracts/domain/facets';
 import { CommerceSearchCapabilities } from '../capabilities/registry.ts';
 import { discoveryFieldRole, discoveryProfileFingerprint } from '../configuration/policy/profile.ts';
 import { facetKeyOf, facetTermOf, facetUnitOf } from '../facets/model.ts';

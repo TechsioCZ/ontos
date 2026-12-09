@@ -255,8 +255,10 @@ const executeRunFormReadEffect = Effect.fn('ReadRuntime.executeRunFormRead')(fun
 
   // 1. The owner side, closed over everything read-specific; the engine never sees a read.
   const owner: OwnerBinding<Services, Requirements> = {
-    build: (transaction, scope, compositionRevision) =>
-      serviceFactory(transaction, scope, compositionRevision, input.listAccess),
+    // A registered Shell system read gets its access gate bound to this owner transaction, after its owner
+    // rule allowed it: in that transaction's scope, at its trusted instant, and only while its body runs.
+    build: (transaction, scope, compositionRevision, opening) =>
+      serviceFactory(transaction, scope, compositionRevision, input.listAccess, input.shellAccess?.(opening, scope)),
     decide: (transaction, operationAt) =>
       overlay.authorize(transaction, Object.freeze({ ...input.ownerQuestion, operationAt })),
     seal: (transaction) =>

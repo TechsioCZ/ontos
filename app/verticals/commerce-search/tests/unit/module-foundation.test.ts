@@ -1,6 +1,5 @@
 import {
   CoreSearchProjectionStore,
-  CoreSearchQueryRuntime,
   DatabaseConfig,
   OntosMcpHidden,
   ReadHandlerUnavailable,
@@ -121,6 +120,7 @@ const actionKeys = [
   'commerce.search.activate-storefront-search-configuration',
   'commerce.search.activate-tenant-search-configuration',
   'commerce.search.rebuild-product-title-projection',
+  'commerce.search.request-search-projection-work',
   'commerce.search.save-search-configuration-draft',
   'commerce.search.save-search-lexicon-draft',
   'commerce.search.save-search-merchandising-draft',
@@ -173,7 +173,10 @@ describe('native Commerce Search consumer module', () => {
     expect(commerceSearchManifest.publicSurface.shellContributions?.pages).toEqual([]);
     expect(
       getVerticalRuntimeOutboxWorkers(commerceSearchRegistration).map(({ descriptor }) => descriptor.workerKey),
-    ).toEqual(['commerce.search.rebuild-product-title-projection-worker']);
+    ).toEqual([
+      'commerce.search.rebuild-product-title-projection-worker',
+      'commerce.search.run-search-projection-work',
+    ]);
   });
 
   it('saves configuration drafts Tenant-wide, idempotently, with the risk of each section', () => {
@@ -232,6 +235,7 @@ describe('native Commerce Search consumer module', () => {
       'activateStorefrontSearchConfigurationAction',
       'activateTenantSearchConfigurationAction',
       'rebuildProductTitleProjectionAction',
+      'requestSearchProjectionWorkAction',
       'saveSearchConfigurationDraftAction',
       'saveSearchLexiconDraftAction',
       'saveSearchMerchandisingDraftAction',
@@ -827,7 +831,6 @@ const mountConfigurationHttp = Effect.fn('test.mountConfigurationHttp')(function
     Layer.effect(CoreDatabase, testCoreDatabase.pipe(Effect.map((executor) => ({ executor })))).pipe(
       Layer.provide(database),
     ),
-    Layer.mock(CoreSearchQueryRuntime, {}),
   );
   const server = yield* Effect.acquireRelease(
     Effect.sync(() => runtime.createHandler()),
@@ -1147,7 +1150,7 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
             locale: pipelineLanguage,
             productRef,
             productValues: [],
-            title: { locale: pipelineLanguage, revision: 1, text: `Table ${index}` },
+            title: { locale: pipelineLanguage, revision: 1, text: `Table ${index}`, uses: ['DISPLAY', 'MATCH'] },
             validUntil: { kind: 'UNBOUNDED' },
             variants: [],
             vector: {
@@ -1209,7 +1212,6 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
             value:
               coverage === 'CURRENT' ? { status: coverage, validFrom: now, validUntil: until } : { status: coverage },
           }),
-        currentness: () => Effect.succeed({ _tag: 'Ok', value: { _tag: 'CURRENT' } }),
         guest: () => Effect.succeed({ _tag: 'Ok', value: { context: guest, outcome: 'ADMITTED' } }),
       },
       operationAt: now,
@@ -1285,7 +1287,7 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
 const listingKey = 'commerce.search.api.storefront-product-search';
 const fullSearchKey = 'commerce.search.api.storefront-search';
 const suggestionsKey = 'commerce.search.api.storefront-search-suggestions';
-const pipelineCalls = ['guest', 'coverage', 'currentness'];
+const pipelineCalls = ['guest', 'coverage'];
 const tableQuery = { languageTag: pipelineLanguage, query: 'table' };
 const isListingResponse = Schema.is(storefrontProductSearchOperation.response);
 

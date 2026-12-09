@@ -1,7 +1,5 @@
 import type { ActionServiceFactory, ScopedRoutineInvocationError, ScopedRoutineInvoker } from '@app/core-runtime';
 import { PersistenceFailure, defineScopedRoutine } from '@app/core-runtime';
-import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
-import { CoreSearchStaffNotProvisioned } from '@app/core-runtime/search/foundation/staff-not-provisioned';
 import type {
   RegisterStorefrontApplicationPayload,
   ReviseStorefrontApplicationPayload,
@@ -11,9 +9,7 @@ import type {
   RevokeStorefrontClientBindingPayload,
 } from '../../shared/actions/storefront-client-binding.ts';
 import { StorefrontApplicationResourceIdSchema } from '../../shared/resources/storefront-application.ts';
-import { Effect, Match, Schema } from 'effect';
-import { indexStorefrontApplication } from './storefront-application-staff-index.ts';
-import type { StorefrontApplicationStaffIndexWrite } from './storefront-application-staff-index.ts';
+import { Effect, Schema } from 'effect';
 
 const OWNER_MODULE_KEY = 'commerce.storefront-registry';
 const positiveRevision = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1));
@@ -150,14 +146,10 @@ type ReviseStorefrontApplicationOutcome = typeof ReviseOutcomeSchema.Type;
 
 export interface StorefrontAdministrationPersistence {
   readonly bindClient: (command: BindClientCommand) => Effect.Effect<BindClientOutcome, PersistenceFailure>;
-  /** Indexes a created application through the staff writers of this module in the same transaction. */
   readonly register: (
     command: RegisterCommand,
-  ) => Effect.Effect<RegisterStorefrontApplicationOutcome, PersistenceFailure, CoreSearchStaffWriters>;
-  /** Indexes a revised application through the staff writers of this module in the same transaction. */
-  readonly revise: (
-    command: ReviseCommand,
-  ) => Effect.Effect<ReviseStorefrontApplicationOutcome, PersistenceFailure, CoreSearchStaffWriters>;
+  ) => Effect.Effect<RegisterStorefrontApplicationOutcome, PersistenceFailure>;
+  readonly revise: (command: ReviseCommand) => Effect.Effect<ReviseStorefrontApplicationOutcome, PersistenceFailure>;
   readonly revokeClient: (command: RevokeClientCommand) => Effect.Effect<RevokeClientOutcome, PersistenceFailure>;
 }
 
@@ -188,62 +180,6 @@ export const storefrontAdministrationPersistence = (
   revokeClient: (command) => invoke(transaction, revokeClientRoutine, command, RevokeClientOutcomeSchema),
 });
 
-const isNotProvisioned = Schema.is(CoreSearchStaffNotProvisioned);
-/**
- * The command's failure when its staff entry cannot be written. A Tenant whose OntOS Search corpus
- * Core has not provisioned is named as such, so the operator activates the module; nothing is
- * skipped.
- */
-const indexingUnavailable = (cause: unknown): PersistenceFailure =>
-  new PersistenceFailure({
-    cause,
-    reason: isNotProvisioned(cause)
-      ? 'OntOS Search is not provisioned for this Tenant: activate Storefront Registry for the Tenant before changing Storefront applications'
-      : 'The Storefront application OntOS Search entry could not be written in its transaction',
-  });
-
-/**
- * Indexes in the Storefront application unit of the OntOS staff corpus every head revision a
- * command of this business transaction committed: a created application and a revised one, each
- * once. A replayed command commits no revision and writes nothing. A staff write that fails, an
- * unprovisioned unit included, fails the command, so the application and its entry commit or roll
- * back together. Client binding commands change no indexed fact and never ask for a writer.
- */
-const indexingStorefrontAdministration = (
-  persistence: StorefrontAdministrationPersistence,
-  write: Pick<StorefrontApplicationStaffIndexWrite, 'scope' | 'transaction'>,
-): StorefrontAdministrationPersistence => {
-  const indexed = (storefrontApplicationId: string, revision: number) =>
-    indexStorefrontApplication({ ...write, revision, storefrontApplicationId }).pipe(
-      Effect.mapError(indexingUnavailable),
-    );
-  return {
-    ...persistence,
-    register: (command) =>
-      persistence.register(command).pipe(
-        Effect.tap((outcome) =>
-          Match.value(outcome).pipe(
-            Match.tag('created', ({ revision, storefrontApplicationId }) => indexed(storefrontApplicationId, revision)),
-            Match.orElse(() => Effect.void),
-          ),
-        ),
-      ),
-    revise: (command) =>
-      persistence.revise(command).pipe(
-        Effect.tap((outcome) =>
-          Match.value(outcome).pipe(
-            Match.tag('revised', ({ revision, storefrontApplicationId }) => indexed(storefrontApplicationId, revision)),
-            Match.orElse(() => Effect.void),
-          ),
-        ),
-      ),
-  };
-};
-
 export const storefrontAdministrationPersistenceForScope: ActionServiceFactory<StorefrontAdministrationPersistence> = (
   transaction,
-  scope,
-) =>
-  Effect.succeed(
-    indexingStorefrontAdministration(storefrontAdministrationPersistence(transaction), { scope, transaction }),
-  );
+) => Effect.succeed(storefrontAdministrationPersistence(transaction));

@@ -2,7 +2,6 @@ import {
   GuestCoverageBuildIdSchema,
   GuestCoverageBuildResponseSchema,
 } from '@app/assortment-contracts/guest-discovery-coverage';
-import { CATALOG_SEARCH_MAX_CHILD_FACTS } from '@app/catalog-selection-contracts/catalog-search-member';
 import type { CatalogSearchRefIdentity } from '@app/catalog-selection-contracts/catalog-search-member';
 import {
   CoreSearchProjectionStore,
@@ -189,13 +188,13 @@ const rowOf = (locale: Locale) => ({
     })),
     revision: { assignments: 1, hierarchy: 1 },
   },
-  description: { locale, revision: 1, text: description(locale) },
+  description: { locale, revision: 1, text: description(locale), uses: ['MATCH'] },
   docDigest: 'b'.repeat(64),
   lifecycle: 'ACTIVE',
   locale,
   productRef,
   productValues: [],
-  title: { locale, revision: 1, text: 'Stůl' },
+  title: { locale, revision: 1, text: 'Stůl', uses: ['DISPLAY', 'MATCH'] },
   validUntil: { kind: 'UNBOUNDED' },
   variants: Array.from({ length: MEMBERS }, (_, ordinal) => memberOf(locale, ordinal)),
   vector: {
@@ -395,12 +394,26 @@ const retarget = (occurrence: CoreSearchStructuredOccurrence, target: string): C
 interface TargetFixture {
   readonly contentRevision?: number;
   readonly definitionRef?: CatalogSearchRefIdentity;
-  readonly extra?: number;
   readonly kind: string;
   readonly roleRevision?: number;
   readonly variantRef?: CatalogSearchRefIdentity;
 }
-const envelope = (target: TargetFixture, display = true) => coreSearchStableJson({ display, target });
+const targetLetters = new Map([
+  ['PACKAGE_LEVEL', 'l'],
+  ['PACKAGE_OPTION', 'o'],
+  ['VARIANT', 'v'],
+]);
+/** A stored code target in the projection's grammar, spelled from a possibly invalid fixture. */
+const envelope = (target: TargetFixture, display = true) =>
+  [
+    '1',
+    targetLetters.get(target.kind) ?? target.kind,
+    display ? '1' : '0',
+    (target.variantRef ?? target.definitionRef)?.resourceId ?? '',
+    ...[target.contentRevision, target.roleRevision].flatMap((revision) =>
+      revision === undefined ? [] : [String(revision)],
+    ),
+  ].join('/');
 
 describe('discovery document evidence', () => {
   it.effect.each(['cs-CZ', 'en-GB'] as const)(
@@ -676,7 +689,7 @@ describe('discovery document evidence', () => {
       expect(decodedOf(level)).toMatchObject({ attributedRef: levelRef, code: 'CONFIRMED_GTIN', target: levelTarget });
       expect(decodedOf(variant)).toMatchObject({ attributedRef: variantRef(0), target: variantTarget });
 
-      const foreignTenant = { ...optionRef, tenantId: uuid(10, 1) };
+      const { roleRevision: _roleRevision, ...optionWithoutRole } = optionTarget;
       const rejected: readonly CoreSearchStructuredOccurrence[] = [
         // The fact names package A, the target package B, and the other way round.
         { ...option, fact: `CURRENT_SKU/commerce.catalog.package-definition/${levelRef.resourceId}/1` },
@@ -688,10 +701,15 @@ describe('discovery document evidence', () => {
         retarget(variant, envelope({ kind: VARIANT, variantRef: variantRef(1) })),
         { ...variant, locus: memberKey(1) },
         retarget(variant, envelope(variantTarget, false)),
-        // A foreign Tenant, excess keys and malformed envelopes.
-        retarget(option, envelope({ ...optionTarget, definitionRef: foreignTenant })),
-        retarget(option, envelope({ ...optionTarget, extra: 1 })),
-        retarget(option, coreSearchStableJson({ display: true, extra: 1, target: optionTarget })),
+        // Non-canonical spellings, another grammar, excess or missing parts, the retired JSON envelope.
+        retarget(option, envelope(optionTarget).replace('-4000-', '-4A00-')),
+        retarget(option, envelope({ ...optionTarget, contentRevision: 2_147_483_648 })),
+        retarget(option, envelope(optionTarget).replace(/^1\//u, '2/')),
+        retarget(option, envelope(optionTarget).replace(/^1\/o\/1/u, '1/o/2')),
+        retarget(option, envelope(optionTarget).replace(/\/(?<revision>\d+)$/u, '/0$<revision>')),
+        retarget(option, `${envelope(optionTarget)}/1`),
+        retarget(option, envelope(optionWithoutRole)),
+        retarget(option, coreSearchStableJson({ display: true, target: optionTarget })),
         retarget(option, '{"display":true'),
         retarget(option, envelope({ kind: 'PACKAGE_OPTION' })),
         // A reason bit and a revision the projection never writes.
@@ -731,7 +749,7 @@ describe('discovery document evidence', () => {
     Effect.gen(function* directCategories() {
       const revision = { assignments: 2, hierarchy: 3 };
       const basis = 'assignments:2;hierarchy:3';
-      const direct = Array.from({ length: CATALOG_SEARCH_MAX_CHILD_FACTS }, (_, ordinal) => ({
+      const direct = Array.from({ length: 4096 }, (_, ordinal) => ({
         categoryRef: directRef(ordinal),
         uses: ordinal % 7 === 0 ? [MATCH] : [DISPLAY],
       }));

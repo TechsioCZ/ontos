@@ -4,7 +4,7 @@ import { tokenizeLexicalText } from '@app/core-runtime/search/lexical/text';
 import { representationResourceKey } from '@app/core-runtime/search/representations/contracts';
 import { Effect, Option } from 'effect';
 
-import type { CommerceSearchProductHit } from '../../shared/domain/identity.ts';
+import type { CommerceSearchProductHit } from '@app/commerce-search-contracts/domain/identity';
 import { productTitleProjection } from '../projection/product-title-identity.ts';
 import { productSearchUnavailable } from './guest-admission.ts';
 import type { AuthorizedProductTitle } from './product-selection.ts';

@@ -23,7 +23,7 @@ import {
 } from '@app/core-runtime/search/structured/contracts';
 import { makeInMemoryCoreSearchCatchUp } from '@app/core-runtime/testing/search-catch-up-in-memory';
 import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
-import { Deferred, Effect, Fiber, Option, Predicate, Ref, Schema } from 'effect';
+import { Clock, Deferred, Effect, Fiber, Option, Predicate, Ref, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
@@ -101,7 +101,7 @@ const candidate = {
   locale: basis.locale,
   productRef,
   productValues: [],
-  title: { locale: basis.locale, revision: 1, text: 'Lamp' },
+  title: { locale: basis.locale, revision: 1, text: 'Lamp', uses: ['DISPLAY', 'MATCH'] },
   validUntil: { kind: 'UNBOUNDED' },
   variants: [],
   vector: {
@@ -124,9 +124,12 @@ const reconcileFixture = Effect.fnUntraced(function* fixture(
   const pass = yield* Ref.make<ReconciliationPass>({
     enrolledExpiries: [],
     nextPassMs: firstPass,
+    noticeGeneration: '0',
     remaining: [],
     requestIds: [],
   });
+  const notices = yield* Ref.make(0);
+  const dueAt = yield* Ref.make<number | null>(null);
   const calls = yield* Ref.make<readonly string[]>([]);
   const record = (call: string) => Ref.update(calls, (values) => [...values, call]);
   const coverage = Schema.decodeUnknownSync(
@@ -199,11 +202,34 @@ const reconcileFixture = Effect.fnUntraced(function* fixture(
     },
     readDigests: () =>
       Effect.succeed([{ docDigest: kind === 'digest' ? 'd'.repeat(64) : sourceDigest, ref: productRef }]),
-    readSchedule: () => Ref.get(pass).pipe(Effect.map((current) => ({ lanes: [lane], pass: current }))),
+    readSchedule: () =>
+      Effect.all([Ref.get(pass), Ref.get(notices)]).pipe(
+        Effect.map(([current, generation]) => ({ lanes: [lane], noticeGeneration: String(generation), pass: current })),
+      ),
     requestRebuild: () => record('rebuild'),
-    writePass: (checkpoint) => Ref.set(pass, checkpoint),
+    // The store stamps the observed generation and postpones the due time only while it is still current.
+    writePass: (checkpoint, dueAtMs) =>
+      Ref.get(notices).pipe(
+        Effect.flatMap((generation) => {
+          const current = String(generation) === checkpoint.noticeGeneration;
+          return Ref.set(pass, checkpoint).pipe(
+            Effect.andThen(
+              Ref.update(dueAt, (stored) => (current || stored === null ? dueAtMs : Math.min(stored, dueAtMs))),
+            ),
+            Effect.as({ noticeGeneration: String(generation) }),
+          );
+        }),
+      ),
   };
-  return { calls, lane, pass, ports };
+  // Notice intake: one more generation and the due time latched at now, as note_runner_wake stores them.
+  const notice = Clock.currentTimeMillis.pipe(
+    Effect.flatMap((now) =>
+      Ref.update(notices, (count) => count + 1).pipe(
+        Effect.andThen(Ref.update(dueAt, (stored) => (stored === null ? now : Math.min(stored, now)))),
+      ),
+    ),
+  );
+  return { calls, dueAt, lane, notice, pass, ports };
 });
 
 it.effect('keeps the fixed schedule on idle wakes and runs early on explicit reconcile', () =>
@@ -222,6 +248,74 @@ it.effect('keeps the fixed schedule on idle wakes and runs early on explicit rec
     });
     expect((yield* Ref.get(pass)).nextPassMs).toBe(firstPass);
     expect((yield* Ref.get(calls)).toSorted()).toEqual(['coverage', 'refs', 'slice']);
+  }),
+);
+
+it.effect('re-checks a lane after a notice accepted during an overdue pass without waiting for the interval', () =>
+  Effect.gen(function* verify() {
+    yield* TestClock.setTime(firstPass);
+    const { calls, dueAt, lane, notice, pass, ports } = yield* reconcileFixture('clean');
+    const noticed = yield* Ref.make(false);
+    const noticing: DiscoveryReconciliationPorts = {
+      ...ports,
+      owners: {
+        ...ports.owners,
+        // The owner change lands while the overdue pass already checks the lane.
+        coverage: (request) =>
+          Ref.getAndSet(noticed, true).pipe(
+            Effect.flatMap((done) => (done ? Effect.void : notice)),
+            Effect.andThen(ports.owners.coverage(request)),
+          ),
+      },
+    };
+    const turn = { deadlineMs, requests: [] };
+    // The seal end is the earliest applicable end, well before the next periodic pass.
+    const sealEnd = lane.validUntilMs;
+    expect(sealEnd).toBeLessThan(firstPass + PROJECTION_RECONCILIATION_INTERVAL_MS);
+    expect(yield* reconcileDiscoveryLanes(turn, noticing)).toEqual({ pending: true, wakeAtMs: firstPass });
+    expect((yield* Ref.get(pass)).noticeGeneration).toBe('0');
+    expect(yield* Ref.get(dueAt)).toBe(firstPass);
+    expect((yield* Ref.get(calls)).toSorted()).toEqual(['coverage', 'refs', 'slice']);
+    yield* TestClock.adjust(1000);
+    expect(yield* reconcileDiscoveryLanes(turn, noticing)).toEqual({ pending: false, wakeAtMs: sealEnd });
+    expect((yield* Ref.get(calls)).toSorted()).toEqual(['coverage', 'coverage', 'refs', 'refs', 'slice', 'slice']);
+    expect((yield* Ref.get(pass)).noticeGeneration).toBe('1');
+    expect(yield* Ref.get(dueAt)).toBe(sealEnd);
+    yield* TestClock.adjust(1000);
+    expect(yield* reconcileDiscoveryLanes(turn, noticing)).toEqual({ pending: false, wakeAtMs: sealEnd });
+    expect(yield* Ref.get(calls)).toHaveLength(6);
+  }),
+);
+
+it.effect('wakes at a local release edge before the seal and the next pass and renews with unchanged stamps', () =>
+  Effect.gen(function* verify() {
+    const minute = 60_000;
+    const opening = 600 * minute;
+    const edge = opening + minute;
+    const noon = 720 * minute;
+    const nextPass = opening + 15 * minute;
+    yield* TestClock.setTime(opening);
+    const { calls, lane, pass, ports } = yield* reconcileFixture('clean');
+    yield* Ref.update(pass, (current) => ({ ...current, nextPassMs: nextPass }));
+    const merchandised: DiscoveryReconciliationPorts = {
+      ...ports,
+      readSchedule: () =>
+        ports
+          .readSchedule()
+          .pipe(
+            Effect.map((state) => ({ ...state, lanes: [{ ...lane, releaseDeadlineMs: edge, validUntilMs: noon }] })),
+          ),
+    };
+    const turn = { deadlineMs: noon, requests: [] };
+    expect(yield* reconcileDiscoveryLanes(turn, merchandised)).toEqual({ pending: false, wakeAtMs: edge });
+    expect(yield* Ref.get(calls)).toEqual([]);
+    yield* TestClock.setTime(edge);
+    expect(yield* reconcileDiscoveryLanes(turn, merchandised)).toEqual({ pending: false, wakeAtMs: nextPass });
+    expect(yield* Ref.get(calls)).toEqual(['rebuild']);
+    expect((yield* Ref.get(pass)).enrolledExpiries).toEqual([{ edge: 'RELEASE', endMs: edge, laneId }]);
+    yield* TestClock.adjust(minute);
+    expect(yield* reconcileDiscoveryLanes(turn, merchandised)).toEqual({ pending: false, wakeAtMs: nextPass });
+    expect(yield* Ref.get(calls)).toEqual(['rebuild']);
   }),
 );
 

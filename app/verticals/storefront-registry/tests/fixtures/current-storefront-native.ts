@@ -35,8 +35,6 @@ import {
 } from '@app/core-runtime/actions/runtime-wiring';
 import { ActiveApplicationCompositionConfigLive } from '@app/core-runtime/modules/active-application-composition';
 import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/modules/active-application-composition-source';
-import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
-import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
 import { defineEffectBff, dispatchEffectBffRequest } from '@modern-js/bff-effect/effect-edge';
 import {
   Array as EffectArray,
@@ -69,7 +67,6 @@ import { ultramodernApiMarker, ultramodernDeliveryUnit } from '../../shared/ultr
 
 import type { RegisterStorefrontApplicationPayloadSchema } from '../../shared/action-contracts.ts';
 import { registerStorefrontApplicationAction } from '../../src/actions/register-storefront-application.action.ts';
-import { storefrontApplicationStaffIndexUnit } from '../../src/search/storefront-application.staff-index.ts';
 
 export class CurrentStorefrontNativeFixtureError extends Schema.TaggedError<CurrentStorefrontNativeFixtureError>()(
   'CurrentStorefrontNativeFixtureError',
@@ -159,16 +156,12 @@ export const makeCurrentStorefrontNativeFixture = Effect.fn('CurrentStorefrontNa
         Layer.provide(Layer.mergeAll(common, ActionRepositoryLive, ActionPermissionLive)),
       ),
       makeReadRuntimeLive(ultramodernDeliveryUnit, storefrontRegistryRegistration).pipe(Layer.provide(common)),
-      // The Registry's own staff writers, as its host binds them: the application's OntOS Search
-      // entry commits with it, in a Tenant whose corpus Core provisioned on module activation.
-      CoreSearchStaffWritersLive(storefrontApplicationStaffIndexUnit.writerModuleKey),
     ).pipe(Layer.provide(NodeCrypto.layer));
     const ownerContext = yield* Layer.build(runtimes).pipe(
       Effect.provideService(ConfigProvider.ConfigProvider, provider),
     );
     const actionRuntime = Context.get(ownerContext, ActionRuntime);
     const readRuntime = Context.get(ownerContext, ReadRuntime);
-    const staffWriters = Context.get(ownerContext, CoreSearchStaffWriters);
     const closed = yield* Ref.make(false);
     yield* Effect.addFinalizer(() => Ref.set(closed, true));
     const redemption = yield* Layer.build(
@@ -234,17 +227,15 @@ export const makeCurrentStorefrontNativeFixture = Effect.fn('CurrentStorefrontNa
         if (input.storefrontAppId !== options.storefrontAppId) {
           return yield* unavailable();
         }
-        return yield* actionRuntime
-          .runAction({
-            payload: input,
-            principal: options.principal,
-            registration: registerStorefrontApplicationAction,
-            transport: {
-              correlationId: 'registry-native-register',
-              idempotencyKey: `registry-native:${options.storefrontAppId}`,
-            },
-          })
-          .pipe(Effect.provideService(CoreSearchStaffWriters, staffWriters));
+        return yield* actionRuntime.runAction({
+          payload: input,
+          principal: options.principal,
+          registration: registerStorefrontApplicationAction,
+          transport: {
+            correlationId: 'registry-native-register',
+            idempotencyKey: `registry-native:${options.storefrontAppId}`,
+          },
+        });
       }),
     });
   },

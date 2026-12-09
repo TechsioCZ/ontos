@@ -22,7 +22,8 @@ import {
 } from '@app/assortment-contracts/verify-guest-discovery-coverage';
 
 import type { VerifyGuestDiscoveryCoverageRequest } from '@app/assortment-contracts/verify-guest-discovery-coverage';
-import { readGuestCoverageVerificationSnapshot, verifyGuestCoverage } from '../services/guest-coverage-verification.ts';
+import { verifyGuestCoverage } from '../services/guest-coverage-verification.ts';
+import { readGuestCoverageVerificationSnapshot } from '../services/guest-coverage-verification-snapshot.ts';
 
 const searchApp = 'commerce-search';
 const classificationRequirement = 'commerce.assortment.requirement.guest-coverage-classification-fence';
@@ -73,11 +74,11 @@ const runVerifyGuestDiscoveryCoverage = Effect.fn('AssortmentVerifyGuestDiscover
     {
       admit: (request) =>
         context.call('admission', request).pipe(Effect.map(callAnswer), Effect.flatMap(requireOwnerAnswer)),
-      classificationBasis: () =>
+      classificationFence: (expectedBasis) =>
         context
           .call('classification', {
             channel: 'B2C',
-            request: { operation: GUEST_CLASSIFICATION_OBSERVE_FENCE },
+            request: { expectedBasis, operation: GUEST_CLASSIFICATION_OBSERVE_FENCE },
             storefrontAppId: trustedStorefrontId,
           })
           .pipe(
@@ -85,7 +86,7 @@ const runVerifyGuestDiscoveryCoverage = Effect.fn('AssortmentVerifyGuestDiscover
             Effect.flatMap(requireOwnerAnswer),
             Effect.flatMap((fence) =>
               fence.operation === GUEST_CLASSIFICATION_OBSERVE_FENCE && fence.status === 'OBSERVED'
-                ? Effect.succeed(fence.classificationBasis)
+                ? Effect.succeed({ classificationBasis: fence.classificationBasis, searchBasis: fence.searchBasis })
                 : Effect.fail(unavailable()),
             ),
           ),

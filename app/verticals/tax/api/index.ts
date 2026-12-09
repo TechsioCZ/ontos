@@ -34,8 +34,6 @@ import { PgClient } from '@effect/sql-pg';
 import { Reactivity } from 'effect/reactivity';
 import { taxApi, taxOperationContexts } from '../shared/api.ts';
 import { ultramodernApiMarker, ultramodernDeliveryUnit } from '../shared/ultramodern-build.ts';
-import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
-import { taxRulesStaffIndexUnit } from '../src/search/tax-rules.staff-index.ts';
 // <generated-governed-http-handler-support-imports>
 import { ActionPrincipalVerifierLive as GovernedActionPrincipalVerifierLive } from './auth/action-principal.ts';
 import {
@@ -143,7 +141,6 @@ const actionRuntimeLive = makeActionRuntimeLive(ultramodernDeliveryUnit, taxRegi
       moduleEntrypointGatewayLive,
       operationalScopeResolverLive,
       accessEnforcementLive,
-      CoreSearchStaffWritersLive(taxRulesStaffIndexUnit.writerModuleKey),
     ),
   ),
   Layer.provide(DatabaseConfigLive),

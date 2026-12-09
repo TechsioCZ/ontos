@@ -14,12 +14,9 @@ import {
   ProductDetailResponseSchema,
 } from '@app/catalog-selection-contracts/product-detail';
 import { ProductCategoryRefSchema } from '@app/catalog-selection-contracts/resources/product-category';
+import { ProductRefSchema } from '@app/catalog-selection-contracts/resources/product';
 import { DateTime, Effect, Match, Option, Schema, Semaphore } from 'effect';
 
-import {
-  OpenSelectionPopulationRequestSchema,
-  OpenSelectionPopulationResponseSchema,
-} from '../../../packages/commerce-cart-contracts/src/apis/open-selection-population.ts';
 import {
   CreateApplicabilityBindingPayloadSchema,
   CreateApplicabilityBindingResultSchema,
@@ -138,16 +135,10 @@ import {
   VariantHistoryRequestSchema,
   VariantHistoryResponseSchema,
 } from '../../../verticals/catalog/shared/apis/variant-history.ts';
-import {
-  FacetAttributeDefinitionRefSchema,
-  FacetControlledValueRefSchema,
-} from '../../../verticals/commerce-search/shared/domain/facets.ts';
-import {
-  canonicalCatalogRefCheck,
-  CommerceSearchPackageDefinitionRefSchema,
-  DiscoveryCatalogProductRefSchema,
-  DiscoveryCatalogVariantRefSchema,
-} from '../../../verticals/commerce-search/shared/domain/target-hint.ts';
+import { VariantRefSchema } from '../../../packages/catalog-selection-contracts/src/resources/variant.ts';
+import { AttributeDefinitionRefSchema } from '../../../verticals/catalog/shared/resources/attribute-definition.ts';
+import { ControlledAttributeValueRefSchema } from '../../../verticals/catalog/shared/resources/controlled-attribute-value.ts';
+import { PackageDefinitionRefSchema } from '../../../verticals/catalog/shared/resources/package-definition.ts';
 
 import { BenchmarkOwnerFailure } from './owner-failure.mts';
 
@@ -197,6 +188,14 @@ const sizeRecord = <A,>(value: (size: Size) => A) => ({
   XS: value('XS'),
 });
 const benchmarkCategoryResource = (rare: boolean) => fixtureId('c', rare ? 2 : 1);
+
+/**
+ * The Assortment rule of one fixture Product, independent of its Catalog lifecycle: only the hidden active
+ * Product is denied. The withdrawn Product is allowed and then retired, so its absence from public results
+ * proves Catalog lifecycle filtering rather than a second Assortment denial; ordinary controls stay ACTIVE/ALLOW.
+ */
+export const benchmarkVisibilityEffect = (disposition: Product['disposition']): BenchmarkOwnerProduct['decision'] =>
+  disposition === 'hidden' ? 'DENY' : 'ALLOW';
 export const benchmarkProduct = (seed: number, ordinal: number, population = products) => {
   const token = identityToken(seed, ordinal);
   const disposition = (['hidden', 'withdrawn'] as const)[ordinal] ?? 'public';
@@ -308,13 +307,22 @@ const categoryKind = 'product-category';
 const packageKind = 'package-definition';
 const definitionKind = 'attribute-definition';
 
+const lowercaseUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
+
+/** Catalog publishes and the fixture compares its references in canonical lowercase form only. */
+const canonicalCatalogRef = Schema.makeFilter(
+  ({ resourceId, tenantId }: { readonly resourceId: string; readonly tenantId: string }) =>
+    (lowercaseUuid.test(resourceId) && lowercaseUuid.test(tenantId)) || 'Catalog references require lowercase UUIDs',
+);
+
+/** Each fixture reference decoded by the Catalog-owned reference schema of its kind. */
 const catalogRefDecoders = {
-  [categoryKind]: Schema.decodeUnknownOption(ProductCategoryRefSchema.check(canonicalCatalogRefCheck)),
-  [controlledValueKind]: Schema.decodeUnknownOption(FacetControlledValueRefSchema),
-  [definitionKind]: Schema.decodeUnknownOption(FacetAttributeDefinitionRefSchema),
-  [packageKind]: Schema.decodeUnknownOption(CommerceSearchPackageDefinitionRefSchema),
-  product: Schema.decodeUnknownOption(DiscoveryCatalogProductRefSchema),
-  variant: Schema.decodeUnknownOption(DiscoveryCatalogVariantRefSchema),
+  [categoryKind]: Schema.decodeUnknownOption(ProductCategoryRefSchema.check(canonicalCatalogRef)),
+  [controlledValueKind]: Schema.decodeUnknownOption(ControlledAttributeValueRefSchema.check(canonicalCatalogRef)),
+  [definitionKind]: Schema.decodeUnknownOption(AttributeDefinitionRefSchema.check(canonicalCatalogRef)),
+  [packageKind]: Schema.decodeUnknownOption(PackageDefinitionRefSchema.check(canonicalCatalogRef)),
+  product: Schema.decodeUnknownOption(ProductRefSchema.check(canonicalCatalogRef)),
+  variant: Schema.decodeUnknownOption(VariantRefSchema.check(canonicalCatalogRef)),
 };
 
 export const isBenchmarkCatalogRef = <const Kind extends keyof typeof catalogRefDecoders>(
@@ -432,7 +440,7 @@ const checkProduct = (
   if (actual.lifecycle !== (fixture.disposition === 'withdrawn' ? 'RETIRED' : 'ACTIVE')) {
     return 'withdrawal';
   }
-  if (actual.decision !== (fixture.disposition === 'public' ? 'ALLOW' : 'DENY')) {
+  if (actual.decision !== benchmarkVisibilityEffect(fixture.disposition)) {
     return disclosureDecision;
   }
   if (actual.variants.length !== variantsPerProduct) {
@@ -538,8 +546,11 @@ export const verifyBenchmarkPopulation = Effect.fn('CommerceSearchBenchmark.veri
 // Governed owner calls. The transport is the only substitutable seam; every request is checked
 // against the owner's declared request schema and every success body against its result schema.
 
-const cartAudience = 'commerce-cart';
-export const BenchmarkOwnerAudienceSchema = Schema.Literals(['assortment', 'catalog', cartAudience]);
+/**
+ * The owner audiences the native setup gateway admits. Cart is not one: Catalog is the only caller of Cart's
+ * open-selection population, and the seed reads the impact basis through Catalog's governed read instead.
+ */
+export const BenchmarkOwnerAudienceSchema = Schema.Literals(['assortment', 'catalog']);
 type OwnerAudience = typeof BenchmarkOwnerAudienceSchema.Type;
 
 /** Commands carry an idempotency key; seller-scoped calls carry the measured seller. */
@@ -571,6 +582,19 @@ interface OwnerOperation<Payload, Result> {
 
 const catalogAudience = 'catalog';
 const assortmentAudience = 'assortment';
+
+/**
+ * Catalog's governed, staff-authorized, tenant-only read of the basis a Product type assignment is validated against
+ * (contract decision 1): Catalog reads and verifies the complete Cart open-selection population of the tenant and
+ * answers only its tenant, its verified Cart revision token and the selection count, never a selection record.
+ * Missing, incomplete, foreign or unavailable evidence is a refusal, never an empty population.
+ */
+const ProductTypeAssignmentImpactBasisRequestSchema = Schema.Struct({ tenantId: ProductRefSchema.fields.tenantId });
+const ProductTypeAssignmentImpactBasisResultSchema = Schema.Struct({
+  revisionToken: SetProductTypePayloadSchema.fields.impactBasis,
+  selectionCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  tenantId: ProductRefSchema.fields.tenantId,
+});
 const catalogCommand = <Payload, Result>(
   slug: string,
   request: Schema.Codec<unknown, Payload>,
@@ -613,18 +637,12 @@ const operations = {
     AddProductCategoryAssignmentPayloadSchema,
     AddProductCategoryAssignmentResultSchema,
   ),
+  assignmentImpactBasis: catalogRead(
+    'product-type-assignment-impact-basis',
+    ProductTypeAssignmentImpactBasisRequestSchema,
+    ProductTypeAssignmentImpactBasisResultSchema,
+  ),
   assignSku: catalogCommand('assign-sku', AssignSkuPayloadSchema, AssignSkuResultSchema),
-  cartPopulation: {
-    audience: cartAudience,
-    command: false,
-    path: '/commerce-cart-api/reads/open-selection-population',
-    request: OpenSelectionPopulationRequestSchema,
-    response: OpenSelectionPopulationResponseSchema,
-    sellerScoped: false,
-  } satisfies OwnerOperation<
-    typeof OpenSelectionPopulationRequestSchema.Encoded,
-    typeof OpenSelectionPopulationResponseSchema.Type
-  >,
   categoryClassification: catalogRead(
     'product-category-classification',
     ProductCategoryClassificationRequestSchema,
@@ -907,9 +925,13 @@ const governDiscovery = (owner: Owner, changes: readonly DiscoveryChange[], subj
 const seedSetup = (owner: Owner) =>
   Effect.gen(function* setupOwnerVocabulary() {
     const { tenantId } = owner.target;
-    const population = yield* read(owner, operations.cartPopulation, { tenantId });
-    if (population.tenantId !== tenantId || population.entries.length !== 0 || population.selectionCount !== 0) {
-      return yield* refused(operations.cartPopulation.path, 'the disposable tenant has open Cart selections');
+    // Before the first write: the requested tenant's complete open-selection population must be empty.
+    const basis = yield* read(owner, operations.assignmentImpactBasis, { tenantId });
+    if (basis.tenantId !== tenantId) {
+      return yield* refused(operations.assignmentImpactBasis.path, 'Catalog answered the basis of another tenant');
+    }
+    if (basis.selectionCount !== 0) {
+      return yield* refused(operations.assignmentImpactBasis.path, 'the disposable tenant has open Cart selections');
     }
     const category = (selectivity: 'common' | 'rare') =>
       act(
@@ -1018,7 +1040,8 @@ const seedSetup = (owner: Owner) =>
     return {
       categories: { common, rare },
       definition,
-      impactBasis: population.revisionToken,
+      // Passed unchanged to set-product-type; Catalog revalidates it at assignment.
+      impactBasis: basis.revisionToken,
       productTypeRef: productType.productTypeRef,
       sizeValues,
       unitRef: unit.unit,
@@ -1267,7 +1290,7 @@ const establishPackage = (
 
 const establishVisibility = (owner: Owner, productRef: Ref<'product'>, fixture: Product, ordinal: number) =>
   Effect.gen(function* establishScopedVisibility() {
-    const effect = fixture.disposition === 'public' ? 'ALLOW' : 'DENY';
+    const effect = benchmarkVisibilityEffect(fixture.disposition);
     const rule = yield* act(
       owner,
       operations.createRule,
@@ -1918,20 +1941,10 @@ export const runBenchmarkSeed = Effect.fn('CommerceSearchBenchmark.runSeed')(fun
   return yield* verifyBenchmarkPopulation({ seed, tenantId: target.tenantId }, binding, snapshot);
 });
 
-/**
- * The owner audiences the native setup gateway declares; a setup gateway request names only
- * them. An audience the gateway does not declare (today: the Cart
- * open-selection population owner) has no authorized setup route; adding one is a provider
- * change, never a local credential.
- */
-const SetupGatewayAudienceSchema = Schema.Literals([assortmentAudience, catalogAudience]);
-const isSetupGatewayAudience = Schema.is(SetupGatewayAudienceSchema);
-type SetupGatewayAudience = typeof SetupGatewayAudienceSchema.Type;
-
 /** One setup gateway request: the owner audience, with the seller exactly for seller-scoped owner definitions. */
 type SetupGatewayRequest =
-  | { readonly audience: SetupGatewayAudience }
-  | { readonly audience: SetupGatewayAudience; readonly legalEntityId: string };
+  | { readonly audience: OwnerAudience }
+  | { readonly audience: OwnerAudience; readonly legalEntityId: string };
 
 /** The part of the native ingress the setup transport addresses. */
 export interface BenchmarkNativeGateway {
@@ -1955,12 +1968,6 @@ export const benchmarkNativeRoute = (ingress: BenchmarkNativeGateway, request: B
   Effect.gen(function* routeNative() {
     const failure = (cause: string) => ownerFailure(request.path, cause);
     const { audience } = request;
-    if (!isSetupGatewayAudience(audience)) {
-      return yield* refused(
-        request.path,
-        `the native setup gateway declares no ${audience} owner audience (provider handoff)`,
-      );
-    }
     const origin = ingress.ownerOrigins.get(request.audience);
     if (origin === undefined) {
       return yield* refused(request.path, `the native ingress hosts no ${request.audience} owner`);

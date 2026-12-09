@@ -1,7 +1,20 @@
 import { ActionCoreErrorSchema } from '@app/core-runtime';
 import { hasOwnerBoundGovernedRuntime } from '../../generated-governed-http-boundary.mts';
-import { LanguageVariant, SyntaxKind, createScanner } from 'tsrs/ast';
+import { SyntaxKind } from 'tsrs/ast';
 import { createCodesmithGenerator } from '../generator-adapter.mts';
+import { planRedemptionSeam, redemptionRuntimeDependencies } from '../microvertical-action-boundary/scaffold.mts';
+import {
+  DEFAULT_REDEMPTION_SUPPORT_IMPORT,
+  PRINCIPAL_SUPPORT_IMPORT,
+  clientTokenKind,
+  customRedemptionWiringDefect,
+  isCanonicalSupportRoot,
+  readSupportSlots,
+  scanClientExport,
+  supportEntry,
+  wireRedemptionSupport,
+} from './redemption-host.mts';
+import type { ClientExportToken, RedemptionHostWiring } from './redemption-host.mts';
 import { Effect, FileSystem, Option, Predicate, Schema, SchemaAST } from 'effect';
 import {
   GOVERNED_HTTP_API_ADDITION_SLOT_END,
@@ -996,21 +1009,6 @@ interface CanonicalClientExport {
   readonly action: string;
   readonly kind: 'star' | 'value' | 'type';
 }
-interface ClientExportToken {
-  readonly kind: SyntaxKind;
-  readonly text: string;
-  readonly value: string;
-}
-const scanClientExport = (source: string): readonly ClientExportToken[] => {
-  const scanner = createScanner(true, LanguageVariant.Standard, source);
-  const tokens: ClientExportToken[] = [];
-  for (let kind = scanner.scan(); kind !== SyntaxKind.EndOfFile; kind = scanner.scan()) {
-    tokens.push({ kind, text: scanner.getTokenText(), value: scanner.getTokenValue() });
-  }
-  return tokens;
-};
-const clientTokenKind = (tokens: readonly ClientExportToken[], index: number): SyntaxKind | undefined =>
-  tokens.at(index)?.kind;
 const canonicalClientMembers = (tokens: readonly ClientExportToken[], type: string, typeOnly: boolean): boolean => {
   if (
     clientTokenKind(tokens, 0) !== SyntaxKind.OpenBraceToken ||
@@ -1253,199 +1251,90 @@ ${handlersAnchor}`,
   return nextContent;
 };
 
-interface ActionRuntimeSupportImport {
-  readonly kind: 'principal' | 'redemption';
-}
-
-const actionRuntimeSupportBindings = (module: string): ReadonlyMap<string, string> | undefined => {
-  if (module === './auth/action-principal.ts') {
-    return new Map([['ActionPrincipalVerifierLive', 'GovernedActionPrincipalVerifierLive']]);
-  }
-  if (module === './auth/gateway-assertion-redemption.ts') {
-    return new Map([
-      ['GatewayAssertionRedemptionDatabaseLive', 'GatewayAssertionRedemptionDatabaseLive'],
-      ['GatewayAssertionRedemptionLive', 'GovernedGatewayAssertionRedemptionLive'],
-      ['gatewayAssertionRedemptionPgClient', 'gatewayAssertionRedemptionPgClient'],
-    ]);
-  }
-  return undefined;
-};
-
-const actionRuntimeSupportMembers = (
-  tokens: readonly ClientExportToken[],
-): readonly (readonly ClientExportToken[])[] => {
-  const entries: ClientExportToken[][] = [[]];
-  for (const token of tokens) {
-    if (token.kind === SyntaxKind.CommaToken) {
-      entries.push([]);
-    } else {
-      entries.at(-1)?.push(token);
-    }
-  }
-  if (entries.at(-1)?.length === 0) {
-    entries.pop();
-  }
-  return entries;
-};
-
-const actionRuntimeSupportSpecifier = (
-  tokens: readonly ClientExportToken[],
-): { readonly binding: string; readonly imported: string } | undefined => {
-  const [imported] = tokens;
-  const binding = tokens.length === 1 ? imported : tokens[2];
-  return imported?.kind === SyntaxKind.Identifier &&
-    binding?.kind === SyntaxKind.Identifier &&
-    (tokens.length === 1 || (tokens.length === 3 && tokens[1]?.kind === SyntaxKind.AsKeyword))
-    ? { binding: binding.text, imported: imported.text }
-    : undefined;
-};
-
-const decodeActionRuntimeSupportImport = (entry: string): Option.Option<ActionRuntimeSupportImport> => {
-  const tokens = scanClientExport(entry);
-  const module = tokens.at(-2);
-  if (
-    clientTokenKind(tokens, 0) !== SyntaxKind.ImportKeyword ||
-    clientTokenKind(tokens, 1) !== SyntaxKind.OpenBraceToken ||
-    clientTokenKind(tokens, -4) !== SyntaxKind.CloseBraceToken ||
-    clientTokenKind(tokens, -3) !== SyntaxKind.FromKeyword ||
-    clientTokenKind(tokens, -1) !== SyntaxKind.SemicolonToken ||
-    module?.kind !== SyntaxKind.StringLiteral ||
-    module.text.slice(1, -1) !== module.value
-  ) {
-    return Option.none();
-  }
-  const allowed = actionRuntimeSupportBindings(module.value);
-  if (allowed === undefined) {
-    return Option.none();
-  }
-  const seen = new Set<string>();
-  for (const member of actionRuntimeSupportMembers(tokens.slice(2, -4))) {
-    const specifier = actionRuntimeSupportSpecifier(member);
-    if (
-      specifier === undefined ||
-      allowed.get(specifier.imported) !== specifier.binding ||
-      seen.has(specifier.imported)
-    ) {
-      return Option.none();
-    }
-    seen.add(specifier.imported);
-  }
-  const principal = module.value === './auth/action-principal.ts';
-  return seen.has(principal ? 'ActionPrincipalVerifierLive' : 'GatewayAssertionRedemptionLive')
-    ? Option.some({ kind: principal ? 'principal' : 'redemption' })
-    : Option.none();
-};
-
-const actionRuntimeSupportTokens = (source: string): readonly ClientExportToken[] =>
-  scanClientExport(source).filter(
-    (token, index, tokens) =>
-      token.kind !== SyntaxKind.CommaToken ||
-      ![SyntaxKind.CloseParenToken, SyntaxKind.CloseBraceToken, SyntaxKind.CloseBracketToken].includes(
-        tokens[index + 1]?.kind ?? SyntaxKind.Unknown,
-      ),
-  );
-
-const sameActionRuntimeSupport = (entry: string, canonical: string): boolean => {
-  const actual = actionRuntimeSupportTokens(entry);
-  const expected = actionRuntimeSupportTokens(canonical);
-  return (
-    actual.length === expected.length &&
-    actual.every(
-      (token, index) =>
-        token.kind === expected[index]?.kind &&
-        token.value === expected[index]?.value &&
-        token.text === expected[index]?.text,
-    )
-  );
-};
-
-const patchCanonicalActionRuntime = (content: string, vertical: OntosVerticalMetadata): string => {
-  let nextContent = content;
+const patchCanonicalActionRuntime = (
+  content: string,
+  vertical: OntosVerticalMetadata,
+  redemption: RedemptionHostWiring,
+): string => {
   // module-contract roots assemble governed Reads directly, rather than exposing the legacy runtime argument tuple.
-  if (nextContent.includes('const governedReadRuntimeDependenciesLive = GovernedReadLayer.mergeAll(')) {
-    const supportImports = [
-      "import { ActionPrincipalVerifierLive as GovernedActionPrincipalVerifierLive } from './auth/action-principal.ts';",
-      "import { GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLive } from './auth/gateway-assertion-redemption.ts';",
-    ];
-    const oldSupport =
-      'GovernedReadLayer.provide(GovernedReadLayer.mergeAll(GovernedActionPrincipalVerifierLive, GovernedGatewayAssertionRedemptionLive)),';
-    const actionSupport =
-      'GovernedReadLayer.provide(GovernedReadLayer.mergeAll(GovernedActionPrincipalVerifierLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)), GovernedGatewayAssertionRedemptionLive)),';
-    const importEntries = readGeneratedSlotEntries(
+  if (!content.includes('const governedReadRuntimeDependenciesLive = GovernedReadLayer.mergeAll(')) {
+    return content;
+  }
+  const slots = readSupportSlots(content, vertical.slug);
+  let nextContent = addCanonicalActionRuntime(content, vertical);
+  // The complete parsed slots were validated above; every addition below is a fixed canonical owner entry.
+  const missingImports = [
+    slots.kinds.has('principal') ? [] : [PRINCIPAL_SUPPORT_IMPORT],
+    slots.kinds.has('redemption') ? [] : [DEFAULT_REDEMPTION_SUPPORT_IMPORT],
+  ].flat();
+  if (missingImports.length > 0) {
+    nextContent = insertSortedSlot(
       nextContent,
       GOVERNED_HTTP_HANDLER_SUPPORT_IMPORT_SLOT_START,
       GOVERNED_HTTP_HANDLER_SUPPORT_IMPORT_SLOT_END,
+      missingImports,
+      () => true,
     );
-    const recognizedImports = importEntries.map(decodeActionRuntimeSupportImport);
-    const recognizedKinds = recognizedImports.flatMap((entry) => (Option.isSome(entry) ? [entry.value.kind] : []));
-    const kindSet = new Set(recognizedKinds);
-    const layerEntries = readGeneratedSlotEntries(
+  }
+  const legacy = slots.layers.find(({ variant }) => variant?.principal === 'legacy');
+  const action = slots.layers.find(({ variant }) => variant?.principal === 'action');
+  if (legacy !== undefined && action !== undefined) {
+    nextContent = removeGeneratedSlotEntry(
       nextContent,
       GOVERNED_HTTP_HANDLER_SUPPORT_LAYER_SLOT_START,
       GOVERNED_HTTP_HANDLER_SUPPORT_LAYER_SLOT_END,
+      (entry) => entry === legacy.entry,
+      'legacy Action runtime support',
     );
-    const oldEntries = layerEntries.filter((entry) => sameActionRuntimeSupport(entry, oldSupport));
-    const actionEntries = layerEntries.filter((entry) => sameActionRuntimeSupport(entry, actionSupport));
-    if (
-      recognizedImports.some(Option.isNone) ||
-      kindSet.size !== recognizedKinds.length ||
-      layerEntries.length !== oldEntries.length + actionEntries.length ||
-      oldEntries.length > 1 ||
-      actionEntries.length > 1
-    ) {
-      return raiseScaffoldFailure(`vertical ${vertical.slug} API root has unsupported Action runtime support content`);
-    }
-    nextContent = addCanonicalActionRuntime(nextContent, vertical);
-    // The complete parsed slots were validated above; every addition below is a fixed canonical owner entry.
-    for (const [index, supportImport] of supportImports.entries()) {
-      const kind = index === 0 ? 'principal' : 'redemption';
-      if (!kindSet.has(kind)) {
-        nextContent = insertSortedSlot(
-          nextContent,
-          GOVERNED_HTTP_HANDLER_SUPPORT_IMPORT_SLOT_START,
-          GOVERNED_HTTP_HANDLER_SUPPORT_IMPORT_SLOT_END,
-          [supportImport],
-          () => true,
-        );
-      }
-    }
-    const [oldEntry] = oldEntries;
-    if (oldEntry !== undefined && actionEntries.length > 0) {
-      nextContent = removeGeneratedSlotEntry(
-        nextContent,
-        GOVERNED_HTTP_HANDLER_SUPPORT_LAYER_SLOT_START,
-        GOVERNED_HTTP_HANDLER_SUPPORT_LAYER_SLOT_END,
-        (entry) => entry === oldEntry,
-        'legacy Action runtime support',
-      );
-    } else if (oldEntry !== undefined) {
-      nextContent = replaceGeneratedSlotEntry(
-        nextContent,
-        GOVERNED_HTTP_HANDLER_SUPPORT_LAYER_SLOT_START,
-        GOVERNED_HTTP_HANDLER_SUPPORT_LAYER_SLOT_END,
-        oldEntry,
-        actionSupport,
-      );
-    } else if (layerEntries.length === 0) {
-      nextContent = insertSortedSlot(
-        nextContent,
-        GOVERNED_HTTP_HANDLER_SUPPORT_LAYER_SLOT_START,
-        GOVERNED_HTTP_HANDLER_SUPPORT_LAYER_SLOT_END,
-        [actionSupport],
-        () => true,
-      );
-    }
+  } else if (legacy?.variant !== undefined) {
+    nextContent = replaceGeneratedSlotEntry(
+      nextContent,
+      GOVERNED_HTTP_HANDLER_SUPPORT_LAYER_SLOT_START,
+      GOVERNED_HTTP_HANDLER_SUPPORT_LAYER_SLOT_END,
+      legacy.entry,
+      supportEntry('action', legacy.variant.redemption),
+    );
+  } else if (action === undefined) {
+    nextContent = insertSortedSlot(
+      nextContent,
+      GOVERNED_HTTP_HANDLER_SUPPORT_LAYER_SLOT_START,
+      GOVERNED_HTTP_HANDLER_SUPPORT_LAYER_SLOT_END,
+      [supportEntry('action', 'GovernedGatewayAssertionRedemptionLive')],
+      () => true,
+    );
   }
-  return nextContent;
+  return wireRedemptionSupport(nextContent, vertical, redemption);
 };
 
-export const patchRuntimeRoot = (content: string, vertical: OntosVerticalMetadata, layerValue: string): string => {
+/**
+ * The redemption wiring a custom (not module-contract) root must already provide, the same check the Action boundary
+ * applies: a ledger-backed facade requires the root to compose its redemption database, a no-ledger seam forbids one;
+ * any other custom wiring is the owner's and stays unchanged.
+ */
+const requireCustomRedemptionWiring = (
+  content: string,
+  vertical: OntosVerticalMetadata,
+  redemption: RedemptionHostWiring,
+): void => {
+  const defect = isCanonicalSupportRoot(content) ? null : customRedemptionWiringDefect(content, vertical, redemption);
+  if (defect !== null) {
+    raiseScaffoldFailure(defect);
+  }
+};
+
+export const patchRuntimeRoot = (
+  content: string,
+  vertical: OntosVerticalMetadata,
+  layerValue: string,
+  redemption: RedemptionHostWiring,
+): string => {
+  requireCustomRedemptionWiring(content, vertical, redemption);
   let nextContent = deduplicateGeneratedSlotEntries(
     content,
     GOVERNED_HTTP_HANDLER_LAYER_SLOT_START,
     GOVERNED_HTTP_HANDLER_LAYER_SLOT_END,
   );
-  nextContent = patchCanonicalActionRuntime(nextContent, vertical);
+  nextContent = patchCanonicalActionRuntime(nextContent, vertical, redemption);
   const appType = toPascalCase(vertical.slug);
   const appValue = toCamelCase(vertical.slug);
   const readLive = `${appValue}ReadRuntimeLive`;
@@ -1879,6 +1768,11 @@ const plan = Effect.fn('ActionHttpScaffold.plan')(function* planActionHttp(
       (candidate) => candidate.startsWith('.addHttpApi(') && candidate.endsWith(')'),
     ),
   );
+  // The one redemption host plan of the Action boundary: the facade, the runtime and the root change together.
+  const redemption = yield* planRedemptionSeam(workspaceRoot, vertical).pipe(
+    Effect.mapError((error) => scaffoldFailure(error.message, error)),
+  );
+  const redemptionWiring = redemption.mode;
   const nextRuntimeRoot = yield* tryScaffold('failed to patch Action HTTP runtime root', () =>
     patchRuntimeRoot(
       insertIdempotently(
@@ -1890,17 +1784,21 @@ const plan = Effect.fn('ActionHttpScaffold.plan')(function* planActionHttp(
       ),
       vertical,
       layerValue,
+      redemptionWiring,
     ),
   );
   const nextClientRoot = yield* tryScaffold('failed to patch Action HTTP client root', () =>
     patchClientRoot(clientRootContent, action, clientRoot, existingClientExports),
   );
-  const platformDependency = nextRuntimeRoot.includes(NODE_CRYPTO_IMPORT)
-    ? yield* tryScaffold('failed to ensure the Node platform dependency', () =>
-        withExactDependencies(vertical, Object.fromEntries([PLATFORM_NODE_DEPENDENCY])),
-      )
-    : undefined;
-  const mutations: Mutation[] = generated.flatMap(Option.toArray);
+  const platformDependencies = nextRuntimeRoot.includes(NODE_CRYPTO_IMPORT) ? [PLATFORM_NODE_DEPENDENCY] : [];
+  const requiredDependencies = {
+    ...redemptionRuntimeDependencies(redemptionWiring),
+    ...Object.fromEntries(platformDependencies),
+  };
+  const platformDependency = yield* tryScaffold('failed to ensure the host dependencies', () =>
+    withExactDependencies(vertical, requiredDependencies),
+  );
+  const mutations: Mutation[] = [...generated.flatMap(Option.toArray), ...redemption.mutations];
   if (publicProjection !== null) {
     mutations.push(...Option.toArray(publicProjection.mutation));
   }

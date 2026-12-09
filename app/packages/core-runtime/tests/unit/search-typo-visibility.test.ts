@@ -4,11 +4,13 @@ import { describe, expect, it } from 'effect-rstest';
 import { ListAccessConditionSchema } from '../../src/access/decision/list-access.ts';
 import type { ListAccessPredicate } from '../../src/access/decision/list-access.ts';
 import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
+import { AccessDeclarationSchema } from '../../src/authorization/access-declaration.ts';
 import type { OperationalScope } from '../../src/operations/context.ts';
 import {
   coreSearchStaffCallerDocument,
   CoreSearchStaffEntryColumnsSchema,
   coreSearchStaffHiddenFields,
+  coreSearchStaffRegistrationFingerprint,
   coreSearchStaffUnitKey,
   coreSearchStaffVisibleDocuments,
 } from '../../src/search/foundation/contracts.ts';
@@ -17,6 +19,7 @@ import type {
   CoreSearchStaffAuthorizedUnit,
   CoreSearchStaffEntryWriteInput,
   CoreSearchStaffUnitInput,
+  CoreSearchStaffUnitRegistration,
   CoreSearchStaffVisibility,
 } from '../../src/search/foundation/contracts.ts';
 import { LexicalScopeSchema } from '../../src/search/lexical/contracts.ts';
@@ -129,6 +132,31 @@ const party = unitOf('party-registry', 'party');
 const catalog = unitOf('catalog', 'product');
 const projects = unitOf('projects', 'project');
 const units = [party, catalog, projects] as const;
+/** The registration of a unit: its name is the title, listed under the unit's own LIST read. */
+const registrationOf = (unit: CoreSearchStaffUnitInput): CoreSearchStaffUnitRegistration => ({
+  declaration: {
+    dimensions: ['assigned', 'legal-entity'],
+    exactLookup: false,
+    fieldGrantsInexpressible: false,
+    legalEntityScope: 'required',
+    searchable: true,
+  },
+  fields: { body: [], identifiers: [], secondary: [], title: 'name' },
+  listRead: {
+    accessDeclaration: Schema.decodeSync(AccessDeclarationSchema)({
+      key: `${unit.moduleId}.staff.list`,
+      kind: 'read',
+      modes: ['run'],
+      placement: { group: 'typo', level: 'basic' },
+      risk: 'routine',
+      selectors: [],
+    }),
+    accessFieldGroups: [],
+    fieldGates: [{ field: 'name', gates: [] }],
+    readKey: `${unit.moduleId}.staff.list`,
+  },
+  unit,
+});
 
 const condition = Schema.decodeSync(ListAccessConditionSchema);
 const assignedToMe: ListAccessPredicate = {
@@ -145,6 +173,7 @@ const grant = (
   hiddenWeightClasses,
   legalEntityIds: [firstEntity],
   predicate,
+  registrationFingerprint: coreSearchStaffRegistrationFingerprint(registrationOf(unit), profileFingerprint),
   tenantWide: false,
   unit,
 });
@@ -262,19 +291,35 @@ const storeUnavailable = new CoreSearchProjectionUnavailable({
   reason: 'typo lookup',
 });
 
+/** The caller-visible document frequency of each named term, only positive ones. */
+const visibleCounts = (rows: readonly StructuredIndexDocument[], terms: readonly string[]): readonly TypoCandidate[] =>
+  [...joinVisible(rows, terms)].flatMap(([term, documentFrequency]): readonly TypoCandidate[] =>
+    documentFrequency > 0 ? [{ documentFrequency, term }] : [],
+  );
+
 /**
- * The SQL store's source, as one set-based statement: the whole corpus dictionary (hidden entries
- * included) for the probe keys, joined to the rows the caller sees and counted over them; only
- * positive counts. A class, so a lookup that loses its receiver fails.
+ * The SQL store's source, as two set-based statements: the discovery of the whole corpus
+ * dictionary (hidden entries included) for the probe keys, without a frequency, and the count of
+ * the named (verified) terms over the rows the caller sees; only positive counts. A class, so a
+ * lookup that loses its receiver fails.
  */
 class StoreTypoSource implements TypoStaffCandidateSource {
-  /** The probe keys of every statement run. */
+  /** The terms of every count run. */
+  readonly counted: (readonly string[])[] = [];
+  /** The probe keys of every discovery run. */
   readonly statements: (readonly bigint[])[] = [];
   readonly #transaction: StoreTransaction;
   constructor(transaction: StoreTransaction) {
     this.#transaction = transaction;
   }
-  lookupVisible(keys: readonly bigint[]) {
+  countVisible(terms: readonly string[]) {
+    return Effect.suspend(() => {
+      this.counted.push(terms);
+      const { available, rows } = this.#transaction;
+      return available ? Effect.succeed(visibleCounts(rows, terms)) : Effect.fail(storeUnavailable);
+    });
+  }
+  lookupTerms(keys: readonly bigint[]) {
     return Effect.suspend(() => {
       this.statements.push(keys);
       const { available, rows } = this.#transaction;
@@ -282,14 +327,7 @@ class StoreTypoSource implements TypoStaffCandidateSource {
         return Effect.fail(storeUnavailable);
       }
       const dictionary = countTypoTerms(rows.map(({ typoTerms }) => typoTerms));
-      return dictionaryLookup(dictionary)(keys).pipe(
-        Effect.map((candidates) =>
-          candidates.flatMap(({ term }): readonly TypoCandidate[] => {
-            const documentFrequency = joinVisible(rows, [term]).get(term) ?? 0;
-            return documentFrequency > 0 ? [{ documentFrequency, term }] : [];
-          }),
-        ),
-      );
+      return dictionaryLookup(dictionary)(keys).pipe(Effect.map((candidates) => candidates.map(({ term }) => term)));
     });
   }
 }
@@ -305,12 +343,22 @@ const globalSource = (rows: readonly StructuredIndexDocument[]): PublicTypoSourc
   source: { lookup: dictionaryLookup(countTypoTerms(rows.map(({ typoTerms }) => typoTerms))) },
 });
 /** The oracle: a dictionary of the caller-visible population only, exactly as the in-memory staff corpus builds it. */
-const oracleSource = (rows: readonly StructuredIndexDocument[]): StaffTypoSource =>
-  staffOf({
-    lookupVisible: dictionaryLookup(
-      countTypoTerms(coreSearchStaffVisibleDocuments(rows, visibility, profile).map(({ typoTerms }) => typoTerms)),
-    ),
+const oracleSource = (rows: readonly StructuredIndexDocument[]): StaffTypoSource => {
+  const visible = countTypoTerms(
+    coreSearchStaffVisibleDocuments(rows, visibility, profile).map(({ typoTerms }) => typoTerms),
+  );
+  return staffOf({
+    countVisible: (terms) =>
+      Effect.succeed(
+        terms.flatMap((term): readonly TypoCandidate[] => {
+          const documentFrequency = visible.get(term) ?? 0;
+          return documentFrequency > 0 ? [{ documentFrequency, term }] : [];
+        }),
+      ),
+    lookupTerms: (keys) =>
+      dictionaryLookup(visible)(keys).pipe(Effect.map((candidates) => candidates.map(({ term }) => term))),
   });
+};
 
 /** Whether `Value` can be passed where `Seam` is expected. */
 type Accepts<Seam, Value> = [Value] extends [Seam] ? true : false;
@@ -401,37 +449,26 @@ const storePage = (rows: readonly StructuredIndexDocument[], typo: TypoCandidate
   });
 };
 
+const openAndFlip = (store: InMemoryCoreSearchStaffCorpus, unit: CoreSearchStaffUnitInput) =>
+  store
+    .writer(unit.writerModuleKey)
+    .changeEpoch({ kind: 'begin', unit }, scope)
+    .pipe(
+      Effect.flatMap(({ buildingEpoch }) =>
+        store
+          .writer(unit.writerModuleKey)
+          .changeEpoch({ expectedEpoch: '0', kind: 'flip', nextEpoch: buildingEpoch ?? EPOCH, unit }, scope),
+      ),
+    );
 const oracleCorpus = (entries: readonly Entry[]) =>
   Effect.gen(function* makeOracle() {
     const store = yield* makeInMemoryCoreSearchStaffCorpus({
       binding,
       corpus,
-      units: units.map((unit) => ({
-        declaration: {
-          dimensions: ['assigned', 'legal-entity'],
-          exactLookup: false,
-          fieldGrantsInexpressible: false,
-          legalEntityScope: 'required',
-          searchable: true,
-        },
-        unit,
-      })),
+      units: units.map(registrationOf),
     });
-    yield* Effect.forEach(
-      units,
-      (unit) =>
-        store
-          .writer(unit.writerModuleKey)
-          .changeEpoch({ kind: 'begin', unit }, scope)
-          .pipe(
-            Effect.andThen(
-              store
-                .writer(unit.writerModuleKey)
-                .changeEpoch({ expectedEpoch: '0', kind: 'flip', nextEpoch: EPOCH, unit }, scope),
-            ),
-          ),
-      { discard: true },
-    );
+    // Every unit serves the epoch its begin was given: tokens are opaque and never computed.
+    yield* Effect.forEach(units, (unit) => openAndFlip(store, unit), { discard: true });
     yield* Effect.forEach(entries, (spec) => store.writer(spec.unit.writerModuleKey).write(writeOf(spec), scope), {
       discard: true,
     });
@@ -559,13 +596,12 @@ describe('typo terms of a corpus with row visibility', () => {
       const source = staffOf(store);
       expect(correctedTerms(yield* corrections(source, SHORT_QUERY))).toStrictEqual(topSix);
       expect(correctedTerms(yield* corrections(storeSource(open), SHORT_QUERY))).toStrictEqual(topSix);
-      // One visible lookup of every probe key, called on its receiver; the hidden copies of kratkz
-      // do not count, so its visible frequency is 1 and the cut is taken on visible counts.
-      expect(store.statements).toHaveLength(1);
-      expect(yield* store.lookupVisible(store.statements[0] ?? [])).toContainEqual({
-        documentFrequency: 1,
-        term: 'kratkz',
-      });
+      // One discovery of every probe key and one count of the verified terms, called on their
+      // receiver; the hidden copies of kratkz do not count, so its visible frequency is 1 and the
+      // cut is taken on visible counts.
+      expect([store.statements, store.counted].map((calls) => calls.length)).toStrictEqual([1, 1]);
+      expect(store.counted[0]).toContain('kratkz');
+      expect(yield* store.countVisible(['kratkz'])).toStrictEqual([{ documentFrequency: 1, term: 'kratkz' }]);
       // Ranked on global frequencies, the hidden copies would move kratkz to the top and push kratkv out.
       expect(correctedTerms(yield* corrections(globalSource(crowded), SHORT_QUERY))).toStrictEqual([
         [SHORT_QUERY, ['kratkz:10', 'kratka:2', 'kratke:1', 'kratki:1', 'kratko:1', 'kratku:1']],

@@ -1,32 +1,35 @@
 import { defineRead, defineSystemModuleEntrypoint, ReadHandlerUnavailable } from '@app/core-runtime';
 import type { ReadServiceFactory } from '@app/core-runtime';
+import type { NoAccessQuestions, NoReadCalls, ReadRunContext } from '@app/core-runtime/sdk/read';
 import { Effect } from 'effect';
 
-import {
-  ONTOS_SEARCH_EVIDENCE_POLICY,
-  OntosSearchReadInputSchema,
-  OntosSearchRequestRejected,
-  OntosSearchResponseSchema,
-  ontosSearchReadResult,
-} from './contracts.ts';
-import type { OntosSearch } from './service.ts';
+import { OntosSearchReadInputSchema, OntosSearchResponseSchema } from '../../shared/browser-api.ts';
+import type { OntosSearchReadInput } from '../../shared/browser-api.ts';
+import { ONTOS_SEARCH_EVIDENCE_POLICY, OntosSearchRequestRejected, ontosSearchReadResult } from './contracts.ts';
+import type { OntosSearchAdmissionService, OntosSearchPages } from './service.ts';
 
 /*
  * The manifest of OntOS Search, the staff consumer module of the one Core Search engine (F-4): the
  * one governed discovery read the Shell host registers and runs in-process. It binds the module's
  * identity, its discovery contract (`contracts.ts`), its configuration (`configuration.ts`) and its
- * evidence policy. The host supplies only the transaction-bound services; it declares nothing of
- * its own for this read.
+ * evidence policy. The host supplies only the transaction-bound services of the admission and the
+ * module's pages; it declares nothing of its own for this read.
  *
- * Opening a hit, a complete owner read and a relationship traversal are not part of it: each is an
- * explicit governed owner operation (`governed-search/`).
+ * The read is a `{ run }` read of two sequential phases (decision 3): the admission runs in one
+ * governed transaction of the read and returns immutable admitted data; that transaction ends
+ * before the one Core page runs in its own snapshot. Core then settles the read's evidence under
+ * the admitted composition before it releases the answer.
+ *
+ * Opening a hit, a complete owner read and a relationship traversal are not part of it: each is a
+ * separate governed owner operation, and `governed-search/` holds only their fail-closed
+ * registries, not installed providers.
  */
 
-/** The services of one governed discovery: the module and the read's post-wait trusted operation time. */
+/** The services of the read's governed admission transaction: the admission and its post-wait trusted time. */
 export interface OntosSearchReadServices {
+  readonly admission: OntosSearchAdmissionService;
   /** The trusted time the governed read decided at; every access decision of the discovery uses it. */
   readonly now: Date;
-  readonly search: OntosSearch;
 }
 
 /** The Shell entrypoint the discovery read is served under. */
@@ -38,14 +41,54 @@ export const ontosSearchEntrypoint = defineSystemModuleEntrypoint({
   role: 'search',
 });
 
-type OntosSearchReadArguments = readonly [serviceFactory: ReadServiceFactory<OntosSearchReadServices>];
+const searchUnavailable = () =>
+  new ReadHandlerUnavailable({
+    code: 'read_handler_unavailable',
+    reason: 'OntOS Search is temporarily unavailable',
+  });
+
+type OntosSearchRunContext = Pick<
+  ReadRunContext<OntosSearchReadServices, NoReadCalls, NoAccessQuestions>,
+  'execution' | 'scope' | 'transaction'
+>;
 
 /**
- * The governed discovery read of OntOS Search, for a host's transaction-bound service factory. A
- * refused request crosses the read boundary as itself; an answer the module cannot give is a
- * retryable unavailable read, never an empty success.
+ * One discovery: the admission in one governed transaction, then, after it ended, at most one Core
+ * page. The admission is bound to the request and the execution: the composition the caller asked
+ * under, the one the admission classified the units under and the execution's own must be one
+ * revision. Any other admission is unconfirmable and answers unavailable, never a short answer or
+ * a page.
  */
-export const defineOntosSearchRead = (...[serviceFactory]: OntosSearchReadArguments) =>
+export const runOntosSearch = (pages: OntosSearchPages) =>
+  Effect.fn('OntosSearch.run')(
+    function* run(input: OntosSearchReadInput, context: OntosSearchRunContext) {
+      const { compositionRevision, ...request } = input;
+      const admission = yield* context.transaction((services) =>
+        services.admission.prepare({ now: services.now, scope: context.scope }, request),
+      );
+      if (
+        admission.compositionRevision !== compositionRevision ||
+        admission.compositionRevision !== context.execution.compositionRevision
+      ) {
+        return yield* searchUnavailable();
+      }
+      const response = admission.kind === 'answered' ? admission.response : yield* pages.page(admission);
+      return ontosSearchReadResult(response);
+    },
+    Effect.catchTag('ShellProviderUnavailableError', () => Effect.fail(searchUnavailable())),
+  );
+
+type OntosSearchReadArguments = readonly [
+  serviceFactory: ReadServiceFactory<OntosSearchReadServices>,
+  pages: OntosSearchPages,
+];
+
+/**
+ * The governed discovery read of OntOS Search, for a host's transaction-bound service factory and
+ * the module's pages. A refused request crosses the read boundary as itself; an answer the module
+ * cannot give is a retryable unavailable read, never an empty success.
+ */
+export const defineOntosSearchRead = (...[serviceFactory, pages]: OntosSearchReadArguments) =>
   defineRead(
     {
       accessDeclaration: {
@@ -68,17 +111,6 @@ export const defineOntosSearchRead = (...[serviceFactory]: OntosSearchReadArgume
       resultSchema: OntosSearchResponseSchema,
       schemaVersion: '2',
     },
-    ({ compositionRevision: _compositionRevision, ...request }, context) =>
-      context.services.search.search({ now: context.services.now, scope: context.scope }, request).pipe(
-        Effect.map(ontosSearchReadResult),
-        Effect.catchTag('ShellProviderUnavailableError', () =>
-          Effect.fail(
-            new ReadHandlerUnavailable({
-              code: 'read_handler_unavailable',
-              reason: 'OntOS Search is temporarily unavailable',
-            }),
-          ),
-        ),
-      ),
+    { run: runOntosSearch(pages) },
     serviceFactory,
   );

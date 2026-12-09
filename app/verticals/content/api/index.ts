@@ -30,6 +30,7 @@ import { PgClient } from '@effect/sql-pg';
 import { ConfigProvider, Layer as GovernedReadLayer, Logger, References, Tracer } from 'effect';
 import { FetchHttpClient as GovernedFetchHttpClient } from 'effect/http';
 import { ModuleCallRouteLive as GovernedModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-call-route';
+import { projectOntosStaffSearchRegistrations } from '@app/core-runtime/modules/manifest';
 import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
 // <generated-governed-http-handler-support-imports>
 import { ActionPrincipalVerifierLive as GovernedActionPrincipalVerifierLive } from './auth/action-principal.ts';
@@ -69,6 +70,7 @@ import { contentApi, contentOperationContexts } from '../shared/api.ts';
 import type { OperationContext } from '../shared/api.ts';
 import { StorefrontContextVerifierLive } from '../src/integrations/storefront-context-verifier.ts';
 import { contentStaffIndexUnit } from '../src/search/content.staff-index.ts';
+import { contentManifest } from '../vertical.manifest.ts';
 
 /** This host's Core pool, stated once: every Core persistence layer of the host opens it. */
 const governedCorePersistenceLive = GovernedCorePersistenceLive.pipe(
@@ -168,7 +170,10 @@ const governedActionRuntimeLive = GovernedMakeActionRuntimeLive(
       GovernedActionPermissionLive,
       governedActiveApplicationCompositionLive,
       // Content writes its OntOS Search staff entries in its own Action transactions, as its own writer only.
-      CoreSearchStaffWritersLive(contentStaffIndexUnit.writerModuleKey),
+      CoreSearchStaffWritersLive({
+        registrations: projectOntosStaffSearchRegistrations(contentManifest) ?? [],
+        writerModuleKey: contentStaffIndexUnit.writerModuleKey,
+      }),
     ),
   ),
 );

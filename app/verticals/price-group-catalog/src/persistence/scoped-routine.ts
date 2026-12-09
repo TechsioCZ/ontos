@@ -100,12 +100,3 @@ export const readPriceGroupCatalogHeadRoutine = defineScopedRoutine({
   routineKey: 'catalog.read-price-group-catalog-head',
   schema,
 });
-
-export const readPriceGroupStaffIndexEntriesRoutine = defineScopedRoutine({
-  name: 'read_price_group_staff_index_entries',
-  ownerModuleKey,
-  parameters: [tenant, { source: 'input', type: 'jsonb' }],
-  resultSchema: PriceGroupRoutineRowSchema,
-  routineKey: 'catalog.read-price-group-staff-index-entries',
-  schema,
-});

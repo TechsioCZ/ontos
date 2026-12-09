@@ -3,7 +3,6 @@ import { catalogBackendRegistration } from '../vertical.runtime-declaration.ts';
 import { RequestSchemaProblemLive } from '@app/shared-contracts/server/http-error-seam';
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
 import { redactingRuntimeLoggers } from '@app/core-runtime/observability/runtime-loggers';
-import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
 import {
   ContextAccessLive,
   CoreDatabasePool,
@@ -40,7 +39,6 @@ import { catalogImportAcceptanceServiceFactoryLive } from '../src/persistence/ca
 import { catalogLocalOverrideServiceFactoryLive } from '../src/persistence/catalog-local-override-service.ts';
 import { catalogSourceActionPersistenceFactoryLive } from '../src/persistence/catalog-source-action-persistence.ts';
 import { catalogExternalCorrelationResolverLive } from '../src/persistence/external-correlation-resolver.ts';
-import { productStaffIndexUnit } from '../src/search/product.staff-index.ts';
 import { cartOpenSelectionPopulationLive } from './cart-open-selection-population.ts';
 // <generated-governed-http-handler-support-imports>
 import { ActionPrincipalVerifierLive as GovernedActionPrincipalVerifierLive } from './auth/action-principal.ts';
@@ -390,12 +388,6 @@ const catalogActionRuntime = makeActionRuntimeLive(ultramodernDeliveryUnit, cata
   Layer.provide(DatabaseConfigLive),
 );
 
-/**
- * The Catalog's own OntOS Search staff writers, bound to its writer key: the Product and Product
- * Category Actions write their entries through them in their own business transactions.
- */
-const catalogStaffWritersLive = CoreSearchStaffWritersLive(productStaffIndexUnit.writerModuleKey);
-
 const productionGatewayAssertionRedemptionLive = GovernedGatewayAssertionRedemptionLive.pipe(
   Layer.provide(GatewayAssertionRedemptionDatabaseLive),
   Layer.provide(PgClient.layerFrom(gatewayAssertionRedemptionPgClient)),
@@ -662,9 +654,7 @@ export const makeCatalogApiRuntime = (
     CatalogApiGroups,
     CatalogHandlerRequirements
   >['handlers'] = apiHandlersLive.pipe(
-    Layer.provide(
-      Layer.mergeAll(runtimeObservabilityLive, RequestSchemaProblemLive, nodeCryptoLayer, catalogStaffWritersLive),
-    ),
+    Layer.provide(Layer.mergeAll(runtimeObservabilityLive, RequestSchemaProblemLive, nodeCryptoLayer)),
     Layer.orDie,
   );
   const transportLive = HttpRouter.cors({

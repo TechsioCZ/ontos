@@ -1,4 +1,3 @@
-import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
 import { PgClient } from '@effect/sql-pg';
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
 import { ActionRuntime, ReadRuntime, ReadPermissionDenied, findPostgresFailure } from '@app/core-runtime';
@@ -23,7 +22,6 @@ import { catalogRelations } from '../../src/database/schema.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 import { catalogRegistration } from '../../vertical.registration.ts';
 import { createCatalogDeniedAccess } from '../support/live-access-authority.ts';
-import { productStaffIndexUnit } from '../../src/search/product.staff-index.ts';
 
 const services = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
@@ -76,11 +74,7 @@ const makeNative = Effect.fn('ProductInventoryNative.make')(function* makeNative
     );
   const fixture = yield* makeActorFixture();
   const denied = createCatalogDeniedAccess();
-  const runtimeLayer = fixture.layer.pipe(
-    Layer.provide(denied.layer),
-    // The Catalog Product Actions write their OntOS Search staff entries through these writers.
-    Layer.provideMerge(CoreSearchStaffWritersLive(productStaffIndexUnit.writerModuleKey)),
-  );
+  const runtimeLayer = fixture.layer.pipe(Layer.provide(denied.layer));
   const read = (input: typeof CatalogProductInventoryRequestSchema.Encoded) =>
     ReadRuntime.pipe(
       Effect.flatMap((runtime) =>
@@ -252,14 +246,7 @@ it.live('enumerates real manual/imported owner identities with honest interval s
           transport: otherTransport,
         }),
       ),
-    ).pipe(
-      Effect.provide(
-        otherActor.layer.pipe(
-          Layer.provide(native.denied.layer),
-          Layer.provideMerge(CoreSearchStaffWritersLive(productStaffIndexUnit.writerModuleKey)),
-        ),
-      ),
-    );
+    ).pipe(Effect.provide(otherActor.layer.pipe(Layer.provide(native.denied.layer))));
     expect(otherProduct.product.productRef.tenantId).not.toBe(native.fixture.tenantId);
     const afterOtherTenant = yield* native.read({ kind: 'root', limit: 100 });
     expect(afterOtherTenant.basis.epoch).toBe(observedCorrection.basis.epoch);

@@ -102,9 +102,10 @@ const unrepresentable = (cause: typeof Schema.Unknown.Type) =>
  * The DISPLAY direct categories of a Product, stated under its classification basis. Every id is
  * a canonical UUID of fixed width, so ids are packed whole and unseparated into Core's bounded
  * metadata texts: 8 ids per 300-character text, 50 texts per field, 400 ids per field. The 49
- * fields beside the basis hold 19,600 ids, more than the 4,096 direct assignments Catalog admits
- * (`CATALOG_SEARCH_MAX_CHILD_FACTS`), so no classification Catalog can state is cut or refused.
- * The layout is canonical: a reader accepts only the exact packing of the ids it recovers.
+ * fields beside the basis hold 19,600 ids. Catalog states every direct assignment; a Product with
+ * more DISPLAY assignments than that layout holds is unrepresentable and its whole document is
+ * withheld, never cut. The layout is canonical: a reader accepts only the exact packing of the ids
+ * it recovers.
  */
 const classificationBasisKey = 'commerce.classification.v2.basis';
 const directCategoryPrefix = 'commerce.classification.v2.direct.';

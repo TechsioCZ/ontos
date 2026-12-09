@@ -1,11 +1,9 @@
-import { CatalogSearchProductIdSchema } from '@app/catalog-selection-contracts/catalog-search-basis';
 import type {
   CatalogSearchCode,
   CatalogSearchPublicUses,
   CatalogSearchRecordedMember,
 } from '@app/catalog-selection-contracts/catalog-search-member';
 import {
-  CATALOG_SEARCH_MAX_CHILD_FACTS,
   CATALOG_SEARCH_PARSE_OPTIONS,
   catalogSearchCodeAttributionProblem,
   CatalogSearchCodeSchema,
@@ -56,7 +54,6 @@ export const catalogSearchCodeStatements = ({ productIds, tenantId }: CodePage) 
       and (r.package_definition_id is null or d.lifecycle_state = ${active})) is true as eligible`;
   const consistent = sql`h.state = r.state and (h.product_id, h.variant_id) = (r.product_id, r.variant_id)
     and h.package_definition_id is not distinct from r.package_definition_id`;
-  const limit = CATALOG_SEARCH_MAX_CHILD_FACTS + 1;
   return {
     gtins: sql`${page} (
       select ${identity}, r.gtin as code,
@@ -66,7 +63,6 @@ export const catalogSearchCodeStatements = ({ productIds, tenantId }: CodePage) 
         on (h.tenant_id, h.gtin, h.revision) = (r.tenant_id, r.gtin, r.current_revision)
       ${targetJoins}
       where ${pageProduct} and r.state = ${confirmed}
-      limit ${limit}
     ) facts`,
     skus: sql`${page} (
       select ${identity}, r.normalized_code as code, r.display_code as "displayCode",
@@ -83,7 +79,6 @@ export const catalogSearchCodeStatements = ({ productIds, tenantId }: CodePage) 
         on (h.tenant_id, h.normalized_code, h.revision) = (r.tenant_id, r.normalized_code, r.current_revision)
       ${targetJoins}
       where ${pageProduct} and r.state in (${current}, ${historical})
-      limit ${limit}
     ) facts`,
   };
 };
@@ -116,7 +111,7 @@ interface CodeAssembly extends CodePage {
 
 export class CatalogSearchCodeFactsUnavailable extends Schema.TaggedError<CatalogSearchCodeFactsUnavailable>()(
   'CatalogSearchCodeFactsUnavailable',
-  { productId: Schema.optionalKey(CatalogSearchProductIdSchema), reason: Schema.Literals(['INCOMPLETE', 'OVERSIZE']) },
+  { reason: Schema.Literal('INCOMPLETE') },
 ) {}
 
 const compareExact = (left: string, right: string) => (left < right ? -1 : Number(left > right));
@@ -168,18 +163,8 @@ const gtinCandidate = (row: CatalogSearchCodeRow, member: CodeMember, uses: Cata
 /** Bind code heads to the same admitted member/package proofs used by the source batch. */
 export const assembleCatalogSearchCodes = ({ grant, gtins, members, productIds, skus, tenantId }: CodeAssembly) => {
   const page = new Set(productIds);
-  for (const rows of [skus, gtins]) {
-    const counts = new Map<string, number>();
-    for (const row of rows) {
-      if (row.tenantId !== tenantId || !page.has(row.productId)) {
-        return Effect.fail(new CatalogSearchCodeFactsUnavailable({ reason: 'INCOMPLETE' }));
-      }
-      const count = (counts.get(row.productId) ?? 0) + 1;
-      if (count > CATALOG_SEARCH_MAX_CHILD_FACTS) {
-        return Effect.fail(new CatalogSearchCodeFactsUnavailable({ productId: row.productId, reason: 'OVERSIZE' }));
-      }
-      counts.set(row.productId, count);
-    }
+  if ([...skus, ...gtins].some((row) => row.tenantId !== tenantId || !page.has(row.productId))) {
+    return Effect.fail(new CatalogSearchCodeFactsUnavailable({ reason: 'INCOMPLETE' }));
   }
   const memberByKey = new Map<string, CodeMember>();
   for (const member of members) {

@@ -1,4 +1,4 @@
-import { Cause, Context, Effect, Layer, Redacted, Schema } from 'effect';
+import { Cause, Config, Context, Effect, Layer, Option, Redacted, Schema } from 'effect';
 
 const HKDF = 'HKDF';
 const RAW = 'raw';
@@ -102,30 +102,53 @@ const deriveKey = Effect.fnUntraced(function* deriveKey(entry: CursorKeyringConf
   return { binding: Redacted.make(binding), encryption: Redacted.make(encryption), id };
 });
 
+/** The keyring of these credentials; a missing, duplicate or empty credential is not a keyring. */
+export const makeCursorKeyring = Effect.fn('CursorKeyring.makeCursorKeyring')(
+  function* makeCursorKeyring(configuration: CursorKeyringConfiguration) {
+    const { activeKeyId, credentials } = configuration;
+    if (
+      credentials.length === 0 ||
+      new Set(credentials.map(({ id }) => id)).size !== credentials.length ||
+      credentials.some(({ credential }) => Redacted.value(credential).length === 0)
+    ) {
+      return yield* new CursorKeyringUnavailable();
+    }
+    const keys = yield* Effect.forEach(credentials, deriveKey, { concurrency: 2 });
+    const active = keys.find(({ id }) => id === activeKeyId);
+    if (active === undefined) {
+      return yield* new CursorKeyringUnavailable();
+    }
+    const keyring: ActiveCursorKeyring = { active };
+    return keyring;
+  },
+  Effect.catchTags({
+    SchemaError: () => new CursorKeyringUnavailable(),
+    TimeoutError: () => new CursorKeyringUnavailable(),
+    UnknownError: () => new CursorKeyringUnavailable(),
+  }),
+);
+
 /** Only provide this layer when a module credential exists; absence never creates a key. */
 export const cursorKeyringLayer = (configuration: CursorKeyringConfiguration) =>
-  Layer.effect(
-    CursorKeyring,
-    Effect.gen(function* cursorKeyring() {
-      const { activeKeyId, credentials } = configuration;
-      if (
-        credentials.length === 0 ||
-        new Set(credentials.map(({ id }) => id)).size !== credentials.length ||
-        credentials.some(({ credential }) => Redacted.value(credential).length === 0)
-      ) {
-        return yield* new CursorKeyringUnavailable();
-      }
-      const keys = yield* Effect.forEach(credentials, deriveKey, { concurrency: 2 });
-      const active = keys.find(({ id }) => id === activeKeyId);
-      if (active === undefined) {
-        return yield* new CursorKeyringUnavailable();
-      }
-      return { active };
-    }).pipe(
-      Effect.catchTags({
-        SchemaError: () => new CursorKeyringUnavailable(),
-        TimeoutError: () => new CursorKeyringUnavailable(),
-        UnknownError: () => new CursorKeyringUnavailable(),
-      }),
-    ),
-  );
+  Layer.effect(CursorKeyring, makeCursorKeyring(configuration));
+
+/** The variable a Commerce Search host reads its provisioned module credential from. */
+const MODULE_CREDENTIAL_VARIABLE = 'ONTOS_GATEWAY_MODULE_API_KEY';
+const moduleKeyId = 'module';
+
+/**
+ * The keyring of the host's provisioned Commerce Search module credential (PLAN §1): none when the host has no
+ * credential, so its pages carry no `next`; a provisioned credential that derives no key fails the host instead.
+ * No secret is added and no key is ever generated.
+ */
+export const moduleCursorKeyring = Effect.gen(function* moduleCursorKeyring() {
+  const credential = yield* Config.option(Config.Redacted(MODULE_CREDENTIAL_VARIABLE));
+  if (Option.isNone(credential)) {
+    return Option.none<ActiveCursorKeyring>();
+  }
+  const keyring = yield* makeCursorKeyring({
+    activeKeyId: moduleKeyId,
+    credentials: [{ credential: credential.value, id: moduleKeyId }],
+  });
+  return Option.some(keyring);
+});

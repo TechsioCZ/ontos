@@ -12,9 +12,12 @@ import type {
 import { observeOrVerifyAssortmentProductClassificationBatchV1 } from '../../src/persistence/assortment-product-classification-batch-v1.ts';
 import type { AssortmentClassificationBatchSnapshot } from '../../src/persistence/assortment-product-classification-batch-v1.ts';
 import {
+  CATEGORY_NODE_BATCH,
   assembleDiscoveryClassifications,
+  catalogSearchCategoryNodeStatement,
   catalogSearchClassificationStatements,
   DiscoveryClassificationUnavailable,
+  readCatalogSearchClassificationClosure,
 } from '../../src/persistence/catalog-search-classifications.ts';
 import type {
   CategoryPublication,
@@ -79,19 +82,23 @@ const singletons = (id: string, count: number) =>
   });
 
 describe('Catalog discovery classification batches', () => {
-  it('locks the paired tenant fence separately and walks upward from page assignments', () => {
+  it('locks the paired tenant fence separately and reads assignments and hierarchy batches without a logical cap', () => {
     const dialect = new PgDialect();
     const statements = catalogSearchClassificationStatements(page);
     expect(dialect.sqlToQuery(statements.fence)).toMatchObject({
       params: [tenantId],
       sql: expect.stringMatching(/where tenant_id = .* for share/u),
     });
-    expect(dialect.sqlToQuery(statements.closure)).toMatchObject({
-      params: [page.productIds, tenantId, 'ACTIVE', 'ACTIVE', 128, 4097],
-      sql: expect.stringMatching(
-        /join "catalog"\."products" p on \(p.tenant_id, p.product_id\) = \(\$2::uuid, page.product_id\)[\s\S]+left join lateral[\s\S]+product_category_assignments[\s\S]+from closure limit \$6\s*\) r on true/u,
-      ),
-    });
+    const direct = dialect.sqlToQuery(statements.direct);
+    expect(direct).toMatchObject({ params: [page.productIds, tenantId, 'ACTIVE'] });
+    expect(direct.sql).toMatch(
+      /join "catalog"\."products" p on \(p.tenant_id, p.product_id\) = \(\$2::uuid, page.product_id\)/u,
+    );
+    const nodes = dialect.sqlToQuery(catalogSearchCategoryNodeStatement(tenantId, [first, root]));
+    expect(nodes.params).toEqual([[first, root], tenantId]);
+    for (const statement of [direct.sql, nodes.sql]) {
+      expect(statement).not.toMatch(/\b(?:limit|recursive)\b/iu);
+    }
   });
 
   it.effect('keeps each direct route to a shared ancestor and represents an established empty Product', () =>
@@ -236,10 +243,47 @@ describe('Catalog discovery classification batches', () => {
         uses: ['FACET'],
         viaDirectCategories: [{ resourceId: first }],
       });
+      // A common ancestor reached through a FACET-only child and a MATCH-only child: each use stays on its own
+      // path, so FACET is never reachable through the MATCH child and MATCH never through the FACET child.
       const disjoint = new Map(grants).set(second, grant('MATCH'));
-      expect((yield* Effect.flip(build(disjoint))).reason).toBe('PUBLIC_UNAVAILABLE');
+      const rootGroups = (published: Effect.Success<ReturnType<typeof build>>) =>
+        (published.public?.get(productId)?.ancestors ?? [])
+          .filter(({ ancestorRef }) => ancestorRef.resourceId === root)
+          .map(({ uses, viaDirectCategories }) => ({
+            uses,
+            vias: viaDirectCategories.map(({ resourceId }) => resourceId),
+          }));
+      const split = rootGroups(yield* build(disjoint));
+      expect(split).toEqual([
+        { uses: ['FACET'], vias: [first] },
+        { uses: ['MATCH'], vias: [second] },
+      ]);
+      expect(split.some(({ uses, vias }) => uses.includes('FACET') && vias.includes(second))).toBe(false);
+      expect(split.some(({ uses, vias }) => uses.includes('MATCH') && vias.includes(first))).toBe(false);
+      // A label granted for MATCH only travels with the MATCH path: the FACET path never borrows it.
+      const matchLabel = Schema.decodeUnknownSync(CatalogSearchGrantedTextSchema)(
+        { locale: 'cs', revision: 3, text: 'Kořen', uses: ['MATCH'] },
+        CATALOG_SEARCH_PARSE_OPTIONS,
+      );
+      const labelled = new Map(disjoint).set(root, { ...grant('FACET', 'MATCH'), label: matchLabel });
+      const labelledRoot = (yield* build(labelled)).public
+        ?.get(productId)
+        ?.ancestors.filter(({ ancestorRef }) => ancestorRef.resourceId === root);
+      expect(
+        labelledRoot?.map(({ label, uses, viaDirectCategories }) => ({
+          label: label?.uses ?? null,
+          uses,
+          vias: viaDirectCategories.map(({ resourceId }) => resourceId),
+        })),
+      ).toEqual([
+        { label: null, uses: ['FACET'], vias: [first] },
+        { label: ['MATCH'], uses: ['MATCH'], vias: [second] },
+      ]);
       const overlap = new Map(grants).set(second, grant('FACET', 'MATCH'));
-      expect((yield* Effect.flip(build(overlap))).reason).toBe('PUBLIC_UNAVAILABLE');
+      expect(rootGroups(yield* build(overlap))).toEqual([
+        { uses: ['FACET', 'MATCH'], vias: [second] },
+        { uses: ['FACET'], vias: [first] },
+      ]);
       const identical = yield* build(new Map(grants).set(second, grant('FACET')));
       const vias = [{ resourceId: first }, { resourceId: second }];
       expect(identical.public?.get(productId)?.ancestors.at(-1)).toMatchObject({
@@ -274,30 +318,14 @@ describe('Catalog discovery classification batches', () => {
     }),
   );
 
-  it.effect('bounds each Product independently without issuing partial classification facts', () =>
-    Effect.gen(function* perProductLimit() {
-      const full = singletons(productId, 4096);
-      const fitting = yield* assembleDiscoveryClassifications(page, fence, [...full, ...singletons(emptyProduct, 1)]);
-      expect(fitting.owner.get(productId)?.directCategories).toHaveLength(4096);
-      expect(fitting.owner.get(emptyProduct)?.directCategories).toHaveLength(1);
-      const mixed = [...full, ...singletons(emptyProduct, 4097)];
-      const source = publication(new Map());
-      const result = yield* assembleDiscoveryClassifications(page, fence, mixed, source);
-      expect(result.oversizedProductIds).toEqual(new Set([emptyProduct]));
-      expect(result.owner.has(emptyProduct)).toBe(false);
-      expect(result.public?.has(emptyProduct)).toBe(false);
-      expect(result.owner.get(productId)?.directCategories).toHaveLength(4096);
-      expect(result.public?.has(productId)).toBe(true);
-      expect((yield* Effect.flip(assembleDiscoveryClassifications(page, fence, mixed))).reason).toBe('OVERSIZE');
-
-      const deep = Array.from({ length: 128 }, (_, index) => ({
-        ...row(root, index === 0 ? root : uuid(200 + index), uuid(201 + index)),
-        productId: emptyProduct,
-      }));
-      const depth = yield* assembleDiscoveryClassifications(page, fence, [anchor(productId), ...deep], source);
-      expect(depth.oversizedProductIds).toEqual(new Set([emptyProduct]));
-      expect(depth.owner.has(productId)).toBe(true);
-      expect(depth.owner.has(emptyProduct)).toBe(false);
+  it.effect('assembles any number of direct categories per Product without a logical refusal', () =>
+    Effect.gen(function* noLogicalLimit() {
+      const wide = [...singletons(productId, 4097), ...singletons(emptyProduct, 1)];
+      const owner = yield* assembleDiscoveryClassifications(page, fence, wide);
+      expect(owner.owner.get(productId)?.directCategories).toHaveLength(4097);
+      const published = yield* assembleDiscoveryClassifications(page, fence, wide, publication(new Map()));
+      expect(published.owner.get(productId)?.directCategories).toHaveLength(4097);
+      expect(published.public?.has(productId)).toBe(true);
     }),
   );
 });
@@ -443,6 +471,118 @@ describe('Catalog D24 batch and D26 discovery classification share one fact set'
       expect(observed.products.map(({ status }) => status)).toEqual(['UNAVAILABLE', 'UNAVAILABLE']);
       const refused = yield* Effect.flip(assembleDiscoveryClassifications(page, [], d26Closure));
       expect(refused.reason).toBe('MISSING_FENCE');
+    }),
+  );
+});
+
+/** A Catalog hierarchy and assignments in memory, answering the walker's statements as PostgreSQL would. */
+interface Hierarchy {
+  readonly assignments: ReadonlyMap<string, readonly string[]>;
+  readonly categories: ReadonlyMap<string, { readonly lifecycle: string; readonly parentId: string | null }>;
+}
+const ParamsSchema = Schema.Tuple([Schema.Array(Schema.String), Schema.String]);
+const directRowsOf = (hierarchy: Hierarchy, productIds: readonly string[]) =>
+  productIds.flatMap((product) => {
+    const direct = hierarchy.assignments.get(product) ?? [];
+    const directIds: readonly (string | null)[] = direct.length === 0 ? [null] : direct;
+    return directIds.map((directId) => ({ directId, productId: product, productLifecycle: 'ACTIVE' }));
+  });
+const nodeRowsOf = (hierarchy: Hierarchy, categoryIds: readonly string[]) =>
+  categoryIds.map((categoryId) => {
+    const category = hierarchy.categories.get(categoryId);
+    return { categoryId, lifecycle: category?.lifecycle ?? null, parentId: category?.parentId ?? null };
+  });
+const walkInMemory = (hierarchy: Hierarchy, productIds: readonly string[]) => {
+  const batches: number[] = [];
+  const dialect = new PgDialect();
+  const closure = readCatalogSearchClassificationClosure({ productIds, tenantId }, (statement, family) =>
+    Effect.sync(() => {
+      if (family === 'classifications.direct') {
+        return directRowsOf(hierarchy, productIds);
+      }
+      const [categoryIds] = Schema.decodeUnknownSync(ParamsSchema)(dialect.sqlToQuery(statement).params);
+      batches.push(categoryIds.length);
+      return nodeRowsOf(hierarchy, categoryIds);
+    }),
+  );
+  return closure.pipe(Effect.map((closureRows) => ({ batches, closureRows })));
+};
+const chain = (length: number, prefix: number) =>
+  Array.from({ length }, (_, index) => uuid(prefix + index)).map(
+    (id, index, ids) => [id, { lifecycle: 'ACTIVE', parentId: ids[index + 1] ?? null }] as const,
+  );
+
+describe('Catalog discovery classification walk', () => {
+  it.effect('assembles a 129-node hierarchy completely for the owner and the public build', () =>
+    Effect.gen(function* deepHierarchy() {
+      const nodes = chain(129, 5000);
+      const leaf = uuid(5000);
+      const hierarchy: Hierarchy = { assignments: new Map([[productId, [leaf]]]), categories: new Map(nodes) };
+      const { batches, closureRows } = yield* walkInMemory(hierarchy, [productId]);
+      expect(batches.every((size) => size <= CATEGORY_NODE_BATCH)).toBe(true);
+      const { owner } = yield* assembleDiscoveryClassifications(
+        { productIds: [productId], tenantId },
+        fence,
+        closureRows,
+      );
+      expect(owner.get(productId)?.ancestors).toHaveLength(128);
+      const grants = new Map(nodes.map(([id]) => [id, grant('FACET')] as const));
+      const published = yield* assembleDiscoveryClassifications(
+        { productIds: [productId], tenantId },
+        fence,
+        closureRows,
+        publication(grants),
+      );
+      expect(published.public?.get(productId)?.ancestors).toHaveLength(128);
+    }),
+  );
+
+  it.effect('assembles more than 4,096 path incidences in bounded hierarchy batches', () =>
+    Effect.gen(function* widePaths() {
+      // 70 direct categories, each on its own 70-deep path: 4,900 path incidences for one Product.
+      const paths = Array.from({ length: 70 }, (_, index) => chain(70, 10_000 + index * 100));
+      const hierarchy: Hierarchy = {
+        assignments: new Map([[productId, paths.map((_, index) => uuid(10_000 + index * 100))]]),
+        categories: new Map(paths.flat()),
+      };
+      const { batches, closureRows } = yield* walkInMemory(hierarchy, [productId]);
+      expect(closureRows).toHaveLength(4900);
+      expect(batches.every((size) => size <= CATEGORY_NODE_BATCH)).toBe(true);
+      expect(batches.reduce((sum, size) => sum + size, 0)).toBe(4900);
+      const { owner } = yield* assembleDiscoveryClassifications(
+        { productIds: [productId], tenantId },
+        fence,
+        closureRows,
+      );
+      expect(owner.get(productId)?.directCategories).toHaveLength(70);
+      expect(owner.get(productId)?.ancestors).toHaveLength(70 * 69);
+    }),
+  );
+
+  it.effect('reads each category once and refuses a cycle and a missing parent', () =>
+    Effect.gen(function* refusals() {
+      const cyclic: Hierarchy = {
+        assignments: new Map([[productId, [first]]]),
+        categories: new Map([
+          [first, { lifecycle: 'ACTIVE', parentId: root }],
+          [root, { lifecycle: 'ACTIVE', parentId: first }],
+        ]),
+      };
+      const cycle = yield* walkInMemory(cyclic, [productId]);
+      expect(cycle.batches).toEqual([1, 1]);
+      const cycleFailure = yield* Effect.flip(
+        assembleDiscoveryClassifications({ productIds: [productId], tenantId }, fence, cycle.closureRows),
+      );
+      expect(cycleFailure.reason).toBe('CYCLE');
+      const orphaned: Hierarchy = {
+        assignments: new Map([[productId, [first]]]),
+        categories: new Map([[first, { lifecycle: 'ACTIVE', parentId: root }]]),
+      };
+      const orphan = yield* walkInMemory(orphaned, [productId]);
+      const orphanFailure = yield* Effect.flip(
+        assembleDiscoveryClassifications({ productIds: [productId], tenantId }, fence, orphan.closureRows),
+      );
+      expect(orphanFailure.reason).toBe('ORPHAN');
     }),
   );
 });

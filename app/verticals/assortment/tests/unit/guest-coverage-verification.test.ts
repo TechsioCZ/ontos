@@ -1,8 +1,11 @@
 import { GuestCoverageVerifyRequestSchema } from '@app/assortment-contracts/guest-discovery-coverage';
+import {
+  CatalogSearchBasisSchema,
+  catalogSearchBasisStamp,
+} from '@app/catalog-selection-contracts/catalog-search-basis';
 import { GuestStorefrontDiscoveryContextSchema } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { scriptedPgClientLayer, testSqlConnection } from '@app/core-runtime/testing/scripted-pg-client';
-import { getTableColumns } from 'drizzle-orm';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
 import { DateTime, Effect, Layer, Option, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
@@ -13,18 +16,14 @@ import {
   installOperationalScopeFromTransactionService,
 } from '../../../../packages/core-runtime/src/db/scoped-transaction.ts';
 import { guestCoverageProofId } from '../../shared/domain/guest-coverage-set.ts';
-import { guestCoverageBuilds, guestCoverageMembers, guestCoverageSeals } from '../../src/database/schema.ts';
-import { guestCoverageRepositoryForTransaction } from '../../src/services/guest-coverage-set.repository.ts';
-import type {
-  CoverageBuildRow,
-  CoverageMemberRow,
-  CoverageSealRow,
-} from '../../src/services/guest-coverage-set.repository.ts';
 import {
   GuestCoverageAdmissionUnavailable,
-  readGuestCoverageVerificationSnapshot,
   verifyGuestCoverage,
 } from '../../src/services/guest-coverage-verification.ts';
+import {
+  GuestCoverageSnapshotUnavailable,
+  readGuestCoverageVerificationSnapshot,
+} from '../../src/services/guest-coverage-verification-snapshot.ts';
 
 const scope = {
   legalEntityId: '018f8b4e-35a2-7b51-8d56-91a4f37d6a12',
@@ -47,51 +46,57 @@ const start = '2026-09-22T10:00:00.000Z';
 const observed = '2026-09-22T10:05:00.000Z';
 const materialEnd = '2026-09-22T10:30:00.000Z';
 const end = '2026-09-22T11:00:00.000Z';
-const date = (instant: string) => DateTime.toDateUtc(DateTime.makeUnsafe(instant));
 const storedScope = { legalEntityId: scope.legalEntityId, tenantId: scope.tenantId };
 const stamps = { classificationBasis: 'class-1', policyEpoch: 'policy-1', sliceBasisKey: basisKey };
-const build: CoverageBuildRow = {
+const catalogBasis = catalogSearchBasisStamp(
+  Schema.decodeUnknownSync(CatalogSearchBasisSchema)({
+    incarnation: '018f8b4e-35a2-7b51-8d56-91a4f37d6f01',
+    inventoryEpoch: '2',
+    locale: slice.languageTag,
+    schemaVersion: '1',
+    sourceEpoch: '9',
+    tenantId: scope.tenantId,
+  }),
+);
+/** The build, seal and member exactly as the owner routine states them. */
+const build = {
   ...scope,
   ...slice,
   buildId,
-  buildKind: 'COVER',
-  buildVersion: 1,
-  catalogBasis: 'catalog-1',
-  previousDigest: null,
-  previousSetId: null,
-  recordedAt: date(start),
-  sliceBasisKey: basisKey,
   storefrontApplicationId,
 };
 const sealWire = {
   ...stamps,
-  catalogBasis: build.catalogBasis,
+  catalogBasis,
   digest: `v1-${'a'.repeat(64)}`,
   setId: '018f8b4e-35a2-7b51-8d56-91a4f37d6d01',
   validFrom: start,
   validUntil: end,
 };
-const seal: CoverageSealRow = {
-  ...sealWire,
-  ...storedScope,
-  buildId,
-  memberCount: 1,
-  pageCount: 1,
-  sealedAt: date(start),
-  validFrom: date(start),
-  validUntil: date(end),
-};
-const member: CoverageMemberRow = {
+const seal = { ...sealWire, buildId };
+const member = {
   ...stamps,
-  ...storedScope,
   buildId,
   coverageRef: guestCoverageProofId(buildId, productRef.resourceId),
   pageOrdinal: 0,
   productRef: productRef.resourceId,
-  recordedAt: date(start),
-  validFrom: seal.validFrom,
-  validUntil: seal.validUntil,
+  tenantId: scope.tenantId,
+  validFrom: start,
+  validUntil: end,
 };
+type WireBuild = typeof build | (Omit<typeof build, 'storefrontApplicationId'> & { storefrontApplicationId: string });
+interface OwnerState {
+  readonly build?: WireBuild;
+  readonly generation?: string | null;
+  readonly sealed?: boolean;
+}
+const payloadFor = (ids: readonly string[], state: OwnerState = {}) => ({
+  generation: state.generation === undefined ? stamps.policyEpoch : state.generation,
+  sealed:
+    state.sealed === false
+      ? null
+      : { build: state.build ?? build, members: ids.includes(member.productRef) ? [member] : [], seal },
+});
 const request = Schema.decodeUnknownSync(GuestCoverageVerifyRequestSchema)({
   ...slice,
   productRefs: [],
@@ -132,29 +137,85 @@ const context = Schema.decodeUnknownSync(GuestStorefrontDiscoveryContextSchema)(
   subject: { kind: 'GUEST', subjectRef: otherKey },
   tenantId: scope.tenantId,
 });
+const principal = Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
+  authContextRef: 'job:guest-coverage-verification:run:1',
+  authMethod: 'system',
+  principalId: scope.legalEntityId,
+  tenantId: scope.tenantId,
+});
+
+/**
+ * A seller-scoped transaction whose only owner access is the verification routine: any SQL statement fails the test.
+ * `calls` records each routine invocation with the input it was given.
+ */
+/** An owner routine answer as it arrives on the wire, before the reader parses it. */
+type OwnerPayload = Schema.Json;
+
+const transaction = Effect.fnUntraced(function* makeTransaction(payload: (ids: readonly string[]) => OwnerPayload) {
+  const calls: unknown[] = [];
+  const connection = testSqlConnection((statement) =>
+    Effect.sync(() => {
+      calls.push(`statement:${statement}`);
+      return [];
+    }),
+  );
+  const database = yield* makeWithDefaults().pipe(
+    Effect.provide(scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provide(Reactivity.layer))),
+  );
+  const tx = yield* installOperationalScopeFromTransactionService({
+    ...principal,
+    ...storedScope,
+    correlationId: 'guest-coverage-verification',
+  }).pipe(
+    Effect.provideService(OperationalScopeTransaction, {
+      delete: database.delete.bind(database),
+      insert: database.insert.bind(database),
+      install: () => Effect.void,
+      scopedRoutineInvoker: () => ({
+        invoke: (routine, values) =>
+          Effect.sync(() => {
+            calls.push({ routine: `${routine.schema}.${routine.name}`, values });
+            const [input] = values;
+            const ids = Schema.decodeUnknownSync(Schema.Struct({ productRefs: Schema.Array(Schema.String) }))(input);
+            return [{ payload: payload(ids.productRefs) }];
+          }).pipe(
+            Effect.flatMap((rows) => Schema.decodeUnknownEffect(Schema.Array(routine.resultSchema))(rows)),
+            Effect.orDie,
+          ),
+      }),
+      select: database.select.bind(database),
+      update: database.update.bind(database),
+      verify: Effect.succeed(Option.some({ legal_entity_id: scope.legalEntityId, tenant_id: scope.tenantId })),
+    }),
+  );
+  return { calls, tx };
+});
+
+const atObservation = TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe(observed)));
+
 const owners = (
   policyEpoch = stamps.policyEpoch,
   admitted = context,
   classification = stamps.classificationBasis,
-  stored = build,
+  stored: WireBuild = build,
+  searchBasis: 'CURRENT' | 'STALE' = 'CURRENT',
 ): Parameters<typeof verifyGuestCoverage<never>>[2] => ({
   admit: (selection) => {
     expect(selection.marketId).toBeUndefined();
     expect(selection.storefrontAppId).toBe(scope.storefrontAppId);
     return Effect.succeed({ context: admitted, outcome: 'ADMITTED' });
   },
-  classificationBasis: () => Effect.succeed(classification),
-  snapshot: (_, ids) =>
-    Effect.succeed({
-      joined: { build: stored, members: ids.includes(member.productRef) ? [member] : [], seal },
-      operationTime: DateTime.makeUnsafe(observed),
-      policyEpoch,
-      tenantId: scope.tenantId,
-    }),
+  classificationFence: () => Effect.succeed({ classificationBasis: classification, searchBasis }),
+  snapshot: (presented, ids) =>
+    transaction((requested) => payloadFor(requested, { build: stored, generation: policyEpoch })).pipe(
+      Effect.flatMap(({ tx }) => readGuestCoverageVerificationSnapshot(tx, presented, ids)),
+      Effect.orDie,
+    ),
 });
 
 it.effect('verifies an empty page and clips the answer to fresh admission material validity', () =>
   Effect.gen(function* check() {
+    yield* atObservation;
     expect(yield* verifyGuestCoverage(request, scope, owners())).toEqual({
       status: 'CURRENT',
       validFrom: DateTime.makeUnsafe(start),
@@ -165,6 +226,7 @@ it.effect('verifies an empty page and clips the answer to fresh admission materi
 
 it.effect('returns STALE after an off-page policy revocation while its page proof remains unchanged', () =>
   Effect.gen(function* check() {
+    yield* atObservation;
     const page = Schema.decodeUnknownSync(GuestCoverageVerifyRequestSchema)({
       ...slice,
       productRefs: [productRef],
@@ -179,6 +241,7 @@ it.effect('returns STALE after an off-page policy revocation while its page proo
 
 it.effect('requires a current classification fence even for an empty page', () =>
   Effect.gen(function* check() {
+    yield* atObservation;
     expect(yield* verifyGuestCoverage(request, scope, owners(stamps.policyEpoch, context, 'class-2'))).toEqual({
       status: 'STALE',
     });
@@ -187,6 +250,7 @@ it.effect('requires a current classification fence even for an empty page', () =
 
 it.effect('returns UNVERIFIABLE for changed or absent Customer Context material', () =>
   Effect.gen(function* check() {
+    yield* atObservation;
     const { materialBasis, ...withoutMaterial } = context;
     expect(materialBasis).toBeDefined();
     const changed = Schema.decodeUnknownSync(GuestStorefrontDiscoveryContextSchema)({
@@ -209,6 +273,7 @@ it.effect('returns UNVERIFIABLE for changed or absent Customer Context material'
 
 it.effect('certifies a page or an empty page only for the storefront application its build persisted', () =>
   Effect.gen(function* check() {
+    yield* atObservation;
     const page = Schema.decodeUnknownSync(GuestCoverageVerifyRequestSchema)({
       ...slice,
       productRefs: [productRef],
@@ -252,82 +317,10 @@ it.effect('certifies a page or an empty page only for the storefront application
   }),
 );
 
-interface JoinedRow {
-  build: CoverageBuildRow;
-  member: CoverageMemberRow | null;
-  seal: CoverageSealRow;
-}
-
-const principal = Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
-  authContextRef: 'job:guest-coverage-verification:run:1',
-  authMethod: 'system',
-  principalId: scope.legalEntityId,
-  tenantId: scope.tenantId,
-});
-const joinColumns = [
-  Object.keys(getTableColumns(guestCoverageBuilds)),
-  Object.keys(getTableColumns(guestCoverageMembers)),
-  Object.keys(getTableColumns(guestCoverageSeals)),
-];
-const joinValues = (row: JoinedRow) => {
-  const records = [row.build, row.member, row.seal];
-  return Object.fromEntries(
-    joinColumns.flatMap((columns, index) => {
-      const record = records[index];
-      const values = new Map(Object.entries(record ?? {}));
-      return columns.map((key) => [`${index}:${key}`, values.get(key) ?? null]);
-    }),
-  );
-};
-
-const transaction = Effect.fnUntraced(function* makeTransaction(rows: readonly JoinedRow[]) {
-  const calls: string[] = [];
-  const connection = testSqlConnection((statement) =>
-    Effect.sync(() => {
-      expect(statement).toMatch(
-        /^select .* from "assortment"\."guest_coverage_seals" inner join "assortment"\."guest_coverage_builds" .* left join "assortment"\."guest_coverage_members" /u,
-      );
-      calls.push('membership join');
-      return rows.map(joinValues);
-    }),
-  );
-  const database = yield* makeWithDefaults().pipe(
-    Effect.provide(scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provide(Reactivity.layer))),
-  );
-  const tx = yield* installOperationalScopeFromTransactionService({
-    ...principal,
-    ...storedScope,
-    correlationId: 'guest-coverage-verification',
-  }).pipe(
-    Effect.provideService(OperationalScopeTransaction, {
-      delete: database.delete.bind(database),
-      insert: database.insert.bind(database),
-      install: () => Effect.void,
-      scopedRoutineInvoker: () => ({
-        invoke: (routine, values) =>
-          Effect.sync(() => {
-            expect(routine).toMatchObject({ name: 'lock_decision_set_fence', schema: 'assortment' });
-            expect(values).toEqual([]);
-            calls.push('fence');
-          }).pipe(
-            Effect.andThen(
-              Schema.decodeUnknownEffect(Schema.Array(routine.resultSchema))([{ generation: stamps.policyEpoch }]),
-            ),
-            Effect.orDie,
-          ),
-      }),
-      select: database.select.bind(database),
-      update: database.update.bind(database),
-      verify: Effect.succeed(Option.some({ legal_entity_id: scope.legalEntityId, tenant_id: scope.tenantId })),
-    }),
-  );
-  return { calls, tx };
-});
-
-it.effect('verifies a matching member with one fence and one join on the same executor, without writes', () =>
+it.effect('verifies a matching member through one nonlocking owner routine statement and no SQL of its own', () =>
   Effect.gen(function* checkReadOnly() {
-    yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe(observed)));
-    const { calls, tx } = yield* transaction([{ build, member, seal }]);
+    yield* atObservation;
+    const { calls, tx } = yield* transaction((ids) => payloadFor(ids));
     const page = Schema.decodeUnknownSync(GuestCoverageVerifyRequestSchema)({
       ...slice,
       productRefs: [productRef],
@@ -338,63 +331,72 @@ it.effect('verifies a matching member with one fence and one join on the same ex
       snapshot: (presented, ids) => {
         expect(presented).toEqual(page.seal);
         expect(ids).toEqual([member.productRef]);
-        return readGuestCoverageVerificationSnapshot(tx, presented, ids);
+        return readGuestCoverageVerificationSnapshot(tx, presented, ids).pipe(Effect.orDie);
       },
     });
     expect(result.status).toBe('CURRENT');
-    expect(calls).toEqual(['fence', 'membership join']);
+    // Exactly one owner statement: no decision-set fence lock and no separate join.
+    expect(calls).toEqual([
+      {
+        routine: 'assortment.read_guest_coverage_verification',
+        values: [{ digest: sealWire.digest, productRefs: [member.productRef], setId: sealWire.setId }],
+      },
+    ]);
   }),
 );
 
-it.effect('preserves the seal and build for a null member and reports a missing seal separately', () =>
+it.effect('preserves the seal and build for a zero-member request and reports a missing seal separately', () =>
   Effect.gen(function* checkSnapshot() {
-    const empty = yield* transaction([{ build, member: null, seal }]);
-    const missing = yield* transaction([]);
-    expect((yield* readGuestCoverageVerificationSnapshot(empty.tx, request.seal, [])).joined).toEqual({
-      build,
+    const empty = yield* transaction((ids) => payloadFor(ids));
+    const missing = yield* transaction((ids) => payloadFor(ids, { sealed: false }));
+    expect((yield* readGuestCoverageVerificationSnapshot(empty.tx, request.seal, [])).joined).toMatchObject({
+      build: { buildId, storefrontApplicationId },
       members: [],
-      seal,
+      seal: { digest: sealWire.digest, setId: sealWire.setId },
     });
     expect((yield* readGuestCoverageVerificationSnapshot(missing.tx, request.seal, [])).joined).toBeUndefined();
   }),
 );
 
-it.effect('rejects 31 product IDs without issuing a membership query', () =>
+it.effect('treats a missing fence or a malformed owner answer as unavailable, never as zero', () =>
+  Effect.gen(function* checkUnavailable() {
+    for (const payload of [
+      (ids: readonly string[]) => payloadFor(ids, { generation: null }),
+      () => ({ generation: stamps.policyEpoch }),
+      (ids: readonly string[]) => ({ ...payloadFor(ids), sealed: { build, members: [member], seal: {} } }),
+    ]) {
+      const { tx } = yield* transaction(payload);
+      const failure = yield* Effect.flip(readGuestCoverageVerificationSnapshot(tx, request.seal, [member.productRef]));
+      expect(Schema.is(GuestCoverageSnapshotUnavailable)(failure)).toBe(true);
+    }
+  }),
+);
+
+it.effect('rejects 31 product IDs without invoking the owner routine', () =>
   Effect.gen(function* checkLimit() {
-    const { calls, tx } = yield* transaction([]);
+    const { calls, tx } = yield* transaction((ids) => payloadFor(ids));
     const ids = Array.from(
       { length: 31 },
       (_, index) => `${member.productRef.slice(0, -2)}${index.toString(16).padStart(2, '0')}`,
     );
-    const rejected = yield* readGuestCoverageVerificationSnapshot(tx, request.seal, ids).pipe(
-      Effect.as(false),
-      Effect.catchTag('GuestCoverageStoreUnavailable', () => Effect.succeed(true)),
-    );
-    expect(rejected).toBe(true);
-    expect(calls).not.toContain('membership join');
+    const failure = yield* Effect.flip(readGuestCoverageVerificationSnapshot(tx, request.seal, ids));
+    expect(Schema.is(GuestCoverageSnapshotUnavailable)(failure)).toBe(true);
+    expect(calls).toEqual([]);
   }),
 );
 
-it.effect('preserves the exact GuestCoverageStoreUnavailable failure returned by the snapshot', () =>
-  Effect.gen(function* checkSnapshotFailure() {
-    const { tx } = yield* transaction([]);
-    const failure = yield* Effect.flip(
-      guestCoverageRepositoryForTransaction({ ...tx, scope: { tenantId: scope.tenantId } }),
-    );
-    const received = yield* Effect.flip(
-      verifyGuestCoverage(request, scope, {
-        ...owners(),
-        snapshot: () => Effect.fail(failure),
-      }),
-    );
-    expect(received).toBe(failure);
+it.effect('answers STALE when Catalog says the sealed search basis moved', () =>
+  Effect.gen(function* checkSearchBasis() {
+    yield* atObservation;
+    const stale = owners(stamps.policyEpoch, context, stamps.classificationBasis, build, 'STALE');
+    expect(yield* verifyGuestCoverage(request, scope, stale)).toEqual({ status: 'STALE' });
   }),
 );
 
 it.effect('fails on unavailable admission but returns UNVERIFIABLE for denial without further reads', () =>
   Effect.gen(function* checkAdmission() {
     const unusedReads = {
-      classificationBasis: () => Effect.die('Unexpected classification after unsuccessful admission'),
+      classificationFence: () => Effect.die('Unexpected classification after unsuccessful admission'),
       snapshot: () => Effect.die('Unexpected snapshot after unsuccessful admission'),
     };
     const failure = yield* Effect.flip(

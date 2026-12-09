@@ -5,7 +5,7 @@ import type { CatalogSearchValue } from '@app/catalog-selection-contracts/catalo
 import { CoreSearchStructuredDocumentSchema } from '@app/core-runtime/search/structured/contracts';
 import { Effect, Match, Schema } from 'effect';
 
-import { FacetAttributeDefinitionRefSchema } from '../../shared/domain/facets.ts';
+import { FacetAttributeDefinitionRefSchema } from '@app/commerce-search-contracts/domain/facets';
 import { toCoreDecimal } from './decimal.ts';
 import {
   DiscoveryDescriptiveFacetKeySchema,

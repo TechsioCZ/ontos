@@ -1,4 +1,4 @@
-import { Effect, Layer, Option, Result, Schema } from 'effect';
+import { Context, Effect, Layer, Option, Result, Schema } from 'effect';
 
 import { CoreDatabase } from '../../db/client.ts';
 import { installOperationalScope } from '../../db/scoped-transaction.ts';
@@ -41,10 +41,10 @@ import type {
 } from '../projection.ts';
 import { coreSearchStaffEffectiveAuthorization } from '../foundation/contracts.ts';
 import type { CoreSearchStaffAuthorization, CoreSearchStaffPage } from '../foundation/contracts.ts';
-import { CoreSearchStaffCorpus } from '../foundation/staff-corpus-service.ts';
 import type { CoreSearchStaffCorpusService } from '../foundation/staff-corpus-service.ts';
 import { coreSearchStableJson, CoreSearchStructuredPageRequestSchema, CoreSearchStructuredStore } from './contracts.ts';
 import type {
+  CoreSearchStructuredScopeIdSchema,
   CoreSearchStructuredPageRequest,
   CoreSearchStructuredPageRequestInput,
   CoreSearchStructuredProfile,
@@ -58,7 +58,7 @@ import { readStructuredScope, resolveStructuredLexicon } from './persistence.ts'
 import type { CoreSearchStructuredEnvironment } from './persistence.ts';
 import { readStructuredPage } from './persistence-read.ts';
 import type { StructuredHitDocumentRow } from './persistence-read.ts';
-import { retireStructuredGenerations } from './persistence-write.ts';
+import { retireStaffEpochs, retireStructuredGenerations, staffRetirableScopes } from './persistence-write.ts';
 
 /*
  * The Postgres structured store: the read of the active generation and the bounded retirement of
@@ -423,23 +423,82 @@ export const makePostgresCoreSearchStaffCorpus = (
   return Object.freeze({ queryPage });
 };
 
+/* Staff epoch retirement ----------------------------------------------------------------------- */
+
+/** One bounded staff epoch retirement batch of one staff corpus scope of one tenant. */
+export interface CoreSearchStaffEpochRetireInput {
+  /** Ledger records the batch may delete, each with the entry and child rows of its epoch. */
+  readonly maxRows: number;
+  readonly scopeId: typeof CoreSearchStructuredScopeIdSchema.Type;
+  readonly tenantId: string;
+}
+
+/** What one batch did: the ledger records deleted, and whether the scope has no dead epoch left. */
+export interface CoreSearchStaffEpochRetireResult {
+  readonly deletedLedgerRows: number;
+  readonly done: boolean;
+}
+
 /**
- * Binds the staff corpus to the Core database. `StructuredMorphologyLexicons` and
- * `MorphologyDictionary` are taken when provided, when the layer is built.
+ * Core maintenance of staff corpus epochs under the tenant's shared-runtime authority. `retire`
+ * deletes, in its own bounded transaction, the ledger records (with their entries and child rows)
+ * of epochs that are neither serving nor building; serving and building epochs are never touched,
+ * so repeated batches until `done` drain a scope however a batch was interrupted. `pendingScopes`
+ * rediscovers, from the ledger itself, every staff scope of the tenant that still holds a dead
+ * epoch. The trigger (a durable wake after a flip or an abandoned begin) belongs to the shared
+ * maintenance owner; neither call ever runs inside an owner's business transaction.
  */
-export const makeCoreSearchStaffCorpusLive = (
-  deployment: Omit<CoreSearchStaffCorpusDeployment, 'dictionary' | 'lexicon'>,
-): Layer.Layer<CoreSearchStaffCorpus, never, CoreDatabase> =>
+export interface CoreSearchStaffEpochRetirementService {
+  readonly pendingScopes: (
+    tenantId: string,
+  ) => Effect.Effect<readonly (typeof CoreSearchStructuredScopeIdSchema.Type)[], CoreSearchProjectionUnavailableError>;
+  readonly retire: (
+    input: CoreSearchStaffEpochRetireInput,
+  ) => Effect.Effect<
+    CoreSearchStaffEpochRetireResult,
+    CoreSearchProjectionInvalid | CoreSearchProjectionUnavailableError
+  >;
+}
+
+export class CoreSearchStaffEpochRetirement extends Context.Service<
+  CoreSearchStaffEpochRetirement,
+  CoreSearchStaffEpochRetirementService
+>()('@app/core-runtime/search/structured/live/CoreSearchStaffEpochRetirement') {}
+
+/** The staff epoch retirement over one database (`CoreSearchStaffEpochRetirementService`). */
+export const makePostgresCoreSearchStaffEpochRetirement = (
+  database: CoreSearchPersistenceDatabase,
+): CoreSearchStaffEpochRetirementService => {
+  const { runOwnedTransaction } = coreSearchTransactionRunner(database);
+  const retire: CoreSearchStaffEpochRetirementService['retire'] = Effect.fn('CoreSearchStaffEpochRetirement.retire')(
+    function* retireStaffEpochBatch(input) {
+      const { maxRows, scopeId, tenantId } = input;
+      if (!Number.isInteger(maxRows) || maxRows < 1 || maxRows > STRUCTURED_MAX_RETIRE_ROWS) {
+        return yield* invalid('Core Search staff epoch retirement needs a row bound between 1 and 10000');
+      }
+      const deletedLedgerRows = yield* runOwnedTransaction((transaction) =>
+        installCoreSearchTenantScope(transaction, tenantId).pipe(
+          Effect.andThen(retireStaffEpochs(transaction, { scopeId, tenantId }, maxRows)),
+        ),
+      );
+      const result: CoreSearchStaffEpochRetireResult = { deletedLedgerRows, done: deletedLedgerRows < maxRows };
+      return result;
+    },
+  );
+  const pendingScopes: CoreSearchStaffEpochRetirementService['pendingScopes'] = (tenantId) =>
+    runOwnedTransaction((transaction) =>
+      installCoreSearchTenantScope(transaction, tenantId).pipe(
+        Effect.andThen(staffRetirableScopes(transaction, tenantId)),
+      ),
+    );
+  return Object.freeze({ pendingScopes, retire });
+};
+
+/** Binds the staff epoch retirement to the Core database. */
+export const CoreSearchStaffEpochRetirementLive: Layer.Layer<CoreSearchStaffEpochRetirement, never, CoreDatabase> =
   Layer.effect(
-    CoreSearchStaffCorpus,
-    Effect.gen(function* makeRegisteredCoreSearchStaffCorpus() {
-      const database = yield* CoreDatabase;
-      const lexicons = Option.getOrUndefined(yield* Effect.serviceOption(StructuredMorphologyLexicons));
-      const dictionary = Option.getOrUndefined(yield* Effect.serviceOption(MorphologyDictionary));
-      return makePostgresCoreSearchStaffCorpus(database, {
-        ...deployment,
-        dictionary,
-        lexicon: lexicons === undefined ? undefined : (identity) => lexicons.resolve(identity),
-      });
+    CoreSearchStaffEpochRetirement,
+    Effect.gen(function* makeCoreSearchStaffEpochRetirement() {
+      return makePostgresCoreSearchStaffEpochRetirement(yield* CoreDatabase);
     }),
   );

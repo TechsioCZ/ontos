@@ -7,6 +7,7 @@ import { SqlError, UnknownError } from 'effect/sql/SqlError';
 import { describe, expect, it } from 'effect-rstest';
 
 import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
+import { AccessDeclarationSchema } from '../../src/authorization/access-declaration.ts';
 import {
   searchStructuredCodes,
   searchStructuredEntries,
@@ -21,11 +22,19 @@ import {
   coreSearchDocumentOccurrences,
   CoreSearchStaffEntryWriteColumnsSchema,
   CoreSearchStaffEntryWriteSchema,
+  coreSearchStaffRegistrationFingerprint,
+  coreSearchStaffUnitKey,
   evaluateCoreSearchSegmentedQuery,
   joinCoreSearchSlots,
   joinCoreSearchVectorSegments,
 } from '../../src/search/foundation/contracts.ts';
-import type { CoreSearchStaffEntryWriteInput, CoreSearchVectorSegment } from '../../src/search/foundation/contracts.ts';
+import type {
+  CoreSearchStaffEntryWriteInput,
+  CoreSearchStaffUnitInput,
+  CoreSearchStaffUnitRegistration,
+  CoreSearchVectorSegment,
+} from '../../src/search/foundation/contracts.ts';
+import { ontosSearchCorpusDeployment } from '../../src/search/foundation/staff-corpus.ts';
 import { CoreSearchStaffNotProvisioned } from '../../src/search/foundation/staff-not-provisioned.ts';
 import type { CoreSearchStaffWriterService } from '../../src/search/foundation/staff-writer.ts';
 import { LexicalScopeSchema } from '../../src/search/lexical/contracts.ts';
@@ -71,7 +80,13 @@ import {
   makeCoreSearchStaffWriter,
   makeCoreSearchStaffWriters,
 } from '../../src/search/structured/persistence-write.ts';
-import { STRUCTURED_KEY_KIND_NUMBER, STRUCTURED_KEY_KIND_TERM } from '../../src/search/structured/sql/candidates.ts';
+import {
+  STRUCTURED_KEY_KIND_NUMBER,
+  STRUCTURED_KEY_KIND_TERM,
+  STRUCTURED_VECTOR_FULL,
+  STRUCTURED_VECTOR_MEMBER,
+  STRUCTURED_VECTOR_SHORT,
+} from '../../src/search/structured/sql/candidates.ts';
 import {
   STRUCTURED_RETIRE_TABLES,
   structuredRetireScopeStatement,
@@ -81,9 +96,6 @@ import {
 import {
   STRUCTURED_VALUES_MEMBER,
   STRUCTURED_VALUES_PRODUCT,
-  STRUCTURED_VECTOR_FULL,
-  STRUCTURED_VECTOR_MEMBER,
-  STRUCTURED_VECTOR_SHORT,
   structuredAllocateEntryOrdinalsStatement,
   structuredCodesInsertStatement,
   structuredDocumentRows,
@@ -331,6 +343,108 @@ describe('the builder returns the uncut logical document', () => {
   });
 });
 
+/** A distinct ten-letter word for `index`: the base-26 digits of the index after `q`. */
+const wideWord = (index: number): string =>
+  `q${Array.from({ length: 9 }, (_, digit) => LETTERS[Math.floor(index / 26 ** (8 - digit)) % 26] ?? '').join('')}`;
+const WIDE_WORDS_PER_MEMBER = 64;
+const memberWord = (member: number, index: number): string => wideWord(member * WIDE_WORDS_PER_MEMBER + index);
+const wideStructured: CoreSearchStructuredDocumentInput = {
+  codes: [],
+  facets: [],
+  fields: [{ role: TITLE, text: 'Souprava' }],
+  members: Array.from({ length: STRUCTURED_MAX_MEMBERS }, (_, member): MemberInput => ({
+    facets: [],
+    fields: [
+      {
+        role: TITLE,
+        text: Array.from({ length: WIDE_WORDS_PER_MEMBER }, (__, index) =>
+          wideWord(member * WIDE_WORDS_PER_MEMBER + index),
+        ).join(' '),
+      },
+    ],
+    key: memberKeyOf(member),
+    metrics: [],
+  })),
+  metrics: [],
+};
+
+describe('member weight markers beyond one vector', () => {
+  const wide = projectionDocument(wideStructured);
+  const wideLogical = Result.getOrThrow(
+    buildStructuredIndexDocument({
+      binding: publicBinding,
+      document: wide,
+      keyIds: new Map(),
+      lexicon: noLexicon.lexicon,
+    }),
+  );
+  const wideRows = Result.getOrThrow(
+    structuredDocumentRows({
+      document: wideLogical,
+      entryId,
+      entryOrdinal: 0,
+      numberKeyIds: new Map(),
+      profile,
+      structured: wide.structured ?? expect.fail('the wide document has structured content'),
+      termKeyIds: new Map(),
+    }),
+  );
+  const shortSegments = wideRows.textSegments
+    .filter(({ vectorKind }) => vectorKind === STRUCTURED_VECTOR_SHORT)
+    .map(({ basePosition, segmentOrdinal, vector }) => ({ base: basePosition, ordinal: segmentOrdinal, vector }));
+
+  it('splits 64,000 weighted markers at one synthetic position into byte-bounded groups apart from the windows', () => {
+    expect(wideLogical.short.size).toBeGreaterThan(STRUCTURED_MAX_MEMBERS * WIDE_WORDS_PER_MEMBER);
+    expect(wideRows.entry.segmented).toBe(true);
+    // Every physical vector fits PostgreSQL, and the groups join back to the logical short vector.
+    expect(wideRows.textSegments.every(({ vector }) => structuredVectorFits(vector))).toBe(true);
+    expect(joinCoreSearchVectorSegments(shortSegments)).toEqual(wideLogical.short);
+    const groups = shortSegments.filter(({ vector }) => [...vector.keys()].every((text) => text.startsWith('u:')));
+    expect(groups.length).toBeGreaterThan(1);
+    // A window holds only real document positions, never a member marker.
+    const windows = shortSegments.filter((segment) => !groups.includes(segment));
+    expect(windows.flatMap(({ vector }) => [...vector.keys()]).filter((text) => text.startsWith('u:'))).toEqual([]);
+    // The staff payload carries the same segments.
+    const staff = structuredStaffEntryJson({
+      columns: Schema.decodeSync(CoreSearchStaffEntryWriteColumnsSchema)({
+        listAccess: { recordKey: 'bundle-1', teamIds: [] },
+        unit: { moduleId: 'catalog', resourceType: 'catalog.product', writerModuleKey: 'catalog' },
+      }),
+      fingerprint: 'c'.repeat(64),
+      rows: wideRows,
+      scopeId: '43',
+      typoTerms: [],
+    });
+    expect(staff.segments).toHaveLength(wideRows.textSegments.length);
+  });
+
+  it('scores a member marker with its weight across the groups and never forms a phrase across members', () => {
+    const marker = (member: number, index: number, weights?: 'A' | 'AB'): TsQueryNode =>
+      weights === undefined
+        ? lexeme(`u:${memberWord(member, index)}`)
+        : { kind: 'lexeme', prefix: false, text: `u:${memberWord(member, index)}`, weights };
+    const last = STRUCTURED_MAX_MEMBERS - 1;
+    const queries: readonly TsQueryNode[] = [
+      marker(0, 0, 'A'),
+      marker(last, WIDE_WORDS_PER_MEMBER - 1, 'A'),
+      { items: [marker(0, 0), marker(last, 1)], kind: 'and' },
+      // Words of two members, and two adjacent words of one member, are no document phrase.
+      phrase(memberWord(0, WIDE_WORDS_PER_MEMBER - 1), memberWord(1, 0)),
+      phrase(memberWord(0, 0), memberWord(0, 1)),
+      { items: [marker(0, 0), marker(1, 0)], kind: 'phrase' },
+    ];
+    expect(queries.map((query) => evaluateCoreSearchSegmentedQuery(query, shortSegments))).toEqual(
+      queries.map((query) => evaluateTsQuery(query, wideLogical.short)),
+    );
+    expect(queries.map((query) => evaluateCoreSearchSegmentedQuery(query, shortSegments)).slice(0, 4)).toEqual([
+      true,
+      true,
+      true,
+      false,
+    ]);
+  });
+});
+
 describe('the physical rows of a 1,000-member / 4,000-code entry round-trip to the logical document', () => {
   it('stores both document vectors as segments that join back to the logical vectors', () => {
     expect(rows.entry.segmented).toBe(true);
@@ -502,13 +616,61 @@ describe('the physical rows of a 1,000-member / 4,000-code entry round-trip to t
       valuesSegmented: false,
     });
     expect(inline.members).toMatchObject([{ memberKey: null, ordinal: 0, segmented: false, valueIds: [] }]);
-    expect([inline.textSegments, inline.valueSegments, inline.codes, inline.occurrences]).toEqual([[], [], [], []]);
+    expect([inline.textSegments, inline.codes, inline.occurrences]).toEqual([[], [], []]);
+    // The one virtual path carries category k1: a uniform summary whose common value is level 3.
+    expect(inline.summaries).toEqual([
+      { entryId, key: CATEGORY, kind: 'terms', metric: null, state: 'uniform', valueCount: 1 },
+      { entryId, key: 'price', kind: 'metric', metric: null, state: 'uniform', valueCount: 0 },
+    ]);
+    expect(inline.valueSegments).toEqual([
+      {
+        entryId,
+        facetKey: CATEGORY,
+        firstSlot: 0,
+        keyIds: [3],
+        memberOrdinal: 0,
+        numValues: null,
+        valueKind: 2,
+        valueLevel: 3,
+      },
+    ]);
   });
 });
 
 /* The oracle indexes the same uncut document ------------------------------------------------ */
 
 const ORACLE_UNIT = { moduleId: 'catalog', resourceType: 'catalog.product', writerModuleKey: 'catalog' };
+/**
+ * An indexed registration of `unit` with company scope `legalEntityScope`: its title, label and
+ * body fields, listed under the unit's own LIST read with no field gate.
+ */
+const registrationOf = (
+  unit: CoreSearchStaffUnitInput,
+  legalEntityScope: 'forbidden' | 'optional' | 'required' = 'required',
+): CoreSearchStaffUnitRegistration => ({
+  declaration: {
+    dimensions: ['legal-entity'],
+    exactLookup: false,
+    fieldGrantsInexpressible: false,
+    legalEntityScope,
+    searchable: true,
+  },
+  fields: { body: [BODY], identifiers: [], secondary: [LABEL], title: TITLE },
+  listRead: {
+    accessDeclaration: Schema.decodeSync(AccessDeclarationSchema)({
+      key: `${unit.moduleId}.staff.list`,
+      kind: 'read',
+      modes: ['run'],
+      placement: { group: 'staff-write', level: 'basic' },
+      risk: 'routine',
+      selectors: [],
+    }),
+    accessFieldGroups: [],
+    fieldGates: [TITLE, LABEL, BODY].map((field) => ({ field, gates: [] })),
+    readKey: `${unit.moduleId}.staff.list`,
+  },
+  unit,
+});
 const corpusInput = {
   moduleId: 'ontos-search',
   projection: { projectionKey: 'ontos-search.staff', sliceKey: 'corpus-1', writerModuleKey: 'ontos-search' },
@@ -554,22 +716,14 @@ describe('the F0 oracle', () => {
         const store = yield* makeInMemoryCoreSearchStaffCorpus({
           binding: staffBinding,
           corpus: oracleCorpus,
-          units: [
-            {
-              declaration: {
-                dimensions: ['legal-entity'],
-                exactLookup: false,
-                fieldGrantsInexpressible: false,
-                legalEntityScope: 'required',
-                searchable: true,
-              },
-              unit: ORACLE_UNIT,
-            },
-          ],
+          units: [registrationOf(ORACLE_UNIT)],
         });
         const writer = store.writer(ORACLE_UNIT.writerModuleKey);
-        yield* writer.changeEpoch({ kind: 'begin', unit: ORACLE_UNIT }, oracleScope);
-        yield* writer.changeEpoch({ expectedEpoch: '0', kind: 'flip', nextEpoch: '1', unit: ORACLE_UNIT }, oracleScope);
+        const begun = yield* writer.changeEpoch({ kind: 'begin', unit: ORACLE_UNIT }, oracleScope);
+        yield* writer.changeEpoch(
+          { expectedEpoch: '0', kind: 'flip', nextEpoch: begun.buildingEpoch ?? '1', unit: ORACLE_UNIT },
+          oracleScope,
+        );
         const written = yield* writer.write(
           {
             columns: { legalEntityId, listAccess: { recordKey: 'bundle-1', teamIds: [] }, unit: ORACLE_UNIT },
@@ -589,6 +743,10 @@ describe('the F0 oracle', () => {
               hiddenWeightClasses: [],
               legalEntityIds: [legalEntityId],
               predicate: { groups: [] },
+              registrationFingerprint: coreSearchStaffRegistrationFingerprint(
+                registrationOf(ORACLE_UNIT),
+                staffBinding.fingerprint,
+              ),
               tenantWide: false,
               unit: ORACLE_UNIT,
             },
@@ -682,6 +840,9 @@ describe('the write statements', () => {
       'search_structured_members',
       'search_structured_text_segments',
       'search_structured_value_segments',
+      'search_structured_value_summaries',
+      'search_structured_keyed_set_segments',
+      'search_structured_keyed_sets',
       'search_structured_member_postings',
       'search_structured_typo_terms',
       'search_structured_keys',
@@ -692,7 +853,7 @@ describe('the write statements', () => {
     );
     const staff = render(structuredRetireStaffEpochsStatement(sqlScope, 500));
     expect(staff.sql).toBe(
-      'with removed as (delete from "core"."search_structured_staff_versions" t where t.tenant_id = $1::uuid and t.scope_id = $2::bigint and t.ctid = any(array(select v.ctid from "core"."search_structured_staff_versions" v join "core"."search_structured_units" u on u.tenant_id = v.tenant_id and u.scope_id = v.scope_id and u.unit_id = v.unit_id where v.tenant_id = $3::uuid and v.scope_id = $4::bigint and v.unit_epoch <> u.serving_epoch and v.unit_epoch is distinct from u.building_epoch limit $5::integer)) returning 1) select count(*)::integer as deleted from removed',
+      'with removed as (delete from "core"."search_structured_staff_versions" t where t.tenant_id = $1::uuid and t.scope_id = $2::bigint and t.ctid = any(array(select v.ctid from "core"."search_structured_units" u join "core"."search_structured_staff_versions" v on v.tenant_id = u.tenant_id and v.scope_id = u.scope_id and v.unit_id = u.unit_id and (v.unit_epoch < least(u.serving_epoch, coalesce(u.building_epoch, u.serving_epoch)) or (v.unit_epoch > least(u.serving_epoch, coalesce(u.building_epoch, u.serving_epoch)) and v.unit_epoch < greatest(u.serving_epoch, coalesce(u.building_epoch, u.serving_epoch))) or v.unit_epoch > greatest(u.serving_epoch, coalesce(u.building_epoch, u.serving_epoch))) where u.tenant_id = $3::uuid and u.scope_id = $4::bigint limit $5::integer)) returning 1) select count(*)::integer as deleted from removed',
     );
     expect(staff.params).toEqual([...SCOPE_PARAMS, ...SCOPE_PARAMS, 500]);
   });
@@ -723,6 +884,12 @@ const companyScope: OperationalScope = Object.freeze({
 });
 const PARTY = 'party.registry';
 const partyUnit = { moduleId: PARTY, resourceType: 'party.registry.party', writerModuleKey: PARTY };
+const partyRegistration = registrationOf(partyUnit);
+/** The registration fingerprint the party writer is deployed with under the staff profile. */
+const partyRegistrationFingerprint = coreSearchStaffRegistrationFingerprint(
+  partyRegistration,
+  staffBinding.fingerprint,
+);
 const STAFF_SCOPE_ID = '17';
 const staffScopeId = Schema.decodeSync(CoreSearchStructuredScopeIdSchema)(STAFF_SCOPE_ID);
 const upsert: CoreSearchStaffEntryWriteInput = {
@@ -801,12 +968,28 @@ const routineCalls = (statements: readonly Statement[], routine: string): readon
 const touchesStaff = (statements: readonly Statement[]): boolean =>
   statements.some(({ sql }) => sql.includes('search_structured'));
 
+/** The registration fingerprints a writer is deployed with, by unit key, under the profile of `binding`. */
+const deployedFingerprints = (
+  registrations: readonly CoreSearchStaffUnitRegistration[],
+  binding: CoreSearchStructuredBinding,
+): ReadonlyMap<string, string> =>
+  new Map(
+    registrations.map((registration) => [
+      coreSearchStaffUnitKey(registration.unit),
+      coreSearchStaffRegistrationFingerprint(registration, binding.fingerprint),
+    ]),
+  );
+
 /** Runs `body` with a staff writer of the bound deployment on a scripted owner transaction. */
 const withWriter = <A, E>(
   statements: Statement[],
   script: Script,
   body: (writer: CoreSearchStaffWriterService) => Effect.Effect<A, E>,
-  options: { readonly binding?: CoreSearchStructuredBinding; readonly writerModuleKey?: string } = {},
+  options: {
+    readonly binding?: CoreSearchStructuredBinding;
+    readonly registrations?: readonly CoreSearchStaffUnitRegistration[];
+    readonly writerModuleKey?: string;
+  } = {},
 ) =>
   Effect.gen(function* withScriptedWriter() {
     const database = yield* makeTestDatabase(scripted(statements, script));
@@ -816,9 +999,11 @@ const withWriter = <A, E>(
           transaction,
           script.legalEntityId === undefined ? scope : companyScope,
         );
+        const binding = options.binding ?? staffBinding;
         const writer = yield* makeCoreSearchStaffWriter({
-          binding: options.binding ?? staffBinding,
+          binding,
           executor,
+          registrationFingerprints: deployedFingerprints(options.registrations ?? [partyRegistration], binding),
           scopeId: staffScopeId,
           writerModuleKey: options.writerModuleKey ?? PARTY,
         });
@@ -841,7 +1026,10 @@ const withWriters = <A, E>(
           transaction,
           script.legalEntityId === undefined ? scope : companyScope,
         );
-        const writers = yield* makeCoreSearchStaffWriters(PARTY);
+        const writers = yield* makeCoreSearchStaffWriters({
+          registrations: [partyRegistration, registrationOf(ORACLE_UNIT)],
+          writerModuleKey: PARTY,
+        });
         const writer = yield* writers.forTransaction(executor);
         return yield* body(writer);
       }),
@@ -921,12 +1109,14 @@ describe('the staff writer', () => {
         false,
       );
       const prepares = routineCalls(statements, STAFF_PREPARE);
+      // Every call names the deployed registration and the company the write attributes the resource to.
       expect(prepares.map(({ params }) => params.slice(1))).toEqual([
         [
           STAFF_SCOPE_ID,
           PARTY,
           partyUnit.resourceType,
           PARTY,
+          partyRegistrationFingerprint,
           staffBinding.fingerprint,
           null,
           'party-1',
@@ -939,6 +1129,7 @@ describe('the staff writer', () => {
           PARTY,
           partyUnit.resourceType,
           PARTY,
+          partyRegistrationFingerprint,
           staffBinding.fingerprint,
           null,
           'party-1',
@@ -951,14 +1142,29 @@ describe('the staff writer', () => {
       expect(writes).toHaveLength(2);
       // The revocation names no entry: the routine deletes the live one in the owner's commit.
       expect(writes.map(({ params }) => params.at(-1) === null)).toEqual([false, true]);
-      expect(writes[1]?.params.slice(1, 8)).toEqual([
-        STAFF_SCOPE_ID,
-        PARTY,
-        partyUnit.resourceType,
-        PARTY,
-        null,
-        'party-1',
-        '2',
+      expect(writes.map(({ params }) => params.slice(1, 10))).toEqual([
+        [
+          STAFF_SCOPE_ID,
+          PARTY,
+          partyUnit.resourceType,
+          PARTY,
+          partyRegistrationFingerprint,
+          null,
+          'party-1',
+          '1',
+          legalEntityId,
+        ],
+        [
+          STAFF_SCOPE_ID,
+          PARTY,
+          partyUnit.resourceType,
+          PARTY,
+          partyRegistrationFingerprint,
+          null,
+          'party-1',
+          '2',
+          null,
+        ],
       ]);
       // The preflight comes first: nothing is allocated or written before it judged the write.
       const first = (routine: string) => statements.findIndex(({ sql }) => sql.includes(routine));
@@ -1006,6 +1212,29 @@ describe('the staff writer', () => {
         ]),
       );
       expect([...onTenantWide, ...onCompany].every(Schema.is(CoreSearchProjectionInvalid))).toBe(true);
+      expect(touchesStaff(statements)).toBe(false);
+    }),
+  );
+
+  it.effect('refuses a unit the writer is deployed without a registration of, with zero calls', () =>
+    Effect.gen(function* undeployedRegistration() {
+      const statements: Statement[] = [];
+      const failures = yield* withWriter(
+        statements,
+        {},
+        (writer) =>
+          Effect.all([
+            Effect.flip(writer.write(upsert, scope)),
+            Effect.flip(writer.write(tombstone, scope)),
+            Effect.flip(writer.changeEpoch({ kind: 'begin', unit: partyUnit }, scope)),
+          ]),
+        { registrations: [] },
+      );
+      expect(failures.map((failure) => Schema.is(CoreSearchStaffNotProvisioned)(failure) && failure.unit)).toEqual([
+        partyUnit,
+        partyUnit,
+        partyUnit,
+      ]);
       expect(touchesStaff(statements)).toBe(false);
     }),
   );
@@ -1067,9 +1296,18 @@ describe('the staff writer', () => {
       ]);
       // A row that is not the routine's decoded `bigint` columns, or no positive building epoch, is no epoch state.
       expect(states.slice(3).map(Schema.is(CoreSearchProjectionUnavailable))).toEqual([true, true]);
-      expect(routineCalls(statements, STAFF_EPOCH).map(({ params }) => params.slice(1, 2))).toEqual(
-        Array.from({ length: 5 }, () => [STAFF_SCOPE_ID]),
-      );
+      expect(routineCalls(statements, STAFF_EPOCH).map(({ params }) => params.slice(1, 7))).toEqual([
+        [STAFF_SCOPE_ID, PARTY, partyUnit.resourceType, PARTY, partyRegistrationFingerprint, 'begin'],
+        [STAFF_SCOPE_ID, PARTY, partyUnit.resourceType, PARTY, partyRegistrationFingerprint, 'flip'],
+        ...Array.from({ length: 3 }, () => [
+          STAFF_SCOPE_ID,
+          PARTY,
+          partyUnit.resourceType,
+          PARTY,
+          partyRegistrationFingerprint,
+          'begin',
+        ]),
+      ]);
     }),
   );
 
@@ -1086,8 +1324,10 @@ describe('the staff writer', () => {
           reason: 'Core Search staff corpus has not provisioned this unit',
         }),
       );
-      expect(routineCalls(statements, STAFF_SCOPE).map(({ params }) => params.slice(0, 2))).toEqual([
-        [tenantId, PARTY],
+      // The scope of the corpus generation under the profile: never another generation's scope.
+      const deployment = yield* ontosSearchCorpusDeployment(tenantId);
+      expect(routineCalls(statements, STAFF_SCOPE).map(({ params }) => params)).toEqual([
+        [tenantId, PARTY, deployment.generationKey, deployment.binding.fingerprint],
       ]);
       expect(routineCalls(statements, STAFF_PREPARE)).toEqual([]);
       // The writer's unit is not provisioned in its scope: the routine's refusal is the typed one.
@@ -1118,7 +1358,7 @@ describe('the staff writer', () => {
       expect(results).toEqual({ applied: true });
       expect(routineCalls(statements, STAFF_PREPARE).map(({ params }) => params.at(-1))).toEqual([null]);
       const [write] = routineCalls(statements, STAFF_WRITE);
-      expect(write?.params.at(-1)).toMatchObject({ value: { legal_entity_id: null } });
+      expect(write?.params.at(-2)).toBeNull();
     }),
   );
 
@@ -1158,13 +1398,12 @@ describe('the staff writer', () => {
       fingerprint: 'f'.repeat(64),
       rows: staffRows,
       scopeId: STAFF_SCOPE_ID,
-      typoTerms: [{ deleteKeys: [-9_223_372_036_854_775_808n, 12n], term: 'novak' }],
+      typoTerms: ['novak'],
     });
     expect(json).toMatchObject({
       amount: { currency: 'CZK', minor: '1250' },
       assigned: { id: principalId, kind: 'Principal' },
       entrusted: null,
-      legal_entity_id: legalEntityId,
       lex_full: "'h|t:jan':1A 'h|t:novak':2A",
       member_count: 1,
       occurrences: [{ field_role: TITLE, field_slot: 0, position_from: 0, position_to: 1, target_kind: 'field' }],
@@ -1172,7 +1411,8 @@ describe('the staff writer', () => {
       segmented: false,
       source_revision: null,
       structured_fingerprint: 'f'.repeat(64),
-      typo_terms: [{ delete_keys: ['-9223372036854775808', '12'], term: 'novak' }],
+      // Bare terms: the routine derives the delete keys of the scope on the trusted side.
+      typo_terms: [{ term: 'novak' }],
       values_segmented: false,
     });
   });

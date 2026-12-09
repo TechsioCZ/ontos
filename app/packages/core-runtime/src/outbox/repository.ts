@@ -23,6 +23,8 @@ import {
   lockApplicationCompositionAuthority,
 } from '../modules/application-composition-authority.ts';
 import type { AnyOutboxWorkerRegistration, OutboxWorkerRetryPolicy } from './definition.ts';
+import { OutboxWake } from './wake.ts';
+import type { OutboxWakeService } from './wake.ts';
 import { retryBackoffMs } from './definition.ts';
 import { PersistenceFailure } from '../database/persistence-failure.ts';
 import { OutboxClaimLostError, sanitizeOutboxErrorMessage } from './errors.ts';
@@ -473,8 +475,14 @@ export const makeOutboxRepository = (
           const availableAt =
             wakeAt ??
             (status === 'dead' ? now : addMilliseconds(now, retryBackoffMs(claim.retryPolicy, claim.attemptNumber)));
+          // A wake requested during the claim (see OutboxWake) leaves the due time after the claim instant; the
+          // deferral keeps whichever is earlier so a notice that landed after the owner's last read still wins.
+          const dueAt =
+            wakeAt === undefined
+              ? availableAt
+              : sql`case when ${outboxDeliveries.availableAt} > ${outboxDeliveries.claimedAt} then least(${outboxDeliveries.availableAt}, ${availableAt.toISOString()}::timestamptz) else ${availableAt.toISOString()}::timestamptz end`;
           const settlement = {
-            availableAt,
+            availableAt: dueAt,
             claimedAt: null,
             claimedBy: null,
             claimExpiresAt: null,
@@ -563,11 +571,75 @@ export const makeOutboxRepository = (
         Effect.mapError(compositionAuthorityOrPersistenceError),
       ),
 });
+/** A claimed delivery's due time is later than its claim instant only when a wake was requested during the claim. */
+const afterClaim = sql`${outboxDeliveries.claimedAt} + interval '1 millisecond'`;
+
+export const makeOutboxWake = (executor: CoreDbExecutor): OutboxWakeService => ({
+  advance: ({ consumerModuleKey, payloadEquals, producerModuleKey, tenantId, topic, wakeAt, workerKey }) =>
+    executor
+      .transaction(
+        Effect.fn('OutboxWake.advance')(function* advanceEffect(transaction: CoreTransaction) {
+          const wake = wakeAt.toISOString();
+          // The payload is the owner's contract; Core only compares named top-level text members.
+          const payloadMatch = sql.join(
+            Object.entries(payloadEquals).map(
+              ([member, value]) => sql`${outboxMessages.payloadJson} ->> ${member} = ${value}`,
+            ),
+            sql` and `,
+          );
+          const updated = yield* transaction
+            .update(outboxDeliveries)
+            .set({
+              availableAt: sql`case
+                when ${outboxDeliveries.status} = 'pending' then least(${outboxDeliveries.availableAt}, ${wake}::timestamptz)
+                when ${outboxDeliveries.availableAt} > ${outboxDeliveries.claimedAt}
+                  then least(${outboxDeliveries.availableAt}, greatest(${wake}::timestamptz, ${afterClaim}))
+                else greatest(${wake}::timestamptz, ${afterClaim})
+              end`,
+            })
+            .where(
+              and(
+                eq(outboxDeliveries.workerKey, workerKey),
+                eq(outboxDeliveries.consumerModuleKey, consumerModuleKey),
+                inArray(outboxDeliveries.status, ['pending', 'processing']),
+                sql`${outboxDeliveries.outboxMessageId} in (
+                  select ${outboxMessages.outboxMessageId} from ${outboxMessages}
+                  where ${outboxMessages.tenantId} = ${tenantId}
+                    and ${outboxMessages.producerModuleKey} = ${producerModuleKey}
+                    and ${outboxMessages.topic} = ${topic}
+                    and ${payloadMatch}
+                )`,
+                sql`case
+                  when ${outboxDeliveries.status} = 'pending' then ${outboxDeliveries.availableAt} > ${wake}::timestamptz
+                  when ${outboxDeliveries.availableAt} > ${outboxDeliveries.claimedAt}
+                    then ${outboxDeliveries.availableAt} > greatest(${wake}::timestamptz, ${afterClaim})
+                  else true
+                end`,
+              ),
+            )
+            .returning({ deliveryId: outboxDeliveries.outboxDeliveryId });
+          return updated.length;
+        }),
+      )
+      .pipe(
+        Effect.catchDefect((defect) => (isSqlError(defect) ? Effect.fail(defect) : Effect.die(defect))),
+        Effect.mapError((cause) => new PersistenceFailure({ cause, reason: 'The Outbox wake could not be recorded' })),
+      ),
+});
+
 export const OutboxRepositoryLive = Layer.effect(
   OutboxRepository,
   Effect.gen(function* makeOutboxRepositoryService() {
     const database = yield* CoreDatabase;
     const crypto = yield* SecureRandom.SecureRandom;
     return makeOutboxRepository(database.executor, crypto);
+  }),
+);
+
+export const OutboxWakeLive = Layer.effect(
+  OutboxWake,
+  Effect.gen(function* makeOutboxWakeService() {
+    const database = yield* CoreDatabase;
+    return makeOutboxWake(database.executor);
   }),
 );

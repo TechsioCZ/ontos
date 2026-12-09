@@ -503,46 +503,6 @@ const evaluateSimplified = (node: TsQueryNode, vector: LexemeVector): boolean =>
 export const evaluateTsQuery = (node: TsQueryNode, vector: LexemeVector): boolean =>
   evaluateSimplified(simplifyTsQuery(node), vector);
 
-/** Every lexeme a simplified node can only hold with: lexemes, kept items of exclusions, phrase operands. */
-const requiredLexemes = (node: TsQueryNode, found: Map<string, TsQueryLexemeNode>, seen: Set<TsQueryNode>): void => {
-  if (seen.has(node)) {
-    return;
-  }
-  seen.add(node);
-  if (node.kind === KIND_LEXEME || node.kind === KIND_EXCEPT) {
-    const { prefix, text } = node.kind === KIND_LEXEME ? node : node.item;
-    found.set(`${prefix ? PREFIX_MODIFIER : ''}${text}`, { kind: KIND_LEXEME, prefix, text });
-    return;
-  }
-  for (const item of ITEMS_KEY in node ? node.items : []) {
-    requiredLexemes(item, found, seen);
-  }
-};
-
-/**
- * A necessary condition of `node` that a single lexeme decides: the `or` of every lexeme the
- * query can only hold with (each lexeme, the kept item of each exclusion, each phrase operand),
- * without weight restriction. Every vector, and every set of vector segments of one logical
- * vector, that satisfies `node` holds one of them in some segment, so a lookup of this query is a
- * candidate superset where the operators of `node` cannot be decided on one physical vector.
- * `false` for a query that never holds; `undefined` for one that holds on every vector, which has
- * no narrower superset.
- */
-export const anyRequiredLexemeOfTsQuery = (node: TsQueryNode): TsQueryNode | undefined => {
-  const simplified = simplifyTsQuery(node);
-  if (simplified.kind === KIND_TRUE) {
-    return undefined;
-  }
-  const found = new Map<string, TsQueryLexemeNode>();
-  requiredLexemes(simplified, found, new Set());
-  const lexemes = [...found.values()];
-  const [only] = lexemes;
-  if (only === undefined) {
-    return FALSE_NODE;
-  }
-  return lexemes.length === 1 ? only : { items: lexemes, kind: KIND_OR };
-};
-
 /** The lexeme texts of queries, once each: exact operands and prefix operands. */
 export interface TsQueryOperandTexts {
   readonly exact: readonly string[];

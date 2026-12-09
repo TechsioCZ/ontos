@@ -15,7 +15,9 @@ import type {
  * one writer module key that no caller can put in a payload; it refuses with
  * `CoreSearchProjectionInvalid` every write, tombstone, `begin` and `flip` whose
  * `unit.writerModuleKey` differs from the bound key, and with `CoreSearchStaffNotProvisioned`
- * every one for a unit the corpus has not provisioned (the provisioned set is the admitted set).
+ * every one for a unit the corpus has not provisioned under the registration fingerprint the writer
+ * was deployed with (the provisioned set is the admitted set; the fingerprint is compared on the
+ * locked unit before anything is read or written).
  * An upsert whose legal entity presence contradicts its unit's company scope
  * (`coreSearchStaffLegalEntityFits`) is `CoreSearchProjectionInvalid`. The legal entity is the
  * scope's, never the payload's authority: under a company-scoped scope an upsert must name the

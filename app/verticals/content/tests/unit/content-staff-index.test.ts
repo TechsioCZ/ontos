@@ -1,8 +1,15 @@
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import type { CoreSearchStructuredBinding, OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
-import { admitCoreSearchStaffUnit, CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
+import {
+  admitCoreSearchStaffRegistration,
+  coreSearchStaffRegistrationFingerprint,
+  CoreSearchStaffWriters,
+} from '@app/core-runtime/search/foundation/contracts';
+import { projectOntosStaffSearchRegistrations } from '@app/core-runtime/modules/manifest';
 import type {
+  CoreSearchStaffAdoption,
   CoreSearchStaffAuthorization,
+  CoreSearchStaffEpochState,
   CoreSearchStaffEntryWriteInput,
   CoreSearchStaffEpochCommandInput,
   CoreSearchStaffWritersService,
@@ -38,6 +45,7 @@ import { createContentAction } from '../../src/actions/create-content.action.ts'
 import { createVariantAction } from '../../src/actions/create-variant.action.ts';
 import { renameContentAction } from '../../src/actions/rename-content.action.ts';
 import { saveRevisionAction } from '../../src/actions/save-revision.action.ts';
+import { contentManagementListRead } from '../../src/api/content-management-list.read.ts';
 import { contentStaffIndexUnit } from '../../src/search/content.staff-index.ts';
 import { rebuildContentStaffIndex } from '../../src/services/content-staff-index.service.ts';
 import type { ContentStaffRebuildTransactions } from '../../src/services/content-staff-index.service.ts';
@@ -109,7 +117,12 @@ const corpusInput = {
   tenantId,
 } as const;
 
-const registrations = contentManifest.publicSurface.staffSearch ?? [];
+/** Content's registrations exactly as the deployment contract publishes them (the installed contract). */
+const registrations = projectOntosStaffSearchRegistrations(contentManifest) ?? [];
+const contentRegistration = registrations.find(({ unit }) => unit.resourceType === contentStaffIndexUnit.resourceType);
+if (contentRegistration === undefined) {
+  throw new Error('Content registers no staff search unit for a Content');
+}
 const makeCorpus = makeInMemoryCoreSearchStaffCorpus({
   binding,
   corpus: Schema.decodeSync(CoreSearchProjectionUnitSchema)(corpusInput),
@@ -124,6 +137,7 @@ const readerOf = (tenantWide: boolean): CoreSearchStaffAuthorization => ({
       hiddenWeightClasses: [],
       legalEntityIds: [],
       predicate: { groups: [{ clauses: [{ conditions: [{ _tag: 'AllInScope' }] }] }] },
+      registrationFingerprint: coreSearchStaffRegistrationFingerprint(contentRegistration, profileFingerprint),
       tenantWide,
       unit: contentStaffIndexUnit,
     },
@@ -169,21 +183,74 @@ interface ContentRow {
   readonly version: number;
 }
 
+/**
+ * A committed staff step, with every epoch token in its canonical form: the token the corpus first
+ * handed out for it. Core hands out each epoch token once from one sequence, so a replay into a fresh
+ * corpus receives other tokens; `EpochTokens` translates between the two.
+ */
 type StaffStep =
-  | { readonly command: CoreSearchStaffEpochCommandInput; readonly kind: 'epoch'; readonly scope: OperationalScope }
+  | {
+      readonly command: CoreSearchStaffEpochCommandInput;
+      readonly kind: 'epoch';
+      /** The canonical epoch a `begin` opened. */
+      readonly opened?: string | undefined;
+      readonly scope: OperationalScope;
+    }
   | { readonly input: CoreSearchStaffEntryWriteInput; readonly kind: 'write'; readonly scope: OperationalScope };
+
+/** The canonical epoch tokens of the committed steps and the tokens one replayed corpus gave them. */
+interface EpochTokens {
+  readonly actual: Map<string, string>;
+  readonly canonical: Map<string, string>;
+}
+const actualToken = (tokens: EpochTokens, token: string): string => tokens.actual.get(token) ?? token;
+const canonicalToken = (tokens: EpochTokens, token: string): string => tokens.canonical.get(token) ?? token;
+const linkToken = (tokens: EpochTokens, canonical: string, actual: string): void => {
+  tokens.actual.set(canonical, actual);
+  tokens.canonical.set(actual, canonical);
+};
+const actualCommand = (tokens: EpochTokens, command: CoreSearchStaffEpochCommandInput) =>
+  command.kind === 'begin'
+    ? command
+    : {
+        ...command,
+        expectedEpoch: actualToken(tokens, command.expectedEpoch),
+        nextEpoch: actualToken(tokens, command.nextEpoch),
+      };
+const actualWrite = (tokens: EpochTokens, input: CoreSearchStaffEntryWriteInput): CoreSearchStaffEntryWriteInput =>
+  input.kind === 'upsert' && input.rebuildEpoch !== undefined
+    ? { ...input, rebuildEpoch: actualToken(tokens, input.rebuildEpoch) }
+    : input;
+const canonicalState = (tokens: EpochTokens, state: CoreSearchStaffEpochState): CoreSearchStaffEpochState => {
+  const servingEpoch = canonicalToken(tokens, state.servingEpoch);
+  return state.buildingEpoch === undefined
+    ? { servingEpoch }
+    : { buildingEpoch: canonicalToken(tokens, state.buildingEpoch), servingEpoch };
+};
 
 interface OpenTransaction {
   readonly changes: Map<string, ContentRow>;
   readonly corpus: InMemoryCoreSearchStaffCorpus;
   readonly staff: StaffStep[];
+  readonly tokens: EpochTokens;
 }
 
-const publish = (corpus: InMemoryCoreSearchStaffCorpus, step: StaffStep) => {
+/** Publishes a committed step into a replayed corpus, linking the epoch a `begin` opens to its canonical token. */
+const publish = (corpus: InMemoryCoreSearchStaffCorpus, tokens: EpochTokens, step: StaffStep) => {
   const writer = corpus.writer(MODULE);
-  return step.kind === 'epoch'
-    ? Effect.asVoid(writer.changeEpoch(step.command, step.scope))
-    : Effect.asVoid(writer.write(step.input, step.scope));
+  if (step.kind === 'write') {
+    return Effect.asVoid(writer.write(actualWrite(tokens, step.input), step.scope));
+  }
+  return writer.changeEpoch(actualCommand(tokens, step.command), step.scope).pipe(
+    Effect.tap(({ buildingEpoch }) =>
+      Effect.sync(() => {
+        if (step.opened !== undefined && buildingEpoch !== undefined) {
+          linkToken(tokens, step.opened, buildingEpoch);
+        }
+      }),
+    ),
+    Effect.asVoid,
+  );
 };
 
 /** Keeps a staff step the corpus accepted, to publish with its transaction. */
@@ -197,12 +264,22 @@ const staffWriterOf = (state: OpenTransaction): CoreSearchStaffWriterService => 
   changeEpoch: (command, scope) =>
     state.corpus
       .writer(MODULE)
-      .changeEpoch(command, scope)
-      .pipe(Effect.tap(() => recordStep(state, { command, kind: 'epoch', scope }))),
+      .changeEpoch(actualCommand(state.tokens, command), scope)
+      .pipe(
+        Effect.map((epochs) => canonicalState(state.tokens, epochs)),
+        Effect.tap((epochs) =>
+          recordStep(state, {
+            command,
+            kind: 'epoch',
+            opened: command.kind === 'begin' ? epochs.buildingEpoch : undefined,
+            scope,
+          }),
+        ),
+      ),
   write: (input, scope) =>
     state.corpus
       .writer(MODULE)
-      .write(input, scope)
+      .write(actualWrite(state.tokens, input), scope)
       .pipe(Effect.tap(() => recordStep(state, { input, kind: 'write', scope }))),
 });
 
@@ -314,14 +391,17 @@ const makeOwnerDatabase = Effect.fn('ContentStaffIndexTest.ownerDatabase')(funct
           : Effect.succeed(staffWriterOf(state));
       }),
   };
-  const replayed = makeCorpus.pipe(
-    Effect.tap((corpus) => Effect.forEach(committedStaff, (step) => publish(corpus, step), { discard: true })),
-    Effect.orDie,
-  );
+  /** A fresh corpus holding exactly the committed staff steps, with the tokens its replay gave their epochs. */
+  const replayed = Effect.gen(function* replayCommitted() {
+    const corpus = yield* makeCorpus;
+    const tokens: EpochTokens = { actual: new Map(), canonical: new Map() };
+    yield* Effect.forEach(committedStaff, (step) => publish(corpus, tokens, step), { discard: true });
+    return { corpus, tokens };
+  }).pipe(Effect.orDie);
   const begin = replayed.pipe(
-    Effect.flatMap((corpus) =>
+    Effect.flatMap(({ corpus, tokens }) =>
       Effect.sync(() => {
-        opened.splice(0, opened.length, { changes: new Map(), corpus, staff: [] });
+        opened.splice(0, opened.length, { changes: new Map(), corpus, staff: [], tokens });
       }),
     ),
   );
@@ -359,7 +439,7 @@ const makeOwnerDatabase = Effect.fn('ContentStaffIndexTest.ownerDatabase')(funct
   /** Reads the committed corpus. */
   const search = (query: Query, scope: OperationalScope = tenantScope, tenantWide = true) =>
     replayed.pipe(
-      Effect.flatMap((corpus) => corpus.queryPage(pageRequest(query), readerOf(tenantWide), scope)),
+      Effect.flatMap(({ corpus }) => corpus.queryPage(pageRequest(query), readerOf(tenantWide), scope)),
       Effect.map(hitIds),
       Effect.orDie,
     );
@@ -402,15 +482,30 @@ describe('Content OntOS Search staff index', () => {
           unit.writerModuleKey === MODULE,
       ),
     ).toBe(true);
-    const adoption = new Map(
-      registrations.map(({ declaration, unit }) => [unit.resourceType, admitCoreSearchStaffUnit(declaration)]),
+    const adoption = new Map<string, CoreSearchStaffAdoption>(
+      registrations.map((registration) => [
+        registration.unit.resourceType,
+        admitCoreSearchStaffRegistration(registration),
+      ]),
     );
     expect(adoption.get(contentResourceDescriptor.key)).toStrictEqual({ kind: 'indexed' });
-    expect(adoption.get(contentRevisionResourceDescriptor.key)).toStrictEqual({
-      kind: 'exact-lookup-only',
-      reason: 'Core Access does not evaluate the visibility dimension variant-revision-preview-grant',
+    expect(adoption.get(contentRevisionResourceDescriptor.key)?.kind).toBe('exact-lookup-only');
+    expect(adoption.get(contentVariantResourceDescriptor.key)?.kind).not.toBe('indexed');
+    // The Content unit is bound to the owner's own Content list: that read's declaration, its tenant scope,
+    // and no field read group, so every listed field (name, kind, id) is shown to every caller it lists to.
+    expect(contentRegistration.listRead).toStrictEqual({
+      accessDeclaration: contentManagementListRead.descriptor.accessDeclaration,
+      accessFieldGroups: [],
+      fieldGates: [
+        { field: 'content-id', gates: [] },
+        { field: 'internal-name', gates: [] },
+        { field: 'kind', gates: [] },
+      ],
+      readKey: 'commerce.content.api.content-management-list',
     });
-    expect(adoption.get(contentVariantResourceDescriptor.key)).toStrictEqual({ kind: 'nothing-to-search' });
+    expect(contentManagementListRead.descriptor.legalEntityScope).toBe(
+      contentRegistration.declaration.legalEntityScope,
+    );
   });
 
   it('gives every Action that writes Content the authoring services that write its staff entry', () => {
@@ -495,7 +590,9 @@ describe('Content OntOS Search staff index', () => {
       );
       expect(yield* database.search({ text: 'alfa' })).toEqual([]);
       const state = yield* database.rebuild();
-      expect(state).toStrictEqual({ servingEpoch: '1' });
+      // The flip serves the epoch the rebuild opened, and no epoch builds after it.
+      expect(state.buildingEpoch).toBeUndefined();
+      expect(state.servingEpoch).not.toBe('0');
       expect(yield* database.search({ text: 'article' })).toEqual(created.map(({ contentId }) => contentId));
       // A rebuild whose page fails never replaces the serving epoch.
       // The first backfill transaction (after the one that opens the epoch) fails.

@@ -3,7 +3,6 @@
 import type { OperationalScope } from '@app/core-runtime/operations/context';
 import type { CoreSearchStaffEntryWriteInput } from '@app/core-runtime/search/foundation/contracts';
 import { CoreSearchStaffWriter } from '@app/core-runtime/search/foundation/staff-writer';
-import type { CoreSearchFactSource } from '@app/core-runtime/search/structured/contracts';
 import { Effect } from 'effect';
 
 /** The staff search unit `party.registry.party`; Core admits only `party.registry` to write its entries. */
@@ -33,16 +32,6 @@ export interface PartyStaffIndexValue {
 }
 
 /**
- * One occurrence of a repeated value: the value with the owner's grants, the owner's revision of
- * this occurrence (else the record's version) and its owner identity (`locus`, opaque to Core).
- * Two occurrences with equal values stay two occurrences with their own evidence.
- */
-export interface PartyStaffIndexOccurrence extends PartyStaffIndexValue {
-  readonly locus?: string | undefined;
-  readonly revision?: string | undefined;
-}
-
-/**
  * One `party.registry.party` record as the staff corpus indexes it, written in the business transaction
  * that changes the record, so a revoked or reassigned record leaves the corpus in the same commit.
  * `listAccess` is exactly the list-access projection the owner's own list decides the record on.
@@ -51,23 +40,8 @@ export interface PartyStaffIndexOccurrence extends PartyStaffIndexValue {
  */
 export interface PartyStaffIndexEntry {
   readonly fields: {
-    /**
-     * Repeated secondary text (weight class B) with the owner's grants: each value is its own logical
-     * value in the owner's order, never joined with another; absent, empty or an empty value is no value.
-     */
-    readonly aliasName?: readonly PartyStaffIndexOccurrence[] | undefined;
     /** Title text (weight class A) with the owner's grants; never the hit title by itself. */
-    readonly displayName: PartyStaffIndexValue;
-    /**
-     * Repeated body text (weight class C) with the owner's grants: each value is its own logical
-     * value in the owner's order, never joined with another; absent, empty or an empty value is no value.
-     */
-    readonly officialIdentifier?: readonly PartyStaffIndexOccurrence[] | undefined;
-    /**
-     * Repeated body text (weight class C) with the owner's grants: each value is its own logical
-     * value in the owner's order, never joined with another; absent, empty or an empty value is no value.
-     */
-    readonly publicContact?: readonly PartyStaffIndexOccurrence[] | undefined;
+    readonly title: PartyStaffIndexValue;
   };
   readonly legalEntityId?: string | undefined;
   readonly listAccess: {
@@ -91,49 +65,19 @@ const staffIndexField = <Key extends keyof PartyStaffIndexEntry['fields']>(
   key: Key,
 ): PartyStaffIndexEntry['fields'][Key] | undefined => (Object.hasOwn(fields, key) ? fields[key] : undefined);
 
-/** The values of one field: none when absent, the one value of a field, or each value of a repeated field. */
-const staffIndexValues = (
-  text: PartyStaffIndexValue | readonly PartyStaffIndexOccurrence[] | undefined,
-): readonly PartyStaffIndexOccurrence[] => {
-  if (text === undefined) {
-    return [];
-  }
-  return 'grants' in text ? [text] : text;
-};
-
-/** The fact source of one indexed occurrence: its own revision and owner identity when it carries them. */
-const staffIndexSource = (
-  fact: string,
-  occurrence: PartyStaffIndexOccurrence,
-  version: string,
-): CoreSearchFactSource => {
-  const source = {
-    fact,
-    grants: { display: occurrence.grants.display, match: true },
-    revision: occurrence.revision ?? version,
-  };
-  return occurrence.locus === undefined ? source : { ...source, locus: occurrence.locus };
-};
-
 /**
- * Text values of one role: each value of a field of the record with its fact source, one
- * occurrence per value in the owner's order. A value the owner denies MATCH or an empty one is not
- * indexed; an indexed value keeps its DISPLAY grant, its own revision and its owner identity.
+ * Text values of one role: each a field of the record with its fact source. A value the owner
+ * denies MATCH or an empty one is not indexed; an indexed value keeps its DISPLAY grant.
  */
 const staffIndexTexts = (
   role: string,
-  values: readonly (readonly [
-    fact: string,
-    text: PartyStaffIndexValue | readonly PartyStaffIndexOccurrence[] | undefined,
-  ])[],
-  version: string,
+  values: readonly (readonly [fact: string, text: PartyStaffIndexValue | undefined])[],
+  revision: string,
 ): StaffIndexStructured['fields'] =>
   values.flatMap(([fact, text]) =>
-    staffIndexValues(text).flatMap((occurrence) =>
-      occurrence.value === '' || !occurrence.grants.match
-        ? []
-        : [{ role, source: staffIndexSource(fact, occurrence, version), text: occurrence.value }],
-    ),
+    text === undefined || text.value === '' || !text.grants.match
+      ? []
+      : [{ role, source: { fact, grants: { display: text.grants.display, match: true }, revision }, text: text.value }],
   );
 
 /**
@@ -157,18 +101,7 @@ const partyStaffIndexUpsert = (entry: PartyStaffIndexEntry) => {
       structured: {
         codes,
         facets: [],
-        fields: [
-          ...staffIndexTexts('title', [['display-name', staffIndexField(fields, 'displayName')]], version),
-          ...staffIndexTexts('secondary', [['alias-name', staffIndexField(fields, 'aliasName')]], version),
-          ...staffIndexTexts(
-            'body',
-            [
-              ['official-identifier', staffIndexField(fields, 'officialIdentifier')],
-              ['public-contact', staffIndexField(fields, 'publicContact')],
-            ],
-            version,
-          ),
-        ],
+        fields: [...staffIndexTexts('title', [['title', staffIndexField(fields, 'title')]], version)],
         members: [],
         metrics: [],
       },

@@ -1,7 +1,10 @@
 import type { AccessDeclaration, AccessFieldGroup, InstalledModuleCatalog, LegalEntityScope } from '@app/core-runtime';
 import { LIST_ACCESS_DIMENSIONS, ListAccessDimensionSchema } from '@app/core-runtime/access/enforcement';
 import type { ListAccessDimension } from '@app/core-runtime/access/enforcement';
-import { admitCoreSearchStaffUnit, coreSearchStaffUnitKey } from '@app/core-runtime/search/foundation/contracts';
+import {
+  admitCoreSearchStaffRegistration,
+  coreSearchStaffUnitKey,
+} from '@app/core-runtime/search/foundation/contracts';
 import type { CoreSearchStaffUnitInput } from '@app/core-runtime/search/foundation/contracts';
 import { compareCoreSearchText, coreSearchStableJson } from '@app/core-runtime/search/structured/contracts';
 import type { CoreSearchWeightClass } from '@app/core-runtime/search/structured/contracts';
@@ -23,6 +26,12 @@ import { Schema } from 'effect';
  * whole weight classes it maps to. Field gates the corpus cannot represent that way (fields of one
  * role gated differently, or a gated identifier, which no hidden class can hide) make the unit
  * exact-lookup only when the owner serves an exact lookup, otherwise blocked.
+ *
+ * This is the installed catalog's classification, never a caller's coverage: a discovery reports a
+ * unit to a caller only when its module is readable in the tenant and the caller's own list access
+ * establishes visibility of its records. A report therefore keeps the owner's own module list read
+ * (`visibility`) when the registration binds one; a unit without it has no authority anyone could be
+ * shown a report under, and is never reported.
  */
 
 type InstalledContract = InstalledModuleCatalog['contracts'][number];
@@ -61,6 +70,8 @@ export interface OntosSearchIndexedUnit {
   readonly moduleId: string;
   /** The row dimensions the unit's entries project: the declared ones Core Access evaluates. */
   readonly projectedDimensions: readonly ListAccessDimension[];
+  /** The owner registration the unit is indexed under; its fingerprint binds every decision taken for it. */
+  readonly registration: OntosSearchStaffRegistration;
   readonly unit: CoreSearchStaffUnitInput;
   readonly unitKey: string;
 }
@@ -71,6 +82,13 @@ const NOTHING_TO_SEARCH = 'nothing-to-search';
 export const ONTOS_SEARCH_ADOPTION_STATES = [BLOCKED, EXACT_LOOKUP_ONLY, NOTHING_TO_SEARCH] as const;
 export type OntosSearchAdoptionState = (typeof ONTOS_SEARCH_ADOPTION_STATES)[number];
 
+/** The owner's own list read of a unit: what a caller's visibility of the unit's records is asked under. */
+export interface OntosSearchVisibility {
+  readonly accessDeclaration: AccessDeclaration;
+  readonly legalEntityScope: LegalEntityScope;
+  readonly projectedDimensions: readonly ListAccessDimension[];
+}
+
 /** A module or unit that discovery does not search, with the declared or decided reason. */
 export interface OntosSearchAdoptionReport {
   readonly moduleId: string;
@@ -78,12 +96,12 @@ export interface OntosSearchAdoptionReport {
   /** Absent when the whole module is reported. */
   readonly resourceType?: string;
   readonly state: OntosSearchAdoptionState;
+  /** The owner's module list read of the unit; absent when no authority could establish anyone's visibility. */
+  readonly visibility?: OntosSearchVisibility;
 }
 
 export interface OntosSearchAdoption {
   readonly indexed: readonly OntosSearchIndexedUnit[];
-  /** True when an installed module or unit with something to search is not indexed. */
-  readonly partial: boolean;
   readonly reports: readonly OntosSearchAdoptionReport[];
 }
 
@@ -176,13 +194,48 @@ type UnitAdoption =
 
 const report = (value: OntosSearchAdoptionReport): UnitAdoption => ({ kind: 'report', report: value });
 
-/** Exact lookup only when the owner serves an exact lookup of the resource; otherwise blocked. */
-const exactOrBlocked = (moduleId: string, registration: OntosSearchStaffRegistration, reason: string): UnitAdoption => {
-  const { resourceType } = registration.unit;
-  return registration.declaration.exactLookup
-    ? report({ moduleId, reason, resourceType, state: EXACT_LOOKUP_ONLY })
-    : report(blocked(moduleId, reason, resourceType));
+/** The row dimensions a unit's entries project: the declared ones Core Access evaluates. */
+const projectedDimensionsOf = (registration: OntosSearchStaffRegistration): readonly ListAccessDimension[] =>
+  LIST_ACCESS_DIMENSIONS.filter((dimension) =>
+    registration.declaration.dimensions.some((declared) => isListDimension(declared) && declared === dimension),
+  );
+
+/** A bound list read is a read declaration of the module itself. */
+const isModuleListRead = (moduleId: string, listRead: ListReadBinding): boolean =>
+  listRead.accessDeclaration.kind === 'read' && listRead.accessDeclaration.key.startsWith(`${moduleId}.`);
+
+/** The owner's own module list read the registration binds, or none when it binds no such read. */
+const visibilityOf = (
+  moduleId: string,
+  registration: OntosSearchStaffRegistration,
+): OntosSearchVisibility | undefined => {
+  const { listRead } = registration;
+  return listRead === undefined || !isModuleListRead(moduleId, listRead)
+    ? undefined
+    : {
+        accessDeclaration: listRead.accessDeclaration,
+        legalEntityScope: registration.declaration.legalEntityScope,
+        projectedDimensions: projectedDimensionsOf(registration),
+      };
 };
+
+/** A unit report that keeps the owner's list read, when the registration binds one, to establish visibility. */
+const unitReport = (
+  moduleId: string,
+  registration: OntosSearchStaffRegistration,
+  value: Omit<OntosSearchAdoptionReport, 'moduleId' | 'resourceType' | 'visibility'>,
+): UnitAdoption => {
+  const visibility = visibilityOf(moduleId, registration);
+  const base = { ...value, moduleId, resourceType: registration.unit.resourceType };
+  return report(visibility === undefined ? base : { ...base, visibility });
+};
+
+/** Exact lookup only when the owner serves an exact lookup of the resource; otherwise blocked. */
+const exactOrBlocked = (moduleId: string, registration: OntosSearchStaffRegistration, reason: string): UnitAdoption =>
+  unitReport(moduleId, registration, {
+    reason,
+    state: registration.declaration.exactLookup ? EXACT_LOOKUP_ONLY : BLOCKED,
+  });
 
 /** The adoption of one registration of a module, decided on the owner's declaration and its bound list read. */
 const adoptUnit = (
@@ -202,28 +255,27 @@ const adoptUnit = (
   if (repeated) {
     return report(blocked(moduleId, REPEATED_UNIT, resourceType));
   }
-  const admission = admitCoreSearchStaffUnit(declaration);
+  // Core's one admission decision of the registration, the one its provisioning takes as well.
+  const admission = admitCoreSearchStaffRegistration(registration);
   if (admission.kind === NOTHING_TO_SEARCH) {
-    return declaration.exactLookup
-      ? report({ moduleId, reason: EXACT_READ_ONLY, resourceType, state: EXACT_LOOKUP_ONLY })
-      : report({ moduleId, resourceType, state: NOTHING_TO_SEARCH });
+    return unitReport(
+      moduleId,
+      registration,
+      declaration.exactLookup ? { reason: EXACT_READ_ONLY, state: EXACT_LOOKUP_ONLY } : { state: NOTHING_TO_SEARCH },
+    );
   }
   if (admission.kind === EXACT_LOOKUP_ONLY || admission.kind === BLOCKED) {
-    return report(
-      admission.kind === BLOCKED
-        ? blocked(moduleId, admission.reason, resourceType)
-        : { moduleId, reason: admission.reason, resourceType, state: EXACT_LOOKUP_ONLY },
-    );
+    return unitReport(moduleId, registration, { reason: admission.reason, state: admission.kind });
   }
   if (listRead === undefined) {
     return exactOrBlocked(moduleId, registration, NO_LIST_READ);
   }
-  if (listRead.accessDeclaration.kind !== 'read' || !listRead.accessDeclaration.key.startsWith(`${moduleId}.`)) {
+  if (!isModuleListRead(moduleId, listRead)) {
     return report(blocked(moduleId, FOREIGN_LIST_READ, resourceType));
   }
   const fieldGates = fieldGatesOf(registration, listRead);
   if (fieldGates.kind === 'refused') {
-    return report(blocked(moduleId, fieldGates.reason, resourceType));
+    return unitReport(moduleId, registration, { reason: fieldGates.reason, state: BLOCKED });
   }
   if (fieldGates.kind === 'inexpressible') {
     return exactOrBlocked(moduleId, registration, INEXPRESSIBLE_FIELD_GATES);
@@ -236,9 +288,8 @@ const adoptUnit = (
         legalEntityScope: declaration.legalEntityScope,
       },
       moduleId,
-      projectedDimensions: LIST_ACCESS_DIMENSIONS.filter((dimension) =>
-        declaration.dimensions.some((declared) => isListDimension(declared) && declared === dimension),
-      ),
+      projectedDimensions: projectedDimensionsOf(registration),
+      registration,
       unit,
       unitKey: coreSearchStaffUnitKey(unit),
     },
@@ -283,9 +334,9 @@ const reportOrder = (left: OntosSearchAdoptionReport, right: OntosSearchAdoption
   compareCoreSearchText(left.reason ?? '', right.reason ?? '');
 
 /**
- * The adoption of every installed module of the catalog, in module and resource type order. The
- * registry is partial whenever something an owner could search is not indexed (blocked or exact
- * lookup only); nothing to search does not make it partial.
+ * The adoption of every installed module of the catalog, in module and resource type order: its
+ * indexed units and the classification of everything else. Whether a report concerns a caller, and
+ * whether it makes an answer partial, is decided per discovery (`discovery.ts`), never release-wide.
  */
 export const ontosSearchAdoption = (catalog: Pick<InstalledModuleCatalog, 'contracts'>): OntosSearchAdoption => {
   const adoptions = catalog.contracts.flatMap(adoptModule);
@@ -295,9 +346,5 @@ export const ontosSearchAdoption = (catalog: Pick<InstalledModuleCatalog, 'contr
   const reports = adoptions
     .flatMap((adoption) => (adoption.kind === 'report' ? [adoption.report] : []))
     .toSorted(reportOrder);
-  return {
-    indexed,
-    partial: reports.some(({ state }) => state !== NOTHING_TO_SEARCH),
-    reports,
-  };
+  return { indexed, reports };
 };

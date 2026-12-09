@@ -10,7 +10,6 @@ import {
 } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
-import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
 import { partyRegistryBackendRegistration } from '../../vertical.runtime-declaration.ts';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
@@ -31,11 +30,11 @@ import { addPartyOfficialIdentifierAction } from '../../src/actions/add-party-of
 import { partyOfficialIdentifierHistoryRead } from '../../src/api/party-official-identifier-history.read.ts';
 import { makePartyDatabase } from '../../src/db/client.ts';
 import { partyOfficialIdentifiers } from '../../src/db/schema.ts';
-import { partyStaffIndexUnit } from '../../src/search/party.staff-index.ts';
 import {
   makePartyReconciliationGateway,
   preparePartyReconciliationNative,
 } from '../support/party-reconciliation-native.fixture.ts';
+import { partyRegistryStaffWritersLive } from '../../api/party-registry-production-layers.ts';
 
 const nativeServices = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
@@ -226,9 +225,7 @@ it.layer(nativeServices, { excludeTestServices: true })('original ICO input upgr
         legalEntityId: fixture.legalEntityId,
       });
       // Party-changing Actions write the Party's OntOS Search staff entry in their transaction.
-      const context = yield* Layer.build(
-        Layer.merge(fixture.layer, CoreSearchStaffWritersLive(partyStaffIndexUnit.writerModuleKey)),
-      );
+      const context = yield* Layer.build(Layer.merge(fixture.layer, partyRegistryStaffWritersLive));
       const readRuntime = yield* ReadRuntime.pipe(Effect.provideContext(context));
       const partyRef = makePartyRef(fixture.tenantId, partyId);
       const history = () =>

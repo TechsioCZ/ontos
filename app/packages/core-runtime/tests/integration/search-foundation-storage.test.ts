@@ -10,6 +10,8 @@ import { loadDatabaseIdentityConnections } from '../../src/db/config.ts';
 import { coreRelations } from '../../src/db/schema.ts';
 import { coreSearchDocumentOccurrences, segmentCoreSearchFacetValues } from '../../src/search/foundation/contracts.ts';
 import type { CoreSearchStructuredDocument } from '../../src/search/structured/contracts.ts';
+import { normalizeLexicalText } from '../../src/search/lexical/text.ts';
+import { typoIndexKeys, typoQueryKeys } from '../../src/search/structured/typo.ts';
 import { registerTestGatewayScopeGrant } from '../../src/testing/gateway-scope-grant.ts';
 import { makeTestDatabaseFromClient, makeTestPgClient, makeTestPgSession } from '../support/database.ts';
 
@@ -38,6 +40,13 @@ const entityB = uid(12);
 const entityOfTenantB = uid(13);
 const principalA = uid(21);
 const fingerprintHex = 'a'.repeat(64);
+/** The registration fingerprint every fixture unit is provisioned under unless a case names another. */
+const registrationHex = 'c'.repeat(64);
+/**
+ * Fixture epochs are written directly (1, 2, 5, 6); the epoch sequence starts above them, as it
+ * would after those epochs had been allocated.
+ */
+const FIRST_ALLOCATED_EPOCH = 1000;
 
 const PARTY_MODULE = 'party.registry';
 const ASSORTMENT_MODULE = 'commerce.assortment';
@@ -56,8 +65,9 @@ const assortmentUnit: UnitRef = {
 };
 const sharedUnit: UnitRef = { module: SHARED_MODULE, resourceType: 'catalog.product', writer: SHARED_MODULE };
 
-/** One unit of one scope of one tenant: what a routine call names. */
+/** One unit of one scope of one tenant under the registration its writer was deployed with: what a routine call names. */
 interface Target {
+  readonly registration: string;
   readonly scopeId: string;
   readonly tenantId: string;
   readonly unit: UnitRef;
@@ -82,17 +92,28 @@ const ROW_SECURITY_TABLES = [
 ] as const;
 const FORCED_TABLES: ReadonlySet<string> = new Set(['search_structured_member_postings', 'search_structured_scopes']);
 const RUNTIME_LOGINS = ['assortment_runtime', 'ontos_runtime', 'party_registry_runtime', 'party_registry_worker'];
+/**
+ * The logins that execute the staff routines (`STRUCTURED_SEARCH_STAFF_ROUTINES` of the identity
+ * manifest): the shared runtime and the Party and Assortment request logins. The Party worker holds
+ * no staff write path.
+ */
+const STAFF_WRITER_LOGINS: ReadonlySet<string> = new Set([
+  'assortment_runtime',
+  'ontos_runtime',
+  'party_registry_runtime',
+]);
 const STAFF_ROUTINES = [
-  'core.search_structured_staff_scope(uuid, text, text)',
-  'core.search_structured_staff_change_epoch(uuid, bigint, text, text, text, text, bigint, bigint)',
-  'core.search_structured_staff_keys(uuid, bigint, text, text, text, jsonb)',
-  'core.search_structured_staff_prepare(uuid, bigint, text, text, text, text, bigint, text, bigint, text, uuid)',
-  'core.search_structured_staff_write(uuid, bigint, text, text, text, bigint, text, bigint, jsonb)',
+  'core.search_structured_staff_scope(uuid, text, text, text)',
+  'core.search_structured_staff_change_epoch(uuid, bigint, text, text, text, text, text, bigint, bigint)',
+  'core.search_structured_staff_keys(uuid, bigint, text, text, text, text, jsonb)',
+  'core.search_structured_staff_prepare(uuid, bigint, text, text, text, text, text, bigint, text, bigint, text, uuid)',
+  'core.search_structured_staff_write(uuid, bigint, text, text, text, text, bigint, text, bigint, uuid, jsonb)',
 ] as const;
 /** The routines only the staff routines call, as the table owner. */
 const INTERNAL_STAFF_ROUTINES = [
   'core.search_structured_staff_admit(uuid, text)',
-  'core.search_structured_staff_judge(uuid, bigint, text, text, text, text, bigint, text, bigint, text, uuid)',
+  'core.search_structured_staff_judge(uuid, bigint, text, text, text, text, text, bigint, text, bigint, text, uuid)',
+  'core.search_structured_typo_index_keys(bigint, text)',
 ] as const;
 
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
@@ -214,6 +235,7 @@ const makeStaffStorage = Effect.gen(function* staffStorage() {
          ('${entityOfTenantB}', '${tenantB}', 'C s.r.o.', 'CZ', '10000003', 'active')`,
       `insert into core.principals (principal_id, tenant_id, kind, display_name, status)
          values ('${principalA}', '${tenantA}', 'human', 'Operator', 'active')`,
+      `select setval('core.search_structured_staff_epoch_seq', ${FIRST_ALLOCATED_EPOCH}, false)`,
     ],
     (statement) => admin.unsafe(statement),
     { concurrency: 1, discard: true },
@@ -237,14 +259,15 @@ const makeStaffStorage = Effect.gen(function* staffStorage() {
 
 /* Fixtures ------------------------------------------------------------------------------------- */
 
-/** A fresh scope of its own generation, so every case starts from empty rows. */
+/** A fresh scope of its own generation (a random one unless named), so every case starts from empty rows. */
 const createScope = Effect.fn('SearchFoundationStorageTest.createScope')(function* createScope(
   tenantId: string,
   corpusKind: 'public' | 'staff',
+  generationKey?: string,
 ) {
   const { admin } = yield* StaffStorage;
   const crypto = yield* SecureRandom.SecureRandom;
-  const generation = yield* crypto.uuidV4();
+  const generation = generationKey ?? (yield* crypto.uuidV4());
   const [row] = yield* admin.unsafe<{ scopeId: string }>(
     `insert into core.search_structured_scopes
        (tenant_id, source_module_key, source_resource_type, writer_module_key, projection_key, slice_key,
@@ -257,8 +280,8 @@ const createScope = Effect.fn('SearchFoundationStorageTest.createScope')(functio
 });
 
 /**
- * Registers a unit with the given epochs and company scope (`required` unless named), as Core's
- * provisioning and earlier rebuilds left it.
+ * Registers a unit with the given epochs, company scope (`required` unless named) and registration,
+ * in the generation and profile of its scope, as Core's provisioning and earlier rebuilds left it.
  */
 const registerUnit = Effect.fn('SearchFoundationStorageTest.registerUnit')(function* registerUnit(
   tenantId: string,
@@ -267,13 +290,15 @@ const registerUnit = Effect.fn('SearchFoundationStorageTest.registerUnit')(funct
   servingEpoch: string,
   buildingEpoch: string | null,
   legalEntityScope: 'forbidden' | 'optional' | 'required' = 'required',
+  registration = registrationHex,
 ) {
   const { admin } = yield* StaffStorage;
   yield* admin.unsafe(
     `insert into core.search_structured_units
        (tenant_id, scope_id, source_module_key, source_resource_type, writer_module_key, serving_epoch, building_epoch,
-        profile_fingerprint, legal_entity_scope)
-     values ($1, $2::bigint, $3, $4, $5, $6::bigint, $7::bigint, $8, $9)`,
+        profile_fingerprint, generation_key, registration_fingerprint, legal_entity_scope)
+     select $1, s.scope_id, $3, $4, $5, $6::bigint, $7::bigint, s.profile_fingerprint, s.generation_key, $8, $9
+       from core.search_structured_scopes as s where s.scope_id = $2::bigint`,
     [
       tenantId,
       scopeId,
@@ -282,11 +307,11 @@ const registerUnit = Effect.fn('SearchFoundationStorageTest.registerUnit')(funct
       unit.writer,
       servingEpoch,
       buildingEpoch,
-      fingerprintHex,
+      registration,
       legalEntityScope,
     ],
   );
-  return { scopeId, tenantId, unit } satisfies Target;
+  return { registration, scopeId, tenantId, unit } satisfies Target;
 });
 
 const staffTarget = (tenantId: string, unit: UnitRef, servingEpoch: string, buildingEpoch: string | null) =>
@@ -465,14 +490,17 @@ const entryOf = (input: EntryInput) => {
     team_ids: [],
     title_key: input.titleKey ?? 'staff',
     title_sort: input.titleKey ?? 'Staff',
-    typo_terms: (input.typoTerms ?? []).map((term) => ({ delete_keys: [term.length], term })),
+    typo_terms: (input.typoTerms ?? []).map((term) => ({ term })),
     value_segments: input.valueSegments ?? [],
     values_segmented: input.valuesSegmented ?? false,
   };
 };
 
 interface WriteInput {
+  /** The built entry of an upsert; its `legal_entity_id` is the write's owner unless `legalEntityId` names one. */
   readonly entry?: ReturnType<typeof entryOf>;
+  /** The owner a tombstone names, or an upsert's owner instead of its entry's; the tenant (null) when absent. */
+  readonly legalEntityId?: string | null;
   readonly rebuildEpoch?: string;
   readonly resourceId: string;
   readonly version: string;
@@ -488,29 +516,50 @@ const writeStaff = Effect.fn('SearchFoundationStorageTest.writeStaff')(function*
   target: Target,
   input: WriteInput,
 ) {
-  const encodedEntry = input.entry === undefined ? null : yield* encodeJson(input.entry);
+  const owner = input.entry?.legal_entity_id ?? null;
   const [row] = yield* client.unsafe<WriteResult>(
     `select applied, revision::text as revision
-       from core.search_structured_staff_write($1::uuid, $2::bigint, $3, $4, $5, $6::bigint, $7, $8::bigint, $9::jsonb)`,
+       from core.search_structured_staff_write($1::uuid, $2::bigint, $3, $4, $5, $6, $7::bigint, $8, $9::bigint,
+         $10::uuid, $11::jsonb)`,
     [
       target.tenantId,
       target.scopeId,
       target.unit.module,
       target.unit.resourceType,
       target.unit.writer,
+      target.registration,
       input.rebuildEpoch ?? null,
       input.resourceId,
       input.version,
-      encodedEntry,
+      input.legalEntityId === undefined ? owner : input.legalEntityId,
+      input.entry === undefined ? null : yield* encodeJson(input.entry),
     ],
   );
   return row;
 });
 
+/** One call of the write routine with a raw `p_entry` document, to prove what the routine refuses. */
+const writeRawStaff = (client: PgClient.PgClient, target: Target, resourceId: string, document: string | null) =>
+  client.unsafe<WriteResult>(
+    `select applied, revision::text as revision
+       from core.search_structured_staff_write($1::uuid, $2::bigint, $3, $4, $5, $6, null, $7, 1, $8::uuid, $9::jsonb)`,
+    [
+      target.tenantId,
+      target.scopeId,
+      target.unit.module,
+      target.unit.resourceType,
+      target.unit.writer,
+      target.registration,
+      resourceId,
+      entityA,
+      document,
+    ],
+  );
+
 interface PrepareInput {
   /** The logical fingerprint of an upsert; absent for a tombstone. */
   readonly fingerprint?: string;
-  /** The legal entity of the upsert's entry; absent for a tombstone. */
+  /** The owner of the resource, for an upsert and a tombstone alike; absent for the tenant. */
   readonly legalEntityId?: string;
   /** The writer's expected index profile; the scope's own when absent. */
   readonly profile?: string | null;
@@ -524,14 +573,15 @@ const prepareStaff = (client: PgClient.PgClient, target: Target, input: PrepareI
   client
     .unsafe<{ takesWrite: boolean }>(
       `select takes_write as "takesWrite"
-         from core.search_structured_staff_prepare($1::uuid, $2::bigint, $3, $4, $5, $6, $7::bigint, $8, $9::bigint, $10,
-           $11::uuid)`,
+         from core.search_structured_staff_prepare($1::uuid, $2::bigint, $3, $4, $5, $6, $7, $8::bigint, $9, $10::bigint,
+           $11, $12::uuid)`,
       [
         target.tenantId,
         target.scopeId,
         target.unit.module,
         target.unit.resourceType,
         target.unit.writer,
+        target.registration,
         input.profile === undefined ? fingerprintHex : input.profile,
         input.rebuildEpoch ?? null,
         input.resourceId,
@@ -556,13 +606,15 @@ const changeEpoch = (
   client
     .unsafe<EpochState>(
       `select serving_epoch::text as "servingEpoch", building_epoch::text as "buildingEpoch"
-         from core.search_structured_staff_change_epoch($1::uuid, $2::bigint, $3, $4, $5, $6, $7::bigint, $8::bigint)`,
+         from core.search_structured_staff_change_epoch($1::uuid, $2::bigint, $3, $4, $5, $6, $7, $8::bigint,
+           $9::bigint)`,
       [
         target.tenantId,
         target.scopeId,
         target.unit.module,
         target.unit.resourceType,
         target.unit.writer,
+        target.registration,
         command,
         epoch,
         expectedEpoch,
@@ -589,7 +641,7 @@ const staffKeys = Effect.fn('SearchFoundationStorageTest.staffKeys')(function* s
 ) {
   const rows = yield* client.unsafe<{ keyId: number }>(
     `select key_id as "keyId"
-       from core.search_structured_staff_keys($1::uuid, $2::bigint, $3, $4, $5, $6::jsonb)
+       from core.search_structured_staff_keys($1::uuid, $2::bigint, $3, $4, $5, $6, $7::jsonb)
       order by key_ordinal`,
     [
       target.tenantId,
@@ -597,6 +649,7 @@ const staffKeys = Effect.fn('SearchFoundationStorageTest.staffKeys')(function* s
       target.unit.module,
       target.unit.resourceType,
       target.unit.writer,
+      target.registration,
       yield* encodeJson(keys),
     ],
   );
@@ -685,6 +738,51 @@ const ledgerOf = (scopeId: string, resourceId: string) =>
     );
   });
 
+interface OwnerRow {
+  readonly legalEntityId: string | null;
+  readonly live: boolean;
+  readonly unitEpoch: string;
+  readonly version: string;
+}
+/** The owner every epoch's ledger row keeps for a resource, upsert or tombstone. */
+const ownersOf = (scopeId: string, resourceId: string) =>
+  Effect.gen(function* ownersOfEffect() {
+    const { admin } = yield* StaffStorage;
+    return yield* admin.unsafe<OwnerRow>(
+      `select unit_epoch::text as "unitEpoch", version::text as version, live, legal_entity_id::text as "legalEntityId"
+         from core.search_structured_staff_versions
+        where scope_id = $1::bigint and resource_id = $2
+        order by unit_epoch`,
+      [scopeId, resourceId],
+    );
+  });
+
+/** The scopes `core.search_structured_staff_scope` resolves for the shared writer in one generation of the fixture profile. */
+const staffScopes = (client: PgClient.PgClient, generationKey: string | null) =>
+  client
+    .unsafe<{ scopeId: string }>(
+      'select scope_id::text as "scopeId" from core.search_structured_staff_scope($1::uuid, $2, $3, $4)',
+      [tenantA, SHARED_MODULE, generationKey, fingerprintHex],
+    )
+    .pipe(Effect.map((rows) => rows.map(({ scopeId }) => scopeId)));
+
+/** The staff typo keys Core derives for `term` in `scopeId`, in ascending order, as decimal text. */
+const derivedTypoKeys = (scopeId: string, term: string) =>
+  Effect.gen(function* derivedTypoKeysEffect() {
+    const { admin } = yield* StaffStorage;
+    const [row] = yield* admin.unsafe<{ keys: readonly string[] }>(
+      'select core.search_structured_typo_index_keys($1::bigint, $2)::text[] as keys',
+      [scopeId, term],
+    );
+    return row?.keys;
+  });
+
+/** `typoIndexKeys` of the write side of the application, in the same order and representation. */
+const applicationTypoKeys = (scopeId: string, term: string): readonly string[] =>
+  typoIndexKeys(scopeId, term)
+    .toSorted((left, right) => (left < right ? -1 : Number(left > right)))
+    .map((key) => key.toString());
+
 interface EntryRow {
   readonly entryId: string;
   readonly legalEntityId: string;
@@ -752,6 +850,26 @@ const termUpsert = (resourceId: string, term: string) => ({
   version: '1',
 });
 
+/** Version `version` of `resourceId` owned by `legalEntityId` (the tenant when null). */
+const upsertOf = (resourceId: string, version: string, legalEntityId: string | null) => ({
+  entry: entry(`${resourceId}-${version}`),
+  legalEntityId,
+  resourceId,
+  version,
+});
+
+/** The owner of a resource in each epoch that has a ledger row for it. */
+const epochOwnersOf = (scopeId: string, resourceId: string) =>
+  ownersOf(scopeId, resourceId).pipe(
+    Effect.map((rows) => rows.map(({ legalEntityId, unitEpoch }) => ({ legalEntityId, unitEpoch }))),
+  );
+
+/** A resource owned by `legalEntityId` in serving epoch 1 and building epoch 2. */
+const ownedBy = (legalEntityId: string | null) => [
+  { legalEntityId, unitEpoch: '1' },
+  { legalEntityId, unitEpoch: '2' },
+];
+
 const idList = (ids: readonly number[]) => `{${ids.join(',')}}`;
 const applied = expect.objectContaining({ applied: true });
 const notApplied: WriteResult = { applied: false, revision: null };
@@ -782,12 +900,19 @@ it.layer(storageLayer, { excludeTestServices: true, timeout: '180 seconds' })(
           [`{${RUNTIME_LOGINS.join(',')}}`],
         );
         expect(logins).toEqual(RUNTIME_LOGINS.map((name) => ({ bypass: false, login: true, name, superuser: false })));
-        const executable = yield* admin.unsafe<{ allowed: boolean }>(
-          `select bool_and(has_function_privilege(r.role::name, f.routine, 'EXECUTE')) as allowed
-             from unnest($1::text[]) as r(role) cross join unnest($2::text[]) as f(routine)`,
+        // The exact per-login matrix of the manifest: every staff routine for a writer login, none
+        // for the Party worker.
+        const executable = yield* admin.unsafe<{ allowed: boolean; role: string; routine: string }>(
+          `select r.role, f.routine, has_function_privilege(r.role::name, f.routine, 'EXECUTE') as allowed
+             from unnest($1::text[]) as r(role) cross join unnest($2::text[]) as f(routine)
+            order by r.role collate "C", f.routine collate "C"`,
           [`{${RUNTIME_LOGINS.join(',')}}`, `{"${STAFF_ROUTINES.join('","')}"}`],
         );
-        expect(executable).toEqual([{ allowed: true }]);
+        expect(executable).toEqual(
+          RUNTIME_LOGINS.flatMap((role) =>
+            STAFF_ROUTINES.toSorted().map((routine) => ({ allowed: STAFF_WRITER_LOGINS.has(role), role, routine })),
+          ),
+        );
         const hardened = yield* admin.unsafe<{ hardened: boolean }>(
           `select bool_and(p.prosecdef and p.proconfig = array['search_path=pg_catalog, pg_temp']::text[]
                            and not has_function_privilege('public', p.oid, 'EXECUTE')) as hardened
@@ -820,7 +945,7 @@ it.layer(storageLayer, { excludeTestServices: true, timeout: '180 seconds' })(
         ).toEqual(applied);
         expect(yield* entriesOf(scopeId, 'p-1')).toEqual([expect.objectContaining({ unitEpoch: '1' })]);
         expect(
-          yield* writeStaff(party, partyTarget, { resourceId: 'p-1', version: '2' }).pipe(
+          yield* writeStaff(party, partyTarget, { legalEntityId: entityA, resourceId: 'p-1', version: '2' }).pipe(
             inGatewayScope(party, tenantWide),
           ),
         ).toEqual(applied);
@@ -828,18 +953,13 @@ it.layer(storageLayer, { excludeTestServices: true, timeout: '180 seconds' })(
         expect(yield* ledgerOf(scopeId, 'p-1')).toEqual([
           { fingerprint: null, live: false, unitEpoch: '1', version: '2' },
         ]);
-        expect(
-          yield* writeStaff(worker, partyTarget, { ...upsert, resourceId: 'p-2', version: '1' }).pipe(
-            inSession(worker, tenantA),
-          ),
-        ).toEqual(applied);
 
         const shared = { entry: entryOf({ fingerprint: 'c1', legalEntityId: entityA }), resourceId: 'c-1' };
         expect(
           yield* writeStaff(runtime, sharedTarget, { ...shared, version: '1' }).pipe(inSession(runtime, tenantA)),
         ).toEqual(applied);
         expect(
-          yield* writeStaff(runtime, sharedTarget, { resourceId: 'c-1', version: '2' }).pipe(
+          yield* writeStaff(runtime, sharedTarget, { legalEntityId: entityA, resourceId: 'c-1', version: '2' }).pipe(
             inSession(runtime, tenantA),
           ),
         ).toEqual(applied);
@@ -849,6 +969,10 @@ it.layer(storageLayer, { excludeTestServices: true, timeout: '180 seconds' })(
         const refusals = [
           // A foreign tenant: the session is tenant B's, the call names tenant A.
           writeStaff(runtime, sharedTarget, { ...shared, version: '3' }).pipe(inSession(runtime, tenantB)),
+          // The Party worker holds no EXECUTE on any staff routine (the identity manifest).
+          writeStaff(worker, partyTarget, { ...upsert, resourceId: 'p-2', version: '1' }).pipe(
+            inSession(worker, tenantA),
+          ),
           // A gateway identity without an established gateway scope.
           writeStaff(party, partyTarget, { ...upsert, version: '3' }).pipe(inSession(party, tenantA)),
           // A gateway identity whose enrollment is missing fails closed: the session setting never admits it.
@@ -884,7 +1008,11 @@ it.layer(storageLayer, { excludeTestServices: true, timeout: '180 seconds' })(
 
           // (a) A live tombstone is stored in both open epochs and survives the flip.
           const both = yield* staffTarget(tenantA, sharedUnit, '1', '2');
-          expect(yield* writeStaff(runtime, both, { resourceId: 'gone', version: '1' }).pipe(session)).toEqual(applied);
+          expect(
+            yield* writeStaff(runtime, both, { legalEntityId: entityA, resourceId: 'gone', version: '1' }).pipe(
+              session,
+            ),
+          ).toEqual(applied);
           const tombstones = [
             { fingerprint: null, live: false, unitEpoch: '1', version: '1' },
             { fingerprint: null, live: false, unitEpoch: '2', version: '1' },
@@ -909,7 +1037,9 @@ it.layer(storageLayer, { excludeTestServices: true, timeout: '180 seconds' })(
 
           // (c) A backfill never replaces an equal or newer version and names exactly the building epoch.
           const rebuilding = yield* staffTarget(tenantA, sharedUnit, '1', '2');
-          yield* writeStaff(runtime, rebuilding, { resourceId: 'b', version: '5' }).pipe(session);
+          yield* writeStaff(runtime, rebuilding, { legalEntityId: entityA, resourceId: 'b', version: '5' }).pipe(
+            session,
+          );
           expect(
             yield* writeStaff(runtime, rebuilding, {
               entry: entry('b3'),
@@ -959,21 +1089,18 @@ it.layer(storageLayer, { excludeTestServices: true, timeout: '180 seconds' })(
             { fingerprint: 'c7', live: true, unitEpoch: '2', version: '7' },
           ]);
 
-          // (d) begin never reuses an epoch number; flip is a compare-and-set.
+          // (d) begin allocates a fresh epoch from the sequence, never one used before; flip is a
+          // compare-and-set.
           const flipping = yield* staffTarget(tenantA, sharedUnit, '1', null);
-          expect(yield* changeEpoch(runtime, flipping, 'begin').pipe(session)).toEqual({
-            buildingEpoch: '2',
-            servingEpoch: '1',
-          });
-          expect(yield* changeEpoch(runtime, flipping, 'begin').pipe(session)).toEqual({
-            buildingEpoch: '3',
-            servingEpoch: '1',
-          });
+          const abandoned = (yield* changeEpoch(runtime, flipping, 'begin').pipe(session))?.buildingEpoch ?? '';
+          const reopened = (yield* changeEpoch(runtime, flipping, 'begin').pipe(session))?.buildingEpoch ?? '';
+          expect(BigInt(abandoned)).toBeGreaterThanOrEqual(BigInt(FIRST_ALLOCATED_EPOCH));
+          expect(BigInt(reopened)).toBeGreaterThan(BigInt(abandoned));
           expect(yield* sqlState(changeEpoch(runtime, flipping, 'begin', '4').pipe(session))).toBe(INVALID);
-          expect(yield* sqlState(changeEpoch(runtime, flipping, 'flip', '2', '1').pipe(session))).toBe(STATE);
-          expect(yield* changeEpoch(runtime, flipping, 'flip', '3', '1').pipe(session)).toEqual({
+          expect(yield* sqlState(changeEpoch(runtime, flipping, 'flip', abandoned, '1').pipe(session))).toBe(STATE);
+          expect(yield* changeEpoch(runtime, flipping, 'flip', reopened, '1').pipe(session)).toEqual({
             buildingEpoch: null,
-            servingEpoch: '3',
+            servingEpoch: reopened,
           });
 
           // (e) An exact replay answers applied = false; a lower live version is refused and changes nothing.
@@ -994,7 +1121,7 @@ it.layer(storageLayer, { excludeTestServices: true, timeout: '180 seconds' })(
 
           // A tombstone is bounded by the staff resource id contract, not the name-order byte budget.
           const wide = '\u6F22'.repeat(281);
-          const wideTombstone = { resourceId: wide, version: '1' };
+          const wideTombstone = { legalEntityId: entityA, resourceId: wide, version: '1' };
           expect(yield* writeStaff(runtime, serving, wideTombstone).pipe(session)).toEqual(applied);
           expect(yield* writeStaff(runtime, serving, wideTombstone).pipe(session)).toEqual(notApplied);
           expect(yield* ledgerOf(serving.scopeId, wide)).toEqual([
@@ -1018,7 +1145,9 @@ it.layer(storageLayer, { excludeTestServices: true, timeout: '180 seconds' })(
 
         // A version-3 backfill that waits for a version-5 live tombstone keeps the tombstone.
         yield* beginIn(first, tenantA);
-        expect(yield* writeStaff(first, target, { resourceId: 'race-1', version: '5' })).toEqual(applied);
+        expect(
+          yield* writeStaff(first, target, { legalEntityId: entityA, resourceId: 'race-1', version: '5' }),
+        ).toEqual(applied);
         yield* beginIn(second, tenantA);
         const backfill = yield* Effect.forkChild(writeStaff(second, target, backfillOfThree('race-1')));
         yield* awaitBlocked(firstPid, secondPid);
@@ -1031,7 +1160,9 @@ it.layer(storageLayer, { excludeTestServices: true, timeout: '180 seconds' })(
         yield* beginIn(first, tenantA);
         expect(yield* writeStaff(first, target, backfillOfThree('race-2'))).toEqual(applied);
         yield* beginIn(second, tenantA);
-        const tombstone = yield* Effect.forkChild(writeStaff(second, target, { resourceId: 'race-2', version: '5' }));
+        const tombstone = yield* Effect.forkChild(
+          writeStaff(second, target, { legalEntityId: entityA, resourceId: 'race-2', version: '5' }),
+        );
         yield* awaitBlocked(firstPid, secondPid);
         yield* commit(first);
         expect(yield* Fiber.join(tombstone)).toEqual(applied);
@@ -1053,7 +1184,12 @@ it.layer(storageLayer, { excludeTestServices: true, timeout: '180 seconds' })(
           ledger: yield* ledgerOf(target.scopeId, 'of-b'),
         };
         const refusals = [
-          sqlState(writeStaff(party, target, { resourceId: 'of-b', version: '2' }).pipe(ofEntityA)),
+          sqlState(
+            writeStaff(party, target, { legalEntityId: entityB, resourceId: 'of-b', version: '2' }).pipe(ofEntityA),
+          ),
+          sqlState(
+            writeStaff(party, target, { legalEntityId: entityA, resourceId: 'of-b', version: '2' }).pipe(ofEntityA),
+          ),
           sqlState(writeStaff(party, target, ofB('2', entityA)).pipe(ofEntityA)),
           sqlState(changeEpoch(party, target, 'begin').pipe(ofEntityA)),
           sqlState(changeEpoch(party, target, 'flip', '2', '1').pipe(ofEntityA)),
@@ -1063,23 +1199,24 @@ it.layer(storageLayer, { excludeTestServices: true, timeout: '180 seconds' })(
           entries: yield* entriesOf(target.scopeId, 'of-b'),
           ledger: yield* ledgerOf(target.scopeId, 'of-b'),
         }).toEqual(before);
-        // A tombstone of a resource with no live entry stays allowed.
-        expect(yield* writeStaff(party, target, { resourceId: 'never-live', version: '1' }).pipe(ofEntityA)).toEqual(
-          applied,
-        );
+        // A first seen tombstone of the session's own company stays allowed.
+        expect(
+          yield* writeStaff(party, target, { legalEntityId: entityA, resourceId: 'never-live', version: '1' }).pipe(
+            ofEntityA,
+          ),
+        ).toEqual(applied);
 
         expect(yield* writeStaff(party, target, ofB('2', entityA)).pipe(tenantWide)).toEqual(applied);
         expect(yield* entriesOf(target.scopeId, 'of-b')).toEqual([expect.objectContaining({ legalEntityId: entityA })]);
-        expect(yield* writeStaff(party, target, { resourceId: 'of-b', version: '3' }).pipe(tenantWide)).toEqual(
-          applied,
-        );
-        expect(yield* changeEpoch(party, target, 'begin').pipe(tenantWide)).toEqual({
-          buildingEpoch: '2',
-          servingEpoch: '1',
-        });
-        expect(yield* changeEpoch(party, target, 'flip', '2', '1').pipe(tenantWide)).toEqual({
+        expect(
+          yield* writeStaff(party, target, { legalEntityId: entityA, resourceId: 'of-b', version: '3' }).pipe(
+            tenantWide,
+          ),
+        ).toEqual(applied);
+        const building = (yield* changeEpoch(party, target, 'begin').pipe(tenantWide))?.buildingEpoch ?? '';
+        expect(yield* changeEpoch(party, target, 'flip', building, '1').pipe(tenantWide)).toEqual({
           buildingEpoch: null,
-          servingEpoch: '2',
+          servingEpoch: building,
         });
       }),
     );
@@ -1186,7 +1323,7 @@ it.layer(storageLayer, { excludeTestServices: true, timeout: '180 seconds' })(
         ).toEqual(insertions.map(() => PRIVILEGE));
 
         // A dead epoch (neither serving nor building) is retired by the runtime; its entry goes with it.
-        yield* changeEpoch(party, target, 'begin').pipe(tenantWide);
+        const rebuilt = (yield* changeEpoch(party, target, 'begin').pipe(tenantWide))?.buildingEpoch ?? '';
         yield* writeStaff(party, target, {
           entry: entryOf({ fingerprint: 's2', legalEntityId: entityA }),
           resourceId: 'staff',
@@ -1198,11 +1335,11 @@ it.layer(storageLayer, { excludeTestServices: true, timeout: '180 seconds' })(
             [target.scopeId],
           ),
         ).toBe(0);
-        yield* changeEpoch(party, target, 'flip', '2', '1').pipe(tenantWide);
+        yield* changeEpoch(party, target, 'flip', rebuilt, '1').pipe(tenantWide);
         expect(
           yield* returned(
-            'delete from core.search_structured_staff_versions where scope_id = $1::bigint and unit_epoch = 2 returning resource_id',
-            [target.scopeId],
+            'delete from core.search_structured_staff_versions where scope_id = $1::bigint and unit_epoch = $2::bigint returning resource_id',
+            [target.scopeId, rebuilt],
           ),
         ).toBe(0);
         expect(
@@ -1211,7 +1348,7 @@ it.layer(storageLayer, { excludeTestServices: true, timeout: '180 seconds' })(
             [target.scopeId],
           ),
         ).toBe(1);
-        expect((yield* entriesOf(target.scopeId, 'staff')).map(({ unitEpoch }) => unitEpoch)).toEqual(['2']);
+        expect((yield* entriesOf(target.scopeId, 'staff')).map(({ unitEpoch }) => unitEpoch)).toEqual([rebuilt]);
 
         // Public rows (no unit) of a public scope are still the runtime's to write.
         const publicScope = yield* createScope(tenantA, 'public');
@@ -1294,9 +1431,9 @@ it.layer(storageLayer, { excludeTestServices: true, timeout: '180 seconds' })(
           yield* sqlState(
             writeStaff(
               runtime,
-              { scopeId: publicScope, tenantId: tenantA, unit: sharedUnit },
+              { registration: registrationHex, scopeId: publicScope, tenantId: tenantA, unit: sharedUnit },
               {
-                entry: entryOf({ fingerprint: 'x', legalEntityId: entityA, typoTerms: ['leak'] }),
+                entry: entryOf({ fingerprint: 'x', legalEntityId: entityA, typoTerms: ['leakage'] }),
                 resourceId: 'x',
                 version: '1',
               },
@@ -1309,7 +1446,7 @@ it.layer(storageLayer, { excludeTestServices: true, timeout: '180 seconds' })(
         // a public corpus.
         const deregistered = yield* registerUnit(tenantA, staffScope, sharedUnit, '1', null);
         yield* writeStaff(runtime, deregistered, {
-          entry: entryOf({ fingerprint: 'k', legalEntityId: entityA, typoTerms: ['kept'] }),
+          entry: entryOf({ fingerprint: 'k', legalEntityId: entityA, typoTerms: ['keeper'] }),
           resourceId: 'k',
           version: '1',
         }).pipe(inSession(runtime, tenantA));
@@ -1385,7 +1522,10 @@ it.layer(storageLayer, { excludeTestServices: true, timeout: '180 seconds' })(
       Effect.gen(function* staffIds() {
         const { admin, runtime, runtimeUrl } = yield* StaffStorage;
         const crypto = yield* SecureRandom.SecureRandom;
-        const suffix = (yield* crypto.uuidV4()).slice(0, 8);
+        // A typo term is letters only: the run's own suffix spells its hex digits as letters.
+        const suffix = (yield* crypto.uuidV4())
+          .slice(0, 8)
+          .replaceAll(/\d/gu, (digit) => 'ghijklmnop'.charAt(Number(digit)));
         const target = yield* staffTarget(tenantA, sharedUnit, '1', null);
         const nextKeyId = () =>
           admin.unsafe<{ nextKeyId: number }>(
@@ -1678,10 +1818,10 @@ it.layer(storageLayer, { excludeTestServices: true, timeout: '180 seconds' })(
           resourceId: 'split',
           version: '5',
         }).pipe(tenantWide);
-        yield* changeEpoch(party, target, 'begin').pipe(tenantWide);
+        const splitEpoch = (yield* changeEpoch(party, target, 'begin').pipe(tenantWide))?.buildingEpoch ?? '';
         yield* writeStaff(party, target, {
           entry: entryOf({ fingerprint: 'b5', legalEntityId: entityB }),
-          rebuildEpoch: '2',
+          rebuildEpoch: splitEpoch,
           resourceId: 'split',
           version: '5',
         }).pipe(tenantWide);
@@ -1699,11 +1839,11 @@ it.layer(storageLayer, { excludeTestServices: true, timeout: '180 seconds' })(
         const split = yield* stateOf('split');
         expect(split.entries.map(({ legalEntityId, unitEpoch }) => ({ legalEntityId, unitEpoch }))).toEqual([
           { legalEntityId: entityA, unitEpoch: '1' },
-          { legalEntityId: entityB, unitEpoch: '2' },
+          { legalEntityId: entityB, unitEpoch: splitEpoch },
         ]);
         const same = yield* stateOf('same');
         const staleOf = (resourceId: string) => [
-          sqlState(writeStaff(party, target, { resourceId, version: '4' }).pipe(ofEntityA)),
+          sqlState(writeStaff(party, target, { legalEntityId: entityA, resourceId, version: '4' }).pipe(ofEntityA)),
           sqlState(
             writeStaff(party, target, {
               entry: entryOf({ fingerprint: 'a4', legalEntityId: entityA }),
@@ -1711,7 +1851,7 @@ it.layer(storageLayer, { excludeTestServices: true, timeout: '180 seconds' })(
               version: '4',
             }).pipe(ofEntityA),
           ),
-          sqlState(prepareStaff(party, target, { resourceId, version: '4' }).pipe(ofEntityA)),
+          sqlState(prepareStaff(party, target, { legalEntityId: entityA, resourceId, version: '4' }).pipe(ofEntityA)),
           sqlState(
             prepareStaff(party, target, {
               fingerprint: 'a4',
@@ -1747,13 +1887,15 @@ it.layer(storageLayer, { excludeTestServices: true, timeout: '180 seconds' })(
           yield* Effect.all([
             prepareStaff(runtime, target, upsert).pipe(session),
             prepareStaff(runtime, target, { ...upsert, fingerprint: 'p2', version: '2' }).pipe(session),
-            prepareStaff(runtime, target, { resourceId: 'prepared', version: '2' }).pipe(session),
+            prepareStaff(runtime, target, { legalEntityId: entityA, resourceId: 'prepared', version: '2' }).pipe(
+              session,
+            ),
           ]),
         ).toEqual([false, true, true]);
         const refusals = [
           // The stored version with other content: another fingerprint, or a tombstone.
           prepareStaff(runtime, target, { ...upsert, fingerprint: 'other' }).pipe(session),
-          prepareStaff(runtime, target, { resourceId: 'prepared', version: '1' }).pipe(session),
+          prepareStaff(runtime, target, { legalEntityId: entityA, resourceId: 'prepared', version: '1' }).pipe(session),
           // A malformed preparation: no index profile, an upsert without its legal entity.
           prepareStaff(runtime, target, { ...upsert, profile: null, version: '3' }).pipe(session),
           prepareStaff(runtime, target, { fingerprint: 'p3', resourceId: 'prepared', version: '3' }).pipe(session),
@@ -1932,9 +2074,11 @@ it.layer(storageLayer, { excludeTestServices: true, timeout: '180 seconds' })(
           ),
         ).toEqual(applied);
         expect(yield* childRows()).toEqual([{ rows: 0 }]);
-        expect(yield* writeStaff(runtime, target, { resourceId: 'summarized', version: '3' }).pipe(session)).toEqual(
-          applied,
-        );
+        expect(
+          yield* writeStaff(runtime, target, { legalEntityId: entityA, resourceId: 'summarized', version: '3' }).pipe(
+            session,
+          ),
+        ).toEqual(applied);
         expect(yield* entriesOf(target.scopeId, 'summarized')).toEqual([]);
       }),
     );
@@ -1966,6 +2110,543 @@ it.layer(storageLayer, { excludeTestServices: true, timeout: '180 seconds' })(
                   where c.relname in ('core_search_structured_entries_title_prefix_idx', 'core_search_structured_entries_order_idx')`,
           ),
         ).toEqual([{ definition: expect.stringContaining('"left"(title_key, 128) COLLATE "C"') }]);
+      }),
+    );
+
+    suite.effect('refuses every backfill of a company-selected session and keeps tenant-wide rebuilds working', () =>
+      Effect.gen(function* companyBackfill() {
+        const { party } = yield* StaffStorage;
+        const target = yield* staffTarget(tenantA, partyUnit, '1', null);
+        const tenantWide = inGatewayScope(party, yield* partyGrant());
+        const ofEntityA = inGatewayScope(party, yield* partyGrant(entityA));
+        // Entity B's resource is only in the serving epoch; the new building epoch holds nothing yet.
+        yield* writeStaff(party, target, ofB('1')).pipe(tenantWide);
+        const building = (yield* changeEpoch(party, target, 'begin').pipe(tenantWide))?.buildingEpoch ?? '';
+        const before = yield* tenantRows(tenantA);
+        const own = { entry: entryOf({ fingerprint: 'own', legalEntityId: entityA }), resourceId: 'own', version: '1' };
+        const backfills = [
+          // Entity A backfilling entity B's resource into the empty building epoch.
+          sqlState(writeStaff(party, target, { ...ofB('2', entityA), rebuildEpoch: building }).pipe(ofEntityA)),
+          // A backfill writes every company's resources of the unit: even entity A's own is refused.
+          sqlState(writeStaff(party, target, { ...own, rebuildEpoch: building }).pipe(ofEntityA)),
+          sqlState(
+            prepareStaff(party, target, {
+              fingerprint: 'own',
+              legalEntityId: entityA,
+              rebuildEpoch: building,
+              resourceId: 'own',
+              version: '1',
+            }).pipe(ofEntityA),
+          ),
+        ];
+        expect(yield* Effect.all(backfills)).toEqual([PRIVILEGE, PRIVILEGE, PRIVILEGE]);
+        expect(yield* tenantRows(tenantA)).toEqual(before);
+        // The tenant-wide rebuild backfills entity B's resource and flips.
+        expect(yield* writeStaff(party, target, { ...ofB('1'), rebuildEpoch: building }).pipe(tenantWide)).toEqual(
+          applied,
+        );
+        expect(yield* changeEpoch(party, target, 'flip', building, '1').pipe(tenantWide)).toEqual({
+          buildingEpoch: null,
+          servingEpoch: building,
+        });
+        expect(
+          (yield* entriesOf(target.scopeId, 'of-b')).map(({ legalEntityId, unitEpoch }) => ({
+            legalEntityId,
+            unitEpoch,
+          })),
+        ).toEqual([
+          { legalEntityId: entityB, unitEpoch: '1' },
+          { legalEntityId: entityB, unitEpoch: building },
+        ]);
+      }),
+    );
+
+    suite.effect('keeps the owner of a resource on its tombstone and checks it before any version', () =>
+      Effect.gen(function* tombstoneOwners() {
+        const { party, runtime } = yield* StaffStorage;
+        const target = yield* staffTarget(tenantA, partyUnit, '1', null);
+        const tenantWide = inGatewayScope(party, yield* partyGrant());
+        const ofEntityA = inGatewayScope(party, yield* partyGrant(entityA));
+        const ofEntityB = inGatewayScope(party, yield* partyGrant(entityB));
+        // Entity B writes and deletes its resource.
+        expect(yield* writeStaff(party, target, ofB('1')).pipe(ofEntityB)).toEqual(applied);
+        expect(
+          yield* writeStaff(party, target, { legalEntityId: entityB, resourceId: 'of-b', version: '2' }).pipe(
+            ofEntityB,
+          ),
+        ).toEqual(applied);
+        const deleted = [{ legalEntityId: entityB, live: false, unitEpoch: '1', version: '2' }];
+        expect(yield* ownersOf(target.scopeId, 'of-b')).toEqual(deleted);
+        // Entity A takes over the deleted resource neither by a tombstone nor by an upsert of a higher
+        // version, and no session, tenant-wide included, names another owner on a tombstone.
+        const takeovers = [
+          sqlState(
+            writeStaff(party, target, { legalEntityId: entityA, resourceId: 'of-b', version: '9' }).pipe(ofEntityA),
+          ),
+          sqlState(writeStaff(party, target, ofB('9', entityA)).pipe(ofEntityA)),
+          sqlState(
+            prepareStaff(party, target, { legalEntityId: entityA, resourceId: 'of-b', version: '9' }).pipe(ofEntityA),
+          ),
+          sqlState(
+            writeStaff(party, target, { legalEntityId: entityA, resourceId: 'of-b', version: '9' }).pipe(tenantWide),
+          ),
+        ];
+        expect(yield* Effect.all(takeovers)).toEqual([PRIVILEGE, PRIVILEGE, PRIVILEGE, INVALID]);
+        expect(yield* ownersOf(target.scopeId, 'of-b')).toEqual(deleted);
+        // Entity B unarchives its resource with its next version.
+        expect(yield* writeStaff(party, target, ofB('3')).pipe(ofEntityB)).toEqual(applied);
+        // A tenant-wide upsert moves the resource to entity A; its tombstone then names entity A.
+        expect(yield* writeStaff(party, target, ofB('4', entityA)).pipe(tenantWide)).toEqual(applied);
+        expect(
+          yield* sqlState(
+            writeStaff(party, target, { legalEntityId: entityB, resourceId: 'of-b', version: '5' }).pipe(tenantWide),
+          ),
+        ).toBe(INVALID);
+        expect(
+          yield* writeStaff(party, target, { legalEntityId: entityA, resourceId: 'of-b', version: '5' }).pipe(
+            ofEntityA,
+          ),
+        ).toEqual(applied);
+        expect(yield* ownersOf(target.scopeId, 'of-b')).toEqual([
+          { legalEntityId: entityA, live: false, unitEpoch: '1', version: '5' },
+        ]);
+
+        // A first seen tombstone keeps the owner it names in both open epochs, and a company that is
+        // not that owner cannot take the resource in either.
+        const building = (yield* changeEpoch(party, target, 'begin').pipe(tenantWide))?.buildingEpoch ?? '';
+        expect(
+          yield* writeStaff(party, target, { legalEntityId: entityB, resourceId: 'first-seen', version: '1' }).pipe(
+            ofEntityB,
+          ),
+        ).toEqual(applied);
+        const firstSeen = [
+          { legalEntityId: entityB, live: false, unitEpoch: '1', version: '1' },
+          { legalEntityId: entityB, live: false, unitEpoch: building, version: '1' },
+        ];
+        expect(yield* ownersOf(target.scopeId, 'first-seen')).toEqual(firstSeen);
+        expect(
+          yield* sqlState(
+            writeStaff(party, target, {
+              entry: entryOf({ fingerprint: 'fa', legalEntityId: entityA }),
+              resourceId: 'first-seen',
+              version: '2',
+            }).pipe(ofEntityA),
+          ),
+        ).toBe(PRIVILEGE);
+        expect(yield* ownersOf(target.scopeId, 'first-seen')).toEqual(firstSeen);
+
+        // A forbidden unit's resources belong to the tenant, an optional unit's to their company or
+        // the tenant: a tombstone names exactly the stored owner, null included.
+        const session = inSession(runtime, tenantA);
+        const forbidden = yield* registerUnit(
+          tenantA,
+          yield* createScope(tenantA, 'staff'),
+          sharedUnit,
+          '1',
+          null,
+          'forbidden',
+        );
+        const tenantOwned = { entry: entry('t1'), legalEntityId: null, resourceId: 'tenant-owned', version: '1' };
+        expect(yield* writeStaff(runtime, forbidden, tenantOwned).pipe(session)).toEqual(applied);
+        expect(
+          yield* sqlState(
+            writeStaff(runtime, forbidden, { legalEntityId: entityA, resourceId: 'tenant-owned', version: '2' }).pipe(
+              session,
+            ),
+          ),
+        ).toBe(INVALID);
+        expect(
+          yield* writeStaff(runtime, forbidden, { legalEntityId: null, resourceId: 'tenant-owned', version: '2' }).pipe(
+            session,
+          ),
+        ).toEqual(applied);
+        const optional = yield* registerUnit(
+          tenantA,
+          yield* createScope(tenantA, 'staff'),
+          sharedUnit,
+          '1',
+          null,
+          'optional',
+        );
+        expect(yield* writeStaff(runtime, optional, tenantOwned).pipe(session)).toEqual(applied);
+        expect(
+          yield* writeStaff(runtime, optional, { entry: entry('c1'), resourceId: 'company-owned', version: '1' }).pipe(
+            session,
+          ),
+        ).toEqual(applied);
+        const optionalTombstones = [
+          writeStaff(runtime, optional, { legalEntityId: entityA, resourceId: 'tenant-owned', version: '2' }),
+          writeStaff(runtime, optional, { legalEntityId: null, resourceId: 'company-owned', version: '2' }),
+        ];
+        expect(
+          yield* Effect.forEach(optionalTombstones, (write) => sqlState(write.pipe(session)), { concurrency: 1 }),
+        ).toEqual([INVALID, INVALID]);
+        expect(
+          yield* Effect.all([
+            writeStaff(runtime, optional, { legalEntityId: null, resourceId: 'tenant-owned', version: '2' }).pipe(
+              session,
+            ),
+            writeStaff(runtime, optional, { legalEntityId: entityA, resourceId: 'company-owned', version: '2' }).pipe(
+              session,
+            ),
+          ]),
+        ).toEqual([applied, applied]);
+        expect([
+          ...(yield* ownersOf(optional.scopeId, 'company-owned')),
+          ...(yield* ownersOf(optional.scopeId, 'tenant-owned')),
+        ]).toEqual([
+          { legalEntityId: entityA, live: false, unitEpoch: '1', version: '2' },
+          { legalEntityId: null, live: false, unitEpoch: '1', version: '2' },
+        ]);
+      }),
+    );
+
+    suite.effect('never lets a company-selected session move a resource between the tenant and its company', () =>
+      Effect.gen(function* companyAttribution() {
+        const { runtime } = yield* StaffStorage;
+        const tenantWide = inSession(runtime, tenantA);
+        const ofEntityA = inSession(runtime, tenantA, entityA);
+        // An optional unit with both epochs open: every write targets the serving and the building epoch.
+        const optional = yield* registerUnit(
+          tenantA,
+          yield* createScope(tenantA, 'staff'),
+          sharedUnit,
+          '1',
+          '2',
+          'optional',
+        );
+        const owners = (resourceId: string) => epochOwnersOf(optional.scopeId, resourceId);
+        expect(yield* writeStaff(runtime, optional, upsertOf('tenant-owned', '1', null)).pipe(tenantWide)).toEqual(
+          applied,
+        );
+        expect(yield* writeStaff(runtime, optional, upsertOf('company-owned', '1', entityA)).pipe(tenantWide)).toEqual(
+          applied,
+        );
+        const before = yield* tenantRows(tenantA);
+        const transitions = [
+          // The tenant's resource to entity A, and entity A's own resource to the tenant.
+          sqlState(writeStaff(runtime, optional, upsertOf('tenant-owned', '2', entityA)).pipe(ofEntityA)),
+          sqlState(writeStaff(runtime, optional, upsertOf('company-owned', '2', null)).pipe(ofEntityA)),
+          sqlState(
+            prepareStaff(runtime, optional, {
+              fingerprint: 'tenant-owned-2',
+              legalEntityId: entityA,
+              resourceId: 'tenant-owned',
+              version: '2',
+            }).pipe(ofEntityA),
+          ),
+          sqlState(
+            prepareStaff(runtime, optional, {
+              fingerprint: 'company-owned-2',
+              resourceId: 'company-owned',
+              version: '2',
+            }).pipe(ofEntityA),
+          ),
+        ];
+        expect(yield* Effect.all(transitions)).toEqual(transitions.map(() => PRIVILEGE));
+        expect(yield* tenantRows(tenantA)).toEqual(before);
+        expect(yield* owners('tenant-owned')).toEqual(ownedBy(null));
+        expect(yield* owners('company-owned')).toEqual(ownedBy(entityA));
+
+        // Writes that keep the stored owner, the tenant included, stay allowed for the company.
+        expect(yield* writeStaff(runtime, optional, upsertOf('tenant-owned', '2', null)).pipe(ofEntityA)).toEqual(
+          applied,
+        );
+        expect(yield* writeStaff(runtime, optional, upsertOf('company-owned', '2', entityA)).pipe(ofEntityA)).toEqual(
+          applied,
+        );
+        // A tenant-wide upsert reassigns the resource in both epochs.
+        expect(yield* writeStaff(runtime, optional, upsertOf('tenant-owned', '3', entityA)).pipe(tenantWide)).toEqual(
+          applied,
+        );
+        expect(yield* owners('tenant-owned')).toEqual(ownedBy(entityA));
+        expect(yield* owners('company-owned')).toEqual(ownedBy(entityA));
+      }),
+    );
+
+    suite.effect('refuses a live entry without a summaries array and stores an entry with none', () =>
+      Effect.gen(function* summariesRequired() {
+        const { admin, runtime } = yield* StaffStorage;
+        const session = inSession(runtime, tenantA);
+        const target = yield* staffTarget(tenantA, sharedUnit, '1', null);
+        const document = entryOf({ fingerprint: 'sum', legalEntityId: entityA });
+        const without = (key: string) => Object.fromEntries(Object.entries(document).filter(([name]) => name !== key));
+        const before = yield* tenantRows(tenantA);
+        const malformed = [
+          without('summaries'),
+          { ...document, summaries: null },
+          { ...document, summaries: {} },
+          { ...document, summaries: 'none' },
+          without('typo_terms'),
+          { ...document, typo_terms: [{ delete_keys: [], term: 'warehouse' }] },
+          { ...document, typo_terms: [{ term: 'ware' }] },
+          { ...document, typo_terms: ['warehouse'] },
+          // Outside the folded vocabulary domain: a capital, a precomposed and a decomposed accented
+          // letter, and full-width compatibility letters.
+          { ...document, typo_terms: [{ term: 'WAREHOUSE' }] },
+          { ...document, typo_terms: [{ term: 'žluťoučký' }] },
+          { ...document, typo_terms: [{ term: 'z\u030Clutoucky' }] },
+          { ...document, typo_terms: [{ term: 'ｗａｒｅｈｏｕｓｅ' }] },
+        ];
+        expect(
+          yield* Effect.forEach(
+            malformed,
+            (refused) =>
+              Effect.flatMap(encodeJson(refused), (raw) =>
+                sqlState(writeRawStaff(runtime, target, 'summaries', raw).pipe(session)),
+              ),
+            { concurrency: 1 },
+          ),
+        ).toEqual(malformed.map(() => INVALID));
+        expect(yield* tenantRows(tenantA)).toEqual(before);
+        // [] is the summaries of an entry without any summary key; a null document is a tombstone.
+        const empty = yield* encodeJson({ ...document, summaries: [] });
+        expect(yield* writeRawStaff(runtime, target, 'summaries', empty).pipe(session)).toEqual([applied]);
+        expect(yield* ledgerOf(target.scopeId, 'summaries')).toEqual([
+          { fingerprint: 'sum', live: true, unitEpoch: '1', version: '1' },
+        ]);
+        // Every folded term the producer emits is taken: several scripts, and the four words U+FDFA
+        // folds to (a one-letter token whose folded form holds spaces).
+        const folded = ['zlutoucky', 'straße', 'привіт', 'σισυφος', normalizeLexicalText('\uFDFA')];
+        expect(
+          yield* writeStaff(runtime, target, {
+            entry: entryOf({ fingerprint: 'folded', legalEntityId: entityA, typoTerms: folded }),
+            resourceId: 'folded',
+            version: '1',
+          }).pipe(session),
+        ).toEqual(applied);
+        expect(
+          yield* admin.unsafe<{ term: string }>(
+            `select term from core.search_structured_typo_terms where scope_id = $1::bigint order by term collate "C"`,
+            [target.scopeId],
+          ),
+        ).toEqual(folded.toSorted().map((term) => ({ term })));
+      }),
+    );
+
+    suite.effect('derives the staff typo keys of a term on the trusted side, exactly as typoIndexKeys does', () =>
+      Effect.gen(function* typoKeys() {
+        const { admin, party, runtime } = yield* StaffStorage;
+        const scopeId = yield* createScope(tenantA, 'staff');
+        // Below and at the two-deletion threshold, repeated letters (duplicate delete strings),
+        // multi-byte letters of several scripts and the longest vocabulary term.
+        const terms = [
+          'aaaaaaaa',
+          'aaaaaaaaa',
+          'abcdefgh',
+          'abcdefghi',
+          'žluťoučký',
+          'привіт',
+          'straße',
+          'αβγδεζηθικ',
+          '漢字漢字漢字',
+          'abcdefghijklmnopqrstuvwxyzabcdef',
+          // A one-letter token whose folded form is four words: spaces are hashed like any byte.
+          normalizeLexicalText('\uFDFA'),
+        ];
+        expect(yield* Effect.forEach(terms, (term) => derivedTypoKeys(scopeId, term), { concurrency: 1 })).toEqual(
+          terms.map((term) => applicationTypoKeys(scopeId, term)),
+        );
+        expect(yield* sqlState(derivedTypoKeys(scopeId, 'abcd'))).toBe(INVALID);
+
+        // Two owners of one scope contribute the same term. The owner whose entry the caller cannot
+        // see writes it first and cannot choose its keys; the visible owner's entry is found by the
+        // keys Core derived, whoever wrote the term first.
+        const hidden = yield* registerUnit(tenantA, scopeId, partyUnit, '1', null);
+        const visible = yield* registerUnit(tenantA, scopeId, sharedUnit, '1', null);
+        const tenantWide = inGatewayScope(party, yield* partyGrant());
+        const forged = {
+          ...termUpsert('hidden', 'warehouse').entry,
+          typo_terms: [{ delete_keys: [], term: 'warehouse' }],
+        };
+        expect(
+          yield* sqlState(
+            writeStaff(party, hidden, { entry: forged, resourceId: 'hidden', version: '1' }).pipe(tenantWide),
+          ),
+        ).toBe(INVALID);
+        expect(yield* writeStaff(party, hidden, termUpsert('hidden', 'warehouse')).pipe(tenantWide)).toEqual(applied);
+        expect(
+          yield* writeStaff(runtime, visible, termUpsert('visible', 'warehouse')).pipe(inSession(runtime, tenantA)),
+        ).toEqual(applied);
+        const stored = yield* admin.unsafe<{ id: number; keys: readonly string[] }>(
+          `select term_id as id, delete_keys::text[] as keys from core.search_structured_typo_terms
+            where scope_id = $1::bigint and term = 'warehouse'`,
+          [scopeId],
+        );
+        expect(stored).toEqual([{ id: expect.any(Number), keys: applicationTypoKeys(scopeId, 'warehouse') }]);
+        // The reader identity probes the dictionary with the keys of the misspelled query token, as
+        // the structured reader does, and reaches the term through the visible owner's entry.
+        const probe = `{${typoQueryKeys(scopeId, 'warehousr', 1).join(',')}}`;
+        expect(
+          yield* runtime
+            .unsafe<{ resourceId: string; term: string }>(
+              `select t.term, e.resource_id as "resourceId"
+                 from core.search_structured_typo_lookup($1::uuid, $2::bigint, $3::bigint[]) as t
+                 join core.search_structured_typo_terms as d
+                   on d.tenant_id = $1::uuid and d.scope_id = $2::bigint and d.term = t.term
+                 join core.search_structured_entries as e
+                   on e.tenant_id = $1::uuid and e.scope_id = $2::bigint and d.term_id = any(e.typo_term_ids)
+                 join core.search_structured_units as u
+                   on u.tenant_id = e.tenant_id and u.scope_id = e.scope_id and u.unit_id = e.unit_id
+                      and u.serving_epoch = e.unit_epoch
+                where u.writer_module_key = $4`,
+              [tenantA, scopeId, probe, visible.unit.writer],
+            )
+            .pipe(inSession(runtime, tenantA)),
+        ).toEqual([{ resourceId: 'visible', term: 'warehouse' }]);
+        expect(
+          [...(yield* entriesOf(scopeId, 'hidden')), ...(yield* entriesOf(scopeId, 'visible'))].map(
+            ({ typoTermIds }) => typoTermIds,
+          ),
+        ).toEqual([`{${stored[0]?.id ?? ''}}`, `{${stored[0]?.id ?? ''}}`]);
+      }),
+    );
+
+    suite.effect('binds every staff operation to the live registration of its unit and to its generation', () =>
+      Effect.gen(function* registrations() {
+        const { admin, runtime } = yield* StaffStorage;
+        const crypto = yield* SecureRandom.SecureRandom;
+        const session = inSession(runtime, tenantA);
+        const resolveScope = (generationKey: string | null) => staffScopes(runtime, generationKey).pipe(session);
+        // A generation rollover that keeps the index profile: a generation never resolves to the
+        // scope of another one.
+        const generationOne = yield* crypto.uuidV4();
+        const generationTwo = yield* crypto.uuidV4();
+        const first = yield* createScope(tenantA, 'staff', generationOne);
+        const second = yield* createScope(tenantA, 'staff', generationTwo);
+        const previous = yield* registerUnit(tenantA, first, sharedUnit, '1', null);
+        const current = yield* registerUnit(tenantA, second, sharedUnit, '0', null);
+        expect(yield* resolveScope(generationTwo)).toEqual([second]);
+        expect(yield* sqlState(resolveScope(null))).toBe(INVALID);
+        // Reconciling the module in the new generation retires its previous-generation unit
+        // (provisionOntosSearchStaffCorpus, under the tenant lock). A delayed writer of the previous
+        // generation then resolves no scope, and its writes, key allocations and epoch commands are
+        // refused as not provisioned, while the current generation is unchanged.
+        expect(
+          yield* runtime
+            .unsafe('delete from core.search_structured_units where scope_id = $1::bigint returning unit_id', [first])
+            .pipe(session),
+        ).toHaveLength(1);
+        expect(yield* resolveScope(generationOne)).toEqual([]);
+        const delayed = [
+          sqlState(
+            writeStaff(runtime, previous, { entry: entry('old'), resourceId: 'old', version: '1' }).pipe(session),
+          ),
+          sqlState(staffKeys(runtime, previous, [termKey('category', 'books')]).pipe(session)),
+          sqlState(changeEpoch(runtime, previous, 'begin').pipe(session)),
+        ];
+        expect(yield* Effect.all(delayed)).toEqual(delayed.map(() => NOT_PROVISIONED));
+        expect(yield* resolveScope(generationTwo)).toEqual([second]);
+
+        // The registration of a unit never changes in place.
+        expect(
+          yield* sqlState(
+            admin.unsafe(
+              'update core.search_structured_units set registration_fingerprint = $2 where scope_id = $1::bigint',
+              [second, 'd'.repeat(64)],
+            ),
+          ),
+        ).toBe(STATE);
+
+        // An unchanged registration keeps its unit and its epochs: its writer serves and writes on.
+        const served = (yield* changeEpoch(runtime, current, 'begin').pipe(session))?.buildingEpoch ?? '';
+        expect(
+          yield* writeStaff(runtime, current, {
+            entry: entry('k1'),
+            rebuildEpoch: served,
+            resourceId: 'kept',
+            version: '1',
+          }).pipe(session),
+        ).toEqual(applied);
+        expect(yield* changeEpoch(runtime, current, 'flip', served, '0').pipe(session)).toEqual({
+          buildingEpoch: null,
+          servingEpoch: served,
+        });
+        expect(
+          yield* writeStaff(runtime, current, { entry: entry('k2'), resourceId: 'kept', version: '2' }).pipe(session),
+        ).toEqual(applied);
+        expect(yield* ledgerOf(second, 'kept')).toEqual([
+          { fingerprint: 'k2', live: true, unitEpoch: served, version: '2' },
+        ]);
+
+        // A changed mapping is a new incarnation: Core replaces the unit, and every operation of a
+        // writer still deployed with the old registration is refused, delayed backfills and flips of
+        // the old incarnation's open build included.
+        const abandoned = (yield* changeEpoch(runtime, current, 'begin').pipe(session))?.buildingEpoch ?? '';
+        expect(
+          yield* runtime
+            .unsafe('delete from core.search_structured_units where scope_id = $1::bigint returning unit_id', [second])
+            .pipe(session),
+        ).toHaveLength(1);
+        const replacement = yield* registerUnit(tenantA, second, sharedUnit, '0', null, 'required', 'd'.repeat(64));
+        const stale = [
+          sqlState(
+            writeStaff(runtime, current, { entry: entry('k3'), resourceId: 'kept', version: '3' }).pipe(session),
+          ),
+          sqlState(
+            writeStaff(runtime, current, { legalEntityId: entityA, resourceId: 'kept', version: '3' }).pipe(session),
+          ),
+          sqlState(
+            writeStaff(runtime, current, {
+              entry: entry('k3'),
+              rebuildEpoch: abandoned,
+              resourceId: 'kept',
+              version: '3',
+            }).pipe(session),
+          ),
+          sqlState(
+            prepareStaff(runtime, current, {
+              fingerprint: 'k3',
+              legalEntityId: entityA,
+              resourceId: 'kept',
+              version: '3',
+            }).pipe(session),
+          ),
+          sqlState(changeEpoch(runtime, current, 'flip', abandoned, served).pipe(session)),
+          sqlState(changeEpoch(runtime, current, 'begin').pipe(session)),
+          // A stale deployment allocates no dictionary key against the replacement unit.
+          sqlState(staffKeys(runtime, current, [termKey('category', 'books')]).pipe(session)),
+        ];
+        expect(yield* Effect.all(stale)).toEqual(stale.map(() => STATE));
+
+        // The replacement starts unserved: a live write takes nothing until its own rebuild, whose
+        // epoch is fresh, never one of the old incarnation.
+        expect(
+          yield* writeStaff(runtime, replacement, { entry: entry('k3'), resourceId: 'kept', version: '3' }).pipe(
+            session,
+          ),
+        ).toEqual(notApplied);
+        const fresh = (yield* changeEpoch(runtime, replacement, 'begin').pipe(session))?.buildingEpoch ?? '';
+        expect(BigInt(fresh)).toBeGreaterThan(BigInt(abandoned));
+        expect(
+          yield* writeStaff(runtime, replacement, {
+            entry: entry('k3'),
+            rebuildEpoch: fresh,
+            resourceId: 'kept',
+            version: '3',
+          }).pipe(session),
+        ).toEqual(applied);
+        expect(yield* changeEpoch(runtime, replacement, 'flip', fresh, '0').pipe(session)).toEqual({
+          buildingEpoch: null,
+          servingEpoch: fresh,
+        });
+
+        // An exhausted epoch sequence refuses a begin and changes nothing.
+        const [sequence] = yield* admin.unsafe<{ last: string }>(
+          'select last_value::text as last from core.search_structured_staff_epoch_seq',
+        );
+        yield* admin.unsafe("select setval('core.search_structured_staff_epoch_seq', 9223372036854775807)");
+        expect(yield* sqlState(changeEpoch(runtime, replacement, 'begin').pipe(session))).toBe('2200H');
+        yield* admin.unsafe("select setval('core.search_structured_staff_epoch_seq', $1::bigint)", [
+          sequence?.last ?? '',
+        ]);
+        expect(
+          yield* admin.unsafe<EpochState>(
+            `select serving_epoch::text as "servingEpoch", building_epoch::text as "buildingEpoch"
+               from core.search_structured_units where scope_id = $1::bigint`,
+            [second],
+          ),
+        ).toEqual([{ buildingEpoch: null, servingEpoch: fresh }]);
       }),
     );
   },

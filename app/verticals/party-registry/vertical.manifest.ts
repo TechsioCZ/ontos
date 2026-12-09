@@ -24,8 +24,11 @@ import { personEngagementProfileResourceDescriptor } from './shared/resources/pe
 import { partyRegistryRuntimeManifest } from './vertical.runtime-declaration.ts';
 import { partyRegistryRegisteredWorkloadCalls } from './src/registered-workload-calls.ts';
 import { partyRegistryNothingToSearch } from './shared/staff-search.ts';
+import { partiesRead } from './src/search/parties.provider.ts';
 
 const partyRegistryModuleId = 'party.registry';
+/** The field read group of Party Search that hides the Party name (its `title`). */
+const partySearchIdentityGate = 'party.registry.party-search-identity.read';
 
 export const partyRegistryManifest: OntosModuleManifestInput = defineOntosModuleManifest({
   ...partyRegistryRuntimeManifest,
@@ -96,10 +99,15 @@ export const partyRegistryManifest: OntosModuleManifestInput = defineOntosModule
      *
      * - A Party is indexed (`src/search/party.staff-index.ts`, registered in the generated slot below, written
      *   by `src/services/party-staff-index.service.ts`). It is a tenant-wide record, so its entries carry no
-     *   Legal Entity under the `optional` scope of its LIST read (Party Search); that read has no row selector.
-     *   Its one field gate (`party.registry.party-search-identity.read`) hides the name together with the
-     *   alias names, identifiers and public contacts (O17, O25), so all of them are text roles (title,
-     *   secondary, body), never exact codes.
+     *   Legal Entity under the `optional` scope of its LIST read (Party Search, bound as `listRead`); that read
+     *   has no row selector. The one indexed field is that read's `title`, the Party's display name, under the
+     *   read's one field gate (`party.registry.party-search-identity.read`, O17, O25).
+     * - The names of Parties merged into it are not staff search text: Party Search matches them but never
+     *   returns them, so no field of that read proves the gate that governs them; Party Search finds them.
+     * - Official identifiers and contacts are not staff search text: their validity is an interval (a
+     *   future start, a scheduled end) that a stored entry cannot follow without a later write, so they
+     *   are found only through the governed Party reads that decide them at the instant asked. Staff
+     *   search finds a Party by its names alone.
      * - Every other resource type has no text of its own to search: a Counterparty, a role period
      *   and the identifiers, contacts, aliases, merges, relationships, corrections, match decisions,
      *   duplicate cases and engagement profiles are facts of a Party, found through the Party entry
@@ -130,12 +138,8 @@ export const partyRegistryManifest: OntosModuleManifestInput = defineOntosModule
           legalEntityScope: 'optional',
           searchable: true,
         },
-        fields: {
-          body: ['official-identifier', 'public-contact'],
-          identifiers: [],
-          secondary: ['alias-name'],
-          title: 'display-name',
-        },
+        fields: { body: [], identifiers: [], secondary: [], title: 'title' },
+        listRead: { fieldGates: [{ field: 'title', gates: [partySearchIdentityGate] }], read: partiesRead },
         unit: {
           moduleId: partyRegistryModuleId,
           resourceType: 'party.registry.party',

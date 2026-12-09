@@ -2,18 +2,17 @@ import {
   GUEST_PROJECTION_BASIS_PARSE_OPTIONS,
   GuestProjectionTupleSchema,
 } from '@app/commerce-customer-context-contracts/guest-projection-basis';
-import type {
-  GuestProjectionMarketTupleOutcome,
-  GuestProjectionMarketTupleRequest,
+import type { GuestProjectionMarketTupleOutcome } from '@app/commerce-market-catalog/api/guest-projection-market-tuple';
+import {
+  GuestProjectionMarketTupleExchangeSchema,
+  GuestProjectionMarketTupleRequestSchema,
 } from '@app/commerce-market-catalog/api/guest-projection-market-tuple';
-import { GuestProjectionMarketTupleRequestSchema } from '@app/commerce-market-catalog/api/guest-projection-market-tuple';
 import { executeGuestProjectionMarketTupleWithAuthorization } from '@app/commerce-market-catalog/api/guest-projection-market-tuple-client';
 import type { OperationalScope } from '@app/core-runtime';
 import {
   readVerifiedGatewayCompositionRevision,
   readVerifiedGatewayWorkload,
 } from '@app/core-runtime/auth/system-principal-context-provenance';
-import type { OwnerVerifiableSetCompletenessEvidence } from '@app/shared-contracts';
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
 import type { CurrentStorefrontApplicationResponse } from '@app/storefront-registry-contracts/current-storefront-application';
 import { CurrentStorefrontApplicationRequestSchema } from '@app/storefront-registry-contracts/current-storefront-application';
@@ -95,22 +94,12 @@ const verifySource = (scope: OperationalScope, request: GuestProjectionRequested
   return Effect.succeed({ compositionRevision, legalEntityId, tenantId });
 };
 
-const mapEligibleMarket = Effect.fn('GuestProjectionOwnerFacts.marketFact')(function* mapEligible(
-  tuple: GuestProjectionRequestedTuple,
+/** The tuple of a Current answer the exchange schema already proved to be the exact requested one. */
+const mapEligibleMarket = (
   market: Extract<GuestProjectionMarketTupleOutcome, { outcome: 'GUEST_PROJECTION_MARKET_TUPLE_CURRENT' }>,
-) {
+) => {
   const { effectiveAt } = market;
   const selected = market.tuple;
-  if (
-    selected.channel !== tuple.channel ||
-    selected.languageTag !== tuple.languageTag ||
-    selected.marketRef.resourceId !== tuple.marketId ||
-    selected.sellingLegalEntityRef.resourceId !== tuple.sellingLegalEntityId ||
-    selected.storefrontRef.appId !== tuple.storefrontAppId ||
-    selected.storefrontRef.tenantId !== tuple.tenantId
-  ) {
-    return yield* unavailable('Market did not answer the exact projection tuple');
-  }
   const fact: Extract<GuestProjectionMarketFact, { kind: 'ELIGIBLE' }> & { unchangedUntil?: DateTime.Utc } = {
     associationId: selected.associationRef.resourceId,
     associationRevision: selected.associationRevision,
@@ -128,7 +117,7 @@ const mapEligibleMarket = Effect.fn('GuestProjectionOwnerFacts.marketFact')(func
     fact.unchangedUntil = market.nextApplicabilityBoundary;
   }
   return fact;
-});
+};
 
 const sameEnd = (left: DateTime.Utc | undefined, right: DateTime.Utc | undefined): boolean =>
   left === undefined || right === undefined ? left === right : DateTime.Equivalence(left, right);
@@ -151,28 +140,6 @@ const registryHorizon = (response: Extract<CurrentStorefrontApplicationResponse,
 
 const hasExpired = (end: DateTime.Utc | undefined, at: DateTime.Utc): boolean =>
   end !== undefined && !DateTime.isLessThan(at, end);
-
-/** Market's Guest predicate: B2C, this seller only, no purchasing subject (format pinned by Market's own tests). */
-const guestMarketPredicateRef = (request: GuestProjectionMarketTupleRequest, effectiveAt: DateTime.Utc): string =>
-  [
-    'market-eligibility:v1',
-    request.storefrontRef.tenantId,
-    request.storefrontRef.appId,
-    'B2C',
-    DateTime.formatIso(effectiveAt),
-    request.sellingLegalEntityRef.resourceId,
-    'guest-or-unrestricted',
-    'none',
-    'none',
-  ].join(':');
-
-const answersGuestMarketPredicate = (
-  evidence: OwnerVerifiableSetCompletenessEvidence,
-  request: GuestProjectionMarketTupleRequest,
-  effectiveAt: DateTime.Utc,
-): boolean =>
-  evidence.scope.kind === 'EXACT_PREDICATE' &&
-  evidence.scope.predicateRef === guestMarketPredicateRef(request, effectiveAt);
 
 type CurrentStorefrontApplication = Extract<CurrentStorefrontApplicationResponse, { outcome: typeof current }>;
 
@@ -222,12 +189,6 @@ const mapOwnerFacts = Effect.fn('GuestProjectionOwnerFacts.map')(function* mapFa
 ) {
   const { effectiveAt } = market;
   if (
-    !DateTime.Equivalence(effectiveAt, market.evaluatedAt) ||
-    !DateTime.Equivalence(effectiveAt, market.completenessEvidence.observedAt)
-  ) {
-    return yield* unavailable('Market projection facts do not share one owner instant');
-  }
-  if (
     before.outcome !== after.outcome ||
     ('ownerRevision' in before ? before.ownerRevision : undefined) !==
       ('ownerRevision' in after ? after.ownerRevision : undefined)
@@ -235,9 +196,7 @@ const mapOwnerFacts = Effect.fn('GuestProjectionOwnerFacts.map')(function* mapFa
     return yield* unavailable('Registry applicability changed around the Market read');
   }
   const marketFact =
-    market.outcome === 'GUEST_PROJECTION_MARKET_TUPLE_NOT_ELIGIBLE'
-      ? notApplicable
-      : yield* mapEligibleMarket(tuple, market);
+    market.outcome === 'GUEST_PROJECTION_MARKET_TUPLE_NOT_ELIGIBLE' ? notApplicable : mapEligibleMarket(market);
   if (after.outcome !== current || before.outcome !== current) {
     if (after.outcome === 'NOT_FOUND' || after.outcome === 'NOT_CURRENT' || after.outcome === 'CHANNEL_NOT_ALLOWED') {
       return {
@@ -382,17 +341,16 @@ export const readGuestProjectionOwnerFacts = Effect.fn('GuestProjectionOwnerFact
   if (market.outcome === 'GUEST_PROJECTION_MARKET_TUPLE_UNAVAILABLE') {
     return yield* unavailable('Market could not attest the requested projection tuple');
   }
+  // Market's published exchange decides whether this answer is evidence for this exact request: its stamped
+  // Guest predicate, one owner instant and end, and the requested Market, seller, Storefront and language.
+  if (!Schema.is(GuestProjectionMarketTupleExchangeSchema)({ request: marketRequest, response: market })) {
+    return yield* unavailable('Market answer does not establish the requested projection tuple');
+  }
   const { effectiveAt } = market;
   // Re-read the Registry at the Market-owned instant. The first read fences its revision
   // and horizon; the second is the Registry fact used by the basis evaluator.
   const after = yield* readRegistry(effectiveAt);
   const answeredAt = yield* DateTime.now;
-  if (
-    !answersGuestMarketPredicate(market.completenessEvidence, marketRequest, effectiveAt) ||
-    !sameEnd(market.completenessEvidence.nextApplicabilityBoundary, market.nextApplicabilityBoundary)
-  ) {
-    return yield* unavailable('Market completeness evidence contradicts the projection response');
-  }
   if (hasExpired(market.nextApplicabilityBoundary, answeredAt)) {
     return yield* unavailable('Market projection facts expired before the answer');
   }

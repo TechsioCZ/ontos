@@ -15,13 +15,19 @@ import type {
   CatalogSearchImpact,
   CatalogSearchImpactPosition,
 } from '@app/catalog-selection-contracts/catalog-search-impact';
-import { CATALOG_SEARCH_MAX_CHILD_FACTS } from '@app/catalog-selection-contracts/catalog-search-member';
 import {
+  CATALOG_SEARCH_MAX_CODES,
+  CATALOG_SEARCH_MAX_MEMBERS,
+} from '@app/catalog-selection-contracts/catalog-search-member';
+import {
+  CATALOG_SEARCH_FRAME_BYTES,
   CatalogSearchSourceRequestSchema,
   CatalogSearchSourceResponseSchema,
   CatalogSearchSourceRowSchema,
+  catalogSearchCandidateFromParts,
 } from '@app/catalog-selection-contracts/catalog-search-source-contract';
 import type {
+  CatalogSearchCandidatePart,
   CatalogSearchSourceRequest,
   CatalogSearchSourceResponse,
   CatalogSearchSourceRow,
@@ -32,13 +38,11 @@ import { Reactivity } from 'effect/reactivity';
 import { SqlError, UnknownError } from 'effect/sql/SqlError';
 import { describe, expect, it } from 'effect-rstest';
 
-import {
-  CATALOG_SEARCH_PAGE_BYTES,
-  readCatalogSearchSource,
-} from '../../src/persistence/catalog-search-source-batch.ts';
+import { readCatalogSearchSource } from '../../src/persistence/catalog-search-source-batch.ts';
 import { recordedVariantCombinationKey } from '../../src/persistence/variant-axis-persistence.ts';
 import { DiscoveryResourceIdSchema } from '../../shared/domain/discovery-field-use.ts';
 import { readCatalogSearchImpacts } from '../../src/persistence/catalog-search-source-impact.ts';
+import { catalogSearchMemberPopulation } from '../support/catalog-search-member-population.ts';
 
 const uuid = (prefix: string, suffix: number) => `${prefix}-0000-4000-8000-${suffix.toString(16).padStart(12, '0')}`;
 const tenantId = uuid('a1111111', 1);
@@ -112,7 +116,7 @@ interface Statement {
 interface Script {
   readonly bases?: readonly OwnerRow[];
   readonly brand?: { readonly assignmentRevision: number; readonly evidence: string; readonly revision: number };
-  readonly closure?: Readonly<Record<string, readonly object[]>>;
+  readonly closure?: Readonly<Record<string, readonly ClosureEntry[]>>;
   readonly failOn?: string;
   readonly families?: Readonly<Record<string, readonly object[]>>;
   readonly inventory?: readonly ProductFixture[];
@@ -159,6 +163,37 @@ const closureAnchor = (productId: string) => ({
   productLifecycle: activeLifecycle,
 });
 
+/** One closure row of the fixture: a category on a direct path, or the bare row of a Product without one. */
+interface ClosureEntry {
+  readonly categoryId: string | null;
+  readonly directId: string | null;
+  readonly lifecycle: string | null;
+  readonly parentId: string | null;
+  readonly productId: string;
+  readonly productLifecycle: string;
+}
+/** The direct assignments the closure rows of one Product start from, as the direct statement answers them. */
+const directRows = (productId: string, closure: readonly ClosureEntry[]) => {
+  const directIds = [...new Set(closure.flatMap(({ directId }) => (directId === null ? [] : [directId])))];
+  const productLifecycle = closure[0]?.productLifecycle ?? activeLifecycle;
+  const starts: readonly (string | null)[] = directIds.length === 0 ? [null] : directIds;
+  return starts.map((directId) => ({ directId, productId, productLifecycle }));
+};
+/** One category as the hierarchy batch statement answers it, taken from any closure row that names it. */
+const categoryNode = (categoryId: string, closure: readonly ClosureEntry[]) => {
+  const entry = closure.find((candidate) => candidate.categoryId === categoryId);
+  return { categoryId, lifecycle: entry?.lifecycle ?? null, parentId: entry?.parentId ?? null };
+};
+/** The classification statements of the walker, answered from the fixture's closure rows. */
+const classificationRows = (family: string, params: readonly unknown[], script: Script) => {
+  if (family === 'classifications.direct') {
+    return idParam(params).flatMap((id) => directRows(id, script.closure?.[id] ?? [closureAnchor(id)]));
+  }
+  return family === 'classifications.nodes'
+    ? idParam(params).map((id) => categoryNode(id, Object.values(script.closure ?? {}).flat()))
+    : undefined;
+};
+
 const brandId = uuid('b2222222', 1);
 const categoryId = (suffix: number) => uuid('c2222222', suffix);
 const categoryType = 'commerce.catalog.product-category';
@@ -189,6 +224,11 @@ const categoryGrant = (id: string, index: number, field: string, language: strin
   state: 'GRANTED',
   use: 'DISPLAY',
 });
+
+const facetGrant = (id: string, index: number) => ({
+  ...categoryGrant(id, index, 'CATEGORY_IDENTITY', null),
+  use: 'FACET',
+});
 const productTextGrant = (field: string, index: number, use: string, state: string) => ({
   ...categoryGrant(product(1), index, field, 'cs'),
   resourceType: productType,
@@ -214,7 +254,6 @@ const labelledCategories = (count: number) => ({
   })),
 });
 
-const authorityGrantLimit = CATALOG_SEARCH_MAX_CHILD_FACTS * 4 * 4;
 const microseconds = (time: string) => time.replace(/(?<millis>\.\d{3})Z$/u, '$<millis>000Z');
 const floorMillis = (time: string) => time.replace(/(?<millis>\.\d{3})\d{3}Z$/u, '$<millis>Z');
 const GrantWindowSchema = Schema.Struct({
@@ -268,15 +307,16 @@ const sourceFixture = (script: Script = {}) => {
     if (family === 'classifications.fence') {
       return script.families?.[family] ?? [{ assignments: 0, hierarchy: 0 }];
     }
-    if (family === 'classifications.closure') {
-      return idParam(params).flatMap((id) => script.closure?.[id] ?? [closureAnchor(id)]);
+    const classification = classificationRows(family, params, script);
+    if (classification !== undefined) {
+      return classification;
     }
     const rows = script.families?.[family] ?? [];
     if (family.startsWith('profile.')) {
       const grants = family === 'profile.grants';
-      const limit = grants ? authorityGrantLimit : CATALOG_SEARCH_MAX_CHILD_FACTS;
-      expect(boundAt(params, /order by head_id limit \$(?<limit>\d+)/u.exec(text)?.groups?.['limit'])).toBe(limit + 1);
-      expect(text).toContain('group by head_id');
+      // Every head of the page's targets, each once; no count or category depth refuses a Product.
+      expect(text).not.toMatch(/\blimit\b|\bdepth\b/u);
+      expect(text).toContain('select distinct heads.head_id');
       const language = /\(g\.language is null or g\.language = \$(?<locale>\d+)::text\)/u.exec(text);
       const inWindow =
         /r\.effective_from <= \$(?<start>\d+)::timestamptz and \(r\.effective_to is null or \$(?<end>\d+)::timestamptz < r\.effective_to\)/u.exec(
@@ -324,22 +364,11 @@ const sourceFixture = (script: Script = {}) => {
           ),
         };
       });
-      const complete = attributed.filter((entry) => entry.rows.size <= limit);
-      return [
-        ...attributed
-          .filter((entry) => entry.rows.size > limit)
-          .map(({ id }) => ({ overflowProductId: id, productIds: [] })),
-        ...rows.flatMap((row) => {
-          const productIds = complete.filter((entry) => entry.rows.has(row)).map(({ id }) => id);
-          if (productIds.length === 0) {
-            return [];
-          }
-          const attributedRow = { ...row, overflowProductId: null, productIds };
-          return grants
-            ? [{ ...attributedRow, ...projectedGrant(Schema.decodeUnknownSync(GrantWindowSchema)(row), at) }]
-            : [attributedRow];
-        }),
-      ];
+      return rows.flatMap((row) =>
+        attributed.some((entry) => entry.rows.has(row))
+          ? [grants ? { ...row, ...projectedGrant(Schema.decodeUnknownSync(GrantWindowSchema)(row), at) } : row]
+          : [],
+      );
     }
     const productRow = Schema.Struct({ productId: CatalogSearchProductIdSchema });
     return rows.filter((row) => !Schema.is(productRow)(row) || idParam(params).includes(row.productId));
@@ -435,7 +464,7 @@ const factFamilies = [
   'profile.grants',
   'profile.labels',
   'classifications.fence',
-  'classifications.closure',
+  'classifications.direct',
   'codes.gtins',
   'members.allowances',
   'members.axes',
@@ -463,6 +492,7 @@ const responseKind = (response: CatalogSearchSourceResponse) =>
   Match.value(response).pipe(
     Match.tag('PAGE', () => 'page'),
     Match.tag('REFS', () => 'refs'),
+    Match.tag('PARTS', () => 'parts'),
     Match.tag('IMPACTS', () => 'impacts'),
     Match.tag('RESTART', () => 'restart'),
     Match.tag('UNAVAILABLE', () => 'unavailable'),
@@ -493,6 +523,7 @@ const rowKind = (row: CatalogSearchSourceRow) =>
     Match.tag('NOT_CANDIDATE', ({ reason }) => `omitted ${reason}`),
     Match.tag('NOT_FOUND', () => 'not found'),
     Match.tag('OVERSIZE', () => 'oversize'),
+    Match.tag('CANDIDATE_PART', () => 'part'),
     Match.exhaustive,
   );
 const present = (row: CatalogSearchSourceRow | undefined) => row ?? expect.unreachable('Expected a row');
@@ -501,6 +532,95 @@ const candidateOf = (row: CatalogSearchSourceRow | undefined) =>
     Match.tag('CANDIDATE', (candidate) => candidate),
     Match.orElse(() => expect.unreachable('Expected a CANDIDATE')),
   );
+const partOf = (row: CatalogSearchSourceRow | undefined): CatalogSearchCandidatePart =>
+  Match.value(present(row)).pipe(
+    Match.tag('CANDIDATE_PART', (part) => part),
+    Match.orElse(() => expect.unreachable('Expected a CANDIDATE_PART')),
+  );
+const encodedBytes = (row: CatalogSearchSourceRow) =>
+  new TextEncoder().encode(Schema.encodeSync(Schema.fromJsonString(CatalogSearchSourceRowSchema))(row)).length;
+const partsFrom = (from: CatalogSearchBasis, fromPart: number, id = product(1)) =>
+  request({ _tag: 'PARTS_FROM', basis: from, fromPart, productRef: productRef(id) });
+type PartsAnswer = Extract<CatalogSearchSourceResponse, { readonly _tag: 'PARTS' }>;
+type ReadError = Effect.Error<ReturnType<typeof read>>;
+/** Every later part of the candidate a first part opens, read on its basis as a consumer reads them. */
+const restOfParts = (
+  script: ReturnType<typeof sourceFixture>,
+  from: CatalogSearchBasis,
+  head: CatalogSearchCandidatePart,
+): Effect.Effect<readonly PartsAnswer[], ReadError> => {
+  const step = (next: number, answers: readonly PartsAnswer[]): Effect.Effect<readonly PartsAnswer[], ReadError> =>
+    next >= head.parts
+      ? Effect.succeed(answers)
+      : read(partsFrom(from, next, head.productRef.resourceId), script).pipe(
+          Effect.map((response) =>
+            Match.value(response).pipe(
+              Match.tag('PARTS', (answer) => answer),
+              Match.orElse(() => expect.unreachable('Expected PARTS')),
+            ),
+          ),
+          Effect.flatMap((answer) => step(next + answer.parts.length, [...answers, answer])),
+        );
+  return step(1, []);
+};
+const skuRow = (productId: string, variantId: string, index: number, state: string) => {
+  const code = `SKU-${variantId.slice(24)}-${index}`.toUpperCase();
+  return {
+    ambiguous: false,
+    code,
+    complete: true,
+    displayCode: code,
+    eligible: true,
+    packageDefinitionId: null,
+    productId,
+    revision: 1,
+    state,
+    tenantId,
+    variantId,
+  };
+};
+/**
+ * Product 1 with `members` indexed members, each published by its identity grant and carrying
+ * `codesOf(index)` granted SKUs (one current, the rest historical); Product 2 a plain neighbor.
+ */
+const indexedPopulation = (members: number, codesOf: (index: number) => number): Script => {
+  const rows = catalogSearchMemberPopulation({
+    attributeDefinitionId: uuid('75555555', 1),
+    count: members,
+    productId: product(1),
+    tenantId,
+    variantId: (index) => uuid('74444444', index + 1),
+  });
+  const variantIds = rows.variants.map(({ variantId }) => variantId);
+  const grant = (variantId: string, index: number, field: string, use: string) => ({
+    ...categoryGrant(variantId, index, field, null),
+    grantId: uuid(field === 'SKU' ? '76666666' : '77777777', index + 1),
+    memberVariantId: variantId,
+    resourceType: 'commerce.catalog.variant',
+    use,
+  });
+  return {
+    families: {
+      'codes.skus': variantIds.flatMap((variantId, index) =>
+        Array.from({ length: codesOf(index) }, (_, code) =>
+          skuRow(product(1), variantId, code, code === 0 ? 'CURRENT' : 'HISTORICAL'),
+        ),
+      ),
+      'members.allowances': rows.allowances,
+      'members.axes': rows.axes,
+      'members.axisHeads': rows.axisHeads,
+      'members.values': rows.values,
+      'members.variants': rows.variants,
+      'profile.grants': variantIds.flatMap((variantId, index) => [
+        grant(variantId, index, 'VARIANT_IDENTITY', 'DISPLAY'),
+        grant(variantId, index, 'SKU', 'MATCH'),
+      ]),
+    },
+    inventory: [titled(1), titled(2)],
+  };
+};
+/** The envelope tests assemble thousands of facts; Rstest stops them only beyond this. */
+const largeEnvelopeTimeout = 60_000;
 const omittedOf = (row: CatalogSearchSourceRow | undefined) =>
   Match.value(present(row)).pipe(
     Match.tag('NOT_CANDIDATE', (omitted) => omitted),
@@ -632,6 +752,8 @@ describe('catalog search source batch reader', () => {
           publicFields: { state: 'PRESENT' },
         },
       });
+      // The emitted title carries the uses the publication gate decided, and the digest covers them.
+      expect([...row.title.uses].toSorted()).toEqual(['DISPLAY', 'MATCH']);
       expect(row.docDigest).toMatch(/^[0-9a-f]{64}$/u);
       expect(kinds(script)).toEqual(['instant', 'basis', 'page', 'heads', ...factFamilies, 'basis']);
       const [capture, ...rest] = script.owned;
@@ -1075,21 +1197,21 @@ describe('catalog search source batch reader', () => {
     }),
   );
 
-  it.effect('does not count foreign-language grants against the Czech authority limit', () =>
+  it.effect('ignores grants of another language for the Czech page', () =>
     Effect.gen(function* foreignGrants() {
-      const grants = Array.from({ length: authorityGrantLimit + 1 }, (_, index) => ({
+      const grants = ['en', 'de', 'sk'].map((language, index) => ({
         ...productTextGrant('PRODUCT_TITLE', index, 'MATCH', 'REVOKED'),
-        language: `en-x-${index.toString(16)}`,
+        language,
       }));
       const script = sourceFixture({ families: { 'profile.grants': grants }, inventory: [titled(1)] });
       expect(pageOf(yield* read(root(), script)).rows.map(rowKind)).toEqual(['candidate']);
     }),
   );
 
-  it.effect('admits more authority heads than child facts when the Product fits both wire bounds', () =>
+  it.effect('loads any number of authority heads of a page without refusing its Product', () =>
     Effect.gen(function* denseAuthority() {
       const uses = ['DISPLAY', 'MATCH', 'FACET', 'LOOKUP'];
-      const variants = Array.from({ length: CATALOG_SEARCH_MAX_CHILD_FACTS / uses.length + 1 }, (_, index) => ({
+      const variants = Array.from({ length: 1025 }, (_, index) => ({
         axisRevision: 0,
         combinationKey: `retired-${index}`,
         complete: true,
@@ -1117,46 +1239,11 @@ describe('catalog search source batch reader', () => {
     }),
   );
 
-  it.effect('advances past an overflowing authority profile without stranding a neighbor', () =>
-    Effect.gen(function* authorityOverflow() {
-      const variantId = uuid('71111111', 1);
-      const variants = [{ productId: product(1), variantId }];
-      const grants = Array.from({ length: authorityGrantLimit + 1 }, (_, index) => ({
-        ...categoryGrant(variantId, index, 'VARIANT_AXIS_VALUE', null),
-        attributeDefinitionId: uuid('73333333', index + 1),
-        memberVariantId: variantId,
-        resourceType: 'commerce.catalog.variant',
-      }));
-      const script = sourceFixture({
-        families: { 'members.variants': variants, 'profile.grants': grants },
-        inventory: [titled(1), titled(2)],
-      });
-      const first = pageOf(yield* read(root(1), script));
-      expect(first.rows.map(rowKind)).toEqual(['oversize']);
-      expect(positionOf(first.position)).toEqual({ afterProductId: product(1), basis });
-      const second = pageOf(yield* read(after(product(1), basis, 1), script));
-      expect(second.rows.map(rowKind)).toEqual(['candidate']);
-      expect(positionOf(second.position)).toBe('exhausted');
-      expect(pageOf(yield* read(root(), script)).rows).toEqual([...first.rows, ...second.rows]);
-      expect(refsOf(yield* read(byRefs(product(1)), script))).toEqual(first.rows);
-    }),
-  );
-
-  it.effect('withholds a title without MATCH even when its SKU family overflows', () =>
-    Effect.gen(function* withheldWithSkuOverflow() {
-      const skus = Array.from({ length: 4097 }, (_, index) => ({
-        ambiguous: false,
-        code: `SKU-${index}`,
-        complete: true,
-        displayCode: `SKU-${index}`,
-        eligible: true,
-        packageDefinitionId: null,
-        productId: product(1),
-        revision: 1,
-        state: 'HISTORICAL',
-        tenantId,
-        variantId: uuid('71111111', 1),
-      }));
+  it.effect('withholds a title without MATCH however many codes the Product stores', () =>
+    Effect.gen(function* withheldWithManyCodes() {
+      const skus = Array.from({ length: 4097 }, (_, index) =>
+        skuRow(product(1), uuid('71111111', 1), index, 'HISTORICAL'),
+      );
       const display = productTextGrant('PRODUCT_TITLE', 1, 'DISPLAY', 'GRANTED');
       const revoked = productTextGrant('PRODUCT_TITLE', 2, 'MATCH', 'REVOKED');
       const fixture = (matchGrant: typeof revoked) =>
@@ -1168,53 +1255,140 @@ describe('catalog search source batch reader', () => {
       const page = pageOf(yield* read(root(), denied));
       expect(page.rows.map(rowKind)).toEqual(['omitted PRESENTATION_WITHHELD']);
       expect(refsOf(yield* read(byRefs(product(1)), denied))).toEqual(page.rows);
-
+      // Stored codes of a Variant that is not an indexed member are not indexed codes: no refusal.
       const granted = fixture({ ...revoked, state: 'GRANTED' });
-      const oversized = pageOf(yield* read(root(), granted));
-      expect(oversized.rows.map(rowKind)).toEqual(['oversize']);
-      expect(refsOf(yield* read(byRefs(product(1)), granted))).toEqual(oversized.rows);
+      const whole = pageOf(yield* read(root(), granted));
+      expect(whole.rows.map(rowKind)).toEqual(['candidate']);
+      expect(refsOf(yield* read(byRefs(product(1)), granted))).toEqual(whole.rows);
     }),
   );
 
-  it.effect('answers a family above the child-fact bound with an OVERSIZE row, never a truncated Product', () =>
-    Effect.gen(function* oversize() {
-      const variants = Array.from({ length: 4097 }, (_, index) => ({
-        axisRevision: 0,
-        combinationKey: `k${index}`,
-        complete: true,
-        lifecycle: activeLifecycle,
-        productId: product(1),
-        productLifecycle: activeLifecycle,
-        revision: 1,
-        tenantId,
-        variantId: uuid('71111111', index + 1),
-      }));
-      const script = sourceFixture({ families: { 'members.variants': variants }, inventory: [titled(1), titled(2)] });
-      const page = pageOf(yield* read(root(), script));
-      expect(page.rows.map((row) => [rowKind(row), row.productRef])).toEqual([
-        ['oversize', productRef(product(1))],
-        ['candidate', productRef(product(2))],
-      ]);
-    }),
+  it.effect(
+    'carries a legal 1,000-member, 4,000-code Product above the old 1 MiB bound completely in parts',
+    () =>
+      Effect.gen(function* legalEnvelope() {
+        const script = sourceFixture(indexedPopulation(CATALOG_SEARCH_MAX_MEMBERS, () => 4));
+        const page = pageOf(yield* read(root(), script));
+        expect(page.rows.map(rowKind)).toEqual(['part']);
+        expect(positionOf(page.position)).toEqual({ afterProductId: product(1), basis });
+        expect(wireBytes(page)).toBeLessThanOrEqual(CATALOG_SEARCH_FRAME_BYTES);
+        const head = partOf(page.rows[0]);
+        const answers = yield* restOfParts(script, page.basis, head);
+        expect(answers.every((answer) => wireBytes(answer) <= CATALOG_SEARCH_FRAME_BYTES)).toBe(true);
+        const candidate = Option.getOrThrow(catalogSearchCandidateFromParts(page.basis, head, answers));
+        expect(candidate.variants).toHaveLength(CATALOG_SEARCH_MAX_MEMBERS);
+        expect(candidate.variants.flatMap(({ codes }) => codes)).toHaveLength(CATALOG_SEARCH_MAX_CODES);
+        expect(
+          candidate.variants.every(
+            ({ codes }) =>
+              codes
+                .map(({ _tag }) => _tag)
+                .toSorted()
+                .join(',') === 'CURRENT_SKU,HISTORICAL_SKU,HISTORICAL_SKU,HISTORICAL_SKU',
+          ),
+        ).toBe(true);
+        expect(encodedBytes(candidate)).toBeGreaterThan(CATALOG_SEARCH_FRAME_BYTES);
+        expect(head.docDigest).toBe(candidate.docDigest);
+        // A part never joins a sequence of another basis, Product, digest or position.
+        const restarted = { ...page.basis, sourceEpoch: '42' };
+        expect(catalogSearchCandidateFromParts(restarted, head, answers)).toEqual(Option.none());
+        expect(catalogSearchCandidateFromParts(page.basis, head, answers.slice(1))).toEqual(Option.none());
+        expect(catalogSearchCandidateFromParts(page.basis, { ...head, docDigest: '0'.repeat(64) }, answers)).toEqual(
+          Option.none(),
+        );
+        // BY_REFS answers exactly one row per ref, the same first part, and the neighbor whole.
+        expect(refsOf(yield* read(byRefs(product(1)), script))).toEqual([head]);
+        const pair = refsOf(yield* read(byRefs(product(2), product(1)), script));
+        expect(pair.map(rowKind)).toEqual(['candidate', 'part']);
+        expect(pair[1]).toEqual(head);
+        const next = pageOf(yield* read(after(product(1), basis), script));
+        expect(next.rows).toEqual([pair[0]]);
+        expect(positionOf(next.position)).toBe('exhausted');
+        // Parts are read on the presented basis only: a changed basis restarts, a part beyond the end is no answer.
+        const other = basisOf({ ...ownerRow, sourceEpoch: '40' });
+        expect(restartBasis(yield* read(partsFrom(other, 1), script))).toEqual(basis);
+        expectUnavailable(yield* read(partsFrom(basis, head.parts), script));
+      }),
+    largeEnvelopeTimeout,
   );
 
-  it.effect('answers a Product whose document exceeds 1 MiB with an OVERSIZE row', () =>
-    Effect.gen(function* overBudget() {
-      const script = sourceFixture({
-        closure: { [product(1)]: categorized(product(1), 300) },
-        families: labelledCategories(300),
-        inventory: [titled(1), titled(2)],
-      });
-      const page = pageOf(yield* read(root(), script));
-      expect(page.rows.map((row) => [rowKind(row), row.productRef])).toEqual([
-        ['oversize', productRef(product(1))],
-        ['candidate', productRef(product(2))],
-      ]);
-      expect(positionOf(page.position)).toBe('exhausted');
-    }),
+  it.effect(
+    'identifies a Product beyond 1,000 indexed members or 4,000 indexed codes as OVERSIZE',
+    () =>
+      Effect.gen(function* beyondEnvelope() {
+        const cases: readonly (readonly [number, (index: number) => number])[] = [
+          [CATALOG_SEARCH_MAX_MEMBERS + 1, () => 0],
+          [CATALOG_SEARCH_MAX_MEMBERS, (index) => (index === 0 ? 5 : 4)],
+        ];
+        const answers = yield* Effect.all(
+          cases.map(([members, codesOf]) => {
+            const script = sourceFixture(indexedPopulation(members, codesOf));
+            return Effect.all([read(root(), script), read(byRefs(product(1)), script)]);
+          }),
+        );
+        expect(
+          answers.map(([page, refs]) => [
+            pageOf(page).rows.map((row) => [rowKind(row), row.productRef.resourceId]),
+            refsOf(refs).map(rowKind),
+          ]),
+        ).toEqual(
+          cases.map(() => [
+            [
+              ['oversize', product(1)],
+              ['candidate', product(2)],
+            ],
+            ['oversize'],
+          ]),
+        );
+      }),
+    largeEnvelopeTimeout,
   );
 
-  it.effect('ends a page early on the 1 MiB page budget and continues behind its last whole row', () =>
+  it.effect(
+    'publishes the root grant of a 129-category path and more than 4,096 path incidences',
+    () =>
+      Effect.gen(function* completeClassification() {
+        const chain = categoryCount(129);
+        const deep = chain.map((id, index) => ({
+          categoryId: id,
+          directId: chain[0] ?? id,
+          lifecycle: activeLifecycle,
+          parentId: chain[index + 1] ?? null,
+          productId: product(1),
+          productLifecycle: activeLifecycle,
+        }));
+        const wide = Array.from({ length: 4097 }, (_, index) => uuid('c3333333', index + 1)).map((id) => ({
+          categoryId: id,
+          directId: id,
+          lifecycle: activeLifecycle,
+          parentId: null,
+          productId: product(2),
+          productLifecycle: activeLifecycle,
+        }));
+        const script = sourceFixture({
+          closure: { [product(1)]: deep, [product(2)]: wide },
+          families: {
+            'classifications.fence': [{ assignments: 1, hierarchy: 1 }],
+            'profile.grants': [...deep, ...wide].map(({ categoryId: id }, index) => facetGrant(id, index)),
+          },
+          inventory: [titled(1), titled(2)],
+        });
+        const page = pageOf(yield* read(root(), script));
+        const [first, second] = page.rows.map((row) => candidateOf(row));
+        expect(first?.categories.ancestors).toHaveLength(128);
+        expect(
+          first?.categories.ancestors.find(({ ancestorRef }) => ancestorRef.resourceId === chain.at(-1)),
+        ).toMatchObject({
+          uses: ['FACET'],
+          viaDirectCategories: [{ resourceId: chain[0] }],
+        });
+        expect(second?.categories.direct).toHaveLength(4097);
+        expect(refsOf(yield* read(byRefs(product(1), product(2)), script))).toEqual(page.rows);
+      }),
+    largeEnvelopeTimeout,
+  );
+
+  it.effect('ends a page early on the frame and carries rows above their share of a reference answer in parts', () =>
     Effect.gen(function* pageBudget() {
       const script = sourceFixture({
         closure: { [product(1)]: categorized(product(1), 150), [product(2)]: categorized(product(2), 150) },
@@ -1226,19 +1400,23 @@ describe('catalog search source batch reader', () => {
       expect(candidateOf(page.rows[0]).categories.direct).toHaveLength(150);
       expect(intervalOf(page.interval)).toEqual({ start: 'root', through: product(1) });
       expect(positionOf(page.position)).toEqual({ afterProductId: product(1), basis });
-      expect(wireBytes(page)).toBeLessThanOrEqual(CATALOG_SEARCH_PAGE_BYTES);
+      expect(wireBytes(page)).toBeLessThanOrEqual(CATALOG_SEARCH_FRAME_BYTES);
       const next = pageOf(yield* read(after(product(1), basis), script));
       expect(next.rows.map(rowKind)).toEqual(['candidate']);
       expect(positionOf(next.position)).toBe('exhausted');
-      expect(wireBytes(next)).toBeLessThanOrEqual(CATALOG_SEARCH_PAGE_BYTES);
-      expectUnavailable(yield* read(byRefs(product(1), product(2)), script));
-      expectUnavailable(yield* read(byRefs(product(2), product(1)), script));
-      const singletonA = yield* read(byRefs(product(1)), script);
-      const singletonB = yield* read(byRefs(product(2)), script);
-      expect(wireBytes(singletonA)).toBeLessThanOrEqual(CATALOG_SEARCH_PAGE_BYTES);
-      expect(wireBytes(singletonB)).toBeLessThanOrEqual(CATALOG_SEARCH_PAGE_BYTES);
-      expect(refsOf(singletonA)).toEqual(page.rows);
-      expect(refsOf(singletonB)).toEqual(next.rows);
+      expect(wireBytes(next)).toBeLessThanOrEqual(CATALOG_SEARCH_FRAME_BYTES);
+      const both = yield* read(byRefs(product(2), product(1)), script);
+      expect(wireBytes(both)).toBeLessThanOrEqual(CATALOG_SEARCH_FRAME_BYTES);
+      const heads = refsOf(both).map((row) => partOf(row));
+      const whole = yield* Effect.all(
+        heads.map((head) =>
+          restOfParts(script, basis, head).pipe(
+            Effect.map((answers) => Option.getOrThrow(catalogSearchCandidateFromParts(basis, head, answers))),
+          ),
+        ),
+      );
+      expect(whole).toEqual([...next.rows, ...page.rows]);
+      expect(refsOf(yield* read(byRefs(product(1)), script))).toEqual(page.rows);
     }),
   );
 
@@ -1261,21 +1439,25 @@ describe('catalog search source batch reader', () => {
       const readAfter = after(product(0), basis, 1);
       const baseline = pageOf(yield* read(readAfter, build(0)));
       expect(baseline.rows.map(rowKind)).toEqual(['candidate']);
-      const remaining = CATALOG_SEARCH_PAGE_BYTES - wireBytes(baseline);
+      const remaining = CATALOG_SEARCH_FRAME_BYTES - wireBytes(baseline);
       expect(remaining).toBeGreaterThan(0);
       const exact = build(remaining);
       const at = pageOf(yield* read(readAfter, exact));
-      expect(wireBytes(at)).toBe(CATALOG_SEARCH_PAGE_BYTES);
-      const rowText = Schema.encodeSync(Schema.fromJsonString(CatalogSearchSourceRowSchema))(present(at.rows[0]));
-      expect(new TextEncoder().encode(rowText).length + 1).toBeLessThan(CATALOG_SEARCH_PAGE_BYTES);
-      expect(refsOf(yield* read(byRefs(product(1)), exact))).toEqual(at.rows);
+      expect(wireBytes(at)).toBe(CATALOG_SEARCH_FRAME_BYTES);
+      expect(at.rows.map(rowKind)).toEqual(['candidate']);
       const excess = build(remaining + 1);
       const over = pageOf(yield* read(readAfter, excess));
-      expect(over.rows.map(rowKind)).toEqual(['oversize']);
-      expect(pageOf(yield* read(root(1), excess)).rows).toEqual(over.rows);
-      expect(refsOf(yield* read(byRefs(product(1)), excess))).toEqual(over.rows);
-      expect(wireBytes(over)).toBeLessThan(CATALOG_SEARCH_PAGE_BYTES);
+      expect(over.rows.map(rowKind)).toEqual(['part']);
       expect(positionOf(over.position)).toEqual({ afterProductId: product(1), basis });
+      const head = partOf(over.rows[0]);
+      const whole = Option.getOrThrow(
+        catalogSearchCandidateFromParts(basis, head, yield* restOfParts(excess, basis, head)),
+      );
+      expect(encodedBytes(whole)).toBeGreaterThan(encodedBytes(candidateOf(at.rows[0])));
+      // ROOT framing carries no afterProductId, so the byte that overflowed AFTER still fits it whole.
+      expect(pageOf(yield* read(root(1), excess)).rows).toEqual([whole]);
+      // The reference frame is smaller than the page frame, so the same Product fits it whole.
+      expect(refsOf(yield* read(byRefs(product(1)), excess))).toEqual([whole]);
     }),
   );
 

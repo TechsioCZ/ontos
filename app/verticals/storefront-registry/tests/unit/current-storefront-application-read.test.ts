@@ -58,6 +58,7 @@ const active: CurrentStorefrontApplicationSnapshot = {
   lifecycle: 'ACTIVE',
   observedAt: '2026-09-22T09:59:59.000Z',
   revision: 3,
+  storefrontApplicationId: 'abababab-abab-4bab-8bab-abababababab',
 };
 const persistence = (
   snapshot: Option.Option<CurrentStorefrontApplicationSnapshot>,
@@ -289,7 +290,7 @@ describe('Current Storefront Application governed owner read', () => {
         nextApplicabilityBoundary: active.effectiveTo,
         observedAt: active.observedAt,
         outcome: 'CURRENT',
-        ownerRevision: 'storefront-application:shop-cz:r7:g7',
+        ownerRevision: `storefront-application:${boundApplicationId}:r7`,
         storefrontApplicationId: boundApplicationId,
       });
       expect(Schema.is(CurrentStorefrontApplicationResponseSchema)(output.result)).toBe(true);
@@ -644,7 +645,8 @@ describe('Current Storefront Application governed owner read', () => {
         nextApplicabilityBoundary: active.effectiveTo,
         observedAt: active.observedAt,
         outcome: 'CURRENT',
-        ownerRevision: 'storefront-application:shop-cz:r3:g7',
+        ownerRevision: `storefront-application:${active.storefrontApplicationId}:r3`,
+        storefrontApplicationId: active.storefrontApplicationId,
       });
       expect(Schema.is(CurrentStorefrontApplicationResponseSchema)(output.result)).toBe(true);
       expect(output.evidence.resultCount).toBe(1);
@@ -748,6 +750,48 @@ describe('Current Storefront Application governed owner read', () => {
         );
         expect(`${label}: ${outcome}`).toBe(`${label}: denied`);
       }
+    }),
+  );
+
+  it.effect('keeps a live Guest seal of application A across application B and refuses changes to A', () =>
+    Effect.gen(function* applicationLocalSeal() {
+      // Two persisted applications share the Tenant collection generation; registering or revising B bumps it.
+      const liveRead = (
+        snapshot: CurrentStorefrontApplicationSnapshot,
+        collectionGeneration: number,
+        client = recordingClient([]),
+      ) =>
+        handleCurrentStorefrontApplication(
+          request,
+          context(
+            {
+              load: () =>
+                Effect.succeed({
+                  generation: collectionGeneration,
+                  observedAt: active.observedAt,
+                  snapshot: Option.some(snapshot),
+                }),
+            },
+            guestScope,
+            false,
+            client,
+          ),
+        ).pipe(
+          Effect.map(({ result }) => (result.outcome === 'CURRENT' ? result.ownerRevision : result.outcome)),
+          Effect.catchIf(Schema.is(ReadPermissionDenied), () => Effect.succeed('DENIED')),
+        );
+      const sealed = yield* liveRead({ ...boundActive, generation: 7 }, 7);
+      expect(sealed).toBe(`storefront-application:${boundApplicationId}:r7`);
+      expect(yield* liveRead({ ...boundActive, generation: 8 }, 8)).toBe(sealed);
+      expect(yield* liveRead({ ...boundActive, generation: 9, revision: 8 }, 9)).not.toBe(sealed);
+      expect(yield* liveRead({ ...boundActive, effectiveTo: request.effectiveAt }, 8)).toBe('UNVERIFIABLE');
+      expect(yield* liveRead(boundActive, 8, recordingClient([], Option.none()))).toBe('DENIED');
+      // A recreated slug is a new application: its binding names the new UUID and its identity is distinct.
+      const recreated = { ...boundActive, revision: 7, storefrontApplicationId: reboundApplicationId };
+      const recreatedBinding = { ...boundBinding, storefrontApplicationId: reboundApplicationId };
+      const recreatedSeal = yield* liveRead(recreated, 8, recordingClient([], Option.some(recreatedBinding)));
+      expect(recreatedSeal).toBe(`storefront-application:${reboundApplicationId}:r7`);
+      expect(recreatedSeal).not.toBe(sealed);
     }),
   );
 

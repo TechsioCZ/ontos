@@ -67,7 +67,7 @@ const candidate = {
   locale: 'cs-CZ',
   productRef,
   productValues: [],
-  title: { locale: 'cs-CZ', revision: 1, text: 'Nářadí' },
+  title: { locale: 'cs-CZ', revision: 1, text: 'Nářadí', uses: ['DISPLAY', 'MATCH'] },
   validUntil: { kind: 'UNBOUNDED' },
   variants: [
     member,

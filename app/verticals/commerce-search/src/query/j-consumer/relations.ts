@@ -12,7 +12,7 @@ import { makeRelationshipTraversal } from '@app/core-runtime/search/relations/ru
 import type { RetrievalCompleteRead } from '@app/core-runtime/search/retrieval/ports';
 import { Clock, Context, DateTime, Effect, Match, Option, Schema } from 'effect';
 
-import { DiscoveryCatalogProductRefSchema } from '../../../shared/domain/target-hint.ts';
+import { DiscoveryCatalogProductRefSchema } from '@app/commerce-search-contracts/domain/target-hint';
 import { decodeDiscoveryDirectCategoryIds } from '../../projection/document/build.ts';
 import type { VerifiedDiscoveryRelease } from '../release.ts';
 

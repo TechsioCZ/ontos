@@ -23,6 +23,7 @@ import type {
   IndexContributionScaffoldConfig,
   IndexContributionScaffoldResult,
   StaffIndexListAccessColumn,
+  StaffIndexListReadConfig,
 } from './governed-contribution/index-contribution.mts';
 import actionBoundaryGenerator from './microvertical-action-boundary/scaffold.mts';
 import microverticalPageGenerator from './microvertical-page/scaffold.mts';
@@ -120,6 +121,8 @@ const EXACT_LOOKUP_FLAG = 'exact-lookup';
 const FIELD_GRANTS_INEXPRESSIBLE_FLAG = 'field-grants-inexpressible';
 const IDENTIFIERS_FLAG = 'identifiers';
 const LIST_ACCESS_FLAG = 'list-access';
+const LIST_READ_FLAG = 'list-read';
+const FIELD_GATES_FLAG = 'field-gates';
 const OTHER_DIMENSIONS_FLAG = 'other-dimensions';
 const REPEATED_FLAG = 'repeated';
 const SECONDARY_FLAG = 'secondary';
@@ -210,12 +213,14 @@ interface ParsedScaffoldFlags {
   readonly domainProblem: string | undefined;
   readonly endpoints: string | undefined;
   readonly exactLookup: string | undefined;
+  readonly fieldGates: string | undefined;
   readonly fieldGrantsInexpressible: string | undefined;
   readonly hostLayer: string | undefined;
   readonly identifiers: string | undefined;
   readonly kind: string | undefined;
   readonly legalEntityScope: string | undefined;
   readonly listAccess: string | undefined;
+  readonly listRead: string | undefined;
   readonly module: string | undefined;
   readonly name: string | undefined;
   readonly operation: string | undefined;
@@ -578,6 +583,30 @@ const verticalActionHttpConfig = (
       );
     }
     return config;
+  });
+
+/** The bound staff LIST read of `--list-read <module>#<export>` with its `--field-gates field=gate+gate,...`. */
+const staffIndexListRead = (listRead: string | undefined, fieldGates: string | undefined) =>
+  Effect.gen(function* staffIndexListReadEffect() {
+    if (listRead === undefined) {
+      return fieldGates === undefined
+        ? undefined
+        : yield* failScaffolding('--field-gates belongs to the list read named by --list-read');
+    }
+    const [module = '', read = '', ...rest] = listRead.split('#');
+    if (module === '' || read === '' || rest.length > 0) {
+      return yield* failScaffolding('--list-read must be <module>#<export>');
+    }
+    const entries = commaSeparated(fieldGates);
+    if (!entries.every((entry) => entry.includes('='))) {
+      return yield* failScaffolding('--field-gates must name every mapped field as field=gate+gate (field= for none)');
+    }
+    const gates = entries.map((entry) => {
+      const [field = '', named = ''] = entry.split('=');
+      return { field, gates: named === '' ? [] : named.split('+') };
+    });
+    const bound: StaffIndexListReadConfig = { fieldGates: gates, module, read };
+    return bound;
   });
 
 const commandDefinitions = {
@@ -1225,10 +1254,12 @@ Options:
     flags: [
       BODY_FLAG,
       EXACT_LOOKUP_FLAG,
+      FIELD_GATES_FLAG,
       FIELD_GRANTS_INEXPRESSIBLE_FLAG,
       IDENTIFIERS_FLAG,
       LEGAL_ENTITY_SCOPE_FLAG,
       LIST_ACCESS_FLAG,
+      LIST_READ_FLAG,
       'name',
       OTHER_DIMENSIONS_FLAG,
       REPEATED_FLAG,
@@ -1238,7 +1269,7 @@ Options:
       'vertical',
     ],
     generator: indexContributionGenerator,
-    help: `Usage: pnpm scaffold:staff-index -- --vertical <vertical> --name <name> --resource <resource> --title <field> --legal-entity-scope <required|optional|forbidden> --exact-lookup <true|false> --field-grants-inexpressible <true|false> [--identifiers <fields>] [--secondary <fields>] [--body <fields>] [--repeated <fields>] [--list-access <${STAFF_INDEX_LIST_ACCESS_COLUMNS.join(',')}>] [--other-dimensions <dimensions>]
+    help: `Usage: pnpm scaffold:staff-index -- --vertical <vertical> --name <name> --resource <resource> --title <field> --legal-entity-scope <required|optional|forbidden> --exact-lookup <true|false> --field-grants-inexpressible <true|false> [--identifiers <fields>] [--secondary <fields>] [--body <fields>] [--repeated <fields>] [--list-access <${STAFF_INDEX_LIST_ACCESS_COLUMNS.join(',')}>] [--other-dimensions <dimensions>] [--list-read <module>#<export> --field-gates <field>=<gate>+<gate>,...]
 
 Contribute one resource type of an owner MicroVertical to the unified OntOS Search staff corpus: registers the unit in
 the module manifest (publicSurface.staffSearch) and, for a unit Core indexes, generates src/search/<name>.staff-index.ts
@@ -1260,6 +1291,9 @@ Options:
   --repeated <fields>                Comma-separated text field keys a record lists several values of
   --list-access <columns>            Comma-separated list-access columns: ${STAFF_INDEX_LIST_ACCESS_COLUMNS.join(', ')}
   --other-dimensions <dimensions>    Comma-separated further visibility dimensions Core Access does not evaluate
+  --list-read <module>#<export>      The governed staff LIST read of the unit: ./relative owner module and its Read export;
+                                     required for an indexed unit (without it the unit is never indexed)
+  --field-gates <gates>              With --list-read: every mapped field once as field=gate+gate (field= attests no gate)
   --help                             Show this help without writing
 `,
     requiredFlags: [
@@ -1284,6 +1318,7 @@ Options:
         if (!listAccess.every(isStaffIndexListAccessColumn)) {
           return yield* failScaffolding(`--list-access may contain only ${STAFF_INDEX_LIST_ACCESS_COLUMNS.join(', ')}`);
         }
+        const listRead = yield* staffIndexListRead(flags.listRead, flags.fieldGates);
         const config: IndexContributionScaffoldConfig = {
           body: commaSeparated(flags.body),
           exactLookup: exactLookup === 'true',
@@ -1291,6 +1326,7 @@ Options:
           identifiers: commaSeparated(flags.identifiers),
           legalEntityScope,
           listAccess,
+          listRead,
           name: flags.name ?? '',
           otherDimensions: commaSeparated(flags.otherDimensions),
           repeated: commaSeparated(flags.repeated),
@@ -1393,12 +1429,14 @@ const parseFlags = (
       domainProblem: parsed.get(DOMAIN_PROBLEM_FLAG),
       endpoints: parsed.get('endpoints'),
       exactLookup: parsed.get(EXACT_LOOKUP_FLAG),
+      fieldGates: parsed.get(FIELD_GATES_FLAG),
       fieldGrantsInexpressible: parsed.get(FIELD_GRANTS_INEXPRESSIBLE_FLAG),
       hostLayer: parsed.get(HOST_LAYER_FLAG),
       identifiers: parsed.get(IDENTIFIERS_FLAG),
       kind: parsed.get('kind'),
       legalEntityScope: parsed.get(LEGAL_ENTITY_SCOPE_FLAG),
       listAccess: parsed.get(LIST_ACCESS_FLAG),
+      listRead: parsed.get(LIST_READ_FLAG),
       module: parsed.get('module'),
       name: parsed.get('name'),
       operation: parsed.get('operation'),
@@ -1469,12 +1507,14 @@ const cliFlags = {
   ),
   endpoints: optionalTextFlag('endpoints'),
   exactLookup: optionalTextFlag(EXACT_LOOKUP_FLAG),
+  fieldGates: optionalTextFlag(FIELD_GATES_FLAG),
   fieldGrantsInexpressible: optionalTextFlag(FIELD_GRANTS_INEXPRESSIBLE_FLAG),
   hostLayer: optionalTextFlag(HOST_LAYER_FLAG),
   identifiers: optionalTextFlag(IDENTIFIERS_FLAG),
   kind: optionalTextFlag('kind'),
   legalEntityScope: optionalTextFlag(LEGAL_ENTITY_SCOPE_FLAG),
   listAccess: optionalTextFlag(LIST_ACCESS_FLAG),
+  listRead: optionalTextFlag(LIST_READ_FLAG),
   module: optionalTextFlag('module'),
   name: optionalTextFlag('name'),
   operation: optionalTextFlag('operation'),

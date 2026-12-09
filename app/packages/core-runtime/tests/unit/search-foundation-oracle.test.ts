@@ -5,28 +5,31 @@ import { ListAccessConditionSchema } from '../../src/access/decision/list-access
 import type { ListAccessPredicate } from '../../src/access/decision/list-access.ts';
 import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
 import type { OperationalScope } from '../../src/operations/context.ts';
+import { AccessDeclarationSchema, AccessFieldGroupSchema } from '../../src/authorization/access-declaration.ts';
 import {
+  admitCoreSearchStaffRegistration,
   admitCoreSearchStaffUnit,
-  allCoreSearchEntryDecisions,
-  coreSearchEntryUniformity,
+  CORE_SEARCH_STAFF_NO_EPOCH,
   coreSearchStaffAuthorizationDigest,
   coreSearchStaffEffectiveAuthorization,
   CoreSearchStaffEntryWriteSchema,
   CoreSearchStaffEpochCommandSchema,
   coreSearchStaffLegalEntityFits,
-  decideCoreSearchEntryTerms,
+  coreSearchStaffRegistrationFingerprint,
   evaluateCoreSearchSegmentedQuery,
   joinCoreSearchSlots,
   joinCoreSearchVectorSegments,
   layoutCoreSearchFieldValues,
   segmentCoreSearchFacetValues,
-  segmentCoreSearchFields,
   segmentCoreSearchVector,
 } from '../../src/search/foundation/contracts.ts';
 import type {
   CoreSearchStaffAuthorization,
   CoreSearchStaffAuthorizedUnit,
   CoreSearchStaffEntryWriteInput,
+  CoreSearchStaffEpochState,
+  CoreSearchStaffListRead,
+  CoreSearchStaffRebuildTarget,
   CoreSearchStaffUnitDeclaration,
   CoreSearchStaffUnitInput,
   CoreSearchStaffUnitRegistration,
@@ -66,7 +69,14 @@ import type {
   InMemoryCoreSearchStaffCorpus,
   InMemoryCoreSearchStaffCorpusInput,
 } from '../../src/search/structured/in-memory.ts';
-import { STRUCTURED_SEGMENT_POSITIONS, structuredValueKey } from '../../src/search/structured/model.ts';
+import {
+  STRUCTURED_MAX_PHRASE_POSITIONS,
+  STRUCTURED_MAX_SCOPE_PREFIX_BYTES,
+  STRUCTURED_MAX_VECTOR_BYTES,
+  STRUCTURED_SEGMENT_OVERLAP_POSITIONS,
+  STRUCTURED_SEGMENT_POSITIONS,
+  structuredPositionalSpan,
+} from '../../src/search/structured/model.ts';
 import type {
   LexemePosition,
   LexemeVector,
@@ -191,10 +201,81 @@ const supported: CoreSearchStaffUnitDeclaration = {
   legalEntityScope: 'required',
   searchable: true,
 };
-const admitted = (unit: CoreSearchStaffUnitInput): CoreSearchStaffUnitRegistration => ({
-  declaration: supported,
+
+/* Tenant-scoped and optional units (F-8) ------------------------------------------------------ */
+
+/** A tenant-scoped unit: its owner's staff LIST read forbids a company, so no entry names one. */
+const contents: CoreSearchStaffUnitInput = {
+  moduleId: 'content',
+  resourceType: 'content.content',
+  writerModuleKey: 'content',
+};
+/** An optional unit: a record names its company when it has one. */
+const stocks: CoreSearchStaffUnitInput = {
+  moduleId: 'inventory',
+  resourceType: 'inventory.stock',
+  writerModuleKey: 'inventory',
+};
+const tenantScoped: CoreSearchStaffUnitDeclaration = {
+  dimensions: ['assigned', 'record-key'],
+  exactLookup: false,
+  fieldGrantsInexpressible: false,
+  legalEntityScope: 'forbidden',
+  searchable: true,
+};
+const optionalScoped: CoreSearchStaffUnitDeclaration = { ...supported, legalEntityScope: 'optional' };
+
+const NAME_FIELD = 'name';
+const NOTE_FIELD = 'note';
+const DESCRIPTION_FIELD = 'description';
+const notesGate = Schema.decodeSync(AccessFieldGroupSchema)({
+  fieldClass: 'notes',
+  fields: [NOTE_FIELD],
+  key: 'oracle.unit.read-notes',
+  kind: 'field_read',
+  modes: ['run'],
+  placement: { group: 'oracle', level: 'extended' },
+  risk: 'sensitive',
+  selectors: [],
+});
+/** The governed LIST read of a unit: its title field ungated, the notes gated by `notesGate`. */
+const listReadOf = (
+  unit: CoreSearchStaffUnitInput,
+  gated: Partial<Record<string, string>> = {},
+): CoreSearchStaffListRead => ({
+  accessDeclaration: Schema.decodeSync(AccessDeclarationSchema)({
+    key: `${unit.moduleId}.staff.list`,
+    kind: 'read',
+    modes: ['run'],
+    placement: { group: 'oracle', level: 'basic' },
+    risk: 'routine',
+    selectors: [],
+  }),
+  accessFieldGroups: [notesGate],
+  fieldGates: [NAME_FIELD, NOTE_FIELD, DESCRIPTION_FIELD].map((field) => {
+    const gate = gated[field];
+    return { field, gates: gate === undefined ? [] : [gate] };
+  }),
+  readKey: `${unit.moduleId}.staff.list`,
+});
+/** The scope the units of this oracle declare: tenant-scoped content, optional stock, required otherwise. */
+const declarationOf = (unit: CoreSearchStaffUnitInput): CoreSearchStaffUnitDeclaration => {
+  if (unit.moduleId === contents.moduleId) {
+    return tenantScoped;
+  }
+  return unit.moduleId === stocks.moduleId ? optionalScoped : supported;
+};
+/** The registration of a unit: the note in body (C), the description in secondary (B). */
+const registrationOf = (
+  unit: CoreSearchStaffUnitInput,
+  declaration: CoreSearchStaffUnitDeclaration = declarationOf(unit),
+): CoreSearchStaffUnitRegistration => ({
+  declaration,
+  fields: { body: [NOTE_FIELD], identifiers: [], secondary: [DESCRIPTION_FIELD], title: NAME_FIELD },
+  listRead: listReadOf(unit, { [NOTE_FIELD]: notesGate.key }),
   unit,
 });
+const admitted = (unit: CoreSearchStaffUnitInput): CoreSearchStaffUnitRegistration => registrationOf(unit);
 
 const condition = Schema.decodeSync(ListAccessConditionSchema);
 const everyRow: ListAccessPredicate = { groups: [] };
@@ -207,11 +288,13 @@ const grant = (
   unit: CoreSearchStaffUnitInput,
   predicate: ListAccessPredicate,
   hidden: Partial<Pick<CoreSearchStaffAuthorizedUnit, 'hiddenTitle' | 'hiddenWeightClasses'>> = {},
+  registration: CoreSearchStaffUnitRegistration = registrationOf(unit),
 ): CoreSearchStaffAuthorizedUnit => ({
   hiddenTitle: hidden.hiddenTitle ?? false,
   hiddenWeightClasses: hidden.hiddenWeightClasses ?? [],
   legalEntityIds: [firstEntity],
   predicate,
+  registrationFingerprint: coreSearchStaffRegistrationFingerprint(registration, profileFingerprint),
   tenantWide: false,
   unit,
 });
@@ -241,14 +324,19 @@ const begin = (store: InMemoryCoreSearchStaffCorpus, unit: CoreSearchStaffUnitIn
   writerOf(store, unit).changeEpoch({ kind: 'begin', unit }, scope);
 const flip = (store: InMemoryCoreSearchStaffCorpus, unit: CoreSearchStaffUnitInput, from: string, to: string) =>
   writerOf(store, unit).changeEpoch({ expectedEpoch: from, kind: 'flip', nextEpoch: to, unit }, scope);
-
-/** Opens and serves epoch 1 of every unit. */
-const serveFirstEpochs = (store: InMemoryCoreSearchStaffCorpus) =>
-  Effect.forEach(
-    [party, catalog, projects],
-    (unit) => begin(store, unit).pipe(Effect.andThen(flip(store, unit, '0', '1'))),
-    { discard: true },
+/** The building epoch `begin` returned; epoch tokens are opaque, so a test never computes one. */
+const buildingOf = ({ buildingEpoch }: CoreSearchStaffEpochState): string =>
+  buildingEpoch ?? CORE_SEARCH_STAFF_NO_EPOCH;
+/** Opens a build of the unit and flips to it by the tokens `begin` returned: the new serving epoch. */
+const serve = (store: InMemoryCoreSearchStaffCorpus, unit: CoreSearchStaffUnitInput) =>
+  begin(store, unit).pipe(
+    Effect.flatMap((state) => flip(store, unit, state.servingEpoch, buildingOf(state))),
+    Effect.map(({ servingEpoch }) => servingEpoch),
   );
+
+/** Opens and serves a first epoch of every unit. */
+const serveFirstEpochs = (store: InMemoryCoreSearchStaffCorpus) =>
+  Effect.forEach([party, catalog, projects], (unit) => serve(store, unit), { discard: true });
 
 interface EntrySpec {
   readonly assigned?: string;
@@ -285,16 +373,16 @@ const upsert = (resourceId: string, spec: EntrySpec): CoreSearchStaffEntryWriteI
   } as const;
   return spec.rebuildEpoch === undefined ? write : { ...write, rebuildEpoch: spec.rebuildEpoch };
 };
+/** A tombstone naming the owner of the resource: the first company by default, null for the tenant. */
 const tombstone = (
   resourceId: string,
   unit: CoreSearchStaffUnitInput,
   version: string,
-): CoreSearchStaffEntryWriteInput => ({
-  kind: 'tombstone',
-  resourceId,
-  unit,
-  version,
-});
+  legalEntityId: string | null = firstEntity,
+): CoreSearchStaffEntryWriteInput =>
+  legalEntityId === null
+    ? { kind: 'tombstone', resourceId, unit, version }
+    : { kind: 'tombstone', legalEntityId, resourceId, unit, version };
 const unitOfWrite = (write: CoreSearchStaffEntryWriteInput): CoreSearchStaffUnitInput =>
   write.kind === 'upsert' ? write.columns.unit : write.unit;
 const writeOne = (store: InMemoryCoreSearchStaffCorpus, write: CoreSearchStaffEntryWriteInput) =>
@@ -465,34 +553,8 @@ describe('member-path coherence', () => {
     }),
   );
 
-  it.effect('an entry-level decision is taken only where it equals the member-path answer', () =>
+  it.effect('a value on every path holds on every path, a value on no path nowhere', () =>
     Effect.gen(function* entryFirst() {
-      const members = [
-        {
-          valueKeys: [
-            structuredValueKey(BRAND, 'ontos'),
-            structuredValueKey(COLOR, RED),
-            structuredValueKey(SIZE, SMALL),
-          ],
-        },
-        {
-          valueKeys: [
-            structuredValueKey(BRAND, 'ontos'),
-            structuredValueKey(COLOR, 'blue'),
-            structuredValueKey(SIZE, MEDIUM),
-          ],
-        },
-      ];
-      const uniformity = coreSearchEntryUniformity(members);
-      const decide = (facet: string, value: string) =>
-        decideCoreSearchEntryTerms(uniformity, [structuredValueKey(facet, value)]);
-      expect([decide(BRAND, 'ontos'), decide(COLOR, RED), decide(COLOR, 'green')]).toStrictEqual([
-        'every-path',
-        'member-paths',
-        'no-path',
-      ]);
-      expect(allCoreSearchEntryDecisions([decide(COLOR, RED), decide(SIZE, MEDIUM)])).toBe('member-paths');
-      expect(allCoreSearchEntryDecisions([decide(BRAND, 'ontos'), decide(COLOR, 'green')])).toBe('no-path');
       const store = yield* makeCorpus;
       yield* serveFirstEpochs(store);
       yield* writeAll(store, [shirt]);
@@ -608,16 +670,15 @@ describe('staff visibility', () => {
 
   it.effect('is applied before matching, typo statistics, ordering, counting and limiting', () =>
     Effect.gen(function* nonInference() {
-      const open = yield* makeCorpus;
-      yield* serveFirstEpochs(open);
-      yield* writeAll(open, visibleEntries);
-      const crowded = yield* makeCorpus;
-      yield* serveFirstEpochs(crowded);
-      yield* writeAll(crowded, [...hiddenEntries, ...visibleEntries]);
+      const store = yield* makeCorpus;
+      yield* serveFirstEpochs(store);
+      yield* writeAll(store, visibleEntries);
+      const alone = yield* staffReads(store, authorization);
+      yield* writeAll(store, hiddenEntries);
       // An epoch that has not flipped serves nothing, however strong its match.
-      expect(yield* begin(crowded, catalog)).toStrictEqual({ buildingEpoch: '2', servingEpoch: '1' });
-      yield* writeAll(crowded, [upsert('catalog-next-epoch', { rebuildEpoch: '2', title: KRATKA, unit: catalog })]);
-      const [typo, text, browse] = yield* staffReads(open, authorization);
+      const building = buildingOf(yield* begin(store, catalog));
+      yield* writeAll(store, [upsert('catalog-next-epoch', { rebuildEpoch: building, title: KRATKA, unit: catalog })]);
+      const [typo, text, browse] = alone;
       expect([titles(typo), typo.total]).toStrictEqual([[EVA], 2]);
       expect(titles(text)).toStrictEqual([EVA, 'Kratka kniha']);
       expect([browse.counts, browse.total]).toStrictEqual([
@@ -625,7 +686,7 @@ describe('staff visibility', () => {
         3,
       ]);
       // The whole pages, basis and cursor included, are identical.
-      expect(yield* staffReads(crowded, authorization)).toStrictEqual([typo, text, browse]);
+      expect(yield* staffReads(store, authorization)).toStrictEqual(alone);
     }),
   );
 
@@ -653,17 +714,15 @@ describe('staff visibility', () => {
       ];
       // A project of the first company: the second company's project grant never admits it.
       const firstProject = upsert('project-first', { title: KRATKA, unit: projects });
-      const open = yield* makeCorpus;
-      yield* serveFirstEpochs(open);
-      yield* writeAll(open, visibleEntries);
       const crowded = yield* makeCorpus;
       yield* serveFirstEpochs(crowded);
-      yield* writeAll(crowded, [...secondOnly, firstProject, ...visibleEntries]);
+      yield* writeAll(crowded, visibleEntries);
       const inFirst = companyScopeOf(firstEntity);
+      const alone = yield* staffReads(crowded, authorization, inFirst);
+      yield* writeAll(crowded, [...secondOnly, firstProject]);
       expect(coreSearchStaffEffectiveAuthorization(both, inFirst)).toStrictEqual(authorization);
       expect(coreSearchStaffEffectiveAuthorization(both, companyScopeOf(letteredEntity))).toStrictEqual({ units: [] });
       // Hits, totals, typo result, facets and the cursor basis are those of the first company alone.
-      const alone = yield* staffReads(open, authorization, inFirst);
       expect(yield* staffReads(crowded, both, inFirst)).toStrictEqual(alone);
       expect(alone.map(titles)).toStrictEqual([[EVA], [EVA, 'Kratka kniha'], [EVA, NOVAK, 'Kratka kniha']]);
       // Tenant-wide, both companies are visible; the first company's project stays invisible.
@@ -761,12 +820,19 @@ describe('staff visibility', () => {
       expect((yield* search).total).toBe(0);
       yield* writeAll(store, [upsert(PARTY_NOVAK, { assigned: me, title: NOVAK, unit: party, version: '3' })]);
       expect((yield* search).total).toBe(1);
-      // A rebuild of the party unit: epoch 2 holds Eva only, and the flip retires epoch 1 at once.
-      expect(yield* begin(store, party)).toStrictEqual({ buildingEpoch: '2', servingEpoch: '1' });
-      yield* writeAll(store, [upsert('party-kratka', { assigned: me, rebuildEpoch: '2', title: EVA, unit: party })]);
+      // A rebuild of the party unit: the new epoch holds Eva only, and the flip retires the old one at once.
+      const state = yield* begin(store, party);
+      const building = buildingOf(state);
+      expect([building === state.servingEpoch, state.servingEpoch === CORE_SEARCH_STAFF_NO_EPOCH]).toStrictEqual([
+        false,
+        false,
+      ]);
+      yield* writeAll(store, [
+        upsert('party-kratka', { assigned: me, rebuildEpoch: building, title: EVA, unit: party }),
+      ]);
       expect((yield* search).total).toBe(1);
-      expect(isInvalid(yield* hiddenFailure(flip(store, party, '2', '2')))).toBe(true);
-      yield* flip(store, party, '1', '2');
+      expect(isInvalid(yield* hiddenFailure(flip(store, party, building, building)))).toBe(true);
+      yield* flip(store, party, state.servingEpoch, building);
       expect((yield* search).total).toBe(0);
     }),
   );
@@ -793,16 +859,16 @@ describe('staff visibility', () => {
       const base = request({ pageSize: 1 });
       const first = yield* store.queryPage(base, authorization, scope);
       const second = yield* following(store, base, first, authorization);
-      expect(yield* begin(store, catalog)).toStrictEqual({ buildingEpoch: '2', servingEpoch: '1' });
+      const state = yield* begin(store, catalog);
       yield* writeAll(store, [
         upsert('project-new', { title: 'Aaa projekt', unit: projects }),
         upsert('party-new-colleague', { assigned: colleague, title: 'Aaa kolega', unit: party }),
-        upsert('catalog-building', { rebuildEpoch: '2', title: 'Aaa kniha', unit: catalog }),
+        upsert('catalog-building', { rebuildEpoch: buildingOf(state), title: 'Aaa kniha', unit: catalog }),
       ]);
       const continued = yield* following(store, base, first, authorization);
       expect(titles(continued)).toStrictEqual([NOVAK]);
       expect(continued).toStrictEqual(second);
-      yield* flip(store, catalog, '1', '2');
+      yield* flip(store, catalog, state.servingEpoch, buildingOf(state));
       expect(isInvalid(yield* hiddenFailure(following(store, base, first, authorization)))).toBe(true);
     }),
   );
@@ -825,8 +891,7 @@ describe('staff visibility', () => {
       // The page, its basis and its cursor are those without the impossible grant.
       expect(first).toStrictEqual(yield* store.queryPage(base, authorization, scope));
       // A flip of the unit only the impossible grant names leaves the continuation valid.
-      expect(yield* begin(store, projects)).toStrictEqual({ buildingEpoch: '2', servingEpoch: '1' });
-      yield* flip(store, projects, '1', '2');
+      yield* serve(store, projects);
       expect(titles(yield* following(store, base, first, withImpossible))).toStrictEqual([NOVAK]);
     }),
   );
@@ -848,8 +913,8 @@ describe('staff visibility', () => {
       expect(admitCoreSearchStaffUnit({ ...regional, exactLookup: true }).kind).toBe('exact-lookup-only');
       const store = yield* corpusOf({
         units: [
-          { declaration: regional, unit: warehouse },
-          { declaration: { ...regional, exactLookup: true }, unit: ledger },
+          registrationOf(warehouse, regional),
+          registrationOf(ledger, { ...regional, exactLookup: true }),
           admitted(catalog),
         ],
       });
@@ -861,8 +926,7 @@ describe('staff visibility', () => {
       );
       // Core provisions only admitted units: a write or epoch command of any other is the typed refusal.
       expect(refused.flat().map(isNotProvisioned)).toStrictEqual([true, true, true, true]);
-      yield* begin(store, catalog);
-      yield* flip(store, catalog, '0', '1');
+      yield* serve(store, catalog);
       yield* writeAll(store, [upsert('catalog-row', { title: KRATKA, unit: catalog })]);
       const blockedOnly = yield* store.queryPage(
         request(),
@@ -897,44 +961,12 @@ describe('staff visibility', () => {
   );
 });
 
-/* Tenant-scoped and optional units (F-8) ------------------------------------------------------ */
-
-/** A tenant-scoped unit: its owner's staff LIST read forbids a company, so no entry names one. */
-const contents: CoreSearchStaffUnitInput = {
-  moduleId: 'content',
-  resourceType: 'content.content',
-  writerModuleKey: 'content',
-};
-/** An optional unit: a record names its company when it has one. */
-const stocks: CoreSearchStaffUnitInput = {
-  moduleId: 'inventory',
-  resourceType: 'inventory.stock',
-  writerModuleKey: 'inventory',
-};
-const tenantScoped: CoreSearchStaffUnitDeclaration = {
-  dimensions: ['assigned', 'record-key'],
-  exactLookup: false,
-  fieldGrantsInexpressible: false,
-  legalEntityScope: 'forbidden',
-  searchable: true,
-};
-const optionalScoped: CoreSearchStaffUnitDeclaration = { ...supported, legalEntityScope: 'optional' };
 const scopedCorpus = corpusOf({
-  units: [
-    admitted(party),
-    admitted(catalog),
-    admitted(projects),
-    { declaration: tenantScoped, unit: contents },
-    { declaration: optionalScoped, unit: stocks },
-  ],
+  units: [admitted(party), admitted(catalog), admitted(projects), admitted(contents), admitted(stocks)],
 });
-/** Opens and serves epoch 1 of every unit of `scopedCorpus`. */
+/** Opens and serves a first epoch of every unit of `scopedCorpus`. */
 const serveScopedEpochs = (store: InMemoryCoreSearchStaffCorpus) =>
-  Effect.forEach(
-    [party, catalog, projects, contents, stocks],
-    (unit) => begin(store, unit).pipe(Effect.andThen(flip(store, unit, '0', '1'))),
-    { discard: true },
-  );
+  Effect.forEach([party, catalog, projects, contents, stocks], (unit) => serve(store, unit), { discard: true });
 /** The write without a legal entity: an entry of a record without a company. */
 const withoutCompany = (write: CoreSearchStaffEntryWriteInput): CoreSearchStaffEntryWriteInput =>
   write.kind === 'upsert' ? { ...write, columns: Struct.omit(write.columns, ['legalEntityId']) } : write;
@@ -1068,13 +1100,11 @@ describe('tenant-scoped and optional units', () => {
           ),
         ];
         const inFirst = companyScopeOf(firstEntity);
-        const open = yield* scopedCorpus;
-        yield* serveScopedEpochs(open);
-        yield* writeAll(open, visible);
         const crowded = yield* scopedCorpus;
         yield* serveScopedEpochs(crowded);
-        yield* writeAll(crowded, [...hidden, ...visible]);
-        const alone = yield* staffReads(open, mixed, inFirst);
+        yield* writeAll(crowded, visible);
+        const alone = yield* staffReads(crowded, mixed, inFirst);
+        yield* writeAll(crowded, hidden);
         // The whole pages, basis and cursor included, are identical.
         expect(yield* staffReads(crowded, mixed, inFirst)).toStrictEqual(alone);
         const browsed = refs(yield* crowded.queryPage(request({ pageSize: 100 }), mixed, inFirst));
@@ -1091,46 +1121,64 @@ describe('tenant-scoped and optional units', () => {
 const searchNovak = (store: InMemoryCoreSearchStaffCorpus) =>
   store.queryPage(request({ lexical: lexicalOf('novak') }), authorization, scope);
 const novak = (version: string, assigned = me) => upsert(PARTY_NOVAK, { assigned, title: NOVAK, unit: party, version });
-/** Serves epoch 1 with Novák visible, opens epoch 2 and backfills Novák version 1 into it. */
+/**
+ * Serves a first epoch with Novák visible and opens a build of the party unit: the store, the
+ * backfill of a Novák version into that build, and the flip to it, by the tokens `begin` returned.
+ */
 const rebuilding = Effect.gen(function* rebuildingParty() {
   const store = yield* makeCorpus;
   yield* serveFirstEpochs(store);
   yield* writeAll(store, [novak('1')]);
   const state = yield* begin(store, party);
-  expect(state).toStrictEqual({ buildingEpoch: '2', servingEpoch: '1' });
-  return store;
+  const building = buildingOf(state);
+  expect(building === state.servingEpoch || state.servingEpoch === CORE_SEARCH_STAFF_NO_EPOCH).toBe(false);
+  return {
+    backfill: (version: string) =>
+      upsert(PARTY_NOVAK, { assigned: me, rebuildEpoch: building, title: NOVAK, unit: party, version }),
+    building,
+    flipParty: flip(store, party, state.servingEpoch, building),
+    serving: state.servingEpoch,
+    store,
+  };
 });
-const backfill = (version: string) =>
-  upsert(PARTY_NOVAK, { assigned: me, rebuildEpoch: '2', title: NOVAK, unit: party, version });
+
+/** Version 2 of Novák under another title, its name fact shown or not. */
+const named = (title: string, display: boolean): EntrySpec => ({
+  assigned: me,
+  structured: { fields: [{ role: 'title', source: source('name-fact', { display }), text: title }] },
+  title,
+  unit: party,
+  version: '2',
+});
 
 describe('owner writes and unit epochs', () => {
   it.effect('a live tombstone reaches the building epoch, so the flip does not restore the row', () =>
     Effect.gen(function* tombstoneAcrossFlip() {
-      const store = yield* rebuilding;
+      const { backfill, flipParty, store } = yield* rebuilding;
       expect(yield* writeOne(store, backfill('1'))).toStrictEqual({ applied: true });
       expect(yield* writeOne(store, tombstone(PARTY_NOVAK, party, '2'))).toStrictEqual({ applied: true });
-      yield* flip(store, party, '1', '2');
+      yield* flipParty;
       expect((yield* searchNovak(store)).total).toBe(0);
     }),
   );
 
   it.effect('a live reassignment reaches the building epoch, so the flip does not restore the row', () =>
     Effect.gen(function* reassignmentAcrossFlip() {
-      const store = yield* rebuilding;
+      const { backfill, flipParty, store } = yield* rebuilding;
       yield* writeOne(store, backfill('1'));
       yield* writeOne(store, novak('2', colleague));
-      yield* flip(store, party, '1', '2');
+      yield* flipParty;
       expect((yield* searchNovak(store)).total).toBe(0);
     }),
   );
 
   it.effect('a backfill never replaces a newer tombstone, and live writes after the flip apply', () =>
     Effect.gen(function* backfillBehindTombstone() {
-      const store = yield* rebuilding;
+      const { backfill, flipParty, store } = yield* rebuilding;
       // The tombstone is stored in the building epoch although that epoch holds no entry yet.
       expect(yield* writeOne(store, tombstone(PARTY_NOVAK, party, '5'))).toStrictEqual({ applied: true });
       expect(yield* writeOne(store, backfill('4'))).toStrictEqual({ applied: false });
-      yield* flip(store, party, '1', '2');
+      yield* flipParty;
       expect((yield* searchNovak(store)).total).toBe(0);
       expect(yield* writeOne(store, novak('6'))).toStrictEqual({ applied: true });
       expect(titles(yield* searchNovak(store))).toStrictEqual([NOVAK]);
@@ -1139,11 +1187,11 @@ describe('owner writes and unit epochs', () => {
 
   it.effect('a backfill must name the building epoch, and a unit without epochs takes nothing', () =>
     Effect.gen(function* backfillEpoch() {
-      const store = yield* rebuilding;
+      const { serving, store } = yield* rebuilding;
       const naming = (rebuildEpoch: string) =>
         hiddenFailure(writeOne(store, upsert(PARTY_NOVAK, { assigned: me, rebuildEpoch, title: NOVAK, unit: party })));
       // The serving epoch and an epoch nobody builds are both refused.
-      expect((yield* Effect.all([naming('1'), naming('3')])).map(isInvalid)).toStrictEqual([true, true]);
+      expect((yield* Effect.all([naming(serving), naming(BIGINT_MAX)])).map(isInvalid)).toStrictEqual([true, true]);
       const fresh = yield* makeCorpus;
       expect(yield* writeOne(fresh, novak('1'))).toStrictEqual({ applied: false });
       expect(yield* writeOne(fresh, tombstone(PARTY_NOVAK, party, '2'))).toStrictEqual({ applied: false });
@@ -1152,16 +1200,9 @@ describe('owner writes and unit epochs', () => {
 
   it.effect('a live write is judged by every target before any changes; a conflict leaves both', () =>
     Effect.gen(function* conflictingLiveWrite() {
-      const store = yield* rebuilding;
+      const { building, flipParty, store } = yield* rebuilding;
       const younger = 'Jan Novák mladší';
-      const named = (title: string, display: boolean): EntrySpec => ({
-        assigned: me,
-        structured: { fields: [{ role: 'title', source: source('name-fact', { display }), text: title }] },
-        title,
-        unit: party,
-        version: '2',
-      });
-      const backfilled = upsert(PARTY_NOVAK, { ...named(younger, true), rebuildEpoch: '2' });
+      const backfilled = upsert(PARTY_NOVAK, { ...named(younger, true), rebuildEpoch: building });
       expect(yield* writeOne(store, backfilled)).toStrictEqual({ applied: true });
       // Version 2 in the building epoch differs from both: by a third title, and by its DISPLAY grant alone.
       const refused = yield* Effect.forEach(
@@ -1170,20 +1211,20 @@ describe('owner writes and unit epochs', () => {
       );
       expect(refused.map(isInvalid)).toStrictEqual([true, true]);
       expect(titles(yield* searchNovak(store))).toStrictEqual([NOVAK]);
-      yield* flip(store, party, '1', '2');
+      yield* flipParty;
       expect(titles(yield* searchNovak(store))).toStrictEqual([younger]);
     }),
   );
 
   it.effect('an equal live replay over two equal targets applies nothing and changes no hit', () =>
     Effect.gen(function* equalReplay() {
-      const store = yield* rebuilding;
+      const { backfill, flipParty, store } = yield* rebuilding;
       expect(yield* writeOne(store, backfill('1'))).toStrictEqual({ applied: true });
       const before = yield* searchNovak(store);
       expect(yield* writeOne(store, novak('1'))).toStrictEqual({ applied: false });
       expect(yield* searchNovak(store)).toStrictEqual(before);
-      yield* flip(store, party, '1', '2');
-      // The served entry is now the one of epoch 2: the same hit under that entry's own row handle.
+      yield* flipParty;
+      // The served entry is now the one of the new epoch: the same hit under that entry's own row handle.
       const after = yield* searchNovak(store);
       expect(after.hits.map((hit) => Struct.omit(hit, ['key']))).toStrictEqual(
         before.hits.map((hit) => Struct.omit(hit, ['key'])),
@@ -1219,13 +1260,13 @@ describe('owner writes and unit epochs', () => {
 
   it.effect('an out-of-domain tombstone is refused before either target epoch changes', () =>
     Effect.gen(function* oversizedTombstone() {
-      const store = yield* rebuilding;
+      const { backfill, flipParty, store } = yield* rebuilding;
       expect(yield* writeOne(store, backfill('1'))).toStrictEqual({ applied: true });
       expect(isInvalid(yield* hiddenFailure(writeOne(store, tombstone(PARTY_NOVAK, party, BIGINT_OVER))))).toBe(true);
       expect(titles(yield* searchNovak(store))).toStrictEqual([NOVAK]);
       // Had either epoch taken the tombstone, the next owner write would be older than it there.
       expect(yield* writeOne(store, novak('2'))).toStrictEqual({ applied: true });
-      yield* flip(store, party, '1', '2');
+      yield* flipParty;
       expect(titles(yield* searchNovak(store))).toStrictEqual([NOVAK]);
       expect(yield* writeOne(store, tombstone(PARTY_NOVAK, party, BIGINT_MAX))).toStrictEqual({ applied: true });
       expect((yield* searchNovak(store)).total).toBe(0);
@@ -1262,7 +1303,7 @@ describe('owner writes and unit epochs', () => {
 
   it.effect('a company-scoped writer writes only its own legal entity and never changes an epoch', () =>
     Effect.gen(function* companyScoped() {
-      const store = yield* rebuilding;
+      const { backfill, building, flipParty, serving, store } = yield* rebuilding;
       const writer = writerOf(store, party);
       const ownCompany = companyScopeOf(firstEntity);
       const otherCompany = companyScopeOf(secondEntity);
@@ -1275,16 +1316,18 @@ describe('owner writes and unit epochs', () => {
         hiddenFailure(writer.write(tombstone(PARTY_NOVAK, party, '2'), otherCompany)),
         hiddenFailure(writer.changeEpoch({ kind: 'begin', unit: party }, ownCompany)),
         hiddenFailure(
-          writer.changeEpoch({ expectedEpoch: '1', kind: 'flip', nextEpoch: '2', unit: party }, ownCompany),
+          writer.changeEpoch({ expectedEpoch: serving, kind: 'flip', nextEpoch: building, unit: party }, ownCompany),
         ),
+        // A backfill writes every company of the unit: even of the company's own resource, never company-scoped.
+        hiddenFailure(writer.write(backfill('1'), ownCompany)),
       ]);
-      expect(refused.map(isInvalid)).toStrictEqual([true, true, true, true, true]);
+      expect(refused.map(isInvalid)).toStrictEqual([true, true, true, true, true, true]);
       expect(yield* writeOne(store, backfill('1'))).toStrictEqual({ applied: true });
       expect(yield* writer.write(novak('2'), ownCompany)).toStrictEqual({ applied: true });
       // A tenant-wide scope may reassign the entry; its former company can no longer replace it.
       expect(yield* writer.write(inSecond('3'), scope)).toStrictEqual({ applied: true });
       expect(isInvalid(yield* hiddenFailure(writer.write(tombstone(PARTY_NOVAK, party, '4'), ownCompany)))).toBe(true);
-      yield* flip(store, party, '1', '2');
+      yield* flipParty;
       const inSecondCompany: CoreSearchStaffAuthorization = {
         units: [{ ...grant(party, assignedToMe), legalEntityIds: [secondEntity] }],
       };
@@ -1300,16 +1343,19 @@ describe('owner writes and unit epochs', () => {
       yield* serveFirstEpochs(store);
       yield* writeAll(store, visibleEntries);
       const own = store.writer('party-registry');
-      // Epoch 2 is open, so only the writer check can refuse the foreign flip of it.
-      expect(yield* own.changeEpoch({ kind: 'begin', unit: party }, scope)).toStrictEqual({
-        buildingEpoch: '2',
-        servingEpoch: '1',
-      });
+      // A build is open, so only the writer check can refuse the foreign flip of it.
+      const state = yield* own.changeEpoch({ kind: 'begin', unit: party }, scope);
+      const opened = {
+        expectedEpoch: state.servingEpoch,
+        kind: 'flip',
+        nextEpoch: buildingOf(state),
+        unit: party,
+      } as const;
       const read = store.queryPage(request(), authorization, scope);
       const before = yield* read;
       const foreign = store.writer('catalog');
       const refused = yield* Effect.all([
-        hiddenFailure(foreign.changeEpoch({ expectedEpoch: '1', kind: 'flip', nextEpoch: '2', unit: party }, scope)),
+        hiddenFailure(foreign.changeEpoch(opened, scope)),
         hiddenFailure(foreign.write(novak('2', colleague), scope)),
         hiddenFailure(foreign.write(tombstone(PARTY_NOVAK, party, '2'), scope)),
         hiddenFailure(foreign.changeEpoch({ kind: 'begin', unit: party }, scope)),
@@ -1318,9 +1364,7 @@ describe('owner writes and unit epochs', () => {
       expect(yield* read).toStrictEqual(before);
       expect(yield* own.write(novak('2', colleague), scope)).toStrictEqual({ applied: true });
       expect(yield* own.write(tombstone('party-kratka', party, '2'), scope)).toStrictEqual({ applied: true });
-      expect(
-        yield* own.changeEpoch({ expectedEpoch: '1', kind: 'flip', nextEpoch: '2', unit: party }, scope),
-      ).toStrictEqual({ servingEpoch: '2' });
+      expect(yield* own.changeEpoch(opened, scope)).toStrictEqual({ servingEpoch: buildingOf(state) });
     }),
   );
 
@@ -1411,9 +1455,10 @@ const grantEntries = [
   upsert('party-dvorak', { assigned: me, title: 'Jana Dvořák', unit: party }),
 ].map(withNote);
 /**
- * The same entries; every party entry also carries the six typo neighbours in the secondary (B)
- * role, and Novák the exact term repeated, placed before his visible note. Unmasked, the
- * neighbours (in four entries) would outrank the visible term (in three) for every typo slot.
+ * The same entries in their next version; every party entry also carries the six typo neighbours
+ * in the secondary (B) role, and Novák the exact term repeated, placed before his visible note.
+ * Unmasked, the neighbours (in four entries) would outrank the visible term (in three) for every
+ * typo slot.
  */
 const hiddenTextOf = (resourceId: string): string =>
   [...(resourceId === PARTY_NOVAK ? [KRATKA, KRATKA, KRATKA] : []), ...typoNeighbours].join(' ');
@@ -1425,6 +1470,7 @@ const withHiddenText = grantEntries.map((write) =>
           ...write.structured,
           fields: [{ role: SECONDARY, text: hiddenTextOf(write.resourceId) }, ...write.structured.fields],
         },
+        version: '2',
       }
     : write,
 );
@@ -1443,19 +1489,20 @@ describe('caller field grants', () => {
   };
   it.effect('hidden weight classes do not exist for the caller', () =>
     Effect.gen(function* hiddenClasses() {
-      const open = yield* makeCorpus;
-      yield* serveFirstEpochs(open);
-      yield* writeAll(open, grantEntries);
+      // One store, before and after the hidden text is written: the epochs, and so the cursors, are the same.
       const crowded = yield* makeCorpus;
       yield* serveFirstEpochs(crowded);
+      yield* writeAll(crowded, grantEntries);
+      const alone = yield* staffReads(crowded, hidesSecondary);
+      const notes = yield* noteReads(crowded, hidesSecondary);
       yield* writeAll(crowded, withHiddenText);
-      const [typo] = yield* staffReads(open, hidesSecondary);
+      const [typo] = alone;
       expect([titles(typo), typo.total]).toStrictEqual([[EVA], 2]);
       // Unmasked statistics would give every typo slot to the hidden neighbours.
       expect((yield* staffReads(crowded, authorization))[0].total).toBe(4);
-      expect(yield* staffReads(crowded, hidesSecondary)).toStrictEqual(yield* staffReads(open, hidesSecondary));
+      expect(yield* staffReads(crowded, hidesSecondary)).toStrictEqual(alone);
       // The visible note's evidence is stated inside its own role: hidden text before it changes nothing.
-      const [note] = yield* noteReads(open, hidesSecondary);
+      const [note] = notes;
       expect(decision(note)).toStrictEqual({
         kind: 'unique',
         occurrence: {
@@ -1467,7 +1514,7 @@ describe('caller field grants', () => {
           target: { from: 0, kind: 'field', level: 'product', role: BODY, to: 2, value: 0 },
         },
       });
-      expect(yield* noteReads(crowded, hidesSecondary)).toStrictEqual(yield* noteReads(open, hidesSecondary));
+      expect(yield* noteReads(crowded, hidesSecondary)).toStrictEqual(notes);
       const byHiddenText = request({ lexical: lexicalOf('kratkz') });
       expect((yield* crowded.queryPage(byHiddenText, hidesSecondary, scope)).total).toBe(0);
       expect(titles(yield* crowded.queryPage(byHiddenText, authorization, scope))).toStrictEqual([
@@ -1605,11 +1652,6 @@ describe('segmented storage keeps logical identity', () => {
       [64, 36],
     ]);
     expect(joinCoreSearchSlots(valueSegments.toReversed())).toStrictEqual(categories);
-    const fieldSegments = segmentCoreSearchFields(Array.from({ length: 12 }, (_, index) => index));
-    expect(fieldSegments.map(({ firstSlot, items }) => [firstSlot, items])).toStrictEqual([
-      [0, [0, 1, 2, 3, 4, 5, 6, 7]],
-      [8, [8, 9, 10, 11]],
-    ]);
   });
 
   it.effect('every one of more than 64 facet values and every member field takes part in search', () =>
@@ -2105,6 +2147,701 @@ describe('occurrence evidence', () => {
         { kind: 'ambiguous', reasons: 2 },
         { kind: 'ambiguous', reasons: 2 },
       ]);
+    }),
+  );
+});
+
+/* Module reconciliation, registration fingerprints and epoch tokens ---------------------------- */
+
+const fingerprintOf = (registration: CoreSearchStaffUnitRegistration) =>
+  coreSearchStaffRegistrationFingerprint(registration, profileFingerprint);
+/** The logical rebuild work of a registration, without the incarnation the store allocated. */
+const rebuildOf = (registration: CoreSearchStaffUnitRegistration) => ({
+  registrationFingerprint: fingerprintOf(registration),
+  unit: registration.unit,
+});
+const workOf = (targets: readonly CoreSearchStaffRebuildTarget[]) =>
+  targets.map((target) => Struct.omit(target, ['incarnation']));
+const partyModule = (registrations: readonly CoreSearchStaffUnitRegistration[]) => ({
+  moduleKey: party.moduleId,
+  registrations,
+});
+/** The party registration after the gated note moved from body (C) to secondary (B), company scope unchanged. */
+const movedNote: CoreSearchStaffUnitRegistration = {
+  ...registrationOf(party),
+  fields: { body: [DESCRIPTION_FIELD], identifiers: [], secondary: [NOTE_FIELD], title: NAME_FIELD },
+};
+const regionalDeclaration: CoreSearchStaffUnitDeclaration = {
+  ...supported,
+  dimensions: [...supported.dimensions, 'region'],
+};
+const SECRET = 'tajemstvi';
+/** Novák with the secret note in `role`. */
+const noteSpec = (role: string): EntrySpec => ({
+  assigned: me,
+  structured: {
+    fields: [
+      { role: 'title', text: NOVAK },
+      { role, text: SECRET },
+    ],
+  },
+  title: NOVAK,
+  unit: party,
+});
+const noteOf = (role: string) => upsert(PARTY_NOVAK, noteSpec(role));
+/** The page of a read as a caller gets it, without the cursor that binds the authorization. */
+const answerOf = (page: CoreSearchStructuredPage) => [page.hits, page.total, page.counts];
+const backfillNovak = (rebuildEpoch: string) =>
+  upsert(PARTY_NOVAK, { assigned: me, rebuildEpoch, title: NOVAK, unit: party });
+const CODE_FIELD = 'code';
+/** A field read group governing the given result paths of the party LIST read. */
+const fieldGroupOf = (key: string, fields: readonly [string, ...string[]]) =>
+  Schema.decodeSync(AccessFieldGroupSchema)({
+    fieldClass: 'notes',
+    fields,
+    key,
+    kind: 'field_read',
+    modes: ['run'],
+    placement: { group: 'oracle', level: 'extended' },
+    risk: 'sensitive',
+    selectors: [],
+  });
+
+describe('module reconciliation of staff units', () => {
+  it('admits only a registration whose LIST read represents every mapped field', () => {
+    const registration = admitted(party);
+    const { listRead } = registration;
+    const withGates = (fieldGates: CoreSearchStaffListRead['fieldGates']): CoreSearchStaffUnitRegistration =>
+      listRead === undefined ? registration : { ...registration, listRead: { ...listRead, fieldGates } };
+    const kinds = [
+      registration,
+      Struct.omit(registration, ['listRead']),
+      withGates(listRead?.fieldGates.slice(1) ?? []),
+      { ...registration, fields: { ...registration.fields, identifiers: [NOTE_FIELD] } },
+      { ...Struct.omit(registration, ['listRead']), declaration: { ...supported, exactLookup: true } },
+      // The note is protected by its field read group: an empty gate set does not attest it away.
+      withGates([NAME_FIELD, NOTE_FIELD, DESCRIPTION_FIELD].map((field) => ({ field, gates: [] }))),
+    ].map((candidate: CoreSearchStaffUnitRegistration) => admitCoreSearchStaffRegistration(candidate).kind);
+    expect(kinds).toStrictEqual(['indexed', 'blocked', 'blocked', 'blocked', 'exact-lookup-only', 'blocked']);
+    expect(fingerprintOf(movedNote)).not.toBe(fingerprintOf(registration));
+  });
+
+  it('decides an exact-only unit once: what Core provisions is what the Shell reports', () => {
+    const exactOnly = { ...supported, exactLookup: true, searchable: false };
+    const withoutRecords = Struct.omit(registrationOf(party, exactOnly), ['listRead']);
+    expect([
+      admitCoreSearchStaffRegistration(withoutRecords),
+      admitCoreSearchStaffRegistration({ ...withoutRecords, declaration: { ...exactOnly, exactLookup: false } }),
+      admitCoreSearchStaffRegistration(registrationOf(party, exactOnly)),
+    ]).toStrictEqual([
+      { kind: 'exact-lookup-only', reason: 'the unit is not searchable, only read exactly by reference' },
+      { kind: 'nothing-to-search' },
+      { kind: 'exact-lookup-only', reason: 'the unit is not searchable, only read exactly by reference' },
+    ]);
+  });
+
+  it('a protected identifier whose gate is omitted is no indexed admission, nor one whose gate is named', () => {
+    const codeGate = fieldGroupOf('oracle.unit.read-code', [CODE_FIELD]);
+    const withCode = (gates: readonly string[]): CoreSearchStaffUnitRegistration => {
+      const registration = admitted(party);
+      const listRead = listReadOf(party, { [NOTE_FIELD]: notesGate.key });
+      return {
+        ...registration,
+        fields: { ...registration.fields, identifiers: [CODE_FIELD] },
+        listRead: {
+          ...listRead,
+          accessFieldGroups: [notesGate, codeGate],
+          fieldGates: [...listRead.fieldGates, { field: CODE_FIELD, gates }],
+        },
+      };
+    };
+    expect([
+      admitCoreSearchStaffRegistration(withCode([])),
+      admitCoreSearchStaffRegistration(withCode([codeGate.key])),
+    ]).toStrictEqual([
+      { kind: 'blocked', reason: 'a field read group of the list read governs a mapped field whose gates omit it' },
+      { kind: 'blocked', reason: 'field gates differ within one weight class or gate an identifier' },
+    ]);
+    // A group governing a path inside the mapped field protects the field as well.
+    const nested = fieldGroupOf('oracle.unit.read-code-detail', [`${CODE_FIELD}.detail`]);
+    const unguarded = withCode([]);
+    expect(
+      unguarded.listRead === undefined
+        ? undefined
+        : admitCoreSearchStaffRegistration({
+            ...unguarded,
+            listRead: { ...unguarded.listRead, accessFieldGroups: [notesGate, nested] },
+          }).kind,
+    ).toBe('blocked');
+  });
+
+  it('ignores the order of every unordered set of a registration, and only of those', () => {
+    const listRead = listReadOf(party, { [NOTE_FIELD]: notesGate.key });
+    const registration: CoreSearchStaffUnitRegistration = { ...admitted(party), listRead };
+    const widerGate = fieldGroupOf(notesGate.key, [NOTE_FIELD, 'remark']);
+    const withRead = (read: CoreSearchStaffListRead): CoreSearchStaffUnitRegistration => ({
+      ...registration,
+      listRead: read,
+    });
+    const selecting = (selectors: CoreSearchStaffListRead['accessDeclaration']['selectors']) =>
+      withRead({ ...listRead, accessDeclaration: { ...listRead.accessDeclaration, selectors } });
+    const governing = (fields: readonly [string, ...string[]]) =>
+      withRead({ ...listRead, accessFieldGroups: [{ ...widerGate, fields }] });
+    expect([
+      fingerprintOf(withRead({ ...listRead, fieldGates: listRead.fieldGates.toReversed() })),
+      fingerprintOf(selecting(['team', 'assigned'])),
+      fingerprintOf(governing(['remark', NOTE_FIELD])),
+      fingerprintOf({
+        ...registration,
+        declaration: { ...registration.declaration, dimensions: registration.declaration.dimensions.toReversed() },
+      }),
+    ]).toStrictEqual([
+      fingerprintOf(registration),
+      fingerprintOf(selecting(['assigned', 'team'])),
+      fingerprintOf(governing([NOTE_FIELD, 'remark'])),
+      fingerprintOf(registration),
+    ]);
+    // The fields of one role lay out positions: their order is part of the registration.
+    const twoBodies = { ...registration, fields: { ...registration.fields, body: [NOTE_FIELD, 'remark'] } };
+    expect(fingerprintOf({ ...twoBodies, fields: { ...twoBodies.fields, body: ['remark', NOTE_FIELD] } })).not.toBe(
+      fingerprintOf(twoBodies),
+    );
+  });
+
+  it.effect('keeps identical registrations with their epochs and never touches another module', () =>
+    Effect.gen(function* identical() {
+      const store = yield* makeCorpus;
+      yield* serveFirstEpochs(store);
+      yield* writeAll(store, visibleEntries);
+      const before = yield* staffReads(store, authorization);
+      expect(yield* store.provision(partyModule([admitted(party)]))).toStrictEqual([]);
+      expect(yield* store.provision(partyModule([admitted(party)]))).toStrictEqual([]);
+      // The same registration with its unordered sets in another order keeps the unit and its serving epoch.
+      const registration = admitted(party);
+      const reordered =
+        registration.listRead === undefined
+          ? registration
+          : {
+              ...registration,
+              declaration: { ...registration.declaration, dimensions: supported.dimensions.toReversed() },
+              listRead: { ...registration.listRead, fieldGates: registration.listRead.fieldGates.toReversed() },
+            };
+      expect(yield* store.provision(partyModule([reordered]))).toStrictEqual([]);
+      expect(yield* staffReads(store, authorization)).toStrictEqual(before);
+      // A registration of another module is refused and changes nothing.
+      const foreign = yield* hiddenFailure(store.provision(partyModule([admitted(catalog)])));
+      expect(isInvalid(foreign)).toBe(true);
+      expect(yield* staffReads(store, authorization)).toStrictEqual(before);
+    }),
+  );
+
+  it.effect('withdraws a unit no longer indexed; readmitted, it needs a fresh epoch', () =>
+    Effect.forEach(
+      [
+        [registrationOf(party, regionalDeclaration)],
+        [registrationOf(party, { ...regionalDeclaration, exactLookup: true })],
+        [],
+      ],
+      (registrations) =>
+        Effect.gen(function* withdrawn() {
+          const store = yield* makeCorpus;
+          yield* serveFirstEpochs(store);
+          yield* writeAll(store, visibleEntries);
+          const staleWriter = writerOf(store, party);
+          const kratka = request({ lexical: lexicalOf('kratka') });
+          expect(refs(yield* store.queryPage(kratka, authorization, scope))).toStrictEqual([
+            'party-registry/party-kratka',
+            'catalog/catalog-kratka',
+          ]);
+          expect(yield* store.provision(partyModule(registrations))).toStrictEqual([]);
+          // No stale hit of the withdrawn unit; the catalog unit of another module still serves.
+          const page = yield* store.queryPage(kratka, authorization, scope);
+          expect([refs(page), page.unavailableUnits]).toStrictEqual([['catalog/catalog-kratka'], [party]]);
+          const refused = yield* Effect.all([
+            hiddenFailure(staleWriter.write(novak('5'), scope)),
+            hiddenFailure(writeOne(store, novak('5'))),
+            hiddenFailure(begin(store, party)),
+          ]);
+          expect(refused.map(isNotProvisioned)).toStrictEqual([true, true, true]);
+          // Readmitted: a new incarnation without an epoch and without the old entries.
+          expect(workOf(yield* store.provision(partyModule([admitted(party)])))).toStrictEqual([
+            rebuildOf(admitted(party)),
+          ]);
+          expect(yield* writeOne(store, novak('6'))).toStrictEqual({ applied: false });
+          expect((yield* searchNovak(store)).total).toBe(0);
+          const state = yield* begin(store, party);
+          expect(state.servingEpoch).toBe(CORE_SEARCH_STAFF_NO_EPOCH);
+          yield* writeOne(store, backfillNovak(buildingOf(state)));
+          yield* flip(store, party, state.servingEpoch, buildingOf(state));
+          expect(titles(yield* searchNovak(store))).toStrictEqual([NOVAK]);
+        }),
+      { discard: true },
+    ),
+  );
+
+  it.effect('a changed mapping serves neither the old epoch nor the rebuilt one to an old authorization', () =>
+    Effect.gen(function* changedMapping() {
+      const store = yield* makeCorpus;
+      yield* serveFirstEpochs(store);
+      yield* writeAll(store, [noteOf(BODY), ...visibleEntries.slice(2)]);
+      const staleWriter = writerOf(store, party);
+      const counted = { counts: [{ facet: CATEGORY, kind: TERMS, limit: 10 }] } as const;
+      const secret = request({ ...counted, lexical: lexicalOf(SECRET) });
+      const misspelled = request({ ...counted, lexical: lexicalOf('tajemstvy', true) });
+      const under = (registration: CoreSearchStaffUnitRegistration, hidden: readonly ('B' | 'C')[]) => ({
+        units: [grant(party, assignedToMe, { hiddenWeightClasses: hidden }, registration), grant(catalog, everyRow)],
+      });
+      const reads = (registration: CoreSearchStaffUnitRegistration, hidden: readonly ('B' | 'C')[]) =>
+        Effect.forEach([secret, misspelled], (read) =>
+          store.queryPage(read, under(registration, hidden), scope).pipe(Effect.map(answerOf)),
+        );
+      const withoutParty = yield* Effect.forEach([secret, misspelled], (read) =>
+        store.queryPage(read, { units: [grant(catalog, everyRow)] }, scope).pipe(Effect.map(answerOf)),
+      );
+      // Under the old mapping the note is body text: a caller granted it finds it, one denied it does not.
+      expect([
+        (yield* store.queryPage(secret, under(admitted(party), []), scope)).total,
+        (yield* store.queryPage(secret, under(admitted(party), ['C']), scope)).total,
+      ]).toStrictEqual([1, 0]);
+      const [target] = yield* store.provision(partyModule([movedNote]));
+      expect(target === undefined ? [] : workOf([target])).toStrictEqual([rebuildOf(movedNote)]);
+      // The old epoch holds the note as body text, which the new mapping does not hide: it serves nobody.
+      const unserved = [
+        ...(yield* reads(admitted(party), ['C'])),
+        ...(yield* reads(movedNote, ['B'])),
+        ...(yield* reads(movedNote, [])),
+      ];
+      expect(unserved).toStrictEqual([...withoutParty, ...withoutParty, ...withoutParty]);
+      // Nor is the old incarnation written; the unchanged catalog registration keeps serving.
+      expect(isNotProvisioned(yield* hiddenFailure(staleWriter.write(noteOf(SECONDARY), scope)))).toBe(true);
+      expect(
+        titles(yield* store.queryPage(request({ lexical: lexicalOf('kratka') }), authorization, scope)),
+      ).toStrictEqual(['Kratka kniha']);
+      // Rebuilt under the new mapping, the note is secondary text (B) and serves.
+      const writer = store.writer(party.writerModuleKey);
+      const state = yield* writer.changeEpoch({ kind: 'begin', unit: party }, scope);
+      yield* writer.write(upsert(PARTY_NOVAK, { ...noteSpec(SECONDARY), rebuildEpoch: buildingOf(state) }), scope);
+      yield* flip(store, party, state.servingEpoch, buildingOf(state));
+      expect((yield* reads(movedNote, [])).map(([, total]) => total)).toStrictEqual([1, 1]);
+      expect(yield* reads(movedNote, ['B'])).toStrictEqual(withoutParty);
+      // A decision of the old registration hid only C: it gets no hit, count, suggestion or reason of it.
+      expect(yield* reads(admitted(party), ['C'])).toStrictEqual(withoutParty);
+      expect(yield* reads(admitted(party), [])).toStrictEqual(withoutParty);
+    }),
+  );
+
+  it.effect('an epoch token of an old incarnation never names the new one', () =>
+    Effect.gen(function* staleTokens() {
+      const store = yield* makeCorpus;
+      const oldWriter = writerOf(store, party);
+      const old = yield* oldWriter.changeEpoch({ kind: 'begin', unit: party }, scope);
+      const oldEpoch = buildingOf(old);
+      expect(yield* oldWriter.write(backfillNovak(oldEpoch), scope)).toStrictEqual({ applied: true });
+      yield* store.provision(partyModule([movedNote]));
+      const next = yield* begin(store, party);
+      const newEpoch = buildingOf(next);
+      expect(newEpoch).not.toBe(oldEpoch);
+      // The old build's delayed backfill and flip are refused, through either writer.
+      const refused = yield* Effect.all([
+        hiddenFailure(writeOne(store, backfillNovak(oldEpoch))),
+        hiddenFailure(flip(store, party, next.servingEpoch, oldEpoch)),
+        hiddenFailure(oldWriter.write(backfillNovak(newEpoch), scope)),
+        hiddenFailure(
+          oldWriter.changeEpoch(
+            { expectedEpoch: next.servingEpoch, kind: 'flip', nextEpoch: newEpoch, unit: party },
+            scope,
+          ),
+        ),
+      ]);
+      expect([
+        isInvalid(refused[0]),
+        isInvalid(refused[1]),
+        isNotProvisioned(refused[2]),
+        isNotProvisioned(refused[3]),
+      ]).toStrictEqual([true, true, true, true]);
+      // The new build is not disturbed and publishes.
+      expect(yield* writeOne(store, backfillNovak(newEpoch))).toStrictEqual({ applied: true });
+      expect(yield* flip(store, party, next.servingEpoch, newEpoch)).toStrictEqual({ servingEpoch: newEpoch });
+      const moved = { units: [grant(party, assignedToMe, {}, movedNote)] };
+      expect(titles(yield* store.queryPage(request({ lexical: lexicalOf('novak') }), moved, scope))).toStrictEqual([
+        NOVAK,
+      ]);
+    }),
+  );
+
+  it.effect('an epoch token of another corpus generation never names a build', () =>
+    Effect.gen(function* otherGeneration() {
+      const previous = yield* makeCorpus;
+      const previousEpoch = buildingOf(yield* begin(previous, party));
+      // The next generation of the corpus: the same unit under the same registration, built anew.
+      const current = yield* makeCorpus;
+      const state = yield* begin(current, party);
+      expect(buildingOf(state)).not.toBe(previousEpoch);
+      expect(isInvalid(yield* hiddenFailure(writeOne(current, backfillNovak(previousEpoch))))).toBe(true);
+      expect(isInvalid(yield* hiddenFailure(flip(current, party, state.servingEpoch, previousEpoch)))).toBe(true);
+      expect(yield* writeOne(current, backfillNovak(buildingOf(state)))).toStrictEqual({ applied: true });
+    }),
+  );
+
+  it.effect('names every admitted unit without a serving epoch, once, until it serves', () =>
+    Effect.gen(function* rebuildWork() {
+      const store = yield* corpusOf({ units: [] });
+      const pending = yield* store.provision(partyModule([admitted(party)]));
+      expect(workOf(pending)).toStrictEqual([rebuildOf(admitted(party))]);
+      // Repeated, the same work: one unit under one registration and incarnation, nothing new.
+      expect(yield* store.provision(partyModule([admitted(party)]))).toStrictEqual(pending);
+      // A unit still building is unserved, so a repair finds it again.
+      const state = yield* begin(store, party);
+      expect(yield* store.provision(partyModule([admitted(party)]))).toStrictEqual(pending);
+      // A live write to the unserved unit is not an error: it stores nothing it could serve.
+      expect(yield* writeOne(store, novak('1'))).toStrictEqual({ applied: true });
+      yield* flip(store, party, state.servingEpoch, buildingOf(state));
+      // Serving under the same registration: no initial rebuild.
+      expect(yield* store.provision(partyModule([admitted(party)]))).toStrictEqual([]);
+      // Withdrawn and readmitted under the identical registration: new work for a new incarnation.
+      expect(yield* store.provision(partyModule([]))).toStrictEqual([]);
+      const readmitted = yield* store.provision(partyModule([admitted(party)]));
+      expect(workOf(readmitted)).toStrictEqual(workOf(pending));
+      expect(readmitted.map(({ incarnation }) => incarnation)).not.toStrictEqual(
+        pending.map(({ incarnation }) => incarnation),
+      );
+      expect(yield* store.provision(partyModule([admitted(party)]))).toStrictEqual(readmitted);
+    }),
+  );
+});
+
+/* Company authority before version order (F-8) ------------------------------------------------- */
+
+const ofSecond = (version: string) =>
+  upsert(PARTY_NOVAK, { assigned: me, legalEntityId: secondEntity, title: NOVAK, unit: party, version });
+const ofFirst = (version: string) => upsert(PARTY_NOVAK, { assigned: me, title: NOVAK, unit: party, version });
+const decodesWrite = (write: CoreSearchStaffEntryWriteInput) =>
+  Result.isSuccess(Schema.decodeUnknownResult(CoreSearchStaffEntryWriteSchema)(write));
+
+describe('company authority is judged before any version', () => {
+  const inFirst = companyScopeOf(firstEntity);
+
+  it('a tombstone names the owner of its resource in the canonical identifier domain', () => {
+    const decodes = decodesWrite;
+    expect([
+      decodes(tombstone(PARTY_NOVAK, party, '2')),
+      decodes(tombstone(PARTY_NOVAK, contents, '2', null)),
+      decodes(tombstone(PARTY_NOVAK, party, '2', upper(letteredEntity))),
+    ]).toStrictEqual([true, true, false]);
+  });
+
+  it.effect('a tombstone fits its unit company scope and names exactly the stored owner', () =>
+    Effect.gen(function* tombstoneOwner() {
+      const store = yield* scopedCorpus;
+      yield* serveScopedEpochs(store);
+      yield* writeAll(store, [
+        ofSecond('1'),
+        withoutCompany(upsert('content-tenant', { title: KRATKA, unit: contents })),
+      ]);
+      // A build is open and holds nothing yet: the serving entry's owner decides the tombstone alone.
+      yield* begin(store, party);
+      const refused = yield* Effect.forEach(
+        [
+          tombstone(PARTY_NOVAK, party, '2', null),
+          tombstone(PARTY_NOVAK, party, '2'),
+          tombstone('content-tenant', contents, '2'),
+        ],
+        (write) => hiddenFailure(writeOne(store, write)),
+      );
+      expect(refused.map(isInvalid)).toStrictEqual([true, true, true]);
+      expect(yield* writeOne(store, tombstone(PARTY_NOVAK, party, '2', secondEntity))).toStrictEqual({ applied: true });
+      expect(yield* writeOne(store, tombstone('content-tenant', contents, '2', null))).toStrictEqual({ applied: true });
+    }),
+  );
+
+  it.effect('no company takes over a resource another company owned before its deletion', () =>
+    Effect.gen(function* deletedResource() {
+      const store = yield* makeCorpus;
+      yield* serveFirstEpochs(store);
+      const writer = writerOf(store, party);
+      yield* writeAll(store, [ofSecond('1'), tombstone(PARTY_NOVAK, party, '2', secondEntity)]);
+      // The first company names itself and a higher version: the second company's tombstone stays.
+      const takeovers = yield* Effect.all([
+        hiddenFailure(writer.write(ofFirst('3'), inFirst)),
+        hiddenFailure(writer.write(tombstone(PARTY_NOVAK, party, '3'), inFirst)),
+      ]);
+      expect(takeovers.map(isInvalid)).toStrictEqual([true, true]);
+      expect((yield* searchNovak(store)).total).toBe(0);
+      // The second company itself, and a tenant-wide reassignment, still write it.
+      expect(yield* writer.write(ofSecond('3'), companyScopeOf(secondEntity))).toStrictEqual({ applied: true });
+      expect(yield* writer.write(ofFirst('4'), scope)).toStrictEqual({ applied: true });
+      expect(yield* writer.write(ofFirst('5'), inFirst)).toStrictEqual({ applied: true });
+      expect(titles(yield* searchNovak(store))).toStrictEqual([NOVAK]);
+    }),
+  );
+});
+
+/* Logical bounds: facets are not capped by the code bound --------------------------------------- */
+
+describe('a logical facet has no value bound of its own', () => {
+  const values = Array.from({ length: 4001 }, (_, index) => `kategorie-${String(index).padStart(4, '0')}`);
+  const [firstValue = '', ...restValues] = values;
+  const lastValue = values.at(-1) ?? '';
+  const wideFacet = { facets: [{ facet: CATEGORY, values: termValues([firstValue, ...restValues]) }] };
+  const decodeDocument = Schema.decodeUnknownResult(CoreSearchStructuredDocumentSchema);
+  const base = { codes: [], facets: [], fields: [], members: [], metrics: [] };
+
+  it('4,001 distinct values decode; a repeated value and 4,001 codes do not', () => {
+    expect(Result.isSuccess(decodeDocument({ ...base, ...wideFacet }))).toBe(true);
+    expect(violation(wideFacet)).toBeUndefined();
+    expect(
+      violation({ facets: [{ facet: CATEGORY, values: termValues([firstValue, ...restValues, lastValue]) }] }),
+    ).toBe('Core Search structured document repeats a facet or a facet value');
+    const codes = Array.from({ length: 4001 }, (_, index) => ({
+      kind: 'sku',
+      state: 'current',
+      target: 'p-codes',
+      value: `C-${index}`,
+    }));
+    expect(Result.isSuccess(decodeDocument({ ...base, codes }))).toBe(false);
+    expect(Result.isSuccess(decodeDocument({ ...base, codes: codes.slice(1) }))).toBe(true);
+  });
+
+  it.effect('the last of 4,001 values filters and counts prospectively', () =>
+    Effect.gen(function* lastValueFilters() {
+      const store = yield* makeCorpus;
+      yield* serveFirstEpochs(store);
+      yield* writeAll(store, [
+        upsert('p-wide-facet', { structured: wideFacet, title: 'Široká kategorie', unit: catalog }),
+        upsert('p-narrow-facet', {
+          structured: { facets: [{ facet: CATEGORY, values: termValues([firstValue]) }] },
+          title: 'Úzká kategorie',
+          unit: catalog,
+        }),
+      ]);
+      const page = yield* store.queryPage(
+        request({
+          counts: [{ facet: CATEGORY, kind: TERMS, limit: 2, values: [lastValue, firstValue] }],
+          filters: [{ facet: CATEGORY, kind: TERMS, values: [lastValue] }],
+        }),
+        authorization,
+        scope,
+      );
+      expect([titles(page), page.total]).toStrictEqual([['Široká kategorie'], 1]);
+      expect(page.counts).toStrictEqual([
+        {
+          facet: CATEGORY,
+          kind: TERMS,
+          // In the order the request names them; the first value joins the selection prospectively.
+          values: [
+            { count: 1, value: lastValue },
+            { count: 2, value: firstValue },
+          ],
+        },
+      ]);
+    }),
+  );
+});
+
+/* Member markers are segmented apart from the position windows ---------------------------------- */
+
+const utf8Length = (text: string): number => new TextEncoder().encode(text).length;
+/** Stored bytes of one segment, counted as PostgreSQL stores a vector with the longest scope prefix. */
+const segmentBytes = (vector: LexemeVector): number =>
+  [...vector].reduce(
+    (total, [text, positions]) =>
+      total +
+      utf8Length(text) +
+      STRUCTURED_MAX_SCOPE_PREFIX_BYTES +
+      (positions.length === 0 ? 0 : 3 + 2 * positions.length),
+    0,
+  );
+/** A distinct alphabetic word of 100 letters per index. */
+const longWord = (index: number) =>
+  `${[3, 2, 1, 0].map((digit) => String.fromCodePoint(97 + (Math.floor(index / 26 ** digit) % 26))).join('')}${'q'.repeat(96)}`;
+/** The logical short vector the real builder makes of a catalog entry with these fields and members. */
+const shortOf = (structured: Partial<CoreSearchStructuredDocumentInput>): LexemeVector => {
+  const document = Schema.decodeSync(CoreSearchProjectionDocumentSchema)({
+    archived: false,
+    facets: [],
+    metadata: [],
+    projectionVersion: '1',
+    ref: { moduleId: catalog.moduleId, resourceId: 'p-markers', resourceType: catalog.resourceType, tenantId },
+    searchableText: [],
+    structured: { codes: [], facets: [], fields: [], members: [], metrics: [], ...structured },
+    title: 'Značky',
+  });
+  const lexicon = Option.getOrUndefined(Option.none<MorphologyLexicon>());
+  return Result.match(buildStructuredIndexDocument({ binding, document, keyIds: new Map(), lexicon }), {
+    onFailure: (): LexemeVector => new Map(),
+    onSuccess: ({ short }) => short,
+  });
+};
+
+/** A filler at every position, which ends the first window at 256 (the per-lexeme bound), and a phrase at `start`. */
+const vectorWith = (start: number, length: number): LexemeVector => {
+  const vector = new Map<string, LexemePosition[]>([
+    ['t:f', Array.from({ length: 600 }, (_, index) => ({ position: index + 1, weight: 'C' as const }))],
+  ]);
+  Array.from({ length }, (_, index) => vector.set(`t:p${index}`, [{ position: start + index, weight: 'C' }]));
+  return new Map([...vector].toSorted(([left], [right]) => compareCoreSearchText(left, right)));
+};
+
+/** A vector crowded by 600 positions of `t:f`, with `texts` at consecutive positions from `start`. */
+const phraseVectorAt = (texts: readonly string[], start: number): LexemeVector => {
+  const filler: readonly LexemePosition[] = Array.from({ length: 600 }, (_, position) => ({
+    position: position + 1,
+    weight: 'C',
+  }));
+  const positionsOf = (text: string): LexemePosition[] =>
+    texts.flatMap((other, offset): LexemePosition[] =>
+      other === text ? [{ position: start + offset, weight: 'A' }] : [],
+    );
+  return new Map(
+    [['t:f', filler] as const, ...texts.map((text) => [text, positionsOf(text)] as const)].toSorted(([left], [right]) =>
+      compareCoreSearchText(left, right),
+    ),
+  );
+};
+
+describe('member markers are weighted presence summaries', () => {
+  it('a short vector over a vector of distinct member markers splits by bytes and joins back exactly', () => {
+    // 1,000 members of ten distinct 100-letter words each: their markers alone exceed one vector.
+    const members = Array.from({ length: 1000 }, (_slot, member) => ({
+      facets: [],
+      fields: [
+        {
+          role: member === 0 ? 'title' : SECONDARY,
+          text: Array.from({ length: 10 }, (_, word) => longWord(member * 10 + word)).join(' '),
+        },
+        // The first word again on the last member, as body text: its marker keeps the best class, A.
+        ...(member === 999 ? [{ role: BODY, text: `${longWord(0)} ${longWord(99_999)}` }] : []),
+      ],
+      key: `m-${member}`,
+      metrics: [],
+    }));
+    // Real terms near a window edge: the first window ends on "alfa", the phrase "alfa beta" crosses it.
+    const short = shortOf({ fields: [{ role: BODY, text: `${'beta '.repeat(256)}alfa beta` }], members });
+    const markers = [...short.keys()].filter((text) => text.startsWith('u:'));
+    expect(markers.length).toBe(10_001);
+    const segments = Result.getOrElse(segmentCoreSearchVector(short), () => []);
+    const markerGroups = segments.filter(({ vector }) => [...vector.keys()].every((text) => text.startsWith('u:')));
+    expect(markerGroups.length).toBeGreaterThan(1);
+    expect(segments.every(({ vector }) => segmentBytes(vector) <= STRUCTURED_MAX_VECTOR_BYTES)).toBe(true);
+    expect(
+      segments.every(({ vector }) =>
+        [...vector.values()].every(
+          (positions) =>
+            positions.length <= 256 && positions.every(({ position }) => position <= STRUCTURED_SEGMENT_POSITIONS),
+        ),
+      ),
+    ).toBe(true);
+    expect(joinCoreSearchVectorSegments(segments)).toStrictEqual(short);
+    const marker = (index: number, weights?: TsQueryLexemeNode['weights']): TsQueryNode =>
+      weights === undefined ? lexeme(`u:${longWord(index)}`) : { ...lexeme(`u:${longWord(index)}`), weights };
+    const queries: readonly TsQueryNode[] = [
+      marker(0, 'A'),
+      marker(99_999, 'A'),
+      marker(99_999, 'ABC'),
+      marker(9999, 'AB'),
+      marker(15, 'A'),
+      { items: [lexeme('t:alfa'), lexeme('t:beta')], kind: 'phrase' },
+      { items: [lexeme('t:alfa'), lexeme('t:alfa')], kind: 'phrase' },
+      { items: [marker(9999), { items: [lexeme('t:alfa'), lexeme('t:beta')], kind: 'phrase' }], kind: 'and' },
+    ];
+    const expected = [true, false, true, true, false, true, false, true];
+    expect(queries.map((node) => evaluateCoreSearchSegmentedQuery(node, segments))).toStrictEqual(expected);
+    expect(queries.map((node) => evaluateTsQuery(node, short))).toStrictEqual(expected);
+  });
+
+  it('a compiled span of at most the longest phrase holds in one window wherever it crosses an edge', () => {
+    expect(STRUCTURED_SEGMENT_OVERLAP_POSITIONS).toBe(STRUCTURED_MAX_PHRASE_POSITIONS - 1);
+    const phraseOf = (length: number): TsQueryNode => ({
+      items: Array.from({ length }, (_, index) => lexeme(`t:p${index}`)),
+      kind: 'phrase',
+    });
+    expect(
+      [
+        phraseOf(STRUCTURED_MAX_PHRASE_POSITIONS),
+        { items: [lexeme('t:a'), phraseOf(3)], kind: 'or' } as const,
+        { excluded: [lexeme('t:b')], item: lexeme('t:a'), kind: 'except' } as const,
+        { kind: 'true' } as const,
+      ].map(structuredPositionalSpan),
+    ).toStrictEqual([STRUCTURED_MAX_PHRASE_POSITIONS, 3, 1, 0]);
+    const answers = (start: number, length: number) => {
+      const logical = vectorWith(start, length);
+      const segments = Result.getOrElse(segmentCoreSearchVector(logical), () => []);
+      return [evaluateCoreSearchSegmentedQuery(phraseOf(length), segments), evaluateTsQuery(phraseOf(length), logical)];
+    };
+    // Every start around the edge of the first window: the longest compiled span always holds.
+    expect(
+      Array.from({ length: 21 }, (_, index) => answers(120 + index, STRUCTURED_MAX_PHRASE_POSITIONS)),
+    ).toStrictEqual(Array.from({ length: 21 }, () => [true, true]));
+    // One position more is wider than the overlap: such a phrase must never be compiled.
+    expect(answers(129, STRUCTURED_MAX_PHRASE_POSITIONS + 1)).toStrictEqual([false, true]);
+  });
+
+  it.effect('a really compiled query spans at most the longest phrase and holds across a window edge', () =>
+    Effect.gen(function* compiledCrossing() {
+      const words = ['alfa', 'beta', 'gama', 'delta', 'epsilon', 'zeta', 'eta', 'theta'];
+      const query = `${words.join(' ')} kappa`;
+      const lexical = {
+        query,
+        request: {
+          ...lexicalOf(query).request,
+          slots: [
+            {
+              alternatives: [
+                { kind: 'phrase', text: words.join(' ') },
+                { kind: 'token', text: 'omega' },
+              ],
+              id: 'slot-0',
+            },
+            { alternatives: [{ kind: 'token', text: 'kappa' }], id: 'slot-1' },
+          ],
+        } satisfies LexicalRequestInput,
+      };
+      const compiled = yield* compileStructuredQuery({
+        lexicalScope: binding.lexicalScope,
+        lexicon: Option.getOrUndefined(Option.none<MorphologyLexicon>()),
+        profile,
+        request: yield* Schema.decodeUnknownEffect(CoreSearchStructuredPageRequestSchema)(
+          request({ lexical, order: relevance }),
+        ),
+        scope,
+        scopeId: '7',
+        typo: { mode: 'public', source: { lookup: () => Effect.succeed([]) } },
+      });
+      const nodes: readonly TsQueryNode[] = [
+        ...compiled.leaves,
+        ...(compiled.prefilter === undefined ? [] : [compiled.prefilter]),
+        ...compiled.scoreQueries.flatMap((levels) => levels.flat()),
+      ];
+      const widest = Math.max(...nodes.map(structuredPositionalSpan));
+      // The eight-token phrase is compiled as a phrase, and nothing compiled is wider than the overlap holds.
+      expect([widest >= words.length, widest <= STRUCTURED_MAX_PHRASE_POSITIONS]).toStrictEqual([true, true]);
+      const phrasesOf = (node: TsQueryNode): readonly TsQueryNode[] => {
+        if (node.kind === 'phrase') {
+          return [node];
+        }
+        return 'items' in node ? node.items.flatMap(phrasesOf) : [];
+      };
+      const firstLexeme = (node: TsQueryNode): string | undefined => {
+        if (node.kind === 'lexeme') {
+          return node.text;
+        }
+        if (node.kind === 'except') {
+          return node.item.text;
+        }
+        return 'items' in node ? node.items.map(firstLexeme).find((text) => text !== undefined) : undefined;
+      };
+      const phrases = nodes.flatMap(phrasesOf);
+      expect(phrases.length).toBeGreaterThan(0);
+      // Every compiled phrase, laid out at every start around the edge of the first window.
+      const answers = phrases.flatMap((phrase) =>
+        Array.from({ length: 21 }, (_, index) => {
+          const texts = 'items' in phrase ? phrase.items.map((item) => firstLexeme(item) ?? '') : [];
+          const logical = phraseVectorAt(texts, 120 + index);
+          const segments = Result.getOrElse(segmentCoreSearchVector(logical), () => []);
+          return [evaluateCoreSearchSegmentedQuery(phrase, segments), evaluateTsQuery(phrase, logical)];
+        }),
+      );
+      expect(answers).toStrictEqual(answers.map(() => [true, true]));
     }),
   );
 });

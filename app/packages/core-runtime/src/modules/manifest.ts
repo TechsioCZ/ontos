@@ -1,7 +1,10 @@
 import { ONTOS_MODULE_CONTRACT_SCHEMA_VERSION } from './manifest-constants.ts';
 import { Predicate, Result, Schema } from 'effect';
+import type { SchemaAST } from 'effect';
 import { HttpApi } from 'effect/http-api';
 
+import type { AccessDeclaration, AccessFieldGroup } from '../authorization/access-declaration.ts';
+import { fieldWriteGroupSchemaIssue } from '../authorization/field-group-paths.ts';
 import {
   AccessDeclarationSchema,
   AccessFieldGroupSchema,
@@ -17,7 +20,7 @@ import type { SystemWorkloadRegistration } from '../auth/system-workload-registr
 import type { AnyActionRegistration } from '../actions/definition.ts';
 import { isActionRegistration } from '../actions/definition.ts';
 import type { AnyReadRegistration } from '../reads/definition.ts';
-import { isReadRegistration } from '../reads/definition.ts';
+import { governedReadRegistration, isReadRegistration } from '../reads/definition.ts';
 import { TENANT_PERMISSION_KEYS } from '../permissions/context-permissions.ts';
 import { BusinessPermissionDescriptorSchema, defineBusinessPermission } from '../permissions/business-permission.ts';
 import type { BusinessPermissionDescriptor } from '../permissions/business-permission.ts';
@@ -66,6 +69,8 @@ const deploymentIdPattern = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/u;
 const moduleFederationBoundaryPattern = /^[A-Za-z][A-Za-z0-9]*$/u;
 const schemaVersionPattern = /^\d+$/u;
 const nonEmptyString = Schema.String.check(Schema.isMinLength(1));
+/** The key of a registered read, as a deployment contract names it. */
+const OntosReadKeySchema = Schema.NonEmptyString.pipe(Schema.brand('OntosReadKey'), Schema.decodeTo(Schema.String));
 
 export const OntosDeploymentAppIdSchema = Schema.String.check(Schema.isPattern(deploymentIdPattern)).pipe(
   Schema.brand('OntosDeploymentAppId'),
@@ -212,10 +217,14 @@ export const OntosOutboxSubscriptionContractSchema = Schema.Struct({
  * activated. A `forbidden` (tenant-scoped) unit's visibility never depends on the `legal-entity`
  * dimension; a `required` or `optional` unit's always does.
  *
- * `listRead` binds the governed staff LIST read the unit's records are listed under: the owner's
- * own read declaration, its field read gates, and for every mapped field the field read gates that
- * govern it (an empty list attests no additional gate). A unit without one is never searched as
- * indexed.
+ * `listRead` binds the governed staff LIST read the unit's records are listed under (decision 2): the
+ * read key of the owner's own LIST-equivalent read, the access declaration and field read groups of
+ * that read's registered descriptor, and for every mapped field the field read gates that govern it
+ * (an empty list attests no additional gate). The owner names the read registration itself
+ * (`OntosStaffSearchListReadInput`); `defineOntosModuleManifest` resolves it against its descriptor and
+ * `projectOntosStaffSearchRegistrations` publishes this form, and decoding refuses an incoherent one.
+ * Whether a unit is indexed is the one staff admission decision over this form
+ * (`admitCoreSearchStaffRegistration`), shared by provisioning and Shell adoption.
  */
 export const OntosStaffSearchRegistrationSchema = Schema.Struct({
   declaration: Schema.Struct({
@@ -241,6 +250,7 @@ export const OntosStaffSearchRegistrationSchema = Schema.Struct({
           gates: Schema.Array(AccessKeySchema),
         }),
       ),
+      readKey: OntosReadKeySchema,
     }),
   ),
   unit: CoreSearchStaffUnitSchema,
@@ -249,9 +259,90 @@ export const OntosStaffSearchRegistrationSchema = Schema.Struct({
 /** The staff visibility dimension that names the company of an entry. */
 const STAFF_LEGAL_ENTITY_DIMENSION = 'legal-entity';
 
+/** The serialized binding of a unit to its governed staff LIST read. */
+type StaffSearchListReadBinding = NonNullable<(typeof OntosStaffSearchRegistrationSchema.Type)['listRead']>;
+
+/** The mapped fields of a unit, in role order: title, secondary, body, identifiers. */
+const mappedStaffSearchFields = (fields: {
+  readonly body: readonly string[];
+  readonly identifiers: readonly string[];
+  readonly secondary: readonly string[];
+  readonly title: string;
+}): readonly string[] => [fields.title, ...fields.secondary, ...fields.body, ...fields.identifiers];
+
+/** The resource segment of the unit's resource type, as its owner's access keys name it (`<module>.<resource>.<verb>`). */
+const staffSearchAccessResource = (resourceType: string): string =>
+  resourceType.slice(resourceType.lastIndexOf('.') + 1);
+
+/** Whether a field read group path governs a mapped field: the field itself, inside it, or one of its parents. */
+const governsStaffSearchField = (path: string, field: string): boolean =>
+  path === field || path.startsWith(`${field}.`) || field.startsWith(`${path}.`);
+
+/**
+ * The coherence of a unit's list read binding: the read and its declaration are the module's own
+ * governed read of the unit's resource (its declaration key is `<module>.<resource>.<verb>` for the
+ * unit's resource), its field read groups are distinct `field_read` declarations, every mapped field has
+ * exactly one field gate entry and no other field has one, every named gate is a field read group of
+ * that read, and every field read group that governs a mapped field is among that field's gates, so no
+ * required gate can be left out. An incoherent binding is a contract error, never a weaker admission.
+ */
+const staffSearchListReadIssue = (
+  listRead: Pick<StaffSearchListReadBinding, 'fieldGates' | 'readKey'> & {
+    readonly accessDeclaration: Pick<AccessDeclaration, 'key' | 'kind'>;
+    readonly accessFieldGroups: readonly Pick<AccessFieldGroup, 'fields' | 'key' | 'kind'>[];
+  },
+  fields: Parameters<typeof mappedStaffSearchFields>[0],
+  moduleId: string,
+  resourceType: string,
+): string | undefined => {
+  const label = `staff search unit ${resourceType}`;
+  if (!listRead.readKey.startsWith(`${moduleId}.`)) {
+    return `${label} binds list read ${listRead.readKey}, which is not a read of module ${moduleId}`;
+  }
+  if (
+    listRead.accessDeclaration.kind !== 'read' ||
+    !listRead.accessDeclaration.key.startsWith(`${moduleId}.${staffSearchAccessResource(resourceType)}.`)
+  ) {
+    return `${label} binds a list read whose declaration is not a read declaration of module ${moduleId} for its resource`;
+  }
+  const groups = new Set(listRead.accessFieldGroups.map(({ key }) => key));
+  if (
+    groups.size !== listRead.accessFieldGroups.length ||
+    listRead.accessFieldGroups.some(({ kind }) => kind !== 'field_read')
+  ) {
+    return `${label} binds field read groups that are not distinct field read declarations`;
+  }
+  const mapped = mappedStaffSearchFields(fields);
+  const gated = new Set(listRead.fieldGates.map(({ field }) => field));
+  if (
+    new Set(mapped).size !== mapped.length ||
+    gated.size !== listRead.fieldGates.length ||
+    gated.size !== mapped.length ||
+    mapped.some((field) => !gated.has(field))
+  ) {
+    return `${label} field gates do not cover exactly its mapped fields, each once`;
+  }
+  if (
+    listRead.fieldGates.some(
+      ({ gates }) => new Set(gates).size !== gates.length || gates.some((key) => !groups.has(key)),
+    )
+  ) {
+    return `${label} names a field gate that is not a field read group of its list read`;
+  }
+  const ungated = listRead.fieldGates.find(({ field, gates }) =>
+    listRead.accessFieldGroups.some(
+      (group) => group.fields.some((path) => governsStaffSearchField(path, field)) && !gates.includes(group.key),
+    ),
+  );
+  if (ungated !== undefined) {
+    return `${label} omits a field read group that governs its mapped field ${ungated.field}`;
+  }
+  return undefined;
+};
+
 /**
  * Each unit is this module's own, written by it, of a declared resource type, registered once, and
- * its declared dimensions agree with its company scope.
+ * its declared dimensions agree with its company scope; a bound list read is coherent.
  */
 const staffSearchRegistrationsIssue = (
   registrations: readonly {
@@ -259,13 +350,15 @@ const staffSearchRegistrationsIssue = (
       readonly dimensions: readonly string[];
       readonly legalEntityScope: (typeof LEGAL_ENTITY_SCOPES)[number];
     };
+    readonly fields: Parameters<typeof mappedStaffSearchFields>[0];
+    readonly listRead?: Parameters<typeof staffSearchListReadIssue>[0];
     readonly unit: typeof CoreSearchStaffUnitSchema.Encoded;
   }[],
   moduleId: string,
   resourceTypes: ReadonlySet<string>,
 ): string | undefined => {
   const registered = new Set<string>();
-  for (const { declaration, unit } of registrations) {
+  for (const { declaration, fields, listRead, unit } of registrations) {
     if (unit.moduleId !== moduleId || unit.writerModuleKey !== moduleId) {
       return `staff search unit ${unit.resourceType} must be owned and written by manifest module ${moduleId}`;
     }
@@ -282,6 +375,11 @@ const staffSearchRegistrationsIssue = (
       return `duplicate staff search unit ${unit.resourceType}`;
     }
     registered.add(unit.resourceType);
+    const listReadIssue =
+      listRead === undefined ? undefined : staffSearchListReadIssue(listRead, fields, moduleId, unit.resourceType);
+    if (listReadIssue !== undefined) {
+      return listReadIssue;
+    }
   }
   return undefined;
 };
@@ -382,7 +480,20 @@ export type OntosPublicEventContract = typeof OntosPublicEventContractSchema.Typ
 export type OntosSearchDescriptor = typeof OntosSearchDescriptorSchema.Type;
 export type OntosReportDescriptor = typeof OntosReportDescriptorSchema.Type;
 export type OntosStaffSearchRegistration = typeof OntosStaffSearchRegistrationSchema.Type;
-export type OntosStaffSearchRegistrationInput = typeof OntosStaffSearchRegistrationSchema.Encoded;
+
+/**
+ * The governed staff LIST read an owner binds a unit to, as the owner writes it: the read registration
+ * itself (never a copied declaration), and the field read gates of every mapped field.
+ */
+export interface OntosStaffSearchListReadInput {
+  readonly fieldGates: readonly { readonly field: string; readonly gates: readonly string[] }[];
+  readonly read: AnyReadRegistration;
+}
+
+/** A staff search registration as the owner writes it. */
+export type OntosStaffSearchRegistrationInput = Omit<typeof OntosStaffSearchRegistrationSchema.Encoded, 'listRead'> & {
+  readonly listRead?: OntosStaffSearchListReadInput;
+};
 export type OntosOutboxSubscriptionContract = typeof OntosOutboxSubscriptionContractSchema.Type;
 export type OntosSerializedModuleManifest = typeof OntosSerializedModuleManifestSchema.Type;
 export type OntosModuleDeploymentContract = typeof OntosModuleDeploymentContractSchema.Type;
@@ -687,6 +798,157 @@ const validateSearchDescriptorReferences = (
   }
 };
 
+const withOptionalListRead = <Base extends object, ListRead>(base: Base, listRead: ListRead | undefined) =>
+  listRead === undefined ? base : { ...base, listRead };
+
+/** The governed read kinds that list a unit's records; a detail, export or report read never does. */
+const STAFF_LIST_READ_KINDS: ReadonlySet<string> = new Set(['list', 'search']);
+
+/**
+ * The first mapped field that names no property of the read's result, when the read declares field read
+ * groups: such a field's governing groups cannot be proved from the result its groups govern, so it is
+ * refused rather than trusted with whatever gates the author named. A read without field read groups
+ * hides no field and needs no proof.
+ */
+const unresolvedStaffSearchField = (
+  groups: readonly AccessFieldGroup[],
+  resultSchema: { readonly ast: SchemaAST.AST },
+  fields: Parameters<typeof mappedStaffSearchFields>[0],
+): string | undefined => {
+  const [group] = groups;
+  return group === undefined
+    ? undefined
+    : mappedStaffSearchFields(fields).find(
+        // The path check alone: whether the result names the field at all, required or optional.
+        (field) => fieldWriteGroupSchemaIssue([{ ...group, fields: [field] }], resultSchema) !== undefined,
+      );
+};
+
+/**
+ * Resolves an owner's list read binding against the read's registered descriptor (decision 2): a
+ * genuine read registration of this module, a LIST-equivalent read, governed by its own `read`
+ * declaration, with the company scope of the unit, whose result names every mapped field when it
+ * declares field read groups. The access declaration and field read groups are the descriptor's own,
+ * never copied by the author.
+ */
+const resolveStaffSearchListRead = (
+  listRead: OntosStaffSearchListReadInput,
+  registration: Pick<OntosStaffSearchRegistrationInput, 'declaration' | 'fields' | 'unit'>,
+  moduleId: string,
+): NonNullable<(typeof OntosStaffSearchRegistrationSchema.Encoded)['listRead']> => {
+  const { legalEntityScope } = registration.declaration;
+  const { resourceType } = registration.unit;
+  assertExactKeys(listRead, ['fieldGates', 'read'], 'staff search list read');
+  const { read } = listRead;
+  const label = `staff search unit ${resourceType}`;
+  if (!isReadRegistration(read)) {
+    throw invalidManifest(`${label} must bind a real Read registration created by defineRead`);
+  }
+  const descriptor: {
+    readonly accessDeclaration?: AccessDeclaration | undefined;
+    readonly accessFieldGroups?: readonly AccessFieldGroup[] | undefined;
+    readonly accessKind?: string | undefined;
+    readonly legalEntityScope?: string | undefined;
+    readonly owningModuleKey: string;
+    readonly readKey: string;
+    readonly resultSchema: { readonly ast: SchemaAST.AST };
+  } = governedReadRegistration(read).descriptor;
+  assertOwner(descriptor.owningModuleKey, moduleId, `${label} list read`);
+  if (descriptor.accessKind === undefined || !STAFF_LIST_READ_KINDS.has(descriptor.accessKind)) {
+    throw invalidManifest(`${label} binds read ${descriptor.readKey}, which does not list records`);
+  }
+  if (descriptor.accessDeclaration === undefined) {
+    throw invalidManifest(`${label} binds read ${descriptor.readKey}, which declares no governed access`);
+  }
+  if (descriptor.legalEntityScope !== legalEntityScope) {
+    throw invalidManifest(
+      `${label} declares the ${legalEntityScope} company scope against the ${String(descriptor.legalEntityScope)} scope of its list read ${descriptor.readKey}`,
+    );
+  }
+  const unresolved = unresolvedStaffSearchField(
+    descriptor.accessFieldGroups ?? [],
+    descriptor.resultSchema,
+    registration.fields,
+  );
+  if (unresolved !== undefined) {
+    throw invalidManifest(
+      `${label} maps field ${unresolved}, which its list read ${descriptor.readKey} does not return, so its field read gates cannot be proved`,
+    );
+  }
+  return {
+    accessDeclaration: descriptor.accessDeclaration,
+    accessFieldGroups: descriptor.accessFieldGroups ?? [],
+    fieldGates: listRead.fieldGates.map((gate) => {
+      assertExactKeys(gate, ['field', 'gates'], 'staff search field gate');
+      return { field: gate.field, gates: [...gate.gates] };
+    }),
+    readKey: descriptor.readKey,
+  };
+};
+
+/**
+ * The deployment form of a module's staff search registrations: each owner registration with its list
+ * read resolved against the read's registered descriptor, decoded strictly and checked for ownership,
+ * uniqueness, company scope and field gate coverage. The contract generator publishes exactly this;
+ * `defineOntosModuleManifest` refuses a manifest it cannot project. Absent when the module declares no
+ * staff search participation.
+ */
+export const projectOntosStaffSearchRegistrations = (manifest: {
+  readonly module: Pick<OntosModuleIdentity, 'id'>;
+  readonly publicSurface: Pick<OntosAuthoredPublicSurface, 'resourceTypes' | 'staffSearch'>;
+}): readonly OntosStaffSearchRegistration[] | undefined => {
+  const moduleId = manifest.module.id;
+  const registrations = manifest.publicSurface.staffSearch?.map((registration) => {
+    assertExactKeys(registration, ['declaration', 'fields', 'listRead', 'unit'], 'staff search registration');
+    const { listRead, ...unbound } = registration;
+    return exactDecode(
+      OntosStaffSearchRegistrationSchema,
+      listRead === undefined
+        ? unbound
+        : {
+            ...unbound,
+            listRead: resolveStaffSearchListRead(listRead, registration, moduleId),
+          },
+    );
+  });
+  const issue = staffSearchRegistrationsIssue(
+    registrations ?? [],
+    moduleId,
+    new Set(manifest.publicSurface.resourceTypes.map(({ key }) => key)),
+  );
+  if (issue !== undefined) {
+    throw invalidManifest(issue);
+  }
+  return registrations === undefined
+    ? undefined
+    : Object.freeze(
+        registrations.map(({ declaration, fields, listRead, unit }) =>
+          freezePlain(
+            withOptionalListRead(
+              {
+                declaration: { ...declaration, dimensions: [...declaration.dimensions] },
+                fields: {
+                  ...fields,
+                  body: [...fields.body],
+                  identifiers: [...fields.identifiers],
+                  secondary: [...fields.secondary],
+                },
+                unit: { ...unit },
+              },
+              listRead === undefined
+                ? undefined
+                : {
+                    accessDeclaration: listRead.accessDeclaration,
+                    accessFieldGroups: [...listRead.accessFieldGroups],
+                    fieldGates: listRead.fieldGates.map(({ field, gates }) => ({ field, gates: [...gates] })),
+                    readKey: listRead.readKey,
+                  },
+            ),
+          ),
+        ),
+      );
+};
+
 /**
  * Defines the owner-authored contract. Executable values remain direct references in this
  * in-process value and are never part of the serializable deployment contract.
@@ -793,13 +1055,9 @@ export const defineOntosModuleManifest = <const Input extends OntosModuleManifes
     validateSearchDescriptorReferences(descriptor, input.module.id, resourceSet);
   }
 
-  const staffSearch = input.publicSurface.staffSearch?.map((registration) =>
-    exactDecode(OntosStaffSearchRegistrationSchema, registration),
-  );
-  const staffSearchIssue = staffSearchRegistrationsIssue(staffSearch ?? [], input.module.id, resourceSet);
-  if (staffSearchIssue !== undefined) {
-    throw invalidManifest(staffSearchIssue);
-  }
+  // Projected once to validate it: the deployment form of every registration resolves its list read.
+  projectOntosStaffSearchRegistrations(input);
+  const { staffSearch } = input.publicSurface;
 
   const reports = input.publicSurface.reports.map((descriptor) => exactDecode(OntosReportDescriptorSchema, descriptor));
   assertUnique(
@@ -870,28 +1128,30 @@ export const defineOntosModuleManifest = <const Input extends OntosModuleManifes
   if (staffSearch !== undefined) {
     Object.assign(publicSurface, {
       staffSearch: Object.freeze(
-        staffSearch.map(({ declaration, fields, listRead, unit }) => {
-          const registration = {
-            declaration: { ...declaration, dimensions: [...declaration.dimensions] },
-            fields: {
-              ...fields,
-              body: [...fields.body],
-              identifiers: [...fields.identifiers],
-              secondary: [...fields.secondary],
-            },
-            unit: { ...unit },
-          };
-          if (listRead !== undefined) {
-            Object.assign(registration, {
-              listRead: {
-                accessDeclaration: listRead.accessDeclaration,
-                accessFieldGroups: [...listRead.accessFieldGroups],
-                fieldGates: listRead.fieldGates.map(({ field, gates }) => ({ field, gates: [...gates] })),
+        staffSearch.map(({ declaration, fields, listRead, unit }) =>
+          Object.freeze(
+            withOptionalListRead(
+              {
+                declaration: freezePlain({ ...declaration, dimensions: [...declaration.dimensions] }),
+                fields: freezePlain({
+                  ...fields,
+                  body: [...fields.body],
+                  identifiers: [...fields.identifiers],
+                  secondary: [...fields.secondary],
+                }),
+                unit: freezePlain({ ...unit }),
               },
-            });
-          }
-          return freezePlain(registration);
-        }),
+              listRead === undefined
+                ? undefined
+                : Object.freeze({
+                    fieldGates: Object.freeze(
+                      listRead.fieldGates.map(({ field, gates }) => freezePlain({ field, gates: [...gates] })),
+                    ),
+                    read: listRead.read,
+                  }),
+            ),
+          ),
+        ),
       ),
     });
   }

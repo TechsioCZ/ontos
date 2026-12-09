@@ -120,8 +120,19 @@ const CODE_MEMBER_ORDINAL = sql`k.member_ordinal`;
 const OCCURRENCE_MEMBER = sql`o.member_from`;
 const MEMBER_ORDINAL = sql`m.ordinal`;
 const CODE_ORDER = sql`k.code_kind collate "C", k.code_value collate "C", k.state collate "C", k.target collate "C"`;
-/** The key of `core_search_structured_entries_order_idx` after tenant and scope. */
-const NAME_BROWSE_ORDER = sql`e.title_key collate "C", e.title_sort collate "C", e.resource_id collate "C"`;
+/** Characters of the indexed title prefix; the expression must be the index expression exactly. */
+const TITLE_PREFIX_CHARACTERS = 128;
+/**
+ * The bounded title prefix of `core_search_structured_entries_title_prefix_idx` (after tenant and
+ * scope): the leading seek and order key of a name browse.
+ */
+const TITLE_PREFIX = sql`left(e.title_key, ${structuredSqlInteger(TITLE_PREFIX_CHARACTERS)}) collate "C"`;
+/**
+ * The name order of a browse: the indexed prefix, then the complete logical tuple that resolves
+ * equal prefixes. In "C" a leading prefix of the title key orders exactly as the title key itself
+ * (Unicode code point order), so the complete order is unchanged.
+ */
+const NAME_BROWSE_ORDER = sql`${TITLE_PREFIX}, e.title_key collate "C", e.title_sort collate "C", e.resource_id collate "C"`;
 const NAME_BROWSE_COLUMNS = sql`e.entry_id, null::integer as text_tier, 0 as k1, 0 as k2, e.title_key as k3, e.title_sort as k4, e.resource_id as k5, null::text as k6, null::integer as tier_pos, null::numeric as metric, 0 as hidden, e.title_sort as title, null::text as module_key, null::text as resource_type, null::text as source_revision`;
 /** The columns of the index row that `decodeRow` of the Core Search store reads. */
 const HIT_DOCUMENT = sql`jsonb_build_object('bodyText', i.body_text, 'facetsJson', i.facets_json, 'legalEntityId', i.legal_entity_id, 'projectionVersion', i.projection_version::text, 'sourceModuleKey', i.source_module_key, 'sourceResourceId', i.source_resource_id, 'sourceResourceType', i.source_resource_type, 'tenantId', i.tenant_id, 'title', i.title, 'writerModuleKey', i.writer_module_key)`;
@@ -482,7 +493,8 @@ export const structuredKeysetSql = (order: ResolvedOrder, alias: string, anchor:
  * nothing that needs the paths (no text, codes, filters, counts, total or matched members). Every
  * entry has at least one member row and in browse every path is matched, so every entry of the
  * scope is a hit and the page is read straight from the entries in the order of
- * `core_search_structured_entries_order_idx`, stopping after `pageSize + 1` rows.
+ * `core_search_structured_entries_title_prefix_idx` (equal prefixes ordered by the complete tuple),
+ * stopping after `pageSize + 1` rows.
  */
 export const structuredIsNameBrowse = (plan: StructuredSqlPlan): boolean => {
   const { compiled, prefilter, visibility, window } = plan;
@@ -510,15 +522,19 @@ const anchorParam = (rowId: string): SQL => sql`${rowId}::uuid`;
  * order columns of a `ranked` row. Every entry of a public slice is a hit of a name browse.
  */
 const nameBrowseAnchorSql = (plan: StructuredSqlPlan, rowId: string): SQL =>
-  sql`select e.title_key as k3, e.title_sort as k4, e.resource_id as k5 from ${searchStructuredEntries} e where ${structuredScopePredicate(plan.scope, 'e')} and e.unit_id is null and e.entry_id = ${anchorParam(rowId)}`;
+  sql`select ${TITLE_PREFIX} as k0, e.title_key as k3, e.title_sort as k4, e.resource_id as k5 from ${searchStructuredEntries} e where ${structuredScopePredicate(plan.scope, 'e')} and e.unit_id is null and e.entry_id = ${anchorParam(rowId)}`;
 
-/** The page of `structuredIsNameBrowse`, with the columns of a `ranked` row. */
+/**
+ * The page of `structuredIsNameBrowse`, with the columns of a `ranked` row. A continuation seeks
+ * on the anchor's prefix, derived from its row inside PostgreSQL, and resolves equal prefixes by
+ * the complete tuple.
+ */
 const nameBrowsePageSql = (plan: StructuredSqlPlan): SQL => {
   const { scope, window } = plan;
   const after =
     window.after === undefined
       ? sql.empty()
-      : sql` and (${NAME_BROWSE_ORDER}) > (select a.k3 collate "C", a.k4 collate "C", a.k5 collate "C" from anchor a)`;
+      : sql` and ${TITLE_PREFIX} >= (select a.k0 from anchor a) and (${NAME_BROWSE_ORDER}) > (select a.k0, a.k3 collate "C", a.k4 collate "C", a.k5 collate "C" from anchor a)`;
   return sql`select ${NAME_BROWSE_COLUMNS} from ${searchStructuredEntries} e where ${structuredScopePredicate(scope, 'e')} and e.unit_id is null${after} order by ${NAME_BROWSE_ORDER} ${pageLimit(plan)}`;
 };
 

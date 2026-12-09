@@ -36,7 +36,7 @@ import { StorefrontApplicationIdSchema } from '@app/storefront-registry-contract
 import { DateTime, Effect, Fiber, Option, Redacted, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it, rs } from 'effect-rstest';
-import { FacetGroupsSchema } from '../../shared/domain/facets.ts';
+import { FacetGroupsSchema } from '@app/commerce-search-contracts/domain/facets';
 import { CommerceSearchCapabilitiesLive } from '../../src/capabilities/registry.ts';
 import { MerchandisingRuleSchema } from '../../shared/configuration/merchandising.ts';
 import { BUSINESS_DEFAULTS_VERSION, discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
@@ -186,6 +186,8 @@ interface Settings {
   readonly recheckDelay?: boolean;
   readonly releaseAfter?: number;
   readonly requestedMarketId?: typeof GuestStorefrontDiscoveryContextSchema.Type.marketId;
+  /** The installed sealer itself fails: its encryption key cannot encrypt. */
+  readonly sealFailure?: boolean;
   readonly staleContinuation?: 'catalog' | 'coverage';
   readonly unavailableOwner?: 'admit' | 'catalog' | 'coverage';
 }
@@ -574,7 +576,7 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
   const tracedKeys = {
     get active() {
       steps.push(keyStep);
-      return keyring.active;
+      return settings.sealFailure === true ? { ...keyring.active, encryption: keyring.active.binding } : keyring.active;
     },
   };
   const providerPages: CoreSearchStructuredPage[] = [];
@@ -706,23 +708,13 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
           if (settings.unavailableOwner === coverageStep) {
             return yield* record(coverageStep, ownerUnavailable);
           }
-          return yield* record(coverageStep, {
-            _tag: 'Ok' as const,
-            value:
-              status === undefined
-                ? ({
-                    status: current,
-                    validFrom: evaluatedAt,
-                    validUntil: settings.expires === coverageStep ? releasedAt : until,
-                  } as const)
-                : { status },
-          });
-        }),
-      currentness: (request) =>
-        Effect.gen(function* catalogAnswer() {
-          expect(request).toEqual({ expectedBasis: expectedCatalogBasis });
-          const at = DateTime.add(yield* DateTime.now, { milliseconds: settings.ownerDelay ?? 2 });
-          yield* TestClock.setTime(DateTime.toEpochMillis(at));
+          // Assortment's fresh admission, then (only for a current population) Catalog's nested fence observation.
+          yield* record(coverageStep, null);
+          if (status !== undefined) {
+            return { _tag: 'Ok' as const, value: { status } };
+          }
+          const observedAt = DateTime.add(yield* DateTime.now, { milliseconds: settings.ownerDelay ?? 2 });
+          yield* TestClock.setTime(DateTime.toEpochMillis(observedAt));
           if (settings.unavailableOwner === catalogStep) {
             return yield* record(catalogStep, ownerUnavailable);
           }
@@ -733,7 +725,16 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
           }
           catalogAnswered = true;
           lane = applyChangedDeadline(lane, now, settings.changedDeadline);
-          return yield* record(catalogStep, { _tag: 'Ok', value: { _tag: basisChanged ? stale : current } } as const);
+          return yield* record(catalogStep, {
+            _tag: 'Ok' as const,
+            value: basisChanged
+              ? ({ status: stale } as const)
+              : ({
+                  status: current,
+                  validFrom: evaluatedAt,
+                  validUntil: settings.expires === coverageStep ? releasedAt : until,
+                } as const),
+          });
         }),
       guest: (request) => {
         const payload = { channel: tuple.channel, languageTag, storefrontAppId, tenantId };
@@ -1971,9 +1972,9 @@ describe('shared discovery pipeline', () => {
     }),
   );
 
-  it.effect('does not turn a page into a successful terminal page when sealing overflows', () =>
+  it.effect('does not turn a page into a successful terminal page when sealing fails', () =>
     Effect.gen(function* checkSealFailure() {
-      const { cursors, intent, run, steps } = yield* fixture({ longTitle: true });
+      const { cursors, intent, run, steps } = yield* fixture({ sealFailure: true });
       expectUnavailable(yield* Effect.flip(run(intent)));
       expect(cursors[0]).toBeDefined();
       expectReleaseOrder(steps, true);

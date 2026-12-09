@@ -13,9 +13,11 @@ import type { ListAccessPredicate } from '../../../packages/core-runtime/src/acc
 import type { HolderSchema } from '../../../packages/core-runtime/src/access/model.ts';
 import { TrustedPrincipalContextSchema } from '../../../packages/core-runtime/src/actions/principal-context.ts';
 import type { OperationalScope } from '../../../packages/core-runtime/src/operations/context.ts';
+import { AccessDeclarationSchema } from '../../../packages/core-runtime/src/authorization/access-declaration.ts';
 import {
   admitCoreSearchStaffUnit,
   CoreSearchStaffLegalEntityScopeSchema,
+  coreSearchStaffRegistrationFingerprint,
   CoreSearchStaffUnitSchema,
 } from '../../../packages/core-runtime/src/search/foundation/contracts.ts';
 import type {
@@ -23,6 +25,7 @@ import type {
   CoreSearchStaffEntryWriteInput,
   CoreSearchStaffUnitDeclaration,
   CoreSearchStaffUnitInput,
+  CoreSearchStaffUnitRegistration,
 } from '../../../packages/core-runtime/src/search/foundation/contracts.ts';
 import { CoreSearchStaffWriter } from '../../../packages/core-runtime/src/search/foundation/staff-writer.ts';
 import type { CoreSearchStaffWriterService } from '../../../packages/core-runtime/src/search/foundation/staff-writer.ts';
@@ -45,11 +48,12 @@ import {
   MODULE_MANIFEST_STAFF_SEARCH_SLOT_START,
   planIndexContributionScaffold,
   STAFF_INDEX_GENERATED_HEADER,
+  STAFF_INDEX_LIST_ACCESS_COLUMNS,
   STAFF_INDEX_ROLES,
 } from '../governed-contribution/index-contribution.mts';
 import type { IndexContributionScaffoldConfig } from '../governed-contribution/index-contribution.mts';
 import { getHelpText, runScaffoldEffect } from '../cli.mts';
-import { normalizeGeneratedSlotEntry, readGeneratedSlotEntries } from '../shared.mts';
+import { normalizeGeneratedSlotEntry, readGeneratedSlotEntries, toCamelCase } from '../shared.mts';
 import type { Mutation } from '../shared.mts';
 
 const { deriveOntosModuleDeploymentContract } = await import(
@@ -96,6 +100,7 @@ const MODULE_ID_CONSTANT = 'partyRegistryModuleId';
 const IDENTIFIER_FIELD = 'registration-number';
 const TRADE_NAME_FIELD = 'trade-name';
 const LEGAL_ENTITY_DIMENSION = 'legal-entity';
+const RECORD_KEY_DIMENSION = 'record-key';
 /** A resource the fixture module declares only in a disposable workspace; the module registers no unit of it. */
 const NICKNAME = 'nickname';
 const nicknameUnit: CoreSearchStaffUnitInput = {
@@ -486,13 +491,44 @@ const assignedToMe: ListAccessPredicate = {
     { clauses: [{ conditions: [condition({ _tag: 'AssignedTo', holder: { _tag: 'Principal', principalId: me } })] }] },
   ],
 };
-const companyAuthorization = (tenantWide: boolean): CoreSearchStaffAuthorization => ({
+/** The governed list read the fixture unit is bound to: every mapped field ungated, by explicit attestation. */
+const fixtureListRead = {
+  accessDeclaration: Schema.decodeSync(AccessDeclarationSchema)({
+    key: `${moduleId}.staff.list`,
+    kind: 'read',
+    modes: ['run'],
+    placement: { group: 'party-aliases', level: 'basic' },
+    risk: 'routine',
+    selectors: [],
+  }),
+  accessFieldGroups: [],
+  fieldGates: [config.title, ...config.secondary, ...config.body, ...config.identifiers].map((field) => ({
+    field,
+    gates: [],
+  })),
+  readKey: `${moduleId}.staff.list`,
+};
+/** The registration Core provisions the fixture unit under, with the given declaration. */
+const fixtureRegistration = (unitDeclaration: CoreSearchStaffUnitDeclaration): CoreSearchStaffUnitRegistration => ({
+  declaration: unitDeclaration,
+  fields: { body: config.body, identifiers: config.identifiers, secondary: config.secondary, title: config.title },
+  listRead: fixtureListRead,
+  unit,
+});
+const companyAuthorization = (
+  tenantWide: boolean,
+  unitDeclaration: CoreSearchStaffUnitDeclaration = declaration,
+): CoreSearchStaffAuthorization => ({
   units: [
     {
       hiddenTitle: false,
       hiddenWeightClasses: [],
       legalEntityIds: [legalEntityId],
       predicate: assignedToMe,
+      registrationFingerprint: coreSearchStaffRegistrationFingerprint(
+        fixtureRegistration(unitDeclaration),
+        binding.fingerprint,
+      ),
       tenantWide,
       unit,
     },
@@ -567,7 +603,7 @@ const staffCorpus = Effect.fn('staffCorpus')(function* staffCorpus(
   const corpus = yield* makeInMemoryCoreSearchStaffCorpus({
     binding,
     corpus: Schema.decodeSync(CoreSearchProjectionUnitSchema)(corpusUnit),
-    units: [{ declaration: unitDeclaration, unit }],
+    units: [fixtureRegistration(unitDeclaration)],
   });
   const writer = corpus.writer(moduleId);
   const received: CoreSearchStaffEntryWriteInput[] = [];
@@ -799,8 +835,9 @@ const namesTheLegalEntityItHas = Effect.fn('namesTheLegalEntityItHas')(function*
   expect(yield* run(generated.upsertPartyAliasesStaffIndexEntry(tenantEntry(KRATKA_ID, KRATKA), scope))).toStrictEqual({
     applied: true,
   });
-  expect(resources(yield* readAs(companyAuthorization(false)))).toStrictEqual([NOVAK_ID]);
-  expect(resources(yield* readAs(companyAuthorization(true)))).toStrictEqual([KRATKA_ID, NOVAK_ID]);
+  const optional: CoreSearchStaffUnitDeclaration = { ...declaration, legalEntityScope: 'optional' };
+  expect(resources(yield* readAs(companyAuthorization(false, optional)))).toStrictEqual([NOVAK_ID]);
+  expect(resources(yield* readAs(companyAuthorization(true, optional)))).toStrictEqual([KRATKA_ID, NOVAK_ID]);
 });
 
 /** The record an owner caller writes, without the fields it writes as a literal. */
@@ -1125,6 +1162,48 @@ const nicknameVisibility = ['legal-entity', recordKeyDimension] as const;
     ),
   );
 
+  it.live('never names a constant declared after the manifest initializer: the module still evaluates', () =>
+    Effect.scoped(
+      Effect.gen(function* laterConstants() {
+        const manifest = yield* Effect.promise(async () => await readFile(path.join(appRoot, manifestFile), 'utf-8'));
+        const imported = manifest
+          .replace(
+            '// <generated-module-manifest-imports>',
+            `import { ${NICKNAME}ResourceDescriptor } from './shared/resources/${NICKNAME}.ts';\n// <generated-module-manifest-imports>`,
+          )
+          .replace(
+            '// <generated-module-manifest-resources>',
+            `// <generated-module-manifest-resources>\n      ${NICKNAME}ResourceDescriptor,`,
+          );
+        // Declared after `defineOntosModuleManifest(...)`: still in its temporal dead zone while the manifest initializes.
+        const later = `${imported}\nexport const laterRecordKeyDimension = '${RECORD_KEY_DIMENSION}';\nexport const laterVisibility = ['${LEGAL_ENTITY_DIMENSION}', laterRecordKeyDimension] as const;\n`;
+        const fixture = yield* overlayWorkspace(
+          new Map([
+            [manifestFile, later],
+            [resourceFile(NICKNAME), fixtureDescriptor(NICKNAME)],
+          ]),
+        );
+        const nicknameConfig: IndexContributionScaffoldConfig = { ...config, listAccess: [], resource: NICKNAME };
+        const planned = yield* planIndexContributionScaffold(fixture, nicknameConfig).pipe(
+          Effect.provide(NodeServices.layer),
+        );
+        const registered = written(planned.mutations, manifestFile, fixture);
+        const nicknameEntry = staffSearchEntries(registered).find((candidate) =>
+          candidate.includes(nicknameUnit.resourceType),
+        );
+        expect(nicknameEntry).toContain(`dimensions: ['${LEGAL_ENTITY_DIMENSION}', '${RECORD_KEY_DIMENSION}']`);
+        expect(nicknameEntry).not.toContain('laterRecordKeyDimension');
+        expect(nicknameEntry).not.toContain('laterVisibility');
+        // The module evaluates with the registration, and its deployment contract carries the literal values.
+        const derived = yield* deriveWith(registered);
+        const nickname = serializedStaffSearch(derived).find(
+          (registration) => registration.unit.resourceType === nicknameUnit.resourceType,
+        );
+        expect(nickname?.declaration.dimensions).toStrictEqual([LEGAL_ENTITY_DIMENSION, RECORD_KEY_DIMENSION]);
+      }),
+    ),
+  );
+
   it.effect('plans a unit with more than 64 text fields: a logical value is one owner value', () =>
     Effect.gen(function* manyFields() {
       const body = Array.from({ length: 65 }, (_, index) => `note-${String(index)}`);
@@ -1323,5 +1402,109 @@ describe('staff index scaffold command', () => {
         }),
       ),
     { timeout: 240_000 },
+  );
+});
+
+/* Every committed staff writer is reproducible from its owner's configuration --------------- */
+
+const STAFF_WRITER_SUFFIX = '.staff-index.ts';
+const isListAccessColumn = Schema.is(Schema.Literals(STAFF_INDEX_LIST_ACCESS_COLUMNS));
+const DERIVED_DIMENSIONS: ReadonlySet<string> = new Set([
+  LEGAL_ENTITY_DIMENSION,
+  RECORD_KEY_DIMENSION,
+  ...STAFF_INDEX_LIST_ACCESS_COLUMNS,
+]);
+
+/** Every committed `verticals/<vertical>/src/search/<name>.staff-index.ts`, none skipped. */
+const committedStaffWriters = Effect.promise(async () => {
+  const verticals = await readdir(path.join(appRoot, 'verticals'), { withFileTypes: true });
+  const writers = await Promise.all(
+    verticals
+      .filter((directory) => directory.isDirectory())
+      .map(async ({ name: owner }) => {
+        const files = await readdir(path.join(appRoot, 'verticals', owner, 'src', 'search')).catch(() => []);
+        return files
+          .filter((file) => file.endsWith(STAFF_WRITER_SUFFIX))
+          .map((file) => ({ name: file.slice(0, -STAFF_WRITER_SUFFIX.length), owner }));
+      }),
+  );
+  return writers
+    .flat()
+    .toSorted((left, right) => `${left.owner}/${left.name}`.localeCompare(`${right.owner}/${right.name}`));
+});
+
+/**
+ * The configuration an owner generated its writer with, read back from what the generator itself derives from
+ * it: the unit's registration in the owner's evaluated deployment contract (fields, company scope, lookup and
+ * dimensions) and the writer's repeated text members. Normal module discovery then plans it again.
+ */
+const ownerConfig = (owner: string, name: string) =>
+  Effect.gen(function* ownerConfigProgram() {
+    const writer = yield* Effect.promise(
+      async () =>
+        await readFile(
+          path.join(appRoot, 'verticals', owner, 'src', 'search', `${name}${STAFF_WRITER_SUFFIX}`),
+          'utf-8',
+        ),
+    );
+    const resourceType = /resourceType: '(?<type>[^']+)'/u.exec(writer)?.groups?.['type'] ?? '';
+    const contract = yield* deriveOntosModuleDeploymentContract({ vertical: owner, workspaceRoot: appRoot });
+    const registration = serializedStaffSearch(contract).find(
+      ({ unit: candidate }) => candidate.resourceType === resourceType,
+    );
+    if (registration === undefined) {
+      return yield* Effect.fail(`${owner}/${name} writes ${resourceType}, which its manifest does not register`);
+    }
+    const { declaration: registered, fields } = registration;
+    const repeated = [fields.title, ...fields.secondary, ...fields.body].filter((field) =>
+      new RegExp(`readonly \\$?${toCamelCase(field)}\\??: readonly \\w+Occurrence\\[\\]`, 'u').test(writer),
+    );
+    const resolved: IndexContributionScaffoldConfig = {
+      body: fields.body,
+      exactLookup: registered.exactLookup,
+      fieldGrantsInexpressible: registered.fieldGrantsInexpressible,
+      identifiers: fields.identifiers,
+      legalEntityScope: registered.legalEntityScope,
+      listAccess: registered.dimensions.filter(isListAccessColumn),
+      name,
+      otherDimensions: registered.dimensions.filter((dimension) => !DERIVED_DIMENSIONS.has(dimension)),
+      repeated,
+      // A resource slug has no dot: the unit's resource type ends with it.
+      resource: resourceType.slice(resourceType.lastIndexOf('.') + 1),
+      secondary: fields.secondary,
+      title: fields.title,
+      vertical: owner,
+    };
+    return resolved;
+  });
+
+describe('committed staff writers', () => {
+  it.live(
+    'every committed staff writer and its registration regenerate from the owner configuration with no mutation',
+    () =>
+      Effect.gen(function* reproducibleWriters() {
+        const writers = yield* committedStaffWriters;
+        expect(writers.map(({ owner }) => owner)).toContain('tax');
+        expect(writers.map(({ owner }) => owner)).toContain('storefront-registry');
+        const outcomes = yield* Effect.forEach(
+          writers,
+          ({ name, owner }) =>
+            ownerConfig(owner, name).pipe(
+              Effect.flatMap((resolved) => planIndexContributionScaffold(appRoot, resolved)),
+              Effect.map(({ mutations }) =>
+                mutations.length === 0
+                  ? 'reproduced'
+                  : `drift: ${mutations.map(({ path: file }) => path.relative(appRoot, file)).join(', ')}`,
+              ),
+              Effect.catch((error) =>
+                Effect.succeed(`refused: ${Predicate.hasProperty(error, 'message') ? error.message : error}`),
+              ),
+              Effect.map((outcome) => `${owner}/${name}: ${outcome}`),
+            ),
+          { concurrency: 1 },
+        );
+        expect(outcomes).toStrictEqual(writers.map(({ name, owner }) => `${owner}/${name}: reproduced`));
+      }).pipe(Effect.provide(NodeServices.layer)),
+    { timeout: 600_000 },
   );
 });

@@ -261,17 +261,17 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
     typeof calls
   >(calls, {
     answers: {
+      // The combined verifier: Assortment's admission, then Catalog's nested fence observation.
       coverage: () =>
         Effect.sync(() => {
           steps.push('coverage');
-          return failNow('coverage')
+          if (failNow('coverage')) {
+            return ownerUnavailable;
+          }
+          steps.push('catalog');
+          return failNow('catalog')
             ? ownerUnavailable
             : ({ _tag: 'Ok', value: { status: 'CURRENT', validFrom: now, validUntil: until } } as const);
-        }),
-      currentness: () =>
-        Effect.sync(() => {
-          steps.push('catalog');
-          return failNow('catalog') ? ownerUnavailable : ({ _tag: 'Ok', value: { _tag: 'CURRENT' } } as const);
         }),
       guest: () =>
         Effect.sync(() => {

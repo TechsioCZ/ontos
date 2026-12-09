@@ -39,8 +39,13 @@ export interface LexicalAnalyzer {
   readonly identity?: MorphologyIdentity;
 }
 
+/**
+ * `unrepresentable`: the input has a token Core cannot prepare (a normalized token longer than Core's token
+ * bound). It is never cut and never browse: only a whole-input exact code probe may still answer it.
+ */
 export type LexicalPlan =
   | { readonly kind: 'no-terms' }
+  | { readonly kind: 'unrepresentable' }
   | { readonly kind: 'lexical'; readonly query: string; readonly request: LexicalRequest };
 
 const invalid = () => new QueryInvalid({ code: 'commerce_search_invalid' });
@@ -58,6 +63,10 @@ const exceptionToken = (term: string, wholeTerm: boolean): LexicalToken | undefi
 // Core applies both the request's term limit and the prepared token's normalized code-point limit.
 const fitsCore = (term: string, token: LexicalToken): boolean =>
   term.length <= 300 && (token.normalized.match(/./gsu)?.length ?? 0) <= 128;
+
+/** Whether Core can prepare every token of the trimmed input; the bound is Core's, never a cut. */
+export const lexicalTokensFitCore = (tokens: readonly LexicalToken[]): boolean =>
+  tokens.every((token) => fitsCore(token.surface, token));
 
 const boundedExceptionSpelling = (
   term: string,
@@ -179,6 +188,9 @@ export const planLexical = Effect.fn('CommerceSearch.planLexical')(function* pla
   const [first, ...rest] = tokens;
   if (first === undefined) {
     return { kind: 'no-terms' };
+  }
+  if (!lexicalTokensFitCore(tokens)) {
+    return { kind: 'unrepresentable' };
   }
   const {
     options,

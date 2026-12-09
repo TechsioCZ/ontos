@@ -11,7 +11,7 @@ import { ProductAuditEvidenceSchema } from '../../shared/domain/product.ts';
 import { OutboxPayloadSchema } from '../../shared/outbox/commerce-catalog-product-lifecycle-changed-v1.ts';
 import {
   ProductActionErrorSchema,
-  productWriteServiceFactory,
+  catalogPersistenceServiceFactory,
   invalidCrossTenantProduct,
   productLifecycleConflict,
   productNotFound,
@@ -135,7 +135,7 @@ export const retireProductAction = defineAction(
   },
   handleRetireProduct,
   (transaction, scope) =>
-    productWriteServiceFactory(transaction, scope).pipe(
+    catalogPersistenceServiceFactory(transaction, scope).pipe(
       Effect.map((services): RetireProductServices => ({
         ...services,
         captureResult: (actionInvocationId: string, result: RetireProductResult) =>

@@ -1,4 +1,4 @@
-import { Schema } from 'effect';
+import { Match, Option, Order, Schema } from 'effect';
 
 /*
  * The public questions and answers of Storefront Search: a Product search, a Full Search of Products, Categories and
@@ -31,8 +31,18 @@ const productId = Schema.toEncoded(selector.pipe(Schema.brand('ProductId')));
 const unitId = Schema.toEncoded(selector.pipe(Schema.brand('ProductUnitId')));
 const variantId = Schema.toEncoded(selector.pipe(Schema.brand('VariantId')));
 
-/** Matched exactly against stored texts; no fallback language is substituted. */
-const locale = Schema.String.check(Schema.isMinLength(2), Schema.isMaxLength(64), Schema.isTrimmed());
+const canonicalLocales = Option.liftThrowable((tag: string) => Intl.getCanonicalLocales(tag));
+
+/**
+ * One well-formed BCP 47 language tag, in any spelling `Intl` accepts (`cs-cz` as well as `cs-CZ`); `cs_CZ` or a list
+ * is no language tag. Matched exactly against stored texts; no fallback language is substituted.
+ */
+const locale = Schema.String.check(
+  Schema.isMinLength(2),
+  Schema.isMaxLength(64),
+  Schema.isTrimmed(),
+  Schema.makeFilter((tag: string) => Option.exists(canonicalLocales(tag), (tags) => tags.length === 1)),
+);
 /** The text the customer typed, kept byte for byte (an exact code spelling included). */
 const query = Schema.String.check(Schema.isMaxLength(200), representable);
 /** Opaque and held by the client; the owner checks it again on every continuation. */
@@ -42,6 +52,39 @@ const name = Schema.String.check(Schema.isMinLength(1));
 const count = Schema.Int.check(Schema.isBetween({ maximum: Number.MAX_SAFE_INTEGER, minimum: 0 }));
 /** An exact decimal in text form; a measured value is never rounded or converted. */
 const decimal = Schema.String.check(Schema.isMaxLength(128), Schema.isPattern(/^-?(?:0|[1-9]\d*)(?:\.\d+)?$/u));
+type Decimal = typeof decimal.Type;
+
+/** The sign, whole digits and significant fraction digits of a decimal: `-0.10` and `0.1` differ only in spelling. */
+const decimalParts = (value: Decimal) => {
+  const negative = value.startsWith('-');
+  const [whole = '', fraction = ''] = (negative ? value.slice(1) : value).split('.');
+  const significant = fraction.slice(0, fraction.split('').findLastIndex((digit) => digit !== '0') + 1);
+  return { fraction: significant, negative: negative && (whole !== '0' || significant !== ''), whole };
+};
+
+/** One spelling per exact value. */
+const canonicalDecimal = (value: Decimal): string => {
+  const { fraction, negative, whole } = decimalParts(value);
+  const magnitude = fraction === '' ? whole : `${whole}.${fraction}`;
+  return negative ? `-${magnitude}` : magnitude;
+};
+
+/** Magnitudes in order: more whole digits first, then the digits themselves (no leading or trailing zero to skew). */
+const compareMagnitudes = Order.combineAll<ReturnType<typeof decimalParts>>([
+  Order.mapInput(Order.Number, ({ whole }) => whole.length),
+  Order.mapInput(Order.String, ({ whole }) => whole),
+  Order.mapInput(Order.String, ({ fraction }) => fraction),
+]);
+
+/** Exact order of two decimals, digit by digit: no floating point number rounds them. */
+const compareDecimals = (left: Decimal, right: Decimal) => {
+  const leftParts = decimalParts(left);
+  const rightParts = decimalParts(right);
+  if (leftParts.negative !== rightParts.negative) {
+    return leftParts.negative ? -1 : 1;
+  }
+  return leftParts.negative ? compareMagnitudes(rightParts, leftParts) : compareMagnitudes(leftParts, rightParts);
+};
 
 /** The value of an attribute, as a facet answers it and a filter asks for it. */
 const attributeValueVariants = [
@@ -57,16 +100,38 @@ const attributeValueVariants = [
 export const StorefrontSearchAttributeValueSchema = Schema.Union(attributeValueVariants);
 export type StorefrontSearchAttributeValue = typeof StorefrontSearchAttributeValueSchema.Type;
 
-/** An attribute filter asks for listed values or for one range in one unit, never both. */
+/** The exact value an attribute value states: a measured value in its unit, whatever the spelling of its amount. */
+const attributeValueKey = (value: StorefrontSearchAttributeValue): string =>
+  Match.value(value).pipe(
+    Match.discriminatorsExhaustive('kind')({
+      controlled: ({ kind, valueId }) => `${kind}:${valueId}`,
+      measurement: ({ amount, kind, unitId: unit }) => `${kind}:${unit}:${canonicalDecimal(amount)}`,
+      special: ({ kind, state }) => `${kind}:${state}`,
+      text: ({ kind, text }) => `${kind}:${text}`,
+    }),
+  );
+
+/** A range states at least one bound, and a lower bound never above the upper one. */
+const attributeRange = Schema.Struct({
+  max: Schema.optionalKey(decimal),
+  min: Schema.optionalKey(decimal),
+  unitId,
+}).check(
+  Schema.makeFilter(({ max, min }) =>
+    max === undefined ? min !== undefined : min === undefined || compareDecimals(min, max) <= 0,
+  ),
+);
+
+/** An attribute filter asks for distinct listed values or for one range in one unit, never both. */
 const StorefrontSearchAttributeFilterSchema = Schema.Struct({
   attributeId,
-  range: Schema.optionalKey(
-    Schema.Struct({ max: Schema.optionalKey(decimal), min: Schema.optionalKey(decimal), unitId }).check(
-      Schema.makeFilter(({ max, min }) => max !== undefined || min !== undefined),
-    ),
-  ),
+  range: Schema.optionalKey(attributeRange),
   values: Schema.optionalKey(
-    Schema.Array(StorefrontSearchAttributeValueSchema).check(Schema.isMinLength(1), Schema.isMaxLength(50)),
+    Schema.Array(StorefrontSearchAttributeValueSchema).check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(50),
+      Schema.makeFilter((values) => new Set(values.map(attributeValueKey)).size === values.length),
+    ),
   ),
 }).check(Schema.makeFilter(({ range, values }) => (range === undefined) !== (values === undefined)));
 export type StorefrontSearchAttributeFilter = typeof StorefrontSearchAttributeFilterSchema.Type;

@@ -396,13 +396,14 @@ describe('Commerce structured query', () => {
           (listingTerms) => buildCoreQuery({ ...input, listingTerms }).pipe(Effect.flip, Effect.tap(expectUnavailable)),
           { concurrency: 1, discard: true },
         );
-        const intent = yield* decodeListing({
+        // The published storefront contract offers no order whose metric has no installed owner.
+        const refused = yield* decodeListing({
           filters: { brands: [brandRef] },
           languageTag,
           query: sku,
           sort: 'AVAILABLE_FIRST',
-        });
-        expect(Schema.is(QueryUnavailable)(yield* buildCoreQuery({ ...input, intent }).pipe(Effect.flip))).toBe(true);
+        }).pipe(Effect.flip);
+        expect(Schema.is(QueryInvalid)(refused)).toBe(true);
       }),
   );
 
@@ -453,6 +454,42 @@ describe('Commerce structured query', () => {
       });
       expect(exact.lexical).toBeUndefined();
       expect(exact.codes?.probes).toEqual([tokenless.query]);
+    }),
+  );
+
+  it.effect('answers a token Core cannot prepare only by its whole-input exact code probe, never by all', () =>
+    Effect.gen(function* scenario() {
+      const input = yield* fixture();
+      // 129 code points in one token: one more than Core prepares, well inside the Catalog SKU domain.
+      const longSku = `SKU-${'7'.repeat(125)}`;
+      expect(longSku).toHaveLength(129);
+      const intent = yield* decodeListing({ filters: { brands: [brandRef] }, languageTag, query: longSku });
+      const lexicalPlan = yield* plan(longSku, input.policy);
+      expect(lexicalPlan).toEqual({ kind: 'unrepresentable' });
+      const exact = yield* buildCoreQuery({ ...input, intent, lexicalPlan });
+      expect(exact.lexical).toBeUndefined();
+      expect(exact.codes?.probes).toEqual([longSku]);
+      expect(exact.filters).toEqual((yield* buildCoreQuery(input)).filters);
+      // The other tokens of a multi-token input are not dropped: it is the whole input's exact probe.
+      const spaced = `drill ${longSku}`;
+      const multi = yield* buildCoreQuery({
+        ...input,
+        intent: yield* decodeListing({ filters: { brands: [brandRef] }, languageTag, query: spaced }),
+        lexicalPlan: yield* plan(spaced, input.policy),
+      });
+      expect(multi.lexical).toBeUndefined();
+      expect(multi.codes?.probes).toEqual([spaced.toUpperCase()]);
+      // Without an exact code probe the input is invalid, never a browse of everything.
+      const categoryUnit = { ...input.unit, resourceType: categoryRef.resourceType };
+      const lexicalOnly = yield* buildCoreQuery({
+        ...input,
+        group: 'CATEGORIES',
+        intent: yield* decodeFullSearch({ languageTag, query: longSku }),
+        lexicalPlan,
+        unit: categoryUnit,
+      }).pipe(Effect.flip);
+      expect(Schema.is(QueryInvalid)(lexicalOnly)).toBe(true);
+      expect(Schema.is(QueryInvalid)(yield* buildCoreQuery({ ...input, lexicalPlan }).pipe(Effect.flip))).toBe(true);
     }),
   );
 

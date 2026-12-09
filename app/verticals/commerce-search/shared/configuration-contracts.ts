@@ -20,7 +20,7 @@ import {
   VariantPolicySchema,
   WeightClassSchema,
 } from './configuration/policy.ts';
-import { StorefrontSortKeySchema } from './storefront-search-contracts.ts';
+import { StorefrontSortKeySchema } from '@app/commerce-search-contracts/domain/storefront-search';
 
 export const CONFIGURATION_READ_PARSE_OPTIONS = { onExcessProperty: 'error' } as const;
 

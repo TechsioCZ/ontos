@@ -36,7 +36,7 @@ import { defineOutboxWorker, extractOutboxWorkerSubscriptions } from '../../src/
 import type { AnyOutboxWorkerRegistration, OutboxWorkerHandlerContext } from '../../src/outbox/definition.ts';
 import type { OutboxClaim, OutboxRepositoryService } from '../../src/outbox/repository.ts';
 import { OutboxClaimLostError, OutboxWorkerDeferred } from '../../src/outbox/errors.ts';
-import { makeOutboxRepository as makeNativeOutboxRepository } from '../../src/outbox/repository.ts';
+import { makeOutboxRepository as makeNativeOutboxRepository, makeOutboxWake } from '../../src/outbox/repository.ts';
 import { makeNativeOutboxWorkerFixture } from '../support/outbox-worker-native-fixture.ts';
 import { makeOutboxRuntime } from '../../src/outbox/runtime.ts';
 import { makeIsolatedNativeDatabaseFixture } from '../../src/testing/isolated-native-database.ts';
@@ -1387,6 +1387,75 @@ it.layer(nativeServices, { excludeTestServices: true })('outbox runtime', (suite
           succeeded: 1,
         });
         expect(attemptNumbers).toEqual([1, 1]);
+      }),
+  );
+
+  suite.effect(
+    'advances a pending wake earliest-first without creating work and keeps a wake requested during a claim',
+    () =>
+      Effect.gen(function* advancesDurableWake() {
+        const { adminDatabase, database, tenantId } = yield* tenantFixture;
+        yield* activateConsumer(database, tenantId);
+        const jobId = yield* SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
+        const message = yield* insertMessage(database, tenantId, undefined, false, jobId);
+        const now = advanceDate(yield* DateTime.nowAsDate, 1000);
+        const dueAt = advanceDate(now, 86_400_000);
+        const worker = defineOutboxWorker(
+          {
+            ...makeWorker('consumer.fixture.wake-primitive', { maxAttempts: 1 }).descriptor,
+            maxDeferralMs: 86_400_000,
+          },
+          () => Effect.fail(new OutboxWorkerDeferred({ wakeAtMs: dueAt.getTime() })),
+        );
+        const claimFixture = yield* publishAuthority(adminDatabase, [worker], {
+          validUntil: advanceDate(dueAt, 3_600_000),
+        });
+        const crypto = yield* SecureRandom.SecureRandom;
+        const repository = makeOutboxRepository(database, crypto, claimFixture);
+        const runtime = makeOutboxRuntime(repository);
+        yield* runtime.matchMessages({ compositionRevision: claimFixture.revision, now });
+        yield* runtime.runCycle({
+          claimOwner: 'original-worker',
+          compositionRevision: claimFixture.revision,
+          maxDeliveries: 1,
+          now,
+          registrations: [worker],
+          subscriptions: [worker.descriptor],
+        });
+        const wake = makeOutboxWake(database);
+        const request = {
+          consumerModuleKey: 'consumer.fixture',
+          payloadEquals: { jobId },
+          producerModuleKey: 'producer.fixture',
+          tenantId,
+          topic: 'producer.fixture.message-created',
+          workerKey: worker.descriptor.workerKey,
+        };
+        const deliveries = () =>
+          database.select().from(outboxDeliveries).where(eq(outboxDeliveries.outboxMessageId, message.messageId));
+        const sooner = advanceDate(now, 5000);
+        expect(yield* wake.advance({ ...request, wakeAt: sooner })).toBe(1);
+        expect((yield* deliveries()).map(({ availableAt, status }) => ({ availableAt, status }))).toEqual([
+          { availableAt: sooner, status: 'pending' },
+        ]);
+        // Earliest wins, and a payload that names another seller or job never matches.
+        expect(yield* wake.advance({ ...request, wakeAt: advanceDate(now, 10_000) })).toBe(0);
+        expect(yield* wake.advance({ ...request, payloadEquals: { jobId: 'another' }, wakeAt: now })).toBe(0);
+        expect((yield* deliveries()).map(({ availableAt }) => availableAt)).toEqual([sooner]);
+        // A wake requested while the delivery is claimed survives that claim's own later deferral.
+        const claim = Option.getOrThrow(
+          yield* repository.claimNext([worker], 'wake-owner', sooner, claimFixture.revision),
+        );
+        const hint = advanceDate(sooner, 2000);
+        expect(yield* wake.advance({ ...request, wakeAt: hint })).toBe(1);
+        const later = advanceDate(sooner, 600_000);
+        yield* repository.fail(claim, 'deferred', advanceDate(sooner, 500), later);
+        expect((yield* deliveries()).map(({ availableAt, status }) => ({ availableAt, status }))).toEqual([
+          { availableAt: hint, status: 'pending' },
+        ]);
+        expect(yield* database.select().from(outboxMessages).where(eq(outboxMessages.tenantId, tenantId))).toHaveLength(
+          1,
+        );
       }),
   );
 

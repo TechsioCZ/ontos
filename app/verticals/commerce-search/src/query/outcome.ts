@@ -2,13 +2,22 @@ import { ReadPermissionDenied } from '@app/core-runtime';
 import { Effect, Match, Schema } from 'effect';
 import type { Cause } from 'effect';
 
-import { DiscoveryProductHitsSchema } from '../../shared/domain/discovery-result.ts';
-import { FacetGroupsSchema } from '../../shared/domain/facets.ts';
-import { CommerceSearchCategoryHitSchema, CommerceSearchContentHitSchema } from '../../shared/domain/identity.ts';
+import { FacetGroupsSchema } from '@app/commerce-search-contracts/domain/facets';
+import {
+  StorefrontCategorySuggestionsSchema,
+  StorefrontContentSuggestionsSchema,
+  StorefrontFullSearchResponseSchema,
+  StorefrontListingResponseSchema,
+  StorefrontProductSuggestionsSchema,
+  StorefrontSearchCategoriesReadySchema,
+  StorefrontSearchContentReadySchema,
+  StorefrontSearchProductPageSchema,
+  StorefrontSortKeySchema,
+  StorefrontSuggestionsResponseSchema,
+} from '@app/commerce-search-contracts/domain/storefront-search';
 import { CommerceSearchUnavailable } from '../../shared/domain/unavailable.ts';
-import { SearchSortSchema } from '../configuration/policy/schema.ts';
 import { RestartRequired } from './errors.ts';
-import { FullSearchRequestSchema, QUERY_PARSE_OPTIONS, QueryInvalid } from './request.ts';
+import { QUERY_PARSE_OPTIONS, QueryInvalid } from './request.ts';
 import type { DiscoveryIntent, FullSearchIntent, ListingIntent, SuggestionIntent } from './request.ts';
 
 export { RestartRequired } from './errors.ts';
@@ -33,55 +42,24 @@ const restartState = 'restart_required';
 const resultsState = 'results';
 const suggestionsState = 'suggestions';
 const unavailableState = 'unavailable';
-const DisabledSchema = Schema.Struct({ state: Schema.Literal(disabledState) });
 /** Only an explicit effective setting may produce this internal state. Never derive it from readiness. */
 const ExplicitDisabledSchema = Schema.Struct({
   setting: Schema.Literals(['TENANT', 'STOREFRONT']),
   state: Schema.Literal(disabledState),
 });
 const UnavailableSchema = Schema.Struct({ state: Schema.Literal(unavailableState) });
-const EmptySchema = Schema.Struct({ state: Schema.Literal(emptyState) });
-const RestartSchema = Schema.Struct({ state: Schema.Literal(restartState) });
-const ProductPageSchema = Schema.Struct({
-  hits: DiscoveryProductHitsSchema,
-  next: FullSearchRequestSchema.fields.cursor,
-  total: Schema.optionalKey(
-    Schema.Struct({
-      kind: Schema.Literal('exact'),
-      value: Schema.Int.check(Schema.isBetween({ maximum: Number.MAX_SAFE_INTEGER, minimum: 0 })),
-    }),
-  ),
-});
-const readyGroup = <Hits extends Schema.Top>(hits: Hits) => Schema.Struct({ hits, state: Schema.Literal(readyState) });
-const CategoryReadySchema = readyGroup(Schema.Array(CommerceSearchCategoryHitSchema));
-const ContentReadySchema = readyGroup(Schema.Array(CommerceSearchContentHitSchema));
-const categoryEvaluation = Schema.Union([CategoryReadySchema, ExplicitDisabledSchema, UnavailableSchema]);
-const contentEvaluation = Schema.Union([ContentReadySchema, ExplicitDisabledSchema, UnavailableSchema]);
-const FullSearchResultsSchema = Schema.Struct({
-  categories: Schema.Union([CategoryReadySchema, DisabledSchema]),
-  content: Schema.Union([ContentReadySchema, DisabledSchema]),
-  products: Schema.Struct({ ...ProductPageSchema.fields, state: Schema.Literal(readyState) }),
-  state: Schema.Literal(resultsState),
-});
-const ListingResultsSchema = Schema.Struct({
-  appliedSort: SearchSortSchema,
-  facets: Schema.optionalKey(FacetGroupsSchema),
-  products: ProductPageSchema,
-  state: Schema.Literal(resultsState),
-});
-const suggestionGroup = <const Group extends string, Hits extends Schema.Top>(group: Group, hits: Hits) =>
-  Schema.Struct({ group: Schema.Literal(group), hits });
-const ProductSuggestionsSchema = suggestionGroup('PRODUCTS', DiscoveryProductHitsSchema);
-const CategorySuggestionsSchema = suggestionGroup('CATEGORIES', CategoryReadySchema.fields.hits);
-const ContentSuggestionsSchema = suggestionGroup('CONTENT', ContentReadySchema.fields.hits);
-const SuggestionsResultsSchema = Schema.Struct({
-  groups: Schema.Array(Schema.Union([ProductSuggestionsSchema, CategorySuggestionsSchema, ContentSuggestionsSchema])),
-  state: Schema.Literal(suggestionsState),
-});
+const categoryEvaluation = Schema.Union([
+  StorefrontSearchCategoriesReadySchema,
+  ExplicitDisabledSchema,
+  UnavailableSchema,
+]);
+const contentEvaluation = Schema.Union([StorefrontSearchContentReadySchema, ExplicitDisabledSchema, UnavailableSchema]);
+
+/** The public answers are the published Search storefront responses, decoded per requested operation. */
 const responseSchemas = {
-  full_search: Schema.Union([EmptySchema, RestartSchema, FullSearchResultsSchema]),
-  listing: Schema.Union([EmptySchema, RestartSchema, ListingResultsSchema]),
-  suggestions: Schema.Union([EmptySchema, DisabledSchema, SuggestionsResultsSchema]),
+  full_search: StorefrontFullSearchResponseSchema,
+  listing: StorefrontListingResponseSchema,
+  suggestions: StorefrontSuggestionsResponseSchema,
 };
 export const DiscoveryResponseSchema = Schema.Union([
   responseSchemas.full_search,
@@ -94,24 +72,28 @@ const FullSearchOutcomeSchema = Schema.Struct({
   categories: categoryEvaluation,
   content: contentEvaluation,
   kind: Schema.Literal('full_search'),
-  products: Schema.Union([ProductPageSchema, UnavailableSchema]),
+  products: Schema.Union([StorefrontSearchProductPageSchema, UnavailableSchema]),
 });
 const ListingOutcomeSchema = Schema.Struct({
-  appliedSort: SearchSortSchema,
+  appliedSort: StorefrontSortKeySchema,
   facets: Schema.optionalKey(FacetGroupsSchema),
   kind: Schema.Literal('listing'),
-  products: ProductPageSchema,
+  products: StorefrontSearchProductPageSchema,
 });
 const ZeroLimitSuppressionSchema = Schema.Struct({ limit: Schema.Literal(0), state: Schema.Literal(disabledState) });
+const readyGroup = <Hits extends Schema.Top>(hits: Hits) => Schema.Struct({ hits, state: Schema.Literal(readyState) });
 const suggestionEvaluation = <Group extends Schema.Top, Hits extends Schema.Top>(group: Group, hits: Hits) =>
   Schema.Struct({
     group,
     result: Schema.Union([readyGroup(hits), ExplicitDisabledSchema, ZeroLimitSuppressionSchema, UnavailableSchema]),
   });
 const SuggestionEvaluationSchema = Schema.Union([
-  suggestionEvaluation(ProductSuggestionsSchema.fields.group, ProductSuggestionsSchema.fields.hits),
-  suggestionEvaluation(CategorySuggestionsSchema.fields.group, CategorySuggestionsSchema.fields.hits),
-  suggestionEvaluation(ContentSuggestionsSchema.fields.group, ContentSuggestionsSchema.fields.hits),
+  suggestionEvaluation(StorefrontProductSuggestionsSchema.fields.group, StorefrontProductSuggestionsSchema.fields.hits),
+  suggestionEvaluation(
+    StorefrontCategorySuggestionsSchema.fields.group,
+    StorefrontCategorySuggestionsSchema.fields.hits,
+  ),
+  suggestionEvaluation(StorefrontContentSuggestionsSchema.fields.group, StorefrontContentSuggestionsSchema.fields.hits),
 ]);
 const SuggestionsOutcomeSchema = Schema.Struct({
   groups: Schema.Array(SuggestionEvaluationSchema).check(

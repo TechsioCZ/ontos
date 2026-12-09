@@ -5,6 +5,7 @@ import { AccessTeamIdSchema } from '../../access/decision/authority.ts';
 import { evaluateListAccessPredicate } from '../../access/decision/list-access.ts';
 import type { ListAccessPredicate } from '../../access/decision/list-access.ts';
 import { AgentIdSchema, LegalEntityIdSchema, PrincipalIdSchema, RecordKeySchema } from '../../access/ids.ts';
+import type { AccessDeclaration, AccessFieldGroup } from '../../authorization/access-declaration.ts';
 import type { ScopedTransactionExecutor } from '../../db/scoped-transaction.ts';
 import type { OperationalScope } from '../../operations/context.ts';
 import { LEGAL_ENTITY_SCOPES } from '../../operations/legal-entity-scope.ts';
@@ -46,7 +47,6 @@ import {
   STRUCTURED_MAX_TOKEN_CODE_POINTS,
   STRUCTURED_MAX_VECTOR_BYTES,
   STRUCTURED_SEGMENT_FACET_VALUES,
-  STRUCTURED_SEGMENT_FIELDS,
   STRUCTURED_SEGMENT_OVERLAP_POSITIONS,
   STRUCTURED_SEGMENT_POSITIONS,
   STRUCTURED_VALUE_POSITION_GAP,
@@ -85,20 +85,22 @@ import type { CoreSearchStaffWriterService } from './staff-writer.ts';
  *    Each unit carries the `legalEntityScope` of its owner's staff LIST read (F-8). The caller's
  *    authorized unit set, its company coverage and tenant-wide admissions, row predicates and
  *    hidden field parts decide what the caller sees before matching, typo statistics, ordering,
- *    counting and limiting. Core provisions the corpus scope and its unit rows when a contributing
- *    module is activated; a write before that is `CoreSearchStaffNotProvisioned`.
- * 4. Entry-first execution. An entry-level decision is taken only where it is proven equal to the
- *    member-path evaluation; every other entry is evaluated on its member paths, where all
- *    conditions must hold on one path (red on member A and size M on member B is no red/M hit).
+ *    counting and limiting. Core reconciles the corpus scope and the unit rows of a contributing
+ *    module with the module's complete current registration set (`provisionOntosSearchStaffCorpus`);
+ *    a write before that is `CoreSearchStaffNotProvisioned`. A unit is bound to its registration by
+ *    `coreSearchStaffRegistrationFingerprint`: writers, authorizations and cursors carry it, and an
+ *    old incarnation of a unit is neither written nor served.
+ * 4. Entry-first execution. The SQL reader takes an entry-level decision only from the per-key
+ *    summaries of an entry (a key whose effective values are the same on every member path); every
+ *    other entry is evaluated on its member paths, where all conditions must hold on one path (red
+ *    on member A and size M on member B is no red/M hit). The oracle never takes an entry-level
+ *    decision: it evaluates every path, so it checks the summaries instead of sharing them.
  *
  * `structured/evaluate.ts` and `structured/in-memory.ts` are the oracle of all of it.
  */
 
 const INVALID_CODE = 'core_search_projection_invalid';
 const FIELD = 'field';
-const EVERY_PATH = 'every-path';
-const MEMBER_PATHS = 'member-paths';
-const NO_PATH = 'no-path';
 
 const invalid = (reason: string): CoreSearchProjectionInvalid =>
   new CoreSearchProjectionInvalid({ code: INVALID_CODE, reason });
@@ -133,20 +135,20 @@ export const segmentCoreSearchFacetValues = <Value>(
   values: readonly Value[],
 ): readonly CoreSearchSlotSegment<Value>[] => segmentCoreSearchSlots(values, STRUCTURED_SEGMENT_FACET_VALUES);
 
-/** Field values of one level, in physical segments of `STRUCTURED_SEGMENT_FIELDS` slots. */
-export const segmentCoreSearchFields = <Field>(fields: readonly Field[]): readonly CoreSearchSlotSegment<Field>[] =>
-  segmentCoreSearchSlots(fields, STRUCTURED_SEGMENT_FIELDS);
-
 /** One bounded physical segment of a logical position axis. */
 export interface CoreSearchVectorSegment {
   /** Logical position of physical position zero: physical position p is logical `base + p`. */
   readonly base: number;
-  /** Segment order; segments of positionless lexemes follow the positional ones. */
+  /**
+   * Segment order: the positional windows, then the member marker groups, then the groups of
+   * positionless lexemes.
+   */
   readonly ordinal: number;
   /**
    * Physical positions 1 to `STRUCTURED_SEGMENT_POSITIONS`, at most
    * `STRUCTURED_MAX_LEXEME_POSITIONS` per lexeme, at most `STRUCTURED_MAX_VECTOR_BYTES` as stored
-   * with the longest scope prefix. A positionless lexeme is in exactly one segment.
+   * with the longest scope prefix. A member marker or a positionless lexeme is in exactly one
+   * segment.
    */
   readonly vector: LexemeVector;
 }
@@ -156,11 +158,25 @@ interface PositionedLexeme {
   readonly weight: LexemePosition['weight'];
 }
 
+const MEMBER_NAMESPACES: ReadonlyMap<string, string> = new Map([
+  [STRUCTURED_LEXEME_EXACT_SURFACE, STRUCTURED_LEXEME_MEMBER_EXACT_SURFACE],
+  [STRUCTURED_LEXEME_MORPHOLOGY, STRUCTURED_LEXEME_MEMBER_MORPHOLOGY],
+  [STRUCTURED_LEXEME_SURFACE, STRUCTURED_LEXEME_MEMBER_SURFACE],
+]);
+const MEMBER_LEVEL_NAMESPACES: ReadonlySet<string> = new Set(MEMBER_NAMESPACES.values());
+const NAMESPACE_LENGTH = STRUCTURED_LEXEME_SURFACE.length;
+const namespaceOf = (lexeme: string): string => lexeme.slice(0, NAMESPACE_LENGTH);
+/** A member-level lexeme (`u:`, `y:`, `n:`) of the document vectors. */
+const isMemberLevel = (lexeme: string): boolean => MEMBER_LEVEL_NAMESPACES.has(namespaceOf(lexeme));
+
 const utf8 = new TextEncoder();
 /** Alignment byte and position count stored before a position list. */
 const POSITION_HEADER_BYTES = 3;
 const POSITION_BYTES = 2;
 const lexemeBytes = (lexeme: string): number => utf8.encode(lexeme).length + STRUCTURED_MAX_SCOPE_PREFIX_BYTES;
+/** Stored bytes of one lexeme with `positions` positions: the lexeme, its prefix and its position list. */
+const entryBytes = (lexeme: string, positions: number): number =>
+  lexemeBytes(lexeme) + (positions === 0 ? 0 : POSITION_HEADER_BYTES + positions * POSITION_BYTES);
 
 const sortedVector = (vector: ReadonlyMap<string, readonly LexemePosition[]>): LexemeVector =>
   new Map([...vector].toSorted(([left], [right]) => compareCoreSearchText(left, right)));
@@ -218,7 +234,13 @@ const windowFrom = (
       break;
     }
     for (const { lexeme, weight } of lexemes) {
-      vector.set(lexeme, [...(vector.get(lexeme) ?? []), { position: position - base, weight }]);
+      const positions = vector.get(lexeme);
+      const placed = { position: position - base, weight };
+      if (positions === undefined) {
+        vector.set(lexeme, [placed]);
+      } else {
+        positions.push(placed);
+      }
     }
     bytes += added;
     index += 1;
@@ -255,50 +277,87 @@ const positionalSegments = (
   return Result.succeed(segments);
 };
 
-/** Positionless lexemes in segments of at most `STRUCTURED_MAX_VECTOR_BYTES`. */
-const positionlessSegments = (lexemes: readonly string[], firstOrdinal: number): readonly CoreSearchVectorSegment[] => {
-  const groups: string[][] = [];
+/**
+ * Lexemes that keep their logical positions as they are (base zero) in consecutive groups of at
+ * most `STRUCTURED_MAX_VECTOR_BYTES`, counted with their position lists: the member markers and the
+ * positionless lexemes. Each lexeme is in exactly one group.
+ */
+const groupedSegments = (
+  entries: readonly (readonly [string, readonly LexemePosition[]])[],
+  firstOrdinal: number,
+): readonly CoreSearchVectorSegment[] => {
+  const groups: (readonly [string, readonly LexemePosition[]])[][] = [];
   let bytes = STRUCTURED_MAX_VECTOR_BYTES;
-  for (const lexeme of lexemes) {
-    const size = lexemeBytes(lexeme);
+  for (const entry of entries) {
+    const size = entryBytes(entry[0], entry[1].length);
     if (bytes + size > STRUCTURED_MAX_VECTOR_BYTES) {
       groups.push([]);
       bytes = 0;
     }
-    groups.at(-1)?.push(lexeme);
+    groups.at(-1)?.push(entry);
     bytes += size;
   }
   return groups.map((group, index) => ({
     base: 0,
     ordinal: firstOrdinal + index,
-    vector: sortedVector(new Map(group.map((lexeme) => [lexeme, []]))),
+    vector: sortedVector(new Map(group)),
   }));
 };
 
+/** Whether a member marker fits one physical segment as it is: its positions inside the physical range. */
+const markerFits = (positions: readonly LexemePosition[]): boolean =>
+  positions.length <= STRUCTURED_MAX_LEXEME_POSITIONS &&
+  positions.every(({ position }) => position >= 1 && position <= STRUCTURED_SEGMENT_POSITIONS);
+
 /**
  * Splits one logical lexeme vector (positions uncut, any number of positions per lexeme) into
- * physical segments. Consecutive positional segments are windows of the logical axis that share
- * `STRUCTURED_SEGMENT_OVERLAP_POSITIONS` positions, so every phrase of at most
- * `STRUCTURED_MAX_PHRASE_POSITIONS` positions lies inside one segment, also where it crosses the
- * end of the previous one. A window that cannot cover more than the overlap within the byte bound
- * is `CoreSearchProjectionInvalid`; it is never cut.
+ * physical segments of three kinds:
+ *
+ * - Positional windows of the real position axis. Consecutive windows share
+ *   `STRUCTURED_SEGMENT_OVERLAP_POSITIONS` positions, so every phrase of at most
+ *   `STRUCTURED_MAX_PHRASE_POSITIONS` positions lies inside one window, also where it crosses the
+ *   end of the previous one. A window that cannot cover more than the overlap within the byte
+ *   bound is `CoreSearchProjectionInvalid`; it is never cut.
+ * - Member marker groups. A member-level lexeme with positions (the `u:`, `y:` and `n:` markers of
+ *   the short vector, each at one synthetic position carrying its best weight class) is a weighted
+ *   presence summary, not a phrase position: the markers are split by bytes into their own groups,
+ *   independently of the windows, each marker at its logical position and weight. However many
+ *   distinct markers 1,000 members have, they never crowd a window.
+ * - Groups of positionless lexemes, split by bytes.
+ *
+ * Joining the segments (`joinCoreSearchVectorSegments`) gives back exactly the logical vector.
  */
 export const segmentCoreSearchVector = (
   vector: LexemeVector,
 ): Result.Result<readonly CoreSearchVectorSegment[], CoreSearchProjectionInvalid> => {
   const at = new Map<number, PositionedLexeme[]>();
-  const positionless: string[] = [];
+  const markers: (readonly [string, readonly LexemePosition[]])[] = [];
+  const positionless: (readonly [string, readonly LexemePosition[]])[] = [];
   for (const [lexeme, positions] of vector) {
     if (positions.length === 0) {
-      positionless.push(lexeme);
+      positionless.push([lexeme, positions]);
+    } else if (isMemberLevel(lexeme)) {
+      markers.push([lexeme, positions]);
+    } else {
+      for (const { position, weight } of positions) {
+        const lexemes = at.get(position);
+        if (lexemes === undefined) {
+          at.set(position, [{ lexeme, weight }]);
+        } else {
+          lexemes.push({ lexeme, weight });
+        }
+      }
     }
-    for (const { position, weight } of positions) {
-      at.set(position, [...(at.get(position) ?? []), { lexeme, weight }]);
-    }
+  }
+  if (!markers.every(([, positions]) => markerFits(positions))) {
+    return Result.fail(invalid('Core Search structured member marker lies outside the positions of a vector'));
   }
   const axis = [...at.keys()].toSorted((left, right) => left - right);
   return positionalSegments(axis, at).pipe(
-    Result.map((windows) => [...windows, ...positionlessSegments(positionless, windows.length)]),
+    Result.map((windows) => {
+      const markerGroups = groupedSegments(markers, windows.length);
+      return [...windows, ...markerGroups, ...groupedSegments(positionless, windows.length + markerGroups.length)];
+    }),
   );
 };
 
@@ -502,9 +561,13 @@ const segmentedAnswer = (node: TsQueryNode, vector: SegmentedVector): boolean =>
  * every positionless lexeme, collected once: a positionless operand is then undecidable in every
  * segment exactly as on the logical vector. What one segment cannot see is decided over all of
  * them: an exclusion whose item holds anywhere while an excluded lexeme is positionless is
- * undecidable, so no alternative containing it makes the node true in another segment. For every
- * query whose positional operators span at most `STRUCTURED_MAX_PHRASE_POSITIONS` positions the
- * overlap of consecutive segments holds each phrase in one segment, and the answer equals the
+ * undecidable, so no alternative containing it makes the node true in another segment. A member
+ * marker is a weighted presence summary: a lexeme operand on it (with or without a weight
+ * restriction) holds when it holds in its one marker group, and no positional operator names a
+ * marker (`structuredMemberProbe` turns a member-level phrase into a conjunction), so phrase
+ * adjacency only ever comes from real positions of one axis. For every query whose positional
+ * operators span at most `STRUCTURED_MAX_PHRASE_POSITIONS` positions and name no member marker,
+ * the overlap of consecutive windows holds each phrase in one window, and the answer equals the
  * logical one.
  */
 export const evaluateCoreSearchSegmentedQuery = (
@@ -807,6 +870,12 @@ export interface CoreSearchStaffAuthorizedUnit {
   /** The companies whose entries this decision admits. */
   readonly legalEntityIds: readonly string[];
   readonly predicate: ListAccessPredicate;
+  /**
+   * `coreSearchStaffRegistrationFingerprint` of the registration the decision was taken under. The
+   * unit serves this decision only while it is registered under exactly this fingerprint
+   * (`coreSearchStaffRegisteredAuthorization`); the fingerprint is part of the authorization digest.
+   */
+  readonly registrationFingerprint: string;
   /** The decision admits the caller tenant-wide: it admits the entries without a legal entity. */
   readonly tenantWide: boolean;
   readonly unit: CoreSearchStaffUnitInput;
@@ -866,16 +935,7 @@ export const coreSearchStaffEntryVisible = (
   visibility: CoreSearchStaffVisibility,
 ): boolean => coreSearchStaffHiddenFields(columns, visibility) !== undefined;
 
-const MEMBER_NAMESPACES: ReadonlyMap<string, string> = new Map([
-  [STRUCTURED_LEXEME_EXACT_SURFACE, STRUCTURED_LEXEME_MEMBER_EXACT_SURFACE],
-  [STRUCTURED_LEXEME_MORPHOLOGY, STRUCTURED_LEXEME_MEMBER_MORPHOLOGY],
-  [STRUCTURED_LEXEME_SURFACE, STRUCTURED_LEXEME_MEMBER_SURFACE],
-]);
-const MEMBER_LEVEL_NAMESPACES: ReadonlySet<string> = new Set(MEMBER_NAMESPACES.values());
-const NAMESPACE_LENGTH = STRUCTURED_LEXEME_SURFACE.length;
 const SHORT_WEIGHT_CLASSES: ReadonlySet<CoreSearchWeightClass> = new Set(CORE_SEARCH_WEIGHT_CLASSES.slice(0, -1));
-const namespaceOf = (lexeme: string): string => lexeme.slice(0, NAMESPACE_LENGTH);
-const isMemberLevel = (lexeme: string): boolean => MEMBER_LEVEL_NAMESPACES.has(namespaceOf(lexeme));
 
 /** The positional lexemes of a vector without the positions of hidden weight classes; positionless ones stay. */
 const withoutClasses = (vector: LexemeVector, hidden: ReadonlySet<CoreSearchWeightClass>): LexemeVector =>
@@ -1051,19 +1111,37 @@ export const coreSearchStaffEffectiveAuthorization = (
   };
 };
 
+/**
+ * The authorized units a read may serve: those registered under exactly the registration
+ * fingerprint their decision names (`registered`: fingerprint by `coreSearchStaffUnitKey`). A unit
+ * whose mapping, company scope or LIST authority changed since the decision, or that is withdrawn,
+ * serves nothing to it: no hit, count, suggestion, typo statistic or evidence. It is applied with
+ * the visibility, before anything is read.
+ */
+export const coreSearchStaffRegisteredAuthorization = (
+  authorization: CoreSearchStaffAuthorization,
+  registered: ReadonlyMap<string, string>,
+): CoreSearchStaffAuthorization => ({
+  units: authorization.units.filter(
+    ({ registrationFingerprint, unit }) => registered.get(coreSearchStaffUnitKey(unit)) === registrationFingerprint,
+  ),
+});
+
 /** Digest of an authorization, independent of the order of its units; bound into every cursor. */
 export const coreSearchStaffAuthorizationDigest = (authorization: CoreSearchStaffAuthorization): string =>
   coreSearchStableDigest(
     authorization.units
-      .map(({ hiddenTitle, hiddenWeightClasses, legalEntityIds, predicate, tenantWide, unit }) =>
-        coreSearchStableJson([
-          coreSearchStaffUnitKey(unit),
-          legalEntityIds.toSorted(compareCoreSearchText),
-          tenantWide,
-          predicate.groups,
-          hiddenTitle,
-          [...new Set(hiddenWeightClasses)].toSorted(compareCoreSearchText),
-        ]),
+      .map(
+        ({ hiddenTitle, hiddenWeightClasses, legalEntityIds, predicate, registrationFingerprint, tenantWide, unit }) =>
+          coreSearchStableJson([
+            coreSearchStaffUnitKey(unit),
+            registrationFingerprint,
+            legalEntityIds.toSorted(compareCoreSearchText),
+            tenantWide,
+            predicate.groups,
+            hiddenTitle,
+            [...new Set(hiddenWeightClasses)].toSorted(compareCoreSearchText),
+          ]),
       )
       .toSorted(compareCoreSearchText),
   );
@@ -1105,6 +1183,10 @@ export interface CoreSearchStaffUnitDeclaration {
 
 const supportedDimensions: ReadonlySet<string> = new Set(CORE_SEARCH_STAFF_VISIBILITY_DIMENSIONS);
 
+/** Exact-lookup only when the owner serves an exact lookup of the resource, otherwise blocked. */
+const exactOrBlocked = (exactLookup: boolean, reason: string): CoreSearchStaffAdoption =>
+  exactLookup ? { kind: 'exact-lookup-only', reason } : { kind: 'blocked', reason };
+
 /**
  * Only a unit whose complete staff visibility is expressible in the dimensions Core Access
  * evaluates, and whose field grants are expressible as hidden title and weight classes, is
@@ -1125,13 +1207,206 @@ export const admitCoreSearchStaffUnit = (declaration: CoreSearchStaffUnitDeclara
   if (reasons.length === 0) {
     return { kind: 'indexed' };
   }
-  const reason = reasons.join('; ');
-  return declaration.exactLookup ? { kind: 'exact-lookup-only', reason } : { kind: 'blocked', reason };
+  return exactOrBlocked(declaration.exactLookup, reasons.join('; '));
 };
 
-/** One unit offered to a staff corpus: what its owner declares and its identity. */
+/** The fields of a unit that fill the text roles and the identifier codes of the neutral staff profile. */
+export interface CoreSearchStaffFieldMapping {
+  readonly body: readonly string[];
+  readonly identifiers: readonly string[];
+  readonly secondary: readonly string[];
+  readonly title: string;
+}
+
+/** The field read groups governing one mapped field (an empty list attests none). */
+export interface CoreSearchStaffFieldGate {
+  readonly field: string;
+  readonly gates: readonly string[];
+}
+
+/**
+ * The governed LIST read of a unit. `readKey` names the owner's LIST-equivalent read; its access
+ * declaration (with its company scope) and its field read groups are those of that read's
+ * registered descriptor, which the governed path resolves and checks before a registration reaches
+ * Core. `fieldGates` names the gates of every mapped field exactly once.
+ */
+export interface CoreSearchStaffListRead {
+  readonly accessDeclaration: AccessDeclaration;
+  readonly accessFieldGroups: readonly AccessFieldGroup[];
+  readonly fieldGates: readonly CoreSearchStaffFieldGate[];
+  readonly readKey: string;
+}
+
+/**
+ * One unit offered to a staff corpus: its identity, what its owner declares, the field mapping and
+ * the governed LIST read the unit's records are listed under (absent: none, so never indexed).
+ */
 export interface CoreSearchStaffUnitRegistration {
   readonly declaration: CoreSearchStaffUnitDeclaration;
+  readonly fields: CoreSearchStaffFieldMapping;
+  readonly listRead?: CoreSearchStaffListRead;
+  readonly unit: CoreSearchStaffUnitInput;
+}
+
+const FIELD_READ = 'field_read';
+
+const sortedTexts = (values: readonly string[]): readonly string[] =>
+  [...new Set(values)].toSorted(compareCoreSearchText);
+
+/**
+ * Whether a field read group path governs a mapped field: the same path, a path inside the field
+ * (the field carries it) or the field inside the path.
+ */
+const governsField = (path: string, field: string): boolean =>
+  path === field || field.startsWith(`${path}.`) || path.startsWith(`${field}.`);
+
+/**
+ * Why the LIST read of a registration cannot carry an indexed unit, or undefined: it must exist,
+ * its field read groups must be distinct field read groups, its field gates must name every mapped
+ * field exactly once and only groups of the read, every group of the read that governs a mapped
+ * field must be among that field's gates (an empty gate set never attests a protected path away),
+ * all fields of one text role must be gated alike (a caller's denied gate hides whole weight
+ * classes) and no identifier may be gated (no hidden class can hide a code).
+ */
+const listReadIssue = ({ fields, listRead }: CoreSearchStaffUnitRegistration): string | undefined => {
+  if (listRead === undefined) {
+    return 'the unit binds no governed list read';
+  }
+  const groups = new Set(listRead.accessFieldGroups.map(({ key }): string => key));
+  if (
+    groups.size !== listRead.accessFieldGroups.length ||
+    listRead.accessFieldGroups.some(({ kind }) => kind !== FIELD_READ)
+  ) {
+    return 'the field read groups of the list read are not distinct field read groups';
+  }
+  const mapped = [fields.title, ...fields.secondary, ...fields.body, ...fields.identifiers];
+  const gates = new Map(listRead.fieldGates.map(({ field, gates: keys }) => [field, keys]));
+  if (
+    new Set(mapped).size !== mapped.length ||
+    gates.size !== listRead.fieldGates.length ||
+    gates.size !== mapped.length ||
+    mapped.some((field) => !gates.has(field))
+  ) {
+    return 'the field gates do not cover every mapped field exactly once';
+  }
+  if (listRead.fieldGates.some(({ gates: keys }) => keys.some((key) => !groups.has(key)))) {
+    return 'a field gate is not a field read group of the list read';
+  }
+  const gateSets = new Map(listRead.fieldGates.map(({ field, gates: keys }) => [field, new Set(keys)]));
+  const omitted = mapped.some((field) =>
+    listRead.accessFieldGroups.some(
+      ({ fields: paths, key }) =>
+        paths.some((path) => governsField(path, field)) && gateSets.get(field)?.has(key) !== true,
+    ),
+  );
+  if (omitted) {
+    return 'a field read group of the list read governs a mapped field whose gates omit it';
+  }
+  const gateSet = (field: string): string => coreSearchStableJson(sortedTexts(gates.get(field) ?? []));
+  const alike = (roleFields: readonly string[]): boolean => new Set(roleFields.map(gateSet)).size <= 1;
+  return alike(fields.secondary) &&
+    alike(fields.body) &&
+    fields.identifiers.every((field) => (gates.get(field) ?? []).length === 0)
+    ? undefined
+    : 'field gates differ within one weight class or gate an identifier';
+};
+
+/** Why a unit without records to search, whose owner serves an exact lookup, is exact-lookup only. */
+const EXACT_READ_ONLY = 'the unit is not searchable, only read exactly by reference';
+
+/**
+ * The one staff admission decision, for writes and reads alike: the declaration
+ * (`admitCoreSearchStaffUnit`) and the LIST read the registration binds. A unit without records to
+ * search is exact-lookup only when its owner serves an exact lookup and nothing to search otherwise.
+ * A registration without a LIST read, or with field gates the corpus cannot represent, is
+ * exact-lookup only (when the owner serves an exact lookup) or blocked, with the reason. Only an
+ * `indexed` registration is provisioned and searched; Shell adoption reports exactly this decision.
+ */
+export const admitCoreSearchStaffRegistration = (
+  registration: CoreSearchStaffUnitRegistration,
+): CoreSearchStaffAdoption => {
+  const admission = admitCoreSearchStaffUnit(registration.declaration);
+  if (admission.kind === 'nothing-to-search') {
+    return registration.declaration.exactLookup ? exactOrBlocked(true, EXACT_READ_ONLY) : admission;
+  }
+  const reason = admission.kind === 'indexed' ? listReadIssue(registration) : undefined;
+  if (reason === undefined) {
+    return admission;
+  }
+  return exactOrBlocked(registration.declaration.exactLookup, reason);
+};
+
+/** An access declaration with its unordered sets (modes, selectors, former keys) in one order. */
+const canonicalAccessDeclaration = ({ lineage, modes, selectors, ...rest }: AccessDeclaration) => [
+  rest,
+  sortedTexts(modes),
+  sortedTexts(selectors),
+  lineage === undefined ? null : [lineage.splitFrom ?? null, sortedTexts(lineage.renamedFrom ?? [])],
+];
+
+/** A field read group with its unordered sets (governed paths, modes, selectors) in one order. */
+const canonicalAccessFieldGroup = ({ fields, modes, selectors, ...rest }: AccessFieldGroup) => [
+  rest,
+  sortedTexts(fields),
+  sortedTexts(modes),
+  sortedTexts(selectors),
+];
+
+/**
+ * The registration fingerprint of a unit under the index profile `profileFingerprint`: the digest
+ * of the unit identity, the declaration, the complete field mapping and the governed LIST read.
+ * Order is ignored only where it carries no meaning (the visibility dimensions, the modes,
+ * selectors and former keys of the access declaration, the field read groups and their governed
+ * paths, modes and selectors, the field gates and the gates of one field); the fields of one role
+ * keep their order, as it lays out their positions. An identical registration has the identical
+ * fingerprint, so a reconciliation keeps its unit and epochs; any change of mapping, company scope
+ * or authority is another fingerprint, a new incarnation of the unit that serves nothing until it
+ * is rebuilt.
+ */
+export const coreSearchStaffRegistrationFingerprint = (
+  { declaration, fields, listRead, unit }: CoreSearchStaffUnitRegistration,
+  profileFingerprint: string,
+): string =>
+  coreSearchStableDigest([
+    profileFingerprint,
+    [unit.moduleId, unit.resourceType, unit.writerModuleKey],
+    [
+      sortedTexts(declaration.dimensions),
+      declaration.exactLookup,
+      declaration.fieldGrantsInexpressible,
+      declaration.legalEntityScope,
+      declaration.searchable,
+    ],
+    [fields.title, fields.secondary, fields.body, fields.identifiers],
+    listRead === undefined
+      ? null
+      : [
+          listRead.readKey,
+          canonicalAccessDeclaration(listRead.accessDeclaration),
+          listRead.accessFieldGroups
+            .toSorted((left, right) => compareCoreSearchText(left.key, right.key))
+            .map(canonicalAccessFieldGroup),
+          listRead.fieldGates
+            .map(({ field, gates }) => [field, sortedTexts(gates)] as const)
+            .toSorted(([left], [right]) => compareCoreSearchText(left, right)),
+        ],
+  ]);
+
+/**
+ * One unit a reconciliation left without a serving epoch, with the registration and the incarnation
+ * it must be rebuilt under: with the tenant and the corpus generation, the idempotent identity of
+ * the durable rebuild work its owner performs (begin, backfill from authoritative pages, flip). A
+ * repeated reconciliation names the same target; a withdrawn and readmitted unit is another
+ * incarnation, so even an identical registration names new work. Work whose incarnation is no
+ * longer current does nothing.
+ */
+export interface CoreSearchStaffRebuildTarget {
+  /**
+   * The persisted identity of this incarnation of the unit (the unit row id, canonical decimal
+   * text), never used again by another incarnation of it.
+   */
+  readonly incarnation: string;
+  readonly registrationFingerprint: string;
   readonly unit: CoreSearchStaffUnitInput;
 }
 
@@ -1146,12 +1421,24 @@ const staffResourceId = CoreSearchResourceIdSchema.check(storable);
  *   (when it has one) and to its building epoch (when one is open); a tombstone is stored in the
  *   building epoch even when that epoch holds no entry yet. Per epoch, a version at or below the
  *   stored one is a replay (the same content) or invalid, and nothing is applied when any epoch
- *   refuses. A unit with neither epoch stores nothing and answers `applied: false`; the first
- *   rebuild reads the owner afterwards. It never fails the owner's transaction.
- * - A backfill (`rebuildEpoch` present, upserts only) must name exactly the unit's building epoch
- *   and is applied to that epoch only. It never replaces an entry or tombstone of an equal or
- *   higher version there and answers `applied: false`; an equal version with different content
- *   (compared without `rebuildEpoch`) is invalid.
+ *   refuses. A provisioned unit with neither epoch stores nothing and answers `applied: false`
+ *   (unlike an unprovisioned one, `CoreSearchStaffNotProvisioned`): the provisioning that left it
+ *   unserved recorded its rebuild (`CoreSearchStaffRebuildTarget`), and that rebuild reads the
+ *   owner afterwards. It never fails the owner's transaction.
+ * - A backfill (`rebuildEpoch` present, upserts only) runs under a tenant-wide scope, must name
+ *   exactly the unit's building epoch and is applied to that epoch only. It never replaces an entry
+ *   or tombstone of an equal or higher version there and answers `applied: false`; an equal version
+ *   with different content (compared without `rebuildEpoch`) is invalid.
+ * - Company authority is judged before any version. Every write names the owner of its resource
+ *   (`legalEntityId`; absent: owned by the tenant, never unknown), fitting the unit's company scope:
+ *   a `required` unit names a company, a `forbidden` one none, an `optional` one the attribution of
+ *   the record (for a tombstone, the record's last attribution, captured in the owner's business
+ *   transaction). A company-selected scope writes only its own company's or tenant-owned resources,
+ *   and only over stored entries and tombstones of its own company or of the tenant: a stored
+ *   resource keeps its owner after deletion, so no company takes over a foreign resource by a
+ *   higher version. A tombstone must name exactly the stored owner of the resource in every target
+ *   epoch (the serving one included when the building one holds nothing yet); only a tenant-wide
+ *   upsert reassigns a resource to another owner.
  * - The content compared is the whole logical write without `rebuildEpoch`: visibility columns,
  *   title, source revision, facts and their grants; never generated dictionary ids.
  * - Versions and epochs are positive PostgreSQL `bigint`s and every stored text is representable
@@ -1171,6 +1458,7 @@ export const CoreSearchStaffEntryWriteSchema = Schema.Union([
   }),
   Schema.Struct({
     kind: Schema.Literal('tombstone'),
+    legalEntityId: Schema.optionalKey(StaffLegalEntityIdSchema),
     resourceId: staffResourceId,
     unit: CoreSearchStaffUnitSchema,
     version: CoreSearchPositiveBigintSchema,
@@ -1180,10 +1468,18 @@ export type CoreSearchStaffEntryWrite = typeof CoreSearchStaffEntryWriteSchema.T
 export type CoreSearchStaffEntryWriteInput = typeof CoreSearchStaffEntryWriteSchema.Encoded;
 
 /**
- * Rebuild of one unit: `begin` opens the epoch max(serving, building) + 1, drops an abandoned
- * building epoch and returns the state; when that epoch would exceed the largest `bigint`, `begin`
- * is refused before anything is dropped. `flip` makes the building epoch the serving epoch by
- * compare-and-set on (`expectedEpoch`, `nextEpoch`) and drops the previous epoch's entries.
+ * Rebuild of one unit. An epoch is an opaque positive PostgreSQL `bigint` (canonical decimal text):
+ * `begin` allocates a building epoch never handed out before, to this or any other unit, whatever
+ * happened to it (a replaced, withdrawn or readmitted incarnation, an abandoned build, another
+ * corpus generation), so a token of an old incarnation or generation never names a new one; callers
+ * use the returned tokens and never compute or predict one. Begin and flip run tenant-wide. `begin` abandons an open building epoch and returns the state; when no epoch is left
+ * to allocate it is refused before anything changes. `flip` makes the building epoch the serving
+ * epoch by compare-and-set on (`expectedEpoch`, `nextEpoch`). A backfill or flip naming an epoch
+ * the unit does not build is refused.
+ *
+ * An abandoned or flipped-away epoch is logically gone from the commit of the `begin` or `flip` on:
+ * no read serves it and no write targets it. Its rows are deleted later, physically and in bounded
+ * batches, by the shared runtime's retirement of dead staff epochs; nothing waits for that.
  */
 export const CoreSearchStaffEpochCommandSchema = Schema.Union([
   Schema.Struct({ kind: Schema.Literal('begin'), unit: CoreSearchStaffUnitSchema }),
@@ -1252,80 +1548,3 @@ export interface CoreSearchStaffWritersService {
 export class CoreSearchStaffWriters extends Context.Service<CoreSearchStaffWriters, CoreSearchStaffWritersService>()(
   '@app/core-runtime/search/foundation/contracts/CoreSearchStaffWriters',
 ) {}
-
-/* 4. Entry-first execution ------------------------------------------------------------------- */
-
-/**
- * The entry-level answer of one condition: it holds on every path, on no path, or only member
- * paths can tell. Only `member-paths` needs coherent member evaluation.
- */
-export type CoreSearchEntryDecision = typeof EVERY_PATH | typeof MEMBER_PATHS | typeof NO_PATH;
-/** Uniformity marker of a term value on one entry: carried by every live member, or by some. */
-export const CoreSearchValueUniformitySchema = Schema.Literals(['all', 'some']);
-export type CoreSearchValueUniformity = typeof CoreSearchValueUniformitySchema.Type;
-
-/** The uniformity markers of an entry from its paths (own and inherited values). */
-export const coreSearchEntryUniformity = (
-  members: readonly { readonly valueKeys: readonly string[] }[],
-): ReadonlyMap<string, CoreSearchValueUniformity> => {
-  const carriers = new Map<string, number>();
-  for (const { valueKeys } of members) {
-    for (const valueKey of new Set(valueKeys)) {
-      carriers.set(valueKey, (carriers.get(valueKey) ?? 0) + 1);
-    }
-  }
-  return new Map(
-    [...carriers].map(([valueKey, count]) => [valueKey, count === members.length ? 'all' : 'some'] as const),
-  );
-};
-
-/** A terms condition (any of `valueKeys`) from the markers alone. */
-export const decideCoreSearchEntryTerms = (
-  uniformity: ReadonlyMap<string, CoreSearchValueUniformity>,
-  valueKeys: readonly string[],
-): CoreSearchEntryDecision => {
-  const markers = new Set(valueKeys.map((valueKey) => uniformity.get(valueKey)));
-  if (markers.has('all')) {
-    return EVERY_PATH;
-  }
-  return markers.has('some') ? MEMBER_PATHS : NO_PATH;
-};
-
-/** A text leaf: it holds on the document text (every path), on some member's text, or nowhere. */
-export const decideCoreSearchEntryText = (holds: {
-  readonly document: boolean;
-  readonly someMember: boolean;
-}): CoreSearchEntryDecision => {
-  if (holds.document) {
-    return EVERY_PATH;
-  }
-  return holds.someMember ? MEMBER_PATHS : NO_PATH;
-};
-
-/** A code probe: a product-level code (or any code under broad compatibility) is on every path. */
-export const decideCoreSearchEntryCodes = (codes: {
-  readonly broad: boolean;
-  readonly memberLevel: boolean;
-  readonly productLevel: boolean;
-}): CoreSearchEntryDecision => {
-  if (codes.productLevel || (codes.broad && codes.memberLevel)) {
-    return EVERY_PATH;
-  }
-  return codes.memberLevel ? MEMBER_PATHS : NO_PATH;
-};
-
-/** Conditions that must all hold on one path. */
-export const allCoreSearchEntryDecisions = (decisions: readonly CoreSearchEntryDecision[]): CoreSearchEntryDecision => {
-  if (decisions.includes(NO_PATH)) {
-    return NO_PATH;
-  }
-  return decisions.every((decision) => decision === EVERY_PATH) ? EVERY_PATH : MEMBER_PATHS;
-};
-
-/** Alternatives of which one must hold on a path. */
-export const anyCoreSearchEntryDecisions = (decisions: readonly CoreSearchEntryDecision[]): CoreSearchEntryDecision => {
-  if (decisions.includes(EVERY_PATH)) {
-    return EVERY_PATH;
-  }
-  return decisions.every((decision) => decision === NO_PATH) ? NO_PATH : MEMBER_PATHS;
-};

@@ -44,6 +44,7 @@ import {
   Schema,
 } from 'effect';
 import type { Types } from 'effect';
+import { constVoid } from 'effect/Function';
 import { SecureRandom } from 'effect/crypto';
 import {
   FetchHttpClient,
@@ -53,7 +54,8 @@ import {
   HttpServerResponse,
   HttpTraceContext,
 } from 'effect/http';
-import { HttpApiError } from 'effect/http-api';
+import { HttpApi, HttpApiError } from 'effect/http-api';
+import type { HttpApiGroup } from 'effect/http-api';
 
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 import { admitChannelBodyLength, admitChannelRequestHeaders, channelBodyLimit } from './channel-admission.ts';
@@ -594,6 +596,12 @@ const deadlineCause = Effect.fnUntraced(function* deadlineCause(routeKey: Channe
 
 const customerActorKind = { B2B: 'b2b', B2C: 'retail' } as const;
 
+/** The route of one request and the identity it was given before any of its spans started. */
+interface AdmittedRoute {
+  readonly identity: typeof ChannelRequestIdentity.Service;
+  readonly routeKey: ChannelRouteKey | undefined;
+}
+
 /**
  * Admission of one route in the design's order: size and token before anything is decoded, the client's request rate
  * and in-flight limit, module state, Channel, Current application, and the customer session of a customer route.
@@ -601,18 +609,13 @@ const customerActorKind = { B2B: 'b2b', B2C: 'retail' } as const;
 const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* applyBoundary(
   entrypoint: ChannelEntrypoint,
   operation: Operation,
-  operationName: string,
+  { identity, routeKey }: AdmittedRoute,
 ) {
   const request = yield* HttpServerRequest.HttpServerRequest;
   // The platform's request log carries the URL path, which holds profile and Counterparty identifiers; the request
   // record below names the route key instead.
   yield* HttpMiddleware.withLoggerDisabled(Effect.void);
   const startedAt = yield* Clock.currentTimeMillis;
-  const routeKey = Option.getOrUndefined(decodeRouteKey(operationName));
-  const identity = yield* resolveChannelRequestIdentity(
-    request.headers,
-    routeKey === undefined ? undefined : channelRouteBody(routeKey),
-  ).pipe(Effect.orDie);
   const { correlationId } = identity;
   const propagation = yield* channelTracePropagation;
   yield* addResponseHeader('cache-control', 'no-store');
@@ -746,30 +749,88 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
   );
 });
 
+const isQuestionRoute = (routeKey: ChannelRouteKey | undefined) =>
+  routeKey !== undefined && channelRouteBody(routeKey) === 'question';
+
 /**
- * The server span of one route. The platform's own span carries the URL path, which holds profile and Counterparty
- * identifiers, and is off for the published routes; this span names the route template and key instead, and continues
- * a valid inbound trace.
+ * Where the server span of a route starts. A route whose body is a `question` starts a new root trace, whatever the
+ * caller or an ambient span states: a valid W3C or B3 trace identifier is caller text, and the question repeated as one
+ * would otherwise travel on in every span, record and outbound trace header. Any other route continues a valid inbound
+ * trace.
  */
-const withRouteServerSpan = <Value, Failure, Requirements>(
-  effect: Effect.Effect<Value, Failure, Requirements>,
+const routeTraceStart = (
+  routeKey: ChannelRouteKey | undefined,
+  headers: HttpServerRequest.HttpServerRequest['headers'],
+) =>
+  isQuestionRoute(routeKey) ? { root: true } : { parent: Option.getOrUndefined(HttpTraceContext.fromHeaders(headers)) };
+
+/**
+ * One route of the boundary. Its identity, a fresh correlation for a question, is resolved before any span of the
+ * request starts; the server span then names the route template and key, never the URL path, which holds profile and
+ * Counterparty identifiers.
+ */
+const routeRequest = (
+  entrypoint: ChannelEntrypoint,
+  operation: Operation,
   route: { readonly operationName: string; readonly template: string },
 ) =>
   HttpServerRequest.HttpServerRequest.pipe(
-    Effect.flatMap((request) =>
-      effect.pipe(
-        Effect.withSpan('StorefrontChannelBoundary.request', {
-          attributes: {
-            'http.request.method': request.method,
-            'http.route': route.template,
-            routeKey: Option.getOrElse(decodeRouteKey(route.operationName), () => 'unmatched'),
-          },
-          kind: 'server',
-          parent: Option.getOrUndefined(HttpTraceContext.fromHeaders(request.headers)),
-        }),
-      ),
-    ),
+    Effect.flatMap((request) => {
+      const routeKey = Option.getOrUndefined(decodeRouteKey(route.operationName));
+      return resolveChannelRequestIdentity(request.headers, isQuestionRoute(routeKey) ? 'question' : undefined).pipe(
+        Effect.orDie,
+        Effect.flatMap((identity) =>
+          applyBoundary(entrypoint, operation, { identity, routeKey }).pipe(
+            Effect.withSpan('StorefrontChannelBoundary.request', {
+              attributes: {
+                'http.request.method': request.method,
+                'http.route': route.template,
+                routeKey: routeKey ?? 'unmatched',
+              },
+              kind: 'server',
+              ...routeTraceStart(routeKey, request.headers),
+            }),
+          ),
+        ),
+      );
+    }),
   );
+
+/** `METHOD path` of every endpoint of `api` whose route's body is a question. */
+const questionEndpointsOf = <Id extends string, Groups extends HttpApiGroup.Constraint>(
+  api: HttpApi.HttpApi<Id, Groups>,
+) => {
+  const endpoints = new Set<string>();
+  HttpApi.reflect(api, {
+    onEndpoint: ({ endpoint, group }) => {
+      if (isQuestionRoute(Option.getOrUndefined(decodeRouteKey(`${group.identifier}.${endpoint.identifier}`)))) {
+        endpoints.add(`${endpoint.method} ${endpoint.path}`);
+      }
+    },
+    // A group states nothing of its own: only its endpoints are routes.
+    onGroup: constVoid,
+  });
+  return endpoints;
+};
+
+/**
+ * The host's server tracing of the edge's API. The platform opens its own server span before any route code runs and
+ * continues a valid inbound W3C or B3 trace in it; on a route whose body is a question that trace identifier is
+ * caller text, so the platform span is off there and the route's own span starts the request's new root trace. Every
+ * other route keeps the platform span.
+ */
+export const channelIngressTracingLayer = <Id extends string, Groups extends HttpApiGroup.Constraint>(
+  api: HttpApi.HttpApi<Id, Groups>,
+) => {
+  const questionEndpoints = questionEndpointsOf(api);
+  return Layer.succeed(HttpMiddleware.TracerDisabledWhen)((request) =>
+    Option.match(HttpServerRequest.toURL(request), {
+      // A request without a URL this host can read reaches no route.
+      onNone: () => false,
+      onSome: ({ pathname }) => questionEndpoints.has(`${request.method} ${pathname}`),
+    }),
+  );
+};
 
 /** The boundary holds what its host composed, so a route's handler needs nothing but the admitted request. */
 export const storefrontChannelBoundaryLive = (entrypoint: ChannelEntrypoint) =>
@@ -788,7 +849,7 @@ export const storefrontChannelBoundaryLive = (entrypoint: ChannelEntrypoint) =>
         Context.add(SecureRandom.SecureRandom, crypto),
       );
       return StorefrontChannelBoundary.of((operation, { endpoint, group }) =>
-        withRouteServerSpan(applyBoundary(entrypoint, operation, `${group.identifier}.${endpoint.identifier}`), {
+        routeRequest(entrypoint, operation, {
           operationName: `${group.identifier}.${endpoint.identifier}`,
           template: endpoint.path,
         }).pipe(Effect.provideContext(host)),

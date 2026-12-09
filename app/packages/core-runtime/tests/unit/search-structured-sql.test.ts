@@ -2,8 +2,9 @@ import { getTableColumns, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import type { PgTable } from 'drizzle-orm/pg-core';
-import { Result, Schema } from 'effect';
+import { Effect, Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
+import { loadModule, parseSync } from 'libpg-query';
 
 import {
   searchStructuredCodes,
@@ -12,7 +13,9 @@ import {
   searchStructuredMembers,
   searchStructuredScopes,
   searchStructuredTypoTerms,
+  searchStructuredValueSummaries,
 } from '../../src/db/schema.ts';
+import { CoreSearchStaffEntryWriteColumnsSchema } from '../../src/search/foundation/contracts.ts';
 import { CoreSearchProjectionHitSchema } from '../../src/search/projection.ts';
 import {
   CoreSearchStructuredCursorSchema,
@@ -38,10 +41,15 @@ import {
   structuredCandidatesSql,
   structuredCodeProbesSql,
   structuredKeyLookupStatement,
+  structuredNumberSummaryKey,
+  structuredStaffTypoFrequencyStatement,
+  structuredStaffTypoTermsStatement,
+  structuredStaffUnitsStatement,
+  structuredStaffVisibleKeysStatement,
   structuredTextArrayLiteral,
   structuredTypoLookupStatement,
 } from '../../src/search/structured/sql/candidates.ts';
-import type { StructuredSqlPlan } from '../../src/search/structured/sql/candidates.ts';
+import type { StructuredSqlPlan, StructuredSqlVisibility } from '../../src/search/structured/sql/candidates.ts';
 import {
   structuredCountColumn,
   structuredCountExpressions,
@@ -66,11 +74,11 @@ import {
 } from '../../src/search/structured/sql/paths.ts';
 import {
   STRUCTURED_RETIRE_TABLES,
-  structuredRetirableGenerationsStatement,
-  structuredRetirableScopesStatement,
   structuredRetireIndexEntriesStatement,
   structuredRetireScopeStatement,
+  structuredRetireStaffEpochsStatement,
   structuredRetireTableStatement,
+  structuredStaffRetirableScopesStatement,
 } from '../../src/search/structured/sql/retire.ts';
 import {
   structuredAllocateIdsStatement,
@@ -84,8 +92,12 @@ import {
   structuredRoleSpansOf,
   structuredScopeInsertStatement,
   structuredScopeStatement,
+  structuredStaffEntryJson,
+  structuredTextSegmentsInsertStatement,
   structuredTypoFrequencyStatement,
   structuredTypoTermsUpsertStatement,
+  structuredValueSegmentsInsertStatement,
+  structuredValueSummariesInsertStatement,
 } from '../../src/search/structured/sql/write.ts';
 import { evaluateTsQuery } from '../../src/search/structured/tsquery.ts';
 
@@ -364,7 +376,7 @@ describe('entry-level decisions and member paths', () => {
       'coalesce(m.value_ids && $3::integer[], false) end))) then 1 else 0 end) | (case when not (d.r1 = 2 or (d.r1 = 1 and exists (select 1 from (select n.v from unnest(m.num_ids, m.num_values) n(i, v) where n.i = $4::integer union all ',
     );
     expect(query.sql).toContain(
-      'where n.i = $6::integer) n where true and n.v >= $7::numeric and n.v < $8::numeric))) then 2 else 0 end) | (case when not (d.r3 = 2 or (d.r3 = 1 and false)) then 8 else 0 end) as fails',
+      'select n.v from "core"."search_structured_value_segments" s cross join lateral unnest(s.key_ids, s.num_values) n(i, v) where m.values_segmented and s.entry_id = m.entry_id and s.value_level = 2 and s.member_ordinal = m.ordinal and s.value_kind = 3 and s.facet_key = $5::text and n.i = $6::integer) n where true and n.v >= $7::numeric and n.v < $8::numeric))) then 2 else 0 end) | (case when not (d.r3 = 2 or (d.r3 = 1 and false)) then 8 else 0 end) as fails',
     );
     expect(query.params).toEqual(['color', '{4}', '{4}', 9, 'width', 9, '60.5', '120']);
     expect(query.sql.startsWith('select q.*, true as live from (')).toBe(true);
@@ -851,7 +863,7 @@ describe('page statement', () => {
     const query = render(structuredPageStatement(plan));
     expect(
       query.sql.startsWith(
-        'with page as (select e.entry_id, null::integer as text_tier, 0 as k1, 0 as k2, e.title_key as k3, e.title_sort as k4, e.resource_id as k5, null::text as k6, null::integer as tier_pos, null::numeric as metric, 0 as hidden, e.title_sort as title, null::text as module_key, null::text as resource_type, null::text as source_revision from "core"."search_structured_entries" e where e.tenant_id = $1::uuid and e.scope_id = $2::bigint and e.unit_id is null order by e.title_key collate "C", e.title_sort collate "C", e.resource_id collate "C" limit $3::integer)',
+        'with page as (select e.entry_id, null::integer as text_tier, 0 as k1, 0 as k2, e.title_key as k3, e.title_sort as k4, e.resource_id as k5, null::text as k6, null::integer as tier_pos, null::numeric as metric, 0 as hidden, e.title_sort as title, null::text as module_key, null::text as resource_type, null::text as source_revision from "core"."search_structured_entries" e where e.tenant_id = $1::uuid and e.scope_id = $2::bigint and e.unit_id is null order by left(e.title_key, 128) collate "C", e.title_key collate "C", e.title_sort collate "C", e.resource_id collate "C" limit $3::integer)',
       ),
     ).toBe(true);
     expect(unnumbered(query.sql).endsWith(HYDRATED_PAGE)).toBe(true);
@@ -862,12 +874,13 @@ describe('page statement', () => {
     const next = planOf(browseQuery, { window: windowOf({ after: cursor(anchorRowId), matchedMembers: 0 }) });
     expect(relations(next)).toEqual(['anchor', 'page']);
     const continued = render(structuredPageStatement(next));
-    // The anchor is the entry of the row handle in the scope; the seek takes its complete name order.
+    // The anchor is the entry of the row handle in the scope; the seek takes its indexed prefix,
+    // derived in PostgreSQL, and then its complete name order.
     expect(continued.sql).toContain(
-      'with anchor as (select e.title_key as k3, e.title_sort as k4, e.resource_id as k5 from "core"."search_structured_entries" e where e.tenant_id = $1::uuid and e.scope_id = $2::bigint and e.unit_id is null and e.entry_id = $3::uuid)',
+      'with anchor as (select left(e.title_key, 128) collate "C" as k0, e.title_key as k3, e.title_sort as k4, e.resource_id as k5 from "core"."search_structured_entries" e where e.tenant_id = $1::uuid and e.scope_id = $2::bigint and e.unit_id is null and e.entry_id = $3::uuid)',
     );
     expect(continued.sql).toContain(
-      'where e.tenant_id = $4::uuid and e.scope_id = $5::bigint and e.unit_id is null and (e.title_key collate "C", e.title_sort collate "C", e.resource_id collate "C") > (select a.k3 collate "C", a.k4 collate "C", a.k5 collate "C" from anchor a) order by e.title_key collate "C", e.title_sort collate "C", e.resource_id collate "C" limit $6::integer)',
+      'where e.tenant_id = $4::uuid and e.scope_id = $5::bigint and e.unit_id is null and left(e.title_key, 128) collate "C" >= (select a.k0 from anchor a) and (left(e.title_key, 128) collate "C", e.title_key collate "C", e.title_sort collate "C", e.resource_id collate "C") > (select a.k0, a.k3 collate "C", a.k4 collate "C", a.k5 collate "C" from anchor a) order by left(e.title_key, 128) collate "C", e.title_key collate "C", e.title_sort collate "C", e.resource_id collate "C" limit $6::integer)',
     );
     expect(continued.params.slice(0, 6)).toEqual([...SCOPE_PARAMS, anchorRowId, ...SCOPE_PARAMS, 25]);
   });
@@ -1113,7 +1126,7 @@ describe('writes', () => {
     entryId,
     entryOrdinal: 7,
     numberKeyIds: new Map([[WIDTH_CM, 9]]),
-    profile: { roles: profileRoles },
+    profile: { metrics: ['price'], roles: profileRoles },
     structured,
     termKeyIds: new Map([
       [RED, 4],
@@ -1195,7 +1208,9 @@ describe('writes', () => {
       },
     ]);
     // A document without fact sources has no occurrence, and an inline one no segment.
-    expect([rows.occurrences, rows.textSegments, rows.valueSegments]).toEqual([[], [], []]);
+    // Inline values: only the common value of the uniform color summary is a (level-3) segment.
+    expect([rows.occurrences, rows.textSegments]).toEqual([[], []]);
+    expect(rows.valueSegments.map(({ facetKey, valueLevel }) => [valueLevel, facetKey])).toEqual([[3, 'color']]);
   });
 
   it('refuses a document whose keys are not fully allocated', () => {
@@ -1245,7 +1260,7 @@ describe('writes', () => {
     const undeclared = structuredDocumentRows({
       document,
       ...inputs,
-      profile: { roles: [{ key: 'title', typo: false, weightClass: 'A' }] },
+      profile: { metrics: ['price'], roles: [{ key: 'title', typo: false, weightClass: 'A' }] },
     });
     expect(Result.isFailure(undeclared) ? undeclared.failure.reason : null).toContain(
       'role the profile does not declare',
@@ -1336,19 +1351,175 @@ describe('writes', () => {
     );
     expect(query.params).toEqual([...SCOPE_PARAMS, entryId]);
   });
+
+  it('summarizes every key from the effective values of every path, independently of how they are stored', () => {
+    const rows = rowsOf();
+    // Both variants inherit red; only XL has size XL and a width; the price is known on M only.
+    expect(rows.summaries).toEqual([
+      { entryId, key: 'color', kind: 'terms', metric: null, state: 'uniform', valueCount: 1 },
+      { entryId, key: 'size', kind: 'terms', metric: null, state: 'varying', valueCount: 0 },
+      { entryId, key: 'width/cm', kind: 'number', metric: null, state: 'varying', valueCount: 0 },
+      { entryId, key: 'price', kind: 'metric', metric: null, state: 'varying', valueCount: 0 },
+    ]);
+    // The common value of the uniform facet is a level-3 segment under its summary key.
+    expect(rows.valueSegments.filter(({ valueLevel }) => valueLevel === 3)).toEqual([
+      {
+        entryId,
+        facetKey: 'color',
+        firstSlot: 0,
+        keyIds: [4],
+        memberOrdinal: 0,
+        numValues: null,
+        valueKind: 2,
+        valueLevel: 3,
+      },
+    ]);
+  });
+
+  it('summarizes the virtual member of a memberless entry, an unknown metric and many common values', () => {
+    const colors = Array.from({ length: 70 }, (_, index) =>
+      structuredValueKey('color', `c${index.toString().padStart(2, '0')}`),
+    );
+    const weight = structuredFacetUnitKey('weight', 'kg/m²');
+    const virtual: StructuredIndexDocument = {
+      ...document,
+      hasMemberText: false,
+      members: [
+        {
+          key: null,
+          lexemes: null,
+          metrics: [null],
+          numbers: [
+            { facetUnit: weight, value: '0.5' },
+            { facetUnit: weight, value: '2' },
+          ],
+          ordinal: 0,
+          ownValueKeys: [],
+          roleSpans: [],
+          valueKeys: colors,
+        },
+      ],
+      productValueKeys: colors,
+    };
+    const rows = Result.getOrThrow(
+      structuredDocumentRows({
+        ...inputs,
+        document: virtual,
+        numberKeyIds: new Map([[weight, 12]]),
+        termKeyIds: new Map(colors.map((key, index) => [key, 100 + index])),
+      }),
+    );
+    expect(rows.summaries).toEqual([
+      { entryId, key: 'color', kind: 'terms', metric: null, state: 'uniform', valueCount: 70 },
+      { entryId, key: 'weight/kg/m²', kind: 'number', metric: null, state: 'uniform', valueCount: 2 },
+      // Unknown on every path: a uniform unknown, never a zero.
+      { entryId, key: 'price', kind: 'metric', metric: null, state: 'uniform', valueCount: 0 },
+    ]);
+    const common = rows.valueSegments.filter(({ valueLevel }) => valueLevel === 3);
+    expect(common.map(({ facetKey, firstSlot, keyIds }) => [facetKey, firstSlot, keyIds.length])).toEqual([
+      ['color', 0, 64],
+      ['color', 64, 6],
+      ['weight/kg/m²', 0, 2],
+    ]);
+    expect(common.at(-1)?.numValues).toEqual(['0.5', '2']);
+    // Two paths with a known equal metric are uniform with that value; an absent key has no summary.
+    const known = Result.getOrThrow(
+      structuredDocumentRows({
+        ...inputs,
+        document: {
+          ...document,
+          members: [
+            { ...virtual.members[0], key: 'a', metrics: ['10'], numbers: [], ordinal: 0, valueKeys: [] },
+            { ...virtual.members[0], key: 'b', metrics: ['10'], numbers: [], ordinal: 1, valueKeys: [] },
+          ],
+          productValueKeys: [],
+        },
+      }),
+    );
+    expect(known.summaries).toEqual([
+      { entryId, key: 'price', kind: 'metric', metric: '10', state: 'uniform', valueCount: 0 },
+    ]);
+    // A common value without a dictionary id is not described.
+    const missing = structuredDocumentRows({ ...inputs, document: virtual, numberKeyIds: new Map() });
+    expect(Result.isFailure(missing)).toBe(true);
+  });
+
+  it('writes the summaries of a page before their level-3 segments, metric as a nullable decimal', () => {
+    const rows = rowsOf();
+    const insert = render(structuredValueSummariesInsertStatement(scope, rows.summaries));
+    expect(insert.sql).toBe(
+      'insert into "core"."search_structured_value_summaries" (entry_id, summary_kind, summary_key, tenant_id, scope_id, state, value_count, metric_value) select x.entry_id, x.summary_kind, x.summary_key, $1::uuid, $2::bigint, x.state, x.value_count, case when x.metric_null then null else x.metric_value::numeric end from unnest($3::uuid[], $4::text[], $5::text[], $6::text[], $7::integer[], $8::text[], $9::boolean[]) x(entry_id, summary_kind, summary_key, state, value_count, metric_value, metric_null)',
+    );
+    expect(
+      undeclaredColumns(searchStructuredValueSummaries, structuredValueSummariesInsertStatement(scope, rows.summaries)),
+    ).toEqual([]);
+    const staff = structuredStaffEntryJson({
+      columns: Schema.decodeSync(CoreSearchStaffEntryWriteColumnsSchema)({
+        listAccess: { recordKey: 'r-1', teamIds: [] },
+        unit: { moduleId: 'test.catalog', resourceType: 'test.catalog.product', writerModuleKey: 'test.discovery' },
+      }),
+      fingerprint: 'b'.repeat(64),
+      rows,
+      scopeId: '43',
+      typoTerms: [],
+    });
+    expect(staff.summaries).toEqual(
+      rows.summaries.map(({ key, kind, metric, state, valueCount }) => ({
+        key,
+        kind,
+        metric,
+        state,
+        value_count: valueCount,
+      })),
+    );
+  });
 });
 
+/** The step of a table in the retirement order. */
+const position = (table: (typeof STRUCTURED_RETIRE_TABLES)[number]) => STRUCTURED_RETIRE_TABLES.indexOf(table);
+
 describe('retirement', () => {
-  it('lists the generations and scopes of the unit outside the kept generations', () => {
-    const generations = render(structuredRetirableGenerationsStatement(unit, ['gen-3', 'gen-4']));
-    expect(generations.sql).toBe(
-      'select distinct i.generation_key collate "C" as generation_key from "core"."search_index_entries" i where i.tenant_id = $1::uuid and i.source_module_key = $2::text and i.source_resource_type = $3::text and i.writer_module_key = $4::text and i.projection_key = $5::text and i.slice_key = $6::text and i.generation_key <> all($7::text[]) order by 1',
+  it('retires dead staff epochs by the ledger key and rediscovers the scopes that still hold one', () => {
+    const epochs = render(structuredRetireStaffEpochsStatement(scope, 100));
+    // Only epochs outside the serving and building ones, read as ranges of the ledger key.
+    expect(epochs.sql).toContain(
+      'v.unit_epoch < least(u.serving_epoch, coalesce(u.building_epoch, u.serving_epoch)) or (v.unit_epoch > least(',
     );
-    expect(generations.params).toEqual([...UNIT_PARAMS, '{"gen-3","gen-4"}']);
-    const scopes = render(structuredRetirableScopesStatement(unit, ['gen-3']));
-    expect(scopes.sql).toBe(
-      'select s.scope_id::text as scope_id, s.generation_key from "core"."search_structured_scopes" s where s.tenant_id = $1::uuid and s.source_module_key = $2::text and s.source_resource_type = $3::text and s.writer_module_key = $4::text and s.projection_key = $5::text and s.slice_key = $6::text and s.generation_key <> all($7::text[]) order by s.scope_id',
+    expect(epochs.sql).not.toContain('v.unit_epoch <> u.serving_epoch');
+    expect(epochs.params).toEqual([...SCOPE_PARAMS, ...SCOPE_PARAMS, 100]);
+    const pending = render(structuredStaffRetirableScopesStatement(tenantId));
+    expect(pending.sql).toContain(
+      's.corpus_kind = $2::text and exists (select 1 from "core"."search_structured_units" u where u.tenant_id = s.tenant_id',
     );
+    expect(pending.params).toEqual([tenantId, 'staff']);
+  });
+
+  it('retires every child table of an entry, segments before their parent rows', () => {
+    expect(position('value-segments')).toBeLessThan(position('value-summaries'));
+    expect(position('keyed-set-segments')).toBeLessThan(position('keyed-sets'));
+    expect(position('occurrences')).toBeLessThan(position('codes'));
+    expect(
+      STRUCTURED_RETIRE_TABLES.filter(
+        (table) => table !== 'entries' && table !== 'keys' && table !== 'typo-terms',
+      ).every((table) => position(table) < position('entries')),
+    ).toBe(true);
+    expect(STRUCTURED_RETIRE_TABLES).toContain('member-postings');
+    // Every structured table with a cascade from an entry is a retirement step.
+    const retired = new Set(
+      STRUCTURED_RETIRE_TABLES.map(
+        (table) =>
+          /delete from "core"\."(?<table>\w+)" t/u.exec(render(structuredRetireTableStatement(table, scope, 1)).sql)
+            ?.groups?.['table'],
+      ),
+    );
+    expect(
+      [
+        'search_structured_value_summaries',
+        'search_structured_keyed_sets',
+        'search_structured_keyed_set_segments',
+        'search_structured_member_postings',
+      ].every((table) => retired.has(table)),
+    ).toBe(true);
   });
 
   it('deletes children before parents, each step bounded by ctid and reporting its row count', () => {
@@ -1385,5 +1556,268 @@ describe('retirement', () => {
     );
     expect(referencing).toEqual(['search_index_entries', ...retired]);
     expect(removed.params).toEqual(SCOPE_PARAMS);
+  });
+});
+
+/*
+ * The statement grammar gate: every production builder, rendered by Drizzle exactly as the driver
+ * receives it, parsed by the PostgreSQL 18 parser. A statement PostgreSQL cannot parse, or a bound
+ * text parameter it cannot represent (U+0000), fails here without a database.
+ */
+describe('statement grammar', () => {
+  const REGISTRATION = 'e'.repeat(64);
+  const staffVisibility: StructuredSqlVisibility = {
+    units: [
+      {
+        hiddenTitle: true,
+        hiddenWeightClasses: ['C'],
+        legalEntityIds: ['40000000-0000-4000-8000-000000000004'],
+        predicate: { groups: [] },
+        registrationFingerprint: REGISTRATION,
+        tenantWide: true,
+        unit: { moduleId: 'test.catalog', resourceType: 'test.catalog.product', writerModuleKey: 'test.discovery' },
+        unitKey: 'unit-1',
+      },
+    ],
+  };
+  const WEIGHT_KG = structuredFacetUnitKey('weight', 'kg/m²');
+  const PHRASE: TsQueryNode = { items: [TRIKO, CERVENE], kind: 'phrase' };
+  const EXCEPT: TsQueryNode = {
+    excluded: [{ kind: 'lexeme', prefix: true, text: 'u:cer' }],
+    item: { kind: 'lexeme', prefix: false, text: 't:cervene' },
+    kind: 'except',
+  };
+  const PREFIX: TsQueryNode = { kind: 'lexeme', prefix: true, text: 't:tri' };
+  const positional: CompiledStructuredQuery = {
+    ...textQuery,
+    leaves: [PHRASE, EXCEPT, PREFIX],
+    prefilter: { items: [TRIKO, CERVENE], kind: 'and' },
+    tierFormulas: [
+      { formula: leaf(0), mechanism: 'direct' },
+      { formula: { items: [leaf(1), leaf(2)], kind: 'or' }, mechanism: 'synonym' },
+    ],
+  };
+  const filtersAndCounts: CompiledStructuredQuery = {
+    ...filteredBrowse,
+    counts: [
+      { facet: 'color', filterIndex: 0, kind: 'terms', limit: 20 },
+      { facet: 'brand', filterIndex: null, kind: 'terms', limit: 5, valueKeys: [BRAND] },
+      { buckets: ['50', '100'], facet: 'width', facetUnit: WIDTH_CM, filterIndex: 1, kind: 'range', unit: 'cm' },
+      { facet: 'weight', facetUnit: WEIGHT_KG, filterIndex: null, kind: 'range', unit: 'kg/m²' },
+      { buckets: ['100'], filterIndex: 2, kind: 'metric-range', members: 'matching', metric: 'price', metricIndex: 0 },
+    ],
+  };
+  const orders: readonly ResolvedOrder[] = [
+    {
+      ...relevance,
+      adjustments: [
+        { amount: 10, kind: 'boost', selector: { kind: 'term', valueKey: BRAND } },
+        { amount: 5, kind: 'bury', selector: { kind: 'resources', resourceIds: ['product-9'] } },
+        { kind: 'pin', order: 1, resourceId: 'product-7' },
+      ],
+    },
+    { direction: 'asc', kind: 'metric', members: 'all', metric: 'price', metricIndex: 0 },
+    { direction: 'desc', kind: 'metric', members: 'matching', metric: 'price', metricIndex: 0 },
+    { direction: 'asc', kind: 'name' },
+    { direction: 'desc', kind: 'name' },
+  ];
+  const requestCases: readonly (readonly [string, CompiledStructuredQuery])[] = [
+    ['text', textQuery],
+    ['phrase and exclusion', positional],
+    ['strict code', { ...textQuery, codes: { compatibility: 'strict', probes: ['TR-001'] } }],
+    ['broad code browse', { ...browseQuery, codes: { compatibility: 'broad', probes: ['TR-001'] } }],
+    ['filters and counts', filtersAndCounts],
+    ['filtered text', { ...positional, counts: filtersAndCounts.counts, filters: filtersAndCounts.filters }],
+    ['browse', browseQuery],
+    ...orders.map((order): readonly [string, CompiledStructuredQuery] => [
+      `order ${order.kind}`,
+      { ...filtersAndCounts, order },
+    ]),
+    ...orders.map((order): readonly [string, CompiledStructuredQuery] => [
+      `text order ${order.kind}`,
+      { ...positional, order },
+    ]),
+  ];
+  const plans = requestCases.flatMap(([name, compiled]) =>
+    [false, true].flatMap((staff) =>
+      [undefined, anchorRowId].map((after): readonly [string, StructuredSqlPlan] => {
+        const window =
+          after === undefined ? windowOf({ total: true }) : windowOf({ after: cursor(after), total: true });
+        const base = planOf(compiled, {
+          numberKeyIds: new Map([
+            [WIDTH_CM, 9],
+            [WEIGHT_KG, 12],
+          ]),
+          window,
+        });
+        return [
+          `${name}, ${staff ? 'staff' : 'public'}${after === undefined ? '' : ', continued'}`,
+          staff ? { ...base, visibility: staffVisibility } : base,
+        ];
+      }),
+    ),
+  );
+  const document: StructuredIndexDocument = {
+    codes: [],
+    fingerprint: 'a'.repeat(64),
+    full: new Map([
+      ['f:4', []],
+      ['t:triko', [{ position: 1, weight: 'A' }]],
+      ['u:dlouhe', []],
+    ]),
+    hasMemberText: true,
+    hit: Schema.decodeSync(CoreSearchProjectionHitSchema)({
+      archived: false,
+      facets: [],
+      metadata: [],
+      ref: { moduleId: 'test.catalog', resourceId: 'product-7', resourceType: 'test.catalog.product', tenantId },
+      title: 'Triko',
+    }),
+    members: [
+      {
+        key: 'variant-m',
+        lexemes: new Map([['t:dlouhe', [{ position: 1, weight: 'A' }]]]),
+        metrics: ['10'],
+        numbers: [{ facetUnit: WIDTH_CM, value: '60.5' }],
+        ordinal: 0,
+        ownValueKeys: [SIZE_XL],
+        roleSpans: [{ from: 1, role: 'title', to: 1 }],
+        valueKeys: [RED, SIZE_XL],
+      },
+    ],
+    productMetrics: [null],
+    productValueKeys: [RED],
+    resourceId: 'product-7',
+    roleSpans: [{ from: 1, role: 'title', to: 1 }],
+    short: new Map([
+      ['t:triko', [{ position: 1, weight: 'A' }]],
+      ['u:dlouhe', [{ position: 1, weight: 'A' }]],
+    ]),
+    titleKey: 'triko',
+    titleSort: 'Triko',
+    typoTerms: ['triko'],
+  };
+  const rows = Result.getOrThrow(
+    structuredDocumentRows({
+      document,
+      entryId,
+      entryOrdinal: 7,
+      numberKeyIds: new Map([[WIDTH_CM, 9]]),
+      profile: { metrics: ['price'], roles: [{ key: 'title', typo: true, weightClass: 'A' }] },
+      structured: Schema.decodeSync(CoreSearchStructuredDocumentSchema)({
+        codes: [],
+        facets: [],
+        fields: [],
+        members: [],
+        metrics: [],
+      }),
+      termKeyIds: new Map([
+        [RED, 4],
+        [SIZE_XL, 6],
+      ]),
+    }),
+  );
+  const statements: readonly (readonly [string, SQL])[] = [
+    ...plans.flatMap(([name, plan]): (readonly [string, SQL])[] => [
+      [`page: ${name}`, structuredPageStatement(plan)],
+      [`details: ${name}`, structuredPageDetailsStatement(plan, [entryId, anchorRowId])],
+    ]),
+    ['staff typo discovery', structuredStaffTypoTermsStatement(scope, [1n, -2n])],
+    [
+      'staff typo visible frequency',
+      structuredStaffTypoFrequencyStatement({ scope, visibility: staffVisibility }, ['triko', "o'neil"], [0]),
+    ],
+    ['public typo lookup', structuredTypoLookupStatement(scope, [1n])],
+    [
+      'staff visible keys',
+      structuredStaffVisibleKeysStatement({ scope, visibility: staffVisibility }, [4, 5], (keyId) =>
+        lexeme(`f:${keyId.toString(36)}`),
+      ),
+    ],
+    ['entries insert', structuredEntriesInsertStatement(scope, [{ ...rows.entry, typoTermIds: [1] }])],
+    ['members insert', structuredMembersInsertStatement(scope, rows.members)],
+    ['summaries insert', structuredValueSummariesInsertStatement(scope, rows.summaries)],
+    ['value segments insert', structuredValueSegmentsInsertStatement(scope, rows.valueSegments)],
+    [
+      'text segments insert',
+      structuredTextSegmentsInsertStatement(scope, [
+        { basePosition: 0, entryId, memberOrdinal: 0, segmentOrdinal: 0, vector: document.short, vectorKind: 2 },
+      ]),
+    ],
+    ['staff epoch retirement', structuredRetireStaffEpochsStatement(scope, 10)],
+    ['staff retirement rediscovery', structuredStaffRetirableScopesStatement(tenantId)],
+    ['scope retirement', structuredRetireScopeStatement(scope)],
+    ...STRUCTURED_RETIRE_TABLES.map((table): readonly [string, SQL] => [
+      `retire ${table}`,
+      structuredRetireTableStatement(table, scope, 10),
+    ]),
+  ];
+
+  it.effect('parses every statement of the matrix with the PostgreSQL parser', () =>
+    Effect.gen(function* parseEverything() {
+      yield* Effect.promise(() => loadModule());
+      const unparsable = statements.flatMap(([name, statement]) => {
+        const { sql: text } = render(statement);
+        return Result.isFailure(Result.try(() => parseSync(text))) ? [name] : [];
+      });
+      expect(unparsable).toEqual([]);
+      expect(statements.length).toBeGreaterThan(100);
+    }),
+  );
+
+  it('binds no text parameter PostgreSQL cannot hold, and names numeric summaries by facet and unit', () => {
+    const params = statements.flatMap(([, statement]) => render(statement).params);
+    expect(params.filter((param) => String(param).includes('\u0000'))).toEqual([]);
+    // The range count of a unit holding '/' and non-ASCII text binds the summary key unchanged.
+    expect(params).toContain(structuredNumberSummaryKey('weight', 'kg/m²'));
+    expect(structuredNumberSummaryKey('weight', 'kg/m²')).toBe('weight/kg/m²');
+    // An unallocated numeric key is never bound as its in-memory pair key.
+    expect(params).not.toContain(WEIGHT_KG);
+  });
+
+  it('admits a staff entry only from a unit registered under the registration its decision names', () => {
+    const staffPlans = plans.filter(([name]) => name.includes('staff'));
+    const typo = render(structuredStaffTypoFrequencyStatement({ scope, visibility: staffVisibility }, ['triko'], [0]));
+    const visibilityStatements = [...staffPlans.map(([, plan]) => render(structuredPageStatement(plan))), typo];
+    // Every staff population binds the decision's registration next to the unit identity.
+    expect(
+      visibilityStatements.every(
+        ({ params, sql: text }) => text.includes('u.registration_fingerprint = $') && params.includes(REGISTRATION),
+      ),
+    ).toBe(true);
+    expect(render(structuredStaffUnitsStatement(scope)).sql).toContain('u.registration_fingerprint');
+  });
+
+  it('discovers staff typo terms without reading an entry and counts only the named verified terms', () => {
+    const discovery = render(structuredStaffTypoTermsStatement(scope, [1n]));
+    expect(discovery.sql).not.toContain('search_structured_entries');
+    expect(discovery.sql).not.toContain('doc_frequency');
+    const frequency = render(
+      structuredStaffTypoFrequencyStatement({ scope, visibility: staffVisibility }, ['triko'], [0]),
+    );
+    // The count starts from the named terms, never from a delete-key lookup.
+    expect(frequency.sql).not.toContain('search_structured_typo_lookup');
+    expect(frequency.params).toContain('{"triko"}');
+  });
+
+  it('evaluates a phrase on real segment positions without building a vector of the positionless lexemes', () => {
+    const [, phrase] = plans.find(([name]) => name === 'phrase and exclusion, public') ?? expect.fail('phrase plan');
+    const page = render(structuredPageStatement(phrase));
+    expect(page.sql).not.toContain('array_to_tsvector');
+    expect(page.sql).not.toContain('|| (select');
+    // The exclusion of a member-level prefix probes the stripped lexemes of the full vector only.
+    expect(page.sql).toContain(
+      'exists (select 1 from unnest(s.lexemes) u where u.positions is null and (starts_with(u.lexeme, ',
+    );
+  });
+
+  it('seeks a name browse on the indexed title prefix and resolves equal prefixes by the complete tuple', () => {
+    const browse = planOf(browseQuery, { window: windowOf({ after: cursor(anchorRowId), matchedMembers: 0 }) });
+    expect(structuredIsNameBrowse(browse)).toBe(true);
+    const page = render(structuredPageStatement(browse));
+    expect(page.sql).toContain(
+      'and left(e.title_key, 128) collate "C" >= (select a.k0 from anchor a) and (left(e.title_key, 128) collate "C", e.title_key collate "C", e.title_sort collate "C", e.resource_id collate "C") > (select a.k0, a.k3 collate "C", a.k4 collate "C", a.k5 collate "C" from anchor a) order by left(e.title_key, 128) collate "C", e.title_key collate "C", e.title_sort collate "C", e.resource_id collate "C" limit',
+    );
+    expect(page.sql).toContain('select left(e.title_key, 128) collate "C" as k0, e.title_key as k3');
   });
 });

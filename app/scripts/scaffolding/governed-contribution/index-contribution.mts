@@ -1,7 +1,16 @@
+import { pathToFileURL } from 'node:url';
+
 import { Array as EffectArray, Effect, FileSystem, Schema } from 'effect';
 
+import { projectOntosStaffSearchRegistrations } from '../../../packages/core-runtime/src/modules/manifest.ts';
+import { isReadRegistration } from '../../../packages/core-runtime/src/reads/definition.ts';
+import { deriveOntosModuleDeploymentContract } from '../../generate-ontos-module-contract.mts';
+import type {
+  OntosResourceType,
+  OntosStaffSearchRegistrationInput,
+} from '../../../packages/core-runtime/src/modules/manifest.ts';
 import {
-  admitCoreSearchStaffUnit,
+  admitCoreSearchStaffRegistration,
   CORE_SEARCH_STAFF_VISIBILITY_DIMENSIONS,
   CoreSearchStaffLegalEntityScopeSchema,
   CoreSearchStaffUnitSchema,
@@ -22,6 +31,8 @@ import {
   ensureUniqueMutationPaths,
   insertSortedSlot,
   maskNonCode,
+  MODULE_MANIFEST_IMPORT_SLOT_END,
+  MODULE_MANIFEST_IMPORT_SLOT_START,
   MODULE_MANIFEST_RESOURCE_SLOT_END,
   MODULE_MANIFEST_RESOURCE_SLOT_START,
   MODULE_MANIFEST_SEARCH_SLOT_END,
@@ -88,6 +99,24 @@ const isLegalEntityScope = Schema.is(CoreSearchStaffLegalEntityScopeSchema);
 const isFactKey = Schema.is(CoreSearchFactSourceSchema.fields.fact);
 const isCodeKind = Schema.is(CoreSearchStructuredDocumentSchema.fields.codes.value.fields.kind);
 
+/** The field read gates of one mapped field; an empty list is the owner's explicit attestation of no gate. */
+export interface StaffIndexFieldGate {
+  readonly field: string;
+  readonly gates: readonly string[];
+}
+
+/**
+ * The owner's governed staff LIST read that governs the unit's enumeration (contract decision 4): the module of the
+ * owner that exports its Read registration, relative to the vertical (`./src/....ts`), the export, and the field read
+ * gates of every mapped field exactly once. The access declaration, the field read groups and the company scope come
+ * from the read's registered descriptor, never from this configuration.
+ */
+export interface StaffIndexListReadConfig {
+  readonly fieldGates: readonly StaffIndexFieldGate[];
+  readonly module: string;
+  readonly read: string;
+}
+
 export interface IndexContributionScaffoldConfig {
   /** Field keys whose text is body (weight class C). */
   readonly body: readonly string[];
@@ -101,6 +130,8 @@ export interface IndexContributionScaffoldConfig {
   readonly legalEntityScope: CoreSearchStaffLegalEntityScope;
   /** The list-access projection columns the unit's visibility depends on. */
   readonly listAccess: readonly StaffIndexListAccessColumn[];
+  /** The bound staff LIST read; without it the unit is never indexed and gets no writer. */
+  readonly listRead?: StaffIndexListReadConfig | undefined;
   readonly name: string;
   /** Further visibility dimensions of the unit that Core Access does not evaluate. */
   readonly otherDimensions: readonly string[];
@@ -141,6 +172,7 @@ interface StaffIndexPlan {
   readonly declaration: CoreSearchStaffUnitDeclaration;
   readonly fields: StaffIndexFields;
   readonly listAccess: readonly StaffIndexListAccessColumn[];
+  readonly listRead: StaffIndexListReadConfig | undefined;
   readonly name: string;
   readonly resource: string;
   readonly resourceType: string;
@@ -178,6 +210,28 @@ const repeatedFields = (repeated: readonly string[], textKeys: readonly string[]
   return keys.every((key) => known.has(key))
     ? new Set(keys)
     : raiseScaffoldFailure('a repeated field is a title, secondary or body field of the unit');
+};
+
+const LIST_READ_MODULE = /^\.\/(?:[a-z0-9][a-z0-9.-]*\/)*[a-z0-9][a-z0-9.-]*\.ts$/u;
+const LIST_READ_EXPORT = /^[A-Za-z_$][\w$]*$/u;
+const ACCESS_KEY = /^[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*)+$/u;
+
+/** The bound list read, refused unless it names a module of the owner, an exported value and well-formed gates. */
+const validListRead = (listRead: StaffIndexListReadConfig): StaffIndexListReadConfig => {
+  if (!LIST_READ_MODULE.test(listRead.module) || listRead.module.includes('..')) {
+    return raiseScaffoldFailure('the list read module is a ./relative .ts module of the owner vertical');
+  }
+  if (!LIST_READ_EXPORT.test(listRead.read)) {
+    return raiseScaffoldFailure('the list read export is an identifier');
+  }
+  if (!listRead.fieldGates.every(({ gates }) => gates.every((gate) => ACCESS_KEY.test(gate)))) {
+    return raiseScaffoldFailure('a field gate is not an access key');
+  }
+  return {
+    fieldGates: listRead.fieldGates.map(({ field, gates }) => ({ field, gates: [...gates] })),
+    module: listRead.module,
+    read: listRead.read,
+  };
 };
 
 /**
@@ -251,6 +305,7 @@ const planStaffIndex = (
     },
     fields: { body, identifiers, repeated, secondary, title },
     listAccess,
+    listRead: config.listRead === undefined ? undefined : validListRead(config.listRead),
     name,
     resource,
     resourceType,
@@ -338,8 +393,10 @@ const declaredResourceType = Effect.fn('IndexContributionScaffold.declaredResour
 
 /**
  * The top-level constants of an owner file the registration may name: string constants by value
- * (the first declaration of a value) and string array constants by their values in order. A
- * constant inside a comment is not code and is never named.
+ * (the first declaration of a value) and string array constants by their values in order, each
+ * declared before the declaration that holds the registration, so it is initialized when the
+ * registration evaluates. A constant inside a comment is not code and is never named; a later one is
+ * never named either, and its value is written as a literal.
  */
 interface OwnerConstants {
   readonly arrays: ReadonlyMap<string, string>;
@@ -359,14 +416,47 @@ const namedCapture = (match: RegExpMatchArray, part: string): readonly [string, 
   match.groups?.[part] ?? '',
 ];
 
+const TOP_LEVEL_CONST = /^(?:export )?const [A-Za-z_$][\w$]*\b/gmu;
+
+/**
+ * Where the top-level declaration that holds the staff search registration starts: the registration is evaluated
+ * while that declaration initializes, so only a constant declared before it is initialized by then.
+ */
+const registrationDeclarationStart = (source: string, code: string): number => {
+  let anchor = code.length;
+  for (const marker of [MODULE_MANIFEST_STAFF_SEARCH_SLOT_START, MODULE_MANIFEST_SEARCH_SLOT_END]) {
+    const index = source.indexOf(marker);
+    if (index !== -1 && index < anchor) {
+      anchor = index;
+    }
+  }
+  let start = anchor;
+  for (const { index } of code.matchAll(TOP_LEVEL_CONST)) {
+    if (index < anchor) {
+      start = index;
+    }
+  }
+  return start;
+};
+
 const ownerConstants = (source: string): OwnerConstants => {
   const code = maskNonCode(source, true);
-  const stringConstants = [...code.matchAll(STRING_CONSTANT)].map((match) => namedCapture(match, 'value'));
+  const initialized = registrationDeclarationStart(source, code);
+  const before = (match: RegExpMatchArray): boolean => (match.index ?? initialized) < initialized;
+  const stringConstants: (readonly [string, string])[] = [];
+  for (const match of code.matchAll(STRING_CONSTANT)) {
+    if (before(match)) {
+      stringConstants.push(namedCapture(match, 'value'));
+    }
+  }
   const stringValues: ReadonlyMap<string, string> = new Map(stringConstants);
-  /** An array element as a string: a string literal or a named string constant. */
+  /** An array element as a string: a string literal or a named string constant initialized before it. */
   const elementValue = (element: string): string | undefined =>
     STRING_LITERAL.exec(element)?.groups?.['value'] ?? stringValues.get(element);
   const arrays = [...code.matchAll(ARRAY_CONSTANT)].flatMap((match) => {
+    if (!before(match)) {
+      return [];
+    }
     const [name, elements] = namedCapture(match, 'elements');
     const values = elements
       .split(',')
@@ -394,12 +484,23 @@ const namedDimensions = (constants: OwnerConstants, dimensions: readonly string[
     : `[...${named}]`;
 };
 
+/** The bound list read as the registration names it: its field gates and the imported Read registration. */
+const renderListRead = (constants: OwnerConstants, listRead: StaffIndexListReadConfig | undefined): string =>
+  listRead === undefined
+    ? ''
+    : ` listRead: { fieldGates: [${listRead.fieldGates
+        .map(
+          ({ field, gates }) =>
+            `{ field: '${field}', gates: [${gates.map((gate) => namedValue(constants, gate)).join(', ')}] }`,
+        )
+        .join(', ')}], read: ${listRead.read} },`;
+
 /** The registration of the unit in the owner file `owner`, one sorted slot entry. */
 export const renderStaffIndexRegistration = (owner: string, moduleId: string, plan: StaffIndexPlan): string => {
   const { declaration, fields } = plan;
   const constants = ownerConstants(owner);
   const moduleName = namedValue(constants, moduleId);
-  return `{ declaration: { dimensions: ${namedDimensions(constants, declaration.dimensions)}, exactLookup: ${String(declaration.exactLookup)}, fieldGrantsInexpressible: ${String(declaration.fieldGrantsInexpressible)}, legalEntityScope: '${declaration.legalEntityScope}', searchable: true }, fields: { body: [${quoted(fields.body)}], identifiers: [${quoted(fields.identifiers)}], secondary: [${quoted(fields.secondary)}], title: '${fields.title}' }, unit: { moduleId: ${moduleName}, resourceType: '${plan.resourceType}', writerModuleKey: ${moduleName} } },`;
+  return `{ declaration: { dimensions: ${namedDimensions(constants, declaration.dimensions)}, exactLookup: ${String(declaration.exactLookup)}, fieldGrantsInexpressible: ${String(declaration.fieldGrantsInexpressible)}, legalEntityScope: '${declaration.legalEntityScope}', searchable: true }, fields: { body: [${quoted(fields.body)}], identifiers: [${quoted(fields.identifiers)}], secondary: [${quoted(fields.secondary)}], title: '${fields.title}' },${renderListRead(constants, plan.listRead)} unit: { moduleId: ${moduleName}, resourceType: '${plan.resourceType}', writerModuleKey: ${moduleName} } },`;
 };
 
 const fieldDoc = {
@@ -940,8 +1041,12 @@ const registrationOwner = (vertical: OntosVerticalMetadata): { readonly content:
     : raiseScaffoldFailure('the module must hold exactly one generated search slot for its staff search registration');
 };
 
-/** Registers the unit idempotently; another registration of the same resource type is drift. */
-const patchStaffSearchRegistration = (source: string, entry: string): string => {
+/**
+ * Registers the unit in the generated slot. An identical generated entry is idempotent; any other registration of the
+ * unit, in the slot or built outside it (by a helper or by hand) in the evaluated manifest, is owner-owned and refused,
+ * never replaced or shadowed.
+ */
+const patchStaffSearchRegistration = (source: string, entry: string, registered: boolean): string => {
   const initialized = source.includes(MODULE_MANIFEST_STAFF_SEARCH_SLOT_START)
     ? source
     : initializeStaffSearchSlot(source);
@@ -955,8 +1060,10 @@ const patchStaffSearchRegistration = (source: string, entry: string): string => 
     return initialized;
   }
   const resourceType = registeredResourceType(entry);
-  if (entries.some((candidate) => registeredResourceType(candidate) === resourceType)) {
-    return raiseScaffoldFailure(`generated owner slot contains drift for the staff search unit ${resourceType}`);
+  if (registered || entries.some((candidate) => registeredResourceType(candidate) === resourceType)) {
+    return raiseScaffoldFailure(
+      `the module already registers the staff search unit ${resourceType} outside this generator's identical entry; refusing to replace or shadow the owner's registration`,
+    );
   }
   return insertSortedSlot(
     initialized,
@@ -967,6 +1074,101 @@ const patchStaffSearchRegistration = (source: string, entry: string): string => 
   );
 };
 
+/** The owner file with the import of the bound Read registration, unless it already imports that value. */
+const importListRead = (source: string, listRead: StaffIndexListReadConfig | undefined): string => {
+  if (listRead === undefined) {
+    return source;
+  }
+  const from = ` from '${listRead.module}';`;
+  const statement = `import { ${listRead.read} }${from}`;
+  const imported = source.split('\n').some(
+    (line) =>
+      line.startsWith('import {') &&
+      line.endsWith(from) &&
+      line
+        .slice('import {'.length, line.indexOf('}'))
+        .split(',')
+        .map((name) => name.trim())
+        .includes(listRead.read),
+  );
+  if (imported) {
+    return source;
+  }
+  return insertSortedSlot(
+    source,
+    MODULE_MANIFEST_IMPORT_SLOT_START,
+    MODULE_MANIFEST_IMPORT_SLOT_END,
+    [statement],
+    (candidate) => candidate.startsWith('import '),
+  );
+};
+
+/** The module's evaluated deployment contract: every registration, including helper-built ones outside the slot. */
+const evaluatedModule = (workspaceRoot: string, vertical: OntosVerticalMetadata) =>
+  deriveOntosModuleDeploymentContract({ vertical: vertical.slug, workspaceRoot }).pipe(
+    Effect.mapError((cause) => scaffoldFailure(`the manifest of ${vertical.moduleId} does not evaluate`, cause)),
+  );
+
+const LoadedModuleSchema = Schema.Record(Schema.String, Schema.Unknown);
+const isLoadedModule = Schema.is(LoadedModuleSchema);
+
+/** The Read registration the bound list read names, imported from the owner module. */
+const loadListRead = Effect.fn('IndexContributionScaffold.loadListRead')(function* loadListRead(
+  vertical: OntosVerticalMetadata,
+  listRead: StaffIndexListReadConfig,
+) {
+  const modulePath = yield* tryScaffold("the list read module is not the owner's", () =>
+    resolveContainedPath(vertical.directory, listRead.module),
+  );
+  const loaded = yield* Effect.tryPromise({
+    catch: (cause) => scaffoldFailure(`failed to load the list read module ${listRead.module}`, cause),
+    try: async () => {
+      const namespace: unknown = await import(pathToFileURL(modulePath).href);
+      return isLoadedModule(namespace) ? namespace : {};
+    },
+  });
+  const read = loaded[listRead.read];
+  return isReadRegistration(read)
+    ? read
+    : yield* scaffoldFailure(`${listRead.module} exports no Read registration ${listRead.read}`);
+});
+
+/**
+ * The adoption Core and Shell decide for the registration: the list read is resolved against its registered descriptor
+ * by the module's own manifest rules (ownership, LIST kind, company scope, field gate coverage) and the one staff
+ * admission decides. Without a bound list read the unit is never indexed.
+ */
+const decideAdoption = Effect.fn('IndexContributionScaffold.decideAdoption')(function* decideAdoption(
+  vertical: OntosVerticalMetadata,
+  plan: StaffIndexPlan,
+  resourceTypes: readonly OntosResourceType[],
+) {
+  const { declaration, fields, listRead } = plan;
+  const unit = { moduleId: vertical.moduleId, resourceType: plan.resourceType, writerModuleKey: vertical.moduleId };
+  const roles = {
+    body: fields.body,
+    identifiers: fields.identifiers,
+    secondary: fields.secondary,
+    title: fields.title,
+  };
+  const base = { declaration: { ...declaration, dimensions: [...declaration.dimensions] }, fields: roles, unit };
+  const registration: OntosStaffSearchRegistrationInput =
+    listRead === undefined
+      ? base
+      : { ...base, listRead: { fieldGates: listRead.fieldGates, read: yield* loadListRead(vertical, listRead) } };
+  const [serialized] = yield* tryScaffold(
+    'the staff search registration violates the module manifest rules',
+    () =>
+      projectOntosStaffSearchRegistrations({
+        module: { id: vertical.moduleId },
+        publicSurface: { resourceTypes, staffSearch: [registration] },
+      }) ?? [],
+  );
+  return serialized === undefined
+    ? yield* scaffoldFailure('the staff search registration did not project')
+    : admitCoreSearchStaffRegistration(serialized);
+});
+
 export const planIndexContributionScaffold = Effect.fn('IndexContributionScaffold.plan')(
   function* planIndexContributionScaffold(workspaceRoot: string, config: IndexContributionScaffoldConfig) {
     const vertical = yield* discoverOntosModuleEffect(workspaceRoot, config.vertical);
@@ -974,21 +1176,42 @@ export const planIndexContributionScaffold = Effect.fn('IndexContributionScaffol
     const plan = yield* tryScaffold('staff index declaration is invalid', () =>
       planStaffIndex(config, vertical.moduleId, resourceType),
     );
-    const adoption = admitCoreSearchStaffUnit(plan.declaration);
     const owner = yield* tryScaffold('the module has no staff search registration owner', () =>
       registrationOwner(vertical),
     );
-    const registered = yield* tryScaffold('failed to register the staff search unit', () =>
-      patchStaffSearchRegistration(owner.content, renderStaffIndexRegistration(owner.content, vertical.moduleId, plan)),
+    const evaluated = yield* evaluatedModule(workspaceRoot, vertical);
+    const { publicSurface } = evaluated.manifest;
+    const adoption = yield* decideAdoption(vertical, plan, publicSurface.resourceTypes);
+    const alreadyRegistered = (publicSurface.staffSearch ?? []).some(
+      (registration) => registration.unit.resourceType === resourceType,
     );
+    const registered = yield* tryScaffold('failed to register the staff search unit', () =>
+      importListRead(
+        patchStaffSearchRegistration(
+          owner.content,
+          renderStaffIndexRegistration(owner.content, vertical.moduleId, plan),
+          alreadyRegistered,
+        ),
+        plan.listRead,
+      ),
+    );
+    const contributionPath = yield* tryScaffold('failed to resolve the staff index path', () =>
+      resolveContainedPath(vertical.directory, 'src', 'search', `${plan.name}.${STAFF_INDEX_CONTRIBUTION_KIND}.ts`),
+    );
+    const fileSystem = yield* FileSystem.FileSystem;
+    const writerExists = yield* fileSystem
+      .exists(contributionPath)
+      .pipe(Effect.mapError((cause) => scaffoldFailure(`failed to inspect ${contributionPath}`, cause)));
+    if (adoption.kind !== 'indexed' && writerExists) {
+      return yield* scaffoldFailure(
+        `the staff search unit ${resourceType} is ${adoption.kind}, not indexed, but ${contributionPath} writes it; bind its governed list read or retire the writer`,
+      );
+    }
     const registration = updateMutation(owner.path, owner.content, registered);
     const mutations: Mutation[] = registration === undefined ? [] : [registration];
     if (adoption.kind !== 'indexed') {
       return { mutations, result: { adoption: adoption.kind, registrationPath: owner.path } };
     }
-    const contributionPath = yield* tryScaffold('failed to resolve the staff index path', () =>
-      resolveContainedPath(vertical.directory, 'src', 'search', `${plan.name}.${STAFF_INDEX_CONTRIBUTION_KIND}.ts`),
-    );
     const contribution = yield* createOrAcceptGeneratedMutationEffect(
       contributionPath,
       renderStaffIndexContribution(vertical, plan),

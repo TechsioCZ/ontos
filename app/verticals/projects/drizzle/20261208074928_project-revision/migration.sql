@@ -1,2 +1,0 @@
-ALTER TABLE "projects"."projects" ADD COLUMN "revision" bigint DEFAULT 1 NOT NULL;--> statement-breakpoint
-ALTER TABLE "projects"."projects" ADD CONSTRAINT "projects_projects_revision_ck" CHECK ("revision" > 0);

@@ -33,7 +33,6 @@ import {
 } from '@app/core-runtime/actions/runtime-wiring';
 import { ActiveApplicationCompositionConfigLive } from '@app/core-runtime/modules/active-application-composition';
 import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/modules/active-application-composition-source';
-import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
 import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
 import { Effect, HttpApiBuilder, HttpRouter, Layer } from '@modern-js/bff-effect/effect-edge';
 import type { EffectBffDefinition, EffectBffRuntime } from '@modern-js/bff-effect/effect-edge';
@@ -65,7 +64,6 @@ import { validatePriceGroupCompatibilityReadApiLive } from './validate-price-gro
 import { microVerticalOperationAttributes } from '@app/shared-contracts';
 import { priceGroupCatalogApi, priceGroupCatalogOperationContexts } from '../shared/api.ts';
 import { ultramodernApiMarker, ultramodernDeliveryUnit } from '../shared/ultramodern-build.ts';
-import { priceGroupStaffIndexUnit } from '../src/search/price-group.staff-index.ts';
 import {
   priceGroupCatalogCorsAllowedHeaders,
   priceGroupCatalogCorsAllowedMethods,
@@ -291,17 +289,7 @@ export const makePriceGroupCatalogApiRuntime = (
     retirePriceGroupActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     validatePriceGroupCompatibilityReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     // </generated-governed-http-handler-layers>
-  ).pipe(
-    Layer.provide(
-      Layer.mergeAll(
-        actionPrincipalVerifierLive,
-        gatewayAssertionRedemption,
-        // The Actions that create or revise a Price Group write its staff entry in their own transaction:
-        // their handlers run with the Core staff writers bound to this module's writer key.
-        CoreSearchStaffWritersLive(priceGroupStaffIndexUnit.writerModuleKey),
-      ),
-    ),
-  );
+  ).pipe(Layer.provide(Layer.mergeAll(actionPrincipalVerifierLive, gatewayAssertionRedemption)));
   const resolvedApiHandlersLive = apiHandlersLive.pipe(
     Layer.provide(Layer.mergeAll(runtimeObservabilityLive, RequestSchemaProblemLive, compositionSourceLive)),
     Layer.orDie,

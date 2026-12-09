@@ -3,11 +3,8 @@ import {
   TrustedPrincipalContextSchema,
   trustVerifiedGatewayPrincipalContext,
 } from '@app/core-runtime';
-import {
-  admitCoreSearchStaffUnit,
-  CoreSearchStaffLegalEntityScopeSchema,
-  CoreSearchStaffUnitSchema,
-} from '@app/core-runtime/search/foundation/contracts';
+import { projectOntosStaffSearchRegistrations } from '@app/core-runtime/modules/manifest';
+import { admitCoreSearchStaffRegistration } from '@app/core-runtime/search/foundation/contracts';
 import { makeReadTestHarness } from '@app/core-runtime/testing/reads';
 import { CurrentStorefrontApplicationRequestSchema } from '@app/storefront-registry-contracts';
 import { NodeCrypto } from '@effect/platform-node';
@@ -16,47 +13,20 @@ import { describe, expect, it } from 'effect-rstest';
 
 import { storefrontApplicationResourceDescriptor } from '../../shared/resources/storefront-application.ts';
 import { currentStorefrontApplicationRead } from '../../src/api/current-storefront-application.read.ts';
-import { storefrontApplicationStaffIndexUnit } from '../../src/search/storefront-application.staff-index.ts';
 import { storefrontRegistryManifest } from '../../vertical.manifest.ts';
 import { storefrontRegistryRegistration } from '../../vertical.registration.ts';
 
 const moduleId = storefrontRegistryManifest.module.id;
 
-/** The staff search registrations, read strictly as Core declares one unit. */
-const StaffSearchRegistrationsSchema = Schema.Array(
-  Schema.Struct({
-    declaration: Schema.Struct({
-      dimensions: Schema.Array(Schema.String),
-      exactLookup: Schema.Boolean,
-      fieldGrantsInexpressible: Schema.Boolean,
-      legalEntityScope: CoreSearchStaffLegalEntityScopeSchema,
-      searchable: Schema.Boolean,
-    }),
-    fields: Schema.Struct({
-      body: Schema.Array(Schema.String),
-      identifiers: Schema.Array(Schema.String),
-      secondary: Schema.Array(Schema.String),
-      title: Schema.String,
-    }),
-    unit: CoreSearchStaffUnitSchema,
-  }),
-);
-
-/** The registration slot as the installed module contract carries it; every other key belongs to the manifest. */
-const contractRegistrations = Schema.decodeUnknownSync(Schema.Struct({ staffSearch: Schema.Unknown }))(
-  storefrontRegistryManifest.publicSurface,
-).staffSearch;
-const registrations = Schema.decodeUnknownSync(StaffSearchRegistrationsSchema, { onExcessProperty: 'error' })(
-  contractRegistrations,
-);
+/** The staff search registrations exactly as the deployment contract publishes them. */
+const registrations = projectOntosStaffSearchRegistrations(storefrontRegistryManifest) ?? [];
 
 /*
- * F-3/F-4/F-8: a Storefront application is a Tenant record without a legal entity. Every staff read
- * of one is decided on the read-current grant alone under the `optional` company scope of Read
- * Current Storefront Application, so its complete staff visibility is the record key in that scope:
- * the unit is indexed, every entry is written without a legal entity, and a caller sees it exactly
- * when that read admits the caller tenant-wide. The owner also serves the governed exact lookup,
- * proven below against the real Read lifecycle.
+ * F-3/F-4/F-8: a Storefront application is a Tenant record without a legal entity, read by Read
+ * Current Storefront Application under its `optional` company scope. That read is a detail read of
+ * one application by its app id: Storefront Registry has no governed LIST read of applications, so
+ * the unit binds none and is exact lookup only, never indexed. The governed exact lookup is proven
+ * below against the real Read lifecycle.
  */
 describe('Storefront Registry staff search registration', () => {
   it('declares every resource type of the module, so no unit is adopted by omission', () => {
@@ -66,23 +36,21 @@ describe('Storefront Registry staff search registration', () => {
     expect(registered).toEqual([storefrontApplicationResourceDescriptor.key]);
   });
 
-  it('indexes the Storefront application unit under the company scope of its staff read', () => {
+  it('keeps the Storefront application exact lookup only: it binds no governed LIST read', () => {
     const [registration] = registrations;
-    expect(registration?.unit).toEqual(storefrontApplicationStaffIndexUnit);
     expect(registration?.unit).toEqual({
       moduleId,
       resourceType: storefrontApplicationResourceDescriptor.key,
       writerModuleKey: moduleId,
     });
-    expect(registration?.declaration).toEqual({
-      dimensions: ['legal-entity', 'record-key'],
-      exactLookup: true,
-      fieldGrantsInexpressible: false,
-      legalEntityScope: currentStorefrontApplicationRead.descriptor.legalEntityScope,
-      searchable: true,
-    });
-    expect(registration === undefined ? undefined : admitCoreSearchStaffUnit(registration.declaration)).toEqual({
-      kind: 'indexed',
+    expect(registration?.declaration.legalEntityScope).toBe(
+      currentStorefrontApplicationRead.descriptor.legalEntityScope,
+    );
+    expect(currentStorefrontApplicationRead.descriptor.accessKind).toBe('detail');
+    expect(registration?.listRead).toBeUndefined();
+    expect(registration === undefined ? undefined : admitCoreSearchStaffRegistration(registration)).toEqual({
+      kind: 'exact-lookup-only',
+      reason: 'the unit binds no governed list read',
     });
   });
 });
@@ -109,6 +77,7 @@ const current = {
   lifecycle: 'ACTIVE',
   observedAt: '2026-09-22T09:59:59.000Z',
   revision: 2,
+  storefrontApplicationId: 'cdcdcdcd-cdcd-4cdc-8cdc-cdcdcdcdcdcd',
 };
 const request = Schema.decodeSync(CurrentStorefrontApplicationRequestSchema)({
   effectiveAt: at,

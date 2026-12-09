@@ -2,14 +2,17 @@ import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import type { CoreSearchStructuredBinding } from '@app/core-runtime';
 import type { ListAccessPredicate } from '@app/core-runtime/access/decision/list-access';
 import type { OperationalScope } from '@app/core-runtime/operations/context';
-import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
+import {
+  coreSearchStaffRegistrationFingerprint,
+  CoreSearchStaffWriters,
+} from '@app/core-runtime/search/foundation/contracts';
 import type {
   CoreSearchStaffAuthorization,
   CoreSearchStaffWritersService,
 } from '@app/core-runtime/search/foundation/contracts';
 import { LexicalScopeSchema } from '@app/core-runtime/search/lexical/contracts';
 import type { LexicalRequestInput } from '@app/core-runtime/search/lexical/contracts';
-import { OntosStaffSearchRegistrationSchema } from '@app/core-runtime/modules/manifest';
+import { projectOntosStaffSearchRegistrations } from '@app/core-runtime/modules/manifest';
 import {
   CoreSearchProjectionUnitSchema,
   coreSearchStableJson,
@@ -40,7 +43,6 @@ import {
 import type { PartyTransaction } from '../../src/db/types.ts';
 import { transitionPartyRecord } from '../../src/services/party-identity-persistence.service.ts';
 import { createOrMatchParty } from '../../src/services/party-matching-persistence.service.ts';
-import { endOfficialIdentifierRecord } from '../../src/services/party-official-identifier-persistence.service.ts';
 import { partyStaffIndexForTransaction, rebuildPartyStaffIndex } from '../../src/services/party-staff-index.service.ts';
 import type { PartyStaffIndexTransaction } from '../../src/services/party-staff-index.service.ts';
 import { partyStaffIndexUnit } from '../../src/search/party.staff-index.ts';
@@ -56,7 +58,7 @@ import {
  * The Party unit of the OntOS Search staff corpus on real PostgreSQL: every Party change below runs
  * through the real Party persistence in a Party Registry request transaction (`party_registry_runtime`
  * under the gateway scope) and refreshes the Party's entry in that same transaction with the real
- * owner statements (merge chain, row lock, clock, current identifiers and PUBLIC contacts). The
+ * owner statements (merge chain, row lock, entry revision allocation, Party names). The
  * staff writer is Core's in-memory staff corpus (the oracle of the Core definer routines, whose own
  * PostgreSQL behaviour Core tests), bound to Party Registry and admitting exactly the manifest's
  * units. The rebuild reads the owner in its own short transactions.
@@ -79,10 +81,12 @@ const scope: OperationalScope = {
   correlationId: 'party-staff-index-postgres',
 };
 
-const registrations = Schema.decodeUnknownSync(
-  Schema.Struct({ staffSearch: Schema.Array(OntosStaffSearchRegistrationSchema) }),
-  { onExcessProperty: 'ignore' },
-)(partyRegistryManifest.publicSurface).staffSearch;
+/** The Party Registry registrations exactly as the deployment contract publishes them. */
+const registrations = projectOntosStaffSearchRegistrations(partyRegistryManifest) ?? [];
+const partyRegistration = registrations.find(({ unit }) => unit.resourceType === partyStaffIndexUnit.resourceType);
+if (partyRegistration?.listRead === undefined) {
+  throw new Error('The installed Party registration binds no governed LIST read');
+}
 
 const profile = Schema.decodeSync(CoreSearchStructuredProfileSchema)({
   analyzer: { kind: 'none' },
@@ -128,6 +132,7 @@ const reader: CoreSearchStaffAuthorization = {
       hiddenWeightClasses: [],
       legalEntityIds: [],
       predicate: everyRow,
+      registrationFingerprint: coreSearchStaffRegistrationFingerprint(partyRegistration, profileFingerprint),
       tenantWide: true,
       unit: partyStaffIndexUnit,
     },
@@ -160,6 +165,7 @@ const staffTransaction = (transaction: PartyTransaction): PartyStaffIndexTransac
   invoke: () => Effect.die('The Party staff index invokes no Core routine of its own'),
   scope: { tenantId },
   select: transaction.select.bind(transaction),
+  update: transaction.update.bind(transaction),
 });
 
 it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
@@ -189,7 +195,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
         const corpus = yield* makeInMemoryCoreSearchStaffCorpus({
           binding,
           corpus: staffCorpusUnit,
-          units: registrations.map(({ declaration, unit }) => ({ declaration, unit })),
+          units: registrations,
         });
         const writers: CoreSearchStaffWritersService = {
           forTransaction: () => Effect.succeed(corpus.writer(partyStaffIndexUnit.writerModuleKey)),
@@ -255,30 +261,19 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
         }
         const partyId = created.partyRef.resourceId;
         expect(yield* search('Strojírny')).toStrictEqual([partyId]);
-        expect(yield* search(ICO)).toStrictEqual([partyId]);
-
-        // Ending the identifier removes it from the entry in the same transaction.
-        const [identifier] = yield* admin
-          .select({ officialIdentifierId: partyOfficialIdentifiers.officialIdentifierId })
-          .from(partyOfficialIdentifiers)
-          .where(and(eq(partyOfficialIdentifiers.tenantId, tenantId), eq(partyOfficialIdentifiers.partyId, partyId)));
-        expect(identifier).toBeDefined();
-        yield* change(
-          (transaction) =>
-            endOfficialIdentifierRecord(
-              transaction,
-              tenantId,
-              identifier?.officialIdentifierId ?? '',
-              DateTime.formatIso(DateTime.makeUnsafe('2026-12-01T00:00:00.000Z')),
-            ),
-          () => partyId,
-        );
+        // The current official identifier is never a staff match: only the governed Party reads decide it.
         expect(yield* search(ICO)).toStrictEqual([]);
-        expect(yield* search('Strojírny')).toStrictEqual([partyId]);
+        const [revised] = yield* admin
+          .select({ revision: parties.staffEntryRevision })
+          .from(parties)
+          .where(and(eq(parties.tenantId, tenantId), eq(parties.partyId, partyId)));
+        // The refresh allocated the durable entry revision in the owner write: one more than the stored one.
+        expect(revised?.revision).toBe(2n);
 
         // A rebuild reads the owner again and serves the same Party.
         yield* rebuild;
         expect(yield* search('Strojírny')).toStrictEqual([partyId]);
+        expect(yield* search(ICO)).toStrictEqual([]);
 
         // Archiving the Party tombstones its entry in the archiving transaction; a rebuild keeps it out.
         const [stored] = yield* admin

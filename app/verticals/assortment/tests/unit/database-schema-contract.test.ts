@@ -18,6 +18,7 @@ import {
   DECISION_SET_FENCE_SOURCE_TABLES,
   GUEST_COVERAGE_SCOPE_PREDICATE,
   GUEST_COVERAGE_TABLES,
+  GUEST_COVERAGE_VERIFICATION_TABLES,
   GUEST_COVERAGE_TABLE_INVENTORY,
   admissionSetEntries,
   admissionSets,
@@ -344,11 +345,14 @@ it('binds every Guest coverage row to the tenant and selling Legal Entity of the
     for (const scope of ['tenant_id', 'legal_entity_id']) {
       expect(config.columns.some(({ name, notNull }) => name === scope && notNull)).toBe(true);
     }
+    // The build, member and seal tables add the select policy of the live verification routine.
+    const verified = GUEST_COVERAGE_VERIFICATION_TABLES.some((name) => name === config.name);
     expect(config.policies.map((policy) => policy.to)).toEqual([
       ASSORTMENT_REQUEST_IDENTITY.role,
       ASSORTMENT_REQUEST_IDENTITY.role,
+      ...(verified ? ['public'] : []),
     ]);
-    expect(config.policies.map((policy) => policy.for)).toEqual(['select', 'insert']);
+    expect(config.policies.map((policy) => policy.for)).toEqual(['select', 'insert', ...(verified ? ['select'] : [])]);
     expect(sql).toContain(`ALTER TABLE "assortment"."${config.name}" ENABLE ROW LEVEL SECURITY`);
     expect(sql).toContain(`ALTER TABLE "assortment"."${config.name}" FORCE ROW LEVEL SECURITY`);
     const scoped = `"assortment"."${config.name}"."tenant_id" = (select trust.current_tenant_id()) and "assortment"."${config.name}"."legal_entity_id" = (select trust.current_legal_entity_id())`;
@@ -510,12 +514,16 @@ it('issues one immutable seal per build and keeps a build row unchanged after BE
       'valid_until',
     ]),
   );
-  expect(seals.policies.map((policy) => policy.for)).toEqual(['select', 'insert']);
+  expect(seals.policies.map((policy) => policy.for)).toEqual(['select', 'insert', 'select']);
   expect(seals.foreignKeys.map((key) => key.getName())).toEqual(['guest_coverage_seals_build_fk']);
   expect(seals.foreignKeys[0]?.reference().foreignTable).toBe(guestCoverageBuilds);
   // No mutable staging head: a build is sealed exactly when its seal row exists.
   expect(columnNames(guestCoverageBuilds)).not.toEqual(expect.arrayContaining(['state']));
-  expect(getTableConfig(guestCoverageBuilds).policies.map((policy) => policy.for)).toEqual(['select', 'insert']);
+  expect(getTableConfig(guestCoverageBuilds).policies.map((policy) => policy.for)).toEqual([
+    'select',
+    'insert',
+    'select',
+  ]);
   const sql = coverageMigration();
   expect(sql).toContain(`CONSTRAINT "guest_coverage_seals_digest_ck" CHECK ("digest" ~ '^v1-[0-9a-f]{64}$')`);
   expect(sql).toContain('CONSTRAINT "guest_coverage_seals_validity_ck" CHECK ("valid_until" > "valid_from")');
@@ -663,7 +671,29 @@ it('grants the request identity select and insert on each Guest coverage table a
     expect(grant.reason.length, grant.table).toBeGreaterThan(20);
   }
   expect(new Set(grants.map(({ reason }) => reason)).size).toBe(grants.length);
-  expect(ASSORTMENT_REQUEST_DATABASE_GRANTS.routines.filter((routine) => routine.includes('guest_coverage'))).toEqual(
-    [],
+  expect(ASSORTMENT_REQUEST_DATABASE_GRANTS.routines.filter((routine) => routine.includes('guest_coverage'))).toEqual([
+    'assortment.read_guest_coverage_verification(uuid,uuid,jsonb)',
+  ]);
+});
+
+it('verifies live Guest coverage in one nonlocking owner statement reachable only by the request login', () => {
+  const routine = onlyMigration('_guest-coverage-verification-routine');
+  expect(routine).toContain('CREATE OR REPLACE FUNCTION "assortment"."read_guest_coverage_verification"(');
+  expect(routine).toContain('SECURITY DEFINER');
+  expect(routine).toContain('SET search_path = pg_catalog, assortment, pg_temp');
+  expect(routine).toContain("SESSION_USER IS DISTINCT FROM 'assortment_runtime'");
+  expect(routine).toContain("jsonb_array_length(p_payload->'productRefs') > 30");
+  expect(routine).toContain(
+    'REVOKE ALL ON FUNCTION "assortment"."read_guest_coverage_verification"(uuid, uuid, jsonb) FROM PUBLIC;',
   );
+  expect(routine).not.toMatch(/\bFOR\s+(?:SHARE|UPDATE|NO\s+KEY\s+UPDATE|KEY\s+SHARE)\b/iu);
+  expect(routine).not.toMatch(/GRANT EXECUTE[^;]*TO "?ontos_runtime/u);
+  // The fence, the seal with its build and the requested members are read by one RETURN QUERY statement.
+  expect(routine.match(/RETURN QUERY/gu)).toHaveLength(1);
+  const policies = onlyMigration('_guest-coverage-verification-policies');
+  for (const table of ['guest_coverage_builds', 'guest_coverage_members', 'guest_coverage_seals']) {
+    expect(policies).toContain(
+      `CREATE POLICY "${table}_scope_verification_routine" ON "assortment"."${table}" AS PERMISSIVE FOR SELECT TO public USING (session_user = 'assortment_runtime' and "assortment"."${table}"."tenant_id" = (select trust.current_tenant_id()) and "assortment"."${table}"."legal_entity_id" = (select trust.current_legal_entity_id()));`,
+    );
+  }
 });

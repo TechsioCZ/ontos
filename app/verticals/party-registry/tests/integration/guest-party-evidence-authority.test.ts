@@ -1,4 +1,3 @@
-import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
 import {
   makePartyReconciliationGateway,
   preparePartyReconciliationNative,
@@ -27,7 +26,7 @@ import { resolveDuplicateCandidateMatchAction } from '../../src/actions/resolve-
 import { guestPartyResolutionRead } from '../../src/api/guest-party-resolution.read.ts';
 import { makePartyDatabase } from '../../src/db/client.ts';
 import { duplicateCandidateCases, parties, partyContactPoints, partyMatchDecisions } from '../../src/db/schema.ts';
-import { partyStaffIndexUnit } from '../../src/search/party.staff-index.ts';
+import { partyRegistryStaffWritersLive } from '../../api/party-registry-production-layers.ts';
 
 const services = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
@@ -68,10 +67,7 @@ const nativeGuestEvidenceAuthority = Effect.fn('GuestEvidenceTest.nativeGuestEvi
     const deniedAccess = makePartyDeniedAccess();
     // Party-changing Actions write the Party's OntOS Search staff entry in their transaction.
     const context = yield* Layer.build(
-      Layer.merge(
-        fixture.layer.pipe(Layer.provide(deniedAccess.layer)),
-        CoreSearchStaffWritersLive(partyStaffIndexUnit.writerModuleKey),
-      ),
+      Layer.merge(fixture.layer.pipe(Layer.provide(deniedAccess.layer)), partyRegistryStaffWritersLive),
     );
     const runtime = yield* ActionRuntime.pipe(Effect.provideContext(context));
     const reads = yield* ReadRuntime.pipe(Effect.provideContext(context));

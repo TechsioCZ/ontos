@@ -8,7 +8,7 @@ import {
 import type { OperationalScope } from '@app/core-runtime';
 import { readAnswer } from '@app/core-runtime/sdk/read';
 import type { NoAccessQuestions, NoReadCalls, ReadRunContext } from '@app/core-runtime/sdk/read';
-import { Data, Effect, Option } from 'effect';
+import { Data, Effect } from 'effect';
 import type { AssortmentProductClassificationV1OperationRequest } from '@app/catalog-selection-contracts/assortment-product-classification-v1';
 import {
   GUEST_CLASSIFICATION_OBSERVE_FENCE,
@@ -18,7 +18,6 @@ import {
 import type { GuestProductClassificationRequest } from '@app/catalog-selection-contracts/guest-product-classification';
 import { guestProductClassificationForScope } from '../persistence/guest-product-classification.ts';
 import type { GuestProductClassificationBinding } from '../persistence/guest-product-classification.ts';
-import type { AssortmentProductClassificationV1Source } from '../persistence/assortment-product-classification-v1.ts';
 import { readAssortmentProductClassificationV1 } from './assortment-product-classification-v1.read.ts';
 
 const assortmentAppId = 'assortment';
@@ -31,12 +30,14 @@ const guestProductClassificationEntrypoint = defineTenantModuleEntrypoint({
   role: 'api',
 });
 
-/** Only Assortment, relaying the storefront client the Shell token names, with its seller. */
+/** Only Assortment, relaying the B2C storefront client the Shell token names, with its signed seller. */
 const admitsGuestClassification = (input: GuestProductClassificationRequest, scope: OperationalScope): boolean =>
   readVerifiedGatewayActor(scope)?.appId === assortmentAppId &&
   scope.authMethod === 'api_key' &&
   scope.legalEntityId !== undefined &&
-  scope.trustedStorefrontId === input.storefrontAppId;
+  scope.trustedStorefrontId !== undefined &&
+  scope.trustedStorefrontId === input.storefrontAppId &&
+  input.channel === 'B2C';
 
 const denied = () =>
   new ReadPermissionDenied({
@@ -46,23 +47,6 @@ const denied = () =>
 
 const belongsToTenant = (request: AssortmentProductClassificationV1OperationRequest, tenantId: string): boolean =>
   tenantId === (request.operation === 'OBSERVE' ? request.productRef : request.observation.productRef).tenantId;
-
-export const readGuestProductClassification = Effect.fn('GuestProductClassificationRead.read')(
-  function* readGuestProductClassification(
-    input: GuestProductClassificationRequest,
-    scope: OperationalScope,
-    source: AssortmentProductClassificationV1Source,
-  ) {
-    const { request } = input;
-    if (!admitsGuestClassification(input, scope) || request.operation === GUEST_CLASSIFICATION_OBSERVE_FENCE) {
-      return yield* denied();
-    }
-    if (!belongsToTenant(request, scope.tenantId)) {
-      return yield* denied();
-    }
-    return yield* readAssortmentProductClassificationV1({ request }, scope.tenantId, source);
-  },
-);
 
 class OwnerUnavailable extends Data.TaggedError('OwnerUnavailable') {}
 
@@ -74,11 +58,10 @@ export const runGuestProductClassification = Effect.fn('GuestProductClassificati
   >,
 ) {
   const { request } = input;
-  const fence = request.operation === GUEST_CLASSIFICATION_OBSERVE_FENCE;
-  if (!admitsGuestClassification(input, context.scope) || (fence && input.channel !== 'B2C')) {
+  if (!admitsGuestClassification(input, context.scope)) {
     return yield* denied();
   }
-  if (!fence) {
+  if (request.operation !== GUEST_CLASSIFICATION_OBSERVE_FENCE) {
     if (!belongsToTenant(request, context.scope.tenantId)) {
       return yield* denied();
     }
@@ -87,20 +70,23 @@ export const runGuestProductClassification = Effect.fn('GuestProductClassificati
     );
     return readAnswer(result, { resultCount: 1 });
   }
+  // The presented basis is a binding checked against the verified Tenant before any statement runs.
+  if (request.expectedBasis.tenantId !== context.scope.tenantId) {
+    return yield* denied();
+  }
   const result = yield* context
     .transaction((services) =>
-      services.fence().pipe(
-        Effect.flatMap(
-          Option.match({
-            onNone: () => Effect.fail(new OwnerUnavailable()),
-            onSome: (classificationBasis) =>
-              Effect.succeed({
-                classificationBasis,
-                operation: GUEST_CLASSIFICATION_OBSERVE_FENCE,
-                status: 'OBSERVED',
-              } as const),
-          }),
+      services.fence(request.expectedBasis).pipe(
+        Effect.map(
+          ({ classificationBasis, searchBasis }) =>
+            ({
+              classificationBasis,
+              operation: GUEST_CLASSIFICATION_OBSERVE_FENCE,
+              searchBasis,
+              status: 'OBSERVED',
+            }) as const,
         ),
+        Effect.catchTag('DiscoveryClassificationUnavailable', () => Effect.fail(new OwnerUnavailable())),
       ),
     )
     .pipe(

@@ -8,8 +8,11 @@ import {
 import { canonicalCoreSearchDecimal } from '@app/core-runtime/search/structured/contracts';
 import { Effect, Schema } from 'effect';
 
-import type { FacetAttributeDefinitionRefSchema, FacetUnitRefSchema } from '../../../shared/domain/facets.ts';
-import { facetValueKey } from '../../../shared/domain/facets.ts';
+import type {
+  FacetAttributeDefinitionRefSchema,
+  FacetUnitRefSchema,
+} from '@app/commerce-search-contracts/domain/facets';
+import { facetValueKey } from '@app/commerce-search-contracts/domain/facets';
 import { facetUnitOf } from '../../facets/model.ts';
 import { detectCodes } from '../codes.ts';
 import type { DiscoveryIntent } from '../request.ts';

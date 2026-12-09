@@ -11,8 +11,6 @@ import {
   makeActiveApplicationCompositionService,
 } from '@app/core-runtime';
 import type { ContextAccessService } from '@app/core-runtime';
-import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
-import type { CoreSearchStaffWritersService } from '@app/core-runtime/search/foundation/contracts';
 import { Context, DateTime, Effect, Layer, Option, Predicate, Schema } from 'effect';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { TestClock } from 'effect/testing';
@@ -49,14 +47,6 @@ const principalFor = (legalEntityId: string) =>
     principalId,
     tenantId,
   });
-
-/**
- * The scripted database refuses every owner statement, so no Tax Rule is ever created and the
- * governance service never runs the staff writer of its transaction.
- */
-const unreachedStaffWriters: CoreSearchStaffWritersService = {
-  forTransaction: () => Effect.die('The scripted database creates no Tax Rule; no staff entry is written'),
-};
 
 /** The retired legacy authority: the one access gate decides a protected Tax Action (O62). */
 const legacyContextAccess: ContextAccessService = {
@@ -216,7 +206,7 @@ const createTaxRule = (
         targetResourceType: 'commerce.tax.tax-rule',
       },
     })
-    .pipe(Effect.provideService(CoreSearchStaffWriters, unreachedStaffWriters), Effect.flip);
+    .pipe(Effect.flip);
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('TAX production runtime fixture', (suite) => {
   suite.effect('runs a TAX Action through the production runtime composition only with a seller-bound permission', () =>

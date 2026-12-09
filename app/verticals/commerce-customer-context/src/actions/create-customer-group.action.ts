@@ -27,7 +27,7 @@ import {
 import {
   customerGroupRecordedAt,
   requireCustomerGroupLegalEntityId,
-  customerGroupWriteServiceFactory,
+  customerGroupServiceFactory,
 } from './customer-group-action-support.ts';
 import { createCreateCustomerGroupCommerceCustomerContextCustomerGroupCreatedV1OutboxMessage as createCustomerGroupCreatedOutboxMessage } from './create-customer-group.commerce-customer-context-customer-group-created-v1.outbox-message.ts';
 
@@ -181,7 +181,7 @@ export const createCustomerGroupAction = defineAction(
     schemaVersion: '1',
   },
   handleCreateCustomerGroup,
-  customerGroupWriteServiceFactory,
+  customerGroupServiceFactory,
 );
 
 // <generated-outbox-message-exports>

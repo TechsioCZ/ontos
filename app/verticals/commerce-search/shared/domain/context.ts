@@ -7,7 +7,7 @@ import { CounterpartyRefSchema } from '@app/party-registry-contracts/resources/c
 import { CurrentStorefrontApplicationCurrentSchema } from '@app/storefront-registry-contracts/current-storefront-application';
 import { Match, Schema } from 'effect';
 
-import { CommerceSearchLanguageSchema } from './identity.ts';
+import { CommerceSearchLanguageSchema } from '@app/commerce-search-contracts/domain/identity';
 
 export const CommerceSearchCustomerClaimsSchema = Schema.Union([
   // Public Guest discovery does not require a Guest session or a purchasing profile.

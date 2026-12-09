@@ -356,7 +356,8 @@ const sameSeal = (left: GuestCoverageSeal, right: GuestCoverageSeal): boolean =>
   left.validFrom.epochMilliseconds === right.validFrom.epochMilliseconds &&
   left.validUntil.epochMilliseconds === right.validUntil.epochMilliseconds;
 
-const isDiscoveryRunner = (context: OutboxWorkerHandlerContext, tenantId: string): boolean =>
+/** The delivery is the seller-scoped runner worker's own verified delivery in this tenant. */
+export const isDiscoveryRunner = (context: OutboxWorkerHandlerContext, tenantId: string): boolean =>
   isVerifiedOutboxWorkerHandlerContext(context) &&
   context.consumerModuleKey === writerModuleKey &&
   context.producerModuleKey === discoveryProjectionWorker.producerModuleKey &&

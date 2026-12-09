@@ -18,13 +18,14 @@ import type { OwnerBinding, TransactionRequest } from './contract.ts';
  *    'read')` (`'write'` for `read_write`), which also requires READ COMMITTED; a failure is
  *    `TransactionAborted('composition_changed')`.
  * 3. `installOperationalScope(tx, scope)`, then `owner.seal`; its `close` runs when the body ends.
- * 4. Clock: `statement_timestamp()` of one statement issued now (a new helper next to
- *    `trustedTransactionTime` in `operations/transaction-time.ts`) is `TransactionFacts.operationAt`:
- *    after the fence wait, never earlier than it.
+ * 4. Clock: `statement_timestamp()` of one statement issued now (`trustedStatementTimeColumn` in
+ *    `operations/transaction-time.ts`) is `TransactionFacts.operationAt`: after the fence wait, never
+ *    earlier than it.
  * 5. Owner rule: `owner.decide(sealed, operationAt)`. `denied` fails `TransactionAborted('owner_denied')`,
  *    `unavailable` fails `'owner_unavailable'`. Decided in every transaction, before services exist.
- * 6. Services: `owner.build(sealed, scope, facts.compositionRevision)`. A failure is
- *    `TransactionAborted('database_unavailable')`.
+ * 6. Services: `owner.build(sealed, scope, facts.compositionRevision, opening)`, where `opening` is the
+ *    driver transaction, `operationAt` and a guard bound to the body's lifetime (`OwnerTransactionOpening`).
+ *    A failure is `TransactionAborted('database_unavailable')`.
  * 7. The body runs in a child scope; every fiber it forked is interrupted and awaited before the
  *    transaction settles, so no statement is in flight at COMMIT or ROLLBACK.
  * 8. The services and the scoped executor are revoked when the body ends: any later use dies

@@ -14,7 +14,6 @@ import {
 import type { Project } from '../../shared/domain/project.ts';
 import { makeProjectPersistenceService } from '../services/project-persistence.service.ts';
 import { requireActiveProject } from '../services/project-lifecycle-guard.service.ts';
-import { projectStaffIndexerForTransaction } from '../services/project-staff-index.service.ts';
 import type {
   ProjectLookup,
   ProjectPersistenceError,
@@ -106,20 +105,17 @@ export const updateProjectAction = defineAction(
     schemaVersion: '1',
   },
   handleUpdateProject,
-  Effect.fn('UpdateProject.services')(function* services(transaction, scope) {
+  (transaction, scope) => {
     // SAFETY: ScopedTransactionExecutor exposes the same bound Drizzle CRUD methods used by this service; RLS scope is installed by Core before the factory runs.
     const persistence = makeProjectPersistenceService(transaction, {
       operationId: scope.correlationId,
       tenantId: scope.tenantId,
     });
-    // The changed name and short text reach the Project's OntOS Search staff entry in this same business transaction.
-    const staffIndex = yield* projectStaffIndexerForTransaction(transaction, scope);
-    return {
+    return Effect.succeed({
       findForLifecycleGuard: persistence.findForLifecycleGuard,
-      update: (values: UpdateProjectValues) =>
-        persistence.update(values).pipe(Effect.tap((project) => staffIndex.index(project.projectId))),
-    };
-  }),
+      update: persistence.update,
+    });
+  },
 );
 
 // <generated-outbox-message-exports>

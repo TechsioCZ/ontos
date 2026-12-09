@@ -25,7 +25,7 @@ import type {
 } from '@app/core-runtime/search/structured/contracts';
 import { DateTime, Effect, Option, Ref, Result, Schema } from 'effect';
 
-import { DiscoveryCatalogProductRefSchema } from '../../../shared/domain/target-hint.ts';
+import { DiscoveryCatalogProductRefSchema } from '@app/commerce-search-contracts/domain/target-hint';
 import { sameIdentity } from '../release.ts';
 import type { QueryUnavailable } from '../outcome.ts';
 import type { DiscoveryReleaseEvidence, DiscoveryReleaseIdentity, VerifiedDiscoveryRelease } from '../release.ts';
