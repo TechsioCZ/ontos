@@ -19,6 +19,7 @@ import {
   NO_KNOWN_CORE_FACTS,
   settleWithCore,
 } from '../../src/api/message-history-core-delivery.ts';
+import { OUTBOX_WORKER_GENERATED_DEFAULTS } from '../../src/handoff/outbox-worker-defaults.ts';
 import {
   CORE_DELIVERY_DUE_SLACK,
   CORE_DELIVERY_RUNNING_LIMIT,
@@ -50,6 +51,7 @@ const NOON = DateTime.makeUnsafe('2026-11-19T12:00:00.000Z');
 const after = (seconds: number) => DateTime.addDuration(NOON, Duration.seconds(seconds));
 /** 12:04: a minute before the fixtures' next attempt is due, and within the lease of an attempt begun at 12:03. */
 const SOON = after(240);
+const justPast = (moment: DateTime.Utc) => DateTime.addDuration(moment, Duration.millis(1));
 /** 13:00: long past both, so a delivery that still has not moved is stuck in Core. */
 const LATE = after(3600);
 
@@ -157,7 +159,7 @@ describe('Core delivery facts in the message history (#1660, #1672)', () => {
             attention: 'NEEDS_REEVALUATION',
             capability: 'CORE_DELIVERY',
             nextStep: 'INSPECT_CORE_DELIVERY',
-            reasons: [`CORE_DELIVERY_${state}`, 'CORE_DELIVERY_STALLED'],
+            reasons: [`CORE_DELIVERY_${state}`, 'CORE_DELIVERY_POSSIBLY_STALLED'],
           });
         }
         // deferred to 14:00: Core will run it then, however long ago its message entered the Outbox
@@ -170,17 +172,18 @@ describe('Core delivery facts in the message history (#1660, #1672)', () => {
       }),
   );
 
-  it('stuck is judged per state: a due delivery after one minute of slack, a running one after its 30 s lease and that slack', () => {
-    // the generated defaults of the handoff workers: the longest backoff (60 s) and the lease (30 s)
-    expect(Duration.toMillis(CORE_DELIVERY_DUE_SLACK)).toBe(60_000);
-    expect(Duration.toMillis(CORE_DELIVERY_RUNNING_LIMIT)).toBe(90_000);
-    const justPast = (seconds: number) => DateTime.addDuration(after(seconds), Duration.millis(1));
-    // due at 12:05
-    expect(isStuckCoreDelivery(fact('WAITING'), after(360))).toBe(false);
-    expect(isStuckCoreDelivery(fact('WAITING'), justPast(360))).toBe(true);
-    // begun at 12:03
-    expect(isStuckCoreDelivery(fact('IN_PROGRESS'), after(270))).toBe(false);
-    expect(isStuckCoreDelivery(fact('IN_PROGRESS'), justPast(270))).toBe(true);
+  it('stuck is judged per state from Core own redelivery policy, with no number of this module: it is only possibly stalled', () => {
+    const { leaseDurationMs, retryPolicy } = OUTBOX_WORKER_GENERATED_DEFAULTS;
+    expect(Duration.toMillis(CORE_DELIVERY_DUE_SLACK)).toBe(retryPolicy.maxBackoffMs);
+    expect(Duration.toMillis(CORE_DELIVERY_RUNNING_LIMIT)).toBe(leaseDurationMs + retryPolicy.maxBackoffMs);
+    // due at 12:05, possibly stalled once Core's longest redelivery wait has passed
+    const dueLimit = DateTime.addDuration(after(300), CORE_DELIVERY_DUE_SLACK);
+    expect(isStuckCoreDelivery(fact('WAITING'), dueLimit)).toBe(false);
+    expect(isStuckCoreDelivery(fact('WAITING'), justPast(dueLimit))).toBe(true);
+    // begun at 12:03, once its lease and that wait have passed
+    const runningLimit = DateTime.addDuration(after(180), CORE_DELIVERY_RUNNING_LIMIT);
+    expect(isStuckCoreDelivery(fact('IN_PROGRESS'), runningLimit)).toBe(false);
+    expect(isStuckCoreDelivery(fact('IN_PROGRESS'), justPast(runningLimit))).toBe(true);
     // deferred: never while its next attempt is ahead
     expect(isStuckCoreDelivery(fact('DEFERRED', { dueSecond: 86_400 }), LATE)).toBe(false);
     for (const state of ['DEAD', 'RELEASED'] as const) {

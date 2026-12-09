@@ -97,8 +97,8 @@ export type ResponsibleCapability = typeof ResponsibleCapabilitySchema.Type;
  * - REPAIR_PROVIDER_CONFIGURATION: no request was possible; repair the configuration, which by itself sends nothing. When Core's
  *   delivery of the message is dead meanwhile, the headline also says `CORE_DELIVERY_DEAD`, and it needs its own redrive;
  * - INSPECT_CORE_DELIVERY: no evaluation is recorded and Core's delivery state could not be read with the message, or Core's
- *   delivery of it has not moved when Core's own policy says it should have (`CORE_DELIVERY_STALLED`: due, or past its lease,
- *   for more than a minute): Core's owner looks at why;
+ *   delivery of it has not moved when Core's own policy says it should have (`CORE_DELIVERY_POSSIBLY_STALLED`: due, or past its lease,
+ *   for longer than Core's own redelivery wait): Core's owner looks at why;
  * - AWAIT_CORE_DELIVERY: no evaluation is recorded yet and Core's delivery of the message waits, is deferred or runs;
  * - REDRIVE_CORE_DELIVERY: Core's delivery of the message is dead; an operator redrives it (`coreDeliveries` names the Outbox
  *   message and worker). A redrive asks for the evaluation again and can never send a message twice.
@@ -243,7 +243,7 @@ export const MessageHistoryTemplateSchema = Schema.Struct({
 export const MessageHistoryHeadlineSchema = Schema.Struct({
   /**
    * As the source outcome feed derives it, except that a message still IN_PROGRESS whose Core delivery is dead, released or
-   * stalled (`CORE_DELIVERY_STALLED`) is NEEDS_REEVALUATION here (#1660, #1672): nothing evaluates it by itself any more. The
+   * possibly stalled (`CORE_DELIVERY_POSSIBLY_STALLED`) is NEEDS_REEVALUATION here (#1660, #1672): nothing evaluates it by itself any more. The
    * backlog filter uses the same value, judged when the page is read.
    */
   attention: MessageAttentionSchema,
@@ -258,7 +258,7 @@ export const MessageHistoryHeadlineSchema = Schema.Struct({
    * (a provider drop is `DROPPED_BY_PROVIDER`, whatever the provider's own subtype said, AD-5), in the order they were
    * recorded. `HANDOFF_NOT_EVALUATED` means no evaluation is
    * recorded at all; `CORE_DELIVERY_<STATE>` replaces it when Core's delivery of the message waits, is deferred, runs, died
-   * or was released, followed by `CORE_DELIVERY_STALLED` when it has not moved when Core's own policy says it should have, and
+   * or was released, followed by `CORE_DELIVERY_POSSIBLY_STALLED` when it has not moved when Core's own policy says it should have, and
    * `CORE_DELIVERY_DEAD` follows another reason when Core's delivery died meanwhile.
    */
   reasonCodes: Schema.Array(ClosedCodeSchema),

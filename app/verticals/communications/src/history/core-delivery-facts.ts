@@ -22,7 +22,7 @@ import { OUTBOX_WORKER_DUE_SLACK_MS, OUTBOX_WORKER_RUNNING_LIMIT_MS } from '../h
  *
  * A message still IN_PROGRESS whose delivery is stuck in Core needs attention: its `attention` becomes NEEDS_REEVALUATION
  * (stopped without an evaluation: something must evaluate it again), so the backlog filter lists it. Stuck is a delivery that
- * died, that an operator released, or that has not moved when Core's own policy says it should have (`isStalledCoreDelivery`).
+ * died, that an operator released, or that has possibly stalled: it has not moved when Core's own policy says it should have (`isStalledCoreDelivery`).
  * Only the history says so: the source outcome feed reads no Core state and keeps its attention, because a source owner
  * neither redrives nor releases a Core delivery.
  */
@@ -64,12 +64,13 @@ const stepOf = {
 >;
 
 export const coreDeliveryReasonOf = (state: OutboxDeliveryState) => `CORE_DELIVERY_${state}`;
-const STALLED_REASON = 'CORE_DELIVERY_STALLED';
+/** A claim of possibility only: the history cannot read the worker host's poll interval, so it never says a delivery IS stalled. */
+const STALLED_REASON = 'CORE_DELIVERY_POSSIBLY_STALLED';
 const STUCK_ATTENTION = 'NEEDS_REEVALUATION';
 
-/** How long a due delivery may wait for the Outbox runner before it is stalled (`OUTBOX_WORKER_DUE_SLACK_MS`). */
+/** How long a due delivery may wait for the Outbox runner before it is possibly stalled (`OUTBOX_WORKER_DUE_SLACK_MS`: Core's own longest redelivery wait). */
 export const CORE_DELIVERY_DUE_SLACK = Duration.millis(OUTBOX_WORKER_DUE_SLACK_MS);
-/** How long one running attempt may hold its delivery before it is stalled: its lease, then the same slack. */
+/** How long one running attempt may hold its delivery before it is possibly stalled: its lease, then the same slack. */
 export const CORE_DELIVERY_RUNNING_LIMIT = Duration.millis(OUTBOX_WORKER_RUNNING_LIMIT_MS);
 
 const FINAL_STATES: ReadonlySet<OutboxDeliveryState> = new Set(['DEAD', 'RELEASED']);
@@ -81,7 +82,10 @@ const isLaterThan = (now: DateTime.Utc, since: DateTime.Utc, bound: Duration.Dur
 
 /**
  * Unfinished, but not moved when Core's own policy says it should have been, judged per state from what Core publishes and
- * never from when the message entered the Outbox, which a redrive does not change:
+ * never from when the message entered the Outbox, which a redrive does not change. It is a POSSIBLE stall, not a finding: the
+ * bounds are Core's own redelivery policy (`OUTBOX_WORKER_GENERATED_DEFAULTS`, no number of this module), and the worker
+ * host's poll interval is not part of Core's answer, so a host that polls less often shows a delivery that merely waits for
+ * its next poll as possibly stalled:
  *
  * - WAITING (or DEFERRED whose time Core has not yet seen pass): its `nextAttemptAt` passed more than the slack ago, and the
  *   runner still has not taken it. A deferred delivery whose `nextAttemptAt` is still ahead is never stalled.
@@ -172,7 +176,7 @@ export const withCoreDeliveries = (
   const reason = coreDeliveryReasonOf(worst.state);
   if (headline.permittedNextStep === 'INSPECT_CORE_DELIVERY') {
     const known = headline.reasonCodes.filter((code) => code !== HANDOFF_NOT_EVALUATED);
-    // an unfinished delivery past Core's own retries is not waited for: Core's owner inspects why it does not run
+    // an unfinished delivery possibly past Core's own retries is not waited for: Core's owner inspects why it does not run
     const isStalled = isStalledCoreDelivery(worst, now);
     return {
       ...item,
