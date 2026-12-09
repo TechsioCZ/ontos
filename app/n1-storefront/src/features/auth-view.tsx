@@ -3,6 +3,7 @@
 import NextLink from "next/link";
 import { Button } from "@techsio/ui-kit/atoms/button";
 import { Link as KitLink } from "@techsio/ui-kit/atoms/link";
+import { LinkButton } from "@techsio/ui-kit/atoms/link-button";
 import { Link } from "@/features/plain-link";
 import { StatusText } from "@techsio/ui-kit/atoms/status-text";
 import { FormCheckbox } from "@techsio/ui-kit/molecules/form-checkbox";
@@ -40,10 +41,13 @@ import {
   portalVerificationOutcome,
 } from "@/ontos/portal-model";
 import { subscribePortalSessionRefresh } from "./portal-session-events";
+import { createAccountReads } from "./account-reads";
+import { sameCheckoutCustomer } from "./checkout-session-observation";
 import { makeAuthBlurValidation } from "./auth-blur-validation";
 import type { AuthBlurResult } from "./auth-blur-validation";
 
 type AuthMode = "login" | "register";
+const registrationProgress = "registration-progress";
 const fieldNames = [
   "firstName",
   "lastName",
@@ -103,9 +107,30 @@ const passwordSuccessText = (
   return null;
 };
 
+const authFormLinks = (mode: AuthMode, d: Dictionary, locale: string, onNavigate: () => void) =>
+  mode === "login" ? (
+    <div className="flex justify-between gap-1">
+      <KitLink as={NextLink} href={`/${locale}/zapomenute-heslo`} onClick={onNavigate} size="sm">
+        {d.auth.forgotPassword}
+      </KitLink>
+      <KitLink as={NextLink} href={`/${locale}/registrace`} onClick={onNavigate} size="sm">
+        {d.auth.register}
+      </KitLink>
+    </div>
+  ) : (
+    <div className="flex flex-wrap justify-center gap-1 text-sm">
+      <span className="text-fg-secondary">{d.auth.haveAccount}</span>
+      <KitLink as={NextLink} href={`/${locale}/prihlaseni`} onClick={onNavigate} size="sm">
+        {d.auth.signInInvitation}
+      </KitLink>
+    </div>
+  );
+
 /** Form composition only: field values remain in native controls, never in React or persistent storage. */
 const AuthForm = ({
   dictionary: d,
+  feedback,
+  leadingFeedback,
   locale,
   mode,
   onEdit,
@@ -116,10 +141,12 @@ const AuthForm = ({
   submitting,
 }: {
   dictionary: Dictionary;
+  feedback: ReactNode;
+  leadingFeedback: boolean;
   locale: string;
   mode: AuthMode;
   onEdit: () => void;
-  onNavigate?: (() => void) | undefined;
+  onNavigate: () => void;
   onSubmit: (fields: FormData) => void;
   passwordError: string | undefined;
   pending: boolean;
@@ -304,6 +331,7 @@ const AuthForm = ({
       }}
       ref={form}
     >
+      {leadingFeedback && feedback}
       {mode === "register" && (
         <div className="grid min-w-0 grid-cols-2 gap-1">
           <div className="min-w-0">{input("firstName")}</div>
@@ -363,44 +391,14 @@ const AuthForm = ({
           }[mode]
         }
       </Button>
-      {mode === "login" ? (
-        <div className="flex justify-between gap-1">
-          <KitLink
-            as={NextLink}
-            href={`/${locale}/zapomenute-heslo`}
-            onClick={() => onNavigate?.()}
-            size="sm"
-          >
-            {d.auth.forgotPassword}
-          </KitLink>
-          <KitLink
-            as={NextLink}
-            href={`/${locale}/registrace`}
-            onClick={() => onNavigate?.()}
-            size="sm"
-          >
-            {d.auth.register}
-          </KitLink>
-        </div>
-      ) : (
-        <div className="flex flex-wrap justify-center gap-1 text-sm">
-          <span className="text-fg-secondary">{d.auth.haveAccount}</span>
-          <KitLink
-            as={NextLink}
-            href={`/${locale}/prihlaseni`}
-            onClick={() => onNavigate?.()}
-            size="sm"
-          >
-            {d.auth.signInInvitation}
-          </KitLink>
-        </div>
-      )}
+      {!leadingFeedback && feedback}
+      {authFormLinks(mode, d, locale, onNavigate)}
       <noscript>{d.auth.javascriptRequired}</noscript>
     </form>
   );
 };
 
-const outcomeText = (outcome: PortalOutcome, d: Dictionary) => {
+const outcomeText = (outcome: PortalOutcome, d: Dictionary, mode: AuthMode) => {
   const messages = {
     admitted: d.auth.admitted,
     anonymous: "",
@@ -414,12 +412,12 @@ const outcomeText = (outcome: PortalOutcome, d: Dictionary) => {
     "mfa-authentication-required": d.auth.mfa.authenticationRequired,
     "mfa-expired": d.auth.mfa.expired,
     "rate-limited": d.auth.rateLimited,
-    refused: d.auth.refused,
-    "registration-progress":
-      outcome.state === "registration-progress" ? d.auth.enrollment[outcome.phase] : "",
+    refused: mode === "register" ? d.auth.registrationRefused : d.auth.refused,
+    [registrationProgress]:
+      outcome.state === registrationProgress ? d.auth.enrollment[outcome.phase] : "",
     "session-limit": d.auth.sessionLimit,
     unavailable: d.auth.unavailable,
-    unconfirmed: d.auth.unconfirmed,
+    unconfirmed: mode === "register" ? d.auth.registrationUnconfirmed : d.auth.unconfirmed,
     "verification-required": d.auth.verificationRequired,
   } satisfies Record<PortalOutcome["state"], string>;
   return messages[outcome.state];
@@ -429,6 +427,7 @@ const outcomeText = (outcome: PortalOutcome, d: Dictionary) => {
 const PortalSessionContext = createContext<ReturnType<typeof usePortalSession> | null>(null);
 const usePortalSession = (enabled = true) => {
   const [outcome, setOutcome] = useState<PortalOutcome>({ state: "anonymous" });
+  const [accountReads, setAccountReads] = useState(createAccountReads);
   const [pendingOperation, setPendingOperation] = useState<"read" | "action" | null>(null);
   const pending = pendingOperation !== null;
   const [loaded, setLoaded] = useState(false);
@@ -436,7 +435,20 @@ const usePortalSession = (enabled = true) => {
   const activeIsRefresh = useRef(false);
   const activeIsMfa = useRef(false);
   const currentOutcome = useRef(outcome);
+  const resetAccountReads = () => {
+    accountReads.clear();
+    setAccountReads(createAccountReads());
+  };
   const publishOutcome = (value: PortalOutcome) => {
+    const previous = currentOutcome.current;
+    if (
+      previous.state === "admitted" &&
+      (value.state !== "admitted" ||
+        previous.email !== value.email ||
+        !sameCheckoutCustomer(previous, value))
+    ) {
+      resetAccountReads();
+    }
     currentOutcome.current = value;
     setOutcome(value);
   };
@@ -452,6 +464,9 @@ const usePortalSession = (enabled = true) => {
       (expected !== undefined && currentOutcome.current !== expected)
     ) {
       return;
+    }
+    if (!isRefresh && currentOutcome.current.state === "admitted") {
+      resetAccountReads();
     }
     setPendingOperation(isRefresh ? "read" : "action");
     activeIsRefresh.current = isRefresh;
@@ -524,7 +539,7 @@ const usePortalSession = (enabled = true) => {
   }, [enabled]);
   const edit = () => {
     const { current } = currentOutcome;
-    if (current.state === "credentials") {
+    if (current.state === "credentials" || current.state === "refused") {
       publishOutcome({ state: "anonymous" });
     } else if (
       current.state === "mfa" &&
@@ -534,6 +549,7 @@ const usePortalSession = (enabled = true) => {
     }
   };
   return {
+    accountReads,
     edit,
     loaded,
     outcome,
@@ -560,7 +576,7 @@ export const usePortalAuth = ({
   const shared = useContext(PortalSessionContext);
   const local = usePortalSession(shared === null);
   const session = shared ?? local;
-  const { edit, loaded, pending, refresh, run, submitting } = session;
+  const { accountReads, edit, loaded, pending, refresh, run, submitting } = session;
   const outcome =
     session.outcome.state === "anonymous"
       ? portalVerificationOutcome(verification)
@@ -590,7 +606,7 @@ export const usePortalAuth = ({
       ),
     );
   };
-  return { edit, loaded, outcome, pending, refresh, run, submit, submitting };
+  return { accountReads, edit, loaded, outcome, pending, refresh, run, submit, submitting };
 };
 
 const mfaCodeError = (outcome: PortalOutcome, d: Dictionary) =>
@@ -598,11 +614,15 @@ const mfaCodeError = (outcome: PortalOutcome, d: Dictionary) =>
     ? d.auth.mfa[outcome.feedback]
     : undefined;
 
+const isEmailVerificationFeedback = (outcome: PortalOutcome, verification?: string) =>
+  outcome.state === "email-verified" || (verification === "invalid" && outcome.state === "invalid");
+
 const authFeedbackText = (
   outcome: PortalOutcome,
   d: Dictionary,
   mode: AuthMode,
   codeFieldVisible: boolean,
+  verification?: string,
 ) => {
   if (
     outcome.state === "anonymous" ||
@@ -611,7 +631,56 @@ const authFeedbackText = (
   ) {
     return "";
   }
-  return outcomeText(outcome, d);
+  if (verification !== undefined && outcome.state === "unconfirmed") {
+    return verification === "verified"
+      ? d.auth.emailVerifiedAccountUnconfirmed
+      : d.auth.emailVerificationUnconfirmed;
+  }
+  if (verification === "invalid" && outcome.state === "invalid") {
+    return d.auth.emailVerificationInvalid;
+  }
+  return outcomeText(outcome, d, mode);
+};
+
+const AuthFeedback = ({
+  codeFieldVisible,
+  dictionary: d,
+  mode,
+  outcome,
+  verification,
+}: {
+  codeFieldVisible: boolean;
+  dictionary: Dictionary;
+  mode: AuthMode;
+  outcome: PortalOutcome;
+  verification?: string | undefined;
+}) => {
+  const verifiedAndAdmitted = verification === "verified" && outcome.state === "admitted";
+  const text = verifiedAndAdmitted
+    ? d.auth.emailVerifiedAdmitted
+    : authFeedbackText(outcome, d, mode, codeFieldVisible, verification);
+  if (text === "") {
+    return null;
+  }
+  const error = ["invalid", "refused", "session-limit", "unavailable"].includes(outcome.state);
+  const success = verifiedAndAdmitted || outcome.state === "email-verified";
+  let status: "default" | "error" | "success" = "default";
+  if (error) {
+    status = "error";
+  } else if (success) {
+    status = "success";
+  }
+  return (
+    <StatusText
+      aria-atomic={true}
+      aria-live={error ? undefined : "polite"}
+      showIcon={error || success}
+      size="md"
+      status={status}
+    >
+      {text}
+    </StatusText>
+  );
 };
 
 /** Shared presentation for page and header; only owner admission shows a customer. */
@@ -621,15 +690,19 @@ export const AuthContent = ({
   locale,
   mode,
   onNavigate,
+  verification,
 }: {
-  controller: ReturnType<typeof usePortalAuth>;
+  controller: Omit<ReturnType<typeof usePortalAuth>, "accountReads">;
   dictionary: Dictionary;
   locale: string;
   mode: AuthMode;
   onNavigate?: (() => void) | undefined;
+  verification?: string | undefined;
 }) => {
   const { edit, outcome, pending, run, submit, submitting } = controller;
-  const feedbackError = ["refused", "session-limit", "unavailable"].includes(outcome.state);
+  const enrollmentNeedsSupport =
+    outcome.state === registrationProgress &&
+    ["FAILED", "RECONCILIATION_REQUIRED", "TERMINATED"].includes(outcome.phase);
   const toaster = useToast();
   const codeError = mfaCodeError(outcome, d);
   const mfaId = useId();
@@ -640,7 +713,6 @@ export const AuthContent = ({
   } | null>(null);
   const selectedMethod =
     outcome.state === "mfa" && selection?.methods === outcome.methods ? selection.method : null;
-  const feedbackText = authFeedbackText(outcome, d, mode, selectedMethod !== null);
   const verifyMfa = (fields: FormData) => {
     if (outcome.state !== "mfa" || selectedMethod === null) {
       return;
@@ -683,23 +755,21 @@ export const AuthContent = ({
     "admitted",
     "unconfirmed",
     "mfa",
-    "registration-progress",
+    registrationProgress,
     "verification-required",
   ].includes(outcome.state);
+  const feedback = (
+    <AuthFeedback
+      codeFieldVisible={selectedMethod !== null}
+      dictionary={d}
+      mode={mode}
+      outcome={outcome}
+      verification={verification}
+    />
+  );
   return (
     <>
-      {feedbackText !== "" && (
-        <StatusText
-          aria-atomic={true}
-          aria-live={feedbackError ? undefined : "polite"}
-          className="mb-2"
-          showIcon={false}
-          size="md"
-          status={feedbackError ? "error" : "default"}
-        >
-          {feedbackText}
-        </StatusText>
-      )}
+      {terminal && <div className="not-empty:mb-2">{feedback}</div>}
       {outcome.state === "mfa" && (
         <div className="flex flex-col gap-1">
           <fieldset className="flex flex-wrap gap-1">
@@ -775,32 +845,48 @@ export const AuthContent = ({
           )}
         </div>
       )}
-      {outcome.state === "admitted" && (
-        <div className="mb-4 space-y-2">
-          <p>{outcome.name}</p>
-          <p className="wrap-break-word">{outcome.email}</p>
-          <Link as={NextLink} href={`/${locale}/ucet`} onClick={() => onNavigate?.()}>
-            {d.accountPage.heading}
-          </Link>
-          <Button
+      {outcome.state === "admitted" &&
+        (verification === "verified" ? (
+          <LinkButton
             appearance="solid"
-            disabled={pending}
-            onClick={() => run(logoutPortal())}
-            severity="secondary"
-            size="sm"
-            type="button"
+            as={NextLink}
+            href={`/${locale}/ucet`}
+            severity="primary"
+            size="md"
           >
-            {d.auth.signOut}
-          </Button>
-        </div>
-      )}
+            {d.accountPage.heading}
+          </LinkButton>
+        ) : (
+          <div className="mb-4 space-y-2">
+            <p>{outcome.name}</p>
+            <p className="wrap-break-word">{outcome.email}</p>
+            <Link as={NextLink} href={`/${locale}/ucet`} onClick={() => onNavigate?.()}>
+              {d.accountPage.heading}
+            </Link>
+            <Button
+              appearance="solid"
+              disabled={pending}
+              onClick={() => run(logoutPortal())}
+              severity="secondary"
+              size="sm"
+              type="button"
+            >
+              {d.auth.signOut}
+            </Button>
+          </div>
+        ))}
       {!terminal && (
         <AuthForm
           dictionary={d}
+          feedback={feedback}
+          leadingFeedback={isEmailVerificationFeedback(outcome, verification)}
           locale={locale}
           mode={mode}
           onEdit={edit}
-          onNavigate={onNavigate}
+          onNavigate={() => {
+            edit();
+            onNavigate?.();
+          }}
           onSubmit={submit}
           passwordError={outcome.state === "credentials" ? d.auth.credentials : undefined}
           pending={pending}
@@ -831,6 +917,11 @@ export const AuthContent = ({
           >
             {pending ? d.auth.checking : d.auth.checkSession}
           </Button>
+          {enrollmentNeedsSupport && (
+            <KitLink as={NextLink} href={`/${locale}/kontakty`} onClick={() => onNavigate?.()}>
+              {d.contacts}
+            </KitLink>
+          )}
         </div>
       )}
     </>
@@ -858,9 +949,19 @@ export const AuthView = ({
           : "w-full pt-7 pb-6 md:min-h-n1-auth-login"
       }
     >
-      <div className="mx-auto w-full max-w-n1-auth">
-        <h1 className="sr-only">{mode === "register" ? d.auth.register : d.auth.signIn}</h1>
-        <AuthContent controller={controller} dictionary={d} locale={locale} mode={mode} />
+      <div className="mx-auto w-full max-w-n1-auth px-4 md:px-0">
+        {verification === undefined ? (
+          <h1 className="sr-only">{mode === "register" ? d.auth.register : d.auth.signIn}</h1>
+        ) : (
+          <h1 className="mb-2 text-xl font-semibold">{d.auth.verificationHeading}</h1>
+        )}
+        <AuthContent
+          controller={controller}
+          dictionary={d}
+          locale={locale}
+          mode={mode}
+          verification={verification}
+        />
       </div>
     </section>
   );

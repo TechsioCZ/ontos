@@ -30,7 +30,10 @@ const CustomerProfileReadySchema = Schema.Struct({
   state: Schema.Literal("ready"),
 });
 export const CustomerProfileReadSchema = Schema.Union([
-  CustomerProfileReadySchema,
+  CustomerProfileReadySchema.mapFields((fields) => ({
+    ...fields,
+    viewerEmail: Schema.optionalKey(Schema.String),
+  })),
   Schema.Struct({ state: Schema.Literal("anonymous") }),
 ]);
 export type CustomerProfileRead = typeof CustomerProfileReadSchema.Type;

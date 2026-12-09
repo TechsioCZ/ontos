@@ -30,14 +30,9 @@ interface ShellProps {
 /** N1 composition of existing kit components; no backend or primitive implementation lives here. */
 export const StorefrontShell = ({ categories, children, dictionary: d, locale }: ShellProps) => {
   const pathname = usePathname();
-  const compactContent = [
-    "prihlaseni",
-    "registrace",
-    "kosik",
-    "pokladna",
-    "doprava",
-    "platba",
-  ].includes(pathname.split("/")[2] ?? "");
+  const content = pathname.split("/")[2] ?? "";
+  const inlineAuth = content === "prihlaseni" || content === "registrace";
+  const compactContent = inlineAuth || ["kosik", "pokladna", "doprava", "platba"].includes(content);
   const [headerPanel, setHeaderPanel] = useState<HeaderPanel>(null);
   const headerRef = useRef<HTMLElement>(null);
   const mobileMenuOpen = headerPanel === "navigation";
@@ -162,6 +157,7 @@ export const StorefrontShell = ({ categories, children, dictionary: d, locale }:
             <Header.ActionItem className="flex items-center">
               <MiniLogin
                 dictionary={d}
+                inlineAuth={inlineAuth}
                 locale={locale}
                 onOpenChange={(open) =>
                   setHeaderPanel((previous) => changeHeaderPanel(previous, "login", open))

@@ -17,8 +17,7 @@ import type { Dictionary } from "@/i18n";
 import type { CartQuote } from "@/ontos/cart-quote";
 import { publicImage } from "@/ontos/catalog-model";
 import { useCart } from "./cart-provider";
-import { CartQuoteFeedback } from "./cart-quote-feedback";
-import { verifiedCartQuote } from "./cart-quote-state";
+import { displayedCartQuote } from "./cart-quote-state";
 import {
   cartLineKey,
   cartQuantityMaximum,
@@ -72,6 +71,7 @@ const CartRow = ({
   locale,
   onDraft,
   onRemove,
+  priceConfirmed,
 }: {
   dictionary: Dictionary;
   draft: QuantityDraft | undefined;
@@ -80,6 +80,7 @@ const CartRow = ({
   locale: string;
   onDraft: (draft: QuantityDraft) => void;
   onRemove: () => void;
+  priceConfirmed: boolean;
 }) => {
   const cart = useCart();
   const [saveError, setSaveError] = useState(false);
@@ -121,15 +122,18 @@ const CartRow = ({
             </Link>
           </LineItem.Title>
           <LineItem.Price>
-            <PriceBlock
-              amountLabel={money(entry.expectedUnitPriceMinor, locale, cart?.scope?.currency)}
-              state="known"
-            />
+            {priceConfirmed ? (
+              <PriceBlock
+                amountLabel={money(entry.expectedUnitPriceMinor, locale, cart?.scope?.currency)}
+                state="known"
+              />
+            ) : (
+              <span className="text-sm text-fg-secondary">{d.shopping.priceUnconfirmed}</span>
+            )}
           </LineItem.Price>
         </LineItem.Heading>
         <LineItem.Options>
-          {entry.variantName}
-          {entry.sku ? ` · ${entry.sku}` : ""}
+          {[entry.variantName, entry.sku].filter(Boolean).join(" · ")}
         </LineItem.Options>
         <LineItem.Controls>
           <LineItem.Quantity readOnlyLabel={`${entry.quantity} ${entry.unit}`}>
@@ -275,21 +279,10 @@ const CartContent = ({
       </>
     );
   }
-  const verified = verifiedCartQuote(quote, invalid);
+  const displayed = displayedCartQuote(quote, invalid || mutationError);
   return (
     <>
-      <CartQuoteFeedback dictionary={d} invalid={invalid} quote={quote} />
-      {mutationError && <p role="alert">{d.shopping.addFailed}</p>}
-      {quote.state === "scope-mismatch" && (
-        <Button
-          appearance="outline"
-          onClick={() => router.refresh()}
-          severity="secondary"
-          size="md"
-        >
-          {d.contact.retry}
-        </Button>
-      )}
+      {mutationError && <StatusText status="error">{d.shopping.addFailed}</StatusText>}
       <div className="grid min-w-0 gap-8 md:grid-cols-2">
         <div className="flex min-w-0 flex-col gap-4">
           {cart.entries.map((entry) => (
@@ -306,16 +299,18 @@ const CartContent = ({
               locale={locale}
               onDraft={(value) => onDraft(entry, value)}
               onRemove={() => onRemove(entry)}
+              priceConfirmed={displayed !== null}
             />
           ))}
         </div>
         <CartSummary
           currency={cart.scope.currency}
           dictionary={d}
-          invalid={invalid}
+          displayed={displayed}
+          invalid={invalid || mutationError}
           locale={locale}
+          onRefreshMarket={() => router.refresh()}
           quote={quote}
-          verified={verified}
         />
       </div>
     </>

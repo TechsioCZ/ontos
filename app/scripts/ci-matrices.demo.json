@@ -13,6 +13,7 @@
       "paths": [
         ".github/workflows/zerops-*.yml",
         "ops/zerops-stable/**",
+        "ops/zerops-dev/**",
         ".github/actions/deliver-stage/**",
         "app/docs/architecture/MERGING.md",
         "app/scripts/zerops/app-boot-stages.sh",

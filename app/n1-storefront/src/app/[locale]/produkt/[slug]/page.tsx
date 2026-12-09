@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
+import { Suspense } from "react";
 import { Schema } from "effect";
 import { getDictionary } from "@/i18n";
 import { getCatalog } from "@/ontos/catalog";
@@ -7,6 +8,57 @@ import { categoryTrail } from "@/ontos/catalog-navigation";
 import { ProductView } from "@/features/product-view";
 import { CatalogState } from "@/features/catalog-state";
 import { CatalogView } from "@/features/catalog-view";
+
+const renderRelatedProducts = async (
+  locale: string,
+  product: { id: string; relatedProductIds: readonly string[] },
+  categorySlug: string | undefined,
+) => {
+  const productIds = product.relatedProductIds.slice(0, 24);
+  if (productIds.length === 0 && categorySlug === undefined) {
+    return null;
+  }
+  const related = await getCatalog(
+    locale,
+    JSON.stringify(productIds.length > 0 ? { productIds } : { categorySlug, page: 1 }),
+  );
+  const d = getDictionary(locale);
+  const catalog =
+    related.state === "ready"
+      ? {
+          ...related.catalog,
+          categories: [],
+          details: [],
+          products: related.catalog.products
+            .filter((item) => item.id !== product.id)
+            .slice(0, productIds.length > 0 ? 24 : 4),
+        }
+      : null;
+  return (
+    <section
+      aria-labelledby="product-related-heading"
+      className="mx-auto mb-4 mt-4 flex max-w-n1-product-content flex-col gap-8 px-4 md:mt-0 md:gap-0"
+    >
+      <h2
+        className="text-xl font-semibold leading-9 md:text-n1-product-section md:font-bold md:leading-7 md:uppercase"
+        id="product-related-heading"
+      >
+        {d.relatedProducts}
+      </h2>
+      {catalog === null ? (
+        <p className="text-md leading-6 text-fg-secondary">{d.categoryLoadFailed}</p>
+      ) : (
+        <CatalogView
+          catalog={catalog}
+          dictionary={d}
+          locale={locale}
+          presentation="related"
+          title={d.relatedProducts}
+        />
+      )}
+    </section>
+  );
+};
 
 export const generateMetadata = async ({
   params,
@@ -72,30 +124,6 @@ const ProductPage = async ({
   const category = categories.find((item) => item.id === product.categoryId);
   // The browser gets only the breadcrumb trail, not the whole category tree.
   const trail = category === undefined ? [] : categoryTrail(categories, category.slug);
-  let related: Awaited<ReturnType<typeof getCatalog>> | undefined;
-  if (product.relatedProductIds.length > 0) {
-    related = await getCatalog(
-      locale,
-      JSON.stringify({ productIds: product.relatedProductIds.slice(0, 24) }),
-    );
-  } else if (category !== undefined) {
-    related = await getCatalog(locale, JSON.stringify({ categorySlug: category.slug }));
-  }
-  const relatedLimit = product.relatedProductIds.length > 0 ? 24 : 4;
-  const relatedCatalog =
-    related?.state === "ready"
-      ? {
-          ...related,
-          catalog: {
-            ...related.catalog,
-            categories: [],
-            details: [],
-            products: related.catalog.products
-              .filter((item) => item.id !== product.id)
-              .slice(0, relatedLimit),
-          },
-        }
-      : related;
   return (
     <>
       <ProductView
@@ -106,30 +134,7 @@ const ProductPage = async ({
         product={product}
         {...(variantId === undefined ? {} : { variantId })}
       />
-      {relatedCatalog !== undefined && (
-        <section
-          aria-labelledby="product-related-heading"
-          className="mx-auto mb-4 mt-4 flex max-w-n1-product-content flex-col gap-8 px-4 md:mt-0 md:gap-0"
-        >
-          <h2
-            className="text-xl font-semibold leading-9 md:text-n1-product-section md:font-bold md:leading-7 md:uppercase"
-            id="product-related-heading"
-          >
-            {d.relatedProducts}
-          </h2>
-          {relatedCatalog.state === "ready" ? (
-            <CatalogView
-              catalog={relatedCatalog.catalog}
-              dictionary={d}
-              locale={locale}
-              presentation="related"
-              title={d.relatedProducts}
-            />
-          ) : (
-            <p className="text-md leading-6 text-fg-secondary">{d.categoryLoadFailed}</p>
-          )}
-        </section>
-      )}
+      <Suspense fallback={null}>{renderRelatedProducts(locale, product, category?.slug)}</Suspense>
     </>
   );
 };

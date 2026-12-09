@@ -267,7 +267,7 @@ describe("ContactView native controls and edit transitions", () => {
     expect(requests).toHaveLength(0);
     await input("email").fill("corrected@example.com");
     await settled();
-    expect(await status().count()).toBe(0);
+    expect(await status().textContent()).toBe("");
     expect(await page.locator("fieldset").getAttribute("aria-describedby")).toBeNull();
     expect(requests).toHaveLength(0);
   });
@@ -287,6 +287,7 @@ describe("ContactView native controls and edit transitions", () => {
       const feedback =
         protectedOutcome === "forbidden" ? d.contact.forbidden : d.contact.formUnavailable;
       expect(await status().textContent()).toBe(feedback);
+      expect(await status().getByRole("alert").getAttribute("data-status")).toBe("error");
       await settled();
       expect(requests).toEqual([
         expect.objectContaining({

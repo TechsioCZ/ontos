@@ -66,13 +66,13 @@ describe("automatic cart quote summary", () => {
         createElement(CartSummary, {
           currency: "CZK",
           dictionary: d,
+          displayed: null,
           invalid: false,
           locale: "cs",
           quote: { result: null, state, stocks: [], verify: () => {} },
-          verified: null,
         }),
       );
-      expect(html).not.toContain(d.retry);
+      expect(html).not.toContain(d.shopping.retryQuote);
       expect(html).not.toContain("Ověřit");
       expect(html).not.toContain("Neověřeno");
       expect(html).toContain('disabled=""');
@@ -88,13 +88,13 @@ describe("automatic cart quote summary", () => {
       createElement(CartSummary, {
         currency: "CZK",
         dictionary: d,
+        displayed: null,
         invalid: false,
         locale: "cs",
         quote: { result: null, state: "unavailable", stocks: [], verify: () => {} },
-        verified: null,
       }),
     );
-    expect(html).toContain(d.retry);
+    expect(html).toContain(d.shopping.retryQuote);
     expect(html).toContain('disabled=""');
     expect(html).not.toContain('href="/cs/pokladna"');
     expect(html).toContain(d.shopping.unresolved);
@@ -117,13 +117,13 @@ describe("automatic cart quote summary", () => {
       createElement(CartSummary, {
         currency: "CZK",
         dictionary: d,
+        displayed: verified,
         invalid: false,
         locale: "cs",
         quote: { result: verified, state: "ready", stocks: [], verify: () => {} },
-        verified,
       }),
     );
-    expect(html).not.toContain(d.retry);
+    expect(html).not.toContain(d.shopping.retryQuote);
     expect(html).toContain(d.shopping.checkout);
     expect(html).toContain('href="/cs/pokladna"');
     expect(html).not.toContain('aria-disabled="true"');

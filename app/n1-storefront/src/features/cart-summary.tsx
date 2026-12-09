@@ -5,6 +5,7 @@ import NextLink from "next/link";
 import { TotalsSummary } from "@techsio/ui-kit/molecules/totals-summary";
 import type { Dictionary } from "@/i18n";
 import type { CartQuote } from "@/ontos/cart-quote";
+import { CartQuoteFeedback } from "./cart-quote-feedback";
 import type { useCartQuote } from "./use-cart-quote";
 
 const formatMoney = (amount: number, locale: string, currency: string) =>
@@ -13,27 +14,29 @@ const formatMoney = (amount: number, locale: string, currency: string) =>
 export const CartSummary = ({
   currency,
   dictionary: d,
+  displayed,
   invalid,
   locale,
+  onRefreshMarket,
   quote,
-  verified,
 }: {
   currency: string;
   dictionary: Dictionary;
+  displayed: CartQuote | null;
   invalid: boolean;
   locale: string;
+  onRefreshMarket?: () => void;
   quote: ReturnType<typeof useCartQuote>;
-  verified: CartQuote | null;
 }) => {
   const money = (amount: number) => formatMoney(amount, locale, currency);
-  const canContinue = verified !== null && !invalid && quote.state === "ready";
+  const canContinue = displayed !== null && !invalid && quote.state === "ready";
   let net = d.shopping.unresolved;
   let vat = d.shopping.unresolved;
   let total = d.shopping.unresolved;
-  if (verified !== null && verified.totalMinor !== null && verified.totalVatMinor !== null) {
-    net = money(verified.totalMinor - verified.totalVatMinor);
-    vat = money(verified.totalVatMinor);
-    total = money(verified.totalMinor);
+  if (displayed !== null && displayed.totalMinor !== null && displayed.totalVatMinor !== null) {
+    net = money(displayed.totalMinor - displayed.totalVatMinor);
+    vat = money(displayed.totalVatMinor);
+    total = money(displayed.totalMinor);
   }
   return (
     <section aria-label={d.shopping.summary} className="min-w-0">
@@ -42,7 +45,8 @@ export const CartSummary = ({
         actions={
           // ui-kit Button sets its own aria-busy from isLoading, so the pending validation is announced on the actions.
           <div aria-busy={quote.state === "pending" || undefined} className="flex flex-col gap-3">
-            {verified === null && quote.state === "unavailable" && (
+            <CartQuoteFeedback dictionary={d} invalid={invalid} quote={quote} />
+            {displayed === null && quote.state === "unavailable" && (
               <Button
                 appearance="solid"
                 disabled={invalid}
@@ -50,6 +54,11 @@ export const CartSummary = ({
                 severity="secondary"
                 size="md"
               >
+                {d.shopping.retryQuote}
+              </Button>
+            )}
+            {quote.state === "scope-mismatch" && onRefreshMarket !== undefined && (
+              <Button appearance="outline" onClick={onRefreshMarket} severity="secondary" size="md">
                 {d.retry}
               </Button>
             )}

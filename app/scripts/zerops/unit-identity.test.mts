@@ -29,6 +29,7 @@ const OWNER_ENTRY = 'app/scripts/zerops/owner-entry.mts';
 const VERIFY_DB_SCHEMA = 'node scripts/verify-db-schema.mts';
 const EMPTY_MODULE = 'export {};';
 const ZEROPS_YAML = 'app/zerops.yaml';
+const DEV_OPERATOR = 'ops/zerops-dev/lifecycle.mjs';
 const packages: readonly WorkspacePackage[] = [
   {
     directory: CRM,
@@ -152,6 +153,25 @@ it.effect('keeps deployment-only schema verification out of owner and importer b
     }
     // Deployment still runs and fingerprints the verifier through its migrator root.
     expect((yield* deliveryReads(before, [{ directory: CRM, id: 'crm' }], new Map())).has(verifier)).toBe(true);
+  }),
+);
+
+it.effect('keeps unused operator scripts out of a unit but fingerprints them when its build reaches them', () =>
+  Effect.gen(function* operatorInputs() {
+    const operator = [DEV_OPERATOR, `import '../../${OTHER}/src/index.ts';`] as const;
+    const unused = [operator];
+    const baseline = yield* identity(graphOf([], unused));
+    for (const changed of [DEV_OPERATOR, `${OTHER}/src/index.ts`]) {
+      expect(yield* identity(graphOf([changed], unused))).toBe(baseline);
+    }
+    const reached = [operator, [CRM_ENTRY, `import '../../../../${DEV_OPERATOR}';`]] as const;
+    const included = yield* identity(graphOf([], reached));
+    for (const changed of [DEV_OPERATOR, `${OTHER}/src/index.ts`]) {
+      expect(yield* identity(graphOf([changed], reached))).not.toBe(included);
+    }
+    expect(
+      (yield* unitInputs(CRM, graphOf([], unused))).excluded.find(({ path }) => path === DEV_OPERATOR)?.reason,
+    ).toBe('unused-script');
   }),
 );
 

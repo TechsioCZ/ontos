@@ -2,7 +2,7 @@
 
 import { createContext, useContext, useEffect, useState } from "react";
 import type { Dispatch, SetStateAction } from "react";
-import { Effect, Fiber, Schedule, Schema } from "effect";
+import { Cache, Effect, Exit, Fiber, Schedule, Schema } from "effect";
 import { HttpApiClient } from "effect/http-api";
 import {
   CartQuoteApi,
@@ -23,6 +23,34 @@ const quoteClient = HttpApiClient.make(CartQuoteApi);
 const isQuoteForbidden = Schema.is(CartQuoteForbiddenProblem);
 const isQuoteUnavailable = Schema.is(CartQuoteUnavailableProblem);
 const quoteReuseMs = 30_000;
+
+const readCartQuote = (key: string) =>
+  Schema.decodeUnknownEffect(Schema.fromJsonString(CartQuoteRequestSchema))(key).pipe(
+    Effect.flatMap((payload) =>
+      quoteClient.pipe(
+        Effect.flatMap((api) => api.cartQuote.quote({ payload })),
+        Effect.retry({
+          schedule: Schedule.spaced("400 millis"),
+          times: 1,
+          while: isQuoteUnavailable,
+        }),
+      ),
+    ),
+    Effect.timeout("45 seconds"),
+  );
+
+export const createCheckoutQuoteCache = () =>
+  clientRuntime.runSync(
+    Cache.makeWith(readCartQuote, {
+      capacity: 8,
+      requireServicesAt: "lookup",
+      timeToLive: (exit) =>
+        Exit.isSuccess(exit) && exit.value.outcome === "VALID" ? quoteReuseMs : 0,
+    }),
+  );
+export const CheckoutQuoteCacheContext = createContext<ReturnType<
+  typeof createCheckoutQuoteCache
+> | null>(null);
 
 interface CartQuoteView extends CartQuoteFeedbackState {
   stocks: NonNullable<CartQuote["stocks"]>;
@@ -63,8 +91,26 @@ const quoteState = (
   return snapshot.failure ?? "ready";
 };
 
+const useQuoteSelection = (
+  key: string | null,
+  retained: ReturnType<typeof createCheckoutQuoteCache> | null,
+) => {
+  const [previous, setPrevious] = useState({ retained, selection: { generation: 0, key } });
+  const selection =
+    previous.retained === retained
+      ? advanceQuoteSelection(previous.selection, key)
+      : { generation: previous.selection.generation + 1, key };
+  if (selection !== previous.selection) {
+    setPrevious({ retained, selection });
+  }
+  return selection;
+};
+
 /** The scoped cart owns one verification for the current saved selection. */
-export const useCartQuoteRequest = (input: CartQuoteRequest | null) => {
+export const useCartQuoteRequest = (
+  input: CartQuoteRequest | null,
+  retained: ReturnType<typeof createCheckoutQuoteCache> | null = null,
+) => {
   const [consumers, setConsumers] = useState<QuoteConsumers>({ active: 0, openedAt: 0 });
   const key = input === null ? null : JSON.stringify(input);
   const scopeKey = input === null ? null : JSON.stringify(input.scope);
@@ -73,11 +119,7 @@ export const useCartQuoteRequest = (input: CartQuoteRequest | null) => {
     stocks: NonNullable<CartQuote["stocks"]>;
   } | null>(null);
   const [check, setCheck] = useState({ attempt: 0, generation: -1 });
-  const [previousSelection, setPreviousSelection] = useState({ generation: 0, key });
-  const selection = advanceQuoteSelection(previousSelection, key);
-  if (selection !== previousSelection) {
-    setPreviousSelection(selection);
-  }
+  const selection = useQuoteSelection(key, retained);
   const { generation } = selection;
   const { attempt } = check;
   const requested = check.generation === generation;
@@ -100,23 +142,9 @@ export const useCartQuoteRequest = (input: CartQuoteRequest | null) => {
       activeKey === null
         ? null
         : clientRuntime.runFork(
-            Schema.decodeUnknownEffect(Schema.fromJsonString(CartQuoteRequestSchema))(
-              activeKey,
-            ).pipe(
+            (retained === null ? readCartQuote(activeKey) : Cache.get(retained, activeKey)).pipe(
               // Coalesce quick quantity changes before warming the shared quote.
               Effect.delay("200 millis"),
-              Effect.flatMap((payload) =>
-                quoteClient.pipe(
-                  Effect.flatMap((api) => api.cartQuote.quote({ payload })),
-                  // A quote is a dry run. Give a typed 503 one more chance for this selection.
-                  Effect.retry({
-                    schedule: Schedule.spaced("400 millis"),
-                    times: 1,
-                    while: isQuoteUnavailable,
-                  }),
-                ),
-              ),
-              Effect.timeout("45 seconds"),
               Effect.match({
                 onFailure: (error) =>
                   setSnapshot({
@@ -151,8 +179,13 @@ export const useCartQuoteRequest = (input: CartQuoteRequest | null) => {
         clientRuntime.runFork(Fiber.interrupt(fiber));
       }
     };
-  }, [activeKey, attempt, generation]);
-  const verify = () => setCheck((previous) => ({ attempt: previous.attempt + 1, generation }));
+  }, [activeKey, attempt, generation, retained]);
+  const verify = () => {
+    if (retained !== null && key !== null) {
+      clientRuntime.runSync(Cache.invalidate(retained, key));
+    }
+    setCheck((previous) => ({ attempt: previous.attempt + 1, generation }));
+  };
   const quote: CartQuoteView = {
     result: displayed?.result ?? null,
     state: quoteState(activeKey, current),

@@ -3,18 +3,18 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Effect, Exit, Match, Schema } from "effect";
-import { HttpApiClient } from "effect/http-api";
 import { Button } from "@techsio/ui-kit/atoms/button";
+import { StatusText } from "@techsio/ui-kit/atoms/status-text";
 import { FormInput } from "./form-controls";
 import { useToast } from "@techsio/ui-kit/molecules/toast";
 import type { Dictionary } from "@/i18n";
-import { CustomerProfileApi, CustomerProfileUpdateSchema } from "@/ontos/customer-profile";
+import { CustomerProfileUpdateSchema } from "@/ontos/customer-profile";
+import { customerProfileClient } from "@/ontos/customer-profile-client";
 import type { CustomerProfile } from "@/ontos/customer-profile";
 import { clientRuntime } from "@/ontos/client-runtime";
 import { profileActionFeedback } from "./action-feedback";
 import type { ProfileFeedbackState } from "./action-feedback";
 
-const profileClient = HttpApiClient.make(CustomerProfileApi);
 const updateProfile = (fields: FormData, profile: CustomerProfile) =>
   Schema.decodeUnknownEffect(CustomerProfileUpdateSchema)({
     contactEmail: profile.contactEmail,
@@ -23,7 +23,7 @@ const updateProfile = (fields: FormData, profile: CustomerProfile) =>
     version: profile.version,
   }).pipe(
     Effect.flatMap((payload) =>
-      profileClient.pipe(Effect.flatMap((api) => api.customerProfile.update({ payload }))),
+      customerProfileClient.pipe(Effect.flatMap((api) => api.customerProfile.update({ payload }))),
     ),
     Effect.timeout("65 seconds"),
   );
@@ -45,16 +45,19 @@ export const CustomerProfileForm = ({
   disabled = false,
   initialDraft,
   onDraftChange,
+  onReload,
   profile,
 }: {
   dictionary: Dictionary;
   disabled?: boolean;
   initialDraft?: Pick<CustomerProfile, "displayName" | "phone"> | null;
   onDraftChange?: (field: "displayName" | "phone", value: string) => void;
+  onReload?: () => void;
   profile: CustomerProfile;
 }) => {
   const id = useId();
   const router = useRouter();
+  const reload = onReload ?? (() => router.refresh());
   const toaster = useToast();
   const [feedback, setFeedback] = useState<{ notice: Notice; profile: CustomerProfile }>({
     notice: "idle",
@@ -86,17 +89,20 @@ export const CustomerProfileForm = ({
     const fiber = clientRuntime.runFork(program);
     fiber.addObserver((exit) => {
       active.current = false;
+      const next = Exit.isSuccess(exit) ? exit.value : "unconfirmed";
       if (!mounted.current) {
+        if (next === "saved" || next === "unconfirmed") {
+          onReload?.();
+        }
         return;
       }
-      const next = Exit.isSuccess(exit) ? exit.value : "unconfirmed";
       setFeedback({ notice: next, profile });
       const { successToast } = profileActionFeedback(next, d.accountPage);
       if (successToast !== null) {
         toaster.create(successToast);
       }
       if (next === "saved" || next === "anonymous") {
-        router.refresh();
+        reload();
       }
     });
   };
@@ -175,12 +181,18 @@ export const CustomerProfileForm = ({
           {d.accountPage.save}
         </Button>
       </div>
-      {message !== "" && <output aria-live="polite">{message}</output>}
+      {message !== "" && (
+        <StatusText
+          status={notice === "unconfirmed" || notice === "conflict" ? "warning" : "error"}
+        >
+          {message}
+        </StatusText>
+      )}
       {needsRead && (
         <div>
           <Button
             appearance="outline"
-            onClick={() => router.refresh()}
+            onClick={reload}
             severity="secondary"
             size="md"
             type="button"

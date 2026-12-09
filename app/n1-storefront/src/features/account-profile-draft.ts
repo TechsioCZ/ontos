@@ -23,7 +23,7 @@ const profileDraft = (
 /** Editable values outlive the private form's presentation guard, never its customer or revision. */
 export const useAccountProfileDraft = (
   identity: CustomerAddressIdentity | null,
-  initial: CustomerProfilePageState,
+  initial: CustomerProfilePageState | { state: "loading" },
 ) => {
   const profile =
     identity !== null && initial.state === "ready" && initial.viewerEmail === identity.email

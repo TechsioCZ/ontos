@@ -5,7 +5,7 @@ import NextImage from "next/image";
 import { ProductCard } from "@techsio/ui-kit/molecules/product-card";
 import { AvailabilityStatus } from "@techsio/ui-kit/molecules/availability-status";
 import { PriceBlock } from "@techsio/ui-kit/molecules/price-block";
-import { Link } from "@/features/plain-link";
+import { CatalogLink, Link } from "@/features/plain-link";
 import { LinkButton } from "@techsio/ui-kit/atoms/link-button";
 import type { Dictionary } from "@/i18n";
 import type { CatalogModel } from "@/ontos/catalog-model";
@@ -92,7 +92,10 @@ export const CatalogView = ({
             <ProductLabels className="justify-center" dictionary={d} labels={product.labels} />
             <div className="text-center md:h-n1-card-name">
               <ProductCard.Name>
-                <Link as={NextLink} href={`/${locale}/produkt/${encodeURIComponent(product.slug)}`}>
+                <Link
+                  as={CatalogLink}
+                  href={`/${locale}/produkt/${encodeURIComponent(product.slug)}`}
+                >
                   {product.name}
                 </Link>
               </ProductCard.Name>
@@ -105,7 +108,7 @@ export const CatalogView = ({
             <div className="mx-auto aspect-square w-full max-w-n1-product-image">
               <Link
                 aria-hidden="true"
-                as={NextLink}
+                as={CatalogLink}
                 href={`/${locale}/produkt/${encodeURIComponent(product.slug)}`}
                 tabIndex={-1}
               >
@@ -153,7 +156,7 @@ export const CatalogView = ({
               {(product.variantCount ?? 0) > 0 ? (
                 <LinkButton
                   appearance="solid"
-                  as={NextLink}
+                  as={CatalogLink}
                   density="compact"
                   href={`/${locale}/produkt/${encodeURIComponent(product.slug)}`}
                   severity="secondary"

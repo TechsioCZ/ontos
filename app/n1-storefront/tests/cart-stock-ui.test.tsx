@@ -236,16 +236,22 @@ describe("cart controls use current owner stock", () => {
     await mount("cs", true, false);
     const d = getDictionary("cs");
     const retry = () =>
-      [...document.querySelectorAll("button")].find((button) => button.textContent === d.retry);
+      [...document.querySelectorAll("button")].find(
+        (button) => button.textContent === d.shopping.retryQuote,
+      );
     await eventually(() => {
       expect(requests).toHaveLength(2);
       expect(retry()).toBeDefined();
+      expect(document.body.textContent).toContain(d.shopping.priceUnconfirmed);
+      expect(document.body.textContent).not.toContain("100,00\u00A0Kč");
     });
     expect(document.querySelector('a[href="/cs/pokladna"]')).toBeNull();
     await act(async () => retry()?.click());
     await eventually(() => {
       expect(requests).toHaveLength(3);
       expect(document.querySelector('a[href="/cs/pokladna"]')).not.toBeNull();
+      expect(document.body.textContent).not.toContain(d.shopping.priceUnconfirmed);
+      expect(document.body.textContent).toContain("100,00\u00A0Kč");
     });
   });
 
@@ -275,7 +281,7 @@ describe("cart controls use current owner stock", () => {
         await mount("cs", true, false);
       }
       await eventually(() =>
-        expect(document.body.textContent).toContain(getDictionary("cs").checkout.unavailable),
+        expect(document.body.textContent).toContain(getDictionary("cs").shopping.quoteUnavailable),
       );
       expect(requests).toHaveLength(1);
       expect(document.querySelector('a[href="/cs/pokladna"]')).toBeNull();

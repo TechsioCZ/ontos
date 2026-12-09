@@ -105,6 +105,7 @@ const MiniCartLine = ({
   onDraft,
   onRemove,
   onSaved,
+  priceConfirmed,
 }: {
   dictionary: Dictionary;
   draft: QuantityDraft | undefined;
@@ -114,6 +115,7 @@ const MiniCartLine = ({
   onDraft: (draft: QuantityDraft) => void;
   onRemove: () => void;
   onSaved: () => void;
+  priceConfirmed: boolean;
 }) => {
   const cart = useCart();
   const value = draft?.value ?? String(entry.quantity);
@@ -142,25 +144,29 @@ const MiniCartLine = ({
   return (
     <div className="flex flex-col gap-2">
       <div className="flex min-w-0 items-start gap-3 max-n1-compact:flex-wrap pointer-coarse:flex-wrap">
-        <div className="relative h-16 w-16 shrink-0">
-          {image !== null && (
+        {image !== null && (
+          <div className="relative h-16 w-16 shrink-0">
             <Image alt="" as={NextImage} fill objectFit="contain" sizes="64px" src={image} />
-          )}
-        </div>
+          </div>
+        )}
         <div className="min-w-0 flex-1">
           <Link as={NextLink} className="block truncate" href={target} size="sm" title={entry.name}>
             {entry.name}
           </Link>
           <p className="truncate text-xs">{entry.variantName}</p>
-          <PriceBlock
-            amountLabel={formatMoney(
-              entry.expectedUnitPriceMinor,
-              cart?.scope?.currency ?? "CZK",
-              locale,
-            )}
-            className="n1-mini-cart-price"
-            state="known"
-          />
+          {priceConfirmed ? (
+            <PriceBlock
+              amountLabel={formatMoney(
+                entry.expectedUnitPriceMinor,
+                cart?.scope?.currency ?? "CZK",
+                locale,
+              )}
+              className="n1-mini-cart-price"
+              state="known"
+            />
+          ) : (
+            <span className="text-xs text-fg-secondary">{d.shopping.priceUnconfirmed}</span>
+          )}
           {stockLabel !== null && <p className="text-xs text-danger">{stockLabel}</p>}
         </div>
         <div className="n1-mini-cart-quantity pointer-coarse:n1-mini-cart-quantity-touch w-23 shrink-0 self-center max-n1-compact:order-last max-n1-compact:w-full pointer-coarse:order-last pointer-coarse:w-full">
@@ -255,15 +261,14 @@ const MiniCartLine = ({
 const MiniCartTotals = ({
   currency,
   dictionary: d,
+  displayed,
   locale,
-  quote,
 }: {
   currency: string;
   dictionary: Dictionary;
+  displayed: CartQuote | null;
   locale: string;
-  quote: ReturnType<typeof useCartQuote>;
 }) => {
-  const displayed = displayedCartQuote(quote, false);
   let net = d.shopping.unresolved;
   let vat = d.shopping.unresolved;
   let total = d.shopping.unresolved;
@@ -311,6 +316,7 @@ const MiniCartCheckoutAction = ({
         block
         href={`/${locale}/pokladna`}
         onClick={onContinue}
+        prefetch
         severity="secondary"
         size="md"
       >
@@ -321,7 +327,7 @@ const MiniCartCheckoutAction = ({
   if (unavailable) {
     return (
       <Button appearance="solid" block onClick={onRetry} severity="secondary" size="md">
-        {d.retry}
+        {d.shopping.retryQuote}
       </Button>
     );
   }
@@ -428,7 +434,8 @@ export const MiniCart = ({
   const [mutationError, setMutationError] = useState(false);
   // Opening checkout can retain the exact selection's totals during refresh.
   // Checkout independently verifies prices and stock before submitting an order.
-  const canCheckout = displayedCartQuote(quote, invalid || mutationError) !== null;
+  const displayed = displayedCartQuote(quote, invalid || mutationError);
+  const canCheckout = displayed !== null;
   const heading = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (removal > 0 && document.activeElement === document.body) {
@@ -480,6 +487,7 @@ export const MiniCart = ({
                       }
                     }}
                     onSaved={() => setMutationError(false)}
+                    priceConfirmed={canCheckout}
                   />
                 ))}
                 <CartQuoteFeedback dictionary={d} invalid={invalid} quote={quote} />
@@ -498,8 +506,8 @@ export const MiniCart = ({
                 <MiniCartTotals
                   currency={cart.scope.currency}
                   dictionary={d}
+                  displayed={displayed}
                   locale={locale}
-                  quote={quote}
                 />
                 <div className="flex flex-col gap-3">
                   <MiniCartCheckoutAction

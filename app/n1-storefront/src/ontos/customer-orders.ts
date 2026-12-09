@@ -85,6 +85,10 @@ export const CustomerOrdersResultSchema = Schema.Struct({
   total: offset,
 });
 export type CustomerOrdersResult = typeof CustomerOrdersResultSchema.Type;
+export const CustomerOrdersReadSchema = CustomerOrdersResultSchema.mapFields((fields) => ({
+  ...fields,
+  viewerEmail: Schema.String,
+}));
 export type CustomerOrdersView =
   | { data: CustomerOrdersResult; state: "ready"; viewerEmail: string }
   | { state: "anonymous" | "forbidden" | "unavailable" };
@@ -132,7 +136,7 @@ export const CustomerOrdersApi = HttpApi.make("N1CustomerOrders")
             CustomerOrdersUnavailableProblem,
           ],
           query: CustomerOrdersQuerySchema,
-          success: CustomerOrdersResultSchema,
+          success: CustomerOrdersReadSchema,
         }),
       )
       .middleware(CustomerOrdersSchemaErrorMiddleware),
