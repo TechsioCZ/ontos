@@ -16,7 +16,7 @@ import { inventoryBackendConfigurationPersistenceForScope } from '../persistence
 import { externalStockCorrelationPersistenceForScope } from '../persistence/external-stock-correlation-repository.ts';
 import { inventorySourceAssertionPersistenceForScope } from '../persistence/inventory-source-assertion-repository.ts';
 import { stockPositionPersistenceForScope } from '../persistence/stock-position-repository.ts';
-import { inventorySourceConflictWritePersistenceForScope } from '../search/inventory-source-conflict-staff-index.ts';
+import { inventorySourceConflictWritePersistenceForScope } from '../persistence/inventory-source-conflict-staff-index.ts';
 import type { InventorySourceConflictService } from '../services/inventory-source-conflict.service.ts';
 import { makeInventorySourceConflictService } from '../services/inventory-source-conflict.service.ts';
 

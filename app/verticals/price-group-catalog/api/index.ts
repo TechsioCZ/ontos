@@ -65,7 +65,7 @@ import { validatePriceGroupCompatibilityReadApiLive } from './validate-price-gro
 import { microVerticalOperationAttributes } from '@app/shared-contracts';
 import { priceGroupCatalogApi, priceGroupCatalogOperationContexts } from '../shared/api.ts';
 import { ultramodernApiMarker, ultramodernDeliveryUnit } from '../shared/ultramodern-build.ts';
-import { priceGroupStaffIndexUnit } from '../src/search/price-group-staff-index.ts';
+import { priceGroupStaffIndexUnit } from '../src/search/price-group.staff-index.ts';
 import {
   priceGroupCatalogCorsAllowedHeaders,
   priceGroupCatalogCorsAllowedMethods,

@@ -26,18 +26,18 @@ import { ProjectPersistenceUnavailable, ProjectSchema } from '../../shared/domai
 import type { Project } from '../../shared/domain/project.ts';
 import { makeCreateProjectHandler } from '../../src/actions/create-project.action.ts';
 import { makeUpdateProjectHandler } from '../../src/actions/update-project.action.ts';
+import { projectStaffIndexUnit } from '../../src/search/project.staff-index.ts';
 import {
+  projectStaffIndexEntry,
   projectStaffIndexer,
-  projectStaffIndexUnit,
-  projectStaffIndexUpsert,
   rebuildProjectStaffIndex,
-} from '../../src/search/project-staff-index.ts';
+} from '../../src/services/project-staff-index.service.ts';
 import type {
   ProjectStaffIndexTransact,
   ProjectStaffSource,
   ProjectStaffState,
   ProjectStaffWork,
-} from '../../src/search/project-staff-index.ts';
+} from '../../src/services/project-staff-index.service.ts';
 import { projectsManifest } from '../../vertical.manifest.ts';
 import { creatorId, ownerId, tenantId } from '../support/project.ts';
 
@@ -337,19 +337,15 @@ const isUnavailable = Schema.is(ProjectPersistenceUnavailable);
 
 describe('Projects OntOS Search staff index', () => {
   it('writes a Tenant record: no legal entity, the record key, name, prefix and short text', () => {
-    const upsert = projectStaffIndexUpsert(stateOf(APOLLO, 'Apollo', 'APL', 'Lunar landing'));
-    expect(upsert.columns).toStrictEqual({
-      listAccess: { recordKey: APOLLO, teamIds: [] },
-      unit: projectStaffIndexUnit,
-    });
-    expect(upsert.version).toBe('1');
-    expect(upsert.structured.codes.map(({ kind, target, value }) => ({ kind, target, value }))).toEqual([
-      { kind: 'prefix', target: APOLLO, value: 'APL' },
-    ]);
-    expect(upsert.structured.fields.map(({ role, source, text }) => ({ fact: source?.fact, role, text }))).toEqual([
-      { fact: 'name', role: 'title', text: 'Apollo' },
-      { fact: 'short-text', role: 'secondary', text: 'Lunar landing' },
-    ]);
+    const entry = projectStaffIndexEntry(stateOf(APOLLO, 'Apollo', 'APL', 'Lunar landing'));
+    expect(entry.listAccess).toStrictEqual({ recordKey: APOLLO });
+    expect(entry.resourceId).toBe(APOLLO);
+    expect(Object.hasOwn(entry, 'legalEntityId')).toBe(false);
+    expect(entry.version).toBe('1');
+    expect(entry.title).toBe('Apollo');
+    expect(entry.fields.prefix.map(({ value }) => value)).toEqual(['APL']);
+    expect(entry.fields.name.value).toBe('Apollo');
+    expect(entry.fields.shortText?.value).toBe('Lunar landing');
   });
 
   it.effect('refuses a change in a Tenant Core has not provisioned and rolls the Project back', () =>

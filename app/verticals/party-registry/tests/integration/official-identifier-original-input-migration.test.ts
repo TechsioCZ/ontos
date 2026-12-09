@@ -31,7 +31,7 @@ import { addPartyOfficialIdentifierAction } from '../../src/actions/add-party-of
 import { partyOfficialIdentifierHistoryRead } from '../../src/api/party-official-identifier-history.read.ts';
 import { makePartyDatabase } from '../../src/db/client.ts';
 import { partyOfficialIdentifiers } from '../../src/db/schema.ts';
-import { partyStaffIndexUnit } from '../../src/search/party-staff-search-registration.ts';
+import { partyStaffIndexUnit } from '../../src/search/party.staff-index.ts';
 import {
   makePartyReconciliationGateway,
   preparePartyReconciliationNative,

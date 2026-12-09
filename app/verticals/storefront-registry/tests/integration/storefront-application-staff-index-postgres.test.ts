@@ -32,10 +32,8 @@ import {
 import { registerStorefrontApplicationAction } from '../../src/actions/register-storefront-application.action.ts';
 import { reviseStorefrontApplicationAction } from '../../src/actions/revise-storefront-application.action.ts';
 import { StorefrontAdministrationPersistenceUnavailable } from '../../src/actions/storefront-action-support.ts';
-import {
-  rebuildStorefrontApplicationStaffIndex,
-  storefrontApplicationStaffIndexUnit,
-} from '../../src/search/storefront-application-staff-index.ts';
+import { rebuildStorefrontApplicationStaffIndex } from '../../src/persistence/storefront-application-staff-index.ts';
+import { storefrontApplicationStaffIndexUnit } from '../../src/search/storefront-application.staff-index.ts';
 import { storefrontRegistryManifest } from '../../vertical.manifest.ts';
 
 /*

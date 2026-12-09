@@ -18,7 +18,7 @@ import {
   PaymentTermCatalogPersistenceConflict,
   PaymentTermCatalogPersistenceUnavailable,
 } from '../persistence/payment-term-catalog-persistence.ts';
-import { paymentTermCatalogIndexedPersistenceForScope } from '../search/payment-term-staff-index.ts';
+import { paymentTermCatalogIndexedPersistenceForScope } from '../persistence/payment-term-staff-index.ts';
 import { createCreatePaymentTermPaymentTermCatalogPaymentTermCreatedV1OutboxMessage } from './create-payment-term.payment-term-catalog-payment-term-created-v1.outbox-message.ts';
 
 export { CreatePaymentTermPayloadSchema } from '../../shared/actions/create-payment-term.ts';

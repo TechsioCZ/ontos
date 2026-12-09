@@ -41,9 +41,9 @@ import type { PartyTransaction } from '../../src/db/types.ts';
 import { transitionPartyRecord } from '../../src/services/party-identity-persistence.service.ts';
 import { createOrMatchParty } from '../../src/services/party-matching-persistence.service.ts';
 import { endOfficialIdentifierRecord } from '../../src/services/party-official-identifier-persistence.service.ts';
-import { partyStaffIndexForTransaction, rebuildPartyStaffIndex } from '../../src/search/party-staff-index.ts';
-import type { PartyStaffIndexTransaction } from '../../src/search/party-staff-index.ts';
-import { partyStaffIndexUnit } from '../../src/search/party-staff-search-registration.ts';
+import { partyStaffIndexForTransaction, rebuildPartyStaffIndex } from '../../src/services/party-staff-index.service.ts';
+import type { PartyStaffIndexTransaction } from '../../src/services/party-staff-index.service.ts';
+import { partyStaffIndexUnit } from '../../src/search/party.staff-index.ts';
 import { partyRegistryManifest } from '../../vertical.manifest.ts';
 import {
   establishPartyGatewayScope,

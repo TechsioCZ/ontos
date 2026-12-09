@@ -29,7 +29,10 @@ import {
   guestStorefrontDiscoveryContextRead,
   runGuestStorefrontDiscoveryContext,
 } from '../../src/api/guest-storefront-discovery-context.read.ts';
-import type { GuestStorefrontDiscoveryContextRunContext } from '../../src/api/guest-storefront-discovery-context.read.ts';
+import type {
+  GuestStorefrontDiscoveryContextRunContext,
+  GuestStorefrontDiscoveryContextServices,
+} from '../../src/api/guest-storefront-discovery-context.read.ts';
 import type {
   EligibleMarketTuplesRequest,
   EligibleMarketTuplesResponse,
@@ -69,6 +72,7 @@ const tenantId = '11111111-1111-4111-8111-111111111111';
 const sellerOneId = '22222222-2222-4222-8222-222222222221';
 const sellerTwoId = '22222222-2222-4222-8222-222222222222';
 const storefrontId = 'shop-b2b';
+const storefrontApplicationId = 'c8888888-8888-4888-8888-88888888888a';
 const evaluatedAt = '2030-06-01T00:00:00.000Z';
 const evaluatedAtInstant = Schema.decodeUnknownSync(Schema.DateTimeUtcFromString)(evaluatedAt);
 const catalogBoundary = '2030-09-01T00:00:00.000Z';
@@ -827,6 +831,7 @@ const guestHarness = (
             observedAt: evaluatedAt,
             outcome: 'CURRENT',
             ownerRevision,
+            storefrontApplicationId,
           };
         }
         return Effect.succeed({ _tag: 'Ok', value: fact });
@@ -856,8 +861,9 @@ const guestHarness = (
       },
     },
     operationAt: evaluatedAtInstant,
-    services: (): MarketBootstrapResolutionServices => ({
+    services: (): GuestStorefrontDiscoveryContextServices => ({
       loadPolicyCandidates: () => Effect.die('Explicit selection must not load policy'),
+      storefrontClientAdmission: Option.some(true),
     }),
   });
   const sealedScope = storefrontScopeForGuest();
@@ -961,7 +967,6 @@ describe('Public Guest storefront discovery', () => {
       yield* TestClock.setTime(Date.parse(evaluatedAt));
       for (const options of [
         { registry: 'DISABLED' },
-        { registry: 'STALE' },
         { market: 'FOREIGN_SELLER' },
         { market: 'UNSUPPORTED_LANGUAGE' },
       ] as const) {
@@ -969,7 +974,7 @@ describe('Public Guest storefront discovery', () => {
         const answer = yield* runGuestStorefrontDiscoveryContext(guestRequest, context);
         expect(answer.result).toEqual({ outcome: 'DENIED' });
       }
-      for (const options of [{ registry: 'OUTAGE' }, { market: 'OUTAGE' }] as const) {
+      for (const options of [{ registry: 'OUTAGE' }, { registry: 'STALE' }, { market: 'OUTAGE' }] as const) {
         const { context } = guestHarness(options);
         const answer = yield* runGuestStorefrontDiscoveryContext(guestRequest, context);
         expect(answer.result).toEqual({ outcome: 'UNAVAILABLE', retryable: true });
@@ -997,7 +1002,7 @@ describe('Public Guest storefront discovery', () => {
       for (const [registryAfterMarket, expected] of [
         ['BINDING_REVOKED', { outcome: 'DENIED' }],
         ['BINDING_UNAVAILABLE', { outcome: 'UNAVAILABLE', retryable: true }],
-        ['APPLICATION_REVISED', { outcome: 'DENIED' }],
+        ['APPLICATION_REVISED', { outcome: 'UNAVAILABLE', retryable: true }],
       ] as const) {
         const fixture = guestHarness({ registryAfterMarket });
         const answer = yield* runGuestStorefrontDiscoveryContext(guestRequest, fixture.context);
@@ -1157,6 +1162,7 @@ it.layer(NodeCrypto.layer)('Guest discovery through Core admission and declared 
                     observedAt: request.effectiveAt,
                     outcome: 'CURRENT',
                     ownerRevision: 'registry:1',
+                    storefrontApplicationId,
                   },
                 };
               }
@@ -1198,6 +1204,7 @@ it.layer(NodeCrypto.layer)('Guest discovery through Core admission and declared 
         permissionDecision: 'denied',
         scope: callContext,
         scopeAccess: 'allowed',
+        selectedWorkloads: ['commerce.storefront-client'],
       });
       const result = yield* harness.runtime.runRead({
         audience: 'commerce-customer-context',

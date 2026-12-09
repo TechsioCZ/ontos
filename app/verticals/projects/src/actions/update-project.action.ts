@@ -14,7 +14,7 @@ import {
 import type { Project } from '../../shared/domain/project.ts';
 import { makeProjectPersistenceService } from '../services/project-persistence.service.ts';
 import { requireActiveProject } from '../services/project-lifecycle-guard.service.ts';
-import { projectStaffIndexerForTransaction } from '../search/project-staff-index.ts';
+import { projectStaffIndexerForTransaction } from '../services/project-staff-index.service.ts';
 import type {
   ProjectLookup,
   ProjectPersistenceError,

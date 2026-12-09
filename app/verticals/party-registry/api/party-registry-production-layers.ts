@@ -37,7 +37,7 @@ import { FetchHttpClient } from 'effect/http';
 
 import { AresSubjectServiceLive } from '../src/integrations/ares/ares-subject.service.ts';
 import { PartySearchProjectionGatewayLive } from '../src/search/parties.provider.ts';
-import { partyStaffIndexUnit } from '../src/search/party-staff-search-registration.ts';
+import { partyStaffIndexUnit } from '../src/search/party.staff-index.ts';
 import { ultramodernDeliveryUnit } from '../shared/ultramodern-build.ts';
 
 /** The request host's Core pool, stated once: every Core persistence layer of the host opens it. */

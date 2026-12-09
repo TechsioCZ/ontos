@@ -1,10 +1,8 @@
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
 import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
-import type { CoreSearchStaffEntryWriteInput } from '@app/core-runtime/search/foundation/contracts';
 import { CoreSearchStaffWriter } from '@app/core-runtime/search/foundation/staff-writer';
 import type { CoreSearchStaffWriterService } from '@app/core-runtime/search/foundation/staff-writer';
 import {
-  compareCoreSearchText,
   CoreSearchStructuredDocumentSchema,
   isCoreSearchPostgresText,
 } from '@app/core-runtime/search/structured/contracts';
@@ -22,11 +20,21 @@ import type {
 } from '../../shared/domain/inventory-source-conflict.ts';
 import { InventorySourceAssertionProposalSchema } from '../../shared/domain/inventory-source-assertion.ts';
 import {
+  backfillInventorySourceConflictStaffIndexEntry,
+  beginInventorySourceConflictStaffIndexRebuild,
+  flipInventorySourceConflictStaffIndexRebuild,
+  upsertInventorySourceConflictStaffIndexEntry,
+} from '../search/inventory-source-conflict.staff-index.ts';
+import type {
+  InventorySourceConflictStaffIndexEntry,
+  InventorySourceConflictStaffIndexValue,
+} from '../search/inventory-source-conflict.staff-index.ts';
+import type { InventorySourceConflictPersistence } from '../services/inventory-source-conflict.service.ts';
+import {
   inventorySourceConflictPersistenceForScope,
   inventorySourceConflictStaffSourceForScope,
-} from '../persistence/inventory-source-conflict-repository.ts';
-import type { InventorySourceConflictStaffSource } from '../persistence/inventory-source-conflict-repository.ts';
-import type { InventorySourceConflictPersistence } from '../services/inventory-source-conflict.service.ts';
+} from './inventory-source-conflict-repository.ts';
+import type { InventorySourceConflictStaffSource } from './inventory-source-conflict-repository.ts';
 
 type ScopedTransaction = Parameters<ReadServiceFactory<Readonly<Record<string, never>>>>[0];
 
@@ -51,33 +59,14 @@ type ScopedTransaction = Parameters<ReadServiceFactory<Readonly<Record<string, n
  * transaction, so the conflict and its entry commit or roll back together.
  */
 
-/** The staff search unit `commerce.inventory.inventory-source-conflict`; only `commerce.inventory` writes it. */
-export const inventorySourceConflictStaffIndexUnit = {
-  moduleId: 'commerce.inventory',
-  resourceType: 'commerce.inventory.inventory-source-conflict',
-  writerModuleKey: 'commerce.inventory',
-} as const;
-
 /** Conflicts one rebuild page reads and backfills in one short Tenant transaction. */
 export const INVENTORY_SOURCE_CONFLICT_STAFF_INDEX_PAGE_SIZE = 200;
 
-/** The neutral staff profile roles: title text A, secondary text B. */
-const TITLE_ROLE = 'title';
-const SECONDARY_ROLE = 'secondary';
-/** Fact keys of the indexed values, as the manifest registration names them. */
-const CONFLICT_TYPE_FACT = 'conflict-type';
-const STATUS_FACT = 'status';
-const BACKEND_ID_KIND = 'backend-id';
-const CUSTOMER_CONFIGURATION_KIND = 'customer-configuration-id';
-const EXTERNAL_VALUE_KIND = 'external-value';
 /** Every value of a conflict is shown and matched for every caller who may read the conflict. */
 const SHOWN = { display: true, match: true } as const;
 /** Core's bound of a hit title in UTF-16 code units. */
 const HIT_TITLE_UNITS = 300;
 const LAST_SINGLE_UNIT_CODE_POINT = 0xff_ff;
-
-type StaffUpsert = Extract<CoreSearchStaffEntryWriteInput, { readonly kind: 'upsert' }>;
-type StaffCodes = StaffUpsert['structured']['codes'];
 
 /** Whether Core can hold a value as an exact code: 1 to 240 representable characters. */
 const isCodeValue = Schema.is(CoreSearchStructuredDocumentSchema.fields.codes.value.fields.value);
@@ -139,17 +128,6 @@ const backendIdsOf = (conflict: InventorySourceConflict): readonly string[] => {
 /** Distinct values in their first order. */
 const distinct = (values: readonly string[]): readonly string[] => [...new Set(values)];
 
-/**
- * Exact codes of one kind targeting the conflict: distinct, in ordinal text order. A value Core
- * cannot hold as an exact code is not indexed; the other values and the owner's facts are
- * unaffected.
- */
-const codesOf = (kind: string, values: readonly string[], target: string, revision: string): StaffCodes =>
-  distinct(values)
-    .filter(isCodeValue)
-    .toSorted(compareCoreSearchText)
-    .map((value) => ({ kind, source: { fact: kind, grants: SHOWN, revision }, state: 'current', target, value }));
-
 /** The title text of a conflict type: its words in lower case (`BACKEND_CONFIGURATION` is `backend configuration`). */
 const conflictTypeText = (conflict: InventorySourceConflict): string =>
   conflict.conflictType.toLowerCase().replaceAll('_', ' ');
@@ -170,42 +148,37 @@ export const inventorySourceConflictStaffTitle = (conflict: InventorySourceConfl
 };
 
 /**
- * The staff entry of one conflict revision, without a legal entity: the unit is tenant-scoped. A
- * `rebuildEpoch` writes it into that rebuild epoch only (a backfill).
+ * One exact code value of a conflict: shown and matched when Core can hold it as an exact code; a
+ * value Core cannot hold is not indexed (MATCH denied), and the other values and the owner's facts
+ * are unaffected.
+ */
+const codeValue = (value: string): InventorySourceConflictStaffIndexValue => ({
+  grants: { display: true, match: isCodeValue(value) },
+  value,
+});
+
+/**
+ * The staff entry of one conflict revision, without a legal entity: the unit is tenant-scoped. The
+ * conflict type is the title text, its status the secondary text, and the backend ids, the
+ * Customer Configuration and the external key values are the exact codes.
  */
 export const inventorySourceConflictStaffEntry = (
   conflict: InventorySourceConflict,
-  rebuildEpoch?: string,
-): StaffUpsert => {
+): InventorySourceConflictStaffIndexEntry => {
   const { resourceId } = conflict.conflictRef;
-  const version = String(conflict.revision);
-  const text = (role: string, fact: string, value: string) => ({
-    role,
-    source: { fact, grants: SHOWN, revision: version },
-    text: value,
-  });
-  const entry: StaffUpsert = {
-    columns: { listAccess: { recordKey: resourceId, teamIds: [] }, unit: inventorySourceConflictStaffIndexUnit },
-    kind: 'upsert',
-    resourceId,
-    structured: {
-      codes: [
-        ...codesOf(BACKEND_ID_KIND, backendIdsOf(conflict), resourceId, version),
-        ...codesOf(CUSTOMER_CONFIGURATION_KIND, [conflict.scope.customerConfigurationId], resourceId, version),
-        ...codesOf(EXTERNAL_VALUE_KIND, externalValuesOf(conflict), resourceId, version),
-      ],
-      facets: [],
-      fields: [
-        text(TITLE_ROLE, CONFLICT_TYPE_FACT, conflictTypeText(conflict)),
-        text(SECONDARY_ROLE, STATUS_FACT, conflict.status.toLowerCase()),
-      ],
-      members: [],
-      metrics: [],
+  return {
+    fields: {
+      backendId: distinct(backendIdsOf(conflict)).map(codeValue),
+      conflictType: { grants: SHOWN, value: conflictTypeText(conflict) },
+      customerConfigurationId: [codeValue(conflict.scope.customerConfigurationId)],
+      externalValue: distinct(externalValuesOf(conflict)).map(codeValue),
+      status: { grants: SHOWN, value: conflict.status.toLowerCase() },
     },
+    listAccess: { recordKey: resourceId },
+    resourceId,
     title: inventorySourceConflictStaffTitle(conflict),
-    version,
+    version: String(conflict.revision),
   };
-  return rebuildEpoch === undefined ? entry : { ...entry, rebuildEpoch };
 };
 
 /** A staff write that failed fails the owner's change, so the conflict and its entry never diverge. */
@@ -219,7 +192,11 @@ const writeEntry = (
   scope: OperationalScope,
 ) =>
   writer.pipe(
-    Effect.flatMap((service) => service.write(inventorySourceConflictStaffEntry(conflict), scope)),
+    Effect.flatMap((service) =>
+      upsertInventorySourceConflictStaffIndexEntry(inventorySourceConflictStaffEntry(conflict), scope).pipe(
+        Effect.provideContext(Context.make(CoreSearchStaffWriter, service)),
+      ),
+    ),
     Effect.mapError(staffWriteUnavailable),
     Effect.asVoid,
   );
@@ -296,43 +273,31 @@ export interface InventorySourceConflictStaffIndexRebuildInput<OpenError> {
 }
 
 /** Opens a rebuild of the unit on the writer of the transaction. */
-const beginRebuild = Effect.fn('InventorySourceConflictStaffIndex.beginRebuild')(function* beginRebuild(
-  scope: OperationalScope,
-) {
-  const writer = yield* CoreSearchStaffWriter;
-  return yield* writer
-    .changeEpoch({ kind: 'begin', unit: inventorySourceConflictStaffIndexUnit }, scope)
-    .pipe(Effect.mapError(staffWriteUnavailable));
-});
+const beginRebuild = (scope: OperationalScope) =>
+  beginInventorySourceConflictStaffIndexRebuild(scope).pipe(Effect.mapError(staffWriteUnavailable));
 
 /** Serves the rebuilt epoch by compare-and-set on the serving and the rebuilt epoch. */
-const flipRebuild = Effect.fn('InventorySourceConflictStaffIndex.flipRebuild')(function* flipRebuild(
-  expectedEpoch: string,
-  nextEpoch: string,
-  scope: OperationalScope,
-) {
-  const writer = yield* CoreSearchStaffWriter;
-  return yield* writer
-    .changeEpoch({ expectedEpoch, kind: 'flip', nextEpoch, unit: inventorySourceConflictStaffIndexUnit }, scope)
-    .pipe(Effect.mapError(staffWriteUnavailable));
-});
+const flipRebuild = (expectedEpoch: string, nextEpoch: string, scope: OperationalScope) =>
+  flipInventorySourceConflictStaffIndexRebuild(expectedEpoch, nextEpoch, scope).pipe(
+    Effect.mapError(staffWriteUnavailable),
+  );
 
 /** Backfills the current revision of each conflict into the rebuild epoch, one at a time. */
-const backfillConflicts = Effect.fn('InventorySourceConflictStaffIndex.backfill')(function* backfillConflicts(
+const backfillConflicts = (
   conflicts: readonly InventorySourceConflict[],
   rebuildEpoch: string,
   scope: OperationalScope,
-) {
-  const writer = yield* CoreSearchStaffWriter;
-  yield* Effect.forEach(
+) =>
+  Effect.forEach(
     conflicts,
     (conflict) =>
-      writer
-        .write(inventorySourceConflictStaffEntry(conflict, rebuildEpoch), scope)
-        .pipe(Effect.mapError(staffWriteUnavailable)),
+      backfillInventorySourceConflictStaffIndexEntry(
+        inventorySourceConflictStaffEntry(conflict),
+        rebuildEpoch,
+        scope,
+      ).pipe(Effect.mapError(staffWriteUnavailable)),
     { concurrency: 1, discard: true },
   );
-});
 
 /** The conflict id the next page continues after, or undefined after a short page. */
 const nextAfter = (conflicts: readonly InventorySourceConflict[], pageSize: number): string | undefined =>

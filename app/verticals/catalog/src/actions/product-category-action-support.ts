@@ -16,7 +16,7 @@ import type {
   CategoryPersistence,
 } from '../persistence/category-persistence.ts';
 import { CategoryPersistenceUnavailable, categoryPersistenceForScope } from '../persistence/category-persistence.ts';
-import { indexCatalogProductCategoryWrites } from '../search/catalog-staff-writes.ts';
+import { indexCatalogProductCategoryWrites } from '../persistence/catalog-staff-writes.ts';
 
 export const CategoryAuditEvidenceSchema = Schema.Struct({ reason: CategoryReasonSchema });
 

@@ -69,7 +69,7 @@ import { ultramodernApiMarker, ultramodernDeliveryUnit } from '../../shared/ultr
 
 import type { RegisterStorefrontApplicationPayloadSchema } from '../../shared/action-contracts.ts';
 import { registerStorefrontApplicationAction } from '../../src/actions/register-storefront-application.action.ts';
-import { storefrontApplicationStaffIndexUnit } from '../../src/search/storefront-application-staff-index.ts';
+import { storefrontApplicationStaffIndexUnit } from '../../src/search/storefront-application.staff-index.ts';
 
 export class CurrentStorefrontNativeFixtureError extends Schema.TaggedError<CurrentStorefrontNativeFixtureError>()(
   'CurrentStorefrontNativeFixtureError',

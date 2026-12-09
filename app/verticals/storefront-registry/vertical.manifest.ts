@@ -21,7 +21,7 @@ import { VerifyCurrentStorefrontApplicationV1Api } from '@app/storefront-registr
  * Storefront applications are indexed for OntOS Search (F-8): every staff read of one is decided on
  * the read-current grant under the `optional` company scope of Read Current Storefront Application,
  * and an application belongs to its Tenant, so every entry is written without a legal entity and
- * is visible to a caller that read admits tenant-wide (`src/search/storefront-application-staff-index.ts`).
+ * is visible to a caller that read admits tenant-wide (`src/persistence/storefront-application-staff-index.ts`).
  */
 const storefrontRegistryModuleId = 'commerce.storefront-registry';
 

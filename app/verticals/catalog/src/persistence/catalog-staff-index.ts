@@ -1,11 +1,29 @@
 import type { OperationalScope } from '@app/core-runtime';
 import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import type {
-  CoreSearchStaffEntryWriteInput,
-  CoreSearchStaffUnitInput,
+  CoreSearchStaffEpochState,
+  CoreSearchStaffWriteFailure,
   CoreSearchStaffWriterTransaction,
 } from '@app/core-runtime/search/foundation/contracts';
-import { Effect, Schema } from 'effect';
+import { CoreSearchStaffWriter } from '@app/core-runtime/search/foundation/staff-writer';
+import { Context, Effect, Schema } from 'effect';
+
+import {
+  backfillProductCategoryStaffIndexEntry,
+  beginProductCategoryStaffIndexRebuild,
+  flipProductCategoryStaffIndexRebuild,
+  tombstoneProductCategoryStaffIndexEntry,
+  upsertProductCategoryStaffIndexEntry,
+} from '../search/product-category.staff-index.ts';
+import type { ProductCategoryStaffIndexEntry } from '../search/product-category.staff-index.ts';
+import {
+  backfillProductStaffIndexEntry,
+  beginProductStaffIndexRebuild,
+  flipProductStaffIndexRebuild,
+  tombstoneProductStaffIndexEntry,
+  upsertProductStaffIndexEntry,
+} from '../search/product.staff-index.ts';
+import type { ProductStaffIndexEntry } from '../search/product.staff-index.ts';
 
 /*
  * The Catalog units of the OntOS Search staff corpus (F-3, F-8). A Catalog record belongs to its
@@ -18,28 +36,11 @@ import { Effect, Schema } from 'effect';
  * Each change of an indexed record writes its entry through the staff writer of the business
  * transaction that changes it, so the corpus changes in the same commit; a retired record (or a
  * Product without a name) has no entry. A rebuild backfills a new unit epoch from the owner and
- * serves it by compare-and-set.
+ * serves it by compare-and-set. The entry types and the Core writer operations of the two units
+ * are generated (`src/search/product.staff-index.ts`, `src/search/product-category.staff-index.ts`);
+ * this file holds what only Catalog knows: how a record becomes an entry and how a rebuild reads it.
  */
 
-const CATALOG_MODULE_ID = 'commerce.catalog';
-
-/** The Product unit; only Catalog writes its entries. */
-export const catalogProductStaffUnit = {
-  moduleId: CATALOG_MODULE_ID,
-  resourceType: 'commerce.catalog.product',
-  writerModuleKey: CATALOG_MODULE_ID,
-} as const satisfies CoreSearchStaffUnitInput;
-
-/** The Product Category unit; only Catalog writes its entries. */
-export const catalogProductCategoryStaffUnit = {
-  moduleId: CATALOG_MODULE_ID,
-  resourceType: 'commerce.catalog.product-category',
-  writerModuleKey: CATALOG_MODULE_ID,
-} as const satisfies CoreSearchStaffUnitInput;
-
-/** The fact keys the indexed values come from: the record's own name and description. */
-const NAME_FACT = 'name';
-const DESCRIPTION_FACT = 'description';
 /** Every indexed Catalog value is matched and shown for every caller who sees the record. */
 const GRANTED = { display: true, match: true } as const;
 
@@ -57,54 +58,100 @@ export interface CatalogStaffIndexRecord {
   readonly version: number;
 }
 
-type CatalogStaffUpsert = Extract<CoreSearchStaffEntryWriteInput, { readonly kind: 'upsert' }>;
-type CatalogStaffFields = CatalogStaffUpsert['structured']['fields'];
+/** A live record with a name: the only record that has an entry. */
+interface CatalogStaffIndexNamedRecord extends CatalogStaffIndexRecord {
+  readonly title: string;
+}
 
-/** The title text and, when the record has one, the body text, each from its own fact. */
-const catalogStaffFields = (title: string, body: string | null, revision: string): CatalogStaffFields => {
-  const fields: CatalogStaffFields[number][] = [
-    { role: 'title', source: { fact: NAME_FACT, grants: GRANTED, revision }, text: title },
-  ];
-  if (body !== null && body !== '') {
-    fields.push({ role: 'body', source: { fact: DESCRIPTION_FACT, grants: GRANTED, revision }, text: body });
-  }
-  return fields;
+/** The record when it has an entry (live and named), otherwise nothing. */
+const namedRecord = (record: CatalogStaffIndexRecord): CatalogStaffIndexNamedRecord | undefined =>
+  record.live && record.title !== null && record.title !== '' ? { ...record, title: record.title } : undefined;
+
+/** One generated Core staff writer operation; it runs on the writer bound to the owner transaction. */
+type CatalogStaffWrite = Effect.Effect<void, CoreSearchStaffWriteFailure, CoreSearchStaffWriter>;
+type CatalogStaffEpoch = Effect.Effect<CoreSearchStaffEpochState, CoreSearchStaffWriteFailure, CoreSearchStaffWriter>;
+
+/** The generated operations of one Catalog unit, over Catalog records. */
+export interface CatalogStaffIndexUnit {
+  /** Writes the entry of a live named record into a rebuild epoch; a record without an entry writes nothing. */
+  readonly backfill: (
+    record: CatalogStaffIndexRecord,
+    rebuildEpoch: string,
+    scope: OperationalScope,
+  ) => CatalogStaffWrite;
+  readonly begin: (scope: OperationalScope) => CatalogStaffEpoch;
+  readonly flip: (expectedEpoch: string, nextEpoch: string, scope: OperationalScope) => CatalogStaffEpoch;
+  /**
+   * The live write of one changed record: the upsert of its entry, or the tombstone of a record
+   * that has none (retired, or a Product without a name), at the record's revision.
+   */
+  readonly write: (record: CatalogStaffIndexRecord, scope: OperationalScope) => CatalogStaffWrite;
+}
+
+/** The Product entry of a live named record: its name as the title text, its description as body text. */
+const productEntry = ({ body, resourceId, title, version }: CatalogStaffIndexNamedRecord): ProductStaffIndexEntry => ({
+  fields: {
+    description: body === null ? undefined : { grants: GRANTED, value: body },
+    name: { grants: GRANTED, value: title },
+  },
+  listAccess: { recordKey: resourceId },
+  resourceId,
+  title,
+  version: String(version),
+});
+
+/** The Product Category entry of a live named record: its name as the title text. */
+const categoryEntry = ({
+  resourceId,
+  title,
+  version,
+}: CatalogStaffIndexNamedRecord): ProductCategoryStaffIndexEntry => ({
+  fields: { name: { grants: GRANTED, value: title } },
+  listAccess: { recordKey: resourceId },
+  resourceId,
+  title,
+  version: String(version),
+});
+
+/** The Product unit: the name is the title text, the description the body text. */
+export const catalogProductStaffIndex: CatalogStaffIndexUnit = {
+  backfill: (record, rebuildEpoch, scope) => {
+    const named = namedRecord(record);
+    return named === undefined
+      ? Effect.void
+      : Effect.asVoid(backfillProductStaffIndexEntry(productEntry(named), rebuildEpoch, scope));
+  },
+  begin: beginProductStaffIndexRebuild,
+  flip: flipProductStaffIndexRebuild,
+  write: (record, scope) => {
+    const named = namedRecord(record);
+    return Effect.asVoid(
+      named === undefined
+        ? tombstoneProductStaffIndexEntry(record.resourceId, String(record.version), scope)
+        : upsertProductStaffIndexEntry(productEntry(named), scope),
+    );
+  },
 };
 
-/** The upsert of a live named record, or nothing for a record without an entry. */
-const catalogStaffIndexUpsert = (
-  unit: CoreSearchStaffUnitInput,
-  record: CatalogStaffIndexRecord,
-): CatalogStaffUpsert | undefined => {
-  const { body, resourceId, title } = record;
-  if (!record.live || title === null || title === '') {
-    return undefined;
-  }
-  const revision = String(record.version);
-  return {
-    columns: { listAccess: { recordKey: resourceId, teamIds: [] }, unit },
-    kind: 'upsert',
-    resourceId,
-    structured: { codes: [], facets: [], fields: catalogStaffFields(title, body, revision), members: [], metrics: [] },
-    title,
-    version: revision,
-  };
+/** The Product Category unit: the name is the title text; a Category has no body. */
+export const catalogProductCategoryStaffIndex: CatalogStaffIndexUnit = {
+  backfill: (record, rebuildEpoch, scope) => {
+    const named = namedRecord(record);
+    return named === undefined
+      ? Effect.void
+      : Effect.asVoid(backfillProductCategoryStaffIndexEntry(categoryEntry(named), rebuildEpoch, scope));
+  },
+  begin: beginProductCategoryStaffIndexRebuild,
+  flip: flipProductCategoryStaffIndexRebuild,
+  write: (record, scope) => {
+    const named = namedRecord(record);
+    return Effect.asVoid(
+      named === undefined
+        ? tombstoneProductCategoryStaffIndexEntry(record.resourceId, String(record.version), scope)
+        : upsertProductCategoryStaffIndexEntry(categoryEntry(named), scope),
+    );
+  },
 };
-
-/**
- * The live write of one changed record: the upsert of its entry, or the tombstone of a record
- * that has none (retired, or a Product without a name), at the record's revision.
- */
-export const catalogStaffIndexWrite = (
-  unit: CoreSearchStaffUnitInput,
-  record: CatalogStaffIndexRecord,
-): CoreSearchStaffEntryWriteInput =>
-  catalogStaffIndexUpsert(unit, record) ?? {
-    kind: 'tombstone',
-    resourceId: record.resourceId,
-    unit,
-    version: String(record.version),
-  };
 
 /** The staff writer Core composes for one owner business transaction. */
 export const catalogStaffWriter = Effect.fn('CatalogStaffIndex.writer')(function* catalogStaffWriter(
@@ -112,6 +159,15 @@ export const catalogStaffWriter = Effect.fn('CatalogStaffIndex.writer')(function
 ) {
   const writers = yield* CoreSearchStaffWriters;
   return yield* writers.forTransaction(transaction);
+});
+
+/** Runs a generated unit operation on the staff writer Core composes for `transaction`. */
+export const onCatalogStaffWriter = Effect.fn('CatalogStaffIndex.onWriter')(function* onCatalogStaffWriter<Value>(
+  transaction: CoreSearchStaffWriterTransaction,
+  operation: Effect.Effect<Value, CoreSearchStaffWriteFailure, CoreSearchStaffWriter>,
+) {
+  const writer = yield* catalogStaffWriter(transaction);
+  return yield* operation.pipe(Effect.provideContext(Context.make(CoreSearchStaffWriter, writer)));
 });
 
 /** The records of one rebuild page: at most `limit`, identifiers strictly ascending after `after`. */
@@ -145,7 +201,8 @@ export interface CatalogStaffIndexRebuildInput<
   /** The tenant-wide scope of the rebuild; a tenant-scoped unit is rebuilt in the tenant context. */
   readonly scope: OperationalScope;
   readonly transact: CatalogStaffIndexTransact<OpenError, Transaction>;
-  readonly unit: CoreSearchStaffUnitInput;
+  /** The Catalog unit being rebuilt. */
+  readonly unit: CatalogStaffIndexUnit;
 }
 
 /** Records one rebuild page reads and backfills in one transaction. */
@@ -167,30 +224,6 @@ const pageInOrder = (records: readonly CatalogStaffIndexRecord[], after: string 
     return previous === null || previous < record.resourceId;
   });
 
-/** Opens the rebuild epoch of the unit in its own transaction. */
-const beginCatalogStaffRebuild = Effect.fn('CatalogStaffIndex.beginRebuild')(function* beginCatalogStaffRebuild(
-  transaction: CoreSearchStaffWriterTransaction,
-  unit: CoreSearchStaffUnitInput,
-  scope: OperationalScope,
-) {
-  const writer = yield* catalogStaffWriter(transaction);
-  return yield* writer.changeEpoch({ kind: 'begin', unit }, scope);
-});
-
-/** Serves the rebuilt epoch by compare-and-set on the serving one. */
-const flipCatalogStaffRebuild = Effect.fn('CatalogStaffIndex.flipRebuild')(function* flipCatalogStaffRebuild(
-  transaction: CoreSearchStaffWriterTransaction,
-  unit: CoreSearchStaffUnitInput,
-  epochs: { readonly buildingEpoch: string; readonly servingEpoch: string },
-  scope: OperationalScope,
-) {
-  const writer = yield* catalogStaffWriter(transaction);
-  return yield* writer.changeEpoch(
-    { expectedEpoch: epochs.servingEpoch, kind: 'flip', nextEpoch: epochs.buildingEpoch, unit },
-    scope,
-  );
-});
-
 /**
  * Reads one page after `after` in the page transaction and backfills its live named records at
  * their own revisions into the building epoch; answers the identifier the next page continues
@@ -211,12 +244,11 @@ const backfillCatalogStaffPage = Effect.fn('CatalogStaffIndex.backfillPage')(fun
   if (!pageInOrder(records, after, pageSize)) {
     return yield* refused('The Catalog staff search source returned a page out of order');
   }
-  const writer = yield* catalogStaffWriter(transaction);
-  const upserts = records.flatMap((record) => catalogStaffIndexUpsert(input.unit, record) ?? []);
-  yield* Effect.forEach(upserts, (upsert) => writer.write({ ...upsert, rebuildEpoch: buildingEpoch }, input.scope), {
-    concurrency: 1,
-    discard: true,
-  });
+  yield* Effect.forEach(
+    records,
+    (record) => onCatalogStaffWriter(transaction, input.unit.backfill(record, buildingEpoch, input.scope)),
+    { concurrency: 1, discard: true },
+  );
   return records.length < pageSize ? null : (records.at(-1)?.resourceId ?? null);
 });
 
@@ -244,7 +276,7 @@ export const rebuildCatalogStaffIndex = Effect.fn('CatalogStaffIndex.rebuild')(f
     return yield* refused('A Catalog staff search rebuild needs a positive page size');
   }
   const { buildingEpoch, servingEpoch } = yield* transact(scope, (transaction) =>
-    beginCatalogStaffRebuild(transaction, unit, scope),
+    onCatalogStaffWriter(transaction, unit.begin(scope)),
   );
   if (buildingEpoch === undefined) {
     return yield* refused('The Catalog staff search rebuild did not open an epoch');
@@ -261,6 +293,6 @@ export const rebuildCatalogStaffIndex = Effect.fn('CatalogStaffIndex.rebuild')(f
   > => backfillPage(after).pipe(Effect.flatMap((next) => (next === null ? Effect.void : backfillFrom(next))));
   yield* backfillFrom(null);
   return yield* transact(scope, (transaction) =>
-    flipCatalogStaffRebuild(transaction, unit, { buildingEpoch, servingEpoch }, scope),
+    onCatalogStaffWriter(transaction, unit.flip(servingEpoch, buildingEpoch, scope)),
   );
 });

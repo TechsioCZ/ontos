@@ -23,7 +23,7 @@ import { createArchivePartyPartyRegistryPartyArchivedV1OutboxMessage } from './a
 // @ontos-action-owner party.registry
 // @ontos-action-slug archive-party
 import { recordPartyInvariantAccess, resolvePartyLifecycle } from './party-lifecycle-action-helpers.ts';
-import { indexingParty, partyStaffIndexForTransaction } from '../search/party-staff-index.ts';
+import { indexingParty, partyStaffIndexForTransaction } from '../services/party-staff-index.service.ts';
 
 export type { ArchivePartyPayload } from '../../shared/actions/archive-party.ts';
 const ErrorSchema = Schema.Union([

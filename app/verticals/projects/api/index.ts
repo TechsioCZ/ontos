@@ -38,7 +38,7 @@ import { GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLiv
 // </generated-governed-http-handler-support-imports>
 import { projectDestinationAuthorityLive } from '../src/access/project-destination-authority.ts';
 import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
-import { projectStaffIndexUnit } from '../src/search/project-staff-index.ts';
+import { projectStaffIndexUnit } from '../src/search/project.staff-index.ts';
 
 // <generated-governed-http-handler-imports>
 import { archiveProjectActionApiLive } from './archive-project-action-server.ts';

@@ -29,7 +29,7 @@ import type {
   PartyPersistenceUnavailableError,
 } from '../../shared/domain/identity-contracts.ts';
 import { createEndContactPointPartyRegistryContactPointEndedV1OutboxMessage } from './end-contact-point.party-registry-contact-point-ended-v1.outbox-message.ts';
-import { partyStaffIndexForTransaction } from '../search/party-staff-index.ts';
+import { partyStaffIndexForTransaction } from '../services/party-staff-index.service.ts';
 
 export { EndContactPointPayloadSchema } from '../../shared/actions/end-contact-point.ts';
 export type { EndContactPointPayload } from '../../shared/actions/end-contact-point.ts';

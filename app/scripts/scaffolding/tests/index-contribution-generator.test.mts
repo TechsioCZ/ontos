@@ -48,6 +48,7 @@ import {
   STAFF_INDEX_ROLES,
 } from '../governed-contribution/index-contribution.mts';
 import type { IndexContributionScaffoldConfig } from '../governed-contribution/index-contribution.mts';
+import { getHelpText, runScaffoldEffect } from '../cli.mts';
 import { normalizeGeneratedSlotEntry, readGeneratedSlotEntries } from '../shared.mts';
 import type { Mutation } from '../shared.mts';
 
@@ -90,6 +91,10 @@ const SECRET_TITLE = 'Klient bez jména';
 const STAFF_CONSUMER = 'ontos-search';
 const MAX_KEY_LENGTH = 200;
 const TITLE_FIELD = 'display-name';
+/** The module id constant the Party Registry manifest declares: its registrations name the module through it. */
+const MODULE_ID_CONSTANT = 'partyRegistryModuleId';
+const IDENTIFIER_FIELD = 'registration-number';
+const TRADE_NAME_FIELD = 'trade-name';
 const LEGAL_ENTITY_DIMENSION = 'legal-entity';
 /** A resource the fixture module declares only in a disposable workspace; the module registers no unit of it. */
 const NICKNAME = 'nickname';
@@ -104,14 +109,15 @@ const config: IndexContributionScaffoldConfig = {
   body: ['note'],
   exactLookup: false,
   fieldGrantsInexpressible: false,
-  identifiers: ['registration-number'],
+  identifiers: [IDENTIFIER_FIELD],
   legalEntityScope: 'required',
   listAccess: ['team', 'assigned'],
   name: 'party-aliases',
   otherDimensions: [],
+  repeated: [],
   resource: 'party-alias',
   // `to-string` is a valid field whose property name an ordinary object also inherits.
-  secondary: ['trade-name', TO_STRING_FACT],
+  secondary: [TRADE_NAME_FIELD, TO_STRING_FACT],
   title: TITLE_FIELD,
   vertical,
 };
@@ -955,7 +961,7 @@ describe('staff index contribution generator', () => {
         [
           ...actual,
           normalizeGeneratedSlotEntry(
-            `{ declaration: { dimensions: ['assigned', 'legal-entity', 'record-key', 'team'], exactLookup: false, fieldGrantsInexpressible: false, legalEntityScope: 'required', searchable: true }, fields: { body: ['note'], identifiers: ['registration-number'], secondary: ['trade-name', 'to-string'], title: '${TITLE_FIELD}' }, unit: { moduleId: '${moduleId}', resourceType: '${unit.resourceType}', writerModuleKey: '${moduleId}' } },`,
+            `{ declaration: { dimensions: ['assigned', 'legal-entity', 'record-key', 'team'], exactLookup: false, fieldGrantsInexpressible: false, legalEntityScope: 'required', searchable: true }, fields: { body: ['note'], identifiers: ['registration-number'], secondary: ['trade-name', 'to-string'], title: '${TITLE_FIELD}' }, unit: { moduleId: ${MODULE_ID_CONSTANT}, resourceType: '${unit.resourceType}', writerModuleKey: ${MODULE_ID_CONSTANT} } },`,
           ),
         ].toSorted(),
       );
@@ -980,6 +986,22 @@ describe('staff index contribution generator', () => {
       expect(written(mutations, manifestFile)).toContain(
         "dimensions: ['assigned', 'legal-entity', 'project-membership', 'record-key', 'team'], exactLookup: true",
       );
+    }),
+  );
+
+  it.effect('declares a repeated text field as one occurrence per value and refuses what it cannot repeat', () =>
+    Effect.gen(function* repeats() {
+      const { mutations } = yield* plan({ repeated: [TRADE_NAME_FIELD, 'note'] });
+      const contribution = written(mutations, contributionFile);
+      expect(contribution).toContain('export interface PartyAliasesStaffIndexOccurrence');
+      expect(contribution).toContain('readonly tradeName?: readonly PartyAliasesStaffIndexOccurrence[] | undefined;');
+      expect(contribution).toContain('readonly note?: readonly PartyAliasesStaffIndexOccurrence[] | undefined;');
+      // The title and an unrepeated field keep one value.
+      expect(contribution).toContain(`readonly displayName: PartyAliasesStaffIndexValue;`);
+      // An identifier is a code, not text, an unknown field is not the unit's, and a field repeats once.
+      expect(yield* refusal({ repeated: [IDENTIFIER_FIELD] })).toBe(true);
+      expect(yield* refusal({ repeated: ['unknown-field'] })).toBe(true);
+      expect(yield* refusal({ repeated: [TRADE_NAME_FIELD, TRADE_NAME_FIELD] })).toBe(true);
     }),
   );
 
@@ -1041,14 +1063,18 @@ describe('staff index contribution generator', () => {
         "dimensions: ['assigned', 'legal-entity', 'record-key', 'team'], exactLookup: false, fieldGrantsInexpressible: false, legalEntityScope: 'optional'",
       );
       expect(written(optional.mutations, contributionFile)).toContain('readonly legalEntityId?: string | undefined;');
+      // An optional member is added only when present, never as a conditional spread of an empty object.
+      const required = yield* plan();
+      for (const generated of [required, optional, tenantScoped]) {
+        expect(written(generated.mutations, contributionFile)).not.toContain('? {} :');
+      }
     }),
   );
 
   it.live('names the module and the dimension set through the owner constants, so a re-run is no drift', () =>
     Effect.scoped(
       Effect.gen(function* ownerConstants() {
-        const declarations = `const partyRegistryModuleId = 'party.registry';
-const recordKeyDimension = 'record-key';
+        const declarations = `const recordKeyDimension = 'record-key';
 const nicknameVisibility = ['legal-entity', recordKeyDimension] as const;
 // const commentedModuleId = 'party.registry';
 
@@ -1059,11 +1085,14 @@ const nicknameVisibility = ['legal-entity', recordKeyDimension] as const;
           Effect.provide(NodeServices.layer),
         );
         const manifest = written(first.mutations, manifestFile, fixture);
-        expect(staffSearchEntries(manifest)).toStrictEqual([
-          normalizeGeneratedSlotEntry(
-            `{ declaration: { dimensions: [...nicknameVisibility], exactLookup: false, fieldGrantsInexpressible: false, legalEntityScope: 'required', searchable: true }, fields: { body: ['note'], identifiers: ['registration-number'], secondary: ['trade-name', 'to-string'], title: '${TITLE_FIELD}' }, unit: { moduleId: partyRegistryModuleId, resourceType: '${nicknameUnit.resourceType}', writerModuleKey: partyRegistryModuleId } },`,
-          ),
-        ]);
+        expect(staffSearchEntries(manifest).toSorted()).toStrictEqual(
+          [
+            ...(yield* actualRegistrations),
+            normalizeGeneratedSlotEntry(
+              `{ declaration: { dimensions: [...nicknameVisibility], exactLookup: false, fieldGrantsInexpressible: false, legalEntityScope: 'required', searchable: true }, fields: { body: ['note'], identifiers: ['registration-number'], secondary: ['trade-name', 'to-string'], title: '${TITLE_FIELD}' }, unit: { moduleId: ${MODULE_ID_CONSTANT}, resourceType: '${nicknameUnit.resourceType}', writerModuleKey: ${MODULE_ID_CONSTANT} } },`,
+            ),
+          ].toSorted(),
+        );
 
         // Re-running over the registered unit changes no manifest: the registration is the generated one.
         const registered = yield* overlayWorkspace(
@@ -1150,10 +1179,12 @@ const nicknameVisibility = ['legal-entity', recordKeyDimension] as const;
             ).find((candidate) => candidate.includes(`resourceType: '${nicknameUnit.resourceType}'`)) ?? '';
           const replaced = (next: string) => manifest.replace(registration, next);
           const refusedManifests = [
-            replaced(registration.replace(`writerModuleKey: '${moduleId}'`, "writerModuleKey: 'catalog.products'")),
+            replaced(
+              registration.replace(`writerModuleKey: ${MODULE_ID_CONSTANT}`, "writerModuleKey: 'catalog.products'"),
+            ),
             replaced(
               registration.replace(
-                `moduleId: '${moduleId}', resourceType`,
+                `moduleId: ${MODULE_ID_CONSTANT}, resourceType`,
                 "moduleId: 'catalog.products', resourceType",
               ),
             ),
@@ -1206,6 +1237,89 @@ const nicknameVisibility = ['legal-entity', recordKeyDimension] as const;
           yield* replaysAnEqualVersion(generated);
           yield* writesTheOptionalMember(generated, caller);
           yield* namesTheLegalEntityItHas(yield* loadOptional(root));
+        }),
+      ),
+    { timeout: 240_000 },
+  );
+});
+
+/* The scaffold command ------------------------------------------------------------------------ */
+
+const STAFF_INDEX_COMMAND = 'staff-index';
+/** The source with its layout removed: the command formats what it writes. */
+const withoutLayout = (source: string): string => source.replaceAll(/[\s,()]+/gu, '');
+const cliFlags = [
+  ['--vertical', vertical],
+  ['--name', config.name],
+  ['--resource', config.resource],
+  ['--title', TITLE_FIELD],
+  ['--identifiers', IDENTIFIER_FIELD],
+  ['--secondary', `${TRADE_NAME_FIELD},${TO_STRING_FACT}`],
+  ['--body', 'note'],
+  ['--list-access', 'assigned,team'],
+  ['--legal-entity-scope', config.legalEntityScope],
+  ['--exact-lookup', 'false'],
+  ['--field-grants-inexpressible', 'false'],
+] as const;
+const cliArguments = (replace: Readonly<Record<string, string>> = {}): readonly string[] =>
+  cliFlags.flatMap(([flag, value]) => [flag, replace[flag] ?? value]);
+const cliRefusal = (argumentsList: readonly string[]) =>
+  runScaffoldEffect(STAFF_INDEX_COMMAND, argumentsList, { workspaceRoot: appRoot }).pipe(
+    Effect.provide(NodeServices.layer),
+    Effect.exit,
+    Effect.map((exit) => Exit.isFailure(exit)),
+  );
+
+describe('staff index scaffold command', () => {
+  it('documents every flag of the declaration', () => {
+    const help = getHelpText(STAFF_INDEX_COMMAND);
+    for (const [flag] of cliFlags) {
+      expect(help).toContain(flag);
+    }
+    expect(help).toContain('--repeated');
+    expect(help).toContain('--other-dimensions');
+  });
+
+  it.effect('refuses a declaration the flags cannot express before anything is planned', () =>
+    Effect.gen(function* refuses() {
+      expect(yield* cliRefusal(cliArguments({ '--legal-entity-scope': 'sideways' }))).toBe(true);
+      expect(yield* cliRefusal(cliArguments({ '--exact-lookup': 'maybe' }))).toBe(true);
+      expect(yield* cliRefusal(cliArguments({ '--field-grants-inexpressible': 'yes' }))).toBe(true);
+      expect(yield* cliRefusal(cliArguments({ '--list-access': 'team,everything' }))).toBe(true);
+      expect(yield* cliRefusal(cliArguments().slice(2))).toBe(true);
+    }),
+  );
+
+  it.live(
+    'generates exactly what the planned contribution is, through the same declaration',
+    () =>
+      Effect.scoped(
+        Effect.gen(function* generates() {
+          const manifest = yield* Effect.promise(async () => await readFile(path.join(appRoot, manifestFile), 'utf-8'));
+          // The generator writes into the disposable workspace: its manifest and search directory are real copies.
+          const root = yield* overlayWorkspace(
+            new Map([
+              [manifestFile, manifest],
+              [`verticals/${vertical}/src/search/.overlay`, ''],
+            ]),
+          );
+          const result = yield* runScaffoldEffect(STAFF_INDEX_COMMAND, cliArguments(), { workspaceRoot: root }).pipe(
+            Effect.provide(NodeServices.layer),
+          );
+          expect(result.kind).toBe('generated');
+          const planned = yield* plan();
+          const [cliManifest, cliContribution] = yield* Effect.promise(
+            async () =>
+              await Promise.all([
+                readFile(path.join(root, manifestFile), 'utf-8'),
+                readFile(path.join(root, contributionFile), 'utf-8'),
+              ]),
+          );
+          // The command formats what it writes: the same registrations and the same code, whatever its layout.
+          expect(staffSearchEntries(cliManifest)).toStrictEqual(
+            staffSearchEntries(written(planned.mutations, manifestFile)),
+          );
+          expect(withoutLayout(cliContribution)).toBe(withoutLayout(written(planned.mutations, contributionFile)));
         }),
       ),
     { timeout: 240_000 },

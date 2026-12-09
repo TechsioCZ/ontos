@@ -1,4 +1,9 @@
-import { ACCESS_DECISION_REQUEST_GRANTS, PARTY_REGISTRY_REQUEST_IDENTITY, TRUST_ROUTINES } from '@app/core-runtime';
+import {
+  ACCESS_DECISION_REQUEST_GRANTS,
+  PARTY_REGISTRY_REQUEST_IDENTITY,
+  STRUCTURED_SEARCH_STAFF_ROUTINES,
+  TRUST_ROUTINES,
+} from '@app/core-runtime';
 import type { DatabaseRoleGrants, DatabaseTableGrant } from '@app/core-runtime';
 
 /**
@@ -220,6 +225,7 @@ export const PARTY_REGISTRY_REQUEST_DATABASE_GRANTS: DatabaseRoleGrants = {
     PRUNE_EXPIRED_GATEWAY_ASSERTION_REDEMPTIONS_SIGNATURE,
     'party.issue_ico_correlation_witness(uuid)',
     'party.observe_ico_correlation_coverage(uuid[],jsonb)',
+    ...STRUCTURED_SEARCH_STAFF_ROUTINES,
   ],
   acceptedFindings: [],
 };

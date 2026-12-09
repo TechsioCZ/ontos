@@ -2,7 +2,7 @@ import { admitCoreSearchStaffUnit, CoreSearchStaffUnitSchema } from '@app/core-r
 import { Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { readProjectRead } from '../../src/api/read-project.read.ts';
-import { projectStaffIndexUnit } from '../../src/search/project-staff-index.ts';
+import { projectStaffIndexUnit } from '../../src/search/project.staff-index.ts';
 import { projectsManifest } from '../../vertical.manifest.ts';
 
 /*

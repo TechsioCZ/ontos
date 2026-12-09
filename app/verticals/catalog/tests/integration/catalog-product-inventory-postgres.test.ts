@@ -23,7 +23,7 @@ import { catalogRelations } from '../../src/database/schema.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 import { catalogRegistration } from '../../vertical.registration.ts';
 import { createCatalogDeniedAccess } from '../support/live-access-authority.ts';
-import { catalogProductStaffUnit } from '../../src/search/catalog-staff-index.ts';
+import { productStaffIndexUnit } from '../../src/search/product.staff-index.ts';
 
 const services = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
@@ -79,7 +79,7 @@ const makeNative = Effect.fn('ProductInventoryNative.make')(function* makeNative
   const runtimeLayer = fixture.layer.pipe(
     Layer.provide(denied.layer),
     // The Catalog Product Actions write their OntOS Search staff entries through these writers.
-    Layer.provideMerge(CoreSearchStaffWritersLive(catalogProductStaffUnit.writerModuleKey)),
+    Layer.provideMerge(CoreSearchStaffWritersLive(productStaffIndexUnit.writerModuleKey)),
   );
   const read = (input: typeof CatalogProductInventoryRequestSchema.Encoded) =>
     ReadRuntime.pipe(
@@ -256,7 +256,7 @@ it.live('enumerates real manual/imported owner identities with honest interval s
       Effect.provide(
         otherActor.layer.pipe(
           Layer.provide(native.denied.layer),
-          Layer.provideMerge(CoreSearchStaffWritersLive(catalogProductStaffUnit.writerModuleKey)),
+          Layer.provideMerge(CoreSearchStaffWritersLive(productStaffIndexUnit.writerModuleKey)),
         ),
       ),
     );

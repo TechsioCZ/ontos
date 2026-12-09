@@ -36,7 +36,7 @@ import { executeCreateProductWithAuthorization } from '../../src/api/create-prod
 import { catalogRegistration } from '../../vertical.registration.ts';
 import { requireExecutionResult } from '../support/action-execution-result.ts';
 import { createCatalogDeniedAccess } from '../support/live-access-authority.ts';
-import { catalogProductStaffUnit } from '../../src/search/catalog-staff-index.ts';
+import { productStaffIndexUnit } from '../../src/search/product.staff-index.ts';
 
 const nativeServices = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
@@ -95,7 +95,7 @@ it.live(
       const accessLayer = fixture.layer.pipe(
         Layer.provide(deniedAccess.layer),
         // The Catalog Product Actions write their OntOS Search staff entries through these writers.
-        Layer.provideMerge(CoreSearchStaffWritersLive(catalogProductStaffUnit.writerModuleKey)),
+        Layer.provideMerge(CoreSearchStaffWritersLive(productStaffIndexUnit.writerModuleKey)),
       );
       const permissions = yield* makeContextPermissionRelationshipMutationLive();
       const principal = { principalId: fixture.manager.principalId, tenantId };

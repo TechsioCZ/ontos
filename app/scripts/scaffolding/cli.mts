@@ -16,6 +16,14 @@ import actionGenerator from './action/scaffold.mts';
 import channelIngressGenerator from './channel-ingress/scaffold.mts';
 import type { ChannelIngressScaffoldConfig, ChannelIngressScaffoldResult } from './channel-ingress/scaffold.mts';
 import externalHttpAdapterGenerator from './external-http-adapter/scaffold.mts';
+import indexContributionGenerator, {
+  STAFF_INDEX_LIST_ACCESS_COLUMNS,
+} from './governed-contribution/index-contribution.mts';
+import type {
+  IndexContributionScaffoldConfig,
+  IndexContributionScaffoldResult,
+  StaffIndexListAccessColumn,
+} from './governed-contribution/index-contribution.mts';
 import actionBoundaryGenerator from './microvertical-action-boundary/scaffold.mts';
 import microverticalPageGenerator from './microvertical-page/scaffold.mts';
 import moduleApiGenerator from './module-api/scaffold.mts';
@@ -88,6 +96,7 @@ const scaffoldCommandValues = [
   'retire-contribution',
   'search-provider-access',
   'search-provider',
+  'staff-index',
 ] as const;
 
 const DOMAIN_PROBLEM_FLAG = 'domain-problem';
@@ -106,6 +115,15 @@ const ACCESS_SELECTORS_FLAG = 'access-selectors';
 const ACCESS_WORKLOAD_FLAG = 'access-workload';
 const ACCESS_WORKLOAD_KEYS_FLAG = 'access-workload-keys';
 const PROPOSAL_ONLY_FLAG = 'proposal-only';
+const BODY_FLAG = 'body';
+const EXACT_LOOKUP_FLAG = 'exact-lookup';
+const FIELD_GRANTS_INEXPRESSIBLE_FLAG = 'field-grants-inexpressible';
+const IDENTIFIERS_FLAG = 'identifiers';
+const LIST_ACCESS_FLAG = 'list-access';
+const OTHER_DIMENSIONS_FLAG = 'other-dimensions';
+const REPEATED_FLAG = 'repeated';
+const SECONDARY_FLAG = 'secondary';
+const TITLE_FLAG = 'title';
 /** The `scaffold:action-http` flags that may repeat; their values join with commas. */
 const REPEATABLE_ACTION_HTTP_FLAGS: ReadonlySet<string> = new Set([DOMAIN_PROBLEM_FLAG, DOMAIN_ERROR_KIND_FLAG]);
 
@@ -127,6 +145,7 @@ type GeneratorResult =
   | ExternalHttpAdapterScaffoldResult
   | ModuleContractScaffoldResult
   | GovernedContributionScaffoldResult
+  | IndexContributionScaffoldResult
   | OutboxScaffoldResult
   | OutboxWorkerScaffoldResult
   | PageScaffoldResult
@@ -145,6 +164,7 @@ type GeneratorConfig =
   | ExternalHttpAdapterScaffoldConfig
   | ModuleContractScaffoldConfig
   | GovernedContributionScaffoldConfig
+  | IndexContributionScaffoldConfig
   | CoreReadScaffoldConfig
   | OutboxScaffoldConfig
   | OutboxWorkerScaffoldConfig
@@ -182,24 +202,31 @@ interface ParsedScaffoldFlags {
   readonly accessWorkloadKeys: string | undefined;
   readonly action: string | undefined;
   readonly authorizationMode: string | undefined;
+  readonly body: string | undefined;
   readonly channels: string | undefined;
   readonly contractModule: string | undefined;
   readonly core: boolean;
   readonly domainErrorKind: string | undefined;
   readonly domainProblem: string | undefined;
   readonly endpoints: string | undefined;
+  readonly exactLookup: string | undefined;
+  readonly fieldGrantsInexpressible: string | undefined;
   readonly hostLayer: string | undefined;
+  readonly identifiers: string | undefined;
   readonly kind: string | undefined;
   readonly legalEntityScope: string | undefined;
+  readonly listAccess: string | undefined;
   readonly module: string | undefined;
   readonly name: string | undefined;
   readonly operation: string | undefined;
+  readonly otherDimensions: string | undefined;
   readonly page: string | undefined;
   readonly policy: string | undefined;
   readonly producer: string | undefined;
   readonly proposalOnly: boolean;
   readonly provider: string | undefined;
   readonly publicEndpoints: string | undefined;
+  readonly repeated: string | undefined;
   readonly requestFilters: string | undefined;
   readonly requestServices: string | undefined;
   readonly resource: string | undefined;
@@ -207,7 +234,9 @@ interface ParsedScaffoldFlags {
   readonly routeGroup: string | undefined;
   readonly schemaModule: string | undefined;
   readonly scope: string | undefined;
+  readonly secondary: string | undefined;
   readonly service: string | undefined;
+  readonly title: string | undefined;
   readonly topic: string | undefined;
   readonly url: string | undefined;
   readonly vertical: string | undefined;
@@ -466,6 +495,14 @@ const requireReadAuthorization = (
   });
 
 const isSearchLegalEntityScope = Schema.is(Schema.Literals(['required', 'optional']));
+const isBooleanFlag = Schema.is(Schema.Literals(['true', 'false']));
+const isStaffIndexListAccessColumn: (value: string) => value is StaffIndexListAccessColumn = Schema.is(
+  Schema.Literals(STAFF_INDEX_LIST_ACCESS_COLUMNS),
+);
+
+/** The non-empty entries of a comma-separated flag value; an absent flag lists none. */
+const commaSeparated = (value: string | undefined): readonly string[] =>
+  (value ?? '').split(',').filter((entry) => entry !== '');
 
 /** The Shell HTTP transport of a Core Action: the flags that only a vertical route understands are refused. */
 const coreActionHttpConfig = (
@@ -1184,6 +1221,87 @@ Options:
         return config;
       }),
   }),
+  'staff-index': defineCommand({
+    flags: [
+      BODY_FLAG,
+      EXACT_LOOKUP_FLAG,
+      FIELD_GRANTS_INEXPRESSIBLE_FLAG,
+      IDENTIFIERS_FLAG,
+      LEGAL_ENTITY_SCOPE_FLAG,
+      LIST_ACCESS_FLAG,
+      'name',
+      OTHER_DIMENSIONS_FLAG,
+      REPEATED_FLAG,
+      'resource',
+      SECONDARY_FLAG,
+      TITLE_FLAG,
+      'vertical',
+    ],
+    generator: indexContributionGenerator,
+    help: `Usage: pnpm scaffold:staff-index -- --vertical <vertical> --name <name> --resource <resource> --title <field> --legal-entity-scope <required|optional|forbidden> --exact-lookup <true|false> --field-grants-inexpressible <true|false> [--identifiers <fields>] [--secondary <fields>] [--body <fields>] [--repeated <fields>] [--list-access <${STAFF_INDEX_LIST_ACCESS_COLUMNS.join(',')}>] [--other-dimensions <dimensions>]
+
+Contribute one resource type of an owner MicroVertical to the unified OntOS Search staff corpus: registers the unit in
+the module manifest (publicSurface.staffSearch) and, for a unit Core indexes, generates src/search/<name>.staff-index.ts
+with the typed entry and the Core staff writer operations (upsert, tombstone, backfill, begin and flip of a rebuild epoch).
+
+Required flags:
+  --vertical <vertical>              Existing generated vertical folder (lower-kebab-case)
+  --name <name>                      Staff index name (lower-kebab-case); names the generated file
+  --resource <resource>              Resource the module declares (lower-kebab-case)
+  --title <field>                    Field key of the title text (weight class A)
+  --legal-entity-scope <scope>       Company scope of the unit's staff LIST read: required, optional or forbidden
+  --exact-lookup <true|false>        The owner serves a governed exact lookup of one record
+  --field-grants-inexpressible <true|false>  Caller-dependent field grants cannot be expressed as hiding the title and roles
+
+Options:
+  --identifiers <fields>             Comma-separated exact identifier field keys
+  --secondary <fields>               Comma-separated secondary text field keys (weight class B)
+  --body <fields>                    Comma-separated body text field keys (weight class C)
+  --repeated <fields>                Comma-separated text field keys a record lists several values of
+  --list-access <columns>            Comma-separated list-access columns: ${STAFF_INDEX_LIST_ACCESS_COLUMNS.join(', ')}
+  --other-dimensions <dimensions>    Comma-separated further visibility dimensions Core Access does not evaluate
+  --help                             Show this help without writing
+`,
+    requiredFlags: [
+      EXACT_LOOKUP_FLAG,
+      FIELD_GRANTS_INEXPRESSIBLE_FLAG,
+      LEGAL_ENTITY_SCOPE_FLAG,
+      'name',
+      'resource',
+      TITLE_FLAG,
+      'vertical',
+    ],
+    toConfig: (flags) =>
+      Effect.gen(function* staffIndexConfigEffect() {
+        const { exactLookup, fieldGrantsInexpressible, legalEntityScope } = flags;
+        if (!isLegalEntityScope(legalEntityScope)) {
+          return yield* failScaffolding('--legal-entity-scope must be required, optional or forbidden');
+        }
+        if (!isBooleanFlag(exactLookup) || !isBooleanFlag(fieldGrantsInexpressible)) {
+          return yield* failScaffolding('--exact-lookup and --field-grants-inexpressible must be true or false');
+        }
+        const listAccess = commaSeparated(flags.listAccess);
+        if (!listAccess.every(isStaffIndexListAccessColumn)) {
+          return yield* failScaffolding(`--list-access may contain only ${STAFF_INDEX_LIST_ACCESS_COLUMNS.join(', ')}`);
+        }
+        const config: IndexContributionScaffoldConfig = {
+          body: commaSeparated(flags.body),
+          exactLookup: exactLookup === 'true',
+          fieldGrantsInexpressible: fieldGrantsInexpressible === 'true',
+          identifiers: commaSeparated(flags.identifiers),
+          legalEntityScope,
+          listAccess,
+          name: flags.name ?? '',
+          otherDimensions: commaSeparated(flags.otherDimensions),
+          repeated: commaSeparated(flags.repeated),
+          resource: flags.resource ?? '',
+          secondary: commaSeparated(flags.secondary),
+          title: flags.title ?? '',
+          vertical: flags.vertical ?? '',
+        };
+        return config;
+      }),
+  }),
 } satisfies Readonly<Record<ScaffoldCommand, CommandDefinition>>;
 
 export const isScaffoldCommand = Schema.is(ScaffoldCommandSchema);
@@ -1267,24 +1385,31 @@ const parseFlags = (
       accessWorkloadKeys: parsed.get(ACCESS_WORKLOAD_KEYS_FLAG),
       action: parsed.get('action'),
       authorizationMode: parsed.get('authorization'),
+      body: parsed.get(BODY_FLAG),
       channels: parsed.get('channels'),
       contractModule: parsed.get(CONTRACT_MODULE_FLAG),
       core,
       domainErrorKind: parsed.get(DOMAIN_ERROR_KIND_FLAG),
       domainProblem: parsed.get(DOMAIN_PROBLEM_FLAG),
       endpoints: parsed.get('endpoints'),
+      exactLookup: parsed.get(EXACT_LOOKUP_FLAG),
+      fieldGrantsInexpressible: parsed.get(FIELD_GRANTS_INEXPRESSIBLE_FLAG),
       hostLayer: parsed.get(HOST_LAYER_FLAG),
+      identifiers: parsed.get(IDENTIFIERS_FLAG),
       kind: parsed.get('kind'),
       legalEntityScope: parsed.get(LEGAL_ENTITY_SCOPE_FLAG),
+      listAccess: parsed.get(LIST_ACCESS_FLAG),
       module: parsed.get('module'),
       name: parsed.get('name'),
       operation: parsed.get('operation'),
+      otherDimensions: parsed.get(OTHER_DIMENSIONS_FLAG),
       page: parsed.get('page'),
       policy: parsed.get('policy'),
       producer: parsed.get('producer'),
       proposalOnly,
       provider: parsed.get('provider'),
       publicEndpoints: parsed.get(PUBLIC_ENDPOINTS_FLAG),
+      repeated: parsed.get(REPEATED_FLAG),
       requestFilters: parsed.get(REQUEST_FILTERS_FLAG),
       requestServices: parsed.get(REQUEST_SERVICES_FLAG),
       resource: parsed.get('resource'),
@@ -1292,7 +1417,9 @@ const parseFlags = (
       routeGroup: parsed.get(ROUTE_GROUP_FLAG),
       schemaModule: parsed.get(SCHEMA_MODULE_FLAG),
       scope: parsed.get('scope'),
+      secondary: parsed.get(SECONDARY_FLAG),
       service: parsed.get('service'),
+      title: parsed.get(TITLE_FLAG),
       topic: parsed.get('topic'),
       url: parsed.get('url'),
       vertical: parsed.get('vertical'),
@@ -1328,6 +1455,7 @@ const cliFlags = {
   accessWorkloadKeys: optionalTextFlag(ACCESS_WORKLOAD_KEYS_FLAG),
   action: optionalTextFlag('action'),
   authorization: optionalTextFlag('authorization'),
+  body: optionalTextFlag(BODY_FLAG),
   channels: optionalTextFlag('channels'),
   contractModule: optionalTextFlag(CONTRACT_MODULE_FLAG),
   core: Flag.Boolean('core').pipe(Flag.withDefault(false)),
@@ -1340,18 +1468,24 @@ const cliFlags = {
     Flag.map((values) => (values.length === 0 ? Option.none<string>() : Option.some(values.join(',')))),
   ),
   endpoints: optionalTextFlag('endpoints'),
+  exactLookup: optionalTextFlag(EXACT_LOOKUP_FLAG),
+  fieldGrantsInexpressible: optionalTextFlag(FIELD_GRANTS_INEXPRESSIBLE_FLAG),
   hostLayer: optionalTextFlag(HOST_LAYER_FLAG),
+  identifiers: optionalTextFlag(IDENTIFIERS_FLAG),
   kind: optionalTextFlag('kind'),
   legalEntityScope: optionalTextFlag(LEGAL_ENTITY_SCOPE_FLAG),
+  listAccess: optionalTextFlag(LIST_ACCESS_FLAG),
   module: optionalTextFlag('module'),
   name: optionalTextFlag('name'),
   operation: optionalTextFlag('operation'),
+  otherDimensions: optionalTextFlag(OTHER_DIMENSIONS_FLAG),
   page: optionalTextFlag('page'),
   policy: optionalTextFlag('policy'),
   producer: optionalTextFlag('producer'),
   proposalOnly: Flag.Boolean(PROPOSAL_ONLY_FLAG).pipe(Flag.withDefault(false)),
   provider: optionalTextFlag('provider'),
   publicEndpoints: optionalTextFlag(PUBLIC_ENDPOINTS_FLAG),
+  repeated: optionalTextFlag(REPEATED_FLAG),
   requestFilters: optionalTextFlag(REQUEST_FILTERS_FLAG),
   requestServices: optionalTextFlag(REQUEST_SERVICES_FLAG),
   resource: optionalTextFlag('resource'),
@@ -1359,7 +1493,9 @@ const cliFlags = {
   routeGroup: optionalTextFlag(ROUTE_GROUP_FLAG),
   schemaModule: optionalTextFlag(SCHEMA_MODULE_FLAG),
   scope: optionalTextFlag('scope'),
+  secondary: optionalTextFlag(SECONDARY_FLAG),
   service: optionalTextFlag('service'),
+  title: optionalTextFlag(TITLE_FLAG),
   topic: optionalTextFlag('topic'),
   url: optionalTextFlag('url'),
   vertical: optionalTextFlag('vertical'),

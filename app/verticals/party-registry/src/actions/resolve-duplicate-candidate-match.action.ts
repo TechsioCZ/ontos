@@ -27,7 +27,7 @@ import {
 } from '../../shared/domain/merge-alias-resolution.ts';
 import { resolveDuplicateCandidateMatch } from '../services/party-matching-persistence.service.ts';
 import { publishAttachedOfficialIdentifiers } from './attached-official-identifier-events.ts';
-import { partyStaffIndexForTransaction } from '../search/party-staff-index.ts';
+import { partyStaffIndexForTransaction } from '../services/party-staff-index.service.ts';
 
 export type { ResolveDuplicateCandidateMatchPayload } from '../../shared/actions/resolve-duplicate-candidate-match.ts';
 const ErrorSchema = Schema.Union([

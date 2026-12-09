@@ -1,4 +1,9 @@
-import { ACCESS_DECISION_REQUEST_GRANTS, ASSORTMENT_REQUEST_IDENTITY, TRUST_ROUTINES } from '@app/core-runtime';
+import {
+  ACCESS_DECISION_REQUEST_GRANTS,
+  ASSORTMENT_REQUEST_IDENTITY,
+  STRUCTURED_SEARCH_STAFF_ROUTINES,
+  TRUST_ROUTINES,
+} from '@app/core-runtime';
 import type { DatabaseRoleGrants } from '@app/core-runtime';
 
 const decisionReadTables = [
@@ -44,6 +49,7 @@ export const ASSORTMENT_REQUEST_DATABASE_GRANTS: DatabaseRoleGrants = {
     ...TRUST_ROUTINES.flatMap(({ executableBy, signature }) =>
       executableBy.includes(ASSORTMENT_REQUEST_IDENTITY.role) ? [signature] : [],
     ),
+    ...STRUCTURED_SEARCH_STAFF_ROUTINES,
     'assortment.lock_decision_set_fence(uuid)',
     'assortment.import_c14_rule_fixture(uuid,uuid,uuid,uuid,uuid,uuid,uuid,jsonb)',
     // The storefront browse routines: the only way to read Guest candidates and append browse and decision evidence.

@@ -1366,10 +1366,11 @@ it.effect('never begins a build on Customer Context material without a valid own
       { discard: true },
     );
     expect(store.builds.size).toBe(0);
-    expect(yield* evaluate(sliceBasisWire(sliceKey, undefined, storeB))).toMatchObject({
-      _tag: 'Success',
-      value: { outcome: 'STARTED' },
-    });
+    const accepted = yield* evaluate(sliceBasisWire(sliceKey, undefined, storeB));
+    expect(Exit.isSuccess(accepted)).toBe(true);
+    if (Exit.isSuccess(accepted)) {
+      expect(accepted.value).toMatchObject({ outcome: 'STARTED' });
+    }
     expect(store.builds.get(buildId)).toMatchObject({ storefrontApplicationId: storeB });
   }),
 );

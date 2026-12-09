@@ -48,9 +48,9 @@ import { priceGroupCatalogPersistenceForScope } from '../../src/persistence/pric
 import type { CreatePriceGroupInput } from '../../src/persistence/price-group-catalog-persistence.ts';
 import {
   priceGroupCatalogWriteServiceFactory,
-  priceGroupStaffIndexUnit,
   rebuildPriceGroupStaffIndex,
-} from '../../src/search/price-group-staff-index.ts';
+} from '../../src/persistence/price-group-staff-index.ts';
+import { priceGroupStaffIndexUnit } from '../../src/search/price-group.staff-index.ts';
 import type { PriceGroupStaffIndexSourceTransaction } from '../../src/persistence/price-group-staff-index-source.ts';
 import { priceGroupCatalogManifest } from '../../vertical.manifest.ts';
 
@@ -473,14 +473,14 @@ describe('Price Group OntOS Search staff index', () => {
         resourceType: unit.resourceType,
       })),
     ).toEqual([
-      { adoption: 'indexed', legalEntityScope: 'forbidden', resourceType: priceGroupStaffIndexUnit.resourceType },
       {
         adoption: 'nothing-to-search',
         legalEntityScope: 'forbidden',
         resourceType: 'pricing.price-group-catalog.price-group-catalog-root',
       },
+      { adoption: 'indexed', legalEntityScope: 'forbidden', resourceType: priceGroupStaffIndexUnit.resourceType },
     ]);
-    expect(registrations[0]?.unit).toEqual(priceGroupStaffIndexUnit);
+    expect(registrations[1]?.unit).toEqual(priceGroupStaffIndexUnit);
     // Creating a Price Group and accepting a revision write the entry; a retirement changes no indexed fact.
     expect(getActionServiceFactory(createPriceGroupAction)).toBe(priceGroupCatalogWriteServiceFactory);
     expect(getActionServiceFactory(createPriceGroupDefinitionRevisionAction)).toBe(

@@ -39,7 +39,7 @@ import { PartyRefSchema } from '../../shared/resources/party.ts';
 import { endOfficialIdentifierRecord } from '../services/party-official-identifier-persistence.service.ts';
 import { makePartyOfficialIdentifierRef } from '../services/party-official-identifier-reference.ts';
 import { createUpdatePartyOfficialIdentifierPartyRegistryOfficialIdentifierUpdatedV1OutboxMessage } from './update-party-official-identifier.party-registry-official-identifier-updated-v1.outbox-message.ts';
-import { partyStaffIndexForTransaction } from '../search/party-staff-index.ts';
+import { partyStaffIndexForTransaction } from '../services/party-staff-index.service.ts';
 
 export { UpdatePartyOfficialIdentifierPayloadSchema } from '../../shared/actions/update-party-official-identifier.ts';
 export type { UpdatePartyOfficialIdentifierPayload } from '../../shared/actions/update-party-official-identifier.ts';

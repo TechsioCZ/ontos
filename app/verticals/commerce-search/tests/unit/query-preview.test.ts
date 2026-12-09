@@ -172,6 +172,7 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
         marketDefinitionRevisionId: liveId,
         registryOwnerRevision: '1',
       },
+      storefrontApplicationId: id('0'),
       tuple,
     },
     nextApplicabilityBoundary: DateTime.formatIso(boundary),
@@ -365,7 +366,7 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
         const basis = { activeRevision: '1', fingerprint, invalidationRevision: '0', scopeId: '1' };
         const resourceId = requests.length === 1 ? id('4') : id('5');
         const ref = { moduleId: 'commerce.catalog', resourceId, resourceType: 'commerce.catalog.product', tenantId };
-        const key = { k1: 0, k2: 0, k3: '', k4: '', k5: resourceId };
+        const key = { rowId: resourceId };
         return {
           basis,
           counts: [],
@@ -381,6 +382,7 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
               }),
               key,
               matchedMembers: [],
+              pinned: false,
               protected: false,
             },
           ],

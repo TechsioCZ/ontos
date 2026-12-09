@@ -1,10 +1,17 @@
 import type { makeCoreDatabase } from '@app/core-runtime/db/client';
-import { Effect } from 'effect';
+import { OntosStaffSearchRegistrationSchema } from '@app/core-runtime/modules/manifest';
+import { Effect, Schema } from 'effect';
 
 import { provisionOntosSearchStaffCorpus } from '../../../../packages/core-runtime/src/search/foundation/staff-provisioning.ts';
 import { contentManifest } from '../../vertical.manifest.ts';
 
 type AdministratorDatabase = Effect.Success<ReturnType<typeof makeCoreDatabase>>;
+
+/** Content's staff search registrations as its manifest publishes them; a manifest without them fails loudly. */
+const registrations = Schema.decodeUnknownSync(
+  Schema.Struct({ staffSearch: Schema.Array(OntosStaffSearchRegistrationSchema) }),
+  { onExcessProperty: 'ignore' },
+)(contentManifest.publicSurface).staffSearch;
 
 /**
  * What Core does when Content is activated for a Tenant (F-8): it provisions the Tenant's OntOS
@@ -16,7 +23,7 @@ export const provisionContentStaffCorpus = (administrator: AdministratorDatabase
   administrator.executor
     .transaction((transaction) =>
       provisionOntosSearchStaffCorpus(transaction, {
-        registrations: contentManifest.publicSurface.staffSearch,
+        registrations,
         tenantId,
       }),
     )

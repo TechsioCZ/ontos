@@ -38,8 +38,9 @@ import { createContentAction } from '../../src/actions/create-content.action.ts'
 import { createVariantAction } from '../../src/actions/create-variant.action.ts';
 import { renameContentAction } from '../../src/actions/rename-content.action.ts';
 import { saveRevisionAction } from '../../src/actions/save-revision.action.ts';
-import { contentStaffIndexUnit, rebuildContentStaffIndex } from '../../src/search/content-staff-index.ts';
-import type { ContentStaffRebuildTransactions } from '../../src/search/content-staff-index.ts';
+import { contentStaffIndexUnit } from '../../src/search/content.staff-index.ts';
+import { rebuildContentStaffIndex } from '../../src/services/content-staff-index.service.ts';
+import type { ContentStaffRebuildTransactions } from '../../src/services/content-staff-index.service.ts';
 import { contentAuthoringService } from '../../src/services/content-authoring.service.ts';
 import { contentManifest } from '../../vertical.manifest.ts';
 

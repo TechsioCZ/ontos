@@ -68,7 +68,7 @@ import { Reactivity } from 'effect/reactivity';
 import { contentApi, contentOperationContexts } from '../shared/api.ts';
 import type { OperationContext } from '../shared/api.ts';
 import { StorefrontContextVerifierLive } from '../src/integrations/storefront-context-verifier.ts';
-import { contentStaffIndexUnit } from '../src/search/content-staff-index.ts';
+import { contentStaffIndexUnit } from '../src/search/content.staff-index.ts';
 
 /** This host's Core pool, stated once: every Core persistence layer of the host opens it. */
 const governedCorePersistenceLive = GovernedCorePersistenceLive.pipe(

@@ -47,10 +47,10 @@ import { paymentTermHistoryRead } from '../../src/api/payment-term-history.read.
 import {
   paymentTermCatalogIndexedPersistenceForScope,
   paymentTermSourceIndexedPersistenceForScope,
-  paymentTermStaffIndexUnit,
-  paymentTermStaffIndexWrite,
+  paymentTermStaffIndexEntry,
   rebuildPaymentTermStaffIndex,
-} from '../../src/search/payment-term-staff-index.ts';
+} from '../../src/persistence/payment-term-staff-index.ts';
+import { paymentTermStaffIndexUnit } from '../../src/search/payment-term.staff-index.ts';
 import { paymentTermCatalogManifest } from '../../vertical.manifest.ts';
 import { paymentTermCatalogRegistration } from '../../vertical.registration.ts';
 
@@ -579,17 +579,17 @@ describe('Payment Term Catalog OntOS Search adoption', () => {
     expect(registrations.map(({ unit }) => unit.resourceType).toSorted()).toEqual(
       paymentTermCatalogManifest.publicSurface.resourceTypes.map(({ key }) => key).toSorted(),
     );
-    expect(registrations.map(({ unit }) => unit)).toEqual([paymentTermStaffIndexUnit, catalogRootUnit]);
+    expect(registrations.map(({ unit }) => unit)).toEqual([catalogRootUnit, paymentTermStaffIndexUnit]);
     expect(registrations.map(({ declaration }) => declaration.legalEntityScope)).toEqual(['required', 'required']);
-    expect(registrations[0]?.fields).toEqual({
+    expect(registrations[1]?.fields).toEqual({
       body: ['description'],
       identifiers: ['code'],
       secondary: [],
       title: 'name',
     });
     expect(registrations.map(({ declaration }) => admitCoreSearchStaffUnit(declaration))).toEqual([
-      { kind: 'indexed' },
       { kind: 'nothing-to-search' },
+      { kind: 'indexed' },
     ]);
     // The company scope of the unit is the one of the owner's Payment Term reads.
     expect(paymentTermHistoryRead.descriptor.legalEntityScope).toBe('required');
@@ -606,33 +606,16 @@ describe('Payment Term Catalog OntOS Search adoption', () => {
   it('maps a term to the neutral roles: name as title, business code as exact code, description as body', () => {
     const { resourceId } = currentTerm.paymentTermRef;
     const grants = { display: true, match: true };
-    expect(paymentTermStaffIndexWrite(currentTerm, legalEntityA)).toStrictEqual({
-      columns: {
-        legalEntityId: legalEntityA,
-        listAccess: { recordKey: resourceId, teamIds: [] },
-        unit: paymentTermStaffIndexUnit,
+    expect(paymentTermStaffIndexEntry(currentTerm, legalEntityA)).toStrictEqual({
+      fields: {
+        code: [{ grants, value: NET_30_CODE }],
+        description: { grants, value: NET_30_DESCRIPTION },
+        name: { grants, value: NET_30 },
       },
-      kind: 'upsert',
+      legalEntityId: legalEntityA,
+      listAccess: { recordKey: resourceId },
       resourceId,
       sourceRevision: currentTerm.definitionRevisionId,
-      structured: {
-        codes: [
-          {
-            kind: 'code',
-            source: { fact: 'code', grants, revision: '1' },
-            state: 'current',
-            target: resourceId,
-            value: NET_30_CODE,
-          },
-        ],
-        facets: [],
-        fields: [
-          { role: 'title', source: { fact: 'name', grants, revision: '1' }, text: NET_30 },
-          { role: 'body', source: { fact: 'description', grants, revision: '1' }, text: NET_30_DESCRIPTION },
-        ],
-        members: [],
-        metrics: [],
-      },
       title: NET_30,
       version: '1',
     });

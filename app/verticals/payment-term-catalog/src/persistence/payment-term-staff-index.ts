@@ -2,26 +2,35 @@ import { OperationContextUnavailable } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime/operations/context';
 import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import type {
-  CoreSearchStaffEntryWriteInput,
   CoreSearchStaffWriteFailure,
   CoreSearchStaffWritersService,
   CoreSearchStaffWriterTransaction,
 } from '@app/core-runtime/search/foundation/contracts';
+import { CoreSearchStaffWriter } from '@app/core-runtime/search/foundation/staff-writer';
 import type { CoreSearchStaffWriterService } from '@app/core-runtime/search/foundation/staff-writer';
-import { Effect, Match } from 'effect';
+import { Context, Effect, Match } from 'effect';
 import type { PaymentTermDefinition } from '../../shared/domain/payment-term.ts';
-import { paymentTermResourceDescriptor } from '../../shared/resources/payment-term.ts';
-import { PaymentTermCatalogPersistenceUnavailable } from '../persistence/errors.ts';
+import {
+  backfillPaymentTermStaffIndexEntry,
+  beginPaymentTermStaffIndexRebuild,
+  flipPaymentTermStaffIndexRebuild,
+  upsertPaymentTermStaffIndexEntry,
+} from '../search/payment-term.staff-index.ts';
+import type {
+  PaymentTermStaffIndexContradictoryGrants,
+  PaymentTermStaffIndexEntry,
+} from '../search/payment-term.staff-index.ts';
+import { PaymentTermCatalogPersistenceUnavailable } from './errors.ts';
 import {
   paymentTermCatalogPersistenceForScope,
   paymentTermStaffIndexSourceForTransaction,
-} from '../persistence/payment-term-catalog-persistence.ts';
+} from './payment-term-catalog-persistence.ts';
 import type {
   PaymentTermCatalogPersistence,
   PaymentTermStaffIndexSourceRow,
-} from '../persistence/payment-term-catalog-persistence.ts';
-import { paymentTermSourcePersistenceForScope } from '../persistence/payment-term-source-persistence.ts';
-import type { PaymentTermSourcePersistence } from '../persistence/payment-term-source-persistence.ts';
+} from './payment-term-catalog-persistence.ts';
+import { paymentTermSourcePersistenceForScope } from './payment-term-source-persistence.ts';
+import type { PaymentTermSourcePersistence } from './payment-term-source-persistence.ts';
 
 /*
  * The Payment Term unit of the OntOS Search staff corpus (F-3, F-8). Every Payment Term read and
@@ -41,19 +50,13 @@ import type { PaymentTermSourcePersistence } from '../persistence/payment-term-s
  * reassigns an entry. Every write runs in the business transaction of the change.
  */
 
-/** The staff search unit `payment.term-catalog.payment-term`; only the module itself writes its entries. */
-export const paymentTermStaffIndexUnit = {
-  moduleId: paymentTermResourceDescriptor.owningModuleId,
-  resourceType: paymentTermResourceDescriptor.key,
-  writerModuleKey: paymentTermResourceDescriptor.owningModuleId,
-} as const;
-
 /** The Payment Terms one rebuild page reads and backfills in one tenant-wide transaction. */
 export const PAYMENT_TERM_STAFF_INDEX_PAGE_SIZE = 200;
 
-type StaffIndexUpsert = Extract<CoreSearchStaffEntryWriteInput, { readonly kind: 'upsert' }>;
 /** Why Core has no staff writer for a business transaction. */
 type StaffWriterFailure = Effect.Error<ReturnType<CoreSearchStaffWritersService['forTransaction']>>;
+/** What a generated staff operation fails with: a Core refusal, or a term that listed one code twice. */
+type StaffIndexFailure = CoreSearchStaffWriteFailure | PaymentTermStaffIndexContradictoryGrants;
 
 /** Every indexed Payment Term value is matched and shown for every caller who sees the term. */
 const GRANTED = { display: true, match: true } as const;
@@ -63,34 +66,23 @@ const GRANTED = { display: true, match: true } as const;
  * title, the business code as the exact `code` identifier, the description as body text. The
  * version is the term's metadata revision, which grows with every change of an indexed field.
  */
-export const paymentTermStaffIndexWrite = (
+export const paymentTermStaffIndexEntry = (
   definition: PaymentTermDefinition,
   legalEntityId: string,
-): StaffIndexUpsert => {
+): PaymentTermStaffIndexEntry => {
   const { resourceId } = definition.paymentTermRef;
-  const version = String(definition.metadataRevision);
-  const source = (fact: string) => ({ fact, grants: GRANTED, revision: version });
   return {
-    columns: {
-      legalEntityId,
-      listAccess: { recordKey: resourceId, teamIds: [] },
-      unit: paymentTermStaffIndexUnit,
+    fields: {
+      code: [{ grants: GRANTED, value: definition.code }],
+      description: { grants: GRANTED, value: definition.description },
+      name: { grants: GRANTED, value: definition.name },
     },
-    kind: 'upsert',
+    legalEntityId,
+    listAccess: { recordKey: resourceId },
     resourceId,
     sourceRevision: definition.definitionRevisionId,
-    structured: {
-      codes: [{ kind: 'code', source: source('code'), state: 'current', target: resourceId, value: definition.code }],
-      facets: [],
-      fields: [
-        { role: 'title', source: source('name'), text: definition.name },
-        { role: 'body', source: source('description'), text: definition.description },
-      ],
-      members: [],
-      metrics: [],
-    },
     title: definition.name,
-    version,
+    version: String(definition.metadataRevision),
   };
 };
 
@@ -99,10 +91,14 @@ export const paymentTermStaffIndexWrite = (
  * Core refusal (for a tenant Core has not provisioned: `core_search_staff_not_provisioned`) is the
  * reason the operator sees and the cause the failure keeps.
  */
-const staffWriteUnavailable = (failure: CoreSearchStaffWriteFailure): PaymentTermCatalogPersistenceUnavailable => {
+const staffWriteUnavailable = (failure: StaffIndexFailure): PaymentTermCatalogPersistenceUnavailable => {
+  const refusal = Match.value(failure).pipe(
+    Match.tag('PaymentTermStaffIndexContradictoryGrants', ({ _tag, kind }) => `${_tag}: ${kind}`),
+    Match.orElse(({ code, reason }) => `${code}: ${reason}`),
+  );
   const error = new PaymentTermCatalogPersistenceUnavailable({
     code: 'payment_term_catalog_persistence_unavailable',
-    reason: `The OntOS Search staff entry of the Payment Term was not written (${failure.code}: ${failure.reason})`,
+    reason: `The OntOS Search staff entry of the Payment Term was not written (${refusal})`,
   });
   Object.defineProperty(error, 'cause', { configurable: true, value: failure });
   return error;
@@ -125,7 +121,11 @@ const writeTerm = (
   definition: PaymentTermDefinition,
 ): Effect.Effect<void, PaymentTermCatalogPersistenceUnavailable> =>
   writer.pipe(
-    Effect.flatMap((service) => service.write(paymentTermStaffIndexWrite(definition, legalEntityId), scope)),
+    Effect.flatMap((service) =>
+      upsertPaymentTermStaffIndexEntry(paymentTermStaffIndexEntry(definition, legalEntityId), scope).pipe(
+        Effect.provideContext(Context.make(CoreSearchStaffWriter, service)),
+      ),
+    ),
     Effect.mapError(staffWriteUnavailable),
     Effect.asVoid,
   );
@@ -236,12 +236,20 @@ export interface PaymentTermStaffIndexRebuildInput<OpenError> {
   readonly transact: PaymentTermStaffIndexTransact<OpenError>;
 }
 
-/** The staff writer Core composes for one owner transaction. */
-const writerOf = Effect.fn('PaymentTermStaffIndex.writerOf')(function* writerOf(
+/**
+ * Runs a generated staff operation on the staff writer Core composes for one owner transaction; a
+ * refused or unavailable writer fails the owner's change like a refused write.
+ */
+const onTransaction = Effect.fn('PaymentTermStaffIndex.onTransaction')(function* onTransaction<Value>(
   transaction: CoreSearchStaffWriterTransaction,
+  operation: Effect.Effect<Value, StaffIndexFailure, CoreSearchStaffWriter>,
 ) {
   const writers = yield* CoreSearchStaffWriters;
-  return yield* writers.forTransaction(transaction);
+  const writer = yield* writers.forTransaction(transaction).pipe(Effect.mapError(staffWriteUnavailable));
+  return yield* operation.pipe(
+    Effect.provideContext(Context.make(CoreSearchStaffWriter, writer)),
+    Effect.mapError(staffWriteUnavailable),
+  );
 });
 
 /**
@@ -272,11 +280,13 @@ const backfillRows = Effect.fn('PaymentTermStaffIndex.backfillRows')(function* b
   buildingEpoch: string,
   scope: OperationalScope,
 ) {
-  const writer = yield* writerOf(transaction);
   yield* Effect.forEach(
     rows,
     ({ definition, legalEntityId }) =>
-      writer.write({ ...paymentTermStaffIndexWrite(definition, legalEntityId), rebuildEpoch: buildingEpoch }, scope),
+      onTransaction(
+        transaction,
+        backfillPaymentTermStaffIndexEntry(paymentTermStaffIndexEntry(definition, legalEntityId), buildingEpoch, scope),
+      ),
     { concurrency: 1, discard: true },
   );
 });
@@ -307,9 +317,7 @@ export const rebuildPaymentTermStaffIndex = Effect.fn('PaymentTermStaffIndex.reb
       return yield* persistenceUnavailable('The Payment Term staff search rebuild needs a positive page size');
     }
     const { buildingEpoch, servingEpoch } = yield* transact(scope, (transaction) =>
-      Effect.flatMap(writerOf(transaction), (writer) =>
-        writer.changeEpoch({ kind: 'begin', unit: paymentTermStaffIndexUnit }, scope),
-      ),
+      onTransaction(transaction, beginPaymentTermStaffIndexRebuild(scope)),
     );
     if (buildingEpoch === undefined) {
       return yield* persistenceUnavailable('The Payment Term staff search rebuild did not open an epoch');
@@ -337,12 +345,7 @@ export const rebuildPaymentTermStaffIndex = Effect.fn('PaymentTermStaffIndex.reb
 
     yield* backfillFrom(null);
     return yield* transact(scope, (transaction) =>
-      Effect.flatMap(writerOf(transaction), (writer) =>
-        writer.changeEpoch(
-          { expectedEpoch: servingEpoch, kind: 'flip', nextEpoch: buildingEpoch, unit: paymentTermStaffIndexUnit },
-          scope,
-        ),
-      ),
+      onTransaction(transaction, flipPaymentTermStaffIndexRebuild(servingEpoch, buildingEpoch, scope)),
     );
   },
 );

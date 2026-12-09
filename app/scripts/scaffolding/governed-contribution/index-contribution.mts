@@ -28,6 +28,7 @@ import {
   normalizeGeneratedSlotEntry,
   raiseScaffoldFailure,
   readGeneratedSlotEntries,
+  RESOURCE_GENERATOR_HEADER,
   requireCanonicalSlug,
   resolveContainedPath,
   scaffoldFailure,
@@ -103,6 +104,11 @@ export interface IndexContributionScaffoldConfig {
   readonly name: string;
   /** Further visibility dimensions of the unit that Core Access does not evaluate. */
   readonly otherDimensions: readonly string[];
+  /**
+   * Text field keys (title, secondary or body) a record lists several values of: each value is its
+   * own occurrence with its own revision and owner identity, never joined with another.
+   */
+  readonly repeated: readonly string[];
   readonly resource: string;
   /** Field keys whose text is secondary (weight class B). */
   readonly secondary: readonly string[];
@@ -121,9 +127,15 @@ export interface IndexContributionScaffoldResult {
 interface StaffIndexFields {
   readonly body: readonly string[];
   readonly identifiers: readonly string[];
+  /** The text field keys whose member lists occurrences. */
+  readonly repeated: ReadonlySet<string>;
   readonly secondary: readonly string[];
   readonly title: string;
 }
+
+const StaffIndexFieldRoleSchema = Schema.Literals(['body', 'identifiers', 'secondary', 'title']);
+type StaffIndexFieldRole = typeof StaffIndexFieldRoleSchema.Type;
+type StaffIndexTextRole = keyof typeof STAFF_INDEX_ROLES;
 
 interface StaffIndexPlan {
   readonly declaration: CoreSearchStaffUnitDeclaration;
@@ -137,7 +149,7 @@ interface StaffIndexPlan {
 const isListAccessColumn = Schema.is(StaffIndexListAccessColumnSchema);
 
 /** Whether a field of `role` is an optional member of the generated owner input. */
-const isOptionalRole = (role: keyof StaffIndexFields): boolean => role === 'secondary' || role === 'body';
+const isOptionalRole = (role: StaffIndexFieldRole): boolean => role === 'secondary' || role === 'body';
 
 /**
  * The member of the generated owner input that carries the field `key` of `role`: its camel-case
@@ -146,7 +158,7 @@ const isOptionalRole = (role: keyof StaffIndexFields): boolean => role === 'seco
  * or undefined and an owner literal may omit it. `$` is outside the slug alphabet, so the prefixed
  * name collides with no other field. The fact key the corpus stores stays the owner slug.
  */
-const fieldProperty = (role: keyof StaffIndexFields, key: string): string => {
+const fieldProperty = (role: StaffIndexFieldRole, key: string): string => {
   const camel = toCamelCase(key);
   return isOptionalRole(role) && Object.hasOwn(Object.prototype, camel) ? `$${camel}` : camel;
 };
@@ -156,8 +168,27 @@ const quoted = (values: readonly string[]): string => values.map((value) => `'${
 const requireUnique = <Value extends string>(values: readonly Value[], label: string): readonly Value[] =>
   new Set(values).size === values.length ? values : raiseScaffoldFailure(`${label} repeats a value`);
 
-/** Validates the declaration and derives the unit's complete visibility declaration. */
-const planStaffIndex = (config: IndexContributionScaffoldConfig, moduleId: string): StaffIndexPlan => {
+/** The text field keys a record lists several values of: each a title, secondary or body key, once. */
+const repeatedFields = (repeated: readonly string[], textKeys: readonly string[]): ReadonlySet<string> => {
+  const keys = requireUnique(
+    repeated.map((key) => requireCanonicalSlug(key, 'repeated field')),
+    'repeated fields',
+  );
+  const known = new Set(textKeys);
+  return keys.every((key) => known.has(key))
+    ? new Set(keys)
+    : raiseScaffoldFailure('a repeated field is a title, secondary or body field of the unit');
+};
+
+/**
+ * Validates the declaration of the unit of the declared resource type `resourceType` and derives
+ * its complete visibility declaration.
+ */
+const planStaffIndex = (
+  config: IndexContributionScaffoldConfig,
+  moduleId: string,
+  resourceType: string,
+): StaffIndexPlan => {
   const name = requireCanonicalSlug(config.name, 'staff index name');
   const resource = requireCanonicalSlug(config.resource, 'resource');
   const title = requireCanonicalSlug(config.title, 'title field');
@@ -175,7 +206,7 @@ const planStaffIndex = (config: IndexContributionScaffoldConfig, moduleId: strin
     ],
     'staff index field properties',
   );
-  const resourceType = `${moduleId}.${resource}`;
+  const repeated = repeatedFields(config.repeated, [title, ...secondary, ...body]);
   if (!isStaffUnit({ moduleId, resourceType, writerModuleKey: moduleId })) {
     return raiseScaffoldFailure(
       `the staff search unit ${resourceType} is not a Core stable key of 3 to 200 characters`,
@@ -218,7 +249,7 @@ const planStaffIndex = (config: IndexContributionScaffoldConfig, moduleId: strin
       legalEntityScope: scope,
       searchable: true,
     },
-    fields: { body, identifiers, secondary, title },
+    fields: { body, identifiers, repeated, secondary, title },
     listAccess,
     name,
     resource,
@@ -234,45 +265,76 @@ const moduleOwners = (
   ...(vertical.runtimeDeclaration === undefined ? [] : [vertical.runtimeDeclaration]),
 ];
 
+/** The entries of the module's generated resource slots. */
+const resourceSlotEntries = (vertical: OntosVerticalMetadata): readonly string[] =>
+  moduleOwners(vertical).flatMap(({ content }) =>
+    content.includes(MODULE_MANIFEST_RESOURCE_SLOT_START)
+      ? readGeneratedSlotEntries(content, MODULE_MANIFEST_RESOURCE_SLOT_START, MODULE_MANIFEST_RESOURCE_SLOT_END)
+      : [],
+  );
+
+const INLINE_RESOURCE_KEY = /\bkey: '(?<key>[^']+)'/u;
+
 /**
- * Refuses a unit whose resource type the module does not declare: its resource descriptor is
- * imported and registered in a generated resource slot of the module and carries exactly that key.
+ * The resource types of `resource` the module declares inline in its generated resource slot: an
+ * entry whose key is `<owner prefix>.<resource>`.
  */
-const requireDeclaredResource = Effect.fn('IndexContributionScaffold.requireDeclaredResource')(
-  function* requireDeclaredResource(vertical: OntosVerticalMetadata, plan: StaffIndexPlan) {
-    const undeclared = `the staff search unit ${plan.resourceType} is not a resource type the module declares`;
-    const descriptor = `${toCamelCase(plan.resource)}ResourceDescriptor`;
-    const descriptorImport = `import { ${descriptor} } from './shared/resources/${plan.resource}.ts';`;
-    const registered = yield* tryScaffold(undeclared, () =>
-      moduleOwners(vertical).some(
-        ({ content }) =>
-          content.includes(MODULE_MANIFEST_RESOURCE_SLOT_START) &&
-          content.includes(descriptorImport) &&
-          readGeneratedSlotEntries(
-            content,
-            MODULE_MANIFEST_RESOURCE_SLOT_START,
-            MODULE_MANIFEST_RESOURCE_SLOT_END,
-          ).some((entry) => normalizeGeneratedSlotEntry(entry) === `${descriptor},`),
-      ),
-    );
-    const descriptorPath = yield* tryScaffold(undeclared, () =>
-      resolveContainedPath(vertical.directory, 'shared', 'resources', `${plan.resource}.ts`),
-    );
-    const fileSystem = yield* FileSystem.FileSystem;
-    const source = registered
-      ? yield* fileSystem
-          .readFileString(descriptorPath)
-          .pipe(Effect.mapError((cause) => scaffoldFailure(undeclared, cause)))
-      : '';
-    if (
-      !source.includes(`key: '${plan.resourceType}',`) ||
-      !source.includes(`owningModuleId: '${vertical.moduleId}',`)
-    ) {
-      return yield* scaffoldFailure(undeclared);
-    }
-    return descriptorPath;
-  },
-);
+const inlineResourceTypes = (vertical: OntosVerticalMetadata, resource: string): readonly string[] =>
+  resourceSlotEntries(vertical).flatMap((entry) => {
+    const key = INLINE_RESOURCE_KEY.exec(normalizeGeneratedSlotEntry(entry))?.groups?.['key'];
+    return key?.endsWith(`.${resource}`) === true ? [key] : [];
+  });
+
+/**
+ * Whether the descriptor source declares `resourceType` of the module: it carries the key and the
+ * owning module itself, or it is the Codesmith resource of the module and slug (a generated shim
+ * re-exporting the canonical descriptor of the owner's public contract).
+ */
+const declaresResourceType = (source: string, moduleId: string, resource: string, resourceType: string): boolean =>
+  (source.includes(`key: '${resourceType}',`) && source.includes(`owningModuleId: '${moduleId}',`)) ||
+  source.startsWith(
+    `${RESOURCE_GENERATOR_HEADER}\n// @ontos-resource-owner ${moduleId}\n// @ontos-resource-slug ${resource}\n`,
+  );
+
+/**
+ * The resource type of the unit, refused unless the module declares it: the module's resource
+ * descriptor `./shared/resources/<resource>.ts` is imported and registered in a generated resource
+ * slot of the module and declares `<module>.<resource>`, or the slot declares exactly one resource
+ * type `<owner prefix>.<resource>` inline.
+ */
+const declaredResourceType = Effect.fn('IndexContributionScaffold.declaredResourceType')(function* declaredResourceType(
+  vertical: OntosVerticalMetadata,
+  configured: string,
+) {
+  const resource = yield* tryScaffold('staff index declaration is invalid', () =>
+    requireCanonicalSlug(configured, 'resource'),
+  );
+  const resourceType = `${vertical.moduleId}.${resource}`;
+  const undeclared = `the staff search unit ${resourceType} is not a resource type the module declares`;
+  const descriptor = `${toCamelCase(resource)}ResourceDescriptor`;
+  const descriptorImport = `import { ${descriptor} } from './shared/resources/${resource}.ts';`;
+  const registered = yield* tryScaffold(
+    undeclared,
+    () =>
+      moduleOwners(vertical).some(({ content }) => content.includes(descriptorImport)) &&
+      resourceSlotEntries(vertical).some((entry) => normalizeGeneratedSlotEntry(entry) === `${descriptor},`),
+  );
+  if (!registered) {
+    const inline = yield* tryScaffold(undeclared, () => inlineResourceTypes(vertical, resource));
+    const [declared] = inline;
+    return inline.length === 1 && declared !== undefined ? declared : yield* scaffoldFailure(undeclared);
+  }
+  const descriptorPath = yield* tryScaffold(undeclared, () =>
+    resolveContainedPath(vertical.directory, 'shared', 'resources', `${resource}.ts`),
+  );
+  const fileSystem = yield* FileSystem.FileSystem;
+  const source = yield* fileSystem
+    .readFileString(descriptorPath)
+    .pipe(Effect.mapError((cause) => scaffoldFailure(undeclared, cause)));
+  return declaresResourceType(source, vertical.moduleId, resource, resourceType)
+    ? resourceType
+    : yield* scaffoldFailure(undeclared);
+});
 
 /**
  * The top-level constants of an owner file the registration may name: string constants by value
@@ -346,25 +408,56 @@ const fieldDoc = {
     "Exact identifier codes of this kind with the owner's grants, normalized by the owner; empty values are skipped.",
   secondary: "Secondary text (weight class B) with the owner's grants; absent or empty is no value.",
   title: "Title text (weight class A) with the owner's grants; never the hit title by itself.",
-} as const satisfies Readonly<Record<keyof StaffIndexFields, string>>;
+} as const satisfies Readonly<Record<StaffIndexFieldRole, string>>;
 
-const fieldType = (role: keyof StaffIndexFields, valueType: string): string => {
-  if (role === 'title') {
-    return valueType;
+/** The documentation of a repeated text field of each text role. */
+const repeatedFieldDoc = {
+  body: [
+    "Repeated body text (weight class C) with the owner's grants: each value is its own logical",
+    "value in the owner's order, never joined with another; absent, empty or an empty value is no value.",
+  ],
+  secondary: [
+    "Repeated secondary text (weight class B) with the owner's grants: each value is its own logical",
+    "value in the owner's order, never joined with another; absent, empty or an empty value is no value.",
+  ],
+  title: [
+    "Repeated title text (weight class A) with the owner's grants: each value is its own logical value",
+    "in the owner's order, never joined with another; never the hit title by itself.",
+  ],
+} as const satisfies Readonly<Record<StaffIndexTextRole, readonly [string, string]>>;
+
+/** The generated type names of one unit's values. */
+interface StaffIndexValueTypes {
+  /** One occurrence of a repeated text field. */
+  readonly occurrence: string;
+  /** One value with the owner's grants. */
+  readonly value: string;
+}
+
+const fieldType = (role: StaffIndexFieldRole, repeated: boolean, types: StaffIndexValueTypes): string => {
+  if (role === 'identifiers') {
+    return `readonly ${types.value}[]`;
   }
-  return role === 'identifiers' ? `readonly ${valueType}[]` : `${valueType} | undefined`;
+  const valueType = repeated ? `readonly ${types.occurrence}[]` : types.value;
+  return role === 'title' ? valueType : `${valueType} | undefined`;
 };
 
-const renderEntryFields = (fields: StaffIndexFields, valueType: string): string =>
+const fieldDocLines = (role: StaffIndexFieldRole, repeated: boolean): string =>
+  repeated && role !== 'identifiers'
+    ? ['    /**', ...repeatedFieldDoc[role].map((line) => `     * ${line}`), '     */'].join('\n')
+    : `    /** ${fieldDoc[role]} */`;
+
+const renderEntryFields = (fields: StaffIndexFields, types: StaffIndexValueTypes): string =>
   (['title', 'identifiers', 'secondary', 'body'] as const)
     .flatMap((role) => {
       const keys = role === 'title' ? [fields.title] : fields[role];
       return keys.map((key) => {
         const property = fieldProperty(role, key);
         const optional = isOptionalRole(role) ? '?' : '';
+        const repeated = fields.repeated.has(key);
         return [
           property,
-          `    /** ${fieldDoc[role]} */\n    readonly ${property}${optional}: ${fieldType(role, valueType)};`,
+          `${fieldDocLines(role, repeated)}\n    readonly ${property}${optional}: ${fieldType(role, repeated, types)};`,
         ];
       });
     })
@@ -386,28 +479,8 @@ const renderListAccessType = (columns: readonly StaffIndexListAccessColumn[]): s
     .map(([, line]) => `  ${line}`)
     .join('\n');
 
-const optionalColumn = (property: string): string =>
-  `      ...(listAccess.${property} === undefined ? {} : { ${property}: listAccess.${property} }),`;
-
 /** Distinct team ids in ordinal text order: an equal-version replay is the same content. */
-const TEAM_IDS_VALUE = '      teamIds: [...new Set(listAccess.teamIds)].toSorted(compareCoreSearchText),';
-
-const renderListAccessValue = (columns: readonly StaffIndexListAccessColumn[]): string =>
-  [
-    ...columns.map((column): readonly [string, string] =>
-      column === 'team'
-        ? ['teamIds', TEAM_IDS_VALUE]
-        : [listAccessMembers[column][0], optionalColumn(listAccessMembers[column][0])],
-    ),
-    ['recordKey', '      recordKey: listAccess.recordKey,'] as const,
-    // An undeclared team column is projected as no team: it never matches a team condition.
-    ...(new Set(columns).has('team') ? [] : [['teamIds', '      teamIds: [],'] as const]),
-  ]
-    .toSorted(([left], [right]) => left.localeCompare(right))
-    .map(([, line]) => line)
-    .join('\n');
-
-type StaffIndexTextRole = keyof typeof STAFF_INDEX_ROLES;
+const TEAM_IDS_VALUE = '        teamIds: [...new Set(listAccess.teamIds)].toSorted(compareCoreSearchText),';
 
 /**
  * One text value of the entry: its fact key (the owner slug) and the record member that carries
@@ -417,7 +490,7 @@ const textValue = (role: StaffIndexTextRole, key: string): string =>
   `['${key}', staffIndexField(fields, '${fieldProperty(role, key)}')]`;
 
 const textRole = (role: StaffIndexTextRole, keys: readonly string[]): string =>
-  `        ...staffIndexTexts('${STAFF_INDEX_ROLES[role]}', [${keys.map((key) => textValue(role, key)).join(', ')}], version),`;
+  `          ...staffIndexTexts('${STAFF_INDEX_ROLES[role]}', [${keys.map((key) => textValue(role, key)).join(', ')}], version),`;
 
 const renderTextFields = (fields: StaffIndexFields): string =>
   [
@@ -438,7 +511,7 @@ const renderCodes = (identifiers: readonly string[]): string =>
         'Effect.map(',
         '    Effect.all([',
         ...identifiers.map(codeKind),
-        '    ]),',
+        identifiers.length > 1 ? '    ], { concurrency: 1 }),' : '    ]),',
         '    (kinds) => kinds.flat(),',
         '  )',
       ].join('\n');
@@ -469,7 +542,7 @@ const staffIndexCodes = (
   revision: string,
 ): Effect.Effect<StaffIndexStructured['codes'], ${refusalType}> => {
   const distinct = [
-    ...new Map(values.filter(({ value }) => value !== '').map((code) => [staffIndexCodeKey(code), code] as const)).values(),
+    ...new Map(values.flatMap((code) => (code.value === '' ? [] : [[staffIndexCodeKey(code), code] as const]))).values(),
   ];
   if (new Set(distinct.map(({ value }) => value)).size !== distinct.length) {
     return Effect.fail(new ${refusalType}({ kind }));
@@ -505,21 +578,151 @@ export class ${refusalType} extends Schema.TaggedError<${refusalType}>()('${refu
 const legalEntityMembers = {
   forbidden: '',
   optional: `
-  /** The record's one canonical legal entity; absent for a record without one. */
   readonly legalEntityId?: string | undefined;`,
   required: `
-  /** The record's one canonical legal entity. */
   readonly legalEntityId: string;`,
 } as const satisfies Readonly<Record<CoreSearchStaffLegalEntityScope, string>>;
 
-/** The visibility column that names the record's legal entity; a tenant-scoped unit's entry names none. */
-const legalEntityColumns = {
-  forbidden: '',
-  optional: `
-        ...(entry.legalEntityId === undefined ? {} : { legalEntityId: entry.legalEntityId }),`,
-  required: `
-        legalEntityId: entry.legalEntityId,`,
-} as const satisfies Readonly<Record<CoreSearchStaffLegalEntityScope, string>>;
+/** The list-access columns of an entry that a record may leave out: each is added only when present. */
+const OPTIONAL_LIST_ACCESS_COLUMNS = ['amount', 'assigned', 'entrusted'] as const;
+
+/** The always-present members of the list-access projection: the record key and the team ids. */
+const renderListAccessBase = (columns: readonly StaffIndexListAccessColumn[]): string =>
+  [
+    '        recordKey: listAccess.recordKey,',
+    new Set(columns).has('team') ? TEAM_IDS_VALUE : '        teamIds: [],',
+  ].join('\n');
+
+/** The `columns` member of the upsert and the statements that build what it names. */
+interface StaffIndexColumns {
+  readonly property: string;
+  readonly statements: string;
+}
+
+/**
+ * The columns of the upsert. A unit whose columns are all present is one literal. A column a record
+ * may leave out (an optional list-access column, the legal entity of an `optional` unit) is added
+ * in its own statement only when present, never as a conditional spread of an empty object.
+ */
+const renderColumns = (
+  scope: CoreSearchStaffLegalEntityScope,
+  columns: readonly StaffIndexListAccessColumn[],
+  unit: string,
+): StaffIndexColumns => {
+  const optionalColumns = OPTIONAL_LIST_ACCESS_COLUMNS.filter((column) => columns.includes(column));
+  if (optionalColumns.length === 0 && scope !== 'optional') {
+    const legalEntity = scope === 'required' ? '\n          legalEntityId: entry.legalEntityId,' : '';
+    return {
+      property: `columns: {${legalEntity}
+          listAccess: {
+${renderListAccessBase(columns)}
+          },
+          unit: ${unit},
+        },`,
+      statements: '',
+    };
+  }
+  let listAccess = 'listAccessBase';
+  let statements = `      const listAccessBase = {\n${renderListAccessBase(columns)}\n      };\n`;
+  for (const column of optionalColumns) {
+    const name = `listAccessWith${toPascalCase(column)}`;
+    statements += `      const ${name} = listAccess.${column} === undefined ? ${listAccess} : { ...${listAccess}, ${column}: listAccess.${column} };\n`;
+    listAccess = name;
+  }
+  statements += `      const baseColumns = { listAccess: ${listAccess}, unit: ${unit} };\n`;
+  if (scope === 'optional') {
+    return {
+      property: 'columns,',
+      statements: `${statements}      const columns = entry.legalEntityId === undefined ? baseColumns : { ...baseColumns, legalEntityId: entry.legalEntityId };\n`,
+    };
+  }
+  return {
+    property:
+      scope === 'required'
+        ? 'columns: { ...baseColumns, legalEntityId: entry.legalEntityId },'
+        : 'columns: baseColumns,',
+    statements,
+  };
+};
+
+/** The occurrence type of a unit with repeated text fields. */
+const renderOccurrence = (types: StaffIndexValueTypes): string => `
+/**
+ * One occurrence of a repeated value: the value with the owner's grants, the owner's revision of
+ * this occurrence (else the record's version) and its owner identity (\`locus\`, opaque to Core).
+ * Two occurrences with equal values stay two occurrences with their own evidence.
+ */
+export interface ${types.occurrence} extends ${types.value} {
+  readonly locus?: string | undefined;
+  readonly revision?: string | undefined;
+}
+`;
+
+/** The text values of a unit whose every text field holds at most one value. */
+const renderTexts = (valueType: string): string => `
+/**
+ * Text values of one role: each a field of the record with its fact source. A value the owner
+ * denies MATCH or an empty one is not indexed; an indexed value keeps its DISPLAY grant.
+ */
+const staffIndexTexts = (
+  role: string,
+  values: readonly (readonly [fact: string, text: ${valueType} | undefined])[],
+  revision: string,
+): StaffIndexStructured['fields'] =>
+  values.flatMap(([fact, text]) =>
+    text === undefined || text.value === '' || !text.grants.match
+      ? []
+      : [{ role, source: { fact, grants: { display: text.grants.display, match: true }, revision }, text: text.value }],
+  );
+`;
+
+/** The text values of a unit with repeated text fields: one occurrence per value. */
+const renderRepeatedTexts = ({ occurrence, value }: StaffIndexValueTypes): string => `
+/** The values of one field: none when absent, the one value of a field, or each value of a repeated field. */
+const staffIndexValues = (
+  text: ${value} | readonly ${occurrence}[] | undefined,
+): readonly ${occurrence}[] => {
+  if (text === undefined) {
+    return [];
+  }
+  return 'grants' in text ? [text] : text;
+};
+
+/** The fact source of one indexed occurrence: its own revision and owner identity when it carries them. */
+const staffIndexSource = (
+  fact: string,
+  occurrence: ${occurrence},
+  version: string,
+): CoreSearchFactSource => {
+  const source = {
+    fact,
+    grants: { display: occurrence.grants.display, match: true },
+    revision: occurrence.revision ?? version,
+  };
+  return occurrence.locus === undefined ? source : { ...source, locus: occurrence.locus };
+};
+
+/**
+ * Text values of one role: each value of a field of the record with its fact source, one
+ * occurrence per value in the owner's order. A value the owner denies MATCH or an empty one is not
+ * indexed; an indexed value keeps its DISPLAY grant, its own revision and its owner identity.
+ */
+const staffIndexTexts = (
+  role: string,
+  values: readonly (readonly [
+    fact: string,
+    text: ${value} | readonly ${occurrence}[] | undefined,
+  ])[],
+  version: string,
+): StaffIndexStructured['fields'] =>
+  values.flatMap(([fact, text]) =>
+    staffIndexValues(text).flatMap((occurrence) =>
+      occurrence.value === '' || !occurrence.grants.match
+        ? []
+        : [{ role, source: staffIndexSource(fact, occurrence, version), text: occurrence.value }],
+    ),
+  );
+`;
 
 /** The generated writer of an indexed unit: typed entry, mapping and the Core writer operations. */
 export const renderStaffIndexContribution = (vertical: OntosVerticalMetadata, plan: StaffIndexPlan): string => {
@@ -528,8 +731,11 @@ export const renderStaffIndexContribution = (vertical: OntosVerticalMetadata, pl
   const entryType = `${type}Entry`;
   const grantsType = `${type}Grants`;
   const refusalType = `${type}ContradictoryGrants`;
-  const valueType = `${type}Value`;
+  const types: StaffIndexValueTypes = { occurrence: `${type}Occurrence`, value: `${type}Value` };
+  const valueType = types.value;
   const { declaration, fields, listAccess, resourceType } = plan;
+  const repeated = fields.repeated.size > 0;
+  const columns = renderColumns(declaration.legalEntityScope, listAccess, `${value}Unit`);
   const ordered = fields.identifiers.length > 0 || listAccess.includes('team');
   const orderImport = ordered
     ? "\nimport { compareCoreSearchText } from '@app/core-runtime/search/structured/contracts';"
@@ -537,7 +743,7 @@ export const renderStaffIndexContribution = (vertical: OntosVerticalMetadata, pl
   return `${STAFF_INDEX_GENERATED_HEADER}
 import type { OperationalScope } from '@app/core-runtime/operations/context';
 import type { CoreSearchStaffEntryWriteInput } from '@app/core-runtime/search/foundation/contracts';
-import { CoreSearchStaffWriter } from '@app/core-runtime/search/foundation/staff-writer';${orderImport}
+import { CoreSearchStaffWriter } from '@app/core-runtime/search/foundation/staff-writer';${orderImport}${repeated ? "\nimport type { CoreSearchFactSource } from '@app/core-runtime/search/structured/contracts';" : ''}
 import { Effect${fields.identifiers.length > 0 ? ', Schema' : ''} } from 'effect';
 
 /** The staff search unit \`${resourceType}\`; Core admits only \`${vertical.moduleId}\` to write its entries. */
@@ -548,8 +754,7 @@ export const ${value}Unit = {
 } as const;
 
 type StaffIndexUpsert = Extract<CoreSearchStaffEntryWriteInput, { readonly kind: 'upsert' }>;
-type StaffIndexListAccess = StaffIndexUpsert['columns']['listAccess'];
-type StaffIndexStructured = StaffIndexUpsert['structured'];
+${listAccess.length > 0 ? "type StaffIndexListAccess = StaffIndexUpsert['columns']['listAccess'];\n" : ''}type StaffIndexStructured = StaffIndexUpsert['structured'];
 
 /**
  * The owner's grants of one value of one record: MATCH is the owner's authority to index the
@@ -566,7 +771,7 @@ export interface ${valueType} {
   readonly grants: ${grantsType};
   readonly value: string;
 }
-
+${repeated ? renderOccurrence(types) : ''}
 /**
  * One \`${resourceType}\` record as the staff corpus indexes it, written in the business transaction
  * that changes the record, so a revoked or reassigned record leaves the corpus in the same commit.
@@ -576,7 +781,7 @@ export interface ${valueType} {
  */
 export interface ${entryType} {
   readonly fields: {
-${renderEntryFields(fields, valueType)}
+${renderEntryFields(fields, types)}
   };${legalEntityMembers[declaration.legalEntityScope]}
   readonly listAccess: {
 ${renderListAccessType(listAccess)}
@@ -599,21 +804,7 @@ const staffIndexField = <Key extends keyof ${entryType}['fields']>(
   key: Key,
 ): ${entryType}['fields'][Key] | undefined => (Object.hasOwn(fields, key) ? fields[key] : undefined);
 
-/**
- * Text values of one role: each a field of the record with its fact source. A value the owner
- * denies MATCH or an empty one is not indexed; an indexed value keeps its DISPLAY grant.
- */
-const staffIndexTexts = (
-  role: string,
-  values: readonly (readonly [fact: string, text: ${valueType} | undefined])[],
-  revision: string,
-): StaffIndexStructured['fields'] =>
-  values.flatMap(([fact, text]) =>
-    text === undefined || text.value === '' || !text.grants.match
-      ? []
-      : [{ role, source: { fact, grants: { display: text.grants.display, match: true }, revision }, text: text.value }],
-  );
-${renderCodeHelper(fields.identifiers, valueType, refusalType)}
+${repeated ? renderRepeatedTexts(types) : renderTexts(valueType)}${renderCodeHelper(fields.identifiers, valueType, refusalType)}
 /**
  * The upsert of one record: its granted facts in the neutral roles and exactly its declared
  * visibility columns, built before the Core writer port is called.
@@ -622,28 +813,25 @@ const ${value}Upsert = (entry: ${entryType}) => {
   const { fields, listAccess, version } = entry;
   return Effect.map(
     ${renderCodes(fields.identifiers)},
-    (codes): StaffIndexUpsert => ({
-      columns: {${legalEntityColumns[declaration.legalEntityScope]}
-        listAccess: {
-${renderListAccessValue(listAccess)}
-        },
-        unit: ${value}Unit,
-      },
-      kind: 'upsert',
-      resourceId: entry.resourceId,
-      ...(entry.sourceRevision === undefined ? {} : { sourceRevision: entry.sourceRevision }),
-      structured: {
-        codes,
-        facets: [],
-        fields: [
+    (codes): StaffIndexUpsert => {
+${columns.statements}      const upsert: StaffIndexUpsert = {
+        ${columns.property}
+        kind: 'upsert',
+        resourceId: entry.resourceId,
+        structured: {
+          codes,
+          facets: [],
+          fields: [
 ${renderTextFields(fields)}
-        ],
-        members: [],
-        metrics: [],
-      },
-      title: entry.title,
-      version,
-    }),
+          ],
+          members: [],
+          metrics: [],
+        },
+        title: entry.title,
+        version,
+      };
+      return entry.sourceRevision === undefined ? upsert : { ...upsert, sourceRevision: entry.sourceRevision };
+    },
   );
 };
 
@@ -782,10 +970,10 @@ const patchStaffSearchRegistration = (source: string, entry: string): string => 
 export const planIndexContributionScaffold = Effect.fn('IndexContributionScaffold.plan')(
   function* planIndexContributionScaffold(workspaceRoot: string, config: IndexContributionScaffoldConfig) {
     const vertical = yield* discoverOntosModuleEffect(workspaceRoot, config.vertical);
+    const resourceType = yield* declaredResourceType(vertical, config.resource);
     const plan = yield* tryScaffold('staff index declaration is invalid', () =>
-      planStaffIndex(config, vertical.moduleId),
+      planStaffIndex(config, vertical.moduleId, resourceType),
     );
-    yield* requireDeclaredResource(vertical, plan);
     const adoption = admitCoreSearchStaffUnit(plan.declaration);
     const owner = yield* tryScaffold('the module has no staff search registration owner', () =>
       registrationOwner(vertical),

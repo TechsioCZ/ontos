@@ -20,7 +20,7 @@ import type { ProductRef } from '@app/catalog-selection-contracts/resources/prod
 import { CatalogPersistenceConflict, CatalogPersistenceUnavailable } from '../persistence/errors.ts';
 import type { CatalogPersistence } from '../persistence/catalog-persistence.ts';
 import { catalogPersistenceWithCurrentSelectionEvidenceForScope } from '../persistence/catalog-persistence.ts';
-import { indexCatalogProductWrites } from '../search/catalog-staff-writes.ts';
+import { indexCatalogProductWrites } from '../persistence/catalog-staff-writes.ts';
 
 /**
  * What a Product-changing Action needs from its runtime: the staff writers its services write the

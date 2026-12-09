@@ -65,7 +65,7 @@ export const discoveryStructuredProfile = Effect.fn('CommerceSearch.discoveryStr
     return yield* Schema.decodeUnknownEffect(CoreSearchStructuredProfileSchema, { onExcessProperty: 'error' })({
       analyzer,
       exactTitle: fields.some(({ key }) => key.kind === titleKinds[group]),
-      formatVersion: 1,
+      formatVersion: 2,
       language,
       metrics,
       roles: fields.map(({ key, typo, weightClass }) => ({ key: discoveryFieldRole(key), typo, weightClass })),

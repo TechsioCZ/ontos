@@ -27,7 +27,8 @@ import { pricingPriceGroupCreatePermission } from './shared/permissions/pricing-
 import { pricingPriceGroupReadPermission } from './shared/permissions/pricing-price-group-read.ts';
 import { pricingPriceGroupRetirePermission } from './shared/permissions/pricing-price-group-retire.ts';
 import { pricingPriceGroupRevisionCreatePermission } from './shared/permissions/pricing-price-group-revision-create.ts';
-import { priceGroupStaffIndexUnit } from './src/search/price-group-staff-index.ts';
+
+const priceGroupCatalogModuleId = 'pricing.price-group-catalog';
 
 export const priceGroupCatalogManifest: OntosModuleManifestInput = defineOntosModuleManifest({
   activation: {
@@ -39,7 +40,7 @@ export const priceGroupCatalogManifest: OntosModuleManifestInput = defineOntosMo
   module: {
     description: 'Price Group Catalog business capability.',
     displayName: 'Price Group Catalog',
-    id: 'pricing.price-group-catalog',
+    id: priceGroupCatalogModuleId,
     implementedAs: 'ultramodern_microvertical',
     kind: 'business_module',
   },
@@ -155,25 +156,9 @@ export const priceGroupCatalogManifest: OntosModuleManifestInput = defineOntosMo
       timelines: [],
     },
     staffSearch: [
-      // Indexed, tenant-scoped (F-8): a Price Group carries no legal entity, exactly as every Price Group
-      // read refuses one, and one access gate decides every Price Group of the Tenant; its entry holds
-      // the business code and the texts of every accepted definition revision.
-      {
-        declaration: {
-          dimensions: ['record-key'],
-          exactLookup: true,
-          fieldGrantsInexpressible: false,
-          legalEntityScope: 'forbidden',
-          searchable: true,
-        },
-        fields: {
-          body: ['description'],
-          identifiers: ['business-code'],
-          secondary: ['classification-purpose'],
-          title: 'display-name',
-        },
-        unit: priceGroupStaffIndexUnit,
-      },
+      // Indexed, tenant-scoped (F-8), registered in the generated slot below: a Price Group carries no legal
+      // entity, exactly as every Price Group read refuses one, and one access gate decides every Price Group of
+      // the Tenant; its entry holds the business code and the texts of every accepted definition revision.
       // Nothing to search: the catalog root is the Tenant's one implicit catalog head, a revision fence
       // with no searchable text of its own.
       {
@@ -192,6 +177,26 @@ export const priceGroupCatalogManifest: OntosModuleManifestInput = defineOntosMo
         },
       },
       // <generated-module-manifest-staff-search>
+      {
+        declaration: {
+          dimensions: ['record-key'],
+          exactLookup: true,
+          fieldGrantsInexpressible: false,
+          legalEntityScope: 'forbidden',
+          searchable: true,
+        },
+        fields: {
+          body: ['description'],
+          identifiers: ['business-code'],
+          secondary: ['classification-purpose'],
+          title: 'display-name',
+        },
+        unit: {
+          moduleId: priceGroupCatalogModuleId,
+          resourceType: 'pricing.price-group-catalog.price-group',
+          writerModuleKey: priceGroupCatalogModuleId,
+        },
+      },
       // </generated-module-manifest-staff-search>
     ],
   },

@@ -40,7 +40,7 @@ import { FetchHttpClient } from 'effect/http';
 
 import { storefrontRegistryApi, storefrontRegistryOperationContexts } from '../shared/api.ts';
 import { ultramodernApiMarker, ultramodernDeliveryUnit } from '../shared/ultramodern-build.ts';
-import { storefrontApplicationStaffIndexUnit } from '../src/search/storefront-application-staff-index.ts';
+import { storefrontApplicationStaffIndexUnit } from '../src/search/storefront-application.staff-index.ts';
 // <generated-governed-http-handler-support-imports>
 import { ActionPrincipalVerifierLive as GovernedActionPrincipalVerifierLive } from './auth/action-principal.ts';
 import {

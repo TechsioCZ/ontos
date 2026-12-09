@@ -60,7 +60,7 @@ export const projectsManifest: OntosModuleManifestInput = defineOntosModuleManif
      * read under `projects.core.project.read` with `legalEntityScope: 'optional'`: its entries name no
      * Legal Entity and are visible to a caller that read admits tenant-wide, row by record key. The
      * name, prefix and short text are indexed; Project actions write the entry in their own business
-     * transaction (`src/search/project-staff-index.ts`).
+     * transaction (`src/services/project-staff-index.service.ts`).
      */
     staffSearch: [
       // <generated-module-manifest-staff-search>

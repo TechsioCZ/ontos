@@ -27,7 +27,7 @@ import { resolveDuplicateCandidateMatchAction } from '../../src/actions/resolve-
 import { guestPartyResolutionRead } from '../../src/api/guest-party-resolution.read.ts';
 import { makePartyDatabase } from '../../src/db/client.ts';
 import { duplicateCandidateCases, parties, partyContactPoints, partyMatchDecisions } from '../../src/db/schema.ts';
-import { partyStaffIndexUnit } from '../../src/search/party-staff-search-registration.ts';
+import { partyStaffIndexUnit } from '../../src/search/party.staff-index.ts';
 
 const services = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),

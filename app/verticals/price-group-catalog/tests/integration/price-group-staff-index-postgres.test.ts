@@ -22,9 +22,9 @@ import { priceGroupCatalogRelations, priceGroups } from '../../src/database/sche
 import type { CreatePriceGroupInput } from '../../src/persistence/price-group-catalog-persistence.ts';
 import {
   priceGroupCatalogWriteServiceFactory,
-  priceGroupStaffIndexUnit,
   rebuildPriceGroupStaffIndex,
-} from '../../src/search/price-group-staff-index.ts';
+} from '../../src/persistence/price-group-staff-index.ts';
+import { priceGroupStaffIndexUnit } from '../../src/search/price-group.staff-index.ts';
 import { priceGroupStaffWritersLive, provisionPriceGroupStaffCorpus } from '../support/price-group-staff-corpus.ts';
 
 /*

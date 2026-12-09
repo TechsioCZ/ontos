@@ -2,18 +2,23 @@ import type { OperationalScope } from '@app/core-runtime';
 import { defineScopedRoutine } from '@app/core-runtime';
 import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import type {
-  CoreSearchStaffEntryWriteInput,
-  CoreSearchStaffEpochCommandInput,
   CoreSearchStaffEpochState,
   CoreSearchStaffWriteFailure,
   CoreSearchStaffWriterTransaction,
 } from '@app/core-runtime/search/foundation/contracts';
-import type { CoreSearchStaffWriterService } from '@app/core-runtime/search/foundation/staff-writer';
+import { CoreSearchStaffWriter } from '@app/core-runtime/search/foundation/staff-writer';
 import { StorefrontApplicationIdSchema, StorefrontChannelSchema } from '@app/storefront-registry-contracts';
-import { Effect, Schema } from 'effect';
+import { Context, Effect, Schema } from 'effect';
 
 import { StorefrontApplicationLifecycleSchema } from '../../shared/action-contracts.ts';
 import { StorefrontApplicationRefSchema } from '../../shared/resources/storefront-application.ts';
+import {
+  backfillStorefrontApplicationStaffIndexEntry,
+  beginStorefrontApplicationStaffIndexRebuild,
+  flipStorefrontApplicationStaffIndexRebuild,
+  upsertStorefrontApplicationStaffIndexEntry,
+} from '../search/storefront-application.staff-index.ts';
+import type { StorefrontApplicationStaffIndexEntry } from '../search/storefront-application.staff-index.ts';
 
 /*
  * The Storefront application unit of the OntOS Search staff corpus (F-3, F-4, F-8).
@@ -37,13 +42,6 @@ import { StorefrontApplicationRefSchema } from '../../shared/resources/storefron
  */
 
 const ownerModuleKey = 'commerce.storefront-registry';
-
-/** The staff search unit of Storefront applications; only this module writes its entries. */
-export const storefrontApplicationStaffIndexUnit = {
-  moduleId: ownerModuleKey,
-  resourceType: 'commerce.storefront-registry.storefront-application',
-  writerModuleKey: ownerModuleKey,
-} as const;
 
 /** Rows of one rebuild page; each page is read and backfilled in its own short owner transaction. */
 export const STOREFRONT_APPLICATION_STAFF_INDEX_PAGE_SIZE = 200;
@@ -108,37 +106,22 @@ const readHeadsRoutine = defineScopedRoutine({
 });
 
 /**
- * The upsert of one application's head revision: its slug as the title, its allowed channels and
- * lifecycle as secondary text, its record key, and no legal entity.
+ * The staff entry of one application's head revision: its slug as the title, its allowed channels
+ * and lifecycle as secondary text, its record key, and no legal entity.
  */
-export const storefrontApplicationStaffIndexUpsert = (
+export const storefrontApplicationStaffIndexEntry = (
   source: StorefrontApplicationStaffIndexSource,
-): Extract<CoreSearchStaffEntryWriteInput, { readonly kind: 'upsert' }> => {
+): StorefrontApplicationStaffIndexEntry => {
   const version = String(source.revision);
-  const text = (role: 'secondary' | 'title', fact: string, value: string) => ({
-    role,
-    source: { fact, grants: SHOWN, revision: version },
-    text: value,
-  });
   return {
-    columns: {
-      listAccess: { recordKey: source.storefrontApplicationId, teamIds: [] },
-      unit: storefrontApplicationStaffIndexUnit,
+    fields: {
+      allowedChannels: { grants: SHOWN, value: source.allowedChannels.join(' ') },
+      lifecycle: { grants: SHOWN, value: source.lifecycle },
+      storefrontAppId: { grants: SHOWN, value: source.storefrontAppId },
     },
-    kind: 'upsert',
+    listAccess: { recordKey: source.storefrontApplicationId },
     resourceId: source.storefrontApplicationId,
     sourceRevision: version,
-    structured: {
-      codes: [],
-      facets: [],
-      fields: [
-        text('title', 'storefront-app-id', source.storefrontAppId),
-        text('secondary', 'allowed-channels', source.allowedChannels.join(' ')),
-        text('secondary', 'lifecycle', source.lifecycle),
-      ],
-      members: [],
-      metrics: [],
-    },
     title: source.storefrontAppId,
     version,
   };
@@ -172,12 +155,17 @@ const readHeads = Effect.fn('StorefrontApplicationStaffIndex.readHeads')(functio
   return sources.map(({ payload }) => payload);
 });
 
-/** The writer Core binds to this module for exactly `transaction`. */
-const writerFor = Effect.fn('StorefrontApplicationStaffIndex.writerFor')(function* writerFor(
+/**
+ * Runs a generated staff operation on the writer Core binds to this module for exactly
+ * `transaction`.
+ */
+const onWriter = Effect.fn('StorefrontApplicationStaffIndex.onWriter')(function* onWriter<Value>(
   transaction: CoreSearchStaffWriterTransaction,
-): Effect.fn.Return<CoreSearchStaffWriterService, CoreSearchStaffWriteFailure, CoreSearchStaffWriters> {
+  operation: Effect.Effect<Value, StorefrontApplicationStaffIndexFailure, CoreSearchStaffWriter>,
+) {
   const writers = yield* CoreSearchStaffWriters;
-  return yield* writers.forTransaction(transaction);
+  const writer = yield* writers.forTransaction(transaction);
+  return yield* operation.pipe(Effect.provideContext(Context.make(CoreSearchStaffWriter, writer)));
 });
 
 /** One committed Register or Revise: the application and the head revision its command wrote. */
@@ -209,8 +197,10 @@ export const indexStorefrontApplication = Effect.fn('StorefrontApplicationStaffI
     ) {
       return yield* unavailable('The written Storefront application revision is not the one its transaction answers');
     }
-    const writer = yield* writerFor(transaction);
-    return yield* writer.write(storefrontApplicationStaffIndexUpsert(source), scope);
+    return yield* onWriter(
+      transaction,
+      upsertStorefrontApplicationStaffIndexEntry(storefrontApplicationStaffIndexEntry(source), scope),
+    );
   },
 );
 
@@ -252,9 +242,11 @@ const backfillPage = Effect.fn('StorefrontApplicationStaffIndex.backfillPage')(f
   after: string | undefined,
 ) {
   const heads = yield* readHeads(owner, scope, pageAfter(after));
-  const writer = yield* writerFor(owner);
   const backfill = (head: StorefrontApplicationStaffIndexSource) =>
-    writer.write({ ...storefrontApplicationStaffIndexUpsert(head), rebuildEpoch: buildingEpoch }, scope);
+    onWriter(
+      owner,
+      backfillStorefrontApplicationStaffIndexEntry(storefrontApplicationStaffIndexEntry(head), buildingEpoch, scope),
+    );
   yield* Effect.forEach(heads, backfill, { concurrency: 1, discard: true });
   return heads.map(({ storefrontApplicationId }) => storefrontApplicationId);
 });
@@ -287,11 +279,10 @@ const scanPages = <Failure, Requirements>(
 const changeEpoch = Effect.fn('StorefrontApplicationStaffIndex.changeEpoch')(function* changeEpoch(
   owner: CoreSearchStaffWriterTransaction,
   scope: OperationalScope,
-  command: CoreSearchStaffEpochCommandInput,
+  command: Effect.Effect<CoreSearchStaffEpochState, CoreSearchStaffWriteFailure, CoreSearchStaffWriter>,
 ) {
   yield* requireScope(owner, scope);
-  const writer = yield* writerFor(owner);
-  return yield* writer.changeEpoch(command, scope);
+  return yield* onWriter(owner, command);
 });
 
 /**
@@ -314,16 +305,15 @@ export const rebuildStorefrontApplicationStaffIndex = Effect.fn('StorefrontAppli
     if (scope.legalEntityId !== undefined) {
       return yield* unavailable('A Storefront application staff search rebuild runs under a tenant-wide scope');
     }
-    const unit = storefrontApplicationStaffIndexUnit;
     const { buildingEpoch, servingEpoch } = yield* transaction(scope, (owner) =>
-      changeEpoch(owner, scope, { kind: 'begin', unit }),
+      changeEpoch(owner, scope, beginStorefrontApplicationStaffIndexRebuild(scope)),
     );
     if (buildingEpoch === undefined) {
       return yield* unavailable('The Storefront application staff search rebuild did not open an epoch');
     }
     yield* scanPages((after) => transaction(scope, (owner) => backfillPage(owner, scope, buildingEpoch, after)));
     return yield* transaction(scope, (owner) =>
-      changeEpoch(owner, scope, { expectedEpoch: servingEpoch, kind: 'flip', nextEpoch: buildingEpoch, unit }),
+      changeEpoch(owner, scope, flipStorefrontApplicationStaffIndexRebuild(servingEpoch, buildingEpoch, scope)),
     );
   },
 );

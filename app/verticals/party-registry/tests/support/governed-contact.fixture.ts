@@ -44,7 +44,7 @@ import { executePartyContactPointDetailWithAuthorization } from '../../src/api/p
 import { executePartyContactPointsWithAuthorization } from '../../src/api/party-contact-points-client.ts';
 import { partyRegistryBackendRegistration } from '../../vertical.runtime-declaration.ts';
 import type { PartyReconciliationGateway } from './party-reconciliation-native.fixture.ts';
-import { partyStaffIndexUnit } from '../../src/search/party-staff-search-registration.ts';
+import { partyStaffIndexUnit } from '../../src/search/party.staff-index.ts';
 
 const nextId = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
 const emptyContext = Context.makeUnsafe<unknown>(new Map());

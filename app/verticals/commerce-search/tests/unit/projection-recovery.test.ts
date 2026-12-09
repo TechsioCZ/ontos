@@ -800,8 +800,8 @@ it.effect('does not claim a recovery rebuild when the lease transaction fails to
     const store = {
       acknowledge: unexpected,
       claimLease: unexpected,
-      mergeRequest: unexpected,
       readRequests: unexpected,
+      release: unexpected,
       rotateEnrollment: unexpected,
     };
     const ports: DiscoveryRecoveryPorts = {
@@ -1154,8 +1154,8 @@ it.effect('fences the seller before claiming fresh lanes and resumes only unfini
     const store = {
       acknowledge: unexpected,
       claimLease: unexpected,
-      mergeRequest: unexpected,
       readRequests: unexpected,
+      release: unexpected,
       rotateEnrollment: unexpected,
     };
     const ports: DiscoveryRecoveryPorts = {

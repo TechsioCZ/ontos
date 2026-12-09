@@ -36,12 +36,10 @@ import { catalogPersistenceForScope } from '../../src/persistence/catalog-persis
 import type { CatalogPersistence } from '../../src/persistence/catalog-persistence.ts';
 import { productStaffIndexPage } from '../../src/persistence/catalog-staff-index-source.ts';
 import { CatalogPersistenceUnavailable } from '../../src/persistence/errors.ts';
-import {
-  catalogProductCategoryStaffUnit,
-  catalogProductStaffUnit,
-  rebuildCatalogStaffIndex,
-} from '../../src/search/catalog-staff-index.ts';
-import type { CatalogStaffIndexTransact } from '../../src/search/catalog-staff-index.ts';
+import { catalogProductStaffIndex, rebuildCatalogStaffIndex } from '../../src/persistence/catalog-staff-index.ts';
+import type { CatalogStaffIndexTransact } from '../../src/persistence/catalog-staff-index.ts';
+import { productCategoryStaffIndexUnit } from '../../src/search/product-category.staff-index.ts';
+import { productStaffIndexUnit } from '../../src/search/product.staff-index.ts';
 import { catalogManifest } from '../../vertical.manifest.ts';
 
 /*
@@ -56,7 +54,7 @@ import { catalogManifest } from '../../vertical.manifest.ts';
  */
 
 const COMPOSITION_REVISION = 'catalog-staff-index-test';
-const MODULE = catalogProductStaffUnit.writerModuleKey;
+const MODULE = productStaffIndexUnit.writerModuleKey;
 
 const nextUuid = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
 
@@ -183,7 +181,7 @@ const productIdentity = Effect.all({ actionInvocationId: nextUuid, variantId: ne
 /** A caller whose LIST decision of the Catalog units admits it tenant-wide, or only in one company. */
 const callerOf = (admission: { readonly legalEntityIds: readonly string[]; readonly tenantWide: boolean }) => {
   const authorization: CoreSearchStaffAuthorization = {
-    units: [catalogProductStaffUnit, catalogProductCategoryStaffUnit].map((unit) => ({
+    units: [productStaffIndexUnit, productCategoryStaffIndexUnit].map((unit) => ({
       hiddenTitle: false,
       hiddenWeightClasses: [],
       legalEntityIds: admission.legalEntityIds,
@@ -293,7 +291,7 @@ it.live('rebuilds the existing Products and commits every Product and Category c
         pageSize: 1,
         scope: tenantScope,
         transact: transactOf(runtime),
-        unit: catalogProductStaffUnit,
+        unit: catalogProductStaffIndex,
       }).pipe(Effect.provideService(CoreSearchStaffWriters, writers));
       expect(rebuilt).toStrictEqual({ servingEpoch: '1' });
       expect(yield* find('oak', tenantWide, tenantScope)).toStrictEqual([existingId]);

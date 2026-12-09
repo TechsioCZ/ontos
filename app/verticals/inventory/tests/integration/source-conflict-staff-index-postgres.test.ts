@@ -32,8 +32,8 @@ import { inventoryBackendConfigurations, inventorySourceConflictRevisions } from
 import {
   inInventorySourceConflictStaffTransaction,
   rebuildInventorySourceConflictStaffIndex,
-} from '../../src/search/inventory-source-conflict-staff-index.ts';
-import type { InventorySourceConflictStaffTransact } from '../../src/search/inventory-source-conflict-staff-index.ts';
+} from '../../src/persistence/inventory-source-conflict-staff-index.ts';
+import type { InventorySourceConflictStaffTransact } from '../../src/persistence/inventory-source-conflict-staff-index.ts';
 import { inventoryManifest } from '../../vertical.manifest.ts';
 
 /*

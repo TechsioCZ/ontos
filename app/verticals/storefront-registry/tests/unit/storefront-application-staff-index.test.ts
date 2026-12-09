@@ -54,8 +54,8 @@ import {
   rebuildStorefrontApplicationStaffIndex,
   STOREFRONT_APPLICATION_STAFF_INDEX_PAGE_SIZE,
   StorefrontApplicationStaffIndexUnavailable,
-  storefrontApplicationStaffIndexUnit,
-} from '../../src/search/storefront-application-staff-index.ts';
+} from '../../src/persistence/storefront-application-staff-index.ts';
+import { storefrontApplicationStaffIndexUnit } from '../../src/search/storefront-application.staff-index.ts';
 import { storefrontRegistryManifest } from '../../vertical.manifest.ts';
 
 /*

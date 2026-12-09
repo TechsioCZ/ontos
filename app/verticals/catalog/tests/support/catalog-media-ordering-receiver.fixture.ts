@@ -86,7 +86,7 @@ import {
   searchSourceImpacts,
 } from '../../src/database/schema.ts';
 import { catalogRegistration } from '../../vertical.registration.ts';
-import { catalogProductStaffUnit } from '../../src/search/catalog-staff-index.ts';
+import { productStaffIndexUnit } from '../../src/search/product.staff-index.ts';
 
 export const mediaOrderingProtocol = 'ontos.catalog.media-ordering.fixture.v1' as const;
 export const MediaOrderingDescriptionSchema = Schema.Struct({
@@ -513,7 +513,7 @@ const serveCatalog = Effect.fn('MediaOrdering.serveCatalog')(function* serveCata
     Layer.provide(ActionPrincipalVerifierLive.pipe(Layer.provide(composition))),
     Layer.provide(Layer.mergeAll(actions, reads, namespace, redemption, source, RequestSchemaProblemLive)),
     // The Catalog Product Actions write their OntOS Search staff entries through these writers.
-    Layer.provide(CoreSearchStaffWritersLive(catalogProductStaffUnit.writerModuleKey)),
+    Layer.provide(CoreSearchStaffWritersLive(productStaffIndexUnit.writerModuleKey)),
   );
   const app = yield* Effect.acquireRelease(
     Effect.sync(() =>

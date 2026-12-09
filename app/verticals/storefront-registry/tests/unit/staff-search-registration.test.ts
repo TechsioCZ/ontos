@@ -16,7 +16,7 @@ import { describe, expect, it } from 'effect-rstest';
 
 import { storefrontApplicationResourceDescriptor } from '../../shared/resources/storefront-application.ts';
 import { currentStorefrontApplicationRead } from '../../src/api/current-storefront-application.read.ts';
-import { storefrontApplicationStaffIndexUnit } from '../../src/search/storefront-application-staff-index.ts';
+import { storefrontApplicationStaffIndexUnit } from '../../src/search/storefront-application.staff-index.ts';
 import { storefrontRegistryManifest } from '../../vertical.manifest.ts';
 import { storefrontRegistryRegistration } from '../../vertical.registration.ts';
 

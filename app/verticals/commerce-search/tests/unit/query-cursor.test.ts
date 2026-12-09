@@ -53,9 +53,9 @@ const cursorInput = {
   activeRevision: '1',
   fingerprint: 'a'.repeat(64),
   invalidationRevision: '0',
-  key: { k1: 0, k2: 0, k3: 'synthetic-title-canary', k4: 'Synthetic Title Canary', k5: 'synthetic-ref-canary' },
+  key: { rowId: '5eed0000-0000-4000-8000-0000000c0de0' },
   scopeId: '1',
-  version: 1 as const,
+  version: 2 as const,
 };
 const credential = Redacted.make('synthetic-unit-module-credential-0123456789');
 const oldKey = { credential, id: 'key-1' };
@@ -109,7 +109,7 @@ it.effect('exposes only version, key id, nonce and ciphertext, never plaintext t
     const encodedCiphertext = parts[3] ?? '';
     const bytes = yield* Effect.fromResult(Base64Url.decode(encodedCiphertext));
     const decoded = new TextDecoder().decode(bytes);
-    const sensitive = [query, cursorInput.key.k3, cursorInput.key.k4, cursorInput.key.k5, cursorInput.fingerprint];
+    const sensitive = [query, cursorInput.key.rowId, cursorInput.fingerprint];
     expect(sensitive.some((value) => token.includes(value) || decoded.includes(value))).toBe(false);
   }).pipe(Effect.provide(keyring)),
 );
@@ -331,15 +331,14 @@ it.effect('strictly decodes bindings and Core cursors without leaking submitted 
       Effect.result,
     );
     expect(Result.isFailure(decoded)).toBe(true);
-    const badCursor = { ...cursorInput, key: { ...cursorInput.key, k5: 'bad\u0000ref' } };
+    const badCursor = { ...cursorInput, key: { rowId: 'bad\u0000ref' } };
     yield* expectTagOnlyFailure(sealDiscoveryCursor({ binding, cursor: badCursor }), Schema.is(CursorSealInvalid));
   }).pipe(Effect.provide(keyring)),
 );
 
 it.effect('rejects oversized envelopes on seal and open', () =>
   Effect.gen(function* envelopeLimit() {
-    const title = 'a'.repeat(300);
-    const cursor = { ...cursorInput, key: { ...cursorInput.key, k3: title, k4: title } };
+    const cursor = { ...cursorInput, activeRevision: '1'.repeat(1000) };
     yield* Schema.decodeUnknownEffect(CoreSearchStructuredCursorSchema)(cursor);
     yield* expectTagOnlyFailure(sealDiscoveryCursor({ binding, cursor }), Schema.is(CursorSealUnavailable));
     const token = yield* seal();

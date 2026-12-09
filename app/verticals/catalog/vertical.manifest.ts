@@ -81,7 +81,7 @@ export const catalogManifest: OntosModuleManifestInput = defineOntosModuleManife
      * - Product and Product Category are indexed: their staff reads (product-detail,
      *   product-category-history) are tenant-wide with no row selector, and every Action that
      *   changes a Product's name, description or lifecycle, or a Category's name, place or
-     *   lifecycle, writes the entry in its own transaction (`src/search/catalog-staff-writes.ts`).
+     *   lifecycle, writes the entry in its own transaction (`src/persistence/catalog-staff-writes.ts`).
      * - Brand is exact-lookup only (brand-history): its reads require a company scope although a
      *   Brand belongs to no company, so every legal entity of the Tenant reads it and no entry can
      *   name the one company it belongs to.

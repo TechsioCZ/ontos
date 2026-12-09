@@ -91,7 +91,7 @@ import { microVerticalOperationAttributes } from '@app/shared-contracts';
 import { defineSourceProvisioningPolicyCommitApiLive } from './define-source-provisioning-policy-commit-server.ts';
 import { inventoryApi, inventoryOperationContexts } from '../shared/api.ts';
 import { importSourceAssertionOwnerAuthorizationOverlayLive } from '../src/persistence/import-source-assertion-owner-authorization.ts';
-import { inventorySourceConflictStaffIndexUnit } from '../src/search/inventory-source-conflict-staff-index.ts';
+import { inventorySourceConflictStaffIndexUnit } from '../src/search/inventory-source-conflict.staff-index.ts';
 import { ultramodernApiMarker, ultramodernDeliveryUnit } from '../shared/ultramodern-build.ts';
 
 /** This host's Core pool, stated once: every Core persistence layer of the host opens it. */

@@ -85,7 +85,7 @@ import { VariantRefSchema } from '@app/catalog-selection-contracts/resources/var
 import { catalogApi } from '../../shared/api.ts';
 import { ultramodernApiMarker, ultramodernDeliveryUnit } from '../../shared/ultramodern-build.ts';
 import { makeTestAccessGateLayers } from '@app/core-runtime/testing/access-gate';
-import { catalogProductStaffUnit } from '../../src/search/catalog-staff-index.ts';
+import { productStaffIndexUnit } from '../../src/search/product.staff-index.ts';
 
 const readOnlyBootstrapType = 'bootstrap-read-only' as const;
 const configurationChoiceKey = 'fixture-finish';
@@ -282,7 +282,7 @@ const wholeCandidateCatalogRuntime = (bootstrap: Omit<typeof WholeCandidateCatal
     Layer.provide(ModuleCallRouteLive.pipe(Layer.provide(Layer.mergeAll(NodeCrypto.layer, FetchHttpClient.layer)))),
   );
   // The Catalog Product and Category Actions write their OntOS Search staff entries through these writers.
-  return Layer.mergeAll(actions, reads, namespace, CoreSearchStaffWritersLive(catalogProductStaffUnit.writerModuleKey));
+  return Layer.mergeAll(actions, reads, namespace, CoreSearchStaffWritersLive(productStaffIndexUnit.writerModuleKey));
 };
 
 const runOwnerAction = <

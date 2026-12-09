@@ -195,7 +195,7 @@ export const contentManifest: OntosModuleManifestInput = defineOntosModuleManife
      * - A Content is indexed. Its staff LIST read (`commerce.content.content.list`) has no row selector, so its whole
      *   visibility is the tenant-wide LIST decision and the record key. The entry holds what that list shows: the
      *   internal name (title), the kind (secondary) and the content id (exact code). Creating and renaming a Content
-     *   write it in the same transaction (`src/search/content-staff-index.ts`).
+     *   write it in the same transaction (`src/services/content-staff-index.service.ts`).
      * - A revision's document and editorial note are shown only by the revision preview, a detail read decided per
      *   variant under its own permission (`commerce.content.revision.preview`); no LIST decision evaluates that
      *   grant, so a revision is exact lookup only, by `contentId`, `variantId` and `revisionId`.

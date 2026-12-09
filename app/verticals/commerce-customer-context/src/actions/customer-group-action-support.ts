@@ -4,7 +4,7 @@ import { readScopedAdmittedWorkload } from '@app/core-runtime/access/enforcement
 import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import type { CoreSearchStaffWriterTransaction } from '@app/core-runtime/search/foundation/contracts';
 import { DateTime, Effect } from 'effect';
-import { indexCustomerGroupWrites } from '../search/customer-group-staff-writes.ts';
+import { indexCustomerGroupWrites } from '../persistence/customer-group-staff-writes.ts';
 import type { CustomerGroupPersistence } from '../../shared/domain/group-service.ts';
 import { CustomerGroupPersistenceUnavailable, CustomerGroupScopeMismatch } from '../../shared/domain/group-errors.ts';
 import { customerGroupPersistenceForTransaction } from '../persistence/group-persistence.ts';

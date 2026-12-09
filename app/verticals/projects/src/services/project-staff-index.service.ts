@@ -1,7 +1,6 @@
 import type { OperationalScope } from '@app/core-runtime';
 import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import type {
-  CoreSearchStaffEntryWriteInput,
   CoreSearchStaffWriteFailure,
   CoreSearchStaffWritersService,
   CoreSearchStaffWriterTransaction,
@@ -16,6 +15,13 @@ import { Context, Effect, Schema } from 'effect';
 import { ProjectPersistenceUnavailable } from '../../shared/domain/project.ts';
 import { projects } from '../db/schema.ts';
 import type { ProjectsTransaction } from '../db/types.ts';
+import {
+  backfillProjectStaffIndexEntry,
+  beginProjectStaffIndexRebuild,
+  flipProjectStaffIndexRebuild,
+  upsertProjectStaffIndexEntry,
+} from '../search/project.staff-index.ts';
+import type { ProjectStaffIndexContradictoryGrants, ProjectStaffIndexEntry } from '../search/project.staff-index.ts';
 
 /*
  * The Project unit (`projects.project`) of the OntOS Search staff corpus (F-3, F-4, F-8).
@@ -45,21 +51,6 @@ import type { ProjectsTransaction } from '../db/types.ts';
  * from fresh owner reads in short tenant transactions and serves the epoch by compare-and-set.
  */
 
-/** The staff search unit `projects.project`; Core admits only `projects.core` to write its entries. */
-export const projectStaffIndexUnit = {
-  moduleId: 'projects.core',
-  resourceType: 'projects.project',
-  writerModuleKey: 'projects.core',
-} as const;
-
-/** The exact identifier kind (and fact) of a Project prefix. */
-const PREFIX = 'prefix';
-/** The fact keys of the indexed texts: the owner's field slugs. */
-const NAME_FACT = 'name';
-const SHORT_TEXT_FACT = 'short-text';
-/** The neutral staff profile's text roles (`ONTOS_SEARCH_ROLES`). */
-const TITLE_ROLE = 'title';
-const SECONDARY_ROLE = 'secondary';
 /** Every indexed Project value is shown and matched for every caller who sees the Project. */
 const GRANTED = { display: true, match: true } as const;
 /** Core's bound of a hit title in UTF-16 code units. */
@@ -80,8 +71,8 @@ const isNotProvisioned = Schema.is(CoreSearchStaffNotProvisioned);
 
 /** What resolving the staff writer of a transaction can fail with. */
 type StaffWriterFailure = Effect.Error<ReturnType<CoreSearchStaffWritersService['forTransaction']>>;
-type StaffUpsert = Extract<CoreSearchStaffEntryWriteInput, { readonly kind: 'upsert' }>;
-type StaffFields = StaffUpsert['structured']['fields'];
+/** What a generated staff operation fails with: a Core refusal, or a Project that listed one code twice. */
+type StaffIndexFailure = CoreSearchStaffWriteFailure | ProjectStaffIndexContradictoryGrants;
 
 /** The state of one Project its staff entry is derived from, read in the business transaction. */
 export interface ProjectStaffState {
@@ -95,7 +86,7 @@ export interface ProjectStaffState {
 }
 
 /** A staff write that failed fails the owner's change; a corpus Core has not provisioned says so. */
-const staffWriteUnavailable = (failure: CoreSearchStaffWriteFailure): ProjectPersistenceUnavailable =>
+const staffWriteUnavailable = (failure: StaffIndexFailure): ProjectPersistenceUnavailable =>
   new ProjectPersistenceUnavailable({
     cause: failure,
     code: PERSISTENCE_UNAVAILABLE,
@@ -119,42 +110,27 @@ export const projectStaffIndexTitle = (name: string): string => {
   return name.slice(0, straddling ? HIT_TITLE_UNITS - 1 : HIT_TITLE_UNITS);
 };
 
-/** One indexed text of the Project; an absent value or one longer than Core holds is not indexed. */
-const text = (role: string, fact: string, value: string | null, revision: string): StaffFields =>
-  value === null || !isTextValue(value) ? [] : [{ role, source: { fact, grants: GRANTED, revision }, text: value }];
+/**
+ * One indexed text of the Project: shown for every caller who sees the Project and matched when Core
+ * can hold it as one text value; a longer one is not indexed (MATCH denied).
+ */
+const textValue = (value: string) => ({ grants: { display: true, match: isTextValue(value) }, value });
 
 /**
  * The staff entry of one Project at its owner revision: no Legal Entity (a Tenant record), the
  * record key as its only list-access column, the name, prefix and short text.
  */
-export const projectStaffIndexUpsert = (state: ProjectStaffState): StaffUpsert => {
-  const revision = String(state.revision);
-  return {
-    columns: { listAccess: { recordKey: state.projectId, teamIds: [] }, unit: projectStaffIndexUnit },
-    kind: 'upsert',
-    resourceId: state.projectId,
-    structured: {
-      codes: [
-        {
-          kind: PREFIX,
-          source: { fact: PREFIX, grants: GRANTED, revision },
-          state: 'current',
-          target: state.projectId,
-          value: state.prefix,
-        },
-      ],
-      facets: [],
-      fields: [
-        ...text(TITLE_ROLE, NAME_FACT, state.name, revision),
-        ...text(SECONDARY_ROLE, SHORT_TEXT_FACT, state.shortText, revision),
-      ],
-      members: [],
-      metrics: [],
-    },
-    title: projectStaffIndexTitle(state.name),
-    version: revision,
-  };
-};
+export const projectStaffIndexEntry = (state: ProjectStaffState): ProjectStaffIndexEntry => ({
+  fields: {
+    name: textValue(state.name),
+    prefix: [{ grants: GRANTED, value: state.prefix }],
+    shortText: state.shortText === null ? undefined : textValue(state.shortText),
+  },
+  listAccess: { recordKey: state.projectId },
+  resourceId: state.projectId,
+  title: projectStaffIndexTitle(state.name),
+  version: String(state.revision),
+});
 
 const stateColumns = {
   name: projects.name,
@@ -244,7 +220,7 @@ export const projectStaffWorkForTransaction = Effect.fn('ProjectStaffIndex.workF
 /** Runs one staff write effect on the writer of the work's transaction; its failure fails the owner's change. */
 const onWriterOf = <Value>(
   work: ProjectStaffWork,
-  write: Effect.Effect<Value, CoreSearchStaffWriteFailure, CoreSearchStaffWriter>,
+  write: Effect.Effect<Value, StaffIndexFailure, CoreSearchStaffWriter>,
 ): Effect.Effect<Value, ProjectPersistenceUnavailable> =>
   work.writer.pipe(
     Effect.flatMap((writer) => write.pipe(Effect.provideContext(Context.make(CoreSearchStaffWriter, writer)))),
@@ -252,29 +228,10 @@ const onWriterOf = <Value>(
   );
 
 /** Writes the entry of one Project live, or into the rebuild epoch, on the writer of the current transaction. */
-const upsertEntry = Effect.fn('ProjectStaffIndex.upsert')(function* upsertEntry(
-  state: ProjectStaffState,
-  scope: OperationalScope,
-  rebuildEpoch?: string,
-) {
-  const writer = yield* CoreSearchStaffWriter;
-  const upsert = projectStaffIndexUpsert(state);
-  return yield* writer.write(rebuildEpoch === undefined ? upsert : { ...upsert, rebuildEpoch }, scope);
-});
-
-/** Opens a rebuild epoch of the unit, or serves `nextEpoch` by compare-and-set on `expectedEpoch`. */
-const changeEpoch = Effect.fn('ProjectStaffIndex.changeEpoch')(function* changeEpoch(
-  scope: OperationalScope,
-  flip?: { readonly expectedEpoch: string; readonly nextEpoch: string },
-) {
-  const writer = yield* CoreSearchStaffWriter;
-  return yield* writer.changeEpoch(
-    flip === undefined
-      ? { kind: 'begin', unit: projectStaffIndexUnit }
-      : { ...flip, kind: 'flip', unit: projectStaffIndexUnit },
-    scope,
-  );
-});
+const upsertEntry = (state: ProjectStaffState, scope: OperationalScope, rebuildEpoch?: string) =>
+  rebuildEpoch === undefined
+    ? upsertProjectStaffIndexEntry(projectStaffIndexEntry(state), scope)
+    : backfillProjectStaffIndexEntry(projectStaffIndexEntry(state), rebuildEpoch, scope);
 
 /**
  * A page bound to its request: at most `pageSize` rows, their Project ids strictly ascending after
@@ -391,12 +348,14 @@ export const rebuildProjectStaffIndex = Effect.fn('ProjectStaffIndex.rebuild')(f
   if (!Number.isInteger(pageSize) || pageSize < 1) {
     return yield* unavailable('The Project staff search rebuild needs a positive page size');
   }
-  const { buildingEpoch, servingEpoch } = yield* transact(scope, (work) => onWriterOf(work, changeEpoch(scope)));
+  const { buildingEpoch, servingEpoch } = yield* transact(scope, (work) =>
+    onWriterOf(work, beginProjectStaffIndexRebuild(scope)),
+  );
   if (buildingEpoch === undefined) {
     return yield* unavailable('The Project staff search rebuild did not open an epoch');
   }
   yield* backfillFrom({ buildingEpoch, pageSize, scope, transact });
   return yield* transact(scope, (work) =>
-    onWriterOf(work, changeEpoch(scope, { expectedEpoch: servingEpoch, nextEpoch: buildingEpoch })),
+    onWriterOf(work, flipProjectStaffIndexRebuild(servingEpoch, buildingEpoch, scope)),
   );
 });

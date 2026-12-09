@@ -20,7 +20,7 @@ import { ClaimOwnedByDifferentParty, DuplicateCandidateConflict } from '../../sh
 import { PartyRefSchema } from '../../shared/resources/party.ts';
 import { resolveDuplicateCandidateCreate } from '../services/party-matching-persistence.service.ts';
 import { createCreatePartyPartyRegistryPartyCreatedV1OutboxMessage } from './create-party.party-registry-party-created-v1.outbox-message.ts';
-import { partyStaffIndexForTransaction } from '../search/party-staff-index.ts';
+import { partyStaffIndexForTransaction } from '../services/party-staff-index.service.ts';
 
 export type { ResolveDuplicateCandidateCreatePayload } from '../../shared/actions/resolve-duplicate-candidate-create.ts';
 const ErrorSchema = Schema.Union([

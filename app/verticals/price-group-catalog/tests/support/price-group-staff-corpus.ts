@@ -2,7 +2,7 @@ import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/
 
 import { provisionOntosSearchStaffCorpus } from '../../../../packages/core-runtime/src/search/foundation/staff-provisioning.ts';
 import type { OntosSearchStaffProvisioningTransaction } from '../../../../packages/core-runtime/src/search/foundation/staff-provisioning.ts';
-import { priceGroupStaffIndexUnit } from '../../src/search/price-group-staff-index.ts';
+import { priceGroupStaffIndexUnit } from '../../src/search/price-group.staff-index.ts';
 import { priceGroupCatalogManifest } from '../../vertical.manifest.ts';
 
 /*

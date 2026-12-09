@@ -12,8 +12,8 @@ import type {
 } from '../../shared/actions/storefront-client-binding.ts';
 import { StorefrontApplicationResourceIdSchema } from '../../shared/resources/storefront-application.ts';
 import { Effect, Match, Schema } from 'effect';
-import { indexStorefrontApplication } from '../search/storefront-application-staff-index.ts';
-import type { StorefrontApplicationStaffIndexWrite } from '../search/storefront-application-staff-index.ts';
+import { indexStorefrontApplication } from './storefront-application-staff-index.ts';
+import type { StorefrontApplicationStaffIndexWrite } from './storefront-application-staff-index.ts';
 
 const OWNER_MODULE_KEY = 'commerce.storefront-registry';
 const positiveRevision = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1));

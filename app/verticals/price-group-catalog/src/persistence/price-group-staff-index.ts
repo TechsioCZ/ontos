@@ -1,32 +1,37 @@
 import type { OperationalScope } from '@app/core-runtime';
 import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import type {
-  CoreSearchStaffEntryWriteInput,
-  CoreSearchStaffEpochState,
-  CoreSearchStaffUnitInput,
   CoreSearchStaffWriteFailure,
   CoreSearchStaffWritersService,
 } from '@app/core-runtime/search/foundation/contracts';
 import { CoreSearchStaffNotProvisioned } from '@app/core-runtime/search/foundation/staff-not-provisioned';
 import { CoreSearchStaffWriter } from '@app/core-runtime/search/foundation/staff-writer';
-import type { CoreSearchStaffWriterService } from '@app/core-runtime/search/foundation/staff-writer';
-import type { CoreSearchStructuredDocumentInput } from '@app/core-runtime/search/structured/contracts';
 import { Array as EffectArray, Context, Effect, Order, Schema } from 'effect';
 
 import { PriceGroupPersistenceUnavailable } from '../../shared/domain/price-group-errors.ts';
-import { priceGroupResourceDescriptor } from '../../shared/resources/price-group.ts';
-import type { PriceGroupCatalogPersistence } from '../persistence/price-group-catalog-persistence.ts';
-import { priceGroupCatalogPersistenceFromRoutineInvoker } from '../persistence/price-group-catalog-persistence.ts';
+import {
+  backfillPriceGroupStaffIndexEntry,
+  beginPriceGroupStaffIndexRebuild,
+  flipPriceGroupStaffIndexRebuild,
+  upsertPriceGroupStaffIndexEntry,
+} from '../search/price-group.staff-index.ts';
+import type {
+  PriceGroupStaffIndexContradictoryGrants,
+  PriceGroupStaffIndexEntry,
+  PriceGroupStaffIndexOccurrence,
+} from '../search/price-group.staff-index.ts';
+import type { PriceGroupCatalogPersistence } from './price-group-catalog-persistence.ts';
+import { priceGroupCatalogPersistenceFromRoutineInvoker } from './price-group-catalog-persistence.ts';
 import {
   PRICE_GROUP_STAFF_INDEX_SOURCE_LIMIT,
   priceGroupStaffIndexSourceForTransaction,
-} from '../persistence/price-group-staff-index-source.ts';
+} from './price-group-staff-index-source.ts';
 import type {
   PriceGroupStaffIndexSource,
   PriceGroupStaffIndexSourceTransaction,
   PriceGroupStaffRevision,
   PriceGroupStaffState,
-} from '../persistence/price-group-staff-index-source.ts';
+} from './price-group-staff-index-source.ts';
 
 /*
  * The Price Group unit of the OntOS Search staff corpus (F-3, F-8). A Price Group belongs to the
@@ -48,81 +53,42 @@ import type {
  * a Price Group is never deleted, so no entry is ever tombstoned.
  */
 
-/** The staff search unit of Price Groups; only the Price Group Catalog writes its entries. */
-export const priceGroupStaffIndexUnit = {
-  moduleId: priceGroupResourceDescriptor.owningModuleId,
-  resourceType: priceGroupResourceDescriptor.key,
-  writerModuleKey: priceGroupResourceDescriptor.owningModuleId,
-} as const satisfies CoreSearchStaffUnitInput;
-
-type StaffIndexUpsert = Extract<CoreSearchStaffEntryWriteInput, { readonly kind: 'upsert' }>;
-type StaffIndexField = CoreSearchStructuredDocumentInput['fields'][number];
-
-const BUSINESS_CODE = 'business-code';
 /** Every Price Group value is matched and shown for every caller who sees the Price Group. */
 const GRANTED = { display: true, match: true } as const;
 const revisionOrder = Order.mapInput(Order.Number, ({ revisionNumber }: PriceGroupStaffRevision) => revisionNumber);
 
 /** One occurrence per accepted revision of one owner field, with that revision's identity. */
 const revisionTexts = (
-  role: string,
-  fact: string,
   revisions: readonly PriceGroupStaffRevision[],
   text: (revision: PriceGroupStaffRevision) => string,
-): readonly StaffIndexField[] =>
+): readonly PriceGroupStaffIndexOccurrence[] =>
   revisions.map((revision) => ({
-    role,
-    source: {
-      fact,
-      grants: GRANTED,
-      locus: revision.definitionRevisionId,
-      revision: String(revision.revisionNumber),
-    },
-    text: text(revision),
+    grants: GRANTED,
+    locus: revision.definitionRevisionId,
+    revision: String(revision.revisionNumber),
+    value: text(revision),
   }));
 
 /**
  * The staff entry of one Price Group from its committed owner state: no legal entity (the unit is
- * tenant-scoped), the Price Group id as record key, and the facts of every accepted revision.
+ * tenant-scoped), the Price Group id as record key, the immutable business code and the facts of
+ * every accepted revision in revision order.
  */
-export const priceGroupStaffIndexUpsert = (state: PriceGroupStaffState): StaffIndexUpsert => {
+export const priceGroupStaffIndexEntry = (state: PriceGroupStaffState): PriceGroupStaffIndexEntry => {
   const revisions = EffectArray.sort(state.revisions, revisionOrder);
   const latest = EffectArray.lastNonEmpty(revisions);
-  const version = String(latest.revisionNumber);
   return {
-    columns: {
-      listAccess: { recordKey: state.priceGroupId, teamIds: [] },
-      unit: priceGroupStaffIndexUnit,
+    fields: {
+      businessCode: [{ grants: GRANTED, value: state.businessCode }],
+      classificationPurpose: revisionTexts(revisions, ({ classificationPurpose }) => classificationPurpose),
+      description: revisionTexts(revisions, ({ description }) => description),
+      displayName: revisionTexts(revisions, ({ displayName }) => displayName),
     },
-    kind: 'upsert',
+    listAccess: { recordKey: state.priceGroupId },
     resourceId: state.priceGroupId,
     sourceRevision: latest.definitionRevisionId,
-    structured: {
-      codes: [
-        {
-          kind: BUSINESS_CODE,
-          source: { fact: BUSINESS_CODE, grants: GRANTED, revision: version },
-          state: 'current',
-          target: state.priceGroupId,
-          value: state.businessCode,
-        },
-      ],
-      facets: [],
-      fields: [
-        ...revisionTexts('title', 'display-name', revisions, ({ displayName }) => displayName),
-        ...revisionTexts(
-          'secondary',
-          'classification-purpose',
-          revisions,
-          (revision) => revision.classificationPurpose,
-        ),
-        ...revisionTexts('body', 'description', revisions, ({ description }) => description),
-      ],
-      members: [],
-      metrics: [],
-    },
     title: latest.displayName,
-    version,
+    version: String(latest.revisionNumber),
   };
 };
 
@@ -153,8 +119,12 @@ const staffWriteUnavailable = (cause: unknown): PriceGroupPersistenceUnavailable
       )
     : unavailable('The Price Group staff search entry was not written', cause);
 
-/** One Core staff writer operation; it runs on the writer bound to the business transaction. */
-type StaffWrite<Value> = Effect.Effect<Value, CoreSearchStaffWriteFailure, CoreSearchStaffWriter>;
+/** One generated staff operation; it runs on the writer bound to the business transaction. */
+type StaffWrite<Value> = Effect.Effect<
+  Value,
+  CoreSearchStaffWriteFailure | PriceGroupStaffIndexContradictoryGrants,
+  CoreSearchStaffWriter
+>;
 
 /** The Core staff writer of one business transaction, resolved only when an indexed fact changes. */
 type StaffWriterOfTransaction = ReturnType<CoreSearchStaffWritersService['forTransaction']>;
@@ -169,28 +139,20 @@ const onWriter = <Value>(
     Effect.mapError(staffWriteUnavailable),
   );
 
-/** Upserts the entries of the given Price Group states, one after the other. */
-const upsertStates = Effect.fn('PriceGroupStaffIndex.upsertStates')(function* upsertStates(
+/** Upserts the entries of the given Price Group states, one after the other, or backfills them into a rebuild epoch. */
+const upsertStates = (
   states: readonly PriceGroupStaffState[],
   scope: OperationalScope,
   rebuildEpoch?: string,
-): Effect.fn.Return<void, CoreSearchStaffWriteFailure, CoreSearchStaffWriter> {
-  const writer = yield* CoreSearchStaffWriter;
-  yield* Effect.forEach(
-    states.map(priceGroupStaffIndexUpsert),
-    (upsert) => writer.write(rebuildEpoch === undefined ? upsert : { ...upsert, rebuildEpoch }, scope),
+): StaffWrite<void> =>
+  Effect.forEach(
+    states.map(priceGroupStaffIndexEntry),
+    (entry) =>
+      rebuildEpoch === undefined
+        ? upsertPriceGroupStaffIndexEntry(entry, scope)
+        : backfillPriceGroupStaffIndexEntry(entry, rebuildEpoch, scope),
     { concurrency: 1, discard: true },
   );
-});
-
-/** Opens or serves a rebuild epoch of the unit. */
-const changeEpoch = Effect.fn('PriceGroupStaffIndex.changeEpoch')(function* changeEpoch(
-  command: Parameters<CoreSearchStaffWriterService['changeEpoch']>[0],
-  scope: OperationalScope,
-): Effect.fn.Return<CoreSearchStaffEpochState, CoreSearchStaffWriteFailure, CoreSearchStaffWriter> {
-  const writer = yield* CoreSearchStaffWriter;
-  return yield* writer.changeEpoch(command, scope);
-});
 
 /**
  * The Price Group persistence of the changing Actions: a created Price Group and an accepted
@@ -273,10 +235,7 @@ export const rebuildPriceGroupStaffIndex = Effect.fn('PriceGroupStaffIndex.rebui
     }
     const writers = yield* CoreSearchStaffWriters;
     const { buildingEpoch, servingEpoch } = yield* transact(scope, (transaction) =>
-      onWriter(
-        writers.forTransaction(transaction),
-        changeEpoch({ kind: 'begin', unit: priceGroupStaffIndexUnit }, scope),
-      ),
+      onWriter(writers.forTransaction(transaction), beginPriceGroupStaffIndexRebuild(scope)),
     );
     if (buildingEpoch === undefined) {
       return yield* unavailable('The Price Group staff search rebuild did not open an epoch');
@@ -299,10 +258,7 @@ export const rebuildPriceGroupStaffIndex = Effect.fn('PriceGroupStaffIndex.rebui
     return yield* transact(scope, (transaction) =>
       onWriter(
         writers.forTransaction(transaction),
-        changeEpoch(
-          { expectedEpoch: servingEpoch, kind: 'flip', nextEpoch: buildingEpoch, unit: priceGroupStaffIndexUnit },
-          scope,
-        ),
+        flipPriceGroupStaffIndexRebuild(servingEpoch, buildingEpoch, scope),
       ),
     );
   },

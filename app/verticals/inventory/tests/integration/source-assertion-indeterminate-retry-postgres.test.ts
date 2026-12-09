@@ -78,7 +78,7 @@ import {
 import { stockLocationPersistenceForScope } from '../../src/persistence/stock-location-repository.ts';
 import { stockPositionPersistenceForScope } from '../../src/persistence/stock-position-repository.ts';
 import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
-import { inventorySourceConflictStaffIndexUnit } from '../../src/search/inventory-source-conflict-staff-index.ts';
+import { inventorySourceConflictStaffIndexUnit } from '../../src/search/inventory-source-conflict.staff-index.ts';
 import {
   importSourceAssertionOwnerAuthorizationOverlay,
   importSourceAssertionOwnerAuthorizationOverlayLive,

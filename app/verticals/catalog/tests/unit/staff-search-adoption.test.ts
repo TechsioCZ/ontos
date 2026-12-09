@@ -35,13 +35,17 @@ import type { CatalogPersistence } from '../../src/persistence/catalog-persisten
 import type { CategoryMutationOutcome, CategoryPersistence } from '../../src/persistence/category-persistence.ts';
 import { CatalogPersistenceUnavailable } from '../../src/persistence/errors.ts';
 import {
-  catalogProductCategoryStaffUnit,
-  catalogProductStaffUnit,
+  catalogProductStaffIndex,
   CatalogStaffIndexRebuildRefused,
   rebuildCatalogStaffIndex,
-} from '../../src/search/catalog-staff-index.ts';
-import type { CatalogStaffIndexRecord, CatalogStaffIndexTransact } from '../../src/search/catalog-staff-index.ts';
-import { indexCatalogProductCategoryWrites, indexCatalogProductWrites } from '../../src/search/catalog-staff-writes.ts';
+} from '../../src/persistence/catalog-staff-index.ts';
+import type { CatalogStaffIndexRecord, CatalogStaffIndexTransact } from '../../src/persistence/catalog-staff-index.ts';
+import {
+  indexCatalogProductCategoryWrites,
+  indexCatalogProductWrites,
+} from '../../src/persistence/catalog-staff-writes.ts';
+import { productCategoryStaffIndexUnit } from '../../src/search/product-category.staff-index.ts';
+import { productStaffIndexUnit } from '../../src/search/product.staff-index.ts';
 import { catalogManifest } from '../../vertical.manifest.ts';
 import { catalogRuntimeDeclaration } from '../../vertical.runtime-declaration.ts';
 
@@ -54,7 +58,7 @@ import { catalogRuntimeDeclaration } from '../../vertical.runtime-declaration.ts
  * write, and a refused staff write fails the owner's change. A rebuild serves a new unit epoch.
  */
 
-const { moduleId } = catalogProductStaffUnit;
+const { moduleId } = productStaffIndexUnit;
 const byText = (left: string, right: string): number => left.localeCompare(right);
 
 /** The registrations as the module exports them (`publicSurface.staffSearch`). */
@@ -161,7 +165,7 @@ const callerOf = (tenantWide: boolean, units: readonly CoreSearchStaffUnitInput[
     unit,
   })),
 });
-const tenantWideCaller = callerOf(true, [catalogProductStaffUnit, catalogProductCategoryStaffUnit]);
+const tenantWideCaller = callerOf(true, [productStaffIndexUnit, productCategoryStaffIndexUnit]);
 
 const browse: CoreSearchStructuredPageRequestInput = {
   binding: 'catalog-staff-search-test',
@@ -191,7 +195,7 @@ const hitIds = (page: CoreSearchStructuredPage): readonly string[] =>
 const productRef = (id: string) => ({
   moduleId,
   resourceId: id,
-  resourceType: catalogProductStaffUnit.resourceType,
+  resourceType: productStaffIndexUnit.resourceType,
   tenantId,
 });
 const decodeProduct = Schema.decodeUnknownSync(ProductSchema);
@@ -258,9 +262,9 @@ const transact: CatalogStaffIndexTransact<never, CoreSearchStaffWriterTransactio
 
 const category = (name: string, revision: number, lifecycle: 'ACTIVE' | 'RETIRED' = 'ACTIVE') => ({
   categoryRef: {
-    moduleId: catalogProductCategoryStaffUnit.moduleId,
+    moduleId: productCategoryStaffIndexUnit.moduleId,
     resourceId: categoryId,
-    resourceType: catalogProductCategoryStaffUnit.resourceType,
+    resourceType: productCategoryStaffIndexUnit.resourceType,
     tenantId,
   },
   lifecycle,
@@ -301,7 +305,7 @@ describe('Catalog OntOS Search adoption', () => {
       });
       expect(adoptionOf(resourceType)).toEqual({ kind: 'indexed' });
     }
-    expect(registrationOf(catalogProductStaffUnit.resourceType)?.fields).toEqual({
+    expect(registrationOf(productStaffIndexUnit.resourceType)?.fields).toEqual({
       body: ['description'],
       identifiers: [],
       secondary: [],
@@ -358,10 +362,10 @@ describe('Catalog OntOS Search adoption', () => {
   it.effect('writes a created and changed Product without a legal entity, seen tenant-wide from every company', () =>
     Effect.gen(function* productWrites() {
       const corpus = yield* makeCorpus();
-      yield* corpus.writer(moduleId).changeEpoch({ kind: 'begin', unit: catalogProductStaffUnit }, scope);
+      yield* corpus.writer(moduleId).changeEpoch({ kind: 'begin', unit: productStaffIndexUnit }, scope);
       yield* corpus
         .writer(moduleId)
-        .changeEpoch({ expectedEpoch: '0', kind: 'flip', nextEpoch: '1', unit: catalogProductStaffUnit }, scope);
+        .changeEpoch({ expectedEpoch: '0', kind: 'flip', nextEpoch: '1', unit: productStaffIndexUnit }, scope);
       const created = productAt({
         description: 'Solid oak wall shelving',
         lifecycle: 'DRAFT',
@@ -385,7 +389,7 @@ describe('Catalog OntOS Search adoption', () => {
         productId,
       ]);
       // A decision that admits the caller only in a company never admits an entry without one.
-      const companyOnly = callerOf(false, [catalogProductStaffUnit]);
+      const companyOnly = callerOf(false, [productStaffIndexUnit]);
       expect(hitIds(yield* corpus.queryPage(browse, companyOnly, companyScope(companyA)))).toEqual([]);
 
       yield* persistence.update({ ...actionInput, activateVariantId: variantId, targetLifecycle: 'ACTIVE' });
@@ -398,9 +402,9 @@ describe('Catalog OntOS Search adoption', () => {
     Effect.gen(function* productRetirement() {
       const corpus = yield* makeCorpus();
       const writer = corpus.writer(moduleId);
-      yield* writer.changeEpoch({ kind: 'begin', unit: catalogProductStaffUnit }, scope);
+      yield* writer.changeEpoch({ kind: 'begin', unit: productStaffIndexUnit }, scope);
       yield* writer.changeEpoch(
-        { expectedEpoch: '0', kind: 'flip', nextEpoch: '1', unit: catalogProductStaffUnit },
+        { expectedEpoch: '0', kind: 'flip', nextEpoch: '1', unit: productStaffIndexUnit },
         scope,
       );
       const persistence = yield* indexCatalogProductWrites(
@@ -455,9 +459,9 @@ describe('Catalog OntOS Search adoption', () => {
     Effect.gen(function* categoryWrites() {
       const corpus = yield* makeCorpus();
       const writer = corpus.writer(moduleId);
-      yield* writer.changeEpoch({ kind: 'begin', unit: catalogProductCategoryStaffUnit }, scope);
+      yield* writer.changeEpoch({ kind: 'begin', unit: productCategoryStaffIndexUnit }, scope);
       yield* writer.changeEpoch(
-        { expectedEpoch: '0', kind: 'flip', nextEpoch: '1', unit: catalogProductCategoryStaffUnit },
+        { expectedEpoch: '0', kind: 'flip', nextEpoch: '1', unit: productCategoryStaffIndexUnit },
         scope,
       );
       const run = (outcome: CategoryMutationOutcome) =>
@@ -519,7 +523,7 @@ describe('Catalog OntOS Search adoption', () => {
         pageSize: 1,
         scope,
         transact,
-        unit: catalogProductStaffUnit,
+        unit: catalogProductStaffIndex,
       }).pipe(Effect.provide(writersOf(corpus)));
       expect(served.servingEpoch).toBe('1');
       expect(pages).toEqual([null, productId, secondProductId]);
@@ -530,7 +534,7 @@ describe('Catalog OntOS Search adoption', () => {
           page: () => Effect.succeed(records),
           scope: companyScope(companyA),
           transact,
-          unit: catalogProductStaffUnit,
+          unit: catalogProductStaffIndex,
         }).pipe(Effect.provide(writersOf(corpus))),
       );
       expect(Schema.is(CatalogStaffIndexRebuildRefused)(refused)).toBe(true);

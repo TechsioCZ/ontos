@@ -27,6 +27,7 @@ import {
 } from '@app/core-runtime/actions/runtime-wiring';
 import { AccessCatalogModulesSchema } from '@app/core-runtime/access/catalog';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
+import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
 import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import {
@@ -97,9 +98,11 @@ import {
   MarketRetirementRuntimeBindings,
 } from '../../api/index.ts';
 import { MarketRetirementImpactAuthorityLive } from '../../src/integrations/market-retirement-impact.ts';
+import { marketsStaffIndexUnit } from '../../src/search/markets.staff-index.ts';
 import {
   GatewayAssertionRedemptionDatabaseLive,
   GatewayAssertionRedemptionLive,
+  gatewayAssertionRedemptionPgClient,
 } from '../../api/auth/gateway-assertion-redemption.ts';
 import {
   MarketRevisionNativeEvidenceSchema,
@@ -674,13 +677,20 @@ export const marketRevisionNativeBackend = Effect.fn('MarketRevisionNative.backe
     const redemptionContext = yield* Layer.build(
       GatewayAssertionRedemptionLive.pipe(
         Layer.provide(GatewayAssertionRedemptionDatabaseLive),
+        Layer.provide(PgClient.layerFrom(gatewayAssertionRedemptionPgClient)),
+        Layer.provide(Reactivity.layer),
         Layer.provide(Layer.succeed(DatabaseConfig, scenario.databaseConfiguration)),
       ),
     );
     const configuration = Context.get(scenario.context, ConfigProvider.ConfigProvider);
     const dependencies = yield* Layer.build(
-      commerceMarketCatalogActionRuntimeDependenciesLive.pipe(
-        Layer.provide(Layer.mergeAll(Layer.succeed(DatabaseConfig, scenario.databaseConfiguration), NodeCrypto.layer)),
+      Layer.merge(
+        commerceMarketCatalogActionRuntimeDependenciesLive.pipe(
+          Layer.provide(
+            Layer.mergeAll(Layer.succeed(DatabaseConfig, scenario.databaseConfiguration), NodeCrypto.layer),
+          ),
+        ),
+        CoreSearchStaffWritersLive(marketsStaffIndexUnit.writerModuleKey),
       ),
     ).pipe(Effect.provideService(ConfigProvider.ConfigProvider, configuration));
     const accessEnforcement = AccessDecisionLive.pipe(

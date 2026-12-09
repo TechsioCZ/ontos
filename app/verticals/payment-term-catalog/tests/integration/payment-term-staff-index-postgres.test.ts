@@ -35,8 +35,9 @@ import { PaymentTermCatalogPersistenceUnavailable } from '../../src/persistence/
 import { correctPaymentTermAction } from '../../src/actions/correct-payment-term.action.ts';
 import { createPaymentTermAction } from '../../src/actions/create-payment-term.action.ts';
 import { paymentTermCatalogPersistenceForScope } from '../../src/persistence/payment-term-catalog-persistence.ts';
-import { paymentTermStaffIndexUnit, rebuildPaymentTermStaffIndex } from '../../src/search/payment-term-staff-index.ts';
-import type { PaymentTermStaffIndexTransact } from '../../src/search/payment-term-staff-index.ts';
+import { rebuildPaymentTermStaffIndex } from '../../src/persistence/payment-term-staff-index.ts';
+import { paymentTermStaffIndexUnit } from '../../src/search/payment-term.staff-index.ts';
+import type { PaymentTermStaffIndexTransact } from '../../src/persistence/payment-term-staff-index.ts';
 import { paymentTermCatalogManifest } from '../../vertical.manifest.ts';
 
 /*

@@ -22,7 +22,7 @@ import {
   PaymentTermCatalogPersistenceConflict,
   PaymentTermCatalogPersistenceUnavailable,
 } from '../persistence/payment-term-catalog-persistence.ts';
-import { paymentTermCatalogIndexedPersistenceForScope } from '../search/payment-term-staff-index.ts';
+import { paymentTermCatalogIndexedPersistenceForScope } from '../persistence/payment-term-staff-index.ts';
 import { createCorrectPaymentTermPaymentTermCatalogPaymentTermMetadataCorrectedV1OutboxMessage } from './correct-payment-term.payment-term-catalog-payment-term-metadata-corrected-v1.outbox-message.ts';
 
 export { CorrectPaymentTermPayloadSchema } from '../../shared/actions/correct-payment-term.ts';

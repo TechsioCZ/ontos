@@ -37,7 +37,7 @@ import { updatePartyIdentityRecord } from '../services/party-identity-persistenc
 // @ontos-action-slug update-party
 import { recordPartyInvariantAccess, resolvePartyLifecycle } from './party-lifecycle-action-helpers.ts';
 import { createUpdatePartyPartyRegistryPartyUpdatedV1OutboxMessage } from './update-party.party-registry-party-updated-v1.outbox-message.ts';
-import { indexingParty, partyStaffIndexForTransaction } from '../search/party-staff-index.ts';
+import { indexingParty, partyStaffIndexForTransaction } from '../services/party-staff-index.service.ts';
 
 export type { UpdatePartyPayload } from '../../shared/actions/update-party.ts';
 const ErrorSchema = Schema.Union([

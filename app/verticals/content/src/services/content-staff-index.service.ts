@@ -1,16 +1,20 @@
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
 import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
-import type {
-  CoreSearchStaffEntryWriteInput,
-  CoreSearchStaffEpochCommandInput,
-  CoreSearchStaffWriteFailure,
-} from '@app/core-runtime/search/foundation/contracts';
+import type { CoreSearchStaffWriteFailure } from '@app/core-runtime/search/foundation/contracts';
+import { CoreSearchStaffWriter } from '@app/core-runtime/search/foundation/staff-writer';
 import { and, asc, eq, gt } from 'drizzle-orm';
-import { Effect } from 'effect';
+import { Context, Effect } from 'effect';
 
 import type { ContentUnavailable } from '../../shared/content-errors.ts';
 import { contentPersistenceUnavailable, withContentPersistenceFailure } from '../database/persistence-failure.ts';
 import { contents } from '../database/schema.ts';
+import {
+  backfillContentStaffIndexEntry,
+  beginContentStaffIndexRebuild,
+  flipContentStaffIndexRebuild,
+  upsertContentStaffIndexEntry,
+} from '../search/content.staff-index.ts';
+import type { ContentStaffIndexContradictoryGrants, ContentStaffIndexEntry } from '../search/content.staff-index.ts';
 
 type ScopedTransaction = Parameters<ReadServiceFactory<Readonly<Record<string, never>>>>[0];
 
@@ -26,15 +30,10 @@ type ScopedTransaction = Parameters<ReadServiceFactory<Readonly<Record<string, n
  * Content writes the entry in the business transaction of every change of these facts: creating a
  * Content and renaming it. The kind and the id never change and no Content is ever deleted, so no
  * Action tombstones an entry. The rebuild backfills every Content of the Tenant into a new unit
- * epoch and serves it by compare-and-set.
+ * epoch and serves it by compare-and-set. The entry type and the Core writer operations are
+ * generated (`src/search/content.staff-index.ts`); this file holds what only Content knows: how a
+ * Content row becomes an entry, which transaction writes it and how the rebuild reads the owner.
  */
-
-/** The staff search unit of a Content; only Content writes its entries. */
-export const contentStaffIndexUnit = {
-  moduleId: 'commerce.content',
-  resourceType: 'commerce.content.content',
-  writerModuleKey: 'commerce.content',
-} as const;
 
 /** The facts of one Content its staff entry is made of, read in the transaction that writes the entry. */
 export interface ContentStaffState {
@@ -45,8 +44,6 @@ export interface ContentStaffState {
   readonly version: number;
 }
 
-type ContentStaffUpsert = Extract<CoreSearchStaffEntryWriteInput, { readonly kind: 'upsert' }>;
-
 /** Every indexed fact is shown in the Content list to every caller who may list the Content. */
 const SHOWN = { display: true, match: true } as const;
 
@@ -55,35 +52,22 @@ const SHOWN = { display: true, match: true } as const;
  * text and the content id as the exact `content-id` code, all shown, with no legal entity and the
  * Content id as its record key.
  */
-export const contentStaffIndexUpsert = ({ contentId, internalName, kind, version }: ContentStaffState) => {
-  const revision = String(version);
-  const upsert: ContentStaffUpsert = {
-    columns: { listAccess: { recordKey: contentId, teamIds: [] }, unit: contentStaffIndexUnit },
-    kind: 'upsert',
-    resourceId: contentId,
-    structured: {
-      codes: [
-        {
-          kind: 'content-id',
-          source: { fact: 'content-id', grants: SHOWN, revision },
-          state: 'current',
-          target: contentId,
-          value: contentId,
-        },
-      ],
-      facets: [],
-      fields: [
-        { role: 'title', source: { fact: 'internal-name', grants: SHOWN, revision }, text: internalName },
-        { role: 'secondary', source: { fact: 'kind', grants: SHOWN, revision }, text: kind },
-      ],
-      members: [],
-      metrics: [],
-    },
-    title: internalName,
-    version: revision,
-  };
-  return upsert;
-};
+export const contentStaffIndexEntry = ({
+  contentId,
+  internalName,
+  kind,
+  version,
+}: ContentStaffState): ContentStaffIndexEntry => ({
+  fields: {
+    contentId: [{ grants: SHOWN, value: contentId }],
+    internalName: { grants: SHOWN, value: internalName },
+    kind: { grants: SHOWN, value: kind },
+  },
+  listAccess: { recordKey: contentId },
+  resourceId: contentId,
+  title: internalName,
+  version: String(version),
+});
 
 /** What every Content staff search step fails with: Content is unavailable. */
 type ContentStaffFailure = InstanceType<typeof ContentUnavailable>;
@@ -95,6 +79,13 @@ const refused = (failure: CoreSearchStaffWriteFailure): Effect.Effect<never, Con
     Effect.andThen(Effect.fail(contentPersistenceUnavailable())),
   );
 
+/** A Content lists its one code once, so contradictory grants are a defect of the entry, never a caller's input. */
+const contradictory = (failure: ContentStaffIndexContradictoryGrants): Effect.Effect<never, ContentStaffFailure> =>
+  Effect.logWarning('A Content staff search entry listed contradictory grants').pipe(
+    Effect.annotateLogs({ staffSearchKind: failure.kind }),
+    Effect.andThen(Effect.fail(contentPersistenceUnavailable())),
+  );
+
 /**
  * A refused or failed staff step fails the Content change: the Content and its entry commit or roll
  * back together. The Core refusal code goes to the server log for the operator (a Tenant whose
@@ -102,10 +93,11 @@ const refused = (failure: CoreSearchStaffWriteFailure): Effect.Effect<never, Con
  * that Content is unavailable.
  */
 const asContentFailure = <Value, Requirements>(
-  step: Effect.Effect<Value, CoreSearchStaffWriteFailure, Requirements>,
+  step: Effect.Effect<Value, CoreSearchStaffWriteFailure | ContentStaffIndexContradictoryGrants, Requirements>,
 ): Effect.Effect<Value, ContentStaffFailure, Requirements> =>
   step.pipe(
     Effect.catchTags({
+      ContentStaffIndexContradictoryGrants: contradictory,
       CoreSearchProjectionInvalid: refused,
       CoreSearchProjectionUnavailable: refused,
       CoreSearchStaffNotProvisioned: refused,
@@ -118,14 +110,26 @@ const staffWriterOf = Effect.fn('ContentStaffIndex.writer')(function* staffWrite
   return yield* asContentFailure(writers.forTransaction(transaction));
 });
 
+/** Runs a generated Content staff operation on the writer composition binds to `transaction`. */
+const onTransaction = Effect.fn('ContentStaffIndex.onTransaction')(function* onTransaction<Value>(
+  transaction: ScopedTransaction,
+  operation: Effect.Effect<
+    Value,
+    CoreSearchStaffWriteFailure | ContentStaffIndexContradictoryGrants,
+    CoreSearchStaffWriter
+  >,
+) {
+  const writer = yield* staffWriterOf(transaction);
+  return yield* asContentFailure(operation.pipe(Effect.provideContext(Context.make(CoreSearchStaffWriter, writer))));
+});
+
 /** Writes the entry of one Content in the business transaction that changed it. */
 export const writeContentStaffEntry = Effect.fn('ContentStaffIndex.write')(function* writeContentStaffEntry(
   transaction: ScopedTransaction,
   state: ContentStaffState,
   scope: OperationalScope,
 ) {
-  const writer = yield* staffWriterOf(transaction);
-  yield* asContentFailure(writer.write(contentStaffIndexUpsert(state), scope));
+  yield* onTransaction(transaction, upsertContentStaffIndexEntry(contentStaffIndexEntry(state), scope));
 });
 
 /** Content backfilled per short Tenant transaction; bounds every rebuild statement and transaction. */
@@ -177,13 +181,11 @@ const backfillPage = Effect.fn('ContentStaffIndex.backfillPage')(function* backf
   transaction: ScopedTransaction,
   { afterContentId, rebuildEpoch, scope }: BackfillPage,
 ) {
-  const [writer, states] = yield* Effect.all(
-    [staffWriterOf(transaction), readContentStaffPage(transaction, afterContentId, CONTENT_STAFF_REBUILD_PAGE_SIZE)],
-    { concurrency: 1 },
-  );
+  const states = yield* readContentStaffPage(transaction, afterContentId, CONTENT_STAFF_REBUILD_PAGE_SIZE);
   yield* Effect.forEach(
     states,
-    (state) => asContentFailure(writer.write({ ...contentStaffIndexUpsert(state), rebuildEpoch }, scope)),
+    (state) =>
+      onTransaction(transaction, backfillContentStaffIndexEntry(contentStaffIndexEntry(state), rebuildEpoch, scope)),
     { concurrency: 1, discard: true },
   );
   return states;
@@ -201,16 +203,6 @@ const backfill = Effect.fn('ContentStaffIndex.backfill')(function* backfill(
   }
 });
 
-/** Runs one epoch command of the Content unit in its own short owner transaction. */
-const changeEpoch = (
-  transactions: ContentStaffRebuildTransactions,
-  command: CoreSearchStaffEpochCommandInput,
-  scope: OperationalScope,
-) =>
-  transactions((transaction) =>
-    staffWriterOf(transaction).pipe(Effect.flatMap((writer) => asContentFailure(writer.changeEpoch(command, scope)))),
-  );
-
 /**
  * Rebuilds the Content unit from fresh owner reads. It commits a new unit epoch first, so every
  * create and rename from then on reaches both epochs; it then backfills every Content of the
@@ -226,19 +218,15 @@ export const rebuildContentStaffIndex = Effect.fn('ContentStaffIndex.rebuild')(f
   if (scope.legalEntityId !== undefined) {
     return yield* contentPersistenceUnavailable();
   }
-  const { buildingEpoch, servingEpoch } = yield* changeEpoch(
-    transactions,
-    { kind: 'begin', unit: contentStaffIndexUnit },
-    scope,
+  const { buildingEpoch, servingEpoch } = yield* transactions((transaction) =>
+    onTransaction(transaction, beginContentStaffIndexRebuild(scope)),
   );
   // `begin` always answers the epoch it opened; without one there is nothing to rebuild into.
   if (buildingEpoch === undefined) {
     return yield* contentPersistenceUnavailable();
   }
   yield* backfill(transactions, { rebuildEpoch: buildingEpoch, scope });
-  return yield* changeEpoch(
-    transactions,
-    { expectedEpoch: servingEpoch, kind: 'flip', nextEpoch: buildingEpoch, unit: contentStaffIndexUnit },
-    scope,
+  return yield* transactions((transaction) =>
+    onTransaction(transaction, flipContentStaffIndexRebuild(servingEpoch, buildingEpoch, scope)),
   );
 });

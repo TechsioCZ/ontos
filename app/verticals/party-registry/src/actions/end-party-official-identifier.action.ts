@@ -36,7 +36,7 @@ import { PartyOfficialIdentifierRefSchema } from '../../shared/resources/party-o
 import { PartyRefSchema } from '../../shared/resources/party.ts';
 import { endOfficialIdentifierRecord } from '../services/party-official-identifier-persistence.service.ts';
 import { createEndPartyOfficialIdentifierPartyRegistryOfficialIdentifierEndedV1OutboxMessage } from './end-party-official-identifier.party-registry-official-identifier-ended-v1.outbox-message.ts';
-import { partyStaffIndexForTransaction } from '../search/party-staff-index.ts';
+import { partyStaffIndexForTransaction } from '../services/party-staff-index.service.ts';
 
 export type { EndPartyOfficialIdentifierPayload } from '../../shared/actions/end-party-official-identifier.ts';
 const ErrorSchema = Schema.Union([

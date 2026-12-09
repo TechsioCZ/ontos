@@ -1,7 +1,7 @@
 import { CoreSearchProjectionUnavailable } from '@app/core-runtime';
 import { OutboxWorkerDeferred, OutboxWorkerLegalEntityScopeFanout } from '@app/core-runtime/outbox/worker';
 import type { OutboxWorkerHandlerContext, OutboxWorkerLegalEntityScope } from '@app/core-runtime/outbox/worker';
-import { Clock, Context, Deferred, Effect, Fiber, Schema, Semaphore } from 'effect';
+import { Clock, Context, Deferred, Effect, Fiber, Option, Schema, Semaphore } from 'effect';
 import { TestClock } from 'effect/testing';
 import { expect, it, rs } from 'effect-rstest';
 
@@ -33,7 +33,7 @@ const enrollMarket = (marketId: string) =>
 const enrollRequestId = 'c5b94cfd-0313-42cb-8b10-00c50c217d67';
 const laterRequestId = 'aa3af468-6014-496f-b1da-0277c78ce87f';
 
-const context = (deliveryId: string): OutboxWorkerHandlerContext => ({
+const context = (deliveryId: string, tenantSequenceNo = 1n): OutboxWorkerHandlerContext => ({
   attemptNumber: 1,
   claimId: deliveryId,
   compositionRevision: '0'.repeat(64),
@@ -43,10 +43,14 @@ const context = (deliveryId: string): OutboxWorkerHandlerContext => ({
   messageId: deliveryId,
   producerModuleKey: 'commerce.search',
   tenantId,
-  tenantSequenceNo: 1n,
+  tenantSequenceNo,
   topic: 'commerce.search.projection-work-requested.v1',
   workerKey: 'commerce.search.run-search-projection-work',
 });
+
+// The runner's identity: the padded message sequence, then the delivery, as the lease owner key.
+const runnerKey = (deliveryId: string, tenantSequenceNo = 1n) =>
+  `${tenantSequenceNo.toString().padStart(19, '0')}:${deliveryId}`;
 
 const complete = () => Effect.succeed({ pending: false });
 type StepInput = Parameters<RunnerSteps<never>['plan']>[0];
@@ -64,13 +68,12 @@ const defaultSteps: RunnerSteps<StepFailure> = {
   retire: complete,
 };
 
-type Lease = { expiresAt: number; owner: string } | null;
+type Lease = { expiresAt: number; owner: string; released: boolean } | null;
 
-const openBuffer = (lease: Lease, pending: Map<string, RunnerRequest>, seen: Set<string>) => {
+const openBuffer = (lease: Lease, pending: Map<string, RunnerRequest>) => {
   let active = true;
   let nextLease = lease;
   const nextPending = new Map(pending);
-  const nextSeen = new Set(seen);
   const ensureActive = Effect.sync(() => expect(active).toBe(true));
   const fence = (runnerId: string) =>
     ensureActive.pipe(
@@ -100,25 +103,31 @@ const openBuffer = (lease: Lease, pending: Map<string, RunnerRequest>, seen: Set
       ensureActive.pipe(
         Effect.andThen(Clock.currentTimeMillis),
         Effect.map((now) => {
-          if (nextLease !== null && nextLease.owner !== runnerId && nextLease.expiresAt > now) {
+          // A released lease passes only to a newer runner key; a merely expired one to any delivery.
+          const claimable =
+            nextLease === null ||
+            nextLease.owner === runnerId ||
+            (nextLease.expiresAt <= now && (!nextLease.released || nextLease.owner < runnerId));
+          if (!claimable) {
             return false;
           }
-          nextLease = { expiresAt: now + leaseDurationMs, owner: runnerId };
+          nextLease = { expiresAt: now + leaseDurationMs, owner: runnerId, released: false };
           return true;
         }),
       ),
-    mergeRequest: (request) =>
+    readRequests: (runnerId) => fence(runnerId).pipe(Effect.map(() => [...nextPending.values()])),
+    release: (runnerId) =>
       ensureActive.pipe(
         Effect.andThen(
           Effect.sync(() => {
-            if (!nextSeen.has(request.requestId)) {
-              nextPending.set(request.requestId, request);
+            if (nextLease?.owner !== runnerId) {
+              return Option.none();
             }
-            nextSeen.add(request.requestId);
+            nextLease = { expiresAt: Number.NEGATIVE_INFINITY, owner: runnerId, released: true };
+            return Option.some({ dueAtMs: null, pending: nextPending.size > 0 });
           }),
         ),
       ),
-    readRequests: (runnerId) => fence(runnerId).pipe(Effect.map(() => [...nextPending.values()])),
     rotateEnrollment: ({ requestIds, runnerId }) =>
       fence(runnerId).pipe(
         Effect.andThen(
@@ -138,9 +147,6 @@ const openBuffer = (lease: Lease, pending: Map<string, RunnerRequest>, seen: Set
     for (const [key, request] of nextPending) {
       pending.set(key, request);
     }
-    for (const key of nextSeen) {
-      seen.add(key);
-    }
     return nextLease;
   };
   return {
@@ -157,7 +163,6 @@ const fixture = (initial: readonly RunnerRequest[] = []) => {
   const lock = Semaphore.makeUnsafe(1);
   let lease: Lease = null;
   const pending = new Map(initial.map((item) => [item.requestId, item]));
-  const seen = new Set(pending.keys());
   const acknowledge = rs.fn();
   const publish = rs.fn(() => Effect.die('Unexpected outbox publication'));
   let currentStore: RunnerStore | null = null;
@@ -172,7 +177,7 @@ const fixture = (initial: readonly RunnerRequest[] = []) => {
     beforeSnapshot: Effect.Effect<void>,
     observe: (scope: OutboxWorkerLegalEntityScope) => Effect.Effect<void, E, R>,
   ) {
-    const buffer = openBuffer(lease, pending, seen);
+    const buffer = openBuffer(lease, pending);
     const { routineInvoker } = buffer;
     currentStore = {
       ...buffer.store,
@@ -185,6 +190,13 @@ const fixture = (initial: readonly RunnerRequest[] = []) => {
     );
     lease = buffer.commit();
   });
+  // The governed action's enqueue: it commits the request to the runner queue in its own transaction.
+  const admit = (item: RunnerRequest) =>
+    lock.withPermit(
+      Effect.sync(() => {
+        pending.set(item.requestId, item);
+      }),
+    );
   const run = <E, R>(
     deliveryId: string,
     steps: RunnerSteps<E, R>,
@@ -193,19 +205,14 @@ const fixture = (initial: readonly RunnerRequest[] = []) => {
       afterSeller?: Effect.Effect<void>;
       beforeFanout?: Effect.Effect<void>;
       beforeSnapshot?: Effect.Effect<void>;
-      request?: RunnerRequest['request'];
-      requestId?: string;
       sellerId?: string;
+      tenantSequenceNo?: bigint;
     } = {},
   ) =>
     runDiscoveryProjection({
-      context: context(deliveryId),
+      context: context(deliveryId, options.tenantSequenceNo),
       leaseDurationMs,
       maxDeferralMs,
-      request: {
-        request: options.request ?? (deliveryId === first ? enroll : rebuild),
-        requestId: options.requestId ?? deliveryId,
-      },
       scoped: () => steps,
       sellingLegalEntityId: options.sellerId ?? seller,
     }).pipe(
@@ -219,55 +226,78 @@ const fixture = (initial: readonly RunnerRequest[] = []) => {
           ),
       }),
     );
-  return { acknowledge, forScope, pending, publish, run };
+  return { acknowledge, admit, forScope, pending, publish, run };
 };
 
-it.effect('merges a second delivery without dispatching it, then lets it take over an expired lease', () =>
+it.effect(
+  'completes a delivery that cannot claim the lease, then lets a newer delivery take over the released lease',
+  () =>
+    Effect.gen(function* test() {
+      const { admit, forScope, pending, publish, run } = fixture([{ request: enroll, requestId: first }]);
+      const entered = yield* Deferred.make<boolean>();
+      const resume = yield* Deferred.make<boolean>();
+      const catchUp = rs.fn(complete);
+      const steps = {
+        ...defaultSteps,
+        catchUp,
+        plan: (input: Parameters<typeof defaultSteps.plan>[0]) =>
+          Deferred.succeed(entered, true).pipe(
+            Effect.andThen(Deferred.await(resume)),
+            Effect.andThen(() => defaultSteps.plan(input)),
+          ),
+      };
+      const active = yield* run(first, steps).pipe(Effect.flip, Effect.forkChild);
+      yield* Deferred.await(entered);
+      // The governed action enqueues the request; its delivery is only a wake that cannot claim the live lease.
+      yield* admit({ request: rebuild, requestId: second });
+      const unexpected = rs.fn(complete);
+      yield* run(second, { ...defaultSteps, catchUp: unexpected });
+      expect(unexpected).not.toHaveBeenCalled();
+      expect([...pending.keys()]).toEqual([first, second]);
+      yield* Deferred.succeed(resume, true);
+      // The owner's release sees the queued request, so it wakes for it soon.
+      expect(yield* Fiber.join(active)).toEqual(new OutboxWorkerDeferred({ wakeAtMs: 1000 }));
+      expect([...pending.keys()]).toEqual([second]);
+      const build = rs.fn(defaultSteps.buildRequestedLanes);
+      expect(
+        yield* Effect.flip(run(second, { ...defaultSteps, buildRequestedLanes: build, catchUp }, 500)),
+      ).toMatchObject({ wakeAtMs: 500 });
+      expect(build).toHaveBeenCalledWith(
+        expect.objectContaining({ requests: [{ request: rebuild, requestId: second }], runnerId: runnerKey(second) }),
+      );
+      expect(pending.size).toBe(0);
+      expect(yield* Effect.flip(run(second, { ...defaultSteps, buildRequestedLanes: build, catchUp }))).toEqual(
+        new OutboxWorkerDeferred({ wakeAtMs: 30_000 }),
+      );
+      expect(build).toHaveBeenLastCalledWith(expect.objectContaining({ requests: [] }));
+      expect(catchUp).toHaveBeenCalledTimes(3);
+      expect(forScope.mock.calls.every(([scope]) => scope.legalEntityId === seller)).toBe(true);
+      expect(publish).not.toHaveBeenCalled();
+    }),
+);
+
+it.effect('passes a released lease only to a newer runner key', () =>
   Effect.gen(function* test() {
-    const { forScope, pending, publish, run } = fixture();
-    const entered = yield* Deferred.make<boolean>();
-    const resume = yield* Deferred.make<boolean>();
+    const { publish, run } = fixture([{ request: enroll, requestId: first }]);
     const catchUp = rs.fn(complete);
-    const steps = {
-      ...defaultSteps,
-      catchUp,
-      plan: (input: Parameters<typeof defaultSteps.plan>[0]) =>
-        Deferred.succeed(entered, true).pipe(
-          Effect.andThen(Deferred.await(resume)),
-          Effect.andThen(() => defaultSteps.plan(input)),
-        ),
-    };
-    const active = yield* run(first, steps).pipe(Effect.flip, Effect.forkChild);
-    yield* Deferred.await(entered);
-    const unexpected = rs.fn(complete);
-    yield* run(second, { ...defaultSteps, catchUp: unexpected });
-    expect(unexpected).not.toHaveBeenCalled();
-    expect([...pending.keys()]).toEqual([first, second]);
-    yield* Deferred.succeed(resume, true);
-    expect(yield* Fiber.join(active)).toEqual(new OutboxWorkerDeferred({ wakeAtMs: 1000 }));
-    expect([...pending.keys()]).toEqual([second]);
-    yield* TestClock.adjust(leaseDurationMs);
-    const build = rs.fn(defaultSteps.buildRequestedLanes);
-    expect(
-      yield* Effect.flip(run(second, { ...defaultSteps, buildRequestedLanes: build, catchUp }, 500)),
-    ).toMatchObject({ wakeAtMs: 10_500 });
-    expect(build).toHaveBeenCalledWith(
-      expect.objectContaining({ requests: [{ request: rebuild, requestId: second }], runnerId: second }),
+    const steps = { ...defaultSteps, catchUp };
+    expect(yield* Effect.flip(run(first, steps, 60_000, { tenantSequenceNo: 2n }))).toEqual(
+      new OutboxWorkerDeferred({ wakeAtMs: 30_000 }),
     );
-    expect(pending.size).toBe(0);
-    expect(yield* Effect.flip(run(second, { ...defaultSteps, buildRequestedLanes: build, catchUp }))).toEqual(
-      new OutboxWorkerDeferred({ wakeAtMs: 40_000 }),
+    // An older message sequence is a superseded continuation: it completes instead of deferring beside the newer one.
+    expect(yield* run(second, steps, 60_000, { tenantSequenceNo: 1n })).toBeUndefined();
+    expect(catchUp).toHaveBeenCalledTimes(1);
+    expect(yield* Effect.flip(run(second, steps, 60_000, { tenantSequenceNo: 3n }))).toEqual(
+      new OutboxWorkerDeferred({ wakeAtMs: 30_000 }),
     );
-    expect(build).toHaveBeenLastCalledWith(expect.objectContaining({ requests: [] }));
-    expect(catchUp).toHaveBeenCalledTimes(3);
-    expect(forScope.mock.calls.every(([scope]) => scope.legalEntityId === seller)).toBe(true);
+    expect(catchUp).toHaveBeenCalledTimes(2);
     expect(publish).not.toHaveBeenCalled();
   }),
 );
 
 it.effect('interrupts at sixty percent of the lease and retains the unacknowledged request', () =>
   Effect.gen(function* test() {
-    const { pending, publish, run } = fixture();
+    const { pending, publish, run } = fixture([{ request: rebuild, requestId: second }]);
     const started = yield* Deferred.make<boolean>();
     const reconcile = rs.fn(complete);
     const steps = {
@@ -321,7 +351,7 @@ it.effect('plans only explicitly enrolled tuples with fresh exact owner proof', 
 
 it.effect('blocks ordinary work until the recovery fence is durable, not until rebuilding finishes', () =>
   Effect.gen(function* test() {
-    const { pending, run } = fixture();
+    const { pending, run } = fixture([{ request: recover, requestId: first }]);
     let canFence = false;
     let servingGeneration = 'restored';
     const recoverStep = rs.fn(({ withLease }: StepInput) =>
@@ -342,12 +372,12 @@ it.effect('blocks ordinary work until the recovery fence is durable, not until r
     );
     const build = rs.fn(() => Effect.succeed({ pending: true }));
     const steps = { ...defaultSteps, buildRequestedLanes: build, catchUp, recover: recoverStep };
-    yield* Effect.flip(run(first, steps, 60_000, { request: recover }));
+    yield* Effect.flip(run(first, steps));
     expect([...pending.keys()]).toEqual([first]);
     expect(catchUp).not.toHaveBeenCalled();
     expect(build).not.toHaveBeenCalled();
     canFence = true;
-    yield* Effect.flip(run(first, steps, 60_000, { request: recover }));
+    yield* Effect.flip(run(first, steps));
     expect(recoverStep).toHaveBeenCalledTimes(2);
     expect(catchUp).toHaveBeenCalledTimes(1);
     expect(build).toHaveBeenCalledTimes(1);
@@ -479,24 +509,25 @@ it.effect('enters catch-up on consecutive wakes with a one-second seller fanout'
 
 it.effect('reaches and acknowledges recovery on consecutive wakes with a slow seller fanout', () =>
   Effect.gen(function* test() {
-    const { pending, publish, run } = fixture();
+    const { admit, pending, publish, run } = fixture();
     const installFence = rs.fn(complete);
     const recoverStep = ({ withLease }: StepInput) =>
       withLease(installFence).pipe(Effect.as({ pending: false, recoveryFenceCommitted: true }));
     const steps = { ...defaultSteps, recover: recoverStep };
-    const runRecovery = (requestId: string) =>
-      Effect.flip(run(first, steps, 60_000, { beforeFanout: Effect.sleep(1300), request: recover, requestId })).pipe(
-        Effect.flatMap((deferred) => Clock.currentTimeMillis.pipe(Effect.map((end) => ({ deferred, end })))),
-      );
+    const runRecovery = Effect.flip(run(first, steps, 60_000, { beforeFanout: Effect.sleep(1300) })).pipe(
+      Effect.flatMap((deferred) => Clock.currentTimeMillis.pipe(Effect.map((end) => ({ deferred, end })))),
+    );
     yield* Effect.forEach([enrollRequestId, laterRequestId], (requestId) =>
       Effect.gen(function* wakeOnce() {
+        yield* admit({ request: recover, requestId });
         const start = yield* Clock.currentTimeMillis;
-        const fiber = yield* runRecovery(requestId).pipe(Effect.forkChild);
-        // Claim starts after the initial fanout; all subsequent work has six seconds.
-        yield* TestClock.adjust(7300);
+        const fiber = yield* runRecovery.pipe(Effect.forkChild);
+        // Claim starts after the initial fanout; all subsequent work has six seconds. The release is one more
+        // seller fanout after that budget.
+        yield* TestClock.adjust(8600);
         const { deferred, end } = yield* Fiber.join(fiber);
         expect(Schema.is(OutboxWorkerDeferred)(deferred)).toBe(true);
-        expect(end).toBeLessThanOrEqual(start + 7300);
+        expect(end).toBeLessThanOrEqual(start + 8600);
         expect(pending.has(requestId)).toBe(false);
       }),
     );
@@ -507,12 +538,13 @@ it.effect('reaches and acknowledges recovery on consecutive wakes with a slow se
 
 it.effect('bounds planning preflights and advances a build page on each wake with a long queue', () =>
   Effect.gen(function* test() {
-    const { pending, publish, run } = fixture(
-      Array.from({ length: 1000 }, (_, index) => ({
+    const { pending, publish, run } = fixture([
+      ...Array.from({ length: 1000 }, (_, index) => ({
         request: enrollMarket(`market-${index}`),
         requestId: `ca6fcd77-c794-42c2-b1d8-${String(index).padStart(12, '0')}`,
       })),
-    );
+      { request: rebuild, requestId: laterRequestId },
+    ]);
     const attempted = rs.fn();
     const built = rs.fn();
     const starts: number[] = [];
@@ -547,7 +579,7 @@ it.effect('bounds planning preflights and advances a build page on each wake wit
             ),
         },
         750,
-        { beforeFanout, requestId: laterRequestId },
+        { beforeFanout },
       ),
     );
     yield* Effect.forEach([1, 2], (page) =>
@@ -577,7 +609,7 @@ class StepDependency extends Context.Service<StepDependency, { readonly check: E
 
 it.effect('validates decoded callables lazily and keeps enrollments on malformed results', () =>
   Effect.gen(function* test() {
-    const { pending, run } = fixture();
+    const { pending, run } = fixture([{ request: enroll, requestId: first }]);
     const badReturn = rs.fn(() => {});
     const apply = rs.fn(() => Effect.void);
     const badSuccess = rs.fn(({ completeEnrollment }: StepInput) =>
@@ -623,7 +655,7 @@ it.effect('validates decoded callables lazily and keeps enrollments on malformed
 
 it.effect('only claims the verified seller even when the requested UUID is uppercase', () =>
   Effect.gen(function* test() {
-    const { forScope, run } = fixture();
+    const { forScope, run } = fixture([{ request: enroll, requestId: first }]);
     const catchUp = rs.fn(complete);
     const steps = { ...defaultSteps, catchUp };
     expect(yield* Effect.flip(run(first, steps, 60_000, { sellerId: seller.toUpperCase() }))).toEqual(
@@ -680,7 +712,7 @@ it.effect('gives finite enrollment reads a full turn and drains exact groups acr
       { request: enrollMarket('later'), requestId: laterRequestId },
     ]);
     const { applied, basisCalls, steps } = slowPlanner();
-    const wake = Effect.flip(run(first, steps, 60_000, { requestId: enrollRequestId }));
+    const wake = Effect.flip(run(first, steps));
     const fiber = yield* wake.pipe(Effect.forkChild);
     yield* TestClock.adjust(2400);
     expect(yield* Fiber.join(fiber)).toEqual(new OutboxWorkerDeferred({ wakeAtMs: 3400 }));
@@ -708,7 +740,7 @@ it.effect('rotates a stuck enrollment before the owner read so later tuples get 
       { request: enrollMarket('unavailable'), requestId: 'unavailable' },
     ]);
     const { applied, basisCalls, steps } = slowPlanner();
-    const wake = Effect.flip(run(first, steps, 60_000, { request: enrollMarket('slow'), requestId: enrollRequestId }));
+    const wake = Effect.flip(run(first, steps));
     const fiber = yield* wake.pipe(Effect.forkChild);
     yield* TestClock.adjust(2400);
     yield* Fiber.join(fiber);
@@ -730,7 +762,7 @@ it.effect('gives the next tuple a full turn after a finite unavailable read', ()
       { request: enrollMarket('later'), requestId: laterRequestId },
     ]);
     const { applied, basisCalls, steps } = slowPlanner();
-    const wake = Effect.flip(run(first, steps, 60_000, { request: unavailableEnrollment, requestId: enrollRequestId }));
+    const wake = Effect.flip(run(first, steps));
     const fiber = yield* wake.pipe(Effect.forkChild);
     yield* TestClock.adjust(2400);
     expect(yield* Fiber.join(fiber)).toEqual(new OutboxWorkerDeferred({ wakeAtMs: 2500 }));
@@ -750,7 +782,7 @@ it.effect('gives the next tuple a full turn after a finite unavailable read', ()
 const verifyLateRecovery = Effect.fn('Test.verifyLateProjectionRecovery')(function* verifyLateRecovery(
   tryMutation: boolean,
 ) {
-  const { pending, run } = fixture();
+  const { admit, pending, run } = fixture([{ request: rebuild, requestId: second }]);
   const entered = yield* Deferred.make<boolean>();
   const resume = yield* Deferred.make<boolean>();
   const mutate = rs.fn(complete);
@@ -768,7 +800,8 @@ const verifyLateRecovery = Effect.fn('Test.verifyLateProjectionRecovery')(functi
   };
   const active = yield* Effect.flip(run(second, steps)).pipe(Effect.forkChild);
   yield* Deferred.await(entered);
-  yield* run(first, defaultSteps, 60_000, { request: recover });
+  yield* admit({ request: recover, requestId: first });
+  yield* run(first, defaultSteps);
   yield* Deferred.succeed(resume, true);
   expect(yield* Fiber.join(active)).toEqual(new OutboxWorkerDeferred({ wakeAtMs: 1000 }));
   expect([...pending.keys()]).toEqual([second, first]);

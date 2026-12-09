@@ -13,7 +13,7 @@ import {
 import type { AcceptPaymentTermSourceStatementPayload } from '../../shared/actions/accept-payment-term-source-statement.ts';
 import { PaymentTermAuditEvidenceSchema } from '../../shared/domain/payment-term.ts';
 import type { PaymentTermSourcePersistence } from '../persistence/payment-term-source-persistence.ts';
-import { paymentTermSourceIndexedPersistenceForScope } from '../search/payment-term-staff-index.ts';
+import { paymentTermSourceIndexedPersistenceForScope } from '../persistence/payment-term-staff-index.ts';
 import {
   PaymentTermCatalogPersistenceConflict,
   PaymentTermCatalogPersistenceUnavailable,

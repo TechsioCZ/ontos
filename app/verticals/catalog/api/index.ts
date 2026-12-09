@@ -40,7 +40,7 @@ import { catalogImportAcceptanceServiceFactoryLive } from '../src/persistence/ca
 import { catalogLocalOverrideServiceFactoryLive } from '../src/persistence/catalog-local-override-service.ts';
 import { catalogSourceActionPersistenceFactoryLive } from '../src/persistence/catalog-source-action-persistence.ts';
 import { catalogExternalCorrelationResolverLive } from '../src/persistence/external-correlation-resolver.ts';
-import { catalogProductStaffUnit } from '../src/search/catalog-staff-index.ts';
+import { productStaffIndexUnit } from '../src/search/product.staff-index.ts';
 import { cartOpenSelectionPopulationLive } from './cart-open-selection-population.ts';
 // <generated-governed-http-handler-support-imports>
 import { ActionPrincipalVerifierLive as GovernedActionPrincipalVerifierLive } from './auth/action-principal.ts';
@@ -394,7 +394,7 @@ const catalogActionRuntime = makeActionRuntimeLive(ultramodernDeliveryUnit, cata
  * The Catalog's own OntOS Search staff writers, bound to its writer key: the Product and Product
  * Category Actions write their entries through them in their own business transactions.
  */
-const catalogStaffWritersLive = CoreSearchStaffWritersLive(catalogProductStaffUnit.writerModuleKey);
+const catalogStaffWritersLive = CoreSearchStaffWritersLive(productStaffIndexUnit.writerModuleKey);
 
 const productionGatewayAssertionRedemptionLive = GovernedGatewayAssertionRedemptionLive.pipe(
   Layer.provide(GatewayAssertionRedemptionDatabaseLive),

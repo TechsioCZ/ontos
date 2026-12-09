@@ -8,16 +8,19 @@ import type { CommerceCustomerGroup } from '../../shared/domain/group-contract.t
 import { CustomerGroupPersistenceUnavailable } from '../../shared/domain/group-errors.ts';
 import type { CustomerGroupPersistenceUnavailableError } from '../../shared/domain/group-errors.ts';
 import type { CustomerGroupPersistence } from '../../shared/domain/group-service.ts';
-import { customerGroupStaffIndexSourceForTransaction } from '../persistence/group-persistence.ts';
-import type { CustomerGroupStaffIndexSourceRow } from '../persistence/group-persistence.ts';
+import { customerGroupStaffIndexSourceForTransaction } from './group-persistence.ts';
+import type { CustomerGroupStaffIndexSourceRow } from './group-persistence.ts';
 import {
   backfillCustomerGroupStaffIndexEntry,
   beginCustomerGroupStaffIndexRebuild,
   flipCustomerGroupStaffIndexRebuild,
   tombstoneCustomerGroupStaffIndexEntry,
   upsertCustomerGroupStaffIndexEntry,
-} from './customer-group.staff-index.ts';
-import type { CustomerGroupStaffIndexEntry, CustomerGroupStaffIndexValue } from './customer-group.staff-index.ts';
+} from '../search/customer-group.staff-index.ts';
+import type {
+  CustomerGroupStaffIndexEntry,
+  CustomerGroupStaffIndexValue,
+} from '../search/customer-group.staff-index.ts';
 
 /*
  * The Customer Group unit of the OntOS Search staff corpus. A Customer Group is visible to every

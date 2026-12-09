@@ -16,7 +16,7 @@ import type { Schema, Scope } from 'effect';
 import type { SecureRandom } from 'effect/crypto';
 import { randomUUID } from 'node:crypto';
 
-import { contentStaffIndexUnit } from '../../src/search/content-staff-index.ts';
+import { contentStaffIndexUnit } from '../../src/search/content.staff-index.ts';
 import { contentRegistration } from '../../vertical.registration.ts';
 import { provisionContentStaffCorpus } from './staff-corpus.fixture.ts';
 

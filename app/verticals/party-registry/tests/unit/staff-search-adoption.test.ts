@@ -32,14 +32,14 @@ import { describe, expect, it } from 'effect-rstest';
 import { PartyPersistenceUnavailable } from '../../shared/domain/identity-contracts.ts';
 import { partyRelations } from '../../src/db/schema.ts';
 import {
+  partyStaffIndexEntry,
   partyStaffIndexForTransaction,
   partyStaffIndexTitle,
-  partyStaffIndexWrite,
   rebuildPartyStaffIndex,
   UNNAMED_PARTY_TITLE,
-} from '../../src/search/party-staff-index.ts';
-import type { PartyStaffIndexTransaction } from '../../src/search/party-staff-index.ts';
-import { partyStaffIndexUnit } from '../../src/search/party-staff-search-registration.ts';
+} from '../../src/services/party-staff-index.service.ts';
+import type { PartyStaffIndexTransaction } from '../../src/services/party-staff-index.service.ts';
+import { partyStaffIndexUnit } from '../../src/search/party.staff-index.ts';
 import { partyRegistryManifest } from '../../vertical.manifest.ts';
 
 /*
@@ -368,31 +368,20 @@ describe('Party Registry OntOS Search staff adoption', () => {
       publicContacts: [PUBLIC_EMAIL],
     };
     const grants = { display: true, match: true };
-    expect(partyStaffIndexWrite(source, '7')).toStrictEqual({
-      columns: { listAccess: { recordKey: partyNovak, teamIds: [] }, unit: partyStaffIndexUnit },
-      kind: 'upsert',
-      resourceId: partyNovak,
-      structured: {
-        codes: [],
-        facets: [],
-        fields: [
-          { role: 'title', source: { fact: 'display-name', grants, revision: '7' }, text: NOVAK },
-          { role: 'secondary', source: { fact: 'alias-name', grants, revision: '7' }, text: OLD_NAME },
-          { role: 'body', source: { fact: 'official-identifier', grants, revision: '7' }, text: '27082440' },
-          { role: 'body', source: { fact: 'official-identifier', grants, revision: '7' }, text: 'CZ12345678' },
-          { role: 'body', source: { fact: 'public-contact', grants, revision: '7' }, text: PUBLIC_EMAIL },
+    expect(partyStaffIndexEntry(source, '7')).toStrictEqual({
+      fields: {
+        aliasName: [{ grants, value: OLD_NAME }],
+        displayName: { grants, value: NOVAK },
+        officialIdentifier: [
+          { grants, value: '27082440' },
+          { grants, value: 'CZ12345678' },
         ],
-        members: [],
-        metrics: [],
+        publicContact: [{ grants, value: PUBLIC_EMAIL }],
       },
+      listAccess: { recordKey: partyNovak },
+      resourceId: partyNovak,
       title: NOVAK,
       version: '7',
-    });
-    expect(partyStaffIndexWrite({ ...source, archived: true }, '8')).toStrictEqual({
-      kind: 'tombstone',
-      resourceId: partyNovak,
-      unit: partyStaffIndexUnit,
-      version: '8',
     });
   });
 

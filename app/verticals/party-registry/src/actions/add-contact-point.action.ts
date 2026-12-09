@@ -35,7 +35,7 @@ import type {
   PartyPersistenceUnavailableError,
 } from '../../shared/domain/identity-contracts.ts';
 import { createAddContactPointPartyRegistryContactPointAddedV1OutboxMessage } from './add-contact-point.party-registry-contact-point-added-v1.outbox-message.ts';
-import { partyStaffIndexForTransaction } from '../search/party-staff-index.ts';
+import { partyStaffIndexForTransaction } from '../services/party-staff-index.service.ts';
 
 export { AddContactPointPayloadSchema } from '../../shared/actions/add-contact-point.ts';
 export type { AddContactPointPayload } from '../../shared/actions/add-contact-point.ts';

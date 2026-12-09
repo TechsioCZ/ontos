@@ -24,6 +24,9 @@ import type {
 import type { CallRoute, CallRouteRequest } from '../execution/contract.ts';
 import type { CoreTransaction } from '../db/types.ts';
 import type { BoundAccessGate } from '../operations/access-gate.ts';
+import { sealSelectedWorkloadDecision } from '../access/enforcement/workload-admission.ts';
+import type { GateInput } from '../access/enforcement/contract.ts';
+import type { AccessDecision } from '../access/decision/contract.ts';
 import { ReadRuntime, makeReadRuntime } from '../reads/runtime.ts';
 import type { ReadRuntimeOptions, ReadRuntimeStage } from '../reads/runtime.ts';
 import { scriptedPgClientLayer } from './scripted-pg-client.ts';
@@ -62,6 +65,12 @@ export interface ReadTestHarnessOptions {
   readonly scope: OperationalScope;
   /** The scope admission answer on its own, for a test that scripts a gate answer *and* a refused scope. */
   readonly scopeAccess?: ContextAccessDecision;
+  /**
+   * The subject workload keys the scripted gate seals as selected on every allowed decision, as the live gate
+   * does for an enrolled workload subject. Absent means the gate seals none, so an owner factory reads the
+   * workload branch as not selected.
+   */
+  readonly selectedWorkloads?: readonly string[];
 }
 
 const scopeValuesSchema = Schema.Tuple([Schema.String, Schema.String]);
@@ -281,7 +290,33 @@ export const makeReadTestHarness = Effect.fn('ReadTestHarness.make')(function* m
       ),
     recheckWrite: () => Effect.void,
   });
-  const scriptedGate = makeScriptedBoundAccessGate(options.access ?? options.permissionDecision ?? 'denied').bound;
+  const baseGate = makeScriptedBoundAccessGate(options.access ?? options.permissionDecision ?? 'denied').bound;
+  const { selectedWorkloads } = options;
+  const sealSelected = (input: GateInput, answer: AccessDecision) =>
+    selectedWorkloads === undefined
+      ? answer
+      : sealSelectedWorkloadDecision(answer, { carrier: input.carrier, scope: input.scope }, selectedWorkloads);
+  const sealedGate: BoundAccessGate = {
+    ...baseGate,
+    decide: (input, transaction) =>
+      baseGate.decide(input, transaction).pipe(Effect.map((answer) => sealSelected(input, answer))),
+  };
+  const { decideMany: decideManyOf } = baseGate;
+  const scriptedGate: BoundAccessGate =
+    decideManyOf === undefined
+      ? sealedGate
+      : {
+          ...sealedGate,
+          decideMany: (inputs, transaction) =>
+            decideManyOf(inputs, transaction).pipe(
+              Effect.map((answers) =>
+                answers.map((answer, at) => {
+                  const input = inputs[at];
+                  return input === undefined ? answer : sealSelected(input, answer);
+                }),
+              ),
+            ),
+        };
   const observe = (transaction: CoreTransaction | undefined) => {
     gateTransactions.push(transaction === undefined ? 'none' : 'owned');
   };

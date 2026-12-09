@@ -39,10 +39,10 @@ import type { InventorySourceConflictStaffSource } from '../../src/persistence/i
 import {
   indexInventorySourceConflictWrites,
   inventorySourceConflictStaffEntry,
-  inventorySourceConflictStaffIndexUnit,
   rebuildInventorySourceConflictStaffIndex,
-} from '../../src/search/inventory-source-conflict-staff-index.ts';
-import type { InventorySourceConflictStaffTransact } from '../../src/search/inventory-source-conflict-staff-index.ts';
+} from '../../src/persistence/inventory-source-conflict-staff-index.ts';
+import type { InventorySourceConflictStaffTransact } from '../../src/persistence/inventory-source-conflict-staff-index.ts';
+import { inventorySourceConflictStaffIndexUnit } from '../../src/search/inventory-source-conflict.staff-index.ts';
 import { makeInventorySourceConflictService } from '../../src/services/inventory-source-conflict.service.ts';
 import type { InventorySourceConflictPersistence } from '../../src/services/inventory-source-conflict.service.ts';
 import { inventoryManifest } from '../../vertical.manifest.ts';
@@ -392,6 +392,8 @@ const proposal = (assertionId: string, itemKey: string, locationKey: string, amo
     sourceReference: `snapshot-${amount}`,
   });
 
+const values = (held: readonly { readonly value: string }[]): readonly string[] => held.map(({ value }) => value);
+
 describe('Inventory OntOS Search adoption', () => {
   it('registers every resource type and indexes the Source Conflict as a tenant-scoped unit', () => {
     const declared = inventoryManifest.publicSurface.resourceTypes?.map(({ key }) => key) ?? [];
@@ -448,23 +450,15 @@ describe('Inventory OntOS Search adoption', () => {
       status: 'OPEN',
     });
     const entry = inventorySourceConflictStaffEntry(conflict);
-    expect(entry.columns).toStrictEqual({
-      listAccess: { recordKey: conflictId, teamIds: [] },
-      unit: inventorySourceConflictStaffIndexUnit,
-    });
+    expect(entry.listAccess).toStrictEqual({ recordKey: conflictId });
+    expect(entry.resourceId).toBe(conflictId);
     expect(entry.version).toBe('1');
     expect(entry.title).toBe('fact value sku-1 warehouse-1');
-    expect(entry.structured.codes.map(({ kind, value }) => [kind, value])).toStrictEqual([
-      ['backend-id', SELECTED_BACKEND],
-      ['customer-configuration-id', customerConfigurationId],
-      ['external-value', 'sku-1'],
-      ['external-value', 'warehouse-1'],
-    ]);
-    expect(entry.structured.fields.map(({ role, text }) => [role, text])).toStrictEqual([
-      ['title', 'fact value'],
-      ['secondary', 'open'],
-    ]);
-    expect(inventorySourceConflictStaffEntry(conflict, '7')).toStrictEqual({ ...entry, rebuildEpoch: '7' });
+    expect(values(entry.fields.backendId)).toStrictEqual([SELECTED_BACKEND]);
+    expect(values(entry.fields.customerConfigurationId)).toStrictEqual([customerConfigurationId]);
+    expect(values(entry.fields.externalValue)).toStrictEqual(['sku-1', 'warehouse-1']);
+    expect(entry.fields.conflictType.value).toBe('fact value');
+    expect(entry.fields.status?.value).toBe('open');
   });
 
   it.effect('writes a registered conflict and its resolution in the commits that append them', () =>

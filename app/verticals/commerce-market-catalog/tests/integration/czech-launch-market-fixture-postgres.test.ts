@@ -1,8 +1,9 @@
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
+import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
 import { NodeCrypto } from '@effect/platform-node';
 import { CurrentStorefrontApplicationResponseSchema } from '@app/storefront-registry-contracts';
 import { sql } from 'drizzle-orm';
-import { Effect, Schema } from 'effect';
+import { Effect, Layer, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { CZECH_LAUNCH_COMMERCE_FIXTURE } from '../../../../scripts/czech-launch-commerce-fixture.mts';
@@ -22,6 +23,7 @@ import {
 import { CreateMarketPayloadSchema, createMarketAction } from '../../src/actions/create-market.action.ts';
 import { makeCurrentStorefrontApplicationAuthority } from '../../src/integrations/current-storefront-application.ts';
 import { marketCatalogReadPersistenceForScope } from '../../src/persistence/market-catalog-read-persistence.ts';
+import { marketsStaffIndexUnit } from '../../src/search/markets.staff-index.ts';
 import { CurrentMarketCatalogRequestSchema } from '../../shared/apis/current-market-catalog.ts';
 
 const tenantId = 'e346f000-0000-4000-8000-000000000001';
@@ -79,6 +81,8 @@ const storefrontOwnerResponse = Schema.decodeUnknownSync(CurrentStorefrontApplic
   storefrontAppId: fixtureScope.storefrontId,
   tenantId,
 });
+
+const staffWriters = CoreSearchStaffWritersLive(marketsStaffIndexUnit.writerModuleKey);
 
 const storefrontAuthority = makeCurrentStorefrontApplicationAuthority(() => Effect.succeed(storefrontOwnerResponse));
 
@@ -148,7 +152,7 @@ it.live('persists and reads the Czech Launch Market fixture through owner Action
               services,
             });
             return yield* Schema.decodeUnknownEffect(createMarketAction.descriptor.resultSchema)(result);
-          }),
+          }).pipe(Effect.provide(staffWriters)),
         );
 
       const created = yield* create();
@@ -205,7 +209,7 @@ it.live('persists and reads the Czech Launch Market fixture through owner Action
               services,
             });
             return yield* Schema.decodeUnknownEffect(associateStorefrontAction.descriptor.resultSchema)(result);
-          }).pipe(Effect.provide(NodeCrypto.layer)),
+          }).pipe(Effect.provide(Layer.merge(NodeCrypto.layer, staffWriters))),
         );
 
       const associated = yield* associate();

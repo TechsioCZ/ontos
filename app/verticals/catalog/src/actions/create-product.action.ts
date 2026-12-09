@@ -17,7 +17,7 @@ import type { ProductWriteActionRequirements } from './product-action-support.ts
 import { catalogPersistenceForScope } from '../persistence/catalog-persistence.ts';
 import type { CatalogPersistence } from '../persistence/catalog-persistence.ts';
 import { catalogSourceCorrelationForScope } from '../persistence/catalog-source-correlation.ts';
-import { indexCatalogProductWrites } from '../search/catalog-staff-writes.ts';
+import { indexCatalogProductWrites } from '../persistence/catalog-staff-writes.ts';
 
 export { CreateProductPayloadSchema } from '../../shared/actions/create-product.ts';
 export type { CreateProductPayload } from '../../shared/actions/create-product.ts';

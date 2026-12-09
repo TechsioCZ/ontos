@@ -43,7 +43,7 @@ import {
 import { ultramodernApiMarker, ultramodernDeliveryUnit } from '../../shared/ultramodern-build.ts';
 import { storefrontRegistryRegistration } from '../../vertical.registration.ts';
 import { registerStorefrontApplicationAction } from '../../src/actions/register-storefront-application.action.ts';
-import { storefrontApplicationStaffIndexUnit } from '../../src/search/storefront-application-staff-index.ts';
+import { storefrontApplicationStaffIndexUnit } from '../../src/search/storefront-application.staff-index.ts';
 import {
   RegisterStorefrontApplicationPayloadSchema,
   RegisterStorefrontApplicationResultSchema,

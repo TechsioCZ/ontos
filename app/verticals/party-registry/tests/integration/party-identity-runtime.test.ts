@@ -8,8 +8,10 @@ import type {
 } from '@app/core-runtime';
 import {
   ActiveApplicationCompositionService,
+  CoreDatabasePool,
   CoreSearchProjectionStoreLive,
   CoreSearchQueryRuntimeLive,
+  DATABASE_POOLS,
   loadDatabaseIdentityConnections,
   OutboxRuntime,
   PARTY_REGISTRY_REQUEST_IDENTITY,
@@ -26,6 +28,7 @@ import {
   registerTestGatewayScopeGrant,
 } from '@app/core-runtime/testing/gateway-scope-grant';
 import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime/auth/system-principal-context-provenance';
+import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
 import { NodeCrypto } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { Config, DateTime, Deferred, Effect, Layer, Predicate, Redacted, Schema } from 'effect';
@@ -50,6 +53,7 @@ import { createPartyAction } from '../../src/actions/create-party.action.ts';
 import { partyContactPointsRead } from '../../src/api/party-contact-points.read.ts';
 import { counterpartiesRead } from '../../src/search/counterparties.provider.ts';
 import { PartySearchProjectionGatewayLive } from '../../src/search/parties.provider.ts';
+import { partyStaffIndexUnit } from '../../src/search/party.staff-index.ts';
 import {
   outboxWorkerCorePersistenceLive,
   outboxWorkerDatabaseConfigLive,
@@ -113,6 +117,7 @@ const partyWorkerRuntimeLive = outboxWorkerLayer.pipe(
   Layer.provide(outboxWorkerHandlerLayers.searchWorkerSnapshot),
   Layer.provide(outboxWorkerRepositoryLive),
   Layer.provide(outboxWorkerCorePersistenceLive),
+  Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.worker)),
   Layer.provide(outboxWorkerDatabaseConfigLive),
   Layer.provide(NodeCrypto.layer),
 );
@@ -242,8 +247,12 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
             ).pipe(Effect.orDie),
           );
           const deniedAccess = makePartyDeniedAccess();
-          const fixtureContext = yield* Layer.build(fixture.layer.pipe(Layer.provide(deniedAccess.layer)));
-          const otherContext = yield* Layer.build(other.layer);
+          // Party-changing Actions write the Party's OntOS Search staff entry in their transaction.
+          const staffWritersLive = CoreSearchStaffWritersLive(partyStaffIndexUnit.writerModuleKey);
+          const fixtureContext = yield* Layer.build(
+            Layer.merge(fixture.layer.pipe(Layer.provide(deniedAccess.layer)), staffWritersLive),
+          );
+          const otherContext = yield* Layer.build(Layer.merge(other.layer, staffWritersLive));
           // Each principal carries a registered gateway grant, as a redeemed Shell assertion would.
           const withGatewayScope = Effect.fn('PartyIdentityRuntimeTest.withGatewayScope')(function* withGatewayScope(
             principal: EncodedFixturePrincipal,

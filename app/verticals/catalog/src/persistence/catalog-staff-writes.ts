@@ -1,23 +1,19 @@
 import type { OperationalScope } from '@app/core-runtime';
 import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import type {
-  CoreSearchStaffUnitInput,
   CoreSearchStaffWriteFailure,
   CoreSearchStaffWriterTransaction,
 } from '@app/core-runtime/search/foundation/contracts';
-import { Effect, Match } from 'effect';
+import { CoreSearchStaffWriter } from '@app/core-runtime/search/foundation/staff-writer';
+import { Context, Effect, Match } from 'effect';
 
 import type { Product } from '../../shared/domain/product.ts';
-import type { CatalogPersistence } from '../persistence/catalog-persistence.ts';
-import type { CategoryMutationOutcome, CategoryPersistence } from '../persistence/category-persistence.ts';
-import { CategoryPersistenceUnavailable } from '../persistence/category-persistence.ts';
-import { CatalogPersistenceUnavailable } from '../persistence/errors.ts';
-import {
-  catalogProductCategoryStaffUnit,
-  catalogProductStaffUnit,
-  catalogStaffIndexWrite,
-} from './catalog-staff-index.ts';
-import type { CatalogStaffIndexRecord } from './catalog-staff-index.ts';
+import type { CatalogPersistence } from './catalog-persistence.ts';
+import type { CategoryMutationOutcome, CategoryPersistence } from './category-persistence.ts';
+import { CategoryPersistenceUnavailable } from './category-persistence.ts';
+import { catalogProductCategoryStaffIndex, catalogProductStaffIndex } from './catalog-staff-index.ts';
+import type { CatalogStaffIndexRecord, CatalogStaffIndexUnit } from './catalog-staff-index.ts';
+import { CatalogPersistenceUnavailable } from './errors.ts';
 
 /*
  * The Catalog persistence of the business transactions that change an indexed record: every
@@ -77,10 +73,14 @@ const staffWrites = Effect.fn('CatalogStaffWrites.bind')(function* staffWrites(
   scope: OperationalScope,
 ) {
   const writers = yield* CoreSearchStaffWriters;
-  return (unit: CoreSearchStaffUnitInput, record: CatalogStaffIndexRecord) =>
+  return (unit: CatalogStaffIndexUnit, record: CatalogStaffIndexRecord) =>
     writers
       .forTransaction(transaction)
-      .pipe(Effect.flatMap((writer) => writer.write(catalogStaffIndexWrite(unit, record), scope)));
+      .pipe(
+        Effect.flatMap((writer) =>
+          unit.write(record, scope).pipe(Effect.provideContext(Context.make(CoreSearchStaffWriter, writer))),
+        ),
+      );
 });
 
 /**
@@ -95,7 +95,7 @@ export const indexCatalogProductWrites = Effect.fn('CatalogStaffWrites.products'
 ) {
   const write = yield* staffWrites(transaction, scope);
   const index = (product: Product) =>
-    write(catalogProductStaffUnit, catalogProductStaffRecord(product)).pipe(Effect.mapError(productStaffWriteFailed));
+    write(catalogProductStaffIndex, catalogProductStaffRecord(product)).pipe(Effect.mapError(productStaffWriteFailed));
   const indexed: CatalogPersistence = {
     ...persistence,
     correct: (input) =>
@@ -151,7 +151,7 @@ export const indexCatalogProductCategoryWrites = Effect.fn('CatalogStaffWrites.c
     const write = yield* staffWrites(transaction, scope);
     const indexChanged = (outcome: CategoryMutationOutcome) =>
       'category' in outcome && outcome.changed
-        ? write(catalogProductCategoryStaffUnit, catalogProductCategoryStaffRecord(outcome.category)).pipe(
+        ? write(catalogProductCategoryStaffIndex, catalogProductCategoryStaffRecord(outcome.category)).pipe(
             Effect.mapError(categoryStaffWriteFailed),
           )
         : Effect.void;

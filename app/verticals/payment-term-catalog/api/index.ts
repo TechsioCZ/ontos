@@ -43,7 +43,7 @@ import {
 } from './auth/gateway-assertion-redemption.ts';
 // </generated-governed-http-handler-support-imports>
 import { unavailableCustomerContextGatewayCredentialLive } from './payment-term-catalog-production-layers.ts';
-import { paymentTermStaffIndexUnit } from '../src/search/payment-term-staff-index.ts';
+import { paymentTermStaffIndexUnit } from '../src/search/payment-term.staff-index.ts';
 import {
   paymentTermCatalogCorsAllowedHeaders,
   paymentTermCatalogCorsAllowedMethods,

@@ -18,7 +18,7 @@ import type { ProjectOwnerEligibility } from '../services/project-owner-eligibil
 import { projectDestinationParentFacts } from '../access/project-destination-facts.ts';
 import { makeProjectPersistenceService } from '../services/project-persistence.service.ts';
 import type { ProjectPersistenceError } from '../services/project-persistence.service.ts';
-import { projectStaffIndexerForTransaction } from '../search/project-staff-index.ts';
+import { projectStaffIndexerForTransaction } from '../services/project-staff-index.service.ts';
 import { CreateProjectPayloadSchema, CreateProjectResultSchema } from '../../shared/actions/create-project.ts';
 import type { CreateProjectPayload } from '../../shared/actions/create-project.ts';
 import { ProjectOwnerNotEligible } from '../../shared/domain/project-owner-not-eligible.ts';

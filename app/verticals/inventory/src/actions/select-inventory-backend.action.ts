@@ -15,7 +15,7 @@ import type { InventoryBackendConfigurationService } from '../services/inventory
 import { makeInventoryBackendConfigurationService } from '../services/inventory-backend-configuration.service.ts';
 import { inventoryBackendConfigurationPersistenceForScope } from '../persistence/inventory-backend-configuration-repository.ts';
 import { inventorySourceAssertionPersistenceForScope } from '../persistence/inventory-source-assertion-repository.ts';
-import { inventorySourceConflictWritePersistenceForScope } from '../search/inventory-source-conflict-staff-index.ts';
+import { inventorySourceConflictWritePersistenceForScope } from '../persistence/inventory-source-conflict-staff-index.ts';
 import { stockPositionPersistenceForScope } from '../persistence/stock-position-repository.ts';
 import { makeInventorySourceConflictService } from '../services/inventory-source-conflict.service.ts';
 

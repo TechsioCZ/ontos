@@ -9,6 +9,7 @@ import type { UpdatePartyOfficialIdentifierPayload } from '../../shared/actions/
 import { PartyPersistenceUnavailable } from '../../shared/domain/identity-contracts.ts';
 import { OutboxPayloadSchema } from '../../shared/outbox/party-registry-official-identifier-updated-v1.ts';
 import { updatePartyOfficialIdentifierAction } from '../../src/actions/update-party-official-identifier.action.ts';
+import { withStubbedPersistenceStaffWriters } from '../support/party-staff-writers.ts';
 
 const tenantId = Schema.decodeSync(TenantIdSchema)('10000000-0000-4000-8000-000000000001');
 const principalId = Schema.decodeSync(PrincipalIdSchema)('40000000-0000-4000-8000-000000000001');
@@ -98,7 +99,7 @@ for (const change of changes) {
         partyRef,
         reason: 'Accepted registry evidence',
       });
-    }),
+    }).pipe(withStubbedPersistenceStaffWriters),
   );
 }
 
@@ -142,7 +143,7 @@ it.effect('rejected identifier updates publish neither Domain Event nor outbox m
     expect(error).toBe(failure);
     expect(collector.snapshot().domainEvents.length).toBe(0);
     expect(collector.snapshot().outboxMessages.length).toBe(0);
-  }),
+  }).pipe(withStubbedPersistenceStaffWriters),
 );
 
 it.effect('published identifier update payload contains references only', () =>

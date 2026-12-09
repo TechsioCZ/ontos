@@ -52,7 +52,7 @@ import {
   customerGroupStaffIndexEntry,
   customerGroupStaffIndexTitle,
   rebuildCustomerGroupStaffIndex,
-} from '../../src/search/customer-group-staff-writes.ts';
+} from '../../src/persistence/customer-group-staff-writes.ts';
 import { customerGroupStaffIndexUnit } from '../../src/search/customer-group.staff-index.ts';
 import { commerceCustomerContextManifest } from '../../vertical.manifest.ts';
 

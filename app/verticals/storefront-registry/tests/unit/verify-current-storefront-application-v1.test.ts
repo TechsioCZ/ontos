@@ -87,7 +87,12 @@ const persistence = (
 const context = (services: CurrentStorefrontApplicationPersistence, scope: OperationalScope = trustedScope) => ({
   readKey: 'commerce.storefront-registry.api.verify-current-storefront-application-v1',
   scope,
-  services: { ...services, buildAdmitted: false },
+  services: {
+    ...services,
+    buildAdmitted: false,
+    clientAdmitted: false,
+    clientBinding: { load: () => Effect.die('Only the live Guest relay loads a storefront client binding') },
+  },
 });
 const currentContext = activeOption.pipe(persistence, context);
 const revisedContext = revisedOption.pipe(persistence, context);

@@ -1,22 +1,28 @@
 import type { OperationalScope } from '@app/core-runtime/operations/context';
 import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import type {
-  CoreSearchStaffEntryWriteInput,
-  CoreSearchStaffEpochCommandInput,
+  CoreSearchStaffEpochState,
+  CoreSearchStaffWriteFailure,
   CoreSearchStaffWriterTransaction,
 } from '@app/core-runtime/search/foundation/contracts';
 import { CoreSearchStaffNotProvisioned } from '@app/core-runtime/search/foundation/staff-not-provisioned';
+import { CoreSearchStaffWriter } from '@app/core-runtime/search/foundation/staff-writer';
 import { compareCoreSearchText } from '@app/core-runtime/search/structured/contracts';
 import { and, asc, eq, gt, inArray, notExists, sql } from 'drizzle-orm';
-import { Effect, Schema } from 'effect';
+import { Context, Effect, Schema } from 'effect';
 
 import { PartyPersistenceUnavailable } from '../../shared/domain/identity-contracts.ts';
 import type { PartyPersistenceUnavailableError } from '../../shared/domain/identity-contracts.ts';
 import { parties, partyAliases, partyContactPoints, partyOfficialIdentifiers } from '../db/schema.ts';
 import type { PartyTransaction } from '../db/types.ts';
-import { PARTY_STAFF_INDEX_FACTS, partyStaffIndexUnit } from './party-staff-search-registration.ts';
-
-export { partyStaffIndexUnit } from './party-staff-search-registration.ts';
+import {
+  backfillPartyStaffIndexEntry,
+  beginPartyStaffIndexRebuild,
+  flipPartyStaffIndexRebuild,
+  tombstonePartyStaffIndexEntry,
+  upsertPartyStaffIndexEntry,
+} from '../search/party.staff-index.ts';
+import type { PartyStaffIndexEntry, PartyStaffIndexOccurrence } from '../search/party.staff-index.ts';
 
 /*
  * The Party unit of the OntOS Search staff corpus (F-3, F-8).
@@ -51,8 +57,6 @@ export { partyStaffIndexUnit } from './party-staff-search-registration.ts';
  * epochs meanwhile, and a backfill never replaces a newer live entry.
  */
 
-/** The neutral staff profile roles the Party facts fill. */
-const ROLES = { body: 'body', secondary: 'secondary', title: 'title' } as const;
 /** Core's bound of a hit title in UTF-16 code units. */
 const HIT_TITLE_UNITS = 300;
 /** The largest code point of the Basic Multilingual Plane; a larger one takes a surrogate pair. */
@@ -113,8 +117,8 @@ export interface PartyStaffIndexSource extends PartyStaffIndexIdentity {
   readonly partyId: string;
 }
 
-type StaffUpsert = Extract<CoreSearchStaffEntryWriteInput, { readonly kind: 'upsert' }>;
-type StaffFields = StaffUpsert['structured']['fields'];
+/** One generated Core staff writer operation; it runs on the writer bound to the owner transaction. */
+type StaffWrite = Effect.Effect<unknown, CoreSearchStaffWriteFailure, CoreSearchStaffWriter>;
 
 /**
  * The hit title of a Party: its display name when it fits Core's hit title, otherwise the name's
@@ -138,47 +142,27 @@ const canonicalValues = (values: readonly (string | null)[]): readonly string[] 
     compareCoreSearchText,
   );
 
-const textFields = (role: string, fact: string, values: readonly string[], revision: string): StaffFields =>
-  values.map((text) => ({ role, source: { fact, grants: SHOWN, revision }, text }));
+/** Every distinct value of a canonical list as its own occurrence, shown and matched. */
+const occurrences = (values: readonly (string | null)[]): readonly PartyStaffIndexOccurrence[] =>
+  canonicalValues(values).map((value) => ({ grants: SHOWN, value }));
 
 /**
- * The staff write of one canonical Party at `version`: the upsert of its entry, or a tombstone
- * when the Party is archived. The entry names no Legal Entity: a Party has none.
+ * The staff entry of one canonical, unarchived Party at `version`: its display name as title and
+ * hit title, the display names of the Parties merged into it as secondary text, and the current
+ * official identifiers and public contacts of the Party and of those aliases as body text, each
+ * value one occurrence in ordinal text order. The entry names no Legal Entity: a Party has none.
  */
-export const partyStaffIndexWrite = (
-  source: PartyStaffIndexSource,
-  version: string,
-): CoreSearchStaffEntryWriteInput => {
-  if (source.archived) {
-    return { kind: 'tombstone', resourceId: source.partyId, unit: partyStaffIndexUnit, version };
-  }
+export const partyStaffIndexEntry = (source: PartyStaffIndexSource, version: string): PartyStaffIndexEntry => {
   const identities = [source, ...source.aliases];
-  const fields: StaffFields = [
-    ...textFields(ROLES.title, PARTY_STAFF_INDEX_FACTS.displayName, canonicalValues([source.displayName]), version),
-    ...textFields(
-      ROLES.secondary,
-      PARTY_STAFF_INDEX_FACTS.aliasName,
-      canonicalValues(source.aliases.map(({ displayName }) => displayName)),
-      version,
-    ),
-    ...textFields(
-      ROLES.body,
-      PARTY_STAFF_INDEX_FACTS.officialIdentifier,
-      canonicalValues(identities.flatMap(({ identifiers }) => identifiers)),
-      version,
-    ),
-    ...textFields(
-      ROLES.body,
-      PARTY_STAFF_INDEX_FACTS.publicContact,
-      canonicalValues(identities.flatMap(({ publicContacts }) => publicContacts)),
-      version,
-    ),
-  ];
   return {
-    columns: { listAccess: { recordKey: source.partyId, teamIds: [] }, unit: partyStaffIndexUnit },
-    kind: 'upsert',
+    fields: {
+      aliasName: occurrences(source.aliases.map(({ displayName }) => displayName)),
+      displayName: { grants: SHOWN, value: source.displayName ?? '' },
+      officialIdentifier: occurrences(identities.flatMap(({ identifiers }) => identifiers)),
+      publicContact: occurrences(identities.flatMap(({ publicContacts }) => publicContacts)),
+    },
+    listAccess: { recordKey: source.partyId },
     resourceId: source.partyId,
-    structured: { codes: [], facets: [], fields, members: [], metrics: [] },
     title: partyStaffIndexTitle(source.displayName),
     version,
   };
@@ -387,13 +371,16 @@ const readSources = Effect.fn('PartyStaffIndex.readSources')(function* readSourc
  */
 const writeEntries = Effect.fn('PartyStaffIndex.writeEntries')(function* writeEntries(
   transaction: PartyStaffIndexTransaction,
-  scope: OperationalScope,
-  writes: readonly CoreSearchStaffEntryWriteInput[],
+  writes: readonly StaffWrite[],
 ) {
   const writers = yield* CoreSearchStaffWriters;
   yield* writers.forTransaction(transaction).pipe(
     Effect.flatMap((writer) =>
-      Effect.forEach(writes, (write) => writer.write(write, scope), { concurrency: 1, discard: true }),
+      Effect.forEach(
+        writes,
+        (write) => write.pipe(Effect.provideContext(Context.make(CoreSearchStaffWriter, writer))),
+        { concurrency: 1, discard: true },
+      ),
     ),
     Effect.mapError(staffWriteUnavailable),
   );
@@ -403,12 +390,12 @@ const writeEntries = Effect.fn('PartyStaffIndex.writeEntries')(function* writeEn
 const changeEpoch = Effect.fn('PartyStaffIndex.changeEpoch')(function* changeEpoch(
   transaction: PartyStaffIndexTransaction,
   scope: OperationalScope,
-  command: CoreSearchStaffEpochCommandInput,
+  command: Effect.Effect<CoreSearchStaffEpochState, CoreSearchStaffWriteFailure, CoreSearchStaffWriter>,
 ) {
   yield* requireScope(transaction, scope);
   const writers = yield* CoreSearchStaffWriters;
   return yield* writers.forTransaction(transaction).pipe(
-    Effect.flatMap((writer) => writer.changeEpoch(command, scope)),
+    Effect.flatMap((writer) => command.pipe(Effect.provideContext(Context.make(CoreSearchStaffWriter, writer)))),
     Effect.mapError(staffWriteUnavailable),
   );
 });
@@ -440,14 +427,18 @@ const refreshPartyStaffEntry = Effect.fn('PartyStaffIndex.refresh')(function* re
   yield* lockParties(transaction, tenantId, canonicalId === partyId ? [partyId] : [partyId, canonicalId], 'update');
   const [version, sources] = yield* readLockedSources(transaction, tenantId, [canonicalId]);
   const source = sources.get(canonicalId);
-  const writes: CoreSearchStaffEntryWriteInput[] = [
-    ...(canonicalId === partyId
+  const writes: StaffWrite[] = [
+    ...(canonicalId === partyId ? [] : [tombstonePartyStaffIndexEntry(partyId, version, scope)]),
+    ...(source === undefined
       ? []
-      : [{ kind: 'tombstone' as const, resourceId: partyId, unit: partyStaffIndexUnit, version }]),
-    ...(source === undefined ? [] : [partyStaffIndexWrite(source, version)]),
+      : [
+          source.archived
+            ? tombstonePartyStaffIndexEntry(source.partyId, version, scope)
+            : upsertPartyStaffIndexEntry(partyStaffIndexEntry(source, version), scope),
+        ]),
   ];
   if (writes.length > 0) {
-    yield* writeEntries(transaction, scope, writes);
+    yield* writeEntries(transaction, writes);
   }
 });
 
@@ -533,16 +524,14 @@ const backfillPage = Effect.fn('PartyStaffIndex.backfillPage')(function* backfil
   }
   yield* lockParties(transaction, tenantId, partyIds, 'share');
   const [version, sources] = yield* readLockedSources(transaction, tenantId, partyIds);
-  const upserts = partyIds.flatMap((partyId): CoreSearchStaffEntryWriteInput[] => {
+  const upserts = partyIds.flatMap((partyId): StaffWrite[] => {
     const source = sources.get(partyId);
-    if (source === undefined || source.archived) {
-      return [];
-    }
-    const write = partyStaffIndexWrite(source, version);
-    return write.kind === 'upsert' ? [{ ...write, rebuildEpoch: buildingEpoch }] : [];
+    return source === undefined || source.archived
+      ? []
+      : [backfillPartyStaffIndexEntry(partyStaffIndexEntry(source, version), buildingEpoch, scope)];
   });
   if (upserts.length > 0) {
-    yield* writeEntries(transaction, scope, upserts);
+    yield* writeEntries(transaction, upserts);
   }
   return partyIds;
 });
@@ -564,7 +553,7 @@ export const rebuildPartyStaffIndex = Effect.fn('PartyStaffIndex.rebuild')(funct
     return yield* unavailable('A Party staff search rebuild runs under a tenant-wide scope');
   }
   const { buildingEpoch, servingEpoch } = yield* transaction(scope, (owner) =>
-    changeEpoch(owner, scope, { kind: 'begin', unit: partyStaffIndexUnit }),
+    changeEpoch(owner, scope, beginPartyStaffIndexRebuild(scope)),
   );
   if (buildingEpoch === undefined) {
     return yield* unavailable('The Party staff search rebuild did not open an epoch');
@@ -580,11 +569,6 @@ export const rebuildPartyStaffIndex = Effect.fn('PartyStaffIndex.rebuild')(funct
     );
   yield* backfillFrom(null);
   return yield* transaction(scope, (owner) =>
-    changeEpoch(owner, scope, {
-      expectedEpoch: servingEpoch,
-      kind: 'flip',
-      nextEpoch: buildingEpoch,
-      unit: partyStaffIndexUnit,
-    }),
+    changeEpoch(owner, scope, flipPartyStaffIndexRebuild(servingEpoch, buildingEpoch, scope)),
   );
 });

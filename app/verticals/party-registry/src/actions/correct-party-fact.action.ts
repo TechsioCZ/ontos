@@ -26,7 +26,7 @@ import {
 } from '../services/party-client-source-evidence.service.ts';
 import { correctPartyFactRecord } from '../services/party-correction.service.ts';
 import { createCorrectPartyFactPartyRegistryPartyFactCorrectedV1OutboxMessage } from './correct-party-fact.party-registry-party-fact-corrected-v1.outbox-message.ts';
-import { partyStaffIndexForTransaction } from '../search/party-staff-index.ts';
+import { partyStaffIndexForTransaction } from '../services/party-staff-index.service.ts';
 
 const ErrorSchema = Schema.Union([
   PartyCorrectionConflict,

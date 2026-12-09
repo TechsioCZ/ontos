@@ -12,8 +12,8 @@ import { Effect, Option, Schema } from 'effect';
 import { contentPersistenceUnavailable, withContentPersistenceFailure } from '../database/persistence-failure.ts';
 import { contentRevisions, contentVariants, contents } from '../database/schema.ts';
 import { scopeColumns, scopeOfColumns, variantScopeColumns } from '../database/scope-columns.ts';
-import { writeContentStaffEntry } from '../search/content-staff-index.ts';
-import type { ContentStaffState } from '../search/content-staff-index.ts';
+import { writeContentStaffEntry } from './content-staff-index.service.ts';
+import type { ContentStaffState } from './content-staff-index.service.ts';
 
 const decodedKind = Schema.decodeUnknownOption(ContentKindSchema);
 const decodeKind = (kind: string) =>

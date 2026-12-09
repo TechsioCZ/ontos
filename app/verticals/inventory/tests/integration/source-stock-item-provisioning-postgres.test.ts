@@ -100,7 +100,7 @@ import { inventoryRegistration } from '../../vertical.registration.ts';
 import { requireExecutionResult } from '../support/action-execution-result.ts';
 import { sourceImportCompositionFixture } from '../support/source-import-composition.fixture.ts';
 import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
-import { inventorySourceConflictStaffIndexUnit } from '../../src/search/inventory-source-conflict-staff-index.ts';
+import { inventorySourceConflictStaffIndexUnit } from '../../src/search/inventory-source-conflict.staff-index.ts';
 
 const nextId = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
 const emptyContext = Context.makeUnsafe<unknown>(new Map());

@@ -27,7 +27,7 @@ import { createPartyAction } from '../../src/actions/create-party.action.ts';
 import { partyDetailRead } from '../../src/api/party-detail.read.ts';
 import { counterpartyReadRead } from '../../src/api/counterparty-read.read.ts';
 import { makeGatewayAssertionRedemption } from '../../src/auth/gateway-assertion-redemption-runtime.ts';
-import { partyStaffIndexUnit } from '../../src/search/party-staff-search-registration.ts';
+import { partyStaffIndexUnit } from '../../src/search/party.staff-index.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 import { partyRegistryBackendRegistration } from '../../vertical.runtime-declaration.ts';
 import { partyCompositionSnapshot } from './application-composition.setup.ts';

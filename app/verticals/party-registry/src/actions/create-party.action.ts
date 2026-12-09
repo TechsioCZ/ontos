@@ -27,7 +27,7 @@ import {
 } from '../services/party-matching-persistence.service.ts';
 import { publishAttachedOfficialIdentifiers } from './attached-official-identifier-events.ts';
 import { createCreatePartyPartyRegistryPartyCreatedV1OutboxMessage } from './create-party.party-registry-party-created-v1.outbox-message.ts';
-import { partyStaffIndexForTransaction } from '../search/party-staff-index.ts';
+import { partyStaffIndexForTransaction } from '../services/party-staff-index.service.ts';
 
 export type { CreatePartyPayload } from '../../shared/actions/create-party.ts';
 const CreatePartyErrorSchema = Schema.Union([

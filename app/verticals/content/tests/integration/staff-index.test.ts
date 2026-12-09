@@ -7,8 +7,9 @@ import { describe, expect, it } from 'effect-rstest';
 
 import { createContentAction } from '../../src/actions/create-content.action.ts';
 import { renameContentAction } from '../../src/actions/rename-content.action.ts';
-import { contentStaffIndexUnit, rebuildContentStaffIndex } from '../../src/search/content-staff-index.ts';
-import type { ContentStaffRebuildTransactions } from '../../src/search/content-staff-index.ts';
+import { contentStaffIndexUnit } from '../../src/search/content.staff-index.ts';
+import { rebuildContentStaffIndex } from '../../src/services/content-staff-index.service.ts';
+import type { ContentStaffRebuildTransactions } from '../../src/services/content-staff-index.service.ts';
 import { makeContentActions } from '../support/actions.fixture.ts';
 import { makeContentDatabase, nativeServices } from '../support/persistence.fixture.ts';
 import type { ContentTestDatabase } from '../support/persistence.fixture.ts';

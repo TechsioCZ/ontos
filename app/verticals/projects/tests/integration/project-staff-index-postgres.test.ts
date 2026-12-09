@@ -36,12 +36,12 @@ import { ProjectPersistenceUnavailable } from '../../shared/domain/project.ts';
 import { createProjectAction } from '../../src/actions/create-project.action.ts';
 import { updateProjectAction } from '../../src/actions/update-project.action.ts';
 import { projects } from '../../src/db/schema.ts';
+import { projectStaffIndexUnit } from '../../src/search/project.staff-index.ts';
 import {
-  projectStaffIndexUnit,
   projectStaffWorkForTransaction,
   rebuildProjectStaffIndex,
-} from '../../src/search/project-staff-index.ts';
-import type { ProjectStaffIndexTransact } from '../../src/search/project-staff-index.ts';
+} from '../../src/services/project-staff-index.service.ts';
+import type { ProjectStaffIndexTransact } from '../../src/services/project-staff-index.service.ts';
 import { projectsManifest } from '../../vertical.manifest.ts';
 
 /*

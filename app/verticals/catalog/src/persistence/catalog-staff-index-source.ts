@@ -2,7 +2,7 @@ import type { ReadServiceFactory } from '@app/core-runtime';
 import { and, asc, eq, gt } from 'drizzle-orm';
 import { Effect } from 'effect';
 
-import type { CatalogStaffIndexRecord, CatalogStaffIndexSource } from '../search/catalog-staff-index.ts';
+import type { CatalogStaffIndexRecord, CatalogStaffIndexSource } from './catalog-staff-index.ts';
 import { productCategories, products } from '../database/schema.ts';
 import { CatalogPersistenceUnavailable } from './errors.ts';
 

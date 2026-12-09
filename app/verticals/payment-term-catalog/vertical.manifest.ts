@@ -20,6 +20,8 @@ import { currentPaymentTermsRead } from './src/api/current-payment-terms.read.ts
 // </generated-module-manifest-imports>
 import { paymentTermCatalogMcpContribution } from './shared/mcp/contribution.ts';
 
+const paymentTermCatalogModuleId = 'payment.term-catalog';
+
 export const paymentTermCatalogManifest: OntosModuleManifestInput = defineOntosModuleManifest({
   activation: {
     defaultState: 'inactive',
@@ -30,7 +32,7 @@ export const paymentTermCatalogManifest: OntosModuleManifestInput = defineOntosM
   module: {
     description: 'Payment Term Catalog business capability.',
     displayName: 'Payment Term Catalog',
-    id: 'payment.term-catalog',
+    id: paymentTermCatalogModuleId,
     implementedAs: 'ultramodern_microvertical',
     kind: 'business_module',
   },
@@ -112,28 +114,13 @@ export const paymentTermCatalogManifest: OntosModuleManifestInput = defineOntosM
       timelines: [],
     },
     staffSearch: [
-      // OntOS Search adoption (F-3, F-8): indexed. Every Payment Term read and action is legal-entity scoped
-      // ('required') with no selector, no row condition and no field grant, so a staff caller who may read the
-      // Payment Terms of a legal entity may read every one of them (scheduled, active, retired or an alias, as
-      // payment-term-history does by reference). Complete visibility is the legal entity and the record key.
-      // The effective period decides which term is usable at an instant, not who may see it. The entry is
-      // written in the business transaction of create, correct and the source acceptance that creates a term
-      // (src/search/payment-term-staff-index.ts); retirement and reconciliation change no indexed field.
-      {
-        declaration: {
-          dimensions: ['legal-entity', 'record-key'],
-          exactLookup: true,
-          fieldGrantsInexpressible: false,
-          legalEntityScope: 'required',
-          searchable: true,
-        },
-        fields: { body: ['description'], identifiers: ['code'], secondary: [], title: 'name' },
-        unit: {
-          moduleId: paymentTermResourceDescriptor.owningModuleId,
-          resourceType: paymentTermResourceDescriptor.key,
-          writerModuleKey: paymentTermResourceDescriptor.owningModuleId,
-        },
-      },
+      // OntOS Search adoption (F-3, F-8): the Payment Term is indexed and registered in the generated slot below.
+      // Every Payment Term read and action is legal-entity scoped ('required') with no selector, no row condition
+      // and no field grant, so a staff caller who may read the Payment Terms of a legal entity may read every one of
+      // them (scheduled, active, retired or an alias, as payment-term-history does by reference). Complete visibility
+      // is the legal entity and the record key. The entry is written in the business transaction of create, correct
+      // and the source acceptance that creates a term (src/persistence/payment-term-staff-index.ts); retirement and
+      // reconciliation change no indexed field.
       // Nothing to search: the catalog root is the legal entity's anchor of source authority and statements; it
       // holds no staff-searchable text of its own.
       {
@@ -152,6 +139,21 @@ export const paymentTermCatalogManifest: OntosModuleManifestInput = defineOntosM
         },
       },
       // <generated-module-manifest-staff-search>
+      {
+        declaration: {
+          dimensions: ['legal-entity', 'record-key'],
+          exactLookup: true,
+          fieldGrantsInexpressible: false,
+          legalEntityScope: 'required',
+          searchable: true,
+        },
+        fields: { body: ['description'], identifiers: ['code'], secondary: [], title: 'name' },
+        unit: {
+          moduleId: paymentTermCatalogModuleId,
+          resourceType: 'payment.term-catalog.payment-term',
+          writerModuleKey: paymentTermCatalogModuleId,
+        },
+      },
       // </generated-module-manifest-staff-search>
     ],
   },

@@ -1,4 +1,5 @@
 import { Effect, Match, Schema } from 'effect';
+import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import { createActionCollector, getActionHandler } from '@app/core-runtime/testing/actions';
 import { expect, it } from 'effect-rstest';
 import { CreateCustomerGroupPayloadSchema } from '../../shared/actions/create-customer-group.ts';
@@ -172,7 +173,11 @@ it.effect('refuses the manual Group path for a source workload before any owner 
     expect(updateFailure).toMatchObject({ code: 'customer_group_source_authority_denied' });
     expect(calls).toBe(0);
     expect(collector.snapshot().domainEvents).toHaveLength(0);
-  }),
+  }).pipe(
+    Effect.provideService(CoreSearchStaffWriters, {
+      forTransaction: () => Effect.die('The refused manual path writes no staff entry'),
+    }),
+  ),
 );
 
 it.effect('refuses caller-shaped API-key source carriers before manual Group persistence', () =>
