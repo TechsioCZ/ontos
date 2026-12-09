@@ -10,7 +10,6 @@ import { eq } from 'drizzle-orm';
 import { Effect, Layer, Option, Redacted, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
-import { CommercePortalAuthAccountCreationUnavailable } from '../../api/portal-auth/provider/account-creation-unavailable.ts';
 import { COMMERCE_PORTAL_ACCOUNT_CORRELATION_HEADERS } from '../../api/portal-auth/provider/auth.ts';
 import { commercePortalAuthPlatformCryptoLive } from '../../api/portal-auth/deployment.ts';
 import {
@@ -60,15 +59,9 @@ const enrollmentOf = (email: string) => ({
 });
 type Enrollment = ReturnType<typeof enrollmentOf>;
 
-const reasonOf = <Value>(effect: Effect.Effect<Value, unknown>) =>
-  Effect.flip(effect).pipe(
-    Effect.map((failure) =>
-      Schema.is(CommercePortalAuthAccountCreationUnavailable)(failure) ? failure.reason : 'another failure',
-    ),
-  );
-
-/** OD-4: an unverified account leaves the continuation unresolved, on every route. */
-const NOT_VERIFIED = 'is not verified yet';
+/** OD-4: an unverified account is observed as exactly that, on every route; the continuation parks on it. */
+const verifiedOf = <Failure>(effect: Effect.Effect<Option.Option<{ readonly verified: boolean }>, Failure>) =>
+  effect.pipe(Effect.map(Option.map(({ verified }) => verified)));
 const PASSES = 3;
 
 type Routed = Effect.Success<ReturnType<typeof makeRoutedRealm>>;
@@ -129,13 +122,15 @@ describe('OD-4 DIRECT: the continuation only observes, whatever the first send a
         // the transport recovers; the continuation never uses it
         direct.failure.current = Option.none();
         for (let pass = 0; pass < PASSES; pass += 1) {
-          expect(yield* reasonOf(direct.continuation(operation))).toContain(NOT_VERIFIED);
+          expect(yield* verifiedOf(direct.continuation(operation))).toEqual(Option.some(false));
         }
         expect(yield* direct.sent).toBe(1);
 
         const [account] = yield* direct.realm.accountOf(direct.realm.email);
         yield* verify(direct.realm, enrollment.email);
-        expect(yield* direct.continuation(operation)).toEqual(Option.some({ providerSubjectId: account?.id }));
+        expect(yield* direct.continuation(operation)).toEqual(
+          Option.some({ providerSubjectId: account?.id, verified: true }),
+        );
         expect(yield* direct.sent).toBe(1);
       }).pipe(Effect.scoped),
     );
@@ -147,17 +142,13 @@ describe('OD-4 DIRECT: the continuation only observes, whatever the first send a
       const enrollment = enrollmentOf(direct.realm.email);
       yield* commitWithoutSending(direct.realm, enrollment);
       const operation = { ownerInvocationId: enrollment.ownerInvocationId };
-      yield* Effect.all([reasonOf(direct.continuation(operation)), reasonOf(direct.continuation(operation))], {
+      yield* Effect.all([verifiedOf(direct.continuation(operation)), verifiedOf(direct.continuation(operation))], {
         concurrency: 2,
       });
       expect(yield* direct.sent).toBe(0);
     }).pipe(Effect.scoped),
   );
 });
-
-/** One pass's own answer, so two passes can run side by side whatever each one answers. */
-const settledOrUnresolved = <Value>(pass: Effect.Effect<Value, unknown>) =>
-  pass.pipe(Effect.match({ onFailure: () => 'unresolved' as const, onSuccess: () => 'settled' as const }));
 
 /** What the scripted outcome Read answers; a test changes it between passes. */
 interface ScriptedOutcome {
@@ -230,12 +221,14 @@ describe('OD-4 COMMUNICATIONS: the continuation only observes, and the count mat
 
         communications.outcome.current = outcome;
         for (let pass = 0; pass < PASSES; pass += 1) {
-          expect(yield* reasonOf(communications.continuation(operation))).toContain(NOT_VERIFIED);
+          expect(yield* verifiedOf(communications.continuation(operation))).toEqual(Option.some(false));
         }
         expect(yield* communications.committed).toEqual(first);
 
         yield* verify(communications.realm, enrollment.email);
-        expect(yield* communications.continuation(operation)).toEqual(Option.some({ providerSubjectId }));
+        expect(yield* communications.continuation(operation)).toEqual(
+          Option.some({ providerSubjectId, verified: true }),
+        );
         expect(yield* communications.committed).toEqual(first);
       }).pipe(Effect.scoped),
     );
@@ -248,13 +241,10 @@ describe('OD-4 COMMUNICATIONS: the continuation only observes, and the count mat
       const operation = { ownerInvocationId: enrollment.ownerInvocationId };
       yield* commitWithoutSending(communications.realm, enrollment);
       const answers = yield* Effect.all(
-        [
-          settledOrUnresolved(communications.continuation(operation)),
-          settledOrUnresolved(communications.continuation(operation)),
-        ],
+        [verifiedOf(communications.continuation(operation)), verifiedOf(communications.continuation(operation))],
         { concurrency: 2 },
       );
-      expect(answers).toEqual(['unresolved', 'unresolved']);
+      expect(answers).toEqual([Option.some(false), Option.some(false)]);
       expect(yield* communications.committed).toEqual({ issuances: [], requests: 0 });
     }).pipe(Effect.scoped),
   );

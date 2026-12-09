@@ -100,6 +100,13 @@ const reconciliationNotFound = Schema.decodeUnknownSync(CommerceEnrollmentProvid
   },
 );
 
+const reconciliationVerificationPending = Schema.decodeUnknownSync(
+  CommerceEnrollmentProviderOwnerReconciliationObservationSchema,
+)({
+  evidenceRef,
+  outcome: 'VERIFICATION_PENDING',
+});
+
 const malformedObservation = Schema.decodeUnknownSync(CommerceEnrollmentProviderOwnerReconciliationObservationSchema)({
   evidenceRef,
   outcome: 'FOUND',
@@ -231,6 +238,17 @@ it.effect('reconciles only exact owner lookup observations and records a definit
     });
     expect(absent.status).toBe('FAILED');
     expect(absent.failureCode).toBe('provider_account_not_found');
+
+    // An account waiting for its user is a parked owner decision, never an unknown effect.
+    const pendingOwner = makeOwner(accountCreation(), reconciliationVerificationPending);
+    const pending = yield* pendingOwner.reconcile({
+      ...transition,
+      observedRevision: 2,
+      ownerOperationRevision: 1,
+    });
+    expect(pending.status).toBe('FAILED');
+    expect(pending.failureCode).toBe('owner_reconciliation_required');
+    expect(pending.outcomeCode).toBe('provider_account_verification_pending');
   }),
 );
 

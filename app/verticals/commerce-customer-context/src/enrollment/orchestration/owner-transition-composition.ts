@@ -212,8 +212,8 @@ export const providerObservationFor = Effect.fn('CommerceEnrollmentPortalAuthOwn
 );
 
 /**
- * Account creation is complete only once the correlated account is verified (OD-4). Until then the transition stays
- * unresolved; reconciliation is a read-only observation and sends nothing (#1616).
+ * Account creation is complete only once the correlated account is verified (OD-4). Until then the owner's decision is
+ * pending on the user (`VERIFICATION_PENDING`); reconciliation is a read-only observation and sends nothing (#1616).
  */
 export const providerAccountCreationObservationFor = Effect.fn(
   'CommerceEnrollmentPortalAuthOwnerPreparation.providerAccountCreationObservation',
@@ -249,6 +249,9 @@ export const providerAccountCreationObservationFor = Effect.fn(
     );
   if (Option.isNone(reconciled)) {
     return { evidenceRef, outcome: 'NOT_FOUND' as const };
+  }
+  if (!reconciled.value.verified) {
+    return { evidenceRef, outcome: 'VERIFICATION_PENDING' as const };
   }
   const providerSubjectId = yield* Schema.decodeEffect(EnrollmentProviderSubjectIdSchema)(
     reconciled.value.providerSubjectId,

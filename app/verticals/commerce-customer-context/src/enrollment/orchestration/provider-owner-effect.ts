@@ -22,6 +22,7 @@ import type {
   CommercePortalAccountSubject,
   ReconcileEnrollmentResolution,
 } from '../../../shared/enrollment-contracts.ts';
+import { OWNER_RECONCILIATION_REQUIRED_FAILURE_CODE } from '../journeys/retail-self-enrollment-contracts.ts';
 import { decodeOwnerField, ownerIndeterminate, ownerRejected, ownerUnavailable } from './owner-effect-codec.ts';
 import type {
   CommerceEnrollmentOwnerEffect,
@@ -53,6 +54,15 @@ export const CommerceEnrollmentProviderOwnerReconciliationObservationSchema = Sc
     evidenceRef: EnrollmentEvidenceReferenceSchema,
     outcome: Schema.Literal('FOUND'),
     providerSubjectId: EnrollmentProviderSubjectIdSchema,
+  }),
+  /**
+   * The correlated account exists and waits for its user to verify the address (OD-4). The effect is known, so the
+   * operation is a parked owner decision, not an unknown effect: it never holds a release publication, and the next
+   * reconciliation after the user verifies settles it.
+   */
+  Schema.Struct({
+    evidenceRef: EnrollmentEvidenceReferenceSchema,
+    outcome: Schema.Literal('VERIFICATION_PENDING'),
   }),
 ]);
 export type CommerceEnrollmentProviderOwnerReconciliationObservation =
@@ -214,6 +224,24 @@ const reconcileOutcome = Effect.fn('CommerceEnrollmentPortalAuthOwnerEffect.reco
       );
     }
     const resultReference = yield* decodeResourceId(evidenceRef);
+    if (observation.outcome === 'VERIFICATION_PENDING') {
+      const { failureCode, outcomeCode } = yield* Effect.all(
+        {
+          failureCode: decodeKey(OWNER_RECONCILIATION_REQUIRED_FAILURE_CODE),
+          outcomeCode: decodeKey('provider_account_verification_pending'),
+        },
+        { concurrency: 2 },
+      );
+      return {
+        actorPrincipalId: input.actorPrincipalId,
+        failureCode,
+        failureReason: 'The portal account exists and waits for its user to verify the address',
+        outcomeCode,
+        reconciliationRef: evidenceRef,
+        resultReference,
+        status: 'FAILED',
+      };
+    }
     if (observation.outcome === 'NOT_FOUND') {
       const { failureCode, outcomeCode } = yield* Effect.all(
         {

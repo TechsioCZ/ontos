@@ -5,12 +5,13 @@ import type { CommercePortalAuthAccountCreationUnavailable } from './account-cre
 
 interface CommercePortalAuthAccountCreationReconciliationResult {
   readonly providerSubjectId: string;
+  /** An unverified account is a settled fact waiting for its user, not an unknown effect. */
+  readonly verified: boolean;
 }
 
 /**
- * Observes the account of one exact governed account-creation invocation, read-only (OD-4, #1616). A correlated account is
- * returned once its address is verified; until then the reconciliation is unavailable. It never calls the provider and
- * never sends a verification e-mail.
+ * Observes the account of one exact governed account-creation invocation, read-only (OD-4, #1616): the correlated
+ * account and whether its address is verified. It never calls the provider and never sends a verification e-mail.
  */
 export interface CommercePortalAuthAccountCreationReconciliation {
   readonly settleCreatedAccount: (input: {

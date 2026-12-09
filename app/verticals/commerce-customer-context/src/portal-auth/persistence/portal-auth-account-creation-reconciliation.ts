@@ -15,14 +15,10 @@ const reconciliationUnavailable = (reason: string, cause?: unknown): CommercePor
     : Object.defineProperty(failure, 'cause', { configurable: false, enumerable: false, value: cause });
 };
 
-const NOT_VERIFIED_REASON =
-  'The Commerce portal account is not verified yet; reconciliation sends nothing and waits for the user to verify';
-
 /**
  * OD-4 (#1616): the enrollment continuation only OBSERVES the account an owner invocation created. It reads `user.id` and
- * `user.emailVerified` by `enrollmentOwnerInvocationId` and never calls the provider: no account is `None`, a verified one is
- * the correlated subject, and an unverified one is unavailable, so the operation stays unresolved. A new link then comes only
- * from the user's own Auth verification request.
+ * `user.emailVerified` by `enrollmentOwnerInvocationId` and never calls the provider: no account is `None`, otherwise the
+ * correlated subject and whether it is verified. A new link comes only from the user's own Auth verification request.
  */
 const makeCommercePortalAuthAccountCreationReconciliation = (
   database: CommercePortalAuthDatabaseExecutor,
@@ -45,10 +41,7 @@ const makeCommercePortalAuthAccountCreationReconciliation = (
       if (account === undefined) {
         return Option.none();
       }
-      if (!account.emailVerified) {
-        return yield* reconciliationUnavailable(NOT_VERIFIED_REASON);
-      }
-      return Option.some({ providerSubjectId: account.providerSubjectId });
+      return Option.some({ providerSubjectId: account.providerSubjectId, verified: account.emailVerified });
     },
   ),
 });
