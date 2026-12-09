@@ -504,7 +504,7 @@ const verifyProjectionRoutines = Effect.gen(function* verifyCommerceSearchProjec
     ({ name, parameters, result: resultType }) => {
       const signature = `commerce_search.${name}(${parameters.map(({ type }) => type).join(', ')})`;
       return sql<Verdict>`
-      select pg_get_function_result(p.oid) = ${`TABLE(${resultType})`}
+      select pg_get_function_result(p.oid) = ${`TABLE(${resultType.replaceAll(/\s+/gu, ' ')})`}
         and p.pronargdefaults = 0 and p.prosecdef and p.proconfig = array['search_path=pg_catalog, pg_temp']
         and has_function_privilege('ontos_runtime', p.oid, 'EXECUTE')
         and not has_function_privilege('ontos_runtime', p.oid, 'EXECUTE WITH GRANT OPTION')

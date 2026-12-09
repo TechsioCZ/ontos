@@ -1,5 +1,5 @@
 import { defineScopedRoutine } from '@app/core-runtime';
-import type { ScopedTransactionExecutor } from '@app/core-runtime';
+import type { ScopedRoutineInvoker } from '@app/core-runtime';
 import { LegalEntityIdSchema } from '@app/core-runtime/access/ids';
 import { Effect, Option, Schema } from 'effect';
 
@@ -37,8 +37,6 @@ const listTaxRulesRoutine = defineScopedRoutine({
   schema: 'tax',
 });
 
-type RoutineTransaction = Pick<ScopedTransactionExecutor, 'invoke'>;
-
 /** Which Tax Rules one call lists: a page, one rule, or the rule of one revision. */
 type TaxRuleSelection =
   | { readonly afterTaxRuleId: string | undefined; readonly kind: 'page' }
@@ -46,7 +44,7 @@ type TaxRuleSelection =
   | { readonly kind: 'revision'; readonly taxRuleRevisionId: string };
 
 const invokeList = (
-  transaction: RoutineTransaction,
+  transaction: ScopedRoutineInvoker,
   selection: TaxRuleSelection,
   limit: number,
 ): Effect.Effect<readonly TaxRuleListRow[], PersistenceUnavailable> =>
@@ -64,7 +62,7 @@ const invokeList = (
 
 /** At most `limit` Tax Rules of the session after `afterTaxRuleId`, in Tax Rule id order. */
 export const listTaxRulePage = (
-  transaction: RoutineTransaction,
+  transaction: ScopedRoutineInvoker,
   afterTaxRuleId: string | undefined,
   limit: number,
 ): Effect.Effect<readonly TaxRuleListRow[], PersistenceUnavailable> =>
@@ -72,7 +70,7 @@ export const listTaxRulePage = (
 
 /** The listed facts of one Tax Rule of the session, named by itself or by one of its revisions, when it exists. */
 export const findTaxRuleListRow = (
-  transaction: RoutineTransaction,
+  transaction: ScopedRoutineInvoker,
   selection: Exclude<TaxRuleSelection, { readonly kind: 'page' }>,
 ): Effect.Effect<Option.Option<TaxRuleListRow>, PersistenceUnavailable> =>
   invokeList(transaction, selection, 1).pipe(Effect.map(([row]) => Option.fromUndefinedOr(row)));

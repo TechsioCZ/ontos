@@ -3,7 +3,6 @@ import {
   ActionPayloadValidationError,
   ActionPermissionDenied,
   ActionRequestHashConflict,
-  OperationContextInvalid,
   ReadPermissionDenied,
 } from '@app/core-runtime';
 import { bindActionTestServices, makeActionTestHarness } from '@app/core-runtime/testing/actions';
@@ -268,21 +267,18 @@ describe('The set Action through the Core Action runtime', () => {
   );
 
   it.effect(
-    '[S09 AC-11] the mode is Tenant-wide: a caller that selects a Legal Entity is refused and nothing changes',
+    '[S09 AC-11] the mode is Tenant-wide: a caller that selects a Legal Entity sets it in the Tenant context',
     () =>
       Effect.gen(function* legalEntityScoped() {
         const { harness, memory } = yield* makeHarness('allowed');
-        const failure = yield* Effect.flip(
-          harness.runtime.runAction({
-            payload: { mode: 'A' },
-            principal: { ...principalOf(tenantOne), legalEntityId: '33333333-3333-4333-8333-333333333333' },
-            registration: setLanguagePolicyAction,
-            transport: transport('set-from-company'),
-          }),
-        );
-        expect(Schema.is(OperationContextInvalid)(failure)).toBe(true);
-        expect(memory.state.versions).toEqual([]);
-        expect(harness.snapshot().stages).not.toContain('handler_executed');
+        const accepted = yield* harness.runtime.runAction({
+          payload: { mode: 'A' },
+          principal: { ...principalOf(tenantOne), legalEntityId: '33333333-3333-4333-8333-333333333333' },
+          registration: setLanguagePolicyAction,
+          transport: transport('set-from-company'),
+        });
+        expect(accepted.effective).toMatchObject({ mode: 'A', policy: { source: 'tenant' } });
+        expect(memory.state.versions.map((version) => version.mode)).toEqual(['A']);
         expect(setLanguagePolicyAction.descriptor.legalEntityScope).toBe('forbidden');
         expect(languagePolicyRead.descriptor.legalEntityScope).toBe('forbidden');
       }).pipe(Effect.provide(NodeCrypto.layer)),
@@ -380,20 +376,17 @@ describe('The language policy Read through the Core Read runtime', () => {
     ).pipe(Effect.provide(NodeCrypto.layer)),
   );
 
-  it.effect('[S09 AC-11] a caller that selects a Legal Entity is refused: the mode is read in the Tenant context', () =>
+  it.effect('[S09 AC-11] a caller that selects a Legal Entity reads the mode in the Tenant context', () =>
     Effect.scoped(
       Effect.gen(function* companyRead() {
         const harness = yield* makeReadHarness('allowed', [versionRow(tenantOne, 'A')]);
-        const failure = yield* Effect.flip(
-          harness.runtime.runRead({
-            input: {},
-            principal: { ...principal, legalEntityId: '33333333-3333-4333-8333-333333333333' },
-            registration: languagePolicyRead,
-            transport: { correlationId: 'language-policy-read-company' },
-          }),
-        );
-        expect(Schema.is(OperationContextInvalid)(failure)).toBe(true);
-        expect(harness.snapshot().ownerQueries).toEqual([]);
+        const result = yield* harness.runtime.runRead({
+          input: {},
+          principal: { ...principal, legalEntityId: '33333333-3333-4333-8333-333333333333' },
+          registration: languagePolicyRead,
+          transport: { correlationId: 'language-policy-read-company' },
+        });
+        expect(result).toMatchObject({ mode: 'A', policy: { source: 'tenant' } });
       }),
     ).pipe(Effect.provide(NodeCrypto.layer)),
   );

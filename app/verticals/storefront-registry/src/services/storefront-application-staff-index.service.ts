@@ -1,4 +1,4 @@
-import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
+import type { OperationContextUnavailable, OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import { PersistenceFailure } from '@app/core-runtime';
 import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import type { CoreSearchStaffWriteFailure } from '@app/core-runtime/search/foundation/contracts';
@@ -10,7 +10,7 @@ import {
   listStorefrontApplicationPage,
 } from '../persistence/storefront-application-list-rows.ts';
 import type { StorefrontApplicationListRow } from '../persistence/storefront-application-list-rows.ts';
-import { storefrontAdministrationPersistence } from '../persistence/storefront-administration-persistence.ts';
+import { storefrontAdministrationPersistenceForScope } from '../persistence/storefront-administration-persistence.ts';
 import type { StorefrontAdministrationPersistence } from '../persistence/storefront-administration-persistence.ts';
 import {
   backfillStorefrontApplicationStaffIndexEntry,
@@ -102,8 +102,9 @@ export const storefrontApplicationStaffSearchedService = Effect.fn('StorefrontAp
   function* storefrontApplicationStaffSearchedService(
     transaction: ScopedTransactionExecutor,
     scope: OperationalScope,
-  ): Effect.fn.Return<StorefrontAdministrationPersistence, never, CoreSearchStaffWriters> {
-    const persistence = storefrontAdministrationPersistence(transaction);
+    compositionRevision: string,
+  ): Effect.fn.Return<StorefrontAdministrationPersistence, OperationContextUnavailable, CoreSearchStaffWriters> {
+    const persistence = yield* storefrontAdministrationPersistenceForScope(transaction, scope, compositionRevision);
     const writers = Context.make(CoreSearchStaffWriters, yield* CoreSearchStaffWriters);
     const writeEntry = (storefrontApplicationId: string) =>
       writeStorefrontApplicationStaffEntry(transaction, scope, storefrontApplicationId).pipe(

@@ -1,5 +1,5 @@
 import { defineScopedRoutine } from '@app/core-runtime';
-import type { ScopedTransactionExecutor } from '@app/core-runtime';
+import type { ScopedRoutineInvoker } from '@app/core-runtime';
 import { Effect, Option, Schema } from 'effect';
 
 import { ListedPriceGroupSchema } from '../../shared/apis/list-price-groups.ts';
@@ -30,8 +30,6 @@ const listPriceGroupsRoutine = defineScopedRoutine({
   schema: 'price_group_catalog',
 });
 
-type RoutineTransaction = Pick<ScopedTransactionExecutor, 'invoke'>;
-
 const unavailable = (cause: unknown) => {
   const failure = new PriceGroupPersistenceUnavailable({
     code: 'price_group_persistence_unavailable',
@@ -43,7 +41,7 @@ const unavailable = (cause: unknown) => {
 };
 
 const invokeList = (
-  transaction: RoutineTransaction,
+  transaction: ScopedRoutineInvoker,
   afterPriceGroupId: string | null,
   priceGroupId: string | null,
   limit: number,
@@ -55,7 +53,7 @@ const invokeList = (
 
 /** At most `limit` Price Groups of the Tenant after `afterPriceGroupId`, in Price Group id order. */
 export const listPriceGroupPage = (
-  transaction: RoutineTransaction,
+  transaction: ScopedRoutineInvoker,
   afterPriceGroupId: string | undefined,
   limit: number,
 ): Effect.Effect<readonly PriceGroupListRow[], PriceGroupPersistenceUnavailable> =>
@@ -63,7 +61,7 @@ export const listPriceGroupPage = (
 
 /** The listed facts of one Price Group of the Tenant, when it exists. */
 export const findPriceGroupListRow = (
-  transaction: RoutineTransaction,
+  transaction: ScopedRoutineInvoker,
   priceGroupId: string,
 ): Effect.Effect<Option.Option<PriceGroupListRow>, PriceGroupPersistenceUnavailable> =>
   invokeList(transaction, null, priceGroupId, 1).pipe(Effect.map(([row]) => Option.fromUndefinedOr(row)));

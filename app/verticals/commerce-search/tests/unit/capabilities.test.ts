@@ -9,6 +9,7 @@ import {
   CommerceSearchCapabilitiesLive,
   CommerceSearchCapabilityStatesSchema,
   capabilitiesRevisionOf,
+  catalogSearchSourceAttestation,
   commerceSearchCapabilitiesLayer,
   commerceSearchCapabilitiesRevision,
   commerceSearchCapabilityKeys,
@@ -109,6 +110,21 @@ describe('capability registry', () => {
       const capabilities = yield* CommerceSearchCapabilities;
       expect(yield* capabilities.read).toEqual(commerceSearchCapabilityStates);
       expect(capabilities.revision).toBe(commerceSearchCapabilitiesRevision);
+    }).pipe(Effect.provide(CommerceSearchCapabilitiesLive)),
+  );
+
+  it.effect('the live host attests Catalog search source evidence for every storefront scope it describes', () =>
+    Effect.gen(function* attestsCatalogScopes() {
+      const capabilities = yield* CommerceSearchCapabilities;
+      const states = yield* capabilities.read;
+      expect(validateCapabilityRequirements(states, [productSource])).toEqual({ outcome: 'READY' });
+      const scope = { storefrontAppId: 'any-storefront', tenantId: 'any-tenant' };
+      for (const languageTag of ['cs', 'en-GB']) {
+        const evidence = Option.getOrUndefined(capabilities.scopeEvidence({ ...scope, languageTag }));
+        expect(evidence?.catalog).toEqual(catalogSearchSourceAttestation);
+      }
+      expect(catalogSearchSourceAttestation.grants).toContainEqual({ key: { kind: 'PRODUCT_TITLE' }, use: 'MATCH' });
+      expect(Option.isNone(capabilities.scopeEvidence({ ...scope, languageTag: 'de' }))).toBe(true);
     }).pipe(Effect.provide(CommerceSearchCapabilitiesLive)),
   );
 

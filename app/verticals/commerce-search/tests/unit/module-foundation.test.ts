@@ -38,6 +38,7 @@ import { validateSearchConfigurationAction } from '../../src/actions/validate-se
 import {
   CommerceSearchCapabilities,
   CommerceSearchCapabilitiesLive,
+  catalogSearchSourceAttestation,
   commerceSearchCapabilitiesLayer,
   commerceSearchCapabilityStates,
 } from '../../src/capabilities/registry.ts';
@@ -1264,14 +1265,12 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
       }),
     },
   );
-  const capabilities = commerceSearchCapabilitiesLayer(commerceSearchCapabilityStates, [
-    {
-      catalog: { grants: [], protectedIdentityTerms: [], revision: 'catalog-1' },
-      languageTag: pipelineLanguage,
-      storefrontAppId: pipelineStorefront,
-      tenantId: pipelineTenant,
-    },
-  ]);
+  // The production host's capabilities: Catalog's search source attests every storefront scope.
+  const capabilities = commerceSearchCapabilitiesLayer(
+    commerceSearchCapabilityStates,
+    [],
+    catalogSearchSourceAttestation,
+  );
   return {
     calls: () => standIn.steps.flatMap((step) => (step.kind === 'call' ? [step.name] : [])),
     context: { call: standIn.call, scope: pipelineScope, transaction: standIn.transaction },

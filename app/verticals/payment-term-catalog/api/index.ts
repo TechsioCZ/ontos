@@ -46,7 +46,7 @@ import {
   gatewayAssertionRedemptionPgClient,
 } from './auth/gateway-assertion-redemption.ts';
 // </generated-governed-http-handler-support-imports>
-import { unavailableCustomerContextGatewayCredentialLive } from './payment-term-catalog-production-layers.ts';
+import { CustomerContextGatewayCredentialLive } from './payment-term-catalog-production-layers.ts';
 import {
   paymentTermCatalogCorsAllowedHeaders,
   paymentTermCatalogCorsAllowedMethods,
@@ -153,7 +153,6 @@ const productionReadRuntimeLive = makeReadRuntimeLive(ultramodernDeliveryUnit, p
   Layer.provide(ModuleCallRouteLive.pipe(Layer.provide(Layer.mergeAll(nodeCryptoLayer, compositionHttpClientLive)))),
 );
 
-/** Deployment composition seam. Trusted Customer Context issuance remains a requirement. */
 const paymentTermCatalogActionRuntime = makeActionRuntimeLive(
   ultramodernDeliveryUnit,
   paymentTermCatalogRegistration,
@@ -174,7 +173,7 @@ const paymentTermCatalogActionRuntime = makeActionRuntimeLive(
   Layer.provide(Layer.mergeAll(DatabaseConfigLive, nodeCryptoLayer)),
 );
 const productionActionRuntimeLive = paymentTermCatalogActionRuntime.pipe(
-  Layer.provideMerge(unavailableCustomerContextGatewayCredentialLive),
+  Layer.provideMerge(CustomerContextGatewayCredentialLive.pipe(Layer.provide(nodeCryptoLayer))),
 );
 
 const productionGatewayAssertionRedemptionLive = GovernedGatewayAssertionRedemptionLive.pipe(

@@ -43,6 +43,7 @@ import {
   makeMarketRetirementImpactAuthority,
   makeMarketRetirementImpactAuthorityFromPublishedClient,
 } from '../../src/integrations/market-retirement-impact.ts';
+import { withUnrecordedStaffWrites } from '../support/unrecorded-staff-writers.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const marketId = '22222222-2222-4222-8222-222222222222';
@@ -912,6 +913,7 @@ describe('Market pure owner settlement and scripted transport (not Core authoriz
                 return modeledSettlementUnavailable();
               },
             }),
+            withUnrecordedStaffWrites,
           );
         expect(
           Predicate.isTagged(

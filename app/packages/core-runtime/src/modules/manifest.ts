@@ -271,8 +271,7 @@ const mappedStaffSearchFields = (fields: {
 }): readonly string[] => [fields.title, ...fields.secondary, ...fields.body, ...fields.identifiers];
 
 /** The resource segment of the unit's resource type, as its owner's access keys name it (`<module>.<resource>.<verb>`). */
-const staffSearchAccessResource = (resourceType: string): string =>
-  resourceType.slice(resourceType.lastIndexOf('.') + 1);
+const staffSearchAccessResource = (resourceType: string): string => resourceType.split('.').at(-1) ?? resourceType;
 
 /** Whether a field read group path governs a mapped field: the field itself, inside it, or one of its parents. */
 const governsStaffSearchField = (path: string, field: string): boolean =>

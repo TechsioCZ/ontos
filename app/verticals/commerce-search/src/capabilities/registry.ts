@@ -1,3 +1,4 @@
+import { catalogSearchSourceOperation } from '@app/catalog-selection-contracts/catalog-search-source';
 import { CS_LEXICON_DATA_VERSIONS, loadCsMorphologyLexicons } from '@app/core-runtime/search/lexical/morphology/live';
 import { Context, Effect, Layer, Option, Schema } from 'effect';
 
@@ -12,7 +13,8 @@ interface ScopeIdentity {
   readonly tenantId: string;
 }
 type LocalScopeFacts = Omit<ConfigurationScopeFacts, 'sliceLayout'>;
-type CatalogAttestation = ScopeIdentity & { readonly catalog: NonNullable<LocalScopeFacts['catalog']> };
+type CatalogEvidence = NonNullable<LocalScopeFacts['catalog']>;
+type CatalogAttestation = ScopeIdentity & { readonly catalog: CatalogEvidence };
 
 export const commerceSearchCapabilityKeys = [
   'catalog.search-source',
@@ -103,6 +105,33 @@ const csMorphology: DataCapabilityState = {
   kind: installedKind,
 };
 
+const catalogSource = catalogSearchSourceOperation.provider;
+const catalogSearchSourceRevision = `${catalogSource.entrypointKey}.v${catalogSource.schemaVersion}`;
+
+/** This host builds every lane from Catalog's search source, so that source is installed. */
+const catalogSearchSourceInstalled: CapabilityState = {
+  adapterRevision: catalogSearchSourceRevision,
+  kind: installedKind,
+};
+
+/**
+ * What Catalog's search source attests for every storefront scope: each Product row carries the title,
+ * description, Brand, Category and Variant Axis texts with the uses Catalog's publication gate decided
+ * for them, and a lane indexes or facets a text only under those per-text uses. Descriptive Attribute
+ * and single Variant Axis keys name a definition the source does not attest per scope, so they are not
+ * granted. Catalog protects no extra identity term per scope; codes are matched by exact code probes.
+ */
+export const catalogSearchSourceAttestation: CatalogEvidence = {
+  grants: [
+    ...(['PRODUCT_TITLE', 'PRODUCT_DESCRIPTION', 'BRAND_NAME', 'VARIANT_AXIS_VALUE', 'CATEGORY_TITLE'] as const).map(
+      (kind) => ({ key: { kind }, use: 'MATCH' as const }),
+    ),
+    ...(['CATEGORY', 'BRAND', 'VARIANT_AXES'] as const).map((kind) => ({ key: { kind }, use: 'FACET' as const })),
+  ],
+  protectedIdentityTerms: [],
+  revision: catalogSearchSourceRevision,
+};
+
 /**
  * The one place where an adapter is declared installed. A package that delivers an adapter changes
  * its own key here; nothing is discovered at runtime.
@@ -110,7 +139,7 @@ const csMorphology: DataCapabilityState = {
 export const commerceSearchCapabilityStates: CommerceSearchCapabilityStates = {
   'availability.listing-availability': notInstalled,
   'catalog.category-public': notInstalled,
-  'catalog.search-source': notInstalled,
+  'catalog.search-source': catalogSearchSourceInstalled,
   'content.publication': notInstalled,
   'cursor.keyring': notInstalled,
   'customer.b2b-discovery': notInstalled,
@@ -157,9 +186,14 @@ export class CommerceSearchCapabilities extends Context.Service<
 
 const describeLanguageTag = Schema.is(SearchLanguageTagSchema);
 
+/**
+ * `attestations` are Catalog's statements for single scopes; `sourceAttestation` is what the installed
+ * Catalog search source attests for every scope it serves. Without either a scope has no Catalog evidence.
+ */
 export const commerceSearchCapabilitiesLayer = (
   states: CommerceSearchCapabilityStates,
   attestations: readonly CatalogAttestation[] = [],
+  sourceAttestation?: CatalogEvidence,
 ): Layer.Layer<CommerceSearchCapabilities> =>
   Layer.effect(
     CommerceSearchCapabilities,
@@ -192,7 +226,8 @@ export const commerceSearchCapabilitiesLayer = (
                   morphologyIdentity,
                   profileAnalyzer: { identity: morphologyIdentity, kind: 'morphology' },
                 };
-          return Option.some(evidence === undefined ? facts : { ...facts, catalog: evidence.catalog });
+          const catalog = evidence?.catalog ?? sourceAttestation;
+          return Option.some(catalog === undefined ? facts : { ...facts, catalog });
         },
       } satisfies CommerceSearchCapabilitiesService;
     }),
@@ -212,6 +247,8 @@ export const CommerceSearchCapabilitiesLive = Layer.unwrap(
         Option.isSome(keyring)
           ? { ...commerceSearchCapabilityStates, 'cursor.keyring': cursorKeyringInstalled }
           : commerceSearchCapabilityStates,
+        [],
+        catalogSearchSourceAttestation,
       ),
     ),
   ),

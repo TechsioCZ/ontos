@@ -21,6 +21,7 @@ import {
   CoreSearchProjectionInvalid,
   CoreSearchProjectionUnitSchema,
   isVerifiedOutboxWorkerHandlerContext,
+  registerSystemWorkload,
   resolveCoreSearchStructuredProfile,
 } from '@app/core-runtime';
 import type {
@@ -56,11 +57,18 @@ import type {
 const projectionKey = 'commerce.search.discovery';
 const writerModuleKey = 'commerce.search';
 const source = { moduleId: 'commerce.catalog', resourceType: 'commerce.catalog.product' };
+const workerKey = 'commerce.search.run-search-projection-work';
 export const discoveryProjectionWorker = {
   producerModuleKey: writerModuleKey,
   topic: 'commerce.search.projection-work-requested.v1',
-  workerKey: 'commerce.search.run-search-projection-work',
+  workerKey,
 } as const;
+
+/**
+ * The Tenant's system Principal the projection worker runs as: the Shell admits the worker's discovery build calls
+ * only for the system Principal enrolled for this job and bound to its workloads.
+ */
+export const discoveryProjectionSystemWorkload = registerSystemWorkload({ jobKey: workerKey });
 
 const decodeUnit = Schema.decodeEffect(CoreSearchProjectionUnitSchema, discoveryCoverageParseOptions);
 const projection = (laneId: string) => ({ projectionKey, sliceKey: laneId, writerModuleKey });

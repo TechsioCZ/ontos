@@ -1,5 +1,5 @@
 import { PersistenceFailure, defineScopedRoutine } from '@app/core-runtime';
-import type { ScopedTransactionExecutor } from '@app/core-runtime';
+import type { ScopedRoutineInvoker } from '@app/core-runtime';
 import { Effect, Option, Schema } from 'effect';
 
 import { ListedStorefrontApplicationSchema } from '../../shared/apis/list-storefront-applications.ts';
@@ -29,13 +29,11 @@ const listStorefrontApplicationsRoutine = defineScopedRoutine({
   schema: 'storefront_registry',
 });
 
-type RoutineTransaction = Pick<ScopedTransactionExecutor, 'invoke'>;
-
 const unavailable = (cause: unknown) =>
   new PersistenceFailure({ cause, reason: 'Storefront Registry persistence is temporarily unavailable' });
 
 const invokeList = (
-  transaction: RoutineTransaction,
+  transaction: ScopedRoutineInvoker,
   afterStorefrontApplicationId: string | null,
   storefrontApplicationId: string | null,
   limit: number,
@@ -49,7 +47,7 @@ const invokeList = (
 
 /** At most `limit` Storefront applications of the tenant after `afterStorefrontApplicationId`, in id order. */
 export const listStorefrontApplicationPage = (
-  transaction: RoutineTransaction,
+  transaction: ScopedRoutineInvoker,
   afterStorefrontApplicationId: string | undefined,
   limit: number,
 ): Effect.Effect<readonly StorefrontApplicationListRow[], PersistenceFailure> =>
@@ -57,7 +55,7 @@ export const listStorefrontApplicationPage = (
 
 /** The listed facts of one Storefront application of the tenant, when it exists. */
 export const findStorefrontApplicationListRow = (
-  transaction: RoutineTransaction,
+  transaction: ScopedRoutineInvoker,
   storefrontApplicationId: string,
 ): Effect.Effect<Option.Option<StorefrontApplicationListRow>, PersistenceFailure> =>
   invokeList(transaction, null, storefrontApplicationId, 1).pipe(Effect.map(([row]) => Option.fromUndefinedOr(row)));

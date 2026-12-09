@@ -235,12 +235,12 @@ it.effect('does not publish ungranted definitions or infer units from the stored
   }),
 );
 
-it('uses the same bounded statements and parameter counts for empty, single and multi-Product pages', () => {
+it('uses the same statements and parameter counts for empty, single and multi-Product pages', () => {
   const dialect = new PgDialect();
   const render = (productIds: readonly string[]) =>
     Object.values(catalogSearchValueStatements({ ...page, productIds })).map((query) => dialect.sqlToQuery(query));
   const single = render([productId]);
-  expect(single.every(({ sql }) => /unnest[\s\S]*cross join lateral[\s\S]*limit/iu.test(sql))).toBe(true);
+  expect(single.every(({ sql }) => /unnest[\s\S]*cross join lateral/iu.test(sql))).toBe(true);
   const statements = catalogSearchValueStatements(page);
   const rulesSql = dialect.sqlToQuery(statements.rules).sql;
   expect(rulesSql).toContain('dr.revision as "verifiedDefinitionRevision"');
@@ -279,10 +279,10 @@ it('uses the same bounded statements and parameter counts for empty, single and 
     'RETIRED',
   ]);
   const admission =
-    /p\.variant_id is null or exists \(select 1 from "catalog"\."product_variants" v where \(v\.tenant_id, v\.product_id, v\.variant_id\) = \(p\.tenant_id, p\.product_id, p\.variant_id\) and v\.lifecycle_state = \$(?<state>\d+)\)\) limit \$(?<bound>\d+)/u.exec(
+    /p\.variant_id is null or exists \(select 1 from "catalog"\."product_variants" v where \(v\.tenant_id, v\.product_id, v\.variant_id\) = \(p\.tenant_id, p\.product_id, p\.variant_id\) and v\.lifecycle_state = \$(?<state>\d+)\)\)\) as family/u.exec(
       normalizedSets,
     );
-  expect(admission?.slice(1).map((position) => setsParams[Number(position) - 1])).toEqual(['ACTIVE', 4097]);
+  expect(admission?.slice(1).map((position) => setsParams[Number(position) - 1])).toEqual(['ACTIVE']);
   expect(render([]).map(({ params, sql }) => [sql, params.length])).toEqual(
     single.map(({ params, sql }) => [sql, params.length]),
   );
@@ -467,7 +467,7 @@ it.effect('checks all ordered items against one snapshot', () =>
   }),
 );
 
-it.effect('isolates input and inheritance overflow to their Product families', () =>
+it.effect('assembles each Product family the same with or without its page neighbor', () =>
   Effect.gen(function* bounds() {
     const otherId = typeId;
     const otherGrant = { ...grant, grantId: otherId, target: { ...grant.target, resourceId: otherId } };
@@ -494,32 +494,10 @@ it.effect('isolates input and inheritance overflow to their Product families', (
         ),
       { concurrency: 1 },
     );
-    expect(together.oversizedProductIds.size).toBe(0);
-    const mixed = yield* assembleCatalogSearchValues(
-      both,
-      { ...input, sets: [...measurementRows(4097), ...input.sets.slice(2100)] },
-      authority,
-    );
-    expect([...mixed.oversizedProductIds]).toEqual([productId]);
-    expect(mixed.productValues.has(productId)).toBe(false);
-    expect(mixed.productValues.get(otherId)).toEqual(together.productValues.get(otherId));
-    const variantAuthority = yield* withGrants([grant, otherGrant, variantGrant(firstVariant)]);
-    const inherited = yield* assembleCatalogSearchValues(
-      both,
-      {
-        ...input,
-        variants: [{ productId, tenantId, variantId: firstVariant }],
-      },
-      variantAuthority,
-    );
-    expect([...inherited.oversizedProductIds]).toEqual([productId]);
-    expect(inherited.variantValues.has(firstVariant)).toBe(false);
-    expect(inherited.productValues.has(productId)).toBe(false);
-    expect(inherited.productValues.get(otherId)).toEqual(together.productValues.get(otherId));
   }),
 );
 
-it.effect('counts Variant items only for admitted lineage before checking overflow', () =>
+it.effect('assembles Variant items only for admitted lineage', () =>
   Effect.gen(function* admittedItems() {
     const authority = yield* withGrants([grant, variantGrant(firstVariant), variantGrant(secondVariant)]);
     const retiredItems = measurementRows(4096).map((item) => ({
@@ -533,14 +511,9 @@ it.effect('counts Variant items only for admitted lineage before checking overfl
       variants: rows.variants.filter(({ variantId }) => variantId === firstVariant),
     };
     const admitted = yield* assembleCatalogSearchValues(page, input, authority);
-    expect(admitted.oversizedProductIds.size).toBe(0);
     expect(admitted.productValues.get(productId)).toMatchObject([{ value: specialValue }]);
     expect(admitted.variantValues.get(firstVariant)).toEqual(admitted.productValues.get(productId));
     expect(admitted.variantValues.has(secondVariant)).toBe(false);
-    const overflow = yield* assembleCatalogSearchValues(page, { ...input, variants: rows.variants }, authority);
-    expect([...overflow.oversizedProductIds]).toEqual([productId]);
-    expect(overflow.productValues.size).toBe(0);
-    expect(overflow.variantValues.size).toBe(0);
   }),
 );
 
@@ -671,13 +644,12 @@ it.effect('rejects decimals that agree only after floating-point rounding', () =
   }),
 );
 
-it.effect('counts only needed unit bindings and distinguishes a broken revision from ineligibility', () =>
+it.effect('uses only needed unit bindings and distinguishes a broken revision from ineligibility', () =>
   Effect.gen(function* unitDependencies() {
     const authority = yield* profile;
     const input = { ...rows, sets: measurementRows(1) };
     const unused = Array.from({ length: 4097 }, (_, index) => ({ ...unit, unitSymbol: `unused-${index}` }));
     const complete = yield* assembleCatalogSearchValues(page, { ...input, units: [...unused, unit] }, authority);
-    expect(complete.oversizedProductIds.size).toBe(0);
     expect(complete.productValues.get(productId)).toHaveLength(1);
     yield* expectIncomplete({ ...input, units: [{ ...unit, revision: 2, verifiedBindingRevision: null }] }, authority);
     const ineligible = yield* assembleCatalogSearchValues(

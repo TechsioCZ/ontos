@@ -156,8 +156,10 @@ export const customerPaymentTermRetirementAuthorityFromEnvironment = (
           issuerOption.value
             .issue({ audience: 'commerce-customer-context', requestCorrelation: correlation, scope })
             .pipe(
-              Effect.flatMap((credential) =>
+              Effect.flatMap(({ baseUrl, compositionRevision, credential }) =>
                 executeReservePaymentTermRetirementWithAuthorization(payload, Redacted.value(credential), correlation, {
+                  baseUrl,
+                  compositionRevision,
                   idempotencyKey,
                 }),
               ),

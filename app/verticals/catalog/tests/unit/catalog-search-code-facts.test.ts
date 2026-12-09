@@ -60,7 +60,7 @@ const twoProducts = {
   productIds: [productId, otherProductId],
 };
 
-it('bounds each family inside the tenant-scoped Product probe and uses only consistent current heads', () => {
+it('reads each family inside the tenant-scoped Product probe and uses only consistent current heads', () => {
   const statements = catalogSearchCodeStatements(twoProducts);
   const dialect = new PgDialect();
   const gtins = dialect.sqlToQuery(statements.gtins);
@@ -69,7 +69,7 @@ it('bounds each family inside the tenant-scoped Product probe and uses only cons
     const text = sql.replaceAll(/\s+/gu, ' ');
     expect(text).toMatch(/from unnest\(\$1::uuid\[\]\) as page\(product_id\) cross join lateral \( select/u);
     expect(text).toMatch(/where r\.tenant_id = \$5::uuid and r\.product_id = page\.product_id/u);
-    expect(text).toMatch(/limit \$\d+ \) facts$/u);
+    expect(text).toMatch(/r\.state (?:= \$6|in \(\$6, \$7\)) \) facts$/u);
     expect(text).toContain(
       'h.state = r.state and (h.product_id, h.variant_id) = (r.product_id, r.variant_id) and h.package_definition_id is not distinct from r.package_definition_id',
     );
@@ -77,15 +77,13 @@ it('bounds each family inside the tenant-scoped Product probe and uses only cons
   }
   expect(gtins.sql).toContain('(h.tenant_id, h.gtin, h.revision) = (r.tenant_id, r.gtin, r.current_revision)');
   expect(gtins.sql).toContain("and h.attribution_evidence_ref ~ '[^[:space:]]') is true as complete");
-  expect(gtins.sql).toMatch(/and r\.state = \$6\s+limit \$7/u);
-  expect(gtins.params.slice(5)).toEqual(['CONFIRMED', 4097]);
+  expect(gtins.params.slice(5)).toEqual(['CONFIRMED']);
   expect(skus.sql).toMatch(/left join [^ ]*"commercial_sku_assignment_revisions" h\s+on/u);
   expect(skus.sql).toContain(
     '(h.tenant_id, h.normalized_code, h.revision) = (r.tenant_id, r.normalized_code, r.current_revision)',
   );
   expect(skus.sql).toContain('and h.display_code = r.display_code) is true as complete');
-  expect(skus.sql).toMatch(/and r\.state in \(\$6, \$7\)\s+limit \$8/u);
-  expect(skus.params.slice(5)).toEqual(['CURRENT', 'HISTORICAL', 4097]);
+  expect(skus.params.slice(5)).toEqual(['CURRENT', 'HISTORICAL']);
   // The only Product comparison in history is part of the target difference, never a filter.
   const history = skus.sql.replaceAll(/\s+/gu, ' ');
   expect(history).toMatch(
@@ -259,42 +257,5 @@ it.effect('orders exact Unicode keys and Product/Variant pairs identically in ei
       decomposed,
       composed,
     ]);
-  }),
-);
-
-it.effect('accepts a family at the per-Product limit plus a neighbor and identifies the overflowing Product', () =>
-  Effect.gen(function* perProductLimit() {
-    const skus = Array.from({ length: 4097 }, (_, index) => {
-      const code = `X-${index}`;
-      return { ...reservedSku, code, displayCode: code, state: 'HISTORICAL' };
-    });
-    const neighbor = { ...reservedSku, productId: otherProductId, state: 'CURRENT', variantId: otherVariantId };
-    const fits = yield* assembleCatalogSearchCodes({ ...twoProducts, skus: [neighbor, ...skus.slice(0, 4096)] });
-    expect(fits.map(({ codes }) => codes.length)).toEqual([4096, 1]);
-    const oversized = yield* Effect.flip(assembleCatalogSearchCodes({ ...twoProducts, skus: [neighbor, ...skus] }));
-    expect(oversized).toMatchObject({ productId, reason: 'OVERSIZE' });
-  }),
-);
-
-it.effect('applies the same independent Product limit to confirmed GTINs', () =>
-  Effect.gen(function* gtinLimit() {
-    const gtins = Array.from({ length: 4097 }, (_, index) => {
-      const body = `123${index.toString().padStart(4, '0')}`;
-      const sum = body
-        .split('')
-        .reduce((total, digit, position) => total + Number(digit) * (position % 2 === 0 ? 3 : 1), 0);
-      return { ...cartonGtin, code: `${body}${(10 - (sum % 10)) % 10}`, state: 'CONFIRMED' };
-    });
-    const neighbor = {
-      ...cartonGtin,
-      packageDefinitionId: null,
-      productId: otherProductId,
-      state: 'CONFIRMED',
-      variantId: otherVariantId,
-    };
-    const fits = yield* assembleCatalogSearchCodes({ ...twoProducts, gtins: [neighbor, ...gtins.slice(0, 4096)] });
-    expect(fits.map(({ codes }) => codes.length)).toEqual([4096, 1]);
-    const oversized = yield* Effect.flip(assembleCatalogSearchCodes({ ...twoProducts, gtins: [neighbor, ...gtins] }));
-    expect(oversized).toMatchObject({ productId, reason: 'OVERSIZE' });
   }),
 );

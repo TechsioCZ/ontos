@@ -1,5 +1,5 @@
 import { defineScopedRoutine } from '@app/core-runtime';
-import type { ScopedTransactionExecutor } from '@app/core-runtime';
+import type { ScopedRoutineInvoker } from '@app/core-runtime';
 import { LegalEntityIdSchema } from '@app/core-runtime/access/ids';
 import { Effect, Option, Schema } from 'effect';
 
@@ -35,8 +35,6 @@ const listMarketsRoutine = defineScopedRoutine({
   schema: 'commerce_market_catalog',
 });
 
-type RoutineTransaction = Pick<ScopedTransactionExecutor, 'invoke'>;
-
 const unavailable = (cause: unknown) => {
   const failure = new MarketAdministrationPersistenceUnavailable({
     code: 'market_administration_persistence_unavailable',
@@ -47,7 +45,7 @@ const unavailable = (cause: unknown) => {
 };
 
 const invokeList = (
-  transaction: RoutineTransaction,
+  transaction: ScopedRoutineInvoker,
   afterMarketId: string | null,
   marketId: string | null,
   limit: number,
@@ -59,7 +57,7 @@ const invokeList = (
 
 /** At most `limit` Markets of the session after `afterMarketId`, in Market id order. */
 export const listMarketPage = (
-  transaction: RoutineTransaction,
+  transaction: ScopedRoutineInvoker,
   afterMarketId: string | undefined,
   limit: number,
 ): Effect.Effect<readonly MarketListRow[], MarketAdministrationPersistenceUnavailable> =>
@@ -67,7 +65,7 @@ export const listMarketPage = (
 
 /** The listed facts of one Market of the session, when it exists. */
 export const findMarketListRow = (
-  transaction: RoutineTransaction,
+  transaction: ScopedRoutineInvoker,
   marketId: string,
 ): Effect.Effect<Option.Option<MarketListRow>, MarketAdministrationPersistenceUnavailable> =>
   invokeList(transaction, null, marketId, 1).pipe(Effect.map(([row]) => Option.fromUndefinedOr(row)));

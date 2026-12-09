@@ -49,7 +49,8 @@ const targetKey = (target: DiscoveryFieldTarget) =>
     target.memberVariantId ?? '',
     target.language ?? '',
   ].join('/');
-const grantKey = (grant: DiscoveryFieldGrant) => `${targetKey(grant.target)}/${grant.use}`;
+const fieldUseKey = (target: DiscoveryFieldTarget, use: string) => `${targetKey(target)}/${use}`;
+const grantKey = (grant: DiscoveryFieldGrant) => fieldUseKey(grant.target, grant.use);
 const labelKey = (label: DiscoveryLocalizedLabel) =>
   [label.tenantId, label.resourceType, label.resourceId, label.locale].join('/');
 const distinct = (keys: readonly string[]) => new Set(keys).size === keys.length;
@@ -92,7 +93,11 @@ export const readDiscoveryPublicProfile = Effect.fn('Catalog.readDiscoveryPublic
   if (basis.tenantId !== snapshot.tenantId) {
     return yield* new DiscoveryAuthorityInvalid({ reason: invalidSnapshot });
   }
-  return { ...snapshot, evaluatedAt, revision: basis.sourceEpoch };
+  // Grant keys are distinct (validated above), so one lookup per field request replaces a scan of every grant.
+  const grantsByKey: ReadonlyMap<string, DiscoveryFieldGrant> = new Map(
+    snapshot.grants.map((grant) => [grantKey(grant), grant]),
+  );
+  return { ...snapshot, evaluatedAt, grantsByKey, revision: basis.sourceEpoch };
 });
 export type DiscoveryPublicProfile = Effect.Success<ReturnType<typeof readDiscoveryPublicProfile>>;
 
@@ -166,7 +171,7 @@ export const resolveDiscoveryFieldUse = Effect.fn('Catalog.resolveDiscoveryField
   if (target.tenantId !== profile.tenantId) {
     return denied;
   }
-  const grant = profile.grants.find((entry) => targetKey(entry.target) === targetKey(target) && entry.use === use);
+  const grant = profile.grantsByKey.get(fieldUseKey(target, use));
   if (grant !== undefined && !isActiveGrant(grant, profile.evaluatedAt)) {
     return denied;
   }

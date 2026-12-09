@@ -575,8 +575,8 @@ it.effect('maps affected-use rejection and transport failure to typed retirement
 it.effect('requires a server-owned gateway credential for production affected-use calls', () =>
   Effect.gen(function* serverCredential() {
     let authorization = '';
-    const authority = yield* customerPaymentTermAffectedUseAuthorityFromEnvironment(scope, (request, credential) => {
-      authorization = Redacted.value(credential);
+    const authority = yield* customerPaymentTermAffectedUseAuthorityFromEnvironment(scope, (request, connection) => {
+      authorization = Redacted.value(connection.credential);
       return Effect.succeed({
         assessment: request.claimedAssessment,
         disposition: request.claimedDisposition,
@@ -585,7 +585,12 @@ it.effect('requires a server-owned gateway credential for production affected-us
     }).pipe(
       Effect.provide(
         Layer.succeed(CustomerContextGatewayCredentialService, {
-          issue: () => Effect.succeed(Redacted.make('Bearer server-issued')),
+          issue: () =>
+            Effect.succeed({
+              baseUrl: new URL('http://commerce-customer-context.test/commerce-customer-context-api'),
+              compositionRevision: 'a'.repeat(64),
+              credential: Redacted.make('Bearer server-issued'),
+            }),
         }),
       ),
     );

@@ -520,6 +520,10 @@ describe('configuration reads', () => {
         ...commerceSearchCapabilityStates,
         'catalog.search-source': { adapterRevision: 'catalog-source-v1', kind: 'installed' },
       };
+      const catalogUninstalled: CommerceSearchCapabilityStates = {
+        ...commerceSearchCapabilityStates,
+        'catalog.search-source': { kind: 'not_installed' },
+      };
       const marketId = 'cz-retail';
       const request = { languageTag, marketId, target: summerTarget };
       const read = (configuration: ConfigurationReads, states: CommerceSearchCapabilityStates) =>
@@ -548,7 +552,7 @@ describe('configuration reads', () => {
       expect(ready?.usableNow.capabilities['content.publication']).toBe(false);
       expect(ready?.capabilitiesRevision).toBe(capabilitiesRevisionOf(catalogInstalled));
       const uninstalled = yield* harness(capabilityCut(matching), sellerId);
-      const unready = yield* uninstalled.configuration((reads) => read(reads, commerceSearchCapabilityStates));
+      const unready = yield* uninstalled.configuration((reads) => read(reads, catalogUninstalled));
       expect(unready.configured.allowedSorts).toEqual(storefrontSorts);
       expect(unready.installed['catalog.search-source'].kind).toBe('not_installed');
       expect(unready.usableNow.capabilities['catalog.search-source']).toBe(false);

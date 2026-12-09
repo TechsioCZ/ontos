@@ -14,8 +14,8 @@ import {
 import {
   discoveryBuildOperationRequirements,
   discoveryBuildWorkloadCalls,
-  discoveryProjectionSystemWorkload,
 } from './src/projection/owner-sources/requirements.ts';
+import { discoveryProjectionSystemWorkload } from './src/projection/run/registration.ts';
 import { discoveryQueryRequirements } from './src/requirements/query-calls.ts';
 // <generated-module-manifest-imports>
 import { activateStorefrontSearchConfigurationAction } from './src/actions/activate-storefront-search-configuration.action.ts';
