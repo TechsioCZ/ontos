@@ -1,0 +1,96 @@
+diff --git a/dist/cjs/strict-effect-runtime.cjs b/dist/cjs/strict-effect-runtime.cjs
+index 1dc8190af97796a8182202a084a6c64556ced2ed..69818a9059fe1995ce467090f8d48392c1a2250d 100644
+--- a/dist/cjs/strict-effect-runtime.cjs
++++ b/dist/cjs/strict-effect-runtime.cjs
+@@ -411,6 +411,18 @@ function strictEffectRuntimeTopologyViolation(source, resolveImport) {
+                 const providedHere = provided || node.arguments.some((argument)=>types_namespaceObject.isCallExpression(argument) && method(argument.callee, 'Layer', 'provide', layerSources) && 1 === argument.arguments.length);
+                 return pipe(node, (value)=>transport(value, providedHere)) || void 0 !== routeHandler(node) || provided && method(node.callee, 'Layer', 'unwrap', layerSources) && 1 === node.arguments.length && capturedTransport(node.arguments[0]) || method(node.callee, 'HttpRouter', 'cors') || method(node.callee, 'Layer', 'mergeAll', layerSources) && node.arguments.length > 0 && node.arguments.every((argument)=>transport(argument, provided));
+             });
++        // ontos local patch: a merged Layer.succeed(HttpMiddleware.TracerDisabledWhen)(<function>) Reference layer is the one extra pipe step directLayer accepts.
++        const untracedReference = (node)=>guarded(node, (node)=>{
++                const init = initialized(node) ?? externalValue(node);
++                if (init) return untracedReference(init);
++                if (!types_namespaceObject.isCallExpression(node)) return false;
++                const factory = unwrap(node.callee);
++                return types_namespaceObject.isCallExpression(factory) && method(factory.callee, 'Layer', 'succeed', layerSources) && 1 === factory.arguments.length && method(factory.arguments[0], 'HttpMiddleware', 'TracerDisabledWhen', [
++                    edge,
++                    'effect/http'
++                ]) && 1 === node.arguments.length && routeFunctionNode(unwrap(node.arguments[0]));
++            });
++        const untracedMerge = (argument)=>types_namespaceObject.isCallExpression(argument) && method(argument.callee, 'Layer', 'merge', layerSources) && 1 === argument.arguments.length && untracedReference(argument.arguments[0]);
+         const directLayer = (node, api)=>guarded(node, (node)=>{
+                 const init = initialized(node);
+                 if (init) return directLayer(init, api);
+@@ -418,7 +430,7 @@ function strictEffectRuntimeTopologyViolation(source, resolveImport) {
+                     name: 'pipe'
+                 })) return false;
+                 const base = unwrap(node.callee.object);
+-                return types_namespaceObject.isCallExpression(base) && method(base.callee, 'HttpApiBuilder', 'layer') && 1 === base.arguments.length && apiIdentity(base.arguments[0]) === api && node.arguments.length > 0 && node.arguments.every((argument)=>types_namespaceObject.isCallExpression(argument) && method(argument.callee, 'Layer', 'provide', layerSources) && 1 === argument.arguments.length && handlers(argument.arguments[0], api));
++                return types_namespaceObject.isCallExpression(base) && method(base.callee, 'HttpApiBuilder', 'layer') && 1 === base.arguments.length && apiIdentity(base.arguments[0]) === api && node.arguments.length > 0 && node.arguments.every((argument)=>(types_namespaceObject.isCallExpression(argument) && method(argument.callee, 'Layer', 'provide', layerSources) && 1 === argument.arguments.length && handlers(argument.arguments[0], api) || untracedMerge(argument)));
+             });
+         const rpc = (values)=>{
+             const api = values.get('api');
+diff --git a/dist/esm/strict-effect-runtime.js b/dist/esm/strict-effect-runtime.js
+index b11c65782988a7fa924d97d1b51ffa1559abba66..24dd94a1beb113f2116da6a58dada9edf1b15994 100644
+--- a/dist/esm/strict-effect-runtime.js
++++ b/dist/esm/strict-effect-runtime.js
+@@ -367,6 +367,18 @@ function strictEffectRuntimeTopologyViolation(source, resolveImport) {
+                 const providedHere = provided || node.arguments.some((argument)=>__rspack_external__babel_types_6e8337dd.isCallExpression(argument) && method(argument.callee, 'Layer', 'provide', layerSources) && 1 === argument.arguments.length);
+                 return pipe(node, (value)=>transport(value, providedHere)) || void 0 !== routeHandler(node) || provided && method(node.callee, 'Layer', 'unwrap', layerSources) && 1 === node.arguments.length && capturedTransport(node.arguments[0]) || method(node.callee, 'HttpRouter', 'cors') || method(node.callee, 'Layer', 'mergeAll', layerSources) && node.arguments.length > 0 && node.arguments.every((argument)=>transport(argument, provided));
+             });
++        // ontos local patch: a merged Layer.succeed(HttpMiddleware.TracerDisabledWhen)(<function>) Reference layer is the one extra pipe step directLayer accepts.
++        const untracedReference = (node)=>guarded(node, (node)=>{
++                const init = initialized(node) ?? externalValue(node);
++                if (init) return untracedReference(init);
++                if (!__rspack_external__babel_types_6e8337dd.isCallExpression(node)) return false;
++                const factory = unwrap(node.callee);
++                return __rspack_external__babel_types_6e8337dd.isCallExpression(factory) && method(factory.callee, 'Layer', 'succeed', layerSources) && 1 === factory.arguments.length && method(factory.arguments[0], 'HttpMiddleware', 'TracerDisabledWhen', [
++                    edge,
++                    'effect/http'
++                ]) && 1 === node.arguments.length && routeFunctionNode(unwrap(node.arguments[0]));
++            });
++        const untracedMerge = (argument)=>__rspack_external__babel_types_6e8337dd.isCallExpression(argument) && method(argument.callee, 'Layer', 'merge', layerSources) && 1 === argument.arguments.length && untracedReference(argument.arguments[0]);
+         const directLayer = (node, api)=>guarded(node, (node)=>{
+                 const init = initialized(node);
+                 if (init) return directLayer(init, api);
+@@ -374,7 +386,7 @@ function strictEffectRuntimeTopologyViolation(source, resolveImport) {
+                     name: 'pipe'
+                 })) return false;
+                 const base = unwrap(node.callee.object);
+-                return __rspack_external__babel_types_6e8337dd.isCallExpression(base) && method(base.callee, 'HttpApiBuilder', 'layer') && 1 === base.arguments.length && apiIdentity(base.arguments[0]) === api && node.arguments.length > 0 && node.arguments.every((argument)=>__rspack_external__babel_types_6e8337dd.isCallExpression(argument) && method(argument.callee, 'Layer', 'provide', layerSources) && 1 === argument.arguments.length && handlers(argument.arguments[0], api));
++                return __rspack_external__babel_types_6e8337dd.isCallExpression(base) && method(base.callee, 'HttpApiBuilder', 'layer') && 1 === base.arguments.length && apiIdentity(base.arguments[0]) === api && node.arguments.length > 0 && node.arguments.every((argument)=>(__rspack_external__babel_types_6e8337dd.isCallExpression(argument) && method(argument.callee, 'Layer', 'provide', layerSources) && 1 === argument.arguments.length && handlers(argument.arguments[0], api) || untracedMerge(argument)));
+             });
+         const rpc = (values)=>{
+             const api = values.get('api');
+diff --git a/dist/esm-node/strict-effect-runtime.js b/dist/esm-node/strict-effect-runtime.js
+index a346b49971f2c29126142e586de21fbda5393900..f6f142ea710ffb4afc1cfa695485a69d2806ff28 100644
+--- a/dist/esm-node/strict-effect-runtime.js
++++ b/dist/esm-node/strict-effect-runtime.js
+@@ -368,6 +368,18 @@ function strictEffectRuntimeTopologyViolation(source, resolveImport) {
+                 const providedHere = provided || node.arguments.some((argument)=>__rspack_external__babel_types_6e8337dd.isCallExpression(argument) && method(argument.callee, 'Layer', 'provide', layerSources) && 1 === argument.arguments.length);
+                 return pipe(node, (value)=>transport(value, providedHere)) || void 0 !== routeHandler(node) || provided && method(node.callee, 'Layer', 'unwrap', layerSources) && 1 === node.arguments.length && capturedTransport(node.arguments[0]) || method(node.callee, 'HttpRouter', 'cors') || method(node.callee, 'Layer', 'mergeAll', layerSources) && node.arguments.length > 0 && node.arguments.every((argument)=>transport(argument, provided));
+             });
++        // ontos local patch: a merged Layer.succeed(HttpMiddleware.TracerDisabledWhen)(<function>) Reference layer is the one extra pipe step directLayer accepts.
++        const untracedReference = (node)=>guarded(node, (node)=>{
++                const init = initialized(node) ?? externalValue(node);
++                if (init) return untracedReference(init);
++                if (!__rspack_external__babel_types_6e8337dd.isCallExpression(node)) return false;
++                const factory = unwrap(node.callee);
++                return __rspack_external__babel_types_6e8337dd.isCallExpression(factory) && method(factory.callee, 'Layer', 'succeed', layerSources) && 1 === factory.arguments.length && method(factory.arguments[0], 'HttpMiddleware', 'TracerDisabledWhen', [
++                    edge,
++                    'effect/http'
++                ]) && 1 === node.arguments.length && routeFunctionNode(unwrap(node.arguments[0]));
++            });
++        const untracedMerge = (argument)=>__rspack_external__babel_types_6e8337dd.isCallExpression(argument) && method(argument.callee, 'Layer', 'merge', layerSources) && 1 === argument.arguments.length && untracedReference(argument.arguments[0]);
+         const directLayer = (node, api)=>guarded(node, (node)=>{
+                 const init = initialized(node);
+                 if (init) return directLayer(init, api);
+@@ -375,7 +387,7 @@ function strictEffectRuntimeTopologyViolation(source, resolveImport) {
+                     name: 'pipe'
+                 })) return false;
+                 const base = unwrap(node.callee.object);
+-                return __rspack_external__babel_types_6e8337dd.isCallExpression(base) && method(base.callee, 'HttpApiBuilder', 'layer') && 1 === base.arguments.length && apiIdentity(base.arguments[0]) === api && node.arguments.length > 0 && node.arguments.every((argument)=>__rspack_external__babel_types_6e8337dd.isCallExpression(argument) && method(argument.callee, 'Layer', 'provide', layerSources) && 1 === argument.arguments.length && handlers(argument.arguments[0], api));
++                return __rspack_external__babel_types_6e8337dd.isCallExpression(base) && method(base.callee, 'HttpApiBuilder', 'layer') && 1 === base.arguments.length && apiIdentity(base.arguments[0]) === api && node.arguments.length > 0 && node.arguments.every((argument)=>(__rspack_external__babel_types_6e8337dd.isCallExpression(argument) && method(argument.callee, 'Layer', 'provide', layerSources) && 1 === argument.arguments.length && handlers(argument.arguments[0], api) || untracedMerge(argument)));
+             });
+         const rpc = (values)=>{
+             const api = values.get('api');

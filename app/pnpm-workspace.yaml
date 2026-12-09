@@ -106,6 +106,8 @@ allowBuilds:
 patchedDependencies:
   # upstream: https://github.com/web-infra-dev/nde/tree/main
   ndepe@0.1.13: patches/ndepe@0.1.13.patch
+  # upstream: none yet; temporary local patch until the tool supports a Reference-only merged layer (Layer.merge(Layer.succeed(HttpMiddleware.TracerDisabledWhen)(fn)) after the handler Layer.provide steps of a defineEffectBff layer)
+  '@bleedingdev/modern-js-code-tools@3.11.3-ultramodern.17': patches/@bleedingdev__modern-js-code-tools@3.11.3-ultramodern.17.patch
   # upstream: https://github.com/drizzle-team/drizzle-orm/pull/6380 (optional policy/role fields)
   # upstream: https://github.com/drizzle-team/drizzle-orm/pull/6429 (Effect 4.0.0 SqlError path and Schema.isBetweenLength; merged on rc5, unreleased)
   # TS 7.1: https://github.com/microsoft/TypeScript/pull/64307; share the unchanged distributive returning conditional across base/derived declarations.
