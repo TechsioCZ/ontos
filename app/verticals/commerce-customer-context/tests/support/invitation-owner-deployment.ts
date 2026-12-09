@@ -147,9 +147,24 @@ export const deployedInvitationOwner = Effect.fnUntraced(function* deployedInvit
   const issuerClient = yield* acquireFixturePgClient(issuerUrl, 2);
   const scopeGrants = makeGatewayScopeGrantRegistrar(issuerClient);
 
+  // the realm binds the inviter as a portal user only; a staff session is the Shell's staff binding of the same person,
+  // and Core refuses a session whose namespace is not its persisted binding's
+  const authBindingId = inviterKind === 'STAFF' ? randomUUID() : realm.inviterAuthBindingId;
+  if (inviterKind === 'STAFF') {
+    yield* fixture.admin.execute(
+      sql`insert into core.principal_auth_bindings
+            (principal_auth_binding_id, tenant_id, principal_id, provider, subject_type, provider_subject_id, status,
+             authentication_namespace_id)
+          values (${authBindingId}::uuid, ${realm.tenantId}::uuid, ${realm.inviterPrincipalId}::uuid, 'better_auth',
+                  'user', ${`counterparty-invitation-staff-inviter-${realm.inviterPrincipalId}`}, 'active',
+                  ${STAFF_AUTHENTICATION_NAMESPACE_ID})`,
+      'objects',
+    );
+  }
+
   /** The inviting administrator's own session (portal or staff), the only person this deployment serves. */
   const inviter = {
-    authBindingId: realm.inviterAuthBindingId,
+    authBindingId,
     authContextRef:
       inviterKind === 'STAFF'
         ? `staff-session:${realm.inviterPrincipalId}`
