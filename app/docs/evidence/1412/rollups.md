@@ -53,8 +53,8 @@ Of the 15 sub-issues #1413 to #1427, one is done: the #1415 decision. The other 
   sent before #1405 runs. The customer's own marketing Consent was implemented on 8 December 2026 by the Product Owner's order
   ([acceptance](acceptance.md#own-marketing-consent-8-december-2026)) and is back in D24's scope by that order; ACT-02
   was re-graded to PASS on 8 December 2026. Rows RD-01–07: three PASS (RD-01, RD-02, RD-06; RD-03, RD-04, RD-05 and RD-07 BLOCKED, out of D24 scope in whole or in
-  part: #874, #895/#1419, #1460/#1462); ACT-01–07: six PASS (ACT-06 BLOCKED, out of D24 scope: #326/#1405; no
-  delivery result is proven).
+  part: #874, #895/#1419, #1460/#1462); ACT-01–07: all seven PASS (ACT-06 PASS on tests alone since 9 December 2026, Product Owner decision;
+  no real delivery result is proven, see its row).
 - **#1424 — errors, data protection, takeover.** The mechanisms exist and are proven in part; of RD-08–10 and
   SEC-01–04 RD-08 to RD-10, SEC-01, SEC-03 and SEC-04 pass (RD-10, SEC-03 and SEC-04 accepted without a deployment, Product Owner
   decision of 3 December 2026); SEC-02 is PASS (span and metric surface scanned). Takeover by a next team is

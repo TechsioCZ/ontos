@@ -97,6 +97,8 @@ acceptance: ID-06, the Guest half of RD-04, RD-05 (#874), RD-07 and the Content 
 it was re-graded to PASS the same day. The same
 day RD-10, SEC-03 and SEC-04 were accepted without a deployment; the handoff link from #1427 is a GitHub write left to
 the user.
+On 9 December 2026 the Product Owner accepted ACT-06 on tests alone (no real delivery in development, no storefront claim page); it is PASS in the
+[acceptance evidence](acceptance.md#acceptance-of-d24), and real provider delivery stays a pre-production deployment check.
 
 | Scope                                  | Blocked on                                                                                                                                             | Who decides or delivers |
 | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------- |
