@@ -14,6 +14,7 @@ const migrator = readFileSync(new URL('../run-zerops-migrator.mjs', import.meta.
 const appRuntimePaths = readFileSync(new URL('../zerops/app-runtime-paths.txt', import.meta.url), 'utf-8').split('\n');
 
 for (const owner of [
+  'availability',
   'price-group-catalog',
   'assortment',
   'commerce-market-catalog',
@@ -38,6 +39,7 @@ for (const owner of [
   'promotion',
   'symmy-integration',
   'communications',
+  'content',
 ]) {
   it(`D1 migrates and packages ${owner} before claiming database readiness`, () => {
     const migration = migrator.indexOf(`yield* migrate('verticals/${owner}', 'drizzle.config.ts');`);

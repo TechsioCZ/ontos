@@ -235,6 +235,7 @@ const ownerMigrations = Effect.gen(function* ownerMigrationsEffect() {
   yield* migrate('apps/shell-super-app', 'drizzle.auth.config.ts');
   yield* migrateConvergentOwner('party');
   yield* migrate('verticals/payment-term-catalog', 'drizzle.config.ts');
+  yield* migrate('verticals/availability', 'drizzle.config.ts');
   yield* migrate('verticals/price-group-catalog', 'drizzle.config.ts');
   yield* migrate('verticals/assortment', 'drizzle.config.ts');
   yield* migrate('verticals/commerce-customer-context', 'drizzle.config.ts');
@@ -266,6 +267,7 @@ const ownerMigrations = Effect.gen(function* ownerMigrationsEffect() {
   yield* migrate('verticals/promotion', 'drizzle.config.ts');
   yield* migrate('verticals/symmy-integration', 'drizzle.config.ts');
   yield* migrate('verticals/communications', 'drizzle.config.ts');
+  yield* migrate('verticals/content', 'drizzle.config.ts');
   // </generated-vertical-provider-migrations>
   return yield* Effect.void;
 });
