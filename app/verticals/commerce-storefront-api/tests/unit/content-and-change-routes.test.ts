@@ -38,6 +38,7 @@ import {
   createInvitationPayload,
   invitationChangePayload,
 } from '../../api/ingress/counterparty-invitation-ingress.ts';
+import { answerRead as answerInvitationRead } from '../../api/ingress/counterparty-invitation-detail-ingress.ts';
 import {
   answerClear,
   answerSet,
@@ -498,39 +499,43 @@ const deliverInvitation = (channel: StorefrontChangeChannelContext) =>
   answerDeliver({ params: { counterpartyId, invitationId }, query: { scope: 'COUNTERPARTY' } }, channel);
 
 /** The owner's whole invitation, with the members the view and the edge must leave behind. */
+const ownerInvitationFacts = (revision: number) => ({
+  catalogVersion: '1',
+  claimProofVersion: 'commerce-invitation-proof.v1',
+  counterpartyRef: {
+    moduleId: 'party.registry',
+    resourceId: counterpartyId,
+    resourceType: 'party.registry.counterparty',
+    tenantId,
+  },
+  createdAt: '2026-12-08T10:00:00.000Z',
+  deliveryMethod: 'VERIFIED_CONTACT_POINT',
+  deliveryReference: `${contactPointId}:2`,
+  expiresAt: '2026-12-15T10:00:00.000Z',
+  grantProgress: [],
+  intendedPermissions: ['counterparty.profile.read'],
+  invitationRef: {
+    moduleId: 'commerce.customer-context',
+    resourceId: invitationId,
+    resourceType: 'commerce.customer-context.counterparty-access-invitation',
+    tenantId,
+  },
+  invitedBy: { principalId: inviterId, tenantId },
+  reason: 'storefront-customer-request',
+  revision,
+  scope: { kind: 'counterparty' },
+  secret,
+  state: 'PENDING',
+});
+
 const ownerInvitation = (revision: number, outcome: string) => () =>
-  Response.json({
-    claimProof: secret,
-    invitation: {
-      catalogVersion: '1',
-      claimProofVersion: 'commerce-invitation-proof.v1',
-      counterpartyRef: {
-        moduleId: 'party.registry',
-        resourceId: counterpartyId,
-        resourceType: 'party.registry.counterparty',
-        tenantId,
-      },
-      createdAt: '2026-12-08T10:00:00.000Z',
-      deliveryMethod: 'VERIFIED_CONTACT_POINT',
-      deliveryReference: `${contactPointId}:2`,
-      expiresAt: '2026-12-15T10:00:00.000Z',
-      grantProgress: [],
-      intendedPermissions: ['counterparty.profile.read'],
-      invitationRef: {
-        moduleId: 'commerce.customer-context',
-        resourceId: invitationId,
-        resourceType: 'commerce.customer-context.counterparty-access-invitation',
-        tenantId,
-      },
-      invitedBy: { principalId: inviterId, tenantId },
-      reason: 'storefront-customer-request',
-      revision,
-      scope: { kind: 'counterparty' },
-      secret,
-      state: 'PENDING',
-    },
-    outcome,
-  });
+  Response.json({ claimProof: secret, invitation: ownerInvitationFacts(revision), outcome });
+
+/** The owner's invitation Read: the whole invitation and the delivery it recorded, with what the edge must leave behind. */
+const invitationReadPath = '/reads/counterparty-access-invitation-read';
+/** The owner's answer is wire JSON: a test may state a delivery the contract does not admit (`delivery` is any record). */
+const ownerRead = (revision: number, delivery?: Readonly<Record<string, string>>) => () =>
+  Response.json({ delivery: delivery ?? { state: 'NOT_OBSERVED' }, invitation: ownerInvitationFacts(revision) });
 
 const shownInvitation = (revision: number) => ({
   createdAt: '2026-12-08T10:00:00.000Z',
@@ -586,17 +591,42 @@ describe('Counterparty invitation create', () => {
   });
 
   it.effect(
-    'forwards one create and answers 201 with Location, ETag and the unconfirmed delivery, never the secret',
+    'forwards one create, then reads the delivery the owner recorded, and answers 201 with Location and ETag, never the secret',
     () =>
       Effect.gen(function* created() {
         for (const outcome of ['CREATED', 'ALREADY_PENDING']) {
-          const { calls, result } = yield* run(create, { [createAction]: ownerInvitation(1, outcome) });
+          const { calls, result } = yield* run(create, {
+            [createAction]: ownerInvitation(1, outcome),
+            [invitationReadPath]: ownerRead(1),
+          });
           expect(calls.map(({ url }) => new URL(url).pathname)).toStrictEqual([
             `/commerce-customer-context-api${createAction}`,
+            `/commerce-customer-context-api${invitationReadPath}`,
           ]);
+          // the Read asks about exactly the invitation the Action answered, in the scope the owner answered it in
+          expect(calls[1]?.body).toStrictEqual({
+            counterpartyRef: {
+              moduleId: 'party.registry',
+              resourceId: counterpartyId,
+              resourceType: 'party.registry.counterparty',
+              tenantId,
+            },
+            invitationRef: {
+              moduleId: 'commerce.customer-context',
+              resourceId: invitationId,
+              resourceType: 'commerce.customer-context.counterparty-access-invitation',
+              tenantId,
+            },
+            scope: { kind: 'counterparty' },
+          });
           expect(result).toMatchObject({
             answer: {
-              body: { invitation: shownInvitation(1), notices: [unconfirmed], outcome },
+              body: {
+                delivery: { state: 'NOT_OBSERVED' },
+                invitation: shownInvitation(1),
+                notices: [unconfirmed],
+                outcome,
+              },
               headers: { etag: 1, location },
             },
           });
@@ -607,12 +637,69 @@ describe('Counterparty invitation create', () => {
       }),
   );
 
+  it.effect(
+    'states the delivery from the owner record as it is, not from the Action answer, and keeps the notice',
+    () =>
+      Effect.gen(function* recorded() {
+        const observedAt = '2026-12-09T08:02:00.000Z';
+        for (const state of [
+          'NOT_OBSERVED',
+          'NOT_SUBMITTED',
+          'PENDING',
+          'PROVIDER_ACCEPTED',
+          'NOT_SENT',
+          'FAILED',
+          'UNCERTAIN',
+        ]) {
+          const delivery = state === 'NOT_OBSERVED' ? { state } : { observedAt, state };
+          // a repeat is answered from the owner's saved reply, `CREATED` as on the first send: the record decides
+          const { result } = yield* run(create, {
+            [createAction]: ownerInvitation(1, 'CREATED'),
+            [invitationReadPath]: ownerRead(1, delivery),
+          });
+          expect(result).toMatchObject({ answer: { body: { delivery, notices: [unconfirmed], outcome: 'CREATED' } } });
+          keepsOwnerFactsBack(JSON.stringify(result));
+        }
+      }),
+  );
+
+  it.effect('answers a committed create with an unknown delivery when the owner record cannot be read', () =>
+    Effect.gen(function* unreadable() {
+      const refusals = [
+        ownerProblem('CounterpartyAccessInvitationReadUnavailableProblem', 503),
+        ownerProblem('CounterpartyAccessInvitationReadForbiddenProblem', 403),
+        ownerProblem('CounterpartyAccessInvitationReadNotFoundProblem', 404),
+        undefined,
+      ];
+      for (const refusal of refusals) {
+        const { calls, result } = yield* run(
+          create,
+          refusal === undefined
+            ? { [createAction]: ownerInvitation(1, 'CREATED') }
+            : { [createAction]: ownerInvitation(1, 'CREATED'), [invitationReadPath]: refusal },
+        );
+        // the change is committed: it is answered, once, with nothing stated about its delivery
+        expect(calls.filter(({ url }) => url.endsWith(createAction))).toHaveLength(1);
+        expect(result).toMatchObject({
+          answer: {
+            body: { delivery: { state: 'UNKNOWN' }, invitation: shownInvitation(1), notices: [unconfirmed] },
+            headers: { etag: 1, location },
+          },
+        });
+        expect('answer' in result && 'observedAt' in result.answer.body.delivery).toBe(false);
+        keepsOwnerFactsBack(JSON.stringify(result));
+      }
+    }),
+  );
+
   it.effect('answers a repeat as the owner Action answers it: its saved reply, a committed one, or another body', () =>
     Effect.gen(function* repeated() {
-      const first = yield* run(create, { [createAction]: ownerInvitation(1, 'CREATED') });
-      const repeat = yield* run(create, { [createAction]: ownerInvitation(1, 'CREATED') });
+      const owners = { [createAction]: ownerInvitation(1, 'CREATED'), [invitationReadPath]: ownerRead(1) };
+      const first = yield* run(create, owners);
+      const repeat = yield* run(create, owners);
       expect(repeat.result).toStrictEqual(first.result);
-      expect(repeat.calls).toHaveLength(1);
+      // one Action, whatever the repeat, and one Read of its record
+      expect(repeat.calls.filter(({ url }) => url.endsWith(createAction))).toHaveLength(1);
       const committed = yield* run(create, {
         [createAction]: () =>
           Response.json(
@@ -719,20 +806,51 @@ describe('Counterparty invitation deliveries', () => {
     }),
   );
 
-  it.effect('forwards one resend and answers 201 with the new revision and the unconfirmed delivery', () =>
+  it.effect('forwards one resend and answers 201 with the new revision and the delivery the owner recorded', () =>
     Effect.gen(function* resent() {
       for (const outcome of ['RESENT', 'ALREADY_SENT']) {
-        const { calls, result } = yield* run(deliverInvitation, { [resendAction]: ownerInvitation(4, outcome) }, 3);
-        expect(calls).toHaveLength(1);
+        const { calls, result } = yield* run(
+          deliverInvitation,
+          {
+            [invitationReadPath]: ownerRead(4, { observedAt: '2026-12-09T08:02:00.000Z', state: 'PROVIDER_ACCEPTED' }),
+            [resendAction]: ownerInvitation(4, outcome),
+          },
+          3,
+        );
+        expect(calls.map(({ url }) => new URL(url).pathname)).toStrictEqual([
+          `/commerce-customer-context-api${resendAction}`,
+          `/commerce-customer-context-api${invitationReadPath}`,
+        ]);
         expect(calls[0]?.body).toMatchObject({ expectedRevision: 3, invitationRef: { resourceId: invitationId } });
         expect(result).toMatchObject({
           answer: {
-            body: { invitation: shownInvitation(4), notices: [unconfirmed], outcome },
+            body: {
+              delivery: { observedAt: '2026-12-09T08:02:00.000Z', state: 'PROVIDER_ACCEPTED' },
+              invitation: shownInvitation(4),
+              notices: [unconfirmed],
+              outcome,
+            },
             headers: { etag: 4, location },
           },
         });
         keepsOwnerFactsBack(JSON.stringify(result));
       }
+    }),
+  );
+
+  it.effect('answers a committed resend with an unknown delivery when the owner record cannot be read', () =>
+    Effect.gen(function* unreadable() {
+      const { result } = yield* run(
+        deliverInvitation,
+        {
+          [invitationReadPath]: ownerProblem('CounterpartyAccessInvitationReadUnavailableProblem', 503),
+          [resendAction]: ownerInvitation(4, 'RESENT'),
+        },
+        3,
+      );
+      expect(result).toMatchObject({
+        answer: { body: { delivery: { state: 'UNKNOWN' }, notices: [unconfirmed], outcome: 'RESENT' } },
+      });
     }),
   );
 
@@ -762,6 +880,87 @@ describe('Counterparty invitation deliveries', () => {
         3,
       );
       expect(stale.result).toMatchObject({ problem: { code: 'ACTION_REVISION_CONFLICT', status: 412 } });
+    }),
+  );
+});
+
+const readInvitation =
+  (scope: 'COUNTERPARTY' | 'STOREFRONT' = 'COUNTERPARTY') =>
+  (channel: StorefrontChangeChannelContext) =>
+    answerInvitationRead({ params: { counterpartyId, invitationId }, query: { scope } }, channel);
+
+describe('Counterparty invitation read', () => {
+  it.effect('reads one invitation and the delivery the owner recorded, with its revision as ETag', () =>
+    Effect.gen(function* reads() {
+      for (const scope of ['COUNTERPARTY', 'STOREFRONT'] as const) {
+        const { calls, result } = yield* run(readInvitation(scope), {
+          [invitationReadPath]: ownerRead(2, { observedAt: '2026-12-09T08:02:00.000Z', state: 'PROVIDER_ACCEPTED' }),
+        });
+        expect(calls.map(({ url }) => new URL(url).pathname)).toStrictEqual([
+          `/commerce-customer-context-api${invitationReadPath}`,
+        ]);
+        // references from the token and the path, the scope from the query
+        expect(calls[0]?.body).toMatchObject({
+          counterpartyRef: { resourceId: counterpartyId, tenantId },
+          invitationRef: { resourceId: invitationId, tenantId },
+          scope: scope === 'COUNTERPARTY' ? { kind: 'counterparty' } : { kind: 'storefront', storefrontKey: 'shop-cz' },
+        });
+        expect(result).toMatchObject({
+          answer: {
+            body: {
+              delivery: { observedAt: '2026-12-09T08:02:00.000Z', state: 'PROVIDER_ACCEPTED' },
+              invitation: shownInvitation(2),
+              notices: [unconfirmed],
+            },
+            headers: { etag: 2 },
+          },
+        });
+        keepsOwnerFactsBack(JSON.stringify(result));
+      }
+    }),
+  );
+
+  it.effect('keeps the unconfirmed notice on every recorded state: no state states a delivery', () =>
+    Effect.gen(function* everyState() {
+      for (const state of [
+        'NOT_OBSERVED',
+        'NOT_SUBMITTED',
+        'PENDING',
+        'PROVIDER_ACCEPTED',
+        'NOT_SENT',
+        'FAILED',
+        'UNCERTAIN',
+      ]) {
+        const delivery = state === 'NOT_OBSERVED' ? { state } : { observedAt: '2026-12-09T08:04:00.000Z', state };
+        const { result } = yield* run(readInvitation(), { [invitationReadPath]: ownerRead(2, delivery) });
+        expect(result).toMatchObject({ answer: { body: { delivery, notices: [unconfirmed] } } });
+        expect('answer' in result && JSON.stringify(result.answer.body)).not.toContain('DELIVERED');
+      }
+    }),
+  );
+
+  it.effect('refuses an outcome the owner records beyond what the storefront publishes, instead of stating it', () =>
+    Effect.gen(function* unknownState() {
+      const { result } = yield* run(readInvitation(), {
+        [invitationReadPath]: ownerRead(2, { observedAt: '2026-12-09T08:04:00.000Z', state: 'DELIVERED' }),
+      });
+      expect(result).toMatchObject({ problem: { code: 'CUSTOMER_DATA_UNAVAILABLE' } });
+      keepsOwnerFactsBack(JSON.stringify(result));
+    }),
+  );
+
+  it.effect('answers an absent or foreign invitation, a refusal and an outage as the owner declared them', () =>
+    Effect.gen(function* refusals() {
+      for (const [answer, code, status] of [
+        [ownerProblem('CounterpartyAccessInvitationReadNotFoundProblem', 404), 'CUSTOMER_DATA_NOT_FOUND', 404],
+        [ownerProblem('CounterpartyAccessInvitationReadForbiddenProblem', 403), 'PROFILE_ACCESS_DENIED', 403],
+        [ownerProblem('CounterpartyAccessInvitationReadUnavailableProblem', 503), 'CUSTOMER_DATA_UNAVAILABLE', 503],
+      ] as const) {
+        const { calls, result } = yield* run(readInvitation(), { [invitationReadPath]: answer });
+        expect(calls).toHaveLength(1);
+        expect(result).toMatchObject({ problem: { code, status } });
+        keepsOwnerFactsBack(JSON.stringify(result));
+      }
     }),
   );
 });

@@ -51,6 +51,7 @@ const COUNTERPARTY_ROUTE_CAPABILITIES = [
   'billing-address.set-default',
   'customer-change-commit.read',
   'counterparty-access-invitation.create',
+  'counterparty-access-invitation.read',
   'counterparty-access-invitation.resend',
   'counterparty-access-invitation.revoke',
   'counterparty-commerce-access.grant',

@@ -5,9 +5,13 @@ import {
 } from '@app/commerce-customer-context-contracts/counterparty-access-invitation-acceptance';
 import {
   CounterpartyAccessInvitationActionViewApi,
+  CounterpartyAccessInvitationDeliveryViewSchema,
+  CounterpartyAccessInvitationReadViewApi,
   CreateCounterpartyAccessInvitationViewRequestSchema,
   CreateCounterpartyAccessInvitationViewSchema,
   ResendCounterpartyAccessInvitationViewRequestSchema,
+  ReadCounterpartyAccessInvitationViewRequestSchema,
+  ReadCounterpartyAccessInvitationViewSchema,
   ResendCounterpartyAccessInvitationViewSchema,
   RevokeCounterpartyAccessInvitationViewRequestSchema,
 } from '@app/commerce-customer-context-contracts/counterparty-access-invitations';
@@ -32,6 +36,11 @@ import {
   ResendCounterpartyAccessInvitationPayloadSchema,
   ResendCounterpartyAccessInvitationResultSchema,
 } from '../../shared/actions/resend-counterparty-access-invitation.ts';
+import {
+  CounterpartyAccessInvitationReadRequestSchema,
+  CounterpartyAccessInvitationReadResponseSchema,
+} from '../../shared/apis/counterparty-access-invitation-read.ts';
+import { CounterpartyAccessInvitationDeliveryStateSchema } from '../../shared/domain/invitation-contract.ts';
 import { RevokeCounterpartyAccessInvitationPayloadSchema } from '../../shared/actions/revoke-counterparty-access-invitation.ts';
 import {
   AcceptCounterpartyAccessInvitationPayloadSchema,
@@ -259,4 +268,64 @@ it.effect('reads the owner acceptance answer as the view states it', () =>
       );
     }
   }),
+);
+
+it('publishes the invitation read view on the owner path and declares every problem the owner Read declares', () => {
+  const view = CounterpartyAccessInvitationReadViewApi.groups.counterpartyAccessInvitationRead.endpoints.execute;
+  const owner = commerceCustomerContextApi.groups.counterpartyAccessInvitationRead.endpoints.execute;
+  expect([view.method, view.path]).toStrictEqual([owner.method, owner.path]);
+  expect(problemsOf(owner.error)).toHaveLength(8);
+  expect(problemsOf(view.error)).toStrictEqual(problemsOf(owner.error));
+});
+
+it.effect('sends the owner invitation Read only a request it accepts', () =>
+  Effect.gen(function* ownerAcceptsReadRequest() {
+    for (const scope of [{ kind: 'counterparty' }, { kind: 'storefront', storefrontKey: 'b2b-main' }]) {
+      yield* acceptedByOwner(
+        ReadCounterpartyAccessInvitationViewRequestSchema,
+        CounterpartyAccessInvitationReadRequestSchema,
+        { counterpartyRef, invitationRef, scope },
+      );
+    }
+  }),
+);
+
+it.effect('states each delivery state the owner records and no other, never a final delivery', () =>
+  Effect.sync(() => {
+    expect(CounterpartyAccessInvitationDeliveryViewSchema.fields.state.literals).toStrictEqual(
+      CounterpartyAccessInvitationDeliveryStateSchema.literals,
+    );
+    expect(CounterpartyAccessInvitationDeliveryViewSchema.fields.state.literals).not.toContain('DELIVERED');
+  }),
+);
+
+it.effect(
+  'reads the owner invitation answer as the view states it, with the delivery and nothing the owner keeps',
+  () =>
+    Effect.gen(function* readAnswer() {
+      const shown = {
+        createdAt: ownerInvitation.createdAt,
+        expiresAt: ownerInvitation.expiresAt,
+        intendedPermissions: ownerInvitation.intendedPermissions,
+        invitationRef: { resourceId: invitationRef.resourceId },
+        revision: 2,
+        scope: { kind: 'counterparty' },
+        state: 'PENDING',
+      };
+      for (const delivery of [
+        { state: 'NOT_OBSERVED' },
+        { observedAt: '2026-12-09T08:02:00.000Z', state: 'PROVIDER_ACCEPTED' },
+        { observedAt: '2026-12-09T08:04:00.000Z', state: 'FAILED' },
+      ] as const) {
+        const owned = yield* Schema.decodeUnknownEffect(CounterpartyAccessInvitationReadResponseSchema)({
+          delivery,
+          invitation: ownerInvitation,
+        });
+        const encoded = yield* Schema.encodeEffect(CounterpartyAccessInvitationReadResponseSchema)(owned);
+        const read = yield* Schema.decodeUnknownEffect(ReadCounterpartyAccessInvitationViewSchema)(encoded);
+        expect(read).toStrictEqual({ delivery, invitation: shown });
+        expect(JSON.stringify(read)).not.toContain(ownerInvitation.deliveryReference);
+        expect(JSON.stringify(read)).not.toContain(ownerInvitation.invitedBy.principalId);
+      }
+    }),
 );

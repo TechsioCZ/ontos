@@ -37,14 +37,32 @@ import type { PrivacyOperationPersistenceError } from '../persistence/privacy-op
 import type { PreVerificationBindingRepositoryService } from '../persistence/pre-verification-binding-repository.ts';
 
 /**
- * The Privacy owner's pre-verification binding policies of this deployment (PROPOSED configuration key). Each one is a
- * Privacy product and legal decision (controller, purpose version, operation, scope, legal basis, validity); there is no
- * default policy, so an unconfigured deployment binds nothing and evaluates nothing.
+ * The Privacy owner's pre-verification binding policies of this deployment: a JSON array. Each one is a Privacy product
+ * and legal decision (controller, purpose version, operation, scope, legal basis, validity) that belongs to the Privacy
+ * owner; there is no default policy, so a deployment where the variable is unset binds nothing and evaluates nothing.
+ * Only the Privacy service reads it: Portal Auth and the invitation source worker ask Privacy over its operations and
+ * never decide a policy themselves.
+ *
+ * Unset, empty and a reference the platform left unresolved (`${migrator_...}`, the way every deployment variable of
+ * this kind is passed) all mean no policy. A value that is set but is not a valid policy array makes the operations
+ * unavailable instead: it is never read as "no policy".
  */
-const configuredPolicies = Config.schema(
-  Schema.fromJsonString(Schema.Array(PreVerificationBindingPolicySchema).check(Schema.isMaxLength(1024))),
-  'ONTOS_PRIVACY_PRE_VERIFICATION_BINDING_POLICIES',
-).pipe(Config.withDefault([]));
+export const PRE_VERIFICATION_BINDING_POLICIES_KEY = 'ONTOS_PRIVACY_PRE_VERIFICATION_BINDING_POLICIES';
+
+const UNRESOLVED_REFERENCE = /^\$\{[^}]*\}$/u;
+const PoliciesDocumentSchema = Schema.fromJsonString(
+  Schema.Array(PreVerificationBindingPolicySchema).check(Schema.isMaxLength(1024)),
+);
+const decodePolicies = Schema.decodeUnknownEffect(PoliciesDocumentSchema);
+
+const isNotSet = (value: string) => value.trim() === '' || UNRESOLVED_REFERENCE.test(value.trim());
+
+const configuredPolicies = Config.String(PRE_VERIFICATION_BINDING_POLICIES_KEY).pipe(
+  Config.withDefault(''),
+  Effect.flatMap((value) =>
+    isNotSet(value) ? Effect.succeed<readonly PreVerificationBindingPolicy[]>([]) : decodePolicies(value),
+  ),
+);
 
 export const preVerificationBindingPolicies = configuredPolicies.pipe(
   Effect.mapError((cause) =>

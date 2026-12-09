@@ -27,6 +27,37 @@ const CounterpartyAccessInvitationStateSchema = Schema.Literals([
 ]);
 export type CounterpartyAccessInvitationState = typeof CounterpartyAccessInvitationStateSchema.Type;
 
+/**
+ * What the owner recorded about the message of the invitation's CURRENT proof (#326, #1405 INV-COM-12), in words that claim
+ * no more than the record proves. `PROVIDER_ACCEPTED` means the provider took the message over (the owner's `SENT`): the
+ * message can still bounce, and nothing here says it reached an inbox. A final DELIVERED needs provider evidence the owner
+ * does not record, so no state states it.
+ * - NOT_OBSERVED: nothing was recorded yet for the current proof (just issued, or not asked about yet).
+ * - NOT_SUBMITTED: Communications holds no request of this proof (yet).
+ * - PENDING: a message still waits for its handoff or for a new evaluation.
+ * - PROVIDER_ACCEPTED: every required message is at least provider-accepted.
+ * - NOT_SENT: Communications decided that nothing leaves.
+ * - FAILED: a required message is proven not sent or not delivered.
+ * - UNCERTAIN: a provider effect is unknown and awaits reconciliation.
+ */
+export const CounterpartyAccessInvitationDeliveryStateSchema = Schema.Literals([
+  'NOT_OBSERVED',
+  'NOT_SUBMITTED',
+  'PENDING',
+  'PROVIDER_ACCEPTED',
+  'NOT_SENT',
+  'FAILED',
+  'UNCERTAIN',
+]);
+export type CounterpartyAccessInvitationDeliveryState = typeof CounterpartyAccessInvitationDeliveryStateSchema.Type;
+
+/** The recorded delivery of one invitation: the state and when it was observed, never the recipient, proof or codes. */
+export const CounterpartyAccessInvitationDeliverySchema = Schema.Struct({
+  observedAt: Schema.optionalKey(AccessInstantSchema),
+  state: CounterpartyAccessInvitationDeliveryStateSchema,
+});
+export type CounterpartyAccessInvitationDelivery = typeof CounterpartyAccessInvitationDeliverySchema.Type;
+
 export const CounterpartyAccessInvitationDeliveryMethodSchema = Schema.Literals([
   'VERIFIED_CONTACT_POINT',
   'APPROVED_RECIPIENT_DISCOVERY',

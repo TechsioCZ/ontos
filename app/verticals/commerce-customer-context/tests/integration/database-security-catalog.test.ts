@@ -160,6 +160,7 @@ const grantedRoutines = [
   'read_enrollment_invitation_claim',
   'read_guest_attribution',
   'read_invitation_claim_redemptions',
+  'read_invitation_delivery_state',
   'read_invitation_proof_release',
   'read_order_commitment_approval_evidence',
   'read_order_service_approval_proof',

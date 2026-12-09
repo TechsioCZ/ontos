@@ -327,10 +327,21 @@ deployment runs on their defaults until they are set on the edge service:
 `ONTOS_STOREFRONT_REQUEST_RATE_PER_CLIENT` and `ONTOS_STOREFRONT_MAX_IN_FLIGHT_PER_CLIENT`, both per
 client and per instance; see the Storefront Client runbook.
 
+The Privacy API reads one more value, `ONTOS_PRIVACY_PRE_VERIFICATION_BINDING_POLICIES` (not secret; a JSON array
+of at most 1024 policies, the shape is `PreVerificationBindingPolicy`). Its values are the Privacy owner's and are
+never defaulted or invented by an engineer: unset, empty, whitespace or an unresolved `${...}` reference means **no
+policy**, so Privacy binds no invitee and no invitation message to a not yet verified e-mail is released. A value that
+is set but malformed makes Privacy refuse to answer rather than fall back to no policy. `zerops.yaml` passes it as
+`${migrator_ONTOS_PRIVACY_PRE_VERIFICATION_BINDING_POLICIES}` to every service that runs Privacy code (`privacy`,
+`privacy-worker` and `outbox-worker-host`, generated from `scripts/ops/owner-runtime-configuration.mts`), and
+`.env.example` documents it with no value.
+
 A release that adds edge routes needs their keys in `ONTOS_STOREFRONT_ROUTE_LIMITS` before or with
 it, because a route without its key answers 503 `STOREFRONT_CONFIGURATION_UNAVAILABLE` (the other routes keep serving). The
 REST release adds the Variant price and availability, Content, invitation revoke and payment term preference clear
-keys and drops the three change-resolution keys
+keys and drops the three change-resolution keys. The invitation delivery release adds
+`counterparty-invitation-detail.read` (at least 2 owner attempts) and raises `counterparty-invitation.create` and
+`counterparty-invitation.deliver` to at least 3, because each now reads the owner's delivery record after the change
 ([runbook](../../../docs/runbooks/commerce-storefront-client-credentials.md#deployment-configuration-commerce-storefront-api-edge)).
 
 `party-registry` is the one worker-only unit: only its Outbox Worker makes delegated module calls, so its request service receives no module credential and none of the internal API bases its worker calls (`ONTOS_PARTY_REGISTRY_API_BASE_URL`, `ONTOS_PRIVACY_API_BASE_URL`, `ONTOS_SHELL_GATEWAY_BASE_URL`). `party-registry-worker` alone holds `ONTOS_GATEWAY_MODULE_API_KEY_PARTY_REGISTRY`.

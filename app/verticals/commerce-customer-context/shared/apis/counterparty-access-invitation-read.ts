@@ -3,7 +3,10 @@ import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@ap
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 import { CounterpartyPermissionScopeSchema, CounterpartyRefSchema } from '../domain/access-contract.ts';
-import { CounterpartyAccessInvitationSchema } from '../domain/invitation-contract.ts';
+import {
+  CounterpartyAccessInvitationDeliverySchema,
+  CounterpartyAccessInvitationSchema,
+} from '../domain/invitation-contract.ts';
 import { CounterpartyAccessInvitationRefSchema } from '../resources/counterparty-access-invitation.ts';
 
 export const CounterpartyAccessInvitationReadRequestSchema = Schema.Struct({
@@ -13,6 +16,8 @@ export const CounterpartyAccessInvitationReadRequestSchema = Schema.Struct({
 });
 export type CounterpartyAccessInvitationReadRequest = typeof CounterpartyAccessInvitationReadRequestSchema.Type;
 export const CounterpartyAccessInvitationReadResponseSchema = Schema.Struct({
+  /** What the owner recorded about the message of the invitation's newest proof (#326, #1405). */
+  delivery: CounterpartyAccessInvitationDeliverySchema,
   invitation: CounterpartyAccessInvitationSchema,
 });
 export type CounterpartyAccessInvitationReadResponse = typeof CounterpartyAccessInvitationReadResponseSchema.Type;
