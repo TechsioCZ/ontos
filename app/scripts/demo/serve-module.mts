@@ -16,15 +16,16 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { NodeRuntime, NodeServices } from '@effect/platform-node';
-import { Console, Effect, FileSystem, Layer, Schema } from 'effect';
+import { Console, Effect, FileSystem, Layer, Option, Schema } from 'effect';
 import { Argument, Command } from 'effect/cli';
 
-import { API_BUNDLE, BUNDLE_CLAIM_EXPORT } from '../zerops/hosted-credential-claim.mts';
+import { API_BUNDLE, BUNDLE_CLAIM_EXPORT, storeCopiesIn } from '../zerops/hosted-credential-claim.mts';
 import {
   holdUnitStoreCopy,
   receiveModuleCredentialHandover,
   UnitCredentialClaimSchema,
 } from '../zerops/module-credentials.mts';
+import type { UnitCredentialClaim } from '../zerops/module-credentials.mts';
 
 class ServeModuleError extends Schema.TaggedError<ServeModuleError>()('ServeModuleError', { reason: Schema.String }) {}
 
@@ -32,7 +33,8 @@ const workspaceRoot = path.resolve(import.meta.dirname, '../..');
 
 /**
  * Loads the module's API bundle by the real path `modern serve` loads it from, so both hold the one module instance,
- * and returns the claim of its own credential store copy.
+ * and returns the claim of its own credential store copy. A bundle without a copy (an edge that reads its key from
+ * its deployment settings, like `commerce-storefront-api`) has nothing to claim, as in `serve-units.mts`.
  */
 const BundleClaimSchema = Schema.Struct({ [BUNDLE_CLAIM_EXPORT]: UnitCredentialClaimSchema });
 
@@ -43,13 +45,17 @@ const bundleClaimOf = Effect.fn('ServeModule.bundleClaim')(function* bundleClaim
   const bundle = yield* fs
     .realPath(path.join(path.resolve(workspaceRoot, directory), API_BUNDLE))
     .pipe(Effect.mapError(unavailable));
+  const source = yield* fs.readFileString(bundle).pipe(Effect.mapError(unavailable));
+  if (storeCopiesIn(source) === 0) {
+    return Option.none<UnitCredentialClaim>();
+  }
   const loaded = yield* Effect.tryPromise({
     catch: unavailable,
     // SAFETY: a dynamically imported module namespace is opaque until Schema decodes its claim export below.
     try: async () => (await import(pathToFileURL(bundle).href)) as unknown,
   });
   const decoded = yield* Schema.decodeUnknownEffect(BundleClaimSchema)(loaded).pipe(Effect.mapError(unavailable));
-  return decoded[BUNDLE_CLAIM_EXPORT];
+  return Option.some(decoded[BUNDLE_CLAIM_EXPORT]);
 });
 
 const ModernPackage = Schema.fromJsonString(Schema.Struct({ bin: Schema.Struct({ modern: Schema.NonEmptyString }) }));
@@ -87,7 +93,10 @@ const command = Command.make(
     Effect.gen(function* serveModule() {
       // Before the module serves: its bundle's own copy is claimed for it and filled later on the private channel.
       const holders = yield* receiveModuleCredentialHandover([appId]);
-      yield* holdUnitStoreCopy(holders, appId, yield* bundleClaimOf(directory));
+      const claim = yield* bundleClaimOf(directory);
+      if (Option.isSome(claim)) {
+        yield* holdUnitStoreCopy(holders, appId, claim.value);
+      }
       yield* serveInProcess(directory).pipe(
         Effect.tapError(() => Console.error(`modern serve could not start in ${directory}`)),
       );
