@@ -21,9 +21,9 @@ capabilities. The process exits 0 only when every executed check passed and ever
 1. **Environment** (`environment.mts`), exactly as `app/DEVELOPMENT.md` prepares a sandbox:
    `docker compose up --detach --wait ontos-db ontos-spicedb`, `pnpm env:local:ensure`, `pnpm spicedb:tls:local`,
    `pnpm db:migrate`, `pnpm local:initialize`; then `pnpm dev:shell`, `pnpm dev:<owner>` for every owner in
-   `SEARCH_LOCAL_OWNERS`, `pnpm dev:outbox-worker-host` and the Commerce Search worker
-   (`pnpm --filter @app/commerce-search worker:start`). It waits for each owner's topology readiness endpoint through
-   the Shell origin. `--reuse-running` skips all of this and uses what is already running.
+   `SEARCH_LOCAL_OWNERS` and `pnpm dev:outbox-worker-host` (the combined host, which also runs the Commerce Search
+   worker). It waits for each owner's topology readiness endpoint on the owner's own development origin (the Shell
+   does not proxy owner APIs locally). `--reuse-running` skips all of this and uses what is already running.
 2. **Seed** (`seed.mts`), signed in as the local owner (`demo@test.com`) through the Shell, with a fresh gateway
    context per owner call and each owner's generated `execute…WithAuthorization` client. Every candidate is first
    decoded through the owner's own payload schema; a candidate the owner would refuse is never sent

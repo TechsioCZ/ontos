@@ -10,6 +10,7 @@ import { ProjectPersistenceUnavailable } from '../../shared/domain/project.ts';
 import {
   backfillProjectStaffIndexEntry,
   projectStaffIndexUnit,
+  tombstoneProjectStaffIndexEntry,
   upsertProjectStaffIndexEntry,
 } from '../search/project.staff-index.ts';
 import type { ProjectStaffIndexContradictoryGrants, ProjectStaffIndexEntry } from '../search/project.staff-index.ts';
@@ -21,12 +22,17 @@ import type { ProjectListRow } from './project-persistence.service.ts';
  * read `projects.core.project.list`, which lists every Project of the Tenant to a caller allowed to list them, so an
  * entry carries no legal entity and only the Project id as its record key. It shows what that list shows: the name
  * (title and hit title), the short text (secondary) and the prefix (exact code). Creating and updating a Project
- * change them and write the entry in the same transaction; no Project is ever deleted, so nothing tombstones one.
+ * change them and write the entry in the same transaction. Archiving a Project tombstones its entry in the same
+ * transaction (an archived Project is not searched) and unarchiving writes it again; the first build skips archived
+ * Projects.
  * The entry's version is the Project's last change time, which grows with every change.
  */
 
 /** Every indexed fact is shown in the Project list to every caller who may list the Project. */
 const SHOWN = { display: true, match: true } as const;
+
+/** A Project's entry version: its last change time, which grows with every change. */
+const projectStaffVersion = (project: ProjectListRow): string => String(project.updatedAt.getTime());
 
 /** The staff entry of one listed Project. */
 export const projectStaffIndexEntry = (project: ProjectListRow): ProjectStaffIndexEntry => ({
@@ -38,7 +44,7 @@ export const projectStaffIndexEntry = (project: ProjectListRow): ProjectStaffInd
   listAccess: { recordKey: project.projectId },
   resourceId: project.projectId,
   title: project.name,
-  version: String(project.updatedAt.getTime()),
+  version: projectStaffVersion(project),
 });
 
 const unavailable = () =>
@@ -68,7 +74,12 @@ export const writeProjectStaffEntry = (
       Option.match({
         onNone: () => Effect.void,
         onSome: (project) =>
-          withStaffWriterOf(transaction, upsertProjectStaffIndexEntry(projectStaffIndexEntry(project), scope)).pipe(
+          withStaffWriterOf(
+            transaction,
+            project.lifecycleState === 'archived'
+              ? tombstoneProjectStaffIndexEntry(project.projectId, projectStaffVersion(project), scope)
+              : upsertProjectStaffIndexEntry(projectStaffIndexEntry(project), scope),
+          ).pipe(
             Effect.asVoid,
             Effect.catchTags({
               CoreSearchProjectionInvalid: refused,
@@ -87,7 +98,9 @@ const PROJECT_STAFF_BUILD_PAGE_SIZE = 200;
 /** The first build of the Project unit in every Tenant Core provisioned it in. */
 export const ProjectStaffFirstBuildLive = staffOwnerFirstBuildSweep({
   backfill: (project: ProjectListRow, rebuildEpoch, scope) =>
-    backfillProjectStaffIndexEntry(projectStaffIndexEntry(project), rebuildEpoch, scope),
+    project.lifecycleState === 'archived'
+      ? Effect.void
+      : backfillProjectStaffIndexEntry(projectStaffIndexEntry(project), rebuildEpoch, scope),
   pageSize: PROJECT_STAFF_BUILD_PAGE_SIZE,
   principalId: '7c000000-0000-4000-8000-00000000c002',
   readPage: (transaction, afterProjectId, limit) =>

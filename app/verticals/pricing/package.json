@@ -24,6 +24,7 @@
     "./testing/c14-source-authority": "./tests/support/c14-source-authority.fixture.ts"
   },
   "scripts": {
+    "dev": "node ../../scripts/prepare-dev-module-contract.mts pricing && modern dev",
     "build": "modern build --deploy-target node && node ../../scripts/generate-ontos-module-contract.mts --vertical pricing --target dist && ultramodern-create ultramodern public-surface --app pricing --target dist && modern deploy --skip-build --deploy-target node",
     "cloudflare:build": "modern build --deploy-target cloudflare && node ../../scripts/generate-ontos-module-contract.mts --vertical pricing --target cloudflare-dist && ultramodern-create ultramodern public-surface --app pricing --target cloudflare-dist && modern deploy --skip-build --deploy-target cloudflare",
     "cloudflare:deploy": "node ../../scripts/immutable-application-release.mts deploy --app-directory .",

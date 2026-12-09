@@ -12,6 +12,7 @@ import type { ProductCategoryStaffRow, ProductStaffRow } from '../persistence/ca
 import {
   backfillProductCategoryStaffIndexEntry,
   productCategoryStaffIndexUnit,
+  tombstoneProductCategoryStaffIndexEntry,
   upsertProductCategoryStaffIndexEntry,
 } from '../search/product-category.staff-index.ts';
 import type { ProductCategoryStaffIndexEntry } from '../search/product-category.staff-index.ts';
@@ -97,9 +98,12 @@ const logRefusal = (refusal: { readonly _tag: string }) =>
     Effect.annotateLogs({ staffSearchFailure: refusal._tag }),
   );
 
-/** Writes the staff entry of one Product from the Product as `transaction` left it, or removes a nameless one. */
+/** A retired Product or Category is not searched: its entry is removed, and the first build skips it. */
+const RETIRED = 'RETIRED';
+
+/** Writes the staff entry of one Product from the Product as `transaction` left it, or removes a nameless or retired one. */
 const writeProduct = (scope: OperationalScope, product: ProductStaffRow) =>
-  Option.match(productStaffIndexEntry(product), {
+  Option.match(product.lifecycleState === RETIRED ? Option.none() : productStaffIndexEntry(product), {
     onNone: () => tombstoneProductStaffIndexEntry(product.productId, productVersion(product), scope),
     onSome: (entry) => upsertProductStaffIndexEntry(entry, scope),
   });
@@ -151,7 +155,9 @@ export const writeProductCategoryStaffEntry = <Failure>(
 ): Effect.Effect<void, Failure, CoreSearchStaffWriters> =>
   withStaffWriterOf(
     transaction,
-    upsertProductCategoryStaffIndexEntry(productCategoryStaffIndexEntry(category), scope),
+    category.lifecycleState === RETIRED
+      ? tombstoneProductCategoryStaffIndexEntry(category.categoryId, String(category.revision), scope)
+      : upsertProductCategoryStaffIndexEntry(productCategoryStaffIndexEntry(category), scope),
   ).pipe(Effect.tapError(logRefusal), Effect.mapError(unavailable), Effect.asVoid);
 
 /** Records backfilled per short Tenant transaction of a first build. */
@@ -161,7 +167,7 @@ const CATALOG_STAFF_BUILD_PAGE_SIZE = 200;
 export const CatalogStaffFirstBuildLive = Layer.mergeAll(
   staffOwnerFirstBuildSweep({
     backfill: (product: ProductStaffRow, rebuildEpoch, scope) =>
-      Option.match(productStaffIndexEntry(product), {
+      Option.match(product.lifecycleState === RETIRED ? Option.none() : productStaffIndexEntry(product), {
         onNone: () => Effect.void,
         onSome: (entry) => backfillProductStaffIndexEntry(entry, rebuildEpoch, scope),
       }),
@@ -174,7 +180,9 @@ export const CatalogStaffFirstBuildLive = Layer.mergeAll(
   }),
   staffOwnerFirstBuildSweep({
     backfill: (category: ProductCategoryStaffRow, rebuildEpoch, scope) =>
-      backfillProductCategoryStaffIndexEntry(productCategoryStaffIndexEntry(category), rebuildEpoch, scope),
+      category.lifecycleState === RETIRED
+        ? Effect.void
+        : backfillProductCategoryStaffIndexEntry(productCategoryStaffIndexEntry(category), rebuildEpoch, scope),
     pageSize: CATALOG_STAFF_BUILD_PAGE_SIZE,
     principalId: '7c000000-0000-4000-8000-00000000c004',
     readPage: (transaction, afterCategoryId, limit) =>

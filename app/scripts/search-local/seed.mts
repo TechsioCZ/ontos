@@ -549,7 +549,7 @@ const seedWorstCase = (context: SeedContext) =>
       const { productRef, revision, variantId } = yield* createProduct(
         context,
         step,
-        `Sada nářadí ${longText('cs-CZ', 3, 160)} ${context.token}`,
+        `Sada nářadí ${longText('cs-CZ', 3, 80)} ${context.token}`,
         3,
       );
       const evidenceRefs = [`search-local:${context.runId}`];
@@ -1004,10 +1004,11 @@ export const seedRun = (context: SeedContext) =>
     yield* reportMissing('activate contributing modules', 'moduleActivation');
     const parties = yield* seedParties(context, 0);
     const categories = yield* seedCategories(context, 10);
+    // The leaf Category takes no Product, so the archive check can retire it (a Category with assignments cannot be).
     const products = yield* seedProducts(
       context,
       20,
-      categories.map(({ resourceId }) => resourceId),
+      categories.slice(0, -1).map(({ resourceId }) => resourceId),
     );
     const worstCase = yield* seedWorstCase(context);
     const projects = yield* seedProjects(context, 30);

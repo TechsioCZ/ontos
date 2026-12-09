@@ -5,6 +5,7 @@ import type { Redacted } from 'effect';
 import {
   AccessPageSchema,
   AssignAccessRolePayloadSchema,
+  AccessRoleEditPayloadSchema,
   CreateAccessRolePayloadSchema,
   RevokeAccessAssignmentPayloadSchema,
 } from '../../apps/shell-super-app/shared/access-admin-api.ts';
@@ -128,16 +129,38 @@ export const grantRunRole = (owner: StaffSession, runId: string, step: string, p
     if (cells.length === 0 || template === undefined) {
       return yield* stepFailed(PHASE, step, 'governed reads and a role template', 'none in the catalog');
     }
+    // A role is created empty; its cells arrive through the editor's preview and save, which confirms each
+    // dangerous effect the preview names.
     const rolePayload = yield* decodePayload(PHASE, step, SHELL, CreateAccessRolePayloadSchema, {
       catalogSnapshotId: templates.catalogSnapshotId,
-      cells,
+      cells: [],
       name: `Vyhledávání ${runId.slice(0, 8)}`,
       scope: { kind: 'tenant' },
       templateKey: template.templateKey,
     });
-    const created = yield* owner.client.accessAdminRoles
+    const empty = yield* owner.client.accessAdminRoles
       .createAccessRole({ headers: idempotency(runId, `${step} role`), payload: rolePayload })
       .pipe(Effect.mapError(shellFailure(step)));
+    const edit = yield* decodePayload(PHASE, step, SHELL, AccessRoleEditPayloadSchema, {
+      catalogSnapshotId: templates.catalogSnapshotId,
+      cells,
+      expectedRoleRevisionId: empty.revisionId,
+      roleId: empty.id,
+    });
+    const preview = yield* owner.client.accessAdminRoles
+      .previewAccessRoleEdit({ payload: edit })
+      .pipe(Effect.mapError(shellFailure(step)));
+    const saved = yield* owner.client.accessAdminRoles
+      .saveAccessRoleEdit({
+        headers: idempotency(runId, `${step} role cells`),
+        payload: {
+          ...edit,
+          confirmedEffects: preview.dangerous.map(({ effect, slot }) => ({ effect, slot })),
+          previewToken: preview.previewToken,
+        },
+      })
+      .pipe(Effect.mapError(shellFailure(step)));
+    const created = saved.role;
     const options = yield* peopleRevision(owner, step);
     const payload = yield* decodePayload(PHASE, step, SHELL, AssignAccessRolePayloadSchema, {
       expectedRevision: options.revision,

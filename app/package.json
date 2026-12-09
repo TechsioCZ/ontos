@@ -137,7 +137,8 @@
     "dev:promotion": "pnpm --filter @app/promotion dev",
     "dev:communications": "pnpm --filter @app/communications dev",
     "search:acceptance": "node ./scripts/search-acceptance.mts",
-    "dev:content": "pnpm --filter @app/content dev"
+    "dev:content": "pnpm --filter @app/content dev",
+    "dev:commerce-search": "pnpm --filter @app/commerce-search dev"
   },
   "dependencies": {
     "@app/commerce-customer-context": "workspace:*",

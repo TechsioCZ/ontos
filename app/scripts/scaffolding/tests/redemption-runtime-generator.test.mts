@@ -1252,6 +1252,6 @@ it.live('every vertical redemption runtime is the generator output byte for byte
       .map((entry) => entry.name)
       .toSorted();
     const regenerated = yield* Effect.forEach(verticals, regeneratedRuntime, { concurrency: 1 });
-    expect(regenerated.flat()).toHaveLength(21);
+    expect(regenerated.flat()).toHaveLength(22);
   }).pipe(Effect.provide(NodeServices.layer)),
 );

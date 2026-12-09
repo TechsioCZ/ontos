@@ -432,7 +432,7 @@ export interface CatalogPersistence {
   ) => Effect.Effect<
     ReactivateProductPersistenceOutcome,
     CatalogPersistenceConflict | CatalogPersistenceUnavailable,
-    SecureRandom.SecureRandom
+    SecureRandom.SecureRandom | CoreSearchStaffWriters
   >;
   readonly recoverCreateProduct: (
     invocationId: string,
@@ -445,7 +445,7 @@ export interface CatalogPersistence {
   ) => Effect.Effect<
     RetireProductPersistenceOutcome,
     CatalogPersistenceConflict | CatalogPersistenceUnavailable,
-    SecureRandom.SecureRandom
+    SecureRandom.SecureRandom | CoreSearchStaffWriters
   >;
   readonly update: (
     input: UpdateProductPersistenceInput,
@@ -842,6 +842,8 @@ export const catalogPersistenceForScope = (
       tenantId,
     });
     const resulting = yield* loadProduct(transaction, tenantId, input.productId, selectionEvidence);
+    // A retired Product leaves staff search in this same transaction.
+    yield* writeProductStaffEntry(transaction, scope, input.productId, unavailable);
     return Option.isSome(resulting)
       ? { _tag: 'retired' as const, product: resulting.value }
       : { _tag: 'not_found' as const };
@@ -946,6 +948,8 @@ export const catalogPersistenceForScope = (
         tenantId,
       });
       const resulting = yield* loadProduct(transaction, tenantId, input.productId, selectionEvidence);
+      // A reactivated Product is searchable again in this same transaction.
+      yield* writeProductStaffEntry(transaction, scope, input.productId, unavailable);
       return Option.isSome(resulting)
         ? { _tag: 'reactivated' as const, product: resulting.value }
         : { _tag: 'not_found' as const };

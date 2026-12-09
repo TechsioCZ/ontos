@@ -34,7 +34,13 @@ import type { OperationContext } from '../shared/api.ts';
 import { ultramodernDeliveryUnit, ultramodernApiMarker } from '../shared/ultramodern-build.ts';
 // <generated-governed-http-handler-support-imports>
 import { ActionPrincipalVerifierLive as GovernedActionPrincipalVerifierLive } from './auth/action-principal.ts';
-import { GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLive } from './auth/gateway-assertion-redemption.ts';
+import {
+  GatewayAssertionRedemptionDatabaseLive,
+  GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLive,
+  gatewayAssertionRedemptionPgClient,
+} from './auth/gateway-assertion-redemption.ts';
+import { PgClient as GovernedPgClient } from '@effect/sql-pg';
+import { Reactivity as GovernedReactivity } from 'effect/reactivity';
 // </generated-governed-http-handler-support-imports>
 import { projectDestinationAuthorityLive } from '../src/access/project-destination-authority.ts';
 import { projectOntosStaffSearchRegistrations } from '@app/core-runtime/modules/manifest';
@@ -169,12 +175,23 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
 ).pipe(
   // <generated-governed-http-handler-support-layers>
   GovernedReadLayer.provide(
-    GovernedReadLayer.mergeAll(GovernedActionPrincipalVerifierLive, GovernedGatewayAssertionRedemptionLive),
+    GovernedReadLayer.mergeAll(
+      GovernedActionPrincipalVerifierLive,
+      GovernedGatewayAssertionRedemptionLive.pipe(
+        GovernedReadLayer.provide(GatewayAssertionRedemptionDatabaseLive),
+        GovernedReadLayer.provide(GovernedPgClient.layerFrom(gatewayAssertionRedemptionPgClient)),
+        GovernedReadLayer.provide(GovernedReadLayer.mergeAll(GovernedDatabaseConfigLive, GovernedReactivity.layer)),
+      ),
+    ),
   ),
   GovernedReadLayer.provide(
     GovernedReadLayer.mergeAll(
       GovernedActionPrincipalVerifierLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
-      GovernedGatewayAssertionRedemptionLive,
+      GovernedGatewayAssertionRedemptionLive.pipe(
+        GovernedReadLayer.provide(GatewayAssertionRedemptionDatabaseLive),
+        GovernedReadLayer.provide(GovernedPgClient.layerFrom(gatewayAssertionRedemptionPgClient)),
+        GovernedReadLayer.provide(GovernedReadLayer.mergeAll(GovernedDatabaseConfigLive, GovernedReactivity.layer)),
+      ),
     ),
   ),
   // </generated-governed-http-handler-support-layers>

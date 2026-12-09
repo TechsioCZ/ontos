@@ -480,15 +480,17 @@ describe('Product lifecycle acceptance (#414)', () => {
         product: activeProduct(2),
         variants: [variant('ACTIVE')],
       });
-      const outcome = yield* persistence.retire({
-        actionInvocationId: invocationId,
-        effectiveAt: now,
-        expectedRevision: 2,
-        principalId,
-        productId,
-        reason: 'Discontinued',
-        tenantId,
-      });
+      const outcome = yield* persistence
+        .retire({
+          actionInvocationId: invocationId,
+          effectiveAt: now,
+          expectedRevision: 2,
+          principalId,
+          productId,
+          reason: 'Discontinued',
+          tenantId,
+        })
+        .pipe(withUnrecordedStaffWrites);
       const retired = Match.value(outcome).pipe(
         Match.tag('retired', (value) => value),
         Match.orElse(() => null),
@@ -509,15 +511,17 @@ describe('Product lifecycle acceptance (#414)', () => {
       });
       expect(state.lifecycleEvents[0]).toMatchObject({ event: 'RETIRED' });
 
-      const repeated = yield* persistence.retire({
-        actionInvocationId: '00000000-0000-4000-8000-000000000007',
-        effectiveAt: now,
-        expectedRevision: 3,
-        principalId,
-        productId,
-        reason: 'Discontinued again',
-        tenantId,
-      });
+      const repeated = yield* persistence
+        .retire({
+          actionInvocationId: '00000000-0000-4000-8000-000000000007',
+          effectiveAt: now,
+          expectedRevision: 3,
+          principalId,
+          productId,
+          reason: 'Discontinued again',
+          tenantId,
+        })
+        .pipe(withUnrecordedStaffWrites);
       const repeatedOutcome = Match.value(repeated).pipe(
         Match.tag('already_retired', (value) => value),
         Match.orElse(() => null),
@@ -570,14 +574,16 @@ describe('Product lifecycle acceptance (#414)', () => {
         },
         currentValidEvidenceReader,
       );
-      const outcome = yield* persistence.reactivate({
-        actionInvocationId: invocationId,
-        expectedRevision: 3,
-        principalId,
-        productId,
-        reason: 'Product verified again',
-        tenantId,
-      });
+      const outcome = yield* persistence
+        .reactivate({
+          actionInvocationId: invocationId,
+          expectedRevision: 3,
+          principalId,
+          productId,
+          reason: 'Product verified again',
+          tenantId,
+        })
+        .pipe(withUnrecordedStaffWrites);
       const reactivated = Match.value(outcome).pipe(
         Match.tag('reactivated', (value) => value),
         Match.orElse(() => null),
@@ -603,14 +609,16 @@ describe('Product lifecycle acceptance (#414)', () => {
         product: retiredProduct(3),
         variants: [variant('ACTIVE')],
       });
-      const outcome = yield* persistence.reactivate({
-        actionInvocationId: invocationId,
-        expectedRevision: 3,
-        principalId,
-        productId,
-        reason: 'Product lacks Current evidence',
-        tenantId,
-      });
+      const outcome = yield* persistence
+        .reactivate({
+          actionInvocationId: invocationId,
+          expectedRevision: 3,
+          principalId,
+          productId,
+          reason: 'Product lacks Current evidence',
+          tenantId,
+        })
+        .pipe(withUnrecordedStaffWrites);
       const refused = Match.value(outcome).pipe(
         Match.tag('not_catalog_ready', (value) => value),
         Match.orElse(() => null),
@@ -637,7 +645,7 @@ describe('Product lifecycle acceptance (#414)', () => {
       const result = yield* handleReactivateProduct(
         { expectedRevision: 3, productRef, reason: 'Product verified through Current evidence' },
         yield* executableContextFor(persistence),
-      );
+      ).pipe(withUnrecordedStaffWrites);
       expect(result.product).toMatchObject({ catalogReady: true, lifecycle: 'ACTIVE', productRef, revision: 4 });
       expect(state.product['lifecycleState']).toBe('ACTIVE');
       expect(state.revisions).toHaveLength(1);
@@ -664,7 +672,7 @@ describe('Product lifecycle acceptance (#414)', () => {
       expect(state.product['currentRevision']).toBe(3);
       expect(state.revisions).toHaveLength(0);
       expect(state.lifecycleEvents).toHaveLength(0);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }).pipe(withUnrecordedStaffWrites, Effect.provide(NodeCrypto.layer)),
   );
 
   it.effect('reactivation refuses a Product whose Variant was retired instead of resurrecting it', () =>
@@ -674,14 +682,16 @@ describe('Product lifecycle acceptance (#414)', () => {
         product: retiredProduct(3),
         variants: [variant('RETIRED')],
       });
-      const outcome = yield* persistence.reactivate({
-        actionInvocationId: invocationId,
-        expectedRevision: 3,
-        principalId,
-        productId,
-        reason: 'Reactivate without Variant',
-        tenantId,
-      });
+      const outcome = yield* persistence
+        .reactivate({
+          actionInvocationId: invocationId,
+          expectedRevision: 3,
+          principalId,
+          productId,
+          reason: 'Reactivate without Variant',
+          tenantId,
+        })
+        .pipe(withUnrecordedStaffWrites);
       const refused = Match.value(outcome).pipe(
         Match.tag('not_catalog_ready', (value) => value),
         Match.orElse(() => null),
@@ -715,29 +725,33 @@ describe('Product lifecycle acceptance (#414)', () => {
       );
       expect(conflict?.actualRevision).toBe(5);
 
-      const retire = yield* persistence.retire({
-        actionInvocationId: invocationId,
-        effectiveAt: now,
-        expectedRevision: 2,
-        principalId,
-        productId,
-        reason: 'Old editor',
-        tenantId,
-      });
+      const retire = yield* persistence
+        .retire({
+          actionInvocationId: invocationId,
+          effectiveAt: now,
+          expectedRevision: 2,
+          principalId,
+          productId,
+          reason: 'Old editor',
+          tenantId,
+        })
+        .pipe(withUnrecordedStaffWrites);
       const retireConflict = Match.value(retire).pipe(
         Match.tag('revision_conflict', (value) => value),
         Match.orElse(() => null),
       );
       expect(retireConflict?.actualRevision).toBe(5);
 
-      const reactivate = yield* persistence.reactivate({
-        actionInvocationId: invocationId,
-        expectedRevision: 2,
-        principalId,
-        productId,
-        reason: 'Old editor',
-        tenantId,
-      });
+      const reactivate = yield* persistence
+        .reactivate({
+          actionInvocationId: invocationId,
+          expectedRevision: 2,
+          principalId,
+          productId,
+          reason: 'Old editor',
+          tenantId,
+        })
+        .pipe(withUnrecordedStaffWrites);
       const reactivateConflict = Match.value(reactivate).pipe(
         Match.tag('revision_conflict', (value) => value),
         Match.orElse(() => null),
@@ -784,6 +798,6 @@ describe('Product lifecycle acceptance (#414)', () => {
         notRetired,
       ).pipe(Effect.flip);
       expect(Schema.is(ProductLifecycleConflict)(lifecycleError)).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }).pipe(withUnrecordedStaffWrites, Effect.provide(NodeCrypto.layer)),
   );
 });

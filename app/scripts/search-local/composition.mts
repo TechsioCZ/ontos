@@ -2,12 +2,14 @@ import { createServer } from 'node:http';
 import path from 'node:path';
 
 import { NodeServices } from '@effect/platform-node';
+import { sql } from 'drizzle-orm';
 import { Console, DateTime, Duration, Effect, FileSystem, Layer, Schema } from 'effect';
 import { Command, Flag } from 'effect/cli';
 import { FetchHttpClient, HttpClient } from 'effect/http';
 
 import { validateActiveApplicationCompositionSnapshot } from '../../packages/core-runtime/src/modules/active-application-composition.ts';
 import {
+  drainApplicationCompositionAuthority,
   lockApplicationCompositionPublication,
   publishApplicationCompositionAuthority,
 } from '../../packages/core-runtime/src/modules/application-composition-authority.ts';
@@ -111,9 +113,23 @@ export const publishLocalComposition = (owners: readonly string[], compositionOr
     const database = yield* CoreDatabase;
     yield* withApplicationCompositionPublicationLock(
       database.executor.transaction((transaction) =>
-        lockApplicationCompositionPublication(transaction).pipe(
-          Effect.andThen(publishApplicationCompositionAuthority(transaction, snapshot)),
-        ),
+        Effect.gen(function* replaceLocalComposition() {
+          yield* lockApplicationCompositionPublication(transaction);
+          // A restarted development server serves a new build, so the local revision changes on every run; the
+          // previous local revision is drained first, as a release replacement requires.
+          const [current] = yield* transaction.execute<{ readonly phase: string; readonly revision: string }>(
+            sql`select phase, revision from core.application_composition_authority where authority_key = 'active'`,
+            'objects',
+          );
+          if (
+            current !== undefined &&
+            current.revision !== snapshot.composition.revision &&
+            current.phase === 'active'
+          ) {
+            yield* drainApplicationCompositionAuthority(transaction, current.revision);
+          }
+          return yield* publishApplicationCompositionAuthority(transaction, snapshot);
+        }),
       ),
     );
     return {

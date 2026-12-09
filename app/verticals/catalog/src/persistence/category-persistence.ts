@@ -126,7 +126,7 @@ export interface CategoryPersistence {
   ) => Effect.Effect<CategoryMutationOutcome, CategoryPersistenceUnavailable, CoreSearchStaffWriters>;
   readonly retireCategory: (
     input: RetireCategoryInput,
-  ) => Effect.Effect<CategoryMutationOutcome, CategoryPersistenceUnavailable>;
+  ) => Effect.Effect<CategoryMutationOutcome, CategoryPersistenceUnavailable, CoreSearchStaffWriters>;
 }
 
 type ScopedTransaction = Parameters<ReadServiceFactory<Readonly<Record<string, never>>>>[0];
@@ -526,6 +526,8 @@ export const categoryPersistenceForScope = (
       }
       const next = yield* bump('hierarchy', revision);
       yield* event(input, 'RETIRED', current, updated, next);
+      // A retired Category leaves staff search in this same transaction.
+      yield* writeProductCategoryStaffEntry(transaction, scope, staffRow(updated), unavailable);
       return {
         _tag: 'retired',
         category: record(updated),

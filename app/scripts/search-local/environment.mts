@@ -8,7 +8,7 @@ import type { HarnessStepError } from './outcomes.mts';
 /*
  * Brings up main's own local development setup (app/DEVELOPMENT.md, app/docker-compose.yml): the PostgreSQL and
  * SpiceDB containers, the local environment values, the migrations, the fixed Local Tenant, then the Shell, every
- * owner the run seeds or searches, the outbox worker host and the Commerce Search worker. Each owner runs through its
+ * owner the run seeds or searches, and the combined outbox worker host, which also runs the Commerce Search worker. Each owner runs through its
  * own `pnpm dev:<owner>` script, exactly as a developer runs it; the harness owns those processes for the run and
  * stops them when it ends.
  */
@@ -73,23 +73,41 @@ const TopologySchema = Schema.Struct({
   ),
 });
 
-/** The readiness path of each owner as the topology declares it, served through the Shell origin. */
+const OverlayPortsSchema = Schema.Struct({ ports: Schema.Record(Schema.String, Schema.Int) });
+
+/**
+ * The readiness URL of each owner as the topology declares it, on the owner's own development port (the development
+ * overlay): local development serves every owner on its own origin, and the Shell does not proxy owner APIs.
+ */
 export const readinessPaths = (root: string) =>
   Effect.gen(function* readTopology() {
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
-    const source = yield* fileSystem
-      .readFileString(path.join(root, 'topology/reference-topology.json'))
-      .pipe(Effect.mapError(() => stepFailed(PHASE, 'topology', 'a readable topology', 'unreadable')));
-    const topology = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(TopologySchema))(source).pipe(
-      Effect.mapError(() => stepFailed(PHASE, 'topology', 'the topology schema', 'an invalid topology')),
+    const read = (file: string) =>
+      fileSystem
+        .readFileString(path.join(root, file))
+        .pipe(Effect.mapError(() => stepFailed(PHASE, 'topology', `a readable ${file}`, 'unreadable')));
+    const topology = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(TopologySchema))(
+      yield* read('topology/reference-topology.json'),
+    ).pipe(Effect.mapError(() => stepFailed(PHASE, 'topology', 'the topology schema', 'an invalid topology')));
+    const { ports } = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(OverlayPortsSchema))(
+      yield* read('topology/local-overlays/development.json'),
+    ).pipe(
+      Effect.mapError(() => stepFailed(PHASE, 'topology', 'the development overlay schema', 'an invalid overlay')),
     );
-    return new Map(topology.verticals.map(({ api, id }) => [id, `${api.bff.prefix}${api.readiness.endpoint}`]));
+    return new Map(
+      topology.verticals.flatMap(({ api, id }) => {
+        const port = ports[id];
+        return port === undefined
+          ? []
+          : [[id, `http://localhost:${String(port)}${api.bff.prefix}${api.readiness.endpoint}`] as const];
+      }),
+    );
   });
 
 /**
- * Starts the long-running processes inside the caller's scope: the Shell, each owner, the outbox worker host and the
- * Commerce Search worker. Their output goes to stderr so stdout stays one JSON outcome per line.
+ * Starts the long-running processes inside the caller's scope: the Shell, each owner and the combined outbox worker
+ * host (it runs the Commerce Search worker too). Their output goes to stderr so stdout stays one JSON outcome per line.
  */
 export const startOwners = (root: string, owners: readonly SearchLocalOwner[]) =>
   Effect.gen(function* startProcesses() {
@@ -97,8 +115,8 @@ export const startOwners = (root: string, owners: readonly SearchLocalOwner[]) =
     const commands: readonly (readonly [string, readonly string[]])[] = [
       ['pnpm', ['dev:shell']],
       ...owners.map((owner): readonly [string, readonly string[]] => ['pnpm', [`dev:${owner}`]]),
+      // The combined host also runs Commerce Search's projection worker (its entry is hosted there).
       ['pnpm', ['dev:outbox-worker-host']],
-      ['pnpm', ['--filter', '@app/commerce-search', 'worker:start']],
     ];
     for (const [command, args] of commands) {
       const label = [command, ...args].join(' ');
@@ -133,6 +151,7 @@ export const awaitReadiness = (
       ['shell-super-app', '/shell-super-app-api/auth/session'] as const,
       ...owners.map((owner) => [owner, paths.get(owner) ?? `/${owner}-api/${owner}/readiness`] as const),
     ];
+    // An owner URL is absolute (its own development origin); the Shell's is a path on the Shell origin.
     const attempts = Math.max(1, Math.ceil(Duration.toSeconds(timeout) / 2));
     for (const [owner, readinessPath] of targets) {
       const url = new URL(readinessPath, shellOrigin).toString();
