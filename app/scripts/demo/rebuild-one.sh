@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Rebuild and restart selected apps inside a demo started by up.sh, without touching data or other servers.
+# Rebuild and restart selected apps inside a demo started by mise run demo:up, without touching data or other servers.
 #
 #   scripts/demo/rebuild-one.sh merchandise            # build + restart one vertical
 #   scripts/demo/rebuild-one.sh crm facility-operations        # new verticals are added to the served set
@@ -31,10 +31,10 @@ take_lock() {
   done
   echo $$ >"$lock/pid"
 }
-# Demo v2: the live demo is served from a separate runtime worktree that only ever contains PUSHED code
-# from demo/sales-crm, so half-edited files in the shared development tree never break the running demo.
-RUNTIME_APP="${DEMO_RUNTIME_APP:-/Volumes/TraceDecayKingston/techsio-demo/ontos-runtime/app}"
-if [ "$APP" != "$RUNTIME_APP" ] && [ -d "$RUNTIME_APP" ]; then
+# Rebuild this checkout by default. An explicit DEMO_RUNTIME_APP opts into a separate runtime
+# that only builds pushed demo/sales-crm code, never half-edited files in this checkout.
+RUNTIME_APP="$(cd "${DEMO_RUNTIME_APP:-$APP}" && pwd)"
+if [ "$APP" != "$RUNTIME_APP" ]; then
   # Serialise the fast-forward so concurrent callers do not race on the runtime index.
   take_lock "$RUNTIME_APP/.scratch-ff.lock" "runtime fast-forward"
   trap 'rm -rf "$RUNTIME_APP/.scratch-ff.lock"' EXIT
@@ -51,7 +51,7 @@ if [ "$APP" != "$RUNTIME_APP" ] && [ -d "$RUNTIME_APP" ]; then
   fi
   if [ "$before" != "$(git -C "$RUNTIME_APP" rev-parse HEAD:app/pnpm-lock.yaml)" ]; then
     echo "[rebuild] lockfile changed; installing in runtime"
-    (cd "$RUNTIME_APP" && TMPDIR=/Volumes/TraceDecayKingston/techsio-demo/tmp mise exec -- pnpm install --frozen-lockfile >/dev/null)
+    (cd "$RUNTIME_APP" && mise exec -- pnpm install --frozen-lockfile >/dev/null)
   fi
   rm -rf "$RUNTIME_APP/.scratch-ff.lock"
   trap - EXIT
@@ -70,14 +70,6 @@ STUB_DIR="$SCRATCH/demo-bin"
 LOCK_ROOT="$SCRATCH/demo-build-locks"
 VERTICALS_FILE="$SCRATCH/demo-verticals"
 COMPOSITION_PORT="${DEMO_COMPOSITION_PORT:-3041}"
-mkdir -p "$LOG_DIR" "$PID_DIR" "$STAMP_DIR" "$STUB_DIR" "$LOCK_ROOT"
-# The composition publisher retains native legacy completion evidence for every authority transition.
-export ONTOS_LEGACY_COMPLETION_EVIDENCE_DIRECTORY="$SCRATCH/legacy-completion-evidence"
-install -d -m 700 "$ONTOS_LEGACY_COMPLETION_EVIDENCE_DIRECTORY"
-export TMPDIR="${TMPDIR:-/Volumes/TraceDecayKingston/techsio-demo/tmp}"
-export DEMO_DISABLE_TS_CHECKER="${DEMO_DISABLE_TS_CHECKER:-1}"
-export pnpm_config_verify_deps_before_run=false
-
 say() { printf '\033[1m[rebuild]\033[0m %s\n' "$*"; }
 die() {
   printf '\033[31m[rebuild] %s\033[0m\n' "$*" >&2
@@ -89,6 +81,19 @@ if [ "$1" = --composition-only ]; then
   COMPOSITION_ONLY=1
   shift
 fi
+
+# Use the served set recorded by demo:up. Startup defaults cannot describe a running demo.
+SERVED=()
+if [ -f "$VERTICALS_FILE" ]; then
+  read -r -a SERVED <"$VERTICALS_FILE" || true
+fi
+[ "${#SERVED[@]}" -gt 0 ] || die "missing or empty $VERTICALS_FILE; start the demo from app/ with mise run demo:up first"
+
+mkdir -p "$LOG_DIR" "$PID_DIR" "$STAMP_DIR" "$STUB_DIR" "$LOCK_ROOT"
+# The composition publisher retains native legacy completion evidence for every authority transition.
+export ONTOS_LEGACY_COMPLETION_EVIDENCE_DIRECTORY="$SCRATCH/legacy-completion-evidence"
+install -d -m 700 "$ONTOS_LEGACY_COMPLETION_EVIDENCE_DIRECTORY"
+export pnpm_config_verify_deps_before_run=false
 
 load_env() {
   local line key value
@@ -115,12 +120,18 @@ chmod +x "$STUB_DIR/git"
 NO_GIT=(env "PATH=$STUB_DIR:$PATH")
 
 port_of() {
-  node -e 'const t=require(process.argv[1]);const v=t.verticals.find((x)=>x.id===process.argv[2]);if(!v){process.exit(3)}console.log(new URL(v.moduleFederation.manifestUrl).port)' \
+  # API-only owners still belong in the composition; they have no frontend federation manifest.
+  "${WITH_ENV[@]}" node -e '
+    const t = require(process.argv[1]);
+    const v = t.verticals.find((x) => x.id === process.argv[2]);
+    if (!v) process.exit(3);
+    console.log(new URL(v.backendFederation.executionSurfaces.node.manifestUrl).port);
+  ' \
     "$APP/topology/reference-topology.json" "$1"
 }
 dir_of() { [ "$1" = shell-super-app ] && echo apps/shell-super-app || echo "verticals/$1"; }
 build_script() {
-  node -e 'const s=require(process.argv[1]).scripts.build;const c=s.replace(/ && modern deploy --skip-build --deploy-target node$/u,"");if(c===s){process.exit(3)}console.log(c)' \
+  "${WITH_ENV[@]}" node -e 'const s=require(process.argv[1]).scripts.build;const c=s.replace(/ && (?:modern|ultramodern) deploy --skip-build --deploy-target node(?: && .*)?$/u,"");if(c===s){process.exit(3)}console.log(c)' \
     "$APP/$(dir_of "$1")/package.json"
 }
 wait_http() {
@@ -162,12 +173,6 @@ acquire_app_lock() { # acquire_app_lock <app-id>
   HELD_LOCKS+=("$LOCK_ROOT/app-$1")
 }
 
-# Served vertical set: persisted by previous rebuilds, else up.sh's default list.
-if [ -f "$VERTICALS_FILE" ]; then
-  read -r -a SERVED <"$VERTICALS_FILE"
-else
-  read -r -a SERVED <<<"$(sed -n 's/^DEFAULT_VERTICALS="\(.*\)"$/\1/p' "$APP/scripts/demo/up.sh")"
-fi
 changed_set=0
 for id in "$@"; do
   [ "$id" = shell-super-app ] && continue
@@ -179,7 +184,7 @@ for id in "$@"; do
 done
 
 if [ "$COMPOSITION_ONLY" = 1 ]; then set -- ; fi
-SHARED_SOURCE_DIGEST="$(node "$APP/scripts/demo/shared-build-source-digest.mts")"
+SHARED_SOURCE_DIGEST="$("${WITH_ENV[@]}" node "$APP/scripts/demo/shared-build-source-digest.mts")"
 # Shared source changes invalidate every served consumer, not just the requested owner.
 for id in shell-super-app "${SERVED[@]}"; do
   if [ "$(cat "$(dir_of "$id")/dist/.ontos-shared-source-digest" 2>/dev/null || true)" != "$SHARED_SOURCE_DIGEST" ]; then
@@ -218,7 +223,7 @@ for id in "$@"; do
     if [ -d "$dist.prev" ]; then rm -rf "$dist" && mv "$dist.prev" "$dist"; fi
     die "build failed: $id (previous build kept running; full log $LOG_DIR/build-$id.log)"
   fi
-  [ "$(node "$APP/scripts/demo/shared-build-source-digest.mts")" = "$SHARED_SOURCE_DIGEST" ] ||
+  [ "$("${WITH_ENV[@]}" node "$APP/scripts/demo/shared-build-source-digest.mts")" = "$SHARED_SOURCE_DIGEST" ] ||
     die "shared sources changed during $id build; refusing to stamp or restart mixed artifacts"
   printf '%s\n' "$SHARED_SOURCE_DIGEST" >"$dist/.ontos-shared-source-digest"
   rm -rf "$dist.prev"
@@ -245,7 +250,7 @@ acquire_app_lock composition
 start_unit() {
   local id="$1"
   if [ "$id" = shell-super-app ]; then
-    start shell-super-app "${WITH_ENV[@]}" pnpm --dir apps/shell-super-app exec modern serve
+    start shell-super-app env ONTOS_SHELL_RENDER_API_URL=http://127.0.0.1:3020 "${WITH_ENV[@]}" pnpm --dir apps/shell-super-app exec modern serve
     wait_http "http://127.0.0.1:3020/.well-known/ontos-shell-runtime.json" 180 shell-super-app
   else
     start "$id" "${WITH_ENV[@]}" pnpm --dir "verticals/$id" exec modern serve
@@ -270,16 +275,16 @@ done
 # Publish and await the rebuilt artifacts before replacing any already-running process.
 stop_pid composition
 # Demo only: after downtime the previous composition lease has expired and the publisher refuses to drain it.
-docker --context orbstack exec ontos-demo-db psql -q -U "${POSTGRES_USER:-ontos_admin}" -d "${POSTGRES_DB:-siampark_demo}" \
+docker exec ontos-demo-db psql -q -U "${POSTGRES_USER:-ontos_admin}" -d "${POSTGRES_DB:-siampark_demo}" \
   -c "update core.application_composition_authority set valid_until = now() + interval '30 minutes' where valid_until < now() + interval '2 minutes'" \
   >/dev/null 2>&1 || true
 # Demo only: party search projections that no worker claimed would block the drain forever (STATUS 02:37, 14:51).
-docker --context orbstack exec ontos-demo-db psql -q -U "${POSTGRES_USER:-ontos_admin}" -d "${POSTGRES_DB:-siampark_demo}" \
+docker exec ontos-demo-db psql -q -U "${POSTGRES_USER:-ontos_admin}" -d "${POSTGRES_DB:-siampark_demo}" \
   -c "update core.outbox_deliveries set status = 'done', updated_at = now() where status = 'pending' and attempts_count = 0 and worker_key like 'party.registry.project-%-to-search' and created_at < now() - interval '2 minutes'" \
   >/dev/null 2>&1 || true
 start composition "${NO_GIT[@]}" "${WITH_ENV[@]}" node scripts/siampark/development-composition.mts \
   --environment development --port "$COMPOSITION_PORT"
-wait_http "http://127.0.0.1:$COMPOSITION_PORT/active" 180 composition
+wait_http "http://127.0.0.1:$COMPOSITION_PORT/ready" 180 composition
 for id in ${RUNNING_UNITS[@]+"${RUNNING_UNITS[@]}"}; do
   stop_pid "$id"
   start_unit "$id"

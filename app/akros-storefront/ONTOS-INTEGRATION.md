@@ -63,7 +63,7 @@ The shared demo runs committed code in `ontos-runtime`:
 `app/scripts/demo/rebuild-one.sh akros-storefront`. This fast-forwards the runtime then runs only
 the workspace's frozen pnpm install and this app's build/start. PID: `app/.scratch/demo-pids/akros-storefront.pid`;
 logs: `app/.scratch/demo-logs/{build-akros-storefront,akros-storefront}.log`.
-`up.sh` includes the helper; `down.sh` already stops every registered process group.
+From `app/`, `mise run demo:up` starts the storefront. `mise run demo:down` stops every registered process group.
 
 ## OntOS identities
 

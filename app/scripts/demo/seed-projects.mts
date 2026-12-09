@@ -27,7 +27,7 @@ import { connectSeedClient, DemoSeedError } from './seed-client.mts';
 import type { SeedClient } from './seed-client.mts';
 
 const audience = 'projects';
-const writerEmail = 'obchod@demo.ontos';
+const reviewedWriterEmail = 'obchod@demo.ontos';
 
 export interface ProjectSpec {
   readonly name: string;
@@ -94,10 +94,16 @@ export const projectSpecs: readonly ProjectSpec[] = [
   },
 ];
 
+/** Local scenario scope: nested creates are blocked by the Projects destination-authority 503. */
+export const localRootProjectSpecs = projectSpecs.filter(({ parent }) => parent === undefined);
+
 /** Prefix → Project ID of the seeded prefixes that already exist, via the owner's Search read. */
-const existingProjects = Effect.fn('SeedProjects.existingProjects')(function* existingProjects(client: SeedClient) {
+const existingProjects = Effect.fn('SeedProjects.existingProjects')(function* existingProjects(
+  client: SeedClient,
+  specs: readonly ProjectSpec[],
+) {
   const found = new Map<string, string>();
-  for (const spec of projectSpecs) {
+  for (const spec of specs) {
     const hits = yield* client.call(
       audience,
       '/projects.core/search/projects',
@@ -121,17 +127,19 @@ const ownerPrincipalId = (spec: ProjectSpec) => {
     : Effect.succeed(principalId);
 };
 
-const seedProjects = Effect.fn('SeedProjects.seed')(function* seedProjects(
+export const seedProjects = Effect.fn('SeedProjects.seed')(function* seedProjects(
   shellUrl: string,
+  writerEmail: string,
   password: Redacted.Redacted,
   apply: boolean,
+  specs: readonly ProjectSpec[],
 ) {
   const client = yield* Effect.acquireRelease(
     connectSeedClient({ legalEntityId: demoLegalEntityId, shellUrl, tenantId: demoTenantId }, writerEmail, password),
     (connected) => Effect.ignore(connected.signOut),
   );
-  const projectIds = yield* existingProjects(client);
-  const pending = projectSpecs.filter((spec) => !projectIds.has(spec.prefix));
+  const projectIds = yield* existingProjects(client, specs);
+  const pending = specs.filter((spec) => !projectIds.has(spec.prefix));
   // Owners are resolved before the first write, so a preflight run checks them too.
   const owners = yield* Effect.forEach(pending, ownerPrincipalId, { concurrency: 1 });
   for (const [index, spec] of (apply ? pending : []).entries()) {
@@ -165,7 +173,7 @@ const main = (apply: boolean) =>
     const password = yield* Config.Redacted('ONTOS_DEMO_PASSWORD').pipe(
       Config.withDefault(Redacted.make('password1234')),
     );
-    yield* Effect.scoped(seedProjects(shellUrl, password, apply));
+    yield* Effect.scoped(seedProjects(shellUrl, reviewedWriterEmail, password, apply, projectSpecs));
     if (!apply) {
       yield* Console.log('No data changed. Run with --apply to add the missing projects.');
     }

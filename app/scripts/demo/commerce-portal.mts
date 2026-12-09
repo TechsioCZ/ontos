@@ -16,7 +16,7 @@
  * binding reserve/activate path runs as `core.identity-provider`. The service principals whose carriers declare
  * no workload key are reported as blockers, never granted a Role (a service cast as a person).
  *
- * Values written to `app/.env` (consumed by `scripts/demo/up.sh`):
+ * Values written to `app/.env` (consumed by `mise run demo:up`):
  *   COMMERCE_CORE_IDENTITY_BASE_URL, COMMERCE_TENANT_CREDENTIALS, ONTOS_COMMERCE_EXTERNAL_IDENTITY_DEPLOYMENT,
  *   COMMERCE_PORTAL_AUTH_VERIFICATION_WORKLOAD_GRANTS, ONTOS_PRIVACY_GATEWAY_API_KEY,
  *   COMMERCE_MARKETING_ACTOR_PRINCIPAL_ID. Secrets stay in the file; the key is never printed.

@@ -1,4 +1,4 @@
-import { parseDatabaseConnectionPair, parseSpiceDbConfig } from '@app/core-runtime';
+import { parseDatabaseConnectionPair, parseSpiceDbConfig, SHARED_RUNTIME_IDENTITY } from '@app/core-runtime';
 import { Config, Effect, Redacted, Schema } from 'effect';
 
 export class DemoResetConfigurationError extends Schema.TaggedError<DemoResetConfigurationError>()(
@@ -28,45 +28,49 @@ export const resetEnvironment = Config.all({
 export type DemoResetConfiguration = Effect.Success<ReturnType<typeof resetEnvironment.parse>>;
 export type DemoResetChildEnvironment = { readonly [Key in keyof DemoResetConfiguration]: string };
 const loopbackHosts = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
-const requiredText = Schema.Trim.check(Schema.isNonEmpty());
+const invalid = (reason: string) => new DemoResetConfigurationError({ reason });
 
 export const validateResetEnvironment = Effect.fn('NajemparkDemo.validateLocalConfiguration')(
   function* validateLocalConfiguration(environment: DemoResetChildEnvironment) {
-    yield* Schema.decodeUnknownEffect(Schema.Literal('development'))(environment.ULTRAMODERN_DEPLOYMENT_ENVIRONMENT);
-    yield* Schema.decodeEffect(Schema.Trim.check(Schema.isMinLength(32)))(environment.BETTER_AUTH_SECRET);
-    const pair = yield* parseDatabaseConnectionPair({
-      DATABASE_ADMIN_URL: environment.DATABASE_ADMIN_URL,
-      DATABASE_URL: environment.DATABASE_URL,
-    });
+    yield* Schema.decodeUnknownEffect(Schema.Literal('development'))(
+      environment.ULTRAMODERN_DEPLOYMENT_ENVIRONMENT,
+    ).pipe(Effect.mapError(() => invalid('ULTRAMODERN_DEPLOYMENT_ENVIRONMENT must be development')));
+    yield* Schema.decodeEffect(Schema.Trim.check(Schema.isMinLength(32)))(environment.BETTER_AUTH_SECRET).pipe(
+      Effect.mapError(() => invalid('BETTER_AUTH_SECRET must be at least 32 characters')),
+    );
+    const pair = yield* parseDatabaseConnectionPair(
+      { DATABASE_ADMIN_URL: environment.DATABASE_ADMIN_URL, DATABASE_URL: environment.DATABASE_URL },
+      { rejectIdentityOverrides: true },
+    ).pipe(Effect.mapError((failure) => invalid(failure.reason)));
     if (!loopbackHosts.has(pair.admin.host) || !loopbackHosts.has(pair.runtime.host)) {
-      return yield* new DemoResetConfigurationError({ reason: 'Both PostgreSQL endpoints must be local' });
+      return yield* invalid('DATABASE_URL and DATABASE_ADMIN_URL must use loopback PostgreSQL endpoints');
     }
-    const demoDatabase = environment.ONTOS_DEMO_DATABASE_NAME;
+    if (pair.runtime.user !== SHARED_RUNTIME_IDENTITY.role) {
+      return yield* invalid(`DATABASE_URL must connect as ${SHARED_RUNTIME_IDENTITY.role}`);
+    }
     if (
-      pair.admin.database !== demoDatabase ||
-      pair.runtime.database !== demoDatabase ||
+      pair.admin.database !== environment.ONTOS_DEMO_DATABASE_NAME ||
+      pair.runtime.database !== environment.ONTOS_DEMO_DATABASE_NAME ||
       pair.admin.host !== pair.runtime.host ||
       pair.admin.port !== pair.runtime.port
     ) {
-      return yield* new DemoResetConfigurationError({
-        reason: `Both PostgreSQL identities must target the same local ${demoDatabase} database`,
-      });
+      return yield* invalid(
+        'DATABASE_URL and DATABASE_ADMIN_URL must target the same host, port and demo database (ONTOS_DEMO_DATABASE_NAME, default siampark_demo)',
+      );
     }
-    const certificate = yield* Schema.decodeEffect(requiredText)(environment.SPICEDB_CA_CERT);
-    const spice = yield* parseSpiceDbConfig({
-      SPICEDB_CA_CERT: certificate,
-      SPICEDB_ENDPOINT: environment.SPICEDB_ENDPOINT,
-      SPICEDB_PRESHARED_KEY: environment.SPICEDB_PRESHARED_KEY,
-      ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: environment.ULTRAMODERN_DEPLOYMENT_ENVIRONMENT,
-    });
+    yield* Schema.decodeEffect(Schema.Trim.check(Schema.isNonEmpty()))(environment.SPICEDB_CA_CERT).pipe(
+      Effect.mapError(() => invalid('SPICEDB_CA_CERT is required; run pnpm env:local:ensure')),
+    );
+    const spice = yield* parseSpiceDbConfig(environment).pipe(Effect.mapError((failure) => invalid(failure.reason)));
     const endpoint = URL.parse(`http://${spice.endpoint}`);
     if (endpoint === null || !loopbackHosts.has(endpoint.hostname)) {
-      return yield* new DemoResetConfigurationError({ reason: 'SpiceDB must be a local endpoint' });
+      return yield* invalid('SPICEDB_ENDPOINT must use a loopback host');
     }
-    const authOrigin = yield* Schema.decodeEffect(requiredText)(environment.BETTER_AUTH_URL);
-    const auth = URL.parse(authOrigin);
-    if (auth === null || auth.protocol !== 'http:' || auth.origin !== authOrigin || !loopbackHosts.has(auth.hostname)) {
-      return yield* new DemoResetConfigurationError({ reason: 'BETTER_AUTH_URL must be an exact local HTTP origin' });
+    const auth = yield* Schema.decodeEffect(Schema.URLFromString)(environment.BETTER_AUTH_URL).pipe(
+      Effect.mapError(() => invalid('BETTER_AUTH_URL must be an exact local HTTP origin')),
+    );
+    if (auth.protocol !== 'http:' || auth.origin !== environment.BETTER_AUTH_URL || !loopbackHosts.has(auth.hostname)) {
+      return yield* invalid('BETTER_AUTH_URL must be an exact local HTTP origin');
     }
     return yield* Effect.void;
   },

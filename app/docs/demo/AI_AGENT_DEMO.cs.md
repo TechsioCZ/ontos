@@ -30,7 +30,7 @@ mise exec -- node scripts/demo/ai-profiles.mts   # identity + oprávnění (idem
 mise exec -- node scripts/demo/prove-ai-levels.mts   # důkaz A/B proti běžícímu demu (= pnpm demo:prove:ai)
 ```
 
-`ai-profiles.mts` se spouští i automaticky v `scripts/demo/reset-permissions.mts`, takže po `up.sh` jsou agenti
+`ai-profiles.mts` se spouští i automaticky v `scripts/demo/reset-permissions.mts`, takže po `mise run demo:up` jsou agenti
 a jejich oprávnění obvykle připravené. Připojení se dělá přes OAuth (viz níže); tokeny se do dokumentace ani do
 aplikací nekopírují.
 

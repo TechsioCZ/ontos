@@ -3,6 +3,7 @@ import { Effect, FileSystem, Option, Path, Schema } from 'effect';
 import {
   ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY,
   ONTOS_SHELL_CONTRIBUTION_ABI,
+  OntosDeploymentAppIdSchema,
 } from '../packages/core-runtime/src/index.ts';
 import type { OntosShellRuntimeContract } from '../packages/core-runtime/src/index.ts';
 
@@ -18,32 +19,38 @@ export const createShellRuntimeContract = (buildMarker: string): OntosShellRunti
     schemaVersion: '2',
   });
 
-const exactBuildMarker = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u));
+const compiledBuildMarker = Schema.String.check(Schema.isPattern(/^(?:[a-f0-9]{16}|[a-f0-9]{64})$/u));
 const sourceRevision = Schema.String.check(Schema.isPattern(/^(?:workspace|[a-f0-9]{40}|[a-f0-9]{64})$/u));
 const compiledNodeBuildSchema = Schema.fromJsonString(
   Schema.Struct({
     deliveryUnit: Schema.Struct({
-      appId: Schema.Literal('shell-super-app'),
-      build: exactBuildMarker,
-      buildMarker: exactBuildMarker,
+      appId: OntosDeploymentAppIdSchema,
+      build: compiledBuildMarker,
+      buildMarker: compiledBuildMarker,
       sourceRevision,
-      unitId: Schema.Literal('app/shell-super-app'),
-    }).check(Schema.makeFilter(({ build, buildMarker }) => build === buildMarker || 'Shell build marker mismatch')),
+      unitId: Schema.NonEmptyString.pipe(Schema.brand('DeliveryUnitId')),
+    }).check(Schema.makeFilter(({ build, buildMarker }) => build === buildMarker || 'Compiled build marker mismatch')),
   }),
 );
 
-/** Read the identity emitted by the Node compiler. A fixture with no compiler output has no compiled identity. */
-export const readCompiledNodeShellIdentity = Effect.fn('readCompiledNodeShellIdentity')(
-  function* readCompiledNodeShellIdentity(shellDirectory: string) {
+/** A compiled Node artifact records its own marker, which can differ from the workspace generation marker. */
+export const readCompiledNodeDeliveryIdentity = Effect.fn('readCompiledNodeDeliveryIdentity')(
+  function* readCompiledNodeDeliveryIdentity(directory: string, appId: string) {
     const filesystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
-    const artifactPath = path.join(shellDirectory, 'dist', 'ultramodern-build.json');
+    const artifactPath = path.join(directory, 'dist', 'ultramodern-build.json');
     if (!(yield* filesystem.exists(artifactPath))) {
       return Option.none();
     }
     const { deliveryUnit } = yield* filesystem
       .readFileString(artifactPath)
       .pipe(Effect.flatMap(Schema.decodeEffect(compiledNodeBuildSchema)));
+    yield* Schema.decodeUnknownEffect(
+      Schema.Struct({ appId: Schema.Literal(appId), unitId: Schema.Literal(`app/${appId}`) }),
+    )(deliveryUnit);
     return Option.some(deliveryUnit);
   },
 );
+
+export const readCompiledNodeShellIdentity = (directory: string) =>
+  readCompiledNodeDeliveryIdentity(directory, 'shell-super-app');

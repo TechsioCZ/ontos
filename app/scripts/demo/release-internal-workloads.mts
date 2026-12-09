@@ -141,7 +141,7 @@ const failureReason = (cause: Cause.Cause<unknown>): string => {
 };
 
 const command = Command.make('release-internal-workloads', { run: Flag.String('run').pipe(Flag.optional) }, ({ run }) =>
-  registerDeclaredInternalWorkloads(Option.getOrElse(run, () => `release:${randomUUID()}`)),
+  registerDeclaredInternalWorkloads(Option.getOrElse(run, () => `release-${randomUUID()}`)),
 );
 
 if (import.meta.main) {

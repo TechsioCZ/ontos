@@ -1,14 +1,14 @@
 import { fileURLToPath } from 'node:url';
 
 import { NodeServices } from '@effect/platform-node';
-import { Effect, Result } from 'effect';
+import { Effect, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { compileFullAccessRole } from '@app/core-runtime/access/bootstrap';
 import { buildAccessCatalogRelease } from '@app/core-runtime/access/catalog';
-import { ModuleKeySchema } from '@app/core-runtime/access/ids';
+import { ModuleKeySchema, RoleTemplateKeySchema } from '@app/core-runtime/access/ids';
 
 import { bootstrapDemoPermissionContexts } from '../demo/reset-permissions.mts';
-import { demoLegalEntityId, demoTenantId } from '../demo/fixture-ids.mts';
+import { akrosDemoLegalEntityId, demoId, demoLegalEntityId, demoTenantId } from '../demo/fixture-ids.mts';
 
 import { readAccessCatalogArtifact } from '../authorization-catalog-artifact.mts';
 import { policyReleaseEntries, policyRoleCellRows } from '../demo/access-policy.mts';
@@ -202,6 +202,19 @@ it.effect('carries routing Roles, tenant memberships and assignments through the
         if (context.tenant.tenantId !== demoTenantId) {
           return;
         }
+        for (const assignment of context.access.assignments) {
+          expect(Schema.is(RoleTemplateKeySchema)(assignment.roleKey), assignment.roleKey).toBe(true);
+          if (assignment.legalEntityId === undefined) {
+            expect(assignment).not.toHaveProperty('legalEntityId');
+          }
+          expect(
+            context.access.memberships.some(
+              ({ legalEntityId, principalId }) =>
+                principalId === assignment.principalId && legalEntityId === assignment.legalEntityId,
+            ),
+            assignment.roleKey,
+          ).toBe(true);
+        }
         sawDemo = true;
         const role = context.access.roles.find(({ key }) => key === demoShellRoutingRoleKey);
         expect(role?.legalEntityId).toBeUndefined();
@@ -215,4 +228,41 @@ it.effect('carries routing Roles, tenant memberships and assignments through the
     );
     expect(sawDemo).toBe(true);
   }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  'installs API-only owners and grants catalog writes to the local operator without widening reviewed roles',
+  () =>
+    Effect.gen(function* localBootstrapFixture() {
+      const modules = yield* readAccessCatalogArtifact(fileURLToPath(new URL('../..', import.meta.url)));
+      const baseline = yield* bootstrapDemoPermissionContexts(modules, () => Effect.void);
+      const principalId = demoId('local-demo.principal', 'operator');
+      let active: readonly string[] = [];
+      const local = yield* bootstrapDemoPermissionContexts(
+        modules,
+        (context) =>
+          Effect.sync(() => {
+            if (context.tenant.tenantId === demoTenantId) {
+              active = context.modules.map(({ moduleId }) => moduleId);
+            }
+          }),
+        ['commerce.catalog', 'commerce.availability'],
+      );
+      expect(active).toEqual(expect.arrayContaining(['commerce.catalog', 'commerce.availability']));
+      expect(local.roles.filter(({ key }) => !key.startsWith('local-demo-'))).toEqual(baseline.roles);
+      expect(local.workloads).toEqual(baseline.workloads);
+      expect(local.memberships).toContainEqual({
+        kind: 'access_admin',
+        legalEntityId: akrosDemoLegalEntityId,
+        principalId,
+      });
+      const assignment = local.assignments.find(
+        (row) => row.principalId === principalId && row.legalEntityId === akrosDemoLegalEntityId,
+      );
+      expect(local.roles.find(({ key }) => key === assignment?.roleKey)?.cells).toContainEqual({
+        capabilityKey: 'commerce.catalog.product.create',
+        mode: 'run',
+        selector: 'all',
+      });
+    }).pipe(Effect.provide(NodeServices.layer)),
 );

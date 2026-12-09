@@ -91,30 +91,52 @@ it.effect('rejects original databases and mismatched local endpoints before any 
   }),
 );
 
-it.effect('readonly validation never migrates or resets the database; writes migrate before seeding', () =>
-  Effect.gen(function* ordersValidatedReset() {
-    const readonlySteps: string[] = [];
-    yield* executeDemoReset(local, true, (step) =>
-      Effect.sync(() => {
-        readonlySteps.push(step);
-      }),
-    );
-    expect(readonlySteps).toEqual(['validate']);
-    const writeSteps: string[] = [];
-    yield* executeDemoReset(local, false, (step) =>
-      Effect.sync(() => {
-        writeSteps.push(step);
-      }),
-    );
-    expect(writeSteps).toEqual(['migrate', 'reset']);
-    const failedSteps: string[] = [];
-    const exit = yield* Effect.exit(
-      executeDemoReset(local, false, (step) => {
-        failedSteps.push(step);
-        return new DemoResetConfigurationError({ reason: 'Simulated failed migration' });
-      }),
-    );
-    expect(Exit.isFailure(exit)).toBe(true);
-    expect(failedSteps).toEqual(['migrate']);
+it.effect('explains the rejected check without including the configured values', () =>
+  Effect.gen(function* diagnosesRefusedReset() {
+    const wrongDatabase = 'private-database-name';
+    const invalid = {
+      ...local,
+      DATABASE_URL: local.DATABASE_URL.replace('siampark_demo', wrongDatabase),
+    };
+    const failure = yield* Effect.flip(executeDemoReset(invalid, true, () => Effect.die('unexpected subprocess')));
+    expect(failure.reason).toContain('DATABASE_URL and DATABASE_ADMIN_URL');
+    expect(failure.reason).toContain('ONTOS_DEMO_DATABASE_NAME');
+    expect(failure.reason).not.toContain(wrongDatabase);
+    expect(failure.reason).not.toContain('runtime-secret');
+
+    const badAuth = { ...local, BETTER_AUTH_SECRET: 'private-short-secret' };
+    const authFailure = yield* Effect.flip(executeDemoReset(badAuth, true, () => Effect.die('unexpected subprocess')));
+    expect(authFailure.reason).toContain('BETTER_AUTH_SECRET');
+    expect(authFailure.reason).not.toContain(badAuth.BETTER_AUTH_SECRET);
   }),
+);
+
+it.effect(
+  'readonly validation never migrates or resets the database; writes migrate and activate the catalog before seeding',
+  () =>
+    Effect.gen(function* ordersValidatedReset() {
+      const readonlySteps: string[] = [];
+      yield* executeDemoReset(local, true, (step) =>
+        Effect.sync(() => {
+          readonlySteps.push(step);
+        }),
+      );
+      expect(readonlySteps).toEqual(['validate']);
+      const writeSteps: string[] = [];
+      yield* executeDemoReset(local, false, (step) =>
+        Effect.sync(() => {
+          writeSteps.push(step);
+        }),
+      );
+      expect(writeSteps).toEqual(['migrate', 'activate', 'reset']);
+      const failedSteps: string[] = [];
+      const exit = yield* Effect.exit(
+        executeDemoReset(local, false, (step) => {
+          failedSteps.push(step);
+          return new DemoResetConfigurationError({ reason: 'Simulated failed migration' });
+        }),
+      );
+      expect(Exit.isFailure(exit)).toBe(true);
+      expect(failedSteps).toEqual(['migrate']);
+    }),
 );

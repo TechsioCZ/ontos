@@ -30,7 +30,7 @@ load_env() {
 load_env
 PORT="${EMAIL_DISPATCHER_PORT:-3096}" # after load_env so app/.env can override it
 
-docker --context orbstack compose -f docker-compose.yml -f scripts/demo/compose.demo.yml up -d --wait ontos-mailpit ontos-mailpit-test
+docker compose -f docker-compose.yml -f scripts/demo/compose.demo.yml up -d --wait ontos-mailpit ontos-mailpit-test
 if [ -f "$PID_DIR/email-dispatcher.pid" ]; then
   pid="$(cat "$PID_DIR/email-dispatcher.pid")"
   kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true

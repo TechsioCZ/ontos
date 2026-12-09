@@ -854,6 +854,34 @@ const byKey = <A extends { readonly key: string }>(label: string, items: Readonl
     : Effect.succeed(value);
 };
 
+export const seedRentalProperties = Effect.fn('Demo.seedRentalProperties')(function* seedRentalProperties(
+  client: SeedClient,
+) {
+  const properties = new Map<string, Property & { readonly key: string }>();
+  for (const spec of rentalStory.properties) {
+    properties.set(spec.key, { ...(yield* ensureProperty(client, spec)), key: spec.key });
+  }
+  // Earlier bootstrap properties remain distinct from the rental-story buildings; repair metadata without creating more.
+  const bootstrapProperties = yield* client.read(propertyAudience, propertyRead);
+  for (const record of bootstrapProperties.properties.filter((item) => ['PARK', 'RIVER'].includes(item.code))) {
+    yield* ensureProperty(client, {
+      address: record.address,
+      code: record.code,
+      key: record.code,
+      name: record.name,
+      propertyType: record.code === 'PARK' ? 'Bytový dům' : 'Apartmánový dům',
+      responsiblePerson: propertyResponsiblePerson,
+    });
+  }
+  const units = new Map<string, Unit & { readonly key: string }>();
+  for (const spec of rentalStory.units) {
+    const property = yield* byKey('Property', properties, spec.property);
+    units.set(spec.key, { ...(yield* ensureUnit(client, property, spec)), key: spec.key });
+  }
+  yield* Console.log(`Properties and units ready: ${properties.size} buildings, ${units.size} units.`);
+  return units;
+});
+
 export const seedRentalDemo = (
   client: SeedClient,
   target: SeedTarget,
@@ -876,28 +904,7 @@ export const seedRentalDemo = (
     if (!options.apply) {
       return { applied: false, demoSignature: options.demoSignature };
     }
-    const properties = new Map<string, Property & { readonly key: string }>();
-    for (const spec of rentalStory.properties) {
-      properties.set(spec.key, { ...(yield* ensureProperty(client, spec)), key: spec.key });
-    }
-    // Earlier bootstrap properties remain distinct from the rental-story buildings; repair metadata without creating more.
-    const bootstrapProperties = yield* client.read(propertyAudience, propertyRead);
-    for (const record of bootstrapProperties.properties.filter((item) => ['PARK', 'RIVER'].includes(item.code))) {
-      yield* ensureProperty(client, {
-        address: record.address,
-        code: record.code,
-        key: record.code,
-        name: record.name,
-        propertyType: record.code === 'PARK' ? 'Bytový dům' : 'Apartmánový dům',
-        responsiblePerson: propertyResponsiblePerson,
-      });
-    }
-    const units = new Map<string, Unit & { readonly key: string }>();
-    for (const spec of rentalStory.units) {
-      const property = yield* byKey('Property', properties, spec.property);
-      units.set(spec.key, { ...(yield* ensureUnit(client, property, spec)), key: spec.key });
-    }
-    yield* Console.log(`Properties and units ready: ${properties.size} buildings, ${units.size} units.`);
+    const units = yield* seedRentalProperties(client);
     const tenants = new Map<string, Customer & { readonly key: string }>();
     const checkpointDirectory = options.checkpointPath.replace(/[^/]+$/u, '');
     for (const spec of rentalStory.tenants) {

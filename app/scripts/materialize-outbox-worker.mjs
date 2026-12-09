@@ -1,4 +1,4 @@
-import { isBuiltin } from 'node:module';
+import { createRequire, isBuiltin } from 'node:module';
 
 import { NodeServices } from '@effect/platform-node';
 import {
@@ -14,6 +14,7 @@ import { parse as parseYaml } from 'yaml';
 import { readOutboxWorkerHost, renderOutboxWorkerHostEntry } from './generate-outbox-worker-deployment.mjs';
 import { OUTBOX_WORKER_BUNDLE, OUTBOX_WORKER_HOST } from './outbox-worker-delivery.mjs';
 
+const PACKAGE_MANIFEST = 'package.json';
 const TOPOLOGY_PATH = 'topology/reference-topology.json';
 const UnitIdSchema = Schema.String.pipe(Schema.brand('UnitId'));
 const BuildConstantSchema = Schema.fromJsonString(Schema.String);
@@ -105,6 +106,7 @@ const OwnerBuildIdentitySchema = Schema.Struct({
   sourceRevision: Schema.String,
   unitId: UnitIdSchema,
 });
+const CompiledWorkerOwnerSchema = Schema.fromJsonString(Schema.Struct({ deliveryUnit: OwnerBuildIdentitySchema }));
 
 /** A promotable Git object id: the only revision a kept owner's build identity can name. */
 const PROMOTABLE_REVISION = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
@@ -138,6 +140,24 @@ class OutboxWorkerMaterializationError extends Error {
 
 /** @param {string} message Error detail. */
 const failure = (message) => new OutboxWorkerMaterializationError(message);
+
+/** @param {{ file: string, ownerId: string, sourceRevision: string, unitId: string }} input The owner metadata path and expected delivery identity. */
+const readNodeWorkspaceWorkerIdentity = (input) =>
+  Effect.gen(function* readNodeWorkspaceWorkerIdentityEffect() {
+    const fs = yield* FileSystem.FileSystem;
+    const { deliveryUnit } = yield* fs
+      .readFileString(input.file)
+      .pipe(Effect.flatMap(Schema.decodeEffect(CompiledWorkerOwnerSchema)));
+    if (
+      input.sourceRevision !== 'workspace' ||
+      deliveryUnit.sourceRevision !== 'workspace' ||
+      deliveryUnit.appId !== input.ownerId ||
+      deliveryUnit.unitId !== input.unitId
+    ) {
+      return yield* Effect.fail(failure(`Invalid compiled Node workspace identity for ${input.ownerId}`));
+    }
+    return { buildMarker: deliveryUnit.buildMarker, sourceRevision: deliveryUnit.sourceRevision };
+  });
 
 /**
  * One bundle, one module credential store: the host program's claim (`holdOwnStoreCopy`) and every worker's reader must
@@ -324,13 +344,14 @@ const resolveOwnerReleaseIdentity = ({ declared, keptRevision, ownerId, sourceRe
 
 /**
  * @param {{
+ *   nodeWorkspaceBuilds?: boolean,
  *   packages: Map<string, { manifest: Schema.Schema.Type<typeof PackageManifestSchema> }>,
  *   path: import('effect/Path').Path,
  *   workspaceRoot: string,
  * }} context Plugin dependencies.
  * @returns {import('esbuild').Plugin} Production dependency externalization plugin.
  */
-export const makeProductionDependenciesPlugin = ({ packages, path, workspaceRoot }) => ({
+export const makeProductionDependenciesPlugin = ({ nodeWorkspaceBuilds = false, packages, path, workspaceRoot }) => ({
   name: 'worker-production-dependencies',
   setup(builder) {
     builder.onResolve({ filter: esbuildFilter(/^@effect\/platform-node$/u) }, () => ({
@@ -354,6 +375,7 @@ export const makeProductionDependenciesPlugin = ({ packages, path, workspaceRoot
         resolveDir: workspaceRoot,
       }),
     );
+    const workspaceRequire = createRequire(path.join(workspaceRoot, PACKAGE_MANIFEST));
     // Package specifiers only: relative paths and `#` package imports (a package's own
     // condition-mapped modules, such as Core's `#spicedb-transport`) resolve through esbuild.
     builder.onResolve({ filter: esbuildFilter(/^[^./#]/u) }, (args) => {
@@ -368,6 +390,14 @@ export const makeProductionDependenciesPlugin = ({ packages, path, workspaceRoot
       }
       if (name !== undefined && packages.has(name)) {
         return null;
+      }
+      if (nodeWorkspaceBuilds) {
+        try {
+          workspaceRequire.resolve(args.path);
+        } catch {
+          // Workspace package dependencies not installed at the root must resolve from their owner at bundle time.
+          return null;
+        }
       }
       return { external: true, path: args.path };
     });
@@ -413,6 +443,7 @@ const collectProductionDependency = (importedPath, packages, dependencies, defau
 /**
  * @typedef {{
  *   appId: string,
+ *   nodeWorkspaceBuilds?: boolean,
  *   ownerRevisions?: string | undefined,
  *   packageDir: string,
  *   packageName: string,
@@ -448,7 +479,7 @@ const resolveOutboxWorkerEffect = ({ appId, packageDir, packageName, servedUnits
       return yield* Effect.fail(failure('Worker identity must be the generated Outbox Worker host'));
     }
     const rootPackage = yield* Schema.decodeUnknownEffect(PackageManifestSchema)(
-      yield* fs.readFileString(path.join(workspaceRoot, 'package.json')),
+      yield* fs.readFileString(path.join(workspaceRoot, PACKAGE_MANIFEST)),
     );
     if (packageDir !== '.' || packageName !== rootPackage.name) {
       return yield* Effect.fail(failure('Worker identity must match the generated Outbox Worker host'));
@@ -497,6 +528,7 @@ export const resolveOutboxWorker = (identity) => nodeRuntime.runPromise(resolveO
  */
 const materializeOutboxWorkerEffect = ({
   appId,
+  nodeWorkspaceBuilds = false,
   ownerRevisions,
   packageDir,
   packageName,
@@ -546,13 +578,20 @@ const materializeOutboxWorkerEffect = ({
         Option.flatMap((byOwner) => Option.fromUndefinedOr(byOwner[owner.ownerId])),
         Option.filter((revision) => revision !== sourceRevision),
       );
-      const releaseIdentity = yield* resolveOwnerReleaseIdentity({
-        declared,
-        keptRevision,
-        ownerId: owner.ownerId,
-        sourceRevision,
-        workspaceRoot,
-      });
+      const releaseIdentity = yield* nodeWorkspaceBuilds
+        ? readNodeWorkspaceWorkerIdentity({
+            file: path.join(workspaceRoot, owner.path, 'dist/ultramodern-build.json'),
+            ownerId: owner.ownerId,
+            sourceRevision,
+            unitId: declared.unitId,
+          })
+        : resolveOwnerReleaseIdentity({
+            declared,
+            keptRevision,
+            ownerId: owner.ownerId,
+            sourceRevision,
+            workspaceRoot,
+          });
       recordBuiltRevision(builtRevisions, keptRevision, releaseIdentity.sourceRevision);
       markers.set(markerPath, {
         identity: {
@@ -577,7 +616,7 @@ const materializeOutboxWorkerEffect = ({
           continue;
         }
         for (const entry of yield* fs.readDirectory(parent)) {
-          const manifestPath = path.join(parent, entry, 'package.json');
+          const manifestPath = path.join(parent, entry, PACKAGE_MANIFEST);
           if (!(yield* fs.exists(manifestPath))) {
             continue;
           }
@@ -617,6 +656,7 @@ const materializeOutboxWorkerEffect = ({
             plugins: [
               makeOwnerBuildIdentityPlugin({ compiledMarkers, markers, path }),
               makeProductionDependenciesPlugin({
+                nodeWorkspaceBuilds,
                 packages,
                 path,
                 workspaceRoot,

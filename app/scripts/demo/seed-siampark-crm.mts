@@ -439,7 +439,11 @@ const program = (reset: boolean) =>
 
 const pgLive = PgClient.layerConfig({ url: Config.Redacted('DATABASE_ADMIN_URL') });
 
-const command = Command.make('seed-siampark-crm', { reset: Flag.Boolean('reset') }, ({ reset }) => program(reset));
+const command = Command.make(
+  'seed-siampark-crm',
+  { reset: Flag.Boolean('reset').pipe(Flag.withDefault(false)) },
+  ({ reset }) => program(reset),
+);
 NodeRuntime.runMain(
   Command.run(command, { version: '1.0.0' }).pipe(
     Effect.provide(pgLive),

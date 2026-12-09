@@ -1,4 +1,5 @@
 import { NodeRuntime, NodeServices } from '@effect/platform-node';
+import { rentalDemoBrandProfiles, rentalDemoCompany } from '@app/core-runtime/demo-company-profiles';
 import { PgClient } from '@effect/sql-pg';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
 import { Command, Flag } from 'effect/cli';
@@ -177,6 +178,27 @@ const buildDemoState = Effect.fn('Workforce.buildDemoState')(function* buildDemo
   return { employees } satisfies WorkforceState;
 });
 
+const rentalEmployees = [
+  { department: 'Vedení', key: 'management', profile: rentalDemoBrandProfiles[0], role: 'SALES_HEAD' },
+  { department: 'Správa areálu', key: 'operations', profile: rentalDemoBrandProfiles[1], role: 'SUPPORT' },
+  { department: 'Finance', key: 'finance', profile: rentalDemoBrandProfiles[2], role: 'ACCOUNTANT' },
+  { department: 'Externí spolupráce', key: 'external', profile: rentalDemoBrandProfiles[3], role: 'SALES_REP' },
+] as const;
+
+const buildRentalState = Schema.decodeUnknownEffect(WorkforceStateSchema)({
+  employees: rentalEmployees.map(({ department, key, profile, role }) => ({
+    active: true,
+    createdAt: SEED_INSTANT,
+    department,
+    email: profile.email,
+    fullName: profile.displayName,
+    id: demoId('workforce.employee', `siampark-${key}`),
+    principalRef: { principalId: profile.principalId, tenantId: demoTenantId },
+    role,
+    updatedAt: SEED_INSTANT,
+  })),
+});
+
 const AdminDatabaseLive = Layer.effect(
   PgClient.PgClient,
   Effect.gen(function* adminClient() {
@@ -188,14 +210,17 @@ const AdminDatabaseLive = Layer.effect(
   }),
 ).pipe(Layer.provide(Reactivity.layer));
 
-const writeState = Effect.fn('Workforce.writeDemoState')(function* writeDemoState(state: WorkforceState) {
+const writeState = Effect.fn('Workforce.writeDemoState')(function* writeDemoState(
+  legalEntityId: string,
+  state: WorkforceState,
+) {
   const encoded = yield* Schema.encodeEffect(WorkforceStateSchema)(state);
   const db = yield* makeWithDefaults({ relations: workforceRelations });
   const now = yield* DateTime.now;
   yield* db
     .insert(workforceStates)
     .values({
-      legalEntityId: demoLegalEntityId,
+      legalEntityId,
       revision: 0,
       state: encoded,
       tenantId: demoTenantId,
@@ -206,17 +231,6 @@ const writeState = Effect.fn('Workforce.writeDemoState')(function* writeDemoStat
       target: [workforceStates.tenantId, workforceStates.legalEntityId],
     });
   yield* Console.log(`workforce demo state reset to revision 0 (${state.employees.length} employees)`);
-});
-
-const writeDemoState = (state: WorkforceState) =>
-  Layer.build(Layer.effectDiscard(writeState(state)).pipe(Layer.provide(AdminDatabaseLive))).pipe(Effect.scoped);
-
-// `--sales-demo` is passed by scripts/demo/reset-demo.mts. `--validate-only` encodes the state (schema check)
-// without touching the database.
-const validateDemoState = Effect.fn('Workforce.validateDemoState')(function* validateDemoState() {
-  const state = yield* buildDemoState();
-  yield* Schema.encodeEffect(WorkforceStateSchema)(state);
-  yield* Console.log(`workforce sales-demo state validated (${state.employees.length} employees); no data changed`);
 });
 
 const command = Command.make(
@@ -230,10 +244,20 @@ const command = Command.make(
       if (!salesDemo) {
         return yield* new ResetInputError({ reason: '--sales-demo is required' });
       }
+      const commercial = yield* buildDemoState();
+      const rental = yield* buildRentalState;
       if (validateOnly) {
-        return yield* validateDemoState();
+        yield* Schema.encodeEffect(WorkforceStateSchema)(commercial);
+        yield* Schema.encodeEffect(WorkforceStateSchema)(rental);
+        return yield* Console.log('Workforce demo fixtures validated; no data changed');
       }
-      return yield* buildDemoState().pipe(Effect.flatMap(writeDemoState));
+      return yield* Layer.build(
+        Layer.effectDiscard(
+          writeState(demoLegalEntityId, commercial).pipe(
+            Effect.andThen(writeState(rentalDemoCompany.legalEntityId, rental)),
+          ),
+        ).pipe(Layer.provide(AdminDatabaseLive)),
+      ).pipe(Effect.scoped);
     }),
 );
 

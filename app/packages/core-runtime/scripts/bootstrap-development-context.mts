@@ -71,6 +71,8 @@ import type { SpiceDbConfigValue } from '../src/permissions/config.ts';
 
 import { stageScopeOf } from '../src/install/stage-context-bootstrap.ts';
 
+import { deriveCoreSearchRepresentation } from '../src/search/evidence-codec.ts';
+import { coreSearchDocumentBodyText, coreSearchDocumentPayload } from '../src/search/persistence.ts';
 import {
   CoreSearchProjectionDocumentSchema,
   coreSearchReplacementFingerprint,
@@ -248,14 +250,6 @@ const loadInput = (fixturePath: string) =>
     }
     return input;
   });
-type SeedSearchDocumentPayload = {
-  -readonly [
-    Key in keyof Pick<
-      CoreSearchProjectionDocument,
-      'archived' | 'facets' | 'metadata' | 'subjectRef' | 'temporalFacets'
-    >
-  ]: CoreSearchProjectionDocument[Key];
-} & { readonly schemaVersion: '1' };
 const bootstrapSearchDocuments = Effect.fn('DevelopmentBootstrap.searchDocuments')(function* installSearchDocuments(
   transaction: CoreTransaction,
   documents: readonly CoreSearchProjectionDocument[],
@@ -293,25 +287,14 @@ const bootstrapSearchDocuments = Effect.fn('DevelopmentBootstrap.searchDocuments
         inArray(searchIndexEntries.sourceResourceType, searchResourceTypes),
       ),
     );
-  for (const document of documents) {
-    const facetsJson: SeedSearchDocumentPayload = {
-      archived: document.archived,
-      facets: document.facets,
-      metadata: document.metadata,
-      schemaVersion: '1',
-    };
-    if (document.subjectRef !== undefined) {
-      facetsJson.subjectRef = document.subjectRef;
-    }
-    if (document.temporalFacets !== undefined) {
-      facetsJson.temporalFacets = document.temporalFacets;
-    }
+  for (const fixture of documents) {
+    const document = { ...fixture, projectionVersion: String(version) };
+    const bodyText = yield* Effect.fromResult(coreSearchDocumentBodyText(document));
     const values = {
-      bodyText: [document.title, ...document.searchableText]
-        .map((value) => value.normalize('NFKC').toLocaleLowerCase('und'))
-        .join('\n'),
+      ...deriveCoreSearchRepresentation(document),
+      bodyText,
       deleted: false,
-      facetsJson,
+      facetsJson: coreSearchDocumentPayload(document),
       legalEntityId: document.selectedLegalEntityId ?? null,
       projectionVersion: version,
       sourceModuleKey: document.ref.moduleId,

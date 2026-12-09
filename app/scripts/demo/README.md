@@ -5,75 +5,123 @@ Local only. Nothing here deploys. Run everything from `app/`.
 ## Start / stop
 
 ```sh
-./scripts/demo/up.sh                 # cold start or restart (idempotent)
-./scripts/demo/down.sh               # stop the servers; containers keep running
-./scripts/demo/down.sh --containers  # also stop the containers
+mise run demo:up                     # cold start or restart
+mise run demo:verify                 # check the live composition, tenant installation, and baseline records
+mise run demo:down                   # stop the servers; containers keep running
+mise run demo:down -- --containers    # also stop the containers
 ```
 
-`up.sh` runs these steps in order and stops at the first failure:
+Install the pinned dependencies with `mise run deps` and start your Docker engine. The scripts use your
+current Docker context, or `DOCKER_CONTEXT` / `DOCKER_HOST` if you set one. Use a local Docker engine:
+Postgres and SpiceDB must be reachable over loopback.
 
-1. Creates `app/.env` from `.env.example` when it is missing. Both database URLs point at the
-   isolated `siampark_demo` database, with a random auth secret and no Commerce portal realm.
-   Then it runs `pnpm env:local:ensure` and `pnpm spicedb:tls:local`.
-2. `docker --context orbstack compose -f docker-compose.yml -f scripts/demo/compose.demo.yml up -d --wait`.
-   This starts `ontos-demo-db` (Postgres 18) and `ontos-demo-spicedb` (in-memory) in a separate
-   project with its own `ontos_demo_postgres_data` volume.
-3. `pnpm db:migrate`, `pnpm local:initialize`, `pnpm demo:reset`, `pnpm demo:reset:sales`
-   (including the CRM and Nájempark operations owner seeds), `pnpm demo:seed:eshop`, and `pnpm db:verify`.
-   Early fixtures create identities and data, not Action execution grants.
-4. Native builds of the shell and each selected vertical, run only when an app has no build or its
-   sources (or `packages/`, or the lockfile) changed since its last build. At most two native builds run
-   concurrently (`DEMO_BUILD_JOBS`); the standalone storefront is built separately.
-5. Starts `modern serve` for the shell and each vertical. Then it starts the composition publisher
-   (`scripts/siampark/development-composition.mts`) and the outbox worker host
-   (`scripts/outbox-worker-host.generated.mts`).
-6. `node scripts/demo/reset-permissions.mts`: all four companies, 14 staff personas, role grants and the
-   agent/storefront API keys. The shared tenant is labelled **OntOS DEMO**; each company retains its own name.
-7. `pnpm demo:ai-profiles` records the AI A/B/C identities and display profiles through native Actions;
-   `setup-agent-operators.mts` records human oversight. Neither command grants agent access or creates consent.
-   A one-off repair of the reviewed human access is `node scripts/demo/local-repair.mts`.
-8. Unless `DEMO_RESET=0`, `pnpm demo:seed:rental --apply` against the running local shell, authenticated as
-   `management@najempark.demo`, fixed Nájempark company `…0021`. This uses public reads/Actions, not private DB writes.
-9. Restarts the ŠroubShop storefront on **http://localhost:3070** (`akros-storefront/scripts/demo-restart.sh`). Its
-   managed key is read server-side; Kavárna Doma has no customer storefront.
+`mise run demo:up` sets up the local database and services:
 
-The CRM and operations seeds are already wired through `scripts/demo/reset-demo.mts`; their standalone entrypoints
-are `pnpm demo:seed:crm` and `pnpm demo:seed:facility-operations`. Do not run full resets while other lanes are testing.
-On the shared sales-demo machine, only the orchestrator runs `up.sh`/`down.sh`; contributors commit first and use
-`rebuild-one.sh <app>` instead. Cold startup has been source-verified, not run against the live shared demo.
+1. Creates `app/.env` from `.env.example` if it is missing, with random auth secrets and database URLs
+   pointing at `siampark_demo`. It prepares local SpiceDB TLS and validates reset settings before
+   starting Docker or changing the database.
+2. Starts a separate Docker Compose project with Postgres, SpiceDB and two Mailpit instances. The
+   Postgres volume is `ontos_demo_postgres_data`; stopping the stack keeps the volume.
+3. Migrates the database, initializes the local account and Core context, and restores the Nájempark
+   baseline. Schema migrations use the admin login; Auth and scoped Core operations use the runtime login.
+4. Builds and starts the Shell and all verticals in the reference topology, then publishes their composition. API-only
+   verticals such as `commerce-customer-context` contribute their backend contract, not a frontend manifest.
+5. Seeds Sales fixtures against the running composition, verifies the database, and installs the published
+   modules in the Sales demo tenant. It starts the worker and e-mail dispatcher and configures portal access
+   for the standalone ŠroubShop storefront.
+6. Creates two additional local tenants, **Modrá dílna** and **Studio Papírovka**. Each has one company,
+   an owner, a task-only reader, and 24 example tasks. Missing tasks are added; existing tasks keep their edits.
+7. Adds the business and commerce fixtures after the storefront is ready, including the two
+   Nájempark buildings and eight units. If one of these fixtures fails, Mise exits nonzero and
+   leaves the servers running so you can inspect the failing owner.
+
+Sign in at <http://localhost:3020/cs>. Use `management@najempark.demo` for the rental demo,
+`obchod@demo.ontos` for Sales CRM, `operator@local-demo.example` to exercise the installed verticals across
+the Sales demo companies, or `owner@local-demo-dilna.example` and
+`reader@local-demo-studio.example` to explore a separate tenant. Both new tenants have `owner@` and
+`reader@` accounts. The default local demo password is `password1234`.
+
+The standalone storefront still uses the original ŠroubShop merchandise data. In the Shell, select
+Šroubárna Vysočina and open **Katalog** for the separate native commerce examples. These include six
+`LOCAL-*` SKUs, a Czech market and storefront registration, a 14-day term, and a wholesale price group.
+The commerce fixtures do not submit real payments, send verification mail, or run a Symmy sync.
+
+Commerce Order is installed, but this seed does not commit an order. The storefront's example orders
+belong to Merchandise. A native Commerce Order needs a buyer-approved cart, a quotation, and tax
+evidence. Availability computes a decision from a buyer context and current owner records; opening
+stock alone does not count as an Availability decision. Inventory has example stock positions, but the
+local worker has no physical-stock backend. The seed does not invent on-hand quantities.
+Assortment is installed, but the owner rejects ordinary rule creation because it cannot establish
+current authorization. The fixture run leaves its rules empty rather than bypassing that check.
+
+Order-customer conversion and agent operator assignment are separate operator commands. Startup does not
+change customer bindings or operator assignments through those commands.
+
+`mise run demo:up` does not replace existing database URLs. If your `.env` points to the regular `ontos` database,
+move it aside before starting the demo so Mise can create a demo-specific file. To check a demo
+`.env` without changing the database, run `mise exec -- pnpm demo:reset --validate-only`. It names the
+rejected setting without logging configured values.
+
+On the shared sales-demo machine, only the orchestrator runs `mise run demo:up` and `mise run demo:down`; contributors commit
+first and use `rebuild-one.sh <app>` instead. A module rebuild needs the served module list from a prior startup.
 
 Every step and server writes a log to `app/.scratch/demo-logs/<name>.log` (gitignored). PIDs go in
 `.scratch/demo-pids/` and build stamps in `.scratch/demo-build/`.
 
+### Test the running demo
+
+```sh
+mise run demo:test:install           # install the pinned Playwright Chromium once
+mise run demo:verify                 # check activation and the original demo records
+mise run demo:test                   # exercise the already-running stack
+mise run demo:test -- commerce.spec.ts  # run only the native commerce tests
+```
+
+The Playwright suite uses the local Shell, owner APIs, and ŠroubShop. It does not start alternate
+servers or supply mocked responses. The infrastructure tests check each reference owner's API
+readiness and declared frontend manifest. The business tests check seeded company and contact
+records, activity history, opportunities, the Nájempark property and operations views, task
+visibility by tenant and role, native Catalog and Pricing, the Czech market and storefront
+registration, the native cart draft, Communications template drafts, and guest storefront shipping.
+
+An optional test creates a **local** ŠroubShop order without payment, consumes one in-stock pack, and
+checks the confirmation in test Mailpit. Run it with
+`ONTOS_DEMO_ALLOW_STOREFRONT_ORDER=1 mise run demo:test -- storefront-order.spec.ts`.
+This is a Merchandise order, not a native Commerce Order. The native cart check stops before buyer
+approval. Communications template draft readback does not verify the Communications delivery worker.
+Passing readiness checks do not imply that the unseeded owner features described above are functional.
+Playwright keeps failed traces under `apps/shell-super-app/test-results/demo`; treat them as local
+artifacts because they can contain demo login requests.
+
 ### Options
 
-| Variable                | Default                                                                                                                                                                                                        | Effect                                                                                                                                                                                                           |
-| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `DEMO_VERTICALS`        | `party-registry property-portfolio property-leasing legal-agreements work-tasks finance-billing commerce-customer-context workforce tagging sales-pipeline merchandise sales-insights crm facility-operations` | Verticals to build, serve and compose. Takes vertical IDs from `topology/reference-topology.json`, separated by spaces or commas.                                                                                |
-| `DEMO_REBUILD=1`        | off                                                                                                                                                                                                            | Rebuilds every selected app.                                                                                                                                                                                     |
-| `DEMO_RESET=0`          | on                                                                                                                                                                                                             | Skips all data resets and rental/CRM/operations/e-shop seeds; re-applies demo account grants and AI profiles. Use the default reset after a fresh in-memory SpiceDB restart to restore baseline resource grants. |
-| `DEMO_COMPOSITION_PORT` | `3041`                                                                                                                                                                                                         | Composition publisher port.                                                                                                                                                                                      |
+| Variable                | Default                                             | Effect                                                                                                                                                                   |
+| ----------------------- | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `DEMO_VERTICALS`        | All verticals in `topology/reference-topology.json` | Override the vertical IDs to build, serve, and compose, separated by spaces or commas. Omit the override to run the full business and commerce fixture set.              |
+| `DEMO_REBUILD=1`        | off                                                 | Rebuilds every selected app.                                                                                                                                             |
+| `DEMO_RESET`            | `1`                                                 | Set to `0` to keep existing data and skip the extra fixtures. The launcher still reconciles grants, AI profiles, and the storefront markets needed for the stack to run. |
+| `DEMO_COMPOSITION_PORT` | `3041`                                              | Composition publisher port.                                                                                                                                              |
 
-Example: `DEMO_VERTICALS="party-registry work-tasks finance-billing commerce-customer-context workforce tagging" ./scripts/demo/up.sh`.
+Example: `DEMO_VERTICALS="party-registry work-tasks finance-billing commerce-customer-context workforce tagging" mise run demo:up`.
 The composition publisher reads the same list through `ONTOS_DEMO_VERTICALS`.
 
 ## Ports
 
-| Port            | Service                                                                                                     |
-| --------------- | ----------------------------------------------------------------------------------------------------------- |
-| 3020            | Shell: http://localhost:3020/cs                                                                             |
-| 3041            | Development composition (`/active`). Nájempark used 3031, but launchd still holds 3031 on this machine.     |
-| 4125 / 4126     | CRM / facility operations                                                                                   |
-| 4101            | commerce-customer-context (API only)                                                                        |
-| 4102            | party-registry                                                                                              |
-| 4117            | work-tasks                                                                                                  |
-| 4118            | finance-billing                                                                                             |
-| 4114–4116, 4119 | property-portfolio / property-leasing / legal-agreements (started by default), crm-activities (not started) |
-| 1025 / 8025     | Mailpit: SMTP (127.0.0.1 only) / web UI + API http://localhost:8025                                         |
-| 1026 / 8026     | Test Mailpit (test/QA recipients only): SMTP / web UI + API http://localhost:8026                           |
-| 3096            | E-mail dispatcher: read-only delivery receipts (127.0.0.1)                                                  |
-| 5433            | Postgres (`siampark_demo` database, admin `ontos_admin`)                                                    |
-| 50051 / 8443    | SpiceDB gRPC / HTTP (TLS)                                                                                   |
+| Port            | Service                                                                           |
+| --------------- | --------------------------------------------------------------------------------- |
+| 3020            | Shell: http://localhost:3020/cs                                                   |
+| 3041            | Development composition (`/active`).                                              |
+| 4125 / 4126     | CRM / facility operations                                                         |
+| 4101            | commerce-customer-context (API only)                                              |
+| 4102            | party-registry                                                                    |
+| 4117            | work-tasks                                                                        |
+| 4118            | finance-billing                                                                   |
+| 4114–4116, 4119 | Property Portfolio, Property Leasing, Legal Agreements, and CRM Activities        |
+| 1025 / 8025     | Mailpit: SMTP (127.0.0.1 only) / web UI + API http://localhost:8025               |
+| 1026 / 8026     | Test Mailpit (test/QA recipients only): SMTP / web UI + API http://localhost:8026 |
+| 3096            | E-mail dispatcher: read-only delivery receipts (127.0.0.1)                        |
+| 5433            | Postgres (`siampark_demo` database, admin `ontos_admin`)                          |
+| 50051 / 8443    | SpiceDB gRPC / HTTP (TLS)                                                         |
 
 ## Real e-mail (SMTP, Mailpit)
 
@@ -262,7 +310,7 @@ The company-specific personas below keep their restricted roles.
 (ADR-0030): who takes part in which company, and which declared capability each Role grants. It writes no
 SpiceDB relationship; `scripts/demo/reset-permissions.mts` hands the reviewed Roles, Assignments, memberships
 and workloads to `packages/core-runtime/scripts/bootstrap-development-context.mts`, which seeds them through
-the canonical Core path and lets the one Core writer project them. It runs at the end of `up.sh` and inside
+the canonical Core path and lets the one Core writer project them. It runs at the end of `mise run demo:up` and inside
 `pnpm demo:reset:sales` (after `workforce`). Re-run it alone at any time with
 `node --env-file=.env scripts/demo/reset-permissions.mts` (`--skip-bot` skips the API key). SpiceDB is
 in-memory, so re-run it after a container restart. A Role that names a capability the pinned release does not
@@ -437,7 +485,7 @@ caller `crm` and `subjectWorkloads: ['demo.crm.party-intake']`, with no human de
 marker or field groups. They contribute no human catalog entries or full-owner cells. The workload key
 belongs to producer module `demo.crm`; topology app ID `crm` is the caller, not a renamed workload
 namespace. No human Role or broad CRM/Party data grant belongs to this service. Nobody registers or keys it
-by hand: `up.sh` runs the platform's release step (`release-internal-workloads.mts`) right after the
+by hand: `mise run demo:up` runs the platform's release step (`release-internal-workloads.mts`) right after the
 permissions, which registers the workload once per company of the tenant, and module credential provisioning
 then issues, hands over on CRM's credential channel, rotates and retires each company's key beside CRM's
 module key (`MODULE_INTERNAL_WORKLOADS`). The bootstrap owner's
@@ -475,7 +523,7 @@ SpiceDB operator edges. MCP authority must remain bounded by actual roles, curre
 test needs an environment CI does not provision; prepare that environment first:
 
 - `scripts/integration/siampark-demo-http.test.mts` drives the running stack over HTTP at
-  `http://localhost:3020`. Start the stack with `./scripts/demo/up.sh` (or run `pnpm demo:reset` on a running
+  `http://localhost:3020`. Start the stack with `mise run demo:up` (or run `pnpm demo:reset` on a running
   stack) immediately before it: the test commits Nájempark changes and expects the reset golden fixture.
   Run it with `pnpm test:operator scripts/integration/siampark-demo-http.test.mts`.
   The old `agent-profile-replay.test.mts` is no longer shipped. The focused source tests are
@@ -687,7 +735,7 @@ directory. Deploying this code authorizes no apply.
   the supplied composition. Core no longer chooses a business module when the field is absent.
 
 - Authorization v2 retired the `provision-current-actions` command and the legacy scoped-role policy
-  (ADR-0030). The local `up.sh` seeds the reviewed demo policy through `reset-permissions.mts`; no blanket
+  (ADR-0030). The local `mise run demo:up` seeds the reviewed demo policy through `reset-permissions.mts`; no blanket
   `demo@test.com` Action grants are created.
 - The shell signs sessions into `__Secure-better-auth.session_token`, but the API-key Better Auth instance
   reads `better-auth.session_token` over plain http. Issuing an API key from a browser session on

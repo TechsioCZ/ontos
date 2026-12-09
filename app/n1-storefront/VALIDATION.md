@@ -800,7 +800,7 @@ governed gateway. Owner route bez assertion odpovídá400 `RecordsInvalidProblem
 což dokazuje pouze dostupnou routu. Nevznikla náhradní revision ani obejití gateway.
 Kanonický composition publisher není pouze read-only server: může inicializovat
 authority schema, drainovat práci a měnit authority; nebyl proto spuštěný jako
-pouhý diagnostický GET. `up.sh` rovněž zahrnuje migrace/seedy a přepis grantů.
+pouhý diagnostický GET. `mise run demo:up` rovněž zahrnuje migrace/seedy a přepis grantů.
 
 V lokální konfiguraci chybí `ONTOS_N1_STOREFRONT_API_KEY`,
 `ONTOS_STOREFRONT_TENANT_ID` a `ONTOS_STOREFRONT_LEGAL_ENTITY_ID`. Commerce Portal

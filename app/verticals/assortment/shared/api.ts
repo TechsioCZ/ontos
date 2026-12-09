@@ -52,6 +52,7 @@ export const assortmentFoundationApi = HttpApi.make('AssortmentApiFoundation').a
 export const assortmentApi = HttpApi.make('AssortmentApi')
   .addHttpApi(assortmentFoundationApi)
   .addHttpApi(OwnerActionApprovalApi)
+  .annotate(HttpApi.HeadersParseOptions, { onExcessProperty: 'ignore' })
   // <generated-governed-http-api-additions>
   .addHttpApi(ConfigurationApi)
   .addHttpApi(CreateApplicabilityBindingActionApi)

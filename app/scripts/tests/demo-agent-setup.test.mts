@@ -593,7 +593,7 @@ it('the active setup chain imports no retired materializer and writes no authori
       expect({ file, found: text.includes(retired), retired }).toEqual({ file, found: false, retired });
     }
   }
-  const up = readFileSync(new URL('../demo/up.sh', import.meta.url), 'utf-8');
+  const up = readFileSync(new URL('../demo/local-stack.mts', import.meta.url), 'utf-8');
   expect(up).not.toContain('company-membership-hygiene.mts');
 });
 

@@ -1,5 +1,5 @@
 import { NodeServices } from '@effect/platform-node';
-import { ConfigProvider, DateTime, Effect, Fiber, FileSystem, Layer, Option, Schema } from 'effect';
+import { ConfigProvider, DateTime, Effect, Fiber, FileSystem, Layer, Option, Ref, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 import { HttpClient, HttpClientResponse, HttpEffect } from 'effect/http';
@@ -626,11 +626,14 @@ it.effect('serves the restored /active authority to the durable job that a nativ
     expect(fixture.admission()).toBe('closed');
     expect(fixture.phase()).toBe('active');
     expect(fixture.events).toContain(DURABLE_BLOCKED);
+    const publishedByThisProcess = yield* Ref.make(false);
     const handler = HttpEffect.toWebHandlerWith<never, HttpServerRequest.HttpServerRequest>(yield* Effect.context())(
-      developmentCompositionApplication(restarted.load),
+      developmentCompositionApplication(restarted.load, Ref.get(publishedByThisProcess)),
     );
     const response = yield* Effect.promise(() => handler(new Request('http://127.0.0.1/active')));
     expect(response.status).toBe(200);
+    const beforePublication = yield* Effect.promise(() => handler(new Request('http://127.0.0.1/ready')));
+    expect(beforePublication.status).toBe(503);
     expect(yield* Effect.promise(() => response.text())).toBe(
       yield* encodeActiveApplicationCompositionSnapshot(snapshot),
     );
@@ -640,6 +643,23 @@ it.effect('serves the restored /active authority to the durable job that a nativ
     expect(fixture.phase()).toBe('migrated');
     expect(Option.isNone(yield* restarted.load)).toBe(true);
   }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect('opens launcher readiness only after publication and with an approved pointer', () =>
+  Effect.gen(function* launcherReadinessFollowsPublication() {
+    const pointer = yield* Ref.make(Option.none<string>());
+    const publishedByThisProcess = yield* Ref.make(false);
+    const handler = HttpEffect.toWebHandlerWith<never, HttpServerRequest.HttpServerRequest>(yield* Effect.context())(
+      developmentCompositionApplication(Ref.get(pointer), Ref.get(publishedByThisProcess)),
+    );
+    const readiness = Effect.promise(() => handler(new Request('http://127.0.0.1/ready')));
+    yield* Ref.set(pointer, Option.some('approved composition'));
+    expect((yield* readiness).status).toBe(503);
+    yield* Ref.set(publishedByThisProcess, true);
+    expect((yield* readiness).status).toBe(200);
+    yield* Ref.set(pointer, Option.none());
+    expect((yield* readiness).status).toBe(503);
+  }),
 );
 
 it.effect('keeps the committed bytes across a crash before renewal commits and rejects stale or forged authority', () =>

@@ -128,7 +128,7 @@ unchanged.
 
 ## Local testing
 
-1. Start the demo as usual (`app/scripts/demo/up.sh`, or `rebuild-one.sh akros-storefront`). The modules
+1. Start the demo as usual (`mise run demo:up` from `app/`, or `rebuild-one.sh akros-storefront`). The modules
    `commerce.market-catalog` and `commerce.storefront-registry` must be active, with the e-shop market seed applied
    (AKROS-CZ / -SK / -EU / -PL / -CZ-B2B).
 2. Open `http://localhost:3070/` → 308 to `/cs`. Then check:

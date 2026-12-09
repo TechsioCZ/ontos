@@ -51,7 +51,7 @@ const expectBlocked = (router: AnyRouter) =>
   Effect.gen(function* blockedDeparture() {
     const previous = router.state.location.href;
     yield* acted(() => {
-      void router.navigate({ to: '/cs' });
+      void router.navigate({ href: '/cs' });
     });
     yield* waitUntil(() => buttons(labels.discard).length === 1);
     expect(router.state.location.href).toBe(previous);
