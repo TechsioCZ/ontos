@@ -2,6 +2,9 @@ import { defineOntosMcpContribution } from '@app/core-runtime';
 
 export const storefrontRegistryMcpContribution = defineOntosMcpContribution({
   actions: {
+    // Introduced by main; an owner-to-owner or workload Action, never a general agent tool.
+    'register-storefront-client-binding': 'hidden',
+    // Introduced by main; an owner-to-owner or workload Action, never a general agent tool.
     'register-storefront-application': {
       title: {
         cs: 'Zaregistrovat aplikaci e-shopu',
@@ -14,6 +17,7 @@ export const storefrontRegistryMcpContribution = defineOntosMcpContribution({
         en: 'Revise a storefront application',
       },
     },
+    'revoke-storefront-client-binding': 'hidden',
   },
   approvals: false,
   description: {
@@ -26,12 +30,14 @@ export const storefrontRegistryMcpContribution = defineOntosMcpContribution({
     en: 'Storefront registry',
   },
   reads: {
+    // Introduced by main; an owner-to-owner or workload read, never a general agent tool.
     'current-storefront-application': {
       title: {
         cs: 'Aktuální definice aplikace e-shopu',
         en: 'Current storefront application',
       },
     },
+    'resolve-storefront-client-binding': 'hidden',
     'storefront-applications': {
       title: {
         cs: 'Registrované aplikace e-shopů',

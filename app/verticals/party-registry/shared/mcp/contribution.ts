@@ -117,6 +117,10 @@ export const partyRegistryMcpContribution = defineOntosMcpContribution({
   legalEntityWriteRelations: ['counterparty_manager'],
   page: '/contacts',
   reads: {
+    // Introduced by main; an owner-to-owner or workload read, never a general agent tool.
+    'contact-point-counterparty-link': OntosMcpHidden,
+    // Introduced by main; an owner-to-owner or workload read, never a general agent tool.
+    'contact-point-original-email': OntosMcpHidden,
     'ares-lookup': { title: { cs: 'Vyhledání firmy v ARES', en: 'Company lookup in ARES' } },
     // Owner-to-owner or enrolled source-workload integration read; never a general agent tool.
     'counterparty-migration-correlation': OntosMcpHidden,

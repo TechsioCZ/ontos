@@ -2,6 +2,19 @@ import { defineOntosMcpContribution, OntosMcpHidden } from '@app/core-runtime/mo
 
 export const commerceCustomerContextMcpContribution = defineOntosMcpContribution({
   actions: {
+    // Introduced by main; an owner-to-owner or workload Action, never a general agent tool.
+    'end-reconciliation-address-facts': OntosMcpHidden,
+    // Introduced by main; an owner-to-owner or workload Action, never a general agent tool.
+    'end-reconciliation-payment-term': OntosMcpHidden,
+    // Introduced by main; an owner-to-owner or workload Action, never a general agent tool.
+    'grant-retail-portal-permission': OntosMcpHidden,
+    // Introduced by main; an owner-to-owner or workload Action, never a general agent tool.
+    'record-address-book-reconciliation-decision': OntosMcpHidden,
+    // Introduced by main; an owner-to-owner or workload Action, never a general agent tool.
+    'relay-counterparty-invitation-communication': OntosMcpHidden,
+    // Introduced by main; an owner-to-owner or workload Action, never a general agent tool.
+    'retire-reconciliation-retail-bindings': OntosMcpHidden,
+    // Introduced by main; an owner-to-owner or workload Action, never a general agent tool.
     'add-saved-address': {
       title: {
         cs: 'Přidat uloženou adresu',
@@ -32,6 +45,7 @@ export const commerceCustomerContextMcpContribution = defineOntosMcpContribution
         en: 'Manage purchasing currency policies',
       },
     },
+    'revoke-retail-portal-permission': OntosMcpHidden,
     // Introduced by main #1392; hidden until its agent tool text is designed.
     'relay-portal-auth-communication-request': OntosMcpHidden,
     // Owner-to-owner or enrolled source-workload integration action; never a general agent tool.
@@ -417,6 +431,33 @@ export const commerceCustomerContextMcpContribution = defineOntosMcpContribution
     en: 'Commerce customer context',
   },
   reads: {
+    // Introduced by main; an owner-to-owner or workload read, never a general agent tool.
+    'counterparty-invitation-assessment': OntosMcpHidden,
+    // Introduced by main; an owner-to-owner or workload read, never a general agent tool.
+    'counterparty-invitation-history-visibility': OntosMcpHidden,
+    // Introduced by main; an owner-to-owner or workload read, never a general agent tool.
+    'counterparty-invitation-release': OntosMcpHidden,
+    // Introduced by main; an owner-to-owner or workload read, never a general agent tool.
+    'customer-change-commit': OntosMcpHidden,
+    // Introduced by main; an owner-to-owner or workload read, never a general agent tool.
+    'customer-purchasing-context': OntosMcpHidden,
+    // Introduced by main; an owner-to-owner or workload read, never a general agent tool.
+    'portal-access-subjects': OntosMcpHidden,
+    // Introduced by main; an owner-to-owner or workload read, never a general agent tool.
+    'portal-auth-protected-release': OntosMcpHidden,
+    // Introduced by main; an owner-to-owner or workload read, never a general agent tool.
+    'portal-counterparty-subjects': OntosMcpHidden,
+    // Introduced by main; an owner-to-owner or workload read, never a general agent tool.
+    'privacy-retention-obligations': OntosMcpHidden,
+    // Introduced by main; an owner-to-owner or workload read, never a general agent tool.
+    'purchasing-context-resolution': OntosMcpHidden,
+    // Introduced by main; an owner-to-owner or workload read, never a general agent tool.
+    'retail-consent-binding': OntosMcpHidden,
+    // Introduced by main; an owner-to-owner or workload read, never a general agent tool.
+    'retail-portal-permission-states': OntosMcpHidden,
+    // Introduced by main; an owner-to-owner or workload read, never a general agent tool.
+    'source-profile-subject': OntosMcpHidden,
+    // Introduced by main; an owner-to-owner or workload read, never a general agent tool.
     'commerce-quantity-policy-current': {
       title: {
         cs: 'Aktuální pravidla množství v e-shopu',
@@ -490,6 +531,7 @@ export const commerceCustomerContextMcpContribution = defineOntosMcpContribution
         en: 'Customer archive',
       },
     },
+    'storefront-purchasing-context': OntosMcpHidden,
     // Owner-to-owner or enrolled source-workload integration read; never a general agent tool.
     'customer-group-definition-source': OntosMcpHidden,
     'customer-group-detail': {

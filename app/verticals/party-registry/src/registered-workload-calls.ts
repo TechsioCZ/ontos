@@ -34,7 +34,7 @@ export const partyRegistryRegisteredWorkloadCalls = [
     entrypointKey: privacyCoreApiSourceProcessingEligibility,
     jobKey: integrationSymmyExecuteSymmyJob,
     legalEntityScope: 'required',
-    schemaVersion: '1',
+    schemaVersion: '2',
     sourceWorkloadKey: 'party.registry.customer-export',
     workloadKey: privacyCoreSourceProcessingCheck,
   },
