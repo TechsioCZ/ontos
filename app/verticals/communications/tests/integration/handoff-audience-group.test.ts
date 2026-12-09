@@ -1,4 +1,4 @@
-import { Effect } from 'effect';
+import { DateTime, Effect } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { CommunicationRequestIdSchema } from '../../shared/communication-intake.ts';
@@ -14,7 +14,9 @@ import { privacyAllowed, privacyNotAllowed } from '../unit/support/privacy-fixtu
 import { binding, unusable } from '../unit/support/recipient-fixtures.ts';
 import { handoffDouble, communicationRequest } from '../support/intake-fixtures.ts';
 import { decided, intakeWorld } from '../support/intake-world.ts';
-import { kindOf, stepWith, stopsOf } from '../support/recovery-world.ts';
+import { attemptsOf, kindOf, stepWith, stopsOf } from '../support/recovery-world.ts';
+import { ingest, targetOf } from '../support/history-world.ts';
+import { step22Double } from '../support/step22-observation-double.ts';
 import { makeRuntimeDatabase, nativeServices } from '../support/persistence.fixture.ts';
 
 /**
@@ -24,6 +26,12 @@ import { makeRuntimeDatabase, nativeServices } from '../support/persistence.fixt
  * every type here is a labelled test registration; nothing proves a production type.
  */
 const GROUP_RULE = { approvalRuleKey: 'fixture.rule.indivisible', mode: 'INDIVISIBLE' } as const;
+const ACCOUNT_X = 'resend:account-x:production';
+const ACCOUNT_Y = 'resend:account-y:production';
+/** A provider that accepts through the named account, so the answer is the one the message was bound to. */
+const acceptedThrough = (providerKey: string) => (message: { readonly attemptId: string }) =>
+  Effect.succeed({ kind: 'ACCEPTED' as const, providerKey, providerRef: `fixture-ref-${message.attemptId}` });
+const OBSERVED_AT = DateTime.makeUnsafe(Date.UTC(2026, 10, 25, 12, 0));
 const HELD = { category: 'AUDIENCE_GROUP_INCOMPLETE', cause: 'AUDIENCE_GROUP_INCOMPLETE', proven: true } as const;
 
 /** Three single-recipient slots (a, b, c) in one required audience that is, or is not, indivisible. */
@@ -64,9 +72,11 @@ type World = Effect.Success<ReturnType<typeof setup>>;
 const decideAudience = Effect.fn('AudienceGroupTest.decide')(function* decideRoles(
   world: World,
   roles: readonly (readonly [string, string])[],
+  occurrenceId = 'fixture-occurrence-1',
 ) {
   const request = communicationRequest({
     bindings: roles.map(([role, id]) => binding(role, id)),
+    occurrenceId,
     tenantId: world.tenantId,
   });
   const result = decided(yield* world.runner.submit(world.tenantId, request));
@@ -207,6 +217,45 @@ describe('the last stoppable handoff judges an indivisible audience as a whole (
         expect((yield* stepWith(world, handoff, yield* intentOf(intents, 'secondary'))).kind).toBe('HANDED_OFF');
         expect((yield* stepWith(world, handoff, yield* intentOf(intents, 'third'))).kind).toBe('STOPPED');
         expect(handoff.calls).toHaveLength(2);
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live(
+    'a member of an indivisible group whose sibling endpoint was bounced through the bound account holds the group; another account is clear (AD-4, T2-6)',
+    () =>
+      Effect.gen(function* siblingBlockedThroughBoundAccount() {
+        const world = yield* setup(threeSlotType(true), ['a', 'b', 'c']);
+        // the whole audience was delivered through account X once, and then the endpoint of member b bounced for good
+        const earlier = yield* decideAudience(world, THREE, 'occurrence-1');
+        const earlierIntent = yield* intentOf(earlier.intents, 'secondary');
+        for (const slot of ['primary', 'secondary', 'third']) {
+          const sent = yield* stepWith(
+            world,
+            handoffDouble(acceptedThrough(ACCOUNT_X), ACCOUNT_X),
+            yield* intentOf(earlier.intents, slot),
+          );
+          expect(sent).toMatchObject({ kind: 'HANDED_OFF' });
+        }
+        const [attempt] = yield* attemptsOf(world, earlierIntent);
+        yield* ingest(
+          world,
+          step22Double.bounced(targetOf(world, earlierIntent, attempt?.attemptId ?? ''), {
+            key: 'bounce-b',
+            observedAt: OBSERVED_AT,
+            providerKey: ACCOUNT_X,
+          }),
+        );
+
+        const { intents } = yield* decideAudience(world, THREE, 'occurrence-2');
+        // bound to Y: the bounce of b through X is none of this account's, so the group is complete
+        const throughY = handoffDouble(acceptedThrough(ACCOUNT_Y), ACCOUNT_Y);
+        expect((yield* stepWith(world, throughY, yield* intentOf(intents, 'third'))).kind).toBe('HANDED_OFF');
+        // bound to X: member a is itself clear, yet its sibling b is blocked through X, so a does not leave
+        const throughX = handoffDouble(acceptedThrough(ACCOUNT_X), ACCOUNT_X);
+        const held = yield* intentOf(intents, 'primary');
+        expect(yield* stepWith(world, throughX, held)).toMatchObject({ kind: 'STOPPED', reasons: [HELD] });
+        expect(throughX.calls).toHaveLength(0);
+        expect(yield* stopsOf(world, held)).toHaveLength(1);
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 });
