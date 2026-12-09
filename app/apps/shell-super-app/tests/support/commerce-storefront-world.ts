@@ -1396,6 +1396,8 @@ export const makeWorld = Effect.fn(function* makeWorld(
     shellOutage,
     siblingCompany,
     signed,
+    /** The approved Application Composition the world runs in, for a suite that asks an owner in process. */
+    snapshot,
     sql,
     storefront,
     storefrontCall,

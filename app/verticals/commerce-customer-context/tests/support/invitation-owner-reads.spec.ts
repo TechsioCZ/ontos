@@ -6,6 +6,7 @@ import {
   makeActiveApplicationCompositionService,
   ReadRuntime,
 } from '@app/core-runtime';
+import type { ActiveApplicationCompositionSnapshot } from '@app/core-runtime';
 import { CoreDatabase, testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
 import { CounterpartyInvitationAssessmentResponseSchema } from '@app/counterparty-invitation-contracts/counterparty-invitation-assessment';
 import type { CounterpartyInvitationAssessmentRequest } from '@app/counterparty-invitation-contracts/counterparty-invitation-assessment';
@@ -79,20 +80,28 @@ const transportOf = (correlationId: string) => ({ correlationId, targetModuleKey
 const connect = (url: string) =>
   Layer.build(PgClient.layer({ url: Redacted.make(url) }).pipe(Layer.provideMerge(Reactivity.layer)));
 
+/** Where a composed deployment other than the owner world's own answers: its approved composition and its database. */
+export interface InvitationOwnerDeployment {
+  /** The runtime login of the deployment's database; absent, the process environment names it. */
+  readonly runtimeConnectionString?: string | undefined;
+  /** The composition the deployment runs; absent, the owner world's own (Customer Context with Party Registry). */
+  readonly snapshot?: ActiveApplicationCompositionSnapshot | undefined;
+}
+
 export const attachInvitationOwnerReads = Effect.fn('InvitationOwnerReads.attach')(function* attach(
   attachment: InvitationOwnerAttachment,
+  deployment: InvitationOwnerDeployment = {},
 ) {
   // the revision the deployed owner runs in: it composes Party Registry too (Create and Resend ask it)
-  const snapshot = yield* makeEnrollmentApplicationCompositionSnapshot(ultramodernApiMarker.buildMarker, [
-    'party-registry',
-  ]);
+  const snapshot =
+    deployment.snapshot ??
+    (yield* makeEnrollmentApplicationCompositionSnapshot(ultramodernApiMarker.buildMarker, ['party-registry']));
   if (snapshot.composition.revision !== attachment.revision) {
     return yield* Effect.die('This process composes another application revision than the invitation owner');
   }
-  const connections = yield* loadDatabaseConnectionPair();
-  const runtimeExecutor = yield* testCoreDatabase.pipe(
-    Effect.provide(yield* connect(connections.runtime.connectionString)),
-  );
+  const runtimeConnectionString =
+    deployment.runtimeConnectionString ?? (yield* loadDatabaseConnectionPair()).runtime.connectionString;
+  const runtimeExecutor = yield* testCoreDatabase.pipe(Effect.provide(yield* connect(runtimeConnectionString)));
 
   const addresses = new Map<string, string>(attachment.addresses);
   const facts: Facts = { companyName: 'APPROVED', composed: true, sealKey: 'ORIGINAL' };
