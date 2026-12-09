@@ -43,7 +43,7 @@ Run output of the rework: [run output of 7 December 2026](run-output/2026-12-07.
 new delivery [run output of 8 December 2026](run-output/2026-12-08-invitations.md), for the 7-day invitation
 lifetime [run output of 8 December 2026](run-output/2026-12-08-invitation-lifetime.md), and for invitation acceptance
 [run output of 8 December 2026](run-output/2026-12-08-invitation-acceptance.md); every storefront composed suite on
-the merged branch: [final run of 8 December 2026](run-output/2026-12-08-final.md). The dated sections and matrix
+the merged branch: [final run of 8 December 2026](run-output/2026-12-08-final.md), and after the delivery state and invitation chain lanes and their review fixes, [final run of 9 December 2026](run-output/2026-12-09-final.md). The dated sections and matrix
 cells below describe the tree they name.
 
 ### Own marketing Consent, 8 December 2026
