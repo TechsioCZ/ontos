@@ -13,11 +13,13 @@ describe('The retention handoff of sealed invitation proof material (AD-12)', ()
       category: 'SEALED_INVITATION_PROOF_MATERIAL',
       handedTo: 'PRIVACY_OWNER',
       owner: 'commerce.customer-context',
-      state: 'OPEN',
+      statusAuthority: 'PRIVACY_EXTERNAL_OBLIGATION_LEDGER',
     });
     // every input is still pending: nothing is defaulted, so no period, purpose or disposition owner is chosen here
     expect(SEALED_PROOF_RETENTION_OBLIGATION.pendingInputs).toStrictEqual(SEALED_PROOF_RETENTION_PENDING_INPUTS);
     expect(Object.keys(SEALED_PROOF_RETENTION_OBLIGATION)).not.toContain('retentionPeriod');
+    // it states no status of its own: the ledger owns it
+    expect(Object.keys(SEALED_PROOF_RETENTION_OBLIGATION)).not.toContain('state');
   });
 
   it('allows no automatic destruction, even of material that can no longer be released', () => {
