@@ -32,6 +32,7 @@ const calls = discoveryQueryCalls(entrypoints[1]);
 
 const tenantId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const legalEntityId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+const storefrontApplicationId = '00000000-0000-4000-8000-000000000000';
 const trustedStorefrontId = 'kitchen-shop';
 const scope = {
   authMethod: 'api_key' as const,
@@ -74,6 +75,7 @@ const guest = Schema.decodeUnknownSync(GuestStorefrontDiscoveryContextSchema)({
       marketDefinitionRevisionId: legalEntityId,
       registryOwnerRevision: '1',
     },
+    storefrontApplicationId,
     tuple,
   },
   nextApplicabilityBoundary: DateTime.formatIso(at(2000)),

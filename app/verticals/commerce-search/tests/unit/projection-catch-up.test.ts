@@ -83,6 +83,7 @@ import { discoveryQueryCalls } from '../../src/requirements/query-calls.ts';
 const uuid = (prefix: string, number: number) =>
   `${prefix}-${prefix.slice(0, 4)}-4${prefix.slice(0, 3)}-8${prefix.slice(0, 3)}-${String(number).padStart(12, '0')}`;
 const tenantId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const storefrontApplicationId = '00000000-0000-4000-8000-000000000000';
 const legalEntityId = 'ffffffff-ffff-4fff-8fff-ffffffffffff';
 const basis = {
   incarnation: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
@@ -853,6 +854,7 @@ const makeStorefront = (world: World, lane: LaneHolder) =>
           marketDefinitionRevisionId: laneId,
           registryOwnerRevision: '1',
         },
+        storefrontApplicationId,
         tuple,
       },
       nextApplicabilityBoundary: DateTime.formatIso(until),

@@ -1,6 +1,7 @@
 import { paymentTermCatalogRegistration } from '../../vertical.registration.ts';
 import { describe, expect, it } from 'effect-rstest';
-import { Effect, Predicate, Schema } from 'effect';
+import { Effect, Layer, Predicate, Schema } from 'effect';
+import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import { makeActionTestHarness } from '@app/core-runtime/testing/actions';
 import { CurrentPaymentTermsRequestSchema } from '@app/payment-term-catalog-contracts/current-payment-terms';
 import {
@@ -30,6 +31,10 @@ import { OutboxPayloadSchema as CorrectedOutboxPayloadSchema } from '../../share
 import { OutboxPayloadSchema as ReconciledOutboxPayloadSchema } from '../../shared/outbox/payment-term-catalog-payment-term-reference-reconciled-v1.ts';
 import { OutboxPayloadSchema as RetiredOutboxPayloadSchema } from '../../shared/outbox/payment-term-catalog-payment-term-retired-v1.ts';
 
+/** The denial path never reaches the owner service factory's staff writers, so no staff entry is written. */
+const actionContractStaffWriters = Layer.succeed(CoreSearchStaffWriters, {
+  forTransaction: () => Effect.die('Payment Term action-contract test writes no staff entry'),
+});
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const paymentTermRef = (resourceId: string): PaymentTermRef => ({
   moduleId: 'payment.term-catalog',
@@ -265,6 +270,6 @@ describe('Payment Term mutation contracts', () => {
         expect(harness.snapshot().transactionCount).toBe(0);
         expect(harness.snapshot().stages.includes('handler_executed')).toBe(false);
       }
-    }),
+    }).pipe(Effect.provide(actionContractStaffWriters)),
   );
 });

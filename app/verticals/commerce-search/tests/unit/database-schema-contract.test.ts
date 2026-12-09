@@ -33,6 +33,7 @@ import {
   COMMERCE_SEARCH_ROUTINE_SQL,
   PROMOTE_LANE_REPLACEMENT_SQL,
   RECOVER_SELLER_SQL,
+  RUNNER_WIRING_ROUTINE_SQL,
   SEAL_LANE_TRANSITION_SQL,
   SELLER_CONFIGURATION_FENCE_SQL,
 } from '../../src/projection/run/routines.sql.ts';
@@ -338,20 +339,37 @@ describe('Commerce Search database contract', () => {
     const granting = statements.filter((statement) => /\b(?:GRANT|DEFAULT PRIVILEGES)\b/iu.test(statement));
     const routineGrants = new Set(granting.filter((statement) => /^GRANT EXECUTE ON FUNCTION /iu.test(statement)));
     const expectedRoutines = [
+      'acknowledge_requests(uuid, uuid, text, uuid[])',
       'claim_runner_lease(uuid, uuid, text, integer)',
       'claim_slice_run(uuid, uuid, uuid, uuid, uuid, bigint, text, integer)',
       'configuration_lane_inventory(uuid)',
+      'enqueue_request(uuid, uuid, uuid, jsonb)',
       'finish_run(uuid, uuid, uuid, text, text)',
       'next_slice_version(uuid, uuid, uuid)',
+      'note_runner_wake(uuid, uuid)',
       'promote_configuration_lane(uuid, uuid, jsonb)',
       'promote_lane(uuid, uuid, uuid, jsonb, integer, text)',
+      'read_claim_status(uuid, uuid, uuid, uuid)',
+      'read_lane_slice(uuid, uuid, uuid)',
+      'read_pending_slices(uuid, uuid)',
+      'read_reconcile_lanes(uuid, uuid)',
+      'read_reconcile_schedule(uuid, uuid, text)',
+      'read_requests(uuid, uuid, text)',
+      'read_run_pages(uuid, uuid, uuid)',
+      'read_run_record(uuid, uuid, uuid)',
+      'read_slices(uuid, uuid)',
       'record_run_page(uuid, uuid, uuid, integer, jsonb, text, integer, text)',
       'recover_seller(uuid, uuid, text, uuid)',
+      'release_runner_lease(uuid, uuid, text)',
       'request_configuration_lane(uuid, uuid, uuid, text, jsonb)',
       'request_lane(uuid, uuid, uuid, uuid, text, jsonb)',
+      'request_lane_rebuild(uuid, uuid, text, uuid, text)',
       'retire_slice(uuid, uuid, uuid)',
+      'rotate_requests(uuid, uuid, text, uuid[])',
       'seal_lane(uuid, uuid, uuid, jsonb, uuid, text, text, text, text, timestamptz, timestamptz, text, text, bigint, jsonb, bigint, bigint, timestamptz)',
       'upsert_slice_plan(uuid, uuid, uuid, text, text, text, jsonb)',
+      'write_reconcile_pass(uuid, uuid, text, jsonb, bigint, bigint)',
+      'write_run_record(uuid, uuid, text, uuid, text, jsonb, jsonb)',
     ].map((signature) => `GRANT EXECUTE ON FUNCTION commerce_search.commerce_search_${signature} TO ontos_runtime;`);
     for (const signature of [oldPromoteSignature, oldSealSignature]) {
       const grant = `GRANT EXECUTE ON FUNCTION ${signature} TO ontos_runtime;`;
@@ -430,10 +448,10 @@ describe('Commerce Search database contract', () => {
     expect(configurationSnapshot.ddl).toEqual(predecessor.ddl);
   });
 
-  it('installs the lane Core basis as the sole final migration after configuration', () => {
+  it('installs the lane Core basis once after configuration', () => {
     const folders = migrationFolders();
-    const [configuration, folder] = folders.slice(-2);
-    expect(folders).toHaveLength(6);
+    const [configuration, folder] = folders.slice(-3, -1);
+    expect(folders).toHaveLength(7);
     expect(configuration).toBe('20261205000649_configuration_lane_routines');
     expect(folder).toMatch(/_lane_core_basis$/u);
     const finalSnapshot = decodeSnapshot(snapshot(folder));
@@ -504,6 +522,31 @@ describe('Commerce Search database contract', () => {
     expect(ddl).toContain('ADD COLUMN "release_deadline" timestamp with time zone;');
     expect(ddl).toContain('"release_deadline" is null');
     expect(ddl).toContain('ADD CONSTRAINT "commerce_search_slice_lanes_serving_stamps_ck"');
+  });
+
+  it('installs the runner wiring routines and the reconcile pass column as the sole final migration', () => {
+    const folders = migrationFolders();
+    const [laneCoreBasis, folder] = folders.slice(-2);
+    expect(laneCoreBasis).toMatch(/_lane_core_basis$/u);
+    expect(folder).toMatch(/_runner_wiring$/u);
+    const installed = readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8');
+    expect(installed).toBe(
+      `ALTER TABLE "commerce_search"."projection_runners" ADD COLUMN "reconcile_pass" jsonb;\n--> statement-breakpoint\n${RUNNER_WIRING_ROUTINE_SQL}\n`,
+    );
+    const finalSnapshot = decodeSnapshot(snapshot(folder));
+    const predecessor = decodeSnapshot(snapshot(laneCoreBasis));
+    expect(finalSnapshot.prevIds).toEqual([predecessor.id]);
+    expect(finalSnapshot.ddl).toEqual(expect.arrayContaining([...predecessor.ddl]));
+    expect(finalSnapshot.ddl).toHaveLength(predecessor.ddl.length + 1);
+    expect(finalSnapshot.ddl).toContainEqual(
+      expect.objectContaining({
+        entityType: 'columns',
+        name: 'reconcile_pass',
+        notNull: false,
+        table: 'projection_runners',
+        type: 'jsonb',
+      }),
+    );
   });
 
   it('restricts the effective scoped routines and drops obsolete overloads', () => {
@@ -891,6 +934,7 @@ describe('Commerce Search projection schema', () => {
         'lease_expires_at:timestamp with time zone:true',
         'lease_owner:text:true',
         'next_reconcile_at:timestamp with time zone:false',
+        'reconcile_pass:jsonb:false',
         'recovery_epoch:bigint:true',
         'requested:jsonb:true',
         'selling_legal_entity_id:uuid:true',

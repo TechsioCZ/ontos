@@ -622,6 +622,7 @@ export const projectionRunners = commerceSearchSchema.table.withRLS(
     leaseExpiresAt: leaseExpiresAt(),
     leaseOwner: leaseOwner(),
     nextReconcileAt: instant('next_reconcile_at'),
+    reconcilePass: jsonb('reconcile_pass'),
     recoveryEpoch: bigint('recovery_epoch', { mode: 'bigint' }).default(0n).notNull(),
     requested: jsonb('requested')
       .default(sql`'[]'::jsonb`)

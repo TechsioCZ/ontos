@@ -789,7 +789,11 @@ const mountConfigurationHttp = Effect.fn('test.mountConfigurationHttp')(function
   });
   const database = scriptedPgClientLayer(
     Effect.succeed(
-      testSqlConnection((sql) => Effect.succeed(sql.startsWith('insert into') ? [{ jti: invocationId }] : [])),
+      testSqlConnection((sql) =>
+        Effect.succeed(
+          sql.includes('INSERT INTO "commerce_search"."gateway_assertion_redemptions"') ? [{ accepted: true }] : [],
+        ),
+      ),
     ),
   ).pipe(Layer.provide(Reactivity.layer));
   const infrastructure = Layer.mergeAll(
@@ -941,6 +945,7 @@ const pipelineTenant = pipelineId('a');
 const pipelineSeller = pipelineId('b');
 const pipelinePrincipal = pipelineId('c');
 const pipelineLane = pipelineId('d');
+const pipelineStorefrontApplication = pipelineId('0');
 const pipelineStorefront = 'shop-test';
 const pipelineLanguage = 'en';
 const pipelineBasisKey = `v1:${'a'.repeat(64)}`;
@@ -1015,6 +1020,7 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
         marketDefinitionRevisionId: pipelineLane,
         registryOwnerRevision: '1',
       },
+      storefrontApplicationId: pipelineStorefrontApplication,
       tuple: pipelineTuple,
     },
     nextApplicabilityBoundary: DateTime.formatIso(until),

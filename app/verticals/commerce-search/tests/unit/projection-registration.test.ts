@@ -91,7 +91,7 @@ const makeProfile = (language: string) =>
   )({
     analyzer: { kind: 'none' },
     exactTitle: true,
-    formatVersion: 1,
+    formatVersion: 2,
     language,
     metrics: [],
     roles: [{ key: 'title', typo: true, weightClass: 'A' }],

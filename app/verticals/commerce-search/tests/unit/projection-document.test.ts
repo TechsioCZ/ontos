@@ -3,6 +3,7 @@ import {
   GuestCoverageBuildResponseSchema,
 } from '@app/assortment-contracts/guest-discovery-coverage';
 import {
+  CATALOG_SEARCH_MAX_CHILD_FACTS,
   CatalogSearchAttributeDefinitionRefSchema,
   catalogSearchRefKey,
 } from '@app/catalog-selection-contracts/catalog-search-member';
@@ -838,7 +839,7 @@ it.effect('attests empty direct assignments and rejects evidence that exceeds th
     ).toBeUndefined();
 
     const revision = { assignments: 2, hierarchy: 3 };
-    const direct = Array.from({ length: 2451 }, (_, index) => ({
+    const direct = Array.from({ length: CATALOG_SEARCH_MAX_CHILD_FACTS + 1 }, (_, index) => ({
       categoryRef: {
         ...ref('product-category', '4'),
         resourceId: `44444444-4444-4444-8444-${String(index).padStart(12, '0')}`,
@@ -850,7 +851,7 @@ it.effect('attests empty direct assignments and rejects evidence that exceeds th
       categories: { ancestors: [], direct: direct.slice(0, count), revision },
       vector: { ...candidate.vector, classification: revision },
     });
-    const chunked = yield* Effect.fromNullishOr(yield* buildDiscoveryDocument({ ...input, row: row(51) }));
+    const chunked = yield* Effect.fromNullishOr(yield* buildDiscoveryDocument({ ...input, row: row(401) }));
     expect(
       chunked.metadata.flatMap((field) =>
         field.kind === 'strings' && field.key.startsWith('commerce.classification.v2.direct.')
@@ -859,10 +860,10 @@ it.effect('attests empty direct assignments and rejects evidence that exceeds th
       ),
     ).toEqual([50, 1]);
     expect(decodeDiscoveryDirectCategoryIds(chunked, 'assignments:2;hierarchy:3')).toEqual(
-      direct.slice(0, 51).map(({ categoryRef }) => categoryRef.resourceId),
+      direct.slice(0, 401).map(({ categoryRef }) => categoryRef.resourceId),
     );
     const overflow = yield* buildDiscoveryDocument({ ...input, row: row(direct.length) }).pipe(Effect.flip);
-    expect(overflow.reason).toBe('UNREPRESENTABLE');
+    expect(overflow.reason).toBe('INVALID_CATALOG_ROW');
   }),
 );
 

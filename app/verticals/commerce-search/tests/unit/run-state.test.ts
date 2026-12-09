@@ -237,7 +237,7 @@ describe('projection run state', () => {
         /ON CONFLICT \(tenant_id, selling_legal_entity_id\) DO NOTHING;\s+PERFORM 1 FROM commerce_search\.projection_runners runner\s+WHERE runner\.tenant_id = \$1 AND runner\.selling_legal_entity_id = \$2\s+FOR UPDATE OF runner;[\s\S]*RETURN QUERY\s+WITH claimed_at AS MATERIALIZED \(SELECT clock_timestamp\(\) AS instant\)/u,
       );
       expect(sqlFor('claimRunnerLease')).toMatch(
-        /lease_expires_at = c\.instant \+ \$4 \* interval '1 millisecond',\s+heartbeat_at = c\.instant[\s\S]*AND \(runner\.lease_owner = \$3 OR runner\.lease_expires_at <= c\.instant\)\s+RETURNING true/u,
+        /lease_expires_at = c\.instant \+ \$4 \* interval '1 millisecond',\s+heartbeat_at = c\.instant[\s\S]*AND \(runner\.lease_owner = \$3 OR \(runner\.lease_expires_at <= c\.instant AND \(\s+runner\.lease_expires_at <> '-infinity'::timestamptz OR runner\.lease_owner COLLATE "C" < \$3 COLLATE "C"\s+\)\)\)\s+RETURNING true/u,
       );
     }),
   );

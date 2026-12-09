@@ -675,7 +675,7 @@ it.live('withholds a fenced Core page between Core commit and the seller seal CA
     const structuredProfile = yield* Schema.decodeUnknownEffect(CoreSearchStructuredProfileSchema)({
       analyzer: { kind: 'none' },
       exactTitle: true,
-      formatVersion: 1,
+      formatVersion: 2,
       language: 'cs',
       metrics: [],
       roles: [{ key: 'title', typo: false, weightClass: 'A' }],

@@ -111,7 +111,7 @@ const makeProfile = (keys: readonly string[], language = 'cs') =>
   Schema.decodeUnknownSync(CoreSearchStructuredProfileSchema, { onExcessProperty: 'error' })({
     analyzer: { kind: 'none' },
     exactTitle: true,
-    formatVersion: 1,
+    formatVersion: 2,
     language,
     metrics: ['price'],
     roles: keys.map((key) => ({ key, typo: false, weightClass: 'A' })),

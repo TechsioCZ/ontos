@@ -6600,16 +6600,17 @@ it.live(
         const alias = 'GovernedGatewayAssertionRedemptionLive';
         const live = `GatewayAssertionRedemptionLive as ${alias}`;
         const single = `import { ${live} } from '${redemptionModule}';`;
-        const pair = (first: string, second: string) =>
-          `import {\n  ${first},\n  ${second},\n} from '${redemptionModule}';`;
-        const databaseFirst = pair(database, live);
+        const pgClient = 'gatewayAssertionRedemptionPgClient';
+        const triple = (first: string, second: string, third: string) =>
+          `import {\n  ${first},\n  ${second},\n  ${third},\n} from '${redemptionModule}';`;
+        const databaseFirst = triple(database, live, pgClient);
         const databaseFirstRoot = source.replace(single, databaseFirst);
         yield* writeRoot(databaseFirstRoot);
         const databaseLine = `${database},`;
         const invalidImports = [
           databaseFirst.replace(alias, 'OtherGatewayAssertionRedemptionLive'),
           databaseFirst.replace(database, `${database} as RedemptionDatabaseLive`),
-          databaseFirst.replace(databaseLine, `${databaseLine}\n  gatewayAssertionRedemptionPgClient,`),
+          databaseFirst.replace(`\n  ${pgClient},`, ''),
           databaseFirst.replace(databaseLine, `${databaseLine}\n  ${database},`),
           databaseFirst.replace(redemptionModule, './auth/other-redemption.ts'),
           `${databaseFirst}\n${single}`,
@@ -6637,7 +6638,7 @@ it.live(
         expect(entries.filter((entry) => entry.includes(redemptionModule))).toEqual([databaseFirst]);
         expect(stockLevelsRoot).toMatch(/stockLevelsReadApiLive/u);
 
-        const liveFirstRoot = stockLevelsRoot.replace(databaseFirst, pair(live, database));
+        const liveFirstRoot = stockLevelsRoot.replace(databaseFirst, triple(live, database, pgClient));
         yield* writeRoot(liveFirstRoot);
         yield* run(fixture, scaffoldCommand.moduleApi, redemptionTestModuleArgs(fixtureName.inventoryItems));
         expect(readRedemptionTestSupportEntries(yield* readRoot())).toEqual(

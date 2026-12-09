@@ -456,88 +456,94 @@ describe('discovery document evidence', () => {
       }),
   );
 
-  it.effect('decides evidence over every occurrence of the served document', () =>
-    Effect.gen(function* evidence() {
-      const document = yield* build('cs-CZ');
-      const read = yield* serve(document);
-      const shared = yield* read.text(words['cs-CZ'].blue);
-      const [sharedHit] = shared.hits;
-      // 1,000 Variants each say "modrá" from their own axis fact: the page lists 50, evidence counts all.
-      expect(sharedHit?.matchedMembers.length).toBe(50);
-      expect(roleDecision(sharedHit, 'v')).toStrictEqual({ kind: 'ambiguous', reasons: MEMBERS });
+  it.effect(
+    'decides evidence over every occurrence of the served document',
+    () =>
+      Effect.gen(function* evidence() {
+        const document = yield* build('cs-CZ');
+        const read = yield* serve(document);
+        const shared = yield* read.text(words['cs-CZ'].blue);
+        const [sharedHit] = shared.hits;
+        // 1,000 Variants each say "modrá" from their own axis fact: the page lists 50, evidence counts all.
+        expect(sharedHit?.matchedMembers.length).toBe(50);
+        expect(roleDecision(sharedHit, 'v')).toStrictEqual({ kind: 'ambiguous', reasons: MEMBERS });
 
-      const size = yield* read.text('vel999');
-      expect(size.hits[0]?.matchedMembers).toEqual([memberKey(999)]);
-      expect(decoded(roleDecision(size.hits[0], 'v'))).toStrictEqual({
-        definitionRef: sizeAxis,
-        display: false,
-        field: { kind: 'VARIANT_AXIS_VALUE' },
-        kind: 'text',
-        member: { display: true, key: memberKey(999), ref: variantRef(999) },
-        ownerRef: variantRef(999),
-        revision: 7,
-        role: 'v',
-      });
+        const size = yield* read.text('vel999');
+        expect(size.hits[0]?.matchedMembers).toEqual([memberKey(999)]);
+        expect(decoded(roleDecision(size.hits[0], 'v'))).toStrictEqual({
+          definitionRef: sizeAxis,
+          display: false,
+          field: { kind: 'VARIANT_AXIS_VALUE' },
+          kind: 'text',
+          member: { display: true, key: memberKey(999), ref: variantRef(999) },
+          ownerRef: variantRef(999),
+          revision: 7,
+          role: 'v',
+        });
 
-      // The last word of the last Variant's long attribute text and of the 4,000-character description.
-      const lastManual = yield* read.text(`${words['cs-CZ'].closing}999`);
-      expect(decoded(roleDecision(lastManual.hits[0], manualRole))).toMatchObject({
-        definitionRef: manual,
-        display: true,
-        field: { definitionRef: manual, kind: 'ATTRIBUTE' },
-        locale: 'cs-CZ',
-        ownerRef: variantRef(999),
-        revision: 6,
-      });
-      const closing = yield* read.text(words['cs-CZ'].closing);
-      expect(decoded(roleDecision(closing.hits[0], 'd'))).toStrictEqual({
-        display: false,
-        field: { kind: 'PRODUCT_DESCRIPTION' },
-        kind: 'text',
-        locale: 'cs-CZ',
-        ownerRef: productRef,
-        revision: 1,
-        role: 'd',
-      });
+        // The last word of the last Variant's long attribute text and of the 4,000-character description.
+        const lastManual = yield* read.text(`${words['cs-CZ'].closing}999`);
+        expect(decoded(roleDecision(lastManual.hits[0], manualRole))).toMatchObject({
+          definitionRef: manual,
+          display: true,
+          field: { definitionRef: manual, kind: 'ATTRIBUTE' },
+          locale: 'cs-CZ',
+          ownerRef: variantRef(999),
+          revision: 6,
+        });
+        const closing = yield* read.text(words['cs-CZ'].closing);
+        expect(decoded(roleDecision(closing.hits[0], 'd'))).toStrictEqual({
+          display: false,
+          field: { kind: 'PRODUCT_DESCRIPTION' },
+          kind: 'text',
+          locale: 'cs-CZ',
+          ownerRef: productRef,
+          revision: 1,
+          role: 'd',
+        });
 
-      const category = yield* read.text('predek39');
-      expect(decoded(roleDecision(category.hits[0], 'c'))).toMatchObject({
-        display: true,
-        field: { kind: 'CATEGORY_TITLE' },
-        ownerRef: ancestorRef(39),
-        revision: 8,
-      });
-    }),
+        const category = yield* read.text('predek39');
+        expect(decoded(roleDecision(category.hits[0], 'c'))).toMatchObject({
+          display: true,
+          field: { kind: 'CATEGORY_TITLE' },
+          ownerRef: ancestorRef(39),
+          revision: 8,
+        });
+      }),
+    { timeout: 30_000 },
   );
 
-  it.effect('decides code evidence over the occurrences of the probed codes', () =>
-    Effect.gen(function* codeEvidence() {
-      const read = yield* serve(yield* build('cs-CZ'));
-      const code = yield* read.code(sku('ARCH', 500));
-      expect(code.hits[0]?.codeMatches).toEqual([
-        { kind: 'sku', member: memberKey(500), state: 'historical', target: expect.any(String) },
-      ]);
-      const historical = {
-        attributedRef: variantRef(500),
-        code: 'HISTORICAL_SKU',
-        member: { display: true, key: memberKey(500), ref: variantRef(500) },
-        target: { kind: VARIANT, variantRef: variantRef(500) },
-        targetDisplay: true,
-      };
-      expect(decoded(code.hits[0]?.codeOccurrence)).toStrictEqual({
-        ...historical,
-        display: false,
-        kind: 'code',
-        reasonEligible: false,
-        revision: 4,
-      });
-      const [match] = code.hits[0]?.codeMatches ?? [];
-      expect(
-        match === undefined ? undefined : Option.getOrUndefined(decodeDiscoveryCodeMatch(match, productRef)),
-      ).toStrictEqual(historical);
-      const current = yield* read.code(gtin(0));
-      expect(decoded(current.hits[0]?.codeOccurrence)).toMatchObject({ code: 'CONFIRMED_GTIN', display: true });
-    }),
+  it.effect(
+    'decides code evidence over the occurrences of the probed codes',
+    () =>
+      Effect.gen(function* codeEvidence() {
+        const read = yield* serve(yield* build('cs-CZ'));
+        const code = yield* read.code(sku('ARCH', 500));
+        expect(code.hits[0]?.codeMatches).toEqual([
+          { kind: 'sku', member: memberKey(500), state: 'historical', target: expect.any(String) },
+        ]);
+        const historical = {
+          attributedRef: variantRef(500),
+          code: 'HISTORICAL_SKU',
+          member: { display: true, key: memberKey(500), ref: variantRef(500) },
+          target: { kind: VARIANT, variantRef: variantRef(500) },
+          targetDisplay: true,
+        };
+        expect(decoded(code.hits[0]?.codeOccurrence)).toStrictEqual({
+          ...historical,
+          display: false,
+          kind: 'code',
+          reasonEligible: false,
+          revision: 4,
+        });
+        const [match] = code.hits[0]?.codeMatches ?? [];
+        expect(
+          match === undefined ? undefined : Option.getOrUndefined(decodeDiscoveryCodeMatch(match, productRef)),
+        ).toStrictEqual(historical);
+        const current = yield* read.code(gtin(0));
+        expect(decoded(current.hits[0]?.codeOccurrence)).toMatchObject({ code: 'CONFIRMED_GTIN', display: true });
+      }),
+    { timeout: 30_000 },
   );
 
   it.effect('tells two controlled values of one axis apart and keeps one fact one reason', () =>

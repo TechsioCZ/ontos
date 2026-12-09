@@ -72,6 +72,7 @@ const tenantId = id('a');
 const legalEntityId = id('b');
 const principalId = id('c');
 const laneId = id('d');
+const storefrontApplicationId = id('0');
 const proposedLaneId = id('7');
 const proposedRevisionId = 'proposed-revision';
 const revisionSelector = { kind: 'revision', revisionId: proposedRevisionId } as const;
@@ -361,6 +362,7 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
         marketDefinitionRevisionId: laneId,
         registryOwnerRevision: '1',
       },
+      storefrontApplicationId,
       tuple,
     },
     nextApplicabilityBoundary: DateTime.formatIso(settings.expires === 'guest' ? releasedAt : until),

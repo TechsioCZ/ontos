@@ -50,6 +50,7 @@ import type { DiscoveryRetirementLane, DiscoveryRetirementPorts } from '../../sr
 
 const tenantId = 'ab111111-1111-4111-8111-111111111111';
 const seller = 'ab222222-2222-4222-8222-222222222222';
+const storefrontApplicationId = '00000000-0000-4000-8000-000000000000';
 const laneId = 'ab333333-3333-4333-8333-333333333333';
 const sealId = 'ab444444-4444-4444-8444-444444444444';
 const productRef = {
@@ -187,6 +188,7 @@ const reconcileFixture = Effect.fnUntraced(function* fixture(
                         marketDefinitionRevisionId: 'definition',
                         registryOwnerRevision: 'registry',
                       },
+                      storefrontApplicationId,
                       tuple: { ...slice, sellingLegalEntityId: seller, tenantId },
                     },
                     outcome: 'ELIGIBLE_PROJECTION_BASIS',
@@ -866,7 +868,7 @@ const retirementFixture = Effect.fnUntraced(function* fixture(
   )({
     analyzer: { kind: 'none' },
     exactTitle: true,
-    formatVersion: 1,
+    formatVersion: 2,
     language: basis.locale,
     metrics: [],
     roles: [{ key: 'title', typo: false, weightClass: 'A' }],
