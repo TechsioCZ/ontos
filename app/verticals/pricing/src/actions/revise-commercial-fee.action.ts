@@ -16,8 +16,8 @@ import {
   pricingCommercialFeeIdentityKeysEqual,
 } from '@app/pricing-contracts/domain/commercial-fee';
 import { priceDecimalValuesEqual } from '@app/pricing-contracts/domain/price-definition';
-import type { Crypto } from 'effect';
 import { DateTime, Effect, Match, Schema } from 'effect';
+import type { SecureRandom } from 'effect/crypto';
 
 import {
   ReviseCommercialFeePayloadSchema,
@@ -330,11 +330,10 @@ export const handleReviseCommercialFee = Effect.fn('ReviseCommercialFeeAction.ha
   },
 );
 
-const reviseCommercialFeeServicesForScope: ActionServiceFactory<ReviseCommercialFeeActionServices, Crypto.Crypto> = (
-  transaction,
-  scope,
-  compositionRevision,
-) => {
+const reviseCommercialFeeServicesForScope: ActionServiceFactory<
+  ReviseCommercialFeeActionServices,
+  SecureRandom.SecureRandom
+> = (transaction, scope, compositionRevision) => {
   const { legalEntityId } = scope;
   if (legalEntityId === undefined) {
     return Effect.fail(
@@ -384,7 +383,7 @@ const prepareReviseCommercialFeeServices = Effect.fn('ReviseCommercialFeeAction.
       payload.intent === 'RETIRE_CURRENT' ? [] : [payload.catalogTargetEvidence],
       context,
     );
-    const factory: ActionServiceFactory<ReviseCommercialFeeActionServices, Crypto.Crypto> = (
+    const factory: ActionServiceFactory<ReviseCommercialFeeActionServices, SecureRandom.SecureRandom> = (
       transaction,
       scope,
       revision,

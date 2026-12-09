@@ -131,11 +131,8 @@ export const planEquivalentMigrations = Effect.fn('MigrationConvergence.planEqui
   return {
     history,
     lineage,
-    migrations: migrations
-      .filter((migration) => !excluded.has(migration.name))
-      .map((migration) => ({
-        ...migration,
-        sql: [...migration.sql],
-      })),
+    migrations: migrations.flatMap((migration) =>
+      excluded.has(migration.name) ? [] : [{ ...migration, sql: [...migration.sql] }],
+    ),
   } satisfies MigrationEquivalencePlan;
 });

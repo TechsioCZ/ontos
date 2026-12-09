@@ -72,8 +72,11 @@ const resolveOrder = async (orderId: string) => {
     method: "POST",
     signal: AbortSignal.timeout(10_000),
   });
+  if (!response.ok) {
+    throw new Error("Repeat order was not resolved");
+  }
   const resolution = parseReorderResolution(await response.json());
-  if (!response.ok || !resolution) {
+  if (!resolution) {
     throw new Error("Repeat order was not resolved");
   }
   return resolution;

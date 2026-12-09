@@ -1,5 +1,3 @@
-import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import { defineConfig, presetUltramodernWorkspace } from '@modern-js/ultramodern-app-tools';
 import { bffPlugin } from '@modern-js/plugin-bff-build-extensions';
 import { i18nPlugin } from '@modern-js/plugin-i18n';
@@ -10,9 +8,9 @@ import { ultramodernLocalisedUrls } from './src/routes/ultramodern-route-metadat
 
 const appId = 'sales-insights';
 
-const workContractDigest = createHash('sha256')
-  .update(readFileSync(new URL('../work-tasks/shared/apis/records.ts', import.meta.url)))
-  .digest('hex');
+// Cross-vertical clients are compiled into this remote. Rspack hashes the producer's wire contract as a build
+// dependency, so persisted bundles are invalidated when it changes (notably work.referenceDate).
+const workContractPath = new URL('../work-tasks/shared/apis/records.ts', import.meta.url).pathname;
 
 export default defineConfig(
   presetUltramodernWorkspace(
@@ -31,7 +29,7 @@ export default defineConfig(
         runtimeFramework: 'effect',
       },
       performance: {
-        buildCache: { cacheDigest: [appId, 'web', workContractDigest] },
+        buildCache: { buildDependencies: [workContractPath], cacheDigest: [appId, 'web'] },
       },
       plugins: [
         tanstackRouterPlugin(),

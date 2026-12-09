@@ -11,6 +11,7 @@ import {
 import type { Tag } from '@app/tagging/contracts/records';
 import { TagCell } from '@app/tagging/components/tag-controls';
 import { useModernI18n } from '@modern-js/plugin-i18n/runtime';
+import type { I18nInstance } from '@modern-js/plugin-i18n/runtime';
 import { Button } from '@techsio/ui-kit/atoms/button';
 import type { ColumnDef, DataTableTranslations } from '@techsio/ui-kit/organisms/data-table';
 import { DateTime } from 'effect';
@@ -24,7 +25,8 @@ import type { CustomerOption, EmployeeOption } from './pipeline-references.ts';
 
 const K = 'sales-pipeline.pages.records';
 
-type Translate = ReturnType<typeof useModernI18n>['t'];
+// The hook's default instance; the bare generic would widen `t` to the wrapper union and lose the options overload.
+type Translate = ReturnType<typeof useModernI18n<I18nInstance>>['t'];
 
 /** Lookups the table needs to turn ids into names and tags. */
 export interface PipelineLookups {

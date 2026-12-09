@@ -5,6 +5,7 @@ import {
 } from '@app/core-runtime/access/approvals/owner-http';
 import { OwnerActionApprovals, makeOwnerActionApprovalsLive } from '@app/core-runtime/access/approvals/owner-runtime';
 import { ModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-call-route';
+import { redactingRuntimeLoggers } from '@app/core-runtime/observability/runtime-loggers';
 import { ActiveApplicationCompositionConfigLive } from '@app/core-runtime/modules/active-application-composition';
 import { storefrontRegistryRegistration } from '../vertical.registration.ts';
 import { RequestSchemaProblemLive } from '@app/shared-contracts/server/http-error-seam';
@@ -37,7 +38,7 @@ import { microVerticalOperationAttributes } from '@app/shared-contracts';
 import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
 import { Effect, HttpApiBuilder, HttpRouter, Layer } from '@modern-js/bff-effect/effect-edge';
 import type { EffectBffDefinition, EffectBffRuntime } from '@modern-js/bff-effect/effect-edge';
-import { Layer as GovernedReadLayer, Logger, References, Schema, Tracer } from 'effect';
+import { Layer as GovernedReadLayer, References, Schema, Tracer, Logger } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 
 import { storefrontRegistryApi, storefrontRegistryOperationContexts } from '../shared/api.ts';
@@ -55,7 +56,10 @@ import {
 // <generated-governed-http-handler-imports>
 import { currentStorefrontApplicationReadApiLive } from './current-storefront-application-read-server.ts';
 import { registerStorefrontApplicationActionApiLive } from './register-storefront-application-action-server.ts';
+import { registerStorefrontClientBindingActionApiLive } from './register-storefront-client-binding-action-server.ts';
+import { resolveStorefrontClientBindingReadApiLive } from './resolve-storefront-client-binding-read-server.ts';
 import { reviseStorefrontApplicationActionApiLive } from './revise-storefront-application-action-server.ts';
+import { revokeStorefrontClientBindingActionApiLive } from './revoke-storefront-client-binding-action-server.ts';
 import { storefrontApplicationsReadApiLive } from './storefront-applications-read-server.ts';
 import { verifyCurrentStorefrontApplicationV1ReadApiLive } from './verify-current-storefront-application-v1-read-server.ts';
 // </generated-governed-http-handler-imports>
@@ -105,7 +109,7 @@ const readShellOrigin = () => {
 };
 
 const runtimeObservabilityLive = Layer.mergeAll(
-  Logger.layer([Logger.defaultLogger, Logger.tracerLogger]),
+  Logger.layer(redactingRuntimeLoggers),
   Layer.succeed(Tracer.Tracer, Tracer.make({ span: (options) => new Tracer.NativeSpan(options) })),
   Layer.succeed(References.MinimumLogLevel, 'Info'),
 );
@@ -226,7 +230,10 @@ export const makeStorefrontRegistryApiRuntime = (
     // <generated-governed-http-handler-layers>
     currentStorefrontApplicationReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     registerStorefrontApplicationActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    registerStorefrontClientBindingActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    resolveStorefrontClientBindingReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     reviseStorefrontApplicationActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    revokeStorefrontClientBindingActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     storefrontApplicationsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     verifyCurrentStorefrontApplicationV1ReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     // </generated-governed-http-handler-layers>

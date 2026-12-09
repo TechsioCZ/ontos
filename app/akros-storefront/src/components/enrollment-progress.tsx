@@ -16,6 +16,7 @@ const progressSchema = Schema.Struct({
   state: Schema.optional(Schema.NullOr(Schema.String)),
 });
 type Progress = typeof progressSchema.Type;
+const decodeProgress = Schema.decodeUnknownResult(progressSchema);
 const terminal = (state: Progress["state"]) =>
   state === "FAILED" || state === "TERMINATED" || state === "COMPLETE";
 
@@ -31,15 +32,18 @@ const loadProgress = async (
     options.headers = { "content-type": "application/json" };
   }
   const response = await fetch("/api/ontos/enrollment", options);
-  const decoded = Schema.decodeUnknownResult(progressSchema)(await response.json());
+  if (!response.ok) {
+    const refusal = decodeProgress(await response.json());
+    if (Result.isFailure(refusal)) {
+      throw refusal.failure;
+    }
+    throw new Error(refusal.success.message ?? copy.temporarilyUnavailable);
+  }
+  const decoded = decodeProgress(await response.json());
   if (Result.isFailure(decoded)) {
     throw decoded.failure;
   }
-  const result = decoded.success;
-  if (!response.ok) {
-    throw new Error(result.message ?? copy.temporarilyUnavailable);
-  }
-  return result;
+  return decoded.success;
 };
 
 const admissionRechecks = 10;

@@ -19,8 +19,9 @@ import { SymmyDemoCustomerAuthorityError } from '../demo/symmy-demo-customer-aut
 import { workspaceRoot } from '../zerops/hosted-units.mts';
 import { n1StorefrontOrigin } from '../zerops/deployment-profile.mts';
 
+const INVENTORY_SCRIPT = 'scripts/demo/symmy-demo-inventory-authority.mts';
 const SCRIPTS = [
-  ['scripts/demo/symmy-demo-inventory-authority.mts'],
+  [INVENTORY_SCRIPT],
   ['scripts/demo/symmy-demo-source-policies.mts'],
   ['scripts/demo/symmy-demo-customer-authority.mts', '--mode', 'apply'],
   ['scripts/demo/symmy-demo-exchange-authority.mts'],
@@ -197,7 +198,7 @@ it.live('enrolls the native receiver before all source bootstraps with only supe
         stderr: 'inherit',
         stdout: 'inherit',
       });
-      const compileCache = command.options.env?.NODE_COMPILE_CACHE;
+      const compileCache = command.options.env?.['NODE_COMPILE_CACHE'];
       expect(compileCache).toEqual(expect.any(String));
       const expected: NonNullable<ChildProcess.CommandOptions['env']> = {
         DATABASE_ADMIN_URL: ADMIN_URL,
@@ -208,8 +209,8 @@ it.live('enrolls the native receiver before all source bootstraps with only supe
       if (command.args.length > 1) {
         Object.assign(expected, CUSTOMER_SETTINGS);
       }
-      if (command.args[0] === SCRIPTS[0][0]) {
-        expected.DATABASE_URL = CUSTOMER_SETTINGS.DATABASE_URL;
+      if (command.args[0] === INVENTORY_SCRIPT) {
+        expected['DATABASE_URL'] = CUSTOMER_SETTINGS.DATABASE_URL;
       }
       expect(command.options.env).toEqual(expected);
     }
@@ -343,7 +344,7 @@ it('does not make the supervisor admin URL available to owners, even through the
     },
     {},
   );
-  expect(environment.DATABASE_ADMIN_URL).toBeUndefined();
+  expect(environment['DATABASE_ADMIN_URL']).toBeUndefined();
 });
 
 it('runs the boot hook after migrations and the unchanged parallel access/key proofs, before publication', () => {

@@ -3,7 +3,8 @@ import path from 'node:path';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { loadDatabaseConnectionPair } from '@app/core-runtime';
-import { ConfigProvider, Crypto, Effect, FileSystem, Layer, Redacted, Schema } from 'effect';
+import { ConfigProvider, Effect, FileSystem, Layer, Redacted, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { Reactivity } from 'effect/reactivity';
 import { expect, it } from 'effect-rstest';
 import { EmployeeAssignmentMigrationInputSchema } from '../../src/services/migrate-employee-assignments.ts';
@@ -99,14 +100,14 @@ it.effect(
     Effect.scoped(
       Effect.gen(function* nativeOwnerMigration() {
         const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
-        const crypto = yield* Crypto.Crypto;
+        const crypto = yield* SecureRandom.SecureRandom;
         const reactivity = yield* Reactivity.make;
         const connect = (url: string) =>
           PgClient.makeClient({ url: Redacted.make(url) }).pipe(
             Effect.provideService(Reactivity.Reactivity, reactivity),
           );
         const admin = yield* connect(connections.admin.connectionString);
-        const database = `ontos_assignment_${(yield* crypto.randomUUIDv4()).replaceAll('-', '')}`;
+        const database = `ontos_assignment_${(yield* crypto.uuidV4()).replaceAll('-', '')}`;
         // The migration creates its own legacy table, never the lane's migrated Work state.
         yield* Effect.acquireRelease(admin.unsafe(`create database "${database}"`), () =>
           admin.unsafe(`drop database "${database}" with (force)`).pipe(Effect.orDie),

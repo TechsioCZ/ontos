@@ -1,10 +1,22 @@
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
+import { NodeCrypto } from '@effect/platform-node';
+import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
+import { AdmitSourceProcessingSubjectPayloadSchema } from '@app/privacy/api/admit-source-processing-subject-action';
 import { OrganizationBusinessSourceStatement } from '@app/party-registry/apis/organization-record-facts';
 import { Effect, Schema, Struct } from 'effect';
-import { expect, it } from 'effect-rstest';
+import { assert, expect, it } from 'effect-rstest';
 
 import { SymmyPinnedJobPlanSchema } from '../../shared/domain/symmy-job-execution.ts';
-import { projectSymmyCustomerIntakeRequests } from '../../src/services/symmy-customer-intake-privacy.ts';
+import { SymmyJobStoreError } from '../../src/persistence/symmy-job-store.ts';
+import {
+  projectSymmyCustomerIntake,
+  projectSymmyCustomerIntakeAdmissions,
+  projectSymmyCustomerIntakeRequests,
+  settleSymmyCustomerIntake,
+  customerIntakePreparationMatches,
+  requireSymmyCustomerIntakePrivacy,
+} from '../../src/services/symmy-customer-intake-privacy.ts';
+import type { SymmyCustomerIntakePrivacyCalls } from '../../src/services/symmy-customer-intake-privacy.ts';
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
 const legalEntityId = '10000000-0000-4000-8000-000000000002';
@@ -240,4 +252,344 @@ it.effect('rejects private input tied to a different subject source than the pin
     );
     expect(rejected).toMatchObject({ code: 'route_denied' });
   }),
+);
+
+const admissionItem = (
+  index: number,
+  itemKey: string,
+  sourceRecordId: string,
+  dependsOn: readonly { readonly effectKey: string; readonly itemKey: string }[] = [],
+) => ({
+  effects: [
+    {
+      dependsOn,
+      effectKey: 'party-update',
+      itemId: `10000000-0000-4000-8000-00000000010${index}`,
+      ref: {
+        effectId: `10000000-0000-4000-8000-00000000020${index}`,
+        mappingVersion: 'fixture-mapping',
+        occurrence: {
+          occurrenceId: `10000000-0000-4000-8000-00000000030${index}`,
+          record: {
+            entityKind: source.recordType,
+            issuerId: source.issuer,
+            route: { integrationRouteId: routeRef, tenantId },
+            sourceNamespace: source.namespace,
+            sourceRecordId,
+          },
+        },
+        operation: { entrypointKey: 'party.registry.update-party', moduleId: 'party.registry', schemaVersion: '1' },
+        originalTarget: partyRef,
+        routeRevision: 'fixture-revision',
+      },
+    },
+  ],
+  itemId: `10000000-0000-4000-8000-00000000010${index}`,
+  itemKey,
+});
+
+const sourceRecord = (sourceRecordId: string) => ({ ...source, recordId: sourceRecordId });
+
+it.effect('admits one subject per customer and keeps each contact on the customer it builds on', () =>
+  Effect.gen(function* projectAdmissions() {
+    const admissionPlan = yield* Schema.decodeUnknownEffect(SymmyPinnedJobPlanSchema)({
+      items: [
+        admissionItem(1, 'customer-0', 'customer:one'),
+        admissionItem(2, 'contact-0-0', 'contact:one', [{ effectKey: 'party-update', itemKey: 'customer-0' }]),
+        admissionItem(3, 'customer-1', 'customer:two'),
+        admissionItem(4, 'group-0', 'group:not-personal'),
+      ],
+    });
+    expect(
+      yield* projectSymmyCustomerIntakeAdmissions(admissionPlan, new Set(['customer-0', 'contact-0-0', 'customer-1'])),
+    ).toEqual([
+      {
+        occurrenceId: '10000000-0000-4000-8000-000000000301',
+        payload: { childSources: [sourceRecord('contact:one')], source: sourceRecord('customer:one') },
+      },
+      {
+        occurrenceId: '10000000-0000-4000-8000-000000000303',
+        payload: { childSources: [], source: sourceRecord('customer:two') },
+      },
+    ]);
+  }),
+);
+
+it.effect('asks Privacy nothing about an item without an effect, which pins nothing of its source record', () =>
+  Effect.gen(function* refusedCustomerItems() {
+    const item = admissionItem(1, 'absent', 'unknown:one');
+    const empty = {
+      effects: [],
+      itemId: item.itemId,
+      itemKey: item.itemKey,
+      unsupportedBranches: [
+        { branchId: '10000000-0000-4000-8000-000000000419', branchKey: 'customer', kind: 'CustomerHint' },
+      ],
+    };
+    const alone = yield* Schema.decodeUnknownEffect(SymmyPinnedJobPlanSchema)({ items: [empty] });
+    expect(yield* projectSymmyCustomerIntakeRequests(scope, alone)).toEqual([]);
+    // Beside customers that are admitted, only they are asked about and admitted.
+    const siblings = (yield* plan(recordId)).items;
+    const mixed = yield* Schema.decodeUnknownEffect(SymmyPinnedJobPlanSchema)({ items: [empty, ...siblings] });
+    const requests = yield* projectSymmyCustomerIntakeRequests(scope, mixed);
+    expect(requests).toEqual(
+      yield* projectSymmyCustomerIntakeRequests(
+        scope,
+        yield* Schema.decodeUnknownEffect(SymmyPinnedJobPlanSchema)({ items: siblings }),
+      ),
+    );
+    // Even named for admission, an item without an effect is no part of one.
+    const admissions = yield* projectSymmyCustomerIntakeAdmissions(
+      mixed,
+      new Set(mixed.items.map(({ itemKey }) => itemKey)),
+    );
+    expect(admissions).toEqual(
+      yield* projectSymmyCustomerIntakeAdmissions(mixed, new Set(siblings.map(({ itemKey }) => itemKey))),
+    );
+    expect(JSON.stringify([requests, admissions])).not.toContain('unknown:one');
+  }),
+);
+
+it.effect('encodes only a membership record as a child, not a CUSTOMER containing a membership effect', () =>
+  Effect.gen(function* membership() {
+    const sourceId = 'customer:one';
+    const root = admissionItem(1, 'customer', sourceId);
+    const [effect] = root.effects;
+    assert.isOk(effect !== undefined);
+    const profileRef = {
+      moduleId: 'commerce.customer-context',
+      resourceId: partyRef.resourceId,
+      resourceType: 'commerce.customer-context.retail-customer-profile',
+      tenantId,
+    };
+    const intent = {
+      _tag: 'CustomerGroupMembership',
+      payload: {
+        completenessProofRef: 'fixture:complete',
+        effectiveAt: observedAt,
+        groupRefs: [],
+        manager: {
+          factFamily: 'CUSTOMER_GROUP_MEMBERSHIP',
+          issuer: source.issuer,
+          sourceNamespace: source.namespace,
+          tenantId,
+        },
+        operation: 'COMPLETE',
+        profile: { profileKind: 'RETAIL', profileRef },
+        reason: 'Fixture membership',
+        route: { id: routeRef, revision: 'fixture-revision' },
+        source: { assertionId: occurrenceId, effectId: 'fixture:effect', order: 1, sourceRecordId: sourceId },
+      },
+    };
+    for (const entityKind of ['CUSTOMER', 'CUSTOMER_GROUP_MEMBERSHIP']) {
+      const occurrence = { ...effect.ref.occurrence, record: { ...effect.ref.occurrence.record, entityKind } };
+      const job = yield* Schema.decodeUnknownEffect(SymmyPinnedJobPlanSchema)({
+        items: [{ ...root, effects: [{ ...effect, intent, ref: { ...effect.ref, occurrence } }] }],
+      });
+      const [projected] = yield* projectSymmyCustomerIntakeAdmissions(job, new Set(['customer']));
+      const payload = yield* Schema.decodeUnknownEffect(AdmitSourceProcessingSubjectPayloadSchema)(projected?.payload);
+      expect(payload.membershipProfile).toEqual(
+        entityKind === 'CUSTOMER' ? undefined : { kind: 'RETAIL_CUSTOMER_PROFILE', resourceId: profileRef.resourceId },
+      );
+    }
+  }),
+);
+
+/** A personal use of one source record: the item's own record is the subject evidence of its Party update. */
+const personalItem = (
+  index: number,
+  itemKey: string,
+  sourceRecordId: string,
+  dependsOn: readonly { readonly effectKey: string; readonly itemKey: string }[] = [],
+) => {
+  const item = admissionItem(index, itemKey, sourceRecordId, dependsOn);
+  return {
+    ...item,
+    effects: item.effects.map((effect) => ({
+      ...effect,
+      intent: {
+        _tag: 'PartyUpdate',
+        payload: {
+          expectedRevision: 1,
+          ...personalName,
+          partyRef,
+          provenanceMethod: 'CLIENT_SOURCE_ASSERTION',
+          provenanceSource: routeRef,
+          subjectEvidence: [
+            {
+              kind: 'CLIENT_SOURCE_ASSERTION',
+              observedSubject: 'PERSON',
+              occurrenceId: effect.ref.occurrence.occurrenceId,
+              recordId: sourceRecordId,
+              source,
+              sourceObservedAt: observedAt,
+              statement: OrganizationBusinessSourceStatement,
+              subjectKey: sourceRecordId,
+            },
+          ],
+          validFrom: observedAt,
+        },
+      },
+    })),
+  };
+};
+const customerWithContact = (customerRecordId: string) =>
+  Schema.decodeUnknownEffect(SymmyPinnedJobPlanSchema)({
+    items: [
+      personalItem(1, 'customer-0', customerRecordId),
+      personalItem(2, 'contact-0-0', 'contact:one', [{ effectKey: 'party-update', itemKey: 'customer-0' }]),
+    ],
+  });
+
+it.effect('never applies customer root rules to items with no personal use', () =>
+  Effect.gen(function* noPersonalUse() {
+    // A valid effect DAG can cross its item boundary in both directions: create product, create variant, retire
+    // product. No Privacy request is projected, so collapsing it into an item graph must not invent a refusal.
+    const product = admissionItem(1, 'product', 'product:one');
+    const variant = admissionItem(2, 'variant', 'variant:one', [{ effectKey: 'party-update', itemKey: 'product' }]);
+    const [created] = product.effects;
+    assert.isOk(created !== undefined);
+    const finish = {
+      ...created,
+      dependsOn: [{ effectKey: 'party-update', itemKey: 'variant' }],
+      effectKey: 'finish',
+      ref: { ...created.ref, effectId: '10000000-0000-4000-8000-000000000299' },
+    };
+    const job = yield* Schema.decodeUnknownEffect(SymmyPinnedJobPlanSchema)({
+      items: [{ ...product, effects: [...product.effects, finish] }, variant],
+    });
+    expect(yield* projectSymmyCustomerIntake(scope, job)).toEqual({ admissions: [], requests: [] });
+  }),
+);
+
+it.effect('rejects cross-customer prerequisites in either order before proposing any binding', () =>
+  Effect.gen(function* ambiguousRoot() {
+    const group = personalItem(3, 'group-definition', 'group:one');
+    const customer = personalItem(1, 'customer', 'customer:one');
+    const groupDependency = { effectKey: 'party-update', itemKey: 'group-definition' };
+    const customerDependency = { effectKey: 'party-update', itemKey: 'customer' };
+    for (const ordered of [
+      [groupDependency, customerDependency],
+      [customerDependency, groupDependency],
+    ]) {
+      const job = yield* Schema.decodeUnknownEffect(SymmyPinnedJobPlanSchema)({
+        items: [group, customer, personalItem(2, 'membership', 'membership:one', ordered)],
+      });
+      expect(yield* projectSymmyCustomerIntake(scope, job).pipe(Effect.flip)).toMatchObject({ code: 'route_denied' });
+      expect(yield* projectSymmyCustomerIntakeAdmissions(job, new Set(['membership'])).pipe(Effect.flip)).toMatchObject(
+        { code: 'route_denied' },
+      );
+    }
+  }),
+);
+
+it.effect('names the customer record a contact describes, so Privacy can check it before any binding exists', () =>
+  Effect.gen(function* describedCustomer() {
+    const { admissions, requests } = yield* projectSymmyCustomerIntake(
+      scope,
+      yield* customerWithContact('customer:one'),
+    );
+    expect(requests).toEqual([
+      {
+        consumerModuleId: 'integration.symmy',
+        operation: 'CUSTOMER_SOURCE_INTAKE',
+        source: { ...source, occurrenceId: '10000000-0000-4000-8000-000000000301', recordId: 'customer:one' },
+        target: { kind: 'PARTY', resourceId: partyRef.resourceId },
+      },
+      {
+        consumerModuleId: 'integration.symmy',
+        describedSubjectSource: sourceRecord('customer:one'),
+        operation: 'CUSTOMER_SOURCE_INTAKE',
+        source: { ...source, occurrenceId: '10000000-0000-4000-8000-000000000302', recordId: 'contact:one' },
+        target: { kind: 'PARTY', resourceId: partyRef.resourceId },
+      },
+    ]);
+    expect(admissions.map(({ payload }) => payload)).toEqual([
+      { childSources: [sourceRecord('contact:one')], source: sourceRecord('customer:one') },
+    ]);
+  }),
+);
+
+const attempt = {
+  invocationId: '10000000-0000-4000-8000-000000000090',
+  preparationId: '10000000-0000-4000-8000-000000000091',
+};
+
+// Observe Symmy's actual calls. Only the native Privacy ledger test can assert whether a binding is effective.
+const recordingPrivacy = (refuses: (checkedRecordId: string) => boolean) => {
+  const calls: string[] = [];
+  const admissions: { key: string; payload: typeof AdmitSourceProcessingSubjectPayloadSchema.Type }[] = [];
+  const privacy: SymmyCustomerIntakePrivacyCalls = {
+    admit: (payload, key) =>
+      Effect.sync(() => {
+        admissions.push({ key, payload });
+        calls.push('admit');
+        return payload.childSources.map(() => 'a'.repeat(64));
+      }),
+    check: (request) => {
+      const checked = request.source?.recordId ?? '';
+      calls.push(`check:${checked}`);
+      return refuses(checked) ? Effect.fail(new SymmyJobStoreError({ code: 'route_denied' })) : Effect.void;
+    },
+  };
+  return { admissions, calls, privacy };
+};
+
+it.effect('checks every use before preparing child records and scopes preparation to the current attempt', () =>
+  Effect.gen(function* refusedThenCorrected() {
+    const refused = recordingPrivacy((checked) => checked === 'contact:one');
+    const wrongCustomer = yield* projectSymmyCustomerIntake(scope, yield* customerWithContact('customer:wrong'));
+    expect(yield* settleSymmyCustomerIntake(wrongCustomer, refused.privacy, attempt).pipe(Effect.flip)).toMatchObject({
+      code: 'route_denied',
+    });
+    expect(refused.calls).toEqual(['admit', 'check:customer:wrong', 'check:contact:one']);
+    expect(refused.admissions.map(({ payload }) => payload)).toEqual([
+      { childSources: [], source: sourceRecord('customer:wrong') },
+    ]);
+
+    const corrected = yield* projectSymmyCustomerIntake(scope, yield* customerWithContact('customer:one'));
+    const prepare = Effect.fnUntraced(function* prepare(preparation: typeof attempt) {
+      const recorded = recordingPrivacy(() => false);
+      expect(yield* settleSymmyCustomerIntake(corrected, recorded.privacy, preparation)).toEqual(['a'.repeat(64)]);
+      expect(recorded.calls).toEqual(['admit', 'check:customer:one', 'check:contact:one', 'admit']);
+      expect(recorded.admissions.map(({ payload }) => payload)).toEqual([
+        { childSources: [], source: sourceRecord('customer:one') },
+        { childSources: [sourceRecord('contact:one')], preparation, source: sourceRecord('customer:one') },
+      ]);
+      return recorded.admissions.map(({ key }) => key);
+    });
+    const first = yield* prepare(attempt);
+    const retried = yield* prepare({ ...attempt, preparationId: '10000000-0000-4000-8000-000000000092' });
+    // Root admission is idempotent across attempts. A losing attempt's child cannot stand in for the winner's.
+    expect(first[0]).toBe(retried[0]);
+    expect(first[1]).not.toBe(retried[1]);
+  }),
+);
+
+it.effect('requires the exact post-permission preparation and rejects changed scope, invocation or intake', () =>
+  Effect.gen(function* preparationIdentity() {
+    const job = yield* customerWithContact('customer:one');
+    const intake = yield* projectSymmyCustomerIntake(scope, job);
+    const actionInvocationId = '10000000-0000-4000-8000-000000000090';
+    const prepared = {
+      actionInvocationId,
+      bindingCommitments: [],
+      intakeHash: computeCanonicalValueHash(intake),
+      preparationId: attempt.preparationId,
+      scope,
+    };
+    const current = { actionInvocationId, intake, scope };
+    expect(customerIntakePreparationMatches(prepared, current)).toBe(true);
+    expect(customerIntakePreparationMatches(prepared, { ...current, actionInvocationId: itemId })).toBe(false);
+    expect(
+      customerIntakePreparationMatches(prepared, { ...current, scope: { ...scope, principalId: partyRef.resourceId } }),
+    ).toBe(false);
+    expect(customerIntakePreparationMatches(prepared, { ...current, scope: { ...scope, legalEntityId: itemId } })).toBe(
+      false,
+    );
+    expect(customerIntakePreparationMatches(prepared, { ...current, intake: { ...intake, requests: [] } })).toBe(false);
+    expect(yield* requireSymmyCustomerIntakePrivacy(scope, job, actionInvocationId).pipe(Effect.flip)).toMatchObject({
+      code: 'unavailable',
+    });
+  }).pipe(Effect.provide(NodeCrypto.layer)),
 );

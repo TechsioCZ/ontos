@@ -103,22 +103,11 @@ import {
   OutboxPayloadSchema as SymmyJobPayloadSchema,
 } from '@app/symmy-integration/outbox/integration-symmy-job-admitted-v1';
 import { importJobResourceDescriptor } from '@app/symmy-integration/resources/import-job';
-import { NodeServices } from '@effect/platform-node';
+import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { sql } from 'drizzle-orm';
-import {
-  Cause,
-  ConfigProvider,
-  Context,
-  Crypto,
-  DateTime,
-  Effect,
-  Exit,
-  Layer,
-  Option,
-  Redacted,
-  Schema,
-} from 'effect';
+import { Cause, ConfigProvider, Context, DateTime, Effect, Exit, Layer, Option, Redacted, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { Reactivity } from 'effect/reactivity';
 import { expect, it } from 'effect-rstest';
 import { decodeJwt, exportJWK, generateKeyPair } from 'jose';
@@ -513,7 +502,7 @@ const privacyNormalRule = {
   entrypointKey: privacyKey,
   jobKey: 'party-privacy-check',
   legalEntityScope: 'required',
-  schemaVersion: '1',
+  schemaVersion: '2',
   sourceWorkloadKey: targetWorkload,
   workloadKey: privacyWorkload,
 } as const;
@@ -538,6 +527,7 @@ const partyCalls = [
     ...privacyNormalRule,
     declarationKey: organizationBusinessCapability,
     entrypointKey: organizationBusinessKey,
+    schemaVersion: '1',
     workloadKey: organizationBusinessWorkload,
   },
   privacyNormalRule,
@@ -781,7 +771,7 @@ const contractInputs = () => {
               entrypointKey: targetKey,
               evidence: ['party.registry.evidence.current-source'],
               key: privacyRequirement,
-              provider: { entrypointKey: privacyKey, moduleId: 'privacy.core', schemaVersion: '1' },
+              provider: { entrypointKey: privacyKey, moduleId: 'privacy.core', schemaVersion: '2' },
             },
             {
               condition: 'party.registry.condition.tenant-check',
@@ -795,7 +785,7 @@ const contractInputs = () => {
               entrypointKey: recoveryKey,
               evidence: ['party.registry.evidence.exact-original-owner'],
               key: privacyRecoveryRequirement,
-              provider: { entrypointKey: privacyKey, moduleId: 'privacy.core', schemaVersion: '1' },
+              provider: { entrypointKey: privacyKey, moduleId: 'privacy.core', schemaVersion: '2' },
             },
           ],
           schemaVersion: '1',
@@ -830,7 +820,7 @@ const contractInputs = () => {
               apiKey: 'privacy.core.source-processing-eligibility',
               entrypoint: privacyEntrypoint,
               operationKey: 'sourceProcessingEligibility.execute',
-              schemaVersion: '1',
+              schemaVersion: '2',
               workloadCarrier: carrier(privacyCapability, privacyWorkload),
             },
             {
@@ -931,7 +921,7 @@ it.live(
   () =>
     Effect.scoped(
       Effect.gen(function* registeredGatewayNative() {
-        const crypto = yield* Crypto.Crypto;
+        const crypto = yield* SecureRandom.SecureRandom;
         const shellDeployment = { appId: 'shell-super-app', buildMarker: ultramodernDeliveryUnit.buildMarker } as const;
         const snapshot = yield* makeCompositionSnapshot(contractInputs(), 600_000, {
           document: JSON.stringify({
@@ -959,28 +949,28 @@ it.live(
         const issuerClient = yield* PgClient.make({
           url: Redacted.make(replaceIdentity(fixture.connections.runtime.connectionString, 'shell_gateway_issuer')),
         }).pipe(Effect.provideService(Reactivity.Reactivity, reactivity));
-        const tenantId = yield* crypto.randomUUIDv4();
-        const legalEntityId = yield* crypto.randomUUIDv4();
-        const otherTenantId = yield* crypto.randomUUIDv4();
-        const foreignLegalEntityId = yield* crypto.randomUUIDv4();
+        const tenantId = yield* crypto.uuidV4();
+        const legalEntityId = yield* crypto.uuidV4();
+        const otherTenantId = yield* crypto.uuidV4();
+        const foreignLegalEntityId = yield* crypto.uuidV4();
         const companyTenants: ReadonlyMap<string, string> = new Map([
           [legalEntityId, tenantId],
           [foreignLegalEntityId, otherTenantId],
         ]);
-        const originalPrincipal = yield* crypto.randomUUIDv4();
-        const machinePrincipal = yield* crypto.randomUUIDv4();
-        const modulePrincipal = yield* crypto.randomUUIDv4();
-        const originalAuthBinding = yield* crypto.randomUUIDv4();
-        const moduleAuthBinding = yield* crypto.randomUUIDv4();
-        const admissionId = yield* crypto.randomUUIDv4();
-        const originalOwnerBinding = yield* crypto.randomUUIDv4();
-        const machineBinding = yield* crypto.randomUUIDv4();
-        const machineIncarnation = yield* crypto.randomUUIDv4();
-        const privacyMachine = yield* crypto.randomUUIDv4();
-        const partyModulePrincipal = yield* crypto.randomUUIDv4();
-        const privacyOriginalBinding = yield* crypto.randomUUIDv4();
-        const privacyMachineBinding = yield* crypto.randomUUIDv4();
-        const tenantOperator = yield* crypto.randomUUIDv4();
+        const originalPrincipal = yield* crypto.uuidV4();
+        const machinePrincipal = yield* crypto.uuidV4();
+        const modulePrincipal = yield* crypto.uuidV4();
+        const originalAuthBinding = yield* crypto.uuidV4();
+        const moduleAuthBinding = yield* crypto.uuidV4();
+        const admissionId = yield* crypto.uuidV4();
+        const originalOwnerBinding = yield* crypto.uuidV4();
+        const machineBinding = yield* crypto.uuidV4();
+        const machineIncarnation = yield* crypto.uuidV4();
+        const privacyMachine = yield* crypto.uuidV4();
+        const partyModulePrincipal = yield* crypto.uuidV4();
+        const privacyOriginalBinding = yield* crypto.uuidV4();
+        const privacyMachineBinding = yield* crypto.uuidV4();
+        const tenantOperator = yield* crypto.uuidV4();
         const insert = (statement: Parameters<typeof admin.executor.execute>[0]) =>
           admin.executor.execute(statement, 'objects');
         yield* insert(
@@ -999,7 +989,7 @@ it.live(
           sql`update core.principal_auth_bindings set status='revoked',revoked_at=now() where principal_auth_binding_id=${originalAuthBinding}::uuid`,
         );
         yield* insert(
-          sql`insert into core.access_workload_bindings(binding_id,tenant_id,principal_id,workload_key,incarnation,status) values(${yield* crypto.randomUUIDv4()}::uuid,${tenantId}::uuid,${originalPrincipal}::uuid,${sourceWorkload},${yield* crypto.randomUUIDv4()}::uuid,'active'),(${originalOwnerBinding}::uuid,${tenantId}::uuid,${originalPrincipal}::uuid,${targetWorkload},${yield* crypto.randomUUIDv4()}::uuid,'active'),(${machineBinding}::uuid,${tenantId}::uuid,${machinePrincipal}::uuid,${targetWorkload},${machineIncarnation}::uuid,'active')`,
+          sql`insert into core.access_workload_bindings(binding_id,tenant_id,principal_id,workload_key,incarnation,status) values(${yield* crypto.uuidV4()}::uuid,${tenantId}::uuid,${originalPrincipal}::uuid,${sourceWorkload},${yield* crypto.uuidV4()}::uuid,'active'),(${originalOwnerBinding}::uuid,${tenantId}::uuid,${originalPrincipal}::uuid,${targetWorkload},${yield* crypto.uuidV4()}::uuid,'active'),(${machineBinding}::uuid,${tenantId}::uuid,${machinePrincipal}::uuid,${targetWorkload},${machineIncarnation}::uuid,'active')`,
         );
         yield* insert(
           sql`insert into core.action_invocations(action_invocation_id,tenant_id,legal_entity_id,principal_id,auth_method,auth_binding_id,auth_context_ref,action_key,status,request_hash,started_at,completed_at) values(${admissionId}::uuid,${tenantId}::uuid,${legalEntityId}::uuid,${originalPrincipal}::uuid,'api_key',${originalAuthBinding}::uuid,'better-auth-api-key:retired-ingress-key',${sourceAction},'succeeded',${'a'.repeat(64)},now()-interval '400 days',now()-interval '400 days')`,
@@ -1017,34 +1007,34 @@ it.live(
           sql`insert into core.principals(principal_id,tenant_id,kind,display_name,status) values(${privacyMachine}::uuid,${tenantId}::uuid,'system','Privacy system','active'),(${partyModulePrincipal}::uuid,${tenantId}::uuid,'service','Party module','active')`,
         );
         yield* insert(
-          sql`insert into core.principal_auth_bindings(principal_auth_binding_id,tenant_id,principal_id,authentication_namespace_id,provider,subject_type,provider_subject_id,status) values(${yield* crypto.randomUUIDv4()}::uuid,${tenantId}::uuid,${partyModulePrincipal}::uuid,${authenticationNamespaceId},'better_auth','api_key',${partyProviderKey},'active')`,
+          sql`insert into core.principal_auth_bindings(principal_auth_binding_id,tenant_id,principal_id,authentication_namespace_id,provider,subject_type,provider_subject_id,status) values(${yield* crypto.uuidV4()}::uuid,${tenantId}::uuid,${partyModulePrincipal}::uuid,${authenticationNamespaceId},'better_auth','api_key',${partyProviderKey},'active')`,
         );
         yield* insert(
-          sql`insert into core.access_workload_bindings(binding_id,tenant_id,principal_id,workload_key,incarnation,status) values(${privacyOriginalBinding}::uuid,${tenantId}::uuid,${originalPrincipal}::uuid,${privacyWorkload},${yield* crypto.randomUUIDv4()}::uuid,'active'),(${privacyMachineBinding}::uuid,${tenantId}::uuid,${privacyMachine}::uuid,${privacyWorkload},${yield* crypto.randomUUIDv4()}::uuid,'active')`,
+          sql`insert into core.access_workload_bindings(binding_id,tenant_id,principal_id,workload_key,incarnation,status) values(${privacyOriginalBinding}::uuid,${tenantId}::uuid,${originalPrincipal}::uuid,${privacyWorkload},${yield* crypto.uuidV4()}::uuid,'active'),(${privacyMachineBinding}::uuid,${tenantId}::uuid,${privacyMachine}::uuid,${privacyWorkload},${yield* crypto.uuidV4()}::uuid,'active')`,
         );
         yield* insert(
           sql`insert into core.tenant_module_states(tenant_id,module_key,state) values(${tenantId}::uuid,'privacy.core','active')`,
         );
-        const sourceFactsMachine = yield* crypto.randomUUIDv4();
-        const privacyModulePrincipal = yield* crypto.randomUUIDv4();
+        const sourceFactsMachine = yield* crypto.uuidV4();
+        const privacyModulePrincipal = yield* crypto.uuidV4();
         yield* insert(
           sql`insert into core.principals(principal_id,tenant_id,kind,display_name,status) values(${sourceFactsMachine}::uuid,${tenantId}::uuid,'system','Symmy processing source facts','active'),(${privacyModulePrincipal}::uuid,${tenantId}::uuid,'service','Privacy module','active')`,
         );
         yield* insert(
           sql`insert into core.principal_auth_bindings(tenant_id,principal_id,authentication_namespace_id,provider,subject_type,provider_subject_id,status) values(${tenantId}::uuid,${privacyModulePrincipal}::uuid,${authenticationNamespaceId},'better_auth','api_key',${privacyProviderKey},'active')`,
         );
-        const sourceFactsMachineBinding = yield* crypto.randomUUIDv4();
+        const sourceFactsMachineBinding = yield* crypto.uuidV4();
         yield* Effect.forEach(
           [
-            [originalPrincipal, organizationBusinessWorkload, yield* crypto.randomUUIDv4()],
-            [privacyMachine, organizationBusinessWorkload, yield* crypto.randomUUIDv4()],
-            [originalPrincipal, sourceFactsWorkload, yield* crypto.randomUUIDv4()],
+            [originalPrincipal, organizationBusinessWorkload, yield* crypto.uuidV4()],
+            [privacyMachine, organizationBusinessWorkload, yield* crypto.uuidV4()],
+            [originalPrincipal, sourceFactsWorkload, yield* crypto.uuidV4()],
             [sourceFactsMachine, sourceFactsWorkload, sourceFactsMachineBinding],
           ],
           ([principalId, workload, bindingId]) =>
             Effect.gen(function* enrollProcessingBinding() {
               yield* insert(
-                sql`insert into core.access_workload_bindings(binding_id,tenant_id,principal_id,workload_key,incarnation,status) values(${bindingId}::uuid,${tenantId}::uuid,${principalId}::uuid,${workload},${yield* crypto.randomUUIDv4()}::uuid,'active')`,
+                sql`insert into core.access_workload_bindings(binding_id,tenant_id,principal_id,workload_key,incarnation,status) values(${bindingId}::uuid,${tenantId}::uuid,${principalId}::uuid,${workload},${yield* crypto.uuidV4()}::uuid,'active')`,
               );
             }),
           { concurrency: 1, discard: true },
@@ -1062,13 +1052,13 @@ it.live(
         const companyRegistrations = makeAccessWorkloadCompanyBindingDrizzleStore(workloadAuthority);
         const registerCompany = (workloadBindingId: string) =>
           Effect.gen(function* registerWorkloadCompany() {
-            const companyBindingId = AccessWorkloadCompanyBindingIdSchema.make(yield* crypto.randomUUIDv4());
+            const companyBindingId = AccessWorkloadCompanyBindingIdSchema.make(yield* crypto.uuidV4());
             yield* companyRegistrations.registerCompanyBindings(operatorScope, {
               bindings: [
                 {
                   companyBindingId,
                   createdAt: DateTime.toDateUtc(yield* DateTime.now),
-                  incarnation: AccessWorkloadCompanyBindingIdSchema.make(yield* crypto.randomUUIDv4()),
+                  incarnation: AccessWorkloadCompanyBindingIdSchema.make(yield* crypto.uuidV4()),
                   legalEntityId: LegalEntityIdSchema.make(legalEntityId),
                   tenantId: TenantIdSchema.make(tenantId),
                   workloadBindingId: AccessWorkloadBindingIdSchema.make(workloadBindingId),
@@ -1117,7 +1107,7 @@ it.live(
         const ownKeyVerification = makeGatewayDelegationVerificationLayer(Effect.succeed(signing));
         const signer = makeGatewayIssuerLayer({
           currentTimeSeconds: Effect.succeed(Math.floor(DateTime.toEpochMillis(snapshot.observedAt) / 1000)),
-          generateJti: crypto.randomUUIDv4().pipe(Effect.orDie),
+          generateJti: crypto.uuidV4().pipe(Effect.orDie),
           loadAdmission: Effect.succeed({
             audiences: new Map([
               [sourceApp, `${sourceApp}-build`],
@@ -1175,7 +1165,7 @@ it.live(
             const payload = yield* Schema.decodeUnknownEffect(GatewayDelegatedContextRequestSchema)({
               audience,
               compositionRevision: snapshot.composition.revision,
-              exchangeId: yield* crypto.randomUUIDv4(),
+              exchangeId: yield* crypto.uuidV4(),
               legalEntityScope,
               subject,
             });
@@ -1339,7 +1329,7 @@ it.live(
               'registered_workload_unmatched',
             ],
             [
-              declaring('party-registry', [{ ...privacyNormalRule, schemaVersion: '2' }]),
+              declaring('party-registry', [{ ...privacyNormalRule, schemaVersion: '1' }]),
               'registered_workload_unmatched',
             ],
             [declaring('party-registry', []), 'registered_workload_unmatched'],
@@ -1438,7 +1428,7 @@ it.live(
               accessDeclaration: privacyDeclaration,
               accessWorkload: privacyAccessWorkload,
               entrypoint: privacyEntrypoint,
-              schemaVersion: '1',
+              schemaVersion: '2',
             },
             legalEntityScope: 'required',
             now: DateTime.toDateUtc(DateTime.makeUnsafe(0)),
@@ -1573,7 +1563,7 @@ it.live(
             scope: requestScope,
           });
         expect((yield* decide(scope)).outcome).toBe('ALLOWED');
-        const routeBindingId = yield* crypto.randomUUIDv4();
+        const routeBindingId = yield* crypto.uuidV4();
         const currentRouteKeyId = 'native-current-route-key';
         yield* insert(
           sql`insert into core.principal_auth_bindings(principal_auth_binding_id,tenant_id,principal_id,authentication_namespace_id,provider,subject_type,provider_subject_id,status) values(${routeBindingId}::uuid,${tenantId}::uuid,${originalPrincipal}::uuid,${authenticationNamespaceId},'better_auth','api_key',${currentRouteKeyId},'active')`,
@@ -1594,10 +1584,10 @@ it.live(
           legalEntityId,
           operations: [{ entrypointKey: targetKey, schemaVersion: '1' }],
           principalId: originalPrincipal,
-          routeId: yield* crypto.randomUUIDv4(),
+          routeId: yield* crypto.uuidV4(),
           routeKey: 'native-product-route',
           routeRevision: 'route-1',
-          sourceRouteId: yield* crypto.randomUUIDv4(),
+          sourceRouteId: yield* crypto.uuidV4(),
           sourceRouteRevision: 'source-1',
           tenantId,
         });
@@ -1716,14 +1706,14 @@ it.live(
         expect(yield* systemPrincipalDisableRefused(machinePrincipal)).toBe(true);
         // A distinct ingress actor holds only admit/poll: receiver authority must come from the
         // independently enrolled actors, not aliases on this external principal.
-        const ingressOnlyPrincipal = yield* crypto.randomUUIDv4();
-        const ingressOnlyBinding = yield* crypto.randomUUIDv4();
-        const ingressOnlyInvocation = yield* crypto.randomUUIDv4();
+        const ingressOnlyPrincipal = yield* crypto.uuidV4();
+        const ingressOnlyBinding = yield* crypto.uuidV4();
+        const ingressOnlyInvocation = yield* crypto.uuidV4();
         yield* insert(sql`insert into core.principals(principal_id,tenant_id,kind,display_name,status)
           values(${ingressOnlyPrincipal}::uuid,${tenantId}::uuid,'integration','Ingress only','active')`);
         yield* insert(sql`insert into core.access_workload_bindings(binding_id,tenant_id,principal_id,workload_key,incarnation,status) values
-          (${ingressOnlyBinding}::uuid,${tenantId}::uuid,${ingressOnlyPrincipal}::uuid,${sourceWorkload},${yield* crypto.randomUUIDv4()}::uuid,'active'),
-          (${yield* crypto.randomUUIDv4()}::uuid,${tenantId}::uuid,${ingressOnlyPrincipal}::uuid,'integration.symmy-poll',${yield* crypto.randomUUIDv4()}::uuid,'active')`);
+          (${ingressOnlyBinding}::uuid,${tenantId}::uuid,${ingressOnlyPrincipal}::uuid,${sourceWorkload},${yield* crypto.uuidV4()}::uuid,'active'),
+          (${yield* crypto.uuidV4()}::uuid,${tenantId}::uuid,${ingressOnlyPrincipal}::uuid,'integration.symmy-poll',${yield* crypto.uuidV4()}::uuid,'active')`);
         yield* insert(sql`insert into core.action_invocations(action_invocation_id,tenant_id,legal_entity_id,principal_id,auth_method,auth_context_ref,action_key,status,request_hash,started_at,completed_at)
           values(${ingressOnlyInvocation}::uuid,${tenantId}::uuid,${legalEntityId}::uuid,${ingressOnlyPrincipal}::uuid,'api_key','retired-ingress-key',${sourceAction},'succeeded',${'d'.repeat(64)},now(),now())`);
         const ingressOnlyAdmission = {
@@ -1786,10 +1776,10 @@ it.live(
           sql`update core.access_workload_bindings set status='revoked',revoked_at=now() where binding_id=${privacyOriginalBinding}::uuid`,
         );
         yield* issue(renewedNestedSubject, 'privacy', partyProviderKey);
-        const eventId = yield* crypto.randomUUIDv4();
-        const messageId = yield* crypto.randomUUIDv4();
-        const deliveryId = yield* crypto.randomUUIDv4();
-        const historicalJobId = yield* crypto.randomUUIDv4();
+        const eventId = yield* crypto.uuidV4();
+        const messageId = yield* crypto.uuidV4();
+        const deliveryId = yield* crypto.uuidV4();
+        const historicalJobId = yield* crypto.uuidV4();
         yield* insert(
           sql`insert into core.domain_events(domain_event_id,tenant_id,legal_entity_id,action_invocation_id,producer_module_key,event_type,subject_module_key,subject_resource_type,subject_resource_id,payload_json) values(${eventId}::uuid,${tenantId}::uuid,${legalEntityId}::uuid,${admissionId}::uuid,${sourceModule},${outboxTopic},${sourceModule},${importJobResourceDescriptor.key},${historicalJobId},${JSON.stringify({ jobId: historicalJobId })}::jsonb)`,
         );
@@ -1879,7 +1869,7 @@ it.live(
           const processingRequest = yield* Schema.decodeUnknownEffect(
             SymmySourceOrganizationFactsProcessingSelectorSchema,
           )({
-            effectId: yield* crypto.randomUUIDv4(),
+            effectId: yield* crypto.uuidV4(),
             originalAdmissionInvocationId: admissionId,
             purpose: 'PROCESSING',
           });
@@ -2109,7 +2099,7 @@ it.live(
           expect(calls.reads).toBe(1);
           const changedRequest = yield* Schema.decodeUnknownEffect(
             SymmySourceOrganizationFactsProcessingSelectorSchema,
-          )({ ...processingRequest, effectId: yield* crypto.randomUUIDv4() });
+          )({ ...processingRequest, effectId: yield* crypto.uuidV4() });
           expect(Exit.isFailure(yield* Effect.exit(runRead(changedRequest)))).toBe(true);
           expect(calls.reads).toBe(1);
           const governanceRequest = yield* Schema.decodeUnknownEffect(SymmySourceOrganizationFactsRequestSchema)({
@@ -2155,7 +2145,7 @@ it.live(
             target: {},
           });
           yield* insert(
-            sql`insert into core.action_invocations(action_invocation_id,tenant_id,legal_entity_id,principal_id,auth_method,auth_context_ref,action_key,idempotency_key,status,request_hash,completed_at) values(${yield* crypto.randomUUIDv4()}::uuid,${tenantId}::uuid,${legalEntityId}::uuid,${sourceFactsMachine}::uuid,'system',${processingPrincipal.authContextRef},${receiverFixture.probeActionKey},${cachedKey},'succeeded',${cachedHash},now())`,
+            sql`insert into core.action_invocations(action_invocation_id,tenant_id,legal_entity_id,principal_id,auth_method,auth_context_ref,action_key,idempotency_key,status,request_hash,completed_at) values(${yield* crypto.uuidV4()}::uuid,${tenantId}::uuid,${legalEntityId}::uuid,${sourceFactsMachine}::uuid,'system',${processingPrincipal.authContextRef},${receiverFixture.probeActionKey},${cachedKey},'succeeded',${cachedHash},now())`,
           );
           const deniedAction = yield* actionRuntime
             .runAction({
@@ -2249,12 +2239,12 @@ it.live(
             tenantId,
           })).principalId,
         ).toBe(machinePrincipal);
-        const otherMachine = yield* crypto.randomUUIDv4();
+        const otherMachine = yield* crypto.uuidV4();
         yield* insert(
           sql`insert into core.principals(principal_id,tenant_id,kind,display_name,status) values(${otherMachine}::uuid,${otherTenantId}::uuid,'system','Other tenant machine','active')`,
         );
         yield* insert(
-          sql`insert into core.access_workload_bindings(binding_id,tenant_id,principal_id,workload_key,incarnation,status) values(${yield* crypto.randomUUIDv4()}::uuid,${otherTenantId}::uuid,${otherMachine}::uuid,${targetWorkload},${yield* crypto.randomUUIDv4()}::uuid,'active')`,
+          sql`insert into core.access_workload_bindings(binding_id,tenant_id,principal_id,workload_key,incarnation,status) values(${yield* crypto.uuidV4()}::uuid,${otherTenantId}::uuid,${otherMachine}::uuid,${targetWorkload},${yield* crypto.uuidV4()}::uuid,'active')`,
         );
         expect(
           (yield* enrolled.resolveEnrolled({
@@ -2263,13 +2253,13 @@ it.live(
             tenantId: otherTenantId,
           })).principalId,
         ).toBe(otherMachine);
-        const ambiguousMachine = yield* crypto.randomUUIDv4();
-        const ambiguousBinding = yield* crypto.randomUUIDv4();
+        const ambiguousMachine = yield* crypto.uuidV4();
+        const ambiguousBinding = yield* crypto.uuidV4();
         yield* insert(
           sql`insert into core.principals(principal_id,tenant_id,kind,display_name,status) values(${ambiguousMachine}::uuid,${tenantId}::uuid,'system','Ambiguous machine','active')`,
         );
         yield* insert(
-          sql`insert into core.access_workload_bindings(binding_id,tenant_id,principal_id,workload_key,incarnation,status) values(${ambiguousBinding}::uuid,${tenantId}::uuid,${ambiguousMachine}::uuid,${targetWorkload},${yield* crypto.randomUUIDv4()}::uuid,'active')`,
+          sql`insert into core.access_workload_bindings(binding_id,tenant_id,principal_id,workload_key,incarnation,status) values(${ambiguousBinding}::uuid,${tenantId}::uuid,${ambiguousMachine}::uuid,${targetWorkload},${yield* crypto.uuidV4()}::uuid,'active')`,
         );
         expect(
           Exit.isFailure(
@@ -2305,9 +2295,9 @@ it.live(
         // The tenant now holds no active registration of the receiving workload: the declared call admits nothing.
         expect(yield* refusalOf(issue(admission))).toBe('workload_binding_not_active');
         // The ambiguous machine is registered again: a fresh binding, with its company.
-        const renewedAmbiguousBinding = yield* crypto.randomUUIDv4();
+        const renewedAmbiguousBinding = yield* crypto.uuidV4();
         yield* insert(
-          sql`insert into core.access_workload_bindings(binding_id,tenant_id,principal_id,workload_key,incarnation,status) values(${renewedAmbiguousBinding}::uuid,${tenantId}::uuid,${ambiguousMachine}::uuid,${targetWorkload},${yield* crypto.randomUUIDv4()}::uuid,'active')`,
+          sql`insert into core.access_workload_bindings(binding_id,tenant_id,principal_id,workload_key,incarnation,status) values(${renewedAmbiguousBinding}::uuid,${tenantId}::uuid,${ambiguousMachine}::uuid,${targetWorkload},${yield* crypto.uuidV4()}::uuid,'active')`,
         );
         yield* registerCompany(renewedAmbiguousBinding);
         expect(Exit.isFailure(yield* Effect.exit(issue(admission)))).toBe(true);
@@ -2339,9 +2329,9 @@ it.live(
         // A current independent receipt actor may recover only an exact historical owner invocation,
         // even after the integration and its original write permission have been revoked.
         yield* issue({ ...admission, expectedPrincipalId: ambiguousMachine });
-        const recoveryPrincipalId = yield* crypto.randomUUIDv4();
-        const recoveryBindingId = yield* crypto.randomUUIDv4();
-        const recoveryIncarnation = yield* crypto.randomUUIDv4();
+        const recoveryPrincipalId = yield* crypto.uuidV4();
+        const recoveryBindingId = yield* crypto.uuidV4();
+        const recoveryIncarnation = yield* crypto.uuidV4();
         yield* insert(
           sql`insert into core.principals(principal_id,tenant_id,kind,display_name,status) values(${recoveryPrincipalId}::uuid,${tenantId}::uuid,'system','Independent receipt actor','active')`,
         );
@@ -2349,9 +2339,9 @@ it.live(
           sql`insert into core.access_workload_bindings(binding_id,tenant_id,principal_id,workload_key,incarnation,status) values(${recoveryBindingId}::uuid,${tenantId}::uuid,${recoveryPrincipalId}::uuid,${recoveryWorkload},${recoveryIncarnation}::uuid,'active')`,
         );
         yield* registerCompany(recoveryBindingId);
-        const originalOwnerInvocation = yield* crypto.randomUUIDv4();
-        const originalWorkerInvocation = yield* crypto.randomUUIDv4();
-        const originalTenantInvocation = yield* crypto.randomUUIDv4();
+        const originalOwnerInvocation = yield* crypto.uuidV4();
+        const originalWorkerInvocation = yield* crypto.uuidV4();
+        const originalTenantInvocation = yield* crypto.uuidV4();
         const originalIdempotencyKey = 'native-original-owner-command';
         const originalRequestHash = 'b'.repeat(64);
         const receiptRequestHash = 'c'.repeat(64);
@@ -2523,7 +2513,7 @@ it.live(
               accessDeclaration: privacyDeclaration,
               accessWorkload: privacyAccessWorkload,
               entrypoint: privacyEntrypoint,
-              schemaVersion: '1',
+              schemaVersion: '2',
             },
             legalEntityScope: 'required',
             now: DateTime.toDateUtc(DateTime.makeUnsafe(0)),
@@ -2642,7 +2632,7 @@ it.live(
           'issued',
         );
         yield* insert(sql`insert into core.action_invocations(action_invocation_id,tenant_id,legal_entity_id,principal_id,auth_method,auth_context_ref,action_key,idempotency_key,status,request_hash,completed_at) values
-          (${yield* crypto.randomUUIDv4()}::uuid,${tenantId}::uuid,${legalEntityId}::uuid,${machinePrincipal}::uuid,'system',${admissionOwnerContextRef},${originalTenantWriteKey},'native-original-company-command','succeeded',${originalRequestHash},now())`);
+          (${yield* crypto.uuidV4()}::uuid,${tenantId}::uuid,${legalEntityId}::uuid,${machinePrincipal}::uuid,'system',${admissionOwnerContextRef},${originalTenantWriteKey},'native-original-company-command','succeeded',${originalRequestHash},now())`);
         expect(
           yield* refusalOf(
             issue(
@@ -2829,7 +2819,7 @@ it.live(
         expect(Exit.isFailure(yield* Effect.exit(issue(admissionRecovery)))).toBe(true);
         expect(Exit.isFailure(yield* Effect.exit(issue(historicalRecovery)))).toBe(true);
         yield* insert(
-          sql`insert into core.access_workload_bindings(binding_id,tenant_id,principal_id,workload_key,incarnation,status) values(${yield* crypto.randomUUIDv4()}::uuid,${tenantId}::uuid,${recoveryPrincipalId}::uuid,${recoveryWorkload},${yield* crypto.randomUUIDv4()}::uuid,'active')`,
+          sql`insert into core.access_workload_bindings(binding_id,tenant_id,principal_id,workload_key,incarnation,status) values(${yield* crypto.uuidV4()}::uuid,${tenantId}::uuid,${recoveryPrincipalId}::uuid,${recoveryWorkload},${yield* crypto.uuidV4()}::uuid,'active')`,
         );
         yield* issue(admissionRecovery);
         yield* insert(
@@ -2839,6 +2829,6 @@ it.live(
       }),
     ).pipe(
       Effect.provide(makeDatabaseIdentityEnrollmentLive(SHELL_DATABASE_IDENTITY_ENROLLMENT)),
-      Effect.provide(NodeServices.layer),
+      Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layerSecureRandom)),
     ),
 );

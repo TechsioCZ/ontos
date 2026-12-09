@@ -476,7 +476,7 @@ const fakeShell = (settings: ShellSettings = {}) => {
     if (path === SIGN_IN) {
       return signInRoute(state, request, text);
     }
-    const token = /ontos.session=(?<token>[^;]+)/u.exec(request.headers.cookie ?? '')?.groups?.token ?? '';
+    const token = /ontos.session=(?<token>[^;]+)/u.exec(request.headers['cookie'] ?? '')?.groups?.['token'] ?? '';
     const session = state.sessions.get(token);
     const login = session === undefined ? undefined : state.logins.get(session.email);
     const route = routes.get(path);

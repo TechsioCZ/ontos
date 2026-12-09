@@ -47,12 +47,15 @@ describe('the demo route data migration', () => {
       ...statement.matchAll(
         /\('(?<routeId>[0-9a-f-]{36})'::uuid, '(?<policyId>[a-z0-9-]+)', (?<companyTarget>true|false), (?<family>NULL(?:::text)?|'[A-Z_]+')\)/gu,
       ),
-    ].map(({ groups: { companyTarget, family, policyId, routeId } = {} }) => ({
-      companyTarget: companyTarget === 'true',
-      family: family === undefined || family.startsWith('NULL') ? undefined : family.slice(1, -1),
-      policyId,
-      routeId,
-    }));
+    ].map(({ groups }) => {
+      const family = groups?.['family'];
+      return {
+        companyTarget: groups?.['companyTarget'] === 'true',
+        family: family === undefined || family.startsWith('NULL') ? undefined : family.slice(1, -1),
+        policyId: groups?.['policyId'],
+        routeId: groups?.['routeId'],
+      };
+    });
     expect(rows).toHaveLength(former.length);
     for (const policy of former) {
       expect(policy.revision).toBe('v1');

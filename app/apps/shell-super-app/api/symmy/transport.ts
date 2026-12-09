@@ -30,7 +30,8 @@ import type {
 import type { SymmyRouteContextResponseSchema } from '@app/symmy-integration/api/symmy-route-context';
 import { useEffectContext } from '@modern-js/bff-effect/context';
 import { HttpApiBuilder, HttpEffect } from '@modern-js/bff-effect/effect-edge';
-import { Array as EffectArray, Context, Crypto, Effect, Match, Option, Predicate, Redacted, Schema } from 'effect';
+import { Array as EffectArray, Context, Effect, Match, Option, Predicate, Redacted, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import type { Types } from 'effect';
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from 'effect/http';
 import type { HttpMethod } from 'effect/http';
@@ -204,6 +205,9 @@ interface CustomersSubmit {
   readonly idempotencyKey: typeof SymmyClientIdempotencyKeySchema.Type;
   readonly route: 'customersBatch';
 }
+/** Whether the body of the group customers route is the ERP's customers rather than the internal write. */
+const isGroupCustomersBody = Schema.is(SymmyGroupCustomersBatchRequestSchema);
+/** The public customers of the selected group. The owner admission resolves each to its profile. */
 interface GroupCustomersSubmit {
   readonly code: string;
   readonly groupCustomers: SymmyGroupCustomerRows;
@@ -598,10 +602,7 @@ const handleDemoExchange = Effect.fn('SymmyTransport.demoExchange')(
       return yield* Effect.fail(symmyUnavailableProblem);
     }
     const scope = routeAssertion.route;
-    const crypto = yield* Crypto.Crypto;
-    const newRequestIdentifier = crypto
-      .randomUUIDv4()
-      .pipe(Effect.catchTag('PlatformError', () => Effect.fail(symmyUnavailableProblem)));
+    const newRequestIdentifier = (yield* SecureRandom.SecureRandom).uuidV4();
     const result = yield* run({ admission, newRequestIdentifier, scope });
     return yield* Schema.decodeUnknownEffect(Schema.toType(input.success))(result).pipe(
       Effect.catchTag('SchemaError', () => Effect.fail(symmyUnavailableProblem)),
@@ -926,7 +927,7 @@ export const SymmyIngressHandlersLive = HttpApiBuilder.group(ShellAuthentication
     )
     .handle('customerGroupCustomersBatch', ({ headers, params, payload }) =>
       handleSubmit(
-        Schema.is(SymmyGroupCustomersBatchRequestSchema)(payload)
+        isGroupCustomersBody(payload)
           ? {
               code: params.code,
               groupCustomers: payload.customers,

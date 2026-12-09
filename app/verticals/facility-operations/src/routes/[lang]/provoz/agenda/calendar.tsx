@@ -3,6 +3,7 @@ import { browserAtomRuntime, browserRuntime } from '../../../../runtime/browser-
 import { EmptyState, foldSearchText } from '@app/admin-ui';
 import { BareTextField, FormBuilder, FormReact, FormRoot } from '@app/core-runtime/ui/form';
 import { useModernI18n } from '@modern-js/plugin-i18n/runtime';
+import type { UseModernI18nReturn } from '@modern-js/plugin-i18n/runtime';
 import { Button } from '@techsio/ui-kit/atoms/button';
 import { useState, useSyncExternalStore } from 'react';
 import { DateTime, Effect, Schema } from 'effect';
@@ -84,7 +85,7 @@ const dayNumberColour = (isToday: boolean, outside: boolean) => {
   return outside ? 'text-fg-secondary' : '';
 };
 
-const relativeDayLabel = (days: number, t: ReturnType<typeof useModernI18n>['t']) => {
+const relativeDayLabel = (days: number, t: UseModernI18nReturn['t']) => {
   if (days === 0) {
     return t(`${k}.relative.today`);
   }

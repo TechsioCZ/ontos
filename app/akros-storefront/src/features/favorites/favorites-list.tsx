@@ -21,7 +21,7 @@ const decodeRequestKey = Schema.decodeUnknownResult(
 const lookupCatalog = (catalog: FavoriteCatalogProduct[]) => {
   const entries = new Map<string, FavoriteCatalogProduct>();
   const remaining = catalog.values();
-  const findEntry = (productId: string) => {
+  return (productId: string): FavoriteCatalogProduct | undefined => {
     const cached = entries.get(productId);
     if (cached !== undefined) {
       return cached;
@@ -35,9 +35,8 @@ const lookupCatalog = (catalog: FavoriteCatalogProduct[]) => {
         return entry;
       }
     }
-    return null;
+    return undefined;
   };
-  return findEntry;
 };
 
 /** Browser-saved favorite references resolved against the live OntOS catalogue of the current market. */
@@ -53,6 +52,7 @@ export const FavoritesList = () => {
   const requestKey = JSON.stringify([attempt, slugs]);
   useEffect(() => {
     const controller = new AbortController();
+    let active = true;
     const loadCatalog = async () => {
       const request = decodeRequestKey(requestKey);
       if (Result.isFailure(request)) {
@@ -62,7 +62,7 @@ export const FavoritesList = () => {
       const results = await Promise.allSettled(
         requestSlugs.map(async (slug) => await loadFavoriteProduct(slug, controller.signal)),
       );
-      if (controller.signal.aborted) {
+      if (!active) {
         return;
       }
       setCatalog(
@@ -71,7 +71,10 @@ export const FavoritesList = () => {
       setLoadedKey(JSON.stringify(requestSlugs));
     };
     void loadCatalog();
-    return () => controller.abort();
+    return () => {
+      active = false;
+      controller.abort();
+    };
   }, [requestKey]);
   const findCatalogEntry = lookupCatalog(catalog);
   const products: ProductGridItem[] = [];

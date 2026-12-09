@@ -156,7 +156,7 @@ it.live(
         return {
           calls: readFileSync(calls, 'utf-8').split('\n').filter(Boolean),
           log,
-          run: /^run=(?<run>.+)$/mu.exec(readFileSync(output, 'utf-8'))?.groups?.run,
+          run: /^run=(?<run>.+)$/mu.exec(readFileSync(output, 'utf-8'))?.groups?.['run'],
         };
       };
       try {

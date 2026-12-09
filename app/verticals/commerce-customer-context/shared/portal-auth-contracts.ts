@@ -37,7 +37,15 @@ export type ExternalUserSubject = typeof ExternalUserSubjectSchema.Type;
 export const VerifyExternalAuthenticationRequestSchema = Schema.Struct({
   ...ExternalUserSubjectSchema.fields,
   /** The authenticated Shell operation, never a caller-selected provider purpose. */
-  authenticationOperation: Schema.Literals(['activate', 'gateway-context', 'read', 'resolve', 'reserve', 'status']),
+  authenticationOperation: Schema.Literals([
+    'activate',
+    'delegation-revalidate',
+    'gateway-context',
+    'read',
+    'resolve',
+    'reserve',
+    'status',
+  ]),
   enrollmentAttemptId: Schema.optionalKey(EnrollmentAttemptIdSchema),
   nonce: uuid,
   sessionRef: Schema.Union([CommerceSessionReferenceSchema, CommerceEnrollmentAuthenticationReferenceSchema]),
@@ -59,6 +67,8 @@ export const VerifyExternalAuthenticationResultSchema = Schema.Union([
     ),
     observedAt: Schema.DateTimeUtc,
     outcome: Schema.Literal('ALLOWED'),
+    /** Present only when a presented session credential proved this exact session. */
+    sessionPossessionVerified: Schema.optionalKey(Schema.Literal(true)),
     stepUpAt: Schema.optionalKey(Schema.DateTimeUtc),
   }),
   Schema.Struct({ nonce: uuid, observedAt: Schema.DateTimeUtc, outcome: Schema.Literal('REJECTED') }),

@@ -1,7 +1,7 @@
 import { scopedRoutineInvokerFromTransaction } from '@app/core-runtime';
 import { NodeCrypto } from '@effect/platform-node';
-import { Cause, ConfigProvider, DateTime, Effect, Exit, Fiber, Option, Schema } from 'effect';
-import { expect, it } from 'effect-rstest';
+import { Cause, ConfigProvider, DateTime, Effect, Exit, Fiber, Option, Schema, Struct } from 'effect';
+import { assert, expect, it } from 'effect-rstest';
 import { TestClock } from 'effect/testing';
 import { ownerUnavailable } from '../../verticals/commerce-customer-context/src/enrollment/orchestration/owner-effect-codec.ts';
 
@@ -180,10 +180,8 @@ const scenario = () => {
     claimTransition: () =>
       Effect.sync(() => {
         claims += 1;
-        const { lease: attemptLease, ...attempt } = current.attempt;
-        const { lease: operationLease, ...operation } = current.operation;
-        void attemptLease;
-        void operationLease;
+        const attempt = Struct.omit(current.attempt, ['lease']);
+        const operation = Struct.omit(current.operation, ['lease']);
         current = {
           ...current,
           attempt: { ...attempt, revision: attempt.revision + 1, state: RECONCILIATION_REQUIRED },
@@ -203,17 +201,19 @@ const scenario = () => {
           });
         }
         settlements += 1;
+        const settled = {
+          ...current.operation,
+          completedAt: DateTime.makeUnsafe(at),
+          revision: current.operation.revision + 1,
+        };
         current = {
           ...current,
           attempt: { ...current.attempt, revision: current.attempt.revision + 1, state: 'IN_PROGRESS' },
           core: { ...current.core, durablePresent: false },
-          operation: {
-            ...current.operation,
-            completedAt: DateTime.makeUnsafe(at),
-            resultReference: resolution.resultReference,
-            revision: current.operation.revision + 1,
-            status: 'SUCCEEDED',
-          },
+          operation:
+            resolution.resultReference === undefined
+              ? { ...settled, status: 'SUCCEEDED' }
+              : { ...settled, resultReference: resolution.resultReference, status: 'SUCCEEDED' },
         };
         return { attempt: current.attempt, operation: current.operation, outcome: 'RECORDED' as const };
       }),
@@ -326,10 +326,11 @@ const reconciled = (
   target = request,
   source = sourceRevision,
 ) =>
-  recoverAdmittedRetailProfile({ approvalSha256, mode: 'reconcile', request: target, sourceRevision: source }).pipe(
-    Effect.provideService(AdmittedRetailProfileRecoveryRuntime, test.runtime),
-    Effect.provide(NodeCrypto.layer),
-  );
+  recoverAdmittedRetailProfile(
+    approvalSha256 === undefined
+      ? { mode: 'reconcile', request: target, sourceRevision: source }
+      : { approvalSha256, mode: 'reconcile', request: target, sourceRevision: source },
+  ).pipe(Effect.provideService(AdmittedRetailProfileRecoveryRuntime, test.runtime), Effect.provide(NodeCrypto.layer));
 
 it.effect('check performs zero native writes or gateway calls and returns a stable source-bound approval', () =>
   Effect.gen(function* readOnlyCheck() {
@@ -372,12 +373,12 @@ it.effect(
         tenantId: request.tenantId,
       };
       expect(test.ownerInputs).toHaveLength(1);
-      expect(test.ownerInputs[0].originator).toEqual(originator);
-      expect(Object.isFrozen(test.ownerInputs[0].originator)).toBe(true);
+      const [ownerInput] = test.ownerInputs;
+      assert(ownerInput !== undefined);
+      expect(ownerInput.originator).toEqual(originator);
+      expect(Object.isFrozen(ownerInput.originator)).toBe(true);
       expect(test.commandAuthorities.length).toBeGreaterThan(0);
-      expect(
-        test.commandAuthorities.every((authority) => authority.originator === test.ownerInputs[0].originator),
-      ).toBe(true);
+      expect(test.commandAuthorities.every((authority) => authority.originator === ownerInput.originator)).toBe(true);
       expect(originator.actionInvocationId).not.toBe(request.ownerInvocationId);
       expect(originator.actionInvocationId).not.toBe(request.receiptId);
       expect(test.current().attempt.state).toBe('IN_PROGRESS');
@@ -501,13 +502,10 @@ it.effect(
         { ...baseline, attempt: { ...baseline.attempt, state: 'COMPLETE' } },
         {
           ...baseline,
-          operation: {
-            ...baseline.operation,
-            lease: Schema.decodeSync(EnrollmentOwnerOperationSnapshotSchema)({
-              ...Schema.encodeSync(EnrollmentOwnerOperationSnapshotSchema)(baseline.operation),
-              lease: { ...expired, leaseExpiresAt: '2099-01-01T00:00:00.000Z' },
-            }).lease,
-          },
+          operation: Schema.decodeSync(EnrollmentOwnerOperationSnapshotSchema)({
+            ...Schema.encodeSync(EnrollmentOwnerOperationSnapshotSchema)(baseline.operation),
+            lease: { ...expired, leaseExpiresAt: '2099-01-01T00:00:00.000Z' },
+          }),
         },
         { ...baseline, core: { ...baseline.core, receiptStatus: 'running' } },
         { ...baseline, core: { ...baseline.core, receiptStatus: 'indeterminate' } },
@@ -706,15 +704,17 @@ it.effect('production atomic claim rolls back if the original identity or revisi
           return Effect.succeed([attemptRow(current, 'READ')]);
         }
         if (statement.includes('claim_portal_enrollment_transition')) {
+          const claimed: typeof current.attempt = {
+            ...current.attempt,
+            revision: current.attempt.revision + (defect === 'revision' ? 2 : 1),
+            state: RECONCILIATION_REQUIRED,
+          };
           current = {
             ...current,
-            attempt: {
-              ...current.attempt,
-              originatorActionInvocationId:
-                defect === 'originator' ? request.ownerInvocationId : current.attempt.originatorActionInvocationId,
-              revision: current.attempt.revision + (defect === 'revision' ? 2 : 1),
-              state: RECONCILIATION_REQUIRED,
-            },
+            attempt:
+              defect === 'originator'
+                ? { ...claimed, originatorActionInvocationId: request.ownerInvocationId }
+                : claimed,
             operation: {
               ...current.operation,
               revision: current.operation.revision + (defect === OTHER_OPERATION ? 0 : 1),

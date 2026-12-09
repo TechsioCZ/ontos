@@ -107,6 +107,7 @@ it('shares each browser group with the server and mounts the ingress groups only
     'symmy',
     'paymentNotifications',
     'paymentReconciliation',
+    'storefrontClientToken',
   ]);
   for (const group of Object.values(ShellAuthenticationApi.groups)) {
     expect(ShellServerApi.groups[group.identifier]).toBe(group);

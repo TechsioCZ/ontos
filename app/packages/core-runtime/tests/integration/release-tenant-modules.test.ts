@@ -1,6 +1,7 @@
 import { NodeServices } from '@effect/platform-node';
 import type { PgClient } from '@effect/sql-pg';
-import { DateTime, Duration, Effect, Ref, Schema } from 'effect';
+import { DateTime, Duration, Effect, Layer, Ref, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
@@ -218,7 +219,9 @@ const failingFirst =
       ),
   });
 
-it.layer(NodeServices.layer)('release-time Tenant module installation', (suite) => {
+const nativeServices = Layer.mergeAll(NodeServices.layer, SecureRandom.layerWebCrypto);
+
+it.layer(nativeServices)('release-time Tenant module installation', (suite) => {
   suite.effect('installs a missing module as the platform, makes it effective at once, and repeats nothing', () =>
     withProjectionTenant({ activeModules: [SELLING] }, (tenantId, admin) =>
       Effect.gen(function* installsOnce() {
@@ -637,7 +640,7 @@ it.layer(NodeServices.layer)('release-time Tenant module installation', (suite) 
   );
 });
 
-it.layer(NodeServices.layer, { excludeTestServices: true })('release-time installation healing', (suite) => {
+it.layer(nativeServices, { excludeTestServices: true })('release-time installation healing', (suite) => {
   suite.effect(
     'a Tenant whose direct projection failed mid-write is reopened by the fence sweeper, with no wake-up',
     () =>

@@ -137,16 +137,17 @@ describe("mobile listing net caption provenance", () => {
     },
   );
   it("keeps missing counts and a missing native net amount unknown", () => {
-    const { storefrontVariantPreview, variantSummary, ...legacy } = simpleOwner;
-    void storefrontVariantPreview;
-    void variantSummary;
+    const {
+      storefrontVariantPreview: _storefrontVariantPreview,
+      variantSummary: _variantSummary,
+      ...legacy
+    } = simpleOwner;
     const result = projectCatalog(
       { market: { configured: true, currency: "CZK", marketId: "market" }, products: [legacy] },
       [],
     );
     expect(result.products[0]).not.toHaveProperty("priceExcludingVatMinor");
-    const { currentPriceMinor: omittedNet, ...withoutNet } = simpleOwner;
-    void omittedNet;
+    const { currentPriceMinor: _omittedNet, ...withoutNet } = simpleOwner;
     expect(
       projectCatalog(
         {

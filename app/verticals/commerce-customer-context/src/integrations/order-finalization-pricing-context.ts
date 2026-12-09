@@ -6,7 +6,8 @@ import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-co
 import { PrincipalIdSchema, TenantIdSchema } from '@app/core-runtime/auth/external-identity-contracts';
 import { isVerifiedGatewayPrincipalContext, readVerifiedGatewayActor } from '@app/core-runtime';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
-import { Crypto, DateTime, Effect, Match, Option, Schema, Predicate } from 'effect';
+import { DateTime, Effect, Match, Option, Schema, Predicate } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { OrderFinalizationPricingContextSchema } from '../../shared/domain/order-finalization-pricing-context.ts';
 import {
   PurchaseApprovalRequestSchema,
@@ -62,7 +63,7 @@ const readOrderStorefrontCurrent = Effect.fn('OrderFinalizationPricingContext.re
     compositionRevision: string,
   ) {
     const { legalEntityId } = scope;
-    const crypto = yield* Crypto.Crypto;
+    const crypto = yield* SecureRandom.SecureRandom;
     if (legalEntityId === undefined || approved.proposal.context.channelId !== 'B2B') {
       return yield* invalid();
     }

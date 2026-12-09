@@ -240,7 +240,7 @@ it("charges one request for concurrent derived reads and queues excess fanout wi
     }
     void releaseBodies.promise.then(() => {
       active -= 1;
-      response.end("true}");
+      return response.end("true}");
     });
   };
   const reads = Array.from({ length: REQUEST_LIMIT + 1 }, () =>

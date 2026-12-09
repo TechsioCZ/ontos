@@ -5,10 +5,11 @@ import {
 } from '@app/party-registry/api';
 import type { PartyRef } from '@app/party-registry/resources/party';
 import { GatewayContextV3ClaimsSchema } from '@app/shared-contracts';
-import { ConfigProvider, Crypto, DateTime, Effect, Exit, Layer, Match, Result, Schema, Struct } from 'effect';
+import { ConfigProvider, DateTime, Effect, Exit, Layer, Match, Result, Schema, Struct } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { Base64Url } from 'effect/encoding';
 import { FetchHttpClient } from 'effect/http';
-import { expect, it } from 'effect-rstest';
+import { assert, expect, it } from 'effect-rstest';
 
 import { holdTestModuleCredentials } from '../../../../packages/core-runtime/tests/support/module-credentials.ts';
 import { retailCustomerDirectoryOwnerEffect } from '../../src/enrollment/journeys/retail-self-enrollment-customer-owner.ts';
@@ -37,10 +38,7 @@ const decisionRef = {
   resourceType: 'party.registry.party-match-decision',
   tenantId,
 };
-const crypto = Crypto.make({
-  digest: () => Effect.succeed(new Uint8Array()),
-  randomBytes: (size) => new Uint8Array(size).fill(1),
-});
+const crypto = SecureRandom.make((size) => new Uint8Array(size).fill(1));
 const originator = { actionInvocationId: '91000000-0000-4000-8000-000000000001', compositionRevision, tenantId };
 const delegationPayload = {
   audience: 'party-registry',
@@ -146,7 +144,8 @@ it.effect('scheduled dispatch uses native issuance and selected-release Party HT
       'https://shell.example.test/api/approved/party-registry/party-registry/actions/create-party',
     ]);
     for (const request of [requests[0]]) {
-      expect(request?.headers.get('x-api-key')).toBe('reviewed-ccc-module-key');
+      assert.isDefined(request);
+      expect(request.headers.get('x-api-key')).toBe('reviewed-ccc-module-key');
       expect(yield* Effect.promise(() => request.json())).toEqual(delegationPayload);
     }
     expect(requests[1]?.headers.get('authorization')).toBe(`Bearer ${tokenFor(tenantId, compositionRevision, 1)}`);
@@ -183,7 +182,7 @@ for (const mode of ['principal-only', 'wrong-actor', 'wrong-company', 'wrong-rel
   it.effect(`rejects ${mode} issuer authority before contacting Party`, () =>
     Effect.gen(function* refusedIssuer() {
       const claims = Schema.decodeSync(Schema.fromJsonString(GatewayContextV3ClaimsSchema))(
-        Result.getOrThrow(Base64Url.decodeString(tokenFor().split('.')[1])),
+        Result.getOrThrow(Base64Url.decodeString(tokenFor().split('.')[1] ?? '')),
       );
       const changed = Match.value(mode).pipe(
         Match.when('principal-only', () => ({ ...Struct.omit(claims, ['act']), ver: 1 })),
@@ -252,8 +251,10 @@ it.effect('a refused module credential never falls back to a Tenant API key or c
     );
     expect(failure.reason).toBe('The Party Registry delegated owner credential is unavailable');
     expect(requests).toHaveLength(1);
-    expect(requests[0]?.headers.get('x-api-key')).toBe('refused-module-key');
-    expect(new URL(requests[0].url).pathname).toBe('/shell-super-app-api/auth/delegated/gateway-context');
+    const [issuanceRequest] = requests;
+    assert.isDefined(issuanceRequest);
+    expect(issuanceRequest.headers.get('x-api-key')).toBe('refused-module-key');
+    expect(new URL(issuanceRequest.url).pathname).toBe('/shell-super-app-api/auth/delegated/gateway-context');
   }),
 );
 
@@ -280,7 +281,9 @@ it.effect('a stale original Attempt is denied by issuance before contacting Part
       .pipe(Effect.provideService(FetchHttpClient.Fetch, fakeFetch), Effect.provide(configuration), Effect.flip);
     expect(Schema.is(CommerceEnrollmentOwnerEffectUnavailable)(failure)).toBe(true);
     expect(requests).toHaveLength(1);
-    expect(yield* Effect.promise(() => requests[0].json())).toEqual(delegationPayload);
+    const [issuanceRequest] = requests;
+    assert.isDefined(issuanceRequest);
+    expect(yield* Effect.promise(() => issuanceRequest.json())).toEqual(delegationPayload);
   }),
 );
 
@@ -335,7 +338,9 @@ it.effect('keeps the original Attempt revision and scope when a caller later mut
       .dispatch(transition)
       .pipe(Effect.provideService(FetchHttpClient.Fetch, fakeFetch), Effect.provide(configuration));
     expect(outcome.resultReference).toBe(partyRef.resourceId);
-    expect(yield* Effect.promise(() => requests[0].json())).toEqual(delegationPayload);
+    const [issuanceRequest] = requests;
+    assert.isDefined(issuanceRequest);
+    expect(yield* Effect.promise(() => issuanceRequest.json())).toEqual(delegationPayload);
     expect(requests[1]?.headers.get('x-ontos-composition-revision')).toBe(compositionRevision);
     expect(requests[1]?.headers.get('x-correlation-id')).toBe(requestCorrelation);
   }),
@@ -374,7 +379,9 @@ it.effect('scheduled reconciliation reads the original invocation through native
     );
     expect(requests[1]?.headers.get('x-ontos-composition-revision')).toBe(compositionRevision);
     expect(requests[1]?.headers.get('x-correlation-id')).toBe(requestCorrelation);
-    expect(yield* Effect.promise(() => requests[1].json())).toEqual({
+    const [, recoveryRequest] = requests;
+    assert.isDefined(recoveryRequest);
+    expect(yield* Effect.promise(() => recoveryRequest.json())).toEqual({
       evidence: input.subject,
       idempotencyKey: ownerInvocationId,
     });
@@ -396,6 +403,7 @@ it.effect('committed native recovery uses one owned-result assertion without rev
       }
       const credential = request.headers.get('authorization') ?? '';
       const [, tokenPayload] = credential.slice('Bearer '.length).split('.');
+      assert.isDefined(tokenPayload);
       const claims = Schema.decodeSync(Schema.fromJsonString(GatewayContextV3ClaimsSchema))(
         Result.getOrThrow(Base64Url.decodeString(tokenPayload)),
       );
@@ -497,7 +505,9 @@ it.effect('recovers the committed original Party using its durable subject witho
       expect(exit.value).toMatchObject({ resultReference: partyRef.resourceId, status: 'SUCCEEDED' });
     }
     expect(requests).toHaveLength(2);
-    expect(yield* Effect.promise(() => requests[1].json())).toEqual({
+    const [, commandRequest] = requests;
+    assert.isDefined(commandRequest);
+    expect(yield* Effect.promise(() => commandRequest.json())).toEqual({
       evidence: input.subject,
       idempotencyKey: ownerInvocationId,
     });
@@ -687,7 +697,9 @@ it.effect('enrolls a scoped CUSTOMER with real email and phone through one indep
     expect(transport.issued()).toBe(3);
     const recoveryRequests = transport.requests.filter((request) => request.url.endsWith('/action-commits/resolve'));
     expect(recoveryRequests).toHaveLength(1);
-    expect(yield* Effect.promise(() => recoveryRequests[0].json())).toEqual({
+    const [recoveryRequest] = recoveryRequests;
+    assert.isDefined(recoveryRequest);
+    expect(yield* Effect.promise(() => recoveryRequest.json())).toEqual({
       actionKey: 'party.registry.enroll-retail-customer',
       idempotencyKey: commandRequests[0]?.headers.get('idempotency-key'),
     });
@@ -745,7 +757,9 @@ it.effect('retains the original directory scope, Party, contacts and originator 
       email: customerDirectoryInput.registration.email,
       phone: { value: customerDirectoryInput.registration.phone },
     });
-    expect(yield* Effect.promise(() => transport.requests[0].json())).toEqual(delegationPayload);
+    const [issuanceRequest] = transport.requests;
+    assert.isDefined(issuanceRequest);
+    expect(yield* Effect.promise(() => issuanceRequest.json())).toEqual(delegationPayload);
     expect(
       transport.requests
         .filter((request) => !request.url.endsWith('/gateway-context'))

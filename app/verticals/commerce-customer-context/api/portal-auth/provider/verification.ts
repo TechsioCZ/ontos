@@ -13,6 +13,9 @@ import { CommerceEnrollmentProofService } from '../enrollment-proof-port.ts';
 import { decodeCommerceEnrollmentAuthenticationReference } from '../../../shared/portal-auth-enrollment-reference.ts';
 import type { CommerceEnrollmentProof } from '../enrollment-proof-port.ts';
 import { COMMERCE_PORTAL_AUTH_POLICY } from './config.ts';
+import { CommercePortalAuthPresentedSessionCredential } from './presented-session-credential.ts';
+import { CommercePortalAuthSessionPossessionService } from './session-possession-service.ts';
+import type { CommercePortalAuthSessionPossession } from './session-possession-service.ts';
 import { parseCommerceSessionReference } from './session-reference.ts';
 import type { CommercePortalAuthVerificationCallerRejected } from './verification-caller-rejected.ts';
 import type { CommercePortalAuthVerificationCallerUnavailable } from './verification-caller-unavailable.ts';
@@ -131,9 +134,37 @@ const isLiveSession = (
 };
 
 /**
- * Construct the live verifier with mandatory caller and Attempt-proof services from Context.
- * Provider state is read by session.id and checked against the claimed subject; raw tokens never
- * enter this service or its result.
+ * A presented credential must prove the exact session and subject the request claims. A reference
+ * alone attests nothing: the result then carries no possession member for a caller to rely on.
+ */
+const provePresentedSession = Effect.fn('CommercePortalAuthVerification.provePresentedSession')(
+  function* provePresentedSessionEffect(
+    possession: CommercePortalAuthSessionPossession,
+    claimed: { readonly providerSubjectId: string; readonly sessionId: string },
+  ) {
+    const presented = yield* CommercePortalAuthPresentedSessionCredential;
+    if (Option.isNone(presented)) {
+      return { attestation: {}, outcome: 'ALLOWED' as const };
+    }
+    return yield* possession.proveSession(presented.value).pipe(
+      Effect.map((proven) =>
+        Option.isSome(proven) &&
+        proven.value.sessionId === claimed.sessionId &&
+        proven.value.providerSubjectId === claimed.providerSubjectId
+          ? { attestation: { sessionPossessionVerified: true as const }, outcome: 'ALLOWED' as const }
+          : { outcome: 'REJECTED' as const },
+      ),
+      Effect.catchTag('CommercePortalAuthSessionPossessionUnavailable', () =>
+        Effect.succeed({ outcome: 'UNAVAILABLE' as const }),
+      ),
+    );
+  },
+);
+
+/**
+ * Construct the live verifier with mandatory caller, Attempt-proof and possession services from
+ * Context. Provider state is read by session.id and checked against the claimed subject; a presented
+ * credential goes only to the possession port, never into the result.
  */
 export const makeCommercePortalAuthVerificationService = Effect.fn('CommercePortalAuthVerification.make')(
   function* makeCommercePortalAuthVerificationServiceEffect(
@@ -141,10 +172,56 @@ export const makeCommercePortalAuthVerificationService = Effect.fn('CommercePort
   ): Effect.fn.Return<
     CommercePortalAuthVerificationService['Service'],
     never,
-    CommercePortalAuthVerificationCaller | CommerceEnrollmentProofService
+    CommercePortalAuthVerificationCaller | CommerceEnrollmentProofService | CommercePortalAuthSessionPossessionService
   > {
+    const possession = yield* CommercePortalAuthSessionPossessionService;
     const caller = yield* CommercePortalAuthVerificationCaller;
     const enrollmentProof = yield* CommerceEnrollmentProofService;
+
+    /** A session reference that names an enrollment: only its reservation or activation, proved by its own binding. */
+    const verifyEnrollmentReference = Effect.fn('CommercePortalAuthVerification.verifyEnrollmentReference')(
+      function* verifyEnrollmentReference(
+        request: typeof VerifyExternalAuthenticationRequestSchema.Type,
+        reference: Option.Option.Value<ReturnType<typeof decodeCommerceEnrollmentAuthenticationReference>>,
+        observedAt: DateTime.Utc,
+      ) {
+        if (
+          (request.authenticationOperation !== 'reserve' && request.authenticationOperation !== 'activate') ||
+          (request.enrollmentAttemptId !== undefined && request.enrollmentAttemptId !== reference.enrollmentAttemptId)
+        ) {
+          return rejectedResult(request.nonce, observedAt);
+        }
+        const proof = yield* enrollmentProof
+          .verifyBinding({
+            ...reference,
+            authenticationNamespaceId: request.authenticationNamespaceId,
+            providerSubjectId: request.providerSubjectId,
+            subjectType: request.subjectType,
+            tenantId: request.tenantId,
+          })
+          .pipe(
+            Effect.map((value) => ({ outcome: 'ALLOWED' as const, value })),
+            Effect.catchTags({
+              CommerceEnrollmentProofRejected: enrollmentProofRejected,
+              CommerceEnrollmentProofUnavailable: enrollmentProofUnavailable,
+            }),
+          );
+        if (proof.outcome === 'REJECTED') {
+          return rejectedResult(request.nonce, observedAt);
+        }
+        if (proof.outcome === 'UNAVAILABLE') {
+          return unavailableResult(request.nonce, observedAt);
+        }
+        return {
+          ...request,
+          authenticatedAt: proof.value.observedAt,
+          emailVerified: false,
+          enrollmentProof: proof.value,
+          observedAt,
+          outcome: 'ALLOWED' as const,
+        };
+      },
+    );
 
     const verifyExternalAuthentication = Effect.fn('CommercePortalAuthVerification.verify')(function* verify(
       input: CommercePortalAuthVerificationInput,
@@ -183,42 +260,7 @@ export const makeCommercePortalAuthVerificationService = Effect.fn('CommercePort
 
       const enrollmentReference = decodeCommerceEnrollmentAuthenticationReference(request.sessionRef);
       if (Option.isSome(enrollmentReference)) {
-        if (
-          (request.authenticationOperation !== 'reserve' && request.authenticationOperation !== 'activate') ||
-          (request.enrollmentAttemptId !== undefined &&
-            request.enrollmentAttemptId !== enrollmentReference.value.enrollmentAttemptId)
-        ) {
-          return rejectedResult(request.nonce, observedAt);
-        }
-        const proof = yield* enrollmentProof
-          .verifyBinding({
-            ...enrollmentReference.value,
-            authenticationNamespaceId: request.authenticationNamespaceId,
-            providerSubjectId: request.providerSubjectId,
-            subjectType: request.subjectType,
-            tenantId: request.tenantId,
-          })
-          .pipe(
-            Effect.map((value) => ({ outcome: 'ALLOWED' as const, value })),
-            Effect.catchTags({
-              CommerceEnrollmentProofRejected: enrollmentProofRejected,
-              CommerceEnrollmentProofUnavailable: enrollmentProofUnavailable,
-            }),
-          );
-        if (proof.outcome === 'REJECTED') {
-          return rejectedResult(request.nonce, observedAt);
-        }
-        if (proof.outcome === 'UNAVAILABLE') {
-          return unavailableResult(request.nonce, observedAt);
-        }
-        return {
-          ...request,
-          authenticatedAt: proof.value.observedAt,
-          emailVerified: false,
-          enrollmentProof: proof.value,
-          observedAt,
-          outcome: 'ALLOWED' as const,
-        };
+        return yield* verifyEnrollmentReference(request, enrollmentReference.value, observedAt);
       }
 
       const sessionId = yield* parseCommerceSessionReference(request.sessionRef).pipe(
@@ -251,9 +293,21 @@ export const makeCommercePortalAuthVerificationService = Effect.fn('CommercePort
         return rejectedResult(request.nonce, observedAt);
       }
 
+      const possessed = yield* provePresentedSession(possession, {
+        providerSubjectId: request.providerSubjectId,
+        sessionId,
+      });
+      if (possessed.outcome === 'REJECTED') {
+        return rejectedResult(request.nonce, observedAt);
+      }
+      if (possessed.outcome === 'UNAVAILABLE') {
+        return unavailableResult(request.nonce, observedAt);
+      }
+
       if (request.enrollmentAttemptId === undefined) {
         return {
           ...request,
+          ...possessed.attestation,
           authenticatedAt: toUtc(record.value.createdAt),
           emailVerified: record.value.emailVerified,
           observedAt,
@@ -288,6 +342,7 @@ export const makeCommercePortalAuthVerificationService = Effect.fn('CommercePort
 
       return {
         ...request,
+        ...possessed.attestation,
         authenticatedAt: toUtc(record.value.createdAt),
         emailVerified: record.value.emailVerified,
         enrollmentProof: proofResult.value,

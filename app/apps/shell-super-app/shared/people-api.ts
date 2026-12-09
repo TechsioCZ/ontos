@@ -65,7 +65,7 @@ export const SetPeopleCompanyMembershipResponseSchema = Schema.Struct({
 export const InvitePeopleRequestSchema = Schema.Struct({
   affiliation: Affiliation,
   displayName: text(200),
-  email: Schema.Trim.check(Schema.isPattern(/^[^\s@]+@[^\s@]+\.[^\s@]+$/u), Schema.isMaxLength(254)),
+  email: Schema.Trim.check(Schema.isPattern(/^[^\s@]+@[^\s@][^\s@.]*\.[^\s@]+$/u), Schema.isMaxLength(254)),
 });
 export const InvitePeopleResponseSchema = Schema.Struct({
   delivery: Schema.Literal('pending'),

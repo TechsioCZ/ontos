@@ -331,7 +331,7 @@ it.live('pointing at a row whose warmed detail expired reads that detail once', 
     const records = page.state === 'ready' ? page.value : undefined;
     expect(records).toBeDefined();
     const row = document.createElement('tr');
-    row.dataset.index = '3';
+    row.dataset['index'] = '3';
     const props = orderDetailIntent(input, records, records?.orders ?? []);
     props.onPointerEnter({ currentTarget: row });
     props.onFocus({ currentTarget: row });

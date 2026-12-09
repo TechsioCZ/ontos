@@ -200,8 +200,10 @@ const fixture = (selected: AgentPlatformCaller, privateRecords = false) =>
           makeInstalledModuleCatalogLayer(Effect.succeed(composition)),
           Layer.succeed(AccessDecisionGate, gate),
           Layer.succeed(TenantModuleStateService, {
-            getTenantModuleStates: (_tenantId, keys) =>
-              Effect.succeed(activeModules.filter(({ moduleKey: key }) => keys.includes(key))),
+            getTenantModuleStates: (_tenantId, keys) => {
+              const requested = new Set(keys);
+              return Effect.succeed(activeModules.filter(({ moduleKey: key }) => requested.has(key)));
+            },
             listActiveTenantModules: () => Effect.succeed(activeModules),
             listTenantModuleStates: () => Effect.succeed(activeModules),
           }),

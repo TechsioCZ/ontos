@@ -18,7 +18,7 @@
  *
  * Values written to `app/.env` (consumed by `mise run demo:up`):
  *   COMMERCE_CORE_IDENTITY_BASE_URL, COMMERCE_TENANT_CREDENTIALS, ONTOS_COMMERCE_EXTERNAL_IDENTITY_DEPLOYMENT,
- *   COMMERCE_PORTAL_AUTH_VERIFICATION_WORKLOAD_GRANTS, ONTOS_PRIVACY_GATEWAY_API_KEY,
+ *   COMMERCE_PORTAL_VERIFICATION_WORKLOAD_GRANTS, ONTOS_PRIVACY_GATEWAY_API_KEY,
  *   COMMERCE_MARKETING_ACTOR_PRINCIPAL_ID. Secrets stay in the file; the key is never printed.
  */
 import { randomUUID } from 'node:crypto';
@@ -112,32 +112,39 @@ export const commercePortalExternalIdentityDeployment = (
 };
 
 /** Commerce's verification grants: the provider workload each Tenant's portal authenticates as. */
-export const commercePortalVerificationWorkloadGrants = (deployment = commercePortalExternalIdentityDeployment()) => ({
-  grants: deployment.grants
-    .filter(
-      (grant) =>
-        grant.receivingAudience === deployment.providerEndpointAudience &&
-        grant.targetAuthenticationNamespaceId === deployment.authenticationNamespaceId,
-    )
-    .filter(
-      (grant, index, candidates) =>
-        candidates.findIndex(
-          (candidate) =>
-            candidate.tenantId === grant.tenantId &&
-            candidate.workloadPrincipalId === grant.workloadPrincipalId &&
-            candidate.workloadAuthenticationNamespaceId === grant.workloadAuthenticationNamespaceId,
-        ) === index,
-    )
-    .map((grant) => ({
-      commerceAuthenticationNamespaceId: deployment.authenticationNamespaceId,
-      operation: 'commerce-portal-authentication.verify-external-authentication.v1' as const,
-      receivingAudience: grant.receivingAudience,
-      tenantId: grant.tenantId,
-      workloadAuthenticationNamespaceId: grant.workloadAuthenticationNamespaceId,
-      workloadPrincipalId: grant.workloadPrincipalId,
-    })),
-  providerEndpointAudience: COMMERCE_AUDIENCE,
-});
+export const commercePortalVerificationWorkloadGrants = (deployment = commercePortalExternalIdentityDeployment()) => {
+  // One grant per Tenant workload principal: the first deployment grant that names it wins.
+  const grants: {
+    readonly commerceAuthenticationNamespaceId: string;
+    readonly operation: 'commerce-portal-authentication.verify-external-authentication.v1';
+    readonly receivingAudience: string;
+    readonly tenantId: string;
+    readonly workloadAuthenticationNamespaceId: string;
+    readonly workloadPrincipalId: string;
+  }[] = [];
+  for (const grant of deployment.grants) {
+    if (
+      grant.receivingAudience === deployment.providerEndpointAudience &&
+      grant.targetAuthenticationNamespaceId === deployment.authenticationNamespaceId &&
+      !grants.some(
+        (accepted) =>
+          accepted.tenantId === grant.tenantId &&
+          accepted.workloadPrincipalId === grant.workloadPrincipalId &&
+          accepted.workloadAuthenticationNamespaceId === grant.workloadAuthenticationNamespaceId,
+      )
+    ) {
+      grants.push({
+        commerceAuthenticationNamespaceId: deployment.authenticationNamespaceId,
+        operation: 'commerce-portal-authentication.verify-external-authentication.v1',
+        receivingAudience: grant.receivingAudience,
+        tenantId: grant.tenantId,
+        workloadAuthenticationNamespaceId: grant.workloadAuthenticationNamespaceId,
+        workloadPrincipalId: grant.workloadPrincipalId,
+      });
+    }
+  }
+  return { grants, providerEndpointAudience: COMMERCE_AUDIENCE };
+};
 
 const TenantCredentialsSchema = Schema.Record(
   Schema.String,
@@ -172,7 +179,7 @@ const readEnv = (text: string): ReadonlyMap<string, string> =>
   new Map(
     text.split('\n').flatMap((line) => {
       const groups = envLine.exec(line)?.groups;
-      return groups?.key === undefined ? [] : [[groups.key, groups.value ?? ''] as const];
+      return groups?.['key'] === undefined ? [] : [[groups['key'], groups['value'] ?? ''] as const];
     }),
   );
 
@@ -185,9 +192,9 @@ const writeEnv = Effect.fn('CommercePortal.writeEnv')(function* writeEnv(
   const text = (yield* fs.exists(envFile)) ? yield* fs.readFileString(envFile) : '';
   const kept = text
     .split('\n')
-    .filter((line) => !values.has(envLine.exec(line)?.groups?.key ?? ''))
+    .filter((line) => !values.has(envLine.exec(line)?.groups?.['key'] ?? ''))
     .join('\n')
-    .replace(/\n+$/u, '');
+    .replace(/(?<!\n)\n+$/u, '');
   const appended = [...values.entries()].map(([key, value]) => `${key}=${value}`).join('\n');
   yield* fs.writeFileString(envFile, `${kept}\n${appended}\n`, { mode: 0o600 });
   yield* fs.chmod(envFile, 0o600);
@@ -375,7 +382,7 @@ export const provisionCommercePortal = (existing: ReadonlyMap<string, string> = 
       ['COMMERCE_CORE_IDENTITY_BASE_URL', `${shellUrl}/shell-super-app-api`],
       [CREDENTIALS_VARIABLE, credentials],
       ['ONTOS_COMMERCE_EXTERNAL_IDENTITY_DEPLOYMENT', deployment],
-      ['COMMERCE_PORTAL_AUTH_VERIFICATION_WORKLOAD_GRANTS', verification],
+      ['COMMERCE_PORTAL_VERIFICATION_WORKLOAD_GRANTS', verification],
       ['ONTOS_PRIVACY_GATEWAY_API_KEY', Redacted.value(privacyKey)],
       ['COMMERCE_MARKETING_ACTOR_PRINCIPAL_ID', commercePortalPrincipal.principalId],
     ]);

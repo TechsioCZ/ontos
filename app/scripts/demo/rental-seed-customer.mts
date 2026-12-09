@@ -25,7 +25,7 @@ export interface SeedCustomerSpec {
   readonly evidenceKey: string;
   readonly name: string;
   readonly partyType?: 'ORGANIZATION' | 'PERSON';
-  readonly personName?: { readonly firstName: string; readonly lastName: string };
+  readonly personName?: { readonly firstName: string; readonly lastName: string } | undefined;
 }
 const defaultCustomer: SeedCustomerSpec = {
   evidenceKey: 'customer',

@@ -20,6 +20,7 @@ const ROWS_FLAG = '--rows';
 const SELECTED = 'selected-company';
 const AUTH_PATH = '/shell-super-app-api/auth/';
 const PERSONAS = ['anonymous', 'companyless', SELECTED, 'expired'];
+/** @type {ReadonlyArray<readonly [string, string]>} */
 const SHELL_ROUTES = [
   ['home', '/cs'],
   ['crm', '/cs/crm/klienti'],
@@ -30,16 +31,25 @@ const SHELL_ROUTES = [
   ['operations', '/cs/provoz/majetek'],
 ];
 
+/** @type {ReadonlyArray<readonly [string, string]>} */
+const STOREFRONT_ROUTES = [
+  ['storefront-home', '/'],
+  ['storefront-category', '/kategorie/srouby'],
+  ['storefront-product', '/produkt/podlozky-ploche-din-125a-a2'],
+];
+
 /** Finite IDs; no discovery requests. @type {ReadinessRow[]} */
 export const READINESS_ROWS = [
   ...SHELL_ROUTES.flatMap(([route, path]) =>
     PERSONAS.map((persona) => ({ id: `${route}:${persona}`, path, persona, route, surface: 'shell' })),
   ),
-  ...[
-    ['storefront-home', '/'],
-    ['storefront-category', '/kategorie/srouby'],
-    ['storefront-product', '/produkt/podlozky-ploche-din-125a-a2'],
-  ].map(([route, path]) => ({ id: `${route}:anonymous`, path, persona: 'anonymous', route, surface: 'storefront' })),
+  ...STOREFRONT_ROUTES.map(([route, path]) => ({
+    id: `${route}:anonymous`,
+    path,
+    persona: 'anonymous',
+    route,
+    surface: 'storefront',
+  })),
 ];
 
 export class ReadinessFailure extends Data.TaggedError('ReadinessFailure') {
@@ -61,7 +71,7 @@ export const parseReadinessArgs = (args) =>
     /** @type {Map<string, string>} */
     const flags = new Map();
     for (let index = 0; index < args.length; index += 2) {
-      const key = args[index];
+      const key = args[index] ?? '';
       if (![ROWS_FLAG, CAP_FLAG].includes(key) || flags.has(key)) {
         return yield* Effect.fail(fail('Only one --rows and one --max-requests are accepted'));
       }
@@ -103,7 +113,7 @@ export const configureReadiness = (args, env) =>
   Effect.gen(function* configure() {
     const selection = yield* parseReadinessArgs(args);
     const shellRows = selection.rows.filter((row) => row.surface === 'shell');
-    const personas = new Set(shellRows.map((row) => row.persona).filter((persona) => persona !== 'anonymous'));
+    const personas = new Set(shellRows.flatMap((row) => (row.persona === 'anonymous' ? [] : [row.persona])));
     const plannedRequests = selection.rows.length + personas.size * 2;
     if (plannedRequests > selection.maxRequests) {
       return yield* Effect.fail(
@@ -112,9 +122,9 @@ export const configureReadiness = (args, env) =>
         ),
       );
     }
-    const shellUrl = shellRows.length > 0 ? yield* originOf(env.STAGE_SHELL_URL, 'STAGE_SHELL_URL') : undefined;
+    const shellUrl = shellRows.length > 0 ? yield* originOf(env['STAGE_SHELL_URL'], 'STAGE_SHELL_URL') : undefined;
     const storefrontUrl = selection.rows.some((row) => row.surface === 'storefront')
-      ? yield* originOf(env.STAGE_STOREFRONT_URL, 'STAGE_STOREFRONT_URL')
+      ? yield* originOf(env['STAGE_STOREFRONT_URL'], 'STAGE_STOREFRONT_URL')
       : undefined;
     /** @type {Record<string, Credentials>} */
     const credentials = {};
@@ -126,11 +136,11 @@ export const configureReadiness = (args, env) =>
       };
     }
     const companyId = personas.has(SELECTED)
-      ? yield* requireValue(env.STAGE_READINESS_COMPANY_ID, 'STAGE_READINESS_COMPANY_ID')
+      ? yield* requireValue(env['STAGE_READINESS_COMPANY_ID'], 'STAGE_READINESS_COMPANY_ID')
       : undefined;
     const markers = yield* Schema.decodeUnknownEffect(
       Schema.fromJsonString(Schema.Record(Schema.String, Schema.Array(Schema.String))),
-    )(env.STAGE_READINESS_PRIMARY_TEXT ?? '{}').pipe(
+    )(env['STAGE_READINESS_PRIMARY_TEXT'] ?? '{}').pipe(
       Effect.mapError(() => fail('STAGE_READINESS_PRIMARY_TEXT must map row IDs to string arrays')),
     );
     /** @type {ReadinessRow[]} */
@@ -145,7 +155,7 @@ export const configureReadiness = (args, env) =>
       }
       const path =
         row.route === 'invoice-detail'
-          ? `/cs/finance?resourceId=${encodeURIComponent(yield* requireValue(env.STAGE_READINESS_INVOICE_ID, 'STAGE_READINESS_INVOICE_ID'))}`
+          ? `/cs/finance?resourceId=${encodeURIComponent(yield* requireValue(env['STAGE_READINESS_INVOICE_ID'], 'STAGE_READINESS_INVOICE_ID'))}`
           : row.path;
       rows.push({ ...row, path, primaryText: authenticated ? primaryText : [] });
     }
@@ -246,7 +256,7 @@ const checkPrimaryHtml = (row, actualCompany, main, text, companyId) => {
   return errors;
 };
 
-/** Fail closed on missing functional HTML. @param {{companyId?: string, headers?: Headers, html: string, row: ReadinessRow, status: number}} input Consumed document. */
+/** Fail closed on missing functional HTML. @param {{companyId?: string | undefined, headers?: Headers, html: string, row: ReadinessRow, status: number}} input Consumed document. */
 export const checkReadinessHtml = ({ companyId, headers = new Headers(), html, row, status }) => {
   const errors = [];
   const { actualCompany, main } = primaryDocument(html);
@@ -317,18 +327,15 @@ const cookieFrom = (response) =>
     .map((value) => value.split(';')[0])
     .join('; ');
 /** @param {FailureRecord[]} failures Report sink. */
-const recordInto = (failures) => {
+const recordInto =
+  (failures) =>
   /** @param {string} label Request ID. */
-  const forLabel = (label) => {
-    /** @param {ReadinessFailure} failure Safe typed failure. */
-    const retain = (failure) =>
-      Effect.sync(() => {
-        failures.push({ error: failure.message, label });
-      });
-    return retain;
-  };
-  return forLabel;
-};
+  (label) =>
+  /** @param {ReadinessFailure} failure Safe typed failure. */
+  (failure) =>
+    Effect.sync(() => {
+      failures.push({ error: failure.message, label });
+    });
 
 /** @param {ReadinessConfig} config Validated settings. @param {ReadinessTransport} transport HTTP edge. */
 const makeReadinessPass = (config, transport) => {
@@ -379,7 +386,7 @@ const makeReadinessPass = (config, transport) => {
           : request(
               'sign-out',
               `${config.shellUrl}${AUTH_PATH}sign-out`,
-              { headers: { cookie, origin: config.shellUrl }, method: 'POST' },
+              { headers: { cookie, origin: config.shellUrl ?? '' }, method: 'POST' },
               undefined,
               10_000,
             ).pipe(
@@ -437,6 +444,9 @@ export const verifyReadiness = (config, transport = fetchTransport) =>
               Effect.gen(function* ownedPersona() {
                 const session = yield* Effect.acquireRelease(Ref.make(''), signOut);
                 const credential = config.credentials[persona];
+                if (credential === undefined) {
+                  return yield* Effect.fail(fail(`No credentials for ${persona}`));
+                }
                 const body = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.toCodecJson(SignInPayloadSchema)))(
                   {
                     ...credential,
@@ -448,7 +458,7 @@ export const verifyReadiness = (config, transport = fetchTransport) =>
                   `${config.shellUrl}${AUTH_PATH}sign-in`,
                   {
                     body,
-                    headers: { 'content-type': 'application/json', origin: config.shellUrl },
+                    headers: { 'content-type': 'application/json', origin: config.shellUrl ?? '' },
                     method: 'POST',
                   },
                   (received) => Ref.set(session, cookieFrom(received)),

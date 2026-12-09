@@ -1,7 +1,8 @@
 import type { v1 } from '@authzed/authzed-node';
 import { NodeServices } from '@effect/platform-node';
 import type { PgClient } from '@effect/sql-pg';
-import { Context, Crypto, DateTime, Effect, Layer, Option, Schema } from 'effect';
+import { Context, DateTime, Effect, Layer, Option, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
 import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
@@ -354,15 +355,18 @@ interface Tenant {
   readonly tenantId: TenantId;
 }
 
-const without = (kept: readonly Cell[], gone: readonly Cell[]) => kept.filter((cell) => !gone.includes(cell));
+const without = (kept: readonly Cell[], gone: readonly Cell[]) => {
+  const removed = new Set(gone);
+  return kept.filter((cell) => !removed.has(cell));
+};
 
 const withTenant = <Value, Failure>(run: (tenant: Tenant) => Effect.Effect<Value, Failure>) =>
   Effect.gen(function* tenantScenario() {
     const pair = yield* loadDatabaseConnectionPair();
-    const crypto = yield* Crypto.Crypto;
+    const crypto = yield* SecureRandom.SecureRandom;
     const configuration = yield* loadSpiceDbConfig();
     const bootstrapConnection = yield* makeTestPgClient(pair.admin.connectionString, { maxConnections: 1 });
-    const database = `access_agents_${(yield* crypto.randomUUIDv4()).replaceAll('-', '')}`;
+    const database = `access_agents_${(yield* crypto.uuidV4()).replaceAll('-', '')}`;
     yield* bootstrapConnection.unsafe(`create database "${database}"`).pipe(Effect.orDie);
     yield* Effect.addFinalizer(() =>
       bootstrapConnection.unsafe(`drop database if exists "${database}" with (force)`).pipe(Effect.orDie),
@@ -371,7 +375,7 @@ const withTenant = <Value, Failure>(run: (tenant: Tenant) => Effect.Effect<Value
       maxConnections: 2,
     });
     yield* createTemplateDatabase(admin);
-    const tenantId = TenantIdSchema.make(yield* crypto.randomUUIDv4());
+    const tenantId = TenantIdSchema.make(yield* crypto.uuidV4());
     yield* seedTenant(admin, tenantId);
     const runtime = yield* makeTestPgClient(replacedDatabase(pair.runtime.connectionString, database), {
       maxConnections: 3,
@@ -439,12 +443,14 @@ const withTenant = <Value, Failure>(run: (tenant: Tenant) => Effect.Effect<Value
       yield* Context.get(context, AccessPeopleStore).loadCatalogSnapshot(ownerScope).pipe(Effect.orDie),
     );
     const { cells } = yield* Effect.fromResult(compileFullAccessRole(release)).pipe(Effect.orDie);
-    const cellsOf = (capabilityKeys: readonly string[]) =>
-      cells.filter((cell) => capabilityKeys.includes(cell.capabilityKey));
+    const cellsOf = (capabilityKeys: readonly string[]) => {
+      const keys = new Set(capabilityKeys);
+      return cells.filter((cell) => keys.has(cell.capabilityKey));
+    };
     const createRole = (capabilityKeys: readonly string[], keep: (cell: Cell) => boolean = () => true) =>
       Effect.gen(function* createRoleEffect() {
         const kept = cellsOf(capabilityKeys).filter(keep);
-        const [roleUuid, revisionUuid] = yield* Effect.all([crypto.randomUUIDv4(), crypto.randomUUIDv4()]);
+        const [roleUuid, revisionUuid] = yield* Effect.all([crypto.uuidV4(), crypto.uuidV4()]);
         const created = yield* writeRoleCreation({
           catalogSnapshotId: release.id,
           cells: kept,
@@ -468,7 +474,7 @@ const withTenant = <Value, Failure>(run: (tenant: Tenant) => Effect.Effect<Value
             removedCells: toSortedCells(without(before, cellsAfter)),
             roleId: role.roleId,
             sourceRevisionId: role.roleRevisionId,
-            targetRevisionId: RoleRevisionIdSchema.make(yield* crypto.randomUUIDv4().pipe(Effect.orDie)),
+            targetRevisionId: RoleRevisionIdSchema.make(yield* crypto.uuidV4()),
           },
           scope: ownerScope,
         });
@@ -485,7 +491,7 @@ const withTenant = <Value, Failure>(run: (tenant: Tenant) => Effect.Effect<Value
       createRole,
       editRole,
       gate: Context.get(context, AccessDecisionGate),
-      newId: crypto.randomUUIDv4().pipe(Effect.orDie),
+      newId: crypto.uuidV4(),
       owner: ownerScope,
       people: Context.get(context, AccessPeopleCommands),
       release,
@@ -572,7 +578,9 @@ const connectedReader = (tenant: Tenant) =>
     return { connection, everything, reader, readerAssignment };
   });
 
-it.layer(NodeServices.layer, { excludeTestServices: true })('an agent on authorization v2', (suite) => {
+const nativeServices = Layer.mergeAll(NodeServices.layer, SecureRandom.layerWebCrypto);
+
+it.layer(nativeServices, { excludeTestServices: true })('an agent on authorization v2', (suite) => {
   suite.effect('reads within its role as the agent, and nothing beyond the role or the consent', () =>
     withTenant((tenant) =>
       Effect.gen(function* withinTheRole() {

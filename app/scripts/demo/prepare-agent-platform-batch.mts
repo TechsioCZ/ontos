@@ -63,8 +63,8 @@ const configuration = Config.all({
   compositionUrl: Config.String('ONTOS_COMPOSITION_URL').pipe(Config.withDefault('http://127.0.0.1:3041')),
   shellUrl: Config.String('ONTOS_SHELL_URL').pipe(Config.withDefault('http://localhost:3020')),
 });
-const czk = (minor: number) =>
-  new Intl.NumberFormat('cs-CZ', { currency: 'CZK', style: 'currency' }).format(minor / 100);
+const czkFormat = new Intl.NumberFormat('cs-CZ', { currency: 'CZK', style: 'currency' });
+const czk = (minor: number) => czkFormat.format(minor / 100);
 const checked = (response: HttpClientResponse.HttpClientResponse) =>
   response.status === 200
     ? Effect.succeed(response)

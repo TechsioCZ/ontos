@@ -113,7 +113,7 @@ it('active lease KPI and drill-down use exactly the same current active records'
   );
   expect(kpi?.value).toBe(1);
   expect(kpi?.rows.map((entry) => entry.id)).toEqual(['current']);
-  expect(kpi?.secondary?.confirmed).toBe(1);
+  expect(kpi?.secondary?.['confirmed']).toBe(1);
 });
 
 it('missing sources never produce a numeric zero and forbidden sources contribute no search rows', () => {

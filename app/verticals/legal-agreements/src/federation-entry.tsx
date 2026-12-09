@@ -25,18 +25,14 @@ const LegalAgreementsRouteContent = () => {
   );
 };
 
-const LegalAgreementsRoute = (props: Record<string, never>): JSX.Element => {
-  void props;
-
-  return (
-    <FederatedI18nBoundary
-      defaultNamespace="legal-agreements"
-      fallbackLanguage="en"
-      resources={federatedI18nResources}
-      supportedLanguages={federatedI18nLanguages}
-    >
-      <LegalAgreementsRouteContent />
-    </FederatedI18nBoundary>
-  );
-};
+const LegalAgreementsRoute = (_props: Record<string, never>): JSX.Element => (
+  <FederatedI18nBoundary
+    defaultNamespace="legal-agreements"
+    fallbackLanguage="en"
+    resources={federatedI18nResources}
+    supportedLanguages={federatedI18nLanguages}
+  >
+    <LegalAgreementsRouteContent />
+  </FederatedI18nBoundary>
+);
 export default LegalAgreementsRoute;

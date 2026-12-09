@@ -12,7 +12,8 @@ import { compareQuantityTierDecimalValues } from '@app/pricing-contracts/domain/
 import type { PriceRef } from '@app/pricing-contracts/resources/price';
 import { NodeCrypto } from '@effect/platform-node';
 import { sql } from 'drizzle-orm';
-import { Crypto, DateTime, Effect, Layer, Match, Schema } from 'effect';
+import { DateTime, Effect, Layer, Match, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
 import { coreRelations } from '../../../../packages/core-runtime/src/db/schema.ts';
@@ -45,7 +46,7 @@ const retiredAt = '2026-09-15T00:00:00.000Z';
 type PricingTestDatabase = TestDatabaseFromClient<typeof coreRelations>;
 type PricingTransaction = Parameters<Parameters<PricingTestDatabase['transaction']>[0]>[0];
 
-const nextId = Crypto.Crypto.use((crypto) => crypto.randomUUIDv4());
+const nextId = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
 
 /** Fresh identities per run: the facts of one run never meet another run's append-only history. */
 const fixtureIds = Effect.all({
@@ -305,7 +306,7 @@ it.live(
         const ids = yield* fixtureIds.pipe(Effect.provideContext(crypto));
         const { companyA, companyB, principalId, tenantId, variants } = ids;
         const unitRef = unitRefOf(ids);
-        const withCrypto = <Value, Failure>(program: Effect.Effect<Value, Failure, Crypto.Crypto>) =>
+        const withCrypto = <Value, Failure>(program: Effect.Effect<Value, Failure, SecureRandom.SecureRandom>) =>
           program.pipe(Effect.provideContext(crypto));
         const { runtime: runtimeClient } = yield* testDatabaseClients;
         const runtime = yield* makeTestDatabaseFromClient(runtimeClient, coreRelations);

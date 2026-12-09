@@ -122,7 +122,7 @@ it.effect('reads every exact company with safe SQL fields and publishes one comp
         expect(sql).toContain('jsonb_array_elements');
         expect(sql).not.toMatch(/email|phone|principalRef|createdAt|updatedAt|auth\.|core\.|\bjoin\b/iu);
         const fields = [...sql.matchAll(/employee->'(?<key>[^']+)'/gu)].flatMap((match) =>
-          match.groups?.key === undefined ? [] : [match.groups.key],
+          match.groups?.['key'] === undefined ? [] : [match.groups['key']],
         );
         expect(new Set(fields)).toEqual(new Set(['active', 'department', 'fullName', 'id', 'role']));
         expect(fields).toHaveLength(5);

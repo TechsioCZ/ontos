@@ -310,14 +310,16 @@ describe('Market search projection', () => {
       yield* harness.projector.project(context, { marketId });
       const previousQuery = longPurpose.slice(250, 450);
       const nextQuery = nextPurpose.slice(250, 450);
-      for (const [time, previousCount, nextCount] of [
+      // Each step: the clock, then how many Markets the previous and the next purpose find then.
+      const steps: readonly (readonly [number, number, number])[] = [
         [new Date(january).getTime() - 1, 0, 0],
         [new Date(january).getTime(), 1, 0],
         [new Date(june).getTime() - 1, 1, 0],
         [new Date(june).getTime(), 0, 1],
         [new Date(july).getTime() - 1, 0, 1],
         [new Date(july).getTime(), 0, 0],
-      ]) {
+      ];
+      for (const [time, previousCount, nextCount] of steps) {
         yield* TestClock.setTime(time);
         expect(yield* loadMarkets(harness.search, scope, { query: previousQuery })).toHaveLength(previousCount);
         expect(yield* loadMarkets(harness.search, scope, { query: nextQuery })).toHaveLength(nextCount);

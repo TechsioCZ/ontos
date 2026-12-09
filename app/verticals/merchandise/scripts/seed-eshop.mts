@@ -579,17 +579,21 @@ const openingMovements = (product: SeedProduct): EncodedMovement[] => {
   const productId = productIdOf(product.slug);
   const at = daysAgo(110);
   if (product.variants !== undefined) {
-    return product.variants
-      .filter((variant) => variant.stock > 0)
-      .map((variant) => ({
-        at,
-        delta: variant.stock,
-        id: demoId('eshop.movement', `receipt:${product.slug}:${variant.key}`),
-        note: 'Počáteční stav',
-        productId,
-        reason: 'RECEIPT' as const,
-        variantId: variantIdOf(product.slug, variant.key),
-      }));
+    return product.variants.flatMap((variant) =>
+      variant.stock > 0
+        ? [
+            {
+              at,
+              delta: variant.stock,
+              id: demoId('eshop.movement', `receipt:${product.slug}:${variant.key}`),
+              note: 'Počáteční stav',
+              productId,
+              reason: 'RECEIPT' as const,
+              variantId: variantIdOf(product.slug, variant.key),
+            },
+          ]
+        : [],
+    );
   }
   if (product.stockTracked === false || (product.stock ?? 0) <= 0) {
     return [];

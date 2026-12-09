@@ -2,7 +2,7 @@ import type { OrganizationBusinessApplicabilityRequest } from '@app/privacy/api/
 import type { LegacyIcoInventoryRequest } from '@app/party-registry/apis/legacy-ico-inventory';
 import type { SourceProcessingEligibilityRequest } from '@app/privacy-contracts/source-processing-eligibility';
 import type { SourceProcessingEligibilitySetRequest } from '@app/privacy-contracts/source-processing-eligibility-set';
-import type { SourcePersonAdmissionRequest } from '@app/party-registry/apis/source-person-admission';
+import type { SourcePersonOccurrenceRequest } from '@app/party-registry/apis/source-person-admission';
 import type { SourceAdmissionSetRequest } from '@app/party-registry/apis/source-admission-set';
 import type { SourceCounterpartyAdmissionRequest } from '@app/party-registry/apis/source-counterparty-admission';
 import type { CounterpartyOrganizationIcoFactsRequest } from '@app/party-registry/apis/counterparty-organization-ico-facts';
@@ -27,7 +27,7 @@ export const commerceSourceDelegationSubject = (
     | LegacyIcoInventoryRequest
     | SourceProcessingEligibilityRequest
     | SourceProcessingEligibilitySetRequest
-    | SourcePersonAdmissionRequest
+    | SourcePersonOccurrenceRequest
     | SourceCounterpartyAdmissionRequest
     | SourceAdmissionSetRequest
     | CounterpartyOrganizationIcoFactsRequest

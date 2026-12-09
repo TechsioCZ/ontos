@@ -25,6 +25,7 @@ import {
   useAtomSubscribe,
 } from '@app/core-runtime/ui/form';
 import { useModernI18n } from '@modern-js/plugin-i18n/runtime';
+import type { UseModernI18nReturn } from '@modern-js/plugin-i18n/runtime';
 import { Button } from '@techsio/ui-kit/atoms/button';
 import { StatusText } from '@techsio/ui-kit/atoms/status-text';
 import { useToast } from '@techsio/ui-kit/molecules/toast';
@@ -127,7 +128,7 @@ const documentHeadingKey = (mode: DocumentFormMode): string => {
 };
 const documentErrorText = (
   error: FailureReason | 'required' | 'tooLarge' | 'upload',
-  t: ReturnType<typeof useModernI18n>['t'],
+  t: UseModernI18nReturn['t'],
 ): string => {
   if (error === 'required') {
     return t('facility-operations.common.required');

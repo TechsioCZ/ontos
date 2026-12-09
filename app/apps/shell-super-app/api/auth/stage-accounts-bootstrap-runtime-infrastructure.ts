@@ -21,7 +21,7 @@ import { betterAuth } from 'better-auth';
 import { hashPassword, verifyPassword } from 'better-auth/crypto';
 import { admin } from 'better-auth/plugins/admin';
 import { and, eq, inArray } from 'drizzle-orm';
-import type { Crypto } from 'effect';
+import type { SecureRandom } from 'effect/crypto';
 import { Config, DateTime, Effect, Option, Redacted } from 'effect';
 
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
@@ -552,7 +552,7 @@ export const bootstrapStageAccounts = Effect.fn('StageAccountsBootstrap.bootstra
   | AccessPeopleStore
   | AccessTeamStore
   | AuthDatabase
-  | Crypto.Crypto
+  | SecureRandom.SecureRandom
   | DatabaseIdentityEnrollmentContext
   | InstallationRuntime
 > {

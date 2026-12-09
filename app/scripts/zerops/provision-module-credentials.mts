@@ -83,9 +83,9 @@ const BUILD_ARGUMENT = /^(?<appId>[a-z][a-z0-9-]*)=(?<buildMarker>\S+)$/u;
 const releaseOf = (compositionRevision: string, builds: readonly string[]) => {
   const entries = builds.flatMap((argument) => {
     const groups = BUILD_ARGUMENT.exec(argument)?.groups;
-    return groups?.appId === undefined || groups.buildMarker === undefined
+    return groups?.['appId'] === undefined || groups['buildMarker'] === undefined
       ? []
-      : [[groups.appId, groups.buildMarker] as const];
+      : [[groups['appId'], groups['buildMarker']] as const];
   });
   return entries.length === builds.length
     ? Effect.succeed<ModuleCredentialRelease>({ buildMarkers: Object.fromEntries(entries), compositionRevision })
@@ -153,7 +153,8 @@ const issueInstalled = Command.make(
     Effect.gen(function* issueForInstalledRelease() {
       const installed = yield* installedModuleCatalog;
       const appIds = installedCallersOf(installed.contracts);
-      const callers = installed.contracts.filter(({ deployment }) => appIds.includes(deployment.appId));
+      const callerIds: ReadonlySet<string> = new Set(appIds);
+      const callers = installed.contracts.filter(({ deployment }) => callerIds.has(deployment.appId));
       return yield* issueFor({
         appIds,
         bootId,

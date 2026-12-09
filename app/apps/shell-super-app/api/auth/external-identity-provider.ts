@@ -88,9 +88,12 @@ export const externalIdentityProviderRegistrationOf = (
 ): AuthenticationNamespaceRegistration =>
   Result.getOrThrow(
     Schema.decodeResult(AuthenticationNamespaceRegistrationSchema)({
+      // A revalidation grant names a delegation destination, which admits nothing to the Shell's own registry.
       allowedAudiences: distinct([
         configuration.providerEndpointAudience,
-        ...configuration.grants.flatMap(({ targetAudience }) => (targetAudience === undefined ? [] : [targetAudience])),
+        ...configuration.grants.flatMap(({ operation, targetAudience }) =>
+          operation === 'delegation-revalidate' || targetAudience === undefined ? [] : [targetAudience],
+        ),
       ]),
       authenticationNamespaceId: configuration.authenticationNamespaceId,
       provider: declaration.provider,

@@ -41,11 +41,11 @@ it.effect('passes identical public verification configuration and native require
       'serve',
     ]);
     expect(command.options.extendEnv).toBe(true);
-    expect(command.options.env?.ONTOS_GATEWAY_ISSUER).toBe(environment.ONTOS_GATEWAY_ISSUER);
-    expect(command.options.env?.ONTOS_GATEWAY_PUBLIC_JWKS).toBe(environment.ONTOS_GATEWAY_PUBLIC_JWKS);
-    expect(command.options.env?.SPICEDB_CA_CERT).toBe(environment.SPICEDB_CA_CERT);
-    expect(command.options.env?.ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL).toBe('http://127.0.0.1:3031/active');
-    expect(command.options.env?.ONTOS_GATEWAY_PRIVATE_JWK).toBeUndefined();
+    expect(command.options.env?.['ONTOS_GATEWAY_ISSUER']).toBe(environment.ONTOS_GATEWAY_ISSUER);
+    expect(command.options.env?.['ONTOS_GATEWAY_PUBLIC_JWKS']).toBe(environment.ONTOS_GATEWAY_PUBLIC_JWKS);
+    expect(command.options.env?.['SPICEDB_CA_CERT']).toBe(environment.SPICEDB_CA_CERT);
+    expect(command.options.env?.['ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL']).toBe('http://127.0.0.1:3031/active');
+    expect(command.options.env?.['ONTOS_GATEWAY_PRIVATE_JWK']).toBeUndefined();
   }),
 );
 

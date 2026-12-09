@@ -26,7 +26,8 @@
     "scripts/order-presentation.ts",
     "vertical.manifest.ts",
     "vertical.registration.ts",
-    "vertical.runtime-declaration.ts"
+    "vertical.runtime-declaration.ts",
+    "*.config.ts"
   ],
   "references": [
     {
@@ -43,6 +44,9 @@
     },
     {
       "path": "../../packages/party-registry-contracts"
+    },
+    {
+      "path": "../../tsconfig.federation-shared.json"
     }
   ]
 }

@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
-import { NodeServices } from '@effect/platform-node';
+import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { sql as sqlStatement } from 'drizzle-orm';
 import { ConfigProvider, Context, Effect, Exit, Layer, Redacted, Schema } from 'effect';
@@ -171,7 +171,7 @@ it.effect('the initializer composition uses only the runtime login for Auth, Cor
       ).toEqual(['ontos_runtime']);
       expect(queries.some(({ statement }) => statement.includes('from "core"."access_memberships"'))).toBe(true);
     }),
-  ).pipe(Effect.provide(NodeServices.layer)),
+  ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layerSecureRandom))),
 );
 
 it.effect('an administrative connection still cannot install tenant access scope', () =>

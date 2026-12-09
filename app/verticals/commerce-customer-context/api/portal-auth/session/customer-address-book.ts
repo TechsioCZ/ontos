@@ -1,6 +1,7 @@
 import { ReadHandlerUnavailable, ReadRuntime } from '@app/core-runtime';
 import type { ReadCoreError } from '@app/core-runtime';
-import { Crypto, Effect, Schema } from 'effect';
+import { Effect, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 
 import type { SavedAddressListResponse } from '../../../shared/apis/saved-address-list.ts';
 import type { SavedAddressDefaultsResponse } from '../../../shared/apis/saved-address-defaults.ts';
@@ -65,10 +66,7 @@ export const readCustomerOwnAddressBook = Effect.fn('CustomerOwnAddressBook.read
   const principal = yield* admittedCustomerPrincipal(scope, unavailable);
   const profile = customerAddressBookProfile(scope);
   const runtime = yield* ReadRuntime;
-  const crypto = yield* Crypto.Crypto;
-  const correlationId = yield* crypto
-    .randomUUIDv4()
-    .pipe(Effect.mapError((cause) => Object.assign(unavailable(), { cause })));
+  const correlationId = yield* SecureRandom.SecureRandom.use((random) => random.uuidV4());
   const addressesRead: Effect.Effect<SavedAddressListResponse, ReadCoreError> = runtime
     .runRead({
       audience: 'commerce-customer-context',

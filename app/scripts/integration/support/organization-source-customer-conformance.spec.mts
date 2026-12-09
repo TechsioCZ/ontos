@@ -42,6 +42,7 @@ import {
   CustomerProfileOrganizationIcoFactsHistoricalIdentitySchema,
 } from '@app/commerce-customer-context/api/customer-profile-organization-ico-facts';
 import { randomUUID } from 'node:crypto';
+import { registerSystemWorkload } from '@app/core-runtime';
 import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
 import { GatewayForbiddenProblemSchema } from '@app/shared-contracts';
 import { observeAcceptedEffectIdNativeFixture } from '@app/symmy-integration/testing/accepted-effect-native';
@@ -83,6 +84,7 @@ import { FetchHttpClient } from 'effect/http';
 import { Reactivity } from 'effect/reactivity';
 import { assert, expect } from 'effect-rstest';
 import { makeOrganizationSourceCustomerOwnerFixture } from './organization-source-customer-owner-fixture.mts';
+import { customerWorkerKey } from './symmy-c14-customer-rules.mts';
 
 const services = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
@@ -445,6 +447,7 @@ const runKnownOrganizationFollowup = Effect.fn('OrganizationSourceCustomer.known
       sourceNamespace: manager.sourceNamespace,
       tenantId: fixture.tenantId,
     }),
+    worker: registerSystemWorkload({ jobKey: customerWorkerKey }),
   });
   const membership = yield* Schema.decodeUnknownEffect(OrganizationMembershipSourcePayloadSchema)({
     effectiveAt: DateTime.formatIso(yield* DateTime.now),
@@ -528,6 +531,12 @@ const runKnownOrganizationFollowup = Effect.fn('OrganizationSourceCustomer.known
     ONTOS_PRIVACY_ORGANIZATION_BUSINESS_CONTEXTS: JSON.stringify(fixture.prepared.flatMap((policy) => policy.contexts)),
   });
   const admitted = yield* fixture.submitFor('INTERNAL_ORGANIZATION_KNOWN_TARGET_JOB', plan);
+  // Both exact business uses were checked without admitting the organization as a personal source.
+  expect(
+    yield* fixture.admin`select 1 from privacy.source_processing_admissions
+    where tenant_id=${fixture.tenantId} and legal_entity_id=${fixture.legalEntityId}
+      and source_record->>'recordId'=${fixture.sourceReference.recordId}`,
+  ).toEqual([]);
   const observe = (effectKey: string) =>
     observeAcceptedEffectIdNativeFixture({
       adminConnectionString: Redacted.make(fixture.isolated.connections.admin.connectionString),
@@ -1228,7 +1237,7 @@ const verifyOrganizationBusinessNameUpdate = Effect.fn('OrganizationSourceCustom
     const counts =
       yield* fixture.admin`select action_key as "actionKey",count(*)::integer as count from core.action_invocations where tenant_id=${fixture.tenantId} and status='succeeded' and action_key in ('party.registry.create-party','party.registry.update-party','party.registry.counterparty-customer-onboard','commerce.customer-context.create-counterparty-purchasing-profile') group by action_key order by action_key`;
     expect(counts).toHaveLength(4);
-    expect(counts.every((row) => row.count === 1)).toBe(true);
+    expect(counts.every((row) => row['count'] === 1)).toBe(true);
     yield* Effect.logInfo({ phase: 'company-name-updated-and-readback-under-fresh-governance' });
     return yield* Effect.void;
   },

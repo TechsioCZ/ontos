@@ -17,24 +17,53 @@ const CustomerProfileReadSectionSchema = Schema.Literals([
   'COMMERCE_SETTINGS',
 ]);
 
-const CustomerProfileAvailableSchema = Schema.TaggedStruct('PROFILE_AVAILABLE', {
+const availabilityFields = {
   completeness: Schema.Literals(['FULL', 'PARTIAL']),
+  unavailableSections: Schema.Array(CustomerProfileReadSectionSchema),
+};
+
+const CustomerProfileAvailableSchema = Schema.TaggedStruct('PROFILE_AVAILABLE', {
+  ...availabilityFields,
   profile: CommerceCustomerProfileSchema,
   provenance: Schema.Array(ProfileReadProvenanceSchema),
-  unavailableSections: Schema.Array(CustomerProfileReadSectionSchema),
 });
+
+const CustomerProfileReconciliationRequiredSchema = Schema.TaggedStruct('PROFILE_RECONCILIATION_REQUIRED', {
+  profileRef: CommerceCustomerProfileRefSchema,
+  provenance: Schema.Array(ProfileReadProvenanceSchema),
+  reconciliationCaseRef: Schema.OptionFromNullOr(ProfileReconciliationCaseRefSchema),
+  targetSubject: CommerceCustomerProfileSubjectSchema,
+});
+
+/** What the owner holds about a profile, before it is answered to a caller. */
+export const DurableCustomerProfileReadSchema = Schema.Union([
+  CustomerProfileAvailableSchema,
+  CustomerProfileReconciliationRequiredSchema,
+]);
+export type DurableCustomerProfileRead = typeof DurableCustomerProfileReadSchema.Type;
+
+/**
+ * The answers to a Party-free request (#1422): the caller stated no Party, so no Party reference and no evidence that
+ * names one is answered.
+ */
+const BoundRetailProfileAvailableSchema = Schema.TaggedStruct('BOUND_PROFILE_AVAILABLE', {
+  ...availabilityFields,
+  profile: Schema.Struct({
+    revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+    state: Schema.Literals(['ACTIVE', 'SUSPENDED', 'ARCHIVED']),
+  }),
+});
+
+const isAvailable = Schema.is(Schema.Union([CustomerProfileAvailableSchema, BoundRetailProfileAvailableSchema]));
 
 export const CustomerProfileReadResponseSchema = Schema.Union([
   CustomerProfileAvailableSchema,
-  Schema.TaggedStruct('PROFILE_RECONCILIATION_REQUIRED', {
-    profileRef: CommerceCustomerProfileRefSchema,
-    provenance: Schema.Array(ProfileReadProvenanceSchema),
-    reconciliationCaseRef: Schema.OptionFromNullOr(ProfileReconciliationCaseRefSchema),
-    targetSubject: CommerceCustomerProfileSubjectSchema,
-  }),
+  BoundRetailProfileAvailableSchema,
+  CustomerProfileReconciliationRequiredSchema,
+  Schema.TaggedStruct('BOUND_PROFILE_RECONCILIATION_REQUIRED', {}),
 ]).check(
   Schema.makeFilter((response) =>
-    Schema.is(CustomerProfileAvailableSchema)(response) &&
+    isAvailable(response) &&
     ((response.completeness === 'FULL' && response.unavailableSections.length > 0) ||
       (response.completeness === 'PARTIAL' && response.unavailableSections.length === 0))
       ? 'Profile completeness must agree with unavailable sections'

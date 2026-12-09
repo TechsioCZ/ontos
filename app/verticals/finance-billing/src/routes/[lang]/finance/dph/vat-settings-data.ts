@@ -152,7 +152,7 @@ const settle = (change: Effect.Effect<VatChangeOutcome>): Effect.Effect<VatChang
   change.pipe(Effect.ensuring(Effect.sync(() => vatSettingsData.invalidate())));
 
 /** A fresh idempotency key for one Tax Action of one change. */
-const newKey = browserCrypto.randomUUIDv4().pipe(Effect.orDie);
+const newKey = browserCrypto.uuidV4();
 
 /** The rule's basis after an earlier step changed it. */
 const freshBasis = (taxRuleRef: TaxRuleRef) =>

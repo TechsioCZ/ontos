@@ -25,6 +25,7 @@ import type {
   ReservePaymentTermRetirementPayload,
   ReservePaymentTermRetirementResult,
 } from '../../shared/actions/reserve-payment-term-retirement.ts';
+import type { EndReconciliationPaymentTermPayload } from '../../shared/actions/end-reconciliation-payment-term.ts';
 import type {
   ProfileReconciliationOwnerVerification,
   ProfileReconciliationOwnerVerificationRequest,
@@ -63,6 +64,10 @@ const PaymentTermsRoutineRowSchema = Schema.Struct({
     'PROFILE_COUNTERPARTY_MISMATCH',
     'PROFILE_INELIGIBLE',
     'PROFILE_NOT_FOUND',
+    'PROFILE_RECONCILIATION_REQUIRED',
+    'CURRENT_STATE_CONFLICT',
+    'RECONCILIATION_NOT_FOUND',
+    'RECONCILIATION_OUT_OF_ORDER',
     'REVISION_CONFLICT',
     'PAYMENT_TERM_RETIREMENT_RESERVED',
     'UNCHANGED',
@@ -172,7 +177,7 @@ export interface ChangeCustomerPaymentTermsServices {
   ) => Effect.Effect<ChangeCustomerPaymentTermsResult, CustomerPaymentTermsActionRejectedError>;
 }
 
-interface RemoveCustomerPaymentTermPayload {
+export interface RemoveCustomerPaymentTermPayload {
   readonly counterpartyRef: CounterpartyRef;
   readonly effectiveAt: Extract<CustomerPaymentTermsChange, { readonly _tag: 'CLEAR_PREFERENCE' }>['effectiveAt'];
   readonly entitlementRef: CustomerPaymentTermEntitlementRef;
@@ -186,9 +191,11 @@ interface RemoveCustomerPaymentTermResult extends ChangeCustomerPaymentTermsResu
   readonly removalKind: 'CANCELLED' | 'ENDED';
 }
 
-export interface RemoveCustomerPaymentTermServices {
+export interface RemoveCustomerPaymentTermServices<
+  Payload extends RemoveCustomerPaymentTermPayload = RemoveCustomerPaymentTermPayload,
+> {
   readonly remove: (
-    payload: RemoveCustomerPaymentTermPayload,
+    payload: Payload,
     context: PaymentTermsActionContext,
   ) => Effect.Effect<RemoveCustomerPaymentTermResult, CustomerPaymentTermsActionRejectedError>;
 }
@@ -283,6 +290,16 @@ const readPaymentTermsRoutine = defineScopedRoutine({
   schema,
 });
 
+/** The same state only for a profile of an open reconciliation case, in any lifecycle state. */
+const readReconciliationPaymentTermsRoutine = defineScopedRoutine({
+  name: 'read_reconciliation_payment_terms',
+  ownerModuleKey,
+  parameters: readPaymentTermsRoutine.parameters,
+  resultSchema: PaymentTermsRoutineRowSchema,
+  routineKey: 'payment-terms.read-reconciliation-state',
+  schema,
+});
+
 const resolveLegacyPaymentTermIntentRoutine = defineScopedRoutine({
   name: 'resolve_legacy_payment_term_grant_intent_v1',
   ownerModuleKey,
@@ -309,6 +326,24 @@ const persistPaymentTermsRoutine = defineScopedRoutine({
   ],
   resultSchema: PaymentTermsRoutineRowSchema,
   routineKey: 'payment-terms.persist-state',
+  schema,
+});
+
+/** The same write, admitted only inside the open reconciliation case it names. */
+const persistReconciliationPaymentTermsRoutine = defineScopedRoutine({
+  name: 'persist_reconciliation_payment_terms',
+  ownerModuleKey,
+  parameters: [
+    { source: 'tenantId', type: 'uuid' },
+    { source: 'legalEntityId', type: 'uuid' },
+    { source: 'input', type: 'uuid' },
+    { source: 'input', type: 'uuid' },
+    { source: 'input', type: 'integer' },
+    { source: 'input', type: 'bigint' },
+    { source: 'input', type: 'jsonb' },
+  ],
+  resultSchema: PaymentTermsRoutineRowSchema,
+  routineKey: 'payment-terms.persist-reconciliation-state',
   schema,
 });
 
@@ -377,8 +412,10 @@ const verifyPaymentTermsReconciliationOwnerRoutine = defineScopedRoutine({
 
 export const paymentTermsRoutineAllowlist = Object.freeze([
   readPaymentTermsRoutine,
+  readReconciliationPaymentTermsRoutine,
   assessPaymentTermEntitlementUseRoutine,
   persistPaymentTermsRoutine,
+  persistReconciliationPaymentTermsRoutine,
   resolveLegacyPaymentTermIntentRoutine,
   reservePaymentTermRetirementRoutine,
   verifyPaymentTermsReconciliationOwnerRoutine,
@@ -440,6 +477,8 @@ const persistenceUnavailable = (failure: ScopedRoutineInvocationError | string):
 
 const paymentTermRetirementReservedReason =
   'The Payment Term is reserved for retirement and must be explicitly migrated first';
+const reconciliationOpenReason =
+  'The Commerce Customer Profile is under reconciliation: its Payment Terms may only be ended';
 
 const isPaymentTermRetirementReservationFailure = (failure: ScopedRoutineInvocationError | string): boolean =>
   !Schema.is(Schema.String)(failure) &&
@@ -469,13 +508,14 @@ const readState = (
   scope: OperationalScope & { readonly legalEntityId: string },
   profileRef: CustomerPaymentTermsState['profileRef'],
   counterpartyResourceId: string | null,
+  readRoutine: typeof readPaymentTermsRoutine = readPaymentTermsRoutine,
 ): Effect.Effect<CustomerPaymentTermsState, ReadStateFailure> => {
   if (!scopeMatches(scope, profileRef)) {
     return Effect.fail({ _tag: 'PROFILE_NOT_FOUND' } as const);
   }
   return Effect.gen(function* readPaymentTermsState() {
     const [row] = yield* invoker
-      .invoke(readPaymentTermsRoutine, [profileRef.resourceId, profileKind(profileRef), counterpartyResourceId])
+      .invoke(readRoutine, [profileRef.resourceId, profileKind(profileRef), counterpartyResourceId])
       .pipe(
         Effect.mapError((failure): ReadStateFailure => ({
           _tag: 'PERSISTENCE_UNAVAILABLE',
@@ -519,19 +559,22 @@ interface PersistStateInput {
   readonly state: CustomerPaymentTermsState;
 }
 
+const persistedRow = (
+  rows: Effect.Effect<readonly PaymentTermsRoutineRow[], ScopedRoutineInvocationError>,
+): Effect.Effect<PaymentTermsRoutineRow, ScopedRoutineInvocationError | string> =>
+  rows.pipe(
+    Effect.flatMap(([row]) =>
+      row === undefined
+        ? Effect.fail('The Customer Payment Terms persistence routine returned no outcome')
+        : Effect.succeed(row),
+    ),
+  );
+
 const persistState = (
   invoker: CustomerPaymentTermsScopedRoutineInvoker,
   input: PersistStateInput,
 ): Effect.Effect<PaymentTermsRoutineRow, ScopedRoutineInvocationError | string> =>
-  invoker
-    .invoke(persistPaymentTermsRoutine, [input])
-    .pipe(
-      Effect.flatMap(([row]) =>
-        row === undefined
-          ? Effect.fail('The Customer Payment Terms persistence routine returned no outcome')
-          : Effect.succeed(row),
-      ),
-    );
+  persistedRow(invoker.invoke(persistPaymentTermsRoutine, [input]));
 
 const actionFailure = (
   code: ConstructorParameters<typeof CustomerPaymentTermsActionRejected>[0]['code'],
@@ -676,10 +719,9 @@ const mapChangeOutcome = (
 };
 
 const persistActionResult = (
-  invoker: CustomerPaymentTermsScopedRoutineInvoker,
-  input: PersistStateInput,
+  written: Effect.Effect<PaymentTermsRoutineRow, ScopedRoutineInvocationError | string>,
 ): Effect.Effect<ChangeCustomerPaymentTermsResult, CustomerPaymentTermsActionRejectedError> =>
-  persistState(invoker, input).pipe(
+  written.pipe(
     Effect.mapError((failure) =>
       isPaymentTermRetirementReservationFailure(failure)
         ? actionFailure('PAYMENT_TERM_RETIREMENT_RESERVED', paymentTermRetirementReservedReason)
@@ -698,6 +740,20 @@ const persistActionResult = (
       }
       if (row.outcome === 'PAYMENT_TERM_RETIREMENT_RESERVED') {
         return Effect.fail(actionFailure('PAYMENT_TERM_RETIREMENT_RESERVED', paymentTermRetirementReservedReason));
+      }
+      if (row.outcome === 'PROFILE_RECONCILIATION_REQUIRED') {
+        return Effect.fail(actionFailure('PROFILE_INELIGIBLE', reconciliationOpenReason));
+      }
+      if (row.outcome === 'RECONCILIATION_OUT_OF_ORDER') {
+        return Effect.fail(actionFailure('REVISION_CONFLICT', 'The reconciliation case changed concurrently'));
+      }
+      if (row.outcome === 'CURRENT_STATE_CONFLICT' || row.outcome === 'RECONCILIATION_NOT_FOUND') {
+        return Effect.fail(
+          actionFailure(
+            'PROFILE_INELIGIBLE',
+            'The profile is not retiring under this survivor in an open reconciliation case',
+          ),
+        );
       }
       if (
         row.outcome === 'PROFILE_NOT_FOUND' ||
@@ -1106,17 +1162,19 @@ export const makeChangeCustomerPaymentTermsServices = (
         state,
       }),
     );
-    return yield* persistActionResult(persistence.invoker, {
-      actionInvocationId: context.actionInvocationId,
-      changed: outcome.changed,
-      counterpartyResourceId: payload.counterpartyRef.resourceId,
-      expectedRevision: payload.expectedRevision,
-      principalId: context.scope.principalId,
-      profileKind: 'COUNTERPARTY',
-      profileResourceId: payload.profileRef.resourceId,
-      reason: payload.reason,
-      state: outcome.state,
-    });
+    return yield* persistActionResult(
+      persistState(persistence.invoker, {
+        actionInvocationId: context.actionInvocationId,
+        changed: outcome.changed,
+        counterpartyResourceId: payload.counterpartyRef.resourceId,
+        expectedRevision: payload.expectedRevision,
+        principalId: context.scope.principalId,
+        profileKind: 'COUNTERPARTY',
+        profileResourceId: payload.profileRef.resourceId,
+        reason: payload.reason,
+        state: outcome.state,
+      }),
+    );
   }),
 });
 
@@ -1197,10 +1255,22 @@ const stateWithRetainedGrantIntent = Effect.fn('CustomerPaymentTermsPersistence.
   },
 );
 
-const makeRemoveCustomerPaymentTermServices = (
+type RemovalWriter<Payload> = (
+  input: PersistStateInput,
+  payload: Payload,
+) => Effect.Effect<PaymentTermsRoutineRow, ScopedRoutineInvocationError | string>;
+
+const makeRemoveCustomerPaymentTermServices = <Payload extends RemoveCustomerPaymentTermPayload>(
   persistence: PaymentTermsPersistenceContext,
-): RemoveCustomerPaymentTermServices => ({
-  remove: Effect.fn('CustomerPaymentTermsPersistence.remove')(function* removePaymentTerm(payload, context) {
+  {
+    readRoutine,
+    write,
+  }: { readonly readRoutine: typeof readPaymentTermsRoutine; readonly write: RemovalWriter<Payload> },
+): RemoveCustomerPaymentTermServices<Payload> => ({
+  remove: Effect.fn('CustomerPaymentTermsPersistence.remove')(function* removePaymentTerm(
+    payload: Payload,
+    context: PaymentTermsActionContext,
+  ) {
     if (!operationScopesMatch(persistence.scope, context.scope)) {
       return yield* actionFailure(
         'SCOPE_MISMATCH',
@@ -1212,6 +1282,7 @@ const makeRemoveCustomerPaymentTermServices = (
       persistence.scope,
       payload.profileRef,
       payload.counterpartyRef.resourceId,
+      readRoutine,
     ).pipe(Effect.mapError(mapReadFailureToAction));
     const state = yield* stateWithRetainedGrantIntent(persistence.invoker, stored, payload);
     const outcome = removeCustomerPaymentTerm({
@@ -1228,7 +1299,7 @@ const makeRemoveCustomerPaymentTermServices = (
         false,
       );
     }
-    const persisted = yield* persistActionResult(persistence.invoker, {
+    const input: PersistStateInput = {
       actionInvocationId: context.actionInvocationId,
       changed: outcome.changed,
       counterpartyResourceId: payload.counterpartyRef.resourceId,
@@ -1238,7 +1309,8 @@ const makeRemoveCustomerPaymentTermServices = (
       profileResourceId: payload.profileRef.resourceId,
       reason: payload.reason,
       state: outcome.state,
-    });
+    };
+    const persisted = yield* persistActionResult(write(input, payload));
     return {
       changed: persisted.changed,
       preferenceCleared: outcome.preferenceCleared,
@@ -1283,9 +1355,7 @@ const mapRetailReadStateFailure = (failure: ReadStateFailure): RetailPaymentTerm
   }
 };
 
-const retailDefinitionRequests = (
-  change: RetailPaymentTermPreferenceChange,
-): readonly PaymentTermDefinitionRequest[] =>
+const retailDefinitionRequests = (change: RetailPaymentTermPreferenceChange): readonly PaymentTermDefinitionRequest[] =>
   change._tag === 'SET_PREFERENCE'
     ? [
         {
@@ -1421,6 +1491,9 @@ const makeRetailPaymentTermPreferenceServices = (
       }
       if (persisted.outcome === 'PAYMENT_TERM_RETIREMENT_RESERVED') {
         return yield* retailFailure('PAYMENT_TERM_RETIREMENT_RESERVED', paymentTermRetirementReservedReason);
+      }
+      if (persisted.outcome === 'PROFILE_RECONCILIATION_REQUIRED') {
+        return yield* retailFailure('PROFILE_INELIGIBLE', reconciliationOpenReason);
       }
       if (persisted.outcome !== 'APPLIED' && persisted.outcome !== 'UNCHANGED') {
         return yield* retailFailure(
@@ -1685,6 +1758,26 @@ export interface CustomerPaymentTermsPersistencePorts {
   readonly policy?: CustomerCommercePaymentTermsPolicyPort;
 }
 
+/** Removal that can only start from a profile of an open reconciliation case. */
+export const reconciliationPaymentTermRemovalForTransaction = (
+  persistence: PaymentTermsPersistenceContext,
+): RemoveCustomerPaymentTermServices<EndReconciliationPaymentTermPayload> =>
+  makeRemoveCustomerPaymentTermServices(persistence, {
+    readRoutine: readReconciliationPaymentTermsRoutine,
+    write: (input, { caseRef, expectedCaseRevision, expectedEventVersion, survivorProfileRef }) =>
+      caseRef.tenantId === persistence.scope.tenantId && survivorProfileRef.tenantId === persistence.scope.tenantId
+        ? persistedRow(
+            persistence.invoker.invoke(persistReconciliationPaymentTermsRoutine, [
+              caseRef.resourceId,
+              survivorProfileRef.resourceId,
+              expectedCaseRevision,
+              expectedEventVersion,
+              input,
+            ]),
+          )
+        : Effect.fail('The case and survivor must belong to the trusted Tenant'),
+  });
+
 export const paymentTermsPersistenceForTransaction = (
   persistence: PaymentTermsPersistenceContext,
   ports: CustomerPaymentTermsPersistencePorts = {},
@@ -1692,7 +1785,10 @@ export const paymentTermsPersistenceForTransaction = (
   affectedUseAssessment: makePaymentTermAffectedUseAssessmentServices(persistence),
   change: makeChangeCustomerPaymentTermsServices(persistence, ports.catalog ?? unavailablePaymentTermCatalogPort),
   entitlementRead: makeCustomerPaymentTermEntitlementReadServices(persistence),
-  remove: makeRemoveCustomerPaymentTermServices(persistence),
+  remove: makeRemoveCustomerPaymentTermServices(persistence, {
+    readRoutine: readPaymentTermsRoutine,
+    write: (input) => persistState(persistence.invoker, input),
+  }),
   resolution: makePaymentTermsResolutionServices(persistence, ports),
   retailPreference: makeRetailPaymentTermPreferenceServices(
     persistence,

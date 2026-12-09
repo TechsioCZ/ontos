@@ -1,6 +1,7 @@
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
 import { and, eq } from 'drizzle-orm';
-import { Crypto, DateTime, Effect, Option, Schema } from 'effect';
+import { DateTime, Effect, Option, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 
 import type { CatalogSelection } from '@app/catalog-selection-contracts/catalog-selection';
 import { CatalogSelectionEvidenceSchema } from '@app/catalog-selection-contracts/catalog-selection-evidence';
@@ -131,7 +132,7 @@ export const catalogPriceSourceSelectionForScope = (transaction: ScopedTransacti
   return {
     assess: Effect.fn('CatalogPriceSourceSelection.assess')(function* assess(
       selection: CatalogSelection,
-    ): Effect.fn.Return<CatalogSelectionEvidenceServiceResult, never, Crypto.Crypto> {
+    ): Effect.fn.Return<CatalogSelectionEvidenceServiceResult, never, SecureRandom.SecureRandom> {
       const assessedAt = DateTime.formatIso(yield* DateTime.now);
       return yield* Effect.gen(function* readCurrentRows() {
         const [product] = yield* transaction
@@ -142,7 +143,7 @@ export const catalogPriceSourceSelectionForScope = (transaction: ScopedTransacti
           .pipe(Effect.mapError(unavailable));
         // A Product the Tenant does not hold has no Variant to read: the answer is NOT_FOUND either way.
         const variant = product === undefined ? undefined : yield* readVariant(selection.variantRef.resourceId);
-        const attestationId = yield* (yield* Crypto.Crypto).randomUUIDv4().pipe(Effect.mapError(unavailable));
+        const attestationId = yield* (yield* SecureRandom.SecureRandom).uuidV4();
         return {
           evidence: assessCatalogPriceSourceSelection({
             assessedAt,

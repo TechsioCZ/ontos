@@ -9,6 +9,7 @@ import { makeOwnerActionApprovalsLive } from '@app/core-runtime/access/approvals
 import { ModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-call-route';
 import { inventoryRegistration } from '../vertical.registration.ts';
 import { RequestSchemaProblemLive } from '@app/shared-contracts/server/http-error-seam';
+import { redactingRuntimeLoggers } from '@app/core-runtime/observability/runtime-loggers';
 import {
   defineDatabaseIdentityEnrollment,
   makeDatabaseIdentityEnrollmentLive,
@@ -37,7 +38,7 @@ import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
 import type { EffectBffRuntimeAssembly } from '@modern-js/bff-effect/assembly';
 import { Effect, HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
 import type { EffectBffDefinition, EffectBffRuntime, HttpRouter } from '@modern-js/bff-effect/effect-edge';
-import { Layer as GovernedReadLayer, Logger, References, Tracer } from 'effect';
+import { Layer as GovernedReadLayer, References, Tracer, Logger } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 
 // <generated-governed-http-handler-support-imports>
@@ -130,7 +131,7 @@ const inventoryReadinessLayer = HttpApiBuilder.group(inventoryApi, 'foundation',
 );
 
 const runtimeObservabilityLive = Layer.mergeAll(
-  Logger.layer([Logger.defaultLogger, Logger.tracerLogger]),
+  Logger.layer(redactingRuntimeLoggers),
   Layer.succeed(Tracer.Tracer, Tracer.make({ span: (options) => new Tracer.NativeSpan(options) })),
   Layer.succeed(References.MinimumLogLevel, 'Info'),
 );

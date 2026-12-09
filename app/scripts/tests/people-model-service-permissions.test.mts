@@ -7,7 +7,7 @@ import {
 } from '../people-model-permission-universe.mts';
 import { v1 } from '@authzed/authzed-node';
 import { Effect, Schema } from 'effect';
-import { expect, it } from 'effect-rstest';
+import { assert, expect, it } from 'effect-rstest';
 
 import {
   activeTechnicalServicePrincipals,
@@ -20,6 +20,12 @@ import type { SpiceDbRpc } from '../../packages/core-runtime/src/permissions/spi
 const tenantId = 'tenant';
 const unrelatedHuman = 'unrelated-human';
 const businessPermissionType = 'business_permission';
+const activeServicePrincipal = (index: number) => ({
+  kind: 'service',
+  principal_id: `service-${index}`,
+  status: 'active',
+  tenant_id: tenantId,
+});
 const cases = serviceActionPermissionCases(
   [
     {
@@ -46,17 +52,13 @@ const at = (token: string) =>
 
 it.effect('selects all six active SQL services, excluding human actors and inactive services', () =>
   Effect.gen(function* coverage() {
-    const principals = Array.from({ length: 6 }, (_, index) => ({
-      kind: 'service',
-      principal_id: `service-${index}`,
-      status: 'active',
-      tenant_id: tenantId,
-    }));
+    const principals = Array.from({ length: 6 }, (_, index) => activeServicePrincipal(index));
+    const first = activeServicePrincipal(0);
     const services = yield* activeTechnicalServicePrincipals({
       principals: [
         ...principals,
-        { ...principals[0], kind: 'human', principal_id: 'human' },
-        { ...principals[0], principal_id: 'inactive', status: 'inactive' },
+        { ...first, kind: 'human', principal_id: 'human' },
+        { ...first, principal_id: 'inactive', status: 'inactive' },
       ],
     });
     expect(services.map((service) => service.principalId)).toEqual(
@@ -64,7 +66,7 @@ it.effect('selects all six active SQL services, excluding human actors and inact
     );
     expect(
       Schema.is(ServicePermissionComparisonError)(
-        yield* activeTechnicalServicePrincipals({ principals: [principals[0], principals[0]] }).pipe(Effect.flip),
+        yield* activeTechnicalServicePrincipals({ principals: [first, first] }).pipe(Effect.flip),
       ),
     ).toBe(true);
   }),
@@ -192,6 +194,8 @@ it.effect('requires pinned revisions and a nonempty comparison before calling th
 
 it.effect('checks every case in bounded native batches on both revisions', () =>
   Effect.gen(function* batches() {
+    const [tenantCase] = cases;
+    assert(tenantCase !== undefined);
     const lengths: number[] = [];
     const rpc: Pick<SpiceDbRpc, 'checkBulkPermissions'> = {
       checkBulkPermissions: (request) =>
@@ -210,7 +214,7 @@ it.effect('checks every case in bounded native batches on both revisions', () =>
     };
     const result = yield* compareNativeServicePermissions(
       rpc,
-      Array.from({ length: 401 }, () => cases[0]),
+      Array.from({ length: 401 }, () => tenantCase),
       'service',
       at('before'),
       at('after'),

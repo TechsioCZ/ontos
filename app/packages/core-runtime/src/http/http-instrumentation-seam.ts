@@ -14,6 +14,7 @@ import type { TrustedPrincipalContext } from '../actions/principal-context.ts';
 import { ActionRuntime } from '../actions/runtime.ts';
 import type { ActionReplay } from '../actions/runtime.ts';
 import { withOwnerServerTiming } from './owner-server-timing.ts';
+import { recordPrincipalRefusal } from './principal-refusal-record.ts';
 
 export { ActionProposalAcceptedSchema } from '../actions/proposal-accepted.ts';
 
@@ -282,7 +283,11 @@ export const runGovernedActionHttp = <
       return yield* Effect.fail(input.invalidCorrelationProblem());
     }
 
-    const principal = yield* input.principal.authenticate(input.requestHeaders.authorization);
+    const { actionKey, owningModuleKey } = input.registration.descriptor;
+    // A call the owner refuses here never reaches the Action runtime, so this record is the only trace of it.
+    const principal = yield* input.principal
+      .authenticate(input.requestHeaders.authorization)
+      .pipe(recordPrincipalRefusal({ key: actionKey, kind: 'Action', owningModuleKey }));
     const encodedPayload = yield* Schema.encodeEffect(input.registration.descriptor.payloadSchema)(input.payload).pipe(
       Effect.orDie,
     );
@@ -338,13 +343,20 @@ export const runGovernedActionHttp = <
     return yield* endpointResult.pipe(Effect.mapError(input.mapError));
   });
 
-  // The owner's phases go back to its caller in `server-timing`, whatever the Action ends in.
-  return recoverUnexpectedDefect(
+  // The owner's phases go back to its caller in `server-timing`, whatever the Action ends in. One request's identity
+  // is on every log written while it runs, the runtime's and the owner services' included. A correlation value too
+  // unsafe to persist is left out.
+  let identified = recoverUnexpectedDefect(
     withOwnerServerTiming(program),
     input.registration.descriptor.actionKey,
     safeCorrelationId,
     input.internalProblem,
-  );
+  ).pipe(Effect.annotateLogs('actionKey', input.registration.descriptor.actionKey));
+  if (Schema.is(ActionCorrelationIdSchema)(correlationId)) {
+    identified = identified.pipe(Effect.annotateLogs('correlationId', correlationId));
+  }
+  const { traceId } = input.endpointHeaders;
+  return traceId === undefined ? identified : identified.pipe(Effect.annotateLogs('traceId', traceId));
 };
 
 /** Binds one deployment's generated principal adapter without owning endpoint semantics. */

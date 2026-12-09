@@ -5,7 +5,7 @@ import type {
   OperationalScope,
 } from '@app/core-runtime';
 import { Context, Effect, Option, Schema } from 'effect';
-import type { Crypto } from 'effect';
+import type { SecureRandom } from 'effect/crypto';
 
 import type {
   OwnerExecutionAuthorityResult,
@@ -147,7 +147,7 @@ export const prepareOwnerExecutionAuthority = Effect.fn('OwnerExecutionAuthority
 ): Effect.fn.Return<
   PreparedOwnerExecution,
   ActionCoreError | PrivacyActionRejected | PrivacyOperationPersistenceError | PrivacyActionScopeRequired,
-  Crypto.Crypto | OwnerExecutionAuthority
+  SecureRandom.SecureRandom | OwnerExecutionAuthority
 > {
   const capturedRequest = structuredClone(request);
   const scope = yield* requirePrivacyActionScope(context.scope);

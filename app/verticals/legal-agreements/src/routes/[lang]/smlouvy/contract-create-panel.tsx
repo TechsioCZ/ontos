@@ -19,6 +19,7 @@ import {
   useAtomValue,
 } from '@app/core-runtime/ui/form';
 import { useModernI18n } from '@modern-js/plugin-i18n/runtime';
+import type { UseModernI18nReturn } from '@modern-js/plugin-i18n/runtime';
 import { useBlocker } from '@modern-js/plugin-tanstack/runtime';
 import { Button } from '@techsio/ui-kit/atoms/button';
 import { Effect, Match, Option, Schema } from 'effect';
@@ -127,7 +128,7 @@ export interface ContractCreatePanelProps {
   readonly rentalFeedback?: string | undefined;
 }
 
-type Translate = ReturnType<typeof useModernI18n>['t'];
+type Translate = UseModernI18nReturn['t'];
 interface DateHint {
   readonly helpText?: string;
   readonly invalid?: boolean;

@@ -74,10 +74,11 @@ export const ownerPlans = Effect.fn('Demo.ownerPlans')(function* ownerPlans(
     port: 3020,
   };
   const selected = verticals ?? topology.verticals.map(({ id }) => id);
+  // The first topology entry of an id wins, as a lookup by id would find it.
+  const verticalsById = new Map(topology.verticals.toReversed().map((vertical) => [vertical.id, vertical]));
   const modules = [];
   for (const id of selected) {
-    const manifestUrl = topology.verticals.find((vertical) => vertical.id === id)?.backendFederation?.executionSurfaces
-      .node?.manifestUrl;
+    const manifestUrl = verticalsById.get(id)?.backendFederation?.executionSurfaces.node?.manifestUrl;
     if (manifestUrl === undefined) {
       return yield* new StackStartupError({ message: `Unknown Node owner in DEMO_VERTICALS: ${id}` });
     }

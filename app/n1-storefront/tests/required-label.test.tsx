@@ -37,7 +37,7 @@ afterEach(() => {
 const labelText = (html: string) =>
   [...html.matchAll(/<label\b[^>]*>(?<text>[\s\S]*?)<\/label>/gu)].map((match) =>
     (match.groups?.text ?? "")
-      .replaceAll(/<[^>]+>/gu, "")
+      .replaceAll(/<[^<>]+>/gu, "")
       .replaceAll(/\s+/gu, " ")
       .trim(),
   );

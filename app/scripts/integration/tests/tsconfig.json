@@ -1,0 +1,6 @@
+{
+  // Payloads for the VAT deploy rehearsal: they compile in a checkout of the trunk that deploy replaces, not here.
+  // This project only declares their compiler options for semantic lint; the workspace typecheck does not build it.
+  "extends": "../../../tsconfig.base.json",
+  "include": ["*.old-release.mts"]
+}

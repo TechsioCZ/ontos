@@ -21,8 +21,8 @@ import { PricingInstantSchema } from '@app/pricing-contracts/domain/currency-sup
 import type { PricingQuotationIssued } from '@app/pricing-contracts/domain/quotation';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
-import type { Crypto } from 'effect';
 import { DateTime, Effect, Function as EffectFunction, Match, Option, Schema } from 'effect';
+import type { SecureRandom } from 'effect/crypto';
 import { Hex } from 'effect/encoding';
 import { PricingCommitmentConfirmationProduction } from '../integrations/commitment-confirmation-production.ts';
 
@@ -303,10 +303,7 @@ const sourceAuditForConfirmation = (
 const unavailableSourceOutcome = (
   reason: string,
   retryable: boolean,
-): Extract<
-  PricingCommitmentConfirmationIssuanceOutcome,
-  { readonly _tag: 'SOURCE_INVALID' | 'SOURCE_UNVERIFIABLE' }
-> =>
+): Extract<PricingCommitmentConfirmationIssuanceOutcome, { readonly _tag: 'SOURCE_INVALID' | 'SOURCE_UNVERIFIABLE' }> =>
   retryable
     ? { _tag: 'SOURCE_UNVERIFIABLE', reason, retryable: true }
     : { _tag: 'SOURCE_INVALID', reason, retryable: false };
@@ -729,7 +726,7 @@ export const handleManageCommitmentConfirmation = Effect.fn('ManageCommitmentCon
 );
 
 type ManageCommitmentConfirmationRequirements =
-  | Crypto.Crypto
+  | SecureRandom.SecureRandom
   | Effect.Services<ReturnType<(typeof PricingCommitmentConfirmationProduction)['Service']['forScope']>>
   | PricingCurrentBackedConfirmationIssuance
   | PricingQuotationBackedConfirmationIssuance

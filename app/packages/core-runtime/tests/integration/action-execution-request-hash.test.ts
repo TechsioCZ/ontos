@@ -1,5 +1,6 @@
 import { NodeCrypto } from '@effect/platform-node';
-import { Crypto, DateTime, Effect, Schema } from 'effect';
+import { DateTime, Effect, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
 import { TrustedPrincipalContextSchema } from '../../src/actions/context.ts';
@@ -29,7 +30,7 @@ const lookup = {
 };
 
 const harness = Effect.fn(function* harness(status: ActionInvocationRecord['status'], missing: boolean) {
-  const crypto = yield* Crypto.Crypto;
+  const crypto = yield* SecureRandom.SecureRandom;
   const executor = yield* makeTestDatabase(() => Effect.die('Unexpected database I/O'));
   let reads = 0;
   const repository = {

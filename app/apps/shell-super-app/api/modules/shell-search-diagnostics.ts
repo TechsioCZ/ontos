@@ -3,7 +3,7 @@ import { Clock, Effect, Option, Schema } from 'effect';
 const diagnosticToken = Schema.String.check(
   Schema.isMinLength(1),
   Schema.isMaxLength(128),
-  Schema.isPattern(/^[a-zA-Z0-9_][a-zA-Z0-9_.:-]*$/u),
+  Schema.isPattern(/^\w[a-zA-Z0-9_.:-]*$/u),
 );
 const failureIdentity = Schema.Struct({
   _tag: Schema.optionalKey(diagnosticToken),

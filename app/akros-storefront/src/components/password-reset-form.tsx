@@ -25,20 +25,32 @@ const fieldValue = (fields: FormData, name: string) => {
   return Result.isSuccess(decoded) ? decoded.success : "";
 };
 
+const decodeAccountError = Schema.decodeUnknownResult(accountErrorSchema);
+const decodeAccountOutcome = Schema.decodeUnknownResult(accountOutcomeSchema);
+const accountReply = (
+  error: ReturnType<typeof decodeAccountError>,
+  outcome: ReturnType<typeof decodeAccountOutcome>,
+) => ({
+  message: Result.isSuccess(error) ? error.success.message : undefined,
+  outcome: Result.isSuccess(outcome) ? outcome.success.outcome : undefined,
+});
+
 const postAccount = async (body: PasswordSubmission) => {
   const response = await fetch("/api/ontos/account", {
     body: JSON.stringify(body),
     headers: { "content-type": "application/json", ...marketRequestHeaders() },
     method: "POST",
   });
-  const payload: unknown = await response.json();
-  const error = Schema.decodeUnknownResult(accountErrorSchema)(payload);
-  const outcome = Schema.decodeUnknownResult(accountOutcomeSchema)(payload);
-  return {
-    message: Result.isSuccess(error) ? error.success.message : undefined,
-    ok: response.ok,
-    outcome: Result.isSuccess(outcome) ? outcome.success.outcome : undefined,
-  };
+  // A refusal carries the message the form shows, so both outcomes read the body.
+  if (!response.ok) {
+    const refusal: unknown = await response.json();
+    return {
+      ...accountReply(decodeAccountError(refusal), decodeAccountOutcome(refusal)),
+      ok: false,
+    };
+  }
+  const reply: unknown = await response.json();
+  return { ...accountReply(decodeAccountError(reply), decodeAccountOutcome(reply)), ok: true };
 };
 
 export const PasswordRequestForm = () => {

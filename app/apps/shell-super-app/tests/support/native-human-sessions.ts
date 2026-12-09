@@ -19,7 +19,8 @@ import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-
 import { PgClient } from '@effect/sql-pg';
 import { and, eq } from 'drizzle-orm';
 import { readMigrationFiles } from 'drizzle-orm/migrator';
-import { Context, Crypto, DateTime, Effect, Layer, Redacted, Schema } from 'effect';
+import { Context, DateTime, Effect, Layer, Redacted, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import type { FileSystem, Scope } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 
@@ -156,12 +157,12 @@ export const makeNativeHumanSessionProvider = Effect.fn('NativeHumanSessions.mak
 ): Effect.fn.Return<
   NativeHumanSessionProvider,
   NativeHumanSessionFixtureError,
-  Crypto.Crypto | FileSystem.FileSystem | Scope.Scope
+  SecureRandom.SecureRandom | FileSystem.FileSystem | Scope.Scope
 > {
   const runtime = yield* validateNativeHumanSessionConnections(options.connections);
   yield* installAuth(options, migrationsDirectory).pipe(Effect.provide(Reactivity.layer));
-  const crypto = yield* Crypto.Crypto;
-  const secret = `${yield* crypto.randomUUIDv4().pipe(Effect.mapError(unavailable))}${yield* crypto.randomUUIDv4().pipe(Effect.mapError(unavailable))}`;
+  const crypto = yield* SecureRandom.SecureRandom;
+  const secret = `${yield* crypto.uuidV4()}${yield* crypto.uuidV4()}`;
   const configuration = yield* parseAuthConfig({
     BETTER_AUTH_SECRET: secret,
     BETTER_AUTH_URL: 'http://localhost',
@@ -191,10 +192,8 @@ export const makeNativeHumanSessionProvider = Effect.fn('NativeHumanSessions.mak
     Layer.succeed(LegalEntityContext, makeLegalEntityContext(options.coreDatabase)),
   );
   const create = Effect.fn('NativeHumanSessions.create')(function* createHuman(input: NativeHumanSessionInput) {
-    const suffix = yield* crypto.randomUUIDv4().pipe(Effect.mapError(unavailable));
-    const password = Redacted.make(
-      `${yield* crypto.randomUUIDv4().pipe(Effect.mapError(unavailable))}${yield* crypto.randomUUIDv4().pipe(Effect.mapError(unavailable))}`,
-    );
+    const suffix = yield* crypto.uuidV4();
+    const password = Redacted.make(`${yield* crypto.uuidV4()}${yield* crypto.uuidV4()}`);
     const email = `native-session-${suffix}@example.invalid`;
     const providerSubjectId = yield* authentication
       .createFixtureUser(email, input.displayName, password)

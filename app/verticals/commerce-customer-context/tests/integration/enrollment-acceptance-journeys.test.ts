@@ -251,6 +251,8 @@ it.live('parks signup without a Party claim, then immediately completes on one v
       let verified = false;
       const lookups: { ownerInvocationId: string; providerSubjectId: string }[] = [];
       const lookup: CommercePortalAuthAccountLookup = {
+        emailRouteOfSubject: () => Effect.die('Not used by this journey'),
+        emailVerifiedOfSubject: () => Effect.die('Not used by this journey'),
         existsByEmail: () => Effect.die('Verification must not use email continuity'),
         existsByProviderSubject: () => Effect.die('Verification must name the provider invocation'),
         subjectForOwnerInvocation: () => Effect.die('The durable Attempt already knows its subject'),

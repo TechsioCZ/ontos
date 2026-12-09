@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { NodeRuntime, NodeServices } from '@effect/platform-node';
-import type { CallExpression, Node } from '@typescript/native/unstable/ast';
+import type { CallExpression, Node } from 'tsrs/ast';
 import {
   isArrayBindingPattern,
   isArrayLiteralExpression,
@@ -22,9 +22,9 @@ import {
   isShorthandPropertyAssignment,
   isSpreadElement,
   isVariableDeclaration,
-} from '@typescript/native/unstable/ast/is';
-import { API, isTypeReference, isUnionType, SymbolFlags, TypeFlags } from '@typescript/native/unstable/sync';
-import type { Project, Type } from '@typescript/native/unstable/sync';
+} from 'tsrs/ast/is';
+import { API, isTypeReference, isUnionType, SymbolFlags, TypeFlags } from 'tsrs/sync';
+import type { Project, Type } from 'tsrs/sync';
 import { Array as EffectArray, Config, Console, Effect, FileSystem, Layer, Order, Path, Schema } from 'effect';
 
 /**
@@ -568,16 +568,16 @@ export const findHandlerServiceGaps = Effect.fn('HandlerServiceProvision.findGap
             reason: `the analysis of ${path.relative(root, config)} failed: ${String(cause)}`,
           }),
         try: () => {
-          const snapshot = api.updateSnapshot({ openProjects: [config] });
+          const snapshot = api.createSnapshot({ openProjects: [config] });
           try {
-            const project = snapshot.getProject(config);
+            const project = snapshot.getConfiguredProject(config);
             return project === undefined
               ? [{ file: apiRoot, line: 1, reason: `no package project ${path.relative(root, config)}` }]
               : analyzeApiRoot(root, project, file);
           } finally {
-            snapshot.dispose();
             // Release the package project before the next one loads, so memory stays bounded by one package.
-            api.updateSnapshot({ closeProjects: [config] }).dispose();
+            snapshot.update({ closeProjects: [config] }).dispose();
+            snapshot.dispose();
           }
         },
       });
@@ -599,7 +599,7 @@ const packageApiRoots = Effect.fn('HandlerServiceProvision.packageApiRoots')(fun
   const names = yield* fileSystem.readDirectory(path.join(root, directory));
   const candidates = names.map((name) => `${directory}/${name}/api/index.ts`);
   const present = yield* Effect.all(candidates.map((candidate) => fileSystem.exists(path.join(root, candidate))));
-  return candidates.filter((_candidate, index) => present[index]);
+  return candidates.filter((_candidate, index) => present[index] === true);
 });
 
 /** The package API roots: `api/index.ts` of every app and vertical. */

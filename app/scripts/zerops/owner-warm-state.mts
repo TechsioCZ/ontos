@@ -1,18 +1,14 @@
 import { Schema } from 'effect';
 import { roundMillis } from './runtime-observability-model.mts';
 
-export interface RenderBundleSample {
-  readonly durationMs: number;
-  readonly filepath: string;
-  readonly outcome: 'loaded' | 'failed';
-  readonly triggerPath: string;
-}
-
-declare global {
-  /** The patched Node render adapter reports actual imports, never asset or API guesses. */
-  var ontosRenderBundleObserver: ((sample: RenderBundleSample) => void) | undefined;
-  var ontosOwnerRequestObserver: ((directory: string, pathname: string) => (() => void) | undefined) | undefined;
-}
+/** One server bundle import as Ultramodern's render resources publish it: actual imports, never asset or API guesses. */
+export const RenderBundleSampleSchema = Schema.Struct({
+  durationMs: Schema.Number,
+  filepath: Schema.String,
+  outcome: Schema.Literals(['loaded', 'failed']),
+  triggerPath: Schema.String,
+});
+export type RenderBundleSample = typeof RenderBundleSampleSchema.Type;
 
 export const createOwnerWarmState = () => {
   const owners = new Map<
@@ -60,8 +56,7 @@ export const createOwnerWarmState = () => {
           : undefined;
       }
       state.firstRequestAt = at;
-      const [path] = pathname.split('?');
-      state.firstRequestPath = path;
+      state.firstRequestPath = pathname.replace(/\?.*/su, '');
       return (durationMs: number) => {
         state.firstRequestDurationMs = roundMillis(durationMs);
         if (firstRead) {

@@ -1,7 +1,8 @@
 import { v1 } from '@authzed/authzed-node';
 import { NodeServices } from '@effect/platform-node';
 import type { PgClient } from '@effect/sql-pg';
-import { Crypto, DateTime, Effect, Exit, Layer, Option, Schema } from 'effect';
+import { DateTime, Effect, Exit, Layer, Option, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
 import { CatalogReleaseOrderingSchema } from '../../src/access/catalog/release-ordering.ts';
@@ -195,10 +196,10 @@ const withTenant = <Value, Failure, Requirements>(
 ) =>
   Effect.gen(function* tenantScenario() {
     const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
-    const crypto = yield* Crypto.Crypto;
+    const crypto = yield* SecureRandom.SecureRandom;
     const configuration = yield* loadSpiceDbConfig({ envPath: '/dev/null' });
     const bootstrapConnection = yield* makeTestPgClient(connections.admin.connectionString, { maxConnections: 1 });
-    const database = `access_release_activation_${(yield* crypto.randomUUIDv4()).replaceAll('-', '')}`;
+    const database = `access_release_activation_${(yield* crypto.uuidV4()).replaceAll('-', '')}`;
     yield* bootstrapConnection.unsafe(`create database "${database}"`).pipe(Effect.orDie);
     yield* Effect.addFinalizer(() =>
       bootstrapConnection.unsafe(`drop database if exists "${database}" with (force)`).pipe(Effect.orDie),
@@ -207,7 +208,7 @@ const withTenant = <Value, Failure, Requirements>(
       maxConnections: 2,
     });
     yield* createTemplateDatabase(admin);
-    const tenantId = TenantIdSchema.make(yield* crypto.randomUUIDv4());
+    const tenantId = TenantIdSchema.make(yield* crypto.uuidV4());
     yield* seedTenant(admin, tenantId);
     const runtime = yield* makeTestPgClient(replacedDatabase(connections.runtime.connectionString, database), {
       maxConnections: 2,
@@ -350,7 +351,9 @@ const activate = (modules: readonly AccessCatalogModule[], tenantId: TenantId) =
     })),
   );
 
-it.layer(NodeServices.layer)('access catalog release activation', (suite) => {
+const nativeServices = Layer.mergeAll(NodeServices.layer, SecureRandom.layerWebCrypto);
+
+it.layer(nativeServices)('access catalog release activation', (suite) => {
   suite.effect('lets "Plný přístup" follow a new release in every company, and gives other roles Novinky', () =>
     withTenant((tenantId, admin) =>
       Effect.gen(function* followsRelease() {

@@ -1,5 +1,6 @@
 import { NodeServices } from '@effect/platform-node';
 import { Context, Effect, Layer, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -53,6 +54,7 @@ const build = Effect.gen(function* publicNativeComposition() {
     Layer.provide(
       Layer.mergeAll(
         NodeServices.layer,
+        SecureRandom.layerWebCrypto,
         Layer.succeed(CoreDatabase, { executor }),
         Layer.succeed(DatabaseIdentityEnrollmentContext, FIXTURE_DATABASE_IDENTITY_ENROLLMENT),
         Layer.succeed(ActiveApplicationCompositionService, owner.applicationComposition),

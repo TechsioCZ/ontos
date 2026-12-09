@@ -67,6 +67,7 @@ import {
   VerifyExternalAuthenticationResultSchema,
 } from '../../shared/portal-auth-contracts.ts';
 import { CommercePortalAuthSessionReaderService } from '../../api/portal-auth/provider/session-reader-service.ts';
+import { CommercePortalAuthSessionPossessionService } from '../../api/portal-auth/provider/session-possession-service.ts';
 import {
   CommerceEnrollmentProofService,
   CommerceEnrollmentProofRejected,
@@ -175,7 +176,7 @@ const makeApp = (
   });
 
 const workloadIssuer = 'https://shell.ontos.test';
-const workloadProviderEndpointAudience = 'commerce-portal-auth-verification';
+const workloadProviderEndpointAudience = 'commerce-customer-context';
 const workloadAuthenticationNamespaceId = 'ontos.staff.gateway-api-key.v1';
 const workloadPrincipalId = '10000000-0000-4000-8000-000000000010';
 const workloadAuthBindingId = '10000000-0000-4000-8000-000000000011';
@@ -430,9 +431,20 @@ const bridgeSession = {
 type ProviderVerify = CommercePortalAuthVerificationService['Service']['verifyExternalAuthentication'];
 type SignedFixture = Effect.Success<ReturnType<typeof makeSignedWorkloadFixture>>;
 
+const rawSessionCredential = 'commerce-portal.session_token=bridge-session-credential';
+const possessionDouble: CommercePortalAuthSessionPossessionService['Service'] = {
+  proveSession: (credential) =>
+    Effect.succeed(
+      Redacted.value(credential) === rawSessionCredential
+        ? Option.some({ providerSubjectId: request.providerSubjectId, sessionId: 'session-01' })
+        : Option.none(),
+    ),
+};
+
 // Source-contract doubles only: actual account/session/Attempt persistence remains the native gate.
 const makeBridgeProvider = (reads: Ref.Ref<number>) =>
   commercePortalAuthVerificationProviderLive.pipe(
+    Layer.provide(Layer.succeed(CommercePortalAuthSessionPossessionService, possessionDouble)),
     Layer.provide(
       Layer.succeed(CommercePortalAuthSessionReaderService, {
         findBySessionId: () => Ref.update(reads, (count) => count + 1).pipe(Effect.as(Option.some(bridgeSession))),
@@ -478,7 +490,7 @@ const callBridge = (
   Effect.tryPromise(() =>
     handler.handler(
       new Request('https://commerce.ontos.test/portal-auth/internal/verify', {
-        body: JSON.stringify(body),
+        body: JSON.stringify(Schema.encodeSync(Schema.toCodecJson(CommercePortalAuthVerificationRequestSchema))(body)),
         headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
         method: 'POST',
       }),
@@ -504,6 +516,40 @@ it.effect('resolves real provider caller authority at request time and refuses m
     expect(yield* Ref.get(reads)).toBe(1);
     expect((yield* provider.verifyExternalAuthentication(canonicalRequest)).outcome).toBe('UNAVAILABLE');
     expect(yield* Ref.get(reads)).toBe(1);
+  }).pipe(Effect.provideService(Clock.Clock, signedWorkloadClock)),
+);
+
+it.effect('proves the presented session credential through the real executor and never echoes it', () =>
+  Effect.gen(function* presentedCredentialThroughExecutor() {
+    const fixture = yield* makeSignedWorkloadFixture();
+    const reads = yield* Ref.make(0);
+    const { handler } = yield* mountBridge(fixture, (actual) => actual, reads);
+    const send = (jti: string, sessionCredential?: string) =>
+      fixture
+        .tokenFor(jti)
+        .pipe(
+          Effect.flatMap((token) =>
+            callBridge(
+              handler,
+              token,
+              sessionCredential === undefined
+                ? request
+                : { ...request, sessionCredential: Redacted.make(sessionCredential) },
+            ),
+          ),
+        );
+
+    const proven = yield* send('10000000-0000-4000-8000-000000000021', rawSessionCredential);
+    const provenText = yield* Effect.tryPromise(() => proven.clone().text());
+    const forged = yield* send('10000000-0000-4000-8000-000000000022', 'commerce-portal.session_token=forged');
+    const referenceOnly = yield* send('10000000-0000-4000-8000-000000000023');
+
+    expect(yield* bridgeOutcome(proven)).toMatchObject({ outcome: 'ALLOWED', sessionPossessionVerified: true });
+    expect(provenText).not.toContain('bridge-session-credential');
+    expect((yield* bridgeOutcome(forged)).outcome).toBe('REJECTED');
+    const unattested = yield* bridgeOutcome(referenceOnly);
+    expect(unattested.outcome).toBe('ALLOWED');
+    expect('sessionPossessionVerified' in unattested).toBe(false);
   }).pipe(Effect.provideService(Clock.Clock, signedWorkloadClock)),
 );
 
@@ -600,8 +646,9 @@ it.effect('redeems once before provider access and refuses replay or invalid cre
   }).pipe(Effect.provideService(Clock.Clock, signedWorkloadClock)),
 );
 
-it.effect('mounts the gated route in the Commerce API and authenticates direct executor calls', () =>
-  Effect.gen(function* productionRootBoundary() {
+it.effect('mounts verification on the deployed API and authenticates direct executor calls', () =>
+  Effect.gen(function* optionalRootBoundary() {
+    // The Shell asks this route before it admits a customer, so the deployment serves it (#1418).
     expect(Object.hasOwn(commerceCustomerContextApi.groups, 'externalAuthenticationVerification')).toBe(true);
     expect(apiRuntime).toBeDefined();
     // No workload, provider, database or request proof is required to describe/build this executor.

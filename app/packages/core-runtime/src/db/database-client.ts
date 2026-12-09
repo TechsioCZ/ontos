@@ -11,7 +11,7 @@ import type { DatabasePoolConfiguration } from './pool-configuration.ts';
 export interface DatabasePoolRegistry {
   readonly acquire: (
     configuration: DatabasePoolConfiguration,
-  ) => Effect.Effect<PgClient.PgClient, SqlError.SqlError, Scope.Scope>;
+  ) => Effect.Effect<PgClient.PgClient & SqlClient.SqlClient, SqlError.SqlError, Scope.Scope>;
 }
 
 declare global {
@@ -108,13 +108,13 @@ const commitUnlessAborted = (connection: SqlConnection.Connection) =>
  * connection instead of joining that transaction, and transaction-scoped settings never cross clients. Statements,
  * transactions, and `reserve` all take an exclusive session from the shared pool for their duration.
  *
- * The @effect/sql-pg 4.0.7 package has no public PgClient constructor over an existing PgPool or SqlConnection acquirer.
+ * The @effect/sql-pg 4.1.4 package has no public PgClient constructor over an existing PgPool or SqlConnection acquirer.
  * SqlClient.make is the public seam for a separate transaction identity. Only PostgreSQL transaction controls and
  * tracing attributes are supplied here; the native client owns connections, protocol, codecs, JSON and notifications.
  * The COMMIT check is necessary because PostgreSQL reports ROLLBACK, not an error, after an ignored statement error.
  */
 const clientOnSharedPool = Effect.fnUntraced(function* clientOnSharedPool(
-  pool: PgClient.PgClient,
+  pool: PgClient.PgClient & SqlClient.SqlClient,
   maxConnections: number | undefined,
 ) {
   const { config } = pool;
@@ -124,12 +124,12 @@ const clientOnSharedPool = Effect.fnUntraced(function* clientOnSharedPool(
       Duration.toMillis(duration) < 1000
         ? Effect.void
         : Effect.gen(function* reportSlowCheckout() {
-            const statistics = yield* pool.poolStatistics ?? Effect.void;
+            const statistics = yield* pool.poolStats;
             yield* Effect.logWarning('Shared database pool checkout waited at least one second').pipe(
               Effect.annotateLogs({
                 elapsedMs: Duration.toMillis(duration),
                 maxConnections,
-                poolState: statistics ?? 'unavailable',
+                poolState: statistics,
               }),
             );
           }),
@@ -151,13 +151,13 @@ const clientOnSharedPool = Effect.fnUntraced(function* clientOnSharedPool(
       ['server.port', config.port ?? 5432],
     ],
   });
-  const pgClient: PgClient.PgClient = Object.assign(client, {
+  const pgClient: PgClient.PgClient & SqlClient.SqlClient = Object.assign(client, {
     config,
     json: pool.json,
     listen: pool.listen,
     notify: pool.notify,
     [PgClient.TypeId]: PgClient.TypeId,
-    poolStatistics: pool.poolStatistics,
+    poolStats: pool.poolStats,
   });
   return pgClient;
 });
@@ -170,7 +170,7 @@ const clientOnSharedPool = Effect.fnUntraced(function* clientOnSharedPool(
  */
 export const openDatabaseClient = (
   configuration: DatabasePoolConfiguration,
-): Effect.Effect<PgClient.PgClient, SqlError.SqlError, Scope.Scope | Reactivity.Reactivity> =>
+): Effect.Effect<PgClient.PgClient & SqlClient.SqlClient, SqlError.SqlError, Scope.Scope | Reactivity.Reactivity> =>
   configuration.processShared
     ? DatabasePools.pipe(
         Effect.flatMap((registry) => registry.acquire(configuration)),

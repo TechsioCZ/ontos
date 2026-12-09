@@ -1,4 +1,4 @@
-import { useModernI18n } from '@modern-js/plugin-i18n/runtime';
+import { useModernI18n } from '@modern-js/plugin-i18n/runtime/consumer';
 import { UltramodernRouteHead } from '../ultramodern-route-head';
 
 const PropertyLandingPage = () => {

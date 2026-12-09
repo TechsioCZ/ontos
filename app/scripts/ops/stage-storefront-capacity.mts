@@ -60,7 +60,7 @@ const targetBurst = <E, R>(
       durationMs: {
         burst: Duration.toMillis(burstDuration),
         max: Math.max(...durations),
-        median: durations[Math.floor(durations.length / 2)],
+        median: durations[Math.floor(durations.length / 2)] ?? 0,
         min: Math.min(...durations),
       },
       failed: failures.length,

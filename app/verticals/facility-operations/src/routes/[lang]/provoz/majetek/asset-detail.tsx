@@ -94,7 +94,7 @@ const serviceVariants = { defects: 'warning', failed: 'danger', ok: 'success' } 
 
 const useK = () => {
   const { t } = useModernI18n();
-  return (key: string, options?: TOptions) => t(`facility-operations.assets.${key}`, options);
+  return (key: string, options: TOptions = {}) => t(`facility-operations.assets.${key}`, options);
 };
 
 export const KindBadge = ({ asset }: { readonly asset: Asset }) => {

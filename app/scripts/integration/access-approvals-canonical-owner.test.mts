@@ -4,18 +4,8 @@ import { v1 } from '@authzed/authzed-node';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import type { PgClient } from '@effect/sql-pg';
 import { buildAccessCatalogRelease } from '@app/core-runtime/access/catalog';
-import {
-  Array as EffectArray,
-  Context,
-  Crypto,
-  DateTime,
-  Effect,
-  FileSystem,
-  Layer,
-  Order,
-  Result,
-  Schema,
-} from 'effect';
+import { Array as EffectArray, Context, DateTime, Effect, FileSystem, Layer, Order, Result, Schema } from 'effect';
+import { Digest, SecureRandom } from 'effect/crypto';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
@@ -48,6 +38,7 @@ import { liveApprovalsService } from '../../packages/core-runtime/src/access/app
 import { makeAccessChangesDrizzleStore } from '../../packages/core-runtime/src/access/changes/persistence/drizzle-store.ts';
 import type { GrantedAuthorityEvidence } from '../../packages/core-runtime/src/access/decision/contract.ts';
 import { DecisionCheck } from '../../packages/core-runtime/src/access/decision/engine.ts';
+import { withOptional } from '../../packages/core-runtime/src/access/decision/optional.ts';
 import type { DecisionCheckPort } from '../../packages/core-runtime/src/access/decision/engine.ts';
 import { makeSpiceDbDecisionCheckPort } from '../../packages/core-runtime/src/access/decision/spicedb-check-port.ts';
 import type { AccessPrincipalKinds } from '../../packages/core-runtime/src/access/enforcement/actor.ts';
@@ -422,9 +413,9 @@ const seedAccess = (admin: PgClient.PgClient) =>
 const disposableDatabase = Effect.gen(function* disposableDatabaseEffect() {
   // This disposable-database suite uses explicit process configuration, never the workspace .env.
   const connections = yield* loadDatabaseConnectionPair({ envPath: NO_ENVIRONMENT_FILE });
-  const crypto = yield* Crypto.Crypto;
+  const crypto = yield* SecureRandom.SecureRandom;
   const bootstrap = yield* makeTestPgClient(connections.admin.connectionString, { maxConnections: 1 });
-  const name = `access_canonical_owner_${(yield* crypto.randomUUIDv4()).replaceAll('-', '')}`;
+  const name = `access_canonical_owner_${(yield* crypto.uuidV4()).replaceAll('-', '')}`;
   yield* bootstrap.unsafe(`create database "${name}"`).pipe(Effect.orDie);
   yield* Effect.addFinalizer(() =>
     bootstrap.unsafe(`drop database if exists "${name}" with (force)`).pipe(Effect.orDie),
@@ -473,7 +464,7 @@ interface LiveMandateStores {
 const liveApprovals = Effect.fn('CanonicalOwnerFixture.liveApprovals')(function* liveApprovalsEffect(
   executor: LiveDatabase,
 ) {
-  const crypto = yield* Crypto.Crypto;
+  const crypto = yield* SecureRandom.SecureRandom;
   const frozenCommands = makeDrizzleFrozenCommandStore({ enrollment: APP_DATABASE_IDENTITY_ENROLLMENT, executor });
   const changes = makeAccessChangesDrizzleStore({ enrollment: APP_DATABASE_IDENTITY_ENROLLMENT, executor });
   const records = Context.get(
@@ -545,20 +536,25 @@ const mandateDispatchFor = (live: LiveApprovalServices & LiveMandateStores, exec
   makeDrizzleActionMandateDispatch().pipe(
     Effect.provideService(
       MandateDispatchPorts,
-      liveMandateDispatchPorts({
-        actionCommands: live.actionCommands,
-        approvalsFor: (scope) => approvalsFor(live, scope),
-        database: { executor },
-        enrollment: APP_DATABASE_IDENTITY_ENROLLMENT,
-        frozenCommands: live.frozenCommands,
-        principalKinds: live.principalKinds,
-      }),
+      liveMandateDispatchPorts(
+        withOptional(
+          {
+            approvalsFor: (scope: OperationalScope) => approvalsFor(live, scope),
+            database: { executor },
+            enrollment: APP_DATABASE_IDENTITY_ENROLLMENT,
+            frozenCommands: live.frozenCommands,
+            principalKinds: live.principalKinds,
+          },
+          'actionCommands',
+          live.actionCommands,
+        ),
+      ),
     ),
   );
 
 const makeRuntime = (
   executor: LiveDatabase,
-  crypto: Crypto.Crypto,
+  crypto: SecureRandom.SecureRandom['Service'],
   dispatch: ActionMandateDispatch,
   accessDecision: BoundAccessGate,
   owner: RegisteredActionOwnerV2,
@@ -811,13 +807,14 @@ const proposeRequest = (principal: OperationalScope, idempotencyKey: string) => 
   transport: { correlationId: CORRELATION_ID, idempotencyKey, intent: 'propose' as const },
 });
 
-it.layer(
-  Layer.mergeAll(
-    NodeServices.layer,
-    NodeCrypto.layer,
-    Layer.succeed(DatabaseIdentityEnrollmentContext, APP_DATABASE_IDENTITY_ENROLLMENT),
-  ),
-)('access approvals canonical owner over live intent and SpiceDB', (suite) => {
+const approvalNativeServices = Layer.mergeAll(
+  NodeServices.layer,
+  NodeCrypto.layerSecureRandom,
+  Digest.layerWebCrypto,
+  Layer.succeed(DatabaseIdentityEnrollmentContext, APP_DATABASE_IDENTITY_ENROLLMENT),
+);
+
+it.layer(approvalNativeServices)('access approvals canonical owner over live intent and SpiceDB', (suite) => {
   /*
    * The canonical gate itself, with no runtime around it: every outcome below comes from
    * `AccessDecisionLive` over PostgreSQL intent and the SpiceDB graph the production writer projected.
@@ -899,7 +896,7 @@ it.layer(
         const jana = yield* scopeFor(JANA);
         const eva = yield* scopeFor(EVA);
         const mirek = yield* scopeFor(MIREK);
-        const crypto = yield* Crypto.Crypto;
+        const crypto = yield* SecureRandom.SecureRandom;
         const dispatch = yield* mandateDispatchFor(live, executor);
         const runtime = makeRuntime(executor, crypto, dispatch, gate, owner);
         const expectedCommand = yield* resolveActionCommandV2({

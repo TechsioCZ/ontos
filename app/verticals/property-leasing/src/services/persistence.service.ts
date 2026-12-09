@@ -395,7 +395,7 @@ const appendHistory = (
     { ...entry, authorPrincipalId: PrincipalIdSchema.make(scope.principalId ?? 'unknown'), occurredAt },
   ],
 });
-const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/u;
+const emailPattern = /^[^\s@]+@[^\s@][^\s@.]*\.[^\s@]+$/u;
 const phonePattern = /^\+?[0-9 ]{9,20}$/u;
 const registrationPersonLabel = (count: number): string => {
   if (count === 1) {

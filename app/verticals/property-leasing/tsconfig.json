@@ -23,7 +23,8 @@
     "vertical.runtime-declaration.ts",
     "scripts/**/*.mts",
     "tests/**/*.ts",
-    "tests/**/*.tsx"
+    "tests/**/*.tsx",
+    "*.config.ts"
   ],
   "references": [
     {
@@ -43,6 +44,9 @@
     },
     {
       "path": "../../packages/party-registry-contracts"
+    },
+    {
+      "path": "../../tsconfig.federation-shared.json"
     }
   ]
 }

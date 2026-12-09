@@ -328,55 +328,59 @@ export const evolveWorkState = Effect.fn('Work.evolveState')(function* evolveWor
                   }),
                 ),
           ),
-          Match.tag(
-            'UpdateTask',
-            ({ _tag, dueDate, ownerPrincipalRef, plannedHours, projectId, taskRef, ...changes }) => {
-              void _tag;
-              void taskRef;
-              const ownerChanged =
-                ownerPrincipalRef !== undefined &&
-                (Option.isNone(ownerPrincipalRef) ||
-                  existing.ownerPrincipalRef?.tenantId !== ownerPrincipalRef.value.tenantId ||
-                  existing.ownerPrincipalRef.principalId !== ownerPrincipalRef.value.principalId);
-              const updated = {
-                ...(ownerChanged
-                  ? Struct.omit(existing, ['assignmentNeedsReassignment', 'assignmentWithoutLogin'])
-                  : existing),
-                ...changes,
-                updatedAt: input.now,
-              };
-              const withOwner =
-                ownerPrincipalRef === undefined
-                  ? updated
-                  : Option.match(ownerPrincipalRef, {
-                      onNone: (): Task => Struct.omit(updated, ['ownerPrincipalRef']),
-                      onSome: (principalRef) => ({ ...updated, ownerPrincipalRef: principalRef }),
-                    });
-              // An absent due date keeps the saved one; None removes the key, Some replaces it.
-              const withDate =
-                dueDate === undefined
-                  ? withOwner
-                  : Option.match(dueDate, {
-                      onNone: (): Task => Struct.omit(withOwner, ['dueDate']),
-                      onSome: (date) => ({ ...withOwner, dueDate: date }),
-                    });
-              const withProject =
-                projectId === undefined
-                  ? withDate
-                  : Option.match(projectId, {
-                      onNone: (): Task => Struct.omit(withDate, ['projectId']),
-                      onSome: (id) => ({ ...withDate, projectId: id }),
-                    });
-              return Effect.succeed(
-                plannedHours === undefined
-                  ? withProject
-                  : Option.match(plannedHours, {
-                      onNone: (): Task => Struct.omit(withProject, ['plannedHours']),
-                      onSome: (hours) => ({ ...withProject, plannedHours: hours }),
-                    }),
-              );
-            },
-          ),
+          Match.tag('UpdateTask', (update) => {
+            const { dueDate, ownerPrincipalRef, plannedHours, projectId } = update;
+            const changes = Struct.omit(update, [
+              '_tag',
+              'dueDate',
+              'ownerPrincipalRef',
+              'plannedHours',
+              'projectId',
+              'taskRef',
+            ]);
+            const ownerChanged =
+              ownerPrincipalRef !== undefined &&
+              (Option.isNone(ownerPrincipalRef) ||
+                existing.ownerPrincipalRef?.tenantId !== ownerPrincipalRef.value.tenantId ||
+                existing.ownerPrincipalRef.principalId !== ownerPrincipalRef.value.principalId);
+            const updated = {
+              ...(ownerChanged
+                ? Struct.omit(existing, ['assignmentNeedsReassignment', 'assignmentWithoutLogin'])
+                : existing),
+              ...changes,
+              updatedAt: input.now,
+            };
+            const withOwner =
+              ownerPrincipalRef === undefined
+                ? updated
+                : Option.match(ownerPrincipalRef, {
+                    onNone: (): Task => Struct.omit(updated, ['ownerPrincipalRef']),
+                    onSome: (principalRef) => ({ ...updated, ownerPrincipalRef: principalRef }),
+                  });
+            // An absent due date keeps the saved one; None removes the key, Some replaces it.
+            const withDate =
+              dueDate === undefined
+                ? withOwner
+                : Option.match(dueDate, {
+                    onNone: (): Task => Struct.omit(withOwner, ['dueDate']),
+                    onSome: (date) => ({ ...withOwner, dueDate: date }),
+                  });
+            const withProject =
+              projectId === undefined
+                ? withDate
+                : Option.match(projectId, {
+                    onNone: (): Task => Struct.omit(withDate, ['projectId']),
+                    onSome: (id) => ({ ...withDate, projectId: id }),
+                  });
+            return Effect.succeed(
+              plannedHours === undefined
+                ? withProject
+                : Option.match(plannedHours, {
+                    onNone: (): Task => Struct.omit(withProject, ['plannedHours']),
+                    onSome: (hours) => ({ ...withProject, plannedHours: hours }),
+                  }),
+            );
+          }),
           Match.exhaustive,
         );
       }),
@@ -847,21 +851,23 @@ export const persistenceService = Effect.fn('Work.persistenceService')(
           revision: 0,
         } satisfies LoadedWorkRecords;
       }
-      const mentioned = yield* transaction
-        .select({ displayName: corePrincipals.displayName, principalId: corePrincipals.principalId })
-        .from(corePrincipals)
-        .where(
-          and(
-            eq(corePrincipals.tenantId, scope.tenantId),
-            sql`${corePrincipals.principalId}::text in (select jsonb_path_query(${visibleState}, 'lax $.**.principalId') #>> '{}' from ${workStates} where ${whereScope})`,
-          ),
-        )
-        // Best-effort: an unreadable principal table leaves the names out and history shows a generic label.
-        .pipe(
-          Effect.catchTag('EffectDrizzleQueryError', (failure) =>
-            Effect.logWarning('Work principal display names unavailable', failure).pipe(Effect.as([])),
-          ),
-        );
+      const mentioned = yield* (
+        transaction
+          .select({ displayName: corePrincipals.displayName, principalId: corePrincipals.principalId })
+          .from(corePrincipals)
+          .where(
+            and(
+              eq(corePrincipals.tenantId, scope.tenantId),
+              sql`${corePrincipals.principalId}::text in (select jsonb_path_query(${visibleState}, 'lax $.**.principalId') #>> '{}' from ${workStates} where ${whereScope})`,
+            ),
+          )
+          // Best-effort: an unreadable principal table leaves the names out and history shows a generic label.
+          .pipe(
+            Effect.catchTag('EffectDrizzleQueryError', (failure) =>
+              Effect.logWarning('Work principal display names unavailable', failure).pipe(Effect.as([])),
+            ),
+          )
+      );
       return {
         assignmentDirectory,
         names: new Map([

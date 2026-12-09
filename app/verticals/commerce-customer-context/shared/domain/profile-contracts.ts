@@ -57,6 +57,18 @@ export const RetailCustomerProfileSubjectSchema = Schema.Struct({
   ),
 );
 
+/**
+ * The subject of a read about the Retail profile its own caller is bound to: the caller states no Party, because the
+ * owner rule decides it by the caller's Current binding to that exact profile (#1422). A stated Party is never
+ * accepted here, so it can only be checked exactly as `RetailCustomerProfileSubjectSchema`.
+ */
+export const BoundRetailProfileSubjectSchema = Schema.Struct({
+  kind: Schema.Literal('RETAIL'),
+  partyRef: Schema.optionalKey(Schema.Never),
+  sellingLegalEntityRef: SellingLegalEntityRefSchema,
+});
+export type BoundRetailProfileSubject = typeof BoundRetailProfileSubjectSchema.Type;
+
 export const CounterpartyPurchasingProfileSubjectSchema = Schema.Struct({
   counterpartyRef: CounterpartyRefSchema,
   kind: Schema.Literal('COUNTERPARTY'),
@@ -205,74 +217,150 @@ export type RetailPortalPermissionCode = typeof RetailPortalPermissionCodeSchema
 export const RETAIL_PORTAL_PERMISSION_CATALOG = [
   {
     code: 'retail.profile.read',
+    evidenceSensitivity: 'sensitive',
     launchBaseline: true,
     meaning: 'Read the permitted Current Commerce Retail Customer Profile view.',
     optionalCapability: null,
+    owningCapability: 'commerce.customer-context.profile',
+    protectedEntrypoints: [
+      'commerce.customer-context.api.customer-payment-term-entitlement-read',
+      'commerce.customer-context.api.customer-price-group-assignment-read',
+      'commerce.customer-context.api.customer-price-group-resolution',
+      'commerce.customer-context.api.customer-profile-read',
+      'commerce.customer-context.api.customer-profile-trading-gate',
+      'commerce.customer-context.api.customer-purchasing-context',
+      'commerce.customer-context.api.market-subject-restrictions-current',
+      'commerce.customer-context.api.payment-terms-resolution',
+      'commerce.customer-context.api.portal-access-subjects',
+      'commerce.customer-context.api.purchase-currency-resolution',
+      'commerce.customer-context.api.retail-portal-profile-binding-read',
+      'commerce.customer-context.api.retail-principal-resolution',
+    ],
   },
   {
     code: 'retail.settings.payment_term_preference.manage',
+    evidenceSensitivity: 'sensitive',
     launchBaseline: false,
     meaning: 'Select or clear a preference among already entitled Payment Terms.',
     optionalCapability: 'PAYMENT_TERM_PREFERENCE',
+    owningCapability: 'commerce.customer-context.customer-payment-terms',
+    protectedEntrypoints: ['commerce.customer-context.change-retail-payment-term-preference'],
   },
   {
     code: 'retail.address_book.use',
+    evidenceSensitivity: 'standard',
     launchBaseline: true,
     meaning: 'Use permitted address candidates for a purchase by the bound profile.',
     optionalCapability: null,
+    owningCapability: 'commerce.customer-context.address-book',
+    protectedEntrypoints: [
+      'commerce.customer-context.api.delivery-destination-resolution',
+      'commerce.customer-context.api.invoice-recipient-resolution',
+      'commerce.customer-context.api.saved-address-defaults',
+      'commerce.customer-context.api.saved-address-detail',
+      'commerce.customer-context.api.saved-address-list',
+    ],
   },
   {
     code: 'retail.address_book.manage',
+    evidenceSensitivity: 'sensitive',
     launchBaseline: true,
     meaning: 'Manage Commerce-owned saved addresses and persistent defaults.',
     optionalCapability: null,
+    owningCapability: 'commerce.customer-context.address-book',
+    protectedEntrypoints: [
+      'commerce.customer-context.add-saved-address',
+      'commerce.customer-context.clear-default-billing-address',
+      'commerce.customer-context.clear-default-delivery-destination',
+      'commerce.customer-context.remove-saved-address',
+      'commerce.customer-context.set-default-billing-address',
+      'commerce.customer-context.set-default-delivery-destination',
+      'commerce.customer-context.update-saved-address',
+    ],
   },
   {
     code: 'retail.history.read',
+    evidenceSensitivity: 'sensitive',
     launchBaseline: true,
     meaning: 'Read Orders independently made customer-visible to the bound profile.',
     optionalCapability: null,
+    owningCapability: 'commerce.customer-context.history',
+    protectedEntrypoints: [
+      'commerce.customer-context.api.customer-archive',
+      'commerce.customer-context.api.customer-record-visibility',
+      'commerce.customer-context.api.retail-order-history',
+      'commerce.customer-context.api.retail-order-history-detail',
+    ],
   },
   {
     code: 'retail.repeat_order',
+    evidenceSensitivity: 'standard',
     launchBaseline: true,
     meaning: 'Prepare a new Cart from an eligible visible historical Order.',
     optionalCapability: null,
+    owningCapability: 'commerce.cart',
+    protectedEntrypoints: [
+      'commerce.customer-context.api.repeat-order-preparation',
+      'commerce.customer-context.repeat-retail-order',
+    ],
   },
   {
     code: 'retail.aftercare.read',
+    evidenceSensitivity: 'sensitive',
     launchBaseline: true,
     meaning: 'Read customer-visible Claim and aftercare records.',
     optionalCapability: null,
+    owningCapability: 'commerce.claims',
+    protectedEntrypoints: [],
   },
   {
     code: 'retail.claim.create',
+    evidenceSensitivity: 'sensitive',
     launchBaseline: true,
     meaning: 'Create a Claim for an eligible visible Order line.',
     optionalCapability: null,
+    owningCapability: 'commerce.claims',
+    protectedEntrypoints: [],
   },
   {
     code: 'retail.consent.manage',
+    evidenceSensitivity: 'critical',
     launchBaseline: true,
     meaning: 'Manage consent preferences through their owning capability.',
     optionalCapability: null,
+    owningCapability: 'privacy.core',
+    protectedEntrypoints: ['commerce.customer-context.api.retail-consent-binding'],
   },
   {
     code: 'retail.notifications.manage',
+    evidenceSensitivity: 'standard',
     launchBaseline: false,
     meaning: 'Manage notification preferences when enabled.',
     optionalCapability: 'NOTIFICATIONS',
+    owningCapability: 'communications.core',
+    protectedEntrypoints: [],
   },
 ] as const satisfies readonly {
   readonly code: RetailPortalPermissionCode;
+  readonly evidenceSensitivity: 'standard' | 'sensitive' | 'critical';
   readonly launchBaseline: boolean;
   readonly meaning: string;
   readonly optionalCapability: null | string;
+  readonly owningCapability: string;
+  /** The Actions and Reads of this module that require the code; empty while none enforces it. */
+  readonly protectedEntrypoints: readonly string[];
 }[];
 
 export const RETAIL_PORTAL_SELF_SERVICE_BASELINE = RETAIL_PORTAL_PERMISSION_CATALOG.flatMap(
   ({ code, launchBaseline }) => (launchBaseline ? [code] : []),
 );
+
+/**
+ * The reviewed catalog revision every grant records. Changing a code, its meaning or the Self-Service membership
+ * needs a new revision and a migration: the owner database expands the enrollment bootstrap from the same set, and
+ * no catalog edit changes a grant that already exists.
+ */
+export const RETAIL_PORTAL_PERMISSION_CATALOG_REVISION = 'retail-portal-permission-catalog.v1';
 
 // oxlint-disable-next-line eslint/no-unused-vars -- Reserved private schema retained as part of the generated profile contract structure.
 const RetailPortalAuthorityGroupSchema = Schema.Struct({
@@ -282,11 +370,12 @@ const RetailPortalAuthorityGroupSchema = Schema.Struct({
     Schema.makeFilter((permissions) =>
       new Set(permissions).size === permissions.length ? undefined : 'Authority group Permission codes must be unique',
     ),
-    Schema.makeFilter((permissions) =>
-      RETAIL_PORTAL_SELF_SERVICE_BASELINE.every((permission) => permissions.includes(permission))
+    Schema.makeFilter((permissions) => {
+      const permissionSet = new Set(permissions);
+      return RETAIL_PORTAL_SELF_SERVICE_BASELINE.every((permission) => permissionSet.has(permission))
         ? undefined
-        : 'Retail Portal Self-Service must retain every reviewed baseline Permission',
-    ),
+        : 'Retail Portal Self-Service must retain every reviewed baseline Permission';
+    }),
   ),
   version: ProfileBoundedKeySchema,
 });

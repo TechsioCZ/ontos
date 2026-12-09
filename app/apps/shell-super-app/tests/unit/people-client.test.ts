@@ -139,7 +139,7 @@ it.live('invites with email and explicit affiliation, never a principal ID, and 
       const [request] = bff.requests;
       expect(request?.pathname).toBe('/shell-super-app-api/auth/identity/people/invite');
       expect(request?.body).toEqual(payload);
-      expect(request?.idempotencyKey !== undefined).toBe(true);
+      expect(request?.idempotencyKey).toBeDefined();
       expect(bff.requests).toHaveLength(1);
     }).pipe(Effect.provide(bff.layer));
   }).pipe(Effect.provide(FetchHttpClient.layer)),

@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { chmod, mkdtemp, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -141,7 +141,7 @@ const readWorkerOutput = (child: { readonly stdout: Readable }) =>
 const makeFixture = () =>
   Effect.gen(function* testEffect1() {
     const root = yield* Effect.acquireRelease(
-      Effect.tryPromise(() => mkdtemp(path.join(os.tmpdir(), 'ontos-worker-artifact-'))),
+      Effect.tryPromise(() => mkdtemp(path.join(realpathSync(os.tmpdir()), 'ontos-worker-artifact-'))),
       (directory) => Effect.promise(() => rm(directory, { force: true, recursive: true })),
     );
     yield* Effect.tryPromise(() =>
@@ -755,7 +755,7 @@ it.live('rejects missing owner identity declarations, marker sources, and live w
       [undeclaredRoot, 'Missing delivery-unit build identity for ledger'],
       [versionedRoot, 'does not import its owner build identity: ledger'],
       [missingMarkerRoot, 'Missing owner build identity source for ledger'],
-    ] as const) {
+    ] satisfies [string, string][]) {
       const failure = yield* Effect.flip(
         Effect.tryPromise(() =>
           materializeOutboxWorker({
@@ -1085,7 +1085,7 @@ it.live('bundles the real Outbox Worker host including the production Effect HTT
     expect(artifact.sourceInputs.includes('packages/core-runtime/src/outbox/health.ts')).toBe(true);
     expect(bundle).toMatch(/@effect\/platform-node\/NodeHttpServer/u);
     expect(bundle).not.toMatch(/from ["']@effect\/platform-node["']/u);
-    expect(runtimePackage.dependencies['@effect/platform-node']).toBe('4.0.7');
+    expect(runtimePackage.dependencies['@effect/platform-node']).toBe('4.1.4');
   }),
 );
 

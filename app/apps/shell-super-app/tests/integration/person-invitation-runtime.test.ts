@@ -13,7 +13,8 @@ import { v1 } from '@authzed/authzed-node';
 import { NodeCrypto } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { and, eq, sql } from 'drizzle-orm';
-import { Config, Context, Crypto, DateTime, Deferred, Effect, Fiber, Layer, Redacted, Schema } from 'effect';
+import { Config, Context, DateTime, Deferred, Effect, Fiber, Layer, Redacted, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { Reactivity } from 'effect/reactivity';
 import { expect, it } from 'effect-rstest';
 
@@ -176,7 +177,7 @@ it.live(
   'accepts native invitations atomically with company admission, without granting roles or business authority',
   () =>
     Effect.gen(function* invitationRuntime() {
-      const crypto = yield* Crypto.Crypto;
+      const crypto = yield* SecureRandom.SecureRandom;
       const mailpitUrl = yield* Config.String('ONTOS_INVITATION_TEST_MAILPIT_URL');
       const smtpPort = yield* Config.Int('ONTOS_INVITATION_TEST_SMTP_PORT');
       expect(new URL(mailpitUrl).hostname).toBe('127.0.0.1');

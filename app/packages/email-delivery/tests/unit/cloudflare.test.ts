@@ -1,6 +1,6 @@
 import type { EmailMessage, EmailMessageBuilder } from '@cloudflare/workers-types';
-import { NodeCrypto } from '@effect/platform-node';
 import { Context, Effect, Fiber, Layer, Redacted, Result, Schema } from 'effect';
+import { Digest } from 'effect/crypto';
 import { flow } from 'effect/Function';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it, rs } from 'effect-rstest';
@@ -203,7 +203,7 @@ const submitsToSelectedRuntime = () =>
   );
 
 describe('undeliverable recipients', () => {
-  it.layer(NodeCrypto.layer)((test) => {
+  it.layer(Digest.layerWebCrypto)((test) => {
     for (const domain of [
       'demo.ontos',
       'najempark.demo',

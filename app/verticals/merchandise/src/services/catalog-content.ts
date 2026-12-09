@@ -459,9 +459,6 @@ export const withExistingCategories = (
       categoryPathIds: _path,
       ...uncategorized
     } = product;
-    void _additional;
-    void _primary;
-    void _path;
     return Effect.succeed(uncategorized);
   }
   const existing = (additionalCategoryIds ?? []).filter((id) => known.has(id));

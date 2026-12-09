@@ -12,6 +12,7 @@ import {
   useAtomValue,
 } from '@app/core-runtime/ui/form';
 import { useModernI18n } from '@modern-js/plugin-i18n/runtime';
+import type { UseModernI18nReturn } from '@modern-js/plugin-i18n/runtime';
 import { useRouterState } from '@modern-js/plugin-tanstack/runtime';
 import { Badge } from '@techsio/ui-kit/atoms/badge';
 import { Button } from '@techsio/ui-kit/atoms/button';
@@ -629,7 +630,7 @@ const ContractsTab = ({ model }: { readonly model: DocumentsModel }) => {
   );
 };
 
-const deadlineLabel = (days: number, t: ReturnType<typeof useModernI18n>['t']) => {
+const deadlineLabel = (days: number, t: UseModernI18nReturn['t']) => {
   if (days < 0) {
     return t(`${k}.deadlines.overdue`);
   }

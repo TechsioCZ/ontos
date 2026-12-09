@@ -357,8 +357,15 @@ export const trustRoutinesForIdentities = (identities: readonly DatabaseIdentity
     ].map(({ executableBy, signature }) =>
       Object.freeze({ executableBy: Object.freeze([...executableBy]), securityDefiner: true, signature }),
     ),
-    ...['trust.verified_scope()', 'trust.scope_payload(xid8,timestamptz,uuid,uuid)', 'trust.scope_mac(text)'].map(
-      (signature) => Object.freeze({ executableBy: Object.freeze([]), securityDefiner: false, signature }),
+    ...[
+      { executableBy: sharedRuntime, signature: 'trust.source_effect_outcome(text,text,jsonb)' },
+      { executableBy: [], signature: 'trust.source_effect_commitment(text,jsonb)' },
+      { executableBy: [], signature: 'trust.hold_admitted_source_effect(uuid,uuid,uuid,text,text,jsonb)' },
+      { executableBy: [], signature: 'trust.verified_scope()' },
+      { executableBy: [], signature: 'trust.scope_payload(xid8,timestamptz,uuid,uuid)' },
+      { executableBy: [], signature: 'trust.scope_mac(text)' },
+    ].map(({ executableBy, signature }) =>
+      Object.freeze({ executableBy: Object.freeze([...executableBy]), securityDefiner: false, signature }),
     ),
   ]);
 };

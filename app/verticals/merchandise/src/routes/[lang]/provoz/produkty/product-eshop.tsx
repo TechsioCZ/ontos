@@ -713,9 +713,8 @@ const variantsOf = (drafts: readonly VariantDraft[], product: ProductRecord): Pr
   ...drafts.map((draft): ProductVariant => {
     const original = (product.variants ?? []).find((variant) => variant.id !== undefined && variant.id === draft.id);
     const priceMinor = parseCzk(draft.priceText) ?? 0;
-    const { priceTiers: inheritedTiers, ...originalFields } = original ?? {};
+    const { priceTiers: _inheritedTiers, ...originalFields } = original ?? {};
     const kept = original?.priceMinor === priceMinor ? original : originalFields;
-    void inheritedTiers;
     // Edited tiers are sent as typed, so the row that repeats the old price follows the new one (the server rescales
     // only tiers it is not sent).
     const oldPrice = original?.priceMinor;

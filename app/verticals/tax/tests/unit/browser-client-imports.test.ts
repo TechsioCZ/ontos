@@ -15,9 +15,14 @@ const serverOnly = (specifier: string) =>
   SERVER_ROOTS.has(specifier) ||
   SERVER_PACKAGES.some((name) => specifier === name || specifier.startsWith(`${name}/`)) ||
   specifier.startsWith('node:');
-const IMPORT = /^\s*(?:import|export)\s+(?!type[\s{])(?:[^'";]*?\sfrom\s+)?['"](?<specifier>[^'"]+)['"]/gmu;
+// A value import or re-export: its head is empty (a side-effect import) or ends with `from`; type-only ones never match.
+const IMPORT = /^[ \t]*(?:import|export)\b(?![ \t]+type[\s{])(?<head>[^'";]*)['"](?<specifier>[^'"]+)['"]/gmu;
 
-const specifiersOf = (source: string) => [...source.matchAll(IMPORT)].map((match) => match.groups?.['specifier'] ?? '');
+const specifiersOf = (source: string) =>
+  [...source.matchAll(IMPORT)].flatMap((match) => {
+    const head = (match.groups?.['head'] ?? '').trim();
+    return head === '' || /\bfrom$/u.test(head) ? [match.groups?.['specifier'] ?? ''] : [];
+  });
 
 /** Every server-only value import of the Tax files the browser client reaches, as `file: specifier`. */
 const reachedImports = Effect.fn('TaxBrowserClient.reachedImports')(function* reachedImports() {

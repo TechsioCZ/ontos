@@ -157,7 +157,6 @@ const createDevice = Effect.fn('FacilityOperations.Security.createDevice')(funct
     return yield* opsConflict('Zařízení s tímto identifikátorem už existuje.');
   }
   const { _tag, state: initialState, ...fields } = value;
-  void _tag;
   const record: SecurityDevice = {
     ...fields,
     ...auditCreated(input),
@@ -176,9 +175,7 @@ const updateDevice = Effect.fn('FacilityOperations.Security.updateDevice')(funct
   input: OpsCommandInput,
 ) {
   const device = yield* findDevice(state, value.deviceId);
-  const { _tag, clear, deviceId, ...changes } = value;
-  void _tag;
-  void deviceId;
+  const { _tag, clear, deviceId: _deviceId, ...changes } = value;
   const fields = {
     ...device,
     ...optionalField('administrator', changes.administrator),
@@ -270,7 +267,6 @@ const reportIncident = Effect.fn('FacilityOperations.Security.reportIncident')(f
     return yield* opsConflict('Porucha s tímto identifikátorem už existuje.');
   }
   const { _tag, ...fields } = value;
-  void _tag;
   const incident: SecurityIncident = { ...fields, ...auditCreated(input), id, state: 'reported' };
   const faulted: SecurityDevice = device.state === 'in_operation' ? { ...device, state: 'fault' } : device;
   const nextDevice = withHistory(
@@ -329,8 +325,7 @@ const changeIncidentState = Effect.fn('FacilityOperations.Security.changeInciden
           state: 'resolved',
         }
       : (() => {
-          const { resolvedAt, ...rest } = base;
-          void resolvedAt;
+          const { resolvedAt: _resolvedAt, ...rest } = base;
           return { ...rest, state: value.state };
         })();
   const withIncident = replaceIncident(state, next);

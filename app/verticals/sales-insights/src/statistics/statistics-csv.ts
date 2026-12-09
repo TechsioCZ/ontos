@@ -3,7 +3,7 @@ import { formatMetricValue } from './format-metric.ts';
 
 /** Quote every field and neutralize spreadsheet formulas in user-provided group labels. */
 const csvCell = (value: string): string => {
-  const safe = /^[\s]*[=+@-]/u.test(value) ? `'${value}` : value;
+  const safe = /^\s*[=+@-]/u.test(value) ? `'${value}` : value;
   return `"${safe.replaceAll('"', '""')}"`;
 };
 

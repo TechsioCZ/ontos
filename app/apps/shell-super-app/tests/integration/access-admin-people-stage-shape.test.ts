@@ -84,8 +84,10 @@ const frontendReader = () => {
   };
   return (chunk: Uint8Array) => {
     pending = Buffer.concat([pending, chunk]);
-    while (pending.length >= (started ? 5 : 8) && (started ? typed() : untyped())) {
-      // Each complete message is consumed by the step that framed it.
+    // Each complete message is consumed by the step that framed it.
+    let consumed = true;
+    while (consumed) {
+      consumed = pending.length >= (started ? 5 : 8) && (started ? typed() : untyped());
     }
   };
 };

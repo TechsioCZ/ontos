@@ -101,7 +101,7 @@ const verification = Effect.gen(function* verifyTaxDatabase() {
       'objects',
     )
     .pipe(Effect.mapError(() => new TaxVerificationError({ reason: 'Unable to verify gateway assertion redemption' })));
-  if (!gateway?.valid) {
+  if (gateway?.valid !== true) {
     return yield* new TaxVerificationError({
       reason: 'Gateway assertion redemption shape, replay identity, expiry index or exact privileges mismatch',
     });

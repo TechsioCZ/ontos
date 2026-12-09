@@ -122,7 +122,7 @@ const verification = Effect.gen(function* verifyStorefrontRegistryDatabase() {
     where ns.nspname='storefront_registry' and t.relname='gateway_assertion_redemptions' and acl.grantee=0)
   and not exists(select 1 from pg_catalog.pg_roles where rolname='ontos_runtime' and (rolsuper or rolbypassrls))
 ) as valid`);
-  if (!gateway?.valid) {
+  if (gateway?.valid !== true) {
     return yield* new StorefrontRegistrySchemaVerificationError({
       reason: 'Gateway assertion redemption shape, replay identity, expiry index or exact privileges mismatch',
     });
@@ -137,7 +137,10 @@ const verification = Effect.gen(function* verifyStorefrontRegistryDatabase() {
               join pg_catalog.pg_class as relation on relation.oid = trigger_record.tgrelid
               join pg_catalog.pg_namespace as namespace on namespace.oid = relation.relnamespace
              where namespace.nspname = $1 and not trigger_record.tgisinternal
-               and trigger_record.tgname = 'storefront_registry_revisions_append_only') as append_only_trigger_count,
+               and trigger_record.tgname in (
+                 'storefront_registry_revisions_append_only',
+                 'storefront_registry_client_binding_revisions_append_only'
+               )) as append_only_trigger_count,
            (select count(*)::integer
               from pg_catalog.pg_class as relation
               join pg_catalog.pg_namespace as namespace on namespace.oid = relation.relnamespace
@@ -169,8 +172,11 @@ const verification = Effect.gen(function* verifyStorefrontRegistryDatabase() {
                and routine.proname in (
                  'read_current_storefront_application',
                  'read_storefront_applications',
+                 'read_storefront_client_binding',
                  'register_storefront_application',
-                 'revise_storefront_application'
+                 'register_storefront_client_binding',
+                 'revise_storefront_application',
+                 'revoke_storefront_client_binding'
                )
                and has_function_privilege('ontos_runtime', routine.oid, 'EXECUTE')) as runtime_routine_count,
            (select count(*)::integer
@@ -180,8 +186,11 @@ const verification = Effect.gen(function* verifyStorefrontRegistryDatabase() {
                and routine.proname in (
                  'read_current_storefront_application',
                  'read_storefront_applications',
+                 'read_storefront_client_binding',
                  'register_storefront_application',
-                 'revise_storefront_application'
+                 'register_storefront_client_binding',
+                 'revise_storefront_application',
+                 'revoke_storefront_client_binding'
                )
                and (not routine.prosecdef
                  or not coalesce(routine.proconfig @> array['search_path=pg_catalog, pg_temp']::text[], false)))
@@ -203,12 +212,12 @@ const verification = Effect.gen(function* verifyStorefrontRegistryDatabase() {
   );
   if (
     row === undefined ||
-    row.append_only_trigger_count !== 1 ||
+    row.append_only_trigger_count !== 2 ||
     row.forced_rls_count !== STOREFRONT_REGISTRY_TABLES.length - 1 ||
     row.journal_count !== 1 ||
     row.policy_count !== expectedPolicyCount ||
     row.raw_runtime_privilege_count !== 0 ||
-    row.runtime_routine_count !== 4 ||
+    row.runtime_routine_count !== 7 ||
     !row.runtime_schema_usage ||
     row.runtime_schema_create ||
     row.unsafe_runtime_routine_count !== 0

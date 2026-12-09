@@ -12,7 +12,8 @@ import {
 } from '@app/core-runtime/access/enforcement';
 import { LegalEntityIdSchema, PrincipalIdSchema, TenantIdSchema } from '@app/core-runtime/access/ids';
 import { and, eq, isNull, sql } from 'drizzle-orm';
-import { Crypto, DateTime, Effect, Option, Schema } from 'effect';
+import { DateTime, Effect, Option, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 
 import { SymmyExecutorWorkloadKeySchema } from '../../shared/actions/manage-symmy-routes.ts';
 import type { SymmyExecutorWorkloadChange } from '../../shared/actions/manage-symmy-routes.ts';
@@ -158,8 +159,8 @@ export const lockSymmyExecutorWorkloads = (transaction: ScopedTransactionExecuto
 };
 
 const newId = Effect.fn('SymmyExecutorWorkloads.newId')(function* newId() {
-  const crypto = yield* Crypto.Crypto;
-  return yield* crypto.randomUUIDv4().pipe(Effect.mapError(unavailable('A binding id could not be drawn')));
+  const crypto = yield* SecureRandom.SecureRandom;
+  return yield* crypto.uuidV4();
 });
 
 const decodeBindingId = (value: string) =>

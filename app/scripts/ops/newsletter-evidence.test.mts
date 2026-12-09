@@ -177,7 +177,7 @@ it.effect('does not use absent/fake resource IDs or an empty-ref broad query', (
     for (const [purposeId, noticeId] of [
       ['', NOTICE],
       [PURPOSE, 'demo-newsletter.cs.v1'],
-    ]) {
+    ] as const) {
       const { calls, client } = makeClient(data.purposes, data.notices);
       const result = yield* readNewsletterEvidence(client, target, purposeId, noticeId).pipe(Effect.exit);
       expect(Exit.isFailure(result)).toBe(true);

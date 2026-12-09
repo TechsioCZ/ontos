@@ -36,6 +36,24 @@ const e2eTest = 'apps/demo/tests/e2e/y.test.ts';
 const handlers = 'apps/demo/src/handlers.ts';
 const discardedAssignment = 'apps/demo/src/discarded-assignment.ts';
 const observedValues = 'apps/demo/src/observed-values.ts';
+const orderedProperties = 'apps/demo/src/ordered-properties.ts';
+const unorderedProperties = 'apps/demo/src/unordered-properties.ts';
+const componentStyle = 'apps/demo/src/named-component.tsx';
+const chainedPromise = 'apps/demo/src/chained-promise.ts';
+const wildcardExport = 'apps/demo/src/exports.ts';
+const nestedConditional = 'apps/demo/src/nested-conditional.ts';
+const developmentAdapter = 'packages/shared-contracts/tooling/modern-config.ts';
+const neighboringLibrary = 'packages/shared-contracts/tooling/library.ts';
+const nestedLookalike = 'packages/unrelated/packages/shared-contracts/tooling/modern-config.ts';
+const scaffoldEntry = 'scripts/scaffolding/action-http/scaffold.mts';
+const scaffoldNeighbor = 'apps/demo/src/load.ts';
+const computedModule = "export const load = (source: string) => import(new URL('file://' + source).href);";
+const adapterPrimitives = [
+  "import { Cause, Effect } from 'effect';",
+  'export const execute = Effect.runCallback;',
+  'export const provide = Effect.provide;',
+  'export const forward = Cause.squash;',
+].join('\n');
 
 const validRoutes = [
   'apps/shell-super-app/src/routes/[lang]/$.tsx',
@@ -44,10 +62,11 @@ const validRoutes = [
   'apps/shell-super-app/src/routes/[lang]/modules/[moduleId]/page.data.client.ts',
 ];
 const invalidRoutes = [
+  'apps/another-owner/src/routes/[lang]/$.tsx',
   'apps/shell-super-app/src/routes/[lang]/$rogue.tsx',
   'apps/shell-super-app/src/routes/[lang]/$.custom.ts',
   'apps/shell-super-app/src/routes/[lang]/page.data.custom.ts',
-  'apps/another-owner/src/routes/[lang]/$.tsx',
+  'apps/another-owner/src/$.tsx',
 ];
 const routes: readonly string[] = [...validRoutes, ...invalidRoutes];
 
@@ -96,6 +115,23 @@ const staged: readonly (readonly [string, string])[] = [
     observedValues,
     'export const read = () => { let value = 1; const first = value; value = 2; return [first, value]; };\n',
   ],
+  [
+    orderedProperties,
+    "export const grant = (audience: string) => ({ assertion: 'signed', audience, expiresAt: 1 });\n",
+  ],
+  [
+    unorderedProperties,
+    "export const grant = (audience: string) => ({ audience, assertion: 'signed', expiresAt: 1 });\n",
+  ],
+  [nestedConditional, "export const choose = (outer: boolean, inner: boolean) => outer ? (inner ? 'a' : 'b') : 'c';\n"],
+  [componentStyle, 'export function Card() { return <p>Example</p>; }'],
+  [chainedPromise, 'export const read = () => Promise.resolve(1).then((value) => value + 1);'],
+  [wildcardExport, "export * from './check.ts';"],
+  [developmentAdapter, adapterPrimitives],
+  [neighboringLibrary, adapterPrimitives],
+  [nestedLookalike, adapterPrimitives],
+  [scaffoldEntry, computedModule],
+  [scaffoldNeighbor, computedModule],
   ...routes.map((file) => [file, 'export const value = 1;\n'] as const),
 ];
 
@@ -129,6 +165,17 @@ it('production configuration rejects unregistered .spec.mts native imports', () 
   expect(codesFor(nativeToolingSpec).filter((code) => code === nativeImportCode)).toHaveLength(2);
 });
 
+it('keeps the three blocking main checks disabled by the new upstream preset', () => {
+  expect(codesFor(componentStyle)).toContain('react(function-component-definition)');
+  expect(codesFor(chainedPromise)).toContain('promise(prefer-await-to-then)');
+  expect(codesFor(wildcardExport)).toContain('sonarjs(no-wildcard-import)');
+});
+
+it('allows a computed import only in the Codesmith discovery entrypoint', () => {
+  expect(codesFor(scaffoldEntry)).not.toContain('react-doctor(no-dynamic-import-path)');
+  expect(codesFor(scaffoldNeighbor)).toContain('react-doctor(no-dynamic-import-path)');
+});
+
 it('production route filename override admits exact native splat filenames and keeps nearby rejections', () => {
   // The shared run also lints files outside the route set, so the filename diagnostics are
   // selected from the staged routes rather than from the whole report.
@@ -137,6 +184,18 @@ it('production route filename override admits exact native splat filenames and k
     .map(({ filename }) => filename)
     .toSorted();
   expect(named).toEqual(invalidRoutes.toSorted());
+});
+
+it('production registers only the development-server adapter as an outer Effect boundary', () => {
+  for (const code of [
+    'effect-native(no-bare-effect-run)',
+    'effect-native(no-effect-provide-in-library)',
+    'effect-native(no-local-defect-seam)',
+  ]) {
+    expect(codesFor(developmentAdapter)).not.toContain(code);
+    expect(codesFor(neighboringLibrary)).toContain(code);
+    expect(codesFor(nestedLookalike)).toContain(code);
+  }
 });
 
 it('production SonarJS configuration accepts Match.tags and discriminator keys that mirror domain vocabulary', () => {
@@ -148,4 +207,57 @@ it('production SonarJS configuration accepts Match.tags and discriminator keys t
 it('production rejects overwritten assignments without rejecting observed values', () => {
   expect(codesFor(discardedAssignment)).toContain('eslint(no-useless-assignment)');
   expect(codesFor(observedValues)).not.toContain('eslint(no-useless-assignment)');
+});
+
+it('production has one consistent object-property order and still rejects unsorted properties', () => {
+  expect(codesFor(orderedProperties)).not.toContain('sonarjs(shorthand-property-grouping)');
+  expect(codesFor(orderedProperties)).not.toContain('perfectionist(sort-objects)');
+  expect(codesFor(unorderedProperties)).toContain('perfectionist(sort-objects)');
+});
+
+it('production rejects a nested conditional once, through the core rule', () => {
+  expect(codesFor(nestedConditional)).toContain('eslint(no-nested-ternary)');
+  expect(codesFor(nestedConditional)).not.toContain('sonarjs(no-nested-conditional)');
+});
+
+const consumer = (method: string) =>
+  `import { read } from '@fixture/service';\nexport const load = () => read.${method}();\n`;
+
+it('tsrs resolves a referenced package and applies the production async-return override only to tests', () => {
+  const invalid = 'apps/demo/src/async-value.ts';
+  const valid = 'apps/demo/src/ordinary-value.ts';
+  const override = 'apps/demo/tests/async-value.test.ts';
+  const result = runProductionOxlint(
+    {
+      [invalid]: consumer('later'),
+      [override]: consumer('later'),
+      [valid]: consumer('now'),
+    },
+    {
+      'apps/demo/tsconfig.json': JSON.stringify({
+        compilerOptions: {
+          module: 'ESNext',
+          moduleResolution: 'Bundler',
+          paths: { '@fixture/service': ['../../packages/service/src/index.d.ts'] },
+          strict: true,
+          target: 'ES2022',
+        },
+        include: ['src', 'tests'],
+        references: [{ path: '../../packages/service' }],
+      }),
+      'packages/service/src/index.d.ts': 'export declare const read: { later(): Promise<number>; now(): number };',
+      'packages/service/tsconfig.json': JSON.stringify({
+        compilerOptions: { composite: true, target: 'ES2022' },
+        include: ['src'],
+      }),
+      'tsconfig.json': JSON.stringify({
+        files: [],
+        references: [{ path: './packages/service' }, { path: './apps/demo' }],
+      }),
+    },
+  );
+  expect(result.numberOfFiles).toBe(3);
+  const asyncRule = result.diagnostics.filter(({ code }) => code === 'typescript(promise-function-async)');
+  expect(asyncRule.map(({ filename, severity }) => [filename, severity])).toEqual([[invalid, 'error']]);
+  expect(result.diagnostics.filter(({ code }) => /TS(?:2307|6305)/u.test(code))).toEqual([]);
 });

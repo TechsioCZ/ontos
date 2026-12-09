@@ -214,7 +214,9 @@ const CreateVatIdSchema = Schema.String.check(
 const CreateEmailSchema = Schema.String.check(
   Schema.makeFilter((value: string) => {
     const email = value.trim();
-    return email.length === 0 || /^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(email) || createValidationMessage('emailInvalid');
+    return (
+      email.length === 0 || /^[^\s@]+@[^\s@][^\s@.]*\.[^\s@]+$/u.test(email) || createValidationMessage('emailInvalid')
+    );
   }),
 );
 
@@ -457,7 +459,7 @@ export const customerHistoryRows = (
   ),
 ];
 
-const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/u;
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@][^\s@.]*\.[^\s@]+$/u;
 
 /** Whether two contact-point drafts say the same thing; every field is compared trimmed, so spacing alone is no change. */
 export const sameContactFields = (left: CustomerContactFields, right: CustomerContactFields): boolean =>

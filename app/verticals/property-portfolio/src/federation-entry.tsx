@@ -25,19 +25,15 @@ const PropertyPortfolioRouteContent = () => {
   );
 };
 
-const PropertyPortfolioRoute = (props: Record<string, never>): JSX.Element => {
-  void props;
-
-  return (
-    <FederatedI18nBoundary
-      defaultNamespace="property-portfolio"
-      fallbackLanguage="en"
-      resources={federatedI18nResources}
-      supportedLanguages={federatedI18nLanguages}
-    >
-      <PropertyPortfolioRouteContent />
-    </FederatedI18nBoundary>
-  );
-};
+const PropertyPortfolioRoute = (_props: Record<string, never>): JSX.Element => (
+  <FederatedI18nBoundary
+    defaultNamespace="property-portfolio"
+    fallbackLanguage="en"
+    resources={federatedI18nResources}
+    supportedLanguages={federatedI18nLanguages}
+  >
+    <PropertyPortfolioRouteContent />
+  </FederatedI18nBoundary>
+);
 
 export default PropertyPortfolioRoute;

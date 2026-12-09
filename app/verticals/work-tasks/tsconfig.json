@@ -20,7 +20,8 @@
     "api",
     "vertical.manifest.ts",
     "vertical.runtime-declaration.ts",
-    "vertical.registration.ts"
+    "vertical.registration.ts",
+    "*.config.ts"
   ],
   "references": [
     {
@@ -37,6 +38,9 @@
     },
     {
       "path": "../legal-agreements"
+    },
+    {
+      "path": "../../tsconfig.federation-shared.json"
     }
   ]
 }

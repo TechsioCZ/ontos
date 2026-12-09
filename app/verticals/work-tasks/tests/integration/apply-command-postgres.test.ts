@@ -9,7 +9,8 @@ import {
 import type { ActionServicePreparationContext, OperationalScope } from '@app/core-runtime';
 import { installOperationalScope } from '@app/core-runtime/testing/actions';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
-import { Crypto, Effect, Redacted, Schema } from 'effect';
+import { Effect, Redacted, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { Reactivity } from 'effect/reactivity';
 import { expect, it } from 'effect-rstest';
 import {
@@ -31,7 +32,7 @@ import type { WorkRecordsGrants } from '../../src/services/persistence.service.t
 
 const nativeWorkCommands = Effect.scoped(
   Effect.gen(function* nativeWorkCommands() {
-    const crypto = yield* Crypto.Crypto;
+    const crypto = yield* SecureRandom.SecureRandom;
     const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
     const reactivity = yield* Reactivity.make;
     const client = yield* PgClient.make({ url: Redacted.make(connections.runtime.connectionString) }).pipe(
@@ -41,15 +42,15 @@ const nativeWorkCommands = Effect.scoped(
       Effect.provideService(PgClient.PgClient, client),
     );
     const principal = yield* Schema.decodeEffect(TrustedPrincipalContextSchema)({
-      authBindingId: yield* crypto.randomUUIDv4(),
+      authBindingId: yield* crypto.uuidV4(),
       authContextRef: 'session:work-command-test',
       authMethod: 'session',
-      legalEntityId: yield* crypto.randomUUIDv4(),
-      principalId: yield* crypto.randomUUIDv4(),
-      tenantId: yield* crypto.randomUUIDv4(),
+      legalEntityId: yield* crypto.uuidV4(),
+      principalId: yield* crypto.uuidV4(),
+      tenantId: yield* crypto.uuidV4(),
     });
     const scope: OperationalScope = { ...principal, correlationId: 'work-command-test' };
-    const resourceId = yield* crypto.randomUUIDv4();
+    const resourceId = yield* crypto.uuidV4();
     const taskRef = yield* Schema.decodeEffect(TaskRefSchema)({
       moduleId: 'work.tasks',
       resourceId,
@@ -57,7 +58,7 @@ const nativeWorkCommands = Effect.scoped(
       tenantId: scope.tenantId,
     });
     const context: ActionServicePreparationContext = {
-      actionInvocationId: yield* crypto.randomUUIDv4(),
+      actionInvocationId: yield* crypto.uuidV4(),
       compositionRevision: 'work-command-composition',
       scope,
       transaction: () => Effect.die('Command permission checks need no SQL snapshot'),
@@ -74,7 +75,7 @@ const nativeWorkCommands = Effect.scoped(
         contextRefs: [
           {
             moduleId: 'property.portfolio',
-            resourceId: yield* crypto.randomUUIDv4(),
+            resourceId: yield* crypto.uuidV4(),
             resourceType: 'property.portfolio.property',
             tenantId: scope.tenantId,
           },
@@ -244,7 +245,7 @@ const nativeWorkCommands = Effect.scoped(
 /** A storefront inquiry writes on the current revision, replays its request id and refuses a reused one. */
 const storefrontInquiries = Effect.scoped(
   Effect.gen(function* storefrontInquiries() {
-    const crypto = yield* Crypto.Crypto;
+    const crypto = yield* SecureRandom.SecureRandom;
     const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
     const reactivity = yield* Reactivity.make;
     const client = yield* PgClient.make({ url: Redacted.make(connections.runtime.connectionString) }).pipe(
@@ -254,12 +255,12 @@ const storefrontInquiries = Effect.scoped(
       Effect.provideService(PgClient.PgClient, client),
     );
     const principal = yield* Schema.decodeEffect(TrustedPrincipalContextSchema)({
-      authBindingId: yield* crypto.randomUUIDv4(),
+      authBindingId: yield* crypto.uuidV4(),
       authContextRef: 'api_key:storefront-inquiry-test',
       authMethod: 'api_key',
-      legalEntityId: yield* crypto.randomUUIDv4(),
-      principalId: yield* crypto.randomUUIDv4(),
-      tenantId: yield* crypto.randomUUIDv4(),
+      legalEntityId: yield* crypto.uuidV4(),
+      principalId: yield* crypto.uuidV4(),
+      tenantId: yield* crypto.uuidV4(),
     });
     const scope: OperationalScope = { ...principal, correlationId: 'storefront-inquiry-test' };
     const inquiryOf = Effect.fn('StorefrontInquiryTest.inquiry')(function* inquiryOf(
@@ -280,28 +281,26 @@ const storefrontInquiries = Effect.scoped(
       });
       return { _tag: 'CreateTask' as const, ...payload };
     });
-    const first = yield* inquiryOf(yield* crypto.randomUUIDv4(), 'Máte otevřeno v sobotu?');
-    const second = yield* inquiryOf(yield* crypto.randomUUIDv4(), 'Posíláte i na Slovensko?');
+    const first = yield* inquiryOf(yield* crypto.uuidV4(), 'Máte otevřeno v sobotu?');
+    const second = yield* inquiryOf(yield* crypto.uuidV4(), 'Posíláte i na Slovensko?');
     const reused = yield* inquiryOf(first.storefrontInquiry.requestId, 'Jiný text pod stejným id');
     const result = yield* database
       .transaction(
         Effect.fn('StorefrontInquiryTest.transaction')(function* inquiryTransaction(tx) {
           const scoped = yield* installOperationalScope(tx, scope, defineDatabaseIdentityEnrollment([]));
           const services = yield* persistenceService(scoped, { scope });
-          const firstId = yield* crypto.randomUUIDv4();
+          const firstId = yield* crypto.uuidV4();
           const created = yield* services.submitStorefrontInquiry(first, firstId);
           expect(created.revision).toBe(1);
           expect(created.task).toMatchObject({ priority: 'NORMAL', ref: { resourceId: firstId }, state: 'NEW' });
           expect(created.task).not.toHaveProperty('ownerPrincipalRef');
           // A retried submission answers the task it already created and writes nothing.
-          const replayed = yield* services.submitStorefrontInquiry(first, yield* crypto.randomUUIDv4());
+          const replayed = yield* services.submitStorefrontInquiry(first, yield* crypto.uuidV4());
           expect(replayed).toMatchObject({ revision: 1, task: { ref: { resourceId: firstId } } });
-          const conflict = yield* services
-            .submitStorefrontInquiry(reused, yield* crypto.randomUUIDv4())
-            .pipe(Effect.flip);
+          const conflict = yield* services.submitStorefrontInquiry(reused, yield* crypto.uuidV4()).pipe(Effect.flip);
           expect(Schema.is(WorkLifecycleConflict)(conflict)).toBe(true);
           // A second inquiry needs no revision from the caller: it lands on whatever the company holds now.
-          const next = yield* services.submitStorefrontInquiry(second, yield* crypto.randomUUIDv4());
+          const next = yield* services.submitStorefrontInquiry(second, yield* crypto.uuidV4());
           expect(next.revision).toBe(2);
           const [row] = yield* scoped
             .select()

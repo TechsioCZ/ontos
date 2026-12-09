@@ -11,7 +11,8 @@ import {
 } from '@app/core-runtime';
 import { GatewayPrincipalVerifierConfiguration } from '@app/gateway-principal-verifier/server';
 import { HttpServerRequest } from 'effect/http';
-import { Layer, Crypto, Effect, Option, Redacted, Schema } from 'effect';
+import { Layer, Effect, Option, Redacted, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { NodeCrypto } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import type { OperationalScope } from '@app/core-runtime';
@@ -55,7 +56,7 @@ const referenceBoundary = Layer.mergeAll(
 
 const nativeCrmCommands = Effect.scoped(
   Effect.gen(function* nativeCrmCommands() {
-    const crypto = yield* Crypto.Crypto;
+    const crypto = yield* SecureRandom.SecureRandom;
     const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
     const reactivity = yield* Reactivity.make;
     const client = yield* PgClient.make({ url: Redacted.make(connections.runtime.connectionString) }).pipe(
@@ -67,15 +68,15 @@ const nativeCrmCommands = Effect.scoped(
     const coreExecutor = yield* testCoreDatabase.pipe(Effect.provideService(PgClient.PgClient, client));
     const enrollment = defineDatabaseIdentityEnrollment([]);
     const principal = yield* Schema.decodeEffect(TrustedPrincipalContextSchema)({
-      authBindingId: yield* crypto.randomUUIDv4(),
+      authBindingId: yield* crypto.uuidV4(),
       authContextRef: 'session:crm-command-test',
       authMethod: 'session',
-      legalEntityId: yield* crypto.randomUUIDv4(),
-      principalId: yield* crypto.randomUUIDv4(),
-      tenantId: yield* crypto.randomUUIDv4(),
+      legalEntityId: yield* crypto.uuidV4(),
+      principalId: yield* crypto.uuidV4(),
+      tenantId: yield* crypto.uuidV4(),
     });
     const scope: OperationalScope = { ...principal, correlationId: 'crm-command-test' };
-    const resourceId = yield* crypto.randomUUIDv4();
+    const resourceId = yield* crypto.uuidV4();
     const owner = yield* makeOwnerApplicationCompositionFixture({ ownerRegistration: crmRegistration });
     const compositionRevision = owner.snapshot.composition.revision;
     // The real preparation and Policy run through Core. Bound services replace consumption only:

@@ -8,7 +8,8 @@ import type {
   ExternalIdentityClientPort,
   ReadPrincipalBindingRequest,
 } from '@app/shared-contracts/server/external-identity-client';
-import { Context, Crypto, DateTime, Effect, Layer, Option, Schema } from 'effect';
+import { Context, DateTime, Effect, Layer, Option, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 
 import { CommercePortalAuthAccountLookupService } from '../../../api/portal-auth/provider/account-lookup-service.ts';
 import type { CommercePortalAuthAccountLookup } from '../../../api/portal-auth/provider/account-lookup-service.ts';
@@ -102,11 +103,7 @@ import {
 import type { RetailSelfEnrollmentStepIntent } from '../journeys/retail-self-enrollment-contracts.ts';
 import { decodeOwnerResolution, ownerUnavailable } from './owner-effect-codec.ts';
 import type { OwnerResolutionDraft } from './owner-effect-codec.ts';
-import {
-  providerAccountCreationObservationFor,
-  providerObservationFor,
-  storefrontOriginReader,
-} from './owner-transition-composition.ts';
+import { providerAccountCreationObservationFor, providerObservationFor } from './owner-transition-composition.ts';
 import { commerceEnrollmentCoreIdentityOwnerEffectFor } from './owner-transition-driver.ts';
 import type {
   CommerceEnrollmentCoreIdentityOwnerEffectOptions,
@@ -610,7 +607,7 @@ const originatorFor = (context: CommerceEnrollmentOwnerEffectContext) =>
 const partyEntry = (
   run: Option.Option<CommerceEnrollmentOwnerTransactionRun>,
   accountLookup: CommercePortalAuthAccountLookup,
-  crypto: Crypto.Crypto,
+  crypto: SecureRandom.SecureRandom['Service'],
 ): RegistryEntry =>
   Effect.fn('CommerceEnrollmentOwnerEffectRegistry.party')(function* partyEntryEffect(
     transition: JourneyTransitionSpec,
@@ -692,7 +689,7 @@ const retainResultsEntry = (run: Option.Option<CommerceEnrollmentOwnerTransactio
 
 const customerDirectoryEntry = (
   run: Option.Option<CommerceEnrollmentOwnerTransactionRun>,
-  crypto: Crypto.Crypto,
+  crypto: SecureRandom.SecureRandom['Service'],
   accountLookup: CommercePortalAuthAccountLookup,
 ): RegistryEntry =>
   Effect.fn('CommerceEnrollmentOwnerEffectRegistry.customerDirectory')(
@@ -824,7 +821,7 @@ const ownerReadFor =
 export const retailCustomerProfileCommitResolutionFor = (
   run: Option.Option<CommerceEnrollmentOwnerTransactionRun>,
   input: RetailCustomerProfileOwnerInput,
-  crypto: Crypto.Crypto,
+  crypto: SecureRandom.SecureRandom['Service'],
   resolveCommand: typeof resolveRetailOwnerCommand = resolveRetailOwnerCommand,
 ): RetailCustomerProfileOwnerExecutors['commitResolution'] =>
   Option.isNone(run)
@@ -877,7 +874,7 @@ const bindProfileCommitResolution = (
   run: Option.Option<CommerceEnrollmentOwnerTransactionRun>,
   context: CommerceEnrollmentOwnerEffectContext,
   profileResourceId: string,
-  crypto: Crypto.Crypto,
+  crypto: SecureRandom.SecureRandom['Service'],
   originator: RetailCustomerProfileOwnerInput['originator'],
 ): RetailPortalBindingOwnerExecutors['commitResolution'] =>
   Option.isNone(run)
@@ -927,7 +924,7 @@ const bindProfileCommitResolution = (
 
 const ensureProfileEntry = (
   run: Option.Option<CommerceEnrollmentOwnerTransactionRun>,
-  crypto: Crypto.Crypto,
+  crypto: SecureRandom.SecureRandom['Service'],
 ): RegistryEntry =>
   Effect.fn('CommerceEnrollmentOwnerEffectRegistry.ensureProfile')(function* ensureProfileEntryEffect(
     transition: JourneyTransitionSpec,
@@ -966,7 +963,7 @@ const ensureProfileEntry = (
 
 const bindProfileEntry = (
   run: Option.Option<CommerceEnrollmentOwnerTransactionRun>,
-  crypto: Crypto.Crypto,
+  crypto: SecureRandom.SecureRandom['Service'],
 ): RegistryEntry =>
   Effect.fn('CommerceEnrollmentOwnerEffectRegistry.bindProfile')(function* bindProfileEntryEffect(
     transition: JourneyTransitionSpec,
@@ -1057,14 +1054,14 @@ const bindProfileEntry = (
  * Reconcile-only: the credential-carrying dispatch belongs to the enrollment start route alone, and
  * so does the Existing-account ownership proof — only the start request holds the caller's portal
  * session. Existing-account verification reconciles through the exact-subject provider lookup;
- * account creation additionally reissues verification to the account correlated to the original
- * owner invocation, because its provider commit is not usable evidence of successful delivery.
+ * account creation additionally observes, read-only, whether the account correlated to the
+ * original owner invocation is verified (OD-4): it never sends, and stays unresolved until the
+ * user verifies.
  */
 const portalAccountEntry =
   (
     accountLookup: CommercePortalAuthAccountLookup,
     accountCreationReconciliation: CommercePortalAuthAccountCreationReconciliation,
-    run: Option.Option<CommerceEnrollmentOwnerTransactionRun>,
   ): PortalAccountRegistryEntry =>
   (transition, context) =>
     Effect.succeedSome({
@@ -1075,10 +1072,6 @@ const portalAccountEntry =
               context.attempt,
               accountCreationReconciliation,
               reconciliation.ownerInvocationId,
-              Option.match(run, {
-                onNone: () => Effect.succeedNone,
-                onSome: (owner) => storefrontOriginReader(owner, context.attempt),
-              }),
             )
           : providerObservationFor(context.attempt, accountLookup, reconciliation.ownerInvocationId),
       ).reconcile,
@@ -1572,7 +1565,7 @@ export const CommerceEnrollmentOwnerEffectRegistryLive = Layer.effect(
     const claimReconciliationFactory = yield* counterpartyInvitationClaimReconciliationFactory;
     const accountCreationReconciliation = yield* CommercePortalAuthAccountCreationReconciliationService;
     const client = yield* ExternalIdentityClient;
-    const crypto = yield* Crypto.Crypto;
+    const crypto = yield* SecureRandom.SecureRandom;
     const configuration = yield* CommerceCoreIdentityClientConfig;
     /**
      * Optional on purpose: the two Commerce-owned transitions reconcile by reading the Commerce
@@ -1591,7 +1584,7 @@ export const CommerceEnrollmentOwnerEffectRegistryLive = Layer.effect(
           `commerce-enrollment-continuation:${context.attempt.portalEnrollmentAttemptId}`,
         ),
     };
-    const portalAccount = portalAccountEntry(accountLookup, accountCreationReconciliation, ownerTransactionRun);
+    const portalAccount = portalAccountEntry(accountLookup, accountCreationReconciliation);
     const entries: ReadonlyMap<string, RegistryEntry> = new Map([
       [
         registryKey(COMMERCE_CUSTOMER_CONTEXT_OWNER_MODULE_KEY, RETAIN_RETAIL_RESULTS_TRANSITION),

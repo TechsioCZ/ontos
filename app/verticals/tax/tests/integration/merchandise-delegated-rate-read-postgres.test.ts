@@ -33,7 +33,6 @@ import {
   Config,
   ConfigProvider,
   Context,
-  Crypto,
   DateTime,
   Duration,
   Effect,
@@ -43,6 +42,7 @@ import {
   Redacted,
   Schema,
 } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
 import { expect, it } from 'effect-rstest';
 import { FetchHttpClient } from 'effect/http';
@@ -77,7 +77,7 @@ const AUTHORITY_LOCK = "hashtextextended('ontos.application-composition-authorit
 const FIXTURE_LOCK = "hashtextextended('ontos.search-test-authority', 0)";
 
 const digest = (document: string) => bytesToHex(sha256(utf8ToBytes(document)));
-const uuid = Crypto.Crypto.use((crypto) => crypto.randomUUIDv4());
+const uuid = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
 
 /** Tax's real registration plus the two calling apps the Shell knows, all in one validated release. */
 const compositionSnapshot = Effect.gen(function* compositionSnapshot() {

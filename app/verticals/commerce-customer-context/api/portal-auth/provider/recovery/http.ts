@@ -2,7 +2,6 @@ import { HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
 import { Duration, Effect, Redacted, Schema } from 'effect';
 import type { HttpServerRequest } from 'effect/http';
 
-import { authenticateOperationPrincipal } from '../../../auth/action-principal.ts';
 import { hashSubjectKey, noStoreHeaders, requireTrustedOrigin, resolveClientKey } from '../../http-transport.ts';
 import { commerceCustomerContextApi } from '../../../../shared/api.ts';
 import type { CommercePortalAuthPasswordResetPendingResultSchema } from '../../../../shared/portal-auth/recovery-api.ts';
@@ -11,13 +10,12 @@ import { COMMERCE_PORTAL_AUTH_POLICY } from '../config.ts';
 import { CommercePortalAuthConfig } from '../config-service.ts';
 import type { CommercePortalAuthConfigValue } from '../config.ts';
 import type {
-  CommercePortalAuthEmailVerificationRequestBoundary,
   CommercePortalAuthPasswordResetBoundary,
   CommercePortalAuthPasswordResetRequestBoundary,
+  CommercePortalAuthVerificationResendRequestBoundary,
 } from './contracts.ts';
 import { CommercePortalAuthRecoveryInvalidRequest } from './invalid-request.ts';
 import {
-  commercePortalAuthRecoveryAuthenticationProblem,
   commercePortalAuthRecoveryInvalidCallbackProblem,
   commercePortalAuthRecoveryInvalidProblem,
   commercePortalAuthRecoveryRateLimitedProblem,
@@ -31,6 +29,7 @@ import type { CommercePortalAuthRecoveryRateLimitRule } from '../../rate-limit-s
 import { CommercePortalAuthRecoveryRejected } from './rejected.ts';
 import { CommercePortalAuthRecoveryService } from './service.ts';
 import type { CommercePortalAuthRecoveryFailure } from './service.ts';
+import { CommercePortalAuthVerificationResendService } from './verification-resend.ts';
 import { CommercePortalAuthRecoveryUnavailable } from './unavailable.ts';
 
 type CommercePortalAuthPasswordResetPendingResult = typeof CommercePortalAuthPasswordResetPendingResultSchema.Type;
@@ -48,6 +47,13 @@ interface CommercePortalAuthRecoveryRouteRateLimit extends CommercePortalAuthRec
 const requestPasswordResetRateLimit: CommercePortalAuthRecoveryRouteRateLimit = {
   max: COMMERCE_PORTAL_AUTH_POLICY.rateLimit.recovery.max,
   route: '/request-password-reset',
+  windowSeconds: COMMERCE_PORTAL_AUTH_POLICY.rateLimit.recovery.windowSeconds,
+};
+
+/** The realm's `/send-verification-email` custom rule (`../auth.ts`). */
+const sendVerificationEmailRateLimit: CommercePortalAuthRecoveryRouteRateLimit = {
+  max: COMMERCE_PORTAL_AUTH_POLICY.rateLimit.recovery.max,
+  route: '/send-verification-email',
   windowSeconds: COMMERCE_PORTAL_AUTH_POLICY.rateLimit.recovery.windowSeconds,
 };
 
@@ -183,49 +189,33 @@ const requestPasswordReset = Effect.fn('CommercePortalAuthRecoveryHttp.requestPa
 );
 
 /**
- * Public address-only resend is anonymous with respect to the customer realm, but its transport
- * caller is authenticated by the gateway. Independent durable counters cap one address across
- * callers and one verified caller across addresses; spoofable forwarded headers are never authority.
+ * The user's own request for a new verification e-mail (#1616). Ordered and keyed like the reset request: origin first,
+ * then the budget of the named address, spent alike whether or not an account has it. The admitted origin names the
+ * storefront the mailed link returns to.
  */
 const requestEmailVerification = Effect.fn('CommercePortalAuthRecoveryHttp.requestEmailVerification')(
   function* requestEmailVerificationEffect(
-    payload: CommercePortalAuthEmailVerificationRequestBoundary,
+    payload: CommercePortalAuthVerificationResendRequestBoundary,
     request: HttpServerRequest.HttpServerRequest,
   ) {
     yield* noStoreHeaders;
     yield* requireTrustedOrigin(request.headers, untrustedOrigin);
-    const principal = yield* authenticateOperationPrincipal(Redacted.make(request.headers['authorization']), {
-      authentication: () => commercePortalAuthRecoveryAuthenticationProblem,
-      unavailable: () => commercePortalAuthRecoveryUnavailableProblem,
-    });
-    const configuration = yield* CommercePortalAuthConfig;
-    const budget = yield* CommercePortalAuthRecoveryRateLimitService;
-    const caller = hashSubjectKey(`${principal.tenantId}|${principal.principalId}`, configuration.secret);
-    const address = hashSubjectKey(payload.email.trim().toLowerCase(), configuration.secret);
-    yield* Effect.forEach(
-      [
-        [`verification-resend|caller|${caller}`, COMMERCE_PORTAL_AUTH_POLICY.rateLimit.verificationCaller],
-        [`verification-resend|address|${address}`, COMMERCE_PORTAL_AUTH_POLICY.rateLimit.recovery],
-      ] as const,
-      ([key, rule]) =>
-        budget.consume(key, rule).pipe(
-          Effect.catchTag('CommercePortalAuthRecoveryProviderFailure', (failure) =>
-            Effect.annotateLogs(Effect.logError('Commerce verification resend budget unavailable', failure), {
-              operation: failure.operation,
-            }).pipe(Effect.andThen(Effect.fail(commercePortalAuthRecoveryUnavailableProblem))),
-          ),
-          Effect.flatMap((allowed) =>
-            allowed ? Effect.void : Effect.fail(commercePortalAuthRecoveryRateLimitedProblem),
-          ),
-        ),
-      { concurrency: 1, discard: true },
-    );
-    const recovery = yield* CommercePortalAuthRecoveryService;
+    yield* consumeRecoveryBudget(sendVerificationEmailRateLimit, request, payload.email.trim().toLowerCase());
     // Admitted by requireTrustedOrigin above: the requesting storefront, where the mailed link returns.
     const storefrontOrigin = yield* Schema.decodeUnknownEffect(Schema.URLFromString)(request.headers['origin']).pipe(
       Effect.catchTag('SchemaError', () => Effect.fail(untrustedOrigin())),
     );
-    return yield* recovery.requestEmailVerification(payload, storefrontOrigin).pipe(Effect.mapError(recoveryProblem));
+    const resend = yield* CommercePortalAuthVerificationResendService;
+    yield* resend
+      .request(payload, storefrontOrigin)
+      .pipe(
+        Effect.mapError((failure) =>
+          Schema.is(CommercePortalAuthRecoveryInvalidRequest)(failure)
+            ? commercePortalAuthRecoveryInvalidProblem
+            : commercePortalAuthRecoveryUnavailableProblem,
+        ),
+      );
+    return { outcome: 'EMAIL_VERIFICATION_REQUESTED' as const };
   },
 );
 
@@ -290,8 +280,8 @@ export const portalAuthRecoveryApiLive = HttpApiBuilder.group(
   'portalAuthRecovery',
   (handlers) =>
     handlers
-      .handle('requestEmailVerification', ({ payload, request }) => requestEmailVerification(payload, request))
       .handle('requestPasswordReset', ({ payload, request }) => requestPasswordReset(payload, request))
+      .handle('requestEmailVerification', ({ payload, request }) => requestEmailVerification(payload, request))
       .handle('resetPassword', ({ payload, request }) => resetPassword(payload, request))
       .handle('resetPasswordCallback', ({ query }) => resetPasswordCallback(query.callbackURL))
       .handle('verifyEmail', ({ query, request }) => verifyEmail(query.token, request)),

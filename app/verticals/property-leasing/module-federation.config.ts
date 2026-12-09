@@ -4,7 +4,7 @@ import runtimeVersionMetadata from '@modern-js/runtime/package.json' with { type
 import pluginTanstackVersionMetadata from '@modern-js/plugin-tanstack/package.json' with { type: 'json' };
 import pluginI18nVersionMetadata from '@modern-js/plugin-i18n/package.json' with { type: 'json' };
 
-import { resolveEffectTsgoCompiler } from '@modern-js/app-tools-extensions/config';
+import { resolveEffectTsrsCompiler } from '@modern-js/app-tools-extensions/config';
 import { createModuleFederationConfig } from '@module-federation/modern-js-v3';
 
 import { resolveUiKitShare, uiKitSharedConfig } from '../../module-federation.shared.ts';
@@ -16,7 +16,7 @@ const runtimeVersion = runtimeVersionMetadata.version;
 const reactVersion = reactVersionMetadata.version;
 const reactDomVersion = reactDomVersionMetadata.version;
 
-const tsgoCompilerInstance = resolveEffectTsgoCompiler({ from: import.meta.url });
+const tsrsCompilerInstance = resolveEffectTsrsCompiler({ from: import.meta.url });
 
 const uiKitShared = uiKitSharedConfig({ role: 'remote', uiKit: resolveUiKitShare(import.meta.url) });
 
@@ -27,7 +27,7 @@ const moduleFederationConfig: Parameters<typeof createModuleFederationConfig>[0]
   dts: {
     displayErrorInTerminal: true,
     generateTypes: {
-      compilerInstance: tsgoCompilerInstance,
+      compilerInstance: tsrsCompilerInstance,
     },
     tsConfigPath: './tsconfig.mf-types.json',
   },

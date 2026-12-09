@@ -1,3 +1,4 @@
+import { AvailabilityDecisionReasonSchema } from '@app/availability-contracts/current-availability-values';
 import { InventoryBackendConfigurationSchema } from '@app/inventory/backend-configuration';
 import { StockPositionRefSchema } from '@app/inventory/resources/stock-position';
 import { OwnerVerifiableSetCompletenessEvidenceSchema } from '@app/shared-contracts';
@@ -11,7 +12,7 @@ import { AvailabilitySubjectSchema, AvailabilityUseBoundarySchema } from './avai
 
 const reference = Schema.String.check(Schema.isMinLength(1), Schema.isTrimmed());
 const reusableQuantity = Schema.Struct({
-  amount: Schema.String.check(Schema.isPattern(/^(?:0|[1-9][0-9]*)(?:\.[0-9]+)?$/u)),
+  amount: Schema.String.check(Schema.isPattern(/^(?:0|[1-9]\d*)(?:\.\d+)?$/u)),
   unitRef: AvailabilitySubjectSchema.fields.quantity.fields.unitRef,
 });
 
@@ -61,33 +62,6 @@ export const AvailabilityEvaluationInputSchema = Schema.Struct({
 });
 export type AvailabilityEvaluationInput = typeof AvailabilityEvaluationInputSchema.Type;
 
-export const AvailabilityDecisionReasonSchema = Schema.Literals([
-  'WHOLE_REQUEST_SUPPORTED',
-  'INSUFFICIENT_REUSABLE_QUANTITY',
-  'INDEPENDENT_SUPPORT_INSUFFICIENT',
-  'CURRENT_ZERO',
-  'COMPLETE_EMPTY_SET',
-  'OWNER_QUALIFICATION_MISMATCH',
-  'SET_COMPLETENESS_UNPROVEN',
-  'SET_SCOPE_MISMATCH',
-  'STALE',
-  'INDETERMINATE',
-  'UNKNOWN',
-  'MISSING',
-  'CONFLICT',
-  'SOURCE_UNAVAILABLE',
-  'SOURCE_COVERAGE_UNCERTAIN',
-  'UNRESOLVED_RESERVATION_EFFECT',
-  'REUSABLE_QUANTITY_UNPROVEN',
-  'POSITION_USABILITY_UNCERTAIN',
-  'DUPLICATE_POSITION',
-  'POSITION_SCOPE_MISMATCH',
-  'OWNER_EVIDENCE_INVALID',
-  'SELECTED_AUTHORITY_MISMATCH',
-  'SELECTED_AUTHORITY_UNPROVEN',
-  'POLICY_DENIED',
-  'POLICY_INDETERMINATE',
-]);
 export type AvailabilityDecisionReason = typeof AvailabilityDecisionReasonSchema.Type;
 
 export const AvailabilityEvaluatedDecisionSchema = Schema.Struct({

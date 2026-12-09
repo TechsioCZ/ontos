@@ -1,3 +1,4 @@
+import { CommunicationRecipientPrivacySchema } from '@app/communications-contracts/communication-request';
 import { DateTime, Effect, Exit, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -16,7 +17,12 @@ import {
   FIXTURE_APPROVER_ROLE,
 } from '../unit/support/catalog-fixtures.ts';
 import { binding, unavailable, unusable, usable } from '../unit/support/recipient-fixtures.ts';
-import { privacyIndeterminate, privacyNotAllowed } from '../unit/support/privacy-fixtures.ts';
+import {
+  privacyAllowed,
+  privacyIndeterminate,
+  privacyNotAllowed,
+  privacyUnavailable,
+} from '../unit/support/privacy-fixtures.ts';
 import { communicationRequest, originalRecipient } from '../support/intake-fixtures.ts';
 import { intakeRunnerOver } from '../support/intake-runner.ts';
 import { baseIdentity, seedLanguages } from '../support/language-fixtures.ts';
@@ -215,6 +221,84 @@ describe('Communication Request intake: one stored decision per source identity 
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 
+  it.live(
+    '[#1679] the same identity with other material content is a conflict: no new intent, no work, the first stored request stands',
+    () =>
+      Effect.gen(function* changedContent() {
+        const t = yield* setup();
+        const aboutInput = (resourceId: string) => ({
+          bindings: [originalRecipient('customer-1')],
+          safeReferences: [{ key: 'order', resourceId }],
+          tenantId: t.tenantId,
+        });
+        const about = (resourceId: string) => communicationRequest(aboutInput(resourceId));
+        const expiring = communicationRequest({
+          ...aboutInput('order-1'),
+          validUntil: DateTime.makeUnsafe(Date.UTC(2099, 0, 1)),
+        });
+        const first = decided(yield* t.runner.submit(t.tenantId, about('order-1')));
+        const stored = yield* t.read((tx) => tx.select().from(communicationRequests));
+        const intents = yield* t.read((tx) => tx.select().from(messageIntents));
+
+        // the content the message would be written about, and the source's own expiry of it
+        for (const other of [about('order-2'), expiring]) {
+          const run = yield* t.runner.submit(t.tenantId, other);
+          expect(run.result).toMatchObject({ originalDecisionId: first.decisionId, outcome: 'CONFLICT' });
+          expect(run.outbox).toEqual([]);
+        }
+        expect(yield* t.read((tx) => tx.select().from(communicationRequests))).toEqual(stored);
+        expect(yield* t.read((tx) => tx.select().from(messageIntents))).toEqual(intents);
+        expect(yield* t.read((tx) => tx.select().from(communicationRequestConflicts))).toHaveLength(2);
+        expect(yield* t.read((tx) => tx.select().from(deliveryAttempts))).toEqual([]);
+        expect(decided(yield* t.runner.submit(t.tenantId, about('order-1')))).toEqual({ ...first, replayed: true });
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live(
+    '[#1752] a redelivery that learned a newer intended-use version replays the first decision; other references conflict',
+    () =>
+      Effect.gen(function* privacyReferences() {
+        const t = yield* setup();
+        const base = requestFor(t.tenantId);
+        const [recipient] = base.originalRecipients;
+        const published = (ref: string, version: string, bindingRef = '30000000-0000-4000-8000-0000000000b1') => ({
+          ...base,
+          originalRecipients: [
+            {
+              ...recipient,
+              privacy: Schema.decodeSync(CommunicationRecipientPrivacySchema)({
+                intendedUse: { ref, version },
+                subject: { bindingRef, kind: 'PRIVACY_BINDING' },
+              }),
+            },
+          ] as const,
+        });
+        const first = decided(yield* t.runner.submit(t.tenantId, published('fictional-use', 'fictional-r1')));
+        const stored = yield* t.read((tx) => tx.select().from(communicationRequests));
+        const intents = yield* t.read((tx) => tx.select().from(messageIntents));
+
+        // the answer was lost and Privacy's configuration moved on: the same request, and the first committed one stands
+        const newer = yield* t.runner.submit(t.tenantId, published('fictional-use', 'fictional-r2'));
+        expect(decided(newer)).toEqual({ ...first, replayed: true });
+        expect(newer.outbox).toEqual([]);
+
+        // another intended use, another subject binding or no references at all is another meaning, never applied
+        for (const other of [
+          published('fictional-use:other', 'fictional-r1'),
+          published('fictional-use', 'fictional-r1', '30000000-0000-4000-8000-0000000000b2'),
+          base,
+        ]) {
+          const run = yield* t.runner.submit(t.tenantId, other);
+          expect(run.result).toMatchObject({ originalDecisionId: first.decisionId, outcome: 'CONFLICT' });
+          expect(run.outbox).toEqual([]);
+        }
+        expect(yield* t.read((tx) => tx.select().from(communicationRequests))).toEqual(stored);
+        expect(yield* t.read((tx) => tx.select().from(messageIntents))).toEqual(intents);
+        expect(JSON.stringify(stored)).toContain('fictional-r1');
+        expect(JSON.stringify(stored)).not.toContain('fictional-r2');
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
   it.live('[AC-04 S07] a later legitimate occurrence on the same order is a new request, not a duplicate', () =>
     Effect.gen(function* laterOccurrence() {
       const t = yield* setup();
@@ -241,6 +325,25 @@ describe('Communication Request intake: one stored decision per source identity 
       );
       expect(revised.replayed).toBe(false);
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live(
+    '[D22 G1] a Privacy question that fails decides NOTHING (retryable, nothing stored); once Privacy answers, the same request is decided normally',
+    () =>
+      Effect.gen(function* failedPrivacy() {
+        const t = yield* setup();
+        for (const reason of ['OWNER_UNAVAILABLE', 'AUTHORIZATION_DENIED'] as const) {
+          t.privacy.answers.set('customer-1', privacyUnavailable(reason));
+          const failure = yield* Effect.flip(t.runner.submit(t.tenantId, requestFor(t.tenantId)));
+          expect(failure).toMatchObject({ code: 'communication_decision_unavailable' });
+          expect(yield* t.read((tx) => tx.select().from(communicationRequests))).toEqual([]);
+          expect(yield* t.read((tx) => tx.select().from(messageIntents))).toEqual([]);
+        }
+        t.privacy.answers.set('customer-1', privacyAllowed);
+        const recovered = decided(yield* t.runner.submit(t.tenantId, requestFor(t.tenantId)));
+        expect(recovered.replayed).toBe(false);
+        expect(recovered.decision).toMatchObject({ intents: [{ status: 'PENDING_HANDOFF' }], kind: 'MESSAGE_INTENTS' });
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 
   it.live(

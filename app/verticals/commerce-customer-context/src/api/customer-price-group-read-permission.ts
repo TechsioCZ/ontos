@@ -4,6 +4,7 @@ import type {
   PriceGroupAuthorizationSubject,
 } from '../../shared/domain/price-group-contracts.ts';
 import { counterpartyOwnerFacts, retailOwnerFacts } from '../actions/owner-access-facts.ts';
+import type { TrustedStorefrontScope } from './read-owner-facts.ts';
 
 export interface CustomerPriceGroupReadPermissionInput {
   readonly authorizationSubject: PriceGroupAuthorizationSubject;
@@ -17,7 +18,10 @@ export interface CustomerPriceGroupReadPermissionInput {
  * Retail profile's resolution is also admitted for the storefront workload of the profile's own selling company (see
  * `authorizeStorefrontRetailPriceGroup` in the owner overlay).
  */
-export const customerPriceGroupOwnerFacts = (input: CustomerPriceGroupReadPermissionInput): OwnerAccessFacts =>
+export const customerPriceGroupOwnerFacts = (
+  input: CustomerPriceGroupReadPermissionInput,
+  scope: TrustedStorefrontScope,
+): OwnerAccessFacts =>
   input.authorizationSubject.kind === 'RETAIL'
     ? retailOwnerFacts(input.profile.resourceId, 'retail.profile.read')
-    : counterpartyOwnerFacts(input.authorizationSubject.counterpartyRef.resourceId);
+    : counterpartyOwnerFacts(input.authorizationSubject.counterpartyRef.resourceId, scope.trustedStorefrontId);

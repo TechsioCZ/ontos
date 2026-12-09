@@ -50,6 +50,7 @@ export {
   SymmyCustomerGroupRowsSchema,
   SymmyGroupCustomerRowsSchema,
   symmyGroupMembershipOccurrenceSeed,
+  symmyGroupMembershipRecordSeed,
 } from './domain/symmy-customer-group-batch.ts';
 export type {
   SymmyCustomerGroupDefinitionFacts,

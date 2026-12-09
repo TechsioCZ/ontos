@@ -189,7 +189,7 @@ it('proves the real Pricing phased lifecycle and empty service factory without i
       '  () => Effect.succeed({}),\n);',
       "  () => Effect.succeed({}),\n  () => ({kind: 'module', moduleId: MODULE_KEY}),\n);",
     ],
-  ]) {
+  ] satisfies [string, string][]) {
     const invalid = read.replace(before, after);
     expect(invalid).not.toBe(read);
     expect(acceptsPricingRead(new Map([...sources, [pricingRead, invalid]]))).toBe(false);

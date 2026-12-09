@@ -37,7 +37,7 @@ import { browserAtomRuntime, browserRuntime } from '../../../runtime/browser-eff
 import { smsSegments, templatesFor } from './notice-templates.ts';
 import type { NoticeChannel, NoticeContext } from './notice-templates.ts';
 
-const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/u;
+const emailPattern = /^[^\s@]+@[^\s@][^\s@.]*\.[^\s@]+$/u;
 const phonePattern = /^\+?[0-9 ]{9,20}$/u;
 
 const noticeRecipientError = (recipient: string, channel: NoticeChannel): string | undefined => {
@@ -123,7 +123,7 @@ export const NoticeEditor = ({
   readonly context: NoticeContext;
   readonly defaultEmail: string;
   readonly defaultPhone: string;
-  readonly newId: Effect.Effect<string, PlatformError.PlatformError>;
+  readonly newId: Effect.Effect<string>;
   /** Sends the command that stores the notice, once. */
   readonly onSave: AdditionSave;
 }) => {

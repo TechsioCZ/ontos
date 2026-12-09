@@ -22,7 +22,7 @@ export type E2eOAuthProviderRuntime = Effect.Success<
 
 /** SDK state adapter. The owning Effect flow drives consent after the SDK reports REDIRECT. */
 export class E2eOAuthProvider implements OAuthClientProvider {
-  readonly clientMetadataUrl: string | undefined;
+  readonly clientMetadataUrl?: string;
   readonly codeVerifier: OAuthClientProvider['codeVerifier'];
   readonly #options: E2eOAuthProviderOptions;
   #clientInformation: StoredOAuthClientInformation | undefined = undefined;
@@ -33,7 +33,9 @@ export class E2eOAuthProvider implements OAuthClientProvider {
 
   constructor(options: E2eOAuthProviderOptions, runtime: E2eOAuthProviderRuntime) {
     this.#options = options;
-    this.clientMetadataUrl = options.clientMetadataUrl;
+    if (options.clientMetadataUrl !== undefined) {
+      this.clientMetadataUrl = options.clientMetadataUrl;
+    }
     const verifier = Effect.gen({ self: this }, function* readCodeVerifier() {
       if (this.#codeVerifier === undefined) {
         return yield* new Cause.NoSuchElementError('Chybí code verifier.');

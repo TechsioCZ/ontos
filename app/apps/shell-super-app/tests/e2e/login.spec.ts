@@ -131,7 +131,7 @@ const reportBrowserError = (event: ConsoleMessage | Error) => {
   }
 };
 
-const test = base.extend<Record<never, never>, { authentication: AuthenticationFixture }>({
+const test = base.extend<object, { authentication: AuthenticationFixture }>({
   authentication: [
     async ({ browserName: _browserName }, use) => {
       await Effect.runPromise(
@@ -409,21 +409,24 @@ const installContactsRenderInitializationFault = (page: Page) =>
     const restore = () => {
       Object.defineProperty(Element.prototype, 'setAttribute', setAttributeDescriptor);
     };
-    Element.prototype.setAttribute = function setAttribute(this: Element, name: string, value: string): void {
-      originalSetAttribute.call(this, name, value);
-      if (
-        !fired &&
-        !this.isConnected &&
-        this.localName === 'section' &&
-        name === 'aria-labelledby' &&
-        value === 'contacts-heading'
-      ) {
-        fired = true;
-        restore();
-        document.documentElement.dataset['e2eContactsRenderInitializationFault'] = 'fired';
-        throw new Error(marker);
-      }
-    };
+    Object.defineProperty(Element.prototype, 'setAttribute', {
+      ...setAttributeDescriptor,
+      value(this: Element, name: string, value: string): void {
+        originalSetAttribute.call(this, name, value);
+        if (
+          !fired &&
+          !this.isConnected &&
+          this.localName === 'section' &&
+          name === 'aria-labelledby' &&
+          value === 'contacts-heading'
+        ) {
+          fired = true;
+          restore();
+          document.documentElement.dataset['e2eContactsRenderInitializationFault'] = 'fired';
+          throw new Error(marker);
+        }
+      },
+    });
     return restore;
   }, contactsRenderInitializationFault);
 
@@ -798,6 +801,7 @@ test('persists an English session, logs out, clears the cookie, and stays anonym
         expect(page.getByRole('button', { name: 'E2E user' })).toBeVisible(),
         expect(page.getByRole('link', { name: 'Home' })).toHaveCount(1),
       ]);
+      return true;
     })
     .then(async () => await page.reload())
     .then(async () => await waitForInteractiveAccountMenu(page))
@@ -823,6 +827,7 @@ test('persists an English session, logs out, clears the cookie, and stays anonym
       await page.goto('/en/');
       await expect(page).toHaveURL(/\/en\/login(?:\?.*)?$/u);
       await expect(page.getByRole('button', { name: 'E2E user' })).toHaveCount(0);
+      return true;
     }));
 
 test('ends the Home another tab of the same browser shows when the account signs out', async ({
@@ -975,11 +980,13 @@ test('keeps keyboard logout operable after a Czech failure and succeeds on retry
     .then(async () => {
       await waitForInteractiveAccountMenu(page);
       await page.getByRole('button', { name: 'E2E user' }).focus();
+      return true;
     })
     .then(async () => {
       await page.keyboard.press('Enter');
       // Profile precedes Logout. End selects the last menu item without a pointer.
       await page.getByRole('menu').press('End');
+      return true;
     })
     .then(
       async () =>
@@ -997,6 +1004,7 @@ test('keeps keyboard logout operable after a Czech failure and succeeds on retry
     .then(async () => {
       await page.keyboard.press('Enter');
       await page.getByRole('menu').press('End');
+      return true;
     })
     .then(
       async () =>

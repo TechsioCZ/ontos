@@ -34,7 +34,7 @@ const OrderNumberCell = ({ row: { original: order } }: OrderCellProps) => (
 
 const OrderDateCell = ({ row: { original: order } }: OrderCellProps) => {
   const locale = useMarket()?.formatLocale ?? "cs-CZ";
-  return new Date(order.createdAt).toLocaleDateString(locale);
+  return new Date(order.createdAt).toLocaleDateString(locale, { timeZone: "Europe/Prague" });
 };
 
 const OrderItemsCell = ({ row: { original: order } }: OrderCellProps) => (
@@ -110,7 +110,8 @@ export const AccountOrders = ({
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("all");
   const [month, setMonth] = useState("all");
-  const formatDate = (order: CustomerOrder) => new Date(order.createdAt).toLocaleDateString(locale);
+  const formatDate = (order: CustomerOrder) =>
+    new Date(order.createdAt).toLocaleDateString(locale, { timeZone: "Europe/Prague" });
   const months = orderMonths(orders, locale);
   const columns = orderColumns(text);
   const visible = orders.filter(

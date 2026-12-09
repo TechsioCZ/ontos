@@ -11,6 +11,7 @@ import {
   symmyIntegrationRelations,
   symmyJobEffects,
   symmyJobRoutes,
+  symmyMembershipSourceOrders,
   symmyRouteEnrollmentRecords,
   symmySyncAdmissionAttempts,
   symmyJobPrivacyExecutions,
@@ -18,7 +19,11 @@ import {
   symmyJobRetentionTombstones,
   symmySyncAdmissions,
 } from '../src/db/schema.ts';
-import { ROUTE_ENROLLMENT_RECORD_CHECKS, normalizeConstraintDefinition } from './route-enrollment-record-checks.mts';
+import {
+  MEMBERSHIP_RESERVATION_WHEN,
+  ROUTE_ENROLLMENT_RECORD_CHECKS,
+  normalizeConstraintDefinition,
+} from './route-enrollment-record-checks.mts';
 
 class SymmySchemaVerificationError extends Schema.TaggedError<SymmySchemaVerificationError>()(
   'SymmySchemaVerificationError',
@@ -55,7 +60,12 @@ const expectedSymmyTableFacts = (name: string): SymmyTableFacts => ({
     'sync_admission_attempts',
   ].includes(name),
   name,
-  read_allowed: !['job_notifications', 'privacy_measure_executions', 'route_enrollment_records'].includes(name),
+  read_allowed: ![
+    'job_notifications',
+    'membership_source_orders',
+    'privacy_measure_executions',
+    'route_enrollment_records',
+  ].includes(name),
   // UPDATE, DELETE, TRUNCATE, REFERENCES or TRIGGER; the runtime role only updates these tables, under tenant RLS.
   unsafe_mutation: ['executor_workload_grants', 'job_routes', 'route_price_read_sources'].includes(name),
 });
@@ -65,7 +75,7 @@ export const symmyTableInventoryMismatches = (tables: readonly SymmyTableFacts[]
   const declared = new Set<string>(SYMMY_INTEGRATION_TABLES);
   const migrated = new Set(tables.map(({ name }) => name));
   return [
-    ...SYMMY_INTEGRATION_TABLES.filter((name) => !migrated.has(name)).map((name) => `table ${name}: absent`),
+    ...SYMMY_INTEGRATION_TABLES.flatMap((name) => (migrated.has(name) ? [] : [`table ${name}: absent`])),
     ...tables.flatMap((actual) => {
       if (!declared.has(actual.name)) {
         return [`table ${actual.name}: not declared in SYMMY_INTEGRATION_TABLES`];
@@ -127,7 +137,7 @@ const verifyRouteEnrollmentRecords = Effect.fn('SymmySchema.verifyRouteEnrollmen
         where p.oid = to_regprocedure('symmy_integration.publish_route_execution_gate()')) as route_gate_definer
   `;
   if (
-    !records?.primary_key ||
+    records?.primary_key !== true ||
     !records.route_index ||
     !records.change_token_sequence ||
     !records.change_token_sequence_private ||
@@ -181,6 +191,8 @@ export const symmyExecutionRoutineMismatches = (routines: readonly SymmyExecutio
     'erase_symmy_effect_payload',
     'erase_symmy_plan_payload',
     'guard_route_enrollment_record',
+    'guard_symmy_membership_route',
+    'lock_membership_pin_authority',
     'lock_symmy_enrollment_snapshot',
     'lock_symmy_privacy_execution',
     'mark_symmy_job_effect_blocked',
@@ -196,14 +208,22 @@ export const symmyExecutionRoutineMismatches = (routines: readonly SymmyExecutio
     'read_symmy_job_notification_wake',
     'read_symmy_privacy_execution',
     'read_symmy_sync_lifecycle',
+    'record_symmy_membership_orders',
     'record_symmy_owner_executor',
     'record_symmy_owner_invocation',
     'record_symmy_owner_receipt',
     'record_symmy_owner_request',
     'record_symmy_privacy_execution',
     'record_symmy_resolved_effect',
+    'require_membership_order_binding',
+    'require_membership_order_reservation',
+    'reserve_symmy_membership_order',
+    'restrict_membership_pin_retirement',
+    'settle_fenced_membership_orders',
     'settle_symmy_job_effect',
     'settle_symmy_job_notification',
+    'symmy_membership_ledger_namespace',
+    'symmy_membership_lineage',
     'symmy_original_route_active',
     'symmy_source_selector_code',
   ];
@@ -213,8 +233,16 @@ export const symmyExecutionRoutineMismatches = (routines: readonly SymmyExecutio
     'erase_symmy_effect_payload',
     'erase_symmy_plan_payload',
     'guard_route_enrollment_record',
+    'guard_symmy_membership_route',
+    'lock_membership_pin_authority',
     'materialize_demo_group_membership_route',
     'publish_route_execution_gate',
+    'require_membership_order_binding',
+    'require_membership_order_reservation',
+    'restrict_membership_pin_retirement',
+    'settle_fenced_membership_orders',
+    'symmy_membership_ledger_namespace',
+    'symmy_membership_lineage',
     'symmy_original_route_active',
   ]);
   const invokerRoutines = new Set([
@@ -222,6 +250,9 @@ export const symmyExecutionRoutineMismatches = (routines: readonly SymmyExecutio
     'erase_symmy_plan_payload',
     'guard_route_enrollment_record',
     'pin_symmy_fixture_plan',
+    'settle_fenced_membership_orders',
+    'symmy_membership_ledger_namespace',
+    'symmy_membership_lineage',
     'symmy_original_route_active',
     'symmy_source_selector_code',
   ]);
@@ -274,7 +305,7 @@ const verifyDemoMembershipTrigger = Effect.fn('SymmySchema.verifyDemoMembershipT
          and not has_function_privilege('ontos_runtime', routine.oid, 'EXECUTE')
     ) as demo_membership_trigger_safe
   `;
-  if (!hook?.demo_membership_trigger_safe) {
+  if (hook?.demo_membership_trigger_safe !== true) {
     yield* new SymmySchemaVerificationError({
       reason: 'Symmy Commerce demo membership trigger is absent or unsafe',
     });
@@ -296,6 +327,7 @@ const verification = Effect.gen(function* verifySymmySchema() {
   yield* database.select().from(symmySyncAdmissionAttempts).limit(0);
   yield* database.select().from(symmyJobPrivacyExecutions).limit(0);
   yield* database.select().from(symmyRouteEnrollmentRecords).limit(0);
+  yield* database.select().from(symmyMembershipSourceOrders).limit(0);
   // The catalog is used only by this operator-side verifier.
   const tables = yield* client<SymmyTableFacts>`
     select c.relname as name, c.relrowsecurity as enabled, c.relforcerowsecurity as forced,
@@ -356,7 +388,7 @@ const verification = Effect.gen(function* verifySymmySchema() {
       has_schema_privilege('ontos_runtime', 'symmy_integration', 'USAGE') as schema_usage
   `;
   if (
-    !runtime?.journal_exists ||
+    runtime?.journal_exists !== true ||
     !runtime.route_gate_trigger_enabled ||
     !runtime.route_change_token_trigger_enabled ||
     !runtime.record_guard_trigger_enabled ||
@@ -370,6 +402,33 @@ const verification = Effect.gen(function* verifySymmySchema() {
     });
   }
   yield* verifyDemoMembershipTrigger(client);
+  // The reservation, scoped dispatch pin and its non-removable authorities must all be enforced.
+  const [membershipLedger] = yield* client<{ enabled: boolean }>`
+    select (select count(*) from pg_catalog.pg_trigger t where t.tgenabled = 'O' and (
+        (t.tgrelid = 'symmy_integration.job_effects'::regclass
+          and t.tgname = 'symmy_membership_reservation_at_commit' and t.tgdeferrable and t.tginitdeferred
+          and t.tgtype = 21 -- row-level AFTER INSERT and UPDATE
+          and (select array_agg(a.attname order by a.attname) from unnest(t.tgattr) k(attnum)
+            join pg_catalog.pg_attribute a on a.attrelid = t.tgrelid and a.attnum = k.attnum) = array['effect']::name[]
+          and strpos(pg_catalog.pg_get_triggerdef(t.oid), ${MEMBERSHIP_RESERVATION_WHEN}) > 0
+          and t.tgfoid = to_regprocedure('symmy_integration.require_membership_order_reservation()'))
+        or (t.tgrelid = 'symmy_integration.membership_source_orders'::regclass
+          and t.tgname = 'symmy_membership_order_bound_at_commit' and t.tgdeferrable and t.tginitdeferred
+          and t.tgtype = 5 and t.tgqual is null -- unconditional row-level AFTER INSERT
+          and t.tgfoid = to_regprocedure('symmy_integration.require_membership_order_binding()'))
+        or (t.tgrelid = 'symmy_integration.job_routes'::regclass
+          and t.tgname = 'symmy_job_routes_membership_contract'
+          and t.tgqual is null and cardinality(t.tgattr::smallint[])=0 and t.tgtype = 23 -- row-level BEFORE INSERT and UPDATE
+          and t.tgfoid = to_regprocedure('symmy_integration.guard_symmy_membership_route()'))
+        or (t.tgtype=19 and t.tgrelid='symmy_integration.job_effects'::regclass and t.tgname='membership_pin_authority'
+          and t.tgfoid=to_regprocedure('symmy_integration.lock_membership_pin_authority()'))
+        or (t.tgtype=17 and t.tgfoid=to_regprocedure('symmy_integration.restrict_membership_pin_retirement()')
+          and (t.tgrelid,t.tgname) in (('core.access_workload_bindings'::regclass,'membership_pin_workload_retirement'),
+             ('core.principals'::regclass,'membership_pin_executor_retirement'),('core.outbox_deliveries'::regclass,'membership_pin_delivery_retirement')))
+      )) = 7 as enabled`;
+  if (!(membershipLedger?.enabled ?? false)) {
+    yield* new SymmySchemaVerificationError({ reason: 'Membership ledger triggers mismatch' });
+  }
   yield* verifyRouteEnrollmentRecords(client);
   const routines = yield* client<{
     readonly definer: boolean;

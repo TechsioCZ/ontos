@@ -18,13 +18,13 @@ it.effect('answers a reader that holds the snapshot with a bodiless 304, every o
     const etag = compositionSnapshotEtag(snapshot);
     const full = compositionSnapshotResponse(snapshot);
     expect(full.status).toBe(200);
-    expect(full.headers.etag).toBe(etag);
+    expect(full.headers['etag']).toBe(etag);
     expect(full.headers['cache-control']).toBe('no-store');
     const stale = compositionSnapshotResponse(snapshot, '"0000"');
     expect(stale.status).toBe(200);
     const confirmed = compositionSnapshotResponse(snapshot, etag);
     expect(confirmed.status).toBe(304);
-    expect(confirmed.headers.etag).toBe(etag);
+    expect(confirmed.headers['etag']).toBe(etag);
     expect(confirmed.body).toBe(HttpBody.empty);
     expect(HttpServerResponse.isHttpServerResponse(confirmed)).toBe(true);
     return yield* Effect.void;

@@ -18,7 +18,7 @@ const configured = (name: string, fallback: string, valid: RegExp): string => {
 
 export const getConfig = () => ({
   apiKey: process.env.ONTOS_AKROS_STOREFRONT_API_KEY,
-  shellUrl: (process.env.ONTOS_SHELL_URL ?? "http://localhost:3020").replace(/\/+$/u, ""),
+  shellUrl: (process.env.ONTOS_SHELL_URL ?? "http://localhost:3020").replace(/(?<!\/)\/+$/u, ""),
   /** Storefront Application id of this instance (`ONTOS_STOREFRONT_APP_ID`): its market associations. */
   appId: configured("ONTOS_STOREFRONT_APP_ID", DEFAULT_APP_ID, APP_ID),
   /** Selling Legal Entity (`ONTOS_STOREFRONT_LEGAL_ENTITY_ID`): every read/action carries it. */

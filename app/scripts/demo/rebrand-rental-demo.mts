@@ -5,7 +5,8 @@ import { makeEffectHttpApiClient } from '@modern-js/bff-effect/effect-client';
 import { Cause, Config, Console, Effect, Exit, Layer, Option, Ref, Schema } from 'effect';
 import type { Redacted } from 'effect';
 import { Command, Flag } from 'effect/cli';
-import { Cookies, FetchHttpClient, HttpClient, HttpClientRequest } from 'effect/http';
+import { FetchHttpClient, HttpClient, HttpClientRequest } from 'effect/http';
+import type { Cookies } from 'effect/http';
 
 import {
   ShellAuthenticationApi,
@@ -22,7 +23,7 @@ export class RentalDemoRebrandError extends Schema.TaggedError<RentalDemoRebrand
 export interface RentalDemoRebrandOptions {
   readonly apply?: boolean;
   readonly email?: string;
-  readonly idempotencyKey?: string;
+  readonly idempotencyKey?: string | undefined;
   readonly password?: Redacted.Redacted;
   /** Permit selecting the fixed demo tenant when this private session initially selects another tenant. */
   readonly selectTenant?: boolean;
@@ -63,7 +64,7 @@ export const rebrandRentalDemo = (options: RentalDemoRebrandOptions) =>
         return yield* failed('apply-requires-idempotency-key');
       }
       const http = yield* HttpClient.HttpClient;
-      const cookies = yield* Ref.make(Cookies.empty);
+      const cookies = yield* Ref.make<readonly Cookies.Cookie[]>([]);
       const client = yield* makeEffectHttpApiClient(ShellAuthenticationApi, {
         baseUrl: `${origin}${shellAuthenticationApiContract.apiPrefix}`,
         transformClient: () =>
@@ -118,7 +119,7 @@ export const rebrandRentalDemo = (options: RentalDemoRebrandOptions) =>
       const result = yield* checked(
         'configure-demo-companies-no-automatic-retry',
         client.identity.configureDemoCompanies({
-          headers: { 'idempotency-key': options.idempotencyKey },
+          headers: options.idempotencyKey === undefined ? {} : { 'idempotency-key': options.idempotencyKey },
           payload: { configuration: 'sales-rental-v1' },
         }),
       );

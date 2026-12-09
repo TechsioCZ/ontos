@@ -1,6 +1,7 @@
 import { makeEffectHttpApiClient } from '@modern-js/bff-effect/effect-client';
 import { Config, Effect, Ref, Schema } from 'effect';
-import { Cookies, HttpClient, HttpClientRequest } from 'effect/http';
+import { HttpClient, HttpClientRequest } from 'effect/http';
+import type { Cookies } from 'effect/http';
 
 import {
   LegalEntityIdSchema,
@@ -18,7 +19,7 @@ export const connectPseudonymShell = Effect.gen(function* connectShell() {
     'ONTOS_DEMO_SEED_URL',
   ).pipe(Config.withDefault('https://ontos-stage.web-revolution.cz'));
   const http = yield* HttpClient.HttpClient;
-  const cookies = yield* Ref.make(Cookies.empty);
+  const cookies = yield* Ref.make<readonly Cookies.Cookie[]>([]);
   const client = yield* makeEffectHttpApiClient(ShellAuthenticationApi, {
     baseUrl: `${shellUrl}${shellAuthenticationApiContract.apiPrefix}`,
     transformClient: () =>

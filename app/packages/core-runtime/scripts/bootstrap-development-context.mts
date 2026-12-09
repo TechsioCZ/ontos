@@ -2,6 +2,7 @@ import { and, eq, inArray } from 'drizzle-orm';
 import { NodeServices } from '@effect/platform-node';
 import { Config, Console, DateTime, Effect, FileSystem, Layer, Match, Option, Redacted, Schema } from 'effect';
 import { Command, Flag } from 'effect/cli';
+import { SecureRandom } from 'effect/crypto';
 
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '../src/auth/staff-authentication-namespace.ts';
 import { CoreDatabase, CoreDatabaseLive } from '../src/db/client.ts';
@@ -79,7 +80,6 @@ import {
   decodeCoreSearchProjectionReplacement,
 } from '../src/search/projection.ts';
 
-import type { Crypto } from 'effect';
 import type { CoreTransaction } from '../src/db/types.ts';
 import type { CoreSearchProjectionDocument } from '../src/search/projection.ts';
 
@@ -311,9 +311,9 @@ const bootstrapSearchDocuments = Effect.fn('DevelopmentBootstrap.searchDocuments
       catch: (cause) => new DevelopmentBootstrapError({ cause, reason: 'Search projection generation is invalid' }),
       try: () =>
         decodeCoreSearchProjectionReplacement({
-          documents: documents
-            .filter((row) => row.ref.resourceType === resourceType)
-            .map((row) => ({ ...row, projectionVersion: String(version) })),
+          documents: documents.flatMap((row) =>
+            row.ref.resourceType === resourceType ? [{ ...row, projectionVersion: String(version) }] : [],
+          ),
           moduleId,
           rebuildVersion: String(version),
           resourceType,
@@ -378,7 +378,7 @@ type DevelopmentAccessRuntime =
 const developmentInstallationRuntime = (
   spiceDb: SpiceDbConfigValue,
   database: Layer.Layer<CoreDatabase, DatabaseConnectionError>,
-): Layer.Layer<DevelopmentAccessRuntime, DatabaseConnectionError, Crypto.Crypto> => {
+): Layer.Layer<DevelopmentAccessRuntime, DatabaseConnectionError, SecureRandom.SecureRandom> => {
   // The engine connection opens on the first projection call and closes with the runtime's scope.
   const engine = CoreAuthorizationProjectionCompilerLive.pipe(Layer.provide(Layer.succeed(SpiceDbConfig, spiceDb)));
   const enrollment = Layer.succeed(DatabaseIdentityEnrollmentContext, defineDatabaseIdentityEnrollment([]));
@@ -582,13 +582,17 @@ const applyReviewedAccess = (
         Effect.mapError((cause) => new DevelopmentBootstrapError({ cause, reason: `${cause.code}: ${cause.reason}` })),
       );
     const presentAssignments = new Set(
-      view.assignments
-        .filter((assignment) => assignment.status === 'active')
-        .map((assignment) =>
-          [assignment.scopeId, assignment.roleId, holderPrincipalId(assignment.holder) ?? assignment.holder._tag].join(
-            ':',
-          ),
-        ),
+      view.assignments.flatMap((assignment) =>
+        assignment.status === 'active'
+          ? [
+              [
+                assignment.scopeId,
+                assignment.roleId,
+                holderPrincipalId(assignment.holder) ?? assignment.holder._tag,
+              ].join(':'),
+            ]
+          : [],
+      ),
     );
     let assignments = 0;
     for (const assignment of access.assignments) {
@@ -904,6 +908,6 @@ const command = Command.make(
     ),
 );
 const runtimeLive = Layer.effectDiscard(Command.run(command, { version: '1.0.0' })).pipe(
-  Layer.provide(NodeServices.layer),
+  Layer.provide(Layer.mergeAll(NodeServices.layer, SecureRandom.layerWebCrypto)),
 );
 await Effect.runPromise(Effect.scoped(Layer.build(runtimeLive)));

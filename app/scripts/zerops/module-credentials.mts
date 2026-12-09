@@ -123,7 +123,8 @@ export const encodeModuleCredentialHandover = Effect.fn('ModuleCredentials.encod
   owners: readonly string[],
   workloads: Readonly<Record<string, Redacted.Redacted>> = {},
 ) {
-  const ownWorkloads = Object.entries(workloads).filter(([entry]) => owners.includes(workloadEntryAppId(entry)));
+  const served: ReadonlySet<string> = new Set(owners);
+  const ownWorkloads = Object.entries(workloads).filter(([entry]) => served.has(workloadEntryAppId(entry)));
   const json = yield* Schema.encodeEffect(HandoverJsonSchema)({
     credentials: Object.fromEntries(
       owners.flatMap((owner) => {

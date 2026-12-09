@@ -49,7 +49,6 @@ import { and, eq, inArray } from 'drizzle-orm';
 import {
   Brand,
   Config,
-  Crypto,
   DateTime,
   Duration,
   Effect,
@@ -62,6 +61,7 @@ import {
   Redacted,
   Schema,
 } from 'effect';
+import { Digest, SecureRandom } from 'effect/crypto';
 import { Cookies, HttpBody, HttpClient } from 'effect/http';
 import type { ChildProcessHandle } from 'effect/process/ChildProcessSpawner';
 import { Reactivity } from 'effect/reactivity';
@@ -174,8 +174,8 @@ const CounterpartyRowSchema = Schema.Array(Schema.Struct({ acceptedBy: Schema.St
 /** Only the shape of a child's warning or error line, never its content: a line may carry a token. */
 const redactedLine = (line: Redacted.Redacted) =>
   Redacted.value(line)
-    .replaceAll(/[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}/gu, '<jwt>')
-    .replaceAll(/(?=[A-Za-z_-]*[0-9])[A-Za-z0-9_-]{32,}/gu, '<opaque>')
+    .replaceAll(/(?<![\w-])[\w-]{20,}\.[\w-]{20,}\.[\w-]{20,}/gu, '<jwt>')
+    .replaceAll(/(?<![\w-])(?=[A-Za-z_-]*\d)[\w-]{32,}/gu, '<opaque>')
     .slice(0, 400);
 const logChildProblems = (name: string, diagnostics: readonly Redacted.Redacted[]) =>
   Effect.logInfo(`${name} warnings and errors`, {
@@ -249,7 +249,7 @@ const makeCrmShellFixture = Effect.fn('CrmIntakeWorkloadNative.makeShellFixture'
     (fixture) => fixture.close().pipe(Effect.orDie),
   );
   // A second company of the same Tenant: the intake workload is registered, and keyed, once per company.
-  const secondLegalEntityId = yield* Crypto.Crypto.pipe(Effect.flatMap((random) => random.randomUUIDv4()));
+  const secondLegalEntityId = yield* SecureRandom.SecureRandom.pipe(Effect.flatMap((random) => random.uuidV4()));
   yield* database.insert(legalEntities).values({
     legalEntityId: secondLegalEntityId,
     legalName: 'CRM intake second company',
@@ -275,9 +275,9 @@ const makeCrmShellFixture = Effect.fn('CrmIntakeWorkloadNative.makeShellFixture'
   };
   yield* publishCatalogRelease(database);
   yield* grantTestTenantOwnerAccess({ ...accessTarget, owner: core.manager });
-  const crypto = yield* Crypto.Crypto;
-  const secret = Redacted.make(yield* crypto.randomUUIDv4());
-  const password = Redacted.make(yield* crypto.randomUUIDv4());
+  const crypto = yield* SecureRandom.SecureRandom;
+  const secret = Redacted.make(yield* crypto.uuidV4());
+  const password = Redacted.make(yield* crypto.uuidV4());
   const port = yield* allocateLoopbackPort();
   const origin = `http://localhost:${port}`;
   const configuration = yield* parseAuthConfig({
@@ -402,7 +402,7 @@ const issuePersonalKey = Effect.fn('CrmIntakeWorkloadNative.issuePersonalKey')(f
   fixture: CrmShellFixture,
 ) {
   const client = yield* HttpClient.HttpClient;
-  const crypto = yield* Crypto.Crypto;
+  const crypto = yield* SecureRandom.SecureRandom;
   const prefix = fixture.application.apiPrefix;
   const signIn = yield* client.post(`${fixture.origin}${prefix}/auth/sign-in`, {
     body: yield* HttpBody.json({ email: fixture.email, password: Redacted.value(fixture.password) }),
@@ -429,9 +429,9 @@ const issuePersonalKey = Effect.fn('CrmIntakeWorkloadNative.issuePersonalKey')(f
     body: yield* HttpBody.json({ name: 'CRM client writer' }),
     headers: {
       cookie: Redacted.value(cookie),
-      'idempotency-key': yield* crypto.randomUUIDv4(),
+      'idempotency-key': yield* crypto.uuidV4(),
       origin: fixture.origin,
-      'x-correlation-id': yield* crypto.randomUUIDv4(),
+      'x-correlation-id': yield* crypto.uuidV4(),
     },
   });
   expect(issued.status).toBe(200);
@@ -455,7 +455,7 @@ const issueKeyContext = Effect.fn('CrmIntakeWorkloadNative.issueKeyContext')(fun
     readonly legalEntityId?: string;
   },
 ) {
-  const crypto = yield* Crypto.Crypto;
+  const crypto = yield* SecureRandom.SecureRandom;
   return yield* issueApiKeyGatewayContext(
     {
       audience: input.audience,
@@ -465,7 +465,7 @@ const issueKeyContext = Effect.fn('CrmIntakeWorkloadNative.issueKeyContext')(fun
     {
       apiKey: input.apiKey,
       baseUrl: `${fixture.origin}${SHELL_API}`,
-      requestCorrelation: yield* crypto.randomUUIDv4(),
+      requestCorrelation: yield* crypto.uuidV4(),
     },
   ).pipe(
     Effect.map((issued) => ({ token: Redacted.make(issued.token) })),
@@ -519,12 +519,12 @@ it.live(
       const result = yield* Effect.exit(
         Effect.scoped(
           Effect.gen(function* proveCrmIntakeWorkload() {
-            const crypto = yield* Crypto.Crypto;
+            const crypto = yield* SecureRandom.SecureRandom;
             const client = yield* HttpClient.HttpClient;
             const signingKeyPair = yield* Effect.tryPromise(() =>
               generateKeyPair('EdDSA', { crv: 'Ed25519', extractable: true }),
             );
-            const signingKid = `crm-intake-${yield* crypto.randomUUIDv4()}`;
+            const signingKid = `crm-intake-${yield* crypto.uuidV4()}`;
             const privateJwk = yield* Effect.tryPromise(() => exportJWK(signingKeyPair.privateKey));
             const publicJwk = yield* Effect.tryPromise(() => exportJWK(signingKeyPair.publicKey));
             const gatewayMaterial = {
@@ -708,7 +708,7 @@ it.live(
             });
             const hostId = 'crm-intake-workload-native';
             const provision = (bootId: string) =>
-              crypto.randomUUIDv4().pipe(
+              crypto.uuidV4().pipe(
                 Effect.flatMap((operationId) =>
                   provisionModuleCredentials({
                     appIds: ['crm', 'party-registry'],
@@ -740,7 +740,7 @@ it.live(
               expect(taken).toContain(entryOf(companyB));
               expect(taken.every((name) => name === 'crm' || name.startsWith(`crm/${INTAKE_WORKLOAD}/`))).toBe(true);
             });
-            const bootOne = yield* crypto.randomUUIDv4();
+            const bootOne = yield* crypto.uuidV4();
             const first = yield* provision(bootOne);
             expect(first.failedAppIds).toEqual([]);
             // First deploy ordering: registered before this pass, so both companies are keyed in it.
@@ -781,14 +781,14 @@ it.live(
             ) {
               const headers = {
                 authorization: bearer(token),
-                'x-correlation-id': yield* crypto.randomUUIDv4(),
+                'x-correlation-id': yield* crypto.uuidV4(),
                 'x-ontos-composition-revision': revision,
               };
               // Actions require an idempotency key; Reads take none.
               return yield* client.post(`${crm.origin}${CRM_API}${route}`, {
                 body,
                 headers: route.startsWith('/crm/actions/')
-                  ? { ...headers, 'idempotency-key': yield* crypto.randomUUIDv4() }
+                  ? { ...headers, 'idempotency-key': yield* crypto.uuidV4() }
                   : headers,
               });
             });
@@ -814,13 +814,13 @@ it.live(
               authorization: string,
             ) {
               return yield* createPartyWithAuthorization(
-                genericPartyCandidate(`Refused organization ${yield* crypto.randomUUIDv4()}`),
+                genericPartyCandidate(`Refused organization ${yield* crypto.uuidV4()}`),
                 authorization,
                 {
                   baseUrl: `${party.origin}${party.apiPrefix}`,
                   compositionRevision: revision,
-                  correlationId: yield* crypto.randomUUIDv4(),
-                  idempotencyKey: yield* crypto.randomUUIDv4(),
+                  correlationId: yield* crypto.uuidV4(),
+                  idempotencyKey: yield* crypto.uuidV4(),
                 },
               ).pipe(
                 Effect.map(() => 200),
@@ -935,7 +935,7 @@ it.live(
             const unattested = yield* keys.issueServerOwned({
               expiresInSeconds: Duration.toSeconds(MODULE_CREDENTIAL_LIFETIME),
               issuerPrincipalId: principalOf(companyA),
-              lifecycleOperationId: yield* crypto.randomUUIDv4(),
+              lifecycleOperationId: yield* crypto.uuidV4(),
               name: 'tenant-managed workload key',
               ownerUserId: PLATFORM_KEY_OWNER.id,
               tenantId: core.tenantId,
@@ -961,11 +961,11 @@ it.live(
                 {
                   audience: 'party-registry',
                   compositionRevision: revision,
-                  exchangeId: yield* crypto.randomUUIDv4(),
+                  exchangeId: yield* crypto.uuidV4(),
                   legalEntityScope: 'subject',
                   subject: { _tag: 'Assertion', sourceAssertion: Redacted.value(sourceAssertion) },
                 },
-                { apiKey, baseUrl: `${fixture.origin}${SHELL_API}`, requestCorrelation: yield* crypto.randomUUIDv4() },
+                { apiKey, baseUrl: `${fixture.origin}${SHELL_API}`, requestCorrelation: yield* crypto.uuidV4() },
               ).pipe(
                 Effect.map((issued) => ({ token: Redacted.make(issued.token) })),
                 Effect.catch((error) => Effect.succeed({ refused: refusalStatus(error) })),
@@ -1007,10 +1007,10 @@ it.live(
 
             // 1 (continued). The person creates a CRM client; CRM's intake, acting as the workload with the key the
             // platform handed it, creates the client's Party and Counterparty and links them.
-            const firstClient = yield* createLinkedClient(`Workload intake client ${yield* crypto.randomUUIDv4()}`);
+            const firstClient = yield* createLinkedClient(`Workload intake client ${yield* crypto.uuidV4()}`);
             // And in company B, with company B's key: its own Party record and Counterparty, accepted by B's principal.
             const companyBClient = yield* createLinkedClient(
-              `Company B intake client ${yield* crypto.randomUUIDv4()}`,
+              `Company B intake client ${yield* crypto.uuidV4()}`,
               companyB,
             );
             expect(companyBClient.partyId).not.toBe(firstClient.partyId);
@@ -1028,28 +1028,28 @@ it.live(
 
             // 4. Rotation in the running CRM: the next pass of the host hands CRM fresh keys on the same channel, the
             // host retires the keys of its earlier boot, and the next client still links, in the same process.
-            const bootTwo = yield* crypto.randomUUIDv4();
+            const bootTwo = yield* crypto.uuidV4();
             const second = yield* provision(bootTwo);
             expect(second.failedAppIds).toEqual([]);
             const rotatedWorkloadKey = yield* present(
               second.workloadCredentials.get(entryOf(companyA)),
               'rotated workload key',
             );
-            expect(Redacted.value(rotatedWorkloadKey) === Redacted.value(workloadKey)).toBe(false);
+            expect(Redacted.value(rotatedWorkloadKey)).not.toBe(Redacted.value(workloadKey));
             yield* handOver(second);
             const retired = yield* retireOwnModuleCredentials({
               bootId: bootTwo,
               compositionRevision: revision,
               earlierBoots: new Set([bootOne]),
               hostId,
-              operationId: yield* crypto.randomUUIDv4(),
+              operationId: yield* crypto.uuidV4(),
               replaced: new Set(),
             }).pipe(Effect.provide(platform));
             expect(retired.retired).toBe(first.providerKeyIds.size);
             expect(Exit.isFailure(yield* Effect.exit(keys.verify(Redacted.value(workloadKey))))).toBe(true);
             expect(yield* workloadContext('crm')).toEqual({ refused: 401 });
             expect(yield* delegate(crmModuleKey, rotatedWorkloadKey)).toEqual({ refused: 401 });
-            const secondClient = yield* createLinkedClient(`Rotated intake client ${yield* crypto.randomUUIDv4()}`);
+            const secondClient = yield* createLinkedClient(`Rotated intake client ${yield* crypto.uuidV4()}`);
             expect(secondClient.partyId).not.toBe(firstClient.partyId);
             expect(yield* crm.child.isRunning).toBe(true);
             expect(crm.child.pid).toBe(crmPid);
@@ -1073,6 +1073,8 @@ it.live(
           NodeServices.layer,
           NodeHttpClient.layerNodeHttp,
           Reactivity.layer,
+          SecureRandom.layerWebCrypto,
+          Digest.layerWebCrypto,
           makeDatabaseIdentityEnrollmentLive(SHELL_DATABASE_IDENTITY_ENROLLMENT),
         ),
       ),

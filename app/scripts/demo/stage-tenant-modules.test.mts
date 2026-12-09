@@ -75,7 +75,7 @@ const shellReadOwners = () =>
       ...readFileSync(new URL(`../../apps/shell-super-app/api/symmy/${name}`, import.meta.url), 'utf-8').matchAll(
         /'(?<moduleId>[a-z]+\.[a-z-]+)\.api\.[a-z-]+'/gu,
       ),
-    ].flatMap(({ groups }) => (groups?.moduleId === undefined ? [] : [groups.moduleId])),
+    ].flatMap(({ groups }) => (groups?.['moduleId'] === undefined ? [] : [groups['moduleId']])),
   );
 
 const marketCatalog = 'commerce.market-catalog';

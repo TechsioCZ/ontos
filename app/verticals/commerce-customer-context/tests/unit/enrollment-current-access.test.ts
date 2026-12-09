@@ -1,4 +1,5 @@
-import { Cause, Crypto, DateTime, Effect, Exit, Schema } from 'effect';
+import { Cause, DateTime, Effect, Exit, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -15,7 +16,10 @@ import { CommerceEnrollmentOwnerEffectUnavailable } from '../../src/enrollment/o
 import type { RetailPortalBindingOwnerExecutors } from '../../src/enrollment/journeys/retail-self-enrollment-profile-owners.ts';
 import { CommerceEnrollmentOwnerTransitionSchema } from '../../src/enrollment/orchestration/owner-transition-driver.ts';
 import { RetailPortalBindingResultSchema } from '../../shared/actions/bind-retail-portal-profile.ts';
-import { SellingLegalEntityRefSchema } from '../../shared/domain/profile-contracts.ts';
+import {
+  RETAIL_PORTAL_SELF_SERVICE_BASELINE,
+  SellingLegalEntityRefSchema,
+} from '../../shared/domain/profile-contracts.ts';
 import { RetailCustomerProfileRefSchema } from '../../shared/resources/retail-customer-profile.ts';
 import { RetailPortalPrincipalRefSchema } from '../../shared/resources/retail-portal-profile-binding.ts';
 
@@ -42,10 +46,7 @@ const sellingLegalEntityRef = Schema.decodeSync(SellingLegalEntityRefSchema)({
   resourceType: 'core.identity.legal-entity',
   tenantId,
 });
-const ownerCrypto = Crypto.make({
-  digest: () => Effect.succeed(new Uint8Array()),
-  randomBytes: (size) => new Uint8Array(size).fill(1),
-});
+const ownerCrypto = SecureRandom.make((size) => new Uint8Array(size).fill(1));
 const input = {
   compositionRevision: 'a'.repeat(64),
   crypto: ownerCrypto,
@@ -201,6 +202,7 @@ const currentProjection = {
     bindingId,
     createdAt: at,
     enrollmentEvidenceRef: input.enrollmentEvidenceRef,
+    grantedPermissions: [...RETAIL_PORTAL_SELF_SERVICE_BASELINE],
     principalId,
     profileId,
     reason: input.reason,
@@ -252,6 +254,7 @@ for (const control of [
   'different-evidence',
   'revoked-binding',
   'revoke-operation',
+  'revoked-permission',
 ] as const) {
   it.effect(`observes only the exact original Retail enrollment binding: ${control}`, () =>
     Effect.gen(function* exactRetailCurrentReader() {
@@ -273,6 +276,9 @@ for (const control of [
       }
       if (control === 'revoke-operation') {
         payload.authorizationOperation = 'revoke';
+      }
+      if (control === 'revoked-permission') {
+        payload.grantedPermissions = RETAIL_PORTAL_SELF_SERVICE_BASELINE.slice(1);
       }
       const transaction: ProfileScopedRoutineInvoker = {
         invoke: (routine) => {

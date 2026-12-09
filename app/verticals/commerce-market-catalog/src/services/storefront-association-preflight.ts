@@ -6,7 +6,8 @@ import type {
 } from '@app/core-runtime';
 import { OperationContextUnavailable, TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { StorefrontApplicationIdSchema } from '@app/storefront-registry-contracts';
-import { Crypto, DateTime, Effect, Schema } from 'effect';
+import { DateTime, Effect, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import type { CurrentStorefrontApplicationRequest } from '@app/storefront-registry-contracts';
 import type { AssociateStorefrontPayload, ReviseStorefrontAssociationPayload } from '../../shared/action-contracts.ts';
 import type {
@@ -95,7 +96,7 @@ export const prepareStorefrontAssociationServices = <
         reason: 'The Storefront application must belong to the trusted Tenant',
       });
     }
-    const crypto = yield* Crypto.Crypto;
+    const crypto = yield* SecureRandom.SecureRandom;
     yield* requireCurrentContract().pipe(
       Effect.mapError((cause) =>
         Object.defineProperty(
@@ -164,5 +165,5 @@ export const prepareStorefrontAssociationServices = <
     Payload,
     AssociateStorefrontServices,
     StorefrontApplicationValidationFailure,
-    Crypto.Crypto
+    SecureRandom.SecureRandom
   >;

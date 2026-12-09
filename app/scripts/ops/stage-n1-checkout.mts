@@ -131,7 +131,7 @@ class CheckoutProofFailure extends Schema.TaggedError<CheckoutProofFailure>()('C
   cause: Schema.String,
   code: Schema.Int,
 }) {
-  get [Runtime.errorExitCode]() {
+  override get [Runtime.errorExitCode]() {
     return this.code;
   }
 }
@@ -222,7 +222,9 @@ const requestLine = ({ expectedUnitPriceMinor, productId, quantity, variantId }:
     ? { expectedUnitPriceMinor, productId, quantity }
     : { expectedUnitPriceMinor, productId, quantity, variantId };
 const resultLine = ({ productId, quantity, unitPriceMinor, variantId }: typeof ResultLine.Type) =>
-  requestLine({ expectedUnitPriceMinor: unitPriceMinor, productId, quantity, variantId });
+  variantId === undefined
+    ? requestLine({ expectedUnitPriceMinor: unitPriceMinor, productId, quantity })
+    : requestLine({ expectedUnitPriceMinor: unitPriceMinor, productId, quantity, variantId });
 const validateQuote = (quote: Quote, selection: Selection, shippingMethod: string) => {
   const { request, result } = quote;
   const { amounts, cart } = selection;
@@ -241,13 +243,11 @@ const validateQuote = (quote: Quote, selection: Selection, shippingMethod: strin
   assert.ok(result.totalVatMinor >= amounts.totalVatMinor && result.totalVatMinor <= result.totalMinor);
 };
 const readBrowserCarts = () =>
-  Object.keys(localStorage)
-    .filter((key) => key.startsWith('n1-cart-v1:'))
-    .map((key) => localStorage.getItem(key));
+  Object.keys(localStorage).flatMap((key) => (key.startsWith('n1-cart-v1:') ? [localStorage.getItem(key)] : []));
 const readBrowserGuards = () =>
-  Object.keys(localStorage)
-    .filter((key) => key.startsWith('n1-checkout-guard-v1:'))
-    .map((key) => localStorage.getItem(key));
+  Object.keys(localStorage).flatMap((key) =>
+    key.startsWith('n1-checkout-guard-v1:') ? [localStorage.getItem(key)] : [],
+  );
 const browserProof = ({
   artifacts,
   browser,
@@ -609,7 +609,7 @@ const browserProof = ({
       try {
         const home = await page.goto(`${origin}/cs`);
         assert.ok(home !== null && home.ok(), 'Storefront home HTTP failure');
-        const buildId = /\\"b\\":\\"(?<build>[^"\\]+)\\"/u.exec(await home.text())?.groups?.build;
+        const buildId = /\\"b\\":\\"(?<build>[^"\\]+)\\"/u.exec(await home.text())?.groups?.['build'];
         assert.ok(buildId !== undefined && /^[\w-]+$/u.test(buildId), 'Missing or invalid served build id');
         save('build.json', { buildId, observedAt });
         if (Option.isSome(expectedBuild)) {
@@ -753,7 +753,7 @@ const checkoutProof = ({
       observedAt,
       origin: new URL(origin).origin,
     }).pipe(Effect.ensuring(persistEvidence(artifacts, directory).pipe(Effect.orDie)));
-    if (result.state === NO_FIXTURE) {
+    if (result['state'] === NO_FIXTURE) {
       return yield* new CheckoutProofFailure({
         cause: 'NO_PURCHASABLE_FIXTURE: no purchasable fixture on stage; checkout not proved',
         code: 3,

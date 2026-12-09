@@ -24,19 +24,15 @@ const FacilityOperationsRouteContent = () => {
   );
 };
 
-const FacilityOperationsRoute = (props: Record<string, never>): JSX.Element => {
-  void props;
-
-  return (
-    <FederatedI18nBoundary
-      defaultNamespace="facility-operations"
-      fallbackLanguage="en"
-      resources={federatedI18nResources}
-      supportedLanguages={federatedI18nLanguages}
-    >
-      <FacilityOperationsRouteContent />
-    </FederatedI18nBoundary>
-  );
-};
+const FacilityOperationsRoute = (_props: Record<string, never>): JSX.Element => (
+  <FederatedI18nBoundary
+    defaultNamespace="facility-operations"
+    fallbackLanguage="en"
+    resources={federatedI18nResources}
+    supportedLanguages={federatedI18nLanguages}
+  >
+    <FacilityOperationsRouteContent />
+  </FederatedI18nBoundary>
+);
 
 export default FacilityOperationsRoute;

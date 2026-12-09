@@ -56,10 +56,12 @@ import {
   readAdmittedSymmyNativeRead,
   requireSymmyRouteWorkload,
 } from '../../api/auth/gateway-symmy-route-scope.ts';
+import { StorefrontClientAdmission } from '../../api/auth/storefront-client/admission.ts';
 import { admitSymmyIngress } from '../../api/index.ts';
 import { makeShellTestAccessGate } from '../support/access-decision-double.ts';
 import { enrolledModuleCredentials, noInternalWorkloadPrincipals } from '../support/module-credential-enrolment.ts';
 import { capturingScopeGrantRegistrar, scopeGrantRegistrarLayer } from '../support/gateway-issuer-layer.ts';
+import { makeStorefrontClientAdmissionDouble } from '../support/storefront-client-admission-double.ts';
 import { makeCompositionSnapshot } from '../fixtures/application-composition.ts';
 import { AuthDatabase } from '../../api/auth/db/client.ts';
 import { authDatabaseSchema, authRelations } from '../../api/auth/db/schema.ts';
@@ -264,8 +266,10 @@ const workloadPurpose = (parameters: readonly unknown[]) => {
   return polls ? 'poll' : undefined;
 };
 
-const selectedOriginalWorkload = (parameters: readonly unknown[], workloads: readonly string[] | undefined) =>
-  workloads === undefined || workloads.some((key) => parameters.includes(key));
+const selectedOriginalWorkload = (parameters: readonly unknown[], workloads: readonly string[] | undefined) => {
+  const given = new Set(parameters);
+  return workloads === undefined || workloads.some((key) => given.has(key));
+};
 
 const nativeExportTargets = [
   [
@@ -538,6 +542,7 @@ const fixture = Effect.fn('RouteScopeTest.fixture')(function* fixture(options: {
       catalog,
       NodeCrypto.layer,
       Layer.succeed(FetchHttpClient.Fetch, fakeFetch),
+      enrolledModuleCredentials([]),
     ),
     nativeQueries,
     nativeState,
@@ -1211,7 +1216,7 @@ it.effect(
                   yield* admitNativeRouteRead({ ...input, binding: recoveryBinding }).pipe(Effect.flip),
                 ).toMatchObject({ code: 'forbidden', reason: 'conditional_requirement_refused' });
               }
-              expect(current.nativeQueries.length).toBe(queriesBeforeRecoveryRefusal);
+              expect(current.nativeQueries).toHaveLength(queriesBeforeRecoveryRefusal);
               for (const invalid of [
                 { ...input, operationRequirementKey: `${requirementKey}-unregistered` },
                 { ...input, audience: 'inventory' },
@@ -1788,6 +1793,7 @@ it.effect('forwards the safe correlation id of an admitted request to the owner,
     // this one denies everything. The caller is no module credential.
     const identity = Layer.mergeAll(
       Layer.succeed(AccessDecisionGate, makeShellTestAccessGate()),
+      Layer.succeed(StorefrontClientAdmission, makeStorefrontClientAdmissionDouble()),
       Layer.succeed(OperationalScopeResolver, {
         resolve: (input) => Effect.succeed({ ...input.principal, correlationId: input.correlationId }),
       }),
@@ -1952,7 +1958,7 @@ it.effect('signs on the customer groups admission route only its enrolled Commer
     const groupCreate = 'commerce.customer-context.create-customer-group';
     const commerce = makeModuleContractFixture({ appId: 'commerce-customer-context', moduleId });
     // The catalog publishes the group create as a write and the definition read with the access under test.
-    const publish = (definitionAccess: 'historical_read' | 'read') =>
+    const publish = (definitionAccess: 'historical_read' | 'read', extraReads: readonly string[] = []) =>
       Effect.gen(function* publishedCommerce() {
         const snapshot = yield* makeCompositionSnapshot([
           {
@@ -1983,11 +1989,15 @@ it.effect('signs on the customer groups admission route only its enrolled Commer
                   },
                 ],
                 api: [
-                  { key: 'commerce.customer-context.api.reads', operationKeys: ['read0.execute', 'read1.execute'] },
+                  {
+                    key: 'commerce.customer-context.api.reads',
+                    operationKeys: [definitionRead, otherRead, ...extraReads].map((_, index) => `read${index}.execute`),
+                  },
                 ],
                 operationContracts: [
                   { access: definitionAccess, entrypointKey: definitionRead },
                   { access: 'read' as const, entrypointKey: otherRead },
+                  ...extraReads.map((entrypointKey) => ({ access: 'read' as const, entrypointKey })),
                 ].map(({ access, entrypointKey }, index) => ({
                   apiKey: 'commerce.customer-context.api.reads',
                   entrypoint: defineTenantModuleEntrypoint({
@@ -2014,7 +2024,7 @@ it.effect('signs on the customer groups admission route only its enrolled Commer
       readonly company?: string;
       readonly companyless?: boolean;
       readonly entrypointKeys: readonly string[];
-      readonly routeKey: 'customerGroupsBatch' | 'customersBatch';
+      readonly routeKey: 'customerGroupCustomersBatch' | 'customerGroupsBatch' | 'customersBatch';
     }) =>
       Effect.gen(function* issueCommerceRead() {
         const current = yield* fixture({
@@ -2080,6 +2090,29 @@ it.effect('signs on the customer groups admission route only its enrolled Commer
       const refused = yield* Effect.flip(issue(refusedInput));
       expect(refused).toMatchObject({ code: 'forbidden', reason: 'symmy_route_not_admitted' });
     }
+    // An ERP membership route reads each customer's current profile before it admits, and nothing else of Commerce.
+    const profileRead = 'commerce.customer-context.api.customer-profile-source';
+    const membershipWrite = 'commerce.customer-context.apply-customer-group-membership-source';
+    const withProfile = yield* publish('read', [profileRead]);
+    const membership = yield* issue({
+      catalog: withProfile,
+      entrypointKeys: [membershipWrite, definitionRead, profileRead],
+      routeKey: 'customerGroupCustomersBatch',
+    });
+    expect(membership.payload['routeScope']).toMatchObject({
+      legalEntityId,
+      operations: [{ entrypointKey: profileRead, schemaVersion: '1' }],
+      routeKey: 'customerGroupCustomersBatch',
+    });
+    // A membership route whose callers order their own memberships enrolls no profile read and is signed none.
+    const internal = yield* Effect.flip(
+      issue({
+        catalog: withProfile,
+        entrypointKeys: [membershipWrite, definitionRead],
+        routeKey: 'customerGroupCustomersBatch',
+      }),
+    );
+    expect(internal).toMatchObject({ code: 'forbidden' });
   }),
 );
 

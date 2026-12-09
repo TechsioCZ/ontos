@@ -94,10 +94,10 @@ await test('production keeps the same source diagnostics and declaration locatio
     const { tsBuildInfoFile: buildState, ...buildOptions } = build.options;
     deepStrictEqual(buildOptions, originalOptions);
     ok(originalState !== buildState);
-    equal(build.options.strict, true);
-    equal(build.options.noEmit, false);
-    equal(build.options.emitDeclarationOnly, true);
-    ok(build.options.noCheck !== true);
+    equal(build.options['strict'], true);
+    equal(build.options['noEmit'], false);
+    equal(build.options['emitDeclarationOnly'], true);
+    ok(build.options['noCheck'] !== true);
   }
 });
 

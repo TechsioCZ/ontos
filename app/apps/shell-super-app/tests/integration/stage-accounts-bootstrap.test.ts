@@ -28,6 +28,7 @@ import {
   Ref,
   Stdio,
 } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { describe, expect, it, rstest } from 'effect-rstest';
 
 import { loadAuthConfig } from '../../api/auth/config.ts';
@@ -586,108 +587,111 @@ describe('stage-accounts-bootstrap', () => {
   it.live(
     'runs through the operator composition: Better Auth as the administrative login, Core as the runtime login, one revocation event for the app the run ends, every ended app finished by grant id, and a replay that changes nothing',
     () =>
-      Effect.scoped(
-        Effect.gen(function* runsThroughTheOperatorComposition() {
-          const authConfiguration = yield* loadAuthConfig();
-          const connections = yield* loadDatabaseConnectionPair();
-          const spiceDb = yield* loadSpiceDbConfig();
-          yield* writeEngineSchema(spiceDb);
-          // The environment says what the stage container says: pools shared through a host registry this test has not.
-          expect(
-            (yield* configureDatabasePool(Redacted.make(connections.runtime.connectionString))).processShared,
-          ).toBe(true);
-          // The very graph the operator command builds, from the integration environment's two URLs: no client of the
-          // run is constructed here, and it builds on private pools all the same.
-          const context = yield* Layer.build(
-            makeStageAccountsRuntime({ databases: connections, spiceDb: Redacted.make(spiceDb) }),
-          );
-          const auth = Context.get(context, AuthDatabase).executor;
-          const core = Context.get(context, CoreDatabase).executor;
-          const sessionRole = sql`select session_user::text as role`;
-          expect(yield* auth.execute<{ readonly role: string }>(sessionRole, 'objects')).toEqual([
-            { role: connections.admin.user },
-          ]);
-          expect(yield* core.execute<{ readonly role: string }>(sessionRole, 'objects')).toEqual([
-            { role: connections.runtime.user },
-          ]);
-          const { declaredWorkloadKeys, modules } = yield* stageAccessModules;
-          const tenantId = randomUUID();
-          const legalEntityId = randomUUID();
-          const owner = randomUUID();
-          const leaver = randomUUID();
-          const ownerEmail = `stage-run-owner-${tenantId}@example.test`;
-          const leaverEmail = `stage-run-leaver-${tenantId}@example.test`;
-          const clientId = `https://stage-run-${tenantId}.example/metadata`;
-          const configurationOf = operatorConfigurationOf({ authConfiguration, connections, declaredWorkloadKeys });
-          const run = runOperatorFile(configurationOf, context, (configuration) =>
-            bootstrapStageAccounts(configuration, { modules }),
-          );
-          const cleanup = deleteLogins(auth, [ownerEmail, leaverEmail], clientId);
-          yield* Effect.addFinalizer(() => cleanup);
-          // The tenant, created by the operator file itself: its owner and the person who will leave it.
-          const created = yield* run({
-            retiredAccountEmails: [],
-            retiredTenants: [],
-            tenants: [
-              {
-                accounts: [
-                  {
-                    authBindingId: randomUUID(),
-                    displayName: 'Stage run owner',
-                    email: ownerEmail,
-                    grants: { owner: true, roles: [] },
-                    password: randomUUID(),
-                    principalId: owner,
+      Effect.provide(
+        Effect.scoped(
+          Effect.gen(function* runsThroughTheOperatorComposition() {
+            const authConfiguration = yield* loadAuthConfig();
+            const connections = yield* loadDatabaseConnectionPair();
+            const spiceDb = yield* loadSpiceDbConfig();
+            yield* writeEngineSchema(spiceDb);
+            // The environment says what the stage container says: pools shared through a host registry this test has not.
+            expect(
+              (yield* configureDatabasePool(Redacted.make(connections.runtime.connectionString))).processShared,
+            ).toBe(true);
+            // The very graph the operator command builds, from the integration environment's two URLs: no client of the
+            // run is constructed here, and it builds on private pools all the same.
+            const context = yield* Layer.build(
+              makeStageAccountsRuntime({ databases: connections, spiceDb: Redacted.make(spiceDb) }),
+            );
+            const auth = Context.get(context, AuthDatabase).executor;
+            const core = Context.get(context, CoreDatabase).executor;
+            const sessionRole = sql`select session_user::text as role`;
+            expect(yield* auth.execute<{ readonly role: string }>(sessionRole, 'objects')).toEqual([
+              { role: connections.admin.user },
+            ]);
+            expect(yield* core.execute<{ readonly role: string }>(sessionRole, 'objects')).toEqual([
+              { role: connections.runtime.user },
+            ]);
+            const { declaredWorkloadKeys, modules } = yield* stageAccessModules;
+            const tenantId = randomUUID();
+            const legalEntityId = randomUUID();
+            const owner = randomUUID();
+            const leaver = randomUUID();
+            const ownerEmail = `stage-run-owner-${tenantId}@example.test`;
+            const leaverEmail = `stage-run-leaver-${tenantId}@example.test`;
+            const clientId = `https://stage-run-${tenantId}.example/metadata`;
+            const configurationOf = operatorConfigurationOf({ authConfiguration, connections, declaredWorkloadKeys });
+            const run = runOperatorFile(configurationOf, context, (configuration) =>
+              bootstrapStageAccounts(configuration, { modules }),
+            );
+            const cleanup = deleteLogins(auth, [ownerEmail, leaverEmail], clientId);
+            yield* Effect.addFinalizer(() => cleanup);
+            // The tenant, created by the operator file itself: its owner and the person who will leave it.
+            const created = yield* run({
+              retiredAccountEmails: [],
+              retiredTenants: [],
+              tenants: [
+                {
+                  accounts: [
+                    {
+                      authBindingId: randomUUID(),
+                      displayName: 'Stage run owner',
+                      email: ownerEmail,
+                      grants: { owner: true, roles: [] },
+                      password: randomUUID(),
+                      principalId: owner,
+                    },
+                    {
+                      authBindingId: randomUUID(),
+                      displayName: 'Stage run leaver',
+                      email: leaverEmail,
+                      grants: { owner: false, roles: ['full_access'] },
+                      password: randomUUID(),
+                      principalId: leaver,
+                    },
+                  ],
+                  defaultLocale: 'cs',
+                  displayName: 'Stage run fixture',
+                  legalEntity: {
+                    legalEntityId,
+                    legalName: 'Stage run s.r.o.',
+                    registrationCountry: 'CZ',
+                    registrationNumber: tenantId,
                   },
-                  {
-                    authBindingId: randomUUID(),
-                    displayName: 'Stage run leaver',
-                    email: leaverEmail,
-                    grants: { owner: false, roles: ['full_access'] },
-                    password: randomUUID(),
-                    principalId: leaver,
-                  },
-                ],
-                defaultLocale: 'cs',
-                displayName: 'Stage run fixture',
-                legalEntity: {
-                  legalEntityId,
-                  legalName: 'Stage run s.r.o.',
-                  registrationCountry: 'CZ',
-                  registrationNumber: tenantId,
+                  moduleKey: 'party.registry',
+                  moduleStateId: randomUUID(),
+                  slug: `stage-run-${tenantId}`,
+                  tenantId,
                 },
-                moduleKey: 'party.registry',
-                moduleStateId: randomUUID(),
-                slug: `stage-run-${tenantId}`,
-                tenantId,
-              },
-            ],
-          });
-          expect(created.accounts.map(({ authUser, principalId }) => ({ authUser, principalId }))).toEqual([
-            { authUser: 'created', principalId: owner },
-            { authUser: 'created', principalId: leaver },
-          ]);
-          const [leaverUser] = yield* auth.select({ id: user.id }).from(user).where(eq(user.email, leaverEmail));
-          const leaverUserId = leaverUser?.id ?? '';
-          // The leaver's connected apps, as the product leaves them: one they disconnected, one an administrator
-          // revoked earlier without any event, one still live, and one still live in a company the owner does not
-          // administer. Another grant of the same login (one it holds as another Principal) keeps its tokens.
-          const apps = {
-            foreign: { binding: randomUUID(), grant: randomUUID(), name: 'Client of an unadministered company' },
-            live: { binding: randomUUID(), grant: randomUUID(), name: 'Live client' },
-            olderAdmin: { binding: randomUUID(), grant: randomUUID(), name: 'Older administrator revocation' },
-            userRevoked: { binding: randomUUID(), grant: randomUUID(), name: 'Disconnected client' },
-          };
-          const survivingGrant = randomUUID();
-          yield* auth.insert(oauthClient).values({ clientId, id: randomUUID(), redirectUris: ['http://127.0.0.1/cb'] });
-          const connect = (
-            app: { readonly binding: string; readonly grant: string; readonly name: string },
-            ending: { readonly by: string; readonly reason: 'admin' | 'user' } | null,
-            company = legalEntityId,
-          ) =>
-            Effect.gen(function* connectApp() {
-              yield* auth.execute(
-                sql`insert into core.oauth_connection_grants
+              ],
+            });
+            expect(created.accounts.map(({ authUser, principalId }) => ({ authUser, principalId }))).toEqual([
+              { authUser: 'created', principalId: owner },
+              { authUser: 'created', principalId: leaver },
+            ]);
+            const [leaverUser] = yield* auth.select({ id: user.id }).from(user).where(eq(user.email, leaverEmail));
+            const leaverUserId = leaverUser?.id ?? '';
+            // The leaver's connected apps, as the product leaves them: one they disconnected, one an administrator
+            // revoked earlier without any event, one still live, and one still live in a company the owner does not
+            // administer. Another grant of the same login (one it holds as another Principal) keeps its tokens.
+            const apps = {
+              foreign: { binding: randomUUID(), grant: randomUUID(), name: 'Client of an unadministered company' },
+              live: { binding: randomUUID(), grant: randomUUID(), name: 'Live client' },
+              olderAdmin: { binding: randomUUID(), grant: randomUUID(), name: 'Older administrator revocation' },
+              userRevoked: { binding: randomUUID(), grant: randomUUID(), name: 'Disconnected client' },
+            };
+            const survivingGrant = randomUUID();
+            yield* auth
+              .insert(oauthClient)
+              .values({ clientId, id: randomUUID(), redirectUris: ['http://127.0.0.1/cb'] });
+            const connect = (
+              app: { readonly binding: string; readonly grant: string; readonly name: string },
+              ending: { readonly by: string; readonly reason: 'admin' | 'user' } | null,
+              company = legalEntityId,
+            ) =>
+              Effect.gen(function* connectApp() {
+                yield* auth.execute(
+                  sql`insert into core.oauth_connection_grants
                       (grant_id, tenant_id, legal_entity_id, user_id, user_principal_id, acting_principal_id, acting_kind,
                        client_id, client_name, client_host, client_kind, modules_json, write_policy, profile_id,
                        auth_binding_id, status, consented_at, last_used_at, revoked_at, revoked_by_principal_id,
@@ -698,415 +702,424 @@ describe('stage-accounts-bootstrap', () => {
                             now() - interval '10 days', now() - interval '1 day',
                             ${ending === null ? null : sql`now() - interval '2 days'`}, ${ending?.by ?? null},
                             ${ending?.reason ?? null})`,
-              );
-              yield* auth.execute(
-                sql`insert into core.principal_auth_bindings
+                );
+                yield* auth.execute(
+                  sql`insert into core.principal_auth_bindings
                       (principal_auth_binding_id, tenant_id, principal_id, authentication_namespace_id, provider,
                        subject_type, provider_subject_id, status)
                     values (${app.binding}, ${tenantId}, ${leaver}, ${STAFF_AUTHENTICATION_NAMESPACE_ID}, 'better_auth',
                             'oauth_grant', ${app.grant}, ${ending === null ? 'active' : 'disabled'})`,
-              );
-            });
-          yield* connect(apps.userRevoked, { by: leaver, reason: 'user' });
-          yield* connect(apps.olderAdmin, { by: owner, reason: 'admin' });
-          yield* connect(apps.live, null);
-          // A second company of the tenant that no access scope covers, so the acting owner administers nothing there.
-          const unadministered = randomUUID();
-          yield* auth.execute(
-            sql`insert into core.legal_entities
+                );
+              });
+            yield* connect(apps.userRevoked, { by: leaver, reason: 'user' });
+            yield* connect(apps.olderAdmin, { by: owner, reason: 'admin' });
+            yield* connect(apps.live, null);
+            // A second company of the tenant that no access scope covers, so the acting owner administers nothing there.
+            const unadministered = randomUUID();
+            yield* auth.execute(
+              sql`insert into core.legal_entities
                   (legal_entity_id, tenant_id, legal_name, registration_country, registration_number, status)
                 values (${unadministered}, ${tenantId}, 'Unadministered s.r.o.', 'CZ', ${unadministered}, 'active')`,
-          );
-          yield* connect(apps.foreign, null, unadministered);
-          const issue = (grantId: string) =>
-            Effect.gen(function* issueGrantTokens() {
-              const refreshId = randomUUID();
-              const scopes = ['openid'];
-              yield* auth.insert(oauthRefreshToken).values({
-                clientId,
-                id: refreshId,
-                referenceId: grantId,
-                scopes,
-                token: randomUUID(),
-                userId: leaverUserId,
+            );
+            yield* connect(apps.foreign, null, unadministered);
+            const issue = (grantId: string) =>
+              Effect.gen(function* issueGrantTokens() {
+                const refreshId = randomUUID();
+                const scopes = ['openid'];
+                yield* auth.insert(oauthRefreshToken).values({
+                  clientId,
+                  id: refreshId,
+                  referenceId: grantId,
+                  scopes,
+                  token: randomUUID(),
+                  userId: leaverUserId,
+                });
+                yield* auth.insert(oauthAccessToken).values({
+                  clientId,
+                  id: randomUUID(),
+                  referenceId: grantId,
+                  refreshId,
+                  scopes,
+                  token: randomUUID(),
+                  userId: leaverUserId,
+                });
+                yield* auth
+                  .insert(oauthConsent)
+                  .values({ clientId, id: randomUUID(), referenceId: grantId, scopes, userId: leaverUserId });
               });
-              yield* auth.insert(oauthAccessToken).values({
-                clientId,
-                id: randomUUID(),
-                referenceId: grantId,
-                refreshId,
-                scopes,
-                token: randomUUID(),
-                userId: leaverUserId,
-              });
-              yield* auth
-                .insert(oauthConsent)
-                .values({ clientId, id: randomUUID(), referenceId: grantId, scopes, userId: leaverUserId });
-            });
-          const leaverGrants = [apps.userRevoked.grant, apps.olderAdmin.grant, apps.live.grant, apps.foreign.grant];
-          yield* Effect.forEach([...leaverGrants, survivingGrant], issue, { concurrency: 1, discard: true });
-          const tokenCountsOf = (grantId: string) =>
-            Effect.all(
-              [
-                auth
-                  .select({ id: oauthAccessToken.id })
-                  .from(oauthAccessToken)
-                  .where(eq(oauthAccessToken.referenceId, grantId)),
-                auth
-                  .select({ id: oauthRefreshToken.id })
-                  .from(oauthRefreshToken)
-                  .where(eq(oauthRefreshToken.referenceId, grantId)),
-                auth.select({ id: oauthConsent.id }).from(oauthConsent).where(eq(oauthConsent.referenceId, grantId)),
-              ],
-              { concurrency: 1 },
-            ).pipe(Effect.map((tables) => tables.map((rows) => rows.length)));
-          const revocationEvents = auth.execute<{
-            readonly auth_method: string;
-            readonly company: string;
-            readonly evidence: unknown;
-            readonly grant: string;
-            readonly outcome: string;
-            readonly outcome_code: string;
-            readonly principal: string;
-          }>(
-            sql`select target_resource_id as grant, principal_id::text as principal, legal_entity_id::text as company,
+            const leaverGrants = [apps.userRevoked.grant, apps.olderAdmin.grant, apps.live.grant, apps.foreign.grant];
+            yield* Effect.forEach([...leaverGrants, survivingGrant], issue, { concurrency: 1, discard: true });
+            const tokenCountsOf = (grantId: string) =>
+              Effect.all(
+                [
+                  auth
+                    .select({ id: oauthAccessToken.id })
+                    .from(oauthAccessToken)
+                    .where(eq(oauthAccessToken.referenceId, grantId)),
+                  auth
+                    .select({ id: oauthRefreshToken.id })
+                    .from(oauthRefreshToken)
+                    .where(eq(oauthRefreshToken.referenceId, grantId)),
+                  auth.select({ id: oauthConsent.id }).from(oauthConsent).where(eq(oauthConsent.referenceId, grantId)),
+                ],
+                { concurrency: 1 },
+              ).pipe(Effect.map((tables) => tables.map((rows) => rows.length)));
+            const revocationEvents = auth.execute<{
+              readonly auth_method: string;
+              readonly company: string;
+              readonly evidence: unknown;
+              readonly grant: string;
+              readonly outcome: string;
+              readonly outcome_code: string;
+              readonly principal: string;
+            }>(
+              sql`select target_resource_id as grant, principal_id::text as principal, legal_entity_id::text as company,
                        auth_method, outcome, outcome_code, evidence_json as evidence
                   from core.audit_events where tenant_id = ${tenantId} and event_type = 'oauth.connection.revoked'`,
-            'objects',
-          );
-          const grantRows = auth.execute<{
-            readonly grant: string;
-            readonly reason: string | null;
-            readonly revoked_by: string | null;
-            readonly status: string;
-          }>(
-            sql`select grant_id::text as grant, status, revoke_reason as reason, revoked_by_principal_id::text as revoked_by
+              'objects',
+            );
+            const grantRows = auth.execute<{
+              readonly grant: string;
+              readonly reason: string | null;
+              readonly revoked_by: string | null;
+              readonly status: string;
+            }>(
+              sql`select grant_id::text as grant, status, revoke_reason as reason, revoked_by_principal_id::text as revoked_by
                   from core.oauth_connection_grants where tenant_id = ${tenantId}`,
-            'objects',
-          );
-          const retirement = {
-            retiredAccountEmails: [],
-            retiredPrincipals: [{ email: leaverEmail, principalId: leaver, tenantId }],
-            retiredTenants: [],
-            tenants: [],
-          };
-          // The live app in a company the acting owner does not administer refuses the whole file under Core's own
-          // code, which reaches the operator's output line, and the move transaction writes nothing.
-          const grantsBefore = (yield* grantRows).toSorted(byGrant);
-          const refused = yield* run(retirement).pipe(Effect.flip);
-          expect(refused.code).toBe('stage_connected_app_not_administered');
-          expect(refused.reason).toContain(`${apps.foreign.name} (${clientId})`);
-          expect(refused.reason).toContain(`company ${unadministered}`);
-          expect(stageAccountsFailureLine(refused)).toBe(
-            `Stage accounts bootstrap failed (stage_connected_app_not_administered): ${refused.reason}`,
-          );
-          expect((yield* grantRows).toSorted(byGrant)).toEqual(grantsBefore);
-          expect(yield* revocationEvents).toEqual([]);
-          for (const grantId of [...leaverGrants, survivingGrant]) {
-            expect(yield* tokenCountsOf(grantId)).toEqual([1, 1, 1]);
-          }
-          // The person disconnects that app in the product (the grant revoked, its binding only disabled), and the
-          // same file then retires them.
-          yield* auth.execute(
-            sql`update core.oauth_connection_grants
+              'objects',
+            );
+            const retirement = {
+              retiredAccountEmails: [],
+              retiredPrincipals: [{ email: leaverEmail, principalId: leaver, tenantId }],
+              retiredTenants: [],
+              tenants: [],
+            };
+            // The live app in a company the acting owner does not administer refuses the whole file under Core's own
+            // code, which reaches the operator's output line, and the move transaction writes nothing.
+            const grantsBefore = (yield* grantRows).toSorted(byGrant);
+            const refused = yield* run(retirement).pipe(Effect.flip);
+            expect(refused.code).toBe('stage_connected_app_not_administered');
+            expect(refused.reason).toContain(`${apps.foreign.name} (${clientId})`);
+            expect(refused.reason).toContain(`company ${unadministered}`);
+            expect(stageAccountsFailureLine(refused)).toBe(
+              `Stage accounts bootstrap failed (stage_connected_app_not_administered): ${refused.reason}`,
+            );
+            expect((yield* grantRows).toSorted(byGrant)).toEqual(grantsBefore);
+            expect(yield* revocationEvents).toEqual([]);
+            for (const grantId of [...leaverGrants, survivingGrant]) {
+              expect(yield* tokenCountsOf(grantId)).toEqual([1, 1, 1]);
+            }
+            // The person disconnects that app in the product (the grant revoked, its binding only disabled), and the
+            // same file then retires them.
+            yield* auth.execute(
+              sql`update core.oauth_connection_grants
                   set status = 'revoked', revoked_at = now(), revoked_by_principal_id = ${leaver}, revoke_reason = 'user'
                 where grant_id = ${apps.foreign.grant}`,
-          );
-          yield* auth.execute(
-            sql`update core.principal_auth_bindings
+            );
+            yield* auth.execute(
+              sql`update core.principal_auth_bindings
                   set status = 'disabled', binding_revision = binding_revision + 1, updated_at = now()
                 where principal_auth_binding_id = ${apps.foreign.binding}`,
-          );
-          const retired = yield* run(retirement);
-          expect(
-            retired.departures.map(({ archives, email, principalId, tenantId: at }) => ({
-              archives,
-              at,
-              email,
-              principalId,
-            })),
-          ).toEqual([{ archives: true, at: tenantId, email: leaverEmail, principalId: leaver }]);
-          expect(retired.endedConnectedApps.map(({ grantId, status }) => ({ grantId, status }))).toEqual([
-            { grantId: apps.live.grant, status: 'active' },
-          ]);
-          expect((yield* grantRows).toSorted(byGrant)).toEqual(
-            [
-              { grant: apps.userRevoked.grant, reason: 'user', revoked_by: leaver, status: 'revoked' },
-              { grant: apps.olderAdmin.grant, reason: 'admin', revoked_by: owner, status: 'revoked' },
-              { grant: apps.live.grant, reason: 'admin', revoked_by: owner, status: 'revoked' },
-              { grant: apps.foreign.grant, reason: 'user', revoked_by: leaver, status: 'revoked' },
-            ].toSorted(byGrant),
-          );
-          // Core recorded exactly the app the run moved from active to revoked, in the run's transaction on the runtime
-          // login: the acting owner as actor, reason admin, the bootstrap's note. The two disconnected apps and the older
-          // administrator revocation get none.
-          const recorded = [
-            {
-              auth_method: 'session',
-              company: legalEntityId,
-              evidence: {
-                clientId,
-                clientName: apps.live.name,
-                grantId: apps.live.grant,
-                note: STAGE_RETIREMENT_REASON,
-                reason: 'admin',
-                revokedByPrincipalId: owner,
-                userPrincipalId: leaver,
+            );
+            const retired = yield* run(retirement);
+            expect(
+              retired.departures.map(({ archives, email, principalId, tenantId: at }) => ({
+                archives,
+                at,
+                email,
+                principalId,
+              })),
+            ).toEqual([{ archives: true, at: tenantId, email: leaverEmail, principalId: leaver }]);
+            expect(retired.endedConnectedApps.map(({ grantId, status }) => ({ grantId, status }))).toEqual([
+              { grantId: apps.live.grant, status: 'active' },
+            ]);
+            expect((yield* grantRows).toSorted(byGrant)).toEqual(
+              [
+                { grant: apps.userRevoked.grant, reason: 'user', revoked_by: leaver, status: 'revoked' },
+                { grant: apps.olderAdmin.grant, reason: 'admin', revoked_by: owner, status: 'revoked' },
+                { grant: apps.live.grant, reason: 'admin', revoked_by: owner, status: 'revoked' },
+                { grant: apps.foreign.grant, reason: 'user', revoked_by: leaver, status: 'revoked' },
+              ].toSorted(byGrant),
+            );
+            // Core recorded exactly the app the run moved from active to revoked, in the run's transaction on the runtime
+            // login: the acting owner as actor, reason admin, the bootstrap's note. The two disconnected apps and the older
+            // administrator revocation get none.
+            const recorded = [
+              {
+                auth_method: 'session',
+                company: legalEntityId,
+                evidence: {
+                  clientId,
+                  clientName: apps.live.name,
+                  grantId: apps.live.grant,
+                  note: STAGE_RETIREMENT_REASON,
+                  reason: 'admin',
+                  revokedByPrincipalId: owner,
+                  userPrincipalId: leaver,
+                },
+                grant: apps.live.grant,
+                outcome: 'succeeded',
+                outcome_code: 'admin',
+                principal: owner,
               },
-              grant: apps.live.grant,
-              outcome: 'succeeded',
-              outcome_code: 'admin',
-              principal: owner,
-            },
-          ];
-          expect(yield* revocationEvents).toEqual(recorded);
-          // After the commit the Shell deleted the tokens and consent of every app of the person, by grant id, and
-          // nothing of the login's other grant.
-          for (const grantId of leaverGrants) {
-            expect(yield* tokenCountsOf(grantId)).toEqual([0, 0, 0]);
-          }
-          expect(yield* tokenCountsOf(survivingGrant)).toEqual([1, 1, 1]);
-          // The same file again ends nothing, so it records nothing, says so, and finds nothing left to delete.
-          const replayed = yield* run(retirement);
-          expect(replayed.endedConnectedApps).toEqual([]);
-          expect(replayed.departures.map((departure) => stageDepartureLine(departure, 'commit'))).toEqual([
-            `The Principal of ${leaverEmail} was retired already: tenant=${tenantId} principal=${leaver}; the run wrote nothing of it again`,
-          ]);
-          expect(yield* revocationEvents).toEqual(recorded);
-          for (const grantId of leaverGrants) {
-            expect(yield* tokenCountsOf(grantId)).toEqual([0, 0, 0]);
-          }
-          expect(yield* tokenCountsOf(survivingGrant)).toEqual([1, 1, 1]);
-        }).pipe(Effect.provide(NodeServices.layer)),
+            ];
+            expect(yield* revocationEvents).toEqual(recorded);
+            // After the commit the Shell deleted the tokens and consent of every app of the person, by grant id, and
+            // nothing of the login's other grant.
+            for (const grantId of leaverGrants) {
+              expect(yield* tokenCountsOf(grantId)).toEqual([0, 0, 0]);
+            }
+            expect(yield* tokenCountsOf(survivingGrant)).toEqual([1, 1, 1]);
+            // The same file again ends nothing, so it records nothing, says so, and finds nothing left to delete.
+            const replayed = yield* run(retirement);
+            expect(replayed.endedConnectedApps).toEqual([]);
+            expect(replayed.departures.map((departure) => stageDepartureLine(departure, 'commit'))).toEqual([
+              `The Principal of ${leaverEmail} was retired already: tenant=${tenantId} principal=${leaver}; the run wrote nothing of it again`,
+            ]);
+            expect(yield* revocationEvents).toEqual(recorded);
+            for (const grantId of leaverGrants) {
+              expect(yield* tokenCountsOf(grantId)).toEqual([0, 0, 0]);
+            }
+            expect(yield* tokenCountsOf(survivingGrant)).toEqual([1, 1, 1]);
+          }).pipe(Effect.provide(NodeServices.layer)),
+        ),
+        SecureRandom.layerWebCrypto,
       ).pipe(Effect.provide(StagePoolSettingLive)),
     180_000,
   );
   it.live(
     'rehearses the AKROS move by default: the real move transaction, rolled back, leaves every table as it was, and the real run then writes exactly what the rehearsal printed',
     () =>
-      Effect.scoped(
-        Effect.gen(function* dryRunsTheAkrosMove() {
-          const authConfiguration = yield* loadAuthConfig();
-          const connections = yield* loadDatabaseConnectionPair();
-          const spiceDb = yield* loadSpiceDbConfig();
-          yield* writeEngineSchema(spiceDb);
-          const context = yield* Layer.build(
-            makeStageAccountsRuntime({ databases: connections, spiceDb: Redacted.make(spiceDb) }),
-          );
-          const auth = Context.get(context, AuthDatabase).executor;
-          const { declaredWorkloadKeys, modules } = yield* stageAccessModules;
-          // The tenant an e-shop login leaves, and AKROS, where the same login gets a Principal of its own.
-          const source = randomUUID();
-          const destination = randomUUID();
-          const sourceCompany = randomUUID();
-          const owner = randomUUID();
-          const leaver = randomUUID();
-          const attached = { binding: randomUUID(), principal: randomUUID() };
-          const emails = {
-            destinationOwner: `stage-dry-destination-owner-${source}@example.test`,
-            leaver: `stage-dry-leaver-${source}@example.test`,
-            owner: `stage-dry-owner-${source}@example.test`,
-          };
-          const clientId = `https://stage-dry-${source}.example/metadata`;
-          const configurationOf = operatorConfigurationOf({ authConfiguration, connections, declaredWorkloadKeys });
-          const realRun = runOperatorFile(configurationOf, context, (configuration) =>
-            bootstrapStageAccounts(configuration, { modules }),
-          );
-          const dryRun = runOperatorFile(configurationOf, context, (configuration) =>
-            rehearseStageAccounts(configuration, { modules }),
-          );
-          yield* Effect.addFinalizer(() => deleteLogins(auth, Object.values(emails), clientId));
-          yield* realRun({
-            retiredAccountEmails: [],
-            retiredTenants: [],
-            tenants: [
-              stageTenantOf(source, sourceCompany, [
-                { displayName: 'Stage dry run owner', email: emails.owner, owner: true, principalId: owner },
-                { displayName: 'Stage dry run leaver', email: emails.leaver, owner: false, principalId: leaver },
-              ]),
-              stageTenantOf(destination, randomUUID(), [
-                {
-                  displayName: 'Stage dry run AKROS owner',
-                  email: emails.destinationOwner,
-                  owner: true,
-                  principalId: randomUUID(),
-                },
-              ]),
-            ],
-          });
-          const [leaverUser] = yield* auth.select({ id: user.id }).from(user).where(eq(user.email, emails.leaver));
-          const leaverUserId = leaverUser?.id ?? '';
-          // The leaver's company directory row, the app they still use and one they disconnected, each with tokens.
-          yield* auth.execute(
-            sql`insert into core.principal_company_memberships (tenant_id, legal_entity_id, principal_id, affiliation, status)
+      Effect.provide(
+        Effect.scoped(
+          Effect.gen(function* dryRunsTheAkrosMove() {
+            const authConfiguration = yield* loadAuthConfig();
+            const connections = yield* loadDatabaseConnectionPair();
+            const spiceDb = yield* loadSpiceDbConfig();
+            yield* writeEngineSchema(spiceDb);
+            const context = yield* Layer.build(
+              makeStageAccountsRuntime({ databases: connections, spiceDb: Redacted.make(spiceDb) }),
+            );
+            const auth = Context.get(context, AuthDatabase).executor;
+            const { declaredWorkloadKeys, modules } = yield* stageAccessModules;
+            // The tenant an e-shop login leaves, and AKROS, where the same login gets a Principal of its own.
+            const source = randomUUID();
+            const destination = randomUUID();
+            const sourceCompany = randomUUID();
+            const owner = randomUUID();
+            const leaver = randomUUID();
+            const attached = { binding: randomUUID(), principal: randomUUID() };
+            const emails = {
+              destinationOwner: `stage-dry-destination-owner-${source}@example.test`,
+              leaver: `stage-dry-leaver-${source}@example.test`,
+              owner: `stage-dry-owner-${source}@example.test`,
+            };
+            const clientId = `https://stage-dry-${source}.example/metadata`;
+            const configurationOf = operatorConfigurationOf({ authConfiguration, connections, declaredWorkloadKeys });
+            const realRun = runOperatorFile(configurationOf, context, (configuration) =>
+              bootstrapStageAccounts(configuration, { modules }),
+            );
+            const dryRun = runOperatorFile(configurationOf, context, (configuration) =>
+              rehearseStageAccounts(configuration, { modules }),
+            );
+            yield* Effect.addFinalizer(() => deleteLogins(auth, Object.values(emails), clientId));
+            yield* realRun({
+              retiredAccountEmails: [],
+              retiredTenants: [],
+              tenants: [
+                stageTenantOf(source, sourceCompany, [
+                  { displayName: 'Stage dry run owner', email: emails.owner, owner: true, principalId: owner },
+                  { displayName: 'Stage dry run leaver', email: emails.leaver, owner: false, principalId: leaver },
+                ]),
+                stageTenantOf(destination, randomUUID(), [
+                  {
+                    displayName: 'Stage dry run AKROS owner',
+                    email: emails.destinationOwner,
+                    owner: true,
+                    principalId: randomUUID(),
+                  },
+                ]),
+              ],
+            });
+            const [leaverUser] = yield* auth.select({ id: user.id }).from(user).where(eq(user.email, emails.leaver));
+            const leaverUserId = leaverUser?.id ?? '';
+            // The leaver's company directory row, the app they still use and one they disconnected, each with tokens.
+            yield* auth.execute(
+              sql`insert into core.principal_company_memberships (tenant_id, legal_entity_id, principal_id, affiliation, status)
                   values (${source}, ${sourceCompany}, ${leaver}, 'employee', 'active')`,
-          );
-          yield* auth.insert(oauthClient).values({ clientId, id: randomUUID(), redirectUris: ['http://127.0.0.1/cb'] });
-          const live = { binding: randomUUID(), grant: randomUUID(), name: 'Live e-shop client' };
-          const disconnected = { binding: randomUUID(), grant: randomUUID(), name: 'Disconnected client' };
-          const connection = {
-            clientId,
-            company: sourceCompany,
-            person: leaver,
-            tenantId: source,
-            userId: leaverUserId,
-          };
-          yield* seedAppConnection(auth, { ...connection, app: live }, null);
-          yield* seedAppConnection(auth, { ...connection, app: disconnected }, { by: leaver, reason: 'user' });
-          const snapshot = stageRunRowsOf(auth, {
-            emails: Object.values(emails),
-            tenantIds: [source, destination],
-            userId: leaverUserId,
-          });
-          const leaverRows = (condition: SQL) =>
-            auth.execute<{ readonly count: number; readonly table: string }>(
-              sql`select 'membership' as table, count(*)::int as count from core.access_memberships
+            );
+            yield* auth
+              .insert(oauthClient)
+              .values({ clientId, id: randomUUID(), redirectUris: ['http://127.0.0.1/cb'] });
+            const live = { binding: randomUUID(), grant: randomUUID(), name: 'Live e-shop client' };
+            const disconnected = { binding: randomUUID(), grant: randomUUID(), name: 'Disconnected client' };
+            const connection = {
+              clientId,
+              company: sourceCompany,
+              person: leaver,
+              tenantId: source,
+              userId: leaverUserId,
+            };
+            yield* seedAppConnection(auth, { ...connection, app: live }, null);
+            yield* seedAppConnection(auth, { ...connection, app: disconnected }, { by: leaver, reason: 'user' });
+            const snapshot = stageRunRowsOf(auth, {
+              emails: Object.values(emails),
+              tenantIds: [source, destination],
+              userId: leaverUserId,
+            });
+            const leaverRows = (condition: SQL) =>
+              auth.execute<{ readonly count: number; readonly table: string }>(
+                sql`select 'membership' as table, count(*)::int as count from core.access_memberships
                     where tenant_id = ${source} and principal_id = ${leaver} and ${condition}
                   union all select 'assignment', count(*)::int from core.access_assignments
                     where tenant_id = ${source} and principal_id = ${leaver} and ${condition}`,
+                'objects',
+              );
+            const bindingsOfTheLeaver = auth.execute<{
+              readonly provider: string;
+              readonly status: string;
+              readonly subjectType: string;
+            }>(
+              sql`select provider, status, subject_type as "subjectType" from core.principal_auth_bindings
+                  where tenant_id = ${source} and principal_id = ${leaver} order by 1, 2, 3`,
               'objects',
             );
-          const bindingsOfTheLeaver = auth.execute<{
-            readonly provider: string;
-            readonly status: string;
-            readonly subjectType: string;
-          }>(
-            sql`select provider, status, subject_type as "subjectType" from core.principal_auth_bindings
-                  where tenant_id = ${source} and principal_id = ${leaver} order by 1, 2, 3`,
-            'objects',
-          );
-          const before = yield* snapshot;
-          const heldBefore = yield* leaverRows(sql`status not in ('revoked', 'expired')`);
-          const revokedBefore = yield* leaverRows(sql`status = 'revoked'`);
-          const bindingsBefore = yield* bindingsOfTheLeaver;
-          const operatorFile: OperatorFile = {
-            attachedLogins: [
+            const before = yield* snapshot;
+            const heldBefore = yield* leaverRows(sql`status not in ('revoked', 'expired')`);
+            const revokedBefore = yield* leaverRows(sql`status = 'revoked'`);
+            const bindingsBefore = yield* bindingsOfTheLeaver;
+            const operatorFile: OperatorFile = {
+              attachedLogins: [
+                {
+                  authBindingId: attached.binding,
+                  displayName: 'Stage dry run leaver in AKROS',
+                  email: emails.leaver,
+                  principalId: attached.principal,
+                  tenantId: destination,
+                },
+              ],
+              retiredAccountEmails: [],
+              retiredPrincipals: [{ email: emails.leaver, principalId: leaver, tenantId: source }],
+              retiredTenants: [],
+              tenants: [],
+            };
+            // The operator's command with no argument, read as the command reads it, is the dry run: the very move
+            // transaction of the real run, rolled back. Every table the real run writes is as it was.
+            const requested = yield* Ref.make<readonly StageAccountsExecution[]>([]);
+            yield* makeStageAccountsCommand((execution) => Ref.update(requested, (runs) => [...runs, execution])).pipe(
+              Effect.provide(Stdio.layerTest({ args: Effect.succeed([]) })),
+            );
+            expect(yield* Ref.get(requested)).toEqual(['dry-run']);
+            const dry = yield* dryRun(operatorFile);
+            expect(yield* snapshot).toEqual(before);
+            expect(dry.departures).toHaveLength(1);
+            const [departure] = dry.departures;
+            if (departure === undefined) {
+              return yield* Effect.die(new Error('the dry run plans exactly one departure'));
+            }
+            expect(countOf(heldBefore, 'membership')).toBeGreaterThan(0);
+            expect(countOf(heldBefore, 'assignment')).toBeGreaterThan(0);
+            expect({
+              archives: departure.archives,
+              directory: departure.directory,
+              ended: departure.ended,
+              revocationEvents: departure.revocationEvents,
+            }).toEqual({
+              archives: true,
+              directory: 1,
+              ended: {
+                assignments: countOf(heldBefore, 'assignment'),
+                delegations: 0,
+                memberships: countOf(heldBefore, 'membership'),
+                teamPlaces: 0,
+              },
+              revocationEvents: 1,
+            });
+            expect(departure.bindings.toSorted(byBinding)).toEqual(bindingsBefore.toSorted(byBinding));
+            expect(departure.bindings.toSorted(byBinding)).toEqual([
+              { provider: 'better_auth', status: 'active', subjectType: 'oauth_grant' },
+              { provider: 'better_auth', status: 'disabled', subjectType: 'oauth_grant' },
+              { provider: 'better_auth', status: 'active', subjectType: 'user' },
+            ]);
+            expect(departure.connectedApps.map(({ grantId, status }) => ({ grantId, status }))).toEqual([
+              { grantId: live.grant, status: 'active' },
+            ]);
+            expect(dry.attachments).toEqual([
               {
                 authBindingId: attached.binding,
-                displayName: 'Stage dry run leaver in AKROS',
+                created: true,
                 email: emails.leaver,
                 principalId: attached.principal,
+                providerUserId: leaverUserId,
                 tenantId: destination,
               },
-            ],
-            retiredAccountEmails: [],
-            retiredPrincipals: [{ email: emails.leaver, principalId: leaver, tenantId: source }],
-            retiredTenants: [],
-            tenants: [],
-          };
-          // The operator's command with no argument, read as the command reads it, is the dry run: the very move
-          // transaction of the real run, rolled back. Every table the real run writes is as it was.
-          const requested = yield* Ref.make<readonly StageAccountsExecution[]>([]);
-          yield* makeStageAccountsCommand((execution) => Ref.update(requested, (runs) => [...runs, execution])).pipe(
-            Effect.provide(Stdio.layerTest({ args: Effect.succeed([]) })),
-          );
-          expect(yield* Ref.get(requested)).toEqual(['dry-run']);
-          const dry = yield* dryRun(operatorFile);
-          expect(yield* snapshot).toEqual(before);
-          expect(dry.departures).toHaveLength(1);
-          const [departure] = dry.departures;
-          if (departure === undefined) {
-            return yield* Effect.die(new Error('the dry run plans exactly one departure'));
-          }
-          expect(countOf(heldBefore, 'membership')).toBeGreaterThan(0);
-          expect(countOf(heldBefore, 'assignment')).toBeGreaterThan(0);
-          expect({
-            archives: departure.archives,
-            directory: departure.directory,
-            ended: departure.ended,
-            revocationEvents: departure.revocationEvents,
-          }).toEqual({
-            archives: true,
-            directory: 1,
-            ended: {
-              assignments: countOf(heldBefore, 'assignment'),
-              delegations: 0,
-              memberships: countOf(heldBefore, 'membership'),
-              teamPlaces: 0,
-            },
-            revocationEvents: 1,
-          });
-          expect(departure.bindings.toSorted(byBinding)).toEqual(bindingsBefore.toSorted(byBinding));
-          expect(departure.bindings.toSorted(byBinding)).toEqual([
-            { provider: 'better_auth', status: 'active', subjectType: 'oauth_grant' },
-            { provider: 'better_auth', status: 'disabled', subjectType: 'oauth_grant' },
-            { provider: 'better_auth', status: 'active', subjectType: 'user' },
-          ]);
-          expect(departure.connectedApps.map(({ grantId, status }) => ({ grantId, status }))).toEqual([
-            { grantId: live.grant, status: 'active' },
-          ]);
-          expect(dry.attachments).toEqual([
-            {
-              authBindingId: attached.binding,
-              created: true,
-              email: emails.leaver,
-              principalId: attached.principal,
-              providerUserId: leaverUserId,
-              tenantId: destination,
-            },
-          ]);
-          expect(dry.connectedApps.map(({ grantId }) => grantId).toSorted()).toEqual(
-            [live.grant, disconnected.grant].toSorted(),
-          );
-          expect([dry.accounts, dry.completedConnectedApps, dry.leftTenantIds]).toEqual([[], [], [source]]);
-          // What the operator reads before the real run.
-          const lines = stageAccountsDryRunLines(dry);
-          expect(lines[0]).toMatch(/^Stage accounts dry run: .*nothing was written$/u);
-          expect(lines.slice(1)).toEqual([
-            `Would retire the Principal of ${emails.leaver}: tenant=${source} principal=${leaver} bindings=better_auth/oauth_grant:active=1,better_auth/oauth_grant:disabled=1,better_auth/user:active=1 memberships=${departure.ended.memberships} assignments=${departure.ended.assignments} delegations=0 teamPlaces=0 directory=1 auditEvents=1`,
-            `Would end connected app "${live.name}" (${clientId}) of ${emails.leaver}: tenant=${source} grant=${live.grant} was=active lastUsed=${lastUseOf(departure.connectedApps[0])}`,
-            `Would attach login ${emails.leaver}: tenant=${destination} principal=${attached.principal} binding=${attached.binding}`,
-            'Would write 1 audit events (oauth.connection.revoked)',
-            'Dry run skipped the clean-up after the commit: the run would delete the Better Auth tokens and consent of 2 connected apps of the people it retires',
-            `Dry run skipped the authorization reconcile of tenant ${source}, which somebody leaves`,
-            'Nothing was written. Check every line above; the real run of the same, unchanged file is `node scripts/bootstrap-stage-accounts.mts --commit`',
-          ]);
-          // The real run then writes exactly the moves the dry run printed.
-          const real = yield* realRun(operatorFile);
-          expect(dry.departures).toEqual(real.moves.departures.map((moved) => ({ ...moved, email: emails.leaver })));
-          expect(dry.attachments).toEqual(real.moves.attachments.map((moved) => ({ ...moved, email: emails.leaver })));
-          expect(real.endedConnectedApps.map(({ grantId }) => grantId)).toEqual([live.grant]);
-          const revokedAfter = yield* leaverRows(sql`status = 'revoked'`);
-          expect(countOf(revokedAfter, 'membership') - countOf(revokedBefore, 'membership')).toBe(
-            departure.ended.memberships,
-          );
-          expect(countOf(revokedAfter, 'assignment') - countOf(revokedBefore, 'assignment')).toBe(
-            departure.ended.assignments,
-          );
-          expect(yield* leaverRows(sql`status not in ('revoked', 'expired')`)).toEqual([
-            { count: 0, table: 'membership' },
-            { count: 0, table: 'assignment' },
-          ]);
-          expect((yield* bindingsOfTheLeaver).map(({ status }) => status)).toEqual(['revoked', 'revoked', 'revoked']);
-          expect(
-            yield* auth.execute<{ readonly directory: string; readonly principal: string }>(
-              sql`select p.status as principal, d.status as directory from core.principals p
+            ]);
+            expect(dry.connectedApps.map(({ grantId }) => grantId).toSorted()).toEqual(
+              [live.grant, disconnected.grant].toSorted(),
+            );
+            expect([dry.accounts, dry.completedConnectedApps, dry.leftTenantIds]).toEqual([[], [], [source]]);
+            // What the operator reads before the real run.
+            const lines = stageAccountsDryRunLines(dry);
+            expect(lines[0]).toMatch(/^Stage accounts dry run: .*nothing was written$/u);
+            expect(lines.slice(1)).toEqual([
+              `Would retire the Principal of ${emails.leaver}: tenant=${source} principal=${leaver} bindings=better_auth/oauth_grant:active=1,better_auth/oauth_grant:disabled=1,better_auth/user:active=1 memberships=${departure.ended.memberships} assignments=${departure.ended.assignments} delegations=0 teamPlaces=0 directory=1 auditEvents=1`,
+              `Would end connected app "${live.name}" (${clientId}) of ${emails.leaver}: tenant=${source} grant=${live.grant} was=active lastUsed=${lastUseOf(departure.connectedApps[0])}`,
+              `Would attach login ${emails.leaver}: tenant=${destination} principal=${attached.principal} binding=${attached.binding}`,
+              'Would write 1 audit events (oauth.connection.revoked)',
+              'Dry run skipped the clean-up after the commit: the run would delete the Better Auth tokens and consent of 2 connected apps of the people it retires',
+              `Dry run skipped the authorization reconcile of tenant ${source}, which somebody leaves`,
+              'Nothing was written. Check every line above; the real run of the same, unchanged file is `node scripts/bootstrap-stage-accounts.mts --commit`',
+            ]);
+            // The real run then writes exactly the moves the dry run printed.
+            const real = yield* realRun(operatorFile);
+            expect(dry.departures).toEqual(real.moves.departures.map((moved) => ({ ...moved, email: emails.leaver })));
+            expect(dry.attachments).toEqual(
+              real.moves.attachments.map((moved) => ({ ...moved, email: emails.leaver })),
+            );
+            expect(real.endedConnectedApps.map(({ grantId }) => grantId)).toEqual([live.grant]);
+            const revokedAfter = yield* leaverRows(sql`status = 'revoked'`);
+            expect(countOf(revokedAfter, 'membership') - countOf(revokedBefore, 'membership')).toBe(
+              departure.ended.memberships,
+            );
+            expect(countOf(revokedAfter, 'assignment') - countOf(revokedBefore, 'assignment')).toBe(
+              departure.ended.assignments,
+            );
+            expect(yield* leaverRows(sql`status not in ('revoked', 'expired')`)).toEqual([
+              { count: 0, table: 'membership' },
+              { count: 0, table: 'assignment' },
+            ]);
+            expect((yield* bindingsOfTheLeaver).map(({ status }) => status)).toEqual(['revoked', 'revoked', 'revoked']);
+            expect(
+              yield* auth.execute<{ readonly directory: string; readonly principal: string }>(
+                sql`select p.status as principal, d.status as directory from core.principals p
                     join core.principal_company_memberships d on d.tenant_id = p.tenant_id and d.principal_id = p.principal_id
                     where p.tenant_id = ${source} and p.principal_id = ${leaver}`,
-              'objects',
-            ),
-          ).toEqual([{ directory: 'departed', principal: 'archived' }]);
-          expect(
-            yield* auth.execute<{ readonly grant: string; readonly principal: string }>(
-              sql`select target_resource_id as grant, principal_id::text as principal from core.audit_events
+                'objects',
+              ),
+            ).toEqual([{ directory: 'departed', principal: 'archived' }]);
+            expect(
+              yield* auth.execute<{ readonly grant: string; readonly principal: string }>(
+                sql`select target_resource_id as grant, principal_id::text as principal from core.audit_events
                     where tenant_id = ${source} and event_type = 'oauth.connection.revoked'`,
-              'objects',
-            ),
-          ).toEqual([{ grant: live.grant, principal: owner }]);
-          expect(
-            yield* auth.execute<{ readonly binding: string; readonly principal: string; readonly subject: string }>(
-              sql`select p.status as principal, b.status as binding, b.provider_subject_id as subject
+                'objects',
+              ),
+            ).toEqual([{ grant: live.grant, principal: owner }]);
+            expect(
+              yield* auth.execute<{ readonly binding: string; readonly principal: string; readonly subject: string }>(
+                sql`select p.status as principal, b.status as binding, b.provider_subject_id as subject
                     from core.principals p
                     join core.principal_auth_bindings b on b.tenant_id = p.tenant_id and b.principal_id = p.principal_id
                     where p.tenant_id = ${destination} and p.principal_id = ${attached.principal}`,
-              'objects',
-            ),
-          ).toEqual([{ binding: 'active', principal: 'active', subject: leaverUserId }]);
-          // The clean-up the dry run skipped ran after the real commit: no token or consent of either app is left.
-          const { accessTokens, consents, refreshTokens } = yield* snapshot;
-          expect([accessTokens.length, refreshTokens.length, consents.length]).toEqual([0, 0, 0]);
-          return yield* Effect.void;
-        }).pipe(Effect.provide(NodeServices.layer)),
+                'objects',
+              ),
+            ).toEqual([{ binding: 'active', principal: 'active', subject: leaverUserId }]);
+            // The clean-up the dry run skipped ran after the real commit: no token or consent of either app is left.
+            const { accessTokens, consents, refreshTokens } = yield* snapshot;
+            expect([accessTokens.length, refreshTokens.length, consents.length]).toEqual([0, 0, 0]);
+            return yield* Effect.void;
+          }).pipe(Effect.provide(NodeServices.layer)),
+        ),
+        SecureRandom.layerWebCrypto,
       ).pipe(Effect.provide(StagePoolSettingLive)),
     180_000,
   );

@@ -103,15 +103,15 @@ it.effect('plans and builds every push at once, and lets deliveries alone take t
       ),
     );
     expect(workflow.concurrency).toBeUndefined();
-    expect(workflow.jobs.deliver?.concurrency).toBeUndefined();
-    expect(workflow.jobs.deliver_app?.concurrency).toEqual({ 'cancel-in-progress': false, group: 'zerops-stage' });
+    expect(workflow.jobs['deliver']?.concurrency).toBeUndefined();
+    expect(workflow.jobs['deliver_app']?.concurrency).toEqual({ 'cancel-in-progress': false, group: 'zerops-stage' });
     expect(
       Object.entries(workflow.jobs)
         .filter(([, job]) => job.concurrency?.group === 'zerops-stage')
         .map(([name]) => name),
     ).toEqual(['deliver_app']);
-    expect(workflow.jobs.build?.concurrency?.['cancel-in-progress']).toBe(false);
-    expect(workflow.jobs.lint?.concurrency).toBeUndefined();
+    expect(workflow.jobs['build']?.concurrency?.['cancel-in-progress']).toBe(false);
+    expect(workflow.jobs['lint']?.concurrency).toBeUndefined();
     expect(workflow.jobs['lint-plan']?.concurrency).toBeUndefined();
     for (const [name, job] of Object.entries(workflow.jobs)) {
       for (const step of job.steps) {
@@ -158,20 +158,20 @@ it.effect('requires exact-commit lint success only for mutation, including no-se
         ),
       }),
     )(parse(yield* fs.readFileString(path.resolve(app, '..', WORKFLOW))));
-    const delivery = workflow.jobs.deliver_app;
+    const delivery = workflow.jobs['deliver_app'];
     expect(delivery?.needs).toEqual(['deliver', 'build', 'lint']);
     expect(delivery?.if).toContain("needs.lint.result == 'success'");
     expect(delivery?.if).toContain("needs.deliver.result == 'success'");
-    expect(workflow.jobs.build?.needs).toEqual(['deliver']);
-    expect(workflow.jobs.deliver?.needs).toBeUndefined();
-    expect(workflow.jobs.deliver?.if).toBe("github.ref == 'refs/heads/demo/sales-crm'");
+    expect(workflow.jobs['build']?.needs).toEqual(['deliver']);
+    expect(workflow.jobs['deliver']?.needs).toBeUndefined();
+    expect(workflow.jobs['deliver']?.if).toBe("github.ref == 'refs/heads/demo/sales-crm'");
     expect(workflow.jobs['lint-plan']?.needs).toBeUndefined();
-    expect(workflow.jobs.lint?.needs).toEqual(['lint-plan']);
-    expect(workflow.jobs.lint?.if).toBe("needs.lint-plan.result == 'success'");
+    expect(workflow.jobs['lint']?.needs).toEqual(['lint-plan']);
+    expect(workflow.jobs['lint']?.if).toBe("needs.lint-plan.result == 'success'");
     expect(workflow.jobs['lint-plan']?.if).toContain("startsWith(github.ref, 'refs/heads/candidate/')");
-    expect(workflow.jobs.lint?.steps.some(({ uses }) => uses === './.github/actions/lint-app')).toBe(true);
+    expect(workflow.jobs['lint']?.steps.some(({ uses }) => uses === './.github/actions/lint-app')).toBe(true);
     // No plan output can skip lint: a no-service run still fails if lint fails.
-    expect(workflow.jobs.lint?.if).not.toContain('outputs.any');
+    expect(workflow.jobs['lint']?.if).not.toContain('outputs.any');
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 
@@ -522,7 +522,7 @@ it.effect('delivers only service plans with successful lint, planning and succes
         'needs.lint.result': `'${values.lint}'`,
       };
       const job = workflow.jobs.deliver_app;
-      let condition = job.if.replaceAll(/^\$\{\{\s*|\s*\}\}$/gu, '');
+      let condition = (job.if.startsWith('${{') && job.if.endsWith('}}') ? job.if.slice(3, -2) : job.if).trim();
       for (const [key, value] of Object.entries(context)) {
         condition = condition.replaceAll(key, value);
       }

@@ -204,10 +204,11 @@ export const categoryRepresentatives = (
 /** Post-apply shape: main = first gallery photo, every variant photo is a gallery photo, its own upload or none. */
 export const galleryConsistent = (product: CatalogProduct) => {
   const gallery = product.images ?? [];
+  const galleryPhotos = new Set(gallery);
   return (
     (product.imageSrc ?? '') === (gallery[0] ?? '') &&
     (product.variants ?? []).every(
-      ({ imageSrc = '' }) => imageSrc === '' || gallery.includes(imageSrc) || isMediaImageReference(imageSrc),
+      ({ imageSrc = '' }) => imageSrc === '' || galleryPhotos.has(imageSrc) || isMediaImageReference(imageSrc),
     )
   );
 };
@@ -266,5 +267,10 @@ export const twinReference = (
 
 /** The kept photos in gallery order, each gallery reference once (twins resolve to the same reference). */
 export const galleryOrder = (kept: readonly string[], resolve: (image: string) => string): readonly string[] => [
-  ...new Set(kept.map(resolve).filter((image) => image !== '')),
+  ...new Set(
+    kept.flatMap((image) => {
+      const reference = resolve(image);
+      return reference === '' ? [] : [reference];
+    }),
+  ),
 ];

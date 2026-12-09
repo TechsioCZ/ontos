@@ -111,6 +111,9 @@ const prepareMarkets = (input: MarketsProviderRequest, context: ReadPrepareConte
   return loadMarkets(context.scope, input, { listAccess: context.listAccess });
 };
 
+/** Core Search answers in prepare; the Read's load transaction needs no owner service. */
+type MarketsSearchServices = Readonly<Record<string, never>>;
+
 export const marketsRead = defineRead(
   {
     accessDeclaration: {
@@ -137,7 +140,7 @@ export const marketsRead = defineRead(
   },
   {
     prepare: prepareMarkets,
-    load: (_input, context: ReadLoadContext<Record<never, never>, MarketsProviderResponse>) =>
+    load: (_input, context: ReadLoadContext<MarketsSearchServices, MarketsProviderResponse>) =>
       Effect.succeed({
         evidence: { resultCount: context.prepared.length },
         result: context.prepared,
@@ -145,5 +148,5 @@ export const marketsRead = defineRead(
   },
   // Core Search owns its scoped index transaction in prepare. No owner SQL or service
   // lookup remains inside this Read's load transaction; Core retains its disclosure fence.
-  () => Effect.succeed({}),
+  () => Effect.succeed<MarketsSearchServices>({}),
 );

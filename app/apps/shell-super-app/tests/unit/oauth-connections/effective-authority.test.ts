@@ -24,7 +24,7 @@ test("requested 'all' offers every live module with write only where live write 
     requested: 'all',
     requestedPolicy: 'direct',
   });
-  expect(authority.modules.length).toBe(2);
+  expect(authority.modules).toHaveLength(2);
   expect(authority.modules.find((m) => m.moduleId === 'work.tasks')?.write).toBe(true);
   expect(authority.modules.find((m) => m.moduleId === 'demo.crm')?.write).toBe(false);
 });

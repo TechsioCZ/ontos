@@ -118,13 +118,15 @@ const registryLive = CommerceEnrollmentOwnerEffectRegistryLive.pipe(
         credentials: makeCommerceTenantWorkloadCredentials({}),
       }),
       Layer.succeed(CommercePortalAuthAccountLookupService, {
+        emailRouteOfSubject: unreachable('emailRouteOfSubject'),
+        emailVerifiedOfSubject: unreachable('emailVerifiedOfSubject'),
         existsByEmail: unreachable('existsByEmail'),
         existsByProviderSubject: unreachable('existsByProviderSubject'),
         subjectForOwnerInvocation: unreachable('subjectForOwnerInvocation'),
         verifiedEmailForOwnerInvocation: unreachable('verifiedEmailForOwnerInvocation'),
       }),
       Layer.succeed(CommercePortalAuthAccountCreationReconciliationService, {
-        reissueVerificationEmail: unreachable('reissueVerificationEmail'),
+        settleCreatedAccount: unreachable('settleCreatedAccount'),
       }),
       nodeCryptoLayer,
     ),

@@ -1,3 +1,4 @@
+import { readSymmyMembershipCustomerFacts } from './membership-customer-facts.ts';
 import { SYMMY_FIXTURE_ROUTES } from '@app/shared-contracts/symmy';
 import { GatewayAuthenticationRequiredProblemSchema, GatewayForbiddenProblemSchema } from '@app/shared-contracts';
 import { executeAdmitSymmyJobWithAuthorization } from '@app/symmy-integration/api/admit-symmy-job-action/client';
@@ -6,7 +7,8 @@ import { executeAdmitSymmySyncWithAuthorization } from '@app/symmy-integration/a
 import { AdmitSymmySyncPayloadSchema } from '@app/symmy-integration/api/admit-symmy-sync-action';
 import { executeSymmyJobStatusWithAuthorization } from '@app/symmy-integration/api/symmy-job-status/client';
 import { executeSymmyRouteContextWithAuthorization } from '@app/symmy-integration/api/symmy-route-context/client';
-import { Array as EffectArray, Config, Context, Crypto, Effect, Layer, Match, Option, Redacted, Schema } from 'effect';
+import { Array as EffectArray, Config, Context, Effect, Layer, Match, Option, Redacted, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 
 import { resolveSymmyOwnerReleaseBase } from './owner-release-transport.ts';
 
@@ -215,7 +217,19 @@ const submitSource = Effect.fn('SymmyGovernedDispatch.submitSource')(function* s
     return { customers: request.customers };
   }
   if ('groupCustomers' in request) {
-    return { groupCustomers: request.groupCustomers };
+    if (selected === undefined) {
+      return yield* unavailable();
+    }
+    if (selected.route.replayIdempotencyDigest !== undefined) {
+      return { groupCustomers: request.groupCustomers };
+    }
+    return {
+      groupCustomerFacts: yield* readSymmyMembershipCustomerFacts(
+        { admission, membershipRoute: selected.route, rows: request.groupCustomers },
+        newRequestIdentifier,
+      ),
+      groupCustomers: request.groupCustomers,
+    };
   }
   if ('products' in request) {
     if (selected === undefined) {
@@ -516,10 +530,9 @@ export const makeSymmyGovernedDispatch = (
 export const SymmyGovernedDispatchLive = Layer.effect(
   SymmyGovernedDispatch,
   Effect.gen(function* symmyGovernedDispatchLayer() {
-    const crypto = yield* Crypto.Crypto;
-    return makeSymmyGovernedDispatch(
-      crypto.randomUUIDv4().pipe(Effect.catchTag('PlatformError', unavailable)),
-      (input, acquire) => projectSymmyRegionsWithCrypto(input, acquire, crypto),
+    const crypto = yield* SecureRandom.SecureRandom;
+    return makeSymmyGovernedDispatch(crypto.uuidV4(), (input, acquire) =>
+      projectSymmyRegionsWithCrypto(input, acquire, crypto),
     );
   }),
 );

@@ -21,7 +21,7 @@ const sentenceCase =
 export const neutralCatalogText = (text: string): string =>
   text
     .replaceAll(
-      /\b(?<preposition>v|z)\s+(?<noun>nabídce|nabídky|sortimentu)\s+akros(?:u|\.cz)?\b/giu,
+      /\b(?<preposition>[vz])\s+(?<noun>nabídce|nabídky|sortimentu)\s+akros(?:u|\.cz)?\b/giu,
       (_match, preposition: string, noun: string) => assortmentPhrase(preposition, noun),
     )
     .replaceAll(/\bna\s+(?:webu|e-shopu)\s+akros(?:\.cz)?\b/giu, sentenceCase('v našem obchodě'))
@@ -46,9 +46,49 @@ export const isBrandedCatalogImage = (image: string) => /akros/iu.test(image);
 /** Fresh demo deliberately starts without source-host URLs. The governed media operator populates photos later.
  * Real-AKROS callers must keep calling buildAkrosEncodedFrom; this is never a global source transformation.
  */
+
+type MerchandiseOrder = AkrosEncodedState['orders'][number];
+interface MerchandiseParameter {
+  readonly label: string;
+  readonly unit: string;
+  readonly value: string;
+}
+
+const neutralParameter = (parameter: MerchandiseParameter): MerchandiseParameter => ({
+  label: neutralCatalogText(parameter.label),
+  unit: neutralCatalogText(parameter.unit),
+  value: neutralCatalogText(parameter.value),
+});
+
+/** An order without AKROS names: each present text is neutralized, an absent one stays absent. */
+const neutralOrder = (order: MerchandiseOrder): MerchandiseOrder => {
+  let neutral: MerchandiseOrder = order;
+  if (order.clientRequestId !== undefined) {
+    neutral = { ...neutral, clientRequestId: order.clientRequestId.replaceAll(/akros/giu, 'sroubshop') };
+  }
+  if (order.contact !== undefined) {
+    neutral = {
+      ...neutral,
+      contact: { ...order.contact, email: order.contact.email.replaceAll(/akros/giu, 'sroubarna') },
+    };
+  }
+  if (order.history !== undefined) {
+    neutral = {
+      ...neutral,
+      history: order.history.map((entry) =>
+        entry.actorLabel === undefined ? entry : { ...entry, actorLabel: neutralCatalogText(entry.actorLabel) },
+      ),
+    };
+  }
+  if (order.shipping !== undefined) {
+    neutral = { ...neutral, shipping: { ...order.shipping, label: neutralCatalogText(order.shipping.label) } };
+  }
+  return neutral;
+};
+
 export const pseudonymizeDemoCatalog = (state: AkrosEncodedState): AkrosEncodedState => ({
   ...state,
-  categories: state.categories?.map((category) => ({
+  categories: (state.categories ?? []).map((category) => ({
     ...category,
     description: neutralCatalogText(category.description),
     heading: neutralCatalogText(category.heading),
@@ -58,20 +98,7 @@ export const pseudonymizeDemoCatalog = (state: AkrosEncodedState): AkrosEncodedS
     name: neutralCatalogText(category.name),
   })),
   movements: state.movements.map((movement) => ({ ...movement, note: neutralCatalogText(movement.note ?? '') })),
-  orders: state.orders.map((order) => ({
-    ...order,
-    clientRequestId: order.clientRequestId?.replaceAll(/akros/giu, 'sroubshop'),
-    contact:
-      order.contact === undefined
-        ? undefined
-        : { ...order.contact, email: order.contact.email.replaceAll(/akros/giu, 'sroubarna') },
-    history: order.history?.map((entry) => ({
-      ...entry,
-      actorLabel: entry.actorLabel === undefined ? undefined : neutralCatalogText(entry.actorLabel),
-    })),
-    shipping:
-      order.shipping === undefined ? undefined : { ...order.shipping, label: neutralCatalogText(order.shipping.label) },
-  })),
+  orders: state.orders.map(neutralOrder),
   products: state.products.map((product) => ({
     ...product,
     category: neutralCatalogText(product.category),
@@ -80,22 +107,14 @@ export const pseudonymizeDemoCatalog = (state: AkrosEncodedState): AkrosEncodedS
     images: [],
     imageSrc: '',
     name: neutralCatalogText(product.name),
-    parameters: product.parameters?.map((parameter) => ({
-      label: neutralCatalogText(parameter.label),
-      unit: neutralCatalogText(parameter.unit),
-      value: neutralCatalogText(parameter.value),
-    })),
+    parameters: (product.parameters ?? []).map(neutralParameter),
     shortDescription: neutralCatalogText(product.shortDescription ?? ''),
-    variants: product.variants?.map((variant) => ({
+    variants: (product.variants ?? []).map((variant) => ({
       ...variant,
       attributes: neutralCatalogText(variant.attributes),
       imageSrc: '',
       name: neutralCatalogText(variant.name),
-      parameters: variant.parameters?.map((parameter) => ({
-        label: neutralCatalogText(parameter.label),
-        unit: neutralCatalogText(parameter.unit),
-        value: neutralCatalogText(parameter.value),
-      })),
+      parameters: (variant.parameters ?? []).map(neutralParameter),
     })),
   })),
 });

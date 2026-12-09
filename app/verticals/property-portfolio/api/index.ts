@@ -172,16 +172,13 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   GovernedReadLayer.provide(GovernedContextAccessLive),
 );
 
-const operationAttributes = (operationContext: OperationContext) => {
-  const attributes = {
-    'modernjs.operation.id': operationContext.operationId,
-    'modernjs.operation.method': operationContext.method,
-    'modernjs.operation.route': operationContext.routePath,
-    'modernjs.operation.source': operationContext.source,
-    'modernjs.trace.id': operationContext.traceId,
-  };
-  return attributes;
-};
+const operationAttributes = (operationContext: OperationContext) => ({
+  'modernjs.operation.id': operationContext.operationId,
+  'modernjs.operation.method': operationContext.method,
+  'modernjs.operation.route': operationContext.routePath,
+  'modernjs.operation.source': operationContext.source,
+  'modernjs.trace.id': operationContext.traceId,
+});
 const telemetryLive = GovernedReadLayer.mergeAll(
   Logger.layer([Logger.defaultLogger]),
   GovernedReadLayer.succeed(References.MinimumLogLevel, 'Info'),

@@ -25,7 +25,8 @@ import {
 import { pricingQuotationMatchesCurrentDecision } from '@app/pricing-contracts/quotation-verification';
 import { CatalogSelectionSchema } from '@app/catalog-selection-contracts';
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
-import { BigDecimal, Crypto, DateTime, Effect, Layer, Option, Redacted, Schema } from 'effect';
+import { BigDecimal, DateTime, Effect, Layer, Option, Redacted, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import type { Context } from 'effect';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
@@ -145,7 +146,7 @@ type PreproposalOwnerCredential = Readonly<{
 const prepareCatalogLines = Effect.fn('PurchaseProposalBasis.prepareCatalogLines')(
   (
     entries: typeof PreapprovalCartObservationResponseSchema.Type.cart.entries,
-    ownerCredential: Effect.Effect<PreproposalOwnerCredential, PurchasingApprovalRejected, Crypto.Crypto>,
+    ownerCredential: Effect.Effect<PreproposalOwnerCredential, PurchasingApprovalRejected, SecureRandom.SecureRandom>,
     requestCorrelation: OperationalScope['correlationId'],
   ) =>
     Effect.forEach(
@@ -250,7 +251,7 @@ export const proposalMatchesPreapprovalCart = (
         line.lineId !== entry.selectionId ||
         !sameRef(line.productRef, entry.selection.productRef) ||
         !Number.isSafeInteger(line.quantity) ||
-        !/^(?:0|[1-9][0-9]*)(?:\.0+)?$/u.test(entry.quantity.amount) ||
+        !/^(?:0|[1-9]\d*)(?:\.0+)?$/u.test(entry.quantity.amount) ||
         BigInt(line.quantity) !== BigInt(entry.quantity.amount.split('.')[0] ?? '0')
       ) {
         return false;
@@ -269,7 +270,7 @@ const purchaseProposalBasisRemote = (scope: OperationalScope, compositionRevisio
         if (legalEntityId === undefined) {
           return yield* unavailable();
         }
-        const crypto = yield* Crypto.Crypto;
+        const crypto = yield* SecureRandom.SecureRandom;
         const issued = yield* acquireDelegatedGatewayContext(
           {
             audience,
@@ -388,7 +389,7 @@ export const purchaseProposalBasisService = Effect.fn('PurchaseProposalBasis.pur
       }
       const { legalEntityId } = scope;
       const services = yield* Effect.context<
-        Effect.Services<ReturnType<typeof resolvePurchasePricingContextFromSnapshot>> | Crypto.Crypto
+        Effect.Services<ReturnType<typeof resolvePurchasePricingContextFromSnapshot>> | SecureRandom.SecureRandom
       >();
       // The Pricing issuer is the only module that completes a basis; it acts for the basis buyer (DESIGN D6).
       const issuerAdmission =
@@ -841,8 +842,8 @@ const observeBasisPreparation = Effect.fn('PurchaseProposalBasis.observePreparat
   ) {
     return yield* rejection('PERMISSION_DENIED', 'Basis preparation requires its actual buyer and trusted Storefront');
   }
-  const crypto = yield* Crypto.Crypto;
-  const basisId = yield* crypto.randomUUIDv4().pipe(Effect.mapError(unavailable));
+  const crypto = yield* SecureRandom.SecureRandom;
+  const basisId = yield* crypto.uuidV4();
   const now = yield* DateTime.now;
   const revisionRef = yield* Schema.decodeUnknownEffect(PurchaseProposalRevisionSchema.fields.proposalRevisionRef)({
     moduleId: MODULE_KEY,

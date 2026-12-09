@@ -3,7 +3,7 @@ import { Config, Effect, Schema } from 'effect';
 import { Command, Flag } from 'effect/cli';
 import { ChildProcess } from 'effect/process';
 
-import { loadDatabaseIdentityConnections } from '../packages/core-runtime/src/db/config.ts';
+import { DatabaseConfigError, loadDatabaseIdentityConnections } from '../packages/core-runtime/src/db/config.ts';
 import { APP_DATABASE_IDENTITY_ENROLLMENT, DATABASE_IDENTITIES } from '../database/identity-enrollment.ts';
 import { loadSpiceDbConfig } from '../packages/core-runtime/src/permissions/config.ts';
 import { governedSharedSingletonPackages } from '../module-federation.shared.ts';
@@ -57,6 +57,14 @@ const cli = Command.make(
               ),
             })
           : {};
+      const runtimeUrls = yield* Effect.all(
+        DATABASE_IDENTITIES.map((identity) => {
+          const connection = database.runtime[identity.id];
+          return connection === undefined
+            ? Effect.fail(new DatabaseConfigError({ reason: `${identity.urlKey} has no runtime connection` }))
+            : Effect.succeed<readonly [string, string]>([identity.urlKey, connection.connectionString]);
+        }),
+      );
       const environment = {
         ...inherited,
         ...preproposal,
@@ -66,9 +74,7 @@ const cli = Command.make(
           Schema.fromJsonString(Schema.Array(Schema.NonEmptyString)),
         )(governedSharedSingletonPackages),
         ONTOS_PREPROPOSAL_STANDALONE: 'false',
-        ...Object.fromEntries(
-          DATABASE_IDENTITIES.map((identity) => [identity.urlKey, database.runtime[identity.id].connectionString]),
-        ),
+        ...Object.fromEntries(runtimeUrls),
         SPICEDB_CA_CERT: permissions.caCertificate,
         SPICEDB_ENDPOINT: permissions.endpoint,
         SPICEDB_PRESHARED_KEY: permissions.preSharedKey,

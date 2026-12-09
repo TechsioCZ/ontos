@@ -98,8 +98,10 @@ const rowsOf = ({ db, scope }: MerchandiseFixture) =>
 type Rows = Effect.Success<ReturnType<typeof rowsOf>>;
 const productRow = (rows: Rows, id: string) => rows.products.find((row) => row.id === id);
 const untouched = (rows: Rows) => rows.products.filter((row) => !['p1', 'p5'].includes(row.id));
-const othersOf = <Row extends { readonly productId: string }>(rows: readonly Row[], ids: readonly string[]) =>
-  rows.filter((row) => !ids.includes(row.productId));
+const othersOf = <Row extends { readonly productId: string }>(rows: readonly Row[], ids: readonly string[]) => {
+  const excluded = new Set(ids);
+  return rows.filter((row) => !excluded.has(row.productId));
+};
 
 /** One command the way persistence runs it: locked head, working set, pure evolve, delta write. */
 const decodeWorkingCommand = (input: typeof MerchandiseCommandSchema.Encoded) =>

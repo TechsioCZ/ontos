@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 
-import { SyntaxKind } from '@typescript/native/unstable/ast';
+import { SyntaxKind } from 'tsrs/ast';
 import { Schema } from 'effect';
 
 import { ActionProvisioningIntentSchema } from '../../packages/core-runtime/src/authorization/entrypoint-classification.ts';

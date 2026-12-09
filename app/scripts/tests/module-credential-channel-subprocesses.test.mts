@@ -58,7 +58,7 @@ const resolve = (from: string, specifier: string): string | undefined => {
     return undefined;
   }
   const target = owner.exports[subpath.length === 0 ? '.' : `./${subpath.join('/')}`];
-  const file = Predicate.isString(target) ? target : (target?.node ?? target?.default);
+  const file = Predicate.isString(target) ? target : (target?.['node'] ?? target?.['default']);
   const resolved = file === undefined ? undefined : path.posix.normalize(path.posix.join(owner.directory, file));
   return resolved !== undefined && isSourceFile(resolved) ? resolved : undefined;
 };

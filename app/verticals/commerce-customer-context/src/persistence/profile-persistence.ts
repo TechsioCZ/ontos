@@ -53,9 +53,11 @@ import type {
   OpenProfileReconciliationResult,
 } from '../../shared/actions/open-profile-reconciliation.ts';
 import {
+  ProfileReconciliationBlockingFactSchema,
   ProfileReconciliationDurableProgressSchema,
-  ResolveProfileReconciliationResultSchema,
+  ReconciliationResolvedSchema,
 } from '../../shared/actions/resolve-profile-reconciliation.ts';
+import type { RetireReconciliationRetailBindingsServices } from '../actions/retire-reconciliation-retail-bindings.action.ts';
 import type {
   ProfileReconciliationDurableProgress,
   ProfileReconciliationOwnerOutcomeRecordRequest,
@@ -68,7 +70,7 @@ import {
   ProfileLifecycleResultSchema,
 } from '../../shared/actions/suspend-customer-profile.ts';
 import type { ProfileLifecyclePayload, ProfileLifecycleResult } from '../../shared/actions/suspend-customer-profile.ts';
-import type { CustomerProfileReadResponse } from '../../shared/apis/customer-profile-read.ts';
+import type { DurableCustomerProfileRead } from '../../shared/apis/customer-profile-read.ts';
 import type { CustomerProfileReadRequest } from '../../shared/domain/customer-profile-read-request.ts';
 import type {
   CustomerProfileTradingGateRequest,
@@ -82,10 +84,16 @@ import type {
   ProfileReconciliationReadRequest,
   ProfileReconciliationReadResponse,
 } from '../../shared/apis/profile-reconciliation-read.ts';
+import type { PortalAccessSubjectsResponse } from '../../shared/apis/portal-access-subjects.ts';
+import type { PortalAccessSubjectsServices } from '../api/portal-access-subjects.read.ts';
 import type {
   RetailAccessDecisionRequest,
   RetailAccessDecisionResponse,
 } from '../../shared/apis/retail-access-decision.ts';
+import type {
+  RetailConsentBindingRequest,
+  RetailConsentBindingResponse,
+} from '../../shared/apis/retail-consent-binding.ts';
 import type { RetailAccessDecisionServices } from '../api/retail-access-decision.read.ts';
 import type {
   RetailPortalProfileBindingReadRequest,
@@ -97,13 +105,16 @@ import type {
 } from '../../shared/apis/retail-principal-resolution.ts';
 import type { MarketSubjectRestrictionsCurrentRequest } from '@app/customer-market-retirement-contracts/market-subject-restrictions-current';
 import {
+  CommerceCustomerProfileStateSchema,
   CommerceCustomerProfileSubjectSchema,
   ReconciliationOwnerSchema,
   ReconciliationOwnerOutcomeSchema,
   RETAIL_PORTAL_SELF_SERVICE_BASELINE,
   RetailPortalBindingAuthorizationOperationSchema,
   RetailPortalBindingStateSchema,
+  RetailPortalPermissionCodeSchema,
 } from '../../shared/domain/profile-contracts.ts';
+import { RetailCustomerProfileRefSchema } from '../../shared/resources/retail-customer-profile.ts';
 import type {
   GuestPartyResolutionOutcome,
   ProfileLifecycleOperation,
@@ -113,8 +124,10 @@ import type {
   RetailPortalPermissionCode,
 } from '../../shared/domain/profile-contracts.ts';
 import { decideRetailPortalAccess } from '../../shared/domain/profile-decisions.ts';
-import { RETAIL_CUSTOMER_PORTAL_ROLE } from '../portal-access/portal-roles.ts';
-import { retailPortalBindingActivationSource } from '../portal-access/portal-sources.ts';
+import {
+  grantRetailBindingPortalAccess,
+  revokeRetailBindingPortalAccess,
+} from '../portal-access/retail-binding-portal-access.ts';
 import type { CommerceCustomerProfile, CommerceCustomerProfileRef } from '../../shared/domain/profile-decisions.ts';
 import type {
   MarketSubjectRestrictionProfileResult,
@@ -246,7 +259,7 @@ interface CustomerProfileReadServices {
   readonly readProfile: (
     input: CustomerProfileReadRequest,
     tenantId: string,
-  ) => Effect.Effect<CustomerProfileReadResponse, ReadHandlerNotFound | ReadHandlerUnavailable>;
+  ) => Effect.Effect<DurableCustomerProfileRead, ReadHandlerNotFound | ReadHandlerUnavailable>;
 }
 interface CustomerProfileTradingGateServices {
   readonly evaluateGate: (
@@ -272,6 +285,11 @@ interface RetailPortalProfileBindingReadServices {
     principalId: string,
     tenantId: string,
   ) => Effect.Effect<RetailPortalProfileBindingReadResponse, ReadHandlerNotFound | ReadHandlerUnavailable>;
+}
+export interface RetailConsentBindingServices {
+  readonly readConsentBinding: (
+    input: RetailConsentBindingRequest,
+  ) => Effect.Effect<RetailConsentBindingResponse, ReadHandlerNotFound | ReadHandlerUnavailable>;
 }
 export interface RetailPrincipalResolutionServices {
   readonly resolvePrincipal: (
@@ -333,6 +351,7 @@ const BindingPayloadSchema = Schema.Struct({
   bindingId: Schema.String,
   createdAt: Schema.String,
   enrollmentEvidenceRef: Schema.String,
+  grantedPermissions: Schema.optionalKey(Schema.Array(RetailPortalPermissionCodeSchema)),
   principalId: Schema.String,
   profileId: Schema.String,
   reason: Schema.String,
@@ -347,6 +366,14 @@ const PrincipalPayloadSchema = Schema.Struct({
   observedAt: Schema.String,
   profileId: Schema.String,
   revision: IntegerSchema,
+});
+const PrincipalProfilesPayloadSchema = Schema.Struct({
+  profiles: Schema.Array(
+    Schema.Struct({
+      profileId: RetailCustomerProfileRefSchema.fields.resourceId,
+      state: CommerceCustomerProfileStateSchema,
+    }),
+  ),
 });
 const ProfileReconciliationRequiredPayloadSchema = Schema.Struct({
   caseId: Schema.String,
@@ -416,6 +443,24 @@ const OwnerVerificationPayloadSchema = Schema.Struct({
   status: Schema.Literals(['RESOLVED', 'NOT_APPLICABLE']),
   survivorProfileId: Schema.String,
 });
+
+const BlockingFactsSchema = Schema.Array(ProfileReconciliationBlockingFactSchema);
+
+/** The bindings one retirement revoked, with the activation each portal access stands for. */
+const RetiredBindingsPayloadSchema = Schema.Struct({
+  retiredBindings: Schema.Array(
+    Schema.Struct({
+      activationRevision: IntegerSchema,
+      bindingId: Schema.String,
+      principalId: Schema.String,
+      profileId: Schema.String,
+      revision: IntegerSchema,
+    }),
+  ),
+});
+export type RetiredReconciliationBinding = (typeof RetiredBindingsPayloadSchema.Type)['retiredBindings'][number];
+
+const decodeDurableProgress = Schema.decodeUnknownOption(ProfileReconciliationDurableProgressSchema);
 
 type RoutineRow = typeof RoutineRowSchema.Type;
 type OwnerVerificationPayload = typeof OwnerVerificationPayloadSchema.Type;
@@ -517,11 +562,23 @@ const readTradingGateRoutine = routine('read_profile_trading_gate', 'profile.rea
   { source: 'input', type: 'uuid' },
   { source: 'input', type: 'text' },
 ] as const);
-const readBindingRoutine = routine('read_retail_portal_binding', 'profile.read-binding', [
+/** The binding with the codes it currently holds; `read_retail_portal_binding` serves only older deployments. */
+const readBindingRoutine = routine('read_retail_portal_binding_grants', 'profile.read-binding', [
   ...scopeParameters,
   { source: 'input', type: 'uuid' },
   { source: 'input', type: 'uuid' },
 ] as const);
+const lockBindingRoutine = routine('lock_retail_portal_binding', 'profile.lock-binding', [
+  ...scopeParameters,
+  { source: 'input', type: 'uuid' },
+  { source: 'input', type: 'uuid' },
+] as const);
+/** The Principal's own ACTIVE bindings that hold `retail.profile.read`, or the reconciliation refusal (#327). */
+const listPrincipalProfilesRoutine = routine(
+  'list_retail_portal_principal_profiles',
+  'profile.list-principal-profiles',
+  [...scopeParameters, { source: 'input', type: 'uuid' }] as const,
+);
 /** The SELECT-only half of `ensure_retail_profile`; it never creates the profile it looks for. */
 const readRetailProfileByPartyRoutine = routine('read_retail_profile_by_party', 'profile.read-retail-by-party', [
   ...scopeParameters,
@@ -599,6 +656,32 @@ const readReconciliationRoutine = routine('read_profile_reconciliation', 'profil
   ...scopeParameters,
   { source: 'input', type: 'uuid' },
 ] as const);
+const listReconciliationBlockersRoutine = routine(
+  'list_profile_reconciliation_blockers',
+  'profile.reconciliation-blockers-list',
+  [
+    ...scopeParameters,
+    { source: 'input', type: 'uuid' },
+    { source: 'input', type: 'uuid' },
+    { source: 'input', type: 'timestamptz' },
+  ] as const,
+);
+const retireReconciliationRetailBindingsRoutine = routine(
+  'retire_reconciliation_retail_bindings',
+  'profile.reconciliation-retail-bindings-retire',
+  [
+    ...scopeParameters,
+    { source: 'input', type: 'uuid' },
+    { source: 'input', type: 'uuid' },
+    { source: 'input', type: 'integer' },
+    { source: 'input', type: 'bigint' },
+    { source: 'input', type: 'jsonb' },
+    { source: 'input', type: 'timestamptz' },
+    { source: 'input', type: 'text' },
+    { source: 'input', type: 'uuid' },
+    { source: 'input', type: 'uuid' },
+  ] as const,
+);
 const recordGuestAttributionRoutine = routine('record_guest_attribution', 'profile.guest-record', [
   ...scopeParameters,
   { source: 'input', type: 'text' },
@@ -751,7 +834,7 @@ const readUnavailableFromRoutineFailure = (failure: ScopedRoutineInvocationError
   const reason = routineFailureReason(failure);
   return readUnavailable(reason);
 };
-const succeedCustomerProfileRead = (result: CustomerProfileReadResponse) => Effect.succeed(result);
+const succeedCustomerProfileRead = (result: DurableCustomerProfileRead) => Effect.succeed(result);
 const succeedCustomerProfileTradingGate = (result: CustomerProfileTradingGateResponse) => Effect.succeed(result);
 const succeedGuestAttributionStatus = (result: GuestAttributionStatusResponse) => Effect.succeed(result);
 const succeedProfileReconciliationRead = (result: ProfileReconciliationReadResponse) => Effect.succeed(result);
@@ -828,11 +911,16 @@ const availableBindingPayloadFromRow = (row: RoutineRow | undefined): BindingPay
     ? row.payload
     : undefined;
 const bindingAuthorizationFromPayload = (payload: BindingPayload) => {
-  if (payload.authorizationOperation === undefined || payload.authorizationState === undefined) {
+  if (
+    payload.authorizationOperation === undefined ||
+    payload.authorizationState === undefined ||
+    payload.grantedPermissions === undefined
+  ) {
     // oxlint-disable-next-line unicorn/no-useless-undefined -- Explicit undefined preserves this optional payload contract.
     return undefined;
   }
   return {
+    grantedPermissions: payload.grantedPermissions,
     operation: payload.authorizationOperation,
     state: payload.authorizationState,
   };
@@ -844,9 +932,7 @@ const bindingMatchesRetailAccessScope = (
 ): boolean => payload.profileId === input.profileRef.resourceId && payload.principalId === principalId;
 const principalPayloadFromRow = (row: RoutineRow): PrincipalPayload | undefined =>
   row.payload !== null && Schema.is(PrincipalPayloadSchema)(row.payload) ? row.payload : undefined;
-const retailPrincipalResolutionTag = (
-  outcome: string,
-): 'RETAIL_PRINCIPAL_BOUND' | 'RETAIL_PRINCIPAL_BINDING_REVOKED' =>
+const retailPrincipalResolutionTag = (outcome: string): 'RETAIL_PRINCIPAL_BOUND' | 'RETAIL_PRINCIPAL_BINDING_REVOKED' =>
   outcome === 'RETAIL_PRINCIPAL_BOUND' ? 'RETAIL_PRINCIPAL_BOUND' : 'RETAIL_PRINCIPAL_BINDING_REVOKED';
 const reconciliationRef = (tenantId: string, resourceId: string) => ({
   moduleId: 'commerce.customer-context' as const,
@@ -1071,6 +1157,19 @@ export const readRetailProfileLifecycle = (
   );
 
 /**
+ * Holds this Principal's binding to the profile against every grant, revoke and binding transition until the
+ * surrounding transaction ends. For Actions only: a Read decides from its own snapshot and takes no lock.
+ */
+export const lockRetailPortalBindingForAction = (
+  transaction: ProfileScopedRoutineInvoker,
+  scope: ProfilePersistenceScope,
+  profileResourceId: string,
+): Effect.Effect<void, ReadHandlerUnavailable> =>
+  transaction
+    .invoke(lockBindingRoutine, [profileResourceId, scope.principalId])
+    .pipe(Effect.mapError(readUnavailableFromRoutineFailure), Effect.asVoid);
+
+/**
  * The Retail Portal Profile Binding this exact profile and Principal already hold, or none.
  *
  * The durable authorization operation and state travel with it; the binding transition wrote them.
@@ -1162,8 +1261,9 @@ export const retailEnrollmentBindingIsCurrentForPrincipal = Effect.fn('ProfilePe
     ) {
       return false;
     }
-    // The owner binding row is the whole authority (O67-Q1): its ACTIVE grant is the baseline.
-    return true;
+    // A partly granted bootstrap is never reported as complete portal access (#325).
+    const granted = new Set(binding.grantedPermissions);
+    return RETAIL_PORTAL_SELF_SERVICE_BASELINE.every((permission) => granted.has(permission));
   },
 );
 
@@ -1762,6 +1862,7 @@ const bindingRejection = (
 ): RetailPortalBindingActionRejected => new RetailPortalBindingActionRejected({ code, reason, retryable });
 
 /** Core refused or could not write the bound person's portal access, so the binding rolls back with it. */
+
 const portalAccessRejection = (failure: AccessPortalError): RetailPortalBindingActionRejected =>
   bindingRejection(
     failure.code === 'access_portal_unavailable' ? 'PERSISTENCE_UNAVAILABLE' : 'DEPENDENCY_UNAVAILABLE',
@@ -1848,16 +1949,17 @@ function bindingServices(
         bindingRejection('OUTCOME_INDETERMINATE', 'The revoked binding names no activation to end', true),
       );
     }
-    const input = {
+    const activation = {
+      activationRevision,
+      bindingId: result.bindingRef.resourceId,
       legalEntityId: scope.legalEntityId,
       principalId: payload.principalRef.resourceId,
-      role: RETAIL_CUSTOMER_PORTAL_ROLE,
-      source: retailPortalBindingActivationSource(result.bindingRef.resourceId, activationRevision),
     };
-    return (operation === 'REVOKE' ? portal.revoke(input) : portal.grant(input)).pipe(
-      Effect.mapError(portalAccessRejection),
-      Effect.asVoid,
-    );
+    return (
+      operation === 'REVOKE'
+        ? revokeRetailBindingPortalAccess(portal, activation)
+        : grantRetailBindingPortalAccess(portal, activation)
+    ).pipe(Effect.mapError(portalAccessRejection));
   };
   const mutate = Effect.fn('ProfilePersistence.mutateRetailPortalBinding')(function* mutateRetailPortalBinding(
     payload: RetailPortalBindingPayload,
@@ -1935,13 +2037,35 @@ const reconciliationServices = (
 ): {
   readonly open: OpenProfileReconciliationServices;
   readonly resolve: ResolveProfileReconciliationServices;
+  readonly retire: RetireReconciliationRetailBindingsServices;
 } => {
+  /** What the retiring profiles still hold, so an unfinished Resolve names the owner and the fact. */
+  const readBlockingFacts = (payload: ResolveProfileReconciliationPayload) =>
+    transaction
+      .invoke(listReconciliationBlockersRoutine, [
+        payload.caseRef.resourceId,
+        payload.survivorProfileRef.resourceId,
+        payload.effectiveAt,
+      ])
+      .pipe(
+        Effect.mapError((failure) =>
+          rejectReconciliation('PERSISTENCE_UNAVAILABLE', routineFailureReason(failure), true),
+        ),
+        Effect.flatMap(([row]) =>
+          Schema.is(BlockingFactsSchema)(row?.payload)
+            ? Effect.succeed(row.payload)
+            : Effect.fail(
+                rejectReconciliation('OUTCOME_INDETERMINATE', 'The blocking reconciliation facts are invalid', false),
+              ),
+        ),
+      );
+
   const readProgress = (
     payload: ResolveProfileReconciliationPayload,
     unavailableOwners: Parameters<ResolveProfileReconciliationServices['ownerReconciler']['finalize']>[2],
     conflictingOwners: Parameters<ResolveProfileReconciliationServices['ownerReconciler']['finalize']>[3],
-  ): Effect.Effect<ResolveProfileReconciliationResult, ProfileReconciliationActionRejected> =>
-    transaction.invoke(readReconciliationRoutine, [payload.caseRef.resourceId]).pipe(
+  ): Effect.Effect<ResolveProfileReconciliationResult, ProfileReconciliationActionRejected> => {
+    const progress = transaction.invoke(readReconciliationRoutine, [payload.caseRef.resourceId]).pipe(
       Effect.mapError((failure) =>
         rejectReconciliation('PERSISTENCE_UNAVAILABLE', routineFailureReason(failure), true),
       ),
@@ -1979,8 +2103,77 @@ const reconciliationServices = (
         },
       ),
     );
+    return Effect.all([progress, readBlockingFacts(payload)], { concurrency: 1 }).pipe(
+      Effect.map(([result, blockingFacts]) => (blockingFacts.length === 0 ? result : { ...result, blockingFacts })),
+    );
+  };
 
   const ownerVerifier = dependencies.reconciliationOwnerVerifier ?? profileReconciliationOwnerVerifierUnavailable;
+
+  /** The portal access of each retired binding ends in the transaction that revokes it. */
+  const retireBindings: RetireReconciliationRetailBindingsServices['retire'] = Effect.fn(
+    'ProfilePersistence.retireReconciliationRetailBindings',
+  )(function* retireReconciliationRetailBindings(payload, context) {
+    const { portalAccess } = dependencies;
+    if (portalAccess === undefined) {
+      return yield* rejectReconciliation(
+        'DEPENDENCY_UNAVAILABLE',
+        'Core portal access is not composed for this reconciliation transaction',
+        true,
+      );
+    }
+    const [row] = yield* transaction
+      .invoke(retireReconciliationRetailBindingsRoutine, [
+        payload.caseRef.resourceId,
+        payload.survivorProfileRef.resourceId,
+        payload.expectedRevision,
+        payload.expectedEventVersion,
+        payload.dispositions.map(({ bindingRef: disposed, expectedRevision }) => ({
+          bindingId: disposed.resourceId,
+          expectedRevision,
+        })),
+        payload.effectiveAt,
+        payload.reason,
+        context.actionInvocationId,
+        scope.principalId,
+      ])
+      .pipe(
+        Effect.mapError((failure) =>
+          rejectReconciliation('PERSISTENCE_UNAVAILABLE', routineFailureReason(failure), true),
+        ),
+      );
+    if (!Schema.is(RetiredBindingsPayloadSchema)(row?.payload)) {
+      return yield* rejectReconciliation(
+        reconciliationRejectionCode(row?.outcome),
+        'The dispositions do not match the Active bindings of the retiring profiles in this case',
+        reconciliationFailureIsRetryable(row),
+      );
+    }
+    const { retiredBindings } = row.payload;
+    yield* Effect.forEach(
+      retiredBindings,
+      ({ activationRevision, bindingId, principalId }) =>
+        revokeRetailBindingPortalAccess(portalAccess, {
+          activationRevision,
+          bindingId,
+          legalEntityId: scope.legalEntityId,
+          principalId,
+        }),
+      { concurrency: 1, discard: true },
+    ).pipe(
+      Effect.mapError((failure) =>
+        preserveFailureCause(
+          rejectReconciliation(
+            failure.code === 'access_portal_unavailable' ? 'PERSISTENCE_UNAVAILABLE' : 'DEPENDENCY_UNAVAILABLE',
+            `Core could not end the portal access of a retired binding (${failure.code})`,
+            failure.code === 'access_portal_unavailable',
+          ),
+          failure,
+        ),
+      ),
+    );
+    return retiredBindings;
+  });
 
   return {
     open: {
@@ -2066,26 +2259,28 @@ const reconciliationServices = (
               Effect.mapError((failure) =>
                 rejectReconciliation('PERSISTENCE_UNAVAILABLE', routineFailureReason(failure), true),
               ),
-              Effect.flatMap(([row]) => {
-                if (
-                  row?.payload !== null &&
-                  row?.payload !== undefined &&
-                  Schema.is(ResolveProfileReconciliationResultSchema)(row.payload)
-                ) {
-                  return Effect.succeed(row.payload);
-                }
-                if (row?.outcome === 'RECONCILIATION_INCOMPLETE') {
-                  return readProgress(payload, unavailableOwners, conflictingOwners);
-                }
-                const code = row?.outcome;
-                return Effect.fail(
-                  rejectReconciliation(
-                    reconciliationRejectionCode(code),
-                    'The reconciliation case could not be finalized',
-                    reconciliationFailureIsRetryable(row),
-                  ),
-                );
-              }),
+              Effect.flatMap(
+                ([row]): Effect.Effect<ResolveProfileReconciliationResult, ProfileReconciliationActionRejected> => {
+                  if (
+                    row?.payload !== null &&
+                    row?.payload !== undefined &&
+                    Schema.is(ReconciliationResolvedSchema)(row.payload)
+                  ) {
+                    return Effect.succeed(row.payload);
+                  }
+                  if (row?.outcome === 'RECONCILIATION_INCOMPLETE' || row?.outcome === 'RECONCILIATION_BLOCKED') {
+                    return readProgress(payload, unavailableOwners, conflictingOwners);
+                  }
+                  const code = row?.outcome;
+                  return Effect.fail(
+                    rejectReconciliation(
+                      reconciliationRejectionCode(code),
+                      'The reconciliation case could not be finalized',
+                      reconciliationFailureIsRetryable(row),
+                    ),
+                  );
+                },
+              ),
             );
         },
         load: (caseRef, context) => {
@@ -2153,12 +2348,10 @@ const reconciliationServices = (
               ),
               Effect.flatMap(
                 ([row]): Effect.Effect<ProfileReconciliationDurableProgress, ProfileReconciliationActionRejected> => {
-                  if (
-                    row?.payload !== null &&
-                    row?.payload !== undefined &&
-                    Schema.is(ProfileReconciliationDurableProgressSchema)(row.payload)
-                  ) {
-                    return Effect.succeed(row.payload);
+                  // The routine answers in the encoded form: its event version is a JSON string.
+                  const progress = decodeDurableProgress(row?.payload);
+                  if (Option.isSome(progress)) {
+                    return Effect.succeed(progress.value);
                   }
                   const code = row?.outcome;
                   return Effect.fail(
@@ -2174,6 +2367,7 @@ const reconciliationServices = (
       },
       ownerVerifier,
     },
+    retire: { retire: retireBindings },
   };
 };
 
@@ -2361,11 +2555,12 @@ function recordGuestResult(
 }
 
 /**
- * The Retail Portal baseline is owner-local (O67-Q1): a binding holds the whole
- * `RETAIL_PORTAL_SELF_SERVICE_BASELINE` exactly while its grant is ACTIVE. There is no second
- * permission store left to read (O62).
+ * Retail Portal Permission Grants are owner-local (O67-Q1, #325): an ACTIVE binding holds exactly the codes
+ * currently granted to this activation, and nothing from the binding alone. There is no second permission store
+ * (O62).
  */
 const readRetailPermissionProjection = (input: {
+  readonly grantedPermissions: readonly RetailPortalPermissionCode[];
   readonly observedAt: string;
   readonly operation: RetailPortalBindingAuthorizationOperation;
   readonly state: RetailPortalBindingState;
@@ -2375,8 +2570,11 @@ const readRetailPermissionProjection = (input: {
     sourceModuleId: 'commerce.customer-context' as const,
     status: 'CURRENT' as const,
   },
-  permissions: input.operation === 'grant' && input.state === 'ACTIVE' ? [...RETAIL_PORTAL_SELF_SERVICE_BASELINE] : [],
+  permissions: input.operation === 'grant' && input.state === 'ACTIVE' ? input.grantedPermissions : [],
 });
+
+const consentBindingNotFound = () =>
+  readNotFound('No Retail binding of this Principal permits Consent management there');
 
 const readServices = (
   transaction: ProfileScopedRoutineInvoker,
@@ -2387,18 +2585,20 @@ const readServices = (
   readonly customerProfileTradingGate: CustomerProfileTradingGateServices;
   readonly guestAttributionStatus: GuestAttributionStatusServices;
   readonly marketSubjectRestrictionsCurrent: MarketSubjectRestrictionsCurrentServices;
+  readonly portalAccessSubjects: PortalAccessSubjectsServices;
   readonly profileReconciliationRead: ProfileReconciliationReadServices;
   readonly retailAccessDecision: RetailAccessDecisionServices;
+  readonly retailConsentBinding: RetailConsentBindingServices;
   readonly retailPortalProfileBindingRead: RetailPortalProfileBindingReadServices;
   readonly retailPrincipalResolution: RetailPrincipalResolutionServices;
 } => {
   const readProfile = (
     input: Parameters<CustomerProfileReadServices['readProfile']>[0],
-  ): Effect.Effect<CustomerProfileReadResponse, ReadHandlerNotFound | ReadHandlerUnavailable> =>
+  ): Effect.Effect<DurableCustomerProfileRead, ReadHandlerNotFound | ReadHandlerUnavailable> =>
     transaction.invoke(readProfileRoutine, [input.profileRef.resourceId, profileRefKind(input.profileRef)]).pipe(
       Effect.mapError(readUnavailableFromRoutineFailure),
       Effect.flatMap(
-        ([row]): Effect.Effect<CustomerProfileReadResponse, ReadHandlerNotFound | ReadHandlerUnavailable> => {
+        ([row]): Effect.Effect<DurableCustomerProfileRead, ReadHandlerNotFound | ReadHandlerUnavailable> => {
           if (row === undefined || row.outcome === 'PROFILE_NOT_FOUND') {
             return Effect.fail(readNotFound('The Customer Profile does not exist in the verified scope'));
           }
@@ -2783,6 +2983,35 @@ const readServices = (
         ),
     },
     marketSubjectRestrictionsCurrent: { readRestrictionProfile },
+    portalAccessSubjects: {
+      readSubjects: () =>
+        transaction.invoke(listPrincipalProfilesRoutine, [scope.principalId]).pipe(
+          Effect.mapError(readUnavailableFromRoutineFailure),
+          Effect.flatMap(([row]): Effect.Effect<PortalAccessSubjectsResponse, ReadHandlerUnavailable> => {
+            if (row?.outcome === 'PRINCIPAL_PROFILES_RECONCILIATION_REQUIRED') {
+              return Effect.succeed({ _tag: 'SUBJECTS_RECONCILIATION_REQUIRED' });
+            }
+            if (
+              row?.outcome !== 'PRINCIPAL_PROFILES_AVAILABLE' ||
+              !Schema.is(PrincipalProfilesPayloadSchema)(row.payload)
+            ) {
+              return Effect.fail(readUnavailable('The Retail Portal profiles of the Principal cannot be verified'));
+            }
+            return Effect.succeed({
+              _tag: 'SUBJECTS_AVAILABLE',
+              retailProfiles: row.payload.profiles.map(({ profileId, state }) => ({
+                profileRef: {
+                  moduleId: 'commerce.customer-context',
+                  resourceId: profileId,
+                  resourceType: 'commerce.customer-context.retail-customer-profile',
+                  tenantId: scope.tenantId,
+                },
+                state,
+              })),
+            });
+          }),
+        ),
+    },
     profileReconciliationRead: {
       readCase: (
         input,
@@ -3004,8 +3233,12 @@ const readServices = (
                         ),
                       );
                     }
-                    const { operation: authorizationOperation, state: authorizationState } = bindingAuthorization;
-                    // The binding row carries its final authorization, so the owner decides from it alone.
+                    const {
+                      grantedPermissions,
+                      operation: authorizationOperation,
+                      state: authorizationState,
+                    } = bindingAuthorization;
+                    // The owner's one read carries the final authorization and its current grants.
                     const authorizationFreshness = {
                       observedAt: raw.updatedAt,
                       revision: String(raw.revision),
@@ -3013,6 +3246,7 @@ const readServices = (
                       status: 'CURRENT' as const,
                     };
                     const { freshness, permissions } = readRetailPermissionProjection({
+                      grantedPermissions,
                       observedAt: raw.updatedAt,
                       operation: authorizationOperation,
                       state: authorizationState,
@@ -3048,6 +3282,68 @@ const readServices = (
           ),
         );
       },
+    },
+    retailConsentBinding: {
+      readConsentBinding: Effect.fn('ProfilePersistence.readConsentBinding')(function* readConsentBinding(
+        input: RetailConsentBindingRequest,
+      ): Effect.fn.Return<RetailConsentBindingResponse, ReadHandlerNotFound | ReadHandlerUnavailable> {
+        if (input.profileRef.tenantId !== scope.tenantId) {
+          return yield* consentBindingNotFound();
+        }
+        // The Party is the caller's claim about the profile; nothing of the profile itself is returned.
+        const [profileRow] = yield* transaction
+          .invoke(readProfileRoutine, [input.profileRef.resourceId, 'RETAIL'])
+          .pipe(Effect.mapError(readUnavailableFromRoutineFailure));
+        if (profileRow === undefined || profileRow.outcome === 'PROFILE_NOT_FOUND') {
+          return yield* consentBindingNotFound();
+        }
+        if (profileRow.payload === null || !Schema.is(ProfilePayloadSchema)(profileRow.payload)) {
+          return yield* readUnavailable('The Retail Customer Profile cannot be verified');
+        }
+        const { subject } = profileRow.payload;
+        if (subject.kind !== 'RETAIL' || subject.partyResourceId !== input.partyRef.resourceId) {
+          return yield* consentBindingNotFound();
+        }
+        const [principalRow] = yield* transaction
+          .invoke(resolvePrincipalRoutine, [input.profileRef.resourceId, scope.principalId])
+          .pipe(Effect.mapError(readUnavailableFromRoutineFailure));
+        const bindingId =
+          principalRow?.outcome === 'RETAIL_PRINCIPAL_BOUND'
+            ? principalPayloadFromRow(principalRow)?.bindingId
+            : undefined;
+        if (bindingId === undefined) {
+          return yield* consentBindingNotFound();
+        }
+        const [bindingRow] = yield* transaction
+          .invoke(readBindingRoutine, [bindingId, scope.principalId])
+          .pipe(Effect.mapError(readUnavailableFromRoutineFailure));
+        const binding = availableBindingPayloadFromRow(bindingRow);
+        if (binding === undefined) {
+          return yield* readUnavailable('The Retail Portal binding projection is unavailable');
+        }
+        if (binding.state !== 'ACTIVE' || binding.grantedPermissions?.includes('retail.consent.manage') !== true) {
+          return yield* consentBindingNotFound();
+        }
+        return {
+          bindingRef: bindingRef(scope.tenantId, binding.bindingId),
+          bindingRevision: binding.revision,
+          enrollmentEvidenceRef: binding.enrollmentEvidenceRef,
+          freshness: {
+            observedAt: binding.updatedAt,
+            revision: String(binding.revision),
+            sourceModuleId: 'commerce.customer-context',
+            status: 'CURRENT',
+          },
+          principalRef: {
+            moduleId: 'core.identity',
+            resourceId: binding.principalId,
+            resourceType: 'core.identity.principal',
+            tenantId: scope.tenantId,
+          },
+          profileRef: input.profileRef,
+          sellingLegalEntityRef: sellingLegalEntityRef(scope),
+        };
+      }),
     },
     retailPortalProfileBindingRead: {
       readBinding: (
@@ -3096,7 +3392,11 @@ const readServices = (
                   readUnavailable('The Retail Portal binding authorization projection is unavailable'),
                 );
               }
-              const { operation: authorizationOperation, state: authorizationState } = bindingAuthorization;
+              const {
+                grantedPermissions,
+                operation: authorizationOperation,
+                state: authorizationState,
+              } = bindingAuthorization;
               const authorizationFreshness = {
                 observedAt,
                 revision: String(raw.revision),
@@ -3105,6 +3405,7 @@ const readServices = (
               };
               return Effect.succeed(
                 readRetailPermissionProjection({
+                  grantedPermissions,
                   observedAt,
                   operation: authorizationOperation,
                   state: authorizationState,
@@ -3219,13 +3520,16 @@ export interface ProfilePersistenceServices {
   readonly guestAttributionStatus: GuestAttributionStatusServices;
   readonly marketSubjectRestrictionsCurrent: MarketSubjectRestrictionsCurrentServices;
   readonly openProfileReconciliation: OpenProfileReconciliationServices;
+  readonly portalAccessSubjects: PortalAccessSubjectsServices;
   readonly profileReconciliationRead: ProfileReconciliationReadServices;
   readonly reactivateCustomerProfile: ReactivateCustomerProfileServices;
   readonly recoverRetailPortalProfileBinding: RecoverRetailPortalProfileBindingServices;
   readonly resolveProfileReconciliation: ResolveProfileReconciliationServices;
   readonly retailAccessDecision: RetailAccessDecisionServices;
+  readonly retailConsentBinding: RetailConsentBindingServices;
   readonly retailPortalProfileBindingRead: RetailPortalProfileBindingReadServices;
   readonly retailPrincipalResolution: RetailPrincipalResolutionServices;
+  readonly retireReconciliationRetailBindings: RetireReconciliationRetailBindingsServices;
   readonly revokeRetailPortalProfileBinding: RevokeRetailPortalProfileBindingServices;
   readonly suspendCustomerProfile: SuspendCustomerProfileServices;
 }
@@ -3254,13 +3558,16 @@ export const profilePersistenceServicesForTransaction = (
     guestAttributionStatus: reads.guestAttributionStatus,
     marketSubjectRestrictionsCurrent: reads.marketSubjectRestrictionsCurrent,
     openProfileReconciliation: reconciliation.open,
+    portalAccessSubjects: reads.portalAccessSubjects,
     profileReconciliationRead: reads.profileReconciliationRead,
     reactivateCustomerProfile: lifecycleServices(transaction, scope, 'REACTIVATE', dependencies),
     recoverRetailPortalProfileBinding: bindingServices(transaction, scope, 'RECOVER', dependencies.portalAccess),
     resolveProfileReconciliation: reconciliation.resolve,
     retailAccessDecision: reads.retailAccessDecision,
+    retailConsentBinding: reads.retailConsentBinding,
     retailPortalProfileBindingRead: reads.retailPortalProfileBindingRead,
     retailPrincipalResolution: reads.retailPrincipalResolution,
+    retireReconciliationRetailBindings: reconciliation.retire,
     revokeRetailPortalProfileBinding: bindingServices(transaction, scope, 'REVOKE', dependencies.portalAccess),
     suspendCustomerProfile: lifecycleServices(transaction, scope, 'SUSPEND', dependencies),
   };

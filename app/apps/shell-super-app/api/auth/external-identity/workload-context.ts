@@ -1,5 +1,6 @@
 import type { TrustedPrincipalContext } from '@app/core-runtime';
 import { Context, Effect } from 'effect';
+import type { Redacted } from 'effect';
 
 import type { ExternalIdentityWorkloadOperation } from './configuration.ts';
 
@@ -20,6 +21,11 @@ export interface ExternalIdentityHttpWorkloadContextValue {
   readonly operation: ExternalIdentityWorkloadOperation;
   readonly principal: TrustedPrincipalContext;
   readonly providerSubjectId: string;
+  /**
+   * The customer's session credential, relayed to the authentication owner only. It is kept out of
+   * the admission itself, which Core binds, compares and may record.
+   */
+  readonly sessionCredential?: Redacted.Redacted;
   readonly targetAudience?: string;
   readonly targetAuthenticationNamespaceId?: string;
 }

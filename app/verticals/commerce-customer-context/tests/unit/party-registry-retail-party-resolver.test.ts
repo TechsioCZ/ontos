@@ -7,8 +7,9 @@ import {
 import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
 import type { GatewayDelegationRequest } from '@app/shared-contracts/gateway-context-server';
 import { HttpApiBuilder, HttpRouter, HttpServer } from '@modern-js/bff-effect/effect-edge';
-import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
-import { Context, Crypto, DateTime, Effect, Layer, Option, Predicate, Schema } from 'effect';
+import { NodeCrypto } from '@effect/platform-node';
+import { Context, DateTime, Effect, Layer, Option, Predicate, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient } from 'effect/http';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
@@ -208,7 +209,10 @@ const serveNativePartyContract = (compositionRevision: string) =>
         }),
       );
     };
-    const executor = makeRetailPartyDetailExecutor(acquire, yield* Crypto.Crypto.pipe(Effect.provide(nodeCryptoLayer)));
+    const executor = makeRetailPartyDetailExecutor(
+      acquire,
+      yield* SecureRandom.SecureRandom.pipe(Effect.provide(NodeCrypto.layerSecureRandom)),
+    );
     return {
       delegations,
       executor,

@@ -1,6 +1,11 @@
 # ADR-0017: Commerce application boundaries
 
-Status: Accepted.
+Status: Partially superseded by [ADR-0032](0032-one-coresdk-for-platform-and-tenant-modules.md) and [ADR-0033](0033-release-channels-and-version-transitions.md).
+
+Two points change. Everything else remains accepted.
+
+- **Commerce Portal Account realm.** ADR-0032 decision 8 makes a Module Audience a Core-run realm that any Module can declare, and the Commerce-owned realm moves onto one later. Until it moves, the realm stays as described below.
+- **Customer-pinned versions.** Under ADR-0033 decisions 1 and 3, an OntOS operator can attach a Release Channel to a Tenant or a group of people. Customers still cannot pin a whole-product release line, choose a Release Channel, or select the version of a Platform Module. Administrators choosing versions of their own Tenant Modules is direction for the later Tenant Module design, not an accepted entitlement.
 
 ## Context
 

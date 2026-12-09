@@ -14,8 +14,9 @@ import {
   readVerifiedGatewayWorkload,
 } from '@app/core-runtime/auth/system-principal-context-provenance';
 import type { RegisteredGatewayRouteScope } from '@app/core-runtime/auth/system-principal-context-provenance';
-import { and, eq, inArray, sql } from 'drizzle-orm';
-import { Config, Crypto, DateTime, Effect, Option, Schema } from 'effect';
+import { and, eq, inArray, or, sql } from 'drizzle-orm';
+import { Config, DateTime, Effect, Option, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import {
   SourceProcessingEligibilityRequestSchema,
   SourceProcessingEligibilityResponseSchema,
@@ -51,9 +52,19 @@ import {
   isPrivacyInstantAfter,
   isPrivacyInstantAtOrBefore,
 } from '../../shared/domain/privacy-subject.ts';
+import {
+  sourceProcessingApplicabilityScope,
+  sourceProcessingGrantFor,
+  sourceProcessingIntendedScope,
+} from '../../shared/domain/privacy-source-processing-authorization.ts';
+import type {
+  SourceProcessingAuthorization,
+  SourceProcessingGrant,
+} from '../../shared/domain/privacy-source-processing-authorization.ts';
+import { currentScopeControllers } from '../../shared/domain/privacy-responsibility-assignment.ts';
 import { PrivacyPartyRefSchema } from '../../shared/domain/party-reference.ts';
 import type { ProcessingPurpose } from '../../shared/domain/processing-purpose.ts';
-import type { PrivacySubjectRecord } from '../../shared/domain/privacy-subject.ts';
+import type { PrivacySourceRecordIdentity, PrivacySubjectRecord } from '../../shared/domain/privacy-subject.ts';
 import { antiResurrectionProtections, demoSourceProcessingPolicies, privacySubjects } from '../database/schema.ts';
 import {
   PrivacySubjectPartyOwner,
@@ -80,24 +91,35 @@ import {
 } from '../services/organization-business-applicability.service.ts';
 import type { PrivacyEligibilityEvidence } from '@app/privacy-contracts/domain/privacy-eligibility-evidence';
 
+import { sourceProcessingAuthorizationRepositoryForScope } from '../persistence/source-processing-authorization-postgres-repository.ts';
+import type { SourceProcessingAuthorizationRepositoryService } from '../persistence/source-processing-authorization-repository.ts';
+import type { ProfileTarget } from '../services/source-profile-subject.ts';
+import { isProfileTarget, readProfileSubject } from '../services/source-profile-subject.ts';
+
 const configuredContexts = Config.schema(
   Schema.fromJsonString(Schema.Array(SourceProcessingContextSchema).check(Schema.isMaxLength(4096))),
   'ONTOS_PRIVACY_SOURCE_PROCESSING_CONTEXTS',
 ).pipe(Config.withDefault([]));
 
 const commerceCustomerContextAppId = 'commerce-customer-context';
-const privacyModuleKey = 'privacy.core';
 
 const requestEquivalent = Schema.toEquivalence(SourceProcessingEligibilityRequestSchema);
 const authorityEquivalent = Schema.toEquivalence(PrivacyApplicabilityAuthoritySchema);
 const sourcePersonRequirement = 'privacy.core.requirement.source-processing-source-person';
-const commerceCustomerContextModule = 'commerce.customer-context';
 const partyRegistryAppId = 'party-registry';
 const sourceProcessingWorkloadKey = 'privacy.core.source-processing-check';
 const sourceProcessingEntrypointKey = 'privacy.core.api.source-processing-eligibility';
 const sourceProcessingSetEntrypointKey = 'privacy.core.api.source-processing-eligibility-set';
 const sourceProcessingSetDeclarationKey = 'privacy.core.source-processing-eligibility-set.read';
-const symmyAppId = 'symmy-integration';
+
+/** The applicability receipt is re-resolved on every check; it only has to outlive this one evaluation. */
+const applicabilityReceiptLifetime = { minutes: 1 } as const;
+type TargetAdmission = SourceProcessingGrant['targetAdmission'];
+
+const symmyIntegrationAppId = 'symmy-integration';
+const partyConsumer = 'party.registry' as const;
+const commerceConsumer = 'commerce.customer-context' as const;
+const privacyModuleId = 'privacy.core' as const;
 
 const unavailable = (cause?: unknown) => {
   const error = new ReadHandlerUnavailable({
@@ -110,13 +132,32 @@ const unavailable = (cause?: unknown) => {
   return error;
 };
 
+/** The subject one source record resolves to under an authorization; a child record shares its parent's subject. */
+export interface ResolvedSourceSubject {
+  readonly admittedAs: 'SUBJECT' | 'CHILD';
+  /**
+   * Every other Privacy subject reference of the same admitted person: the asserted source subject behind a reconciled
+   * Data Subject, or the Data Subject reconciled from the asserted one. An objection or restriction recorded for any
+   * of them governs this use.
+   */
+  readonly otherSubjectIds: readonly string[];
+  readonly subjectId: string;
+}
+
 export interface SourceProcessingEligibilityServices {
+  readonly authorizations: (
+    source: NonNullable<SourceProcessingEligibilityRequest['source']>,
+  ) => Effect.Effect<readonly SourceProcessingAuthorization[], ReadHandlerUnavailable>;
   readonly contexts: readonly SourceProcessingContext[];
   readonly nativeOrganizationExport?: (
     request: SourceProcessingEligibilityRequest,
     originalPrincipalId: string,
     asOf: string,
-  ) => Effect.Effect<Option.Option<SourceProcessingEligibilityResponse>, ReadHandlerUnavailable, Crypto.Crypto>;
+  ) => Effect.Effect<
+    Option.Option<SourceProcessingEligibilityResponse>,
+    ReadHandlerUnavailable,
+    SecureRandom.SecureRandom
+  >;
   readonly profileExportFields?: (
     context: SourceProcessingContext,
     evidence: PrivacyEligibilityEvidence,
@@ -133,8 +174,12 @@ export interface SourceProcessingEligibilityServices {
   readonly purposes: Pick<ProcessingPurposeRepositoryService, 'get'>;
   readonly repository: Pick<
     PrivacyOperationRepositoryService,
-    'listApplicabilityDecisions' | 'listApplicabilityPolicies' | 'resolveEligibilityInputs'
+    'listApplicabilityDecisions' | 'listApplicabilityPolicies' | 'resolveEligibilityInputs' | 'listResponsibilities'
   >;
+  readonly resolveSubject: (
+    request: SourceProcessingEligibilityRequest,
+    targetAdmission: TargetAdmission,
+  ) => Effect.Effect<Option.Option<ResolvedSourceSubject>, ReadHandlerUnavailable>;
   readonly sourceSync?: {
     /** A source-wide sync authorization stops when this scope has retained privacy protections. */
     readonly hasScopeProtections: () => Effect.Effect<boolean, ReadHandlerUnavailable>;
@@ -143,13 +188,14 @@ export interface SourceProcessingEligibilityServices {
   readonly subjectExists: (
     subjectRef: string,
     request: SourceProcessingEligibilityRequest,
-    targetAdmission?: SourceProcessingContext['targetAdmission'],
+    targetAdmission: TargetAdmission,
+    admittedAs?: ResolvedSourceSubject['admittedAs'],
   ) => Effect.Effect<boolean, ReadHandlerUnavailable>;
 }
 
 const sourceSyncOperations = {
   // Communications never inherits the demo's source-customer-sync authority.
-  [commerceCustomerContextModule]: [
+  [commerceConsumer]: [
     'PROFILE_CREATE',
     'customer-profile-source.write',
     'customer-profile-source.read',
@@ -182,7 +228,7 @@ const sourceSyncRecordMatches = (
   source: NonNullable<SourceProcessingEligibilityRequest['source']>,
 ): boolean => {
   const membership =
-    request.consumerModuleId === commerceCustomerContextModule &&
+    request.consumerModuleId === commerceConsumer &&
     (request.operation === 'customer-group-membership.write' ||
       request.operation === 'customer-group-membership.recover');
   const intake = request.consumerModuleId === SymmyCustomerSourceIntakeConsumerModule;
@@ -241,7 +287,7 @@ const correlatedSourcePersonTarget = (
   context.targetAdmission === 'CURRENT_SOURCE_PERSON' &&
   context.request.target === null &&
   request.target?.kind === 'PARTY' &&
-  request.consumerModuleId === commerceCustomerContextModule &&
+  request.consumerModuleId === commerceConsumer &&
   request.operation === 'PROFILE_CREATE' &&
   request.source !== null &&
   request.partySourceReference !== undefined &&
@@ -260,7 +306,7 @@ const nativeIntakeRequestMatches = (
   route.operations.length === 1 &&
   route.operations[0]?.entrypointKey === sourceProcessingEntrypointKey &&
   route.operations[0]?.schemaVersion === '1' &&
-  readVerifiedGatewayActor(scope)?.appId === symmyAppId &&
+  readVerifiedGatewayActor(scope)?.appId === symmyIntegrationAppId &&
   request.consumerModuleId === SymmyCustomerSourceIntakeConsumerModule &&
   request.operation === SymmyCustomerSourceIntakeOperation &&
   request.source?.routeRef === route.sourceRouteId &&
@@ -481,7 +527,7 @@ const currentPurposeVersion = (
 };
 
 const sourceMaterialIsProtected = (
-  context: SourceProcessingContext,
+  context: Pick<SourceProcessingContext, 'contentScopeRefs' | 'intendedScope' | 'resourceRefs'>,
   request: SourceProcessingEligibilityRequest,
   protections: { readonly items: readonly AntiResurrectionProtection[]; readonly sourceSubjectRefs: readonly string[] },
   tenantId: string,
@@ -512,13 +558,20 @@ const sourceMaterialIsProtected = (
   });
 };
 
-const currentAllowedSourceResponse = Effect.fn('Privacy.currentAllowedSourceResponse')(function* allowedResponse(
-  context: SourceProcessingContext,
+type AllowedSourceProcessingResponse = Extract<SourceProcessingEligibilityResponse, { readonly outcome: 'ALLOWED' }>;
+type ResolvedSourceUse = Exclude<
+  Effect.Success<ReturnType<typeof resolveSourceUse>>,
+  { readonly notEvaluated: SourceProcessingNotEvaluatedCause }
+>;
+
+/** A native Profile export releases only the profile fields its owning Activity covers, never protected material. */
+const nativeProfileExportResponse = Effect.fn('Privacy.nativeProfileExportResponse')(function* exportResponse(
+  use: ResolvedSourceUse,
   evidence: PrivacyEligibilityEvidence,
   evaluatedAt: string,
+  response: AllowedSourceProcessingResponse,
   coverage: {
     readonly approval: ProfileExportApproval;
-    readonly nativeExport: boolean;
     readonly protections: {
       readonly items: readonly AntiResurrectionProtection[];
       readonly sourceSubjectRefs: readonly string[];
@@ -527,16 +580,11 @@ const currentAllowedSourceResponse = Effect.fn('Privacy.currentAllowedSourceResp
     readonly services: SourceProcessingEligibilityServices;
   },
 ): Effect.fn.Return<SourceProcessingEligibilityResponse, ReadHandlerUnavailable> {
-  const response: SourceProcessingEligibilityResponse = {
-    authorityIncarnation: context.authorityIncarnation,
-    authorityRevision: context.authorityRevision,
-    evaluatedAt,
-    evidence,
-    outcome: 'ALLOWED',
-  };
-  if (!coverage.nativeExport) {
-    return response;
+  // A native Profile export names no source record, so only an exact configured context can answer it.
+  if ('standingInterventions' in use) {
+    return yield* unavailable();
   }
+  const context: SourceProcessingContext = use;
   const resolveFields = coverage.services.profileExportFields;
   if (resolveFields === undefined) {
     return yield* unavailable();
@@ -587,7 +635,11 @@ const currentNativeOrganizationAuthority = Effect.fn('Privacy.currentNativeOrgan
     originalPrincipalId: string | null,
     evaluatedAt: string,
     callerContexts: readonly SourceProcessingContext[],
-  ): Effect.fn.Return<Option.Option<SourceProcessingEligibilityResponse>, ReadHandlerUnavailable, Crypto.Crypto> {
+  ): Effect.fn.Return<
+    Option.Option<SourceProcessingEligibilityResponse>,
+    ReadHandlerUnavailable,
+    SecureRandom.SecureRandom
+  > {
     const organization =
       originalPrincipalId === null || services.nativeOrganizationExport === undefined
         ? Option.none<SourceProcessingEligibilityResponse>()
@@ -604,6 +656,185 @@ const currentNativeOrganizationAuthority = Effect.fn('Privacy.currentNativeOrgan
   },
 );
 
+const missing = (notEvaluated: SourceProcessingNotEvaluatedCause) => ({ notEvaluated }) as const;
+const consumerApps: ReadonlyMap<string, string> = new Map([
+  [partyConsumer, 'party-registry'],
+  [commerceConsumer, 'commerce-customer-context'],
+  [SymmyCustomerSourceIntakeConsumerModule, symmyIntegrationAppId],
+]);
+const currentGrantController = Effect.fn('Privacy.currentGrantController')(function* currentController(
+  authorization: SourceProcessingAuthorization,
+  scope: OperationalScope,
+  services: SourceProcessingEligibilityServices,
+  evaluatedAt: string,
+) {
+  const controllers = currentScopeControllers(
+    yield* services.repository
+      .listResponsibilities(scope.tenantId, authorization.legalEntityId)
+      .pipe(Effect.mapError(unavailable)),
+    authorization.scopeTemplate.processingScopeRef,
+    evaluatedAt,
+  );
+  const [controller] = controllers;
+  const expected = authorization.applicability.authority.controllerRef;
+  return (
+    controllers.length === 1 &&
+    controller !== undefined &&
+    authorization.responsibilityAssignmentRefs.some(
+      (ref) => ref.resourceId === controller.assignmentRef.resourceId && ref.tenantId === scope.tenantId,
+    ) &&
+    controller.holder.holder.tenantId === scope.tenantId &&
+    controller.holder.holder.resourceId === expected.resourceId &&
+    controller.holder.holder.moduleId === expected.moduleId &&
+    controller.holder.holder.resourceType === expected.resourceType
+  );
+});
+const resolveStandingUse = Effect.fn('Privacy.resolveStandingUse')(function* standing(
+  request: SourceProcessingEligibilityRequest,
+  scope: OperationalScope,
+  services: SourceProcessingEligibilityServices,
+  evaluatedAt: string,
+  active: readonly SourceProcessingAuthorization[],
+) {
+  const caller =
+    scope.authMethod === 'system'
+      ? readVerifiedGatewayWorkload(scope)?.sourceAppId
+      : readVerifiedGatewayActor(scope)?.appId;
+  if (
+    caller === undefined ||
+    consumerApps.get(request.consumerModuleId) !== caller ||
+    scope.legalEntityId === undefined
+  ) {
+    return missing('NO_CONTEXT');
+  }
+  const granted = active.flatMap((authorization) => {
+    const grant = sourceProcessingGrantFor(authorization, request, scope);
+    return grant === undefined ||
+      authorization.authorizationRef.tenantId !== scope.tenantId ||
+      authorization.legalEntityId !== scope.legalEntityId
+      ? []
+      : [{ authorization, grant }];
+  });
+  const [match] = granted;
+  if (granted.length !== 1 || match === undefined) {
+    return missing('NO_CONTEXT');
+  }
+  const { authorization, grant } = match;
+
+  if (!(yield* currentGrantController(authorization, scope, services, evaluatedAt))) {
+    return missing('APPLICABILITY_NOT_CURRENT');
+  }
+  const targetAdmission = request.target?.kind === 'PARTY' ? grant.targetAdmission : undefined;
+  const resolvedSubject = yield* services.resolveSubject(request, targetAdmission);
+  if (Option.isNone(resolvedSubject)) {
+    return missing('NO_CONTEXT');
+  }
+  const { admittedAs, otherSubjectIds, subjectId } = resolvedSubject.value;
+  const subjectIds = [subjectId, ...otherSubjectIds];
+  const template = authorization.scopeTemplate;
+  const intendedScope = sourceProcessingIntendedScope(template, {
+    moduleId: privacyModuleId,
+    resourceId: subjectId,
+    resourceType: 'privacy.core.privacy-subject',
+    tenantId: scope.tenantId,
+  });
+  const authority = {
+    asOf: evaluatedAt,
+    authority: authorization.applicability.authority,
+    decisionEvaluatedAt: authorization.applicability.evaluatedAt,
+    decisionOutcome: 'APPLICABLE' as const,
+    decisionRef: authorization.applicability.decisionRef,
+    evidenceRefs: authorization.applicability.evidenceRefs,
+    receiptRef: authorization.applicability.receiptRef,
+    scope: sourceProcessingApplicabilityScope(template),
+    status: 'CURRENT' as const,
+    validUntil: DateTime.formatIso(DateTime.add(DateTime.makeUnsafe(evaluatedAt), applicabilityReceiptLifetime)),
+  };
+  return {
+    admittedAs,
+    authority,
+    authorityIncarnation: authorization.authorizationRef.resourceId,
+    authorityRevision: String(authorization.revision),
+    contentScopeRefs: template.dataCategoryRefs,
+    intendedScope,
+    resourceRefs: [subjectId],
+    standingInterventions: {
+      operation: grant.operation,
+      priorScopes: active.flatMap((prior) =>
+        subjectIds.flatMap((id) =>
+          prior.lifecycle === 'ENDED' || id !== subjectId
+            ? [sourceProcessingIntendedScope(prior.scopeTemplate, { ...intendedScope.subjectRef, resourceId: id })]
+            : [],
+        ),
+      ),
+      subjectIds,
+    },
+    targetAdmission,
+  };
+});
+const resolveSourceUse = Effect.fn('Privacy.resolveSourceUse')(function* resolveUse(
+  request: SourceProcessingEligibilityRequest,
+  scope: OperationalScope,
+  services: SourceProcessingEligibilityServices,
+  evaluatedAt: string,
+) {
+  // A canonical organization business intent keeps its exact governed context and current owner proof: a route grant
+  // authorizes personal processing only and never stands in for an organization decision.
+  if (
+    request.organizationBusinessUse === undefined &&
+    request.consumerModuleId !== CommunicationsSourceProcessingConsumerModule &&
+    request.source !== null
+  ) {
+    const active = yield* services.authorizations(request.source);
+    // A governed route remains governed after revocation. A signed personal Symmy call never consults exact contexts,
+    // even before the first grant.
+    if (
+      active.length !== 0 ||
+      request.consumerModuleId === SymmyCustomerSourceIntakeConsumerModule ||
+      readVerifiedGatewayWorkload(scope)?.jobKey === 'integration.symmy.execute-symmy-job' ||
+      readVerifiedGatewayActor(scope)?.appId === symmyIntegrationAppId
+    ) {
+      return yield* resolveStandingUse(request, scope, services, evaluatedAt, active);
+    }
+  }
+  const exactContexts = services.contexts.filter(
+    (context) =>
+      sourceRequestMatches(context, request) &&
+      context.tenantId === scope.tenantId &&
+      context.legalEntityId === scope.legalEntityId &&
+      contextCallerMatches(context, request, scope),
+  );
+  const [context] = exactContexts;
+  if (context === undefined) {
+    return missing('NO_CONTEXT');
+  }
+  if (exactContexts.length !== 1) {
+    return missing('MULTIPLE_CONTEXTS');
+  }
+  if (scope.legalEntityId === undefined || !currentContextMatches(context, request, scope, evaluatedAt)) {
+    return missing('CONTEXT_NOT_CURRENT');
+  }
+  const { applicabilityAuthority, intendedScope } = context;
+  return {
+    ...context,
+    admittedAs: null,
+    authority: { ...applicabilityAuthority, asOf: evaluatedAt },
+    intendedScope,
+  };
+});
+
+/** The source-wide sync policy that answers this request, if the services carry one and it matches. */
+const matchingSourceSync = (
+  request: SourceProcessingEligibilityRequest,
+  scope: OperationalScope,
+  services: SourceProcessingEligibilityServices,
+) => {
+  const { sourceSync } = services;
+  return sourceSync !== undefined && sourceSyncProcessingPolicyMatches(sourceSync.policy, request, scope)
+    ? sourceSync
+    : undefined;
+};
+
 /** Exact subject and use are resolved from current owner configuration, never request metadata. */
 export const evaluateSourceProcessingEligibility = Effect.fn('Privacy.evaluateSourceProcessingEligibility')(
   function* evaluateSource(
@@ -611,10 +842,10 @@ export const evaluateSourceProcessingEligibility = Effect.fn('Privacy.evaluateSo
     scope: OperationalScope,
     services: SourceProcessingEligibilityServices,
     evaluatedAt: string,
-  ): Effect.fn.Return<SourceProcessingEligibilityResponse, ReadHandlerUnavailable, Crypto.Crypto> {
+  ): Effect.fn.Return<SourceProcessingEligibilityResponse, ReadHandlerUnavailable, SecureRandom.SecureRandom> {
     yield* assertNativeOrganizationPublication(request, scope, evaluatedAt);
-    const { sourceSync } = services;
-    if (sourceSync !== undefined && sourceSyncProcessingPolicyMatches(sourceSync.policy, request, scope)) {
+    const sourceSync = matchingSourceSync(request, scope, services);
+    if (sourceSync !== undefined) {
       return yield* evaluateSourceSync(request, sourceSync, evaluatedAt);
     }
     const communications = request.consumerModuleId === CommunicationsSourceProcessingConsumerModule;
@@ -650,19 +881,14 @@ export const evaluateSourceProcessingEligibility = Effect.fn('Privacy.evaluateSo
     if (Option.isSome(organization)) {
       return organization.value;
     }
-    const exactContexts = callerContexts.filter((context) => sourceRequestMatches(context, request));
-    const [context] = exactContexts;
-    if (context === undefined) {
-      return yield* notEvaluated('AUTHORITY_NOT_CURRENT', 'NO_CONTEXT');
+    const context = yield* resolveSourceUse(request, scope, services, evaluatedAt);
+    if ('notEvaluated' in context) {
+      return yield* notEvaluated('AUTHORITY_NOT_CURRENT', context.notEvaluated);
     }
-    if (exactContexts.length !== 1) {
-      return yield* notEvaluated('AUTHORITY_NOT_CURRENT', 'MULTIPLE_CONTEXTS');
-    }
-    if (scope.legalEntityId === undefined || !currentContextMatches(context, request, scope, evaluatedAt)) {
+    if (scope.legalEntityId === undefined) {
       return yield* notEvaluated('AUTHORITY_NOT_CURRENT', 'CONTEXT_NOT_CURRENT');
     }
-    const { applicabilityAuthority, intendedScope } = context;
-    const authority = { ...applicabilityAuthority, asOf: evaluatedAt };
+    const { authority, intendedScope } = context;
     const [history, policies, purpose, protections] = yield* Effect.all(
       [
         services.repository.listApplicabilityDecisions(scope.tenantId, scope.legalEntityId),
@@ -705,11 +931,25 @@ export const evaluateSourceProcessingEligibility = Effect.fn('Privacy.evaluateSo
       return denySourceProcessing(evaluatedAt, 'PROTECTED_MATERIAL');
     }
     // A known protection also blocks Party's original-source evidence read. Apply it before requesting that proof.
-    if (!(yield* services.subjectExists(intendedScope.subjectRef.resourceId, request, context.targetAdmission))) {
+    if (
+      !(yield* services.subjectExists(
+        intendedScope.subjectRef.resourceId,
+        request,
+        context.targetAdmission,
+        context.admittedAs ?? undefined,
+      ))
+    ) {
       return yield* notEvaluated('AUTHORITY_NOT_CURRENT', 'SUBJECT_NOT_FOUND');
     }
     const resolved = yield* services.repository
-      .resolveEligibilityInputs(scope.tenantId, scope.legalEntityId, intendedScope, evaluatedAt, authority)
+      .resolveEligibilityInputs(
+        scope.tenantId,
+        scope.legalEntityId,
+        intendedScope,
+        evaluatedAt,
+        authority,
+        context.admittedAs === null ? undefined : context.standingInterventions,
+      )
       .pipe(Effect.mapError(unavailable));
     const outcome = evaluatePrivacyEligibility(resolved.input);
     if (outcome.outcome !== 'ALLOWED') {
@@ -738,9 +978,18 @@ export const evaluateSourceProcessingEligibility = Effect.fn('Privacy.evaluateSo
       outcome,
       policyRevisions: resolved.policyRevisions,
     });
-    return yield* currentAllowedSourceResponse(context, evidence, evaluatedAt, {
+    const allowed: AllowedSourceProcessingResponse = {
+      authorityIncarnation: context.authorityIncarnation,
+      authorityRevision: context.authorityRevision,
+      evaluatedAt,
+      evidence,
+      outcome: 'ALLOWED',
+    };
+    if (!nativeExport) {
+      return allowed;
+    }
+    return yield* nativeProfileExportResponse(context, evidence, evaluatedAt, allowed, {
       approval: { decision, policies, purposeVersionEnd: version.effectiveTo },
-      nativeExport,
       protections,
       request,
       services,
@@ -933,30 +1182,59 @@ export const readSourceProtections = Effect.fn('Privacy.readSourceProtections')(
 const exactAssertedSource = (
   subject: PrivacySubjectRecord['subject'],
   source: SourceProcessingEligibilityRequest['source'],
+  admittedAs: ResolvedSourceSubject['admittedAs'],
 ) =>
   source !== null &&
   subject.kind === 'SOURCE_ASSERTED' &&
-  privacySourceSubjectIdentityKey(subject.source) === privacySourceSubjectIdentityKey(source);
+  (admittedAs === 'CHILD' ||
+    privacySourceSubjectIdentityKey(subject.source) === privacySourceSubjectIdentityKey(source));
+
+const sourcePersonMatches = (
+  subject: PrivacySubjectRecord['subject'],
+  request: SourceProcessingEligibilityRequest,
+  admittedAs: ResolvedSourceSubject['admittedAs'],
+) =>
+  request.consumerModuleId === commerceConsumer &&
+  request.operation === 'PROFILE_CREATE' &&
+  request.target?.kind === 'PARTY' &&
+  request.partySourceReference !== undefined &&
+  subject.kind === 'SOURCE_ASSERTED' &&
+  privacySourceSubjectIdentityKey(subject.source) ===
+    privacySourceSubjectIdentityKey({
+      ...request.partySourceReference.source,
+      recordId: request.partySourceReference.recordId,
+    }) &&
+  exactAssertedSource(subject, request.source, admittedAs);
+
+const isStandingOwnerTarget = (
+  request: SourceProcessingEligibilityRequest,
+  subject: PrivacySubjectRecord['subject'],
+  role: ResolvedSourceSubject['admittedAs'] | undefined,
+) =>
+  role !== undefined &&
+  subject.kind === 'SOURCE_ASSERTED' &&
+  (request.target?.kind === 'PARTY' ||
+    request.target?.kind === 'PARTY_CONTACT_POINT' ||
+    isProfileTarget(request.target));
 
 /** Party targets must be the actual local subject Party. Source subjects match a complete
  * source locator and remain distinct from anonymous session contexts and Party identity. */
 export const sourceSubjectMatchesRequest = (
   record: PrivacySubjectRecord,
   request: SourceProcessingEligibilityRequest,
-  targetAdmission?: SourceProcessingContext['targetAdmission'],
+  targetAdmission?: TargetAdmission,
+  admittedAs?: ResolvedSourceSubject['admittedAs'],
 ): boolean => {
   const { subject } = record;
+  const role = admittedAs ?? 'SUBJECT';
   if (targetAdmission === 'CURRENT_SOURCE_PERSON') {
-    return (
-      request.consumerModuleId === commerceCustomerContextModule &&
-      request.operation === 'PROFILE_CREATE' &&
-      request.target?.kind === 'PARTY' &&
-      request.partySourceReference !== undefined &&
-      exactAssertedSource(subject, request.source)
-    );
+    return sourcePersonMatches(subject, request, role);
   }
   if (request.organizationBusinessUse !== undefined || (request.source !== null && request.target === null)) {
-    return exactAssertedSource(subject, request.source);
+    return exactAssertedSource(subject, request.source, role);
+  }
+  if (isStandingOwnerTarget(request, subject, admittedAs)) {
+    return exactAssertedSource(subject, request.source, role);
   }
   if (request.target?.kind === 'PARTY') {
     return (
@@ -969,8 +1247,14 @@ export const sourceSubjectMatchesRequest = (
     // A separately enrolled source can stage new input, but cannot establish who owns an existing target.
     return (
       request.consumerModuleId !== SymmyCustomerSourceIntakeConsumerModule &&
-      exactAssertedSource(subject, request.source)
+      exactAssertedSource(subject, request.source, role)
     );
+  }
+  if (
+    request.target?.kind === 'PARTY_CONTACT_POINT' &&
+    (subject.kind !== 'DATA_SUBJECT' || subject.sourceAdmission === undefined)
+  ) {
+    return false;
   }
   if (request.source !== null) {
     return subject.kind === 'DATA_SUBJECT';
@@ -978,14 +1262,12 @@ export const sourceSubjectMatchesRequest = (
   return subject.kind === 'DATA_SUBJECT' || request.target === null;
 };
 
-const sourceSubjectExists = Effect.fn('Privacy.sourceSubjectExists')(function* subjectExists(
+/** Never substitute a newly asserted source for another local Privacy subject of a known Party. */
+const partyIdentityAgrees = Effect.fn('Privacy.partyIdentityAgrees')(function* check(
   transaction: SourceTransaction,
   scope: OperationalScope,
-  subjectRef: string,
-  request: SourceProcessingEligibilityRequest,
-  repository: Pick<PrivacyOperationRepositoryService, 'resolveSourceSubjectReference'>,
-  crypto: Crypto.Crypto,
-  targetAdmission?: SourceProcessingContext['targetAdmission'],
+  partyId: string,
+  record: PrivacySubjectRecord,
 ) {
   const rows = yield* transaction
     .select({ record: privacySubjects.subjectRecord })
@@ -994,28 +1276,92 @@ const sourceSubjectExists = Effect.fn('Privacy.sourceSubjectExists')(function* s
       and(
         eq(privacySubjects.tenantId, scope.tenantId),
         eq(privacySubjects.legalEntityId, scope.legalEntityId ?? ''),
-        eq(privacySubjects.privacySubjectId, subjectRef),
+        eq(privacySubjects.subjectKind, 'DATA_SUBJECT'),
+        eq(sql<string>`${privacySubjects.subjectRecord}->'subject'->'partyRef'->>'resourceId'`, partyId),
       ),
     )
-    .limit(1)
+    .limit(2)
     .pipe(Effect.mapError(unavailable));
   const [row] = rows;
   if (row === undefined) {
+    return record.subject.kind === 'SOURCE_ASSERTED';
+  }
+  if (rows.length !== 1) {
     return false;
   }
-  const subject = yield* Schema.decodeUnknownEffect(PrivacySubjectRecordSchema)(row.record).pipe(
+  const linked = yield* Schema.decodeUnknownEffect(PrivacySubjectRecordSchema)(row.record).pipe(
     Effect.mapError(unavailable),
   );
+  return (
+    linked.subject.kind === 'DATA_SUBJECT' &&
+    (record.subject.kind === 'DATA_SUBJECT'
+      ? linked.subjectRef.resourceId === record.subjectRef.resourceId
+      : linked.subject.sourceAdmission?.sourceSubjectRef.resourceId === record.subjectRef.resourceId)
+  );
+});
+
+const verifiedProfileSubject = Effect.fn('Privacy.verifiedProfileSubject')(function* verifiedProfile(
+  transaction: SourceTransaction,
+  target: ProfileTarget,
+  subject: PrivacySubjectRecord,
+  scope: OperationalScope,
+  repository: Pick<PrivacyOperationRepositoryService, 'resolveSourceSubjectReference'>,
+  crypto: SecureRandom.SecureRandom['Service'],
+) {
+  // The person's own source record is known before Commerce is asked, so Commerce proves that exact binding and a
+  // second record of the same person on the profile cannot make the proof ambiguous.
+  let personalSource: PrivacySourceRecordIdentity | undefined;
+  if (subject.subject.kind === 'SOURCE_ASSERTED') {
+    personalSource = subject.subject.source;
+  } else if (subject.subject.kind === 'DATA_SUBJECT' && subject.subject.sourceAdmission !== undefined) {
+    const admitted = yield* repository
+      .resolveSourceSubjectReference(scope.tenantId, scope.legalEntityId ?? '', subject.subject.sourceAdmission)
+      .pipe(Effect.mapError(unavailable));
+    personalSource = { ...admitted.source, recordId: admitted.recordId };
+  }
+  if (personalSource === undefined) {
+    return false;
+  }
+  const proof = yield* readProfileSubject(
+    scope,
+    target,
+    'privacy.core.requirement.source-processing-profile-subject',
+    crypto,
+    personalSource,
+  ).pipe(Effect.mapError(unavailable));
+  if (Option.isNone(proof)) {
+    return false;
+  }
+  const { partyRef, sourceReference } = proof.value;
   if (
-    subject.subjectRef.resourceId !== subjectRef ||
-    subject.subjectRef.tenantId !== scope.tenantId ||
-    !sourceSubjectMatchesRequest(subject, request, targetAdmission)
+    (subject.subject.kind === 'DATA_SUBJECT' && subject.subject.partyRef.resourceId !== partyRef.resourceId) ||
+    !(yield* partyIdentityAgrees(transaction, scope, partyRef.resourceId, subject))
   ) {
     return false;
   }
-  if (request.organizationBusinessUse !== undefined) {
-    return yield* hasCurrentCustomerIntakeOrganizationProof(request, scope, crypto);
-  }
+  yield* requireModuleOperation(sourcePersonRequirement).pipe(Effect.mapError(unavailable));
+  const owner = Option.getOrElse(
+    yield* Effect.serviceOption(PrivacySubjectPartyOwner),
+    () => privacySubjectPartyOwnerUnavailable,
+  );
+  const currentParty = yield* Schema.decodeUnknownEffect(PrivacyPartyRefSchema)(partyRef).pipe(
+    Effect.mapError(unavailable),
+  );
+  return yield* owner.resolve(currentParty, scope, false, sourceReference, sourcePersonRequirement).pipe(
+    Effect.as(true),
+    Effect.catchTag('PrivacyOperationPersistenceError', (cause) =>
+      cause.code === 'privacy_operation_conflict' ? Effect.succeed(false) : Effect.fail(unavailable(cause)),
+    ),
+  );
+});
+
+const verifySourcePersonTarget = Effect.fn('Privacy.verifySourcePersonTarget')(function* verify(
+  subject: PrivacySubjectRecord,
+  request: SourceProcessingEligibilityRequest,
+  scope: OperationalScope,
+  repository: Pick<PrivacyOperationRepositoryService, 'resolveSourceSubjectReference'>,
+  targetAdmission: TargetAdmission,
+) {
   if (
     targetAdmission === 'CURRENT_SOURCE_PERSON' &&
     request.target?.kind === 'PARTY' &&
@@ -1025,7 +1371,7 @@ const sourceSubjectExists = Effect.fn('Privacy.sourceSubjectExists')(function* s
   ) {
     yield* requireModuleOperation(sourcePersonRequirement).pipe(Effect.mapError(unavailable));
     const partyRef = {
-      moduleId: 'party.registry',
+      moduleId: partyConsumer,
       resourceId: request.target.resourceId,
       resourceType: 'party.registry.party',
       tenantId: scope.tenantId,
@@ -1059,11 +1405,293 @@ const sourceSubjectExists = Effect.fn('Privacy.sourceSubjectExists')(function* s
       yield* Effect.serviceOption(PrivacySubjectPartyOwner),
       () => privacySubjectPartyOwnerUnavailable,
     );
-    yield* owner
-      .resolve(subject.subject.partyRef, scope, false, sourceReference, sourcePersonRequirement)
-      .pipe(privacyEvidenceCall.sourcePersonPartyOwner, Effect.mapError(unavailable));
+    // Declared in-transaction evidence call (demo divergence, DEPLOYMENT.md); see ../declared-evidence-calls.ts.
+    return yield* owner
+      .resolve(
+        subject.subject.partyRef,
+        scope,
+        false,
+        sourceReference,
+        sourcePersonRequirement,
+        undefined,
+        request.target?.kind === 'PARTY_CONTACT_POINT' ? request.target.resourceId : undefined,
+      )
+      .pipe(
+        privacyEvidenceCall.sourcePersonPartyOwner,
+        Effect.as(true),
+        Effect.catchTag('PrivacyOperationPersistenceError', (cause) =>
+          cause.code === 'privacy_operation_conflict' ? Effect.succeed(false) : Effect.fail(unavailable(cause)),
+        ),
+      );
   }
   return true;
+});
+
+const proveAssertedParty = Effect.fn('Privacy.proveAssertedParty')(function* prove(
+  partyId: string,
+  asserted: Extract<PrivacySubjectRecord['subject'], { kind: 'SOURCE_ASSERTED' }>,
+  scope: OperationalScope,
+) {
+  // An asserted source cannot name a Party. Ask Party to prove its committed correlation, including on the first job after CREATE.
+  const partyRef = Schema.decodeUnknownOption(PrivacyPartyRefSchema)({
+    moduleId: partyConsumer,
+    resourceId: partyId,
+    resourceType: 'party.registry.party',
+    tenantId: scope.tenantId,
+  });
+  if (Option.isNone(partyRef)) {
+    return false;
+  }
+  const owner = Option.getOrElse(
+    yield* Effect.serviceOption(PrivacySubjectPartyOwner),
+    () => privacySubjectPartyOwnerUnavailable,
+  );
+  const { recordId, ...source } = asserted.source;
+  yield* requireModuleOperation(sourcePersonRequirement).pipe(Effect.mapError(unavailable));
+  return yield* owner.resolve(partyRef.value, scope, false, { recordId, source }, sourcePersonRequirement).pipe(
+    Effect.as(true),
+    Effect.catchTag('PrivacyOperationPersistenceError', (cause) =>
+      cause.code === 'privacy_operation_conflict' ? Effect.succeed(false) : Effect.fail(unavailable(cause)),
+    ),
+  );
+});
+const verifyStandingSubject = Effect.fn('Privacy.verifyStandingSubject')(function* verifyStanding(
+  transaction: SourceTransaction,
+  scope: OperationalScope,
+  subject: PrivacySubjectRecord,
+  request: SourceProcessingEligibilityRequest,
+  repository: Pick<PrivacyOperationRepositoryService, 'resolveSourceSubjectReference'>,
+  crypto: SecureRandom.SecureRandom['Service'],
+  targetAdmission: TargetAdmission,
+) {
+  // A first-contact customer has no reconciled Data Subject yet. Party attests, from its own committed receipt, that
+  // the exact contact point belongs to the person the admitted record identifies; a contact of another Party is denied.
+  if (request.target?.kind === 'PARTY_CONTACT_POINT' && subject.subject.kind === 'SOURCE_ASSERTED') {
+    yield* requireModuleOperation(sourcePersonRequirement).pipe(Effect.mapError(unavailable));
+    const { recordId, ...source } = subject.subject.source;
+    const owner = Option.getOrElse(
+      yield* Effect.serviceOption(PrivacySubjectPartyOwner),
+      () => privacySubjectPartyOwnerUnavailable,
+    );
+    const party = yield* owner
+      .contactPointParty(request.target.resourceId, { recordId, source }, scope, sourcePersonRequirement)
+      .pipe(Effect.mapError(unavailable));
+    return Option.isSome(party) && (yield* partyIdentityAgrees(transaction, scope, party.value.resourceId, subject));
+  }
+  if (isProfileTarget(request.target)) {
+    return yield* verifiedProfileSubject(transaction, request.target, subject, scope, repository, crypto);
+  }
+  // A route grant cannot identify the subject of a counterparty or duplicate case without evidence from its owner.
+  if (request.target?.kind === 'COUNTERPARTY' || request.target?.kind === 'DUPLICATE_CANDIDATE') {
+    return false;
+  }
+  if (
+    request.target?.kind === 'PARTY' &&
+    !(yield* partyIdentityAgrees(transaction, scope, request.target.resourceId, subject))
+  ) {
+    return false;
+  }
+  if (request.target?.kind === 'PARTY' && subject.subject.kind === 'SOURCE_ASSERTED' && targetAdmission === undefined) {
+    return yield* proveAssertedParty(request.target.resourceId, subject.subject, scope);
+  }
+  return yield* verifySourcePersonTarget(subject, request, scope, repository, targetAdmission);
+});
+
+const sourceSubjectExists = Effect.fn('Privacy.sourceSubjectExists')(function* subjectExists(
+  transaction: SourceTransaction,
+  scope: OperationalScope,
+  subjectRef: string,
+  request: SourceProcessingEligibilityRequest,
+  repository: Pick<PrivacyOperationRepositoryService, 'resolveSourceSubjectReference'>,
+  crypto: SecureRandom.SecureRandom['Service'],
+  targetAdmission: TargetAdmission,
+  admittedAs?: ResolvedSourceSubject['admittedAs'],
+) {
+  const rows = yield* transaction
+    .select({ record: privacySubjects.subjectRecord })
+    .from(privacySubjects)
+    .where(
+      and(
+        eq(privacySubjects.tenantId, scope.tenantId),
+        eq(privacySubjects.legalEntityId, scope.legalEntityId ?? ''),
+        eq(privacySubjects.privacySubjectId, subjectRef),
+      ),
+    )
+    .limit(1)
+    .pipe(Effect.mapError(unavailable));
+  const [row] = rows;
+  if (row === undefined) {
+    return false;
+  }
+  const subject = yield* Schema.decodeUnknownEffect(PrivacySubjectRecordSchema)(row.record).pipe(
+    Effect.mapError(unavailable),
+  );
+  if (
+    subject.subjectRef.resourceId !== subjectRef ||
+    subject.subjectRef.tenantId !== scope.tenantId ||
+    !sourceSubjectMatchesRequest(subject, request, targetAdmission, admittedAs)
+  ) {
+    return false;
+  }
+  if (request.organizationBusinessUse !== undefined) {
+    return yield* hasCurrentCustomerIntakeOrganizationProof(request, scope, crypto);
+  }
+  return admittedAs === undefined
+    ? yield* verifySourcePersonTarget(subject, request, scope, repository, targetAdmission)
+    : yield* verifyStandingSubject(transaction, scope, subject, request, repository, crypto, targetAdmission);
+});
+
+interface UseAdmission {
+  readonly role: ResolvedSourceSubject['admittedAs'];
+  readonly subjectId: string;
+}
+type ProfileOwnerRecord = (
+  target: ProfileTarget,
+) => Effect.Effect<Option.Option<PrivacySourceRecordIdentity>, ReadHandlerUnavailable>;
+
+/**
+ * The admission one use is evaluated under: the committed admission of its source record, or the binding the use
+ * proposes for a child record that is not committed yet. A proposed child binding is only ever evaluated here; the
+ * intake commits it after every governing check and owner proof of its plan has passed, so a denied plan leaves no
+ * binding behind. The customer a contact or an address describes is stated by the signed intake; the customer of a
+ * membership is the one Commerce proves for the exact profile.
+ */
+const resolveUseAdmission = Effect.fn('Privacy.resolveUseAdmission')(function* resolveAdmission(
+  authorizations: Pick<
+    SourceProcessingAuthorizationRepositoryService,
+    'admission' | 'preparedSubject' | 'sourceSubjectId'
+  >,
+  request: SourceProcessingEligibilityRequest,
+  source: PrivacySourceRecordIdentity,
+  profileOwnerRecord: ProfileOwnerRecord,
+) {
+  const committed: Option.Option<UseAdmission> = yield* authorizations
+    .admission(source)
+    .pipe(Effect.mapError(unavailable));
+  const membershipProfile =
+    request.consumerModuleId === SymmyCustomerSourceIntakeConsumerModule &&
+    source.recordType === 'CUSTOMER_GROUP_MEMBERSHIP' &&
+    isProfileTarget(request.target)
+      ? request.target
+      : undefined;
+  if (request.describedSubjectSource === undefined && membershipProfile === undefined) {
+    return committed;
+  }
+  const described =
+    request.describedSubjectSource !== undefined || membershipProfile === undefined
+      ? Option.fromUndefinedOr(request.describedSubjectSource)
+      : yield* profileOwnerRecord(membershipProfile);
+  if (Option.isNone(described)) {
+    return Option.none<UseAdmission>();
+  }
+  const root = yield* authorizations.admission(described.value).pipe(Effect.mapError(unavailable));
+  if (Option.isNone(root) || root.value.role !== 'SUBJECT') {
+    return Option.none<UseAdmission>();
+  }
+  if (request.preparation !== undefined) {
+    const prepared = yield* authorizations
+      .preparedSubject(source, request.preparation)
+      .pipe(Effect.mapError(unavailable));
+    if (Option.isNone(prepared) || prepared.value !== root.value.subjectId) {
+      return Option.none<UseAdmission>();
+    }
+  }
+  if (Option.isSome(committed)) {
+    // A committed binding is immutable: a use that describes another customer for the same record is refused.
+    return committed.value.role === 'CHILD' && committed.value.subjectId === root.value.subjectId
+      ? committed
+      : Option.none<UseAdmission>();
+  }
+  // A record that is a Privacy subject of its own can never become the child of another.
+  const own = yield* authorizations.sourceSubjectId(source).pipe(Effect.mapError(unavailable));
+  return Option.isSome(own)
+    ? Option.none<UseAdmission>()
+    : Option.some<UseAdmission>({ role: 'CHILD', subjectId: root.value.subjectId });
+});
+
+/**
+ * Resolves the subject of the request's source record under one authorization: the admitted SOURCE_ASSERTED subject,
+ * or the one Data Subject the Party owner reconciled from it when the request names that subject's Party. Both are
+ * references of one person, so the reference not selected is returned beside the selected one.
+ */
+const resolveSourceSubject = Effect.fn('Privacy.resolveSourceSubject')(function* resolveSubject(
+  transaction: SourceTransaction,
+  scope: OperationalScope,
+  authorizations: Pick<
+    SourceProcessingAuthorizationRepositoryService,
+    'admission' | 'preparedSubject' | 'sourceSubjectId'
+  >,
+  request: SourceProcessingEligibilityRequest,
+  targetAdmission: TargetAdmission,
+  profileOwnerRecord: ProfileOwnerRecord,
+) {
+  if (request.source === null) {
+    return Option.none<ResolvedSourceSubject>();
+  }
+  const { occurrenceId: _occurrenceId, ...source } = request.source;
+  const admission = yield* resolveUseAdmission(authorizations, request, source, profileOwnerRecord);
+  if (Option.isNone(admission)) {
+    return Option.none<ResolvedSourceSubject>();
+  }
+  const { role: admittedAs, subjectId: sourceSubjectId } = admission.value;
+  const rows = yield* transaction
+    .select({ record: privacySubjects.subjectRecord, subjectId: privacySubjects.privacySubjectId })
+    .from(privacySubjects)
+    .where(
+      and(
+        eq(privacySubjects.tenantId, scope.tenantId),
+        eq(privacySubjects.legalEntityId, scope.legalEntityId ?? ''),
+        or(
+          eq(privacySubjects.privacySubjectId, sourceSubjectId),
+          and(
+            eq(privacySubjects.subjectKind, 'DATA_SUBJECT'),
+            eq(
+              sql<string>`${privacySubjects.subjectRecord}->'subject'->'sourceAdmission'->'sourceSubjectRef'->>'resourceId'`,
+              sourceSubjectId,
+            ),
+          ),
+        ),
+      ),
+    )
+    .pipe(Effect.mapError(unavailable));
+  const records = yield* Effect.forEach(
+    rows,
+    (row) =>
+      Schema.decodeUnknownEffect(PrivacySubjectRecordSchema)(row.record).pipe(
+        Effect.mapError(unavailable),
+        Effect.flatMap((record) =>
+          record.subjectRef.resourceId === row.subjectId && record.subjectRef.tenantId === scope.tenantId
+            ? Effect.succeed(record)
+            : Effect.fail(unavailable()),
+        ),
+      ),
+    { concurrency: 1 },
+  );
+  const matching = (kind: PrivacySubjectRecord['subject']['kind']) =>
+    records.filter(
+      (record) =>
+        record.subject.kind === kind && sourceSubjectMatchesRequest(record, request, targetAdmission, admittedAs),
+    );
+  const reconciled = matching('DATA_SUBJECT');
+  const asserted = matching('SOURCE_ASSERTED');
+  const dataSubjects = records.filter(({ subject }) => subject.kind === 'DATA_SUBJECT');
+  if (
+    request.target?.kind === 'PARTY' &&
+    targetAdmission === undefined &&
+    reconciled.length === 0 &&
+    dataSubjects.length > 0
+  ) {
+    return Option.none<ResolvedSourceSubject>();
+  }
+  const [selected] = reconciled.length > 0 ? reconciled : asserted;
+  // One asserted source reconciles to at most one Data Subject; more than one is an identity conflict, never a choice.
+  return dataSubjects.length > 1 || asserted.length > 1 || selected === undefined
+    ? Option.none<ResolvedSourceSubject>()
+    : Option.some<ResolvedSourceSubject>({
+        admittedAs,
+        otherSubjectIds: records.flatMap((record) => (record === selected ? [] : [record.subjectRef.resourceId])),
+        subjectId: selected.subjectRef.resourceId,
+      });
 });
 
 const sourceConfigurationUnavailable = (cause: unknown) =>
@@ -1105,6 +1733,19 @@ const sourceProcessingCaller = (scope: OperationalScope) => {
 };
 
 const communicationsAppId = 'communications';
+/** The registered workload under which the Communications module asks this Read without a delegated actor (AD-1). */
+const communicationsSourceProcessingWorkload = 'privacy.core.communications-source-processing-check';
+
+/** The sealed registered call of the Communications module under its own workload; never a recovery. */
+const isCommunicationsWorkloadCall = (scope: OperationalScope): boolean => {
+  const workload = readVerifiedGatewayWorkload(scope);
+  return (
+    workload !== undefined &&
+    workload.sourceAppId === communicationsAppId &&
+    workload.workloadKey === communicationsSourceProcessingWorkload &&
+    workload.recovery === undefined
+  );
+};
 
 /**
  * The calling module identity must equal the consumer the request claims, in both directions. The Shell signs the calling
@@ -1113,10 +1754,9 @@ const communicationsAppId = 'communications';
  * - `communications.core` is claimed only by the Communications module, and the Communications module may claim nothing else.
  * The auth method of a Communications call is not fixed here: the configured context entry pins the exact auth method
  * of the deployment, so only that one is ever evaluated. The other declared owners keep their existing admission
- * (this read is not wider for them); Communications may not
- * borrow their identity. Registered workload callers (`registered-workload-callers.mts`) are the Symmy-worker path of
- * this check workload and are not widened here: Communications is a delegated module actor, not a registered worker, and
- * its production wiring belongs to the d21-07 composition.
+ * (this read is not wider for them); Communications may not borrow their identity. Communications reaches this Read either
+ * as a verified delegated module actor or as its own registered workload
+ * (`privacy.core.communications-source-processing-check`, AD-1); the shared Symmy check workload never admits it.
  */
 export const sourceProcessingCallerAdmitted = (consumerModuleId: string, scope: OperationalScope): boolean => {
   const appId = sourceProcessingCaller(scope);
@@ -1125,12 +1765,11 @@ export const sourceProcessingCallerAdmitted = (consumerModuleId: string, scope: 
       (scope.authMethod === 'api_key' ||
         readVerifiedGatewayWorkload(scope) !== undefined ||
         readVerifiedGatewayRouteScope(scope)?.nativeReadReceiver !== undefined) &&
-      appId === symmyAppId
+      appId === symmyIntegrationAppId
     );
   }
-  return consumerModuleId === CommunicationsSourceProcessingConsumerModule
-    ? appId === communicationsAppId
-    : appId !== communicationsAppId;
+  const communications = appId === communicationsAppId || isCommunicationsWorkloadCall(scope);
+  return consumerModuleId === CommunicationsSourceProcessingConsumerModule ? communications : !communications;
 };
 
 /** The governed Read body: bind the caller to its claimed consumer, then evaluate the exact current context. */
@@ -1142,9 +1781,9 @@ export const runSourceProcessingEligibility = Effect.fn('Privacy.runSourceProces
     yield* traceSourceStage('evaluation-entered');
     const evaluatedAt = DateTime.formatIso(yield* DateTime.now);
     const consumerAppIds = {
-      [commerceCustomerContextModule]: commerceCustomerContextAppId,
+      [commerceConsumer]: commerceCustomerContextAppId,
       'communications.core': 'communications',
-      'integration.symmy': symmyAppId,
+      'integration.symmy': symmyIntegrationAppId,
       'party.registry': partyRegistryAppId,
     };
     if (
@@ -1172,11 +1811,11 @@ export const runSourceProcessingEligibility = Effect.fn('Privacy.runSourceProces
   },
 );
 
-/** The owner services both source processing reads evaluate against, in their one Read transaction. */
+/** The owner-local services of the governed Read: current ledgers, admissions and owner proofs of one transaction. */
 export const sourceProcessingEligibilityServices = Effect.fn('Privacy.sourceProcessingEligibilityServices')(
   function* sourceServices(transaction: SourceTransaction, scope: OperationalScope) {
     yield* traceSourceStage('services-entered');
-    const crypto = yield* Crypto.Crypto;
+    const crypto = yield* SecureRandom.SecureRandom;
     const contexts = yield* configuredContexts.pipe(
       Effect.mapError(sourceConfigurationUnavailable),
       Effect.tapError(() => traceSourceStage('configuration-unavailable')),
@@ -1233,15 +1872,25 @@ export const sourceProcessingEligibilityServices = Effect.fn('Privacy.sourceProc
         };
       }
     }
-    const { purposes, repository } = yield* Effect.all(
+    const { authorizations, purposes, repository } = yield* Effect.all(
       {
+        authorizations: sourceProcessingAuthorizationRepositoryForScope(transaction, scope),
         purposes: processingPurposeRepositoryForScope(transaction, scope),
         repository: privacyOperationRepositoryForScope(transaction, scope),
       },
-      { concurrency: 2 },
+      { concurrency: 3 },
     ).pipe(Effect.tapError(() => traceSourceStage('repositories-unavailable')));
     yield* traceSourceStage('services-ready');
+    const profileOwnerRecord = (target: ProfileTarget) =>
+      readProfileSubject(scope, target, 'privacy.core.requirement.source-processing-profile-subject', crypto).pipe(
+        Effect.map(
+          Option.map(({ sourceReference }) => ({ ...sourceReference.source, recordId: sourceReference.recordId })),
+        ),
+        Effect.mapError(unavailable),
+      );
     return {
+      authorizations: (source: NonNullable<SourceProcessingEligibilityRequest['source']>) =>
+        authorizations.historyForRoute(source).pipe(Effect.mapError(unavailable)),
       contexts,
       ...configuredSourceSync,
       nativeOrganizationExport: Effect.fn('Privacy.sourceProcessingEligibilityServices.nativeOrganizationExport')(
@@ -1266,11 +1915,15 @@ export const sourceProcessingEligibilityServices = Effect.fn('Privacy.sourceProc
         readSourceProtections(transaction, scope, subjectRef, request),
       purposes,
       repository,
+      resolveSubject: (request: SourceProcessingEligibilityRequest, targetAdmission: TargetAdmission) =>
+        resolveSourceSubject(transaction, scope, authorizations, request, targetAdmission, profileOwnerRecord),
       subjectExists: (
         subjectRef: string,
         request: SourceProcessingEligibilityRequest,
-        targetAdmission?: SourceProcessingContext['targetAdmission'],
-      ) => sourceSubjectExists(transaction, scope, subjectRef, request, repository, crypto, targetAdmission),
+        targetAdmission: TargetAdmission,
+        admittedAs?: ResolvedSourceSubject['admittedAs'],
+      ) =>
+        sourceSubjectExists(transaction, scope, subjectRef, request, repository, crypto, targetAdmission, admittedAs),
     };
   },
 );
@@ -1279,7 +1932,7 @@ const sourceProcessingEligibilityEntrypoint = defineTenantModuleEntrypoint({
   access: 'read',
   authorization: { kind: 'protected' },
   entrypointKey: sourceProcessingEntrypointKey,
-  moduleKey: privacyModuleKey,
+  moduleKey: privacyModuleId,
   role: 'api',
 });
 
@@ -1300,10 +1953,12 @@ export const sourceProcessingEligibilityRead = defineRead(
       selectors: [],
     },
     accessKind: 'detail',
+    // Communications asks as its own registered workload (AD-1), as it asks the pre-verification Read; the handler admits
+    // only that module's sealed call for the Communications consumer, so holding the key grants nobody anything else
     accessWorkload: {
       reason:
         'Only explicitly enrolled source-processing machine workers may check their exact current Privacy context',
-      workloads: [sourceProcessingWorkloadKey],
+      workloads: [sourceProcessingWorkloadKey, communicationsSourceProcessingWorkload],
     },
     entrypoint: sourceProcessingEligibilityEntrypoint,
     evidencePolicy: {
@@ -1312,11 +1967,12 @@ export const sourceProcessingEligibilityRead = defineRead(
     },
     inputSchema: SourceProcessingEligibilityRequestSchema,
     legalEntityScope: 'required',
-    owningModuleKey: privacyModuleKey,
+    owningModuleKey: privacyModuleId,
     policies: [],
     readKey: 'privacy.core.api.source-processing-eligibility',
     resultSchema: SourceProcessingEligibilityResponseSchema,
-    schemaVersion: '1',
+    // 2: a Communications request names its intended use (AD-1, AD-7)
+    schemaVersion: '2',
   },
   Effect.fn('Privacy.sourceProcessingEligibilityRead')(function* sourceRead(
     input: SourceProcessingEligibilityRequest,

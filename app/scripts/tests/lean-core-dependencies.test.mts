@@ -24,6 +24,7 @@ const commercePrivateFixtureExport = './src/api/private.ts';
 const commerceFixtureManifest = 'verticals/commerce-customer-context/package.json';
 
 for (const [importer, suffixes] of [
+  ['apps/shell-super-app/api/symmy/membership-customer-facts.ts', ['customer-profile-source/client']],
   [
     'verticals/symmy-integration/src/services/symmy-party-commerce-adapters.ts',
     [
@@ -124,6 +125,30 @@ for (const [importer, suffixes] of [
 
 const customerPriceGroupClientImport =
   "import { execute } from '@app/commerce-customer-context/api/customer-price-group-resolution/client';\n";
+
+it.live('admits the pinned native crypto entry without admitting neighboring Effect specifiers', () =>
+  Effect.gen(function* nativeCryptoSpecifier() {
+    const root = yield* Effect.acquireRelease(
+      Effect.tryPromise(() => mkdtemp(path.join(os.tmpdir(), 'ontos-lean-core-crypto-'))),
+      (directory) => Effect.promise(() => rm(directory, { force: true, recursive: true })),
+    );
+    const sourceDirectory = path.join(root, 'packages/core-runtime/src');
+    yield* Effect.tryPromise(() => mkdir(sourceDirectory, { recursive: true }));
+    yield* Effect.tryPromise(() =>
+      writeFile(
+        path.join(root, 'packages/core-runtime/package.json'),
+        JSON.stringify({ dependencies: { effect: '4.1.4' } }),
+      ),
+    );
+    const file = path.join(sourceDirectory, 'crypto.ts');
+    yield* Effect.tryPromise(() => writeFile(file, "import { Digest, SecureRandom } from 'effect/crypto';\n"));
+    expect(yield* checkLeanCoreDependencies(root, filesOnDisk).pipe(Effect.provide(NodeServices.layer))).toEqual([]);
+    yield* Effect.tryPromise(() => writeFile(file, "import { crypto } from 'effect/crypto-unapproved';\n"));
+    const violations = yield* checkLeanCoreDependencies(root, filesOnDisk).pipe(Effect.provide(NodeServices.layer));
+    expect(violations).toHaveLength(1);
+    expect(violations[0]?.reason).toContain('"effect/crypto-unapproved"');
+  }),
+);
 
 it.live(
   'flags Core Commerce/Storefront/Better-Auth vocabulary and non-Commerce mandatory imports of Commerce private implementation, while allowing documented seams',
@@ -682,15 +707,9 @@ it.live('admits only the exact Privacy profile-authority client composition pair
       (directory) => Effect.promise(() => rm(directory, { force: true, recursive: true })),
     );
     const importers = [
-      'verticals/privacy/src/integrations/commerce-customer-context/commerce-customer-context-consent-withdrawal.service.ts',
-      'verticals/privacy/src/integrations/commerce-customer-context/commerce-customer-context-notice-subject-authority.service.ts',
+      'verticals/privacy/src/integrations/commerce-customer-context/commerce-customer-context-consent-binding.ts',
     ];
-    const operations = [
-      'customer-profile-read',
-      'retail-access-decision',
-      'retail-portal-profile-binding-read',
-      'retail-principal-resolution',
-    ];
+    const operations = ['retail-consent-binding'];
     const exports = Object.fromEntries(
       operations.map((operation) => [`./api/${operation}/client`, `./src/api/${operation}-client.ts`]),
     );
@@ -724,7 +743,7 @@ it.live('admits only the exact Privacy profile-authority client composition pair
         JSON.stringify({
           exports: {
             ...exports,
-            './api/customer-profile-read/client-private': commercePrivateFixtureExport,
+            './api/retail-consent-binding/client-private': commercePrivateFixtureExport,
           },
         }),
       ),
@@ -734,12 +753,12 @@ it.live('admits only the exact Privacy profile-authority client composition pair
       yield* Effect.tryPromise(() =>
         writeFile(
           path.join(root, importer),
-          `import { execute } from '@app/commerce-customer-context/api/customer-profile-read/client-private';\nimport { privateOperation } from '${privatePath}';\n`,
+          `import { execute } from '@app/commerce-customer-context/api/retail-consent-binding/client-private';\nimport { privateOperation } from '${privatePath}';\n`,
         ),
       );
     }
     const invalid = yield* checkLeanCoreDependencies(root, filesOnDisk).pipe(Effect.provide(NodeServices.layer));
-    expect(invalid).toHaveLength(12);
+    expect(invalid).toHaveLength(3);
     for (const importer of importers) {
       expect(invalid.filter((violation) => violation.file === importer).map(({ line }) => line)).toEqual([1, 2]);
       for (const index of operations.keys()) {

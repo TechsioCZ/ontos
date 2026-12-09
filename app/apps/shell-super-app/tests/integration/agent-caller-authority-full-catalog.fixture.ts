@@ -32,7 +32,8 @@ import {
 import { CoreDatabase, makeCoreDatabase } from '@app/core-runtime/db/client';
 import { loadSpiceDbConfig } from '@app/core-runtime/access/spicedb-config';
 import type { PgClient } from '@effect/sql-pg';
-import { Config, Crypto, DateTime, Effect, FileSystem, Layer, Path, Schema, Tracer } from 'effect';
+import { Config, DateTime, Effect, FileSystem, Layer, Path, Schema, Tracer } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { withOptional } from '../../../../packages/core-runtime/src/access/decision/optional.ts';
 import { DecisionCheck } from '../../../../packages/core-runtime/src/access/decision/engine.ts';
 import type { DecisionCheckPort } from '../../../../packages/core-runtime/src/access/decision/engine.ts';
@@ -252,12 +253,15 @@ const runCellsOf = (catalog: typeof AccessCatalogModulesSchema.Type, moduleKey: 
         : [],
     );
 
-export const withAuthorityCase = <A, E>(moduleId: string, run: (authorityCase: AuthorityCase) => Effect.Effect<A, E>) =>
+export const withAuthorityCase = <A, E, R>(
+  moduleId: string,
+  run: (authorityCase: AuthorityCase) => Effect.Effect<A, E, R>,
+) =>
   Effect.scoped(
     Effect.gen(function* authorityCase() {
-      const crypto = yield* Crypto.Crypto;
+      const crypto = yield* SecureRandom.SecureRandom;
       const server = yield* loadDatabaseConnectionPair();
-      const caseDatabase = `acting_authority_${(yield* crypto.randomUUIDv4()).replaceAll('-', '')}`;
+      const caseDatabase = `acting_authority_${(yield* crypto.uuidV4()).replaceAll('-', '')}`;
       const serverAdmin = yield* makeTestPgClient(server.admin.connectionString, { maxConnections: 1 });
       yield* serverAdmin.unsafe(`create database "${caseDatabase}" template "${TEMPLATE_DATABASE}"`);
       yield* Effect.addFinalizer(() =>
@@ -279,11 +283,11 @@ export const withAuthorityCase = <A, E>(moduleId: string, run: (authorityCase: A
         (client) => Effect.sync(() => client.close()),
       );
       const catalog = yield* publishedCatalog;
-      const tenantId = yield* crypto.randomUUIDv4();
-      const companyId = yield* crypto.randomUUIDv4();
-      const otherCompanyId = yield* crypto.randomUUIDv4();
-      const owner = yield* crypto.randomUUIDv4();
-      const person = yield* crypto.randomUUIDv4();
+      const tenantId = yield* crypto.uuidV4();
+      const companyId = yield* crypto.uuidV4();
+      const otherCompanyId = yield* crypto.uuidV4();
+      const owner = yield* crypto.uuidV4();
+      const person = yield* crypto.uuidV4();
       yield* admin.unsafe(
         `insert into core.tenants (tenant_id, slug, name, status, default_locale)
          values ('${tenantId}', 'acting-${tenantId.slice(0, 8)}', 'Acting authority tenant', 'active', 'cs')`,
@@ -330,8 +334,8 @@ export const withAuthorityCase = <A, E>(moduleId: string, run: (authorityCase: A
         Effect.gen(function* grantRoleOf() {
           const grantScopeId = scopeIdOf(scopeIds, legalEntityId);
           const cells = runCellsOf(catalog, moduleKey);
-          const roleId = yield* crypto.randomUUIDv4();
-          const roleRevisionId = yield* crypto.randomUUIDv4();
+          const roleId = yield* crypto.uuidV4();
+          const roleRevisionId = yield* crypto.uuidV4();
           yield* admin.unsafe(
             `insert into core.access_roles (role_id, tenant_id, created_by, name)
              values ('${roleId}', '${tenantId}', '${owner}', 'Module ${moduleKey} ${legalEntityId.slice(-4)}')`,

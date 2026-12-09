@@ -191,11 +191,9 @@ export const evolveWorkState = Effect.fn('SalesInsights.evolveState')(function* 
                   }),
                 ),
           ),
-          Match.tag('UpdateMetric', ({ _tag, metricRef, ...changes }) => {
-            void _tag;
-            void metricRef;
-            return Effect.succeed({ ...existing, ...changes, updatedAt: input.now });
-          }),
+          Match.tag('UpdateMetric', (update) =>
+            Effect.succeed({ ...existing, ...Struct.omit(update, ['_tag', 'metricRef']), updatedAt: input.now }),
+          ),
           Match.exhaustive,
         );
       }),

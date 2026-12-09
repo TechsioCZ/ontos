@@ -232,10 +232,11 @@ it.effect('checks mirrored vertical subscriptions against source registrations w
         expect(source).toContain(`// @ontos-outbox-worker-producer ${producerModuleKey}`);
         expect(source).toContain(`// @ontos-outbox-worker-topic ${topic}`);
         const direct = /export const (?<symbol>\w+)\s*=\s*defineOutboxWorker\(/u.exec(source);
-        const factory =
-          /export const \{\s*worker:\s*(?<symbol>\w+)\s*(?:,\s*handle:\s*\w+\s*,?)?\s*\}\s*=\s*definePartySearchWorker\(/u.exec(
-            source,
-          );
+        // The factory's export destructures the worker (and at most its handle) from definePartySearchWorker.
+        const pattern = /export const \{(?<pattern>[^}]*)\}\s*=\s*definePartySearchWorker\(/u.exec(source)?.groups?.[
+          'pattern'
+        ];
+        const factory = /^worker:(?<symbol>\w+)(?:,handle:\w+)?,?$/u.exec((pattern ?? '').replaceAll(/\s/gu, ''));
         const symbolGroup = 'symbol';
         const symbol = direct?.groups?.[symbolGroup] ?? factory?.groups?.[symbolGroup];
         expect(symbol, `${owner}: ${file} must export its registered worker`).toBeDefined();

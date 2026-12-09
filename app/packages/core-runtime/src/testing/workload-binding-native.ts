@@ -1,5 +1,6 @@
 import { and, eq, isNull, sql } from 'drizzle-orm';
-import { Crypto, DateTime, Effect, Exit, Redacted, Ref, Schema } from 'effect';
+import { DateTime, Effect, Exit, Redacted, Ref, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import type { Scope } from 'effect';
 
 import { PrincipalIdSchema, TenantIdSchema } from '../access/ids.ts';
@@ -19,8 +20,12 @@ import type { OperationalScope } from '../operations/context.ts';
 import { requireOwnedNativeDatabaseFixture } from './isolated-native-database.ts';
 import type { OwnedNativeDatabaseFixture } from './isolated-native-database.ts';
 
+/** The operator control that admits a Symmy submit workload. */
+const SYMMY_SUBMIT_CONTROL = 'symmy-submit';
+
 const fixturePurpose = 'implementation-1096-registered-workload-gateway';
 const writerWorkloads = ['commerce.customer-context.source-write', 'commerce.inventory.source-write'] as const;
+const symmySubmitWorkload = 'integration.symmy-admit';
 const priceGroupReaderWorkload = 'pricing.price-group-catalog.source-read';
 
 const WorkloadOperatorFields = {
@@ -41,6 +46,11 @@ const WorkloadControlInputSchema = Schema.Union([
     control: Schema.Literal('price-group-reader'),
     workloadKey: Schema.Literal(priceGroupReaderWorkload),
   }),
+  Schema.Struct({
+    ...WorkloadOperatorFields,
+    control: Schema.Literal(SYMMY_SUBMIT_CONTROL),
+    workloadKey: Schema.Literal(symmySubmitWorkload),
+  }),
 ]);
 
 interface OwnedWorkloadOperatorInput {
@@ -60,11 +70,16 @@ export interface OwnedSystemPriceGroupReaderWorkloadControlInput extends OwnedWo
   readonly systemPrincipalId: string;
 }
 
+export interface OwnedIntegrationWorkloadControlInput extends OwnedWorkloadOperatorInput {
+  readonly integrationPrincipalId: string;
+}
+
 type OwnedNativeWorkloadControlInput = OwnedWorkloadOperatorInput & {
   readonly targetPrincipalId: string;
 } & (
     | { readonly control: 'writer'; readonly workloadKey: (typeof writerWorkloads)[number] }
     | { readonly control: 'price-group-reader'; readonly workloadKey: typeof priceGroupReaderWorkload }
+    | { readonly control: typeof SYMMY_SUBMIT_CONTROL; readonly workloadKey: typeof symmySubmitWorkload }
   );
 
 export interface NativeWorkloadBindingReference {
@@ -122,9 +137,9 @@ const makeOwnedWorkloadBindingControlNative = Effect.fn('NativeWorkloadBindingCo
   ): Effect.fn.Return<
     OwnedNativeWorkloadBindingControl,
     NativeWorkloadBindingControlError,
-    Crypto.Crypto | Scope.Scope
+    SecureRandom.SecureRandom | Scope.Scope
   > {
-    const crypto = yield* Crypto.Crypto;
+    const crypto = yield* SecureRandom.SecureRandom;
     const pins = yield* Schema.decodeUnknownEffect(WorkloadControlInputSchema)(input).pipe(
       Effect.mapError((cause) => unavailable('Invalid owned enrollment control input', cause)),
     );
@@ -183,7 +198,8 @@ const makeOwnedWorkloadBindingControlNative = Effect.fn('NativeWorkloadBindingCo
                 and(
                   eq(principals.tenantId, pins.tenantId),
                   eq(principals.principalId, pins.targetPrincipalId),
-                  eq(principals.kind, 'system'),
+                  // The Symmy submitter is an Integration Principal; every other controlled enrollment is a System one.
+                  eq(principals.kind, pins.control === SYMMY_SUBMIT_CONTROL ? 'integration' : 'system'),
                   eq(principals.status, 'active'),
                 ),
               )
@@ -332,8 +348,8 @@ const makeOwnedWorkloadBindingControlNative = Effect.fn('NativeWorkloadBindingCo
         if (ended === undefined) {
           return yield* unavailable('The original ended workload enrollment is missing');
         }
-        const bindingId = AccessWorkloadBindingIdSchema.make(yield* crypto.randomUUIDv4());
-        const incarnation = AccessWorkloadBindingIdSchema.make(yield* crypto.randomUUIDv4());
+        const bindingId = AccessWorkloadBindingIdSchema.make(yield* crypto.uuidV4());
+        const incarnation = AccessWorkloadBindingIdSchema.make(yield* crypto.uuidV4());
         if (
           bindingId === originalBinding.bindingId ||
           bindingId === originalBinding.incarnation ||
@@ -406,3 +422,16 @@ export const makeOwnedSystemPriceGroupReaderWorkloadControlNative = Effect.fn(
     workloadKey: priceGroupReaderWorkload,
   }),
 );
+
+/** Test only: retire the original Symmy submit binding through the Core binding store. */
+export const makeOwnedSymmySubmitWorkloadControlNative = (input: OwnedIntegrationWorkloadControlInput) =>
+  makeOwnedWorkloadBindingControlNative({
+    control: SYMMY_SUBMIT_CONTROL,
+    operatorPrincipalId: input.operatorPrincipalId,
+    operatorProviderUserId: input.operatorProviderUserId,
+    ownedDatabase: input.ownedDatabase,
+    purpose: input.purpose,
+    targetPrincipalId: input.integrationPrincipalId,
+    tenantId: input.tenantId,
+    workloadKey: symmySubmitWorkload,
+  });

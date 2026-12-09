@@ -104,7 +104,7 @@ const draftVm = (drafts: DraftInvoiceInput[], outcome: () => DraftInvoiceOutcome
         drafts.push(input);
         return outcome();
       }),
-    t: (key) => translations.t(key),
+    t: translations.t,
   });
 
 const fillInvoice = (price: string) =>

@@ -595,8 +595,10 @@ export const existingTag = <T extends { readonly name: string }>(spec: TagSpec, 
   existing.find((tag) => sameName(tag.name, spec.name));
 
 /** Task specs whose title is not yet in the company's task list. */
-export const missingTasks = (specs: readonly TaskSpec[], existingTitles: readonly string[]) =>
-  specs.filter((spec) => !existingTitles.includes(spec.title));
+export const missingTasks = (specs: readonly TaskSpec[], existingTitles: readonly string[]) => {
+  const existing = new Set(existingTitles);
+  return specs.filter((spec) => !existing.has(spec.title));
+};
 
 /** Shortest legal state path from NEW (the state CreateTask produces) to the target state. */
 export const statePath = (target: TaskState): readonly TaskState[] => {

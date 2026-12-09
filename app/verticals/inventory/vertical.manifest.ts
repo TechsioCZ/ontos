@@ -85,6 +85,11 @@ import { stockPositionResourceDescriptor } from './shared/resources/stock-positi
 import { stockReceiptAction } from './src/actions/stock-receipt.action.ts';
 import { StockSharingEligibilityResolutionApi } from './shared/apis/stock-sharing-eligibility-resolution.ts';
 import { stockSharingEligibilityResourceDescriptor } from './shared/resources/stock-sharing-eligibility.ts';
+import { catalogToStockBindingResolutionRead } from './src/api/catalog-to-stock-binding-resolution.read.ts';
+import { currentRelevantStockPositionSetRead } from './src/api/current-relevant-stock-position-set.read.ts';
+import { currentStockEvidenceForAvailabilityRead } from './src/api/current-stock-evidence-for-availability.read.ts';
+import { inventoryBackendConfigurationCurrentRead } from './src/api/inventory-backend-configuration-current.read.ts';
+import { stockSharingEligibilityResolutionRead } from './src/api/stock-sharing-eligibility-resolution.read.ts';
 // </generated-module-manifest-imports>
 import { inventoryMcpContribution } from './shared/mcp/contribution.ts';
 import { inventorySourceProvisionSystemWorkload } from './src/source-provision-system-workload.ts';
@@ -221,9 +226,34 @@ export const inventoryManifest: OntosModuleManifestInput = defineOntosModuleMani
         registration: sourceStockPositionResolutionRead,
       },
       {
+        apiKey: 'catalog-to-stock-binding-resolution',
+        operationKey: 'catalogToStockBindingResolution.execute',
+        registration: catalogToStockBindingResolutionRead,
+      },
+      {
         apiKey: 'catalog-variant-on-hand-page',
         operationKey: 'catalogVariantOnHandPage.execute',
         registration: catalogVariantOnHandPageRead,
+      },
+      {
+        apiKey: 'current-relevant-stock-position-set',
+        operationKey: 'currentRelevantStockPositionSet.execute',
+        registration: currentRelevantStockPositionSetRead,
+      },
+      {
+        apiKey: 'current-stock-evidence-for-availability',
+        operationKey: 'currentStockEvidenceForAvailability.execute',
+        registration: currentStockEvidenceForAvailabilityRead,
+      },
+      {
+        apiKey: 'inventory-backend-configuration-current',
+        operationKey: 'inventoryBackendConfigurationCurrent.execute',
+        registration: inventoryBackendConfigurationCurrentRead,
+      },
+      {
+        apiKey: 'stock-sharing-eligibility-resolution',
+        operationKey: 'stockSharingEligibilityResolution.execute',
+        registration: stockSharingEligibilityResolutionRead,
       },
       // </generated-module-manifest-operation-contracts>
     ],

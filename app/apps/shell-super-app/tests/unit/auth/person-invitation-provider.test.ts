@@ -1,13 +1,13 @@
 // @rstest-environment node
 import {
   IdentityLifecycleConflictError,
-  IdentityPersistenceUnavailableError,
   IdentityTargetInvalidError,
   PersonInvitationIdentityProvider,
 } from '@app/core-runtime';
 import type { OperationalScope, PersonInvitationIdentityInput } from '@app/core-runtime';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
-import { Crypto, Effect, Layer, Option, PlatformError, Result } from 'effect';
+import { Effect, Layer, Option, Result } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { Base64Url } from 'effect/encoding';
 import { Reactivity } from 'effect/reactivity';
 import { SqlError, UnknownError } from 'effect/sql/SqlError';
@@ -38,16 +38,12 @@ const input: PersonInvitationIdentityInput = {
   providerSubjectId: 'invited-provider-subject',
   verificationId: 'invitation-verification',
 };
-const cryptoFailure = PlatformError.systemError({
-  _tag: 'Unknown',
-  method: 'randomBytes',
-  module: 'Crypto',
-});
-const nativeCrypto = Crypto.make({
-  digest: (_algorithm, data) => Effect.succeed(data),
-  randomBytes: (size) => Uint8Array.from({ length: size }, (_, index) => index),
-});
-const fixture = (crypto: Crypto.Crypto, sqlFailure?: SqlError) =>
+const countingRandom = (sizes: number[]) =>
+  SecureRandom.make((size) => {
+    sizes.push(size);
+    return Uint8Array.from({ length: size }, (_, index) => index);
+  });
+const fixture = (crypto: SecureRandom.SecureRandom['Service'], sqlFailure?: SqlError) =>
   Effect.gen(function* invitationFixture() {
     const writes: { readonly params: readonly unknown[]; readonly sql: string }[] = [];
     const driver = scriptedPgClientLayer(
@@ -74,23 +70,18 @@ const fixture = (crypto: Crypto.Crypto, sqlFailure?: SqlError) =>
     );
     const provider = yield* PersonInvitationIdentityProvider.pipe(
       Effect.provide(
-        BetterAuthPersonInvitationIdentityProviderLive.pipe(Layer.provide(Layer.succeed(Crypto.Crypto, crypto))),
+        BetterAuthPersonInvitationIdentityProviderLive.pipe(
+          Layer.provide(Layer.succeed(SecureRandom.SecureRandom, crypto)),
+        ),
       ),
     );
     return { provision: provider.fromTransaction(transaction).provision, writes };
   });
 
-it.effect('captures Crypto in the provider layer and stores exactly 32 bytes as unpadded base64url', () =>
+it.effect('captures SecureRandom in the provider layer and stores exactly 32 bytes as unpadded base64url', () =>
   Effect.gen(function* secureToken() {
     const sizes: number[] = [];
-    const crypto: Crypto.Crypto = {
-      ...nativeCrypto,
-      randomBytes: (size) => {
-        sizes.push(size);
-        return nativeCrypto.randomBytes(size);
-      },
-    };
-    const test = yield* fixture(crypto);
+    const test = yield* fixture(countingRandom(sizes));
     expect(sizes).toEqual([]);
     expect(yield* test.provision(input)).toBeUndefined();
     expect(sizes).toEqual([32]);
@@ -105,24 +96,14 @@ it.effect('captures Crypto in the provider layer and stores exactly 32 bytes as 
   }),
 );
 
-it.effect('maps entropy failure to IdentityPersistenceUnavailableError before either SQL insert', () =>
-  Effect.gen(function* failedEntropy() {
-    const crypto: Crypto.Crypto = { ...nativeCrypto, randomBytes: () => Effect.fail(cryptoFailure) };
-    const test = yield* fixture(crypto);
-    const error = yield* Effect.flip(test.provision(input));
-    expect(error).toBeInstanceOf(IdentityPersistenceUnavailableError);
-    expect(error).toHaveProperty('cause', cryptoFailure);
-    expect(test.writes).toEqual([]);
-  }),
-);
-
 it.effect('rejects invalid login email before requesting entropy or persisting login rows', () =>
   Effect.gen(function* invalidEmail() {
-    const crypto: Crypto.Crypto = { ...nativeCrypto, randomBytes: () => Effect.die('Unexpected entropy request') };
-    const test = yield* fixture(crypto);
+    const sizes: number[] = [];
+    const test = yield* fixture(countingRandom(sizes));
     expect(yield* Effect.flip(test.provision({ ...input, email: 'not-an-email' }))).toBeInstanceOf(
       IdentityTargetInvalidError,
     );
+    expect(sizes).toEqual([]);
     expect(test.writes).toEqual([]);
   }),
 );
@@ -132,7 +113,7 @@ it.effect('preserves the existing duplicate-email conflict instead of inserting 
     const error = new SqlError({
       reason: new UnknownError({ cause: { code: '23505', constraint: 'user_email_unique' } }),
     });
-    const test = yield* fixture(nativeCrypto, error);
+    const test = yield* fixture(countingRandom([]), error);
     expect(yield* Effect.flip(test.provision(input))).toBeInstanceOf(IdentityLifecycleConflictError);
     expect(test.writes).toHaveLength(1);
   }),

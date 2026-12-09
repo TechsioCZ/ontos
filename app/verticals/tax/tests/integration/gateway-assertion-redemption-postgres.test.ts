@@ -14,7 +14,8 @@ import { GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS, GATEWAY_ASSERTION_VERSION } from 
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { CompactSign, exportJWK, generateKeyPair } from 'jose';
-import { Context, Crypto, DateTime, Effect, Layer, Redacted, Result, Schema, Stream } from 'effect';
+import { Context, DateTime, Effect, Layer, Redacted, Result, Schema, Stream } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { ChildProcess } from 'effect/process';
 import { Reactivity } from 'effect/reactivity';
 import { expect, it } from 'effect-rstest';
@@ -235,12 +236,12 @@ it.layer(services, { excludeTestServices: true })('Tax durable gateway redemptio
       Effect.flatMap((test) =>
         Effect.gen(function* rejectWrongAudience() {
           const redemption = yield* test.redemption;
-          const crypto = yield* Crypto.Crypto;
+          const crypto = yield* SecureRandom.SecureRandom;
           const now = Math.floor(DateTime.toEpochMillis(yield* DateTime.now) / 1000);
-          const input = assertion(yield* crypto.randomUUIDv4(), now + 300);
+          const input = assertion(yield* crypto.uuidV4(), now + 300);
           const snapshot = yield* makeApplicationCompositionSnapshotFixture(['tax'], ultramodernApiMarker.buildMarker);
           const { privateKey, publicKey } = yield* Effect.promise(() => generateKeyPair('Ed25519'));
-          const principalId = yield* crypto.randomUUIDv4();
+          const principalId = yield* crypto.uuidV4();
           const claims = {
             aud: 'crm',
             compositionRevision: snapshot.composition.revision,
@@ -249,11 +250,11 @@ it.layer(services, { excludeTestServices: true })('Tax durable gateway redemptio
             iss: input.issuer,
             jti: input.jti,
             principal: {
-              authBindingId: yield* crypto.randomUUIDv4(),
+              authBindingId: yield* crypto.uuidV4(),
               authContextRef: 'tax-redemption-test',
               authMethod: 'session',
               principalId,
-              tenantId: yield* crypto.randomUUIDv4(),
+              tenantId: yield* crypto.uuidV4(),
             },
             sub: principalId,
             targetBuildMarker: ultramodernApiMarker.buildMarker,

@@ -1,11 +1,11 @@
 /// <reference types="node" />
-import { randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
 import { monitorEventLoopDelay, PerformanceObserver } from 'node:perf_hooks';
 import { getHeapStatistics } from 'node:v8';
 
 import { constVoid } from 'effect/Function';
 import { Clock, Config, Console, Deferred, Duration, Effect, FileSystem, Option, Schedule, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 
 import { RuntimeTelemetryJson, unavailableCgroup } from './telemetry.ts';
 import type { CgroupMemory, RuntimeTelemetry } from './telemetry.ts';
@@ -54,7 +54,7 @@ const memoryMount = (line: string, version: 'v1' | 'v2', group: string) => {
 /** In hybrid mode memory belongs to v1 even when a unified hierarchy also exists. */
 export const cgroupMemoryPath = (groups: string, mounts: string) => {
   const entries = groups.split('\n');
-  const v1 = entries.find((line) => line.split(':')[1]?.split(',').includes('memory'));
+  const v1 = entries.find((line) => line.split(':')[1]?.split(',').includes('memory') === true);
   const v2 = entries.find((line) => {
     const [hierarchy, controllers] = line.split(':');
     return hierarchy === '0' && controllers === '';
@@ -184,7 +184,9 @@ export const startStorefrontObservability = Effect.fn('Storefront.observeProcess
       return;
     }
     const service = yield* Config.String('ONTOS_STOREFRONT_APP_ID').pipe(Config.withDefault(family));
-    const identity = { bootId: randomUUID(), family, hostname: hostname(), pid: process.pid, revision, service };
+    const random = yield* SecureRandom.SecureRandom;
+    const bootId = yield* random.uuidV4();
+    const identity = { bootId, family, hostname: hostname(), pid: process.pid, revision, service };
     const histogram = yield* Effect.acquireRelease(
       Effect.sync(() => {
         const delay = monitorEventLoopDelay({ resolution: 20 });

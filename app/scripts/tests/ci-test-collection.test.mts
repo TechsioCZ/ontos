@@ -296,7 +296,7 @@ const configProjects = (file: string, readInput = read) => {
       expect(
         callback === undefined ? '' : text.slice(callback.start, callback.end),
         `${file}: unsupported include mapping`,
-      ).toMatch(/[=]>\s*`!\$\{/u);
+      ).toMatch(/(?:=>)\s*`!\$\{/u);
       return evaluate(node.callee.object).map((pattern) => `!${pattern}`);
     }
     return expect.fail(`${file}: unsupported discovery expression ${text.slice(node.start, node.end)}`);
@@ -377,8 +377,8 @@ const integrationCommand = (executor: string, task: string) => {
   validateIntegrationExecutor(executor);
   const arrays = new Map(
     [...executor.matchAll(/^(?<name>\w+)=\((?<items>[\s\S]*?)^\)/gmu)].map((match) => [
-      match.groups?.name ?? '',
-      (match.groups?.items ?? '').trim().split(/\s+/u),
+      match.groups?.['name'] ?? '',
+      (match.groups?.['items'] ?? '').trim().split(/\s+/u),
     ]),
   );
   const expand = (command: string, excluded: readonly string[]) =>
@@ -410,8 +410,8 @@ const integrationCommand = (executor: string, task: string) => {
   for (const line of lines) {
     const condition = /if \[\[ "(?<subject>\$task|\$\{task%#\*\})" == (?<pattern>\S+) \]\]; then/u.exec(line)?.groups;
     if (condition !== undefined) {
-      const subject = condition.subject === '$task' ? task : (task.split('#')[0] ?? '');
-      const pattern = (condition.pattern ?? '')
+      const subject = condition['subject'] === '$task' ? task : (task.split('#')[0] ?? '');
+      const pattern = (condition['pattern'] ?? '')
         .split('*')
         .map((part) => RegExp.escape(part))
         .join('.*');
@@ -419,7 +419,7 @@ const integrationCommand = (executor: string, task: string) => {
     } else if (line.trim() === 'fi') {
       active.pop();
     } else if (active.every(Boolean)) {
-      const array = /excluding "\$\{(?<name>\w+)\[@\]\}"/u.exec(line)?.groups?.name;
+      const array = /excluding "\$\{(?<name>\w+)\[@\]\}"/u.exec(line)?.groups?.['name'];
       if (array !== undefined) {
         excluded = arrays.get(array) ?? [];
       }
@@ -531,7 +531,10 @@ const jobConditions = new Map([
 ]);
 const jobEnabled = (job: Workflow['jobs'][string], name: string) => {
   const condition = jobConditions.get(name);
-  return stepEnabled({ if: job.if }, condition === undefined ? [] : [`\${{ ${condition} }}`]);
+  return stepEnabled(
+    job.if === undefined ? {} : { if: job.if },
+    condition === undefined ? [] : [`\${{ ${condition} }}`],
+  );
 };
 const unwrapCommand = (input: readonly string[]) => {
   let tokens = [...input];
@@ -719,7 +722,7 @@ const pnpmInvocation = (
   const tokens = [...args];
   const selectors: string[] = [];
   let recursive = false;
-  while (tokens[0]?.startsWith('-')) {
+  while (tokens[0]?.startsWith('-') === true) {
     const option = tokens.shift();
     if (option === '--filter') {
       selectors.push(tokens.shift() ?? '');
@@ -1080,7 +1083,7 @@ const browserCollection = (inputs: BrowserInputs) => {
     [
       'Run parallel authenticated browser tests without retries',
       'Verify browser recovery into a newly published release',
-    ].some((name) => step.name === name),
+    ].some((name) => step['name'] === name),
   )) {
     const step = modelStep(inputs.workflow, job, input);
     if (!stepEnabled(step, ["matrix.suite == 'browser'"])) {
@@ -1334,7 +1337,7 @@ const checkCollection = (root: string, manualSuites: ReadonlyMap<string, string>
     for (const task of tasks) {
       const shard = /^(?<family>.+?)[#:]\d+\/(?<count>\d+)$/u.exec(task)?.groups;
       if (shard !== undefined) {
-        families.set(shard.family ?? '', [...(families.get(shard.family ?? '') ?? []), Number(shard.count)]);
+        families.set(shard['family'] ?? '', [...(families.get(shard['family'] ?? '') ?? []), Number(shard['count'])]);
       }
       commands.runCommand('.', integrationCommand(executor, task), [], true);
     }
@@ -1342,7 +1345,7 @@ const checkCollection = (root: string, manualSuites: ReadonlyMap<string, string>
       const shards = tasks.filter((task) => task.startsWith(`${family}#`) || task.startsWith(`${family}:`));
       expect(new Set(counts).size, family).toBe(1);
       expect(
-        shards.map((task) => Number(/[#:](?<index>\d+)\//u.exec(task)?.groups?.index)).toSorted((a, b) => a - b),
+        shards.map((task) => Number(/[#:](?<index>\d+)\//u.exec(task)?.groups?.['index'])).toSorted((a, b) => a - b),
         family,
       ).toEqual(Array.from({ length: counts[0] ?? 0 }, (_, index) => index + 1));
     }
@@ -1359,13 +1362,13 @@ const checkCollection = (root: string, manualSuites: ReadonlyMap<string, string>
     expect(job.strategy?.matrix.include, `${jobName}: matrix binding`).toBe(
       `\${{ fromJSON(needs.ci-plan.outputs.${matrixName}) }}`,
     );
-    const dispatch = job.steps?.find((step) => step.name === `Run \${{ matrix.name }}`);
+    const dispatch = job.steps?.find((step) => step['name'] === `Run \${{ matrix.name }}`);
     expect(dispatch, `Missing matrix dispatch step: ${jobName}`).toBeDefined();
     const step = dispatch === undefined ? undefined : modelStep(workflow, job, dispatch);
     if (step === undefined || !stepEnabled(step)) {
       return;
     }
-    expect(step.env?.COMMANDS, `${jobName}: commands binding`).toBe(`\${{ matrix.commands }}`);
+    expect(step.env?.['COMMANDS'], `${jobName}: commands binding`).toBe(`\${{ matrix.commands }}`);
     expect(step.run?.trim(), `Unsupported matrix dispatcher body: ${jobName}`).toBe(matrixDispatcher);
     const { directory } = step;
     expect(directory, `${jobName}: matrix dispatch working directory must be app`).toBe('');
@@ -1403,7 +1406,7 @@ const checkCollection = (root: string, manualSuites: ReadonlyMap<string, string>
         continue;
       }
       for (const input of job.steps ?? []) {
-        if (input.name === stepName) {
+        if (input['name'] === stepName) {
           const step = modelStep(workflow, job, input);
           if (stepEnabled(step, conditions)) {
             commands.runCommand(step.directory || '.', step.run ?? '');
@@ -1430,7 +1433,7 @@ const checkCollection = (root: string, manualSuites: ReadonlyMap<string, string>
         );
         const dispatch = job.steps?.find(
           (step) =>
-            step.name ===
+            step['name'] ===
             'Run database, RLS, Action, authorization, identity, Outbox, module-state, Shell, and Contacts integration tests, including Party Registry',
         );
         expect(dispatch, 'Missing owner integration dispatch step').toBeDefined();
@@ -1439,7 +1442,7 @@ const checkCollection = (root: string, manualSuites: ReadonlyMap<string, string>
           expect(step.run, 'Unsupported owner integration dispatcher').toBe(
             'bash scripts/ci/run-integration-suites.sh',
           );
-          expect(step.env?.INTEGRATION_TASKS, 'owner tasks binding').toBe(`\${{ toJSON(matrix.tasks) }}`);
+          expect(step.env?.['INTEGRATION_TASKS'], 'owner tasks binding').toBe(`\${{ toJSON(matrix.tasks) }}`);
           expect(step.directory, 'owner dispatch working directory must be app').toBe('');
           collectIntegration();
         }
@@ -1552,7 +1555,7 @@ it('credits literal native Node source rows and rejects filtered, opaque or unex
   const root = path.join(scratch, 'app');
   const workflow = Schema.decodeUnknownSync(WorkflowSchema)(parse(read(workflowFile)));
   const source = workflow.jobs[sourceJob];
-  const dispatch = source?.steps?.find((step) => step.name === `Run \${{ matrix.name }}`);
+  const dispatch = source?.steps?.find((step) => step['name'] === `Run \${{ matrix.name }}`);
   expect(dispatch).toBeDefined();
   const files = [
     'scripts/zerops/prove-storefront-artifact.test.mjs',
@@ -1669,8 +1672,8 @@ it.each([
   const lint = workflow.jobs[lintJob];
   expect(source).toBeDefined();
   expect(lint).toBeDefined();
-  const dispatch = source?.steps?.find((step) => step.name === `Run \${{ matrix.name }}`);
-  const literal = lint?.steps?.find((step) => step.name === 'Test the Effect lint rules');
+  const dispatch = source?.steps?.find((step) => step['name'] === `Run \${{ matrix.name }}`);
+  const literal = lint?.steps?.find((step) => step['name'] === 'Test the Effect lint rules');
   expect(dispatch).toBeDefined();
   expect(literal).toBeDefined();
   const literalCase = mutation.includes('literal step') || mutation === literalDirectoryMutation;
@@ -2070,8 +2073,8 @@ it.each([
       expect(changed).not.toBe(original);
       const repeat = (text: string) =>
         Schema.decodeUnknownSync(WorkflowSchema)(parse(text)).jobs[browserJob]?.steps?.find(
-          (step) => step.name === 'Verify browser recovery into a newly published release',
-        )?.run;
+          (step) => step['name'] === 'Verify browser recovery into a newly published release',
+        )?.['run'];
       expect(repeat(original)).toContain(playwrightTestCommand);
       expect(repeat(changed)).toBe(repeat(original));
       write(workflowFile, changed);

@@ -332,14 +332,18 @@ export const runAgentProfileSetup = Effect.fn('AgentProfileSetup.run')(function*
     applied,
     // This checkpoint must not be mistaken for provisioned MCP access or consent.
     authority: 'not-provisioned' as const,
-    changes: prepared
-      .filter((row) => !row.matches)
-      .map(({ input }) => ({
-        legalEntityId: input.legalEntityId,
-        operation: input.operation,
-        principalId: input.principalId,
-        tenantId: input.tenantId,
-      })),
+    changes: prepared.flatMap(({ input, matches }) =>
+      matches
+        ? []
+        : [
+            {
+              legalEntityId: input.legalEntityId,
+              operation: input.operation,
+              principalId: input.principalId,
+              tenantId: input.tenantId,
+            },
+          ],
+    ),
     mode,
     rows: prepared.length,
     verified: mode !== 'dry-run' || prepared.every((row) => row.matches),

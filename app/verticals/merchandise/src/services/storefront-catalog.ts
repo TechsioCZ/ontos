@@ -22,9 +22,6 @@ export const normalizeSearchText = (value: string) =>
 /** Public shape of one product: no raw variants/price, content or photo history; derived paragraphs + gallery. */
 export const toStorefrontProduct = (record: ProductRecord, fields: 'card' | 'full'): ProductRecord => {
   const { contentHistory: _history, photoLibrary: _library, variants: _rawVariants, ...rest } = record;
-  void _rawVariants;
-  void _history;
-  void _library;
   let gallery: string[] = [];
   if (record.images !== undefined && record.images.length > 0) {
     gallery = [...record.images];
@@ -63,10 +60,6 @@ export const toStorefrontProduct = (record: ProductRecord, fields: 'card' | 'ful
     return full;
   }
   const { description: _d, descriptionParagraphs: _p, parameters: _pa, variantRecords: _v, ...card } = full;
-  void _v;
-  void _d;
-  void _p;
-  void _pa;
   return card;
 };
 

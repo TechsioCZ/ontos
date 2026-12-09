@@ -1,5 +1,6 @@
 import { NodeServices } from '@effect/platform-node';
-import { Crypto, Effect } from 'effect';
+import { Effect, Layer } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
 import { legalEntityScopeId } from '../../src/access/bootstrap/persistence.ts';
@@ -49,13 +50,15 @@ const expectedRows: readonly ScopeRow[] = companies
   }))
   .toSorted((left, right) => left.legal_entity_id.localeCompare(right.legal_entity_id));
 
-it.layer(NodeServices.layer)('demo company configuration', (suite) => {
+const nativeServices = Layer.mergeAll(NodeServices.layer, SecureRandom.layerWebCrypto);
+
+it.layer(nativeServices)('demo company configuration', (suite) => {
   suite.effect('creates the access scope and fence of every company it manages, in the same transaction', () =>
     Effect.gen(function* demoCompanyScopes() {
-      const crypto = yield* Crypto.Crypto;
+      const crypto = yield* SecureRandom.SecureRandom;
       const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' }).pipe(Effect.orDie);
       const bootstrap = yield* makeTestPgClient(connections.admin.connectionString, { maxConnections: 1 });
-      const database = `demo_company_scopes_${(yield* crypto.randomUUIDv4()).replaceAll('-', '')}`;
+      const database = `demo_company_scopes_${(yield* crypto.uuidV4()).replaceAll('-', '')}`;
       yield* bootstrap.unsafe(`create database "${database}"`).pipe(Effect.orDie);
       yield* Effect.addFinalizer(() =>
         bootstrap.unsafe(`drop database if exists "${database}" with (force)`).pipe(Effect.orDie),

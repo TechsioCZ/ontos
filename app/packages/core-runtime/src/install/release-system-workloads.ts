@@ -1,4 +1,5 @@
-import { Crypto, DateTime, Effect, Option, Schema } from 'effect';
+import { DateTime, Effect, Option, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 
 import { AccessReleaseStore } from '../access/changes/persistence/release-store.ts';
 import { PrincipalIdSchema, TenantIdSchema } from '../access/ids.ts';
@@ -119,7 +120,7 @@ export const enrollReleaseSystemWorkload = Effect.fn('ReleaseSystemWorkloads.enr
     ...resolved,
     correlationId: `release-system-workloads:${input.runReference}`,
   });
-  const crypto = yield* Crypto.Crypto;
+  const crypto = yield* SecureRandom.SecureRandom;
   return yield* runScoped(
     database,
     scope,
@@ -137,8 +138,8 @@ export const enrollReleaseSystemWorkload = Effect.fn('ReleaseSystemWorkloads.enr
         const enrollment = yield* Option.match(holder, {
           onNone: Effect.fn('ReleaseSystemWorkloads.createNativeEnrollment')(function* createNativeEnrollment() {
             const principalId = PrincipalIdSchema.make(yield* insertSystemWorkloadPrincipal(scoped, workloadKey));
-            const bindingId = AccessWorkloadBindingIdSchema.make(yield* crypto.randomUUIDv4());
-            const bindingIncarnation = AccessWorkloadBindingIdSchema.make(yield* crypto.randomUUIDv4());
+            const bindingId = AccessWorkloadBindingIdSchema.make(yield* crypto.uuidV4());
+            const bindingIncarnation = AccessWorkloadBindingIdSchema.make(yield* crypto.uuidV4());
             yield* registerWorkloadBindingsIn(scoped, scope, {
               bindings: [
                 {
@@ -186,10 +187,7 @@ export const enrollReleaseSystemWorkload = Effect.fn('ReleaseSystemWorkloads.enr
         };
       },
       Effect.mapError((cause) =>
-        intentUnavailable(
-          'reason' in cause ? String(cause.reason) : 'Native SYSTEM enrollment could not be persisted',
-          cause,
-        ),
+        intentUnavailable('reason' in cause ? cause.reason : 'Native SYSTEM enrollment could not be persisted', cause),
       ),
     ),
   ).pipe(Effect.mapError((cause) => refused(cause.reason, cause)));

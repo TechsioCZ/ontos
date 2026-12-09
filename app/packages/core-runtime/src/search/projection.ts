@@ -78,7 +78,7 @@ const moduleId = coreSearchModuleId;
 const resourceType = coreSearchResourceType;
 const selectedLegalEntityId = coreSearchSelectedLegalEntityId;
 const tenantId = coreSearchTenantId;
-const projectionVersion = Schema.String.check(Schema.isPattern(/^[1-9][0-9]*$/u));
+const projectionVersion = Schema.String.check(Schema.isPattern(/^[1-9]\d*$/u));
 type UnparsedCoreSearchInput = typeof Schema.Unknown.Type;
 
 export { CoreSearchResourceRefSchema, coreSearchResourceRefKey } from './resource-ref.ts';
@@ -137,7 +137,7 @@ export type {
 export const CoreSearchLabelDependencySchema = Schema.Struct({
   ref: CoreSearchResourceRefSchema,
   selectedLegalEntityId,
-  sourceRevision: Schema.String.check(Schema.isPattern(/^(?:0|[1-9][0-9]*)$/u)),
+  sourceRevision: Schema.String.check(Schema.isPattern(/^(?:0|[1-9]\d*)$/u)),
 });
 export type CoreSearchLabelDependency = typeof CoreSearchLabelDependencySchema.Type;
 
@@ -1490,7 +1490,7 @@ export const createCoreSearchQueryRuntime: Effect.Effect<
       const documents = yield* store.queryCandidates(query, scope, authorization);
       const hiddenTextFields = new Set(authorization?.hiddenTextFields);
       const requestedFacets = query.facets ?? [];
-      const resourceTypes = coreSearchResourceTypes(query);
+      const resourceTypes = new Set(coreSearchResourceTypes(query));
       const effectiveAt =
         query.effectiveAt === undefined ? yield* Clock.currentTimeMillis : DateTime.toEpochMillis(query.effectiveAt);
       const ranked: { readonly hit: CoreSearchProjectionHit; readonly rank: number }[] = [];
@@ -1498,7 +1498,7 @@ export const createCoreSearchQueryRuntime: Effect.Effect<
         if (
           document.ref.tenantId === query.tenantId &&
           document.ref.moduleId === query.moduleId &&
-          resourceTypes.includes(document.ref.resourceType) &&
+          resourceTypes.has(document.ref.resourceType) &&
           (query.includeArchived || !document.archived) &&
           document.selectedLegalEntityId === query.selectedLegalEntityId &&
           matchesFacets(document, requestedFacets, effectiveAt)

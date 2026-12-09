@@ -25,19 +25,15 @@ const SalesInsightsRouteContent = () => {
   );
 };
 
-const SalesInsightsRoute = (props: Record<string, never>): JSX.Element => {
-  void props;
-
-  return (
-    <FederatedI18nBoundary
-      defaultNamespace="sales-insights"
-      fallbackLanguage="en"
-      resources={federatedI18nResources}
-      supportedLanguages={federatedI18nLanguages}
-    >
-      <SalesInsightsRouteContent />
-    </FederatedI18nBoundary>
-  );
-};
+const SalesInsightsRoute = (_props: Record<string, never>): JSX.Element => (
+  <FederatedI18nBoundary
+    defaultNamespace="sales-insights"
+    fallbackLanguage="en"
+    resources={federatedI18nResources}
+    supportedLanguages={federatedI18nLanguages}
+  >
+    <SalesInsightsRouteContent />
+  </FederatedI18nBoundary>
+);
 
 export default SalesInsightsRoute;

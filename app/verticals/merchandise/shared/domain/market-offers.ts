@@ -18,13 +18,13 @@ export type MarketOfferMode = typeof MarketOfferModeSchema.Type;
 export const MarketCurrencySchema = Schema.Literals(['CZK', 'EUR', 'PLN']);
 export type MarketCurrency = typeof MarketCurrencySchema.Type;
 
-const EXCHANGE_RATE_PATTERN = /^[0-9]{1,6}(?:\.[0-9]{1,8})?$/u;
+const EXCHANGE_RATE_PATTERN = /^\d{1,6}(?:\.\d{1,8})?$/u;
 
 /** Drops trailing fractional zeros and leading integer zeros: `"0.0400"` → `"0.04"`, `"001.50"` → `"1.5"`. */
 export const normalizeExchangeRate = (value: string): string => {
   const [whole = '0', fraction = ''] = value.split('.');
-  const integer = whole.replace(/^0+(?=[0-9])/u, '');
-  const decimals = fraction.replace(/0+$/u, '');
+  const integer = whole.replace(/^0+(?=\d)/u, '');
+  const decimals = fraction.replace(/(?<!0)0+$/u, '');
   return decimals === '' ? integer : `${integer}.${decimals}`;
 };
 

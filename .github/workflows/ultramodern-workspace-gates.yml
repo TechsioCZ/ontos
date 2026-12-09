@@ -256,7 +256,7 @@ jobs:
   #
   # The build mode is main's CI build, not the stage deploy's (scripts/zerops/build-app.sh): two unit builds per
   # runner, no build-time TS checker and no server typecheck or server declaration pass, because the typecheck gate
-  # proves the types of the whole workspace with TS-Go. The `.output` contract is unchanged: the same `build` script of
+  # proves the types of the whole workspace with tsrs. The `.output` contract is unchanged: the same `build` script of
   # every unit runs and owner-entry writes dist/zerops-entry.mjs. Unlike the deploy, no public origin is baked in and
   # no JavaScript source map is written, so these artifacts are never the ones shipped. A failure only the deploy's
   # build can hit (writing maps or origins) fails the stage deploy's own build: the runner build matrix, which runs
@@ -293,11 +293,11 @@ jobs:
             }
           - {
               shard: 4,
-              units: verticals/crm verticals/workforce verticals/commerce-market-catalog verticals/inventory verticals/tax verticals/price-group-catalog,
+              units: verticals/crm verticals/workforce verticals/commerce-market-catalog verticals/inventory verticals/tax verticals/price-group-catalog verticals/commerce-storefront-api,
             }
           - {
               shard: 5,
-              units: verticals/party-registry verticals/property-leasing verticals/finance-billing verticals/property-portfolio verticals/commerce-cart verticals/promotion,
+              units: verticals/party-registry verticals/property-leasing verticals/finance-billing verticals/property-portfolio verticals/commerce-cart verticals/promotion verticals/content,
             }
           - {
               shard: 6,
@@ -547,8 +547,7 @@ jobs:
         env:
           COMMANDS: ${{ matrix.commands }}
           # Leave room for the runner and Effect diagnostics while checking the complete workspace.
-          GOMEMLIMIT: ${{ matrix.typescript-build && '4GiB' || '' }}
-          ULTRAMODERN_TSGO_BUILDERS: ${{ matrix.typescript-build && '1' || '' }}
+          ULTRAMODERN_TYPECHECK_BUILDERS: ${{ matrix.typescript-build && '1' || '' }}
           MODERN_PUBLIC_SITE_URL: http://localhost:8080
           ULTRAMODERN_SOURCE_REVISION: ${{ github.sha }}
         run: |
@@ -568,10 +567,10 @@ jobs:
           done
           [[ ${#failed[@]} -eq 0 ]]
 
-      # The trunk's own TS-Go typecheck build, which the next runs on this branch restore by prefix. A cache is readable
+      # The trunk's own tsrs typecheck build, which the next runs on this branch restore by prefix. A cache is readable
       # from its own ref and the default branch only, so main's warmed build never matches the demo lockfile. Saved only
       # after the row passed, under this commit's key, which no other job writes.
-      - name: Save the TS-Go typecheck build of the demo trunk
+      - name: Save the tsrs typecheck build of the demo trunk
         if: success() && matrix.typescript-build == true && github.ref == 'refs/heads/demo/sales-crm'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -619,8 +618,7 @@ jobs:
         env:
           COMMANDS: ${{ matrix.commands }}
           # Leave room for the runner and Effect diagnostics while checking the complete workspace.
-          GOMEMLIMIT: ${{ matrix.typescript-build && '4GiB' || '' }}
-          ULTRAMODERN_TSGO_BUILDERS: ${{ matrix.typescript-build && '1' || '' }}
+          ULTRAMODERN_TYPECHECK_BUILDERS: ${{ matrix.typescript-build && '1' || '' }}
           MODERN_PUBLIC_SITE_URL: http://localhost:8080
           ULTRAMODERN_SOURCE_REVISION: ${{ github.sha }}
         run: |
@@ -691,8 +689,7 @@ jobs:
         env:
           COMMANDS: ${{ matrix.commands }}
           # Leave room for the runner and Effect diagnostics while checking the complete workspace.
-          GOMEMLIMIT: ${{ matrix.typescript-build && '4GiB' || '' }}
-          ULTRAMODERN_TSGO_BUILDERS: ${{ matrix.typescript-build && '1' || '' }}
+          ULTRAMODERN_TYPECHECK_BUILDERS: ${{ matrix.typescript-build && '1' || '' }}
           MODERN_PUBLIC_SITE_URL: http://localhost:8080
           ULTRAMODERN_SOURCE_REVISION: ${{ github.sha }}
         run: |
@@ -822,7 +819,7 @@ jobs:
   # The pre-commit hook is the format and lint gate, run from the git root exactly as a commit runs it,
   # over the selected files; the hook's own globs choose what each tool checks. Whole-tree rows collectively cover
   # every tracked file (`git ls-files`), even when the plan narrows other gates.
-  # The type-aware rules and the lint type check run on Effect's patched tsgolint, which reports type errors of the
+  # The type-aware rules and the lint type check run on effect-tsgo's tsrs lint backend, which reports type errors of the
   # files the hook lists, each under its own tsconfig. tsrs-lint (0.23 and later) reports every file of every program
   # those files touch, once, under whichever program reaches it first: a vertical test importing a script checked the
   # script under the vertical's options, and a script importing vertical source checked that source under the script
@@ -835,8 +832,8 @@ jobs:
   # the lint rule tests and the repository policy (37 to 56 s); shard 2 the scripts, the lint rules and the verticals up
   # to Finance Billing; shard 3 Inventory and the verticals after it. Replayed, the slowest shard of those runs falls from
   # 359, 410 and 287 s to 357, 358 and 302 s: the whole programs of the scripts and of the large verticals are the limit. The
-  # separate Typecheck gate keeps the authoritative TS-Go check of the whole workspace,
-  # and runs the Effect diagnostics, which tsgolint's type check does not emit, for the test and tooling tsconfigs
+  # separate Typecheck gate keeps the authoritative tsrs check of the whole workspace,
+  # and runs the Effect diagnostics, which the lint backend's type check does not emit, for the test and tooling tsconfigs
   # outside its project graph (`pnpm lint:effect-diagnostics`).
   # Every diagnostic class still runs: formatting, every lint rule including the type-aware ones, and the Shell UI
   # candidate check. Every tracked file is covered only on the whole-tree rows.
@@ -1335,10 +1332,12 @@ jobs:
           name: native-startup-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_attempt }}
           path: |
             app/verticals/commerce-market-catalog/.cache/ontos-1250/startup-diagnostic-*.json
+            app/apps/shell-super-app/.cache/native-owner-startup/startup-diagnostic-*.json
             /tmp/commerce-org-http-*.diag.log
             /tmp/preproposal-http-*.diag.log
             ${{ runner.temp }}/shell-hang-*.diag.log
             ${{ runner.temp }}/chromium-install
+          include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 1
 

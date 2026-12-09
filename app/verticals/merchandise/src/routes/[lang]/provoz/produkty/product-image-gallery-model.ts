@@ -91,7 +91,7 @@ export const withRestored = (images: readonly string[], removed: RemovedImage): 
   Option.getOrElse(restoreImage(images, removed.image, removed.position), () => images);
 
 /** Translates a gallery copy key (`merchandise.pages.products.gallery.*`) with its values. */
-export type GalleryTranslate = (key: string, values?: Readonly<Record<string, number | string>>) => string;
+export type GalleryTranslate = (...args: [key: string, values?: Readonly<Record<string, number | string>>]) => string;
 
 /** The person's message for one file the picker refused (Zag file-upload error codes). */
 export const rejectionMessage = (

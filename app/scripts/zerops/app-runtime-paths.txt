@@ -18,7 +18,6 @@ app/pnpm-lock.yaml
 app/pnpm-workspace.yaml
 app/tsconfig.json
 app/tsconfig.base.json
-app/tsconfig.node-tooling.json
 app/module-federation.shared.ts
 # Merchandise operator scripts read these generated catalog files directly.
 app/akros-storefront/src/catalog-import

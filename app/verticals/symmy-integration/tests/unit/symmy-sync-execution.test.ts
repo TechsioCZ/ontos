@@ -3,7 +3,7 @@ import { SymmySyncAdmissionResponseSchema } from '../../shared/apis/symmy-sync-a
 import { symmySyncAdmissionRead } from '../../src/api/symmy-sync-admission.read.ts';
 import { SymmySyncAdmissionPrivateReceipt } from '../../src/services/symmy-sync-admission-private-receipt.ts';
 import { Effect, Option, Result, Schema } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { assert, describe, expect, it } from 'effect-rstest';
 import { AdmitSymmySyncResultSchema } from '../../shared/actions/admit-symmy-sync.ts';
 import { SymmyEffectAdapters } from '../../src/services/symmy-effect-adapters.service.ts';
 import {
@@ -93,6 +93,7 @@ const admitted = Schema.decodeUnknownSync(AdmitSymmySyncResultSchema)({
 });
 const [firstItem] = admitted.plan.items;
 const [first] = firstItem.effects;
+assert.isDefined(first);
 const query = {
   actionKey: first.ref.operation.entrypointKey,
   authContextRef,
@@ -219,7 +220,9 @@ describe('private synchronous admission receipt capture', () => {
         }),
       );
       expect(receipt).toEqual(admitted);
-      expect(receipt.plan.items[0].effects[0].ref.effectId).toBe(effectId);
+      const [receiptEffect] = receipt.plan.items[0].effects;
+      assert.isDefined(receiptEffect);
+      expect(receiptEffect.ref.effectId).toBe(effectId);
     }),
   );
   it.effect('discards captured data if the governed read fails before completing', () =>

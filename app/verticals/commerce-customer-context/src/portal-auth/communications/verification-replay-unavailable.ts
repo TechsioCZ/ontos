@@ -1,7 +1,19 @@
 import { Schema } from 'effect';
 
-/** Expected failure: the previous issuance of an enrollment replay and its outcome cannot be established. Nothing new is sent. */
+/**
+ * Expected failure: nothing new may be sent for an enrollment replay. Either the previous issuance and its outcome cannot be
+ * established, or the operation started on another route than the deployment is on (`PREVIOUS_ROUTE_DIFFERS`), or the
+ * deployment's route cannot be told (`ROUTE_UNDETERMINED`).
+ */
 export class VerificationReplayUnavailable extends Schema.TaggedError<VerificationReplayUnavailable>()(
   'VerificationReplayUnavailable',
-  { reason: Schema.Literals(['OUTCOME_UNAVAILABLE', 'PREVIOUS_ISSUANCE_EXPIRED', 'PREVIOUS_ISSUANCE_STOPPED']) },
+  {
+    reason: Schema.Literals([
+      'OUTCOME_UNAVAILABLE',
+      'PREVIOUS_ISSUANCE_EXPIRED',
+      'PREVIOUS_ISSUANCE_STOPPED',
+      'PREVIOUS_ROUTE_DIFFERS',
+      'ROUTE_UNDETERMINED',
+    ]),
+  },
 ) {}

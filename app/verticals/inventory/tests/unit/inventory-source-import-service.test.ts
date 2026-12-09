@@ -2,7 +2,7 @@ import { Effect, Option, Redacted, Ref, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime';
 import { RegisteredGatewayWorkloadSchema } from '@app/core-runtime/auth/system-principal-context-provenance';
-import type { ActionHandlerContext, DataAccessEventInput } from '@app/core-runtime';
+import type { DataAccessEventInput } from '@app/core-runtime';
 import { getActionOwnerPermissionTargetResolver } from '../../../../packages/core-runtime/src/actions/definition.ts';
 
 import {
@@ -24,10 +24,7 @@ import {
   importSourceAssertionAction,
 } from '../../src/actions/import-source-assertion.action.ts';
 import { makeInventorySourceImportService as makeImportService } from '../../src/services/inventory-source-import.service.ts';
-import type {
-  InventorySourceImportOperations,
-  InventorySourceImportServiceDependencies,
-} from '../../src/services/inventory-source-import.service.ts';
+import type { InventorySourceImportServiceDependencies } from '../../src/services/inventory-source-import.service.ts';
 
 const makeInventorySourceImportService = (
   dependencies: Omit<InventorySourceImportServiceDependencies, 'readPositionOnHand'>,
@@ -351,7 +348,7 @@ describe('Inventory source import service', () => {
           stale: 0,
         },
       };
-      const context: ActionHandlerContext<Readonly<Record<never, never>>, InventorySourceImportOperations> = {
+      const context: Parameters<typeof handleImportSourceAssertion>[1] = {
         actionInvocationId: actionId,
         addDomainEvent: () => Effect.die(new Error('unexpected domain event')),
         addOutboxMessage: () => Effect.die(new Error('unexpected outbox message')),

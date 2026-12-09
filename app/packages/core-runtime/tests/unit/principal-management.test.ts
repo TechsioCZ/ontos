@@ -302,6 +302,60 @@ it.effect('maps an existing API key binding to a lifecycle conflict', () =>
     expect(Predicate.isTagged(error, 'IdentityLifecycleConflictError')).toBe(true);
   }),
 );
+const replacedBindingId = '30000000-0000-4000-8000-000000000009';
+it.effect('closes the replaced API key binding in the same write set that installs its replacement', () =>
+  Effect.gen(function* replacesBindingAtomically() {
+    const writes: string[] = [];
+    const transaction = repository({
+      insertApiKeyBinding: () =>
+        Effect.sync(() => {
+          writes.push('insert');
+          return Option.some({ authBindingId });
+        }),
+      loadApiKeyBinding: () =>
+        Effect.succeedSome({ bindingStatus: 'active', principalKind: 'service', principalStatus: 'active' }),
+      loadPrincipal: () => Effect.succeedSome({ kind: 'service', platformRole: null, status: 'active' }),
+      updateApiKeyBindingStatus: (value) =>
+        Effect.sync(() => {
+          writes.push(`${value.authBindingId}:${value.newStatus}:${value.reason}`);
+          return Option.some({ status: value.newStatus });
+        }),
+    });
+
+    const result = yield* bindApiKey({
+      managed: true,
+      principalId,
+      providerSubjectId: 'replacement-key-id',
+      replaces: { authBindingId: replacedBindingId, reason: 'Scheduled rotation' },
+      tenantId,
+    }).pipe(provideRepository(transaction));
+
+    expect(result).toEqual({ authBindingId, status: 'active' });
+    expect(writes).toEqual(['insert', `${replacedBindingId}:revoked:Scheduled rotation`]);
+  }),
+);
+it.effect('refuses a replacement whose old binding already changed, so the caller rolls both writes back', () =>
+  Effect.gen(function* refusesStaleReplacement() {
+    const transaction = repository({
+      insertApiKeyBinding: () => Effect.succeedSome({ authBindingId }),
+      loadApiKeyBinding: () =>
+        Effect.succeedSome({ bindingStatus: 'revoked', principalKind: 'service', principalStatus: 'active' }),
+      loadPrincipal: () => Effect.succeedSome({ kind: 'service', platformRole: null, status: 'active' }),
+    });
+
+    const error = yield* Effect.flip(
+      bindApiKey({
+        managed: true,
+        principalId,
+        providerSubjectId: 'replacement-key-id',
+        replaces: { authBindingId: replacedBindingId, reason: 'Scheduled rotation' },
+        tenantId,
+      }).pipe(provideRepository(transaction)),
+    );
+
+    expect(Predicate.isTagged(error, 'IdentityLifecycleConflictError')).toBe(true);
+  }),
+);
 it.effect('requires exactly one active tenant-local user binding for both impersonation participants', () =>
   Effect.gen(function* validatesSupportParticipants() {
     const original = [{ authBindingId }];

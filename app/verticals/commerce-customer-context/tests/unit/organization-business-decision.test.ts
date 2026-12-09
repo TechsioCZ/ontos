@@ -298,7 +298,7 @@ it.effect('never turns denied or unavailable classification into a personal-data
         reason: 'CURRENT_OWNER_PROOF_REQUIRED',
       });
       expect(yield* Effect.flip(validateOrganizationBusinessDecision(scope, request, response))).toMatchObject({
-        code: 'DENIED',
+        code: outcome === 'INDETERMINATE' ? 'UNAVAILABLE' : 'DENIED',
       });
     }
   }),

@@ -36,7 +36,7 @@
  *
  * With --dry-run it reads everything and prints each write it would make (`would …`) without making it.
  */
-import { NodeRuntime, NodeServices } from '@effect/platform-node';
+import { NodeCrypto, NodeRuntime, NodeServices } from '@effect/platform-node';
 import { and, eq, inArray } from 'drizzle-orm';
 import {
   Cause,
@@ -822,10 +822,11 @@ export const planRetirement = (
   retired: RetiredErpAuthority,
   operators: readonly { readonly email: string; readonly principalId: string }[],
 ): Effect.Effect<RetirementPlan, ErpEditorGrantsFailure> => {
+  const retiredTenantRoleNames = new Set(retired.tenantRoleNames);
   const retiredRoles = new Map(
-    view.roles
-      .filter(({ role }) => role.legalEntityId === undefined && retired.tenantRoleNames.includes(role.name))
-      .map(({ role }) => [role.id, role.name]),
+    view.roles.flatMap(({ role }) =>
+      role.legalEntityId === undefined && retiredTenantRoleNames.has(role.name) ? [[role.id, role.name] as const] : [],
+    ),
   );
   const unassignments = view.assignments.flatMap((assignment) => {
     const roleName = retiredRoles.get(assignment.roleId);
@@ -1116,7 +1117,7 @@ if (import.meta.main) {
     Command.run(erpEditorGrantsCommand, { version: '1.0.0' }).pipe(
       Effect.provide(RuntimeLive),
       Effect.scoped,
-      Effect.provide(NodeServices.layer),
+      Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layerSecureRandom)),
       Effect.onExit((exit) =>
         Exit.isFailure(exit) ? Console.error(`${LOG} FAILED: ${Cause.pretty(exit.cause)}`) : Effect.void,
       ),

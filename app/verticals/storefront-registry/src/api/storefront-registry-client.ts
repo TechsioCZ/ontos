@@ -1,3 +1,4 @@
+/* eslint-disable oxc/no-barrel-file, sonarjs/no-wildcard-import -- The published client entrypoint aggregates generated governed Action clients; expires: 2027-03-31. */
 import { Effect, makeEffectHttpApiClient } from '@modern-js/bff-effect/effect-client';
 import type {
   HttpClientError,
@@ -27,6 +28,8 @@ export {
   executeReviseStorefrontApplicationWithAuthorization,
 } from './revise-storefront-application-action-client.ts';
 export type { ReviseStorefrontApplicationActionClientOptions } from './revise-storefront-application-action-client.ts';
+export * from './register-storefront-client-binding-action-client.ts';
+export * from './revoke-storefront-client-binding-action-client.ts';
 // </generated-action-http-client-exports>
 
 type StorefrontRegistryApiGroups =

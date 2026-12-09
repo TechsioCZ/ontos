@@ -5,7 +5,7 @@ import {
 } from '../../../shared/enrollment-command-recovery-api.ts';
 import type { PartyRef } from '@app/party-registry/resources/party';
 import { DateTime, Effect, Predicate, Redacted, Schema } from 'effect';
-import type { Crypto } from 'effect';
+import type { SecureRandom } from 'effect/crypto';
 
 import { BindRetailPortalProfilePayloadSchema } from '../../../shared/actions/bind-retail-portal-profile.ts';
 import type { RetailPortalBindingResult } from '../../../shared/actions/bind-retail-portal-profile.ts';
@@ -409,7 +409,7 @@ interface RetailOwnerInvocationAuthority {
 
 const issueRetailOwnerConnection = Effect.fn('RetailEnrollment.issueOwnerConnection')(function* issue(
   input: RetailOwnerInvocationAuthority,
-  crypto: Crypto.Crypto,
+  crypto: SecureRandom.SecureRandom['Service'],
 ) {
   if (
     input.originator.tenantId !== input.tenantId ||
@@ -429,7 +429,7 @@ const issueRetailOwnerConnection = Effect.fn('RetailEnrollment.issueOwnerConnect
 /** Every dispatch delegates the immutable Attempt originator; no standalone service executes the owner Action. */
 export const retailCustomerProfileActionExecutor = (
   input: RetailCustomerProfileOwnerInput,
-  crypto: Crypto.Crypto,
+  crypto: SecureRandom.SecureRandom['Service'],
 ): RetailCustomerProfileOwnerExecutors['ensureProfile'] => {
   const authority: RetailOwnerInvocationAuthority = Object.freeze({
     compositionRevision: input.compositionRevision,
@@ -465,7 +465,7 @@ export const retailCustomerProfileActionExecutor = (
 
 export const retailPortalBindingActionExecutor = (
   input: RetailPortalBindingOwnerInput,
-  crypto: Crypto.Crypto,
+  crypto: SecureRandom.SecureRandom['Service'],
 ): RetailPortalBindingOwnerExecutors['bindProfile'] => {
   const authority: RetailOwnerInvocationAuthority = Object.freeze({
     compositionRevision: input.compositionRevision,
@@ -500,7 +500,7 @@ export const resolveRetailOwnerCommand = Effect.fn('RetailEnrollment.resolveOwne
   function* resolveRetailOwnerCommand(
     authority: RetailOwnerInvocationAuthority,
     payload: typeof EnrollmentCommandRecoveryInputSchema.Encoded,
-    crypto: Crypto.Crypto,
+    crypto: SecureRandom.SecureRandom['Service'],
   ) {
     const connection = yield* issueRetailOwnerConnection(authority, crypto);
     const client = yield* makeGovernedEffectBffClient(

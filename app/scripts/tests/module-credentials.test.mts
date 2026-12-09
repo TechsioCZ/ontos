@@ -225,7 +225,7 @@ describe('MODULE_INTERNAL_WORKLOADS', () => {
     );
     const owners = topology.verticals.map(({ id, path: directory }) => {
       const manifest = readFileSync(path.join(workspace, directory, 'vertical.manifest.ts'), 'utf-8');
-      const moduleId = /^\/\/ @ontos-module-id (?<id>\S+)$/mu.exec(manifest)?.groups?.id;
+      const moduleId = /^\/\/ @ontos-module-id (?<id>\S+)$/mu.exec(manifest)?.groups?.['id'];
       expect(moduleId, id).toBeDefined();
       return { appId: id, moduleId };
     });
@@ -375,7 +375,7 @@ describe('internal workload declarations', () => {
     expect(unlabelledInternalWorkloads(MODULE_INTERNAL_WORKLOADS, INTERNAL_WORKLOAD_LABELS)).toEqual([]);
     for (const label of INTERNAL_WORKLOAD_LABELS.values()) {
       // A label is words a person reads, never an identifier.
-      expect(label).not.toMatch(/[a-z]+\.[a-z]+|[\da-f]{8}-/u);
+      expect(label).not.toMatch(/[a-z]\.[a-z]|[\da-f]{8}-/u);
     }
     expect(unlabelledInternalWorkloads(new Map([['crm', [INTAKE_WORKLOAD, 'demo.crm.new-sync']]]), labels)).toEqual([
       'demo.crm.new-sync',

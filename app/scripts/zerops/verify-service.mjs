@@ -20,12 +20,20 @@ const symmyIngressFailures = (shellUrl) =>
         redirect: 'manual',
         signal: AbortSignal.timeout(20_000),
       });
+      const { headers, status } = response;
+      // Only the refusal's body is judged (symmyIngressAnswerProblems); any other answer fails on its status alone.
+      let body = '';
+      if (status === 401) {
+        body = await response.text();
+      } else {
+        await response.body?.cancel();
+      }
       return {
-        body: await response.text(),
-        challenge: response.headers.get('www-authenticate'),
-        contentType: response.headers.get('content-type'),
-        location: response.headers.get('location'),
-        status: response.status,
+        body,
+        challenge: headers.get('www-authenticate'),
+        contentType: headers.get('content-type'),
+        location: headers.get('location'),
+        status,
       };
     },
   }).pipe(

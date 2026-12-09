@@ -1,9 +1,9 @@
 import { tmpdir } from 'node:os';
-import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { defineConfig } from '@rstest/core';
 
 export default defineConfig({
-  output: { distPath: path.join(tmpdir(), `ontos-email-rstest-${process.pid}`) },
+  output: { distPath: fileURLToPath(new URL(`ontos-email-rstest-${process.pid}`, pathToFileURL(`${tmpdir()}/`))) },
   projects: [
     {
       include: ['tests/unit/**/*.test.ts'],

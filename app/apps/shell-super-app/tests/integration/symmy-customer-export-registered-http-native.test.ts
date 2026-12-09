@@ -287,7 +287,7 @@ it.live(
       const humanHeaders = { origin: human.origin };
       const issuedCookies = Cookies.fromSetCookie(Redacted.value(human.cookie).split('; '));
       expect(Object.hasOwn(issuedCookies.cookies, '__Secure-better-auth.session_token')).toBe(true);
-      const humanCookies = yield* Ref.make(issuedCookies);
+      const humanCookies = yield* Ref.make<readonly Cookies.Cookie[]>(Object.values(issuedCookies.cookies));
       const humanClient = HttpClient.withCookiesRef(client, humanCookies);
       const selectCompany = (legalEntityId: string) =>
         Effect.gen(function* selectActualSessionCompany() {

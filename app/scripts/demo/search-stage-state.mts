@@ -306,21 +306,15 @@ export const readSearchStageState = Effect.gen(function* readSearchStageState() 
   return yield* Schema.decodeUnknownEffect(StateSchema)({
     capturedAt: yield* DateTime.now,
     deadListMayBeTruncated: dead.length === 500,
-    deadSearchDeliveries: dead
-      .filter((delivery) =>
+    deadSearchDeliveries: dead.flatMap(
+      ({ attemptsCount, consumerModuleKey, lastError, outboxMessageId, tenantId, workerKey }) =>
         searchStageSubscriptions.some(
-          ({ consumerModuleKey, workerKey }) =>
-            delivery.consumerModuleKey === consumerModuleKey && delivery.workerKey === workerKey,
-        ),
-      )
-      .map(({ attemptsCount, consumerModuleKey, lastError, outboxMessageId, tenantId, workerKey }) => ({
-        attemptsCount,
-        consumerModuleKey,
-        lastError,
-        outboxMessageId,
-        tenantId,
-        workerKey,
-      })),
+          (subscription) =>
+            subscription.consumerModuleKey === consumerModuleKey && subscription.workerKey === workerKey,
+        )
+          ? [{ attemptsCount, consumerModuleKey, lastError, outboxMessageId, tenantId, workerKey }]
+          : [],
+    ),
     derived,
     derivedFormatVersion: CORE_SEARCH_FORMAT_VERSION,
     documents,

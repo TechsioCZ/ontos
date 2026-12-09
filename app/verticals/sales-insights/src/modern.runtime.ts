@@ -1,16 +1,13 @@
-import { isI18nInstance } from '@modern-js/plugin-i18n/i18n';
+import { assertI18nInstance } from '@modern-js/plugin-i18n/i18n';
 import { defineRuntimeConfig } from '@modern-js/runtime';
 import { createInstance } from 'i18next';
-import type { I18nInstance } from '@modern-js/plugin-i18n/runtime';
-import { Result, Schema } from 'effect';
 
 import csResource from '../locales/cs/sales-insights.json';
 import enResource from '../locales/en/sales-insights.json';
 import { ultramodernRouteNamespace } from './routes/ultramodern-route-metadata';
 
-const i18nInstance = Result.getOrThrow(
-  Schema.decodeUnknownResult(Schema.declare<I18nInstance>(isI18nInstance))(createInstance()),
-);
+const i18nInstance = createInstance();
+assertI18nInstance(i18nInstance);
 const resources = {
   cs: { [ultramodernRouteNamespace]: csResource },
   en: { [ultramodernRouteNamespace]: enResource },

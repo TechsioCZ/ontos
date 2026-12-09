@@ -1,5 +1,5 @@
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
-import type { OwnerAuthorizationInput } from '@app/core-runtime';
+import type { OperationalScope, OwnerAuthorizationInput } from '@app/core-runtime';
 import {
   RegisteredGatewayRouteScopeSchema,
   preserveSystemPrincipalContextTrust,
@@ -49,11 +49,12 @@ const nativeScope = (actorAppId = 'party-registry', entrypointKey = operation) =
     undefined,
     route,
   );
-  return preserveSystemPrincipalContextTrust(verified, {
+  const scope: OperationalScope = {
     ...verified,
     correlationId: 'synthetic-owner-proof',
-    legalEntityId: route.legalEntityId,
-  });
+    legalEntityId: companyId,
+  };
+  return preserveSystemPrincipalContextTrust(verified, scope);
 };
 const input = (scope: OwnerAuthorizationInput['scope'] = nativeScope()): OwnerAuthorizationInput => ({
   capabilityKey: 'commerce.customer-context.customer-profile.read',
@@ -111,7 +112,7 @@ it('keeps ordinary portal owner facts and adds exact native profile/company proo
       tenantId,
     },
   });
-  const facts = customerProfileReadRead.descriptor.accessOwnerFacts?.(request, input().scope);
+  const facts = customerProfileReadRead.descriptor.accessOwnerFacts?.(request, input().scope) ?? {};
   expect(facts).toMatchObject({
     customerExportCompanyId: companyId,
     customerExportProfileId: 'synthetic-profile',

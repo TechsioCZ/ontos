@@ -144,7 +144,6 @@ type UiFailure = Effect.Error<
   | ReturnType<typeof executeApplyCommand>
   | ReturnType<typeof executeRecords>
   | ReturnType<typeof makeReferenceGatewayCredentials>
-  | ReturnType<typeof browserCrypto.randomUUIDv4>
 >;
 const forbidden = Schema.is(Schema.Struct({ status: Schema.Literal(403) }));
 const conflicting = Schema.is(Schema.Struct({ status: Schema.Literal(409) }));
@@ -162,11 +161,15 @@ const submitFinanceCommand = Effect.fn('Finance.browserSubmit')(function* submit
 ) {
   const decodedCommand = yield* Schema.decodeEffect(FinanceCommandSchema)(command);
   // Only the modules the validators will read: asking for an audience outside the composition fails the command.
-  const referenceCredentials = yield* makeReferenceGatewayCredentials(
-    commandReferenceAudiences(decodedCommand, snapshot.state.invoices, snapshot.state.recurringTemplates ?? []),
+  const { idempotencyKey, referenceCredentials } = yield* Effect.all(
+    {
+      idempotencyKey: browserCrypto.uuidV4(),
+      referenceCredentials: makeReferenceGatewayCredentials(
+        commandReferenceAudiences(decodedCommand, snapshot.state.invoices, snapshot.state.recurringTemplates ?? []),
+      ),
+    },
+    { concurrency: 2 },
   );
-
-  const idempotencyKey = yield* browserCrypto.randomUUIDv4();
   return yield* executeApplyCommand(
     { command: decodedCommand, expectedRevision: snapshot.revision },
     'finance-billing.command',

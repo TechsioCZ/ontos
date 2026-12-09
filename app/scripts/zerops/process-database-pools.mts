@@ -27,7 +27,7 @@ export const startProcessDatabasePools = Effect.gen(function* startPools() {
     () =>
       Effect.sync(() => {
         if (globalThis.ontosDatabasePoolRegistry === registry) {
-          delete globalThis.ontosDatabasePoolRegistry;
+          Reflect.deleteProperty(globalThis, 'ontosDatabasePoolRegistry');
         }
       }),
   );

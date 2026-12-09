@@ -68,7 +68,7 @@ it.effect('preserves the real native host build, deploy, run and environment val
     const source = parseDocument(input);
     const text = yield* materializeZeropsEnvironment(input, stage, HOST);
     expect(parseDocument(text).toJS()).toEqual({
-      zerops: [readSetups(input).find((item) => item.setup === HOST)],
+      zerops: [readSetups(input).find((item) => item['setup'] === HOST)],
     });
     expect(new TextEncoder().encode(text).byteLength).toBeLessThan(50_000);
     const all = yield* materializeZeropsEnvironment(input, stage);
@@ -174,10 +174,8 @@ it.effect('unmounts the Symmy ingress in every production setup and keeps it on 
   Effect.gen(function* unmountsSymmyIngress() {
     const input = parseDocument(fixture);
     input.setIn(['zerops', 2, 'run', 'envVariables', SYMMY_INGRESS_VARIABLE], '1');
-    const flagged = [
-      ['zerops', 1, 'build', 'envVariables', SYMMY_INGRESS_VARIABLE],
-      ['zerops', 2, 'run', 'envVariables', SYMMY_INGRESS_VARIABLE],
-    ];
+    const buildFlag = ['zerops', 1, 'build', 'envVariables', SYMMY_INGRESS_VARIABLE];
+    const flagged = [buildFlag, ['zerops', 2, 'run', 'envVariables', SYMMY_INGRESS_VARIABLE]];
     const productionFiles = yield* materializeZeropsSetupFiles(input.toString(), production);
     const rejoined = parseDocument(
       `zerops:\n${productionFiles.map(({ file }) => file.replace(/^zerops:\n/u, '')).join('')}`,
@@ -189,9 +187,9 @@ it.effect('unmounts the Symmy ingress in every production setup and keeps it on 
     const stageText = yield* materializeZeropsEnvironment(input.toString(), stage);
     expect(parseDocument(stageText).toJS()).toEqual(input.toJS());
     const unflagged = parseDocument(fixture);
-    unflagged.deleteIn(flagged[0]);
+    unflagged.deleteIn(buildFlag);
     const expected = parseDocument(yield* materializeZeropsEnvironment(fixture, production));
-    expected.deleteIn(flagged[0]);
+    expected.deleteIn(buildFlag);
     const text = yield* materializeZeropsEnvironment(unflagged.toString(), production);
     expect(parseDocument(text).toJS()).toEqual(expected.toJS());
   }),

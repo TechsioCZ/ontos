@@ -278,7 +278,6 @@ export const existingN1Product = (products: readonly Product[], command: CreateP
 export const validateN1Product = (product: Product, command: CreateProduct) =>
   Effect.gen(function* validateProduct() {
     const { _tag, priceMinor, variants, ...fields } = command;
-    void _tag;
     if (!isDeepStrictEqual(product, { ...product, ...fields, currentPriceMinor: priceMinor })) {
       return yield* fail(`Existing ${command.sku} differs in catalog content, identity or price; refusing overwrite.`);
     }
@@ -305,7 +304,7 @@ export const validateN1Product = (product: Product, command: CreateProduct) =>
     return product;
   });
 
-const read = (client: Client, view: (typeof Request.Type)['view']) =>
+const read = (client: Client, view: NonNullable<(typeof Request.Type)['view']>) =>
   client.call(audience, '/reads/records', Request, { view }, Response);
 
 /** A bounded complete identity scan catches external-ID collisions outside a SKU text-search result. */

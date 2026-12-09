@@ -1,4 +1,5 @@
-import { Context, Crypto, Effect, Layer } from 'effect';
+import { Context, Effect, Layer } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 
 import { recoverSqlTransactionError } from '../../actions/repository.ts';
 import { CoreDatabase } from '../../db/client.ts';
@@ -30,7 +31,7 @@ const DECISION_LOG_ROWS_PER_INSERT = 500;
 /** Every row of one batch in one transaction, under the one scope all of them were decided in. */
 const recordAllEffect = Effect.fn('AccessDecisionLog.recordAll')(function* recordAllDecisionLogs(
   database: AccessDecisionLogDatabase,
-  crypto: Crypto.Crypto,
+  crypto: SecureRandom.SecureRandom['Service'],
   entries: readonly AccessDecisionLogEntry[],
 ) {
   const [first] = entries;
@@ -63,7 +64,7 @@ const recordAllEffect = Effect.fn('AccessDecisionLog.recordAll')(function* recor
 
 export const makeDrizzleAccessDecisionLogBatch = (
   database: AccessDecisionLogDatabase,
-  crypto: Crypto.Crypto,
+  crypto: SecureRandom.SecureRandom['Service'],
 ): AccessDecisionLogBatchWriter => ({
   recordAll: (entries) =>
     recordAllEffect(database, crypto, entries).pipe(
@@ -76,12 +77,13 @@ export const makeDrizzleAccessDecisionLogBatch = (
 export const AccessDecisionLogBatchLive: Layer.Layer<
   AccessDecisionLogBatch,
   never,
-  CoreDatabase | Crypto.Crypto | DatabaseIdentityEnrollmentContext
+  CoreDatabase | DatabaseIdentityEnrollmentContext | SecureRandom.SecureRandom
 > = Layer.effect(
   AccessDecisionLogBatch,
   Effect.gen(function* accessDecisionLogBatchLive() {
     const database = yield* CoreDatabase;
     const enrollment = yield* DatabaseIdentityEnrollmentContext;
-    return makeDrizzleAccessDecisionLogBatch({ enrollment, executor: database.executor }, yield* Crypto.Crypto);
+    const crypto = yield* SecureRandom.SecureRandom;
+    return makeDrizzleAccessDecisionLogBatch({ enrollment, executor: database.executor }, crypto);
   }),
 );

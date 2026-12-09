@@ -36,7 +36,7 @@ export const ensureDatabaseLoginRole = (
       ])
       .pipe(Effect.mapError(runtimeRoleQueryFailure));
     if (input.credentials.kind === 'existing') {
-      if (!exists[0]?.exists) {
+      if (exists[0]?.exists !== true) {
         return yield* new RuntimeRoleBootstrapError({ reason: `Protected PostgreSQL role ${input.role} is missing` });
       }
       yield* client
@@ -44,7 +44,7 @@ export const ensureDatabaseLoginRole = (
         .pipe(Effect.mapError(runtimeRoleQueryFailure));
     } else {
       const passwordLiteral = quoteLiteral(Redacted.value(input.credentials.password));
-      const verb = exists[0]?.exists ? 'alter' : 'create';
+      const verb = exists[0]?.exists === true ? 'alter' : 'create';
       yield* client
         .unsafe(`${verb} role ${role} login password ${passwordLiteral} ${LOGIN_ROLE_ATTRIBUTES}`)
         .pipe(Effect.mapError(runtimeRoleQueryFailure));

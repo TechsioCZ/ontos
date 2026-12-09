@@ -65,7 +65,7 @@ const render = (overrides: Partial<MarketsPanelViewProps> = {}) => {
 
 afterEach(unmountAll);
 
-const visibleText = (markup: string) => markup.replaceAll(/<[^>]+>/gu, ' ').replaceAll(/\s+/gu, ' ');
+const visibleText = (markup: string) => markup.replaceAll(/<[^<>]+>/gu, ' ').replaceAll(/\s+/gu, ' ');
 const switchInputs = (markup: string) => markup.match(/<input[^>]*type="checkbox"[^>]*>/gu) ?? [];
 
 it.live('lists every configured market by its code, currency and converted price, without technical ids', () =>

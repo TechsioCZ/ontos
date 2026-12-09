@@ -5,6 +5,7 @@ import { HttpApiBuilder, HttpApiMiddleware, Layer } from '@modern-js/bff-effect/
 import { DateTime, Duration, Effect, Match, Option, Redacted, Result, Schema } from 'effect';
 import type { ReadCoreError } from '@app/core-runtime';
 import type { CatalogPagePricesPage } from '@app/pricing-contracts/catalog-page-prices';
+import { ExternalSessionCredentialSchema } from '@app/shared-contracts/external-identity';
 import type { HttpServerRequest } from 'effect/http';
 import { empty as emptyCookies, expireCookieUnsafe, toSetCookieHeaders } from 'effect/http/Cookies';
 
@@ -636,6 +637,22 @@ const getSession = Effect.fn('CommercePortalAuthSessionHttp.getSession')(functio
   } as const;
 });
 
+/** The portal-realm cookies of the request, the credential Core proves session possession with; no other cookie. */
+const portalSessionCredential = (request: HttpServerRequest.HttpServerRequest) =>
+  Schema.decodeUnknownEffect(ExternalSessionCredentialSchema)(
+    Redacted.make(
+      (request.headers['cookie'] ?? '')
+        .split(';')
+        .map((pair) => pair.trim())
+        .filter(
+          (pair) =>
+            pair.includes('=') &&
+            pair.replace(/^__Secure-/u, '').startsWith(`${COMMERCE_PORTAL_AUTH_POLICY.cookie.namePrefix}.`),
+        )
+        .join('; '),
+    ),
+  );
+
 /** The live session proves the account; the redeemed gateway assertion supplies only tenant/LE scope. */
 export const admitCustomerAccount = Effect.fn('CommercePortalAuthSessionHttp.admitCustomerAccount')(
   function* admitCustomerAccountEffect(
@@ -674,12 +691,15 @@ export const admitCustomerAccount = Effect.fn('CommercePortalAuthSessionHttp.adm
     const tenantId = yield* Schema.decodeEffect(EnrollmentTenantIdSchema)(principal.tenantId).pipe(
       Effect.catch(answerUnavailable()),
     );
+    // The session was just read from these cookies, so a request without them is not one this route admitted.
+    const sessionCredential = yield* portalSessionCredential(request).pipe(Effect.catch(answerUnavailable()));
     const authority = yield* CommerceCustomerAuthority;
     const customerAuthority = yield* authority
       .admit({
         legalEntityId: principal.legalEntityId,
         permission,
         providerSubjectId: current.session.providerSubjectId,
+        sessionCredential,
         sessionRef: current.session.sessionRef,
         tenantId: principal.tenantId,
       })

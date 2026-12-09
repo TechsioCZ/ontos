@@ -84,6 +84,13 @@ const sourceReadRequirements: SourceReadRequirements = {
   party: 'commerce.customer-context.requirement.customer-profile-source-party',
   privacy: 'commerce.customer-context.requirement.customer-profile-source-privacy',
 };
+const membershipSourceReadRequirements: SourceReadRequirements = {
+  counterparty: 'commerce.customer-context.requirement.membership-customer-source-counterparty',
+  counterpartyPerson: 'commerce.customer-context.requirement.membership-customer-source-party',
+  organization: 'commerce.customer-context.requirement.org-membership-write-privacy',
+  party: 'commerce.customer-context.requirement.membership-customer-source-party',
+  privacy: 'commerce.customer-context.requirement.membership-source-write-privacy',
+};
 const sourcePageReadRequirements: SourceReadRequirements = {
   counterparty: 'commerce.customer-context.requirement.customer-profile-source-page-counterparty',
   counterpartyPerson: 'commerce.customer-context.requirement.customer-profile-source-page-counterparty-person',
@@ -147,6 +154,8 @@ const unavailable = (cause?: unknown) =>
     'cause',
     { configurable: true, value: cause },
   );
+/** Whether the source-sync owner path is selected; an invalid selection is unavailable evidence. */
+const sourceSyncSelected = sourceSyncProcessingSelected.pipe(Effect.mapError(unavailable));
 
 type ExactSourceTargets = Pick<
   CustomerProfileSourcePageRequest,
@@ -236,13 +245,35 @@ const organizationReceiptRoutine = defineScopedRoutine({
   routineKey: 'customer-profile-source.organization-receipt',
   schema: DATABASE_SCHEMA,
 });
+/** Privacy's own current decision against one exact source Profile. It carries nothing of that decision. */
+export class CustomerProfileSourceRefused extends Schema.TaggedError<CustomerProfileSourceRefused>()(
+  'CustomerProfileSourceRefused',
+  {},
+) {}
+/**
+ * Only Privacy's typed DENIED for the exact source is a refusal of that customer. An outage, a failed delegation, a
+ * missing binding or any other cause says nothing about the customer and stays unavailable.
+ */
 export const customerProfileSourcePrivacyFailure = (cause: unknown) =>
   Schema.is(CommerceSourceProcessingRejected)(cause) && cause.code === 'DENIED'
-    ? new ReadPermissionDenied({
-        code: 'read_permission_denied',
-        reason: 'Current Privacy does not authorize this source Profile read',
-      })
+    ? new CustomerProfileSourceRefused()
     : unavailable(cause);
+/**
+ * A Counterparty without organization authority is read as its person. That person's refusal stays the refusal; every
+ * other failure of the fallback is unavailable evidence that keeps both causes.
+ */
+export const customerProfileSourcePersonFallbackFailure = (
+  organization: ReadHandlerUnavailable,
+  person: CustomerProfileSourceRefused | ReadHandlerUnavailable,
+) => (Schema.is(CustomerProfileSourceRefused)(person) ? person : unavailable({ organization, person }));
+/** The CURRENT answer of one projected item: its refusal is the REFUSED result, never a problem of the endpoint. */
+export const customerProfileSourceCurrentResult = <Item, E, R>(
+  projected: Effect.Effect<Item, CustomerProfileSourceRefused | E, R>,
+) =>
+  projected.pipe(
+    Effect.map((item) => ({ _tag: 'CURRENT' as const, item })),
+    Effect.catchIf(Schema.is(CustomerProfileSourceRefused), () => Effect.succeed({ _tag: 'REFUSED' as const })),
+  );
 
 export interface CustomerProfileSourceReadServices {
   readonly readSource: (
@@ -324,13 +355,17 @@ const currentSourceAdmission = (
   return retailAdmission ?? counterpartyAdmission;
 };
 
+const readPeers = Effect.all(
+  { privacy: CommerceSourceProcessingEligibility, proof: CommerceSourceProfileOwnerProof },
+  { concurrency: 2 },
+);
+type ReadPeers = Effect.Success<typeof readPeers>;
 const makeSourceReadServices = Effect.fn('CustomerProfileSourceRead.services')(function* sourceProfileReadServices(
   requirements: SourceReadRequirements,
   transaction: Parameters<ReadServiceFactory<CustomerProfileSourceReadServices>>[0],
   scope: Parameters<ReadServiceFactory<CustomerProfileSourceReadServices>>[1],
+  { privacy, proof }: ReadPeers,
 ) {
-  const privacy = yield* CommerceSourceProcessingEligibility;
-  const proof = yield* CommerceSourceProfileOwnerProof;
   const organizationBusiness = yield* Effect.serviceOption(CommerceOrganizationBusinessEligibility);
   if (scope.legalEntityId === undefined) {
     return yield* new OperationContextUnavailable({
@@ -338,23 +373,23 @@ const makeSourceReadServices = Effect.fn('CustomerProfileSourceRead.services')(f
       reason: 'Source Profile reads require a trusted Legal Entity',
     });
   }
-  const privacyCheck = Effect.fn('CustomerProfileSourceRead.privacy')(function* privacyCheck(
+  const privacyDecision = Effect.fn('CustomerProfileSourceRead.privacy')(function* privacyDecision(
     source: CustomerProfileSourceAssertion,
     item: CustomerProfileSourceItem,
     operation: string,
   ) {
     const request = sourceProfilePrivacyRequest(source, item, operation);
-    if (yield* sourceSyncProcessingSelected.pipe(Effect.mapError(customerProfileSourcePrivacyFailure))) {
+    if (yield* sourceSyncProcessingSelected) {
       return yield* acquireSourceSyncProcessingPermit(
         scope,
         request,
         Effect.suspend(() => privacy.check(scope, request, requirements.privacy)),
-      ).pipe(Effect.mapError(customerProfileSourcePrivacyFailure));
+      );
     }
-    return yield* privacy
-      .check(scope, request, requirements.privacy)
-      .pipe(Effect.mapError(customerProfileSourcePrivacyFailure));
+    return yield* privacy.check(scope, request, requirements.privacy);
   });
+  const privacyCheck = (source: CustomerProfileSourceAssertion, item: CustomerProfileSourceItem, operation: string) =>
+    privacyDecision(source, item, operation).pipe(Effect.mapError(unavailable));
   const currentAdmissionForItem = Effect.fn('CustomerProfileSourceRead.currentAdmission')(
     function* currentAdmissionForItem(item: CustomerProfileSourceItem) {
       if (item.profile.subject.kind === 'RETAIL') {
@@ -386,7 +421,7 @@ const makeSourceReadServices = Effect.fn('CustomerProfileSourceRead.services')(f
       if (result.outcome !== 'ELIGIBLE' || result.partyResourceId !== item.partyRef.resourceId) {
         return yield* unavailable();
       }
-      if (yield* sourceSyncProcessingSelected.pipe(Effect.mapError(customerProfileSourcePrivacyFailure))) {
+      if (yield* sourceSyncSelected) {
         return result.currentAdmission;
       }
       const personKey = requirements.counterpartyPerson;
@@ -400,7 +435,7 @@ const makeSourceReadServices = Effect.fn('CustomerProfileSourceRead.services')(f
       return result.currentAdmission;
     },
   );
-  const checkItem = Effect.fn('CustomerProfileSourceRead.checkItem')(function* checkItem(
+  const requireItemScope = Effect.fn('CustomerProfileSourceRead.requireItemScope')(function* requireItemScope(
     item: CustomerProfileSourceItem,
   ) {
     yield* requireModuleOperation(requirements.privacy).pipe(Effect.mapError(unavailable));
@@ -411,6 +446,11 @@ const makeSourceReadServices = Effect.fn('CustomerProfileSourceRead.services')(f
     ) {
       return yield* unavailable();
     }
+    return yield* Effect.void;
+  });
+  const admitItem = Effect.fn('CustomerProfileSourceRead.admitItem')(function* admitItem(
+    item: CustomerProfileSourceItem,
+  ) {
     const currentAdmission = yield* currentAdmissionForItem(item);
     if (
       currentAdmission.partyRef.resourceId !== item.partyRef.resourceId ||
@@ -420,8 +460,35 @@ const makeSourceReadServices = Effect.fn('CustomerProfileSourceRead.services')(f
     ) {
       return yield* unavailable();
     }
+    return currentAdmission;
+  });
+  const checkItem = Effect.fn('CustomerProfileSourceRead.checkItem')(function* checkItem(
+    item: CustomerProfileSourceItem,
+  ) {
+    yield* requireItemScope(item);
+    const currentAdmission = yield* admitItem(item);
     yield* privacyCheck(item.source, item, SOURCE_READ_ROUTINE_KEY);
     return currentAdmission;
+  });
+  /** The same checks for a current item, with Privacy's refusal of that exact source kept apart from unavailability. */
+  const checkRefusableItem = Effect.fn('CustomerProfileSourceRead.checkRefusableItem')(function* checkRefusableItem(
+    item: CustomerProfileSourceItem,
+  ) {
+    yield* requireItemScope(item);
+    // A Counterparty might be an organization: the personal fallback must first establish a person,
+    // or an unrelated denied personal use would misclassify an unavailable business decision.
+    if (item.profile.subject.kind === 'COUNTERPARTY') {
+      yield* admitItem(item);
+    }
+    // For a known Retail person, ask Privacy before resolving further personal data at Party. After a customer-only grant end,
+    // its definitive REFUSED is not a transient failure to obtain the dependent Party projection.
+    yield* privacyDecision(item.source, item, SOURCE_READ_ROUTINE_KEY).pipe(
+      Effect.mapError(customerProfileSourcePrivacyFailure),
+    );
+    if (item.profile.subject.kind === 'RETAIL') {
+      yield* admitItem(item);
+    }
+    return yield* Effect.void;
   });
   const checkOriginalRecovery = Effect.fn('CustomerProfileSourceRead.checkOriginalRecovery')(
     function* checkOriginalRecovery(
@@ -656,9 +723,10 @@ const makeSourceReadServices = Effect.fn('CustomerProfileSourceRead.services')(f
     if (current.length > 0) {
       yield* requireModuleOperation(sourcePageSetRequirements.privacy).pipe(Effect.mapError(unavailable));
       const requests = current.map((item) => sourceProfilePrivacyRequest(item.source, item, SOURCE_READ_ROUTINE_KEY));
+      // A page has no answer per item: a refused item leaves the whole page unavailable.
       const decisions = yield* privacy
         .checkSet(scope, requests, sourcePageSetRequirements.privacy)
-        .pipe(Effect.mapError(customerProfileSourcePrivacyFailure));
+        .pipe(Effect.mapError(unavailable));
       const now = DateTime.formatIso(yield* DateTime.now);
       yield* Effect.forEach(
         requests,
@@ -666,9 +734,7 @@ const makeSourceReadServices = Effect.fn('CustomerProfileSourceRead.services')(f
           const decision = decisions[index];
           return decision === undefined
             ? Effect.fail(unavailable())
-            : requireSourceSyncProcessingPermit(scope, request, decision, now).pipe(
-                Effect.mapError(customerProfileSourcePrivacyFailure),
-              );
+            : requireSourceSyncProcessingPermit(scope, request, decision, now).pipe(Effect.mapError(unavailable));
         },
         { concurrency: 1, discard: true },
       );
@@ -692,8 +758,8 @@ const makeSourceReadServices = Effect.fn('CustomerProfileSourceRead.services')(f
     item: CustomerProfileSourceItem,
     includeSourceAddresses: boolean,
   ) {
-    if (yield* sourceSyncProcessingSelected.pipe(Effect.mapError(customerProfileSourcePrivacyFailure))) {
-      yield* checkItem(item);
+    if (yield* sourceSyncSelected) {
+      yield* checkRefusableItem(item);
       const { icoAuthority: _classification, ...sourceSyncItem } = item;
       const selected = { ...sourceSyncItem, sourceProcessingMode: 'SOURCE_SYNC' as const };
       return includeSourceAddresses
@@ -710,18 +776,23 @@ const makeSourceReadServices = Effect.fn('CustomerProfileSourceRead.services')(f
       });
     }
     if (item.profile.subject.kind === 'RETAIL') {
-      yield* checkItem(item);
+      yield* checkRefusableItem(item);
       return { ...item, icoAuthority: 'PERSONAL' as const };
     }
     return yield* projectOrganizationItem(item).pipe(
       Effect.catch((error) =>
-        checkItem(item).pipe(
-          Effect.mapError((personFailure) => unavailable({ organization: error, person: personFailure })),
+        checkRefusableItem(item).pipe(
+          Effect.mapError((personFailure) => customerProfileSourcePersonFallbackFailure(error, personFailure)),
           Effect.as({ ...item, icoAuthority: 'PERSONAL' as const }),
         ),
       ),
     );
   });
+  /** A page has no answer per item: an item Privacy refuses leaves the whole page unavailable. */
+  const projectPageItem = (item: CustomerProfileSourceItem, includeSourceAddresses: boolean) =>
+    projectCurrentItem(item, includeSourceAddresses).pipe(
+      Effect.mapError((failure) => (Schema.is(CustomerProfileSourceRefused)(failure) ? unavailable(failure) : failure)),
+    );
   const organizationRecoveryIdentity = Effect.fn('CustomerProfileSourceRead.organizationRecoveryIdentity')(
     function* organizationRecoveryIdentity() {
       const admitted = yield* readScopedAdmittedWorkload(
@@ -778,7 +849,7 @@ const makeSourceReadServices = Effect.fn('CustomerProfileSourceRead.services')(f
       scope,
       request,
       Effect.suspend(() => privacy.check(scope, request, requirements.privacy)),
-    ).pipe(Effect.mapError(customerProfileSourcePrivacyFailure));
+    ).pipe(Effect.mapError(unavailable));
   });
   const recoverOrganizationReceipt = Effect.fn('CustomerProfileSourceRead.organizationReceipt')(
     function* organizationReceipt(input: CustomerProfileSourceRequest) {
@@ -811,7 +882,7 @@ const makeSourceReadServices = Effect.fn('CustomerProfileSourceRead.services')(f
       const { current, receipt: safe } = yield* Schema.decodeUnknownEffect(organizationReceiptResultSchema, {
         onExcessProperty: 'error',
       })(row.result).pipe(Effect.mapError(unavailable));
-      if (yield* sourceSyncProcessingSelected.pipe(Effect.mapError(customerProfileSourcePrivacyFailure))) {
+      if (yield* sourceSyncSelected) {
         yield* checkOrganizationReceiptSourceSync({ current, receipt: safe });
         return { _tag: 'ORG_RECEIPT' as const, receipt: safe };
       }
@@ -851,8 +922,9 @@ const makeSourceReadServices = Effect.fn('CustomerProfileSourceRead.services')(f
       return { _tag: 'ORG_RECEIPT' as const, receipt: safe };
     },
   );
-  const projectPageItem = (item: CustomerProfileSourceItem, includeSourceAddresses: boolean) =>
-    projectCurrentItem(item, includeSourceAddresses).pipe(
+  /** A listed page item whose Party or Counterparty is no longer current is left out instead of failing the page. */
+  const projectCurrentPageItem = (item: CustomerProfileSourceItem, includeSourceAddresses: boolean) =>
+    projectPageItem(item, includeSourceAddresses).pipe(
       Effect.map(Option.some),
       Effect.catchTag('ReadHandlerUnavailable', (failure) =>
         partyStillCurrent(item).pipe(
@@ -874,7 +946,7 @@ const makeSourceReadServices = Effect.fn('CustomerProfileSourceRead.services')(f
           route: input.route,
           targets: input.targets,
         });
-        const items = yield* Effect.forEach(candidates, (item) => projectCurrentItem(item, false), { concurrency: 1 });
+        const items = yield* Effect.forEach(candidates, (item) => projectPageItem(item, false), { concurrency: 1 });
         if (items.length === 0) {
           yield* requireModuleOperation(requirements.privacy).pipe(Effect.mapError(unavailable));
         }
@@ -896,9 +968,7 @@ const makeSourceReadServices = Effect.fn('CustomerProfileSourceRead.services')(f
       const page = yield* Schema.decodeUnknownEffect(CustomerProfileSourcePageResponseSchema, {
         onExcessProperty: 'error',
       })(row.result).pipe(Effect.mapError(unavailable));
-      const sourceSync =
-        page.items.length > 0 &&
-        (yield* sourceSyncProcessingSelected.pipe(Effect.mapError(customerProfileSourcePrivacyFailure)));
+      const sourceSync = page.items.length > 0 && (yield* sourceSyncSelected);
       if (sourceSync) {
         return { ...page, items: yield* projectSourceSyncPage(page.items, includeSourceAddresses === true) };
       }
@@ -908,7 +978,7 @@ const makeSourceReadServices = Effect.fn('CustomerProfileSourceRead.services')(f
           : Arr.getSomes(
               yield* Effect.forEach(
                 page.items,
-                (item) => projectPageItem(item, includeSourceAddresses === true),
+                (item) => projectCurrentPageItem(item, includeSourceAddresses === true),
                 // Each item's owner proofs are independent remote reads; one item after another a page of 25
                 // customers took 10-20 s and pushed GET /admin/customers past the 30 s HTTP budget. Order is kept.
                 { concurrency: SOURCE_PAGE_ITEM_CONCURRENCY },
@@ -973,12 +1043,11 @@ const makeSourceReadServices = Effect.fn('CustomerProfileSourceRead.services')(f
         Match.tagsExhaustive({
           ABSENT: (value) =>
             requireModuleOperation(requirements.privacy).pipe(Effect.mapError(unavailable), Effect.as(value)),
-          CURRENT: (value) =>
-            projectCurrentItem(value.item, false).pipe(Effect.map((item) => ({ _tag: 'CURRENT' as const, item }))),
+          CURRENT: (value) => customerProfileSourceCurrentResult(projectCurrentItem(value.item, false)),
           PAGE: (value) =>
             (value.items.length === 0
               ? requireModuleOperation(requirements.privacy).pipe(Effect.mapError(unavailable), Effect.as([]))
-              : Effect.forEach(value.items, (item) => projectCurrentItem(item, false), { concurrency: 1 })
+              : Effect.forEach(value.items, (item) => projectPageItem(item, false), { concurrency: 1 })
             ).pipe(Effect.map((items) => ({ ...value, items }))),
           RECEIPT: Effect.fn('CustomerProfileSourceRead.recover')(function* checkReceipt({
             current,
@@ -1017,24 +1086,36 @@ const makeSourceReadServices = Effect.fn('CustomerProfileSourceRead.services')(f
 });
 
 type SourceReadServiceRequirements = CommerceSourceProcessingEligibility | CommerceSourceProfileOwnerProof;
+/** The current customer read a membership write repeats in its own transaction, under its own requirements. */
+export const membershipCustomerSourceReadServices = (
+  transaction: Parameters<ReadServiceFactory<CustomerProfileSourceReadServices>>[0],
+  scope: Parameters<ReadServiceFactory<CustomerProfileSourceReadServices>>[1],
+  peers: ReadPeers,
+) =>
+  makeSourceReadServices(membershipSourceReadRequirements, transaction, scope, peers).pipe(
+    Effect.map(({ readSource }): CustomerProfileSourceReadServices => ({ readSource })),
+  );
 export const customerProfileSourceReadServices: ReadServiceFactory<
   CustomerProfileSourceReadServices,
   SourceReadServiceRequirements
 > = (transaction, scope) =>
-  makeSourceReadServices(sourceReadRequirements, transaction, scope).pipe(
+  readPeers.pipe(
+    Effect.flatMap((peers) => makeSourceReadServices(sourceReadRequirements, transaction, scope, peers)),
     Effect.map(({ readSource }) => ({ readSource })),
   );
 export const customerProfileSourcePageReadServices: ReadServiceFactory<
   CustomerProfileSourcePageReadServices,
   SourceReadServiceRequirements
 > = (transaction, scope) =>
-  makeSourceReadServices(sourcePageReadRequirements, transaction, scope).pipe(
+  readPeers.pipe(
+    Effect.flatMap((peers) => makeSourceReadServices(sourcePageReadRequirements, transaction, scope, peers)),
     Effect.map(({ readPage }) => ({ readPage })),
   );
 export const customerProfileSourcePartiesReadServices: ReadServiceFactory<
   CustomerProfileSourcePartiesReadServices,
   SourceReadServiceRequirements
 > = (transaction, scope) =>
-  makeSourceReadServices(sourcePageReadRequirements, transaction, scope).pipe(
+  readPeers.pipe(
+    Effect.flatMap((peers) => makeSourceReadServices(sourcePageReadRequirements, transaction, scope, peers)),
     Effect.map(({ readParties }) => ({ readParties })),
   );

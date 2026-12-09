@@ -802,10 +802,10 @@ it.live('compares a push without a merge queue with its newest green push, and r
         stdio: 'pipe',
       });
       return {
-        base: /^base=(?<base>.*)$/mu.exec(readFileSync(output, 'utf-8'))?.groups?.base,
+        base: /^base=(?<base>.*)$/mu.exec(readFileSync(output, 'utf-8'))?.groups?.['base'],
         calls: readFileSync(calls, 'utf-8').split('\n').filter(Boolean),
         log,
-        mode: /^mode=(?<mode>\w+)$/mu.exec(readFileSync(output, 'utf-8'))?.groups?.mode,
+        mode: /^mode=(?<mode>\w+)$/mu.exec(readFileSync(output, 'utf-8'))?.groups?.['mode'],
         paths: readFileSync(path.join(directory, 'paths'), 'utf-8').split('\0').filter(Boolean),
       };
     };
@@ -943,17 +943,17 @@ it('runs every unit, component or whole suite of every workspace package exactly
   ];
   for (const line of testCommands) {
     const shard = WEIGHTED_SHARD_LINE.exec(line)?.groups;
-    const script = RECURSIVE_SCRIPT_LINE.exec(line)?.groups?.script;
+    const script = RECURSIVE_SCRIPT_LINE.exec(line)?.groups?.['script'];
     const directories = matchingPackages(line, workspacePackages).map(({ directory }) => directory);
     expect(shard !== undefined || script !== undefined).toBe(true);
     for (const directory of directories) {
       if (shard === undefined) {
         recursive.push(`${directory} ${script ?? ''}`);
       } else {
-        const key = `${directory} test:${shard.project ?? ''}`;
-        const family = weighted.get(key) ?? { count: shard.count ?? '', indices: [] };
-        expect(family.count).toBe(shard.count);
-        family.indices.push(shard.index ?? '');
+        const key = `${directory} test:${shard['project'] ?? ''}`;
+        const family = weighted.get(key) ?? { count: shard['count'] ?? '', indices: [] };
+        expect(family.count).toBe(shard['count']);
+        family.indices.push(shard['index'] ?? '');
         weighted.set(key, family);
       }
     }
@@ -972,7 +972,7 @@ it('runs every unit, component or whole suite of every workspace package exactly
   const fullSuites = workspacePackages
     .filter(
       ({ scripts }) =>
-        scripts.test !== undefined && scripts['test:unit'] === undefined && scripts['test:component'] === undefined,
+        scripts['test'] !== undefined && scripts['test:unit'] === undefined && scripts['test:component'] === undefined,
     )
     .map(({ directory }) => `${directory} test`);
   expect([...required, ...fullSuites].filter((run) => !runs.includes(run))).toEqual([]);
@@ -1266,8 +1266,8 @@ it('plans the complete suite from a workspace the installed decode would not hav
   const catalog = decodeDocument(appFile(CATALOG_MANIFEST));
   const topology = decodeDocument(appFile(TOPOLOGY));
   const ownership = decodeDocument(appFile(OWNERSHIP));
-  const shell = asDocument(topology.shell);
-  const moduleOwners = asRows(ownership.owners);
+  const shell = asDocument(topology['shell']);
+  const moduleOwners = asRows(ownership['owners']);
   const allOwnerRows = encodeJson(templates.integration.filter(({ suite }) => suite === 'integration'));
   const broken: readonly (readonly [string, string])[] = [
     [CATALOG_MANIFEST, encodeJson({ ...catalog, exports: 42 })],

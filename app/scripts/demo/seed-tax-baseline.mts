@@ -302,7 +302,15 @@ export const ruleIdempotencyKey = (tenantId: TenantId, legalEntityId: LegalEntit
   TaxBaselineIdempotencyKeySchema.make(`${keyPrefix}:${tenantId}:${legalEntityId}:rule:${stableCode}`);
 
 /** `21`, `21.0` and `21.00` are one rate; the tax module stores exact decimals as text. */
-const normalizedRate = (value: string) => (value.includes('.') ? value.replace(/\.?0+$/u, '') : value);
+const trailingZeros = /(?<!0)0+$/u;
+/** A decimal rate without trailing fractional zeros, and without its point when only zeros followed it. */
+const normalizedRate = (value: string) => {
+  if (!value.includes('.') || !trailingZeros.test(value)) {
+    return value;
+  }
+  const trimmed = value.replace(trailingZeros, '');
+  return trimmed.endsWith('.') ? trimmed.slice(0, -1) : trimmed;
+};
 export const sameRate = (left: string, right: string): boolean => normalizedRate(left) === normalizedRate(right);
 const isBaselineStart = (instant: DateTime.Utc) =>
   DateTime.toEpochMillis(instant) === DateTime.toEpochMillis(baselineEffectiveFrom);
@@ -417,9 +425,11 @@ const companyProblems = ({ report, writes }: CompanyPlan): readonly string[] => 
       : [],
   ),
   ...[...new Set(writes.map(rightOfWrite))].flatMap((right) =>
-    report.missingRights
-      .filter((missing) => missing.right === right)
-      .map(({ reasons }) => `${report.name}: the operator lacks the right ${right} (${reasons.join(', ')})`),
+    report.missingRights.flatMap((missing) =>
+      missing.right === right
+        ? [`${report.name}: the operator lacks the right ${right} (${missing.reasons.join(', ')})`]
+        : [],
+    ),
   ),
 ];
 

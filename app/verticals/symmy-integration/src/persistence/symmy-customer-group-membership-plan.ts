@@ -1,20 +1,20 @@
-import { DateTime, Effect, Match, Option, Order, Schema } from 'effect';
+import { DateTime, Effect, Option, Order, Schema } from 'effect';
 
 import { SYMMY_EFFECT_ASSIGNED_AT_ADMISSION } from '../../shared/domain/symmy-customer-batch.ts';
 import {
   SYMMY_GROUP_MEMBERSHIP_REASON,
+  isSymmyErpMembershipNamespace,
   symmyGroupMembershipOccurrenceSeed,
   symmyGroupMembershipRecordSeed,
 } from '../../shared/domain/symmy-customer-group-batch.ts';
 import type {
   SymmyGroupCustomerRows,
-  SymmyGroupMembershipProfile,
+  SymmyGroupMembershipCustomerFact,
 } from '../../shared/domain/symmy-customer-group-batch.ts';
-import type { SymmyPartyCommerceOwnerReceipt } from '../../shared/domain/symmy-party-commerce-intents.ts';
 import { SymmyFixtureExecutionPlanSchema } from '../../shared/domain/symmy-job-execution.ts';
 import type { SymmyFixtureExecutionPlan } from '../../shared/domain/symmy-job-execution.ts';
 import { uuidFromDigest } from './derived-identity.ts';
-import { symmyCustomerSourceRecordId } from './symmy-customer-plan.ts';
+import { symmyCustomerSourceRecordId } from '@app/shared-contracts/symmy';
 import type { SymmyCustomerSourceAuthority } from './symmy-customer-plan.ts';
 import type { Digest } from './symmy-price-list-plan.ts';
 
@@ -40,7 +40,8 @@ const canonicalProfileId = (resourceId: string): string => resourceId.toLowerCas
 /**
  * One lineage of the owner's membership order: every membership of one canonical profile managed by one source
  * issuer and namespace, whichever group it names. The owner refuses an older order of a lineage, so each lineage
- * needs its own increasing order.
+ * needs its own increasing order. The ERP states none, so the ledger issues it, and only for a namespace reserved
+ * for ERP memberships: no membership a caller orders itself ever shares a lineage with one the ledger orders.
  */
 export interface SymmyGroupMembershipLineage {
   readonly issuer: string;
@@ -72,10 +73,8 @@ export interface SymmyGroupMembershipCustomerSource {
   readonly sourceNamespace: string;
 }
 
-export interface SymmyGroupMembershipCustomer {
-  readonly processingKind: 'PERSONAL_DATA' | 'ORG_BUSINESS_REFERENCE';
-  readonly profile: SymmyGroupMembershipProfile;
-}
+/** The current profile of each customer record the owner holds one for. A record without one has no entry. */
+export type SymmyGroupMembershipResolvedCustomers = ReadonlyMap<string, SymmyGroupMembershipCustomerFact>;
 
 export interface SymmyGroupMembershipPlanInput<Failure, ResolveFailure, ReserveFailure> {
   /** The Symmy route the request was admitted on. One key sent to two group routes names two assertions. */
@@ -88,19 +87,20 @@ export interface SymmyGroupMembershipPlanInput<Failure, ResolveFailure, ReserveF
   /** The legal entity of the membership owner. It comes from the route scope, never from the body. */
   readonly legalEntityId: string | undefined;
   /**
-   * Chooses the next order from retained membership plans inside the admission transaction. It is called once per resolved
+   * Reserves the next order of one lineage inside the admission transaction. It is called once per resolved
    * customer, in canonical lineage order, and only on the first admission: a replay reads the saved plan instead.
    */
   readonly reserve: (lineage: SymmyGroupMembershipLineage) => Effect.Effect<SymmyGroupMembershipOrder, ReserveFailure>;
   /**
-   * The customer profile Symmy created for each source record of this source, read inside the admission
-   * transaction from its own accepted owner receipts. A record the source never sent, or one whose receipts
-   * name more than one profile, has no entry.
+   * Current Commerce source profiles read before admission, fenced against the actual customers source route.
+   * A record the owner names no current profile for, or an inactive one, is a missing entry and its item alone is
+   * refused. Privacy's refusal of a customer is no missing entry: it fails the whole request before this plan is built,
+   * and an owner failure aborts admission.
    */
   readonly resolveProfiles: (
     source: SymmyGroupMembershipCustomerSource,
     recordIds: readonly string[],
-  ) => Effect.Effect<ReadonlyMap<string, SymmyGroupMembershipCustomer>, ResolveFailure>;
+  ) => Effect.Effect<SymmyGroupMembershipResolvedCustomers, ResolveFailure>;
   readonly rows: SymmyGroupCustomerRows;
   readonly template: SymmyFixtureExecutionPlan;
   readonly tenantId: string;
@@ -110,58 +110,17 @@ interface PlannedCustomer {
   readonly index: number;
   readonly itemKey: string;
   readonly occurrenceId: string;
-  readonly profile: Option.Option<SymmyGroupMembershipCustomer>;
+  readonly profile: Option.Option<SymmyGroupMembershipCustomerFact>;
   readonly recordId: string;
 }
-
-/** More than one canonical profile for a record is ambiguous, never a guessed customer. */
-export const symmyMembershipProfilesFromReceipts = (
-  receipts: readonly {
-    readonly organization: boolean;
-    readonly receipt: SymmyPartyCommerceOwnerReceipt;
-    readonly recordId: string;
-  }[],
-  tenantId: string,
-): ReadonlyMap<string, SymmyGroupMembershipCustomer> => {
-  const candidates = new Map<string, Map<string, SymmyGroupMembershipCustomer>>();
-  for (const { organization, receipt, recordId } of receipts) {
-    const profile = Match.value(receipt).pipe(
-      Match.tags({
-        CounterpartyProfileCreated: ({ profileRef }): SymmyGroupMembershipProfile => ({
-          profileKind: 'COUNTERPARTY',
-          profileRef,
-        }),
-        RetailProfileEnsured: ({ profileRef }): SymmyGroupMembershipProfile => ({ profileKind: 'RETAIL', profileRef }),
-      }),
-      Match.orElse(() => null),
-    );
-    if (profile === null || profile.profileRef.tenantId !== tenantId) {
-      continue;
-    }
-    const known = candidates.get(recordId) ?? new Map<string, SymmyGroupMembershipCustomer>();
-    const processingKind =
-      organization && profile.profileKind === 'COUNTERPARTY' ? 'ORG_BUSINESS_REFERENCE' : 'PERSONAL_DATA';
-    known.set(`${profile.profileKind}:${profile.profileRef.resourceId.toLowerCase()}:${processingKind}`, {
-      processingKind,
-      profile,
-    });
-    candidates.set(recordId, known);
-  }
-  return new Map(
-    [...candidates].flatMap(([recordId, profiles]) => {
-      const [only] = profiles.values();
-      return profiles.size === 1 && only !== undefined ? [[recordId, only] as const] : [];
-    }),
-  );
-};
 
 /**
  * Maps the customers of the selected group to one internal plan: per customer one item. A customer whose source
  * record has a profile gets the source ASSIGN of that profile to the group the route enrollment selects, under the
- * next retained order of its lineage. A customer the source has not sent yet gets an item with no owner effect and a
- * `CustomerHint` branch: it is refused alone, as missing context, and the other customers run. A route that selects
- * no group of the tenant, enrolls no membership write or has no legal entity yields no plan at all, and nothing is
- * reserved.
+ * order reserved for its lineage. A customer the owner names no profile for gets an item with no owner effect and a
+ * `CustomerHint` branch: it is refused alone, as missing context, the other customers run, and nothing of that
+ * customer is kept. A route that selects no group of the tenant, enrolls no membership write in the namespace reserved
+ * for ERP memberships or has no legal entity yields no plan at all, and nothing is reserved.
  */
 export const buildSymmyGroupMembershipPlan = Effect.fn('SymmyGroupMembershipPlan.build')(
   function* buildSymmyGroupMembershipPlan<Failure, ResolveFailure, ReserveFailure>(
@@ -174,10 +133,13 @@ export const buildSymmyGroupMembershipPlan = Effect.fn('SymmyGroupMembershipPlan
     if (
       legalEntityId === undefined ||
       enrolled === undefined ||
+      !isSymmyErpMembershipNamespace(enrolled.source.sourceNamespace) ||
       selector?.kind !== 'CUSTOMER_GROUP' ||
       selector.target === undefined ||
       selector.target.tenantId !== tenantId ||
-      selector.source.route.tenantId !== tenantId
+      selector.source.route.tenantId !== tenantId ||
+      selector.source.entityKind !== 'CUSTOMER_GROUP' ||
+      selector.source.route.integrationRouteId !== authority.routeId
     ) {
       return Option.none<SymmyFixtureExecutionPlan>();
     }
@@ -230,7 +192,7 @@ export const buildSymmyGroupMembershipPlan = Effect.fn('SymmyGroupMembershipPlan
     });
     const membershipItem = (
       customer: PlannedCustomer,
-      fact: SymmyGroupMembershipCustomer,
+      fact: SymmyGroupMembershipCustomerFact,
       order: SymmyGroupMembershipOrder,
     ) => ({
       effects: [
@@ -239,8 +201,16 @@ export const buildSymmyGroupMembershipPlan = Effect.fn('SymmyGroupMembershipPlan
           intent: {
             _tag: 'CustomerGroupMembership',
             payload: {
+              customerSource: fact.customerSource,
               effectiveAt: DateTime.formatIso(order.effectiveAt),
               groupRef,
+              groupSource: {
+                issuer: selector.source.issuerId,
+                mappingRevision: authority.mappingRevision,
+                namespace: selector.source.sourceNamespace,
+                recordId: selector.source.sourceRecordId,
+                route: { id: selector.source.route.integrationRouteId, revision: authority.routeRevision },
+              },
               manager: {
                 factFamily: 'CUSTOMER_GROUP_MEMBERSHIP',
                 issuer: source.issuerId,
@@ -302,6 +272,7 @@ export const buildSymmyGroupMembershipPlan = Effect.fn('SymmyGroupMembershipPlan
         assignedItems.get(customer.index) ?? {
           effects: [],
           itemKey: customer.itemKey,
+          // The admission pins none of this for an item without an effect: a refused customer leaves no record.
           source: itemSource(customer),
           sourceOccurrenceId: customer.occurrenceId,
           unsupportedBranches: [{ branchKey: 'customer', kind: 'CustomerHint' }],

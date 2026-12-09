@@ -23,12 +23,14 @@
     "vertical.runtime-declaration.ts",
     "scripts",
     "tests",
-    "drizzle.config.ts",
-    "rstest.config.ts"
+    "*.config.ts"
   ],
   "references": [
     {
       "path": "../../packages/shared-contracts"
+    },
+    {
+      "path": "../../tsconfig.federation-shared.json"
     }
   ]
 }

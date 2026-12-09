@@ -47,8 +47,8 @@ export interface AssetCardDraft {
 
 /** Where the card is placed: the picked location and the property it belongs to (both absent for none). */
 export interface AssetPlacement {
-  readonly location?: PropertyRef;
-  readonly propertyId?: string;
+  readonly location?: PropertyRef | undefined;
+  readonly propertyId?: string | undefined;
 }
 
 const text = (value: string | undefined): string => value ?? '';

@@ -1,7 +1,14 @@
-import { DATABASE_IDENTITIES } from '../database/identity-enrollment.ts';
+import { randomBytes } from 'node:crypto';
+
 import { Config, ConfigProvider, Effect, Option, Redacted } from 'effect';
 
+import { DATABASE_IDENTITIES } from '../database/identity-enrollment.ts';
 import { SHARED_RUNTIME_IDENTITY } from '../packages/core-runtime/src/db/database-identities.ts';
+import {
+  channelRouteKeys,
+  channelRouteOwnerAttempts,
+} from '../verticals/commerce-storefront-api/api/ingress/channel-routes.ts';
+import type { ChannelRouteKey } from '../verticals/commerce-storefront-api/api/ingress/channel-routes.ts';
 
 const assignmentPattern = /^(?<key>[A-Z][A-Z0-9_]*)=(?<value>.*)$/u;
 
@@ -9,8 +16,8 @@ const existingValues = (lines: readonly string[]): Readonly<Record<string, strin
   Object.fromEntries(
     lines.flatMap((line) => {
       const match = assignmentPattern.exec(line);
-      const key = match?.groups?.key;
-      const value = match?.groups?.value;
+      const key = match?.groups?.['key'];
+      const value = match?.groups?.['value'];
       return key === undefined || value === undefined ? [] : [[key, value] as const];
     }),
   );
@@ -31,6 +38,7 @@ export interface LocalEnvironmentOverrides {
 }
 
 export interface LocalPublicClientTopology {
+  readonly commerceCustomerContextApiBaseUrl: string;
   readonly partyRegistryApiBaseUrl: string;
   readonly priceGroupCatalogApiBaseUrl: string;
   readonly shellId: string;
@@ -40,12 +48,51 @@ export interface LocalPublicClientTopology {
 export const localPublicClientValues = (lines: readonly string[], topology: LocalPublicClientTopology) => {
   const existing = existingValues(lines);
   return {
-    ONTOS_PARTY_REGISTRY_API_BASE_URL: existing.ONTOS_PARTY_REGISTRY_API_BASE_URL ?? topology.partyRegistryApiBaseUrl,
+    ONTOS_COMMERCE_CUSTOMER_CONTEXT_API_BASE_URL:
+      existing['ONTOS_COMMERCE_CUSTOMER_CONTEXT_API_BASE_URL'] ?? topology.commerceCustomerContextApiBaseUrl,
+    ONTOS_PARTY_REGISTRY_API_BASE_URL:
+      existing['ONTOS_PARTY_REGISTRY_API_BASE_URL'] ?? topology.partyRegistryApiBaseUrl,
     ONTOS_PRICE_GROUP_CATALOG_BASE_URL:
-      existing.ONTOS_PRICE_GROUP_CATALOG_BASE_URL ?? topology.priceGroupCatalogApiBaseUrl,
+      existing['ONTOS_PRICE_GROUP_CATALOG_BASE_URL'] ?? topology.priceGroupCatalogApiBaseUrl,
     ONTOS_SHELL_GATEWAY_BASE_URL:
-      existing.ONTOS_SHELL_GATEWAY_BASE_URL ?? `http://localhost:${topology.shellPort}/${topology.shellId}-api`,
+      existing['ONTOS_SHELL_GATEWAY_BASE_URL'] ?? `http://localhost:${topology.shellPort}/${topology.shellId}-api`,
   };
+};
+
+/** Local limits of the unauthenticated token endpoint; a deployment sets its own measured values. */
+const LOCAL_STOREFRONT_TOKEN_LIMITS =
+  '{"failedAttemptsPerSource":10,"forwardedForHops":1,"maxBodyBytes":4096,"requestsPerSource":120,"requestsTotal":600,"windowSeconds":60}';
+
+/**
+ * A signed-in customer's price makes Pricing relay the customer to the owners of its decision: it needs longer than a
+ * route with one owner call.
+ */
+const localRouteDeadlineMillis = new Map<ChannelRouteKey, number>([['retail-product-price.read', 30_000]]);
+
+/** Local deadlines and budgets of every declared edge route; a deployment sets its own measured values. */
+const localStorefrontRouteLimits = () =>
+  `{${channelRouteKeys
+    .map(
+      (routeKey) =>
+        `"${routeKey}":{"deadlineMillis":${localRouteDeadlineMillis.get(routeKey) ?? 10_000},"maxBodyBytes":16384,"maxOwnerAttempts":${channelRouteOwnerAttempts(routeKey)}}`,
+    )
+    .join(',')}}`;
+
+/**
+ * The Shell's token endpoint limits and the Storefront API edge's route limits and Product cursor key. All are
+ * required and none has an unlimited default, so a missing value gets the local one: a fresh random key where it is
+ * one. An existing value is kept.
+ */
+export const localStorefrontValues = (lines: readonly string[]) => {
+  const existing = existingValues(lines);
+  const defaults = {
+    // Customer Context authenticates its display purchasing context references with it (ADR-0036).
+    ONTOS_PURCHASING_CONTEXT_KEY: randomBytes(32).toString('base64'),
+    ONTOS_STOREFRONT_CURSOR_KEY: randomBytes(32).toString('base64'),
+    ONTOS_STOREFRONT_ROUTE_LIMITS: localStorefrontRouteLimits(),
+    ONTOS_STOREFRONT_TOKEN_LIMITS: LOCAL_STOREFRONT_TOKEN_LIMITS,
+  };
+  return Object.fromEntries(Object.entries(defaults).filter(([key]) => existing[key] === undefined));
 };
 
 export const localSpiceDbValues = (
@@ -54,11 +101,11 @@ export const localSpiceDbValues = (
   certificate: string,
 ) => {
   const existing = existingValues(lines);
-  const grpcPort = overrides.grpcPort ?? existing.SPICEDB_GRPC_PORT ?? '50051';
-  const httpPort = overrides.httpPort ?? existing.SPICEDB_HTTP_PORT ?? '8443';
+  const grpcPort = overrides.grpcPort ?? existing['SPICEDB_GRPC_PORT'] ?? '50051';
+  const httpPort = overrides.httpPort ?? existing['SPICEDB_HTTP_PORT'] ?? '8443';
   const resolvePreSharedKey = () =>
     (overrides.preSharedKey === undefined ? undefined : Redacted.value(overrides.preSharedKey)) ??
-    existing.SPICEDB_PRESHARED_KEY ??
+    existing['SPICEDB_PRESHARED_KEY'] ??
     'ontos-local-development-key';
   const preSharedKey = resolvePreSharedKey();
 
@@ -66,8 +113,8 @@ export const localSpiceDbValues = (
     // The local certificate is the source of truth; it replaces any earlier value.
     SPICEDB_CA_CERT: dotenvQuoted(certificate),
     SPICEDB_ENDPOINT:
-      overrides.grpcPort === undefined && existing.SPICEDB_ENDPOINT !== undefined
-        ? existing.SPICEDB_ENDPOINT
+      overrides.grpcPort === undefined && existing['SPICEDB_ENDPOINT'] !== undefined
+        ? existing['SPICEDB_ENDPOINT']
         : `localhost:${grpcPort}`,
     SPICEDB_GRPC_PORT: grpcPort,
     SPICEDB_HTTP_PORT: httpPort,
@@ -107,13 +154,14 @@ export const localDatabaseIdentityValues = (lines: readonly string[]) =>
       onNone: () => ({}),
       onSome: (runtimeUrl) =>
         Object.fromEntries(
-          DATABASE_IDENTITIES.filter(
-            (identity) => identity.id !== SHARED_RUNTIME_IDENTITY.id && existing[identity.urlKey] === undefined,
-          ).map((identity) => {
+          DATABASE_IDENTITIES.flatMap((identity) => {
+            if (identity.id === SHARED_RUNTIME_IDENTITY.id || existing[identity.urlKey] !== undefined) {
+              return [];
+            }
             const url = new URL(runtimeUrl);
             url.username = identity.role;
             url.password = identity.role;
-            return [identity.urlKey, url.toString()] as const;
+            return [[identity.urlKey, url.toString()] as const];
           }),
         ),
     });

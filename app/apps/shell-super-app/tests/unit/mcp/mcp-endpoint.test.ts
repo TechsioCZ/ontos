@@ -7,7 +7,8 @@ import {
   StreamableHTTPClientTransport,
 } from '@modelcontextprotocol/client';
 import { AgentProposalSubmitResponseSchema, AgentQueueResponseSchema } from '@app/shared-contracts/agent-proposals';
-import { Crypto, Effect, FiberSet, Logger, Schema } from 'effect';
+import { Effect, FiberSet, Logger, Schema } from 'effect';
+import { Digest } from 'effect/crypto';
 import { describe, expect, it } from 'effect-rstest';
 
 import { ShellCryptoLive } from '../../../api/auth/gateway-issuer.ts';
@@ -92,7 +93,7 @@ const fakeBackend = (calls: Recorded[], proposals: unknown[] = []): McpBackend =
     }),
 });
 
-const shellCrypto = Effect.service(Crypto.Crypto).pipe(Effect.provide(ShellCryptoLive));
+const shellDigest = Effect.service(Digest.Digest).pipe(Effect.provide(ShellCryptoLive));
 
 const endpoint = Effect.fn('mcpEndpointTest.endpoint')(function* endpoint(options: {
   readonly backend: McpBackend;
@@ -103,7 +104,7 @@ const endpoint = Effect.fn('mcpEndpointTest.endpoint')(function* endpoint(option
   readonly description: ReturnType<typeof connectionDescription>;
   readonly token?: string;
 }) {
-  const crypto = yield* shellCrypto;
+  const digest = yield* shellDigest;
   return serveMcp({
     authenticate: (token) => {
       if (token === (options.token ?? 'good')) {
@@ -122,8 +123,8 @@ const endpoint = Effect.fn('mcpEndpointTest.endpoint')(function* endpoint(option
                   tools: buildConnectionTools({
                     backend: options.backend,
                     catalog: fixtureCatalog(),
-                    crypto,
                     description: options.description,
+                    digest,
                     prmUrl: CONFIG.prmUrl,
                     publicOrigin: CONFIG.publicOrigin,
                   }),
@@ -227,7 +228,7 @@ describe('Protected Resource Metadata and challenges', () => {
 describe('current stateless Streamable HTTP revision', () => {
   it.effect('rechecks authentication after the lazy SDK has been loaded', () =>
     Effect.gen(function* rechecksMcpAuthentication() {
-      const crypto = yield* shellCrypto;
+      const digest = yield* shellDigest;
       let active = true;
       let authenticationCalls = 0;
       const tools = Effect.sync(() => ({
@@ -235,8 +236,8 @@ describe('current stateless Streamable HTTP revision', () => {
         tools: buildConnectionTools({
           backend: fakeBackend([]),
           catalog: fixtureCatalog(),
-          crypto,
           description: connectionDescription(),
+          digest,
           prmUrl: CONFIG.prmUrl,
           publicOrigin: CONFIG.publicOrigin,
         }),
@@ -567,12 +568,12 @@ describe('direct write preflight', () => {
     backend: McpBackend,
     name = 'ontos_execute',
   ) {
-    const crypto = yield* shellCrypto;
+    const digest = yield* shellDigest;
     const tool = buildConnectionTools({
       backend,
       catalog: fixtureCatalog(),
-      crypto,
       description: connectionDescription(),
+      digest,
       prmUrl: CONFIG.prmUrl,
       publicOrigin: CONFIG.publicOrigin,
     }).find((entry) => entry.name === name);

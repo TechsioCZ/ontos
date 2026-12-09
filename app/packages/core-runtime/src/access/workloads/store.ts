@@ -12,7 +12,9 @@ import type { AccessIntentError } from '../intent/errors.ts';
  * operator-declared ones, and `core.identity.change-system-workload-enrollment` enrolls and ends a
  * tenant's system Principal for a system workload its module declares. Every call names the
  * trusted request scope it runs in (O66), so a command that names another tenant is refused before
- * SQL sees it. The drizzle implementation is `binding-store.ts`.
+ * SQL sees it. The drizzle implementation is `binding-store.ts`. Apart from this store, an operator
+ * connects and ends a Storefront Client over the administrative connection
+ * (`storefront-client-enrollment-store.ts`).
  */
 
 export const WORKLOAD_BINDING_STATUSES = ['active', 'revoked'] as const;

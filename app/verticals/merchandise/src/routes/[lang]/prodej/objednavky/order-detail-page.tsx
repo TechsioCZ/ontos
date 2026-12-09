@@ -1,4 +1,5 @@
 import { useModernI18n } from '@modern-js/plugin-i18n/runtime';
+import type { UseModernI18nReturn } from '@modern-js/plugin-i18n/runtime';
 import type { ModulePageContext } from '@app/shared-contracts/page-data';
 import { useNavigate } from '@modern-js/plugin-tanstack/runtime';
 import type { RegisteredRouter } from '@tanstack/react-router';
@@ -41,7 +42,7 @@ const orderPageTitle = ({
   readonly detail: OrderDetailState;
   readonly editing: boolean;
   readonly pending: PendingOrderDetail;
-  readonly t: ReturnType<typeof useModernI18n>['t'];
+  readonly t: UseModernI18nReturn['t'];
 }) => {
   if (detail.status === 'ready') {
     return orderDetailTitle({ editing, number: detail.order.number, t });

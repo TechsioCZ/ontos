@@ -2,7 +2,7 @@ import path from 'node:path';
 
 import { Schema } from 'effect';
 
-import { SyntaxKind } from '@typescript/native/unstable/ast';
+import { SyntaxKind } from 'tsrs/ast';
 import { parseSync, Visitor } from 'oxc-parser';
 import type {
   ArrowFunctionExpression,
@@ -301,6 +301,11 @@ const stable = (source: Source, names: ReadonlyMap<string, number>, allowedCalls
   return valid && [...names].every(([name, count]) => (counts.get(name) ?? 0) === count);
 };
 
+const definitionCalls = (source: Source): readonly string[] =>
+  imports(source).flatMap((item) =>
+    item.module === CORE_RUNTIME && item.imported === 'defineRead' ? [item.local] : [],
+  );
+
 const native = (source: Source, exported: string, module: string, typeOnly = false): string | undefined => {
   const matches = imports(source).filter(
     (item) => item.imported === exported && item.module === module && (typeOnly || !item.typeOnly),
@@ -330,13 +335,7 @@ const original = (
     target === undefined ||
     value === undefined ||
     (value.type === 'ArrowFunctionExpression' && value.async) ||
-    !stable(source, new Map([[local, 1]]), [
-      local,
-      ...allowedCalls,
-      ...imports(source)
-        .filter((item) => item.module === CORE_RUNTIME && item.imported === 'defineRead')
-        .map((item) => item.local),
-    ]) ||
+    !stable(source, new Map([[local, 1]]), [local, ...allowedCalls, ...definitionCalls(source)]) ||
     !stable(target, new Map([[imported.imported, 1]]), [imported.imported])
   ) {
     return undefined;
@@ -455,11 +454,6 @@ const handlerBody = (source: Source, maker: ArrowFunctionExpression): boolean =>
   );
 };
 
-const definitionCalls = (source: Source): readonly string[] =>
-  imports(source)
-    .filter((item) => item.module === CORE_RUNTIME && item.imported === 'defineRead')
-    .map((item) => item.local);
-
 const identifierUses = (source: Source, name: string): number => {
   let count = 0;
   new Visitor({
@@ -571,7 +565,7 @@ const publishedExecutor = (source: Source): string | undefined => {
   if (alias?.type !== 'TSTypeAliasDeclaration') {
     return undefined;
   }
-  const local = /Parameters<typeof\s+(?<binding>\w+)>/u.exec(textOf(source, alias))?.groups?.binding;
+  const local = /Parameters<typeof\s+(?<binding>\w+)>/u.exec(textOf(source, alias))?.groups?.['binding'];
   const contract = imports(source).find((item) => item.local === local && item.typeOnly);
   // The executor's operation name comes from its imported contract, but its native
   // publisher must match the Party audience used by the scope-bound delegation.
@@ -826,13 +820,13 @@ const capturedCrypto = (source: Source, capture: Program['body'][number] | undef
     return undefined;
   }
   const [captured] = capture.declarations;
-  const crypto = native(source, 'Crypto', 'effect');
+  const crypto = native(source, 'SecureRandom', 'effect/crypto');
   const cryptoName = identifier(captured?.id);
   return captured?.init !== undefined &&
     captured.init !== null &&
     crypto !== undefined &&
     cryptoName !== undefined &&
-    exact(source, captured.init, `yield* ${crypto}.Crypto`)
+    exact(source, captured.init, `yield* ${crypto}.SecureRandom`)
     ? cryptoName
     : undefined;
 };
@@ -1024,7 +1018,7 @@ const adapterSavedAddress = (
 
 const defaultAddressSelection = (source: Source, value: ArrowFunctionExpression) => {
   const code = textOf(source, value);
-  const field = /\bdefaults\.(?<field>[a-z_]+)\s*,/u.exec(code)?.groups?.field;
+  const field = /\bdefaults\.(?<field>[a-z_]+)\s*,/u.exec(code)?.groups?.['field'];
   const tokens = tokenizeGovernedClient(code);
   const reason = tokens.findLast((token) => token.kind === SyntaxKind.StringLiteral)?.value;
   return field === undefined || reason === undefined ? undefined : { field, reason };
@@ -1155,16 +1149,16 @@ const factoryAnnotation = (selected: SelectedMaker, adapter: string): boolean =>
   const { exported, maker } = selected;
   const { returnType } = maker;
   const serviceFactory = native(exported.source, 'ReadServiceFactory', CORE_RUNTIME, true);
-  const crypto = native(exported.source, 'Crypto', 'effect');
+  const crypto = native(exported.source, 'SecureRandom', 'effect/crypto');
   if (returnType === undefined || returnType === null || serviceFactory === undefined || crypto === undefined) {
     return false;
   }
-  const match = /:\s*[\w$]+<(?<services>[\w$]+),\s*[\w$]+\.Crypto>$/u.exec(textOf(exported.source, returnType))?.groups
-    ?.services;
+  const match = /:\s*[\w$]+<(?<services>[\w$]+),\s*[\w$]+\.SecureRandom>$/u.exec(textOf(exported.source, returnType))
+    ?.groups?.['services'];
   const services = match === undefined ? undefined : typeAlias(exported.source, match);
   return (
     services !== undefined &&
-    exact(exported.source, returnType, `: ${serviceFactory}<${match}, ${crypto}.Crypto>`) &&
+    exact(exported.source, returnType, `: ${serviceFactory}<${match}, ${crypto}.SecureRandom>`) &&
     exact(exported.source, services.typeAnnotation, `ReturnType<typeof ${adapter}>`) &&
     stable(exported.source, new Map([['ReturnType', 0]]))
   );
@@ -1183,12 +1177,11 @@ const ownerRequirements = (source: Source): readonly Expression[] => {
     }
     const requirements = properties(properties(manifest)?.get('requirements'));
     const operations = requirements?.get('operations');
-    if (
-      operations?.type !== 'ArrayExpression' ||
-      operations.elements.some((element) => element === null || element.type === 'SpreadElement')
-    ) {
+    if (operations?.type !== 'ArrayExpression') {
       return [];
     }
+    // Only a literal requirement can claim a configured Read. A spread names other requirement families, and Core
+    // refuses a manifest whose operation identities repeat, so it can neither add nor hide a second claim.
     return operations.elements.flatMap((element) =>
       element === null || element.type === 'SpreadElement' ? [] : [element],
     );

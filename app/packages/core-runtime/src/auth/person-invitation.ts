@@ -11,7 +11,7 @@ const InvitationIdSchema = Schema.String.check(Schema.isUUID()).pipe(
 export const InvitePersonPayloadSchema = Schema.Struct({
   affiliation: CompanyAffiliationSchema,
   displayName: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200), Schema.isPattern(/^\S(?:.*\S)?$/u)),
-  email: Schema.String.check(Schema.isMaxLength(254), Schema.isPattern(/^[^\s@]+@[^\s@]+\.[^\s@]+$/u)),
+  email: Schema.String.check(Schema.isMaxLength(254), Schema.isPattern(/^[^\s@]+@[^\s@][^\s@.]*\.[^\s@]+$/u)),
 });
 export type InvitePersonPayload = typeof InvitePersonPayloadSchema.Type;
 

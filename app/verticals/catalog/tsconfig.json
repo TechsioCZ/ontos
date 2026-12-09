@@ -20,11 +20,15 @@
     "api",
     "vertical.manifest.ts",
     "vertical.registration.ts",
-    "vertical.runtime-declaration.ts"
+    "vertical.runtime-declaration.ts",
+    "*.config.ts"
   ],
   "references": [
     {
       "path": "../../packages/shared-contracts"
+    },
+    {
+      "path": "../../packages/catalog-customer-product-contracts"
     },
     {
       "path": "../../packages/catalog-selection-contracts"
@@ -34,6 +38,9 @@
     },
     {
       "path": "../../packages/pricing-contracts"
+    },
+    {
+      "path": "../../tsconfig.federation-shared.json"
     }
   ]
 }

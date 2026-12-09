@@ -22,7 +22,7 @@ import type {
   ExternalIdentityClientPort,
   ResolveExternalSubjectRequest,
 } from '@app/shared-contracts/server/external-identity-client';
-import { Clock, ConfigProvider, Crypto, Effect, Layer, PlatformError, Redacted, Result, Schema } from 'effect';
+import { Clock, ConfigProvider, Effect, Layer, Redacted, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { TestClock } from 'effect/testing';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
@@ -58,6 +58,7 @@ const input: CustomerAuthorityInput = {
   legalEntityId,
   permission: 'retail.profile.read',
   providerSubjectId: 'provider-owned-subject',
+  sessionCredential: Redacted.make('commerce-portal.session_token=native-session-token'),
   sessionRef: `better-auth-session:${COMMERCE_AUTHENTICATION_NAMESPACE_ID}:native-session`,
   tenantId,
 };
@@ -96,9 +97,7 @@ interface CustomerAuthorityFixtureState {
   revision: string;
 }
 
-const harness = Effect.fnUntraced(function* authorityHarness(
-  cryptoLayer: Layer.Layer<Crypto.Crypto> = commercePortalAuthPlatformCryptoLive,
-) {
+const harness = Effect.fnUntraced(function* authorityHarness() {
   const snapshot = yield* makeApplicationCompositionSnapshotFixture(
     ['commerce-customer-context'],
     ultramodernApiMarker.buildMarker,
@@ -292,7 +291,7 @@ const harness = Effect.fnUntraced(function* authorityHarness(
       }),
   };
   const dependencies = Layer.mergeAll(
-    cryptoLayer,
+    commercePortalAuthPlatformCryptoLive,
     CommerceAuthenticationNamespaceRegistryLive,
     makeGatewayPrincipalVerifierLayer(ConfigProvider.fromUnknown(environment)),
     Layer.succeed(GatewayAssertionRedemptionService, {
@@ -350,7 +349,14 @@ it.effect('redeems a real customer assertion and runs the original registered re
         principalId,
         profileId,
       });
-      expect(h.gatewayRequests).toEqual([{ ...h.requests[0], audience: 'commerce-customer-context', legalEntityId }]);
+      expect(h.gatewayRequests).toEqual([
+        {
+          ...h.requests[0],
+          audience: 'commerce-customer-context',
+          legalEntityId,
+          sessionCredential: input.sessionCredential,
+        },
+      ]);
       expect(h.observedReads).toEqual([[input.providerSubjectId, principalId, authBindingId]]);
       expect(h.redeemed).toHaveLength(1);
       expect(h.runtime.snapshot().evidenceWrites).toBeGreaterThan(0);
@@ -448,25 +454,3 @@ for (const [reason, change] of Object.entries(negatives)) {
     }).pipe(Effect.provide(TestClock.layer())),
   );
 }
-
-it.effect('fails before identity transport when a correlation UUID cannot be generated', () =>
-  Effect.gen(function* unavailableCorrelation() {
-    const crypto = yield* Crypto.Crypto;
-    const h = yield* harness(
-      Layer.succeed(Crypto.Crypto, {
-        ...crypto,
-        randomUUIDv4: () =>
-          Effect.fail(PlatformError.systemError({ _tag: 'Unknown', method: 'randomUUIDv4', module: 'Crypto' })),
-      }),
-    );
-    const failed = yield* CommerceCustomerAuthority.pipe(
-      Effect.flatMap((authority) => authority.admit(input)),
-      Effect.result,
-      Effect.provide(h.layer),
-    );
-    expect(Result.isFailure(failed) && Schema.is(CustomerAuthorityUnavailable)(failed.failure)).toBe(true);
-    expect(h.requests).toEqual([]);
-    expect(h.observedReads).toEqual([]);
-    expect(h.redeemed).toEqual([]);
-  }).pipe(Effect.provide(commercePortalAuthPlatformCryptoLive)),
-);

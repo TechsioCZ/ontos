@@ -1,5 +1,5 @@
 import { Effect, Exit, FileSystem, Match, Schema } from 'effect';
-import { expect, it } from 'effect-rstest';
+import { assert, expect, it } from 'effect-rstest';
 import { FetchHttpClient } from 'effect/http';
 
 import {
@@ -365,9 +365,11 @@ it.effect('rejects media tampering even with a recalculated plan fingerprint', (
       media: [{ full: media, reference: 'media:source', thumbnail: media }],
     });
     yield* validateCopyPlan(valid, valid.fingerprint);
+    const [copied] = valid.snapshot.media;
+    assert(copied !== undefined);
     const damaged = copyPlanFromSnapshot({
       ...valid.snapshot,
-      media: [{ ...valid.snapshot.media[0], full: { ...media, contentBase64: 'ZGVm' } }],
+      media: [{ ...copied, full: { ...media, contentBase64: 'ZGVm' } }],
     });
     expect(Exit.isFailure(yield* Effect.exit(validateCopyPlan(damaged, damaged.fingerprint)))).toBe(true);
   }).pipe(Effect.provide(FetchHttpClient.layer)),

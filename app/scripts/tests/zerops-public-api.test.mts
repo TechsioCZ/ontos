@@ -435,7 +435,7 @@ it.effect('stages, deploys and deletes an application version without sending th
     // Only the package and its length: Zerops identifies the gzip tar from its bytes, the signed URL authorizes it.
     expect(uploads.map(({ body }) => body)).toEqual([new Uint8Array([1, 2, 3])]);
     expect(
-      uploads.map(({ headers }) => [headers['content-length'], headers['content-type'], headers.authorization]),
+      uploads.map(({ headers }) => [headers['content-length'], headers['content-type'], headers['authorization']]),
     ).toEqual([['3', undefined, undefined]]);
     expect(requests).toEqual([
       'POST api.app-prg1.zerops.io/api/rest/public/service-stack/host-service/app-version',

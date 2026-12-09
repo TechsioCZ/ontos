@@ -13,7 +13,7 @@ import {
 import type { ReadRuntimeService, TrustedPrincipalContext } from '@app/core-runtime';
 import { OwnerActionApprovalApi } from '@app/core-runtime/access/approvals/owner-api';
 import { makeReadTestHarness } from '@app/core-runtime/testing/reads';
-import { DateTime, Effect, Schema } from 'effect';
+import { Struct, DateTime, Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { catalogAuthorityBundles, catalogPublicOperationContracts } from '../../shared/api.ts';
@@ -92,6 +92,7 @@ import { externalTargetResolutionRead } from '../../src/api/external-target-reso
 import { selectionEvidenceRead } from '../../src/api/selection-evidence.read.ts';
 import { assortmentSelectionAssessmentV1Read } from '../../src/api/assortment-selection-assessment-v1.read.ts';
 import { assortmentSetCompositionV1Read } from '../../src/api/assortment-set-composition-v1.read.ts';
+import { assortmentProductClassificationBatchV1Read } from '../../src/api/assortment-product-classification-batch-v1.read.ts';
 import { assortmentProductClassificationV1Read } from '../../src/api/assortment-product-classification-v1.read.ts';
 import { createProductRecoveryRead } from '../../src/api/create-product-recovery.read.ts';
 import { effectiveAttributeValuesCurrentRead } from '../../src/api/effective-attribute-values-current.read.ts';
@@ -141,6 +142,8 @@ import { setCompositionHistoryRead } from '../../src/api/set-composition-history
 
 import { catalogSourceProductPageRead } from '../../src/api/catalog-source-product-page.read.ts';
 import { productPageRead } from '../../src/api/product-page.read.ts';
+import { customerProductDetailRead } from '../../src/api/customer-product-detail.read.ts';
+import { customerProductPageRead } from '../../src/api/customer-product-page.read.ts';
 import { catalogSourceProductsRead } from '../../src/api/catalog-source-products.read.ts';
 
 import { bindInitialVariantSourceRecoveryRead } from '../../src/api/bind-initial-variant-source-recovery.read.ts';
@@ -148,6 +151,8 @@ import { bindInitialVariantSourceRecoveryRead } from '../../src/api/bind-initial
 const reads = [
   bindInitialVariantSourceRecoveryRead,
   catalogSourceProductPageRead,
+  customerProductDetailRead,
+  customerProductPageRead,
   catalogSourceProductsRead,
   productPageRead,
   activateLocalOverrideRecoveryRead,
@@ -224,6 +229,7 @@ const reads = [
   selectionEvidenceRead,
   assortmentSelectionAssessmentV1Read,
   assortmentSetCompositionV1Read,
+  assortmentProductClassificationBatchV1Read,
   assortmentProductClassificationV1Read,
   createProductRecoveryRead,
   effectiveAttributeValuesCurrentRead,
@@ -670,13 +676,9 @@ it.layer(NodeCrypto.layer)('Catalog registered resource target agreement', (suit
           ownerRegistration: catalogRegistration,
           scope: targetScope,
         });
-        const principal = Schema.decodeSync(TrustedPrincipalContextSchema)({
-          authBindingId: targetScope.authBindingId,
-          authContextRef: targetScope.authContextRef,
-          authMethod: targetScope.authMethod,
-          principalId: targetScope.principalId,
-          tenantId: targetScope.tenantId,
-        });
+        const principal = Schema.decodeSync(TrustedPrincipalContextSchema)(
+          Struct.pick(targetScope, ['authBindingId', 'authContextRef', 'authMethod', 'principalId', 'tenantId']),
+        );
         const failure = yield* read.run(harness.runtime, principal, resourceTargetInputs()).pipe(Effect.flip);
         expect(Schema.is(OperationContextDenied)(failure)).toBe(true);
         expect(harness.snapshot().ownerQueries).toEqual([]);

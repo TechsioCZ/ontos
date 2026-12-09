@@ -5,6 +5,7 @@ import { browserAtomRuntime, browserRuntime } from '../../../../runtime/browser-
 import { DetailList, SectionCard, SidePanel, formatDate, requiredLabelFor, surfaceTileClassName } from '@app/admin-ui';
 import { Field, FormBuilder, FormReact, FormRoot, TextAreaField, TextField } from '@app/core-runtime/ui/form';
 import { useModernI18n } from '@modern-js/plugin-i18n/runtime';
+import type { UseModernI18nReturn } from '@modern-js/plugin-i18n/runtime';
 import { Badge } from '@techsio/ui-kit/atoms/badge';
 import { Button } from '@techsio/ui-kit/atoms/button';
 import { Meter } from '@techsio/ui-kit/atoms/meter';
@@ -346,7 +347,7 @@ interface SubmitOrderReceiptInput {
   readonly run: RunCommand;
   readonly serials: Readonly<Record<string, string>>;
   readonly setError: (value: string | undefined) => void;
-  readonly t: ReturnType<typeof useModernI18n>['t'];
+  readonly t: UseModernI18nReturn['t'];
   readonly toast: ReturnType<typeof useToast>;
 }
 const submitOrderReceipt = Effect.fn('FacilityOperations.Purchasing.submitOrderReceipt')(function* receiveOrder(
@@ -546,7 +547,7 @@ interface SubmitOrderInvoiceLinkInput {
   readonly order: PurchaseOrder;
   readonly run: RunCommand;
   readonly setError: (value: string | undefined) => void;
-  readonly t: ReturnType<typeof useModernI18n>['t'];
+  readonly t: UseModernI18nReturn['t'];
   readonly toast: ReturnType<typeof useToast>;
 }
 
@@ -641,7 +642,7 @@ interface SubmitOrderTransitionInput {
   readonly setAction: (value: OrderAction | undefined) => void;
   readonly setBusy: (value: boolean) => void;
   readonly setError: (value: string | undefined) => void;
-  readonly t: ReturnType<typeof useModernI18n>['t'];
+  readonly t: UseModernI18nReturn['t'];
   readonly toast: ReturnType<typeof useToast>;
 }
 const submitOrderTransition = Effect.fn('FacilityOperations.Purchasing.submitOrderTransition')(

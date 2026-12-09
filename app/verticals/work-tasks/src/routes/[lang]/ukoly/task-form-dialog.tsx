@@ -36,14 +36,14 @@ import { assignmentOptions, selectedPrincipal } from './assignment-options.ts';
 import { CalendarDate } from '@internationalized/date';
 import { Button } from '@techsio/ui-kit/atoms/button';
 import { StatusText } from '@techsio/ui-kit/atoms/status-text';
-import { DateTime, Effect, Match, Option, Schema, Struct } from 'effect';
+import { Effect, Match, Option, Schema, Struct } from 'effect';
 import { constVoid } from 'effect/Function';
 import { AsyncResult, Atom } from 'effect/reactivity';
 import { useEffect, useRef, useState } from 'react';
 import type { FocusEvent, ReactNode } from 'react';
 import { ContextRefSchema, OpportunityIdSchema, PartyIdSchema } from '../../../../shared/apis/records.ts';
 import { TaskContextPickers } from './task-context-pickers.tsx';
-import { ChangeHistory } from './change-history.tsx';
+import { ChangeHistory, formatTimestamp } from './change-history.tsx';
 import type {
   AssignmentPrincipal,
   ContextRef,
@@ -378,7 +378,6 @@ type ResolvedTaskFormProps = Omit<TaskFormDialogProps, 'contextLabels' | 'projec
   Required<Pick<TaskFormDialogProps, 'contextLabels' | 'projects' | 'readOnly'>>;
 
 const hoursFormatter = new Intl.NumberFormat('cs-CZ');
-const commentDateFormatter = new Intl.DateTimeFormat('cs-CZ', { dateStyle: 'medium', timeStyle: 'short' });
 const contextFallback = (type: string) =>
   Match.value(type).pipe(
     Match.when('legal.agreements.contract', () => 'smlouva'),
@@ -837,7 +836,7 @@ const TaskComments = ({
             {entry.authorDisplayName ??
               principalNames.get(principalKey(entry.authorPrincipalRef)) ??
               t(`${key}.teamMember`)}{' '}
-            · {commentDateFormatter.format(DateTime.toDateUtc(entry.createdAt))}
+            · {formatTimestamp(entry.createdAt)}
           </p>
           <p className="whitespace-pre-wrap">{entry.text}</p>
         </div>

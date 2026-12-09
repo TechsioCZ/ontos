@@ -1,12 +1,14 @@
 {
-  "extends": "../tsconfig.node-tooling.json",
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "checkJs": true
+  },
   "include": [
     "**/*.ts",
     "**/*.mts",
-    "zerops/prove-storefront-artifact.test.mjs"
+    "**/*.mjs"
   ],
   "exclude": [
-    "scaffolding",
     "demo/email-dispatcher",
     "integration/tests/*.old-release.mts"
   ]

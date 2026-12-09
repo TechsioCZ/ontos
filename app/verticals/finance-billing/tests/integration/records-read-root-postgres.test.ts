@@ -18,7 +18,8 @@ import { NodeCrypto, NodeHttpServer, NodeServices } from '@effect/platform-node'
 import { PgClient } from '@effect/sql-pg';
 import { resolveEffectBffModuleHandler } from '@modern-js/bff-effect/effect';
 import { defineEffectBff, dispatchEffectBffRequest } from '@modern-js/bff-effect/effect-edge';
-import { ConfigProvider, Context, Crypto, DateTime, Effect, Layer, Predicate, Redacted, Schema } from 'effect';
+import { ConfigProvider, Context, DateTime, Effect, Layer, Predicate, Redacted, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { HttpServer, HttpServerResponse } from 'effect/http';
 import { Reactivity } from 'effect/reactivity';
 import { assert, expect, it } from 'effect-rstest';
@@ -66,7 +67,7 @@ const makeAssertionIssuer = Effect.fn('FinanceRecordsReadRoot.makeIssuer')(funct
   const jwks = yield* Schema.encodeEffect(Schema.fromJsonString(PublicKeysSchema))({
     keys: [{ ...publicKey, alg: 'EdDSA', kid: keyId, use: 'sig' }],
   });
-  const crypto = yield* Crypto.Crypto;
+  const crypto = yield* SecureRandom.SecureRandom;
   const issue = Effect.fn('FinanceRecordsReadRoot.issueAssertion')(function* issueAssertion(
     principal: typeof TrustedPrincipalContextSchema.Type,
     sampledAt: DateTime.Utc,
@@ -81,7 +82,7 @@ const makeAssertionIssuer = Effect.fn('FinanceRecordsReadRoot.makeIssuer')(funct
       exp: now + GATEWAY_ASSERTION_TTL_SECONDS,
       iat: now,
       iss: issuer,
-      jti: yield* crypto.randomUUIDv4(),
+      jti: yield* crypto.uuidV4(),
       principal,
       sub: principal.principalId,
       targetBuildMarker: ultramodernApiMarker.buildMarker,
@@ -228,7 +229,7 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer), { excludeTestServ
             legalEntityId: fixture.legalEntityId,
           });
           const token = yield* assertionIssuer.issue(principal, yield* DateTime.now);
-          const correlationId = yield* (yield* Crypto.Crypto).randomUUIDv4();
+          const correlationId = yield* SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
           const { body, dispatchErrors, status } = yield* postRecordsRead(handler.handler, token, correlationId);
           expect(dispatchErrors, body).toEqual([]);
           expect(status, body).toBe(200);

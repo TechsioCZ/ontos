@@ -1,12 +1,12 @@
 // @rstest-environment node
 import { AgentProposalSubmitResponseSchema } from '@app/shared-contracts/agent-proposals';
-import { NodeCrypto } from '@effect/platform-node';
 import {
   CLIENT_CAPABILITIES_META_KEY,
   CLIENT_INFO_META_KEY,
   PROTOCOL_VERSION_META_KEY,
 } from '@modelcontextprotocol/client';
-import { Crypto, Effect, Layer, Option, Schema } from 'effect';
+import { Effect, Layer, Option, Schema } from 'effect';
+import { Digest } from 'effect/crypto';
 import { HttpRouter } from 'effect/http';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -41,7 +41,7 @@ interface Submission {
 const acquireServer = (submissions: Submission[], correlations: string[]) =>
   Effect.acquireRelease(
     Effect.gen(function* makeCallerIntentServer() {
-      const crypto = yield* Effect.service(Crypto.Crypto).pipe(Effect.provide(ShellCryptoLive));
+      const digest = yield* Effect.service(Digest.Digest).pipe(Effect.provide(ShellCryptoLive));
       const backend: McpBackend = {
         callModule: () => Effect.die('Approval tools must not invoke module mutations'),
         listProposals: Effect.die('This test does not list proposals'),
@@ -64,8 +64,8 @@ const acquireServer = (submissions: Submission[], correlations: string[]) =>
         tools: buildConnectionTools({
           backend,
           catalog: fixtureCatalog(),
-          crypto,
           description: DESCRIPTION,
+          digest,
           prmUrl: CONFIG.prmUrl,
           publicOrigin: CONFIG.publicOrigin,
         }),
@@ -91,7 +91,7 @@ const acquireServer = (submissions: Submission[], correlations: string[]) =>
           }
           return respond(request);
         }),
-      ).pipe(Layer.provide(mcpRequestIdentityMiddleware.layer.pipe(Layer.provide(NodeCrypto.layer))));
+      ).pipe(Layer.provide(mcpRequestIdentityMiddleware.layer.pipe(Layer.provide(ShellCryptoLive))));
       return HttpRouter.toWebHandler(routes, { disableLogger: true });
     }),
     (server) => Effect.promise(() => server.dispose()),

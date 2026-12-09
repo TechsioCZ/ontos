@@ -212,13 +212,12 @@ export const createOccupancy = (
 ): Effect.Effect<OccupancyOutcome> =>
   newUuid.pipe(
     Effect.map((resourceId) => (kind === 'lease' ? leaseDraftRecord : stayDraftRecord)(draft, references, resourceId)),
-    Effect.matchEffect({
-      onFailure: (failure) => failure.pipe(failureFeedback, failedWith, Effect.succeed),
-      onSuccess: Option.match({
+    Effect.flatMap(
+      Option.match({
         onNone: () => Effect.succeed(failedWith('validation')),
         onSome: (record) => sendOccupancyCommand({ _tag: 'CreateDraft', record }, expectedRevision, always),
       }),
-    }),
+    ),
   );
 
 /**

@@ -4,7 +4,7 @@
 import { ConsentAuthorityUnavailableProblemSchema } from '@app/consent-authority-contracts/api';
 import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import type { ActionHandlerContext, ActionPostAttemptHook } from '@app/core-runtime';
-import { Crypto, Effect, Match, Schema } from 'effect';
+import { Effect, Match, Schema } from 'effect';
 import { Hex } from 'effect/encoding';
 
 import { writeDemoNewsletterChoice } from '../../api/portal-auth/consent/choice-persistence.ts';
@@ -28,6 +28,7 @@ import { CommercePortalAuthAudit } from '../portal-auth/audit/audit.ts';
 import type { CommercePortalAuthAuditRecorder } from '../portal-auth/audit/audit.ts';
 import { recordAppliedOutcome, recordOwnPortalRow, refusalOutcomeOf } from '../portal-auth/audit/own-portal-outcome.ts';
 import type { OwnPortalAuditSubject } from '../portal-auth/audit/own-portal-outcome.ts';
+import { CommerceAuthSha256 } from '../portal-auth/sha256.ts';
 
 const domainEvents = {} as const;
 /**
@@ -89,9 +90,9 @@ const changeOwnConsent = Effect.fn('UpdateOwnCustomerConsentAction.change')(func
   // Archived/merged/aliased Parties require real owner reconciliation, not a guessed successor.
   yield* readDirectCustomerParty(scope).pipe(Effect.mapError(consentUnavailable));
   const input = attempt.payload.update;
-  const crypto = yield* Crypto.Crypto;
-  const correlationDigest = yield* crypto
-    .digest('SHA-256', new TextEncoder().encode(input.requestId))
+  const sha256 = yield* CommerceAuthSha256;
+  const correlationDigest = yield* sha256
+    .hash(input.requestId)
     .pipe(Effect.map(Hex.encode), Effect.mapError(consentUnavailable));
   // The session was proven live by the owner overlay inside this Action's transaction; the change below runs right after
   // that commit, in the same request. A sign-out landing in between lets this one in-flight change complete, exactly

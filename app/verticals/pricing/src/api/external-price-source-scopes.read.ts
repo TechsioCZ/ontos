@@ -23,8 +23,19 @@ const unavailable = (cause: unknown) =>
   );
 
 /** Pricing stores a quantity with nine decimals; the scope names it as the Price key does (`1`, `0.5`). */
-const canonicalQuantity = (quantity: string) =>
-  quantity.includes('.') ? quantity.replace(/0+$/u, '').replace(/\.$/u, '') : quantity;
+const canonicalQuantity = (quantity: string) => {
+  if (!quantity.includes('.')) {
+    return quantity;
+  }
+  let end = quantity.length;
+  while (quantity[end - 1] === '0') {
+    end -= 1;
+  }
+  if (quantity[end - 1] === '.') {
+    end -= 1;
+  }
+  return quantity.slice(0, end);
+};
 
 const scopeKey = Schema.encodeEffect(Schema.fromJsonString(Schema.Array(Schema.String)));
 

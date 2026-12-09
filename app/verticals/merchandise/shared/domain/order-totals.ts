@@ -41,7 +41,7 @@ export const nextOrderNumber = (existing: readonly Pick<Order, 'number'>[]): str
 export const fullOrderTotals = (order: {
   readonly lines: readonly OrderLineAmounts[];
   readonly pricesIncludeVat?: boolean | undefined;
-  readonly shipping?: Order['shipping'] | undefined;
+  readonly shipping?: Order['shipping'];
 }): Pick<Order, 'totalMinor' | 'totalVatMinor'> => {
   const shippingGross = order.shipping?.priceMinor ?? 0;
   const shippingVat = order.shipping === undefined ? 0 : vatInGrossMinor(shippingGross, order.shipping.vatRate);

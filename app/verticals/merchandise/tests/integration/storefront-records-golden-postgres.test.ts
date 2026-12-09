@@ -152,8 +152,6 @@ const encodeResponse = Schema.encodeSync(RecordsResponseSchema);
 /** The encoded response without the per-run identities (the actor and the catalog revision of a fresh company). */
 const comparable = (response: typeof RecordsResponseSchema.Type) => {
   const { actorPrincipalRef: _actor, revision: _revision, ...rest } = encodeResponse(response);
-  void _actor;
-  void _revision;
   return rest;
 };
 

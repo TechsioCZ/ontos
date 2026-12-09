@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 
-import { Result, Schema } from 'effect';
+import { Exit, Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import {
@@ -396,9 +396,38 @@ describe('#1395 original recipient binding', () => {
  * `originalRecipients` payload; the domain binding schema decodes the very same file (`recipient-binding-contract`
  * test in `@app/communications`). A field added, renamed or loosened on one side breaks one of the two tests.
  */
+
 const sharedFixture: unknown = JSON.parse(
   readFileSync(new URL('../fixtures/original-recipients.fixture.json', import.meta.url), 'utf-8'),
 );
+
+describe('Privacy references on an original recipient (#1752)', () => {
+  const decodeRecipient = Schema.decodeUnknownExit(OriginalRecipientBindingSchema, { onExcessProperty: 'error' });
+  const [binding] = Schema.decodeUnknownSync(Schema.NonEmptyArray(Schema.toEncoded(OriginalRecipientBindingSchema)))(
+    sharedFixture,
+  );
+  const intendedUse = { ref: 'fictional-use', version: 'fictional-r1' };
+  const subject = { bindingRef: '30000000-0000-4000-8000-0000000000b1', kind: 'PRIVACY_BINDING' };
+  const withPrivacy = <Privacy>(privacy: Privacy) => decodeRecipient({ ...binding, privacy });
+
+  it('carries the intended use and the subject locator as two different references', () => {
+    expect(Exit.isSuccess(withPrivacy({ intendedUse, subject }))).toBe(true);
+  });
+
+  it('never takes one reference for the other, and holds no part of the stable setting', () => {
+    for (const refused of [
+      { intendedUse: subject.bindingRef, subject },
+      { intendedUse, subject: intendedUse },
+      { intendedUse, subject: { ...subject, bindingRef: intendedUse.ref } },
+      { intendedUse: subject, subject: intendedUse },
+      { intendedUse: { ...intendedUse, controllerRef: 'fictional-controller' }, subject },
+      { intendedUse },
+      { subject },
+    ]) {
+      expect(Exit.isFailure(withPrivacy(refused))).toBe(true);
+    }
+  });
+});
 
 describe('Original Recipient binding contract mirror', () => {
   const decodeBindings = Schema.decodeUnknownSync(Schema.NonEmptyArray(OriginalRecipientBindingSchema), {
@@ -412,8 +441,10 @@ describe('Original Recipient binding contract mirror', () => {
   });
 
   it('keeps the field set the domain binding schema is pinned to', () => {
+    // `privacy` is the one field the domain binding does not mirror: intake strips it and the scope declaration reads it
     expect(Object.keys(OriginalRecipientBindingSchema.fields).toSorted()).toEqual([
       'originalContact',
+      'privacy',
       'recipientRef',
       'role',
       'scope',

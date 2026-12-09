@@ -68,6 +68,10 @@ export type ApiKeyIssueResult = ApiKeyLifecycleResult & Readonly<Record<'secret'
 type ManagedKeyScope = Schema.Schema.Type<typeof bindManagedApiKeyAction.descriptor.payloadSchema>['scope'] | undefined;
 
 type RequestIdentity = Readonly<Record<'correlationId' | 'idempotencyKey', string>>;
+interface ReplacedBinding {
+  readonly authBindingId: string;
+  readonly reason: string;
+}
 
 const lifecycleFailure = (cause: unknown = 'identity lifecycle reconciliation remained pending') =>
   new IdentityLifecycleOperationError({
@@ -192,12 +196,14 @@ export const makeIdentityLifecycleService = (
       readonly managedPrincipalId?: string;
       readonly managedScope?: ManagedKeyScope;
       readonly principal: TrustedPrincipalContext;
+      readonly replaces?: ReplacedBinding;
     },
   ): Effect.Effect<ApiKeyIssueResult, IdentityLifecycleError> => {
+    const replaces = input.replaces === undefined ? {} : { replaces: input.replaces };
     const bindingEffect =
       input.managedPrincipalId === undefined
         ? actionRuntime.runAction({
-            payload: { providerSubjectId: input.issued.providerKeyId },
+            payload: { providerSubjectId: input.issued.providerKeyId, ...replaces },
             principal: input.principal,
             registration: bindSelfApiKeyAction,
             transport: transport(input),
@@ -207,6 +213,7 @@ export const makeIdentityLifecycleService = (
               principalId: input.managedPrincipalId,
               providerSubjectId: input.issued.providerKeyId,
               scope: input.managedScope,
+              ...replaces,
             },
             principal: input.principal,
             registration: bindManagedApiKeyAction,
@@ -241,6 +248,7 @@ export const makeIdentityLifecycleService = (
     readonly managedScope?: ManagedKeyScope;
     readonly name?: string;
     readonly principal: TrustedPrincipalContext;
+    readonly replaces?: ReplacedBinding;
     readonly requestHeaders: Headers;
   };
   /** A tenant-managed key of an integration Principal, registered from a value the integration already holds. */
@@ -260,8 +268,13 @@ export const makeIdentityLifecycleService = (
       input.name,
       {},
     );
+  /** The binding of one managed key; it names the key it replaces only when it rotates one. */
+  const managedBindingPayload = (input: RegisterInput, providerSubjectId: string) => {
+    const binding = { principalId: input.managedPrincipalId, providerSubjectId, scope: input.managedScope };
+    return input.replaces === undefined ? binding : { ...binding, replaces: input.replaces };
+  };
   const managedBinding = (input: RegisterInput, providerSubjectId: string) => ({
-    payload: { principalId: input.managedPrincipalId, providerSubjectId, scope: input.managedScope },
+    payload: managedBindingPayload(input, providerSubjectId),
     principal: input.principal,
     registration: bindManagedApiKeyAction,
     transport: transport(input),
@@ -369,10 +382,9 @@ export const makeIdentityLifecycleService = (
             input.managedPrincipalId !== undefined,
             'managedPrincipalId',
             input.managedPrincipalId,
-            {
-              managedScope: input.managedScope,
-              principal: input.principal,
-            },
+            input.replaces === undefined
+              ? { managedScope: input.managedScope, principal: input.principal }
+              : { managedScope: input.managedScope, principal: input.principal, replaces: input.replaces },
           ),
         ),
       ),
@@ -478,123 +490,47 @@ export const makeIdentityLifecycleService = (
         }),
       );
   };
-  /** Replaces the old key: the replacement is bound first, then the old binding is revoked (or the replacement rolled back). */
+  /**
+   * The replacement binding and the closure of the old one are one Core Action, so the replaced secret stops
+   * authenticating in the transaction that installs the new one. Only the provider key of the old binding is left
+   * to disable afterwards, which is reported as cleanup debt, never as a window in which the old secret works.
+   */
   const rotateWith = <Replacement extends ApiKeyLifecycleResult>(
     input: RotateInput<IssueInput>,
-    replacing: Effect.Effect<Replacement, IdentityLifecycleError>,
+    replacing: (replaces: ReplacedBinding) => Effect.Effect<Replacement, IdentityLifecycleError>,
   ) =>
-    replacing.pipe(
-      Effect.flatMap((replacement) =>
-        setStatus(
-          withOptionalProperty(
-            {
-              authBindingId: input.oldAuthBindingId,
-              correlationId: input.correlationId,
-              expectedStatus: 'active' as const,
-              idempotencyKey: `${input.idempotencyKey}:old`,
-            },
-            input.oldManagedPrincipalId !== undefined,
-            'managedPrincipalId',
-            input.oldManagedPrincipalId,
-            {
-              managedScope: input.managedScope,
-              newStatus: 'revoked' as const,
-              principal: input.principal,
-              reason: input.reason,
-            },
-          ),
-        ).pipe(
-          Effect.matchEffect({
-            onFailure: (oldError) =>
-              resolver
-                .loadApiKeyBindingForAdministration({
-                  authBindingId: input.oldAuthBindingId,
-                  principalId: input.oldManagedPrincipalId ?? input.principal.principalId,
-                  tenantId: input.principal.tenantId,
-                })
-                .pipe(
-                  Effect.matchEffect({
-                    onFailure: (oldLookupError) =>
-                      Effect.annotateLogs(Effect.logWarning('Old API key binding reconciliation is pending'), {
-                        failureTag: oldLookupError._tag,
-                      }).pipe(Effect.as({ ...replacement, cleanupPending: true })),
-                    onSuccess: (oldBinding) =>
-                      oldBinding.status === 'revoked'
-                        ? Effect.succeed({
-                            ...replacement,
-                            cleanupPending: true,
-                          })
-                        : Effect.matchEffect(
-                            setStatus(
-                              withOptionalProperty(
-                                {
-                                  authBindingId: replacement.authBindingId,
-                                  correlationId: input.correlationId,
-                                  expectedStatus: 'active' as const,
-                                  idempotencyKey: `${input.idempotencyKey}:replacement-rollback`,
-                                },
-                                input.managedPrincipalId !== undefined,
-                                'managedPrincipalId',
-                                input.managedPrincipalId,
-                                {
-                                  managedScope: input.managedScope,
-                                  newStatus: 'revoked' as const,
-                                  principal: input.principal,
-                                  reason: 'Replacement rollback after old binding closure failed',
-                                },
-                              ),
-                            ),
-                            {
-                              onFailure: (rollbackError) =>
-                                Effect.annotateLogs(Effect.logWarning('Replacement API key rollback requires proof'), {
-                                  failureTag: rollbackError._tag,
-                                }).pipe(
-                                  Effect.andThen(
-                                    resolver
-                                      .loadApiKeyBindingForAdministration({
-                                        authBindingId: replacement.authBindingId,
-                                        principalId: input.managedPrincipalId ?? input.principal.principalId,
-                                        tenantId: input.principal.tenantId,
-                                      })
-                                      .pipe(
-                                        Effect.matchEffect({
-                                          onFailure: (replacementLookupError) =>
-                                            Effect.annotateLogs(
-                                              Effect.logWarning('Replacement API key reconciliation is pending'),
-                                              {
-                                                failureTag: replacementLookupError._tag,
-                                              },
-                                            ).pipe(
-                                              Effect.as({
-                                                ...replacement,
-                                                cleanupPending: true,
-                                              }),
-                                            ),
-                                          onSuccess: (replacementBinding) =>
-                                            replacementBinding.status === 'active'
-                                              ? Effect.succeed({
-                                                  ...replacement,
-                                                  cleanupPending: true,
-                                                })
-                                              : Effect.fail(oldError),
-                                        }),
-                                      ),
-                                  ),
-                                ),
-                              onSuccess: () => Effect.fail(oldError),
-                            },
-                          ),
-                  }),
+    resolver
+      .loadApiKeyBindingForAdministration({
+        authBindingId: input.oldAuthBindingId,
+        principalId: input.managedPrincipalId ?? input.principal.principalId,
+        tenantId: input.principal.tenantId,
+      })
+      .pipe(
+        Effect.flatMap(({ providerSubjectId: oldKeyId, status }) =>
+          // The replacement is bound against an active binding only: a revoked or disabled one would fail the bind
+          // after a provider key was already issued or registered, so it is refused before any key exists.
+          status === 'active'
+            ? replacing({ authBindingId: input.oldAuthBindingId, reason: input.reason }).pipe(
+                Effect.flatMap((replacement) =>
+                  keys.setEnabled(oldKeyId, false).pipe(
+                    Effect.matchEffect({
+                      onFailure: (providerError) =>
+                        Effect.annotateLogs(Effect.logWarning('Old API key disable requires reconciliation'), {
+                          failureTag: providerError._tag,
+                        }).pipe(Effect.as({ ...replacement, cleanupPending: true })),
+                      onSuccess: () => Effect.succeed(replacement),
+                    }),
+                  ),
                 ),
-            onSuccess: (old) =>
-              Effect.succeed({
-                ...replacement,
-                cleanupPending: old.cleanupPending,
-              }),
-          }),
+              )
+            : Effect.fail(
+                new IdentityLifecycleConflictError({
+                  code: 'identity_lifecycle_conflict',
+                  reason: 'The API key binding is no longer active and cannot be rotated',
+                }),
+              ),
         ),
-      ),
-    );
+      );
   return Object.freeze({
     changePrincipalStatus: (
       input: RequestIdentity & {
@@ -664,16 +600,16 @@ export const makeIdentityLifecycleService = (
         savedReply: 'answer',
         transport: transport(input),
       }),
-    rotate: (input: RotateInput<IssueInput>) => rotateWith(input, issue(input)),
+    rotate: (input: RotateInput<IssueInput>) => rotateWith(input, (replaces) => issue({ ...input, replaces })),
     /** A rotation to a value the integration already holds; the replacement never carries the value. */
-    rotateRegistering: (input: RotateInput<RegisterInput>) => rotateWith(input, register(input)),
+    rotateRegistering: (input: RotateInput<RegisterInput>) =>
+      rotateWith(input, (replaces) => register({ ...input, replaces })),
     setStatus,
   });
 };
 
-type RotateInput<Input> = Input & {
+type RotateInput<Input> = Omit<Input, 'replaces'> & {
   readonly oldAuthBindingId: string;
-  readonly oldManagedPrincipalId?: string;
   readonly reason: string;
 };
 

@@ -547,10 +547,7 @@ const repriceTiers = (
 const withoutGross = <Priced extends { readonly grossPriceMinor?: number }>({
   grossPriceMinor: _replaced,
   ...rest
-}: Priced): Omit<Priced, 'grossPriceMinor'> => {
-  void _replaced;
-  return rest;
-};
+}: Priced): Omit<Priced, 'grossPriceMinor'> => rest;
 
 /**
  * The priced value with a newly entered net price's gross stored: net plus VAT at the classification's rate now.
@@ -725,7 +722,6 @@ const carriedVariantTiers = (
 const withStoredVariantSource = (variant: ProductVariant, previous: ProductVariant | undefined): ProductVariant => {
   // Server-owned: the Catalog variant a Symmy import mapped stays with the stored variant; a client value is ignored.
   const { catalogVariantId: _clientCatalogVariant, ...withoutSource } = variant;
-  void _clientCatalogVariant;
   return previous?.catalogVariantId === undefined
     ? withoutSource
     : { ...withoutSource, catalogVariantId: previous.catalogVariantId };
@@ -765,9 +761,6 @@ const normalizeVariants = Effect.fn('Merchandise.normalizeVariants')(function* n
       const previous = id === undefined ? undefined : existing.get(id);
       const history = nextVariantPriceHistory(previous, variant, input);
       const { grossPriceMinor: _clientGross, id: _id, priceHistory: _ignored, ...rest } = variant;
-      void _ignored;
-      void _id;
-      void _clientGross;
       // The stored gross is the server's: kept while the price stays, entered anew with a new price.
       const kept =
         previous !== undefined && previous.priceMinor === variant.priceMinor ? previous.grossPriceMinor : undefined;
@@ -813,8 +806,6 @@ const addProduct = Effect.fn('Merchandise.addProduct')(function* addProduct(
   }
   // categoryPathIds is server-derived from categoryId and the stored category tree, never taken from the request.
   const { _tag, additionalCategoryIds, categoryPathIds: _clientPath, priceMinor, variants, ...fields } = value;
-  void _tag;
-  void _clientPath;
   // A product priced through its variants stores no gross of its own; each priced variant stores its gross.
   const pricedByVariants = variants?.some((variant) => variant.priceMinor !== undefined) === true;
   const base: Product = {
@@ -948,7 +939,6 @@ const withoutSymmyLink = (product: Product, drop?: ReadonlySet<string>): Product
       return variant;
     }
     const { catalogVariantId: _catalogVariant, ...unlinked } = variant;
-    void _catalogVariant;
     return unlinked;
   });
   const keptVariant = dropped(catalogVariantId) ? undefined : catalogVariantId;
@@ -1024,7 +1014,6 @@ const linkSourceProduct = Effect.fn('Merchandise.linkSourceProduct')(function* l
             const price = pair.source.priceNetMinor ?? undefined;
             // A new price goes through the variant normalization (history, gross, scaled tiers) like a staff edit.
             const { priceTiers: _tiers, ...untiered } = native;
-            void _tiers;
             const [normalized] =
               price === undefined || price === native.priceMinor
                 ? [native]
@@ -1076,7 +1065,6 @@ const linkSourceProduct = Effect.fn('Merchandise.linkSourceProduct')(function* l
   ).pipe(Effect.map((lists) => lists.flat()));
   // Linking again (the ERP changed the source product after a staff unlink) ends that unlink.
   const { symmyLinkRefusedAt: _refused, ...unrefused } = base;
-  void _refused;
   const linked: Product = {
     ...unrefused,
     catalogProductId: target.catalogProductId ?? value.catalogProductId,
@@ -1119,7 +1107,6 @@ const setSymmyLink = Effect.fn('Merchandise.setSymmyLink')(function* setSymmyLin
       return { entityIds: [entity], state } satisfies MerchandiseChange;
     }
     const { symmyLinkRefusedAt: _refused, ...allowed } = product;
-    void _refused;
     return {
       entityIds: [entity],
       state: withProduct(state, { ...allowed, updatedAt: input.now }),
@@ -1235,7 +1222,6 @@ const sourceProductPresentation = (
   const stockTracked = repricedSingle.stockTracked !== false || value.variants.some(sourceHasStock);
   // RETIRED is archived exactly as ArchiveProduct archives; any other lifecycle brings the row back.
   const { demoArchive: _archive, ...unarchived } = repricedSingle;
-  void _archive;
   const retired = value.lifecycle === 'RETIRED';
   const lifecycleBase: Product = retired
     ? {
@@ -1485,7 +1471,6 @@ const updateProduct = Effect.fn('Merchandise.updateProduct')(function* updatePro
     variants: patchVariants,
     ...patch
   } = value.patch;
-  void _clientPath;
   const variants =
     patchVariants === undefined ? product.variants : yield* reconciledVariants(state, product, patchVariants, input);
   const patched = { ...product, ...patch, updatedAt: input.now } satisfies Product;
@@ -2911,7 +2896,6 @@ const editedOrderLines = Effect.fn('Merchandise.editedOrderLines')(function* edi
         const unitPriceMinor = request.unitPriceMinor ?? kept.unitPriceMinor;
         // A staff price replaces the customer's group price the line was charged at.
         const { customerGroupPrice: _group, ...withoutGroupPrice } = kept;
-        void _group;
         return {
           ...(unitPriceMinor === kept.unitPriceMinor ? kept : withoutGroupPrice),
           quantity: normalizeQuantity(request.quantity),
@@ -3220,7 +3204,6 @@ const commandChange = (
           return { entityIds: [entity], state };
         }
         const { demoArchive: _archive, ...live } = product;
-        void _archive;
         const restored = yield* withExistingCategories(live, state.categories ?? []);
         return {
           entityIds: [entity],
@@ -4484,7 +4467,6 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
               return product;
             }
             const { id: _id, slug, ...rest } = row;
-            void _id;
             return {
               ...product,
               storefrontVisibility: {

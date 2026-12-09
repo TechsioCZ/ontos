@@ -1,4 +1,4 @@
-import type { useModernI18n } from '@modern-js/plugin-i18n/runtime';
+import type { UseModernI18nReturn } from '@modern-js/plugin-i18n/runtime';
 import { Badge } from '@techsio/ui-kit/atoms/badge';
 import type { ColumnDef, DataTableTranslations } from '@techsio/ui-kit/organisms/data-table';
 import { formatDateTime, formatNumber, StatusBadge, dataTableRowLabels } from '@app/admin-ui';
@@ -11,7 +11,7 @@ import type { TagsOf } from '../../../../tags/subject-tags.ts';
 import type { CustomerDirectory } from './customers-directory.ts';
 import { orderCustomerName } from './order-eshop.ts';
 
-type Translate = ReturnType<typeof useModernI18n>['t'];
+type Translate = UseModernI18nReturn['t'];
 
 const key = (path: string) => `merchandise.pages.orders.${path}`;
 

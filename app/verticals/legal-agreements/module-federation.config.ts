@@ -4,7 +4,7 @@ import runtimeVersionMetadata from '@modern-js/runtime/package.json' with { type
 import pluginTanstackVersionMetadata from '@modern-js/plugin-tanstack/package.json' with { type: 'json' };
 import pluginI18nVersionMetadata from '@modern-js/plugin-i18n/package.json' with { type: 'json' };
 
-import { resolveEffectTsgoCompiler } from '@modern-js/app-tools-extensions/config';
+import { resolveEffectTsrsCompiler } from '@modern-js/app-tools-extensions/config';
 import { createModuleFederationConfig } from '@module-federation/modern-js-v3';
 
 import { resolveUiKitShare, uiKitSharedConfig } from '../../module-federation.shared.ts';
@@ -16,7 +16,8 @@ const runtimeVersion = runtimeVersionMetadata.version;
 const reactVersion = reactVersionMetadata.version;
 const reactDomVersion = reactDomVersionMetadata.version;
 
-const tsgoCompilerInstance = resolveEffectTsgoCompiler({ from: import.meta.url });
+// UltraModern .17's source inspector recognizes this binding by name; its executable is tsrs.
+const tsgoCompilerInstance = resolveEffectTsrsCompiler({ from: import.meta.url });
 
 const uiKitShared = uiKitSharedConfig({ role: 'remote', uiKit: resolveUiKitShare(import.meta.url) });
 

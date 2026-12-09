@@ -430,7 +430,7 @@ export const taskAssignmentCandidates = (tasks: readonly TaskSource[], me: strin
 const csvCell = (value: string | number | undefined) => {
   const raw = value === undefined ? '' : String(value);
   // Names and notes must not execute as spreadsheet formulas when a CSV is opened in Excel.
-  const text = Schema.is(Schema.String)(value) && /^[\s]*[=+@-]/u.test(raw) ? `'${raw}` : raw;
+  const text = Schema.is(Schema.String)(value) && /^\s*[=+@-]/u.test(raw) ? `'${raw}` : raw;
   return /[";\n\r]/u.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
 };
 

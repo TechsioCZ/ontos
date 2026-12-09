@@ -103,41 +103,44 @@ it.effect('refuses missing, malformed, duplicate, foreign-customer and stale han
   }),
 );
 
-it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('owned customer handoff lifecycle', (suite) => {
-  suite.effect('removes only its own directory after success', () =>
-    Effect.gen(function* successfulCleanup() {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const directory = yield* withSalesDemoCustomerHandoff(({ fixture: file, roleHandoff }) =>
-        Effect.gen(function* inspectFiles() {
-          expect(yield* fs.exists(roleHandoff)).toBe(false);
-          const input = yield* fs
-            .readFileString(file)
-            .pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(SalesDemoSeedInputSchema))));
-          expect(input.customers).toHaveLength(40);
-          return path.dirname(file);
-        }),
-      );
-      expect(yield* fs.exists(directory)).toBe(false);
-    }),
-  );
-  suite.effect('removes its directory when the next operation fails', () =>
-    Effect.gen(function* failureCleanup() {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const captured = yield* Ref.make(Option.none<string>());
-      const result = yield* Effect.result(
-        withSalesDemoCustomerHandoff(({ fixture: file }) =>
-          Ref.set(captured, Option.some(path.dirname(file))).pipe(Effect.andThen(Effect.fail('owned failure'))),
-        ),
-      );
-      expect(Result.isFailure(result)).toBe(true);
-      const directory = yield* Ref.get(captured);
-      expect(Option.isSome(directory)).toBe(true);
-      if (Option.isSome(directory)) {
-        expect(yield* fs.exists(directory.value)).toBe(false);
-      }
-      return yield* Effect.void;
-    }),
-  );
-});
+it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layerSecureRandom))(
+  'owned customer handoff lifecycle',
+  (suite) => {
+    suite.effect('removes only its own directory after success', () =>
+      Effect.gen(function* successfulCleanup() {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const directory = yield* withSalesDemoCustomerHandoff(({ fixture: file, roleHandoff }) =>
+          Effect.gen(function* inspectFiles() {
+            expect(yield* fs.exists(roleHandoff)).toBe(false);
+            const input = yield* fs
+              .readFileString(file)
+              .pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(SalesDemoSeedInputSchema))));
+            expect(input.customers).toHaveLength(40);
+            return path.dirname(file);
+          }),
+        );
+        expect(yield* fs.exists(directory)).toBe(false);
+      }),
+    );
+    suite.effect('removes its directory when the next operation fails', () =>
+      Effect.gen(function* failureCleanup() {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const captured = yield* Ref.make(Option.none<string>());
+        const result = yield* Effect.result(
+          withSalesDemoCustomerHandoff(({ fixture: file }) =>
+            Ref.set(captured, Option.some(path.dirname(file))).pipe(Effect.andThen(Effect.fail('owned failure'))),
+          ),
+        );
+        expect(Result.isFailure(result)).toBe(true);
+        const directory = yield* Ref.get(captured);
+        expect(Option.isSome(directory)).toBe(true);
+        if (Option.isSome(directory)) {
+          expect(yield* fs.exists(directory.value)).toBe(false);
+        }
+        return yield* Effect.void;
+      }),
+    );
+  },
+);

@@ -25,19 +25,15 @@ const SalesPipelineRouteContent = () => {
   );
 };
 
-const SalesPipelineRoute = (props: Record<string, never>): JSX.Element => {
-  void props;
-
-  return (
-    <FederatedI18nBoundary
-      defaultNamespace="sales-pipeline"
-      fallbackLanguage="en"
-      resources={federatedI18nResources}
-      supportedLanguages={federatedI18nLanguages}
-    >
-      <SalesPipelineRouteContent />
-    </FederatedI18nBoundary>
-  );
-};
+const SalesPipelineRoute = (_props: Record<string, never>): JSX.Element => (
+  <FederatedI18nBoundary
+    defaultNamespace="sales-pipeline"
+    fallbackLanguage="en"
+    resources={federatedI18nResources}
+    supportedLanguages={federatedI18nLanguages}
+  >
+    <SalesPipelineRouteContent />
+  </FederatedI18nBoundary>
+);
 
 export default SalesPipelineRoute;

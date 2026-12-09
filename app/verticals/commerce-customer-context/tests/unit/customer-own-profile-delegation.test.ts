@@ -37,6 +37,7 @@ import { CustomerOwnProfileUpdateExchange } from '../../api/portal-auth/profile/
 import { updateOwnCustomerProfileAction } from '../../src/actions/update-own-customer-profile.action.ts';
 import { CommercePortalAuthAudit } from '../../src/portal-auth/audit/audit.ts';
 import type { CommercePortalAuthAuditEvent } from '../../src/portal-auth/audit/audit-contracts.ts';
+import { commerceAuthSha256Live } from '../../src/portal-auth/sha256.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 import { customerOwnProfileRead } from '../../src/portal-auth/reads/customer-own-profile.read.ts';
 import { commerceCustomerContextRegistration } from '../../vertical.registration.ts';
@@ -331,6 +332,7 @@ const makeFixture = Effect.fn('OwnProfileDelegation.fixture')(function* makeFixt
   });
   const configuration = Layer.mergeAll(
     CommerceAuthenticationNamespaceRegistryLive,
+    commerceAuthSha256Live,
     Layer.succeed(
       ActiveApplicationCompositionService,
       makeActiveApplicationCompositionService(Effect.succeed(snapshot)),

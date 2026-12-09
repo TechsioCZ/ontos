@@ -1,9 +1,4 @@
-import {
-  ActionAuthorizationPreflightDatabaseLive,
-  CorePersistenceLive,
-  DatabaseConfig,
-  parseDatabaseConfig,
-} from '@app/core-runtime';
+import { CorePersistenceLive, DatabaseConfig, parseDatabaseConfig } from '@app/core-runtime';
 import { NodeRuntime } from '@effect/platform-node';
 import { Config, Console, Effect, Layer, Option, Redacted, Schema } from 'effect';
 
@@ -15,6 +10,7 @@ import {
 } from '../../src/enrollment/orchestration/owner-transition-production.ts';
 import { CommerceEnrollmentOwnerTransactionRunnerLive } from '../../src/enrollment/orchestration/owner-transaction-runner.ts';
 import { CommerceEnrollmentOwnerTransitionSchema } from '../../src/enrollment/orchestration/owner-transition-driver.ts';
+import { fixturePreflightDatabaseLive } from './database-identities.ts';
 
 // Owner-local native child, invoked only by the existing integration test entrypoint.
 // Credentials come from injected process configuration, never a file or command-line argument.
@@ -35,9 +31,7 @@ const database = Layer.effect(
   ),
 );
 const runner = CommerceEnrollmentOwnerTransactionRunnerLive.pipe(
-  Layer.provide(
-    ActionAuthorizationPreflightDatabaseLive.pipe(Layer.provide(CorePersistenceLive.pipe(Layer.provide(database)))),
-  ),
+  Layer.provide(fixturePreflightDatabaseLive.pipe(Layer.provide(CorePersistenceLive.pipe(Layer.provide(database))))),
 );
 const nativeChild = Effect.gen(function* lane15NativeChild() {
   const input = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(InputSchema))(process.argv[2]);

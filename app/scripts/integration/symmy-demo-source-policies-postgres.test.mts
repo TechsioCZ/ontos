@@ -183,13 +183,13 @@ it.live('applies owner policies and re-enrolls source routes once, with no write
     const [stock] = yield* readRoute(admin, legacyStockRouteId);
     assert.isDefined(products);
     assert.isDefined(stock);
-    expect(products.fixture_plan).toMatchObject({
+    expect(products['fixture_plan']).toMatchObject({
       catalogReadiness: { kind: 'AXIS_FREE_UNTYPED' },
       inventorySource: first.inventorySource,
     });
-    expect(stock.active).toBe(true);
-    expect(stock.fixture_plan).toMatchObject({ inventorySource: first.inventorySource });
-    expect(stock.fixture_plan).not.toHaveProperty('stockScope');
+    expect(stock['active']).toBe(true);
+    expect(stock['fixture_plan']).toMatchObject({ inventorySource: first.inventorySource });
+    expect(stock['fixture_plan']).not.toHaveProperty('stockScope');
     const beforeReplay = yield* readWrites(admin);
     const replay = yield* apply;
     expect(replay.inventoryOutcome).toBe('EXACT_REPLAY');
@@ -212,7 +212,7 @@ it.live('upgrades a stored legacy stock plan without replacing the route that ho
     const legacyBefore = yield* readRoute(admin, legacyStockRouteId);
     const [admissionBefore] = yield* readAdmission(admin, admissionId);
     assert.isDefined(admissionBefore);
-    expect(admissionBefore.route_id).toBe(legacyStockRouteId);
+    expect(admissionBefore['route_id']).toBe(legacyStockRouteId);
     const applied = yield* apply;
     expect(applied.routes).toContainEqual({
       outcome: 'ENROLLED',
@@ -222,15 +222,15 @@ it.live('upgrades a stored legacy stock plan without replacing the route that ho
     expect(yield* readRoute(admin, legacyStockRouteId)).toEqual(legacyBefore);
     const [replacement] = yield* readRoute(admin, symmyDemoStockSourceRouteId);
     assert.isDefined(replacement);
-    expect(replacement.active).toBe(true);
-    expect(replacement.fixture_plan).toMatchObject({
+    expect(replacement['active']).toBe(true);
+    expect(replacement['fixture_plan']).toMatchObject({
       inventorySource: applied.inventorySource,
       sourceMappingVersion: version,
       sourceRouteId: legacyStockRouteId,
       sourceRouteRevision: version,
     });
-    expect(replacement.fixture_plan).not.toHaveProperty('stockScope');
-    expect(replacement.lifecycle_policy).toEqual({
+    expect(replacement['fixture_plan']).not.toHaveProperty('stockScope');
+    expect(replacement['lifecycle_policy']).toEqual({
       policyId: symmyDemoStockSourceRetention.policyId,
       revision: symmyDemoStockSourceRetention.revision,
     });

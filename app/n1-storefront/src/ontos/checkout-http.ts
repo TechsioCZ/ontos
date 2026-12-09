@@ -116,7 +116,7 @@ const channel = (
         response.pipe(HttpServerResponse.replaceCookies(Cookies.fromSetCookie(context.setCookies))),
       ),
     );
-    const response = yield* program(context).pipe(
+    return yield* program(context).pipe(
       Effect.catch((error) =>
         Effect.gen(function* checkoutProblem() {
           const problem = toProblem(error, canCommit, yield* actionMayHaveDispatched);
@@ -127,7 +127,6 @@ const channel = (
         }),
       ),
     );
-    return response;
   });
 const checkoutResultResponse = (data: typeof CheckoutResultSchema.Type) =>
   HttpServerResponse.schemaJson(CheckoutResultSchema)(data).pipe(Effect.orDie);

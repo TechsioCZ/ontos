@@ -152,6 +152,7 @@ export type {
   PrincipalResolverService,
   ProviderSubject,
   ResolvedPrincipalIdentity,
+  ServicePrincipalApiKey,
 } from './auth/principal-resolver.ts';
 export {
   SystemPrincipalContextDeniedError,
@@ -621,6 +622,18 @@ export {
   resolveActionCommit,
   runAction,
 } from './actions/runtime.ts';
+export {
+  ActionCommitLookup,
+  ActionCommitLookupLive,
+  actionChangeCommitReadServices,
+  readActionChangeCommit,
+} from './actions/commit-lookup.ts';
+export type {
+  ActionChangeCommit,
+  ActionChangeCommitReadServices,
+  ActionCommitLookupService,
+  ResolveActionCommitByKeyInput,
+} from './actions/commit-lookup.ts';
 export type {
   ActionCommitOpen,
   ActionExecutionResolution,

@@ -204,7 +204,8 @@ const associationId = (key: string) => demoId('commerce.market-catalog.storefron
 
 /** Deterministic AKROS offer exceptions chosen from the sorted published catalogue (indices into it). */
 export const akrosOfferPlan = (productIds: readonly string[], featuredIds: readonly string[]) => {
-  const featured = featuredIds.find((id) => productIds.includes(id));
+  const listed = new Set(productIds);
+  const featured = featuredIds.find((id) => listed.has(id));
   const rest = productIds.filter((id) => id !== featured);
   const czOnly = [...(featured === undefined ? [] : [featured]), ...rest.slice(0, featured === undefined ? 10 : 9)];
   const skOnly = rest.slice(10, 15);
@@ -225,7 +226,7 @@ const ApplicationsResponse = Schema.toEncoded(StorefrontApplicationsResponseSche
 const RecordsRequest = Schema.toEncoded(RecordsRequestSchema);
 const Records = Schema.toEncoded(RecordsResponseSchema);
 const manageMarkets = ownerAction('manage-markets', Schema.toEncoded(ManageMarketsPayloadSchema));
-type RecordsView = (typeof RecordsRequest.Type)['view'];
+type RecordsView = NonNullable<(typeof RecordsRequest.Type)['view']>;
 type MarketCommand = (typeof manageMarkets.payload.Type)['command'];
 type Catalog = typeof CatalogResponse.Type;
 
@@ -421,9 +422,10 @@ const ensureAkrosOffers = ({ client, report, write }: Step) =>
       featured.products.map(({ id }) => id),
     );
     const { markets = [] } = yield* readRecords(client, { limit: 0, markets: true, summary: true });
+    const marketsById = new Map(markets.toReversed().map((entry) => [entry.marketId, entry]));
     for (const [key, exceptions] of Object.entries(plan)) {
       const marketId = seededMarketId(key);
-      const counts = markets.find((entry) => entry.marketId === marketId)?.exceptionCounts;
+      const counts = marketsById.get(marketId)?.exceptionCounts;
       const done =
         counts !== undefined &&
         counts.notOffered >= exceptions.notOffered.length &&

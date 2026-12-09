@@ -20,11 +20,7 @@ import {
   commerceEnrollmentOwnerAttemptStoreForRun,
   commerceEnrollmentOwnerTransitionPreparationAuthorityForPorts,
 } from './owner-transition-production.ts';
-import type {
-  CommerceEnrollmentOwnerPreparationPort,
-  CommerceEnrollmentOwnerTransactionRun,
-} from './owner-transition-production.ts';
-import { readEnrollmentStorefrontOrigin } from '../attempts/registration-persistence.ts';
+import type { CommerceEnrollmentOwnerPreparationPort } from './owner-transition-production.ts';
 import { CommerceEnrollmentOwnerTransitionSchema } from './owner-transition-driver.ts';
 import type {
   CommerceEnrollmentOwnerAttemptStore,
@@ -215,26 +211,16 @@ export const providerObservationFor = Effect.fn('CommerceEnrollmentPortalAuthOwn
   },
 );
 
-/** The storefront the Attempt started on, read in its own owner transaction. */
-export const storefrontOriginReader = (
-  run: CommerceEnrollmentOwnerTransactionRun,
-  attempt: EnrollmentAttemptSnapshot,
-) =>
-  run(
-    attempt.targetLegalEntityId === undefined
-      ? { tenantId: attempt.tenantId }
-      : { legalEntityId: attempt.targetLegalEntityId, tenantId: attempt.tenantId },
-    (transaction) => readEnrollmentStorefrontOrigin(transaction, attempt.portalEnrollmentAttemptId),
-  );
-
-/** Account creation is complete only after the correlated account's verification email is reissued. */
+/**
+ * Account creation is complete only once the correlated account is verified (OD-4). Until then the transition stays
+ * unresolved; reconciliation is a read-only observation and sends nothing (#1616).
+ */
 export const providerAccountCreationObservationFor = Effect.fn(
   'CommerceEnrollmentPortalAuthOwnerPreparation.providerAccountCreationObservation',
 )(function* providerAccountCreationObservationEffect(
   attempt: EnrollmentAttemptSnapshot,
   reconciliation: CommercePortalAuthAccountCreationReconciliation,
   ownerInvocationId: CommerceEnrollmentOwnerReconciliationInput['ownerInvocationId'],
-  readStorefrontOrigin: Effect.Effect<Option.Option<string>, CommerceEnrollmentAttemptError>,
 ): Effect.fn.Return<
   CommerceEnrollmentProviderOwnerReconciliationObservation,
   InstanceType<typeof CommerceEnrollmentOwnerEffectUnavailable>
@@ -248,28 +234,24 @@ export const providerAccountCreationObservationFor = Effect.fn(
         }),
     ),
   );
-  // Keep provider delivery behind the local Attempt decode: malformed durable evidence must fail
-  // closed before reconciliation performs an externally visible email send.
-  const storefrontOrigin = yield* readStorefrontOrigin.pipe(
-    Effect.mapError((failure) =>
-      reconciliationUnavailable('The enrollment storefront could not be read for account reconciliation', failure),
-    ),
-  );
-  const reissued = yield* reconciliation
-    .reissueVerificationEmail({ ownerInvocationId, storefrontOrigin })
+  // Keep the account observation behind the local Attempt decode: malformed durable evidence must
+  // fail closed before anything about the provider account is read.
+  // oxlint-disable-next-line effect-native/no-sequential-independent-yields -- Evidence validation intentionally gates the account observation and fixes their failure ordering.
+  const reconciled = yield* reconciliation
+    .settleCreatedAccount({ ownerInvocationId })
     .pipe(
       Effect.mapError((failure) =>
         reconciliationUnavailable(
-          'The Commerce portal verification email could not be reissued for account reconciliation',
+          'The Commerce portal account creation could not be reconciled with its verification message',
           failure,
         ),
       ),
     );
-  if (Option.isNone(reissued)) {
+  if (Option.isNone(reconciled)) {
     return { evidenceRef, outcome: 'NOT_FOUND' as const };
   }
   const providerSubjectId = yield* Schema.decodeEffect(EnrollmentProviderSubjectIdSchema)(
-    reissued.value.providerSubjectId,
+    reconciled.value.providerSubjectId,
   ).pipe(
     Effect.mapError((cause) =>
       reconciliationUnavailable('The reconciled Commerce portal account names no usable subject', cause),
@@ -331,7 +313,6 @@ const prepareRecord = Effect.fn('CommerceEnrollmentPortalAuthOwnerPreparation.pr
     accountLookup: CommercePortalAuthAccountLookup,
     accountCreationReconciliation: CommercePortalAuthAccountCreationReconciliation,
     binding: CommerceEnrollmentPreparedOwnerBinding,
-    run: CommerceEnrollmentOwnerTransactionRun,
   ): Effect.fn.Return<CommerceEnrollmentOwnerTransitionPreparationResult, CommerceEnrollmentAttemptError> {
     const { attempt, operation } = yield* Effect.all(
       {
@@ -376,7 +357,6 @@ const prepareRecord = Effect.fn('CommerceEnrollmentPortalAuthOwnerPreparation.pr
             attempt,
             accountCreationReconciliation,
             reconciliation.ownerInvocationId,
-            storefrontOriginReader(run, attempt),
           )
         : providerObservationFor(attempt, accountLookup, reconciliation.ownerInvocationId),
     );
@@ -424,7 +404,7 @@ export const makeCommerceEnrollmentPortalAuthOwnerPreparationPort = Effect.fn(
     const prepared =
       input.actionKey === CLAIM_PORTAL_ENROLLMENT_TRANSITION_ACTION_KEY
         ? prepareClaim(store, input)
-        : prepareRecord(store, accountLookup, accountCreationReconciliation, input, runner.run);
+        : prepareRecord(store, accountLookup, accountCreationReconciliation, input);
     return prepared.pipe(Effect.match({ onFailure: preparationFailure, onSuccess: (result) => result }));
   };
   return { ...PORTAL_ACCOUNT_TRANSITION_IDENTITY, prepare };

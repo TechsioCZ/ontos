@@ -185,7 +185,8 @@ const seedTags = Effect.fn('CompanyContent.seedTags')(function* seedTags(
             assignment.subject.kind === subject.kind,
         ),
     );
-    if (tag !== undefined && missing.some((subject) => !tag.subjectKinds.includes(subject.kind))) {
+    const appliesTo = new Set(tag?.subjectKinds);
+    if (tag !== undefined && missing.some((subject) => !appliesTo.has(subject.kind))) {
       return yield* new DemoSeedError({
         reason: `Existing tag „${spec.name}“ in ${content.label} does not apply to every seeded subject kind; review it first.`,
       });

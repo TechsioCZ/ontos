@@ -9,7 +9,7 @@ import {
 import { canRun, readAnswer } from '@app/core-runtime/sdk/read';
 import type { ReadLoadContextWithAnswers, RunAnswer } from '@app/core-runtime/sdk/read';
 import { Effect, Option, Schema } from 'effect';
-import type { Crypto } from 'effect';
+import type { SecureRandom } from 'effect/crypto';
 
 import { ProductPageRequestSchema, ProductPageResponseSchema } from '../../shared/apis/product-page.ts';
 import type { ProductPageItem, ProductPageRequest, ProductPageResponse } from '../../shared/apis/product-page.ts';
@@ -76,7 +76,7 @@ const readPageItem = Effect.fn('ProductPageRead.item')(function* readPageItem(
   input: ProductPageRequest,
   tenantId: string,
   services: ProductPageServices,
-): Effect.fn.Return<ProductPageItem, ReadHandlerUnavailable, Crypto.Crypto> {
+): Effect.fn.Return<ProductPageItem, ReadHandlerUnavailable, SecureRandom.SecureRandom> {
   const current = yield* services.catalog.getCurrent(productId).pipe(Effect.mapError(unavailable));
   if (Option.isNone(current)) {
     return yield* unavailable();
@@ -158,7 +158,7 @@ export const readProductPage = Effect.fn('ProductPageRead.read')(function* readP
 ): Effect.fn.Return<
   ProductPageResponse,
   ReadHandlerNotFound | ReadHandlerUnavailable | ReadPermissionDenied,
-  Crypto.Crypto
+  SecureRandom.SecureRandom
 > {
   if (input.categoryRef !== undefined && input.categoryRef.tenantId !== trustedTenantId) {
     return yield* new ReadHandlerNotFound({

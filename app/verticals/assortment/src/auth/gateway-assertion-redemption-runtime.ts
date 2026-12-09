@@ -21,6 +21,7 @@ import type { EffectPgDatabase } from 'drizzle-orm/effect-postgres';
 import type { Scope } from 'effect';
 import { Clock, Context, DateTime, Duration, Effect, Layer, Redacted } from 'effect';
 import type { Reactivity } from 'effect/reactivity';
+import type { SqlClient } from 'effect/sql';
 
 import { gatewayAssertionRedemptions } from '../database/schema.ts';
 
@@ -110,7 +111,7 @@ const makeGatewayAssertionRedemptionPgClient = Effect.fn('AssortmentGatewayAsser
       readonly poolDeadlines?: Partial<DatabasePoolDeadlines>;
     },
   ): Effect.fn.Return<
-    PgClient.PgClient,
+    PgClient.PgClient & SqlClient.SqlClient,
     GatewayAssertionRedemptionUnavailableError,
     Scope.Scope | Reactivity.Reactivity
   > {

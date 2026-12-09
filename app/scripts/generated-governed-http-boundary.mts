@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 
-import { SyntaxKind } from '@typescript/native/unstable/ast';
+import { SyntaxKind } from 'tsrs/ast';
 import { Option, Result, Schema } from 'effect';
 import { parseSync, Visitor } from 'oxc-parser';
 import type {
@@ -31,6 +31,7 @@ import {
   hasGeneratedSourceHeader,
   hasGeneratedModuleApiContract,
   hasGeneratedModuleApiReadContract,
+  hasMatchingPublishedSchemaVersion,
   generatedModuleApiEntrypointReference,
   hasGeneratedOperationGatewayContract,
   hasGeneratedOperationPrincipalContract,
@@ -92,6 +93,22 @@ const EFFECT_CLIENT_MODULE = '@modern-js/bff-effect/effect-client';
 const GOVERNED_HTTP_RUNTIME_MODULE = '@app/shared-contracts/server/effect-bff-runtime';
 const GOVERNED_READ_HTTP_MODULE = '@app/core-runtime/http/governed-read';
 const CORE_RUNTIME_MODULE = '@app/core-runtime';
+const EFFECT_CRYPTO_MODULE = 'effect/crypto';
+
+/** The expression before a trailing `as const` (whitespace on both sides of `as`), or `undefined` without one. */
+const constAssertionOperand = (value: string): string | undefined => {
+  if (!value.endsWith('const')) {
+    return undefined;
+  }
+  const beforeConst = value.slice(0, -'const'.length);
+  const asEnd = beforeConst.trimEnd();
+  if (asEnd.length === beforeConst.length || !asEnd.endsWith('as')) {
+    return undefined;
+  }
+  const beforeAs = asEnd.slice(0, -'as'.length);
+  const operand = beforeAs.trimEnd();
+  return operand.length === beforeAs.length ? undefined : operand;
+};
 const PG_CLIENT_MODULE = '@effect/sql-pg';
 const REACTIVITY_MODULE = 'effect/reactivity';
 const REQUEST_SCHEMA_PROBLEM_SCHEMA = 'RequestSchemaProblemSchema';
@@ -351,7 +368,7 @@ const constInitializerRange = (source: string, name: string): SourceRange | unde
     return undefined;
   }
   const searchStart = match.index + match[0].length;
-  const equals = [...structure.slice(searchStart).matchAll(/[=](?![=>])/gu)]
+  const equals = [...structure.slice(searchStart).matchAll(/(?:=)(?![=>])/gu)]
     .map((candidate) => searchStart + (candidate.index ?? -1))
     .find((index) => index >= searchStart && isTopLevelCodePosition(source, index));
   if (equals === undefined) {
@@ -534,7 +551,7 @@ const entriesAcrossSlots = (
 
 const objectEntryKey = (entry: string): string | undefined => {
   const match = /^(?:'(?<single>[^']+)'|"(?<double>[^"]+)"|(?<bare>[A-Za-z][A-Za-z0-9-]*))\s*:/u.exec(entry);
-  return match?.groups?.single ?? match?.groups?.double ?? match?.groups?.bare;
+  return match?.groups?.['single'] ?? match?.groups?.['double'] ?? match?.groups?.['bare'];
 };
 
 const slotHasExactlyOneCodeMatch = (
@@ -589,7 +606,7 @@ const slotIsInsideObjectProperty = (
 };
 
 const defaultExportExpression = (source: string): string | undefined =>
-  assignedExpression(source, /^\s*export default\s+/mu);
+  assignedExpression(source, /^[ \t]*export default\s+/mu);
 
 const returnedEffectBffDefinition = (source: string): string | undefined => {
   const returned = callbackReturnedExpression(source);
@@ -617,7 +634,9 @@ const exportedRuntimeFactory = (source: string): RuntimeFactoryRange | undefined
     return undefined;
   }
   const runtimeInitializer = constInitializer(source, exported);
-  const factory = /^(?<factory>make[A-Za-z][A-Za-z0-9]*ApiRuntime)\(/u.exec(runtimeInitializer ?? '')?.groups?.factory;
+  const factory = /^(?<factory>make[A-Za-z][A-Za-z0-9]*ApiRuntime)\(/u.exec(runtimeInitializer ?? '')?.groups?.[
+    'factory'
+  ];
   if (
     factory === undefined ||
     runtimeInitializer === undefined ||
@@ -679,9 +698,9 @@ const hasExactValueImport = (
     ),
   ].filter((candidate) => candidate.index !== undefined && isTopLevelCodePosition(source, candidate.index));
   const importedValues = imports.flatMap((candidate) =>
-    (candidate.groups?.values ?? '').split(',').map((entry) => entry.trim()),
+    (candidate.groups?.['values'] ?? '').split(',').map((entry) => entry.trim()),
   );
-  const importedBinding = /\bas\s+(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\s*$/u.exec(value)?.groups?.binding ?? value;
+  const importedBinding = /\bas\s+(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\s*$/u.exec(value)?.groups?.['binding'] ?? value;
   return (
     (allowAdditionalImports || imports.length === 1) &&
     importedValues.filter((candidate) => candidate === value).length === 1 &&
@@ -792,7 +811,7 @@ const definesExpectedRuntime = (definition: string | undefined, expectedApi: str
   hasExactlyOne(
     definition,
     runtimeName === 'layer'
-      ? /(?:\{|,)\s*layer(?:\s*:\s*layer)?\s*(?:,|\})/gu
+      ? /[{,]\s*layer(?:\s*:\s*layer)?\s*[,}]/gu
       : new RegExp(`(?:\\{|,)\\s*layer\\s*:\\s*${escapeRegExp(runtimeName)}\\s*(?:,|\\})`, 'gu'),
   );
 
@@ -805,7 +824,7 @@ const legacyRuntimeMount = (
   expectedApi: string,
 ): boolean => {
   const runtimeDeclaration = /const\s+(?<name>[A-Za-z][A-Za-z0-9]*)\s*=\s*HttpApiBuilder\.layer\(/u.exec(runtimeSource);
-  const runtimeName = runtimeDeclaration?.groups?.name;
+  const runtimeName = runtimeDeclaration?.groups?.['name'];
   if (runtimeDeclaration === null || runtimeName === undefined) {
     return false;
   }
@@ -818,7 +837,10 @@ const legacyRuntimeMount = (
   const definition = effectBffDefinition(source);
   return (
     callArgument(runtimeSlice, /HttpApiBuilder\.layer\(/u) === expectedApi &&
-    matches(runtimeSlice, new RegExp(`(?:GovernedReadLayer|Layer)\\.provide\\(${escapeRegExp(layerName)}\\)`, 'u')) &&
+    matches(
+      runtimeSlice,
+      new RegExp(`(?:GovernedReadLayer|Layer)\\.provide\\(\\s*${escapeRegExp(layerName)}(?:\\s*\\)|\\.pipe\\()`, 'u'),
+    ) &&
     hasExactlyOne(code, /\bdefineEffectBff\(/gu) &&
     definesExpectedRuntime(definition, expectedApi, runtimeName)
   );
@@ -846,7 +868,7 @@ const slotIsInsideMountedLayer = (
       declaration = candidate;
     }
   }
-  const layerName = declaration?.groups?.name;
+  const layerName = declaration?.groups?.['name'];
   if (declaration === undefined || layerName === undefined) {
     return false;
   }
@@ -889,22 +911,20 @@ export const governedApiBinding = (source: string): string | undefined => {
     ...maskComments(source).matchAll(
       new RegExp(`${governedApiDeclarationPrefix('(?<name>[A-Za-z][A-Za-z0-9]*)')}HttpApi\\.make\\(`, 'gu'),
     ),
-  ]
-    .filter((match) => isTopLevelCodePosition(source, match.index))
-    .map((match) => match.groups?.name)
-    .filter((name) => {
-      if (name === undefined) {
-        return false;
-      }
-      const root = assignedExpressionRange(source, new RegExp(governedApiDeclarationPrefix(escapeRegExp(name)), 'u'));
-      const statementEnd = root === undefined ? undefined : apiStatementEnd(source, root.start);
-      return (
-        root !== undefined &&
-        statementEnd !== undefined &&
-        slot.markerStart > root.start &&
-        slot.markerEnd < statementEnd
-      );
-    });
+  ].flatMap((match) => {
+    const name = match.groups?.['name'];
+    if (name === undefined || !isTopLevelCodePosition(source, match.index)) {
+      return [];
+    }
+    const root = assignedExpressionRange(source, new RegExp(governedApiDeclarationPrefix(escapeRegExp(name)), 'u'));
+    const statementEnd = root === undefined ? undefined : apiStatementEnd(source, root.start);
+    return root !== undefined &&
+      statementEnd !== undefined &&
+      slot.markerStart > root.start &&
+      slot.markerEnd < statementEnd
+      ? [name]
+      : [];
+  });
   return candidates.length === 1 ? candidates[0] : undefined;
 };
 
@@ -975,8 +995,8 @@ const runtimeRestTupleType = (factory: RuntimeFactoryRange, args: string): strin
     `^\\(\\s*\\.\\.\\.${escapeRegExp(args)}:\\s*(?<type>[A-Za-z][A-Za-z0-9]*)\\s*\\)`,
     'u',
   ).exec(maskNonCode(factory.value));
-  if (inline?.groups?.type !== undefined) {
-    return inline.groups.type;
+  if (inline?.groups?.['type'] !== undefined) {
+    return inline.groups['type'];
   }
   const inferred = new RegExp(`^\\(\\s*\\.\\.\\.${escapeRegExp(args)}\\s*\\)\\s*=>`, 'u').test(
     maskNonCode(factory.value),
@@ -985,7 +1005,7 @@ const runtimeRestTupleType = (factory: RuntimeFactoryRange, args: string): strin
     /^\(\s*\.\.\.[A-Za-z][A-Za-z0-9]*:\s*(?<type>[A-Za-z][A-Za-z0-9]*)\s*\)\s*=>\s*[A-Za-z][A-Za-z0-9]*$/u.exec(
       maskComments(factory.declarationType ?? ''),
     );
-  return inferred ? declared?.groups?.type : undefined;
+  return inferred ? declared?.groups?.['type'] : undefined;
 };
 
 const hasInjectedGovernedReadRuntime = (source: string): boolean => {
@@ -996,9 +1016,10 @@ const hasInjectedGovernedReadRuntime = (source: string): boolean => {
   const code = maskNonCode(factory.value);
   // The generated binding may be the first explicitly typed injection in an owner runtime
   // factory. Its caller and mounted layers are checked separately, and TS checks the layer type.
-  const injection =
-    /const\s+\[\s*governedReadRuntimeLive,\s*[A-Za-z0-9_,\s]+\]\s*=\s*(?<args>[A-Za-z][A-Za-z0-9]*)\s*;/u.exec(code);
-  const args = injection?.groups?.args;
+  const injection = /const\s+\[\s*governedReadRuntimeLive,[\w,\s]+\]\s*=\s*(?<args>[A-Za-z][A-Za-z0-9]*)\s*;/u.exec(
+    code,
+  );
+  const args = injection?.groups?.['args'];
   if (
     args === undefined ||
     injection?.index === undefined ||
@@ -1033,28 +1054,36 @@ const topLevelBindingDeclarations = (source: string, binding: string): readonly 
     ),
   ].filter((match) => match.index !== undefined && isTopLevelCodePosition(source, match.index));
 
+const IMPORT_KEYWORD = String.raw`^[ \t]*import\s+(?:(?<typeOnly>type)\s+)?`;
+const DEFAULT_IMPORT_BINDING = String.raw`(?:[A-Za-z_$][A-Za-z0-9_$]*\s*,\s*)?`;
+const NAMED_IMPORT_BINDINGS = String.raw`\{(?<values>[^}]*)\}`;
+const IMPORT_MODULE_SOURCE = String.raw`\s*from\s*(?<quote>['"])(?<modulePath>[^'"]+)\k<quote>;?`;
+/** One line-leading named import: `import [type] [Default,] { values } from 'module';`. */
+const NAMED_IMPORT_DECLARATION = new RegExp(
+  `${IMPORT_KEYWORD}${DEFAULT_IMPORT_BINDING}${NAMED_IMPORT_BINDINGS}${IMPORT_MODULE_SOURCE}`,
+  'gmu',
+);
+
 const namedSourceImport = (source: string, binding: string, allowTypeOnly = false): NamedSourceImport | undefined => {
-  const imports = [
-    ...maskComments(source).matchAll(
-      /^\s*import\s+(?:(?<typeOnly>type)\s+)?(?:[A-Za-z_$][A-Za-z0-9_$]*\s*,\s*)?\{(?<values>[^}]*)\}\s*from\s*(?<quote>['"])(?<modulePath>[^'"]+)\k<quote>;?/gmu,
-    ),
-  ].filter((match) => match.index !== undefined && isTopLevelCodePosition(source, match.index));
+  const imports = [...maskComments(source).matchAll(NAMED_IMPORT_DECLARATION)].filter(
+    (match) => match.index !== undefined && isTopLevelCodePosition(source, match.index),
+  );
   const candidates = imports.flatMap((match) =>
-    (match.groups?.values ?? '').split(',').flatMap((entry) => {
+    (match.groups?.['values'] ?? '').split(',').flatMap((entry) => {
       const imported =
         /^(?:(?<typeOnly>type)\s+)?(?<imported>[A-Za-z_$][A-Za-z0-9_$]*)(?:\s+as\s+(?<local>[A-Za-z_$][A-Za-z0-9_$]*))?$/u.exec(
           entry.trim(),
         );
-      const name = imported?.groups?.imported;
-      const local = imported?.groups?.local ?? name;
-      const modulePath = match.groups?.modulePath;
+      const name = imported?.groups?.['imported'];
+      const local = imported?.groups?.['local'] ?? name;
+      const modulePath = match.groups?.['modulePath'];
       return name === undefined || local !== binding || modulePath === undefined
         ? []
         : [
             {
               imported: name,
               modulePath,
-              typeOnly: match.groups?.typeOnly !== undefined || imported?.groups?.typeOnly !== undefined,
+              typeOnly: match.groups?.['typeOnly'] !== undefined || imported?.groups?.['typeOnly'] !== undefined,
             },
           ];
     }),
@@ -1089,8 +1118,8 @@ const cryptoReadSignature = (
   const declared =
     /^\(\s*\.\.\.[A-Za-z][A-Za-z0-9]*:\s*(?<type>[A-Za-z][A-Za-z0-9]*)\s*\)\s*=>\s*[A-Za-z][A-Za-z0-9]*$/u.exec(
       maskComments(declarationType ?? ''),
-    )?.groups?.type;
-  const args = inferred?.groups?.args;
+    )?.groups?.['type'];
+  const args = inferred?.groups?.['args'];
   return inferred === null || args === undefined || declared === undefined
     ? undefined
     : { args, signature: inferred, tupleType: declared };
@@ -1151,7 +1180,7 @@ const cryptoReadBinding = (factorySource: string, args: string) => {
     ...factoryCode.matchAll(/const\s*\[(?<bindings>[A-Za-z0-9_,\s]+)\]\s*=\s*(?<args>[A-Za-z][A-Za-z0-9]*)\s*;/gu),
   ];
   const injection = destructures.length === 1 ? destructures[0] : undefined;
-  const local = injection?.groups?.bindings?.split(',')[0]?.trim();
+  const local = injection?.groups?.['bindings']?.split(',')[0]?.trim();
   const mergePattern = new RegExp(
     `const governedReadRuntimeLive\\s*=\\s*Layer\\.merge\\(nodeCryptoLayer,\\s*${escapeRegExp(local ?? '')}\\s*\\)\\s*;`,
     'gu',
@@ -1171,7 +1200,7 @@ const cryptoReadBinding = (factorySource: string, args: string) => {
     return null;
   }
   if (
-    injection.groups?.args !== args ||
+    injection.groups?.['args'] !== args ||
     !hasCryptoReadDominance(factorySource, injection.index, merge.index, slot, returned.index)
   ) {
     return null;
@@ -1182,7 +1211,7 @@ const cryptoReadBinding = (factorySource: string, args: string) => {
 const cryptoReadInvocation = (source: string, elements: readonly string[]) => {
   const exported = defaultExportExpression(source);
   const invocation = exported === undefined ? undefined : constInitializer(source, exported);
-  const maker = /^(?<name>make[A-Za-z][A-Za-z0-9]*ApiRuntime)\(/u.exec(invocation ?? '')?.groups?.name;
+  const maker = /^(?<name>make[A-Za-z][A-Za-z0-9]*ApiRuntime)\(/u.exec(invocation ?? '')?.groups?.['name'];
   const actualArguments =
     maker === undefined || invocation === undefined
       ? undefined
@@ -1218,11 +1247,11 @@ export const governedRedemptionRuntimeTarget = (source: string, ownerPath: strin
     /^export\s*\{(?<bindings>[^}]+)\}\s*from\s*(?<quote>['"])(?<module>\.\.?\/[^'"]+\.ts)\k<quote>;?$/u.exec(
       maskComments(source).trim(),
     );
-  const bindings = delegation?.groups?.bindings
+  const bindings = delegation?.groups?.['bindings']
     ?.split(',')
     .map((binding) => binding.trim())
     .filter(Boolean);
-  const modulePath = delegation?.groups?.module;
+  const modulePath = delegation?.groups?.['module'];
   if (
     modulePath === undefined ||
     bindings === undefined ||
@@ -1310,7 +1339,7 @@ const configuredRedemptionDatabase = (
   const transforms = pipeline?.transforms.map((transform) => maskComments(transform).replaceAll(/\s+/gu, ''));
   const client = /^Layer\.provide\(PgClient\.layerFrom\((?<client>[A-Za-z][A-Za-z0-9]*)\)\)$/u.exec(
     transforms?.[0] ?? '',
-  )?.groups?.client;
+  )?.groups?.['client'];
   if (
     declaration === undefined ||
     pipeline === undefined ||
@@ -1356,11 +1385,11 @@ const configuredImportIdentities = (
 const hasClosedConfiguredImports = (source: string, identities: readonly ConfiguredImportIdentity[]): boolean => {
   const imports = [
     ...maskComments(source).matchAll(
-      /^\s*import\s+(?:(?<typeOnly>type)\s+)?(?<clause>[^;]+?)\s+from\s*(?<quote>['"])(?<module>[^'"]+)\k<quote>;?/gmu,
+      /^[ \t]*import\s+(?:(?<typeOnly>type)\s+)?(?<clause>[^;\s](?:[^;]*?[^;\s])?)\s+from\s*(?<quote>['"])(?<module>[^'"]+)\k<quote>;?/gmu,
     ),
   ].filter((declaration) => declaration.index !== undefined && isTopLevelCodePosition(source, declaration.index));
   return imports.every((declaration) => {
-    const modulePath = declaration.groups?.module;
+    const modulePath = declaration.groups?.['module'];
     const family = identities.filter(
       (identity) => path.posix.normalize(identity.modulePath) === path.posix.normalize(modulePath ?? ''),
     );
@@ -1372,14 +1401,14 @@ const hasClosedConfiguredImports = (source: string, identities: readonly Configu
         modulePath === direct &&
         identities.some((identity) => identity.modulePath === module && identity.imported === exported),
     );
-    if ((family.length === 0 && !nativeNamespace) || declaration.groups?.typeOnly !== undefined) {
+    if ((family.length === 0 && !nativeNamespace) || declaration.groups?.['typeOnly'] !== undefined) {
       return true;
     }
-    const clause = /^\{(?<values>[^}]*)\}$/u.exec(declaration.groups?.clause?.trim() ?? '');
+    const clause = /^\{(?<values>[^}]*)\}$/u.exec(declaration.groups?.['clause']?.trim() ?? '');
     if (clause === null) {
       return false;
     }
-    return (clause.groups?.values ?? '')
+    return (clause.groups?.['values'] ?? '')
       .split(',')
       .filter((entry) => entry.trim() !== '')
       .every((entry) => {
@@ -1390,15 +1419,15 @@ const hasClosedConfiguredImports = (source: string, identities: readonly Configu
         if (specifier === null) {
           return false;
         }
-        if (specifier.groups?.typeOnly !== undefined) {
+        if (specifier.groups?.['typeOnly'] !== undefined) {
           return true;
         }
         if (nativeNamespace) {
           return false;
         }
-        const imported = specifier.groups?.imported;
+        const imported = specifier.groups?.['imported'];
         const identity = family.find((candidate) => candidate.imported === imported);
-        return identity === undefined || (specifier.groups?.binding ?? imported) === identity.binding;
+        return identity === undefined || (specifier.groups?.['binding'] ?? imported) === identity.binding;
       });
   });
 };
@@ -1588,30 +1617,33 @@ const cryptoReadRemainingSource = (
   );
   remaining = remaining.slice(0, tupleIndex) + ' '.repeat(closing + 1 - tupleIndex) + remaining.slice(closing + 1);
   let invalidImport = false;
-  remaining = remaining.replaceAll(/^\s*import\s+(?:type\s+)?\{[^}]*\}\s*from\s*['"][^'"]+['"];?/gmu, (declaration) => {
-    const values = /\{(?<values>[^}]*)\}/u.exec(declaration)?.groups?.values ?? '';
-    for (const entry of values.split(',').map((value) => value.trim())) {
-      if (
-        /^GatewayAssertionRedemptionLive\b/u.test(entry) &&
-        ![...importedArguments].some(
-          (argument) =>
-            entry ===
-            (argument === 'GatewayAssertionRedemptionLive'
-              ? argument
-              : `GatewayAssertionRedemptionLive as ${argument}`),
-        )
-      ) {
-        invalidImport = true;
+  remaining = remaining.replaceAll(
+    /^[ \t]*import\s+(?:type\s+)?\{[^}]*\}\s*from\s*['"][^'"]+['"];?/gmu,
+    (declaration) => {
+      const values = declaration.slice(declaration.indexOf('{') + 1, declaration.indexOf('}'));
+      for (const entry of values.split(',').map((value) => value.trim())) {
+        if (
+          /^GatewayAssertionRedemptionLive\b/u.test(entry) &&
+          ![...importedArguments].some(
+            (argument) =>
+              entry ===
+              (argument === 'GatewayAssertionRedemptionLive'
+                ? argument
+                : `GatewayAssertionRedemptionLive as ${argument}`),
+          )
+        ) {
+          invalidImport = true;
+        }
+        if (
+          /^(?:type\s+)?(?:Layer|layer|ReadRuntime)\b/u.test(entry) &&
+          !/^(?:Layer|Layer as GovernedReadLayer|layer as nodeCryptoLayer|(?:type )?ReadRuntime)$/u.test(entry)
+        ) {
+          invalidImport = true;
+        }
       }
-      if (
-        /^(?:type\s+)?(?:Layer|layer|ReadRuntime)\b/u.test(entry) &&
-        !/^(?:Layer|Layer as GovernedReadLayer|layer as nodeCryptoLayer|(?:type )?ReadRuntime)$/u.test(entry)
-      ) {
-        invalidImport = true;
-      }
-    }
-    return ' '.repeat(declaration.length);
-  });
+      return ' '.repeat(declaration.length);
+    },
+  );
   if (invalidImport) {
     return null;
   }
@@ -1832,8 +1864,8 @@ const hasConstructorOwnerPair = (
   if (pair === undefined) {
     return false;
   }
-  const deployment = namedSourceImport(source, pair.deployment ?? '');
-  const registration = namedSourceImport(source, pair.registration ?? '');
+  const deployment = namedSourceImport(source, pair['deployment'] ?? '');
+  const registration = namedSourceImport(source, pair['registration'] ?? '');
   if (
     deployment?.modulePath !== '../shared/ultramodern-build.ts' ||
     deployment.imported !== 'ultramodernDeliveryUnit' ||
@@ -1850,8 +1882,8 @@ const hasConstructorOwnerPair = (
   }
   for (const [local, imported] of [
     [factory, importedFactory],
-    [pair.deployment, deployment],
-    [pair.registration, registration],
+    [pair['deployment'], deployment],
+    [pair['registration'], registration],
   ] as const) {
     if (
       local === undefined ||
@@ -1874,7 +1906,7 @@ const hasBoundOwnerRuntimeConstructor = (
   runtimeCall: RegExpMatchArray,
   backendRegistration?: string,
 ): boolean => {
-  const factory = runtimeCall.groups?.factory;
+  const factory = runtimeCall.groups?.['factory'];
   if (factory === undefined || runtimeCall.index === undefined || source[runtimeCall.index - 1] === '.') {
     return false;
   }
@@ -1999,6 +2031,188 @@ const isOwnerRuntimeRegistration = (
   (registration?.modulePath === '../vertical.registration.ts' && registration.imported === ownerRegistration) ||
   (registration?.modulePath === '../vertical.runtime-declaration.ts' && registration.imported === backendRegistration);
 
+/** Only the returned expression of a closed, zero-argument Effect generator is its output. */
+const runtimeGeneratorBody = (expression: string | undefined): string | undefined => {
+  if (expression === undefined) {
+    return undefined;
+  }
+  const args = wholeCallArguments(expression, /^Effect\.gen\(/u);
+  const callback = args?.length === 1 ? args[0] : undefined;
+  const opening =
+    callback === undefined ? undefined : /^function\*\s+[A-Za-z_$][A-Za-z0-9_$]*\(\s*\)\s*\{/u.exec(callback);
+  if (callback === undefined || opening === null || opening === undefined) {
+    return undefined;
+  }
+  const bodyStart = opening[0].length - 1;
+  return matchingDelimiterEnd(callback, bodyStart, '{', '}') === callback.length - 1
+    ? callback.slice(bodyStart + 1, -1)
+    : undefined;
+};
+
+const runtimeGeneratorReturn = (body: string): string | undefined => {
+  const returns = [...maskNonCode(body).matchAll(/\breturn\s+/gu)].filter(
+    (entry) => entry.index !== undefined && isTopLevelCodePosition(body, entry.index),
+  );
+  const [returned] = returns;
+  if (returns.length !== 1 || returned?.index === undefined) {
+    return undefined;
+  }
+  const expression = body.slice(returned.index + returned[0].length).trim();
+  return expression.endsWith(';') ? expression.slice(0, -1).trim() : undefined;
+};
+
+const ownerRuntimeArguments = (
+  expression: string | undefined,
+  kind: 'read' | 'action',
+): readonly string[] | undefined => {
+  const pipeline = expression === undefined ? undefined : outputPipeExpression(expression);
+  return pipeline !== undefined &&
+    pipeline.transforms.length > 0 &&
+    pipeline.transforms.every(isOutputSafeLayerTransform)
+    ? wholeCallArguments(pipeline.base, governedRuntimeConstruction[kind].factory)
+    : undefined;
+};
+
+const runtimeSourceTokensMatch = (source: string | undefined, expected: string): boolean =>
+  source !== undefined && hasExactSourceTokens(tokenizeGovernedClient(source), expected);
+
+const isPreparedRuntimeDispatch = (source: string): boolean => {
+  const code = maskNonCode(source);
+  const questions = topLevelSeparators(code, '?');
+  const colons = topLevelSeparators(code, ':');
+  const [question] = questions;
+  const [colon] = colons;
+  return (
+    questions.length === 1 &&
+    colons.length === 1 &&
+    question !== undefined &&
+    colon !== undefined &&
+    question < colon &&
+    runtimeSourceTokensMatch(source.slice(question + 1, colon), 'runPrepared(input)') &&
+    runtimeSourceTokensMatch(source.slice(colon + 1), 'base.runAction(input)')
+  );
+};
+
+/** The preparation adapter's constructors and service tags must retain their public provenance. */
+const hasPreparedRuntimeImports = (source: string): boolean =>
+  [
+    ['Layer', 'effect'],
+    ['Effect', 'effect'],
+    ['Context', 'effect'],
+    ['ActionRuntime', CORE_RUNTIME_MODULE],
+    ['ActionAuthorizationPreflight', CORE_RUNTIME_MODULE],
+  ].every(([binding, module]) => hasExactValueImport(source, binding ?? '', module ?? '', true));
+
+const preparedRuntimeAdapterBody = (source: string, runtime: string): string | undefined => {
+  const pipeline = outputPipeExpression(runtime);
+  if (
+    pipeline === undefined ||
+    pipeline.base !== 'customerIntakeActionRuntime' ||
+    pipeline.transforms.length === 0 ||
+    !pipeline.transforms.every(isOutputSafeLayerTransform) ||
+    !hasPreparedRuntimeImports(source)
+  ) {
+    return undefined;
+  }
+  const adapter = constInitializer(source, pipeline.base);
+  const args = adapter === undefined ? undefined : wholeCallArguments(adapter, /^Layer\.effect\(/u);
+  return args?.length === 2 && args[0] === 'ActionRuntime' ? runtimeGeneratorBody(args[1]) : undefined;
+};
+
+/** The unprepared branch and commit resolver must come from the canonical Core layer. */
+const hasPreparedRuntimeBase = (body: string): boolean =>
+  runtimeGeneratorReturn(body) === 'runtime' &&
+  runtimeSourceTokensMatch(
+    constInitializer(body, 'baseContext'),
+    'yield* Layer.build(governedActionRuntimeCoreLive)',
+  ) &&
+  runtimeSourceTokensMatch(constInitializer(body, 'base'), 'Context.get(baseContext, ActionRuntime)');
+
+const hasPreparedRuntimeOutput = (body: string): boolean => {
+  const output = constInitializer(body, 'runtime');
+  const runAction = output === undefined ? undefined : objectPropertyValue(output, 'runAction');
+  const dispatch = runAction === undefined ? undefined : callbackReturnedExpression(runAction);
+  return (
+    output !== undefined &&
+    topLevelObjectEntries(output)?.length === 2 &&
+    objectPropertyValue(output, 'resolveActionCommit') === 'base.resolveActionCommit' &&
+    dispatch !== undefined &&
+    isPreparedRuntimeDispatch(dispatch)
+  );
+};
+
+const preparedRuntimeExecutionBody = (body: string): string | undefined => {
+  const prepared = constInitializer(body, 'runPrepared');
+  const scoped = prepared === undefined ? undefined : callbackReturnedExpression(prepared);
+  const args = scoped === undefined ? undefined : wholeCallArguments(scoped, /^Effect\.scoped\(/u);
+  return args?.length === 1 ? runtimeGeneratorBody(args[0]) : undefined;
+};
+
+/** A returned Effect is not execution: the adapter must yield the prepared owner's runAction. */
+const hasPreparedRuntimeExecution = (body: string): boolean => {
+  const returned = runtimeGeneratorReturn(body);
+  if (returned === undefined || !/^yield\*\s+/u.test(returned)) {
+    return false;
+  }
+  const pipeline = outputPipeExpression(returned.replace(/^yield\*\s+/u, ''));
+  return (
+    pipeline !== undefined &&
+    runtimeSourceTokensMatch(pipeline.base, 'Context.get(context, ActionRuntime).runAction(input)') &&
+    pipeline.transforms.every((transform) => isWholeCallExpression(transform, /^Effect\.provideService\(/u))
+  );
+};
+
+/** Preparation may inject its permit, but cannot substitute a different Core runtime. */
+const hasPreparedRuntimeContext = (body: string): boolean => {
+  const context = constInitializer(body, 'context');
+  const pipeline = context === undefined ? undefined : outputPipeExpression(context.replace(/^yield\*\s*/u, ''));
+  const built = pipeline === undefined ? undefined : wholeCallArguments(pipeline.base, /^Layer\.build\(/u);
+  return (
+    pipeline !== undefined &&
+    pipeline.transforms.every((transform) =>
+      isWholeCallExpression(transform, /^Effect\.(?:provideContext|mapError)\(/u),
+    ) &&
+    built?.length === 1 &&
+    runtimeSourceTokensMatch(
+      built[0],
+      'governedActionRuntimeCoreLive.pipe(Layer.provide(Layer.succeed(ActionAuthorizationPreflight, preflight)))',
+    )
+  );
+};
+
+const hasUnmodifiedPreparedRuntimeBindings = (body: string): boolean => {
+  const code = maskNonCode(body);
+  return (
+    !/\b(?:class|const|function|let|var)\s+governedActionRuntimeCoreLive\b/u.test(code) &&
+    !/\b(?:base|runtime|Context|Layer|ActionRuntime)\s*\.[A-Za-z_$][A-Za-z0-9_$]*\s*=(?!=)/u.test(code)
+  );
+};
+
+/**
+ * The invocation-preparation adapter still delegates both execution branches to the same owner-bound Core runtime.
+ * Prove its output path, not merely the presence of a decoy constructor elsewhere in the file.
+ */
+const preparedOwnerActionRuntimeArguments = (source: string, runtime: string): readonly string[] | undefined => {
+  const body = preparedRuntimeAdapterBody(source, runtime);
+  if (
+    body === undefined ||
+    !hasPreparedRuntimeBase(body) ||
+    !hasPreparedRuntimeOutput(body) ||
+    !hasUnmodifiedPreparedRuntimeBindings(body)
+  ) {
+    return undefined;
+  }
+  const preparedBody = preparedRuntimeExecutionBody(body);
+  if (
+    preparedBody === undefined ||
+    !hasPreparedRuntimeExecution(preparedBody) ||
+    !hasPreparedRuntimeContext(preparedBody)
+  ) {
+    return undefined;
+  }
+  return ownerRuntimeArguments(constInitializer(source, 'governedActionRuntimeCoreLive'), 'action');
+};
+
 /** Scaffolds may preserve adapted roots only when both construction and owner provenance are proven. */
 export const hasOwnerBoundGovernedRuntime = (
   source: string,
@@ -2012,15 +2226,10 @@ export const hasOwnerBoundGovernedRuntime = (
   }
   const construction = governedRuntimeConstruction[kind];
   const runtime = assignedExpression(source, construction.declaration);
-  const pipeline = runtime === undefined ? undefined : outputPipeExpression(runtime);
-  const args = pipeline === undefined ? undefined : wholeCallArguments(pipeline.base, construction.factory);
-  if (
-    pipeline === undefined ||
-    pipeline.transforms.length === 0 ||
-    !pipeline.transforms.every(isOutputSafeLayerTransform) ||
-    args?.length !== 2 ||
-    !args.every((argument) => /^[A-Za-z_$][A-Za-z0-9_$]*$/u.test(argument))
-  ) {
+  const args =
+    ownerRuntimeArguments(runtime, kind) ??
+    (kind === 'action' && runtime !== undefined ? preparedOwnerActionRuntimeArguments(source, runtime) : undefined);
+  if (args?.length !== 2 || !args.every((argument) => /^[A-Za-z_$][A-Za-z0-9_$]*$/u.test(argument))) {
     return false;
   }
   const registration = namedSourceImport(source, args[1] ?? '');
@@ -2036,7 +2245,7 @@ export const hasOwnerBoundGovernedRuntime = (
     readPipeline === undefined
       ? undefined
       : wholeCallArguments(readPipeline.base, governedRuntimeConstruction.read.factory);
-  return readArgs?.length === 2 && readArgs.every((argument, index) => argument === args[index]);
+  return readArgs?.length === 2 && readArgs[0] === args[0] && readArgs[1] === args[1];
 };
 
 const hasGovernedSupportSlots = (handlerRoot: string): boolean => {
@@ -2064,7 +2273,7 @@ const hasGovernedSupportSlots = (handlerRoot: string): boolean => {
 
 const DATABASE_IDENTITY_ENROLLMENT_BINDING = 'databaseIdentitiesLive';
 const DATABASE_IDENTITY_ENROLLMENT_CALL =
-  /^makeDatabaseIdentityEnrollmentLive\(\s*defineDatabaseIdentityEnrollment\(\s*\[(?<descriptors>[^[\]]*)\]\s*,?\s*\)\s*,?\s*\)$/u;
+  /^makeDatabaseIdentityEnrollmentLive\(\s*defineDatabaseIdentityEnrollment\(\s*\[(?<descriptors>[^[\]]*)\]\s*(?:,\s*)?\)\s*(?:,\s*)?\)$/u;
 
 /** An enrolment descriptor is a runtime import from a module inside the owner (the root lives in `<owner>/api`). */
 const isOwnerLocalIdentityDescriptor = (source: string, descriptor: string): boolean => {
@@ -2089,7 +2298,7 @@ const hasPinnedDatabaseIdentityEnrollment = (source: string): boolean => {
   const initializer = constInitializer(source, DATABASE_IDENTITY_ENROLLMENT_BINDING);
   const descriptors = DATABASE_IDENTITY_ENROLLMENT_CALL.exec(
     initializer === undefined ? '' : maskNonCode(initializer).trim(),
-  )?.groups?.descriptors?.split(',');
+  )?.groups?.['descriptors']?.split(',');
   // Only one trailing comma may leave an empty slot; an array hole is not a descriptor.
   const descriptorNames = (descriptors ?? []).map((descriptor) => descriptor.trim());
   if (descriptorNames.at(-1) === '') {
@@ -2161,7 +2370,9 @@ const governedReadContribution = (contractStem: string, source: string): Governe
   if (hasGeneratedSourceHeader(source, MODULE_API_HEADER)) {
     return { contractStem, kind: MODULE_API_KIND, name: contractStem };
   }
-  const candidateKind = /^\/\/ @ontos-contribution-kind (?<kind>report|search-provider)$/mu.exec(source)?.groups?.kind;
+  const candidateKind = /^\/\/ @ontos-contribution-kind (?<kind>report|search-provider)$/mu.exec(source)?.groups?.[
+    'kind'
+  ];
   if (!hasGeneratedSourceHeader(source, GOVERNED_CONTRIBUTION_HEADER) || !isGovernedReadKind(candidateKind)) {
     return undefined;
   }
@@ -2294,7 +2505,7 @@ const hasReadDescriptorPolicy = (read: string, allowedAccessKinds: ReadonlySet<s
   const policies = objectProperty(read, 'policies');
   const accessKind = objectProperty(read, 'accessKind');
   const permissionTarget = objectProperty(read, 'permissionTarget');
-  const normalizedAccessKind = /^['"](?<value>[^'"]+)['"]$/u.exec(accessKind ?? '')?.groups?.value;
+  const normalizedAccessKind = /^['"](?<value>[^'"]+)['"]$/u.exec(accessKind ?? '')?.groups?.['value'];
   return (
     normalizedAccessKind !== undefined &&
     allowedAccessKinds.has(`'${normalizedAccessKind}'`) &&
@@ -2308,8 +2519,8 @@ const hasReadDescriptorPolicy = (read: string, allowedAccessKinds: ReadonlySet<s
 
 const nativeReadFactoryAnnotationBinding = (source: string, annotation: string): string | undefined => {
   const nativeType = /^(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\s*(?<arguments><[\s\S]+>)$/u.exec(annotation);
-  const binding = nativeType?.groups?.binding;
-  const argumentsSource = nativeType?.groups?.arguments;
+  const binding = nativeType?.groups?.['binding'];
+  const argumentsSource = nativeType?.groups?.['arguments'];
   const imported = binding === undefined ? undefined : namedSourceImport(source, binding, true);
   return argumentsSource !== undefined &&
     topLevelSeparators(maskNonCode(argumentsSource), '>', 0, argumentsSource.length, true)[0] ===
@@ -2340,9 +2551,9 @@ interface ScopedFactorySource {
 
 const hasBuiltinUtilityType = (source: string, binding: string): boolean =>
   topLevelBindingDeclarations(source, binding).length === 0 &&
-  [...maskComments(source).matchAll(/\bimport\s+(?<clause>[^;]+?)\s+from\s*['"]/gu)].every(
+  [...maskComments(source).matchAll(/\bimport\s+(?<clause>[^;\s](?:[^;]*?[^;\s])?)\s+from\s*['"]/gu)].every(
     (declaration) =>
-      !tokenizeGovernedClient(declaration.groups?.clause ?? '').some(
+      !tokenizeGovernedClient(declaration.groups?.['clause'] ?? '').some(
         (token) => token.kind === SyntaxKind.Identifier && token.value === binding,
       ),
   );
@@ -2372,12 +2583,12 @@ const ownerCallableTransactionType = (
     1,
     closing,
   );
-  const type = /^[A-Za-z_$][A-Za-z0-9_$]*:\s*(?<type>[\s\S]+)$/u.exec(parameter ?? '')?.groups?.type;
+  const type = /^[A-Za-z_$][A-Za-z0-9_$]*:\s*(?<type>\S[\s\S]*)$/u.exec(parameter ?? '')?.groups?.['type'];
   return type === undefined ? undefined : { context: { ...context, file }, type };
 };
 
 const scopedTransactionProjection = (source: string, type: string): string | undefined => {
-  const body = /^Pick<(?<body>[\s\S]+)>$/u.exec(type)?.groups?.body;
+  const body = /^Pick<(?<body>[\s\S]+)>$/u.exec(type)?.groups?.['body'];
   if (body === undefined || !hasBuiltinUtilityType(source, 'Pick')) {
     return undefined;
   }
@@ -2405,7 +2616,7 @@ const hasScopedTransactionType = (context: ScopedFactorySource, type: string, vi
   if (projection !== undefined) {
     return hasScopedTransactionType(context, projection, visited);
   }
-  const operand = /^Parameters<(?<operand>[\s\S]+)>\s*\[\s*0\s*\]$/u.exec(type)?.groups?.operand;
+  const operand = /^Parameters<(?<operand>[\s\S]+)>\s*\[\s*0\s*\]$/u.exec(type)?.groups?.['operand'];
   if (operand !== undefined) {
     if (!hasBuiltinUtilityType(source, 'Parameters')) {
       return false;
@@ -2413,7 +2624,7 @@ const hasScopedTransactionType = (context: ScopedFactorySource, type: string, vi
     if (nativeReadFactoryAnnotationBinding(source, operand) !== undefined) {
       return true;
     }
-    const callable = /^typeof\s+(?<name>[A-Za-z_$][A-Za-z0-9_$]*)$/u.exec(operand)?.groups?.name;
+    const callable = /^typeof\s+(?<name>[A-Za-z_$][A-Za-z0-9_$]*)$/u.exec(operand)?.groups?.['name'];
     const resolved = callable === undefined ? undefined : ownerCallableTransactionType(context, source, callable);
     return resolved !== undefined && hasScopedTransactionType(resolved.context, resolved.type, visited);
   }
@@ -2434,7 +2645,7 @@ const hasOperationalScopeType = (context: ScopedFactorySource, type: string, vis
   if (imported?.imported === 'OperationalScope' && imported.modulePath === CORE_RUNTIME_MODULE) {
     return true;
   }
-  const operand = /^Parameters<(?<operand>[\s\S]+)>\s*\[\s*1\s*\]$/u.exec(type)?.groups?.operand;
+  const operand = /^Parameters<(?<operand>[\s\S]+)>\s*\[\s*1\s*\]$/u.exec(type)?.groups?.['operand'];
   if (operand !== undefined) {
     return (
       hasBuiltinUtilityType(source, 'Parameters') && nativeReadFactoryAnnotationBinding(source, operand) !== undefined
@@ -2448,8 +2659,8 @@ const hasOperationalScopeType = (context: ScopedFactorySource, type: string, vis
 };
 
 const hasScopedFactoryInputTypes = (parameters: readonly string[], context: ScopedFactorySource): boolean => {
-  const transactionType = /^transaction:\s*(?<type>[\s\S]+)$/u.exec(parameters[0] ?? '')?.groups?.type;
-  const scopeType = /^scope:\s*(?<type>[\s\S]+)$/u.exec(parameters[1] ?? '')?.groups?.type;
+  const transactionType = /^transaction:\s*(?<type>\S[\s\S]*)$/u.exec(parameters[0] ?? '')?.groups?.['type'];
+  const scopeType = /^scope:\s*(?<type>\S[\s\S]*)$/u.exec(parameters[1] ?? '')?.groups?.['type'];
   return (
     parameters.length >= 2 &&
     parameters.length <= 3 &&
@@ -2534,8 +2745,8 @@ const hasNativeReadServiceFactoryExport = (source: string, binding: string): boo
   }
   const annotation = code.slice(annotationStart, separator).trim();
   const nativeType = /^(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\s*(?<arguments><[\s\S]+>)$/u.exec(annotation);
-  const typeBinding = nativeType?.groups?.binding;
-  const argumentsSource = nativeType?.groups?.arguments;
+  const typeBinding = nativeType?.groups?.['binding'];
+  const argumentsSource = nativeType?.groups?.['arguments'];
   const nativeImport = typeBinding === undefined ? undefined : namedSourceImport(source, typeBinding, true);
   return (
     argumentsSource !== undefined &&
@@ -3012,7 +3223,7 @@ interface LocalReadFactoryMaker {
 
 const localReadFactoryMaker = (source: string, candidate: string): LocalReadFactoryMaker | undefined => {
   const initializer = constInitializer(source, candidate);
-  const maker = /^(?<name>make[A-Z][A-Za-z0-9_$]*)\(/u.exec(initializer ?? '')?.groups?.name;
+  const maker = /^(?<name>make[A-Z][A-Za-z0-9_$]*)\(/u.exec(initializer ?? '')?.groups?.['name'];
   const makerSource = maker === undefined ? undefined : constInitializer(source, maker);
   if (initializer === undefined || maker === undefined || makerSource === undefined || !makerSource.startsWith('(')) {
     return undefined;
@@ -3160,8 +3371,8 @@ const localReadFactoryDataOptions = (
   argument: string | undefined,
 ): { readonly bindings: ReadonlyMap<string, number>; readonly name: string } | undefined => {
   const parsed = /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*):\s*(?<optionsType>\{[\s\S]*\})\s*=\s*\{\s*\}$/u.exec(parameter);
-  const name = parsed?.groups?.name;
-  const optionsType = parsed?.groups?.optionsType;
+  const name = parsed?.groups?.['name'];
+  const optionsType = parsed?.groups?.['optionsType'];
   if (name === undefined || optionsType === undefined) {
     return undefined;
   }
@@ -3179,7 +3390,7 @@ const localReadFactoryDataOptions = (
   );
   if (
     descriptors.some((descriptor) => descriptor === undefined) ||
-    new Set(descriptors.map((descriptor) => descriptor?.key)).size !== descriptors.length
+    new Set(descriptors.map((descriptor) => descriptor?.['key'])).size !== descriptors.length
   ) {
     return undefined;
   }
@@ -3190,7 +3401,7 @@ const localReadFactoryDataOptions = (
   }
   for (const entry of entries) {
     const key = objectEntryKey(entry);
-    const type = descriptors.find((property) => property?.key === key)?.type;
+    const type = descriptors.find((property) => property?.['key'] === key)?.['type'];
     const value = key === undefined ? undefined : objectProperty(argument ?? '', key);
     if (
       type === undefined ||
@@ -3247,9 +3458,9 @@ const localReadFactoryDependencies = (
       /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*):\s*typeof\s+(?<dependency>[A-Za-z_$][A-Za-z0-9_$]*)(?:\s*=\s*(?<default>[A-Za-z_$][A-Za-z0-9_$]*))?$/u.exec(
         parameter,
       );
-    const dependency = parsed?.groups?.dependency;
-    const defaultValue = parsed?.groups?.default;
-    const parameterName = parsed?.groups?.name;
+    const dependency = parsed?.groups?.['dependency'];
+    const defaultValue = parsed?.groups?.['default'];
+    const parameterName = parsed?.groups?.['name'];
     if (
       dependency === undefined ||
       parameterName === undefined ||
@@ -3311,7 +3522,7 @@ export const hasOwnerLocalReadServiceFactoryResult = (
 const READ_OWNER_PERMISSION_CALL = /^(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)(?:<[\s\S]+>)?\(/u;
 
 const isCoreReadOwnerPermissionDeclaration = (source: string, value: string): boolean => {
-  const binding = READ_OWNER_PERMISSION_CALL.exec(value)?.groups?.binding;
+  const binding = READ_OWNER_PERMISSION_CALL.exec(value)?.groups?.['binding'];
   const imported = binding === undefined ? undefined : namedSourceImport(source, binding);
   return (
     wholeCallArguments(value, READ_OWNER_PERMISSION_CALL, true)?.length === 2 &&
@@ -3336,7 +3547,7 @@ const hasOwnerReadPermissionFactoryExport = (source: string, binding: string): b
     return false;
   }
   const returned = initializer.slice(arrow + 2).trim();
-  const coreBinding = READ_OWNER_PERMISSION_CALL.exec(returned)?.groups?.binding;
+  const coreBinding = READ_OWNER_PERMISSION_CALL.exec(returned)?.groups?.['binding'];
   return (
     coreBinding !== undefined &&
     !new RegExp(`\\b${escapeRegExp(coreBinding)}\\b`, 'u').test(initializer.slice(0, arrow)) &&
@@ -3368,7 +3579,7 @@ export const hasReadOwnerPermissionDeclaration = (
   if (isCoreReadOwnerPermissionDeclaration(source, expression)) {
     return true;
   }
-  const binding = READ_OWNER_PERMISSION_CALL.exec(expression)?.groups?.binding;
+  const binding = READ_OWNER_PERMISSION_CALL.exec(expression)?.groups?.['binding'];
   const imported = binding === undefined ? undefined : namedSourceImport(source, binding);
   if (
     imported === undefined ||
@@ -3409,7 +3620,7 @@ const hasReadCallbacks = (
       return false;
     }
     const initializer = constInitializer(source, candidate);
-    const factory = /^(?<name>make[A-Z][A-Za-z0-9_$]*)\(/u.exec(initializer ?? '')?.groups?.name;
+    const factory = /^(?<name>make[A-Z][A-Za-z0-9_$]*)\(/u.exec(initializer ?? '')?.groups?.['name'];
     return (
       initializer !== undefined &&
       factory !== undefined &&
@@ -3559,7 +3770,7 @@ const publishesModuleApiContract = (
   packageName: string,
   exportName: string,
 ): boolean => {
-  const contractName = MODULE_API_CONTRACT_EXPORT.exec(exportName)?.groups?.name;
+  const contractName = MODULE_API_CONTRACT_EXPORT.exec(exportName)?.groups?.['name'];
   return (
     contractName !== undefined &&
     [...sources.entries()].filter(([candidate, source]) => {
@@ -3649,10 +3860,11 @@ const topLevelConstInitializers = (program: Program): ReadonlyMap<string, Expres
     if (declaration?.type === 'VariableDeclaration' && declaration.kind === 'const') {
       for (const declarator of declaration.declarations) {
         if (declarator.id.type === 'Identifier' && declarator.init !== null && declarator.init !== undefined) {
-          if (initializers.has(declarator.id.name)) {
-            repeated.add(declarator.id.name);
+          const { name: bindingName } = declarator.id;
+          if (initializers.has(bindingName)) {
+            repeated.add(bindingName);
           }
-          initializers.set(declarator.id.name, declarator.init);
+          initializers.set(bindingName, declarator.init);
         }
       }
     }
@@ -3973,13 +4185,13 @@ const hasReadEntrypoint = (source: string, entrypoint: string, identity: Readonl
     ];
     return declarations.length === 1;
   };
-  const result =
+  return (
     (access === "'read'" || access === '"read"' || access === "'historical_read'" || access === '"historical_read"') &&
     Object.entries(identity).every(([property, value]) => {
       const actual = objectPropertyValue(entrypoint, property);
       return matchesExactString(actual, value);
-    });
-  return result;
+    })
+  );
 };
 
 const hasReadContract = (
@@ -4149,13 +4361,12 @@ const isAllowedThinServerImport = (module: string, allowedImports: ReadonlySet<s
 
 const thinServerImportSpans = (source: string, allowedImports: ReadonlySet<string>): readonly SourceSpan[] => {
   const imports = /\bimport\s+(?:type\s+)?\{[^}]*\}\s+from\s+['"](?<module>[^'"]+)['"]\s*;/gu;
-  return [...source.matchAll(imports)]
-    .filter(
-      (match) =>
-        isTopLevelCodePosition(source, match.index) &&
-        isAllowedThinServerImport(match.groups?.module ?? '', allowedImports),
-    )
-    .map((match) => ({ end: match.index + match[0].length, start: match.index }));
+  return [...source.matchAll(imports)].flatMap((match) =>
+    isTopLevelCodePosition(source, match.index) &&
+    isAllowedThinServerImport(match.groups?.['module'] ?? '', allowedImports)
+      ? [{ end: match.index + match[0].length, start: match.index }]
+      : [],
+  );
 };
 
 const thinServerDeclarations = (exportedName: string, domainMapperName: string | undefined): readonly RegExp[] => [
@@ -4278,7 +4489,7 @@ const hasDomainMapperContract = (
   ];
   return (
     expression !== undefined &&
-    /^\([^)]*\)\s*:\s*[\s\S]*=>\s*\{/u.test(expression) &&
+    /^\([^)]*\)\s*:[\s\S]*=>\s*\{/u.test(expression) &&
     constructors.length > 0 &&
     constructors.every((problemConstructor) => hasExactValueImport(source, problemConstructor, contractImport)) &&
     hasExactValueImport(source, 'Schema', 'effect') &&
@@ -4411,14 +4622,11 @@ const hasHttpContractImports = (source: string): boolean =>
 const hasExactDomainProblemImport = (source: string, problem: string): boolean => {
   const imports = [
     ...source.matchAll(
-      /^\s*import\s*\{(?<values>[^}]*)\}\s*from\s*'(?<module>\.[/][a-z][a-z0-9-]*-domain-(?:conflict|policy|unavailable)-problem\.ts)';/gmu,
+      /^[ \t]*import\s*\{(?<values>[^}]*)\}\s*from\s*'(?<module>\.\/[a-z][a-z0-9-]*-domain-(?:conflict|policy|unavailable)-problem\.ts)';/gmu,
     ),
   ];
   return imports.some((candidate) =>
-    (candidate.groups?.values ?? '')
-      .split(',')
-      .map((entry) => entry.trim())
-      .includes(problem),
+    (candidate.groups?.['values'] ?? '').split(',').some((entry) => entry.trim() === problem),
   );
 };
 
@@ -4444,10 +4652,12 @@ const hasHttpContractErrorEntries = (
   if (errorEntries === undefined) {
     return false;
   }
-  const domainProblems = errorEntries.filter((entry) => !problems.includes(entry));
+  const declaredProblems = new Set(problems);
+  const entries = new Set(errorEntries);
+  const domainProblems = errorEntries.filter((entry) => !declaredProblems.has(entry));
   return (
-    new Set(errorEntries).size === errorEntries.length &&
-    problems.every((problem) => errorEntries.includes(problem)) &&
+    entries.size === errorEntries.length &&
+    problems.every((problem) => entries.has(problem)) &&
     domainProblems.every((problem) =>
       problem === REQUEST_SCHEMA_PROBLEM_SCHEMA
         ? hasCanonicalRequestSchemaProblemImport(source)
@@ -4561,8 +4771,11 @@ const hasPublishedRegistration = (registration: string, contribution: GovernedRe
     `^(?:'${escapedName}'|${escapedName})\\s*:\\s*\\(\\s*\\)\\s*=>\\s*import\\(\\s*'${escapedClient}'\\s*\\)$`,
     'u',
   );
-  const canonicalRegistrationPattern =
-    /^(?:'(?<quoted>[a-z][a-z0-9]*(?:-[a-z0-9]+)*)'|(?<bare>[a-z][a-z0-9]*(?:-[a-z0-9]+)*))\s*:\s*\(\s*\)\s*=>\s*import\(\s*'(?:\.\/src\/api\/(?<file>[a-z][a-z0-9]*(?:-[a-z0-9]+)*)-client\.ts|@app\/[a-z][a-z0-9-]*\/(?<published>[a-z][a-z0-9]*(?:-[a-z0-9]+)*)\/client)'\s*\)$/u;
+  const kebab = String.raw`[a-z][a-z0-9]*(?:-[a-z0-9]+)*`;
+  const canonicalRegistrationPattern = new RegExp(
+    String.raw`^(?:'(?<quoted>${kebab})'|(?<bare>${kebab}))\s*:\s*\(\s*\)\s*=>\s*import\(\s*'(?:\.\/src\/api\/(?<file>${kebab})-client\.ts|@app\/[a-z][a-z0-9-]*\/(?<published>${kebab})\/client)'\s*\)$`,
+    'u',
+  );
   return (
     registrationEntries?.filter((entry) => registrationPattern.test(entry)).length === 1 &&
     allRegistrationEntries?.every((entry) => {
@@ -4570,11 +4783,14 @@ const hasPublishedRegistration = (registration: string, contribution: GovernedRe
         return true;
       }
       const match = canonicalRegistrationPattern.exec(entry);
-      const name = match?.groups?.quoted ?? match?.groups?.bare;
-      const file = match?.groups?.file;
+      const name = match?.groups?.['quoted'] ?? match?.groups?.['bare'];
+      const file = match?.groups?.['file'];
       return (
         name !== undefined &&
-        (match?.groups?.published === name || file === name || file === `${name}-report` || file === `${name}-search`)
+        (match?.groups?.['published'] === name ||
+          file === name ||
+          file === `${name}-report` ||
+          file === `${name}-search`)
       );
     }) === true &&
     allRegistrationEntries?.filter((entry) => objectEntryKey(entry) === contribution.name).length === 1 &&
@@ -5215,10 +5431,9 @@ const reexportedProblems = (graph: ModuleGraph, entry: OwnerEntry): readonly str
           };
         });
   const heldFiles = new Set(
-    referred
-      .flatMap(({ held }) => held)
-      .flatMap(([, origin]) => origin.trail.slice(1))
-      .filter((file) => !files.has(file)),
+    referred.flatMap(({ held }) =>
+      held.flatMap(([, origin]) => origin.trail.slice(1).filter((file) => !files.has(file))),
+    ),
   );
   const how = (file: string): string => (heldFiles.has(file) ? 'holds a whole module through' : 're-exports through');
   const problems: string[] = [];
@@ -5421,9 +5636,7 @@ const hasPublishedContract = (
     ),
     sharedRoot: hasGovernedSharedApiRoot(sharedApi),
   };
-  const failed = Object.entries(publicationChecks)
-    .filter(([, valid]) => !valid)
-    .map(([name]) => name);
+  const failed = Object.entries(publicationChecks).flatMap(([name, valid]) => (valid ? [] : [name]));
   if (failed.length > 0) {
     diagnostics?.push(`${contribution.name} publication: ${failed.join(', ')}`);
   }
@@ -5472,7 +5685,7 @@ const nativeMetadataRoot = (source: string, factory: string): NativeMetadataRoot
     (declaration) => declaration.index !== undefined && isTopLevelCodePosition(source, declaration.index),
   );
   const roots = declarations.flatMap((declaration) => {
-    const name = declaration.groups?.name;
+    const name = declaration.groups?.['name'];
     const initializer = name === undefined ? undefined : constInitializer(source, name);
     const args =
       initializer === undefined
@@ -5597,7 +5810,7 @@ const hasMatchingModuleApiSlots = (
       '// </generated-module-manifest-operation-contracts>',
     );
   const keys = manifestApis.map(objectEntryKey);
-  const publishedKeys = nativeOperations?.publicApiNames ?? keys;
+  const publishedKeys = new Set(nativeOperations?.publicApiNames ?? keys);
   return (
     readApis.length === moduleApiCount &&
     new Set(keys).size === keys.length &&
@@ -5605,7 +5818,7 @@ const hasMatchingModuleApiSlots = (
       operationEntries.every((entry) => {
         const apiKey = tokenizeGovernedClient(objectProperty(entry, 'apiKey') ?? '');
         return (
-          apiKey.length === 1 && apiKey[0]?.kind === SyntaxKind.StringLiteral && publishedKeys.includes(apiKey[0].value)
+          apiKey.length === 1 && apiKey[0]?.kind === SyntaxKind.StringLiteral && publishedKeys.has(apiKey[0].value)
         );
       })) &&
     actionApis.every((entry) => {
@@ -5644,7 +5857,7 @@ const hasMatchingModuleApiSlots = (
 };
 
 const governedOwnerModuleId = (manifest: string | undefined): string | undefined =>
-  /^\/\/ @ontos-module-id (?<moduleId>[^\s]+)$/mu.exec(manifest ?? '')?.groups?.moduleId;
+  /^\/\/ @ontos-module-id (?<moduleId>[^\s]+)$/mu.exec(manifest ?? '')?.groups?.['moduleId'];
 
 /** Keep the generated call shape while permitting a checked, declaration-safe Action type. */
 export const hasGeneratedActionRegistrationBinding = (
@@ -5667,8 +5880,8 @@ export const hasGeneratedActionRegistrationBinding = (
   return (
     typedMatch !== null &&
     isCodePosition(source, typedMatch.index) &&
-    source.includes(`domainErrorSchema: ${typedMatch.groups?.error},`) &&
-    (typedMatch.groups?.events !== 'typeof domainEvents' || source.includes('domainEvents,')) &&
+    source.includes(`domainErrorSchema: ${typedMatch.groups?.['error']},`) &&
+    (typedMatch.groups?.['events'] !== 'typeof domainEvents' || source.includes('domainEvents,')) &&
     source.includes(`payloadSchema: ${type}PayloadSchema,`) &&
     source.includes(`resultSchema: ${type}ResultSchema,`)
   );
@@ -5685,11 +5898,11 @@ export const hasGeneratedActionKeyIdentity = (source: string, expectedKey: strin
     ),
   ].filter((match) => isCodePosition(source, match.index));
   return declarations.some((declaration) => {
-    if (declaration.groups?.key !== expectedKey) {
+    if (declaration.groups?.['key'] !== expectedKey) {
       return false;
     }
     const { alias } = declaration.groups;
-    if (alias === undefined || declarations.filter((candidate) => candidate.groups?.alias === alias).length !== 1) {
+    if (alias === undefined || declarations.filter((candidate) => candidate.groups?.['alias'] === alias).length !== 1) {
       return false;
     }
     const property = new RegExp(`\\bactionKey\\s*(?::\\s*${escapeRegExp(alias)}\\b|(?=\\s*[,}]))`, 'gu');
@@ -6090,7 +6303,7 @@ interface PublicContractSourceLocation {
 const publicContractSpecifier = (source: string): string | undefined =>
   /^\s*export\s+\*\s+from\s+(?<quote>['"])(?<specifier>@app\/[a-z][a-z0-9-]*(?:\/[a-z][a-z0-9-]*)*)\k<quote>;\s*$/u.exec(
     maskComments(source),
-  )?.groups?.specifier;
+  )?.groups?.['specifier'];
 
 const isClosedPublicContractExport = (source: string, specifier: string): boolean =>
   publicContractSpecifier(source) === specifier &&
@@ -6336,7 +6549,7 @@ export const hasPublishedGeneratedActionContractShim = (
   if (!hasCompleteGeneratedModuleApiSeamInputs(inputs)) {
     return false;
   }
-  const appId = /^\/\/ @ontos-deployment-app-id (?<appId>[^\s]+)$/mu.exec(inputs.manifest)?.groups?.appId;
+  const appId = /^\/\/ @ontos-deployment-app-id (?<appId>[^\s]+)$/mu.exec(inputs.manifest)?.groups?.['appId'];
   if (appId === undefined) {
     return false;
   }
@@ -6423,8 +6636,8 @@ const headerCarryingPackageFiles = (sources: ReadonlyMap<string, string>): reado
 export const publishedPackageReads = (sources: ReadonlyMap<string, string>): readonly PublishedPackageRead[] =>
   headerCarryingPackageFiles(sources).flatMap(([contractPath, contractSource]): readonly PublishedPackageRead[] => {
     const leaf = PACKAGE_READ_PATTERN.exec(contractPath)?.groups;
-    const packagePath = leaf?.packagePath;
-    const name = leaf?.name;
+    const packagePath = leaf?.['packagePath'];
+    const name = leaf?.['name'];
     if (packagePath === undefined || name === undefined) {
       return [];
     }
@@ -6491,7 +6704,7 @@ export const packageReadProblems = (
   const misplaced = headerCarryingPackageFiles(sources).flatMap(([file]) => {
     const client = PACKAGE_CLIENT_PATTERN.exec(file)?.groups;
     const canonical =
-      reads.has(file) || (client !== undefined && reads.has(`${client.packagePath}/src/apis/${client.name}.ts`));
+      reads.has(file) || (client !== undefined && reads.has(`${client['packagePath']}/src/apis/${client['name']}.ts`));
     return canonical
       ? []
       : [
@@ -6799,6 +7012,9 @@ const hasCompleteGeneratedContribution = (
       path.posix.normalize(path.posix.join(verticalPath, 'api', readImport)),
       verticalPath,
     ),
+    schemaVersion:
+      contribution.kind !== MODULE_API_KIND ||
+      hasMatchingPublishedSchemaVersion(readSource, canonicalContract, context.moduleId, contribution.name),
     server: hasServerContract(
       serverSource,
       escapeRegExp(camel),
@@ -6810,9 +7026,7 @@ const hasCompleteGeneratedContribution = (
       context.deploymentAppId,
     ),
   };
-  const failed = Object.entries(checks)
-    .filter(([, valid]) => !valid)
-    .map(([name]) => name);
+  const failed = Object.entries(checks).flatMap(([name, valid]) => (valid ? [] : [name]));
   if (failed.length > 0) {
     context.diagnostics?.push(`${contribution.name}: ${failed.join(', ')}`);
   }
@@ -6846,12 +7060,12 @@ const workspaceOf = (sources: ReadonlyMap<string, string>): Workspace => {
   // The packages whose files the sources hold, beside their manifests.
   const held = new Set(
     [...sources.keys()].flatMap((file) => {
-      const dir = /^(?<dir>(?:apps|verticals|packages)\/[^/]+)\/(?!package\.json$)/u.exec(file)?.groups?.dir;
+      const dir = /^(?<dir>(?:apps|verticals|packages)\/[^/]+)\/(?!package\.json$)/u.exec(file)?.groups?.['dir'];
       return dir === undefined ? [] : [dir];
     }),
   );
   for (const [file, source] of sources) {
-    const root = /^(?<root>apps|verticals|packages)\/[^/]+\/package\.json$/u.exec(file)?.groups?.root;
+    const root = /^(?<root>apps|verticals|packages)\/[^/]+\/package\.json$/u.exec(file)?.groups?.['root'];
     const manifest = root === undefined ? undefined : packageReadManifest(source);
     if (manifest?.name !== undefined) {
       packages.set(manifest.name, {
@@ -7694,6 +7908,10 @@ export const hasRuntimeNamedSourceImport = (
   return origin?.imported === imported && origin.modulePath === modulePath;
 };
 
+/** Whether `SecureRandom` is the runtime import of Effect's own secure random service. */
+const hasSecureRandomImport = (source: string): boolean =>
+  hasRuntimeNamedSourceImport(source, 'SecureRandom', 'SecureRandom', EFFECT_CRYPTO_MODULE);
+
 interface NativeReadLayerInjection {
   readonly bindings: readonly string[];
   readonly factorySource: string;
@@ -7714,7 +7932,7 @@ const nativeReadTupleBinding = (
     ),
   ];
   const injection = injections.length === 1 ? injections[0] : undefined;
-  const bindings = injection?.groups?.bindings
+  const bindings = injection?.groups?.['bindings']
     ?.split(',')
     .map((entry) => entry.trim())
     .filter(Boolean);
@@ -7724,9 +7942,9 @@ const nativeReadTupleBinding = (
     `^[A-Za-z][A-Za-z0-9]*:\\s*Layer\\.Layer<\\s*${escapeRegExp(service)},\\s*Layer\\.Error<typeof (?<provider>[A-Za-z][A-Za-z0-9]*)>\\s*>$`,
     'u',
   ).exec(element ?? '');
-  const provider = contract?.groups?.provider;
+  const provider = contract?.groups?.['provider'];
   return injection !== undefined &&
-    injection.groups?.args === tuple.args &&
+    injection.groups?.['args'] === tuple.args &&
     codeDepthBeforePosition(tuple.factorySource, injection.index) === 1 &&
     bindings !== undefined &&
     bindings.length === tuple.elements.length &&
@@ -7839,12 +8057,12 @@ const originalPlatformImportBinding = (source: string, exported: string, moduleP
     ),
   ].filter((entry) => isTopLevelCodePosition(source, entry.index));
   const candidates = declarations.flatMap((entry) =>
-    (entry.groups?.names ?? '').split(',').flatMap((name) => {
+    (entry.groups?.['names'] ?? '').split(',').flatMap((name) => {
       const alias = new RegExp(
         `^${escapeRegExp(exported)}(?:\\s+as\\s+(?<binding>[A-Za-z_$][A-Za-z0-9_$]*))?$`,
         'u',
       ).exec(name.trim());
-      return alias === null ? [] : [alias.groups?.binding ?? exported];
+      return alias === null ? [] : [alias.groups?.['binding'] ?? exported];
     }),
   );
   const bindings = candidates.filter((binding) => hasRuntimeNamedSourceImport(source, binding, exported, modulePath));
@@ -7852,7 +8070,7 @@ const originalPlatformImportBinding = (source: string, exported: string, moduleP
 };
 
 const nativeLayerNamespace = (source: string, expression: string): string | undefined => {
-  const binding = /^(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\./u.exec(maskComments(expression).trim())?.groups?.binding;
+  const binding = /^(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\./u.exec(maskComments(expression).trim())?.groups?.['binding'];
   return binding !== undefined &&
     ['effect', EFFECT_EDGE_MODULE].some((modulePath) =>
       hasRuntimeNamedSourceImport(source, binding, 'Layer', modulePath),
@@ -7946,7 +8164,7 @@ const hasStableApprovalValueBinding = (source: string, binding: string, declarat
       'gu',
     );
     for (const match of source.matchAll(pattern)) {
-      const alias = match.groups?.alias;
+      const alias = match.groups?.['alias'];
       if (alias === undefined || protectedBindings.has(alias) || !isCodePosition(source, match.index)) {
         return false;
       }
@@ -7971,9 +8189,12 @@ const originalApprovalReexport = (source: string, binding: string, context: Owne
   const exports = [
     ...maskComments(source).matchAll(/\bexport\s*\{(?<names>[^}]+)\}\s*from\s*['"](?<file>\.\.?\/[^'"]+\.ts)['"]/gu),
   ].flatMap((entry) =>
-    (entry.groups?.names ?? '').split(',').flatMap((name) => {
-      const parts = name.trim().split(/\s+as\s+/u);
-      return parts.at(-1) === binding ? [{ file: entry.groups?.file ?? '', name: parts[0] ?? '' }] : [];
+    (entry.groups?.['names'] ?? '').split(',').flatMap((name) => {
+      const parts = name
+        .trim()
+        .split(/\sas\s/u)
+        .map((part) => part.trim());
+      return parts.at(-1) === binding ? [{ file: entry.groups?.['file'] ?? '', name: parts[0] ?? '' }] : [];
     }),
   );
   const exported = exports.length === 1 ? exports[0] : undefined;
@@ -8109,9 +8330,9 @@ const hasDisjointOwnerServiceDeclaration = (
       hasDisjointOwnerServiceDeclaration(reexported.source, reexported.binding, reexported.context, true, depth + 1)
     );
   }
-  const identifier = />\s*\(\)\s*\(\s*(?<key>['"][^'"]+['"]|[A-Za-z_$][A-Za-z0-9_$]*)\s*,?\s*\)\s*\{\s*\}/u.exec(
+  const identifier = />\s*\(\)\s*\(\s*(?<key>['"][^'"]+['"]|[A-Za-z_$][A-Za-z0-9_$]*)\s*(?:,\s*)?\)\s*\{\s*\}/u.exec(
     target.slice(declaration.index),
-  )?.groups?.key;
+  )?.groups?.['key'];
   const key = identifier === undefined ? undefined : originalApprovalServiceKey(target, identifier, declaration.index);
   return (
     key?.startsWith(`@app/${path.posix.basename(context.ownerPath)}/`) === true &&
@@ -8166,9 +8387,9 @@ const approvalNativeLayerOutput = (
   }
   const tag = args[0] ?? '';
   if (
-    tag === 'Crypto.Crypto' &&
-    hasRuntimeNamedSourceImport(source, 'Crypto', 'Crypto', 'effect') &&
-    hasStableReadFactoryBindingsStaged(source, new Map([['Crypto', 0]]), '')
+    tag === 'SecureRandom.SecureRandom' &&
+    hasSecureRandomImport(source) &&
+    hasStableReadFactoryBindingsStaged(source, new Map([['SecureRandom', 0]]), '')
   ) {
     return { action: false, approvals: 0 };
   }
@@ -8220,7 +8441,7 @@ const approvalCoreLayerOutput = (
 };
 
 const approvalOverlayArgument = (source: string, expression: string): string | undefined => {
-  const called = /^(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(expression)?.groups?.binding;
+  const called = /^(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(expression)?.groups?.['binding'];
   const initializer = called === undefined ? undefined : constInitializerStaged(source, called);
   const provision = initializer === undefined ? undefined : originalApprovalProvisionInput(source, initializer);
   const args =
@@ -8245,13 +8466,13 @@ const hasClosedApprovalFactoryParameters = (initializer: string, returned: strin
     parameters?.length === 1
       ? /^(?<binding>[A-Za-z_$][A-Za-z0-9_$]*):\s*Partial<[A-Za-z_$][A-Za-z0-9_$]*>\s*=\s*\{\s*\}$/u.exec(
           parameters[0] ?? '',
-        )?.groups?.binding
+        )?.groups?.['binding']
       : undefined;
   return parameter !== undefined && hasStableReadFactoryBindingsStaged(returned, new Map([[parameter, 0]]), '');
 };
 
 const approvalZeroArgumentFactoryOutput = (source: string, expression: string): string | undefined => {
-  const called = /^(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\(\)$/u.exec(expression)?.groups?.binding;
+  const called = /^(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\(\)$/u.exec(expression)?.groups?.['binding'];
   const initializer = called === undefined ? undefined : constInitializerStaged(source, called);
   const returned = initializer === undefined ? undefined : callbackReturnedExpressionStaged(initializer);
   return called !== undefined &&
@@ -8610,7 +8831,7 @@ const ownerApprovalGroupMount = (
   const auth =
     /\.handle\(\s*['"]approve['"]\s*,\s*[A-Za-z_$][A-Za-z0-9_$]*\(\s*(?<auth>[A-Za-z_$][A-Za-z0-9_$]*)\s*\)/u.exec(
       build ?? '',
-    )?.groups?.auth;
+    )?.groups?.['auth'];
   if (receivingApi === undefined || group === undefined || build === undefined || auth === undefined) {
     return undefined;
   }
@@ -8758,8 +8979,8 @@ const explicitOwnerApiGroupUnion = (source: string, name: string): OwnerApproval
     `\\btype\\s+${escapeRegExp(name)}\\s*=\\s*(?<extractor>[A-Za-z_$][A-Za-z0-9_$]*)\\s*<(?<members>\\s*\\|?\\s*typeof\\s+[A-Za-z_$][A-Za-z0-9_$]*(?:\\s*\\|\\s*typeof\\s+[A-Za-z_$][A-Za-z0-9_$]*)*\\s*)>\\s*;`,
     'u',
   ).exec(maskComments(source));
-  const extractor = match?.groups?.extractor;
-  const union = match?.groups?.members;
+  const extractor = match?.groups?.['extractor'];
+  const union = match?.groups?.['members'];
   if (
     match === null ||
     extractor === undefined ||
@@ -8770,7 +8991,7 @@ const explicitOwnerApiGroupUnion = (source: string, name: string): OwnerApproval
     return { kind: 'invalid' };
   }
   const members = [...union.matchAll(/\btypeof\s+(?<name>[A-Za-z_$][A-Za-z0-9_$]*)/gu)].map(
-    (member) => member.groups?.name ?? '',
+    (member) => member.groups?.['name'] ?? '',
   );
   return new Set(members).size === members.length
     ? { end: match.index + match[0].lastIndexOf('>'), kind: 'explicit', members }
@@ -8795,15 +9016,15 @@ export const inspectOwnerApprovalApiType = (source: string): OwnerApprovalApiTyp
   if (declaration === null) {
     return { kind: 'invalid' };
   }
-  const alias = declaration.groups?.type;
+  const alias = declaration.groups?.['type'];
   if (alias === undefined) {
     return { kind: 'inferred' };
   }
   const native = new RegExp(
-    `\\btype\\s+${escapeRegExp(alias)}\\s*=\\s*HttpApi\\.HttpApi<\\s*['"]${escapeRegExp(declaration.groups?.id ?? '')}['"]\\s*,\\s*(?<groups>[A-Za-z_$][A-Za-z0-9_$]*)\\s*>\\s*;`,
+    `\\btype\\s+${escapeRegExp(alias)}\\s*=\\s*HttpApi\\.HttpApi<\\s*['"]${escapeRegExp(declaration.groups?.['id'] ?? '')}['"]\\s*,\\s*(?<groups>[A-Za-z_$][A-Za-z0-9_$]*)\\s*>\\s*;`,
     'u',
   ).exec(maskComments(source));
-  const groups = native?.groups?.groups;
+  const groups = native?.groups?.['groups'];
   return groups !== undefined && uniqueOwnerApiTypeAlias(source, alias) && hasOriginalOwnerApiTypeImport(source)
     ? explicitOwnerApiGroupUnion(source, groups)
     : { kind: 'invalid' };
@@ -9207,7 +9428,8 @@ const hasLiteralIdentityProperty = (source: string, object: string, property: st
   if (actual === undefined || !/^[A-Za-z_$][A-Za-z0-9_$]*$/u.test(actual)) {
     return false;
   }
-  const initializer = constInitializerStaged(source, actual)?.replace(/\s+as\s+const$/u, '');
+  const declared = constInitializerStaged(source, actual);
+  const initializer = declared === undefined ? undefined : (constAssertionOperand(declared) ?? declared);
   return (
     (initializer === `'${literal}'` || initializer === `"${literal}"`) &&
     hasStableReadFactoryBindingsStaged(source, new Map([[actual, 1]]), '')
@@ -9230,7 +9452,7 @@ const originalScopedFactoryExecutor = (source: string, parameter: string | undef
 
 /** The owner may derive the same scoped executor from the public Read factory's first parameter. */
 const derivedReadTransactionBinding = (source: string, parameter: string | undefined): string | undefined => {
-  const alias = /^transaction:\s*(?<alias>[A-Za-z_$][A-Za-z0-9_$]*)$/u.exec(parameter ?? '')?.groups?.alias;
+  const alias = /^transaction:\s*(?<alias>[A-Za-z_$][A-Za-z0-9_$]*)$/u.exec(parameter ?? '')?.groups?.['alias'];
   if (alias === undefined || topLevelBindingDeclarations(source, alias).length !== 1) {
     return undefined;
   }
@@ -9335,11 +9557,14 @@ const hasNativePrepareScopeForwarder = (source: string, initializer: string): bo
           1,
           closing,
         ).filter((parameter) => parameter !== '');
-  const context = /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*):\s*ReadPrepareContext$/u.exec(parameters[1] ?? '')?.groups?.name;
-  const input = /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*):\s*[A-Za-z_$][A-Za-z0-9_$]*$/u.exec(parameters[0] ?? '')?.groups
-    ?.name;
+  const context = /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*):\s*ReadPrepareContext$/u.exec(parameters[1] ?? '')?.groups?.[
+    'name'
+  ];
+  const input = /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*):\s*[A-Za-z_$][A-Za-z0-9_$]*$/u.exec(parameters[0] ?? '')?.groups?.[
+    'name'
+  ];
   const returned = callbackReturnedExpressionStaged(initializer);
-  const binding = /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(returned ?? '')?.groups?.name;
+  const binding = /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(returned ?? '')?.groups?.['name'];
   return (
     parameters.length === 2 &&
     context !== undefined &&
@@ -9397,7 +9622,7 @@ const readPhaseReturnedExpression = (phaseSource: string): string | undefined =>
 
 const hasReadPhaseArguments = (parameters: readonly string[], argumentsList: readonly string[]): boolean => {
   const names = parameters.map(
-    (parameter) => /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*)(?:\s*:[\s\S]+)?$/u.exec(parameter)?.groups?.name,
+    (parameter) => /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*)(?:\s*:[\s\S]+)?$/u.exec(parameter)?.groups?.['name'],
   );
   const [input, context] = names;
   if (names.length !== 2 || input === undefined || context === undefined || argumentsList[0] !== input) {
@@ -9422,7 +9647,7 @@ const readonlyReadResultBinding = (contract: string | undefined, member: string 
     : new RegExp(
         `\\breadonly\\s+${escapeRegExp(member)}\\s*:\\s*\\([\\s\\S]*?\\)\\s*=>\\s*ReturnType<typeof\\s+(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\\s*>\\s*;`,
         'u',
-      ).exec(contract)?.groups?.binding;
+      ).exec(contract)?.groups?.['binding'];
 
 const hasReadPhaseServiceCall = (
   source: string,
@@ -9430,11 +9655,12 @@ const hasReadPhaseServiceCall = (
   parameters: readonly string[],
   expression: string,
 ): boolean => {
-  const context = /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*):\s*ReadLoadContext</u.exec(parameters[1] ?? '')?.groups?.name;
+  const context = /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*):\s*ReadLoadContext</u.exec(parameters[1] ?? '')?.groups?.['name'];
   const imported = namedSourceImport(source, 'ReadLoadContext', true);
-  const inlineContract = /ReadLoadContext<\s*\{(?<body>[\s\S]*)\}\s*>$/u.exec(parameters[1] ?? '')?.groups?.body;
-  const member = /^[A-Za-z_$][A-Za-z0-9_$]*\.services\.(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(expression)?.groups
-    ?.name;
+  const inlineContract = /ReadLoadContext<\s*\{(?<body>[\s\S]*)\}\s*>$/u.exec(parameters[1] ?? '')?.groups?.['body'];
+  const member = /^[A-Za-z_$][A-Za-z0-9_$]*\.services\.(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(expression)?.groups?.[
+    'name'
+  ];
   const resultHelper = readonlyReadResultBinding(inlineContract, member);
   return (
     phase === 'load' &&
@@ -9468,7 +9694,9 @@ const hasReadProofChecks = (owner: ReadPhaseOwner, label: string, checks: Readon
 
 const hasOwnerLocalImportSources = (owner: ReadPhaseOwner, source: string): boolean =>
   [...maskComments(source).matchAll(/\bfrom\s*['"](?<file>\.\.?\/[^'"]+\.ts)['"]/gu)].every((match) => {
-    const file = path.posix.normalize(path.posix.join(path.posix.dirname(owner.readFile), match.groups?.file ?? ''));
+    const file = path.posix.normalize(
+      path.posix.join(path.posix.dirname(owner.readFile), match.groups?.['file'] ?? ''),
+    );
     return file.startsWith(`${owner.ownerPath}/`) && owner.sources.has(file);
   });
 
@@ -9507,7 +9735,7 @@ const hasPublicCoreReadCallable = (owner: ReadPhaseOwner, source: string, bindin
   }
   const initializer = constInitializerStaged(target, imported.imported);
   const returned = initializer === undefined ? undefined : callbackReturnedExpressionStaged(initializer);
-  const native = /^(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(returned ?? '')?.groups?.binding;
+  const native = /^(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(returned ?? '')?.groups?.['binding'];
   const callback = native === undefined ? undefined : constInitializerStaged(target, native);
   return (
     native !== undefined &&
@@ -9557,7 +9785,7 @@ const hasOriginalEmptyTaggedErrorClass = (schema: string, name: string): boolean
 const isOriginalFreshTaggedErrorFactory = (owner: ReadPhaseOwner, source: string, binding: string): boolean => {
   const initializer = constInitializerStaged(source, binding);
   const returned = initializer === undefined ? undefined : callbackReturnedExpressionStaged(initializer);
-  const error = /^new (?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(returned ?? '')?.groups?.binding;
+  const error = /^new (?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(returned ?? '')?.groups?.['binding'];
   const imported = error === undefined ? undefined : namedSourceImport(source, error);
   const file =
     imported?.modulePath.startsWith('.') === true
@@ -9641,10 +9869,11 @@ const hasReadonlyReadServiceResult = (
   parameters: readonly string[],
   expression: string,
 ): boolean => {
-  const contextType = /:\s*ReadLoadContext<\s*(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\s*(?:,|>)/u.exec(parameters[1] ?? '')
-    ?.groups?.name;
-  const member = /^[A-Za-z_$][A-Za-z0-9_$]*\.services\.(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(expression)?.groups
-    ?.name;
+  const contextType = /:\s*ReadLoadContext<\s*(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\s*[,>]/u.exec(parameters[1] ?? '')
+    ?.groups?.['name'];
+  const member = /^[A-Za-z_$][A-Za-z0-9_$]*\.services\.(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(expression)?.groups?.[
+    'name'
+  ];
   if (contextType === undefined || member === undefined) {
     return false;
   }
@@ -9680,7 +9909,7 @@ const originalReadInvocation = (
   | undefined => {
   const pipeline = outputPipeExpression(expression);
   const base = pipeline?.base ?? expression;
-  const binding = /^(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(base)?.groups?.binding;
+  const binding = /^(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(base)?.groups?.['binding'];
   if (binding === undefined) {
     return undefined;
   }
@@ -9754,7 +9983,7 @@ const hasOriginalRoutineInvokerInterface = (source: string, binding: string): bo
 };
 
 const hasOwnedRoutineInvokerType = (owner: ReadPhaseOwner, source: string, parameter: string): boolean => {
-  const type = /^[A-Za-z_$][A-Za-z0-9_$]*:\s*(?<type>[A-Za-z_$][A-Za-z0-9_$]*)$/u.exec(parameter)?.groups?.type;
+  const type = /^[A-Za-z_$][A-Za-z0-9_$]*:\s*(?<type>[A-Za-z_$][A-Za-z0-9_$]*)$/u.exec(parameter)?.groups?.['type'];
   if (type === undefined) {
     return false;
   }
@@ -9773,7 +10002,7 @@ const hasOwnedRoutineInvokerType = (owner: ReadPhaseOwner, source: string, param
 };
 
 const hasOwnedReadExecutorType = (owner: ReadPhaseOwner, source: string, parameter: string): boolean => {
-  const type = /^[A-Za-z_$][A-Za-z0-9_$]*:\s*(?<type>[A-Za-z_$][A-Za-z0-9_$]*)$/u.exec(parameter)?.groups?.type;
+  const type = /^[A-Za-z_$][A-Za-z0-9_$]*:\s*(?<type>[A-Za-z_$][A-Za-z0-9_$]*)$/u.exec(parameter)?.groups?.['type'];
   const imported = type === undefined ? undefined : namedSourceImport(source, type, true);
   const file =
     imported?.modulePath.startsWith('.') === true
@@ -9784,12 +10013,12 @@ const hasOwnedReadExecutorType = (owner: ReadPhaseOwner, source: string, paramet
     return false;
   }
   const alias = assignedExpression(target, new RegExp(`export type ${escapeRegExp(imported.imported)}\\s*=\\s*`, 'u'));
-  const pick = /^Pick<(?<executor>[A-Za-z_$][A-Za-z0-9_$]*),\s*(?<keys>['"A-Za-z |]+)>$/u.exec(alias ?? '')?.groups;
-  const executor = pick?.executor;
+  const pick = /^Pick<(?<executor>[A-Za-z_$][A-Za-z0-9_$]*),(?<keys>['"A-Za-z |]+)>$/u.exec(alias ?? '')?.groups;
+  const executor = pick?.['executor'];
   return (
     executor !== undefined &&
     derivedReadTransactionBinding(target, `transaction: ${executor}`) !== undefined &&
-    pick?.keys?.split('|').every((key) => /^['"](?:delete|insert|select|update)['"]$/u.test(key.trim())) === true &&
+    pick?.['keys']?.split('|').every((key) => /^['"](?:delete|insert|select|update)['"]$/u.test(key.trim())) === true &&
     hasStableReadFactoryBindingsStaged(source, new Map([[type, 0]]), '') &&
     hasStableReadFactoryBindingsStaged(
       target,
@@ -9805,7 +10034,7 @@ const hasOwnedReadExecutorType = (owner: ReadPhaseOwner, source: string, paramet
 };
 
 const hasOwnedReadTransactionType = (owner: ReadPhaseOwner, source: string, parameter: string): boolean => {
-  const type = /^[A-Za-z_$][A-Za-z0-9_$]*:\s*(?<type>[A-Za-z_$][A-Za-z0-9_$]*)$/u.exec(parameter)?.groups?.type;
+  const type = /^[A-Za-z_$][A-Za-z0-9_$]*:\s*(?<type>[A-Za-z_$][A-Za-z0-9_$]*)$/u.exec(parameter)?.groups?.['type'];
   const imported = type === undefined ? undefined : namedSourceImport(source, type, true);
   const file =
     imported?.modulePath.startsWith('.') === true
@@ -9913,7 +10142,7 @@ const scopedReadAdapterInput = (target: NonNullable<ReturnType<typeof originalRe
   const parameters = readCallableParameters(target.initializer);
   const first = /^transaction:\s*Parameters<typeof\s+(?<factory>[A-Za-z_$][A-Za-z0-9_$]*)>\[0\]$/u.exec(
     parameters?.[0] ?? '',
-  )?.groups?.factory;
+  )?.groups?.['factory'];
   const returned = callbackReturnedExpressionStaged(target.initializer);
   const pipeline = returned === undefined ? undefined : outputPipeExpression(returned);
   const mapper =
@@ -9971,7 +10200,7 @@ const originalScopedReadScopeBinding = (
   const declared =
     /^(?:readonly\s+)?(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\s*:\s*(?:OperationalScope|Pick<OperationalScope,\s*'tenantId'\s*>)$/u.exec(
       parameter,
-    )?.groups?.name;
+    )?.groups?.['name'];
   if (declared === undefined) {
     return /readonly\s+scope:\s*OperationalScope\s*[;}]/u.test(parameter) ? 'scope' : undefined;
   }
@@ -10068,7 +10297,7 @@ const hasOriginalDefaultMethods = (source: string, methods: string, transaction:
     const method = key === undefined ? undefined : objectProperty(methods, key);
     const names = method === undefined ? undefined : readCallableParameterNames(method);
     const returned = method === undefined ? undefined : callbackReturnedExpressionStaged(method);
-    const binding = /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(returned ?? '')?.groups?.name;
+    const binding = /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(returned ?? '')?.groups?.['name'];
     return (
       method !== undefined &&
       names?.length === 2 &&
@@ -10084,7 +10313,7 @@ const transactionDefaultDefinition = (source: string, parameter: string) => {
     /^[A-Za-z_$][A-Za-z0-9_$]*:\s*(?<type>[A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*(?<factory>[A-Za-z_$][A-Za-z0-9_$]*)\((?<transaction>[A-Za-z_$][A-Za-z0-9_$]*)\)$/u.exec(
       parameter,
     )?.groups;
-  const initializer = match === undefined ? undefined : constInitializerStaged(source, match.factory ?? '');
+  const initializer = match === undefined ? undefined : constInitializerStaged(source, match['factory'] ?? '');
   const returned = initializer === undefined ? undefined : callbackReturnedExpressionStaged(initializer);
   const methods = returned?.startsWith('(') === true ? returned.slice(1, -1).trim() : returned;
   return match !== undefined && initializer !== undefined && methods !== undefined && returned !== undefined
@@ -10102,17 +10331,17 @@ const hasOriginalTransactionDefault = (
     return false;
   }
   const { initializer, match, methods, returned } = definition;
-  const service = namedSourceImport(target.source, match.type ?? '', true);
+  const service = namedSourceImport(target.source, match['type'] ?? '', true);
   return (
-    transaction.split(':')[0]?.trim() === match.transaction &&
+    transaction.split(':')[0]?.trim() === match['transaction'] &&
     readCallableParameters(initializer)?.length === 1 &&
-    readCallableParameterNames(initializer)?.[0] === match.transaction &&
+    readCallableParameterNames(initializer)?.[0] === match['transaction'] &&
     service?.modulePath.startsWith('.') === true &&
     hasDirectReadCallbackExpression(initializer, returned) &&
     hasClosedUniqueObjectKeys(methods) &&
-    hasOriginalDefaultMethods(target.source, methods, match.transaction ?? '', service.modulePath) &&
-    hasStableReadFactoryBindingsStaged(returned, new Map([[match.transaction ?? '', 0]]), '') &&
-    hasStableReadFactoryBindingsStaged(target.source, new Map([[match.factory ?? '', 1]]), '')
+    hasOriginalDefaultMethods(target.source, methods, match['transaction'] ?? '', service.modulePath) &&
+    hasStableReadFactoryBindingsStaged(returned, new Map([[match['transaction'] ?? '', 0]]), '') &&
+    hasStableReadFactoryBindingsStaged(target.source, new Map([[match['factory'] ?? '', 1]]), '')
   );
 };
 
@@ -10184,7 +10413,7 @@ const hasScopedRecordQueryClause = (clause: string, table: string, input: string
   const second = branches === undefined ? undefined : queryRecordEquality(branches[2], table);
   const member = new RegExp(`^(?<member>${input}\\.[A-Za-z_$][A-Za-z0-9_$]*) === undefined$`, 'u').exec(
     branches?.[0] ?? '',
-  )?.groups?.member;
+  )?.groups?.['member'];
   return (
     member !== undefined &&
     first !== undefined &&
@@ -10225,7 +10454,8 @@ const destructuredReadExport = (source: string, name: string) => {
     ),
   ].filter(
     (match) =>
-      topLevelObjectEntries(match.groups?.record ?? '')?.some((entry) => entry.split(':')[1]?.trim() === name) === true,
+      topLevelObjectEntries(match.groups?.['record'] ?? '')?.some((entry) => entry.split(':')[1]?.trim() === name) ===
+      true,
   );
   const definition = definitions.length === 1 ? definitions[0] : undefined;
   const start = definition?.index;
@@ -10234,8 +10464,8 @@ const destructuredReadExport = (source: string, name: string) => {
     ? undefined
     : {
         declaration: source.slice(start, end + 1),
-        factory: definition.groups.factory ?? '',
-        record: definition.groups.record ?? '',
+        factory: definition.groups['factory'] ?? '',
+        record: definition.groups['record'] ?? '',
       };
 };
 
@@ -10450,7 +10680,7 @@ const hasTenantQueryCondition = (
   if (factory === undefined) {
     return hasTenantIdQueryPredicate(source, predicate, table, tenant, id);
   }
-  const binding = /^(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(predicate)?.groups?.binding;
+  const binding = /^(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(predicate)?.groups?.['binding'];
   const expression =
     binding === undefined
       ? undefined
@@ -10480,7 +10710,7 @@ const scopedQueryDefinition = (initializer: string, boundTransaction?: string) =
       : [...(boundTransaction === undefined ? [] : [boundTransaction]), ...parameters];
   const returned = callbackReturnedExpressionStaged(initializer);
   const pipeline = returned === undefined ? undefined : outputPipeExpression(returned);
-  const table = /\.from\(\s*(?<table>[A-Za-z_$][A-Za-z0-9_$]*)\s*\)/u.exec(pipeline?.base ?? '')?.groups?.table;
+  const table = /\.from\(\s*(?<table>[A-Za-z_$][A-Za-z0-9_$]*)\s*\)/u.exec(pipeline?.base ?? '')?.groups?.['table'];
   const predicate = pipeline === undefined ? undefined : callArgument(pipeline.base, /\.where\(/u);
   const projection = pipeline === undefined ? undefined : callArgument(pipeline.base, /\.select\(/u);
   return names?.length === 3 &&
@@ -10534,7 +10764,7 @@ const hasDestructuredQueryArguments = (
     .slice(declaration.indexOf('=') + 1)
     .trim()
     .replace(/;$/u, '');
-  const binding = /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(call)?.groups?.name;
+  const binding = /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(call)?.groups?.['name'];
   const args = binding === undefined ? undefined : wholeCallArguments(call, new RegExp(`^${binding}\\(`, 'u'), true);
   const names = readCallableParameterNames(factory);
   const body = callbackReturnedExpressionStaged(factory);
@@ -10584,10 +10814,10 @@ const originalDestructuredQuery = (
 
 const scopedForwarderBuilder = (owner: ReadPhaseOwner, source: string, initializer: string) => {
   const returned = callbackReturnedExpressionStaged(initializer);
-  const binding = /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(returned ?? '')?.groups?.name;
+  const binding = /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(returned ?? '')?.groups?.['name'];
   const factory = binding === undefined ? undefined : originalReadCallable(owner, source, binding);
   const expression = factory === undefined ? undefined : callbackReturnedExpressionStaged(factory.initializer);
-  const service = /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(expression ?? '')?.groups?.name;
+  const service = /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(expression ?? '')?.groups?.['name'];
   return service === undefined ? undefined : originalReadCallable(owner, source, service);
 };
 
@@ -10612,7 +10842,7 @@ const hasOriginalServiceResultMethod = (
 ): boolean => {
   const factory = originalReadCallable(owner, source, binding);
   const returned = factory === undefined ? undefined : callbackReturnedExpressionStaged(factory.initializer);
-  const context = /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\.of\(/u.exec(returned ?? '')?.groups?.name;
+  const context = /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\.of\(/u.exec(returned ?? '')?.groups?.['name'];
   const methods =
     returned === undefined || context === undefined
       ? undefined
@@ -10655,9 +10885,9 @@ const transactionServiceDefinition = (
     /^(?<factory>[A-Za-z_$][A-Za-z0-9_$]*)\((?<transaction>[A-Za-z_$][A-Za-z0-9_$]*)\)\.(?<method>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(
       returned ?? '',
     )?.groups;
-  const factory = match === undefined ? undefined : originalReadCallable(owner, target.source, match.factory ?? '');
+  const factory = match === undefined ? undefined : originalReadCallable(owner, target.source, match['factory'] ?? '');
   const expression = factory === undefined ? undefined : callbackReturnedExpressionStaged(factory.initializer);
-  const service = /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(expression ?? '')?.groups?.name;
+  const service = /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(expression ?? '')?.groups?.['name'];
   const lookups =
     expression === undefined || service === undefined
       ? undefined
@@ -10683,16 +10913,16 @@ const hasTransactionServiceForwarder = (
   }
   const { expression, factory, lookups, match, names, returned, service } = definition;
   return (
-    names[0] === match.transaction &&
+    names[0] === match['transaction'] &&
     hasDirectReadCallbackExpression(target.initializer, returned) &&
     hasExactSourceTokens(
       tokenizeGovernedClient(returned),
-      `${match.factory}(${names[0]}).${match.method}(${names.slice(1).join(', ')})`,
+      `${match['factory']}(${names[0]}).${match['method']}(${names.slice(1).join(', ')})`,
     ) &&
     hasDirectReadCallbackExpression(factory.initializer, expression) &&
     hasTransactionLookupMethods(owner, target.source, lookups, names[0] ?? '') &&
-    hasOriginalServiceResultMethod(owner, target.source, service, match.method ?? '') &&
-    hasStableReadFactoryBindingsStaged(target.source, new Map([[match.factory ?? '', 1]]), '')
+    hasOriginalServiceResultMethod(owner, target.source, service, match['method'] ?? '') &&
+    hasStableReadFactoryBindingsStaged(target.source, new Map([[match['factory'] ?? '', 1]]), '')
   );
 };
 
@@ -10739,7 +10969,7 @@ const scopedReadInvocation = (owner: ReadPhaseOwner, source: string, expression:
   if (invocation !== undefined) {
     return invocation;
   }
-  const binding = /^(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(expression)?.groups?.binding;
+  const binding = /^(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(expression)?.groups?.['binding'];
   const target =
     binding === undefined
       ? undefined
@@ -11184,14 +11414,14 @@ const boundOwnerScopedReadBinding = (
 ):
   | { readonly factory: string; readonly factoryArguments: readonly string[]; readonly persistence: string }
   | undefined => {
-  const binding = /^const\s+(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*(?<value>[\s\S]+)$/u.exec(statement)?.groups;
-  const persistence = binding?.name;
-  const value = binding?.value;
+  const binding = /^const\s+(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*(?<value>\S[\s\S]*)$/u.exec(statement)?.groups;
+  const persistence = binding?.['name'];
+  const value = binding?.['value'];
   if (persistence === undefined || value === undefined) {
     return undefined;
   }
   const factoryCall = /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\s*\(/u;
-  const factory = factoryCall.exec(value)?.groups?.name;
+  const factory = factoryCall.exec(value)?.groups?.['name'];
   const factoryArguments = wholeCallArguments(value, factoryCall, true);
   return factory === undefined || factoryArguments === undefined
     ? undefined
@@ -11200,7 +11430,7 @@ const boundOwnerScopedReadBinding = (
 
 /** The closed `return Effect.succeed({ … })` record a bound owner factory publishes. */
 const boundOwnerScopedReadRecord = (statement: string): string | undefined => {
-  const returned = /^return\s+(?<value>[\s\S]+)$/u.exec(statement)?.groups?.value;
+  const returned = /^return\s+(?<value>\S[\s\S]*)$/u.exec(statement)?.groups?.['value'];
   const record = returned === undefined ? undefined : objectArgument(returned, /^Effect\.succeed\(/u);
   return returned !== undefined && isWholeCallExpression(returned, /^Effect\.succeed\(/u) ? record : undefined;
 };
@@ -11252,7 +11482,7 @@ interface BoundOwnerScopedReadFactory {
 /** The two plain parameter names a bound owner factory declares, when both are plain identifiers. */
 const boundOwnerScopedReadNames = (parameters: readonly string[] | undefined): readonly string[] | undefined => {
   const names = parameters?.map(
-    (parameter) => /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*)$/u.exec(parameter.trim())?.groups?.name ?? '',
+    (parameter) => /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*)$/u.exec(parameter.trim())?.groups?.['name'] ?? '',
   );
   return parameters?.length === 2 && names !== undefined && names.every((name) => name !== '') ? names : undefined;
 };
@@ -11408,7 +11638,7 @@ const scopedFactoryForwardingInput = (initializer: string) => {
   const parameters = readCallableParameters(initializer);
   const wrapped = returned === undefined ? undefined : nativeReadSucceedExpression(returned);
   const base = wrapped ?? pipeline?.base ?? returned;
-  const factory = /^(?<factory>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(base ?? '')?.groups?.factory;
+  const factory = /^(?<factory>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(base ?? '')?.groups?.['factory'];
   return { base, factory, parameters, pipeline, returned };
 };
 
@@ -11419,7 +11649,9 @@ const nativeServiceSelectionKey = (pipeline: ReturnType<typeof outputPipeExpress
     /^\(\s*\{\s*(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\s*\}\s*\)\s*:\s*[A-Za-z_$][A-Za-z0-9_$]*\s*=>\s*(?<result>[A-Za-z_$][A-Za-z0-9_$]*)$/u.exec(
       mapper ?? '',
     )?.groups;
-  return selection?.binding !== undefined && selection.binding === selection.result ? selection.binding : undefined;
+  return selection?.['binding'] !== undefined && selection['binding'] === selection['result']
+    ? selection['binding']
+    : undefined;
 };
 
 /** The statements of a callable block, without comments and without the enclosing braces. */
@@ -11427,9 +11659,15 @@ const scopedReadBlockStatements = (block: string): readonly string[] | undefined
   if (!block.startsWith('{') || matchingDelimiterEnd(block, 0, '{', '}') !== block.length - 1) {
     return undefined;
   }
-  return separatedSource(block, topLevelSeparators(maskNonCode(block), ';', 1, block.length - 1), 1, block.length - 1)
-    .map((statement) => maskComments(statement).trim())
-    .filter((statement) => statement !== '');
+  return separatedSource(
+    block,
+    topLevelSeparators(maskNonCode(block), ';', 1, block.length - 1),
+    1,
+    block.length - 1,
+  ).flatMap((statement) => {
+    const masked = maskComments(statement).trim();
+    return masked === '' ? [] : [masked];
+  });
 };
 
 /**
@@ -11444,7 +11682,7 @@ const scopedReadBlockBindings = (block: string, returned: string): ReadonlyMap<s
   const bindings = new Map<string, string>();
   for (const [index, statement] of statements.entries()) {
     if (index === statements.length - 1) {
-      const returnedStatement = /^return\s+(?<value>[\s\S]+)$/u.exec(statement)?.groups?.value;
+      const returnedStatement = /^return\s+(?<value>\S[\s\S]*)$/u.exec(statement)?.groups?.['value'];
       if (
         returnedStatement === undefined ||
         !hasExactSourceTokens(tokenizeGovernedClient(returnedStatement), returned)
@@ -11453,9 +11691,9 @@ const scopedReadBlockBindings = (block: string, returned: string): ReadonlyMap<s
       }
       continue;
     }
-    const declaration = /^const\s+(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*(?<value>[\s\S]+)$/u.exec(statement);
-    const name = declaration?.groups?.name;
-    const value = declaration?.groups?.value;
+    const declaration = /^const\s+(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*(?<value>\S[\s\S]*)$/u.exec(statement);
+    const name = declaration?.groups?.['name'];
+    const value = declaration?.groups?.['value'];
     if (name === undefined || value === undefined || bindings.has(name)) {
       return undefined;
     }
@@ -11468,7 +11706,7 @@ const scopedReadBlockBindings = (block: string, returned: string): ReadonlyMap<s
 const scopedReadValueInvocation = (
   value: string,
 ): { readonly arguments: readonly string[]; readonly name: string } | undefined => {
-  const name = /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\s*\(/u.exec(value)?.groups?.name;
+  const name = /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\s*\(/u.exec(value)?.groups?.['name'];
   const argumentsList =
     name === undefined ? undefined : wholeCallArguments(value, new RegExp(`^${escapeRegExp(name)}\\s*\\(`, 'u'), true);
   return name === undefined || argumentsList === undefined ? undefined : { arguments: argumentsList, name };
@@ -11477,18 +11715,24 @@ const scopedReadValueInvocation = (
 /** A `base.member` read whose base must itself be a closed scoped value. */
 const scopedReadValueMember = (value: string): { readonly base: string; readonly member: string } | undefined => {
   const match = /^(?<base>[\s\S]*)\.(?<member>[A-Za-z_$][A-Za-z0-9_$]*)$/u.exec(value)?.groups;
-  return match?.base === undefined || match.base.trim() === '' || match.member === undefined
+  return match?.['base'] === undefined || match['base'].trim() === '' || match['member'] === undefined
     ? undefined
-    : { base: match.base.trim(), member: match.member };
+    : { base: match['base'].trim(), member: match['member'] };
 };
 
+const SCOPED_READ_KEYWORD_LITERALS: ReadonlySet<string> = new Set(['false', 'null', 'true', 'undefined']);
+const SCOPED_READ_STRING_LITERAL = /^(?:'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")$/u;
+const SCOPED_READ_NUMBER_LITERAL = /^-?\d+(?:\.\d+)?$/u;
+
 const scopedReadValueLiteral = (value: string): boolean =>
-  /^(?:'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?|true|false|null|undefined)$/u.test(value);
+  SCOPED_READ_KEYWORD_LITERALS.has(value) ||
+  SCOPED_READ_STRING_LITERAL.test(value) ||
+  SCOPED_READ_NUMBER_LITERAL.test(value);
 
 const hasScopedReadAdapterDependency = (initializer: string): boolean => {
   const parameter = readCallableParameters(initializer)?.[0];
   const dependency =
-    parameter === undefined ? undefined : /^\s*(?<name>[A-Za-z_$][A-Za-z0-9_$]*)/u.exec(parameter)?.groups?.name;
+    parameter === undefined ? undefined : /^\s*(?<name>[A-Za-z_$][A-Za-z0-9_$]*)/u.exec(parameter)?.groups?.['name'];
   const returned = callbackReturnedExpressionStaged(initializer);
   const body = readCallableBlock(initializer)?.slice(1, -1) ?? returned;
   if (dependency === undefined || returned === undefined || body === undefined) {
@@ -11927,7 +12171,7 @@ const hasScopedZeroArgumentReadPhase = (
 
 const phaseParameterNames = (parameters: readonly string[]): readonly string[] | undefined => {
   const names = parameters.map(
-    (parameter) => /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*)(?:\s*:[\s\S]+)?$/u.exec(parameter)?.groups?.name,
+    (parameter) => /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*)(?:\s*:[\s\S]+)?$/u.exec(parameter)?.groups?.['name'],
   );
   return names.length === 2 && names.every((name) => name !== undefined) && names[0] !== names[1]
     ? names.filter((name) => name !== undefined)
@@ -11960,7 +12204,7 @@ const hasScopedPublicReadCalls = (
   context: string,
 ): boolean =>
   [...maskComments(expression).matchAll(/\b(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\(/gu)].every((match) => {
-    const binding = match.groups?.binding;
+    const binding = match.groups?.['binding'];
     const imported = binding === undefined ? undefined : namedSourceImport(source, binding);
     if (imported?.modulePath.startsWith(`${CORE_RUNTIME_MODULE}/`) !== true) {
       return true;
@@ -11999,7 +12243,10 @@ const hasStablePhaseReferences = (
       ['prepare', 'ReadPrepareContext'],
     ]);
     const type = types.get(phase) ?? '';
-    if (!annotation?.startsWith(type) || namedSourceImport(source, type, true)?.modulePath !== CORE_RUNTIME_MODULE) {
+    if (
+      annotation?.startsWith(type) !== true ||
+      namedSourceImport(source, type, true)?.modulePath !== CORE_RUNTIME_MODULE
+    ) {
       return false;
     }
   }
@@ -12031,7 +12278,7 @@ const hasStablePhaseReferences = (
         /\b(?<root>[A-Za-z_$][A-Za-z0-9_$]*)\s*\.\s*(?:services|scope|prepared|loaded|listAccess|deniedFieldPaths|transaction)\b/gu,
       ),
     ].every((match) => {
-      const root = match.groups?.root;
+      const root = match.groups?.['root'];
       return root === context || root === input;
     }),
     sourceBindings: hasStableReadFactoryBindingsStaged(source, bindings, ''),
@@ -12055,12 +12302,13 @@ const hasOriginalScopedRequest = (
     /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*):\s*TrustedPrincipalContext\[['"](?<field>[A-Za-z_$][A-Za-z0-9_$]*)['"]\]$/u.exec(
       parameters[0] ?? '',
     )?.groups;
-  const second = /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*):\s*string\s*\|\s*undefined$/u.exec(parameters[1] ?? '')?.groups
-    ?.name;
+  const second = /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*):\s*string\s*\|\s*undefined$/u.exec(parameters[1] ?? '')?.groups?.[
+    'name'
+  ];
   return (
     first !== undefined &&
     second !== undefined &&
-    args[0] === `${context}.scope.${first.field}` &&
+    args[0] === `${context}.scope.${first['field']}` &&
     args[1] === `${context}.scope.${second}` &&
     args[2] === input &&
     hasBalancedArrowCallbackStaged(target.initializer) &&
@@ -12115,7 +12363,7 @@ const hasProjectedReadArgument = (
       })
     );
   }
-  const call = /^(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(argument)?.groups?.binding;
+  const call = /^(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(argument)?.groups?.['binding'];
   if (call !== undefined) {
     const args = wholeCallArguments(argument, new RegExp(`^${escapeRegExp(call)}\\(`, 'u'), true);
     return (
@@ -12162,7 +12410,7 @@ const hasFieldsPredicatePhase = (
   }
   const callback = callArgument(pipeline.transforms[0] ?? '', /^Effect\.andThen\(/u);
   const returned = callback === undefined ? undefined : callbackReturnedExpressionStaged(callback);
-  const binding = /^(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(returned ?? '')?.groups?.binding;
+  const binding = /^(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(returned ?? '')?.groups?.['binding'];
   const target = binding === undefined ? undefined : originalReadCallable(owner, source, binding);
   return (
     callback?.startsWith('() =>') === true &&
@@ -12199,7 +12447,7 @@ const hasNativePredicateValidator = (source: string, validator: string): boolean
 const hasCanonicalPredicateReadHelper = (owner: ReadPhaseOwner, source: string, binding: string): boolean => {
   const target = originalReadCallable(owner, source, binding);
   const parameter = target === undefined ? undefined : readCallableParameters(target.initializer)?.[0];
-  const name = /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\?:\s*ListAccessPredicate$/u.exec(parameter ?? '')?.groups?.name;
+  const name = /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\?:\s*ListAccessPredicate$/u.exec(parameter ?? '')?.groups?.['name'];
   const returned = target === undefined ? undefined : callbackReturnedExpressionStaged(target.initializer);
   const branches = returned === undefined ? undefined : ternaryReadBranches(returned);
   if (target === undefined || name === undefined || branches === undefined) {
@@ -12208,7 +12456,7 @@ const hasCanonicalPredicateReadHelper = (owner: ReadPhaseOwner, source: string, 
   const validator = new RegExp(
     `^${escapeRegExp(name)} !== undefined && (?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\\(${escapeRegExp(name)}\\)$`,
     'u',
-  ).exec(branches[0])?.groups?.binding;
+  ).exec(branches[0])?.groups?.['binding'];
   return (
     validator !== undefined &&
     hasNativePredicateValidator(target.source, validator) &&
@@ -12261,7 +12509,7 @@ const scopedReadCapabilityBranches = (
 };
 
 const nativeCapabilityPipeline = (source: string, expression: string) => {
-  const binding = /^(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(expression)?.groups?.binding;
+  const binding = /^(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(expression)?.groups?.['binding'];
   const initializer = binding === undefined ? undefined : constInitializerStaged(source, binding);
   const returned = initializer === undefined ? undefined : callbackReturnedExpressionStaged(initializer);
   const pipeline = returned === undefined ? undefined : outputPipeExpression(returned);
@@ -12279,7 +12527,7 @@ const hasNativeCapabilityBranch = (owner: ReadPhaseOwner, source: string, bindin
     return false;
   }
   const { branches, scope, target } = capabilityBranches;
-  const guard = /^(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(branches[0])?.groups?.binding;
+  const guard = /^(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(branches[0])?.groups?.['binding'];
   const guardArgs =
     guard === undefined
       ? undefined
@@ -12318,9 +12566,13 @@ const hasConditionalCapabilityPhase = (
   const [input, context] = phaseParameterNames(parameters) ?? [];
   const branches = ternaryReadBranches(returned);
   const predicate =
-    branches === undefined ? undefined : /^(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(branches[0])?.groups?.binding;
+    branches === undefined
+      ? undefined
+      : /^(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(branches[0])?.groups?.['binding'];
   const capability =
-    branches === undefined ? undefined : /^(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(branches[1])?.groups?.binding;
+    branches === undefined
+      ? undefined
+      : /^(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(branches[1])?.groups?.['binding'];
   return (
     branches !== undefined &&
     input !== undefined &&
@@ -12375,8 +12627,8 @@ const nativeListPreparationBody = (
       /const (?<value>[A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*yield\*\s*Schema\.decodeUnknownEffect\(/gu,
     ),
   ];
-  const predicate = declarations[0]?.groups?.value;
-  const fields = declarations[1]?.groups?.value;
+  const predicate = declarations[0]?.groups?.['value'];
+  const fields = declarations[1]?.groups?.['value'];
   const schema = callArgument(body, /Schema\.decodeUnknownEffect\(/u);
   const error = callArgument(body, /Effect\.mapError\(/u);
   return declarations.length === 2 &&
@@ -12545,7 +12797,7 @@ const hasGuardedScopedGrantsPhase = (
 ): boolean => {
   const [input, context] = phaseParameterNames(parameters) ?? [];
   const pipeline = outputPipeExpression(returned);
-  const guard = /^(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(pipeline?.base ?? '')?.groups?.binding;
+  const guard = /^(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(pipeline?.base ?? '')?.groups?.['binding'];
   const grants =
     pipeline?.transforms.length === 1 ? callArgument(pipeline.transforms[0] ?? '', /^Effect\.andThen\(/u) : undefined;
   return (
@@ -12631,8 +12883,8 @@ const hasNativeOwnerServiceLayer = (source: string, service: string): boolean =>
     ),
   ];
   const declaration = declarations.length === 1 ? declarations[0]?.groups : undefined;
-  const layer = declaration?.layer;
-  const factory = declaration?.factory;
+  const layer = declaration?.['layer'];
+  const factory = declaration?.['factory'];
   const initializer = factory === undefined ? undefined : constInitializerStaged(source, factory);
   return (
     layer !== undefined &&
@@ -12657,15 +12909,15 @@ const ownerServiceMethodDefinition = (target: string, name: string) => {
     `export class ${escapeRegExp(name)} extends Context\\.Service<${escapeRegExp(name)},\\s*(?<contract>[A-Za-z_$][A-Za-z0-9_$]*)>`,
     'u',
   ).exec(maskComments(target));
-  const contract = declaration?.groups?.contract;
+  const contract = declaration?.groups?.['contract'];
   const definition = contract === undefined ? undefined : ownerInterface(target, contract);
   const methods = [
     ...(definition ?? '').matchAll(
       /readonly\s+(?<method>[A-Za-z_$][A-Za-z0-9_$]*):\s*\([A-Za-z_$][A-Za-z0-9_$]*:\s*(?<lookup>[A-Za-z_$][A-Za-z0-9_$]*)\)\s*=>\s*Effect\.Effect</gu,
     ),
   ];
-  const method = methods.length === 1 ? methods[0]?.groups?.method : undefined;
-  const lookup = methods.length === 1 ? methods[0]?.groups?.lookup : undefined;
+  const method = methods.length === 1 ? methods[0]?.groups?.['method'] : undefined;
+  const lookup = methods.length === 1 ? methods[0]?.groups?.['lookup'] : undefined;
   return method === undefined || lookup === undefined ? undefined : { lookup, method };
 };
 
@@ -12714,28 +12966,29 @@ const hasNativeServiceLookup = (
   const request = /^(?<object>\{[\s\S]+\})\s+satisfies\s+(?<type>[A-Za-z_$][A-Za-z0-9_$]*)$/u.exec(expression)?.groups;
   const contract = ownerInterface(definition, lookup);
   const fields = [...(contract ?? '').matchAll(/readonly\s+(?<key>[A-Za-z_$][A-Za-z0-9_$]*)\s*:/gu)].map(
-    (match) => match.groups?.key,
+    (match) => match.groups?.['key'],
   );
   const scoped = [...(contract ?? '').matchAll(/Record<['"](?<key>[A-Za-z_$][A-Za-z0-9_$]*)['"]/gu)].map(
-    (match) => match.groups?.key,
+    (match) => match.groups?.['key'],
   );
-  const declared = [...fields, ...scoped];
-  const object = request?.object;
+  const declared = new Set([...fields, ...scoped]);
+  const scopedKeys = new Set(scoped);
+  const object = request?.['object'];
   const entries = object === undefined ? undefined : topLevelObjectEntries(object);
   const keys = entries?.map(objectEntryKey);
   const imported = namedSourceImport(source, lookup, true);
   return (
-    request?.type === lookup &&
+    request?.['type'] === lookup &&
     imported !== undefined &&
     keys !== undefined &&
     object !== undefined &&
-    keys.length === declared.length &&
+    keys.length === fields.length + scoped.length &&
     hasClosedUniqueObjectKeys(object) &&
     keys.every(
       (key) =>
         key !== undefined &&
-        declared.includes(key) &&
-        objectProperty(object, key) === (scoped.includes(key) ? `${context}.scope.${key}` : `${input}.${key}`),
+        declared.has(key) &&
+        objectProperty(object, key) === (scopedKeys.has(key) ? `${context}.scope.${key}` : `${input}.${key}`),
     ) &&
     entries?.some((entry) => entry.includes(`${context}.scope.`)) === true
   );
@@ -12762,7 +13015,7 @@ const nativeServiceInvocationCallback = (
 ) => {
   const callback =
     pipeline.transforms.length === 2 ? callArgument(pipeline.transforms[0] ?? '', /^Effect\.flatMap\(/u) : undefined;
-  const receiver = /^\((?<name>[A-Za-z_$][A-Za-z0-9_$]*)\)\s*=>/u.exec(callback ?? '')?.groups?.name;
+  const receiver = /^\((?<name>[A-Za-z_$][A-Za-z0-9_$]*)\)\s*=>/u.exec(callback ?? '')?.groups?.['name'];
   const request = callback === undefined ? undefined : callbackReturnedExpressionStaged(callback);
   const args =
     receiver === undefined || request === undefined
@@ -13067,7 +13320,7 @@ const hasScopedOwnerStateRead = (
     return false;
   }
   const from = /^\s*\.\s*from\s*\(\s*(?<table>[A-Za-z_$][A-Za-z0-9_$]*)\s*\)/u.exec(masked.slice(closing + 1));
-  if (from?.groups?.table === undefined) {
+  if (from?.groups?.['table'] === undefined) {
     return false;
   }
   const where = /^\s*\.\s*where\s*\(/u.exec(masked.slice(closing + 1 + from[0].length));
@@ -13084,9 +13337,9 @@ const hasScopedOwnerStateRead = (
     ? (constInitializerStaged(scope, predicate) ?? predicate)
     : predicate;
   return (
-    scopedReadProjectsOwnerTable(definition.slice(opening + 1, closing), from.groups.table) &&
-    isOwnerLocalStateTable(owner, serviceFile, serviceSource, from.groups.table) &&
-    new RegExp(`\\b${escapeRegExp(from.groups.table)}\\s*\\.\\s*tenantId\\b`, 'u').test(resolvedPredicate)
+    scopedReadProjectsOwnerTable(definition.slice(opening + 1, closing), from.groups['table']) &&
+    isOwnerLocalStateTable(owner, serviceFile, serviceSource, from.groups['table']) &&
+    new RegExp(`\\b${escapeRegExp(from.groups['table'])}\\s*\\.\\s*tenantId\\b`, 'u').test(resolvedPredicate)
   );
 };
 
@@ -13117,7 +13370,7 @@ const hasNativePreparedServiceLoad = (
 ): boolean => {
   const receiver = `${escapeRegExp(context)}\\s*\\.\\s*services`;
   const callee = new RegExp(`^${receiver}\\s*\\.\\s*(?<method>[A-Za-z_$][A-Za-z0-9_$]*)\\s*\\(`, 'u');
-  const selectedMethod = callee.exec(pipeline.base)?.groups?.method;
+  const selectedMethod = callee.exec(pipeline.base)?.groups?.['method'];
   if (selectedMethod === undefined) {
     return false;
   }
@@ -13349,7 +13602,7 @@ const hasTenantGuardedLookupHelper = (owner: ReadPhaseOwner, source: string, bin
 const scopedLookupMethodArgument = (args: readonly string[], input: string, context: string): string | undefined => {
   const method = new RegExp(`^${escapeRegExp(context)}\\.services\\.(?<method>[A-Za-z_$][A-Za-z0-9_$]*)$`, 'u').exec(
     args[2] ?? '',
-  )?.groups?.method;
+  )?.groups?.['method'];
   const literal = tokenizeGovernedClient(args[3] ?? '');
   return args.length === 4 &&
     new RegExp(`^${escapeRegExp(input)}\\.[A-Za-z_$][A-Za-z0-9_$]*$`, 'u').test(args[0] ?? '') &&
@@ -13493,8 +13746,8 @@ const hasNativeReadErrorCallback = (
 
 const nativeReadErrorFactoryDefinition = (target: NonNullable<ReturnType<typeof originalReadCallable>>) => {
   const parameters = readCallableParameters(target.initializer);
-  const reason = /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*):\s*string$/u.exec(parameters?.[0] ?? '')?.groups?.name;
-  const configurable = /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*false$/u.exec(parameters?.[1] ?? '')?.groups?.name;
+  const reason = /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*):\s*string$/u.exec(parameters?.[0] ?? '')?.groups?.['name'];
+  const configurable = /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*false$/u.exec(parameters?.[1] ?? '')?.groups?.['name'];
   const callback = callbackReturnedExpressionStaged(target.initializer);
   return parameters?.length === 2 && reason !== undefined && configurable !== undefined && callback !== undefined
     ? { callback, configurable, reason }
@@ -13589,7 +13842,7 @@ const readReasonFactoryDefinition = (owner: ReadPhaseOwner, source: string, expr
   const invocation = originalReadInvocation(owner, source, expression);
   const target = invocation?.target;
   const parameters = target === undefined ? undefined : readCallableParameters(target.initializer);
-  const reason = /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*):\s*string$/u.exec(parameters?.[0] ?? '')?.groups?.name;
+  const reason = /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*):\s*string$/u.exec(parameters?.[0] ?? '')?.groups?.['name'];
   const callback = target === undefined ? undefined : callbackReturnedExpressionStaged(target.initializer);
   return invocation?.args.length === 1 &&
     invocation.pipeline === undefined &&
@@ -13698,7 +13951,7 @@ const hasScopedDetailServicePhase = (
     `^${escapeRegExp(context ?? '')}\\s*\\.services\\s*\\.(?<method>[A-Za-z_$][A-Za-z0-9_$]*)\\(`,
     'u',
   ).exec(pipeline?.base ?? '');
-  const method = match?.groups?.method;
+  const method = match?.groups?.['method'];
   const args =
     pipeline === undefined || method === undefined
       ? undefined
@@ -13723,7 +13976,7 @@ const scopedReadPhaseCall = (returned: string, context: string) => {
   const pipeline = outputPipeExpression(returned);
   const method = new RegExp(`^${escapeRegExp(context)}\\.services\\.(?<method>[A-Za-z_$][A-Za-z0-9_$]*)\\(`, 'u').exec(
     (pipeline?.base ?? '').replaceAll(/\s+/gu, ''),
-  )?.groups?.method;
+  )?.groups?.['method'];
   const args =
     pipeline === undefined || method === undefined
       ? undefined
@@ -13870,7 +14123,7 @@ const optionalRefLoadDefinition = (
   const guard = new RegExp(
     `\\bif\\s*\\(\\s*(?<ref>${escapeRegExp(input)}\\.[A-Za-z_$][A-Za-z0-9_$]*)\\s*!==\\s*undefined`,
     'u',
-  ).exec(phaseSource)?.groups?.ref;
+  ).exec(phaseSource)?.groups?.['ref'];
   const failure = callArgument(phaseSource, /Effect\.fail\(/u);
   const closing = matchingDelimiterEnd(phaseSource, 0, '(', ')');
   return call?.args.length === 1 && guard !== undefined && failure !== undefined && closing !== undefined
@@ -13936,10 +14189,10 @@ const hasOptionalCauseReadMapper = (owner: ReadPhaseOwner, source: string, bindi
   const body = target === undefined ? undefined : readCallableBlock(target.initializer);
   const cause = /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\?:\s*unknown$/u.exec(
     target === undefined ? '' : (readCallableParameters(target.initializer)?.[0] ?? ''),
-  )?.groups?.name;
+  )?.groups?.['name'];
   const failure =
     body === undefined ? undefined : assignedExpression(body.slice(1, -1), /\bconst [A-Za-z_$][A-Za-z0-9_$]*\s*=\s*/u);
-  const value = /\bconst (?<name>[A-Za-z_$][A-Za-z0-9_$]*)\s*=/u.exec(body ?? '')?.groups?.name;
+  const value = /\bconst (?<name>[A-Za-z_$][A-Za-z0-9_$]*)\s*=/u.exec(body ?? '')?.groups?.['name'];
   return (
     body !== undefined &&
     cause !== undefined &&
@@ -13959,25 +14212,27 @@ const hasOptionalCauseReadMapper = (owner: ReadPhaseOwner, source: string, bindi
 };
 
 const aliasDetailResponseBindings = (body: string) => {
-  const party = /\bconst (?<value>[A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*Match\.value\(/u.exec(body)?.groups?.value;
+  const party = /\bconst (?<value>[A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*Match\.value\(/u.exec(body)?.groups?.['value'];
   const response =
     /\bconst (?<value>[A-Za-z_$][A-Za-z0-9_$]*)\s*:\s*Omit<(?<type>[A-Za-z_$][A-Za-z0-9_$]*),\s*(?<omitted>'[A-Za-z0-9_$]+'(?:\s*\|\s*'[A-Za-z0-9_$]+')*)>\s*=/u.exec(
       body,
     )?.groups;
   const omitted =
-    response?.omitted === undefined
+    response?.['omitted'] === undefined
       ? undefined
-      : [...response.omitted.matchAll(/'(?<property>[A-Za-z0-9_$]+)'/gu)].map((match) => match.groups?.property ?? '');
-  const notFound = /\breturn yield\*\s*(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\(\)/u.exec(body)?.groups?.name;
-  const unavailable = /Effect\.mapError\((?<name>[A-Za-z_$][A-Za-z0-9_$]*)\)/u.exec(body)?.groups?.name;
+      : [...response['omitted'].matchAll(/'(?<property>[A-Za-z0-9_$]+)'/gu)].map(
+          (match) => match.groups?.['property'] ?? '',
+        );
+  const notFound = /\breturn yield\*\s*(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\(\)/u.exec(body)?.groups?.['name'];
+  const unavailable = /Effect\.mapError\((?<name>[A-Za-z_$][A-Za-z0-9_$]*)\)/u.exec(body)?.groups?.['name'];
   return party !== undefined &&
-    response?.value !== undefined &&
-    response.type !== undefined &&
+    response?.['value'] !== undefined &&
+    response['type'] !== undefined &&
     omitted !== undefined &&
     omitted.length > 0 &&
     notFound !== undefined &&
     unavailable !== undefined
-    ? { notFound, omitted, party, response: response.value, responseType: response.type, unavailable }
+    ? { notFound, omitted, party, response: response['value'], responseType: response['type'], unavailable }
     : undefined;
 };
 
@@ -14004,16 +14259,18 @@ const aliasDetailArchiveEvidence = (body: string, unavailable: string): AliasDet
     ),
   ];
   const declaration = declarations.length === 1 ? declarations[0]?.groups : undefined;
-  const history = /\bconst (?<history>[A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*Option\.isSome\(/u.exec(body)?.groups?.history;
-  return declaration?.value !== undefined &&
-    declaration.member !== undefined &&
-    declaration.element !== undefined &&
+  const history = /\bconst (?<history>[A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*Option\.isSome\(/u.exec(body)?.groups?.[
+    'history'
+  ];
+  return declaration?.['value'] !== undefined &&
+    declaration['member'] !== undefined &&
+    declaration['element'] !== undefined &&
     history !== undefined
     ? {
-        element: declaration.element.trim(),
+        element: declaration['element'].trim(),
         history,
-        member: declaration.member,
-        value: declaration.value,
+        member: declaration['member'],
+        value: declaration['value'],
       }
     : undefined;
 };
@@ -14111,8 +14368,8 @@ const hasOriginalTenantRefBuilder = (owner: ReadPhaseOwner, source: string, bind
 
 const aliasDetailLoadBindings = (definition: NonNullable<ReturnType<typeof aliasDetailDefinition>>) => {
   const { body, calls } = definition;
-  const [resolution = '', found = '', assertions = ''] = calls.map((call) => call.groups?.value ?? '');
-  const [resolve = '', find = '', facts = ''] = calls.map((call) => call.groups?.method ?? '');
+  const [resolution = '', found = '', assertions = ''] = calls.map((call) => call.groups?.['value'] ?? '');
+  const [resolve = '', find = '', facts = ''] = calls.map((call) => call.groups?.['method'] ?? '');
   const aliasLoad = assignedExpression(body.slice(1, -1), new RegExp(`\\bconst ${resolution}\\s*=\\s*`, 'u'))?.replace(
     /^yield\*\s*/u,
     '',
@@ -14121,7 +14378,7 @@ const aliasDetailLoadBindings = (definition: NonNullable<ReturnType<typeof alias
   const builder =
     /aliasChain:\s*[A-Za-z_$][A-Za-z0-9_$]*\.traversedAliasIds\.map\(\([A-Za-z_$][A-Za-z0-9_$]*\)\s*=>\s*(?<builder>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(
       body,
-    )?.groups?.builder;
+    )?.groups?.['builder'];
   return pipeline?.transforms.length === 1 && builder !== undefined
     ? { assertions, builder, facts, find, found, pipeline, resolution, resolve }
     : undefined;
@@ -14153,7 +14410,7 @@ const hasAliasDetailBody = (
   return (
     hasAliasReadErrorTransform(pipeline.transforms[0] ?? '', ref, notFound, unavailable) &&
     hasOriginalTenantRefBuilder(owner, source, builder) &&
-    calls.every((call) => call.groups?.services === services) &&
+    calls.every((call) => call.groups?.['services'] === services) &&
     hasExactSourceTokens(
       tokenizeGovernedClient(body),
       `{
@@ -14196,11 +14453,11 @@ const aliasDetailServicesContract = (source: string, name: string): string | und
 const aliasDetailServicesType = (parameter: string): string | undefined =>
   /^ReadLoadContext<(?<services>[A-Za-z_$][A-Za-z0-9_$]*)>$/u.exec(
     maskComments(parameter.slice(parameter.indexOf(':') + 1).trim()),
-  )?.groups?.services;
+  )?.groups?.['services'];
 
 /** The published carrier type the archive evidence publishes, taken from its own `readonly <T>[]`. */
 const aliasDetailArchiveElement = (archive: AliasDetailArchiveEvidence): string | undefined =>
-  /^readonly (?<element>[A-Za-z_$][A-Za-z0-9_$]*)\[\]$/u.exec(archive.element)?.groups?.element;
+  /^readonly (?<element>[A-Za-z_$][A-Za-z0-9_$]*)\[\]$/u.exec(archive.element)?.groups?.['element'];
 
 /** The read's own `Services` member: one archive-evidence method returning the published carrier array. */
 const hasAliasDetailArchiveContract = (
@@ -14223,7 +14480,7 @@ const hasAliasDetailArchiveContract = (
       ),
     ),
   ];
-  const signature = declarations.length === 1 ? declarations[0]?.groups?.signature : undefined;
+  const signature = declarations.length === 1 ? declarations[0]?.groups?.['signature'] : undefined;
   return (
     signature !== undefined &&
     hasExactSourceTokens(
@@ -14262,7 +14519,7 @@ const aliasDetailArchiveCall = (source: string, name: string): AliasDetailArchiv
     return undefined;
   }
   const { input, member, memberReturned, scope, transaction } = parts;
-  const binding = /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\s*\(/u.exec(memberReturned)?.groups?.name;
+  const binding = /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\s*\(/u.exec(memberReturned)?.groups?.['name'];
   const imported = binding === undefined ? undefined : namedSourceImport(source, binding);
   if (
     binding === undefined ||
@@ -14341,18 +14598,19 @@ const aliasDetailArchiveSelect = (initializer: string): AliasDetailArchiveSelect
   if (!isEffectFnCallbackStaged(initializer) || names?.length !== 3 || statements?.length !== 2) {
     return undefined;
   }
-  const select = /^const (?<rows>[A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*yield\*\s*(?<query>[\s\S]+)$/u.exec(
+  const select = /^const (?<rows>[A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*yield\*\s*(?<query>\S[\s\S]*)$/u.exec(
     statements[0] ?? '',
   )?.groups;
-  const decoder = /^return yield\*\s*(?<decoder>[A-Za-z_$][A-Za-z0-9_$]*)\s*\(/u.exec(statements[1] ?? '')?.groups
-    ?.decoder;
-  if (select?.query === undefined || select.rows === undefined || decoder === undefined) {
+  const decoder = /^return yield\*\s*(?<decoder>[A-Za-z_$][A-Za-z0-9_$]*)\s*\(/u.exec(statements[1] ?? '')?.groups?.[
+    'decoder'
+  ];
+  if (select?.['query'] === undefined || select['rows'] === undefined || decoder === undefined) {
     return undefined;
   }
-  const table = /\.from\(\s*(?<table>[A-Za-z_$][A-Za-z0-9_$]*)\s*\)/u.exec(select.query)?.groups?.table;
+  const table = /\.from\(\s*(?<table>[A-Za-z_$][A-Za-z0-9_$]*)\s*\)/u.exec(select['query'])?.groups?.['table'];
   return table === undefined
     ? undefined
-    : { decoder, names, query: select.query, rows: select.rows, table, tail: statements[1] ?? '' };
+    : { decoder, names, query: select['query'], rows: select['rows'], table, tail: statements[1] ?? '' };
 };
 
 /** The helper's own two statements: its tenant-scoped SELECT and its decode tail. */
@@ -14437,7 +14695,7 @@ const publishedReadCarrierKeys = (
       : new RegExp(
           `\\bexport type ${escapeRegExp(imported.imported)} = typeof (?<schema>[A-Za-z_$][A-Za-z0-9_$]*)\\.Type;`,
           'u',
-        ).exec(maskComments(target))?.groups?.schema;
+        ).exec(maskComments(target))?.groups?.['schema'];
   const struct =
     target === undefined || schema === undefined
       ? undefined
@@ -14536,9 +14794,9 @@ const aliasDetailArchiveDecodeProjection = (
   const mapper = callArgument(tail, /Effect\.map\(/u);
   const returned = mapper === undefined ? undefined : callbackReturnedExpressionStaged(mapper);
   if (
-    decode?.row === undefined ||
-    decode.schema === undefined ||
-    decode.original === undefined ||
+    decode?.['row'] === undefined ||
+    decode['schema'] === undefined ||
+    decode['original'] === undefined ||
     returned === undefined
   ) {
     return undefined;
@@ -14554,7 +14812,7 @@ const aliasDetailArchiveDecodeReference = (statement: string) =>
 const aliasDetailArchiveDecodeRowType = (parameter: string, rowList: string) =>
   new RegExp(`^${escapeRegExp(rowList)}\\s*:\\s*readonly\\s+(?<row>[A-Za-z_$][A-Za-z0-9_$]*)\\[\\]$`, 'u').exec(
     parameter,
-  )?.groups?.row;
+  )?.groups?.['row'];
 
 /** The decode helper's own parameters, preserved-row decode call, and published carrier projection. */
 const aliasDetailArchiveDecode = (source: string, decoder: string): AliasDetailArchiveDecode | undefined => {
@@ -14565,8 +14823,8 @@ const aliasDetailArchiveDecode = (source: string, decoder: string): AliasDetailA
   const projection = inputs === undefined ? undefined : aliasDetailArchiveDecodeProjection(inputs.tail, inputs.rowList);
   if (
     inputs === undefined ||
-    reference?.partyRef === undefined ||
-    reference.options === undefined ||
+    reference?.['partyRef'] === undefined ||
+    reference['options'] === undefined ||
     rowType === undefined ||
     projection === undefined
   ) {
@@ -14577,7 +14835,7 @@ const aliasDetailArchiveDecode = (source: string, decoder: string): AliasDetailA
     mapped: projection.returned,
     original: projection.decode.original ?? '',
     party: inputs.party,
-    partyRef: reference.partyRef,
+    partyRef: reference['partyRef'],
     row: projection.decode.row ?? '',
     rowList: inputs.rowList,
     rowType,
@@ -14616,7 +14874,8 @@ const hasAliasDetailArchiveDecoder = (
   if (mappedKeys === undefined || mappedKeys.length !== keys.length || new Set(mappedKeys).size !== mappedKeys.length) {
     return false;
   }
-  if (!keys.every((key) => mappedKeys.includes(key))) {
+  const mappedKeySet = new Set(mappedKeys);
+  if (!keys.every((key) => mappedKeySet.has(key))) {
     return false;
   }
   if (
@@ -14700,7 +14959,7 @@ const hasAliasAwareDetailPhase = (
     hasOriginalReadResultType(targetOwner, target.source, definition.responseType) &&
     hasAliasDetailBody(targetOwner, target.source, definition) &&
     hasAliasDetailArchiveEvidence(targetOwner, target.source, definition, parameters) &&
-    definition.calls.every((call) => hasFactoryLookupMethod(owner, source, call.groups?.method ?? '')) &&
+    definition.calls.every((call) => hasFactoryLookupMethod(owner, source, call.groups?.['method'] ?? '')) &&
     ['Effect', 'Match', 'Option'].every((name) => hasRuntimeNamedSourceImport(target.source, name, name, 'effect')) &&
     hasStableReadFactoryBindingsStaged(
       definition.body,
@@ -14764,16 +15023,16 @@ const hasCurrentReadTransactionCallback = (
   context: string,
   resource: string,
 ): boolean => {
-  const ids = /^\((?<name>[A-Za-z_$][A-Za-z0-9_$]*)\)\s*=>/u.exec(callback)?.groups?.name;
+  const ids = /^\((?<name>[A-Za-z_$][A-Za-z0-9_$]*)\)\s*=>/u.exec(callback)?.groups?.['name'];
   const returned = callbackReturnedExpressionStaged(callback);
   const args =
     returned === undefined
       ? undefined
       : wholeCallArguments(returned, new RegExp(`^${escapeRegExp(context)}\\.transaction\\(`, 'u'), true);
   const current = args?.length === 1 ? args[0] : undefined;
-  const transaction = /^\((?<name>[A-Za-z_$][A-Za-z0-9_$]*)\)\s*=>/u.exec(current ?? '')?.groups?.name;
+  const transaction = /^\((?<name>[A-Za-z_$][A-Za-z0-9_$]*)\)\s*=>/u.exec(current ?? '')?.groups?.['name'];
   const loaded = current === undefined ? undefined : callbackReturnedExpressionStaged(current);
-  const loader = /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(loaded ?? '')?.groups?.name;
+  const loader = /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(loaded ?? '')?.groups?.['name'];
   return (
     ids !== undefined &&
     transaction !== undefined &&
@@ -14924,11 +15183,24 @@ const hasPureReadMemberCall = (source: string, root: string, member: string, val
   );
 };
 
+/** Two or more bare identifiers, comma-separated, as an array destructuring binds them. */
+const PURE_READ_BINDING_LIST = /^[A-Za-z_$][A-Za-z0-9_$]*(?:\s*,\s*[A-Za-z_$][A-Za-z0-9_$]*)+$/u;
+
 const pureReadValueBody = (initializer: string): string => {
   const body = readCallableBlock(initializer) ?? callbackReturnedExpressionStaged(initializer) ?? initializer;
   return body.replaceAll(
-    /\bconst\s*\[\s*(?<first>[A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*''\s*,\s*(?<second>[A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*''\s*\]\s*=\s*(?<value>[A-Za-z_$][A-Za-z0-9_$]*)\.split\('\.'\)\s*;/gu,
-    "const $<first> = $<value>.split('.'); const $<second> = undefined;",
+    /\bconst\s*\[(?<pattern>[^\]]*)\]\s*=\s*(?<value>[A-Za-z_$][A-Za-z0-9_$]*)\.split\('\.'\)\s*;/gu,
+    (original, pattern: string, value: string) => {
+      const defaults =
+        /^\s*(?<first>[A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*''\s*,\s*(?<second>[A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*''\s*$/u.exec(
+          pattern,
+        )?.groups;
+      const first = defaults?.['first'];
+      const second = defaults?.['second'];
+      return first === undefined || second === undefined
+        ? original
+        : `const ${first} = ${value}.split('.'); const ${second} = undefined;`;
+    },
   );
 };
 
@@ -14966,11 +15238,13 @@ const normalizePureReadDestructuring = (body: string): string =>
         members === undefined ||
         !hasClosedUniqueObjectKeys(fields) ||
         members.some((member) => member === undefined) ||
-        new Set(members.map((member) => member?.alias ?? member?.field)).size !== members.length
+        new Set(members.map((member) => member?.['alias'] ?? member?.['field'])).size !== members.length
       ) {
         return original;
       }
-      return members.map((member) => `const ${member?.alias ?? member?.field} = ${value}.${member?.field};`).join(' ');
+      return members
+        .map((member) => `const ${member?.['alias'] ?? member?.['field']} = ${value}.${member?.['field']};`)
+        .join(' ');
     },
   );
 
@@ -15031,12 +15305,10 @@ const readValueProvenance = {
     while (root >= 2 && tokens[root - 1]?.kind === SyntaxKind.DotToken) {
       root -= 2;
     }
-    const valid =
-      token.value === 'pipe' && tokens[root]?.kind === SyntaxKind.CloseParenToken
-        ? hasPureMatchPipe(source, tokens, root)
-        : hasPureReadMemberCall(source, tokens[root]?.value ?? '', token.value, values) ||
+    return token.value === 'pipe' && tokens[root]?.kind === SyntaxKind.CloseParenToken
+      ? hasPureMatchPipe(source, tokens, root)
+      : hasPureReadMemberCall(source, tokens[root]?.value ?? '', token.value, values) ||
           hasPureLiteralArrayJoin(source, tokens, index);
-    return valid;
   },
   callable: (owner: ReadPhaseOwner, source: string, binding: string, ancestors: ReadonlySet<string>): boolean => {
     const target = neutralReadCallable(owner, source, binding);
@@ -15071,10 +15343,10 @@ const readValueProvenance = {
     parameters: ReadonlySet<string> = new Set(),
   ): boolean => {
     const projected = normalizePureReadDestructuring(body).replaceAll(
-      /\bconst\s*\[(?<bindings>[A-Za-z_$][A-Za-z0-9_$]*(?:\s*,\s*[A-Za-z_$][A-Za-z0-9_$]*)+)\]\s*=\s*(?<invocation>[A-Za-z_$][A-Za-z0-9_$]*\([^();]*\))\s*;/gu,
+      /\bconst\s*\[(?<bindings>[^\]]*)\]\s*=\s*(?<invocation>[A-Za-z_$][A-Za-z0-9_$]*\([^();]*\))\s*;/gu,
       (original, bindings: string, invocation: string) => {
         const names = bindings.split(',').map((name) => name.trim());
-        return new Set(names).size === names.length
+        return PURE_READ_BINDING_LIST.test(bindings) && new Set(names).size === names.length
           ? names.map((name, index) => `const ${name} = ${index === 0 ? invocation : 'undefined'};`).join(' ')
           : original;
       },
@@ -15093,7 +15365,7 @@ const readValueProvenance = {
     const values = new Set([
       ...parameters,
       ...[...maskComments(projected).matchAll(/\bconst\s+(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\s*=/gu)].map(
-        (match) => match.groups?.name ?? '',
+        (match) => match.groups?.['name'] ?? '',
       ),
     ]);
     const invalid = (reason: string): false => {
@@ -15147,7 +15419,7 @@ const projectedReadScopeFields = (parameter: string): readonly string[] | undefi
     (entry) =>
       /^readonly\s+(?<field>[A-Za-z_$][A-Za-z0-9_$]*)\s*:\s*(?:null\s*\|\s*)?(?:string(?:\s*\|\s*undefined)?|Date)$/u.exec(
         entry,
-      )?.groups?.field,
+      )?.groups?.['field'],
   );
   return fields !== undefined && fields.length > 0 && fields.every((field) => field !== undefined)
     ? fields.filter((field) => field !== undefined)
@@ -15303,7 +15575,7 @@ const hasScopedRoutineReadHelper = (owner: ReadPhaseOwner, source: string, initi
   }
   const { names, pipeline, returned } = invocation;
   const [transaction, scope, value] = names;
-  const guard = /\bif\s*\(!(?<guard>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(body)?.groups?.guard;
+  const guard = /\bif\s*\(!(?<guard>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(body)?.groups?.['guard'];
   const failure = callArgument(body, /return\s+Effect\.fail\(/u);
   return (
     transaction !== undefined &&
@@ -15350,7 +15622,7 @@ const hasScopedInputReadMethodBody = (
 };
 
 const selectedFactoryScopeProjection = (body: string, scope: string) => {
-  const base = /\bconst\s+(?<base>[A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*\{\s*legalEntityId\s*:/u.exec(body)?.groups?.base;
+  const base = /\bconst\s+(?<base>[A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*\{\s*legalEntityId\s*:/u.exec(body)?.groups?.['base'];
   const record = base === undefined ? undefined : constInitializerStaged(body.slice(1, -1), base);
   const projected =
     base === undefined
@@ -15359,8 +15631,8 @@ const selectedFactoryScopeProjection = (body: string, scope: string) => {
           `\\blet\\s+(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\\s*:\\s*(?<type>[A-Za-z_$][A-Za-z0-9_$]*)\\s*=\\s*${escapeRegExp(base)}\\s*;`,
           'u',
         ).exec(body);
-  const binding = projected?.groups?.binding;
-  const type = projected?.groups?.type;
+  const binding = projected?.groups?.['binding'];
+  const type = projected?.groups?.['type'];
   return projected !== null &&
     projected !== undefined &&
     base !== undefined &&
@@ -15460,8 +15732,8 @@ const selectedFactoryContract = (
   const parameters = readCallableParameters(target.initializer);
   const names = pureReadParameterNames(target.initializer);
   const body = readCallableBlock(target.initializer);
-  const contract = /\)\s*:\s*Effect\.Effect<\s*(?<type>[A-Za-z_$][A-Za-z0-9_$]*)\s*,/u.exec(target.initializer)?.groups
-    ?.type;
+  const contract = /\)\s*:\s*Effect\.Effect<\s*(?<type>[A-Za-z_$][A-Za-z0-9_$]*)\s*,/u.exec(target.initializer)
+    ?.groups?.['type'];
   const imported = contract === undefined ? undefined : namedSourceImport(target.source, contract, true);
   const file =
     imported === undefined
@@ -15475,7 +15747,7 @@ const selectedFactoryContract = (
       ? undefined
       : new RegExp(`\\breadonly\\s+${escapeRegExp(key)}\\s*:\\s*(?<type>[A-Za-z_$][A-Za-z0-9_$]*)\\s*;`, 'u').exec(
           definition,
-        )?.groups?.type;
+        )?.groups?.['type'];
   return parameters !== undefined &&
     names !== undefined &&
     body !== undefined &&
@@ -15597,7 +15869,7 @@ const hasOriginalOwnerServiceClass = (owner: ReadPhaseOwner, source: string, nam
     'u',
   ).exec(maskComments(source));
   return (
-    declaration?.groups?.key?.startsWith(`@app/${path.posix.basename(owner.ownerPath)}/`) === true &&
+    declaration?.groups?.['key']?.startsWith(`@app/${path.posix.basename(owner.ownerPath)}/`) === true &&
     hasRuntimeNamedSourceImport(source, 'Context', 'Context', 'effect') &&
     hasStableReadFactoryBindingsStaged(
       source,
@@ -15637,15 +15909,15 @@ const hasOriginalScopedFactoryCaptures = (owner: ReadPhaseOwner, source: string,
   return (
     captures.length === yields.length &&
     captures.every((capture) => {
-      const service = capture.groups?.service ?? '';
-      return service === 'Crypto.Crypto'
-        ? hasRuntimeNamedSourceImport(source, 'Crypto', 'Crypto', 'effect') &&
-            hasStableReadFactoryBindingsStaged(source, new Map([['Crypto', 0]]), '')
+      const service = capture.groups?.['service'] ?? '';
+      return service === 'SecureRandom.SecureRandom'
+        ? hasSecureRandomImport(source) &&
+            hasStableReadFactoryBindingsStaged(source, new Map([['SecureRandom', 0]]), '')
         : hasOriginalOwnerContextCapture(owner, source, service);
     }) &&
     hasStableReadFactoryBindingsStaged(
       body,
-      new Map(captures.map((capture): [string, number] => [capture.groups?.binding ?? '', 1])),
+      new Map(captures.map((capture): [string, number] => [capture.groups?.['binding'] ?? '', 1])),
       '',
     )
   );
@@ -15770,7 +16042,7 @@ const selectedReadServiceSignature = (source: string, type: string) => {
   const contract = ownerInterface(source, type);
   const methods = [...(contract ?? '').matchAll(/\breadonly\s+(?<method>[A-Za-z_$][A-Za-z0-9_$]*)\s*:\s*\(/gu)];
   const declaration = methods.length === 1 ? methods[0] : undefined;
-  const method = declaration?.groups?.method;
+  const method = declaration?.groups?.['method'];
   const opening = declaration === undefined ? undefined : declaration.index + declaration[0].length - 1;
   const closing =
     contract === undefined || opening === undefined ? undefined : matchingDelimiterEnd(contract, opening, '(', ')');
@@ -15812,12 +16084,14 @@ const selectedSubjectReadDefinition = (target: NonNullable<ReturnType<typeof ori
   const signature = type === undefined ? undefined : selectedReadServiceSignature(target.source, type);
   const failure = body === undefined ? undefined : callArgument(body, /return\s+Effect\.fail\(/u);
   const found =
-    failure === undefined ? undefined : /^(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\(\)$/u.exec(failure)?.groups?.binding;
+    failure === undefined
+      ? undefined
+      : /^(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\(\)$/u.exec(failure)?.groups?.['binding'];
   const matcher =
     body === undefined
       ? undefined
       : /return\s+(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\(durableSubject,\s*input\.authorizationSubject\)/u.exec(body)
-          ?.groups?.binding;
+          ?.groups?.['binding'];
   return body !== undefined &&
     names?.length === 4 &&
     type !== undefined &&
@@ -15907,10 +16181,10 @@ const associationReadDefinition = (
   )?.groups;
   const refEquality = /\b(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\(profile\.profileRef,\s*input\.profileRef\)/u.exec(
     returned,
-  )?.groups?.binding;
-  const failure = /Effect\.fail\((?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(returned)?.groups?.binding;
-  return construction?.port !== undefined &&
-    construction.factory !== undefined &&
+  )?.groups?.['binding'];
+  const failure = /Effect\.fail\((?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(returned)?.groups?.['binding'];
+  return construction?.['port'] !== undefined &&
+    construction['factory'] !== undefined &&
     refEquality !== undefined &&
     failure !== undefined
     ? { body, construction, failure, names, parameters, refEquality, target }
@@ -15944,12 +16218,12 @@ const originalRoutineProjectionDefinition = (
     method === undefined ||
     names?.length !== 1 ||
     returned === undefined ||
-    invocation?.binding === undefined ||
-    invocation.input !== names[0]
+    invocation?.['binding'] === undefined ||
+    invocation['input'] !== names[0]
   ) {
     return undefined;
   }
-  const loader = constInitializerStaged(body.slice(1, -1), invocation.binding);
+  const loader = constInitializerStaged(body.slice(1, -1), invocation['binding']);
   return loader === undefined ? undefined : { loader, method, names, port, returned };
 };
 
@@ -15960,7 +16234,7 @@ const nativeRoutineProjectionCall = (loader: string, transaction: string) => {
     pipeline === undefined
       ? undefined
       : wholeCallArguments(pipeline.base, new RegExp(`^${escapeRegExp(transaction)}\\.invoke\\(`, 'u'), true);
-  const kind = /\b(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\([^()]+\)\s*\]$/u.exec(args?.[1] ?? '')?.groups?.binding;
+  const kind = /\b(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\([^()]+\)\s*\]$/u.exec(args?.[1] ?? '')?.groups?.['binding'];
   return args?.length === 2 && kind !== undefined ? { args, kind, pipeline } : undefined;
 };
 
@@ -16024,14 +16298,15 @@ const originalAssociationPortDefinition = (
       /\bconst\s+(?<reads>[A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*(?<factory>[A-Za-z_$][A-Za-z0-9_$]*)\((?<args>[^;]+)\);/gu,
     ),
   ].find(
-    (match) => objectPropertyValue(returned, 'customerProfileRead') === `${match.groups?.reads}.customerProfileRead`,
+    (match) =>
+      objectPropertyValue(returned, 'customerProfileRead') === `${match.groups?.['reads']}.customerProfileRead`,
   )?.groups;
   const loader =
-    projection?.factory === undefined
+    projection?.['factory'] === undefined
       ? undefined
-      : originalReadCallable(targetOwner, target.source, projection.factory);
-  return projection?.args !== undefined && loader !== undefined
-    ? { args: projection.args, body, loader, names, parameters, returned, target, targetOwner }
+      : originalReadCallable(targetOwner, target.source, projection['factory']);
+  return projection?.['args'] !== undefined && loader !== undefined
+    ? { args: projection['args'], body, loader, names, parameters, returned, target, targetOwner }
     : undefined;
 };
 
@@ -16067,12 +16342,12 @@ const hasScopedAssociationReader = (owner: ReadPhaseOwner, source: string, bindi
   const [transaction, scope] = names;
   const module = governedOwnerModuleId(owner.sources.get(`${owner.ownerPath}/vertical.manifest.ts`));
   const expected = `{
-      const ${construction.port} = ${construction.factory}(${transaction}, ${scope});
+      const ${construction['port']} = ${construction['factory']}(${transaction}, ${scope});
       return (input) => {
         if (input.counterpartyRef.tenantId !== ${scope}.tenantId || input.profileRef.tenantId !== ${scope}.tenantId) {
           return Effect.succeed('ABSENT');
         }
-        return ${construction.port}.customerProfileRead.readProfile({
+        return ${construction['port']}.customerProfileRead.readProfile({
           authorizationSubject: { counterpartyRef: input.counterpartyRef, kind: 'COUNTERPARTY' },
           profileRef: { ...input.profileRef, kind: 'COUNTERPARTY' },
         }, ${scope}.tenantId).pipe(Effect.matchEffect({
@@ -16103,7 +16378,7 @@ const hasScopedAssociationReader = (owner: ReadPhaseOwner, source: string, bindi
       'ReadHandlerNotFound',
       CORE_RUNTIME_MODULE,
     ),
-    port: hasOriginalAssociationPort(nestedOwner, target.source, construction.factory ?? ''),
+    port: hasOriginalAssociationPort(nestedOwner, target.source, construction['factory'] ?? ''),
     scope:
       parameters[1] === `${scope}: OperationalScope & { readonly legalEntityId: string }` &&
       hasOriginalScopedFactoryType(target.source, 'OperationalScope'),
@@ -16374,7 +16649,7 @@ const hasScopedInputServiceReadPhase = (
   const method = new RegExp(
     `^${escapeRegExp(context)}\\s*\\.services\\s*\\.(?<method>[A-Za-z_$][A-Za-z0-9_$]*)\\(`,
     'u',
-  ).exec(base)?.groups?.method;
+  ).exec(base)?.groups?.['method'];
   const args = wholeCallArguments(
     base,
     new RegExp(`^${escapeRegExp(context)}\\s*\\.services\\s*\\.[A-Za-z_$][A-Za-z0-9_$]*\\(`, 'u'),
@@ -16470,7 +16745,7 @@ const scopedRoutineDescriptor = (source: string, binding: string, arity: number)
         ).filter(Boolean)
       : undefined;
   const [spread, ...inputs] = entries ?? [];
-  const scope = spread?.startsWith('...') ? constInitializerStaged(source, spread.slice(3)) : undefined;
+  const scope = spread?.startsWith('...') === true ? constInitializerStaged(source, spread.slice(3)) : undefined;
   return (
     descriptor !== undefined &&
     hasClosedUniqueObjectKeys(descriptor) &&
@@ -16550,7 +16825,7 @@ const declaredCapturedReadMethod = (
   const type = new RegExp(
     `\\bconst\\s+${escapeRegExp(method)}\\s*:\\s*(?<type>[A-Za-z_$][A-Za-z0-9_$]*)\\[['"]${escapeRegExp(method)}['"]\\]\\s*=`,
     'u',
-  ).exec(body)?.groups?.type;
+  ).exec(body)?.groups?.['type'];
   const contract = type === undefined ? undefined : ownerInterface(source, type);
   const parameters = contract === undefined ? undefined : readInterfaceMethodParameters(contract, method);
   return parameters?.length === names.length &&
@@ -16585,15 +16860,15 @@ const hasCapturedReadServiceResult = (owner: ReadPhaseOwner, source: string, bod
   const result = /\breturn\s+(?<service>[A-Za-z_$][A-Za-z0-9_$]*)\.of\((?<record>\{[^{}]*\})\)\s*;\s*$/u.exec(
     body,
   )?.groups;
-  const record = result?.record;
+  const record = result?.['record'];
   const entries = record === undefined ? undefined : topLevelObjectEntries(record);
   return (
-    result?.service !== undefined &&
+    result?.['service'] !== undefined &&
     record !== undefined &&
     hasClosedUniqueObjectKeys(record) &&
     entries?.includes(method) === true &&
     entries.every((entry) => /^[A-Za-z_$][A-Za-z0-9_$]*$/u.test(entry)) &&
-    hasOriginalOwnerServiceClass(owner, source, result.service)
+    hasOriginalOwnerServiceClass(owner, source, result['service'])
   );
 };
 
@@ -16648,15 +16923,15 @@ const hasOriginalPortalTransactionType = (owner: ReadPhaseOwner, source: string,
     /^(?<binding>[A-Za-z_$][A-Za-z0-9_$]*):\s*(?<routine>[A-Za-z_$][A-Za-z0-9_$]*)\s*&\s*(?<portal>[A-Za-z_$][A-Za-z0-9_$]*)$/u.exec(
       parameter,
     )?.groups;
-  const portal = types?.portal === undefined ? undefined : namedSourceImport(source, types.portal, true);
+  const portal = types?.['portal'] === undefined ? undefined : namedSourceImport(source, types['portal'], true);
   return (
-    types?.binding !== undefined &&
-    types.routine !== undefined &&
-    types.portal !== undefined &&
-    hasOwnedRoutineInvokerType(owner, source, `${types.binding}: ${types.routine}`) &&
+    types?.['binding'] !== undefined &&
+    types['routine'] !== undefined &&
+    types['portal'] !== undefined &&
+    hasOwnedRoutineInvokerType(owner, source, `${types['binding']}: ${types['routine']}`) &&
     portal?.imported === 'AccessPortalTransaction' &&
     portal.modulePath === `${CORE_RUNTIME_MODULE}/access/portal` &&
-    hasStableReadFactoryBindingsStaged(source, new Map([[types.portal, 0]]), '')
+    hasStableReadFactoryBindingsStaged(source, new Map([[types['portal'], 0]]), '')
   );
 };
 
@@ -16722,7 +16997,7 @@ const requiredPortalReadFactoryDefinition = (
     return false;
   }
   const [transaction, scope] = names;
-  const projection = /\bconst\s+(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*\{/u.exec(body)?.groups?.binding;
+  const projection = /\bconst\s+(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*\{/u.exec(body)?.groups?.['binding'];
   const projected = projection === undefined ? undefined : constInitializerStaged(body.slice(1, -1), projection);
   return projection !== undefined && projected !== undefined
     ? { body, invocation, names, parameters, projected, projection, scope, transaction }
@@ -16755,7 +17030,9 @@ const originalPortalReadContract = (
   target: NonNullable<ReturnType<typeof originalReadCallable>>,
   key: string,
 ): string | undefined => {
-  const type = /:\s*Effect\.Effect<\s*(?<type>[A-Za-z_$][A-Za-z0-9_$]*)\s*,/u.exec(target.initializer)?.groups?.type;
+  const type = /:\s*Effect\.Effect<\s*(?<type>[A-Za-z_$][A-Za-z0-9_$]*)\s*,/u.exec(target.initializer)?.groups?.[
+    'type'
+  ];
   const imported = type === undefined ? undefined : namedSourceImport(target.source, type, true);
   const file =
     imported === undefined
@@ -16849,14 +17126,14 @@ const portalReadHelperDefinition = (owner: ReadPhaseOwner, source: string, bindi
   const found =
     expression === undefined
       ? undefined
-      : /Effect\.fail\((?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\(\)\)/u.exec(expression)?.groups?.binding;
+      : /Effect\.fail\((?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\(\)\)/u.exec(expression)?.groups?.['binding'];
   const unavailable =
     expression === undefined
       ? undefined
-      : (/[=]>\s*(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\(failure\._tag\)/u.exec(expression)?.groups?.binding ??
+      : (/(?:=>)\s*(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\(failure\._tag\)/u.exec(expression)?.groups?.['binding'] ??
         /Effect\.catchTag\([^,]+,\s*\(\)\s*=>\s*Effect\.fail\((?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\(\)\)/u.exec(
           expression,
-        )?.groups?.binding);
+        )?.groups?.['binding']);
   return names !== undefined &&
     parameters !== undefined &&
     expression !== undefined &&
@@ -17108,7 +17385,7 @@ const readParameterAnnotation = (parameter: string): string | undefined => {
 /** The plain names of a callable's declared parameters, or nothing when any of them is not a plain name. */
 const readDeclaredParameterNames = (parameters: readonly string[]): readonly string[] | undefined => {
   const names = parameters.map(
-    (parameter) => /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\??(?:\s*:[\s\S]+)?$/u.exec(parameter)?.groups?.name,
+    (parameter) => /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\??(?:\s*:[\s\S]+)?$/u.exec(parameter)?.groups?.['name'],
   );
   return names.length > 0 && names.every((name) => name !== undefined) && new Set(names).size === names.length
     ? names.filter((name) => name !== undefined)
@@ -17121,7 +17398,7 @@ const readLoadContextServicesType = (parameter: string): string | undefined => {
   const services =
     annotation === undefined
       ? undefined
-      : /^ReadLoadContext<(?<services>[\s\S]+)>$/u.exec(annotation)?.groups?.services;
+      : /^ReadLoadContext<(?<services>[\s\S]+)>$/u.exec(annotation)?.groups?.['services'];
   return services === undefined ? undefined : maskComments(services).trim();
 };
 
@@ -17159,7 +17436,7 @@ const constDeclaredAnnotation = (source: string, name: string): string | undefin
     return undefined;
   }
   const searchStart = match.index + match[0].length;
-  const equals = [...structure.slice(searchStart).matchAll(/[=](?![=>])/gu)]
+  const equals = [...structure.slice(searchStart).matchAll(/(?:=)(?![=>])/gu)]
     .map((candidate) => searchStart + (candidate.index ?? -1))
     .find((index) => index >= searchStart && isTopLevelCodePosition(source, index));
   if (equals === undefined) {
@@ -17190,7 +17467,7 @@ const declaredReadLoadContextHandler = (
   const implementedNames = implemented === undefined ? undefined : readDeclaredParameterNames(implemented);
   return declared?.length === 2 &&
     declaredNames?.length === 2 &&
-    implementedNames?.length === 2 &&
+    implementedNames?.length === declaredNames.length &&
     declaredNames.every((declaredName, index) => declaredName === implementedNames[index]) &&
     readLoadContextServicesType(declared[1] ?? '') !== undefined
     ? { initializer, parameters: declared }
@@ -17215,7 +17492,7 @@ const hasTenantGuardTest = (test: string, input: string, context: string): boole
 
 /** The `return` statement of a closed block: exactly one returned expression, terminated once. */
 const readClosedReturnStatement = (statement: string): string | undefined =>
-  /^return\s+(?<value>[\s\S]+);$/u.exec(statement.trim())?.groups?.value?.trim();
+  /^return\s+(?<value>\S[\s\S]*);$/u.exec(statement.trim())?.groups?.['value']?.trim();
 
 /** The closed `{ if (<tenant guard>) { return <failure>; } return <native tail>; }` phase body. */
 const guardedTenantServiceReadBody = (
@@ -17270,11 +17547,11 @@ const declaredServiceReadMapper = (source: string, transform: string): boolean =
     mapper !== undefined &&
     result !== undefined &&
     hasBalancedArrowCallbackStaged(mapper) &&
-    (evidenceComparison?.field === 'kind' || evidenceComparison?.field === 'outcome') &&
-    evidenceComparison.literal !== undefined &&
+    (evidenceComparison?.['field'] === 'kind' || evidenceComparison?.['field'] === 'outcome') &&
+    evidenceComparison['literal'] !== undefined &&
     hasExactSourceTokens(
       tokenizeGovernedClient(mapper),
-      `(${result}) => ({ evidence: { resultCount: ${result}.${evidenceComparison.field} === ${evidenceComparison.literal} ? 1 : 0 }, result })`,
+      `(${result}) => ({ evidence: { resultCount: ${result}.${evidenceComparison['field']} === ${evidenceComparison['literal']} ? 1 : 0 }, result })`,
     ) &&
     hasExactValueImport(source, 'Effect', 'effect')
   );
@@ -17295,7 +17572,7 @@ const declaredServiceReadReturnMember = (
       : new RegExp(
           `^${escapeRegExp(context)}\\s*\\.\\s*services\\s*\\.\\s*(?<member>[A-Za-z_$][A-Za-z0-9_$]*)\\s*\\(`,
           'u',
-        ).exec(pipeline.base)?.groups?.member;
+        ).exec(pipeline.base)?.groups?.['member'];
   const args =
     pipeline === undefined || member === undefined
       ? undefined
@@ -17326,7 +17603,7 @@ const hasDeclaredReadonlyServiceMember = (source: string, contract: string, memb
     opening === -1 || closing <= opening
       ? []
       : [...code.slice(opening + 1, closing).matchAll(/\breadonly\s+(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\s*:/gu)].map(
-          (match) => match.groups?.name,
+          (match) => match.groups?.['name'],
         );
   return declared.length === 1 && declared[0] === member && hasOwnerServiceEffectSignature(source, contract, member);
 };
@@ -17433,7 +17710,7 @@ const declaredReadonlyServiceMembers = (contract: string): readonly string[] => 
   return opening === -1 || closing <= opening
     ? []
     : [...code.slice(opening + 1, closing).matchAll(/\breadonly\s+(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\s*:/gu)].map(
-        (match) => match.groups?.name ?? '',
+        (match) => match.groups?.['name'] ?? '',
       );
 };
 
@@ -17441,7 +17718,7 @@ const declaredReadonlyServiceMembers = (contract: string): readonly string[] => 
 const readonlyMemberType = (contract: string, member: string): string | undefined =>
   new RegExp(`\\breadonly\\s+${escapeRegExp(member)}\\s*:\\s*(?<type>[A-Za-z_$][A-Za-z0-9_$]*)\\s*;`, 'u').exec(
     maskComments(contract),
-  )?.groups?.type;
+  )?.groups?.['type'];
 
 /** An owner-local interface declaration, following the owner's own relative type imports. */
 const ownerLocalTypeDeclaration = (
@@ -17702,7 +17979,7 @@ const hasScopedSubjectVerificationHelper = (
   const body = readCallableBlock(target.initializer);
   const returned = callbackReturnedExpressionStaged(target.initializer);
   const pipeline = returned === undefined ? undefined : outputPipeExpression(returned);
-  const binding = /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(pipeline?.base ?? '')?.groups?.name;
+  const binding = /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(pipeline?.base ?? '')?.groups?.['name'];
   const resolution = binding === undefined ? undefined : originalReadCallable(owner, target.source, binding);
   const resolutionNames = resolution === undefined ? undefined : scopedSubjectReadHelperNames(resolution, servicesType);
   return (
@@ -17823,7 +18100,7 @@ const originalContextReadServiceType = (source: string, name: string): string | 
   const type = new RegExp(
     `\\bexport class ${escapeRegExp(name)} extends Context\\.Service<\\s*${escapeRegExp(name)},\\s*(?<type>[A-Za-z_$][A-Za-z0-9_$]*)\\s*>`,
     'u',
-  ).exec(source)?.groups?.type;
+  ).exec(source)?.groups?.['type'];
   const contract = type === undefined ? undefined : ownerInterface(source, type);
   const signature =
     /\breadonly\s+make:\s*<Transaction>\(\s*transaction:\s*Transaction,\s*scope:\s*OperationalScope,?\s*\)\s*=>\s*Effect\.Effect<(?<service>[A-Za-z_$][A-Za-z0-9_$]*),\s*(?<error>[A-Za-z_$][A-Za-z0-9_$]*)>;/u.exec(
@@ -17831,13 +18108,13 @@ const originalContextReadServiceType = (source: string, name: string): string | 
     )?.groups;
   return contract !== undefined &&
     type !== undefined &&
-    signature?.service !== undefined &&
-    signature.error !== undefined &&
+    signature?.['service'] !== undefined &&
+    signature['error'] !== undefined &&
     hasExactSourceTokens(
       tokenizeGovernedClient(contract),
-      `export interface ${type} { readonly make: <Transaction>(transaction: Transaction, scope: OperationalScope) => Effect.Effect<${signature.service}, ${signature.error}>; }`,
+      `export interface ${type} { readonly make: <Transaction>(transaction: Transaction, scope: OperationalScope) => Effect.Effect<${signature['service']}, ${signature['error']}>; }`,
     )
-    ? signature.service
+    ? signature['service']
     : undefined;
 };
 
@@ -17975,7 +18252,7 @@ const originalReadonlyServiceMethod = (source: string, type: string, method: str
     1,
     object.length - 1,
   ).filter(Boolean);
-  const keys = members.map((member) => /^(?<key>[A-Za-z_$][A-Za-z0-9_$]*)\s*:/u.exec(member)?.groups?.key);
+  const keys = members.map((member) => /^(?<key>[A-Za-z_$][A-Za-z0-9_$]*)\s*:/u.exec(member)?.groups?.['key']);
   const claims = members.filter((member) => new RegExp(`^${escapeRegExp(method)}\\s*:`, 'u').test(member));
   return keys.every((key) => key !== undefined) &&
     new Set(keys).size === keys.length &&
@@ -18007,7 +18284,7 @@ const contextScopedReadPhaseInvocation = (
       : new RegExp(
           `^${escapeRegExp(context)}\\.services\\.${escapeRegExp(factory.key)}\\s*\\.(?<method>[A-Za-z_$][A-Za-z0-9_$]*)\\(`,
           'u',
-        ).exec(base)?.groups?.method;
+        ).exec(base)?.groups?.['method'];
   return parameters === undefined ||
     input === undefined ||
     context === undefined ||
@@ -18058,7 +18335,7 @@ const originalReadContextInvocation = (owner: ReadPhaseOwner, source: string, ph
     invocation !== undefined &&
     targetParameters?.length === 2 &&
     targetNames !== undefined &&
-    targetParameters[1]?.startsWith(`${targetNames[1]}: ${type}`) &&
+    targetParameters[1]?.startsWith(`${targetNames[1]}: ${type}`) === true &&
     hasOriginalScopedFactoryType(invocation.target.source, type) &&
     hasExactSourceTokens(tokenizeGovernedClient(invocation.args.join(',')), names.join(',')) &&
     parameters !== undefined &&
@@ -18081,7 +18358,7 @@ const nativeCapturedGeneratorRecord = (initializer: string): string | undefined 
 const hasOwnerTaggedFailure = (owner: ReadPhaseOwner, source: string, binding: string, code: string): boolean => {
   const target = originalReadCallable(owner, source, binding);
   const returned = target === undefined ? undefined : callbackReturnedExpressionStaged(target.initializer);
-  const error = /^new (?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(returned ?? '')?.groups?.binding;
+  const error = /^new (?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(returned ?? '')?.groups?.['binding'];
   const imported = error === undefined ? undefined : namedSourceImport(source, error);
   const file =
     imported === undefined
@@ -18113,7 +18390,7 @@ const hasOwnerTaggedFailure = (owner: ReadPhaseOwner, source: string, binding: s
 const hasNativeRemoteReadCaptures = (source: string, body: string): boolean =>
   hasOriginalScopedFactoryType(source, 'OperationalScope') &&
   hasRuntimeNamedSourceImport(source, 'readVerifiedGatewayActor', 'readVerifiedGatewayActor', CORE_RUNTIME_MODULE) &&
-  hasRuntimeNamedSourceImport(source, 'Crypto', 'Crypto', 'effect') &&
+  hasSecureRandomImport(source) &&
   hasRuntimeNamedSourceImport(
     source,
     'isVerifiedGatewayPrincipalContext',
@@ -18133,7 +18410,7 @@ const hasNativeRemoteReadCaptures = (source: string, body: string): boolean =>
     ACTIVE_COMPOSITION_MODULE,
   ) &&
   body.trimStart().startsWith('const composition = yield* ActiveApplicationCompositionService;') &&
-  /\bconst crypto = yield\* Crypto\.Crypto;/u.test(body) &&
+  /\bconst crypto = yield\* SecureRandom\.SecureRandom;/u.test(body) &&
   hasStableReadFactoryBindingsStaged(
     normalizePureReadDestructuring(body),
     new Map([
@@ -18214,7 +18491,7 @@ const hasNativeAuthorizedReadPreparation = (owner: ReadPhaseOwner, source: strin
   const factory =
     body === undefined
       ? undefined
-      : /const remote = yield\* (?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(body)?.groups?.binding;
+      : /const remote = yield\* (?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(body)?.groups?.['binding'];
   return (
     factory !== undefined &&
     body !== undefined &&
@@ -18746,9 +19023,9 @@ const originalPreparedSnapshotMethod = (owner: ReadPhaseOwner, source: string, m
   const { exposedParameters, exposedReturn, local, native } = preparedSnapshotMethod(body, method);
   const snapshot = originalReadCallable(targetOwner, target.source, 'loadPurchasePricingContextSnapshot');
   const contextType =
-    /const services = yield\* Effect\.context<\s*Effect\.Services<ReturnType<typeof (?<binding>[A-Za-z_$][A-Za-z0-9_$]*)>> \| Crypto\.Crypto\s*>\(\);/u.exec(
+    /const services = yield\* Effect\.context<\s*Effect\.Services<ReturnType<typeof (?<binding>[A-Za-z_$][A-Za-z0-9_$]*)>> \| SecureRandom\.SecureRandom\s*>\(\);/u.exec(
       body,
-    )?.groups?.binding;
+    )?.groups?.['binding'];
   if (native === undefined || snapshot === undefined || contextType === undefined) {
     owner.diagnostics?.push(
       `prepared snapshot: native=${String(native !== undefined)} snapshot=${String(snapshot !== undefined)} context=${String(contextType !== undefined)}`,
@@ -18789,9 +19066,10 @@ const originalPreparedSnapshotMethod = (owner: ReadPhaseOwner, source: string, m
       ]),
       '',
     ),
-    imports: ['Effect', 'Crypto', 'Schema', 'DateTime'].every((binding) =>
-      hasRuntimeNamedSourceImport(target.source, binding, binding, 'effect'),
-    ),
+    imports:
+      ['Effect', 'Schema', 'DateTime'].every((binding) =>
+        hasRuntimeNamedSourceImport(target.source, binding, binding, 'effect'),
+      ) && hasSecureRandomImport(target.source),
     scope:
       hasOriginalScopedFactoryType(snapshot.source, 'ScopedTransactionExecutor') &&
       hasOriginalScopedFactoryType(snapshot.source, 'OperationalScope'),
@@ -18815,7 +19093,7 @@ const hasPreparedSnapshotReadLoad = (owner: ReadPhaseOwner, source: string, phas
       ? undefined
       : new RegExp(`^${escapeRegExp(context)}\\.services\\.(?<method>[A-Za-z_$][A-Za-z0-9_$]*)\\(`, 'u').exec(
           base ?? '',
-        )?.groups?.method;
+        )?.groups?.['method'];
   return (
     parameters !== undefined &&
     input !== undefined &&
@@ -19061,7 +19339,7 @@ const hasClosedScopedInputReadPhase = (
     `^${escapeRegExp(context)}\\s*\\.services\\s*\\.(?<method>[A-Za-z_$][A-Za-z0-9_$]*)\\(`,
     'u',
   );
-  const method = called.exec(base)?.groups?.method;
+  const method = called.exec(base)?.groups?.['method'];
   const args = wholeCallArguments(base, called, true);
   const definition =
     method === undefined
@@ -19183,13 +19461,20 @@ const ownerProjectedServiceCall = (body: string, service: string, method?: strin
   const calls = [...maskComments(body).matchAll(new RegExp(`\\byield\\*\\s*(?<receiver>${receiver})\\s*\\(`, 'gu'))];
   const match = calls.length === 1 ? calls[0] : undefined;
   const { end, expression, start } = yieldedReadExpression(body, match?.index);
-  const called = match?.groups?.receiver?.replaceAll(/\s+/gu, '');
+  const called = match?.groups?.['receiver']?.replaceAll(/\s+/gu, '');
   const pipeline = expression === undefined ? undefined : outputPipeExpression(expression.replace(/^yield\*\s*/u, ''));
-  const base = pipeline?.base.replaceAll(/\s+(?=\.)|(?<=\.)\s+/gu, '');
+  const segments = pipeline?.base.split('.');
+  // Whitespace around each `.` of the base expression, never at its outer ends.
+  const base = segments
+    ?.map((segment, index) => {
+      const leading = index === 0 ? segment : segment.trimStart();
+      return index === segments.length - 1 ? leading : leading.trimEnd();
+    })
+    .join('.');
   return start !== undefined && end !== undefined && called !== undefined && pipeline !== undefined
     ? {
         end,
-        method: method ?? match?.groups?.method ?? '',
+        method: method ?? match?.groups?.['method'] ?? '',
         pipeline: { ...pipeline, base: base ?? pipeline.base },
         receiver: called,
         start,
@@ -19369,7 +19654,7 @@ const hasProjectedOwnerReadPhase = (
   const { args, pipeline, target } = invocation;
   const method = new RegExp(`^${escapeRegExp(context)}\\.services\\.(?<method>[A-Za-z_$][A-Za-z0-9_$]*)$`, 'u').exec(
     args[2] ?? '',
-  )?.groups?.method;
+  )?.groups?.['method'];
   return (
     args.length === 3 &&
     args[0] === input &&
@@ -19438,7 +19723,7 @@ const clockReadEvaluation = (callback: ReturnType<typeof nativeReadTransformCall
   const method = new RegExp(
     `^${escapeRegExp(context ?? '')}\\.services\\.(?<method>[A-Za-z_$][A-Za-z0-9_$]*)\\(`,
     'u',
-  ).exec(loaded?.base.replaceAll(/\s+/gu, '') ?? '')?.groups?.method;
+  ).exec(loaded?.base.replaceAll(/\s+/gu, '') ?? '')?.groups?.['method'];
   const evaluation =
     loaded?.transforms.length === 1 ? callArgument(loaded.transforms[0] ?? '', /^Effect\.map\(/u) : undefined;
   return { evaluation, loaded, method };
@@ -19513,7 +19798,7 @@ const hasNativeCommitResolutionMapper = (expression: string): boolean => {
 
 const nativeCommitResolutionDefinition = (body: string | undefined) => {
   const runtime = /\bconst\s+(?<runtime>[A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*yield\*\s*ActionRuntime\s*;/u.exec(body ?? '')
-    ?.groups?.runtime;
+    ?.groups?.['runtime'];
   const returned = body === undefined ? undefined : assignedExpression(body, /\breturn\s+/u);
   const inner = returned === undefined ? undefined : nativePhaseGeneratorBody(returned);
   const invocation = inner === undefined ? undefined : assignedExpression(inner, /^\s*return\s+yield\*\s*/u);
@@ -19636,7 +19921,7 @@ const preparedReadStateDefinition = (source: string, invocation: ReturnType<type
     state === undefined
       ? undefined
       : assignedExpression(source, new RegExp(`\\bexport type ${escapeRegExp(state)}\\s*=\\s*`, 'u'));
-  const schema = /^typeof (?<schema>[A-Za-z_$][A-Za-z0-9_$]*)\.Type$/u.exec(alias ?? '')?.groups?.schema;
+  const schema = /^typeof (?<schema>[A-Za-z_$][A-Za-z0-9_$]*)\.Type$/u.exec(alias ?? '')?.groups?.['schema'];
   const initializer = schema === undefined ? undefined : constInitializerStaged(source, schema);
   return { initializer, state };
 };
@@ -19680,7 +19965,7 @@ const hasPreparedOwnerReadPhase = (
 const GATEWAY_RECOVERY_PROVENANCE_MODULE = '@app/core-runtime/auth/system-principal-context-provenance';
 const COMMIT_STATE_SCHEMA = "Schema.Literals(['ABSENT', 'COMMITTED', 'OPEN', 'UNAVAILABLE'])";
 const COMMIT_STATE_SCHEMA_PATTERN =
-  /\bSchema\.Literals\(\s*\[\s*'ABSENT'\s*,\s*'COMMITTED'\s*,\s*'OPEN'\s*,\s*'UNAVAILABLE'\s*\]\s*,?\s*\)/u;
+  /\bSchema\.Literals\(\s*\[\s*'ABSENT'\s*,\s*'COMMITTED'\s*,\s*'OPEN'\s*,\s*'UNAVAILABLE'\s*\]\s*(?:,\s*)?\)/u;
 
 /** The read file's one Action commit-state type: `export type T = typeof S.Type` over the closed commit-state schema. */
 const commitStateTypeName = (source: string): string | undefined => {
@@ -19689,10 +19974,10 @@ const commitStateTypeName = (source: string): string | undefined => {
       /\bexport\s+type\s+(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*typeof\s+(?<schema>[A-Za-z_$][A-Za-z0-9_$]*)\.Type\s*;/gu,
     ),
   ].filter((alias) => {
-    const initializer = constInitializerStaged(source, alias.groups?.schema ?? '');
+    const initializer = constInitializerStaged(source, alias.groups?.['schema'] ?? '');
     return initializer !== undefined && hasExactSourceTokens(tokenizeGovernedClient(initializer), COMMIT_STATE_SCHEMA);
   });
-  return aliases.length === 1 ? aliases[0]?.groups?.name : undefined;
+  return aliases.length === 1 ? aliases[0]?.groups?.['name'] : undefined;
 };
 
 /** Every listed value is present. */
@@ -19718,7 +20003,7 @@ const recoveryGuardedResolution = (body: string | undefined, context: string | u
   const resolution = new RegExp(
     `^\\s*return\\s+readVerifiedGatewayRecovery\\(\\s*${escapeRegExp(context)}\\.scope\\s*\\)\\s*===\\s*undefined\\s*\\?\\s*yield\\*\\s*(?<resolution>[\\s\\S]+?)\\s*:\\s*undefined\\s*;?\\s*$`,
     'u',
-  ).exec(maskComments(body))?.groups?.resolution;
+  ).exec(maskComments(body))?.groups?.['resolution'];
   return resolution !== undefined &&
     hasExactSourceTokens(
       tokenizeGovernedClient(body),
@@ -19812,13 +20097,13 @@ const recoveryAwareFactoryInputs = (source: string, initializer: string, service
 
 /** The names the recovery-aware services factory body binds. */
 const recoveryAwareFactoryNames = (code: string) => {
-  const verified = /^\s*const\s+(?<verified>[A-Za-z_$][A-Za-z0-9_$]*)\s*=/u.exec(code)?.groups?.verified;
+  const verified = /^\s*const\s+(?<verified>[A-Za-z_$][A-Za-z0-9_$]*)\s*=/u.exec(code)?.groups?.['verified'];
   const branch =
     /\bconst\s+(?<recovered>[A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*(?<registered>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(
       code.slice(code.indexOf('{')),
     )?.groups;
-  const persistenceFactory = /\byield\*\s*(?<factory>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(code)?.groups?.factory;
-  return { persistenceFactory, recovered: branch?.recovered, registered: branch?.registered, verified };
+  const persistenceFactory = /\byield\*\s*(?<factory>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(code)?.groups?.['factory'];
+  return { persistenceFactory, recovered: branch?.['recovered'], registered: branch?.['registered'], verified };
 };
 
 /**
@@ -19866,7 +20151,7 @@ const commitStateLoadServicesType = (source: string, parameter: string): string 
     : new RegExp(
         `^ReadLoadContext<\\s*(?<services>[A-Za-z_$][A-Za-z0-9_$]*)\\s*,\\s*${escapeRegExp(state)}\\s*\\|\\s*undefined\\s*>$`,
         'u',
-      ).exec(readParameterAnnotation(parameter) ?? '')?.groups?.services;
+      ).exec(readParameterAnnotation(parameter) ?? '')?.groups?.['services'];
 };
 
 /** The names the recovery-aware load body binds. */
@@ -19880,14 +20165,14 @@ const commitStateLoadNames = (code: string) => {
       code,
     )?.groups;
   return {
-    found: /'(?<found>[A-Z][A-Z0-9_]*_FOUND)'/u.exec(code)?.groups?.found,
-    persistence: destructured?.persistence,
-    reader: read?.reader,
-    recovery: destructured?.recovery,
+    found: /'(?<found>[A-Z][A-Z0-9_]*_FOUND)'/u.exec(code)?.groups?.['found'],
+    persistence: destructured?.['persistence'],
+    reader: read?.['reader'],
+    recovery: destructured?.['recovery'],
     resolution: /\bconst\s+(?<resolution>[A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*[A-Za-z_$][A-Za-z0-9_$]*\s*===/u.exec(code)
-      ?.groups?.resolution,
-    resolver: /\byield\*\s*(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(code)?.groups?.binding,
-    result: read?.result,
+      ?.groups?.['resolution'],
+    resolver: /\byield\*\s*(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(code)?.groups?.['binding'],
+    result: read?.['result'],
   };
 };
 
@@ -20087,9 +20372,10 @@ const settledSkipHelperSignature = (source: string, initializer: string, prepare
 
 /** `if (prepared.kind === 'RESULT') { return Option.none<T>(); } return Option.some(yield* observe(tx, scope, ...));` */
 const settledSkipObservation = (code: string, names: readonly string[]): string | undefined => {
-  const observation = /\bOption\.some\(\s*yield\*\s*(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(code)?.groups
-    ?.binding;
-  const settled = /\bOption\.none<(?<type>[A-Za-z_$][A-Za-z0-9_$]*)>\(\s*\)/u.exec(code)?.groups?.type;
+  const observation = /\bOption\.some\(\s*yield\*\s*(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(code)?.groups?.[
+    'binding'
+  ];
+  const settled = /\bOption\.none<(?<type>[A-Za-z_$][A-Za-z0-9_$]*)>\(\s*\)/u.exec(code)?.groups?.['type'];
   const valid =
     allDefinedStaged(observation, settled) &&
     hasExactSourceTokens(
@@ -20116,7 +20402,7 @@ const hasSettledSkipServiceMember = (
   const preparedType =
     /^ReadLoadContext<\s*[A-Za-z_$][A-Za-z0-9_$]*\s*,\s*(?<prepared>[A-Za-z_$][A-Za-z0-9_$]*)\s*>$/u.exec(
       readParameterAnnotation(loadParameters[1] ?? '') ?? '',
-    )?.groups?.prepared;
+    )?.groups?.['prepared'];
   const names =
     helper?.source === source && isEffectFnCallbackStaged(helper.initializer)
       ? settledSkipHelperSignature(source, helper.initializer, preparedType)
@@ -20143,7 +20429,7 @@ const preparedServiceMemberCall = (load: string, context: string) => {
   const returned = callbackReturnedExpressionStaged(load);
   const base = returned === undefined ? '' : (outputPipeExpression(returned)?.base ?? returned);
   const call = new RegExp(`^${escapeRegExp(context)}\\.services\\.(?<member>[A-Za-z_$][A-Za-z0-9_$]*)\\(`, 'u');
-  const member = call.exec(base)?.groups?.member;
+  const member = call.exec(base)?.groups?.['member'];
   const args = member === undefined ? undefined : wholeCallArguments(base, call, true);
   return args?.includes(`${context}.prepared`) === true ? member : undefined;
 };
@@ -20163,7 +20449,7 @@ const hasPreparedServiceMemberLoadStaged = (
   }
   const servicesType = /^ReadLoadContext<\s*(?<services>[A-Za-z_$][A-Za-z0-9_$]*)\s*,/u.exec(
     readParameterAnnotation(parameters[1] ?? '') ?? '',
-  )?.groups?.services;
+  )?.groups?.['services'];
   const contract = servicesType === undefined ? undefined : curriedOwnerServiceContract(source, servicesType);
   const binding = readonlyReadResultBinding(contract?.text, member);
   return (
@@ -20178,9 +20464,9 @@ const hasNativeGatewayReadGuard = (owner: ReadPhaseOwner, source: string, bindin
   const names = target === undefined ? undefined : readCallableParameterNames(target.initializer);
   const body = target === undefined ? undefined : nativePhaseGeneratorBody(target.initializer);
   const scope = names?.length === 1 ? names[0] : undefined;
-  const predicate = /!\s*(?<predicate>[A-Za-z_$][A-Za-z0-9_$]*)\(readVerifiedGatewayActor\(/u.exec(body ?? '')?.groups
-    ?.predicate;
-  const failure = /\breturn yield\*\s+(?<failure>[A-Za-z_$][A-Za-z0-9_$]*)\(\)/u.exec(body ?? '')?.groups?.failure;
+  const predicate = /!\s*(?<predicate>[A-Za-z_$][A-Za-z0-9_$]*)\(readVerifiedGatewayActor\(/u.exec(body ?? '')
+    ?.groups?.['predicate'];
+  const failure = /\breturn yield\*\s+(?<failure>[A-Za-z_$][A-Za-z0-9_$]*)\(\)/u.exec(body ?? '')?.groups?.['failure'];
   if (
     target === undefined ||
     scope === undefined ||
@@ -20219,15 +20505,15 @@ const verificationReadLoadBindings = (
   services: string | undefined,
   scope: string | undefined,
 ) => {
-  const guard = new RegExp(`yield\\*\\s*(?<guard>[A-Za-z_$][A-Za-z0-9_$]*)\\(${scope}\\)`, 'u').exec(body ?? '')?.groups
-    ?.guard;
-  const loaded = /\bconst\s+(?<loaded>[A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*yield\*/u.exec(body ?? '')?.groups?.loaded;
+  const guard = new RegExp(`yield\\*\\s*(?<guard>[A-Za-z_$][A-Za-z0-9_$]*)\\(${scope}\\)`, 'u').exec(body ?? '')
+    ?.groups?.['guard'];
+  const loaded = /\bconst\s+(?<loaded>[A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*yield\*/u.exec(body ?? '')?.groups?.['loaded'];
   const methods = [
     ...maskComments(body ?? '').matchAll(new RegExp(`${services}\\.(?<method>[A-Za-z_$][A-Za-z0-9_$]*)\\(`, 'gu')),
-  ].map((match) => match.groups?.method);
-  const mapper = /Effect\.mapError\((?<mapper>[A-Za-z_$][A-Za-z0-9_$]*)\)/u.exec(body ?? '')?.groups?.mapper;
+  ].map((match) => match.groups?.['method']);
+  const mapper = /Effect\.mapError\((?<mapper>[A-Za-z_$][A-Za-z0-9_$]*)\)/u.exec(body ?? '')?.groups?.['mapper'];
   const invocationGuard = /members\[0\]\)\([^)]*\)\s*\|\|\s*(?<guard>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(body ?? '')
-    ?.groups?.guard;
+    ?.groups?.['guard'];
   const reason =
     mapper === undefined ? undefined : callArgument(body ?? '', new RegExp(`return yield\\* ${mapper}\\(`, 'u'));
   return { guard, invocationGuard, loaded, mapper, methods, reason };
@@ -20314,13 +20600,15 @@ const hasScopedVerificationLoadPhase = (
 
 const currentnessReadFinishBindings = (continuation: ReturnType<typeof nativeReadTransformCallback>) => {
   const body = continuation?.returned ?? '';
-  const transaction = /\btransaction\(\((?<transaction>[A-Za-z_$][A-Za-z0-9_$]*)\)\s*=>/u.exec(body)?.groups
-    ?.transaction;
-  const service = /Effect\.flatMap\(\((?<service>[A-Za-z_$][A-Za-z0-9_$]*)\)\s*=>/u.exec(body)?.groups?.service;
-  const current = /Effect\.flatMap\(\((?<current>[A-Za-z_$][A-Za-z0-9_$]*)\)\s*=>\s*Schema/u.exec(body)?.groups
-    ?.current;
-  const schema = /Schema\.toType\((?<schema>[A-Za-z_$][A-Za-z0-9_$]*)\)/u.exec(body)?.groups?.schema;
-  const failure = /Effect\.fail\((?<failure>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(body)?.groups?.failure;
+  const transaction = /\btransaction\(\((?<transaction>[A-Za-z_$][A-Za-z0-9_$]*)\)\s*=>/u.exec(body)?.groups?.[
+    'transaction'
+  ];
+  const service = /Effect\.flatMap\(\((?<service>[A-Za-z_$][A-Za-z0-9_$]*)\)\s*=>/u.exec(body)?.groups?.['service'];
+  const current = /Effect\.flatMap\(\((?<current>[A-Za-z_$][A-Za-z0-9_$]*)\)\s*=>\s*Schema/u.exec(body)?.groups?.[
+    'current'
+  ];
+  const schema = /Schema\.toType\((?<schema>[A-Za-z_$][A-Za-z0-9_$]*)\)/u.exec(body)?.groups?.['schema'];
+  const failure = /Effect\.fail\((?<failure>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(body)?.groups?.['failure'];
   const reason = failure === undefined ? undefined : callArgument(body, new RegExp(`${failure}\\(`, 'u'));
   return { current, failure, reason, schema, service, transaction };
 };
@@ -20542,19 +20830,19 @@ const isNativeReadProgramModule = (modulePath: string): boolean =>
   /^\.\.?\//u.test(modulePath);
 
 const hasNativeReadProgramImports = (source: string): boolean =>
-  [...maskComments(source).matchAll(/^\s*import\b[^;]*?from\s*(?<quote>['"])(?<modulePath>[^'"]+)\k<quote>/gmu)]
+  [...maskComments(source).matchAll(/^[ \t]*import\b[^;]*?\bfrom\s*(?<quote>['"])(?<modulePath>[^'"]+)\k<quote>/gmu)]
     .filter((match) => match.index !== undefined && isTopLevelCodePosition(source, match.index))
-    .every((match) => isNativeReadProgramModule(match.groups?.modulePath ?? ''));
+    .every((match) => isNativeReadProgramModule(match.groups?.['modulePath'] ?? ''));
 
 const tenantQualifiedReadProjection = (argument: string, context: string): string | undefined => {
   const field = new RegExp(`^${escapeRegExp(context)}\\.scope\\.(?<field>[A-Za-z_$][A-Za-z0-9_$]*)$`, 'u').exec(
     argument,
-  )?.groups?.field;
+  )?.groups?.['field'];
   return field !== undefined && NATIVE_READ_PROGRAM_SCOPE_FIELDS.has(field) ? field : undefined;
 };
 
 const nativeReadProgramParameterType = (parameter: string): string | undefined =>
-  /^(?<type>[A-Za-z_$][A-Za-z0-9_$]*)$/u.exec(parameter.slice(parameter.indexOf(':') + 1).trim())?.groups?.type;
+  /^(?<type>[A-Za-z_$][A-Za-z0-9_$]*)$/u.exec(parameter.slice(parameter.indexOf(':') + 1).trim())?.groups?.['type'];
 
 /**
  * The plain names a callable's declared parameters bind, allowing a trailing optional marker (`at?: string`).
@@ -20605,7 +20893,7 @@ const ownerLocalScopedServiceContract = (
   source: string,
   servicesType: string,
 ): ScopedServiceContract | undefined => {
-  const factory = /^ReturnType<typeof (?<name>[A-Za-z_$][A-Za-z0-9_$]*)>$/u.exec(servicesType.trim())?.groups?.name;
+  const factory = /^ReturnType<typeof (?<name>[A-Za-z_$][A-Za-z0-9_$]*)>$/u.exec(servicesType.trim())?.groups?.['name'];
   if (factory !== undefined) {
     const record = ownerLocalFactoryRecord(owner, source, factory);
     return record === undefined ? undefined : { kind: 'factoryRecord', text: record };
@@ -20632,7 +20920,7 @@ const nativeReadParameterPattern = (parameter: string): string | undefined => {
     const closing = matchingDelimiterEnd(trimmed, 0, opening, opening === '{' ? '}' : ']');
     return closing === undefined ? undefined : trimmed.slice(0, closing + 1);
   }
-  return /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*)(?:\s*:\s*[^=]+)?$/u.exec(trimmed)?.groups?.name;
+  return /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*)(?:\s*:[^=]+)?$/u.exec(trimmed)?.groups?.['name'];
 };
 
 /** Preserve the selected property, not just the local name a destructuring pattern happens to bind. */
@@ -20772,7 +21060,7 @@ const nativeReadProgramResolvedCallable = (
     const reexport = new RegExp(
       `\\bexport\\s+(?:\\*|\\{[^}]*\\b${escapeRegExp(name)}\\b[^}]*\\})\\s+from\\s*['"](?<module>[^'"]+)['"]`,
       'u',
-    ).exec(maskComments(module.source))?.groups?.module;
+    ).exec(maskComments(module.source))?.groups?.['module'];
     module = reexport === undefined ? undefined : resolve(reexport);
   }
   return undefined;
@@ -20788,11 +21076,11 @@ const nativeReadProgramPatternNames = (pattern: string): readonly string[] => {
       .flatMap((entry) => {
         const [left, right] = entry.split(':');
         const binding = (right ?? left ?? '').trim().replace(/^\.\.\./u, '');
-        const name = /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*)/u.exec(binding)?.groups?.name;
+        const name = /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*)/u.exec(binding)?.groups?.['name'];
         return name === undefined ? [] : [name];
       });
   }
-  const name = /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*)/u.exec(trimmed)?.groups?.name;
+  const name = /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*)/u.exec(trimmed)?.groups?.['name'];
   return name === undefined ? [] : [name];
 };
 
@@ -20808,18 +21096,18 @@ const nativeReadProgramLocalNames = (body: string): ReadonlySet<string> => {
   for (const match of masked.matchAll(
     /\bconst\s+(?<pattern>\{[^{}]*\}|\[[^[\]]*\]|[A-Za-z_$][A-Za-z0-9_$]*)\s*[:=]/gu,
   )) {
-    add(match.groups?.pattern ?? '');
+    add(match.groups?.['pattern'] ?? '');
   }
   for (const match of masked.matchAll(
     /\bfor\s*\(\s*const\s+(?<pattern>\{[^{}]*\}|\[[^[\]]*\]|[A-Za-z_$][A-Za-z0-9_$]*)\s+of\b/gu,
   )) {
-    add(match.groups?.pattern ?? '');
+    add(match.groups?.['pattern'] ?? '');
   }
   for (const match of masked.matchAll(/\bcatch\s*\(\s*(?<name>[A-Za-z_$][A-Za-z0-9_$]*)/gu)) {
-    names.add(match.groups?.name ?? '');
+    names.add(match.groups?.['name'] ?? '');
   }
-  for (const match of masked.matchAll(/\((?<parameters>[^()]*)\)\s*(?::\s*[^=]*?)?=>/gu)) {
-    for (const parameter of (match.groups?.parameters ?? '').split(',')) {
+  for (const match of masked.matchAll(/\((?<parameters>[^()]*)\)\s*(?::[^=]*)?=>/gu)) {
+    for (const parameter of (match.groups?.['parameters'] ?? '').split(',')) {
       add(parameter);
     }
   }
@@ -21441,7 +21729,7 @@ const hasScopedLoadedReadPhase = (
 
 /** `owner(context.services, context.scope.tenantId)(input.field)`: one curried owner call, nothing else. */
 const curriedOwnerReadCall = (expression: string) => {
-  const binding = /^(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\s*\(/u.exec(expression)?.groups?.binding;
+  const binding = /^(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\s*\(/u.exec(expression)?.groups?.['binding'];
   const opening = binding === undefined ? undefined : expression.indexOf('(', binding.length);
   const closing = opening === undefined ? undefined : matchingDelimiterEnd(expression, opening, '(', ')');
   const suffix = closing === undefined ? undefined : expression.slice(closing + 1).trim();
@@ -21466,7 +21754,7 @@ const scopedMemberEffectError = (contract: ScopedServiceContract, member: string
     ? new RegExp(
         `\\breadonly\\s+${escapeRegExp(member)}\\s*:\\s*\\([\\s\\S]*?\\)\\s*=>\\s*Effect\\.Effect<[\\s\\S]*?,\\s*(?<error>[A-Za-z_$][A-Za-z0-9_$]*)\\s*>`,
         'u',
-      ).exec(contract.text)?.groups?.error
+      ).exec(contract.text)?.groups?.['error']
     : undefined;
 
 /** The services contract a curried owner helper declares: the read file's own interface, exported or not. */
@@ -21569,9 +21857,9 @@ const curriedOwnerReadHelperMember = (
   const groups = /^(?<service>[A-Za-z_$][A-Za-z0-9_$]*)\s*\.\s*(?<method>[A-Za-z_$][A-Za-z0-9_$]*)\s*\(/u.exec(
     base,
   )?.groups;
-  return groups?.service === undefined || groups.method === undefined
+  return groups?.['service'] === undefined || groups['method'] === undefined
     ? undefined
-    : { method: groups.method, service: groups.service };
+    : { method: groups['method'], service: groups['service'] };
 };
 
 /** The one native pipeline an owner-local curried handler body is: a scoped member read plus two combinators. */
@@ -21759,7 +22047,7 @@ const hasCurriedOwnerReadCall = (
     call === undefined
       ? undefined
       : new RegExp(`^${escapeRegExp(input)}\\.(?<field>[A-Za-z_$][A-Za-z0-9_$]*)$`, 'u').exec(call.args[0] ?? '')
-          ?.groups?.field;
+          ?.groups?.['field'];
   return (
     call !== undefined &&
     call.factory.length === 2 &&
@@ -21932,7 +22220,7 @@ const inventoryReadFactoryRecord = (
 const inventoryReadMemberType = (contract: string, member: string): string | undefined =>
   new RegExp(`\\breadonly\\s+${escapeRegExp(member)}\\s*:\\s*(?<type>[^;]+);`, 'u')
     .exec(maskComments(contract))
-    ?.groups?.type?.trim();
+    ?.groups?.['type']?.trim();
 
 /** The declared return type annotation of an owner-local arrow callable, when it declares one. */
 const inventoryReadReturnAnnotation = (initializer: string): string | undefined => {
@@ -21975,7 +22263,7 @@ const inventoryReadImportedContract = (
   const alias = new RegExp(
     `\\bexport\\s+type\\s+${escapeRegExp(imported.imported)}\\s*=\\s*(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\\s*;`,
     'u',
-  ).exec(maskComments(target))?.groups?.name;
+  ).exec(maskComments(target))?.groups?.['name'];
   const aliased = alias === undefined ? undefined : inventoryReadInterfaceText(target, alias);
   return aliased === undefined ? undefined : { contract: aliased, file, record: false, source: target };
 };
@@ -21990,7 +22278,7 @@ const inventoryReadFactoryPortContract = (
   const name =
     annotation === undefined
       ? undefined
-      : /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*)$/u.exec(maskComments(annotation).trim())?.groups?.name;
+      : /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*)$/u.exec(maskComments(annotation).trim())?.groups?.['name'];
   if (name === undefined) {
     return undefined;
   }
@@ -22016,8 +22304,12 @@ const inventoryReadRecordMemberDeclaration = (
 
 /** An arrow whose declared return type is the `Effect` namespace the factory's own module imported. */
 const inventoryReadEffectNamespaceMember = (contract: InventoryReadContract, value: string): boolean => {
-  const namespace = /^\(\s*[\s\S]*?\)\s*:\s*(?<namespace>[A-Za-z_$][A-Za-z0-9_$]*)\s*\.\s*Effect\s*</u.exec(value)
-    ?.groups?.namespace;
+  const parametersEnd = value.startsWith('(') ? matchingDelimiterEnd(value, 0, '(', ')') : undefined;
+  const namespace =
+    parametersEnd === undefined
+      ? undefined
+      : /^\s*:\s*(?<namespace>[A-Za-z_$][A-Za-z0-9_$]*)\s*\.\s*Effect\s*</u.exec(value.slice(parametersEnd + 1))
+          ?.groups?.['namespace'];
   return namespace !== undefined && inventoryReadEffectNamespace(contract.source, namespace);
 };
 
@@ -22043,7 +22335,7 @@ const inventoryReadRecordDelegationTarget = (
     }
     const member = new RegExp(`^${escapeRegExp(name)}\\s*\\.\\s*(?<member>[A-Za-z_$][A-Za-z0-9_$]*)\\s*\\(`, 'u').exec(
       base,
-    )?.groups?.member;
+    )?.groups?.['member'];
     const port = member === undefined ? undefined : inventoryReadFactoryPortContract(owner, factory, parameter);
     if (member !== undefined && port !== undefined) {
       return { contract: port, member };
@@ -22074,7 +22366,7 @@ const inventoryReadFactoryReturnTypeName = (factory: InventoryReadContract['fact
   const annotation = factory === undefined ? undefined : inventoryReadReturnAnnotation(factory.initializer);
   return annotation === undefined
     ? undefined
-    : /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*)$/u.exec(maskComments(annotation).trim())?.groups?.name;
+    : /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*)$/u.exec(maskComments(annotation).trim())?.groups?.['name'];
 };
 
 /** The owner-local contract an `X['m']` or `ReturnType<typeof f>['m']` member type points at. */
@@ -22083,7 +22375,7 @@ const inventoryReadIndexedContract = (
   contract: InventoryReadContract,
   base: string,
 ): InventoryReadContract | undefined => {
-  const factory = /^ReturnType<typeof\s+(?<name>[A-Za-z_$][A-Za-z0-9_$]*)>$/u.exec(base)?.groups?.name;
+  const factory = /^ReturnType<typeof\s+(?<name>[A-Za-z_$][A-Za-z0-9_$]*)>$/u.exec(base)?.groups?.['name'];
   if (factory !== undefined) {
     const record = inventoryReadFactoryRecord({ ...owner, readFile: contract.file }, contract.source, factory);
     return record === undefined
@@ -22116,14 +22408,16 @@ const inventoryReadIndexedMember = (type: string): { readonly base: string; read
     /^(?<base>[A-Za-z_$][A-Za-z0-9_$]*|ReturnType<typeof\s+[A-Za-z_$][A-Za-z0-9_$]*>)\s*\[\s*'(?<method>[A-Za-z_$][A-Za-z0-9_$]*)'\s*\]$/u.exec(
       type,
     )?.groups;
-  return indexed?.base === undefined || indexed.method === undefined
+  return indexed?.['base'] === undefined || indexed['method'] === undefined
     ? undefined
-    : { base: indexed.base, method: indexed.method };
+    : { base: indexed['base'], method: indexed['method'] };
 };
 
 /** The `Effect` namespace a member's declared function type returns, if it declares one. */
 const inventoryReadMemberNamespace = (type: string): string | undefined =>
-  /^(?:\([\s\S]*\)\s*=>\s*)?(?<namespace>[A-Za-z_$][A-Za-z0-9_$]*)\s*\.\s*Effect\s*</u.exec(type)?.groups?.namespace;
+  /^(?:\([\s\S]*\)\s*=>\s*)?(?<namespace>[A-Za-z_$][A-Za-z0-9_$]*)\s*\.\s*Effect\s*</u.exec(type)?.groups?.[
+    'namespace'
+  ];
 
 /**
  * A declared contract member must resolve to a native owner Effect callable. A factory-record member may be an
@@ -22188,7 +22482,7 @@ const inventoryReadServiceContract = (
     return undefined;
   }
   const type = servicesType.trim();
-  const factory = /^ReturnType<typeof\s+(?<name>[A-Za-z_$][A-Za-z0-9_$]*)>$/u.exec(type)?.groups?.name;
+  const factory = /^ReturnType<typeof\s+(?<name>[A-Za-z_$][A-Za-z0-9_$]*)>$/u.exec(type)?.groups?.['name'];
   if (factory !== undefined) {
     const record = inventoryReadFactoryRecord(owner, source, factory);
     return record === undefined
@@ -22201,7 +22495,7 @@ const inventoryReadServiceContract = (
   }
   const aliasBody = new RegExp(`\\b(?:export\\s+)?type\\s+${escapeRegExp(type)}\\s*=\\s*(?<body>[^;]+);`, 'u')
     .exec(maskComments(source))
-    ?.groups?.body?.trim();
+    ?.groups?.['body']?.trim();
   if (aliasBody !== undefined && aliasBody !== type) {
     return inventoryReadServiceContract(owner, source, aliasBody, depth + 1);
   }
@@ -22235,7 +22529,7 @@ const inventoryReadFailureClass = (owner: ReadPhaseOwner, source: string, errorC
 /** A static owner read failure: a Core read failure or an owner-local domain error, always reasoned. */
 const hasInventoryReadFailure = (owner: ReadPhaseOwner, source: string, expression: string): boolean => {
   const value = expression.trim();
-  const errorClass = /^new\s+(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\s*\(/u.exec(value)?.groups?.name;
+  const errorClass = /^new\s+(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\s*\(/u.exec(value)?.groups?.['name'];
   const args =
     errorClass === undefined
       ? undefined
@@ -22267,7 +22561,7 @@ const hasInventoryReadFailureExpression = (owner: ReadPhaseOwner, source: string
   if (hasInventoryReadFailure(owner, source, failure)) {
     return true;
   }
-  const binding = /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\s*\(\s*\)$/u.exec(failure)?.groups?.name;
+  const binding = /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\s*\(\s*\)$/u.exec(failure)?.groups?.['name'];
   if (binding === undefined || !hasStableReadFactoryBindingsStaged(source, new Map([[binding, 1]]), '')) {
     return false;
   }
@@ -22468,7 +22762,7 @@ const hasInventoryReadGuardTest = (source: string, test: string, input: string, 
   const helper = `[A-Za-z_$][A-Za-z0-9_$]*\\s*\\(\\s*${projection}\\s*\\)`;
   const subject = `(?:${helper}|${projection})\\s*\\.\\s*tenantId`;
   const roots = [...code.matchAll(/(?<![A-Za-z0-9_$.])(?<root>[A-Za-z_$][A-Za-z0-9_$]*)/gu)].map(
-    (match) => match.groups?.root ?? '',
+    (match) => match.groups?.['root'] ?? '',
   );
   const helpers = [...new Set(roots.filter((root) => constInitializerStaged(source, root) !== undefined))];
   return (
@@ -22490,7 +22784,7 @@ const hasInventoryReadGuardTest = (source: string, test: string, input: string, 
 
 /** The `return <expression>;` statement of a closed load block, terminated exactly once. */
 const inventoryReadReturnStatement = (statement: string): string | undefined =>
-  /^return\s+(?<value>[\s\S]+);$/u.exec(statement.trim())?.groups?.value?.trim();
+  /^return\s+(?<value>\S[\s\S]*);$/u.exec(statement.trim())?.groups?.['value']?.trim();
 
 /**
  * The `const <name>[: <type>] = <value>` statement a closed Inventory block may open with, and the value it
@@ -22505,7 +22799,7 @@ interface InventoryReadBlockBinding {
 const inventoryReadBlockBinding = (statement: string): InventoryReadBlockBinding | undefined => {
   const text = statement.trim();
   const structure = maskNonCode(text);
-  const name = /^const\s+(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\b/u.exec(structure)?.groups?.name;
+  const name = /^const\s+(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\b/u.exec(structure)?.groups?.['name'];
   if (name === undefined) {
     return undefined;
   }
@@ -22631,11 +22925,11 @@ const inventoryReadUnwrap = (expression: string): string => {
       value = value.slice(1, -1).trim();
       continue;
     }
-    const cast = /\s+as\s+const$/u.exec(value);
-    if (cast?.index === undefined) {
+    const operand = constAssertionOperand(value);
+    if (operand === undefined) {
       return value;
     }
-    value = value.slice(0, cast.index).trim();
+    value = operand.trim();
   }
 };
 
@@ -22652,14 +22946,14 @@ const inventoryReadStaticLiteral = (value: string): boolean =>
 /** A member chain rooted at one of the values the Inventory load itself owns. */
 const inventoryReadRootedChain = (value: string, roots: ReadonlySet<string>): boolean => {
   const match = /^(?<root>[A-Za-z_$][A-Za-z0-9_$]*)\s*(?:\.\s*[A-Za-z_$][A-Za-z0-9_$]*)+\s*$/u.exec(value);
-  return match?.groups?.root !== undefined && roots.has(match.groups.root);
+  return match?.groups?.['root'] !== undefined && roots.has(match.groups['root']);
 };
 
 /** The `name(args)` shape of a whole call expression, or nothing when it is not one. */
 const inventoryReadWholeCall = (
   value: string,
 ): { readonly args: readonly string[]; readonly name: string } | undefined => {
-  const name = /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\s*\(/u.exec(value)?.groups?.name;
+  const name = /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\s*\(/u.exec(value)?.groups?.['name'];
   const args =
     name === undefined ? undefined : wholeCallArguments(value, new RegExp(`^${escapeRegExp(name)}\\s*\\(`, 'u'), true);
   return name === undefined || args === undefined ? undefined : { args, name };
@@ -22767,7 +23061,7 @@ const inventoryReadPureOperands = (value: string): readonly string[] | undefined
   if (comparison !== undefined) {
     return [comparison.left, comparison.right];
   }
-  const negated = /^!\s*(?<operand>[\s\S]+)$/u.exec(value)?.groups?.operand?.trim();
+  const negated = /^!\s*(?<operand>\S[\s\S]*)$/u.exec(value)?.groups?.['operand']?.trim();
   return negated === undefined || negated.startsWith('!') ? undefined : [negated];
 };
 
@@ -22775,7 +23069,7 @@ const inventoryReadPureOperands = (value: string): readonly string[] | undefined
 const inventoryReadEntryKey = (entry: string): string | undefined => {
   const match = /^(?:'(?<single>[^']+)'|"(?<double>[^"]+)"|(?<bare>[A-Za-z_$][A-Za-z0-9_$-]*))\s*:/u.exec(entry.trim());
   const shorthand = /^[A-Za-z_$][A-Za-z0-9_$]*$/u.test(entry.trim()) ? entry.trim() : undefined;
-  return match?.groups?.single ?? match?.groups?.double ?? match?.groups?.bare ?? shorthand;
+  return match?.groups?.['single'] ?? match?.groups?.['double'] ?? match?.groups?.['bare'] ?? shorthand;
 };
 
 /** The declared keys of a closed record: no spread, no computed key, and no duplicate. */
@@ -23222,7 +23516,7 @@ const inventoryReadServiceCall = (
   const memberPath = new RegExp(
     `^${escapeRegExp(context)}\\s*\\.\\s*services\\s*\\.\\s*(?<memberPath>[A-Za-z_$][A-Za-z0-9_$]*(?:\\s*\\.\\s*[A-Za-z_$][A-Za-z0-9_$]*)*)\\s*\\(`,
     'u',
-  ).exec(base)?.groups?.memberPath;
+  ).exec(base)?.groups?.['memberPath'];
   if (memberPath === undefined) {
     return false;
   }
@@ -23278,7 +23572,7 @@ const inventoryReadGenuineFailureClass = (
     const reexported = new RegExp(
       `^\\s*export\\s*\\{[^}]*\\b${escapeRegExp(imported.imported)}\\b[^}]*\\}\\s*from\\s*['"](?<modulePath>[^'"]+)['"];`,
       'mu',
-    ).exec(maskComments(hop.source))?.groups?.modulePath;
+    ).exec(maskComments(hop.source))?.groups?.['modulePath'];
     const nested = reexported === undefined ? undefined : resolve(hop.file, reexported);
     return nested !== undefined && declares(nested.source, imported.imported);
   }
@@ -23294,7 +23588,7 @@ const inventoryReadGenuineFailureValue = (
   source: string,
   failure: string,
 ): boolean => {
-  const constructed = /^new\s+(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\s*\(/u.exec(failure)?.groups?.name;
+  const constructed = /^new\s+(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\s*\(/u.exec(failure)?.groups?.['name'];
   return (
     constructed !== undefined &&
     isWholeCallExpression(failure, new RegExp(`^new\\s+${escapeRegExp(constructed)}\\(`, 'u')) &&
@@ -23959,7 +24253,7 @@ const forwardedReadInvocation = (
   expression: string,
   proveOwnerBase?: (phase: string, base: string) => boolean,
 ) => {
-  const binding = /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(expression)?.groups?.name;
+  const binding = /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(expression)?.groups?.['name'];
   const local = binding !== undefined && hasLocalNativeReadPhase(source, binding, phase, proveOwnerBase);
   const service = hasReadPhaseServiceCall(source, phase, parameters, expression);
   const call = local
@@ -24119,7 +24413,7 @@ const originalNestedReadServiceContract = (
   const type = new RegExp(
     `\\breadonly\\s+${escapeRegExp(member)}\\s*:\\s*(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\\s*;`,
     'u',
-  ).exec(maskComments(contract))?.groups?.name;
+  ).exec(maskComments(contract))?.groups?.['name'];
   const imported = type === undefined ? undefined : namedSourceImport(source, type, true);
   const file =
     imported?.modulePath.startsWith('.') === true
@@ -24132,7 +24426,7 @@ const originalNestedReadServiceContract = (
   const alias = new RegExp(
     `\\bexport\\s+type\\s+${escapeRegExp(imported.imported)}\\s*=\\s*(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\\s*;`,
     'u',
-  ).exec(maskComments(target))?.groups?.name;
+  ).exec(maskComments(target))?.groups?.['name'];
   const definition = ownerInterface(target, alias ?? imported.imported);
   return definition === undefined ? undefined : { definition, source: target };
 };
@@ -24184,17 +24478,23 @@ const hasOriginalTypedServiceReadBase = (
     return false;
   }
   const factoryBinding = new RegExp(
-    `\\breadonly\\s+${escapeRegExp(projection.member ?? '')}\\s*:\\s*ReturnType<typeof\\s+(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\\s*>\\s*;`,
+    `\\breadonly\\s+${escapeRegExp(projection['member'] ?? '')}\\s*:\\s*ReturnType<typeof\\s+(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\\s*>\\s*;`,
     'u',
-  ).exec(maskComments(contract))?.groups?.name;
+  ).exec(maskComments(contract))?.groups?.['name'];
   if (factoryBinding === undefined) {
-    return hasOwnerServiceInterfaceMethod(owner, source, contract, projection.member ?? '', projection.method ?? '');
+    return hasOwnerServiceInterfaceMethod(
+      owner,
+      source,
+      contract,
+      projection['member'] ?? '',
+      projection['method'] ?? '',
+    );
   }
   const factory = originalNativePhaseDependency(owner, source, factoryBinding);
   if (factory === undefined) {
     return false;
   }
-  return hasNativeReturnedServiceMethod(factory, projection.method ?? '');
+  return hasNativeReturnedServiceMethod(factory, projection['method'] ?? '');
 };
 
 const originalScopedEffectImplementation = (
@@ -24241,13 +24541,13 @@ const hasOriginalScopedEffectValue = (
     /^(?<context>[A-Za-z_$][A-Za-z0-9_$]*)\.services\.(?<member>[A-Za-z_$][A-Za-z0-9_$]*)\.(?<value>[A-Za-z_$][A-Za-z0-9_$]*)$/u.exec(
       base,
     )?.groups;
-  const context = parameters.find((parameter) => parameter.split(':')[0]?.trim() === projection?.context);
+  const context = parameters.find((parameter) => parameter.split(':')[0]?.trim() === projection?.['context']);
   const services = context === undefined ? undefined : readLoadContextServicesType(context);
   const contract = services === undefined ? undefined : localReadServiceContract(source, services);
   const original =
     contract === undefined || projection === undefined
       ? undefined
-      : originalNestedReadServiceContract(owner, source, contract, projection.member ?? '');
+      : originalNestedReadServiceContract(owner, source, contract, projection['member'] ?? '');
   if (original === undefined || projection === undefined) {
     return false;
   }
@@ -24255,8 +24555,8 @@ const hasOriginalScopedEffectValue = (
   const implementation = originalScopedEffectImplementation(
     owner,
     source,
-    projection.member ?? '',
-    projection.value ?? '',
+    projection['member'] ?? '',
+    projection['value'] ?? '',
   );
   return (
     implementation?.source === original.source &&
@@ -24264,7 +24564,7 @@ const hasOriginalScopedEffectValue = (
     hasRuntimeNamedSourceImport(implementation.source, 'Effect', 'Effect', 'effect') &&
     effect?.imported === 'Effect' &&
     effect.modulePath === 'effect' &&
-    new RegExp(`\\breadonly\\s+${escapeRegExp(projection.value ?? '')}\\s*:\\s*Effect\\.Effect<`, 'u').test(
+    new RegExp(`\\breadonly\\s+${escapeRegExp(projection['value'] ?? '')}\\s*:\\s*Effect\\.Effect<`, 'u').test(
       maskComments(original.definition),
     ) &&
     hasStableReadFactoryBindingsStaged(original.source, new Map([['Effect', 0]]), '')
@@ -24276,7 +24576,7 @@ const hasNativeEffectValueNamespaces = (source: string, expression: string): boo
   return (
     !/\]\s*\(/u.test(code) &&
     [...code.matchAll(/\b(?<root>[A-Za-z_$][A-Za-z0-9_$]*)\s*\.\s*[A-Za-z_$][A-Za-z0-9_$]*\s*\(/gu)].every((call) => {
-      const root = call.groups?.root ?? '';
+      const root = call.groups?.['root'] ?? '';
       return (
         (root === 'Effect' || NATIVE_READ_PROGRAM_PURE_ROOTS.has(root)) &&
         hasRuntimeNamedSourceImport(source, root, root, 'effect')
@@ -24350,7 +24650,7 @@ const hasProvenOwnerReadCallBase = (
     return context !== undefined && hasOriginalTypedServiceReadBase(owner, source, context, base);
   }
   // An owner-local read dependency still has to be told which Tenant it reads for.
-  const binding = /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\s*\(/u.exec(base)?.groups?.name;
+  const binding = /^(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\s*\(/u.exec(base)?.groups?.['name'];
   return (
     binding !== undefined &&
     argumentsList.some((argument) => argument !== input && !argument.startsWith(`${input}.`)) &&
@@ -24369,8 +24669,8 @@ const nativePhaseFactoryDefaults = (
       /^(?<alias>[A-Za-z_$][A-Za-z0-9_$]*):\s*typeof\s+(?<original>[A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*\k<original>$/u.exec(
         parameter,
       )?.groups;
-    const alias = parsed?.alias;
-    const original = parsed?.original;
+    const alias = parsed?.['alias'];
+    const original = parsed?.['original'];
     if (
       alias === undefined ||
       original === undefined ||
@@ -24424,7 +24724,7 @@ const originalPhaseFactoryService = (owner: ReadPhaseOwner, source: string, bind
     `export class ${escapeRegExp(name)} extends Context\\.Service<\\s*${escapeRegExp(name)},\\s*(?<contract>[A-Za-z_$][A-Za-z0-9_$]*)\\s*>\\(\\)\\(['"]@app/${escapeRegExp(path.posix.basename(owner.ownerPath))}/[^'"]+['"]\\)\\s*\\{\\}`,
     'u',
   ).exec(maskComments(target));
-  const contract = declaration?.groups?.contract;
+  const contract = declaration?.groups?.['contract'];
   return contract !== undefined &&
     hasRuntimeNamedSourceImport(target, 'Context', 'Context', 'effect') &&
     hasStableReadFactoryBindingsStaged(
@@ -24464,7 +24764,7 @@ const nativeOwnerEvaluationPhase = (body: string, context: string): NativeOwnerE
   ).exec(maskComments(body));
   const scope = new RegExp(`\\bconst\\s+(?<scope>${id})\\s*=\\s*${escapeRegExp(context)}\\.scope\\s*;`, 'u').exec(
     maskComments(body),
-  )?.groups?.scope;
+  )?.groups?.['scope'];
   const aggregate = new RegExp(
     `\\bconst\\s*\\[\\s*(?<source>${id}),\\s*(?<factory>${id})\\s*\\]\\s*=\\s*yield\\*\\s*Effect\\.all\\(\\s*\\[\\s*${id}\\([\\s\\S]*?\\),\\s*(?<service>${id})\\s*,?\\s*\\]`,
     'u',
@@ -24473,7 +24773,7 @@ const nativeOwnerEvaluationPhase = (body: string, context: string): NativeOwnerE
     maskComments(body),
   )?.groups;
   const evaluation = new RegExp(
-    `\\bconst\\s+(?<evaluation>${id})\\s*=\\s*${escapeRegExp(aggregate?.factory ?? '')}\\.(?<method>${id})\\(`,
+    `\\bconst\\s+(?<evaluation>${id})\\s*=\\s*${escapeRegExp(aggregate?.['factory'] ?? '')}\\.(?<method>${id})\\(`,
     'u',
   ).exec(maskComments(body))?.groups;
   const bindings = { ...prepared?.groups, ...aggregate, ...result, ...evaluation, scope };
@@ -24569,7 +24869,7 @@ const hasNativePreparedEvaluation = (
   const prepared =
     /^[A-Za-z_$][A-Za-z0-9_$]*:\s*ReadFinishContext<\s*(?<prepared>[A-Za-z_$][A-Za-z0-9_$]*)\s*,\s*void\s*>$/u.exec(
       parameter,
-    )?.groups?.prepared;
+    )?.groups?.['prepared'];
   const definition = prepared === undefined ? undefined : ownerInterface(source, prepared);
   return (
     definition !== undefined &&
@@ -24595,7 +24895,7 @@ const hasNativeOwnerEvaluationBody = (
       : new RegExp(
           `\\b${escapeRegExp(bindings.factory)}\\.${escapeRegExp(bindings.method)}\\([\\s\\S]*?${escapeRegExp(context)}\\.scope,\\s*(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\\s*,?\\s*\\)`,
           'u',
-        ).exec(maskComments(body))?.groups?.binding;
+        ).exec(maskComments(body))?.groups?.['binding'];
   if (
     input === undefined ||
     context === undefined ||
@@ -24637,7 +24937,7 @@ const hasNativeReadPhaseFactory = (
   expression: string,
   phase: string,
 ): boolean => {
-  const called = /^(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\(\)$/u.exec(expression)?.groups?.binding;
+  const called = /^(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\(\)$/u.exec(expression)?.groups?.['binding'];
   const initializer = called === undefined ? undefined : constInitializerStaged(source, called);
   const parameters = initializer === undefined ? undefined : readCallableParameters(initializer);
   const returned = initializer === undefined ? undefined : callbackReturnedExpressionStaged(initializer);
@@ -24844,12 +25144,80 @@ const guardedGuestServiceReadPhase = (phaseSource: string) => {
     : undefined;
 };
 
-const guardedGuestServiceReadContractMember = (contract: string | undefined) =>
-  contract === undefined
+/** A token a pattern expects: its kind and, for an identifier or a literal, its exact text. */
+interface ExpectedToken {
+  readonly kind: SyntaxKind;
+  readonly text?: string;
+}
+
+/** The identifiers a token sequence holds where the pattern has `undefined`; `undefined` when a token differs. */
+const capturedIdentifiers = (
+  tokens: readonly { readonly kind: SyntaxKind; readonly value: string }[],
+  pattern: readonly (ExpectedToken | undefined)[],
+): readonly string[] | undefined => {
+  if (tokens.length !== pattern.length) {
+    return undefined;
+  }
+  const captured: string[] = [];
+  for (const [index, expected] of pattern.entries()) {
+    const token = tokens[index];
+    const kind = expected?.kind ?? SyntaxKind.Identifier;
+    if (token?.kind !== kind || (expected?.text !== undefined && token.value !== expected.text)) {
+      return undefined;
+    }
+    if (expected === undefined) {
+      captured.push(token.value);
+    }
+  }
+  return captured;
+};
+
+const punctuation = (kind: SyntaxKind): ExpectedToken => ({ kind });
+
+/** `{ readonly method: (parameter: Parameters<typeof helper>[1]) => ReturnType<typeof result>; }`, one trailing comma allowed. */
+const GUARDED_GUEST_CONTRACT_HEAD = [
+  punctuation(SyntaxKind.OpenBraceToken),
+  punctuation(SyntaxKind.ReadonlyKeyword),
+  undefined,
+  punctuation(SyntaxKind.ColonToken),
+  punctuation(SyntaxKind.OpenParenToken),
+  undefined,
+  punctuation(SyntaxKind.ColonToken),
+  { kind: SyntaxKind.Identifier, text: 'Parameters' },
+  punctuation(SyntaxKind.LessThanToken),
+  punctuation(SyntaxKind.TypeOfKeyword),
+  undefined,
+  punctuation(SyntaxKind.GreaterThanToken),
+  punctuation(SyntaxKind.OpenBracketToken),
+  { kind: SyntaxKind.NumericLiteral, text: '1' },
+  punctuation(SyntaxKind.CloseBracketToken),
+];
+const GUARDED_GUEST_CONTRACT_TAIL = [
+  punctuation(SyntaxKind.CloseParenToken),
+  punctuation(SyntaxKind.EqualsGreaterThanToken),
+  { kind: SyntaxKind.Identifier, text: 'ReturnType' },
+  punctuation(SyntaxKind.LessThanToken),
+  punctuation(SyntaxKind.TypeOfKeyword),
+  undefined,
+  punctuation(SyntaxKind.GreaterThanToken),
+  punctuation(SyntaxKind.SemicolonToken),
+  punctuation(SyntaxKind.CloseBraceToken),
+];
+
+const guardedGuestServiceReadContractMember = (contract: string | undefined) => {
+  const tokens = contract === undefined ? [] : tokenizeGovernedClient(contract.slice(contract.indexOf('{')));
+  const [method, parameter, helper, result] =
+    capturedIdentifiers(tokens, [...GUARDED_GUEST_CONTRACT_HEAD, ...GUARDED_GUEST_CONTRACT_TAIL]) ??
+    capturedIdentifiers(tokens, [
+      ...GUARDED_GUEST_CONTRACT_HEAD,
+      punctuation(SyntaxKind.CommaToken),
+      ...GUARDED_GUEST_CONTRACT_TAIL,
+    ]) ??
+    [];
+  return method === undefined || parameter === undefined || helper === undefined || result === undefined
     ? undefined
-    : /^\{\s*readonly\s+(?<method>[A-Za-z_$][A-Za-z0-9_$]*)\s*:\s*\(\s*(?<parameter>[A-Za-z_$][A-Za-z0-9_$]*)\s*:\s*Parameters<typeof\s+(?<helper>[A-Za-z_$][A-Za-z0-9_$]*)\s*>\[1\]\s*,?\s*\)\s*=>\s*ReturnType<typeof\s+(?<result>[A-Za-z_$][A-Za-z0-9_$]*)\s*>\s*;\s*\}$/u.exec(
-        maskComments(contract.slice(contract.indexOf('{'))),
-      )?.groups;
+    : { helper, method, parameter, result };
+};
 
 const guardedGuestServiceReadFailureReason = (failure: string | undefined): string | undefined => {
   const options = failure === undefined ? undefined : objectArgument(failure, /^new ReadHandlerNotFound\(/u);
@@ -25401,7 +25769,7 @@ const hasOriginalActionRuntimeProvider = (
     return false;
   }
   const targetOwner = readCallableOwner(owner, source, binding);
-  const native = /^(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(pipeline.base)?.groups?.binding;
+  const native = /^(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(pipeline.base)?.groups?.['binding'];
   if (native === undefined) {
     return (
       /^[A-Za-z_$][A-Za-z0-9_$]*$/u.test(pipeline.base) &&
@@ -25473,9 +25841,9 @@ const ownerReadServiceDeclarationKey = (
       ? undefined
       : ownerReadServiceDeclarationKey(reexported.source, reexported.binding, reexported.context, depth + 1);
   }
-  const reference = />\s*\(\)\s*\(\s*(?<key>['"][^'"]+['"]|[A-Za-z_$][A-Za-z0-9_$]*)\s*,?\s*\)\s*\{\s*\}/u.exec(
+  const reference = />\s*\(\)\s*\(\s*(?<key>['"][^'"]+['"]|[A-Za-z_$][A-Za-z0-9_$]*)\s*(?:,\s*)?\)\s*\{\s*\}/u.exec(
     source.slice(declaration.index),
-  )?.groups?.key;
+  )?.groups?.['key'];
   return reference === undefined ? undefined : originalApprovalServiceKey(source, reference, declaration.index);
 };
 
@@ -25847,7 +26215,7 @@ const requiredActionPreflightService = (
     return false;
   }
   return [...body.matchAll(/\byield\*\s+(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\(payload,\s*context\)/gu)].some((call) => {
-    const binding = call.groups?.binding ?? '';
+    const binding = call.groups?.['binding'] ?? '';
     const helper = originalReadCallable(owner, source, binding);
     const helperOwner = readCallableOwner(owner, source, binding);
     const parameters = helper === undefined ? undefined : readCallableParameters(helper.initializer);
@@ -25864,7 +26232,7 @@ const requiredActionPreflightService = (
     return (
       [...native.matchAll(/\byield\*\s+Effect\.serviceOption\((?<tag>[A-Za-z_$][A-Za-z0-9_$]*)\)/gu)].some(
         (capture) =>
-          originalOwnerReadTagIdentity(helper.source, capture.groups?.tag ?? '', {
+          originalOwnerReadTagIdentity(helper.source, capture.groups?.['tag'] ?? '', {
             ...context,
             rootFile: helperOwner.readFile,
           }) === serviceKey,
@@ -26088,8 +26456,9 @@ const hasNativeReadLayerProvider = (source: string, provider: string, native: st
 const hasNativeReadRuntimeProvider = (source: string, binding: string): boolean => {
   const initializer = constInitializerStaged(source, binding);
   const pipeline = initializer === undefined ? undefined : outputPipeExpression(initializer);
-  const native = /^(?<binding>makeReadRuntimeLive|GovernedMakeReadRuntimeLive)\(/u.exec(pipeline?.base ?? '')?.groups
-    ?.binding;
+  const native = /^(?<binding>makeReadRuntimeLive|GovernedMakeReadRuntimeLive)\(/u.exec(pipeline?.base ?? '')?.groups?.[
+    'binding'
+  ];
   return (
     native !== undefined &&
     pipeline !== undefined &&
@@ -26123,8 +26492,8 @@ const nativeReadGateMerge = (
     /const governedReadRuntimeLive\s*=\s*Layer\.mergeAll\((?<runtime>[A-Za-z][A-Za-z0-9]*),\s*(?<gate>[A-Za-z][A-Za-z0-9]*)\)\s*;/u.exec(
       maskNonCode(factorySource),
     );
-  const runtime = merge?.groups?.runtime;
-  const gate = merge?.groups?.gate;
+  const runtime = merge?.groups?.['runtime'];
+  const gate = merge?.groups?.['gate'];
   const injected =
     gate === undefined ? undefined : nativeReadLayerInjection(source, factory, 'AccessDecisionGate', gate);
   const slot = generatedSlotRange(factorySource, GOVERNED_HANDLER_LAYER_SLOT_START, GOVERNED_HANDLER_LAYER_SLOT_END);
@@ -26203,7 +26572,7 @@ const constInitializerStaged = (source: string, name: string): string | undefine
     return undefined;
   }
   const searchStart = match.index + match[0].length;
-  const equals = [...structure.slice(searchStart).matchAll(/[=](?![=>])/gu)]
+  const equals = [...structure.slice(searchStart).matchAll(/(?:=)(?![=>])/gu)]
     .map((candidate) => searchStart + (candidate.index ?? -1))
     .find((index) => index >= searchStart && isTopLevelCodePosition(source, index));
   if (equals === undefined) {
@@ -26449,8 +26818,8 @@ const hasNativeReadServiceFactoryExportStaged = (source: string, binding: string
   }
   const annotation = code.slice(annotationStart, separator).trim();
   const nativeType = /^(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\s*(?<arguments><[\s\S]+>)$/u.exec(annotation);
-  const typeBinding = nativeType?.groups?.binding;
-  const argumentsSource = nativeType?.groups?.arguments;
+  const typeBinding = nativeType?.groups?.['binding'];
+  const argumentsSource = nativeType?.groups?.['arguments'];
   const nativeImport = typeBinding === undefined ? undefined : namedSourceImport(source, typeBinding, true);
   return (
     argumentsSource !== undefined &&
@@ -26622,7 +26991,7 @@ const hasReadCallbacksStaged = (
       return false;
     }
     const initializer = constInitializerStaged(source, candidate);
-    const factory = /^(?<name>make[A-Z][A-Za-z0-9_$]*)\(/u.exec(initializer ?? '')?.groups?.name;
+    const factory = /^(?<name>make[A-Z][A-Za-z0-9_$]*)\(/u.exec(initializer ?? '')?.groups?.['name'];
     return (
       initializer !== undefined &&
       factory !== undefined &&
@@ -26704,12 +27073,12 @@ const hasReadEntrypointStaged = (
   identity: Readonly<Record<string, string>>,
 ): boolean => {
   const access = objectProperty(entrypoint, 'access');
-  const result =
+  return (
     (access === "'read'" || access === '"read"' || access === "'historical_read'" || access === '"historical_read"') &&
     Object.entries(identity).every(([property, value]) =>
       hasLiteralIdentityProperty(source, entrypoint, property, value.slice(1, -1)),
-    );
-  return result;
+    )
+  );
 };
 
 const hasReadContractStaged = (
@@ -26778,9 +27147,7 @@ const hasReadContractStaged = (
     readCall: isWholeObjectCall(readExpression, read, /^defineRead\(/u),
   };
   diagnostics?.push(
-    ...Object.entries(checks)
-      .filter(([, valid]) => !valid)
-      .map(([check]) => `${contribution.name}: ${check}`),
+    ...Object.entries(checks).flatMap(([check, valid]) => (valid ? [] : [`${contribution.name}: ${check}`])),
   );
   return Object.values(checks).every(Boolean);
 };
@@ -26937,7 +27304,7 @@ const runtimeFactoryDeclarationStaged = (source: string, factory: string): Runti
   const untyped = assignedExpressionRangeStaged(source, untypedDeclaration);
   const typed = assignedExpressionRangeStaged(source, typedDeclaration);
   const declarationType =
-    typed === undefined ? undefined : typedDeclaration.exec(sourceDepthAnalysisStaged(source).code)?.groups?.type;
+    typed === undefined ? undefined : typedDeclaration.exec(sourceDepthAnalysisStaged(source).code)?.groups?.['type'];
   const range = typed ?? untyped;
   return range === undefined || (typed !== undefined && (untyped !== undefined || declarationType === undefined))
     ? undefined
@@ -26950,7 +27317,7 @@ const exportedRuntimeFactoryStaged = (source: string): RuntimeFactoryRange | und
     return undefined;
   }
   const runtimeInitializer = constInitializerStaged(source, exported);
-  const factory = /^(?<factory>[A-Za-z_$][A-Za-z0-9_$]*)\s*\(/u.exec(runtimeInitializer ?? '')?.groups?.factory;
+  const factory = /^(?<factory>[A-Za-z_$][A-Za-z0-9_$]*)\s*\(/u.exec(runtimeInitializer ?? '')?.groups?.['factory'];
   const factoryExpression = factory === undefined ? undefined : runtimeFactoryDeclarationStaged(source, factory);
   if (factoryExpression === undefined || runtimeInitializer === undefined || factory === undefined) {
     return undefined;
@@ -27030,9 +27397,10 @@ const hasInjectedGovernedReadRuntimeStaged = (source: string): boolean => {
   const code = maskNonCode(factory.value);
   // The generated binding may be the first explicitly typed injection in an owner runtime
   // factory. Its caller and mounted layers are checked separately, and TS checks the layer type.
-  const injection =
-    /const\s+\[\s*governedReadRuntimeLive,\s*[A-Za-z0-9_,\s]+\]\s*=\s*(?<args>[A-Za-z][A-Za-z0-9]*)\s*;/u.exec(code);
-  const args = injection?.groups?.args;
+  const injection = /const\s+\[\s*governedReadRuntimeLive,[\w,\s]+\]\s*=\s*(?<args>[A-Za-z][A-Za-z0-9]*)\s*;/u.exec(
+    code,
+  );
+  const args = injection?.groups?.['args'];
   if (
     args === undefined ||
     injection?.index === undefined ||
@@ -27043,7 +27411,7 @@ const hasInjectedGovernedReadRuntimeStaged = (source: string): boolean => {
   // A typed declaration carries the rest tuple type; its inferred `(...args) =>` parameters must bind the same rest.
   const type =
     factory.declarationType === undefined
-      ? new RegExp(`\\.\\.\\.${escapeRegExp(args)}:\\s*(?<type>[A-Za-z][A-Za-z0-9]*)`, 'u').exec(code)?.groups?.type
+      ? new RegExp(`\\.\\.\\.${escapeRegExp(args)}:\\s*(?<type>[A-Za-z][A-Za-z0-9]*)`, 'u').exec(code)?.groups?.['type']
       : runtimeRestTupleType(factory, args);
   return (
     type !== undefined &&
@@ -27100,7 +27468,7 @@ const isNativeRuntimeTupleArgument = (source: string, element: string, argument:
 const cryptoReadInvocationStaged = (source: string, elements: readonly string[]) => {
   const exported = defaultExportExpression(source);
   const invocation = exported === undefined ? undefined : constInitializerStaged(source, exported);
-  const maker = /^(?<name>make[A-Za-z][A-Za-z0-9]*ApiRuntime)\(/u.exec(invocation ?? '')?.groups?.name;
+  const maker = /^(?<name>make[A-Za-z][A-Za-z0-9]*ApiRuntime)\(/u.exec(invocation ?? '')?.groups?.['name'];
   const actualArguments =
     maker === undefined || invocation === undefined
       ? undefined
@@ -27218,7 +27586,7 @@ const withoutNativeGatewayOutputInitializers = (
 ): string => {
   let result = remaining;
   for (const candidate of maskNonCode(source).matchAll(/\bconst\s+(?<provider>[A-Za-z][A-Za-z0-9]*)\s*=/gu)) {
-    const provider = candidate.groups?.provider;
+    const provider = candidate.groups?.['provider'];
     const native = provider === undefined ? undefined : nativeCryptoGatewayOutput(source, provider);
     const initializer = provider === undefined ? undefined : constInitializerStaged(source, provider);
     if (native !== undefined && importedArguments.has(native) && initializer !== undefined) {
@@ -27248,30 +27616,33 @@ const cryptoReadRemainingSourceStaged = (
   );
   remaining = remaining.slice(0, tupleIndex) + ' '.repeat(closing + 1 - tupleIndex) + remaining.slice(closing + 1);
   let invalidImport = false;
-  remaining = remaining.replaceAll(/^\s*import\s+(?:type\s+)?\{[^}]*\}\s*from\s*['"][^'"]+['"];?/gmu, (declaration) => {
-    const values = /\{(?<values>[^}]*)\}/u.exec(declaration)?.groups?.values ?? '';
-    for (const entry of values.split(',').map((value) => value.trim())) {
-      if (
-        /^GatewayAssertionRedemptionLive\b/u.test(entry) &&
-        ![...importedArguments].some(
-          (argument) =>
-            entry ===
-            (argument === 'GatewayAssertionRedemptionLive'
-              ? argument
-              : `GatewayAssertionRedemptionLive as ${argument}`),
-        )
-      ) {
-        invalidImport = true;
+  remaining = remaining.replaceAll(
+    /^[ \t]*import\s+(?:type\s+)?\{[^}]*\}\s*from\s*['"][^'"]+['"];?/gmu,
+    (declaration) => {
+      const values = declaration.slice(declaration.indexOf('{') + 1, declaration.indexOf('}'));
+      for (const entry of values.split(',').map((value) => value.trim())) {
+        if (
+          /^GatewayAssertionRedemptionLive\b/u.test(entry) &&
+          ![...importedArguments].some(
+            (argument) =>
+              entry ===
+              (argument === 'GatewayAssertionRedemptionLive'
+                ? argument
+                : `GatewayAssertionRedemptionLive as ${argument}`),
+          )
+        ) {
+          invalidImport = true;
+        }
+        if (
+          /^(?:type\s+)?(?:Layer|layer|ReadRuntime)\b/u.test(entry) &&
+          !/^(?:Layer|Layer as GovernedReadLayer|layer as nodeCryptoLayer|(?:type )?ReadRuntime)$/u.test(entry)
+        ) {
+          invalidImport = true;
+        }
       }
-      if (
-        /^(?:type\s+)?(?:Layer|layer|ReadRuntime)\b/u.test(entry) &&
-        !/^(?:Layer|Layer as GovernedReadLayer|layer as nodeCryptoLayer|(?:type )?ReadRuntime)$/u.test(entry)
-      ) {
-        invalidImport = true;
-      }
-    }
-    return ' '.repeat(declaration.length);
-  });
+      return ' '.repeat(declaration.length);
+    },
+  );
   if (invalidImport) {
     return null;
   }
@@ -27522,8 +27893,8 @@ const hasNamedNativeSearchQueryProvision = (source: string, expression: string):
   const match = /^(?<layer>[A-Za-z_$][A-Za-z0-9_$]*)\.provide\((?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\)$/u.exec(
     expression,
   );
-  const layer = match?.groups?.layer;
-  const binding = match?.groups?.binding;
+  const layer = match?.groups?.['layer'];
+  const binding = match?.groups?.['binding'];
   if (
     layer === undefined ||
     binding === undefined ||
@@ -27573,7 +27944,7 @@ const hasNamedNativeSearchQueryProvision = (source: string, expression: string):
 };
 
 const hasNativeSearchQueryProvision = (source: string, expression: string): boolean => {
-  const inline = /^(?<layer>[A-Za-z_$][A-Za-z0-9_$]*)\.provide\(/u.exec(expression)?.groups?.layer;
+  const inline = /^(?<layer>[A-Za-z_$][A-Za-z0-9_$]*)\.provide\(/u.exec(expression)?.groups?.['layer'];
   if (
     inline !== undefined &&
     hasExactSourceTokens(

@@ -28,6 +28,7 @@ import {
 } from '../integrations/order-finalization-pricing-context.ts';
 import {
   classifyPricingPurchaseContextOwnerObservation,
+  makePricingPurchaseContextVerificationServices,
   PricingPurchaseContextVerification,
   PricingPurchaseContextOwnerUnavailable,
 } from '../services/pricing-purchase-context-owner-authority.ts';
@@ -35,6 +36,15 @@ import type {
   PricingPurchaseContextVerificationServices,
   PricingPurchaseContextOwnerAuthorityPort,
 } from '../services/pricing-purchase-context-owner-authority.ts';
+import {
+  displayContextVerificationRouter,
+  purchasingContextRightsForTransaction,
+  storefrontPurchasingContextAuthority,
+} from '../services/storefront-purchasing-context.service.ts';
+
+/** The display authority's own short owner transaction failed: the owner is unavailable, never a refusal. */
+const displayOwnerUnavailable = (cause: unknown) =>
+  Effect.fail(new PricingPurchaseContextOwnerUnavailable({ reason: String(cause) }));
 
 const MODULE_KEY = 'commerce.customer-context';
 
@@ -82,6 +92,7 @@ export const pricingPurchaseContextVerificationRead = defineRead(
       callers: ['pricing'],
       reason: 'Pricing calls this read to verify the purchase context of a quotation for the buyer it prices',
       subject: 'identity',
+      subjectWorkloads: ['commerce.storefront-client'],
     },
     accessDeclaration: {
       key: 'commerce.customer-context.purchase-context.verify',
@@ -128,7 +139,30 @@ export const pricingPurchaseContextVerificationRead = defineRead(
       const { compositionRevision, scope } = context;
       const dependencies =
         yield* Effect.context<Effect.Services<ReturnType<typeof resolvePurchasePricingContextFromSnapshot>>>();
-      const ordinary = yield* PricingPurchaseContextVerification;
+      const unclaimed = yield* PricingPurchaseContextVerification;
+      // Only the display context of ADR-0036 is verified from this owner's own facts; every other reference stays
+      // with the owner-backed reader, which production does not have yet (#895, #1419). The display authority reads
+      // the caller's current rights in its own short owner transaction after the Read's transaction committed.
+      const ordinary = displayContextVerificationRouter(
+        makePricingPurchaseContextVerificationServices({
+          readCurrent: (request) =>
+            context
+              .transaction((transaction) =>
+                storefrontPurchasingContextAuthority(
+                  purchasingContextRightsForTransaction(transaction, scope),
+                  scope,
+                ).readCurrent(request),
+              )
+              .pipe(
+                Effect.catchTags({
+                  OperationContextUnavailable: displayOwnerUnavailable,
+                  ReadHandlerExecutionError: displayOwnerUnavailable,
+                  ReadHandlerUnavailable: displayOwnerUnavailable,
+                }),
+              ),
+        }),
+        unclaimed,
+      );
       const revalidate = context.transaction((transaction) =>
         loadVerificationSnapshot(transaction, scope, compositionRevision, input).pipe(
           Effect.flatMap((current) => {

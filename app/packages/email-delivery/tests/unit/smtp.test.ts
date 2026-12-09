@@ -1,5 +1,6 @@
-import { NodeCrypto, NodeSocketServer } from '@effect/platform-node';
+import { NodeSocketServer } from '@effect/platform-node';
 import { ConfigProvider, Context, Effect, Exit, Layer, Redacted, Result, Schema, Scope } from 'effect';
+import { Digest } from 'effect/crypto';
 import { NetAddress } from 'effect/net';
 import { Socket } from 'effect/socket';
 import { describe, expect, it } from 'effect-rstest';
@@ -130,7 +131,7 @@ const smtpTestLayer = (mode: Mode, from = 'finance@najempark.demo', timeoutMs = 
       Layer.merge(
         Layer.succeed(SmtpFixture, server),
         SmtpEmailDeliveryLive({ from, host: '127.0.0.1', port: server.port, timeoutMs }).pipe(
-          Layer.provideMerge(NodeCrypto.layer),
+          Layer.provideMerge(Digest.layerWebCrypto),
         ),
       ),
     ),
@@ -371,7 +372,7 @@ describe('SMTP email delivery adapter', () => {
       host: '127.0.0.1',
       port: 1025,
       timeoutMs: Number.NaN,
-    }).pipe(Layer.provide(NodeCrypto.layer)),
+    }).pipe(Layer.provide(Digest.layerWebCrypto)),
     { excludeTestServices: true },
   )((test) => {
     test.effect('invalid timeout is a configuration error, not an indeterminate send', () =>

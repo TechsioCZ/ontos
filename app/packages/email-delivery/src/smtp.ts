@@ -5,7 +5,6 @@ import {
   Cause,
   Config,
   ConfigProvider,
-  Crypto,
   DateTime,
   Effect,
   Layer,
@@ -16,7 +15,7 @@ import {
   Schema,
 } from 'effect';
 import type { Scope } from 'effect';
-import { Hex } from 'effect/encoding';
+import { Digest } from 'effect/crypto';
 
 import type { EmailDeliveryError, EmailDeliveryMessage, EmailDeliveryReceipt } from './server.ts';
 import {
@@ -59,12 +58,14 @@ const encoded = (value: string) =>
 
 /** Encode non-ASCII display names using RFC 2047. */
 export const formatAddressHeader = (value: string): string => {
-  const match = /^\s*"?(?<name>[^"<>\r\n]*?)"?\s*<(?<address>[^<>\s@]+@[^<>\s@]+)>\s*$/u.exec(value);
-  if (match === null) {
-    return value.trim();
+  const trimmed = value.trim();
+  const open = trimmed.lastIndexOf('<');
+  const mail = trimmed.endsWith('>') && open !== -1 ? trimmed.slice(open + 1, -1) : '';
+  const quoted = trimmed.slice(0, Math.max(open, 0)).trim();
+  const name = (quoted.startsWith('"') ? quoted.slice(1) : quoted).replace(/"$/u, '').trim();
+  if (!/^[^<>\s@]+@[^<>\s@]+$/u.test(mail) || /["<>\r\n]/u.test(name)) {
+    return trimmed;
   }
-  const name = (match.groups?.['name'] ?? '').trim();
-  const mail = match.groups?.['address'] ?? '';
   if (name.length === 0) {
     return `<${mail}>`;
   }
@@ -195,7 +196,7 @@ const mimeMessage = (config: SmtpConfiguration, message: EmailDeliveryMessage, i
   ].join('\r\n');
 };
 
-const smtpDeliveryService = (config: SmtpConfiguration, crypto: Crypto.Crypto) => ({
+const smtpDeliveryService = (config: SmtpConfiguration, digest: Digest.Digest['Service']) => ({
   send: Effect.fn('Smtp.send')(function* sendMessage(
     message: EmailDeliveryMessage,
   ): Effect.fn.Return<EmailDeliveryReceipt, EmailDeliveryError, Scope.Scope> {
@@ -221,16 +222,10 @@ const smtpDeliveryService = (config: SmtpConfiguration, crypto: Crypto.Crypto) =
     const nonce =
       message.idempotencyKey ??
       (yield* Effect.all([Random.nextInt, Random.nextInt, Random.nextInt], { concurrency: 1 })).join(':');
-    const fingerprint = yield* crypto.digest('SHA-256', new TextEncoder().encode(nonce)).pipe(
-      Effect.mapError((cause) =>
-        Object.defineProperty(new EmailDeliveryUnavailable({ reason: 'provider_unavailable' }), 'cause', {
-          value: Redacted.make(cause),
-        }),
-      ),
-    );
+    const fingerprint = yield* digest.digestHex(Digest.sha256, new TextEncoder().encode(nonce));
     // The sender's own domain names this client and its message IDs; receivers score a foreign `.local` name as spam.
     const senderDomain = from.value.slice(from.value.lastIndexOf('@') + 1);
-    const id = `${Hex.encode(fingerprint)}@${senderDomain}`;
+    const id = `${fingerprint}@${senderDomain}`;
     const replies = yield* Queue.unbounded<string, EmailDeliveryAcceptanceIndeterminate>();
     let dataStarted = false;
     return yield* Effect.gen(function* submitSmtp() {
@@ -276,7 +271,7 @@ const smtpDeliveryService = (config: SmtpConfiguration, crypto: Crypto.Crypto) =
 
 /** One socket and one SMTP attempt. A lost DATA acknowledgement is never retried automatically. */
 export const SmtpEmailDeliveryLive = (config: SmtpConfiguration) =>
-  Layer.effect(EmailDeliveryService, Crypto.Crypto.pipe(Effect.map((crypto) => smtpDeliveryService(config, crypto))));
+  Layer.effect(EmailDeliveryService, Digest.Digest.pipe(Effect.map((digest) => smtpDeliveryService(config, digest))));
 
 export const SmtpEnvironmentSchema = Schema.Struct({
   SMTP_FROM: Schema.optionalKey(Schema.String),

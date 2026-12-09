@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm';
-import { Context, Crypto, DateTime, Effect, FileSystem, Layer, Match, Path, Redacted, Schema } from 'effect';
+import { Context, DateTime, Effect, FileSystem, Layer, Match, Path, Redacted, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 
 import { TenantAccessBootstrap, TenantAccessBootstrapLive } from '../access/bootstrap/bootstrap-tenant-access.ts';
 import { compileFullAccessRole } from '../access/bootstrap/full-access-role.ts';
@@ -72,6 +73,8 @@ export interface TestTenantAccessHuman {
 export interface TestTenantAccessHolder {
   readonly capabilityKeys: readonly string[];
   readonly principalId: string;
+  /** Capabilities among them held in every mode but `run`, so that executing one needs an approval. */
+  readonly withoutRun?: readonly string[];
 }
 
 export interface TestTenantOwnerAccessInput extends TestTenantAccessTarget {
@@ -244,10 +247,10 @@ const holderWrites = Effect.fn('TestTenantAccess.holderWrites')(function* holder
   readonly scopeIds: readonly AccessScopeId[];
   readonly tenantId: TenantId;
 }) {
-  const crypto = yield* Crypto.Crypto;
+  const crypto = yield* SecureRandom.SecureRandom;
   const holder = { _tag: 'Principal' as const, principalId: input.principalId };
   const membershipWrite = (scopeId: AccessScopeId) =>
-    crypto.randomUUIDv4().pipe(
+    crypto.uuidV4().pipe(
       Effect.map((id) => ({
         _tag: 'RecordMembership' as const,
         membership: {
@@ -264,7 +267,7 @@ const holderWrites = Effect.fn('TestTenantAccess.holderWrites')(function* holder
       })),
     );
   const assignmentWrite = (scopeId: AccessScopeId) =>
-    crypto.randomUUIDv4().pipe(
+    crypto.uuidV4().pipe(
       Effect.map((incarnationId) => ({
         _tag: 'RecordAssignment' as const,
         assignment: {
@@ -379,13 +382,13 @@ export const grantTestTenantRoleAccess = Effect.fn('TestTenantAccess.roles')(
     const scopeIds = scopes.map(({ scopeId }) => scopeId);
     const assignedScopeIds = input.assignmentScope === 'companies' ? companyScopeIdsOf(scopes) : scopeIds;
     const at = DateTime.toDateUtc(yield* DateTime.now);
-    const crypto = yield* Crypto.Crypto;
+    const crypto = yield* SecureRandom.SecureRandom;
     yield* writeBootstrapScopes(installation.database, firstScope, { scopes, tenantId });
     // Each holder authors its own role and rows, so every row is attributed to the scope that wrote it.
     const grantHolder = Effect.fn('TestTenantAccess.holder')(function* grantHolder(holder: TestTenantAccessHolder) {
       const principalId = PrincipalIdSchema.make(holder.principalId);
       const [scope, roleUuid, roleRevisionUuid] = yield* Effect.all(
-        [stageScopeOf({ principalId: holder.principalId, tenantId }), crypto.randomUUIDv4(), crypto.randomUUIDv4()],
+        [stageScopeOf({ principalId: holder.principalId, tenantId }), crypto.uuidV4(), crypto.uuidV4()],
         { concurrency: 3 },
       );
       const roleId = RoleIdSchema.make(roleUuid);
@@ -405,7 +408,12 @@ export const grantTestTenantRoleAccess = Effect.fn('TestTenantAccess.roles')(
           )
           .map(({ scopeId }) => scopeId),
       );
-      const cells = releaseCells.filter((cell) => holder.capabilityKeys.includes(cell.capabilityKey));
+      const withoutRun = new Set(holder.withoutRun);
+      const cells = releaseCells.filter(
+        (cell) =>
+          holder.capabilityKeys.includes(cell.capabilityKey) &&
+          !(cell.mode === 'run' && withoutRun.has(cell.capabilityKey)),
+      );
       yield* installation.changes.recordRole({
         revision: {
           catalogSnapshotId: release.id,

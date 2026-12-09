@@ -19,7 +19,7 @@ export interface Draft {
 }
 
 export const NONE = 'none';
-export const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/u;
+export const EMAIL = /^[^\s@]+@[^\s@][^\s@.]*\.[^\s@]+$/u;
 
 export const draftOf = (client: Client | undefined, defaultOwner: string): Draft => {
   if (client === undefined) {

@@ -151,15 +151,18 @@ export const copyScopeFromSnapshot = (snapshot: CopySnapshot) => {
   const markets = snapshot.catalog.markets.filter(
     (market) => market.sellingLegalEntityRef.resourceId === snapshot.source.legalEntityId,
   );
+  const retired: string[] = [];
+  const selling: string[] = [];
+  for (const { lifecycle, marketRef } of markets) {
+    if (lifecycle === 'RETIRED') {
+      retired.push(marketRef.resourceId);
+    } else {
+      selling.push(marketRef.resourceId);
+    }
+  }
   return {
-    excludedRetiredMarketIds: sortCopyValues(
-      markets.filter(({ lifecycle }) => lifecycle === 'RETIRED').map(({ marketRef }) => marketRef.resourceId),
-      (id) => id,
-    ),
-    marketIds: sortCopyValues(
-      markets.filter(({ lifecycle }) => lifecycle !== 'RETIRED').map(({ marketRef }) => marketRef.resourceId),
-      (id) => id,
-    ),
+    excludedRetiredMarketIds: sortCopyValues(retired, (id) => id),
+    marketIds: sortCopyValues(selling, (id) => id),
     preserveTenantScopedCatalogIds: true as const,
   };
 };
@@ -204,7 +207,7 @@ const retryCopyRead = <A, E extends { readonly _tag: string }, R>(operation: Eff
       while: HttpClientError.isHttpClientError,
     }),
   );
-export const readCopyRecords = (client: CopyReader, view: (typeof RecordsRequest.Type)['view']) =>
+export const readCopyRecords = (client: CopyReader, view: NonNullable<(typeof RecordsRequest.Type)['view']>) =>
   retryCopyRead(client.call('merchandise', '/reads/records', RecordsRequest, { view }, RecordsResponse));
 const nowIso = DateTime.now.pipe(Effect.map(DateTime.formatIso));
 export const readCopyCatalog = (client: CopyReader) =>
@@ -383,7 +386,7 @@ export const captureCopySnapshot = (
     const directory = `${checkpointRoot}/${copyDigest({ origin, revision: head.revision, source })}`;
     const recordsReader: typeof readCopyRecords = (owner, view) => {
       const operation = readCopyRecords(owner, view).pipe(
-        Effect.map((response) => checkpointRecordDetail(response, view?.categoryId)),
+        Effect.map((response) => checkpointRecordDetail(response, view.categoryId)),
       );
       if (fs === undefined || (view?.categoryId === undefined && view?.productId === undefined)) {
         return operation;

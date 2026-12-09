@@ -14,7 +14,7 @@ import {
   outboxTopic,
 } from '@app/sales-pipeline/outbox/opportunity-stage-changed';
 import { DateTime, Duration, Effect, Option, Predicate, Ref, Schema } from 'effect';
-import type { Crypto } from 'effect';
+import type { SecureRandom } from 'effect/crypto';
 import type { FinanceError } from '../../shared/actions/apply-command.ts';
 import type { LineVatIssue } from '../../shared/domain/line-vat.ts';
 import {
@@ -250,7 +250,7 @@ export const handleDraftInvoiceFromWonOpportunity = Effect.fn('DraftInvoiceFromW
   ): Effect.fn.Return<
     void,
     DraftInvoiceFromWonOpportunityRejected,
-    Crypto.Crypto | FinanceTaxRates | OpportunityInvoiceLedger | OutboxWorkerLegalEntityScopeFanout
+    SecureRandom.SecureRandom | FinanceTaxRates | OpportunityInvoiceLedger | OutboxWorkerLegalEntityScopeFanout
   > {
     if (!deliveryMatchesWorker(context)) {
       return yield* rejected(

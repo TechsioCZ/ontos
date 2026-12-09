@@ -201,7 +201,7 @@ const InvestmentFields = ({
   state,
 }: InvestmentFormProps & { readonly edit: PanelFormEdit | undefined }) => {
   const { t } = useModernI18n();
-  const k = (key: string, options?: TOptions) => t(`facility-operations.assets.${key}`, options);
+  const k = (key: string, options: TOptions = {}) => t(`facility-operations.assets.${key}`, options);
   const required = useRequired();
   const tree = usePropertyTree();
   const [error, setError] = useState<string | undefined>();

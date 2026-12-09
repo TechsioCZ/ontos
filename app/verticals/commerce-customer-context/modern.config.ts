@@ -4,26 +4,26 @@ import { createWorkspaceModernConfig } from '../../packages/shared-contracts/too
 
 const appId = 'commerce-customer-context';
 
-export default defineConfig(
-  presetUltramodernWorkspace(
-    {
-      ...createWorkspaceModernConfig({
-        appId,
-        // Portal verification, recovery and step-up mail.
-        headless: true,
-        moduleUrl: import.meta.url,
-      }),
-      bff: {
-        effect: {
-          entry: './api/index',
-          openapi: { path: '/openapi.json' },
-          strictEffectApproach: true,
-        },
-        prefix: '/commerce-customer-context-api',
-        runtimeFramework: 'effect',
+export const commerceConfig = presetUltramodernWorkspace(
+  {
+    ...createWorkspaceModernConfig({
+      appId,
+      // Portal verification, recovery and step-up mail.
+      headless: true,
+      moduleUrl: import.meta.url,
+    }),
+    bff: {
+      effect: {
+        entry: './api/index',
+        openapi: { path: '/openapi.json' },
+        strictEffectApproach: true,
       },
-      plugins: [bffPlugin()],
+      prefix: '/commerce-customer-context-api',
+      runtimeFramework: 'effect',
     },
-    { appId, from: import.meta.url },
-  ),
+    plugins: [bffPlugin()],
+  },
+  { appId, from: import.meta.url },
 );
+
+export default defineConfig(commerceConfig);

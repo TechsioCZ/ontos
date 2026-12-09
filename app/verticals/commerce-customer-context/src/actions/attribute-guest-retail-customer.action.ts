@@ -3,7 +3,8 @@
 // @ontos-action-slug attribute-guest-retail-customer
 import type { ActionHandlerContext, ActionServiceFactory, ActionServicePreparationContext } from '@app/core-runtime';
 import { defineAction, defineTenantModuleEntrypoint, OperationContextUnavailable } from '@app/core-runtime';
-import { Crypto, Effect } from 'effect';
+import { Effect } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import {
   AttributeGuestRetailCustomerPayloadSchema,
   AttributeGuestRetailCustomerRejected,
@@ -139,7 +140,7 @@ export const prepareGuestAttributionServices = Effect.fn('AttributeGuestRetailCu
     };
     const resolverFactory = yield* PartyRegistryGuestResolverFactory;
     const outcome = yield* resolverFactory
-      .make({ crypto: yield* Crypto.Crypto, scope })(selector)
+      .make({ crypto: yield* SecureRandom.SecureRandom, scope })(selector)
       .pipe(
         Effect.mapError((cause) =>
           Object.defineProperty(

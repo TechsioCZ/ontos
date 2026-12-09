@@ -30,7 +30,7 @@ const sourceFiles = (directory: string): string[] =>
         ? []
         : sourceFiles(nodePath.join(directory, entry.name));
     }
-    return /\.(?:c|m)?tsx?$/u.test(entry.name) && !entry.name.endsWith('.d.ts')
+    return /\.[cm]?tsx?$/u.test(entry.name) && !entry.name.endsWith('.d.ts')
       ? [nodePath.join(directory, entry.name)]
       : [];
   });

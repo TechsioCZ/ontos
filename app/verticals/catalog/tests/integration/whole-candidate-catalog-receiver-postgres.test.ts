@@ -15,7 +15,6 @@ import {
 import { NodeChildProcessSpawner, NodeCrypto, NodeHttpServer, NodeServices } from '@effect/platform-node';
 import {
   Context,
-  Crypto,
   DateTime,
   Effect,
   Exit,
@@ -28,6 +27,7 @@ import {
   Scope,
   Stream,
 } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { ChildProcess } from 'effect/process';
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpServer } from 'effect/http';
 import { assert, expect, it } from 'effect-rstest';
@@ -60,7 +60,7 @@ import {
 } from '../support/whole-candidate-catalog-receiver.fixture.ts';
 
 const version = 'ontos.catalog.whole-candidate.fixture.v1' as const;
-const nextId = Crypto.Crypto.use((crypto) => crypto.randomUUIDv4());
+const nextId = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
 const appRoot = new URL('../../../../', import.meta.url).pathname;
 const services = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
@@ -367,13 +367,15 @@ const runCatalogReceiver = (mode: 'strict-whole-candidate' | 'target-agreement')
       yield* nextId,
       endpoint,
     );
+    // A selection with no scheduled successor is bounded by Catalog's display-price lease on a five-minute grid
+    // (ADR-0036), so both modes reach the handler and receive finite Current authority from it, never a TTL fixture.
+    expect(equivalence.outcome).toBe('CATALOG_EQUIVALENCE_CONFIRMED');
     if (mode === 'target-agreement') {
-      // #1262 proves target admission and actual handler reach. Missing finite
-      // Current authority remains an honest #1225 owner result, never a TTL fixture.
-      assert(equivalence.outcome === 'CATALOG_EQUIVALENCE_UNVERIFIABLE');
-      expect(equivalence.reason).toBe('Catalog cannot prove a finite Current interval for every exact selection');
-    } else {
-      expect(equivalence.outcome).toBe('CATALOG_EQUIVALENCE_CONFIRMED');
+      assert(equivalence.outcome === 'CATALOG_EQUIVALENCE_CONFIRMED');
+      expect(equivalence.currentness.status).toBe('CURRENT');
+      const validThrough = Date.parse(equivalence.evidence.validThrough);
+      expect(validThrough % (5 * 60_000)).toBe(0);
+      expect(validThrough).toBeGreaterThan(Date.parse(handoffP1.evidence.assessedAt));
     }
     if (mode === 'strict-whole-candidate') {
       const equalOccurrences = yield* Schema.decodeUnknownEffect(PricingPurposeEquivalenceRequestSchema)({

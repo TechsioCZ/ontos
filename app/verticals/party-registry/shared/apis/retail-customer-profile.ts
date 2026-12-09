@@ -64,9 +64,9 @@ export const UpdateRetailCustomerProfilePayloadSchema = Schema.Struct({
   attestation: RetailCustomerProfileAttestationSchema,
   update: Schema.Struct({
     ...RetailCustomerProfileDetailsSchema.fields,
-    contactEmail: contact(320, /^(?:|[^\s@]+@[^\s@]+\.[^\s@]+)$/u),
+    contactEmail: contact(320, /^(?:[^\s@]+@[^\s@][^\s@.]*\.[^\s@]+)?$/u),
     displayName: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(300)),
-    phone: contact(100, /^(?:|\+?[()0-9 .-]{3,100})$/u),
+    phone: contact(100, /^(?:\+?[()0-9 .-]{3,100})?$/u),
   }),
 });
 export type UpdateRetailCustomerProfilePayload = typeof UpdateRetailCustomerProfilePayloadSchema.Type;

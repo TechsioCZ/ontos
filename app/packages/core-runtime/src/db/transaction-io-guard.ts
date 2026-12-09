@@ -188,10 +188,10 @@ const isBorrowingStatement = Schema.is(BorrowingStatementSchema);
  * connection), whichever way it runs: yielded directly, `values`, `raw`, `unprepared`, `withoutTransform` or
  * `stream`. Guarding those two members covers every execution path.
  */
-export const beforePoolAcquisition = (
-  client: PgClient.PgClient,
+export const beforePoolAcquisition = <Client extends PgClient.PgClient>(
+  client: Client,
   acquisition: Effect.Effect<void, SqlError>,
-): PgClient.PgClient => {
+): Client => {
   const guardStatement = <Statement extends object>(statement: Statement): Statement =>
     new Proxy(statement, {
       get: (target, key, receiver) => {
@@ -229,7 +229,7 @@ export const beforePoolAcquisition = (
  * open transaction's own dies inside a marked transaction. Statements on the transaction's connection
  * (the client's transaction service is present) and nested savepoints pass.
  */
-export const guardPoolAcquisition = (client: PgClient.PgClient): PgClient.PgClient =>
+export const guardPoolAcquisition = <Client extends PgClient.PgClient>(client: Client): Client =>
   beforePoolAcquisition(
     client,
     Effect.flatMap(Effect.serviceOption(client.transactionService), (connection) =>

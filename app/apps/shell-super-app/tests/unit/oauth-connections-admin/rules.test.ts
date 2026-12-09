@@ -152,7 +152,7 @@ it('accepts a valid narrowing', () => {
       },
       approvedAll,
     ),
-  ).toBe(undefined);
+  ).toBeUndefined();
 });
 
 it('refuses to widen beyond the approved grant', () => {
@@ -205,7 +205,7 @@ it('refuses to widen beyond the approved grant', () => {
       },
       approved,
     ),
-  ).toBe(undefined);
+  ).toBeUndefined();
 });
 
 it('counts only active connections in the tiles, distinct agents once', () => {

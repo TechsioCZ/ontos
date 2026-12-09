@@ -96,9 +96,9 @@ const displayJson = (value: Schema.Json | undefined): string => {
 };
 
 const readModules = (value: Json): { moduleId: string; write: boolean }[] =>
-  asArray(value.modules).map((item) => {
+  asArray(value['modules']).map((item) => {
     const module = asRecord(item);
-    return { moduleId: asString(module.moduleId) ?? '', write: module.write === true };
+    return { moduleId: asString(module['moduleId']) ?? '', write: module['write'] === true };
   });
 
 /** Proof tasks still shown in task lists: open ones (an interrupted v2 run) and cancelled ones not yet hidden. */
@@ -112,11 +112,11 @@ const visibleProofTasks = (
     }
   } else if (Schema.is(Schema.JsonObject)(value)) {
     const record = asRecord(value);
-    const title = asString(record.title);
-    const ref = asRecord(record.ref);
-    if (title?.startsWith(PROOF_TASK_PREFIX) === true && ref.resourceType === 'work.tasks.task') {
-      if (record.archivedAt === undefined || record.archivedAt === null) {
-        found.push({ open: record.state !== 'CANCELLED' && record.state !== 'DONE', ref });
+    const title = asString(record['title']);
+    const ref = asRecord(record['ref']);
+    if (title?.startsWith(PROOF_TASK_PREFIX) === true && ref['resourceType'] === 'work.tasks.task') {
+      if (record['archivedAt'] === undefined || record['archivedAt'] === null) {
+        found.push({ open: record['state'] !== 'CANCELLED' && record['state'] !== 'DONE', ref });
       }
     } else {
       for (const item of Object.values(record)) {
@@ -205,14 +205,14 @@ const preflight = () =>
         const response = yield* http.get(`${mcpOrigin}/.well-known/oauth-protected-resource/mcp`);
         const doc = asRecord(yield* response.json);
         const pass =
-          doc.resource === E2E.mcpUrl &&
-          isDeepStrictEqual(doc.authorization_servers, [E2E.issuer]) &&
-          isDeepStrictEqual(doc.scopes_supported, ['ontos']);
-        const servers = doc.authorization_servers;
+          doc['resource'] === E2E.mcpUrl &&
+          isDeepStrictEqual(doc['authorization_servers'], [E2E.issuer]) &&
+          isDeepStrictEqual(doc['scopes_supported'], ['ontos']);
+        const servers = doc['authorization_servers'];
         const serversDetail =
           servers === undefined ? 'undefined' : yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Json))(servers);
         return {
-          detail: `resource=${displayJson(doc.resource)}, authorization_servers=${serversDetail}`,
+          detail: `resource=${displayJson(doc['resource'])}, authorization_servers=${serversDetail}`,
           pass,
         };
       }),
@@ -228,12 +228,12 @@ const preflight = () =>
         );
         const doc = asRecord(yield* response.json);
         const pass =
-          doc.issuer === E2E.issuer &&
-          doc.authorization_response_iss_parameter_supported === true &&
-          doc.client_id_metadata_document_supported === true &&
-          asArray(doc.code_challenge_methods_supported).includes('S256');
+          doc['issuer'] === E2E.issuer &&
+          doc['authorization_response_iss_parameter_supported'] === true &&
+          doc['client_id_metadata_document_supported'] === true &&
+          asArray(doc['code_challenge_methods_supported']).includes('S256');
         return {
-          detail: `issuer=${displayJson(doc.issuer)}, iss=${displayJson(doc.authorization_response_iss_parameter_supported)}, cimd=${displayJson(doc.client_id_metadata_document_supported)}`,
+          detail: `issuer=${displayJson(doc['issuer'])}, iss=${displayJson(doc['authorization_response_iss_parameter_supported'])}, cimd=${displayJson(doc['client_id_metadata_document_supported'])}`,
           pass,
         };
       }),
@@ -388,11 +388,11 @@ const runVariant = (def: VariantDef, summary: VariantSummary, verification: bool
       Effect.gen(function* verifyActingIdentity() {
         const outcome = yield* Effect.suspend(() => callJson(client, 'ontos_whoami'));
         const value = asRecord(outcome.value);
-        const acting = asRecord(value.acting);
+        const acting = asRecord(value['acting']);
         const modules = readModules(value);
-        const writable = modules.filter((item) => item.write).map((item) => item.moduleId);
-        const profileId = asString(value.profile_id) ?? '';
-        const principalId = asString(acting.principalId);
+        const writable = modules.flatMap((item) => (item.write ? [item.moduleId] : []));
+        const profileId = asString(value['profile_id']) ?? '';
+        const principalId = asString(acting['principalId']);
         const { delegatedBy } = value;
         const profileOk = !outcome.isError && profileId !== '';
         const pass =
@@ -401,23 +401,23 @@ const runVariant = (def: VariantDef, summary: VariantSummary, verification: bool
               (verification
                 ? verificationWhoamiHolds(
                     {
-                      actingKind: acting.kind,
-                      legalEntityId: asRecord(value.company).legalEntityId,
+                      actingKind: acting['kind'],
+                      legalEntityId: asRecord(value['company'])['legalEntityId'],
                       moduleIds: modules.map((item) => item.moduleId),
-                      principalId: acting.principalId,
-                      writePolicy: value.writePolicy,
+                      principalId: acting['principalId'],
+                      writePolicy: value['writePolicy'],
                     },
                     E2E.verification,
                   )
-                : acting.kind === 'human' && value.writePolicy === 'approval')
+                : acting['kind'] === 'human' && value['writePolicy'] === 'approval')
             : profileOk &&
-              acting.kind === 'agent' &&
+              acting['kind'] === 'agent' &&
               delegatedBy !== null &&
               delegatedBy !== undefined &&
-              value.writePolicy === 'direct' &&
+              value['writePolicy'] === 'direct' &&
               modules.every((item) => !item.write || item.moduleId === 'work.tasks');
         return {
-          detail: `profil=${profileId === '' ? 'chybí' : 'ano'}, acting=${displayJson(acting.kind)}, writePolicy=${displayJson(value.writePolicy)}`,
+          detail: `profil=${profileId === '' ? 'chybí' : 'ano'}, acting=${displayJson(acting['kind'])}, writePolicy=${displayJson(value['writePolicy'])}`,
           pass,
           value: { principalId, profileId, writable },
         };
@@ -457,17 +457,17 @@ const runVariant = (def: VariantDef, summary: VariantSummary, verification: bool
             }),
           );
           const value = asRecord(outcome.value);
-          const proposalId = asString(value.proposalId);
-          const batchId = asString(value.batchId);
-          const ids = asArray(value.proposalIds).filter(isString);
+          const proposalId = asString(value['proposalId']);
+          const batchId = asString(value['batchId']);
+          const ids = asArray(value['proposalIds']).filter(isString);
           const pass =
             !outcome.isError &&
-            value.status === 'proposed' &&
+            value['status'] === 'proposed' &&
             proposalId !== undefined &&
-            displayJson(value.reviewUrl).includes('/cs/sprava/ke-schvaleni');
+            displayJson(value['reviewUrl']).includes('/cs/sprava/ke-schvaleni');
           const fallbackIds = proposalId === undefined ? [] : [proposalId];
           const result = {
-            detail: pass ? `návrh ${proposalId}` : `status ${displayJson(value.status)}, isError=${outcome.isError}`,
+            detail: pass ? `návrh ${proposalId}` : `status ${displayJson(value['status'])}, isError=${outcome.isError}`,
             pass,
           };
           if (batchId === undefined) {
@@ -502,14 +502,14 @@ const runVariant = (def: VariantDef, summary: VariantSummary, verification: bool
                   { 'idempotency-key': `${runId}-decide` },
                 ),
               );
-              const results = asArray(asRecord(decided.json).results).map((item) => asRecord(item));
+              const results = asArray(asRecord(decided.json)['results']).map((item) => asRecord(item));
               return {
                 detail: `status ${decided.status}`,
                 pass:
                   decided.status === 200 &&
                   proposal.proposalIds.length > 0 &&
                   results.length === proposal.proposalIds.length &&
-                  results.every((entry) => entry.outcome === 'rejected'),
+                  results.every((entry) => entry['outcome'] === 'rejected'),
               };
             }),
           );
@@ -539,7 +539,7 @@ const runVariant = (def: VariantDef, summary: VariantSummary, verification: bool
                   }),
                 )
               : undefined;
-            if (cancelled !== undefined && (cancelled.isError || asRecord(cancelled.value).status !== 'executed')) {
+            if (cancelled !== undefined && (cancelled.isError || asRecord(cancelled.value)['status'] !== 'executed')) {
               continue;
             }
             const hidden = yield* Effect.suspend(() =>
@@ -549,7 +549,7 @@ const runVariant = (def: VariantDef, summary: VariantSummary, verification: bool
                 input: { archived: true, taskRef: task.ref },
               }),
             );
-            if (!hidden.isError && asRecord(hidden.value).status === 'executed') {
+            if (!hidden.isError && asRecord(hidden.value)['status'] === 'executed') {
               done += 1;
             }
           }
@@ -572,11 +572,11 @@ const runVariant = (def: VariantDef, summary: VariantSummary, verification: bool
           );
           const createdValue = asRecord(created.value);
           // TaskRef is a resource reference object ({ moduleId, resourceId, resourceType, tenantId }), passed back as is.
-          const taskRef = asRecord(asRecord(asRecord(createdValue.result).task).ref);
-          const taskId = asString(taskRef.resourceId);
-          if (created.isError || createdValue.status !== 'executed' || taskId === undefined) {
+          const taskRef = asRecord(asRecord(asRecord(createdValue['result'])['task'])['ref']);
+          const taskId = asString(taskRef['resourceId']);
+          if (created.isError || createdValue['status'] !== 'executed' || taskId === undefined) {
             return {
-              detail: `vytvoření: status ${displayJson(createdValue.status)}, isError=${created.isError}`,
+              detail: `vytvoření: status ${displayJson(createdValue['status'])}, isError=${created.isError}`,
               pass: false,
             };
           }
@@ -588,7 +588,7 @@ const runVariant = (def: VariantDef, summary: VariantSummary, verification: bool
               input: { state: 'CANCELLED', taskRef },
             }),
           );
-          const cancelledStatus = asRecord(cancelled.value).status;
+          const cancelledStatus = asRecord(cancelled.value)['status'];
           // Cancelled stays in the journal; hiding it keeps the demo task lists clean.
           yield* rec.log(`[${k}] přímý zápis: SetTaskArchived`);
           const hidden = yield* Effect.suspend(() =>
@@ -598,7 +598,7 @@ const runVariant = (def: VariantDef, summary: VariantSummary, verification: bool
               input: { archived: true, taskRef },
             }),
           );
-          const hiddenStatus = asRecord(hidden.value).status;
+          const hiddenStatus = asRecord(hidden.value)['status'];
           const cancelDetail = cancelled.isError ? ` (${cancelled.text})` : '';
           const hideDetail = hidden.isError ? ` (${hidden.text})` : '';
           return {

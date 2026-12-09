@@ -23,7 +23,7 @@ import {
   makeAccessProjectionCompiler,
   makeAccessProjectionTransport,
 } from '@app/core-runtime/access/compiler/spice-db-compiler';
-import { NodeRuntime, NodeServices } from '@effect/platform-node';
+import { NodeCrypto, NodeRuntime, NodeServices } from '@effect/platform-node';
 import {
   Cause,
   Config,
@@ -269,7 +269,7 @@ if (import.meta.main) {
           ? Console.error(`[access-release] ACCESS CATALOG RELEASE ACTIVATION FAILED: ${failureReason(exit.cause)}`)
           : Effect.void,
       ),
-      Effect.provide(NodeServices.layer),
+      Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layerSecureRandom)),
     ),
     { disableErrorReporting: true },
   );

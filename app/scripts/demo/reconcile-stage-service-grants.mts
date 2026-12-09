@@ -178,7 +178,7 @@ const readGrantRevision = (rpc: ServiceGrantRpc, relationshipFilter: v1.Relation
       return Option.none<v1.ZedToken>();
     }
     const [first] = rows;
-    if (rows.length !== 1 || first.readAt === undefined || first.readAt.token === '') {
+    if (first === undefined || rows.length !== 1 || first.readAt === undefined || first.readAt.token === '') {
       return yield* new ServiceGrantError({ reason: 'Service grant scan has no verifiable read revision' });
     }
     return Option.some(first.readAt);
@@ -195,14 +195,15 @@ const readGrantSlice = (rpc: ServiceGrantRpc, relationshipFilter: v1.Relationshi
     }
     let cursor: v1.Cursor | undefined;
     for (let page = 0; page < GRANT_SCAN_MAX_PAGES; page += 1) {
-      const rows = yield* rpc.readRelationships(
-        v1.ReadRelationshipsRequest.create({
-          consistency: { requirement: { atExactSnapshot: revision.value, oneofKind: 'atExactSnapshot' } },
-          optionalCursor: cursor,
-          optionalLimit: GRANT_SCAN_PAGE_SIZE,
-          relationshipFilter,
-        }),
-      );
+      const request = v1.ReadRelationshipsRequest.create({
+        consistency: { requirement: { atExactSnapshot: revision.value, oneofKind: 'atExactSnapshot' } },
+        optionalLimit: GRANT_SCAN_PAGE_SIZE,
+        relationshipFilter,
+      });
+      if (cursor !== undefined) {
+        request.optionalCursor = cursor;
+      }
+      const rows = yield* rpc.readRelationships(request);
       if (rows.length > GRANT_SCAN_PAGE_SIZE) {
         return yield* new ServiceGrantError({ reason: 'Service grant scan exceeded its page limit' });
       }

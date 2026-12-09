@@ -354,7 +354,7 @@ const kindChoices = () =>
 
 interface ClientFormDialogProps {
   readonly busy: boolean;
-  readonly client?: Client;
+  readonly client?: Client | undefined;
   readonly mode: 'create' | 'edit';
   readonly onClose: () => void;
   readonly onSaved: (clientId: string) => void;

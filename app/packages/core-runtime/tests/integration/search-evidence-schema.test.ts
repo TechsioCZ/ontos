@@ -1,6 +1,7 @@
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
 import type { PgClient } from '@effect/sql-pg';
-import { Crypto, Effect, FileSystem, Layer, Option, Redacted } from 'effect';
+import { Effect, FileSystem, Layer, Option, Redacted } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 import type { SqlError } from 'effect/sql/SqlError';
 
@@ -24,8 +25,8 @@ const evidenceColumns = ['search_format_version', 'search_source_version', 'sear
 const code = (failure: SqlError) => Option.getOrUndefined(findPostgresFailure(failure))?.code;
 const quoted = (identifier: string) => `"${identifier}"`;
 const randomIdentifier = Effect.fn('SearchEvidenceSchema.randomIdentifier')(function* randomIdentifier(prefix: string) {
-  const crypto = yield* Crypto.Crypto;
-  return `${prefix}_${(yield* crypto.randomUUIDv4()).replaceAll('-', '')}`;
+  const crypto = yield* SecureRandom.SecureRandom;
+  return `${prefix}_${(yield* crypto.uuidV4()).replaceAll('-', '')}`;
 });
 const migrationSql = Effect.gen(function* readMigration() {
   const fs = yield* FileSystem.FileSystem;
@@ -435,13 +436,13 @@ it.layer(Layer.merge(nativeServices, NodeCrypto.layer), { excludeTestServices: t
       () =>
         withFixture(({ admin, connectionString }) =>
           Effect.gen(function* roleCohorts() {
-            const crypto = yield* Crypto.Crypto;
-            const tenant = yield* crypto.randomUUIDv4();
-            const otherTenant = yield* crypto.randomUUIDv4();
-            const company = yield* crypto.randomUUIDv4();
-            const otherCompany = yield* crypto.randomUUIDv4();
-            const foreignCompany = yield* crypto.randomUUIDv4();
-            const principal = yield* crypto.randomUUIDv4();
+            const crypto = yield* SecureRandom.SecureRandom;
+            const tenant = yield* crypto.uuidV4();
+            const otherTenant = yield* crypto.uuidV4();
+            const company = yield* crypto.uuidV4();
+            const otherCompany = yield* crypto.uuidV4();
+            const foreignCompany = yield* crypto.uuidV4();
+            const principal = yield* crypto.uuidV4();
             yield* addTestGatewayScopeGrantCleanup(admin, [tenant, otherTenant]);
             yield* admin.unsafe(
               `insert into core.tenants (tenant_id, slug, name, status, default_locale)

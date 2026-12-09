@@ -1,12 +1,19 @@
 import { AssignCounterpartyPriceGroupResultSchema } from '@app/commerce-customer-context/actions/assign-counterparty-price-group';
 import { UpdateCustomerGroupResultSchema } from '@app/commerce-customer-context/actions/update-customer-group';
 import { AddSavedAddressPayloadSchema } from '@app/commerce-customer-context/api/add-saved-address-action';
-import { ApplyCustomerGroupMembershipSourcePayloadSchema } from '@app/commerce-customer-context/api/apply-customer-group-membership-source-action';
+import {
+  ApplyCustomerGroupMembershipSourceActionConflictProblemSchema,
+  ApplyCustomerGroupMembershipSourceActionForbiddenProblemSchema,
+  ApplyCustomerGroupMembershipSourcePayloadSchema,
+} from '@app/commerce-customer-context/api/apply-customer-group-membership-source-action';
 import {
   AssignCounterpartyPriceGroupActionForbiddenProblemSchema,
   AssignCounterpartyPriceGroupPayloadSchema,
 } from '@app/commerce-customer-context/api/assign-counterparty-price-group-action';
-import { AssignCustomerPriceGroupPayloadSchema } from '@app/commerce-customer-context/api/assign-customer-price-group-action';
+import {
+  AssignCustomerPriceGroupActionForbiddenProblemSchema,
+  AssignCustomerPriceGroupPayloadSchema,
+} from '@app/commerce-customer-context/api/assign-customer-price-group-action';
 import { ChangeOrganizationCustomerProfileIcoActionIneligibleProblemSchema } from '@app/commerce-customer-context/api/change-organization-customer-profile-ico-action';
 import { OrganizationCustomerProfileIcoForbiddenProblemSchema } from '@app/commerce-customer-context/api/organization-customer-profile-ico';
 import {
@@ -63,6 +70,8 @@ import {
 } from '@app/commerce-customer-context/api/customer-price-group-assignment-receipt';
 import { AssignCustomerPriceGroupResultSchema } from '@app/commerce-customer-context/actions/assign-customer-price-group';
 import {
+  AddContactPointPayloadSchema,
+  AddContactPointResultSchema,
   CreatePartyPayloadSchema,
   CreatePartyResultSchema,
   CounterpartyCustomerOnboardPayloadSchema,
@@ -75,6 +84,7 @@ import {
   PartyCommandConflictProblemSchema,
   UpdatePartyPayloadSchema,
   UpdatePartyResultSchema,
+  PartyCommandUnprocessableProblemSchema,
 } from '@app/party-registry/api';
 import {
   PartySourceEffectReceiptRequestSchema,
@@ -94,7 +104,7 @@ import {
 } from '@app/shared-contracts';
 import { NodeCrypto } from '@effect/platform-node';
 import { ConfigProvider, Effect, Match, Option, Result, Schema, Struct } from 'effect';
-import type { Crypto } from 'effect';
+import type { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient } from 'effect/http';
 import { assert, describe, expect, it } from 'effect-rstest';
 
@@ -219,6 +229,11 @@ const ownerEndpoint = <Body, BodyEncoded, Success, SuccessEncoded>(
   return endpoint;
 };
 const owners = {
+  addContact: ownerEndpoint('/party-registry/actions/add-contact-point', {
+    body: AddContactPointPayloadSchema,
+    success: AddContactPointResultSchema,
+    write: true,
+  }),
   address: ownerEndpoint('/commerce-customer-context/actions/add-saved-address', {
     body: AddSavedAddressPayloadSchema,
     success: AddSavedAddressResultSchema,
@@ -324,7 +339,11 @@ const routedOwners: readonly RoutedOwnerEndpoint[] = Object.values(owners);
 interface PeerState {
   /** Whether Core records the succeeded invocation once an owner write is acknowledged. */
   exposeCommittedAckFact: boolean;
-  fact: { actionInvocationId: string; status: string } | null;
+  fact: {
+    actionInvocationId: string;
+    sourceEffectOutcome?: 'changed' | 'unchanged' | 'rejected';
+    status: string;
+  } | null;
   factReads: number;
   readonly gateway: (typeof GatewayDelegatedContextRequestSchema.Type)[];
   readonly hashes: { authContextRef: string; hash: string }[];
@@ -569,7 +588,7 @@ const reset = () => {
   peer.unrouted.length = 0;
 };
 /** Runs a test against the scripted owner peers without any worker delivery claim. */
-const overSymmyPeers = <Value, Failure>(program: Effect.Effect<Value, Failure, Crypto.Crypto>) =>
+const overSymmyPeers = <Value, Failure>(program: Effect.Effect<Value, Failure, SecureRandom.SecureRandom>) =>
   // The Symmy integration holds its own module key, handed over the way the host does.
   holdTestModuleCredentials({ 'symmy-integration': 'internal-module-key' }).pipe(
     Effect.andThen(program),
@@ -583,7 +602,7 @@ const overSymmyPeers = <Value, Failure>(program: Effect.Effect<Value, Failure, C
     Effect.provideService(FetchHttpClient.Fetch, fetchPeer),
   );
 /** Runs a test as the Symmy job worker of `context`'s delivery against the scripted owner peers. */
-const asSymmyWorker = <Value, Failure>(program: Effect.Effect<Value, Failure, Crypto.Crypto>) =>
+const asSymmyWorker = <Value, Failure>(program: Effect.Effect<Value, Failure, SecureRandom.SecureRandom>) =>
   overSymmyPeers(program.pipe(withSymmyWorkerClaim(context)));
 
 const profile = {
@@ -654,35 +673,6 @@ const assignmentResult = Schema.decodeUnknownSync(AssignCustomerPriceGroupResult
   changed: true,
   replacedAssignmentRef: null,
 });
-const privacyAllowed = Schema.decodeUnknownSync(SourceProcessingEligibilityResponseSchema)({
-  authorityIncarnation: 'internal-authority-1',
-  authorityRevision: 'internal-revision-1',
-  evaluatedAt: '2026-11-07T00:00:00.000Z',
-  evidence: {
-    authoritativeReferences: [],
-    currentnessConditions: [],
-    evaluatedScope: {
-      controllerRef: 'internal:controller',
-      dataCategoryRefs: ['internal:customer-assignment'],
-      operation: 'PRICE_GROUP_ASSIGN',
-      processingScopeRef: { scopeId: 'internal:assignment-scope', scopeType: 'privacy.processing-scope' },
-      purposeRef: 'internal:explicit-purpose',
-      purposeVersionId: 'internal:purpose-v1',
-      recipientRefs: [],
-      subjectRef: {
-        moduleId: 'privacy.core',
-        resourceId: 'internal:subject-1',
-        resourceType: 'privacy.core.privacy-subject',
-        tenantId,
-      },
-    },
-    outcome: 'ALLOWED',
-    policyRevisions: [],
-    reasonCodes: ['INTERNAL_SCRIPTED_ALLOW'],
-    trustedDecisionTime: '2026-11-07T00:00:00.000Z',
-  },
-  outcome: 'ALLOWED',
-});
 const privacyDenied = Schema.decodeUnknownSync(SourceProcessingEligibilityResponseSchema)({
   evaluatedAt: '2026-11-07T00:00:00.000Z',
   outcome: 'DENIED',
@@ -699,27 +689,72 @@ const assignmentAdapter = Effect.gen(function* assignmentAdapter() {
   return adapter;
 });
 
-// The public Privacy owner response is scripted; production never manufactures this authority.
-describe('explicit Commerce assignment source Privacy', () => {
-  it.effect('checks the exact profile and source again after an earlier positive result', () =>
-    Effect.gen(function* recheck() {
+describe('explicit Commerce assignment owner authority', () => {
+  it.effect('sends the exact source command to governed Commerce without impersonating its Privacy consumer', () =>
+    Effect.gen(function* governedAssignment() {
       reset();
-      peer.privacy.succeedOnce(privacyAllowed).succeedOnce(privacyDenied);
+      peer.privacy.succeed(privacyDenied);
+      peer.assignment.succeed(assignmentResult);
+      const adapter = yield* assignmentAdapter;
+      const original = { ...input(), effect: assignmentEffect, legalEntityId: '10000000-0000-4000-8000-000000000020' };
+      const result = yield* adapter.execute(original);
+      expect(result.status).toBe('accepted_change');
+      expect(peer.assignment.sent).toHaveLength(1);
+      expect(peer.assignment.bodies[0]).toMatchObject({
+        expectedProfileRevision: 1,
+        priceGroupRef,
+        profile,
+        source: {
+          effectId,
+          occurrenceId: 'occurrence-1',
+          recordId: 'customer-1',
+          route: { id: routeId, revision: 'route-1' },
+        },
+      });
+      expect(peer.assignment.sent[0]?.headers.get('authorization')).toBe('Bearer internal-attempt-1');
+      expect(peer.privacy.sent).toHaveLength(0);
+      expect(peer.gateway).toHaveLength(1);
+      expect(peer.gateway[0]?.audience).toBe('commerce-customer-context');
+      const workload = Option.fromNullishOr(peer.gateway[0]).pipe(
+        Option.flatMap(({ subject }) =>
+          Match.value(subject).pipe(
+            Match.tag('RegisteredWorkload', Option.some),
+            Match.orElse(() => Option.none()),
+          ),
+        ),
+      );
+      expect(Option.getOrUndefined(workload)).toMatchObject({
+        declarationKey: 'commerce.customer-context.customer-price-group.assign',
+      });
+      expect(peer.hashes).toHaveLength(1);
+    }).pipe(asSymmyWorker),
+  );
+
+  it.effect('projects the current Commerce owner Privacy refusal even after an earlier successful assignment', () =>
+    Effect.gen(function* ownerDeniedAssignment() {
+      reset();
       peer.assignment.succeed(assignmentResult);
       const adapter = yield* assignmentAdapter;
       const original = { ...input(), effect: assignmentEffect, legalEntityId: '10000000-0000-4000-8000-000000000020' };
       const first = yield* adapter.execute(original);
       expect(first.status).toBe('accepted_change');
+      peer.assignment.fail(
+        AssignCustomerPriceGroupActionForbiddenProblemSchema,
+        AssignCustomerPriceGroupActionForbiddenProblemSchema.make({
+          code: 'customer_price_group_source_privacy_denied',
+          detail: 'Current owner Privacy denies the original source',
+          status: 403,
+          title: 'Forbidden',
+          type: 'about:blank',
+        }),
+      );
       const denied = yield* adapter.execute(original);
       expect(denied.status).toBe('denied');
-      expect(peer.assignment.sent).toHaveLength(1);
-      expect(peer.privacy.sent).toHaveLength(2);
-      expect(peer.privacy.bodies[0]).toMatchObject({
-        consumerModuleId: 'commerce.customer-context',
-        operation: 'PRICE_GROUP_ASSIGN',
-        source: { occurrenceId: 'occurrence-1', recordId: 'customer-1' },
-        target: { kind: 'RETAIL_CUSTOMER_PROFILE', resourceId: profile.resourceId },
-      });
+      expect(peer.assignment.sent).toHaveLength(2);
+      expect(peer.privacy.sent).toHaveLength(0);
+      expect(peer.gateway).toHaveLength(2);
+      expect(peer.gateway.every(({ audience }) => audience === 'commerce-customer-context')).toBe(true);
+      expect(peer.factReads).toBe(1);
     }).pipe(asSymmyWorker),
   );
 
@@ -761,6 +796,29 @@ const contactPointRef = {
   resourceType: 'party.registry.party-contact-point',
   tenantId,
 };
+const addContactEffect = Schema.decodeUnknownSync(SymmyPinnedEffectSchema)({
+  ...effect,
+  intent: {
+    _tag: 'AddPartyContactPoint',
+    payload: {
+      contactPoint: { preferred: true, type: 'EMAIL', value: 'Grace.Hopper@Example.test' },
+      partyRef: canonicalPartyRef,
+      privacyClassification: 'PERSONAL',
+      provenance: { authoritative: false, method: 'PROVIDER_OBSERVATION', source: 'EXTERNAL_EVIDENCE' },
+      sourceReference: {
+        occurrenceId: 'occurrence-1',
+        recordId: 'customer-1',
+        source: { issuer: 'internal-symmy', namespace: 'customers', recordType: 'CUSTOMER', routeRef: routeId },
+      },
+      validFrom: '2026-11-07T00:00:00.000Z',
+    },
+  },
+  ref: {
+    ...effect.ref,
+    operation: { entrypointKey: 'party.registry.add-contact-point', moduleId: 'party.registry', schemaVersion: '1' },
+    originalTarget: canonicalPartyRef,
+  },
+});
 const endContactEffect = Schema.decodeUnknownSync(SymmyPinnedEffectSchema)({
   ...effect,
   intent: {
@@ -803,6 +861,57 @@ const alreadyCommittedWithoutReply = () =>
   );
 
 describe('governed internal Party adapter', () => {
+  it.effect.each(PartyCommandUnprocessableProblemSchema.fields.code.literals)(
+    'settles native Party 422 refusal %s as denied without inventing a committed contact receipt',
+    (code) =>
+      Effect.gen(function* unprocessableContact() {
+        reset();
+        peer.fact = { actionInvocationId: invocationId, status: 'received' };
+        peer.addContact.fail(
+          PartyCommandUnprocessableProblemSchema,
+          PartyCommandUnprocessableProblemSchema.make({
+            code,
+            detail: 'The command is not eligible for the requested operation.',
+            status: 422,
+            title: 'Party Registry command ineligible',
+            type: 'https://ontos.dev/problems/party-command-ineligible',
+          }),
+        );
+        const adapters = yield* makeSymmyPartyCommerceAdapters;
+        const adapter = adapters.find(
+          (candidate) => candidate.operation.entrypointKey === addContactEffect.ref.operation.entrypointKey,
+        );
+        if (adapter === undefined) {
+          return yield* symmyJobWorkerUnavailable();
+        }
+        const receipts: unknown[] = [];
+        const invocations: string[] = [];
+        const result = yield* adapter.execute({
+          ...input(),
+          effect: addContactEffect,
+          recordInvocationId: (id) =>
+            Effect.sync(() => {
+              invocations.push(id);
+            }),
+          recordOwnerReceipt: (receipt) =>
+            Effect.sync(() => {
+              receipts.push(receipt);
+            }),
+        });
+        expect(result).toMatchObject({ owner: 'party.registry', status: 'denied' });
+        expect(peer.addContact.sent).toHaveLength(1);
+        expect(peer.addContact.sent[0]?.headers.get('idempotency-key')).toBe(effectId);
+        expect(peer.gateway).toHaveLength(1);
+        expect(peer.gateway[0]?.audience).toBe('party-registry');
+        expect(peer.receipt.sent).toHaveLength(0);
+        expect(peer.factReads).toBe(0);
+        expect(receipts).toEqual([]);
+        expect(invocations).toEqual([]);
+        expect(peer.fact?.status).toBe('received');
+        return yield* Effect.void;
+      }).pipe(asSymmyWorker),
+  );
+
   it.effect('preserves the original Contact end no-change receipt instead of guessing from current state', () =>
     Effect.gen(function* contactNoChange() {
       reset();
@@ -1381,7 +1490,9 @@ describe('immutable canonical dependency resolution', () => {
           },
         },
       ]);
-      expect(peer.retail.bodies[0].subject.partyRef).toEqual(canonicalPartyRef);
+      const [retailRequest] = peer.retail.bodies;
+      assert.isDefined(retailRequest);
+      expect(retailRequest.subject.partyRef).toEqual(canonicalPartyRef);
     }).pipe(asSymmyWorker),
   );
   it.effect('does not resolve an undeclared parent or retry resolution after authority is revoked', () =>
@@ -1812,7 +1923,9 @@ describe('finite Saved Address owner dispatch', () => {
         purposes: ['DELIVERY'],
         source: { effectId, identity: { occurrenceId: 'occurrence-1', recordId: 'customer-1' } },
       });
-      expect(peer.address.bodies[0].source?.nativeAddressId).toBeUndefined();
+      const [addressRequest] = peer.address.bodies;
+      assert.isDefined(addressRequest);
+      expect(addressRequest.source?.nativeAddressId).toBeUndefined();
       expect(peer.order).toEqual(['pin-request']);
     }).pipe(asSymmyWorker),
   );
@@ -2549,7 +2662,9 @@ it.effect('pins the accepted company semantic witness before CAS, executor ident
         },
       },
     ]);
-    expect(peer.onboard.bodies[0].sourceOrganizationWitness?.semanticInputDigest).toMatch(/^[a-f0-9]{64}$/u);
+    const [onboardRequest] = peer.onboard.bodies;
+    assert.isDefined(onboardRequest);
+    expect(onboardRequest.sourceOrganizationWitness?.semanticInputDigest).toMatch(/^[a-f0-9]{64}$/u);
     peer.receipt.succeed(
       yield* Schema.decodeUnknownEffect(PartySourceEffectReceiptResponseSchema)({
         actionInvocationId: invocationId,
@@ -2681,7 +2796,38 @@ const membershipPayload = Match.value(membershipEffect.intent).pipe(
   }),
 );
 const membershipResult = Schema.decodeUnknownSync(ApplyCustomerGroupMembershipSourceResultSchema)({
-  items: [],
+  items: [{ groupRef: selectedMembershipGroup, outcome: 'ALREADY_MANAGED' }],
+  source: membershipPayload.source,
+});
+const organizationMembershipProfile = {
+  moduleId: 'commerce.customer-context',
+  resourceId: '10000000-0000-4000-8000-000000000031',
+  resourceType: 'commerce.customer-context.counterparty-purchasing-profile',
+  tenantId,
+};
+/** The same assignment of an organization's profile, stated under the organization's business processing. */
+const organizationMembershipEffect = Schema.decodeUnknownSync(SymmyPinnedEffectSchema)({
+  ...membershipEffect,
+  intent: {
+    _tag: 'CustomerGroupMembership',
+    payload: {
+      effectiveAt: membershipPayload.effectiveAt,
+      groupRef: selectedMembershipGroup,
+      manager: membershipPayload.manager,
+      operation: 'ASSIGN',
+      processingKind: 'ORG_BUSINESS_REFERENCE',
+      profile: { profileKind: 'COUNTERPARTY', profileRef: organizationMembershipProfile },
+      reasonCode: 'SOURCE_MEMBERSHIP_ASSERTED',
+      route: membershipPayload.route,
+      source: membershipPayload.source,
+    },
+  },
+  ref: { ...membershipEffect.ref, originalTarget: organizationMembershipProfile },
+});
+const organizationMembershipReceipt = Schema.decodeUnknownSync(ApplyCustomerGroupMembershipSourceResultSchema)({
+  items: [{ groupRef: selectedMembershipGroup, outcome: 'ALREADY_MANAGED' }],
+  processingKind: 'ORG_BUSINESS_REFERENCE',
+  reasonCode: 'SOURCE_MEMBERSHIP_ASSERTED',
   source: membershipPayload.source,
 });
 const membershipAdapter = Effect.gen(function* membershipAdapter() {
@@ -2867,6 +3013,105 @@ describe('current qualified Group Definition before first Membership write', () 
       ]);
       expect(peer.groupDefinition.sent).toHaveLength(0);
       expect(peer.membership.sent).toHaveLength(0);
+    }).pipe(asSymmyWorker),
+  );
+  it.effect('settles nothing from a receipt of another group, order or source record', () =>
+    Effect.gen(function* foreignReceipt() {
+      const otherGroup = { ...selectedMembershipGroup, resourceId: '10000000-0000-4000-8000-000000000092' };
+      for (const receipt of [
+        { ...membershipResult, items: [{ groupRef: otherGroup, outcome: 'ALREADY_MANAGED' as const }] },
+        { ...membershipResult, items: [] },
+        { ...membershipResult, source: { ...membershipResult.source, order: membershipPayload.source.order + 1 } },
+        { ...membershipResult, source: { ...membershipResult.source, sourceRecordId: 'another-membership-record' } },
+      ]) {
+        reset();
+        peer.fact = { actionInvocationId: invocationId, status: 'succeeded' };
+        peer.membershipReceipt.succeed(
+          Schema.decodeUnknownSync(ApplyCustomerGroupMembershipSourceResultSchema)(receipt),
+        );
+        const adapter = yield* membershipAdapter;
+        const recovered = yield* adapter.recover(
+          yield* withOriginalRequest({
+            ...input(),
+            effect: membershipEffect,
+            legalEntityId: sellingLegalEntityId,
+            routeKey: 'customerGroupCustomersBatch',
+          }),
+        );
+        expect(recovered.status).toBe('unavailable');
+        expect(peer.membership.sent).toHaveLength(0);
+      }
+    }).pipe(asSymmyWorker),
+  );
+  it.effect('reads no receipt for a pinned command whose request hash is not the original one', () =>
+    Effect.gen(function* foreignIntentHash() {
+      reset();
+      peer.fact = { actionInvocationId: invocationId, status: 'succeeded' };
+      peer.membershipReceipt.succeed(membershipResult);
+      const adapter = yield* membershipAdapter;
+      const original = yield* withOriginalRequest({
+        ...input(),
+        effect: membershipEffect,
+        legalEntityId: sellingLegalEntityId,
+        routeKey: 'customerGroupCustomersBatch',
+      });
+      const recovered = yield* adapter.recover({ ...original, originalRequestHash: 'a'.repeat(64) });
+      expect(recovered.status).toBe('unavailable');
+      expect(peer.membershipReceipt.sent).toHaveLength(0);
+      expect(peer.membership.sent).toHaveLength(0);
+    }).pipe(asSymmyWorker),
+  );
+  it.effect('recovers an organization membership under its business processing, never as a person', () =>
+    Effect.gen(function* organizationRecovery() {
+      reset();
+      peer.fact = { actionInvocationId: invocationId, status: 'succeeded' };
+      peer.membershipReceipt.succeed(organizationMembershipReceipt);
+      const adapter = yield* membershipAdapter;
+      const recovered = yield* adapter.recover(
+        yield* withOriginalRequest({
+          ...input(),
+          effect: organizationMembershipEffect,
+          legalEntityId: sellingLegalEntityId,
+          routeKey: 'customerGroupCustomersBatch',
+        }),
+      );
+      expect(recovered.status).toBe('settled');
+      expect(peer.membershipReceipt.bodies).toEqual([
+        {
+          effectId: membershipPayload.source.effectId,
+          manager: membershipPayload.manager,
+          processingKind: 'ORG_BUSINESS_REFERENCE',
+          profile: { profileKind: 'COUNTERPARTY', profileRef: organizationMembershipProfile },
+          route: membershipPayload.route,
+        },
+      ]);
+      expect(peer.membership.sent).toHaveLength(0);
+    }).pipe(asSymmyWorker),
+  );
+  it.effect('settles as stale a membership the owner already holds a later one of', () =>
+    Effect.gen(function* staleMembership() {
+      reset();
+      peer.groupDefinition.succeed(membershipCurrentGroup);
+      peer.membership.fail(
+        ApplyCustomerGroupMembershipSourceActionConflictProblemSchema,
+        ApplyCustomerGroupMembershipSourceActionConflictProblemSchema.make({
+          code: 'SOURCE_STALE',
+          detail: 'A newer Membership operation has already been accepted for this source and Profile',
+          status: 409,
+          title: 'Conflict',
+          type: 'about:blank',
+        }),
+      );
+      const adapter = yield* membershipAdapter;
+      const result = yield* adapter.execute({
+        ...input(),
+        effect: membershipEffect,
+        legalEntityId: sellingLegalEntityId,
+        routeKey: 'customerGroupCustomersBatch',
+        selector: membershipSelector,
+      });
+      expect(result.status).toBe('stale');
+      expect(peer.membership.sent).toHaveLength(1);
     }).pipe(asSymmyWorker),
   );
 });
@@ -3055,6 +3300,153 @@ const organizationIcoCurrentProfile = Schema.decodeUnknownSync(CustomerProfileSo
     },
   },
 });
+it.effect(
+  'settles only what the owner answers about the ERP customer; an access failure of the read stays retryable',
+  () =>
+    Effect.gen(function* recheckCustomer() {
+      const ownerCurrent = Schema.decodeUnknownSync(CustomerProfileSourceResponseSchema.members[1])(
+        organizationIcoCurrentProfile,
+      );
+      const pinned = yield* Schema.decodeUnknownEffect(SymmyPinnedEffectSchema)({
+        ...membershipEffect,
+        intent: {
+          _tag: 'CustomerGroupMembership',
+          payload: { ...membershipPayload, customerSource: ownerCurrent.item.source },
+        },
+      });
+      const adapter = yield* membershipAdapter;
+      const execute = adapter.execute({
+        ...input(),
+        effect: pinned,
+        legalEntityId: sellingLegalEntityId,
+        routeKey: 'customerGroupCustomersBatch',
+        selector: membershipSelector,
+      });
+      for (const mode of ['forbidden', 'refused', 'absent', 'rebound', 'inactive', 'unavailable'] as const) {
+        reset();
+        peer.groupDefinition.succeed(membershipCurrentGroup);
+        if (mode === 'forbidden') {
+          // The endpoint's 403 is what a missing permission, module, operation context, deployment binding or source
+          // route authority answers too: it is no evidence about this customer.
+          peer.profileReceipt.fail(
+            CustomerProfileSourceForbiddenProblemSchema,
+            CustomerProfileSourceForbiddenProblemSchema.make({
+              detail: 'Customer source processing is denied',
+              status: 403,
+              title: 'Forbidden',
+              type: 'about:blank',
+            }),
+          );
+        } else if (mode === 'unavailable') {
+          peer.profileReceipt.fail(
+            CustomerProfileSourceUnavailableProblemSchema,
+            CustomerProfileSourceUnavailableProblemSchema.make({
+              detail: 'Owner unavailable',
+              retryable: true,
+              status: 503,
+              title: 'Unavailable',
+              type: 'about:blank',
+            }),
+          );
+        } else if (mode === 'absent') {
+          peer.profileReceipt.succeed({ _tag: 'ABSENT' });
+        } else if (mode === 'refused') {
+          // Privacy's own refusal of this exact customer source, as the owner's distinct result.
+          peer.profileReceipt.succeed({ _tag: 'REFUSED' });
+        } else {
+          peer.profileReceipt.succeed({
+            ...ownerCurrent,
+            item: {
+              ...ownerCurrent.item,
+              profile: { ...ownerCurrent.item.profile, state: mode === 'inactive' ? 'SUSPENDED' : 'ACTIVE' },
+            },
+          });
+        }
+        if (mode === 'unavailable' || mode === 'forbidden') {
+          expect(yield* execute.pipe(Effect.flip), mode).toMatchObject({ code: 'symmy_job_worker_unavailable' });
+        } else {
+          expect(yield* execute, mode).toMatchObject({ status: 'denied' });
+        }
+        expect(peer.profileReceipt.sent).toHaveLength(1);
+        expect(peer.membership.sent).toHaveLength(0);
+        expect(peer.hashes).toHaveLength(0);
+      }
+    }).pipe(asSymmyWorker),
+);
+
+it.effect('settles reclaimed ERP work only from its exact fenced terminal fact', () =>
+  Effect.gen(function* reconcileErp() {
+    const owner = yield* Schema.decodeUnknownEffect(CustomerProfileSourceResponseSchema.members[1])(
+      organizationIcoCurrentProfile,
+    );
+    const erpEffect = yield* Schema.decodeUnknownEffect(SymmyPinnedEffectSchema)({
+      ...membershipEffect,
+      intent: { _tag: 'CustomerGroupMembership', payload: { ...membershipPayload, customerSource: owner.item.source } },
+    });
+    const adapter = yield* membershipAdapter;
+    const claimed = {
+      ...input(),
+      effect: erpEffect,
+      legalEntityId: sellingLegalEntityId,
+      routeKey: 'customerGroupCustomersBatch' as const,
+      selector: membershipSelector,
+    };
+    const pinned = yield* withOriginalRequest(claimed);
+    reset();
+    expect(yield* adapter.recover({ ...claimed, canExecuteNewEffects: false })).toMatchObject({
+      outcome: { status: 'denied' },
+      status: 'settled',
+    });
+    expect(yield* adapter.recover({ ...pinned, canExecuteNewEffects: false })).toEqual({ status: 'unavailable' });
+    for (const status of ['rejected', 'failed']) {
+      peer.fact = { actionInvocationId: invocationId, status };
+      expect(yield* adapter.recover({ ...pinned, canExecuteNewEffects: false })).toMatchObject({
+        outcome: { status: 'denied' },
+        status: 'settled',
+      });
+    }
+    for (const terminal of ['changed', 'unchanged', 'rejected', undefined] as const) {
+      reset();
+      // The request was pinned, but the first worker did not reach Commerce.
+      peer.fact = null;
+      expect(yield* adapter.recover(pinned)).toEqual({ status: 'retry_original_key' });
+      // No independent definition response is available; the exact native write owns that check now.
+      peer.membership.answerBy(() => {
+        if (terminal !== undefined) {
+          peer.fact = { actionInvocationId: invocationId, sourceEffectOutcome: terminal, status: 'succeeded' };
+        }
+        return problemReply(
+          ApplyCustomerGroupMembershipSourceActionForbiddenProblemSchema,
+          ApplyCustomerGroupMembershipSourceActionForbiddenProblemSchema.make({
+            code: 'SOURCE_AUTHORITY_DENIED',
+            detail: 'Current authority denied',
+            status: 403,
+            title: 'Forbidden',
+            type: 'about:blank',
+          }),
+        );
+      });
+      if (terminal === undefined) {
+        expect(yield* adapter.execute(pinned).pipe(Effect.flip)).toMatchObject({
+          code: 'symmy_job_worker_unavailable',
+        });
+      } else {
+        expect(yield* adapter.execute(pinned)).toMatchObject({
+          status: ({ changed: 'accepted_change', rejected: 'denied', unchanged: 'accepted_no_change' } as const)[
+            terminal
+          ],
+        });
+      }
+      expect(peer.factReads).toBe(2);
+      expect(peer.groupDefinition.sent).toHaveLength(0);
+      expect(peer.profileReceipt.sent).toHaveLength(0);
+      expect(peer.membership.sent).toHaveLength(1);
+      expect(peer.membership.sent[0]?.headers.get('idempotency-key')).toBe(erpEffect.ref.effectId);
+      expect(peer.membershipReceipt.sent).toHaveLength(0);
+    }
+  }).pipe(asSymmyWorker),
+);
+
 const organizationIcoNative = Schema.decodeUnknownSync(ChangeOrganizationCustomerProfileIcoResultSchema)({
   assertion: {
     effectiveAt: '2026-11-07T00:00:00.000Z',
@@ -3549,10 +3941,19 @@ describe('explicit company price assignment processing branch', () => {
       });
     }).pipe(asSymmyWorker),
   );
-  it.effect('preserves the personal Counterparty policy check and stops its denied command', () =>
+  it.effect('projects the personal Counterparty owner policy refusal without impersonating its Privacy consumer', () =>
     Effect.gen(function* personalCounterpartyDenied() {
       reset();
-      peer.privacy.succeed(privacyDenied);
+      peer.counterpartyAssignment.fail(
+        AssignCounterpartyPriceGroupActionForbiddenProblemSchema,
+        AssignCounterpartyPriceGroupActionForbiddenProblemSchema.make({
+          code: 'customer_price_group_source_privacy_denied',
+          detail: 'Current personal processing is denied',
+          status: 403,
+          title: 'Forbidden',
+          type: 'about:blank',
+        }),
+      );
       const personal = Match.value(organizationAssignmentIntent).pipe(
         Match.tag('AssignCounterpartyPriceGroup', (value) => ({
           ...value,
@@ -3569,9 +3970,28 @@ describe('explicit company price assignment processing branch', () => {
       const adapter = yield* counterpartyAssignmentAdapter;
       const result = yield* adapter.execute({ ...input(), effect: selected, legalEntityId: sellingLegalEntityId });
       expect(result.status).toBe('denied');
-      expect(peer.privacy.sent).toHaveLength(1);
-      expect(peer.counterpartyAssignment.sent).toHaveLength(0);
-      expect(peer.hashes).toHaveLength(0);
+      expect(peer.privacy.sent).toHaveLength(0);
+      expect(peer.counterpartyAssignment.sent).toHaveLength(1);
+      expect(peer.counterpartyAssignment.bodies[0]).toMatchObject({
+        processingKind: 'PERSONAL_DATA',
+        profile: organizationAssignmentProfile,
+        source: { effectId, occurrenceId: 'occurrence-1', recordId: 'customer-1' },
+      });
+      expect(peer.gateway).toHaveLength(1);
+      expect(peer.gateway[0]?.audience).toBe('commerce-customer-context');
+      const workload = Option.fromNullishOr(peer.gateway[0]).pipe(
+        Option.flatMap(({ subject }) =>
+          Match.value(subject).pipe(
+            Match.tag('RegisteredWorkload', Option.some),
+            Match.orElse(() => Option.none()),
+          ),
+        ),
+      );
+      expect(Option.getOrUndefined(workload)).toMatchObject({
+        declarationKey: 'commerce.customer-context.counterparty-price-group.assign',
+      });
+      expect(peer.hashes).toHaveLength(1);
+      expect(peer.factReads).toBe(0);
     }).pipe(asSymmyWorker),
   );
   it.effect('validates malformed company commands before any credential or owner HTTP call', () =>

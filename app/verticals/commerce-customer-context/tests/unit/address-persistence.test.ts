@@ -125,6 +125,7 @@ it('publishes only immutable exact scoped-routine allowlist entries', () => {
     ['update_saved_address', 'address-book.update'],
     ['remove_saved_address', 'address-book.remove'],
     ['change_address_default', 'address-book.defaults.change'],
+    ['end_reconciliation_address_facts', 'address-book.reconciliation.facts-end'],
     ['record_address_book_reconciliation_receipt', 'address-book.reconciliation.receipt-record'],
     ['verify_address_book_reconciliation', 'address-book.reconciliation.verify'],
   ]);

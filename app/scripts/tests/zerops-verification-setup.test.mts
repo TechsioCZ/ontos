@@ -335,10 +335,10 @@ it.effect('installs the whole workspace once and bypasses pre-run verification f
     );
     for (const step of steps) {
       for (const invocation of (step.run ?? '').matchAll(/mise exec -- pnpm (?<arguments>[^\n]+)/gu)) {
-        if (invocation.groups?.arguments?.startsWith('install ') === true) {
+        if (invocation.groups?.['arguments']?.startsWith('install ') === true) {
           continue;
         }
-        expect(invocation.groups?.arguments, step.name).toMatch(/^--config\.verify-deps-before-run=false /u);
+        expect(invocation.groups?.['arguments'], step.name).toMatch(/^--config\.verify-deps-before-run=false /u);
       }
     }
   }).pipe(Effect.provide(NodeServices.layer)),

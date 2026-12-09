@@ -67,7 +67,7 @@ const typeInto = (selector: string, value: string) =>
 const toasts = () =>
   [...document.querySelectorAll('[data-scope="toast"][data-part="title"]')].map((title) => ({
     title: title.textContent,
-    type: title.closest<HTMLElement>('[data-scope="toast"][data-part="root"]')?.dataset.type,
+    type: title.closest<HTMLElement>('[data-scope="toast"][data-part="root"]')?.dataset['type'],
   }));
 
 const tenantId = '70000000-0000-4000-8000-000000000020';

@@ -93,7 +93,7 @@ const typeTitle = (value: string) =>
 
 const click = (target: HTMLElement) => acted(() => target.click());
 
-const saveState = () => document.querySelector<HTMLElement>('[data-save-state]')?.dataset.saveState;
+const saveState = () => document.querySelector<HTMLElement>('[data-save-state]')?.dataset['saveState'];
 
 beforeEach(() => {
   sent.length = 0;

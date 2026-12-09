@@ -552,7 +552,7 @@ const useRecordsPage = (context: ModulePageProps['context']) => {
             if (asked === guestSearches.current) {
               // The lookup failed for now: the stay form says so next to the guest picker, keeps the chosen guest and
               // offers no earlier hits. The leases themselves loaded, so the page's own state stays as it is.
-              dispatchEditor(occupancyEditorActions.GUEST_SEARCH_FAILED());
+              dispatchEditor(occupancyEditorActions.GUEST_SEARCH_FAILED({ reason: 'unavailable' }));
             }
           },
           onSuccess: (values) => {

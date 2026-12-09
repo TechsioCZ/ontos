@@ -14,7 +14,8 @@ import {
   outboxTopic,
 } from '@app/sales-pipeline/outbox/opportunity-stage-changed';
 import { eq } from 'drizzle-orm';
-import { Crypto, DateTime, Effect, Layer, Option, Schema } from 'effect';
+import { DateTime, Effect, Layer, Option, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
 import { makeCoreDatabase } from '../../../../packages/core-runtime/src/db/client.ts';
@@ -119,8 +120,8 @@ const down = () =>
 it.layer(nativeServices, { excludeTestServices: true })('won opportunity Outbox settlement', (suite) => {
   suite.effect('no business outcome leaves a dead delivery behind; the next boot starts', () =>
     Effect.gen(function* settlement() {
-      const crypto = yield* Crypto.Crypto;
-      const uuid = crypto.randomUUIDv4();
+      const crypto = yield* SecureRandom.SecureRandom;
+      const uuid = crypto.uuidV4();
       const tenantId = yield* uuid;
       const company = yield* uuid;
       const otherCompany = yield* uuid;

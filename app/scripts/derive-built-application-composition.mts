@@ -11,11 +11,11 @@ import { NodeRuntime, NodeServices } from '@effect/platform-node';
 import { DateTime, Effect, FileSystem, Layer, Path, Schema } from 'effect';
 import { Command, Flag } from 'effect/cli';
 
+import { ONTOS_SHELL_RUNTIME_CONTRACT_PATH } from '../packages/core-runtime/src/modules/application-composition.ts';
 import {
   ONTOS_MODULE_CONTRACT_PATH,
-  ONTOS_SHELL_RUNTIME_CONTRACT_PATH,
   OntosDeploymentAppIdSchema,
-} from '../packages/core-runtime/src/index.ts';
+} from '../packages/core-runtime/src/modules/manifest.ts';
 import {
   ACTIVE_APPLICATION_COMPOSITION_POLICY,
   ActiveApplicationCompositionPublicationError,

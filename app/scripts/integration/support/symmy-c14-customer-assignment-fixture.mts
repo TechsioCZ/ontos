@@ -1,8 +1,7 @@
 import { RetailCustomerProfileRefSchema } from '@app/commerce-customer-context/resources/retail-customer-profile';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { PartyRefSchema } from '@app/party-registry/resources/party';
-import { SourceProcessingContextSchema } from '@app/privacy/api';
-import type { SourceProcessingContext } from '@app/privacy/domain/source-processing-context';
+import type { SourceProcessingEligibilityRequest } from '@app/privacy-contracts/source-processing-eligibility';
 import { AntiResurrectionProtectionSchema } from '@app/privacy/domain/anti-resurrection';
 import { seedSourceProcessingNativeFixture } from '@app/privacy/testing/source-processing-native';
 import { makeApiKeyGatewayNativeFixture } from '@app/shell-super-app/testing/api-key-gateway-native';
@@ -120,22 +119,32 @@ export interface SymmyC14CustomerFixtureOptions<Failure = never, Requirements = 
     readonly moduleId: string;
     readonly schemaVersion: string;
   }[];
+  readonly includeErpMembership?: boolean;
   readonly includePriceGroup?: boolean;
   readonly initializeScopes: (input: SymmyC14CustomerFixtureScopeInput) => Effect.Effect<void, Failure, Requirements>;
+  readonly recordId?: string;
   readonly verifyPausedIntake?: boolean;
   readonly workloads?: readonly string[];
 }
 
+/** The Privacy subject the route admitted for a source record, and the content its standing scope covers. */
+export interface ProtectedIntakeSubject {
+  readonly contentScopeRefs: readonly string[];
+  readonly legalEntityId: string;
+  readonly subjectId: string;
+  readonly tenantId: string;
+}
+
 export const seedCustomerIntakeProtection = Effect.fn('SymmyC14CustomerFixture.seedIntakeProtection')(
-  function* seedIntakeProtection(admin: PgClient.PgClient, context: SourceProcessingContext) {
+  function* seedIntakeProtection(admin: PgClient.PgClient, protectedSubject: ProtectedIntakeSubject) {
     const protectedAt = DateTime.formatIso(yield* DateTime.now);
-    const { legalEntityId, tenantId } = context;
+    const { legalEntityId, subjectId, tenantId } = protectedSubject;
     const protectionScope = {
-      contentScopeRefs: context.contentScopeRefs,
+      contentScopeRefs: protectedSubject.contentScopeRefs,
       evidenceRefs: ['INTERNAL_C14_ERASURE_CONTROL'],
       measure: 'DELETE' as const,
-      resourceRefs: context.resourceRefs,
-      subjectRef: context.intendedScope.subjectRef.resourceId,
+      resourceRefs: [subjectId],
+      subjectRef: subjectId,
       tenantId,
     };
     const protection = yield* Schema.decodeUnknownEffect(AntiResurrectionProtectionSchema)({
@@ -179,31 +188,34 @@ const verifyPausedCustomerIntake = Effect.fn('SymmyC14CustomerFixture.verifyPaus
   Requirements,
 >(input: {
   readonly admin: PgClient.PgClient;
-  readonly contexts: readonly SourceProcessingContext[];
-  readonly deniedSource: SourceProcessingContext['request']['source'];
+  readonly deniedSource: SourceProcessingEligibilityRequest['source'];
+  readonly legalEntityId: string;
+  readonly plans: readonly { readonly request: SourceProcessingEligibilityRequest; readonly subjectId: string }[];
   readonly submit: (
     key: string,
     body: ReturnType<typeof customersBody>,
   ) => Effect.Effect<HttpClientResponse.HttpClientResponse, Failure, Requirements>;
   readonly tenantId: string;
 }) {
-  const { admin, contexts, deniedSource, submit, tenantId } = input;
+  const { admin, deniedSource, legalEntityId, plans, submit, tenantId } = input;
   if (deniedSource === null) {
     return yield* Effect.void;
   }
-  const protectedContext = contexts.find(({ request }) => request.source?.occurrenceId === deniedSource.occurrenceId);
-  if (protectedContext === undefined) {
-    return yield* unavailable('The exact blocked source fixture context is missing');
+  const protectedPlan = plans.find(({ request }) => request.source?.recordId === deniedSource.recordId);
+  if (protectedPlan === undefined) {
+    return yield* unavailable('The admitted blocked source subject is missing');
   }
-  yield* seedCustomerIntakeProtection(admin, protectedContext);
+  yield* seedCustomerIntakeProtection(admin, {
+    contentScopeRefs: ['INTERNAL_C14_CUSTOMER_RECORD'],
+    legalEntityId,
+    subjectId: protectedPlan.subjectId,
+    tenantId,
+  });
   const before = yield* customerIntakeCounts(admin, tenantId);
   yield* Effect.forEach(
-    [
-      { caseKey: 'PROTECTED', key: pausedIntakeProtectedKey, status: 403 },
-      { caseKey: 'UNKNOWN', key: 'INTERNAL_C14_PAUSED_INTAKE_UNKNOWN', status: 503 },
-    ],
+    // A customer the route never saw before is admitted under the standing authorization; only protected material stops.
+    [{ caseKey: 'PROTECTED', key: pausedIntakeProtectedKey, status: 403 }],
     Effect.fn('SymmyC14CustomerFixture.assertPausedIntakeDenial')(function* assertPausedIntakeDenial(testCase) {
-      // The unknown case names a source no Privacy context was seeded for: its occurrence derives from its own key.
       const result = yield* submit(
         testCase.key,
         customersBody({
@@ -248,6 +260,25 @@ const customerFixtureConfiguration = (options: Omit<SymmyC14CustomerFixtureOptio
   ],
 });
 
+// Mirror the operator's one-way provisioning from the disposable database to the Commerce receiver only.
+const ownerEnvironment = Effect.fn('SymmyC14CustomerFixture.ownerEnvironment')(function* ownerEnvironment(
+  admin: PgClient.PgClient,
+  appId: string,
+  environment: Readonly<Record<string, string>>,
+  erp = false,
+) {
+  if (appId !== commerceApp || erp !== true) {
+    return environment;
+  }
+  const [row] = yield* admin<{
+    key: string;
+  }>`select trust.scope_mac('commerce.customer-context.erp-membership-decision.v1') as key`;
+  if (row === undefined) {
+    return yield* unavailable('The isolated Commerce decision key is missing');
+  }
+  return { ...environment, ONTOS_COMMERCE_ERP_MEMBERSHIP_DECISION_KEY: row.key };
+});
+
 export const makeSymmyC14CustomerFixture = <Failure, Requirements>(
   options: SymmyC14CustomerFixtureOptions<Failure, Requirements>,
 ) =>
@@ -284,11 +315,14 @@ export const makeSymmyC14CustomerFixture = <Failure, Requirements>(
     const integration = yield* seedPrincipal(admin, tenantId, 'integration', shell.providerUserId);
     const systemId = yield* uuid;
     const governancePrincipalId = yield* uuid;
-    yield* admin`insert into core.principals(principal_id,tenant_id,kind,status,display_name)
-          values(${systemId},${tenantId},'system','active','INTERNAL_C14 enrolled customer worker'),
-          (${governancePrincipalId},${tenantId},'human','active','INTERNAL_C14 explicit fixture governance')`;
+    yield* admin`insert into core.principals(principal_id,tenant_id,kind,status,display_name,system_workload_key)
+          values(${systemId},${tenantId},'system','active','INTERNAL_C14 enrolled customer worker',${customerWorkerKey}),
+          (${governancePrincipalId},${tenantId},'human','active','INTERNAL_C14 explicit fixture governance',null)`;
     for (const module of snapshot.composition.modules) {
       yield* admin`insert into core.tenant_module_states(tenant_id,module_key,state) values(${tenantId},${module.moduleId},'active')`;
+    }
+    if (options.includeErpMembership === true) {
+      yield* admin`insert into core.tenant_module_states(tenant_id,module_key,state) values(${tenantId},'core.identity','active') on conflict do nothing`;
     }
     yield* options.initializeScopes({ admin, legalEntityId, principalId: governancePrincipalId, runtime, tenantId });
     for (const principalId of [integration.principalId, systemId]) {
@@ -313,9 +347,9 @@ export const makeSymmyC14CustomerFixture = <Failure, Requirements>(
     const sourceRouteId = yield* uuid;
     const routeId = yield* uuid;
     const customerJobKey = 'INTERNAL_C14_CUSTOMER_JOB';
-    // The owner derives the occurrence of a request from its Idempotency-Key, so Privacy is seeded for that one.
+    // Governance describes the route; the actual Privacy admission Action must admit this first customer.
     const occurrenceId = customerOccurrenceId(customerJobKey, 'customer-0');
-    const recordId = 'INTERNAL_C14_NAMED_PERSON';
+    const recordId = options.recordId ?? 'INTERNAL_C14_NAMED_PERSON';
     const observedAt = yield* DateTime.now;
     const customerPlan = symmyC14CustomerPlanData({
       legalEntityId,
@@ -396,39 +430,8 @@ export const makeSymmyC14CustomerFixture = <Failure, Requirements>(
             recordId: 'INTERNAL_C14_BLOCKED_INTAKE_SOURCE',
           }
         : null;
-    if (deniedSource !== null) {
-      intakeContexts.push(customerIntakeContext(integration.principalId, deniedSource, null));
-    }
-    const privacy = yield* seedSourceProcessingNativeFixture({
+    const privacyGovernance = {
       connections: isolated.connections,
-      contexts: [
-        ...intakeContexts,
-        {
-          authMethod: 'api_key',
-          principalId: integration.principalId,
-          request: { consumerModuleId: partyModuleId, operation: 'EVIDENCE_READ', source: flatSource, target: null },
-        },
-        ...(['CREATE', 'EVIDENCE_READ'] as const).map(
-          (operation) =>
-            ({
-              authMethod: 'system',
-              principalId: systemId,
-              request: { consumerModuleId: partyModuleId, operation, source: flatSource, target: null },
-            }) satisfies Parameters<typeof seedSourceProcessingNativeFixture>[0]['contexts'][number],
-        ),
-        {
-          authMethod: 'system',
-          principalId: systemId,
-          request: {
-            consumerModuleId: commerceModuleId,
-            operation: 'PROFILE_CREATE',
-            partySourceReference: { occurrenceId, recordId, source: sourceIdentity },
-            source: flatSource,
-            target: null,
-          },
-          targetAdmission: 'CURRENT_SOURCE_PERSON',
-        },
-      ],
       contractEvidenceRef: 'INTERNAL_C14_EXPLICIT_CONTRACT_FIXTURE',
       controllerRef: 'internal:customer-conformance',
       dataCategoryRefs: ['INTERNAL_C14_CUSTOMER_RECORD'],
@@ -437,7 +440,51 @@ export const makeSymmyC14CustomerFixture = <Failure, Requirements>(
       meaning:
         'Explicit internal fixture authorizes named source Party creation, evidence read, and Retail profile creation separately',
       tenantId,
+    };
+    const customerPrivacyContexts: Parameters<typeof seedSourceProcessingNativeFixture>[0]['contexts'] = [
+      ...intakeContexts,
+      {
+        authMethod: 'api_key',
+        principalId: integration.principalId,
+        request: { consumerModuleId: partyModuleId, operation: 'EVIDENCE_READ', source: flatSource, target: null },
+      },
+      ...(['CREATE', 'EVIDENCE_READ'] as const).map(
+        (operation) =>
+          ({
+            authMethod: 'system',
+            principalId: systemId,
+            request: { consumerModuleId: partyModuleId, operation, source: flatSource, target: null },
+          }) satisfies Parameters<typeof seedSourceProcessingNativeFixture>[0]['contexts'][number],
+      ),
+      {
+        authMethod: 'system',
+        principalId: systemId,
+        request: {
+          consumerModuleId: commerceModuleId,
+          operation: 'PROFILE_CREATE',
+          partySourceReference: { occurrenceId, recordId, source: sourceIdentity },
+          source: flatSource,
+          target: null,
+        },
+        targetAdmission: 'CURRENT_SOURCE_PERSON',
+      },
+    ];
+    const standingPrivacy = yield* seedSourceProcessingNativeFixture({
+      ...privacyGovernance,
+      contexts: customerPrivacyContexts,
     });
+    expect(standingPrivacy.plans).toEqual([]);
+    expect(standingPrivacy.subjectRefs).toEqual([]);
+    // Only the erasure-denial control needs a pre-existing subject. Renewing this same route retains its prior
+    // principals, grants and record kinds; no positive customer subject or admission is inserted by the fixture.
+    const privacy =
+      deniedSource === null
+        ? standingPrivacy
+        : yield* seedSourceProcessingNativeFixture({
+            ...privacyGovernance,
+            admitSources: true,
+            contexts: [customerIntakeContext(integration.principalId, deniedSource, null)],
+          });
     yield* admin`insert into commerce_customer_context.customer_profile_source_routes(tenant_id,legal_entity_id,route_id,route_revision,principal_id,issuer,namespace,record_type,mapping_revision,active)
           values(${tenantId},${legalEntityId},${sourceRouteId},${internalCustomerSource.routeRevision},${systemId},${sourceIdentity.issuer},${sourceIdentity.namespace},${sourceIdentity.recordType},${internalCustomerSource.mappingVersion},true)`;
     const encodedPlan = yield* Schema.encodeEffect(SymmyInternalExecutionPlanSchema)(yield* planFor(observedAt));
@@ -488,9 +535,6 @@ export const makeSymmyC14CustomerFixture = <Failure, Requirements>(
         { ...sourceIdentity, authMethod: 'system', principalId: systemId, tenantId },
         { ...sourceIdentity, authMethod: 'api_key', principalId: integration.principalId, tenantId },
       ]),
-      ONTOS_PRIVACY_SOURCE_PROCESSING_CONTEXTS: yield* Schema.encodeEffect(
-        Schema.fromJsonString(Schema.Array(SourceProcessingContextSchema)),
-      )(privacy.contexts),
       ONTOS_SHELL_GATEWAY_BASE_URL: `${shell.baseUrl}/shell-super-app-api`,
       PARTY_REGISTRY_DATABASE_URL: partyUrl.href,
       PARTY_REGISTRY_WORKER_DATABASE_URL: partyWorkerUrl.href,
@@ -529,7 +573,7 @@ export const makeSymmyC14CustomerFixture = <Failure, Requirements>(
       const receiver = yield* startProductOwner({
         artifacts,
         contract,
-        environment,
+        environment: yield* ownerEnvironment(admin, appId, environment, options.includeErpMembership),
         moduleKey,
         port,
         prefix: prefixes[appId],
@@ -580,8 +624,9 @@ export const makeSymmyC14CustomerFixture = <Failure, Requirements>(
     expect(yield* submit).toEqual(accepted);
     yield* verifyPausedCustomerIntake({
       admin,
-      contexts: privacy.contexts,
       deniedSource,
+      legalEntityId,
+      plans: privacy.plans,
       submit: submitResponse,
       tenantId,
     });
@@ -721,6 +766,7 @@ export const makeSymmyC14CustomerFixture = <Failure, Requirements>(
       admin,
       completed,
       contracts,
+      customerPrivacyContexts,
       environment,
       flatSource,
       governancePrincipalId,

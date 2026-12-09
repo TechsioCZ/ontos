@@ -39,12 +39,15 @@ export interface OwnerRuntimeConfiguration {
 export const SHELL_GATEWAY_BASE_URL_VARIABLE = 'ONTOS_SHELL_GATEWAY_BASE_URL';
 
 const ASSORTMENT_UNIT = 'assortment';
+const AVAILABILITY_UNIT = 'availability';
 const CART_UNIT = 'commerce-cart';
 const CUSTOMER_CONTEXT_UNIT = 'commerce-customer-context';
 const ORDER_UNIT = 'commerce-order';
 const PAYMENT_UNIT = 'payment';
 const PRIVACY_UNIT = 'privacy';
 const COMMUNICATIONS_UNIT = 'communications';
+const STOREFRONT_API_UNIT = 'commerce-storefront-api';
+const CONTENT_UNIT = 'content';
 const SYMMY_INTEGRATION_UNIT = 'symmy-integration';
 
 /** An owner API the Cloudflare Worker calls by URL on the owner's custom domain. */
@@ -59,8 +62,25 @@ const customerContextApi = byUrl(CUSTOMER_CONTEXT_UNIT, 'ONTOS_COMMERCE_CUSTOMER
 
 export const OWNER_RUNTIME_CONFIGURATIONS: readonly OwnerRuntimeConfiguration[] = [
   {
-    apiDependencies: [zeropsOnly(PRIVACY_UNIT, 'ONTOS_PRIVACY_API_BASE_URL'), shellGateway],
-    credentialVariables: [],
+    // Communications asks Privacy for Current Processing Eligibility, from its intake Action and from its pre-handoff
+    // Outbox Worker; Privacy is reached inside Zerops only. The handoff relay of the Outbox Worker (#1618) calls the
+    // module's own relay Action, also inside Zerops only.
+    apiDependencies: [
+      zeropsOnly(COMMUNICATIONS_UNIT, 'ONTOS_COMMUNICATIONS_API_BASE_URL'),
+      zeropsOnly(PRIVACY_UNIT, 'ONTOS_PRIVACY_API_BASE_URL'),
+      shellGateway,
+    ],
+    // ONTOS_COMMUNICATIONS_HANDOFF_CREDENTIALS is the relay's `[{ tenantId, apiKey }]` JSON array;
+    // ONTOS_COMMUNICATIONS_PROVIDER_SENDERS and ONTOS_COMMUNICATIONS_CONTENT_DIGEST_KEY configure the Messaging
+    // Adapter (#1619). Without them nothing is relayed or submitted. ONTOS_COMMUNICATIONS_PROVIDER_WEBHOOKS lists the
+    // provider callback routes (#1651): while nobody created it, its reference counts as unset; once it exists, every
+    // sender needs its entry there before anything is sent.
+    credentialVariables: [
+      'ONTOS_COMMUNICATIONS_CONTENT_DIGEST_KEY',
+      'ONTOS_COMMUNICATIONS_HANDOFF_CREDENTIALS',
+      'ONTOS_COMMUNICATIONS_PROVIDER_SENDERS',
+      'ONTOS_COMMUNICATIONS_PROVIDER_WEBHOOKS',
+    ],
     operatorValues: [],
     unitId: COMMUNICATIONS_UNIT,
   },
@@ -71,10 +91,37 @@ export const OWNER_RUNTIME_CONFIGURATIONS: readonly OwnerRuntimeConfiguration[] 
     unitId: ASSORTMENT_UNIT,
   },
   {
+    // Availability relays the verified requester to Inventory's published reads. The setting names the one
+    // Inventory Customer Configuration of each Tenant; a Tenant without it gets no stock conclusion.
+    apiDependencies: [shellGateway],
+    credentialVariables: [],
+    operatorValues: [reference('ONTOS_AVAILABILITY_CUSTOMER_CONFIGURATIONS')],
+    unitId: AVAILABILITY_UNIT,
+  },
+  {
     apiDependencies: [byUrl('catalog', 'ONTOS_CATALOG_API_BASE_URL'), customerContextApi, shellGateway],
     credentialVariables: [],
     operatorValues: [],
     unitId: CART_UNIT,
+  },
+  {
+    // The Storefront API edge delegates every owner read through the Shell as the storefront workload. Its route
+    // limits are required configuration without an unlimited default. It asks the Commerce Portal realm, at this
+    // pinned base, which customer session a presented cookie proves. The cursor key seals the anonymous Product
+    // list's cursor (32 random bytes in base64); without it that list answers unavailable.
+    apiDependencies: [customerContextApi, shellGateway],
+    credentialVariables: ['ONTOS_STOREFRONT_CURSOR_KEY'],
+    operatorValues: [reference('ONTOS_STOREFRONT_ROUTE_LIMITS')],
+    unitId: STOREFRONT_API_UNIT,
+  },
+  {
+    // Content's media read relays its requester to Core Media's current-asset read, which the Shell serves, and its
+    // Storefront contexts and targets to Storefront Registry's current-application read, at the address the Shell's
+    // delegation names. Both need only the Shell base.
+    apiDependencies: [shellGateway],
+    credentialVariables: [],
+    operatorValues: [],
+    unitId: CONTENT_UNIT,
   },
   {
     apiDependencies: [
@@ -91,12 +138,34 @@ export const OWNER_RUNTIME_CONFIGURATIONS: readonly OwnerRuntimeConfiguration[] 
       zeropsOnly(PRIVACY_UNIT, 'ONTOS_PRIVACY_API_BASE_URL'),
       shellGateway,
     ],
+    // COMMERCE_PORTAL_AUTH_COMMUNICATION_RELAY_API_KEY is the one managed API key of the Portal Auth realm's trusted Tenant
+    // for the relay workload (one key per Tenant). It is optional: without it the relay is not enabled and nothing else
+    // changes; once it is set, the relay requires the Shell, own-API, Communications and Privacy bases too.
+    // COMMERCE_PORTAL_AUTH_EMAIL_ROUTE is not a secret: the operator declares DIRECT or COMMUNICATIONS for the API and the
+    // worker alike (#1681). A deployment that names the relay key must declare it, or its Portal Auth e-mail is blocked.
+    // COMMERCE_INVITATION_PROOF_SEAL_KEY is the seal key of invitation proofs (#1661). Only the API uses it. Leave it unset
+    // until OD-6 is closed and the relay credential is bound; see docs/architecture/DEPLOYMENT.md.
+    // ONTOS_PURCHASING_CONTEXT_KEY (32 random bytes in base64) authenticates display purchasing context references
+    // (ADR-0036); without it none is issued or verified.
+    // ONTOS_COMMERCE_INVITATION_RELAY_CREDENTIALS is the `[{ tenantId, apiKey }]` JSON array of the invitation delivery
+    // message's consumer (#1405). Without it each invitation reference ends dead after Core's retry budget.
+    // ONTOS_COMMERCE_INVITATION_COMPANY_NAMES and ONTOS_COMMERCE_INVITATION_CLAIM_LINK_TEMPLATES are the per-company
+    // display name and claim-link template of the invitation message; they are not secrets, there is no default, and
+    // while one is unset (or a `${...}` nothing resolved) no invitation message is released. Only the API reads them.
     credentialVariables: [
       // Per-Tenant Core identity and gateway keys: { "<tenant id>": { coreIdentityApiKey, gatewayApiKey } }.
       'COMMERCE_TENANT_CREDENTIALS',
+      'COMMERCE_INVITATION_PROOF_SEAL_KEY',
       'COMMERCE_PORTAL_AUTH_COMMUNICATION_RELAY_API_KEY',
+      'COMMERCE_PORTAL_AUTH_EMAIL_ROUTE',
+      'ONTOS_PURCHASING_CONTEXT_KEY',
+      'ONTOS_COMMERCE_INVITATION_CLAIM_LINK_TEMPLATES',
+      'ONTOS_COMMERCE_INVITATION_COMPANY_NAMES',
+      'ONTOS_COMMERCE_INVITATION_RELAY_CREDENTIALS',
     ],
-    operatorValues: [],
+    // Which workload may ask the Portal Auth realm about a customer session, per Tenant. Without it the
+    // verification route grants nobody.
+    operatorValues: [reference('COMMERCE_PORTAL_VERIFICATION_WORKLOAD_GRANTS')],
     unitId: CUSTOMER_CONTEXT_UNIT,
   },
   {

@@ -1,3 +1,4 @@
+import { Struct } from "effect";
 import { describe, it, expect } from "vitest";
 import { imagePlaceholder } from "@/ontos/media-path";
 import {
@@ -401,8 +402,7 @@ describe("OntOS source-of-truth boundary", () => {
     expect(product).toMatchObject({ minimumQuantity: 1, priceMinor: 1210, stockCount: 0 });
   });
   it("prices and stocks a listing card of a variant group from the owner's variant summary", () => {
-    const { variantRecords: _records, ...listingCard } = live();
-    void _records;
+    const listingCard = Struct.omit(live(), ["variantRecords"]);
     const [product] = project({
       products: [
         {

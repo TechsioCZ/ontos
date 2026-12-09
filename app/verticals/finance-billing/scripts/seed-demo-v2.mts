@@ -9,7 +9,8 @@
 import { CZ_VAT_STANDARD } from '@app/shared-contracts/cz-vat-classifications';
 import { alignRentalTemplates } from './align-rental-templates.ts';
 import { PgClient } from '@effect/sql-pg';
-import { Config, Console, Crypto, DateTime, Effect, FileSystem, Layer, Path, Schema } from 'effect';
+import { Config, Console, DateTime, Effect, FileSystem, Layer, Path, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { Command, Flag } from 'effect/cli';
 import { Reactivity } from 'effect/reactivity';
 import { NodeCrypto, NodeRuntime, NodeServices } from '@effect/platform-node';
@@ -56,7 +57,7 @@ const seed = Effect.fn('Finance.seedDemoV2')(function* seedDemoV2(LEGAL_ENTITY: 
   const sql = yield* PgClient.PgClient;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const crypto = yield* Crypto.Crypto;
+  const crypto = yield* SecureRandom.SecureRandom;
   const rows = yield* sql<{ readonly revision: number; readonly state: unknown }>`
     select revision, state from finance_billing.finance_states
     where tenant_id = ${TENANT} and legal_entity_id = ${LEGAL_ENTITY}`;
@@ -107,10 +108,10 @@ const seed = Effect.fn('Finance.seedDemoV2')(function* seedDemoV2(LEGAL_ENTITY: 
       { legalEntityId: LEGAL_ENTITY, tenantId: TENANT },
       validators,
       {
-        attemptId: yield* crypto.randomUUIDv4(),
+        attemptId: yield* crypto.uuidV4(),
         now,
         principalId: '72000000-0000-4000-8000-000000000023',
-        resourceId: yield* crypto.randomUUIDv4(),
+        resourceId: yield* crypto.uuidV4(),
       },
     );
     ({ state } = result);
@@ -474,6 +475,6 @@ const command = Command.make(
   ({ force, legalEntity }) => seed(legalEntity, force),
 );
 const runtimeLive = Layer.effectDiscard(Command.run(command, { version: '1.0.0' })).pipe(
-  Layer.provide(Layer.mergeAll(AdminSql, NodeServices.layer, NodeCrypto.layer)),
+  Layer.provide(Layer.mergeAll(AdminSql, NodeServices.layer, NodeCrypto.layerSecureRandom)),
 );
 NodeRuntime.runMain(Effect.scoped(Layer.build(runtimeLive)));

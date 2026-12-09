@@ -1,5 +1,5 @@
 import { getI18nInstance as createModernI18n } from '@modern-js/plugin-i18n/i18n';
-import type { I18nInstance } from '@modern-js/plugin-i18n/runtime';
+import type { I18nRuntimeInstance } from '@modern-js/plugin-i18n/runtime';
 import { ModernI18nProvider } from '@modern-js/plugin-i18n/runtime/consumer';
 import { cleanup, render as renderView, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -31,7 +31,7 @@ import {
   RoleChips,
 } from '../../src/routes/people/people-table.tsx';
 
-let i18nInstance: I18nInstance;
+let i18nInstance: I18nRuntimeInstance;
 beforeAll(async () => {
   i18nInstance = await createModernI18n();
   await i18nInstance.init({

@@ -5,11 +5,11 @@ import type { OutboxWorkerHandlerContext, ScopedRoutineInvoker } from '@app/core
 import { trustResolvedSystemPrincipalContext } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
 import { DateTime, Deferred, Effect, Fiber, Layer, Option, Result, Schema } from 'effect';
-import { FetchHttpClient } from 'effect/http';
 import { TestClock } from 'effect/testing';
+import { FetchHttpClient } from 'effect/http';
 import { SymmyJobNotification, SymmyJobNotificationError } from '../../src/services/symmy-job-notification.service.ts';
 import { SymmyJobNotificationStore } from '../../src/services/symmy-job-notification-store.ts';
-import { describe, expect, it } from 'effect-rstest';
+import { assert, describe, expect, it } from 'effect-rstest';
 
 import { SymmyExecutionEffectStateSchema, SymmyExecutionJobSchema } from '../../shared/domain/symmy-job-execution.ts';
 import type {
@@ -21,10 +21,11 @@ import type {
 } from '../../shared/domain/symmy-job-execution.ts';
 import type { symmyJobExecutionStore } from '../../src/persistence/symmy-job-execution-store.ts';
 import {
-  projectSymmyExecutionJob,
   SymmyJobExecutionStoreError,
+  projectSymmyExecutionJob,
 } from '../../src/persistence/symmy-job-execution-store.ts';
 import {
+  collectSymmyWorkerDefectFrames,
   makeSymmyJobWorker,
   SymmyJobWorkerError,
   SymmyEffectAdapters,
@@ -236,12 +237,15 @@ const claimMode = (state: string): SymmyEffectClaim['mode'] => {
 const harness = () => {
   let job = initialJob;
   let jobPresent = true;
+  let outageAfterExecutions = Number.POSITIVE_INFINITY;
   let originalEligible = true;
   let systemEligible = true;
   let routeEligible = true;
+  let orderReady = true;
+  /** What the claim makes of one effect of a lineage: kept waiting for an earlier order, or refused for good. */
+  const lineage = new Map<string, 'waiting' | 'refused'>();
   let notified = 0;
   let notificationFails = false;
-  let outageAfterExecutions: number | undefined;
   const claimed: string[] = [];
   const executed: SymmyPinnedEffect[] = [];
   const recovered: SymmyPinnedEffect[] = [];
@@ -272,6 +276,31 @@ const harness = () => {
         if (entry === undefined) {
           return { effect: Option.none(), mode: 'blocked', version: 0 };
         }
+        if (!orderReady || lineage.get(claimedId) === 'waiting') {
+          return { effect: Option.none(), mode: 'waiting', version: entry.version };
+        }
+        if (lineage.get(claimedId) === 'refused' && entry.state === 'planned') {
+          // The claim settles a membership whose bounded wait ended, as the routine does, and hands out no work.
+          const version = entry.version + 1;
+          job = {
+            ...job,
+            effects: job.effects.map((saved) =>
+              saved === entry
+                ? {
+                    ...saved,
+                    outcome: Option.some({
+                      effectId: entry.effect.ref.effectId,
+                      owner: entry.effect.ref.operation.moduleId,
+                      status: 'unresolved' as const,
+                    }),
+                    state: 'settled' as const,
+                    version,
+                  }
+                : saved,
+            ),
+          };
+          return { effect: Option.some(entry.effect), mode: 'settled', version };
+        }
         const mode = claimMode(entry.state);
         const version = entry.version + 1;
         job = {
@@ -284,7 +313,7 @@ const harness = () => {
       }),
     load: () =>
       Effect.suspend(() =>
-        outageAfterExecutions !== undefined && executed.length >= outageAfterExecutions
+        executed.length >= outageAfterExecutions
           ? Effect.fail(new SymmyJobExecutionStoreError({ code: 'unavailable' }))
           : Effect.succeed(jobPresent ? Option.some(job) : Option.none()),
       ),
@@ -501,16 +530,23 @@ const harness = () => {
     jobPresent: (value: boolean) => {
       jobPresent = value;
     },
+    lineage: (claimedId: string, state: 'waiting' | 'refused') => {
+      lineage.set(claimedId, state);
+    },
     makeWorker,
     notificationFails: (value: boolean) => {
       notificationFails = value;
     },
     notified: () => notified,
+    orderReady: (value: boolean) => {
+      orderReady = value;
+    },
+    /** Every job load fails as unavailable once this many owner calls have run. */
     originalEligible: (value: boolean) => {
       originalEligible = value;
     },
-    outageAfterExecutions: (count: number) => {
-      outageAfterExecutions = count;
+    outageAfterExecutions: (value: number) => {
+      outageAfterExecutions = value;
     },
     recover: (value: typeof recover) => {
       recover = value;
@@ -527,6 +563,36 @@ const harness = () => {
     },
   };
 };
+
+describe('Symmy defect diagnostics', () => {
+  it('retains only the first supported source frame per line without including the fault message', () => {
+    expect(
+      collectSymmyWorkerDefectFrames(
+        [
+          'Error: private message /not-a-frame.ts:1:2',
+          '    at run (file:///srv/app/worker.mjs:12:34)',
+          '    at /srv/app/worker.cjs:56:78',
+          '    at embedded/path/source.ts:9:10 next /ignored/file.js:11:12',
+          '    at file://a.js:1:2',
+          '    at /.js:1:2',
+          '    at /unsupported/file.jsx:1:2',
+          '    at /missing/coordinates.ts',
+        ].join('\n'),
+      ),
+    ).toEqual(['file:///srv/app/worker.mjs:12:34', '/srv/app/worker.cjs:56:78', '/path/source.ts:9:10', '//a.js:1:2']);
+  });
+
+  it('keeps the existing twelve-line diagnostic boundary and rejects path-only runs', () => {
+    expect(
+      collectSymmyWorkerDefectFrames(
+        ['Error: private message', ...Array.from({ length: 13 }, (_, line) => `at /srv/worker.ts:${line}:1`)].join(
+          '\n',
+        ),
+      ),
+    ).toHaveLength(12);
+    expect(collectSymmyWorkerDefectFrames(`Error\n${'/segment'.repeat(10_000)}`)).toEqual([]);
+  });
+});
 
 describe('Symmy durable execution and original-effect recovery', () => {
   it.effect('finishes a terminal denied remainder without dispatching owners or repeating accepted siblings', () =>
@@ -844,6 +910,97 @@ describe('Symmy durable execution and original-effect recovery', () => {
     }),
   );
 
+  it.effect(
+    'defers an effect behind an unsettled earlier membership order without claiming it, calling an owner or spending an attempt',
+    () =>
+      Effect.gen(function* laterOrderWaits() {
+        const fixture = harness();
+        fixture.orderReady(false);
+        const now = DateTime.toEpochMillis(DateTime.makeUnsafe('2026-11-20T10:00:00.000Z'));
+        yield* TestClock.setTime(now);
+        const failure = yield* Effect.flip((yield* fixture.makeWorker()).execute({ jobId }, context));
+        // A deferral, not a failure: the delivery wakes after an earlier attempt's lease and keeps its retry budget.
+        expect(Schema.is(OutboxWorkerDeferred)(failure)).toBe(true);
+        expect(failure).toMatchObject({ wakeAtMs: now + 30_000 });
+        expect(fixture.executed).toHaveLength(0);
+        expect(fixture.recovered).toHaveLength(0);
+        expect(fixture.job()).toEqual(initialJob);
+        fixture.orderReady(true);
+        yield* (yield* fixture.makeWorker()).execute({ jobId }, context);
+        expect(fixture.executed.map(({ ref }) => ref.effectId)).toEqual([effectId]);
+        expect(fixture.job().effects.map(({ state }) => state)).toEqual(['settled', 'settled']);
+      }),
+  );
+
+  it.effect(
+    'keeps a waiting membership awake when a sibling fails, and counts the failure again once the wait has ended',
+    () =>
+      Effect.gen(function* siblingFailsBesideWaitingOrder() {
+        const fixture = harness();
+        fixture.replaceJob({
+          ...initialJob,
+          effects: initialJob.effects.map((saved) => ({ ...saved, outcome: Option.none(), state: 'planned' as const })),
+        });
+        // The sibling's owner call is lost on every attempt; the other effect waits for an earlier order of its lineage.
+        fixture.execute((effect, pin) =>
+          effect.ref.effectId === siblingId ? loseAcknowledgement(effect, pin) : defaultExecute(effect),
+        );
+        fixture.recover(() => Effect.fail(unavailable()));
+        fixture.lineage(effectId, 'waiting');
+        const now = DateTime.toEpochMillis(DateTime.makeUnsafe('2026-11-20T10:00:00.000Z'));
+        yield* TestClock.setTime(now);
+        const deferred = yield* Effect.flip((yield* fixture.makeWorker()).execute({ jobId }, context));
+        // Were this the delivery's last attempt, the sibling's failure would have ended it and the waiting membership
+        // would never wake. The deferral spends no attempt, and the sibling's possibly committed call is kept.
+        expect(Schema.is(OutboxWorkerDeferred)(deferred)).toBe(true);
+        expect(deferred).toMatchObject({ wakeAtMs: now + 30_000 });
+        expect(fixture.executed.map(({ ref }) => ref.effectId)).toEqual([siblingId]);
+        expect(fixture.job().effects.map(({ state }) => state)).toEqual(['indeterminate', 'planned']);
+        // The claim ends the bounded wait by refusing the membership for good: nothing waits, so the failure counts.
+        fixture.lineage(effectId, 'refused');
+        const failed = yield* Effect.flip((yield* fixture.makeWorker()).execute({ jobId }, context));
+        expect(Schema.is(OutboxWorkerDeferred)(failed)).toBe(false);
+        expect(failed).toMatchObject({ code: 'symmy_job_worker_unavailable' });
+        expect(fixture.executed.map(({ ref }) => ref.effectId)).toEqual([siblingId]);
+        expect(
+          fixture.job().effects.map(({ outcome, state }) => [state, Option.getOrUndefined(outcome)?.status]),
+        ).toEqual([
+          ['indeterminate', undefined],
+          ['settled', 'unresolved'],
+        ]);
+      }),
+  );
+
+  it.effect('keeps a waiting membership deferred when the job refresh after its wave fails', () =>
+    Effect.gen(function* refreshFailsBesideWaitingOrder() {
+      const fixture = harness();
+      fixture.replaceJob({
+        ...initialJob,
+        effects: initialJob.effects.map((saved) => ({ ...saved, outcome: Option.none(), state: 'planned' as const })),
+      });
+      fixture.lineage(effectId, 'waiting');
+      // The sibling's owner call runs and settles; the only load after it is the refresh that ends the wave.
+      fixture.outageAfterExecutions(1);
+      const now = DateTime.toEpochMillis(DateTime.makeUnsafe('2026-11-20T10:00:00.000Z'));
+      yield* TestClock.setTime(now);
+      const deferred = yield* Effect.flip((yield* fixture.makeWorker()).execute({ jobId }, context));
+      expect(fixture.executed.map(({ ref }) => ref.effectId)).toEqual([siblingId]);
+      expect(Schema.is(OutboxWorkerDeferred)(deferred)).toBe(true);
+      expect(deferred).toMatchObject({ wakeAtMs: now + 30_000 });
+      // Without a waiting membership the same refresh failure, after both owner calls ran, fails the delivery.
+      const plain = harness();
+      plain.replaceJob({
+        ...initialJob,
+        effects: initialJob.effects.map((saved) => ({ ...saved, outcome: Option.none(), state: 'planned' as const })),
+      });
+      plain.outageAfterExecutions(2);
+      const failed = yield* Effect.flip((yield* plain.makeWorker()).execute({ jobId }, context));
+      expect(plain.executed).toHaveLength(2);
+      expect(Schema.is(OutboxWorkerDeferred)(failed)).toBe(false);
+      expect(failed).toMatchObject({ code: 'symmy_job_worker_unavailable' });
+    }),
+  );
+
   it.effect('shows fresh revoked authority as blocked and reactivates only the same effect', () =>
     Effect.gen(function* blockedOriginal() {
       const fixture = harness();
@@ -933,7 +1090,9 @@ describe('Symmy durable execution and original-effect recovery', () => {
       yield* Effect.flip(worker.execute({ jobId }, context));
       const projected = yield* projectSymmyExecutionJob(fixture.job());
       expect(projected.phase).toBe('running');
-      expect(projected.items[0].effects).toEqual([
+      const [projectedItem] = projected.items;
+      assert.isDefined(projectedItem);
+      expect(projectedItem.effects).toEqual([
         { effectId: siblingId, owner: 'integration.symmy', status: 'accepted_change' },
         { effectId, owner: 'integration.symmy', status: 'unavailable' },
       ]);
@@ -954,7 +1113,9 @@ describe('Symmy durable execution and original-effect recovery', () => {
       yield* Effect.flip(worker.execute({ jobId }, context));
       const uncertain = yield* projectSymmyExecutionJob(fixture.job());
       expect(uncertain.phase).toBe('indeterminate');
-      expect(uncertain.items[0].effects[1]?.status).toBe('indeterminate');
+      const [uncertainItem] = uncertain.items;
+      assert.isDefined(uncertainItem);
+      expect(uncertainItem.effects[1]?.status).toBe('indeterminate');
     }),
   );
 
@@ -1033,10 +1194,12 @@ describe('Symmy durable execution and original-effect recovery', () => {
   it.effect('rejects a receipt for another effect without settling the original', () =>
     Effect.gen(function* wrongReceipt() {
       const fixture = harness();
+      const [wrong] = initialJob.plan.items[0].effects;
+      assert.isDefined(wrong);
       fixture.execute((_effect, pin) =>
         pinOriginalRequest(pin).pipe(
           Effect.as({
-            effectId: initialJob.plan.items[0].effects[0].ref.effectId,
+            effectId: wrong.ref.effectId,
             owner: 'integration.symmy',
             status: 'accepted_change',
           } as const),

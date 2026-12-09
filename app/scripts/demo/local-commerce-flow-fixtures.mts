@@ -132,7 +132,7 @@ const findTemplateDraft = (
     const { language, messageType } = payload;
     let cursor: typeof TemplateRevisionListRequestSchema.Type.cursor;
     do {
-      const page = yield* client.call(
+      const page: typeof TemplateRevisionListResponseSchema.Type = yield* client.call(
         'communications',
         '/reads/template-revision-list',
         TemplateRevisionListRequestSchema,

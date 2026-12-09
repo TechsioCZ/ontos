@@ -15,6 +15,11 @@ import {
 import { parseEnv } from "node:util";
 
 const apiKey = Config.Redacted("ONTOS_AKROS_STOREFRONT_API_KEY").pipe(Config.option);
+/**
+ * @param {Uint8Array} bytes One browser output file.
+ * @param {Buffer} needle The API key bytes.
+ */
+const containsKey = (bytes, needle) => Buffer.from(bytes).includes(needle);
 /** @param {string} message Safe failure text for stderr. */
 const failCheck = (message) => Effect.fail(new Error(`[akros] ${message}`));
 
@@ -50,7 +55,7 @@ const main = Effect.gen(function* checkBrowserBundle() {
         } else {
           files += 1;
           const bytes = yield* fs.readFile(file);
-          if (Buffer.from(bytes).includes(needle)) {
+          if (containsKey(bytes, needle)) {
             return yield* failCheck(
               `API key found in browser output: ${path.relative(root, file)}`,
             );

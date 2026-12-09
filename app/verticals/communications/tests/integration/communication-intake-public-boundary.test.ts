@@ -597,16 +597,19 @@ describe('Communication Request intake over the public Action boundary (#1401, A
     // installed consumer` proves the first-match rule itself.
     const subscriptions = outboxWorkers.map(({ descriptor }) => [descriptor.producerModuleKey, descriptor.topic]);
     expect(subscriptions).toEqual([
-      ['communications.core', 'communications.core.message-intent-prepared.v1'],
+      ['communications.core', 'communications.core.message-handoff-requested.v1'],
       ['privacy.core', 'privacy.measure.dispatched'],
       ['communications.core', 'communications.core.provider-observation-recorded.v1'],
       ['communications.core', 'communications.core.owner-execution-evidence-recorded.v1'],
+      // the handoff relay (#1618) consumes only the intake's own self-outbox message, never a source event
+      ['communications.core', 'communications.core.message-intent-prepared.v1'],
     ]);
     expect(outboxWorkers.map(({ descriptor }) => descriptor.workerKey)).toEqual([
       'communications.core.prepare-message-handoff',
       'communications.core.receive-privacy-measure',
       'communications.core.reconcile-provider-evidence',
       'communications.core.report-privacy-owner-outcome',
+      'communications.core.request-message-handoff',
     ]);
   });
 });

@@ -371,7 +371,7 @@ export const organizationBusinessRecordInputDigest = (input: Schema.Json) =>
  */
 export const OrganizationBusinessSourceIdentifierSchema = OfficialIdentifierInputSchema.check(
   Schema.makeFilter((identifier) =>
-    identifier.identifierType === 'ICO' || /^CZ(?:[0-9]{8}|699[0-9]{6})$/u.test(identifier.value.trim().toUpperCase())
+    identifier.identifierType === 'ICO' || /^CZ(?:\d{8}|699\d{6})$/u.test(identifier.value.trim().toUpperCase())
       ? undefined
       : 'Expected a company ICO or a company CZ_DIC: CZ and eight digits, or a VAT group CZ699 and six digits',
   ),

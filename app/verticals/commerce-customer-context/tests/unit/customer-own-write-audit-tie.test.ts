@@ -1,6 +1,7 @@
 import { once } from 'node:events';
 
 import { bindActionTestServices, makeActionTestHarness } from '@app/core-runtime/testing/actions';
+import type { ActionTestServiceBinding } from '@app/core-runtime/testing/actions';
 import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
 import {
   ActiveApplicationCompositionService,
@@ -8,7 +9,7 @@ import {
 } from '@app/core-runtime/modules/active-application-composition';
 import type { ActiveApplicationCompositionSnapshot } from '@app/core-runtime/modules/active-application-composition';
 import { NodeCrypto } from '@effect/platform-node';
-import { Effect, Exit, Fiber, Redacted, Schema } from 'effect';
+import { Effect, Exit, Fiber, Layer, Redacted, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
@@ -31,6 +32,7 @@ import { updateOwnCustomerProfileAction } from '../../src/actions/update-own-cus
 import { CommerceEnrollmentOwnerTransactionRunner } from '../../src/enrollment/orchestration/owner-transition-production.ts';
 import { CommercePortalAuthAudit } from '../../src/portal-auth/audit/audit.ts';
 import type { CommercePortalAuthAuditEvent } from '../../src/portal-auth/audit/audit-contracts.ts';
+import { commerceAuthSha256Live } from '../../src/portal-auth/sha256.ts';
 import { commerceCustomerContextRegistration } from '../../vertical.registration.ts';
 
 /*
@@ -83,7 +85,7 @@ const providerAnswer = (provider: Provider) =>
     ? Promise.reject(Object.assign(new Error('provider says no'), { body: { code: 'INVALID_PASSWORD' } }))
     : Promise.resolve(null);
 
-const harnessFor = (services: NonNullable<Parameters<typeof makeActionTestHarness>[0]>['services']) =>
+const harnessFor = (services: readonly ActionTestServiceBinding[]) =>
   makeActionTestHarness({
     access: 'allowed',
     onOwnerAuthorization: () => 'allowed',
@@ -122,7 +124,7 @@ const portal =
         ),
       ),
       Effect.provideService(CommerceEnrollmentOwnerTransactionRunner, Schema.decodeUnknownSync(Schema.Any)({})),
-      Effect.provide(NodeCrypto.layer),
+      Effect.provide(Layer.mergeAll(NodeCrypto.layer, commerceAuthSha256Live)),
     );
 
 /** Core's one committed row of the invocation, and the portal rows that name it. */

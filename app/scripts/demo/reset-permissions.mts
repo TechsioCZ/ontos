@@ -363,9 +363,9 @@ const reviewedDemoAccess = (
     managementMemberships.push(
       ...policyRoleMemberships({
         legalEntityId,
-        principalIds: assignments
-          .filter((assignment) => assignment.roleKey === roleKey)
-          .map((assignment) => assignment.principalId),
+        principalIds: assignments.flatMap((assignment) =>
+          assignment.roleKey === roleKey ? [assignment.principalId] : [],
+        ),
         role,
       }),
     );
@@ -506,12 +506,11 @@ export const bootstrapDemoPermissionContexts = Effect.fn('DemoPermissions.contex
       // ids; the rest are derived from the module key, so a re-run resumes the row it wrote.
       modules: [
         ...demoModuleStates,
-        ...(localModules ?? [])
-          .filter((id) => !demoModuleStates.some(({ moduleId }) => id === moduleId))
-          .map((moduleId) => ({
-            moduleId,
-            stateId: demoId('core.tenant-module-state', moduleId),
-          })),
+        ...(localModules ?? []).flatMap((moduleId) =>
+          demoModuleStates.some((state) => state.moduleId === moduleId)
+            ? []
+            : [{ moduleId, stateId: demoId('core.tenant-module-state', moduleId) }],
+        ),
       ],
       tenant: { defaultLocale: 'cs', displayName: 'OntOS DEMO', slug: 'siampark-demo', tenantId: demoTenantId },
     };
@@ -727,8 +726,8 @@ const readEnvFile = (text: string): ReadonlyMap<string, string> =>
   new Map(
     text.split('\n').flatMap((line) => {
       const groups = envLinePattern.exec(line.trim())?.groups;
-      const key = groups?.key;
-      return key === undefined ? [] : [[key, groups?.value ?? ''] as const];
+      const key = groups?.['key'];
+      return key === undefined ? [] : [[key, groups?.['value'] ?? ''] as const];
     }),
   );
 
@@ -879,7 +878,7 @@ const main = ({
       const { modules } = snapshot.composition;
       const { modules: expected } = yield* ownerPlans(root);
       const published = new Set(modules.map(({ deployment }) => deployment.appId));
-      const missing = expected.filter(({ id }) => !published.has(id)).map(({ id }) => id);
+      const missing = expected.flatMap(({ id }) => (published.has(id) ? [] : [id]));
       if (missing.length > 0) {
         return yield* fail(`The full local composition is missing: ${missing.join(', ')}`);
       }

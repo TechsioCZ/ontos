@@ -119,7 +119,7 @@ export const buildProjectSearchDocuments = Effect.fn('Projects.buildSearchDocume
   snapshot: ProjectSearchSnapshot,
 ) {
   if (
-    !/^[1-9][0-9]*$/u.test(snapshot.projectionVersion) ||
+    !/^[1-9]\d*$/u.test(snapshot.projectionVersion) ||
     snapshot.projects.some((project) => project.tenantId !== snapshot.tenantId) ||
     new Set(snapshot.projects.map((project) => project.projectId)).size !== snapshot.projects.length
   ) {

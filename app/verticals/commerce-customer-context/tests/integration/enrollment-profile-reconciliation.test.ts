@@ -100,13 +100,15 @@ const registryLive = (native: NativeProfileFixture) =>
           credentials: everyTenantTestCredentials('enrollment-profile-reconciliation'),
         }),
         Layer.succeed(CommercePortalAuthAccountLookupService, {
+          emailRouteOfSubject: unreachable('emailRouteOfSubject'),
+          emailVerifiedOfSubject: unreachable('emailVerifiedOfSubject'),
           existsByEmail: unreachable('existsByEmail'),
           existsByProviderSubject: unreachable('existsByProviderSubject'),
           subjectForOwnerInvocation: unreachable('subjectForOwnerInvocation'),
           verifiedEmailForOwnerInvocation: () => Effect.succeed(false),
         }),
         Layer.succeed(CommercePortalAuthAccountCreationReconciliationService, {
-          reissueVerificationEmail: unreachable('reissueVerificationEmail'),
+          settleCreatedAccount: unreachable('settleCreatedAccount'),
         }),
         Layer.succeed(CommerceEnrollmentOwnerTransactionRunner, {
           run: native.run,

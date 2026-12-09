@@ -1,7 +1,8 @@
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { CommerceEnrollmentOwnerEffectUnavailable } from '../../src/enrollment/orchestration/owner-transition-errors.ts';
 import { GatewayDelegatedContextRequestSchema } from '@app/shared-contracts';
-import { ConfigProvider, Crypto, DateTime, Effect, Layer, Schema } from 'effect';
+import { ConfigProvider, DateTime, Effect, Layer, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient } from 'effect/http';
 import { expect, it } from 'effect-rstest';
 
@@ -55,10 +56,7 @@ const originator = {
   compositionRevision: revision,
   tenantId,
 };
-const crypto = Crypto.make({
-  digest: () => Effect.succeed(new Uint8Array()),
-  randomBytes: (size) => new Uint8Array(size).fill(1),
-});
+const crypto = SecureRandom.make((size) => new Uint8Array(size).fill(1));
 const delegationPayload = {
   audience: 'commerce-customer-context',
   compositionRevision: revision,

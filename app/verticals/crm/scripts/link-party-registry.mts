@@ -99,15 +99,15 @@ export const validIco = Schema.is(IcoSchema);
 
 export const addressContactPoint = (address: string | undefined) => {
   const parts = (address ?? '').split(',').map((part) => part.trim());
-  const zip = /^(?<postalCode>\d{3}\s?\d{2})\s+(?<city>.+)$/u.exec(parts.at(-1) ?? '');
+  const zip = /^(?<postalCode>\d{3}\s?\d{2})\s+(?<city>\S.*)$/u.exec(parts.at(-1) ?? '');
   return zip === null || parts.length < 2
     ? undefined
     : {
         address: {
           addressLine1: parts.slice(0, -1).join(', '),
-          city: zip.groups?.city ?? '',
+          city: zip.groups?.['city'] ?? '',
           countryCode: 'CZ',
-          postalCode: zip.groups?.postalCode ?? '',
+          postalCode: zip.groups?.['postalCode'] ?? '',
         },
         purposes: [{ preferred: true, purpose: 'CORRESPONDENCE' as const }],
         type: 'ADDRESS' as const,

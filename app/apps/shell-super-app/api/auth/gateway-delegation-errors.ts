@@ -3,6 +3,9 @@ import { GatewayRefusalReasonSchema } from '@app/shared-contracts';
 import type { GatewayAudienceSchema, GatewayRefusalReason } from '@app/shared-contracts';
 import { Effect, Option, Predicate, Schema } from 'effect';
 
+import type { InstalledModuleCatalogUnavailableError } from '../modules/installed-module-catalog.ts';
+import { GatewayDelegationPolicyUnavailable } from './gateway-delegation-policy-unavailable.ts';
+
 /** A refused delegated issuance: the status class (`code`) and the stable step that refused it (`reason`). */
 export class GatewayDelegationError extends Schema.TaggedError<GatewayDelegationError>()('GatewayDelegationError', {
   cause: Schema.optionalKey(Schema.Defect()),
@@ -27,6 +30,14 @@ export const delegationUnavailable =
   (reason: GatewayRefusalReason) =>
   (cause?: unknown): GatewayDelegationError =>
     new GatewayDelegationError({ cause, code: 'unavailable', reason });
+
+/** The bindings could not be derived: the enrolment or the installed release could not be read. */
+export const bindingsUnavailable = (
+  cause: GatewayDelegationPolicyUnavailable | InstalledModuleCatalogUnavailableError,
+) =>
+  Schema.is(GatewayDelegationPolicyUnavailable)(cause)
+    ? delegationUnavailable('module_enrolment_unavailable')(cause)
+    : delegationUnavailable('installed_release_unavailable')(cause);
 
 /**
  * A step that answered no. A principal resolver that could not answer is unavailable, never a refusal; it then reports

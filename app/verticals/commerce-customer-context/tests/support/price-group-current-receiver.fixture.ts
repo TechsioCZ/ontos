@@ -73,7 +73,6 @@ import {
   Config,
   ConfigProvider,
   Context,
-  Crypto,
   DateTime,
   Effect,
   FileSystem,
@@ -87,6 +86,7 @@ import {
   Schema,
   Stream,
 } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { ChildProcess } from 'effect/process';
 import { FetchHttpClient, HttpServerRequest, HttpServerResponse } from 'effect/http';
 import { Reactivity } from 'effect/reactivity';
@@ -456,7 +456,7 @@ const reportPriceGroupReadFailure = (cause: Cause.Cause<unknown>) =>
     Effect.catchCause(() => Effect.void),
   );
 
-const nextId = Crypto.Crypto.use((crypto) => crypto.randomUUIDv4());
+const nextId = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
 const appRoot = fileURLToPath(new URL('../../', pathToFileURL(`${process.cwd()}/`)));
 
 const checkFixedEnvironment = Effect.fn('PriceGroupTemporal.checkFixedEnvironment')(function* checkFixedEnvironment(
@@ -864,7 +864,7 @@ const startCatalog = Effect.fn('PriceGroupTemporal.startCatalog')(function* star
   });
   const bootstrapByteLength = new TextEncoder().encode(`${bootstrapLine}\n`).byteLength;
   yield* Effect.logInfo('PriceGroup catalog bootstrap byte count', { byteLength: bootstrapByteLength });
-  yield* requireCondition(bootstrapByteLength <= 262_144, 'catalog-bootstrap-byte-budget');
+  yield* requireCondition(bootstrapByteLength <= 524_288, 'catalog-bootstrap-byte-budget');
   yield* diagnosticStage('C_CATALOG_BOOTSTRAP_SEND_BEGIN');
   yield* Effect.raceFirst(channel.send(bootstrapLine), exited);
   yield* diagnosticStage('C_CATALOG_BOOTSTRAP_SEND_DONE');
@@ -937,7 +937,7 @@ const serveCommerce = Effect.fn('PriceGroupTemporal.serveCommerce')(function* se
     DATABASE_URL: Redacted.value(bootstrap.database.runtimeUrl),
   });
   const compositionRevision = bootstrap.composition.composition.revision;
-  const authorityContext = yield* Effect.context<Crypto.Crypto>();
+  const authorityContext = yield* Effect.context<SecureRandom.SecureRandom>();
   const readParty: RetailPartyResolutionExecutor = (request, correlation) =>
     authority.issue(partyAppId, party.buildMarker).pipe(
       Effect.provideContext(authorityContext),

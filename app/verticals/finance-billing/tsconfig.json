@@ -24,8 +24,7 @@
     "scripts",
     "tests",
     "tests/fixtures/**/*.json",
-    "drizzle.config.ts",
-    "rstest.config.ts"
+    "*.config.ts"
   ],
   "exclude": ["scripts/reset-demo.mts"],
   "references": [
@@ -40,6 +39,9 @@
     },
     {
       "path": "../../packages/party-registry-contracts"
+    },
+    {
+      "path": "../../tsconfig.federation-shared.json"
     }
   ]
 }

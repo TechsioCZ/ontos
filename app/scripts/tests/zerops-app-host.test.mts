@@ -62,7 +62,7 @@ it.effect('rejects credential URLs and native login POSTs at the public host bef
         ),
       );
       expect(response.status).toBe(303);
-      expect(response.headers.location).toBe(path.startsWith('/en/') ? '/en/login' : '/cs/login');
+      expect(response.headers['location']).toBe(path.startsWith('/en/') ? '/en/login' : '/cs/login');
       expect(response.headers['referrer-policy']).toBe('no-referrer');
     }
   }),
@@ -291,8 +291,8 @@ describe('finiteProcessEnvironment', () => {
       MIGRATOR_ONCE: 'true',
       ONTOS_DATABASE_POOL_SHARED: 'true',
     });
-    expect(environment.ONTOS_DATABASE_POOL_SHARED).toBe('false');
-    expect(environment.MIGRATOR_ONCE).toBe('true');
+    expect(environment['ONTOS_DATABASE_POOL_SHARED']).toBe('false');
+    expect(environment['MIGRATOR_ONCE']).toBe('true');
   });
 
   it('overrides inherited sharing without changing other operator settings', () => {
@@ -304,13 +304,14 @@ describe('finiteProcessEnvironment', () => {
   });
 
   it("shares the boot's compile cache unless the child or the container names one", () => {
-    expect(finiteProcessEnvironment({}).NODE_COMPILE_CACHE).toBe(BOOT_COMPILE_CACHE);
-    expect(finiteProcessEnvironment({}, Option.some(CONTAINER_COMPILE_CACHE)).NODE_COMPILE_CACHE).toBe(
+    expect(finiteProcessEnvironment({})['NODE_COMPILE_CACHE']).toBe(BOOT_COMPILE_CACHE);
+    expect(finiteProcessEnvironment({}, Option.some(CONTAINER_COMPILE_CACHE))['NODE_COMPILE_CACHE']).toBe(
       CONTAINER_COMPILE_CACHE,
     );
     expect(
-      finiteProcessEnvironment({ NODE_COMPILE_CACHE: '/var/cache/child' }, Option.some(CONTAINER_COMPILE_CACHE))
-        .NODE_COMPILE_CACHE,
+      finiteProcessEnvironment({ NODE_COMPILE_CACHE: '/var/cache/child' }, Option.some(CONTAINER_COMPILE_CACHE))[
+        'NODE_COMPILE_CACHE'
+      ],
     ).toBe('/var/cache/child');
   });
 
@@ -344,14 +345,14 @@ describe('processEnvironment', () => {
     const { environment } = processEnvironment(['crm'], {}, derived);
     expect(Object.keys(environment)).toContain('DATABASE_ADMIN_URL');
     expect(Object.keys(environment)).toContain('ONTOS_OWNER_SECRETS_JSON');
-    expect(environment.DATABASE_ADMIN_URL).toBeUndefined();
-    expect(environment.ONTOS_OWNER_SECRETS_JSON).toBeUndefined();
+    expect(environment['DATABASE_ADMIN_URL']).toBeUndefined();
+    expect(environment['ONTOS_OWNER_SECRETS_JSON']).toBeUndefined();
   });
 
   it('removes party-registry database identity from a process that does not serve it', () => {
     const secrets = { [PARTY_REGISTRY]: { PARTY_REGISTRY_DATABASE_URL: 'postgres://registry' } };
-    expect(processEnvironment(['crm'], secrets, derived).environment.PARTY_REGISTRY_DATABASE_URL).toBeUndefined();
-    expect(processEnvironment([PARTY_REGISTRY], secrets, derived).environment.PARTY_REGISTRY_DATABASE_URL).toBe(
+    expect(processEnvironment(['crm'], secrets, derived).environment['PARTY_REGISTRY_DATABASE_URL']).toBeUndefined();
+    expect(processEnvironment([PARTY_REGISTRY], secrets, derived).environment['PARTY_REGISTRY_DATABASE_URL']).toBe(
       'postgres://registry',
     );
   });
@@ -363,13 +364,13 @@ describe('processEnvironment', () => {
     };
     const { conflicts, environment } = processEnvironment(['crm', PARTY_REGISTRY], secrets, derived);
     expect(conflicts).toEqual([]);
-    expect(environment.CRM_KEY).toBe('crm-value');
-    expect(environment.REGISTRY_KEY).toBe('registry-value');
+    expect(environment['CRM_KEY']).toBe('crm-value');
+    expect(environment['REGISTRY_KEY']).toBe('registry-value');
   });
 
   it('lets the host-derived value override a stored host-controlled key', () => {
     const secrets = { crm: { ONTOS_GATEWAY_ISSUER: 'https://stored.example.com' } };
-    expect(processEnvironment(['crm'], secrets, derived).environment.ONTOS_GATEWAY_ISSUER).toBe(ORIGIN);
+    expect(processEnvironment(['crm'], secrets, derived).environment['ONTOS_GATEWAY_ISSUER']).toBe(ORIGIN);
   });
 
   it('keeps canonical stage customer settings instead of stale owner copies', () => {
@@ -391,8 +392,8 @@ describe('processEnvironment', () => {
       { ...derived, ...current },
     );
     expect(conflicts).toEqual([]);
-    expect(environment.ONTOS_PARTY_CLIENT_SOURCE_BINDINGS).toBe(current.ONTOS_PARTY_CLIENT_SOURCE_BINDINGS);
-    expect(environment.ONTOS_PRIVACY_SOURCE_SYNC_PROCESSING_ENABLED).toBe('true');
+    expect(environment['ONTOS_PARTY_CLIENT_SOURCE_BINDINGS']).toBe(current.ONTOS_PARTY_CLIENT_SOURCE_BINDINGS);
+    expect(environment['ONTOS_PRIVACY_SOURCE_SYNC_PROCESSING_ENABLED']).toBe('true');
   });
 
   it('reports keys that two owners of one process store with different values', () => {
@@ -436,7 +437,7 @@ describe('derivedEnvironment', () => {
     };
     const hosted = processEnvironment(['crm', PARTY_REGISTRY], secrets, derivedValues);
     expect(hosted.conflicts).toEqual([]);
-    expect(hosted.environment.MODERN_SERVER_IMMUTABLE_ASSETS).toBe('true');
+    expect(hosted.environment['MODERN_SERVER_IMMUTABLE_ASSETS']).toBe('true');
   });
 
   it('trusts both storefront hosts for sign-in, names the portal by the AKROS host and links demo e-mails to the shop', () => {
@@ -477,11 +478,11 @@ describe('derivedEnvironment', () => {
       derivedValues,
     );
     expect(hosted.conflicts).toEqual([]);
-    expect(hosted.environment.COMMERCE_PORTAL_AUTH_TRUSTED_ORIGINS).toBe(
+    expect(hosted.environment['COMMERCE_PORTAL_AUTH_TRUSTED_ORIGINS']).toBe(
       `${ORIGIN},${STOREFRONT},${SHOP},${STAGE_N1},http://localhost:3071`,
     );
-    expect(hosted.environment.BETTER_AUTH_TRUSTED_ORIGINS).toBe(`${ORIGIN},${STOREFRONT},${SHOP}`);
-    expect(hosted.environment.COMMERCE_PORTAL_AUTH_URL).toBe(STOREFRONT);
+    expect(hosted.environment['BETTER_AUTH_TRUSTED_ORIGINS']).toBe(`${ORIGIN},${STOREFRONT},${SHOP}`);
+    expect(hosted.environment['COMMERCE_PORTAL_AUTH_URL']).toBe(STOREFRONT);
   });
 
   it('trusts only the four public origins of a fresh deployment, never the stage or local N1 origins', () => {

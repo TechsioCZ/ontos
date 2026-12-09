@@ -82,7 +82,7 @@ it.live('sends a refused read once more with a fresh assertion, and every caller
         // One physical read was refused and one was renewed for everybody joined to it.
         yield* networkIdle;
         expect(presented).toEqual(['t1', 't2']);
-        expect(fixture.singles.length).toBe(2);
+        expect(fixture.singles).toHaveLength(2);
       }),
     ),
     Effect.provide(fixture.network),
@@ -134,7 +134,7 @@ it.live('never sends a write twice, even when its assertion is refused', () =>
         expect((yield* call('/commands/change', token)).status).toBe(401);
         yield* networkIdle;
         expect(presented).toEqual(['t1']);
-        expect(fixture.singles.length).toBe(1);
+        expect(fixture.singles).toHaveLength(1);
       }),
     ),
     Effect.provide(fixture.network),
@@ -157,7 +157,7 @@ const refusedAfterBoundary = (init: RequestInit) =>
     const exit = yield* Fiber.await(reading);
     yield* networkIdle;
     expect(fixture.count).toBe(2);
-    expect(fixture.singles.length).toBe(1);
+    expect(fixture.singles).toHaveLength(1);
     return exit;
   });
 

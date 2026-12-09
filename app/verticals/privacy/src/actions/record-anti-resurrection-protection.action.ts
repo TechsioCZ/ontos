@@ -9,7 +9,7 @@ import type {
 } from '@app/core-runtime';
 import { defineAction, defineTenantModuleEntrypoint, OperationContextUnavailable } from '@app/core-runtime';
 import { Effect } from 'effect';
-import type { Crypto } from 'effect';
+import type { SecureRandom } from 'effect/crypto';
 
 import {
   RecordAntiResurrectionProtectionPayloadSchema,
@@ -84,7 +84,7 @@ export const handleRecordAntiResurrectionProtection = Effect.fn('RecordAntiResur
 
 const protectionServices: ActionServiceFactory<
   RecordAntiResurrectionProtectionServices,
-  Crypto.Crypto | OwnerExecutionAuthority | AntiResurrectionEnforcementAuthority
+  SecureRandom.SecureRandom | OwnerExecutionAuthority | AntiResurrectionEnforcementAuthority
 > = () =>
   Effect.fail(
     new OperationContextUnavailable({
@@ -110,29 +110,30 @@ const prepareProtectionServices = Effect.fn('RecordAntiResurrectionProtectionAct
       request: structuredClone(prepared.request),
       tenantId: scope.tenantId,
     });
-    const factory: ActionServiceFactory<RecordAntiResurrectionProtectionServices, Crypto.Crypto> = Effect.fn(
-      'RecordAntiResurrectionProtectionAction.commitServices',
-    )(function* commitServices(transaction, currentScope, revision) {
-      if (!ownerExecutionPreparationScopeMatches(prepared, currentScope, revision)) {
-        return yield* new OperationContextUnavailable({
-          code: 'operation_context_unavailable',
-          reason: 'Prepared anti-resurrection receipt belongs to another scope or composition',
-        });
-      }
-      const reads = [...structuredClone(prepared.readEvidence ?? [])];
-      const repository = yield* privacyOperationRepositoryWithReadEvidence(transaction, {
-        readEvidence: reads,
-        scope: currentScope,
-      });
-      return {
-        accessEvidence: reads,
-        authority: preparedOwnerExecutionAuthority(prepared),
-        enforcementAuthority: preparedAntiResurrectionAuthority(prepared, structuredClone(receipt)),
-        getPrivacyMeasureDispatchOriginator: repository.getPrivacyMeasureDispatchOriginator,
-        getPrivacyMeasureHandoff: repository.getPrivacyMeasureHandoff,
-        recordAntiResurrectionProtection: repository.recordAntiResurrectionProtection,
-      };
-    });
+    const factory: ActionServiceFactory<RecordAntiResurrectionProtectionServices, SecureRandom.SecureRandom> =
+      Effect.fn('RecordAntiResurrectionProtectionAction.commitServices')(
+        function* commitServices(transaction, currentScope, revision) {
+          if (!ownerExecutionPreparationScopeMatches(prepared, currentScope, revision)) {
+            return yield* new OperationContextUnavailable({
+              code: 'operation_context_unavailable',
+              reason: 'Prepared anti-resurrection receipt belongs to another scope or composition',
+            });
+          }
+          const reads = [...structuredClone(prepared.readEvidence ?? [])];
+          const repository = yield* privacyOperationRepositoryWithReadEvidence(transaction, {
+            readEvidence: reads,
+            scope: currentScope,
+          });
+          return {
+            accessEvidence: reads,
+            authority: preparedOwnerExecutionAuthority(prepared),
+            enforcementAuthority: preparedAntiResurrectionAuthority(prepared, structuredClone(receipt)),
+            getPrivacyMeasureDispatchOriginator: repository.getPrivacyMeasureDispatchOriginator,
+            getPrivacyMeasureHandoff: repository.getPrivacyMeasureHandoff,
+            recordAntiResurrectionProtection: repository.recordAntiResurrectionProtection,
+          };
+        },
+      );
     return factory;
   },
 );

@@ -60,7 +60,9 @@ export const AccountOverview = ({
                 <div>
                   <p className="font-bold">{latest.number}</p>
                   <p className="mt-(--dimension-8) text-(--sf-account-muted)">
-                    {new Date(latest.createdAt).toLocaleDateString(locale)}
+                    {new Date(latest.createdAt).toLocaleDateString(locale, {
+                      timeZone: "Europe/Prague",
+                    })}
                   </p>
                 </div>
                 <p

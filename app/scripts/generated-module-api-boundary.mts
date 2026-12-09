@@ -12,7 +12,7 @@ import type {
   ObjectExpression,
 } from 'oxc-parser';
 
-import { LanguageVariant, SyntaxKind, createScanner } from '@typescript/native/unstable/ast';
+import { LanguageVariant, SyntaxKind, createScanner } from 'tsrs/ast';
 
 import { DelimiterDepth, toCamelCase } from './boundary-source-structure.mts';
 
@@ -1203,11 +1203,12 @@ export const hasConnectedGeneratedActionContract = (
       }
       for (const entry of declaration.declarations) {
         if (entry.id.type === 'Identifier') {
+          const { name: bindingName } = entry.id;
           if (declaration.kind !== 'const' || entry.init === null) {
-            blocked.add(entry.id.name);
+            blocked.add(bindingName);
           } else {
-            bindings.set(entry.id.name, [
-              ...(bindings.get(entry.id.name) ?? []),
+            bindings.set(bindingName, [
+              ...(bindings.get(bindingName) ?? []),
               { exported: statement.type === 'ExportNamedDeclaration', expression: entry.init, id: entry.id },
             ]);
           }
@@ -1346,7 +1347,7 @@ export const hasConnectedGeneratedActionContract = (
       (property) => property.type === 'Property' && property.key.type === 'Identifier' && property.key.name === 'error',
     );
     const [binding] = bindings.get(errorsExport) ?? [];
-    if (!binding?.exported) {
+    if (binding?.exported !== true) {
       return false;
     }
     return (
@@ -2267,7 +2268,7 @@ export const hasEngagementLifecycleRegistrationContract = (
   ) {
     return false;
   }
-  const subject = identity.subject === 'organization' ? 'Organization' : 'Person';
+  const subject = identity['subject'] === 'organization' ? 'Organization' : 'Person';
   const exportedName = `${toCamelCase(action)}Action`;
   const payload = `${subject}EngagementLifecyclePayload`;
   const result = `${subject}EngagementProfile`;
@@ -2643,7 +2644,7 @@ const normalizedModuleApiReadContractSource = (source: string, moduleId: string)
       ),
     ),
   ];
-  const alias = aliases.length === 1 ? aliases[0]?.groups?.name : undefined;
+  const alias = aliases.length === 1 ? aliases[0]?.groups?.['name'] : undefined;
   if (alias === undefined) {
     return source;
   }
@@ -2680,6 +2681,68 @@ const hasGeneratedModuleApiEntrypointContract = (
   );
 };
 
+/**
+ * The read's `schemaVersion`: exactly one plain string literal of a positive integer without a leading zero. A generated read
+ * is `'1'`; a read whose response a strict decoder of its earlier version would refuse declares the next version on purpose.
+ * Versions above 1 are approved (AD-7, docs/pr-2211-d22-audit-decisions.md; first user: `portal-auth-issuance-source`, '2').
+ * `hasMatchingPublishedSchemaVersion` holds a version above 1 to the one the published operation reference declares, and
+ * `check:module-contracts` holds that reference to the consumers' requirements.
+ */
+const PLAIN_SCHEMA_VERSION = /^[1-9]\d{0,3}$/u;
+const hasPlainSchemaVersion = (tokens: readonly GovernedClientToken[], open: number, close: number): boolean => {
+  const positions = [
+    ...objectPropertyValuePositions(tokens, open, close, 'schemaVersion'),
+    ...directShorthandPropertyPositions(tokens, open, close, 'schemaVersion'),
+  ];
+  const [valueStart] = positions;
+  if (
+    positions.length !== 1 ||
+    valueStart === undefined ||
+    tokenKind(tokens, valueStart) !== SyntaxKind.StringLiteral
+  ) {
+    return false;
+  }
+  const version = tokenValue(tokens, valueStart);
+  return (
+    version !== undefined &&
+    PLAIN_SCHEMA_VERSION.test(version) &&
+    hasExactObjectPropertyValue(tokens, valueStart, [[SyntaxKind.StringLiteral, version]])
+  );
+};
+
+const READ_PROVIDER_DECLARATION = /\bprovider:\s*\{(?<body>[^{}]*)\}/gu;
+const providerString = (body: string, key: string): string | undefined =>
+  new RegExp(`\\b${key}:\\s*'(?<value>[^'\\\\]*)'`, 'u').exec(body)?.groups?.['value'];
+
+/**
+ * A read that declares a schema version above 1 must be published at that same version: its generated contract exports a
+ * `moduleOperation` whose `provider` names the read's entrypoint and declares the identical `schemaVersion`. A version-1 read
+ * is unconstrained here (an operation reference at another version is then the mismatch, and is rejected).
+ */
+export const hasMatchingPublishedSchemaVersion = (
+  readSource: string,
+  contractSource: string,
+  moduleId: string,
+  name: string,
+): boolean => {
+  const read = topLevelCallObject(tokenizeGovernedClient(readSource), `${toCamelCase(name)}Read`, 'defineRead');
+  if (read === undefined) {
+    return false;
+  }
+  const readTokens = tokenizeGovernedClient(readSource);
+  const [valueStart] = objectPropertyValuePositions(readTokens, read[0], read[1], 'schemaVersion');
+  const readVersion = valueStart === undefined ? undefined : tokenValue(readTokens, valueStart);
+  if (readVersion === undefined) {
+    return false;
+  }
+  const entrypointKey = `${moduleId}.api.${name}`;
+  const published = [...contractSource.matchAll(READ_PROVIDER_DECLARATION)].flatMap((match) => {
+    const body = match.groups?.['body'] ?? '';
+    return providerString(body, 'entrypointKey') === entrypointKey ? [providerString(body, 'schemaVersion')] : [];
+  });
+  return published.length === 0 ? readVersion === '1' : published.length === 1 && published[0] === readVersion;
+};
+
 const hasGeneratedModuleApiReadDefinition = (
   tokens: readonly GovernedClientToken[],
   read: readonly [number, number],
@@ -2701,13 +2764,13 @@ const hasGeneratedModuleApiReadDefinition = (
   objectHasExactStringsOrConstAliases(tokens, read[0], read[1], {
     owningModuleKey: moduleId,
     readKey: `${moduleId}.api.${name}`,
-    schemaVersion: '1',
-  });
+  }) &&
+  hasPlainSchemaVersion(tokens, read[0], read[1]);
 
 const hasDirectCoreReadImport = (program: Program, name: string): boolean => {
   const imports = program.body.flatMap((statement) =>
     statement.type === 'ImportDeclaration'
-      ? statement.specifiers.filter((entry) => entry.local.name === name).map((entry) => ({ entry, statement }))
+      ? statement.specifiers.flatMap((entry) => (entry.local.name === name ? [{ entry, statement }] : []))
       : [],
   );
   const [binding] = imports;
@@ -2726,9 +2789,11 @@ const directReadBinding = (program: Program, name: string) => {
   const bindings = program.body.flatMap((statement) => {
     const declaration = statement.type === 'ExportNamedDeclaration' ? statement.declaration : statement;
     return declaration?.type === 'VariableDeclaration'
-      ? declaration.declarations
-          .filter((entry) => entry.id.type === 'Identifier' && entry.id.name === name)
-          .map((entry) => ({ expression: entry.init, id: entry.id, kind: declaration.kind }))
+      ? declaration.declarations.flatMap((entry) =>
+          entry.id.type === 'Identifier' && entry.id.name === name
+            ? [{ expression: entry.init, id: entry.id, kind: declaration.kind }]
+            : [],
+        )
       : [];
   });
   const [binding] = bindings;
@@ -3617,7 +3682,7 @@ const moduleScopeShadowsBinding = (program: Program, name: string): boolean =>
 const hasDirectCoreReadImportOwnerDeclared = (program: Program, name: string): boolean => {
   const imports = program.body.flatMap((statement) =>
     statement.type === 'ImportDeclaration'
-      ? statement.specifiers.filter((entry) => entry.local.name === name).map((entry) => ({ entry, statement }))
+      ? statement.specifiers.flatMap((entry) => (entry.local.name === name ? [{ entry, statement }] : []))
       : [],
   );
   const [binding] = imports;

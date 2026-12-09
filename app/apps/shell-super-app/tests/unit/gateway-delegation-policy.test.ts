@@ -168,7 +168,7 @@ const sourceProcessing = {
   entrypointKey: 'privacy.core.api.source-processing-eligibility',
   jobKey: job,
   legalEntityScope: 'required',
-  schemaVersion: '1',
+  schemaVersion: '2',
   workerKey: job,
   workloadKey: 'privacy.core.source-processing-check',
 } as const;
@@ -193,7 +193,7 @@ const partyReceiver = (action: ReceiverAction = declaredAction) => ({
   manifest: surface([action]),
 });
 const privacyReceiver = (workloadCarrier: ReceiverCarrier | null = null) => {
-  const operation = { entrypoint: { entrypointKey: sourceProcessing.entrypointKey }, schemaVersion: '1' };
+  const operation = { entrypoint: { entrypointKey: sourceProcessing.entrypointKey }, schemaVersion: '2' };
   return {
     deployment: { appId: 'privacy', buildMarker: 'privacy-build' },
     manifest: surface([], [workloadCarrier === null ? operation : { ...operation, workloadCarrier }]),

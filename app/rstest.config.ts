@@ -13,12 +13,8 @@ const shared = {
 } as const;
 
 // Operator acceptance needs an environment no gate provisions: the reset Nájempark stack serving on
-// localhost:3020, and the reviewed agent-profile replay input against a people_model_scratch_* database.
-// `pnpm test:operator` runs them; scripts/demo/README.md describes their preparation.
-const operatorTests = [
-  'scripts/integration/agent-profile-replay.test.mts',
-  'scripts/integration/siampark-demo-http.test.mts',
-];
+// localhost:3020. `pnpm test:operator` runs it; scripts/demo/README.md describes its preparation.
+const operatorTests = ['scripts/integration/siampark-demo-http.test.mts'];
 
 // Migration equivalence creates its own databases and fixture roles on a PostgreSQL 18 cluster its job owns and
 // names (MIGRATION_EQUIVALENCE_TEST_DATABASE_URL). An integration lane's cluster holds the shared baseline and no

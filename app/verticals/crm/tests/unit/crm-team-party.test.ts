@@ -104,7 +104,7 @@ const failTag = (...args: Parameters<typeof run>) =>
     const exit = yield* run(...args);
     return Exit.isSuccess(exit)
       ? 'success'
-      : (/"_tag":"(?<tag>Crm[A-Za-z]+)"/u.exec(JSON.stringify(exit.cause))?.groups?.tag ?? String(exit.cause));
+      : (/"_tag":"(?<tag>Crm[A-Za-z]+)"/u.exec(JSON.stringify(exit.cause))?.groups?.['tag'] ?? String(exit.cause));
   });
 
 describe('salespeople (CRM.md §8)', () => {

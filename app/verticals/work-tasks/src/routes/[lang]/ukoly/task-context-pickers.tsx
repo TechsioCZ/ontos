@@ -1,6 +1,7 @@
 import { executeRecords as propertyRecords } from '@app/property-portfolio/clients/records';
 import { executeRecords as agreementRecords } from '@app/legal-agreements/clients/records';
 import { useModernI18n } from '@modern-js/plugin-i18n/runtime';
+import type { UseModernI18nReturn } from '@modern-js/plugin-i18n/runtime';
 import { StatusText } from '@techsio/ui-kit/atoms/status-text';
 import { Button } from '@techsio/ui-kit/atoms/button';
 import { Effect, Random, Schedule } from 'effect';
@@ -81,7 +82,7 @@ const propertyContextOptions = (records: Effect.Success<ReturnType<typeof proper
 
 const contractContextOptions = (
   records: Effect.Success<ReturnType<typeof agreementRecords>>,
-  t: ReturnType<typeof useModernI18n>['t'],
+  t: UseModernI18nReturn['t'],
 ) =>
   records.contracts.map((item) => {
     const kindLabel = item.kind === 'LEASE' ? t(`${key}.leaseContract`) : t(`${key}.otherContract`);

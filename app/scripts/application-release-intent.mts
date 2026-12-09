@@ -131,9 +131,9 @@ export const selectApplicationReleaseUnits = Effect.fn('ApplicationReleaseIntent
   const selected = new Set<string>();
   const desiredIds = new Set(intent.modules.map(({ appId }) => appId));
   const changedPlacements = new Set(
-    baseline?.composition.modules
-      .filter((module) => desiredIds.has(module.deployment.appId) && module.backend.transport !== 'node-http')
-      .map(({ deployment }) => deployment.appId),
+    baseline?.composition.modules.flatMap(({ backend, deployment }) =>
+      desiredIds.has(deployment.appId) && backend.transport !== 'node-http' ? [deployment.appId] : [],
+    ),
   );
   const complete: ApplicationReleaseDeploymentUnit[] = [];
   const fresh: ApplicationReleaseDeploymentUnit[] = [];
@@ -156,7 +156,7 @@ export const selectApplicationReleaseUnits = Effect.fn('ApplicationReleaseIntent
   const selection: ApplicationReleaseSelection = {
     complete,
     fresh,
-    removed: priorIds.filter((appId) => !selected.has(appId)).map((appId) => ({ appId })),
+    removed: priorIds.flatMap((appId) => (selected.has(appId) ? [] : [{ appId }])),
     retained,
     shell: {
       mode:

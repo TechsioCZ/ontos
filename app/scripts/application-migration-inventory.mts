@@ -5,6 +5,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { Array as EffectArray, Effect, FileSystem, Order, Schema } from 'effect';
+import { parse } from 'libpg-query';
+import type { AlterDefaultPrivilegesStmt, Node } from 'libpg-query';
 
 import { DATABASE_IDENTITIES } from '../database/identity-enrollment.ts';
 
@@ -47,7 +49,7 @@ const applicationDirectory = fileURLToPath(new URL('../', import.meta.url));
 const TopologySchema = Schema.fromJsonString(
   Schema.Struct({ verticals: Schema.Array(Schema.Struct({ id: Schema.String, path: Schema.String })) }),
 );
-const migrationName = /^[0-9]{14}_[a-zA-Z0-9_-]+$/u;
+const migrationName = /^\d{14}_[\w-]+$/u;
 const primary = (
   ownerId: string,
   directory: string,
@@ -113,6 +115,7 @@ const orderedSources: readonly OwnerStreamSource[] = [
   ...(
     [
       ['payment-term-catalog', 'payment_term_catalog'],
+      ['availability', 'availability'],
       ['price-group-catalog', 'price_group_catalog'],
       ['assortment', 'assortment'],
       ['commerce-customer-context', 'commerce_customer_context'],
@@ -178,30 +181,105 @@ const portal: OwnerStreamSource = {
   verifierPaths: ['verticals/commerce-customer-context/scripts/verify-portal-auth-db-schema.mts'],
 };
 
-/** Existing native DDL statements can require an already-defined physical role before policy creation. */
-export const migrationRuntimeIdentityIds = (sql: string): readonly string[] => {
-  const requiredRoles = new Set<string>();
-  for (const part of sql.split('--> statement-breakpoint')) {
-    const statement = part
-      .replaceAll(/\/\*[\s\S]*?\*\//gu, ' ')
-      .replaceAll(/^\s*--[^\n]*$/gmu, '')
-      .trim();
-    const roles =
-      /^(?:(?:create|alter)\s+policy\b[^;]*?\bto\s+|grant\b[^;]*?\bto\s+|alter\b[^;]*?\bowner\s+to\s+|set\s+(?:local\s+)?role\s+)(?<roles>(?:"[a-z0-9_]+"|[a-z0-9_]+)(?:\s*,\s*(?:"[a-z0-9_]+"|[a-z0-9_]+))*)/iu.exec(
-        statement,
-      )?.groups?.roles;
-    if (roles === undefined) {
-      continue;
+const roleNames = (roles: readonly Node[] = []) =>
+  roles.map((role) => ('RoleSpec' in role ? role.RoleSpec.rolename : undefined));
+
+const defaultGrantRoles = ({ action, options = [] }: AlterDefaultPrivilegesStmt) => {
+  if (action?.is_grant !== true) {
+    return [];
+  }
+  const owners = options.flatMap((option) => {
+    if (!('DefElem' in option) || option.DefElem.defname !== 'roles') {
+      return [];
     }
-    for (const match of roles.matchAll(/"(?<quoted>[a-z0-9_]+)"|(?<plain>[a-z0-9_]+)/giu)) {
-      const role = match.groups?.quoted ?? match.groups?.plain?.toLowerCase();
-      if (role !== undefined) {
-        requiredRoles.add(role);
+    const { arg } = option.DefElem;
+    return arg !== undefined && 'List' in arg ? roleNames(arg.List.items) : [];
+  });
+  return [...owners, ...roleNames(action.grantees)];
+};
+
+/** Only executable role operands, never identifiers from table names or privilege lists. */
+const statementRoleNames = (node: Node): readonly (string | undefined)[] => {
+  if ('GrantStmt' in node && node.GrantStmt.is_grant === true) {
+    return [...roleNames(node.GrantStmt.grantees), node.GrantStmt.grantor?.rolename];
+  }
+  if ('AlterDefaultPrivilegesStmt' in node) {
+    return defaultGrantRoles(node.AlterDefaultPrivilegesStmt);
+  }
+  if ('GrantRoleStmt' in node && node.GrantRoleStmt.is_grant === true) {
+    const { granted_roles, grantee_roles, grantor } = node.GrantRoleStmt;
+    return [
+      ...(granted_roles ?? []).map((role) => ('AccessPriv' in role ? role.AccessPriv.priv_name : undefined)),
+      ...roleNames(grantee_roles),
+      grantor?.rolename,
+    ];
+  }
+  if ('CreatePolicyStmt' in node) {
+    return roleNames(node.CreatePolicyStmt.roles);
+  }
+  if ('AlterPolicyStmt' in node) {
+    return roleNames(node.AlterPolicyStmt.roles);
+  }
+  if ('AlterOwnerStmt' in node) {
+    return [node.AlterOwnerStmt.newowner?.rolename];
+  }
+  if ('AlterTableStmt' in node) {
+    return (node.AlterTableStmt.cmds ?? []).map((cmd) =>
+      'AlterTableCmd' in cmd ? cmd.AlterTableCmd.newowner?.rolename : undefined,
+    );
+  }
+  if ('VariableSetStmt' in node && node.VariableSetStmt.name === 'role') {
+    return (node.VariableSetStmt.args ?? []).map((arg) => ('A_Const' in arg ? arg.A_Const.sval?.sval : undefined));
+  }
+  return [];
+};
+
+/** Only skip complete PostgreSQL trivia; leave malformed comments for the parser to reject. */
+const isEmptyFragment = (fragment: string): boolean => {
+  const trivia = /[ \t\n\r\f]+|--[^\r\n]*|\/\*/uy;
+  const blockDelimiter = /\/\*|\*\//gu;
+  while (trivia.lastIndex < fragment.length) {
+    const token = trivia.exec(fragment);
+    if (token === null) {
+      return false;
+    }
+    if (token[0] === '/*') {
+      blockDelimiter.lastIndex = trivia.lastIndex;
+      let depth = 1;
+      while (depth > 0) {
+        const delimiter = blockDelimiter.exec(fragment);
+        if (delimiter === null) {
+          return false;
+        }
+        depth += delimiter[0] === '/*' ? 1 : -1;
       }
+      trivia.lastIndex = blockDelimiter.lastIndex;
     }
   }
-  return DATABASE_IDENTITIES.filter((identity) => requiredRoles.has(identity.role)).map((identity) => identity.id);
+  return true;
 };
+
+/** PostgreSQL 18 resolves quoting, comments and statement boundaries before we inspect role-bearing clauses. */
+export const migrationRuntimeIdentityIds = Effect.fn('ApplicationMigrationInventory.runtimeIdentities')(
+  function* migrationRuntimeIdentityIdsEffect(sql: string, source: string) {
+    // Drizzle sends each breakpoint fragment separately, even when the preceding statement has no semicolon.
+    const names = yield* Effect.forEach(sql.split('--> statement-breakpoint'), (fragment, index) => {
+      if (isEmptyFragment(fragment)) {
+        return Effect.succeed([]);
+      }
+      return Effect.tryPromise({
+        catch: () => invalid(`Cannot parse migration SQL: ${source} (fragment ${index + 1})`),
+        try: async () => await parse(fragment),
+      }).pipe(
+        Effect.map(({ stmts }) =>
+          (stmts ?? []).flatMap(({ stmt }) => (stmt === undefined ? [] : statementRoleNames(stmt))),
+        ),
+      );
+    });
+    const roles = new Set(names.flat());
+    return DATABASE_IDENTITIES.flatMap((identity) => (roles.has(identity.role) ? [identity.id] : []));
+  },
+);
 
 const readStream = Effect.fn('ApplicationMigrationInventory.readStream')(function* readStreamEffect(
   source: OwnerStreamSource,
@@ -209,8 +287,8 @@ const readStream = Effect.fn('ApplicationMigrationInventory.readStream')(functio
 ) {
   const fs = yield* FileSystem.FileSystem;
   const text = yield* fs.readFileString(path.join(root, source.directory, source.configFile));
-  const journalName = /table:\s*'(?<journal>__drizzle_migrations_[a-z0-9_]+)'/u.exec(text)?.groups?.journal;
-  const output = /out:\s*'\.\/(?<output>[a-z0-9-]+)'/u.exec(text)?.groups?.output;
+  const journalName = /table:\s*'(?<journal>__drizzle_migrations_[a-z0-9_]+)'/u.exec(text)?.groups?.['journal'];
+  const output = /out:\s*'\.\/(?<output>[a-z0-9-]+)'/u.exec(text)?.groups?.['output'];
   if (journalName === undefined || output === undefined) {
     return yield* invalid(`Invalid source migration metadata for ${source.ownerId}`);
   }
@@ -228,18 +306,23 @@ const readStream = Effect.fn('ApplicationMigrationInventory.readStream')(functio
     names,
     (name) =>
       fs.readFileString(path.join(root, migrationDirectory, name, 'migration.sql')).pipe(
-        Effect.map((sql) => ({
-          hash: createHash('sha256').update(sql).digest('hex'),
-          name,
-          runtimeIdentityIds: migrationRuntimeIdentityIds(sql),
-        })),
+        Effect.flatMap((sql) =>
+          migrationRuntimeIdentityIds(sql, path.join(migrationDirectory, name)).pipe(
+            Effect.map((runtimeIdentityIds) => ({
+              hash: createHash('sha256').update(sql).digest('hex'),
+              name,
+              runtimeIdentityIds,
+            })),
+          ),
+        ),
       ),
     { concurrency: 4 },
   );
   const migrations = sourceMigrations.map(({ hash, name }) => ({ hash, name }));
-  const migrationRuntimeIdentityRequirements = sourceMigrations
-    .filter((migration) => migration.runtimeIdentityIds.length > 0)
-    .map(({ name, runtimeIdentityIds }) => ({ identityIds: runtimeIdentityIds, migrationName: name }));
+  const migrationRuntimeIdentityRequirements = sourceMigrations.flatMap((migration) => {
+    const { name, runtimeIdentityIds } = migration;
+    return migration.runtimeIdentityIds.length > 0 ? [{ identityIds: runtimeIdentityIds, migrationName: name }] : [];
+  });
   const { prerequisiteIds, ...metadata } = source;
   return {
     ...metadata,
@@ -265,7 +348,7 @@ export const loadApplicationMigrationInventory = Effect.fn('ApplicationMigration
       return yield* invalid('Duplicate topology migration owner');
     }
     const declared = new Set(
-      orderedSources.filter((source) => source.configFile === defaultDrizzleConfig).map((source) => source.directory),
+      orderedSources.flatMap((source) => (source.configFile === defaultDrizzleConfig ? [source.directory] : [])),
     );
     for (const owner of topology.verticals) {
       if (declared.has(owner.path) || !(yield* fs.exists(path.join(root, owner.path, 'drizzle.config.ts')))) {
@@ -307,9 +390,9 @@ export const pendingMigrationRuntimeIdentityIds = (
   return [
     ...new Set([
       ...stream.runtimeIdentityIds,
-      ...(stream.migrationRuntimeIdentityRequirements ?? [])
-        .filter((requirement) => pendingNames.has(requirement.migrationName))
-        .flatMap((requirement) => requirement.identityIds),
+      ...(stream.migrationRuntimeIdentityRequirements ?? []).flatMap((requirement) =>
+        pendingNames.has(requirement.migrationName) ? requirement.identityIds : [],
+      ),
     ]),
   ];
 };

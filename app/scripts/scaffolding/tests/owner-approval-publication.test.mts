@@ -196,7 +196,7 @@ const inspect = (owner: string, root: string, inputs: ReadonlyMap<string, string
 it('publishes the original platform API in both the native value and explicit owner group union', () => {
   for (const owner of ['catalog', 'inventory']) {
     const file = ownerFile(owner, sharedFile);
-    const original = sourceOf(owner, sharedFile).replaceAll(/\s*\|\s*typeof OwnerActionApprovalApi\b/gu, '');
+    const original = sourceOf(owner, sharedFile).replaceAll(/(?<!\s)\s*\|\s*typeof OwnerActionApprovalApi\b/gu, '');
     const published = publishOwnerApprovalSharedApi(original);
     const apiType = inspectOwnerApprovalApiType(published);
     expect(apiType.kind).toBe('explicit');

@@ -116,7 +116,10 @@ it.effect('resumes a partially populated board without changing edited or unrela
     if (first === undefined) {
       return yield* Effect.die('Missing first fixture task');
     }
-    const items = [{ title: first.title.replace(/\].*$/u, '] Upravený úkol') }, { title: 'Ruční úkol' }];
+    const items = [
+      { title: `${first.title.slice(0, first.title.indexOf(']') + 1)} Upravený úkol` },
+      { title: 'Ruční úkol' },
+    ];
     let revision = 8;
     const create = (task: CreateTaskCommand, expected: number) =>
       Effect.sync(() => {

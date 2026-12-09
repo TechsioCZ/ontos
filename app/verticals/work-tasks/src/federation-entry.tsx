@@ -25,19 +25,15 @@ const WorkTasksRouteContent = () => {
   );
 };
 
-const WorkTasksRoute = (props: Record<string, never>): JSX.Element => {
-  void props;
-
-  return (
-    <FederatedI18nBoundary
-      defaultNamespace="work-tasks"
-      fallbackLanguage="en"
-      resources={federatedI18nResources}
-      supportedLanguages={federatedI18nLanguages}
-    >
-      <WorkTasksRouteContent />
-    </FederatedI18nBoundary>
-  );
-};
+const WorkTasksRoute = (_props: Record<string, never>): JSX.Element => (
+  <FederatedI18nBoundary
+    defaultNamespace="work-tasks"
+    fallbackLanguage="en"
+    resources={federatedI18nResources}
+    supportedLanguages={federatedI18nLanguages}
+  >
+    <WorkTasksRouteContent />
+  </FederatedI18nBoundary>
+);
 
 export default WorkTasksRoute;

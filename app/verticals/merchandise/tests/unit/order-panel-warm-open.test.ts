@@ -184,8 +184,8 @@ const OrdersList = () => {
 };
 
 /** The side panel of `page.tsx`: `useOrderDetail` over the list source of the same request. */
-const panelFor = (orderId: string) => {
-  const OrderPanel = () => {
+const panelFor = (orderId: string) =>
+  function OrderPanel() {
     const detail = useOrderDetail(orderId, 0, company, {
       legalEntityId: company.legalEntityId,
       query: firstOrdersPage(PAGE_SIZE),
@@ -197,12 +197,10 @@ const panelFor = (orderId: string) => {
     }
     return createElement('output', null, detail.status);
   };
-  return OrderPanel;
-};
 
 /** The full order page of `order-detail-page.tsx`: its own one-row list and `useOrderDetail` without a source. */
-const fullPageFor = (orderId: string) => {
-  const OrderPage = () => {
+const fullPageFor = (orderId: string) =>
+  function OrderPage() {
     useOrders(company.legalEntityId, firstOrdersPage(1), company);
     const detail = useOrderDetail(orderId, 0, company);
     statuses.push(detail.status);
@@ -211,8 +209,6 @@ const fullPageFor = (orderId: string) => {
     }
     return createElement('output', null, detail.status);
   };
-  return OrderPage;
-};
 
 const unmounts: (() => void)[] = [];
 
@@ -322,7 +318,7 @@ it.live('a row warmed by pointer intent opens its panel at once: ready on the fi
     const page = ordersPageData.snapshot(listInput);
     const records = page.state === 'ready' ? page.value : undefined;
     const row = document.createElement('tr');
-    row.dataset.index = String(LIST_WARM_ROWS);
+    row.dataset['index'] = String(LIST_WARM_ROWS);
     const props = orderDetailIntent(listInput, records, records?.orders ?? []);
     props.onPointerEnter({ currentTarget: row });
     props.onFocus({ currentTarget: row });
@@ -347,7 +343,7 @@ it.live('a row warmed by pointer intent opens on the full order page at once: re
     const page = ordersPageData.snapshot(listInput);
     const records = page.state === 'ready' ? page.value : undefined;
     const row = document.createElement('tr');
-    row.dataset.index = String(LIST_WARM_ROWS);
+    row.dataset['index'] = String(LIST_WARM_ROWS);
     const props = orderDetailIntent(listInput, records, records?.orders ?? []);
     props.onPointerEnter({ currentTarget: row });
     props.onFocus({ currentTarget: row });

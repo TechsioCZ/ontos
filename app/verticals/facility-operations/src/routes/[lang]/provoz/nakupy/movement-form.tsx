@@ -15,6 +15,7 @@ import {
   useAtomSubscribe,
 } from '@app/core-runtime/ui/form';
 import { useModernI18n } from '@modern-js/plugin-i18n/runtime';
+import type { UseModernI18nReturn } from '@modern-js/plugin-i18n/runtime';
 import { StatusText } from '@techsio/ui-kit/atoms/status-text';
 import { useToast } from '@techsio/ui-kit/molecules/toast';
 import { useState } from 'react';
@@ -185,7 +186,7 @@ interface MovementSubmission {
     readonly setError: (message: string | undefined) => void;
   };
   readonly item: StockItem;
-  readonly labels: { readonly k: ReturnType<typeof usePurchasingT>; readonly t: ReturnType<typeof useModernI18n>['t'] };
+  readonly labels: { readonly k: ReturnType<typeof usePurchasingT>; readonly t: UseModernI18nReturn['t'] };
   readonly plannedId?: StockPlannedIssue['id'];
   readonly refs: () => StockRef[];
   readonly run: RunCommand;

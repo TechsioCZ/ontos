@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { NodeServices } from '@effect/platform-node';
-import { ConfigProvider, Effect, Exit, Layer, ManagedRuntime, Result, Schema } from 'effect';
+import { Array as EffectArray, ConfigProvider, Effect, Exit, Layer, ManagedRuntime, Result, Schema } from 'effect';
 import {
   assertSymmyStorefrontImage,
   assertSymmyStorefrontPages,
@@ -107,7 +107,7 @@ await test('public proof verifies exact fresh search identity, real category lis
         transport.calls.map((call) => call.init?.method),
         ['POST', 'GET', 'GET', 'GET'],
       );
-      const [first] = transport.calls;
+      const first = EffectArray.getUnsafe(transport.calls, 0);
       assert.notEqual(first, undefined);
       assert.equal(first.init?.method, 'POST');
       assert.equal(first.init?.body, JSON.stringify({ q: input.sku }));

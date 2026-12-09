@@ -1,6 +1,7 @@
 import { NodeServices } from '@effect/platform-node';
 import type { PgClient } from '@effect/sql-pg';
 import { Clock, Context, Deferred, Duration, Effect, Fiber, FileSystem, Layer, Option, Ref, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { LockTimeoutError } from 'effect/sql/SqlError';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
@@ -445,7 +446,9 @@ const changeBehindAHolder = (tenantId: TenantId, admin: PgClient.PgClient) =>
     return yield* Effect.void;
   });
 
-it.layer(NodeServices.layer, { excludeTestServices: true })('the tenant scope fence', (suite) => {
+const nativeServices = Layer.mergeAll(NodeServices.layer, SecureRandom.layerWebCrypto);
+
+it.layer(nativeServices, { excludeTestServices: true })('the tenant scope fence', (suite) => {
   suite.effect('a reconcile interrupted inside its engine write still finishes, commits and releases the fence', () =>
     Effect.gen(function* interruptedReconcile() {
       const gate = {

@@ -48,7 +48,7 @@ const CustomerDetailView = ({
     () => {
       toaster.create({ title: t(`${CUSTOMER_DETAIL_KEY}.toastRenamed`), type: 'success' });
     },
-    t,
+    (key, values) => (values === undefined ? t(key) : t(key, values)),
     undefined,
     blocker,
   );

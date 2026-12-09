@@ -21,7 +21,7 @@ export const CheckoutRequestSchema = Schema.Struct({
     email: Schema.Trim.check(
       Schema.isMinLength(3),
       Schema.isMaxLength(200),
-      Schema.isPattern(/^[^\s@]+@[^\s@]+\.[^\s@]+$/u),
+      Schema.isPattern(/^[^\s@]+@[^\s@][^\s@.]*\.[^\s@]+$/u),
     ),
     firstName: name,
     lastName: name,

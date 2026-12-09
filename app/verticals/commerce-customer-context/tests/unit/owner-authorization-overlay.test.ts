@@ -1,6 +1,11 @@
 import { addSavedAddressAction } from '../../src/actions/add-saved-address.action.ts';
 /* eslint-disable anti-slop/no-chained-type-assertions, typescript/no-unsafe-type-assertion -- The test harness decodes fixture rows through each owner routine schema before exposing Core's private branded transaction capability; expires: 2027-03-31. */
-import type { OwnerAuthorizationInput, ScopedRoutineDefinition, ScopedTransactionExecutor } from '@app/core-runtime';
+import type {
+  OwnerAuthorizationInput,
+  OwnerAuthorizationOutcome,
+  ScopedRoutineDefinition,
+  ScopedTransactionExecutor,
+} from '@app/core-runtime';
 import { makeAccessDecisionService } from '@app/core-runtime/access/enforcement';
 import type { AccessDecision } from '@app/core-runtime/access/decision/contract';
 import type { GateInput } from '@app/core-runtime/access/enforcement';
@@ -12,7 +17,11 @@ import {
 import { DateTime, Deferred, Effect, Fiber, Option, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
-import { ownerAuthorizationFromExit, TrustedPrincipalContextSchema } from '@app/core-runtime';
+import {
+  decodeOwnerAuthorizationOutcome,
+  ownerAuthorizationFromExit,
+  TrustedPrincipalContextSchema,
+} from '@app/core-runtime';
 import { CommercePortalAuthSessionReadUnavailable } from '../../api/portal-auth/provider/session-read-unavailable.ts';
 import { bindScopedWorkloadAdmission } from '../../../../packages/core-runtime/src/access/enforcement/workload-admission.ts';
 import {
@@ -24,8 +33,12 @@ import {
 import { CustomerPriceGroupResolutionRequestSchema } from '../../shared/apis/customer-price-group-resolution.ts';
 import { customerPriceGroupOwnerFacts } from '../../src/api/customer-price-group-read-permission.ts';
 import { customerPriceGroupResolutionRead } from '../../src/api/customer-price-group-resolution.read.ts';
-import { makeCommerceCustomerContextOwnerAuthorizationOverlay } from '../../src/persistence/owner-authorization-overlay.ts';
+import {
+  counterpartyPermissionByOperation,
+  makeCommerceCustomerContextOwnerAuthorizationOverlay,
+} from '../../src/persistence/owner-authorization-overlay.ts';
 import type { CommercePortalSessionLivenessService } from '../../src/portal-auth/persistence/portal-auth-session-liveness.ts';
+import { probeCounterpartyId, publishedOwnerFacts } from '../support/owner-facts-probe.ts';
 
 const tenantId = '20000000-0000-4000-8000-000000000001';
 const legalEntityId = '30000000-0000-4000-8000-000000000001';
@@ -110,6 +123,10 @@ const accessManageGrantMissing = refused(
   'deny.owner.counterparty_grant_missing',
   'requires.counterparty.access.manage',
 );
+/** No binding of this principal to the profile is visible, so the profile's own existence is never told. */
+const retailProfileReadBindingMissing = refused('deny.owner.retail_binding_not_found', 'requires.retail.profile.read');
+/** The bare decision Core acts on, for tests that pin only which way the owner rule decides. */
+const decisionOf = (outcome: OwnerAuthorizationOutcome) => decodeOwnerAuthorizationOutcome(outcome).decision;
 
 it.effect('denies once the owner row is revoked', () =>
   Effect.gen(function* ownerRevoked() {
@@ -203,11 +220,10 @@ it.effect('allows the Counterparty the owner granted and denies a different one 
 );
 
 /**
- * Every counterparty-governed read the owner's catalogue does not publish (R5b-1). Each names the
- * owner-local Counterparty Permission the overlay must apply to its Counterparty fact; an unmapped
- * operation is denied, so this table is the spec the overlay is held to.
+ * Counterparty-governed reads and the owner-local Permission the overlay must apply to their Counterparty
+ * fact (R5b-1). The catalogue publishes them; this table pins which Permission each one needs.
  */
-const UNPUBLISHED_COUNTERPARTY_READ_PERMISSIONS = [
+const SUPPORTING_COUNTERPARTY_READ_PERMISSIONS = [
   ['commerce.customer-context.api.customer-payment-term-entitlement-read', 'counterparty.profile.read'],
   ['commerce.customer-context.api.payment-terms-resolution', 'counterparty.profile.read'],
   ['commerce.customer-context.api.customer-price-group-assignment-read', 'counterparty.profile.read'],
@@ -218,7 +234,7 @@ const UNPUBLISHED_COUNTERPARTY_READ_PERMISSIONS = [
 it.effect('denies a Counterparty-governed read whose fact names a different Counterparty (R5b-1)', () =>
   Effect.gen(function* buyerATargetB() {
     const overlay = makeCommerceCustomerContextOwnerAuthorizationOverlay();
-    for (const [operationKey, permission] of UNPUBLISHED_COUNTERPARTY_READ_PERMISSIONS) {
+    for (const [operationKey, permission] of SUPPORTING_COUNTERPARTY_READ_PERMISSIONS) {
       // The buyer holds a grant only for counterparty A; the request names B, so the owner rule
       // must refuse rather than fall through to the scope-wide capability.
       const decision = yield* overlay.authorize(
@@ -233,7 +249,7 @@ it.effect('denies a Counterparty-governed read whose fact names a different Coun
 it.effect('admits a Counterparty-governed read only with the exact owner permission (R5b-1)', () =>
   Effect.gen(function* exactOwnerPermission() {
     const overlay = makeCommerceCustomerContextOwnerAuthorizationOverlay();
-    for (const [operationKey, permission] of UNPUBLISHED_COUNTERPARTY_READ_PERMISSIONS) {
+    for (const [operationKey, permission] of SUPPORTING_COUNTERPARTY_READ_PERMISSIONS) {
       const rowsWith = (permissionCode: string) => () => [{ ...ownerRow('ACTIVE'), permission_code: permissionCode }];
       const granted = yield* overlay.authorize(
         transactionWith(rowsWith(permission)),
@@ -343,9 +359,58 @@ it.effect('denies a Retail capability whose profile fact or retail permission is
 
     expect(profileOnly).toEqual(refused('deny.owner.retail_fact_missing'));
     expect(permissionOnly).toEqual(refused('deny.owner.retail_fact_missing'));
-    // The owner profile has no binding for this principal: the durable owner state is unavailable,
-    // which is a 503 and never an allow (fail closed, O48).
-    expect(unboundProfile).toBe('unavailable');
+    // No profile is visible to this scope: the same refusal as another customer's profile, never a retryable outage.
+    expect(unboundProfile).toEqual(retailProfileReadBindingMissing);
+  }),
+);
+
+it.effect('denies an unknown Retail profile like a foreign one, and keeps an unreadable owner state unavailable', () =>
+  Effect.gen(function* unknownRetailProfile() {
+    const overlay = makeCommerceCustomerContextOwnerAuthorizationOverlay();
+    const input = factInput('commerce.customer-context.api.retail-access-decision', {
+      retailPermission: 'retail.profile.read',
+      retailProfileId: 'profile-one',
+    });
+    for (const operation of ['action', 'read'] as const) {
+      const decide = (resolution: { readonly outcome: string; readonly payload: null }) =>
+        overlay.authorize(
+          transactionWith((routineKey) =>
+            routineKey === 'profile.resolve-principal'
+              ? [resolution]
+              : [{ outcome: 'BINDING_NOT_FOUND', payload: null }],
+          ),
+          { ...input, operation },
+        );
+      expect(yield* decide({ outcome: 'PROFILE_NOT_FOUND', payload: null })).toEqual(retailProfileReadBindingMissing);
+      // A projection that cannot be read proves nothing about the profile (fail closed, O48).
+      expect(yield* decide({ outcome: 'RETAIL_PRINCIPAL_BOUND', payload: null })).toBe('unavailable');
+    }
+  }),
+);
+
+it.effect('locks the Retail binding for an Action before it reads grants, and never for a Read (#325)', () =>
+  Effect.gen(function* retailActionsSerializeAgainstRevoke() {
+    const overlay = makeCommerceCustomerContextOwnerAuthorizationOverlay();
+    const routinesFor = Effect.fnUntraced(function* routinesFor(operation: 'action' | 'read') {
+      const calls: string[] = [];
+      yield* overlay.authorize(
+        transactionWith((routineKey) => {
+          calls.push(routineKey);
+          return [];
+        }),
+        {
+          ...factInput('commerce.customer-context.api.retail-access-decision', {
+            retailPermission: 'retail.profile.read',
+            retailProfileId: 'profile-one',
+          }),
+          operation,
+        },
+      );
+      return calls;
+    });
+
+    expect(yield* routinesFor('action')).toEqual(['profile.lock-binding', 'profile.resolve-principal']);
+    expect(yield* routinesFor('read')).toEqual(['profile.resolve-principal']);
   }),
 );
 
@@ -619,13 +684,13 @@ const gateFor = (keys: readonly string[], companies: readonly string[] = [compan
     },
   });
 };
-const decide = (callScope: CallScope, keys: readonly string[], companies?: readonly string[]) =>
+const gateDecision = (callScope: CallScope, keys: readonly string[], companies?: readonly string[]) =>
   gateFor(keys, companies).decide({ carrier: resolutionCarrier, legalEntityScope: 'required', now, scope: callScope });
 
 /** The owner's routines over the scoped transaction of the read's own company, each row decoded by its schema. */
 const storefrontTransaction = (callScope: CallScope, handler: RoutineHandler): ScopedTransactionExecutor => ({
   ...transactionWith(handler),
-  scope: { legalEntityId: callScope.legalEntityId, tenantId: callScope.tenantId },
+  scope: callScope,
 });
 
 /** The transaction exactly as the read runtime hands it to the owner overlay: sealed with the gate's own decision. */
@@ -641,7 +706,7 @@ const ownerInput = (callScope: CallScope, request: typeof resolutionRequest): Ow
   operation: 'read',
   operationAt: storefrontOperationAt,
   operationKey: descriptor.readKey,
-  ownerFacts: customerPriceGroupOwnerFacts(request),
+  ownerFacts: customerPriceGroupOwnerFacts(request, callScope),
   owningModuleKey: 'commerce.customer-context',
   scope: callScope,
   targets: [],
@@ -669,7 +734,7 @@ describe("a storefront-relayed resolution of its own shop's Retail customer", ()
   it.effect('is admitted by the gate as commerce.storefront-client and by the owner rule for that profile', () =>
     Effect.gen(function* admitted() {
       const callScope = calledBy('pricing');
-      const decision = yield* decide(callScope, ['commerce.storefront-client']);
+      const decision = yield* gateDecision(callScope, ['commerce.storefront-client']);
       expect(decision.outcome).toBe('ALLOWED');
       const routineCalls: (readonly [string, readonly unknown[]])[] = [];
       const answer = yield* makeCommerceCustomerContextOwnerAuthorizationOverlay().authorize(
@@ -688,7 +753,7 @@ describe("a storefront-relayed resolution of its own shop's Retail customer", ()
   it.effect('refuses a profile that is no Retail profile of the company the storefront is registered for', () =>
     Effect.gen(function* foreignProfile() {
       const callScope = calledBy('pricing');
-      const decision = yield* decide(callScope, ['commerce.storefront-client']);
+      const decision = yield* gateDecision(callScope, ['commerce.storefront-client']);
       const answer = yield* makeCommerceCustomerContextOwnerAuthorizationOverlay().authorize(
         sealed(callScope, decision, (routineKey) =>
           routineKey === PROFILE_INSPECT
@@ -704,11 +769,11 @@ describe("a storefront-relayed resolution of its own shop's Retail customer", ()
   it.effect("refuses another company's storefront, another workload and another calling module at the gate", () =>
     Effect.gen(function* refusedAtGate() {
       // Registered only for another company: the workload may not act in this one.
-      expect((yield* decide(calledBy('pricing'), ['commerce.storefront-client'], [otherCompany])).outcome).toBe(
+      expect((yield* gateDecision(calledBy('pricing'), ['commerce.storefront-client'], [otherCompany])).outcome).toBe(
         'DENIED',
       );
-      expect((yield* decide(calledBy('pricing'), ['demo.storefront-client'])).outcome).toBe('DENIED');
-      expect((yield* decide(calledBy('catalog'), ['commerce.storefront-client'])).outcome).toBe('DENIED');
+      expect((yield* gateDecision(calledBy('pricing'), ['demo.storefront-client'])).outcome).toBe('DENIED');
+      expect((yield* gateDecision(calledBy('catalog'), ['commerce.storefront-client'])).outcome).toBe('DENIED');
     }),
   );
 
@@ -727,7 +792,7 @@ describe("a storefront-relayed resolution of its own shop's Retail customer", ()
         reasons: ['deny.owner.retail_binding_not_found', 'requires.retail.profile.read'],
       });
       // A Counterparty (B2B) profile still needs the caller's own Counterparty grant, storefront or not.
-      const decision = yield* decide(callScope, ['commerce.storefront-client']);
+      const decision = yield* gateDecision(callScope, ['commerce.storefront-client']);
       expect(
         yield* overlay.authorize(
           sealed(callScope, decision, () => []),
@@ -808,5 +873,174 @@ it.effect(
       expect(yield* overlay.authorize(unselected.transaction, input)).not.toBe('allowed');
       unselected.close();
       expect(yield* overlay.authorize(native, input)).not.toBe('allowed');
+    }),
+);
+
+/** Counterparty data a trusted Storefront request may reach with a grant for exactly that Storefront (#328). */
+const STOREFRONT_CONTEXT_OPERATIONS = [
+  'commerce.customer-context.api.customer-payment-term-entitlement-read',
+  'commerce.customer-context.api.customer-price-group-assignment-read',
+  'commerce.customer-context.api.customer-price-group-resolution',
+  'commerce.customer-context.api.customer-profile-read',
+  'commerce.customer-context.api.customer-profile-trading-gate',
+  'commerce.customer-context.api.delivery-destination-resolution',
+  'commerce.customer-context.api.invoice-recipient-resolution',
+  'commerce.customer-context.api.market-subject-restrictions-current',
+  'commerce.customer-context.api.payment-terms-resolution',
+  'commerce.customer-context.api.purchase-currency-resolution',
+  'commerce.customer-context.api.repeat-order-preparation',
+  'commerce.customer-context.api.saved-address-defaults',
+  'commerce.customer-context.api.saved-address-detail',
+  'commerce.customer-context.api.saved-address-list',
+] as const;
+
+/**
+ * Records and policies that carry no Storefront of their own: admitting a Storefront grant would open every
+ * Storefront's data to it, so only a Counterparty-wide grant decides them.
+ */
+const COUNTERPARTY_WIDE_OPERATIONS = [
+  'commerce.customer-context.api.counterparty-all-customer-archive',
+  'commerce.customer-context.api.counterparty-all-order-history',
+  'commerce.customer-context.api.counterparty-all-order-history-detail',
+  'commerce.customer-context.api.counterparty-order-history',
+  'commerce.customer-context.api.counterparty-order-history-detail',
+  'commerce.customer-context.api.customer-archive',
+  'commerce.customer-context.api.purchase-limit-policy-read',
+  'commerce.customer-context.change-counterparty-purchase-limit',
+  'commerce.customer-context.change-principal-purchase-limit-override',
+] as const;
+
+const trustedStorefront = 'storefront-one';
+const otherStorefront = 'storefront-two';
+const { trustedStorefrontId: _trusted, ...scopeWithoutStorefront } = scope;
+
+/** The real resolver and the real owner rule, over one ACTIVE grant of exactly the operation's Permission. */
+const decideWithGrant = (input: {
+  readonly grantStorefrontId: string | null;
+  readonly operationKey: string;
+  readonly requestScope: OwnerAuthorizationInput['scope'];
+}) => {
+  const permission = counterpartyPermissionByOperation.get(input.operationKey);
+  const facts = publishedOwnerFacts('COUNTERPARTY', input.requestScope, otherStorefront).get(input.operationKey);
+  expect(permission, input.operationKey).toBeDefined();
+  expect(facts?.['counterpartyId'], input.operationKey).toBe(probeCounterpartyId);
+  return makeCommerceCustomerContextOwnerAuthorizationOverlay()
+    .authorize(
+      transactionWith((routineKey) =>
+        routineKey.startsWith('counterparty-access.')
+          ? [{ ...ownerRow('ACTIVE', input.grantStorefrontId), permission_code: permission }]
+          : [],
+      ),
+      {
+        ...factInput(input.operationKey, facts),
+        operation: input.operationKey.includes('.api.') ? 'read' : 'action',
+        scope: input.requestScope,
+      },
+    )
+    .pipe(Effect.map(decisionOf));
+};
+
+it.effect('admits a grant for the trusted Storefront, and no other, on Storefront-context reads (#328)', () =>
+  Effect.gen(function* trustedStorefrontGrant() {
+    for (const operationKey of STOREFRONT_CONTEXT_OPERATIONS) {
+      const decide = (grantStorefrontId: string | null, requestScope: OwnerAuthorizationInput['scope'] = scope) =>
+        decideWithGrant({ grantStorefrontId, operationKey, requestScope });
+
+      expect(yield* decide(trustedStorefront), operationKey).toBe('allowed');
+      expect(yield* decide(null), operationKey).toBe('allowed');
+      // The request payload names storefront-two throughout: it never selects the scope the grant is held to.
+      expect(yield* decide(otherStorefront), operationKey).toBe('denied');
+      expect(yield* decide(otherStorefront, scopeWithoutStorefront), operationKey).toBe('denied');
+      expect(yield* decide(trustedStorefront, scopeWithoutStorefront), operationKey).toBe('denied');
+      expect(yield* decide(null, scopeWithoutStorefront), operationKey).toBe('allowed');
+    }
+  }),
+);
+
+it.effect('keeps records without a Storefront of their own to Counterparty-wide grants (#328)', () =>
+  Effect.gen(function* counterpartyWideOnly() {
+    for (const operationKey of COUNTERPARTY_WIDE_OPERATIONS) {
+      const decide = (grantStorefrontId: string | null) =>
+        decideWithGrant({ grantStorefrontId, operationKey, requestScope: scope });
+
+      expect(yield* decide(trustedStorefront), operationKey).toBe('denied');
+      expect(yield* decide(otherStorefront), operationKey).toBe('denied');
+      expect(yield* decide(null), operationKey).toBe('allowed');
+    }
+  }),
+);
+
+const receiptFacts = (requestScope: OwnerAuthorizationInput['scope']) =>
+  publishedOwnerFacts('COUNTERPARTY', requestScope, otherStorefront).get(
+    'commerce.customer-context.api.customer-price-group-assignment-receipt',
+  );
+
+// The receipt's owner rule first asks the sealed source gate, which no unit transaction answers, so this pins
+// the facts that rule falls back to.
+it('names only the trusted Storefront on the source-gated Assignment receipt read (#328)', () => {
+  expect(receiptFacts(scope)).toStrictEqual({ counterpartyId: probeCounterpartyId, storefrontId: trustedStorefront });
+  expect(receiptFacts(scopeWithoutStorefront)).toStrictEqual({ counterpartyId: probeCounterpartyId });
+});
+
+it.effect('decides a replay on the same facts without taking the grant lock', () =>
+  Effect.gen(function* replayWithoutLock() {
+    let grantState: 'ACTIVE' | 'REVOKED' = 'ACTIVE';
+    const calls: string[] = [];
+    const transaction = transactionWith((routineKey) => {
+      calls.push(routineKey);
+      return routineKey.includes('lock') ? [] : [ownerRow(grantState)];
+    });
+    const overlay = makeCommerceCustomerContextOwnerAuthorizationOverlay();
+    const input = factInput(grantCounterpartyCommerceAccess, { counterpartyId });
+
+    const { authorizeReplay } = overlay;
+    expect(authorizeReplay).toBeDefined();
+    const decide = authorizeReplay ?? (() => Effect.succeed('unavailable' as const));
+    expect(yield* decide(transaction, input)).toBe('allowed');
+    grantState = 'REVOKED';
+    expect(yield* decide(transaction, input)).toBe('denied');
+    expect(calls.some((key) => key.includes('lock'))).toBe(false);
+  }),
+);
+
+it.effect(
+  'lets a person see the history of exactly the Counterparty scope they may read the access of (#1405 AC-09)',
+  () =>
+    Effect.gen(function* historyVisibility() {
+      const overlay = makeCommerceCustomerContextOwnerAuthorizationOverlay();
+      const visibility = 'commerce.customer-context.api.counterparty-invitation-history-visibility';
+      const rows =
+        (permissionCode: string, storefrontResourceId: string | null = null) =>
+        (routineKey: string, values: readonly unknown[]) =>
+          routineKey === 'counterparty-access.lock-grant-authority' && values[0] === counterpartyId
+            ? [{ ...ownerRow('ACTIVE', storefrontResourceId), permission_code: permissionCode }]
+            : [];
+      const decide = (grant: ReturnType<typeof rows>, facts: Readonly<Record<string, string>>) =>
+        overlay.authorize(transactionWith(grant), factInput(visibility, facts));
+      const accessReadGrantMissing = refused(
+        'deny.owner.counterparty_grant_missing',
+        'requires.counterparty.access.read',
+      );
+
+      // the exact owner permission, for the Counterparty and each of its Storefronts
+      expect(yield* decide(rows('counterparty.access.read'), { counterpartyId })).toBe('allowed');
+      expect(yield* decide(rows('counterparty.access.read'), { counterpartyId, storefrontId: 'storefront-one' })).toBe(
+        'allowed',
+      );
+      // managing access, or any other Counterparty Permission, is not reading it
+      for (const other of ['counterparty.access.manage', 'counterparty.profile.read', 'counterparty.purchase.submit']) {
+        expect(yield* decide(rows(other), { counterpartyId })).toEqual(accessReadGrantMissing);
+      }
+      // no tie: another Counterparty
+      expect(yield* decide(rows('counterparty.access.read'), { counterpartyId: 'counterparty-two' })).toEqual(
+        accessReadGrantMissing,
+      );
+      // a Storefront grant is that Storefront only
+      const storefrontGrant = rows('counterparty.access.read', 'storefront-one');
+      expect(yield* decide(storefrontGrant, { counterpartyId, storefrontId: 'storefront-one' })).toBe('allowed');
+      expect(yield* decide(storefrontGrant, { counterpartyId, storefrontId: 'storefront-two' })).toEqual(
+        accessReadGrantMissing,
+      );
+      expect(yield* decide(storefrontGrant, { counterpartyId })).toEqual(accessReadGrantMissing);
     }),
 );

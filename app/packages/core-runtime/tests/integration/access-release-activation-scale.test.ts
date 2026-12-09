@@ -3,7 +3,8 @@ import { fileURLToPath } from 'node:url';
 import { v1 } from '@authzed/authzed-node';
 import { NodeServices } from '@effect/platform-node';
 import type { PgClient } from '@effect/sql-pg';
-import { Console, Crypto, DateTime, Duration, Effect, Stream, FileSystem, Layer, Path, Result, Schema } from 'effect';
+import { Console, DateTime, Duration, Effect, Stream, FileSystem, Layer, Path, Result, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 import { ChildProcess } from 'effect/process';
 
@@ -147,10 +148,10 @@ const withDatabase = <Value, Failure, Requirements>(
 ) =>
   Effect.gen(function* scaleScenario() {
     const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
-    const crypto = yield* Crypto.Crypto;
+    const crypto = yield* SecureRandom.SecureRandom;
     const configuration = yield* loadSpiceDbConfig({ envPath: '/dev/null' });
     const bootstrapConnection = yield* makeTestPgClient(connections.admin.connectionString, { maxConnections: 1 });
-    const database = `access_release_scale_${(yield* crypto.randomUUIDv4()).replaceAll('-', '')}`;
+    const database = `access_release_scale_${(yield* crypto.uuidV4()).replaceAll('-', '')}`;
     yield* bootstrapConnection.unsafe(`create database "${database}"`).pipe(Effect.orDie);
     yield* Effect.addFinalizer(() =>
       bootstrapConnection.unsafe(`drop database if exists "${database}" with (force)`).pipe(Effect.orDie),
@@ -202,15 +203,15 @@ const bootstrapStageTenant = Effect.fn('test.bootstrapStageTenant')(function* bo
   older: readonly AccessCatalogModule[],
   companies: number,
 ) {
-  const crypto = yield* Crypto.Crypto;
-  const tenantId = TenantIdSchema.make(yield* crypto.randomUUIDv4());
-  const owner = PrincipalIdSchema.make(yield* crypto.randomUUIDv4());
+  const crypto = yield* SecureRandom.SecureRandom;
+  const tenantId = TenantIdSchema.make(yield* crypto.uuidV4());
+  const owner = PrincipalIdSchema.make(yield* crypto.uuidV4());
   const legalEntityIds = yield* Effect.all(
-    Array.from({ length: companies }, () => Effect.map(crypto.randomUUIDv4(), (id) => LegalEntityIdSchema.make(id))),
+    Array.from({ length: companies }, () => Effect.map(crypto.uuidV4(), (id) => LegalEntityIdSchema.make(id))),
   );
   const moduleStates = yield* Effect.all(
     older.map(({ moduleId }) =>
-      Effect.map(crypto.randomUUIDv4(), (id) => `('${id}', '${tenantId}', '${moduleId}', 'active')`),
+      Effect.map(crypto.uuidV4(), (id) => `('${id}', '${tenantId}', '${moduleId}', 'active')`),
     ),
   );
   const statements = [
@@ -232,176 +233,175 @@ const bootstrapStageTenant = Effect.fn('test.bootstrapStageTenant')(function* bo
   return { bootstrapped, tenant: { owner, scopes: companies + 1, tenantId } satisfies StageTenant };
 });
 
-it.layer(NodeServices.layer, { excludeTestServices: true })(
-  'access catalog release activation at stage scale',
-  (suite) => {
-    suite.effect(
-      'publishes the deployed catalog to five stage-shaped tenants well inside the activation budget',
-      () =>
-        withDatabase((admin) =>
-          Effect.gen(function* stageScale() {
-            const full = yield* deployedModules;
-            const older = olderDeploymentOf(full, STAGE_INITIAL_CAPABILITIES);
-            const fullRelease = releaseOf(full);
-            const olderRelease = releaseOf(older);
-            expect(olderRelease.entries).toHaveLength(STAGE_INITIAL_CAPABILITIES);
-            const added = fullRelease.entries.length - STAGE_INITIAL_CAPABILITIES;
-            const fullCells = Result.getOrThrow(compileFullAccessRole(fullRelease)).cells.length;
-            const olderCells = Result.getOrThrow(compileFullAccessRole(olderRelease)).cells.length;
+const nativeServices = Layer.mergeAll(NodeServices.layer, SecureRandom.layerWebCrypto);
 
-            const tenants: StageTenant[] = [];
-            for (const companies of COMPANIES_PER_TENANT) {
-              const { bootstrapped, tenant } = yield* bootstrapStageTenant(admin, older, companies);
-              expect(bootstrapped.cells).toHaveLength(olderCells);
-              tenants.push(tenant);
-            }
-            // The first tenant also has five roles of its own, pinned to the older release: they get Novinky.
-            const [first] = tenants;
-            if (first === undefined) {
-              return yield* Effect.die('no tenant');
-            }
-            const crypto = yield* Crypto.Crypto;
-            const changes = yield* AccessChangesStore;
-            const firstScope = yield* scopeFor(first.tenantId, first.owner);
-            const firstState = yield* changes.loadTenantChanges(firstScope).pipe(Effect.orDie);
-            const [preset] = firstState.roles;
-            if (preset === undefined) {
-              return yield* Effect.die('no preset');
-            }
-            for (let index = 0; index < EXTRA_ROLES; index += 1) {
-              const roleId = RoleIdSchema.make(yield* crypto.randomUUIDv4());
-              const now = yield* DateTime.nowAsDate;
-              yield* changes
-                .recordRole({
-                  revision: {
-                    catalogSnapshotId: CatalogSnapshotIdSchema.make(preset.revision.catalogSnapshotId),
-                    cells: preset.revision.cells.slice(0, 40 * (index + 1)),
-                    createdAt: now,
-                    createdBy: first.owner,
-                    id: RoleRevisionIdSchema.make(yield* crypto.randomUUIDv4()),
-                    provenance: 'manual',
-                    revision: 1,
-                    roleId,
-                    tenantId: first.tenantId,
-                  },
-                  role: {
-                    createdAt: now,
-                    createdBy: first.owner,
-                    id: roleId,
-                    name: `Role ${String(index)}`,
-                    tenantId: first.tenantId,
-                  },
-                  scope: firstScope,
-                })
-                .pipe(Effect.orDie);
-            }
+it.layer(nativeServices, { excludeTestServices: true })('access catalog release activation at stage scale', (suite) => {
+  suite.effect(
+    'publishes the deployed catalog to five stage-shaped tenants well inside the activation budget',
+    () =>
+      withDatabase((admin) =>
+        Effect.gen(function* stageScale() {
+          const full = yield* deployedModules;
+          const older = olderDeploymentOf(full, STAGE_INITIAL_CAPABILITIES);
+          const fullRelease = releaseOf(full);
+          const olderRelease = releaseOf(older);
+          expect(olderRelease.entries).toHaveLength(STAGE_INITIAL_CAPABILITIES);
+          const added = fullRelease.entries.length - STAGE_INITIAL_CAPABILITIES;
+          const fullCells = Result.getOrThrow(compileFullAccessRole(fullRelease)).cells.length;
+          const olderCells = Result.getOrThrow(compileFullAccessRole(olderRelease)).cells.length;
 
-            // The real clock: this suite excludes the test services, so the wall time is the activation's own.
-            const [elapsed, report] = yield* activateCatalogRelease({ modules: full }).pipe(Effect.orDie, Effect.timed);
-            const elapsedMillis = Duration.toMillis(elapsed);
+          const tenants: StageTenant[] = [];
+          for (const companies of COMPANIES_PER_TENANT) {
+            const { bootstrapped, tenant } = yield* bootstrapStageTenant(admin, older, companies);
+            expect(bootstrapped.cells).toHaveLength(olderCells);
+            tenants.push(tenant);
+          }
+          // The first tenant also has five roles of its own, pinned to the older release: they get Novinky.
+          const [first] = tenants;
+          if (first === undefined) {
+            return yield* Effect.die('no tenant');
+          }
+          const crypto = yield* SecureRandom.SecureRandom;
+          const changes = yield* AccessChangesStore;
+          const firstScope = yield* scopeFor(first.tenantId, first.owner);
+          const firstState = yield* changes.loadTenantChanges(firstScope).pipe(Effect.orDie);
+          const [preset] = firstState.roles;
+          if (preset === undefined) {
+            return yield* Effect.die('no preset');
+          }
+          for (let index = 0; index < EXTRA_ROLES; index += 1) {
+            const roleId = RoleIdSchema.make(yield* crypto.uuidV4());
+            const now = yield* DateTime.nowAsDate;
+            yield* changes
+              .recordRole({
+                revision: {
+                  catalogSnapshotId: CatalogSnapshotIdSchema.make(preset.revision.catalogSnapshotId),
+                  cells: preset.revision.cells.slice(0, 40 * (index + 1)),
+                  createdAt: now,
+                  createdBy: first.owner,
+                  id: RoleRevisionIdSchema.make(yield* crypto.uuidV4()),
+                  provenance: 'manual',
+                  revision: 1,
+                  roleId,
+                  tenantId: first.tenantId,
+                },
+                role: {
+                  createdAt: now,
+                  createdBy: first.owner,
+                  id: roleId,
+                  name: `Role ${String(index)}`,
+                  tenantId: first.tenantId,
+                },
+                scope: firstScope,
+              })
+              .pipe(Effect.orDie);
+          }
 
-            expect(report.ordering).toEqual(PublishOrdering.make({}));
-            expect(report.entries).toBe(fullRelease.entries.length);
-            expect(report.previousEntries).toBe(STAGE_INITIAL_CAPABILITIES);
-            const byTenant = new Map(report.tenants.map((entry) => [entry.tenantId, entry] as const));
-            for (const tenant of tenants) {
-              expect(byTenant.get(tenant.tenantId)).toMatchObject({
-                items: tenant === first ? added : 0,
-                outcome: 'followed',
-                presetCellsAdded: fullCells - olderCells,
-                presetFound: true,
-              });
-            }
-            // The projection equals intent afterwards: a second reconcile of every tenant has nothing to write.
-            const writer = yield* AccessProjectionWriter;
-            for (const tenant of tenants) {
-              const again = yield* writer
-                .reconcileTenant({ scope: yield* scopeFor(tenant.tenantId, tenant.owner) })
-                .pipe(Effect.orDie);
-              expect([again.touches, again.deletions]).toEqual([0, 0]);
-            }
-            expect(elapsedMillis).toBeLessThan(WALL_TIME_CEILING_MILLIS);
-            yield* Console.log('[access-release-scale]', {
-              addedCapabilities: added,
-              addedCellsPerPreset: fullCells - olderCells,
-              capabilities: fullRelease.entries.length,
-              elapsedMillis,
-              tenants: tenants.map((tenant) => {
-                const entry = byTenant.get(tenant.tenantId);
-                return {
-                  deletions: entry?.relationshipDeletions,
-                  elapsedMillis: entry?.elapsedMillis,
-                  items: entry?.items,
-                  scopes: tenant.scopes,
-                  touches: entry?.relationshipTouches,
-                };
-              }),
+          // The real clock: this suite excludes the test services, so the wall time is the activation's own.
+          const [elapsed, report] = yield* activateCatalogRelease({ modules: full }).pipe(Effect.orDie, Effect.timed);
+          const elapsedMillis = Duration.toMillis(elapsed);
+
+          expect(report.ordering).toEqual(PublishOrdering.make({}));
+          expect(report.entries).toBe(fullRelease.entries.length);
+          expect(report.previousEntries).toBe(STAGE_INITIAL_CAPABILITIES);
+          const byTenant = new Map(report.tenants.map((entry) => [entry.tenantId, entry] as const));
+          for (const tenant of tenants) {
+            expect(byTenant.get(tenant.tenantId)).toMatchObject({
+              items: tenant === first ? added : 0,
+              outcome: 'followed',
+              presetCellsAdded: fullCells - olderCells,
+              presetFound: true,
             });
-            return yield* Effect.void;
-          }),
-        ),
-      SCENARIO_TIMEOUT_MILLIS,
-    );
+          }
+          // The projection equals intent afterwards: a second reconcile of every tenant has nothing to write.
+          const writer = yield* AccessProjectionWriter;
+          for (const tenant of tenants) {
+            const again = yield* writer
+              .reconcileTenant({ scope: yield* scopeFor(tenant.tenantId, tenant.owner) })
+              .pipe(Effect.orDie);
+            expect([again.touches, again.deletions]).toEqual([0, 0]);
+          }
+          expect(elapsedMillis).toBeLessThan(WALL_TIME_CEILING_MILLIS);
+          yield* Console.log('[access-release-scale]', {
+            addedCapabilities: added,
+            addedCellsPerPreset: fullCells - olderCells,
+            capabilities: fullRelease.entries.length,
+            elapsedMillis,
+            tenants: tenants.map((tenant) => {
+              const entry = byTenant.get(tenant.tenantId);
+              return {
+                deletions: entry?.relationshipDeletions,
+                elapsedMillis: entry?.elapsedMillis,
+                items: entry?.items,
+                scopes: tenant.scopes,
+                touches: entry?.relationshipTouches,
+              };
+            }),
+          });
+          return yield* Effect.void;
+        }),
+      ),
+    SCENARIO_TIMEOUT_MILLIS,
+  );
 
-    suite.effect(
-      'activates through the real script exactly as the migrator starts it: no argument, its environment',
-      () =>
-        withDatabase((admin, databaseUrl) =>
-          Effect.gen(function* migratorPath() {
-            const full = yield* deployedModules;
-            const older = olderDeploymentOf(full, STAGE_INITIAL_CAPABILITIES);
-            const fullRelease = releaseOf(full);
-            const addedCells =
-              Result.getOrThrow(compileFullAccessRole(fullRelease)).cells.length -
-              Result.getOrThrow(compileFullAccessRole(releaseOf(older))).cells.length;
-            const { tenant } = yield* bootstrapStageTenant(admin, older, 1);
-            // `run-zerops-migrator.mjs`: this Node, the script, no argument, the application directory, and the
-            // migrator's environment with this suite's private database as the runtime identity's address.
-            const start = Effect.scoped(
-              Effect.gen(function* startActivation() {
-                const child = yield* ChildProcess.make(process.execPath, [activationScript], {
-                  cwd: appDirectory,
-                  env: { DATABASE_URL: databaseUrl },
-                  extendEnv: true,
-                  forceKillAfter: '1 second',
-                  stderr: 'pipe',
-                  stdin: 'ignore',
-                  stdout: 'pipe',
-                });
-                const [code, stdout, stderr] = yield* Effect.all(
-                  [
-                    child.exitCode,
-                    child.stdout.pipe(Stream.decodeText(), Stream.mkString),
-                    child.stderr.pipe(Stream.decodeText(), Stream.mkString),
-                  ],
-                  { concurrency: 'unbounded' },
-                );
-                return { code: Number(code), output: `${stdout}${stderr}` };
-              }),
-            );
-            const first = yield* start;
-            expect(first.output).not.toContain('ACCESS CATALOG RELEASE ACTIVATION FAILED');
-            expect(first.code).toBe(0);
-            expect(first.output).toMatch(
-              new RegExp(
-                `deployed catalog [0-9a-f-]+: published; newest release [0-9a-f-]+: ${String(fullRelease.entries.length)} capabilities \\(previous release ${String(STAGE_INITIAL_CAPABILITIES)}\\)`,
-                'u',
-              ),
-            );
-            expect(first.output).toContain(
-              `tenant ${tenant.tenantId}: followed; "Plný přístup" found, +${String(addedCells)} cells; Novinky 0;`,
-            );
-            // The next deployment of the same catalog, or a restart: current, and the tenant has nothing to take.
-            const again = yield* start;
-            expect(again.code).toBe(0);
-            expect(again.output).toContain(': Current; newest release');
-            expect(again.output).toContain(
-              `tenant ${tenant.tenantId}: unchanged; "Plný přístup" found, +0 cells; Novinky 0;`,
-            );
-            return yield* Effect.void;
-          }),
-        ),
-      SCENARIO_TIMEOUT_MILLIS,
-    );
-  },
-);
+  suite.effect(
+    'activates through the real script exactly as the migrator starts it: no argument, its environment',
+    () =>
+      withDatabase((admin, databaseUrl) =>
+        Effect.gen(function* migratorPath() {
+          const full = yield* deployedModules;
+          const older = olderDeploymentOf(full, STAGE_INITIAL_CAPABILITIES);
+          const fullRelease = releaseOf(full);
+          const addedCells =
+            Result.getOrThrow(compileFullAccessRole(fullRelease)).cells.length -
+            Result.getOrThrow(compileFullAccessRole(releaseOf(older))).cells.length;
+          const { tenant } = yield* bootstrapStageTenant(admin, older, 1);
+          // `run-zerops-migrator.mjs`: this Node, the script, no argument, the application directory, and the
+          // migrator's environment with this suite's private database as the runtime identity's address.
+          const start = Effect.scoped(
+            Effect.gen(function* startActivation() {
+              const child = yield* ChildProcess.make(process.execPath, [activationScript], {
+                cwd: appDirectory,
+                env: { DATABASE_URL: databaseUrl },
+                extendEnv: true,
+                forceKillAfter: '1 second',
+                stderr: 'pipe',
+                stdin: 'ignore',
+                stdout: 'pipe',
+              });
+              const [code, stdout, stderr] = yield* Effect.all(
+                [
+                  child.exitCode,
+                  child.stdout.pipe(Stream.decodeText(), Stream.mkString),
+                  child.stderr.pipe(Stream.decodeText(), Stream.mkString),
+                ],
+                { concurrency: 'unbounded' },
+              );
+              return { code: Number(code), output: `${stdout}${stderr}` };
+            }),
+          );
+          const first = yield* start;
+          expect(first.output).not.toContain('ACCESS CATALOG RELEASE ACTIVATION FAILED');
+          expect(first.code).toBe(0);
+          expect(first.output).toMatch(
+            new RegExp(
+              `deployed catalog [0-9a-f-]+: published; newest release [0-9a-f-]+: ${String(fullRelease.entries.length)} capabilities \\(previous release ${String(STAGE_INITIAL_CAPABILITIES)}\\)`,
+              'u',
+            ),
+          );
+          expect(first.output).toContain(
+            `tenant ${tenant.tenantId}: followed; "Plný přístup" found, +${String(addedCells)} cells; Novinky 0;`,
+          );
+          // The next deployment of the same catalog, or a restart: current, and the tenant has nothing to take.
+          const again = yield* start;
+          expect(again.code).toBe(0);
+          expect(again.output).toContain(': Current; newest release');
+          expect(again.output).toContain(
+            `tenant ${tenant.tenantId}: unchanged; "Plný přístup" found, +0 cells; Novinky 0;`,
+          );
+          return yield* Effect.void;
+        }),
+      ),
+    SCENARIO_TIMEOUT_MILLIS,
+  );
+});

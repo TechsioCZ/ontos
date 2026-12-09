@@ -450,7 +450,8 @@ export const stageWorkloadFailureReason = (cause: Cause.Cause<unknown>): string 
   }
   const tag = Predicate.hasProperty(problem, '_tag') ? String(problem._tag) : 'unexpected failure';
   const message = Predicate.hasProperty(problem, 'message') ? String(problem.message) : '';
-  const safe = message.replaceAll(/[a-z][a-z0-9+.-]*:\/\/\S+/giu, '<address withheld>').slice(0, 500);
+  // The whole whitespace-delimited word naming an address is withheld, its scheme included.
+  const safe = message.replaceAll(/(?<!\S)\S*:\/\/\S+/gu, '<address withheld>').slice(0, 500);
   return safe === '' ? tag : `${tag}: ${safe}`;
 };
 

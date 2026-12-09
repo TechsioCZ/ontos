@@ -280,6 +280,31 @@ describe('The Portal Auth communication outbox on PostgreSQL (#1406 D1, D2)', ()
       ),
   );
 
+  it.live(
+    'the first pin of a submitted request wins, a second pin answers the first, and a missing row answers none (T3-17)',
+    () =>
+      atNow(
+        Effect.gen(function* pinning() {
+          const { first, prefix } = yield* scopedRun();
+          yield* hold(first.handoff, heldOf(prefix, 'pinned'));
+          const issuanceRef = decodeRef(`${prefix}pinned`);
+          expect(yield* first.store.submittedRequestOf(issuanceRef)).toStrictEqual(Option.none());
+          const winner = yield* first.store.pinSubmittedRequest({ issuanceRef, now: NOW, request: '{"first":true}' });
+          const loser = yield* first.store.pinSubmittedRequest({ issuanceRef, now: NOW, request: '{"second":true}' });
+          expect(winner).toStrictEqual(Option.some('{"first":true}'));
+          expect(loser).toStrictEqual(Option.some('{"first":true}'));
+          expect(yield* first.store.submittedRequestOf(issuanceRef)).toStrictEqual(Option.some('{"first":true}'));
+          const [row] = yield* outboxRowsOf(first.database, prefix);
+          expect(row?.submittedRequest).toBe('{"first":true}');
+          const missing = decodeRef(`${prefix}missing`);
+          expect(
+            yield* first.store.pinSubmittedRequest({ issuanceRef: missing, now: NOW, request: '{}' }),
+          ).toStrictEqual(Option.none());
+          expect(yield* first.store.submittedRequestOf(missing)).toStrictEqual(Option.none());
+        }).pipe(Effect.scoped),
+      ),
+  );
+
   it.live('two relays over one outbox submit every row exactly once and record every decision', () =>
     atNow(
       Effect.gen(function* twoRelays() {
@@ -402,15 +427,14 @@ describe('The Portal Auth communication outbox on PostgreSQL (#1406 D1, D2)', ()
           const second = yield* openProcess();
           yield* hold(first.handoff, heldOf(prefix, 'x1'));
           yield* hold(first.handoff, heldOf(prefix, 'x2'));
-          const revealed = yield* second.handoff.revealSecret({
+          const released = yield* second.handoff.release({
             flow: 'verify-email',
             issuanceRef: decodeRef(`${prefix}x1`),
+            recipientSubjectId: heldOf(prefix, 'x1').issuance.providerSubjectId,
             slot: 'verification_link',
           });
-          expect(Redacted.value(revealed)).toBe(secretOf(`${prefix}x1`));
-          expect(Redacted.value(Option.getOrThrow(yield* second.handoff.endpointOf(decodeRef(`${prefix}x1`))))).toBe(
-            ADDRESS,
-          );
+          expect(Redacted.value(released.secret)).toBe(secretOf(`${prefix}x1`));
+          expect(Redacted.value(released.endpoint)).toBe(ADDRESS);
           yield* second.handoff.settle({ issuanceRef: decodeRef(`${prefix}x1`), state: 'CONSUMED' });
           expect(yield* first.handoff.currentness(decodeRef(`${prefix}x1`))).toBe('CONSUMED');
           const settled = (yield* issuanceRowsOf(first.database, prefix)).find(

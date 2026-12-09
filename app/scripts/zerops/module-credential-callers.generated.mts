@@ -6,12 +6,15 @@
  */
 export const DECLARED_DELEGATED_CALLERS: readonly string[] = Object.freeze([
   'assortment',
+  'availability',
   'catalog',
   'commerce-cart',
   'commerce-customer-context',
   'commerce-market-catalog',
   'commerce-order',
+  'commerce-storefront-api',
   'communications',
+  'content',
   'crm',
   'finance-billing',
   'merchandise',

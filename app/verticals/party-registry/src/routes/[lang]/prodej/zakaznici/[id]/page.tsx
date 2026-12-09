@@ -144,7 +144,7 @@ export const CustomerDetailPageRecordView = ({ onChanged, onRetry, record, stale
     () => {
       toaster.create({ title: t(`${CUSTOMER_DETAIL_KEY}.toastRenamed`), type: 'success' });
     },
-    t,
+    (key, values) => (values === undefined ? t(key) : t(key, values)),
     (href) => {
       void navigate({ to: href });
     },

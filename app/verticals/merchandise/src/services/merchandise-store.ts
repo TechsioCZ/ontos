@@ -179,7 +179,6 @@ const productDocumentWithVariantsSchema = Schema.toEncoded(
   Schema.Struct({ ...storedProductFields, variants: productVariantsSchema }),
 );
 const { priceTiers: _variantTiersSchema, ...storedVariantFields } = ProductVariantSchema.fields;
-void _variantTiersSchema;
 const variantDocumentSchema = Schema.toEncoded(Schema.Struct(storedVariantFields));
 const fullProductDocumentSchema = Schema.toEncoded(ProductSchema);
 const fullVariantDocumentSchema = Schema.toEncoded(ProductVariantSchema);
@@ -309,7 +308,6 @@ export const productRowsOf = Effect.fn('MerchandiseStore.productRowsOf')(functio
   const rate = productRateOf(product, rates, held);
   const encoded = yield* encodeProduct(product);
   const { priceTiers: _tiers, variants: encodedVariants, ...document } = encoded;
-  void _tiers;
   const row: ProductRow = {
     ...scope,
     ...derivedColumns(product, stock, rates, held),
@@ -341,7 +339,6 @@ export const productRowsOf = Effect.fn('MerchandiseStore.productRowsOf')(functio
   };
   const variants: VariantRow[] = (product.variants ?? []).map((variant, position) => {
     const { priceTiers: _variantTiers, ...variantDocument } = encodedVariants?.[position] ?? {};
-    void _variantTiers;
     return {
       ...scope,
       active: variant.active !== false,
@@ -1802,10 +1799,6 @@ const changedEntities = <T extends { readonly id: string }>(before: readonly T[]
 
 const upsertSet = <Row extends ProductRow | OrderRow | CategoryRow>(row: Row) => {
   const { id: _id, legalEntityId: _entity, ordinal: _ordinal, tenantId: _tenant, ...set } = row;
-  void _tenant;
-  void _entity;
-  void _id;
-  void _ordinal;
   return set;
 };
 

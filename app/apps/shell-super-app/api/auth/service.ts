@@ -748,10 +748,9 @@ export const makeAuthenticationService = Effect.fn('AuthenticationService.make')
             ? { scope: requestScope }
             : { savedLegalEntityId: resolved.savedLegalEntityId, scope: requestScope },
         ).pipe(
-          Effect.mapError((selectionFailure) => {
-            void selectionFailure;
-            return unavailable('legal_entity_selection_unavailable');
-          }),
+          Effect.catchTag('LegalEntitySelectionUnavailableError', () =>
+            Effect.fail(unavailable('legal_entity_selection_unavailable')),
+          ),
           observeAuthenticationPhase('session.legal-entities', requestHeaders),
           observeGatewayPhase('session-legal-entities'),
         );

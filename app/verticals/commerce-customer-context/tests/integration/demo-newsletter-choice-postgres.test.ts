@@ -1,8 +1,4 @@
-import {
-  ActionAuthorizationPreflightDatabaseLive,
-  findPostgresFailure,
-  loadDatabaseConnectionPair,
-} from '@app/core-runtime';
+import { findPostgresFailure, loadDatabaseConnectionPair } from '@app/core-runtime';
 import { Array as EffectArray, DateTime, Effect, Layer, Option, Order, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { CoreDatabase, makeCoreDatabase } from '../../../../packages/core-runtime/src/db/client.ts';
@@ -14,6 +10,7 @@ import {
 import type { StoredChoiceSchema } from '../../api/portal-auth/consent/choice-persistence.ts';
 import { ConsentConflictProblemSchema, UpdateCustomerOwnConsentSchema } from '../../shared/portal-auth/consent-api.ts';
 import { CommerceEnrollmentOwnerTransactionRunnerLive } from '../../src/enrollment/orchestration/owner-transaction-runner.ts';
+import { fixturePreflightDatabaseLive } from '../support/database-identities.ts';
 
 const tenantId = 'd1000000-0000-4000-8000-000000000001';
 const legalEntityId = 'd2000000-0000-4000-8000-000000000002';
@@ -254,7 +251,7 @@ it.live(
     const { connections, scope: ownScope } = yield* fixture('d3000000-0000-4000-8000-000000000014');
     const database = yield* makeCoreDatabase(connections.runtime);
     const productionRunner = CommerceEnrollmentOwnerTransactionRunnerLive.pipe(
-      Layer.provide(ActionAuthorizationPreflightDatabaseLive),
+      Layer.provide(fixturePreflightDatabaseLive),
       Layer.provide(Layer.succeed(CoreDatabase, database)),
     );
     yield* Effect.gen(function* roundTripChoice() {

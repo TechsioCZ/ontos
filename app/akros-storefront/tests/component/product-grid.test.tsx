@@ -38,7 +38,7 @@ describe("ProductGrid", () => {
       `/cs/produkt/${product.slug}`,
     );
     expect(screen.getByRole("button", { name: /^Vybrat oblíbené varianty: /u })).toBeDefined();
-    expect(screen.queryByText(/2[\s\u00A0]?929,4\s+ks/u)).toBeNull();
+    expect(screen.queryByText(/2\s?929,4\s+ks/u)).toBeNull();
   });
 
   it("shows recommendation tags only when the source marks the product as recommended", () => {

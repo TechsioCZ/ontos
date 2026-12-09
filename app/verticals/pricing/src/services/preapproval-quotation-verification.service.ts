@@ -2,7 +2,8 @@
 import type { OperationalScope } from '@app/core-runtime';
 import { isVerifiedGatewayPrincipalContext, readVerifiedGatewayActor, ReadHandlerUnavailable } from '@app/core-runtime';
 import { executePurchaseProposalBasisWithAuthorization } from '@app/commerce-customer-context/api/purchase-proposal-basis/client';
-import { Crypto, DateTime, Effect, Option, Redacted, Schema } from 'effect';
+import { DateTime, Effect, Option, Redacted, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { pricingQuotationMatchesCurrentDecision } from '@app/pricing-contracts/quotation-verification';
 import {
   currentPricingDecisionCandidateRef,
@@ -139,7 +140,7 @@ export const finishPreapprovalQuotationVerification = Effect.fn('pricing.Preappr
     if (scope.legalEntityId === undefined) {
       return yield* unavailable();
     }
-    const crypto = yield* Crypto.Crypto;
+    const crypto = yield* SecureRandom.SecureRandom;
     const connection = yield* acquireOwnerGatewayConnection(
       {
         audience: 'commerce-customer-context',

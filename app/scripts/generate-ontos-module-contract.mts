@@ -14,17 +14,18 @@ import { ChildProcess, ChildProcessSpawner } from 'effect/process';
 import {
   ONTOS_MODULE_CONTRACT_MAX_BYTES,
   ONTOS_MODULE_CONTRACT_PATH,
-  ONTOS_MODULE_MCP_TOOL_CATALOG_PATH,
   ONTOS_MODULE_CONTRACT_SCHEMA_VERSION,
   OntosDeploymentAppIdSchema,
   OntosModuleDeploymentContractSchema,
   OntosModuleIdSchema,
   canonicalOntosPublicApiKey,
-  LEGAL_ENTITY_SCOPES,
-  extractVerticalRuntimeSafeDescriptors,
-  isReadRegistration,
-} from '../packages/core-runtime/src/index.ts';
-import type { OntosModuleManifest, VerticalRuntimeRegistration } from '../packages/core-runtime/src/index.ts';
+} from '../packages/core-runtime/src/modules/manifest.ts';
+import { ONTOS_MODULE_MCP_TOOL_CATALOG_PATH } from '../packages/core-runtime/src/modules/mcp-contribution.ts';
+import { extractVerticalRuntimeSafeDescriptors } from '../packages/core-runtime/src/modules/runtime-registration.ts';
+import { LEGAL_ENTITY_SCOPES } from '../packages/core-runtime/src/operations/legal-entity-scope.ts';
+import { isReadRegistration } from '../packages/core-runtime/src/reads/definition.ts';
+import type { OntosModuleManifest } from '../packages/core-runtime/src/modules/manifest.ts';
+import type { VerticalRuntimeRegistration } from '../packages/core-runtime/src/modules/runtime-registration.ts';
 import {
   MODULE_CONTRACT_GENERATOR_HEADER,
   readModuleRuntimeDeclarationEffect,
@@ -373,7 +374,7 @@ const componentExposes = (verticalDirectory: string) =>
     const exposes = new Set<string>();
     const pattern = /['"](?<key>\.\/[A-Za-z][A-Za-z0-9._-]*(?:\/[A-Za-z][A-Za-z0-9._-]*)*)['"]\s*:\s*['"][^'"]+['"]/gu;
     for (const match of config.matchAll(pattern)) {
-      const key = match.groups?.key;
+      const key = match.groups?.['key'];
       if (key !== undefined) {
         exposes.add(key);
       }
@@ -418,7 +419,8 @@ export const registeredWorkloadCallTopologyIssue = (
   calls: readonly { readonly audience: string }[],
   topologyAppIds: readonly string[],
 ): string | undefined => {
-  const unknownReceiver = calls.find((call) => !topologyAppIds.includes(call.audience));
+  const knownReceivers = new Set(topologyAppIds);
+  const unknownReceiver = calls.find((call) => !knownReceivers.has(call.audience));
   return unknownReceiver === undefined
     ? undefined
     : `registered-workload call names ${unknownReceiver.audience}, which is not a topology deployment`;
@@ -475,7 +477,10 @@ const deriveContract = (workspaceRoot: string, vertical: string, owner: LoadedOw
       for (const key of Object.keys(owner.manifest.publicSurface.components)) {
         const componentKey = `${owner.manifest.module.id}.${toKebab(key)}`;
         const selectors = new Set(
-          bindings.filter((binding) => binding.componentKey === componentKey).map(({ expose }) => expose),
+          bindings.flatMap((binding) => {
+            const { expose } = binding;
+            return binding.componentKey === componentKey ? [expose] : [];
+          }),
         );
         if (selectors.size > 1) {
           return yield* failure(`public component ${key} has conflicting Shell Federation selectors`);

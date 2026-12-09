@@ -75,7 +75,7 @@ export const deleteMessages = Effect.fn('tidyInbox.deleteMessages')(function* de
 const tidyInbox = Effect.fn('tidyInbox.run')(function* runTidyInbox(apply: boolean) {
   const mailpit = yield* Config.String('MAILPIT_URL').pipe(
     Config.withDefault('http://127.0.0.1:8025'),
-    Config.map((url) => url.replace(/\/+$/u, '')),
+    Config.map((url) => url.replace(/(?<!\/)\/+$/u, '')),
   );
   const removed = yield* Effect.scoped(
     Layer.build(DatabaseLive).pipe(Effect.flatMap((context) => Effect.provideContext(removedOrderNumbers, context))),

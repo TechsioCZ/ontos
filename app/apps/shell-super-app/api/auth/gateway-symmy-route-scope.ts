@@ -15,7 +15,8 @@ import type {
   SymmyRouteContextRequestSchema,
   SymmyRouteContextResponseSchema,
 } from '@app/symmy-integration/api/symmy-route-context';
-import { Crypto, Effect, Schema } from 'effect';
+import { Effect, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 
 import type { ShellInstalledCatalog } from '../modules/installed-module-catalog.ts';
 import { ShellInstalledModuleCatalog } from '../modules/installed-module-catalog.ts';
@@ -391,9 +392,7 @@ export const prepareSymmyRouteScopeAssertion = Effect.fn('SymmyRouteScope.prepar
       if (facts.routeKey === 'adminCustomerExport' && receiver.originalWorkloadKey !== symmyCustomerExportWorkload) {
         return yield* delegationForbidden('symmy_route_not_admitted')();
       }
-      const readAttemptId = yield* (yield* Crypto.Crypto)
-        .randomUUIDv4()
-        .pipe(Effect.mapError(delegationUnavailable('symmy_route_unavailable')));
+      const readAttemptId = yield* (yield* SecureRandom.SecureRandom).uuidV4();
       const nativePrincipal = yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
         authContextRef: `job:integration.symmy.route-read:run:${readAttemptId}`,
         authMethod: 'system',

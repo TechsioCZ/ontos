@@ -195,7 +195,6 @@ it.effect('an added gross-priced line is refused exactly where the storefront ha
           return product;
         }
         const { grossPriceMinor: _entered, ...unpriced } = product;
-        void _entered;
         return {
           ...unpriced,
           priceTiers: [{ minimumQuantity: 10, priceExcludingVatMinor: 10_744, priceMinor: 13_000 }],
@@ -369,7 +368,7 @@ it.effect('replaces a same-named variant at the same price and reconciles its ow
       ...current,
       products: current.products.map((product) => ({
         ...product,
-        variants: product.variants?.map((variant) => ({ ...variant, name: '250 g' })),
+        variants: (product.variants ?? []).map((variant) => ({ ...variant, name: '250 g' })),
       })),
     };
     const edited = yield* editOf(

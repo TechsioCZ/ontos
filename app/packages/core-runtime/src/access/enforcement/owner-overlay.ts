@@ -226,6 +226,18 @@ export interface OwnerAuthorizationOverlayService {
     transaction: ScopedTransactionExecutor,
     input: OwnerAuthorizationInput,
   ) => Effect.Effect<OwnerAuthorizationOutcome>;
+  /**
+   * Opt-in: the owner's current decision for a replay of an already committed request, asked on a
+   * transaction that only reads (no lock the replay would have to wait on, nothing written). Only an
+   * owner whose rule is a pure permission fact implements it, so a replay of the caller's committed
+   * request stops once that permission is gone. An owner rule over mutable business state (a draft
+   * cart, an import assertion) leaves it out: that rule often cannot pass again precisely because the
+   * write happened, so a replay is never judged by it.
+   */
+  readonly authorizeReplay?: (
+    transaction: ScopedTransactionExecutor,
+    input: OwnerAuthorizationInput,
+  ) => Effect.Effect<OwnerAuthorizationDecision>;
 }
 
 export class OwnerAuthorizationOverlay extends Context.Service<

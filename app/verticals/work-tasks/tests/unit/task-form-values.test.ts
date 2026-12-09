@@ -172,11 +172,9 @@ it('compares context references by their owner fields rather than object key ord
     const tenantFirst = { tenantId: ref.tenantId };
     return Object.assign(tenantFirst, ref);
   });
-  expect(Object.keys(reordered[0])).not.toEqual(Object.keys(task.contextRefs[0]));
+  expect(reordered.map((ref) => Object.keys(ref))).not.toEqual(task.contextRefs.map((ref) => Object.keys(ref)));
   expect(hasUnsavedInput({ ...initial, contextRefs: reordered }, task)).toBe(false);
-  expect(hasUnsavedInput({ ...initial, contextRefs: [initial.contextRefs[1], initial.contextRefs[0]] }, task)).toBe(
-    true,
-  );
+  expect(hasUnsavedInput({ ...initial, contextRefs: initial.contextRefs.toReversed() }, task)).toBe(true);
 });
 
 it('keeps discard confirmation sensitive to every editable control', () => {

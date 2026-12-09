@@ -47,7 +47,6 @@ import {
   Clock,
   Config,
   Context,
-  Crypto,
   DateTime,
   Duration,
   Effect,
@@ -62,6 +61,7 @@ import {
   Schema,
   Stream,
 } from 'effect';
+import { Digest, SecureRandom } from 'effect/crypto';
 import { ChildProcess } from 'effect/process';
 import { FetchHttpClient } from 'effect/http';
 import { expect } from 'effect-rstest';
@@ -203,7 +203,7 @@ export const preservedReadResultFailure = (issue: SchemaIssue.Issue) =>
     { value: new Schema.SchemaError(issue) },
   );
 
-const nextId = Crypto.Crypto.use((crypto) => crypto.randomUUIDv4());
+const nextId = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
 const services = NodeServices.layer.pipe(
   Layer.provideMerge(NodeCrypto.layer),
   Layer.provideMerge(FetchHttpClient.layer),
@@ -254,8 +254,8 @@ const PublicKeysSchema = Schema.Struct({
 });
 
 const digest = Effect.fn('TemporalNative.digest')(function* digest(document: string) {
-  const crypto = yield* Crypto.Crypto;
-  return Buffer.from(yield* crypto.digest('SHA-256', new TextEncoder().encode(document))).toString('hex');
+  const crypto = yield* Digest.Digest;
+  return Buffer.from(yield* crypto.digest(Digest.sha256, new TextEncoder().encode(document))).toString('hex');
 });
 
 const captureOwnedCertificate = Effect.fn('TemporalNative.captureOwnedCertificate')(function* captureOwnedCertificate(
@@ -515,7 +515,7 @@ const prepareDedicatedIdentities = Effect.fn('TemporalNative.prepareDedicatedIde
         'dedicated-identity-receipt',
       );
     }
-    return physical?.ready ? ('existing' as const) : ('fresh' as const);
+    return physical?.ready === true ? ('existing' as const) : ('fresh' as const);
   },
 );
 
@@ -555,11 +555,13 @@ const startReceiver = Effect.fn('TemporalNative.startReceiver')(function* startR
     channel.next,
     child.exitCode.pipe(Effect.flatMap(() => Effect.fail(fail('receiver-exited')))),
   ).pipe(
-    Effect.flatMap((response) =>
-      response.type === 'FAILED'
-        ? Effect.fail(fail(response.code === undefined ? response.stage : `${response.stage}:${response.code}`))
-        : Effect.succeed(response),
-    ),
+    Effect.flatMap((response) => {
+      if (response.type === 'FAILED') {
+        const stage = response.code === undefined ? response.stage : `${response.stage}:${response.code}`;
+        return Effect.fail(fail(stage));
+      }
+      return Effect.succeed(response);
+    }),
   );
 
   const send = (command: Schema.Json) =>
@@ -792,8 +794,7 @@ const provisionPublicSubjects = Effect.fn('TemporalNative.publicSubjects')(funct
     if (response.type !== 'CREATED_G1' && response.type !== 'CREATED_G2' && response.type !== 'CREATED_INCOMPATIBLE') {
       return yield* fail('catalog-create-order');
     }
-    const result = yield* Schema.decodeUnknownEffect(PriceGroupCreatedResultSchema)(response.result);
-    return result;
+    return yield* Schema.decodeUnknownEffect(PriceGroupCreatedResultSchema)(response.result);
   });
   const first = yield* createGroup('CREATE_G1');
   const second = yield* createGroup('CREATE_G2');
@@ -1089,7 +1090,7 @@ const resolverReceipt = Effect.fn('TemporalNative.resolverReceipt')(function* re
     'resolver-source-identity',
   );
   const match = /AS \$\$(?<body>[\s\S]*?)\$\$/u.exec(sql.slice(offset));
-  const expected = match?.groups?.body;
+  const expected = match?.groups?.['body'];
   if (expected === undefined) {
     return yield* fail('resolver-source-body');
   }
@@ -2231,11 +2232,11 @@ export const catalogScopeScenario = Effect.fn('TemporalNative.catalogScope')(fun
   const absentProfile = { ...retail, resourceId: yield* nextId };
   yield* subjects.resource(absentProfile);
   const absent = yield* Effect.flip(publicResolution(native, absentProfile, start, retailSubject));
-  // The existing owner authorization overlay cannot establish authority over an absent profile;
-  // it maps that lookup failure to unavailable before the generated Read handler is entered.
-  expect(yield* Schema.decodeUnknownEffect(CustomerPriceGroupResolutionUnavailableProblemSchema)(absent)).toMatchObject(
-    { status: 503 },
-  );
+  // The owner authorization overlay cannot establish authority over an absent profile: the Retail Permission
+  // fact is missing, and a missing fact denies before the generated Read handler is entered.
+  expect(yield* Schema.decodeUnknownEffect(CustomerPriceGroupResolutionForbiddenProblemSchema)(absent)).toMatchObject({
+    status: 403,
+  });
   const secondary = native.fixture.secondaryLegalEntity;
   if (secondary === undefined) {
     return yield* fail('real-secondary-sle');
@@ -2453,7 +2454,7 @@ export const bootstrapByteBudgetScenario = Effect.fn('TemporalNative.bootstrapBy
       type: Schema.Literal('BOOTED'),
       version: Schema.Literal('ontos.price-group-current.fixture.v1'),
     });
-    for (const wireByteLength of [262_144, 262_145]) {
+    for (const wireByteLength of [524_288, 524_289]) {
       yield* Effect.scoped(
         Effect.gen(function* checkActualReceiverBoundary() {
           const channel = yield* openPriceGroupTemporalChannel(readySchema);
@@ -2476,11 +2477,11 @@ export const bootstrapByteBudgetScenario = Effect.fn('TemporalNative.bootstrapBy
             composition,
           });
           const bootstrapByteLength = new TextEncoder().encode(`${bootstrapLine}\n`).byteLength;
-          expect(bootstrapByteLength).toBeLessThan(262_144);
+          expect(bootstrapByteLength).toBeLessThan(524_288);
           // The receiver's per-frame limit includes the newline appended by channel.send.
           const paddedLine = `${' '.repeat(wireByteLength - bootstrapByteLength)}${bootstrapLine}`;
           expect(new TextEncoder().encode(`${paddedLine}\n`).byteLength).toBe(wireByteLength);
-          if (wireByteLength === 262_144) {
+          if (wireByteLength === 524_288) {
             yield* channel.send(paddedLine);
             const ready = yield* channel.next;
             expect(ready.compositionRevision).toBe(native.snapshot.composition.revision);

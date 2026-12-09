@@ -4,7 +4,9 @@
  * stays valid for the admission deadline the module declares.
  */
 import {
+  AuthenticationNamespaceRegistry,
   externalIdentityFailure,
+  makeAuthenticationNamespaceRegistry,
   TrustedAdmissionObservation,
 } from '@app/core-runtime/auth/external-identity-admission';
 import type {
@@ -14,6 +16,7 @@ import type {
 } from '@app/core-runtime/auth/external-identity-admission';
 import {
   AuthenticationAdmissionObservationSchema,
+  AuthenticationNamespaceRegistrationSchema,
   ExternalSubjectAdmissionObservationSchema,
 } from '@app/core-runtime/auth/external-identity-contracts';
 import type {
@@ -25,16 +28,20 @@ import type {
   ExternalIdentityVerificationRequest,
   ExternalIdentityVerificationResult,
 } from '@app/core-runtime/auth/external-identity-provider';
-import { DateTime, Effect, Layer, Schema } from 'effect';
+import { Context, DateTime, Effect, Layer, Option, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 
 import { ExternalIdentityProviderConfigurationService } from '../external-identity-provider.ts';
 import type {
   ExternalIdentityProviderConfiguration,
   InstalledExternalIdentityProvider,
 } from '../external-identity-provider.ts';
+import { DelegatedSessionUnreadable } from './delegated-session-unreadable.ts';
+import { DelegatedExternalSessionAuthority } from './delegated-session.ts';
+import type { DelegatedSessionQuestion } from './delegated-session.ts';
 import { InstalledExternalIdentityProviderResolver } from './provider-resolver.ts';
 import { ExternalIdentityVerificationClient } from './provider-verification-client.ts';
-import { ExternalIdentityHttpWorkloadContext } from './request-context.ts';
+import { ExternalIdentityHttpWorkloadContext, provideExternalIdentityHttpWorkload } from './request-context.ts';
 import type { ExternalIdentityHttpWorkloadContextValue } from './request-context.ts';
 
 const invalid = (reason: string, cause?: unknown): ExternalIdentityFailure =>
@@ -147,6 +154,12 @@ const validateAuthenticationContext = (
       if (!Number.isSafeInteger(binding.bindingRevision) || binding.bindingRevision < 1) {
         return Effect.fail(invalid('The external identity binding revision is malformed'));
       }
+      // A gateway context acts as the customer, so a session reference alone never admits one.
+      if (context.operation === 'gateway-context' && context.sessionCredential === undefined) {
+        return Effect.fail(
+          externalIdentityFailure('identity_forbidden', 'A customer gateway context requires the session credential'),
+        );
+      }
       return Effect.void;
     }),
   );
@@ -156,8 +169,9 @@ const makeProviderRequest = (input: {
   readonly configuration: ExternalIdentityProviderConfiguration;
   readonly context: ExternalIdentityHttpWorkloadContextValue;
   readonly installed: InstalledExternalIdentityProvider;
-}): Effect.Effect<ExternalIdentityVerificationRequest, ExternalIdentityFailure> =>
-  Schema.decodeEffect(ExternalIdentityVerificationRequestSchema)({
+}): Effect.Effect<ExternalIdentityVerificationRequest, ExternalIdentityFailure> => {
+  const { sessionCredential } = input.context;
+  const request = {
     // The request is received by the provider; the Core audience remains bound in the admission below.
     audience: input.configuration.providerEndpointAudience,
     authenticationNamespaceId: input.configuration.authenticationNamespaceId,
@@ -169,7 +183,11 @@ const makeProviderRequest = (input: {
     sessionRef: input.context.authenticationRef,
     subjectType: 'user',
     tenantId: input.admission.tenantId,
-  }).pipe(Effect.mapError((cause) => invalid('The provider verification request is malformed', cause)));
+  } as const;
+  return Schema.decodeEffect(ExternalIdentityVerificationRequestSchema)(
+    sessionCredential === undefined ? request : { ...request, sessionCredential },
+  ).pipe(Effect.mapError((cause) => invalid('The provider verification request is malformed', cause)));
+};
 
 const matchesProviderResult = (
   result: Extract<ExternalIdentityVerificationResult, { readonly outcome: 'ALLOWED' }>,
@@ -243,6 +261,10 @@ const observeAuthenticationResult = (
   if (!matchesProviderResult(result, request)) {
     return Effect.fail(invalid('Provider verification did not match the operation'));
   }
+  // An owner that ignored the relayed credential allowed only the reference: that proves nothing.
+  if (request.sessionCredential !== undefined && result.sessionPossessionVerified !== true) {
+    return Effect.fail(unavailable('Provider verification did not verify session possession'));
+  }
   const { binding } = context;
   if (binding === undefined) {
     return Effect.fail(invalid('The external identity binding projection is unavailable'));
@@ -310,6 +332,100 @@ export const ProviderAdmissionObservationLive = Layer.effect(
           );
         },
       ),
+    };
+  }),
+);
+
+/*
+ * The same provider, asked about a session outside the person's own request, before Shell delegates it (see
+ * `delegated-session.ts`). It admits nothing here: no admission observation is made from it.
+ */
+
+const sessionUnreadable = (cause?: unknown) =>
+  cause === undefined
+    ? new DelegatedSessionUnreadable({ reason: 'Provider session verification is unavailable' })
+    : new DelegatedSessionUnreadable({ cause, reason: 'Provider session verification is unavailable' });
+
+/**
+ * Shell receivers of this subject: the calling module only, and without operation admission, because this
+ * registration exists only after the session was just verified for this request.
+ */
+const revalidatedSubjectContext = (
+  configuration: ExternalIdentityProviderConfiguration,
+  installed: InstalledExternalIdentityProvider,
+  receivingAudience: string,
+) =>
+  Schema.decodeEffect(AuthenticationNamespaceRegistrationSchema)({
+    allowedAudiences: [receivingAudience],
+    authenticationNamespaceId: configuration.authenticationNamespaceId,
+    provider: installed.declaration.provider,
+    requiresOperationAdmission: false,
+    reservationPrincipalKind: 'human',
+    subjectTypes: ['user'],
+    trustedAttesterPrincipalIds: [configuration.attesterPrincipalId],
+  }).pipe(
+    Effect.map((registration) =>
+      Context.make(AuthenticationNamespaceRegistry, makeAuthenticationNamespaceRegistry([registration])),
+    ),
+    Effect.mapError(sessionUnreadable),
+  );
+
+/** Asks the declared verification endpoint whether one named session is still live, before Shell delegates it. */
+export const ProviderDelegatedSessionAuthorityLive = Layer.effect(
+  DelegatedExternalSessionAuthority,
+  Effect.gen(function* makeProviderDelegatedSessionAuthority() {
+    const configuration = yield* ExternalIdentityProviderConfigurationService;
+    const resolver = yield* InstalledExternalIdentityProviderResolver;
+    const client = yield* ExternalIdentityVerificationClient;
+    const crypto = yield* SecureRandom.SecureRandom;
+    return {
+      revalidate: Effect.fn('ProviderDelegatedSession.revalidate')(function* revalidate(
+        question: DelegatedSessionQuestion,
+      ) {
+        const installed = yield* resolver.resolve.pipe(Effect.mapError(sessionUnreadable));
+        const [nonce, operationRef] = yield* Effect.all([crypto.uuidV4(), Effect.suspend(() => crypto.uuidV4())], {
+          concurrency: 1,
+        }).pipe(Effect.mapError(sessionUnreadable));
+        // No session credential: this proves nothing about who is asking, only whether the named session is live.
+        const request = yield* Schema.decodeEffect(ExternalIdentityVerificationRequestSchema)({
+          audience: configuration.providerEndpointAudience,
+          authenticationNamespaceId: configuration.authenticationNamespaceId,
+          authenticationOperation: 'delegation-revalidate',
+          nonce,
+          operation: installed.declaration.verification.operation,
+          operationRef,
+          providerSubjectId: question.providerSubjectId,
+          sessionRef: question.sessionRef,
+          subjectType: 'user',
+          tenantId: question.tenantId,
+        }).pipe(Effect.mapError(sessionUnreadable));
+        // The workload context lives for this one provider call; its grant is rechecked before anything is signed.
+        const result = yield* provideExternalIdentityHttpWorkload(
+          {
+            authenticationRef: question.sessionRef,
+            compositionRevision: question.compositionRevision,
+            operation: 'delegation-revalidate',
+            principal: question.verifier,
+            providerSubjectId: question.providerSubjectId,
+            targetAudience: question.destinationAudience,
+            targetAuthenticationNamespaceId: configuration.authenticationNamespaceId,
+          },
+          client.verify(installed, request, { requestCorrelation: operationRef }),
+        ).pipe(
+          Effect.mapError(sessionUnreadable),
+          Effect.timeoutOrElse({
+            duration: installed.declaration.admissionDeadlineMs,
+            orElse: () => Effect.fail(sessionUnreadable()),
+          }),
+        );
+        if (result.outcome === 'REJECTED') {
+          return Option.none();
+        }
+        if (result.outcome === 'UNAVAILABLE' || !matchesProviderResult(result, request)) {
+          return yield* sessionUnreadable();
+        }
+        return Option.some(yield* revalidatedSubjectContext(configuration, installed, question.receivingAudience));
+      }),
     };
   }),
 );

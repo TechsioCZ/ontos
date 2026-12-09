@@ -32,7 +32,7 @@ import { CounterpartyRefSchema } from '@app/party-registry-contracts/resources/c
 import { PartyRefSchema } from '../../verticals/party-registry/shared/resources/party.ts';
 import { Array as EffectArray, DateTime, Effect, FileSystem, Match, Order, Predicate, Redacted, Schema } from 'effect';
 import { HttpClient, HttpClientResponse } from 'effect/http';
-import { expect, it } from 'effect-rstest';
+import { assert, expect, it } from 'effect-rstest';
 
 import { demoId } from '../demo/fixture-ids.mts';
 import { rentalCrmOrderPlan, seedRentalCrmOrders } from '../demo/rental-crm-orders.mts';
@@ -243,7 +243,7 @@ it.effect('issues fresh assertions, including separate assertions for two reads 
     const http = HttpClient.make((request, url) => {
       if (url.pathname === gatewayPath) {
         assertions += 1;
-        expect(request.headers.cookie).toContain('seed-session=fixture');
+        expect(request.headers['cookie']).toContain('seed-session=fixture');
         return Effect.succeed(
           HttpClientResponse.fromWeb(
             request,
@@ -256,7 +256,7 @@ it.effect('issues fresh assertions, including separate assertions for two reads 
         );
       }
       if (url.pathname.startsWith(ownerApi)) {
-        authorizations.push(request.headers.authorization ?? 'missing');
+        authorizations.push(request.headers['authorization'] ?? 'missing');
         referenceHeaders.push(request.headers['x-ontos-reference-credentials'] ?? '');
         return Effect.succeed(HttpClientResponse.fromWeb(request, Response.json({ revision: 4 })));
       }
@@ -711,6 +711,7 @@ it.effect(
         tenantId: target.tenantId,
       } as const;
       const [spec] = rentalInvoicePlan(DateTime.toDateUtc(now));
+      assert(spec !== undefined);
       yield* Effect.gen(function* seedAndResume() {
         const client = yield* connect();
         const run = () =>

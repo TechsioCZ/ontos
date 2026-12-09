@@ -208,10 +208,7 @@ export const callJson = (client: Client, name: string, args: ToolArguments = {})
       ),
     );
     const content = EffectArray.isArray(result.content) ? result.content : [];
-    const text = content
-      .filter(isSpecType.TextContent)
-      .map((item) => item.text)
-      .join('\n');
+    const text = content.flatMap((item) => (isSpecType.TextContent(item) ? [item.text] : [])).join('\n');
     const isError = result.isError === true;
     const reply = yield* Schema.decodeUnknownEffect(McpToolReplyProjectionSchema)(result);
     const value =

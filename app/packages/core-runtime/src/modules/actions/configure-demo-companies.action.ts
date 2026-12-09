@@ -23,9 +23,11 @@ const ConfigureDemoCompaniesResultSchema = Schema.Struct({
 interface Services {
   readonly configure: () => ReturnType<typeof configureDemoCompaniesFromTransaction>;
 }
+/** This Action publishes no domain event. */
+const domainEvents = {};
 const handleConfigureDemoCompanies = Effect.fn('ConfigureDemoCompanies.handle')(function* handle(
   _payload: typeof ConfigureDemoCompaniesPayloadSchema.Type,
-  context: ActionHandlerContext<Readonly<Record<never, never>>, Services>,
+  context: ActionHandlerContext<typeof domainEvents, Services>,
 ) {
   const environment = yield* Config.String('ULTRAMODERN_DEPLOYMENT_ENVIRONMENT').pipe(
     Effect.orElseSucceed(() => 'unknown'),
@@ -81,7 +83,7 @@ export const configureDemoCompaniesAction = defineAction(
     actionKey: 'core.identity.configure-demo-companies',
     auditProfile: 'sensitive',
     domainErrorSchema: PrincipalManagementErrorSchema,
-    domainEvents: {},
+    domainEvents,
     entrypoint: defineSystemModuleEntrypoint({
       access: 'write',
       authorization: { kind: 'protected' },

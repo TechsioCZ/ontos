@@ -2,7 +2,8 @@
 import type { RevisionedSaveResult } from '@app/admin-ui';
 import { ActionProposalAcceptedSchema } from '@app/core-runtime/http/action-proposal';
 import { makeReferenceGatewayCredentials } from '@app/shared-contracts';
-import { Crypto, Effect, Option, Match, PlatformError, Predicate, Schema } from 'effect';
+import { Effect, Option, Match, Predicate, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { ApplyCommandResultSchema, FeedbackSchema, failureFeedback } from '../../../../shared/actions/apply-command.ts';
 import type { AgreementsCommand, Feedback } from '../../../../shared/actions/apply-command.ts';
 import type { Contract } from '../../../../shared/apis/records.ts';
@@ -18,23 +19,9 @@ import {
 } from './agreement-draft.ts';
 import type { CreateDraft, CreateReferences, PeriodDraft } from './agreement-draft.ts';
 
-const browserCrypto = Crypto.make({
-  digest: (algorithm, data) =>
-    Effect.tryPromise({
-      catch: (cause) => PlatformError.systemError({ _tag: 'Unknown', cause, method: 'digest', module: 'WebCrypto' }),
-      try: globalThis.crypto.subtle.digest.bind(globalThis.crypto.subtle, algorithm, new Uint8Array(data)),
-    }).pipe(
-      Effect.map((buffer) => new Uint8Array(buffer)),
-      Effect.timeoutOrElse({
-        duration: '5 seconds',
-        orElse: () =>
-          Effect.fail(PlatformError.systemError({ _tag: 'TimedOut', method: 'digest', module: 'WebCrypto' })),
-      }),
-    ),
-  randomBytes: (size) => globalThis.crypto.getRandomValues(new Uint8Array(size)),
-});
+const browserRandom = SecureRandom.make((size) => globalThis.crypto.getRandomValues(new Uint8Array(size)));
 /** A fresh UUID for new records and idempotency keys. */
-export const newUuid = browserCrypto.randomUUIDv4();
+export const newUuid = browserRandom.uuidV4();
 
 /**
  * What one command came to: `Saved` with the agreements' new revision and the record it created or changed,
@@ -143,9 +130,8 @@ export const createAgreement = (
 ): Effect.Effect<AgreementOutcome> =>
   newUuid.pipe(
     Effect.map((resourceId) => newContractRecord(draft, references, resourceId)),
-    Effect.matchEffect({
-      onFailure: (failure) => failure.pipe(failureFeedback, failedWith, Effect.succeed),
-      onSuccess: Option.match({
+    Effect.flatMap(
+      Option.match({
         onNone: () => Effect.succeed(failedWith('validation')),
         onSome: (record) =>
           sendAgreementsCommand({ _tag: 'CreateContract', record }, expectedRevision, {
@@ -153,7 +139,7 @@ export const createAgreement = (
             unchanged: () => true,
           }),
       }),
-    }),
+    ),
   );
 
 export const renewAgreement = (
@@ -164,17 +150,11 @@ export const renewAgreement = (
     return Effect.succeed(failedWith('validation'));
   }
   return newUuid.pipe(
-    Effect.matchEffect({
-      onFailure: (failure) => failure.pipe(failureFeedback, failedWith, Effect.succeed),
-      onSuccess: (resourceId) =>
-        sendAgreementsCommand(
-          renewalCommandOf(draft, { previous: input.previous, resourceId }),
-          input.expectedRevision,
-          {
-            audiences: contractReferenceAudiences(input.previous),
-          },
-        ),
-    }),
+    Effect.flatMap((resourceId) =>
+      sendAgreementsCommand(renewalCommandOf(draft, { previous: input.previous, resourceId }), input.expectedRevision, {
+        audiences: contractReferenceAudiences(input.previous),
+      }),
+    ),
   );
 };
 

@@ -2,7 +2,8 @@ import {
   ActiveApplicationCompositionService,
   loadActiveApplicationComposition,
 } from '@app/core-runtime/modules/active-application-composition';
-import { Crypto, Effect } from 'effect';
+import { Effect } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import type { OperationalScope } from '@app/core-runtime/operations/context';
 import type { CustomerPortalOwnSession } from '../../../shared/portal-auth/own-session.ts';
 
@@ -35,8 +36,7 @@ export const ownPortalScope = Effect.fn('CustomerOwnPortal.scope')(function* own
     const active = yield* loadActiveApplicationComposition(compositions).pipe(Effect.mapError(unavailable));
     compositionRevision = active.composition.revision;
   }
-  const crypto = yield* Crypto.Crypto;
-  const requestCorrelation = yield* crypto.randomUUIDv4().pipe(Effect.mapError(unavailable));
+  const requestCorrelation = yield* SecureRandom.SecureRandom.use((random) => random.uuidV4());
   const scope: CustomerPartyProfileScope = {
     admittedScope: operation.scope,
     attestation: Object.freeze({

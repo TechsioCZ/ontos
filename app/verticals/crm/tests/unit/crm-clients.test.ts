@@ -92,7 +92,7 @@ const failTag = (state: CrmState, command: CrmCommandInput, viewer: CrmViewer) =
     if (Exit.isSuccess(exit)) {
       return 'success';
     }
-    return /"_tag":"(?<tag>Crm[A-Za-z]+)"/u.exec(JSON.stringify(exit.cause))?.groups?.tag ?? String(exit.cause);
+    return /"_tag":"(?<tag>Crm[A-Za-z]+)"/u.exec(JSON.stringify(exit.cause))?.groups?.['tag'] ?? String(exit.cause);
   });
 
 describe('CRM clients', () => {

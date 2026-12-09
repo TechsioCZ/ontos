@@ -634,7 +634,7 @@ const canonicalDecimal = <Input,>(value: Input): string | undefined => {
   if (parsed === undefined) {
     return undefined;
   }
-  return parsed.includes('.') ? parsed.replace(/0+$/u, '').replace(/\.$/u, '') : parsed;
+  return parsed.includes('.') ? parsed.replace(/(?<!0)0+$/u, '').replace(/\.$/u, '') : parsed;
 };
 /** Exact decimal comparison without binary floating point or accepting malformed decimal inputs. */
 export const decimalEqual = <Left, Right>(left: Left, right: Right): boolean => {

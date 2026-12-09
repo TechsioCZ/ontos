@@ -42,7 +42,7 @@ it.effect('issues a fresh assertion for every owner call and preserves compositi
           ),
         );
       }
-      authorizations.push(request.headers.authorization ?? 'missing');
+      authorizations.push(request.headers['authorization'] ?? 'missing');
       expect(request.headers['x-ontos-composition-revision']).toBe(compositionRevision);
       return Effect.succeed(HttpClientResponse.fromWeb(request, Response.json({ revision: 1 })));
     });

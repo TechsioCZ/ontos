@@ -13,7 +13,9 @@ import type {
 import { Schema } from 'effect';
 
 import type { ConsentDecision } from './privacy-consent-decision.ts';
+import { comparePrivacyNoticeInstants } from './privacy-notice-version.ts';
 import {
+  SourceRouteProcessingOperation,
   PrivacyApplicabilityAuthoritySchema,
   PrivacyApplicabilityEligibilityAuthorityResultSchema,
   PrivacyApplicabilityScopeSchema,
@@ -56,6 +58,13 @@ export const PrivacyInterventionStatusSchema = Schema.Literals(['ACTIVE', 'RESOL
 const privacyApplicabilityAuthorityEquivalent = Schema.toEquivalence(PrivacyApplicabilityAuthoritySchema);
 const privacyApplicabilityScopeEquivalent = Schema.toEquivalence(PrivacyApplicabilityScopeSchema);
 const privacySubjectRefEquivalent = Schema.toEquivalence(PrivacySubjectRefSchema);
+
+/**
+ * The operation of a standing source-route scope. Its Applicability Decision is made for the route template and names
+ * no Privacy subject; each checked use still carries its own resolved subject.
+ */
+export { SourceRouteProcessingOperation } from './privacy-applicability.ts';
+
 export const PrivacyInputCurrentnessSchema = Schema.Struct({
   authoritative: Schema.Boolean,
   observedAt: PrivacyIsoTimestampSchema,
@@ -107,31 +116,102 @@ export const PrivacyProcessingInterventionSchema = Schema.Struct({
 export type PrivacyProcessingIntervention = typeof PrivacyProcessingInterventionSchema.Type;
 
 const interventionScopeEquivalent = Schema.toEquivalence(IntendedProcessingScopeSchema);
+const absent = (reason: string, asOf: string): PrivacyInputResolution => ({
+  currentness: {
+    authoritative: false,
+    observedAt: asOf,
+    revision: 'none',
+    sourceRef: 'none',
+  },
+  reason,
+  state: 'ABSENT',
+});
+
+const currentness = (value: PrivacyInputCurrentness | null, asOf: string): PrivacyInputResolution => {
+  if (value === null) {
+    return absent('input_absent', asOf);
+  }
+  if (!value.authoritative) {
+    return { currentness: value, reason: 'source_not_authoritative', state: 'UNAVAILABLE' };
+  }
+  if (!isPrivacyInstantAtOrBefore(value.observedAt, asOf)) {
+    return { currentness: value, reason: 'observed_after_evaluation_time', state: 'CONFLICT' };
+  }
+  if (value.validUntil !== undefined && !isPrivacyInstantAfter(value.validUntil, asOf)) {
+    return { currentness: value, reason: 'input_expired', state: 'STALE' };
+  }
+  return { currentness: value, reason: 'authoritative_current_input', state: 'CURRENT' };
+};
+
 const INTERVENTIONS_SOURCE = 'privacy.core.processing-interventions';
 
-/**
- * The Current objection or restriction of ONE exact intended scope among Privacy's retained interventions of that
- * processing scope (newest first or in any order), as of `asOf`. The latest record of that kind and exact scope observed at
- * or before `asOf` is Current; two at the same instant, or a non-authoritative one, cannot be resolved (a non-authoritative
- * ACTIVE record, so nothing reads it as absent); none at all is an authoritative ABSENT of a complete, empty snapshot.
- */
-export const currentProcessingIntervention = (
+/** A governed standing use and all owner-proven references of its subject. */
+export interface StandingInterventionUse {
+  readonly operation: string;
+  readonly priorScopes: readonly IntendedProcessingScope[];
+  readonly subjectIds: readonly string[];
+}
+
+const stableKey = (parts: readonly string[]): string => parts.map((part) => `${String(part.length)}:${part}`).join('|');
+
+const exactScopeIdentity = (scope: IntendedProcessingScope): string =>
+  stableKey([
+    scope.controllerRef,
+    stableKey(scope.dataCategoryRefs),
+    scope.operation,
+    scope.subjectRef.moduleId,
+    scope.subjectRef.resourceId,
+    scope.subjectRef.resourceType,
+    scope.subjectRef.tenantId,
+    scope.processingScopeRef.scopeId,
+    scope.processingScopeRef.scopeType,
+    scope.purposeRef,
+    scope.purposeVersionId,
+    stableKey(scope.recipientRefs),
+  ]);
+
+// The exact ledger retains the person and concrete operation, not the source route or a mapping from
+// old purpose, recipient and category identifiers to the new grant. Different labels cannot prove disjoint use.
+// Controller succession is not inferred: operators must reconcile outstanding interventions before enabling a successor.
+const couldCoverStandingUse = (
+  scope: IntendedProcessingScope,
+  intended: IntendedProcessingScope,
+  use: StandingInterventionUse,
+) =>
+  scope.operation !== SourceRouteProcessingOperation &&
+  scope.operation === use.operation &&
+  scope.controllerRef === intended.controllerRef &&
+  scope.subjectRef.tenantId === intended.subjectRef.tenantId &&
+  use.subjectIds.includes(scope.subjectRef.resourceId);
+
+const currentExactIntervention = (
   interventions: readonly PrivacyProcessingIntervention[],
   kind: PrivacyProcessingIntervention['kind'],
   intendedScope: IntendedProcessingScope,
   asOf: string,
 ): PrivacyProcessingIntervention => {
-  const matching = interventions
-    .filter(
-      (intervention) =>
-        intervention.kind === kind &&
-        intervention.currentness.observedAt <= asOf &&
-        interventionScopeEquivalent(intervention.scope, intendedScope),
-    )
-    .toSorted((left, right) => right.currentness.observedAt.localeCompare(left.currentness.observedAt));
-  const current = matching.at(0);
-  const sameTime = matching.filter(({ currentness }) => currentness.observedAt === current?.currentness.observedAt);
-  if (sameTime.length > 1 || (current !== undefined && !current.currentness.authoritative)) {
+  let current: PrivacyProcessingIntervention | undefined;
+  let conflict = false;
+  const matching = interventions.filter(
+    (record) => record.kind === kind && interventionScopeEquivalent(record.scope, intendedScope),
+  );
+  for (const record of matching) {
+    const { observedAt } = record.currentness;
+    const relativeToEvaluation = comparePrivacyNoticeInstants(observedAt, asOf);
+    if (relativeToEvaluation === undefined) {
+      conflict = true;
+      break;
+    }
+    if (relativeToEvaluation <= 0) {
+      const order =
+        current === undefined ? 1 : (comparePrivacyNoticeInstants(observedAt, current.currentness.observedAt) ?? 0);
+      if (order >= 0) {
+        current = record;
+        conflict = order === 0;
+      }
+    }
+  }
+  if (conflict || (current !== undefined && !current.currentness.authoritative)) {
     return {
       currentness: { authoritative: false, observedAt: asOf, revision: 'conflict', sourceRef: INTERVENTIONS_SOURCE },
       interventionRef: `privacy-${kind.toLowerCase()}:unresolved:${intendedScope.processingScopeRef.scopeId}`,
@@ -155,6 +235,33 @@ export const currentProcessingIntervention = (
     scope: intendedScope,
     status: 'ABSENT',
   };
+};
+
+/** Resolve every applicable original ledger independently; a release in one cannot clear another. */
+export const currentProcessingIntervention = (
+  interventions: readonly PrivacyProcessingIntervention[],
+  kind: PrivacyProcessingIntervention['kind'],
+  intendedScope: IntendedProcessingScope,
+  asOf: string,
+  standing?: StandingInterventionUse,
+): PrivacyProcessingIntervention => {
+  if (standing !== undefined) {
+    const prior = new Set(standing.priorScopes.map((scope) => exactScopeIdentity(scope)));
+    const byScope = Map.groupBy(
+      interventions.filter((row) => row.kind === kind),
+      (row) => exactScopeIdentity(row.scope),
+    );
+    for (const [key, records] of byScope) {
+      const scope = records[0]?.scope;
+      if (scope !== undefined && (prior.has(key) || couldCoverStandingUse(scope, intendedScope, standing))) {
+        const inherited = currentExactIntervention(records, kind, scope, asOf);
+        if (inherited.status === 'ACTIVE' || currentness(inherited.currentness, asOf).state !== 'CURRENT') {
+          return { ...inherited, scope: intendedScope };
+        }
+      }
+    }
+  }
+  return currentExactIntervention(interventions, kind, intendedScope, asOf);
 };
 
 export const ProcessingInterventionAuthorityRequestSchema = Schema.Struct({
@@ -221,7 +328,7 @@ const exactIntendedApplicabilityFacts = (scope: IntendedProcessingScope): Readon
   new Map([
     ['CATEGORY', scope.dataCategoryRefs],
     ['CONTROLLER_SCOPE', [scope.controllerRef]],
-    ['PRIVACY_SUBJECT', [scope.subjectRef.resourceId]],
+    ['PRIVACY_SUBJECT', scope.operation === SourceRouteProcessingOperation ? [] : [scope.subjectRef.resourceId]],
     ['PROCESSING_PURPOSE', [scope.purposeRef]],
     ['PROCESSING_PURPOSE_VERSION', [scope.purposeVersionId]],
     ['RECIPIENT', scope.recipientRefs],
@@ -440,8 +547,6 @@ export const createPrivacyEligibilityEvidence = (
   trustedDecisionTime: input.outcome.evaluatedAt,
 });
 
-const stableKey = (parts: readonly string[]): string => parts.map((part) => `${String(part.length)}:${part}`).join('|');
-
 const applicabilityScopeKey = (scope: PrivacyApplicabilityScope): string =>
   stableKey([
     scope.operation,
@@ -467,20 +572,11 @@ const currentnessRevision = (outcome: PrivacyEligibilityOutcome): string =>
   );
 
 const scopeKey = (scope: IntendedProcessingScope): string =>
-  stableKey([
-    scope.controllerRef,
-    stableKey(scope.dataCategoryRefs.toSorted()),
-    scope.operation,
-    scope.subjectRef.moduleId,
-    scope.subjectRef.resourceId,
-    scope.subjectRef.resourceType,
-    scope.subjectRef.tenantId,
-    scope.processingScopeRef.scopeId,
-    scope.processingScopeRef.scopeType,
-    scope.purposeRef,
-    scope.purposeVersionId,
-    stableKey(scope.recipientRefs.toSorted()),
-  ]);
+  exactScopeIdentity({
+    ...scope,
+    dataCategoryRefs: scope.dataCategoryRefs.toSorted(),
+    recipientRefs: scope.recipientRefs.toSorted(),
+  });
 
 /** Stable revision for comparing a decision at a later consumer boundary. */
 export const privacyEligibilityDecisionRevision = (outcome: PrivacyEligibilityOutcome): string =>
@@ -589,33 +685,6 @@ export const reconcilePrivacyEligibilityHandoff = (input: {
     return { ...input.handoff, status: 'RECONCILIATION_REQUIRED' };
   }
   return { ...input.handoff, status: input.outcome === 'SUCCEEDED' ? 'COMPLETED' : 'FAILED' };
-};
-
-const absent = (reason: string, asOf: string): PrivacyInputResolution => ({
-  currentness: {
-    authoritative: false,
-    observedAt: asOf,
-    revision: 'none',
-    sourceRef: 'none',
-  },
-  reason,
-  state: 'ABSENT',
-});
-
-const currentness = (value: PrivacyInputCurrentness | null, asOf: string): PrivacyInputResolution => {
-  if (value === null) {
-    return absent('input_absent', asOf);
-  }
-  if (!value.authoritative) {
-    return { currentness: value, reason: 'source_not_authoritative', state: 'UNAVAILABLE' };
-  }
-  if (!isPrivacyInstantAtOrBefore(value.observedAt, asOf)) {
-    return { currentness: value, reason: 'observed_after_evaluation_time', state: 'CONFLICT' };
-  }
-  if (value.validUntil !== undefined && !isPrivacyInstantAfter(value.validUntil, asOf)) {
-    return { currentness: value, reason: 'input_expired', state: 'STALE' };
-  }
-  return { currentness: value, reason: 'authoritative_current_input', state: 'CURRENT' };
 };
 
 const scopeMismatch = (reason: string, asOf: string): PrivacyInputResolution => ({

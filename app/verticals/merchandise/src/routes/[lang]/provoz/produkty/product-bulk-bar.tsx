@@ -29,7 +29,7 @@ export const ProductBulkBar = ({
   onTags,
 }: ProductBulkBarProps) => {
   const { t } = useModernI18n();
-  const k = (path: string, values?: Record<string, number>) => t(`merchandise.pages.products.${path}`, values);
+  const k = (path: string, values: Record<string, number> = {}) => t(`merchandise.pages.products.${path}`, values);
   // The state the selected products would get, while the question about it is open.
   const [asking, setAsking] = useState<boolean | null>(null);
   if (count === 0) {

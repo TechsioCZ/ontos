@@ -27,7 +27,7 @@ export const startProcessCompositionSourceReads = Effect.gen(function* startShar
     () =>
       Effect.sync(() => {
         if (globalThis.ontosCompositionSourceReads === reads) {
-          delete globalThis.ontosCompositionSourceReads;
+          Reflect.deleteProperty(globalThis, 'ontosCompositionSourceReads');
         }
       }),
   );

@@ -1,7 +1,7 @@
 import type { ActionServiceFactory, ActionServicePreflight, ActionServicePreparationContext } from '@app/core-runtime';
 import { OperationContextUnavailable, TrustedPrincipalContextSchema, requireModuleOperation } from '@app/core-runtime';
-import type { Crypto } from 'effect';
 import { Effect, Option, Result, Schema } from 'effect';
+import type { SecureRandom } from 'effect/crypto';
 import { RetireMarketPayloadSchema } from '../../shared/action-contracts.ts';
 import type { ManageMarketRetirementAdmissionPayload } from '../../shared/market-retirement-admission.ts';
 import type { MarketRetirementImpactAssessmentRejected } from '../actions/market-retirement-impact-assessment-rejected.ts';
@@ -42,7 +42,11 @@ const unavailable = (reason: string, cause?: unknown) => {
 const prepareRetirementBasis = Effect.fn('MarketRetirementAdmission.prepareBasis')(function* prepareRetirementBasis(
   payload: ManageMarketRetirementAdmissionPayload,
   context: ActionServicePreparationContext,
-): Effect.fn.Return<MarketRetirementPreparedBasis, never, Crypto.Crypto | MarketRetirementImpactAuthorityFactory> {
+): Effect.fn.Return<
+  MarketRetirementPreparedBasis,
+  never,
+  SecureRandom.SecureRandom | MarketRetirementImpactAuthorityFactory
+> {
   if (payload.operation === 'ABORT') {
     return Option.none();
   }
@@ -102,7 +106,7 @@ export const prepareMarketRetirementAdmissionServices = Effect.fn('MarketRetirem
     context: ActionServicePreparationContext,
   ) {
     const preparedBasis = yield* prepareRetirementBasis(payload, context);
-    const factory: ActionServiceFactory<MarketRetirementAdmissionService, Crypto.Crypto> = Effect.fn(
+    const factory: ActionServiceFactory<MarketRetirementAdmissionService, SecureRandom.SecureRandom> = Effect.fn(
       'MarketRetirementAdmission.commitServices',
     )(function* commitRetirementAdmissionServices(transaction, scope, compositionRevision) {
       if (
@@ -125,5 +129,5 @@ export const prepareMarketRetirementAdmissionServices = Effect.fn('MarketRetirem
   ManageMarketRetirementAdmissionPayload,
   MarketRetirementAdmissionService,
   MarketRetirementAdmissionDomainError,
-  Crypto.Crypto | MarketRetirementImpactAuthorityFactory
+  SecureRandom.SecureRandom | MarketRetirementImpactAuthorityFactory
 >;

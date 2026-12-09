@@ -22,7 +22,7 @@ const routeMetadata: readonly RouteMetadata[] = ultramodernRouteMetadata;
 const isSupportedLanguage = Schema.is(SupportedLanguageSchema);
 
 const normalisePath = (pathname: string) => {
-  const normalised = pathname.replaceAll(/\/+/gu, '/').replace(/\/+$/u, '');
+  const normalised = pathname.replaceAll(/\/+/gu, '/').replace(/(?<!\/)\/+$/u, '');
   return normalised.length > 0 ? normalised : '/';
 };
 

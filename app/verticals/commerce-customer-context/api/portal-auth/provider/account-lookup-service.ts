@@ -1,6 +1,7 @@
 import { Context } from 'effect';
 import type { Effect, Option } from 'effect';
 
+import type { PortalAuthEmailRoute } from '../../../src/portal-auth/communications/email-route.ts';
 import type { CommercePortalAuthAccountCreationUnavailable } from './account-creation-unavailable.ts';
 
 /**
@@ -13,6 +14,17 @@ import type { CommercePortalAuthAccountCreationUnavailable } from './account-cre
  * boundary never depends on a database capability.
  */
 export interface CommercePortalAuthAccountLookup {
+  /**
+   * The e-mail route pinned on the account when the realm created it for an enrollment (#1681); none for an account that
+   * has no pin. A stored value that names no route is unavailable, never a guessed route.
+   */
+  readonly emailRouteOfSubject: (input: {
+    readonly providerSubjectId: string;
+  }) => Effect.Effect<Option.Option<PortalAuthEmailRoute>, CommercePortalAuthAccountCreationUnavailable>;
+  /** Whether the account's address is verified; an account it does not find is not. */
+  readonly emailVerifiedOfSubject: (input: {
+    readonly providerSubjectId: string;
+  }) => Effect.Effect<boolean, CommercePortalAuthAccountCreationUnavailable>;
   /**
    * Checks the provider's canonical email identifier without returning a user or subject id.
    * This preflight is required because Better Auth can return a synthetic success for duplicates.

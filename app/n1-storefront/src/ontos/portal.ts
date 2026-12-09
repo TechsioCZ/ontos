@@ -4,7 +4,7 @@ import { HttpApi, HttpApiEndpoint, HttpApiGroup, HttpApiMiddleware } from "effec
 
 const email = Schema.Trim.check(
   Schema.isMaxLength(320),
-  Schema.isPattern(/^[^\s@]+@[^\s@]+\.[^\s@]+$/u),
+  Schema.isPattern(/^[^\s@]+@[^\s@][^\s@.]*\.[^\s@]+$/u),
 );
 const password = Schema.String.check(Schema.isMinLength(12), Schema.isMaxLength(128));
 export const PortalVerificationNoticeSchema = Schema.Literals([

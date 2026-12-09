@@ -32,7 +32,7 @@ const requestVerification = async (form: HTMLFormElement): Promise<ResendResult>
   if (response.ok) {
     const result = decodeResendSuccess(body);
     if (Result.isSuccess(result)) {
-      return result.success.outcome === "EMAIL_VERIFICATION_STARTED"
+      return result.success.outcome === "EMAIL_VERIFICATION_REQUESTED"
         ? { kind: "sent" }
         : { kind: "unconfirmed" };
     }

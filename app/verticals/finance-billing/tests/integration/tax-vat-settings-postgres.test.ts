@@ -42,19 +42,8 @@ import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
-import {
-  Config,
-  ConfigProvider,
-  Context,
-  Crypto,
-  DateTime,
-  Effect,
-  Layer,
-  Option,
-  Predicate,
-  Redacted,
-  Schema,
-} from 'effect';
+import { Config, ConfigProvider, Context, DateTime, Effect, Layer, Option, Predicate, Redacted, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
 import { expect, it } from 'effect-rstest';
 import { FetchHttpClient } from 'effect/http';
@@ -84,7 +73,7 @@ const AUTHORITY_LOCK = "hashtextextended('ontos.application-composition-authorit
 const FIXTURE_LOCK = "hashtextextended('ontos.search-test-authority', 0)";
 
 const digest = (document: string) => bytesToHex(sha256(utf8ToBytes(document)));
-const uuid = Crypto.Crypto.use((crypto) => crypto.randomUUIDv4());
+const uuid = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
 
 /** Tax's real registration plus the two calling apps the Shell knows, all in one validated release. */
 const compositionSnapshot = Effect.gen(function* compositionSnapshot() {

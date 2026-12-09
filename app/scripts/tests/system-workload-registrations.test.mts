@@ -73,6 +73,66 @@ export const registration = register({ jobKey: key });`;
   expect(issuesOf([], namespaced)).toHaveLength(1);
 });
 
+it('treats ordinary strings equal to the factory name as data, not registration references', () => {
+  const data = `
+export const label = 'registerSystemWorkload';
+export const labels = ['registerSystemWorkload'];
+export const metadata = { label: 'registerSystemWorkload', 'registerSystemWorkload': 'description' };
+const { 'registerSystemWorkload': dataLabel } = metadata;
+const { [label]: computedLabel } = metadata;
+consume('registerSystemWorkload', dataLabel, computedLabel);
+`;
+  expect(registeredSystemWorkloadKeys({ content: data, path: 'src/labels.ts' })).toEqual({ issues: [], keys: [] });
+  expect(
+    issuesOf(
+      [jobKey],
+      `${importsRegistration}${data}export const registration = registerSystemWorkload({ jobKey: '${jobKey}' });`,
+    ),
+  ).toEqual([]);
+  // Even computed access is ordinary local code when the namespace import is shadowed.
+  expect(
+    issuesOf(
+      [],
+      `${importsNamespace}export const label = (core: Record<string, string>) => core['registerSystemWorkload'];`,
+    ),
+  ).toEqual([]);
+});
+
+it('rejects a computed factory reference named by a top-level constant without rejecting local data', () => {
+  const method = "const method = 'registerSystemWorkload';";
+  const hidden = registeredSystemWorkloadKeys({
+    content: `${importsNamespace}${method}export const hidden = core[method]({ jobKey: '${otherJob}' });`,
+    path: 'src/hidden.ts',
+  });
+  expect(hidden.keys).toEqual([]);
+  expect(hidden.issues).toEqual([`src/hidden.ts uses registerSystemWorkload ${notACall}`]);
+  expect(
+    issuesOf([], `${importsNamespace}${method}export const data = (core: Record<string, string>) => core[method];`),
+  ).toEqual([]);
+  expect(issuesOf([], `${importsNamespace}const method = 'otherOperation'; core[method]();`)).toEqual([]);
+  for (const indirect of [
+    `const runtime = core; runtime['registerSystemWorkload']({ jobKey: '${otherJob}' });`,
+    `${method} const { [method]: register } = core; register({ jobKey: '${otherJob}' });`,
+    `const runtime = core; ${method} const { [method]: register } = runtime; register({ jobKey: '${otherJob}' });`,
+    ...['@app/core-runtime', '@app/core-runtime/outbox/worker'].flatMap((entrypoint) => [
+      `export const run = async () => { const { 'registerSystemWorkload': register } = await import('${entrypoint}'); register({ jobKey: '${otherJob}' }); };`,
+      `export const run = async () => { const runtime = await import('${entrypoint}'); ${method} const { [method]: register } = runtime; register({ jobKey: '${otherJob}' }); };`,
+    ]),
+    `const runtime = core; const alias = runtime; ${method} alias[method]({ jobKey: '${otherJob}' });`,
+    `const runtime = core as typeof core; const method = 'registerSystemWorkload' as const; runtime[method]({ jobKey: '${otherJob}' });`,
+    `export const run = () => { const runtime = core; ${method} const alias = method; runtime[alias]({ jobKey: '${otherJob}' }); };`,
+  ]) {
+    const existing = `core.registerSystemWorkload({ jobKey: '${jobKey}' });`;
+    expect(reports(issuesOf([jobKey], `${importsNamespace}${existing}${indirect}`), notACall)).toBe(true);
+  }
+  expect(
+    issuesOf(
+      [],
+      `${importsNamespace}export const data = (core: Record<string, string>) => { const runtime = core; return runtime['registerSystemWorkload']; };`,
+    ),
+  ).toEqual([]);
+});
+
 it('fails closed on every use whose key it cannot read', () => {
   for (const [source, issue] of [
     [`let key = "${otherJob}";\nregisterSystemWorkload({ jobKey: key });`, unreadKey],
@@ -93,6 +153,15 @@ it('fails closed on every use whose key it cannot read', () => {
   );
   expect(
     reports(issuesOf([], `${importsNamespace}core['registerSystemWorkload']({ jobKey: "${otherJob}" });`), notACall),
+  ).toBe(true);
+  expect(reports(issuesOf([], `${importsNamespace}const factory = core['registerSystemWorkload'];`), notACall)).toBe(
+    true,
+  );
+  expect(
+    reports(issuesOf([], `${importsNamespace}const { 'registerSystemWorkload': register } = core;`), notACall),
+  ).toBe(true);
+  expect(
+    reports(issuesOf([], "export { 'registerSystemWorkload' as register } from '@app/core-runtime';"), notACall),
   ).toBe(true);
 });
 

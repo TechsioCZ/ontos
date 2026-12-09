@@ -24,6 +24,7 @@ import { requestFingerprintOf, requestIdentityKeyOf } from '../domain/intake/ide
 import { scopeKey } from '../domain/recipient/original-binding.ts';
 import { actionOwnerCall, underOwnerCall } from '../integrations/owner-call.ts';
 import { sourceCallerOf } from '../integrations/source-caller.ts';
+import { withSoleRecipientReading } from '../integrations/owner-reading.ts';
 import type { StoredCommunicationDecision } from '../services/communication-intake-port.service.ts';
 import { communicationDecisionExists, communicationIntakeService } from '../services/communication-intake.service.ts';
 import { OutboxPayloadSchema as MessageIntentPreparedPayloadSchema } from '../../shared/outbox/communications-core-message-intent-prepared-v1.ts';
@@ -218,8 +219,10 @@ export const prepareSubmitCommunicationRequestServices = Effect.fn('SubmitCommun
       prepared = Option.none();
     } else {
       prepared = Option.some(
+        // the decision is ONE reading of the owners about the recipient: one answer states both the source and the recipient
         yield* prepareRequest(payload, snapshot.refusal).pipe(
           underOwnerCall(actionOwnerCall(context.scope)),
+          withSoleRecipientReading(payload.originalRecipients),
           Effect.result,
         ),
       );

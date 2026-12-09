@@ -135,9 +135,36 @@ it.effect(
   () =>
     Effect.gen(function* enrolledOnMain() {
       const contracts = yield* mainContracts;
+      // Admission requires both the eligibility Read and the admission Action as operation contracts. An Action in
+      // publicSurface.actions alone is callable over HTTP but cannot satisfy requireModuleOperation.
+      const symmy = contracts.find(({ manifest }) => manifest.module.id === 'integration.symmy');
+      const intakeRequirements = (symmy?.manifest.requirements?.operations ?? []).filter(
+        ({ entrypointKey, provider }) =>
+          entrypointKey === 'integration.symmy.admit-symmy-job' && provider.moduleId === 'privacy.core',
+      );
+      expect(intakeRequirements).toHaveLength(2);
+      for (const { provider } of intakeRequirements) {
+        const owner = contracts.find(({ manifest }) => manifest.module.id === provider.moduleId);
+        expect(
+          owner?.manifest.publicSurface.operationContracts?.some(
+            ({ entrypoint, schemaVersion }) =>
+              entrypoint.entrypointKey === provider.entrypointKey && schemaVersion === provider.schemaVersion,
+          ),
+        ).toBe(true);
+      }
       expect(requiredOnly('customersBatch', contracts)).toEqual([]);
       // Every owner a customer plan reaches registers each call its requirements name, live and on recovery.
-      expect(requiredOnly('customersBatch', contracts, enrolling(...personPlan))).toEqual([]);
+      const person = requiredOnlyPlan('customersBatch', contracts, true, enrolling(...personPlan));
+      expect(person.refusals).toEqual([]);
+      for (const identity of ['integration', 'executor']) {
+        expect(
+          person.bindings.some(
+            (binding) =>
+              binding.identity === identity &&
+              binding.workloads.includes('commerce.customer-context.source-profile-proof'),
+          ),
+        ).toBe(true);
+      }
       expect(requiredOnly('customersBatch', contracts, enrolling(...personPlan, contact, address))).toEqual([]);
       expect(requiredOnly('customersBatch', contracts, enrolling(...organizationPlan))).toEqual([]);
       expect(
@@ -221,12 +248,12 @@ const statedReads = (): readonly StatedRead[] =>
     if (!Option.isOption(found) || Option.isNone(found)) {
       return [];
     }
-    const { admissionReads = [], operations } = found.value;
+    const { admissionOperations = [], operations } = found.value;
     return [
       ...operations.flatMap((operation) =>
         operation.caller === 'integration' ? [{ kind: 'shell' as const, read: operation, routeKey }] : [],
       ),
-      ...admissionReads.map((read) => ({ kind: 'admission' as const, read, routeKey })),
+      ...admissionOperations.map((read) => ({ kind: 'admission' as const, read, routeKey })),
       ...operations.flatMap((operation) =>
         operation.caller === 'executor'
           ? (operation.integrationReads ?? []).map((read) => ({ kind: 'executor' as const, read, routeKey }))

@@ -25,7 +25,6 @@ import {
 import { useBlocker } from '@modern-js/plugin-tanstack/runtime';
 import { Button } from '@techsio/ui-kit/atoms/button';
 import { Effect, Option, Schema, Struct } from 'effect';
-import type { PlatformError } from 'effect';
 import { constVoid } from 'effect/Function';
 import { useEffect, useState } from 'react';
 import { OccupancyCommandSchema } from '../../../../shared/actions/apply-command.ts';
@@ -112,7 +111,7 @@ export const RegistrationSheetForm = ({
   onSave,
 }: {
   readonly context: NoticeContext;
-  readonly newId: Effect.Effect<string, PlatformError.PlatformError>;
+  readonly newId: Effect.Effect<string>;
   readonly onClose: () => void;
   /** Sends the command that creates the sheet, once. */
   readonly onSave: AdditionSave;

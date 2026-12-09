@@ -361,7 +361,7 @@ for (const { appId, cases, manifest } of splitOwners) {
           .map(([tag]) => tag)
           .toSorted(),
       ).toEqual(sourceImportCommands);
-      expect(commandActions?.CreateCategory).toEqual([sourceImportSlug, manageCatalogSlug]);
+      expect(commandActions?.['CreateCategory']).toEqual([sourceImportSlug, manageCatalogSlug]);
       expect(commandActionSlugOf(commandActions, categoryCommandTag)).toBeUndefined();
       expect(commandActionSlugOf(commandActions, categoryCommandTag, manageCatalogSlug)).toBe(manageCatalogSlug);
       expect(commandActionSlugOf(commandActions, categoryCommandTag, sourceImportSlug)).toBe(sourceImportSlug);
@@ -446,6 +446,6 @@ it('work tasks keeps every command on its unsplit apply-command', () => {
     expect.unreachable(expectedContribution);
   }
   const { commandActions } = derived.contribution;
-  expect(commandActions?.CreateTask).toEqual([createSlug]);
+  expect(commandActions?.['CreateTask']).toEqual([createSlug]);
   expect(isProposableModuleCommand(commandActions, createSlug, { _tag: 'CreateTask', title: 'Task' })).toBe(true);
 });

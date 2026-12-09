@@ -186,9 +186,9 @@ export const categorySlugOf = (name: string): string =>
     .replaceAll(/[\u0300-\u036F]/gu, '')
     .toLowerCase()
     .replaceAll(/[^a-z0-9]+/gu, '-')
-    .replaceAll(/^-+|-+$/gu, '')
+    .replaceAll(/^-+|(?<!-)-+$/gu, '')
     .slice(0, 200)
-    .replaceAll(/-+$/gu, '');
+    .replaceAll(/(?<!-)-+$/gu, '');
 
 /** The fields of a new category as typed. */
 export interface NewCategoryDraft {

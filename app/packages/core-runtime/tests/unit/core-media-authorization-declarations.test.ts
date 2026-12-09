@@ -232,7 +232,7 @@ it('rides the machine carrier on the upload legs and the integrity record only, 
   expect(metadata.accessWorkload).toBeUndefined();
   // The download is human only too: a bound machine never downloads, and an agent is refused (sensitive read).
   expect(download.accessWorkload).toBeUndefined();
-  // Current is a Catalog read decided as the requester: no machine carrier.
+  // Current is a consumer's read decided as the requester: no machine carrier.
   expect(current.accessWorkload).toBeUndefined();
   // Only Current permits a host-bound relay; Core itself admits no module and keeps the requester's own right.
   expect(current.accessActor).toMatchObject({ callerBinding: 'receiving-host', callers: [], subject: 'rights' });

@@ -77,12 +77,13 @@ const makeClient = (statements: string[], respond: Respond) => {
       driver: 'pg',
       spanAttributes: [],
     });
-    const client: PgClient.PgClient = Object.assign(sql, {
+    const client: PgClient.PgClient & SqlClient.SqlClient = Object.assign(sql, {
       config: {},
       json: () => Statement.fragment([]),
       listen: () => Effect.die('Unexpected LISTEN in bootstrap'),
       notify: () => Effect.void,
       [PgClient.TypeId]: PgClient.TypeId,
+      poolStats: Effect.succeed({ idle: 0, max: 1, min: 1, pending: 0, used: 1 }),
     });
     return client;
   });
@@ -156,13 +157,11 @@ for (const columns of [
         }
         return reconciledRows(text, values);
       });
+      const grant = { reason: 'Grant batching probe', table: PROBE_TABLE };
       const entry = probeEntry([
-        {
-          columns,
-          privileges: ['select', 'insert', 'update', 'delete'],
-          reason: 'Grant batching probe',
-          table: PROBE_TABLE,
-        },
+        columns === undefined
+          ? { ...grant, privileges: ['select', 'insert', 'update', 'delete'] }
+          : { ...grant, columns, privileges: ['select', 'insert', 'update', 'delete'] },
       ]);
       yield* grantExplicitRole(client, entry);
       expect(statements.filter((text) => text.startsWith('grant ') && text.includes('"bootstrap_probe"'))).toEqual([

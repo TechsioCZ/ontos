@@ -13,7 +13,8 @@ import {
   ActiveApplicationCompositionService,
   makeActiveApplicationCompositionService,
 } from '@app/core-runtime/modules/active-application-composition';
-import { Context, Crypto, Effect, FiberSet, Layer, Redacted, Schema } from 'effect';
+import { Context, Effect, FiberSet, Layer, Redacted, Schema } from 'effect';
+import { Digest, SecureRandom } from 'effect/crypto';
 import { HttpRouter, HttpServerResponse } from 'effect/http';
 import { describe, expect, it } from 'effect-rstest';
 import { exportJWK, generateKeyPair } from 'jose';
@@ -167,7 +168,7 @@ describe('no server-timing leaves the Shell, from an owner or from the Shell its
         ModuleApiTransportLive.pipe(Layer.provide(owner.composition), Layer.orDie),
         ownerRead(owner.snapshot.composition.revision),
       );
-      expect(owner.calls.length).toBe(1);
+      expect(owner.calls).toHaveLength(1);
       expect(response.status).toBe(200);
       expect(response.headers.get('server-timing')).toBeNull();
       expect(yield* Effect.promise(() => response.json())).toEqual({
@@ -185,7 +186,7 @@ describe('no server-timing leaves the Shell, from an owner or from the Shell its
         gatewayReadRoute(owner.snapshot.composition.revision, owner.composition),
         new Request('https://shell.test/shell-super-app-api/auth/api-key/gateway-read', { method: 'POST' }),
       );
-      expect(owner.calls.length).toBe(1);
+      expect(owner.calls).toHaveLength(1);
       expect(response.status).toBe(200);
       expect(response.headers.get('server-timing')).toBeNull();
     }).pipe(Effect.scoped),
@@ -205,7 +206,9 @@ describe('no server-timing leaves the Shell, from an owner or from the Shell its
   it.live('MCP: a tool call that reads an owner answers the MCP client without it', () =>
     Effect.gen(function* mcpPath() {
       const owner = yield* makeOwner;
-      const crypto = yield* Effect.service(Crypto.Crypto).pipe(Effect.provide(ShellCryptoLive));
+      const { digest, random } = yield* Effect.all({ digest: Digest.Digest, random: SecureRandom.SecureRandom }).pipe(
+        Effect.provide(ShellCryptoLive),
+      );
       const { snapshot } = owner;
       const { privateKey } = yield* Effect.promise(() => generateKeyPair('EdDSA', { extractable: true }));
       const privateJwk = yield* Effect.promise(() => exportJWK(privateKey));
@@ -222,7 +225,7 @@ describe('no server-timing leaves the Shell, from an owner or from the Shell its
         Layer.succeed(AgentReadRequestIdentity, { correlationId: 'owner-timing' }),
         makeGatewayIssuerLayer({
           currentTimeSeconds: Effect.succeed(1_700_000_000),
-          generateJti: crypto.randomUUIDv4().pipe(Effect.orDie),
+          generateJti: random.uuidV4(),
           loadAdmission: Effect.succeed({
             audiences: new Map([['fixture-notes', 'build']]),
             revision: snapshot.composition.revision,
@@ -269,8 +272,8 @@ describe('no server-timing leaves the Shell, from an owner or from the Shell its
               tools: buildConnectionTools({
                 backend,
                 catalog: fixtureCatalog(),
-                crypto,
                 description,
+                digest,
                 prmUrl: config.prmUrl,
                 publicOrigin: config.publicOrigin,
               }),
@@ -308,7 +311,7 @@ describe('no server-timing leaves the Shell, from an owner or from the Shell its
         client.callTool({ arguments: {}, name: 'fixture_notes__read_records' }),
       );
       expect(result.isError).not.toBe(true);
-      expect(owner.calls.length).toBe(1);
+      expect(owner.calls).toHaveLength(1);
       expect(timings.length).toBeGreaterThan(0);
       expect(timings.every((timing) => timing === null)).toBe(true);
       const text = JSON.stringify(result);

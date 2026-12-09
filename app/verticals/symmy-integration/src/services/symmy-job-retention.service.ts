@@ -4,7 +4,7 @@ import { cancelScopedSourceExecutionFence } from '@app/core-runtime/access/enfor
 import type { PrivacyMeasureHandoff } from '@app/privacy/domain/privacy-measure-handoff';
 import { Clock, Context, DateTime, Effect, Option } from 'effect';
 import { and, eq } from 'drizzle-orm';
-import type { Crypto } from 'effect';
+import type { SecureRandom } from 'effect/crypto';
 import type { HttpClient } from 'effect/http';
 import {
   symmyRetentionPolicyMatchesRoute,
@@ -39,7 +39,7 @@ export interface SymmyJobRetentionService {
   ) => Effect.Effect<
     SymmyJobRetentionExecution,
     SymmyJobRetentionError | SymmyJobLifecycleStoreError | SymmyJobPrivacyError,
-    SymmyJobPrivacy | Crypto.Crypto | HttpClient.HttpClient
+    SymmyJobPrivacy | SecureRandom.SecureRandom | HttpClient.HttpClient
   >;
 }
 export class SymmyJobRetention extends Context.Service<SymmyJobRetention, SymmyJobRetentionService>()(
@@ -61,6 +61,35 @@ const requireRecheckedAuthority = (
   }
   return Effect.succeed(authority);
 };
+
+const recheckApproval = Effect.fn('SymmyJobRetention.recheckApproval')(function* recheckApproval(
+  scope: OperationalScope,
+  handoff: PrivacyMeasureHandoff,
+  authority: Extract<SymmyJobPrivacyAuthority, { readonly status: 'CURRENT_APPROVED' }>,
+) {
+  const privacy = yield* SymmyJobPrivacy;
+  // Declared in-transaction evidence call (demo divergence, DEPLOYMENT.md); see ../declared-evidence-calls.ts.
+  const finalAuthority = yield* privacy
+    .current(handoff, scope)
+    .pipe(symmyIntegrationEvidenceCall.retentionPrivacyCurrent, Effect.flatMap(requireRecheckedAuthority));
+  if (
+    finalAuthority.authorityReceiptRef !== authority.authorityReceiptRef ||
+    finalAuthority.sourceDecisionRevision !== authority.sourceDecisionRevision
+  ) {
+    return yield* new SymmyJobRetentionError({ code: 'retention_authority_conflict' });
+  }
+  return yield* Effect.void;
+});
+
+/** The policy governs this job's company from the selected company: its own, or the Tenant's for a tenant-wide job. */
+const retentionGovernedHere = (
+  policy: { readonly governanceLegalEntityId: string; readonly targetLegalEntityId: Option.Option<string> },
+  targetLegalEntityId: string | null,
+  scope: OperationalScope,
+) =>
+  Option.getOrNull(policy.targetLegalEntityId) === targetLegalEntityId &&
+  policy.governanceLegalEntityId === scope.legalEntityId &&
+  (targetLegalEntityId === null || policy.governanceLegalEntityId === targetLegalEntityId);
 
 const makeScopedRetention = (transaction: ScopedTransactionExecutor, scope: OperationalScope) => {
   const store = symmyJobRetentionStore(transaction);
@@ -102,11 +131,7 @@ const makeScopedRetention = (transaction: ScopedTransactionExecutor, scope: Oper
       if (matches.length !== 1 || policy === undefined) {
         return yield* unavailable();
       }
-      if (
-        Option.getOrNull(policy.targetLegalEntityId) !== targetLegalEntityId ||
-        policy.governanceLegalEntityId !== scope.legalEntityId ||
-        (targetLegalEntityId !== null && policy.governanceLegalEntityId !== targetLegalEntityId)
-      ) {
+      if (!retentionGovernedHere(policy, targetLegalEntityId, scope)) {
         return yield* new SymmyJobRetentionError({ code: 'retention_scope_denied' });
       }
       // The selected company is the Privacy governance scope, never a substitute for the Core Tenant permission.
@@ -138,30 +163,30 @@ const makeScopedRetention = (transaction: ScopedTransactionExecutor, scope: Oper
       if (originalAdmissionId === undefined) {
         return yield* unavailable();
       }
-      yield* cancelScopedSourceExecutionFence(transaction, originalAdmissionId).pipe(Effect.mapError(unavailable));
-      // Cancellation may have waited for an existing owner transaction. Its earlier approval is not current after that wait.
-      const finalAuthority = yield* privacy
-        .current(handoff, scope)
-        .pipe(symmyIntegrationEvidenceCall.retentionPrivacyCurrent, Effect.flatMap(requireRecheckedAuthority));
       const { routeFamily: _family, ...exactPolicy } = policy;
-      return outcome(
-        yield* store.purge({
-          authority: {
-            authorityReceiptRef: finalAuthority.authorityReceiptRef,
-            authorityRevision: String(finalAuthority.sourceDecisionRevision),
-            contentScopeRef:
-              target.kind === 'JOB'
-                ? symmyJobIntentContentRef(jobId)
-                : `integration.symmy.sync-admission:${jobId}#integration.symmy.job-intent`,
-            resourceRef:
-              target.kind === 'JOB' ? symmyJobResourceRef(jobId) : `integration.symmy.sync-admission:${jobId}`,
-            status: 'CURRENT_APPROVED',
-          },
-          jobId,
-          kind: target.kind,
-          policy: { ...exactPolicy, routeId: job.routeId },
-        }),
-      );
+      // The purge locks the job and effects. An expired claim still needs its original open fence to recover.
+      const status = yield* store.purge({
+        authority: {
+          authorityReceiptRef: authority.authorityReceiptRef,
+          authorityRevision: String(authority.sourceDecisionRevision),
+          contentScopeRef:
+            target.kind === 'JOB'
+              ? symmyJobIntentContentRef(jobId)
+              : `integration.symmy.sync-admission:${jobId}#integration.symmy.job-intent`,
+          resourceRef: target.kind === 'JOB' ? symmyJobResourceRef(jobId) : `integration.symmy.sync-admission:${jobId}`,
+          status: 'CURRENT_APPROVED',
+        },
+        jobId,
+        kind: target.kind,
+        policy: { ...exactPolicy, routeId: job.routeId },
+      });
+      if (status === 'BLOCKED') {
+        return outcome(status);
+      }
+      // Erasure and cancellation commit together, after any owner transaction holding the fence completes.
+      yield* cancelScopedSourceExecutionFence(transaction, originalAdmissionId).pipe(Effect.mapError(unavailable));
+      yield* recheckApproval(scope, handoff, authority);
+      return outcome(status);
     }),
   });
 };

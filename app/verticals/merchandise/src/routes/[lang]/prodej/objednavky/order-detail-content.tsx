@@ -1,4 +1,5 @@
 import { useModernI18n } from '@modern-js/plugin-i18n/runtime';
+import type { UseModernI18nReturn } from '@modern-js/plugin-i18n/runtime';
 import { Badge } from '@techsio/ui-kit/atoms/badge';
 import { Button } from '@techsio/ui-kit/atoms/button';
 import { Link } from '@techsio/ui-kit/atoms/link';
@@ -32,7 +33,7 @@ import { actionLabelKey, transitionsFrom } from './orders-model.ts';
 import { removeDemoOrder } from './orders-records.ts';
 import type { OrderDetailState } from './orders-records.ts';
 
-type Translate = ReturnType<typeof useModernI18n>['t'];
+type Translate = UseModernI18nReturn['t'];
 
 /** A detail whose order and product records are loaded. */
 export type ReadyOrderDetail = Extract<OrderDetailState, { readonly status: 'ready' }>;

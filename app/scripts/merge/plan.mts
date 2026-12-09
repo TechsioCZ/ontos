@@ -56,7 +56,7 @@ const WORKSPACE_PACKAGE_DIRECTORY = /^app\/(?:(?:apps|packages|verticals)\/)?[^/
 const MIGRATION_FOLDER =
   /^(?<directory>app\/(?:apps|packages|verticals)\/[^/]+\/drizzle[^/]*)\/(?<folder>(?<timestamp>\d+)_[^/]+)\//u;
 const IMPORT_SPECIFIER = /(?:from\s+|import\s*\(\s*)['"](?<specifier>@app\/[^'"]+)['"]/gu;
-const TEST_FILE = /(?:^|\/)(?:tests?|__tests__)\/|\.(?:test|spec)\.[cm]?tsx?$/u;
+const TEST_FILE = /(?:(?:^|\/)(?:tests?|__tests__)\/)|(?:\.(?:test|spec)\.[cm]?tsx?$)/u;
 const CONFLICT_LABEL = /^CONFLICT \((?<label>[^)]+)\)/u;
 const CONFLICT_RECORD = /^(?<mode>\d+) (?<oid>[0-9a-f]+) (?<stage>[123])\t(?<path>.+)$/u;
 
@@ -291,9 +291,10 @@ export const parseVerdicts = Effect.fn(function* parseVerdicts(document: string)
   if (start === -1 || end === -1 || end < start) {
     return yield* verdictFailure(`needs ${VERDICTS_START} followed by ${VERDICTS_END}`);
   }
-  const rows = lines(document.slice(start + VERDICTS_START.length, end))
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0 && !TABLE_HEADER.test(line) && !TABLE_SEPARATOR.test(line));
+  const rows = lines(document.slice(start + VERDICTS_START.length, end)).flatMap((raw) => {
+    const line = raw.trim();
+    return line.length > 0 && !TABLE_HEADER.test(line) && !TABLE_SEPARATOR.test(line) ? [line] : [];
+  });
   const rules: VerdictRule[] = [];
   for (const row of rows) {
     rules.push(yield* parseVerdictRow(row, new Set(rules.map(({ id }) => id))));
@@ -342,7 +343,7 @@ const kindOf = (message: string, stages: StagesByPath): ConflictKind => {
   if (message === '') {
     return stages.base === undefined ? 'add-add' : 'content';
   }
-  const label = CONFLICT_LABEL.exec(message)?.groups?.label ?? '';
+  const label = CONFLICT_LABEL.exec(message)?.groups?.['label'] ?? '';
   return CONFLICT_KINDS.get(label) ?? (label.startsWith('rename') ? 'rename' : 'other');
 };
 
@@ -371,10 +372,10 @@ const parseMergeTree = (output: string): MergeTree => {
   let index = 1;
   for (; index < tokens.length && tokens[index] !== ''; index += 1) {
     const groups = CONFLICT_RECORD.exec(tokens[index] ?? '')?.groups;
-    const side = STAGE_SIDES.get(groups?.stage ?? '');
+    const side = STAGE_SIDES.get(groups?.['stage'] ?? '');
     if (groups !== undefined && side !== undefined) {
-      const path = groups.path ?? '';
-      stages.set(path, { ...stages.get(path), [side]: { mode: groups.mode ?? '', oid: groups.oid ?? '' } });
+      const path = groups['path'] ?? '';
+      stages.set(path, { ...stages.get(path), [side]: { mode: groups['mode'] ?? '', oid: groups['oid'] ?? '' } });
     }
   }
   const messages = new Map<string, string>();
@@ -414,7 +415,7 @@ const isTestFile = (path: string) => TEST_FILE.test(path);
 const packageDirectory = (path: string) => WORKSPACE_PACKAGE_DIRECTORY.exec(path)?.[0] ?? path;
 const edgeKey = (importer: string, specifier: string) => `${importer}\u0000${specifier}`;
 const specifiersIn = (line: string) =>
-  [...line.matchAll(IMPORT_SPECIFIER)].map((match) => match.groups?.specifier ?? '');
+  [...line.matchAll(IMPORT_SPECIFIER)].map((match) => match.groups?.['specifier'] ?? '');
 
 interface ImportEdge {
   readonly files: Set<string>;
@@ -469,9 +470,9 @@ const migrationFolders = (paths: readonly string[]): ReadonlyMap<string, Migrati
         return [];
       }
       const folder = {
-        directory: groups.directory ?? '',
-        folder: groups.folder ?? '',
-        timestamp: groups.timestamp ?? '',
+        directory: groups['directory'] ?? '',
+        folder: groups['folder'] ?? '',
+        timestamp: groups['timestamp'] ?? '',
       };
       return [[`${folder.directory}/${folder.folder}`, folder] as const];
     }),
@@ -516,9 +517,10 @@ const importersOf = (tree: string, path: string) =>
     [0, 1],
   ).pipe(
     Effect.map((output) =>
-      lines(output)
-        .map((line) => line.slice(tree.length + 1))
-        .filter((file) => file !== path),
+      lines(output).flatMap((line) => {
+        const file = line.slice(tree.length + 1);
+        return file === path ? [] : [file];
+      }),
     ),
   );
 
@@ -709,13 +711,18 @@ const consumersOf = Effect.fn(function* consumersOf(
     Option.toArray(
       Option.flatMap(ownerDirectory(owner), (directory) => Option.fromNullishOr(packageNameAt.get(directory))),
     ).map((packageName) => ({
-      consumers: packages
-        .filter(({ manifest }) => dependsOn(manifest, packageName))
-        .map(({ manifest, path }) => ({
-          demoOnly: !mainFiles.has(path),
-          directory: nodePath.posix.dirname(path),
-          name: manifest.name ?? nodePath.posix.dirname(path),
-        })),
+      consumers: packages.flatMap(({ manifest, path }) => {
+        if (!dependsOn(manifest, packageName)) {
+          return [];
+        }
+        return [
+          {
+            demoOnly: !mainFiles.has(path),
+            directory: nodePath.posix.dirname(path),
+            name: manifest.name ?? nodePath.posix.dirname(path),
+          },
+        ];
+      }),
       owner,
       packageName,
     })),
@@ -851,8 +858,11 @@ export const writeMergePlan = Effect.fn(function* writeMergePlan(options: {
     mergeBases,
     migrationEdits: migrationEditsOf(resultChanges, new Set(demoFiles), new Set(mergeTree.stages.keys())),
     newImportEdges: [...addedImportEdges(importDiff).entries()]
-      .filter(([key]) => !demoEdges.has(key))
-      .map(([, edge]) => ({ files: [...edge.files].toSorted(), importer: edge.importer, specifier: edge.specifier }))
+      .flatMap(([key, edge]) =>
+        demoEdges.has(key)
+          ? []
+          : [{ files: [...edge.files].toSorted(), importer: edge.importer, specifier: edge.specifier }],
+      )
       .toSorted((left, right) =>
         edgeKey(left.importer, left.specifier).localeCompare(edgeKey(right.importer, right.specifier)),
       ),

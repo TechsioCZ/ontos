@@ -25,19 +25,15 @@ const CrmRouteContent = () => {
   );
 };
 
-const CrmRoute = (props: Record<string, never>): JSX.Element => {
-  void props;
-
-  return (
-    <FederatedI18nBoundary
-      defaultNamespace="crm"
-      fallbackLanguage="en"
-      resources={federatedI18nResources}
-      supportedLanguages={federatedI18nLanguages}
-    >
-      <CrmRouteContent />
-    </FederatedI18nBoundary>
-  );
-};
+const CrmRoute = (_props: Record<string, never>): JSX.Element => (
+  <FederatedI18nBoundary
+    defaultNamespace="crm"
+    fallbackLanguage="en"
+    resources={federatedI18nResources}
+    supportedLanguages={federatedI18nLanguages}
+  >
+    <CrmRouteContent />
+  </FederatedI18nBoundary>
+);
 
 export default CrmRoute;

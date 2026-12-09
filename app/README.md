@@ -15,16 +15,24 @@ Read this guide, then only the rows that govern the task.
 | PostgreSQL ownership and governed access              | [Database Architecture](docs/architecture/DATABASE.md) and [Governed Data Access](docs/architecture/DATA_ACCESS.md) |
 | Drizzle cohort, migration layout, and re-proof steps  | [Drizzle v1 Upgrade](docs/architecture/DRIZZLE_V1_UPGRADE.md)                                                       |
 | Asynchronous consumers                                | [Outbox Worker Architecture](docs/architecture/OUTBOX_WORKERS.md)                                                   |
+| Email transport and the Communications handoff to it  | [Messaging Adapter](docs/architecture/MESSAGING_ADAPTER.md)                                                         |
 | Pages, APIs, components, search, reports, and workers | [Module Entrypoints](docs/architecture/MODULE_ENTRYPOINTS.md)                                                       |
 | Deployment contracts and module identity              | [Module Manifests](docs/architecture/MODULE_MANIFESTS.md)                                                           |
 | Commerce surfaces                                     | [Commerce Application Boundaries](docs/architecture/COMMERCE_APPLICATIONS.md)                                       |
+| Storefront API edge, inbound OAuth2, customer handoff | [Commerce Storefront API](docs/architecture/COMMERCE_STOREFRONT_API.md)                                             |
+| Calling the Storefront API from a storefront backend  | [Commerce Storefront API for storefront backends](docs/architecture/COMMERCE_STOREFRONT_API_CONSUMER.md)            |
 | Shared Party identity and operational boundaries      | [Party Registry](docs/architecture/PARTY_REGISTRY.md)                                                               |
 | Entities versus value objects                         | [Value Objects](docs/architecture/VALUE_OBJECTS.md)                                                                 |
 | Deployment and release work                           | [Deployment Playbook](docs/architecture/DEPLOYMENT.md)                                                              |
 | Core Media files, byte transfer and Current V1        | [Core Media](docs/architecture/CORE_MEDIA.md)                                                                       |
+| Content texts, publication, selection and signals     | [Content](docs/architecture/CONTENT.md)                                                                             |
+| Content readiness of other owners, per operation      | [Content readiness matrix](docs/architecture/CONTENT_READINESS.md)                                                  |
+| Content gaps, owners, decisions and approvals         | [Content gap register](docs/architecture/CONTENT_GAPS.md)                                                           |
+| Content consumers D24 to D28                          | [Content handoff](docs/architecture/CONTENT_HANDOFF.md)                                                             |
 | Frontend work, including Figma                        | [Frontend Architecture](docs/frontend/FRONTEND.md)                                                                  |
 | ARES provider lookup and Party application            | [ARES reference](docs/integrations/ares.md) and [Party Registry](docs/architecture/PARTY_REGISTRY.md)               |
 | Symmy ERP sender API for Akros (`/api/symmy/v1/docs`) | [Symmy Akros operator steps](docs/integrations/symmy-akros-operator.md)                                             |
+| Resend capability limits and unresolved sends         | [Resend](docs/integrations/resend.md)                                                                               |
 
 Read a specification only when the task or GitHub issue names it. A specification with `status: done`, `status: complete`, or `status: superseded` is historical implementation evidence, not current guidance. Do not browse `specs/` for background.
 
@@ -72,7 +80,9 @@ Then generate its MicroVertical module contract before its business artifacts. G
 | Stage delivery                          | `../.github/workflows/zerops-stage.yml` and `topology/stage-edge.json`                         |
 | Local database defaults                 | `.env.example`, Compose configuration, and database scripts                                    |
 
-Do not cache current versions, vertical inventory, generated fields, or package-source strategy in prose. Where source files describe the same contract, they must agree; a mismatch is a generator or validation defect, not a choice for documentation to resolve. Standalone Node scripts and shared build configuration have their own TypeScript projects (`scripts/tsconfig.json` and `packages/shared-contracts/tooling/tsconfig.json`), so framework application globals cannot contaminate their HTTP or environment types. Node-tooling projects share `tsconfig.node-tooling.json` with standard TypeScript strict checking, separate from application-only model diagnostics. Use the mise-managed toolchain; do not reintroduce Corepack or alternate pnpm aliases. The repository typecheck script owns the TS-Go/TS7 invocation; do not replace it with an ad hoc compiler command.
+Do not cache current versions, vertical inventory, generated fields, or package-source strategy in prose. Where source files describe the same contract, they must agree; a mismatch is a generator or validation defect, not a choice for documentation to resolve. Standalone Node scripts and shared build configuration have their own TypeScript projects (`scripts/tsconfig.json` and `packages/shared-contracts/tooling/tsconfig.json`), so framework application globals cannot contaminate their HTTP or environment types. Use the mise-managed toolchain; do not reintroduce Corepack or alternate pnpm aliases. Run `mise exec -- pnpm typecheck` for the Effect-patched tsrs build. For a single project, use `mise exec -- pnpm exec ultramodern-create ultramodern typecheck --project <tsconfig>`. `mise exec -- pnpm lint` runs Oxlint’s type-aware rules on tsrs, then runs the five project-scoped Effect diagnostic checks through the same Rust binary’s native diagnostics protocol and runs UltraModern semantic lint. Effect warnings and errors both fail these project checks.
+
+The `typescript` dependency in the root and delivery units is not a second typecheck command: the installed `@modern-js/ultramodern-app-tools` declares it as an exact peer, and `rsbuild-plugin-dts` resolves its version from the build project. Fresh UltraModern scaffolds additionally use `@typescript/native/unstable/{ast,sync}` in the generator’s architecture validation. tsrs exposes `tsrs/{ast,sync}`, not those package identities; do not alias the peer or remove the scaffold validation.
 
 ## Private-first routes and public output
 

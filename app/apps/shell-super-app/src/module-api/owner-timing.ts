@@ -8,8 +8,35 @@ const MAX_OWNER_PHASES = 64;
 const MAX_OWNER_HEADER_LENGTH = 4096;
 // Mirror Core's fixed ReadPhase names and its owner request phases (`owner-…`, `owner-…-count`) without importing
 // another deployment's private implementation.
-const ownerPhase =
-  /^(?<phase>read-authentication|read-admission|read-scope|read-module|read-permission|read-prepare|read-transaction|read-authority|read-rls|read-owner|read-validation|read-audit|read-encode|owner-total|owner-(?:gate|spicedb|evidence|sql|transaction|remote)(?:-count)?)\s*;\s*dur=(?<duration>\d+(?:\.\d+)?)$/u;
+const ownerPhase = /^(?<phase>[a-z-]+)\s*;\s*dur=(?<duration>\d+(?:\.\d+)?)$/u;
+const ownerPhaseNames: ReadonlySet<string> = new Set([
+  'owner-evidence',
+  'owner-evidence-count',
+  'owner-gate',
+  'owner-gate-count',
+  'owner-remote',
+  'owner-remote-count',
+  'owner-spicedb',
+  'owner-spicedb-count',
+  'owner-sql',
+  'owner-sql-count',
+  'owner-total',
+  'owner-transaction',
+  'owner-transaction-count',
+  'read-admission',
+  'read-audit',
+  'read-authentication',
+  'read-authority',
+  'read-encode',
+  'read-module',
+  'read-owner',
+  'read-permission',
+  'read-prepare',
+  'read-rls',
+  'read-scope',
+  'read-transaction',
+  'read-validation',
+]);
 
 // Commas inside quoted descriptions are data, never metric separators (including escaped quotes).
 const timingMetrics = (header: string): readonly string[] => {
@@ -48,7 +75,11 @@ export const ownerServerTimings = (header: string): readonly string[] => {
   const timings: string[] = [];
   for (const metric of timingMetrics(header)) {
     const groups = ownerPhase.exec(metric.trim())?.groups;
-    if (groups !== undefined && Number.isFinite(Number(groups['duration']))) {
+    if (
+      groups !== undefined &&
+      ownerPhaseNames.has(groups['phase'] ?? '') &&
+      Number.isFinite(Number(groups['duration']))
+    ) {
       timings.push(`${groups['phase']};dur=${groups['duration']}`);
     }
   }

@@ -683,7 +683,7 @@ export const detailInput = (
 const ProductRouteSearch = Schema.toCodecJson(
   Schema.fromURLSearchParams(
     Schema.Struct({
-      productRevision: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^(?:0|[1-9][0-9]*)$/u))),
+      productRevision: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^(?:0|[1-9]\d*)$/u))),
     }),
   ),
 );

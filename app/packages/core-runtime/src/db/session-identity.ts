@@ -22,7 +22,10 @@ const sessionRoleMismatch = () =>
  * refuses the first connection during a deploy recovers without a restart). The native pool has no
  * physical-connection initialization hook: this does not verify every pooled connection.
  */
-export const verifySessionRoleOnFirstUse = (client: PgClient.PgClient, expectedRole: string): PgClient.PgClient => {
+export const verifySessionRoleOnFirstUse = <Client extends PgClient.PgClient>(
+  client: Client,
+  expectedRole: string,
+): Client => {
   const verified = Ref.makeUnsafe(false);
   const verify = client
     .unsafe<{ role: string }>('select session_user::text as role')

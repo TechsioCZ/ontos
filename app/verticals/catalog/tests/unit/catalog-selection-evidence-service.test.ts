@@ -11,6 +11,7 @@ import {
 import { CatalogSelectionSchema } from '@app/catalog-selection-contracts/catalog-selection';
 import type { CatalogSelection } from '@app/catalog-selection-contracts/catalog-selection';
 import { CatalogSelectionInjectedOwnerEvidenceSchema } from '../../shared/domain/catalog-selection-owner-contract.ts';
+import { CatalogPersistenceUnavailable } from '../../src/persistence/errors.ts';
 import {
   assembleCatalogSelectionEvidence,
   catalogSelectionEvidenceFromCurrentReader,
@@ -92,7 +93,8 @@ const observedFacts = (input: {
 });
 
 const failingLimit = () => Effect.fail(new Error('database offline'));
-const failingWhere = () => ({ limit: failingLimit });
+// The set-based load awaits the condition or its ordering; a single-row read limits it.
+const failingWhere = () => Object.assign(failingLimit(), { limit: failingLimit, orderBy: failingLimit });
 const failingFrom = () => ({ where: failingWhere });
 const unavailableOwnerTransaction = { select: () => ({ from: failingFrom }) };
 const untouchedTransaction = {
@@ -103,6 +105,25 @@ const untouchedTransaction = {
     throw new Error('must not query');
   },
 };
+
+const unprovableFacts = (reason: string): CatalogSelectionCurrentFacts => ({
+  assessedAt,
+  basis: [],
+  purpose: 'PURCHASE_ACCEPTANCE',
+  reason,
+  selection,
+  source: 'CATALOG_OWNER_CURRENT_READ',
+  status: 'INDETERMINATE',
+});
+
+/** One assessment whose first and revalidating owner reads give the two reasons. */
+const assessUnprovable = Effect.fn('assessUnprovable')(function* assessUnprovable(first: string, second: string) {
+  const reads = yield* Ref.make([first, second]);
+  return yield* catalogSelectionEvidenceFromCurrentReader({
+    read: () =>
+      Ref.getAndUpdate(reads, ([, ...rest]) => rest).pipe(Effect.map(([reason = second]) => unprovableFacts(reason))),
+  }).assess({ purpose: 'PURCHASE_ACCEPTANCE', selection });
+});
 
 describe('Catalog Selection evidence assembly service', () => {
   for (const change of ['STABLE', 'ALLOWANCE', 'TYPE_REVISION_ID', 'INHERITED_VALUE'] as const) {
@@ -166,6 +187,7 @@ describe('Catalog Selection evidence assembly service', () => {
           validUntil: '2026-09-18T12:01:00.000Z',
         });
         expect(result.evidence).toMatchObject({ status: change === 'STABLE' ? 'VALID' : 'INDETERMINATE' });
+        expect(result.sourceChanged).toBe(change === 'STABLE' ? undefined : true);
         if (change === 'STABLE') {
           expect(result.validity).toBeDefined();
         } else {
@@ -443,6 +465,16 @@ describe('Catalog Selection evidence assembly service', () => {
     }).pipe(Effect.provide(NodeCrypto.layer)),
   );
 
+  it.effect('tells a stable INDETERMINATE apart from a source that changed under revalidation', () =>
+    Effect.gen(function* stableIndeterminate() {
+      const stable = yield* assessUnprovable('Unit proof is missing', 'Unit proof is missing');
+      expect(stable.sourceChanged).toBeUndefined();
+      // A sub-read that fails only on revalidation surfaces as a different decision.
+      const changed = yield* assessUnprovable('Unit proof is missing', 'Unit source is unavailable');
+      expect(changed.sourceChanged).toBe(true);
+    }).pipe(Effect.provide(NodeCrypto.layer)),
+  );
+
   it('fails closed to INDETERMINATE, with no validity, when the deciding basis is unavailable', () => {
     const unavailableFacts: CatalogSelectionCurrentFacts = {
       assessedAt,
@@ -513,6 +545,42 @@ describe('Catalog Selection evidence assembly service', () => {
       expect(result.evidence).toMatchObject({ kind: 'UNAVAILABLE' });
       expect(result.validity).toBeUndefined();
     }).pipe(Effect.provide(NodeCrypto.layer)),
+  );
+
+  it.effect(
+    'answers every request of one call UNAVAILABLE when their rows cannot be loaded, unlike reading one at a time',
+    () =>
+      Effect.gen(function* oneFailingLoad() {
+        const other = decodeSelection({
+          productRef,
+          variantRef: ref('commerce.catalog.variant', 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'),
+        });
+        const requests = [selection, other].map((chosen) => ({
+          purpose: 'PURCHASE_ACCEPTANCE' as const,
+          selection: chosen,
+        }));
+        // One load serves every request of the call, so its failure leaves none of them assessed.
+        // @ts-expect-error The mock implements only the failing owner read chain.
+        const loaded = yield* catalogSelectionEvidenceForScope(unavailableOwnerTransaction, scope).assessMany(requests);
+        expect(loaded.map(({ evidence }) => evidence)).toMatchObject([
+          { kind: 'UNAVAILABLE' },
+          { kind: 'UNAVAILABLE' },
+        ]);
+        // Read one request at a time, only the request whose read fails is unavailable.
+        const facts = observedFacts({ basis: purchaseBasis });
+        const oneAtATime = yield* catalogSelectionEvidenceFromCurrentReader({
+          read: ({ selection: asked }) =>
+            asked.variantRef.resourceId === other.variantRef.resourceId
+              ? Effect.fail(
+                  new CatalogPersistenceUnavailable({ code: 'catalog_persistence_unavailable', reason: 'unreadable' }),
+                )
+              : Effect.succeed(facts),
+        }).assessMany(requests);
+        expect(oneAtATime.map(({ evidence }) => ('kind' in evidence ? evidence.kind : evidence.status))).toStrictEqual([
+          'VALID',
+          'UNAVAILABLE',
+        ]);
+      }).pipe(Effect.provide(NodeCrypto.layer)),
   );
 
   it.effect('fails a foreign Tenant selection closed before any read or write', () =>

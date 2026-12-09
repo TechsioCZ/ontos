@@ -1,5 +1,5 @@
 import { auth, discoverAuthorizationServerMetadata, refreshAuthorization } from '@modelcontextprotocol/client';
-import type { FetchLike } from '@modelcontextprotocol/client';
+import type { AuthOptions, FetchLike } from '@modelcontextprotocol/client';
 import { Effect, FiberSet, Option, Redacted, Schema } from 'effect';
 import type { Cause } from 'effect';
 import { E2eOAuthProvider } from './provider.mts';
@@ -10,6 +10,42 @@ import { OAUTH_SCOPES } from './env.mts';
 class OAuthFlowInvalid extends Schema.TaggedError<OAuthFlowInvalid>()('OAuthFlowInvalid', {
   message: Schema.String,
 }) {}
+
+type DiscoveryOptions = NonNullable<Parameters<typeof discoverAuthorizationServerMetadata>[1]>;
+type RefreshOptions = Parameters<typeof refreshAuthorization>[1];
+
+// The SDK uses the platform fetch when no transport is named, so `fetchFn` is set only when the caller gives one.
+const authOptions = (fetchFn: FetchLike | undefined, options: AuthOptions): AuthOptions => {
+  const named: AuthOptions = { ...options };
+  if (fetchFn !== undefined) {
+    named.fetchFn = fetchFn;
+  }
+  return named;
+};
+
+const discoveryOptions = (fetchFn: FetchLike | undefined): DiscoveryOptions => {
+  const options: DiscoveryOptions = {};
+  if (fetchFn !== undefined) {
+    options.fetchFn = fetchFn;
+  }
+  return options;
+};
+
+/** Discovered metadata names the token endpoint; without it the SDK derives the endpoint from the issuer. */
+const refreshOptions = (
+  fetchFn: FetchLike | undefined,
+  metadata: RefreshOptions['metadata'],
+  request: Pick<RefreshOptions, 'clientInformation' | 'refreshToken' | 'resource'>,
+): RefreshOptions => {
+  const options: RefreshOptions = { ...request };
+  if (fetchFn !== undefined) {
+    options.fetchFn = fetchFn;
+  }
+  if (metadata !== undefined) {
+    options.metadata = metadata;
+  }
+  return options;
+};
 
 export const runOAuthFlow = <E, R>(opts: {
   approve: (authorizationUrl: URL) => Effect.Effect<void, E, R>;
@@ -23,7 +59,7 @@ export const runOAuthFlow = <E, R>(opts: {
     const runtime = yield* FiberSet.makeRuntimePromise<never, string, Cause.NoSuchElementError>();
     const provider = new E2eOAuthProvider(opts.providerOptions, runtime);
     const first = yield* Effect.tryPromise(
-      async () => await auth(provider, { fetchFn: opts.fetchFn, scope: OAUTH_SCOPES, serverUrl: opts.serverUrl }),
+      async () => await auth(provider, authOptions(opts.fetchFn, { scope: OAUTH_SCOPES, serverUrl: opts.serverUrl })),
     );
     if (first !== 'REDIRECT') {
       return yield* new OAuthFlowInvalid({ message: `Očekáván REDIRECT, přišlo ${first}` });
@@ -43,15 +79,12 @@ export const runOAuthFlow = <E, R>(opts: {
     if (code === null) {
       return yield* new OAuthFlowInvalid({ message: 'Callback neobsahuje code.' });
     }
-    const second = yield* Effect.tryPromise(
-      async () =>
-        await auth(provider, {
-          authorizationCode: code,
-          fetchFn: opts.fetchFn,
-          iss: params.get('iss') ?? undefined,
-          serverUrl: opts.serverUrl,
-        }),
-    );
+    const exchange = authOptions(opts.fetchFn, { authorizationCode: code, serverUrl: opts.serverUrl });
+    const iss = params.get('iss');
+    if (iss !== null) {
+      exchange.iss = iss;
+    }
+    const second = yield* Effect.tryPromise(async () => await auth(provider, exchange));
     if (second !== 'AUTHORIZED') {
       return yield* new OAuthFlowInvalid({ message: `Očekáván AUTHORIZED, přišlo ${second}` });
     }
@@ -87,7 +120,7 @@ export const rotateRefreshToken = (opts: {
 }) =>
   Effect.gen(function* rotateToken() {
     const metadata = yield* Effect.tryPromise(
-      async () => await discoverAuthorizationServerMetadata(opts.issuer, { fetchFn: opts.fetchFn }),
+      async () => await discoverAuthorizationServerMetadata(opts.issuer, discoveryOptions(opts.fetchFn)),
     );
     const clientInformation = yield* clientInformationFor(opts.provider);
     const stored = yield* opts.provider.currentTokens();
@@ -97,13 +130,14 @@ export const rotateRefreshToken = (opts: {
     const oldRefreshToken = Redacted.make(stored.refresh_token);
     const next = yield* Effect.tryPromise(
       async () =>
-        await refreshAuthorization(opts.issuer, {
-          clientInformation,
-          fetchFn: opts.fetchFn,
-          metadata,
-          refreshToken: Redacted.value(oldRefreshToken),
-          resource: new URL(opts.resource),
-        }),
+        await refreshAuthorization(
+          opts.issuer,
+          refreshOptions(opts.fetchFn, metadata, {
+            clientInformation,
+            refreshToken: Redacted.value(oldRefreshToken),
+            resource: new URL(opts.resource),
+          }),
+        ),
     );
     opts.provider.saveTokens(next);
     return {
@@ -128,18 +162,19 @@ export const refreshIsRejected = (opts: {
 }) =>
   Effect.gen(function* replayRefreshToken() {
     const metadata = yield* Effect.tryPromise(
-      async () => await discoverAuthorizationServerMetadata(opts.issuer, { fetchFn: opts.fetchFn }),
+      async () => await discoverAuthorizationServerMetadata(opts.issuer, discoveryOptions(opts.fetchFn)),
     );
     const clientInformation = yield* clientInformationFor(opts.provider);
     return yield* Effect.tryPromise(
       async () =>
-        await refreshAuthorization(opts.issuer, {
-          clientInformation,
-          fetchFn: opts.fetchFn,
-          metadata,
-          refreshToken: Redacted.value(opts.refreshToken),
-          resource: new URL(opts.resource),
-        }),
+        await refreshAuthorization(
+          opts.issuer,
+          refreshOptions(opts.fetchFn, metadata, {
+            clientInformation,
+            refreshToken: Redacted.value(opts.refreshToken),
+            resource: new URL(opts.resource),
+          }),
+        ),
     ).pipe(
       Effect.matchEffect({
         onFailure: ({ cause }) =>

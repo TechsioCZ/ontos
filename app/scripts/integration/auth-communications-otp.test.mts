@@ -1,11 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
 
-import { inArray, like } from 'drizzle-orm';
+import { eq, inArray, like } from 'drizzle-orm';
 import { DateTime, Effect, Option, Redacted } from 'effect';
 import { TestClock } from 'effect/testing';
-import { describe, expect, it } from 'effect-rstest';
+import { assert, describe, expect, it } from 'effect-rstest';
 
-import { verification } from '@app/commerce-customer-context/testing/portal-auth-communications';
+import { user, verification } from '@app/commerce-customer-context/testing/portal-auth-communications';
 import {
   FICTIONAL_COPY,
   authWorld,
@@ -77,7 +77,7 @@ const onlyIntent = (world: AuthWorld, index = 0) => {
     onSome: (found) => Effect.succeed(found),
   });
 };
-const codeIn = (text: string) => /\b(?<code>\d{6})\b/u.exec(text)?.groups?.code ?? '';
+const codeIn = (text: string) => /\b(?<code>\d{6})\b/u.exec(text)?.groups?.['code'] ?? '';
 
 describe('One-time code e-mail: real Auth source -> public Action -> durable decision/intent -> authorized Read (#1406)', () => {
   it.live(
@@ -86,7 +86,9 @@ describe('One-time code e-mail: real Auth source -> public Action -> durable dec
       Effect.gen(function* happyPath() {
         const { challenge, realm, world } = yield* setup();
         yield* sendCode(world, realm, challenge.headers);
-        const [{ request, submission }] = world.submissions;
+        const [entry] = world.submissions;
+        assert(entry !== undefined);
+        const { request, submission } = entry;
         expect(submission).toMatchObject({
           decision: { kind: 'MESSAGE_INTENTS' },
           outcome: 'DECIDED',
@@ -108,6 +110,19 @@ describe('One-time code e-mail: real Auth source -> public Action -> durable dec
           template: { language: 'cs', mode: 'B', revisionNumber: 1 },
         });
       }).pipe(Effect.scoped, Effect.provide(worldServices)),
+  );
+
+  it.live('[AUTH-COM-04 #1678] the ORIGINAL address is bound: a later address change does not redirect the code', () =>
+    Effect.gen(function* originalBinding() {
+      const { challenge, realm, world } = yield* setup();
+      yield* sendCode(world, realm, challenge.headers);
+      yield* realm.realm.database.executor
+        .update(user)
+        .set({ email: `moved-${realm.email}` })
+        .where(eq(user.email, realm.email));
+      expect((yield* step(world, world.messageHandoff, yield* onlyIntent(world))).kind).toBe('HANDED_OFF');
+      expect(world.mailbox.map(({ to }) => Redacted.value(to))).toEqual([realm.email]);
+    }).pipe(Effect.scoped, Effect.provide(worldServices)),
   );
 
   it.live(
@@ -241,11 +256,11 @@ describe('One-time code e-mail: real Auth source -> public Action -> durable dec
       const older = yield* onlyIntent(world, 0);
       const newer = yield* onlyIntent(world, 1);
       expect((yield* step(world, world.messageHandoff, older)).kind).not.toBe('HANDED_OFF');
-      const reasons = (yield* (yield* historyReads(world)).list()).items.flatMap(
-        ({ headline }) => headline.reasonCodes,
-      );
+      // the newer message, not yet evaluated, reads HANDOFF_NOT_EVALUATED (#1672): the older one is told by its own headline
+      const { items } = yield* (yield* historyReads(world)).list();
+      const reasons = items.find(({ intentId }) => intentId === older)?.headline.reasonCodes ?? [];
       expect(reasons[0]).toBe('SOURCE_SUPERSEDED');
-      expect(reasons).not.toContain('SOURCE_STALE');
+      expect(items.flatMap(({ headline }) => headline.reasonCodes)).not.toContain('SOURCE_STALE');
       expect((yield* step(world, world.messageHandoff, newer)).kind).toBe('HANDED_OFF');
       expect(world.mailbox).toHaveLength(1);
       expect(codeIn(textOf(world.mailbox[0]))).toBe(realm.issued[1]);
@@ -302,7 +317,9 @@ describe('One-time code e-mail: real Auth source -> public Action -> durable dec
         const { challenge, realm, world } = yield* setup();
         world.providerAnswer.current = () => ({ kind: 'INDETERMINATE', reason: 'timeout' });
         yield* sendCode(world, realm, challenge.headers);
-        const [{ request, submission }] = world.submissions;
+        const [entry] = world.submissions;
+        assert(entry !== undefined);
+        const { request, submission } = entry;
         const replayed = yield* world.submitter.submit(request);
         expect(replayed).toMatchObject({
           decisionId: decisionIdOf(submission),

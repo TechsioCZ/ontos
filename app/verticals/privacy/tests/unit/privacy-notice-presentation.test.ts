@@ -1,5 +1,7 @@
+import { webCryptoDigestFixture } from '@app/core-runtime/testing/webcrypto-digest';
 import { NodeCrypto } from '@effect/platform-node';
 import { Effect, Redacted, Schema } from 'effect';
+import { WebCrypto } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 import { SignJWT, base64url } from 'jose';
 
@@ -40,6 +42,24 @@ const claims = Schema.decodeUnknownEffect(PrivacyNoticePresentationClaimsSchema)
   v: 1,
   wordingDigest: 'c'.repeat(64),
 });
+
+it.effect('digests Notice material with unchanged SHA-256 bytes', () =>
+  Effect.gen(function* nativeDigestParity() {
+    const service = yield* makePrivacyNoticePresentationService(configuration);
+    expect(yield* service.digest('abc')).toBe('ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
+  }).pipe(Effect.provide(NodeCrypto.layer)),
+);
+
+it.effect('reports a rejected host digest as a redacted Notice integrity outage', () =>
+  Effect.gen(function* hostDigestFailure() {
+    const service = yield* makePrivacyNoticePresentationService(configuration);
+    const error = yield* Effect.flip(service.digest('abc'));
+    expect(error.code).toBe('privacy_notice_acknowledgement_unavailable');
+    expect(Object.hasOwn(error, 'cause')).toBe(false);
+  }).pipe(
+    Effect.provide(WebCrypto.layer(webCryptoDigestFixture(() => Promise.reject(new Error('private digest failure'))))),
+  ),
+);
 
 it.effect('authenticates the exact Notice receipt and preserves supported timestamp precision', () =>
   Effect.gen(function* validReceipt() {

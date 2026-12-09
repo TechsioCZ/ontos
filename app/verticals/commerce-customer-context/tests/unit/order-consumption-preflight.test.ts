@@ -7,10 +7,11 @@ import {
 import type { VerifiedGatewayActor } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
 import { CommittedOrderApprovalEvidenceResponseSchema } from '@app/commerce-order-contracts/committed-order-approval-evidence';
-import { Cause, ConfigProvider, Crypto, DateTime, Effect, Exit, Layer, Redacted, Schema } from 'effect';
+import { Cause, ConfigProvider, DateTime, Effect, Exit, Layer, Redacted, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient } from 'effect/http';
 import { TestClock } from 'effect/testing';
-import { expect, it } from 'effect-rstest';
+import { assert, expect, it } from 'effect-rstest';
 import { getActionServicePreflight } from '../../../../packages/core-runtime/src/actions/definition.ts';
 import { holdTestModuleCredentials } from '../../../../packages/core-runtime/tests/support/module-credentials.ts';
 import {
@@ -40,10 +41,7 @@ const moduleActor = (appId: string): VerifiedGatewayActor => ({
   buildMarker: `${appId}-build-fixture`,
   principalId: '70000000-0000-4000-8000-000000000001',
 });
-const crypto = Crypto.make({
-  digest: () => Effect.succeed(new Uint8Array()),
-  randomBytes: (size) => new Uint8Array(size).fill(7),
-});
+const crypto = SecureRandom.make((size) => new Uint8Array(size).fill(7));
 
 const fixture = Effect.fn('OrderConsumptionPreflightTest.fixture')(function* fixture() {
   const snapshot = yield* makeApplicationCompositionSnapshotFixture();
@@ -142,7 +140,7 @@ const fixture = Effect.fn('OrderConsumptionPreflightTest.fixture')(function* fix
         refuseInsideDatabaseTransaction('module-transport', 'composition').pipe(Effect.as(snapshot)),
       ),
     ),
-    Layer.succeed(Crypto.Crypto, crypto),
+    Layer.succeed(SecureRandom.SecureRandom, crypto),
     Layer.succeed(FetchHttpClient.Fetch, fakeFetch),
   );
   return {
@@ -171,19 +169,22 @@ it.effect('prepares committed Order evidence through real clients with SQL relea
       'https://shell.example.test/shell-super-app-api/auth/delegated/gateway-context',
       'https://order.example.test/commerce-order-api/reads/committed-order-approval-evidence',
     ]);
+    const [shellRequest, ownerRequest] = test.requests;
+    assert.isDefined(shellRequest);
+    assert.isDefined(ownerRequest);
     // Customer Context authenticates with its own module credential and delegates the buyer's verified assertion.
-    expect(test.requests[0].headers.get('x-api-key')).toBe('test-only-customer-context-module-key');
-    expect(yield* Effect.promise(() => test.requests[0].json())).toMatchObject({
+    expect(shellRequest.headers.get('x-api-key')).toBe('test-only-customer-context-module-key');
+    expect(yield* Effect.promise(() => shellRequest.json())).toMatchObject({
       audience: 'commerce-order',
       legalEntityScope: 'subject',
       subject: { _tag: 'Assertion', sourceAssertion: 'test-only-source-assertion' },
     });
-    expect(yield* Effect.promise(() => test.requests[1].json())).toEqual({
+    expect(yield* Effect.promise(() => ownerRequest.json())).toEqual({
       finalBinding: test.payload.finalBinding,
       orderRef: test.payload.orderRef,
       revalidationRef: test.payload.revalidationRef,
     });
-    expect(test.requests[1].headers.get('authorization')).toBe('Bearer test-only-gateway-assertion');
+    expect(ownerRequest.headers.get('authorization')).toBe('Bearer test-only-gateway-assertion');
   }).pipe(Effect.provide(TestClock.layer())),
 );
 

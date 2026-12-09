@@ -26,7 +26,8 @@ import { NodeCrypto } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { defineRelations } from 'drizzle-orm';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
-import { Config, Crypto, DateTime, Effect, Layer, Option, Predicate, Redacted, Ref, Schema, Scope } from 'effect';
+import { Config, DateTime, Effect, Layer, Option, Predicate, Redacted, Ref, Schema, Scope } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { HttpServerRequest } from 'effect/http';
 import { Reactivity } from 'effect/reactivity';
 import { expect, it } from 'effect-rstest';
@@ -120,7 +121,7 @@ const StorefrontPricesSchema = Schema.Struct({
     }),
   ),
 });
-const uuid = Crypto.Crypto.use((crypto) => crypto.randomUUIDv4());
+const uuid = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
 
 it.live('this release writes products, orders and invoices in its own shape for the rollback rehearsal', () =>
   Effect.gen(function* newReleaseWrites() {

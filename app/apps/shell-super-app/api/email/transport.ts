@@ -13,7 +13,7 @@ import {
   EmailReceiptsInvalidProblemSchema,
 } from '@app/email-delivery/receipt-api';
 import { Context, Effect, Option, Redacted, Schema } from 'effect';
-import type { Crypto } from 'effect';
+import type { Digest } from 'effect/crypto';
 import { Cookies, HttpEffect, HttpRouter, HttpServerRequest, HttpServerResponse } from 'effect/http';
 import { HttpApiBuilder } from 'effect/http-api';
 import { withEmailDispatchFailure, withEmailProviderFailure, withEmailReceiptFailure } from './http-error-seam.ts';
@@ -27,7 +27,7 @@ interface EmailDeliveryRequestOperations {
   readonly dispatch: Effect.Effect<
     Effect.Success<typeof dispatchEmailBatch>,
     Effect.Error<typeof dispatchEmailBatch> | DatabaseConfigError | DatabaseConnectionError,
-    Crypto.Crypto
+    Digest.Digest
   >;
   readonly list: (
     query: EmailDeliveryQuery,
@@ -81,7 +81,7 @@ export const parseDeliveryQuery = (url: URL) => {
       subjectIds.length !== 0 ||
       subjectNumbers.length !== 1 ||
       recipient.length > 254 ||
-      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(recipient.trim()))
+      !/^[^\s@]+@[^\s@][^\s@.]*\.[^\s@]+$/u.test(recipient.trim()))
   ) {
     return null;
   }

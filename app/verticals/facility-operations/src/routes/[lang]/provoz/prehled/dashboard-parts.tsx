@@ -261,7 +261,7 @@ const kpiIcon = {
   salesCases: 'contract',
 } satisfies Record<KpiId, IconName>;
 
-const secondaryValues = (kpi: Kpi) => {
+const secondaryValues = (kpi: Kpi): Readonly<Record<string, number | string>> => {
   const values = { ...kpi.secondary };
   return Match.value(values['amountMinor']).pipe(
     Match.when(Match.number, (amountMinor) => ({ ...values, amount: formatMoney(amountMinor) })),

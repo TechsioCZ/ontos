@@ -20,6 +20,7 @@ import { PrivacySubjectPartyCredentials } from './privacy-subject-party-credenti
 import type { PrivacyPartyOwnerRequirement } from './privacy-subject-party-credentials.ts';
 import { PrivacyOperationPersistenceError } from './privacy-operation-persistence-error.ts';
 
+type PersonReference = PrivacySourcePersonReference | Omit<PrivacySourcePersonReference, 'occurrenceId'>;
 type PartyRef = typeof PrivacyPartyRefSchema.Type;
 
 const unavailable = (cause?: unknown) => {
@@ -38,19 +39,31 @@ export { PrivacySubjectPartyCredentials } from './privacy-subject-party-credenti
 export class PrivacySubjectPartyOwner extends Context.Service<
   PrivacySubjectPartyOwner,
   {
+    /**
+     * The current PERSON Party the admitted source record identifies, when the exact contact point belongs to it.
+     * Party answers from its own committed receipt; the caller names no Party.
+     */
+    readonly contactPointParty: (
+      contactPointId: string,
+      admittedRecord: Omit<PrivacySourcePersonReference, 'occurrenceId'>,
+      scope: OperationalScope,
+      operationRequirementKey: PrivacyPartyOwnerRequirement,
+    ) => Effect.Effect<Option.Option<PartyRef>, PrivacyOperationPersistenceError>;
     readonly resolve: (
       partyRef: PartyRef,
       scope: OperationalScope,
       canonicalWrite: boolean,
-      sourceReference?: PrivacySourcePersonReference,
+      sourceReference?: PersonReference,
       operationRequirementKey?: PrivacyPartyOwnerRequirement,
       /** A prepared caller pins the owner release its later transaction expects. */
       compositionRevision?: string,
+      contactPointId?: string,
     ) => Effect.Effect<PrivacySubjectOwnerEvidence, PrivacyOperationPersistenceError>;
   }
 >()('@app/privacy/persistence/privacy-subject-party-owner/PrivacySubjectPartyOwner') {}
 
 export const privacySubjectPartyOwnerUnavailable = PrivacySubjectPartyOwner.of({
+  contactPointParty: () => Effect.fail(unavailable()),
   resolve: () => Effect.fail(unavailable()),
 });
 
@@ -71,7 +84,7 @@ const currentPersonTypeAssertions = (
       Option.exists(assertion.validTo, (end) => DateTime.toEpochMillis(end) <= millis),
   );
 
-const partyOwnerDeclaration = (sourceReference: PrivacySourcePersonReference | undefined) =>
+const partyOwnerDeclaration = (sourceReference: PersonReference | undefined) =>
   sourceReference === undefined
     ? ('party.registry.party.read' as const)
     : ('party.registry.source-person-admission.read' as const);
@@ -111,15 +124,22 @@ export const admitCurrentSourcePersonProof = Effect.fn('PrivacySubjectPartyOwner
     return { evidence, proof: result };
   },
 );
+const personRequest = (partyRef: PartyRef, sourceReference: PersonReference, contactPointId?: string) => {
+  if ('occurrenceId' in sourceReference) {
+    return contactPointId === undefined ? { partyRef, sourceReference } : { contactPointId, partyRef, sourceReference };
+  }
+  return { admittedRecord: sourceReference, partyRef };
+};
 export const resolveSourcePersonOwnerProof = Effect.fn('PrivacySubjectPartyOwner.sourcePersonEvidence')(
   function* sourcePerson(
     partyRef: PartyRef,
     scope: Pick<OperationalScope, 'correlationId' | 'tenantId'>,
-    sourceReference: PrivacySourcePersonReference,
+    sourceReference: PersonReference,
     transport: PartyOwnerTransport,
+    contactPointId?: string,
   ) {
     const result = yield* executeSourcePersonAdmissionWithAuthorization(
-      { partyRef, sourceReference },
+      personRequest(partyRef, sourceReference, contactPointId),
       Redacted.value(transport.authorization),
       scope.correlationId,
       { baseUrl: transport.baseUrl, compositionRevision: transport.compositionRevision },
@@ -135,10 +155,11 @@ export const resolveSourcePersonOwnerProof = Effect.fn('PrivacySubjectPartyOwner
 export const resolveSourcePersonOwnerEvidence = (
   partyRef: PartyRef,
   scope: Pick<OperationalScope, 'correlationId' | 'tenantId'>,
-  sourceReference: PrivacySourcePersonReference,
+  sourceReference: PersonReference,
   transport: PartyOwnerTransport,
+  contactPointId?: string,
 ) =>
-  resolveSourcePersonOwnerProof(partyRef, scope, sourceReference, transport).pipe(
+  resolveSourcePersonOwnerProof(partyRef, scope, sourceReference, transport, contactPointId).pipe(
     Effect.map(({ evidence }) => evidence),
   );
 
@@ -176,13 +197,14 @@ export const PrivacySubjectPartyOwnerLive = Layer.effect(
     const sourceEvidence = Effect.fn('PrivacySubjectPartyOwner.currentSourceEvidence')(function* evidence(
       partyRef: PartyRef,
       scope: OperationalScope,
-      sourceReference: PrivacySourcePersonReference,
+      sourceReference: PersonReference,
       operationRequirementKey: PrivacyPartyOwnerRequirement | undefined,
       compositionRevision: string | undefined,
+      contactPointId?: string,
     ) {
       const sourceRequest = yield* Schema.decodeUnknownEffect(SourcePersonAdmissionRequestSchema, {
         onExcessProperty: 'error',
-      })({ partyRef, sourceReference }).pipe(Effect.mapError(unavailable));
+      })(personRequest(partyRef, sourceReference, contactPointId)).pipe(Effect.mapError(unavailable));
       const requestHash =
         readVerifiedGatewayRecovery(scope) === undefined &&
         readVerifiedGatewayRouteScope(scope)?.nativeReadReceiver === undefined
@@ -197,9 +219,42 @@ export const PrivacySubjectPartyOwnerLive = Layer.effect(
       if (compositionRevision !== undefined && transport.compositionRevision !== compositionRevision) {
         return yield* unavailable();
       }
-      return yield* resolveSourcePersonOwnerEvidence(partyRef, scope, sourceRequest.sourceReference, transport);
+      return yield* resolveSourcePersonOwnerEvidence(partyRef, scope, sourceReference, transport, contactPointId);
     });
     return PrivacySubjectPartyOwner.of({
+      contactPointParty: Effect.fn('PrivacySubjectPartyOwner.contactPointParty')(
+        function* contactPointParty(contactPointId, admittedRecord, scope, operationRequirementKey) {
+          const request = yield* Schema.decodeUnknownEffect(SourcePersonAdmissionRequestSchema, {
+            onExcessProperty: 'error',
+          })({ admittedRecord, contactPointId }).pipe(Effect.mapError(unavailable));
+          const transport = yield* credentials.acquire(
+            scope,
+            'party.registry.source-person-admission.read',
+            operationRequirementKey,
+            readVerifiedGatewayRecovery(scope) === undefined ? undefined : computeCanonicalValueHash(request),
+          );
+          const result = yield* executeSourcePersonAdmissionWithAuthorization(
+            request,
+            Redacted.value(transport.authorization),
+            scope.correlationId,
+            { baseUrl: transport.baseUrl, compositionRevision: transport.compositionRevision },
+          ).pipe(
+            Effect.mapError(unavailable),
+            Effect.flatMap((value) =>
+              Schema.decodeUnknownEffect(SourcePersonAdmissionResponseSchema)(value).pipe(Effect.mapError(unavailable)),
+            ),
+          );
+          if (result.outcome === 'NOT_ADMISSIBLE') {
+            return Option.none<PartyRef>();
+          }
+          const partyRef = yield* Schema.decodeUnknownEffect(PartyRefSchema)(result.partyRef).pipe(
+            Effect.mapError(unavailable),
+          );
+          return partyRef.tenantId === scope.tenantId && result.sourceDecisionRef.tenantId === scope.tenantId
+            ? Option.some(partyRef)
+            : yield* unavailable();
+        },
+      ),
       resolve: Effect.fn('PrivacySubjectPartyOwner.resolve')(
         function* resolvePartyOwner(
           partyRef,
@@ -208,6 +263,7 @@ export const PrivacySubjectPartyOwnerLive = Layer.effect(
           sourceReference,
           operationRequirementKey,
           compositionRevision,
+          contactPointId,
         ) {
           if (partyRef.tenantId !== scope.tenantId) {
             return yield* unavailable();
@@ -219,6 +275,7 @@ export const PrivacySubjectPartyOwnerLive = Layer.effect(
               sourceReference,
               operationRequirementKey,
               compositionRevision,
+              contactPointId,
             );
           }
           const transport = yield* credentials.acquire(

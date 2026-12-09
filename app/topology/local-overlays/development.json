@@ -32,7 +32,9 @@
     "payment": "http://localhost:4130/.well-known/ontos-module-manifest.json",
     "promotion": "http://localhost:4131/.well-known/ontos-module-manifest.json",
     "symmy-integration": "http://localhost:4132/.well-known/ontos-module-manifest.json",
-    "communications": "http://localhost:4133/.well-known/ontos-module-manifest.json"
+    "communications": "http://localhost:4133/.well-known/ontos-module-manifest.json",
+    "commerce-storefront-api": "http://localhost:4134/.well-known/ontos-module-manifest.json",
+    "content": "http://localhost:4135/.well-known/ontos-module-manifest.json"
   },
   "schemaVersion": 1,
   "environment": "development",
@@ -71,7 +73,9 @@
     "payment": 4130,
     "promotion": 4131,
     "symmy-integration": 4132,
-    "communications": 4133
+    "communications": 4133,
+    "commerce-storefront-api": 4134,
+    "content": 4135
   },
   "manifests": {
     "assortment": "http://localhost:4104/mf-manifest.json",
@@ -102,7 +106,7 @@
       "versionBoundary": "web-and-api-same-build",
       "deliveryUnit": {
         "unitId": "app/party-registry",
-        "buildMarker": "aaebe4ee5a28e557"
+        "buildMarker": "19c1c4375b709fbd"
       },
       "cloudflare": {
         "kind": "cloudflare-worker-snapshot",
@@ -144,7 +148,7 @@
         "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
         "expected": {
           "unitId": "app/party-registry",
-          "buildMarker": "aaebe4ee5a28e557"
+          "buildMarker": "19c1c4375b709fbd"
         }
       }
     },
@@ -265,7 +269,7 @@
       "versionBoundary": "web-and-api-same-build",
       "deliveryUnit": {
         "unitId": "app/commerce-market-catalog",
-        "buildMarker": "7d8efde38f752475"
+        "buildMarker": "fabda984825d2c66"
       },
       "cloudflare": {
         "kind": "cloudflare-worker-snapshot",
@@ -307,7 +311,7 @@
         "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
         "expected": {
           "unitId": "app/commerce-market-catalog",
-          "buildMarker": "7d8efde38f752475"
+          "buildMarker": "fabda984825d2c66"
         }
       }
     },
@@ -316,7 +320,7 @@
       "versionBoundary": "web-and-api-same-build",
       "deliveryUnit": {
         "unitId": "app/catalog",
-        "buildMarker": "b5cf336487d950bb"
+        "buildMarker": "04e081c896c7c0f0"
       },
       "cloudflare": {
         "kind": "cloudflare-worker-snapshot",
@@ -358,7 +362,7 @@
         "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
         "expected": {
           "unitId": "app/catalog",
-          "buildMarker": "b5cf336487d950bb"
+          "buildMarker": "04e081c896c7c0f0"
         }
       }
     },
@@ -511,7 +515,7 @@
       "versionBoundary": "web-and-api-same-build",
       "deliveryUnit": {
         "unitId": "app/inventory",
-        "buildMarker": "5f588cb1d6d14d10"
+        "buildMarker": "39aaf12c98058ad9"
       },
       "cloudflare": {
         "kind": "cloudflare-worker-snapshot",
@@ -553,7 +557,7 @@
         "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
         "expected": {
           "unitId": "app/inventory",
-          "buildMarker": "5f588cb1d6d14d10"
+          "buildMarker": "39aaf12c98058ad9"
         }
       }
     },
@@ -562,7 +566,7 @@
       "versionBoundary": "web-and-api-same-build",
       "deliveryUnit": {
         "unitId": "app/assortment",
-        "buildMarker": "02ac649d0cba4cca"
+        "buildMarker": "a6595e1d48e6edfd"
       },
       "cloudflare": {
         "kind": "cloudflare-worker-snapshot",
@@ -604,7 +608,7 @@
         "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
         "expected": {
           "unitId": "app/assortment",
-          "buildMarker": "02ac649d0cba4cca"
+          "buildMarker": "a6595e1d48e6edfd"
         }
       }
     },
@@ -709,7 +713,7 @@
       "versionBoundary": "web-and-api-same-build",
       "deliveryUnit": {
         "unitId": "app/privacy",
-        "buildMarker": "c339e4f5077d2392"
+        "buildMarker": "403e7ec6d8b58d6b"
       },
       "cloudflare": {
         "kind": "cloudflare-worker-snapshot",
@@ -751,7 +755,7 @@
         "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
         "expected": {
           "unitId": "app/privacy",
-          "buildMarker": "c339e4f5077d2392"
+          "buildMarker": "403e7ec6d8b58d6b"
         }
       }
     },
@@ -760,7 +764,7 @@
       "versionBoundary": "web-and-api-same-build",
       "deliveryUnit": {
         "unitId": "app/projects",
-        "buildMarker": "73f9b5b664d77c6a"
+        "buildMarker": "2ee91c84d7315283"
       },
       "cloudflare": {
         "kind": "cloudflare-worker-snapshot",
@@ -802,7 +806,7 @@
         "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
         "expected": {
           "unitId": "app/projects",
-          "buildMarker": "73f9b5b664d77c6a"
+          "buildMarker": "2ee91c84d7315283"
         }
       }
     },
@@ -1759,6 +1763,102 @@
           "buildMarker": "f8da4cabfbb5119c"
         }
       }
+    },
+    "commerce-storefront-api": {
+      "apiBaseUrl": "http://localhost:4134/commerce-storefront-api-api",
+      "versionBoundary": "web-and-api-same-build",
+      "deliveryUnit": {
+        "unitId": "app/commerce-storefront-api",
+        "buildMarker": "2f4c94eff1dc339d"
+      },
+      "cloudflare": {
+        "kind": "cloudflare-worker-snapshot",
+        "workerName": "app-commerce-storefront-api",
+        "publicUrlEnv": "ULTRAMODERN_PUBLIC_URL_COMMERCE_STOREFRONT_API",
+        "api": {
+          "workerEntry": ".output/server/index.mjs",
+          "workerManifest": ".output/server/modern-worker-manifest.json",
+          "effectBffBundle": ".output/worker/__modern_bff_effect.js"
+        },
+        "zephyr": {
+          "runtime": "api-worker",
+          "integration": "managed-cloudflare",
+          "snapshotIdEnv": "ZEPHYR_COMMERCE_STOREFRONT_API_SNAPSHOT_ID",
+          "versionIdEnv": "ZEPHYR_COMMERCE_STOREFRONT_API_VERSION_ID",
+          "applicationUidEnv": "ZEPHYR_COMMERCE_STOREFRONT_API_APPLICATION_UID"
+        },
+        "workerDispatch": {
+          "preferred": "service-binding",
+          "serviceBinding": "VERTICAL_COMMERCE_STOREFRONT_API_WORKER",
+          "serviceBindingEnv": "VERTICAL_COMMERCE_STOREFRONT_API_WORKER_BINDING",
+          "dispatchNamespaceEnv": "VERTICAL_COMMERCE_STOREFRONT_API_DISPATCH_NAMESPACE",
+          "dispatchWorkerNameEnv": "VERTICAL_COMMERCE_STOREFRONT_API_WORKER_NAME",
+          "requestInterface": "fetch"
+        }
+      },
+      "node": {
+        "kind": "node-mf-runtime",
+        "adapterVersion": "backend-mf-effect-v2",
+        "remoteName": "verticalCommerceStorefrontApiBackend",
+        "manifestEnv": "VERTICAL_COMMERCE_STOREFRONT_API_BACKEND_MF_MANIFEST",
+        "manifestUrl": "http://localhost:4134/backend-mf-manifest.json",
+        "containerEntry": "http://localhost:4134/backendRemoteEntry.cjs",
+        "remoteType": "commonjs-module",
+        "expose": "./effect-api",
+        "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
+        "expected": {
+          "unitId": "app/commerce-storefront-api",
+          "buildMarker": "2f4c94eff1dc339d"
+        }
+      }
+    },
+    "content": {
+      "apiBaseUrl": "http://localhost:4135/content-api",
+      "versionBoundary": "web-and-api-same-build",
+      "deliveryUnit": {
+        "unitId": "app/content",
+        "buildMarker": "34d793dbb9daac82"
+      },
+      "cloudflare": {
+        "kind": "cloudflare-worker-snapshot",
+        "workerName": "app-content",
+        "publicUrlEnv": "ULTRAMODERN_PUBLIC_URL_CONTENT",
+        "api": {
+          "workerEntry": ".output/server/index.mjs",
+          "workerManifest": ".output/server/modern-worker-manifest.json",
+          "effectBffBundle": ".output/worker/__modern_bff_effect.js"
+        },
+        "zephyr": {
+          "runtime": "api-worker",
+          "integration": "managed-cloudflare",
+          "snapshotIdEnv": "ZEPHYR_CONTENT_SNAPSHOT_ID",
+          "versionIdEnv": "ZEPHYR_CONTENT_VERSION_ID",
+          "applicationUidEnv": "ZEPHYR_CONTENT_APPLICATION_UID"
+        },
+        "workerDispatch": {
+          "preferred": "service-binding",
+          "serviceBinding": "VERTICAL_CONTENT_WORKER",
+          "serviceBindingEnv": "VERTICAL_CONTENT_WORKER_BINDING",
+          "dispatchNamespaceEnv": "VERTICAL_CONTENT_DISPATCH_NAMESPACE",
+          "dispatchWorkerNameEnv": "VERTICAL_CONTENT_WORKER_NAME",
+          "requestInterface": "fetch"
+        }
+      },
+      "node": {
+        "kind": "node-mf-runtime",
+        "adapterVersion": "backend-mf-effect-v2",
+        "remoteName": "verticalContentBackend",
+        "manifestEnv": "VERTICAL_CONTENT_BACKEND_MF_MANIFEST",
+        "manifestUrl": "http://localhost:4135/backend-mf-manifest.json",
+        "containerEntry": "http://localhost:4135/backendRemoteEntry.cjs",
+        "remoteType": "commonjs-module",
+        "expose": "./effect-api",
+        "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
+        "expected": {
+          "unitId": "app/content",
+          "buildMarker": "34d793dbb9daac82"
+        }
+      }
     }
   },
   "apis": {
@@ -1794,6 +1894,8 @@
     "payment": "http://localhost:4130/payment-api",
     "promotion": "http://localhost:4131/promotion-api",
     "symmy-integration": "http://localhost:4132/symmy-integration-api",
-    "communications": "http://localhost:4133/communications-api"
+    "communications": "http://localhost:4133/communications-api",
+    "commerce-storefront-api": "http://localhost:4134/commerce-storefront-api-api",
+    "content": "http://localhost:4135/content-api"
   }
 }

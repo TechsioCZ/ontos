@@ -9,7 +9,8 @@ import {
   ResolveExternalSubjectRequestSchema,
 } from '@app/shared-contracts/external-identity';
 import { ExternalIdentityClient } from '@app/shared-contracts/server/external-identity-client';
-import { Context, Crypto, Effect, Layer, Match, Option, Redacted, Schema } from 'effect';
+import { Context, Effect, Layer, Match, Option, Redacted, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 
 import { verifyOperationPrincipal } from '../../auth/action-principal.ts';
 import { retailAccessDecisionRead } from '../../../src/api/retail-access-decision.read.ts';
@@ -38,6 +39,8 @@ export interface CustomerAuthorityInput {
   readonly legalEntityId: string;
   readonly permission: RetailPortalPermissionCode;
   readonly providerSubjectId: string;
+  /** The portal session cookies the request presented: Core proves possession of the session with them. */
+  readonly sessionCredential: Redacted.Redacted;
   readonly sessionRef: string;
   readonly tenantId: string;
 }
@@ -94,7 +97,7 @@ export const commerceCustomerAuthorityLive = Layer.effect(
     const compositions = yield* ActiveApplicationCompositionService;
     const runner = yield* CommerceEnrollmentOwnerTransactionRunner;
     const runtime = yield* ReadRuntime;
-    const crypto = yield* Crypto.Crypto;
+    const random = yield* SecureRandom.SecureRandom;
     return {
       admit: Effect.fn('CommerceCustomerAuthority.admit')(function* admit(input: CustomerAuthorityInput) {
         const active = yield* loadActiveApplicationComposition(compositions).pipe(Effect.mapError(unavailable));
@@ -108,7 +111,7 @@ export const commerceCustomerAuthorityLive = Layer.effect(
         const clientOptions = yield* commerceCoreIdentityClientOptions(
           configuration,
           input.tenantId,
-          yield* crypto.randomUUIDv4().pipe(Effect.mapError(unavailable)),
+          yield* random.uuidV4(),
         ).pipe(Effect.mapError(unavailable));
         const identity = yield* client
           .resolveExternalSubject(request, clientOptions)
@@ -143,6 +146,7 @@ export const commerceCustomerAuthorityLive = Layer.effect(
           ...request,
           audience: 'commerce-customer-context',
           legalEntityId: input.legalEntityId,
+          sessionCredential: input.sessionCredential,
         }).pipe(Effect.mapError(unavailable));
         const issued = yield* client
           .issueExternalGatewayContext(gatewayRequest, clientOptions)
@@ -190,7 +194,7 @@ export const commerceCustomerAuthorityLive = Layer.effect(
                 },
                 principal,
                 registration: retailAccessDecisionRead,
-                transport: { correlationId: yield* crypto.randomUUIDv4().pipe(Effect.mapError(unavailable)) },
+                transport: { correlationId: yield* random.uuidV4() },
               })
               .pipe(Effect.mapError(readAdmissionFailure));
             if (result.decision.outcome === 'AUTHORIZATION_UNAVAILABLE') {

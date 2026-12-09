@@ -10,8 +10,8 @@ import type {
   ScopedTransactionExecutor,
 } from '@app/core-runtime';
 import { defineAction, defineTenantModuleEntrypoint, OperationContextUnavailable } from '@app/core-runtime';
-import type { Crypto } from 'effect';
 import { Context, DateTime, Effect, Layer, Schema } from 'effect';
+import type { SecureRandom } from 'effect/crypto';
 
 import {
   RecordNoticeProvisionPayloadSchema,
@@ -81,7 +81,7 @@ export interface NoticeChannelDeliveryAuthorityService {
   ) => Effect.Effect<
     PreparedNoticeProvisionAdmission,
     NoticeProvisionPersistenceError | RecordNoticeProvisionError,
-    Crypto.Crypto
+    SecureRandom.SecureRandom
   >;
   readonly resolve: (
     request: RecordNoticeProvisionPayload,
@@ -323,7 +323,7 @@ const noticeProvisionServicesForScope = (transaction: ScopedTransactionExecutor,
 
 const preparedProvisionFactory = (
   prepared: PreparedNoticeProvision,
-): ActionServiceFactory<RecordNoticeProvisionServices, Crypto.Crypto | NoticeChannelDeliveryAuthority> =>
+): ActionServiceFactory<RecordNoticeProvisionServices, SecureRandom.SecureRandom | NoticeChannelDeliveryAuthority> =>
   Effect.fn('RecordNoticeProvision.commitPreparedServices')(function* commitPrepared(transaction, scope, revision) {
     if (revision !== prepared.compositionRevision || !privacySubjectPreparationScopeMatches(prepared.scope, scope)) {
       return yield* new OperationContextUnavailable({

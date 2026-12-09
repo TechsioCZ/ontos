@@ -198,7 +198,7 @@ const verifyFacility = Effect.fn('LocalBusinessFixtures.facility')(function* ver
     security: agendas.security?.state.devices.length ?? 0,
   };
   const entries = Object.entries(counts);
-  const missing = entries.filter(([, count]) => count === 0).map(([agenda]) => agenda);
+  const missing = entries.flatMap(([agenda, count]) => (count === 0 ? [agenda] : []));
   if (missing.length > 0) {
     return yield* fail(`Facility owner readback has no records for: ${missing.join(', ')}.`);
   }

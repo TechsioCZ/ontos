@@ -67,9 +67,12 @@ business behavior.
 **Shell** — The staff application boundary that authenticates staff, resolves trusted context, and
 composes governed module entrypoints. It is not a business fact owner.
 
-**CoreSDK** — The server-side boundary through which public writes and governed reads pass so Core
-can apply shared scope, authorization, policy, evidence, transaction, event, and outbox semantics.
+**CoreSDK** — Currently, Core's server-side boundary for public writes and governed reads, with
+shared scope, authorization, policy, evidence, transaction, event, and outbox guarantees. Under the
+accepted target in ADR-0032, it is also the one Module authoring and interface API for Platform and
+Tenant Modules, which differ in their grants rather than their authoring model.
 It is not a BFF business layer or a direct database path.
+_Avoid_: Module SDK, customer SDK, a second or simplified SDK for Tenant Modules.
 
 **UltraModern.js MicroVertical** — A cohesive full-stack capability behind a strict independently
 deployable seam. It owns its UI and server behavior; co-location does not permit private imports,
@@ -91,8 +94,44 @@ and it is not a Core company registry or a corporate ownership ledger.
 **System Module** — A Core-owned capability described through a module contract, or a smaller
 system variant, for consistent discovery and governance. It is not tenant-optional business logic.
 
+**Platform Module** — A Foundational or Business Module whose implementation OntOS publishes and
+maintains for every Tenant. A Tenant never changes a Platform Module's implementation. Under
+ADR-0032, a Tenant configures a Platform Module or builds a Tenant Module on its public contract.
+Module Replacement is direction, settled when Tenant Modules are designed.
+_Avoid_: native module, core module, forking or patching a module for one Tenant.
+
+**Tenant Module** — A proposed post-V0 Business Module authored for and owned by one Tenant and available only inside
+that Tenant. It is an ordinary Module: it owns its Resources, Actions, and events under its own
+identity and reaches other Modules only through their public contracts.
+_Avoid_: customer module, plugin, extension, vibe module.
+
+**Vibe Module** — The proposed post-V0 Platform Module through which a Tenant's authorized people, with AI
+assistance, create and change that Tenant's Tenant Modules and modify its Channel Applications. It
+is the authoring tool, not what it produces.
+_Avoid_: calling a Tenant Module a vibe module.
+
+**Module Runtime** — The execution environment in which a Module's server behavior runs.
+_Avoid_: worker, Worker Runtime.
+
+**Module Replacement** — Under the later-version target in ADR-0032, use, for one Tenant, of a
+different Module Implementation Identity for the same Module Contract Identity. A substitute that cannot honour the complete contract is a different
+Module installed alongside the original, not a Module Replacement.
+_Avoid_: override, fork, redirecting a module's address.
+
 **Application Composition** — A named dependency-closed graph of compatible Foundational and
 Business Modules serving a coherent purpose.
+
+**Release Channel** — Under the accepted target in ADR-0033, a named selection of one version of
+every Platform Module, owned by OntOS operators, that decides which Platform Module versions serve
+the people it applies to. A Tenant
+never chooses a Release Channel or the version of a Platform Module.
+_Avoid_: tag, track, bare channel (a Release Channel is not a Commerce Channel, a Channel
+Application, or a Communication Channel).
+
+**Coordinated Cutover** — Under the accepted target in ADR-0033, an operator-approved replacement of
+one complete affected selection of Module versions that cannot serve together. It is a release
+transition, not a Module Replacement for one Tenant.
+_Avoid_: forced channel switch, compatibility override, Module Replacement for a version upgrade.
 
 **Customer Configuration** — Declarative selection of permitted modules, implementations,
 policies, settings, locales, clients, connectors, and Integration Routes for one customer. It cannot
@@ -124,6 +163,10 @@ version. Its compatibility claim is distinct from the serialized deployment-cont
 artifact digest and Build Revision. Equal document formats do not establish operation compatibility;
 a different build alone does not create a new business owner or Permission target.
 
+**Read** — A Module's declared public operation that returns business information without changing
+business facts. Core still governs access and records the required evidence.
+_Avoid_: direct repository access as a public Read, ungoverned query.
+
 **Intrinsic Module Requirement** — Required compatible capability that belongs to installation,
 activation and the module's governed execution closure. These requirements form the dependency DAG;
 reciprocal calls made by separate business operations do not themselves form an intrinsic cycle.
@@ -142,6 +185,21 @@ business obligations.
 **OntOS Module Manifest** — Effect Schema-defined public module contract that exposes safe module
 semantics while excluding private tables, migrations, handlers, registrations, routes, fixtures,
 and tests. The exact current and target fields are owned by app-local manifest guidance.
+
+**Module Definition** — Under the accepted target in ADR-0032, the one authored description of what
+a Module publishes and what it needs from outside itself. Every other description of that Module
+would follow from it; current Modules migrate to this form gradually.
+_Avoid in that target_: a second, separately maintained description of the same Module.
+
+**Form Draft** — Under the accepted target in ADR-0033, unsubmitted entries in a Module form that
+the same person and Tenant can recover in the same browser after a version change. A Form Draft is
+not a committed business record or evidence that an operation succeeded.
+_Avoid_: draft Resource, saved business record, automatic resubmission.
+
+**Module Blueprint** — A named, repeatable pattern from which the business structure of an ordinary
+Module, or part of one, is produced once from explicit inputs. The result belongs to its author and
+is a Module like any other; equal inputs give an equal result.
+_Avoid_: low-code interpreter, template runtime, treating a blueprint as a module kind.
 
 **Vertical Runtime Registration** — Owner-local private binding from a module's public contract to
 its executable Actions, APIs, pages, policies, migrations, workers, search, and reports. It never
@@ -173,6 +231,35 @@ handler remains private.
 
 **Outbox Worker** — Module-owned asynchronous consumer of committed facts. It is governed as an
 entrypoint of the consuming module and never extends the producing Action's transaction.
+
+**Published Event** — A committed fact that a Module declares as part of its public contract so that
+other Modules and systems outside OntOS may react to it. A fact a Module records only for its own
+use is not a Published Event.
+
+**Inbound Endpoint** — A Module Entrypoint through which a system outside OntOS delivers a request
+to the Module that declares it, such as a payment provider's notification or a partner's call.
+_Avoid_: webhook, which does not say which side sends.
+
+**Schedule** — A Module's declaration that named work is to start at specified times. It does not
+create a separate execution for every live build of that Module.
+_Avoid_: private timer loop, one schedule per live version.
+
+**Module Audience** — The people outside staff who register and sign in to use one particular
+Module within one Tenant, such as the players of a game.
+_Avoid_: bare audience, user base, portal users, staff user.
+
+**Interface Contribution** — A Module's declared offering to an interface host, such as a page,
+navigation entry, or public component. A public component is one kind of contribution, not every
+private component used to build the Module's UI.
+_Avoid_: private helper as a public contribution, public component as a synonym for every contribution.
+
+**Interface Slot** — A named place in a Module's interface that the Module offers so that other
+Modules can show a public component there.
+_Avoid_: bare slot, extension point, hook.
+
+**Outbound Webhook** — A Tenant's configured delivery of one Published Event to a system outside
+OntOS. It is configuration over a Module's public contract, not Module behavior.
+_Avoid_: webhook for an Inbound Endpoint.
 
 ## Identity and shared business reality
 
@@ -318,9 +405,11 @@ silently broadens authority, or rewrites a proven committed fact.
 **SpiceDB Authorization Graph** — Relationship-based authorization system used for Permission
 decisions. It is distinct from business relationships and Business Policy conditions.
 
-**OntOS Core Search** — Core-owned rebuildable search projection and query capability. Owning
-modules publish safe searchable descriptors and lifecycle facts; Core Search does not own business
-facts, decide Party Matching, or bypass the standard authorization gate.
+**OntOS Core Search** — Core-owned, business-neutral search foundations shared by the separate
+**OntOS Search** and **Commerce Search** Modules, including rebuildable projections and governed
+query mechanisms; the shared Search Engine is this infrastructure, not an internal consumer Module.
+Owning Modules retain canonical facts, source identity, relationship meaning and disclosure rules;
+Core Search does not decide Party Matching or bypass **Permission**.
 
 **Neo4j Projection** — Optional rebuildable read model for selected business relationships. It is
 never canonical operational storage or an authorization dependency.
@@ -334,6 +423,66 @@ payload archive, trace store, or financial ledger.
 
 **Storage-level WORM / Object Lock** — Provider-enforced immutability of stored artifact bytes.
 Database rules may protect application behavior but cannot claim provider-enforced WORM.
+
+## Shared Search and internal Search
+
+These are accepted product meanings for the scoped Search target. They do not assert an existing
+runtime implementation or amend the V0 commitment in [ADR-0007](../../adr/0007-no-product-ai-in-v0.md).
+Commerce-specific membership, result groups and configuration belong to the
+[Commerce context](../commerce/CONTEXT.md#commerce-search).
+
+**OntOS Search** — The separate consumer Module owning authorized internal Search semantics and
+configuration for supported operational contexts, distinct from both **OntOS Core Search** and
+**Commerce Search**. It consumes owner-governed facts and relationships without acquiring their
+canonical ownership or treating staff status as **Permission**.
+_Avoid_: Core Search used as the name of the internal consumer Module.
+
+**Search Source** — An owner-published Resource and its explicitly usable material for one Search
+purpose, with exact **ResourceRef**, source basis, scope and provenance. Registration or storage
+access alone does not grant **Permission** to retrieve, process or disclose its content.
+
+**Search Representation** — Material derived from a **Search Source** for retrieval or interpretation,
+with provenance identifying the actual source basis and kind of derivation. Original content, human
+metadata, extracted text or values, generated descriptions and embeddings remain distinguishable;
+none becomes an owner-confirmed fact merely by being generated or ready for use.
+
+**Search Evidence** — Verifiable provenance explaining a match or relationship through its actual
+owner source, revision and applicable location, such as a page, region, cell or fragment. Evidence
+does not grant **Permission**, fabricate a location, or make an internal explanation disclosable.
+
+**Typed Search Plan** — A bounded, read-only interpretation specifying supported sources, operations,
+mandatory predicates, preferences, ordering and result meaning within application-established trusted
+scope. A model proposal becomes executable only after both structural and semantic validation;
+it cannot extend **Permission**, change Tenant or Legal Entity, or introduce an unregistered operation.
+
+**Mandatory Search Predicate** — A required, typed condition with an owner-defined meaning that every
+eligible result must satisfy. A semantic score, a preference or a convenient fallback cannot replace
+or silently remove it, and an ambiguous required condition needs clarification.
+
+**Search Preference** — A requested soft relevance influence, distinct from a **Mandatory Search
+Predicate**. It may affect the order of eligible results without creating identity, authorization,
+eligibility or a claim that a required condition is satisfied.
+
+**Search Candidate** — A possible match identified through one or more retrieval mechanisms with its
+actual source identity and match provenance. Candidate membership alone proves neither permission
+to disclose the result, satisfaction of every mandatory predicate, nor completeness of a result set.
+
+**Extracted Document Value** — A verifiable statement in document content retaining the value's source
+role, type, currency or unit, uncertainty and exact location. It may support a typed predicate about
+what that document states, but is not a **Current** domain-owner fact or an instruction to write one.
+
+**Complete Domain Read** — An owner-governed read whose declared predicate, authorized scope and time
+meaning are covered by **Owner-Verifiable Set Completeness Evidence**. Relevant top-k candidates,
+the last transport page, a row count or individually Current rows do not establish this completeness.
+
+**Partial Domain Read** — Verified results from an unfinished owner-governed read, explicitly identified
+as incomplete for an authorized internal consumer. A continuation preserves the declared meaning
+and rechecks **Current** authorization; this is not authority to disclose hidden omissions in Commerce.
+
+**Owner-Defined Relationship Path** — A sequence of owner-confirmed business relationships with exact
+endpoint **ResourceRefs**, direction, meaning, validity and provenance, whose use requires authorized
+starting nodes, intermediate resources, edges and targets. Model suggestions, similarity, a **Media
+Link** or the **SpiceDB Authorization Graph** do not themselves establish such a business path.
 
 ## Granular authorization
 

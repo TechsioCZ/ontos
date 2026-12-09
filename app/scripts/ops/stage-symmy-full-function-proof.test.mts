@@ -163,7 +163,11 @@ await test('duplicate is accepted only with a verified accepted original status'
   for (const originalStatus of [undefined, 'denied', 'indeterminate']) {
     assert.throws(() =>
       Result.getOrThrow(
-        assertAcceptedEffects(outcome('duplicate', { originalStatus }), catalogExpectation, PRODUCT_IMPORT),
+        assertAcceptedEffects(
+          outcome('duplicate', originalStatus === undefined ? {} : { originalStatus }),
+          catalogExpectation,
+          PRODUCT_IMPORT,
+        ),
       ),
     );
   }

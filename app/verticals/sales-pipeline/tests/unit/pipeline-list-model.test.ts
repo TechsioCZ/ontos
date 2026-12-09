@@ -69,11 +69,13 @@ it('counts an unchanged single-record command as skipped without a reason', () =
 });
 
 it('filters customer labels by the typed text and keeps the picked label listed', () => {
-  const items = [{ label: 'Kroměřížská tiskárna s.r.o.' }, { label: 'Pražská pekárna' }];
-  expect(filterItemsByQuery(items, 'Kro')).toEqual([items[0]]);
-  expect(filterItemsByQuery(items, 'prazska')).toEqual([items[1]]);
+  const kromerizska = { label: 'Kroměřížská tiskárna s.r.o.' };
+  const prazska = { label: 'Pražská pekárna' };
+  const items = [kromerizska, prazska];
+  expect(filterItemsByQuery(items, 'Kro')).toEqual([kromerizska]);
+  expect(filterItemsByQuery(items, 'prazska')).toEqual([prazska]);
   expect(filterItemsByQuery(items, '  ')).toEqual(items);
-  expect(filterItemsByQuery(items, items[0].label, items[0].label)).toEqual(items);
+  expect(filterItemsByQuery(items, kromerizska.label, kromerizska.label)).toEqual(items);
 });
 
 it('ranks stages in pipeline order, not by code name', () => {

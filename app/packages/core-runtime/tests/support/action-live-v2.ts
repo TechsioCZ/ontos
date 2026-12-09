@@ -2,7 +2,8 @@ import { v1 } from '@authzed/authzed-node';
 import { NodeServices } from '@effect/platform-node';
 import { and, eq, inArray } from 'drizzle-orm';
 import { integer, pgTable, text, uuid } from 'drizzle-orm/pg-core';
-import { Context, Crypto, Effect, Function as Fn, Layer, Option, Redacted, Schema } from 'effect';
+import { Context, Effect, Function as Fn, Layer, Option, Redacted, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 
 import { TenantAccessBootstrap, TenantAccessBootstrapLive } from '../../src/access/bootstrap/index.ts';
 import {
@@ -231,10 +232,10 @@ const seedRole = Effect.fn('NativeV2.seedRole')(function* seedRole(input: {
   readonly scopeId: string;
   readonly tenantId: string;
 }) {
-  const crypto = yield* Crypto.Crypto;
-  const roleId = yield* crypto.randomUUIDv4();
-  const revisionId = yield* crypto.randomUUIDv4();
-  const assignmentId = yield* crypto.randomUUIDv4();
+  const crypto = yield* SecureRandom.SecureRandom;
+  const roleId = yield* crypto.uuidV4();
+  const revisionId = yield* crypto.uuidV4();
+  const assignmentId = yield* crypto.uuidV4();
   yield* input.admin.unsafe('insert into core.access_roles (role_id,tenant_id,created_by,name) values ($1,$2,$3,$4)', [
     roleId,
     input.tenantId,
@@ -249,7 +250,7 @@ const seedRole = Effect.fn('NativeV2.seedRole')(function* seedRole(input: {
   );
   const grants: { capabilityKey: string; grantId: string; mode: string }[] = [];
   for (const cell of input.cells) {
-    const grantId = yield* crypto.randomUUIDv4();
+    const grantId = yield* crypto.uuidV4();
     yield* input.admin.unsafe(
       `insert into core.access_grant_incarnations
        (grant_incarnation_id,tenant_id,scope_id,role_id,capability_key,mode,slot,cell_json,status)
@@ -314,7 +315,7 @@ export const makeNativeActionV2OwnerRuntime = Effect.fn('NativeV2.attachOwnerRun
   owner,
   scopeResolverLayer,
 }: NativeActionV2OwnerRuntimeInput) {
-  const crypto = yield* Crypto.Crypto;
+  const crypto = yield* SecureRandom.SecureRandom;
   const base = Layer.mergeAll(
     NodeServices.layer,
     Layer.succeed(CoreDatabase, database),
@@ -451,10 +452,10 @@ export const makeNativeActionV2OwnerRuntime = Effect.fn('NativeV2.attachOwnerRun
 
 /** Only explicit process runner configuration is read. This fixture never loads a workspace .env. */
 export const makeNativeActionV2Fixture = Effect.gen(function* makeNativeActionV2Fixture() {
-  const crypto = yield* Crypto.Crypto;
+  const crypto = yield* SecureRandom.SecureRandom;
   const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
   const control = yield* makeTestPgClient(connections.admin.connectionString, { maxConnections: 1 });
-  const name = `action_live_v2_${(yield* crypto.randomUUIDv4()).replaceAll('-', '')}`;
+  const name = `action_live_v2_${(yield* crypto.uuidV4()).replaceAll('-', '')}`;
   yield* control.unsafe(`create database "${name}"`);
   yield* Effect.addFinalizer(() => dropDatabase(control, name));
   const admin = yield* makeTestPgClient(replacedDatabase(connections.admin.connectionString, name));
@@ -486,11 +487,11 @@ export const makeNativeActionV2Fixture = Effect.gen(function* makeNativeActionV2
   const transport = makeAccessProjectionTransport(configuration);
   yield* Effect.addFinalizer(() => Effect.sync(() => transport.close()));
   const compiler = makeAccessProjectionCompiler(transport);
-  const tenantId = TenantIdSchema.make(yield* crypto.randomUUIDv4());
-  const companyId = LegalEntityIdSchema.make(yield* crypto.randomUUIDv4());
-  const ownerId = PrincipalIdSchema.make(yield* crypto.randomUUIDv4());
-  const requesterId = PrincipalIdSchema.make(yield* crypto.randomUUIDv4());
-  const approverId = PrincipalIdSchema.make(yield* crypto.randomUUIDv4());
+  const tenantId = TenantIdSchema.make(yield* crypto.uuidV4());
+  const companyId = LegalEntityIdSchema.make(yield* crypto.uuidV4());
+  const ownerId = PrincipalIdSchema.make(yield* crypto.uuidV4());
+  const requesterId = PrincipalIdSchema.make(yield* crypto.uuidV4());
+  const approverId = PrincipalIdSchema.make(yield* crypto.uuidV4());
   yield* Effect.addFinalizer(() =>
     compiler.readProjection([tenantId]).pipe(
       Effect.flatMap((relationships) =>
@@ -647,7 +648,7 @@ export const makeNativeActionV2Fixture = Effect.gen(function* makeNativeActionV2
           });
         }
         yield* input.verifyProviderSubject;
-        const authBindingId = yield* crypto.randomUUIDv4();
+        const authBindingId = yield* crypto.uuidV4();
         const [binding] = yield* admin.unsafe<{ readonly principal_auth_binding_id: string }>(
           `insert into core.principal_auth_bindings
           (tenant_id,principal_auth_binding_id,principal_id,authentication_namespace_id,provider,subject_type,provider_subject_id,status)

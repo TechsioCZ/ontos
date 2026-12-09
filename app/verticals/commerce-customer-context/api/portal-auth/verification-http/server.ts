@@ -1,8 +1,9 @@
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
 import { Context, Effect } from 'effect';
 import type { HttpServerRequest } from 'effect/http';
-import type { CommercePortalAuthVerificationService } from '../provider/verification.ts';
 import { commerceCustomerContextApi } from '../../../shared/api.ts';
+import type { CommercePortalAuthVerificationService } from '../provider/verification.ts';
+import { providePresentedSessionCredential } from '../provider/presented-session-credential.ts';
 import { CommercePortalAuthVerificationApi } from '../../../shared/portal-auth-verification.ts';
 import type { CommercePortalAuthVerificationRequest } from '../../../shared/portal-auth-verification.ts';
 import type { VerifyExternalAuthenticationResult } from '../../../shared/portal-auth-contracts.ts';
@@ -55,7 +56,7 @@ const executeVerificationHttp = Effect.fn('CommercePortalAuthVerificationHttp.de
   request: HttpServerRequest.HttpServerRequest,
 ) {
   const executor = yield* CommercePortalAuthVerificationHttpExecutor;
-  return yield* executor.execute(payload, request);
+  return yield* executor.execute(payload, request).pipe(providePresentedSessionCredential(payload.sessionCredential));
 });
 
 /** Standalone mounting is explicit; this group supplies neither authority nor a provider graph. */
@@ -68,8 +69,8 @@ export const commercePortalAuthVerificationApiLive = HttpApiBuilder.group(
     ),
 );
 
-/** The production mount inside the Commerce API; the root installs the executor and its full gate. */
-export const commercePortalAuthVerificationCommerceApiLive = HttpApiBuilder.group(
+/** The same handler mounted on the deployed Commerce API, beside the portal session routes. */
+export const portalAuthVerificationApiLive = HttpApiBuilder.group(
   commerceCustomerContextApi,
   'externalAuthenticationVerification',
   (handlers) =>

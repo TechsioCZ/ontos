@@ -259,10 +259,12 @@ describe("simple card purchase uses real native values", () => {
     },
   );
   it("keeps missing minimum, unit and variant count unknown instead of defaulting", () => {
-    const { minimumQuantity, unit, variantCount, ...legacy } = product;
-    void minimumQuantity;
-    void unit;
-    void variantCount;
+    const {
+      minimumQuantity: _minimumQuantity,
+      unit: _unit,
+      variantCount: _variantCount,
+      ...legacy
+    } = product;
     expect(simpleCardEntry(legacy, cartState())).toBeNull();
     expect(simpleCardEntry({ ...legacy, unit: "m", variantCount: 0 }, cartState())).toBeNull();
     expect(

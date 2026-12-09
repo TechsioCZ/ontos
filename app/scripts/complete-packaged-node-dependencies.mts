@@ -288,7 +288,7 @@ const packageRootOf = (output: string, file: string): string | undefined => {
   while (boundary >= 0 && segments[boundary] !== NODE_MODULES) {
     boundary -= 1;
   }
-  const nameLength = segments[boundary + 1]?.startsWith('@') ? 2 : 1;
+  const nameLength = segments[boundary + 1]?.startsWith('@') === true ? 2 : 1;
   return path.join(output, ...segments.slice(0, boundary + 1 + nameLength));
 };
 

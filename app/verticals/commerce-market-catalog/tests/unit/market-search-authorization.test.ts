@@ -150,7 +150,7 @@ const indexedRuntime = Effect.gen(function* indexedMarketRuntime() {
   return yield* createCoreSearchQueryRuntime.pipe(Effect.provideService(CoreSearchProjectionStore, store));
 });
 
-const harnessFor = (accessDecision: Parameters<typeof makeReadTestHarness>[0]['accessDecision']) =>
+const harnessFor = (accessDecision: NonNullable<Parameters<typeof makeReadTestHarness>[0]['accessDecision']>) =>
   makeReadTestHarness({
     accessDecision,
     executeOwnerQuery: () => Effect.die('Market search must not read owner tables'),

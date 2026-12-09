@@ -2,7 +2,8 @@ import { executePartyDetailWithAuthorization } from '@app/party-registry/api/cli
 import type { OperationalScope } from '@app/core-runtime';
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
 import { ProfilePersistenceDependencyFailure } from '../persistence/profile-persistence.ts';
-import { Context, Crypto, Effect, Layer, Schema } from 'effect';
+import { Context, Effect, Layer, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 
 export type RetailPartyResolutionExecutor = (
   payload: Parameters<typeof executePartyDetailWithAuthorization>[0],
@@ -40,7 +41,7 @@ const transportUnavailable = (reason: string) => new ProfilePersistenceDependenc
  */
 export const makeRetailPartyDetailExecutor = (
   acquire: typeof acquireDelegatedGatewayContext,
-  crypto: Crypto.Crypto,
+  crypto: SecureRandom.SecureRandom['Service'],
 ): RetailPartyDetailExecutorService => ({
   execute: Effect.fn('RetailPartyDetail.execute')(
     function* execute(payload, requestCorrelation, authority) {
@@ -74,7 +75,7 @@ export const makeRetailPartyDetailExecutor = (
 export const retailPartyDetailExecutorLive = Layer.effect(
   RetailPartyDetailExecutor,
   Effect.gen(function* makeLiveRetailPartyDetailExecutor() {
-    const crypto = yield* Crypto.Crypto;
+    const crypto = yield* SecureRandom.SecureRandom;
     return RetailPartyDetailExecutor.of(makeRetailPartyDetailExecutor(acquireDelegatedGatewayContext, crypto));
   }),
 );

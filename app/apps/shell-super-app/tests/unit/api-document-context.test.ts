@@ -317,8 +317,7 @@ it.live('interrupts pending composition and people reads when the parallel hint 
 for (const state of ['selection_required', 'access_blocked', 'tenant_authenticated'] as const) {
   it.effect(`never starts company composition, people checks or assertions for ${state}`, () =>
     Effect.gen(function* noCompanyAdmission() {
-      const { legalEntityId, ...tenantPrincipal } = principal;
-      void legalEntityId;
+      const { legalEntityId: _legalEntityId, ...tenantPrincipal } = principal;
       const base = {
         identity,
         principal: tenantPrincipal,
@@ -371,8 +370,7 @@ it.effect(
   'exposes only the captured revision to a verified tenant with canonical access, independently of switcher permission',
   () =>
     Effect.gen(function* tenantSearchRevision() {
-      const { legalEntityId, ...tenantPrincipal } = principal;
-      void legalEntityId;
+      const { legalEntityId: _legalEntityId, ...tenantPrincipal } = principal;
       const context: ShellContextResult = {
         availableLegalEntities: [legalEntity],
         identity,
@@ -410,8 +408,7 @@ it.effect(
 for (const decisions of [denied, unavailable]) {
   it.effect(`never exposes a release revision when tenant page dispatch is ${decisions[0]?.decision}`, () =>
     Effect.gen(function* noTenantSearchRevision() {
-      const { legalEntityId, ...tenantPrincipal } = principal;
-      void legalEntityId;
+      const { legalEntityId: _legalEntityId, ...tenantPrincipal } = principal;
       const context: ShellContextResult = {
         availableLegalEntities: [legalEntity],
         identity,
@@ -543,8 +540,7 @@ it.effect('answers no page target when the document has no composition to admit 
 for (const decision of ['allowed', 'denied'] as const) {
   it.effect(`reads a tenant session's page target only beside an admitted release hint: ${decision}`, () =>
     Effect.gen(function* tenantTarget() {
-      const { legalEntityId, ...tenantPrincipal } = principal;
-      void legalEntityId;
+      const { legalEntityId: _legalEntityId, ...tenantPrincipal } = principal;
       const { catalog } = yield* fixture;
       const { readModuleTarget, readTenantTarget, response } = yield* documentTest(
         {

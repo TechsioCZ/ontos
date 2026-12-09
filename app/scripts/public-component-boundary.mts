@@ -32,8 +32,30 @@ const COMPONENT_ENTRY = /^src\/components\/(?<slug>[a-z][a-z0-9]*(?:-[a-z0-9]+)*
 const COMPONENT_NAME = /^[A-Z][A-Za-z0-9]*$/u;
 const SOURCE_EXTENSIONS = ['', '.ts', '.tsx', '/index.ts', '/index.tsx'] as const;
 // Owner-relative paths an entry must never reach: server roots, persistence, Action/Read declarations, workers.
-const OWNER_SERVER_SOURCE =
-  /^(?:api\/|vertical\.(?:registration|manifest|runtime-declaration)\.[cm]?ts$|src\/(?:actions|reads|handlers|workers|worker-host|db|database|repositories?|persistence|services|integrations|search)\/)|\.(?:read|action|server)\.[cm]?tsx?$/u;
+const OWNER_SERVER_ROOTS = [
+  'api/',
+  ...[
+    'actions',
+    'database',
+    'db',
+    'handlers',
+    'integrations',
+    'persistence',
+    'reads',
+    'repositories',
+    'repository',
+    'search',
+    'services',
+    'worker-host',
+    'workers',
+  ].map((directory) => `src/${directory}/`),
+];
+const OWNER_DECLARATION_FILE = /^vertical\.(?:registration|manifest|runtime-declaration)\.[cm]?ts$/u;
+const OWNER_SERVER_MODULE = /\.(?:read|action|server)\.[cm]?tsx?$/u;
+const isOwnerServerSource = (ownerRelative: string): boolean =>
+  OWNER_SERVER_ROOTS.some((root) => ownerRelative.startsWith(root)) ||
+  OWNER_DECLARATION_FILE.test(ownerRelative) ||
+  OWNER_SERVER_MODULE.test(ownerRelative);
 const FORBIDDEN_PACKAGE = /^(?:pg|drizzle-orm(?:\/.*)?|@app\/core-runtime\/db(?:\/.*)?|node:.*)$/u;
 const MAX_REEXPORT_DEPTH = 4;
 
@@ -207,9 +229,9 @@ const exportedKind = (lookup: ExportLookup, file: string, name: string, depth = 
 const declaredNames = (statement: ExportNamedDeclaration): readonly string[] => {
   const { declaration } = statement;
   if (declaration === null) {
-    return statement.specifiers
-      .filter((specifier) => specifier.exportKind !== 'type')
-      .map((specifier) => exportName(specifier.exported));
+    return statement.specifiers.flatMap((specifier) =>
+      specifier.exportKind === 'type' ? [] : [exportName(specifier.exported)],
+    );
   }
   if (declaration.type === 'VariableDeclaration') {
     return declaration.declarations.flatMap((declarator) =>
@@ -254,8 +276,8 @@ const entryExportViolations = (lookup: ExportLookup, entry: string): readonly st
 };
 
 const importSpecifiers = (source: string): readonly string[] =>
-  [...source.matchAll(/(?:\bfrom\s+|\bimport\s*\(\s*|^\s*import\s+)['"](?<specifier>[^'"]+)['"]/gmu)].flatMap(
-    (match) => (match.groups?.specifier === undefined ? [] : [match.groups.specifier]),
+  [...source.matchAll(/(?:\bfrom|\bimport\s*\(|^[ \t]*import)\s*['"](?<specifier>[^'"]+)['"]/gmu)].flatMap((match) =>
+    match.groups?.['specifier'] === undefined ? [] : [match.groups['specifier']],
   );
 
 /** A violation for one owner-local module the entry reaches; undefined when the walk may continue through it. */
@@ -264,7 +286,7 @@ const reachedModuleViolation = (lookup: ExportLookup, importer: string, target: 
     return `${importer} reaches outside its owner: ${target}`;
   }
   const ownerRelative = target.slice(lookup.owner.length + 1);
-  if (OWNER_SERVER_SOURCE.test(ownerRelative)) {
+  if (isOwnerServerSource(ownerRelative)) {
     return `${importer} reaches owner server code ${target}`;
   }
   if (ownerRelative.startsWith('src/api/')) {
@@ -322,7 +344,7 @@ export const publicComponentEntry = (
     return undefined;
   }
   const relative = nodePath.posix.normalize(exported.slice(2));
-  const slug = COMPONENT_ENTRY.exec(relative)?.groups?.slug;
+  const slug = COMPONENT_ENTRY.exec(relative)?.groups?.['slug'];
   const entry = `${owner.directory}/${relative}`;
   return slug !== undefined && (sources.get(entry) ?? '').startsWith(`${PUBLIC_COMPONENT_HEADER}\n`)
     ? { entry, slug }
@@ -336,7 +358,7 @@ const declarationViolations = (owner: PublicComponentOwner, sources: ReadonlyMap
   const manifest = sources.get(`${owner.directory}/vertical.manifest.ts`) ?? '';
   const binding = new RegExp(String.raw`^\s*'${escapeRegExp(slug)}': (?<binding>[A-Z][A-Za-z0-9]*),$`, 'mu').exec(
     slotBody(manifest, 'generated-module-manifest-components') ?? '',
-  )?.groups?.binding;
+  )?.groups?.['binding'];
   if (
     binding === undefined ||
     !new RegExp(String.raw`^import \{ ${binding} \} from '${escapeRegExp(file)}';$`, 'mu').test(manifest)

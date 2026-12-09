@@ -323,7 +323,6 @@ it.layer(network, { excludeTestServices: true })('VAT of the order lines', (suit
   suite.effect('a product without a VAT classification cannot be added, and the form says why', () =>
     Effect.gen(function* unclassified() {
       const { taxClassificationCode: _code, ...withoutClassification } = beans;
-      void _code;
       offered.current = withoutClassification;
       yield* mount;
       yield* pickProduct;

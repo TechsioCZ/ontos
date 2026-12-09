@@ -38,7 +38,7 @@ export const PHOTO_COLOUR_NAMES_BY_FULL_CODE = {
 export const colourOf = (sku: string): { readonly code: string; readonly full: string } | undefined => {
   const full = sku.split('-').at(-1) ?? '';
   const match = /^(?<code>[A-Z]+)\d*$/u.exec(full);
-  return match === null ? undefined : { code: match.groups?.code ?? '', full };
+  return match === null ? undefined : { code: match.groups?.['code'] ?? '', full };
 };
 
 const lookupColour = (names: Readonly<Record<string, string>>, code: string): string | undefined => names[code];

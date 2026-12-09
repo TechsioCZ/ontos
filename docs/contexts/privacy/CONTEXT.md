@@ -95,6 +95,10 @@ reference or, only where supported, an Anonymous Privacy Context. It is not a ne
 Unresolved intake may be recorded without coercing uncertainty into a supposedly verified subject;
 sensitive reads and measures wait for their required assurance.
 
+**Privacy Subject Binding** — Privacy-owned reference used as a supported locator for resolving a subject context. It does not independently prove a verified identity, a Permission, or Current Processing Eligibility. It is distinct from a Canonical Intended-use Reference. _Avoid_: unqualified Privacy Binding when the intended meaning is a subject locator or an intended-use reference.
+
+**Pre-verification Subject Binding** — A Privacy Subject Binding of a subject its source owner has not verified: a Portal Auth account before its address is confirmed, or the recipient of one Counterparty invitation. A withdrawal, objection or restriction applies to that bound reference alone. For an invitee it applies to one invitation: its Resends keep it, and a new invitation of the same person does not inherit an earlier objection.
+
 **Requester** — Person or supported request context submitting a privacy request or choice, including
 a DSR. It is not automatically the Data Subject, Representative, or Principal executing the protected
 system Action. Knowledge of a Contact Point does not establish authority.
@@ -163,6 +167,8 @@ Controller, purpose meaning/version, activity or intended use, Privacy Subject w
 categories, and any material recipient, communication, technology, market, site, or jurisdiction
 dimensions. Policy-level scope and one operation's fully resolved scope are distinguishable. Missing
 a required dimension is not a wildcard or permission to widen the operation.
+
+**Canonical Intended-use Reference** — Privacy-governed, versioned reference to an approved stable intended-processing context, including the applicable controller, purpose, activity, and relevant responsibility assignments as established. It is reusable for cases within that scope; resolution combines it with authenticated dynamic facts of the particular operation, subject context, recipient and data/channel scope. It is not a subject locator, a Permission, a legal basis, or a Current ALLOWED result. Preserve its historical meaning across changes.
 
 **Processing Activity** — Privacy-owned map of real or proposed processing: purpose/version,
 Controllers and roles, data categories and Systems of Record, relevant recipients and systems,
@@ -536,6 +542,8 @@ implementation enum. Each result matches the measure/revision, actual scope and 
 late/misassigned confirmations cannot finish another task. Partial results preserve known progress.
 Indeterminate mutation uses owner state/Action invocation/idempotency evidence and Reconciliation
 before a potentially duplicating retry. Rejection does not rewrite a DSR Substantive Decision.
+
+**Execution receipt** — evidence form for an existing Owner Execution Outcome, not a separate outcome or permission. It may combine required approval evidence and evidence of the actual effect for the same exact authorized operation, target, task/revision, scope and time. Acknowledgement or human approval alone does not establish an achieved effect; partial remains partial, and duplicate receipt does not authorize repeated execution or completion of another scope.
 
 **Cross-owner privacy workflow** — Coordination of independently committed owner operations through
 public contracts, durable messages/outbox, idempotency and Reconciliation. It cannot create a shared

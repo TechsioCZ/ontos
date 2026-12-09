@@ -35,7 +35,10 @@ export const AccountOrderDetail = ({
   return (
     <>
       <AccountHeading
-        description={text.created(new Date(order.createdAt).toLocaleDateString(locale), status)}
+        description={text.created(
+          new Date(order.createdAt).toLocaleDateString(locale, { timeZone: "Europe/Prague" }),
+          status,
+        )}
         title={text.title(order.number)}
       >
         {repeatable && (

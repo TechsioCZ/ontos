@@ -1,7 +1,7 @@
 // @rstest-environment node
 import { ActionTransportMetadataSchema } from '@app/core-runtime';
-import { NodeCrypto } from '@effect/platform-node';
 import { Deferred, Effect, Layer, Option, Ref, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from 'effect/http';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -55,7 +55,7 @@ const acquireServer = (beforeObservation: Effect.Effect<void> = Effect.void) =>
             Effect.map((response) => HttpServerResponse.raw(response, { status: response.status })),
           ),
         ),
-      ).pipe(Layer.provide(mcpRequestIdentityMiddleware.layer.pipe(Layer.provide(NodeCrypto.layer))));
+      ).pipe(Layer.provide(mcpRequestIdentityMiddleware.layer.pipe(Layer.provide(SecureRandom.layerWebCrypto))));
       return HttpRouter.toWebHandler(routes, { disableLogger: true });
     }),
     (server) => Effect.promise(() => server.dispose()),

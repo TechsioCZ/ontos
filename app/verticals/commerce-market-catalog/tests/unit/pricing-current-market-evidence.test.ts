@@ -133,6 +133,7 @@ describe('Pricing Current Market evidence owner boundary', () => {
       callers: ['pricing'],
       reason: expect.any(String),
       subject: 'identity',
+      subjectWorkloads: ['commerce.storefront-client'],
     });
   });
 
@@ -191,12 +192,16 @@ describe('Pricing Current Market evidence owner boundary', () => {
       expect(changed.outcome).toBe('PRICING_MARKET_SOURCE_CHANGED');
 
       const absent = yield* readPricingCurrentMarketEvidence(
-        persistence({
-          generation: 9,
-          nextApplicabilityBoundary: Schema.decodeUnknownSync(Schema.DateTimeUtcFromString)(boundary),
-          observedAt: presentSnapshot.observedAt,
-          state: 'ABSENT',
-        }),
+        persistence(
+          presentSnapshot.nextApplicabilityBoundary === undefined
+            ? { generation: 9, observedAt: presentSnapshot.observedAt, state: 'ABSENT' }
+            : {
+                generation: 9,
+                nextApplicabilityBoundary: presentSnapshot.nextApplicabilityBoundary,
+                observedAt: presentSnapshot.observedAt,
+                state: 'ABSENT',
+              },
+        ),
         request,
         trustedScope,
       );

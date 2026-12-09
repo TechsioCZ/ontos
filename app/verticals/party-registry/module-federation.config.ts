@@ -1,6 +1,6 @@
 import { createRequire } from 'node:module';
 
-import { resolveEffectTsgoCompiler } from '@modern-js/app-tools-extensions/config';
+import { resolveEffectTsrsCompiler } from '@modern-js/app-tools-extensions/config';
 import { createModuleFederationConfig } from '@module-federation/modern-js-v3';
 import * as Schema from 'effect/Schema';
 
@@ -16,7 +16,8 @@ const runtimeVersion = packageVersion('@modern-js/runtime/package.json');
 const reactVersion = packageVersion('react/package.json');
 const reactDomVersion = packageVersion('react-dom/package.json');
 
-const tsgoCompilerInstance = resolveEffectTsgoCompiler({
+// UltraModern .17's source inspector recognizes this binding by name; its executable is tsrs.
+const tsgoCompilerInstance = resolveEffectTsrsCompiler({
   from: import.meta.url,
 });
 const uiKit = resolveUiKitShare(import.meta.url);

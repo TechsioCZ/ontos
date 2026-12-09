@@ -9,6 +9,7 @@ import { assignSkuAction } from '../../src/actions/assign-sku.action.ts';
 import { assignSkuRecoveryRead } from '../../src/api/assign-sku-recovery.read.ts';
 import { setProductLocalizedFactsAction } from '../../src/actions/set-product-localized-facts.action.ts';
 import { setVariantLocalizedFactsAction } from '../../src/actions/set-variant-localized-facts.action.ts';
+import { assortmentProductClassificationBatchV1Read } from '../../src/api/assortment-product-classification-batch-v1.read.ts';
 import { assortmentProductClassificationV1Read } from '../../src/api/assortment-product-classification-v1.read.ts';
 import { createProductRecoveryRead } from '../../src/api/create-product-recovery.read.ts';
 import { createVariantRecoveryRead } from '../../src/api/create-variant-recovery.read.ts';
@@ -44,6 +45,8 @@ import { catalogMediaContentRead } from '../../src/api/catalog-media-content.rea
 import { catalogSourceProductPageRead } from '../../src/api/catalog-source-product-page.read.ts';
 import { catalogSourceProductsRead } from '../../src/api/catalog-source-products.read.ts';
 import { productPageRead } from '../../src/api/product-page.read.ts';
+import { customerProductDetailRead } from '../../src/api/customer-product-detail.read.ts';
+import { customerProductPageRead } from '../../src/api/customer-product-page.read.ts';
 
 /** The published API aliases and operation names must bind these original native registrations. */
 const providerBindings = [
@@ -83,6 +86,13 @@ const providerBindings = [
     'assortmentProductClassificationV1.execute',
     assortmentProductClassificationV1Read,
   ],
+  [
+    'assortment-product-classification-batch-v1',
+    'assortmentProductClassificationBatchV1.execute',
+    assortmentProductClassificationBatchV1Read,
+  ],
+  ['customer-product-detail', 'customerProductDetail.execute', customerProductDetailRead],
+  ['customer-product-page', 'customerProductPage.execute', customerProductPageRead],
   ['bind-initial-variant-source-action', 'bindInitialVariantSourceAction.execute', bindInitialVariantSourceAction],
   ['correct-product-action', 'correctProductAction.execute', correctProductAction],
   ['update-product-action', 'updateProductAction.execute', updateProductAction],

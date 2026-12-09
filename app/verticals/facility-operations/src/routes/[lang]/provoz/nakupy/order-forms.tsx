@@ -16,6 +16,7 @@ import {
   useAtomSubscribe,
 } from '@app/core-runtime/ui/form';
 import { useModernI18n } from '@modern-js/plugin-i18n/runtime';
+import type { UseModernI18nReturn } from '@modern-js/plugin-i18n/runtime';
 import { Button } from '@techsio/ui-kit/atoms/button';
 import { StatusText } from '@techsio/ui-kit/atoms/status-text';
 import { useToast } from '@techsio/ui-kit/molecules/toast';
@@ -242,7 +243,7 @@ interface SubmitPurchaseDocumentInput {
   readonly setError: (value: string | undefined) => void;
   readonly state: PurchasingState;
   readonly supplierId: string;
-  readonly t: ReturnType<typeof useModernI18n>['t'];
+  readonly t: UseModernI18nReturn['t'];
   readonly toast: ReturnType<typeof useToast>;
   readonly warehouseId: string;
 }
@@ -510,7 +511,7 @@ interface SubmitSupplierInput {
   readonly onClose: () => void;
   readonly run: RunCommand;
   readonly setError: (value: string | undefined) => void;
-  readonly t: ReturnType<typeof useModernI18n>['t'];
+  readonly t: UseModernI18nReturn['t'];
   readonly toast: ReturnType<typeof useToast>;
   readonly value: (name: keyof SupplierValues) => string;
 }
@@ -662,7 +663,7 @@ interface SubmitStockItemCreationInput {
   readonly run: RunCommand;
   readonly setError: (value: string | undefined) => void;
   readonly state: PurchasingState;
-  readonly t: ReturnType<typeof useModernI18n>['t'];
+  readonly t: UseModernI18nReturn['t'];
   readonly toast: ReturnType<typeof useToast>;
   readonly value: (name: keyof ItemCreateValues) => string;
 }

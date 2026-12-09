@@ -423,7 +423,7 @@ const collectTracedModules = (packageDirectory: string, packageIsModule: boolean
         }
       });
     yield* visit(packageDirectory, packageIsModule);
-    const generated = new Set(modules.filter((module) => module.typescript).map((module) => module.outputPath));
+    const generated = new Set(modules.flatMap((module) => (module.typescript ? [module.outputPath] : [])));
     return modules.filter((module) => module.typescript || !generated.has(module.sourcePath));
   });
 
@@ -553,11 +553,11 @@ const nodeImportTarget = (target: PackagedExportTarget, viaRequire: boolean): st
   }
   const candidates = isExportTargetList(target)
     ? target
-    : Object.entries(target)
-        .filter(([condition]) =>
-          ['node', 'node-addons', 'module-sync', 'default', viaRequire ? 'require' : 'import'].includes(condition),
-        )
-        .map(([, entry]) => entry);
+    : Object.entries(target).flatMap(([condition, entry]) =>
+        ['node', 'node-addons', 'module-sync', 'default', viaRequire ? 'require' : 'import'].includes(condition)
+          ? [entry]
+          : [],
+      );
   for (const entry of candidates) {
     const selected = nodeImportTarget(entry, viaRequire);
     if (selected !== undefined) {
@@ -605,7 +605,8 @@ const selectImportEntry = (
     return undefined;
   }
   const entry = imports[key];
-  return entry === undefined ? undefined : { capture: importPatternCapture(key, specifier), entry };
+  const capture = importPatternCapture(key, specifier);
+  return entry === undefined || capture === undefined ? undefined : { capture, entry };
 };
 
 const privateImportTarget = (
@@ -655,10 +656,10 @@ const sameBuildPackageIdentity = (
   packaged: typeof PackagedPackageManifestSchema.Type,
   name: string,
 ) =>
-  source.name === name &&
-  packaged.name === name &&
-  source.version === packaged.version &&
-  source.type === packaged.type &&
+  source['name'] === name &&
+  packaged['name'] === name &&
+  source['version'] === packaged['version'] &&
+  source['type'] === packaged['type'] &&
   sameImportTarget(source.imports, packaged.imports);
 
 /**
@@ -814,9 +815,7 @@ const compilePackagedWorkspacePackage = Effect.fn(
       ),
     { concurrency: 1, discard: true },
   );
-  const compiledTypeScriptPaths = new Set(
-    modules.filter((module) => module.typescript).map((module) => module.outputPath),
-  );
+  const compiledTypeScriptPaths = new Set(modules.flatMap((module) => (module.typescript ? [module.outputPath] : [])));
   const repointExport = (specifier: string) =>
     compiledExportTarget(packageDirectory, packageIsModule, compiledTypeScriptPaths, specifier);
   const repointPattern = (specifier: string) =>
@@ -841,7 +840,7 @@ const compilePackagedWorkspacePackage = Effect.fn(
     yield* fs.writeFileString(manifestPath, `${encoded}\n`);
   }
   return {
-    compiled: modules.filter((module) => module.typescript).map((module) => module.outputRelativePath),
+    compiled: modules.flatMap((module) => (module.typescript ? [module.outputRelativePath] : [])),
     name,
     repointed,
     untraced,
@@ -1017,7 +1016,7 @@ const declaredWorkspaceInstall = (
     }
     const manifestPath = path.join(directory, PACKAGE_MANIFEST);
     const manifest = yield* readPackagedManifest(manifestPath);
-    if (manifest.name !== packageName) {
+    if (manifest['name'] !== packageName) {
       return yield* Effect.fail(failed(`${manifestPath}: the declared install is not ${packageName}`));
     }
     return { directory, manifest, manifestPath, packageName };

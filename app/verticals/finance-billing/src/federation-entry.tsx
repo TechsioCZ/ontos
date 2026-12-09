@@ -25,19 +25,15 @@ const FinanceBillingRouteContent = () => {
   );
 };
 
-const FinanceBillingRoute = (props: Record<string, never>): JSX.Element => {
-  void props;
-
-  return (
-    <FederatedI18nBoundary
-      defaultNamespace="finance-billing"
-      fallbackLanguage="en"
-      resources={federatedI18nResources}
-      supportedLanguages={federatedI18nLanguages}
-    >
-      <FinanceBillingRouteContent />
-    </FederatedI18nBoundary>
-  );
-};
+const FinanceBillingRoute = (_props: Record<string, never>): JSX.Element => (
+  <FederatedI18nBoundary
+    defaultNamespace="finance-billing"
+    fallbackLanguage="en"
+    resources={federatedI18nResources}
+    supportedLanguages={federatedI18nLanguages}
+  >
+    <FinanceBillingRouteContent />
+  </FederatedI18nBoundary>
+);
 
 export default FinanceBillingRoute;

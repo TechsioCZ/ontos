@@ -9,7 +9,7 @@ import type {
 } from '@app/core-runtime';
 import { defineAction, defineTenantModuleEntrypoint, OperationContextUnavailable } from '@app/core-runtime';
 import { Clock, DateTime, Effect } from 'effect';
-import type { Crypto } from 'effect';
+import type { SecureRandom } from 'effect/crypto';
 
 import {
   ConsentSelfServicePayloadSchema,
@@ -150,7 +150,7 @@ const prepareConsentSelfServiceServices = Effect.fn('ConsentSelfServiceAction.pr
       payload: capturedPayload,
       snapshot,
     });
-    const factory: ActionServiceFactory<ConsentSelfServiceServices, Crypto.Crypto> = Effect.fn(
+    const factory: ActionServiceFactory<ConsentSelfServiceServices, SecureRandom.SecureRandom> = Effect.fn(
       'ConsentSelfServiceAction.commitServices',
     )(function* commitServices(transaction, scope, compositionRevision) {
       if (!consentSelfServicePreparationScopeMatches(prepared, scope, compositionRevision)) {
@@ -175,7 +175,7 @@ const prepareConsentSelfServiceServices = Effect.fn('ConsentSelfServiceAction.pr
 
 const unpreparedConsentServices: ActionServiceFactory<
   ConsentSelfServiceServices,
-  Crypto.Crypto | ConsentSelfServiceAuthority
+  SecureRandom.SecureRandom | ConsentSelfServiceAuthority
 > = () =>
   Effect.fail(
     new OperationContextUnavailable({

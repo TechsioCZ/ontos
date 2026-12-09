@@ -377,7 +377,10 @@ const makeFixture = Effect.fn('SymmyRouteEnrollmentPostgres.fixture')(function* 
   }) =>
     runtimeDatabase.transaction((transaction) =>
       Effect.gen(function* runNativeFeature() {
-        const featureScope: OperationalScope = { ...administrator, legalEntityId: input.reference.legalEntityId };
+        const featureScope: OperationalScope = {
+          ...administrator,
+          legalEntityId: yield* Effect.fromNullishOr(input.reference.legalEntityId),
+        };
         const executor = yield* installOperationalScope(transaction, featureScope, identityEnrollment);
         yield* lockSymmyExecutorWorkloads(executor, tenantId);
         return yield* enableSymmyVariantGtinFeature(executor, {
@@ -680,7 +683,7 @@ it.effect(
       expect(outstanding[0]?.detail).toContain(`${blockedJob} (blocked)`);
       expect(outstanding[1]?.detail).toContain('integration.symmy.execute-symmy-retention');
 
-      // A deactivation stops the route whatever it admitted, keeps its revision and epoch, and names what it strands.
+      // A deactivation stops the route whatever it admitted, keeps its revision, rotates the epoch, and names what it strands.
       const stranded = {
         admissions: [],
         jobs: expect.arrayContaining([
@@ -693,7 +696,9 @@ it.effect(
       const stopped = yield* run({ change: deactivateAt(enrolledAt), request: v1 });
       expect(stopped).toMatchObject({ outcome: 'deactivated', strandedWork: stranded });
       const stoppedAt = tokenOf(stopped);
-      expect(yield* gate).toEqual({ active: false, epoch: first.epoch, revision: 'route-v1' });
+      const stoppedGate = yield* gate;
+      expect(stoppedGate).toMatchObject({ active: false, revision: 'route-v1' });
+      expect(stoppedGate.epoch).not.toBe(first.epoch);
       expect(yield* routes).toEqual([
         { change_token: stoppedAt, mapping_version: 'map-v1', route_revision: 'route-v1' },
       ]);
@@ -737,11 +742,15 @@ it.effect(
         strandedWork: { admissions: [], jobs: [], listedAll: true },
       });
       const stoppedAgainAt = tokenOf(stoppedAgain);
-      expect(yield* gate).toEqual({ ...beforeStop, active: false });
+      const stoppedAgainGate = yield* gate;
+      expect(stoppedAgainGate).toMatchObject({ active: false, revision: beforeStop.revision });
+      // Every route stop retires its admission epoch, including products: restoring it cannot revive old fences.
+      expect(stoppedAgainGate.epoch).not.toBe(beforeStop.epoch);
       expect(yield* run({ change: deactivateAt(restoredAt), request: v1 })).toMatchObject({
         changeToken: stoppedAgainAt,
         outcome: 'unchanged',
       });
+      expect(yield* gate).toEqual(stoppedAgainGate);
       // Every state of the route carried a token of its own.
       expect(new Set([enrolledAt, stoppedAt, replacedAt, restoredAt, stoppedAgainAt]).size).toBe(5);
 

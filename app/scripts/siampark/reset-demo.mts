@@ -213,13 +213,12 @@ const encodedPorts = Effect.gen(function* encodeDemoPortInputs() {
     ...partyFixture,
   });
   const ownerPorts = yield* demoOwnerPorts;
-  const ports = [
+  return [
     { encodedFixture: accounts, script: 'apps/shell-super-app/scripts/reset-demo-accounts.mts' },
     { encodedFixture: context, script: 'packages/core-runtime/scripts/bootstrap-development-context.mts' },
     { encodedFixture: parties, script: 'verticals/party-registry/scripts/reset-siampark-demo.mts' },
     ...ownerPorts,
   ];
-  return ports;
 });
 const resetNajemparkDemo = (validateOnly: boolean, configuration?: Readonly<Record<string, string>>) =>
   Effect.gen(function* resetDemoPorts() {

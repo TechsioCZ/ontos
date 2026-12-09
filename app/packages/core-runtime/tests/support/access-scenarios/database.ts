@@ -1,5 +1,8 @@
 import type { PgClient } from '@effect/sql-pg';
-import { Context, Crypto, Effect, FileSystem, Order } from 'effect';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { utf8ToBytes } from '@noble/hashes/utils.js';
+import { Context, Effect, FileSystem, Order } from 'effect';
+import { Hex } from 'effect/encoding';
 import { ScenarioMigrationIdentityError } from './scenario-migration-identity-error.ts';
 
 import { CORE_MIGRATION_EQUIVALENCES } from '../../../src/db/migration-equivalence-data.ts';
@@ -32,14 +35,10 @@ const migrationDirectories = new URL('../../../drizzle/', import.meta.url);
 /** A fresh database uses the reviewed main identities, never an arbitrary content-hash deduplication. */
 export const coreScenarioMigrationStatements = Effect.fn('coreScenarioMigrationStatements')(
   function* selectScenarioMigrationStatements(sources: ReadonlyMap<string, string>) {
-    const crypto = yield* Crypto.Crypto;
     for (const pair of CORE_MIGRATION_EQUIVALENCES) {
       for (const name of [pair.main, pair.demo]) {
         const source = sources.get(name);
-        const digest =
-          source === undefined
-            ? undefined
-            : (yield* crypto.digest('SHA-256', new TextEncoder().encode(source)).pipe(Effect.orDie)).toHex();
+        const digest = source === undefined ? undefined : Hex.encode(sha256(utf8ToBytes(source)));
         if (digest !== pair.hash) {
           return yield* new ScenarioMigrationIdentityError({
             migration: name,
@@ -65,8 +64,8 @@ export const coreScenarioMigrationStatements = Effect.fn('coreScenarioMigrationS
 );
 
 /** Every selected migration in committed order, split at Drizzle's statement breakpoints. */
-export const scenarioMigrations: Effect.Effect<readonly string[], never, Crypto.Crypto | FileSystem.FileSystem> =
-  Effect.gen(function* readMigrations() {
+export const scenarioMigrations: Effect.Effect<readonly string[], never, FileSystem.FileSystem> = Effect.gen(
+  function* readMigrations() {
     const fileSystem = yield* FileSystem.FileSystem;
     const directories = yield* fileSystem.readDirectory(migrationDirectories.pathname);
     const sources = new Map<string, string>();
@@ -77,7 +76,8 @@ export const scenarioMigrations: Effect.Effect<readonly string[], never, Crypto.
       }
     }
     return yield* coreScenarioMigrationStatements(sources);
-  }).pipe(Effect.orDie);
+  },
+).pipe(Effect.orDie);
 
 /** One connection string pointed at another database of the same server. */
 export const replacedDatabase = (connectionString: string, database: string): string => {

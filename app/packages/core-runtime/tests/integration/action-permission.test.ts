@@ -1,7 +1,8 @@
 import { v1 } from '@authzed/authzed-node';
 import { NodeServices } from '@effect/platform-node';
 import { and, eq } from 'drizzle-orm';
-import { Context, Crypto, Deferred, Effect, Fiber, Function, Layer, Option, Schema, Predicate } from 'effect';
+import { Context, Deferred, Effect, Fiber, Function, Layer, Option, Schema, Predicate } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 import { SqlError, UnknownError } from 'effect/sql/SqlError';
 
@@ -235,10 +236,10 @@ const canonicalPorts = (database: ContextServiceContract) => {
 
 const makeCanonicalPermissionFixture = Effect.gen(function* makeCanonicalPermissionFixture() {
   const suite = yield* PermissionSuite;
-  const crypto = yield* Crypto.Crypto;
+  const crypto = yield* SecureRandom.SecureRandom;
   // Do not read .env or mutate a shared database/schema. All SQL rows belong to this new database.
   const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
-  const name = `action_permission_v2_${(yield* crypto.randomUUIDv4()).replaceAll('-', '')}`;
+  const name = `action_permission_v2_${(yield* crypto.uuidV4()).replaceAll('-', '')}`;
   const control = yield* makeTestPgClient(connections.admin.connectionString, { maxConnections: 1 });
   yield* control.unsafe(`create database "${name}"`);
   yield* Effect.addFinalizer(() => dropDatabase(control, name));
@@ -387,8 +388,8 @@ const makeCanonicalPermissionFixture = Effect.gen(function* makeCanonicalPermiss
     recordedBy: ownerId,
     scopeId: companyScopeId,
   });
-  const roleId = yield* crypto.randomUUIDv4();
-  const roleRevisionId = yield* crypto.randomUUIDv4();
+  const roleId = yield* crypto.uuidV4();
+  const roleRevisionId = yield* crypto.uuidV4();
   yield* insertRoleWithCells(admin, tenantId, {
     capabilityKeys: [
       suite.actionKeys.allowed,
@@ -406,7 +407,7 @@ const makeCanonicalPermissionFixture = Effect.gen(function* makeCanonicalPermiss
   for (const principalId of [suite.principalId, suite.nonMemberPrincipalId]) {
     yield* insertAssignment(admin, tenantId, {
       assignedBy: ownerId,
-      incarnationId: yield* crypto.randomUUIDv4(),
+      incarnationId: yield* crypto.uuidV4(),
       principalId,
       roleId,
       roleRevisionId,
@@ -465,7 +466,7 @@ const runWithLivePermission = <Value, Error>(
 ) =>
   Effect.scoped(
     Effect.gen(function* runWithLivePermissionProgram() {
-      const crypto = yield* Crypto.Crypto;
+      const crypto = yield* SecureRandom.SecureRandom;
       const fixture = yield* CanonicalPermissionFixture;
       const config = yield* configuration === undefined
         ? loadSpiceDbConfig({ envPath: '/dev/null' })
@@ -840,7 +841,9 @@ const testProgram6 = () =>
     }),
   );
 
-it.layer(NodeServices.layer)('Permission suite fixture', (suite) => {
+const nativeServices = Layer.mergeAll(NodeServices.layer, SecureRandom.layerWebCrypto);
+
+it.layer(nativeServices)('Permission suite fixture', (suite) => {
   suite.effect('constructs isolated permission suite identities without borrowing bootstrap credentials', () =>
     Effect.gen(function* verifyPermissionSuiteIdentities() {
       const fixture = yield* makePermissionSuite;
@@ -871,7 +874,7 @@ it.layer(
   Layer.merge(
     PermissionFixture.pipe(
       Layer.provideMerge(Layer.effect(PermissionSuite, makePermissionSuite)),
-      Layer.provideMerge(NodeServices.layer),
+      Layer.provideMerge(nativeServices),
     ),
     Layer.succeed(AuthenticationNamespaceRegistry, authenticationNamespaceRegistry),
   ),

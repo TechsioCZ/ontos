@@ -112,7 +112,7 @@ if (import.meta.main) {
     bootstrapSymmyDemoInventoryAuthority.pipe(
       Effect.provide(SymmyDemoInventoryAuthorityLive),
       Effect.flatMap(({ outcome }) => Console.log(`[symmy-demo-inventory-authority] ${outcome}`)),
-      Effect.provide(NodeCrypto.layer),
+      Effect.provide(NodeCrypto.layerSecureRandom),
       Effect.provide(NodeServices.layer),
       Effect.onExit((exit) =>
         Exit.isFailure(exit)

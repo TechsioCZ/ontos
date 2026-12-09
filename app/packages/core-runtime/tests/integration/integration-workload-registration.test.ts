@@ -1,7 +1,8 @@
 import { v1 } from '@authzed/authzed-node';
 import { and, eq } from 'drizzle-orm';
 import { NodeCrypto } from '@effect/platform-node';
-import { Crypto, Effect, Predicate, Schema } from 'effect';
+import { Effect, Predicate, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
 import { PrincipalIdSchema } from '../../src/access/ids.ts';
@@ -71,7 +72,7 @@ const authenticationNamespaceRegistry = makeAuthenticationNamespaceRegistry([
     trustedAttesterPrincipalIds: [],
   }),
 ]);
-const nextUuid = Crypto.Crypto.use((crypto) => crypto.randomUUIDv4());
+const nextUuid = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
 const capability = 'core.identity.integration-workloads.register';
 const partnerWorkloads = [PARTNER_ADMISSION_WORKLOAD, PARTNER_READ_WORKLOAD] as const;
 
@@ -163,7 +164,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('integration workload 
       const authority = makeAuthority(identityAuthority);
       const actionRuntime = makeActionRuntime(
         { executor: runtimeDatabase },
-        makeActionRepository(yield* Crypto.Crypto),
+        makeActionRepository(yield* SecureRandom.SecureRandom),
         makeActionPermissionService(permissionClient),
         operationalScope,
         {

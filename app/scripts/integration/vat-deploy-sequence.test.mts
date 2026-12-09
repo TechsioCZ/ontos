@@ -70,7 +70,6 @@ import {
   Clock,
   Config,
   ConfigProvider,
-  Crypto,
   DateTime,
   Duration,
   Effect,
@@ -84,7 +83,9 @@ import {
   Schedule,
   Schema,
   Scope,
+  Struct,
 } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 import { FetchHttpClient, HttpBody, HttpClient, HttpEffect, HttpServerRequest, HttpServerResponse } from 'effect/http';
 import { ChildProcess } from 'effect/process';
@@ -200,14 +201,10 @@ const JsonRecordSchema = Schema.Record(Schema.String, Schema.Json);
 const decodeResponses = Schema.decodeUnknownSync(JsonRecordSchema);
 const encodeResponse = Schema.encodeSync(RecordsResponseSchema);
 /** The encoded response without the per-run identities (the actor and the catalog revision). */
-const comparable = (response: typeof RecordsResponseSchema.Type) => {
-  const { actorPrincipalRef: _actor, revision: _revision, ...rest } = encodeResponse(response);
-  void _actor;
-  void _revision;
-  return rest;
-};
+const comparable = (response: typeof RecordsResponseSchema.Type) =>
+  Struct.omit(encodeResponse(response), ['actorPrincipalRef', 'revision']);
 
-const uuid = Crypto.Crypto.use((crypto) => crypto.randomUUIDv4());
+const uuid = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
 const digest = (document: string) => bytesToHex(sha256(utf8ToBytes(document)));
 
 /**
@@ -449,7 +446,12 @@ const settings = ConfigProvider.orElse(
 
 type RootHandler = ReturnType<ReturnType<typeof assembleEffectBffRuntime>['createHandler']>;
 type ShellHandler = ReturnType<
-  ReturnType<typeof HttpEffect.toWebHandlerWith<Crypto.Crypto, HttpServerRequest.HttpServerRequest | Crypto.Crypto>>
+  ReturnType<
+    typeof HttpEffect.toWebHandlerWith<
+      SecureRandom.SecureRandom,
+      HttpServerRequest.HttpServerRequest | SecureRandom.SecureRandom
+    >
+  >
 >;
 
 /** Every request of the scenario: the active release, the stand-in Shell and Tax's deployment root. */
@@ -665,7 +667,7 @@ const builtMerchandiseReadsTax = Effect.fn('VatDeploy.builtMerchandise')(functio
   readonly ingress: { readonly origin: string };
   readonly issued: readonly string[];
   readonly revision: string;
-  readonly staffToken: Effect.Effect<string, never, Crypto.Crypto>;
+  readonly staffToken: Effect.Effect<string, never, SecureRandom.SecureRandom>;
   readonly tenantId: string;
 }) {
   const { ingress } = input;
@@ -773,9 +775,10 @@ const vatDeploySequence = Effect.fn('VatDeploy.sequence')(function* vatDeploySeq
     principalId: yield* uuid,
   };
   const issued: string[] = [];
-  const shell = HttpEffect.toWebHandlerWith<Crypto.Crypto, HttpServerRequest.HttpServerRequest | Crypto.Crypto>(
-    yield* Effect.context<Crypto.Crypto>(),
-  )(
+  const shell = HttpEffect.toWebHandlerWith<
+    SecureRandom.SecureRandom,
+    HttpServerRequest.HttpServerRequest | SecureRandom.SecureRandom
+  >(yield* Effect.context<SecureRandom.SecureRandom>())(
     delegationHandler({
       admin: adminPg,
       callers: new Map<string, Caller>([

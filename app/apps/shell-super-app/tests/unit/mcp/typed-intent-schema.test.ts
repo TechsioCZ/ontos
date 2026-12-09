@@ -1,6 +1,7 @@
 // @rstest-environment node
 import { AgentProposalSubmitResponseSchema } from '@app/shared-contracts/agent-proposals';
-import { Crypto, Effect, Schema } from 'effect';
+import { Effect, Schema } from 'effect';
+import { Digest } from 'effect/crypto';
 import { describe, expect, it } from 'effect-rstest';
 
 import { ShellCryptoLive } from '../../../api/auth/gateway-issuer.ts';
@@ -14,12 +15,12 @@ const buildTools = Effect.fn('McpIntentTest.buildTools')(function* buildTools(
   catalog = fixtureCatalog(),
   writePolicy: 'approval' | 'direct' = 'direct',
 ) {
-  const crypto = yield* Effect.service(Crypto.Crypto).pipe(Effect.provide(ShellCryptoLive));
+  const digest = yield* Effect.service(Digest.Digest).pipe(Effect.provide(ShellCryptoLive));
   return buildConnectionTools({
     backend,
     catalog,
-    crypto,
     description: connectionDescription({ writePolicy }),
+    digest,
     prmUrl: 'https://intent.test/.well-known/oauth-protected-resource/mcp',
     publicOrigin: 'https://intent.test',
   });

@@ -36,19 +36,19 @@ export const normalizeContactPhone = (
 ): ContactPhoneNormalizationResult => {
   const displayValue = rawValue.trim();
   const countryCode = rawCountryCode?.trim().toUpperCase();
-  const digits = displayValue.replaceAll(/[^0-9]/gu, '');
+  const digits = displayValue.replaceAll(/\D/gu, '');
   const extension = rawExtension?.trim() ?? null;
   if (countryCode !== undefined && !/^[A-Z]{2}$/u.test(countryCode)) {
     return { ok: false, reason: 'PHONE country context must be a two-letter country code' };
   }
-  if (extension !== null && !/^[0-9]{1,12}$/u.test(extension)) {
+  if (extension !== null && !/^\d{1,12}$/u.test(extension)) {
     return { ok: false, reason: 'PHONE extension must contain 1 to 12 digits' };
   }
   if (!/^\+?[()0-9 .-]+$/u.test(displayValue)) {
     return { ok: false, reason: 'PHONE contains unsupported characters' };
   }
   if (displayValue.startsWith('+')) {
-    if (!/^[1-9][0-9]{6,14}$/u.test(digits)) {
+    if (!/^[1-9]\d{6,14}$/u.test(digits)) {
       return {
         ok: false,
         reason: 'PHONE international form must contain 7 to 15 digits and start with 1 to 9',

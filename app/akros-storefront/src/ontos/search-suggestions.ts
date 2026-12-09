@@ -16,6 +16,7 @@ import {
   matchesProductVariantSearch,
   normalizeCatalogSearchTerm,
 } from "@/lib/product-variant-search";
+import { Struct } from "effect";
 
 /** One header-search product suggestion returned by POST /api/ontos/search from live OntOS catalog records. */
 export interface RemoteSearchSuggestion {
@@ -258,8 +259,7 @@ export const toSearchGridItem = (
   if (!variant) {
     throw new TypeError("A single search match must identify its variant.");
   }
-  const { priceUnavailableReason: _productReason, ...rest } = summary;
-  void _productReason;
+  const rest = Struct.omit(summary, ["priceUnavailableReason"]);
   const stock: Extract<ProductGridItem["stock"], { kind: "quantity" }> = {
     kind: "quantity",
     minimumQuantity: variant.minimumQuantity,

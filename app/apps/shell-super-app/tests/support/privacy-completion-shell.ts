@@ -26,7 +26,8 @@ import {
 import { NodeCrypto, NodeHttpServer, NodeRuntime, NodeServices, NodeSocket } from '@effect/platform-node';
 import { resolveEffectBffModuleHandler } from '@modern-js/bff-effect/effect';
 import { dispatchEffectBffRequest } from '@modern-js/bff-effect/effect-edge';
-import { Config, Console, Crypto, Effect, Layer, Option, Redacted, Schema } from 'effect';
+import { Config, Console, Effect, Layer, Option, Redacted, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient, HttpClient, HttpServer, HttpServerRequest, HttpServerResponse } from 'effect/http';
 import { PgClient } from '@effect/sql-pg';
 import { Socket } from 'effect/socket';
@@ -77,14 +78,14 @@ const startupStage = (stage: 'create-user' | 'creator-bootstrap' | 'fixture-runt
 
 /** Party Registry's module credential, provisioned through the platform's own program. */
 const partyModuleCredential = Effect.fn('PrivacyCompletionShell.partyModuleCredential')(function* partyModuleCredential(
-  crypto: Crypto.Crypto,
+  crypto: SecureRandom.SecureRandom['Service'],
   release: ModuleCredentialRelease,
 ) {
   const provisioned = yield* provisionModuleCredentials({
     appIds: [partyAppId],
-    bootId: yield* crypto.randomUUIDv4(),
+    bootId: yield* crypto.uuidV4(),
     hostId: 'privacy-completion-shell',
-    operationId: yield* crypto.randomUUIDv4(),
+    operationId: yield* crypto.uuidV4(),
     release,
   });
   const secret = provisioned.credentials.get(partyAppId);
@@ -167,8 +168,8 @@ const serve = Effect.scoped(
     if (additionalLegalEntity === 'same-tenant') {
       Object.assign(additionalLegalEntityConfiguration, { additionalLegalEntity });
     }
-    const crypto = yield* Crypto.Crypto;
-    const suffix = yield* crypto.randomUUIDv4();
+    const crypto = yield* SecureRandom.SecureRandom;
+    const suffix = yield* crypto.uuidV4();
     const compositionUrl = yield* Config.String('ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL');
     const expectedRevision = yield* Config.String('ONTOS_1258_TEST_REVISION');
     const composition = yield* Effect.gen(function* loadFixtureComposition() {
@@ -343,7 +344,7 @@ const serve = Effect.scoped(
     );
     const pending = yield* keys.issue(headers, {
       issuerPrincipalId: resolved.principal.principalId,
-      lifecycleOperationId: yield* crypto.randomUUIDv4(),
+      lifecycleOperationId: yield* crypto.uuidV4(),
       name: 'Privacy completion test',
       tenantId: fixture.tenantId,
     });
@@ -376,8 +377,8 @@ const serve = Effect.scoped(
           principal: resolved.principal,
           registration: changeTenantModuleStateAction,
           transport: {
-            correlationId: yield* crypto.randomUUIDv4(),
-            idempotencyKey: yield* crypto.randomUUIDv4(),
+            correlationId: yield* crypto.uuidV4(),
+            idempotencyKey: yield* crypto.uuidV4(),
             targetModuleKey: 'core.modules',
           },
         }).pipe(

@@ -165,9 +165,9 @@ export interface BuildDriver {
   readonly tools: ReadonlyMap<string, string>;
 }
 /** The build driver typechecks these packages before any unit build, which then reads their declarations. */
-const PREBUILT_PACKAGES = /^\s*for project in (?<value>[^;]+);\s*do\b/mu;
-const TEST_PATH = /(?:^|\/)(?:tests|__tests__|fixtures|__fixtures__)\/|\.(?:test|spec)\.[^/]+$/u;
-const SCRIPT_TOKEN = /[^\s"'&|;()]+\.(?:[cm]?[jt]s|sh)(?=$|[\s"'&|;()])/gu;
+const PREBUILT_PACKAGES = /^for project in (?<value>[^;]+);\s*do\b/u;
+const TEST_PATH = /(?:(?:^|\/)(?:tests|__tests__|fixtures|__fixtures__)\/)|(?:\.(?:test|spec)\.[^/]+$)/u;
+const SCRIPT_TOKEN = /(?<![^\s"'&|;()])[^\s"'&|;()]+\.(?:[cm]?[jt]s|sh)(?=$|[\s"'&|;()])/gu;
 const SCRIPT_CALL = /\bpnpm\s+(?:run\s+)?(?<value>[\w:.-]+)/gu;
 const IMPORT_REFERENCES = [
   /\bfrom\s*["'](?<value>[^"'\n]+)["']/gu,
@@ -324,20 +324,20 @@ export const unitInputGraph = (workspace: UnitWorkspace) => {
       );
       return Option.isNone(manifest)
         ? []
-        : matches(SCRIPT_TOKEN, manifest.value.scripts?.['db:verify'] ?? '')
-            .map((token) => path.posix.normalize(path.posix.join(directory, token)))
-            .filter(
-              (filepath) =>
-                inside(filepath, directory) &&
-                tracked.has(filepath) &&
-                // Exported or #import-mapped checks can be bundled through a bare package reference.
-                !Result.getOrThrow(
-                  encodeManifestMappings([manifest.value.exports ?? null, manifest.value.imports ?? null]),
-                ).includes('*') &&
-                !Result.getOrThrow(
-                  encodeManifestMappings([manifest.value.exports ?? null, manifest.value.imports ?? null]),
-                ).includes(Result.getOrThrow(encodeManifestPath(`./${path.posix.relative(directory, filepath)}`))),
-            );
+        : matches(SCRIPT_TOKEN, manifest.value.scripts?.['db:verify'] ?? '').flatMap((token) => {
+            const filepath = path.posix.normalize(path.posix.join(directory, token));
+            return inside(filepath, directory) &&
+              tracked.has(filepath) &&
+              // Exported or #import-mapped checks can be bundled through a bare package reference.
+              !Result.getOrThrow(
+                encodeManifestMappings([manifest.value.exports ?? null, manifest.value.imports ?? null]),
+              ).includes('*') &&
+              !Result.getOrThrow(
+                encodeManifestMappings([manifest.value.exports ?? null, manifest.value.imports ?? null]),
+              ).includes(Result.getOrThrow(encodeManifestPath(`./${path.posix.relative(directory, filepath)}`)))
+              ? [filepath]
+              : [];
+          });
     }),
   );
   const directories = new Set(
@@ -361,14 +361,17 @@ export const unitInputGraph = (workspace: UnitWorkspace) => {
     if (cached !== undefined) {
       return cached;
     }
-    const files = workspace.entries.filter((entry) => inside(entry.path, directory)).map((entry) => entry.path);
+    const files = workspace.entries.flatMap((entry) => (inside(entry.path, directory) ? [entry.path] : []));
     below.set(directory, files);
     return files;
   };
   const resolvePath = (target: string): Reach => {
     if (target.includes('*')) {
       const pattern = globPattern(target);
-      return { ...NOTHING, files: workspace.entries.map((entry) => entry.path).filter((value) => pattern.test(value)) };
+      return {
+        ...NOTHING,
+        files: workspace.entries.flatMap((entry) => (pattern.test(entry.path) ? [entry.path] : [])),
+      };
     }
     const extension = path.posix.extname(target);
     const stem = target.slice(0, target.length - extension.length);
@@ -508,8 +511,10 @@ const buildScriptFiles = (directory: string, graph: UnitInputGraph) =>
     }
     return names
       .flatMap((name) => matches(SCRIPT_TOKEN, scripts[name] ?? ''))
-      .map((token) => path.posix.normalize(path.posix.join(directory, token)))
-      .filter((candidate) => graph.tracked.has(candidate));
+      .flatMap((token) => {
+        const candidate = path.posix.normalize(path.posix.join(directory, token));
+        return graph.tracked.has(candidate) ? [candidate] : [];
+      });
   });
 
 /** Whether a directory of <roots> contains <filepath>, by its ancestors: every unit asks this of every tracked file. */
@@ -608,7 +613,11 @@ export const unitInputs = (directory: string, graph: UnitInputGraph, driver: Bui
       }
       add(script);
     }
-    const prebuilt = groupValue(PREBUILT_PACKAGES.exec(commands)) ?? '';
+    const prebuiltLine = commands
+      .split('\n')
+      .map((line) => line.trimStart())
+      .find((line) => PREBUILT_PACKAGES.test(line));
+    const prebuilt = groupValue(PREBUILT_PACKAGES.exec(prebuiltLine ?? '')) ?? '';
     for (const project of prebuilt.split(/\s+/u).filter((value) => value.length > 0)) {
       addPackage(`app/${project}`);
     }
@@ -693,9 +702,7 @@ const git = (args: readonly string[]) =>
     return stdout;
   }).pipe(Effect.scoped);
 const workspaceNames = (dependencies: Readonly<Record<string, string>>) =>
-  Object.entries(dependencies)
-    .filter(([, range]) => range.startsWith('workspace:'))
-    .map(([name]) => name);
+  Object.entries(dependencies).flatMap(([name, range]) => (range.startsWith('workspace:') ? [name] : []));
 const workspacePackage = (directory: string, manifest: typeof Manifest.Type) => ({
   directory,
   name: manifest.name,
@@ -709,9 +716,7 @@ const workspacePackage = (directory: string, manifest: typeof Manifest.Type) => 
     ...manifest.devDependencies,
     ...manifest.optionalDependencies,
     ...manifest.peerDependencies,
-  })
-    .filter(([, range]) => range.startsWith('workspace:'))
-    .map(([name]) => name),
+  }).flatMap(([name, range]) => (range.startsWith('workspace:') ? [name] : [])),
 });
 /** The committed text of each of <entries> (blobs), by path, read in one `git cat-file --batch`. */
 const readBlobs = (entries: readonly GitEntry[], repository: string) =>

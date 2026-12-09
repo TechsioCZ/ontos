@@ -23,6 +23,7 @@ import { AssignCatalogMediaActionApi } from './apis/assign-catalog-media-action.
 import { AssignCatalogMediaRecoveryApi } from './apis/assign-catalog-media-recovery.ts';
 import { AssignSkuActionApi } from './apis/assign-sku-action.ts';
 import { AssignSkuRecoveryApi } from './apis/assign-sku-recovery.ts';
+import { AssortmentProductClassificationBatchV1Api } from './apis/assortment-product-classification-batch-v1.ts';
 import { AssortmentProductClassificationV1Api } from './apis/assortment-product-classification-v1.ts';
 import { AssortmentSelectionAssessmentV1Api } from './apis/assortment-selection-assessment-v1.ts';
 import { AssortmentSetCompositionV1Api } from './apis/assortment-set-composition-v1.ts';
@@ -80,6 +81,8 @@ import { CreateSetCompositionActionApi } from './apis/create-set-composition-act
 import { CreateSetCompositionRecoveryApi } from './apis/create-set-composition-recovery.ts';
 import { CreateVariantActionApi } from './apis/create-variant-action.ts';
 import { CreateVariantRecoveryApi } from './apis/create-variant-recovery.ts';
+import { CustomerProductDetailApi } from '@app/catalog-customer-product-contracts/customer-product-detail';
+import { CustomerProductPageApi } from '@app/catalog-customer-product-contracts/customer-product-page';
 import { DecideProductTypeUnnecessaryActionApi } from './apis/decide-product-type-unnecessary-action.ts';
 import { DecideProductTypeUnnecessaryRecoveryApi } from './apis/decide-product-type-unnecessary-recovery.ts';
 import { EffectiveAttributeValuesCurrentApi } from './apis/effective-attribute-values-current.ts';
@@ -263,6 +266,7 @@ type CatalogApiGroups = GroupsOf<
   | typeof AssignCatalogMediaRecoveryApi
   | typeof AssignSkuActionApi
   | typeof AssignSkuRecoveryApi
+  | typeof AssortmentProductClassificationBatchV1Api
   | typeof AssortmentProductClassificationV1Api
   | typeof AssortmentSelectionAssessmentV1Api
   | typeof AssortmentSetCompositionV1Api
@@ -317,6 +321,8 @@ type CatalogApiGroups = GroupsOf<
   | typeof CreateSetCompositionRecoveryApi
   | typeof CreateVariantActionApi
   | typeof CreateVariantRecoveryApi
+  | typeof CustomerProductDetailApi
+  | typeof CustomerProductPageApi
   | typeof DecideProductTypeUnnecessaryActionApi
   | typeof DecideProductTypeUnnecessaryRecoveryApi
   | typeof EffectiveAttributeValuesCurrentApi
@@ -476,6 +482,7 @@ export const catalogApi: CatalogApi = HttpApi.make('CatalogApi')
   .addHttpApi(AssignCatalogMediaRecoveryApi)
   .addHttpApi(AssignSkuActionApi)
   .addHttpApi(AssignSkuRecoveryApi)
+  .addHttpApi(AssortmentProductClassificationBatchV1Api)
   .addHttpApi(AssortmentProductClassificationV1Api)
   .addHttpApi(AssortmentSelectionAssessmentV1Api)
   .addHttpApi(AssortmentSetCompositionV1Api)
@@ -533,6 +540,8 @@ export const catalogApi: CatalogApi = HttpApi.make('CatalogApi')
   .addHttpApi(CreateSetCompositionRecoveryApi)
   .addHttpApi(CreateVariantActionApi)
   .addHttpApi(CreateVariantRecoveryApi)
+  .addHttpApi(CustomerProductDetailApi)
+  .addHttpApi(CustomerProductPageApi)
   .addHttpApi(DecideProductTypeUnnecessaryActionApi)
   .addHttpApi(DecideProductTypeUnnecessaryRecoveryApi)
   .addHttpApi(EffectiveAttributeValuesCurrentApi)
@@ -801,6 +810,14 @@ export const catalogPublicOperationContracts = {
     authorityBundle: 'CATALOG_READER',
     businessTarget: 'variant',
     permission: 'commerce.catalog.read.assign-sku-recovery',
+    scope: 'tenant',
+    version: '1',
+  },
+  'commerce.catalog.api.assortment-product-classification-batch-v1': {
+    accessKind: 'read',
+    authorityBundle: 'CATALOG_READER',
+    businessTarget: productCategoryBusinessTarget,
+    permission: 'commerce.catalog.read.assortment-product-classification-batch-v1',
     scope: 'tenant',
     version: '1',
   },
@@ -1081,6 +1098,22 @@ export const catalogPublicOperationContracts = {
     authorityBundle: 'CATALOG_READER',
     businessTarget: 'variant',
     permission: 'commerce.catalog.read.create-variant-recovery',
+    scope: 'tenant',
+    version: '1',
+  },
+  'commerce.catalog.api.customer-product-detail': {
+    accessKind: 'read',
+    authorityBundle: 'CATALOG_READER',
+    businessTarget: 'product',
+    permission: 'commerce.catalog.read.customer-product-detail',
+    scope: 'tenant',
+    version: '1',
+  },
+  'commerce.catalog.api.customer-product-page': {
+    accessKind: 'read',
+    authorityBundle: 'CATALOG_READER',
+    businessTarget: 'product',
+    permission: 'commerce.catalog.read.customer-product-page',
     scope: 'tenant',
     version: '1',
   },
@@ -2422,6 +2455,8 @@ export const catalogAuthorityBundles = {
     'commerce.catalog.release-local-override',
   ],
   CATALOG_READER: [
+    'commerce.catalog.read.customer-product-detail',
+    'commerce.catalog.read.customer-product-page',
     'commerce.catalog.read.bind-initial-variant-source-recovery',
     'commerce.catalog.read.catalog-source-products',
     'commerce.catalog.read.catalog-source-product-page',
@@ -2435,6 +2470,7 @@ export const catalogAuthorityBundles = {
     'commerce.catalog.read.selection-evidence',
     'commerce.catalog.read.assortment-selection-assessment-v1',
     'commerce.catalog.read.assortment-set-composition-v1',
+    'commerce.catalog.read.assortment-product-classification-batch-v1',
     'commerce.catalog.read.assortment-product-classification-v1',
     'commerce.catalog.read.decide-product-type-unnecessary-recovery',
     'commerce.catalog.read.correct-sku-recovery',

@@ -61,24 +61,9 @@ export type DemoModuleId = (typeof demoModuleIds)[number];
  * read or write, which capabilities are named explicitly, which modules stay restricted to exactly those,
  * whether the person reviews proposals, and whether the person is a company administrator or the tenant owner.
  */
-export interface DemoRole {
+export interface DemoRole extends PolicyRole {
   /** The person runs; an agent proposes the sensitive and critical work and runs only the routine. */
   readonly actorKind?: PolicyActorKind;
-  /** Explicit capability keys a role names on top of its module access, by module. */
-  readonly capabilityKeys?: PolicyRole['capabilityKeys'];
-  readonly capabilityModes?: PolicyRole['capabilityModes'];
-  readonly capabilitySelectors?: PolicyRole['capabilitySelectors'];
-  /** Company administration: `access_admin` in the company scope, on top of the role's own cells. */
-  readonly companyAdmin?: true;
-  readonly label: string;
-  readonly modules: Readonly<Record<string, ModuleAccess>>;
-  /** The one reviewed capability a proposal reviewer approves, at its declared `approve` mode. */
-  readonly proposalReview?: true;
-  /** Modules opened without their generic capability set: only `capabilityKeys` apply. */
-  readonly restrictedModules?: readonly string[];
-  /** Tenant ownership: the `owner` membership in the tenant-context scope. */
-  readonly tenantOwner?: true;
-  readonly withoutKeys?: PolicyRole['withoutKeys'];
 }
 
 export const pipelineReadCapability = 'demo.sales-pipeline.api-records.read';

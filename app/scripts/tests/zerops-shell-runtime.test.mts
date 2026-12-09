@@ -46,8 +46,8 @@ it('keeps both runtime settings under supervisor control rather than owner secre
     { [SHELL_ID]: { ONTOS_SHELL_RUNTIME: 'bun', ONTOS_SHELL_RUNTIME_DEFAULT: 'bun' } },
     {},
   );
-  expect(environment.ONTOS_SHELL_RUNTIME).toBeUndefined();
-  expect(environment.ONTOS_SHELL_RUNTIME_DEFAULT).toBeUndefined();
+  expect(environment['ONTOS_SHELL_RUNTIME']).toBeUndefined();
+  expect(environment['ONTOS_SHELL_RUNTIME_DEFAULT']).toBeUndefined();
 });
 
 it.live('spawns only the isolated Shell with Bun, preserving arguments, environment and scoped exit handling', () =>

@@ -1,4 +1,4 @@
-import { DateTime, Effect, Schema } from 'effect';
+import { Array as EffectArray, DateTime, Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { MerchandiseStateSchema } from '../../shared/apis/records.ts';
 import { SourceGroupIdSchema } from '../../shared/domain/merchandise-model.ts';
@@ -79,7 +79,7 @@ it.effect('accepts minimum multiples while retaining physical packaging and reje
       ...state,
       products: state.products.map((product) => ({
         ...product,
-        variants: product.variants?.map((variant) => ({
+        variants: (product.variants ?? []).map((variant) => ({
           ...variant,
           minimumQuantity: 10,
           orderQuantityMode: 'MINIMUM_MULTIPLE' as const,
@@ -100,7 +100,7 @@ it.effect('accepts minimum multiples while retaining physical packaging and reje
 );
 
 it('retains exact source gross price, tiers and minimum in the read projection', () => {
-  const record = recordOf(state.products[0], state.movements).variantRecords?.[0];
+  const record = recordOf(EffectArray.getUnsafe(state.products, 0), state.movements).variantRecords?.[0];
   expect(record?.grossPriceMinor).toBe(10);
   expect(record?.priceTiers?.[1]?.priceMinor).toBe(7);
   expect(record?.minimumQuantity).toBe(10);
@@ -141,7 +141,8 @@ it.effect('staff price edits update live tier prices without losing source metad
       }),
       { actor, now: DateTime.makeUnsafe(at), resourceId: 'price-1', tax: TEST_TAX },
     );
-    const variant = recordOf(changed.state.products[0], changed.state.movements).variantRecords?.[0];
+    const variant = recordOf(EffectArray.getUnsafe(changed.state.products, 0), changed.state.movements)
+      .variantRecords?.[0];
     expect(variant?.grossPriceMinor).toBe(19);
     expect(variant?.priceTiers?.[1]?.priceMinor).toBe(13);
     expect(variant?.sourceId).toBe('1');
@@ -156,7 +157,7 @@ it.effect('UpdateProduct applies supplied variant tiers including an empty repla
         { minimumQuantity: 100, priceExcludingVatMinor: priceMinor - 1, priceMinor: priceMinor === 8 ? 8 : 17 },
       ];
       for (const priceTiers of [replacement, []]) {
-        const variant = requireFixture(requireFixture(state.products[0].variants)[0]);
+        const variant = requireFixture(requireFixture(EffectArray.getUnsafe(state.products, 0).variants)[0]);
         const changed = yield* evolveMerchandiseState(
           state,
           Schema.decodeUnknownSync(MerchandiseCommandSchema)({
@@ -178,7 +179,9 @@ it.effect('UpdateProduct applies supplied variant tiers including an empty repla
 
 it.effect('UpdateProduct retains and reprices variant tiers only when no replacement is supplied', () =>
   Effect.gen(function* retainedVariantTiers() {
-    const { priceTiers: previousTiers, ...variant } = requireFixture(requireFixture(state.products[0].variants)[0]);
+    const { priceTiers: previousTiers, ...variant } = requireFixture(
+      requireFixture(EffectArray.getUnsafe(state.products, 0).variants)[0],
+    );
     for (const priceMinor of [8, 16]) {
       const changed = yield* evolveMerchandiseState(
         state,
@@ -209,7 +212,9 @@ it.effect('first seeded variant edit snapshots its existing price through both s
       {
         _tag: 'UpdateProduct',
         id: 'product-1',
-        patch: { variants: [{ ...requireFixture(state.products[0].variants)[0], priceMinor: 9 }] },
+        patch: {
+          variants: [{ ...requireFixture(EffectArray.getUnsafe(state.products, 0).variants)[0], priceMinor: 9 }],
+        },
       },
     ]) {
       const changed = yield* evolveMerchandiseState(
@@ -217,7 +222,8 @@ it.effect('first seeded variant edit snapshots its existing price through both s
         Schema.decodeUnknownSync(MerchandiseCommandSchema)(command),
         { actor, now: DateTime.makeUnsafe(at), resourceId: 'first-price', tax: TEST_TAX },
       );
-      const history = recordOf(changed.state.products[0], changed.state.movements).variantRecords?.[0]?.priceHistory;
+      const history = recordOf(EffectArray.getUnsafe(changed.state.products, 0), changed.state.movements)
+        .variantRecords?.[0]?.priceHistory;
       expect(history).toHaveLength(1);
       expect(history?.[0]?.previousPriceMinor).toBe(8);
       expect(history?.[0]?.priceMinor).toBe(9);
@@ -242,13 +248,13 @@ it.effect('AKROS pickup retains company identity when editing shipping and persi
         scoped,
         Schema.decodeUnknownSync(MerchandiseCommandSchema)({
           _tag: 'EditOrder',
-          id: placed.state.orders[0].id,
+          id: EffectArray.getUnsafe(placed.state.orders, 0).id,
           shipping: { method: 'OSOBNI_ODBER', priceMinor: 1000 },
         }),
         // Persistence supplies the company's e-shop brand; only an imported source catalog names pickup with it.
         { actor, now: DateTime.makeUnsafe(at), resourceId: 'shipping-edit', storefrontBrand: 'AKROS', tax: TEST_TAX },
       );
-      const [order] = edited.state.orders;
+      const order = EffectArray.getUnsafe(edited.state.orders, 0);
       const company = akros ? 'Osobní odběr – AKROS' : 'Osobní odběr';
       expect(order.shipping?.label).toContain(company);
       expect(order.history?.at(-1)?.after).toContain(company);

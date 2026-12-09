@@ -140,21 +140,21 @@ import {
 import { FetchHttpClient, HttpClient, HttpServer, HttpServerRequest, HttpServerResponse, UrlParams } from 'effect/http';
 import { ChildProcess } from 'effect/process';
 
-import {
-  ONTOS_MODULE_CONTRACT_PATH,
-  ONTOS_SHELL_RUNTIME_CONTRACT_PATH,
-  revisionActivatedAtMicros,
-  validateActiveApplicationCompositionSnapshot,
-} from '../../packages/core-runtime/src/index.ts';
-import type {
-  ActiveApplicationCompositionSnapshot,
-  ApplicationCompositionHold,
-} from '../../packages/core-runtime/src/index.ts';
 import { CoreDatabase, CoreDatabaseLive } from '../../packages/core-runtime/src/db/client.ts';
+import { validateActiveApplicationCompositionSnapshot } from '../../packages/core-runtime/src/modules/active-application-composition.ts';
+import type { ActiveApplicationCompositionSnapshot } from '../../packages/core-runtime/src/modules/active-application-composition.ts';
 import { isLoopbackHostname } from '../../packages/core-runtime/src/modules/application-composition-backend.ts';
 import { ActiveApplicationCompositionUnavailableError } from '../../packages/core-runtime/src/modules/active-application-composition-errors.ts';
-import { ApplicationCompositionAuthorityError } from '../../packages/core-runtime/src/modules/application-composition-authority.ts';
-import { ApplicationCompositionValidationError } from '../../packages/core-runtime/src/modules/application-composition.ts';
+import {
+  ApplicationCompositionAuthorityError,
+  revisionActivatedAtMicros,
+} from '../../packages/core-runtime/src/modules/application-composition-authority.ts';
+import type { ApplicationCompositionHold } from '../../packages/core-runtime/src/modules/application-composition-authority.ts';
+import {
+  ApplicationCompositionValidationError,
+  ONTOS_SHELL_RUNTIME_CONTRACT_PATH,
+} from '../../packages/core-runtime/src/modules/application-composition.ts';
+import { ONTOS_MODULE_CONTRACT_PATH } from '../../packages/core-runtime/src/modules/manifest.ts';
 import {
   ACTIVE_APPLICATION_COMPOSITION_POLICY,
   ARTIFACT_FETCH_TIMEOUT,
@@ -349,9 +349,7 @@ export const processEnvironment = (
   const served = new Set(processIds);
   const hidden = [
     ...SUPERVISOR_ONLY_KEYS,
-    ...Object.entries(OWNED_KEYS)
-      .filter(([owner]) => !served.has(owner))
-      .flatMap(([, keys]) => keys),
+    ...Object.entries(OWNED_KEYS).flatMap(([owner, keys]) => (served.has(owner) ? [] : keys)),
   ];
   const removed = new Set(hidden);
   const own = new Map<string, string>();
@@ -660,7 +658,7 @@ export const finiteProcessEnvironment = (
   container: Option.Option<string> = Option.none(),
 ): ChildEnvironment => ({
   ...environment,
-  NODE_COMPILE_CACHE: environment.NODE_COMPILE_CACHE ?? Option.getOrElse(container, () => BOOT_COMPILE_CACHE),
+  NODE_COMPILE_CACHE: environment['NODE_COMPILE_CACHE'] ?? Option.getOrElse(container, () => BOOT_COMPILE_CACHE),
   ONTOS_DATABASE_POOL_SHARED: 'false',
 });
 
@@ -749,7 +747,7 @@ export const bootstrapStageSymmyDemo = Effect.gen(function* bootstrapStageSymmyD
     const childSettings = yield* Effect.gen(function* bootstrapSettings() {
       const selected: ChildEnvironment = { ...settings };
       if (kind === CUSTOMER_AUTHORITY || kind === 'inventory-authority') {
-        selected.DATABASE_URL = Redacted.value(yield* Config.Redacted('DATABASE_URL'));
+        selected['DATABASE_URL'] = Redacted.value(yield* Config.Redacted('DATABASE_URL'));
       }
       if (kind === CUSTOMER_AUTHORITY) {
         for (const key of SYMMY_DEMO_CUSTOMER_SETTINGS) {
@@ -1376,7 +1374,7 @@ export const releaseModulesEnvironment = (
       Option.toArray(Option.fromUndefinedOr(settings.get(key))).map((value) => [key, value]),
     ),
   ),
-  ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL: derived.ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL,
+  ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL: derived['ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL'],
 });
 
 const waitForOwner = (owner: HostedUnit) => {
@@ -1430,11 +1428,12 @@ const HOST_SIGNALS: ReadonlySet<string> = new Set([DRAIN_FORWARDED_HEADER, DRAIN
 type HeaderValue = string | readonly string[] | undefined;
 const connectionNamed = (connection: HeaderValue): ReadonlySet<string> =>
   new Set(
-    [connection ?? []]
-      .flat()
-      .flatMap((value) => value.split(','))
-      .map((name) => name.trim().toLowerCase())
-      .filter((name) => name !== ''),
+    [connection ?? []].flat().flatMap((value) =>
+      value.split(',').flatMap((name) => {
+        const header = name.trim().toLowerCase();
+        return header === '' ? [] : [header];
+      }),
+    ),
   );
 
 /**
@@ -1480,7 +1479,7 @@ export const relayResponseHeaders = (
   url?: string,
 ) => {
   const headers: Record<string, string | readonly string[]> = {};
-  const named = connectionNamed(upstream.connection);
+  const named = connectionNamed(upstream['connection']);
   for (const [name, value] of Object.entries(upstream)) {
     if (
       value !== undefined &&
@@ -1493,7 +1492,7 @@ export const relayResponseHeaders = (
     }
   }
   if (statusCode === 503) {
-    headers.connection = 'close';
+    headers['connection'] = 'close';
   }
   if (
     statusCode === 200 &&
@@ -1544,13 +1543,13 @@ const relay = Effect.fn('AppHost.relay')(function* relay(
   stopping: Effect.Effect<unknown>,
 ) {
   const headers: Record<string, string> = {};
-  const named = connectionNamed(request.headers.connection);
+  const named = connectionNamed(request.headers['connection']);
   for (const [name, value] of Object.entries(request.headers)) {
     if (!HOP_BY_HOP.has(name) && !named.has(name) && !HOST_ANSWERED.has(name)) {
       headers[name] = value;
     }
   }
-  headers['x-forwarded-host'] ??= request.headers.host ?? '';
+  headers['x-forwarded-host'] ??= request.headers['host'] ?? '';
   headers['x-forwarded-proto'] ??= 'https';
   Object.assign(headers, target.extraHeaders);
   const hasBody = request.method !== 'GET' && request.method !== 'HEAD';
@@ -2371,7 +2370,7 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
 
   // Two processes serve every unit: the Shell alone (its SSR owns the Module Federation host runtime), and every
   // owner together, so their shared dependencies load once.
-  const ownerIds = units.filter(({ id }) => id !== SHELL_ID).map(({ id }) => id);
+  const ownerIds = units.flatMap(({ id }) => (id === SHELL_ID ? [] : [id]));
   const shellEnvironment = processEnvironment([SHELL_ID], ownerSecrets, {
     ...derived,
     MODERN_SERVER_RENDER_RESOURCES: 'eager',
@@ -2463,9 +2462,10 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
     const appOf = new Map(
       [...MODULE_INTERNAL_WORKLOADS].flatMap(([appId, keys]) => keys.map((key) => [key, appId] as const)),
     );
+    const hostedCallers: ReadonlySet<string> = new Set(callers);
     const entries = registered.value.flatMap((binding) => {
       const appId = appOf.get(binding.workloadKey);
-      return appId === undefined || !callers.includes(appId) ? [] : [{ ...binding, appId }];
+      return appId === undefined || !hostedCallers.has(appId) ? [] : [{ ...binding, appId }];
     });
     return workloadKeysDiffer(yield* Ref.get(heldCredentials), entries)
       ? yield* Ref.set(renewal, true)

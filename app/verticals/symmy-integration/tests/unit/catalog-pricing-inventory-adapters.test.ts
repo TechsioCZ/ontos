@@ -27,7 +27,7 @@ import {
   Schema,
   Struct,
 } from 'effect';
-import type { Crypto } from 'effect';
+import type { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient } from 'effect/http';
 import { assert, describe, expect, it } from 'effect-rstest';
 
@@ -1070,7 +1070,7 @@ const harness = (
         : Effect.die('Expected one native owner adapter');
     }),
   );
-  const provide = <A, E>(program: Effect.Effect<A, E, Crypto.Crypto>) =>
+  const provide = <A, E>(program: Effect.Effect<A, E, SecureRandom.SecureRandom>) =>
     // The Symmy integration holds its own module key, handed over the way the host does.
     holdTestModuleCredentials({ 'symmy-integration': 'internal-module-key' }).pipe(
       Effect.andThen(program),
@@ -2529,7 +2529,11 @@ const resolutionOf = (
   return h.provide(
     Effect.gen(function* resolution() {
       const adapter = yield* h.adapter;
-      const exit = yield* Effect.exit(adapter.execute({ ...h.input, dependencies, legalEntityId: legalEntity }));
+      let input: SymmyEffectAdapterInput = { ...h.input, dependencies };
+      if (legalEntity !== undefined) {
+        input = { ...input, legalEntityId: legalEntity };
+      }
+      const exit = yield* Effect.exit(adapter.execute(input));
       return { exit, h };
     }),
   );

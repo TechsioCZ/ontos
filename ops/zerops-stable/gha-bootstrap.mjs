@@ -652,7 +652,7 @@ export const ensureCommercePortal = async ({ bundle, config, log, persist, shell
 /** The portal's owner secrets: tenant credentials and verification grants for Commerce, the deployment for the Shell. */
 export const portalOwnerSecrets = (credentials, { deployment, verification }) => ({
   'commerce-customer-context': {
-    COMMERCE_PORTAL_AUTH_VERIFICATION_WORKLOAD_GRANTS: JSON.stringify(verification),
+    COMMERCE_PORTAL_VERIFICATION_WORKLOAD_GRANTS: JSON.stringify(verification),
     COMMERCE_TENANT_CREDENTIALS: JSON.stringify(credentials),
   },
   'shell-super-app': { ONTOS_COMMERCE_EXTERNAL_IDENTITY_DEPLOYMENT: JSON.stringify(deployment) },

@@ -95,7 +95,7 @@ export const makeSearchProjection = Effect.gen(function* makeProjection() {
       target: { readonly rebuild: true } | { readonly entityIds: readonly string[] },
     ) {
       const snapshot = yield* source.load(context);
-      if (snapshot.tenantId !== context.tenantId || !/^[1-9][0-9]*$/u.test(snapshot.projectionVersion)) {
+      if (snapshot.tenantId !== context.tenantId || !/^[1-9]\d*$/u.test(snapshot.projectionVersion)) {
         return yield* searchUnavailable();
       }
       const documents = yield* buildSearchDocuments(snapshot);

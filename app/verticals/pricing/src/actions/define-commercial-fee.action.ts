@@ -8,8 +8,8 @@ import {
   PricingCommercialFeeRefSchema,
   pricingCommercialFeeIdentityKeysEqual,
 } from '@app/pricing-contracts/domain/commercial-fee';
-import type { Crypto } from 'effect';
 import { DateTime, Effect, Match, Schema } from 'effect';
+import type { SecureRandom } from 'effect/crypto';
 
 import {
   DefineCommercialFeePayloadSchema,
@@ -226,11 +226,10 @@ export const handleDefineCommercialFee = Effect.fn('DefineCommercialFeeAction.ha
   },
 );
 
-const defineCommercialFeeServicesForScope: ActionServiceFactory<DefineCommercialFeeActionServices, Crypto.Crypto> = (
-  transaction,
-  scope,
-  compositionRevision,
-) => {
+const defineCommercialFeeServicesForScope: ActionServiceFactory<
+  DefineCommercialFeeActionServices,
+  SecureRandom.SecureRandom
+> = (transaction, scope, compositionRevision) => {
   const { legalEntityId } = scope;
   if (legalEntityId === undefined) {
     return Effect.fail(
@@ -275,7 +274,7 @@ const preparedDefineCommercialFeeWrite = (
 const prepareDefineCommercialFeeServices = Effect.fn('DefineCommercialFeeAction.prepareServices')(
   function* prepareServices(payload: DefineCommercialFeePayload, context: ActionServicePreparationContext) {
     const catalog = yield* prepareCommercialFeeCatalogTargets([payload.catalogTargetEvidence], context);
-    const factory: ActionServiceFactory<DefineCommercialFeeActionServices, Crypto.Crypto> = (
+    const factory: ActionServiceFactory<DefineCommercialFeeActionServices, SecureRandom.SecureRandom> = (
       transaction,
       scope,
       revision,

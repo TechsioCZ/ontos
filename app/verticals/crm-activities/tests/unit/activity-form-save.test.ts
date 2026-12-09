@@ -477,8 +477,7 @@ const contactShown = () => contactTrigger().textContent?.trim();
 const contactDescriptions = () =>
   (contactTrigger().getAttribute('aria-describedby') ?? '')
     .split(' ')
-    .filter((id) => id !== '')
-    .map((id) => document.querySelector(`[id="${id}"]`)?.textContent?.trim() ?? '');
+    .flatMap((id) => (id === '' ? [] : [document.querySelector(`[id="${id}"]`)?.textContent?.trim() ?? '']));
 
 /** The clear action of the picker, by the name a screen reader announces for `name`. */
 const clearButton = (name: string) => button(copy(`${key}.clearContact`, { name }));

@@ -1113,7 +1113,7 @@ export const openNativeChild = Effect.fn('PreproposalNative.openChild')(function
         .replaceAll(JSON.stringify(document).slice(1, -1), '[REDACTED private frame]');
     }
     return diagnostic
-      .replaceAll(/(?<scheme>\w+:\/\/)[^\s/@]+:[^\s/@]+@/gu, '$<scheme>[REDACTED]@')
+      .replaceAll(/(?<!\w)(?<scheme>\w+:\/\/)(?=[^\s/@][^\s/@]*:[^\s/@])[^\s/@]+@/gu, '$<scheme>[REDACTED]@')
       .replaceAll(/eyJ[\w-]+\.[\w-]+\.[\w-]+/gu, redacted)
       .replaceAll(/(?<field>"d"\s*:\s*")[^"]+"/gu, '$<field>[REDACTED]"');
   };
@@ -1237,7 +1237,7 @@ export const openNativeChild = Effect.fn('PreproposalNative.openChild')(function
   };
 });
 
-const HostedOwnerReadyLine = /^\[serve-units\] (?<appId>[a-z][a-z0-9-]*) on 127\.0\.0\.1:(?<port>[1-9][0-9]*)$/u;
+const HostedOwnerReadyLine = /^\[serve-units\] (?<appId>[a-z][a-z0-9-]*) on 127\.0\.0\.1:(?<port>[1-9]\d*)$/u;
 const handoverReceivedPrefix = '[module-credentials] received the credentials of ';
 const HandoverLineSchema = Schema.fromJsonString(HostedModuleCredentialsSchema);
 
@@ -1297,8 +1297,8 @@ const startHostedOwner = Effect.fn('PreproposalNative.startHostedOwner')(functio
   let port: number | undefined;
   while (port === undefined) {
     const listening = HostedOwnerReadyLine.exec(yield* child.readHostLog)?.groups;
-    if (listening?.appId === input.appId) {
-      port = Number(listening.port);
+    if (listening?.['appId'] === input.appId) {
+      port = Number(listening['port']);
     }
   }
   yield* handOverModuleCredential(child, input.appId, input.key);
@@ -1910,7 +1910,7 @@ export const makeOwnerPlacement = Effect.fn('PreproposalNative.ownerPlacement')(
         );
       // The owner's connection lifetime does not describe this placement's socket. Let Node announce
       // this hop's own keep-alive and framing, rather than inviting reuse after this listener closes.
-      const connectionHeaders = (response.headers.connection ?? '')
+      const connectionHeaders = (response.headers['connection'] ?? '')
         .split(',')
         .map((name) => name.trim().toLowerCase())
         .filter((name) => name.length > 0);
@@ -2570,13 +2570,15 @@ export const makeRegisteredPreproposalNativeFixture = Effect.fn('PreproposalNati
     ) {
       const owner = ownerFor(audience);
       const now = Math.floor(DateTime.toEpochMillis(yield* DateTime.now) / 1000);
+      let { authContextRef } = human;
+      if (human.principalId === core.manager.principalId) {
+        const session = legalEntity ? identities.buyerSessions.legalEntity : identities.buyerSessions.tenant;
+        ({ authContextRef } = session);
+      }
       const principal: typeof core.manager & { legalEntityId?: string; trustedStorefrontId?: string } = {
         ...human,
         // The buyer's assertion names the live session it is signed in with, in the Legal Entity or the Tenant.
-        authContextRef:
-          human.principalId === core.manager.principalId
-            ? (legalEntity ? identities.buyerSessions.legalEntity : identities.buyerSessions.tenant).authContextRef
-            : human.authContextRef,
+        authContextRef,
       };
       if (legalEntity) {
         principal.legalEntityId = core.legalEntityId;

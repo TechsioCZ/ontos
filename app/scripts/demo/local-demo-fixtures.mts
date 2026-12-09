@@ -44,7 +44,7 @@ const LocalCompositionUrl = Schema.URLFromString.check(
 
 export const validateLocalFixtureTarget = (environment: DemoResetChildEnvironment) =>
   Effect.gen(function* validateTarget() {
-    if (!/^siampark_demo(?:_cold_[0-9]+)?$/u.test(environment.ONTOS_DEMO_DATABASE_NAME)) {
+    if (!/^siampark_demo(?:_cold_\d+)?$/u.test(environment.ONTOS_DEMO_DATABASE_NAME)) {
       return yield* fail('Local fixtures require a siampark_demo or siampark_demo_cold_<number> database.');
     }
     const shell = yield* Schema.decodeUnknownEffect(LocalShellUrl)(environment.ONTOS_SHELL_URL);

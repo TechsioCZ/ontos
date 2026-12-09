@@ -1,4 +1,5 @@
-import { Context, Crypto, Effect, Layer } from 'effect';
+import { Context, Effect, Layer } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 
 import { recoverSqlTransactionError } from '../../actions/repository.ts';
 import { CoreDatabase } from '../../db/client.ts';
@@ -96,15 +97,8 @@ export interface AccessDecisionLogDatabase {
 export const logUnavailable = (cause: unknown) =>
   accessDecisionUnavailable('The decision could not be recorded as evidence', cause);
 
-/** A fresh id for one decision row; failing to mint one is UNAVAILABLE, never an unrecorded decision. */
-export const decisionLogIdOf = (crypto: Crypto.Crypto) =>
-  crypto
-    .randomUUIDv4()
-    .pipe(
-      Effect.mapError((cause) =>
-        accessDecisionUnavailable('An identifier for this decision record could not be generated', cause),
-      ),
-    );
+/** A fresh id for one decision row from the native secure generator's infallible typed channel. */
+export const decisionLogIdOf = (crypto: SecureRandom.SecureRandom['Service']): Effect.Effect<string> => crypto.uuidV4();
 
 /** The stored row of one entry under its minted id. */
 export const decisionLogRowOf = (entry: AccessDecisionLogEntry, decisionLogId: string) => ({
@@ -129,7 +123,7 @@ export const decisionLogRowOf = (entry: AccessDecisionLogEntry, decisionLogId: s
 /** One evidence row, written in the scope the decision was taken in; the id is minted here. */
 const recordEffect = Effect.fn('AccessDecisionLog.record')(function* recordDecisionLog(
   database: AccessDecisionLogDatabase,
-  crypto: Crypto.Crypto,
+  crypto: SecureRandom.SecureRandom['Service'],
   entry: AccessDecisionLogEntry,
   transaction?: CoreTransaction,
 ) {
@@ -143,7 +137,7 @@ const recordEffect = Effect.fn('AccessDecisionLog.record')(function* recordDecis
 
 export const makeDrizzleAccessDecisionLog = (
   database: AccessDecisionLogDatabase,
-  crypto: Crypto.Crypto,
+  crypto: SecureRandom.SecureRandom['Service'],
 ): AccessDecisionLogWriter => ({
   record: (entry, transaction) =>
     recordEffect(database, crypto, entry, transaction).pipe(
@@ -156,12 +150,12 @@ export const makeDrizzleAccessDecisionLog = (
 export const AccessDecisionLogLive: Layer.Layer<
   AccessDecisionLog,
   never,
-  CoreDatabase | Crypto.Crypto | DatabaseIdentityEnrollmentContext
+  CoreDatabase | SecureRandom.SecureRandom | DatabaseIdentityEnrollmentContext
 > = Layer.effect(
   AccessDecisionLog,
   Effect.gen(function* accessDecisionLogLive() {
     const database = yield* CoreDatabase;
     const enrollment = yield* DatabaseIdentityEnrollmentContext;
-    return makeDrizzleAccessDecisionLog({ enrollment, executor: database.executor }, yield* Crypto.Crypto);
+    return makeDrizzleAccessDecisionLog({ enrollment, executor: database.executor }, yield* SecureRandom.SecureRandom);
   }),
 );

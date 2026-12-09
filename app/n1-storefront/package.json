@@ -11,7 +11,7 @@
     "start": "next start --hostname 127.0.0.1 --port 3071",
     "typecheck": "next typegen && pnpm --dir .. exec ultramodern-create ultramodern typecheck --project n1-storefront/tsconfig.json",
     "test": "rstest --config rstest.config.ts --pool.maxWorkers 1",
-    "lint": "pnpm --dir .. exec effect-tsgo oxlint --config oxlint.config.ts --disable-nested-config n1-storefront",
+    "lint": "pnpm --dir .. exec effect-tsgo --tsrs-lint=7.1.0-beta.tsrs3 oxlint --config oxlint.config.ts --disable-nested-config n1-storefront",
     "format:check": "oxfmt --check ."
   },
   "dependencies": {
@@ -19,25 +19,25 @@
     "@app/merchandise": "workspace:*",
     "@app/shared-contracts": "catalog:",
     "@app/work-tasks": "catalog:",
-    "@effect/platform-node": "4.0.7",
+    "@effect/platform-node": "4.1.4",
     "@modern-js/bff-effect": "catalog:ultramodern",
     "@ontos/storefront-runtime": "workspace:*",
     "@techsio/ui-kit": "catalog:",
     "@zag-js/dom-query": "1.47.0",
-    "effect": "4.0.7",
+    "effect": "4.1.4",
     "next": "16.4.6",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "server-only": "0.0.1"
   },
   "devDependencies": {
-    "@rstest/core": "0.12.6",
+    "@rstest/core": "https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz",
     "@tailwindcss/postcss": "4.3.3",
     "@types/node": "^26.4.1",
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0",
     "effect-rstest": "1.0.0",
-    "oxfmt": "0.66.0",
+    "oxfmt": "0.79.0",
     "oxlint": "1.94.0",
     "tailwindcss": "4.3.3",
     "typescript": "7.0.2"

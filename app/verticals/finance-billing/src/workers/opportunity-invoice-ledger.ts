@@ -1,6 +1,7 @@
 import { defineScopedRoutine } from '@app/core-runtime';
 import type { OutboxWorkerLegalEntityScope } from '@app/core-runtime/outbox/worker';
-import { Context, Crypto, DateTime, Duration, Effect, Option, Schema } from 'effect';
+import { Context, DateTime, Duration, Effect, Option, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import type { FinanceError } from '../../shared/actions/apply-command.ts';
 import { FinanceConflict, FinancePersistenceUnavailable } from '../../shared/actions/apply-command.ts';
 import { FinanceStateSchema } from '../../shared/apis/records.ts';
@@ -139,7 +140,11 @@ export const draftOpportunityInvoiceInScope = Effect.fn('Finance.draftOpportunit
     command: CreateInvoiceFromOpportunityCommand,
     originator: OpportunityWonOriginator,
     wonRevision: number,
-  ): Effect.fn.Return<Option.Option<Invoice>, FinanceError | OpportunityNoLongerWon, Crypto.Crypto | FinanceTaxRates> {
+  ): Effect.fn.Return<
+    Option.Option<Invoice>,
+    FinanceError | OpportunityNoLongerWon,
+    SecureRandom.SecureRandom | FinanceTaxRates
+  > {
     const ledger = yield* readLedger(scope);
     if (Option.isNone(ledger)) {
       return Option.none();
@@ -150,9 +155,11 @@ export const draftOpportunityInvoiceInScope = Effect.fn('Finance.draftOpportunit
       return yield* new OpportunityNoLongerWon({ leftAtRevision: left.revision });
     }
     const now = yield* DateTime.now;
-    const crypto = yield* Crypto.Crypto;
-    const resourceId = yield* crypto.randomUUIDv4().pipe(Effect.mapError(unavailable));
-    const attemptId = yield* crypto.randomUUIDv4().pipe(Effect.mapError(unavailable));
+    const crypto = yield* SecureRandom.SecureRandom;
+    const { attemptId, resourceId } = yield* Effect.all(
+      { attemptId: crypto.uuidV4(), resourceId: crypto.uuidV4() },
+      { concurrency: 2 },
+    );
     const result = yield* transitionFinance(
       state,
       command,
@@ -303,7 +310,11 @@ export interface OpportunityInvoiceLedgerService {
     command: CreateInvoiceFromOpportunityCommand,
     originator: OpportunityWonOriginator,
     wonRevision: number,
-  ) => Effect.Effect<Option.Option<Invoice>, FinanceError | OpportunityNoLongerWon, Crypto.Crypto | FinanceTaxRates>;
+  ) => Effect.Effect<
+    Option.Option<Invoice>,
+    FinanceError | OpportunityNoLongerWon,
+    SecureRandom.SecureRandom | FinanceTaxRates
+  >;
   readonly endVatWait: (
     scope: OutboxWorkerLegalEntityScope,
     opportunityId: OpportunityAwaitingVat['opportunityId'],

@@ -20,7 +20,6 @@ import {
 } from '@app/tax/api/client';
 import {
   Context,
-  Crypto,
   DateTime,
   Deferred,
   Duration,
@@ -33,6 +32,7 @@ import {
   Result,
   Schema,
 } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 
 import { TaxRuleRevisionIdSchema, VatPercentSchema } from '../../shared/domain/merchandise-model.ts';
 
@@ -253,7 +253,7 @@ export interface FetchedTaxRates {
 /** What Merchandise got from Tax for this read or write. */
 export interface TaxAnswer {
   /** Absent unless Tax answered within {@link TAX_RATE_FRESHNESS}: an older answer is never handed over as Tax's. */
-  readonly fetched?: FetchedTaxRates;
+  readonly fetched?: FetchedTaxRates | undefined;
   /** Tax refused the company (not installed for it, or no longer admits Merchandise). */
   readonly refused: boolean;
 }
@@ -452,8 +452,8 @@ interface TaxCallOptions {
 
 type TaxRead<A, E> = (authorization: Redacted.Redacted, options: TaxCallOptions) => Effect.Effect<A, E>;
 
-/** A host without a crypto service cannot mint the module call; Tax is then simply unreachable. */
-const moduleCallCrypto = Effect.serviceOption(Crypto.Crypto).pipe(
+/** A host without a secure random service cannot mint the module call; Tax is then simply unreachable. */
+const moduleCallCrypto = Effect.serviceOption(SecureRandom.SecureRandom).pipe(
   Effect.flatMap(
     Option.match({
       onNone: () => Effect.fail(new TaxRatesFailure({ kind: 'UNAVAILABLE' })),
@@ -608,7 +608,7 @@ export const TaxRateSource = Context.Reference<TaxRateSourceService>('@app/merch
 /** What this process last learned from Tax about one company, and the refresh in flight, if any. */
 interface CompanyTaxAnswer {
   /** Tax's last answer (kept through a later outage, dropped by a refusal). */
-  readonly fetched?: FetchedTaxRates;
+  readonly fetched?: FetchedTaxRates | undefined;
   /** The single refresh of this company in flight; every caller joins it instead of asking Tax again. */
   readonly inflight?: Deferred.Deferred<FetchedTaxRates, TaxRatesFailure>;
   /** The refresh in flight already made one staff read wait its whole wait: later reads do not wait on it again. */
@@ -677,8 +677,6 @@ const settleRefresh = Effect.fn('Merchandise.settleTaxRatesRefresh')(function* s
       return answers;
     }
     const { inflight: _ended, inflightWaitedOut: _waited, ...rest } = entry;
-    void _ended;
-    void _waited;
     return new Map([...answers, [key, recorded ? rest : answerAfter(rest, Result.fail(lost), at, explicit)]]);
   });
   yield* Deferred.fail(done, lost);
@@ -770,7 +768,7 @@ const refreshOf = (scope: OperationalScope, explicit = false) =>
 /** What this process knows from Tax about the company. */
 export interface KnownTaxRates {
   /** Tax's answer, only while younger than {@link TAX_RATE_FRESHNESS}; an older one is never handed over. */
-  readonly fetched?: FetchedTaxRates;
+  readonly fetched?: FetchedTaxRates | undefined;
   /** While waiting: when the next attempt to read Tax is due. */
   readonly nextAttemptAt?: DateTime.Utc;
   readonly refused: boolean;

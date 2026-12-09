@@ -24,7 +24,7 @@ export const ActionTestPreparationScope = Context.Reference<Option.Option<Operat
 
 const isSelection = (sql: string): boolean =>
   /^select\s/iu.test(sql.trim()) &&
-  !/[;]/u.test(sql) &&
+  !/;/u.test(sql) &&
   !/\b(?:insert|update|delete|merge|alter|drop|create|truncate|grant|revoke|copy|call|do|execute|nextval|setval|set_config)\b/iu.test(
     sql,
   ) &&

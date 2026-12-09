@@ -26,6 +26,7 @@ import type {
 import { Clock, Context, DateTime, Effect, Layer, Option, Redacted, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { FetchHttpClient } from 'effect/http';
+import { inspect } from 'node:util';
 
 import { makeModuleContractFixture } from '../../../../packages/core-runtime/src/testing/module-contract.ts';
 import { makeExternalIdentityProviderDeployment } from '../../api/auth/external-identity-provider-deployment.ts';
@@ -37,7 +38,11 @@ import {
 import { ExternalIdentityProviderNamespaceRegistryLive } from '../../api/auth/external-identity/provider-admission.ts';
 import { InstalledExternalIdentityProviderResolverLive } from '../../api/auth/external-identity/provider-resolver.ts';
 import type { InstalledExternalIdentityProvider } from '../../api/auth/external-identity-provider.ts';
-import { ProviderAdmissionObservationLive } from '../../api/auth/external-identity/provider-admission-observation.ts';
+import {
+  ProviderAdmissionObservationLive,
+  ProviderDelegatedSessionAuthorityLive,
+} from '../../api/auth/external-identity/provider-admission-observation.ts';
+import { DelegatedExternalSessionAuthority } from '../../api/auth/external-identity/delegated-session.ts';
 import {
   acquireExternalIdentityWorkloadAssertion,
   ExternalIdentityVerificationClient,
@@ -50,7 +55,7 @@ import {
   provideExternalIdentityHttpWorkload,
 } from '../../api/auth/external-identity/request-context.ts';
 import type { ExternalIdentityHttpWorkloadContextValue } from '../../api/auth/external-identity/request-context.ts';
-import { GatewayIssuer, GatewayIssuerError } from '../../api/auth/gateway-issuer.ts';
+import { GatewayIssuer, GatewayIssuerError, ShellCryptoLive } from '../../api/auth/gateway-issuer.ts';
 import {
   makeInstalledModuleCatalogLoader,
   ShellInstalledModuleCatalog,
@@ -188,6 +193,8 @@ const workloadPrincipal = decode(TrustedPrincipalContextSchema, {
   tenantId,
 });
 
+const rawSessionCredential = 'example-portal.session_token=shell-relayed-credential';
+
 const makeContext = (overrides: Partial<ExternalIdentityHttpWorkloadContextValue> = {}) => ({
   authenticationRef: sessionRef,
   binding: {
@@ -199,6 +206,7 @@ const makeContext = (overrides: Partial<ExternalIdentityHttpWorkloadContextValue
   operation: 'gateway-context' as const,
   principal: workloadPrincipal,
   providerSubjectId,
+  sessionCredential: Redacted.make(rawSessionCredential),
   targetAudience: gatewayAudience,
   targetAuthenticationNamespaceId: namespaceId,
   ...overrides,
@@ -224,8 +232,8 @@ const makeProviderRequest = (audience = providerEndpointAudience): ExternalIdent
     tenantId,
   });
 
-const makeAllowedResult = (request: ExternalIdentityVerificationRequest): ExternalIdentityVerificationResult =>
-  decode(ExternalIdentityVerificationResultSchema, {
+const makeAllowedResult = (request: ExternalIdentityVerificationRequest): ExternalIdentityVerificationResult => {
+  const allowed = {
     authenticatedAt: now,
     authenticationNamespaceId: request.authenticationNamespaceId,
     emailVerified: true,
@@ -236,7 +244,13 @@ const makeAllowedResult = (request: ExternalIdentityVerificationRequest): Extern
     sessionRef: request.sessionRef,
     subjectType: request.subjectType,
     tenantId: request.tenantId,
-  });
+  } as const;
+  // The provider attests possession only when it was handed a credential to prove.
+  return decode(
+    ExternalIdentityVerificationResultSchema,
+    request.sessionCredential === undefined ? allowed : { ...allowed, sessionPossessionVerified: true },
+  );
+};
 
 it.effect('registers provider audiences from the explicit endpoint and gateway grants', () =>
   Effect.sync(() => {
@@ -517,6 +531,78 @@ it.effect('sends the provider receiving audience while preserving a downstream g
       tenantId,
     });
     expect(observation).toMatchObject({ audience: gatewayAudience, bindingRevision: 7 });
+    expect(Redacted.value(calls[0]?.sessionCredential ?? Redacted.make(''))).toBe(rawSessionCredential);
+    expect(inspect(observation, { depth: 8 })).not.toContain('shell-relayed-credential');
+  }),
+);
+
+const gatewayAdmissionRequest: AuthenticationAdmissionRequest = {
+  audience: gatewayAudience,
+  authBindingId,
+  authContextRef: sessionRef,
+  authenticationNamespaceId: namespaceId,
+  nonce: '20000000-0000-4000-8000-000000000005',
+  operationRef: 'provider-operation-05',
+  principalId: boundPrincipalId,
+  subjectType: 'user',
+  tenantId,
+};
+
+const observeGatewayContext = Effect.fn(function* observeGatewayContext(
+  answer: (request: ExternalIdentityVerificationRequest) => ExternalIdentityVerificationResult,
+  context: ExternalIdentityHttpWorkloadContextValue = makeContext(),
+  calls: ExternalIdentityVerificationRequest[] = [],
+) {
+  const client: ExternalIdentityVerificationClientService = {
+    verify: (_installed, request) => {
+      calls.push(request);
+      return Effect.succeed(answer(request));
+    },
+  };
+  const built = yield* Layer.build(
+    ProviderAdmissionObservationLive.pipe(
+      Layer.provide(Layer.merge(providerBase(catalog), Layer.succeed(ExternalIdentityVerificationClient, client))),
+    ),
+  );
+  return yield* Context.get(built, TrustedAdmissionObservation)
+    .observeAuthentication(gatewayAdmissionRequest)
+    .pipe(Effect.provideService(ExternalIdentityHttpWorkloadContext, context), Effect.flip);
+});
+
+it.effect('refuses a gateway context without a session credential before calling the provider', () =>
+  Effect.gen(function* referenceOnlyObservation() {
+    const calls: ExternalIdentityVerificationRequest[] = [];
+    const { sessionCredential: _sessionCredential, ...referenceOnly } = makeContext();
+    const failure = yield* observeGatewayContext(makeAllowedResult, referenceOnly, calls);
+
+    expect(failure.code).toBe('identity_forbidden');
+    expect(calls).toEqual([]);
+  }),
+);
+
+it.effect('fails closed when the provider allows a gateway context without attesting possession', () =>
+  Effect.gen(function* unattestedObservation() {
+    const failure = yield* observeGatewayContext((request) => {
+      const { sessionCredential: _sessionCredential, ...referenceOnly } = request;
+      return makeAllowedResult(referenceOnly);
+    });
+
+    expect(failure.code).toBe('identity_unavailable');
+  }),
+);
+
+it.effect('keeps a rejected session distinct from an unavailable provider verifier', () =>
+  Effect.gen(function* distinctProviderOutcomes() {
+    const codes: string[] = [];
+    for (const outcome of ['REJECTED', 'UNAVAILABLE'] as const) {
+      const failure = yield* observeGatewayContext((request) =>
+        decode(ExternalIdentityVerificationResultSchema, { nonce: request.nonce, observedAt: now, outcome }),
+      );
+      codes.push(failure.code);
+      expect(inspect(failure, { depth: 8 })).not.toContain('shell-relayed-credential');
+    }
+
+    expect(codes).toEqual(['identity_forbidden', 'identity_unavailable']);
   }),
 );
 
@@ -614,4 +700,117 @@ it.effect('registers the configured namespace only while an installed module dec
     const otherNamespace = yield* lookupWith(catalog, workloadNamespaceId);
     expect(Option.isNone(otherNamespace)).toBe(true);
   }),
+);
+
+/*
+ * `delegation-revalidate` is the operator's opt-in for Shell's own question about a customer session. No HTTP request
+ * may reach it, and it must widen nothing else the deployment grants.
+ */
+const revalidationConfiguration = decode(ExternalIdentityProviderConfigurationSchema, {
+  ...rawConfiguration,
+  grants: [
+    ...rawConfiguration.grants,
+    {
+      operation: 'delegation-revalidate',
+      receivingAudience: providerEndpointAudience,
+      targetAudience: 'privacy-destination',
+      targetAuthenticationNamespaceId: PROVIDER_NAMESPACE,
+      tenantId,
+      workloadAuthenticationNamespaceId: workloadNamespaceId,
+      workloadPrincipalId,
+    },
+  ],
+});
+
+it.effect('adds no Shell receiving audience for a delegation revalidation grant', () =>
+  Effect.sync(() => {
+    expect(
+      externalIdentityProviderRegistrationOf(revalidationConfiguration, installed.declaration).allowedAudiences,
+    ).toEqual([providerEndpointAudience, gatewayAudience]);
+  }),
+);
+
+it.effect('admits nobody through the external identity admission under the revalidation operation', () =>
+  Effect.gen(function* revalidationIsNoAdmission() {
+    const calls: ExternalIdentityVerificationRequest[] = [];
+    const failure = yield* observeGatewayContext(
+      makeAllowedResult,
+      makeContext({ operation: 'delegation-revalidate' }),
+      calls,
+    );
+
+    expect(failure.code).toBe('identity_invalid');
+    expect(calls).toEqual([]);
+  }),
+);
+
+it.effect(
+  'revalidates a delegated session by reference under its own operation, admitting the calling module only',
+  () =>
+    Effect.gen(function* delegatedSessionRevalidation() {
+      const calls: {
+        context: Option.Option<ExternalIdentityHttpWorkloadContextValue>;
+        request: ExternalIdentityVerificationRequest;
+      }[] = [];
+      const client: ExternalIdentityVerificationClientService = {
+        verify: (_installed, request) =>
+          Effect.serviceOption(ExternalIdentityHttpWorkloadContext).pipe(
+            Effect.map((context) => {
+              calls.push({ context, request });
+              // The first question finds the session live, the second finds it ended.
+              return calls.length === 1
+                ? makeAllowedResult(request)
+                : decode(ExternalIdentityVerificationResultSchema, {
+                    nonce: request.nonce,
+                    observedAt: now,
+                    outcome: 'REJECTED',
+                  });
+            }),
+          ),
+      };
+      const built = yield* Layer.build(
+        ProviderDelegatedSessionAuthorityLive.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              providerBase(catalog),
+              Layer.succeed(ExternalIdentityVerificationClient, client),
+              ShellCryptoLive,
+            ),
+          ),
+        ),
+      );
+      const authority = Context.get(built, DelegatedExternalSessionAuthority);
+      const question = {
+        compositionRevision,
+        destinationAudience: 'privacy-destination',
+        providerSubjectId,
+        receivingAudience: 'pricing',
+        sessionRef,
+        tenantId,
+        verifier: workloadPrincipal,
+      };
+      const live = yield* authority.revalidate(question);
+      const refused = yield* authority.revalidate(question);
+
+      expect(calls[0]?.request).toMatchObject({
+        audience: providerEndpointAudience,
+        authenticationOperation: 'delegation-revalidate',
+        operation: declaration.verification.operation,
+        providerSubjectId,
+        sessionRef,
+        tenantId,
+      });
+      expect(calls[0]?.request.sessionCredential).toBeUndefined();
+      expect(Option.getOrUndefined(calls[0]?.context ?? Option.none())).toMatchObject({
+        operation: 'delegation-revalidate',
+        targetAudience: 'privacy-destination',
+        targetAuthenticationNamespaceId: namespaceId,
+      });
+      const registration = yield* Context.get(Option.getOrThrow(live), AuthenticationNamespaceRegistry).lookup(
+        namespaceId,
+      );
+      expect(Option.getOrUndefined(registration)?.allowedAudiences).toEqual(['pricing']);
+      expect(Option.getOrUndefined(registration)?.requiresOperationAdmission).toBe(false);
+      expect(Option.isNone(refused)).toBe(true);
+    }),
 );

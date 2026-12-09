@@ -236,8 +236,10 @@ export const SystemWorkloadEnrollmentResponseSchema = Schema.Union([
   Schema.TaggedStruct('ENDED', {
     ...systemWorkloadEnrollment,
     pendingWork: Schema.Literal('not_visible_to_core'),
-    stoppedCalls: Schema.Array(
-      Schema.Struct({ audience: AppIdSchema, entrypointKey: EntrypointKeySchema, schemaVersion: Schema.String }),
+    stoppedCalls: Schema.optionalKey(
+      Schema.Array(
+        Schema.Struct({ audience: AppIdSchema, entrypointKey: EntrypointKeySchema, schemaVersion: Schema.String }),
+      ),
     ),
   }),
   Schema.TaggedStruct('NOT_ENROLLED', {
@@ -673,6 +675,9 @@ export type ShellIntegrationComponent = typeof ShellIntegrationComponentSchema.T
  * The owner page that opens one record type: the owning module, the route template and the single parameter that
  * selects the record. The template is owner data, never a Shell path; the Shell substitutes the validated record ID.
  */
+/** One segment of a Shell record route path: a kebab-case literal or a `:camelCase` parameter. */
+const ROUTE_PATH_SEGMENT = /^(?:[a-z][a-z\d]*(?:-[a-z\d]+)*|:[a-z][A-Za-z\d]*)$/u;
+
 export const ShellRecordDestinationSchema = Schema.Struct({
   idParameter: Schema.String.check(Schema.isPattern(/^[a-z][A-Za-z0-9]*$/u)),
   moduleId: ModuleIdSchema,
@@ -680,8 +685,14 @@ export const ShellRecordDestinationSchema = Schema.Struct({
   routePath: Schema.String.check(
     Schema.isMinLength(2),
     Schema.isMaxLength(200),
-    Schema.isPattern(
-      /^\/(?:[a-z][a-z0-9]*(?:-[a-z0-9]+)*|:[a-z][A-Za-z0-9]*)(?:\/(?:[a-z][a-z0-9]*(?:-[a-z0-9]+)*|:[a-z][A-Za-z0-9]*))*$/u,
+    Schema.makeFilter((path) =>
+      path.startsWith('/') &&
+      path
+        .slice(1)
+        .split('/')
+        .every((segment) => ROUTE_PATH_SEGMENT.test(segment))
+        ? undefined
+        : 'A route path is a slash-separated list of kebab-case segments or :parameters',
     ),
   ),
 });

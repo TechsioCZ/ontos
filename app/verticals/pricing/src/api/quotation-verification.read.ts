@@ -14,7 +14,8 @@ import type {
 import { CurrentPricingDecisionRequestSchema } from '@app/pricing-contracts/current-pricing-decision';
 import { PricingDecisionSchema } from '@app/pricing-contracts/pricing-decision';
 import type { PricingQuotationIssued } from '@app/pricing-contracts/domain/quotation';
-import { Crypto, DateTime, Effect, Option, Redacted, Schema } from 'effect';
+import { DateTime, Effect, Option, Redacted, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import {
   QuotationVerificationRequestSchema,
   QuotationVerificationResponseSchema,
@@ -48,7 +49,7 @@ const verificationRemote = Effect.fn('PricingQuotationVerification.remote')(func
   scope: OperationalScope,
   compositionRevision: string,
 ) {
-  const crypto = yield* Crypto.Crypto;
+  const crypto = yield* SecureRandom.SecureRandom;
   const owners = () =>
     pricingFinalizationOwnerGateways(scope, compositionRevision, crypto).pipe(Effect.mapError(unavailable));
   const authority = currentPricingDecisionCustomerContextSubjectAuthorityForIssuer(

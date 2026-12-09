@@ -167,18 +167,21 @@ const ownerIdentities = (root, served, digests, previous) =>
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const host = yield* fs.readFileString(path.join(root, 'scripts/outbox-worker-host.generated.mts'));
-    const hosted = [...host.matchAll(HOSTED_OWNER)].map((match) => match.groups?.owner ?? '');
+    const hosted = [...host.matchAll(HOSTED_OWNER)].map((match) => match.groups?.['owner'] ?? '');
     if (new Set(hosted).size !== hosted.length) {
       return yield* doubt('The generated host names an owner twice');
     }
     // A hosted owner the deployment does not serve has no unit build here, and the host does not run its worker.
-    const owners = hosted.filter((owner) => served.includes(owner));
+    const servedOwners = new Set(served);
+    const owners = hosted.filter((owner) => servedOwners.has(owner));
     const recorded = previous.map(({ appId }) => appId);
-    if (owners.length !== recorded.length || owners.some((owner) => !recorded.includes(owner))) {
+    const recordedOwners = new Set(recorded);
+    if (owners.length !== recorded.length || owners.some((owner) => !recordedOwners.has(owner))) {
       return yield* doubt(
         `Worker owner inventory changed: hosts ${owners.join(' ')}, the artifact records ${recorded.join(' ')}`,
       );
     }
+    const previousByOwner = new Map(previous.map((candidate) => [candidate.appId, candidate]));
     const identities = [];
     for (const owner of owners) {
       const digest = digests.get(owner) ?? '';
@@ -186,7 +189,7 @@ const ownerIdentities = (root, served, digests, previous) =>
         return yield* doubt(`Missing owner digest of ${owner}`);
       }
       const { deliveryUnit, marker } = yield* unitBuildMarker(root, owner);
-      const kept = previous.find((candidate) => candidate.appId === owner);
+      const kept = previousByOwner.get(owner);
       if (kept === undefined || IDENTITY_KEYS.some((key) => deliveryUnit[key] !== kept[key])) {
         return yield* doubt(`Worker owner build identity changed: ${owner}`);
       }

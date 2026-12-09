@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 
 import { loadDatabaseConnectionPair } from '@app/core-runtime';
 import { and, eq, sql } from 'drizzle-orm';
-import { DateTime, Effect, Option, Predicate, Schema } from 'effect';
+import { Array as EffectArray, DateTime, Effect, Option, Predicate, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -121,7 +121,7 @@ const configureListing = (fixture: MerchandiseFixture, storefrontAppId: string, 
       const working = yield* loadWorkingSet(transaction, fixture.scope, head, workingSetRequestOf(command, 'settings'));
       const change = yield* evolveMerchandiseState(working.state, command, {
         actor: { principalId: '20000000-0000-4000-8000-000000000002', tenantId: fixture.scope.tenantId },
-        now: DateTime.makeUnsafe(catalogInput.products[0].updatedAt),
+        now: DateTime.makeUnsafe(EffectArray.getUnsafe(catalogInput.products, 0).updatedAt),
         resourceId: 'settings',
         tax: TEST_TAX,
       });
@@ -130,7 +130,7 @@ const configureListing = (fixture: MerchandiseFixture, storefrontAppId: string, 
         fixture.scope,
         working,
         change.state,
-        DateTime.makeUnsafe(catalogInput.products[0].updatedAt),
+        DateTime.makeUnsafe(EffectArray.getUnsafe(catalogInput.products, 0).updatedAt),
         TEST_RATES,
         {},
       );
@@ -708,7 +708,6 @@ const searchStateWithActivity = (state: MerchandiseState, activity: Option.Optio
         return variant;
       }
       const { active: _active, ...rest } = variant;
-      void _active;
       return Option.match(activity, { onNone: () => rest, onSome: (active) => ({ ...rest, active }) });
     }),
   })),
@@ -728,7 +727,7 @@ const changeSearchVariantActivity = (fixture: MerchandiseFixture, activity: Opti
         fixture.scope,
         working,
         changed,
-        DateTime.makeUnsafe(catalogInput.products[0].updatedAt),
+        DateTime.makeUnsafe(EffectArray.getUnsafe(catalogInput.products, 0).updatedAt),
         TEST_RATES,
         {},
       );
@@ -833,7 +832,7 @@ it.live('applies publication, activity, archive and pagination gates to active v
             principalId: '20000000-0000-4000-8000-000000000002',
             tenantId: '20000000-0000-4000-8000-000000000001',
           },
-          at: catalogInput.products[0].updatedAt,
+          at: EffectArray.getUnsafe(catalogInput.products, 0).updatedAt,
           reason: 'Archived test product',
         },
         id: 'archived',
@@ -1017,7 +1016,7 @@ it.live('summarizes active sellable variants on every storefront product', () =>
     movements: [
       ...catalogInput.movements,
       {
-        at: catalogInput.movements[0].at,
+        at: EffectArray.getUnsafe(catalogInput.movements, 0).at,
         delta: 3,
         id: 'receipt-v2',
         productId: 'p1',
@@ -1025,7 +1024,7 @@ it.live('summarizes active sellable variants on every storefront product', () =>
         variantId: 'v2',
       },
       {
-        at: catalogInput.movements[0].at,
+        at: EffectArray.getUnsafe(catalogInput.movements, 0).at,
         delta: 7,
         id: 'receipt-v3',
         productId: 'p1',
@@ -1082,7 +1081,7 @@ it.live('projects order status only for matching storefront id and clientRequest
         number: 'OBJ-2026-0001',
         status: 'NEW',
         statusLabel: 'Nová',
-        updatedAt: DateTime.makeUnsafe(catalogInput.orders[0].updatedAt),
+        updatedAt: DateTime.makeUnsafe(EffectArray.getUnsafe(catalogInput.orders, 0).updatedAt),
       });
       expect(
         yield* storefrontOrderStatus(db, scope, { clientRequestId: 'wrong-request-id', orderId: 'o1' }),
@@ -1100,9 +1099,9 @@ it.live('ranks exact/name/SKU matches before descriptions and variant-only match
     ...catalogState,
     products: catalogState.products.slice(0, 3).map((product, index) => ({
       ...product,
-      name: ['BITY', 'Šroub DIN 933/A2', 'DIN 933'][index],
+      name: EffectArray.getUnsafe(['BITY', 'Šroub DIN 933/A2', 'DIN 933'], index),
       shortDescription: 'DIN 933',
-      sku: ['BITY', 'SROUB', 'DIN933'][index],
+      sku: EffectArray.getUnsafe(['BITY', 'SROUB', 'DIN933'], index),
     })),
   };
   return withMerchandise(state, (fixture) =>
@@ -1199,7 +1198,7 @@ it.live('never reads another company’s rows', () =>
     withMerchandise(
       {
         ...catalogState,
-        movements: [{ ...catalogState.movements[0], delta: 2 }],
+        movements: [{ ...EffectArray.getUnsafe(catalogState.movements, 0), delta: 2 }],
         orders: [],
         products: catalogState.products.slice(0, 2).map((product) =>
           product.id === 'p1'
@@ -1362,7 +1361,7 @@ it.live('in-app AKROS reset writes the bundled baseline part by part and advance
 it.live(
   'customer orders filter by verified subject in SQL, isolate detail and paginate without exposing guests or removed orders',
   () => {
-    const [original] = catalogInput.orders;
+    const original = EffectArray.getUnsafe(catalogInput.orders, 0);
     const state = decodeState({
       ...catalogInput,
       orders: [
@@ -1400,7 +1399,7 @@ it.live(
         expect(first.orders.every((order) => order.customerAccountId === 'customer-one')).toBe(true);
         const second = yield* storefrontCustomerOrders(db, scope, { customerAccountId: 'customer-one', offset: 50 });
         expect(second.orders).toHaveLength(1);
-        expect(first.orders.some((order) => order.id === second.orders[0].id)).toBe(false);
+        expect(first.orders.some((order) => order.id === EffectArray.getUnsafe(second.orders, 0).id)).toBe(false);
         expect(
           (yield* storefrontCustomerOrders(db, scope, {
             customerAccountId: 'customer-one',
@@ -1444,7 +1443,7 @@ it.live("sums the stock held and judges every variant against its own first orde
   const state = decodeState({
     ...catalogInput,
     movements: balances.map(([variantId, delta]) => ({
-      at: catalogInput.movements[0].at,
+      at: EffectArray.getUnsafe(catalogInput.movements, 0).at,
       delta,
       id: `receipt-${variantId}`,
       productId: 'p1',
@@ -1499,7 +1498,7 @@ it.live('preserves held stock while applying minimum multiples only to opted-in 
   const state = decodeState({
     ...catalogInput,
     movements: ['pieces', 'legacy'].map((variantId) => ({
-      at: catalogInput.movements[0].at,
+      at: EffectArray.getUnsafe(catalogInput.movements, 0).at,
       delta: 200,
       id: `receipt-${variantId}`,
       productId: 'p1',

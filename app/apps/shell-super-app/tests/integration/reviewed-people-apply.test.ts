@@ -186,9 +186,9 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '300 se
             Effect.gen(function* reviewedRoleSave() {
               const handler = yield* shellHandlerFor(accessCase);
               const role = yield* reviewedRole;
-              const reviewed: readonly string[] = REVIEWED_ROLE_CELLS.warehouse;
+              const reviewed: ReadonlySet<string> = new Set(REVIEWED_ROLE_CELLS.warehouse);
               expect(role.cells.length).toBeGreaterThan(0);
-              expect(role.cells.map(slotOf).filter((slot) => !reviewed.includes(slot))).toEqual([]);
+              expect(role.cells.map(slotOf).filter((slot) => !reviewed.has(slot))).toEqual([]);
               expect(role.confirmations.length).toBeGreaterThan(0);
               const [companyA] = accessCase.companies;
               const legalEntityId = AccessCompanyIdSchema.make(companyA ?? '');

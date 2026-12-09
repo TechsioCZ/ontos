@@ -1,4 +1,5 @@
-import { Context, Crypto, Effect, Layer } from 'effect';
+import { Context, Effect, Layer } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 
 import { CoreDatabase } from '../../db/client.ts';
 import { DatabaseIdentityEnrollmentContext } from '../../db/database-identities.ts';
@@ -59,7 +60,7 @@ export const AccessApprovalsInboxLive: Layer.Layer<
   | AccessChangesStore
   | ApprovalStore
   | CoreDatabase
-  | Crypto.Crypto
+  | SecureRandom.SecureRandom
   | DatabaseIdentityEnrollmentContext
   | FrozenCommands
   | TenantIntentLoader
@@ -67,7 +68,7 @@ export const AccessApprovalsInboxLive: Layer.Layer<
   AccessApprovalsInbox,
   Effect.gen(function* accessApprovalsInboxLayer() {
     const database = yield* CoreDatabase;
-    const crypto = yield* Crypto.Crypto;
+    const crypto = yield* SecureRandom.SecureRandom;
     const enrollment = yield* DatabaseIdentityEnrollmentContext;
     const frozenCommands = yield* FrozenCommands;
     const records = yield* ApprovalStore;

@@ -13,7 +13,7 @@
  *
  *   node scripts/demo/release-tenant-modules.mts
  */
-import { NodeRuntime, NodeServices } from '@effect/platform-node';
+import { NodeCrypto, NodeRuntime, NodeServices } from '@effect/platform-node';
 import { Cause, Config, Console, DateTime, Duration, Effect, Exit, Layer, Predicate, Redacted, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 
@@ -92,9 +92,9 @@ export const reportLines = (report: ReleaseTenantModulesReport): readonly string
 
 /** What makes the step fail loudly: a module it could not decide or install, or a Tenant it could not project. */
 export const reportProblems = (report: ReleaseTenantModulesReport): readonly string[] => [
-  ...report.modules
-    .filter(({ outcome }) => outcome === 'failed' || outcome === 'not_published')
-    .map(({ moduleKey, tenantId }) => `${tenantId} ${moduleKey}`),
+  ...report.modules.flatMap(({ moduleKey, outcome, tenantId }) =>
+    outcome === 'failed' || outcome === 'not_published' ? [`${tenantId} ${moduleKey}`] : [],
+  ),
   ...report.reconciles.flatMap(({ failure: reconcileFailure, tenantId }) =>
     reconcileFailure === undefined ? [] : [`${tenantId} reconcile`],
   ),
@@ -160,7 +160,7 @@ if (import.meta.main) {
           ? Console.error(`${LOG_PREFIX} RELEASE MODULE INSTALLATION FAILED: ${failureReason(exit.cause)}`)
           : Effect.void,
       ),
-      Effect.provide(NodeServices.layer),
+      Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layerSecureRandom)),
     ),
     { disableErrorReporting: true },
   );

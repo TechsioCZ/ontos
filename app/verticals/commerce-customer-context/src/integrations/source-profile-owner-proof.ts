@@ -2,7 +2,7 @@ import type { OperationalScope } from '@app/core-runtime';
 import type { PartyRef } from '@app/party-registry/resources/party';
 import {
   SourcePersonAdmissionResponseSchema,
-  SourcePersonAdmissionRequestSchema,
+  SourcePersonOccurrenceRequestSchema,
 } from '@app/party-registry/apis/source-person-admission';
 import { executeSourcePersonAdmissionWithAuthorization } from '@app/party-registry/apis/source-person-admission/client';
 import {
@@ -18,13 +18,14 @@ import type {
   SourceCounterpartyAdmissionResponse,
 } from '@app/party-registry/apis/source-counterparty-admission';
 import type {
-  SourcePersonAdmissionRequest,
+  SourcePersonOccurrenceRequest,
   SourcePersonAdmissionResponse,
 } from '@app/party-registry/apis/source-person-admission';
 import { executeSourceAdmissionSetWithAuthorization } from '@app/party-registry/apis/source-admission-set/client';
 import { executeSourceCounterpartyAdmissionWithAuthorization } from '@app/party-registry/apis/source-counterparty-admission/client';
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
-import { Context, Crypto, Effect, Layer, Schema } from 'effect';
+import { Context, Effect, Layer, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import type {
   CustomerProfileCurrentPersonAdmission,
   CustomerProfileCurrentCounterpartyAdmission,
@@ -98,7 +99,7 @@ const counterpartyProofOf = (
 const retailProofOf = (
   scope: OperationalScope,
   partyRef: PartyRef,
-  request: SourcePersonAdmissionRequest,
+  request: SourcePersonOccurrenceRequest,
   result: SourcePersonAdmissionResponse,
 ): RetailProof =>
   result.outcome === 'SOURCE_PERSON_CURRENT' &&
@@ -144,7 +145,7 @@ export class CommerceSourceProfileOwnerProof extends Context.Service<
 export const commerceSourceProfileOwnerProofLive = Layer.effect(
   CommerceSourceProfileOwnerProof,
   Effect.gen(function* sourceProfileOwnerProof() {
-    const crypto = yield* Crypto.Crypto;
+    const crypto = yield* SecureRandom.SecureRandom;
     return {
       admissionSet: Effect.fn('CommerceSourceProfileOwnerProof.admissionSet')(
         function* admissionSet(scope, items, operationRequirementKey) {
@@ -258,7 +259,7 @@ export const commerceSourceProfileOwnerProofLive = Layer.effect(
       ),
       retail: Effect.fn('CommerceSourceProfileOwnerProof.retail')(
         function* retail(scope, partyRef, _source, partySourceReference, operationRequirementKey) {
-          const request = yield* Schema.decodeUnknownEffect(SourcePersonAdmissionRequestSchema)({
+          const request = yield* Schema.decodeUnknownEffect(SourcePersonOccurrenceRequestSchema)({
             partyRef,
             sourceReference: partySourceReference,
           }).pipe(Effect.mapError(ownerProofFailure));

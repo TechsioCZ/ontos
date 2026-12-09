@@ -1,5 +1,5 @@
 import { PropertyEquipment, RecordDiscussion } from '@app/facility-operations/ui/record-discussion';
-import { FederatedI18nBoundary, useModernI18n } from '@modern-js/plugin-i18n/runtime';
+import { FederatedI18nBoundary, useModernI18n } from '@modern-js/plugin-i18n/runtime/consumer';
 import { Button } from '@techsio/ui-kit/atoms/button';
 import { Badge } from '@techsio/ui-kit/atoms/badge';
 import { Table } from '@techsio/ui-kit/organisms/table';
@@ -1079,7 +1079,7 @@ const RecordsSource = ({ tab, view }: { readonly tab: RelatedTab; readonly view:
         leaseBlock={unitLeaseBlock(unit, (unit.archive ?? property?.archive) !== undefined, leasable)}
         occupancy={model.occupancy}
         section={tab}
-        t={t}
+        t={(name, values) => (values === undefined ? t(name) : t(name, values))}
         tasks={model.work?.items}
         unit={unit}
         unitAssets={model.assets.flatMap((item) =>
@@ -1333,7 +1333,9 @@ const RecordsPageContent = (input: RecordsInput) => {
           }}
           properties={visibleProperties.map(propertyItem)}
           property={property === undefined ? undefined : propertyItem(property)}
-          t={(name, values) => t(`property-workspace:${name}`, values)}
+          t={(name, values) =>
+            values === undefined ? t(`property-workspace:${name}`) : t(`property-workspace:${name}`, values)
+          }
           tabs={propertyTabs(unit !== undefined).map((tab) => ({
             content: <RecordsTabContent tab={tab} view={view} />,
             label: t(`${key}.tabs.${tab}`),

@@ -92,11 +92,11 @@ const publishedModule = Effect.fnUntraced(function* publishedModule(
 
 /**
  * The active composition with the actual Communications deployment and Privacy's actual published contract (both generated
- * by this package's `test:integration` script), published as the Core authority and served. Privacy is an approved release
+ * by this package's `test:integration` script). Privacy is an approved release
  * only (no Privacy process runs here), so a Privacy-delegated assertion names a real calling module and Communications'
  * conditional requirement to report to Privacy resolves against Privacy's genuine `record-owner-execution-outcome` contract.
  */
-export const publishComposition = Effect.fnUntraced(function* publishComposition() {
+export const compositionSnapshot = Effect.fnUntraced(function* compositionSnapshot() {
   const base = yield* makeApplicationCompositionSnapshotFixture([]);
   const { contributionAbi } = base.composition.shell;
   const privacy = yield* publishedModule(
@@ -126,11 +126,16 @@ export const publishComposition = Effect.fnUntraced(function* publishComposition
     ).values(),
   ];
   const input = { ...base.composition, modules, shell: { ...base.composition.shell, coreCapabilities } };
-  const snapshot = yield* validateActiveApplicationCompositionSnapshot({
+  return yield* validateActiveApplicationCompositionSnapshot({
     composition: { ...input, revision: yield* applicationCompositionContentRevision(input) },
     observedAt: base.observedAt,
     validUntil: base.validUntil,
   });
+});
+
+/** The same composition, published as the Core authority and served. */
+export const publishComposition = Effect.fnUntraced(function* publishComposition() {
+  const snapshot = yield* compositionSnapshot();
   const { admin } = yield* testDatabaseClients;
   const core = yield* AdministratorCore.pipe(
     Effect.provide(layerTestDatabaseFromClient(AdministratorCore, admin, coreRelations)),

@@ -15,7 +15,7 @@ import {
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
 import { Effect, Layer, Schema } from 'effect';
 import { beforeEach, expect, it } from 'effect-rstest';
-import { act } from 'react';
+import { act, useEffect } from 'react';
 import { createRoot } from 'react-dom/client';
 import { applyCommandActionSchemaErrorLive } from '../../api/apply-command-action-problems.ts';
 import { ApplyCommandResultSchema } from '../../shared/actions/apply-command.ts';
@@ -83,7 +83,10 @@ interface Rendered {
 const rendered: Rendered[] = [];
 const Harness = ({ onRender }: { readonly onRender: (render: Rendered) => void }) => {
   const editor = usePropertyEditor(registerRecords, employees, () => {});
-  onRender({ editor, type: useAtomSet(createRecordForm.setValues) });
+  const type = useAtomSet(createRecordForm.setValues);
+  useEffect(() => {
+    onRender({ editor, type });
+  }, [editor, onRender, type]);
   return editor.draft === undefined ? null : (
     <FormRoot defaultValues={emptyRecordValues} form={createRecordForm} translateMessage={(message) => message}>
       {null}

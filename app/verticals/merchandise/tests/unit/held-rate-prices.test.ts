@@ -157,7 +157,6 @@ it.effect('a held price stored without its gross is shown, labelled and charged 
     const state = yield* bookIt;
     // BOOK-IT and a variant of it as stage may hold them: no gross stored anywhere.
     const { grossPriceMinor: _gross, ...withoutGross } = productOf(state);
-    void _gross;
     const variant = { attributes: 'Licence: roční', id: 'yearly', name: 'Roční', priceMinor: 30_000, sku: 'BOOK-IT-Y' };
     const plain = toProductRecord(withoutGross, stockLevelsOf([], 'book-it'), TEST_RATES, HELD_TAX.held);
     expect(plain.grossPriceMinor).toBe(grossUnitPriceMinor(49_000, 10));

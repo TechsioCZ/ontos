@@ -5,7 +5,7 @@ import type { ActionHandlerContext, ActionServiceFactory, ActionServicePreflight
 import { defineAction, defineTenantModuleEntrypoint, requireModuleOperation } from '@app/core-runtime';
 import { StorefrontApplicationIdSchema } from '@app/storefront-registry-contracts';
 import { DateTime, Effect, Match, Schema } from 'effect';
-import type { Crypto } from 'effect';
+import type { SecureRandom } from 'effect/crypto';
 import {
   AssociateStorefrontPayloadSchema,
   MarketCommandRejected,
@@ -175,7 +175,7 @@ export const prepareAssociateStorefrontServices = prepareStorefrontAssociationSe
   AssociateStorefrontPayload,
   AssociateStorefrontServices,
   typeof ErrorSchema.Type,
-  Crypto.Crypto
+  SecureRandom.SecureRandom
 >;
 
 export const associateStorefrontAction = defineAction(

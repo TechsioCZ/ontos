@@ -4,7 +4,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { NodeServices } from '@effect/platform-node';
 import { presetUltramodernWorkspace } from '@modern-js/ultramodern-app-tools';
-import { Effect, FileSystem, Schema } from 'effect';
+import { Deferred, Effect, FileSystem, Schema } from 'effect';
 import { expect, it, rstest } from 'effect-rstest';
 import { ChildProcess } from 'effect/process';
 
@@ -125,31 +125,51 @@ it.layer(NodeServices.layer)('Party development discovery', (suite) => {
           from: modernConfigUrl,
         },
       );
-      expect(authored.dev.setupMiddlewares).toHaveLength(1);
+      const setups = authored.dev.setupMiddlewares ?? [];
+      expect(setups).toHaveLength(1);
       expect(native.dev?.setupMiddlewares).toEqual(authored.dev.setupMiddlewares);
       expect(native.server?.publicDir).toEqual(expect.arrayContaining(['./locales', './assets', './.dev-public']));
 
-      type Middleware = Parameters<Parameters<(typeof authored.dev.setupMiddlewares)[number]>[0]['unshift']>[0];
+      type Middleware = Parameters<Parameters<(typeof setups)[number]>[0]['unshift']>[0];
       const localeRedirect = rstest.fn((...[_request, _response, next]: Parameters<Middleware>) => {
         next();
       });
       const middlewares: Middleware[] = [localeRedirect];
-      for (const setup of authored.dev.setupMiddlewares) {
-        setup({
-          unshift: (middleware) => {
-            middlewares.unshift(middleware);
+      const socketMessages: string[] = [];
+      for (const setup of setups) {
+        setup(
+          {
+            push: (...installed) => {
+              middlewares.push(...installed);
+            },
+            unshift: (...installed) => {
+              middlewares.unshift(...installed);
+            },
           },
-        });
+          {
+            sockWrite: (type) => {
+              socketMessages.push(type);
+            },
+          },
+        );
       }
+      // The contract middleware sends nothing over the dev server's socket.
+      expect(socketMessages).toEqual([]);
       expect(middlewares.at(-1)).toBe(localeRedirect);
       for (const artifact of artifacts) {
         for (const suffix of ['', '?cache=refresh']) {
           const incoming = new IncomingMessage(new Socket());
           incoming.url = `${artifact.path}${suffix}`;
           const response = new ServerResponse(incoming);
-          const end = rstest.spyOn(response, 'end').mockReturnValue(response);
+          // The middleware reads the prepared artifact through Effect's file system and answers once it is read.
+          const answered = yield* Deferred.make<true>();
+          const end = rstest.spyOn(response, 'end').mockImplementation(() => {
+            Deferred.doneUnsafe(answered, Effect.succeed(true));
+            return response;
+          });
           const next = rstest.fn<() => void>();
           middlewares[0]?.(incoming, response, next);
+          yield* Deferred.await(answered).pipe(Effect.timeout('5 seconds'));
           expect(end).toHaveBeenCalledExactlyOnceWith(Buffer.from(artifact.body));
           expect(response.getHeaders()).toEqual({
             'cache-control': 'no-cache',

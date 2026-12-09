@@ -173,10 +173,10 @@ it.live('the runtime-role bootstrap grants the sweep function to ontos_runtime a
         .unsafe(`revoke all on function ${ACCESS_FENCE_SWEEP_ROUTINE} from public, ontos_runtime`)
         .pipe(Effect.orDie);
       const [before] = yield* executorsOf(admin);
-      expect(before?.executors).toBe('');
+      expect(before?.['executors']).toBe('');
       yield* bootstrap(admin);
       const [granted] = yield* executorsOf(admin);
-      expect(granted?.executors).toBe('ontos_runtime');
+      expect(granted?.['executors']).toBe('ontos_runtime');
       // Running the bootstrap again changes nothing.
       yield* bootstrap(admin);
       expect(yield* executorsOf(admin)).toEqual([granted]);

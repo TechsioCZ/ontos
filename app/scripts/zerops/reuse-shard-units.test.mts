@@ -342,7 +342,7 @@ it.effect('reuses only by identity, builds whenever any unit is unproven, and re
     ]) {
       expect(identityStep?.env?.[name], name).toBe(build.env?.[name]);
     }
-    expect(deliver.env?.SHARDS).toBe(build.env?.SHARDS);
+    expect(deliver.env?.['SHARDS']).toBe(build.env?.['SHARDS']);
     expect(yield* stepRun(deliver, IDENTITY_STEP)).toContain('sh scripts/zerops/build-app.sh --digests-only');
     // The front path never runs for rebuild_units, and only its proof lets this job deliver without the matrix.
     expect(front(deliver, 'Find the newest earlier unit builds of this branch')?.if).toBe(
@@ -365,7 +365,7 @@ it.live('runs the decision: the Zerops build builds the missing units only withi
     const fs = yield* FileSystem.FileSystem;
     const { deliver } = yield* workflow;
     const script = yield* stepRun(deliver, DECIDE_STEP);
-    const budget = String(front(deliver, DECIDE_STEP)?.env?.ZEROPS_BUILD_BUDGET_SECONDS);
+    const budget = String(front(deliver, DECIDE_STEP)?.env?.['ZEROPS_BUILD_BUDGET_SECONDS']);
     const root = yield* fs.makeTempDirectoryScoped({ prefix: 'decide-units-' });
     const decision = (env: Readonly<Record<string, string>>) =>
       Effect.gen(function* runDecision() {

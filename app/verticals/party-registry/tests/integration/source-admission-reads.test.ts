@@ -4,7 +4,7 @@ import { and, eq, sql } from 'drizzle-orm';
 import { ConfigProvider, DateTime, Effect, Schema, Result } from 'effect';
 import { assert, expect, it } from 'effect-rstest';
 import { makeTestDatabaseFromClient } from '../../../../packages/core-runtime/tests/support/database.ts';
-import { SourcePersonAdmissionRequestSchema } from '../../shared/apis/source-person-admission.ts';
+import { SourcePersonOccurrenceRequestSchema } from '../../shared/apis/source-person-admission.ts';
 import { PartyCandidateSchema } from '../../shared/domain/identity-contracts.ts';
 import { counterparties, counterpartyRolePeriods, partyContactPoints, partyRelations } from '../../src/db/schema.ts';
 import { PartyClientSourcePrivacy } from '../../src/services/party-client-source-evidence.service.ts';
@@ -97,7 +97,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
                 tenantId,
               });
               assert.isOk(created.outcome === 'CREATED');
-              const request = yield* Schema.decodeUnknownEffect(SourcePersonAdmissionRequestSchema)({
+              const request = yield* Schema.decodeUnknownEffect(SourcePersonOccurrenceRequestSchema)({
                 partyRef: created.partyRef,
                 sourceReference: { source, recordId: 'person-record', occurrenceId: 'person-revision' },
               });
@@ -114,6 +114,44 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
                 outcome: 'NOT_ADMISSIBLE',
               });
               yield* recordSourceCreateReceipt(transaction, scope, invocationId, created.decisionRef.resourceId);
+              expect((yield* readSourcePersonAdmission(transaction, scope, request)).outcome).toBe(
+                'SOURCE_PERSON_CURRENT',
+              );
+              expect(
+                yield* readSourcePersonAdmission(transaction, scope, {
+                  ...request,
+                  partyRef: { ...request.partyRef, tenantId: 'df610000-0000-4000-8000-000000000002' },
+                }),
+              ).toEqual({ outcome: 'NOT_ADMISSIBLE' });
+
+              const standing = { admittedRecord: { source, recordId: 'person-record' }, partyRef: created.partyRef };
+              expect((yield* readSourcePersonAdmission(transaction, scope, standing)).outcome).toBe(
+                'SOURCE_PERSON_CURRENT',
+              );
+              expect(
+                (yield* readSourcePersonAdmission(transaction, scope, {
+                  ...standing,
+                  partyRef: { ...standing.partyRef, resourceId: invocationId },
+                })).outcome,
+              ).toBe('NOT_ADMISSIBLE');
+              // Existence is not an authorization oracle: foreign sources fail enrollment alike, and an enrolled
+              // caller denied by Privacy gets NOT_ADMISSIBLE whether or not its record was ever committed.
+              for (const recordId of ['person-record', 'never-committed-record']) {
+                const probe = { ...standing, admittedRecord: { ...standing.admittedRecord, recordId } };
+                const foreign = yield* readSourcePersonAdmission(transaction, scope, probe).pipe(
+                  Effect.provideService(
+                    ConfigProvider.ConfigProvider,
+                    ConfigProvider.fromUnknown({ ONTOS_PARTY_CLIENT_SOURCE_BINDINGS: '[]' }),
+                  ),
+                  Effect.result,
+                );
+                expect(Result.isFailure(foreign)).toBe(true);
+                expect(
+                  yield* readSourcePersonAdmission(transaction, scope, probe).pipe(
+                    Effect.provideService(PartyClientSourcePrivacy, { checkImport: () => Effect.succeed('DENIED') }),
+                  ),
+                ).toEqual({ outcome: 'NOT_ADMISSIBLE' });
+              }
               const sourceMatchInvocation = 'df640000-0000-4000-8000-000000000002';
               const matched = yield* matchParty(transaction, {
                 actionInvocationId: sourceMatchInvocation,
@@ -144,28 +182,96 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
                 }),
               ).toEqual({ outcome: 'NOT_ADMISSIBLE' });
               expect(
-                Result.isFailure(
-                  yield* readSourcePersonAdmission(transaction, scope, request).pipe(
-                    Effect.provideService(PartyClientSourcePrivacy, { checkImport: () => Effect.succeed('DENIED') }),
-                    Effect.result,
-                  ),
+                yield* readSourcePersonAdmission(transaction, scope, request).pipe(
+                  Effect.provideService(PartyClientSourcePrivacy, { checkImport: () => Effect.succeed('DENIED') }),
                 ),
-              ).toBe(true);
-              yield* transaction.insert(partyContactPoints).values({
-                tenantId,
-                partyId: created.partyRef.resourceId,
-                contactPointType: 'EMAIL',
-                displayValue: 'Fixture@example.test',
-                normalizedValue: 'fixture@example.test',
-                normalizationVersion: 'email.v1',
-                privacyClassification: 'PERSONAL',
-                validFrom: DateTime.toDateUtc(DateTime.makeUnsafe(instant)),
-                provenanceSource: 'internal-fixture',
-                provenanceMethod: 'DECLARATION',
-                acceptedByActionInvocationId: invocationId,
-                acceptedByPrincipalId: principalId,
-                policyVersion: 'fixture',
+              ).toEqual({ outcome: 'NOT_ADMISSIBLE' });
+              const contactPointOf = (partyId: string, email: string, acceptedByActionInvocationId: string) =>
+                transaction
+                  .insert(partyContactPoints)
+                  .values({
+                    tenantId,
+                    partyId,
+                    contactPointType: 'EMAIL',
+                    displayValue: email,
+                    normalizedValue: email.toLowerCase(),
+                    normalizationVersion: 'email.v1',
+                    privacyClassification: 'PERSONAL',
+                    validFrom: DateTime.toDateUtc(DateTime.makeUnsafe(instant)),
+                    provenanceSource: 'internal-fixture',
+                    provenanceMethod: 'DECLARATION',
+                    acceptedByActionInvocationId,
+                    acceptedByPrincipalId: principalId,
+                    policyVersion: 'fixture',
+                  })
+                  .returning({ contactPointId: partyContactPoints.contactPointId });
+              const [ownContact] = yield* contactPointOf(
+                created.partyRef.resourceId,
+                'Fixture@example.test',
+                invocationId,
+              );
+              assert.isOk(ownContact !== undefined);
+              // The admitted record alone names the person: Party returns its committed Party for that person's own
+              // contact point, so a first-contact customer can update or end it before Privacy reconciles a subject.
+              const ownContactProof = {
+                admittedRecord: standing.admittedRecord,
+                contactPointId: ownContact.contactPointId,
+              };
+              expect(yield* readSourcePersonAdmission(transaction, scope, ownContactProof)).toMatchObject({
+                outcome: 'SOURCE_PERSON_CURRENT',
+                partyRef: created.partyRef,
+                sourceDecisionRef: created.decisionRef,
               });
+              // A contact point of another Party is never the admitted person's, whoever asks.
+              const otherInvocation = 'df640000-0000-4000-8000-000000000003';
+              const other = yield* createOrMatchParty(transaction, {
+                actionInvocationId: otherInvocation,
+                candidate: yield* Schema.decodeUnknownEffect(PartyCandidateSchema)({
+                  partyType: 'PERSON',
+                  firstName: 'Unrelated fixture first',
+                  lastName: 'Unrelated fixture last',
+                  officialIdentifiers: [],
+                  evidenceRefs: [],
+                  provenance: { source: 'internal-fixture', method: 'CLIENT_SOURCE_ASSERTION' },
+                  validFrom: instant,
+                  subjectEvidence: [
+                    {
+                      kind: 'CLIENT_SOURCE_ASSERTION',
+                      observedSubject: 'PERSON',
+                      statement: 'Internal fixture source declares another person',
+                      subjectKey: 'fixture-other-person',
+                      source,
+                      recordId: 'other-person-record',
+                      occurrenceId: 'other-person-revision',
+                      sourceObservedAt: instant,
+                    },
+                  ],
+                }),
+                principalId,
+                sourceScope: scope,
+                legalEntityId,
+                tenantId,
+              });
+              assert.isOk(other.outcome === 'CREATED');
+              const [otherContact] = yield* contactPointOf(
+                other.partyRef.resourceId,
+                'Other.Fixture@example.test',
+                otherInvocation,
+              );
+              assert.isOk(otherContact !== undefined);
+              expect(
+                yield* readSourcePersonAdmission(transaction, scope, {
+                  ...ownContactProof,
+                  contactPointId: otherContact.contactPointId,
+                }),
+              ).toEqual({ outcome: 'NOT_ADMISSIBLE' });
+              // An admitted record Party never committed proves no contact point at all.
+              expect(
+                yield* readSourcePersonAdmission(transaction, scope, {
+                  admittedRecord: { ...standing.admittedRecord, recordId: 'never-committed-record' },
+                  contactPointId: ownContact.contactPointId,
+                }),
+              ).toEqual({ outcome: 'NOT_ADMISSIBLE' });
               const exported = yield* readSourceProfileExport(transaction, scope, request);
               assert.isOk(exported.outcome === 'AVAILABLE');
               expect(exported.firstName).toBe('Internal fixture first');

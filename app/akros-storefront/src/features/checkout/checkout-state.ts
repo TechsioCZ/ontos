@@ -119,7 +119,7 @@ export const validateAddresses = (
   messages: CheckoutValidationMessages = cs.checkout.validation,
 ) => {
   const errors: CheckoutErrors = {};
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(draft.email.trim())) {
+  if (!/^[^\s@]+@[^\s@][^\s@.]*\.[^\s@]+$/u.test(draft.email.trim())) {
     errors.email = messages.email;
   }
   const validateAddress = (address: CheckoutAddress, prefix: string) => {

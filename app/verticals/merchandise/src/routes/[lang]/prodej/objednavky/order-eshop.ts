@@ -1,5 +1,4 @@
 // E-shop order presentation helpers: customer names for guest orders, workflow steps, history wording.
-import type { useModernI18n } from '@modern-js/plugin-i18n/runtime';
 import type { Order } from '../../../../../shared/apis/records.ts';
 import type {
   OrderHistoryEntry,
@@ -10,7 +9,8 @@ import { ShippingMethodSchema, shippingMethods } from '../../../../../shared/dom
 import { Schema } from 'effect';
 import type { CustomerDirectory } from './customers-directory.ts';
 
-type Translate = ReturnType<typeof useModernI18n>['t'];
+/** A translation of one key with its values, as the vertical's i18n runtime answers it. */
+type Translate = (...args: [key: string, values?: Readonly<Record<string, number | string>>]) => string;
 
 const eshopKey = (path: string) => `merchandise.pages.orders.eshop.${path}`;
 

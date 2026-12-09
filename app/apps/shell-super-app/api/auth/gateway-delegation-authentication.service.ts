@@ -32,7 +32,13 @@ const validateApiKey = Effect.fn('GatewayDelegation.validateApiKey')(function* v
   if (key === undefined || key.enabled !== true || (key.expiresAt !== null && key.expiresAt.getTime() <= now * 1000)) {
     return yield* forbidden();
   }
-  const identity = yield* resolver.resolveBetterAuthApiKey(providerKeyId).pipe(Effect.mapError(forbidden));
+  const identity = yield* resolver
+    .resolveBetterAuthApiKey(providerKeyId)
+    .pipe(
+      Effect.mapError((error) =>
+        Predicate.isTagged(error, 'PrincipalResolverUnavailableError') ? unavailable(error) : forbidden(error),
+      ),
+    );
   if (
     identity.principalId !== original.principalId ||
     identity.tenantId !== original.tenantId ||

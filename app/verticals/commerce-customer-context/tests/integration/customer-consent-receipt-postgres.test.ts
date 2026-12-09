@@ -1,8 +1,4 @@
-import {
-  ActionAuthorizationPreflightDatabaseLive,
-  findPostgresFailure,
-  loadDatabaseConnectionPair,
-} from '@app/core-runtime';
+import { findPostgresFailure, loadDatabaseConnectionPair } from '@app/core-runtime';
 import { DateTime, Effect, Layer, Option, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { makeTestPgClient } from '../../../../packages/core-runtime/tests/support/database.ts';
@@ -14,6 +10,7 @@ import {
   recordCustomerConsentReceipt,
 } from '../../api/portal-auth/consent/receipt-persistence.ts';
 import { ConsentConflictProblemSchema } from '../../shared/portal-auth/consent-api.ts';
+import { fixturePreflightDatabaseLive } from '../support/database-identities.ts';
 
 const tenantId = 'e1000000-0000-4000-8000-000000000001';
 const legalEntityId = 'e2000000-0000-4000-8000-000000000002';
@@ -136,7 +133,7 @@ it.live(
     yield* cleanup;
     yield* Effect.addFinalizer(() => cleanup.pipe(Effect.orDie));
     const productionRunner = CommerceEnrollmentOwnerTransactionRunnerLive.pipe(
-      Layer.provide(ActionAuthorizationPreflightDatabaseLive),
+      Layer.provide(fixturePreflightDatabaseLive),
       Layer.provide(Layer.succeed(CoreDatabase, database)),
     );
     const scope = {

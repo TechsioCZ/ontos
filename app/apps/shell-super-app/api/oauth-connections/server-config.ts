@@ -20,9 +20,9 @@ const parseOAuthServerConfig = Effect.fn('OAuthServerConfig.parse')(function* pa
     .pipe(Effect.orElseSucceed(() => 'http://localhost:3020'));
   const issuer = yield* Config.String('ONTOS_OAUTH_ISSUER')
     .parse(provider)
-    .pipe(Effect.orElseSucceed(() => `${betterAuthUrl.replace(/\/+$/u, '')}/shell-super-app-api/oauth`));
+    .pipe(Effect.orElseSucceed(() => `${betterAuthUrl.replace(/(?<!\/)\/+$/u, '')}/shell-super-app-api/oauth`));
   return {
-    issuer: issuer.replace(/\/+$/u, ''),
+    issuer: issuer.replace(/(?<!\/)\/+$/u, ''),
     resource: mcpResourceUrlOf(betterAuthUrl),
   } satisfies OAuthServerConfig;
 });

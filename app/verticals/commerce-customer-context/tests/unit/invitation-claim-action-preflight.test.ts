@@ -67,6 +67,7 @@ const eligible = {
 };
 
 const noReadDatabase: ActionAuthorizationPreflightDatabaseService = {
+  read: () => Effect.die('Unexpected scoped preflight read'),
   transaction: () => Effect.die('Unexpected database access'),
 };
 
@@ -76,6 +77,7 @@ const failedDatabase = new ActionPermissionCheckError({
 });
 
 const unavailableDatabase: ActionAuthorizationPreflightDatabaseService = {
+  read: () => Effect.die('Unexpected scoped preflight read'),
   transaction: <Value, Failure>(): Effect.Effect<Value, Failure | ActionPermissionCheckError> =>
     // @ts-expect-error -- This deliberately invalid database double injects a permission-check failure to verify fail-closed preflight mapping.
     Effect.fail(failedDatabase),

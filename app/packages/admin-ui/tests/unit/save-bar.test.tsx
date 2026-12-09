@@ -19,7 +19,7 @@ const markup = (status: SaveState, language?: string, error?: string) =>
 
 const textOf = (html: string) =>
   html
-    .replaceAll(/<[^>]+>/gu, ' ')
+    .replaceAll(/<[^<>]+>/gu, ' ')
     .replaceAll(/\s+/gu, ' ')
     .trim();
 

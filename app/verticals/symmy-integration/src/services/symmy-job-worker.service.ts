@@ -4,7 +4,8 @@ import type { OutboxWorkerHandlerContext } from '@app/core-runtime';
 import { OutboxWorkerDeferred, OutboxWorkerTenantScope } from '@app/core-runtime/outbox/worker';
 import type { OutboxWorkerTenantScopeView } from '@app/core-runtime/outbox/worker';
 import { SymmyEffectOutcomeSchema } from '@app/shared-contracts/symmy';
-import { Clock, Config, Context, Crypto, DateTime, Effect, Layer, Match, Option, Ref, Result, Schema } from 'effect';
+import { Clock, Config, Context, DateTime, Effect, Layer, Match, Option, Ref, Result, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import type { HttpClient, FetchHttpClient } from 'effect/http';
 
 import { SymmyPinnedEffectSchema } from '../../shared/domain/symmy-job-execution.ts';
@@ -46,6 +47,11 @@ export {
 const owner = 'integration.symmy';
 const topic = 'integration.symmy.job-admitted.v1';
 const submitWorkloadKey = 'integration.symmy-admit';
+/**
+ * How long a membership the claim keeps waiting for an earlier order of its lineage rests before it is claimed again:
+ * the 30 second lease an attempt of the earlier one holds its effect for.
+ */
+const membershipOrderWaitMs = 30_000;
 // One minute inside the worker's Core maxDeferralMs, which is checked at settlement time.
 const maximumPriceWaitMs = 86_400_000;
 const sameEffect = Schema.toEquivalence(SymmyPinnedEffectSchema);
@@ -63,7 +69,7 @@ type WorkerRequirements =
   | SymmyJobNotificationStore
   | HttpClient.HttpClient
   | FetchHttpClient.RequestInit
-  | Crypto.Crypto;
+  | SecureRandom.SecureRandom;
 export interface SymmyJobWorkerService {
   readonly execute: (
     payload: { readonly jobId: string },
@@ -528,6 +534,7 @@ const processEffect = Effect.fn('SymmyJobWorker.processEffect')(function* proces
   if (dependencies.some((entry) => entry.state !== 'settled')) {
     return yield* symmyJobWorkerUnavailable();
   }
+  const persistence = yield* SymmyJobExecutionPersistence;
   const dependencyRejected = dependencies.some(
     ({ outcome }) =>
       Option.isNone(outcome) ||
@@ -542,12 +549,14 @@ const processEffect = Effect.fn('SymmyJobWorker.processEffect')(function* proces
       return { wakeAtMs: due };
     }
   }
-  const crypto = yield* Crypto.Crypto;
-  const persistence = yield* SymmyJobExecutionPersistence;
-  const claimToken = yield* crypto.randomUUIDv4().pipe(Effect.mapError(symmyJobWorkerUnavailable));
+  const crypto = yield* SecureRandom.SecureRandom;
+  const claimToken = yield* crypto.uuidV4();
   const claim = yield* inScope(context, (scope) =>
     persistence.storeFor(scope.routineInvoker).claim(job.jobId, saved.effect.ref.effectId, claimToken),
   );
+  if (claim.mode === 'waiting') {
+    return 'waiting' as const;
+  }
   if (claim.mode === 'settled') {
     return yield* Effect.void;
   }
@@ -673,8 +682,10 @@ interface ExecutionWave {
   readonly done: boolean;
   readonly firstFailure: Option.Option<SymmyJobWorkerError>;
   readonly priceWakeAtMs: number | null;
+  /** A membership waits for an earlier order of its lineage. */
+  readonly waiting: boolean;
 }
-type WaveProgress = Pick<ExecutionWave, 'firstFailure' | 'priceWakeAtMs'>;
+type WaveProgress = Pick<ExecutionWave, 'firstFailure' | 'waiting' | 'priceWakeAtMs'>;
 const executeReadyEffect = Effect.fn('SymmyJobWorker.executeReadyEffect')(function* ready(
   context: OutboxWorkerHandlerContext,
   current: SymmyExecutionJob,
@@ -688,6 +699,9 @@ const executeReadyEffect = Effect.fn('SymmyJobWorker.executeReadyEffect')(functi
         firstFailure: Option.orElse(progress.firstFailure, () => Option.some(error)),
       }),
       onSuccess: (outcome): WaveProgress => {
+        if (outcome === 'waiting') {
+          return { ...progress, waiting: true };
+        }
         if (outcome !== undefined) {
           return { ...progress, priceWakeAtMs: Math.min(progress.priceWakeAtMs ?? Infinity, outcome.wakeAtMs) };
         }
@@ -718,16 +732,35 @@ const executeWave = Effect.fn('SymmyJobWorker.executeWave')(function* wave(
     (): WaveProgress => ({
       firstFailure: state.firstFailure,
       priceWakeAtMs: state.priceWakeAtMs,
+      waiting: state.waiting,
     }),
     (soFar, saved) => executeReadyEffect(context, state.current, soFar, saved),
   );
   const persistence = yield* SymmyJobExecutionPersistence;
-  const refreshed = yield* inScope(context, (scope) => persistence.storeFor(scope.routineInvoker).load(jobId));
+  const attempted = new Set([...state.attempted, ...ready.map(({ effect }) => effect.ref.effectId)]);
+  const loaded = yield* Effect.result(
+    inScope(context, (scope) => persistence.storeFor(scope.routineInvoker).load(jobId)),
+  );
+  if (Result.isFailure(loaded)) {
+    // A membership waiting for an earlier order keeps its deferral even when the refresh fails: the job ends this
+    // delivery on what it last read, which still holds the waiting effect, so the wake is never lost.
+    if (!progress.waiting && progress.priceWakeAtMs === null) {
+      return yield* loaded.failure;
+    }
+    return {
+      ...state,
+      ...progress,
+      attempted,
+      done: true,
+      firstFailure: Option.orElse(progress.firstFailure, () => Option.some(loaded.failure)),
+    };
+  }
+  const refreshed = loaded.success;
   if (Option.isNone(refreshed) || !validJob(refreshed.value, context)) {
     return yield* symmyJobWorkerInvalid();
   }
   return {
-    attempted: new Set([...state.attempted, ...ready.map(({ effect }) => effect.ref.effectId)]),
+    attempted,
     current: refreshed.value,
     done: false,
     ...progress,
@@ -754,18 +787,29 @@ const executeJob = Effect.fn('SymmyJobWorker.execute')(function* execute(
       done: false,
       firstFailure: Option.none<SymmyJobWorkerError>(),
       priceWakeAtMs: null,
+      waiting: false,
     }),
     (state) => executeWave(context, payload.jobId, state),
   );
   // A scheduled price must not turn a real sibling failure into budget-free retries.
-  if (Option.isSome(final.firstFailure)) {
+  if (!final.waiting && Option.isSome(final.firstFailure)) {
     return yield* final.firstFailure.value;
   }
-  if (final.priceWakeAtMs !== null && final.current.effects.some(({ state }) => state !== 'settled')) {
+  // A membership that waits for an earlier order of its lineage keeps the delivery alive, whatever else the job did:
+  // the delivery is deferred, as for a notification not yet due, and spends none of its retry budget, so a sibling
+  // that fails on the last attempt cannot leave the waiting membership without a wake. The claim bounds the wait and
+  // then refuses the membership for good, after which a failure counts again.
+  if (
+    (final.waiting || final.priceWakeAtMs !== null) &&
+    final.current.effects.some(({ state }) => state !== 'settled')
+  ) {
     const now = yield* Clock.currentTimeMillis;
-    return yield* new OutboxWorkerDeferred({
-      wakeAtMs: Math.min(Math.max(now + 1000, final.priceWakeAtMs), now + maximumPriceWaitMs),
-    });
+    const retryWake = final.waiting ? now + membershipOrderWaitMs : Infinity;
+    const priceWake = final.priceWakeAtMs === null ? Infinity : Math.max(now + 1000, final.priceWakeAtMs);
+    return yield* new OutboxWorkerDeferred({ wakeAtMs: Math.min(retryWake, priceWake, now + maximumPriceWaitMs) });
+  }
+  if (Option.isSome(final.firstFailure)) {
+    return yield* final.firstFailure.value;
   }
   if (final.current.effects.some(({ state }) => state !== 'settled')) {
     return yield* symmyJobWorkerUnavailable();
@@ -778,6 +822,30 @@ const WorkerDefectDiagnosticSchema = Schema.Struct({
   name: Schema.String.check(Schema.isPattern(/^[A-Za-z][A-Za-z0-9]{0,79}$/u)),
   stack: Schema.optionalKey(Schema.String),
 });
+
+export const collectSymmyWorkerDefectFrames = (stack: string): readonly string[] =>
+  stack
+    .split('\n')
+    .slice(1, 13)
+    .flatMap((line) => {
+      for (const run of line.matchAll(/[\w./%+~-]+/gu)) {
+        const slash = run[0].indexOf('/');
+        const dot = run[0].lastIndexOf('.');
+        if (slash === -1 || dot <= slash + 1 || !/^(?:[cm]?js|ts)$/u.test(run[0].slice(dot + 1))) {
+          continue;
+        }
+        const coordinates = /^:\d+:\d+/u.exec(line.slice(run.index + run[0].length));
+        if (coordinates !== null) {
+          const filePrefix =
+            slash === 0 && run[0].startsWith('///') && line.slice(run.index - 5, run.index) === 'file:';
+          return [
+            line.slice(run.index + slash - (filePrefix ? 5 : 0), run.index + run[0].length + coordinates[0].length),
+          ];
+        }
+      }
+      return [];
+    });
+
 const traceWorkerDefect = Effect.fn('SymmyJobWorker.traceDefect')(function* trace(
   parsed: typeof WorkerDefectDiagnosticSchema.Type,
 ) {
@@ -788,13 +856,7 @@ const traceWorkerDefect = Effect.fn('SymmyJobWorker.traceDefect')(function* trac
   if (!enabled) {
     return yield* Effect.void;
   }
-  const frames = (parsed.stack ?? '')
-    .split('\n')
-    .slice(1, 13)
-    .flatMap((line) => {
-      const match = /(?:file:\/\/)?\/[A-Za-z0-9_./%+~-]+\.(?:[cm]?js|ts):[0-9]+:[0-9]+/u.exec(line);
-      return match === null ? [] : [match[0]];
-    });
+  const frames = collectSymmyWorkerDefectFrames(parsed.stack ?? '');
   return yield* Effect.logWarning({ boundary: 'symmy-job-worker', faultClass: parsed.name, frames });
 });
 

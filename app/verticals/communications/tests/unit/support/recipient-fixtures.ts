@@ -1,4 +1,4 @@
-import { Effect, Layer, Redacted, Schema } from 'effect';
+import { Effect, Layer, Schema } from 'effect';
 
 import type { MessageIntentIdentity } from '../../../src/domain/catalog/decision.ts';
 import { AudienceSlotKeySchema, CommunicationResourceIdSchema } from '../../../src/domain/catalog/vocabulary.ts';
@@ -129,7 +129,8 @@ type OwnerReply = Effect.Effect<RecipientGateVerdictCase, RecipientAuthorityUnav
 /** What a fictional owner answers, given the query it was asked. */
 export type OwnerAnswer = (query: RecipientGateQuery) => OwnerReply;
 
-const SAFE_MASK = 'p***@example.test';
+/** The mask an owner shows for the address it holds: its first letter and a hidden rest. The address itself never leaves it. */
+const maskOf = (address: string) => `${address.charAt(0)}***@example.test`;
 
 /** What a faithful owner echoes of the original evidence: its revision or its snapshot reference. */
 const evidenceEcho = (evidence: RecipientGateQuery['contact']['evidence']) => {
@@ -139,18 +140,12 @@ const evidenceEcho = (evidence: RecipientGateQuery['contact']['evidence']) => {
   return evidence.kind === 'HISTORICAL_SNAPSHOT' ? { snapshotRef: evidence.snapshotRef } : {};
 };
 
-const protectedEndpoint = (
-  query: RecipientGateQuery,
-  address: string,
-  contactRef = query.contact.contactRef,
-  mask = SAFE_MASK,
-) => {
+const boundEndpoint = (query: RecipientGateQuery, mask: string, contactRef = query.contact.contactRef) => {
   const { evidence } = query.contact;
   const endpoint = {
     channel: 'email',
     contactRef,
     mask,
-    value: Redacted.make(address),
   };
   return RecipientGateVerdict.Usable({ endpoint: { ...endpoint, ...evidenceEcho(evidence) } });
 };
@@ -158,20 +153,23 @@ const protectedEndpoint = (
 export const usable =
   (address = ORIGINAL_ADDRESS): OwnerAnswer =>
   (query) =>
-    Effect.succeed(protectedEndpoint(query, address));
+    Effect.succeed(boundEndpoint(query, maskOf(address)));
 
 /** An owner whose mask is the given text, which a test makes unsafe on purpose. */
 export const usableWithMask =
-  (address: string, mask: string): OwnerAnswer =>
+  (mask: string): OwnerAnswer =>
   (query) =>
-    Effect.succeed(protectedEndpoint(query, address, query.contact.contactRef, mask));
+    Effect.succeed(boundEndpoint(query, mask));
 
 /** An owner that answers for another contact than the one it was asked about. */
 export const usableForOtherContact =
   (address: string, otherContactId: string): OwnerAnswer =>
   (query) =>
     Effect.succeed(
-      protectedEndpoint(query, address, { ...query.contact.contactRef, resourceId: decodeResourceId(otherContactId) }),
+      boundEndpoint(query, maskOf(address), {
+        ...query.contact.contactRef,
+        resourceId: decodeResourceId(otherContactId),
+      }),
     );
 
 /** An owner that answers for the original contact but echoes no revision and no snapshot reference at all. */
@@ -180,12 +178,7 @@ export const usableWithoutEvidenceEcho =
   (query) =>
     Effect.succeed(
       RecipientGateVerdict.Usable({
-        endpoint: {
-          channel: 'email',
-          contactRef: query.contact.contactRef,
-          mask: SAFE_MASK,
-          value: Redacted.make(address),
-        },
+        endpoint: { channel: 'email', contactRef: query.contact.contactRef, mask: maskOf(address) },
       }),
     );
 
@@ -206,13 +199,7 @@ export const usableForOtherEvidence =
     const other = otherEvidenceEcho(evidence);
     return Effect.succeed(
       RecipientGateVerdict.Usable({
-        endpoint: {
-          channel: 'email',
-          contactRef: query.contact.contactRef,
-          mask: SAFE_MASK,
-          value: Redacted.make(address),
-          ...other,
-        },
+        endpoint: { channel: 'email', contactRef: query.contact.contactRef, mask: maskOf(address), ...other },
       }),
     );
   };

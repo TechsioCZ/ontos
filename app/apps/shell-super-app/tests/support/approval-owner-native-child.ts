@@ -36,7 +36,7 @@ const unavailable = () =>
   new NativeOwnerChildUnavailable({ reason: 'The independent native approval owner is unavailable' });
 const safeDiagnostic = (text: string) =>
   text
-    .replaceAll(/(?<scheme>\w+:\/\/)[^\s/@]+:[^\s/@]+@/gu, '$<scheme>[REDACTED]@')
+    .replaceAll(/(?<!\w)(?<scheme>\w+:\/\/)(?=[^\s/@][^\s/@]*:[^\s/@])[^\s/@]+@/gu, '$<scheme>[REDACTED]@')
     .replaceAll(/eyJ[\w-]+\.[\w-]+\.[\w-]+/gu, '[REDACTED]')
     .slice(0, 16_384);
 const diagnosticLogger = Logger.make((options) =>

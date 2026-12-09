@@ -14,7 +14,7 @@ import type {
 } from '@app/core-runtime';
 import { ActionTransactionError, defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { Effect, Schema, Option } from 'effect';
-import type { Crypto } from 'effect';
+import type { SecureRandom } from 'effect/crypto';
 
 import {
   GovernVariantAxesPayloadSchema,
@@ -41,7 +41,7 @@ const domainEvents = { 'commerce.catalog.variant-axes-changed.v1': OutboxPayload
 type GovernVariantAxesServices = VariantAxisPersistence & {
   readonly assessOpenSelectionImpact: (
     productRef: GovernVariantAxesPayload['productRef'],
-  ) => Effect.Effect<void, CatalogOpenSelectionImpactUnavailable, Crypto.Crypto>;
+  ) => Effect.Effect<void, CatalogOpenSelectionImpactUnavailable, SecureRandom.SecureRandom>;
 };
 
 export const handleGovernVariantAxes = Effect.fn('GovernVariantAxesAction.handle')(function* handleGovernVariantAxes(

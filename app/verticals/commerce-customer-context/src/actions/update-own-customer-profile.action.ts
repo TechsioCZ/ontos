@@ -3,7 +3,7 @@
 // @ontos-action-slug update-own-customer-profile
 import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import type { ActionHandlerContext, ActionPostAttemptHook } from '@app/core-runtime';
-import { Crypto, Effect, Match, Schema } from 'effect';
+import { Effect, Match, Schema } from 'effect';
 import { Hex } from 'effect/encoding';
 
 import { ownPortalScope } from '../../api/portal-auth/own/own-portal-scope.ts';
@@ -30,6 +30,7 @@ import { CommercePortalAuthAudit } from '../portal-auth/audit/audit.ts';
 import type { CommercePortalAuthAuditRecorder } from '../portal-auth/audit/audit.ts';
 import { recordAppliedOutcome, recordOwnPortalRow, refusalOutcomeOf } from '../portal-auth/audit/own-portal-outcome.ts';
 import type { OwnPortalAuditSubject } from '../portal-auth/audit/own-portal-outcome.ts';
+import { CommerceAuthSha256 } from '../portal-auth/sha256.ts';
 
 const domainEvents = {} as const;
 /**
@@ -91,9 +92,9 @@ const changeOwnProfile = Effect.fn('UpdateOwnCustomerProfileAction.change')(func
   if (before.profile.version !== input.version) {
     return yield* Effect.fail(profileConflict());
   }
-  const crypto = yield* Crypto.Crypto;
-  const correlationDigest = yield* crypto
-    .digest('SHA-256', new TextEncoder().encode(scope.requestCorrelation))
+  const sha256 = yield* CommerceAuthSha256;
+  const correlationDigest = yield* sha256
+    .hash(scope.requestCorrelation)
     .pipe(Effect.map(Hex.encode), Effect.mapError(profileUnavailable));
   // The session was proven live by the owner overlay inside this Action's transaction; the change below runs right after
   // that commit, in the same request. A sign-out landing in between lets this one in-flight change complete, exactly

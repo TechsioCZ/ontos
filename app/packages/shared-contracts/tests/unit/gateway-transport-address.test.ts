@@ -1,4 +1,5 @@
-import { Cause, ConfigProvider, Crypto, Effect, Exit, Option, Redacted, Schema } from 'effect';
+import { Cause, ConfigProvider, Effect, Exit, Option, Redacted, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient } from 'effect/http';
 import { expect, it } from 'effect-rstest';
 
@@ -6,10 +7,7 @@ import { claimHostedModuleCredentials } from '../../../core-runtime/src/auth/hos
 import { acquireDelegatedGatewayContext, GatewayDelegationSourceError } from '../../src/gateway-context-server.ts';
 
 const compositionRevision = 'b'.repeat(64);
-const crypto = Crypto.make({
-  digest: () => Effect.succeed(new Uint8Array()),
-  randomBytes: (size) => new Uint8Array(size).fill(2),
-});
+const crypto = SecureRandom.make((size) => new Uint8Array(size).fill(2));
 
 /** The same address over plain HTTP: the transport this test proves is refused for any host but loopback. */
 const plainHttp = (address: string) => {

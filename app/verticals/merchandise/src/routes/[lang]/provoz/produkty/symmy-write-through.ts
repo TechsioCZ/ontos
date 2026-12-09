@@ -241,7 +241,7 @@ const canonical = (value: string): string | null => {
   if (!decimalPattern.test(trimmed)) {
     return null;
   }
-  return trimmed.includes('.') ? trimmed.replace(/0+$/u, '').replace(/\.$/u, '') : trimmed;
+  return trimmed.includes('.') ? trimmed.replace(/(?<!0)0+$/u, '').replace(/\.$/u, '') : trimmed;
 };
 
 const writePrice = Effect.fn('SymmyWriteThrough.writePrice')(function* price(
@@ -560,7 +560,7 @@ const prepareMovement = Effect.fn('SymmyWriteThrough.prepareMovement')(function*
   const label = delta > 0 ? 'Příjem na sklad' : 'Výdej ze skladu';
   const amount = String(Math.abs(delta));
   const effectId = yield* uuid;
-  const payload = {
+  return {
     customerConfigurationId: offer.customerConfigurationId,
     effectId: yield* Schema.decodeEffect(SourceCoverageEvidenceSchema.fields.effectId)(effectId).pipe(
       Effect.mapError(stepFailure(label)),
@@ -573,7 +573,6 @@ const prepareMovement = Effect.fn('SymmyWriteThrough.prepareMovement')(function*
     reason: { code: delta > 0 ? 'STAFF_RECEIPT' : 'STAFF_ISSUE', reference: why },
     stockItemRef: stockItem.stockItemRef,
   };
-  return payload;
 });
 
 const confirmMovement = Effect.fn('SymmyWriteThrough.confirmMovement')(function* confirmMovement(

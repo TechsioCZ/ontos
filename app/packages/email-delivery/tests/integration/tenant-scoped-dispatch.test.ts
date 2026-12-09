@@ -3,7 +3,8 @@
 import { NodeCrypto, NodeFileSystem, NodePath } from '@effect/platform-node';
 import { expect, it } from 'effect-rstest';
 import { PgClient } from '@effect/sql-pg';
-import { Config, ConfigProvider, Context, Crypto, Effect, FileSystem, Layer, Path, Redacted, Schema } from 'effect';
+import { Config, ConfigProvider, Context, Effect, FileSystem, Layer, Path, Redacted, Schema } from 'effect';
+import { Digest, SecureRandom } from 'effect/crypto';
 import { Reactivity } from 'effect/reactivity';
 import type { EmailTransportRuntime } from '../../src/transport-runtime.ts';
 import { EmailDeliveryService } from '../../src/server.ts';
@@ -94,13 +95,13 @@ const transport: EmailTransportRuntime = {
 
 const DeliveryTestLive = Layer.effectContext(
   Effect.gen(function* makeDeliveryFixture() {
-    const crypto = yield* Crypto.Crypto;
-    const database = `email_dispatch_${(yield* crypto.randomUUIDv4()).replaceAll('-', '')}`;
-    const tenantA = yield* crypto.randomUUIDv4();
-    const tenantB = yield* crypto.randomUUIDv4();
-    const entityA1 = yield* crypto.randomUUIDv4();
-    const entityA2 = yield* crypto.randomUUIDv4();
-    const entityB = yield* crypto.randomUUIDv4();
+    const crypto = yield* SecureRandom.SecureRandom;
+    const database = `email_dispatch_${(yield* crypto.uuidV4()).replaceAll('-', '')}`;
+    const tenantA = yield* crypto.uuidV4();
+    const tenantB = yield* crypto.uuidV4();
+    const entityA1 = yield* crypto.uuidV4();
+    const entityA2 = yield* crypto.uuidV4();
+    const entityB = yield* crypto.uuidV4();
     const scopeA1 = { legalEntityId: entityA1, tenantId: tenantA };
     const scopeA2 = { legalEntityId: entityA2, tenantId: tenantA };
     const scopeB = { legalEntityId: entityB, tenantId: tenantB };
@@ -180,7 +181,9 @@ const DeliveryTestLive = Layer.effectContext(
   }),
 ).pipe(
   Layer.provide(Reactivity.layer),
-  Layer.provideMerge(Layer.mergeAll(NodeCrypto.layer, NodeFileSystem.layer, NodePath.layer)),
+  Layer.provideMerge(
+    Layer.mergeAll(NodeCrypto.layerSecureRandom, Digest.layerWebCrypto, NodeFileSystem.layer, NodePath.layer),
+  ),
   Layer.provide(ConfigProvider.layer(ConfigProvider.fromEnv())),
 );
 
@@ -198,9 +201,9 @@ it.layer(DeliveryTestLive, { excludeTestServices: true })('per-tenant dispatch u
   test.effect('the cross-tenant listing returns ids and scopes only', () =>
     Effect.gen(function* verifyTenantDispatch() {
       const sql = yield* PgClient.PgClient;
-      const crypto = yield* Crypto.Crypto;
-      const workerTenantId = yield* crypto.randomUUIDv4();
-      const workerEntityId = yield* crypto.randomUUIDv4();
+      const crypto = yield* SecureRandom.SecureRandom;
+      const workerTenantId = yield* crypto.uuidV4();
+      const workerEntityId = yield* crypto.uuidV4();
       const rows = yield* sql<{
         readonly delivery_id: string;
         readonly legal_entity_id: string;
@@ -337,7 +340,7 @@ it.layer(DeliveryTestLive, { excludeTestServices: true })('per-tenant dispatch u
     Effect.gen(function* settledKeyInAnotherCompany() {
       const { admin, scopeA2, scopeB } = yield* DeliveryTestFixture;
       const sql = yield* PgClient.PgClient;
-      const crypto = yield* Crypto.Crypto;
+      const crypto = yield* SecureRandom.SecureRandom;
       const settled = yield* admin.unsafe<{ readonly legal_entity_id: string; readonly status: string }>(
         "select legal_entity_id::text, status from demo_email.deliveries where dedupe_key = 'rent-reminder:shared'",
       );
@@ -355,7 +358,7 @@ it.layer(DeliveryTestLive, { excludeTestServices: true })('per-tenant dispatch u
         readonly delivery_id: string;
         readonly legal_entity_id: string;
         readonly tenant_id: string;
-      }>`select * from demo_email.pending_deliveries(10, ${yield* crypto.randomUUIDv4()}::uuid, ${yield* crypto.randomUUIDv4()}::uuid)`;
+      }>`select * from demo_email.pending_deliveries(10, ${yield* crypto.uuidV4()}::uuid, ${yield* crypto.uuidV4()}::uuid)`;
       expect(due).toEqual([
         { delivery_id: 'rent-reminder:shared', legal_entity_id: scopeB.legalEntityId, tenant_id: scopeB.tenantId },
       ]);
@@ -382,8 +385,8 @@ it.layer(DeliveryTestLive, { excludeTestServices: true })('per-tenant dispatch u
   test.effect("company receipts show only the company's own ledger rows", () =>
     Effect.gen(function* verifyTenantDispatch() {
       const { admin, scopeB } = yield* DeliveryTestFixture;
-      const crypto = yield* Crypto.Crypto;
-      const principalId = yield* crypto.randomUUIDv4();
+      const crypto = yield* SecureRandom.SecureRandom;
+      const principalId = yield* crypto.uuidV4();
       const receipts = yield* listDeliveries({
         scope: { kind: 'company', principalId, ...scopeB },
         source: 'rent-reminder',

@@ -2,7 +2,8 @@ import { ReadHandlerUnavailable } from '@app/core-runtime';
 import type { CatalogPagePricesPage } from '@app/pricing-contracts/catalog-page-prices';
 import { executeCatalogPagePricesWithAuthorization } from '@app/pricing-contracts/catalog-page-prices/client';
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
-import { Crypto, DateTime, Effect } from 'effect';
+import { DateTime, Effect } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 
 import { admittedCustomerPrincipal } from './own-customer-principal.ts';
 import type { CustomerOwnPortalScope } from './own-customer-principal.ts';
@@ -29,8 +30,8 @@ export const readCustomerOwnCatalogPagePrices = Effect.fn('CustomerOwnCatalogPag
   page: CatalogPagePricesPage,
 ) {
   yield* admittedCustomerPrincipal(scope, unavailable);
-  const crypto = yield* Crypto.Crypto;
-  const requestCorrelation = yield* crypto.randomUUIDv4().pipe(Effect.mapError(unavailable));
+  const crypto = yield* SecureRandom.SecureRandom;
+  const requestCorrelation = yield* crypto.uuidV4();
   const issued = yield* acquireDelegatedGatewayContext(
     {
       audience: 'pricing',

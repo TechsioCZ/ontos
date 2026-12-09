@@ -17,6 +17,7 @@ export {
   ActionResultValidationError,
 } from '../actions/errors.ts';
 export { commitActionThenReject, TrustedPrincipalContextSchema } from '../actions/context.ts';
+export { actionChangeCommitReadServices, readActionChangeCommit } from '../actions/commit-lookup.ts';
 export { ActionRuntime } from '../actions/runtime.ts';
 export {
   ActionAuthorizationPreflightDatabase,

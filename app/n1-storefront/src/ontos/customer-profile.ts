@@ -19,10 +19,10 @@ export const CustomerProfileUpdateSchema = Schema.Struct({
   ...CustomerProfileSchema.fields,
   contactEmail: Schema.Trim.check(
     Schema.isMaxLength(320),
-    Schema.isPattern(/^(?:|[^\s@]+@[^\s@]+\.[^\s@]+)$/u),
+    Schema.isPattern(/^(?:[^\s@]+@[^\s@][^\s@.]*\.[^\s@]+)?$/u),
   ),
   displayName: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(300)),
-  phone: Schema.Trim.check(Schema.isPattern(/^(?:|\+?[()\d .-]{3,100})$/u)),
+  phone: Schema.Trim.check(Schema.isPattern(/^(?:\+?[()\d .-]{3,100})?$/u)),
 });
 export type CustomerProfileUpdate = typeof CustomerProfileUpdateSchema.Type;
 const CustomerProfileReadySchema = Schema.Struct({

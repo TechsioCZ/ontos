@@ -18,7 +18,7 @@ export { AssetCurrentRequestSchema, AssetCurrentResponseSchema } from '../media/
 
 /*
  * Current V1 of Media Assets (#1443, ADR-0031): the Core owner answer behind Catalog's
- * `CatalogDocumentOwnerAvailabilityPort`. One governed Read answers a whole set of exact owner-qualified refs and
+ * `CatalogDocumentOwnerAvailabilityPort` and Content's media Current read (#1456). One governed Read answers a whole set of exact owner-qualified refs and
  * returns exactly one entry for each, in order (`media/current-contract.ts` holds the states and the mapping).
  *
  * - Authorization is ONE tenant-wide capability, `core.media.asset-current.read` (routine, no record selector): the

@@ -42,9 +42,10 @@ const DEFAULT_FALLBACK_ADDRESS = 'oznameni@ontos.demo';
 
 /** Extract a mailbox from a display-name address, retaining the original fallback behavior. */
 export const addressOf = (value: string): string | null => {
-  const match =
-    /<(?<address>[^<>\s]+@[^<>\s]+)>\s*$/u.exec(value) ?? /^\s*(?<address>[^<>\s]+@[^<>\s]+)\s*$/u.exec(value);
-  return match?.groups?.['address'] ?? null;
+  const trimmed = value.trim();
+  const open = trimmed.lastIndexOf('<');
+  const candidate = trimmed.endsWith('>') && open !== -1 ? trimmed.slice(open + 1, -1) : trimmed;
+  return /^[^<>\s@]+@[^<>\s]+$/u.test(candidate) ? candidate : null;
 };
 
 /** Company override, then SMTP address with company display name, then the company's demo address. */

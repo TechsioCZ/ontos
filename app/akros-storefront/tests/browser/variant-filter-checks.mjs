@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
  */
 export const checkVariantFilterRecovery = async (page, product) => {
   const dimensions = product.detail.variants.map((variant) => {
-    const match = /(?<diameter>\d+(?:[.,]\d+)?)\s*[x×]\s*(?<length>\d+(?:[.,]\d+)?)/u.exec(
+    const match = /(?<!\d)(?<diameter>\d+(?:[.,]\d+)?)\s*[x×]\s*(?<length>\d+(?:[.,]\d+)?)/u.exec(
       variant.label,
     );
     assert.ok(match);

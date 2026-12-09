@@ -12,6 +12,7 @@ import type { ModulePageContext, ModulePageProps } from '@app/shared-contracts/p
 import { useTagsFor } from './opportunity-tags.ts';
 import type { TagId } from '@app/tagging/contracts/records';
 import { FederatedI18nBoundary, useModernI18n } from '@modern-js/plugin-i18n/runtime';
+import type { I18nInstance } from '@modern-js/plugin-i18n/runtime';
 import { useNavigate, useRouterState } from '@modern-js/plugin-tanstack/runtime';
 import type { RegisteredRouter } from '@tanstack/react-router';
 import { Button } from '@techsio/ui-kit/atoms/button';
@@ -343,7 +344,7 @@ const buildLookups = ({
 });
 
 /** `Přeskočeno: 2 (uzavřené: 1, beze změny: 1)`, or nothing when every requested id changed. */
-const skippedText = (tally: SkipTally, t: ReturnType<typeof useModernI18n>['t']): string | undefined => {
+const skippedText = (tally: SkipTally, t: ReturnType<typeof useModernI18n<I18nInstance>>['t']): string | undefined => {
   const reasons = [
     ['closed', tally.closed],
     ['invalidTransition', tally.invalidTransition],

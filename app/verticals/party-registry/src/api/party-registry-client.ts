@@ -53,6 +53,16 @@ export type { PartyDetailResponse } from '../../shared/api.ts';
 
 export { executeAresLookupWithAuthorization, executeAresLookup } from './ares-lookup-client.ts';
 export type { AresLookupClientOptions } from './ares-lookup-client.ts';
+export {
+  executeContactPointCounterpartyLinkWithAuthorization,
+  executeContactPointCounterpartyLink,
+} from './contact-point-counterparty-link-client.ts';
+export type { ContactPointCounterpartyLinkClientOptions } from './contact-point-counterparty-link-client.ts';
+export {
+  executeContactPointOriginalEmailWithAuthorization,
+  executeContactPointOriginalEmail,
+} from './contact-point-original-email-client.ts';
+export type { ContactPointOriginalEmailClientOptions } from './contact-point-original-email-client.ts';
 export { loadCounterpartiesClientWithAuthorization, loadCounterpartiesClient } from './counterparties-search-client.ts';
 export type { CounterpartiesSearchClientOptions } from './counterparties-search-client.ts';
 export {

@@ -605,7 +605,7 @@ export const deriveSymmyRouteBindings = (input: RouteBindingInput): SymmyRouteBi
   const { bindings, refusals } = deriveSymmyOriginalCarrierBindings(input);
   const reads: readonly SymmyRouteAdmissionRead[] = [
     ...enrolled.flatMap((operation) => (operation.caller === 'integration' ? [operation] : [])),
-    ...(inventory.admissionReads ?? []),
+    ...(inventory.admissionOperations ?? []),
     ...enrolled.flatMap((operation) => (operation.caller === 'executor' ? (operation.integrationReads ?? []) : [])),
   ];
   for (const operation of reads) {

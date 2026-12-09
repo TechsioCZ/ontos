@@ -93,7 +93,7 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '180 se
               ),
             ).toEqual(committedStatus);
             expect((yield* test.snapshot).statusWrites).toBe(1);
-            expect((yield* test.snapshot).committed.length).toBe(2);
+            expect((yield* test.snapshot).committed).toHaveLength(2);
             for (const read of test.readInputs) {
               expect(read.principal).toBe(principal);
               expect(read.transport).toBe(readTransport);

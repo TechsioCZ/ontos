@@ -330,11 +330,7 @@ export const SupersedeDrains = Context.Service<SupersedeDrainsId, SupersedeDrain
 export const SupersedeDrainsLive = Layer.sync(SupersedeDrains, makeSupersedeDrain);
 
 const ownAddresses = () =>
-  new Set(
-    Object.values(networkInterfaces())
-      .flatMap((entries) => entries ?? [])
-      .map(({ address }) => address),
-  );
+  new Set(Object.values(networkInterfaces()).flatMap((entries) => (entries ?? []).map(({ address }) => address)));
 
 /**
  * The other containers of the app service: the internal DNS answer for the service hostname (the resolver's own
@@ -362,7 +358,7 @@ export const platformDrainPeers = (hostname: string, port: number): Effect.Effec
             Effect.orElseSucceed((): readonly string[] => []),
           );
     const own = ownAddresses();
-    return [...new Set(addresses)].filter((address) => !own.has(address)).map((address) => ({ address, port }));
+    return [...new Set(addresses)].flatMap((address) => (own.has(address) ? [] : [{ address, port }]));
   }).pipe(Effect.timeoutOrElse({ duration: Duration.seconds(5), orElse: () => Effect.succeed([]) }));
 
 const hostLiteral = (address: string) => (address.includes(':') ? `[${address}]` : address);

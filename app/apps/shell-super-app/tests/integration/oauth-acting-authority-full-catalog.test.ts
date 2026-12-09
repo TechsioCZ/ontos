@@ -34,7 +34,8 @@ import {
 import { CoreDatabase, makeCoreDatabase } from '@app/core-runtime/db/client';
 import { loadSpiceDbConfig } from '@app/core-runtime/access/spicedb-config';
 import type { PgClient } from '@effect/sql-pg';
-import { Config, Crypto, DateTime, Effect, FileSystem, Layer, Match, Option, Path, Ref, Schema, Tracer } from 'effect';
+import { Config, DateTime, Effect, FileSystem, Layer, Match, Option, Path, Ref, Schema, Tracer } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
 import { withOptional } from '../../../../packages/core-runtime/src/access/decision/optional.ts';
@@ -287,18 +288,18 @@ interface AuthorityCase {
  * One cloned database with one tenant, one company, its bootstrapped owner and one person who holds a role with every
  * `run` capability of `moduleId` in that company, projected into SpiceDB by the one Core writer.
  */
-const withAuthorityCase = <A, E>(
+const withAuthorityCase = <A, E, R>(
   moduleId: string,
-  run: (authorityCase: AuthorityCase) => Effect.Effect<A, E>,
+  run: (authorityCase: AuthorityCase) => Effect.Effect<A, E, R>,
   companies = 1,
   /** The one mode the person's role grants: `propose` makes an approval-only subject of the module. */
   cellMode: 'propose' | 'run' = 'run',
 ) =>
   Effect.scoped(
     Effect.gen(function* authorityCase() {
-      const crypto = yield* Crypto.Crypto;
+      const crypto = yield* SecureRandom.SecureRandom;
       const server = yield* loadDatabaseConnectionPair();
-      const caseDatabase = `acting_authority_${(yield* crypto.randomUUIDv4()).replaceAll('-', '')}`;
+      const caseDatabase = `acting_authority_${(yield* crypto.uuidV4()).replaceAll('-', '')}`;
       const serverAdmin = yield* makeTestPgClient(server.admin.connectionString, { maxConnections: 1 });
       yield* serverAdmin.unsafe(`create database "${caseDatabase}" template "${TEMPLATE_DATABASE}"`);
       yield* Effect.addFinalizer(() =>
@@ -320,11 +321,11 @@ const withAuthorityCase = <A, E>(
         (client) => Effect.sync(() => client.close()),
       );
       const catalog = yield* publishedCatalog;
-      const tenantId = yield* crypto.randomUUIDv4();
-      const companyIds = yield* Effect.forEach(Array.from({ length: companies }), () => crypto.randomUUIDv4());
+      const tenantId = yield* crypto.uuidV4();
+      const companyIds = yield* Effect.forEach(Array.from({ length: companies }), () => crypto.uuidV4());
       const [companyId = ''] = companyIds;
-      const owner = yield* crypto.randomUUIDv4();
-      const person = yield* crypto.randomUUIDv4();
+      const owner = yield* crypto.uuidV4();
+      const person = yield* crypto.uuidV4();
       yield* admin.unsafe(
         `insert into core.tenants (tenant_id, slug, name, status, default_locale)
          values ('${tenantId}', 'acting-${tenantId.slice(0, 8)}', 'Acting authority tenant', 'active', 'cs')`,
@@ -379,8 +380,8 @@ const withAuthorityCase = <A, E>(
             ? [{ capabilityKey: declaration.key, mode: cellMode, selector: { _tag: 'all' } }]
             : [],
         );
-      const roleId = yield* crypto.randomUUIDv4();
-      const roleRevisionId = yield* crypto.randomUUIDv4();
+      const roleId = yield* crypto.uuidV4();
+      const roleRevisionId = yield* crypto.uuidV4();
       yield* admin.unsafe(
         `insert into core.access_roles (role_id, tenant_id, created_by, name)
          values ('${roleId}', '${tenantId}', '${owner}', 'Module ${moduleId}')`,
@@ -1095,10 +1096,10 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '600 se
               const listCarriers = carriers.filter(
                 ({ declaration }) => declaration?.kind === 'read' && declaration.selectors.length > 0,
               ).length;
-              expect(companyIds.length).toBe(3);
+              expect(companyIds).toHaveLength(3);
               // The owner reaches every module the tenant runs.
               expect(owned.value.live.read.size).toBeGreaterThan(20);
-              expect(owned.value.offered.length).toBe(owned.value.live.read.size);
+              expect(owned.value.offered).toHaveLength(owned.value.live.read.size);
               expect((yield* Ref.get(trace)).inspectionCalls).toBeLessThanOrEqual(3);
               const { reference } = yield* expectSameHints({ authorityCase, principalId: owner, snapshot });
               expect(owned.counters.checkBulk).toBeLessThanOrEqual(4);

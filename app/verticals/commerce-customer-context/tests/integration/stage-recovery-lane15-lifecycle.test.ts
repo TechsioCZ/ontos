@@ -3,7 +3,8 @@ import { fileURLToPath } from 'node:url';
 import { APP_ENV_PATH } from '@app/core-runtime/workspace-environment';
 import { NodeServices } from '@effect/platform-node';
 import { and, eq, sql } from 'drizzle-orm';
-import { Crypto, Config, Effect, Exit, Layer, Option, Redacted, Ref, Schema, Stream } from 'effect';
+import { Config, Effect, Exit, Layer, Option, Redacted, Ref, Schema, Stream } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 import { ChildProcess, ChildProcessSpawner } from 'effect/process';
 
@@ -13,7 +14,7 @@ import {
   CommercePortalAuthAccountCreationProviderLive,
   CommercePortalAuthAccountLookupService,
 } from '../../api/portal-auth/provider/account-create.ts';
-import { directVerificationReplayLayer } from '../../src/portal-auth/communications/verification-replay.ts';
+import { directReplayRuleLayer } from '../support/portal-auth-communication-store.double.ts';
 import { CommercePortalAuthInstance, makeCommercePortalAuth } from '../../api/portal-auth/provider/auth.ts';
 import { parseCommercePortalAuthConfig } from '../../api/portal-auth/provider/config.ts';
 import {
@@ -62,7 +63,7 @@ import {
 import { enrollmentApplicationCompositionRevision } from '../support/enrollment-application-composition.ts';
 import { commercePortalAuthPlatformCryptoLive } from '../../api/portal-auth/deployment.ts';
 
-const randomId = Crypto.Crypto.pipe(Effect.flatMap((crypto) => crypto.randomUUIDv4()));
+const randomId = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
 
 // Existing native integration entrypoint and fixture pool ownership. Nothing is added to product.
 // "Reassembly" below discards services but is NOT a production host/process restart claim.
@@ -137,7 +138,7 @@ const makeScenario = Effect.fn('Lane15.makeScenario')(function* makeScenario() {
     Layer.provide(
       Layer.mergeAll(
         lookupLive,
-        directVerificationReplayLayer,
+        directReplayRuleLayer,
         CommercePortalAuthAccountCreationProviderLive.pipe(
           Layer.provide(Layer.succeed(CommercePortalAuthInstance, auth)),
         ),

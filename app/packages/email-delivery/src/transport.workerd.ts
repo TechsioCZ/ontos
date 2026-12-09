@@ -21,7 +21,7 @@ export const emailTransport = Effect.gen(function* workerEmailTransport(): Effec
   const configured =
     provider !== 'none' &&
     Schema.is(CloudflareEmailBindingSchema)(env.EMAIL) &&
-    /^[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+$/u.test(environment.ONTOS_EMAIL_FROM ?? '');
+    /^[^\s<>@]+@[^\s<>@][^\s<>@.]*\.[^\s<>@]+$/u.test(environment.ONTOS_EMAIL_FROM ?? '');
   return {
     deliveryLayer: (from: string) => CloudflareEmailDeliveryLive(env.EMAIL, from),
     kind: 'cloudflare',

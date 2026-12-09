@@ -6,7 +6,8 @@ import {
   PersonInvitationIdentityProvider,
 } from '@app/core-runtime';
 import type { PersonInvitationIdentityInput, ScopedTransactionExecutor } from '@app/core-runtime';
-import { Crypto, Effect, Layer, Schema } from 'effect';
+import { Effect, Layer, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { Base64Url } from 'effect/encoding';
 
 import { user, verification } from './schema.ts';
@@ -39,7 +40,7 @@ const providerFailure = (cause: unknown) => {
 /** Only the owning Action factory receives this capability; no pool, HTTP or mail is involved. */
 export const personInvitationIdentityFromTransaction = (
   transaction: ScopedTransactionExecutor,
-  crypto: Crypto.Crypto,
+  random: SecureRandom.SecureRandom['Service'],
 ) => ({
   provision: Effect.fn('PersonInvitationIdentity.provision')(function* provision(input: PersonInvitationIdentityInput) {
     yield* Schema.decodeEffect(LoginEmailSchema)(input.email).pipe(
@@ -54,7 +55,7 @@ export const personInvitationIdentityFromTransaction = (
         ),
       ),
     );
-    const token = yield* crypto.randomBytes(32).pipe(Effect.map(Base64Url.encode), Effect.mapError(providerFailure));
+    const token = Base64Url.encode(yield* random.randomBytes(32));
     yield* transaction
       .insert(user)
       .values({
@@ -81,10 +82,10 @@ export const personInvitationIdentityFromTransaction = (
 export const BetterAuthPersonInvitationIdentityProviderLive = Layer.effect(
   PersonInvitationIdentityProvider,
   Effect.gen(function* invitationIdentityProvider() {
-    const crypto = yield* Crypto.Crypto;
+    const random = yield* SecureRandom.SecureRandom;
     return {
       fromTransaction: (transaction: ScopedTransactionExecutor) =>
-        personInvitationIdentityFromTransaction(transaction, crypto),
+        personInvitationIdentityFromTransaction(transaction, random),
     };
   }),
 );

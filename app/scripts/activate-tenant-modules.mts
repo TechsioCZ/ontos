@@ -143,7 +143,7 @@ const main = (mode: ActivationMode, tenantIdInput: string, modulesInput: string)
     }
     const runtime = yield* ActionRuntime;
     for (const moduleKey of moduleKeys) {
-      if (!(yield* decide('plan')).includes(moduleKey)) {
+      if (!new Set(yield* decide('plan')).has(moduleKey)) {
         continue;
       }
       yield* runtime.runAction({

@@ -1347,16 +1347,17 @@ export const runApplicationCompositionMigration = Effect.fn('ApplicationComposit
           sql`select to_regclass('core.application_composition_authority') is not null as initialized`,
           'objects',
         );
-        const current = schema?.initialized
-          ? (yield* database.executor
-              .select({
-                phase: applicationCompositionAuthority.phase,
-                revision: applicationCompositionAuthority.revision,
-                validUntil: applicationCompositionAuthority.validUntil,
-              })
-              .from(applicationCompositionAuthority)
-              .where(eq(applicationCompositionAuthority.authorityKey, 'active')))[0]
-          : undefined;
+        const current =
+          schema?.initialized === true
+            ? (yield* database.executor
+                .select({
+                  phase: applicationCompositionAuthority.phase,
+                  revision: applicationCompositionAuthority.revision,
+                  validUntil: applicationCompositionAuthority.validUntil,
+                })
+                .from(applicationCompositionAuthority)
+                .where(eq(applicationCompositionAuthority.authorityKey, 'active')))[0]
+            : undefined;
         state.authorityPhase = current?.phase ?? 'absent';
         if (current !== undefined && current.phase !== 'migrated') {
           // This opt-in additive Core expansion is safe for old writers. Install and journal it

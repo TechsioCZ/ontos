@@ -84,6 +84,12 @@ import { CounterpartyCommerceAccessDetailApi } from './shared/apis/counterparty-
 import { counterpartyCommerceAccessGrantResourceDescriptor } from './shared/resources/counterparty-commerce-access-grant.ts';
 import { CounterpartyCommerceAccessListApi } from './shared/apis/counterparty-commerce-access-list.ts';
 import { CounterpartyCustomerGroupMembershipsApi } from './shared/apis/counterparty-customer-group-memberships.ts';
+import { CounterpartyInvitationAssessmentApi } from '@app/counterparty-invitation-contracts/counterparty-invitation-assessment';
+import { counterpartyInvitationAssessmentRead } from './src/api/counterparty-invitation-assessment.read.ts';
+import { CounterpartyInvitationHistoryVisibilityApi } from '@app/counterparty-invitation-contracts/counterparty-invitation-history-visibility';
+import { counterpartyInvitationHistoryVisibilityRead } from './src/api/counterparty-invitation-history-visibility.read.ts';
+import { CounterpartyInvitationReleaseApi } from '@app/counterparty-invitation-contracts/counterparty-invitation-release';
+import { counterpartyInvitationReleaseRead } from './src/api/counterparty-invitation-release.read.ts';
 import { CounterpartyOrderHistoryApi } from './shared/apis/counterparty-order-history.ts';
 import { CounterpartyOrderHistoryDetailApi } from './shared/apis/counterparty-order-history-detail.ts';
 import { counterpartyPurchasingProfileResourceDescriptor } from './shared/resources/counterparty-purchasing-profile.ts';
@@ -93,6 +99,8 @@ import { createCounterpartyPurchasingProfileAction } from './src/actions/create-
 import { createCustomerGroupAction } from './src/actions/create-customer-group.action.ts';
 import { createPurchaseProposalRevisionAction } from './src/actions/create-purchase-proposal-revision.action.ts';
 import { CustomerArchiveApi } from './shared/apis/customer-archive.ts';
+import { CustomerChangeCommitApi } from './shared/apis/customer-change-commit.ts';
+import { customerChangeCommitRead } from './src/api/customer-change-commit.read.ts';
 import { CustomerGroupDefinitionSourceApi } from './shared/apis/customer-group-definition-source.ts';
 import { customerGroupDefinitionSourceRead } from './src/api/customer-group-definition-source.read.ts';
 import { CustomerGroupDetailApi } from './shared/apis/customer-group-detail.ts';
@@ -128,6 +136,8 @@ import { CustomerProfileSourcePartiesApi } from './shared/apis/customer-profile-
 import { customerProfileSourcePartiesRead } from './src/api/customer-profile-source-parties.read.ts';
 import { customerProfileSourceRead } from './src/api/customer-profile-source.read.ts';
 import { CustomerProfileTradingGateApi } from './shared/apis/customer-profile-trading-gate.ts';
+import { CustomerPurchasingContextApi } from './shared/apis/customer-purchasing-context.ts';
+import { customerPurchasingContextRead } from './src/api/customer-purchasing-context.read.ts';
 import { CustomerRecordVisibilityApi } from './shared/apis/customer-record-visibility.ts';
 import { CustomerSourceRouteApi } from './shared/apis/customer-source-route.ts';
 import { customerSourceRouteRead } from './src/api/customer-source-route.read.ts';
@@ -137,9 +147,12 @@ import { deliveryDestinationResolutionRead } from './src/api/delivery-destinatio
 import { EffectiveCustomerGroupMembershipsApi } from './shared/apis/effective-customer-group-memberships.ts';
 import { EffectiveCustomerGroupMembershipSetV1Api } from './shared/apis/effective-customer-group-membership-set-v1.ts';
 import { effectiveCustomerGroupMembershipSetV1Read } from './src/api/effective-customer-group-membership-set-v1.read.ts';
+import { endReconciliationAddressFactsAction } from './src/actions/end-reconciliation-address-facts.action.ts';
+import { endReconciliationPaymentTermAction } from './src/actions/end-reconciliation-payment-term.action.ts';
 import { ensureRetailCustomerProfileAction } from './src/actions/ensure-retail-customer-profile.action.ts';
 import { executePrivacyMeasureAction } from './src/actions/execute-privacy-measure.action.ts';
 import { grantCounterpartyCommerceAccessAction } from './src/actions/grant-counterparty-commerce-access.action.ts';
+import { grantRetailPortalPermissionAction } from './src/actions/grant-retail-portal-permission.action.ts';
 import { GuestAttributionStatusApi } from './shared/apis/guest-attribution-status.ts';
 import { GuestPaymentTermsResolutionApi } from './shared/apis/guest-payment-terms-resolution.ts';
 import { guestPaymentTermsResolutionRead } from './src/api/guest-payment-terms-resolution.read.ts';
@@ -172,12 +185,20 @@ import { PaymentTermPolicyCurrentApi } from './shared/apis/payment-term-policy-c
 import { paymentTermPolicyResourceDescriptor } from './shared/resources/payment-term-policy.ts';
 import { PaymentTermsResolutionApi } from './shared/apis/payment-terms-resolution.ts';
 import { paymentTermsResolutionRead } from './src/api/payment-terms-resolution.read.ts';
+import { PortalAccessSubjectsApi } from './shared/apis/portal-access-subjects.ts';
+import { portalAccessSubjectsRead } from './src/api/portal-access-subjects.read.ts';
 import { PortalAuthIssuanceSourceApi } from '@app/portal-auth-contracts/portal-auth-issuance-source';
 import { portalAuthIssuanceSourceRead } from './src/api/portal-auth-issuance-source.read.ts';
+import { PortalAuthProtectedReleaseApi } from '@app/portal-auth-contracts/portal-auth-protected-release';
+import { portalAuthProtectedReleaseRead } from './src/api/portal-auth-protected-release.read.ts';
+import { PortalCounterpartySubjectsApi } from './shared/apis/portal-counterparty-subjects.ts';
+import { portalCounterpartySubjectsRead } from './src/api/portal-counterparty-subjects.read.ts';
 import { preparePurchaseProposalBasisAction } from './src/actions/prepare-purchase-proposal-basis.action.ts';
 import { PricingPurchaseContextVerificationApi } from './shared/apis/pricing-purchase-context-verification.ts';
 import { pricingPurchaseContextVerificationRead } from './src/api/pricing-purchase-context-verification.read.ts';
 import { PrivacyMeasureExecutionApi } from './shared/apis/privacy-measure-execution.ts';
+import { PrivacyRetentionObligationsApi } from './shared/apis/privacy-retention-obligations.ts';
+import { privacyRetentionObligationsRead } from './src/api/privacy-retention-obligations.read.ts';
 import { profileReconciliationCaseResourceDescriptor } from './shared/resources/profile-reconciliation-case.ts';
 import { ProfileReconciliationReadApi } from './shared/apis/profile-reconciliation-read.ts';
 import { purchaseApprovalRequestResourceDescriptor } from './shared/resources/purchase-approval-request.ts';
@@ -191,10 +212,14 @@ import { purchaseLimitPolicyResourceDescriptor } from './shared/resources/purcha
 import { PurchaseProposalBasisApi } from './shared/apis/purchase-proposal-basis.ts';
 import { purchaseProposalBasisResourceDescriptor } from './shared/resources/purchase-proposal-basis.ts';
 import { purchaseProposalRevisionResourceDescriptor } from './shared/resources/purchase-proposal-revision.ts';
+import { PurchasingContextResolutionApi } from './shared/apis/purchasing-context-resolution.ts';
+import { purchasingContextResolutionRead } from './src/api/purchasing-context-resolution.read.ts';
 import { reactivateCustomerGroupAction } from './src/actions/reactivate-customer-group.action.ts';
 import { reactivateCustomerProfileAction } from './src/actions/reactivate-customer-profile.action.ts';
+import { recordAddressBookReconciliationDecisionAction } from './src/actions/record-address-book-reconciliation-decision.action.ts';
 import { recordPortalEnrollmentOutcomeAction } from './src/actions/record-portal-enrollment-outcome.action.ts';
 import { recoverRetailPortalProfileBindingAction } from './src/actions/recover-retail-portal-profile-binding.action.ts';
+import { relayCounterpartyInvitationCommunicationAction } from './src/actions/relay-counterparty-invitation-communication.action.ts';
 import { relayPortalAuthCommunicationRequestAction } from './src/actions/relay-portal-auth-communication-request.action.ts';
 import { removeCounterpartyPriceGroupAction } from './src/actions/remove-counterparty-price-group.action.ts';
 import { removeCustomerGroupAction } from './src/actions/remove-customer-group.action.ts';
@@ -212,17 +237,23 @@ import { reservePaymentTermRetirementAction } from './src/actions/reserve-paymen
 import { ReservePaymentTermRetirementActionApi } from './shared/apis/reserve-payment-term-retirement-action.ts';
 import { resolveProfileReconciliationAction } from './src/actions/resolve-profile-reconciliation.action.ts';
 import { RetailAccessDecisionApi } from './shared/apis/retail-access-decision.ts';
+import { RetailConsentBindingApi } from './shared/apis/retail-consent-binding.ts';
+import { retailConsentBindingRead } from './src/api/retail-consent-binding.read.ts';
 import { retailCustomerProfileResourceDescriptor } from './shared/resources/retail-customer-profile.ts';
 import { RetailOrderHistoryApi } from './shared/apis/retail-order-history.ts';
 import { RetailOrderHistoryDetailApi } from './shared/apis/retail-order-history-detail.ts';
+import { RetailPortalPermissionStatesApi } from './shared/apis/retail-portal-permission-states.ts';
+import { retailPortalPermissionStatesRead } from './src/api/retail-portal-permission-states.read.ts';
 import { RetailPortalProfileBindingReadApi } from './shared/apis/retail-portal-profile-binding-read.ts';
 import { retailPortalProfileBindingResourceDescriptor } from './shared/resources/retail-portal-profile-binding.ts';
 import { RetailPrincipalResolutionApi } from './shared/apis/retail-principal-resolution.ts';
 import { RetailPurchasingSubjectCurrentV1Api } from './shared/apis/retail-purchasing-subject-current-v1.ts';
+import { retireReconciliationRetailBindingsAction } from './src/actions/retire-reconciliation-retail-bindings.action.ts';
 import { revalidateOrderPurchaseApprovalAction } from './src/actions/revalidate-order-purchase-approval.action.ts';
 import { revalidatePurchaseApprovalAction } from './src/actions/revalidate-purchase-approval.action.ts';
 import { revokeCounterpartyAccessInvitationAction } from './src/actions/revoke-counterparty-access-invitation.action.ts';
 import { revokeCounterpartyCommerceAccessAction } from './src/actions/revoke-counterparty-commerce-access.action.ts';
+import { revokeRetailPortalPermissionAction } from './src/actions/revoke-retail-portal-permission.action.ts';
 import { revokeRetailPortalProfileBindingAction } from './src/actions/revoke-retail-portal-profile-binding.action.ts';
 import { SavedAddressDefaultsApi } from './shared/apis/saved-address-defaults.ts';
 import { SavedAddressDetailApi } from './shared/apis/saved-address-detail.ts';
@@ -232,7 +263,11 @@ import { SavedAddressSourceReceiptApi } from './shared/apis/saved-address-source
 import { savedAddressSourceReceiptRead } from './src/api/saved-address-source-receipt.read.ts';
 import { setDefaultBillingAddressAction } from './src/actions/set-default-billing-address.action.ts';
 import { setDefaultDeliveryDestinationAction } from './src/actions/set-default-delivery-destination.action.ts';
+import { SourceProfileSubjectApi } from './shared/apis/source-profile-subject.ts';
+import { sourceProfileSubjectRead } from './src/api/source-profile-subject.read.ts';
 import { startPortalEnrollmentAction } from './src/actions/start-portal-enrollment.action.ts';
+import { StorefrontPurchasingContextApi } from './shared/apis/storefront-purchasing-context.ts';
+import { storefrontPurchasingContextRead } from './src/api/storefront-purchasing-context.read.ts';
 import { submitPurchaseApprovalRequestAction } from './src/actions/submit-purchase-approval-request.action.ts';
 import { suspendCustomerProfileAction } from './src/actions/suspend-customer-profile.action.ts';
 import { terminatePortalEnrollmentAction } from './src/actions/terminate-portal-enrollment.action.ts';
@@ -245,6 +280,20 @@ import { VerifyEffectiveCustomerGroupMembershipSetV1Api } from './shared/apis/ve
 import { verifyEffectiveCustomerGroupMembershipSetV1Read } from './src/api/verify-effective-customer-group-membership-set-v1.read.ts';
 import { VerifyRetailPurchasingSubjectCurrentV1Api } from './shared/apis/verify-retail-purchasing-subject-current-v1.ts';
 // </generated-module-manifest-imports>
+import {
+  INVITATION_BIND_REQUIREMENT,
+  INVITATION_CONTACT_LINK_REQUIREMENTS,
+  INVITATION_CONTACT_READ_REQUIREMENTS,
+  INVITATION_CONTACT_TIE_REQUIREMENTS,
+  INVITATION_ORIGINAL_ADDRESS_REQUIREMENTS,
+  INVITATION_OUTCOME_REQUIREMENT,
+  INVITATION_OUTCOME_WORKER_KEY,
+  INVITATION_SOURCE_REQUIREMENT,
+  INVITATION_SOURCE_WORKER_KEY,
+  PORTAL_AUTH_SOURCE_REQUIREMENTS,
+  PORTAL_AUTH_SOURCE_WORKER_KEY,
+  portalAuthSourceWorkload,
+} from './src/portal-auth/communications/requirement-keys.ts';
 import { commerceCustomerContextRegisteredWorkloadCalls } from './src/registered-workload-calls.ts';
 
 const createCounterpartyProfileEntrypoint = 'commerce.customer-context.create-counterparty-purchasing-profile';
@@ -262,6 +311,7 @@ const completePartyIcoInventoryEvidence = 'commerce.customer-context.evidence.co
 const legacyIcoInventoryProviderEntrypoint = 'party.registry.api.legacy-ico-inventory';
 const organizationIcoMigrationWriteEntrypoint = 'commerce.customer-context.migrate-organization-customer-profile-ico';
 const customerProfileSourceEntrypoint = 'commerce.customer-context.api.customer-profile-source';
+const applyMembershipSourceEntrypoint = 'commerce.customer-context.apply-customer-group-membership-source';
 const customerProfileSourcePageEntrypoint = 'commerce.customer-context.api.customer-profile-source-page';
 const profileIcoMigrationReadEntrypoint = 'commerce.customer-context.api.customer-profile-ico-migration';
 const profileIcoMigrationWriteEntrypoint = 'commerce.customer-context.migrate-customer-profile-ico';
@@ -283,6 +333,8 @@ const partyContactPointProviderEntrypoint = 'party.registry.api.party-contact-po
  * and resolves a Retail profile's Party through the source person admission, so no source workload reaches it.
  */
 const relayedBuyerCallers = [{ kind: 'person', legalEntityScope: 'subject' }] as const;
+const marketCatalogModuleId = 'commerce.market-catalog';
+const storefrontContextMarketCondition = 'commerce.customer-context.condition.storefront-purchasing-context-market';
 const partyAddressCurrentEvidence = 'commerce.customer-context.evidence.address.party-origin-current';
 const partyAddressSourceIdentityEvidence = 'commerce.customer-context.evidence.address.source-identity-and-revision';
 
@@ -329,6 +381,10 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
     kind: 'business_module',
   },
   originatorActions: [
+    // The Portal Auth source worker's bind and submit act for the relay invocation that queued the request (#1618).
+    relayPortalAuthCommunicationRequestAction.descriptor.actionKey,
+    // The invitation source worker's submit acts for the relay invocation that queued the proof reference (#1405).
+    relayCounterpartyInvitationCommunicationAction.descriptor.actionKey,
     // Owner calls of a Retail enrollment act for the invocation that started its Attempt.
     startPortalEnrollmentAction.descriptor.actionKey,
     // The owner's outbox delivery of a privacy measure acts for the invocation that dispatched it.
@@ -377,9 +433,12 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
       createCustomerGroupAction,
       createPurchaseProposalRevisionAction,
       decidePurchaseApprovalRequestAction,
+      endReconciliationAddressFactsAction,
+      endReconciliationPaymentTermAction,
       ensureRetailCustomerProfileAction,
       executePrivacyMeasureAction,
       grantCounterpartyCommerceAccessAction,
+      grantRetailPortalPermissionAction,
       migrateCounterpartyPriceGroupAction,
       migrateCustomerPriceGroupAction,
       migrateCustomerProfileIcoAction,
@@ -388,8 +447,10 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
       preparePurchaseProposalBasisAction,
       reactivateCustomerGroupAction,
       reactivateCustomerProfileAction,
+      recordAddressBookReconciliationDecisionAction,
       recordPortalEnrollmentOutcomeAction,
       recoverRetailPortalProfileBindingAction,
+      relayCounterpartyInvitationCommunicationAction,
       relayPortalAuthCommunicationRequestAction,
       removeCounterpartyPriceGroupAction,
       removeCustomerGroupAction,
@@ -403,10 +464,12 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
       reserveMarketRetirementAction,
       reservePaymentTermRetirementAction,
       resolveProfileReconciliationAction,
+      retireReconciliationRetailBindingsAction,
       revalidateOrderPurchaseApprovalAction,
       revalidatePurchaseApprovalAction,
       revokeCounterpartyAccessInvitationAction,
       revokeCounterpartyCommerceAccessAction,
+      revokeRetailPortalPermissionAction,
       revokeRetailPortalProfileBindingAction,
       setDefaultBillingAddressAction,
       setDefaultDeliveryDestinationAction,
@@ -442,11 +505,15 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
       'counterparty-commerce-access-detail': CounterpartyCommerceAccessDetailApi,
       'counterparty-commerce-access-list': CounterpartyCommerceAccessListApi,
       'counterparty-customer-group-memberships': CounterpartyCustomerGroupMembershipsApi,
+      'counterparty-invitation-assessment': CounterpartyInvitationAssessmentApi,
+      'counterparty-invitation-history-visibility': CounterpartyInvitationHistoryVisibilityApi,
+      'counterparty-invitation-release': CounterpartyInvitationReleaseApi,
       'counterparty-order-history': CounterpartyOrderHistoryApi,
       'counterparty-order-history-detail': CounterpartyOrderHistoryDetailApi,
       'create-counterparty-purchasing-profile-action': CreateCounterpartyPurchasingProfileActionApi,
       'create-customer-group-action': CreateCustomerGroupActionApi,
       'customer-archive': CustomerArchiveApi,
+      'customer-change-commit': CustomerChangeCommitApi,
       'customer-group-definition-source': CustomerGroupDefinitionSourceApi,
       'customer-group-detail': CustomerGroupDetailApi,
       'customer-group-history': CustomerGroupHistoryApi,
@@ -465,6 +532,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
       'customer-profile-source-page': CustomerProfileSourcePageApi,
       'customer-profile-source-parties': CustomerProfileSourcePartiesApi,
       'customer-profile-trading-gate': CustomerProfileTradingGateApi,
+      'customer-purchasing-context': CustomerPurchasingContextApi,
       'customer-record-visibility': CustomerRecordVisibilityApi,
       'customer-source-route': CustomerSourceRouteApi,
       'delivery-destination-resolution': DeliveryDestinationResolutionApi,
@@ -489,22 +557,29 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
       'payment-term-affected-use-assessment': PaymentTermAffectedUseAssessmentApi,
       'payment-term-policy-current': PaymentTermPolicyCurrentApi,
       'payment-terms-resolution': PaymentTermsResolutionApi,
+      'portal-access-subjects': PortalAccessSubjectsApi,
       'portal-auth-issuance-source': PortalAuthIssuanceSourceApi,
+      'portal-auth-protected-release': PortalAuthProtectedReleaseApi,
+      'portal-counterparty-subjects': PortalCounterpartySubjectsApi,
       'pricing-purchase-context-verification': PricingPurchaseContextVerificationApi,
       'privacy-measure-execution': PrivacyMeasureExecutionApi,
+      'privacy-retention-obligations': PrivacyRetentionObligationsApi,
       'profile-reconciliation-read': ProfileReconciliationReadApi,
       'purchase-currency-policy-current': PurchaseCurrencyPolicyCurrentApi,
       'purchase-currency-resolution': PurchaseCurrencyResolutionApi,
       'purchase-limit-evaluation': PurchaseLimitEvaluationApi,
       'purchase-limit-policy-read': PurchaseLimitPolicyReadApi,
       'purchase-proposal-basis': PurchaseProposalBasisApi,
+      'purchasing-context-resolution': PurchasingContextResolutionApi,
       'remove-saved-address-action': RemoveSavedAddressActionApi,
       'repeat-order-preparation': RepeatOrderPreparationApi,
       'reserve-market-retirement-action': ReserveMarketRetirementActionApi,
       'reserve-payment-term-retirement-action': ReservePaymentTermRetirementActionApi,
       'retail-access-decision': RetailAccessDecisionApi,
+      'retail-consent-binding': RetailConsentBindingApi,
       'retail-order-history': RetailOrderHistoryApi,
       'retail-order-history-detail': RetailOrderHistoryDetailApi,
+      'retail-portal-permission-states': RetailPortalPermissionStatesApi,
       'retail-portal-profile-binding-read': RetailPortalProfileBindingReadApi,
       'retail-principal-resolution': RetailPrincipalResolutionApi,
       'retail-purchasing-subject-current-v1': RetailPurchasingSubjectCurrentV1Api,
@@ -512,6 +587,8 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
       'saved-address-detail': SavedAddressDetailApi,
       'saved-address-list': SavedAddressListApi,
       'saved-address-source-receipt': SavedAddressSourceReceiptApi,
+      'source-profile-subject': SourceProfileSubjectApi,
+      'storefront-purchasing-context': StorefrontPurchasingContextApi,
       'update-customer-group-action': UpdateCustomerGroupActionApi,
       'update-saved-address-action': UpdateSavedAddressActionApi,
       'verify-effective-customer-group-membership-set-v1': VerifyEffectiveCustomerGroupMembershipSetV1Api,
@@ -592,6 +669,21 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         registration: changeOrganizationCustomerProfileIcoAction,
       },
       {
+        apiKey: 'counterparty-invitation-assessment',
+        operationKey: 'counterpartyInvitationAssessment.execute',
+        registration: counterpartyInvitationAssessmentRead,
+      },
+      {
+        apiKey: 'counterparty-invitation-history-visibility',
+        operationKey: 'counterpartyInvitationHistoryVisibility.execute',
+        registration: counterpartyInvitationHistoryVisibilityRead,
+      },
+      {
+        apiKey: 'counterparty-invitation-release',
+        operationKey: 'counterpartyInvitationRelease.execute',
+        registration: counterpartyInvitationReleaseRead,
+      },
+      {
         apiKey: 'create-counterparty-purchasing-profile-action',
         operationKey: 'createCounterpartyPurchasingProfileAction.execute',
         registration: createCounterpartyPurchasingProfileAction,
@@ -600,6 +692,11 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         apiKey: 'create-customer-group-action',
         operationKey: 'createCustomerGroupAction.execute',
         registration: createCustomerGroupAction,
+      },
+      {
+        apiKey: 'customer-change-commit',
+        operationKey: 'customerChangeCommit.execute',
+        registration: customerChangeCommitRead,
       },
       {
         apiKey: 'customer-group-definition-source',
@@ -667,6 +764,11 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         registration: customerProfileSourceRead,
       },
       {
+        apiKey: 'customer-purchasing-context',
+        operationKey: 'customerPurchasingContext.execute',
+        registration: customerPurchasingContextRead,
+      },
+      {
         apiKey: 'customer-source-route',
         operationKey: 'customerSourceRoute.execute',
         registration: customerSourceRouteRead,
@@ -732,14 +834,39 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         registration: paymentTermsResolutionRead,
       },
       {
+        apiKey: 'portal-access-subjects',
+        operationKey: 'portalAccessSubjects.execute',
+        registration: portalAccessSubjectsRead,
+      },
+      {
         apiKey: 'portal-auth-issuance-source',
         operationKey: 'portalAuthIssuanceSource.execute',
         registration: portalAuthIssuanceSourceRead,
       },
       {
+        apiKey: 'portal-auth-protected-release',
+        operationKey: 'portalAuthProtectedRelease.execute',
+        registration: portalAuthProtectedReleaseRead,
+      },
+      {
+        apiKey: 'portal-counterparty-subjects',
+        operationKey: 'portalCounterpartySubjects.execute',
+        registration: portalCounterpartySubjectsRead,
+      },
+      {
         apiKey: 'pricing-purchase-context-verification',
         operationKey: 'pricingPurchaseContextVerification.execute',
         registration: pricingPurchaseContextVerificationRead,
+      },
+      {
+        apiKey: 'privacy-retention-obligations',
+        operationKey: 'privacyRetentionObligations.execute',
+        registration: privacyRetentionObligationsRead,
+      },
+      {
+        apiKey: 'purchasing-context-resolution',
+        operationKey: 'purchasingContextResolution.execute',
+        registration: purchasingContextResolutionRead,
       },
       {
         apiKey: 'remove-saved-address-action',
@@ -757,9 +884,29 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         registration: reservePaymentTermRetirementAction,
       },
       {
+        apiKey: 'retail-consent-binding',
+        operationKey: 'retailConsentBinding.execute',
+        registration: retailConsentBindingRead,
+      },
+      {
+        apiKey: 'retail-portal-permission-states',
+        operationKey: 'retailPortalPermissionStates.execute',
+        registration: retailPortalPermissionStatesRead,
+      },
+      {
         apiKey: 'saved-address-source-receipt',
         operationKey: 'savedAddressSourceReceipt.execute',
         registration: savedAddressSourceReceiptRead,
+      },
+      {
+        apiKey: 'source-profile-subject',
+        operationKey: 'sourceProfileSubject.execute',
+        registration: sourceProfileSubjectRead,
+      },
+      {
+        apiKey: 'storefront-purchasing-context',
+        operationKey: 'storefrontPurchasingContext.execute',
+        registration: storefrontPurchasingContextRead,
       },
       {
         apiKey: 'update-customer-group-action',
@@ -845,6 +992,31 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
     coreCapabilities: [ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY],
     intrinsic: [],
     operations: [
+      ...Object.values(PORTAL_AUTH_SOURCE_REQUIREMENTS).map((requirement) => ({
+        ...requirement,
+        entrypointKey: PORTAL_AUTH_SOURCE_WORKER_KEY,
+      })),
+      { ...INVITATION_SOURCE_REQUIREMENT, entrypointKey: INVITATION_SOURCE_WORKER_KEY },
+      { ...INVITATION_BIND_REQUIREMENT, entrypointKey: INVITATION_SOURCE_WORKER_KEY },
+      { ...INVITATION_OUTCOME_REQUIREMENT, entrypointKey: INVITATION_OUTCOME_WORKER_KEY },
+      ...Object.entries(INVITATION_ORIGINAL_ADDRESS_REQUIREMENTS).map(([entrypointKey, requirement]) => ({
+        ...requirement,
+        entrypointKey,
+      })),
+      ...Object.entries(INVITATION_CONTACT_TIE_REQUIREMENTS).map(([entrypointKey, requirement]) => ({
+        ...requirement,
+        entrypointKey,
+      })),
+      ...Object.entries(INVITATION_CONTACT_READ_REQUIREMENTS).map(([entrypointKey, requirement]) => ({
+        ...requirement,
+        callers: relayedBuyerCallers,
+        entrypointKey,
+      })),
+      ...Object.entries(INVITATION_CONTACT_LINK_REQUIREMENTS).map(([entrypointKey, requirement]) => ({
+        ...requirement,
+        callers: relayedBuyerCallers,
+        entrypointKey,
+      })),
       {
         callers: [
           {
@@ -976,7 +1148,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
       },
       {
         condition: currentSourceProcessingCondition,
-        entrypointKey: 'commerce.customer-context.apply-customer-group-membership-source',
+        entrypointKey: applyMembershipSourceEntrypoint,
         evidence: [currentProcessingEligibilityEvidence, currentAntiResurrectionEvidence],
         key: 'commerce.customer-context.requirement.org-membership-write-privacy',
         provider: {
@@ -1114,7 +1286,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         provider: {
           entrypointKey: sourcePrivacyProviderEntrypoint,
           moduleId: privacyModuleId,
-          schemaVersion: '1',
+          schemaVersion: '2',
         },
       },
       {
@@ -1125,7 +1297,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         provider: {
           entrypointKey: sourcePrivacyProviderEntrypoint,
           moduleId: privacyModuleId,
-          schemaVersion: '1',
+          schemaVersion: '2',
         },
       },
       {
@@ -1136,7 +1308,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         provider: {
           entrypointKey: sourcePrivacyProviderEntrypoint,
           moduleId: privacyModuleId,
-          schemaVersion: '1',
+          schemaVersion: '2',
         },
       },
       {
@@ -1147,7 +1319,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         provider: {
           entrypointKey: sourcePrivacyProviderEntrypoint,
           moduleId: privacyModuleId,
-          schemaVersion: '1',
+          schemaVersion: '2',
         },
       },
       {
@@ -1180,7 +1352,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         provider: {
           entrypointKey: sourcePrivacyProviderEntrypoint,
           moduleId: privacyModuleId,
-          schemaVersion: '1',
+          schemaVersion: '2',
         },
       },
       {
@@ -1191,7 +1363,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         provider: {
           entrypointKey: sourcePrivacyProviderEntrypoint,
           moduleId: privacyModuleId,
-          schemaVersion: '1',
+          schemaVersion: '2',
         },
       },
       {
@@ -1202,7 +1374,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         provider: {
           entrypointKey: sourcePrivacyProviderEntrypoint,
           moduleId: privacyModuleId,
-          schemaVersion: '1',
+          schemaVersion: '2',
         },
       },
       {
@@ -1213,6 +1385,28 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         provider: {
           entrypointKey: sourcePrivacyProviderEntrypoint,
           moduleId: privacyModuleId,
+          schemaVersion: '2',
+        },
+      },
+      {
+        condition: currentSourceProfileCondition,
+        entrypointKey: applyMembershipSourceEntrypoint,
+        evidence: [exactSourceProfileAuthorityEvidence],
+        key: 'commerce.customer-context.requirement.membership-customer-source-party',
+        provider: {
+          entrypointKey: sourcePersonAdmissionProviderEntrypoint,
+          moduleId: partyRegistryModuleId,
+          schemaVersion: '1',
+        },
+      },
+      {
+        condition: currentSourceProfileCondition,
+        entrypointKey: applyMembershipSourceEntrypoint,
+        evidence: [exactSourceProfileAuthorityEvidence],
+        key: 'commerce.customer-context.requirement.membership-customer-source-counterparty',
+        provider: {
+          entrypointKey: sourceCounterpartyAdmissionProviderEntrypoint,
+          moduleId: partyRegistryModuleId,
           schemaVersion: '1',
         },
       },
@@ -1246,7 +1440,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         provider: {
           entrypointKey: sourcePrivacyProviderEntrypoint,
           moduleId: privacyModuleId,
-          schemaVersion: '1',
+          schemaVersion: '2',
         },
       },
       {
@@ -1346,7 +1540,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         provider: {
           entrypointKey: sourcePrivacyProviderEntrypoint,
           moduleId: privacyModuleId,
-          schemaVersion: '1',
+          schemaVersion: '2',
         },
       },
       {
@@ -1357,7 +1551,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         provider: {
           entrypointKey: sourcePrivacyProviderEntrypoint,
           moduleId: privacyModuleId,
-          schemaVersion: '1',
+          schemaVersion: '2',
         },
       },
       {
@@ -1368,7 +1562,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         provider: {
           entrypointKey: sourcePrivacyProviderEntrypoint,
           moduleId: privacyModuleId,
-          schemaVersion: '1',
+          schemaVersion: '2',
         },
       },
       {
@@ -1379,18 +1573,18 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         provider: {
           entrypointKey: sourcePrivacyProviderEntrypoint,
           moduleId: privacyModuleId,
-          schemaVersion: '1',
+          schemaVersion: '2',
         },
       },
       {
         condition: currentSourceProcessingCondition,
-        entrypointKey: 'commerce.customer-context.apply-customer-group-membership-source',
+        entrypointKey: applyMembershipSourceEntrypoint,
         evidence: [currentProcessingEligibilityEvidence, currentAntiResurrectionEvidence],
         key: 'commerce.customer-context.requirement.membership-source-write-privacy',
         provider: {
           entrypointKey: sourcePrivacyProviderEntrypoint,
           moduleId: privacyModuleId,
-          schemaVersion: '1',
+          schemaVersion: '2',
         },
       },
       {
@@ -1401,7 +1595,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         provider: {
           entrypointKey: sourcePrivacyProviderEntrypoint,
           moduleId: privacyModuleId,
-          schemaVersion: '1',
+          schemaVersion: '2',
         },
       },
       {
@@ -1412,7 +1606,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         provider: {
           entrypointKey: sourcePrivacyProviderEntrypoint,
           moduleId: privacyModuleId,
-          schemaVersion: '1',
+          schemaVersion: '2',
         },
       },
       {
@@ -1423,7 +1617,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         provider: {
           entrypointKey: sourcePrivacyProviderEntrypoint,
           moduleId: privacyModuleId,
-          schemaVersion: '1',
+          schemaVersion: '2',
         },
       },
       {
@@ -1434,7 +1628,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         provider: {
           entrypointKey: sourcePrivacyProviderEntrypoint,
           moduleId: privacyModuleId,
-          schemaVersion: '1',
+          schemaVersion: '2',
         },
       },
       {
@@ -1445,7 +1639,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         provider: {
           entrypointKey: sourcePrivacyProviderEntrypoint,
           moduleId: privacyModuleId,
-          schemaVersion: '1',
+          schemaVersion: '2',
         },
       },
       {
@@ -1558,7 +1752,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         key: 'commerce.customer-context.requirement.bootstrap-eligible',
         provider: {
           entrypointKey: 'commerce.market-catalog.api.eligible-market-tuples',
-          moduleId: 'commerce.market-catalog',
+          moduleId: marketCatalogModuleId,
           schemaVersion: '1',
         },
       },
@@ -1575,7 +1769,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         key: 'commerce.customer-context.requirement.bootstrap-resolve',
         provider: {
           entrypointKey: 'commerce.market-catalog.api.resolve-commerce-market',
-          moduleId: 'commerce.market-catalog',
+          moduleId: marketCatalogModuleId,
           schemaVersion: '1',
         },
       },
@@ -1698,6 +1892,50 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         },
       },
       {
+        // The storefront workload is relayed as itself with its company, as the Market bootstrap relays it.
+        callers: [{ kind: 'person', legalEntityScope: 'subject' }],
+        condition: storefrontContextMarketCondition,
+        entrypointKey: storefrontPurchasingContextRead.descriptor.entrypoint.entrypointKey,
+        evidence: [
+          'commerce.customer-context.evidence.market.eligible-tuples-current',
+          'commerce.customer-context.evidence.market.trusted-storefront',
+        ],
+        key: 'commerce.customer-context.requirement.storefront-context-eligible',
+        provider: {
+          entrypointKey: 'commerce.market-catalog.api.eligible-market-tuples',
+          moduleId: marketCatalogModuleId,
+          schemaVersion: '1',
+        },
+      },
+      {
+        callers: [{ kind: 'person', legalEntityScope: 'subject' }],
+        condition: storefrontContextMarketCondition,
+        entrypointKey: storefrontPurchasingContextRead.descriptor.entrypoint.entrypointKey,
+        evidence: [
+          'commerce.customer-context.evidence.market.selection-current',
+          'commerce.customer-context.evidence.market.bootstrap-policy-current',
+        ],
+        key: 'commerce.customer-context.requirement.storefront-context-resolve',
+        provider: {
+          entrypointKey: 'commerce.market-catalog.api.resolve-commerce-market',
+          moduleId: marketCatalogModuleId,
+          schemaVersion: '1',
+        },
+      },
+      {
+        // The requester is relayed as itself with a tenant-only credential: the Read forbids a company.
+        callers: [{ kind: 'person', legalEntityScope: 'tenant' }],
+        condition: 'commerce.customer-context.condition.storefront-purchasing-context-currency-support',
+        entrypointKey: storefrontPurchasingContextRead.descriptor.entrypoint.entrypointKey,
+        evidence: ['commerce.customer-context.evidence.currency.support-current'],
+        key: 'commerce.customer-context.requirement.storefront-context-currency-support',
+        provider: {
+          entrypointKey: 'commerce.pricing.api.current-supported-currencies',
+          moduleId: 'commerce.pricing',
+          schemaVersion: '1',
+        },
+      },
+      {
         condition: 'commerce.customer-context.condition.persisted-original-privacy-owner-outcome',
         entrypointKey: executePrivacyMeasureWorker.descriptor.entrypoint.entrypointKey,
         evidence: [
@@ -1714,4 +1952,5 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
     ],
     schemaVersion: '1',
   },
+  systemWorkloads: [portalAuthSourceWorkload],
 });

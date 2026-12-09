@@ -2,8 +2,28 @@ import { ApplyCustomerGroupMembershipSourcePayloadSchema } from '@app/commerce-c
 import { CreateCustomerGroupPayloadSchema } from '@app/commerce-customer-context/api/create-customer-group-action';
 import { UpdateCustomerGroupPayloadSchema } from '@app/commerce-customer-context/api/update-customer-group-action';
 import { Schema } from 'effect';
+import {
+  CustomerProfileSourceRequestSchema,
+  CustomerProfileSourceResponseSchema,
+} from '@app/commerce-customer-context/api/customer-profile-source';
+import { OrganizationMembershipProfileSchema } from '@app/commerce-customer-context/domain/organization-membership-source';
+import { currentCustomerSourceMatches, SymmySourceRecordRefSchema } from '@app/shared-contracts/symmy';
 
 import { SymmyCustomerRowSchema } from './symmy-customer-batch.ts';
+
+/**
+ * The admission contract of an ERP membership route: the customers of one group, each named by the ERP's own customer
+ * id and ordered by the Symmy membership ledger. A route enrolls it alone, never beside another contract.
+ */
+export const SYMMY_ERP_MEMBERSHIP_CONTRACT = 'ERP_MEMBERSHIP_V1';
+/**
+ * The source namespaces reserved for ERP memberships. The ledger is the only issuer of their membership orders, the
+ * database refuses every other route a source of them, and a route is an ERP membership route exactly when its
+ * membership source is one of them.
+ */
+export const SYMMY_ERP_MEMBERSHIP_NAMESPACE_PREFIX = 'erp-membership-v1:';
+export const isSymmyErpMembershipNamespace = (sourceNamespace: string): boolean =>
+  sourceNamespace.startsWith(SYMMY_ERP_MEMBERSHIP_NAMESPACE_PREFIX);
 
 /** A synchronous group plan and a membership job hold at most sixteen items: one per group or per customer. */
 const SYMMY_CUSTOMER_GROUP_BATCH_MAX_ITEMS = 16;
@@ -17,6 +37,7 @@ export const SYMMY_CUSTOMER_GROUP_SOURCE_REVISION_STEM = 'symmy-customer-group-r
 export const SYMMY_GROUP_MEMBERSHIP_REASON =
   'Qualified Symmy source explicitly assigns this customer to the selected customer group';
 
+const CustomerProfileSourceAssertionSchema = CustomerProfileSourceResponseSchema.members[1].fields.item.fields.source;
 const create = CreateCustomerGroupPayloadSchema.fields;
 const update = UpdateCustomerGroupPayloadSchema.fields;
 const definitionSource = create.source.schema.fields;
@@ -108,6 +129,60 @@ export type SymmyGroupCustomerRows = typeof SymmyGroupCustomerRowsSchema.Type;
 export const SymmyGroupMembershipProfileSchema =
   ApplyCustomerGroupMembershipSourcePayloadSchema.members[0].fields.profile;
 export type SymmyGroupMembershipProfile = typeof SymmyGroupMembershipProfileSchema.Type;
+
+/** Current owner evidence, never a Symmy job receipt. Only an organization-proved Counterparty is business-only. */
+export const SymmyGroupMembershipCustomerFactSchema = Schema.Union([
+  Schema.Struct({
+    customerSource: CustomerProfileSourceAssertionSchema,
+    processingKind: Schema.Literal('PERSONAL'),
+    profile: SymmyGroupMembershipProfileSchema,
+  }),
+  Schema.Struct({
+    customerSource: CustomerProfileSourceAssertionSchema,
+    processingKind: Schema.Literal('ORG_BUSINESS_REFERENCE'),
+    profile: OrganizationMembershipProfileSchema,
+  }),
+]);
+export type SymmyGroupMembershipCustomerFact = typeof SymmyGroupMembershipCustomerFactSchema.Type;
+const customerProfiles = Schema.Array(SymmyGroupMembershipCustomerFactSchema).check(
+  Schema.isMaxLength(SYMMY_CUSTOMER_GROUP_BATCH_MAX_ITEMS),
+  Schema.makeFilter(
+    (facts) =>
+      new Set(facts.map(({ customerSource }) => customerSource.recordId)).size === facts.length ||
+      'Each customer source has one current profile',
+  ),
+);
+
+const {
+  mode: _currentMode,
+  recordId: _customerRecordId,
+  ...customerAuthorityFields
+} = CustomerProfileSourceRequestSchema.members[0].fields;
+/** The exact customer enrollment queried by the owner reader, including when every answer was ABSENT. */
+export const SymmyMembershipCustomerAuthoritySchema = Schema.Struct({
+  ...customerAuthorityFields,
+  issuer: SymmySourceRecordRefSchema.fields.issuerId,
+  namespace: SymmySourceRecordRefSchema.fields.sourceNamespace,
+  route: Schema.Struct({
+    id: Schema.String.check(Schema.isUUID()),
+    revision: customerAuthorityFields.route.fields.revision,
+  }),
+});
+export type SymmyMembershipCustomerAuthority = typeof SymmyMembershipCustomerAuthoritySchema.Type;
+
+/** One queried authority owns the whole batch; absent records do not lose their source qualifications. */
+export const SymmyGroupMembershipCustomerResolutionSchema = Schema.Struct({
+  authority: SymmyMembershipCustomerAuthoritySchema,
+  profiles: customerProfiles,
+}).check(
+  Schema.makeFilter(
+    ({ authority, profiles }) =>
+      profiles.every(({ customerSource }) =>
+        currentCustomerSourceMatches({ ...authority, recordId: customerSource.recordId }, customerSource),
+      ) || 'Every current profile must come from the exact queried customer authority',
+  ),
+);
+export type SymmyGroupMembershipCustomerResolution = typeof SymmyGroupMembershipCustomerResolutionSchema.Type;
 
 /**
  * The text whose digest names the source record of one membership: the selected group's source record and the

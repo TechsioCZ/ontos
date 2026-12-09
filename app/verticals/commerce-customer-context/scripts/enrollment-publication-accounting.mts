@@ -13,7 +13,7 @@ export const settleParkedEnrollmentPublicationWork = Effect.fn('Enrollment.settl
       sql`select to_regclass('commerce_customer_context.portal_enrollment_owner_operations') is not null as installed`,
       'objects',
     );
-    if (!schema?.installed) {
+    if (schema?.installed !== true) {
       return 0;
     }
     const [answer] = yield* transaction.execute<{ readonly settled: number }>(

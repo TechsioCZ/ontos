@@ -134,7 +134,7 @@ const sourceFiles = (directory: string): string[] =>
     if (entry.isDirectory()) {
       return skipsDirectory(directory, entry.name) ? [] : sourceFiles(nodePath.join(directory, entry.name));
     }
-    return /\.(?:c|m)?tsx?$/u.test(entry.name) && !entry.name.endsWith('.d.ts')
+    return /\.[cm]?tsx?$/u.test(entry.name) && !entry.name.endsWith('.d.ts')
       ? [nodePath.join(directory, entry.name)]
       : [];
   });
@@ -185,7 +185,7 @@ const keyedUses = (file: string, source: string, combinator: string): string[] =
   const keyed = [...source.matchAll(new RegExp(String.raw`\b${combinator}\.(?<key>[A-Za-z]\w*)`, 'gu'))];
   const counts = new Map<string, number>();
   for (const match of keyed) {
-    const key = match.groups?.key ?? '';
+    const key = match.groups?.['key'] ?? '';
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
   const lines = [...counts].map(([key, count]) => `${file} ${combinator}.${key} ${String(count)}`);

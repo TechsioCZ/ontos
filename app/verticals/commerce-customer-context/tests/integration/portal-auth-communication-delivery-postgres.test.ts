@@ -1,13 +1,18 @@
 import { randomUUID } from 'node:crypto';
 
-import { loadActiveApplicationComposition } from '@app/core-runtime';
+import {
+  defineTenantModuleEntrypoint,
+  loadActiveApplicationComposition,
+  OntosOperationContractSchema,
+} from '@app/core-runtime';
 import type { TrustedPrincipalContext } from '@app/core-runtime';
 import { makeAccessDecisionService } from '@app/core-runtime/access/enforcement';
 import { extractOutboxWorkerSubscriptions } from '@app/core-runtime/outbox/worker';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { NodeChildProcessSpawner, NodeCrypto, NodeHttpServer, NodeServices } from '@effect/platform-node';
 import { and, eq, sql } from 'drizzle-orm';
-import { Clock, ConfigProvider, Context, Crypto, DateTime, Effect, Layer, Option, Ref, Result, Schema } from 'effect';
+import { Clock, ConfigProvider, Context, DateTime, Effect, Layer, Option, Ref, Result, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import type { Duration, Scope } from 'effect';
 import { HttpServer, HttpServerRequest, HttpServerResponse } from 'effect/http';
 import { NetAddress } from 'effect/net';
@@ -33,6 +38,7 @@ import {
 import { getVerticalRuntimeOutboxWorkers } from '../../../../packages/core-runtime/src/modules/runtime-registration.ts';
 import { bindAccessGate } from '../../../../packages/core-runtime/src/operations/access-gate.ts';
 import type { AccessEnforcementPorts } from '../../../../packages/core-runtime/src/operations/access-gate.ts';
+import { resolveDeadOutboxDelivery } from '../../../../packages/core-runtime/src/outbox/dead-delivery-resolution.ts';
 import { makeOutboxRepository } from '../../../../packages/core-runtime/src/outbox/repository.ts';
 import { makeOutboxRuntime } from '../../../../packages/core-runtime/src/outbox/runtime.ts';
 import { testOperationalScopeResolver } from '../../../../packages/core-runtime/tests/fixtures/operational-scope.ts';
@@ -43,6 +49,8 @@ import {
 } from '../../../../packages/core-runtime/tests/support/database.ts';
 import { makeNativeOutboxWorkerFixture } from '../../../../packages/core-runtime/tests/support/outbox-worker-native-fixture.ts';
 import { PortalAuthIssuanceRefSchema } from '../../shared/portal-auth-communications.ts';
+import { relayCounterpartyInvitationCommunicationAction } from '../../src/actions/relay-counterparty-invitation-communication.action.ts';
+import { counterpartyInvitationCommunicationRequest } from '../../src/invitation-communications/communication-request.ts';
 import { relayPortalAuthCommunicationRequestAction } from '../../src/actions/relay-portal-auth-communication-request.action.ts';
 import type { PortalAuthIssuance } from '../../src/portal-auth/communications/issuance.ts';
 import { portalAuthCommunicationRequest } from '../../src/portal-auth/communications/request.ts';
@@ -51,7 +59,9 @@ import { PortalAuthPreVerificationPrivacyGatewayLive } from '../../src/workers/p
 import type { PortalAuthSubmission } from '../../src/portal-auth/communications/communication-request-submitter.ts';
 import { CommercePortalAuthCommunicationDecisionReporter } from '../../src/portal-auth/communications/decision-report.ts';
 import { preVerificationBindPayloadOf } from '../../src/portal-auth/communications/pre-verification-privacy-binding.ts';
+import { submitCounterpartyInvitationCommunicationRequestWorker } from '../../src/workers/submit-counterparty-invitation-communication-request.worker.ts';
 import { submitPortalAuthCommunicationRequestWorker } from '../../src/workers/submit-portal-auth-communication-request.worker.ts';
+import { commerceCustomerContextManifest } from '../../vertical.manifest.ts';
 import { commerceCustomerContextRegistration } from '../../vertical.registration.ts';
 
 /*
@@ -61,8 +71,9 @@ import { commerceCustomerContextRegistration } from '../../vertical.registration
  * decision service (its declared registered workload `commerce.customer-context.portal-auth-communication-relay`), the Domain
  * Event and Outbox Message Core commits for it, Core's own outbox matching, claim, lease, retry, deferral and dead-letter
  * settlement of that delivery, the module's registered `submit-portal-auth-communication-request` worker, and its production
- * source gateway (`PortalAuthCommunicationSourceGatewayLive`): the delegated registered-workload request it sends to the Shell
- * and the public Action call it sends to Communications, over real HTTP.
+ * source gateway (`PortalAuthCommunicationSourceGatewayLive`) and Privacy bind gateway
+ * (`PortalAuthPreVerificationPrivacyGatewayLive`): the delegated registered-workload requests they send to the Shell and the
+ * public Action calls they send to Communications and Privacy, over real HTTP.
  *
  * LABELLED: the workload registry port answers the relay principal's workload in ONE Tenant (Core's registry would, under
  * row-level security); the Shell and Communications are one loopback HTTP peer that records what it is sent, issues a FICTIONAL
@@ -75,6 +86,11 @@ const RELAY_WORKLOAD = 'commerce.customer-context.portal-auth-communication-rela
 const MODULE = 'commerce.customer-context';
 const TOPIC = 'commerce.customer-context.portal-auth-communication-requested.v1';
 const WORKER_KEY = 'commerce.customer-context.submit-portal-auth-communication-request';
+const INVITATION_RELAY_WORKLOAD = 'commerce.customer-context.counterparty-invitation-communication-relay';
+const INVITATION_TOPIC = 'commerce.customer-context.counterparty-invitation-communication-requested.v1';
+const INVITATION_OBSERVATION_TOPIC =
+  'commerce.customer-context.counterparty-invitation-communication-observation-requested.v1';
+const INVITATION_WORKER_KEY = 'commerce.customer-context.submit-counterparty-invitation-communication-request';
 const SUBMIT_PATH = '/communications/actions/submit-communication-request';
 const BIND_PATH = '/privacy/actions/bind-pre-verification-subject';
 const DELEGATION_PATH = '/shell-super-app-api/auth/delegated/gateway-context';
@@ -85,7 +101,7 @@ const services = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeCrypto.layer),
 );
 const native = <A, E>(
-  effect: Effect.Effect<A, E, ChildProcessSpawner.ChildProcessSpawner | Crypto.Crypto | Scope.Scope>,
+  effect: Effect.Effect<A, E, ChildProcessSpawner.ChildProcessSpawner | SecureRandom.SecureRandom | Scope.Scope>,
 ) => Effect.scoped(effect).pipe(Effect.provide(services));
 
 /** One request the loopback Shell/Communications peer received. */
@@ -102,6 +118,10 @@ const ClaimedSubjectSchema = Schema.Struct({
   subject: Schema.Struct({ claimId: Schema.String.pipe(Schema.brand('OutboxClaimId')) }),
 });
 
+/** How the loopback Communications peer refuses a submission, if it does. */
+const SubmitRefusalSchema = Schema.Literals(['key-conflict', 'refused']);
+type SubmitRefusal = typeof SubmitRefusalSchema.Type;
+
 /**
  * The Shell and Communications as ONE loopback HTTP peer (labelled): the Shell issues a FICTIONAL delegated token for the
  * admitted release, and Communications answers 503 while `outage` says so, then one FICTIONAL stored decision.
@@ -110,9 +130,11 @@ const servePeers = Effect.fnUntraced(function* servePeers(
   compositionRevision: string,
   outage: Ref.Ref<number>,
   tenantId: string,
-  refuse: boolean,
+  refusal: SubmitRefusal | undefined,
+  bindReplyWithheld: boolean,
 ) {
   const received = yield* Ref.make<readonly Received[]>([]);
+  const answeredBinds = yield* Ref.make(0);
   const server = Context.get(yield* Layer.build(NodeHttpServer.layerTest), HttpServer.HttpServer);
   yield* server.serve(
     HttpServerRequest.HttpServerRequest.use((request) =>
@@ -122,7 +144,7 @@ const servePeers = Effect.fnUntraced(function* servePeers(
         yield* Ref.update(received, (all) => [
           ...all,
           {
-            authorization: request.headers.authorization,
+            authorization: request.headers['authorization'],
             body: Schema.decodeUnknownOption(JsonSchema)(text).pipe(Option.getOrUndefined),
             idempotencyKey: request.headers['idempotency-key'],
             path,
@@ -138,6 +160,24 @@ const servePeers = Effect.fnUntraced(function* servePeers(
           });
         }
         if (path.endsWith(BIND_PATH)) {
+          const earlierBinds = yield* Ref.getAndUpdate(answeredBinds, (count) => count + 1);
+          if (bindReplyWithheld && earlierBinds > 0) {
+            // Core's published answer for a committed bind whose saved reply it does not replay now
+            return yield* HttpServerResponse.json(
+              {
+                _tag: 'BindPreVerificationSubjectActionAlreadyCommittedProblem',
+                code: 'action_already_committed',
+                detail: 'Fictional withheld reply',
+                invocationId: 'fictional-invocation',
+                resolution: 'REFRESH_GOVERNED_READS',
+                retryCommand: false,
+                status: 409,
+                title: 'Action already committed',
+                type: 'about:blank',
+              },
+              { contentType: 'application/problem+json', status: 409 },
+            );
+          }
           // a FICTIONAL binding in the shape of Privacy's published bind result, never Privacy evidence
           return yield* HttpServerResponse.json({
             bindingRef: '00000000-0000-4000-8000-00000000b1d0',
@@ -166,8 +206,22 @@ const servePeers = Effect.fnUntraced(function* servePeers(
           if (remaining > 0) {
             return HttpServerResponse.empty({ status: 503 });
           }
-          if (refuse) {
-            // Communications' published final refusal: the same idempotency key already carried another request
+          if (refusal === 'refused') {
+            // Communications' published final refusal: the request claims a source the caller is not
+            return yield* HttpServerResponse.json(
+              {
+                _tag: 'SubmitCommunicationRequestActionForbiddenProblem',
+                code: 'communication_request_source_mismatch',
+                detail: 'Fictional refused source',
+                status: 403,
+                title: 'Forbidden',
+                type: 'about:blank',
+              },
+              { contentType: 'application/problem+json', status: 403 },
+            );
+          }
+          if (refusal === 'key-conflict') {
+            // Core's published answer: the same idempotency key already carried another body of this request
             return yield* HttpServerResponse.json(
               {
                 _tag: 'SubmitCommunicationRequestActionConflictProblem',
@@ -212,13 +266,59 @@ const frozenClock = (real: Clock.Clock, now: Date): Clock.Clock => {
   };
 };
 
+/**
+ * The composition the gateways check their delegation against: the worker's REAL declared operation requirements (#1618),
+ * with LABELLED doubles of the two providers, which publish no more than the required operation.
+ */
+const deliveryComposition = Effect.fn('PortalAuthCommunicationDeliveryTest.composition')(function* composition(
+  workerKey: string,
+) {
+  const operations = (commerceCustomerContextManifest.requirements?.operations ?? []).filter(
+    ({ entrypointKey }) => entrypointKey === workerKey,
+  );
+  const providers = yield* Effect.forEach(
+    operations,
+    ({ provider }) =>
+      Schema.decodeUnknownEffect(OntosOperationContractSchema)({
+        apiKey: `${provider.moduleId}.proof-api`,
+        entrypoint: defineTenantModuleEntrypoint({
+          access: 'read',
+          authorization: { kind: 'authenticated_principal' },
+          entrypointKey: provider.entrypointKey,
+          moduleKey: provider.moduleId,
+          role: 'api',
+        }),
+        operationKey: provider.entrypointKey.slice(provider.moduleId.length + 1),
+        schemaVersion: provider.schemaVersion,
+      }).pipe(
+        Effect.map((operation) => ({
+          appId: provider.moduleId.slice(0, provider.moduleId.indexOf('.')),
+          moduleId: provider.moduleId,
+          operationContracts: [operation],
+        })),
+      ),
+    { concurrency: 1 },
+  );
+  return makeNativeOutboxWorkerFixture(getVerticalRuntimeOutboxWorkers(commerceCustomerContextRegistration), {
+    additionalModules: providers,
+    requirements: {
+      'commerce.customer-context': { coreCapabilities: [], intrinsic: [], operations, schemaVersion: '1' },
+    },
+  });
+});
+
 const scenario = Effect.fn('PortalAuthCommunicationDeliveryTest.scenario')(function* scenario(input: {
+  /** Privacy answers the first bind and then withholds the committed reply from every redelivery. */
+  readonly bindReplyWithheld?: boolean;
   readonly outageCalls: number;
-  /** Communications refuses the request for good once it answers. */
-  readonly refuse?: boolean;
+  /** Communications refuses the submission once it answers. */
+  readonly refusal?: SubmitRefusal;
   readonly validForMinutes: number;
+  /** Whose source worker runs: Portal Auth's, or the Counterparty invitation's (#1405). */
+  readonly workerKey?: string;
 }) {
-  const fixture = makeNativeOutboxWorkerFixture(getVerticalRuntimeOutboxWorkers(commerceCustomerContextRegistration));
+  const workerKey = input.workerKey ?? WORKER_KEY;
+  const fixture = yield* deliveryComposition(workerKey);
   const snapshot = yield* loadActiveApplicationComposition(fixture.authority);
   const { revision } = snapshot.composition;
   const isolated = yield* makeIsolatedNativeDatabaseFixture({
@@ -275,7 +375,7 @@ const scenario = Effect.fn('PortalAuthCommunicationDeliveryTest.scenario')(funct
     readScope: () => Effect.die('the workload path read a scope'),
     readTeamIds: () => Effect.die('the workload path read teams'),
   };
-  const ports: AccessEnforcementPorts = {
+  const ports = {
     candidates: { listCandidateIds: () => Effect.succeed([]) },
     check: { checkBulk: () => Effect.die('the workload path asked the grant engine') },
     decisionLog: { record: () => Effect.void },
@@ -286,11 +386,13 @@ const scenario = Effect.fn('PortalAuthCommunicationDeliveryTest.scenario')(funct
         Effect.succeed({
           activeCompanyIds: new Set(),
           workloadKeys: new Set(
-            query.principalId === relayPrincipalId && query.tenantId === tenantId ? [RELAY_WORKLOAD] : [],
+            query.principalId === relayPrincipalId && query.tenantId === tenantId
+              ? [RELAY_WORKLOAD, INVITATION_RELAY_WORKLOAD]
+              : [],
           ),
         }),
     },
-  };
+  } satisfies AccessEnforcementPorts;
   const decisions = makeAccessDecisionService({
     authorityFor: ports.intent.authorityFor,
     check: ports.check,
@@ -299,7 +401,7 @@ const scenario = Effect.fn('PortalAuthCommunicationDeliveryTest.scenario')(funct
     principalKinds: ports.principalKinds,
     workloadBindings: ports.workloadBindings,
   });
-  const crypto = yield* Crypto.Crypto;
+  const crypto = yield* SecureRandom.SecureRandom;
   const actions = makeActionRuntime(
     { executor: database },
     makeActionRepository(crypto),
@@ -344,8 +446,45 @@ const scenario = Effect.fn('PortalAuthCommunicationDeliveryTest.scenario')(funct
       })
       .pipe(Effect.result);
   };
+  // a FICTIONAL committed proof delivery reference of a company's invitation, as the invitation transaction publishes it
+  const invitation = {
+    counterpartyRef: {
+      moduleId: 'party.registry' as const,
+      resourceId: randomUUID(),
+      resourceType: 'party.registry.counterparty' as const,
+      tenantId,
+    },
+    expiresAt: DateTime.formatIso(DateTime.add(issuedAt, { minutes: input.validForMinutes })),
+    invitationRef: {
+      moduleId: 'commerce.customer-context' as const,
+      resourceId: randomUUID(),
+      resourceType: 'commerce.customer-context.counterparty-access-invitation' as const,
+      tenantId,
+    },
+    issueActionInvocationId: randomUUID(),
+    issuedAt: DateTime.formatIso(issuedAt),
+    legalEntityId: randomUUID(),
+    proofReference: randomUUID(),
+  };
+  const relayInvitationAs = (principalId: string) => {
+    const principal: TrustedPrincipalContext = {
+      authBindingId: principalId,
+      authContextRef: 'fictional-api-key:invitation-relay',
+      authMethod: 'api_key',
+      principalId,
+      tenantId,
+    };
+    return actions
+      .runAction({
+        payload: { delivery: invitation },
+        principal,
+        registration: relayCounterpartyInvitationCommunicationAction,
+        transport: { correlationId: 'invitation-delivery', idempotencyKey: `invitation:${invitation.proofReference}` },
+      })
+      .pipe(Effect.result);
+  };
   const outage = yield* Ref.make(input.outageCalls);
-  const peers = yield* servePeers(revision, outage, tenantId, input.refuse === true);
+  const peers = yield* servePeers(revision, outage, tenantId, input.refusal, input.bindReplyWithheld ?? false);
   yield* holdTestModuleCredentials({ 'commerce-customer-context': 'fictional-module-api-key' });
   // the worker host's configuration: read when the gateway layer is built AND when each delegation is acquired
   const configuration = ConfigProvider.layer(
@@ -359,6 +498,9 @@ const scenario = Effect.fn('PortalAuthCommunicationDeliveryTest.scenario')(funct
   const reported = yield* Ref.make<readonly (PortalAuthSubmission | { readonly refused: string })[]>([]);
   const reporter = Layer.succeed(CommercePortalAuthCommunicationDecisionReporter, {
     decided: (_request, submission) => Ref.update(reported, (all) => [...all, submission]),
+    // the pin is the outbox suite's and the unit suite's; this double pins nothing, as a host without Auth's store
+    pinnedSubmission: () => Effect.succeedNone,
+    pinSubmission: (_request, body) => Effect.succeed(body),
     refused: (_request, code) => Ref.update(reported, (all) => [...all, { refused: code }]),
   });
   const gateway = Layer.mergeAll(
@@ -367,23 +509,30 @@ const scenario = Effect.fn('PortalAuthCommunicationDeliveryTest.scenario')(funct
     reporter,
   ).pipe(Layer.provideMerge(configuration));
   const outbox = makeOutboxRuntime(makeOutboxRepository(database, crypto));
-  const registrations = [submitPortalAuthCommunicationRequestWorker];
   const realClock = yield* Clock.Clock;
+  const cycleAt = (now: Date) => ({
+    claimOwner: 'portal-auth-delivery-worker',
+    compositionRevision: revision,
+    maxDeliveries: 1,
+    now,
+  });
+  // one registration per cycle, each with its own typed requirements
+  const portalCycle = (now: Date) => {
+    const registrations = [submitPortalAuthCommunicationRequestWorker];
+    const subscriptions = extractOutboxWorkerSubscriptions(registrations);
+    return fixture.bind(registrations, outbox.runCycle({ ...cycleAt(now), registrations, subscriptions }));
+  };
+  const invitationCycle = (now: Date) => {
+    const registrations = [submitCounterpartyInvitationCommunicationRequestWorker];
+    const subscriptions = extractOutboxWorkerSubscriptions(registrations);
+    return fixture.bind(registrations, outbox.runCycle({ ...cycleAt(now), registrations, subscriptions }));
+  };
   /** One Core delivery cycle at `now`, with the worker's clock frozen at the same instant. */
   const deliverAt = (now: Date) =>
-    fixture
-      .bind(
-        registrations,
-        outbox.runCycle({
-          claimOwner: 'portal-auth-delivery-worker',
-          compositionRevision: revision,
-          maxDeliveries: 1,
-          now,
-          registrations,
-          subscriptions: extractOutboxWorkerSubscriptions(registrations),
-        }),
-      )
-      .pipe(Effect.provide(gateway), Effect.provideService(Clock.Clock, frozenClock(realClock, now)));
+    (workerKey === INVITATION_WORKER_KEY ? invitationCycle(now) : portalCycle(now)).pipe(
+      Effect.provide(gateway),
+      Effect.provideService(Clock.Clock, frozenClock(realClock, now)),
+    );
   const delivery = coreAdmin
     .select({
       attemptsCount: outboxDeliveries.attemptsCount,
@@ -393,19 +542,41 @@ const scenario = Effect.fn('PortalAuthCommunicationDeliveryTest.scenario')(funct
     })
     .from(outboxDeliveries)
     .innerJoin(outboxMessages, eq(outboxMessages.outboxMessageId, outboxDeliveries.outboxMessageId))
-    .where(and(eq(outboxMessages.tenantId, tenantId), eq(outboxDeliveries.workerKey, WORKER_KEY)));
+    .where(and(eq(outboxMessages.tenantId, tenantId), eq(outboxDeliveries.workerKey, workerKey)));
   const messages = coreAdmin
     .select({ payloadJson: outboxMessages.payloadJson, topic: outboxMessages.topic })
     .from(outboxMessages)
     .where(eq(outboxMessages.tenantId, tenantId));
+  /** The operator's redrive of this worker's dead delivery, through Core's own resolution ledger. */
+  const redrive = Effect.gen(function* redriveDead() {
+    const [dead] = yield* coreAdmin
+      .select({ outboxMessageId: outboxDeliveries.outboxMessageId })
+      .from(outboxDeliveries)
+      .innerJoin(outboxMessages, eq(outboxMessages.outboxMessageId, outboxDeliveries.outboxMessageId))
+      .where(and(eq(outboxMessages.tenantId, tenantId), eq(outboxDeliveries.workerKey, workerKey)));
+    const { outboxMessageId } = yield* Effect.fromOption(Option.fromUndefinedOr(dead));
+    return yield* coreAdmin.transaction((transaction) =>
+      resolveDeadOutboxDelivery(transaction, {
+        action: 'redrive',
+        operatorName: 'FICTIONAL operator',
+        outboxMessageId,
+        reason: 'FICTIONAL the intake answers again',
+        tenantId,
+        workerKey,
+      }),
+    );
+  });
   return {
     deliverAt,
     delivery,
+    invitation,
     issuance,
     messages,
     outbox,
     peers,
+    redrive,
     relayAs,
+    relayInvitationAs,
     relayPrincipalId,
     reported,
     request,
@@ -504,8 +675,18 @@ it.live(
           });
         }
         // every attempt submitted the SAME request under the SAME idempotency key with the fresh delegated token
+        const submitted = {
+          ...world.request,
+          originalRecipients: world.request.originalRecipients.map((recipient) => ({
+            ...recipient,
+            privacy: {
+              intendedUse: { ref: 'fictional-policy', version: 'fictional-r1' },
+              subject: { bindingRef: '00000000-0000-4000-8000-00000000b1d0', kind: 'PRIVACY_BINDING' },
+            },
+          })),
+        };
         for (const submission of submissions) {
-          expect(submission.body).toStrictEqual(world.request);
+          expect(submission.body).toStrictEqual(submitted);
           expect(submission.idempotencyKey).toBe(world.request.idempotency.key);
           expect(submission.authorization).toBe('Bearer fictional-delegated-workload-token');
         }
@@ -558,7 +739,7 @@ it.live(
   () =>
     native(
       Effect.gen(function* refused() {
-        const world = yield* scenario({ outageCalls: 0, refuse: true, validForMinutes: 30 });
+        const world = yield* scenario({ outageCalls: 0, refusal: 'refused', validForMinutes: 30 });
         yield* world.relayAs(world.relayPrincipalId);
         const settled = yield* settleDelivery(world, world.startedAt);
         // one attempt, acknowledged: no retry, no deferral, no dead letter
@@ -567,7 +748,162 @@ it.live(
         const received = yield* Ref.get(world.peers.received);
         expect(received.filter(({ path }) => path.endsWith(SUBMIT_PATH))).toHaveLength(1);
         // the terminal outcome went back to Auth with Communications' closed code only
-        expect(yield* Ref.get(world.reported)).toStrictEqual([{ refused: 'action_request_hash_conflict' }]);
+        expect(yield* Ref.get(world.reported)).toStrictEqual([{ refused: 'communication_request_source_mismatch' }]);
+      }),
+    ),
+  { timeout: 180_000 },
+);
+
+it.live(
+  '#1752: a request Communications already holds under this key is acknowledged and nothing is reported or erased',
+  () =>
+    native(
+      Effect.gen(function* alreadySubmitted() {
+        const world = yield* scenario({ outageCalls: 0, refusal: 'key-conflict', validForMinutes: 30 });
+        yield* world.relayAs(world.relayPrincipalId);
+        const settled = yield* settleDelivery(world, world.startedAt);
+        expect(settled).toMatchObject({ attempts: 1, status: 'done' });
+        const received = yield* Ref.get(world.peers.received);
+        expect(received.filter(({ path }) => path.endsWith(SUBMIT_PATH))).toHaveLength(1);
+        // a report would erase the protected value of a message the first committed request may still send
+        expect(yield* Ref.get(world.reported)).toStrictEqual([]);
+      }),
+    ),
+  { timeout: 180_000 },
+);
+
+it.live(
+  '#1752: a committed Privacy bind whose reply is withheld never submits the request without references or erases its value',
+  () =>
+    native(
+      Effect.gen(function* withheld() {
+        // the bind commits, the first submission is lost to an outage, and every later bind withholds its saved reply
+        const world = yield* scenario({ bindReplyWithheld: true, outageCalls: 1, validForMinutes: 1 });
+        yield* world.relayAs(world.relayPrincipalId);
+        const settled = yield* settleDelivery(world, world.startedAt);
+        const received = yield* Ref.get(world.peers.received);
+        // only the attempt that held Privacy's references submitted; Communications never decided an unbound request
+        const submissions = received.filter(({ path }) => path.endsWith(SUBMIT_PATH));
+        expect(submissions).toHaveLength(1);
+        expect(submissions[0]?.body).toMatchObject({
+          originalRecipients: [{ privacy: { subject: { kind: 'PRIVACY_BINDING' } } }],
+        });
+        // a reported decision would erase the protected value: nothing was decided, so only the expiry ends it
+        expect(yield* Ref.get(world.reported)).toStrictEqual([]);
+        expect(received.filter(({ path }) => path.endsWith(BIND_PATH)).length).toBeGreaterThanOrEqual(5);
+        // the delivery was asked again while the issuance was usable and ended, as Core decides, past its expiry
+        expect(settled.status).toBe('dead');
+      }),
+    ),
+  { timeout: 180_000 },
+);
+
+it.live(
+  '#1405/#1664 (T3-31): an invitation reference unanswered past Core’s retry budget waits while valid, then submits the same request for its own company',
+  () =>
+    native(
+      Effect.gen(function* invitation() {
+        const world = yield* scenario({ outageCalls: 6, validForMinutes: 30, workerKey: INVITATION_WORKER_KEY });
+        // neither a principal without the relay workload nor another module's relay workload queues anything
+        const refused = yield* world.relayInvitationAs(world.unboundPrincipalId);
+        expect(refused).toMatchObject({ failure: { _tag: 'ActionPermissionDenied' } });
+        expect(yield* world.messages).toHaveLength(0);
+        const relayed = yield* world.relayInvitationAs(world.relayPrincipalId);
+        expect(relayed).toMatchObject({ success: { outcome: 'RELAYED' } });
+        yield* world.relayInvitationAs(world.relayPrincipalId);
+        // the request and the observation of its outcome (#1405 INV-COM-12), both debt-free: they wait within the validity
+        const committed = yield* world.messages;
+        expect(committed.toSorted((left, right) => left.topic.localeCompare(right.topic))).toMatchObject([
+          { payloadJson: { delivery: world.invitation }, topic: INVITATION_OBSERVATION_TOPIC },
+          { payloadJson: { delivery: world.invitation }, topic: INVITATION_TOPIC },
+        ]);
+
+        // six unanswered attempts outlast the five of Core's retry budget; the invitation is valid, so each one waits a
+        // backoff ceiling and the delivery never goes dead or needs an operator
+        const settled = yield* settleDelivery(world, world.startedAt);
+        expect(settled.seen).not.toContain('dead');
+        expect(settled.status).toBe('done');
+        const received = yield* Ref.get(world.peers.received);
+        // before every submission Privacy binds the invitation's recipient, who has verified no address: the subject is the
+        // invitation, and each redelivery asks again under its own claim
+        const binds = received.filter(({ path }) => path.endsWith(BIND_PATH));
+        expect(binds).toHaveLength(7);
+        for (const bind of binds) {
+          expect(bind.body).toStrictEqual({
+            occurrence: { occurrenceId: world.invitation.proofReference, validUntil: world.invitation.expiresAt },
+            source: {
+              moduleId: MODULE,
+              resourceId: world.invitation.invitationRef.resourceId,
+              resourceType: 'commerce.customer-context.counterparty-invitation-recipient',
+            },
+            sourcePurposeRef: 'commerce.customer-context.counterparty-access-invitation',
+          });
+        }
+        expect(new Set(binds.map(({ idempotencyKey }) => idempotencyKey)).size).toBe(7);
+        const unbound = yield* counterpartyInvitationCommunicationRequest(world.invitation);
+        const [recipient] = unbound.originalRecipients;
+        const expected = {
+          ...unbound,
+          originalRecipients: [
+            {
+              ...recipient,
+              privacy: {
+                intendedUse: { ref: 'fictional-policy', version: 'fictional-r1' },
+                subject: { bindingRef: '00000000-0000-4000-8000-00000000b1d0', kind: 'PRIVACY_BINDING' },
+              },
+            },
+          ],
+        };
+        const submissions = received.filter(({ path }) => path.endsWith(SUBMIT_PATH));
+        expect(submissions).toHaveLength(7);
+        for (const submission of submissions) {
+          expect(submission.body).toStrictEqual(expected);
+          expect(submission.idempotencyKey).toBe(unbound.idempotency.key);
+        }
+        const delegations = received.filter(({ path }) => path === DELEGATION_PATH);
+        expect(delegations).toHaveLength(14);
+        for (const [index, delegation] of delegations.entries()) {
+          const [audience, declarationKey, requirement] =
+            index % 2 === 0
+              ? ['privacy', 'privacy.core.pre-verification-subject.bind', 'invitation-bind-pre-verification-subject']
+              : [
+                  'communications',
+                  'communications.core.communication-request.submit',
+                  'invitation-submit-communication-request',
+                ];
+          expect(delegation.body).toMatchObject({
+            audience,
+            legalEntityScope: 'subject',
+            subject: {
+              _tag: 'RegisteredWorkload',
+              declarationKey,
+              deliveryId: settled.deliveryId,
+              // the company of the invitation, never dropped to get an answer
+              legalEntityId: world.invitation.legalEntityId,
+              operationRequirementKey: `commerce.customer-context.requirement.${requirement}`,
+              workerKey: INVITATION_WORKER_KEY,
+            },
+          });
+        }
+      }),
+    ),
+  { timeout: 180_000 },
+);
+
+it.live(
+  '#1664 (T3-31): an invitation reference unanswered until its expiry ends without a submission and never goes dead',
+  () =>
+    native(
+      Effect.gen(function* expires() {
+        // the invitation is valid for three minutes and Communications never answers
+        const world = yield* scenario({ outageCalls: 1000, validForMinutes: 3, workerKey: INVITATION_WORKER_KEY });
+        yield* world.relayInvitationAs(world.relayPrincipalId);
+        const settled = yield* settleDelivery(world, world.startedAt);
+        expect(settled.seen).not.toContain('dead');
+        expect(settled.status).toBe('done');
+        const received = yield* Ref.get(world.peers.received);
+        // one attempt at issue, then one a minute while valid: a few, all unanswered
+        expect(received.filter(({ path }) => path.endsWith(SUBMIT_PATH)).length).toBeGreaterThanOrEqual(3);
       }),
     ),
   { timeout: 180_000 },

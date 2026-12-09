@@ -205,14 +205,19 @@ it.effect('admits exactly 32 requests, with four active and 32 queued owner call
     yield* TestClock.adjust(Duration.zero);
     expect(yield* Effect.flip(Effect.scoped(pool.acquire(first)))).toMatchObject({ kind: 'overloaded' });
     yield* Effect.scoped(pool.acquire(second));
-    yield* Fiber.interrupt(queued[0]);
+    const [cancelled, ...waiting] = queued;
+    if (cancelled === undefined) {
+      yield* Effect.die('Missing queued owner call');
+      return;
+    }
+    yield* Fiber.interrupt(cancelled);
     const replacement = yield* Effect.forkChild(Effect.scoped(pool.acquire(first)));
     yield* TestClock.adjust(Duration.zero);
     for (const release of releases) {
       yield* release;
     }
-    for (const waiting of queued.slice(1)) {
-      yield* Fiber.join(waiting);
+    for (const fiber of waiting) {
+      yield* Fiber.join(fiber);
     }
     yield* Fiber.join(replacement);
     yield* Effect.scoped(pool.acquire(first));

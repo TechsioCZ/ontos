@@ -3,7 +3,8 @@ import { OperationContextUnavailable, TrustedPrincipalContextSchema } from '@app
 import { executeProductVariantSnapshotWithAuthorization } from '@app/catalog/api/client';
 import type { PricingCommercialFeeCatalogTargetEvidence } from '@app/pricing-contracts/domain/commercial-fee';
 import { PricingCommercialFeeCatalogTargetEvidenceSchema } from '@app/pricing-contracts/domain/commercial-fee';
-import { Crypto, DateTime, Effect, Redacted, Schema } from 'effect';
+import { DateTime, Effect, Redacted, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 
 import { PricingCatalogSelectionUnavailable } from '../../shared/domain/pricing-catalog-selection-unavailable.ts';
 import { CommercialFeePersistenceUnavailable } from '../services/commercial-fee-persistence.service.ts';
@@ -126,8 +127,8 @@ export const commercialFeeCatalogTargetAssessmentPortFromEnvironment = Effect.fn
     readonly scope: OperationalScope;
   },
   execute: SnapshotExecutor = executeSnapshot,
-): Effect.fn.Return<CommercialFeeCatalogTargetAssessmentPort, never, Crypto.Crypto> {
-  const crypto = yield* Crypto.Crypto;
+): Effect.fn.Return<CommercialFeeCatalogTargetAssessmentPort, never, SecureRandom.SecureRandom> {
+  const crypto = yield* SecureRandom.SecureRandom;
   return makeCommercialFeeCatalogTargetAssessmentPort({
     acquire: (input) => acquireOwnerGatewayConnection(input, crypto),
     context,

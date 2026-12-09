@@ -31,11 +31,14 @@ import {
   EXTERNAL_GATEWAY_ASSERTION_VERSION,
   GATEWAY_ASSERTION_VERSION,
   REFERENCE_GATEWAY_CREDENTIALS_HEADER,
+  STOREFRONT_ACCESS_TOKEN_USE,
 } from '@app/shared-contracts';
 
 import {
   ActionPrincipalConfigurationErrorSchema,
+  ActionPrincipalExpiredErrorSchema,
   ActionPrincipalInvalidErrorSchema,
+  ActionPrincipalMissingErrorSchema,
   ActionPrincipalScopeErrorSchema,
   ActionPrincipalUnavailableErrorSchema,
   GatewayPrincipalVerifierConfiguration,
@@ -46,7 +49,13 @@ import {
 import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
 
 const GATEWAY_FIXTURE_BUILD_MARKER = 'gateway-test-release';
-const fixtureAppIds = ['billing', 'commerce-customer-context', 'external-operation', 'party-registry'];
+const fixtureAppIds = [
+  'billing',
+  'commerce-customer-context',
+  'commerce-storefront-api',
+  'external-operation',
+  'party-registry',
+];
 const buildGatewayComposition = makeApplicationCompositionSnapshotFixture(fixtureAppIds, GATEWAY_FIXTURE_BUILD_MARKER);
 
 // The verifier reloads and revalidates the composition authority on every verify call, so the
@@ -127,6 +136,7 @@ const makeFixture = (
     readonly compositionRevision?: string;
     readonly routeScope?: unknown;
     readonly targetBuildMarker?: string;
+    readonly tokenUse?: string;
     readonly workload?: RegisteredGatewayWorkload;
   } = {},
 ) =>
@@ -146,6 +156,7 @@ const makeFixture = (
         principal: fixturePrincipal,
         routeScope: releaseClaims.routeScope,
         targetBuildMarker: releaseClaims.targetBuildMarker ?? GATEWAY_FIXTURE_BUILD_MARKER,
+        tokenUse: releaseClaims.tokenUse,
         ver: version,
         workload: releaseClaims.workload,
       })
@@ -1356,4 +1367,231 @@ it.effect('rejects mismatched, non-finite, or non-API-key route scopes and rejec
       makeActiveApplicationCompositionService(gatewayComposition),
     ),
   ),
+);
+
+const storefrontApplicationPrincipal = {
+  ...thirdPartyPrincipal,
+  authMethod: 'api_key' as const,
+  legalEntityId: '70000000-0000-4000-8000-000000000001',
+  trustedStorefrontId: 'storefront-tenant-a-b2b',
+};
+
+const claimsVerifier = bindGatewayPrincipalVerifier('party-registry', {
+  appId: 'party-registry',
+  buildMarker: GATEWAY_FIXTURE_BUILD_MARKER,
+});
+
+const claimsOptions = (environment: Effect.Success<ReturnType<typeof makeFixture>>['environment']) => ({
+  currentTimeSeconds: Effect.succeed(currentTimeSeconds),
+  environment,
+});
+
+const withGatewayComposition = Effect.provideService(
+  ActiveApplicationCompositionService,
+  makeActiveApplicationCompositionService(gatewayComposition),
+);
+
+it.effect('reports an actor-less v2 assertion without redeeming or trusting it', () =>
+  Effect.gen(function* inspectActorlessAssertion() {
+    const fixture = yield* makeFixture(
+      'party-registry',
+      EXTERNAL_GATEWAY_ASSERTION_VERSION,
+      storefrontApplicationPrincipal,
+    );
+    const authorization = Redacted.make(`Bearer ${fixture.token}`);
+    const first = yield* claimsVerifier.verifyAssertionClaims(authorization, claimsOptions(fixture.environment));
+    const second = yield* claimsVerifier.verifyAssertionClaims(authorization, claimsOptions(fixture.environment));
+
+    expect(first.assertionVersion).toBe(EXTERNAL_GATEWAY_ASSERTION_VERSION);
+    expect(first.principal).toStrictEqual(storefrontApplicationPrincipal);
+    expect(first.compositionRevision).toMatch(/^[\da-f]{64}$/u);
+    expect(first.actor).toBeUndefined();
+    expect(first.workload).toBeUndefined();
+    expect(second).toStrictEqual(first);
+    expect(isVerifiedGatewayPrincipalContext(first.principal)).toBe(false);
+    expect(readVerifiedGatewayScopeAssertion(first.principal)).toBeUndefined();
+  }).pipe(withGatewayComposition),
+);
+
+it.effect('reports the calling module of a delegated assertion so a consumer can refuse it', () =>
+  Effect.gen(function* inspectDelegatedAssertion() {
+    const fixture = yield* makeFixture(
+      'party-registry',
+      DELEGATED_GATEWAY_ASSERTION_VERSION,
+      storefrontApplicationPrincipal,
+      { act: calledBy },
+    );
+    const claims = yield* claimsVerifier.verifyAssertionClaims(
+      Redacted.make(`Bearer ${fixture.token}`),
+      claimsOptions(fixture.environment),
+    );
+
+    expect(claims.assertionVersion).toBe(DELEGATED_GATEWAY_ASSERTION_VERSION);
+    expect(claims.actor).toStrictEqual(calledBy);
+    expect(claims.workload).toBeUndefined();
+    expect(readVerifiedGatewayActor(claims.principal)).toBeUndefined();
+  }).pipe(withGatewayComposition),
+);
+
+it.effect('reports the signed version of a v1 assertion and the workload of a v4 assertion', () =>
+  Effect.gen(function* inspectOtherVersions() {
+    const staff = yield* makeFixture('party-registry');
+    const staffClaims = yield* claimsVerifier.verifyAssertionClaims(
+      Redacted.make(`Bearer ${staff.token}`),
+      claimsOptions(staff.environment),
+    );
+    expect(staffClaims.assertionVersion).toBe(GATEWAY_ASSERTION_VERSION);
+
+    const runReference = '60000000-0000-4000-8000-000000000002';
+    const workload = yield* Schema.decodeUnknownEffect(RegisteredGatewayWorkloadSchema)({
+      admissionInvocationId: runReference,
+      bindingIncarnation: '60000000-0000-4000-8000-000000000003',
+      declarationKey: 'party.registry.party.create',
+      entrypointKey: 'test.operation.read',
+      jobKey: 'source-import',
+      legalEntityScope: 'optional',
+      originalOwnerBindingIncarnation: '60000000-0000-4000-8000-000000000005',
+      originalPrincipalId: '40000000-0000-4000-8000-000000000002',
+      originalWorkloadBindingIncarnation: '60000000-0000-4000-8000-000000000004',
+      originalWorkloadKey: 'integration.source-admit',
+      runReference,
+      schemaVersion: '1',
+      sourceAppId: 'billing',
+      sourceBuildMarker: GATEWAY_FIXTURE_BUILD_MARKER,
+      sourceMode: 'admission',
+      workloadKey: 'party.registry.source-import',
+    });
+    const system = yield* makeFixture(
+      'party-registry',
+      WORKLOAD_GATEWAY_ASSERTION_VERSION,
+      {
+        authContextRef: `job:source-import:run:${runReference}`,
+        authMethod: 'system',
+        principalId: principal.principalId,
+        tenantId: principal.tenantId,
+      },
+      { workload },
+    );
+    const systemClaims = yield* claimsVerifier.verifyAssertionClaims(
+      Redacted.make(`Bearer ${system.token}`),
+      claimsOptions(system.environment),
+    );
+    expect(systemClaims.assertionVersion).toBe(WORKLOAD_GATEWAY_ASSERTION_VERSION);
+    expect(systemClaims.workload).toStrictEqual(workload);
+    expect(systemClaims.actor).toBeUndefined();
+  }).pipe(withGatewayComposition),
+);
+
+const storefrontEdgeVerifier = bindGatewayPrincipalVerifier('commerce-storefront-api', {
+  appId: 'commerce-storefront-api',
+  buildMarker: GATEWAY_FIXTURE_BUILD_MARKER,
+});
+
+const makeStorefrontAccessToken = makeFixture(
+  'commerce-storefront-api',
+  EXTERNAL_GATEWAY_ASSERTION_VERSION,
+  { ...storefrontApplicationPrincipal, authenticationNamespaceId: 'ontos.staff.better-auth.v1' },
+  { tokenUse: STOREFRONT_ACCESS_TOKEN_USE },
+);
+
+it.effect('reports the storefront access token claim only through the non-redeeming verification', () =>
+  Effect.gen(function* inspectAccessToken() {
+    const fixture = yield* makeStorefrontAccessToken;
+    const claims = yield* storefrontEdgeVerifier.verifyAssertionClaims(
+      Redacted.make(`Bearer ${fixture.token}`),
+      claimsOptions(fixture.environment),
+    );
+    expect(claims.tokenUse).toBe(STOREFRONT_ACCESS_TOKEN_USE);
+
+    const staff = yield* makeFixture('party-registry', EXTERNAL_GATEWAY_ASSERTION_VERSION, thirdPartyPrincipal);
+    const staffClaims = yield* claimsVerifier.verifyAssertionClaims(
+      Redacted.make(`Bearer ${staff.token}`),
+      claimsOptions(staff.environment),
+    );
+    expect(staffClaims.tokenUse).toBeUndefined();
+  }).pipe(withGatewayComposition),
+);
+
+it.effect('never accepts a storefront access token as an ordinary assertion', () =>
+  Effect.gen(function* refuseAccessTokenAsAssertion() {
+    const fixture = yield* makeStorefrontAccessToken;
+    const authorization = Redacted.make(`Bearer ${fixture.token}`);
+    const redemption = makeRedemptionCounter();
+    const refused = yield* storefrontEdgeVerifier
+      .verifyAndRedeem(authorization, { ...claimsOptions(fixture.environment), redemption })
+      .pipe(Effect.flip);
+    expect(isScopeError(refused)).toBe(true);
+    expect(redemption.count()).toBe(0);
+    expect(
+      isScopeError(
+        yield* storefrontEdgeVerifier.verify(authorization, claimsOptions(fixture.environment)).pipe(Effect.flip),
+      ),
+    ).toBe(true);
+  }).pipe(withGatewayComposition),
+);
+
+/** Swaps one character inside the signed payload, so only the signature check can refuse it. */
+const tamper = (token: string) => {
+  const [header, payload = '', signature] = token.split('.');
+  const swapped = `${payload.slice(0, 10)}${payload.charAt(10) === 'A' ? 'B' : 'A'}${payload.slice(11)}`;
+  return `${header}.${swapped}.${signature}`;
+};
+
+it.effect('applies the audience, expiry, issuer, signature and release checks of verify', () =>
+  Effect.gen(function* refuseUnusableAssertions() {
+    const fixture = yield* makeFixture(
+      'party-registry',
+      EXTERNAL_GATEWAY_ASSERTION_VERSION,
+      storefrontApplicationPrincipal,
+    );
+    const wrongAudience = yield* makeFixture(
+      'billing',
+      EXTERNAL_GATEWAY_ASSERTION_VERSION,
+      storefrontApplicationPrincipal,
+    );
+    const wrongRevision = yield* makeFixture(
+      'party-registry',
+      EXTERNAL_GATEWAY_ASSERTION_VERSION,
+      storefrontApplicationPrincipal,
+      { compositionRevision: 'f'.repeat(64) },
+    );
+    const isExpiredError = Schema.is(ActionPrincipalExpiredErrorSchema);
+    const isMissingError = Schema.is(ActionPrincipalMissingErrorSchema);
+    const refusals = [
+      {
+        authorization: `Bearer ${wrongAudience.token}`,
+        options: claimsOptions(wrongAudience.environment),
+        refusedAs: isScopeError,
+      },
+      {
+        authorization: `Bearer ${fixture.token}`,
+        options: { ...claimsOptions(fixture.environment), currentTimeSeconds: Effect.succeed(1_700_000_400) },
+        refusedAs: isExpiredError,
+      },
+      {
+        authorization: `Bearer ${fixture.token}`,
+        options: claimsOptions({ ...fixture.environment, ONTOS_GATEWAY_ISSUER: 'https://other.ontos.test' }),
+        refusedAs: isScopeError,
+      },
+      {
+        authorization: `Bearer ${tamper(fixture.token)}`,
+        options: claimsOptions(fixture.environment),
+        refusedAs: isInvalidError,
+      },
+      {
+        authorization: `Bearer ${wrongRevision.token}`,
+        options: claimsOptions(wrongRevision.environment),
+        refusedAs: isScopeError,
+      },
+      { options: claimsOptions(fixture.environment), refusedAs: isMissingError },
+    ];
+
+    for (const refusal of refusals) {
+      const authorization = Redacted.make(refusal.authorization);
+      const failure = yield* claimsVerifier.verifyAssertionClaims(authorization, refusal.options).pipe(Effect.flip);
+      const reference = yield* claimsVerifier.verify(authorization, refusal.options).pipe(Effect.flip);
+      expect(refusal.refusedAs(failure)).toBe(true);
+      expect(failure).toStrictEqual(reference);
+    }
+  }).pipe(withGatewayComposition),
 );

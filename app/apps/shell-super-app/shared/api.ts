@@ -1,5 +1,6 @@
 import { PaymentReconciliationGroup } from '@app/payment/payment-gateway-relay';
 import { GatewayContextApiGroup } from '@app/shared-contracts';
+import { StorefrontClientTokenApiGroup } from '@app/shared-contracts/storefront-client-token';
 import { SYMMY_FIXTURE_ROUTES, SYMMY_ROUTES } from '@app/shared-contracts/symmy';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from '@modern-js/bff-effect/effect-client';
 import { OpenApi } from 'effect/http-api';
@@ -19,6 +20,7 @@ import {
 } from '../api/symmy/contract.ts';
 import { SymmyAuthentication } from '../api/symmy/authentication.ts';
 import { SymmyDefectBoundary } from '../api/symmy/defect-boundary.ts';
+import { StorefrontClientTokenBoundary } from '../api/auth/storefront-client/boundary.ts';
 import { PaymentNotificationBoundary } from '../api/payment-gateway/notification-boundary.ts';
 import { PaymentNotificationsGroup } from '../api/payment-gateway/notification-contract.ts';
 import { PaymentReconciliationBoundary } from '../api/payment-gateway/reconciliation-boundary.ts';
@@ -26,7 +28,7 @@ import { SymmyCustomersResponseSchema } from '../api/symmy/customers-public-cont
 import { SymmyCustomersBatchRequestSchema } from '../api/symmy/customers-batch-request-contract.ts';
 import { SymmyCustomerGroupsBatchResponseSchema } from '../api/symmy/customer-groups-batch-public-contract.ts';
 import { SymmyCustomerGroupsBatchRequestSchema } from '../api/symmy/customer-groups-batch-request-contract.ts';
-import { SymmyGroupCustomersBatchPayloadSchema } from '../api/symmy/group-customers-batch-request-contract.ts';
+import { SymmyGroupCustomersRoutePayloadSchema } from '../api/symmy/group-customers-batch-request-contract.ts';
 import { SymmyPriceListsBatchRequestSchema } from '../api/symmy/price-lists-batch-upsert-request-contract.ts';
 import { SymmyPriceListPricesBatchRequestSchema } from '../api/symmy/price-lists-prices-batch-request-contract.ts';
 import { SymmyPriceListsResponseSchema } from '../api/symmy/price-lists-public-contract.ts';
@@ -81,7 +83,7 @@ const adminRegionsEndpoint = HttpApiEndpoint.get('adminRegions', SYMMY_ROUTES.ad
 const customerGroupCustomersBatchEndpoint = HttpApiEndpoint.post(
   'customerGroupCustomersBatch',
   nativeSymmyPath(SYMMY_ROUTES.customerGroupCustomersBatch.path),
-  { ...symmySubmitOptions, params: symmyCodeParams, payload: SymmyGroupCustomersBatchPayloadSchema },
+  { ...symmySubmitOptions, params: symmyCodeParams, payload: SymmyGroupCustomersRoutePayloadSchema },
 );
 const customerGroupsBatchEndpoint = HttpApiEndpoint.post('customerGroupsBatch', SYMMY_ROUTES.customerGroupsBatch.path, {
   ...symmyWriteOptions,
@@ -294,4 +296,6 @@ export const ShellAuthenticationApi = HttpApi.make('shellAuthenticationApi')
   // Payment gateway relay (#1157): typed PSP notification and reconciliation driver ingress.
   .add(PaymentNotificationsGroup.middleware(PaymentNotificationBoundary))
   // The reconciliation driver is not part of Shell's callable OpenAPI surface.
-  .add(PaymentReconciliationGroup.annotate(OpenApi.Exclude, true).middleware(PaymentReconciliationBoundary));
+  .add(PaymentReconciliationGroup.annotate(OpenApi.Exclude, true).middleware(PaymentReconciliationBoundary))
+  // OAuth 2.0 Client Credentials of the Commerce Storefront API (#1417): server-to-server only, never a browser call.
+  .add(StorefrontClientTokenApiGroup.middleware(StorefrontClientTokenBoundary));

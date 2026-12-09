@@ -1,4 +1,5 @@
-import { Cause, ConfigProvider, Crypto, Effect, Exit, Option, Redacted, Schema } from 'effect';
+import { Cause, ConfigProvider, Effect, Exit, Option, Redacted, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient } from 'effect/http';
 import { expect, it } from 'effect-rstest';
 
@@ -11,10 +12,7 @@ const environment = ConfigProvider.fromEnvRecord({
   ONTOS_GATEWAY_MODULE_API_KEY: 'shared-environment-module-key',
   ONTOS_SHELL_GATEWAY_BASE_URL: 'https://shell.example.test/shell-super-app-api',
 });
-const crypto = Crypto.make({
-  digest: () => Effect.succeed(new Uint8Array()),
-  randomBytes: (size) => new Uint8Array(size).fill(1),
-});
+const crypto = SecureRandom.make((size) => new Uint8Array(size).fill(1));
 
 /** The key one delegated call presented, called by `callingAppId` from wherever it runs (no overlay anywhere). */
 const presentedKey = (callingAppId: string) =>

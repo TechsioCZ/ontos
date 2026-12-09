@@ -7,7 +7,7 @@
 
 /** The workspace directory a package task such as `./verticals/privacy#2/8` runs in; undefined for root and whole proofs. */
 export const taskDirectory = (task: string) =>
-  /^\.\/(?<directory>[a-z0-9-]+(?:\/[a-z0-9-]+)*)(?:#\d+\/\d+)?$/u.exec(task)?.groups?.directory;
+  /^\.\/(?<directory>[a-z0-9-]+(?:\/[a-z0-9-]+)*)(?:#\d+\/\d+)?$/u.exec(task)?.groups?.['directory'];
 
 /** Every task form scripts/ci/run-integration-suites.sh executes; anything else widens the plan instead of vanishing. */
 export const knownTask = (task: string) =>

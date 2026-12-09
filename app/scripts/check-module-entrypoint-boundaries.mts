@@ -15,7 +15,7 @@ import type {
 import { parseSync } from 'oxc-parser';
 import type { Expression } from 'oxc-parser';
 import { NodeRuntime, NodeServices } from '@effect/platform-node';
-import { LanguageVariant, SyntaxKind, createScanner } from '@typescript/native/unstable/ast';
+import { LanguageVariant, SyntaxKind, createScanner } from 'tsrs/ast';
 import {
   Config,
   Console,
@@ -101,6 +101,7 @@ import {
   hasOwnerDeclaredProviderManifest,
   hasOwnerDeclaredProviderReadContract,
 } from './generated-module-api-boundary.mts';
+import { channelIngressViolations, hasChannelIngress } from './channel-ingress-boundary.mts';
 import {
   maskNonCode,
   MODULE_CONTRACT_GENERATOR_HEADER,
@@ -139,20 +140,21 @@ const sortStrings = (values: readonly string[]): readonly string[] => {
 };
 
 const isGeneratedInfrastructureReadinessApi = (file: string, source: string): boolean => {
-  const stem = /(?<stem>[^/]+)\/[^/]+\/[^/]+$/u.exec(file)?.groups?.stem;
-  if (stem === undefined) {
+  const segments = file.split('/');
+  const [stem, ...descendants] = segments.length < 3 ? [] : segments.slice(-3);
+  if (stem === undefined || stem === '' || descendants.includes('')) {
     return false;
   }
   const endpoints = [
     ...source.matchAll(/HttpApiEndpoint\.(?<method>get|post)\(\s*'(?<name>[^']+)'\s*,\s*'(?<path>[^']+)'/gu),
   ].map((match) => {
     const { groups } = match;
-    return `${groups?.method}:${groups?.name}:${groups?.path}`;
+    return `${groups?.['method']}:${groups?.['name']}:${groups?.['path']}`;
   });
   return (
     endpoints.length === 1 &&
     endpoints[0] === `get:readiness:/${stem}/readiness` &&
-    source.includes(`export const ${stem}ApiContract = {`)
+    source.includes(`export const ${toCamelCase(stem)}ApiContract = {`)
   );
 };
 
@@ -199,11 +201,11 @@ const requireDefined = <Value,>(
   value === undefined ? fail(file, message) : Effect.succeed(value);
 
 interface ParsedEntrypoint {
-  readonly access?: string;
-  readonly authorization?: InventoryAuthorization;
-  readonly entrypointKey?: string;
-  readonly moduleKey?: string;
-  readonly role?: string;
+  readonly access: string | undefined;
+  readonly authorization: InventoryAuthorization | undefined;
+  readonly entrypointKey: string | undefined;
+  readonly moduleKey: string | undefined;
+  readonly role: string | undefined;
   readonly scope: 'System' | 'Tenant';
 }
 
@@ -305,7 +307,7 @@ const resolveTopLevelStringConstant = (source: string, identifier: string): stri
       new RegExp(`^const\\s+${identifier}\\s*=\\s*(['"])(?<value>[^'"]+)\\1(?:\\s+as\\s+const)?;\\s*$`, 'gmu'),
     ),
   ];
-  return matches.length === 1 ? matches[0]?.groups?.value : undefined;
+  return matches.length === 1 ? matches[0]?.groups?.['value'] : undefined;
 };
 
 const readCapabilityIssuance = (properties: ReadonlyMap<string, string>): InventoryAuthorization | undefined => {
@@ -514,11 +516,14 @@ const readImportedModuleSpecifiers = (source: string): readonly string[] => {
   return specifiers;
 };
 
-const authorizationEquals = (left: InventoryAuthorization | undefined, right: InventoryAuthorization): boolean => {
-  if (left?.kind !== right.kind) {
+const authorizationEquals = (
+  left: InventoryAuthorization | undefined,
+  right: InventoryAuthorization | undefined,
+): boolean => {
+  if (left?.kind !== right?.kind) {
     return false;
   }
-  return right.kind === 'capability_issuance' && left.kind === 'capability_issuance'
+  return right?.kind === 'capability_issuance' && left?.kind === 'capability_issuance'
     ? left.credential === right.credential
     : true;
 };
@@ -739,20 +744,20 @@ const readActionConstantImports = (source: string, identifier: string): readonly
       /^import\s+(?:(?<typeOnly>type)\s+)?\{(?<members>[^}]*)\}\s+from\s*(?<quote>['"])(?<modulePath>[^'"]+)\k<quote>;$/u.exec(
         commented.slice(token.start, tokens[end]?.end).trim(),
       );
-    const candidates = (statement?.groups?.members ?? '').split(',').flatMap((member) => {
+    const candidates = (statement?.groups?.['members'] ?? '').split(',').flatMap((member) => {
       const binding =
         /^(?:(?<typeOnly>type)\s+)?(?<imported>[A-Za-z_$][A-Za-z0-9_$]*)(?:\s+as\s+(?<local>[A-Za-z_$][A-Za-z0-9_$]*))?$/u.exec(
           member.trim(),
         );
-      const imported = binding?.groups?.imported;
+      const imported = binding?.groups?.['imported'];
       return imported !== undefined &&
-        (binding?.groups?.local ?? imported) === identifier &&
-        statement?.groups?.modulePath !== undefined
+        (binding?.groups?.['local'] ?? imported) === identifier &&
+        statement?.groups?.['modulePath'] !== undefined
         ? [
             {
               imported,
-              modulePath: statement.groups.modulePath,
-              typeOnly: statement.groups.typeOnly !== undefined || binding?.groups?.typeOnly !== undefined,
+              modulePath: statement.groups['modulePath'],
+              typeOnly: statement.groups['typeOnly'] !== undefined || binding?.groups?.['typeOnly'] !== undefined,
             },
           ]
         : [];
@@ -828,7 +833,7 @@ const readActionEntrypoints = (
   const action =
     /^verticals\/party-registry\/src\/actions\/(?<action>(?:archive|unarchive)-(?:organization|person)-engagement)\.action\.ts$/u.exec(
       file,
-    )?.groups?.action;
+    )?.groups?.['action'];
   if (action === undefined && !containsIdentifier(source, new Set(['engagementLifecycleRegistration']))) {
     return inline;
   }
@@ -885,8 +890,8 @@ const requireGeneratedActionEntrypoint = (sourceMap: ReadonlyMap<string, string>
     if (!hasGeneratedSourceHeader(source, `${ACTION_HEADER}\n`)) {
       yield* fail(file, 'Actions must be created and maintained with scaffold:action');
     }
-    const owner = /^\/\/ @ontos-action-owner (?<owner>.+)$/mu.exec(source)?.groups?.owner;
-    const action = /^\/\/ @ontos-action-slug (?<action>.+)$/mu.exec(source)?.groups?.action;
+    const owner = /^\/\/ @ontos-action-owner (?<owner>.+)$/mu.exec(source)?.groups?.['owner'];
+    const action = /^\/\/ @ontos-action-slug (?<action>.+)$/mu.exec(source)?.groups?.['action'];
     const descriptorMessage =
       'regenerate this Action with scaffold:action so it has its governed action/write entrypoint';
     const definedOwner = yield* requireDefined(owner, file, descriptorMessage);
@@ -917,8 +922,8 @@ const requireGeneratedWorkerEntrypoint = (file: string, source: string) =>
     if (!hasGeneratedSourceHeader(source, `${WORKER_HEADER}\n`)) {
       yield* fail(file, 'Outbox Workers must be created and maintained with scaffold:outbox-worker');
     }
-    const owner = /^\/\/ @ontos-outbox-worker-owner (?<owner>.+)$/mu.exec(source)?.groups?.owner;
-    const workerKey = /^\/\/ @ontos-outbox-worker-key (?<workerKey>.+)$/mu.exec(source)?.groups?.workerKey;
+    const owner = /^\/\/ @ontos-outbox-worker-owner (?<owner>.+)$/mu.exec(source)?.groups?.['owner'];
+    const workerKey = /^\/\/ @ontos-outbox-worker-key (?<workerKey>.+)$/mu.exec(source)?.groups?.['workerKey'];
     const descriptorMessage =
       'regenerate this Worker with scaffold:outbox-worker so it has its governed worker/background entrypoint';
     const definedOwner = yield* requireDefined(owner, file, descriptorMessage);
@@ -2151,6 +2156,7 @@ const hasSchemaFieldsProjectionCall = (
         (isSchemaParameterProjection(field.value, parameter.name) ||
           hasOnlyNativeContractLeaves(state, module, field.value)),
     ) &&
+    node.arguments[0] !== undefined &&
     hasNativeSchemaProjectionArgument(state, module, node.arguments[0], checkSource, node)
   );
 };
@@ -4359,6 +4365,7 @@ const validateRouteSource = (state: BoundaryCheckState, file: string, source: st
     const moduleOwner = expectedScope === 'tenant' ? [...moduleIds][0] : owner;
     if (moduleOwner === undefined || (expectedScope === 'tenant' && moduleIds.size !== 1)) {
       yield* fail(file, 'MicroVertical route metadata must declare exactly one manifest moduleId');
+      return;
     }
     state.routeEntrypoints.push({
       deployment: owner,
@@ -4369,7 +4376,7 @@ const validateRouteSource = (state: BoundaryCheckState, file: string, source: st
 
 const validateGovernedSource = (file: string, source: string) =>
   Effect.gen(function* validateGovernedSourceEffect() {
-    const category = /\/src\/(?<category>components|search|reports)\//u.exec(`/${file}`)?.groups?.category;
+    const category = /\/src\/(?<category>components|search|reports)\//u.exec(`/${file}`)?.groups?.['category'];
     const expectedHeader = governedSourceHeader(category);
     const invalidGovernedSource =
       /\/src\/public-components\//u.test(`/${file}`) ||
@@ -4409,11 +4416,11 @@ const generatedProviderLocation = (file: string, source: string): GeneratedProvi
   ];
   for (const pattern of locations) {
     const provider = pattern.exec(file)?.groups;
-    if (provider?.name !== undefined && provider.vertical !== undefined) {
+    if (provider?.['name'] !== undefined && provider['vertical'] !== undefined) {
       return {
-        kind: provider.kind === 'search' ? 'search' : 'report',
-        name: provider.name,
-        vertical: provider.vertical,
+        kind: provider['kind'] === 'search' ? 'search' : 'report',
+        name: provider['name'],
+        vertical: provider['vertical'],
       };
     }
   }
@@ -4421,7 +4428,7 @@ const generatedProviderLocation = (file: string, source: string): GeneratedProvi
 };
 
 const providerModuleId = (manifest: string): string =>
-  /@ontos-module-id (?<moduleId>[a-z0-9-]+(?:\.[a-z0-9-]+)*)(?![a-z0-9-])/u.exec(manifest)?.groups?.moduleId ?? '';
+  /@ontos-module-id (?<moduleId>[a-z0-9-]+(?:\.[a-z0-9-]+)*)(?![a-z0-9-])/u.exec(manifest)?.groups?.['moduleId'] ?? '';
 
 const providerObjectProperty = (object: Expression | undefined, key: string): Expression | undefined => {
   if (object?.type !== 'ObjectExpression') {
@@ -4596,9 +4603,7 @@ const validateGeneratedProviderClient = (
       ),
       serverHeader: hasGeneratedSourceHeader(serverSource, generatedHeader),
     };
-    const failedChecks = Object.entries(providerChecks)
-      .filter(([, valid]) => !valid)
-      .map(([checkName]) => checkName);
+    const failedChecks = Object.entries(providerChecks).flatMap(([checkName, valid]) => (valid ? [] : [checkName]));
     if (failedChecks.length > 0) {
       yield* fail(
         file,
@@ -4649,8 +4654,8 @@ const isGeneratedActionHttpContract = (
   const contract = /^(?<vertical>verticals\/[a-z][a-z0-9-]*)\/shared\/apis\/(?<slug>[a-z][a-z0-9-]*)-action\.ts$/u.exec(
     file,
   );
-  const vertical = contract?.groups?.vertical;
-  const slug = contract?.groups?.slug;
+  const vertical = contract?.groups?.['vertical'];
+  const slug = contract?.groups?.['slug'];
   const moduleId =
     vertical === undefined ? undefined : providerModuleId(sourceOrEmpty(sourceMap, `${vertical}/vertical.manifest.ts`));
   return (
@@ -4950,8 +4955,25 @@ const validateCanonicalModuleRoute = (state: BoundaryCheckState) =>
     }
   });
 
+/** A generated channel group declares the public entrypoint the edge gates before its handlers run. */
+const isChannelIngressDescriptor = (file: string): boolean =>
+  /^verticals\/[^/]+\/api\/ingress\/[a-z0-9-]+-ingress\.ts$/u.test(file);
+
+const validateChannelIngress = (state: BoundaryCheckState) =>
+  Effect.gen(function* validateChannelIngressEffect() {
+    for (const [verticalPath, appId] of state.owners) {
+      if (!verticalPath.startsWith('apps/') && hasChannelIngress(state.sourceMap, verticalPath)) {
+        const [violation] = channelIngressViolations(state.sourceMap, verticalPath, appId);
+        if (violation !== undefined) {
+          yield* fail(verticalPath, violation);
+        }
+      }
+    }
+  });
+
 const isInventoryDescriptorSource = (file: string): boolean =>
   file.endsWith(ACTION_EXTENSION) ||
+  isChannelIngressDescriptor(file) ||
   (file.endsWith('.worker.ts') && file.includes('/src/workers/')) ||
   file.endsWith('/route.meta.ts') ||
   (file.endsWith('.read.ts') && file.includes('/src/api/')) ||
@@ -4989,8 +5011,8 @@ const appendBusinessPermissionInventoryEntry = (state: BoundaryCheckState, file:
     if (!source.startsWith(`${BUSINESS_PERMISSION_HEADER}\n`)) {
       return;
     }
-    const owner = /^\/\/ @ontos-permission-owner (?<owner>.+)$/mu.exec(source)?.groups?.owner;
-    const key = /^\/\/ @ontos-permission-code (?<key>.+)$/mu.exec(source)?.groups?.key;
+    const owner = /^\/\/ @ontos-permission-owner (?<owner>.+)$/mu.exec(source)?.groups?.['owner'];
+    const key = /^\/\/ @ontos-permission-code (?<key>.+)$/mu.exec(source)?.groups?.['key'];
     state.businessPermissionEntries.push({
       key: yield* requireDefined(key, file, 'regenerate this business permission with scaffold:permission'),
       owner: yield* requireDefined(owner, file, 'regenerate this business permission with scaffold:permission'),
@@ -5055,12 +5077,13 @@ const validateManifestImports = (
   Effect.gen(function* validateManifestImportsEffect() {
     const manifestDirectory = path.dirname(normalizedFile);
     const manifestImports = new Set(
-      readImportedModuleSpecifiers(sourceOrEmpty(state.sourceMap, normalizedFile))
-        .filter((specifier) => specifier.startsWith('./'))
-        .map((specifier) => {
-          const importedFile = path.join(manifestDirectory, specifier).replaceAll('\\', '/');
-          return importedFile.endsWith('.ts') ? importedFile : `${importedFile}.ts`;
-        }),
+      readImportedModuleSpecifiers(sourceOrEmpty(state.sourceMap, normalizedFile)).flatMap((specifier) => {
+        if (!specifier.startsWith('./')) {
+          return [];
+        }
+        const importedFile = path.join(manifestDirectory, specifier).replaceAll('\\', '/');
+        return [importedFile.endsWith('.ts') ? importedFile : `${importedFile}.ts`];
+      }),
     );
     const missing = [...sourceFiles].filter((file) => !manifestImports.has(file));
     const stale = [...manifestImports].filter((file) => !sourceFiles.has(file));
@@ -5105,34 +5128,72 @@ const validateRouteManifests = (path: Path.Path, files: readonly string[], root:
     }
   });
 
-const GATEWAY_CONTRACT_FILE = 'packages/shared-contracts/src/gateway-context.ts';
 const SHELL_API_CONTRACT_FILE = 'apps/shell-super-app/shared/api.ts';
 const SHELL_API_RUNTIME_FILE = 'apps/shell-super-app/api/index.ts';
 
+interface GatewayIssuerGroupBinding {
+  readonly contractFile: string;
+  readonly group: string;
+  readonly groupId: string;
+  readonly importStatement: string;
+  /** How the Shell API must mount the group, including any boundary the issuer may not be served without. */
+  readonly mount: RegExp;
+}
+
 interface GatewayIssuerBinding {
   readonly credential: 'session' | 'api_key';
+  readonly group: GatewayIssuerGroupBinding;
   readonly handler: string;
   readonly path: string;
 }
 
+const managedKeyCredential = 'api_key' as const;
+const gatewayContractFile = 'packages/shared-contracts/src/gateway-context.ts';
+
+const gatewayContextGroupBinding: GatewayIssuerGroupBinding = {
+  contractFile: gatewayContractFile,
+  group: 'GatewayContextApiGroup',
+  groupId: 'gatewayContext',
+  importStatement: "import { GatewayContextApiGroup } from '@app/shared-contracts'",
+  mount: /\.add\(\s*GatewayContextApiGroup\s*\)/u,
+};
+
+const storefrontClientTokenGroupBinding: GatewayIssuerGroupBinding = {
+  contractFile: 'packages/shared-contracts/src/storefront-client-token.ts',
+  group: 'StorefrontClientTokenApiGroup',
+  groupId: 'storefrontClientToken',
+  importStatement: "import { StorefrontClientTokenApiGroup } from '@app/shared-contracts/storefront-client-token'",
+  mount: /\.add\(\s*StorefrontClientTokenApiGroup\.middleware\(\s*StorefrontClientTokenBoundary\s*\)\s*\)/u,
+};
+
 // These are the existing Shell issuer contracts, including the module delegation
-// authenticated by an API key. Credential kind alone cannot select a handler.
+// authenticated by an API key and the Storefront Client token endpoint, whose client
+// secret is a managed API key. Credential kind alone cannot select a handler.
 const gatewayIssuerBinding = (entrypointKey: string): GatewayIssuerBinding | null =>
   Match.value(entrypointKey).pipe(
     Match.when('shell.gateway-context.issue.session', (): GatewayIssuerBinding => ({
       credential: 'session',
+      group: gatewayContextGroupBinding,
       handler: 'issueGatewayContext',
       path: shellGatewayContextContract.issueGatewayContextPath,
     })),
     Match.when('shell.gateway-context.issue.api-key', (): GatewayIssuerBinding => ({
-      credential: 'api_key',
+      credential: managedKeyCredential,
+      group: gatewayContextGroupBinding,
       handler: 'issueApiKeyGatewayContext',
       path: shellGatewayContextContract.issueApiKeyGatewayContextPath,
     })),
     Match.when('shell.gateway-context.issue.delegated', (): GatewayIssuerBinding => ({
-      credential: 'api_key',
+      credential: managedKeyCredential,
+      group: gatewayContextGroupBinding,
       handler: 'issueDelegatedGatewayContext',
       path: shellGatewayContextContract.issueDelegatedGatewayContextPath,
+    })),
+    Match.when('shell.gateway-context.issue.storefront-client-token', (): GatewayIssuerBinding => ({
+      credential: managedKeyCredential,
+      group: storefrontClientTokenGroupBinding,
+      handler: 'issueStorefrontClientToken',
+      path: shellGatewayContextContract.issueStorefrontClientTokenPath,
     })),
     Match.orElse(() => null),
   );
@@ -5160,10 +5221,10 @@ export const validateGatewayIssuerEntrypoints = (issuers: readonly GatewayIssuer
         issuer.surface === 'capability_issuance'
       );
     });
-    if (issuers.length !== 3 || !exactIssuers) {
+    if (issuers.length !== 4 || !exactIssuers) {
       yield* fail(
-        GATEWAY_CONTRACT_FILE,
-        'gateway authorization contract must classify exactly the session, direct API-key, and module delegation issuers',
+        gatewayContractFile,
+        'gateway authorization contract must classify exactly the session, direct API-key, module delegation, and Storefront Client token issuers',
       );
     }
   });
@@ -5187,7 +5248,7 @@ const validateGatewayRuntime = (shellApiContract: string, shellApiRuntime: strin
     if (!shellApiContract.includes('.add(GatewayContextApiGroup)') || !allHandlersMounted) {
       yield* fail(
         SHELL_API_RUNTIME_FILE,
-        'all three classified capability issuers must be mounted by the Shell API runtime',
+        'all four classified capability issuers must be mounted by the Shell API runtime',
       );
     }
   });
@@ -5205,34 +5266,37 @@ const gatewayDeclaration = (source: string, name: string): string => {
 
 const hasMountedIssuerPath = (
   source: string,
-  gatewaySource: string,
+  sourceMap: ReadonlyMap<string, string>,
   issuer: (typeof gatewayContextAuthorizationEntrypoints)[number],
 ): boolean => {
   const binding = gatewayIssuerBinding(issuer.entrypointKey);
   if (binding === null || binding.path !== issuer.path) {
     return false;
   }
+  const { contractFile, group, groupId, importStatement, mount } = binding.group;
   const name = binding.handler;
   const endpointPath = issuer.path.slice(shellGatewayContextContract.apiPrefix.length);
-  const group = gatewayDeclaration(gatewaySource, 'GatewayContextApiGroup');
+  const declaration = gatewayDeclaration(sourceOrEmpty(sourceMap, contractFile), group);
   const shellApi = gatewayDeclaration(source, 'ShellAuthenticationApi');
   return (
-    maskNonCode(source, true).includes("import { GatewayContextApiGroup } from '@app/shared-contracts'") &&
+    maskNonCode(source, true).includes(importStatement) &&
     shellApi.startsWith('HttpApi.make(') &&
-    /\.add\(\s*GatewayContextApiGroup\s*\)/u.test(shellApi) &&
-    group.startsWith("HttpApiGroup.make('gatewayContext')") &&
-    new RegExp(`\\.add\\(\\s*HttpApiEndpoint\\.post\\(\\s*'${name}'\\s*,\\s*'${endpointPath}'\\s*,`, 'u').test(group)
+    mount.test(shellApi) &&
+    declaration.startsWith(`HttpApiGroup.make('${groupId}')`) &&
+    new RegExp(`\\.add\\(\\s*HttpApiEndpoint\\.post\\(\\s*'${name}'\\s*,\\s*'${endpointPath}'\\s*,`, 'u').test(
+      declaration,
+    )
   );
 };
 
 // ---------------------------------------------------------------------------------------------------------------
-// Demo-only exception 6: the demo's capability issuers beside main's three gateway issuers.
+// Demo-only exception 6: the demo's capability issuers beside main's four gateway issuers.
 // The API-key read relay and the Shell document's two session issuers are classified in
-// `demoCapabilityIssuerEntrypoints`, so main's exact-three issuer rule and its Shell gateway database proof hold. They
+// `demoCapabilityIssuerEntrypoints`, so main's exact-four issuer rule and its Shell gateway database proof hold. They
 // get the same treatment as main's issuers: an exact classification, a declared endpoint in their own contract group,
 // that group added to the Shell API, a mounted runtime handler, and an entry in the protected entrypoint inventory.
 // ---------------------------------------------------------------------------------------------------------------
-export interface DemoGatewayIssuerBinding extends GatewayIssuerBinding {
+export interface DemoGatewayIssuerBinding extends Omit<GatewayIssuerBinding, 'group'> {
   readonly contractFile: string;
   readonly entrypointKey: string;
   readonly groupExport: string;
@@ -5241,7 +5305,7 @@ export interface DemoGatewayIssuerBinding extends GatewayIssuerBinding {
 
 export const demoGatewayIssuerBindings: readonly DemoGatewayIssuerBinding[] = [
   {
-    contractFile: GATEWAY_CONTRACT_FILE,
+    contractFile: gatewayContractFile,
     credential: 'api_key',
     entrypointKey: 'shell.gateway-read.issue.api-key',
     groupExport: 'ApiKeyGatewayReadApiGroup',
@@ -5313,7 +5377,7 @@ export const validateDemoCapabilityIssuers = (
   Effect.gen(function* validateDemoCapabilityIssuersEffect() {
     if (!hasClassifiedDemoIssuers(demoCapabilityIssuerEntrypoints)) {
       yield* fail(
-        GATEWAY_CONTRACT_FILE,
+        gatewayContractFile,
         'demo capability issuers must classify exactly the API-key read relay and the Shell document gateway batch issuer',
       );
     }
@@ -5332,14 +5396,14 @@ export const validateDemoCapabilityIssuers = (
 
 const validateGatewayContract = (state: BoundaryCheckState) =>
   Effect.gen(function* validateGatewayContractEffect() {
-    const gatewayContract = sourceOrEmpty(state.sourceMap, GATEWAY_CONTRACT_FILE);
+    const gatewayContract = sourceOrEmpty(state.sourceMap, gatewayContractFile);
     const shellApiContract = sourceOrEmpty(state.sourceMap, SHELL_API_CONTRACT_FILE);
     const shellApiRuntime = sourceOrEmpty(state.sourceMap, SHELL_API_RUNTIME_FILE);
     yield* validateGatewayIssuerEntrypoints(gatewayContextAuthorizationEntrypoints);
     for (const issuer of gatewayContextAuthorizationEntrypoints) {
       if (
         !gatewayContract.includes(`'${issuer.path}'`) ||
-        !hasMountedIssuerPath(shellApiContract, gatewayContract, issuer)
+        !hasMountedIssuerPath(shellApiContract, state.sourceMap, issuer)
       ) {
         yield* fail(
           SHELL_API_CONTRACT_FILE,
@@ -5409,6 +5473,7 @@ const checkModuleEntrypointBoundariesEffect = (workspaceRoot: string) =>
     for (const problem of packageReadProblems(sourceMap, state.owners)) {
       yield* fail(problem.slice(0, problem.indexOf(': ')), problem.slice(problem.indexOf(': ') + 2));
     }
+    yield* validateChannelIngress(state);
     yield* validateCanonicalModuleRoute(state);
     yield* validateRouteManifests(path, files, root, state);
     yield* validateGatewayContract(state);

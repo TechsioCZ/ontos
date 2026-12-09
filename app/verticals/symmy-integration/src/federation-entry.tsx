@@ -25,19 +25,15 @@ const SymmyIntegrationRouteContent = () => {
   );
 };
 
-const SymmyIntegrationRoute = (props: Record<string, never>): JSX.Element => {
-  void props;
-
-  return (
-    <FederatedI18nBoundary
-      defaultNamespace="symmy-integration"
-      fallbackLanguage="en"
-      resources={federatedI18nResources}
-      supportedLanguages={federatedI18nLanguages}
-    >
-      <SymmyIntegrationRouteContent />
-    </FederatedI18nBoundary>
-  );
-};
+const SymmyIntegrationRoute = (_props: Record<string, never>): JSX.Element => (
+  <FederatedI18nBoundary
+    defaultNamespace="symmy-integration"
+    fallbackLanguage="en"
+    resources={federatedI18nResources}
+    supportedLanguages={federatedI18nLanguages}
+  >
+    <SymmyIntegrationRouteContent />
+  </FederatedI18nBoundary>
+);
 
 export default SymmyIntegrationRoute;

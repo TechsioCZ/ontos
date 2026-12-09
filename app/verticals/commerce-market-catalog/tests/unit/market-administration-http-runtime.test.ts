@@ -30,7 +30,8 @@ import { makeReadTestHarness } from '@app/core-runtime/testing/reads';
 import { NodeCrypto, NodeHttpServer } from '@effect/platform-node';
 import { resolveEffectBffModuleHandler } from '@modern-js/bff-effect/effect';
 import { defineEffectBff, dispatchEffectBffRequest } from '@modern-js/bff-effect/effect-edge';
-import { Clock, ConfigProvider, Context, Crypto, DateTime, Effect, Layer, Predicate, Schema } from 'effect';
+import { Clock, ConfigProvider, Context, DateTime, Effect, Layer, Predicate, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { HttpServer, HttpServerResponse } from 'effect/http';
 import { assert, expect, it, rstest } from 'effect-rstest';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
@@ -237,7 +238,7 @@ for (const scenario of scenarios) {
         Effect.provideService(MarketRetirementRuntimeBindings, {
           base: unusedActionRuntime,
           coreFactory: Layer.succeed(ActionRuntime, unusedActionRuntime),
-          crypto: yield* Crypto.Crypto,
+          crypto: yield* SecureRandom.SecureRandom,
           readRuntime: harness.runtime,
           scopeResolver: { resolve: () => Effect.die('An administration Read must not resolve an Action scope') },
         }),

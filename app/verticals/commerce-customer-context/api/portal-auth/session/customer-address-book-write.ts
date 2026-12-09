@@ -1,5 +1,6 @@
 import { ActionRuntime } from '@app/core-runtime';
-import { Crypto, Effect, Match } from 'effect';
+import { Effect, Match } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 
 import { mapAddSavedAddressActionProblem } from '../../add-saved-address-action-problems.ts';
 import { mapRemoveSavedAddressActionProblem } from '../../remove-saved-address-action-problems.ts';
@@ -42,7 +43,7 @@ export const changeCustomerOwnAddressBook = Effect.fn('CustomerOwnAddressBook.ch
   },
 ) {
   const principal = yield* admittedCustomerPrincipal(scope, problems.unavailable);
-  const correlationId = yield* (yield* Crypto.Crypto).randomUUIDv4().pipe(Effect.mapError(problems.unavailable));
+  const correlationId = yield* SecureRandom.SecureRandom.use((random) => random.uuidV4());
   const profile = customerAddressBookProfile(scope);
   const runtime = yield* ActionRuntime;
   const invocation = {

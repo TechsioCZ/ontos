@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
-import { DateTime, Effect, Logger, Option, Ref, Schema } from 'effect';
+import { redactingLogger } from '@app/core-runtime/observability/runtime-loggers';
+import { DateTime, Effect, Logger, Option, Ref, References, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import type {
@@ -544,46 +545,32 @@ it.effect('keeps tracked Attempts and spends no budget when opening a compositio
   }),
 );
 
-it.effect('says why an advance failed, as the HTTP continuation does, rather than only its tag', () =>
-  Effect.gen(function* explainsFailedAdvance() {
-    const attempt: ReadEnrollmentAttemptInput = {
-      portalEnrollmentAttemptId: attemptId(randomUUID()),
-      tenantId: tenantId(randomUUID()),
-    };
-    const driverFailure = new Error('permission denied for table user');
-    const pass: CommerceEnrollmentContinuationSweepPass = {
-      advance: () =>
-        Effect.fail(
-          attemptUnavailable(
-            'Current provider email verification is unavailable',
-            attempt.portalEnrollmentAttemptId,
-            driverFailure,
-          ),
-        ),
-      claimSweep: () => Effect.succeed(Option.some(1)),
-      compositionRevision: ORIGINAL_COMPOSITION_REVISION,
-      listDue: () => Effect.succeed([due(attempt)]),
-    };
-    const sweeper = yield* commerceEnrollmentContinuationSweeperFor({
-      continuation: { advance: pass.advance, openSweepPass: Effect.succeed(pass) },
-      staleAfterMillis: 0,
-    });
-    const logs: string[] = [];
-
-    yield* sweeper.sweep.pipe(
-      Effect.provide(
-        Logger.layer([
-          Logger.make((options) => {
-            logs.push(JSON.stringify(Logger.formatStructured.log(options)));
-          }),
-        ]),
+it.effect('logs a failed advance as a cause, so the redacting loggers keep its message out', () =>
+  Effect.gen(function* redactedSweeperFailure() {
+    const journal = yield* journalOf(
+      due({ portalEnrollmentAttemptId: attemptId(randomUUID()), tenantId: tenantId(randomUUID()) }),
+    );
+    const scripted = yield* scriptedContinuation(journal, 'HALTED');
+    const failing: CommerceEnrollmentContinuationService = {
+      ...scripted.service,
+      openSweepPass: scripted.service.openSweepPass.pipe(
+        Effect.map((pass) => ({ ...pass, advance: () => Effect.die(new Error('jana@example.test')) })),
       ),
+    };
+    const lines: string[] = [];
+    const capture = Logger.make((options) => {
+      lines.push(JSON.stringify(Logger.formatStructured.log(options)));
+    });
+
+    const sweeper = yield* commerceEnrollmentContinuationSweeperFor({ continuation: failing });
+    yield* sweeper.sweep.pipe(
+      Effect.provideService(Logger.CurrentLoggers, new Set([redactingLogger(capture)])),
+      Effect.provideService(References.MinimumLogLevel, 'Info'),
     );
 
-    // Every dependency an advance reaches fails with the same tag; only the reason and the cause
-    // say whether it was the provider database, Core or the owner transaction.
-    const warning = logs.find((line) => line.includes('could not advance this Attempt'));
-    expect(warning).toContain('Current provider email verification is unavailable');
-    expect(warning).toContain('permission denied for table user');
+    const transcript = lines.join('\n');
+    expect(transcript).toContain('could not advance this Attempt');
+    expect(transcript).toContain('Error: ');
+    expect(transcript).not.toContain('jana');
   }),
 );

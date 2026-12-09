@@ -390,7 +390,6 @@ const productPage = Effect.fn('MerchandiseQueries.productPage')(function* produc
         record = toProductRecord(product, stock, pricedRates, held);
       } else {
         const { variants: _variants, ...rest } = product;
-        void _variants;
         record = {
           ...rest,
           lowStock: row.lowStock,
@@ -500,8 +499,6 @@ export const staffProducts = (
       products: page.products.map((record): ProductRecord => {
         if (view.summary === true) {
           const { contentHistory: _history, photoLibrary: _library, ...summary } = record;
-          void _history;
-          void _library;
           const row = { ...summary, priceHistory: [] };
           return storefront ? withStorefrontVat(row, page.rates, page.held) : withStaffVat(row, page.rates, page.held);
         }
@@ -509,9 +506,6 @@ export const staffProducts = (
           return withStaffVat(record, page.rates, page.held);
         }
         const { contentHistory: _content, photoLibrary: _library, variants: _raw, ...publicProduct } = record;
-        void _raw;
-        void _content;
-        void _library;
         const projected = withStorefrontVat({ ...publicProduct, priceHistory: [] }, page.rates, page.held);
         return record.variantRecords === undefined
           ? projected

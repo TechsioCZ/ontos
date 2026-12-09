@@ -1,9 +1,13 @@
-import { Effect, ManagedRuntime } from "effect";
+import { Effect, Layer, ManagedRuntime } from "effect";
+import type { SecureRandom } from "effect/crypto";
 import type { FileSystem } from "effect/FileSystem";
 import { markLandingAnswered } from "./ontos/readiness.ts";
 
 let observing = false;
-let instrumentationRuntime: ManagedRuntime.ManagedRuntime<FileSystem, never> | undefined;
+type InstrumentationServices = FileSystem | SecureRandom.SecureRandom;
+let instrumentationRuntime:
+  | ManagedRuntime.ManagedRuntime<InstrumentationServices, never>
+  | undefined;
 
 // Shared owner reads are served stale for at most 10 minutes (shared-read.ts). One request to the landing page every
 // few minutes keeps the market directory, the category tree and the featured products inside that window, so the first
@@ -12,7 +16,7 @@ let instrumentationRuntime: ManagedRuntime.ManagedRuntime<FileSystem, never> | u
 // was answered (src/app/api/ontos/ready/route.ts).
 const WARM_EVERY_MS = 4 * 60_000;
 let warming = false;
-const warmLanding = (runtime: ManagedRuntime.ManagedRuntime<FileSystem, never>) => {
+const warmLanding = (runtime: ManagedRuntime.ManagedRuntime<InstrumentationServices, never>) => {
   if (warming) {
     return;
   }
@@ -68,8 +72,11 @@ const warmLanding = (runtime: ManagedRuntime.ManagedRuntime<FileSystem, never>) 
 
 export const register = async () => {
   if (process.env.NEXT_RUNTIME === "nodejs") {
-    const { layer } = await import("@effect/platform-node/NodeFileSystem");
-    instrumentationRuntime ??= ManagedRuntime.make(layer);
+    const [{ layer: fileSystem }, { layerSecureRandom }] = await Promise.all([
+      import("@effect/platform-node/NodeFileSystem"),
+      import("@effect/platform-node/NodeCrypto"),
+    ]);
+    instrumentationRuntime ??= ManagedRuntime.make(Layer.mergeAll(fileSystem, layerSecureRandom));
     const runtime = instrumentationRuntime;
     warmLanding(runtime);
     const [{ startStorefrontObservability }, { observeShellConnections }] = await Promise.all([

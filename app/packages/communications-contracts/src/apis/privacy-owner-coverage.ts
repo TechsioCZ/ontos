@@ -13,6 +13,12 @@ import {
   REQUIRED_INPUT_KEYS,
   scopePartRefs,
 } from '../privacy-owner/inventory.ts';
+import {
+  ExternalCopyRelationshipSchema,
+  ExternalDisclosureSchema,
+  ProviderMeasureCapabilitySchema,
+  ProviderSideObligationSchema,
+} from '../privacy-owner/outcome.ts';
 
 const LookupRefSchema = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1000), Schema.isTrimmed());
 const ResourceKeySchema = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200), Schema.isTrimmed()).pipe(
@@ -186,14 +192,26 @@ export const PrivacyOwnerCoverageResponseSchema = Schema.Struct({
   coverage: Schema.toEncoded(PrivacyOwnerCoverageResultSchema),
   /** Per category: the Privacy inputs still open. A gap is pending review, never a retention default. */
   configuration: Schema.Array(ConfigurationSchema),
-  /** Every provider that was handed a message, including providers replaced later (#603). Never provider-side disposition. */
+  /**
+   * Every provider a message may have reached, including providers replaced later (#603). Never provider-side disposition.
+   * `holderRef` is a technical reference to the transport account, not a legal role holder (#1670).
+   */
   externalCopies: Schema.Array(
     Schema.Struct({
+      accountRef: Schema.optionalKey(Schema.String),
+      disclosures: Schema.optionalKey(Schema.Array(ExternalDisclosureSchema)),
+      environment: Schema.optionalKey(Schema.String),
       firstObservedAt: Schema.DateTimeUtcFromString,
       holderRef: Schema.String,
       lastObservedAt: Schema.DateTimeUtcFromString,
+      processingRelationshipRef: Schema.optionalKey(Schema.String),
+      /** What the holder documents it can do about a Privacy request on its copies (#1677); never a result. */
+      providerMeasureCapability: ProviderMeasureCapabilitySchema,
       providerSideDispositionEvidence: Schema.Literal('NOT_HELD_BY_COMMUNICATIONS'),
-      relationship: Schema.Literals(['CURRENT_TRANSPORT', 'HISTORICAL_TRANSPORT', 'PRIOR_PROVIDER']),
+      /** The obligation for the holder's copies, handed to Privacy with the Communications module as its owner (no status). */
+      providerSideObligation: ProviderSideObligationSchema,
+      relationship: ExternalCopyRelationshipSchema,
+      unresolvedHolder: Schema.optionalKey(Schema.Boolean),
     }),
   ),
   ownerCapability: Schema.Literal(COMMUNICATIONS_OWNER_CAPABILITY),
@@ -219,7 +237,7 @@ export const privacyOwnerCoverageOperation = moduleOperation({
   provider: {
     entrypointKey: 'communications.core.api.privacy-owner-coverage',
     moduleId: 'communications.core',
-    schemaVersion: '1',
+    schemaVersion: '2',
   },
   request: PrivacyOwnerCoverageRequestSchema,
   response: PrivacyOwnerCoverageResponseSchema,

@@ -18,7 +18,7 @@ const workerKeySchema = nonEmpty.pipe(Schema.brand('SearchWorkerKey'));
 type UnparsedCoreSearchIngestionObservation = typeof Schema.Unknown.Type;
 type CoreSearchProjectionMutationSink = Pick<CoreSearchProjectionStoreService, 'apply'>;
 
-const versionSchema = Schema.String.check(Schema.isPattern(/^[1-9][0-9]*$/u));
+const versionSchema = Schema.String.check(Schema.isPattern(/^[1-9]\d*$/u));
 
 export const CoreSearchIngestionObservationSchema = Schema.Struct({
   consumerModuleKey: moduleKeySchema,

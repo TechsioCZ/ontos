@@ -1,6 +1,7 @@
 import { NodeCrypto } from '@effect/platform-node';
 import { eq } from 'drizzle-orm';
-import { Crypto, Effect, Schema } from 'effect';
+import { Effect, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
 import { AccessDecisionGate } from '../../src/access/enforcement/contract.ts';
@@ -32,18 +33,18 @@ import { openModuleEntrypointGateway } from '../support/open-module-entrypoint-g
 it.layer(NodeCrypto.layer, { excludeTestServices: true })('native staff role-template bindings', (suite) => {
   suite.effect('finds the same retained staff binding as login, only in its active company membership', () =>
     Effect.gen(function* nativeStaffRoleTemplateRead() {
-      const crypto = yield* Crypto.Crypto;
+      const crypto = yield* SecureRandom.SecureRandom;
       const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
       const adminClient = yield* makeTestPgClient(connections.admin.connectionString);
       const runtimeClient = yield* makeTestPgClient(connections.runtime.connectionString);
       const admin = yield* makeTestDatabaseFromClient(adminClient, coreRelations);
       const database = yield* makeTestDatabaseFromClient(runtimeClient, coreRelations);
-      const tenantId = yield* crypto.randomUUIDv4();
-      const principalId = yield* crypto.randomUUIDv4();
-      const authBindingId = yield* crypto.randomUUIDv4();
-      const legalEntityId = yield* crypto.randomUUIDv4();
-      const otherCompanyId = yield* crypto.randomUUIDv4();
-      const providerSubjectId = yield* crypto.randomUUIDv4();
+      const tenantId = yield* crypto.uuidV4();
+      const principalId = yield* crypto.uuidV4();
+      const authBindingId = yield* crypto.uuidV4();
+      const legalEntityId = yield* crypto.uuidV4();
+      const otherCompanyId = yield* crypto.uuidV4();
+      const providerSubjectId = yield* crypto.uuidV4();
       const email = 'template@example.invalid';
       const accounts = yield* Schema.decodeEffect(StaffRoleTemplateAccountsSchema)([{ email, providerSubjectId }]);
 

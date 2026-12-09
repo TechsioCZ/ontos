@@ -59,7 +59,7 @@ const resolveKey = (key: string, steps: readonly Step[], installApp: readonly St
         return whole;
       }
       if (CACHE_ACTION.test(source.uses ?? '')) {
-        return resolveKey(String(source.with?.key ?? ''), steps, installApp);
+        return resolveKey(String(source.with?.['key'] ?? ''), steps, installApp);
       }
       // The install action names the TS-Go cache in its own `typescript-build` step.
       if (source.uses === './.github/actions/install-app' && output === 'typescript-build-key') {
@@ -97,7 +97,7 @@ const cacheSteps = Effect.gen(function* readCacheSteps() {
         );
     for (const [job, steps] of jobs) {
       for (const step of steps.filter(({ uses }) => CACHE_ACTION.test(uses ?? ''))) {
-        const raw = [step.with?.key, step.with?.['restore-keys']].map((value) => String(value ?? '')).join('\n');
+        const raw = [step.with?.['key'], step.with?.['restore-keys']].map((value) => String(value ?? '')).join('\n');
         found.push({
           key: resolveKey(raw, steps, installApp),
           label: `${path.basename(source)} ${job} › ${step.name ?? step.uses ?? ''}`,

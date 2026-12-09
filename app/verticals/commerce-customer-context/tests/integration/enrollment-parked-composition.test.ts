@@ -11,7 +11,8 @@ import {
 } from '@app/core-runtime';
 import { coreRelations } from '../../../../packages/core-runtime/src/db/schema.ts';
 import { sql } from 'drizzle-orm';
-import { Crypto, DateTime, Effect, Result, Schema } from 'effect';
+import { DateTime, Effect, Result, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -36,7 +37,7 @@ import { installEnrollmentTestAuthority } from '../support/enrollment-compositio
 import { makeEnrollmentApplicationCompositionSnapshot } from '../support/enrollment-application-composition.ts';
 import { commercePortalAuthPlatformCryptoLive } from '../../api/portal-auth/deployment.ts';
 
-const randomId = Crypto.Crypto.pipe(Effect.flatMap((crypto) => crypto.randomUUIDv4()));
+const randomId = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
 
 type TestDatabase = Effect.Success<ReturnType<typeof makeTestDatabaseFromClient<typeof coreRelations>>>;
 type Transaction = Parameters<Parameters<TestDatabase['transaction']>[0]>[0];
@@ -53,7 +54,7 @@ const installParkedAdmission = (execute: Execute) =>
     );
     const migration = readFileSync(new URL(`../../drizzle/${migrationName}/migration.sql`, import.meta.url), 'utf-8');
     for (const statement of migration.split('--> statement-breakpoint')) {
-      if (column?.installed && statement.includes('ADD COLUMN continuation_composition_revision')) {
+      if (column?.installed === true && statement.includes('ADD COLUMN continuation_composition_revision')) {
         continue;
       }
       yield* execute(sql.raw(statement.replaceAll('CREATE FUNCTION ', 'CREATE OR REPLACE FUNCTION ')));

@@ -171,12 +171,17 @@ const migrateDomainRegroup = Effect.fn('migrateDomainRegroup')(function* runMigr
     query<{ readonly n: string }>(text).pipe(Effect.map((rows) => Number(rows[0]?.n ?? 0)));
 
   // -- Preconditions --------------------------------------------------------------------------------------------
-  const [role] = yield* query<{ readonly bypass: boolean; readonly db: string; readonly super: boolean }>(
+  const role = yield* query<{ readonly bypass: boolean; readonly db: string; readonly super: boolean }>(
     'select rolsuper as super, rolbypassrls as bypass, current_database() as db from pg_roles where rolname = current_user',
+  ).pipe(
+    Effect.flatMap(([row]) =>
+      row !== undefined && (row.super || row.bypass)
+        ? Effect.succeed(row)
+        : Effect.fail(
+            new MigrationFailure({ reason: 'DATABASE_ADMIN_URL must connect as a superuser or BYPASSRLS role' }),
+          ),
+    ),
   );
-  if (role === undefined || (!role.super && !role.bypass)) {
-    yield* new MigrationFailure({ reason: 'DATABASE_ADMIN_URL must connect as a superuser or BYPASSRLS role' });
-  }
   const sessions = yield* count(
     'select count(*) as n from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid()',
   );

@@ -6,7 +6,8 @@ import type { ActionTestHarnessOptions } from '@app/core-runtime/testing/actions
 import { makeOwnerApplicationCompositionFixture } from '@app/core-runtime/testing/module-contract';
 import { GATEWAY_ASSERTION_VERSION } from '@app/shared-contracts';
 import { NodeCrypto } from '@effect/platform-node';
-import { Clock, ConfigProvider, Context, Crypto, Effect, Layer, Schema } from 'effect';
+import { Clock, ConfigProvider, Context, Effect, Layer, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 
 import { GatewayPrincipalVerifierLive } from '../../src/server.ts';
@@ -67,11 +68,11 @@ export const registeredActionGateway = (
     const publicJwks = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))({ keys: [publicJwk] });
     const redeemed = new Set<string>();
     const clock = yield* Clock.Clock;
-    const crypto = Context.get(yield* Layer.build(NodeCrypto.layer), Crypto.Crypto);
+    const crypto = Context.get(yield* Layer.build(NodeCrypto.layerSecureRandom), SecureRandom.SecureRandom);
 
     const authorization = Effect.gen(function* signAssertion() {
       const now = Math.floor((yield* Clock.currentTimeMillis) / 1000);
-      const jti = yield* crypto.randomUUIDv4();
+      const jti = yield* crypto.uuidV4();
       const token = yield* Effect.promise(() =>
         new SignJWT({
           compositionRevision,

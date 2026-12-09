@@ -6,6 +6,8 @@ import { Effect, Option, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { ingestProviderObservationAction } from '../../src/actions/ingest-provider-observation.action.ts';
+import { relayMessageHandoffAction } from '../../src/actions/relay-message-handoff.action.ts';
+import { submitCommunicationRequestAction } from '../../src/actions/submit-communication-request.action.ts';
 import { reconcileProviderEvidenceWorker } from '../../src/workers/reconcile-provider-evidence.worker.ts';
 import { communicationsManifest } from '../../vertical.manifest.ts';
 
@@ -32,7 +34,17 @@ const principalIn = (tenantId: string): OperationalScope => ({
 
 const neverAsked = (port: string) => Effect.die(`the workload path asked ${port}`);
 
-const gateWith = (kind: 'human' | 'integration', registry: Readonly<Record<string, readonly string[]>>) => {
+type GateRequest = Parameters<ReturnType<typeof makeAccessDecisionService>['decide']>[0];
+const INGEST = {
+  carrier: ingestProviderObservationAction.descriptor,
+  legalEntityScope: ingestProviderObservationAction.descriptor.legalEntityScope,
+};
+
+const gateWith = (
+  kind: 'human' | 'integration' | 'system',
+  registry: Readonly<Record<string, readonly string[]>>,
+  asked: Pick<GateRequest, 'carrier' | 'legalEntityScope'> = INGEST,
+) => {
   const ports: AccessDecisionPorts = {
     authorityFor: () => ({
       readCells: () => neverAsked('the grant cells'),
@@ -56,8 +68,7 @@ const gateWith = (kind: 'human' | 'integration', registry: Readonly<Record<strin
   const service = makeAccessDecisionService(ports);
   return (scope: OperationalScope) =>
     service.decide({
-      carrier: ingestProviderObservationAction.descriptor,
-      legalEntityScope: ingestProviderObservationAction.descriptor.legalEntityScope,
+      ...asked,
       now: new Date('2026-11-25T12:00:00.000Z'),
       scope,
     });
@@ -96,6 +107,35 @@ describe('the provider observation ingest admits only the registered Messaging A
         ]);
         expect((yield* gate(principalIn(OTHER_TENANT))).outcome).toBe('DENIED');
       }),
+  );
+
+  it.effect('admits the enrolled system principal of the adapter to the ingest and nothing else (#1622)', () =>
+    Effect.gen(function* onlyIngest() {
+      const registry = { [TENANT]: [ADAPTER] };
+      const admitted = yield* gateWith('system', registry)(principalIn(TENANT));
+      expect(admitted.outcome).toBe('ALLOWED');
+
+      // no other Action or Read of the module names the key, so its holder is admitted nowhere else
+      const naming = [
+        ...communicationsManifest.publicSurface.actions,
+        ...(communicationsManifest.publicSurface.operationContracts ?? []).map(({ registration }) => registration),
+      ]
+        .map(({ descriptor }) => descriptor)
+        .filter(
+          (descriptor) => 'accessWorkload' in descriptor && descriptor.accessWorkload?.workloads.includes(ADAPTER),
+        )
+        .map(({ entrypoint }) => entrypoint.entrypointKey);
+      expect(naming).toStrictEqual(['communications.core.ingest-provider-observation']);
+      for (const { descriptor } of [relayMessageHandoffAction, submitCommunicationRequestAction]) {
+        const decision = yield* gateWith('system', registry, {
+          carrier: descriptor,
+          legalEntityScope: descriptor.legalEntityScope,
+        })(principalIn(TENANT));
+        expect(decision.outcome).toBe('DENIED');
+      }
+      // the key is of this module's namespace, so no other module's carrier can name it
+      expect(communicationsManifest.systemWorkloads?.map(({ jobKey }) => jobKey)).toContain(ADAPTER);
+    }),
   );
 
   it.effect('refuses a human, however it is granted: the workload path never admits a person', () =>

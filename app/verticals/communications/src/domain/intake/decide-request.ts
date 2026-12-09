@@ -148,13 +148,21 @@ const factsFor = Effect.fn('Communications.readSourceFacts')(function* readFacts
   return yield* authority.read(request).pipe(
     Effect.map((source): SourceReading => ({ source, unresolved: Option.none() })),
     Effect.catchTag('SourceOccurrenceUnavailable', ({ reason }) =>
-      // an outage is retryable and never a final decision: a REQUIRED security message must not be lost to a brief outage
-      reason === 'OWNER_UNAVAILABLE'
-        ? Effect.fail(unavailable('The source owner could not be asked now'))
-        : Effect.succeed<SourceReading>({
+      // only an owner that answered it holds no such occurrence decides; an outage or a not-yet-committed source is
+      // retryable and never final: a REQUIRED security message must not be lost to a brief outage, and an operation not yet
+      // visible as committed is not invalid (#1664)
+      reason === 'OCCURRENCE_UNKNOWN'
+        ? Effect.succeed<SourceReading>({
             source: echoFactsOf(request),
             unresolved: Option.some(SOURCE_UNRESOLVED_REASON),
-          }),
+          })
+        : Effect.fail(
+            unavailable(
+              reason === 'SOURCE_UNCONFIRMED'
+                ? 'The source owner cannot yet see the operation as committed'
+                : 'The source owner could not be asked now',
+            ),
+          ),
     ),
   );
 });
@@ -168,6 +176,11 @@ interface AskedRecipient {
 /**
  * Ask Privacy about ONE recipient's declared scope. A scope that no producer declared, or one for a purpose the approved
  * type does not name, is never sent to Privacy as if it were the type's: it is an unresolved Privacy context.
+ *
+ * A question that FAILED (the owner unavailable or silent past its deadline, or the caller refused for want of authority)
+ * is no answer: nothing is decided or stored and the source asks again until its request expires, as for a source owner
+ * that cannot be asked, so a brief outage or a missing binding never loses a message (D22, review G1). Whatever Privacy
+ * answers, and a context that names no question, is decided.
  */
 const askPrivacy = Effect.fn('Communications.assessPrivacyForRecipient')(function* assessOne(
   input: IntakeInput,
@@ -177,7 +190,13 @@ const askPrivacy = Effect.fn('Communications.assessPrivacyForRecipient')(functio
   const { binding, slotKey } = evaluated.assessment.subject;
   const declaration = yield* ProcessingScopeDeclaration;
   const declared = yield* declaration
-    .declare({ binding, request: input.decisionRequest, slotKey, type })
+    .declare({
+      binding,
+      request: input.decisionRequest,
+      slotKey,
+      sourceRecipients: input.request.originalRecipients,
+      type,
+    })
     .pipe(Effect.option);
   const declaredPurposes = new Set(type.privacyPurposeRefs);
   const scope = declared.pipe(Option.filter(({ catalogPurposeRef }) => declaredPurposes.has(catalogPurposeRef)));
@@ -199,6 +218,9 @@ const askPrivacy = Effect.fn('Communications.assessPrivacyForRecipient')(functio
         typeId: type.typeId,
       }),
   });
+  if (PrivacyAssessment.$is('Unavailable')(privacy) && privacy.reason !== 'CONTEXT_AMBIGUOUS') {
+    return yield* unavailable('The Privacy owner could not be asked now');
+  }
   return { evaluated, privacy, scope } satisfies AskedRecipient;
 });
 
@@ -367,6 +389,9 @@ export const prepareResendAdmission = Effect.fn('Communications.prepareResendAdm
 /**
  * Gather source, recipient, Privacy and language authority outside SQL after the resend admission snapshot.
  * Resend eligibility is rechecked alongside owner-local settings in the committing transaction; these facts contain no transaction-bound service.
+ * Fails only with `CommunicationDecisionUnavailable` (a fact that cannot be established now, a source owner or a Privacy
+ * question that failed among them); an unreachable recipient owner is NOT such a failure but a recorded, reasoned stop
+ * of the one concrete message it concerns.
  */
 export const prepareRequest = Effect.fn('Communications.prepareRequest')(function* prepareRequestOf(
   request: CommunicationRequest,

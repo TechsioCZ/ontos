@@ -1,4 +1,5 @@
-import { Crypto, Effect } from 'effect';
+import { Effect } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 
 import { CoreDatabase } from '../../db/client.ts';
 import { DatabaseIdentityEnrollmentContext } from '../../db/database-identities.ts';
@@ -28,7 +29,7 @@ export const makeOwnerActionApprovalNativeServices = Effect.fn('OwnerActionAppro
   function* makeOwnerActionApprovalNativeServices(configuration: OwnerActionApprovalConfiguration) {
     const database = yield* CoreDatabase;
     const enrollment = yield* DatabaseIdentityEnrollmentContext;
-    const crypto = yield* Crypto.Crypto;
+    const crypto = yield* SecureRandom.SecureRandom;
     const applicationComposition = yield* ActiveApplicationCompositionService;
     const enforcement = yield* AccessEnforcementPortsLive;
     const native = { enrollment, executor: database.executor };

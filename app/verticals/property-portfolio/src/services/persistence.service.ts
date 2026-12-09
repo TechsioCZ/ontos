@@ -50,7 +50,6 @@ const retireUnitsOfDisposed = (state: PropertyState): PropertyState => {
 
 const withoutArchive = <Record extends { readonly archive?: unknown }>(record: Record): Omit<Record, 'archive'> => {
   const { archive: _archive, ...rest } = record;
-  void _archive;
   return rest;
 };
 

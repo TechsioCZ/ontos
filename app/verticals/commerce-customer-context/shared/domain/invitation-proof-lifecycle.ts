@@ -2,12 +2,15 @@ import { Context, Effect } from 'effect';
 import type { AccessInstant, CounterpartyPermissionScope, CounterpartyRef, PrincipalRef } from './access-contract.ts';
 import type { CounterpartyAccessDomainError } from './access-error.ts';
 import { CounterpartyAccessUnavailable } from './counterparty-access-unavailable.ts';
+import type { InvitationContactRule } from './invitation-contact-reference.ts';
 import type { InvitationClaimProofReference } from './invitation-contract.ts';
 import type { CounterpartyPermissionCode } from './permission-catalog.ts';
 import type { CounterpartyAccessInvitationRef } from '../resources/counterparty-access-invitation.ts';
 
 export interface CounterpartyInvitationProofRegistrationInput {
   readonly actionInvocationId: string;
+  /** Which rule admitted the delivery contact (#1405); omitted, the company tie is recorded. */
+  readonly contactRule?: InvitationContactRule | undefined;
   readonly counterpartyRef: CounterpartyRef;
   readonly deliveryMethod: 'VERIFIED_CONTACT_POINT' | 'APPROVED_RECIPIENT_DISCOVERY';
   readonly deliveryReference: string;
@@ -19,11 +22,20 @@ export interface CounterpartyInvitationProofRegistrationInput {
   readonly scope: CounterpartyPermissionScope;
 }
 
+/** The safe reference of one newly sealed proof, which the owner's delivery message names. Never the proof. */
+export type CounterpartyInvitationDeliveryRequest = Readonly<{
+  readonly issuedAt: AccessInstant;
+  readonly proofReference: InvitationClaimProofReference;
+}>;
+
 type CounterpartyInvitationProofRegistration = Readonly<{
   readonly proofReference: InvitationClaimProofReference;
   readonly proofVersion: 'commerce-invitation-proof.v1';
-  readonly state: 'DELIVERY_STAGED' | 'DELIVERY_STAGE_REPLAYED';
-}>;
+}> &
+  (
+    | { readonly issuedAt: AccessInstant; readonly state: 'DELIVERY_STAGED' }
+    | { readonly state: 'DELIVERY_STAGE_REPLAYED' }
+  );
 
 export interface CounterpartyInvitationProofLifecycleService {
   readonly issueAndStageDelivery: (

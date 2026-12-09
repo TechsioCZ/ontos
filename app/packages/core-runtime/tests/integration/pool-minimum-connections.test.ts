@@ -1,7 +1,8 @@
 import { NodeCrypto } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
-import { ConfigProvider, Context, Crypto, Deferred, Duration, Effect, Exit, Layer, Redacted, Scope } from 'effect';
+import { ConfigProvider, Context, Deferred, Duration, Effect, Exit, Layer, Redacted, Scope } from 'effect';
 import { expect, it } from 'effect-rstest';
+import { SecureRandom } from 'effect/crypto';
 import { Reactivity } from 'effect/reactivity';
 
 import { loadDatabaseConfig } from '../../src/db/config.ts';
@@ -25,8 +26,8 @@ interface PoolSessions {
 const sharedRuntimePool = (budget: { readonly max: number; readonly min: number }) =>
   Effect.gen(function* openSharedRuntimePool() {
     const database = yield* loadDatabaseConfig({ identity: SHARED_RUNTIME_IDENTITY });
-    const crypto = yield* Crypto.Crypto;
-    const applicationName = `pool-min-${yield* crypto.randomUUIDv4()}`;
+    const random = yield* SecureRandom.SecureRandom;
+    const applicationName = `pool-min-${yield* random.uuidV4()}`;
     const configuration = yield* configureDatabasePool(Redacted.make(database.connectionString)).pipe(
       Effect.provideService(
         ConfigProvider.ConfigProvider,
@@ -121,9 +122,9 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('runtime pool minimum 
         concurrency: 'unbounded',
         discard: true,
       }).pipe(Effect.andThen(Deferred.succeed(served, true)), Effect.forkScoped);
-      const waiting = yield* client.poolStatistics ?? Effect.die('The shared pool reports no statistics');
+      const waiting = yield* client.poolStats;
       expect(yield* sessions).toStrictEqual({ idle: max, total: max });
-      expect(waiting.inUse).toBe(max);
+      expect(waiting.used).toBe(max);
       expect(yield* Deferred.isDone(served)).toBe(false);
 
       // A released connection serves the waiters; the pool still holds at most its maximum.

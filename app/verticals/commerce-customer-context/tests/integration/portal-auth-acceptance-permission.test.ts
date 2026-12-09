@@ -22,9 +22,10 @@ import {
 } from '@app/core-runtime';
 import type { ActiveApplicationCompositionSnapshot } from '@app/core-runtime';
 import { makeOwnerActionApprovalsLive } from '@app/core-runtime/access/approvals/owner-runtime';
-import { NodeServices } from '@effect/platform-node';
+import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { eq, sql } from 'drizzle-orm';
-import { Context, Crypto, Effect, Layer, Schema } from 'effect';
+import { Context, Effect, Layer, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 import { ChildProcess, ChildProcessSpawner } from 'effect/process';
 
@@ -130,10 +131,12 @@ const bootstrapPermissionRuntimeRole = Effect.fn('PermissionAcceptance.bootstrap
     });
     const database = new URL(connections.admin.connectionString).pathname.slice(1);
     const dedicatedIdentityUrls = Object.fromEntries(
-      DATABASE_IDENTITIES.filter(({ id }) => id !== SHARED_RUNTIME_IDENTITY.id).map(({ id, urlKey }) => [
-        urlKey,
-        connectionStringForDatabase(identities.runtime[id].connectionString, database),
-      ]),
+      DATABASE_IDENTITIES.filter(({ id }) => id !== SHARED_RUNTIME_IDENTITY.id).flatMap(({ id, urlKey }) => {
+        const identity = identities.runtime[id];
+        return identity === undefined
+          ? []
+          : [[urlKey, connectionStringForDatabase(identity.connectionString, database)]];
+      }),
     );
     const bootstrap = yield* spawner.spawn(
       ChildProcess.make(process.execPath, [path.join(workspaceRoot, 'scripts/postgres/bootstrap-runtime-role.mts')], {
@@ -382,7 +385,7 @@ const configuredRuntime = Effect.fn('PermissionAcceptance.configuredRuntime')(fu
   const contextAccess = yield* makeContextAccessLive(undefined, () => loadSpiceDbConfig({ envPath: '/dev/null' }));
   const moduleStateGate = makeModuleStateGate(makeTenantModuleStateService(database));
   const moduleGateway = makeModuleEntrypointGateway(moduleStateGate);
-  const crypto = yield* Crypto.Crypto;
+  const crypto = yield* SecureRandom.SecureRandom;
   const scopeAccess = makeTestOperationalScopeAccess();
   const scopeResolver = yield* makeOperationalScopeResolver(
     makeOperationalScopeRepository(database, FIXTURE_DATABASE_IDENTITY_ENROLLMENT),
@@ -399,7 +402,7 @@ const configuredRuntime = Effect.fn('PermissionAcceptance.configuredRuntime')(fu
     Layer.provide(
       Layer.mergeAll(
         Layer.succeed(CoreDatabase, database),
-        Layer.succeed(Crypto.Crypto, crypto),
+        Layer.succeed(SecureRandom.SecureRandom, crypto),
         Layer.succeed(DatabaseIdentityEnrollmentContext, FIXTURE_DATABASE_IDENTITY_ENROLLMENT),
       ),
     ),
@@ -424,7 +427,7 @@ const configuredRuntime = Effect.fn('PermissionAcceptance.configuredRuntime')(fu
     ),
     Layer.succeed(ContextAccess, contextAccess),
     Layer.succeed(CoreDatabase, database),
-    Layer.succeed(Crypto.Crypto, crypto),
+    Layer.succeed(SecureRandom.SecureRandom, crypto),
     Layer.succeed(DatabaseIdentityEnrollmentContext, FIXTURE_DATABASE_IDENTITY_ENROLLMENT),
     Layer.succeed(ModuleEntrypointGateway, moduleGateway),
     Layer.succeed(ModuleStateGate, moduleStateGate),
@@ -570,7 +573,7 @@ it.live(
             .orderBy(dataAccessEvents.occurredAt),
         ).toStrictEqual([{ outcomeCode: 'read_permission_denied' }, { outcomeCode: 'read_permission_denied' }]);
       }),
-    ).pipe(Effect.provide(NodeServices.layer)),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layerSecureRandom))),
   // Building the deployed composition root — every governed route, both runtimes, the Core pools
   // and the SpiceDB client — costs more than this project's default per-test budget.
   180_000,
@@ -642,6 +645,6 @@ it.live(
             .where(eq(dataAccessEvents.tenantId, subject.tenantId)),
         ).toStrictEqual([{ outcome: 'denied', outcomeCode: 'access_denied', outcomeStage: 'authz', resultCount: 0 }]);
       }),
-    ).pipe(Effect.provide(NodeServices.layer)),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layerSecureRandom))),
   180_000,
 );

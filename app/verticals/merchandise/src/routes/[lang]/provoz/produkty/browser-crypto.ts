@@ -1,20 +1,7 @@
-import { Crypto, Effect, PlatformError } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 
-// Browser cryptography is a bounded native adapter; Effect owns its failure channel.
-const browserCrypto = Crypto.make({
-  digest: (algorithm, data) =>
-    Effect.tryPromise({
-      catch: (cause) => PlatformError.systemError({ _tag: 'Unknown', cause, method: 'digest', module: 'Crypto' }),
-      try: globalThis.crypto.subtle.digest.bind(globalThis.crypto.subtle, algorithm, new Uint8Array(data)),
-    }).pipe(
-      Effect.map((buffer) => new Uint8Array(buffer)),
-      Effect.timeoutOrElse({
-        duration: '5 seconds',
-        orElse: () => Effect.fail(PlatformError.systemError({ _tag: 'TimedOut', method: 'digest', module: 'Crypto' })),
-      }),
-    ),
-  randomBytes: (size) => globalThis.crypto.getRandomValues(new Uint8Array(size)),
-});
+// Browser randomness is a bounded native adapter over the page's secure random source.
+const browserRandom = SecureRandom.make((size) => globalThis.crypto.getRandomValues(new Uint8Array(size)));
 
 /** A fresh UUID v4 from the browser's secure random source. */
-export const newUuid = browserCrypto.randomUUIDv4().pipe(Effect.orDie);
+export const newUuid = browserRandom.uuidV4();

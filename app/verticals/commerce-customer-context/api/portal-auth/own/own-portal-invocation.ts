@@ -5,7 +5,8 @@ import {
   OperationContextInvalid,
   ReadPermissionDenied,
 } from '@app/core-runtime';
-import { Crypto, Effect, Schema } from 'effect';
+import { Effect, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 
 import { CustomerPortalOwnSessionSchema } from '../../../shared/portal-auth/own-session.ts';
 import type { CustomerPortalOwnSession } from '../../../shared/portal-auth/own-session.ts';
@@ -58,11 +59,8 @@ export const isOwnPortalRefusal = Schema.is(
  * none of their inputs makes a replay safe (a password change has no stable input at all), so each request is its own
  * invocation: a retried request is decided and run again, exactly as before, and never answered from a stored one.
  */
-export const ownPortalTransport = Effect.fn('CustomerOwnPortal.transport')(function* ownPortalTransport<Failure>(
-  unavailable: () => Failure,
-) {
-  const crypto = yield* Crypto.Crypto;
-  const correlationId = yield* crypto.randomUUIDv4().pipe(Effect.mapError(unavailable));
-  const idempotencyKey = yield* crypto.randomUUIDv4().pipe(Effect.mapError(unavailable));
+export const ownPortalTransport = Effect.fn('CustomerOwnPortal.transport')(function* ownPortalTransport() {
+  const random = yield* SecureRandom.SecureRandom;
+  const [correlationId, idempotencyKey] = yield* Effect.all([random.uuidV4(), random.uuidV4()], { concurrency: 1 });
   return { correlationId, idempotencyKey };
 });

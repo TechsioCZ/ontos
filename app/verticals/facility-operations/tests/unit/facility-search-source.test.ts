@@ -9,7 +9,7 @@ import type { CoreSearchWorkerSnapshotService } from '@app/core-runtime';
 import { scriptedPgClientLayer, testSqlConnection } from '@app/core-runtime/testing/scripted-pg-client';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
 import { PgClient } from '@effect/sql-pg';
-import { Context, Effect, Exit, Layer } from 'effect';
+import { Array as EffectArray, Context, Effect, Exit, Layer } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 import { expect, it } from 'effect-rstest';
 import { AssetRefSchema } from '../../shared/resources/asset.ts';
@@ -135,7 +135,7 @@ it.effect('selects only approved labels under explicit tenant/company SQL predic
         expect(query.sql).not.toContain("coalesce(item->>'serialNumber', '')");
         // Exact JSON extraction allowlist: never project whole owner records or private subtrees.
         const keys = [...query.sql.matchAll(/->>?'(?<key>[^']+)'/gu)].flatMap((match) =>
-          match.groups?.key === undefined ? [] : [match.groups.key],
+          match.groups?.['key'] === undefined ? [] : [match.groups['key']],
         );
         const uniqueKeys = [...new Set(keys)];
         expect(uniqueKeys.length).toBe(21);
@@ -261,7 +261,7 @@ it.effect('retains all allowed serial/location/service/filename evidence without
       ];
       const records = snapshot.rows.map(({ legalEntityId: _company, tenantId: _tenant, ...row }, index) => ({
         ...row,
-        text: texts[index],
+        text: EffectArray.getUnsafe(texts, index),
       }));
       const { exit } = yield* scenario(tenantId, undefined, records);
       expect(Exit.isSuccess(exit)).toBe(true);

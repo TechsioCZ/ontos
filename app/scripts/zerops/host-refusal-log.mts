@@ -168,7 +168,7 @@ type RelayCause = typeof RelayCauseSchema.Type;
 export const decodeRelayCause = Schema.decodeUnknownOption(RelayCauseSchema);
 
 const SAFE_CODE = /^[A-Z][A-Z0-9_]{1,63}$/u;
-const SAFE_NAME = /^[A-Za-z][A-Za-z0-9_]{0,63}$/u;
+const SAFE_NAME = /^[A-Za-z]\w{0,63}$/u;
 
 /** The code to log for a relay failure: its own code, else its cause's, else its class name, else `unknown`. */
 export const relayFailureCode = (cause: Option.Option<RelayCause>): string =>

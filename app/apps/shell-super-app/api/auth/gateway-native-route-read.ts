@@ -3,10 +3,11 @@ import type { TrustedPrincipalContext } from '@app/core-runtime/actions/principa
 import { RegisteredGatewayRouteScopeSchema } from '@app/core-runtime/auth/system-principal-context-provenance';
 import type { RegisteredGatewayRouteScope } from '@app/core-runtime/auth/system-principal-context-provenance';
 import type { GatewayActorClaim } from '@app/shared-contracts';
-import { Crypto, Effect, Schema } from 'effect';
+import { Effect, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 
 import { readVerifiedGatewayAssertion } from './gateway-assertion-evidence.ts';
-import { delegationForbidden, delegationUnavailable } from './gateway-delegation-errors.ts';
+import { delegationForbidden } from './gateway-delegation-errors.ts';
 import { GatewayNativeRoutePolicy } from './gateway-native-route-policy.ts';
 import type {
   NativeReadAdmissionInput,
@@ -89,9 +90,7 @@ const admitOnwardNativeRead = Effect.fn('GatewayDelegation.admitOnwardNativeRead
   if (receiver.principalId === input.actor.principalId || receiver.principalId === native.originalPrincipalId) {
     return yield* delegationForbidden('workload_binding_not_active')();
   }
-  const attemptId = yield* (yield* Crypto.Crypto)
-    .randomUUIDv4()
-    .pipe(Effect.mapError(delegationUnavailable('source_evidence_unavailable')));
+  const attemptId = yield* (yield* SecureRandom.SecureRandom).uuidV4();
   const principal = yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
     authContextRef: `job:${policy.authContextJobKey}:run:${attemptId}`,
     authMethod: 'system',
@@ -159,9 +158,7 @@ const admitIntakeNativeRead = Effect.fn('GatewayDelegation.admitIntakeNativeRead
   ) {
     return yield* delegationForbidden('workload_binding_not_active')();
   }
-  const attemptId = yield* (yield* Crypto.Crypto)
-    .randomUUIDv4()
-    .pipe(Effect.mapError(delegationUnavailable('source_evidence_unavailable')));
+  const attemptId = yield* (yield* SecureRandom.SecureRandom).uuidV4();
   const principal = yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
     authContextRef: `job:${policy.authContextJobKey}:run:${attemptId}`,
     authMethod: 'system',

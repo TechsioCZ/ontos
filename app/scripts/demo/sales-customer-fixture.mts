@@ -4,7 +4,8 @@ import {
   SalesDemoSeedInputSchema,
   validateSalesDemoSeedInput,
 } from '@app/shared-contracts/demo/sales-customer-fixtures';
-import { Crypto, DateTime, Effect, FileSystem, Path, Schema } from 'effect';
+import { DateTime, Effect, FileSystem, Path, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 
 import { salesDemoCustomers } from './data/sales-customers.mts';
 import { demoId, demoLegalEntityId, demoTenantId, SALES_DEMO_NAMESPACE } from './fixture-ids.mts';
@@ -44,13 +45,13 @@ export const withSalesDemoCustomerHandoff = Effect.fn('SalesDemo.withCustomerHan
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const crypto = yield* Crypto.Crypto;
+  const random = yield* SecureRandom.SecureRandom;
   return yield* Effect.scoped(
     Effect.gen(function* ownedHandoffScope() {
       const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'sales-demo-customer-handoff-' });
       const fixture = path.join(directory, 'customers.json');
       const roleHandoff = path.join(directory, 'committed-roles.json');
-      const input = yield* makeSalesDemoCustomerFixture(yield* crypto.randomUUIDv4(), yield* DateTime.now);
+      const input = yield* makeSalesDemoCustomerFixture(yield* random.uuidV4(), yield* DateTime.now);
       yield* fs.writeFileString(
         fixture,
         yield* Schema.encodeEffect(Schema.fromJsonString(SalesDemoSeedInputSchema))(input),

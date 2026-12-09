@@ -2,7 +2,7 @@
 // @ontos-outbox-worker-key communications.core.prepare-message-handoff
 // @ontos-outbox-worker-owner communications.core
 // @ontos-outbox-worker-producer communications.core
-// @ontos-outbox-worker-topic communications.core.message-intent-prepared.v1
+// @ontos-outbox-worker-topic communications.core.message-handoff-requested.v1
 import type { OutboxWorkerHandlerContext } from '@app/core-runtime';
 import { defineOutboxWorker, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { OutboxWorkerTenantScope } from '@app/core-runtime/outbox/worker';
@@ -10,7 +10,7 @@ import {
   OutboxPayloadSchema,
   outboxProducerModuleKey,
   outboxTopic,
-} from '@app/communications/outbox/communications-core-message-intent-prepared-v1';
+} from '@app/communications/outbox/communications-core-message-handoff-requested-v1';
 import { Effect } from 'effect';
 import { underOwnerCall, workerOwnerCall } from '../integrations/owner-call.ts';
 import { OWNER_ASK_CONSUMERS } from '../handoff/requirement-keys.ts';
@@ -20,7 +20,8 @@ import { processIntentHandoff, requireRedeliveryWhenRetryDue } from '../handoff/
 import { tenantScopedRunner } from '../handoff/tenant-scoped-runner.ts';
 
 /**
- * The owner's own pre-handoff step for ONE decided Message Intent (#1401). Core delivers the self-outbox message at
+ * The owner's own pre-handoff step for ONE decided Message Intent (#1401), asked for through the handoff relay (#1618),
+ * whose invocation the Shell issues this step's owner calls from. Core delivers the self-outbox message at
  * least once, so the step is idempotent; it never claims exactly-once and never replaces the Communications decision:
  * the pinned intent is the only record of what is sent. See `processIntentHandoff` for the order of its gates.
  */
@@ -31,22 +32,27 @@ const handlePrepareMessageHandoff = Effect.fn('PrepareMessageHandoffWorker.handl
   const tenantScope = yield* OutboxWorkerTenantScope;
   const scoped = tenantScopedRunner(tenantScope.run, context);
   const outcome = yield* processIntentHandoff({ intentId: payload.intentId, tenantId: context.tenantId }, scoped).pipe(
-    underOwnerCall(workerOwnerCall(context, OWNER_ASK_CONSUMERS.PREPARE_HANDOFF)),
+    underOwnerCall(workerOwnerCall(context, OWNER_ASK_CONSUMERS.PREPARE_HANDOFF, payload.legalEntityId)),
   );
   yield* Effect.logInfo('Message Intent pre-handoff processed').pipe(
     Effect.annotateLogs({ intentId: outcome.intentId, outcome: outcome.kind }),
   );
   // WHO triggers a Technical Retry (#1403). Nothing here runs on a clock, and success would make Core complete the delivery, so
-  // two ends of the step become a typed failure instead: a retry that is due (the provider provably refused, the approved rule
-  // allows another attempt) and an owner that could not be ASKED (the source owner, Privacy, the recipient owner or the document
-  // owner was unavailable, so an unproven stop was recorded and nothing was submitted; a REQUIRED security message must not be
-  // lost to a brief outage). Core then redelivers the same message under the generated default `retryPolicy` Core requires on
+  // these ends of the step become a typed failure instead: a retry that is due (the provider provably refused, the approved rule
+  // allows another attempt), a broken provider configuration (#1634: no request was possible; the attempt is recorded, and a
+  // dead delivery can be redriven after the repair, which a completed one cannot), a call the boundary refused (#1656: recorded
+  // as not attempted), a PREPARED attempt without evidence of a presence, with or without a call permit (#1656: first deferred
+  // until its window passed, without spending the budget, then failed, so it ends `dead` and visible instead of done), attempts
+  // that changed while the delivery was about to complete (#1656) and an owner that could not be ASKED (the
+  // source owner, Privacy, the recipient owner or the document owner was unavailable, so an unproven stop was recorded and
+  // nothing was submitted; a REQUIRED security message must not be lost to a brief outage). Core then redelivers the same
+  // message under the generated default `retryPolicy` Core requires on
   // every descriptor (`outbox-worker-defaults.ts`; Communications adds no count or wait of its own), and the redelivered step is
   // a fresh evaluation of every Current gate. Every other end is final for this delivery, and a PROVEN stop is never redelivered.
   // Required and optional types are treated alike: the specification states no difference. Cases NOT redelivered by this worker
   // are re-evaluated only when something else triggers the step again, a Core operator redrive of the dead delivery or
-  // `reconcileAndEvaluate` once step 22's reconciliation evidence exists: an unknown effect, an owner ANSWER that proves nothing
-  // (Privacy INDETERMINATE), and a deployment that made no request at all. The type's approved `maxAttempts` is the limit of a
+  // `reconcileAndEvaluate` once step 22's reconciliation evidence exists: a RECORDED unknown effect, an owner ANSWER that proves nothing
+  // (Privacy INDETERMINATE), and a deployment with no adapter at all. The type's approved `maxAttempts` is the limit of a
   // Technical Retry, counted by Communications over its own attempt history (`assessAttemptHistory`), never over Core
   // deliveries, and an outage begins no attempt, so it never spends it. Core's budget is only the delivery's own `maxAttempts`;
   // a limit above it, or an outage that outlasts it, would be spent by Core first and the delivery would be `dead`, visible to
@@ -76,6 +82,8 @@ export const prepareMessageHandoffWorker = defineOutboxWorker(
     leaseDurationMs: PREPARE_MESSAGE_HANDOFF_LEASE_MS,
     // Tenant-wide: a request's company is optional, and the pinned intent holds everything the step needs.
     legalEntityScope: 'forbidden',
+    // the one wait a delivery asks for: until the window of a PREPARED attempt without evidence of a presence passed (#1656)
+    maxDeferralMs: PREPARE_MESSAGE_HANDOFF_LEASE_MS,
     payloadSchema: OutboxPayloadSchema,
     producerModuleKey: outboxProducerModuleKey,
     retryPolicy: OUTBOX_WORKER_GENERATED_DEFAULTS.retryPolicy,

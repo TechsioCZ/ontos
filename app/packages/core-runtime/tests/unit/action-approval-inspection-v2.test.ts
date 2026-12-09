@@ -1,5 +1,6 @@
 import { NodeCrypto } from '@effect/platform-node';
-import { Crypto, Effect, Option, Result, Schema } from 'effect';
+import { Effect, Option, Result, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
@@ -242,7 +243,7 @@ const fixture = (missing?: MissingAuthority) =>
       ]),
     );
     const live: LiveApprovalServices = {
-      crypto: yield* Crypto.Crypto,
+      crypto: yield* SecureRandom.SecureRandom,
       intent: makeTenantIntentLoader(database),
       join: () => live,
       loadRelease: () =>

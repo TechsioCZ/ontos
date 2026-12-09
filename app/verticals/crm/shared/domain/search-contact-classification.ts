@@ -25,11 +25,11 @@ export const crmSearchContactClassification = {
 /** Accept only a whole phone-shaped value, never remove letters or punctuation from arbitrary text. */
 const phoneDigits = (value: string): string | undefined => {
   const trimmed = value.trim();
-  if (!/^\+?[0-9][0-9 ().\u00A0-]*$/u.test(trimmed)) {
+  if (!/^\+?\d[0-9 ().\u00A0-]*$/u.test(trimmed)) {
     return undefined;
   }
   const digits = trimmed.replaceAll(/[ ().\u00A0-]/gu, '').replace(/^\+/u, '');
-  return /^[0-9]{3,15}$/u.test(digits) ? digits : undefined;
+  return /^\d{3,15}$/u.test(digits) ? digits : undefined;
 };
 
 /**
@@ -43,11 +43,11 @@ const phoneSearchTerms = (value: string): readonly string[] => {
   if (digits === undefined) {
     return [];
   }
-  if (/^420[2-9][0-9]{8}$/u.test(digits)) {
+  if (/^420[2-9]\d{8}$/u.test(digits)) {
     return [digits, digits.slice(3)];
   }
   // Only an unprefixed, complete Czech local number receives the Czech country code.
-  if (!value.trim().startsWith('+') && /^[2-9][0-9]{8}$/u.test(digits)) {
+  if (!value.trim().startsWith('+') && /^[2-9]\d{8}$/u.test(digits)) {
     return [`420${digits}`, digits];
   }
   return [digits];

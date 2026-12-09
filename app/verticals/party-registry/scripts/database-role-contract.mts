@@ -437,16 +437,16 @@ const policyRowMismatches = (policy: PgPolicy, row: PolicyRow): readonly string[
   return mismatches;
 };
 
+const requestRoles: ReadonlySet<string> = new Set([PARTY_REGISTRY_REQUEST_IDENTITY.role]);
+
 /** The declared policy shape of one table: four request policies and one worker read policy on worker tables. */
-const declaredPolicyMismatches = (
+export const declaredPolicyMismatches = (
   qualifiedTable: string,
   expected: readonly PgPolicy[],
   workerTables: readonly string[],
 ): readonly string[] => {
   const mismatches: string[] = [];
-  const requestPolicies = expected.filter((policy) =>
-    policyRoles(policy.to).includes(PARTY_REGISTRY_REQUEST_IDENTITY.role),
-  );
+  const requestPolicies = expected.filter((policy) => policyRoles(policy.to).some((role) => requestRoles.has(role)));
   if (requestPolicies.length !== 4) {
     mismatches.push(`${qualifiedTable} declares ${requestPolicies.length} request policies, expected 4`);
   }
@@ -480,8 +480,14 @@ const tablePolicyMismatches = (
   if (actual.length !== expected.length) {
     mismatches.push(`${qualifiedTable} has ${actual.length} policies, expected ${expected.length}`);
   }
+  const actualByName = new Map<string, PolicyRow>();
+  for (const row of actual) {
+    if (!actualByName.has(row.policy_name)) {
+      actualByName.set(row.policy_name, row);
+    }
+  }
   for (const policy of expected) {
-    const row = actual.find((candidate) => candidate.policy_name === policy.name);
+    const row = actualByName.get(policy.name);
     mismatches.push(...(row === undefined ? [`Policy ${policy.name} is missing`] : policyRowMismatches(policy, row)));
   }
   return mismatches;

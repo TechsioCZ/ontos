@@ -19,7 +19,7 @@ import {
   readVerifiedGatewayOrganizationGovernanceRead,
   readVerifiedGatewayOrganizationProcessingRead,
 } from '@app/core-runtime/auth/system-principal-context-provenance';
-import type { Crypto } from 'effect';
+import type { SecureRandom } from 'effect/crypto';
 import { ConfigProvider, Effect, Match, Option, Redacted, Schema } from 'effect';
 
 import {
@@ -754,7 +754,7 @@ const subjectTenantOf = (subject: GatewayDelegationSubject): string =>
 
 /** Requests a fresh module-to-module context authenticated by this deployment's own module credential. */
 export const acquireDelegatedGatewayContext = Effect.fn('GatewayDelegation.acquire')(
-  function* acquire(request: GatewayDelegationRequest, crypto: Crypto.Crypto) {
+  function* acquire(request: GatewayDelegationRequest, crypto: SecureRandom.SecureRandom['Service']) {
     // Every delegated call reads its caller's own key from the slot the host claimed for that module, whichever
     // runtime, worker or background fiber it runs in; nothing else in a process reads a module credential.
     const apiKey = yield* ownModuleCredential(request.callingAppId);
@@ -907,18 +907,10 @@ export const acquireDelegatedGatewayContext = Effect.fn('GatewayDelegation.acqui
       ),
       Match.orElse(() => Effect.void),
     );
-    const exchangeId = yield* crypto
-      .randomUUIDv4()
-      .pipe(
-        Effect.mapError(
-          (cause) =>
-            new GatewayDelegationSourceError({ cause, reason: 'Gateway delegation attempt identity is unavailable' }),
-        ),
-      );
     const payload = {
       audience: request.audience,
       compositionRevision: source.compositionRevision,
-      exchangeId,
+      exchangeId: yield* crypto.uuidV4(),
       legalEntityScope: request.legalEntityScope,
       subject: source.subject,
     };

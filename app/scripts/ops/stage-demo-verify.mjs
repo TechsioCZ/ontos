@@ -82,7 +82,7 @@ const offersApiKey = (challenges) =>
   challenges
     .replaceAll(QUOTED_STRING, '""')
     .split(',')
-    .some((part) => CHALLENGE_SCHEME.exec(part.trim())?.groups?.scheme?.toLowerCase() === 'apikey');
+    .some((part) => CHALLENGE_SCHEME.exec(part.trim())?.groups?.['scheme']?.toLowerCase() === 'apikey');
 
 /**
  * The Symmy REST ingress's answer to a caller without a key: the gateway's whole 401 authentication problem with the
@@ -96,6 +96,7 @@ export const symmyIngressAnswerProblems = ({ body, challenge, contentType, locat
     const redirectedTo = location === null ? '' : ` to ${location}`;
     return [{ problem: `answered ${String(status)}${redirectedTo}, not 401`, reason: 'status' }];
   }
+  /** @type {{ problem: string, reason: 'body' | 'content' | 'status' }[]} */
   const problems = [];
   const mediaType = (contentType ?? '').split(';')[0]?.trim().toLowerCase();
   if (mediaType !== problemDetailsContentType) {
@@ -149,12 +150,12 @@ export class StageVerificationFailure extends Data.TaggedError('StageVerificatio
  */
 const fetchTransport = (url, init) =>
   Effect.tryPromise({
-    catch: (cause) => new StageTransportError({ message: String(cause) }),
+    catch: (cause) => Object.assign(new StageTransportError(undefined), { message: String(cause) }),
     try: fetch.bind(globalThis, url, init),
   }).pipe(
     Effect.map((response) => ({
       body: Effect.tryPromise({
-        catch: (cause) => new StageTransportError({ message: String(cause) }),
+        catch: (cause) => Object.assign(new StageTransportError(undefined), { message: String(cause) }),
         try: response.text.bind(response),
       }),
       headers: response.headers,
@@ -174,14 +175,13 @@ const elapsedMillis = (started) =>
   Clock.monotonicTimeNanos.pipe(Effect.map((now) => Duration.toMillis(Duration.nanos(now - started))));
 
 /** @param {StageVerificationFailure[]} failures The pass-local report. */
-const recordInto = (failures) => {
+const recordInto =
+  (failures) =>
   /** @param {StageVerificationFailure} failure A typed failure to retain. */
-  const recordFailure = (failure) =>
+  (failure) =>
     Effect.sync(() => {
       failures.push(failure);
     });
-  return recordFailure;
-};
 
 /** @param {string} label The request whose transport failed. */
 const transportFailure =
@@ -205,7 +205,7 @@ const makeProbe = (transport, failures, warnings) => {
    * @param {string} url The absolute endpoint.
    * @param {{budgetMs?: number, init?: RequestInit, onBody?: (body: string) => string[], onResponse?: (response: StageResponse) => Effect.Effect<void>, timeoutMs?: number}} [options] Probe policy.
    */
-  const probe = (
+  return (
     label,
     url,
     { budgetMs, init, onBody = () => [], onResponse = () => Effect.void, timeoutMs = REQUEST_TIMEOUT_MS } = {},
@@ -262,7 +262,6 @@ const makeProbe = (transport, failures, warnings) => {
       }),
       Effect.catchTag('StageVerificationFailure', recordFailure),
     );
-  return probe;
 };
 
 /**

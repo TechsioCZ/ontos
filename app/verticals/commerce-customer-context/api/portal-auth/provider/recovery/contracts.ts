@@ -22,6 +22,14 @@ export type CommercePortalAuthPasswordResetRequestBoundary = Schema.Codec.Encode
   typeof CommercePortalAuthPasswordResetRequestSchema
 >;
 
+/** A user's own request for a new verification e-mail: the address and nothing else. */
+export const CommercePortalAuthVerificationResendRequestSchema = Schema.Struct({
+  email,
+});
+export type CommercePortalAuthVerificationResendRequestBoundary = Schema.Codec.Encoded<
+  typeof CommercePortalAuthVerificationResendRequestSchema
+>;
+
 /** The password and token remain redacted until the final foreign-provider call. */
 export const CommercePortalAuthPasswordResetSchema = Schema.Struct({
   newPassword,
@@ -29,14 +37,6 @@ export const CommercePortalAuthPasswordResetSchema = Schema.Struct({
 });
 export type CommercePortalAuthPasswordResetBoundary = Schema.Codec.Encoded<
   typeof CommercePortalAuthPasswordResetSchema
->;
-
-/** Public resend names an address only; provider identity comes exclusively from its native callback. */
-export const CommercePortalAuthEmailVerificationRequestSchema = Schema.Struct({
-  email,
-});
-export type CommercePortalAuthEmailVerificationRequestBoundary = Schema.Codec.Encoded<
-  typeof CommercePortalAuthEmailVerificationRequestSchema
 >;
 
 export const CommercePortalAuthEmailVerificationTokenSchema = Schema.Struct({
@@ -59,10 +59,6 @@ export interface CommercePortalAuthRecoveryStarted {
 
 export interface CommercePortalAuthRecoveryCompleted {
   readonly outcome: 'ACCOUNT_RECOVERY_COMPLETED_SAME_SUBJECT';
-}
-
-export interface CommercePortalAuthEmailVerificationStarted {
-  readonly outcome: 'EMAIL_VERIFICATION_STARTED';
 }
 
 export interface CommercePortalAuthEmailVerificationCompleted {

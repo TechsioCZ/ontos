@@ -57,8 +57,8 @@ it.live('the backfill marks the orphan source variants of every stored AKROS imp
       .filter((product) => product.sourceBaseProduct === false)
       .map((product) => product.id);
     // The migration lists the source groups itself; they are exactly the import's orphans.
-    const groups = /ARRAY\[(?<groups>[^\]]*)\]/u.exec(migration)?.groups?.groups ?? '';
-    const listed = [...groups.matchAll(/'(?<group>\d+)'/gu)].map((match) => `product-${match.groups?.group}`);
+    const groups = /ARRAY\[(?<groups>[^\]]*)\]/u.exec(migration)?.groups?.['groups'] ?? '';
+    const listed = [...groups.matchAll(/'(?<group>\d+)'/gu)].map((match) => `product-${match.groups?.['group']}`);
     expect([orphanIds.length, listed.length]).toEqual([232, 232]);
     expect(new Set(listed)).toEqual(new Set(orphanIds));
 

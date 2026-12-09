@@ -22,8 +22,8 @@ import {
 } from '@app/property-portfolio/contracts/records';
 import { UnitRefSchema } from '@app/property-portfolio/resources/unit';
 import { OccupancyRefSchema } from '@app/property-leasing/resources/occupancy';
-import { Clock, ConfigProvider, Crypto, Effect, Layer, Predicate, Redacted, Schema, Tracer } from 'effect';
-import type { PlatformError } from 'effect';
+import { Clock, ConfigProvider, Effect, Layer, Predicate, Redacted, Schema, Tracer } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { HttpServerRequest } from 'effect/http';
 import { expect, it } from 'effect-rstest';
 import { SignJWT, exportJWK, generateKeyPair } from 'jose';
@@ -146,7 +146,7 @@ const signedCredential = (input: {
   readonly scope: OperationalScope;
 }) => {
   const { authBindingId, authContextRef, authMethod, legalEntityId, principalId } = input.scope;
-  return Crypto.Crypto.use((crypto) => crypto.randomUUIDv4()).pipe(
+  return SecureRandom.SecureRandom.use((random) => random.uuidV4()).pipe(
     Effect.flatMap((jti) =>
       Effect.promise(() =>
         new SignJWT({
@@ -171,7 +171,7 @@ const signedCredential = (input: {
 
 const requestFor = (
   scope: OperationalScope,
-  credentialFor: (audience: string) => Effect.Effect<string, PlatformError.PlatformError, Crypto.Crypto>,
+  credentialFor: (audience: string) => Effect.Effect<string, never, SecureRandom.SecureRandom>,
 ) =>
   Effect.gen(function* signRequestCredentials() {
     const property = yield* Effect.forEach([0, 1, 2, 3], () => credentialFor('property-portfolio'));

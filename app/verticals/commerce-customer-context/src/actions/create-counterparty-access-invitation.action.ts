@@ -3,7 +3,8 @@
 // @ontos-action-slug create-counterparty-access-invitation
 import type { ActionHandlerContext } from '@app/core-runtime';
 import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
-import { Effect } from 'effect';
+import { Effect, Option } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import {
   CreateCounterpartyAccessInvitationPayloadSchema,
   CreateCounterpartyAccessInvitationResultSchema,
@@ -13,6 +14,10 @@ import { AccessAuditEvidenceSchema, AccessDeniedAuditEvidenceSchema } from '../.
 import { CounterpartyAccessDomainErrorSchema } from '../../shared/domain/access-port.ts';
 import type { CounterpartyAccessPortService } from '../../shared/domain/access-port.ts';
 import { counterpartyAccessServicesForTransaction } from '../access-services.ts';
+import { invitationContactRuleOf } from '../../shared/domain/invitation-contact-reference.ts';
+import { invitationContactAccessForScope } from '../integrations/invitation-contact-access.ts';
+import type { RequireReadableInvitationContact } from '../integrations/invitation-contact-access.ts';
+import { CREATE_INVITATION_CONTACT_REQUIREMENTS } from '../portal-auth/communications/requirement-keys.ts';
 import {
   accessManagementOwnerFacts,
   auditEvidence,
@@ -22,11 +27,18 @@ import {
   requireAccessLegalEntity,
   requireAccessScope,
 } from './access-action-support.ts';
-import { validateInvitationIntent } from './invitation-action-support.ts';
+import {
+  invitationDeliveryRequestedPayload,
+  invitationMessageContactOf,
+  recordInvitationMessageNotDeliverable,
+  validateInvitationIntent,
+} from './invitation-action-support.ts';
 import {
   CreateCounterpartyAccessInvitationCommerceCustomerContextCounterpartyAccessInvitationCreatedV1OutboxPayloadSchema as AccessInvitationCreatedEventSchema,
   createCreateCounterpartyAccessInvitationCommerceCustomerContextCounterpartyAccessInvitationCreatedV1OutboxMessage as createInvitationCreatedOutboxMessage,
 } from './create-counterparty-access-invitation.commerce-customer-context-counterparty-access-invitation-created-v1.outbox-message.ts';
+
+import { createCreateCounterpartyAccessInvitationCommerceCustomerContextCounterpartyInvitationDeliveryRequestedV1OutboxMessage as createDeliveryRequestedOutboxMessage } from './create-counterparty-access-invitation-commerce-customer-context-counterparty-invitation-delivery-requested-v1.outbox-message.ts';
 
 const domainEvents = {
   'commerce.customer-context.counterparty-access-invitation-created.v1': AccessInvitationCreatedEventSchema,
@@ -34,6 +46,11 @@ const domainEvents = {
 
 interface Services {
   readonly create: CounterpartyAccessPortService['createInvitation'];
+  readonly recordMessageNotDeliverable: (input: {
+    readonly invitationId: string;
+    readonly proofReference: string;
+  }) => ReturnType<typeof recordInvitationMessageNotDeliverable>;
+  readonly requireReadableContact: RequireReadableInvitationContact;
 }
 
 const handle = Effect.fn('CreateCounterpartyAccessInvitation.handle')(function* handleCreate(
@@ -43,6 +60,7 @@ const handle = Effect.fn('CreateCounterpartyAccessInvitation.handle')(function* 
   const actor = principalRefFromContext(context.scope);
   const legalEntityId = yield* requireAccessLegalEntity(context.scope);
   yield* validateInvitationIntent(payload);
+  const contactPoint = invitationMessageContactOf(payload);
   yield* Effect.forEach(
     payload.intendedPermissions,
     (permission) =>
@@ -57,9 +75,21 @@ const handle = Effect.fn('CreateCounterpartyAccessInvitation.handle')(function* 
       }),
     { concurrency: 15, discard: true },
   );
+  // asked only once the inviter may invite here at all, and before anything is written; a binding no message can be
+  // sent to is no message contact, so there is nothing to ask (AD-2): no rule is asked, the strictest is recorded and
+  // the message stops anyway
+  const contactRule = Option.isSome(contactPoint)
+    ? yield* context.services.requireReadableContact({
+        contactPoint: contactPoint.value,
+        counterpartyRef: payload.counterpartyRef,
+        inviter: actor,
+        scope: payload.scope,
+      })
+    : Option.getOrElse(invitationContactRuleOf(context.scope), () => 'COMPANY_TIE' as const);
   const result = yield* context.services.create({
     actionInvocationId: context.actionInvocationId,
     actor,
+    contactRule,
     counterpartyRef: payload.counterpartyRef,
     deliveryMethod: payload.deliveryMethod,
     deliveryReference: payload.deliveryReference,
@@ -104,8 +134,27 @@ const handle = Effect.fn('CreateCounterpartyAccessInvitation.handle')(function* 
       subjectResourceType: invitation.invitationRef.resourceType,
     });
     yield* context.addOutboxMessage(event, createInvitationCreatedOutboxMessage(eventPayload));
+    // Commits with the invitation and the sealed proof; a rollback leaves no work that could release it (#1661).
+    if (result.deliveryRequest !== undefined && Option.isNone(contactPoint)) {
+      yield* context.services.recordMessageNotDeliverable({
+        invitationId: invitation.invitationRef.resourceId,
+        proofReference: result.deliveryRequest.proofReference,
+      });
+    } else if (result.deliveryRequest !== undefined) {
+      yield* context.addOutboxMessage(
+        event,
+        createDeliveryRequestedOutboxMessage(
+          invitationDeliveryRequestedPayload({
+            deliveryRequest: result.deliveryRequest,
+            invitation,
+            issueActionInvocationId: context.actionInvocationId,
+            legalEntityId,
+          }),
+        ),
+      );
+    }
   }
-  return result;
+  return { invitation, outcome: result.outcome };
 });
 
 export const createCounterpartyAccessInvitationAction = defineAction(
@@ -156,11 +205,27 @@ export const createCounterpartyAccessInvitationAction = defineAction(
     schemaVersion: '1',
   },
   handle,
-  (transaction, scope) =>
-    counterpartyAccessServicesForTransaction(transaction, scope).pipe(
-      Effect.map((port) => ({ create: port.createInvitation })),
-    ),
+  Effect.fn('CreateCounterpartyAccessInvitationAction.createCounterpartyAccessInvitationAction')(
+    function* createInvitationServices(transaction, scope) {
+      const crypto = yield* SecureRandom.SecureRandom;
+      const port = yield* counterpartyAccessServicesForTransaction(transaction, scope);
+      return {
+        create: port.createInvitation,
+        recordMessageNotDeliverable: (input: { readonly invitationId: string; readonly proofReference: string }) =>
+          recordInvitationMessageNotDeliverable(transaction, input),
+        requireReadableContact: invitationContactAccessForScope(scope, crypto, CREATE_INVITATION_CONTACT_REQUIREMENTS),
+      };
+    },
+  ),
 );
 
 export { CreateCounterpartyAccessInvitationPayloadSchema } from '../../shared/actions/create-counterparty-access-invitation.ts';
 export type { CreateCounterpartyAccessInvitationPayload } from '../../shared/actions/create-counterparty-access-invitation.ts';
+
+// <generated-outbox-message-exports>
+export { CreateCounterpartyAccessInvitationCommerceCustomerContextCounterpartyInvitationDeliveryRequestedV1OutboxPayloadSchema } from './create-counterparty-access-invitation-commerce-customer-context-counterparty-invitation-delivery-requested-v1.outbox-message.ts';
+export { CreateCounterpartyAccessInvitationCommerceCustomerContextCounterpartyInvitationDeliveryRequestedV1OutboxProducerModuleKey } from './create-counterparty-access-invitation-commerce-customer-context-counterparty-invitation-delivery-requested-v1.outbox-message.ts';
+export { CreateCounterpartyAccessInvitationCommerceCustomerContextCounterpartyInvitationDeliveryRequestedV1OutboxTopic } from './create-counterparty-access-invitation-commerce-customer-context-counterparty-invitation-delivery-requested-v1.outbox-message.ts';
+export { createCreateCounterpartyAccessInvitationCommerceCustomerContextCounterpartyInvitationDeliveryRequestedV1OutboxMessage } from './create-counterparty-access-invitation-commerce-customer-context-counterparty-invitation-delivery-requested-v1.outbox-message.ts';
+export type { CreateCounterpartyAccessInvitationCommerceCustomerContextCounterpartyInvitationDeliveryRequestedV1OutboxPayload } from './create-counterparty-access-invitation-commerce-customer-context-counterparty-invitation-delivery-requested-v1.outbox-message.ts';
+// </generated-outbox-message-exports>

@@ -906,7 +906,8 @@ export const seedRentalDemo = (
     }
     const units = yield* seedRentalProperties(client);
     const tenants = new Map<string, Customer & { readonly key: string }>();
-    const checkpointDirectory = options.checkpointPath.replace(/[^/]+$/u, '');
+    // Everything up to and including the last `/`: the checkpoint file's own directory.
+    const checkpointDirectory = options.checkpointPath.slice(0, options.checkpointPath.lastIndexOf('/') + 1);
     for (const spec of rentalStory.tenants) {
       const customer = yield* ensureSeedCustomer(client, target, `${checkpointDirectory}tenant-${spec.key}.json`, {
         evidenceKey: spec.evidenceKey,
@@ -933,8 +934,9 @@ export const seedRentalDemo = (
         `Lease ${spec.key}: ${spec.state}; contract ${contract === undefined ? 'none' : spec.contract?.state}.`,
       );
     }
+    const leaseSpecs = new Map(rentalStory.leases.toReversed().map((item) => [item.key, item]));
     for (const spec of rentalStory.tasks) {
-      const leaseSpec = rentalStory.leases.find((item) => item.key === spec.lease);
+      const leaseSpec = leaseSpecs.get(spec.lease);
       if (leaseSpec !== undefined) {
         yield* ensureTask(
           client,
@@ -947,7 +949,7 @@ export const seedRentalDemo = (
     yield* Console.log(`Service tasks ready: ${rentalStory.tasks.length}.`);
     const invoices = rentalInvoicePlan(asOf);
     for (const spec of invoices) {
-      const leaseSpec = rentalStory.leases.find((item) => item.key === spec.lease);
+      const leaseSpec = leaseSpecs.get(spec.lease);
       const seeded = leases.get(spec.lease);
       if (leaseSpec !== undefined && seeded !== undefined) {
         yield* ensureInvoice(

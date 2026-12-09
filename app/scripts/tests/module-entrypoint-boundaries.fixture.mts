@@ -49,6 +49,8 @@ const CUSTOMER_CONTEXT_REACH = [
   'packages/payment-term-catalog-contracts',
   // the Portal Auth issuance source Read is published through its own contracts package
   'packages/portal-auth-contracts',
+  // the Counterparty invitation assessment and release Reads are published through their own contracts package
+  'packages/counterparty-invitation-contracts',
   'packages/catalog-selection-contracts',
   // customer-price-group-resolution calls the Catalog's operation reference from this package.
   'packages/price-group-catalog-contracts',
@@ -155,8 +157,8 @@ const fileExists = async (file: string) => {
 
 /** Every static specifier a source names, by a plain scan: `from '…'`, `import '…'`, `import('…')`, `require('…')`. */
 const specifiersOf = (source: string): readonly string[] =>
-  [...source.matchAll(/(?:\bfrom|\bimport|\brequire)\s*\(?\s*['"](?<specifier>[^'"\n]+)['"]/gu)].flatMap((match) =>
-    match.groups?.specifier === undefined ? [] : [match.groups.specifier],
+  [...source.matchAll(/(?:\bfrom|\bimport|\brequire)\s*(?:\(\s*)?['"](?<specifier>[^'"\n]+)['"]/gu)].flatMap((match) =>
+    match.groups?.['specifier'] === undefined ? [] : [match.groups['specifier']],
   );
 
 /** What TypeScript's `Bundler` resolution substitutes for a JavaScript extension, in its order (the specification's table). */
@@ -461,6 +463,8 @@ export const AUTHENTICATE_PRINCIPAL_BINDING = 'authenticatePrincipal: authentica
 export const STOCK_LIST_STEM = 'stock-list';
 
 export const GATEWAY_CONTRACT_FILE = 'packages/shared-contracts/src/gateway-context.ts';
+
+export const STOREFRONT_TOKEN_CONTRACT_FILE = 'packages/shared-contracts/src/storefront-client-token.ts';
 
 export const STOCK_LIST_READ_BINDING = 'registration: stockListRead';
 
@@ -807,7 +811,8 @@ import { routeMeta as route1 } from './[lang]/$/route.meta';`,
     root,
     'apps/shell-super-app/shared/api.ts',
     `import { GatewayContextApiGroup } from '@app/shared-contracts';
-export const ShellAuthenticationApi = HttpApi.make('shell').add(GatewayContextApiGroup).add(ShellBrowserApi.groups.apiKeyGatewayRead).add(ShellBrowserApi.groups.documentGateway).add(ShellBrowserApi.groups.documentContext);
+import { StorefrontClientTokenApiGroup } from '@app/shared-contracts/storefront-client-token';
+export const ShellAuthenticationApi = HttpApi.make('shell').add(GatewayContextApiGroup).add(ShellBrowserApi.groups.apiKeyGatewayRead).add(ShellBrowserApi.groups.documentGateway).add(ShellBrowserApi.groups.documentContext).add(StorefrontClientTokenApiGroup.middleware(StorefrontClientTokenBoundary));
 export const paths = ['/shell-super-app-api/auth/gateway-context', '/shell-super-app-api/auth/api-key/gateway-context', '/shell-super-app-api/auth/delegated/gateway-context'];`,
   );
   yield* write(
@@ -817,6 +822,8 @@ export const paths = ['/shell-super-app-api/auth/gateway-context', '/shell-super
   .handle('issueGatewayContext', () => Effect.void)
   .handle('issueApiKeyGatewayContext', () => Effect.void)
   .handle('issueDelegatedGatewayContext', () => Effect.void));
+export const storefrontClientTokenLive = HttpApiBuilder.group(ShellAuthenticationApi, 'storefrontClientToken', (handlers) => handlers
+  .handle('issueStorefrontClientToken', () => Effect.void));
 // Demo exception 6: the demo's capability issuers are mounted in their own handler groups.
 const apiKeyGatewayReadLive = HttpApiBuilder.group(ShellAuthenticationApi, 'apiKeyGatewayRead', (handlers) => handlers.handle('readWithApiKeyGatewayContext', () => Effect.void));
 const documentGatewayLive = HttpApiBuilder.group(ShellAuthenticationApi, 'documentGateway', (handlers) => handlers.handle('issueDocumentGatewayContexts', () => Effect.void));
@@ -852,6 +859,13 @@ export const routeMeta = { moduleId: 'inventory.stock', ownerAppId: 'inventory-s
     root,
     GATEWAY_CONTRACT_FILE,
     yield* Effect.promise(async () => await readFile(path.join(WORKSPACE_ROOT, GATEWAY_CONTRACT_FILE), 'utf-8')),
+  );
+  yield* write(
+    root,
+    STOREFRONT_TOKEN_CONTRACT_FILE,
+    yield* Effect.promise(
+      async () => await readFile(path.join(WORKSPACE_ROOT, STOREFRONT_TOKEN_CONTRACT_FILE), 'utf-8'),
+    ),
   );
   return root;
 });
@@ -1381,7 +1395,7 @@ export const makeSelectedInventoryFixture = Effect.fn(function* selectedInventor
     );
     yield* write(root, file, source);
     for (const match of source.matchAll(/\bfrom\s*['"](?<specifier>\.[^'"]+)['"]/gu)) {
-      const specifier = match.groups?.specifier;
+      const specifier = match.groups?.['specifier'];
       if (specifier !== undefined) {
         pending.push(path.posix.normalize(path.posix.join(path.posix.dirname(file), specifier)));
       }
@@ -1504,7 +1518,7 @@ export const makeActualCatalogSelectionFixture = Effect.fn(function* actualCatal
     const source = yield* Effect.promise(async () => await readFile(path.join(workspace, file), 'utf-8'));
     yield* write(root, file, source);
     for (const match of source.matchAll(/\bfrom\s*['"](?<specifier>\.[^'"]+)['"]/gu)) {
-      const specifier = match.groups?.specifier;
+      const specifier = match.groups?.['specifier'];
       if (specifier !== undefined) {
         pending.push(path.posix.normalize(path.posix.join(path.posix.dirname(file), specifier)));
       }

@@ -1,0 +1,1 @@
+ALTER TABLE "commerce_auth"."communication_request_outbox" ADD COLUMN "submitted_request" text;

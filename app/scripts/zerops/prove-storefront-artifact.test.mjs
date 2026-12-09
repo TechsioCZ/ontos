@@ -11,6 +11,11 @@ const proof = fileURLToPath(new URL('prove-storefront-artifact.mts', import.meta
 const sourceRoot = new URL('../../packages/storefront-runtime/src/', import.meta.url);
 const revision = 'a'.repeat(40);
 const packageName = 'akros-storefront';
+/**
+ * Runs the artifact proof over a storefront fixture whose server entry runs `source`.
+ * @param {string} source The fixture's server entry statements.
+ * @param {{ readonly observerOnly?: boolean }} [options] Whether the fixture ships only the observer.
+ */
 const runFixture = (source, { observerOnly = false } = {}) => {
   const directory = mkdtempSync(path.join(tmpdir(), 'ontos-artifact-proof-'));
   mkdirSync(path.join(directory, packageName));

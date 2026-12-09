@@ -18,7 +18,8 @@ import { NodeCrypto, NodeHttpServer, NodeServices } from '@effect/platform-node'
 import { PgClient } from '@effect/sql-pg';
 import { resolveEffectBffModuleHandler } from '@modern-js/bff-effect/effect';
 import { defineEffectBff, dispatchEffectBffRequest } from '@modern-js/bff-effect/effect-edge';
-import { ConfigProvider, Context, Crypto, Effect, Layer, Predicate, Redacted, Schema } from 'effect';
+import { ConfigProvider, Context, Effect, Layer, Predicate, Redacted, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { HttpServer, HttpServerResponse } from 'effect/http';
 import { Reactivity } from 'effect/reactivity';
 import { assert, expect, it } from 'effect-rstest';
@@ -65,7 +66,7 @@ const makeAssertionIssuer = Effect.fn('RecordsReadRoot.makeIssuer')(function* ma
   const jwks = yield* Schema.encodeEffect(Schema.fromJsonString(PublicKeysSchema))({
     keys: [{ ...publicKey, alg: 'EdDSA', kid: keyId, use: 'sig' }],
   });
-  const crypto = yield* Crypto.Crypto;
+  const crypto = yield* SecureRandom.SecureRandom;
   const issue = Effect.fn('RecordsReadRoot.issueAssertion')(function* issueAssertion(
     principal: typeof TrustedPrincipalContextSchema.Type,
     now: number,
@@ -79,7 +80,7 @@ const makeAssertionIssuer = Effect.fn('RecordsReadRoot.makeIssuer')(function* ma
       exp: now + GATEWAY_ASSERTION_TTL_SECONDS,
       iat: now,
       iss: issuer,
-      jti: yield* crypto.randomUUIDv4(),
+      jti: yield* crypto.uuidV4(),
       principal,
       sub: principal.principalId,
       targetBuildMarker: ultramodernApiMarker.buildMarker,
@@ -233,7 +234,7 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer), { excludeTestServ
             principal,
             yield* Schema.decodeUnknownEffect(Schema.Int)(clock?.nowSeconds),
           );
-          const correlationId = yield* (yield* Crypto.Crypto).randomUUIDv4();
+          const correlationId = yield* (yield* SecureRandom.SecureRandom).uuidV4();
           const { body, dispatchErrors, status } = yield* postRead(handler.handler, token, correlationId, read);
           expect(dispatchErrors, body).toEqual([]);
           expect(status, body).toBe(200);

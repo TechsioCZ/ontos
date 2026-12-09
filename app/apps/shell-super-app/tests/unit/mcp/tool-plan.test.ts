@@ -1,5 +1,6 @@
 // @rstest-environment node
-import { Crypto, Effect } from 'effect';
+import { Effect } from 'effect';
+import { Digest } from 'effect/crypto';
 import { describe, expect, it } from 'effect-rstest';
 
 import { ShellCryptoLive } from '../../../api/auth/gateway-issuer.ts';
@@ -196,12 +197,12 @@ describe('whoami and capabilities report the plan', () => {
     granted: readonly PlannedModule[],
     writePolicy: 'approval' | 'direct' = 'direct',
   ) {
-    const crypto = yield* Effect.service(Crypto.Crypto).pipe(Effect.provide(ShellCryptoLive));
+    const digest = yield* Effect.service(Digest.Digest).pipe(Effect.provide(ShellCryptoLive));
     return buildConnectionTools({
       backend: noBackend,
       catalog: catalogOf(granted),
-      crypto,
       description: descriptionOf(granted, { writePolicy }),
+      digest,
       prmUrl: 'https://plan.test/.well-known/oauth-protected-resource/mcp',
       publicOrigin: 'https://plan.test',
     });

@@ -131,6 +131,8 @@ if [[ "${1:-}" == --execute ]]; then
       exec timeout --kill-after=3s 20m mise exec -- pnpm --filter @app/commerce-customer-context run test:integration:native-preproposal -t 'submits and approves' ;;
   esac
   if [[ "$task" == root:* ]]; then
+    # The Content acceptance needs the Core Media object store that demo's CI does not provision; no case of it
+    # skips, so it runs in no root task here.
     exec mise exec -- pnpm exec rstest --project integration --pool.maxWorkers 1 --shard "${task#root:}" \
       --exclude scripts/integration/organization-source-customer-owner-conformance.test.mts \
       --exclude scripts/integration/organization-source-customer-identity-conformance.test.mts \
@@ -140,7 +142,8 @@ if [[ "${1:-}" == --execute ]]; then
       --exclude scripts/integration/scoped-owner-migrations.test.mts \
       --exclude scripts/integration/migrator-runtime-owner-access.test.mts \
       --exclude scripts/integration/stage-recovery-lifecycle.test.mts \
-      --exclude scripts/integration/vat-deploy-sequence.test.mts
+      --exclude scripts/integration/vat-deploy-sequence.test.mts \
+      --exclude scripts/integration/content-acceptance.test.mts
   fi
   if [[ "$task" == ./verticals/party-registry#* ]]; then
     excluding "${party_migrations[@]}"

@@ -1,4 +1,5 @@
-import { Effect, Redacted, Schema } from 'effect';
+// @effect-diagnostics strictEffectProvide:off -- Test-owned logger capture entrypoint; expires: 2026-12-31.
+import { Effect, Logger, Redacted, Schema } from 'effect';
 import { FetchHttpClient, Headers, HttpServerResponse } from 'effect/http';
 import { expect, it } from 'effect-rstest';
 
@@ -185,6 +186,67 @@ it.effect('principal authentication failure prevents Action runtime execution', 
     expect(yield* Effect.flip(effect)).toBe(authenticationProblem);
     expect(runtimeCalls).toBe(0);
   }),
+);
+
+it.effect(
+  'records an Action refused at principal authentication under its correlation and trace, without its credential',
+  () =>
+    Effect.gen(function* recordRefusedAuthentication() {
+      const logEntries: string[] = [];
+      let runtimeCalls = 0;
+      const refusals = [
+        { _tag: 'AuthenticationProblem' as const, status: 401 as const },
+        { _tag: 'UnavailableProblem' as const, status: 503 as const },
+      ];
+      const capture = Logger.layer([
+        Logger.make((options) => {
+          logEntries.push(JSON.stringify(Logger.formatStructured.log(options)));
+        }),
+      ]);
+      const answers = yield* Effect.all(
+        refusals.map((refusal) =>
+          Effect.flip(
+            runGovernedActionHttp({
+              endpointHeaders: { idempotencyKey: 'not-reached', traceId: 'trace-refused' },
+              internalProblem: () => internalProblem,
+              invalidCorrelationProblem: () => invalidProblem,
+              mapError: () => internalProblem,
+              payload: { secret: 'PRIVATE_PAYLOAD' },
+              principal: { authenticate: () => Effect.fail(refusal) },
+              registration,
+              requestHeaders: {
+                authorization: authorization('Bearer PRIVATE_CREDENTIAL'),
+                'x-correlation-id': 'correlation-refused',
+              },
+            }),
+          ).pipe(
+            Effect.provideService(
+              ActionRuntime,
+              unusedRuntime(() => {
+                runtimeCalls += 1;
+              }),
+            ),
+            Effect.provide(capture),
+          ),
+        ),
+        { concurrency: 1 },
+      );
+      expect(answers).toEqual(refusals);
+      expect(runtimeCalls).toBe(0);
+      const { actionKey, owningModuleKey } = registration.descriptor;
+      const parsed = logEntries.map((entry) => JSON.parse(entry));
+      expect(parsed.map(({ annotations, level, message }) => ({ annotations, level, message }))).toEqual(
+        ['unauthenticated', 'unavailable'].map((refusal) => ({
+          annotations: { actionKey, correlationId: 'correlation-refused', traceId: 'trace-refused' },
+          level: 'WARN',
+          message: [
+            'A governed Action was refused at principal authentication',
+            { actionKey, owningModuleKey, refusal },
+          ],
+        })),
+      );
+      expect(logEntries.join('\n')).not.toMatch(/PRIVATE_/u);
+    }),
 );
 
 it.effect('synchronous endpoint callback defects are sanitized before the Action runtime', () =>

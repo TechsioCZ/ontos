@@ -183,7 +183,7 @@ const searchHttpResponse = Effect.fn('test.searchHttpResponse')(function* search
     ),
     (handler) => Effect.promise(() => handler.dispose()),
   );
-  const response = yield* Effect.promise(() =>
+  return yield* Effect.promise(() =>
     server.handler(
       new Request('https://shell.test/shell/search', {
         body: JSON.stringify({ compositionRevision: catalog.composition.revision, query }),
@@ -196,7 +196,6 @@ const searchHttpResponse = Effect.fn('test.searchHttpResponse')(function* search
       }),
     ),
   );
-  return response;
 });
 
 it.effect('marks the encoded successful search response no-store', () =>

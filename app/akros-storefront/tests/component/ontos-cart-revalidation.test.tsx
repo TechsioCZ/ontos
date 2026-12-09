@@ -72,9 +72,9 @@ it("discloses old/new unit, line and cart totals BEFORE acceptance and changes n
   await user.click(screen.getByRole("button", { name: "Načíst" }));
   await screen.findByRole("button", { name: "Přijmout nové ceny" });
   await settleBrowser();
-  expect(screen.getByText(/Za ks:/u).textContent).toMatch(/1,21.*→.*1,22/u);
-  expect(screen.getByText(/Za 200 ks:/u).textContent).toMatch(/242.*→.*244/u);
-  expect(screen.getByText(/Celkem za zboží:/u).textContent).toMatch(/242.*→.*244/u);
+  expect(screen.getByText(/Za ks:/u).textContent).toMatch(/1,21[^→]*→.*1,22/u);
+  expect(screen.getByText(/Za 200 ks:/u).textContent).toMatch(/242[^→]*→.*244/u);
+  expect(screen.getByText(/Celkem za zboží:/u).textContent).toMatch(/242[^→]*→.*244/u);
   expect(JSON.parse(screen.getByLabelText("Ceny").textContent ?? "null").lines[0].priceMinor).toBe(
     121,
   );

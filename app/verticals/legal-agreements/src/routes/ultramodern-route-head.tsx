@@ -20,7 +20,7 @@ const routeMetadata: readonly RouteMetadata[] = ultramodernRouteMetadata;
 const isSupportedLanguage = Schema.is(Schema.Literals(supportedLanguages));
 
 const normalisePath = (pathname: string) => {
-  const normalised = pathname.replaceAll(/\/+/gu, '/').replace(/\/+$/u, '');
+  const normalised = pathname.replaceAll(/\/+/gu, '/').replace(/(?<!\/)\/+$/u, '');
   return normalised.length > 0 ? normalised : '/';
 };
 
@@ -86,7 +86,7 @@ const isPublicIndexableRoute = (route: RouteMetadata | undefined) =>
   route !== undefined && route.public && route.indexable;
 
 const absoluteUrl = (pathname: string) => {
-  const origin = ULTRAMODERN_SITE_URL.replace(/\/+$/u, '');
+  const origin = ULTRAMODERN_SITE_URL.replace(/(?<!\/)\/+$/u, '');
   return `${origin}${pathname}`;
 };
 

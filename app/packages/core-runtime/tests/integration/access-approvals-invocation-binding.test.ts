@@ -1,6 +1,7 @@
 import { NodeServices } from '@effect/platform-node';
 import type { PgClient } from '@effect/sql-pg';
-import { Context, Crypto, DateTime, Effect, FileSystem, Layer, Result, Schema } from 'effect';
+import { Context, DateTime, Effect, FileSystem, Layer, Result, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
 import { freezeCommand } from '../../src/access/approvals/command.ts';
@@ -272,9 +273,9 @@ const seedAccess = (admin: PgClient.PgClient) =>
 const durableDatabase = Effect.gen(function* durableDatabaseEffect() {
   // This disposable-database suite uses explicit process configuration, never the workspace .env.
   const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
-  const crypto = yield* Crypto.Crypto;
+  const crypto = yield* SecureRandom.SecureRandom;
   const bootstrap = yield* makeTestPgClient(connections.admin.connectionString, { maxConnections: 1 });
-  const name = `access_durable_dispatch_${(yield* crypto.randomUUIDv4()).replaceAll('-', '')}`;
+  const name = `access_durable_dispatch_${(yield* crypto.uuidV4()).replaceAll('-', '')}`;
   yield* bootstrap.unsafe(`create database "${name}"`).pipe(Effect.orDie);
   yield* Effect.addFinalizer(() =>
     bootstrap.unsafe(`drop database if exists "${name}" with (force)`).pipe(Effect.orDie),
@@ -370,7 +371,9 @@ const storeProposal = (store: (typeof ApprovalStore)['Service'], scope: Operatio
     },
   });
 
-it.layer(NodeServices.layer)('proposal invocation binding', (suite) => {
+const nativeServices = Layer.mergeAll(NodeServices.layer, SecureRandom.layerWebCrypto);
+
+it.layer(nativeServices)('proposal invocation binding', (suite) => {
   suite.effect('refuses a stored proposal unless every immutable binding matches (O90.4)', () =>
     Effect.gen(function* bindingMatrix() {
       const { admin, executor, store } = yield* durableDatabase;

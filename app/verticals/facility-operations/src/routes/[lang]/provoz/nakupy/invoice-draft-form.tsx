@@ -1,4 +1,5 @@
 import { useModernI18n } from '@modern-js/plugin-i18n/runtime';
+import type { UseModernI18nReturn } from '@modern-js/plugin-i18n/runtime';
 import type { IsoDate } from '../../../../../shared/domain/common.ts';
 // Real Finance draft; supplier and immutable line prices are copied from the purchase order.
 import { SectionCard, requiredLabelFor } from '@app/admin-ui';
@@ -37,7 +38,7 @@ type VatRead =
       readonly on: string;
       readonly status: 'unavailable';
     };
-type Translate = ReturnType<typeof useModernI18n>['t'];
+type Translate = UseModernI18nReturn['t'];
 interface FieldHint {
   readonly helpText?: string;
   readonly validateStatus?: 'error';

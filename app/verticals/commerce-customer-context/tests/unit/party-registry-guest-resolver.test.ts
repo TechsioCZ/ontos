@@ -1,5 +1,6 @@
 import { NodeCrypto } from '@effect/platform-node';
-import { Crypto, Effect, Layer, Option, Predicate, Schema } from 'effect';
+import { Effect, Layer, Option, Predicate, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 import {
   bindActionTestServices,
@@ -224,7 +225,7 @@ it.effect('runs the original registered Guest preparation with the exact selecto
         }),
       ],
     });
-    const crypto = yield* Crypto.Crypto;
+    const crypto = yield* SecureRandom.SecureRandom;
     const resolver: PartyRegistryGuestResolverFactoryService = {
       make: (input) => {
         expect(input.crypto).toBe(crypto);
@@ -252,7 +253,7 @@ it.effect('runs the original registered Guest preparation with the exact selecto
     expect(
       yield* run(payload, 'original-guest-preparation').pipe(
         Effect.provideService(PartyRegistryGuestResolverFactory, resolver),
-        Effect.provideService(Crypto.Crypto, crypto),
+        Effect.provideService(SecureRandom.SecureRandom, crypto),
       ),
     ).toEqual({ outcome: 'PARTY_INVALID' });
     expect(Option.isSome(probe.snapshot())).toBe(true);

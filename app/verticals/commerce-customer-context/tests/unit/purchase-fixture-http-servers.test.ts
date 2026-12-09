@@ -43,7 +43,7 @@ it.live('owner placement announces its own keep-alive while preserving end-to-en
       expect(yield* direct.text).toBe('owner response body');
       const response = yield* client.get(`${placement.origin}/owner-response`);
       expect(response.status).toBe(207);
-      expect(response.headers.connection).toBe('keep-alive');
+      expect(response.headers['connection']).toBe('keep-alive');
       expect(response.headers['keep-alive']).toBe('timeout=5');
       expect(response.headers['x-owner-hop']).toBeUndefined();
       expect(response.headers['x-second-hop']).toBeUndefined();

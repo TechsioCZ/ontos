@@ -57,9 +57,11 @@ const partyRegistryAddContactPoint = 'party.registry.add-contact-point';
 const partyRegistryApiPartySourceEffectReceipt = 'party.registry.api.party-source-effect-receipt';
 const partyRegistryCounterpartyCustomerOnboard = 'party.registry.counterparty-customer-onboard';
 const partyRegistryCreateParty = 'party.registry.create-party';
+const partyRegistryEndContactPoint = 'party.registry.end-contact-point';
 const partyRegistryPartySourceEffectReceiptRead = 'party.registry.party-source-effect-receipt.read';
 const partyRegistrySourceRead = 'party.registry.source-read';
 const partyRegistrySourceWrite = 'party.registry.source-write';
+const partyRegistryUpdateContactPoint = 'party.registry.update-contact-point';
 const partyRegistryUpdateParty = 'party.registry.update-party';
 const priceGroupCatalog = 'price-group-catalog';
 const pricingPriceGroupCatalogApiPriceGroupResultLookup = 'pricing.price-group-catalog.api.price-group-result-lookup';
@@ -69,6 +71,9 @@ const pricingPriceGroupCatalogCreatePriceGroupDefinitionRevision =
 const pricingPriceGroupCatalogPriceGroupResultLookupRead = 'pricing.price-group-catalog.price-group-result-lookup.read';
 const pricingPriceGroupCatalogSourceRead = 'pricing.price-group-catalog.source-read';
 const pricingPriceGroupCatalogSourceWrite = 'pricing.price-group-catalog.source-write';
+
+/** Catalog's GTIN confirmation Action, called and recovered under the same key. */
+const CATALOG_CONFIRM_GTIN = 'commerce.catalog.confirm-gtin';
 
 /**
  * The registered-workload calls this module's credential makes; its manifest declares them. Each entry is verbatim
@@ -80,7 +85,7 @@ export const symmyIntegrationRegisteredWorkloadCalls = [
   {
     audience: 'catalog',
     declarationKey: 'commerce.catalog.gtin.confirm',
-    entrypointKey: 'commerce.catalog.confirm-gtin',
+    entrypointKey: CATALOG_CONFIRM_GTIN,
     jobKey: integrationSymmyExecuteSymmyJob,
     legalEntityScope: 'forbidden',
     schemaVersion: '1',
@@ -104,7 +109,39 @@ export const symmyIntegrationRegisteredWorkloadCalls = [
     entrypointKey: 'commerce.catalog.api.confirm-gtin-recovery',
     jobKey: integrationSymmyExecuteSymmyJob,
     legalEntityScope: 'forbidden',
-    recoveryOf: { actionKey: 'commerce.catalog.confirm-gtin', jobKey: integrationSymmyExecuteSymmyJob },
+    recoveryOf: { actionKey: CATALOG_CONFIRM_GTIN, jobKey: integrationSymmyExecuteSymmyJob },
+    schemaVersion: '1',
+    workerKey: integrationSymmyExecuteSymmyJob,
+    workloadKey: 'commerce.catalog.symmy-variant-gtin-recovery',
+  },
+  {
+    audience: 'catalog',
+    declarationKey: 'commerce.catalog.gtin.confirm',
+    entrypointKey: CATALOG_CONFIRM_GTIN,
+    jobKey: integrationSymmyExecuteSymmyJob,
+    legalEntityScope: 'forbidden',
+    schemaVersion: '1',
+    workerKey: integrationSymmyExecuteSymmyJob,
+    workloadKey: 'commerce.catalog.symmy-variant-gtin',
+  },
+  {
+    audience: 'catalog',
+    declarationKey: 'commerce.catalog.gtin-current.read',
+    entrypointKey: 'commerce.catalog.api.gtin-current',
+    jobKey: integrationSymmyExecuteSymmyJob,
+    legalEntityScope: 'required',
+    schemaVersion: '1',
+    workerKey: integrationSymmyExecuteSymmyJob,
+    workloadKey: 'commerce.catalog.symmy-variant-gtin-read',
+  },
+  {
+    allowHistoricalDeliveryRecovery: true,
+    audience: 'catalog',
+    declarationKey: 'commerce.catalog.confirm-gtin-recovery.read',
+    entrypointKey: 'commerce.catalog.api.confirm-gtin-recovery',
+    jobKey: integrationSymmyExecuteSymmyJob,
+    legalEntityScope: 'forbidden',
+    recoveryOf: { actionKey: CATALOG_CONFIRM_GTIN, jobKey: integrationSymmyExecuteSymmyJob },
     schemaVersion: '1',
     workerKey: integrationSymmyExecuteSymmyJob,
     workloadKey: 'commerce.catalog.symmy-variant-gtin-recovery',
@@ -392,7 +429,7 @@ export const symmyIntegrationRegisteredWorkloadCalls = [
     entrypointKey: 'privacy.core.api.source-processing-eligibility',
     jobKey: integrationSymmyExecuteSymmyJob,
     legalEntityScope: 'required',
-    schemaVersion: '1',
+    schemaVersion: '2',
     workerKey: integrationSymmyExecuteSymmyJob,
     workloadKey: 'privacy.core.source-processing-check',
   },
@@ -537,6 +574,51 @@ export const symmyIntegrationRegisteredWorkloadCalls = [
     jobKey: integrationSymmyExecuteSymmyJob,
     legalEntityScope: 'optional',
     recoveryOf: { actionKey: partyRegistryAddContactPoint, jobKey: integrationSymmyExecuteSymmyJob },
+    schemaVersion: '1',
+    workerKey: integrationSymmyExecuteSymmyJob,
+    workloadKey: partyRegistrySourceRead,
+  },
+  // Native proof: symmy-c14-contact-lifecycle-conformance.test.mts.
+  {
+    audience: partyRegistry,
+    declarationKey: 'party.registry.contact-point.update',
+    entrypointKey: partyRegistryUpdateContactPoint,
+    jobKey: integrationSymmyExecuteSymmyJob,
+    legalEntityScope: 'optional',
+    schemaVersion: '1',
+    workerKey: integrationSymmyExecuteSymmyJob,
+    workloadKey: partyRegistrySourceWrite,
+  },
+  {
+    allowHistoricalDeliveryRecovery: true,
+    audience: partyRegistry,
+    declarationKey: partyRegistryPartySourceEffectReceiptRead,
+    entrypointKey: partyRegistryApiPartySourceEffectReceipt,
+    jobKey: integrationSymmyExecuteSymmyJob,
+    legalEntityScope: 'optional',
+    recoveryOf: { actionKey: partyRegistryUpdateContactPoint, jobKey: integrationSymmyExecuteSymmyJob },
+    schemaVersion: '1',
+    workerKey: integrationSymmyExecuteSymmyJob,
+    workloadKey: partyRegistrySourceRead,
+  },
+  {
+    audience: partyRegistry,
+    declarationKey: 'party.registry.contact-point.end',
+    entrypointKey: partyRegistryEndContactPoint,
+    jobKey: integrationSymmyExecuteSymmyJob,
+    legalEntityScope: 'optional',
+    schemaVersion: '1',
+    workerKey: integrationSymmyExecuteSymmyJob,
+    workloadKey: partyRegistrySourceWrite,
+  },
+  {
+    allowHistoricalDeliveryRecovery: true,
+    audience: partyRegistry,
+    declarationKey: partyRegistryPartySourceEffectReceiptRead,
+    entrypointKey: partyRegistryApiPartySourceEffectReceipt,
+    jobKey: integrationSymmyExecuteSymmyJob,
+    legalEntityScope: 'optional',
+    recoveryOf: { actionKey: partyRegistryEndContactPoint, jobKey: integrationSymmyExecuteSymmyJob },
     schemaVersion: '1',
     workerKey: integrationSymmyExecuteSymmyJob,
     workloadKey: partyRegistrySourceRead,

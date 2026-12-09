@@ -5,12 +5,16 @@ import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@ap
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
-import { CustomerProfileReadRequestSchema } from '@app/commerce-customer-context/domain/customer-profile-read-request';
+import { exactCustomerProfileFields } from '@app/commerce-customer-context/domain/customer-profile-read-request';
 import { PartyRefSchema } from '../resources/party.ts';
 
 /** Private Commerce-to-Party proof request. No claimed Party, recipient, consent or source identity is accepted. */
-export const CustomerProfileExportRowRequestSchema = CustomerProfileReadRequestSchema.check(
+export const CustomerProfileExportRowRequestSchema = Schema.Struct(exactCustomerProfileFields).check(
   Schema.makeFilter(({ authorizationSubject, profileRef }) =>
+    authorizationSubject.kind === profileRef.kind &&
+    (authorizationSubject.kind === 'RETAIL'
+      ? authorizationSubject.partyRef.tenantId
+      : authorizationSubject.counterpartyRef.tenantId) === profileRef.tenantId &&
     authorizationSubject.sellingLegalEntityRef !== undefined &&
     authorizationSubject.sellingLegalEntityRef.tenantId === profileRef.tenantId
       ? undefined

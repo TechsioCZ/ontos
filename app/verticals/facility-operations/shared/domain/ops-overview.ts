@@ -152,8 +152,22 @@ export const opsRecordHref = (agenda: string, collection: string, id: string): s
   return param === undefined ? path : `${path}?${param}=${encodeURIComponent(id)}`;
 };
 
-const DEADLINE_FIELD =
-  /^(?:next[A-Z]\w*|\w*Due(?:On|Date|At)?|dueDate|dueOn|validUntil|validTo|expiresOn|expiresAt|expiryDate|expirationDate|expectedDate|deadline|reviewDate|plannedDate)$/u;
+const DEADLINE_FIELD_PATTERN = /^(?:next[A-Z]\w*|\w*Due(?:On|Date|At)?)$/u;
+const DEADLINE_FIELD_NAMES: ReadonlySet<string> = new Set([
+  'deadline',
+  'dueDate',
+  'dueOn',
+  'expectedDate',
+  'expirationDate',
+  'expiresAt',
+  'expiresOn',
+  'expiryDate',
+  'plannedDate',
+  'reviewDate',
+  'validTo',
+  'validUntil',
+]);
+const isDeadlineField = (field: string) => DEADLINE_FIELD_NAMES.has(field) || DEADLINE_FIELD_PATTERN.test(field);
 const DATE_VALUE = /^\d{4}-\d{2}-\d{2}/u;
 const CLOSED_VALUES = new Set([
   'cancelled',
@@ -339,7 +353,7 @@ const scanRecords = (
     }
     const context = scanContext(agenda, collection, entry, index, parent);
     for (const [field, value] of Object.entries(entry)) {
-      if (isString(value) && DEADLINE_FIELD.test(field) && DATE_VALUE.test(value)) {
+      if (isString(value) && isDeadlineField(field) && DATE_VALUE.test(value)) {
         hits.push(scanHit(agenda, entry, field, value, context, parent));
       } else if (depth < 3 && (isArray(value) || isRecord(value))) {
         // Contract terms and inventory follow-ups are nested objects, not arrays.

@@ -22,7 +22,7 @@ import { dueBadgeVariant, dueState, instantLabel, isoDateLabel, principalLabel, 
 
 const useK = () => {
   const { t } = useModernI18n();
-  return (key: string, options?: TOptions) => t(`facility-operations.assets.${key}`, options);
+  return (key: string, options: TOptions = {}) => t(`facility-operations.assets.${key}`, options);
 };
 
 const resultVariants = { difference: 'warning', found: 'success', missing: 'danger', pending: 'neutral' } as const;

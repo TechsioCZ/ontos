@@ -232,10 +232,10 @@ it.live('actual POST uses full public payload, fresh request ID, no-store and in
       Effect.gen(function* inspectRequest() {
         expect(request.method).toBe('POST');
         expect(request.url).toBe(`${corpus.origin}${SEARCH_ROUTE}`);
-        expect(request.headers.cookie).toBe(Redacted.value(cookie));
-        expect(request.headers.origin).toBe(corpus.origin);
+        expect(request.headers['cookie']).toBe(Redacted.value(cookie));
+        expect(request.headers['origin']).toBe(corpus.origin);
         expect(request.headers['cache-control']).toBe('no-store');
-        expect(request.headers.pragma).toBe('no-cache');
+        expect(request.headers['pragma']).toBe('no-cache');
         expect(request.headers['x-correlation-id']).toBe(request.headers[requestIdHeader]);
         const payload = yield* requestBody(request);
         expect(payload.query).toBe(yield* requireFirst(item.queries));

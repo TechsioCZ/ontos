@@ -27,7 +27,9 @@ const principalResolverDefaults: PrincipalResolverService = {
   resolveBetterAuthUserForPrincipal: () => unconfigured('resolveBetterAuthUserForPrincipal'),
   resolveBetterAuthUserForTenant: () => unconfigured('resolveBetterAuthUserForTenant'),
   resolveDefaultBetterAuthUser: () => unconfigured('resolveDefaultBetterAuthUser'),
+  resolveExternalUserBindingSubject: () => unconfigured('resolveExternalUserBindingSubject'),
   resolveProviderSubject: () => unconfigured('resolveProviderSubject'),
+  resolveServicePrincipalApiKeys: () => unconfigured('resolveServicePrincipalApiKeys'),
   verifySupportImpersonationStarted: () => unconfigured('verifySupportImpersonationStarted'),
 };
 

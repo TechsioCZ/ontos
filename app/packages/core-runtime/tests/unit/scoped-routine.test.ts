@@ -2,7 +2,7 @@ import { PgTypes } from '@effect/sql-pg';
 import type { SQL } from 'drizzle-orm';
 import { EffectDrizzleQueryError } from 'drizzle-orm/effect-core';
 import { PgDialect } from 'drizzle-orm/pg-core';
-import { Cause, DateTime, Effect, Option, Result, Schema } from 'effect';
+import { Cause, DateTime, Effect, Logger, Option, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { SqlError, UniqueViolation } from 'effect/sql/SqlError';
 
@@ -154,8 +154,30 @@ it.effect('maps PostgreSQL metadata to a sanitized typed persistence failure', (
         ),
       scope,
     );
-    const error = yield* Effect.flip(executor.invoke(saveProfile, ['name', null]));
+    const logged: unknown[] = [];
+    const logger = Logger.make(({ logLevel, message }) => {
+      logged.push([logLevel, message]);
+    });
+    const error = yield* Effect.flip(executor.invoke(saveProfile, ['name', null])).pipe(
+      Effect.provideService(Logger.CurrentLoggers, new Set([logger])),
+    );
 
+    // The failure is recorded where its metadata is still known, with no argument, row or statement.
+    expect(logged).toStrictEqual([
+      [
+        'Warn',
+        [
+          'An owner routine invocation failed',
+          {
+            code: 'scoped_routine_invocation_failed',
+            constraint,
+            ownerModuleKey: 'commerce.customer-context',
+            postgresCode: '23505',
+            routineKey: 'profile.save',
+          },
+        ],
+      ],
+    ]);
     expect(Schema.is(ScopedRoutineInvocationError)(error)).toBe(true);
     expect(error.code).toBe('scoped_routine_invocation_failed');
     expect(Option.getOrThrow(error.constraint)).toBe(constraint);

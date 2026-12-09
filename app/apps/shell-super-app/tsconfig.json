@@ -24,7 +24,11 @@
     "shared",
     "shared/ultramodern-build.json",
     "server",
-    "api"
+    "api",
+    "*.config.ts"
+  ],
+  "files": [
+    "../../topology/reference-topology.json"
   ],
   "references": [
     {
@@ -74,6 +78,9 @@
     },
     {
       "path": "../../verticals/merchandise"
+    },
+    {
+      "path": "../../tsconfig.federation-shared.json"
     }
   ]
 }

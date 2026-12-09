@@ -90,7 +90,7 @@ const v2DefinitionsOf = (schemaSource: string): ReadonlySet<string> => {
     marker === -1
       ? []
       : [...schemaSource.slice(marker).matchAll(/^definition (?<name>[a-z_]+)/gmu)].flatMap(
-          (match) => match.groups?.name ?? [],
+          (match) => match.groups?.['name'] ?? [],
         ),
   );
 };
@@ -133,7 +133,7 @@ const legacyNamesByFile = Effect.gen(function* legacyNamesByFile() {
       continue;
     }
     const legacy = [...source.matchAll(TYPE_LITERAL)].flatMap((match) => {
-      const type = match.groups?.type;
+      const type = match.groups?.['type'];
       return type === undefined || v2.has(type) ? [] : [type];
     });
     if (legacy.length > 0) {

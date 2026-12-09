@@ -10,9 +10,9 @@ import { SupportedGatewayContextClaimsSchema } from '@app/shared-contracts';
 import { issueApiKeyGatewayContext } from '@app/shared-contracts/server/gateway-context-api-key';
 import { shellGatewayBaseUrlConfig } from '@app/shared-contracts/shell-gateway-url';
 import { Config, Effect, Match, Redacted, Schema } from 'effect';
+import type { SecureRandom } from 'effect/crypto';
 import { Base64Url } from 'effect/encoding';
 import { commerceTenantGatewayApiKey } from '../../../api/tenant-workload-credentials.ts';
-import type { Crypto } from 'effect';
 
 import { acquireRetailOwnerCredential } from './retail-owner-gateway-credential.ts';
 import type { RetailEnrollmentOriginator } from './retail-owner-gateway-credential.ts';
@@ -73,7 +73,7 @@ export interface RetailPartyCandidateOwnerInput {
   /** The exact Party candidate submitted for this Attempt.  It never enters a Commerce digest. */
   readonly candidate: PartyCandidate;
   readonly compositionRevision: string;
-  readonly crypto: Crypto.Crypto;
+  readonly crypto: SecureRandom.SecureRandom['Service'];
   readonly legalEntityId: string;
   readonly originator: RetailEnrollmentOriginator;
   readonly requestCorrelation: string;
@@ -285,11 +285,13 @@ const outcomeOf = (
 const requireSameTenantCreateResult = (
   result: PartyCreateResponse,
   tenantId: string,
-): Effect.Effect<void, CommerceEnrollmentOwnerEffectError> =>
-  result.decisionRef.tenantId === tenantId &&
-  (result.outcome === 'AMBIGUOUS' ? result.caseRef.tenantId === tenantId : result.partyRef.tenantId === tenantId)
-    ? Effect.void
-    : Effect.fail(unavailable('The Party Registry returned a decision outside the original Attempt Tenant'));
+): Effect.Effect<void, CommerceEnrollmentOwnerEffectError> => {
+  const resultTenantId = result.outcome === 'AMBIGUOUS' ? result.caseRef.tenantId : result.partyRef.tenantId;
+  if (result.decisionRef.tenantId === tenantId && resultTenantId === tenantId) {
+    return Effect.void;
+  }
+  return Effect.fail(unavailable('The Party Registry returned a decision outside the original Attempt Tenant'));
+};
 
 const createVerdict = (created: PartyCreateResponse): PartyVerdict =>
   created.outcome === 'AMBIGUOUS'

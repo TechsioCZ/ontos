@@ -7,7 +7,7 @@ import type { PropertyRef } from '../../../../../shared/domain/common.ts';
 import { readingRows, recentAnomalyRow } from '../../../../../shared/domain/meters.ts';
 import type { Meter, MeterMedium } from '../../../../../shared/domain/meters.ts';
 
-export type Translate = (key: string, options?: TOptions) => string;
+export type Translate = (...args: [key: string, options?: TOptions]) => string;
 
 export const mediumVariant = {
   ELECTRICITY: 'warning',
@@ -50,7 +50,10 @@ export const propertyNameOf = (location: PropertyRef | undefined): string | unde
   if (location.kind === 'unit') {
     return location.label.split(' › ')[0]?.trim();
   }
-  return location.label.replace(/\s*\([^)]*\)\s*$/u, '').trim();
+  const label = location.label.trimEnd();
+  const open = label.lastIndexOf('(');
+  const qualified = label.endsWith(')') && open !== -1 && !label.slice(open + 1, -1).includes(')');
+  return (qualified ? label.slice(0, open) : label).trim();
 };
 
 export interface PlaceOption {

@@ -30,7 +30,7 @@ export const CloudflareEmailDeliveryLive = (binding: CloudflareEmailBinding | un
       if (binding === undefined || from.trim() === '' || hasHeaderControl(from)) {
         return yield* new EmailDeliveryUnavailable({ reason: 'configuration' });
       }
-      if (!/^[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+$/u.test(message.to)) {
+      if (!/^[^\s<>@]+@[^\s<>@][^\s<>@.]*\.[^\s<>@]+$/u.test(message.to)) {
         return yield* new EmailDeliveryInvalidMessage({ field: 'to', reason: 'invalid_format' });
       }
       if (message.subject.length === 0 || hasHeaderControl(message.subject)) {

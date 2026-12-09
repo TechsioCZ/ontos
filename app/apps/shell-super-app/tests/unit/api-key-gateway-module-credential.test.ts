@@ -8,6 +8,7 @@ import { expect, it } from 'effect-rstest';
 
 import { ApiKeyService } from '../../api/auth/api-key-service.ts';
 import { GatewayIssuer } from '../../api/auth/gateway-issuer.ts';
+import { StorefrontClientAdmission } from '../../api/auth/storefront-client/admission.ts';
 import { issueApiKeyContext } from '../../api/index.ts';
 import {
   makeInstalledModuleCatalogLoader,
@@ -20,6 +21,7 @@ import {
   unreadableModuleCredentialEnrolment,
 } from '../support/module-credential-enrolment.ts';
 import { makeApiKeyServiceDouble, makePrincipalResolverDouble } from '../support/identity-service-doubles.ts';
+import { makeStorefrontClientAdmissionDouble } from '../support/storefront-client-admission-double.ts';
 
 const MODULE_KEY = 'commerce-module-key';
 const INTEGRATION_KEY = 'tenant-integration-key';
@@ -69,6 +71,7 @@ const issue = Effect.fn('test.apiKeyGatewayContext')(function* issue(
           }),
         ),
         Layer.succeed(OperationalScopeResolver, scopeResolver),
+        Layer.succeed(StorefrontClientAdmission, makeStorefrontClientAdmissionDouble()),
         Layer.mock(AccessDecisionGate, {}),
         Layer.mock(LegalEntityContext, {}),
         Layer.succeed(

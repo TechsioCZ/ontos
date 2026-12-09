@@ -1,22 +1,17 @@
-import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import { defineConfig, presetUltramodernWorkspace } from '@modern-js/ultramodern-app-tools';
 import { bffPlugin } from '@modern-js/plugin-bff-build-extensions';
 import { i18nPlugin } from '@modern-js/plugin-i18n';
 import { tanstackRouterPlugin } from '@modern-js/plugin-tanstack';
 import { moduleFederationPlugin } from '@module-federation/modern-js-v3';
+import { encodeSync, fromJsonString, Json } from 'effect/Schema';
 import { createWorkspaceModernConfig } from '../../packages/shared-contracts/tooling/modern-config.ts';
+import { facilityOperationsI18nResources } from './src/i18n/resources.ts';
 import { ultramodernLocalisedUrls } from './src/routes/ultramodern-route-metadata.ts';
 
 const appId = 'facility-operations';
 
-const localeDigest = createHash('sha256');
-for (const language of ['cs', 'en']) {
-  for (const agenda of ['agenda', 'assets', 'documents', 'meters', 'purchasing', 'security']) {
-    localeDigest.update(readFileSync(new URL(`locales/${language}/agendas/${agenda}.json`, import.meta.url)));
-  }
-}
-const localeCacheDigest = localeDigest.digest('hex');
+// Served federation chunks must not keep stale labels: the locale contents are part of the build cache digest.
+const localeCacheDigest = encodeSync(fromJsonString(Json))(facilityOperationsI18nResources);
 
 export default defineConfig(
   presetUltramodernWorkspace(

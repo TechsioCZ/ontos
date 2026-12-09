@@ -1,6 +1,7 @@
 import { NodeCrypto } from '@effect/platform-node';
 
-import { Crypto, Config, ConfigProvider, Deferred, Effect, Exit, Fiber, Predicate, Redacted } from 'effect';
+import { Config, ConfigProvider, Deferred, Effect, Exit, Fiber, Predicate, Redacted } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
 import { withPostgresSessionAdvisoryLock } from '../../src/db/session-advisory-lock.ts';
@@ -11,10 +12,10 @@ import { makeTestPgClient } from '../support/database.ts';
 const connection = Config.Redacted('DATABASE_URL').parse(ConfigProvider.fromEnv());
 
 const fixture = Effect.gen(function* sessionLockFixture() {
-  const crypto = yield* Crypto.Crypto;
+  const crypto = yield* SecureRandom.SecureRandom;
   const url = yield* connection;
   const observer = yield* makeTestPgClient(Redacted.value(url));
-  const lockKey = `session-lock-test:${yield* crypto.randomUUIDv4()}`;
+  const lockKey = `session-lock-test:${yield* crypto.uuidV4()}`;
   const lock = <Value, Failure, Requirements>(operation: Effect.Effect<Value, Failure, Requirements>) =>
     withPostgresSessionAdvisoryLock(url, lockKey, operation);
   const holders = observer.unsafe<{

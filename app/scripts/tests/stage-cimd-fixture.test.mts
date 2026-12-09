@@ -62,7 +62,7 @@ describe('task-owned stage CIMD fixture', () => {
       expect(response.body).toEqual(HttpServerResponse.empty().body);
       expect(Number(response.headers['content-length'])).toBeGreaterThan(0);
       expect(response.headers['content-type']).toBe('application/json; charset=utf-8');
-      expect(response.headers.location).toBeUndefined();
+      expect(response.headers['location']).toBeUndefined();
     }),
   );
 
@@ -123,7 +123,7 @@ describe('task-owned stage CIMD fixture', () => {
       for (const method of ['POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']) {
         const response = yield* responseFor(stage, method);
         expect(response.status).toBe(405);
-        expect(response.headers.allow).toBe('GET, HEAD');
+        expect(response.headers['allow']).toBe('GET, HEAD');
         expect(response.body).toEqual(HttpServerResponse.empty().body);
       }
     }),

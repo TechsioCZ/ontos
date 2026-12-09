@@ -28,7 +28,7 @@ const uuid = /^[\da-f]{8}-[\da-f]{4}-[1-8][\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12
 const inquiryText = (max: number) =>
   Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(max));
 const inquirySubmissionSchema = Schema.Struct({
-  email: inquiryText(254).check(Schema.isPattern(/^[^\s@]+@[^\s@]+\.[^\s@]+$/u)),
+  email: inquiryText(254).check(Schema.isPattern(/^[^\s@]+@[^\s@][^\s@.]*\.[^\s@]+$/u)),
   kind: Schema.Literals(["CONTACT", "PRODUCT_QUESTION", "COMPLAINT"]),
   message: inquiryText(1500),
   name: inquiryText(120),

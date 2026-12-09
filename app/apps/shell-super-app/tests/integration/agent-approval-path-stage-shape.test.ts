@@ -47,7 +47,6 @@ import {
   Config,
   ConfigProvider,
   Context,
-  Crypto,
   Duration,
   Effect,
   FileSystem,
@@ -59,8 +58,9 @@ import {
   Schema,
   Tracer,
 } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { Reactivity } from 'effect/reactivity';
-import type { SqlConnection } from 'effect/sql';
+import type { SqlClient, SqlConnection } from 'effect/sql';
 import { expect, it } from 'effect-rstest';
 
 import { DecisionCheck } from '../../../../packages/core-runtime/src/access/decision/engine.ts';
@@ -357,7 +357,7 @@ const recordingPoolRegistry = (registry: (typeof DatabasePools)['Service']): (ty
     acquire: (configuration) =>
       registry.acquire(configuration).pipe(
         Effect.map(
-          (pool): PgClient.PgClient =>
+          (pool: PgClient.PgClient & SqlClient.SqlClient): PgClient.PgClient & SqlClient.SqlClient =>
             new Proxy(pool, {
               get: (target, property) => {
                 if (property === 'reserve') {
@@ -729,7 +729,7 @@ const seedTenant = Effect.fn('test.seedTenant')(function* seedTenant(
     readonly tenantId: string;
   },
 ) {
-  const crypto = yield* Crypto.Crypto;
+  const crypto = yield* SecureRandom.SecureRandom;
   const { agent, agentBinding, bystander, bystanderBinding, companyId, owner, ownerBinding, tenantId } = ids;
   const configuration = yield* loadSpiceDbConfig();
   yield* Effect.acquireUseRelease(
@@ -814,8 +814,8 @@ const seedTenant = Effect.fn('test.seedTenant')(function* seedTenant(
   // The agent's role: every `run` capability of work tasks in the company, so it may propose their changes.
   const companyScopeId = scopeIds.find(({ legal_entity_id: scoped }) => scoped === companyId)?.scope_id;
   const cells = agentCellsOf(catalog, TASKS_MODULE);
-  const roleId = yield* crypto.randomUUIDv4();
-  const roleRevisionId = yield* crypto.randomUUIDv4();
+  const roleId = yield* crypto.uuidV4();
+  const roleRevisionId = yield* crypto.uuidV4();
   yield* admin.unsafe(
     `insert into core.access_roles (role_id, tenant_id, created_by, name)
      values ('${roleId}', '${tenantId}', '${owner}', 'Agent work tasks')`,
@@ -856,9 +856,9 @@ const seedTenant = Effect.fn('test.seedTenant')(function* seedTenant(
 const withStageCase = <A, E, R>(run: (stageCase: StageCase) => Effect.Effect<A, E, R>) =>
   Effect.scoped(
     Effect.gen(function* stageCase() {
-      const crypto = yield* Crypto.Crypto;
+      const crypto = yield* SecureRandom.SecureRandom;
       const server = yield* loadDatabaseConnectionPair();
-      const caseDatabase = `agent_approval_${(yield* crypto.randomUUIDv4()).replaceAll('-', '')}`;
+      const caseDatabase = `agent_approval_${(yield* crypto.uuidV4()).replaceAll('-', '')}`;
       const serverAdmin = yield* makeTestPgClient(server.admin.connectionString, { maxConnections: 1 });
       yield* serverAdmin.unsafe(`create database "${caseDatabase}" template "${TEMPLATE_DATABASE}"`);
       yield* Effect.addFinalizer(() =>
@@ -874,14 +874,14 @@ const withStageCase = <A, E, R>(run: (stageCase: StageCase) => Effect.Effect<A, 
       yield* admin.unsafe('grant usage on schema trust to ontos_runtime');
       yield* admin.unsafe('grant execute on function trust.lock_access_scope_fence(uuid, uuid) to ontos_runtime');
       const ids = {
-        agent: yield* crypto.randomUUIDv4(),
-        agentBinding: yield* crypto.randomUUIDv4(),
-        bystander: yield* crypto.randomUUIDv4(),
-        bystanderBinding: yield* crypto.randomUUIDv4(),
-        companyId: yield* crypto.randomUUIDv4(),
-        owner: yield* crypto.randomUUIDv4(),
-        ownerBinding: yield* crypto.randomUUIDv4(),
-        tenantId: yield* crypto.randomUUIDv4(),
+        agent: yield* crypto.uuidV4(),
+        agentBinding: yield* crypto.uuidV4(),
+        bystander: yield* crypto.uuidV4(),
+        bystanderBinding: yield* crypto.uuidV4(),
+        companyId: yield* crypto.uuidV4(),
+        owner: yield* crypto.uuidV4(),
+        ownerBinding: yield* crypto.uuidV4(),
+        tenantId: yield* crypto.uuidV4(),
       };
       yield* seedTenant(admin, databases.runtime.connectionString, ids);
       return yield* run({ ...ids, admin, runtime: databases.runtime });
@@ -1094,9 +1094,9 @@ const seedPendingBatch = Effect.fn('test.seedPendingBatch')(function* seedPendin
   stageCase: StageCase,
   name: string,
 ) {
-  const crypto = yield* Crypto.Crypto;
-  const batchId = yield* crypto.randomUUIDv4();
-  const proposalId = yield* crypto.randomUUIDv4();
+  const crypto = yield* SecureRandom.SecureRandom;
+  const batchId = yield* crypto.uuidV4();
+  const proposalId = yield* crypto.uuidV4();
   const title = `Task ${name}`;
   yield* stageCase.admin.unsafe(
     `insert into core.agent_proposals
@@ -1126,7 +1126,7 @@ const leavesEvidence = (declaration: ModuleCarrier['declaration']) =>
   declaration !== undefined && (declaration.risk !== 'routine' || !declaration.modes.includes('run'));
 
 const measureApprovalPath = Effect.fn('test.measureApprovalPath')(function* measureApprovalPath(stageCase: StageCase) {
-  const crypto = yield* Crypto.Crypto;
+  const crypto = yield* SecureRandom.SecureRandom;
   const snapshot = yield* installedComposition;
   const authorityCalls = yield* Ref.make<readonly AuthorityCall[]>([]);
   // The active composition's authority row, as the release publisher writes it: owner writes are admitted against it.
@@ -1164,7 +1164,7 @@ const measureApprovalPath = Effect.fn('test.measureApprovalPath')(function* meas
   const measure = <A, E, R>(label: string, correlationId: string, step: Effect.Effect<A, E, R>) =>
     measureStep({ admin, authorityCalls, correlationId, label, step: inShell(step) });
   const actionTransport = (correlationId: string) =>
-    crypto.randomUUIDv4().pipe(Effect.map((key) => ({ correlationId, idempotencyKey: `measure-${key}` })));
+    crypto.uuidV4().pipe(Effect.map((key) => ({ correlationId, idempotencyKey: `measure-${key}` })));
 
   // Three pending batches of one work-tasks proposal each, inserted as the Core submit Action writes them
   // (`proposalCommandsFromTransaction` insert). The submit itself (an OAuth approval connection) is not measured.
@@ -1424,12 +1424,12 @@ const personName = (index: number) =>
  * (`buildPeopleSearchDocuments`, then the store's insert of each document).
  */
 const seedPeople = Effect.fn('test.seedPeople')(function* seedPeople(stageCase: StageCase) {
-  const crypto = yield* Crypto.Crypto;
+  const crypto = yield* SecureRandom.SecureRandom;
   const { admin, companyId, tenantId } = stageCase;
   const people = yield* Effect.forEach(
     Array.from({ length: PEOPLE }, (_, index) => index),
     (index) =>
-      crypto.randomUUIDv4().pipe(
+      crypto.uuidV4().pipe(
         Effect.map((principalId) => ({
           displayName: personName(index),
           legalEntityId: companyId,

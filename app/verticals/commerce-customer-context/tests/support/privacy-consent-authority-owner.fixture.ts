@@ -22,7 +22,6 @@ import {
   profilePersistenceServicesForTransaction,
 } from '../../src/persistence/profile-persistence.ts';
 import {
-  ActionAuthorizationPreflightDatabaseLive,
   CorePersistenceLive,
   ContextAccessLive,
   DatabaseConfigLive,
@@ -45,7 +44,6 @@ import {
   Array as EffectArray,
   Config,
   Context,
-  Crypto,
   FileSystem,
   Path,
   Effect,
@@ -60,6 +58,7 @@ import {
   Schema,
   Stream,
 } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { Socket } from 'effect/socket';
 import { ChildProcess } from 'effect/process';
 import { FetchHttpClient, HttpServer, HttpServerRequest, HttpServerResponse } from 'effect/http';
@@ -80,6 +79,7 @@ import {
   gatewayAssertionRedemptionPgClient,
 } from '../../api/auth/gateway-assertion-redemption.ts';
 import { CommercePortalAuthConfigLive } from '../../api/portal-auth/provider/config.ts';
+import { CommercePortalAuthSessionPossessionLive } from '../../api/portal-auth/provider/session-possession.ts';
 import { commercePortalAuthVerificationApiLive } from '../../api/portal-auth/verification-http/server.ts';
 import { commercePortalAuthVerificationWorkloadAuthorizationLive } from '../../api/portal-auth/verification-http/workload-authorization.ts';
 import {
@@ -136,6 +136,7 @@ import {
 import { outboxWorkers } from '../../src/workers/index.ts';
 import { ultramodernApiMarker, ultramodernDeliveryUnit } from '../../shared/ultramodern-build.ts';
 import { holdOwnStoreCopy, receiveModuleCredentialHandover } from '../../../../scripts/zerops/module-credentials.mts';
+import { fixturePreflightDatabaseLive } from './database-identities.ts';
 
 class RetainedConsentOwnerFixtureError extends Schema.TaggedError<RetainedConsentOwnerFixtureError>()(
   'RetainedConsentOwnerFixtureError',
@@ -377,6 +378,8 @@ const replySchema = Schema.Union([
   Schema.TaggedStruct('enrolled', {
     attemptId: EnrollmentAttemptIdSchema,
     providerSubjectId: CommercePortalAuthProviderSubjectIdSchema,
+    // The sign-in cookie the account holds: the possession proof an external gateway context requires.
+    sessionCredential: Schema.RedactedFromValue(Schema.String),
     sessionRef: CommerceSessionReferenceSchema,
   }),
   Schema.TaggedStruct('signed-out', {}),
@@ -699,7 +702,7 @@ const retainedPartyDetailTransportLive = Layer.effect(
       'ONTOS_RETAINED_CONSENT_SERVER_SCOPE',
     );
     const compositions = yield* ActiveApplicationCompositionService;
-    const crypto = yield* Crypto.Crypto;
+    const crypto = yield* SecureRandom.SecureRandom;
     return RetailPartyDetailExecutor.of({
       execute: Effect.fn('RetainedConsentOwner.readParty')(
         function* execute(payload, requestCorrelation, authority) {
@@ -880,7 +883,7 @@ const serve = Effect.scoped(
             'RECONCILIATION_REQUIRED',
             'VERIFICATION_REQUIRED',
           ]),
-        )(options.fiber.getRef(References.CurrentLogAnnotations).reason);
+        )(options.fiber.getRef(References.CurrentLogAnnotations)['reason']);
         continuationObservation.continuation = Result.isSuccess(reason) ? reason.success : 'UNKNOWN_HALT';
       }
     });
@@ -1000,9 +1003,25 @@ const serve = Effect.scoped(
     const compositionSource = ActiveApplicationCompositionSourceLive.pipe(Layer.provide(FetchHttpClient.layer));
     const core = CorePersistenceLive.pipe(Layer.provide(DatabaseConfigLive));
     const ownerTransactions = CommerceEnrollmentOwnerTransactionRunnerLive.pipe(
-      Layer.provide(ActionAuthorizationPreflightDatabaseLive.pipe(Layer.provide(core))),
+      Layer.provide(fixturePreflightDatabaseLive.pipe(Layer.provide(core))),
     );
+    const configuredRealmContext = yield* Layer.build(
+      commercePortalAuthRealmLive.pipe(
+        Layer.provide(
+          ResendEmailDeliveryLive.pipe(
+            Layer.provide(ResendEmailDeliveryConfigLive),
+            Layer.provide(FetchHttpClient.layer),
+          ),
+        ),
+        Layer.provideMerge(Layer.mergeAll(CommercePortalAuthConfigLive, ResendEmailDeliveryConfigLive)),
+        // The realm captures its context here and sends every verification mail with it, so the owned inbox
+        // must be in it: without it, mail would leave for the real provider API.
+        Layer.provideMerge(Layer.succeed(FetchHttpClient.Fetch, localInboxFetch)),
+      ),
+    ).pipe(Effect.mapError((cause) => Object.assign(failed('portal-realm'), { cause })));
+    const configuredRealm = Layer.succeedContext(configuredRealmContext);
     const provider = commercePortalAuthVerificationProviderLive.pipe(
+      Layer.provide(CommercePortalAuthSessionPossessionLive.pipe(Layer.provide(configuredRealm))),
       Layer.provide(
         Layer.mergeAll(
           CommercePortalAuthSessionReaderLive.pipe(Layer.provide(CommercePortalAuthDatabaseLive)),
@@ -1055,21 +1074,6 @@ const serve = Effect.scoped(
       RetailPartyDetailExecutor,
       Context.get(serverPartyContext, RetailPartyDetailExecutor),
     );
-    const configuredRealmContext = yield* Layer.build(
-      commercePortalAuthRealmLive.pipe(
-        Layer.provide(
-          ResendEmailDeliveryLive.pipe(
-            Layer.provide(ResendEmailDeliveryConfigLive),
-            Layer.provide(FetchHttpClient.layer),
-          ),
-        ),
-        Layer.provideMerge(Layer.mergeAll(CommercePortalAuthConfigLive, ResendEmailDeliveryConfigLive)),
-        // The realm captures its context here and sends every verification mail with it, so the owned inbox
-        // must be in it: without it, mail would leave for the real provider API.
-        Layer.provideMerge(Layer.succeed(FetchHttpClient.Fetch, localInboxFetch)),
-      ),
-    ).pipe(Effect.mapError((cause) => Object.assign(failed('portal-realm'), { cause })));
-    const configuredRealm = Layer.succeedContext(configuredRealmContext);
     const configuredRuntime = makeCommerceCustomerContextApiRuntime(
       productionReadRuntimeLive.pipe(Layer.merge(serverParty)),
       productionActionRuntimeLive.pipe(Layer.merge(serverParty)),
@@ -1157,7 +1161,7 @@ const serve = Effect.scoped(
       path: string,
       init: Omit<RequestInit, 'headers'> & { readonly headers?: Readonly<Record<string, string>> },
     ) {
-      const response = yield* Effect.tryPromise({
+      return yield* Effect.tryPromise({
         catch: () => failed('public-request'),
         try: async () =>
           await actualFetch(`${baseUrl}${COMMERCE_CUSTOMER_CONTEXT_API_PREFIX}${path}`, {
@@ -1166,7 +1170,6 @@ const serve = Effect.scoped(
             redirect: 'manual',
           }),
       }).pipe(bounded);
-      return response;
     });
     yield* Effect.addFinalizer(() =>
       Effect.all(
@@ -1240,9 +1243,9 @@ const serve = Effect.scoped(
           if (yield* Ref.getAndSet(claimed, true)) {
             return yield* failed('duplicate-enrollment');
           }
-          const crypto = yield* Crypto.Crypto;
-          const email = `retained-${yield* crypto.randomUUIDv4()}@example.test`;
-          const password = Redacted.make(`${yield* crypto.randomUUIDv4()}${yield* crypto.randomUUIDv4()}`);
+          const crypto = yield* SecureRandom.SecureRandom;
+          const email = `retained-${yield* crypto.uuidV4()}@example.test`;
+          const password = Redacted.make(`${yield* crypto.uuidV4()}${yield* crypto.uuidV4()}`);
           yield* Effect.sync(() => {
             mailbox.expectedAddress = email;
           });
@@ -1259,8 +1262,8 @@ const serve = Effect.scoped(
             headers: {
               authorization: Redacted.value(command.authorization),
               'content-type': 'application/json',
-              'idempotency-key': yield* crypto.randomUUIDv4(),
-              'x-correlation-id': yield* crypto.randomUUIDv4(),
+              'idempotency-key': yield* crypto.uuidV4(),
+              'x-correlation-id': yield* crypto.uuidV4(),
             },
             method: 'POST',
           });
@@ -1370,6 +1373,7 @@ const serve = Effect.scoped(
             _tag: 'enrolled',
             attemptId: started.attempt.portalEnrollmentAttemptId,
             providerSubjectId: session.session.providerSubjectId,
+            sessionCredential: cookie,
             sessionRef: session.session.sessionRef,
           });
         }).pipe(

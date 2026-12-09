@@ -271,7 +271,11 @@ await test('fails closed on redirects and unexpected auth/detail statuses withou
           },
         });
         const index = statuses.length - 1;
-        const current = fixture(statuses, { secret }, { [index]: new Response(stream, { status: statuses[index] }) });
+        const current = fixture(
+          statuses,
+          { secret },
+          { [index]: new Response(stream, { status: statuses[index] ?? 200 }) },
+        );
         const error = yield* expectFailure(runSymmyNegativeProof(config, current));
         {
           const line = symmyNegativeProofFailureLine(error);

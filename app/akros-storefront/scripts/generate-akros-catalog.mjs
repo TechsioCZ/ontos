@@ -149,7 +149,7 @@ const cleanText = (value = "") =>
     .replaceAll(/<br\s*\/?>/giu, "\n")
     .replaceAll(/<\/p>/giu, "\n")
     .replaceAll(/<\/li>/giu, "\n")
-    .replaceAll(/<[^>]+>/gu, " ")
+    .replaceAll(/<[^<>]+>/gu, " ")
     .replaceAll("&nbsp;", " ")
     .replaceAll(/\s+/gu, " ")
     .trim();
@@ -163,8 +163,9 @@ const toInteger = (value, fallback = 0) => {
   return Number.isFinite(parsed) ? parsed : fallback;
 };
 
-// Parse the numeric prefix, as parseFloat did: feed quantities can carry a unit suffix.
-const decimalPrefix = /^\s*[+-]?(?:Infinity|(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)/u;
+// Parse the numeric prefix, as parseFloat did: feed quantities can carry a unit suffix. An infinite prefix falls
+// back like no number at all, so only finite forms are matched.
+const decimalPrefix = /^\s*[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?/iu;
 /**
  * @param {string} [value] XML source value.
  * @param {number} [fallback] XML source value.
@@ -313,7 +314,9 @@ const parseCategories = (categoryXml) => {
     }
   }
   const categoryIdsWithChildren = new Set(
-    categories.map((category) => category.parentId).filter(Boolean),
+    categories.flatMap(({ parentId }) =>
+      parentId === null || parentId === undefined || parentId === "" ? [] : [parentId],
+    ),
   );
   for (const category of categories) {
     category.hasChildren = category.id !== undefined && categoryIdsWithChildren.has(category.id);
@@ -423,30 +426,35 @@ const parseItems = (productZip) => {
  */
 const priceTiersFor = (item) =>
   (item.prices ?? [])
-    .filter(
-      (price) =>
-        price.value !== undefined &&
-        price.value !== "" &&
-        (price.type === "default" || price.type === undefined || price.type === ""),
+    .flatMap((price) =>
+      price.value !== undefined &&
+      price.value !== "" &&
+      (price.type === "default" || price.type === undefined || price.type === "")
+        ? [
+            {
+              minimumQuantity: toPositiveNumber(price.validFromQuantity, 1),
+              priceExcludingVatMinor: toMinorUnits(price.exclude),
+              priceMinor: toMinorUnits(price.value),
+            },
+          ]
+        : [],
     )
-    .map((price) => ({
-      minimumQuantity: toPositiveNumber(price.validFromQuantity, 1),
-      priceExcludingVatMinor: toMinorUnits(price.exclude),
-      priceMinor: toMinorUnits(price.value),
-    }))
     .toSorted((left, right) => left.minimumQuantity - right.minimumQuantity);
 
 /**
  * @param {SourceItem} item XML source value.
  */
 const parametersFor = (item) =>
-  (item.parameters ?? [])
-    .map((parameter) => ({
-      label: cleanText(parameter.title),
-      unit: cleanText(parameter.unit),
-      value: (parameter.values ?? []).map(cleanText).filter(Boolean).join(", "),
-    }))
-    .filter((parameter) => parameter.label !== "" && parameter.value !== "");
+  (item.parameters ?? []).flatMap((parameter) => {
+    const label = cleanText(parameter.title);
+    const value = (parameter.values ?? [])
+      .flatMap((text) => {
+        const cleaned = cleanText(text);
+        return cleaned === "" ? [] : [cleaned];
+      })
+      .join(", ");
+    return label === "" || value === "" ? [] : [{ label, unit: cleanText(parameter.unit), value }];
+  });
 
 /**
  * @param {SourceItem} item XML source value.
@@ -508,7 +516,12 @@ const buildCatalog = (sourceItems, categories) => {
       variantItems = items.filter((item) => item !== base);
     }
     const purchasableItems = variantItems.length > 0 ? variantItems : [base];
-    const lowestPrice = Math.min(...purchasableItems.map(itemPrice).filter((price) => price > 0));
+    const lowestPrice = Math.min(
+      ...purchasableItems.flatMap((purchasable) => {
+        const price = itemPrice(purchasable);
+        return price > 0 ? [price] : [];
+      }),
+    );
     const imageSrc = items.map(itemImage).find(Boolean) ?? unavailableProductImage;
     const description = cleanText(nonEmpty(base.shortDescription) ?? base.description);
     const categoryId = categoryIds.has(base.categoryId) ? base.categoryId : categories[0]?.id;
@@ -581,34 +594,29 @@ const buildCatalog = (sourceItems, categories) => {
     "tyce-kruhove-valcovane-za-tepla-mat-1-4301",
     "podlozky-ploche-din-125a-a2",
   ];
-  const homepageFeaturedProductIds = preferredFeaturedSlugs
-    .map((slug) => products.find((product) => product.slug === slug)?.id)
-    .filter((id) => id !== undefined);
-  if (homepageFeaturedProductIds.length < 4) {
+  // The first product of a slug, as a scan of the sorted list finds it.
+  const productsBySlug = new Map(products.toReversed().map((product) => [product.slug, product]));
+  const homepageFeaturedProducts = preferredFeaturedSlugs.flatMap((slug) => {
+    const product = productsBySlug.get(slug);
+    return product === undefined ? [] : [product];
+  });
+  if (homepageFeaturedProducts.length < 4) {
+    const featured = new Set(homepageFeaturedProducts);
     for (const product of products) {
-      const alreadyFeaturedOrUnavailable =
-        homepageFeaturedProductIds.includes(product.id) || product.priceMinor <= 0;
-      if (!alreadyFeaturedOrUnavailable) {
-        homepageFeaturedProductIds.push(product.id);
+      if (!featured.has(product) && product.priceMinor > 0) {
+        homepageFeaturedProducts.push(product);
       }
-      if (homepageFeaturedProductIds.length === 4) {
+      if (homepageFeaturedProducts.length === 4) {
         break;
       }
     }
   }
-  for (const [position, id] of homepageFeaturedProductIds.entries()) {
-    const product = products.find((candidate) => candidate.id === id);
-    if (product) {
-      product.featuredPosition = position + 1;
-    }
+  for (const [position, product] of homepageFeaturedProducts.entries()) {
+    product.featuredPosition = position + 1;
   }
 
   if (!products.some((product) => product.isNew)) {
-    const preferredNewProducts = homepageFeaturedProductIds.flatMap((id) => {
-      const product = products.find((candidate) => candidate.id === id);
-      return product ? [product] : [];
-    });
-    const fallbackNewProducts = [...preferredNewProducts, ...products]
+    const fallbackNewProducts = [...homepageFeaturedProducts, ...products]
       .filter(
         (product, index, candidates) =>
           candidates.findIndex((candidate) => candidate.id === product.id) === index &&
@@ -623,7 +631,10 @@ const buildCatalog = (sourceItems, categories) => {
     }
   }
 
-  return { homepageFeaturedProductIds, products };
+  return {
+    homepageFeaturedProductIds: homepageFeaturedProducts.map((product) => product.id),
+    products,
+  };
 };
 
 const main = Effect.gen(function* generateAkrosCatalog() {

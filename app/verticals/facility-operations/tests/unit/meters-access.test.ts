@@ -1,4 +1,4 @@
-import { Schema } from 'effect';
+import { Array as EffectArray, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { metersAgenda, MetersCommandSchema } from '../../shared/commands/meters.ts';
 import { canApplyMeterCommand, meterAccess, operationalMetersState } from '../../shared/domain/meters-access.ts';
@@ -106,7 +106,7 @@ it('allowlists operational fields, strips free text and documents, and preserves
   expect(Schema.is(MetersStateSchema)(projected)).toBe(true);
   expect(JSON.stringify(projected)).not.toContain('protected');
   expect(JSON.stringify(projected)).not.toContain('costMinor');
-  expect(readingRows(projected.meters[0])[1]?.consumption).toBe(50);
+  expect(readingRows(EffectArray.getUnsafe(projected.meters, 0))[1]?.consumption).toBe(50);
   expect(monthlySeries(projected.meters)[0]?.costMinor).toBeUndefined();
   expect(original.meters[0]?.readings?.[2]?.costMinor).toBe(31_000);
   expect(original.meters[0]?.contract).toBe('protected contract');

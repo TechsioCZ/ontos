@@ -41,10 +41,7 @@ import { DateTime, Effect, Match, Predicate, Ref, Schema, Struct } from 'effect'
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 
-import type {
-  InstalledModuleCatalogUnavailableError,
-  ShellInstalledCatalog,
-} from '../modules/installed-module-catalog.ts';
+import type { ShellInstalledCatalog } from '../modules/installed-module-catalog.ts';
 import { ShellInstalledModuleCatalog } from '../modules/installed-module-catalog.ts';
 import {
   GatewayIssuer,
@@ -63,15 +60,14 @@ import {
 import { admitPrivacyDispatch, readAdmittedPrivacyDispatch } from './gateway-privacy-dispatch-evidence.ts';
 import { GatewayDelegationExchangeLedger } from './gateway-delegation-exchanges.service.ts';
 import type { GatewayDelegationExchangeInput } from './gateway-delegation-exchanges.service.ts';
-import {
-  GatewayDelegationPolicyUnavailable,
-  gatewayPublishedOperationAccess,
-  loadGatewayModuleBindings,
-} from './gateway-delegation-policy.ts';
+import { admitExternalSessionDelegation } from './gateway-delegation-external-session.ts';
+import type { RevalidatedSubjectContext } from './external-identity/delegated-session.ts';
+import { gatewayPublishedOperationAccess, loadGatewayModuleBindings } from './gateway-delegation-policy.ts';
 import type { GatewayModuleBinding } from './gateway-delegation-policy.ts';
 import { GatewayOriginatorEvidence } from './gateway-originator-evidence.ts';
 import {
   GatewayDelegationError,
+  bindingsUnavailable,
   delegationForbidden,
   delegationUnavailable,
   logDelegationRefusal,
@@ -143,6 +139,8 @@ interface AdmittedSubject {
   readonly expiresAtEpochSeconds: number;
   /** The subject principal the new context names. */
   readonly principal: TrustedPrincipalContext;
+  /** Set only for a just revalidated external session: its namespace is registered for this one scope resolution. */
+  readonly revalidatedContext?: RevalidatedSubjectContext | undefined;
   /** The principal the scope resolver is asked about; a live request's scope is established from its verified assertion. */
   readonly scopePrincipal: TrustedPrincipalContext;
   /** Exchange ledger key: the source token identity for `Assertion`, the invocation for `Originator`. */
@@ -183,14 +181,6 @@ const moduleCallSubject = (
     readVerifiedGatewayScopeAssertion(principal),
     { appId: actor.appId, buildMarker: actor.buildMarker, principalId: actor.principalId },
   );
-
-/** The bindings could not be derived: the enrolment or the installed release could not be read. */
-export const bindingsUnavailable = (
-  cause: GatewayDelegationPolicyUnavailable | InstalledModuleCatalogUnavailableError,
-) =>
-  Schema.is(GatewayDelegationPolicyUnavailable)(cause)
-    ? delegationUnavailable('module_enrolment_unavailable')(cause)
-    : delegationUnavailable('installed_release_unavailable')(cause);
 
 /**
  * A scope the resolver could not establish. Its failures are exactly `OperationContextError`: unavailable answers
@@ -369,7 +359,7 @@ const issueForSubject = Effect.fn('GatewayDelegation.issueForSubject')(function*
   }
 
   const resolver = yield* OperationalScopeResolver;
-  yield* resolver
+  const scopeResolution = resolver
     .resolve({
       audience: actor.appId,
       correlationId: input.requestCorrelation,
@@ -377,6 +367,11 @@ const issueForSubject = Effect.fn('GatewayDelegation.issueForSubject')(function*
       principal: moduleCallSubject(scopePrincipal, payload.compositionRevision, actor),
     })
     .pipe(Effect.mapError(scopeFailure));
+  // The endpoint's registry knows staff alone. An external namespace is added for a session just revalidated and for
+  // nothing else, so no recorded invocation (`Originator`) can act for an external subject.
+  yield* subject.revalidatedContext === undefined
+    ? scopeResolution
+    : scopeResolution.pipe(Effect.provideContext(subject.revalidatedContext));
 
   const moduleKeys = [sourceContract.manifest.module.id, ...destinationModules];
   const states = yield* loadModuleStates(principal.tenantId, moduleKeys);
@@ -836,6 +831,14 @@ const issueForBinding = Effect.fn('GatewayDelegation.issueForBinding')(function*
         assertion: assertion.sourceAssertion,
         binding,
         currentDate,
+        externalSession: admitExternalSessionDelegation({
+          audience: payload.audience,
+          binding,
+          compositionRevision: payload.compositionRevision,
+          installed,
+          legalEntityScope: payload.legalEntityScope,
+          now,
+        }),
         now,
         requestedCompositionRevision: payload.compositionRevision,
       }),

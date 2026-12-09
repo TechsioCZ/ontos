@@ -3,12 +3,6 @@ import { Schema } from 'effect';
 
 const providerRejectionCode = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64));
 
-export const CommercePortalAuthRecoveryAuthenticationProblemSchema = makeProblemDetailsSchema(
-  'CommercePortalAuthRecoveryAuthenticationProblem',
-  401,
-  { code: Schema.Literal('authentication_required') },
-);
-
 export const CommercePortalAuthRecoveryInvalidProblemSchema = makeProblemDetailsSchema(
   'CommercePortalAuthRecoveryInvalidProblem',
   400,

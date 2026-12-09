@@ -23,9 +23,9 @@ export type CustomerOwnProfile = typeof CustomerOwnProfileSchema.Type;
 /** No Party, Tenant, contact-point reference, login email or credential can be submitted. */
 export const UpdateCustomerOwnProfileSchema = Schema.Struct({
   ...CustomerOwnProfileSchema.fields,
-  contactEmail: contact(320, /^(?:|[^\s@]+@[^\s@]+\.[^\s@]+)$/u),
+  contactEmail: contact(320, /^(?:[^\s@]+@[^\s@][^\s@.]*\.[^\s@]+)?$/u),
   displayName: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(300)),
-  phone: contact(100, /^(?:|\+?[()0-9 .-]{3,100})$/u),
+  phone: contact(100, /^(?:\+?[()0-9 .-]{3,100})?$/u),
 });
 export type UpdateCustomerOwnProfile = typeof UpdateCustomerOwnProfileSchema.Type;
 

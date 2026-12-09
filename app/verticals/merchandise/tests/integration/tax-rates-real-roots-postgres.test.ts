@@ -47,7 +47,6 @@ import {
   Config,
   ConfigProvider,
   Context,
-  Crypto,
   DateTime,
   Effect,
   Layer,
@@ -57,6 +56,7 @@ import {
   Redacted,
   Schema,
 } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 import { FetchHttpClient, HttpEffect, HttpServerRequest, HttpServerResponse } from 'effect/http';
 import { createLocalJWKSet, importJWK, jwtVerify, SignJWT } from 'jose';
@@ -109,7 +109,7 @@ const AUTHORITY_LOCK = "hashtextextended('ontos.application-composition-authorit
 const FIXTURE_LOCK = "hashtextextended('ontos.search-test-authority', 0)";
 const EFFECTIVE_FROM = '2024-01-01T00:00:00.000Z';
 
-const uuid = Crypto.Crypto.use((crypto) => crypto.randomUUIDv4());
+const uuid = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
 const digest = (document: string) => bytesToHex(sha256(utf8ToBytes(document)));
 
 /**
@@ -516,14 +516,15 @@ const serveRoots = <E>(
   shellApp: Effect.Effect<
     HttpServerResponse.HttpServerResponse,
     E,
-    HttpServerRequest.HttpServerRequest | Crypto.Crypto
+    HttpServerRequest.HttpServerRequest | SecureRandom.SecureRandom
   >,
 ) =>
   Effect.acquireRelease(
     Effect.gen(function* startRoots() {
-      const shell = HttpEffect.toWebHandlerWith<Crypto.Crypto, HttpServerRequest.HttpServerRequest | Crypto.Crypto>(
-        yield* Effect.context<Crypto.Crypto>(),
-      )(shellApp);
+      const shell = HttpEffect.toWebHandlerWith<
+        SecureRandom.SecureRandom,
+        HttpServerRequest.HttpServerRequest | SecureRandom.SecureRandom
+      >(yield* Effect.context<SecureRandom.SecureRandom>())(shellApp);
       // Each root reaches the others through this fetch; the roots are registered once both are assembled.
       const rootHandlers = new Map<'merchandise' | 'tax', RootHandler>();
       const forward = (root: 'merchandise' | 'tax', request: Request) =>
@@ -810,7 +811,8 @@ it.live(
           { expectedUnitPriceMinor: 5600, productId: tea, quantity: 2 },
         ]);
         expect(placed.outcome).toBe('PLACED');
-        const orders = yield* records(seller, { orderId: placed.orderId, summary: true });
+        const orderId = yield* Effect.fromNullishOr(placed.orderId);
+        const orders = yield* records(seller, { orderId, summary: true });
         const [order] = orders.orders;
         expect(
           order?.lines.map((line) => [

@@ -1,9 +1,11 @@
+import { sha256Bytes } from '@app/core-runtime/crypto/sha256';
 import { requireModuleOperation } from '@app/core-runtime';
 import { readVerifiedGatewayPrivacyDispatch } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { executeSymmyJobPrivacyExecutionWithAuthorization } from '@app/symmy-integration/api/symmy-job-privacy-execution/client';
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
 import type { GatewayDelegationSubject } from '@app/shared-contracts/gateway-context-server';
-import { Crypto, Effect, Layer, Option, Redacted, Schema } from 'effect';
+import { Effect, Layer, Option, Redacted, Schema } from 'effect';
+import { SecureRandom, WebCrypto } from 'effect/crypto';
 import { Hex } from 'effect/encoding';
 
 import {
@@ -37,7 +39,6 @@ const symmyReceiptRequirement = 'privacy.core.requirement.symmy-owner-execution-
 
 export const fingerprintSymmyOwnerHandoff = Effect.fn('Privacy.SymmyOwnerReceipt.fingerprint')(function* fingerprint(
   handoff: PrivacyMeasureHandoff,
-  crypto: Crypto.Crypto,
 ) {
   const encoded = yield* Schema.encodeEffect(Schema.fromJsonString(PrivacyMeasureHandoffSchema))({
     ...handoff,
@@ -47,7 +48,9 @@ export const fingerprintSymmyOwnerHandoff = Effect.fn('Privacy.SymmyOwnerReceipt
     resourceRefs: handoff.resourceRefs.toSorted(),
   }).pipe(Effect.mapError(unavailable));
   return Hex.encode(
-    yield* crypto.digest('SHA-256', new TextEncoder().encode(encoded)).pipe(Effect.mapError(unavailable)),
+    yield* sha256Bytes(yield* WebCrypto.WebCrypto, new TextEncoder().encode(encoded), '5 seconds').pipe(
+      Effect.mapError(unavailable),
+    ),
   );
 });
 interface ReceiptTransport {
@@ -61,7 +64,6 @@ export const resolveSymmyOwnerExecutionReceipt = Effect.fn('Privacy.SymmyOwnerRe
   request: OwnerExecutionOutcomeRequest,
   context: OwnerExecutionAuthorityContext,
   transport: ReceiptTransport,
-  crypto: Crypto.Crypto,
 ) {
   const { handoff, scope } = context;
   if (
@@ -85,7 +87,7 @@ export const resolveSymmyOwnerExecutionReceipt = Effect.fn('Privacy.SymmyOwnerRe
     return yield* unavailable();
   }
   const receipt = result.value;
-  if (receipt.handoffFingerprint !== (yield* fingerprintSymmyOwnerHandoff(handoff, crypto))) {
+  if (receipt.handoffFingerprint !== (yield* fingerprintSymmyOwnerHandoff(handoff))) {
     return yield* conflict('Symmy receipt does not attest the exact complete Privacy handoff');
   }
   const authority = yield* Schema.decodeUnknownEffect(OwnerExecutionAuthorityResultSchema)({
@@ -110,7 +112,8 @@ export const resolveSymmyOwnerExecutionReceipt = Effect.fn('Privacy.SymmyOwnerRe
 export const SymmyOwnerExecutionAuthorityLive = Layer.effect(
   OwnerExecutionAuthority,
   Effect.gen(function* make() {
-    const crypto = yield* Crypto.Crypto;
+    const crypto = yield* SecureRandom.SecureRandom;
+
     return OwnerExecutionAuthority.of({
       resolve: Effect.fn('Privacy.SymmyOwnerExecutionAuthority.resolve')(function* resolve(request, context) {
         if (context.handoff.owningCapability !== 'integration.symmy') {
@@ -165,16 +168,11 @@ export const SymmyOwnerExecutionAuthorityLive = Layer.effect(
           },
           crypto,
         ).pipe(Effect.mapError(unavailable));
-        return yield* resolveSymmyOwnerExecutionReceipt(
-          request,
-          context,
-          {
-            authorization: Redacted.make(issued.authorization),
-            baseUrl: issued.apiBaseUrl,
-            compositionRevision: issued.compositionRevision,
-          },
-          crypto,
-        );
+        return yield* resolveSymmyOwnerExecutionReceipt(request, context, {
+          authorization: Redacted.make(issued.authorization),
+          baseUrl: issued.apiBaseUrl,
+          compositionRevision: issued.compositionRevision,
+        });
       }),
     });
   }),

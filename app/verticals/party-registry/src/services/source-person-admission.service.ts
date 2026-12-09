@@ -4,9 +4,10 @@ import { and, eq, gt, inArray, isNull, lte, or, sql } from 'drizzle-orm';
 import { DateTime, Effect } from 'effect';
 import type {
   SourcePersonAdmissionRequest,
+  SourcePersonOccurrenceRequest,
   SourcePersonAdmissionResponse,
 } from '../../shared/apis/source-person-admission.ts';
-import { PartyPersistenceUnavailable } from '../../shared/domain/identity-contracts.ts';
+import { PartyPersistenceUnavailable, makePartyRef } from '../../shared/domain/identity-contracts.ts';
 import type { PartyPersistenceUnavailableError } from '../../shared/domain/identity-contracts.ts';
 import { makePartyMatchDecisionRef } from '../../shared/resources/party-match-decision.ts';
 import {
@@ -15,9 +16,13 @@ import {
   partyFactAssertions,
   partyMatchDecisions,
   partyCreateSourceReceipts,
+  partyContactPoints,
 } from '../db/schema.ts';
 import type { PartyTransaction } from '../db/types.ts';
-import { authorizePartyClientSourceReference } from './party-client-source-evidence.service.ts';
+import {
+  authorizePartyClientSourceReference,
+  requirePartyClientSourceEnrollment,
+} from './party-client-source-evidence.service.ts';
 
 const unavailable = (cause?: unknown) =>
   Object.assign(
@@ -37,7 +42,7 @@ export const loadAuthorizedSourceCorrelatedParty = Effect.fn('SourcePersonAdmiss
   function* authorizedCorrelatedParty(
     transaction: Pick<PartyTransaction, 'select'>,
     scope: OperationalScope,
-    input: SourcePersonAdmissionRequest,
+    input: SourcePersonOccurrenceRequest,
   ) {
     const [party] = yield* transaction
       .select({
@@ -126,7 +131,7 @@ export const loadAuthorizedSourceCorrelatedParties = Effect.fn('SourcePersonAdmi
   function* authorizedCorrelatedParties(
     transaction: Pick<PartyTransaction, 'select'>,
     scope: OperationalScope,
-    inputs: readonly SourcePersonAdmissionRequest[],
+    inputs: readonly SourcePersonOccurrenceRequest[],
   ) {
     if (inputs.length === 0) {
       return [];
@@ -262,7 +267,7 @@ export const loadSourceCorrelatedParty = Effect.fn('SourcePersonAdmission.loadCo
   function* correlatedParty(
     transaction: Pick<PartyTransaction, 'select'>,
     scope: OperationalScope,
-    input: SourcePersonAdmissionRequest,
+    input: SourcePersonOccurrenceRequest,
   ) {
     if (input.partyRef.tenantId !== scope.tenantId) {
       return;
@@ -278,15 +283,117 @@ export const loadSourceCorrelatedParty = Effect.fn('SourcePersonAdmission.loadCo
 export type SourceCorrelatedParty = NonNullable<Effect.Success<ReturnType<typeof loadAuthorizedSourceCorrelatedParty>>>;
 export const sourcePersonNotAdmissible = notAdmissible;
 
+/** Only a receipted owner decision in this legal entity can link a standing source record to a Party.
+ * Refuse an ambiguous history instead of choosing a convenient Party. The exact occurrence then passes
+ * through the same current Privacy, lifecycle and evidence checks as an exact proof request. */
+const committedPersonReference = Effect.fn('SourcePersonAdmission.committedReference')(function* committedReference(
+  transaction: Pick<PartyTransaction, 'select'>,
+  scope: OperationalScope,
+  request: Extract<SourcePersonAdmissionRequest, { admittedRecord: unknown }>,
+) {
+  if (('partyRef' in request && request.partyRef.tenantId !== scope.tenantId) || scope.legalEntityId === undefined) {
+    return;
+  }
+  // Source enrollment is checked before a record lookup, so a foreign source cannot distinguish a missing record
+  // from a committed one. The occurrence itself is owner-selected below and reauthorized before proof is released.
+  yield* requirePartyClientSourceEnrollment(request.admittedRecord, scope, true).pipe(Effect.mapError(unavailable));
+  const { source, recordId } = request.admittedRecord;
+  const evidence = sql`${partyMatchDecisions.evidenceEvaluation}->'evidence' @> jsonb_build_array(jsonb_build_object('kind','CLIENT_SOURCE_ASSERTION','recordId',${recordId}::text,'source',jsonb_build_object('issuer',${source.issuer}::text,'namespace',${source.namespace}::text,'recordType',${source.recordType}::text,'routeRef',${source.routeRef}::text)))`;
+  const rows = yield* transaction
+    .select({
+      partyId: partyMatchDecisions.partyId,
+      decisionId: sql<string>`min(${partyMatchDecisions.matchDecisionId}::text)`,
+    })
+    .from(partyMatchDecisions)
+    .innerJoin(
+      partyCreateSourceReceipts,
+      and(
+        eq(partyCreateSourceReceipts.tenantId, partyMatchDecisions.tenantId),
+        eq(partyCreateSourceReceipts.actionInvocationId, partyMatchDecisions.actionInvocationId),
+        eq(partyCreateSourceReceipts.matchDecisionId, partyMatchDecisions.matchDecisionId),
+      ),
+    )
+    .where(
+      and(
+        eq(partyMatchDecisions.tenantId, scope.tenantId),
+        eq(partyCreateSourceReceipts.legalEntityId, scope.legalEntityId),
+        or(eq(partyMatchDecisions.outcome, 'CREATED'), eq(partyMatchDecisions.outcome, 'MATCHED')),
+        evidence,
+      ),
+    )
+    .groupBy(partyMatchDecisions.partyId)
+    .limit(2)
+    .pipe(Effect.mapError(unavailable));
+  const [row] = rows;
+  // A named Party must be the one the receipt committed; a contact point request names none and gets that Party.
+  if (
+    rows.length !== 1 ||
+    row === undefined ||
+    row.partyId === null ||
+    ('partyRef' in request && row.partyId !== request.partyRef.resourceId)
+  ) {
+    return;
+  }
+  const { partyId } = row;
+  const [decision] = yield* transaction
+    .select({ evidence: partyMatchDecisions.evidenceEvaluation })
+    .from(partyMatchDecisions)
+    .where(
+      and(eq(partyMatchDecisions.tenantId, scope.tenantId), eq(partyMatchDecisions.matchDecisionId, row.decisionId)),
+    )
+    .limit(1)
+    .pipe(Effect.mapError(unavailable));
+  const occurrence = decision?.evidence?.evidence
+    .flatMap((item) =>
+      item.kind === 'CLIENT_SOURCE_ASSERTION' &&
+      item.recordId === recordId &&
+      item.source.issuer === source.issuer &&
+      item.source.namespace === source.namespace &&
+      item.source.routeRef === source.routeRef &&
+      item.source.recordType === source.recordType
+        ? [item.occurrenceId]
+        : [],
+    )
+    .at(0);
+  if (occurrence === undefined) {
+    return;
+  }
+  const sourceReference = { source, recordId, occurrenceId: occurrence };
+  if ('partyRef' in request) {
+    return { partyRef: request.partyRef, sourceReference };
+  }
+  return {
+    contactPointId: request.contactPointId,
+    partyRef: makePartyRef(scope.tenantId, partyId),
+    sourceReference,
+  };
+});
 /** The PERSON admission of a Party whose source correlation and pre-target Privacy are already proven. */
 export const currentSourcePersonAdmission = Effect.fn('SourcePersonAdmission.current')(function* currentPerson(
   transaction: Pick<PartyTransaction, 'select'>,
   scope: OperationalScope,
-  input: SourcePersonAdmissionRequest,
+  input: SourcePersonOccurrenceRequest,
   correlated: SourceCorrelatedParty,
 ): Effect.fn.Return<SourcePersonAdmissionResponse, PartyPersistenceUnavailableError> {
   if (correlated.party.currentType !== 'PERSON') {
     return notAdmissible;
+  }
+  if (input.contactPointId !== undefined) {
+    const [owned] = yield* transaction
+      .select({ id: partyContactPoints.contactPointId })
+      .from(partyContactPoints)
+      .where(
+        and(
+          eq(partyContactPoints.tenantId, scope.tenantId),
+          eq(partyContactPoints.partyId, correlated.party.partyId),
+          eq(partyContactPoints.contactPointId, input.contactPointId),
+        ),
+      )
+      .limit(1)
+      .pipe(Effect.mapError(unavailable));
+    if (owned === undefined) {
+      return notAdmissible;
+    }
   }
   const now = yield* DateTime.nowAsDate;
   const types = yield* transaction
@@ -329,9 +436,27 @@ export const currentSourcePersonAdmission = Effect.fn('SourcePersonAdmission.cur
 export const readSourcePersonAdmission = Effect.fn('SourcePersonAdmission.read')(function* readAdmission(
   transaction: Pick<PartyTransaction, 'select'>,
   scope: OperationalScope,
-  input: SourcePersonAdmissionRequest,
+  request: SourcePersonAdmissionRequest,
 ): Effect.fn.Return<SourcePersonAdmissionResponse, PartyPersistenceUnavailableError> {
-  const correlated = yield* loadSourceCorrelatedParty(transaction, scope, input);
+  if ('partyRef' in request && request.partyRef.tenantId !== scope.tenantId) {
+    return notAdmissible;
+  }
+  const input: SourcePersonOccurrenceRequest | undefined =
+    'sourceReference' in request ? request : yield* committedPersonReference(transaction, scope, request);
+  if (input === undefined) {
+    return notAdmissible;
+  }
+  const authorized = yield* authorizePartyClientSourceReference(input.sourceReference, scope, {
+    operation: 'EVIDENCE_READ',
+  }).pipe(
+    Effect.as(true),
+    Effect.catchTag('PartyEvidenceInsufficient', () => Effect.succeed(false)),
+    Effect.mapError(unavailable),
+  );
+  if (!authorized) {
+    return notAdmissible;
+  }
+  const correlated = yield* loadAuthorizedSourceCorrelatedParty(transaction, scope, input);
   if (correlated === undefined) {
     return notAdmissible;
   }

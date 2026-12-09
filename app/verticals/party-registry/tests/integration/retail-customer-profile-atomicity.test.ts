@@ -10,7 +10,6 @@ import { PgClient } from '@effect/sql-pg';
 import { and, eq, sql } from 'drizzle-orm';
 import {
   Array as EffectArray,
-  Crypto,
   Deferred,
   Effect,
   Fiber,
@@ -21,6 +20,7 @@ import {
   Result,
   Schema,
 } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { Reactivity } from 'effect/reactivity';
 import { assert, expect, it } from 'effect-rstest';
 
@@ -50,7 +50,7 @@ const services = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
   Layer.provideMerge(NodeCrypto.layer),
 );
-const nextId = Crypto.Crypto.use((crypto) => crypto.randomUUIDv4());
+const nextId = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
 const validFrom = '2026-01-01T00:00:00.000Z';
 const transport = (idempotencyKey: string) => ({
   correlationId: idempotencyKey,

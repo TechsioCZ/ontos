@@ -672,6 +672,16 @@ it.live(
         expect(yield* Effect.flip(read({ ...authority, effectId: source.effectId, mode: 'RECEIPT' }))).toMatchObject({
           code: 'read_permission_denied',
         });
+        // Privacy's own refusal of an exact current source Profile is the owner's distinct REFUSED result, never a
+        // problem of the endpoint: for a retail Profile, and for a Counterparty read as its person, where the same
+        // refusal must not come back as unavailable evidence.
+        const isRefused = Schema.is(Schema.TaggedStruct('REFUSED', {}));
+        expect(isRefused(yield* read({ ...authority, mode: 'CURRENT', recordId: source.recordId }))).toBe(true);
+        expect(isRefused(yield* read({ ...authority, mode: 'CURRENT', recordId: 'customer-003' }))).toBe(true);
+        // A page has no answer per item, so the refusal of one of its items leaves the page unavailable.
+        expect(yield* Effect.flip(read({ ...authority, cursor: null, limit: 10, mode: 'LIST' }))).toMatchObject({
+          code: 'read_handler_unavailable',
+        });
         expect(yield* Effect.flip(ensure())).toMatchObject({ code: 'PRIVACY_DENIED' });
         expect(privacyChecks).toBeGreaterThan(callsBefore);
         expect(observedPrivacyRequirements).toEqual(
@@ -746,6 +756,68 @@ it.live(
           raw: boolean;
         }>`select has_table_privilege('ontos_runtime','commerce_customer_context.customer_profile_source_receipts','SELECT') raw,has_function_privilege('ontos_runtime','commerce_customer_context.customer_profile_source_item(uuid,uuid,jsonb)','EXECUTE') helper`;
         expect(evidence).toEqual({ helper: false, raw: false });
+
+        // The owner proof of a profile for Privacy. customer-001 and customer-002 are two source records of one person:
+        // two bindings of one retail profile that agree on its Party. One more valid binding must not break the proof.
+        const personRecord = (recordId: string) => JSON.stringify({ recordId, source: partySourceReference.source });
+        const profileSubject = (person: string | null) =>
+          adminSql.withTransaction(
+            Effect.gen(function* readProfileSubject() {
+              yield* adminSql`select set_config('ontos.tenant_id', ${fixture.tenantId}, true), set_config('ontos.legal_entity_id', ${fixture.legalEntityId}, true)`;
+              const rows = yield* adminSql<{
+                proof: {
+                  partyRef: { resourceId: string };
+                  profileRef: { resourceId: string };
+                  sourceReference: { recordId: string };
+                };
+              }>`select proof from commerce_customer_context.read_source_profile_subject(${fixture.tenantId}::uuid, ${fixture.legalEntityId}::uuid, ${original.profileRef.resourceId}::uuid, 'RETAIL', ${person}::jsonb)`;
+              return rows.map(({ proof }) => ({
+                partyId: proof.partyRef.resourceId,
+                personRecordId: proof.sourceReference.recordId,
+                profileId: proof.profileRef.resourceId,
+              }));
+            }),
+          );
+        const provenAs = (personRecordId: string) => [
+          { partyId, personRecordId, profileId: original.profileRef.resourceId },
+        ];
+        // Both bindings cite the same Party admission here; the proof of that person holds with or without its record.
+        expect(yield* profileSubject(personRecord('person-001'))).toEqual(provenAs('person-001'));
+        expect(yield* profileSubject(null)).toEqual(provenAs('person-001'));
+        // The second record was admitted by the Party owner under its own person record: each locator proves itself and
+        // a request that names none gets the canonical owner binding, the one recorded first.
+        yield* adminSql`update commerce_customer_context.customer_profile_source_bindings
+          set source_intent = jsonb_set(source_intent, '{partySourceReference,recordId}', '"person-002"'::jsonb)
+          where tenant_id = ${fixture.tenantId} and record_id = 'customer-002'`;
+        expect(yield* profileSubject(personRecord('person-001'))).toEqual(provenAs('person-001'));
+        expect(yield* profileSubject(personRecord('person-002'))).toEqual(provenAs('person-002'));
+        expect(yield* profileSubject(null)).toEqual(provenAs('person-001'));
+        expect(yield* profileSubject(personRecord('person-unknown'))).toEqual([]);
+        // Put one exact locator and then a conflict beyond both the former 64-binding cap and its 65th-row sentinel.
+        yield* adminSql`insert into commerce_customer_context.customer_profile_source_bindings (
+          tenant_id, legal_entity_id, customer_profile_id, profile_kind, party_resource_id, party_resource_revision,
+          issuer, namespace, record_type, record_id, source_order, source_revision, source_occurrence_id, source_intent, recorded_at
+        )
+        select tenant_id, legal_entity_id, customer_profile_id, profile_kind, party_resource_id, party_resource_revision,
+          issuer, namespace, record_type, 'extra-customer-' || n, source_order, source_revision, 'extra-occurrence-' || n,
+          source_intent || jsonb_build_object(
+            'source', (source_intent->'source') || jsonb_build_object(
+              'recordId', 'extra-customer-' || n, 'occurrenceId', 'extra-occurrence-' || n, 'effectId', 'extra-effect-' || n),
+            'partySourceReference', (source_intent->'partySourceReference') || jsonb_build_object(
+              'recordId', 'extra-person-' || n, 'occurrenceId', 'extra-person-occurrence-' || n)),
+          recorded_at + n * interval '1 second'
+        from commerce_customer_context.customer_profile_source_bindings cross join generate_series(3, 66) n
+        where tenant_id = ${fixture.tenantId} and record_id = 'customer-002'`;
+        expect(yield* profileSubject(null)).toEqual(provenAs('person-001'));
+        expect(yield* profileSubject(personRecord('extra-person-66'))).toEqual(provenAs('extra-person-66'));
+
+        // A late conflict invalidates even the earliest matching binding.
+        yield* adminSql`update commerce_customer_context.customer_profile_source_bindings
+          set party_resource_id = ${randomUUID()}
+          where tenant_id = ${fixture.tenantId} and record_id = 'extra-customer-66'`;
+        expect(yield* profileSubject(personRecord('person-001'))).toEqual([]);
+        expect(yield* profileSubject(personRecord('extra-person-66'))).toEqual([]);
+        expect(yield* profileSubject(null)).toEqual([]);
       }),
     ).pipe(Effect.provide(platform)),
   { timeout: 180_000 },

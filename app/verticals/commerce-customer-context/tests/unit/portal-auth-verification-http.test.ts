@@ -49,6 +49,7 @@ import {
   CommercePortalAuthVerificationWorkloadAuthorization,
   commercePortalAuthVerificationWorkloadAuthorizationLive,
 } from '../../api/portal-auth/verification-http/workload-authorization.ts';
+import { commercePortalAuthVerificationWorkloadGrantsLive } from '../../api/portal-auth/verification-http/workload-grants-configuration.ts';
 import {
   CommercePortalAuthVerificationWorkloadGrantConfiguration,
   CommercePortalAuthVerificationWorkloadGrantsSchema,
@@ -469,7 +470,7 @@ const workloadPrincipalId = Schema.decodeUnknownSync(PrincipalIdSchema)('1000000
 const workloadAuthBindingId = '10000000-0000-4000-8000-000000000011';
 const workloadTenantId = '10000000-0000-4000-8000-000000000012';
 const workloadIssuer = 'https://shell.ontos.test';
-const workloadProviderEndpointAudience = 'commerce-portal-auth-verification';
+const workloadProviderEndpointAudience = 'commerce-customer-context';
 const defaultRedemption: GatewayAssertionRedemption = { consume: () => Effect.void };
 
 const makeWorkloadFixture = (
@@ -709,5 +710,32 @@ it.effect('authorizes only a fresh, exact api_key workload grant', () =>
       }).pipe(Effect.provide(verifierLayer)),
     );
     expect(Schema.is(CommercePortalAuthVerificationWorkloadUnavailable)(unavailable)).toBe(true);
+  }),
+);
+
+const loadGrants = (providerEndpointAudience: string) =>
+  CommercePortalAuthVerificationWorkloadGrantConfiguration.pipe(
+    Effect.provide(
+      commercePortalAuthVerificationWorkloadGrantsLive.pipe(
+        Layer.provide(
+          ConfigProvider.layer(
+            ConfigProvider.fromUnknown({
+              COMMERCE_PORTAL_VERIFICATION_WORKLOAD_GRANTS: JSON.stringify({
+                ...workloadGrantConfiguration,
+                providerEndpointAudience,
+              }),
+            }),
+          ),
+        ),
+      ),
+    ),
+  );
+
+it.effect('grants nobody when the grants name a provider endpoint audience other than this owner', () =>
+  Effect.gen(function* foreignProviderEndpointAudience() {
+    expect((yield* loadGrants(workloadProviderEndpointAudience)).grants).toHaveLength(1);
+    const foreign = yield* loadGrants('shell-super-app');
+    expect(foreign.grants).toEqual([]);
+    expect(foreign.providerEndpointAudience).toBe(workloadProviderEndpointAudience);
   }),
 );

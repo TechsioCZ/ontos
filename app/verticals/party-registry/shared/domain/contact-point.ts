@@ -51,7 +51,7 @@ const ContactPointProvenanceHistorySchema = Schema.Struct({
 const EmailValueSchema = Schema.Trim.check(
   Schema.isMinLength(3),
   Schema.isMaxLength(320),
-  Schema.isPattern(/^[^\s@]+@[^\s@]+\.[^\s@]+$/u),
+  Schema.isPattern(/^[^\s@]+@[^\s@][^\s@.]*\.[^\s@]+$/u),
 );
 
 export const EmailContactPointInputSchema = Schema.Struct({
@@ -72,7 +72,7 @@ const CountryCodeSchema = Schema.Trim.check(
 );
 const PhoneSharedFields = {
   extension: Schema.optionalKey(
-    Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(12), Schema.isPattern(/^[0-9]+$/u)),
+    Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(12), Schema.isPattern(/^\d+$/u)),
   ),
   preferred: Schema.Boolean,
   type: Schema.Literal('PHONE'),
@@ -159,7 +159,7 @@ const PhoneContactPointValueSchema = Schema.Struct({
   countryCode: Schema.Union([CountryCodeSchema, Schema.Null]),
   displayValue: PhoneValueSchema,
   extension: Schema.Union([TrimmedTextSchema, Schema.Null]),
-  lookupValue: Schema.String.check(Schema.isPattern(/^\+[1-9][0-9]{6,14}$/u)),
+  lookupValue: Schema.String.check(Schema.isPattern(/^\+[1-9]\d{6,14}$/u)),
   preferred: Schema.Boolean,
   type: Schema.Literal('PHONE'),
 });

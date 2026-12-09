@@ -40,9 +40,7 @@ const serveEnrollment = async () => {
     const index = http.requests.length - 1;
     const abort = http.aborts[index];
     if (abort !== undefined) {
-      void abort.then(() => {
-        aborted.add(index);
-      });
+      void abort.then(() => aborted.add(index));
     }
     const selected =
       new URL(request.url).pathname === "/muj-ucet"

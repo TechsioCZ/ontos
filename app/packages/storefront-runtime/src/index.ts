@@ -230,7 +230,7 @@ export const createAdmission = (limit = REQUEST_LIMIT) => {
           return ['admitted', HashSet.add(requests, request.id)] as const;
         });
         if (outcome === 'overloaded') {
-          return yield* Effect.fail(new OperationError('overloaded'));
+          return yield* new OperationError('overloaded');
         }
         if (outcome === 'admitted') {
           return yield* Scope.addFinalizer(request.scope, Ref.update(admitted, HashSet.remove(request.id)));
@@ -249,7 +249,7 @@ const takePermit = Effect.fn('storefront.takePermit')(function* takeWorkPermit(b
             waiting >= waitLimit ? [false, waiting] : [true, waiting + 1],
           );
           if (!queued) {
-            return yield* Effect.fail(new OperationError('overloaded'));
+            return yield* new OperationError('overloaded');
           }
           yield* restore(Semaphore.take(budget.permits, 1)).pipe(
             Effect.ensuring(Ref.update(budget.waiting, (waiting) => waiting - 1)),
@@ -322,9 +322,7 @@ const releaseReader = (operation: Operation) =>
       yield* Effect.forkDetach(
         Effect.tryPromise({
           catch: (cause) => new BodyReadError({ cause }),
-          try: async () => {
-            await acquired.cancel(operation.signal.reason);
-          },
+          try: () => acquired.cancel(operation.signal.reason),
         }).pipe(Effect.timeout(Duration.millis(operation.remainingMs())), Effect.ignore),
         { startImmediately: true },
       );
@@ -336,7 +334,7 @@ const readChunk = (reader: ReadableStreamDefaultReader<Uint8Array>, operation: O
   operation.run(
     Effect.tryPromise({
       catch: (cause) => new BodyReadError({ cause }),
-      try: async () => await reader.read(),
+      try: () => reader.read(),
     }).pipe(
       Effect.timeoutOrElse({
         duration: Duration.millis(operation.remainingMs()),
@@ -359,7 +357,7 @@ const consumeReader = Effect.fn('storefront.consumeReader')(function* boundedByt
 }) {
   const length = headers?.get('content-length');
   if (length !== null && length !== undefined && Number(length) > maxBytes) {
-    return yield* Effect.fail(new OperationError('body_oversize'));
+    return yield* new OperationError('body_oversize');
   }
   const collector = createByteCollector(maxBytes);
   if (reader !== undefined) {

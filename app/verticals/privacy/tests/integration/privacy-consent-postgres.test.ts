@@ -4,7 +4,8 @@ import { NodeCrypto } from '@effect/platform-node';
 import { TrustedOperationConsentAuthorityFactSchema } from '@app/consent-authority-contracts';
 import type { ConsentSelfServiceRequest, TrustedOperationConsentAuthorityFact } from '@app/consent-authority-contracts';
 import { and, eq } from 'drizzle-orm';
-import { Crypto, DateTime, Effect, Exit, Option, Schema } from 'effect';
+import { DateTime, Effect, Exit, Option, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
@@ -33,8 +34,8 @@ it.live(
       });
       const { principalId, tenantId } = native.principal;
       const legalEntityId = Option.getOrThrow(Option.fromUndefinedOr(native.principal.legalEntityId));
-      const crypto = yield* Crypto.Crypto;
-      const subjectId = yield* crypto.randomUUIDv4();
+      const crypto = yield* SecureRandom.SecureRandom;
+      const subjectId = yield* crypto.uuidV4();
       const trustedScope = () => ({ ...native.principal, correlationId: 'privacy-consent-postgres', legalEntityId });
       const inScope = <Value, Failure, Requirements>(
         _scopedTenantId: string,
@@ -379,8 +380,8 @@ it.live(
         yield* TestClock.setTime(new Date('2026-10-23T12:00:00.000Z').getTime());
         const scopeRef = `scope:privacy-db:${tenantId}:receipt-retry`;
         const scope = { ...evidenceDecision.scope, controllerRef: legalEntityId, scopeRef };
-        const grantId = yield* crypto.randomUUIDv4();
-        const withdrawalId = yield* crypto.randomUUIDv4();
+        const grantId = yield* crypto.uuidV4();
+        const withdrawalId = yield* crypto.uuidV4();
         const noticeProof = yield* inScope(tenantId, (transaction) =>
           noticeProvisionRepositoryForScope(transaction, trustedScope()).pipe(
             Effect.flatMap((provisions) => provisions.findById(tenantId, legalEntityId, `notice-proof:${scopeRef}`)),

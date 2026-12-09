@@ -7,6 +7,9 @@ import type {
   ScopedRoutineParameter,
 } from '@app/core-runtime';
 import { Effect, Option, Schema } from 'effect';
+import { ProfileReconciliationActionRejected } from '../../shared/actions/open-profile-reconciliation.ts';
+import type { EndReconciliationAddressFactsServices } from '../actions/end-reconciliation-address-facts.action.ts';
+import type { RecordAddressBookReconciliationDecisionServices } from '../actions/record-address-book-reconciliation-decision.action.ts';
 
 import type {
   SavedAddressDefaultsRequest,
@@ -16,6 +19,7 @@ import type {
   ProfileReconciliationOwnerVerification,
   ProfileReconciliationOwnerVerificationRequest,
 } from '../../shared/actions/resolve-profile-reconciliation.ts';
+import { OutboxPayloadSchema as SavedAddressRemovedPayloadSchema } from '../../shared/outbox/commerce-customer-context-saved-address-removed-v1.ts';
 import type { SavedAddressDetailRequest, SavedAddressDetailResponse } from '../../shared/apis/saved-address-detail.ts';
 import type { SavedAddressListRequest, SavedAddressListResponse } from '../../shared/apis/saved-address-list.ts';
 import type {
@@ -259,6 +263,28 @@ const changeAddressDefaultRoutine = defineScopedRoutine({
   schema: 'commerce_customer_context',
 });
 
+const endReconciliationAddressFactsRoutine = defineScopedRoutine({
+  name: 'end_reconciliation_address_facts',
+  ownerModuleKey,
+  parameters: [
+    { source: 'tenantId', type: 'uuid' },
+    { source: 'legalEntityId', type: 'uuid' },
+    { source: 'input', type: 'uuid' },
+    { source: 'input', type: 'uuid' },
+    { source: 'input', type: 'uuid' },
+    { source: 'input', type: 'integer' },
+    { source: 'input', type: 'bigint' },
+    { source: 'input', type: 'jsonb' },
+    { source: 'input', type: 'jsonb' },
+    { source: 'input', type: 'text' },
+    { source: 'input', type: 'uuid' },
+    { source: 'input', type: 'uuid' },
+  ] as const,
+  resultSchema: Schema.Struct({ outcome: Schema.String, payload: Schema.Unknown }),
+  routineKey: 'address-book.reconciliation.facts-end',
+  schema: 'commerce_customer_context',
+});
+
 const recordAddressBookReconciliationReceiptRoutine = defineScopedRoutine({
   name: 'record_address_book_reconciliation_receipt',
   ownerModuleKey,
@@ -269,13 +295,7 @@ const recordAddressBookReconciliationReceiptRoutine = defineScopedRoutine({
     { source: 'input', type: 'uuid' },
     { source: 'input', type: 'integer' },
     { source: 'input', type: 'bigint' },
-    { source: 'input', type: 'uuid[]' },
     { source: 'input', type: 'timestamptz' },
-    { source: 'input', type: 'text' },
-    { source: 'input', type: 'text' },
-    { source: 'input', type: 'text' },
-    { source: 'input', type: 'text' },
-    { source: 'input', type: 'text' },
     { source: 'input', type: 'text' },
     { source: 'input', type: 'text' },
     { source: 'input', type: 'uuid' },
@@ -889,6 +909,109 @@ export const addressBookReconciliationOwnerVerifierForTransaction = (
   },
 });
 
+const addressDecisionRejected = (
+  code: ProfileReconciliationActionRejected['code'],
+  reason: string,
+  retryable: boolean,
+) => new ProfileReconciliationActionRejected({ code, reason, retryable });
+
+/** The routine answers each removal in the shape the ordinary removal publishes. */
+const EndedAddressFactsSchema = Schema.Struct({ removed: Schema.Array(SavedAddressRemovedPayloadSchema) });
+
+const endedAddressFactsRejection = (outcome: string | undefined) => {
+  if (outcome === 'RECONCILIATION_NOT_FOUND' || outcome === 'RECONCILIATION_OUT_OF_ORDER') {
+    return addressDecisionRejected(outcome, 'The reconciliation case is not the one this ending was decided on', false);
+  }
+  return addressDecisionRejected(
+    'CURRENT_STATE_CONFLICT',
+    'The named facts are not exactly those of a retiring profile of this case and survivor',
+    false,
+  );
+};
+
+const endingUnavailable = (detail: string) =>
+  addressDecisionRejected('PERSISTENCE_UNAVAILABLE', `The address facts could not be ended: ${detail}`, true);
+
+/** Ends a retiring profile's addresses and defaults inside its open case; answers each removal to publish. */
+export const reconciliationAddressFactsForTransaction = (
+  transaction: CustomerContextAddressRoutineInvoker,
+  scope: OperationalScope,
+): EndReconciliationAddressFactsServices => ({
+  end: Effect.fn('AddressPersistence.endReconciliationAddressFacts')(function* endAddressFacts(payload, context) {
+    const [row] = yield* transaction
+      .invoke(endReconciliationAddressFactsRoutine, [
+        payload.caseRef.resourceId,
+        payload.survivorProfileRef.resourceId,
+        payload.losingProfileRef.resourceId,
+        payload.expectedRevision,
+        payload.expectedEventVersion,
+        payload.addresses.map(({ expectedRevision, savedAddressRef }) => ({
+          expectedRevision,
+          factId: savedAddressRef.resourceId,
+        })),
+        payload.defaults.map(({ addressDefaultId, expectedRevision }) => ({
+          expectedRevision,
+          factId: addressDefaultId,
+        })),
+        payload.reason,
+        context.actionInvocationId,
+        scope.principalId,
+      ])
+      .pipe(Effect.mapError((failure) => endingUnavailable(failure.routineKey)));
+    if (row?.outcome !== 'RECONCILIATION_ADDRESS_FACTS_ENDED') {
+      return yield* endedAddressFactsRejection(row?.outcome);
+    }
+    const { removed } = yield* Schema.decodeUnknownEffect(EndedAddressFactsSchema)(row.payload).pipe(
+      Effect.mapError((failure) => endingUnavailable(failure.message)),
+    );
+    return removed;
+  }),
+});
+
+/** The explicit decision about the retiring profiles' removed and ended address facts; the routine derives its evidence. */
+export const addressBookReconciliationDecisionForTransaction = (
+  transaction: CustomerContextAddressRoutineInvoker,
+  scope: OperationalScope,
+): RecordAddressBookReconciliationDecisionServices => ({
+  record: (payload, context) =>
+    transaction
+      .invoke(recordAddressBookReconciliationReceiptRoutine, [
+        payload.caseRef.resourceId,
+        payload.survivorProfileRef.resourceId,
+        payload.expectedRevision,
+        payload.expectedEventVersion,
+        payload.effectiveAt,
+        payload.resultingState,
+        payload.reason,
+        scope.principalId,
+        context.actionInvocationId,
+      ])
+      .pipe(
+        Effect.mapError((failure) =>
+          addressDecisionRejected(
+            'PERSISTENCE_UNAVAILABLE',
+            `The Address Book decision could not be recorded: ${failure.routineKey}`,
+            true,
+          ),
+        ),
+        Effect.flatMap(([row]) =>
+          row?.outcome === 'VERIFIED' && Option.isSome(row.evidence_ref)
+            ? Effect.succeed({
+                caseRef: payload.caseRef,
+                evidenceRef: row.evidence_ref.value,
+                outcome: 'ADDRESS_BOOK_DECISION_RECORDED' as const,
+              })
+            : Effect.fail(
+                addressDecisionRejected(
+                  row?.outcome === 'NOT_FOUND' ? 'RECONCILIATION_NOT_FOUND' : 'CURRENT_STATE_CONFLICT',
+                  'The case changed, or a retiring profile still holds a Current address or default',
+                  false,
+                ),
+              ),
+        ),
+      ),
+});
+
 const validateTenant = (scope: OperationalScope, profile: AddressBookProfile) =>
   profile.profileRef.tenantId === scope.tenantId &&
   (profile.kind === 'RETAIL' || profile.counterpartyRef.tenantId === scope.tenantId);
@@ -1263,6 +1386,7 @@ export const addressRoutineAllowlist = Object.freeze([
   updateSavedAddressRoutine,
   removeSavedAddressRoutine,
   changeAddressDefaultRoutine,
+  endReconciliationAddressFactsRoutine,
   recordAddressBookReconciliationReceiptRoutine,
   verifyAddressBookReconciliationRoutine,
 ]);

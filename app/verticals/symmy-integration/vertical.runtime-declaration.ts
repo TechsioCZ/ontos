@@ -35,6 +35,11 @@ const publicComponentContribution = (value: typeof ShellPublicComponentContribut
   Result.getOrThrow(Schema.decodeResult(ShellPublicComponentContributionSchema)(value));
 
 const privacyModuleId = 'privacy.core' as const;
+const personalCustomerSourceIntake = {
+  condition: 'integration.symmy.condition.personal-customer-source-intake',
+  entrypointKey: 'integration.symmy.admit-symmy-job',
+  evidence: ['integration.symmy.evidence.qualified-customer-source'],
+} as const;
 const ownerOperationProviders = [
   {
     moduleId: 'commerce.tax',
@@ -156,7 +161,7 @@ const ownerOperationProviders = [
   {
     moduleId: privacyModuleId,
     requiredOperations: [
-      { entrypointKey: 'privacy.core.api.source-processing-eligibility', schemaVersion: '1' },
+      { entrypointKey: 'privacy.core.api.source-processing-eligibility', schemaVersion: '2' },
       { entrypointKey: 'privacy.core.api.measure-execution-eligibility', schemaVersion: '1' },
     ],
   },
@@ -308,12 +313,19 @@ export const symmyIntegrationRuntimeManifest: VerticalRuntimeRegistrationInput['
     operations: [
       ...ownerOperationRequirements,
       {
-        condition: 'integration.symmy.condition.personal-customer-source-intake',
-        entrypointKey: 'integration.symmy.admit-symmy-job',
-        evidence: ['integration.symmy.evidence.qualified-customer-source'],
+        ...personalCustomerSourceIntake,
         key: 'integration.symmy.requirement.customer-intake-privacy',
         provider: {
           entrypointKey: 'privacy.core.api.source-processing-eligibility',
+          moduleId: privacyModuleId,
+          schemaVersion: '2',
+        },
+      },
+      {
+        ...personalCustomerSourceIntake,
+        key: 'integration.symmy.requirement.customer-intake-subject-admission',
+        provider: {
+          entrypointKey: 'privacy.core.admit-source-processing-subject',
           moduleId: privacyModuleId,
           schemaVersion: '1',
         },

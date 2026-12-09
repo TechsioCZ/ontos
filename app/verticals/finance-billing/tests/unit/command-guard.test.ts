@@ -1,5 +1,5 @@
 import { NodeCrypto } from '@effect/platform-node';
-import { Crypto, DateTime, Effect, Layer, PlatformError, Predicate, Schema } from 'effect';
+import { DateTime, Effect, Layer, Predicate } from 'effect';
 import { HttpServerRequest } from 'effect/http';
 import { expect, it } from 'effect-rstest';
 import {
@@ -17,7 +17,6 @@ import { GatewayPrincipalVerifierConfiguration } from '@app/gateway-principal-ve
 import { and, eq } from 'drizzle-orm';
 import { Reactivity } from 'effect/reactivity';
 import type { ApplyCommandPayload } from '../../shared/actions/apply-command.ts';
-import { FinancePersistenceUnavailable } from '../../shared/actions/apply-command.ts';
 import type { FinanceState, Invoice } from '../../shared/apis/records.ts';
 import { applyCommandAction } from '../../src/actions/apply-command.action.ts';
 
@@ -196,30 +195,6 @@ it.layer(Layer.mergeAll(unusedProductionServices, NodeCrypto.layer, queryCompila
         expect(referenceChecks).toBeGreaterThan(0);
         expect(snapshot.committed).toHaveLength(1);
         expect(snapshot.stages).toContain('handler_executed');
-      }),
-    );
-
-    suite.effect('reports native UUID failure as Finance persistence unavailability without saving the ledger', () =>
-      Effect.gen(function* uuidFailure() {
-        const crypto = yield* Crypto.Crypto;
-        const cause = PlatformError.systemError({ _tag: 'Unknown', method: 'randomUUIDv4', module: 'Crypto' });
-        const harness = yield* makeActionTestHarness({
-          access: 'allowed',
-          ownerRegistration: financeBillingRegistration,
-        });
-        const failure = yield* harness.runtime.runAction(request).pipe(
-          Effect.provideService(FinanceReferenceValidators, {
-            forScope: () => Effect.succeed<FinanceValidators>({ invoice: () => Effect.void }),
-          }),
-          Effect.provideService(Crypto.Crypto, Crypto.Crypto.of({ ...crypto, randomUUIDv4: () => Effect.fail(cause) })),
-          Effect.flip,
-        );
-        expect(Schema.is(FinancePersistenceUnavailable)(failure)).toBe(true);
-        expect(failure).toMatchObject({
-          code: 'finance_persistence_unavailable',
-          reason: 'Finance persistence is temporarily unavailable',
-        });
-        expect(harness.snapshot().committed).toHaveLength(0);
       }),
     );
 

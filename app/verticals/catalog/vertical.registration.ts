@@ -18,6 +18,8 @@ export const catalogRegistration = defineVerticalRuntimeRegistration({
       'assert-size-equivalence-recovery': () => import('./src/api/assert-size-equivalence-recovery-client.ts'),
       'assign-catalog-media-recovery': () => import('./src/api/assign-catalog-media-recovery-client.ts'),
       'assign-sku-recovery': () => import('./src/api/assign-sku-recovery-client.ts'),
+      'assortment-product-classification-batch-v1': () =>
+        import('./src/api/assortment-product-classification-batch-v1-client.ts'),
       'assortment-product-classification-v1': () => import('./src/api/assortment-product-classification-v1-client.ts'),
       'assortment-selection-assessment-v1': () => import('./src/api/assortment-selection-assessment-v1-client.ts'),
       'assortment-set-composition-v1': () => import('./src/api/assortment-set-composition-v1-client.ts'),
@@ -54,6 +56,8 @@ export const catalogRegistration = defineVerticalRuntimeRegistration({
       'create-product-unit-recovery': () => import('./src/api/create-product-unit-recovery-client.ts'),
       'create-set-composition-recovery': () => import('./src/api/create-set-composition-recovery-client.ts'),
       'create-variant-recovery': () => import('./src/api/create-variant-recovery-client.ts'),
+      'customer-product-detail': () => import('@app/catalog-customer-product-contracts/customer-product-detail/client'),
+      'customer-product-page': () => import('@app/catalog-customer-product-contracts/customer-product-page/client'),
       'decide-product-type-unnecessary-recovery': () =>
         import('./src/api/decide-product-type-unnecessary-recovery-client.ts'),
       'effective-attribute-values-current': () => import('./src/api/effective-attribute-values-current-client.ts'),

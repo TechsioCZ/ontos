@@ -9,7 +9,7 @@ import type {
 } from '@app/core-runtime';
 import { defineAction, defineTenantModuleEntrypoint, OperationContextUnavailable } from '@app/core-runtime';
 import { Effect } from 'effect';
-import type { Crypto } from 'effect';
+import type { SecureRandom } from 'effect/crypto';
 
 import {
   RecordOwnerExecutionOutcomePayloadSchema,
@@ -65,7 +65,7 @@ export const handleRecordOwnerExecutionOutcome = Effect.fn('RecordOwnerExecution
 
 const ownerOutcomeServices: ActionServiceFactory<
   RecordOwnerExecutionOutcomeServices,
-  Crypto.Crypto | OwnerExecutionAuthority
+  SecureRandom.SecureRandom | OwnerExecutionAuthority
 > = () =>
   Effect.fail(
     new OperationContextUnavailable({
@@ -77,7 +77,7 @@ const ownerOutcomeServices: ActionServiceFactory<
 const prepareOwnerOutcomeServices = Effect.fn('RecordOwnerExecutionOutcomeAction.prepareServices')(
   function* prepareServices(payload: RecordOwnerExecutionOutcomePayload, context: ActionServicePreparationContext) {
     const prepared = yield* prepareOwnerExecutionAuthority(payload.request, context);
-    const factory: ActionServiceFactory<RecordOwnerExecutionOutcomeServices, Crypto.Crypto> = Effect.fn(
+    const factory: ActionServiceFactory<RecordOwnerExecutionOutcomeServices, SecureRandom.SecureRandom> = Effect.fn(
       'RecordOwnerExecutionOutcomeAction.commitServices',
     )(function* commitServices(transaction, scope, revision) {
       if (!ownerExecutionPreparationScopeMatches(prepared, scope, revision)) {

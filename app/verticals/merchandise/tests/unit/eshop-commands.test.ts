@@ -1,4 +1,4 @@
-import { DateTime, Effect, Schema } from 'effect';
+import { Array as EffectArray, DateTime, Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import {
   MerchandiseCommandSchema,
@@ -90,8 +90,7 @@ const guestOrder = (overrides: Partial<PlaceStorefrontOrderInput> = {}): PlaceSt
 it.effect('variants get identities, gross prices and their own availability', () =>
   Effect.gen(function* variantRecords() {
     const state = yield* seeded;
-    const [product] = state.products;
-    const record = recordOf(product, state.movements);
+    const record = recordOf(EffectArray.getUnsafe(state.products, 0), state.movements);
     expect(
       record.variantRecords?.map((variant) => [variant.id, variant.grossPriceMinor, variant.availability]),
     ).toEqual([
@@ -110,7 +109,7 @@ it.effect('PlaceStorefrontOrder saves once and replays the same order for the sa
     expect(first.storefrontOrder?.outcome).toBe('PLACED');
     expect(first.storefrontOrder?.orderNumber).toBe('OBJ-2026-0001');
     expect(first.storefrontOrder?.totalMinor).toBe(2 * 28_900 + 7900);
-    const [order] = first.state.orders;
+    const order = EffectArray.getUnsafe(first.state.orders, 0);
     expect(order?.demo).toBeUndefined();
     expect(order?.status).toBe('NEW');
     expect(first.state.movements).toHaveLength(state.movements.length + (order?.lines.length ?? 0));
@@ -128,7 +127,7 @@ it.effect('PlaceStorefrontOrder stores a guest order without a customer account 
     const { partyId: _customerParty, ...withoutParty } = guestOrder();
     const placed = yield* apply(state, withoutParty, 'inv-guest');
     expect(placed.storefrontOrder?.outcome).toBe('PLACED');
-    const [order] = placed.state.orders;
+    const order = EffectArray.getUnsafe(placed.state.orders, 0);
     expect(order?.partyId).toBe('storefront-guest');
     expect(order?.customerAccountId).toBeUndefined();
     expect(order?.contact?.email).toBe('tereza@example.cz');
@@ -273,7 +272,7 @@ it.effect('EditOrder credits only its existing debited variant when checking rep
       guestOrder({ lines: [{ expectedUnitPriceMinor: 28_900, productId: 'p1', quantity: 8, variantId: 'u1-v1' }] }),
       'inv-place',
     );
-    const [order] = placed.state.orders;
+    const order = EffectArray.getUnsafe(placed.state.orders, 0);
     const [product] = state.products;
     if (order === undefined || product === undefined) {
       return yield* Effect.die(new Error('The native fixture must place its product order'));
@@ -335,7 +334,7 @@ it.effect('EditOrder uses the adopted minimum multiple while restoring the origi
       ...source,
       products: source.products.map((product) => ({
         ...product,
-        variants: product.variants?.map((variant) => ({
+        variants: (product.variants ?? []).map((variant) => ({
           ...variant,
           minimumQuantity: 2,
           orderQuantityMode: 'MINIMUM_MULTIPLE' as const,
@@ -348,14 +347,17 @@ it.effect('EditOrder uses the adopted minimum multiple while restoring the origi
       guestOrder({ lines: [{ expectedUnitPriceMinor: 28_900, productId: 'p1', quantity: 8, variantId: 'u1-v1' }] }),
       'inv-minimum-place',
     );
-    const orderId = placed.state.orders[0].id;
+    const orderId = EffectArray.getUnsafe(placed.state.orders, 0).id;
     const edited = yield* apply(
       placed.state,
       { _tag: 'EditOrder', id: orderId, lines: [{ productId: 'p1', quantity: 10, variantId: 'u1-v1' }] },
       'inv-minimum-edit',
     );
-    expect(edited.state.orders[0].lines[0].quantity).toBe(10);
-    expect(recordOf(edited.state.products[0], edited.state.movements).variantRecords?.[0]?.stockOnHand).toBe(0);
+    expect(EffectArray.getUnsafe(EffectArray.getUnsafe(edited.state.orders, 0).lines, 0).quantity).toBe(10);
+    expect(
+      recordOf(EffectArray.getUnsafe(edited.state.products, 0), edited.state.movements).variantRecords?.[0]
+        ?.stockOnHand,
+    ).toBe(0);
     for (const quantity of [7, 12]) {
       const failure = yield* apply(
         placed.state,
@@ -385,7 +387,7 @@ it.effect('EditOrder recomputes totals and records before/after history; DELIVER
   Effect.gen(function* edit() {
     const state = yield* seeded;
     const placed = yield* apply(state, guestOrder(), 'inv-1');
-    const orderId = placed.state.orders[0].id;
+    const orderId = EffectArray.getUnsafe(placed.state.orders, 0).id;
     const edited = yield* apply(
       placed.state,
       {
@@ -397,7 +399,7 @@ it.effect('EditOrder recomputes totals and records before/after history; DELIVER
       },
       'inv-2',
     );
-    const [order] = edited.state.orders;
+    const order = EffectArray.getUnsafe(edited.state.orders, 0);
     expect(order.totalMinor).toBe(3 * 27_000 + 9900);
     expect(order.history?.map((entry) => entry.kind)).toEqual(['CREATED', 'LINES', 'SHIPPING']);
     expect(order.history?.[1]?.reason).toBe('Telefonická změna');
@@ -430,7 +432,7 @@ it.effect('ChangePrice on a variant appends its own price history', () =>
       { _tag: 'ChangePrice', id: 'p1', priceMinor: 26_696, variantId: 'u1-v1' },
       'c1',
     );
-    const record = recordOf(changed.state.products[0], changed.state.movements);
+    const record = recordOf(EffectArray.getUnsafe(changed.state.products, 0), changed.state.movements);
     const variant = record.variantRecords?.[0];
     expect(variant?.grossPriceMinor).toBe(29_900);
     expect(variant?.priceHistory).toHaveLength(2);
@@ -482,7 +484,7 @@ it.effect('CreateProduct generates a public, unique slug without extra storefron
 it.effect('generated slugs stay URL-safe and bounded even for punctuation or long names', () =>
   Effect.gen(function* safeSlugs() {
     const state = yield* seeded;
-    const [source] = state.products;
+    const source = EffectArray.getUnsafe(state.products, 0);
     const command = {
       _tag: 'CreateProduct' as const,
       active: true,
@@ -567,7 +569,7 @@ it.effect('uses the stored base gross below the first discount break for product
           grossPriceMinor: 28_900,
           priceTiers: [tier],
           variants: variantProduct
-            ? product.variants?.map((variant) => ({ ...variant, grossPriceMinor: 28_900, priceTiers: [tier] }))
+            ? (product.variants ?? []).map((variant) => ({ ...variant, grossPriceMinor: 28_900, priceTiers: [tier] }))
             : [],
         })),
       };
@@ -650,7 +652,11 @@ it.effect('consumes exact remaining fractional stock and cancels without a float
       movements: current.movements.map((movement) => ({ ...movement, delta: 0.3 })),
       products: current.products.map((product) => ({
         ...product,
-        variants: product.variants?.map((variant) => ({ ...variant, minimumQuantity: 0.1, packageQuantity: 0.1 })),
+        variants: (product.variants ?? []).map((variant) => ({
+          ...variant,
+          minimumQuantity: 0.1,
+          packageQuantity: 0.1,
+        })),
       })),
     };
     const first = yield* apply(
@@ -662,7 +668,9 @@ it.effect('consumes exact remaining fractional stock and cancels without a float
       'fraction-1',
     );
     expect(first.storefrontOrder?.outcome).toBe('PLACED');
-    expect(recordOf(first.state.products[0], first.state.movements).variantRecords?.[0]?.stockOnHand).toBe(0.2);
+    expect(
+      recordOf(EffectArray.getUnsafe(first.state.products, 0), first.state.movements).variantRecords?.[0]?.stockOnHand,
+    ).toBe(0.2);
     const second = yield* apply(
       first.state,
       guestOrder({
@@ -672,7 +680,10 @@ it.effect('consumes exact remaining fractional stock and cancels without a float
       'fraction-2',
     );
     expect(second.storefrontOrder?.outcome).toBe('PLACED');
-    expect(recordOf(second.state.products[0], second.state.movements).variantRecords?.[0]?.stockOnHand).toBe(0);
+    expect(
+      recordOf(EffectArray.getUnsafe(second.state.products, 0), second.state.movements).variantRecords?.[0]
+        ?.stockOnHand,
+    ).toBe(0);
     const refused = yield* apply(
       second.state,
       guestOrder({
@@ -688,7 +699,10 @@ it.effect('consumes exact remaining fractional stock and cancels without a float
       { _tag: 'ChangeOrderStatus', id: 'fraction-2', status: 'CANCELLED' },
       'fraction-return',
     );
-    expect(recordOf(cancelled.state.products[0], cancelled.state.movements).variantRecords?.[0]?.stockOnHand).toBe(0.2);
+    expect(
+      recordOf(EffectArray.getUnsafe(cancelled.state.products, 0), cancelled.state.movements).variantRecords?.[0]
+        ?.stockOnHand,
+    ).toBe(0.2);
   }),
 );
 
@@ -707,7 +721,7 @@ it.effect('refuses below-tier checkout when the tiered catalog has no authoritat
       ...current,
       products: current.products.map((product) => ({
         ...product,
-        variants: product.variants?.map(({ grossPriceMinor: _missing, ...variant }) => ({
+        variants: (product.variants ?? []).map(({ grossPriceMinor: _missing, ...variant }) => ({
           ...variant,
           priceTiers: [{ minimumQuantity: 10, priceExcludingVatMinor: 20_000, priceMinor: 22_400 }],
         })),
@@ -734,7 +748,7 @@ it.effect('owner checkout uses variant-only minimum and package constraints, ind
       ...parentConstrained,
       products: parentConstrained.products.map((product) => ({
         ...product,
-        variants: product.variants?.map((variant) => ({ ...variant, minimumQuantity: 3, packageQuantity: 3 })),
+        variants: (product.variants ?? []).map((variant) => ({ ...variant, minimumQuantity: 3, packageQuantity: 3 })),
       })),
     };
     const refused = yield* apply(variantConstrained, guestOrder(), 'variant-explicit-rules');

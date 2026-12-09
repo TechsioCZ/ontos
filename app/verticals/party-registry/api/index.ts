@@ -1,4 +1,5 @@
 import { RequestSchemaProblemLive } from '@app/shared-contracts/server/http-error-seam';
+import { redactingRuntimeLoggers } from '@app/core-runtime/observability/runtime-loggers';
 import {
   PARTY_REGISTRY_DATABASE_IDENTITY_ENROLLMENT,
   PARTY_REGISTRY_REQUEST_IDENTITY,
@@ -16,7 +17,7 @@ import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
 import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
 import { HttpApiBuilder, HttpRouter, Layer } from '@modern-js/bff-effect/effect-edge';
 import type { EffectBffDefinition, EffectBffRuntime, EffectRuntimeLayer } from '@modern-js/bff-effect/effect-edge';
-import { Layer as GovernedReadLayer, Logger, References, Schema, Tracer } from 'effect';
+import { Layer as GovernedReadLayer, References, Schema, Tracer, Logger } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 
 import { partyRegistryApi } from '../shared/api.ts';
@@ -32,6 +33,8 @@ import {
 } from './auth/gateway-assertion-redemption.ts';
 // <generated-governed-http-handler-imports>
 import { aresLookupReadApiLive } from './ares-lookup-read-server.ts';
+import { contactPointCounterpartyLinkReadApiLive } from './contact-point-counterparty-link-read-server.ts';
+import { contactPointOriginalEmailReadApiLive } from './contact-point-original-email-read-server.ts';
 import { counterpartiesReadApiLive } from './counterparties-search-server.ts';
 import { counterpartyIdentitiesReadApiLive } from './counterparty-identities-read-server.ts';
 import { counterpartyMigrationCorrelationReadApiLive } from './counterparty-migration-correlation-read-server.ts';
@@ -127,7 +130,7 @@ const gatewayAssertionRedemptionLive = GatewayAssertionRedemptionLive.pipe(
   Layer.provide(partyRegistryDatabaseConfigLive),
 );
 const runtimeObservabilityLive = Layer.mergeAll(
-  Logger.layer([Logger.defaultLogger, Logger.tracerLogger]),
+  Logger.layer(redactingRuntimeLoggers),
   Layer.effect(Tracer.Tracer, Tracer.Tracer),
   Layer.succeed(References.MinimumLogLevel, 'Info'),
 );
@@ -211,6 +214,8 @@ export const makePartyRegistryApiRuntime: (...args: PartyRegistryApiRuntimeArgum
     ),
     // <generated-governed-http-handler-layers>
     aresLookupReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive), Layer.provide(aresSubjectService)),
+    contactPointCounterpartyLinkReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    contactPointOriginalEmailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     counterpartiesReadApiLive.pipe(
       GovernedReadLayer.provide(governedReadRuntimeLive),
       Layer.provide(searchProjectionGateway),

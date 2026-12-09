@@ -14,6 +14,7 @@ import {
   projectCurrentPricingDecisionResponse,
 } from '@app/pricing-contracts/current-pricing-decision';
 import type { CurrentPricingDecisionRequest } from '@app/pricing-contracts/current-pricing-decision';
+import { PricingCommercialTotalSafeProjectionSchema } from '@app/pricing-contracts/domain/commercial-total';
 import { DateTime, Effect, Exit, Layer, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
@@ -238,6 +239,41 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer))('Current Pricing 
 
       expect(observed).toEqual(input);
       expect(result).toEqual(projectCurrentPricingDecisionResponse(expected));
+    }),
+  );
+
+  suite.effect('states the instant Pricing validated a resolved decision, and none for an unresolved one', () =>
+    Effect.gen(function* statesWhenItDecided() {
+      const input = yield* request;
+      const projection = yield* Schema.decodeEffect(PricingCommercialTotalSafeProjectionSchema)({
+        candidateRef: 'private-candidate:41',
+        currencyCode: 'CZK',
+        lines: [
+          {
+            occurrenceId: input.decision.lines.map(({ occurrenceId }) => occurrenceId).join(','),
+            publishedLineValue: { amount: '19.99', currencyCode: 'CZK' },
+          },
+        ],
+        monetaryBoundary: 'PRE_TAX',
+        pricingNetCommercialTotal: { amount: '19.99', currencyCode: 'CZK' },
+      });
+      const validatedAt = '2026-12-01T08:00:01.250Z';
+      // SAFETY: the read consumes only the projection and the final validation instant of a resolved evaluation.
+      const resolved = { kind: 'PRICE_RESOLVED', materialEvidence: { validatedAt }, projection } as never;
+      const answered = yield* resolveCurrentPricingDecision(
+        input,
+        trustedScopeFor(input),
+        verifyExactSubjectAuthority,
+        () => Effect.succeed(resolved),
+      );
+      expect(answered).toMatchObject({ evaluatedAt: validatedAt, outcome: 'PRICE_RESOLVED' });
+      const unresolved = yield* resolveCurrentPricingDecision(
+        input,
+        trustedScopeFor(input),
+        verifyExactSubjectAuthority,
+        () => Effect.succeed(nonResolvedEvaluationFor(input)),
+      );
+      expect(unresolved).not.toHaveProperty('evaluatedAt');
     }),
   );
 

@@ -38,7 +38,7 @@ const literal = ([name, type, , value]: TokenEntry) =>
     if (
       type === "COLOR" &&
       Schema.is(Schema.String)(value) &&
-      /^(?:#[a-f0-9]{6}|rgba[(][0-9., ]+[)])$/iu.test(value)
+      /^(?:#[a-f0-9]{6}|rgba\([0-9., ]+\))$/iu.test(value)
     ) {
       return value;
     }

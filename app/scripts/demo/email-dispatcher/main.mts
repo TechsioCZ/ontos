@@ -1,7 +1,7 @@
 // Local after-commit host. Receipts/provider reads use the Shell API in every runtime;
 // this loop keeps Mailpit SMTP and a loopback-only health endpoint for the local demo launcher.
 import { createServer } from 'node:http';
-import { NodeHttpServer, NodeServices } from '@effect/platform-node';
+import { NodeCrypto, NodeHttpServer, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { Config, Console, Effect, Exit, Layer, Option, Ref, Schema, Scope } from 'effect';
 import { HttpServerRequest, HttpServerResponse } from 'effect/http';
@@ -78,7 +78,7 @@ const program = Effect.gen(function* runLocalDispatcher() {
     );
     yield* Effect.sleep(intervalMs);
   }
-}).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
+}).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
 
 if (import.meta.main) {
   const exit = await Effect.runPromiseExit(

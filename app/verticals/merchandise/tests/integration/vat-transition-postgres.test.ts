@@ -128,8 +128,6 @@ const encodeResponse = Schema.encodeSync(RecordsResponseSchema);
 /** The encoded response without the per-run identities (the actor and the catalog revision). */
 const comparable = (response: typeof RecordsResponseSchema.Type) => {
   const { actorPrincipalRef: _actor, revision: _revision, ...rest } = encodeResponse(response);
-  void _actor;
-  void _revision;
   return rest;
 };
 
@@ -346,7 +344,7 @@ it.layer(nativeServices, { excludeTestServices: true })('VAT classification depl
         });
         const placed = yield* placeSameOrder(fixture.order, 'vat-transition-order-1');
         expect(placed?.orderNumber).toEqual(
-          Schema.decodeUnknownSync(JsonRecordSchema)(fixture.order.storefrontOrder).orderNumber,
+          Schema.decodeUnknownSync(JsonRecordSchema)(fixture.order.storefrontOrder)['orderNumber'],
         );
         // A jacket variant sells at 10 623,80 as before; the product with informational variants at its own price.
         const jacket = yield* placeSameOrder(fixture.jacketOrder, 'vat-transition-order-jacket');

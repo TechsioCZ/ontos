@@ -34,22 +34,22 @@ export const addDays = (iso: string, days: number) =>
   DateTime.makeUnsafe(`${iso}T12:00:00Z`).pipe(DateTime.add({ days }), DateTime.formatIsoDateUtc);
 
 export const severityVariant = (severity: SecuritySeverity) =>
-  (({ critical: 'danger', high: 'danger', low: 'neutral', medium: 'warning' }) as const)[severity];
+  ({ critical: 'danger', high: 'danger', low: 'neutral', medium: 'warning' } as const)[severity];
 
 export const deviceStateVariant = (state: SecurityDevice['state']) =>
-  (({ decommissioned: 'neutral', fault: 'danger', in_operation: 'success', in_service: 'warning' }) as const)[state];
+  ({ decommissioned: 'neutral', fault: 'danger', in_operation: 'success', in_service: 'warning' } as const)[state];
 
 export const incidentStateVariant = (state: SecurityIncident['state']) =>
-  (({ in_progress: 'info', reported: 'warning', resolved: 'success' }) as const)[state];
+  ({ in_progress: 'info', reported: 'warning', resolved: 'success' } as const)[state];
 
 export const deviceTypeIcon = (type: SecurityDevice['deviceType']) =>
   (
-    ({
+    {
       access: 'icon-[mdi--card-account-details-outline]',
       alarm: 'icon-[mdi--alarm-light-outline]',
       camera: 'icon-[mdi--cctv]',
       other: 'icon-[mdi--shield-check-outline]',
-    }) as const
+    } as const
   )[type];
 
 const isUuid = (value: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(value);
@@ -130,7 +130,7 @@ export const createServiceTask = (draft: LinkedTaskDraft, { device, tenantId }: 
   });
   const refs = contextRefsOf(device.location, tenantId);
 
-  const program = attempt(refs).pipe(
+  return attempt(refs).pipe(
     Effect.retry({ times: 1, while: (error) => Predicate.isTagged(error, 'ApplyCommandActionConflictProblem') }),
     Effect.map((result): TaskCreation => {
       if (Predicate.isTagged(result, 'ActionProposalAccepted')) {
@@ -153,7 +153,6 @@ export const createServiceTask = (draft: LinkedTaskDraft, { device, tenantId }: 
       onSuccess: Effect.succeed,
     }),
   );
-  return program;
 };
 
 export type LiveTaskState =

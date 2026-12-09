@@ -11,7 +11,7 @@ const reloadGuardKey = 'ontos:stale-build-reload-at';
 const reloadGuardMs = 30_000;
 
 const chunkFailurePattern =
-  /ChunkLoadError|Loading (?:CSS )?chunk [^ ]+ failed|Failed to fetch dynamically imported module|error loading dynamically imported module|Importing a module script failed|Unable to preload CSS|Federation Runtime|RUNTIME-00[0-9]/iu;
+  /ChunkLoadError|Loading (?:CSS )?chunk [^ ]+ failed|Failed to fetch dynamically imported module|error loading dynamically imported module|Importing a module script failed|Unable to preload CSS|Federation Runtime|RUNTIME-00\d/iu;
 
 const ChunkFailureSchema = Schema.Union([
   Schema.String,

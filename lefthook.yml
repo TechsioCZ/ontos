@@ -4,16 +4,24 @@ pre-commit:
   jobs:
     # oxfmt skips unsupported file types and its own ignorePatterns, matching `pnpm format`.
     - name: format
-      root: "app/"
+      root: 'app/'
       run: pnpm exec oxfmt --threads=9 --no-error-on-unmatched-pattern {staged_files}
       stage_fixed: true
     # Globs match repository-root paths; they select exactly the files `pnpm lint` covers.
     - name: lint
-      root: "app/"
+      root: 'app/'
       glob:
-        - "app/{apps,verticals,packages,scripts,akros-storefront,n1-storefront}/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}"
-        - "app/tools/oxlint/effect-native/tests/*.test.mts"
-      exclude:
-        - "app/tools/oxlint/effect-native/tests/fixtures/*"
-      run: pnpm exec effect-tsgo oxlint --config oxlint.config.ts --disable-nested-config --threads=9 --fix --no-error-on-unmatched-pattern {staged_files}
+        - 'app/{apps,verticals,packages,scripts,akros-storefront,n1-storefront}/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}'
+        - 'app/tools/oxlint/effect-native/tests/*.test.mts'
+      exclude: &lint_exclusions
+        - 'app/tools/oxlint/effect-native/tests/fixtures/*'
+      run: pnpm exec effect-tsgo --tsrs-lint=7.1.0-beta.tsrs3 oxlint --config oxlint.config.ts --disable-nested-config --threads=9 --fix --no-error-on-unmatched-pattern {staged_files}
       stage_fixed: true
+    # Semantic lint covers the same sources as `pnpm lint:semantic`, which excludes the storefronts.
+    - name: semantic-lint
+      root: 'app/'
+      glob:
+        - 'app/{apps,verticals,packages,scripts}/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}'
+        - 'app/tools/oxlint/effect-native/tests/*.test.mts'
+      exclude: *lint_exclusions
+      run: pnpm exec ultramodern-create ultramodern semantic-lint {staged_files}

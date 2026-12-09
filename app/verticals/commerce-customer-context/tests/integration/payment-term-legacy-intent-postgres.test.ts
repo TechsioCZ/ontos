@@ -162,8 +162,8 @@ const migrateOwner = Effect.fn('FiniteEntitlement.migrateOwner')(function* migra
         .replaceAll(/postgres(?:ql)?:\/\/[^\s"'<>]+/giu, '[REDACTED_DATABASE_URL]')
         .slice(0, 8192);
     const text = redactOutput(stderr);
-    const sqlState = /(?:code|sqlState|sqlstate):\s*['"](?<sqlState>[A-Z0-9]{5})['"]/u.exec(text)?.groups?.sqlState;
-    const position = /position:\s*['"]?(?<position>\d+)/u.exec(text)?.groups?.position;
+    const sqlState = /(?:code|sqlState|sqlstate):\s*['"](?<sqlState>[A-Z0-9]{5})['"]/u.exec(text)?.groups?.['sqlState'];
+    const position = /position:\s*['"]?(?<position>\d+)/u.exec(text)?.groups?.['position'];
     yield* Effect.logError({
       command,
       failureClass: 'MIGRATION_CHILD_FAILURE',

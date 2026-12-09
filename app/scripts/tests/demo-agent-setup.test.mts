@@ -189,7 +189,7 @@ const fixture = (
                 }),
               );
               const columns = [...selected.matchAll(/"(?<column>[a-z_]+)"/gu)].map(
-                (match) => match.groups?.column ?? '',
+                (match) => match.groups?.['column'] ?? '',
               );
               return Effect.succeed([Object.fromEntries(columns.map((column) => [column, values.get(column)]))]);
             }

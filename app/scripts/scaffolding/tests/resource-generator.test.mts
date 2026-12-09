@@ -20,7 +20,7 @@ afterEach(() => {
 });
 
 const appRoot = path.resolve(import.meta.dirname, '..', '..', '..');
-const tscPath = path.join(appRoot, 'node_modules', '.bin', 'tsc');
+const effectCompilerPath = path.join(appRoot, 'node_modules', '.bin', 'effect-tsgo');
 const verticalName = 'property-registry';
 const moduleId = 'property.registry';
 const resourceName = 'rental-unit';
@@ -377,7 +377,7 @@ it.live(
             include: ['verticals/property-registry/shared/resources/**/*.ts', verticalManifestPath],
           }),
         );
-        const compilation = spawnSync(tscPath, ['-p', fixtureTsconfig], {
+        const compilation = spawnSync(effectCompilerPath, ['tsrs@7.1.0-beta.tsrs3', '-p', fixtureTsconfig], {
           cwd: root,
           encoding: 'utf-8',
         });

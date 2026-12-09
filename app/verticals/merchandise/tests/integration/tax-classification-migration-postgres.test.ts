@@ -9,7 +9,8 @@ import { PrincipalRefSchema } from '@app/core-runtime/permissions/principal-ref'
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
 import { migrate } from 'drizzle-orm/effect-postgres/migrator';
-import { Array as Arr, Clock, Crypto, DateTime, Effect, FileSystem, Layer, Order, Predicate, Schema } from 'effect';
+import { Array as Arr, Clock, DateTime, Effect, FileSystem, Layer, Order, Predicate, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -107,9 +108,9 @@ it.layer(nativeServices, { excludeTestServices: true })('tax classification migr
         }
         yield* migrate(db, migrationOptions(before));
 
-        const crypto = yield* Crypto.Crypto;
-        const tenantId = yield* crypto.randomUUIDv4();
-        const legalEntityId = yield* crypto.randomUUIDv4();
+        const crypto = yield* SecureRandom.SecureRandom;
+        const tenantId = yield* crypto.uuidV4();
+        const legalEntityId = yield* crypto.uuidV4();
         yield* client.unsafe(
           'insert into demo_merchandise.catalog_heads (tenant_id, legal_entity_id) values ($1, $2)',
           [tenantId, legalEntityId],
@@ -396,9 +397,9 @@ it.layer(nativeServices, { excludeTestServices: true })('tax classification migr
           yield* fs.copyFile(`${migrations}/${name}/snapshot.json`, `${before}/${name}/snapshot.json`);
         }
         yield* migrate(db, migrationOptions(before));
-        const crypto = yield* Crypto.Crypto;
-        const tenantId = yield* crypto.randomUUIDv4();
-        const legalEntityId = yield* crypto.randomUUIDv4();
+        const crypto = yield* SecureRandom.SecureRandom;
+        const tenantId = yield* crypto.uuidV4();
+        const legalEntityId = yield* crypto.uuidV4();
         yield* client.unsafe(
           'insert into demo_merchandise.catalog_heads (tenant_id, legal_entity_id) values ($1, $2)',
           [tenantId, legalEntityId],
@@ -584,10 +585,10 @@ it.layer(nativeServices, { excludeTestServices: true })('tax classification migr
              on conflict (authority_key) do update set revision = excluded.revision`,
             [revision],
           );
-        const crypto = yield* Crypto.Crypto;
-        const company = { legalEntityId: yield* crypto.randomUUIDv4(), tenantId: yield* crypto.randomUUIDv4() };
+        const crypto = yield* SecureRandom.SecureRandom;
+        const company = { legalEntityId: yield* crypto.uuidV4(), tenantId: yield* crypto.uuidV4() };
         const actor = Schema.decodeUnknownSync(PrincipalRefSchema)({
-          principalId: yield* crypto.randomUUIDv4(),
+          principalId: yield* crypto.uuidV4(),
           tenantId: company.tenantId,
         });
         const product = {

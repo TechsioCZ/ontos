@@ -40,8 +40,9 @@ describe('The public history Reads declare exact-scope Current Permissions and n
         risk: 'sensitive',
         selectors: [],
       });
-      // the list governs the mask only; the detail also governs the template use audit, each group by its own permission
-      expect(descriptor.accessFieldGroups).toHaveLength(read === messageHistoryDetailRead ? 2 : 1);
+      // the list governs the mask only; the detail also governs the template use audit and the provider correlation, each group
+      // by its own permission
+      expect(descriptor.accessFieldGroups).toHaveLength(read === messageHistoryDetailRead ? 3 : 1);
       expect(descriptor.accessFieldGroups?.[0]).toMatchObject({
         fieldClass: 'personal_data',
         key: fieldKey,
@@ -68,6 +69,19 @@ describe('The public history Reads declare exact-scope Current Permissions and n
     expect(messageHistoryListRead.descriptor.accessFieldGroups?.map(({ fields }) => fields.join(','))).toEqual([
       'items.recipient.endpointMask',
     ]);
+  });
+
+  it('govern the original provider, account and reference of an attempt by a field group on the detail only (#1672)', () => {
+    const group = messageHistoryDetailRead.descriptor.accessFieldGroups?.[2];
+    expect(group).toMatchObject({
+      fieldClass: 'provider_correlation',
+      fields: ['message.providerCorrelation'],
+      key: 'communications.core.message-history-provider-correlation.read',
+      kind: 'field_read',
+      modes: ['run'],
+      risk: 'sensitive',
+      selectors: [],
+    });
   });
 
   it('declare no export and no DSR delivery: history is a safe metadata Read, not a Data Subject Request (ACC-10)', () => {
@@ -110,16 +124,19 @@ const ACCESS_LANE = [
   '../../src/services/message-history-read.service.ts',
 ];
 /** A write, a removal or a hidden cleanup. Comments are stripped first: the rule is about statements, not about words. */
-const DESTRUCTIVE =
-  /\.(?:delete|update|insert|execute)\s*\(|\bdelete\s+from\b|\btruncate\b|\bdrop\s+(?:table|column|schema)\b|\banonymi[sz]e\w*\s*\(|\bpurge\w*\s*\(|\b(?:unlink|rm|rmSync|writeFile)\s*\(/iu;
+const destructive = (source: string) =>
+  [
+    /\.(?:delete|update|insert|execute)\s*\(|\bdelete\s+from\b|\btruncate\b|\bdrop\s+(?:table|column|schema)\b/iu,
+    /\banonymi[sz]e\w*\s*\(|\bpurge\w*\s*\(|\b(?:unlink|rm|rmSync|writeFile)\s*\(/iu,
+  ].some((pattern) => pattern.test(source));
 const withoutComments = (source: string) =>
-  source.replaceAll(/\/\*[\s\S]*?\*\//gu, '').replaceAll(/(?:^|[^:])\/\/.*$/gmu, '');
+  source.replaceAll(/\/\*[\s\S]*?\*\//gu, '').replaceAll(/(?<!:)\/\/[^\n\r]*/gu, '');
 
 describe('No destructive statement exists in the access lane (#1409, ACC-12, AC-08)', () => {
   it('contains no DELETE, UPDATE, INSERT, TRUNCATE, ANONYMIZE, PURGE or file removal: reading, refusing and the document policy only decide', () => {
     for (const path of ACCESS_LANE) {
       const source = withoutComments(read(path));
-      expect({ hit: DESTRUCTIVE.exec(source)?.[0] ?? null, path }).toEqual({ hit: null, path });
+      expect(destructive(source), path).toBe(false);
     }
   });
 
@@ -131,10 +148,10 @@ describe('No destructive statement exists in the access lane (#1409, ACC-12, AC-
       'anonymizeRecipient(id)',
       'purgeExpired(window)',
     ]) {
-      expect(DESTRUCTIVE.test(sample)).toBe(true);
+      expect(destructive(sample)).toBe(true);
     }
-    expect(
-      DESTRUCTIVE.test(withoutComments('// delete from nothing\n/* tx.delete(x) */\nconst fine = tx.select()')),
-    ).toBe(false);
+    expect(destructive(withoutComments('// delete from nothing\n/* tx.delete(x) */\nconst fine = tx.select()'))).toBe(
+      false,
+    );
   });
 });

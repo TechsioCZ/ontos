@@ -60,7 +60,7 @@ const failedWithHandlerExecution = <Value, Failure>(exit: Exit.Exit<Value, Failu
   return reason !== undefined && Predicate.isTagged(reason.error, 'ActionHandlerExecutionError');
 };
 
-const phaseReadInput = Schema.Struct({});
+const phaseReadInput = Schema.Record(Schema.String, Schema.Never);
 type PhaseReadInput = Schema.Schema.Type<typeof phaseReadInput>;
 
 interface PhaseReadServices {

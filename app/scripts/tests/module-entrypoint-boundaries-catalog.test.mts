@@ -173,11 +173,8 @@ it.live('recognizes the actual Core ReadServiceFactory operational-scope paramet
 it.live('rejects unbound Core Read layers in generated owner HTTP roots', () =>
   Effect.gen(function* unboundOwnerReadRuntime() {
     const root = path.resolve(import.meta.dirname, '../..');
-    const [shared, handler] = yield* Effect.all(
-      [PRICING_SHARED_API_PATH, PRICING_HANDLER_PATH].map((file) =>
-        Effect.promise(() => readFile(path.join(root, file), 'utf-8')),
-      ),
-    );
+    const read = (file: string) => Effect.promise(() => readFile(path.join(root, file), 'utf-8'));
+    const [shared, handler] = yield* Effect.all([read(PRICING_SHARED_API_PATH), read(PRICING_HANDLER_PATH)]);
     expect(hasValidGovernedHttpCompositionRoot(shared, handler)).toBe(true);
     const ownerRuntime = `const readRuntimeLive = makeReadRuntimeLive(ultramodernDeliveryUnit, pricingRegistration).pipe(
   Layer.provide(readRuntimeDependenciesLive),
@@ -218,11 +215,8 @@ it.live('rejects unbound Core Read layers in generated owner HTTP roots', () =>
 it.live('pins the database identity enrolment provided to an owner Read runtime to its exact Core form', () =>
   Effect.gen(function* pinnedDatabaseIdentityEnrollment() {
     const root = path.resolve(import.meta.dirname, '../..');
-    const [shared, handler] = yield* Effect.all(
-      [PRICING_SHARED_API_PATH, PRICING_HANDLER_PATH].map((file) =>
-        Effect.promise(() => readFile(path.join(root, file), 'utf-8')),
-      ),
-    );
+    const read = (file: string) => Effect.promise(() => readFile(path.join(root, file), 'utf-8'));
+    const [shared, handler] = yield* Effect.all([read(PRICING_SHARED_API_PATH), read(PRICING_HANDLER_PATH)]);
     const accepts = (source: string) =>
       hasValidGovernedHttpCompositionRoot(shared, source) && hasValidGovernedHttpCompositionRootStaged(shared, source);
     const enrollment =

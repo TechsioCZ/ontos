@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { Context, Effect, Match } from 'effect';
 
 import { loadDatabaseConnectionPair } from '../../../../packages/core-runtime/src/db/config.ts';
@@ -80,9 +80,26 @@ export const seedCommercePortalCoreRealm = Effect.fnUntraced(function* seedComme
   const admin = yield* CoreRealmDatabase.pipe(
     Effect.provide(layerTestDatabaseFromClient(CoreRealmDatabase, adminClient, coreRelations)),
   );
+  // A message with a declared completion consumer is immutable evidence to Core, and its debt is tracked beside it: only
+  // this fixture's own TEST rows are removed, with the triggers off for this one transaction.
+  const removeOutbox = admin.transaction((transaction) =>
+    Effect.gen(function* removeCompletionBoundMessages() {
+      yield* transaction.execute(
+        sql`delete from core.application_composition_durable_work
+            where work_id in (
+              select 'outbox:' || outbox_message_id::text || ':' || completion_consumer_module_key
+              from core.outbox_messages
+              where tenant_id = ${realm.tenantId}::uuid and completion_consumer_module_key is not null
+            )`,
+        'objects',
+      );
+      yield* transaction.execute(sql`set local session_replication_role = 'replica'`, 'objects');
+      yield* transaction.delete(outboxMessages).where(eq(outboxMessages.tenantId, realm.tenantId));
+    }),
+  );
   const cleanup = Effect.gen(function* removeCoreRows() {
+    yield* removeOutbox;
     for (const table of [
-      outboxMessages,
       domainEvents,
       auditEvents,
       dataAccessEvents,

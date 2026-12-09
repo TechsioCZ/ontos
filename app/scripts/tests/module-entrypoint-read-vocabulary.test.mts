@@ -31,6 +31,8 @@ interface ReadSourceOptions {
   readonly permissionTarget?: string;
   /** Everything after the service-factory argument, including its leading comma. */
   readonly resolverArguments: string;
+  /** The source text of the `schemaVersion` value; `'1'` by default. */
+  readonly schemaVersion?: string;
 }
 
 const readSource = (
@@ -56,7 +58,7 @@ ${options.declaration === undefined ? '' : `    accessDeclaration: ${options.dec
 ${options.permissionTarget === undefined ? '' : `    permissionTarget: '${options.permissionTarget}',\n`}    policies: [],
     readKey: '${KEY}',
     resultSchema: StockListResponseSchema,
-    schemaVersion: '1',
+    schemaVersion: ${options.schemaVersion ?? "'1'"},
   },
   () => Effect.succeed({ evidence: { resultCount: 0 }, result: [] }),
   () => Layer.empty${options.resolverArguments}
@@ -84,6 +86,27 @@ it('accepts the empty resolver slots a v2 protected read leaves behind', () => {
     resolverArguments: ",\n  () => ({ kind: 'module', moduleId: 'inventory.stock' })",
   });
   expect(acceptsProtectedRead(transitional)).toBe(true);
+});
+
+/** Whether a protected read with this `schemaVersion` source text is accepted. */
+const versioned = (schemaVersion: string) =>
+  acceptsProtectedRead(
+    readSource({
+      authorization: PROTECTED_AUTHORIZATION,
+      declaration: DECLARATION,
+      resolverArguments: '',
+      schemaVersion,
+    }),
+  );
+
+it('accepts a later schema version a generated read declares on purpose, never a malformed one', () => {
+  // a response a strict decoder of version 1 refuses is version 2 at both ends (#1660, #1672)
+  expect(versioned("'2'")).toBe(true);
+  expect(versioned("'12'")).toBe(true);
+  // only a positive integer as one plain string literal: never zero, a leading zero, a word, a dot or an expression
+  for (const invalid of ["'0'", "'02'", "'v2'", "'2.0'", "''", '2', 'VERSION', "'2' + suffix", '`2`']) {
+    expect(versioned(invalid)).toBe(false);
+  }
 });
 
 it('refuses a read on any other classification that names no permission target', () => {

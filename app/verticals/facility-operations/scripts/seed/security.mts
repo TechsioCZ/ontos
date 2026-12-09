@@ -68,12 +68,12 @@ interface SeedDevice {
     event: 'inspection' | 'incident_reported' | 'incident_state' | 'state_changed';
     summary: string;
   }[];
-  readonly lastInspectionDate?: EncodedDevice['lastInspectionDate'];
+  readonly lastInspectionDate?: NonNullable<EncodedDevice['lastInspectionDate']>;
   readonly location: typeof riverside | typeof parkova | typeof r201 | typeof s01;
   readonly locationDetail: string;
   readonly n: number;
   readonly name: string;
-  readonly nextInspectionDate?: EncodedDevice['nextInspectionDate'];
+  readonly nextInspectionDate?: NonNullable<EncodedDevice['nextInspectionDate']>;
   readonly note?: string;
   readonly serialNumber: string;
   readonly state: 'in_operation' | 'fault' | 'in_service' | 'decommissioned';

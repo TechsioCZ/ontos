@@ -12,7 +12,7 @@ import type {
   DsrDeliveryEvidence,
   TemporaryDsrExport,
 } from '../../shared/domain/dsr-delivery-access.ts';
-import type { ExternalObligation } from '../../shared/domain/external-obligations.ts';
+import type { ExternalObligation, ExternalObligationInvariantError } from '../../shared/domain/external-obligations.ts';
 import type { OwnerContribution } from '../../shared/domain/owner-contribution.ts';
 import type {
   PrivacyApplicabilityDecision,
@@ -55,6 +55,7 @@ import type {
   PrivacyProcessingIntervention,
   ResolvePrivacyEligibilityInputsInput,
   ProcessingInterventionAuthorityResult,
+  StandingInterventionUse,
 } from '../../shared/domain/privacy-processing-eligibility.ts';
 import type { PrivacyResponsibilityAssignmentSchema } from '../../shared/domain/privacy-responsibility-assignment.ts';
 import type {
@@ -318,7 +319,7 @@ export interface PrivacyOperationRepositoryService {
     legalEntityId: string,
     actionInvocationId: string,
     obligation: ExternalObligation,
-  ) => Effect.Effect<ExternalObligation, PrivacyOperationPersistenceError>;
+  ) => Effect.Effect<ExternalObligation, ExternalObligationInvariantError | PrivacyOperationPersistenceError>;
   readonly recordLegalHold: (
     tenantId: string,
     legalEntityId: string,
@@ -370,6 +371,7 @@ export interface PrivacyOperationRepositoryService {
     intendedScope: ResolvePrivacyEligibilityInputsInput['intendedScope'],
     asOf: string,
     authority: PrivacyApplicabilityEligibilityAuthorityResult,
+    standing?: StandingInterventionUse,
   ) => Effect.Effect<ResolvedPrivacyEligibilityInputs, PrivacyOperationPersistenceError>;
   /** Resolves a legal hold from a trusted governance authority; caller fields are never persisted as governance. */
   readonly resolveLegalHoldGovernance: (

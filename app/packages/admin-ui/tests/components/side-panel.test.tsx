@@ -186,8 +186,7 @@ const PeekExample = ({ onRowClick }: { readonly onRowClick: () => void }) => {
 const openPeek = Effect.fn('openPeek')(function* openPeek(onRowClick: () => void) {
   render(<PeekExample onRowClick={onRowClick} />);
   fireEvent.click(screen.getByRole('button', { name: 'Open row' }));
-  const dialog = yield* Effect.promise(() => screen.findByRole('dialog', { name: copy.title }));
-  return dialog;
+  return yield* Effect.promise(() => screen.findByRole('dialog', { name: copy.title }));
 });
 
 it.effect('keeps the default panel modal', () =>

@@ -1,6 +1,7 @@
 import { and, asc, desc, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
-import { Crypto, Effect, Layer, Option, Schema } from 'effect';
+import { Effect, Layer, Option, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 
 import { CoreDatabase } from '../db/client.ts';
 import { oauthConnectionGrants as grants, principalAuthBindings as bindings, principals } from '../db/schema.ts';
@@ -144,7 +145,7 @@ export const transitionOAuthGrant = Effect.fn('OAuthGrantRegistry.transitionGran
 
 const makeRegistry = (
   executor: CoreDatabaseExecutor,
-  crypto: Crypto.Crypto,
+  crypto: SecureRandom.SecureRandom['Service'],
 ): (typeof OAuthGrantRegistry)['Service'] => {
   /** Drops expired drafts, then inserts the new draft. */
   const insertDraftGrant = Effect.fn('OAuthGrantRegistry.insertDraftGrant')(function* insertDraftGrant(
@@ -291,7 +292,7 @@ const makeRegistry = (
           ) {
             return Option.none<OAuthGrantActivation>();
           }
-          const authBindingId = yield* crypto.randomUUIDv4();
+          const authBindingId = yield* crypto.uuidV4();
           const active = yield* firstGrant(
             yield* transaction
               .update(grants)
@@ -622,7 +623,7 @@ export const OAuthGrantRegistryLive = Layer.effect(
   OAuthGrantRegistry,
   Effect.gen(function* oauthGrantRegistryService() {
     const { executor } = yield* CoreDatabase;
-    const crypto = yield* Crypto.Crypto;
+    const crypto = yield* SecureRandom.SecureRandom;
     return makeRegistry(executor, crypto);
   }),
 );

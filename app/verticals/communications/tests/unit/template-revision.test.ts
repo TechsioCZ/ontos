@@ -607,6 +607,35 @@ describe('Template revisions: identity, activation, single administrator (#1398)
     },
   );
 
+  it.effect('[#1631] a pin is held to the digest of the exact text and declarations, with or without its own', () => {
+    const { port, state } = makeInMemoryTemplatePort();
+    const t = domainFor(port);
+    return withCrypto(
+      Effect.gen(function* digest() {
+        const { revision } = yield* t.prepare(fictionalDraft());
+        yield* t.approve(revision.revisionId);
+        const pin = yield* t.resolve(identity());
+        const { contentDigest: _digest, ...older } = pin;
+        const blocked = { code: 'pinned_template_content_mismatch', revisionId: revision.revisionId };
+        expect((yield* t.verify(older)).contentDigest).toBeUndefined();
+        // the pin names other content than its revision holds
+        expect(yield* failureOf(t.verify({ ...pin, contentDigest: 'f'.repeat(64) }))).toMatchObject(blocked);
+
+        const stored = yield* Effect.fromOption(Option.fromNullishOr(state.revisions[0]));
+        for (const changed of [
+          { ...stored, subject: `${stored.subject}.` },
+          { ...stored, body: `${stored.body}.` },
+          { ...stored, requiredPlaceholders: [] },
+          { ...stored, optionalPlaceholders: [] },
+        ]) {
+          state.revisions[0] = changed;
+          expect(yield* failureOf(t.verify(pin))).toMatchObject(blocked);
+          expect(yield* failureOf(t.verify(older))).toMatchObject(blocked);
+        }
+      }),
+    );
+  });
+
   it.effect('[T-09] a pinned revision that no longer exists is an explicit failure, never an upgrade', () => {
     const { port, state } = makeInMemoryTemplatePort();
     const t = domainFor(port);

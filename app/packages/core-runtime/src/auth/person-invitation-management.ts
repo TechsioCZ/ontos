@@ -1,6 +1,6 @@
 import { and, eq } from 'drizzle-orm';
 import { DateTime, Effect, Option } from 'effect';
-import type { Crypto } from 'effect';
+import type { SecureRandom } from 'effect/crypto';
 
 import { legalEntities, personInvitations, principalAuthBindings, principals, tenants } from '../db/schema.ts';
 import type { ScopedTransactionExecutor } from '../db/scoped-transaction.ts';
@@ -28,7 +28,7 @@ const invalid = () =>
 /** Core rows and the provider writer are bound to the same owning Action transaction. */
 export const personInvitationManagementFromTransaction = (
   transaction: ScopedTransactionExecutor,
-  crypto: Crypto.Crypto,
+  crypto: SecureRandom.SecureRandom['Service'],
 ) => ({
   create: Effect.fn('PersonInvitationManagement.create')(function* create(
     input: InvitePersonPayload,
@@ -52,13 +52,13 @@ export const personInvitationManagementFromTransaction = (
     }
     const identities = yield* Effect.all(
       {
-        invitationId: crypto.randomUUIDv4(),
-        principalId: crypto.randomUUIDv4(),
-        providerSubjectId: crypto.randomUUIDv4(),
-        verificationId: crypto.randomUUIDv4(),
+        invitationId: crypto.uuidV4(),
+        principalId: crypto.uuidV4(),
+        providerSubjectId: crypto.uuidV4(),
+        verificationId: crypto.uuidV4(),
       },
       { concurrency: 1 },
-    ).pipe(Effect.mapError(unavailable));
+    );
     const instant = yield* DateTime.now;
     const now = DateTime.toDateUtc(instant);
     const expiresAt = DateTime.toDateUtc(DateTime.add(instant, { hours: 24 }));

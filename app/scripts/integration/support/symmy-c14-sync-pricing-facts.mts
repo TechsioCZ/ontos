@@ -10,7 +10,8 @@ import { PriceCommercialScopeSchema, PriceUnitBasisSchema } from '@app/pricing-c
 import { SetSupportedCurrenciesV2PayloadSchema } from '@app/pricing-contracts/domain/currency-support';
 import { SymmyRouteExecutionConfigurationSchema } from '@app/symmy-integration/symmy-internal-contracts';
 import { assert, expect } from 'effect-rstest';
-import { Crypto, DateTime, Effect, Option, Redacted, Schema } from 'effect';
+import { DateTime, Effect, Option, Redacted, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 
 import type { prepareInternalSyncAuthority } from './symmy-c14-sync-authority.mts';
 import { internalSyncSource } from './symmy-c14-sync-plans.mts';
@@ -18,7 +19,7 @@ import { internalStockItemKeys } from './symmy-c14-sync-stock-facts.mts';
 
 type Authority = Effect.Success<ReturnType<typeof prepareInternalSyncAuthority>>;
 export const internalSyncListCode = 'INTERNAL_C14_SOURCE_OWNED_LIST';
-const nextId = Crypto.Crypto.use((crypto) => crypto.randomUUIDv4());
+const nextId = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
 const groupModule = 'pricing.price-group-catalog';
 const priceSource = {
   mapping: {
@@ -226,21 +227,22 @@ export const makeInternalSyncProducts = (
   effectiveFrom: string,
   categories?: readonly ProductCategoryRef[],
 ): typeof Schema.Json.Type => ({
-  products: internalSyncSkuPrices
-    .filter(({ itemKey }) => keys.includes(itemKey))
-    .map(({ base, itemKey, list }) => {
-      const prices: (typeof Schema.Json.Type)[] = [
-        { amount: base, currencyCode: 'CZK', effectiveFrom },
-        { amount: list, currencyCode: 'CZK', effectiveFrom, priceGroupCode: internalSyncListCode },
-      ];
-      const product = {
-        identifier: { type: 'sku', value: itemKey },
-        lifecycle: 'ACTIVE',
-        name: itemKey,
-        variants: [{ identifier: { type: 'sku', value: itemKey }, prices }],
-      };
-      return categories === undefined ? product : { ...product, categories };
-    }),
+  products: internalSyncSkuPrices.flatMap(({ base, itemKey, list }) => {
+    if (!keys.includes(itemKey)) {
+      return [];
+    }
+    const prices: (typeof Schema.Json.Type)[] = [
+      { amount: base, currencyCode: 'CZK', effectiveFrom },
+      { amount: list, currencyCode: 'CZK', effectiveFrom, priceGroupCode: internalSyncListCode },
+    ];
+    const product = {
+      identifier: { type: 'sku', value: itemKey },
+      lifecycle: 'ACTIVE',
+      name: itemKey,
+      variants: [{ identifier: { type: 'sku', value: itemKey }, prices }],
+    };
+    return [categories === undefined ? product : { ...product, categories }];
+  }),
 });
 
 /** Native persisted amounts and source association, not a successful HTTP envelope or a captured exact grant. */

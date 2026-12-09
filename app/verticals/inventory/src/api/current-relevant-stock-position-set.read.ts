@@ -74,6 +74,13 @@ const currentRelevantStockPositionSetEntrypoint = defineTenantModuleEntrypoint({
 
 export const currentRelevantStockPositionSetRead = defineRead(
   {
+    accessActor: {
+      callers: ['availability'],
+      reason:
+        'Availability reads the complete candidate Stock Position set for the subject it decides availability for',
+      subject: 'rights',
+      subjectWorkloads: ['commerce.storefront-client'],
+    },
     accessDeclaration: {
       key: 'commerce.inventory.stock-position.list-relevant',
       kind: 'read',

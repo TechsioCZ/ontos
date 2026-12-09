@@ -37,7 +37,8 @@ import type {
   ActionServicePreparationContext,
   ReadFinishContext,
 } from '@app/core-runtime';
-import { Clock, Config, Crypto, DateTime, Effect, Option, Schema } from 'effect';
+import { Clock, Config, DateTime, Effect, Option, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { PrincipalIdSchema } from '@app/core-runtime/auth/external-identity-contracts';
 import {
   OrderServiceApprovalEvidenceResponseSchema,
@@ -354,7 +355,7 @@ const orderApprovalFinalizationRemote = Effect.fn('OrderApprovalFinalization.rem
   compositionRevision?: string,
 ) {
   const composition = yield* ActiveApplicationCompositionService;
-  const crypto = yield* Crypto.Crypto;
+  const crypto = yield* SecureRandom.SecureRandom;
   /**
    * The verified subject is the approval's buyer (checked on every load); the verified actor names the calling
    * module, which is gated per operation. The calling module is the actor the Shell signed (DESIGN D6). The owner

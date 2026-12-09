@@ -350,19 +350,20 @@ const compileRole = (
     .toSorted((left, right) => slotOf(left).localeCompare(slotOf(right)));
   const slots = sortedSlots(cells);
   const diagnostics: ReviewDiagnostic[] = [
-    ...[...producedSlots]
-      .filter((slot) => !pinnedSlots.has(slot))
-      .map((slot): ReviewDiagnostic => ({ kind: 'unreviewed', roleKey: key, slot })),
-    ...[...pinnedSlots]
-      .filter((slot) => !producedSlots.has(slot))
-      .map((slot): ReviewDiagnostic => ({ kind: 'withdrawn', roleKey: key, slot })),
+    ...[...producedSlots].flatMap((slot): ReviewDiagnostic[] =>
+      pinnedSlots.has(slot) ? [] : [{ kind: 'unreviewed', roleKey: key, slot }],
+    ),
+    ...[...pinnedSlots].flatMap((slot): ReviewDiagnostic[] =>
+      producedSlots.has(slot) ? [] : [{ kind: 'withdrawn', roleKey: key, slot }],
+    ),
   ].toSorted((left, right) => left.slot.localeCompare(right.slot));
   return Result.map(confirmationsOf(cells, entries), (confirmations) => ({
     diagnostics,
     role: {
-      adminCells: cells
-        .filter(({ capabilityKey }) => entries.get(capabilityKey)?.kind === 'admin')
-        .map((cell) => `${slotOf(cell)} (${entries.get(cell.capabilityKey)?.risk ?? 'unknown'})`),
+      adminCells: cells.flatMap((cell) => {
+        const entry = entries.get(cell.capabilityKey);
+        return entry?.kind === 'admin' ? [`${slotOf(cell)} (${entry.risk})`] : [];
+      }),
       cells,
       confirmations,
       createKey: roleCreateKey(key),
@@ -939,8 +940,9 @@ const rollbackPlan = (observed: ObservedState, generation: number): Planned => {
   const revokes: PlannedStep[] = [];
   const companyEnds: PlannedStep[] = [];
   const tenantEnds: PlannedStep[] = [];
+  const peopleById = new Map(observed.people.toReversed().map((candidate) => [candidate.principalId, candidate]));
   for (const principalId of PRINCIPAL_IDS) {
-    const person = observed.people.find((candidate) => candidate.principalId === principalId);
+    const person = peopleById.get(principalId);
     const active = (person?.assignments ?? []).filter(({ status }) => status === 'active');
     const foreign = active.find(({ roleId }) => !isManagedRole(roleId));
     if (foreign !== undefined) {

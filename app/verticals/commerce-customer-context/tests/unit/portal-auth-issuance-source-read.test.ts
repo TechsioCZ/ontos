@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+
 import { ReadHandlerUnavailable } from '@app/core-runtime';
 import { DateTime, Effect, Layer, Option, Redacted, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
@@ -8,7 +11,8 @@ import {
   PortalAuthRecipientSubjectIdSchema,
   PortalAuthIssuanceSourceResponseSchema,
 } from '@app/portal-auth-contracts/portal-auth-issuance-source';
-import { PORTAL_AUTH_ISSUANCE_STATE, PortalAuthIssuanceRefSchema } from '../../shared/portal-auth-communications.ts';
+import type { PortalAuthIssuanceStopReason } from '@app/portal-auth-contracts/portal-auth-issuance';
+import { PortalAuthIssuanceRefSchema } from '../../shared/portal-auth-communications.ts';
 import type { PortalAuthEmailFlow } from '../../shared/portal-auth-communications.ts';
 import { portalAuthIssuanceSourceAnswer } from '../../src/api/portal-auth-issuance-source.read.ts';
 import { PortalAuthIssuanceStateUnavailable } from '../../src/portal-auth/communications/issuance-state-unavailable.ts';
@@ -28,10 +32,10 @@ import {
 } from '../support/portal-auth-communication-store.double.ts';
 
 /**
- * #1394 BR-05 / #1395 BR-03 / #1401 I-07: the owner Read through which Communications asks Portal Auth, at the decision and at
- * the last stoppable handoff, for the issuance state and the Current original-endpoint binding. It answers Auth's own lifecycle
- * and the mask only, and never the address, token, link or code. The store is the labelled in-memory double; every value is
- * FICTIONAL.
+ * #1394 BR-05 / #1395 BR-03 / #1401 I-07 / #1632: the SAFE assessment through which Communications asks Portal Auth, at the
+ * decision and again before every handoff, for Auth's verdict and the Current original-endpoint binding. It answers the verdict,
+ * the binding and the mask only, and never the address, token, link or code. The store is the labelled in-memory double; every
+ * value is FICTIONAL.
  */
 
 const ref = Schema.decodeSync(PortalAuthIssuanceRefSchema);
@@ -92,92 +96,93 @@ const answer = (handoff: ProtectedHandoffService, issuanceRef: string, recipient
     { handoff: Option.some(handoff) },
   );
 
-describe('The Portal Auth issuance source Read (#1394 BR-05, #1395 BR-03)', () => {
+const current = { kind: 'CURRENT' } as const;
+const stopped = (reason: PortalAuthIssuanceStopReason) => ({ kind: 'STOPPED', reason }) as const;
+const notCurrent = { kind: 'NOT_CURRENT' } as const;
+type Facts = Extract<typeof PortalAuthIssuanceSourceResponseSchema.Type, { readonly kind: 'FACTS' }>;
+const facts = (
+  issuanceRef: string,
+  verdict: Facts['verdict'],
+  originalEndpoint: NonNullable<Facts['originalEndpoint']> | { readonly address: string; readonly kind: 'CURRENT' },
+) => ({
+  binding: { issuanceRef, recipientSubjectId: 'subject-1' },
+  kind: 'FACTS',
+  latestRevision: 1,
+  originalEndpoint,
+  verdict,
+});
+
+describe('The Portal Auth issuance source Read (#1394 BR-05, #1395 BR-03, #1632)', () => {
   it.effect(
-    'answers a Current issuance with its state and, for its own account, the Current original endpoint mask',
+    'one answer states both the verdict and, for the named account, the Current original endpoint mask and its binding',
     () =>
       Effect.gen(function* currentIssuance() {
         const handoff = yield* withHandoff;
         yield* TestClock.setTime(ISSUED_AT.epochMilliseconds);
         yield* holding(handoff, held('verify-email', 'pa-1'));
+        expect(yield* answer(handoff, 'pa-1', 'subject-1')).toStrictEqual(
+          facts('pa-1', current, { kind: 'CURRENT', mask: 'h***@example.test' }),
+        );
+        // with no account to name, the source verdict alone is stated and no binding of an endpoint
         expect(yield* answer(handoff, 'pa-1')).toStrictEqual({
-          issuanceRef: 'pa-1',
+          binding: { issuanceRef: 'pa-1' },
           kind: 'FACTS',
           latestRevision: 1,
-          state: PORTAL_AUTH_ISSUANCE_STATE.current,
-        });
-        expect(yield* answer(handoff, 'pa-1', 'subject-1')).toStrictEqual({
-          issuanceRef: 'pa-1',
-          kind: 'FACTS',
-          latestRevision: 1,
-          originalEndpoint: { kind: 'CURRENT', mask: 'h***@example.test' },
-          state: PORTAL_AUTH_ISSUANCE_STATE.current,
+          verdict: current,
         });
       }).pipe(Effect.provide(TestClock.layer())),
   );
 
-  it.effect('reports each Auth lifecycle state as its own closed state with no Current endpoint', () =>
+  it.effect("reports each Auth lifecycle end as Auth's own verdict reason with no Current endpoint", () =>
     Effect.gen(function* lifecycle() {
       const handoff = yield* withHandoff;
       yield* TestClock.setTime(ISSUED_AT.epochMilliseconds);
       yield* holding(handoff, held('verify-email', 'pa-l'));
       const probedStates = [
-        ['CONSUMED', PORTAL_AUTH_ISSUANCE_STATE.consumed],
-        ['EXPIRED', PORTAL_AUTH_ISSUANCE_STATE.expired],
-        ['NOT_RESUMABLE', PORTAL_AUTH_ISSUANCE_STATE.notResumable],
-        ['SUPERSEDED', PORTAL_AUTH_ISSUANCE_STATE.superseded],
+        ['CONSUMED', 'SOURCE_CONSUMED'],
+        ['EXPIRED', 'SOURCE_EXPIRED'],
+        ['NOT_RESUMABLE', 'SOURCE_NOT_RESUMABLE'],
+        ['SUPERSEDED', 'SOURCE_SUPERSEDED'],
       ] as const;
-      for (const [probed, state] of probedStates) {
+      for (const [probed, reason] of probedStates) {
         offered.value = probed;
-        const reported = yield* answer(handoff, 'pa-l', 'subject-1');
-        expect(reported).toStrictEqual({
-          issuanceRef: 'pa-l',
-          kind: 'FACTS',
-          latestRevision: 1,
-          originalEndpoint: { kind: 'NOT_CURRENT' },
-          state,
-        });
+        expect(yield* answer(handoff, 'pa-l', 'subject-1')).toStrictEqual(facts('pa-l', stopped(reason), notCurrent));
       }
       // only Auth's own settlement is a revocation; its row then states the closed reason
       offered.value = probing('CURRENT');
       yield* handoff.settle({ issuanceRef: ref('pa-l'), state: 'REVOKED' });
-      expect(yield* answer(handoff, 'pa-l', 'subject-1')).toStrictEqual({
-        issuanceRef: 'pa-l',
-        kind: 'FACTS',
-        latestRevision: 1,
-        originalEndpoint: { kind: 'NOT_CURRENT' },
-        state: PORTAL_AUTH_ISSUANCE_STATE.revoked,
-      });
+      expect(yield* answer(handoff, 'pa-l', 'subject-1')).toStrictEqual(
+        facts('pa-l', stopped('SOURCE_REVOKED'), notCurrent),
+      );
     }).pipe(Effect.provide(TestClock.layer())),
   );
 
-  it.effect('reports an issuance past its expiry as expired, and one Auth no longer holds as not resumable', () =>
+  it.effect('reports an issuance past its expiry as expired, and one Auth holds no record of as no facts', () =>
     Effect.gen(function* expiry() {
       const handoff = yield* withHandoff;
       yield* TestClock.setTime(ISSUED_AT.epochMilliseconds);
       yield* holding(handoff, held('otp', 'pa-x'));
       yield* TestClock.setTime(DateTime.add(ISSUED_AT, { minutes: 16 }).epochMilliseconds);
-      expect(yield* answer(handoff, 'pa-x', 'subject-1')).toMatchObject({
-        originalEndpoint: { kind: 'NOT_CURRENT' },
-        state: PORTAL_AUTH_ISSUANCE_STATE.expired,
-      });
-      expect(yield* answer(handoff, 'pa-unknown', 'subject-1')).toMatchObject({
-        originalEndpoint: { kind: 'NOT_CURRENT' },
-        state: PORTAL_AUTH_ISSUANCE_STATE.notResumable,
-      });
+      expect(yield* answer(handoff, 'pa-x', 'subject-1')).toStrictEqual(
+        facts('pa-x', stopped('SOURCE_EXPIRED'), notCurrent),
+      );
+      expect(yield* answer(handoff, 'pa-unknown', 'subject-1')).toStrictEqual({ kind: 'NO_FACTS' });
+      expect(yield* answer(handoff, 'pa-unknown')).toStrictEqual({ kind: 'NO_FACTS' });
     }).pipe(Effect.provide(TestClock.layer())),
   );
 
-  it.effect('an issuance of ANOTHER account answers nothing, so the same address on two accounts never merges', () =>
-    Effect.gen(function* otherAccount() {
-      const handoff = yield* withHandoff;
-      yield* TestClock.setTime(ISSUED_AT.epochMilliseconds);
-      yield* holding(handoff, held('reset-password', 'pa-o', 'subject-1'));
-      expect(yield* answer(handoff, 'pa-o', 'subject-2')).toStrictEqual({ kind: 'NO_FACTS' });
-    }).pipe(Effect.provide(TestClock.layer())),
+  it.effect(
+    'an issuance of ANOTHER account is a foreign recipient, distinct from an unknown one, and tells nothing',
+    () =>
+      Effect.gen(function* otherAccount() {
+        const handoff = yield* withHandoff;
+        yield* TestClock.setTime(ISSUED_AT.epochMilliseconds);
+        yield* holding(handoff, held('reset-password', 'pa-o', 'subject-1'));
+        expect(yield* answer(handoff, 'pa-o', 'subject-2')).toStrictEqual({ kind: 'FOREIGN_RECIPIENT' });
+      }).pipe(Effect.provide(TestClock.layer())),
   );
 
-  it.effect('an owner that cannot state the lifecycle is a typed unavailable failure, never a state', () =>
+  it.effect('an owner that cannot state the lifecycle is a typed unavailable failure, never a verdict', () =>
     Effect.gen(function* unreadable() {
       const handoff = yield* withHandoff;
       yield* TestClock.setTime(ISSUED_AT.epochMilliseconds);
@@ -205,13 +210,9 @@ describe('The Portal Auth issuance source Read (#1394 BR-05, #1395 BR-03)', () =
       }
       // the published schema refuses an extra field, so an owner cannot widen the answer with an address
       expect(() =>
-        Schema.decodeUnknownSync(PortalAuthIssuanceSourceResponseSchema, { onExcessProperty: 'error' })({
-          issuanceRef: 'pa-s',
-          kind: 'FACTS',
-          latestRevision: 1,
-          originalEndpoint: { address: ADDRESS, kind: 'CURRENT', mask: 'h***@example.test' },
-          state: PORTAL_AUTH_ISSUANCE_STATE.current,
-        }),
+        Schema.decodeUnknownSync(PortalAuthIssuanceSourceResponseSchema, { onExcessProperty: 'error' })(
+          facts('pa-s', current, { address: ADDRESS, kind: 'CURRENT', mask: 'h***@example.test' }),
+        ),
       ).toThrow();
       expect(() =>
         Schema.decodeUnknownSync(PortalAuthIssuanceSourceRequestSchema, { onExcessProperty: 'error' })({
@@ -221,4 +222,28 @@ describe('The Portal Auth issuance source Read (#1394 BR-05, #1395 BR-03)', () =
       ).toThrow();
     }).pipe(Effect.provide(TestClock.layer())),
   );
+
+  it('declares schemaVersion 2 in both the module read and the public contract, and never 1 (AD-7; two @generated files edited by hand, the generator still writes 1)', () => {
+    const files = [
+      path.join(import.meta.dirname, '..', '..', 'src', 'api', 'portal-auth-issuance-source.read.ts'),
+      path.join(
+        import.meta.dirname,
+        '..',
+        '..',
+        '..',
+        '..',
+        'packages',
+        'portal-auth-contracts',
+        'src',
+        'apis',
+        'portal-auth-issuance-source.ts',
+      ),
+    ];
+    for (const file of files) {
+      const versions = [...readFileSync(file, 'utf-8').matchAll(/schemaVersion:\s*'(?<version>[^']*)'/gu)].map(
+        (m) => m.groups?.['version'],
+      );
+      expect(versions, file).toEqual(['2']);
+    }
+  });
 });

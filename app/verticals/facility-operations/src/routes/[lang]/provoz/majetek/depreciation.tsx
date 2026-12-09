@@ -20,7 +20,7 @@ const auditViewport = '-mx-5 min-w-0 overflow-x-auto overscroll-x-contain';
 
 const useK = () => {
   const { t } = useModernI18n();
-  return (key: string, options?: TOptions) => t(`facility-operations.assets.${key}`, options);
+  return (key: string, options: TOptions = {}) => t(`facility-operations.assets.${key}`, options);
 };
 
 /** Always-visible honesty banner (S03 „Nedělat“: vlastní zákonný výpočet). */

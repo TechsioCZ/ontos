@@ -93,7 +93,7 @@ const render = (
     return new XMLSerializer().serializeToString(document.body);
   }).pipe(Effect.provide(mediaNetwork));
 
-const visibleText = (markup: string) => markup.replaceAll(/<[^>]+>/gu, ' ');
+const visibleText = (markup: string) => markup.replaceAll(/<[^<>]+>/gu, ' ');
 
 it.live('renders the gallery count and upload status with Czech plural forms', () =>
   Effect.gen(function* galleryCase() {

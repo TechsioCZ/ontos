@@ -44,7 +44,7 @@ const readReferenceOwners = Effect.gen(function* readReferenceOwners() {
       Effect.gen(function* readOwner() {
         const manifest = yield* fs.readFileString(path.join(app, ownerPath, 'vertical.manifest.ts'));
         const [key, extra] = [...manifest.matchAll(/^\/\/ @ontos-module-id (?<key>\S+)$/gmu)].map(
-          (match) => match.groups?.key,
+          (match) => match.groups?.['key'],
         );
         if (key === undefined || extra !== undefined) {
           return yield* failure(`${id}: expected one generated @ontos-module-id marker`);
@@ -235,7 +235,7 @@ const main = Effect.gen(function* verifyLocalModuleCoverage() {
   if (
     !loopback.has(database.host) ||
     database.database !== demoDatabase ||
-    !/^siampark_demo(?:_cold_[0-9]+)?$/u.test(demoDatabase)
+    !/^siampark_demo(?:_cold_\d+)?$/u.test(demoDatabase)
   ) {
     return yield* failure('DATABASE_ADMIN_URL must target the local ONTOS_DEMO_DATABASE_NAME');
   }
@@ -261,7 +261,7 @@ const main = Effect.gen(function* verifyLocalModuleCoverage() {
         and (extract(epoch from valid_until) * 1000)::double precision = ${DateTime.toEpochMillis(snapshot.validUntil)}) as matches
       from core.application_composition_authority where authority_key = 'active'
     `;
-      if (!authority?.matches) {
+      if (authority?.matches !== true) {
         return yield* failure('The checked HTTP composition has no matching active authority lease in this database');
       }
       const states = yield* sql<{ readonly module_key: string; readonly state: string }>`
@@ -276,7 +276,7 @@ const main = Effect.gen(function* verifyLocalModuleCoverage() {
       return {
         gaps: [
           ...gaps,
-          ...reads.filter(({ present }) => !present).map(({ owner }) => `${owner}: baseline fixture absent`),
+          ...reads.flatMap(({ owner, present }) => (present ? [] : [`${owner}: baseline fixture absent`])),
         ],
         reads,
       };

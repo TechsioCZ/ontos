@@ -181,9 +181,11 @@ const unavailableRejection = (failure: { readonly reason: string }) =>
     { enumerable: false, value: failure },
   );
 
+/** This Action publishes no domain event. */
+const domainEvents = {};
 export const handleManageSymmyRoutes = Effect.fn('ManageSymmyRoutesAction.handle')(function* handle(
   payload: ManageSymmyRoutesPayload,
-  context: ActionHandlerContext<Record<never, never>, Services>,
+  context: ActionHandlerContext<typeof domainEvents, Services>,
 ) {
   const { legalEntityId, principalId, tenantId } = context.scope;
   if (legalEntityId === undefined) {
@@ -269,7 +271,7 @@ export const manageSymmyRoutesAction = defineAction(
     actionKey: 'integration.symmy.manage-symmy-routes',
     auditProfile: 'sensitive',
     domainErrorSchema: ManageSymmyRoutesRejected,
-    domainEvents: {},
+    domainEvents,
     entrypoint: defineTenantModuleEntrypoint({
       access: 'write',
       authorization: { kind: 'protected' },

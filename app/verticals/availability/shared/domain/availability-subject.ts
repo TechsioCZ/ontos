@@ -1,3 +1,4 @@
+import type { AvailabilityUseBoundarySchema } from '@app/availability-contracts/current-availability-values';
 import { CatalogSelectionWithQuantitySchema } from '@app/catalog-selection-contracts/catalog-selection-evidence';
 import { ProductUnitRefSchema } from '@app/catalog-selection-contracts/resources/product-unit';
 import {
@@ -64,18 +65,14 @@ export const AvailabilitySubjectSchema = Schema.Struct({
       : 'Exact Selection, Quantity Unit and trusted Purchasing Context must share one Tenant',
   ),
   Schema.makeFilter(({ quantity }) =>
-    /^(?:0|[1-9][0-9]*)(?:\.[0-9]+)?$/u.test(quantity.amount) && /[1-9]/u.test(quantity.amount)
+    /^(?:0|[1-9]\d*)(?:\.\d+)?$/u.test(quantity.amount) && /[1-9]/u.test(quantity.amount)
       ? undefined
       : 'Requested Quantity must be a positive exact decimal in an explicit Catalog Unit',
   ),
 );
 export type AvailabilitySubject = typeof AvailabilitySubjectSchema.Type;
 
-/** Requested use remains explicit; no recent evaluation is implicitly authority for a later use. */
-export const AvailabilityUseBoundarySchema = Schema.Struct({
-  kind: Schema.Literals(['INFORMATIONAL', 'CHECKOUT_SUBMISSION', 'ORDER_COMMITMENT']),
-  requiredAt: PricingPurchaseContextVerificationRequestSchema.fields.operationTime,
-});
+export { AvailabilityUseBoundarySchema } from '@app/availability-contracts/current-availability-values';
 export type AvailabilityUseBoundary = typeof AvailabilityUseBoundarySchema.Type;
 
 /** Exact equality binds a verifier proof to its complete retained evidence snapshot. */

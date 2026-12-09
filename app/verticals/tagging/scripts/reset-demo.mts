@@ -260,6 +260,12 @@ const eshopCatalogues: readonly CompanyCatalogue[] = [
 const tagIdOf = (catalogue: CompanyCatalogue, seed: TagSeed) =>
   demoId('tag', catalogue.key === '' ? seed.key : `${catalogue.key}:${seed.key}`);
 
+const seedAssignment = (catalogue: CompanyCatalogue, seed: TagSeed, subject: SubjectRef, assignedAt: DateTime.Utc) => ({
+  assignedAt: DateTime.formatIso(assignedAt),
+  subject: { id: subject.id, kind: subject.kind },
+  tagId: tagIdOf(catalogue, seed),
+});
+
 /**
  * Encoded tagging state. Assignment times are spread deterministically over the last 90 days,
  * anchored at the reset time, so repeated resets keep the same tags and assignments.
@@ -274,13 +280,20 @@ const seedState = (catalogue: CompanyCatalogue, now: DateTime.Utc) => {
     subjectKinds: [...seed.subjectKinds],
     updatedAt: createdAt,
   }));
-  const assignments = catalogue.tags
-    .flatMap((seed) => seed.subjects.map((subject) => ({ seed, subject })))
-    .map((entry, index) => ({
-      assignedAt: DateTime.formatIso(DateTime.subtract(now, { days: (index * 37) % 90, hours: (index * 5) % 24 })),
-      subject: { id: entry.subject.id, kind: entry.subject.kind },
-      tagId: tagIdOf(catalogue, entry.seed),
-    }));
+  const assignments: ReturnType<typeof seedAssignment>[] = [];
+  for (const seed of catalogue.tags) {
+    for (const subject of seed.subjects) {
+      const index = assignments.length;
+      assignments.push(
+        seedAssignment(
+          catalogue,
+          seed,
+          subject,
+          DateTime.subtract(now, { days: (index * 37) % 90, hours: (index * 5) % 24 }),
+        ),
+      );
+    }
+  }
   return { assignments, tags };
 };
 

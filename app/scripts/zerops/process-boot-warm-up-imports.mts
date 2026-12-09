@@ -24,7 +24,7 @@ export const startProcessBootWarmUpImports = Effect.gen(function* startWarmUpImp
     () =>
       Effect.sync(() => {
         if (globalThis.ontosBootWarmUpImports === imports) {
-          delete globalThis.ontosBootWarmUpImports;
+          Reflect.deleteProperty(globalThis, 'ontosBootWarmUpImports');
         }
       }),
   );

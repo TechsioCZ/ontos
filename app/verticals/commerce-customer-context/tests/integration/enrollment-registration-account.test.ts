@@ -10,7 +10,8 @@ import { ExternalIdentityClient } from '@app/shared-contracts/server/external-id
 import { HttpApi, HttpApiBuilder, HttpRouter, HttpServer } from '@modern-js/bff-effect/effect-edge';
 import { eq, sql } from 'drizzle-orm';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
-import { Crypto, Config, Context, Effect, Layer, Option, Redacted, Result, Schema } from 'effect';
+import { Config, Context, Effect, Layer, Option, Redacted, Result, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { Base64Url } from 'effect/encoding';
 import { expect, it } from 'effect-rstest';
 
@@ -110,7 +111,7 @@ const issuedFixtureExpiry = Effect.fn('EnrollmentAccountFixture.issuedExpiry')(f
   return decoded.exp;
 });
 
-const randomId = Crypto.Crypto.pipe(Effect.flatMap((crypto) => crypto.randomUUIDv4()));
+const randomId = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
 
 /** All DDL and fixture data are rolled back, including when an assertion fails. */
 it.live('persists immutable credential-free registration and admits only exact live scoped account bindings', () =>
@@ -144,8 +145,8 @@ it.live('persists immutable credential-free registration and admits only exact l
               sql`select exists(select 1 from information_schema.columns where table_schema = 'commerce_customer_context' and table_name = 'portal_enrollment_attempts' and column_name = 'retail_registration') as installed`,
             );
             if (
-              !Schema.decodeUnknownSync(Schema.Array(Schema.Struct({ installed: Schema.Boolean })))(existing)[0]
-                ?.installed
+              Schema.decodeUnknownSync(Schema.Array(Schema.Struct({ installed: Schema.Boolean })))(existing)[0]
+                ?.installed !== true
             ) {
               const migration = readFileSync(
                 new URL('../../drizzle/20261023123000_retail-enrollment-registration/migration.sql', import.meta.url),
@@ -665,7 +666,7 @@ it.live('admits the new provider account immediately after verification and one 
         ),
       );
       const lifecycle = makeCommercePortalAuthSessionLifecycle(
-        makeCommercePortalAuthSessionStore(provider.executor, yield* Crypto.Crypto),
+        makeCommercePortalAuthSessionStore(provider.executor, yield* SecureRandom.SecureRandom),
         makeCommercePortalAuthSessionProvider(auth),
         unauditedCommercePortalAuthRecorder,
       );

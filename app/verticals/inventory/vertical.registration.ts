@@ -33,6 +33,7 @@ import { executeStockIssueWorker } from './src/workers/execute-stock-issue.worke
 import { executeStockReceiptWorker } from './src/workers/execute-stock-receipt.worker.ts';
 import { grantStaffStockSourceAuthorityAction } from './src/actions/grant-staff-stock-source-authority.action.ts';
 import { importSourceAssertionAction } from './src/actions/import-source-assertion.action.ts';
+import { inventoryBackendConfigurationCurrentRead } from './src/api/inventory-backend-configuration-current.read.ts';
 import { inventoryEffectOutcomeRead } from './src/api/inventory-effect-outcome.read.ts';
 import { inventoryReconciliationEvidenceRead } from './src/api/inventory-reconciliation-evidence.read.ts';
 import { inventoryReservationDetailRead } from './src/api/inventory-reservation-detail.read.ts';
@@ -142,6 +143,7 @@ export const inventoryRegistration = defineVerticalRuntimeRegistration({
     commitmentProtectionVerificationRead,
     currentRelevantStockPositionSetRead,
     currentStockEvidenceForAvailabilityRead,
+    inventoryBackendConfigurationCurrentRead,
     inventoryEffectOutcomeRead,
     inventoryReconciliationEvidenceRead,
     inventoryReservationDetailRead,

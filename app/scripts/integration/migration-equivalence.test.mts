@@ -4,7 +4,8 @@ import { PgClient } from '@effect/sql-pg';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
 import { sql } from 'drizzle-orm';
 import { migrate } from 'drizzle-orm/pg-core/effect/session';
-import { Config, ConfigProvider, Crypto, Effect, Layer, Redacted, Schema } from 'effect';
+import { Config, ConfigProvider, Effect, Layer, Redacted, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { Reactivity } from 'effect/reactivity';
 import { expect, it } from 'effect-rstest';
 import { ChildProcess, ChildProcessSpawner } from 'effect/process';
@@ -81,8 +82,8 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTestServ
           for (const lineage of ['fresh', 'main', 'demo'] as const) {
             yield* Effect.scoped(
               Effect.gen(function* lineageProof() {
-                const crypto = yield* Crypto.Crypto;
-                const database = `ontos_equivalence_${(yield* crypto.randomUUIDv4()).replaceAll('-', '')}`;
+                const crypto = yield* SecureRandom.SecureRandom;
+                const database = `ontos_equivalence_${(yield* crypto.uuidV4()).replaceAll('-', '')}`;
                 yield* Effect.acquireRelease(admin.unsafe(`create database "${database}"`), () =>
                   admin.unsafe(`drop database "${database}" with (force)`).pipe(Effect.orDie),
                 );

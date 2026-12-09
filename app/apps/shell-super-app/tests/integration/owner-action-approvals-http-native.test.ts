@@ -32,7 +32,8 @@ import { publishTestApplicationCompositionAuthority, testCoreDatabase } from '@a
 import { moduleReleaseFetch } from '@app/core-runtime/unit-service-fetch';
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
-import { Clock, Context, Crypto, DateTime, Effect, Exit, Layer, Option, Redacted, Result, Schema } from 'effect';
+import { Clock, Context, DateTime, Effect, Exit, Layer, Option, Redacted, Result, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { Reactivity } from 'effect/reactivity';
 import { expect, it } from 'effect-rstest';
 import { exportJWK, generateKeyPair } from 'jose';
@@ -42,7 +43,7 @@ import { approvalOwnerRefused } from '../../api/access-admin/approval-owner-erro
 import { ApprovalRequesterSchema } from '../../api/access-admin/approvals-contract.ts';
 import { ApprovalOwnerModuleTransport } from '../../api/access-admin/approval-owner-module-transport.ts';
 import { makeApprovalOwnerTransport } from '../../api/access-admin/approval-owner-transport.ts';
-import { GatewayIssuer, GatewayIssuerError, makeGatewayIssuerLayer } from '../../api/auth/gateway-issuer.ts';
+import { GatewayIssuer, makeGatewayIssuerLayer } from '../../api/auth/gateway-issuer.ts';
 import { parseGatewayIssuerConfig } from '../../api/auth/gateway-issuer-config.ts';
 import { makeInstalledModuleCatalogLayer } from '../../api/modules/installed-module-catalog.ts';
 import { launchNativeApprovalOwner } from '../fixtures/approval-owner-native.ts';
@@ -257,23 +258,14 @@ it.layer(parentServices, { excludeTestServices: true, timeout: '120 seconds' })(
             yield* PgClient.makeClient({ url: Redacted.make(issuerConnection.connectionString) }),
             issuerConnection.expectedRole,
           );
-          const crypto = yield* Crypto.Crypto;
+          const crypto = yield* SecureRandom.SecureRandom;
           const issuerClock = yield* Clock.Clock;
           const issuerContext = yield* Layer.build(
             makeGatewayIssuerLayer({
               currentTimeSeconds: issuerClock.currentTimeMillis.pipe(
                 Effect.map((milliseconds) => Math.floor(milliseconds / 1000)),
               ),
-              generateJti: crypto.randomUUIDv4().pipe(
-                Effect.mapError(
-                  () =>
-                    new GatewayIssuerError({
-                      code: 'gateway_issuer_unavailable',
-                      reason: 'Native signing is unavailable',
-                      stage: 'signing',
-                    }),
-                ),
-              ),
+              generateJti: crypto.uuidV4(),
               loadAdmission: Effect.succeed({
                 audiences: new Map([
                   [caseContext.expectedDeployment.appId, caseContext.expectedDeployment.buildMarker],

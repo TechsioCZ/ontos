@@ -100,25 +100,24 @@ const LegacySourceConfigurationSchema = Schema.Struct({
 const decodeLegacyConfiguration = Schema.decodeUnknownSync(LegacySourceConfigurationSchema);
 const decodeFixturePlan = Schema.decodeUnknownSync(SymmyFixtureExecutionPlanSchema);
 
+const fixtureEffect = (entityKind: 'PRODUCT' | 'STOCK') => ({
+  effectKey: 'existing-operation',
+  operation: {
+    entrypointKey: entityKind === 'PRODUCT' ? createProductEntrypoint : 'commerce.inventory.import-source-assertion',
+    moduleId: entityKind === 'PRODUCT' ? catalogModule : inventoryModule,
+    schemaVersion: '1',
+  },
+});
+
+const fixtureItem = (entityKind: 'PRODUCT' | 'STOCK') => ({
+  effects: [fixtureEffect(entityKind)],
+  itemKey: 'source',
+  source: { entityKind, issuerId: symmyIssuerId, sourceNamespace: 'akros-erp', sourceRecordId: 'source' },
+});
+
 const fixture = (entityKind: 'PRODUCT' | 'STOCK') => ({
   inventoryBackendId: 'akros-erp',
-  items: [
-    {
-      effects: [
-        {
-          effectKey: 'existing-operation',
-          operation: {
-            entrypointKey:
-              entityKind === 'PRODUCT' ? createProductEntrypoint : 'commerce.inventory.import-source-assertion',
-            moduleId: entityKind === 'PRODUCT' ? catalogModule : inventoryModule,
-            schemaVersion: '1',
-          },
-        },
-      ],
-      itemKey: 'source',
-      source: { entityKind, issuerId: symmyIssuerId, sourceNamespace: 'akros-erp', sourceRecordId: 'source' },
-    },
-  ],
+  items: [fixtureItem(entityKind)],
   stockScope: [{ itemKey: 'ONLY-THE-OLD-SKU', locationKey: 'MAIN' }],
 });
 
@@ -126,15 +125,16 @@ await test('enrolls native axis-free readiness idempotently and plans all six na
   runtime.runPromise(
     Effect.gen(function* sourcePolicyTest() {
       const original = fixture('PRODUCT');
+      const originalItem = fixtureItem('PRODUCT');
       const template = yield* symmyDemoInventoryConfiguration(
         decodeLegacyConfiguration({
           ...original,
           items: [
             {
-              ...original.items[0],
+              ...originalItem,
               effects: [
                 {
-                  ...original.items[0].effects[0],
+                  ...fixtureEffect('PRODUCT'),
                   operation: {
                     entrypointKey: createProductEntrypoint,
                     moduleId: catalogModule,
@@ -152,7 +152,7 @@ await test('enrolls native axis-free readiness idempotently and plans all six na
               ],
             },
             {
-              ...original.items[0],
+              ...originalItem,
               effects: [
                 {
                   effectKey: 'sku',
@@ -164,7 +164,7 @@ await test('enrolls native axis-free readiness idempotently and plans all six na
                 },
               ],
               itemKey: 'variant',
-              source: { ...original.items[0].source, entityKind: 'VARIANT' },
+              source: { ...originalItem.source, entityKind: 'VARIANT' },
             },
           ],
         }),
@@ -421,7 +421,7 @@ await test('source → exchange → source replay preserves approved demo author
         ].map(([entityKind, moduleId, entrypointKey]) => ({
           effects: [{ effectKey: 'existing-operation', operation: { entrypointKey, moduleId, schemaVersion: '2' } }],
           itemKey: entityKind,
-          source: { ...fixture('PRODUCT').items[0].source, entityKind },
+          source: { ...fixtureItem('PRODUCT').source, entityKind },
         })),
         priceSource: source,
         pricingSourceSystem: { ownerModuleId: 'external.symmy', sourceSystemRef: symmyIssuerId },

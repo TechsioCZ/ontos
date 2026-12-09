@@ -1,6 +1,7 @@
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import type { PgClient } from '@effect/sql-pg';
-import { Crypto, Effect, FileSystem, Layer, Option } from 'effect';
+import { Effect, FileSystem, Layer, Option } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 import type { SqlError } from 'effect/sql/SqlError';
 
@@ -31,9 +32,9 @@ const withFixture = <Value, Failure, Requirements>(
   Effect.scoped(
     Effect.gen(function* fixture() {
       const { admin: client, runtime } = yield* testDatabaseClients;
-      const crypto = yield* Crypto.Crypto;
+      const crypto = yield* SecureRandom.SecureRandom;
       const fs = yield* FileSystem.FileSystem;
-      const schema = `"search_cutover_${(yield* crypto.randomUUIDv4()).replaceAll('-', '')}"`;
+      const schema = `"search_cutover_${(yield* crypto.uuidV4()).replaceAll('-', '')}"`;
       yield* client.unsafe(`create schema ${schema}`);
       yield* Effect.addFinalizer(() => client.unsafe(`drop schema ${schema} cascade`).pipe(Effect.orDie));
       const index = `${schema}.search_index_entries`;

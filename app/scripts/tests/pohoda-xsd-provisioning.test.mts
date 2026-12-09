@@ -108,7 +108,7 @@ it.effect('provisions the pinned schemas in the shard that runs the finance-bill
     const commands = shard?.commands ?? '';
     expect(commands, financeShard).toContain('run test:unit');
     for (const filter of commands.matchAll(/--filter\s+'(?<value>[^']+)'/gu)) {
-      const value = filter.groups?.value ?? '';
+      const value = filter.groups?.['value'] ?? '';
       // Every filter is an exclusion, so a shard that never names finance-billing still runs its tests; a
       // positive filter list would silently drop them while the step still looked provisioned.
       expect(value.startsWith('!'), `${financeShard} filter ${value}`).toBe(true);

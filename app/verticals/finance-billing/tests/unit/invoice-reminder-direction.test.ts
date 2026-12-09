@@ -15,6 +15,7 @@ import { InvoiceReminderSchema } from '../../shared/apis/records.ts';
 import { InvoiceReminders, invoiceReminderDraftKey } from '../../src/routes/[lang]/finance/invoice-extras.tsx';
 import { InvoiceIssuerSessionSchema } from '../../src/routes/[lang]/finance/use-invoice-issuer.ts';
 import { moduleText, mountInRoute } from '../support/module-ui.ts';
+import { keyEcho } from './finance-form-harness.ts';
 
 const czech = moduleText('cs');
 const ReceiptsApi = EmailReceiptsApi.prefix('/shell-super-app-api');
@@ -175,7 +176,7 @@ const model = (reminders: readonly InvoiceReminder[]): RemindersModel => ({
     revision: 1,
     state: { financialPlanEntries: [], invoices: [], reminders },
   },
-  t: String,
+  t: keyEcho,
   voidTarget: absent<Invoice>(),
 });
 

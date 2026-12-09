@@ -530,7 +530,7 @@ export const OrderContactSchema = Schema.Struct({
   email: Schema.Trim.check(
     Schema.isMinLength(3),
     Schema.isMaxLength(200),
-    Schema.isPattern(/^[^\s@]+@[^\s@]+\.[^\s@]+$/u),
+    Schema.isPattern(/^[^\s@]+@[^\s@][^\s@.]*\.[^\s@]+$/u),
   ),
   name: TextSchema(200),
   phone: Schema.optionalKey(Schema.Trim.check(Schema.isMaxLength(40))),

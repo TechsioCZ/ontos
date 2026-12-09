@@ -1,6 +1,7 @@
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
-import { Crypto, Effect, FileSystem, Layer, Redacted, Result, Schema, Stream } from 'effect';
+import { Effect, FileSystem, Layer, Redacted, Result, Schema, Stream } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { Reactivity } from 'effect/reactivity';
 import { ChildProcess } from 'effect/process';
 import { expect, it } from 'effect-rstest';
@@ -35,8 +36,7 @@ it.live('recovers only one exact scoped intent on PostgreSQL, without row or pri
   Effect.gen(function* originalRequestPostgres() {
     // Own one fresh memory-backed container, with cleanup registered before startup.
     const { name: ownedContainer, url } = yield* Effect.gen(function* originalRequestFixture() {
-      const crypto = yield* Crypto.Crypto;
-      const name = `ontos-original-request-${yield* crypto.randomUUIDv4()}`;
+      const name = `ontos-original-request-${yield* SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4())}`;
       yield* Effect.addFinalizer(() =>
         Effect.gen(function* cleanupFixture() {
           const removed = yield* docker(['rm', '-f', name]);
@@ -89,7 +89,7 @@ it.live('recovers only one exact scoped intent on PostgreSQL, without row or pri
         }
       }).pipe(Effect.retry({ times: 100 }));
       const published = yield* docker(['port', name, '5432/tcp']);
-      const port = /^127\.0\.0\.1:(?<port>\d+)\s*$/u.exec(published.stdout)?.groups?.port;
+      const port = /^127\.0\.0\.1:(?<port>\d+)\s*$/u.exec(published.stdout)?.groups?.['port'];
       if (published.status !== 0 || port === undefined || Number(port) < 1 || Number(port) > 65_535) {
         return yield* fixtureFailure('Owned PostgreSQL loopback port is invalid');
       }

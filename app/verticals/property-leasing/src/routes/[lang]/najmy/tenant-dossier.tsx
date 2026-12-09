@@ -27,7 +27,6 @@ import { Button } from '@techsio/ui-kit/atoms/button';
 import { Link } from '@techsio/ui-kit/atoms/link';
 import { LinkButton } from '@techsio/ui-kit/atoms/link-button';
 import { Effect, Option, Predicate, Schema } from 'effect';
-import type { PlatformError } from 'effect';
 import { Atom } from 'effect/reactivity';
 import { browserAtomRuntime, browserRuntime } from '../../../runtime/browser-effect-runtime.ts';
 import { useEffect, useRef, useState } from 'react';
@@ -175,7 +174,7 @@ const caseFieldRequiredKey = 'property-leasing.dossier.caseFieldRequired';
 
 interface ContactsSectionProps extends DossierDraftProps {
   readonly canWrite: boolean;
-  readonly newContactId: Effect.Effect<string, PlatformError.PlatformError>;
+  readonly newContactId: Effect.Effect<string>;
 }
 const noContacts: readonly TenantContact[] = [];
 
@@ -584,7 +583,7 @@ export const TenantDossierCard = ({
   readonly counterpartyName: string;
   readonly dossier: TenantDossier | undefined;
   readonly leaseHref?: string | undefined;
-  readonly newContactId: Effect.Effect<string, PlatformError.PlatformError>;
+  readonly newContactId: Effect.Effect<string>;
   /** Logs a call, e-mail, meeting or note in the timeline. */
   readonly onLog: DossierLog;
   /** Saves a contacts or case edit against the revision its draft builds on. */

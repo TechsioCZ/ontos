@@ -156,13 +156,13 @@ export const symmyDemoExchangeConfiguration = Effect.fn('SymmyDemoExchange.confi
   let changed = false;
   for (const addition of symmyDemoExchangeRouteOperations(routeKey)) {
     const plan = yield* Schema.decodeUnknownEffect(SymmyFixtureExecutionPlanSchema)(current);
-    const existing = plan.items
-      .flatMap(({ effects }) => effects)
-      .filter(
+    const existing = plan.items.flatMap(({ effects }) =>
+      effects.filter(
         ({ operation }) =>
           operation.moduleId === addition.operation.moduleId &&
           operation.entrypointKey === addition.operation.entrypointKey,
-      );
+      ),
+    );
     if (existing.some(({ operation }) => operation.schemaVersion !== addition.operation.schemaVersion)) {
       return yield* fail(`The ${routeKey} demo operation is already enrolled at another version`);
     }
@@ -173,7 +173,7 @@ export const symmyDemoExchangeConfiguration = Effect.fn('SymmyDemoExchange.confi
     if (index === -1) {
       return yield* fail(`The ${routeKey} configuration has no capacity for the demo operation`);
     }
-    if (plan.items[index]?.effects.some(({ effectKey }) => effectKey === addition.effectKey)) {
+    if (plan.items[index]?.effects.some(({ effectKey }) => effectKey === addition.effectKey) === true) {
       return yield* fail(`The ${routeKey} demo effect key already names another operation`);
     }
     const { items } = current;

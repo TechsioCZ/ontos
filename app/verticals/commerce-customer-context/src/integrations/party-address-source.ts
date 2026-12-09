@@ -1,6 +1,6 @@
 import { requireModuleOperation } from '@app/core-runtime';
 import type { ModuleOperationRequirementError, OperationalScope } from '@app/core-runtime';
-import type { Crypto } from 'effect';
+import type { SecureRandom } from 'effect/crypto';
 import type { executePartyContactPointDetail } from '@app/party-registry/api/client';
 import type { GatewayContextClientError } from '@app/shared-contracts';
 import {
@@ -322,7 +322,7 @@ export type PartyAddressRequirementKey = typeof PartyAddressRequirementKeySchema
 export const partyContactPointExecutorForScope =
   (
     scope: OperationalScope,
-    crypto: Crypto.Crypto,
+    crypto: SecureRandom.SecureRandom['Service'],
     requirementKey?: PartyAddressRequirementKey,
   ): PartyContactPointDetailExecutor =>
   (payload, correlation) =>
@@ -354,7 +354,7 @@ export const partyContactPointExecutorForScope =
 
 export const partyBackedAddressSourceValidatorForScope = (
   scope: OperationalScope,
-  crypto: Crypto.Crypto,
+  crypto: SecureRandom.SecureRandom['Service'],
   requirementKey?: PartyAddressRequirementKey,
 ) =>
   partyBackedAddressSourceValidator(
@@ -364,7 +364,7 @@ export const partyBackedAddressSourceValidatorForScope = (
 
 export const partyBackedPostalAddressResolverForScope = (
   scope: OperationalScope,
-  crypto: Crypto.Crypto,
+  crypto: SecureRandom.SecureRandom['Service'],
   requirementKey?: PartyAddressRequirementKey,
 ) =>
   partyBackedPostalAddressResolver(

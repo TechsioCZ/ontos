@@ -104,7 +104,7 @@ const unitApplication = (release: string, seen: Ref.Ref<number>) =>
       JSON.stringify({
         bytes: body.byteLength,
         hop: request.headers['x-hop-secret'] !== undefined || request.headers['proxy-authorization'] !== undefined,
-        host: request.headers.host ?? '',
+        host: request.headers['host'] ?? '',
         marker: request.headers[DRAIN_FORWARDED_HEADER] !== undefined,
         path: request.url,
         release,
@@ -643,7 +643,7 @@ const rawExchange = (port: number, requestLine: string, headerLines: readonly st
     });
     socket.on('end', () => {
       const text = Buffer.concat(chunks).toString('utf-8');
-      const status = Number(/^HTTP\/1\.1 (?<status>\d{3})/u.exec(text)?.groups?.status ?? 0);
+      const status = Number(/^HTTP\/1\.1 (?<status>\d{3})/u.exec(text)?.groups?.['status'] ?? 0);
       const body = text.slice(text.indexOf('\r\n\r\n') + 4);
       const echo = decodeEcho(body);
       resume(

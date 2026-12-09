@@ -55,8 +55,8 @@ const recordsResponse = (revision: number) =>
     },
   });
 
-const probe = (agendas: readonly AgendaId[], useRecords = useAgendaRecords) => {
-  const Probe = () => {
+const probe = (agendas: readonly AgendaId[], useRecords = useAgendaRecords) =>
+  function Probe() {
     const ops = useRecords(agendas);
     return createElement(
       'output',
@@ -64,8 +64,6 @@ const probe = (agendas: readonly AgendaId[], useRecords = useAgendaRecords) => {
       `${ops.status}:${ops.data?.agendas[agendas[0] ?? 'assets']?.revision ?? 'none'}`,
     );
   };
-  return Probe;
-};
 
 const reads: { readonly correlation: string | undefined; readonly payload: RecordsRequest }[] = [];
 let revision = 3;

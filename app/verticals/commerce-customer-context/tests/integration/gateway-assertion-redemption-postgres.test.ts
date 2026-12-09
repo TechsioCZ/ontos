@@ -58,7 +58,7 @@ import {
   prepareCounterpartyInvitationClaimPayload,
   countCounterpartyInvitationClaims,
 } from '../support/counterparty-invitation-acceptance.ts';
-import { makeCapturingCounterpartyInvitationProofDelivery } from '../support/counterparty-invitation-proof-capture.ts';
+import { makeCapturingCounterpartyInvitationProofSealer } from '../support/counterparty-invitation-proof-capture.ts';
 import { enrollmentApplicationCompositionSnapshot } from '../support/enrollment-application-composition.ts';
 import {
   makeAcceptanceGatewayIssuer,
@@ -350,7 +350,7 @@ it.live('serves an authorized owner Read through the unchanged default API and r
       expect((yield* invoke(duringOutage)).status).toBe(200);
 
       // Valid durable redemption never grants the explicit Action executor relationship.
-      const delivery = makeCapturingCounterpartyInvitationProofDelivery();
+      const delivery = makeCapturingCounterpartyInvitationProofSealer();
       const invitation = yield* issueCounterpartyAccessInvitation(
         realm,
         delivery,

@@ -121,7 +121,6 @@ it('maps accepted source figures and keeps the source timestamp in its wire form
 it('requires current product localized facts and uses the creation display default only without a Czech name', () => {
   const item = sourceItem();
   const { localizedNames: _localizedNames, ...missingFacts } = item;
-  void _localizedNames;
   expect(Schema.is(SymmyInternalProductsProjectionSchema.fields.products.value)(missingFacts)).toBe(false);
   expect(Schema.is(SymmyInternalProductsProjectionSchema.fields.products.value)(item)).toBe(true);
   expect(symmyUpsertSourceProductCommand(item)?.name).toBe('Source title');
@@ -271,7 +270,6 @@ it('does not copy an unnamed source product or fabricate, truncate or partially 
   const [first] = item.variantSources;
   assert.isOk(first);
   const { sku: _sku, ...withoutSku } = first;
-  void _sku;
   expect(symmyUpsertSourceProductCommand({ ...item, variantSources: [withoutSku] })).toBeUndefined();
   expect(
     symmyUpsertSourceProductCommand({ ...item, variantSources: [{ ...first, sku: 'x'.repeat(65) }] }),
@@ -513,8 +511,7 @@ it.effect('runs the pending admission even after the current owner read fails', 
 it.effect('fails closed before sending owner requests when runtime identifiers are unavailable', () =>
   Effect.gen(function* requireRuntimeIdentifiers() {
     const current = fixture();
-    const { newRequestIdentifier: omitted, ...admission } = current.admission('missing');
-    void omitted;
+    const { newRequestIdentifier: _omitted, ...admission } = current.admission('missing');
     const failure = yield* copySymmyProductsToMerchandise(admission).pipe(
       Effect.provideService(FetchHttpClient.Fetch, current.fakeFetch),
       Effect.flip,

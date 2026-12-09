@@ -16,6 +16,7 @@ import { endBrowserSession } from './session-scope.ts';
 import { warmDocumentGatewayAssertions } from './document-gateway-assertions.ts';
 import { primeBrowserReads } from './[lang]/home-page-model.ts';
 import type { AuthenticatedHomePageModel } from './[lang]/home-page-model.ts';
+import { useHydrated } from './use-hydrated.ts';
 
 const authenticationRequired = 'authentication-required' as const;
 const SwitchFailureStateSchema = Schema.Literals([authenticationRequired, 'failed']);
@@ -53,7 +54,8 @@ export const useShellControls = (model: AuthenticatedHomePageModel | undefined) 
   const { language } = useModernI18n();
   const navigate = useNavigate();
   const compositionRevision = model?.compositionRevision;
-  const browserDocument = 'document' in globalThis ? globalThis.document : undefined;
+  const hydrated = useHydrated();
+  const browserDocument = hydrated && 'document' in globalThis ? globalThis.document : undefined;
   const reloadRequired =
     compositionRevision !== undefined &&
     browserDocument !== undefined &&
@@ -102,8 +104,8 @@ export const useShellControls = (model: AuthenticatedHomePageModel | undefined) 
         Effect.matchEffect({
           onFailure: (error) =>
             Effect.sync(() => {
-              void error;
               setLogoutFailed(true);
+              return error;
             }),
           onSuccess: Effect.succeed,
         }),
@@ -134,8 +136,8 @@ export const useShellControls = (model: AuthenticatedHomePageModel | undefined) 
         Effect.matchEffect({
           onFailure: (error) =>
             Effect.sync(() => {
-              void error;
               setFailed(true);
+              return error;
             }),
           onSuccess: Effect.succeed,
         }),

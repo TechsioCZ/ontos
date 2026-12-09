@@ -161,7 +161,7 @@ export const RetailEnrollmentRegistrationSchema = Schema.Struct({
     Schema.isTrimmed(),
     Schema.isMinLength(3),
     Schema.isMaxLength(320),
-    Schema.isPattern(/^[^\s@]+@[^\s@]+\.[^\s@]+$/u),
+    Schema.isPattern(/^[^\s@]+@[^\s@][^\s@.]*\.[^\s@]+$/u),
   ),
   phone: Schema.optionalKey(
     Schema.String.check(

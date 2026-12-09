@@ -1,6 +1,7 @@
 import { ActionTransportMetadataSchema } from '@app/core-runtime';
 import type { OperationalScopeRequest } from '@app/core-runtime';
-import { Crypto, Effect, Option, Schema } from 'effect';
+import { Effect, Option, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import type { Types } from 'effect';
 import { Headers as HttpHeaders, HttpRouter, HttpServerRequest } from 'effect/http';
 import type { HttpServerResponse } from 'effect/http';
@@ -19,26 +20,20 @@ const mcpRequestHeadersSchema = Schema.Struct({
 // Invalid supplied metadata stays unbound. Only the caller can supply an Action's durable idempotency key.
 const bindMcpRequestIdentity = Effect.fn('Mcp.bindRequestIdentity')(function* bindMcpRequestIdentity(
   handler: Effect.Effect<HttpServerResponse.HttpServerResponse, Types.unhandled>,
-  generatedCorrelationId: Effect.Effect<Option.Option<string>>,
+  generatedCorrelationId: Effect.Effect<string>,
 ): Effect.fn.Return<HttpServerResponse.HttpServerResponse, Types.unhandled, HttpServerRequest.HttpServerRequest> {
   const request = yield* HttpServerRequest.HttpServerRequest;
   const headers = yield* Effect.option(Schema.decodeUnknownEffect(mcpRequestHeadersSchema)(request.headers));
   if (Option.isNone(headers)) {
     return yield* handler;
   }
-  const correlationId =
-    headers.value['x-correlation-id'] === undefined
-      ? yield* generatedCorrelationId
-      : Option.some(headers.value['x-correlation-id']);
-  if (Option.isNone(correlationId)) {
-    return yield* handler;
-  }
-  let identity: OperationalScopeRequest = { correlationId: correlationId.value };
+  const correlationId = headers.value['x-correlation-id'] ?? (yield* generatedCorrelationId);
+  let identity: OperationalScopeRequest = { correlationId };
   if (headers.value['x-trace-id'] !== undefined) {
     identity = { ...identity, traceId: headers.value['x-trace-id'] };
   }
   const forwarded = request.modify({
-    headers: HttpHeaders.set(request.headers, 'x-correlation-id', correlationId.value),
+    headers: HttpHeaders.set(request.headers, 'x-correlation-id', correlationId),
   });
   const readHandler = handler.pipe(
     Effect.provideService(HttpServerRequest.HttpServerRequest, forwarded),
@@ -52,9 +47,9 @@ const bindMcpRequestIdentity = Effect.fn('Mcp.bindRequestIdentity')(function* bi
 
 export const mcpRequestIdentityMiddleware = HttpRouter.middleware()(
   Effect.gen(function* makeMcpRequestIdentityMiddleware() {
-    const crypto = yield* Crypto.Crypto;
+    const random = yield* SecureRandom.SecureRandom;
     // The router infers its error and requirement channels from this plain handler signature.
-    const generatedCorrelationId = Effect.option(crypto.randomUUIDv4());
+    const generatedCorrelationId = random.uuidV4();
     return (handler: Effect.Effect<HttpServerResponse.HttpServerResponse, Types.unhandled>) =>
       bindMcpRequestIdentity(handler, generatedCorrelationId);
   }),

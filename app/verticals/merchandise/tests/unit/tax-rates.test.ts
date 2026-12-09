@@ -9,6 +9,7 @@ import { GATEWAY_MODULE_NOT_INSTALLED_TYPE } from '@app/shared-contracts';
 import { vatRateAt } from '@app/shared-contracts/cz-vat-classifications';
 import { NodeCrypto } from '@effect/platform-node';
 import {
+  Array as EffectArray,
   ConfigProvider,
   DateTime,
   Deferred,
@@ -709,7 +710,11 @@ it.effect('the first staff read after Tax is set up takes its answer over itself
       source: 'MIGRATION',
       syncedAt: DateTime.makeUnsafe(0),
     };
-    const decision = decideTaxRates(migrated, { fetched: reads[0]?.fetched, refused: false }, yield* DateTime.now);
+    const decision = decideTaxRates(
+      migrated,
+      { fetched: EffectArray.getUnsafe(reads, 0).fetched, refused: false },
+      yield* DateTime.now,
+    );
     expect(decision.materialise?.source).toBe('TAX');
     // A held product is held no more: BOOK-IT is labelled at the reduced rate (12 %), its stored gross unchanged.
     expect(decision.held).toEqual({});

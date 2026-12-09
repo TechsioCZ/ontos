@@ -1,7 +1,7 @@
-import type { useModernI18n } from '@modern-js/plugin-i18n/runtime';
 import { useState } from 'react';
 
-type Translate = ReturnType<typeof useModernI18n>['t'];
+/** A translation of one key with its values, as the vertical's i18n runtime answers it. */
+type Translate = (...args: [key: string, values?: Readonly<Record<string, number | string>>]) => string;
 
 /** Title of the open order; the edit form names the order it changes. */
 export const orderDetailTitle = ({

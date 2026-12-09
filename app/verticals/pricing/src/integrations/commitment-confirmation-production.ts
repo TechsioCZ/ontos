@@ -11,7 +11,8 @@ import {
 } from '@app/pricing-contracts/domain/commitment-confirmation';
 import { PricingQuotationBindingSchema, PricingQuotationIssuedSchema } from '@app/pricing-contracts/domain/quotation';
 import { PricingDecisionSchema } from '@app/pricing-contracts/pricing-decision';
-import { Context, Crypto, DateTime, Effect, Layer, Option, Schema } from 'effect';
+import { Context, DateTime, Effect, Layer, Option, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 
 import type { ManageCommitmentConfirmationActionServices } from '../actions/manage-commitment-confirmation.action.ts';
 import type { CommitmentConfirmationPersistence } from '../services/commitment-confirmation-persistence.service.ts';
@@ -174,7 +175,7 @@ type CommitmentConfirmationFactoryRequirements =
 
 type PreparedCommitmentConfirmationServices = ActionServiceFactory<
   CommitmentConfirmationProductionServices,
-  Crypto.Crypto | CommitmentConfirmationFactoryRequirements
+  SecureRandom.SecureRandom | CommitmentConfirmationFactoryRequirements
 >;
 
 export const commitmentConfirmationProductionForScope = Effect.fn('PricingCommitmentConfirmation.productionForScope')(
@@ -182,7 +183,7 @@ export const commitmentConfirmationProductionForScope = Effect.fn('PricingCommit
     transaction: ScopedTransactionExecutor,
     scope: OperationalScope,
     compositionRevision: string | undefined,
-    crypto: Crypto.Crypto,
+    crypto: SecureRandom.SecureRandom['Service'],
     preparedBinding?: Effect.Success<ReturnType<typeof pricingFinalizationOwnerGateways>>['verifyBinding'],
   ): Effect.fn.Return<
     CommitmentConfirmationProductionServices,
@@ -406,7 +407,7 @@ export const prepareCommitmentConfirmationProductionServices = Effect.fn(
 )(function* prepareServices(
   payload: ManageCommitmentConfirmationPayload,
   context: ActionServicePreparationContext,
-  crypto: Crypto.Crypto,
+  crypto: SecureRandom.SecureRandom['Service'],
 ): Effect.fn.Return<PreparedCommitmentConfirmationServices, OperationContextUnavailable> {
   const binding = payload.kind === 'VERIFY_COMMITMENT_CONFIRMATION' ? payload.requestedBinding : payload.binding;
   if (
@@ -490,7 +491,7 @@ export class PricingCommitmentConfirmationProduction extends Context.Service<
 export const pricingCommitmentConfirmationProductionLive = Layer.effect(
   PricingCommitmentConfirmationProduction,
   Effect.gen(function* makeProduction() {
-    const crypto = yield* Crypto.Crypto;
+    const crypto = yield* SecureRandom.SecureRandom;
     return {
       forScope: (transaction, scope, compositionRevision) =>
         commitmentConfirmationProductionForScope(transaction, scope, compositionRevision, crypto),

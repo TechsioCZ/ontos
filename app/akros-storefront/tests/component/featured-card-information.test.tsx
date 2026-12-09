@@ -76,7 +76,7 @@ describe("Featured card information", () => {
     for (const card of cards) {
       expect(within(card).getByText("Cena dle varianty")).toBeDefined();
       expect(within(card).queryByText(/^od\s/u)).toBeNull();
-      expect(within(card).queryByText(/\d[\d\s,.]*Kč/u)).toBeNull();
+      expect(within(card).queryByText(/\d\s?Kč/u)).toBeNull();
     }
     expect(screen.getAllByText("Cena dle varianty")).toHaveLength(products.length);
   });

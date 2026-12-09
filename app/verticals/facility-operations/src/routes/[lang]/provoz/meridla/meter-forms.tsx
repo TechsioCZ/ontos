@@ -16,6 +16,7 @@ import {
   useAtomSubscribe,
 } from '@app/core-runtime/ui/form';
 import { useModernI18n } from '@modern-js/plugin-i18n/runtime';
+import type { UseModernI18nReturn } from '@modern-js/plugin-i18n/runtime';
 import { Button } from '@techsio/ui-kit/atoms/button';
 import { StatusText } from '@techsio/ui-kit/atoms/status-text';
 import { DateTime, Effect, Option, Schema } from 'effect';
@@ -72,7 +73,7 @@ const optional = <Key extends string>(key: Key, value: string) =>
 // Meter master data
 // ---------------------------------------------------------------------------------------------------------------
 
-const meterErrorText = (error: FailureReason | 'required' | undefined, t: ReturnType<typeof useModernI18n>['t']) =>
+const meterErrorText = (error: FailureReason | 'required' | undefined, t: UseModernI18nReturn['t']) =>
   error === undefined
     ? error
     : t(error === 'required' ? 'facility-operations.common.required' : `facility-operations.common.errors.${error}`);
@@ -567,7 +568,7 @@ const readingErrorKey = (error: ReadingError) => {
   }
   return `${k}.reading.${error}`;
 };
-const readingErrorText = (error: ReadingError | undefined, t: ReturnType<typeof useModernI18n>['t']) =>
+const readingErrorText = (error: ReadingError | undefined, t: UseModernI18nReturn['t']) =>
   error === undefined ? undefined : t(readingErrorKey(error));
 
 export const ReadingForm = ({

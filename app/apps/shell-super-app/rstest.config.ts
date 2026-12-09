@@ -1,6 +1,5 @@
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { withModernConfig } from '@modern-js/adapter-rstest';
@@ -28,7 +27,7 @@ const externalizeRuntimeDependencies = (
   );
 };
 
-const coreRuntimeRoot = fileURLToPath(new URL('../../packages/core-runtime/', import.meta.url));
+const coreRuntimeRoot = new URL('../../packages/core-runtime/', import.meta.url).href;
 // Generated owner modules are imported natively from disk, so core-runtime must be one Node
 // instance shared by the test bundle and those modules (brand symbols, private fields).
 const externalizeCoreRuntime = (
@@ -43,9 +42,9 @@ const externalizeCoreRuntime = (
     resolveExternal(undefined, `module-import ${pathToFileURL(createRequire(import.meta.url).resolve(request)).href}`);
     return;
   }
-  const resolved = request.startsWith('.') ? path.resolve(context, request) : undefined;
+  const resolved = request.startsWith('.') ? pathToFileURL(`${context}/${request}`).href : undefined;
   if (resolved !== undefined && resolved.startsWith(coreRuntimeRoot)) {
-    resolveExternal(undefined, `module-import ${pathToFileURL(resolved).href}`);
+    resolveExternal(undefined, `module-import ${resolved}`);
     return;
   }
   resolveExternal();
@@ -74,7 +73,7 @@ const integration = {
 };
 
 export default defineConfig({
-  output: { distPath: path.join(tmpdir(), `ontos-shell-rstest-${process.pid}`) },
+  output: { distPath: fileURLToPath(new URL(`ontos-shell-rstest-${process.pid}`, pathToFileURL(`${tmpdir()}/`))) },
   performance: { buildCache: false },
   projects: [
     {

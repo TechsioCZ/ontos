@@ -3,11 +3,11 @@ import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@ap
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
-import { SourcePersonAdmissionRequestSchema } from './source-person-admission.ts';
+import { SourcePersonOccurrenceRequestSchema } from './source-person-admission.ts';
 import { PartyRefSchema } from '../resources/party.ts';
 import { PartyContactPointRefSchema } from '../resources/party-contact-point.ts';
 
-export const SourceProfileExportPartyRequestSchema = SourcePersonAdmissionRequestSchema;
+export const SourceProfileExportPartyRequestSchema = SourcePersonOccurrenceRequestSchema;
 export type SourceProfileExportPartyRequest = typeof SourceProfileExportPartyRequestSchema.Type;
 /** The most Parties one export answers: a whole page of source customers. */
 export const SOURCE_PROFILE_EXPORT_SET_MAX = 100;

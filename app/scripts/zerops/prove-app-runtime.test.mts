@@ -29,8 +29,8 @@ const MIGRATOR = 'scripts/run-zerops-migrator.mjs';
 it('reads one package name per line and maps each to its pnpm store directories', () => {
   expect(parseExclusions('# tools\n\noxlint\n  @effect/tsgo-*  \n')).toEqual(['oxlint', PLATFORM_BUILDS]);
   const platform = storeDirectoryPattern(PLATFORM_BUILDS);
-  expect(platform.test('@effect+tsgo-linux-x64@0.69.0')).toBe(true);
-  expect(platform.test('@effect+tsgo@0.69.0')).toBe(false);
+  expect(platform.test('@effect+tsgo-linux-x64@0.73.2')).toBe(true);
+  expect(platform.test('@effect+tsgo@0.73.2')).toBe(false);
   expect(platform.test('@effectXtsgo-linux@1')).toBe(false);
   const tool = storeDirectoryPattern('oxlint');
   expect(tool.test(OXLINT_STORE)).toBe(true);

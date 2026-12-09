@@ -48,13 +48,16 @@ export const ProductVariantsProvider = ({
   const loading = value.list.status === "loading";
   useEffect(() => {
     const controller = new AbortController();
+    let active = true;
     const read = async () => {
       try {
         // The same public product read as favorites: the request market's current variants.
         const { variants } = await loadFavoriteProduct(slug, controller.signal);
-        setValue((current) => ({ ...current, list: { status: "ready", variants } }));
+        if (active) {
+          setValue((current) => ({ ...current, list: { status: "ready", variants } }));
+        }
       } catch {
-        if (!controller.signal.aborted) {
+        if (active) {
           setValue((current) => ({ ...current, list: { status: "failed" } }));
         }
       }
@@ -62,7 +65,10 @@ export const ProductVariantsProvider = ({
     if (loading) {
       void read();
     }
-    return () => controller.abort();
+    return () => {
+      active = false;
+      controller.abort();
+    };
   }, [loading, slug]);
   return <ProductVariantsContext value={value}>{children}</ProductVariantsContext>;
 };

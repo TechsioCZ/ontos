@@ -311,7 +311,7 @@ it.effect('the seeded data exercises every part of the projection', () =>
     const agendasWithDeadlines = new Set(
       overview.deadlines.map((row) => {
         const [source, agenda] = row.key.split(':');
-        return source === 'ops' ? agenda : 'agenda';
+        return source === 'ops' ? (agenda ?? 'ops') : 'agenda';
       }),
     );
     expect(EffectArray.sort([...agendasWithDeadlines], Order.String)).toEqual([

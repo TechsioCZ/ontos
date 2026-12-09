@@ -1,4 +1,7 @@
-import { CustomerProfileSourceItemSchema } from '@app/commerce-customer-context/api/customer-profile-source';
+import {
+  CustomerProfileSourceItemSchema,
+  CustomerProfileSourceResponseSchema,
+} from '@app/commerce-customer-context/api/customer-profile-source';
 import {
   EnsureRetailCustomerProfileActionAuthenticationProblemSchema,
   EnsureRetailCustomerProfileActionForbiddenProblemSchema,
@@ -10,11 +13,8 @@ import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/iso
 import { CreatePartyResultSchema } from '@app/party-registry/api';
 import { SourceProfileExportResponseSchema } from '@app/party-registry/apis/source-profile-export';
 import { PartyRefSchema } from '@app/party-registry/resources/party';
-import { SourceProcessingContextSchema } from '@app/privacy/api';
-import {
-  seedCommittedProfileSourceProcessingNativeFixture,
-  seedSourceProcessingNativeFixture,
-} from '@app/privacy/testing/source-processing-native';
+import { executeCustomerProfileSourceWithAuthorization } from '@app/commerce-customer-context/api/customer-profile-source/client';
+import { seedSourceProcessingNativeFixture } from '@app/privacy/testing/source-processing-native';
 import { makeApiKeyGatewayNativeFixture } from '@app/shell-super-app/testing/api-key-gateway-native';
 import { SymmyEffectIdSchema } from '@app/shared-contracts/symmy';
 import { SymmyJobStatusResponseSchema } from '@app/symmy-integration/api/symmy-job-status';
@@ -25,10 +25,11 @@ import {
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { assert, expect } from 'effect-rstest';
-import { Config, DateTime, Duration, Effect, FileSystem, Layer, Option, Redacted, Ref, Schema } from 'effect';
+import { Clock, Config, DateTime, Duration, Effect, FileSystem, Layer, Option, Redacted, Ref, Schema } from 'effect';
 import { FetchHttpClient, HttpBody, HttpClient } from 'effect/http';
 import { Reactivity } from 'effect/reactivity';
 
+import { SymmyFixtureJobStatusSchema } from '../../../apps/shell-super-app/api/symmy/contract.ts';
 import {
   collectFixtureDiagnostics,
   describeFixtureDiagnostics,
@@ -45,7 +46,7 @@ import {
   CustomerNativeProfileInvocationSchema,
   issueCustomerProfileFixtureRecovery,
 } from './symmy-c14-customer-recovery.mts';
-import { customerContexts, readbackContexts } from './symmy-c14-customer-contexts.mts';
+import { measurePartyReceiptCorrelation, verifySourceLedgerPlans } from './symmy-c14-privacy-ledger-plans.mts';
 import { customerItemSource, customerOccurrenceId, customersBody } from './symmy-c14-customer-public.mts';
 import { customerFixtureWorkloads, customerIntakeContext, customerWorkerKey } from './symmy-c14-customer-rules.mts';
 import {
@@ -53,6 +54,7 @@ import {
   buildProductOwner,
   buildProductWorker,
   encodeProductComposition,
+  logOwnerDiagnostics,
   nativePorts,
   productComposition,
   startProductOwner,
@@ -129,6 +131,22 @@ const observeUntil = <Value, Failure, Requirements>(
     }
     return yield* unavailable('The actual customer owner dependency graph did not settle');
   });
+
+/** Bounded identity facts from this disposable native database; no source values, credentials or payloads are logged. */
+const logCustomerJobIdentity = (admin: PgClient.PgClient, jobId: string) =>
+  admin`select
+  e.effect_key,e.state,e.version,e.owner_receipt->>'_tag' as receipt_kind,a.status as native_status,
+  e.owner_request_hash=a.request_hash as request_hash_matches,
+  e.owner_auth_context_ref=a.auth_context_ref as auth_context_matches,
+  e.owner_executor_principal_id=a.principal_id as principal_matches,
+  a.legal_entity_id is not distinct from j.legal_entity_id as legal_entity_matches,
+  (select x.target_resource_type from core.audit_events x where x.action_invocation_id=a.action_invocation_id
+    and x.event_type='action.succeeded' limit 1) as native_target_kind
+  from symmy_integration.job_effects e join symmy_integration.import_jobs j on j.job_id=e.job_id
+  left join core.action_invocations a on a.tenant_id=e.tenant_id and a.idempotency_key=e.effect_id::text
+    and a.action_key=e.effect#>>'{ref,operation,entrypointKey}' where e.job_id=${jobId}`.pipe(
+    Effect.flatMap(Effect.logError),
+  );
 
 interface OwnerRuntime {
   readonly artifacts: Effect.Success<ReturnType<typeof buildProductOwner>>;
@@ -490,7 +508,7 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
 
     const sourceRouteId = yield* uuid;
     const routeId = yield* uuid;
-    // The owner derives the occurrence of a request from its Idempotency-Key, so Privacy is seeded for that one.
+    // The one route grant covers subsequent customers and occurrences; do not create any subjects here.
     const occurrenceId = customerOccurrenceId('INTERNAL_C14_CUSTOMER_JOB', customerItemKey);
     const recordId = 'INTERNAL_C14_NAMED_PERSON';
     const observedAt = yield* DateTime.now;
@@ -509,8 +527,7 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
       routeRef: sourceRouteId,
     };
     const flatSource = { ...sourceIdentity, occurrenceId, recordId };
-    const partySourceReference = { occurrenceId, recordId, source: sourceIdentity };
-    const privacy = yield* seedSourceProcessingNativeFixture({
+    yield* seedSourceProcessingNativeFixture({
       connections: isolated.connections,
       contexts: [
         customerIntakeContext(integration.principalId, flatSource, null),
@@ -538,7 +555,7 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
           request: {
             consumerModuleId: commerceModuleId,
             operation: 'PROFILE_CREATE',
-            partySourceReference,
+            partySourceReference: { occurrenceId, recordId, source: sourceIdentity },
             source: flatSource,
             target: null,
           },
@@ -549,6 +566,26 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
       controllerRef: customerController,
       dataCategoryRefs: ['INTERNAL_C14_CUSTOMER_RECORD'],
       governancePrincipalId,
+      grants: [
+        ...['CREATE', 'EVIDENCE_READ', 'ADD_CONTACT_POINT', 'PROFILE_EXPORT'].map(
+          (operation) =>
+            ({
+              allowTargetless: false,
+              consumerModuleId: partyModuleId,
+              operation,
+              targetKinds: ['PARTY'],
+            }) as const,
+        ),
+        ...['customer-profile-source.write', 'customer-profile-source.read'].map(
+          (operation) =>
+            ({
+              allowTargetless: false,
+              consumerModuleId: commerceModuleId,
+              operation,
+              targetKinds: ['RETAIL_CUSTOMER_PROFILE'],
+            }) as const,
+        ),
+      ],
       legalEntityId,
       meaning:
         'Explicit internal fixture authorizes named source Party creation, evidence read, and Retail profile creation separately',
@@ -620,6 +657,14 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
         ...item,
         effects: [
           ...item.effects,
+          {
+            effectKey: 'permitted-contact',
+            operation: {
+              entrypointKey: 'party.registry.add-contact-point',
+              moduleId: partyModuleId,
+              schemaVersion: '1',
+            },
+          },
           {
             effectKey: 'permitted-customer-revision',
             operation: {
@@ -716,9 +761,6 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
         { ...sourceIdentity, authMethod: 'system', principalId: systemId, tenantId },
         { ...sourceIdentity, authMethod: 'api_key', principalId: integration.principalId, tenantId },
       ]),
-      ONTOS_PRIVACY_SOURCE_PROCESSING_CONTEXTS: yield* Schema.encodeEffect(
-        Schema.fromJsonString(Schema.Array(SourceProcessingContextSchema)),
-      )(privacy.contexts),
       ONTOS_SHELL_GATEWAY_BASE_URL: `${shell.baseUrl}/shell-super-app-api`,
       PARTY_REGISTRY_DATABASE_URL: partyUrl.href,
       PARTY_REGISTRY_WORKER_DATABASE_URL: partyWorkerUrl.href,
@@ -737,9 +779,9 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
     if (moduleKey === undefined) {
       return yield* unavailable('The actual independent module credential is missing');
     }
-    // The Party owner commits the first job's create-party and loses its response. The marker stays for the whole
-    // proof, so the Party receipt read stays down: the worker can settle only by sending the persisted request
-    // again under the persisted key and taking the reply Core saved with the commit.
+    // The Party owner commits the first job's create-party and loses its response. Its receipt read stays down
+    // through that recovery, so the worker must use the persisted key and Core's saved reply. Release the fault
+    // once this is proved: later, unfaulted contact receipts use the same owner read endpoint.
     const fs = yield* FileSystem.FileSystem;
     const faultMarker = `${yield* fs.makeTempDirectoryScoped({ prefix: 'INTERNAL_C14_CUSTOMER_' })}/drop-party-response`;
     yield* fs.writeFileString(faultMarker, 'INTERNAL_C14 transport fault after native Party commit');
@@ -861,13 +903,13 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
               Effect.flatMap(Effect.logError),
             ),
             admin`select
-                (select count(*)::integer from party.parties where tenant_id=${tenantId}) as parties,
-                (select count(*)::integer from commerce_customer_context.customer_profiles where tenant_id=${tenantId}) as profiles`.pipe(
+                  (select count(*)::integer from party.parties where tenant_id=${tenantId}) as parties,
+                  (select count(*)::integer from commerce_customer_context.customer_profiles where tenant_id=${tenantId}) as profiles`.pipe(
               Effect.flatMap(Effect.logError),
             ),
             admin`select action_key,status,count(*)::integer as count from core.action_invocations
-                where tenant_id=${tenantId} and action_key in ('party.registry.create-party','commerce.customer-context.ensure-retail-customer-profile')
-                group by action_key,status`.pipe(Effect.flatMap(Effect.logError)),
+                  where tenant_id=${tenantId} and action_key in ('party.registry.create-party','commerce.customer-context.ensure-retail-customer-profile')
+                  group by action_key,status`.pipe(Effect.flatMap(Effect.logError)),
           ],
           { concurrency: 1 },
         ),
@@ -883,6 +925,8 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
     const lostVersion = yield* Ref.get(lostResponseVersion);
     assert.isTrue(Option.isSome(lostVersion));
     expect(partyEffect.version).toBe(Option.getOrThrow(lostVersion) + 2);
+    expect(yield* fs.exists(faultMarker)).toBe(true);
+    yield* fs.remove(faultMarker);
     const partyReceipt = yield* Schema.decodeUnknownEffect(partyReceiptSchema)(partyEffect.owner_receipt);
     const profileReceipt = yield* Schema.decodeUnknownEffect(profileReceiptSchema)(profileEffect.owner_receipt);
     expect(profileReceipt.partyRef).toEqual(partyReceipt.partyRef);
@@ -970,66 +1014,26 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
         shellGatewayBaseUrl: environment.ONTOS_SHELL_GATEWAY_BASE_URL,
         tenantId,
       });
-    const proofTransport = yield* acquireReceiptTransport();
     const roundTripKey = 'INTERNAL_C14_CUSTOMER_GET_POST';
     const beforeDisableKey = 'INTERNAL_C14_CUSTOMER_BEFORE_DISABLE';
     const roundTripSource = customerItemSource(sourceIdentity, roundTripKey, customerItemKey, recordId);
-    const scope = {
-      integrationPrincipalId: integration.principalId,
-      partyId: partyReceipt.partyRef.resourceId,
-      profileId: profileReceipt.profileRef.resourceId,
-      source: sourceIdentity,
-      systemId,
-    };
-    // The same customer sent again (its GET source id is its customerId), and a request admitted before the
-    // integration principal is disabled: both name their own occurrences.
-    const roundTripContexts = [
-      ...customerContexts(scope, roundTripKey, [{ kind: 'existing', recordId }]),
-      ...customerContexts(scope, beforeDisableKey, [{ kind: 'existing', recordId }]),
-    ];
-    const readContexts = readbackContexts(scope, flatSource, partySourceReference);
-    // A source assertion names no owner target; what is aimed at the existing Party or profile is a DATA use.
-    const sourceReadback = yield* seedSourceProcessingNativeFixture({
-      connections: isolated.connections,
-      contexts: roundTripContexts.filter(({ request }) => request.target === null),
-      contractEvidenceRef: 'INTERNAL_C14_EXPLICIT_PUBLIC_CUSTOMER_INTAKE',
-      controllerRef: customerController,
-      dataCategoryRefs: ['INTERNAL_C14_CUSTOMER_RECORD'],
-      governancePrincipalId,
-      legalEntityId,
-      meaning: 'Independent current internal policy permits the same public customer to be named and matched again',
-      tenantId,
-    });
-    const dataPrivacy = yield* seedCommittedProfileSourceProcessingNativeFixture({
-      connections: isolated.connections,
-      contexts: [...roundTripContexts.filter(({ request }) => request.target !== null), ...readContexts],
-      contractEvidenceRef: 'INTERNAL_C14_EXPLICIT_CUSTOMER_MATCH_AND_READ_CONTRACT',
-      controllerRef: customerController,
-      dataCategoryRefs: ['INTERNAL_C14_CUSTOMER_RECORD'],
-      governancePrincipalId,
-      legalEntityId,
-      meaning:
-        'Independent current internal policy permits matching and reading only the original Party and Retail profile for this qualified source record',
-      profileReceipt: proofTransport,
-      tenantId,
-    }).pipe(
-      Effect.tapError(() =>
-        Effect.all([
-          shell.gatewayDiagnostics().pipe(Effect.flatMap(Effect.logError)),
-          shell.issuerDiagnostics().pipe(Effect.flatMap(Effect.logError)),
-          ...[...ownerDiagnostics].map(([appId, diagnostic]) =>
-            diagnostic.pipe(Effect.flatMap((message) => Effect.logError({ appId, message }))),
-          ),
-        ]),
-      ),
-    );
-    expect(dataPrivacy.personAdmission.partyRef).toEqual(partyReceipt.partyRef);
-    expect(dataPrivacy.profileReceipt.result.profileRef).toEqual(profileReceipt.profileRef);
+    // Recovery reads the real committed profile; it does not insert a Privacy subject or grant.
     if (scenario === 'readback') {
+      yield* verifySourceLedgerPlans(admin, tenantId, legalEntityId);
+      const proofTransport = yield* acquireReceiptTransport();
+      const proof = yield* executeCustomerProfileSourceWithAuthorization(
+        proofTransport.request,
+        Redacted.value(proofTransport.authorization),
+        proofTransport.requestCorrelation,
+        { baseUrl: proofTransport.baseUrl, compositionRevision: proofTransport.compositionRevision },
+      );
+      assert.isOk(Schema.is(CustomerProfileSourceResponseSchema.members[4])(proof));
+      expect(proof.currentAdmission.partyRef).toEqual(partyReceipt.partyRef);
+      expect(proof.receipt.result.profileRef).toEqual(profileReceipt.profileRef);
       const readOnlyTransport = yield* acquireReceiptTransport();
       const readOnlyWriteKey = 'INTERNAL_C14_READ_RECOVERY_CANNOT_WRITE';
       const deniedRecoveryWrite = yield* executeEnsureRetailCustomerProfileWithAuthorization(
-        dataPrivacy.profileReceipt.intent,
+        proof.receipt.intent,
         Redacted.value(readOnlyTransport.authorization),
         yield* uuid,
         {
@@ -1052,29 +1056,8 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
           where tenant_id=${tenantId} and idempotency_key=${readOnlyWriteKey}`;
       expect(readOnlyWrites).toEqual({ count: 0 });
     }
-    const privacyRuntime = ownerRuntimes.get('privacy');
-    if (privacyRuntime === undefined) {
-      return yield* unavailable('The actual Privacy receiver is required for the independent DATA policy phase');
-    }
-    yield* privacyRuntime.receiver.child.kill();
-    yield* privacyRuntime.receiver.child.exitCode;
-    const restartedPrivacy = yield* startProductOwner({
-      artifacts: privacyRuntime.artifacts,
-      contract: privacyRuntime.contract,
-      environment: {
-        ...environment,
-        ONTOS_PRIVACY_SOURCE_PROCESSING_CONTEXTS: yield* Schema.encodeEffect(
-          Schema.fromJsonString(Schema.Array(SourceProcessingContextSchema)),
-        )([...privacy.contexts, ...sourceReadback.contexts, ...dataPrivacy.contexts]),
-      },
-      moduleKey: privacyRuntime.moduleKey,
-      port: privacyRuntime.port,
-      prefix: privacyApiPrefix,
-    });
-    ownerDiagnostics.set('privacy', restartedPrivacy.diagnostic);
-    ownerRuntimes.set('privacy', { ...privacyRuntime, receiver: restartedPrivacy });
     yield* Effect.logInfo(
-      'INTERNAL_C14 historical native receipt admitted separate DATA policies between independent jobs',
+      'INTERNAL_C14 reads use the original standing grant without customer-specific fixture writes',
     );
     const exportedCustomer = yield* readCustomers(
       {
@@ -1103,6 +1086,71 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
       // The refused reads and wrong-route controls above created nothing and ran no further owner action.
       expect((yield* tenantRows)[0]).toEqual({ parties: 1, profiles: 1 });
       expect((yield* ownerWrites)[0]).toEqual({ party: 1, profile: 1 });
+      // Fill one normal partner page through the actual governed intake and owners, without inserting profiles,
+      // Party receipts or Privacy subjects. Its export measures the complete runtime-role proof path, not an admin
+      // lookup on copies of indexes. The fixed limit keeps page cost comparable in CI (the first customer is above).
+      const pageCustomers = Array.from({ length: 49 }, (_, index) => ({
+        customerId: `INTERNAL_C14_PAGE_${String(index).padStart(2, '0')}`,
+        firstName: `PagePerson${index}`,
+        kind: 'PERSON' as const,
+        lastName: `Fixture${index}`,
+      }));
+      const pageKey = 'INTERNAL_C14_FULL_PAGE';
+      const pageJobs = yield* Effect.forEach(
+        [0, 16, 32, 48],
+        (offset) => {
+          const customers = pageCustomers.slice(offset, offset + 16);
+          return submitFor(`${pageKey}_${offset}`, customersBody(...customers)).pipe(
+            Effect.map((job) => ({ ...job, expected: customers.length * 2 })),
+          );
+        },
+        { concurrency: 1 },
+      );
+      const pageWorker = yield* startProductWorker(
+        workerArtifact,
+        { ...environment, ONTOS_C14_WORKER_CLAIM_OWNER: pageKey },
+        moduleKey,
+      );
+      yield* observeUntil(
+        Effect.forEach(
+          pageJobs,
+          ({ expected, jobId }) =>
+            admin<{ settled: number; total: number }>`select count(*)::integer as total,
+            count(*) filter(where state='settled')::integer as settled from symmy_integration.job_effects
+            where job_id=${jobId}`.pipe(
+              Effect.map((rows) => rows[0]?.total === expected && rows[0].settled === expected),
+            ),
+          { concurrency: 1 },
+        ),
+        (done) => done.every(Boolean),
+        2400,
+      ).pipe(
+        Effect.tapError(() =>
+          Effect.all([
+            pageWorker.diagnostic.pipe(Effect.flatMap(Effect.logError)),
+            logOwnerDiagnostics(shell.gatewayDiagnostics(), ownerDiagnostics),
+          ]),
+        ),
+      );
+      yield* pageWorker.child.kill();
+      yield* pageWorker.child.exitCode;
+      for (const pass of ['cold', 'warm']) {
+        const started = yield* Clock.monotonicTimeNanos;
+        const response = yield* client.get(`${shell.baseUrl}/api/symmy/v1/admin/customers?limit=50`, { headers });
+        expect(response.status).toBe(200);
+        const page = yield* response.json.pipe(Effect.flatMap(Schema.decodeUnknownEffect(customerReadbackSchema)));
+        expect(page).toMatchObject({ count: 50, limit: 50, offset: 0 });
+        expect(page.customers).toHaveLength(50);
+        expect(new Set(page.customers.map(({ sourceRecordId }) => sourceRecordId)).size).toBe(50);
+        expect(page.customers.every(({ party }) => party !== undefined)).toBe(true);
+        yield* Effect.logInfo({
+          elapsedSeconds: Number((yield* Clock.monotonicTimeNanos) - started) / 1e9,
+          event: 'standing-source-full-page',
+          items: 50,
+          pass,
+        });
+      }
+      yield* measurePartyReceiptCorrelation(admin, tenantId, legalEntityId, recordId, sourceIdentity);
       return yield* Effect.void;
     }
     const sourceBinding = admin`select source_occurrence_id,source_order
@@ -1174,73 +1222,15 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
     // A second customer, so that paging and search are exercised over more than one customer.
     const secondRecordId = 'INTERNAL_C14_SECOND_PERSON';
     const secondKey = 'INTERNAL_C14_CUSTOMER_SECOND';
-    const secondFlatSource = {
-      ...sourceIdentity,
-      occurrenceId: customerOccurrenceId(secondKey, customerItemKey),
-      recordId: secondRecordId,
-    };
-    const secondCreation = yield* seedSourceProcessingNativeFixture({
-      connections: isolated.connections,
-      contexts: customerContexts(scope, secondKey, [{ kind: 'created', recordId: secondRecordId }]),
-      contractEvidenceRef: 'INTERNAL_C14_EXPLICIT_SECOND_CUSTOMER_CONTRACT',
-      controllerRef: customerController,
-      dataCategoryRefs: ['INTERNAL_C14_CUSTOMER_RECORD'],
-      governancePrincipalId,
-      legalEntityId,
-      meaning: 'Independent current internal policy permits creating the second named person and its Retail profile',
-      tenantId,
+    const secondContact = { preferred: true, type: 'EMAIL' as const, value: 'Grace.Hopper@Example.test' };
+    const secondBody = customersBody({
+      contacts: [secondContact],
+      customerId: secondRecordId,
+      firstName: 'Grace',
+      kind: 'PERSON',
+      lastName: 'Hopper',
     });
-    const restartPrivacy = (contexts: readonly (typeof privacy.contexts)[number][]) =>
-      Effect.gen(function* restartPrivacyWith() {
-        const current = ownerRuntimes.get('privacy');
-        if (current === undefined) {
-          return yield* unavailable('The actual Privacy receiver is required for the second customer');
-        }
-        yield* current.receiver.child.kill();
-        yield* current.receiver.child.exitCode;
-        const restarted = yield* startProductOwner({
-          artifacts: current.artifacts,
-          contract: current.contract,
-          environment: {
-            ...environment,
-            ONTOS_PRIVACY_SOURCE_PROCESSING_CONTEXTS: yield* Schema.encodeEffect(
-              Schema.fromJsonString(Schema.Array(SourceProcessingContextSchema)),
-            )(contexts),
-          },
-          moduleKey: current.moduleKey,
-          port: current.port,
-          prefix: privacyApiPrefix,
-        });
-        ownerDiagnostics.set('privacy', restarted.diagnostic);
-        ownerRuntimes.set('privacy', { ...current, receiver: restarted });
-        return yield* Effect.void;
-      });
-    // The first customer's binding moved to its newest observation, which the profile read now names.
-    const roundTripReadback = yield* seedCommittedProfileSourceProcessingNativeFixture({
-      connections: isolated.connections,
-      contexts: readbackContexts(scope, roundTripSource, partySourceReference).filter(
-        ({ request }) => request.operation === 'customer-profile-source.read',
-      ),
-      contractEvidenceRef: 'INTERNAL_C14_EXPLICIT_ROUND_TRIP_READ_CONTRACT',
-      controllerRef: customerController,
-      dataCategoryRefs: ['INTERNAL_C14_CUSTOMER_RECORD'],
-      governancePrincipalId,
-      legalEntityId,
-      meaning: 'Independent current internal policy permits reading the first Retail profile at its newest observation',
-      profileReceipt: yield* acquireReceiptTransport(),
-      tenantId,
-    });
-    const priorPrivacy = [
-      ...privacy.contexts,
-      ...sourceReadback.contexts,
-      ...dataPrivacy.contexts,
-      ...roundTripReadback.contexts,
-    ];
-    yield* restartPrivacy([...priorPrivacy, ...secondCreation.contexts]);
-    const secondAccepted = yield* submitFor(
-      secondKey,
-      customersBody({ customerId: secondRecordId, firstName: 'Grace', kind: 'PERSON', lastName: 'Hopper' }),
-    );
+    const secondAccepted = yield* submitFor(secondKey, secondBody);
     const secondWorker = yield* startProductWorker(
       workerArtifact,
       { ...environment, ONTOS_C14_WORKER_CLAIM_OWNER: secondKey },
@@ -1250,10 +1240,11 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
       admin`select effect_id,effect_key,owner_invocation_id,owner_receipt,state from symmy_integration.job_effects where job_id=${secondAccepted.jobId}`.pipe(
         Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(effectSchema))),
       ),
-      (rows) => rows.length === 2 && rows.every(({ state }) => state === 'settled'),
+      (rows) => rows.length === 3 && rows.every(({ state }) => state === 'settled'),
     ).pipe(
       Effect.tapError(() =>
         Effect.all([
+          logCustomerJobIdentity(admin, secondAccepted.jobId),
           secondWorker.diagnostic.pipe(Effect.flatMap(Effect.logError)),
           shell.gatewayDiagnostics().pipe(Effect.flatMap(Effect.logError)),
           ...[...ownerDiagnostics].map(([appId, diagnostic]) =>
@@ -1267,7 +1258,7 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
     assert.isOk(secondPartyEffect);
     assert.isOk(secondProfileEffect);
     const secondParty = yield* Schema.decodeUnknownEffect(partyReceiptSchema)(secondPartyEffect.owner_receipt);
-    const secondProfile = yield* Schema.decodeUnknownEffect(profileReceiptSchema)(secondProfileEffect.owner_receipt);
+    expect(secondEffects.every((effect) => Option.isSome(effect.owner_invocation_id))).toBe(true);
     expect(secondParty.partyRef.resourceId).not.toBe(partyReceipt.partyRef.resourceId);
     const secondProfileRows =
       yield* admin`select a.action_invocation_id as "actionInvocationId",a.action_key as "actionKey",
@@ -1288,49 +1279,49 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
       }>`select status from core.outbox_deliveries where outbox_delivery_id=${secondDeliveryId}`,
       (rows) => rows.some(({ status }) => status === 'done'),
     );
+    yield* searchTwoCustomers({ client, headers, recordId, secondRecordId, shell });
+    const resend = yield* submitFor('INTERNAL_C14_SECOND_CONTACT_RESEND', secondBody);
+    const resent = yield* observeUntil(
+      admin`select effect_id,effect_key,owner_invocation_id,owner_receipt,state from symmy_integration.job_effects where job_id=${resend.jobId}`.pipe(
+        Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(effectSchema))),
+      ),
+      (rows) => rows.length === 3 && rows.every((row) => row.state === 'settled'),
+    ).pipe(
+      Effect.tapError(() =>
+        Effect.all([
+          logCustomerJobIdentity(admin, resend.jobId),
+          secondWorker.diagnostic.pipe(Effect.flatMap(Effect.logError)),
+          logOwnerDiagnostics(shell.gatewayDiagnostics(), ownerDiagnostics),
+        ]),
+      ),
+    );
+    const resentContact = resent.find(({ effect_key }) => effect_key === 'contact-add');
+    assert.isOk(resentContact !== undefined);
+    // A new occurrence cannot ADD an already-bound source contact again. The permanent owner refusal settles,
+    // but supplies no committed receipt or native success identity; the person and profile still match normally.
+    expect(Option.isNone(resentContact.owner_invocation_id)).toBe(true);
+    expect(resentContact.owner_receipt).toBeNull();
+    expect(
+      resent
+        .filter(({ effect_key }) => effect_key !== 'contact-add')
+        .every((effect) => Option.isSome(effect.owner_invocation_id)),
+    ).toBe(true);
+    const resendStatusResponse = yield* client.get(`${shell.baseUrl}/api/symmy/v1/jobs/${resend.jobId}`, { headers });
+    expect(resendStatusResponse.status).toBe(200);
+    const resendStatus = yield* resendStatusResponse.json.pipe(
+      Effect.flatMap(Schema.decodeUnknownEffect(SymmyFixtureJobStatusSchema.members[1])),
+    );
+    expect(resendStatus).toMatchObject({ status: 'completed_partial' });
+    expect(resendStatus.items.flatMap(({ effects }) => effects).some(({ status }) => status === 'denied')).toBe(true);
+    expect((yield* tenantRows)[0]).toEqual({ parties: 2, profiles: 2 });
+    const [contactCount] = yield* admin<{
+      count: number;
+    }>`select count(*)::integer as count from party.party_contact_points where tenant_id=${tenantId}`;
+    assert.isOk(contactCount !== undefined);
+    expect(contactCount.count).toBe(1);
+    expect((yield* ownerWrites)[0]).toEqual({ party: 4, profile: 4 });
     yield* secondWorker.child.kill();
     yield* secondWorker.child.exitCode;
-    const secondTransport = yield* issueCustomerProfileFixtureRecovery({
-      compositionRevision: snapshot.composition.revision,
-      deliveryId: secondDeliveryId,
-      expectedReadPrincipalId: systemId,
-      legalEntityId,
-      moduleApiKey: moduleKey,
-      nativeAction: secondNative,
-      operationRequirementKey: profileRecoveryRequirement.key,
-      request: {
-        effectId: secondProfileEffect.effect_id,
-        issuer: sourceIdentity.issuer,
-        mappingRevision: internalCustomerSource.mappingVersion,
-        mode: 'MINIMAL_RECEIPT',
-        namespace: sourceIdentity.namespace,
-        recordType: sourceIdentity.recordType,
-        route: { id: sourceRouteId, revision: internalCustomerSource.routeRevision },
-      },
-      shellGatewayBaseUrl: environment.ONTOS_SHELL_GATEWAY_BASE_URL,
-      tenantId,
-    });
-    const secondReadback = yield* seedCommittedProfileSourceProcessingNativeFixture({
-      connections: isolated.connections,
-      contexts: readbackContexts(
-        { ...scope, partyId: secondParty.partyRef.resourceId, profileId: secondProfile.profileRef.resourceId },
-        secondFlatSource,
-        { occurrenceId: secondFlatSource.occurrenceId, recordId: secondRecordId, source: sourceIdentity },
-      ),
-      contractEvidenceRef: 'INTERNAL_C14_EXPLICIT_SECOND_CUSTOMER_READ_CONTRACT',
-      controllerRef: customerController,
-      dataCategoryRefs: ['INTERNAL_C14_CUSTOMER_RECORD'],
-      governancePrincipalId,
-      legalEntityId,
-      meaning: 'Independent current internal policy permits reading only the second Party and Retail profile',
-      profileReceipt: secondTransport,
-      tenantId,
-    });
-    yield* restartPrivacy([...priorPrivacy, ...secondCreation.contexts, ...secondReadback.contexts]);
-    // The Party owner holds the contact of the second customer; the search reaches it through the same Privacy export.
-    yield* admin`insert into party.party_contact_points(tenant_id,party_id,contact_point_type,display_value,normalized_value,normalization_version,privacy_classification,valid_from,provenance_source,provenance_method,accepted_by_action_invocation_id,accepted_by_principal_id,policy_version)
-          values(${tenantId},${secondParty.partyRef.resourceId},'EMAIL','Grace.Hopper@Example.test','grace.hopper@example.test','email.v1','PERSONAL','2020-01-01T00:00:00Z','internal-fixture','DECLARATION',${Option.getOrThrow(secondPartyEffect.owner_invocation_id)},${systemId},'fixture')`;
-    yield* searchTwoCustomers({ client, headers, recordId, secondRecordId, shell });
     yield* Effect.logInfo({ phase: 'customer-roundtrip-and-search-accepted' });
     const admittedBeforeDisable = yield* submitFor(beforeDisableKey);
     expect(admittedBeforeDisable.jobId).not.toBe(accepted.jobId);
@@ -1354,7 +1345,7 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
       count: number;
     }>`select count(*)::integer as count from core.action_invocations
           where tenant_id=${tenantId} and status='succeeded' and action_key in ('party.registry.create-party','commerce.customer-context.ensure-retail-customer-profile')`;
-    expect(afterDisableWrites?.count).toBe(6);
+    expect(afterDisableWrites?.count).toBe(8);
     yield* disabledWorker.child.kill();
     yield* disabledWorker.child.exitCode;
     yield* Effect.logInfo({ phase: 'customer-scenario-complete' });

@@ -21,7 +21,8 @@ import {
   CommittedOrderApprovalEvidenceResponseSchema,
 } from '@app/commerce-order-contracts/committed-order-approval-evidence';
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
-import { Clock, Config, Crypto, DateTime, Effect, Schema } from 'effect';
+import { Clock, Config, DateTime, Effect, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import type { ConsumeOrderPurchaseApprovalPayload } from '../../shared/actions/consume-order-purchase-approval.ts';
 import { ConsumeOrderPurchaseApprovalPayloadSchema } from '../../shared/actions/consume-order-purchase-approval.ts';
 import {
@@ -233,7 +234,7 @@ export const prepareOrderApprovalConsumptionService = Effect.fn('OrderApprovalCo
   function* prepareServices(payload: ConsumeOrderPurchaseApprovalPayload, context: ActionServicePreparationContext) {
     const { scope } = context;
     const composition = yield* ActiveApplicationCompositionService;
-    const crypto = yield* Crypto.Crypto;
+    const crypto = yield* SecureRandom.SecureRandom;
     const configured = yield* configuration.pipe(Effect.mapError(unavailable));
     if (scope.legalEntityId === undefined || !isOrderConsumerActor(scope, payload)) {
       return yield* denied();

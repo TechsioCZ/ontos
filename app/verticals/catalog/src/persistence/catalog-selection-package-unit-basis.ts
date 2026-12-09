@@ -18,6 +18,8 @@ import {
   setCompositionRevisions,
   variantUnitDivisibility,
 } from '../database/schema.ts';
+import { queriedCatalogRows, wholeRow } from './catalog-rows.ts';
+import type { CatalogRows } from './catalog-rows.ts';
 import { CatalogPersistenceUnavailable } from './errors.ts';
 import { resolveEffectiveRevision } from './package-persistence.ts';
 import { setCompositionPersistenceForScope } from './set-composition-persistence.ts';
@@ -395,6 +397,7 @@ const readUnit = Effect.fn('CatalogSelectionPackageUnitBasis.readUnit')(function
   tenantId: string,
   targetId: string,
   isPackage: boolean,
+  catalogRows: CatalogRows,
 ) {
   const [target] = isPackage
     ? yield* transaction
@@ -407,36 +410,33 @@ const readUnit = Effect.fn('CatalogSelectionPackageUnitBasis.readUnit')(function
           ),
         )
         .limit(1)
-    : yield* transaction
-        .select()
-        .from(variantUnitDivisibility)
-        .where(and(eq(variantUnitDivisibility.tenantId, tenantId), eq(variantUnitDivisibility.variantId, targetId)))
-        .limit(1);
+    : yield* catalogRows.read(
+        'variantUnitDivisibility',
+        { tenantId, variantId: targetId },
+        (condition) => transaction.select().from(variantUnitDivisibility).where(condition).limit(1),
+        wholeRow,
+      );
   if (target === undefined || !revisionValid(target.currentRevision)) {
     return fail('INDETERMINATE', 'Target Unit or divisibility proof is missing');
   }
-  const [unit] = yield* transaction
-    .select()
-    .from(productUnits)
-    .where(and(eq(productUnits.tenantId, tenantId), eq(productUnits.unitId, target.unitId)))
-    .limit(1);
+  const [unit] = yield* catalogRows.read(
+    'productUnits',
+    { tenantId, unitId: target.unitId },
+    (condition) => transaction.select().from(productUnits).where(condition).limit(1),
+    wholeRow,
+  );
   if (unit === undefined || !revisionValid(unit.currentRuleRevision)) {
     return fail('INDETERMINATE', 'Current Unit proof is missing');
   }
   if (unit.lifecycleState !== 'ACTIVE') {
     return fail('INVALID', 'Product Unit is retired');
   }
-  const [rule] = yield* transaction
-    .select()
-    .from(productUnitRuleRevisions)
-    .where(
-      and(
-        eq(productUnitRuleRevisions.tenantId, tenantId),
-        eq(productUnitRuleRevisions.unitId, unit.unitId),
-        eq(productUnitRuleRevisions.revision, unit.currentRuleRevision),
-      ),
-    )
-    .limit(1);
+  const [rule] = yield* catalogRows.read(
+    'productUnitRuleRevisions',
+    { revision: unit.currentRuleRevision, tenantId, unitId: unit.unitId },
+    (condition) => transaction.select().from(productUnitRuleRevisions).where(condition).limit(1),
+    wholeRow,
+  );
   if (rule === undefined || rule.lifecycleState !== 'ACTIVE') {
     return fail('INDETERMINATE', 'Current Unit rule is missing or unusable');
   }
@@ -460,26 +460,23 @@ const readParents = Effect.fn('CatalogSelectionPackageUnitBasis.readParents')(fu
   transaction: ScopedTransaction,
   tenantId: string,
   selection: CatalogSelection,
+  catalogRows: CatalogRows,
 ) {
-  const [product] = yield* transaction
-    .select()
-    .from(products)
-    .where(and(eq(products.tenantId, tenantId), eq(products.productId, selection.productRef.resourceId)))
-    .limit(1);
+  const [product] = yield* catalogRows.read(
+    'products',
+    { productId: selection.productRef.resourceId, tenantId },
+    (condition) => transaction.select().from(products).where(condition).limit(1),
+    wholeRow,
+  );
   if (product === undefined) {
     return fail('INDETERMINATE', 'Product owner proof is missing');
   }
-  const [variant] = yield* transaction
-    .select()
-    .from(productVariants)
-    .where(
-      and(
-        eq(productVariants.tenantId, tenantId),
-        eq(productVariants.productId, product.productId),
-        eq(productVariants.variantId, selection.variantRef.resourceId),
-      ),
-    )
-    .limit(1);
+  const [variant] = yield* catalogRows.read(
+    'productVariants',
+    { productId: product.productId, tenantId, variantId: selection.variantRef.resourceId },
+    (condition) => transaction.select().from(productVariants).where(condition).limit(1),
+    wholeRow,
+  );
   if (variant === undefined) {
     return fail('INDETERMINATE', 'Variant owner proof is missing');
   }
@@ -529,17 +526,19 @@ const assessOmittedConfiguration = Effect.fn('CatalogSelectionPackageUnitBasis.a
     variantId: string,
     packageDefinitionId: string | undefined,
     now: Date,
+    catalogRows: CatalogRows,
     selectedDefinitionId?: string,
   ) {
-    const definitions = yield* transaction
-      .select({ definitionId: productConfigurationDefinitions.definitionId })
-      .from(productConfigurationDefinitions)
-      .where(
-        and(
-          eq(productConfigurationDefinitions.tenantId, scope.tenantId),
-          eq(productConfigurationDefinitions.productId, productId),
-        ),
-      );
+    const definitions = yield* catalogRows.read(
+      'productConfigurationDefinitions',
+      { productId, tenantId: scope.tenantId },
+      (condition) =>
+        transaction
+          .select({ definitionId: productConfigurationDefinitions.definitionId })
+          .from(productConfigurationDefinitions)
+          .where(condition),
+      wholeRow,
+    );
     if (selectedDefinitionId !== undefined && !definitions.some((item) => item.definitionId === selectedDefinitionId)) {
       return fail('INDETERMINATE', 'Selected Configuration definition is absent from owner applicability');
     }
@@ -671,6 +670,7 @@ const assessSelectionConfiguration = Effect.fn('CatalogSelectionPackageUnitBasis
     productId: string,
     variantId: string,
     now: Date,
+    catalogRows: CatalogRows,
   ) {
     const packageDefinitionId = selection.packageOption?.optionRef.resourceId;
     if (selection.configuration === undefined) {
@@ -681,6 +681,7 @@ const assessSelectionConfiguration = Effect.fn('CatalogSelectionPackageUnitBasis
         variantId,
         packageDefinitionId,
         now,
+        catalogRows,
       );
       return failure ?? { status: 'PROVEN' as const };
     }
@@ -703,6 +704,7 @@ const assessSelectionConfiguration = Effect.fn('CatalogSelectionPackageUnitBasis
       variantId,
       packageDefinitionId,
       now,
+      catalogRows,
       selection.configuration.definition.resourceRef.resourceId,
     );
     return remainingFailure ?? selected;
@@ -710,14 +712,18 @@ const assessSelectionConfiguration = Effect.fn('CatalogSelectionPackageUnitBasis
 );
 
 /** Read inside Core's scoped transaction; lower content edges remain pinned to exact revisions. */
-export const catalogSelectionPackageUnitBasisForScope = (transaction: ScopedTransaction, scope: OperationalScope) => ({
+export const catalogSelectionPackageUnitBasisForScope = (
+  transaction: ScopedTransaction,
+  scope: OperationalScope,
+  catalogRows: CatalogRows = queriedCatalogRows,
+) => ({
   read: Effect.fn('CatalogSelectionPackageUnitBasis.read')(function* read(selection: CatalogSelection, now: Date) {
     const { tenantId } = scope;
     const inputFailure = selectionInputFailure(selection, tenantId, now);
     if (inputFailure !== undefined) {
       return inputFailure;
     }
-    const parents = yield* readParents(transaction, tenantId, selection);
+    const parents = yield* readParents(transaction, tenantId, selection, catalogRows);
     if (parents.status !== 'CURRENT') {
       return parents;
     }
@@ -759,6 +765,7 @@ export const catalogSelectionPackageUnitBasisForScope = (transaction: ScopedTran
       product.productId,
       variant.variantId,
       now,
+      catalogRows,
     );
     if (configuration.status !== 'PROVEN') {
       return configuration;
@@ -768,6 +775,7 @@ export const catalogSelectionPackageUnitBasisForScope = (transaction: ScopedTran
       tenantId,
       option?.optionRef.resourceId ?? variant.variantId,
       option !== undefined,
+      catalogRows,
     );
     if (unitBasis.status !== 'CURRENT') {
       return unitBasis;

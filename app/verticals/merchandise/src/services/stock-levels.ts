@@ -146,7 +146,6 @@ const toVariantRecord = (
   const grossPriceMinor = shownGrossOf(variant, variant.priceMinor, rate);
   // The Symmy mapping stays on product.variants; a variant record (strictly decoded by every read) has no such key.
   const { catalogVariantId: _catalogVariant, ...fields } = variant;
-  void _catalogVariant;
   const record: VariantRecord = {
     ...fields,
     active: variant.active !== false,
@@ -231,7 +230,6 @@ export const toProductRecord = (
   // A product with variants sells only at its variants' prices: its price including VAT is their lowest, or none when
   // no variant has one yet; never a gross stored on the product itself.
   const { grossPriceMinor: _own, ...unpriced } = product;
-  void _own;
   const record: ProductRecord = {
     ...unpriced,
     availability: product.active ? best : 'OUT_OF_STOCK',

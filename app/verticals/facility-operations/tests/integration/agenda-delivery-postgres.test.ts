@@ -11,7 +11,8 @@ import type { ActionServicePreparationContext, OperationalScope } from '@app/cor
 import { installOperationalScope } from '@app/core-runtime/testing/actions';
 import { and, eq } from 'drizzle-orm';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
-import { Crypto, Effect, Redacted, Schema } from 'effect';
+import { Effect, Redacted, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { Reactivity } from 'effect/reactivity';
 import { expect, it } from 'effect-rstest';
 
@@ -25,7 +26,7 @@ import { agendaStates, facilityOperationsRelations } from '../../src/database/sc
 
 const nativeAgendaDelivery = Effect.scoped(
   Effect.gen(function* nativeAgendaDelivery() {
-    const crypto = yield* Crypto.Crypto;
+    const crypto = yield* SecureRandom.SecureRandom;
     const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
     const reactivity = yield* Reactivity.make;
     const client = yield* PgClient.make({ url: Redacted.make(connections.runtime.connectionString) }).pipe(
@@ -35,16 +36,16 @@ const nativeAgendaDelivery = Effect.scoped(
       Effect.provideService(PgClient.PgClient, client),
     );
     const principal = yield* Schema.decodeEffect(TrustedPrincipalContextSchema)({
-      authBindingId: yield* crypto.randomUUIDv4(),
+      authBindingId: yield* crypto.uuidV4(),
       authContextRef: 'session:agenda-delivery-test',
       authMethod: 'session',
-      legalEntityId: yield* crypto.randomUUIDv4(),
-      principalId: yield* crypto.randomUUIDv4(),
-      tenantId: yield* crypto.randomUUIDv4(),
+      legalEntityId: yield* crypto.uuidV4(),
+      principalId: yield* crypto.uuidV4(),
+      tenantId: yield* crypto.uuidV4(),
     });
     const scope: OperationalScope = { ...principal, correlationId: 'agenda-delivery-test' };
     const enrollment = defineDatabaseIdentityEnrollment([]);
-    const invocationId = yield* crypto.randomUUIDv4();
+    const invocationId = yield* crypto.uuidV4();
     const context: ActionServicePreparationContext = {
       actionInvocationId: invocationId,
       compositionRevision: 'agenda-delivery-composition',

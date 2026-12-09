@@ -12,6 +12,7 @@ import {
 } from '@app/admin-ui';
 import type { SaveOutcome } from '@app/admin-ui';
 import { useModernI18n } from '@modern-js/plugin-i18n/runtime';
+import type { UseModernI18nReturn } from '@modern-js/plugin-i18n/runtime';
 import {
   ChoiceField,
   FormReact,
@@ -82,7 +83,7 @@ export const myPreference = (
 const emailKeyOf = (entry: Notification) =>
   agendaEmailKey(entry.recipient.principalId, DateTime.formatIso(entry.createdAt));
 
-type Translate = ReturnType<typeof useModernI18n>['t'];
+type Translate = UseModernI18nReturn['t'];
 
 const notificationEmailLabel = (
   receipt: NonNullable<ReturnType<AgendaEmailReceipts['get']>>,

@@ -75,6 +75,12 @@ const catalogToStockBindingResolutionEntrypoint = defineTenantModuleEntrypoint({
 
 export const catalogToStockBindingResolutionRead = defineRead(
   {
+    accessActor: {
+      callers: ['availability'],
+      reason: 'Availability resolves the Current Stock Item of the exact Selection the subject asks about',
+      subject: 'rights',
+      subjectWorkloads: ['commerce.storefront-client'],
+    },
     accessDeclaration: {
       key: 'commerce.inventory.catalog-to-stock-binding.resolve',
       kind: 'read',

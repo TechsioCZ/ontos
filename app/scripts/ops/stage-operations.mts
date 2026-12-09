@@ -39,7 +39,7 @@ const listZeropsServices = (projectId: string) =>
   );
 
 /** `<hostname>_<KEY>`: a Zerops hostname has no underscore, so the first one splits the service from its key. */
-const SERVICE_VALUE_KEY = /^(?<hostname>[a-z0-9]{1,25})_(?<name>[A-Za-z0-9_]+)$/u;
+const SERVICE_VALUE_KEY = /^(?<hostname>[a-z0-9]{1,25})_(?<name>\w+)$/u;
 
 /**
  * Reads one service variable into memory without printing it, named the way the project scope names it:

@@ -1,6 +1,7 @@
 import { NodeServices } from '@effect/platform-node';
 import type { PgClient } from '@effect/sql-pg';
-import { Crypto, Effect, FileSystem, Option, Result, Schema } from 'effect';
+import { Effect, FileSystem, Layer, Option, Result, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import type { SqlError } from 'effect/sql/SqlError';
 import { expect, it } from 'effect-rstest';
 
@@ -144,8 +145,8 @@ const seedIntent = Effect.fn('AuthorityMigration.seedIntent')(function* seedInte
 
 const databaseBeforeForward = Effect.gen(function* databaseBeforeForward() {
   const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
-  const crypto = yield* Crypto.Crypto;
-  const name = `authority_migration_${(yield* crypto.randomUUIDv4()).replaceAll('-', '')}`;
+  const crypto = yield* SecureRandom.SecureRandom;
+  const name = `authority_migration_${(yield* crypto.uuidV4()).replaceAll('-', '')}`;
   const control = yield* makeTestPgClient(connections.admin.connectionString, { maxConnections: 1 });
   yield* control.unsafe(`create database "${name}"`);
   yield* Effect.addFinalizer(() => control.unsafe(`drop database if exists "${name}" with (force)`).pipe(Effect.orDie));
@@ -301,353 +302,370 @@ const historicalSnapshot = (admin: PgClient.PgClient) =>
     [historicalProposalId, historicalMandateId],
   );
 
-it.layer(NodeServices.layer, { excludeTestServices: true })('native Action authority forward migrations', (suite) => {
-  suite.effect(
-    'preserves historical scalar commands, RUN witnesses and executed receipts across the actual chain',
-    () =>
-      Effect.gen(function* preserveHistoricalRecords() {
-        const { admin, migrateForward } = yield* databaseBeforeForward;
-        const command = {
-          capabilityKey: CapabilityKeySchema.make(writeKey),
-          payload: { historical: true },
-          target: RecordKeySchema.make('historical-record'),
-        };
-        const digest = Result.getOrThrow(freezeCommand(command));
-        const requesterWitness = {
-          assignmentIncarnationId: requesterAssignment,
-          capabilityKey: writeKey,
-          grantIncarnationId: uid(30),
-          holderId: { _tag: 'Principal', principalId: principal.principalId },
-          mode: 'propose',
-          purpose: 'requester',
-          scopeId,
-        };
-        yield* admin.withTransaction(
-          Effect.gen(function* seedHistoricalApproval() {
-            yield* admin.unsafe(
-              `insert into core.access_proposals
+it.layer(Layer.mergeAll(NodeServices.layer, SecureRandom.layerWebCrypto), { excludeTestServices: true })(
+  'native Action authority forward migrations',
+  (suite) => {
+    suite.effect(
+      'preserves historical scalar commands, RUN witnesses and executed receipts across the actual chain',
+      () =>
+        Effect.gen(function* preserveHistoricalRecords() {
+          const { admin, migrateForward } = yield* databaseBeforeForward;
+          const command = {
+            capabilityKey: CapabilityKeySchema.make(writeKey),
+            payload: { historical: true },
+            target: RecordKeySchema.make('historical-record'),
+          };
+          const digest = Result.getOrThrow(freezeCommand(command));
+          const requesterWitness = {
+            assignmentIncarnationId: requesterAssignment,
+            capabilityKey: writeKey,
+            grantIncarnationId: uid(30),
+            holderId: { _tag: 'Principal', principalId: principal.principalId },
+            mode: 'propose',
+            purpose: 'requester',
+            scopeId,
+          };
+          yield* admin.withTransaction(
+            Effect.gen(function* seedHistoricalApproval() {
+              yield* admin.unsafe(
+                `insert into core.access_proposals
              (proposal_id, tenant_id, scope_id, capability_key, command_digest, requester_json,
               requester_principal_id, requester_authority_json, target, status, created_at, expires_at)
            values ($1, $2, $3, $4, $5, $6::jsonb, $7, $8::jsonb, $9, 'approved',
                    '2099-01-01T00:00:00Z', '2099-01-02T00:00:00Z')`,
-              [
-                historicalProposalId,
-                principal.tenantId,
-                scopeId,
-                writeKey,
-                digest,
-                encodeJson({ _tag: 'Principal', principalId: principal.principalId }),
-                principal.principalId,
-                encodeJson([requesterWitness]),
-                command.target,
-              ],
-            );
-            yield* admin.unsafe(
-              `insert into core.access_frozen_commands
+                [
+                  historicalProposalId,
+                  principal.tenantId,
+                  scopeId,
+                  writeKey,
+                  digest,
+                  encodeJson({ _tag: 'Principal', principalId: principal.principalId }),
+                  principal.principalId,
+                  encodeJson([requesterWitness]),
+                  command.target,
+                ],
+              );
+              yield* admin.unsafe(
+                `insert into core.access_frozen_commands
              (tenant_id, proposal_id, scope_id, capability_key, command_digest, command_json, action_key)
            values ($1, $2, $3, $4, $5, $6::jsonb, $7)`,
-              [
-                principal.tenantId,
-                historicalProposalId,
-                scopeId,
-                writeKey,
-                digest,
-                encodeJson(command),
-                `${ownerKey}.change`,
-              ],
-            );
-            yield* admin.unsafe(
-              `insert into core.access_mandates
+                [
+                  principal.tenantId,
+                  historicalProposalId,
+                  scopeId,
+                  writeKey,
+                  digest,
+                  encodeJson(command),
+                  `${ownerKey}.change`,
+                ],
+              );
+              yield* admin.unsafe(
+                `insert into core.access_mandates
              (mandate_id, proposal_id, tenant_id, scope_id, capability_key, command_digest, approver_id,
               approver_assignment_incarnation_id, execution_assignment_incarnation_id, approved_at, approval_expires_at)
            values ($1, $2, $3, $4, $5, $6, $7, $8, $8, '2099-01-01T00:05:00Z', '2099-01-01T01:00:00Z')`,
-              [
-                historicalMandateId,
-                historicalProposalId,
-                principal.tenantId,
-                scopeId,
-                writeKey,
-                digest,
-                approverId,
-                approverAssignment,
-              ],
-            );
-            for (const [purpose, mode, grantId] of [
-              ['approval', 'approve', uid(32)],
-              ['execution', 'run', uid(36)],
-            ]) {
-              yield* admin.unsafe(
-                `insert into core.access_mandate_grants
-               (tenant_id, mandate_id, scope_id, capability_key, grant_incarnation_id, assignment_incarnation_id, purpose, mode)
-             values ($1, $2, $3, $4, $5, $6, $7, $8)`,
                 [
-                  principal.tenantId,
                   historicalMandateId,
+                  historicalProposalId,
+                  principal.tenantId,
                   scopeId,
                   writeKey,
-                  grantId,
+                  digest,
+                  approverId,
                   approverAssignment,
-                  purpose,
-                  mode,
                 ],
               );
-            }
-            yield* admin.unsafe(
-              `update core.access_proposals set status = 'executed', executed_at = '2099-01-01T00:30:00Z',
+              for (const [purpose, mode, grantId] of [
+                ['approval', 'approve', uid(32)],
+                ['execution', 'run', uid(36)],
+              ]) {
+                yield* admin.unsafe(
+                  `insert into core.access_mandate_grants
+               (tenant_id, mandate_id, scope_id, capability_key, grant_incarnation_id, assignment_incarnation_id, purpose, mode)
+             values ($1, $2, $3, $4, $5, $6, $7, $8)`,
+                  [
+                    principal.tenantId,
+                    historicalMandateId,
+                    scopeId,
+                    writeKey,
+                    grantId,
+                    approverAssignment,
+                    purpose,
+                    mode,
+                  ],
+                );
+              }
+              yield* admin.unsafe(
+                `update core.access_proposals set status = 'executed', executed_at = '2099-01-01T00:30:00Z',
              execution_operation_id = $1 where proposal_id = $2`,
-              [uid(99), historicalProposalId],
-            );
-          }),
-        );
-        const before = yield* historicalSnapshot(admin);
-        yield* migrateForward;
-        expect(yield* historicalSnapshot(admin)).toEqual(before);
-        const [formats] = yield* admin.unsafe<{ readonly historical: boolean }>(
-          `select p.requester_action_authority_json is null and m.action_authority_json is null as historical
+                [uid(99), historicalProposalId],
+              );
+            }),
+          );
+          const before = yield* historicalSnapshot(admin);
+          yield* migrateForward;
+          expect(yield* historicalSnapshot(admin)).toEqual(before);
+          const [formats] = yield* admin.unsafe<{ readonly historical: boolean }>(
+            `select p.requester_action_authority_json is null and m.action_authority_json is null as historical
          from core.access_proposals p join core.access_mandates m using (tenant_id, proposal_id)`,
-        );
-        expect(formats?.historical).toBe(true);
-        const document = yield* documents;
-        yield* expectRefusal(
-          admin.unsafe(`update core.access_proposals set requester_action_authority_json = $1::jsonb`, [
-            encodeJson(document.requester),
-          ]),
-          '55000',
-        );
-        yield* expectRefusal(
-          admin.unsafe(`update core.access_mandates set action_authority_json = $1::jsonb`, [
-            encodeJson(document.approver),
-          ]),
-          '55000',
-        );
-        expect(yield* historicalSnapshot(admin)).toEqual(before);
-      }),
-  );
+          );
+          expect(formats?.historical).toBe(true);
+          const document = yield* documents;
+          yield* expectRefusal(
+            admin.unsafe(`update core.access_proposals set requester_action_authority_json = $1::jsonb`, [
+              encodeJson(document.requester),
+            ]),
+            '55000',
+          );
+          yield* expectRefusal(
+            admin.unsafe(`update core.access_mandates set action_authority_json = $1::jsonb`, [
+              encodeJson(document.approver),
+            ]),
+            '55000',
+          );
+          expect(yield* historicalSnapshot(admin)).toEqual(before);
+        }),
+    );
 
-  suite.effect('commits exact complete requester/approver proofs without scalar RUN assignments', () =>
-    Effect.gen(function* completeProofStorage() {
-      const { admin, migrateForward } = yield* databaseBeforeForward;
-      yield* migrateForward;
-      const document = yield* documents;
-      expect(document.requester.questions).toHaveLength(4);
-      expect(document.approver.questions).toHaveLength(8);
-      yield* insertForward(admin, document);
-      const [stored] = yield* admin.unsafe<{
-        readonly action_authority_json: ActionAuthorityProofV2;
-        readonly approver_assignment_incarnation_id: string | null;
-        readonly execution_assignment_incarnation_id: string | null;
-        readonly requester_action_authority_json: ActionAuthorityProofV2;
-      }>(
-        `select m.action_authority_json, m.approver_assignment_incarnation_id, m.execution_assignment_incarnation_id,
+    suite.effect('commits exact complete requester/approver proofs without scalar RUN assignments', () =>
+      Effect.gen(function* completeProofStorage() {
+        const { admin, migrateForward } = yield* databaseBeforeForward;
+        yield* migrateForward;
+        const document = yield* documents;
+        expect(document.requester.questions).toHaveLength(4);
+        expect(document.approver.questions).toHaveLength(8);
+        yield* insertForward(admin, document);
+        const [stored] = yield* admin.unsafe<{
+          readonly action_authority_json: ActionAuthorityProofV2;
+          readonly approver_assignment_incarnation_id: string | null;
+          readonly execution_assignment_incarnation_id: string | null;
+          readonly requester_action_authority_json: ActionAuthorityProofV2;
+        }>(
+          `select m.action_authority_json, m.approver_assignment_incarnation_id, m.execution_assignment_incarnation_id,
                 p.requester_action_authority_json
          from core.access_mandates m join core.access_proposals p using (tenant_id, proposal_id)`,
-      );
-      expect(stored).toEqual({
-        action_authority_json: document.approver,
-        approver_assignment_incarnation_id: null,
-        execution_assignment_incarnation_id: null,
-        requester_action_authority_json: document.requester,
-      });
-    }),
-  );
+        );
+        expect(stored).toEqual({
+          action_authority_json: document.approver,
+          approver_assignment_incarnation_id: null,
+          execution_assignment_incarnation_id: null,
+          requester_action_authority_json: document.requester,
+        });
+      }),
+    );
 
-  suite.effect('rejects incomplete, duplicate, foreign, wrong-mode and parentless requester questions at commit', () =>
-    Effect.gen(function* rejectMalformedRequesterProofs() {
-      const { admin, migrateForward } = yield* databaseBeforeForward;
-      yield* migrateForward;
-      const document = yield* documents;
-      const [first] = document.requester.questions;
-      if (first === undefined) {
-        expect.unreachable('The registered Action has requester questions');
-      }
-      for (const questions of [
-        document.requester.questions.slice(1),
-        [first, ...document.requester.questions.slice(0, -1)],
-        document.requester.questions.map((question) => ({ ...question, mode: 'run' })),
-        document.requester.questions.map((question) => ({
-          ...question,
-          target: { moduleKey: ownerKey, recordKey: 'foreign-record' },
-        })),
-        document.requester.questions.map((question) => ({ ...question, witnesses: question.witnesses.slice(0, 1) })),
-        document.requester.questions.map((question) => ({
-          ...question,
-          witnesses: question.witnesses.map((witness) => ({ ...witness, assignmentIncarnationId: approverAssignment })),
-        })),
-      ]) {
+    suite.effect(
+      'rejects incomplete, duplicate, foreign, wrong-mode and parentless requester questions at commit',
+      () =>
+        Effect.gen(function* rejectMalformedRequesterProofs() {
+          const { admin, migrateForward } = yield* databaseBeforeForward;
+          yield* migrateForward;
+          const document = yield* documents;
+          const [first] = document.requester.questions;
+          if (first === undefined) {
+            expect.unreachable('The registered Action has requester questions');
+          }
+          for (const questions of [
+            document.requester.questions.slice(1),
+            [first, ...document.requester.questions.slice(0, -1)],
+            document.requester.questions.map((question) => ({ ...question, mode: 'run' })),
+            document.requester.questions.map((question) => ({
+              ...question,
+              target: { moduleKey: ownerKey, recordKey: 'foreign-record' },
+            })),
+            document.requester.questions.map((question) => ({
+              ...question,
+              witnesses: question.witnesses.slice(0, 1),
+            })),
+            document.requester.questions.map((question) => ({
+              ...question,
+              witnesses: question.witnesses.map((witness) => ({
+                ...witness,
+                assignmentIncarnationId: approverAssignment,
+              })),
+            })),
+          ]) {
+            yield* expectRefusal(
+              admin.withTransaction(
+                Effect.all(
+                  [
+                    insertProposal(admin, document, { ...document.requester, questions }),
+                    insertFrozen(admin, document),
+                  ],
+                  { concurrency: 1, discard: true },
+                ),
+              ),
+              '23514',
+            );
+          }
+          for (const proof of [
+            { ...document.requester, scopeId: uid(98) },
+            { ...document.requester, principalId: approverId },
+            { ...document.requester, commandDigest: '0'.repeat(64) },
+            { ...document.requester, targetSetHash: '0'.repeat(64) },
+            { ...document.requester, admissionDeadline: 0 },
+          ]) {
+            yield* expectRefusal(
+              admin.withTransaction(
+                Effect.all([insertProposal(admin, document, proof), insertFrozen(admin, document)], {
+                  concurrency: 1,
+                  discard: true,
+                }),
+              ),
+              '23514',
+            );
+          }
+          yield* expectRefusal(admin.withTransaction(insertProposal(admin, document, document.requester)), '23514');
+          const rows = yield* admin.unsafe(`select proposal_id from core.access_proposals`);
+          expect(rows).toHaveLength(0);
+        }),
+    );
+
+    suite.effect('requires every independent Read question and exact approval mode in an atomic approved pair', () =>
+      Effect.gen(function* rejectMalformedApproverProofs() {
+        const { admin, migrateForward } = yield* databaseBeforeForward;
+        yield* migrateForward;
+        const document = yield* documents;
+        for (const questions of [
+          document.approver.questions.filter((question) => question.purpose !== 'governing_read'),
+          document.approver.questions.map((question) => ({ ...question, mode: 'run' })),
+          document.approver.questions.map((question) => ({
+            ...question,
+            witnesses: question.witnesses.map((witness) => ({
+              ...witness,
+              assignmentIncarnationId: requesterAssignment,
+            })),
+          })),
+        ]) {
+          yield* expectRefusal(
+            admin.withTransaction(
+              Effect.all(
+                [
+                  insertProposal(admin, document, document.requester),
+                  insertFrozen(admin, document),
+                  insertMandate(admin, document, { ...document.approver, questions }),
+                  approve(admin),
+                ],
+                { concurrency: 1, discard: true },
+              ),
+            ),
+            '23514',
+          );
+        }
         yield* expectRefusal(
           admin.withTransaction(
             Effect.all(
-              [insertProposal(admin, document, { ...document.requester, questions }), insertFrozen(admin, document)],
+              [insertProposal(admin, document, document.requester), insertFrozen(admin, document), approve(admin)],
               { concurrency: 1, discard: true },
             ),
           ),
           '23514',
         );
-      }
-      for (const proof of [
-        { ...document.requester, scopeId: uid(98) },
-        { ...document.requester, principalId: approverId },
-        { ...document.requester, commandDigest: '0'.repeat(64) },
-        { ...document.requester, targetSetHash: '0'.repeat(64) },
-        { ...document.requester, admissionDeadline: 0 },
-      ]) {
-        yield* expectRefusal(
-          admin.withTransaction(
-            Effect.all([insertProposal(admin, document, proof), insertFrozen(admin, document)], {
-              concurrency: 1,
-              discard: true,
-            }),
-          ),
-          '23514',
-        );
-      }
-      yield* expectRefusal(admin.withTransaction(insertProposal(admin, document, document.requester)), '23514');
-      const rows = yield* admin.unsafe(`select proposal_id from core.access_proposals`);
-      expect(rows).toHaveLength(0);
-    }),
-  );
+        const rows = yield* admin.unsafe(`select mandate_id from core.access_mandates`);
+        expect(rows).toHaveLength(0);
+      }),
+    );
 
-  suite.effect('requires every independent Read question and exact approval mode in an atomic approved pair', () =>
-    Effect.gen(function* rejectMalformedApproverProofs() {
-      const { admin, migrateForward } = yield* databaseBeforeForward;
-      yield* migrateForward;
-      const document = yield* documents;
-      for (const questions of [
-        document.approver.questions.filter((question) => question.purpose !== 'governing_read'),
-        document.approver.questions.map((question) => ({ ...question, mode: 'run' })),
-        document.approver.questions.map((question) => ({
-          ...question,
-          witnesses: question.witnesses.map((witness) => ({
-            ...witness,
-            assignmentIncarnationId: requesterAssignment,
+    suite.effect('refuses retired, revoked and expired forward witnesses without leaving a partial proposal', () =>
+      Effect.gen(function* currentWitnessConstraints() {
+        const { admin, migrateForward } = yield* databaseBeforeForward;
+        yield* migrateForward;
+        const document = yield* documents;
+        for (const mutation of [
+          admin.unsafe(`update core.access_grant_incarnations set status = 'retired' where grant_incarnation_id = $1`, [
+            uid(30),
+          ]),
+          admin.unsafe(`update core.access_assignments set status = 'revoked' where incarnation_id = $1`, [
+            requesterAssignment,
+          ]),
+        ]) {
+          yield* expectRefusal(
+            admin.withTransaction(
+              Effect.all(
+                [mutation, insertProposal(admin, document, document.requester), insertFrozen(admin, document)],
+                {
+                  concurrency: 1,
+                  discard: true,
+                },
+              ),
+            ),
+            '23514',
+          );
+        }
+        const expiredProof = {
+          ...document.requester,
+          questions: document.requester.questions.map((question) => ({
+            ...question,
+            witnesses: question.witnesses.map((witness) => ({ ...witness, assignmentIncarnationId: uid(70) })),
           })),
-        })),
-      ]) {
+        };
         yield* expectRefusal(
           admin.withTransaction(
             Effect.all(
               [
-                insertProposal(admin, document, document.requester),
-                insertFrozen(admin, document),
-                insertMandate(admin, document, { ...document.approver, questions }),
-                approve(admin),
-              ],
-              { concurrency: 1, discard: true },
-            ),
-          ),
-          '23514',
-        );
-      }
-      yield* expectRefusal(
-        admin.withTransaction(
-          Effect.all(
-            [insertProposal(admin, document, document.requester), insertFrozen(admin, document), approve(admin)],
-            { concurrency: 1, discard: true },
-          ),
-        ),
-        '23514',
-      );
-      const rows = yield* admin.unsafe(`select mandate_id from core.access_mandates`);
-      expect(rows).toHaveLength(0);
-    }),
-  );
-
-  suite.effect('refuses retired, revoked and expired forward witnesses without leaving a partial proposal', () =>
-    Effect.gen(function* currentWitnessConstraints() {
-      const { admin, migrateForward } = yield* databaseBeforeForward;
-      yield* migrateForward;
-      const document = yield* documents;
-      for (const mutation of [
-        admin.unsafe(`update core.access_grant_incarnations set status = 'retired' where grant_incarnation_id = $1`, [
-          uid(30),
-        ]),
-        admin.unsafe(`update core.access_assignments set status = 'revoked' where incarnation_id = $1`, [
-          requesterAssignment,
-        ]),
-      ]) {
-        yield* expectRefusal(
-          admin.withTransaction(
-            Effect.all([mutation, insertProposal(admin, document, document.requester), insertFrozen(admin, document)], {
-              concurrency: 1,
-              discard: true,
-            }),
-          ),
-          '23514',
-        );
-      }
-      const expiredProof = {
-        ...document.requester,
-        questions: document.requester.questions.map((question) => ({
-          ...question,
-          witnesses: question.witnesses.map((witness) => ({ ...witness, assignmentIncarnationId: uid(70) })),
-        })),
-      };
-      yield* expectRefusal(
-        admin.withTransaction(
-          Effect.all(
-            [
-              admin.unsafe(
-                `insert into core.access_assignments
+                admin.unsafe(
+                  `insert into core.access_assignments
                    (incarnation_id, tenant_id, scope_id, role_id, role_revision_id, principal_id,
                     assigned_by, status, valid_from, valid_until)
                  values ($1, $2, $3, $4, $5, $6, $6, 'active', '2000-01-01T00:00:00Z', '2098-12-31T00:00:00Z')`,
-                [uid(70), principal.tenantId, scopeId, roleId, roleRevisionId, principal.principalId],
-              ),
-              insertProposal(admin, document, expiredProof),
-              insertFrozen(admin, document),
-            ],
-            { concurrency: 1, discard: true },
+                  [uid(70), principal.tenantId, scopeId, roleId, roleRevisionId, principal.principalId],
+                ),
+                insertProposal(admin, document, expiredProof),
+                insertFrozen(admin, document),
+              ],
+              { concurrency: 1, discard: true },
+            ),
           ),
-        ),
-        '23514',
-      );
-      const proposals = yield* admin.unsafe(`select proposal_id from core.access_proposals`);
-      const expired = yield* admin.unsafe(
-        `select incarnation_id from core.access_assignments where incarnation_id = $1`,
-        [uid(70)],
-      );
-      const [grant] = yield* admin.unsafe<{ readonly status: string }>(
-        `select status from core.access_grant_incarnations where grant_incarnation_id = $1`,
-        [uid(30)],
-      );
-      const [assignment] = yield* admin.unsafe<{ readonly status: string }>(
-        `select status from core.access_assignments where incarnation_id = $1`,
-        [requesterAssignment],
-      );
-      expect(proposals).toHaveLength(0);
-      expect(expired).toHaveLength(0);
-      expect(grant?.status).toBe('active');
-      expect(assignment?.status).toBe('active');
-    }),
-  );
+          '23514',
+        );
+        const proposals = yield* admin.unsafe(`select proposal_id from core.access_proposals`);
+        const expired = yield* admin.unsafe(
+          `select incarnation_id from core.access_assignments where incarnation_id = $1`,
+          [uid(70)],
+        );
+        const [grant] = yield* admin.unsafe<{ readonly status: string }>(
+          `select status from core.access_grant_incarnations where grant_incarnation_id = $1`,
+          [uid(30)],
+        );
+        const [assignment] = yield* admin.unsafe<{ readonly status: string }>(
+          `select status from core.access_assignments where incarnation_id = $1`,
+          [requesterAssignment],
+        );
+        expect(proposals).toHaveLength(0);
+        expect(expired).toHaveLength(0);
+        expect(grant?.status).toBe('active');
+        expect(assignment?.status).toBe('active');
+      }),
+    );
 
-  suite.effect('keeps complete forward proofs and frozen commands immutable and refuses scalar witness mixing', () =>
-    Effect.gen(function* immutableForwardStorage() {
-      const { admin, migrateForward } = yield* databaseBeforeForward;
-      yield* migrateForward;
-      const document = yield* documents;
-      yield* insertForward(admin, document);
-      for (const statement of [
-        `update core.access_proposals set requester_action_authority_json = null`,
-        `update core.access_mandates set action_authority_json = null`,
-        `update core.access_frozen_commands set command_json = '{}'::jsonb`,
-        `delete from core.access_mandates`,
-      ]) {
-        yield* expectRefusal(admin.unsafe(statement), '55000');
-      }
-      yield* expectRefusal(
-        admin.unsafe(
-          `insert into core.access_mandate_grants
+    suite.effect('keeps complete forward proofs and frozen commands immutable and refuses scalar witness mixing', () =>
+      Effect.gen(function* immutableForwardStorage() {
+        const { admin, migrateForward } = yield* databaseBeforeForward;
+        yield* migrateForward;
+        const document = yield* documents;
+        yield* insertForward(admin, document);
+        for (const statement of [
+          `update core.access_proposals set requester_action_authority_json = null`,
+          `update core.access_mandates set action_authority_json = null`,
+          `update core.access_frozen_commands set command_json = '{}'::jsonb`,
+          `delete from core.access_mandates`,
+        ]) {
+          yield* expectRefusal(admin.unsafe(statement), '55000');
+        }
+        yield* expectRefusal(
+          admin.unsafe(
+            `insert into core.access_mandate_grants
              (tenant_id, mandate_id, scope_id, capability_key, grant_incarnation_id, assignment_incarnation_id, purpose, mode)
            values ($1, $2, $3, $4, $5, $6, 'execution', 'run')`,
-          [principal.tenantId, mandateId, scopeId, writeKey, uid(36), approverAssignment],
-        ),
-        '23514',
-      );
-      const [stored] = yield* admin.unsafe<{ readonly proof: ActionAuthorityProofV2 }>(
-        `select requester_action_authority_json as proof from core.access_proposals`,
-      );
-      expect(stored?.proof).toEqual(document.requester);
-    }),
-  );
-});
+            [principal.tenantId, mandateId, scopeId, writeKey, uid(36), approverAssignment],
+          ),
+          '23514',
+        );
+        const [stored] = yield* admin.unsafe<{ readonly proof: ActionAuthorityProofV2 }>(
+          `select requester_action_authority_json as proof from core.access_proposals`,
+        );
+        expect(stored?.proof).toEqual(document.requester);
+      }),
+    );
+  },
+);

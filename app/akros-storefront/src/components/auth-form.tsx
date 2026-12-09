@@ -34,6 +34,9 @@ export const AuthPageLink = ({ children, href }: { children: ReactNode; href: st
   </LinkButton>
 );
 
+const decodeAccountResponse = Schema.decodeUnknownResult(accountResponseSchema);
+const noReply = (): typeof accountResponseSchema.Type => ({});
+
 const submitAccount = async (
   form: HTMLFormElement,
   operation: "login" | "register",
@@ -51,11 +54,14 @@ const submitAccount = async (
     headers: { "content-type": "application/json", ...marketRequestHeaders() },
     method: "POST",
   });
-  const decoded = Schema.decodeUnknownResult(accountResponseSchema)(await response.json());
-  const result: typeof accountResponseSchema.Type = Result.isSuccess(decoded)
-    ? decoded.success
-    : {};
-  return { ...result, ok: response.ok };
+  // A refusal carries the message the form shows, so both outcomes read the body.
+  if (!response.ok) {
+    return {
+      ...Result.getOrElse(decodeAccountResponse(await response.json()), noReply),
+      ok: false,
+    };
+  }
+  return { ...Result.getOrElse(decodeAccountResponse(await response.json()), noReply), ok: true };
 };
 
 export const LoginForm = () => {

@@ -40,7 +40,8 @@ import {
   STAFF_AUTHENTICATION_NAMESPACE_ID,
   staffAuthenticationNamespaceRegistryLayer,
 } from '@app/core-runtime/auth/staff-authentication-namespace';
-import { Config, ConfigProvider, Context, Crypto, Data, Effect, Layer, Schema, pipe } from 'effect';
+import { Config, ConfigProvider, Context, Data, Effect, Layer, Schema, pipe } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 import { Client } from 'pg';
 
@@ -114,8 +115,8 @@ interface HistoricalFixtureDatabaseResult {
  * Foreign purchase inputs remain the named CALLER_SUPPLIED_UNVERIFIED receiving doubles; no owner integration is claimed.
  */
 const fixture = Effect.fn('TaxHistoricalAccess.fixture')(function* fixtureEffect() {
-  const crypto = yield* Crypto.Crypto;
-  const nextUuid = crypto.randomUUIDv4();
+  const crypto = yield* SecureRandom.SecureRandom;
+  const nextUuid = crypto.uuidV4();
   const transport = Effect.all({ correlationId: nextUuid, idempotencyKey: nextUuid });
   const adminUrl = yield* requiredEnvironment('DATABASE_ADMIN_URL');
   const runtimeUrl = yield* requiredEnvironment('DATABASE_URL');

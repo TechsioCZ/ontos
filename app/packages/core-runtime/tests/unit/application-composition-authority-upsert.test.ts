@@ -59,7 +59,9 @@ const publicationStatement = (current?: typeof applicationCompositionAuthority.$
     .toSQL();
   const [insert = '', rest = ''] = statement.sql.split(' on conflict ');
   const [conflictUpdate = '', returning = ''] = rest.split(' returning ');
-  const { columns = '', values = '' } = /\((?<columns>[^)]*)\) values \((?<values>.*)\)$/u.exec(insert)?.groups ?? {};
+  const [head = '', valueList = ''] = insert.split(') values (');
+  const columns = head.slice(head.indexOf('(') + 1);
+  const values = valueList.endsWith(')') ? valueList.slice(0, -1) : valueList;
   const inserted = new Map(columns.split(', ').map((column, index) => [column, values.split(', ')[index]] as const));
   return { conflictUpdate, inserted, params: statement.params, returning };
 };

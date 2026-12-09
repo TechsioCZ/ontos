@@ -44,7 +44,7 @@ const stores = Layer.mergeAll(
 ).pipe(Layer.provideMerge(database));
 export const AccessFenceSweepLive = Layer.mergeAll(
   stores,
-  AccessProjectionWriterLive.pipe(Layer.provide(Layer.merge(stores, NodeCrypto.layer))),
+  AccessProjectionWriterLive.pipe(Layer.provide(Layer.merge(stores, NodeCrypto.layerSecureRandom))),
 );
 
 // The host Scope interrupts this wait and clears its timer; idle maintenance must not keep the process alive.

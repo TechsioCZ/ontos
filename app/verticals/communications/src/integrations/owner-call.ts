@@ -11,6 +11,8 @@ import { Context, Effect, Option } from 'effect';
 import { OWNER_ASK_CONSUMERS, ownerAskRequirementKey } from '../handoff/requirement-keys.ts';
 import type { OwnerAsk, OwnerAskConsumer } from '../handoff/requirement-keys.ts';
 
+type GatewayWorkloadSubject = Extract<GatewayDelegationSubject, { readonly _tag: 'RegisteredWorkload' }>;
+
 /**
  * The authority under which Communications asks ANOTHER owner something Now. An owner is always asked under the
  * authority of the operation that needs the answer, never under a credential of its own: an intake Action asks as the
@@ -19,6 +21,8 @@ import type { OwnerAsk, OwnerAskConsumer } from '../handoff/requirement-keys.ts'
  */
 export interface OwnerCall {
   readonly correlation: () => string;
+  /** Whether the operation in progress declares a requirement for this question at all; without one it is not asked. */
+  readonly mayAsk: (ask: OwnerAsk) => boolean;
   readonly subjectFor: (question: {
     /** Which published owner Read is asked; the call names the requirement of ITS consuming entrypoint for it. */
     readonly ask: OwnerAsk;
@@ -43,18 +47,20 @@ export const underOwnerCall = (call: OwnerCall) => Effect.updateService(CurrentO
 /** An Action runs as a human principal (delegated as itself) or as a registered workload / recovery (its requirement). */
 export const actionOwnerCall = (scope: OperationalScope): OwnerCall => ({
   correlation: () => scope.correlationId,
+  mayAsk: (ask) => ownerAskRequirementKey(OWNER_ASK_CONSUMERS.SUBMIT, ask) !== undefined,
   subjectFor: ({ ask, declarationKey, decodedRequest }) => {
-    const operationRequirementKey = ownerAskRequirementKey(OWNER_ASK_CONSUMERS.SUBMIT, ask);
+    const requirementKey = ownerAskRequirementKey(OWNER_ASK_CONSUMERS.SUBMIT, ask);
+    const required = requirementKey === undefined ? {} : { operationRequirementKey: requirementKey };
     const recovery = readVerifiedGatewayRecovery(scope);
     if (scope.authMethod !== 'system' && readVerifiedGatewayWorkload(scope) === undefined && recovery === undefined) {
       return { _tag: 'Assertion', scope };
     }
     return recovery === undefined
-      ? { _tag: 'RegisteredAssertion', declarationKey, operationRequirementKey, scope }
+      ? { _tag: 'RegisteredAssertion', declarationKey, ...required, scope }
       : {
           _tag: 'RegisteredAssertion',
           declarationKey,
-          operationRequirementKey,
+          ...required,
           recoveryRequestHash: computeCanonicalValueHash(decodedRequest),
           scope,
         };
@@ -64,16 +70,20 @@ export const actionOwnerCall = (scope: OperationalScope): OwnerCall => ({
 /**
  * The worker asks as its own verified, claimed delivery; the issuer re-proves the claim and the live lease. `consumer` is the
  * entrypoint of the worker itself: the manifest binds each requirement to exactly one consuming entrypoint.
+ * `legalEntityId` is the intent's own company: the issuer compares it with the delivery's originating invocation and
+ * refuses a company that invocation did not run in, so it is never dropped to get an answer.
  */
 export const workerOwnerCall = (
   context: OutboxWorkerHandlerContext,
   consumer: Exclude<OwnerAskConsumer, typeof OWNER_ASK_CONSUMERS.SUBMIT>,
+  legalEntityId?: GatewayWorkloadSubject['legalEntityId'],
 ): OwnerCall => ({
   correlation: () => context.correlationId ?? context.deliveryId,
-  subjectFor: ({ ask, declarationKey }) => ({
-    _tag: 'RegisteredWorkload',
-    context,
-    declarationKey,
-    operationRequirementKey: ownerAskRequirementKey(consumer, ask),
-  }),
+  mayAsk: (ask) => ownerAskRequirementKey(consumer, ask) !== undefined,
+  subjectFor: ({ ask, declarationKey }) => {
+    const requirementKey = ownerAskRequirementKey(consumer, ask);
+    const subject: GatewayWorkloadSubject = { _tag: 'RegisteredWorkload', context, declarationKey };
+    const scoped = legalEntityId === undefined ? subject : { ...subject, legalEntityId };
+    return requirementKey === undefined ? scoped : { ...scoped, operationRequirementKey: requirementKey };
+  },
 });

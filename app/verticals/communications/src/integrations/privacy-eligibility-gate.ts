@@ -6,7 +6,8 @@ import type { SourceProcessingEligibilityRequest } from '@app/privacy-contracts/
 import { executeSourceProcessingEligibilityWithAuthorization } from '@app/privacy-contracts/source-processing-eligibility/client';
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
 import { Effect, Layer, Option, Schema } from 'effect';
-import type { Crypto, Duration } from 'effect';
+import type { Duration } from 'effect';
+import type { SecureRandom } from 'effect/crypto';
 
 import { ProcessingEligibilityUnavailable } from '../domain/privacy/eligibility-errors.ts';
 import { ProcessingEligibilityGate } from '../domain/privacy/eligibility-gate.ts';
@@ -14,14 +15,16 @@ import type { ProcessingEligibilityQuery } from '../domain/privacy/eligibility-g
 import {
   eligibilityVerdictOf,
   PrivacySourceEligibilityResponseSchema,
+  PrivacySourceProcessingResponseSchema,
+  sourceProcessingVerdictOf,
   unavailableReasonOfOwnerProblem,
 } from '../domain/privacy/source-eligibility-response.ts';
 import { safeCauseOf } from '../domain/intake/safe-cause.ts';
 import { CurrentOwnerCall } from './owner-call.ts';
 import type { OwnerCall } from './owner-call.ts';
 
-const SOURCE_DECLARATION_KEY = 'privacy.core.source-processing-eligibility.read';
 const PRE_VERIFICATION_DECLARATION_KEY = 'privacy.core.pre-verification-eligibility.read';
+const SOURCE_DECLARATION_KEY = 'privacy.core.source-processing-eligibility.read';
 const HTTP_STATUS_SERVICE_UNAVAILABLE = 503;
 
 /**
@@ -36,29 +39,17 @@ const unavailableBecause = (reason: ProcessingEligibilityUnavailable['reason'], 
 
 /** A request the published contract refuses names no exact Privacy context: it is never sent. */
 const ambiguous = (cause: Schema.SchemaError) => unavailableBecause('CONTEXT_AMBIGUOUS', cause);
-const decodeSourceRequest = Schema.decodeUnknownEffect(SourceProcessingEligibilityRequestSchema, {
-  onExcessProperty: 'error',
-});
 const decodePreVerificationRequest = Schema.decodeUnknownEffect(PreVerificationEligibilityRequestSchema, {
   onExcessProperty: 'error',
 });
-
-/** The exact source-processing request of ONE declared scope: a located source record or the Party target, nothing else. */
-export const privacyRequestOf = (query: ProcessingEligibilityQuery) => {
-  const { subject } = query.scope;
-  return decodeSourceRequest({
-    consumerModuleId: 'communications.core',
-    operation: query.scope.operation,
-    source: subject.kind === 'SOURCE_ASSERTED' ? subject.source : null,
-    target: subject.kind === 'PARTY_TARGET' ? { kind: 'PARTY', resourceId: subject.partyRef.resourceId } : null,
-  }).pipe(Effect.mapError(ambiguous));
-};
+const decodeSourceRequest = Schema.decodeUnknownEffect(SourceProcessingEligibilityRequestSchema, {
+  onExcessProperty: 'error',
+});
 
 /**
- * ONE question to the Privacy owner and the published Read that answers it. A subject Privacy bound before the address
- * was verified is asked through its pre-verification Read, by Privacy's own binding, the catalog purpose (the source
- * purpose Privacy's policy names) and the activity; every other locator through the source-processing Read. Both Reads
- * answer in the same published shape, so the answer is read the same way.
+ * ONE question to the Privacy owner and the published Read that answers it. A subject Privacy bound before the address was
+ * verified is asked through its pre-verification Read; a located source record or Party target through its
+ * source-processing Read, with the intended use the source named (AD-1). Each answer is read by its own mapping.
  */
 export type PrivacyOwnerQuestion =
   | {
@@ -74,35 +65,63 @@ export type PrivacyOwnerQuestion =
       readonly request: SourceProcessingEligibilityRequest;
     };
 
-export const privacyQuestionOf = (
-  query: ProcessingEligibilityQuery,
-): Effect.Effect<PrivacyOwnerQuestion, ProcessingEligibilityUnavailable> => {
-  const { scope } = query;
-  if (scope.subject.kind === 'PRIVACY_BINDING') {
-    return decodePreVerificationRequest({
-      bindingRef: scope.subject.bindingRef,
-      consumerModuleId: 'communications.core',
-      operation: scope.operation,
-      sourcePurposeRef: scope.catalogPurposeRef,
-    }).pipe(
-      Effect.mapError(ambiguous),
-      Effect.map((request) => ({
-        ask: 'PRIVACY_PRE_VERIFICATION' as const,
-        declarationKey: PRE_VERIFICATION_DECLARATION_KEY,
-        kind: 'PRE_VERIFICATION' as const,
-        request,
-      })),
-    );
-  }
-  return privacyRequestOf(query).pipe(
-    Effect.map((request) => ({
-      ask: 'PRIVACY_SOURCE_PROCESSING' as const,
-      declarationKey: SOURCE_DECLARATION_KEY,
-      kind: 'SOURCE_PROCESSING' as const,
-      request,
+/**
+ * The question of one declared scope for a subject Privacy bound before the address was verified: Privacy's own binding,
+ * the versioned intended use and the dynamic facts of the message, and nothing of the stable setting (no controller,
+ * activity or scope).
+ */
+const preVerificationQuestionOf = (scope: ProcessingEligibilityQuery['scope'], bindingRef: string) => {
+  const request = {
+    bindingRef,
+    channel: scope.channel,
+    consumerModuleId: 'communications.core',
+    intendedUse: scope.intendedUse,
+    recipientRef: scope.recipient,
+    sourcePurposeRef: scope.catalogPurposeRef,
+  };
+  return decodePreVerificationRequest(
+    scope.dataCategoryRefs === undefined ? request : { ...request, dataCategoryRefs: scope.dataCategoryRefs },
+  ).pipe(
+    Effect.mapError(ambiguous),
+    Effect.map((decoded): PrivacyOwnerQuestion => ({
+      ask: 'PRIVACY_PRE_VERIFICATION',
+      declarationKey: PRE_VERIFICATION_DECLARATION_KEY,
+      kind: 'PRE_VERIFICATION',
+      request: decoded,
     })),
   );
 };
+
+/**
+ * The exact source-processing question of a located source record or the Party target: the locator, the Processing
+ * Activity the source declared for it and the intended use the source named (AD-1). Nothing else is sent.
+ */
+const sourceProcessingQuestionOf = (
+  scope: ProcessingEligibilityQuery['scope'],
+  subject: Exclude<ProcessingEligibilityQuery['scope']['subject'], { readonly kind: 'PRIVACY_BINDING' }>,
+) =>
+  decodeSourceRequest({
+    consumerModuleId: 'communications.core',
+    intendedUse: scope.intendedUse,
+    operation: subject.operation,
+    source: subject.kind === 'SOURCE_ASSERTED' ? subject.source : null,
+    target: subject.kind === 'PARTY_TARGET' ? { kind: 'PARTY', resourceId: subject.partyRef.resourceId } : null,
+  }).pipe(
+    Effect.mapError(ambiguous),
+    Effect.map((decoded): PrivacyOwnerQuestion => ({
+      ask: 'PRIVACY_SOURCE_PROCESSING',
+      declarationKey: SOURCE_DECLARATION_KEY,
+      kind: 'SOURCE_PROCESSING',
+      request: decoded,
+    })),
+  );
+
+export const privacyQuestionOf = ({
+  scope,
+}: ProcessingEligibilityQuery): Effect.Effect<PrivacyOwnerQuestion, ProcessingEligibilityUnavailable> =>
+  scope.subject.kind === 'PRIVACY_BINDING'
+    ? preVerificationQuestionOf(scope, scope.subject.bindingRef)
+    : sourceProcessingQuestionOf(scope, scope.subject);
 
 /** A failed owner call: a published problem with its status, or any other failure to answer. */
 type OwnerCallFailure = Error | { readonly status: number };
@@ -126,10 +145,13 @@ const reasonOfFailure = (failure: OwnerCallFailure) =>
     ),
   );
 
+/** An answer that is not the published shape is no decision at all. */
+const invalid = (cause: Schema.SchemaError) => unavailableBecause('OWNER_UNAVAILABLE', cause);
+
 /**
  * The check over one transport. A failure to reach a decision (no authority to ask under, denied access, owner outage,
  * an invalid response) is `ProcessingEligibilityUnavailable`, never a Privacy outcome: only Privacy's own response with
- * its evidence can be `ALLOWED`, `NOT_ALLOWED` or `INDETERMINATE`.
+ * its evidence can be `ALLOWED`, `NOT_ALLOWED` or `INDETERMINATE`. Every subject kind is asked of the Read that answers it.
  */
 const checkOver = (transport: PrivacyOwnerTransport) =>
   Effect.fn('CommunicationsPrivacyEligibility.check')(function* checkEligibility(query: ProcessingEligibilityQuery) {
@@ -141,10 +163,16 @@ const checkOver = (transport: PrivacyOwnerTransport) =>
     const owner = yield* transport(question, call.value).pipe(
       Effect.mapError((failure) => unavailableBecause(reasonOfFailure(failure), failure)),
     );
+    if (question.kind === 'SOURCE_PROCESSING') {
+      const answer = yield* Schema.decodeUnknownEffect(PrivacySourceProcessingResponseSchema)(owner).pipe(
+        Effect.mapError(invalid),
+      );
+      return sourceProcessingVerdictOf(answer, query.scope);
+    }
     const response = yield* Schema.decodeUnknownEffect(PrivacySourceEligibilityResponseSchema)(owner).pipe(
-      Effect.mapError((cause) => unavailableBecause('OWNER_UNAVAILABLE', cause)),
+      Effect.mapError(invalid),
     );
-    return eligibilityVerdictOf(response, query.scope);
+    return eligibilityVerdictOf(response);
   });
 
 /** The delegated assertion Shell issued for one call, as the gateway returns it. */
@@ -180,11 +208,11 @@ export const privacyProcessingEligibilityGateOver = (
 ) => Layer.succeed(ProcessingEligibilityGate, { ...settings, check: checkOver(transport) });
 
 /**
- * Privacy's PUBLIC Reads through their generated clients, as the transport of one gate: a fresh delegated assertion on EVERY
+ * Privacy's PUBLIC Read through its generated client, as the transport of one gate: a fresh delegated assertion on EVERY
  * check under the authority of the operation in progress (`CurrentOwnerCall`), naming the exact declaration of the Read it asks.
  */
 export const privacyOwnerTransportLive =
-  (crypto: Crypto.Crypto): PrivacyOwnerTransport =>
+  (crypto: SecureRandom.SecureRandom['Service']): PrivacyOwnerTransport =>
   (question, call) =>
     acquireDelegatedGatewayContext(
       {

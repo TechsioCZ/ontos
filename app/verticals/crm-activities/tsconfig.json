@@ -20,7 +20,8 @@
     "api",
     "vertical.manifest.ts",
     "vertical.runtime-declaration.ts",
-    "vertical.registration.ts"
+    "vertical.registration.ts",
+    "*.config.ts"
   ],
   "references": [
     {
@@ -30,6 +31,9 @@
       "path": "../../packages/core-runtime"
     },
     {
+      "path": "../../packages/gateway-principal-verifier"
+    },
+    {
       "path": "../../verticals/party-registry"
     },
     {
@@ -37,6 +41,9 @@
     },
     {
       "path": "../../packages/party-registry-contracts"
+    },
+    {
+      "path": "../../tsconfig.federation-shared.json"
     }
   ]
 }

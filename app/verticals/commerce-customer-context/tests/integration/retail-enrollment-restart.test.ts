@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { loadDatabaseConnectionPair, scopedRoutineInvokerFromTransaction } from '@app/core-runtime';
 import { sql } from 'drizzle-orm';
-import { Crypto, Effect, Option, Result, Schema } from 'effect';
+import { Effect, Option, Result, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 import {
   makeTestDatabaseFromClient,
@@ -42,7 +43,7 @@ import { enrollmentApplicationCompositionRevision } from '../support/enrollment-
 import { installEnrollmentTestAuthority } from '../support/enrollment-composition-authority.ts';
 import { commercePortalAuthPlatformCryptoLive } from '../../api/portal-auth/deployment.ts';
 
-const randomId = Crypto.Crypto.pipe(Effect.flatMap((crypto) => crypto.randomUUIDv4()));
+const randomId = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
 
 const failedStepFor = (mask: number) => {
   switch (mask) {
@@ -584,7 +585,7 @@ const restartTransaction =
           'utf-8',
         ).replaceAll('CREATE FUNCTION ', 'CREATE OR REPLACE FUNCTION ');
         for (const statement of migration.split('--> statement-breakpoint')) {
-          if (parkedSchema?.installed && statement.includes('ADD COLUMN continuation_composition_revision')) {
+          if (parkedSchema?.installed === true && statement.includes('ADD COLUMN continuation_composition_revision')) {
             continue;
           }
           yield* execute(sql.raw(statement));

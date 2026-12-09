@@ -22,7 +22,8 @@ import type { GateInput } from '@app/core-runtime/access/enforcement';
 import { ActionAuthority } from '@app/core-runtime/actions/runtime-wiring';
 import { staffAuthenticationNamespaceRegistryLayer } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { makeReadTestHarness } from '@app/core-runtime/testing/reads';
-import { Crypto, Effect, Layer, Option, Schema } from 'effect';
+import { Effect, Layer, Option, Schema } from 'effect';
+import { Digest, SecureRandom } from 'effect/crypto';
 import type { Scope } from 'effect';
 import { HttpRouter, HttpServerRequest } from 'effect/http';
 import { describe, expect, it } from 'effect-rstest';
@@ -233,7 +234,7 @@ const setup = Effect.fn('recordSearchTest.setup')(function* setup(
       ),
     tenants: ({ tenantIds }) => Effect.succeed(tenantIds.map((key) => ({ decision: 'allowed', key }))),
   };
-  const crypto = yield* Effect.service(Crypto.Crypto).pipe(Effect.provide(ShellCryptoLive));
+  const digest = yield* Effect.service(Digest.Digest).pipe(Effect.provide(ShellCryptoLive));
   const backend: McpBackend = {
     callModule: neverCalled,
     listProposals: neverCalled(),
@@ -244,8 +245,8 @@ const setup = Effect.fn('recordSearchTest.setup')(function* setup(
   const tools = buildConnectionTools({
     backend,
     catalog,
-    crypto,
     description,
+    digest,
     prmUrl: 'https://ontos.test/metadata',
     publicOrigin: 'https://ontos.test',
   });
@@ -392,90 +393,88 @@ interface NativeCounts {
   forbidden?: boolean;
   providers: number;
 }
-const runNativeSearch = Effect.fn('McpRecordSearchTest.nativeSearch')(
-  function* runNativeSearch(
-    request: SearchRequest,
-    fixture: Pick<Effect.Success<ReturnType<typeof setup>>, 'access' | 'controls' | 'gate' | 'installed' | 'snapshot'>,
-    counts: NativeCounts,
-  ): Effect.fn.Return<ShellSearchResponse, ReadCoreError, Crypto.Crypto | Scope.Scope> {
-    const states = {
-      getTenantModuleStates: (_tenantId: string, moduleIds: readonly string[]) =>
-        Effect.succeed(fixture.controls.states.filter(({ moduleKey }) => moduleIds.includes(moduleKey))),
-      listActiveTenantModules: neverCalled,
-      listTenantModuleStates: neverCalled,
-    };
-    const definitionsLayer = createShellGovernedReadDefinitionsLayer(
-      {
-        resource: { detail: neverCalled, timeline: neverCalled },
-        search: {
-          search: () => {
-            counts.providers += 1;
-            if (counts.forbidden === true) {
-              return Effect.fail(
-                new ReadPermissionDenied({ code: 'read_permission_denied', reason: 'PRIVATE-OWNER-REFUSAL' }),
-              );
-            }
-            const { kind: _kind, ...wire } = hit('native-current-record');
-            return Effect.succeed([wire]);
-          },
+const runNativeSearch = Effect.fn('McpRecordSearchTest.nativeSearch')(function* runNativeSearch(
+  request: SearchRequest,
+  fixture: Pick<Effect.Success<ReturnType<typeof setup>>, 'access' | 'controls' | 'gate' | 'installed' | 'snapshot'>,
+  counts: NativeCounts,
+): Effect.fn.Return<ShellSearchResponse, ReadCoreError, Scope.Scope> {
+  const states = {
+    getTenantModuleStates: (_tenantId: string, moduleIds: readonly string[]) => {
+      const requested = new Set(moduleIds);
+      return Effect.succeed(fixture.controls.states.filter(({ moduleKey }) => requested.has(moduleKey)));
+    },
+    listActiveTenantModules: neverCalled,
+    listTenantModuleStates: neverCalled,
+  };
+  const definitionsLayer = createShellGovernedReadDefinitionsLayer(
+    {
+      resource: { detail: neverCalled, timeline: neverCalled },
+      search: {
+        search: () => {
+          counts.providers += 1;
+          if (counts.forbidden === true) {
+            return Effect.fail(
+              new ReadPermissionDenied({ code: 'read_permission_denied', reason: 'PRIVATE-OWNER-REFUSAL' }),
+            );
+          }
+          const { kind: _kind, ...wire } = hit('native-current-record');
+          return Effect.succeed([wire]);
         },
       },
-      {
-        issueAssertion: ({ context }) => {
-          counts.assertions += 1;
-          expect(context).toEqual({ ...request.principal, correlationId: request.correlationId });
-          return Effect.succeed('native-issuer-port-fixture');
-        },
+    },
+    {
+      issueAssertion: ({ context }) => {
+        counts.assertions += 1;
+        expect(context).toEqual({ ...request.principal, correlationId: request.correlationId });
+        return Effect.succeed('native-issuer-port-fixture');
       },
-      () => states,
-    ).pipe(
-      Layer.provide(
-        Layer.mergeAll(
-          Layer.succeed(AccessDecisionGate, fixture.gate),
-          Layer.succeed(ContextAccess, fixture.access),
-          Layer.succeed(TenantModuleStateService, states),
-          ShellCompositionFactoryLive,
-          ShellResourceServicesFactoryLive,
+    },
+    () => states,
+  ).pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        Layer.succeed(AccessDecisionGate, fixture.gate),
+        Layer.succeed(ContextAccess, fixture.access),
+        Layer.succeed(TenantModuleStateService, states),
+        ShellCompositionFactoryLive,
+        ShellResourceServicesFactoryLive,
+      ),
+    ),
+  );
+  const registrations = yield* ShellGovernedReadDefinitions.pipe(Effect.provide(definitionsLayer));
+  const harness = yield* makeReadTestHarness({
+    access: 'allowed',
+    applicationComposition: makeActiveApplicationCompositionService(Effect.succeed(fixture.snapshot)),
+    compositionRevision: request.compositionRevision,
+    executeOwnerQuery: neverCalled,
+    expectedDeployment: fixture.installed.composition.shell.deployment,
+    operationTime: new Date('2026-11-03T12:00:00Z'),
+    ownerAuthorizationDecision: 'allowed',
+    scope: { ...request.principal, correlationId: request.correlationId },
+    shellSystemReads: registrations,
+  }).pipe(Effect.provide(SecureRandom.layerWebCrypto));
+  const shellLayer = createShellGovernedReadsLayer(registrations).pipe(
+    Layer.provide(Layer.succeed(ReadRuntime, harness.runtime)),
+  );
+  const actual = yield* ShellGovernedReads.pipe(Effect.provide(shellLayer), Effect.orDie);
+  const result = yield* actual
+    .search(request)
+    .pipe(
+      Effect.provide(
+        staffAuthenticationNamespaceRegistryLayer([fixture.installed.composition.shell.deployment.appId]).pipe(
+          Layer.orDie,
         ),
       ),
     );
-    const registrations = yield* ShellGovernedReadDefinitions.pipe(Effect.provide(definitionsLayer));
-    const harness = yield* makeReadTestHarness({
-      access: 'allowed',
-      applicationComposition: makeActiveApplicationCompositionService(Effect.succeed(fixture.snapshot)),
-      compositionRevision: request.compositionRevision,
-      executeOwnerQuery: neverCalled,
-      expectedDeployment: fixture.installed.composition.shell.deployment,
-      operationTime: new Date('2026-11-03T12:00:00Z'),
-      ownerAuthorizationDecision: 'allowed',
-      scope: { ...request.principal, correlationId: request.correlationId },
-      shellSystemReads: registrations,
-    });
-    const shellLayer = createShellGovernedReadsLayer(registrations).pipe(
-      Layer.provide(Layer.succeed(ReadRuntime, harness.runtime)),
-    );
-    const actual = yield* ShellGovernedReads.pipe(Effect.provide(shellLayer), Effect.orDie);
-    const result = yield* actual
-      .search(request)
-      .pipe(
-        Effect.provide(
-          staffAuthenticationNamespaceRegistryLayer([fixture.installed.composition.shell.deployment.appId]).pipe(
-            Layer.orDie,
-          ),
-        ),
-      );
-    counts.evidence += harness.snapshot().evidenceWrites;
-    expect(harness.snapshot().ownerQueries).toEqual([]);
-    return result;
-  },
-  Effect.scoped,
-  Effect.provide(ShellCryptoLive),
-);
+  counts.evidence += harness.snapshot().evidenceWrites;
+  expect(harness.snapshot().ownerQueries).toEqual([]);
+  return result;
+}, Effect.scoped);
 
 const acquireSdkServer = (authority: Effect.Success<ReturnType<typeof setup>>['authority']) =>
   Effect.acquireRelease(
-    Effect.sync(() => {
-      const server = HttpRouter.toWebHandler(
+    Effect.sync(() =>
+      HttpRouter.toWebHandler(
         McpEndpointTransportLive.pipe(
           Layer.provide(mcpRequestIdentityMiddleware.layer.pipe(Layer.provide(ShellCryptoLive))),
           // Keep the genuine authority services in the web-handler context. Unused write/proposal ports are explicit
@@ -497,9 +496,8 @@ const acquireSdkServer = (authority: Effect.Success<ReturnType<typeof setup>>['a
           ),
         ),
         { disableLogger: true },
-      );
-      return server;
-    }),
+      ),
+    ),
     (server) => Effect.promise(() => server.dispose()),
   );
 const sdkRequest = (args: Schema.JsonObject, id = 1, requestCorrelationId: string = correlationId) =>
@@ -931,8 +929,10 @@ describe('MCP governed record search', () => {
             catalog: Effect.succeed(installed),
             issueAssertion: () => Effect.succeed('assertion-port-fixture'),
             moduleStates: {
-              getTenantModuleStates: (_tenantId, moduleIds) =>
-                Effect.succeed(controls.states.filter(({ moduleKey }) => moduleIds.includes(moduleKey))),
+              getTenantModuleStates: (_tenantId, moduleIds) => {
+                const requested = new Set(moduleIds);
+                return Effect.succeed(controls.states.filter(({ moduleKey }) => requested.has(moduleKey)));
+              },
             },
           },
           {

@@ -7,16 +7,7 @@ import type { PortalAuthEmailFlow } from '../../shared/portal-auth-communication
 import { PortalAuthIssuanceStateUnavailable } from '../../src/portal-auth/communications/issuance-state-unavailable.ts';
 import { OwnerSlotStop } from '../../src/portal-auth/communications/owner-slot-stop.ts';
 import type { HeldIssuance } from '../../src/portal-auth/communications/issuance.ts';
-import {
-  issuanceSourceStateOf,
-  maskedAddressOf,
-  originalEndpointOf,
-} from '../../src/portal-auth/communications/owner-facts.ts';
-import {
-  CommercePortalAuthOwnerSlotCompletion,
-  fillOwnerRenderedSlots,
-  ownerSlotCompletionLayer,
-} from '../../src/portal-auth/communications/owner-completion.ts';
+import { issuanceSourceVerdictOf, maskedAddressOf } from '../../src/portal-auth/communications/owner-facts.ts';
 import {
   CommercePortalAuthProtectedHandoff,
   protectedHandoffLayer,
@@ -33,9 +24,9 @@ import {
 } from '../support/portal-auth-communication-store.double.ts';
 
 /**
- * #1406 ADR-0022 and AC-06 (D2): the protected handoff holds an issuance in Auth's own store, sealed, so every Auth process
- * answers alike; it answers only Auth's own Current lifecycle, completes only the slot the flow owns, and never reproduces or
- * reissues anything. The store here is the labelled in-memory double; PostgreSQL is proven by the integration suite. Every
+ * #1406 ADR-0022 and AC-06 (D2), #1632, #1633: the protected handoff holds an issuance in Auth's own store, sealed, so every
+ * Auth process answers alike; it answers only Auth's own Current lifecycle, releases only to the issuance's own account and
+ * only the slot its flow owns, and never reproduces, reissues or extends anything. The store here is the labelled in-memory double; PostgreSQL is proven by the integration suite. Every
  * value below is FICTIONAL.
  */
 
@@ -70,6 +61,14 @@ const handoffOver = (store: PortalAuthCommunicationStoreService, probe: Issuance
   }).pipe(Effect.provide(protectedHandoffLayer(probe).pipe(Layer.provide(communicationStoreLayers(store)))));
 const withHandoff = (probe: IssuanceLedgerProbe = current) =>
   Effect.suspend(() => handoffOver(makeCommunicationStoreDouble().service, probe));
+/** A release asked by the account the issuance was made for. */
+const releasing = (
+  handoff: ProtectedHandoffService,
+  flow: PortalAuthEmailFlow,
+  issuanceRef: ReturnType<typeof ref>,
+  slot: string,
+  recipientSubjectId = 'subject-1',
+) => handoff.release({ flow, issuanceRef, recipientSubjectId, slot });
 const TENANT = '7e000000-0000-4000-8000-000000000001';
 /** Holds an issuance the way the delivery does: together with its Communication Request. */
 const holding = (handoff: ProtectedHandoffService, value: HeldIssuance, supersede: boolean) =>
@@ -86,36 +85,68 @@ describe('The protected Auth handoff (#1406, ADR-0022)', () => {
         yield* TestClock.setTime(ISSUED_AT.epochMilliseconds);
         yield* holding(handoff, held('verify-email', 'pa-1'), true);
         expect(yield* handoff.currentness(ref('pa-1'))).toBe('CURRENT');
-        const value = yield* handoff.revealSecret({
-          flow: 'verify-email',
-          issuanceRef: ref('pa-1'),
-          slot: 'verification_link',
-        });
-        expect(Redacted.value(value)).toBe(SECRET);
-        // the value prints as redacted wherever it is logged or serialized
-        expect(JSON.stringify(value)).toBe('"<redacted>"');
+        const released = yield* releasing(handoff, 'verify-email', ref('pa-1'), 'verification_link');
+        expect(Redacted.value(released.secret)).toBe(SECRET);
+        expect(Redacted.value(released.endpoint)).toBe(ADDRESS);
+        // both print as redacted wherever they are logged or serialized
+        expect(JSON.stringify(released)).not.toContain(SECRET);
+        expect(JSON.stringify(released)).not.toContain(ADDRESS);
         expect(JSON.stringify(held('verify-email', 'pa-1'))).not.toContain(SECRET);
         expect(JSON.stringify(held('verify-email', 'pa-1'))).not.toContain(ADDRESS);
       }).pipe(Effect.provide(TestClock.layer())),
   );
 
   it.effect(
-    "refuses another flow's slot, a slot no flow declared and the issuance of another flow, revealing nothing",
+    "refuses another flow's slot, a slot no flow declared and the issuance of another flow, releasing nothing",
     () =>
       Effect.gen(function* wrongSlot() {
         const handoff = yield* withHandoff();
         yield* TestClock.setTime(ISSUED_AT.epochMilliseconds);
         yield* holding(handoff, held('otp', 'pa-otp'), true);
         for (const slot of ['verification_link', 'reset_link', 'anything_else']) {
-          const stop = yield* Effect.flip(handoff.revealSecret({ flow: 'otp', issuanceRef: ref('pa-otp'), slot }));
+          const stop = yield* Effect.flip(releasing(handoff, 'otp', ref('pa-otp'), slot));
           expect(Schema.is(OwnerSlotStop)(stop)).toBe(true);
           expect(stop).toMatchObject({ reason: 'SLOT_NOT_DECLARED' });
         }
-        const otherFlow = yield* Effect.flip(
-          handoff.revealSecret({ flow: 'reset-password', issuanceRef: ref('pa-otp'), slot: 'reset_link' }),
-        );
-        expect(Schema.is(OwnerSlotStop)(otherFlow)).toBe(true);
+        // the flow and slot agree with each other, but the issuance is another flow's
+        const otherFlow = yield* Effect.flip(releasing(handoff, 'reset-password', ref('pa-otp'), 'reset_link'));
+        expect(otherFlow).toMatchObject({ reason: 'SLOT_NOT_DECLARED' });
       }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect('releases nothing to another account, and tells it nothing about the state of that issuance (#1632)', () =>
+    Effect.gen(function* foreignAccount() {
+      const handoff = yield* withHandoff();
+      yield* TestClock.setTime(ISSUED_AT.epochMilliseconds);
+      yield* holding(handoff, held('verify-email', 'pa-f'), true);
+      const foreign = Effect.flip(releasing(handoff, 'verify-email', ref('pa-f'), 'verification_link', 'subject-2'));
+      expect(yield* foreign).toMatchObject({ reason: 'FOREIGN_RECIPIENT' });
+      // a spent issuance answers another account exactly as a Current one does
+      yield* handoff.settle({ issuanceRef: ref('pa-f'), state: 'CONSUMED' });
+      expect(yield* foreign).toMatchObject({ reason: 'FOREIGN_RECIPIENT' });
+      expect(yield* Effect.flip(releasing(handoff, 'verify-email', ref('pa-f'), 'verification_link'))).toMatchObject({
+        reason: 'CONSUMED',
+      });
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect('a release changes nothing of the issuance: no new value, no extended lifetime (#1633)', () =>
+    Effect.gen(function* unchanged() {
+      const store = makeCommunicationStoreDouble();
+      const handoff = yield* handoffOver(store.service);
+      yield* TestClock.setTime(ISSUED_AT.epochMilliseconds);
+      yield* holding(handoff, held('otp', 'pa-u'), true);
+      const before = (yield* Ref.get(store.issuances)).get('pa-u');
+      yield* TestClock.adjust('14 minutes');
+      const first = yield* releasing(handoff, 'otp', ref('pa-u'), 'otp_code');
+      const second = yield* releasing(handoff, 'otp', ref('pa-u'), 'otp_code');
+      expect(Redacted.value(second.secret)).toBe(Redacted.value(first.secret));
+      expect((yield* Ref.get(store.issuances)).get('pa-u')).toStrictEqual(before);
+      yield* TestClock.adjust('1 minute');
+      expect(yield* Effect.flip(releasing(handoff, 'otp', ref('pa-u'), 'otp_code'))).toMatchObject({
+        reason: 'EXPIRED',
+      });
+    }).pipe(Effect.provide(TestClock.layer())),
   );
 
   it.effect(
@@ -137,9 +168,7 @@ describe('The protected Auth handoff (#1406, ADR-0022)', () => {
         yield* handoff.settle({ issuanceRef: ref('pa-r1'), state: 'REVOKED' });
         expect(yield* handoff.currentness(ref('pa-r1'))).toBe('CONSUMED');
         for (const issuanceRef of [ref('pa-r1'), ref('pa-r2')]) {
-          const stop = yield* Effect.flip(
-            handoff.revealSecret({ flow: 'reset-password', issuanceRef, slot: 'reset_link' }),
-          );
+          const stop = yield* Effect.flip(releasing(handoff, 'reset-password', issuanceRef, 'reset_link'));
           expect(Schema.is(OwnerSlotStop)(stop)).toBe(true);
         }
 
@@ -147,12 +176,8 @@ describe('The protected Auth handoff (#1406, ADR-0022)', () => {
         // D2: another Auth process (or this one restarted) over the same store answers exactly alike
         const restarted = yield* handoffOver(store.service);
         expect(yield* restarted.currentness(ref('pa-r3'))).toBe('CURRENT');
-        const reopened = yield* restarted.revealSecret({
-          flow: 'reset-password',
-          issuanceRef: ref('pa-r3'),
-          slot: 'reset_link',
-        });
-        expect(Redacted.value(reopened)).toBe(SECRET);
+        const reopened = yield* releasing(restarted, 'reset-password', ref('pa-r3'), 'reset_link');
+        expect(Redacted.value(reopened.secret)).toBe(SECRET);
         // the store never holds the secret or the address in the clear
         const stored = Option.getOrThrow((yield* Ref.get(store.issuances)).get('pa-r3')?.sealedValue ?? Option.none());
         expect(stored).not.toContain(SECRET);
@@ -166,9 +191,9 @@ describe('The protected Auth handoff (#1406, ADR-0022)', () => {
         yield* restarted.forget(ref('pa-r4'));
         for (const issuanceRef of [ref('pa-r4'), ref('pa-unknown')]) {
           expect(yield* handoff.currentness(issuanceRef)).toBe('NOT_RESUMABLE');
-          expect(
-            yield* Effect.flip(handoff.revealSecret({ flow: 'reset-password', issuanceRef, slot: 'reset_link' })),
-          ).toMatchObject({ reason: 'NOT_RESUMABLE' });
+          expect(yield* Effect.flip(releasing(handoff, 'reset-password', issuanceRef, 'reset_link'))).toMatchObject({
+            reason: 'NOT_RESUMABLE',
+          });
         }
       }).pipe(Effect.provide(TestClock.layer())),
   );
@@ -210,7 +235,7 @@ describe('The protected Auth handoff (#1406, ADR-0022)', () => {
           Schema.is(PortalAuthIssuanceStateUnavailable)(yield* Effect.flip(handoff.currentness(ref('pa-l')))),
         ).toBe(true);
         // only Auth's own settlement is a revocation; the ledger never reports one
-        expect(issuanceSourceStateOf('REVOKED')).toBe('commerce.customer-context.portal-auth.issuance-revoked');
+        expect(issuanceSourceVerdictOf('REVOKED')).toStrictEqual({ kind: 'STOPPED', reason: 'SOURCE_REVOKED' });
       }).pipe(Effect.provide(TestClock.layer())),
   );
 
@@ -230,31 +255,24 @@ describe('The protected Auth handoff (#1406, ADR-0022)', () => {
   );
 });
 
-describe("Auth's owner facts and slot completion (#1406)", () => {
-  it.effect('the ORIGINAL address answers only for the account the issuance was made for, only while Current', () =>
+describe("Auth's owner facts (#1406)", () => {
+  it.effect('one assessment reads the facts, state and ORIGINAL address together, the address only while Current', () =>
     Effect.gen(function* originalAddress() {
       const handoff = yield* withHandoff();
       yield* TestClock.setTime(ISSUED_AT.epochMilliseconds);
       yield* holding(handoff, held('reset-password', 'pa-e1'), false);
-      const own = yield* originalEndpointOf(handoff, { issuanceRef: ref('pa-e1'), recipientSubjectId: 'subject-1' });
-      expect(Redacted.value(Option.getOrThrow(own))).toBe(ADDRESS);
-      // the same address under another subject never merges: nothing answers for it
-      expect(
-        Option.isNone(
-          yield* originalEndpointOf(handoff, { issuanceRef: ref('pa-e1'), recipientSubjectId: 'subject-2' }),
-        ),
-      ).toBe(true);
-      expect(
-        Option.isNone(
-          yield* originalEndpointOf(handoff, { issuanceRef: ref('unknown'), recipientSubjectId: 'subject-1' }),
-        ),
-      ).toBe(true);
+      const own = yield* handoff.assess(ref('pa-e1'));
+      expect(own.state).toBe('CURRENT');
+      expect(Redacted.value(Option.getOrThrow(own.endpoint))).toBe(ADDRESS);
+      expect(Option.getOrThrow(own.issuance).providerSubjectId).toBe('subject-1');
+      const unknown = yield* handoff.assess(ref('unknown'));
+      expect(Option.isNone(unknown.issuance)).toBe(true);
+      expect(Option.isNone(unknown.endpoint)).toBe(true);
       yield* handoff.settle({ issuanceRef: ref('pa-e1'), state: 'REVOKED' });
-      expect(
-        Option.isNone(
-          yield* originalEndpointOf(handoff, { issuanceRef: ref('pa-e1'), recipientSubjectId: 'subject-1' }),
-        ),
-      ).toBe(true);
+      const revoked = yield* handoff.assess(ref('pa-e1'));
+      expect(revoked.state).toBe('REVOKED');
+      expect(Option.isNone(revoked.endpoint)).toBe(true);
+      expect(Option.isSome(revoked.issuance)).toBe(true);
     }).pipe(Effect.provide(TestClock.layer())),
   );
 
@@ -263,44 +281,4 @@ describe("Auth's owner facts and slot completion (#1406)", () => {
     expect(mask).toBe('h***@example.test');
     expect(mask).not.toBe(ADDRESS);
   });
-
-  it.effect(
-    'the owner-slot completion fills the slot with a protected value and stops, typed, when the issuance cannot be completed',
-    () =>
-      Effect.gen(function* completion() {
-        const { service } = makeCommunicationStoreDouble();
-        const handoffLayer = protectedHandoffLayer(current).pipe(Layer.provide(communicationStoreLayers(service)));
-        const layers = Layer.merge(handoffLayer, ownerSlotCompletionLayer.pipe(Layer.provide(handoffLayer)));
-        const { complete, handoff } = yield* Effect.gen(function* services() {
-          return {
-            complete: yield* CommercePortalAuthOwnerSlotCompletion,
-            handoff: yield* CommercePortalAuthProtectedHandoff,
-          };
-        }).pipe(Effect.provide(layers));
-        yield* TestClock.setTime(ISSUED_AT.epochMilliseconds);
-        yield* holding(handoff, held('verify-email', 'pa-c1'), true);
-        const values = yield* complete.complete({
-          flow: 'verify-email',
-          issuanceRef: ref('pa-c1'),
-          slots: ['verification_link'],
-        });
-        const filled = fillOwnerRenderedSlots(
-          { html: '<p>Open: {{verification_link}}</p>', subject: 'Subject', text: 'Open: {{ verification_link }}' },
-          values,
-        );
-        expect(Redacted.value(filled.text)).toBe(`Open: ${SECRET}`);
-        expect(Redacted.value(filled.html)).toContain('token=fictional-token');
-        expect(JSON.stringify(filled.text)).toBe('"<redacted>"');
-        // a slot the flow does not own is refused before anything is read
-        expect(
-          yield* Effect.flip(
-            complete.complete({ flow: 'verify-email', issuanceRef: ref('pa-c1'), slots: ['otp_code'] }),
-          ),
-        ).toMatchObject({ reason: 'SLOT_NOT_DECLARED' });
-        // a slot without a value stays in place: a message is never completed with half a link
-        expect(
-          Redacted.value(fillOwnerRenderedSlots({ html: '{{x}}', subject: 's', text: '{{x}}' }, new Map()).text),
-        ).toBe('{{x}}');
-      }).pipe(Effect.provide(TestClock.layer())),
-  );
 });

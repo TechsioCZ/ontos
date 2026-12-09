@@ -937,7 +937,6 @@ it.layer(NodeCrypto.layer)('Business outcomes complete the delivery; only system
       ]);
       // A stage change that names no company: nothing to draft there.
       const { originatorLegalEntityId: _company, ...withoutCompany } = won;
-      void _company;
       const unnamed = yield* runRegistered(
         makeLedger().scope,
         taxNeverAsked().tax,

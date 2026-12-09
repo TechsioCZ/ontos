@@ -1,11 +1,36 @@
-/** Match technical identities, not business numbers, IČO, SKU or property unit codes. */
-const technicalIdentifierPattern =
-  /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b|\b(?:sr_|ak_)[a-z0-9_-]+\b|\b(?:siampark|najempark)-(?:asset|meter|task|document|event|incident|supplier|warehouse|item)-[a-z0-9_-]+\b|\b(?:sha256:)?[0-9a-f]{64}\b/giu;
-
-/** Every UUID, internal key or digest in the text, once each. */
-export const technicalIdentifiersInText = (text: string): readonly string[] => [
-  ...new Set(text.match(technicalIdentifierPattern)),
+/**
+ * Match technical identities, not business numbers, IČO, SKU or property unit codes. At one position the
+ * earlier pattern wins, exactly as alternatives of a single expression would. Each call owns fresh scanners.
+ */
+const technicalIdentifierScanners = () => [
+  /\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/giu,
+  /\b(?:sr_|ak_)[a-z0-9_-]+\b/giu,
+  /\b(?:siampark|najempark)-(?:asset|meter|task|document|event|incident|supplier|warehouse|item)-[a-z0-9_-]+\b/giu,
+  /\b(?:sha256:)?[0-9a-f]{64}\b/giu,
 ];
+
+/** Every UUID, internal key or digest in the text, once each, scanning leftmost and non-overlapping. */
+export const technicalIdentifiersInText = (text: string): readonly string[] => {
+  const scanners = technicalIdentifierScanners();
+  const found = new Set<string>();
+  let position = 0;
+  while (position < text.length) {
+    let next: RegExpExecArray | null = null;
+    for (const scanner of scanners) {
+      scanner.lastIndex = position;
+      const match = scanner.exec(text);
+      if (match !== null && (next === null || match.index < next.index)) {
+        next = match;
+      }
+    }
+    if (next === null) {
+      break;
+    }
+    found.add(next[0]);
+    position = next.index + next[0].length;
+  }
+  return [...found];
+};
 
 /**
  * A stored name a person can read. Undefined when it is empty or an opaque ID, so the caller shows another

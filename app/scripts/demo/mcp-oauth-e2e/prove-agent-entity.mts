@@ -80,9 +80,9 @@ const displayJson = (value: Schema.Json | undefined): string => {
 };
 
 const readModules = (value: Json): { moduleId: string; write: boolean }[] =>
-  asArray(value.modules).map((item) => {
+  asArray(value['modules']).map((item) => {
     const module = asRecord(item);
-    return { moduleId: asString(module.moduleId) ?? '', write: module.write === true };
+    return { moduleId: asString(module['moduleId']) ?? '', write: module['write'] === true };
   });
 
 const sortByModule = <T extends { moduleId: string }>(items: readonly T[]): T[] =>
@@ -93,12 +93,12 @@ const sortByModule = <T extends { moduleId: string }>(items: readonly T[]): T[] 
 
 /** Finds the agent with the given principalId in an `AgentEntityOverview` answer (`agents`). */
 const findByPrincipal = (value: Json, principalId: string): Json | undefined =>
-  asArray(value.agents)
+  asArray(value['agents'])
     .map((item) => asRecord(item))
-    .find((agent) => agent.principalId === principalId);
+    .find((agent) => agent['principalId'] === principalId);
 
 const hasId = (list: Schema.Json | undefined, id: string): boolean =>
-  asArray(list).some((item) => item === id || asRecord(item).principalId === id);
+  asArray(list).some((item) => item === id || asRecord(item)['principalId'] === id);
 
 const listToolNames = (client: Client) =>
   Effect.gen(function* listClientTools() {
@@ -190,9 +190,9 @@ const run = (policy: 'approval' | 'direct', keep: boolean) =>
           );
           const json = asRecord(res.json);
           return {
-            detail: `status ${res.status}, stav ${displayJson(json.status)}, zásady ${policy}`,
-            pass: res.status === 200 && json.status === 'active',
-            value: asString(json.principalId),
+            detail: `status ${res.status}, stav ${displayJson(json['status'])}, zásady ${policy}`,
+            pass: res.status === 200 && json['status'] === 'active',
+            value: asString(json['principalId']),
           };
         }),
       ),
@@ -211,18 +211,18 @@ const run = (policy: 'approval' | 'direct', keep: boolean) =>
           return { detail: `agent ${agentId} není v seznamu (status ${listed.status})`, pass: false };
         }
         const modules = sortByModule(
-          asArray(agent.modules).map((item) => {
+          asArray(agent['modules']).map((item) => {
             const module = asRecord(item);
-            return { access: asString(module.access) ?? '', moduleId: asString(module.moduleId) ?? '' };
+            return { access: asString(module['access']) ?? '', moduleId: asString(module['moduleId']) ?? '' };
           }),
         );
         const moduleDetails = modules.map((module) => `${module.moduleId}:${module.access}`).join(', ');
         const pass =
           isDeepStrictEqual(modules, sortByModule(GRANTS)) &&
-          agent.writePolicy === policy &&
-          hasId(agent.operators, ADMIN_ID);
+          agent['writePolicy'] === policy &&
+          hasId(agent['operators'], ADMIN_ID);
         return {
-          detail: `moduly ${moduleDetails}, writePolicy=${displayJson(agent.writePolicy)}`,
+          detail: `moduly ${moduleDetails}, writePolicy=${displayJson(agent['writePolicy'])}`,
           pass,
         };
       }),
@@ -292,19 +292,19 @@ const run = (policy: 'approval' | 'direct', keep: boolean) =>
       Effect.gen(function* verifyAgentIdentity() {
         const outcome = yield* Effect.suspend(() => callJson(client, 'ontos_whoami'));
         const value = asRecord(outcome.value);
-        const acting = asRecord(value.acting);
+        const acting = asRecord(value['acting']);
         const modules = sortByModule(readModules(value));
         const pass =
           !outcome.isError &&
-          acting.kind === 'agent' &&
-          acting.principalId === agentId &&
-          value.writePolicy === policy &&
+          acting['kind'] === 'agent' &&
+          acting['principalId'] === agentId &&
+          value['writePolicy'] === policy &&
           isDeepStrictEqual(modules, [
             { moduleId: 'property.portfolio', write: false },
             { moduleId: 'work.tasks', write: true },
           ]);
         return {
-          detail: `acting=${displayJson(acting.kind)}, writePolicy=${displayJson(value.writePolicy)}, moduly=${modules
+          detail: `acting=${displayJson(acting['kind'])}, writePolicy=${displayJson(value['writePolicy'])}, moduly=${modules
             .map((m) => `${m.moduleId}${m.write ? '(zápis)' : ''}`)
             .join(', ')}`,
           pass,
@@ -349,17 +349,17 @@ const run = (policy: 'approval' | 'direct', keep: boolean) =>
             }),
           );
           const value = asRecord(outcome.value);
-          const proposalId = asString(value.proposalId);
-          const batchId = asString(value.batchId);
-          const ids = asArray(value.proposalIds).filter(isString);
+          const proposalId = asString(value['proposalId']);
+          const batchId = asString(value['batchId']);
+          const ids = asArray(value['proposalIds']).filter(isString);
           const pass =
             !outcome.isError &&
-            value.status === 'proposed' &&
+            value['status'] === 'proposed' &&
             proposalId !== undefined &&
-            displayJson(value.reviewUrl).includes('/cs/sprava/ke-schvaleni');
+            displayJson(value['reviewUrl']).includes('/cs/sprava/ke-schvaleni');
           const fallbackIds = proposalId === undefined ? [] : [proposalId];
           const result = {
-            detail: pass ? `návrh ${proposalId}` : `status ${displayJson(value.status)}, isError=${outcome.isError}`,
+            detail: pass ? `návrh ${proposalId}` : `status ${displayJson(value['status'])}, isError=${outcome.isError}`,
             pass,
           };
           if (batchId === undefined) {
@@ -412,11 +412,11 @@ const run = (policy: 'approval' | 'direct', keep: boolean) =>
           );
           const createdValue = asRecord(created.value);
           // TaskRef is a resource reference object ({ moduleId, resourceId, resourceType, tenantId }), passed back as is.
-          const taskRef = asRecord(asRecord(asRecord(createdValue.result).task).ref);
-          const taskId = asString(taskRef.resourceId);
-          if (created.isError || createdValue.status !== 'executed' || taskId === undefined) {
+          const taskRef = asRecord(asRecord(asRecord(createdValue['result'])['task'])['ref']);
+          const taskId = asString(taskRef['resourceId']);
+          if (created.isError || createdValue['status'] !== 'executed' || taskId === undefined) {
             return {
-              detail: `vytvoření: status ${displayJson(createdValue.status)}, isError=${created.isError}`,
+              detail: `vytvoření: status ${displayJson(createdValue['status'])}, isError=${created.isError}`,
               pass: false,
             };
           }
@@ -427,7 +427,7 @@ const run = (policy: 'approval' | 'direct', keep: boolean) =>
               input: { state: 'CANCELLED', taskRef },
             }),
           );
-          const cancelledStatus = asRecord(cancelled.value).status;
+          const cancelledStatus = asRecord(cancelled.value)['status'];
           // Cancelled stays in the journal; hiding it keeps the demo task lists clean.
           const hidden = yield* Effect.suspend(() =>
             callJson(client, 'ontos_execute', {
@@ -436,7 +436,7 @@ const run = (policy: 'approval' | 'direct', keep: boolean) =>
               input: { archived: true, taskRef },
             }),
           );
-          const hiddenStatus = asRecord(hidden.value).status;
+          const hiddenStatus = asRecord(hidden.value)['status'];
           const cancelDetail = cancelled.isError ? ` (${cancelled.text})` : '';
           const hideDetail = hidden.isError ? ` (${hidden.text})` : '';
           return {
@@ -473,7 +473,7 @@ const run = (policy: 'approval' | 'direct', keep: boolean) =>
             { 'idempotency-key': `${runId}-disable` },
           ),
         );
-        const revoked = asRecord(res.json).revokedConnections;
+        const revoked = asRecord(res.json)['revokedConnections'];
         if (res.status === 200) {
           agentWasDisabled = true;
         }

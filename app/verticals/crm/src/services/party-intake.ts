@@ -21,8 +21,8 @@ import {
   executeCrmClientIntakeReviewWithAuthorization,
   resolveDuplicateCandidateCreateWithAuthorization,
 } from '@app/party-registry/api/client';
-import { Crypto, Context, DateTime, Effect, Layer, Option, Predicate, Redacted, Result, Schema } from 'effect';
-import { Hex } from 'effect/encoding';
+import { Context, DateTime, Effect, Layer, Option, Predicate, Redacted, Result, Schema } from 'effect';
+import { Digest, SecureRandom } from 'effect/crypto';
 import {
   acquireDelegatedGatewayContext,
   acquireWorkloadGatewayContext,
@@ -74,7 +74,7 @@ export const validIco = Schema.is(IcoSchema);
 /** "Ulice 12, 602 00 Brno" -> the registry ADDRESS Contact Point (only when street and PSČ + city are present). */
 export const addressContactPoint = (address: string | undefined) => {
   const parts = (address ?? '').split(',').map((part) => part.trim());
-  const zip = /^(?<postalCode>\d{3}\s?\d{2})\s+(?<city>.+)$/u.exec(parts.at(-1) ?? '');
+  const zip = /^(?<postalCode>\d{3}\s?\d{2})\s+(?<city>\S.*)$/u.exec(parts.at(-1) ?? '');
   if (zip === null || parts.length < 2) {
     return [];
   }
@@ -429,7 +429,7 @@ const makePartyIntake = (scope: PartyIntakeRequest) => {
           requestCorrelation: correlationId,
           subject: { _tag: 'Assertion', scope: scope.delegatedScope },
         },
-        yield* Crypto.Crypto,
+        yield* SecureRandom.SecureRandom,
       ).pipe(Effect.mapError(registryDown));
       if (issued.compositionRevision !== scope.compositionRevision) {
         return yield* registryDown({ operation: 'intake-release-changed' });
@@ -481,18 +481,13 @@ const makePartyIntake = (scope: PartyIntakeRequest) => {
     if (originalScope === undefined || originalScope.legalEntityId !== scope.legalEntityId) {
       return yield* unavailable('CRM identity intake requires its verified owner-server operation context');
     }
-    const evidenceDigest = yield* (yield* Crypto.Crypto)
-      .digest(
-        'SHA-256',
-        new TextEncoder().encode(
-          crmClientEvidencePreimage(
-            { legalEntityId: scope.legalEntityId, tenantId: originalScope.tenantId },
-            client.id,
-          ),
-        ),
-      )
-      .pipe(Effect.mapError(registryDown));
-    const evidenceReference = crmClientEvidenceReferenceFromSha256(Hex.encode(evidenceDigest));
+    const evidenceDigest = yield* (yield* Digest.Digest).digestHex(
+      Digest.sha256,
+      new TextEncoder().encode(
+        crmClientEvidencePreimage({ legalEntityId: scope.legalEntityId, tenantId: originalScope.tenantId }, client.id),
+      ),
+    );
+    const evidenceReference = crmClientEvidenceReferenceFromSha256(evidenceDigest);
     const createPayload = yield* Schema.decodeUnknownEffect(CreatePartyPayloadSchema)(
       crmCreatePayload(client, evidenceReference, now),
     ).pipe(Effect.mapError(registryDown));

@@ -158,11 +158,9 @@ describe('pseudonymous demo catalog', () => {
   it.effect('excludes unavailable placeholders and branded marketing graphics from uploads', () =>
     Effect.gen(function* excludedImages() {
       const { first } = yield* fixture;
-      const images = [
-        '/akros/products/image-unavailable.svg',
-        'https://www.akros.cz/data/product/fve-konstrukce-banner-sekce.jpg',
-      ];
-      expect(productPhotoPlan({ ...first, images, imageSrc: images[0], variants: [] }).kept).toEqual([]);
+      const unavailable = '/akros/products/image-unavailable.svg';
+      const images = [unavailable, 'https://www.akros.cz/data/product/fve-konstrukce-banner-sekce.jpg'];
+      expect(productPhotoPlan({ ...first, images, imageSrc: unavailable, variants: [] }).kept).toEqual([]);
     }),
   );
   it('downloads only fixed source-host image URLs', () => {

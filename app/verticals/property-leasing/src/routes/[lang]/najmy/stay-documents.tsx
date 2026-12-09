@@ -3,7 +3,7 @@ import { DetailList, SectionCard, formatDate } from '@app/admin-ui';
 import { Badge } from '@techsio/ui-kit/atoms/badge';
 import { Button } from '@techsio/ui-kit/atoms/button';
 import { Option } from 'effect';
-import type { Effect, PlatformError } from 'effect';
+import type { Effect } from 'effect';
 import { useState } from 'react';
 import type { OccupancyHistoryEntry, PreparedNotice, RegistrationSheet } from '../../../../shared/apis/records.ts';
 import {
@@ -117,7 +117,7 @@ export const RegistrationSheetCard = ({
   readonly busy: boolean;
   readonly canWrite: boolean;
   readonly context: NoticeContext;
-  readonly newId: Effect.Effect<string, PlatformError.PlatformError>;
+  readonly newId: Effect.Effect<string>;
   /** Uložit of the sheet form: creates the sheet once. */
   readonly onSave: AdditionSave;
   readonly sheets: readonly RegistrationSheet[];
@@ -197,7 +197,7 @@ export const NoticeCard = ({
   readonly context: NoticeContext;
   readonly defaultEmail: string;
   readonly defaultPhone: string;
-  readonly newId: Effect.Effect<string, PlatformError.PlatformError>;
+  readonly newId: Effect.Effect<string>;
   readonly notices: readonly PreparedNotice[];
   /** Uložit of the notice editor: stores the prepared text once. */
   readonly onSave: AdditionSave;

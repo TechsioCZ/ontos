@@ -79,10 +79,10 @@ const validateExplicitGrants = (
     if (identity.ownerModuleKey !== null && owner === undefined) {
       return yield* invalidGrantManifest(`Grant identity ${identity.id} has no enrolled schema owner`);
     }
-    const allowedSchemas = owner === undefined ? ['trust'] : [...owner.schemas, 'core', 'trust', 'public'];
+    const allowedSchemas = new Set(owner === undefined ? ['trust'] : [...owner.schemas, 'core', 'trust', 'public']);
     if (
       new Set(grants.schemas).size !== grants.schemas.length ||
-      grants.schemas.some((schema) => !allowedSchemas.includes(schema))
+      grants.schemas.some((schema) => !allowedSchemas.has(schema))
     ) {
       return yield* invalidGrantManifest(
         `Grant identity ${identity.id} has schemas outside its enrolled owner mapping`,

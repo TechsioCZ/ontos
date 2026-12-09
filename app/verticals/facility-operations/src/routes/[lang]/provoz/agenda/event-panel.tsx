@@ -277,7 +277,8 @@ export const CreateEventPanel = ({
 }) => {
   const { language, t } = useModernI18n();
   const opened = valuesOf(emptyDraft(initialDate));
-  const { draft, ready, show } = useEventDraft(createEventForm, opened);
+  const eventDraft = useEventDraft(createEventForm, opened);
+  const { draft, ready, show } = eventDraft;
   const locationRef = useLocationRef();
   const people = useAgendaPeople();
   const personOf = (id: string | undefined) => people.find((person) => person.principalId === id);
@@ -318,7 +319,7 @@ export const CreateEventPanel = ({
     setPreviousForm({ initialDate, open });
     if (open) {
       const empty = emptyDraft(initialDate);
-      show(empty);
+      eventDraft.show(empty);
       record.adopt(empty);
     }
   }

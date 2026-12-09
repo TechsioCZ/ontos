@@ -130,8 +130,8 @@ export const getVariantRangeFilters = (
         ];
   }
   const parsed = variants.map((variant) => {
-    const match = /\d+(?:[.,]\d+)?(?:\s*[xX×]\s*\d+(?:[.,]\d+)?)+/u.exec(variant.label);
-    return match ? match[0].split(/\s*[xX×]\s*/u).map(numberFromText) : [];
+    const match = /(?<!\d)\d+(?:[.,]\d+)?(?:\s*[xX×]\s*\d+(?:[.,]\d+)?)+/u.exec(variant.label);
+    return match ? match[0].split(/[xX×]/u).map(numberFromText) : [];
   });
   if (dimensions.length && parsed.every((values) => values.length === dimensions.length)) {
     return dimensions.flatMap((dimension, index) => {

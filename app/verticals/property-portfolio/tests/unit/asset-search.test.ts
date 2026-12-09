@@ -14,7 +14,8 @@ import { RecordKeySchema } from '@app/core-runtime/access/ids';
 import { propertyPortfolioRegistration } from '../../vertical.registration.ts';
 import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
 import { NodeCrypto } from '@effect/platform-node';
-import { Context, Crypto, DateTime, Effect, Exit, Layer, Schema } from 'effect';
+import { Context, DateTime, Effect, Exit, Layer, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { expect, it, rs } from 'effect-rstest';
 
 import { searchStateRow } from '../support/search-state.ts';
@@ -262,8 +263,8 @@ it.effect('serves an actual asset hit through the governed Read with verified Co
           },
         ],
       };
-      const cryptoServices = yield* Layer.build(NodeCrypto.layer);
-      const crypto = Context.get(cryptoServices, Crypto.Crypto);
+      const randomServices = yield* Layer.build(NodeCrypto.layerSecureRandom);
+      const secureRandom = Context.get(randomServices, SecureRandom.SecureRandom);
       const harness = yield* makeReadTestHarness({
         accessDecision: makeTestBoundAccessGate({
           answers: {
@@ -277,7 +278,7 @@ it.effect('serves an actual asset hit through the governed Read with verified Co
         ownerRegistration: propertyPortfolioRegistration,
         permissionDecision: 'allowed',
         scope,
-      }).pipe(Effect.provideService(Crypto.Crypto, crypto));
+      }).pipe(Effect.provideService(SecureRandom.SecureRandom, secureRandom));
       const result = yield* harness.runtime.runRead({
         input: { query: 'Kolový' },
         principal: scope,
@@ -301,8 +302,8 @@ it.effect('omits assets outside the canonical record predicate without retired r
   Effect.scoped(
     Effect.gen(function* scenario() {
       const { company } = yield* fixture;
-      const cryptoServices = yield* Layer.build(NodeCrypto.layer);
-      const crypto = Context.get(cryptoServices, Crypto.Crypto);
+      const randomServices = yield* Layer.build(NodeCrypto.layerSecureRandom);
+      const secureRandom = Context.get(randomServices, SecureRandom.SecureRandom);
       const harness = yield* makeReadTestHarness({
         accessDecision: makeTestBoundAccessGate({
           answers: {
@@ -334,7 +335,7 @@ it.effect('omits assets outside the canonical record predicate without retired r
         ownerRegistration: propertyPortfolioRegistration,
         permissionDecision: 'allowed',
         scope,
-      }).pipe(Effect.provideService(Crypto.Crypto, crypto));
+      }).pipe(Effect.provideService(SecureRandom.SecureRandom, secureRandom));
       const services = yield* Layer.build(harness.layer);
       const access = Context.get(services, ContextAccess);
       const check = rs

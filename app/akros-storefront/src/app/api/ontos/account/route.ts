@@ -43,7 +43,7 @@ const emailInput = (data: Schema.JsonObject, t: Dictionary) => {
     Object.keys(data).some((key) => key !== "operation" && key !== "email") ||
     !isString(data.email) ||
     data.email.trim().length > 320 ||
-    !/^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(data.email.trim())
+    !/^[^\s@]+@[^\s@][^\s@.]*\.[^\s@]+$/u.test(data.email.trim())
   ) {
     throw new RequestError(400, t.server.account.invalidEmail);
   }
@@ -274,10 +274,10 @@ const submissionRefusal = (
     return Response.json(rejection, { headers: responseHeaders, status: response.status });
   }
   if (data.operation === resendVerification) {
-    if (result.outcome !== "EMAIL_VERIFICATION_STARTED") {
+    if (result.outcome !== "EMAIL_VERIFICATION_REQUESTED") {
       throw new Error("Verification resend was not acknowledged");
     }
-    return Response.json({ outcome: "EMAIL_VERIFICATION_STARTED" }, { headers: responseHeaders });
+    return Response.json({ outcome: "EMAIL_VERIFICATION_REQUESTED" }, { headers: responseHeaders });
   }
   // Never return provider subjects, session references or credentials to browser JavaScript.
   if (data.operation === "login" && result.outcome !== "SESSION_CREATED") {

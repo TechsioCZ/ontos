@@ -115,7 +115,6 @@ const createMeter = Effect.fn('FacilityOperations.Meters.create')(function* crea
   }
   const id = yield* mintId(MeterIdSchema, input.resourceId);
   const { _tag, ...fields } = value;
-  void _tag;
   const record: Meter = { ...fields, ...auditCreated(input), id, readings: [], status: 'ACTIVE' };
   const entity = yield* entityIdOf(id);
   return { entityIds: [entity], state: { ...state, meters: [...state.meters, record] } };
@@ -130,9 +129,7 @@ const updateMeter = Effect.fn('FacilityOperations.Meters.update')(function* upda
   if (serialTaken(state, value.serialNumber, meter.id)) {
     return yield* opsConflict('A meter with this serial number already exists');
   }
-  const { _tag, meterId, ...fields } = value;
-  void _tag;
-  void meterId;
+  const { _tag, meterId: _meterId, ...fields } = value;
   const next: Meter = auditUpdated(
     {
       createdAt: meter.createdAt,
@@ -161,9 +158,7 @@ const recordReading = Effect.fn('FacilityOperations.Meters.recordReading')(funct
     return yield* opsConflict(readingProblemReason[problem]);
   }
   const id = yield* mintId(MeterReadingIdSchema, input.resourceId);
-  const { _tag, meterId, ...fields } = value;
-  void _tag;
-  void meterId;
+  const { _tag, meterId: _meterId, ...fields } = value;
   const reading: MeterReading = { ...fields, ...auditCreated(input), id, unit: meter.unit };
   const next: Meter = auditUpdated({ ...meter, readings: [...(meter.readings ?? []), reading] }, input);
   return { entityIds: [yield* entityIdOf(meter.id), yield* entityIdOf(id)], state: replaceMeter(state, next) };

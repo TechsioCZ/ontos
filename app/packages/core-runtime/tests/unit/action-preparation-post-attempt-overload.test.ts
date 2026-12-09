@@ -1,4 +1,5 @@
-import { Clock, Context, Crypto, Effect, Schema } from 'effect';
+import { Clock, Context, Effect, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -63,10 +64,10 @@ const onDecodedSuccess: ActionDecodedSuccessHook<Result, CounterServices, Counte
     expect(observedAt).toBeGreaterThanOrEqual(0);
   });
 
-const onPostAttempt: ActionPostAttemptHook<Payload, Result, CounterRejected, Crypto.Crypto> = (context) =>
+const onPostAttempt: ActionPostAttemptHook<Payload, Result, CounterRejected, SecureRandom.SecureRandom> = (context) =>
   Effect.gen(function* recordSettledAttempt() {
-    const crypto = yield* Crypto.Crypto;
-    const observationId = yield* crypto.randomUUIDv4().pipe(Effect.orDie);
+    const crypto = yield* SecureRandom.SecureRandom;
+    const observationId = yield* crypto.uuidV4().pipe(Effect.orDie);
     expect(observationId).not.toBe(context.actionInvocationId);
     return yield* Effect.succeed<ActionPostAttemptResult<Result>>({ _tag: 'Settled' });
   });
@@ -128,7 +129,7 @@ type Equivalent<Actual, Expected> = [Actual] extends [Expected] ? ([Expected] ex
 // widening the service/payload/result types makes the literal `true` assignment fail.
 const exactRequirements: Equivalent<
   NonNullable<typeof registration._handlerRequirements>,
-  HandlerSettings | Clock.Clock | Crypto.Crypto
+  HandlerSettings | Clock.Clock | SecureRandom.SecureRandom
 > = true;
 const exactServices: Equivalent<NonNullable<typeof registration._services>, CounterServices> = true;
 const exactPayload: Equivalent<typeof registration.descriptor.payloadSchema.Type, Payload> = true;

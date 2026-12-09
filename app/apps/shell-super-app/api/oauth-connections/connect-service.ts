@@ -31,7 +31,8 @@ import {
   ConnectionProfileIdSchema,
   OAUTH_DRAFT_TTL_SECONDS,
 } from '@app/shared-contracts/oauth-connections';
-import { Clock, Crypto, DateTime, Duration, Effect, Exit, Option, Ref, Schema } from 'effect';
+import { Clock, DateTime, Duration, Effect, Exit, Option, Ref, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 
 import { emptySubjectAccessTrace } from '../agent-platform/caller.ts';
 import type { SubjectAccessTrace } from '../agent-platform/caller.ts';
@@ -433,7 +434,7 @@ export const createDraft = Effect.fn('OAuthConnectService.createDraft')(function
       clientId: client.clientId,
       legalEntityId: request.legalEntityId,
       userId: session.userId,
-    })) ?? (yield* Crypto.Crypto.use((crypto) => crypto.randomUUIDv4()).pipe(Effect.mapError(toUnavailable)));
+    })) ?? (yield* SecureRandom.SecureRandom.use((random) => random.uuidV4()));
   // Picked modules without any write box can change nothing, so the draft (and consent) says read-only.
   const writePolicy =
     request.modules !== 'all' && !request.modules.some((grant) => grant.access === 'write')

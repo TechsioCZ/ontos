@@ -211,7 +211,7 @@ const tokenize = (text: string, delimiter: string): Result.Result<RawRecord[], U
 
 /** "12 450,50" / "12450.5" -> "12450.50"; undefined when not an exact decimal. */
 export const normalizeDecimal = (value: string): string | undefined => {
-  const compact = value.replaceAll(/[\s ]/gu, '').replace(',', '.');
+  const compact = value.replaceAll(/\s/gu, '').replace(',', '.');
   const match = /^(?<sign>-?)(?<whole>\d{1,15})(?:\.(?<fraction>\d{1,4}))?$/u.exec(compact);
   if (match === null) {
     return undefined;
@@ -254,16 +254,53 @@ const pragueIso = (parts: {
   );
 };
 
+const ISO_DATE = /^(?<year>\d{4})-(?<month>\d{2})-(?<day>\d{2})(?<rest>.*)$/u;
+const ISO_TIME = /^[T ](?<hour>\d{2}):(?<minute>\d{2})(?::(?<second>\d{2})(?:\.(?<fraction>\d{1,3}))?)?(?<rest>.*)$/u;
+const ISO_ZONE = /^(?:Z|[+-]\d{2}:?\d{2})$/u;
+
+/** The ISO date, optional time and optional zone of one value, read part by part. */
+interface IsoCsvTimeGroups {
+  readonly day: string | undefined;
+  readonly fraction: string | undefined;
+  readonly hour: string | undefined;
+  readonly minute: string | undefined;
+  readonly month: string | undefined;
+  readonly second: string | undefined;
+  readonly year: string | undefined;
+  readonly zone: string | undefined;
+}
+
+const isoCsvTime = (text: string): { readonly groups: IsoCsvTimeGroups } | undefined => {
+  const date = ISO_DATE.exec(text)?.groups;
+  if (date === undefined) {
+    return undefined;
+  }
+  const time = ISO_TIME.exec(date['rest'] ?? '')?.groups;
+  const zone = time === undefined ? (date['rest'] ?? '') : (time['rest'] ?? '');
+  if (zone !== '' && !ISO_ZONE.test(zone)) {
+    return undefined;
+  }
+  return {
+    groups: {
+      day: date['day'],
+      fraction: time?.['fraction'],
+      hour: time?.['hour'],
+      minute: time?.['minute'],
+      month: date['month'],
+      second: time?.['second'],
+      year: date['year'],
+      zone: zone === '' ? undefined : zone,
+    },
+  };
+};
+
 /**
  * Date or date-time of the CSV. Date-only values stay "RRRR-MM-DD" (unless `asInstant`); date-times become UTC ISO.
  * Values without an offset are Prague local time. Returns undefined when invalid.
  */
 export const parseCsvTime = (value: string, asInstant: boolean): string | undefined => {
   const text = value.trim();
-  const iso =
-    /^(?<year>\d{4})-(?<month>\d{2})-(?<day>\d{2})(?:[T ](?<hour>\d{2}):(?<minute>\d{2})(?::(?<second>\d{2})(?:\.(?<fraction>\d{1,3}))?)?)?(?<zone>Z|[+-]\d{2}:?\d{2})?$/u.exec(
-      text,
-    );
+  const iso = isoCsvTime(text);
   const czech =
     /^(?<day>\d{1,2})\.\s?(?<month>\d{1,2})\.\s?(?<year>\d{4})(?:\s+(?<hour>\d{1,2}):(?<minute>\d{2})(?::(?<second>\d{2}))?)?$/u.exec(
       text,
@@ -272,17 +309,17 @@ export const parseCsvTime = (value: string, asInstant: boolean): string | undefi
   if (groups === undefined) {
     return undefined;
   }
-  const year = Number(groups['year']);
-  const month = Number(groups['month']);
-  const day = Number(groups['day']);
-  const hasTime = groups['hour'] !== undefined;
+  const year = Number(groups.year);
+  const month = Number(groups.month);
+  const day = Number(groups.day);
+  const hasTime = groups.hour !== undefined;
   const parts = {
     day,
-    hour: Number(groups['hour'] ?? 0),
-    millisecond: Number((groups['fraction'] ?? '').padEnd(3, '0')),
-    minute: Number(groups['minute'] ?? 0),
+    hour: Number(groups.hour ?? 0),
+    millisecond: Number((groups.fraction ?? '').padEnd(3, '0')),
+    minute: Number(groups.minute ?? 0),
     month,
-    second: Number(groups['second'] ?? 0),
+    second: Number(groups.second ?? 0),
     year,
   };
   const local = pragueIso(parts);
@@ -292,7 +329,7 @@ export const parseCsvTime = (value: string, asInstant: boolean): string | undefi
   if (!hasTime && !asInstant) {
     return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
   }
-  const offset = groups['zone'];
+  const offset = groups.zone;
   if (offset !== undefined) {
     return Option.getOrUndefined(DateTime.make(text.replace(' ', 'T')).pipe(Option.map(DateTime.formatIso)));
   }

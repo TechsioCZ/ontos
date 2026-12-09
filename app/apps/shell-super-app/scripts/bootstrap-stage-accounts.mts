@@ -1,5 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off processEnv:off -- Existing compatibility boundary; expires: 2026-12-31.
-import { NodeServices } from '@effect/platform-node';
+import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { TenantAccessBootstrapLive } from '@app/core-runtime/access/bootstrap';
 import { AccessChangesStoreLive } from '@app/core-runtime/access/changes/persistence/drizzle-store';
 import {
@@ -29,7 +29,7 @@ import type {
   DatabaseIdentityEnrollmentContext,
 } from '@app/core-runtime';
 import { ConfigProvider, Console, Effect, Exit, FileSystem, Layer, Path, Redacted, Schema, Stdio } from 'effect';
-import type { Crypto } from 'effect';
+import type { SecureRandom } from 'effect/crypto';
 
 import { AuthDatabaseForExpectedRoleLive } from '../api/auth/db/client.ts';
 import type { AuthDatabaseConnectionError } from '../api/auth/db/connection-error.ts';
@@ -129,7 +129,7 @@ export const makeStageInstallationRuntime = (
   return Layer.mergeAll(bootstrap, writer, catalog, stores, platform) satisfies Layer.Layer<
     InstallationRuntime | DatabaseIdentityEnrollmentContext,
     DatabaseConnectionError,
-    Crypto.Crypto
+    SecureRandom.SecureRandom
   >;
 };
 
@@ -308,6 +308,8 @@ export const main = makeStageAccountsCommand(program).pipe(
 );
 
 if (import.meta.main) {
-  const exit = await Effect.runPromiseExit(main.pipe(Effect.provide(NodeServices.layer), Effect.scoped));
+  const exit = await Effect.runPromiseExit(
+    main.pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layerSecureRandom)), Effect.scoped),
+  );
   process.exitCode = Exit.isFailure(exit) ? 1 : 0;
 }

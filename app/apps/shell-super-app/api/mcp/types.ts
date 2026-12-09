@@ -1,5 +1,6 @@
 /** SDK-independent tool shapes of the Shell MCP endpoint. Keep this file free of logic. */
-import type { Crypto, Effect, Schema } from 'effect';
+import type { Effect, Schema } from 'effect';
+import type { Digest } from 'effect/crypto';
 import type {
   AgentProposalSubmitRequest,
   AgentProposalSubmitResponse,
@@ -86,9 +87,9 @@ export interface McpBackend {
 export interface McpToolContext {
   readonly backend: McpBackend;
   readonly catalog: McpCatalog;
-  /** Request hashes; mutation intent and optional run ids come only from tool arguments. */
-  readonly crypto: Crypto.Crypto;
   readonly description: ConnectionDescription;
+  /** Request hashes; mutation intent and optional run ids come only from tool arguments. */
+  readonly digest: Digest.Digest['Service'];
   /** Protected Resource Metadata URL (re-authentication challenge inside tool results). */
   readonly prmUrl: string;
   /** `https://ontos-stage.example` (links shown to people). */

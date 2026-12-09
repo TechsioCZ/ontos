@@ -1,7 +1,8 @@
 import { v1 } from '@authzed/authzed-node';
 import { NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
-import { Context, Crypto, Effect, Function as Fn, Layer, Redacted, Schema } from 'effect';
+import { Context, Effect, Function as Fn, Layer, Redacted, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 
 import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
 import { AccessEnforcementPortsLive } from '../../src/actions/runtime-wiring.ts';
@@ -102,17 +103,17 @@ export const withProjectionTenant = <Value, Failure, Requirements>(
 ) =>
   Effect.gen(function* projectionTenantScenario() {
     const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
-    const crypto = yield* Crypto.Crypto;
+    const crypto = yield* SecureRandom.SecureRandom;
     const configuration = yield* loadSpiceDbConfig({ envPath: '/dev/null' });
     const bootstrapConnection = yield* acquireScenarioPgClient(connections.admin.connectionString, 1);
-    const database = `projection_tenant_${(yield* crypto.randomUUIDv4()).replaceAll('-', '')}`;
+    const database = `projection_tenant_${(yield* crypto.uuidV4()).replaceAll('-', '')}`;
     yield* bootstrapConnection.unsafe(`create database "${database}"`).pipe(Effect.orDie);
     yield* Effect.addFinalizer(() =>
       bootstrapConnection.unsafe(`drop database if exists "${database}" with (force)`).pipe(Effect.orDie),
     );
     const admin = yield* acquireScenarioPgClient(replacedDatabase(connections.admin.connectionString, database), 2);
     yield* createTemplateDatabase(admin);
-    const tenantId = TenantIdSchema.make(yield* crypto.randomUUIDv4());
+    const tenantId = TenantIdSchema.make(yield* crypto.uuidV4());
     yield* seedTenant(admin, tenantId, options.activeModules ?? []);
     const runtime = yield* acquireScenarioPgClient(replacedDatabase(connections.runtime.connectionString, database), 4);
     const executor = Context.get(

@@ -12,14 +12,20 @@ import { principalManagementRepositoryFromTransaction } from '../../auth/princip
 import type { PrincipalManagementRepositoryService } from '../../auth/principal-management.ts';
 import { defineSystemModuleEntrypoint } from '../module-entrypoint.ts';
 
+const domainEvents = {};
 const PrincipalIdSchema = Schema.String.check(Schema.isUUID()).pipe(Schema.brand('PrincipalId'));
 const ProviderSubjectIdSchema = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500)).pipe(
   Schema.brand('ProviderSubjectId'),
 );
 const AuthBindingIdSchema = Schema.String.check(Schema.isUUID()).pipe(Schema.brand('AuthBindingId'));
+const ReplacedBindingSchema = Schema.Struct({
+  authBindingId: AuthBindingIdSchema,
+  reason: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500)),
+});
 const BindManagedApiKeyPayloadSchema = Schema.Struct({
   principalId: PrincipalIdSchema,
   providerSubjectId: ProviderSubjectIdSchema,
+  replaces: Schema.optionalKey(ReplacedBindingSchema),
   scope: ManagedApiKeyScopeSchema,
 });
 export type BindManagedApiKeyPayload = Schema.Schema.Type<typeof BindManagedApiKeyPayloadSchema>;
@@ -30,7 +36,7 @@ const BindManagedApiKeyResultSchema = Schema.Struct({
 const handle = Effect.fn('BindManagedApiKeyAction.handle')(function* bindManagedApiKeyActionHandle(
   payload: BindManagedApiKeyPayload,
   context: ActionHandlerContext<
-    Readonly<Record<never, never>>,
+    typeof domainEvents,
     {
       readonly bind: PrincipalManagementRepositoryService['bindApiKey'];
       readonly validateTarget: (input: BindManagedApiKeyPayload) => Effect.Effect<void, PrincipalManagementError>;
@@ -38,13 +44,16 @@ const handle = Effect.fn('BindManagedApiKeyAction.handle')(function* bindManaged
   >,
 ) {
   yield* context.services.validateTarget(payload);
-  const result = yield* context.services.bind({
+  const binding = {
     createdByInvocationId: context.actionInvocationId,
     managed: true,
     principalId: payload.principalId,
     providerSubjectId: payload.providerSubjectId,
     tenantId: context.scope.tenantId,
-  });
+  };
+  const result = yield* context.services.bind(
+    payload.replaces === undefined ? binding : { ...binding, replaces: payload.replaces },
+  );
   yield* context.recordDataAccess({
     accessKind: 'read',
     queryHash: `principal-api-key-eligibility:${payload.principalId}`,
@@ -76,7 +85,7 @@ export const bindManagedApiKeyAction = defineAction(
     actionKey: 'core.identity.bind-managed-api-key',
     auditProfile: 'sensitive',
     domainErrorSchema: PrincipalManagementErrorSchema,
-    domainEvents: {},
+    domainEvents,
     entrypoint: defineSystemModuleEntrypoint({
       access: 'write',
       authorization: { kind: 'protected' },

@@ -58,9 +58,7 @@ it.effect('records canonical identity and the existing follow-up Task without cr
 );
 it.effect('refuses missing identity and foreign tenant references', () =>
   Effect.gen(function* case2() {
-    const { followUpTaskRef: omittedTask, partyRef: omitted, ...noIdentity } = command;
-    void omitted;
-    void omittedTask;
+    const { followUpTaskRef: _omittedTask, partyRef: _omitted, ...noIdentity } = command;
     expect(yield* Schema.decodeEffect(ActivityCommandSchema)(noIdentity).pipe(Effect.isFailure)).toBe(true);
     expect(
       yield* evolveRelationshipsState(

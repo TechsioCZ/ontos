@@ -1,3 +1,6 @@
+import { sha256 } from '@noble/hashes/sha2.js';
+import { utf8ToBytes } from '@noble/hashes/utils.js';
+import { Hex } from 'effect/encoding';
 import { executePricingCurrentMarketEvidenceWithAuthorization } from '@app/commerce-market-catalog/api/pricing-current-market-evidence-client';
 import {
   PricingCurrentMarketEvidenceRequestSchema,
@@ -20,7 +23,8 @@ import {
   PricingPurchaseContextVerificationResponseSchema,
 } from '@app/commerce-customer-context/api/pricing-purchase-context-verification';
 import type { PricingPurchaseContextVerificationRequest } from '@app/commerce-customer-context/api/pricing-purchase-context-verification';
-import { Crypto, DateTime, Effect, Layer, Match, Option, Redacted, Schema } from 'effect';
+import { DateTime, Effect, Layer, Match, Option, Redacted, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { acquireOwnerGatewayConnection } from './owner-gateway-connection.ts';
 import type { OwnerGatewayConnectionAcquire } from './owner-gateway-connection.ts';
 import { PriceIdentityKeySchema } from '@app/pricing-contracts/domain/price-definition';
@@ -509,10 +513,12 @@ export const makePricingCurrentDecisionPricingOwnerFinalFenceGateway = <
     const retainedAuthority = yield* Schema.decodeUnknownEffect(CommercialFeeSetAuthoritySchema)(
       material.ownerReadReceipt.authority,
     ).pipe(Effect.mapError((cause) => unavailable('Original Commercial Fee authority is invalid', cause)));
-    const checked = yield* dependencies.fees
-      // The fresh read may follow aggregate completion; retain the original native witness.
-      .verifySetGeneration({ ...query, authority: retainedAuthority, through })
-      .pipe(Effect.mapError((cause) => unavailable('Commercial Fee generation history is unavailable', cause)));
+    const checked = yield* (
+      dependencies.fees
+        // The fresh read may follow aggregate completion; retain the original native witness.
+        .verifySetGeneration({ ...query, authority: retainedAuthority, through })
+        .pipe(Effect.mapError((cause) => unavailable('Commercial Fee generation history is unavailable', cause)))
+    );
     if (
       checked.outcome !== 'COMMERCIAL_FEE_SET_GENERATION_CURRENT' ||
       anyMismatch(
@@ -1364,6 +1370,13 @@ const marketGatewayUnavailable = (reason: string, cause?: unknown) =>
 const customerContextGatewayUnavailable = (reason: string, cause?: unknown) =>
   ownerGatewayUnavailable('commerce.customer-context', reason, cause);
 
+/**
+ * The correlation an owner read carries is at most 200 characters; a candidate reference is longer, so the owners are
+ * told a digest of it that still names the candidate.
+ */
+const ownerCorrelationOf = (candidateRef: string): string =>
+  `pricing-fence:${Hex.encode(sha256(utf8ToBytes(candidateRef))).slice(0, 48)}`;
+
 const catalogGatewayUnavailable = (reason: string, cause?: unknown) =>
   ownerGatewayUnavailable('commerce.catalog', reason, cause);
 
@@ -1470,12 +1483,12 @@ export const makePricingCurrentDecisionMarketOwnerFinalFenceGateway = (dependenc
         audience: 'commerce-market-catalog',
         compositionRevision,
         legalEntityScope: 'subject',
-        requestCorrelation: candidateRef,
+        requestCorrelation: ownerCorrelationOf(candidateRef),
         scope,
       })
       .pipe(Effect.mapError((cause) => marketGatewayUnavailable('Market owner credential is unavailable', cause)));
     const raw = yield* dependencies
-      .execute(request, credential, candidateRef, { baseUrl, compositionRevision })
+      .execute(request, credential, ownerCorrelationOf(candidateRef), { baseUrl, compositionRevision })
       .pipe(Effect.mapError((cause) => marketGatewayUnavailable('Market owner replay is unavailable', cause)));
     const response = yield* Schema.decodeUnknownEffect(PricingCurrentMarketEvidenceResponseSchema)(raw).pipe(
       Effect.mapError((cause) => marketGatewayUnavailable('Market owner replay response is unverifiable', cause)),
@@ -1639,7 +1652,7 @@ export const makePricingCurrentDecisionMarketOwnerFinalFenceGateway = (dependenc
 export const pricingCurrentDecisionMarketOwnerFinalFenceLive = Layer.effect(
   PricingMarketMaterialEvidenceFenceGateway,
   Effect.gen(function* pricingCurrentDecisionMarketOwnerFinalFenceLive() {
-    const crypto = yield* Crypto.Crypto;
+    const crypto = yield* SecureRandom.SecureRandom;
     return makePricingCurrentDecisionMarketOwnerFinalFenceGateway({
       acquire: (input) => acquireOwnerGatewayConnection(input, crypto),
       execute: executeAuthorizedMarketEvidence,
@@ -1718,7 +1731,7 @@ export const makePricingCurrentDecisionCustomerContextOwnerFinalFenceGateway = (
           audience: 'commerce-customer-context',
           compositionRevision,
           legalEntityScope: 'subject',
-          requestCorrelation: candidateRef,
+          requestCorrelation: ownerCorrelationOf(candidateRef),
           scope,
         })
         .pipe(
@@ -1727,7 +1740,7 @@ export const makePricingCurrentDecisionCustomerContextOwnerFinalFenceGateway = (
           ),
         );
       const raw = yield* dependencies
-        .execute(request, credential, candidateRef, { baseUrl, compositionRevision })
+        .execute(request, credential, ownerCorrelationOf(candidateRef), { baseUrl, compositionRevision })
         .pipe(
           Effect.mapError((cause) =>
             customerContextGatewayUnavailable('Customer Price Group owner replay is unavailable', cause),
@@ -1786,7 +1799,7 @@ export const makePricingCurrentDecisionCustomerContextOwnerFinalFenceGateway = (
         audience: 'commerce-customer-context',
         compositionRevision,
         legalEntityScope: 'subject',
-        requestCorrelation: candidateRef,
+        requestCorrelation: ownerCorrelationOf(candidateRef),
         scope,
       })
       .pipe(
@@ -1805,7 +1818,7 @@ export const makePricingCurrentDecisionCustomerContextOwnerFinalFenceGateway = (
     const raw = yield* (dependencies.executePurchaseContext ?? executeAuthorizedPurchaseContext)(
       replayRequest,
       credential,
-      candidateRef,
+      ownerCorrelationOf(candidateRef),
       { baseUrl, compositionRevision },
     ).pipe(
       Effect.mapError((cause) =>
@@ -2006,7 +2019,7 @@ export const makePricingCurrentDecisionCustomerContextOwnerFinalFenceGateway = (
 export const pricingCurrentDecisionCustomerContextOwnerFinalFenceLive = Layer.effect(
   PricingCustomerContextMaterialEvidenceFenceGateway,
   Effect.gen(function* pricingCurrentDecisionCustomerContextOwnerFinalFenceLive() {
-    const crypto = yield* Crypto.Crypto;
+    const crypto = yield* SecureRandom.SecureRandom;
     return makePricingCurrentDecisionCustomerContextOwnerFinalFenceGateway({
       acquire: (input) => acquireOwnerGatewayConnection(input, crypto),
       execute: executeAuthorizedCustomerGroup,
@@ -2094,7 +2107,7 @@ export const makePricingCurrentDecisionCatalogOwnerFinalFenceGateway = (dependen
         audience: 'catalog',
         compositionRevision,
         legalEntityScope: 'subject',
-        requestCorrelation: candidateRef,
+        requestCorrelation: ownerCorrelationOf(candidateRef),
         scope,
       })
       .pipe(Effect.mapError((cause) => catalogGatewayUnavailable('Catalog owner credential is unavailable', cause)));
@@ -2115,7 +2128,7 @@ export const makePricingCurrentDecisionCatalogOwnerFinalFenceGateway = (dependen
     const material = source.verificationMaterial;
     if (material.kind === 'CATALOG_LINE_AUTHORITY') {
       const raw = yield* dependencies
-        .quantity(material.compatibilityRequest, connection.credential, candidateRef, {
+        .quantity(material.compatibilityRequest, connection.credential, ownerCorrelationOf(candidateRef), {
           baseUrl: connection.baseUrl,
           compositionRevision,
         })
@@ -2144,7 +2157,7 @@ export const makePricingCurrentDecisionCatalogOwnerFinalFenceGateway = (dependen
     }
     if (material.kind === 'CATALOG_EQUIVALENCE_AUTHORITY') {
       const raw = yield* dependencies
-        .equivalence(material.request, connection.credential, candidateRef, {
+        .equivalence(material.request, connection.credential, ownerCorrelationOf(candidateRef), {
           baseUrl: connection.baseUrl,
           compositionRevision,
         })
@@ -2326,7 +2339,7 @@ export const makePricingCurrentDecisionCatalogOwnerFinalFenceGateway = (dependen
 export const pricingCurrentDecisionCatalogOwnerFinalFenceLive = Layer.effect(
   PricingCatalogMaterialEvidenceFenceGateway,
   Effect.gen(function* pricingCurrentDecisionCatalogOwnerFinalFenceLive() {
-    const crypto = yield* Crypto.Crypto;
+    const crypto = yield* SecureRandom.SecureRandom;
     return makePricingCurrentDecisionCatalogOwnerFinalFenceGateway({
       acquire: (input) => acquireOwnerGatewayConnection(input, crypto),
       equivalence: executeAuthorizedCatalogEquivalence,

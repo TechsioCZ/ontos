@@ -23,6 +23,7 @@ import {
   useAtomSet,
 } from '@app/core-runtime/ui/form';
 import { useModernI18n } from '@modern-js/plugin-i18n/runtime';
+import type { UseModernI18nReturn } from '@modern-js/plugin-i18n/runtime';
 import { Button } from '@techsio/ui-kit/atoms/button';
 import { StatusText } from '@techsio/ui-kit/atoms/status-text';
 import { useToast } from '@techsio/ui-kit/molecules/toast';
@@ -533,7 +534,7 @@ interface SubmitSecurityFaultInput {
   readonly run: RunCommand;
   readonly setError: (error: FormError | undefined) => void;
   readonly severity: SecuritySeverity;
-  readonly t: ReturnType<typeof useModernI18n>['t'];
+  readonly t: UseModernI18nReturn['t'];
   readonly tenantId: string;
   readonly title: string;
   readonly toast: ReturnType<typeof useToast>;

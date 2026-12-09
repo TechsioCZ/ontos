@@ -34,6 +34,7 @@
         "scripts/integration/fixtures/scoped-migration-recovery/drizzle.config.ts",
         "scripts/integration/fixtures/scoped-migration-recovery/schema.ts",
         "scripts/api-contract-schema-rules.mts",
+        "scripts/integration/support/invitation-restart-worker-config.mts",
         "scripts/integration/support/symmy-c14-product-owner-child.mts",
         "scripts/integration/support/symmy-c14-product-worker-child.mts",
         "scripts/outbox-worker-host.generated.mts",

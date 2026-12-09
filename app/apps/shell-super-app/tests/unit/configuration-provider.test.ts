@@ -71,7 +71,11 @@ const empty = await Effect.runPromise(read({ environment: {} }));
 process.stdout.write(JSON.stringify({ inherited, empty }));`,
           envPath,
         ],
-        { encoding: 'utf-8', env: { ONTOS_PROVIDER_TEST: 'process-value' } },
+        {
+          encoding: 'utf-8',
+          // Only the probed variable and the keys the Modern.js process typing requires; nothing is inherited.
+          env: { ASSET_PREFIX: '', MODERN_TARGET: 'node', NODE_ENV: 'test', ONTOS_PROVIDER_TEST: 'process-value' },
+        },
       ),
     );
     const result = yield* Schema.decodeUnknownEffect(

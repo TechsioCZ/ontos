@@ -1,7 +1,8 @@
 import { NodeCrypto } from '@effect/platform-node';
 import type { PgClient } from '@effect/sql-pg';
 import { inArray, sql } from 'drizzle-orm';
-import { Clock, Crypto, Effect, Predicate, Redacted, Schema } from 'effect';
+import { Clock, Effect, Predicate, Redacted, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { Base64Url } from 'effect/encoding';
 import { expect, it } from 'effect-rstest';
 
@@ -174,14 +175,14 @@ const installAndReadTrustedTenant = Effect.fn('GatewayScopeInstallationTest.inst
 const nativeRouteFixture = Effect.fn('GatewayScopeInstallationTest.nativeRouteFixture')(function* fixture(
   admin: PgClient.PgClient,
 ) {
-  const crypto = yield* Crypto.Crypto;
-  const tenantId = yield* crypto.randomUUIDv4();
-  const otherTenantId = yield* crypto.randomUUIDv4();
-  const principalId = yield* crypto.randomUUIDv4();
-  const originalPrincipalId = yield* crypto.randomUUIDv4();
-  const selectedCompanyId = yield* crypto.randomUUIDv4();
-  const enrollmentCompanyId = yield* crypto.randomUUIDv4();
-  const foreignCompanyId = yield* crypto.randomUUIDv4();
+  const crypto = yield* SecureRandom.SecureRandom;
+  const tenantId = yield* crypto.uuidV4();
+  const otherTenantId = yield* crypto.uuidV4();
+  const principalId = yield* crypto.uuidV4();
+  const originalPrincipalId = yield* crypto.uuidV4();
+  const selectedCompanyId = yield* crypto.uuidV4();
+  const enrollmentCompanyId = yield* crypto.uuidV4();
+  const foreignCompanyId = yield* crypto.uuidV4();
   yield* insertGrantFixture(admin, tenantId, otherTenantId, principalId, 'system');
   yield* Effect.addFinalizer(() =>
     admin
@@ -208,7 +209,7 @@ const nativeRouteFixture = Effect.fn('GatewayScopeInstallationTest.nativeRouteFi
     );
   }
   const principal = yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
-    authContextRef: `job:integration.symmy.route-read:run:${yield* crypto.randomUUIDv4()}`,
+    authContextRef: `job:integration.symmy.route-read:run:${yield* crypto.uuidV4()}`,
     authMethod: 'system',
     principalId,
     tenantId,
@@ -216,19 +217,19 @@ const nativeRouteFixture = Effect.fn('GatewayScopeInstallationTest.nativeRouteFi
   const routeScope = yield* Schema.decodeUnknownEffect(RegisteredGatewayRouteScopeSchema)({
     legalEntityId: selectedCompanyId,
     nativeReadReceiver: {
-      bindingIncarnation: yield* crypto.randomUUIDv4(),
+      bindingIncarnation: yield* crypto.uuidV4(),
       enrollmentLegalEntityId: enrollmentCompanyId,
       originalPrincipalId,
-      originalWorkloadBindingIncarnation: yield* crypto.randomUUIDv4(),
+      originalWorkloadBindingIncarnation: yield* crypto.uuidV4(),
       originalWorkloadKey: 'integration.symmy-admit',
       workloadKey: 'party.registry.source-read',
     },
     operations: [{ entrypointKey: 'party.registry.api.source-profile-export', schemaVersion: '1' }],
     principalId,
-    routeId: yield* crypto.randomUUIDv4(),
+    routeId: yield* crypto.uuidV4(),
     routeKey: 'adminCustomers',
     routeRevision: 'v1',
-    sourceRouteId: yield* crypto.randomUUIDv4(),
+    sourceRouteId: yield* crypto.uuidV4(),
     sourceRouteRevision: 'v1',
     tenantId,
   });
@@ -248,7 +249,7 @@ const nativeRouteFixture = Effect.fn('GatewayScopeInstallationTest.nativeRouteFi
 const nativeRouteGrant = Effect.fn('GatewayScopeInstallationTest.nativeRouteGrant')(function* grant(
   fixture: Effect.Success<ReturnType<typeof nativeRouteFixture>>,
 ) {
-  const jti = yield* Crypto.Crypto.use((crypto) => crypto.randomUUIDv4());
+  const jti = yield* SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
   const expiresAtEpochSeconds = Math.floor((yield* Clock.currentTimeMillis) / 1000) + 300;
   return {
     claims: {
@@ -340,7 +341,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('gateway scope install
         const actor = {
           appId: 'symmy-integration',
           buildMarker: 'symmy-build',
-          principalId: yield* Crypto.Crypto.use((crypto) => crypto.randomUUIDv4()),
+          principalId: yield* SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4()),
         };
         const delegatedAssertion = yield* syntheticNativeAssertion({ ...delegatedGrant.claims, act: actor, ver: 10 });
         yield* makeGatewayScopeGrantRegistrar(issuer, FIXTURE_DATABASE_IDENTITY_ENROLLMENT).register({
@@ -413,10 +414,10 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('gateway scope install
   suite.effect('installs only the tenant scope that a registered grant names', () =>
     Effect.gen(function* gatewayScopeInstallation() {
       const { admin, issuer, party } = yield* gatewayScopeClients;
-      const crypto = yield* Crypto.Crypto;
-      const tenantId = yield* crypto.randomUUIDv4();
-      const otherTenantId = yield* crypto.randomUUIDv4();
-      const principalId = yield* crypto.randomUUIDv4();
+      const crypto = yield* SecureRandom.SecureRandom;
+      const tenantId = yield* crypto.uuidV4();
+      const otherTenantId = yield* crypto.uuidV4();
+      const principalId = yield* crypto.uuidV4();
       yield* insertGrantFixture(admin, tenantId, otherTenantId, principalId);
       const database = yield* makeTestDatabaseFromClient(party, coreRelations);
       const readTrustedTenant = (scope: OperationalScope) =>
@@ -439,10 +440,10 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('gateway scope install
   suite.effect('installs an authentic dedicated-audience bearer under the actual shared runtime authority', () =>
     Effect.gen(function* sharedRoleUsesItsOwnAuthority() {
       const { admin, issuer, party, shared } = yield* gatewayScopeClients;
-      const crypto = yield* Crypto.Crypto;
-      const tenantId = yield* crypto.randomUUIDv4();
-      const otherTenantId = yield* crypto.randomUUIDv4();
-      const principalId = yield* crypto.randomUUIDv4();
+      const crypto = yield* SecureRandom.SecureRandom;
+      const tenantId = yield* crypto.uuidV4();
+      const otherTenantId = yield* crypto.uuidV4();
+      const principalId = yield* crypto.uuidV4();
       yield* insertGrantFixture(admin, tenantId, otherTenantId, principalId);
       const scope = yield* grantScope(issuer, principalId, tenantId);
       const database = yield* makeTestDatabaseFromClient(shared, coreRelations);
@@ -469,12 +470,12 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('gateway scope install
     Effect.gen(function* gatewayScopedSearch() {
       const { admin, issuer, party, worker } = yield* gatewayScopeClients;
       yield* installSearchTestAuthority();
-      const crypto = yield* Crypto.Crypto;
-      const tenantId = yield* crypto.randomUUIDv4();
-      const otherTenantId = yield* crypto.randomUUIDv4();
-      const partyId = yield* crypto.randomUUIDv4();
-      const otherPartyId = yield* crypto.randomUUIDv4();
-      const principalId = yield* crypto.randomUUIDv4();
+      const crypto = yield* SecureRandom.SecureRandom;
+      const tenantId = yield* crypto.uuidV4();
+      const otherTenantId = yield* crypto.uuidV4();
+      const partyId = yield* crypto.uuidV4();
+      const otherPartyId = yield* crypto.uuidV4();
+      const principalId = yield* crypto.uuidV4();
       const tenants = [tenantId, otherTenantId];
       yield* insertGrantFixture(admin, tenantId, otherTenantId, principalId);
       const workerStore = makePostgresCoreSearchProjectionStore(

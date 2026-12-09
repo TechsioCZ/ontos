@@ -1,6 +1,7 @@
 import { NodeCrypto } from '@effect/platform-node';
 import { and, eq, sql } from 'drizzle-orm';
-import { Crypto, DateTime, Effect, Exit, Match, Option, Schema } from 'effect';
+import { DateTime, Effect, Exit, Match, Option, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -23,7 +24,7 @@ import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-
 
 const FIXTURE_DATABASE_IDENTITY_ENROLLMENT = defineDatabaseIdentityEnrollment([]);
 
-const nextUuid = Crypto.Crypto.use((crypto) => crypto.randomUUIDv4());
+const nextUuid = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
 
 interface FixtureIdentity {
   readonly principalId: string;

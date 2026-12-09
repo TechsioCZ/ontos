@@ -390,8 +390,8 @@ const verifySnapshots = (
     );
     yield* check(
       'billing revenue indicator unchanged',
-      billingAfter.indicators.revenueMinor === billingSnapshot.indicators.revenueMinor,
-      czk(billingAfter.indicators.revenueMinor ?? 0),
+      billingAfter.indicators['revenueMinor'] === billingSnapshot.indicators['revenueMinor'],
+      czk(billingAfter.indicators['revenueMinor'] ?? 0),
     );
     if (orderBefore !== undefined) {
       const orderAfter = merchandiseAfter.orders.find((order) => order.id === orderBefore.id);

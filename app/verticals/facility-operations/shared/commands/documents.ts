@@ -119,7 +119,6 @@ const createDocument = Effect.fn('FacilityOperations.Documents.create')(function
   }
   const id = yield* mintId(DocumentIdSchema, input.resourceId);
   const { _tag, file, note, ...fields } = value;
-  void _tag;
   const record: DocumentRecord = {
     ...fields,
     ...auditCreated(input),
@@ -147,9 +146,7 @@ const updateDocument = Effect.fn('FacilityOperations.Documents.update')(function
   input: OpsCommandInput,
 ) {
   const current = yield* findDocument(state, value.documentId);
-  const { _tag, documentId, ...patch } = value;
-  void _tag;
-  void documentId;
+  const { _tag, documentId: _documentId, ...patch } = value;
   const next = auditUpdated({ ...current, ...patch }, input);
   const entity = yield* entityIdOf(current.id);
   return { entityIds: [entity], state: replaceDocument(state, next) };
@@ -227,7 +224,6 @@ const postComment = Effect.fn('FacilityOperations.Documents.postComment')(functi
 ) {
   const id = yield* mintId(CommentIdSchema, input.resourceId);
   const { _tag, ...fields } = value;
-  void _tag;
   const record: CommentRecord = { ...fields, ...auditCreated(input), edits: [], id };
   const entity = yield* entityIdOf(id);
   return { entityIds: [entity], state: { ...state, comments: [...(state.comments ?? []), record] } };

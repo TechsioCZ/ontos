@@ -289,7 +289,7 @@ it.effect('rejects a write on a module the connection may only read', () =>
       ),
     );
     expect(Predicate.isTagged(error, 'ConnectionsInvalid')).toBe(true);
-    expect(calls.updates.length).toBe(0);
+    expect(calls.updates).toHaveLength(0);
   }),
 );
 
@@ -298,7 +298,7 @@ it.effect('rejects a write policy above the connection maximum', () =>
     const { calls, deps } = makeDeps(fixture());
     const error = yield* Effect.flip(updateConnection(caller({}), deps, narrowing({ writePolicy: 'direct' })));
     expect(Predicate.isTagged(error, 'ConnectionsInvalid')).toBe(true);
-    expect(calls.updates.length).toBe(0);
+    expect(calls.updates).toHaveLength(0);
   }),
 );
 
@@ -309,7 +309,7 @@ it.effect('refuses to update a connection of another person', () =>
       updateConnection(caller({ principalId: AgentPrincipalIdSchema.make('person-2') }), deps, narrowing()),
     );
     expect(Predicate.isTagged(error, 'ConnectionsForbidden')).toBe(true);
-    expect(calls.updates.length).toBe(0);
+    expect(calls.updates).toHaveLength(0);
   }),
 );
 
@@ -324,7 +324,7 @@ it.effect('keeps "Vše" when the connection was approved for everything', () =>
       narrowing({ allModules: true, modules: [], writePolicy: 'read_only' }),
     );
     expect(response).toEqual({ grantId: AgentAccessGrantIdSchema.make('g1'), status: 'active' });
-    expect(calls.updates.length).toBe(1);
+    expect(calls.updates).toHaveLength(1);
     expect(calls.updates[0]?.modules).toBe('all');
     expect(calls.updates[0]?.writePolicy).toBe('read_only');
   }),
@@ -350,9 +350,9 @@ it.effect('refuses to widen a connection beyond what was approved, even within l
       const error = yield* Effect.flip(updateConnection(caller({}), deps, attempt));
       expect(Predicate.isTagged(error, 'ConnectionsInvalid')).toBe(true);
     }
-    expect(calls.updates.length).toBe(0);
+    expect(calls.updates).toHaveLength(0);
     yield* updateConnection(caller({}), deps, narrowing());
-    expect(calls.updates.length).toBe(1);
+    expect(calls.updates).toHaveLength(1);
   }),
 );
 
@@ -410,7 +410,7 @@ it.effect('rejects an over-long revoke reason and an unknown status filter with 
       revokeConnection(caller({}), deps, { grantId: AgentAccessGrantIdSchema.make('g1'), reason: 'x'.repeat(501) }),
     );
     expect(Predicate.isTagged(long, 'ConnectionsInvalid')).toBe(true);
-    expect(calls.revokes.length).toBe(0);
+    expect(calls.revokes).toHaveLength(0);
     const status = yield* Effect.flip(
       listForAdmin(caller({ isCompanyAdmin: true }), deps, { filter: { status: 'draft' } }),
     );
@@ -434,7 +434,7 @@ it.effect('keeps a company B admin from revoking a company A connection', () =>
       ),
     );
     expect(Predicate.isTagged(error, 'ConnectionsForbidden')).toBe(true);
-    expect(calls.revokes.length).toBe(0);
+    expect(calls.revokes).toHaveLength(0);
   }),
 );
 
@@ -448,7 +448,7 @@ it.effect('requires a reason when an admin revokes someone else connection', () 
       }),
     );
     expect(Predicate.isTagged(error, 'ConnectionsInvalid')).toBe(true);
-    expect(calls.revokes.length).toBe(0);
+    expect(calls.revokes).toHaveLength(0);
 
     const response = yield* revokeConnection(
       caller({ isCompanyAdmin: true, principalId: AgentPrincipalIdSchema.make('person-4') }),
@@ -473,7 +473,7 @@ it.effect('records a self-service revoke as reason user', () =>
     });
     expect(response).toEqual({ grantId: AgentAccessGrantIdSchema.make('g1'), status: 'revoked' });
     expect(calls.revokes[0]?.reasonCode).toBe('user');
-    expect(calls.revokes[0]?.reasonText).toBe(null);
+    expect(calls.revokes[0]?.reasonText).toBeNull();
   }),
 );
 

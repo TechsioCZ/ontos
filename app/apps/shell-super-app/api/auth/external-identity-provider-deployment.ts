@@ -27,9 +27,13 @@ import {
 } from './external-identity/provider-admission.ts';
 import { InstalledExternalIdentityProviderResolverLive } from './external-identity/provider-resolver.ts';
 import type { ExternalIdentityHttpConfigurationService } from './external-identity/configuration.ts';
-import { ProviderAdmissionObservationLive } from './external-identity/provider-admission-observation.ts';
+import {
+  ProviderAdmissionObservationLive,
+  ProviderDelegatedSessionAuthorityLive,
+} from './external-identity/provider-admission-observation.ts';
 import { ExternalIdentityVerificationClientLive } from './external-identity/provider-verification-client.ts';
 import { ExternalIdentityNotInstalledLive } from './external-identity-runtime.ts';
+import { ShellCryptoLive } from './gateway-issuer.ts';
 
 /* oxlint-disable effect-native/no-layer-provide-in-library -- This deployment factory is the composition seam that binds validated provider data to its owner layers before the application root provides the installed module catalog. */
 const providerBaseLive = (
@@ -65,6 +69,8 @@ const providerDeploymentLive = (
   return Layer.mergeAll(
     ExternalIdentityProviderAdmissionLive,
     ProviderAdmissionObservationLive.pipe(Layer.provide(client)),
+    // Asked only by the delegation issuer, before it delegates a session the provider owns.
+    ProviderDelegatedSessionAuthorityLive.pipe(Layer.provide(Layer.merge(client, ShellCryptoLive))),
   ).pipe(Layer.provide(base));
 };
 /* oxlint-enable effect-native/no-layer-provide-in-library */
@@ -81,7 +87,10 @@ export interface ExternalIdentityProviderDeployment {
     Layer.Error<typeof staffContextAccessLive>,
     ShellInstalledModuleCatalog
   >;
-  /** Provider client, fresh workload assertions, and admission services. */
+  /**
+   * Provider client, fresh workload assertions, and admission services; with a provider installed it also carries the
+   * delegated session authority, which the delegation issuer reads as an optional service.
+   */
   readonly externalIdentityDeploymentLayer: Layer.Layer<
     | ExternalIdentityHttpConfigurationService
     | TrustedAuthenticationAdmissionService

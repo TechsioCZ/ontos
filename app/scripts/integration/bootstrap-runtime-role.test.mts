@@ -80,13 +80,18 @@ for (const columns of [
         const role = quoteIdentifier(original.identity.role);
         const table = 'core.bootstrap_batch_probe';
         const privileges = ['select', 'insert', 'update', 'delete'] as const;
+        const tableGrantReason = 'Compare sequential and batched table grants';
         const entry: ExplicitManifestEntry = {
           grants: {
             ...original.grants,
             routines: [],
             schemas: ['core'],
             sequences: [],
-            tables: [{ columns, privileges, reason: 'Compare sequential and batched table grants', table }],
+            tables: [
+              columns === undefined
+                ? { privileges, reason: tableGrantReason, table }
+                : { columns, privileges, reason: tableGrantReason, table },
+            ],
           },
           identity: original.identity,
         };
@@ -369,7 +374,7 @@ for (const relation of ['pg_stat_statements', 'pg_stat_statements_info']) {
           'select pg_catalog.to_regclass($1) is not null as present',
           [`public.${relation}`],
         );
-        if (!existing?.present) {
+        if (existing?.present !== true) {
           yield* session.unsafe(`create view public.${quoteIdentifier(relation)} as select 1 as probe`);
         }
         yield* session.unsafe(`grant select on public.${quoteIdentifier(relation)} to public`);

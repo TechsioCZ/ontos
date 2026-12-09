@@ -7,27 +7,19 @@ import {
   ActiveApplicationCompositionService,
   InstalledModuleCatalogServiceLive,
 } from '@app/core-runtime/modules/active-application-composition';
-import {
-  AuthenticationNamespaceRegistry,
-  makeAuthenticationNamespaceRegistryEffect,
-} from '@app/core-runtime/auth/external-identity-admission';
-import { delegationUnavailable, logDelegationRefusal } from './auth/gateway-delegation-errors.ts';
+import { redactingRuntimeLoggers } from '@app/core-runtime/observability/runtime-loggers';
+import { AuthenticationNamespaceRegistry } from '@app/core-runtime/auth/external-identity-admission';
+import { logDelegationRefusal } from './auth/gateway-delegation-errors.ts';
 import { authenticationRequestId, isValidRequestId } from './auth/observability.ts';
 import { withShellGatewayReleaseDiagnostic } from './auth/gateway-release-diagnostic.ts';
 import { GatewayDelegationVerificationLive } from './auth/gateway-delegation-verification.ts';
 import { gatewayReleaseRefusal } from './auth/gateway-release-refusal.ts';
 import type { GatewayReleaseRefusalHeaders } from './auth/gateway-release-refusal.ts';
-import {
-  staffAuthenticationNamespaceRegistration,
-  STAFF_AUTHENTICATION_NAMESPACE_ID,
-} from '@app/core-runtime/auth/staff-authentication-namespace';
+import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { GatewayDelegationExchangeLedgerLive } from './auth/gateway-delegation-exchanges.service.ts';
-import { bindingsUnavailable, issueDelegatedGatewayContextAssertion } from './auth/gateway-delegation-issuer.ts';
-import {
-  admitIntegrationCredential,
-  loadGatewayModuleBindings,
-  ModuleCredentialEnrolmentSourceLive,
-} from './auth/gateway-delegation-policy.ts';
+import { issueDelegatedGatewayContextAssertion } from './auth/gateway-delegation-issuer.ts';
+import { admitIntegrationCredential, ModuleCredentialEnrolmentSourceLive } from './auth/gateway-delegation-policy.ts';
+import { delegationNamespaceRegistryEffect } from './auth/gateway-delegation-namespaces.ts';
 import {
   acquireSymmyRouteScopeProof,
   readSymmyRouteScope,
@@ -137,13 +129,11 @@ import type { EffectBffDefinition, EffectBffRuntime } from '@modern-js/bff-effec
 import {
   Cause,
   Context,
-  Crypto,
   Clock,
   DateTime,
   Effect,
   Exit,
   Fiber,
-  Logger,
   ManagedRuntime,
   Match,
   Option,
@@ -156,6 +146,7 @@ import {
   Result,
   Schema,
   Tracer,
+  Logger,
 } from 'effect';
 import type { Types } from 'effect';
 import { FetchHttpClient, HttpRouter, HttpServerRequest, UrlParams } from 'effect/http';
@@ -163,6 +154,7 @@ import { authenticationQueryRedactions } from '@app/shared-contracts/credential-
 import { Reactivity } from 'effect/reactivity';
 import { SHELL_DATABASE_IDENTITY_ENROLLMENT } from './database-identity-enrollment.ts';
 import { flow } from 'effect/Function';
+import { SecureRandom } from 'effect/crypto';
 import {
   TrustedCompanyPrincipalContextSchema,
   TrustedPrincipalContextSchema,
@@ -500,6 +492,18 @@ import {
   hostedOperationProblems,
 } from './core-hosted-operations.ts';
 import { ShellGatewayAssertionRedemptionLive } from './auth/gateway-assertion-redemption.service.ts';
+import { StorefrontClientAdmission } from './auth/storefront-client/admission.ts';
+import { StorefrontClientAdmissionLive } from './auth/storefront-client/admission.service.ts';
+import { StorefrontClientRegistryBinding, readRegistryBinding } from './auth/storefront-client/registry-binding.ts';
+import { forwardStorefrontRegistryRelease } from './auth/storefront-client/registry-release-transport.ts';
+import { StorefrontClientTokenThrottleLive } from './auth/storefront-client/limits.ts';
+import { failTokenRefusal, unavailableTokenProblem } from './auth/storefront-client/problems.ts';
+import { issueStorefrontClientToken } from './auth/storefront-client/token.ts';
+import {
+  requireStorefrontClientTokenLimits,
+  storefrontClientTokenBoundaryLayer,
+  storefrontClientTokenRequestSource,
+} from './auth/storefront-client/transport.ts';
 import {
   ShellGovernedReads,
   createShellGovernedReadsLayer,
@@ -2129,7 +2133,7 @@ export const shellSearchHandler = (request: RequestWithHeaders, payload: ShellSe
     }
     const catalog = yield* captureShellRelease(payload.compositionRevision);
     const governedReads = yield* ShellGovernedReads;
-    const response = yield* governedReads
+    return yield* governedReads
       .search({
         correlationId: correlationFromRequest(request),
         principal: session.principal,
@@ -2139,7 +2143,6 @@ export const shellSearchHandler = (request: RequestWithHeaders, payload: ShellSe
         Effect.provideService(CapturedShellCompositionCatalog, catalog),
         Effect.catch((error) => pipe(error, shellSearchReadProblem, failShellProblem)),
       );
-    return response;
   }).pipe(
     recoverUnexpectedDefect(request, 'Unexpected Shell search defect', () => failShellProblem(shellInternalProblem())),
   );
@@ -2645,7 +2648,6 @@ const identityGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'identity
             payload.name,
             {
               oldAuthBindingId: payload.oldAuthBindingId,
-              oldManagedPrincipalId: payload.principalId,
               reason: payload.reason,
               requestHeaders: requestHeaders(request.headers),
             },
@@ -2772,6 +2774,38 @@ const requireGatewayRelease = Effect.fn('ShellGateway.requireRelease')(function*
 });
 
 /**
+ * A storefront client's API key is accepted only by the token endpoint, so its secret can neither reach an owner nor
+ * mint a customer context around the Commerce Storefront API.
+ */
+const refuseStorefrontClientKey = Effect.fn('ShellGateway.refuseStorefrontClientKey')(
+  function* refuseStorefrontClientKey(identity: { readonly principalId: string; readonly tenantId: string }) {
+    const storefrontClient = yield* (yield* StorefrontClientAdmission)
+      .isStorefrontClient(identity)
+      .pipe(
+        Effect.catchTag('StorefrontClientUnavailable', () =>
+          failApiKeyGatewayProblem(gatewayAuthenticationUnavailableProblem()),
+        ),
+      );
+    return storefrontClient ? yield* failApiKeyGatewayProblem(gatewayForbiddenProblem()) : yield* Effect.void;
+  },
+);
+
+/** The same refusal for the delegated caller; what else is wrong with the key is the delegation's own decision. */
+const refuseStorefrontClientCaller = Effect.fn('ShellGateway.refuseStorefrontClientCaller')(
+  function* refuseStorefrontClientCaller(providerKeyId: string) {
+    return yield* (yield* PrincipalResolver).resolveBetterAuthApiKey(providerKeyId).pipe(
+      Effect.matchEffect({
+        onFailure: (error) =>
+          Predicate.isTagged(error, 'PrincipalResolverUnavailableError')
+            ? failApiKeyGatewayProblem(gatewayAuthenticationUnavailableProblem())
+            : Effect.void,
+        onSuccess: refuseStorefrontClientKey,
+      }),
+    );
+  },
+);
+
+/**
  * Verifies an integration API key and resolves its subject. The subject's operational scope is resolved by Core
  * before a requested company is admitted, so a scoped key never selects a company outside its own scope.
  */
@@ -2800,6 +2834,7 @@ const resolveApiKeyGatewayPrincipal = Effect.fn('ShellGateway.resolveApiKeyPrinc
     observeGatewayPhase('principal-resolve'),
     Effect.catch((error) => pipe(error, principalResolutionGatewayProblem, failApiKeyGatewayProblem)),
   );
+  yield* refuseStorefrontClientKey(identity);
   // An internal workload principal acts only with the key the platform issued it for this release.
   yield* (yield* PlatformWorkloadKeyAdmission)
     .admit({
@@ -2832,18 +2867,10 @@ const resolveApiKeyGatewayPrincipal = Effect.fn('ShellGateway.resolveApiKeyPrinc
     {},
   );
   const scopeResolver = yield* OperationalScopeResolver;
-  const random = yield* Crypto.Crypto;
+  const random = yield* SecureRandom.SecureRandom;
   const scope = yield* scopeResolver
     .resolve({
-      correlationId: yield* random
-        .randomUUIDv4()
-        .pipe(
-          Effect.catch((error) =>
-            Effect.logError('Unable to create a gateway correlation identifier', error).pipe(
-              Effect.andThen(failApiKeyGatewayProblem(gatewayAuthorizationUnavailableProblem())),
-            ),
-          ),
-        ),
+      correlationId: yield* random.uuidV4(),
       legalEntityScope: 'optional',
       principal,
     })
@@ -2988,22 +3015,6 @@ export const issueApiKeyContext = Effect.fn('ShellGateway.issueApiKeyContext')(f
     Effect.catch((error) => pipe(error, gatewayIssuerProblem, failGatewayProblem)),
   );
 });
-/**
- * The staff namespace is registered for exactly the source apps the module credentials are enrolled for. With no
- * bound module credential it is registered for none, and the issuer refuses the key as unbound.
- */
-const delegationNamespaceRegistryEffect = loadGatewayModuleBindings.pipe(
-  Effect.mapError(bindingsUnavailable),
-  Effect.flatMap((bindings) =>
-    (bindings.length === 0
-      ? makeAuthenticationNamespaceRegistryEffect([])
-      : staffAuthenticationNamespaceRegistration([...new Set(bindings.map((binding) => binding.sourceAppId))]).pipe(
-          Effect.flatMap((registration) => makeAuthenticationNamespaceRegistryEffect([registration])),
-        )
-    ).pipe(Effect.mapError(delegationUnavailable('module_enrolment_unavailable'))),
-  ),
-);
-
 /** Forward the caller’s safe correlation ID to the owner; defect logs prefer the edge request ID. */
 const symmyCorrelationId = Effect.fn('SymmyIngress.correlationId')(function* symmyCorrelation(
   request: HttpServerRequest.HttpServerRequest,
@@ -3050,35 +3061,37 @@ const acquireSymmyOwnerAssertion = Effect.fn('ShellGateway.acquireSymmyOwnerAsse
       GatewayUnavailableProblem: () => Effect.fail(symmyUnavailableProblem),
     }),
   );
-  const assertion =
-    routeProof === undefined
-      ? yield* (
-          input.audience === 'symmy-integration'
-            ? issueSymmyGatewayContextAssertion({
-                compositionRevision: revision,
-                principal: identity.principal,
-                principalKind,
-              })
-            : issueGatewayContextAssertion({
-                audience: input.audience,
-                compositionRevision: revision,
-                principal: identity.principal,
-              })
-        ).pipe(Effect.catchTag('GatewayIssuerError', () => Effect.fail(symmyUnavailableProblem)))
-      : yield* issueSymmyRouteScopeAssertion(
-          routeProof,
-          withOptionalProperty(
-            { audience: input.audience, principal: identity.principal },
-            input.legalEntityId !== undefined,
-            'legalEntityId',
-            input.legalEntityId,
-            {},
-          ),
-        ).pipe(
-          Effect.catchTag('GatewayDelegationError', (error) =>
-            Effect.fail(error.code === 'forbidden' ? gatewayForbiddenProblem() : symmyUnavailableProblem),
-          ),
-        );
+  let assertion: Effect.Success<ReturnType<typeof issueGatewayContextAssertion>>;
+  if (routeProof === undefined) {
+    const issue =
+      input.audience === 'symmy-integration'
+        ? issueSymmyGatewayContextAssertion({
+            compositionRevision: revision,
+            principal: identity.principal,
+            principalKind,
+          })
+        : issueGatewayContextAssertion({
+            audience: input.audience,
+            compositionRevision: revision,
+            principal: identity.principal,
+          });
+    assertion = yield* issue.pipe(Effect.catchTag('GatewayIssuerError', () => Effect.fail(symmyUnavailableProblem)));
+  } else {
+    assertion = yield* issueSymmyRouteScopeAssertion(
+      routeProof,
+      withOptionalProperty(
+        { audience: input.audience, principal: identity.principal },
+        input.legalEntityId !== undefined,
+        'legalEntityId',
+        input.legalEntityId,
+        {},
+      ),
+    ).pipe(
+      Effect.catchTag('GatewayDelegationError', (error) =>
+        Effect.fail(error.code === 'forbidden' ? gatewayForbiddenProblem() : symmyUnavailableProblem),
+      ),
+    );
+  }
   return {
     apiBaseUrl: assertion.apiBaseUrl,
     assertion: Redacted.make(assertion.token),
@@ -3120,7 +3133,7 @@ export const admitSymmyIngress = Effect.fn('ShellGateway.admitSymmyIngress')(fun
   endpoint: string,
 ) {
   const admission = yield* acquireSymmyOwnerAssertion(rawKey, { audience: 'symmy-integration', route: endpoint });
-  const random = yield* Crypto.Crypto;
+  const random = yield* SecureRandom.SecureRandom;
   const context =
     yield* Effect.context<
       Effect.Services<ReturnType<typeof acquireSymmyOwnerAssertion> | ReturnType<typeof acquireSymmyIngressRouteProof>>
@@ -3169,9 +3182,7 @@ export const admitSymmyIngress = Effect.fn('ShellGateway.admitSymmyIngress')(fun
       acquireOwner(input).pipe(Effect.provide(context)),
     acquireRouteAssertion: (input: typeof SymmyRouteContextRequestSchema.Encoded) =>
       acquireRoute(input).pipe(Effect.provide(context)),
-    newRequestIdentifier: random
-      .randomUUIDv4()
-      .pipe(Effect.catchTag('PlatformError', () => Effect.fail(symmyUnavailableProblem))),
+    newRequestIdentifier: random.uuidV4(),
   };
 });
 
@@ -3353,6 +3364,7 @@ const gatewayContextGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'ga
               : refuse(apiKeyProviderGatewayProblem(error), reason);
           }),
         );
+        yield* refuseStorefrontClientCaller(verified.providerKeyId);
         const delegationNamespaceRegistry = yield* delegationNamespaceRegistryEffect.pipe(
           Effect.catchTag('GatewayDelegationError', (error) =>
             refuse(gatewayAuthenticationUnavailableProblem(), error.reason),
@@ -3542,7 +3554,6 @@ const agentPlatformFailure = (error: AgentPlatformError) => {
   }
   return Match.value(error).pipe(
     Match.tags({
-      AgentModuleCallError: () => failIdentityProblem(shellCapabilityUnavailableProblem()),
       AgentPlatformForbidden: ({ reason }) =>
         failIdentityProblem(
           problemDetails(
@@ -3680,19 +3691,11 @@ export const agentPlatformKeyCaller = Effect.fn('shell.agentPlatform.keyCaller')
     tenantId: identity.tenantId,
   };
   const scopeResolver = yield* OperationalScopeResolver;
-  const random = yield* Crypto.Crypto;
+  const random = yield* SecureRandom.SecureRandom;
   // The one scope every gate question of this caller runs in: the API-key carrier revalidated against persistence.
   const scope = yield* scopeResolver
     .resolve({
-      correlationId: yield* random
-        .randomUUIDv4()
-        .pipe(
-          Effect.catch((error) =>
-            Effect.logError('Unable to create an agent correlation identifier', error).pipe(
-              Effect.andThen(failIdentityProblem(shellCapabilityUnavailableProblem())),
-            ),
-          ),
-        ),
+      correlationId: yield* random.uuidV4(),
       legalEntityScope: 'required',
       principal,
     })
@@ -4027,8 +4030,7 @@ const oauthConnectionsAdminGroupLive = HttpApiBuilder.group(
           yield* noStore;
           const caller = yield* connectionsCaller(request, false);
           const deps = yield* connectionsAdminDeps(caller, { correlationId: correlationFromRequest(request) });
-          const response = yield* listMine(caller, deps).pipe(Effect.catch(connectionsAdminFailure));
-          return response;
+          return yield* listMine(caller, deps).pipe(Effect.catch(connectionsAdminFailure));
         }).pipe(connectionsAdminDefect(request)),
       )
       .handle('listCompanyConnections', ({ payload, request }) =>
@@ -4036,8 +4038,7 @@ const oauthConnectionsAdminGroupLive = HttpApiBuilder.group(
           yield* noStore;
           const caller = yield* connectionsCaller(request, true);
           const deps = yield* connectionsAdminDeps(caller, { correlationId: correlationFromRequest(request) });
-          const response = yield* listForAdmin(caller, deps, payload).pipe(Effect.catch(connectionsAdminFailure));
-          return response;
+          return yield* listForAdmin(caller, deps, payload).pipe(Effect.catch(connectionsAdminFailure));
         }).pipe(connectionsAdminDefect(request)),
       )
       .handle('updateConnectionAccess', ({ payload, request }) =>
@@ -4046,8 +4047,7 @@ const oauthConnectionsAdminGroupLive = HttpApiBuilder.group(
           yield* requireShellOrigin(request);
           const caller = yield* connectionsCaller(request, false);
           const deps = yield* connectionsAdminDeps(caller, { correlationId: correlationFromRequest(request) });
-          const response = yield* updateConnection(caller, deps, payload).pipe(Effect.catch(connectionsAdminFailure));
-          return response;
+          return yield* updateConnection(caller, deps, payload).pipe(Effect.catch(connectionsAdminFailure));
         }).pipe(connectionsAdminDefect(request)),
       )
       .handle('revokeConnection', ({ payload, request }) =>
@@ -4056,8 +4056,7 @@ const oauthConnectionsAdminGroupLive = HttpApiBuilder.group(
           yield* requireShellOrigin(request);
           const caller = yield* connectionsCaller(request, true);
           const deps = yield* connectionsAdminDeps(caller, { correlationId: correlationFromRequest(request) });
-          const response = yield* revokeConnection(caller, deps, payload).pipe(Effect.catch(connectionsAdminFailure));
-          return response;
+          return yield* revokeConnection(caller, deps, payload).pipe(Effect.catch(connectionsAdminFailure));
         }).pipe(connectionsAdminDefect(request)),
       )
       .handle('listAgentEntities', ({ request }) =>
@@ -4065,11 +4064,10 @@ const oauthConnectionsAdminGroupLive = HttpApiBuilder.group(
           yield* noStore;
           const caller = yield* agentPlatformSessionCaller(request);
           const deps = yield* connectionsAdminDeps(caller, { correlationId: correlationFromRequest(request) });
-          const response = yield* listAgentEntities(caller, new Headers(Object.entries(request.headers)), deps).pipe(
+          return yield* listAgentEntities(caller, new Headers(Object.entries(request.headers)), deps).pipe(
             Effect.provideService(AgentReadRequestIdentity, { correlationId: correlationFromRequest(request) }),
             Effect.catch(connectionsAdminFailure),
           );
-          return response;
         }).pipe(connectionsAdminDefect(request)),
       )
       .handle('manageAgentEntity', ({ headers, payload, request }) =>
@@ -4083,17 +4081,11 @@ const oauthConnectionsAdminGroupLive = HttpApiBuilder.group(
           const caller = yield* agentPlatformSessionCaller(request);
           const transport = { correlationId: correlationFromRequest(request), idempotencyKey };
           const deps = yield* connectionsAdminDeps(caller, transport);
-          const response = yield* manageAgentEntity(
-            caller,
-            payload,
-            new Headers(Object.entries(request.headers)),
-            deps,
-          ).pipe(
+          return yield* manageAgentEntity(caller, payload, new Headers(Object.entries(request.headers)), deps).pipe(
             Effect.provideService(AgentReadRequestIdentity, transport),
             Effect.provideService(AgentActionRequestIdentity, transport),
             Effect.catch(connectionsAdminFailure),
           );
-          return response;
         }).pipe(connectionsAdminDefect(request)),
       )
       .handle('replaceAgentOperators', ({ payload, request }) =>
@@ -4102,10 +4094,7 @@ const oauthConnectionsAdminGroupLive = HttpApiBuilder.group(
           yield* requireShellOrigin(request);
           const caller = yield* connectionsCaller(request, true);
           const deps = yield* connectionsAdminDeps(caller, { correlationId: correlationFromRequest(request) });
-          const response = yield* replaceAgentOperators(caller, deps, payload).pipe(
-            Effect.catch(connectionsAdminFailure),
-          );
-          return response;
+          return yield* replaceAgentOperators(caller, deps, payload).pipe(Effect.catch(connectionsAdminFailure));
         }).pipe(connectionsAdminDefect(request)),
       ),
 );
@@ -4114,6 +4103,44 @@ const oauthConnectionsAdminGroupLive = HttpApiBuilder.group(
 // Pools, adapters, session callbacks and JWKS reads remain bound to the current request.
 const authenticationIsolateRuntime = ManagedRuntime.make(Layer.merge(BetterAuthRuntimeLive, OAuthAccessTokensLive));
 const authenticationIsolateLive = Layer.effectContext(authenticationIsolateRuntime.contextEffect);
+
+const issueStorefrontClientTokenHandler = Effect.fn('ShellStorefrontClientToken.handle')(function* handle({
+  headers,
+  payload,
+  request,
+}: {
+  readonly headers: { readonly authorization?: Redacted.Redacted };
+  readonly payload: Parameters<typeof issueStorefrontClientToken>[0]['payload'];
+  readonly request: HttpServerRequest.HttpServerRequest;
+}) {
+  const limits = yield* requireStorefrontClientTokenLimits;
+  return yield* issueStorefrontClientToken({
+    authorization: headers.authorization,
+    limits,
+    payload,
+    source: storefrontClientTokenRequestSource(request, limits),
+  }).pipe(Effect.catchTag('StorefrontClientTokenRefusal', failTokenRefusal));
+});
+
+const storefrontClientTokenGroupLive = HttpApiBuilder.group(
+  ShellAuthenticationApi,
+  'storefrontClientToken',
+  (handlers) => handlers.handle('issueStorefrontClientToken', issueStorefrontClientTokenHandler),
+);
+
+/** The token endpoint's defect seam: only reason classes are logged, never values or annotations. */
+const storefrontClientTokenBoundaryLive = storefrontClientTokenBoundaryLayer(
+  recoverUnexpectedDefect(
+    { headers: {} },
+    'Unexpected storefront client token defect',
+    () => Effect.fail(unavailableTokenProblem),
+    (cause) => ({ reasons: cause.reasons.map((reason) => reason._tag) }),
+  ),
+);
+const storefrontClientTokenHandlersLive = storefrontClientTokenGroupLive.pipe(
+  Layer.provide(storefrontClientTokenBoundaryLive),
+);
+
 const corePersistenceLive = CorePersistenceLive.pipe(Layer.provide(DatabaseConfigLive));
 /**
  * The Shell's own database identity enrollment, owner-neutral for the API process: it declares only the
@@ -4975,12 +5002,20 @@ const coreActionUploadAssetHandlersLive = coreActionUploadAssetGroupLive.pipe(
 // @ontos-codesmith-core-action-server-handlers:end
 
 const runtimeObservabilityLive = Layer.mergeAll(
-  Logger.layer([Logger.defaultLogger, Logger.tracerLogger]),
+  Logger.layer(redactingRuntimeLoggers),
   Layer.effect(Tracer.Tracer, Tracer.Tracer),
   Layer.succeed(References.MinimumLogLevel, 'Info'),
   Layer.succeed(UrlParams.CurrentRedactedNames, authenticationQueryRedactions),
 );
 
+/** The scoped Fetch edge for the generated Storefront Registry client that resolves a client's binding. */
+const storefrontRegistryReleaseFetchLive = Layer.effect(
+  FetchHttpClient.Fetch,
+  Effect.gen(function* storefrontRegistryReleaseFetchLayer() {
+    const services = yield* Effect.context<ActiveApplicationCompositionService>();
+    return flow(forwardStorefrontRegistryRelease, Effect.runPromiseWith(services));
+  }),
+);
 /** The scoped Fetch edge for the generated Payment route Read, capture and recovery clients. */
 const paymentOwnerReleaseFetchLive = Layer.effect(
   FetchHttpClient.Fetch,
@@ -5512,7 +5547,39 @@ export const makeShellAuthenticationApiRuntime = (
       ),
     ),
   );
+  /** The client's own binding, read from Registry as that client through the Registry release relay. */
+  const storefrontClientRegistryBindingLive = Layer.effect(
+    StorefrontClientRegistryBinding,
+    Effect.gen(function* configureRegistryBinding() {
+      const context = yield* Effect.context<PrincipalResolver | ShellInstalledModuleCatalog | GatewayIssuer>();
+      return { read: (identity) => readRegistryBinding(identity).pipe(Effect.provide(context)) };
+    }),
+  ).pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        runtimePrincipalResolverLive,
+        moduleCatalogLayer,
+        issuerLayer,
+        storefrontRegistryReleaseFetchLive.pipe(Layer.provide(shellReadAuthorityLayer)),
+      ),
+    ),
+  );
+  const storefrontClientAdmissionLive = StorefrontClientAdmissionLive.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        runtimeCorePersistenceLive,
+        runtimeAuthPersistenceLive,
+        runtimePrincipalResolverLive,
+        runtimeLegalEntityContextLive,
+        selectedModuleStateLayer,
+        moduleCatalogLayer,
+        storefrontClientRegistryBindingLive,
+      ),
+    ),
+  );
   const handlerDependenciesLive = Layer.mergeAll(
+    storefrontClientAdmissionLive,
+    StorefrontClientTokenThrottleLive,
     agentConnectionStoreLive,
     platformWorkloadKeyAdmissionLayer,
     emailDeliveryRequestsLive,
@@ -5676,6 +5743,7 @@ export const makeShellAuthenticationApiRuntime = (
     apiKeyGatewayReadGroupLive,
     documentGatewayGroupLive,
     oauthConnectGroupLive,
+    storefrontClientTokenHandlersLive,
     // @ontos-codesmith-core-read-server-layers:start
 
     // @ontos-core-read legal-entity-detail

@@ -25,7 +25,7 @@ export const startProcessCompositionValidation = Effect.gen(function* startValid
     () =>
       Effect.sync(() => {
         if (globalThis.ontosProcessCompositionValidation === registry) {
-          delete globalThis.ontosProcessCompositionValidation;
+          Reflect.deleteProperty(globalThis, 'ontosProcessCompositionValidation');
         }
       }),
   );

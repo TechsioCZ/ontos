@@ -103,8 +103,8 @@ const evaluateIf = (condition: string, outputs: Readonly<Record<string, string>>
     if (match?.groups === undefined) {
       throw new Error(`unsupported condition: ${clause}`);
     }
-    const actual = outputs[match.groups.ref ?? ''] ?? '';
-    return match.groups.op === '==' ? actual === match.groups.value : actual !== match.groups.value;
+    const actual = outputs[match.groups['ref'] ?? ''] ?? '';
+    return match.groups['op'] === '==' ? actual === match.groups['value'] : actual !== match.groups['value'];
   });
 
 const StageBuildSchema = Schema.Struct({
@@ -176,11 +176,11 @@ it.live(
           const naming = yield* stepOutputs(root, "Name the shard's unit cache entry", {});
           const reuse = yield* stepOutputs(path.join(root, 'app'), "Reuse the shard's unchanged units", {});
           const save = evaluateIf(saveIf, {
-            'reuse.outputs.reused': reuse.reused ?? '',
-            'unit-cache-key.outputs.key': naming.key ?? '',
+            'reuse.outputs.reused': reuse['reused'] ?? '',
+            'unit-cache-key.outputs.key': naming['key'] ?? '',
             'unit-cache.outputs.cache-hit': cacheHit ? 'true' : 'false',
           });
-          return { cached: (yield* fs.readDirectory(cache)).toSorted(), reused: reuse.reused, save };
+          return { cached: (yield* fs.readDirectory(cache)).toSorted(), reused: reuse['reused'], save };
         });
       // Restored through a prefix (another entry, here with a foreign unit) and every unit reused: saved, exactly them.
       const fallback = yield* decide(['crm', 'retired', 'tax'], false);

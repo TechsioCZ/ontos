@@ -63,7 +63,7 @@ export const isPickupOrder = (order: AkrosOrderInput): boolean => order.shipping
 
 /** Customer-facing shipping label: the staff-side „(simulace)“ marker is covered by the DEMO footer instead. */
 export const customerShippingLabel = (order: AkrosOrderInput): string =>
-  (order.shipping?.label ?? 'doprava dle objednávky').replace(/\s*\(simulace\)\s*$/u, '').trim() ||
+  (order.shipping?.label ?? 'doprava dle objednávky').replace(/(?<!\s)\s*\(simulace\)\s*$/u, '').trim() ||
   'doprava dle objednávky';
 
 /** Czech receipt label of one e-mailed event (shown next to „Odesláno e-mailem“ in the shop and staff app). */
@@ -186,7 +186,7 @@ export const akrosOrderEmail = (
 
 /** Display name of the issuing company: legal name without the „(demo)“ suffix. */
 export const companyDisplayName = (legalName: string | null): string =>
-  (legalName ?? '').replace(/\s*\(demo\)\s*$/iu, '').trim() || 'Finanční oddělení';
+  (legalName ?? '').replace(/(?<!\s)\s*\(demo\)\s*$/iu, '').trim() || 'Finanční oddělení';
 
 /** Payment reminder in the name of the company that issued the invoice (Siampark, Obchodní firma, …). */
 export const rentReminderEmail = (input: RentReminderInput): RenderedEmail => {

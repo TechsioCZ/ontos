@@ -1,4 +1,6 @@
 /// <reference types="node" />
+import { channel, tracingChannel } from 'node:diagnostics_channel';
+import type { ChannelListener, TracingChannelSubscribers } from 'node:diagnostics_channel';
 import { monitorEventLoopDelay, performance, PerformanceObserver } from 'node:perf_hooks';
 import type { PerformanceEntry } from 'node:perf_hooks';
 import { getHeapStatistics } from 'node:v8';
@@ -7,7 +9,7 @@ import { Console, Effect, Ref, Result, Schema } from 'effect';
 
 import type { RuntimeJobSample } from '../../packages/core-runtime/src/observability/runtime-jobs.ts';
 import { isRuntimeStall, isSlowRuntimeJob, createRuntimeSummary, roundMillis } from './runtime-observability-model.mts';
-import { ownerWarmState, OwnerWarmStateSchema } from './owner-warm-state.mts';
+import { ownerWarmState, OwnerWarmStateSchema, RenderBundleSampleSchema } from './owner-warm-state.mts';
 import type { SpiceDbClientSample } from '../../packages/core-runtime/src/permissions/spicedb-client-observability.ts';
 
 const ProcessRoleSchema = Schema.Literals(['shell', 'owners', 'outbox', 'supervisor']);
@@ -25,6 +27,7 @@ const RuntimeLog = Schema.fromJsonString(
   }),
 );
 const encodeLog = Schema.encodeResult(RuntimeLog);
+type Emit = (event: string, at: number, fields: (typeof RuntimeLog.Type)['fields']) => void;
 
 /** Bun 1.4.4 exposes ELU and V8 heap-limit stubs, and does not publish GC performance entries. */
 export const runtimeObservabilityCapabilities = (runtime: 'node' | 'bun', entryTypes: readonly string[]) => ({
@@ -32,14 +35,70 @@ export const runtimeObservabilityCapabilities = (runtime: 'node' | 'bun', entryT
   gc: entryTypes.includes('gc'),
   heapLimit: runtime === 'node',
 });
-const createRequestObserver = () => (directory: string, pathname: string) => {
-  const owner = /\/(?:verticals|apps)\/(?<owner>[^/]+)\/dist$/u.exec(directory)?.groups?.owner;
-  const finish =
-    owner === undefined
-      ? undefined
-      : ownerWarmState.request(owner, pathname, performance.timeOrigin + performance.now());
-  const start = performance.now();
-  return finish === undefined ? undefined : () => finish(performance.now() - start);
+/*
+ * Ultramodern's server runtime publishes every render bundle import and traces every request on these process-wide
+ * diagnostics channels; their names are the contract, so each server in the process reaches them whichever module
+ * format loaded the runtime. A subscriber that throws becomes an uncaught exception, so messages are checked, never
+ * trusted.
+ */
+const renderBundleLoads = channel<unknown>('modern-js:server:render-bundle-load');
+const serverRequests = tracingChannel('modern-js:server:request');
+const isRenderBundleSample = Schema.is(RenderBundleSampleSchema);
+const isServerRequestTrace = Schema.is(
+  Schema.Struct({ distDirectory: Schema.optional(Schema.String), path: Schema.String }),
+);
+const ownerOf = (pattern: RegExp, location: string | undefined) =>
+  location === undefined ? undefined : pattern.exec(location)?.groups?.['owner'];
+const OWNER_BUNDLE = /\/(?:verticals|apps)\/(?<owner>[^/]+)\/dist\//u;
+const OWNER_DIST = /\/(?:verticals|apps)\/(?<owner>[^/]+)\/dist$/u;
+
+/** Each owner's render bundle imports and first requests, from the server channels; returns the unsubscribe. */
+const observeOwnerServers = (emit: Emit) => {
+  const onBundle: ChannelListener = (sample) => {
+    if (!isRenderBundleSample(sample)) {
+      return;
+    }
+    const owner = ownerOf(OWNER_BUNDLE, sample.filepath);
+    if (owner === undefined) {
+      return;
+    }
+    ownerWarmState.bundle(owner, sample);
+    emit('owner.ssr-bundle-load', performance.timeOrigin + performance.now(), {
+      durationMs: roundMillis(sample.durationMs),
+      outcome: sample.outcome,
+      owner,
+      triggerPath: sample.triggerPath.replace(/\?.*/su, ''),
+    });
+  };
+  // A request's trace context is the same object from start to settle, so it keys the request's own timing.
+  const inFlight = new WeakMap<object, () => void>();
+  const onRequest: Partial<TracingChannelSubscribers<object>> = {
+    asyncEnd: (trace) => {
+      const finish = inFlight.get(trace);
+      inFlight.delete(trace);
+      finish?.();
+    },
+    start: (trace) => {
+      if (!isServerRequestTrace(trace)) {
+        return;
+      }
+      const owner = ownerOf(OWNER_DIST, trace.distDirectory);
+      const finish =
+        owner === undefined
+          ? undefined
+          : ownerWarmState.request(owner, trace.path, performance.timeOrigin + performance.now());
+      if (finish !== undefined) {
+        const started = performance.now();
+        inFlight.set(trace, () => finish(performance.now() - started));
+      }
+    },
+  };
+  renderBundleLoads.subscribe(onBundle);
+  serverRequests.subscribe(onRequest);
+  return () => {
+    renderBundleLoads.unsubscribe(onBundle);
+    serverRequests.unsubscribe(onRequest);
+  };
 };
 
 /** Driver callbacks only. No request data, stacks, secrets or per-sample allocations on the normal loop path. */
@@ -49,11 +108,7 @@ export const startProcessObservability = (role: ProcessRole) =>
       const write = yield* Effect.service(Console.Console).pipe(
         Effect.map((console) => (line: string) => console.log(line)),
       );
-      const emit = (
-        event: (typeof RuntimeLog.Type)['event'],
-        at: number,
-        fields: (typeof RuntimeLog.Type)['fields'],
-      ) => {
+      const emit: Emit = (event, at, fields) => {
         const encoded = encodeLog({ at, event, fields, pid: process.pid, role });
         if (Result.isSuccess(encoded)) {
           write(encoded.success);
@@ -61,14 +116,14 @@ export const startProcessObservability = (role: ProcessRole) =>
       };
       return yield* Effect.sync(() => {
         const summary = createRuntimeSummary();
-        const runtime = process.versions.bun === undefined ? 'node' : 'bun';
+        const runtime = process.versions['bun'] === undefined ? 'node' : 'bun';
         const capabilities = runtimeObservabilityCapabilities(runtime, PerformanceObserver.supportedEntryTypes);
         emit('runtime.capabilities', performance.timeOrigin + performance.now(), {
           eventLoopUtilization: capabilities.eventLoopUtilization ? 'available' : 'unavailable',
           gc: capabilities.gc ? 'available' : 'unavailable',
           heapLimit: capabilities.heapLimit ? 'available' : 'unavailable',
           runtime,
-          version: process.versions.bun ?? process.versions.node,
+          version: process.versions['bun'] ?? process.versions.node,
         });
         const histogram = monitorEventLoopDelay({ resolution: 20 });
         const alerts = monitorEventLoopDelay({ resolution: 20 });
@@ -149,22 +204,7 @@ export const startProcessObservability = (role: ProcessRole) =>
         alertTimer.unref();
         summaryTimer.unref();
         globalThis.ontosRuntimeJobObserver = onJob;
-        const onBundle: NonNullable<typeof globalThis.ontosRenderBundleObserver> = (sample) => {
-          const owner = /\/(?:verticals|apps)\/(?<owner>[^/]+)\/dist\//u.exec(sample.filepath)?.groups?.owner;
-          if (owner === undefined) {
-            return;
-          }
-          ownerWarmState.bundle(owner, sample);
-          emit('owner.ssr-bundle-load', performance.timeOrigin + performance.now(), {
-            durationMs: roundMillis(sample.durationMs),
-            outcome: sample.outcome,
-            owner,
-            triggerPath: sample.triggerPath.split('?')[0],
-          });
-        };
-        globalThis.ontosRenderBundleObserver = onBundle;
-        const onRequest = createRequestObserver();
-        globalThis.ontosOwnerRequestObserver = onRequest;
+        const stopObservingOwnerServers = observeOwnerServers(emit);
         const onSpiceDb = (sample: SpiceDbClientSample) => {
           emit(sample.event, performance.timeOrigin + performance.now(), {
             durationMs: roundMillis(sample.durationMs),
@@ -183,12 +223,7 @@ export const startProcessObservability = (role: ProcessRole) =>
           if (globalThis.ontosRuntimeJobObserver === onJob) {
             Reflect.deleteProperty(globalThis, 'ontosRuntimeJobObserver');
           }
-          if (globalThis.ontosRenderBundleObserver === onBundle) {
-            Reflect.deleteProperty(globalThis, 'ontosRenderBundleObserver');
-          }
-          if (globalThis.ontosOwnerRequestObserver === onRequest) {
-            Reflect.deleteProperty(globalThis, 'ontosOwnerRequestObserver');
-          }
+          stopObservingOwnerServers();
           if (globalThis.ontosSpiceDbClientObserver === onSpiceDb) {
             Reflect.deleteProperty(globalThis, 'ontosSpiceDbClientObserver');
             Reflect.deleteProperty(globalThis, 'ontosSpiceDbFirstRpcStarted');

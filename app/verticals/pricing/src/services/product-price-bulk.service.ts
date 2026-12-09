@@ -16,7 +16,7 @@ import type {
   PriceProductTargetSnapshot,
 } from '@app/pricing-contracts/domain/catalog-price-target';
 import { PriceIdentityKeySchema, priceDecimalValuesEqual } from '@app/pricing-contracts/domain/price-definition';
-import type { Crypto } from 'effect';
+import type { SecureRandom } from 'effect/crypto';
 import { Context, Effect, Schema } from 'effect';
 
 import type {
@@ -565,7 +565,7 @@ const productPriceBulkServicesWithOwners = Effect.fn('ProductPriceBulkService.wi
 
 export const productPriceBulkServiceForScope: ActionServiceFactory<
   ProductPriceBulkService<ManageProductPriceOperation>,
-  Crypto.Crypto | ExternalPriceInputBoundaryFactory
+  SecureRandom.SecureRandom | ExternalPriceInputBoundaryFactory
 > = Effect.fn('ProductPriceBulkService.productPriceBulkServiceForScope')(
   function* makeProductPriceBulkServices(transaction, scope, compositionRevision) {
     return yield* productPriceBulkServicesWithOwners(transaction, { compositionRevision, scope });
@@ -576,7 +576,7 @@ export const prepareProductPriceBulkServices: ActionServicePreflight<
   ManageProductPricesBulkPayload,
   ProductPriceBulkService<ManageProductPriceOperation>,
   ProductPriceBulkRejected,
-  Crypto.Crypto | ExternalPriceInputBoundaryFactory
+  SecureRandom.SecureRandom | ExternalPriceInputBoundaryFactory
 > = Effect.fn('ProductPriceBulkService.prepareServices')(function* prepareServices(
   payload: ManageProductPricesBulkPayload,
   context: ActionServicePreparationContext,
@@ -592,7 +592,7 @@ export const prepareProductPriceBulkServices: ActionServicePreflight<
   );
   const factory: ActionServiceFactory<
     ProductPriceBulkService<ManageProductPriceOperation>,
-    Crypto.Crypto | ExternalPriceInputBoundaryFactory
+    SecureRandom.SecureRandom | ExternalPriceInputBoundaryFactory
   > = (transaction, scope, revision) =>
     assertPreparedPricingScope(context, scope, revision).pipe(
       Effect.andThen(

@@ -5,17 +5,20 @@ import {
   ActionAuthorizationPreflightDatabaseLive,
   CorePersistenceLive,
   DatabaseConfig,
+  defineDatabaseIdentityEnrollment,
+  makeDatabaseIdentityEnrollmentLive,
   parseDatabaseConnectionPair,
   scopedRoutineInvokerFromTransaction,
 } from '@app/core-runtime';
 import type { ActionAuthorizationPreflightDatabaseService } from '@app/core-runtime';
 import { sql } from 'drizzle-orm';
-import { Cause, Config, Console, Context, Crypto, Effect, Layer, Option, Redacted, Schema } from 'effect';
+import { Cause, Config, Console, Context, Effect, Layer, Option, Redacted, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient } from 'effect/http';
 
 import { CoreDatabase } from '../../../packages/core-runtime/src/db/client.ts';
 import type { CoreTransaction } from '../../../packages/core-runtime/src/db/types.ts';
-import type { ClaimEnrollmentTransitionInput } from '../shared/enrollment-contracts.ts';
+import type { ClaimEnrollmentTransitionInput, EnrollmentAttemptSnapshot } from '../shared/enrollment-contracts.ts';
 import { ReadEnrollmentOwnerOperationInputSchema } from '../shared/enrollment-contracts.ts';
 import {
   COMMERCE_CUSTOMER_CONTEXT_OWNER_MODULE_KEY,
@@ -35,6 +38,7 @@ import {
 import { CommerceEnrollmentOwnerTransactionRunnerLive } from '../src/enrollment/orchestration/owner-transaction-runner.ts';
 import { readRetailProfileByParty } from '../src/persistence/profile-persistence.ts';
 import { attemptUnavailable } from '../src/enrollment/attempts/errors.ts';
+import type { CommerceEnrollmentOwnerScope } from '../src/enrollment/attempts/attempt-persistence.ts';
 import {
   AdmittedRetailProfileRecoveryError,
   AdmittedRetailProfileRecoveryRuntime,
@@ -61,11 +65,19 @@ const configurationInvalid = () => new AdmittedRetailProfileRecoveryError({ reas
 const readOnlyDatabase = (
   database: ActionAuthorizationPreflightDatabaseService,
 ): ActionAuthorizationPreflightDatabaseService => ({
+  // Core's scoped owner read already runs in a READ ONLY transaction.
+  read: database.read,
   transaction: (body) =>
     database.transaction((transaction) =>
       transaction.execute(sql`set transaction read only`, 'objects').pipe(Effect.andThen(body(transaction))),
     ),
 });
+
+/** The owner scope of an Attempt: its Selling Legal Entity only when the Attempt names one. */
+const attemptOwnerScope = (attempt: EnrollmentAttemptSnapshot): CommerceEnrollmentOwnerScope =>
+  attempt.targetLegalEntityId === undefined
+    ? { tenantId: attempt.tenantId }
+    : { legalEntityId: attempt.targetLegalEntityId, tenantId: attempt.tenantId };
 
 /** A typed failure stays inside the real Drizzle transaction so it rolls back native fencing. */
 export const claimRetailProfileWithAtomicApproval = Effect.fn('RetailProfileRecovery.atomicClaim')(
@@ -74,7 +86,7 @@ export const claimRetailProfileWithAtomicApproval = Effect.fn('RetailProfileReco
     observation: ApprovedFenceObservation,
     input: ClaimEnrollmentTransitionInput,
   ) {
-    const scope = { legalEntityId: observation.attempt.targetLegalEntityId, tenantId: observation.attempt.tenantId };
+    const scope = attemptOwnerScope(observation.attempt);
     yield* transaction.execute(
       sql`select pg_advisory_xact_lock_shared(hashtextextended('ontos.application-composition-authority', 0))`,
       'objects',
@@ -87,7 +99,7 @@ export const claimRetailProfileWithAtomicApproval = Effect.fn('RetailProfileReco
     ) as approved`,
       'objects',
     );
-    if (!authority?.approved) {
+    if (authority?.approved !== true) {
       return yield* attemptUnavailable('The exact approved owner fence authority is unavailable');
     }
     yield* transaction.execute(
@@ -106,7 +118,7 @@ export const claimRetailProfileWithAtomicApproval = Effect.fn('RetailProfileReco
 
 const makeRetailProfileRecoveryRuntime = Effect.fn('RetailProfileRecovery.makeRuntime')(
   function* makeRetailProfileRecoveryRuntime(mode: typeof RecoveryModeSchema.Type) {
-    const crypto = yield* Crypto.Crypto;
+    const crypto = yield* SecureRandom.SecureRandom;
     // Explicit config parsing never invokes the dotenv-aware default database layer.
     const urls = yield* Config.all({
       DATABASE_ADMIN_URL: Config.Redacted('DATABASE_ADMIN_URL'),
@@ -128,6 +140,7 @@ const makeRetailProfileRecoveryRuntime = Effect.fn('RetailProfileRecovery.makeRu
       ActionAuthorizationPreflightDatabaseLive.pipe(
         Layer.provideMerge(CorePersistenceLive),
         Layer.provide(Layer.succeed(DatabaseConfig, pair.runtime)),
+        Layer.provide(makeDatabaseIdentityEnrollmentLive(defineDatabaseIdentityEnrollment([]))),
       ),
     ).pipe(Effect.mapError(unavailable));
     const database = Context.get(databaseContext, ActionAuthorizationPreflightDatabase);
@@ -222,11 +235,7 @@ const makeRetailProfileRecoveryRuntime = Effect.fn('RetailProfileRecovery.makeRu
       resolveCommand: (authority, payload) => resolveRetailOwnerCommand(authority, payload, crypto),
       run: runner.run,
       store: (observation: RecoveryObservation) => {
-        const scope = {
-          legalEntityId: observation.attempt.targetLegalEntityId,
-          tenantId: observation.attempt.tenantId,
-        };
-        const store = commerceEnrollmentOwnerAttemptStoreForRun(scope, runner.run);
+        const store = commerceEnrollmentOwnerAttemptStoreForRun(attemptOwnerScope(observation.attempt), runner.run);
         return {
           ...store,
           claimTransition: (input) =>
@@ -250,12 +259,12 @@ export const runRetailProfileRecoveryCommand = Effect.gen(function* runRetailPro
   if (configuration.environment !== 'stage') {
     return yield* configurationInvalid();
   }
-  return yield* recoverAdmittedRetailProfile({
-    approvalSha256: Option.getOrUndefined(configuration.approval),
-    mode: configuration.mode,
-    request: configuration.request,
-    sourceRevision: configuration.sourceRevision,
-  });
+  const { approval, mode, request, sourceRevision } = configuration;
+  return yield* recoverAdmittedRetailProfile(
+    Option.isSome(approval)
+      ? { approvalSha256: approval.value, mode, request, sourceRevision }
+      : { mode, request, sourceRevision },
+  );
 });
 
 const failureReportSchema = Schema.fromJsonString(

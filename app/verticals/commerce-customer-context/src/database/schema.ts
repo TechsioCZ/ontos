@@ -107,6 +107,7 @@ export const COMMERCE_CUSTOMER_CONTEXT_TABLE_INVENTORY = [
   'retail_customer_profiles',
   'retail_portal_profile_binding_history',
   'retail_portal_profile_bindings',
+  'retail_portal_permission_grant_transitions',
   'saved_addresses',
   'market_bootstrap_policy_revisions',
 ] as const;
@@ -685,6 +686,10 @@ export const retailPortalProfileBindings = commerceCustomerContextSchema.table.w
     uniqueIndex('ccc_portal_bindings_current_profile_principal_uk')
       .on(table.tenantId, table.legalEntityId, table.retailCustomerProfileId, table.principalId)
       .where(sql`${table.lifecycle} = 'ACTIVE'`),
+    // One Principal's own ACTIVE bindings in a company, before any profile is known (`GET /storefront/v1/me`).
+    index('ccc_portal_bindings_principal_active_idx')
+      .on(table.tenantId, table.legalEntityId, table.principalId)
+      .where(sql`${table.lifecycle} = 'ACTIVE'`),
     foreignKey({
       columns: [table.tenantId, table.legalEntityId, table.retailCustomerProfileId],
       foreignColumns: [
@@ -753,6 +758,67 @@ export const retailPortalProfileBindingHistory = commerceCustomerContextSchema.t
     trimmed('ccc_portal_binding_history_evidence_ck', table.enrollmentEvidenceRef),
     optionalTrimmed('ccc_portal_binding_history_reason_ck', table.reason),
     ...scopedPolicies('ccc_portal_binding_history_scope', table),
+  ],
+);
+
+/**
+ * Retail Portal Permission Grants (#325) as their own append-only history: one row per transition of one atomic
+ * code through one activation of a binding (`binding_revision`). The latest revision is the current fact. A binding
+ * transition rewrites nothing here, and a recovered binding is a new activation that holds nothing.
+ */
+export const retailPortalPermissionGrantTransitions = commerceCustomerContextSchema.table.withRLS(
+  'retail_portal_permission_grant_transitions',
+  {
+    retailPortalPermissionGrantTransitionId: uuid('retail_portal_permission_grant_transition_id')
+      .defaultRandom()
+      .primaryKey(),
+    ...scopeColumns(),
+    authority: text('authority').notNull(),
+    bindingRevision: integer('binding_revision').notNull(),
+    catalogRevision: text('catalog_revision').notNull(),
+    effectiveAt: timestamp('effective_at', { withTimezone: true }).notNull(),
+    permissionCode: text('permission_code').notNull(),
+    retailPortalProfileBindingId: uuid('retail_portal_profile_binding_id').notNull(),
+    revision: integer('revision').notNull(),
+    transition: text('transition').notNull(),
+    ...operationAttribution(),
+  },
+  (table) => [
+    scopeIdentity('ccc_portal_permission_grants_scope_id_uk', table, table.retailPortalPermissionGrantTransitionId),
+    unique('ccc_portal_permission_grants_revision_uk').on(
+      table.tenantId,
+      table.legalEntityId,
+      table.retailPortalProfileBindingId,
+      table.bindingRevision,
+      table.permissionCode,
+      table.revision,
+    ),
+    foreignKey({
+      columns: [table.tenantId, table.legalEntityId, table.retailPortalProfileBindingId],
+      foreignColumns: [
+        retailPortalProfileBindings.tenantId,
+        retailPortalProfileBindings.legalEntityId,
+        retailPortalProfileBindings.retailPortalProfileBindingId,
+      ],
+      name: 'ccc_portal_permission_grants_binding_fk',
+    }).onDelete('restrict'),
+    positiveRevision('ccc_portal_permission_grants_revision_ck', table.revision),
+    positiveRevision('ccc_portal_permission_grants_binding_revision_ck', table.bindingRevision),
+    check(
+      'ccc_portal_permission_grants_code_ck',
+      sql`${table.permissionCode} in ('retail.profile.read', 'retail.settings.payment_term_preference.manage', 'retail.address_book.use', 'retail.address_book.manage', 'retail.history.read', 'retail.repeat_order', 'retail.aftercare.read', 'retail.claim.create', 'retail.consent.manage', 'retail.notifications.manage')`,
+    ),
+    check(
+      'ccc_portal_permission_grants_transition_ck',
+      sql`${table.transition} = 'GRANTED' or (${table.transition} = 'REVOKED' and ${table.authority} = 'ADMINISTRATION')`,
+    ),
+    check(
+      'ccc_portal_permission_grants_authority_ck',
+      sql`${table.authority} in ('ENROLLMENT_BIND', 'ADMINISTRATION', 'MIGRATED_BASELINE')`,
+    ),
+    trimmed('ccc_portal_permission_grants_catalog_ck', table.catalogRevision),
+    optionalTrimmed('ccc_portal_permission_grants_reason_ck', table.reason),
+    ...scopedPolicies('ccc_portal_permission_grants_scope', table),
   ],
 );
 
@@ -1958,8 +2024,22 @@ const counterpartyInvitationClaimProofs = commerceCustomerContextSchema.table.wi
     ...scopeColumns(),
     attestationReference: text('attestation_reference'),
     claimantPrincipalId: uuid('claimant_principal_id'),
+    /**
+     * What Communications last proved about this proof's Communication Request, as the owner's outcome observer read it from
+     * the published outcome feed (#1405 INV-COM-12): never a guess, absent until it was read once.
+     */
+    communicationOutcome: text('communication_outcome'),
+    /** The closed codes behind that outcome (a decision reason, a message status or recovery code), comma separated. */
+    communicationOutcomeCodes: text('communication_outcome_codes'),
+    communicationOutcomeObservedAt: timestamp('communication_outcome_observed_at', { withTimezone: true }),
     consumeActionInvocationId: uuid('consume_action_invocation_id'),
     consumedAt: timestamp('consumed_at', { withTimezone: true }),
+    /**
+     * Which rule admitted the delivery contact at Create or Resend (#1405, owner decision 2026-12-02): a portal
+     * administrator's contact is tied to the Counterparty's company (`COMPANY_TIE`), a staff inviter's is one they may read
+     * (`PARTY_READ`). The release asks the tie again only of a tie-admitted proof. Rows before it were all tie-admitted.
+     */
+    contactRule: text('contact_rule').default('COMPANY_TIE').notNull(),
     counterpartyResourceId: text('counterparty_resource_id').notNull(),
     createdAt: createdAt(),
     deliveryAttemptCount: smallint('delivery_attempt_count').default(0).notNull(),
@@ -1977,6 +2057,8 @@ const counterpartyInvitationClaimProofs = commerceCustomerContextSchema.table.wi
     proofReference: text('proof_reference').notNull(),
     proofVersion: text('proof_version').default('commerce-invitation-proof.v1').notNull(),
     redeemedAt: timestamp('redeemed_at', { withTimezone: true }),
+    /** The proof sealed by the owner, written once with `STAGED`; absent only on rows staged before it existed. */
+    sealedDeliveryMaterial: text('sealed_delivery_material'),
     secretDigest: text('secret_digest').notNull(),
     storefrontResourceId: text('storefront_resource_id'),
   },
@@ -2010,7 +2092,16 @@ const counterpartyInvitationClaimProofs = commerceCustomerContextSchema.table.wi
     optionalTrimmed('ccc_invitation_claim_proofs_storefront_ck', table.storefrontResourceId),
     trimmed('ccc_invitation_claim_proofs_reference_ck', table.proofReference),
     check('ccc_invitation_claim_proofs_digest_ck', sql`${table.secretDigest} ~ '^[0-9a-f]{64}$'`),
+    check(
+      'ccc_invitation_claim_proofs_sealed_ck',
+      sql`${table.sealedDeliveryMaterial} is null or (${table.deliveryState} = 'STAGED' and ${table.sealedDeliveryMaterial} ~ '^v1[.][A-Za-z0-9_-]+[.][A-Za-z0-9_-]+$')`,
+    ),
     check('ccc_invitation_claim_proofs_version_ck', sql`${table.proofVersion} = 'commerce-invitation-proof.v1'`),
+    check('ccc_invitation_claim_proofs_contact_rule_ck', sql`${table.contactRule} in ('COMPANY_TIE', 'PARTY_READ')`),
+    check(
+      'ccc_invitation_claim_proofs_communication_outcome_ck',
+      sql`(${table.communicationOutcome} is null and ${table.communicationOutcomeCodes} is null and ${table.communicationOutcomeObservedAt} is null) or (${table.communicationOutcome} is not null and ${table.communicationOutcome} in ('SENT', 'NOT_SENT', 'FAILED', 'PENDING', 'UNCERTAIN', 'NOT_SUBMITTED') and ${table.communicationOutcomeObservedAt} is not null and (${table.communicationOutcomeCodes} is null or ${table.communicationOutcomeCodes} ~ '^[A-Za-z][A-Za-z0-9_]{0,79}(,[A-Za-z][A-Za-z0-9_]{0,79}){0,31}$'))`,
+    ),
     check(
       'ccc_invitation_claim_proofs_lifecycle_ck',
       sql`${table.lifecycle} in ('ISSUED', 'VERIFIED', 'CONSUMED', 'REVOKED', 'EXPIRED')`,
@@ -3047,6 +3138,8 @@ export const customerProfileSourceBindings = commerceCustomerContextSchema.table
       foreignColumns: [customerProfiles.tenantId, customerProfiles.customerProfileId],
       name: 'ccc_profile_source_binding_profile_fk',
     }).onDelete('restrict'),
+    // The owner proof of one profile reads every binding of that profile.
+    index('ccc_profile_source_bindings_profile_idx').on(table.tenantId, table.legalEntityId, table.customerProfileId),
     check('ccc_profile_source_binding_kind_ck', sql`${table.profileKind} in ('RETAIL','COUNTERPARTY')`),
     check('ccc_profile_source_binding_order_ck', sql`${table.sourceOrder} >= 0`),
     trimmed('ccc_profile_source_binding_issuer_ck', table.issuer),
@@ -3431,6 +3524,7 @@ const commerceCustomerContextDatabaseSchema = {
   purchaseProposalBases,
   purchaseProposalRevisions,
   retailCustomerProfiles,
+  retailPortalPermissionGrantTransitions,
   retailPortalProfileBindingHistory,
   retailPortalProfileBindings,
   savedAddresses,
@@ -3509,6 +3603,7 @@ export const COMMERCE_CUSTOMER_CONTEXT_TABLES = [
   retailCustomerProfiles,
   retailPortalProfileBindingHistory,
   retailPortalProfileBindings,
+  retailPortalPermissionGrantTransitions,
   savedAddresses,
   marketBootstrapPolicyRevisions,
 ] as const;

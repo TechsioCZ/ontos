@@ -326,7 +326,7 @@ for (const [file, defect, before, after] of [
   [
     approvalServiceFile,
     'foreign delegation crypto service',
-    'const crypto = yield* Crypto.Crypto;',
+    'const crypto = yield* SecureRandom.SecureRandom;',
     'const crypto = yield* ForeignCrypto;',
   ],
   [
@@ -1021,7 +1021,7 @@ for (const [file, defect, before, after] of [
     selectedFactoryFile,
     'duplicate captured factory binding',
     selectedReadServices,
-    `${selectedReadServices}\n    const roleResolverFactory = yield* Crypto.Crypto;`,
+    `${selectedReadServices}\n    const roleResolverFactory = yield* SecureRandom.SecureRandom;`,
   ],
   [
     selectedFactoryFile,

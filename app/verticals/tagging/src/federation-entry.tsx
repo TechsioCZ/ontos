@@ -25,19 +25,15 @@ const TaggingRouteContent = () => {
   );
 };
 
-const TaggingRoute = (props: Record<string, never>): JSX.Element => {
-  void props;
-
-  return (
-    <FederatedI18nBoundary
-      defaultNamespace="tagging"
-      fallbackLanguage="en"
-      resources={federatedI18nResources}
-      supportedLanguages={federatedI18nLanguages}
-    >
-      <TaggingRouteContent />
-    </FederatedI18nBoundary>
-  );
-};
+const TaggingRoute = (_props: Record<string, never>): JSX.Element => (
+  <FederatedI18nBoundary
+    defaultNamespace="tagging"
+    fallbackLanguage="en"
+    resources={federatedI18nResources}
+    supportedLanguages={federatedI18nLanguages}
+  >
+    <TaggingRouteContent />
+  </FederatedI18nBoundary>
+);
 
 export default TaggingRoute;

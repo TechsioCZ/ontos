@@ -23,7 +23,8 @@ import {
 import { inProcessFetch, networkIdle, serveApi } from '@app/shared-contracts/testing/http-double';
 import { NodeCrypto } from '@effect/platform-node';
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
-import { Clock, ConfigProvider, Crypto, Effect, Layer, Predicate, Schema, Tracer } from 'effect';
+import { Clock, ConfigProvider, Effect, Layer, Predicate, Schema, Tracer } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { HttpServerRequest } from 'effect/http';
 import { expect, it } from 'effect-rstest';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
@@ -142,7 +143,7 @@ const signedCredential = (input: {
   readonly snapshot: CompositionSnapshot;
 }) =>
   Effect.gen(function* signCredential() {
-    const jti = yield* Crypto.Crypto.use((crypto) => crypto.randomUUIDv4());
+    const jti = yield* SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
     const token = yield* Effect.promise(() =>
       new SignJWT({
         compositionRevision: input.snapshot.composition.revision,

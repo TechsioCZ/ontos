@@ -1,3 +1,8 @@
+import {
+  currentCustomerSourceMatches,
+  symmyCustomerRecordProven,
+  symmyCustomerSourceRecordId,
+} from '@app/shared-contracts/symmy';
 import { defineScopedRoutine, registeredAdmissionAuthContextRef } from '@app/core-runtime';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import { readVerifiedGatewayRouteScope } from '@app/core-runtime/auth/system-principal-context-provenance';
@@ -11,7 +16,7 @@ import {
   requireScopedSourceExecutionFenceOpen,
 } from '@app/core-runtime/access/enforcement';
 import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
-import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import type { SQLWrapper } from 'drizzle-orm';
 import { Array as EffectArray, DateTime, Duration, Effect, Match, Option, Schema } from 'effect';
 import { Hex } from 'effect/encoding';
@@ -38,7 +43,6 @@ import type { SymmyDurableRouteKey } from '../db/schema.ts';
 import { projectSymmyExecutionJob, symmyJobExecutionStore } from './symmy-job-execution-store.ts';
 import {
   SymmyPartyCommerceIntentSchema,
-  SymmyPartyCommerceOwnerReceiptSchema,
   materializeSymmyPartyCommerceIntent,
 } from '../../shared/domain/symmy-party-commerce-intents.ts';
 import { symmyRetentionPolicyMatchesRoute } from '../../shared/domain/symmy-job-retention.ts';
@@ -48,13 +52,22 @@ import {
 } from '../services/symmy-catalog-pricing-inventory-adapters.ts';
 import { prepareSymmyPartyCommerceRequestHash } from '../services/symmy-party-commerce-adapters.ts';
 import { SymmyCatalogPricingInventoryIntentSchema } from '../../shared/domain/symmy-catalog-pricing-inventory-intents.ts';
+import { isSymmyCustomerIntakeRoute } from '../../shared/domain/symmy-job-identities.ts';
 import { SymmyCustomerRowsSchema } from '../../shared/domain/symmy-customer-batch.ts';
 import type { SymmyCustomerRows } from '../../shared/domain/symmy-customer-batch.ts';
 import {
+  SYMMY_ERP_MEMBERSHIP_CONTRACT,
   SymmyCustomerGroupRowsSchema,
   SymmyGroupCustomerRowsSchema,
+  SymmyMembershipCustomerAuthoritySchema,
 } from '../../shared/domain/symmy-customer-group-batch.ts';
-import type { SymmyCustomerGroupRows, SymmyGroupCustomerRows } from '../../shared/domain/symmy-customer-group-batch.ts';
+import type {
+  SymmyCustomerGroupRows,
+  SymmyGroupCustomerRows,
+  SymmyGroupMembershipCustomerFact,
+  SymmyGroupMembershipCustomerResolution,
+  SymmyMembershipCustomerAuthority,
+} from '../../shared/domain/symmy-customer-group-batch.ts';
 import { SymmyPriceBatchSchema } from '../../shared/domain/symmy-price-batch.ts';
 import type { SymmyPriceBatch, SymmyPriceReviseFacts } from '../../shared/domain/symmy-price-batch.ts';
 import { SymmyPriceListRowsSchema, SymmyRequestTenantSchema } from '../../shared/domain/symmy-price-list-batch.ts';
@@ -63,15 +76,11 @@ import { SymmyProductRowsSchema } from '../../shared/domain/symmy-product-batch.
 import type { SymmyProductPriceGroupFacts, SymmyProductRows } from '../../shared/domain/symmy-product-batch.ts';
 import { SymmyStockRowsSchema } from '../../shared/domain/symmy-stock-batch.ts';
 import type { SymmyStockRows } from '../../shared/domain/symmy-stock-batch.ts';
-import { buildSymmyCustomerPlan } from './symmy-customer-plan.ts';
+import { buildSymmyCustomerPlan, createPartyOperation, enrolledCustomerSource } from './symmy-customer-plan.ts';
 import { buildSymmyCustomerGroupPlan } from './symmy-customer-group-plan.ts';
-import {
-  buildSymmyGroupMembershipPlan,
-  symmyMembershipProfilesFromReceipts,
-} from './symmy-customer-group-membership-plan.ts';
+import { buildSymmyGroupMembershipPlan } from './symmy-customer-group-membership-plan.ts';
 import type {
   SymmyGroupMembershipCustomerSource,
-  SymmyGroupMembershipCustomer,
   SymmyGroupMembershipLineage,
 } from './symmy-customer-group-membership-plan.ts';
 import { buildSymmyPriceBatchPlan } from './symmy-price-batch-plan.ts';
@@ -108,6 +117,8 @@ export interface SymmyJobAdmissionRequest {
   readonly customerGroups?: SymmyCustomerGroupRows;
   readonly customers?: SymmyCustomerRows;
   readonly fixtureId?: string;
+  /** The customers of the group the route code selects, each named by the source's own customer id. */
+  readonly groupCustomerFacts?: SymmyGroupMembershipCustomerResolution;
   readonly groupCustomers?: SymmyGroupCustomerRows;
   readonly idempotencyKey: string;
   readonly plan?: SymmyFixtureExecutionPlan;
@@ -214,6 +225,38 @@ const lockEnrollment = defineScopedRoutine({
   resultSchema: Schema.Struct({ allowed: Schema.Boolean }),
   routineKey: 'symmy-route.lock-enrollment-snapshot',
   schema: 'symmy_integration',
+});
+const membershipRoutine = { ownerModuleKey: 'integration.symmy', schema: 'symmy_integration' } as const;
+/**
+ * Reserves the next membership order of one ERP membership lineage for one admission, named by its route and
+ * idempotency digest, and the time that goes with it; the lock it takes lasts until the admission commits.
+ */
+const reserveMembershipOrder = defineScopedRoutine({
+  ...membershipRoutine,
+  name: 'reserve_symmy_membership_order',
+  parameters: [
+    { source: 'tenantId', type: 'uuid' },
+    { source: 'legalEntityId', type: 'uuid' },
+    { source: 'input', type: 'uuid' },
+    // No digest is the read-only preparation: it projects the next order and reserves nothing.
+    { nullable: true, source: 'input', type: 'text' },
+    { source: 'input', type: 'text' },
+    { source: 'input', type: 'text' },
+    { source: 'input', type: 'uuid' },
+  ],
+  resultSchema: Schema.Struct({ effective_at: Schema.String, source_order: Schema.Int }),
+  routineKey: 'symmy-membership.reserve-order',
+});
+/** Binds every membership effect the admitted job pinned to the reservation its own admission made for its order. */
+const recordMembershipOrders = defineScopedRoutine({
+  ...membershipRoutine,
+  name: 'record_symmy_membership_orders',
+  parameters: [
+    { source: 'tenantId', type: 'uuid' },
+    { source: 'input', type: 'uuid' },
+  ],
+  resultSchema: Schema.Struct({ commitments: Schema.Array(Schema.String), recorded: Schema.Int }),
+  routineKey: 'symmy-membership.record-orders',
 });
 const lockRoute = Effect.fn('SymmyJobStore.lockEnrollment')(function* lockRouteSnapshot(
   transaction: ScopedTransactionExecutor,
@@ -412,6 +455,7 @@ const encodeCallerPayload = Effect.fn('SymmyJobStore.encodeCallerPayload')(funct
     );
   }
   if (input.groupCustomers !== undefined) {
+    // The profile each customer id resolves to is read when the request arrived, not caller intent.
     return yield* Schema.encodeEffect(Schema.fromJsonString(SymmyGroupCustomerRowsSchema))(input.groupCustomers).pipe(
       Effect.mapError(unavailable),
       Effect.map(Option.some),
@@ -605,187 +649,47 @@ const carriesCallerPlan = (input: SymmyJobAdmissionRequest): boolean =>
 const requestTenant = (scope: OperationalScope) =>
   Schema.decodeUnknownEffect(SymmyRequestTenantSchema)(scope.tenantId).pipe(Effect.mapError(unavailable));
 
-const SourceProfileReceiptsSchema = Schema.Array(
-  Schema.Struct({
-    organization: Schema.Boolean,
-    receipt: SymmyPartyCommerceOwnerReceiptSchema,
-    recordId: Schema.String.pipe(Schema.brand('SourceProfileRecordId')),
-  }),
-);
-
-const resolveSourceProfiles = Effect.fn('SymmyJobStore.resolveSourceProfiles')(function* resolveSourceProfiles(
-  transaction: ScopedTransactionExecutor,
-  scope: OperationalScope,
-  source: SymmyGroupMembershipCustomerSource,
-  recordIds: readonly string[],
-) {
-  if (scope.legalEntityId === undefined || recordIds.length === 0) {
-    return new Map<string, SymmyGroupMembershipCustomer>();
-  }
-  const routes = yield* transaction
-    .select()
-    .from(symmyJobRoutes)
-    .where(
-      and(
-        eq(symmyJobRoutes.tenantId, scope.tenantId),
-        eq(symmyJobRoutes.principalId, scope.principalId),
-        eq(symmyJobRoutes.legalEntityId, scope.legalEntityId),
-        eq(symmyJobRoutes.routeKey, 'customersBatch'),
-        eq(symmyJobRoutes.active, true),
-        isNull(symmyJobRoutes.routeCode),
-      ),
-    )
-    .limit(2)
-    .pipe(Effect.mapError(unavailable));
-  const [customerRoute] = routes;
-  if (customerRoute === undefined || routes.length !== 1) {
-    return yield* routeDenied();
-  }
-  yield* lockRoute(transaction, customerRoute);
-  const template = yield* decodeRouteTemplate(customerRoute);
-  const sources = template?.items.filter(({ effects }) =>
-    effects.some(
-      ({ operation }) =>
-        operation.moduleId === 'party.registry' &&
-        operation.entrypointKey === 'party.registry.create-party' &&
-        operation.schemaVersion === '1',
-    ),
-  );
-  const [customer] = sources ?? [];
-  if (
-    customer === undefined ||
-    customer.source.issuerId !== source.issuerId ||
-    sources?.some(
-      ({ source: candidate }) =>
-        candidate.issuerId !== customer.source.issuerId ||
-        candidate.sourceNamespace !== customer.source.sourceNamespace ||
-        candidate.entityKind !== customer.source.entityKind,
-    ) === true
-  ) {
-    return yield* routeDenied();
-  }
-  const customerSource = customer.source;
-  const recordId = sql<string>`${symmyJobEffects.effect} #>> '{ref,occurrence,record,sourceRecordId}'`;
-  const rows = yield* transaction
-    .select({
-      organization: sql<boolean>`(
-        ${symmyJobEffects.resolvedEffect} #>> '{intent,_tag}' = 'CreateCounterpartyProfile'
-        and ${symmyJobEffects.resolvedEffect} #> '{intent,payload,sourceOrganizationWitness}' is not null
-      ) is true`,
-      receipt: symmyJobEffects.ownerReceipt,
-      recordId,
-    })
-    .from(symmyJobEffects)
-    .innerJoin(
-      symmyImportJobs,
-      and(eq(symmyImportJobs.tenantId, symmyJobEffects.tenantId), eq(symmyImportJobs.jobId, symmyJobEffects.jobId)),
-    )
-    .where(
-      and(
-        eq(symmyJobEffects.tenantId, scope.tenantId),
-        eq(symmyImportJobs.principalId, scope.principalId),
-        eq(symmyImportJobs.legalEntityId, scope.legalEntityId),
-        eq(symmyImportJobs.routeKey, 'customersBatch'),
-        eq(symmyJobEffects.state, 'settled'),
-        sql`${symmyJobEffects.outcome} ->> 'status' in ('accepted_change', 'accepted_no_change', 'duplicate')`,
-        sql`${symmyJobEffects.ownerReceipt} ->> '_tag' in ('RetailProfileEnsured', 'CounterpartyProfileCreated')`,
-        sql`${symmyJobEffects.effect} #>> '{ref,occurrence,record,issuerId}' = ${customerSource.issuerId}`,
-        sql`${symmyJobEffects.effect} #>> '{ref,occurrence,record,sourceNamespace}' = ${customerSource.sourceNamespace}`,
-        sql`${symmyJobEffects.effect} #>> '{ref,occurrence,record,entityKind}' = ${customerSource.entityKind}`,
-        inArray(recordId, [...recordIds]),
-      ),
-    )
-    .pipe(Effect.mapError(unavailable));
-  const receipts = yield* Schema.decodeUnknownEffect(SourceProfileReceiptsSchema)(rows).pipe(
-    Effect.mapError(unavailable),
-  );
-  return symmyMembershipProfilesFromReceipts(receipts, scope.tenantId);
-});
-
-/** Serializes admissions sharing a profile without adding a second membership ledger. */
-const nextMembershipOrder = Effect.fn('SymmyJobStore.nextMembershipOrder')(function* nextMembershipOrder(
-  transaction: ScopedTransactionExecutor,
-  scope: OperationalScope,
-  lineage: SymmyGroupMembershipLineage,
-  reserved: ReadonlyMap<string, number>,
-) {
-  if (scope.legalEntityId === undefined) {
-    return yield* routeDenied();
-  }
-  const key = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Array(Schema.String)))([
-    'symmy-membership',
-    scope.tenantId,
-    scope.legalEntityId,
-    lineage.profileId,
-    lineage.issuer,
-    lineage.namespace,
-  ]).pipe(Effect.mapError(unavailable));
-  yield* transaction
-    .select({ locked: sql`pg_advisory_xact_lock(hashtextextended(${key}, 0))` })
-    .from(sql`(values (1)) as symmy_membership_lock(anchor)`)
-    .pipe(Effect.mapError(unavailable));
-  const [previous] = yield* transaction
-    .select({
-      order: sql<number>`coalesce(max((
-        select max((membership #>> '{intent,payload,source,order}')::integer)
-        from jsonb_array_elements(${symmyImportJobs.executionPlan}->'items') item,
-          lateral jsonb_array_elements(item->'effects') membership
-        where membership #>> '{intent,_tag}' = 'CustomerGroupMembership'
-          and lower(membership #>> '{intent,payload,profile,profileRef,resourceId}') = ${lineage.profileId}
-          and membership #>> '{intent,payload,manager,issuer}' = ${lineage.issuer}
-          and membership #>> '{intent,payload,manager,sourceNamespace}' = ${lineage.namespace}
-      )), 0)::integer`,
-    })
-    .from(symmyImportJobs)
-    .where(and(eq(symmyImportJobs.tenantId, scope.tenantId), eq(symmyImportJobs.legalEntityId, scope.legalEntityId)))
-    .pipe(Effect.mapError(unavailable));
-  const effectiveAt = yield* DateTime.now;
-  const order = Math.max(
-    (previous?.order ?? 0) + 1,
-    (reserved.get(lineage.profileId) ?? 0) + 1,
-    Math.floor(DateTime.toEpochMillis(effectiveAt) / 1000),
-  );
-  if (order > 2_147_483_647) {
-    return yield* unavailable();
-  }
-  return { effectiveAt, order };
-});
-
 /**
  * What a durable admission pins: the caller's internal plan, the route template, or the plan built from the public
  * price lists, price batch, products or customers. They are admitted for the enrolled operations only, so a route that does not
  * enroll them yields no plan, nothing is pinned and no owner call is made.
  */
+const requireRecordProvenance = Effect.fn('SymmyJobStore.requireCustomerRecordProvenance')(function* requireProven(
+  origin: Parameters<typeof symmyCustomerRecordProven>[0],
+  rows: readonly { readonly customerId: string }[],
+) {
+  return yield* Effect.forEach(
+    rows,
+    Effect.fn('SymmyJobStore.proveOneCustomer')(function* proveOne({ customerId }) {
+      const recordId = yield* symmyCustomerSourceRecordId(customerId, hash);
+      if (!(yield* symmyCustomerRecordProven(origin, customerId, recordId, hash).pipe(Effect.mapError(unavailable)))) {
+        return yield* routeDenied();
+      }
+      return yield* Effect.void;
+    }),
+    { concurrency: 1, discard: true },
+  );
+});
 const admissionPlanSource = Effect.fn('SymmyJobStore.admissionPlanSource')(function* admissionPlanSource(
   route: typeof symmyJobRoutes.$inferSelect,
   input: SymmyJobAdmissionRequest,
   scope: OperationalScope,
   template: SymmyFixtureExecutionPlan,
-  transaction: ScopedTransactionExecutor,
 ) {
-  if (input.groupCustomers !== undefined) {
-    if (input.routeKey !== 'customerGroupCustomersBatch') {
-      return yield* routeDenied();
-    }
-    const { sourceMappingVersion, sourceRouteId, sourceRouteRevision } = routeSourceAuthority(route, template);
-    const reserved = new Map<string, number>();
-    return yield* buildSymmyGroupMembershipPlan({
-      admittedRouteId: route.routeId,
-      authority: { mappingRevision: sourceMappingVersion, routeId: sourceRouteId, routeRevision: sourceRouteRevision },
-      digest: hash,
-      idempotencyKey: input.idempotencyKey,
-      legalEntityId: scope.legalEntityId,
-      reserve: (lineage) =>
-        nextMembershipOrder(transaction, scope, lineage, reserved).pipe(
-          Effect.tap(({ order }) => Effect.sync(() => reserved.set(lineage.profileId, order))),
-        ),
-      resolveProfiles: (source, recordIds) => resolveSourceProfiles(transaction, scope, source, recordIds),
-      rows: input.groupCustomers,
-      template,
-      tenantId: scope.tenantId,
-    });
-  }
   if (input.customers !== undefined) {
+    const enrolled = enrolledCustomerSource(input.customers, template);
+    if (Option.isNone(enrolled)) {
+      return Option.none<SymmyFixtureExecutionPlan>();
+    }
+    yield* requireRecordProvenance(
+      {
+        issuer: enrolled.value.issuerId,
+        namespace: enrolled.value.sourceNamespace,
+        recordType: enrolled.value.entityKind,
+        tenantId: scope.tenantId,
+      },
+      input.customers,
+    );
     const { sourceMappingVersion, sourceRouteId, sourceRouteRevision } = routeSourceAuthority(route, template);
     return yield* buildSymmyCustomerPlan({
       authority: { mappingRevision: sourceMappingVersion, routeId: sourceRouteId, routeRevision: sourceRouteRevision },
@@ -846,8 +750,230 @@ const admissionPlanSource = Effect.fn('SymmyJobStore.admissionPlanSource')(funct
   });
 });
 
+/** The source route authority every group and membership assertion of a route cites. */
+const sourceAuthority = (route: typeof symmyJobRoutes.$inferSelect, template: SymmyFixtureExecutionPlan) => {
+  const { sourceMappingVersion, sourceRouteId, sourceRouteRevision } = routeSourceAuthority(route, template);
+  return { mappingRevision: sourceMappingVersion, routeId: sourceRouteId, routeRevision: sourceRouteRevision };
+};
+
+/** The admission a membership order is reserved for: the route and the idempotency digest its job is admitted under. */
+interface MembershipAdmission {
+  readonly idempotencyDigest: string | null;
+  readonly routeId: string;
+}
+
+/**
+ * Reserves the next order of one membership lineage for this admission inside its transaction, under its lock. Only
+ * the job this admission inserts can record it.
+ */
+const reserveLineageOrder =
+  (transaction: ScopedTransactionExecutor, admission: MembershipAdmission) =>
+  ({ issuer, namespace, profileId }: SymmyGroupMembershipLineage) =>
+    transaction
+      .invoke(reserveMembershipOrder, [admission.routeId, admission.idempotencyDigest, issuer, namespace, profileId])
+      .pipe(
+        Effect.mapError(unavailable),
+        Effect.flatMap(([reserved]) =>
+          reserved === undefined
+            ? Effect.fail(unavailable())
+            : Schema.decodeUnknownEffect(Schema.DateTimeUtcFromString)(reserved.effective_at).pipe(
+                Effect.mapError(unavailable),
+                Effect.map((effectiveAt) => ({ effectiveAt, order: reserved.source_order })),
+              ),
+        ),
+      );
+
+const sameMembershipCustomerAuthority = Schema.toEquivalence(SymmyMembershipCustomerAuthoritySchema);
+
+/** The queried authority must still be enrolled, even when ABSENT supplied no positive profile to fence. */
+export const resolveSymmyMembershipCustomerProfiles = Effect.fn('SymmyJobStore.resolveCustomerProfiles')(
+  function* resolveCustomerProfiles(input: {
+    readonly enrolled: SymmyMembershipCustomerAuthority;
+    readonly recordIds: readonly string[];
+    readonly resolution: SymmyGroupMembershipCustomerResolution;
+    readonly tenantId: string;
+  }) {
+    const { authority: queried, profiles: facts } = input.resolution;
+    if (!sameMembershipCustomerAuthority(input.enrolled, queried)) {
+      return yield* routeDenied();
+    }
+    const profiles = new Map<string, SymmyGroupMembershipCustomerFact>();
+    const requestedRecords = new Set(input.recordIds);
+    for (const fact of facts) {
+      const { recordId } = fact.customerSource;
+      if (
+        !requestedRecords.has(recordId) ||
+        profiles.has(recordId) ||
+        fact.profile.profileRef.tenantId !== input.tenantId ||
+        !currentCustomerSourceMatches({ ...queried, recordId }, fact.customerSource)
+      ) {
+        return yield* routeDenied();
+      }
+      profiles.set(recordId, fact);
+    }
+    return profiles;
+  },
+);
+
+/**
+ * Lock the actual customer enrollment before fencing the previously queried resolution against it. Membership source
+ * namespaces need not equal customer namespaces. Receipt history is neither identity authority nor required data.
+ * The read-only preparation takes no lock: it projects the same plan, and the admission write locks and fences again.
+ */
+const resolveSourceProfiles = Effect.fn('SymmyJobStore.resolveSourceProfiles')(function* resolveSourceProfiles(
+  transaction: ScopedTransactionExecutor,
+  scope: OperationalScope,
+  source: SymmyGroupMembershipCustomerSource,
+  recordIds: readonly string[],
+  facts: SymmyGroupMembershipCustomerResolution | undefined,
+  lock: boolean,
+) {
+  if (scope.legalEntityId === undefined || facts === undefined) {
+    return yield* unavailable();
+  }
+  const routes = yield* transaction
+    .select()
+    .from(symmyJobRoutes)
+    .where(
+      and(
+        eq(symmyJobRoutes.tenantId, scope.tenantId),
+        eq(symmyJobRoutes.legalEntityId, scope.legalEntityId),
+        eq(symmyJobRoutes.principalId, scope.principalId),
+        eq(symmyJobRoutes.active, true),
+        eq(symmyJobRoutes.routeKey, 'customersBatch'),
+      ),
+    )
+    .limit(2)
+    .pipe(Effect.mapError(unavailable));
+  const [customerRoute] = routes;
+  if (routes.length !== 1 || customerRoute === undefined) {
+    return yield* unavailable();
+  }
+  if (lock) {
+    yield* lockRoute(transaction, customerRoute);
+  }
+  const customerTemplate = yield* decodeRouteTemplate(customerRoute);
+  if (customerTemplate === null) {
+    return yield* unavailable();
+  }
+  const sources = EffectArray.dedupeWith(
+    customerTemplate.items.flatMap(({ effects, source: enrolledSource }) =>
+      effects.some(
+        ({ operation }) =>
+          operation.moduleId === createPartyOperation.moduleId &&
+          operation.entrypointKey === createPartyOperation.entrypointKey &&
+          operation.schemaVersion === createPartyOperation.schemaVersion,
+      )
+        ? [enrolledSource]
+        : [],
+    ),
+    (left, right) =>
+      left.issuerId === right.issuerId &&
+      left.sourceNamespace === right.sourceNamespace &&
+      left.entityKind === right.entityKind,
+  );
+  const [customerSource] = sources;
+  const authority = routeSourceAuthority(customerRoute, customerTemplate);
+  if (sources.length !== 1 || customerSource === undefined || customerSource.issuerId !== source.issuerId) {
+    return yield* routeDenied();
+  }
+  return yield* resolveSymmyMembershipCustomerProfiles({
+    enrolled: {
+      issuer: customerSource.issuerId,
+      mappingRevision: authority.sourceMappingVersion,
+      namespace: customerSource.sourceNamespace,
+      recordType: customerSource.entityKind,
+      route: { id: authority.sourceRouteId, revision: authority.sourceRouteRevision },
+    },
+    recordIds,
+    resolution: facts,
+    tenantId: scope.tenantId,
+  });
+});
+
+/**
+ * The membership plan of the selected group. Each customer id is resolved to the profile its source record created,
+ * and each resolved customer's lineage order is reserved inside this admission transaction, which makes no owner call;
+ * the job it admits records the orders. A replay reads the saved plan.
+ */
+const membershipPlanSource = Effect.fn('SymmyJobStore.membershipPlanSource')(function* membershipPlanSource(
+  context: AdmissionPlanContext,
+  route: typeof symmyJobRoutes.$inferSelect,
+  input: SymmyJobAdmissionRequest & { readonly groupCustomers: SymmyGroupCustomerRows },
+  template: SymmyFixtureExecutionPlan,
+) {
+  const { idempotencyDigest, scope, transaction } = context;
+  if (input.groupCustomerFacts === undefined) {
+    return yield* routeDenied();
+  }
+  // resolveSourceProfiles independently locks and compares this origin with the actual customer enrollment.
+  yield* requireRecordProvenance(
+    { ...input.groupCustomerFacts.authority, tenantId: scope.tenantId },
+    input.groupCustomers,
+  );
+  return yield* buildSymmyGroupMembershipPlan({
+    admittedRouteId: route.routeId,
+    authority: sourceAuthority(route, template),
+    digest: hash,
+    idempotencyKey: input.idempotencyKey,
+    legalEntityId: scope.legalEntityId,
+    // A public membership states the time its reservation issues.
+    reserve: reserveLineageOrder(transaction, { idempotencyDigest, routeId: route.routeId }),
+    // No idempotency digest is the read-only preparation, which may take no row lock.
+    resolveProfiles: (source, recordIds) =>
+      resolveSourceProfiles(
+        transaction,
+        scope,
+        source,
+        recordIds,
+        input.groupCustomerFacts,
+        idempotencyDigest !== null,
+      ),
+    rows: input.groupCustomers,
+    template,
+    tenantId: scope.tenantId,
+  });
+});
+
+/** The admission transaction, its scope and the idempotency digest the job it admits is inserted under. */
+interface AdmissionPlanContext {
+  readonly idempotencyDigest: string | null;
+  readonly scope: OperationalScope;
+  readonly transaction: ScopedTransactionExecutor;
+}
+
+/**
+ * The plan an admission on an enrolled route pins, before its identities are assigned: the public customers of a
+ * selected group, each under the order the ledger reserves for its lineage, or the caller's plan, public rows or route
+ * template, exactly as they state themselves.
+ */
+const orderedAdmissionPlan = Effect.fn('SymmyJobStore.orderedAdmissionPlan')(function* orderedAdmissionPlan(
+  context: AdmissionPlanContext,
+  route: typeof symmyJobRoutes.$inferSelect,
+  input: SymmyJobAdmissionRequest,
+  template: SymmyFixtureExecutionPlan,
+) {
+  const { groupCustomers } = input;
+  // An ERP membership route admits the ERP's customers and nothing else, and no other route admits them.
+  if ((groupCustomers !== undefined) !== route.fixtureIds.includes(SYMMY_ERP_MEMBERSHIP_CONTRACT)) {
+    return yield* routeDenied();
+  }
+  const source =
+    groupCustomers === undefined
+      ? yield* admissionPlanSource(route, input, context.scope, template)
+      : yield* membershipPlanSource(context, route, { ...input, groupCustomers }, template);
+  if (Option.isNone(source)) {
+    return yield* routeDenied();
+  }
+  const configured = configuredPlan(source.value, template);
+  if (!configuredEffectsAllowed(input.routeKey, configured)) {
+    return yield* routeDenied();
+  }
+  return configured;
+});
+
 const prepareAdmissionPlan = Effect.fn('SymmyJobStore.prepareAdmissionPlan')(function* prepareAdmissionPlan(
-  context: { scope: OperationalScope; transaction: ScopedTransactionExecutor },
+  context: AdmissionPlanContext,
   route: typeof symmyJobRoutes.$inferSelect,
   input: SymmyJobAdmissionRequest,
   template: SymmyFixtureExecutionPlan | null,
@@ -880,14 +1006,7 @@ const prepareAdmissionPlan = Effect.fn('SymmyJobStore.prepareAdmissionPlan')(fun
     if (!selectedPlanMatches(input, template, scope.tenantId)) {
       return yield* routeDenied();
     }
-    const source = yield* admissionPlanSource(route, input, scope, template, transaction);
-    if (Option.isNone(source)) {
-      return yield* routeDenied();
-    }
-    const plan = configuredPlan(source.value, template);
-    if (!configuredEffectsAllowed(input.routeKey, plan)) {
-      return yield* routeDenied();
-    }
+    const plan = yield* orderedAdmissionPlan(context, route, input, template);
     const executionPlanJson = yield* Schema.encodeEffect(Schema.fromJsonString(SymmyFixtureExecutionPlanSchema))(
       plan,
     ).pipe(Effect.mapError(unavailable));
@@ -1195,6 +1314,7 @@ const retainedRouteContext = Effect.fn('SymmyJobStore.retainedRouteContext')(fun
   digest: string,
   template: SourceRouteAuthority | null = null,
 ): Effect.fn.Return<ConfiguredRouteContext, SymmyJobStoreError> {
+  // A membership job may hold no effect at all when no customer it names was sent; its selector names its source.
   const [effect] = original.items.flatMap(({ effects }) => effects);
   const record = original.selector?.source ?? effect?.ref.occurrence.record;
   const replayIdempotencyDigest = yield* Schema.decodeUnknownEffect(
@@ -1210,14 +1330,14 @@ const retainedRouteContext = Effect.fn('SymmyJobStore.retainedRouteContext')(fun
   }
   const result: ConfiguredRouteContext = {
     allowedOwnerOperations: [],
-    issuerId: original.selector?.source.issuerId ?? record.issuerId,
+    issuerId: record.issuerId,
     mappingVersion: row.mappingVersion,
     replayIdempotencyDigest,
     routeId: row.routeId,
     routeRevision: row.routeRevision,
     // The current enrollment is the authority carrier; the retained plan remains the only source for owner effects.
     ...routeSourceAuthority(row, template),
-    sourceNamespace: original.selector?.source.sourceNamespace ?? record.sourceNamespace,
+    sourceNamespace: record.sourceNamespace,
     tenantId: row.tenantId,
   };
   if (row.legalEntityId !== null) {
@@ -1416,8 +1536,17 @@ const qualifyConfiguredRoute = Effect.fn('SymmyJobStore.qualifyConfiguredRoute')
   ) {
     return Option.none();
   }
+  const mayReadCustomer =
+    row.routeKey !== 'customerGroupCustomersBatch' || row.fixtureIds.includes(SYMMY_ERP_MEMBERSHIP_CONTRACT);
   const result: ConfiguredRouteContext = {
-    allowedOwnerOperations: plan.items.flatMap(({ effects }) => effects.map(({ operation }) => operation)),
+    // Legacy selected-group enrollment is not a grant to resolve ERP customer IDs.
+    allowedOwnerOperations: plan.items.flatMap(({ effects }) =>
+      effects.flatMap(({ operation }) =>
+        mayReadCustomer || operation.entrypointKey !== 'commerce.customer-context.api.customer-profile-source'
+          ? [operation]
+          : [],
+      ),
+    ),
     issuerId: first.source.issuerId,
     mappingVersion: row.mappingVersion,
     routeId: row.routeId,
@@ -1513,6 +1642,9 @@ interface SymmyJobAdmissionReceipt {
   readonly inserted: boolean;
   readonly jobId: string;
   readonly phase: 'admitted';
+  readonly sourceBindingCommitments?: readonly string[];
+  readonly sourceEffectCommitments?: readonly string[];
+  readonly sourcePreparationId?: string;
 }
 
 type SymmySyncAdmissionReceiptDecoded = typeof AdmitSymmySyncResultSchema.Type;
@@ -1521,7 +1653,13 @@ export interface SymmySyncAdmissionReceipt extends SymmySyncAdmissionReceiptDeco
 }
 
 type SymmyJobPollResult = typeof SymmyJobExecutionProjectionSchema.Type;
-type BeforeJobInsert<R> = (plan: SymmyPinnedJobPlan) => Effect.Effect<void, SymmyJobStoreError, R>;
+type BeforeJobInsert<R> = (
+  plan: SymmyPinnedJobPlan,
+) => Effect.Effect<
+  Option.Option<{ readonly sourceBindingCommitments: readonly string[]; readonly sourcePreparationId: string }>,
+  SymmyJobStoreError,
+  R
+>;
 
 const authorizeNewJob = Effect.fn('SymmyJobStore.authorizeNewJob')(function* authorize<R>(
   plan: SymmyPinnedJobPlan | null,
@@ -1533,18 +1671,99 @@ const authorizeNewJob = Effect.fn('SymmyJobStore.authorizeNewJob')(function* aut
     if (plan?.items.some(({ effects }) => effects.some(({ intent }) => intent !== undefined)) === true) {
       return yield* routeDenied();
     }
-    return yield* Effect.void;
+    return Option.none();
   }
   if (plan === null) {
     return yield* routeDenied();
   }
-  if (routeKey !== 'customersBatch') {
-    return yield* Effect.void;
+  if (!isSymmyCustomerIntakeRoute(routeKey)) {
+    return Option.none();
   }
   if (beforeInsert === undefined) {
     return yield* unavailable();
   }
   return yield* beforeInsert(plan);
+});
+
+const resolveJobAdmissionRoute = Effect.fn('SymmyJobStore.resolveAdmissionRoute')(function* resolveAdmissionRoute(
+  transaction: ScopedTransactionExecutor,
+  scope: OperationalScope,
+  input: SymmyJobAdmissionRequest,
+  idempotencyDigest: string,
+  lock: boolean,
+  mustProve: boolean,
+) {
+  const activeRoute = and(
+    eq(symmyJobRoutes.active, true),
+    eq(symmyJobRoutes.tenantId, scope.tenantId),
+    eq(symmyJobRoutes.principalId, scope.principalId),
+    scope.legalEntityId === undefined
+      ? isNull(symmyJobRoutes.legalEntityId)
+      : eq(symmyJobRoutes.legalEntityId, scope.legalEntityId),
+    eq(symmyJobRoutes.routeKey, input.routeKey),
+    input.code === undefined ? isNull(symmyJobRoutes.routeCode) : eq(symmyJobRoutes.routeCode, input.code),
+  );
+
+  const routes = yield* transaction
+    .select()
+    .from(symmyJobRoutes)
+    .where(activeRoute)
+    .limit(2)
+    .pipe(Effect.mapError(unavailable));
+  const [route] = routes;
+  if (routes.length !== 1 || route === undefined) {
+    return yield* routeDenied();
+  }
+  if (lock) {
+    yield* lockRoute(transaction, route);
+  }
+  const template = yield* decodeRouteTemplate(route);
+  if (
+    (mustProve ||
+      Schema.is(SymmyPolicyFixtureRouteKeySchema)(input.routeKey) ||
+      readVerifiedGatewayRouteScope(scope) !== undefined) &&
+    !exactRouteProofMatches(route, scope, template, idempotencyDigest)
+  ) {
+    return yield* routeDenied();
+  }
+  return { route, template };
+});
+
+/**
+ * Writes the planned effects of a newly admitted job. An ERP membership job binds each of its memberships to the
+ * ledger order its own admission reserved; one whose customers the owner names no profile for pins no effect at all,
+ * its items are refusals.
+ */
+const insertPlannedEffects = Effect.fn('SymmyJobStore.insertPlannedEffects')(function* insertPlannedEffects(
+  transaction: ScopedTransactionExecutor,
+  scope: OperationalScope,
+  jobId: string,
+  plan: SymmyPinnedJobPlan,
+  ledgerOrdered: boolean,
+) {
+  const effects = plan.items.flatMap(({ effects: itemEffects }) =>
+    itemEffects.map((effect) => ({
+      effect,
+      effectId: effect.ref.effectId,
+      effectKey: effect.effectKey,
+      itemId: effect.itemId,
+      jobId,
+      state: 'planned' as const,
+      tenantId: scope.tenantId,
+      version: 0,
+    })),
+  );
+  if (effects.length > 0) {
+    yield* transaction.insert(symmyJobEffects).values(effects).pipe(Effect.mapError(unavailable));
+  }
+  if (!ledgerOrdered) {
+    return Option.none<readonly string[]>();
+  }
+  const [ledger] = yield* transaction.invoke(recordMembershipOrders, [jobId]).pipe(Effect.mapError(unavailable));
+  if (ledger === undefined || ledger.commitments.length !== ledger.recorded) {
+    return yield* unavailable();
+  }
+  return Option.some(ledger.commitments);
 });
 
 interface SymmyJobStore {
@@ -1553,11 +1772,13 @@ interface SymmyJobStore {
     admissionInvocationId?: string,
     beforeInsert?: BeforeJobInsert<R>,
   ) => Effect.Effect<SymmyJobAdmissionReceipt, SymmyJobStoreError, R>;
+
   readonly admitSync: (
     input: AdmitSymmySyncPayload,
     admissionId: string,
   ) => Effect.Effect<SymmySyncAdmissionReceipt, SymmyJobStoreError>;
   readonly poll: (jobId: string) => Effect.Effect<Option.Option<SymmyJobPollResult>, SymmyJobStoreError>;
+  readonly prepareIntake: (input: SymmyJobAdmissionRequest) => Effect.Effect<SymmyPinnedJobPlan, SymmyJobStoreError>;
   readonly readSyncAdmission: (admissionId: string) => Effect.Effect<SymmySyncAdmissionReceipt, SymmyJobStoreError>;
   readonly routeContext: (input: {
     readonly code?: string;
@@ -1566,14 +1787,72 @@ interface SymmyJobStore {
   }) => Effect.Effect<ConfiguredRouteContext, SymmyJobStoreError>;
 }
 
-const requiresSignedRouteProof = (
-  routeKey: SymmyDurableRouteKey,
-  scope: OperationalScope,
-  admissionInvocationId?: string,
-) =>
-  admissionInvocationId !== undefined ||
-  Schema.is(SymmyPolicyFixtureRouteKeySchema)(routeKey) ||
-  readVerifiedGatewayRouteScope(scope) !== undefined;
+/** Serialize an exact ERP membership replay before reserving lineage orders or rechecking intake. */
+const lockMembershipAdmission = Effect.fn('SymmyJobStore.lockMembershipAdmission')(function* lockMembershipAdmission(
+  transaction: ScopedTransactionExecutor,
+  route: typeof symmyJobRoutes.$inferSelect,
+  input: SymmyJobAdmissionRequest,
+  digest: string,
+) {
+  if (input.groupCustomers === undefined) {
+    return;
+  }
+  const lockKey = `symmy-membership-admission:${route.routeId}:${digest}`;
+  yield* transaction
+    .select({ locked: sql`pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))` })
+    .from(symmyJobRoutes)
+    .where(and(eq(symmyJobRoutes.tenantId, route.tenantId), eq(symmyJobRoutes.routeId, route.routeId)))
+    .pipe(Effect.mapError(unavailable));
+});
+
+/** On an active route, reuse a saved membership only if it still names the exact selected source and group. */
+const membershipRouteForKey = Effect.fn('SymmyJobStore.membershipRouteForKey')(function* membershipRouteForKey(
+  transaction: ScopedTransactionExecutor,
+  match: ConfiguredRouteContext,
+  rows: readonly (typeof symmyJobRoutes.$inferSelect)[],
+  input: Parameters<SymmyJobStore['routeContext']>[0],
+) {
+  if (input.routeKey !== 'customerGroupCustomersBatch' || input.replayIdempotencyKey === undefined) {
+    return match;
+  }
+  const row = rows.find(({ routeId }) => routeId === match.routeId);
+  if (row === undefined) {
+    return yield* routeDenied();
+  }
+  // Only an ERP membership route reuses a saved plan through its selector. A route whose callers order their own
+  // memberships, and may retarget its selector, replays exactly as before.
+  if (!row.fixtureIds.includes(SYMMY_ERP_MEMBERSHIP_CONTRACT)) {
+    return match;
+  }
+  const digest = yield* hash(input.replayIdempotencyKey);
+  const [saved] = yield* transaction
+    .select({ plan: symmyImportJobs.executionPlan })
+    .from(symmyImportJobs)
+    .where(
+      and(
+        eq(symmyImportJobs.tenantId, row.tenantId),
+        eq(symmyImportJobs.principalId, row.principalId),
+        eq(symmyImportJobs.routeId, row.routeId),
+        eq(symmyImportJobs.idempotencyDigest, digest),
+      ),
+    )
+    .limit(1)
+    .pipe(Effect.mapError(unavailable));
+  if (saved === undefined) {
+    return match;
+  }
+  const plan = yield* Schema.decodeUnknownEffect(SymmyPinnedJobPlanSchema)(saved.plan).pipe(
+    Effect.mapError(routeDenied),
+  );
+  if (
+    plan.selector?.kind !== 'CUSTOMER_GROUP' ||
+    match.selector?.kind !== 'CUSTOMER_GROUP' ||
+    !Schema.toEquivalence(SymmyPinnedJobPlanSchema.fields.selector)(plan.selector, match.selector)
+  ) {
+    return yield* routeDenied();
+  }
+  return yield* retainedRouteContext(row, plan, digest, yield* decodeRouteTemplate(row));
+});
 
 export const symmyJobStoreFactory = (
   transaction: ScopedTransactionExecutor,
@@ -1589,40 +1868,23 @@ export const symmyJobStoreFactory = (
         return yield* unavailable();
       }
 
-      const fixtureId = input.fixtureId ?? 'INTERNAL_C14';
-      const callerIntent = yield* encodeCallerIntent(input, fixtureId);
+      const requestedContract = input.fixtureId ?? 'INTERNAL_C14';
+      // The contract a route must enroll to admit new work. It is the route's eligibility, not what the caller asked
+      // for: the caller's intent keeps the identity it always had, so a retained request replays under its own key.
+      const fixtureId = input.groupCustomers === undefined ? requestedContract : SYMMY_ERP_MEMBERSHIP_CONTRACT;
+      const callerIntent = yield* encodeCallerIntent(input, requestedContract);
       const [idempotencyDigest, intentDigest] = yield* Effect.all([hash(input.idempotencyKey), hash(callerIntent)], {
         concurrency: 2,
       });
-      const activeRoute = and(
-        eq(symmyJobRoutes.active, true),
-        eq(symmyJobRoutes.tenantId, scope.tenantId),
-        eq(symmyJobRoutes.principalId, scope.principalId),
-        scope.legalEntityId === undefined
-          ? isNull(symmyJobRoutes.legalEntityId)
-          : eq(symmyJobRoutes.legalEntityId, scope.legalEntityId),
-        eq(symmyJobRoutes.routeKey, input.routeKey),
-        input.code === undefined ? isNull(symmyJobRoutes.routeCode) : eq(symmyJobRoutes.routeCode, input.code),
+      const { route, template } = yield* resolveJobAdmissionRoute(
+        transaction,
+        scope,
+        input,
+        idempotencyDigest,
+        true,
+        admissionInvocationId !== undefined,
       );
-
-      const routes = yield* transaction
-        .select()
-        .from(symmyJobRoutes)
-        .where(activeRoute)
-        .limit(2)
-        .pipe(Effect.mapError(unavailable));
-      const [route] = routes;
-      if (routes.length !== 1 || route === undefined) {
-        return yield* routeDenied();
-      }
-      yield* lockRoute(transaction, route);
-      const template = yield* decodeRouteTemplate(route);
-      if (
-        requiresSignedRouteProof(input.routeKey, scope, admissionInvocationId) &&
-        !exactRouteProofMatches(route, scope, template, idempotencyDigest)
-      ) {
-        return yield* routeDenied();
-      }
+      yield* lockMembershipAdmission(transaction, route, input, idempotencyDigest);
       const readAcceptedJob = transaction
         .select({
           ...receiptColumns,
@@ -1672,8 +1934,13 @@ export const symmyJobStoreFactory = (
       if (!permitsNewAdmission(route, scope, fixtureId)) {
         return yield* routeDenied();
       }
-      const preparedPlan = yield* prepareAdmissionPlan({ scope, transaction }, route, input, template);
-      yield* authorizeNewJob(preparedPlan, input.routeKey, admissionInvocationId, beforeInsert);
+      const preparedPlan = yield* prepareAdmissionPlan(
+        { idempotencyDigest, scope, transaction },
+        route,
+        input,
+        template,
+      );
+      const selection = yield* authorizeNewJob(preparedPlan, input.routeKey, admissionInvocationId, beforeInsert);
       // The shared route lock retains the exact enrollment while typed effect bookkeeping is pinned.
       // All inserts, native Action receipt and outbox admission commit in the same Core operation.
       const [inserted] = yield* transaction
@@ -1700,6 +1967,12 @@ export const symmyJobStoreFactory = (
         .pipe(Effect.mapError(unavailable));
 
       if (inserted !== undefined) {
+        const receipt: SymmyJobAdmissionReceipt = {
+          executionReady: inserted.executionPlan !== null,
+          inserted: true,
+          jobId: inserted.jobId,
+          phase: inserted.phase,
+        };
         if (inserted.executionPlan !== null) {
           if (admissionInvocationId !== undefined) {
             yield* openScopedSourceExecutionFence(transaction, admissionInvocationId, {
@@ -1711,28 +1984,21 @@ export const symmyJobStoreFactory = (
           const plan = yield* Schema.decodeUnknownEffect(SymmyPinnedJobPlanSchema, { onExcessProperty: 'error' })(
             inserted.executionPlan,
           ).pipe(Effect.mapError(unavailable));
-          const effects = plan.items.flatMap(({ effects: itemEffects }) =>
-            itemEffects.map((effect) => ({
-              effect,
-              effectId: effect.ref.effectId,
-              effectKey: effect.effectKey,
-              itemId: effect.itemId,
-              jobId: inserted.jobId,
-              state: 'planned' as const,
-              tenantId: scope.tenantId,
-              version: 0,
-            })),
+          const commitments = yield* insertPlannedEffects(
+            transaction,
+            scope,
+            inserted.jobId,
+            plan,
+            fixtureId === SYMMY_ERP_MEMBERSHIP_CONTRACT,
           );
-          if (effects.length > 0) {
-            yield* transaction.insert(symmyJobEffects).values(effects).pipe(Effect.mapError(unavailable));
+          if (Option.isSome(commitments)) {
+            Object.assign(receipt, { sourceEffectCommitments: commitments.value });
           }
         }
-        return {
-          executionReady: inserted.executionPlan !== null,
-          inserted: true,
-          jobId: inserted.jobId,
-          phase: inserted.phase,
-        };
+        if (Option.isSome(selection)) {
+          Object.assign(receipt, selection.value);
+        }
+        return receipt;
       }
 
       // A new READ COMMITTED statement observes the winning transaction after an insert conflict.
@@ -1911,6 +2177,24 @@ export const symmyJobStoreFactory = (
         Effect.mapError(unavailable),
       );
     }),
+    prepareIntake: Effect.fn('SymmyJobStore.prepareIntake')(function* prepareIntake(input) {
+      if (
+        !isSymmyCustomerIntakeRoute(input.routeKey) ||
+        transaction.scope.tenantId !== scope.tenantId ||
+        transaction.scope.legalEntityId !== scope.legalEntityId
+      ) {
+        return yield* routeDenied();
+      }
+      const digest = yield* hash(input.idempotencyKey);
+      const { route, template } = yield* resolveJobAdmissionRoute(transaction, scope, input, digest, false, true);
+      const contract =
+        input.groupCustomers === undefined ? (input.fixtureId ?? 'INTERNAL_C14') : SYMMY_ERP_MEMBERSHIP_CONTRACT;
+      if (!permitsNewAdmission(route, scope, contract)) {
+        return yield* routeDenied();
+      }
+      const plan = yield* prepareAdmissionPlan({ idempotencyDigest: null, scope, transaction }, route, input, template);
+      return plan ?? (yield* routeDenied());
+    }),
     readSyncAdmission: Effect.fn('SymmyJobStore.readSyncAdmission')(function* readSyncAdmission(admissionId: string) {
       if (transaction.scope.tenantId !== scope.tenantId || transaction.scope.legalEntityId !== scope.legalEntityId) {
         return yield* unavailable();
@@ -2020,7 +2304,7 @@ export const symmyJobStoreFactory = (
       const [match] = matches;
       if (matches.length === 1 && match !== undefined) {
         if (input.routeKey !== 'priceLists') {
-          return match;
+          return yield* membershipRouteForKey(transaction, match, rows, input);
         }
         const priceReadSource = yield* readSymmyPriceReadSource(transaction, {
           routeId: match.routeId,

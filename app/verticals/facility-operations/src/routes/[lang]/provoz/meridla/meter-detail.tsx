@@ -14,6 +14,7 @@ import {
 import { FormBuilder, FormReact, FormRoot, TextField, useAtomSet } from '@app/core-runtime/ui/form';
 import type { PrincipalRef } from '@app/core-runtime/permissions/principal-ref';
 import { useModernI18n } from '@modern-js/plugin-i18n/runtime';
+import type { UseModernI18nReturn } from '@modern-js/plugin-i18n/runtime';
 import { Badge } from '@techsio/ui-kit/atoms/badge';
 import { Link } from '@techsio/ui-kit/atoms/link';
 import { Tooltip } from '@techsio/ui-kit/atoms/tooltip';
@@ -282,7 +283,7 @@ interface ShowMeterPhotoInput {
   readonly reading: MeterReading;
   readonly setPhoto: (photo: PhotoPreview) => void;
   readonly setPhotoLoading: (id: string | undefined) => void;
-  readonly t: ReturnType<typeof useModernI18n>['t'];
+  readonly t: UseModernI18nReturn['t'];
   readonly toast: ReturnType<typeof useToast>;
 }
 
@@ -317,7 +318,7 @@ interface ConfirmMeterReadingVoidInput {
   readonly setVoidBusy: (busy: boolean) => void;
   readonly setVoidError: (error: FailureReason | 'required' | undefined) => void;
   readonly setVoiding: (reading: MeterReading | undefined) => void;
-  readonly t: ReturnType<typeof useModernI18n>['t'];
+  readonly t: UseModernI18nReturn['t'];
   readonly toast: ReturnType<typeof useToast>;
   readonly voiding: MeterReading | undefined;
 }
@@ -359,7 +360,7 @@ const confirmMeterReadingVoid = Effect.fn('Facility.confirmMeterReadingVoid')(fu
   }
 });
 
-const meterHistory = (meter: Meter, t: ReturnType<typeof useModernI18n>['t']) => {
+const meterHistory = (meter: Meter, t: UseModernI18nReturn['t']) => {
   const rows = readingRows(meter);
   const rowById = new Map<string, ReadingRow>(rows.map((row) => [row.reading.id, row]));
   const history = (meter.readings ?? []).toSorted(
@@ -380,7 +381,7 @@ const meterHistory = (meter: Meter, t: ReturnType<typeof useModernI18n>['t']) =>
   return { chartData, hasAnomaly, history, otherUnits, rowById };
 };
 
-const meterAnomalySummary = (anomaly: ReturnType<typeof recentAnomaly>, t: ReturnType<typeof useModernI18n>['t']) =>
+const meterAnomalySummary = (anomaly: ReturnType<typeof recentAnomaly>, t: UseModernI18nReturn['t']) =>
   anomaly?.change === undefined ? '' : t(`${k}.row.anomaly`, { change: formatChange(anomaly.change) });
 
 export const MeterDetail = ({

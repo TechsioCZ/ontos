@@ -24,6 +24,7 @@ import {
 
 import { PARTY_REGISTRY_WORKER_DATABASE_GRANTS } from '../../verticals/party-registry/src/db/database-grants.ts';
 
+const statementBreakpoint = '--> statement-breakpoint';
 const coreOwner = 'core-runtime';
 const first = { hash: 'a'.repeat(64), name: '20260101000000_first' };
 const second = { hash: 'b'.repeat(64), name: '20260102000000_second' };
@@ -142,18 +143,78 @@ it.effect('prepares none without any database credentials or optional owner conf
   }),
 );
 
-it('derives only existing physical identities required by executable native DDL', () => {
-  expect(
-    migrationRuntimeIdentityIds(
-      '-- CREATE POLICY ignored ON t TO "shell_gateway_issuer";\nCREATE POLICY genuine ON t TO "party_registry_runtime" USING (tenant_id = \'shell_gateway_issuer\');--> statement-breakpoint\nGRANT SELECT ON t TO "party_registry_worker";',
-    ),
-  ).toEqual(['party_registry_request', 'party_registry_worker']);
-  expect(
-    migrationRuntimeIdentityIds(
-      'INSERT INTO t VALUES (\'party_registry_worker CREATE POLICY fake ON t TO "party_registry_worker"\');--> statement-breakpoint\n/* CREATE POLICY ignored ON t TO "shell_gateway_issuer"; */ SELECT 1;',
-    ),
-  ).toEqual([]);
-});
+it.effect('only pending migrations bootstrap roles named by executable PostgreSQL clauses', () =>
+  Effect.gen(function* nativeRoleBootstrap() {
+    const ids = yield* migrationRuntimeIdentityIds(
+      [
+        'CREATE TABLE "audit TO !" (id integer)',
+        statementBreakpoint,
+        'GRANT SELECT ON TABLE "audit TO !" TO party_registry_worker;',
+        'ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO party_registry_runtime;',
+        'GRANT shell_gateway_issuer TO analyst;',
+      ].join('\n'),
+      first.name,
+    );
+    const withRequirement = {
+      ...stream,
+      migrationRuntimeIdentityRequirements: [{ identityIds: ids, migrationName: first.name }],
+    };
+    expect(pendingMigrationRuntimeIdentityIds(withRequirement, [first])).toEqual([
+      'shared_runtime',
+      'shell_gateway_issuer',
+      'party_registry_request',
+      'party_registry_worker',
+    ]);
+    expect(pendingMigrationRuntimeIdentityIds(withRequirement, [second])).toEqual(['shared_runtime']);
+    const failure = yield* migrationRuntimeIdentityIds('GRANT SELECT ON', first.name).pipe(Effect.flip);
+    expect(failure.reason).toContain(first.name);
+  }),
+);
+
+it.effect('ignores empty and comment-only fragments including a trailing Drizzle breakpoint', () =>
+  Effect.gen(function* emptyBreakpointFragments() {
+    const sql = [' \n', '-- comment\n/* outer /* nested */ end */', 'GRANT analyst TO party_registry_worker;', ''].join(
+      statementBreakpoint,
+    );
+    expect(yield* migrationRuntimeIdentityIds(sql, first.name)).toEqual(['party_registry_worker']);
+    const failure = yield* migrationRuntimeIdentityIds(`${sql}/* unclosed`, first.name).pipe(Effect.flip);
+    expect(failure.reason).toContain('(fragment 4)');
+  }),
+);
+
+// Assert each clause independently: a valid GRANT must not conceal a missed OWNER or SET ROLE.
+for (const [sql, expected] of [
+  [
+    'CREATE POLICY "p TO shell_gateway_issuer" ON t /* outer /* TO shell_gateway_issuer */ still a comment */ TO "party_registry_runtime", PUBLIC;',
+    ['party_registry_request'],
+  ],
+  ['ALTER POLICY "p TO !" ON t TO party_registry_worker;', ['party_registry_worker']],
+  [
+    'SELECT $body$; GRANT SELECT ON t TO shell_gateway_issuer;$body$; -- GRANT SELECT ON t TO shell_gateway_issuer;',
+    [],
+  ],
+  ['ALTER TABLE "OWNER TO shell_gateway_issuer" OWNER TO party_registry_worker;', ['party_registry_worker']],
+  ['ALTER SCHEMA test OWNER TO "party_registry_runtime";', ['party_registry_request']],
+  ['GRANT another_role TO party_registry_worker;', ['party_registry_worker']],
+  [
+    'ALTER DEFAULT PRIVILEGES FOR ROLE party_registry_worker IN SCHEMA shell_gateway_issuer GRANT SELECT ON TABLES TO party_registry_runtime;',
+    ['party_registry_request', 'party_registry_worker'],
+  ],
+  [
+    'GRANT party_registry_worker TO party_registry_runtime GRANTED BY shell_gateway_issuer;',
+    ['shell_gateway_issuer', 'party_registry_request', 'party_registry_worker'],
+  ],
+  ['SET LOCAL ROLE party_registry_worker;', ['party_registry_worker']],
+  ['ALTER POLICY p ON t RENAME TO shell_gateway_issuer;', []],
+  ['REVOKE SELECT ON t FROM party_registry_worker;', []],
+  ['SELECT 1; GRANT SELECT ON t TO party_registry_worker;', ['party_registry_worker']],
+] as const) {
+  it.effect(`inventories role operands of ${sql}`, () =>
+    Effect.gen(function* nativeRoleOperands() {
+      expect(yield* migrationRuntimeIdentityIds(sql, first.name)).toEqual(expected);
+    }),
+  );
+}
 
 it.effect('refuses a changed pending plan on verification-only execution', () =>
   Effect.gen(function* rejectsVerificationWrites() {
@@ -214,6 +275,7 @@ it.effect(
         'party-registry-contacts',
         'party-registry',
         'payment-term-catalog',
+        'availability',
         'price-group-catalog',
         'assortment',
         'commerce-customer-context',
@@ -244,6 +306,7 @@ it.effect(
         'payment',
         'promotion',
         'communications',
+        'content',
       ]);
       // Controller metadata is asserted at its actual source inventory, rather than its former inline location.
       expect(
@@ -254,6 +317,7 @@ it.effect(
       ).toEqual([
         'assortment',
         'auth',
+        'availability',
         'catalog',
         'commerce_cart',
         'commerce_customer_context',
@@ -261,6 +325,7 @@ it.effect(
         'commerce_order',
         'communications',
         'contacts',
+        'content',
         'core',
         'crm_activities',
         'demo_crm',
@@ -428,7 +493,7 @@ it.effect(
           import.meta.url,
         ).pathname,
       );
-      const statements = sql.split('--> statement-breakpoint').map((statement) => statement.trim());
+      const statements = sql.split(statementBreakpoint).map((statement) => statement.trim());
       const addColumn = statements.findIndex((statement) => statement.includes('ADD COLUMN "committed_reply_json"'));
       const revoke = statements.indexOf(
         'REVOKE SELECT ON TABLE "core"."action_invocations" FROM "party_registry_worker";',
@@ -442,7 +507,7 @@ it.effect(
       expect(revoke).toBeGreaterThan(addColumn);
       expect(grant).toBe(revoke + 1);
       const granted = [...(statements[grant] ?? '').matchAll(/"(?<column>[a-z_]+)"/gu)]
-        .map((match) => match.groups?.column)
+        .map((match) => match.groups?.['column'])
         .filter((column) => !['core', 'action_invocations', 'party_registry_worker'].includes(column ?? ''));
       const manifest = PARTY_REGISTRY_WORKER_DATABASE_GRANTS.tables.find(
         ({ table }) => table === 'core.action_invocations',

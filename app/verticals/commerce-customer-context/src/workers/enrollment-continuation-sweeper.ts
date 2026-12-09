@@ -1,6 +1,8 @@
-import { Cause, Clock, DateTime, Duration, Effect, Layer, Option, Ref, Schedule } from 'effect';
+import { Clock, DateTime, Duration, Effect, Layer, Option, Ref, Schedule } from 'effect';
+import type { Cause } from 'effect';
 
 import type { DueEnrollmentAttempt, DueEnrollmentAttemptCursor } from '../enrollment/attempts/attempt-persistence.ts';
+import type { CommerceEnrollmentAttemptError } from '../enrollment/attempts/errors.ts';
 import { CommerceEnrollmentContinuation } from '../enrollment/continuation/enrollment-continuation.ts';
 import type {
   CommerceEnrollmentContinuationResult,
@@ -151,7 +153,7 @@ interface SweeperState {
 interface DurableListing {
   readonly attempts: readonly DueEnrollmentAttempt[];
   /** Why the journal could not be read, when it could not; `none` when it was read. */
-  readonly unreadable: Option.Option<string>;
+  readonly unreadable: Option.Option<Cause.Cause<CommerceEnrollmentAttemptError>>;
 }
 
 const registryKey = (attempt: ReadEnrollmentAttemptInput): string =>
@@ -195,17 +197,6 @@ const observe = (
     Effect.asVoid,
   );
 
-/**
- * Why a sweep failed, in the same terms the HTTP continuation logs it: the failure's bounded reason
- * and its rendered cause. A bare error tag cannot tell a provider read from a Core call or a
- * transaction, and every one of them fails with the same tag.
- */
-const failureEvidence = (failure: { readonly _tag: string; readonly reason: string }) => ({
-  cause: Cause.pretty(Cause.fail(failure)),
-  errorTag: failure._tag,
-  reason: failure.reason,
-});
-
 const trackedAdvance = (
   state: SweeperState,
   inner: Pick<Continuation, 'advance'>,
@@ -233,12 +224,14 @@ const advanceEntry = (
         ? Effect.void
         : Ref.update(state.observation, (current) => ({ ...current, unresolved: current.unresolved + 1 })),
     ),
-    Effect.matchEffect({
-      onFailure: (failure) =>
-        Effect.annotateLogs(Effect.logWarning('The Commerce enrollment sweeper could not advance this Attempt'), {
-          ...failureEvidence(failure),
-          portalEnrollmentAttemptId: entry.attempt.portalEnrollmentAttemptId,
-        }).pipe(
+    Effect.matchCauseEffect({
+      onFailure: (cause) =>
+        Effect.annotateLogs(
+          Effect.logWarning('The Commerce enrollment sweeper could not advance this Attempt', cause),
+          {
+            portalEnrollmentAttemptId: entry.attempt.portalEnrollmentAttemptId,
+          },
+        ).pipe(
           Effect.andThen(Ref.update(state.observation, (current) => ({ ...current, available: false }))),
           Effect.as(true),
         ),
@@ -269,10 +262,9 @@ const claimedAdvance = (
       maxSweeps: SWEEP_BUDGET,
     })
     .pipe(
-      Effect.matchEffect({
-        onFailure: (failure) =>
-          Effect.annotateLogs(Effect.logWarning('The Commerce enrollment sweeper could not claim this sweep'), {
-            ...failureEvidence(failure),
+      Effect.matchCauseEffect({
+        onFailure: (cause) =>
+          Effect.annotateLogs(Effect.logWarning('The Commerce enrollment sweeper could not claim this sweep', cause), {
             portalEnrollmentAttemptId: entry.attempt.portalEnrollmentAttemptId,
           }).pipe(
             Effect.andThen(Ref.update(state.observation, (current) => ({ ...current, available: false }))),
@@ -323,8 +315,8 @@ const listDuePage = (
   staleAfterMillis: number,
 ): Effect.Effect<DurableListing> =>
   inner.listDue({ after, limit: pageLimit, maxSweeps: SWEEP_BUDGET, staleAfterMillis }).pipe(
-    Effect.matchEffect({
-      onFailure: (failure) => Effect.succeed<DurableListing>({ attempts: [], unreadable: Option.some(failure._tag) }),
+    Effect.matchCauseEffect({
+      onFailure: (cause) => Effect.succeed<DurableListing>({ attempts: [], unreadable: Option.some(cause) }),
       onSuccess: (attempts) => Effect.succeed<DurableListing>({ attempts, unreadable: Option.none() }),
     }),
   );
@@ -467,8 +459,11 @@ const sweepOnce = Effect.fn('CommerceEnrollmentContinuationSweeper.sweep')(funct
   }));
   if (Option.isSome(durable.unreadable)) {
     yield* Effect.annotateLogs(
-      Effect.logWarning('The Commerce enrollment sweeper could not read the durable Attempt journal'),
-      { listed: durable.attempts.length, reason: durable.unreadable.value },
+      Effect.logWarning(
+        'The Commerce enrollment sweeper could not read the durable Attempt journal',
+        durable.unreadable.value,
+      ),
+      { listed: durable.attempts.length },
     );
   }
   const due = dueEntries(registry, durable.attempts, now, staleAfterMillis);

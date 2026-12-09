@@ -13,7 +13,7 @@ import {
 } from "@app/pricing-contracts/catalog-page-prices";
 import { isOperationError } from "@ontos/storefront-runtime";
 import type { Operation } from "@ontos/storefront-runtime";
-import { Console, Match, Predicate, Result, Schema } from "effect";
+import { Console, Match, Predicate, Result, Schema, Struct } from "effect";
 import { portalCookie, portalRequest, readAccount, requestPortal } from "./account";
 import type { ProductPage } from "./catalog-projection";
 import type {
@@ -366,8 +366,7 @@ const personalizedProduct = (
     return product;
   }
   const gross = grossOf(claim.netMinor, product.vatRate);
-  const { originalPriceMinor: _original, ...rest } = product;
-  void _original;
+  const rest = Struct.omit(product, ["originalPriceMinor"]);
   return {
     ...rest,
     customerPrice: customerPriceOf(claim, product.priceMinor, product.detail.priceTiers),
@@ -427,8 +426,7 @@ const personalized = (
     }
     changed = true;
     const gross = grossOf(claim.netMinor, vatRate);
-    const { originalPriceMinor: _original, ...rest } = variant;
-    void _original;
+    const rest = Struct.omit(variant, ["originalPriceMinor"]);
     return {
       ...rest,
       customerPrice: customerPriceOf(claim, variant.priceMinor, variant.priceTiers),
@@ -453,8 +451,7 @@ const personalized = (
     if (variant?.customerPrice === undefined) {
       return offer;
     }
-    const { originalPriceMinor: _original, ...rest } = offer;
-    void _original;
+    const rest = Struct.omit(offer, ["originalPriceMinor"]);
     return {
       ...rest,
       priceExcludingVatMinor: variant.customerPrice.netMinor,
@@ -475,15 +472,7 @@ const personalized = (
   } else if (variants.length === 1) {
     [shown] = variants;
   }
-  const {
-    customerPrice: _customer,
-    originalPriceMinor: _original,
-    searchMatch: _match,
-    ...rest
-  } = product;
-  void _original;
-  void _customer;
-  void _match;
+  const rest = Struct.omit(product, ["customerPrice", "originalPriceMinor", "searchMatch"]);
   const priced: CatalogProduct = {
     ...rest,
     detail: {
@@ -538,8 +527,9 @@ const withVariantRecords = async (
       { operation, shared: true },
     );
     const details = new Map(full.products.map((product) => [product.id, product.detail]));
+    const grouped = new Set(groups);
     return products.map((product) => {
-      const detail = groups.includes(product) ? details.get(product.id) : undefined;
+      const detail = grouped.has(product) ? details.get(product.id) : undefined;
       return detail === undefined
         ? product
         : {

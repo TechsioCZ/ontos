@@ -1,6 +1,7 @@
 import { NodeCrypto } from '@effect/platform-node';
 import { eq } from 'drizzle-orm';
-import { Crypto, Effect, Option, Predicate } from 'effect';
+import { Effect, Option, Predicate } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 import { Base64 } from 'effect/encoding';
 
@@ -43,12 +44,12 @@ const sha256 = (bytes: Uint8Array<ArrayBuffer>) =>
   );
 
 const mediaFixture = Effect.gen(function* mediaFixtureEffect() {
-  const crypto = yield* Crypto.Crypto;
-  const tenantId = yield* crypto.randomUUIDv4();
-  const legalEntityId = yield* crypto.randomUUIDv4();
-  const otherLegalEntityId = yield* crypto.randomUUIDv4();
-  const principalId = yield* crypto.randomUUIDv4();
-  const actionInvocationId = yield* crypto.randomUUIDv4();
+  const crypto = yield* SecureRandom.SecureRandom;
+  const tenantId = yield* crypto.uuidV4();
+  const legalEntityId = yield* crypto.uuidV4();
+  const otherLegalEntityId = yield* crypto.uuidV4();
+  const principalId = yield* crypto.uuidV4();
+  const actionInvocationId = yield* crypto.uuidV4();
   const configuration = yield* loadDatabaseConfig({ identity: SHARED_RUNTIME_IDENTITY });
   const database = yield* makeCoreDatabase({ ...configuration, maxConnections: 1 });
   const { executor } = database;

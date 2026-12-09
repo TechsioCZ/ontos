@@ -313,8 +313,7 @@ const matchesStatus = (row: ReportOrderRow, status: ReportStatusFilter | undefin
  */
 const duplicateDecision = (order: ImportedOrder): string | undefined => {
   const { decisions } = order;
-  const last = decisions?.at(-1)?.decision;
-  return last;
+  return decisions?.at(-1)?.decision;
 };
 
 const exclusionOf = (order: ImportedOrder): ExclusionReason | undefined => {

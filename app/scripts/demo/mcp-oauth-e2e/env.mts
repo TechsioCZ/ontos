@@ -22,7 +22,7 @@ export const loadE2eSettings = Effect.gen(function* loadSettings() {
     issuer: yield* Config.String('ONTOS_OAUTH_ISSUER').pipe(
       Config.withDefault('http://localhost:3020/shell-super-app-api/oauth'),
     ),
-    mcpUrl: `${shellUrl.replace(/\/+$/u, '')}/mcp`,
+    mcpUrl: `${shellUrl.replace(/(?<!\/)\/+$/u, '')}/mcp`,
     outDir: yield* Config.String('E2E_OUT_DIR').pipe(
       Config.withDefault('/Volumes/TraceDecayKingston/techsio-demo/v2/qa'),
     ),

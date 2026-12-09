@@ -4,6 +4,7 @@ import {
   EnrollmentActionInvocationIdSchema,
   EnrollmentAttemptIdSchema,
   EnrollmentTenantIdSchema,
+  PortalAuthIssuanceRefSchema,
 } from '@app/commerce-customer-context/testing/portal-auth-communications';
 import type { PortalAuthEmailFlow } from '@app/commerce-customer-context/testing/portal-auth-communications';
 import { Effect, Option, Predicate, Redacted, Schema } from 'effect';
@@ -45,8 +46,9 @@ import type { AuthWorld } from './support/auth-communications-world.spec.mts';
  * eligibility bodies over Privacy's own table in native PostgreSQL as the runtime role (row-level security on, Tenant-wide
  * with no Legal Entity, exactly as the Portal Auth realm), the PRODUCTION owner ports of Communications (Portal Auth source
  * authority and recipient gate, Privacy gate), its intake, decision, intents and handoff step.
- * Labelled stubs that remain: the producer's Privacy-scope declaration (production declares none: open owner gate #1396 J), the
- * Messaging Adapter (step 22), the in-process transport to Auth's Read and to the public Action. What is NOT run: the HTTP
+ * The scope declaration is the production one, from the references the source worker publishes (#1752).
+ * Labelled stubs that remain: the Messaging Adapter (step 22), the in-process transport to Auth's Read and to the public
+ * Action. What is NOT run: the HTTP
  * gateway, the access gate and SpiceDB (each transport calls the owner body the governed entrypoint runs after authorization),
  * and D1 (the production principal Auth would call Privacy under). The Privacy POLICY values and the copy are FICTIONAL: no
  * Privacy purpose, controller, scope or legal basis has been approved for any Auth flow.
@@ -178,6 +180,40 @@ describe('#1406 D.8 positive end-to-end against the REAL Privacy owner contract 
     }).pipe(Effect.scoped, Effect.provide(services)),
   );
 
+  it.live.each([
+    ['is unavailable', 503],
+    ['refuses its caller for want of a workload binding', 403],
+  ] as const)(
+    'a Privacy owner that %s at intake costs no message: nothing is stored or erased, and the same request is sent once Privacy answers (D22 G1)',
+    ([_case, status]) =>
+      Effect.gen(function* failedAtIntake() {
+        const { world } = yield* realPrivacyWorld(true);
+        const realm = yield* makePostgresRealm(world, 'reset');
+        yield* signUp(realm);
+        yield* world.relay;
+        const decidedBefore = world.submissions.length;
+        const intentsBefore = (yield* world.intentRows).length;
+
+        world.privacyOutage.current = Option.some(status);
+        yield* requestReset(realm);
+        yield* world.relay;
+        // nothing is decided or stored by Communications, and Auth still owes the request and keeps its link
+        expect(world.submissions).toHaveLength(decidedBefore);
+        expect(yield* world.intentRows).toHaveLength(intentsBefore);
+        const owed = (yield* world.outboxRows).filter(({ state }) => state === 'PENDING');
+        expect(owed.map(({ lastFailure }) => lastFailure)).toEqual(['INTAKE_UNAVAILABLE']);
+        const issuanceRef = PortalAuthIssuanceRefSchema.make(owed[0]?.issuanceRef ?? '');
+        expect(yield* world.handoff.currentness(issuanceRef)).toBe('CURRENT');
+
+        world.privacyOutage.current = Option.none();
+        yield* world.relay;
+        expect((yield* handoffOf(world, yield* onlyIntentOf(world, RESET))).kind).toBe('HANDED_OFF');
+        // the original link goes out: its protected value was never erased and nothing was reissued
+        expect(realm.issued.reset).toHaveLength(1);
+        expect(textOf(world.mailbox.find(({ flow }) => flow === RESET))).toContain(realm.issued.reset[0] ?? 'no-token');
+      }).pipe(Effect.scoped, Effect.provide(services)),
+  );
+
   it.live(
     'a Privacy withdrawal after the decision stops the message at the last stoppable handoff as NOT_ALLOWED',
     () =>
@@ -194,6 +230,26 @@ describe('#1406 D.8 positive end-to-end against the REAL Privacy owner contract 
           ({ headline }) => headline.reasonCodes,
         );
         expect(reasons).toContain('PRIVACY_NOT_ALLOWED');
+      }).pipe(Effect.scoped, Effect.provide(services)),
+  );
+
+  it.live(
+    'a newer Privacy policy revision stops the queued message: its stored intended-use version is no longer current',
+    () =>
+      Effect.gen(function* movedOn() {
+        const { world } = yield* realPrivacyWorld(true);
+        const realm = yield* makePostgresRealm(world, 'reset');
+        yield* signUp(realm);
+        yield* requestReset(realm);
+        const intentId = yield* onlyIntentOf(world, RESET);
+        yield* world.movePrivacyPoliciesTo('fictional-r2');
+        expect((yield* handoffOf(world, intentId)).kind).toBe('STOPPED');
+        expect(world.mailbox.filter(({ flow }) => flow === RESET)).toHaveLength(0);
+        const reasons = (yield* (yield* historyReads(world)).list()).items.flatMap(
+          ({ headline }) => headline.reasonCodes,
+        );
+        expect(reasons).toContain('PRIVACY_INDETERMINATE');
+        expect(reasons).not.toContain('PRIVACY_NOT_ALLOWED');
       }).pipe(Effect.scoped, Effect.provide(services)),
   );
 

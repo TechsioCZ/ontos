@@ -75,7 +75,7 @@ it('keeps the availability foundation readiness-only with an intentionally empty
   const shared = sources.get(sharedApi) ?? '';
   // The published contract stays a readiness-only foundation: one readiness endpoint, one composed api.
   const endpoints = [...shared.matchAll(/HttpApiEndpoint\.(?:get|post)\(\s*'(?<name>[^']+)'/gu)].map(
-    (match) => match.groups?.name,
+    (match) => match.groups?.['name'],
   );
   expect(endpoints).toEqual(['readiness']);
   expect([...shared.matchAll(/\.addHttpApi\s*\(/gu)]).toHaveLength(1);

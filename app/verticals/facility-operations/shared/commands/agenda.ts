@@ -212,7 +212,6 @@ const createCalendarEvent = Effect.fn('FacilityOperations.Agenda.create')(functi
 ) {
   const id = yield* mintId(CalendarEventIdSchema, input.resourceId);
   const { _tag, ...fields } = value;
-  void _tag;
   const record: CalendarEvent = { ...fields, ...auditCreated(input), id, status: 'PLANNED' };
   const entity = yield* entityIdOf(id);
   const withEvent: AgendaState = { ...state, events: [...state.events, record] };
@@ -232,13 +231,8 @@ const updateCalendarEvent = Effect.fn('FacilityOperations.Agenda.update')(functi
   if ((current.status ?? 'PLANNED') === 'CANCELLED' && value.status !== 'PLANNED') {
     return yield* opsConflict('cancelled calendar events can only be reopened');
   }
-  const { _tag, assignee, assigneeLabel, eventId, related, ...changes } = value;
-  void _tag;
-  void eventId;
+  const { _tag, assignee, assigneeLabel, eventId: _eventId, related, ...changes } = value;
   const { assignee: _oldAssignee, assigneeLabel: _oldLabel, related: _oldRelated, ...rest } = current;
-  void _oldRelated;
-  void _oldAssignee;
-  void _oldLabel;
   const nextRelated = related === undefined ? current.related : Option.getOrUndefined(related);
   const nextAssignee = assignee === undefined ? current.assignee : Option.getOrUndefined(assignee);
   const nextLabel =

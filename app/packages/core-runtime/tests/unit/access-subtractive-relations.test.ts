@@ -18,7 +18,7 @@ const subtractedIn = (schema: string): readonly string[] => {
     if (opened?.groups?.['name'] !== undefined) {
       definition = opened.groups['name'];
     }
-    const permission = /^\s*permission\s+[a-z_]+\s*=\s*(?<expression>.*)$/u.exec(line);
+    const permission = /^permission [a-z_]+ ?= ?(?<expression>.*)$/u.exec(line.replaceAll(/\s+/gu, ' ').trim());
     const parts = (permission?.groups?.['expression'] ?? '').split(' - ').slice(1);
     for (const part of parts) {
       const operand = /^[\s(]*(?<name>[a-z_]+(?:->[a-z_]+)?)/u.exec(part)?.groups?.['name'];

@@ -1,6 +1,8 @@
 import { expect, it } from 'effect-rstest';
 import { Array as EffectArray, Order } from 'effect';
+import { getVerticalRuntimeReads } from '../../../../packages/core-runtime/src/modules/runtime-registration.ts';
 import { assortmentManifest } from '../../vertical.manifest.ts';
+import { assortmentRegistration } from '../../vertical.registration.ts';
 
 const expectedPermissions = [
   ['assortment.configuration.read', 'assortment_configuration'],
@@ -23,7 +25,9 @@ it('publishes exactly the approved fail-closed Assortment permissions', () => {
   const permissions = assortmentManifest.publicSurface.businessPermissions ?? [];
 
   expect(
-    sortPermissionPairs(permissions.map(({ allowedScopeKinds, key }) => [key, allowedScopeKinds[0]] as const)),
+    sortPermissionPairs(
+      permissions.map(({ allowedScopeKinds, key }) => [key, EffectArray.getUnsafe(allowedScopeKinds, 0)] as const),
+    ),
   ).toEqual(sortPermissionPairs(expectedPermissions));
   expect(permissions).toHaveLength(expectedPermissions.length);
 
@@ -38,4 +42,10 @@ it('publishes exactly the approved fail-closed Assortment permissions', () => {
   }
 
   expect(permissions.some(({ key }) => /(?:manage|admin|assignment|replace)/u.test(key))).toBe(false);
+});
+
+it('registers every published decision read with the governed runtime', () => {
+  expect(getVerticalRuntimeReads(assortmentRegistration).map((read) => read.descriptor.readKey)).toEqual(
+    expect.arrayContaining(['commerce.assortment.api.visibility', 'commerce.assortment.api.purchase']),
+  );
 });

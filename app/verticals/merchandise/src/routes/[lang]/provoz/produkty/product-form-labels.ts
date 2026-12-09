@@ -8,7 +8,7 @@ const KEY_PREFIX = 'merchandise.pages.products';
 /** Translates a key under the products namespace. */
 export const useProductLabel = () => {
   const { t } = useModernI18n();
-  return (path: string, values?: Record<string, number | string>) => t(`${KEY_PREFIX}.${path}`, values);
+  return (path: string, values: Record<string, number | string> = {}) => t(`${KEY_PREFIX}.${path}`, values);
 };
 export type ProductLabel = ReturnType<typeof useProductLabel>;
 

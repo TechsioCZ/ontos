@@ -28,7 +28,8 @@ import { makeEffectHttpApiClient } from '@modern-js/bff-effect/effect-client';
 import { Cause, Console, Duration, Effect, Exit, Layer, Match, Option, Ref, Schema, Stdio, Stream } from 'effect';
 import type { Redacted } from 'effect';
 import { Command, Flag } from 'effect/cli';
-import { Cookies, FetchHttpClient, HttpClient, HttpClientRequest } from 'effect/http';
+import { FetchHttpClient, HttpClient, HttpClientRequest } from 'effect/http';
+import type { Cookies } from 'effect/http';
 
 import {
   AccessAdministrationApi,
@@ -100,7 +101,7 @@ const checked = <A, E extends { readonly _tag: string }, R>(what: string, effect
 export const openSession = (origin: string) =>
   Effect.gen(function* session() {
     const http = yield* HttpClient.HttpClient;
-    const cookies = yield* Ref.make(Cookies.empty);
+    const cookies = yield* Ref.make<readonly Cookies.Cookie[]>([]);
     const baseUrl = `${origin}${shellAuthenticationApiContract.apiPrefix}`;
     const client = http.pipe(
       HttpClient.withCookiesRef(cookies),

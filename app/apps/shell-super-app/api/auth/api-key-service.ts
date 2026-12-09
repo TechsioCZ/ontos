@@ -1,9 +1,10 @@
-import { Base64Url } from 'effect/encoding';
 import { apiKey } from '@better-auth/api-key';
 import { betterAuth } from 'better-auth/minimal';
 import { isAPIError } from 'better-auth/api';
 import { and, asc, eq, lte, sql } from 'drizzle-orm';
-import { Brand, Clock, Context, Crypto, DateTime, Duration, Effect, Layer, Option, Redacted, Schema } from 'effect';
+import { Brand, Clock, Context, DateTime, Duration, Effect, Layer, Option, Redacted, Schema } from 'effect';
+import { Digest } from 'effect/crypto';
+import { Base64Url } from 'effect/encoding';
 
 import { AuthConfig } from './config.ts';
 import { AuthDatabase } from './db/client.ts';
@@ -180,10 +181,11 @@ const mapProviderError = <Failure>(error: Failure): ApiKeyProviderError => {
 const API_KEY_EXTERNAL_IO_TIMEOUT = Duration.seconds(10);
 
 /** Better Auth's stored form of an API key: SHA-256 of the key, base64url without padding. */
-const apiKeyLookupHash = (crypto: Crypto.Crypto, rawKey: string) =>
-  crypto
-    .digest('SHA-256', new TextEncoder().encode(rawKey))
-    .pipe(Effect.mapError(unavailable), Effect.map(Base64Url.encode));
+const apiKeyLookupHash = (digest: Digest.Digest['Service'], rawKey: string) =>
+  digest.digest(Digest.sha256, new TextEncoder().encode(rawKey)).pipe(
+    Effect.mapError(unavailable),
+    Effect.map((hash) => Base64Url.encode(new Uint8Array(hash))),
+  );
 const PENDING_BINDING_LEASE = Duration.minutes(5);
 const PENDING_CLEANUP_BATCH_SIZE = 100;
 const IssuerPrincipalIdSchema = Schema.String.pipe(Schema.brand('ApiKeyIssuerPrincipalId'));
@@ -274,7 +276,7 @@ const apiKeyExternalTimeout = Effect.timeoutOrElse({
 
 export const makeApiKeyService = Effect.fn('ApiKeyService.make')(function* makeService() {
   const configuration = yield* AuthConfig;
-  const crypto = yield* Crypto.Crypto;
+  const digest = yield* Digest.Digest;
   const { adapter: databaseAdapter, executor: database } = yield* AuthDatabase;
   // Verification and metadata use SQL directly; only issuance needs the provider.
   const apiKeyOptions = {
@@ -445,7 +447,7 @@ export const makeApiKeyService = Effect.fn('ApiKeyService.make')(function* makeS
     register: (requestHeaders, { secret, ...input }) =>
       createKey(() => makeProvider(secret), { ...input, requestHeaders }).pipe(Effect.map(toSafe)),
     registeredKeyId: (rawKey) =>
-      apiKeyLookupHash(crypto, Redacted.value(rawKey)).pipe(
+      apiKeyLookupHash(digest, Redacted.value(rawKey)).pipe(
         Effect.flatMap((keyHash) =>
           database
             .select({ id: apikey.id })
@@ -488,7 +490,7 @@ export const makeApiKeyService = Effect.fn('ApiKeyService.make')(function* makeS
     // Better Auth's own verifyApiKey also writes the row twice per call (last request, updated at) for quota and
     // rate-limit bookkeeping that Shell keys never carry, which serialized every caller of one key on its row.
     verify: Effect.fn('ApiKeyService.verify')(function* verifyApiKey(rawKey: string) {
-      const keyHash = yield* apiKeyLookupHash(crypto, rawKey);
+      const keyHash = yield* apiKeyLookupHash(digest, rawKey);
       const [record] = yield* database
         .select({ enabled: apikey.enabled, expiresAt: apikey.expiresAt, id: apikey.id })
         .from(apikey)

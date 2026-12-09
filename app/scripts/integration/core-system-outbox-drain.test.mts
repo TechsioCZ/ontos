@@ -11,9 +11,10 @@
  * leaves the authority in `draining`, which is the 45-minute storefront outage this suite exists to prevent.
  */
 import { applicationCompositionContentRevision } from '@app/core-runtime';
-import { NodeChildProcessSpawner, NodeServices } from '@effect/platform-node';
+import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
 import { and, eq, sql } from 'drizzle-orm';
-import { Clock, Crypto, DateTime, Deferred, Duration, Effect, Exit, Fiber, Layer, Option, Ref, Schema } from 'effect';
+import { Clock, DateTime, Deferred, Duration, Effect, Exit, Fiber, Layer, Option, Ref, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
 import { CoreDatabase, makeCoreDatabase } from '../../packages/core-runtime/src/db/client.ts';
@@ -69,7 +70,10 @@ import {
 } from '../application-composition-authority-publication.mts';
 import { abandonDrainAsOperator, CompositionAbandonDrainCommandError } from '../composition-abandon-drain.mts';
 
-const services = NodeChildProcessSpawner.layer.pipe(Layer.provideMerge(NodeServices.layer));
+const services = NodeChildProcessSpawner.layer.pipe(
+  Layer.provideMerge(NodeServices.layer),
+  Layer.provideMerge(NodeCrypto.layerSecureRandom),
+);
 const FIXTURE_NAME = 'core-system-drain';
 const CLAIM_OWNER = `${FIXTURE_NAME}-claimer`;
 /** All five shipped core-system registrations, exactly as the Zerops Outbox host binds them. */
@@ -161,7 +165,7 @@ const fixture = Effect.fn('coreSystemDrainFixture')(function* coreSystemDrainFix
     runtimeTarget,
     runtimeUser: runtimeTarget.user,
   });
-  const tenantId = yield* Crypto.Crypto.use((crypto) => crypto.randomUUIDv4());
+  const tenantId = yield* SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
   yield* runtime.insert(tenants).values({
     defaultLocale: 'en',
     name: 'Core system drain fixture',
@@ -197,7 +201,7 @@ const fixture = Effect.fn('coreSystemDrainFixture')(function* coreSystemDrainFix
       return Option.getOrThrow(Option.fromNullishOr(message)).id;
     }),
   );
-  const repository = makeOutboxRepository(runtime, yield* Crypto.Crypto);
+  const repository = makeOutboxRepository(runtime, yield* SecureRandom.SecureRandom);
   yield* repository.matchUnmatched(old.composition.revision, yield* DateTime.nowAsDate);
   return {
     admin,

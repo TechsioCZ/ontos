@@ -1,8 +1,9 @@
 import type { TrustedPrincipalContext } from '@app/core-runtime';
 import type { AgentQueueBatch, AgentQueueRequest } from '@app/shared-contracts/agent-proposals';
-import { Crypto, Effect, Result, Struct } from 'effect';
+import { Effect, Result, Struct } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 
-import { AgentModuleCallError, applyModuleCommand, callModuleAs, recordsReadOf } from './module-call.ts';
+import { applyModuleCommand, callModuleAs, recordsReadOf } from './module-call.ts';
 import { normalizeLegacySlice, sliceFromRecords } from './legacy-normalize.ts';
 import type { LegacyEngineModule } from './legacy-normalize.ts';
 
@@ -71,11 +72,7 @@ export const readLegacyBatches = Effect.fn('AgentPlatform.readLegacyBatches')(fu
   return yield* readLegacyOnce(principal, module, options);
 });
 
-const commandIdempotencyKey = Crypto.Crypto.use((crypto) => crypto.randomUUIDv4()).pipe(
-  Effect.mapError(
-    (cause) => new AgentModuleCallError({ cause, reason: 'Požadavek modulu nelze připravit.', stage: 'dispatch' }),
-  ),
-);
+const commandIdempotencyKey = SecureRandom.SecureRandom.use((random) => random.uuidV4());
 
 export const decideLegacy = Effect.fn('AgentPlatform.decideLegacy')(function* decideLegacy(
   principal: TrustedPrincipalContext,

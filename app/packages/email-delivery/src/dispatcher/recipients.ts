@@ -82,16 +82,16 @@ export const undeliverableDomainsFor = (
 
 export const isUndeliverableRecipient = (address: string, domains = SEEDED_UNDELIVERABLE_DOMAINS): boolean => {
   const value = address.trim().toLowerCase();
-  if (!/^[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+$/u.test(value)) {
+  if (!/^[^\s<>@]+@[^\s<>@][^\s<>@.]*\.[^\s<>@]+$/u.test(value)) {
     return true;
   }
-  const domain = value.slice(value.lastIndexOf('@') + 1).replace(/\.+$/u, '');
+  const domain = value.slice(value.lastIndexOf('@') + 1).replace(/(?<!\.)\.+$/u, '');
   return domains.split(',').some((entry) => {
     const rule = entry
       .trim()
       .toLowerCase()
       .replace(/^\*?\./u, '')
-      .replace(/\.+$/u, '');
+      .replace(/(?<!\.)\.+$/u, '');
     return rule !== '' && (domain === rule || domain.endsWith(`.${rule}`));
   });
 };

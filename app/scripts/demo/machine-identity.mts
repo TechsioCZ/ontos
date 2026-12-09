@@ -144,8 +144,8 @@ export const readEnvValues = (text: string): ReadonlyMap<string, string> =>
   new Map(
     text.split('\n').flatMap((line) => {
       const groups = envLinePattern.exec(line.trim())?.groups;
-      const key = groups?.key;
-      return key === undefined ? [] : [[key, groups?.value ?? ''] as const];
+      const key = groups?.['key'];
+      return key === undefined ? [] : [[key, groups?.['value'] ?? ''] as const];
     }),
   );
 

@@ -30,25 +30,26 @@ import {
   SymmyGatewayRouteScopeSchema,
   organizationGovernanceReadOperationContract,
   privacyDispatchOperationContract,
+  STOREFRONT_ACCESS_TOKEN_USE,
+  STOREFRONT_API_AUDIENCE,
 } from '@app/shared-contracts';
 import type { GatewayActorClaim, GatewayContextResponse, GatewayTrustedPrincipalContext } from '@app/shared-contracts';
 import {
   Cache,
   Clock,
-  Crypto,
   Duration,
   Effect,
   Exit,
   Layer,
   Match,
   Option,
-  PlatformError,
   Predicate,
   Redacted,
   Ref,
   Schema,
   Semaphore,
 } from 'effect';
+import { Digest, SecureRandom } from 'effect/crypto';
 import { Base64Url } from 'effect/encoding';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
@@ -101,6 +102,7 @@ const delegatedNativeReadIssuance = Symbol('Verified delegated native route Read
 const privacyDispatchIssuance = Symbol('Verified finite Privacy dispatch issuance');
 const organizationGovernanceReadIssuance = Symbol('Verified organization governance Read issuance');
 const organizationProcessingReadIssuance = Symbol('Verified organization processing Read issuance');
+const storefrontAccessTokenIssuance = Symbol('Authenticated storefront client token issuance');
 
 const GatewayIssuerFailureCauseSchema = Schema.Defect();
 type GatewayIssuerFailureCause = Schema.Schema.Type<typeof GatewayIssuerFailureCauseSchema>;
@@ -136,6 +138,7 @@ export interface IssueGatewayAssertionInput<Principal = GatewayTrustedPrincipalC
   readonly [routeScopedIssuance]?: true;
   /** Delegated paths keep the requester's exact signing interval; fresh issuance uses the default window. */
   readonly sourceValidity?: { readonly expiresAt: number; readonly issuedAt: number } | undefined;
+  readonly [storefrontAccessTokenIssuance]?: true;
   readonly [symmyIngressIssuance]?: true;
   readonly workload?: RegisteredGatewayWorkload;
 }
@@ -215,6 +218,39 @@ const deniesSymmyAudience = <Principal>(
     input.sourceValidity !== undefined ||
     principal.authMethod !== 'api_key');
 
+const storefrontAudienceForbidden = () =>
+  new GatewayIssuerErrorConstructor({
+    code: 'gateway_audience_invalid',
+    reason: 'The storefront edge audience is issued only by the Storefront Client token endpoint',
+    stage: 'audience',
+  });
+
+/**
+ * The edge accepts an assertion of its audience as an application identity, so only the token endpoint's private
+ * wrapper may sign one, whatever else the request carries; and that wrapper signs no other shape.
+ */
+const deniesStorefrontAudience = <Principal>(
+  input: IssueGatewayAssertionInput<Principal>,
+  principal: GatewayTrustedPrincipalContext,
+): boolean => {
+  if (input[storefrontAccessTokenIssuance] !== true) {
+    return input.audience === STOREFRONT_API_AUDIENCE;
+  }
+  return (
+    input.audience !== STOREFRONT_API_AUDIENCE ||
+    input.actor !== undefined ||
+    input.sourceValidity !== undefined ||
+    input.workload !== undefined ||
+    input.routeScope !== undefined ||
+    input.privacyDispatch !== undefined ||
+    input.organizationGovernanceRead !== undefined ||
+    principal.authMethod !== 'api_key' ||
+    principal.authenticationNamespaceId === undefined ||
+    principal.legalEntityId === undefined ||
+    principal.trustedStorefrontId === undefined
+  );
+};
+
 const fromPromise = <Success, Failure>(
   operation: () => PromiseLike<Success>,
   onFailure: (failureCause: GatewayIssuerFailureCause) => Failure,
@@ -227,32 +263,12 @@ const fromPromise = <Success, Failure>(
     }),
   );
 
-const gatewayCrypto = Crypto.make({
-  digest: (algorithm, data) => {
-    const digestInput = new Uint8Array(data.byteLength);
-    digestInput.set(data);
-    const webCrypto = globalThis.crypto.subtle;
-    return fromPromise(
-      webCrypto.digest.bind(webCrypto, algorithm, digestInput),
-      (failureCause) =>
-        PlatformError.systemError({
-          _tag: 'Unknown',
-          cause: failureCause,
-          method: 'digest',
-          module: 'WebCrypto',
-        }),
-      () =>
-        PlatformError.systemError({
-          _tag: 'TimedOut',
-          method: 'digest',
-          module: 'WebCrypto',
-        }),
-    ).pipe(Effect.map((digest) => new Uint8Array(digest)));
-  },
-  randomBytes: (size) => globalThis.crypto.getRandomValues(new Uint8Array(size)),
-});
+const gatewayCrypto = SecureRandom.make((size) => globalThis.crypto.getRandomValues(new Uint8Array(size)));
 
-export const ShellCryptoLive = Layer.succeed(Crypto.Crypto, gatewayCrypto);
+export const ShellCryptoLive = Layer.merge(
+  Layer.succeed(SecureRandom.SecureRandom, gatewayCrypto),
+  Digest.layerWebCrypto,
+);
 
 /** The calling module of a delegated call, decoded at the signing boundary. */
 const decodeDelegatedActor = (actor: GatewayActorClaim) =>
@@ -451,12 +467,35 @@ const decodeTrustedPrincipal = <Principal>(input: Pick<IssueGatewayAssertionInpu
     Effect.mapError((failureCause) => unavailable('principal', failureCause)),
   );
 
+type IssuedPrincipal = Effect.Success<ReturnType<typeof decodeTrustedPrincipal>>;
+
+/** A system principal acts only as a registered workload run or a native read receiver; a workload never as a person. */
+const issuedWorkloadInvalid = <Principal>(
+  input: IssueGatewayAssertionInput<Principal>,
+  principal: IssuedPrincipal,
+  workload: typeof RegisteredGatewayWorkloadSchema.Type | undefined,
+  nativeReadReceiver: boolean,
+) =>
+  workload === undefined
+    ? principal.authMethod === 'system' && !nativeReadReceiver
+    : principal.authMethod !== 'system' ||
+      input.actor !== undefined ||
+      (input.sourceValidity !== undefined && input[organizationProcessingReadIssuance] !== true) ||
+      principal.authContextRef !== `job:${workload.jobKey}:run:${workload.runReference}`;
+
+/** A delegated read whose subject carries no explicit namespace, outside the native read receivers. */
+const unnamespacedDelegation = <Principal>(input: IssueGatewayAssertionInput<Principal>, principal: IssuedPrincipal) =>
+  input[delegatedNativeReadIssuance] !== true && principal.authenticationNamespaceId === undefined;
+
 const decodeIssuanceIdentity = Effect.fn('GatewayIssuer.decodeIdentity')(function* decodeIdentity<Principal>(
   input: IssueGatewayAssertionInput<Principal>,
 ) {
   const principal = yield* decodeTrustedPrincipal(input);
   if (deniesSymmyAudience(input, principal)) {
     return yield* symmyAudienceForbidden();
+  }
+  if (deniesStorefrontAudience(input, principal)) {
+    return yield* storefrontAudienceForbidden();
   }
   const routeScope = Option.getOrUndefined(yield* decodeRouteScopedIssuance(input, principal));
   const workload =
@@ -470,14 +509,7 @@ const decodeIssuanceIdentity = Effect.fn('GatewayIssuer.decodeIdentity')(functio
   const organizationGovernanceRead = Option.getOrUndefined(
     yield* decodeOrganizationGovernanceIssuance(input, principal),
   );
-  if (
-    (principal.authMethod === 'system' && workload === undefined && routeScope?.nativeReadReceiver === undefined) ||
-    (workload !== undefined &&
-      (principal.authMethod !== 'system' ||
-        input.actor !== undefined ||
-        (input.sourceValidity !== undefined && input[organizationProcessingReadIssuance] !== true) ||
-        principal.authContextRef !== `job:${workload.jobKey}:run:${workload.runReference}`))
-  ) {
+  if (issuedWorkloadInvalid(input, principal, workload, routeScope?.nativeReadReceiver !== undefined)) {
     return yield* unavailable('principal');
   }
   const actor = input.actor === undefined ? undefined : yield* decodeDelegatedActor(input.actor);
@@ -486,8 +518,7 @@ const decodeIssuanceIdentity = Effect.fn('GatewayIssuer.decodeIdentity')(functio
     (actor.principalId === principal.principalId ||
       (privacyDispatch === undefined &&
         organizationGovernanceRead === undefined &&
-        input[delegatedNativeReadIssuance] !== true &&
-        principal.authenticationNamespaceId === undefined))
+        unnamespacedDelegation(input, principal)))
   ) {
     // A version 3 assertion names two different parties, and its subject must carry an explicit namespace.
     return yield* unavailable('principal');
@@ -586,13 +617,16 @@ const makeGatewayIssuer = Effect.fn('GatewayIssuer.make')(function* gatewayIssue
       key: yield* loadSigningKey(configuration.privateJwk),
       kid: configuration.privateJwk.kid,
     };
+    const claimsBase = { compositionRevision: admission.revision, principal, targetBuildMarker };
     const signer = new SignJWT(
       withOptionalProperty(
         withOptionalProperty(
           withOptionalProperty(
             withOptionalProperty(
               withOptionalProperty(
-                { compositionRevision: admission.revision, principal, targetBuildMarker },
+                input[storefrontAccessTokenIssuance] === true
+                  ? { ...claimsBase, tokenUse: STOREFRONT_ACCESS_TOKEN_USE }
+                  : claimsBase,
                 organizationGovernanceRead !== undefined,
                 'organizationGovernanceRead',
                 organizationGovernanceRead,
@@ -771,9 +805,7 @@ export const GatewayIssuerLive = Layer.unwrap(
     Effect.map((catalog) =>
       makeGatewayIssuerLayer({
         currentTimeSeconds: Clock.currentTimeMillis.pipe(Effect.map((milliseconds) => Math.floor(milliseconds / 1000))),
-        generateJti: gatewayCrypto
-          .randomUUIDv4()
-          .pipe(Effect.mapError((failureCause) => unavailable('signing', failureCause))),
+        generateJti: gatewayCrypto.uuidV4(),
         loadAdmission: catalog.load.pipe(
           Effect.map(({ composition, contracts }) => ({
             audiences: new Map([
@@ -860,6 +892,24 @@ export const issueOrganizationProcessingReadGatewayContextAssertion: (
     workload: admitted.workload,
   });
 });
+
+/**
+ * Shell-private: only the token endpoint calls this, after it authenticated the client secret and established the
+ * client's Current binding. The principal names the one Selling Legal Entity and the trusted Storefront.
+ */
+export const issueStorefrontAccessTokenAssertion = Effect.fn('GatewayIssuer.issueStorefrontAccessToken')(
+  function* issueStorefrontAccessToken<Principal>({
+    compositionRevision,
+    principal,
+  }: Pick<IssueGatewayAssertionInput<Principal>, 'compositionRevision' | 'principal'>) {
+    return yield* (yield* GatewayIssuer).issue({
+      audience: STOREFRONT_API_AUDIENCE,
+      compositionRevision,
+      principal,
+      [storefrontAccessTokenIssuance]: true,
+    });
+  },
+);
 
 /**
  * Shell-private route scope issuance: the proof owner supplies only its actual protected Read result.

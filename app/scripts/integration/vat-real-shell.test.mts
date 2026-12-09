@@ -47,12 +47,11 @@ import {
 import { grantTestTenantOwnerAccess, liveFixtureSpiceDb } from '@app/core-runtime/testing/tenant-access';
 import { GatewayContextResponseSchema } from '@app/shared-contracts';
 import { issueApiKeyGatewayContext } from '@app/shared-contracts/server/gateway-context-api-key';
-import { NodeHttpClient, NodeServices } from '@effect/platform-node';
+import { NodeCrypto, NodeHttpClient, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { eq } from 'drizzle-orm';
 import {
   Config,
-  Crypto,
   DateTime,
   Duration,
   Effect,
@@ -66,6 +65,7 @@ import {
   Schema,
   Scope,
 } from 'effect';
+import { Digest, SecureRandom } from 'effect/crypto';
 import { Cookies, HttpBody, HttpClient } from 'effect/http';
 import type { ChildProcessHandle } from 'effect/process/ChildProcessSpawner';
 import { Reactivity } from 'effect/reactivity';
@@ -252,9 +252,9 @@ const makeShellFixture = Effect.fn('VatRealShell.shellFixture')(function* makeSh
   };
   const release = yield* publishCatalogRelease(database);
   yield* grantTestTenantOwnerAccess({ ...access, memberPrincipalIds: [core.reader.principalId], owner: core.manager });
-  const crypto = yield* Crypto.Crypto;
-  const secret = Redacted.make(yield* crypto.randomUUIDv4());
-  const password = Redacted.make(yield* crypto.randomUUIDv4());
+  const crypto = yield* SecureRandom.SecureRandom;
+  const secret = Redacted.make(yield* crypto.uuidV4());
+  const password = Redacted.make(yield* crypto.uuidV4());
   const port = yield* allocateLoopbackPort();
   const origin = `http://localhost:${port}`;
   const configuration = yield* parseAuthConfig({
@@ -356,9 +356,9 @@ const setUpScenario = Effect.fn('VatRealShell.setUp')(function* setUpScenario(
   exportApp: string,
   children: ChildProcessHandle[],
 ) {
-  const crypto = yield* Crypto.Crypto;
+  const crypto = yield* SecureRandom.SecureRandom;
   const client = yield* HttpClient.HttpClient;
-  const uuid = crypto.randomUUIDv4();
+  const uuid = crypto.uuidV4();
   const keyPair = yield* Effect.tryPromise(() => generateKeyPair('EdDSA', { crv: 'Ed25519', extractable: true }));
   const kid = `vat-real-shell-${yield* uuid}`;
   const privateJwk = yield* Effect.tryPromise(() => exportJWK(keyPair.privateKey));
@@ -1117,6 +1117,8 @@ it.live(
       Effect.provide(
         Layer.mergeAll(
           NodeServices.layer,
+          NodeCrypto.layerSecureRandom,
+          Digest.layerWebCrypto,
           NodeHttpClient.layerNodeHttp,
           Reactivity.layer,
           makeDatabaseIdentityEnrollmentLive(SHELL_DATABASE_IDENTITY_ENROLLMENT),

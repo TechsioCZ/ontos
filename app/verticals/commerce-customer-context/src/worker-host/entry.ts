@@ -17,10 +17,22 @@ import {
   communicationDecisionReporterLayer,
   unreportedCommunicationDecisionLayer,
 } from '../portal-auth/communications/decision-report.ts';
-import { portalAuthCommunicationRelayConfiguration } from '../portal-auth/communications/relay-configuration.ts';
+import {
+  PORTAL_AUTH_COMMUNICATION_RELAY_VARIABLES,
+  portalAuthCommunicationRelayConfiguration,
+} from '../portal-auth/communications/relay-configuration.ts';
 import { PortalAuthRelayTransportLive } from '../portal-auth/communications/relay-transport.ts';
-import { portalAuthEmailRoute } from '../portal-auth/communications/email-route.ts';
-import { PortalAuthCommunicationRelayLive } from '../portal-auth/communications/request-relay.ts';
+import {
+  PORTAL_AUTH_EMAIL_ROUTE_VARIABLE,
+  portalAuthEmailRouteDeclaration,
+} from '../portal-auth/communications/email-route.ts';
+import { portalAuthRelayPlanOf } from '../portal-auth/communications/relay-plan.ts';
+import type { PortalAuthRelayPlan } from '../portal-auth/communications/relay-plan.ts';
+import {
+  PortalAuthCommunicationRelayLive,
+  portalAuthCommunicationRelayAdoption,
+  portalAuthProtectedValueSweepLive,
+} from '../portal-auth/communications/request-relay.ts';
 import { configuredTrustedScopeLayer } from '../portal-auth/communications/trusted-scope.ts';
 import { CommercePortalAuthCommunicationStoreLive } from '../portal-auth/persistence/portal-auth-communication-store.ts';
 import { CommercePortalAuthDatabaseLive } from '../portal-auth/persistence/portal-auth-database.ts';
@@ -71,9 +83,8 @@ const portalAuthCommunicationRelayLive = Layer.unwrap(
   Layer.catchTag('PortalAuthCommunicationRelayConfigurationError', (failure) =>
     relayNotStarted({ keys: failure.keys.join(','), reason: failure._tag }),
   ),
-  Layer.catchTag(
-    ['CommercePortalAuthConfigError', 'CommercePortalAuthDatabaseConnectionError', 'PlatformError'],
-    (failure) => relayNotStarted({ reason: failure._tag }),
+  Layer.catchTag(['CommercePortalAuthConfigError', 'CommercePortalAuthDatabaseConnectionError'], (failure) =>
+    relayNotStarted({ reason: failure._tag }),
   ),
 );
 /**
@@ -87,17 +98,40 @@ const portalAuthCommunicationDecisionReporterLive = communicationDecisionReporte
     () => unreportedCommunicationDecisionLayer,
   ),
 );
+/** The sweep alone, over the same store: a store that cannot start sweeps nothing and is logged like a relay that could not. */
+const portalAuthSweepOnlyLive = portalAuthProtectedValueSweepLive.pipe(
+  Layer.provide(portalAuthCommunicationStoreLive),
+  Layer.catchTag(['CommercePortalAuthConfigError', 'CommercePortalAuthDatabaseConnectionError'], (failure) =>
+    relayNotStarted({ reason: failure._tag }),
+  ),
+);
 /**
- * Composed only for a host whose deployment routes the Portal Auth e-mails through Communications: the very route whose API
- * composition WRITES the Auth-local outbox this loop relays (`portalAuthEmailRoute`, one decision for both). A host on the direct
- * route has an outbox nothing writes, so it gets no loop and a callback that reports nothing.
+ * What this host runs over Auth's outbox, from the deployment's one route declaration and what is configured (#1681). The
+ * route never decides whether committed work is relayed: a configured relay drains it on either route. A host whose route
+ * cannot be told relays nothing and says so. A realm without a declaration and without a relay credential composes nothing,
+ * as before Communications.
  */
+const portalAuthCommunicationDriverOf = (plan: PortalAuthRelayPlan) => {
+  if (plan === 'RELAY') {
+    return Layer.merge(portalAuthCommunicationRelayLive, portalAuthCommunicationDecisionReporterLive);
+  }
+  if (plan === 'NOTHING') {
+    return unreportedCommunicationDecisionLayer;
+  }
+  const said =
+    plan === 'SWEEP_ONLY'
+      ? Layer.empty
+      : relayNotStarted(
+          plan === 'RELAY_CREDENTIAL_MISSING'
+            ? { keys: PORTAL_AUTH_COMMUNICATION_RELAY_VARIABLES.apiKey, reason: plan }
+            : { keys: PORTAL_AUTH_EMAIL_ROUTE_VARIABLE, reason: plan },
+        );
+  return Layer.mergeAll(said, portalAuthSweepOnlyLive, portalAuthCommunicationDecisionReporterLive);
+};
 const portalAuthCommunicationRelayDriverLive = Layer.unwrap(
-  portalAuthEmailRoute.pipe(
-    Effect.map((route) =>
-      route === 'COMMUNICATIONS'
-        ? Layer.merge(portalAuthCommunicationRelayLive, portalAuthCommunicationDecisionReporterLive)
-        : unreportedCommunicationDecisionLayer,
+  Effect.all([portalAuthEmailRouteDeclaration, portalAuthCommunicationRelayAdoption], { concurrency: 1 }).pipe(
+    Effect.map(([declaration, adoption]) =>
+      portalAuthCommunicationDriverOf(portalAuthRelayPlanOf(declaration, adoption)),
     ),
   ),
 );

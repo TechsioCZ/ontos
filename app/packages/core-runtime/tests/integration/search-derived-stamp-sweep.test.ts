@@ -1,7 +1,8 @@
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
 import type { PgClient } from '@effect/sql-pg';
 import { sql } from 'drizzle-orm';
-import { Crypto, Effect, Exit, Layer, Schema } from 'effect';
+import { Effect, Exit, Layer, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
 import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
@@ -67,8 +68,8 @@ const withFixture = <Value, Failure, Requirements>(
       });
       yield* isolated.migrateCoreSchema();
       const adminClient = yield* makeTestPgClient(isolated.connections.admin.connectionString);
-      const crypto = yield* Crypto.Crypto;
-      const tenantId = yield* crypto.randomUUIDv4();
+      const crypto = yield* SecureRandom.SecureRandom;
+      const tenantId = yield* crypto.uuidV4();
       yield* adminClient.unsafe(
         `insert into core.tenants (tenant_id, slug, name, status, default_locale)
          values ($1, $2, 'Indexed query tenant', 'active', 'en')`,
@@ -90,7 +91,7 @@ const withFixture = <Value, Failure, Requirements>(
       );
       const snapshot = yield* makeApplicationCompositionSnapshotFixture(['search'], compositionMarker);
       yield* isolated.publishInitialComposition(snapshot);
-      const principalId = yield* crypto.randomUUIDv4();
+      const principalId = yield* crypto.uuidV4();
       const workerPrincipal = yield* Schema.decodeEffect(TrustedPrincipalContextSchema)({
         authBindingId: '40000000-0000-4000-8000-000000000009',
         authContextRef: 'better-auth-session:search-indexed-query',

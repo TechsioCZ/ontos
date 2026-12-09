@@ -20,7 +20,7 @@ const CLOUDFLARE_API_ORIGIN = 'https://api.cloudflare.com/client/v4';
 const DEFAULT_CLOUDFLARE_TIMEOUT: Duration.Input = '10 seconds';
 const MAX_API_TOKEN_LENGTH = 512;
 const ACCOUNT_ID = /^[0-9a-f]{32}$/u;
-const EMAIL_ADDRESS = /^[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+$/u;
+const EMAIL_ADDRESS = /^[^\s<>@]+@[^\s<>@][^\s<>@.]*\.[^\s<>@]+$/u;
 
 export interface CloudflareEmailApiSettings {
   readonly accountId: string | undefined;

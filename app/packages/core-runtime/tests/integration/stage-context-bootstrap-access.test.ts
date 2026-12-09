@@ -1,7 +1,8 @@
 import { v1 } from '@authzed/authzed-node';
 import { NodeServices } from '@effect/platform-node';
 import type { PgClient } from '@effect/sql-pg';
-import { Clock, Context, Crypto, DateTime, Deferred, Effect, Fiber, Layer, Schema } from 'effect';
+import { Clock, Context, DateTime, Deferred, Effect, Fiber, Layer, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 import { TestClock } from 'effect/testing';
 
@@ -261,7 +262,7 @@ interface Stage {
 
 const withStage = <Value, Failure>(run: (stage: Stage) => Effect.Effect<Value, Failure>) =>
   Effect.gen(function* stageScenario() {
-    const crypto = yield* Crypto.Crypto;
+    const crypto = yield* SecureRandom.SecureRandom;
     const [connections, spiceDb] = yield* Effect.all(
       [loadDatabaseConnectionPair({ envPath: '/dev/null' }), loadSpiceDbConfig({ envPath: '/dev/null' })],
       {
@@ -269,7 +270,7 @@ const withStage = <Value, Failure>(run: (stage: Stage) => Effect.Effect<Value, F
       },
     ).pipe(Effect.orDie);
     const bootstrapConnection = yield* makeTestPgClient(connections.admin.connectionString, { maxConnections: 1 });
-    const database = `stage_bootstrap_${(yield* crypto.randomUUIDv4()).replaceAll('-', '')}`;
+    const database = `stage_bootstrap_${(yield* crypto.uuidV4()).replaceAll('-', '')}`;
     yield* bootstrapConnection.unsafe(`create database "${database}"`).pipe(Effect.orDie);
     yield* Effect.addFinalizer(() =>
       bootstrapConnection.unsafe(`drop database if exists "${database}" with (force)`).pipe(Effect.orDie),
@@ -342,7 +343,7 @@ const withStage = <Value, Failure>(run: (stage: Stage) => Effect.Effect<Value, F
         Effect.flatMap(scopeFor(tenantId, principalId), (scope) =>
           gate.decide({ carrier, legalEntityScope: 'forbidden', now: decisionAt, scope }),
         ).pipe(Effect.provide(context)),
-      destinationTenantId: yield* crypto.randomUUIDv4(),
+      destinationTenantId: yield* crypto.uuidV4(),
       project: (scope) =>
         projectionWriter.reconcileTenant({ scope }).pipe(Effect.mapError(asStageFailure), Effect.provide(context)),
       reconcile: (input) =>
@@ -362,7 +363,7 @@ const withStage = <Value, Failure>(run: (stage: Stage) => Effect.Effect<Value, F
             }),
           ),
         ),
-      tenantId: yield* crypto.randomUUIDv4(),
+      tenantId: yield* crypto.uuidV4(),
     });
   }).pipe(Effect.scoped);
 
@@ -865,7 +866,9 @@ const whileHolding = <Value, Failure>(
     return value;
   });
 
-it.layer(NodeServices.layer)('stage context bootstrap', (suite) => {
+const nativeServices = Layer.mergeAll(NodeServices.layer, SecureRandom.layerWebCrypto);
+
+it.layer(nativeServices)('stage context bootstrap', (suite) => {
   suite.effect('creates the tenant for its owner, its full-access colleague and nobody else', () =>
     withStage((stage) =>
       Effect.gen(function* createsStageTenant() {

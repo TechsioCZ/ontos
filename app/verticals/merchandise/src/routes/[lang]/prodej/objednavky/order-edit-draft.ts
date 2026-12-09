@@ -146,7 +146,7 @@ const addressTouched = (draft: Draft, base: Draft): boolean => !sameTexts(addres
 /** The contact was edited: it is then sent whole, and has to carry a name and an e-mail. */
 const contactTouched = (draft: Draft, base: Draft): boolean => !sameTexts(contactOf(draft), contactOf(base));
 
-const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/u;
+const EMAIL = /^[^\s@]+@[^\s@][^\s@.]*\.[^\s@]+$/u;
 
 /**
  * An edited address that cannot be sent: it is sent whole, so the street, city and postal code have to be there.

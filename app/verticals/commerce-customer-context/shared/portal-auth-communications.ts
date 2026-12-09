@@ -1,5 +1,5 @@
-import type { PortalAuthIssuanceRef } from '@app/portal-auth-contracts/portal-auth-issuance';
-import { Schema } from 'effect';
+import { PortalAuthEmailFlowSchema, portalAuthOwnerSlotOf } from '@app/portal-auth-contracts/portal-auth-issuance';
+import type { PortalAuthEmailFlow, PortalAuthIssuanceRef } from '@app/portal-auth-contracts/portal-auth-issuance';
 
 /**
  * Published, schema-only vocabulary of the Portal Auth side of the Communications contract (#1406). Portal Auth is the
@@ -14,35 +14,14 @@ import { Schema } from 'effect';
 
 export const PORTAL_AUTH_COMMUNICATION_SOURCE_MODULE = 'commerce.customer-context';
 
-export const PortalAuthEmailFlowSchema = Schema.Literals(['verify-email', 'reset-password', 'otp']);
-export type PortalAuthEmailFlow = typeof PortalAuthEmailFlowSchema.Type;
-export const PORTAL_AUTH_EMAIL_FLOWS = PortalAuthEmailFlowSchema.literals;
-
-/** The reason Auth asks for a communication; the same key the approved Message Type of the flow carries. */
-export const portalAuthCommunicationPurposeOf = (flow: PortalAuthEmailFlow): string =>
-  `commerce.customer-context.portal-auth.${flow}`;
-
 /** Auth's own role vocabulary for the one recipient of each message: the holder of the account the issuance was made for. */
 export const PORTAL_AUTH_RECIPIENT_ROLE = 'account-holder';
 
 /**
  * The secret-bearing placeholder each approved Template Revision declares as `owner-rendered`. The generic Communications
- * renderer leaves it untouched and refuses any value for it, so the owner completes it under its own authority (ADR-0022).
+ * renderer leaves it untouched and refuses any value for it; only Auth's protected release gives its value (ADR-0022).
  */
-const OWNER_RENDERED_SLOTS: readonly (readonly [PortalAuthEmailFlow, string])[] = [
-  ['verify-email', 'verification_link'],
-  ['reset-password', 'reset_link'],
-  ['otp', 'otp_code'],
-];
-export const portalAuthOwnerRenderedSlotOf = (flow: PortalAuthEmailFlow): string =>
-  OWNER_RENDERED_SLOTS.find(([candidate]) => candidate === flow)?.[1] ?? flow;
-
-/** Resource types of the references Auth names in a request. None of them is a copy of the resource. */
-export const PORTAL_AUTH_RESOURCE_TYPE = {
-  account: 'commerce.customer-context.portal-auth-account',
-  endpoint: 'commerce.customer-context.portal-auth-endpoint',
-  issuance: 'commerce.customer-context.portal-auth-issuance',
-} as const;
+export const portalAuthOwnerRenderedSlotOf = (flow: PortalAuthEmailFlow): string => portalAuthOwnerSlotOf(flow);
 
 /** The one safe reference an Auth request names: the issuance the message belongs to. */
 export const PORTAL_AUTH_ISSUANCE_REFERENCE_KEY = 'portal-auth.issuance';
@@ -51,10 +30,13 @@ export const PORTAL_AUTH_ISSUANCE_REFERENCE_KEY = 'portal-auth.issuance';
 // taking an edge to this module's package.
 export {
   PORTAL_AUTH_ISSUANCE_REVISION,
-  PORTAL_AUTH_ISSUANCE_STATE,
+  PORTAL_AUTH_RESOURCE_TYPE,
+  portalAuthCommunicationPurposeOf,
+  PortalAuthEmailFlowSchema,
   PortalAuthIssuanceRefSchema,
 } from '@app/portal-auth-contracts/portal-auth-issuance';
-export type { PortalAuthIssuanceRef, PortalAuthIssuanceState } from '@app/portal-auth-contracts/portal-auth-issuance';
+export type { PortalAuthEmailFlow, PortalAuthIssuanceRef } from '@app/portal-auth-contracts/portal-auth-issuance';
+export const PORTAL_AUTH_EMAIL_FLOWS = PortalAuthEmailFlowSchema.literals;
 
 /** Source-owned replay identity: one issuance always carries the same key; a token, link, code or address never does. */
 export const portalAuthIdempotencyKey = (flow: PortalAuthEmailFlow, issuanceRef: PortalAuthIssuanceRef): string =>

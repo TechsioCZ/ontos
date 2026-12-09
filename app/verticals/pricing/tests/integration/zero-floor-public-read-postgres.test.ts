@@ -30,9 +30,12 @@ type RequestLines = Parameters<PublicPricingReadHarness['makeRequest']>[0]['line
 type RequestSubject = NonNullable<Parameters<PublicPricingReadHarness['makeRequest']>[0]['subject']>;
 type Handoff = PublicPricingReadHarness['handoffs']['p1'];
 
+const UTC_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u;
 const money = (amount: number) => ({ amount: String(amount), currencyCode: 'CZK' });
 const customerResolved = (lines: readonly (readonly [string, number])[]) => ({
   candidate: { occurrenceIds: lines.map(([occurrenceId]) => occurrenceId) },
+  // The instant Pricing decided on: the final evidence validation, always an exact UTC millisecond instant.
+  evaluatedAt: expect.stringMatching(UTC_INSTANT),
   outcome: 'PRICE_RESOLVED',
   projectionVersion: CUSTOMER_PROJECTION,
   result: {

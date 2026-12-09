@@ -53,14 +53,7 @@ const routineInvoker = {
 };
 // SAFETY: Price Group persistence consumes only `invoke`; this fake supplies that exact test seam.
 const priceGroupInvoker = routineInvoker as PriceGroupRoutineInvoker;
-const scopeWithoutLegalEntity: OperationalScope = {
-  authBindingId: scope.authBindingId,
-  authContextRef: scope.authContextRef,
-  authMethod: scope.authMethod,
-  correlationId: scope.correlationId,
-  principalId: scope.principalId,
-  tenantId: scope.tenantId,
-};
+const { legalEntityId: _legalEntityId, ...scopeWithoutLegalEntity } = scope;
 
 const priceGroupRef = Schema.decodeSync(PriceGroupRefSchema)({
   moduleId: 'pricing.price-group-catalog',

@@ -1,19 +1,19 @@
+import { sha256Bytes } from '@app/core-runtime/crypto/sha256';
 import { PrivacyMeasureHandoffSchema } from '@app/privacy/domain/privacy-measure-handoff';
 import type { PrivacyMeasureHandoff } from '@app/privacy/domain/privacy-measure-handoff';
-import { Crypto, Effect, Schema } from 'effect';
+import { Effect, Schema } from 'effect';
+import { WebCrypto } from 'effect/crypto';
 import { Hex } from 'effect/encoding';
 import { SymmyJobPrivacyExecutionError } from './symmy-job-privacy-execution-error.ts';
 
 export const symmyJobPrivacyDigest = Effect.fn('SymmyJobPrivacy.digest')(function* digest(value: string) {
-  const crypto = yield* Crypto.Crypto;
+  const host = yield* WebCrypto.WebCrypto;
   return Hex.encode(
-    yield* crypto
-      .digest('SHA-256', new TextEncoder().encode(value))
-      .pipe(
-        Effect.catchTag('PlatformError', () =>
-          Effect.fail(new SymmyJobPrivacyExecutionError({ code: 'privacy_execution_unavailable' })),
-        ),
+    yield* sha256Bytes(host, new TextEncoder().encode(value), '5 seconds').pipe(
+      Effect.catchTag('PlatformError', () =>
+        Effect.fail(new SymmyJobPrivacyExecutionError({ code: 'privacy_execution_unavailable' })),
       ),
+    ),
   );
 });
 

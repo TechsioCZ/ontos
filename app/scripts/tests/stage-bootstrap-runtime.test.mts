@@ -8,7 +8,8 @@ import { CoreDatabase } from '@app/core-runtime/db/client';
 import { scriptedPgClientLayer, testSqlConnection } from '@app/core-runtime/testing/scripted-pg-client';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
 import { Context, Effect, Layer } from 'effect';
-import type { Crypto } from 'effect';
+import type { SecureRandom } from 'effect/crypto';
+
 import { Reactivity } from 'effect/reactivity';
 import { expect, it } from 'effect-rstest';
 
@@ -20,7 +21,7 @@ import { coreRelations } from '../../packages/core-runtime/src/db/schema.ts';
 
 // The operator command's one composition, Better Auth included, provides everything the run asks for but the platform.
 type RunServices = Layer.Success<ReturnType<typeof makeStageAccountsRuntime>>;
-type UnprovidedBootstrapServices<Services> = Exclude<Services, Crypto.Crypto | RunServices>;
+type UnprovidedBootstrapServices<Services> = Exclude<Services, SecureRandom.SecureRandom | RunServices>;
 const bootstrapDependenciesAreComplete: [
   UnprovidedBootstrapServices<Effect.Services<ReturnType<typeof bootstrapStageAccounts>>>,
 ] extends [never]

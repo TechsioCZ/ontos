@@ -1,7 +1,8 @@
 import { PartyRefSchema } from '@app/party-registry/resources/party';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
-import { Clock, Context, Crypto, DateTime, Duration, Effect, Option, Schema } from 'effect';
+import { Clock, Context, DateTime, Duration, Effect, Option, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { Hex } from 'effect/encoding';
 
 import { SellingLegalEntityRefSchema } from '../shared/domain/profile-contracts.ts';
@@ -141,7 +142,9 @@ export const AdmittedRetailProfileRecoveryRuntime = Context.Service<{
   readonly run: CommerceEnrollmentOwnerTransactionRun;
   readonly store: (observation: RecoveryObservation) => CommerceEnrollmentOwnerAttemptStore;
 }>('commerce.customer-context/scripts/AdmittedRetailProfileRecoveryRuntime');
-export type RetailProfileRecoveryRequirements = typeof AdmittedRetailProfileRecoveryRuntime.Identifier | Crypto.Crypto;
+export type RetailProfileRecoveryRequirements =
+  | typeof AdmittedRetailProfileRecoveryRuntime.Identifier
+  | SecureRandom.SecureRandom;
 
 export const RecoveryReportSchema = Schema.Struct({
   approvalSha256: EnrollmentDigestSchema,
@@ -425,7 +428,7 @@ const reconcileExactProfile = Effect.fn('RetailProfileRecovery.reconcileExactPro
   input: RetailCustomerProfileOwnerInput,
 ) {
   const runtime = yield* AdmittedRetailProfileRecoveryRuntime;
-  const crypto = yield* Crypto.Crypto;
+  const crypto = yield* SecureRandom.SecureRandom;
   const revalidate = (reconciliation: CommerceEnrollmentOwnerReconciliationInput) =>
     Effect.gen(function* revalidateBeforeOwnerEffect() {
       const delta = initial.operation.status === 'IN_PROGRESS' ? 1 : 0;

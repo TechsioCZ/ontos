@@ -51,11 +51,11 @@ const nativeShell = (settings: NativeOptions = {}) => {
     Effect.gen(function* nativeResponse() {
       requests.push(request);
       expect(url.origin).toBe(origin);
-      expect(request.headers.origin).toBe(origin);
+      expect(request.headers['origin']).toBe(origin);
       if (url.pathname === `${prefix}/sign-in`) {
-        expect(request.headers.cookie).toBeUndefined();
+        expect(request.headers['cookie']).toBeUndefined();
       } else {
-        expect(request.headers.cookie).toBe(privateCookie);
+        expect(request.headers['cookie']).toBe(privateCookie);
       }
       if (url.pathname === writePath) {
         writes += 1;

@@ -3,6 +3,7 @@
 // @ontos-outbox-worker-owner commerce.customer-context
 // @ontos-outbox-worker-producer commerce.customer-context
 // @ontos-outbox-worker-topic commerce.customer-context.portal-auth-communication-requested.v1
+import type { CommunicationRequestEncoded } from '@app/communications-contracts/communication-request';
 import type { OutboxWorkerHandlerContext } from '@app/core-runtime';
 import { DateTime, Effect, Option } from 'effect';
 import { defineOutboxWorker, defineTenantModuleEntrypoint } from '@app/core-runtime';
@@ -19,6 +20,7 @@ import { OUTBOX_WORKER_GENERATED_DEFAULTS } from '../portal-auth/communications/
 import type { PortalAuthSubmission } from '../portal-auth/communications/communication-request-submitter.ts';
 import { CommercePortalAuthCommunicationDecisionReporter } from '../portal-auth/communications/decision-report.ts';
 import type { PortalAuthCommunicationUnavailable } from '../portal-auth/communications/communication-unavailable.ts';
+import { communicationRequestWithPreVerificationPrivacy } from '../portal-auth/communications/pre-verification-privacy-binding.ts';
 import type { PortalAuthCommunicationRequestRefused } from './portal-auth-communication-request-refused.ts';
 import { PortalAuthCommunicationSourceGateway } from './portal-auth-communication-source-gateway.ts';
 import { PortalAuthPreVerificationPrivacyGateway } from './portal-auth-pre-verification-privacy-gateway.ts';
@@ -123,8 +125,81 @@ const endRefused = Effect.fn('SubmitPortalAuthCommunicationRequestWorker.endRefu
 });
 
 /**
- * Binds the pre-verification Privacy subject of one committed Portal Auth request, submits the request to the public
- * Communications Action and reports the decision back to Auth, at least once (#1406 D1, D.8, D4).
+ * Communications already holds a request under this identity with another body (#1752). Since the worker resubmits the body it
+ * pinned (`submittedBody`), this happens only for a request whose first body was submitted before the pin existed, or when
+ * another submitting principal committed it first (Communications' own CONFLICT). The first committed request and its
+ * decision stand, but neither answer says which intents it decided, so nothing is reported to Auth (a report would erase the
+ * protected value of a message that may still be waiting, and Auth cannot invent the intents) and the delivery is
+ * acknowledged; the value stays until its own expiry and the protected release stays unavailable (KNOWN GAP, T3-17).
+ */
+const alreadySubmitted = Effect.annotateLogs(
+  Effect.logWarning('Communications already holds this Portal Auth request; its first decision stands'),
+  { code: 'REQUEST_ALREADY_SUBMITTED' },
+);
+
+/** Auth's own store could not pin or read the submitted body: retryable while the issuance is usable, else unpinned. */
+const pinUnavailable =
+  <A>(payload: OutboxPayload, unpinned: A) =>
+  <R>(pinning: Effect.Effect<A, PortalAuthCommunicationUnavailable, R>) =>
+    pinning.pipe(
+      Effect.catchTag('PortalAuthCommunicationUnavailable', (cause) =>
+        DateTime.now.pipe(
+          Effect.flatMap((now) =>
+            Option.isSome(usableUntilOf(payload, now))
+              ? Effect.fail(
+                  withSafeCause(
+                    new SubmitPortalAuthCommunicationRequestRejected({
+                      code: 'AUTH_STORE_UNAVAILABLE',
+                      reason:
+                        'The submitted request could not be pinned in Auth now; the same request is delivered again',
+                      retryable: true,
+                    }),
+                    cause,
+                  ),
+                )
+              : Effect.succeed(unpinned),
+          ),
+        ),
+      ),
+    );
+
+/**
+ * The body this delivery submits (T3-17, #1752). The FIRST submission binds the pre-verification Privacy subject (on the same
+ * delivery, so it exists when Communications decides), adds Privacy's references and pins that body on Auth's outbox row
+ * BEFORE it is submitted; every redelivery resubmits exactly the pinned body without asking Privacy again. Communications then
+ * sees the identical request and replays its stored decision, which is reported to Auth, instead of an already-submitted
+ * conflict for references learned anew that would leave Auth's row RELAYED and the protected release unavailable. A request
+ * relayed before the pin existed has none: its first delivery after this release pins what it submits now (KNOWN GAP: if that
+ * differs from what the earlier release submitted, Communications answers already-submitted and nothing is reported, as
+ * before). A host without Auth's store pins nothing and submits the body it builds.
+ */
+const submittedBody = Effect.fn('SubmitPortalAuthCommunicationRequestWorker.submittedBody')(function* body(
+  payload: OutboxPayload,
+  context: OutboxWorkerHandlerContext,
+) {
+  const reporter = yield* CommercePortalAuthCommunicationDecisionReporter;
+  const privacy = yield* PortalAuthPreVerificationPrivacyGateway;
+  const pinned = yield* reporter
+    .pinnedSubmission(payload.request)
+    .pipe(pinUnavailable(payload, Option.none<CommunicationRequestEncoded>()));
+  if (Option.isSome(pinned)) {
+    return pinned.value;
+  }
+  const built = yield* privacy.bind(payload.request, context).pipe(
+    Effect.map(
+      Option.match({
+        onNone: () => payload.request,
+        onSome: (bound) => communicationRequestWithPreVerificationPrivacy(payload.request, bound),
+      }),
+    ),
+  );
+  return yield* reporter.pinSubmission(payload.request, built).pipe(pinUnavailable(payload, built));
+});
+
+/**
+ * Binds the pre-verification Privacy subject of one committed Portal Auth request, submits the request with Privacy's
+ * references to the public Communications Action and reports the decision back to Auth, at least once
+ * (#1406 D1, D.8, D4, #1752).
  */
 export const handleSubmitPortalAuthCommunicationRequest = Effect.fn(
   'SubmitPortalAuthCommunicationRequestWorker.handle',
@@ -137,12 +212,15 @@ export const handleSubmitPortalAuthCommunicationRequest = Effect.fn(
     });
   }
   const gateway = yield* PortalAuthCommunicationSourceGateway;
-  const privacy = yield* PortalAuthPreVerificationPrivacyGateway;
-  // the pre-verification Privacy subject is bound first, on the same delivery, so it exists when Communications decides
-  return yield* privacy.bind(payload.request, context).pipe(
-    Effect.andThen(() => gateway.submit(payload.request, context)),
-    Effect.flatMap((submission) => reportDecision(payload, submission)),
-    Effect.catchTag('PortalAuthCommunicationRequestRefused', (refusal) => endRefused(payload, refusal)),
+  return yield* submittedBody(payload, context).pipe(
+    Effect.flatMap((request) => gateway.submit(request, context)),
+    Effect.flatMap((submission) =>
+      submission.outcome === 'CONFLICT' ? alreadySubmitted : reportDecision(payload, submission),
+    ),
+    Effect.catchTags({
+      PortalAuthCommunicationRequestAlreadySubmitted: () => alreadySubmitted,
+      PortalAuthCommunicationRequestRefused: (refusal) => endRefused(payload, refusal),
+    }),
     Effect.catchIf(
       (rejected) => rejected.retryable && context.attemptNumber >= RETRY_POLICY.maxAttempts,
       (rejected) => deferWhileUsable(payload, rejected),

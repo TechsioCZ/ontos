@@ -80,7 +80,7 @@ const changePassword = Effect.fn('CustomerPasswordChange.route')(function* chang
   const payload = yield* Schema.encodeEffect(ChangeOwnCustomerPasswordPayloadSchema)({
     session: yield* ownSessionOf(current, passwordChangeUnavailable),
   }).pipe(Effect.mapError(passwordChangeInvalid));
-  const transport = yield* ownPortalTransport(passwordChangeUnavailable);
+  const transport = yield* ownPortalTransport();
   yield* (yield* ActionRuntime)
     .runAction({
       audience: OWN_PORTAL_AUDIENCE,

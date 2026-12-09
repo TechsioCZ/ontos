@@ -58,11 +58,12 @@ const resolveAppWorkspaceRootSync = (startDirectory) => {
  * @returns {{ APP_ENV_PATH: string, APP_WORKSPACE_ROOT: string }} The resolved workspace paths.
  */
 const resolveWorkspaceEnvironmentSync = (candidates) => {
-  const usableCandidates = candidates.flatMap((candidate) =>
-    candidate !== undefined && candidate.length > 0 ? [candidate] : [],
-  );
   const APP_WORKSPACE_ROOT =
-    usableCandidates.map(resolveAppWorkspaceRootSync).find((candidate) => candidate !== undefined) ?? candidates[1];
+    candidates
+      .map((candidate) =>
+        candidate === undefined || candidate.length === 0 ? undefined : resolveAppWorkspaceRootSync(candidate),
+      )
+      .find((candidate) => candidate !== undefined) ?? candidates[1];
   const explicitEnvironmentPath = environmentValue('APP_ENV_PATH');
   return {
     APP_ENV_PATH:

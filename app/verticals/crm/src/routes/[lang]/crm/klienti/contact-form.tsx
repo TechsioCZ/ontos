@@ -22,7 +22,7 @@ import { CrmFormSaveActions, useCrmFormSave } from '../../../../crm/form-save.ts
 import type { CrmCommandSubmit } from '../../../../crm/records.ts';
 import { browserAtomRuntime } from '../../../../runtime/browser-effect-runtime.ts';
 
-const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/u;
+const EMAIL = /^[^\s@]+@[^\s@][^\s@.]*\.[^\s@]+$/u;
 
 /**
  * One contact person as the form edits it; its checks are the field schemas, and their messages are i18n keys. Only

@@ -18,7 +18,7 @@ type Templates = Required<CiTemplates>;
 type IntegrationEntry = CiIntegrationEntry;
 
 export interface CiWorkspacePackage {
-  readonly contractProducer?: string;
+  readonly contractProducer?: string | undefined;
   readonly dependencies: readonly string[];
   readonly directory: string;
   /** Package-relative files the manifest's `exports` map points at: what other packages consume from it. */
@@ -80,9 +80,7 @@ export const withCiTopologyDependencies = (
       dependencies: [
         ...new Set([
           ...entry.dependencies,
-          ...references.flatMap((id) =>
-            units.filter((candidate) => candidate.id === id).map((candidate) => candidate.package),
-          ),
+          ...references.flatMap((id) => units.flatMap((candidate) => (candidate.id === id ? [candidate.package] : []))),
         ]),
       ],
       uncertain:
@@ -135,15 +133,15 @@ const broadPath = (changedPath: string, rootPackages: readonly string[]) =>
 /** Every literal workspace selector a `--filter` list names, with its exclusion sense. */
 export const filterPaths = (filters: string) =>
   [...filters.matchAll(/--filter\s+['"]?(?<exclude>!)?(?<path>\.\/[a-z0-9/-]+|\.)['"]?/gu)].map(({ groups }) => ({
-    exclude: groups?.exclude === '!',
-    path: groups?.path?.replace(/^\.\//u, ''),
+    exclude: groups?.['exclude'] === '!',
+    path: groups?.['path']?.replace(/^\.\//u, ''),
   }));
 
 /** True when a command carries a package selector this planner cannot resolve to a workspace directory. */
 export const unknownFilters = (command: string) =>
   command.includes('--filter=') ||
   [...command.matchAll(/--filter\s+(?<selector>\S+)/gu)].some(
-    ({ groups }) => !/^['"]?!?(?:\.\/[a-z0-9/-]+|\.)['"]?$/u.test(groups?.selector ?? ''),
+    ({ groups }) => !/^['"]?!?(?:\.\/[a-z0-9/-]+|\.)['"]?$/u.test(groups?.['selector'] ?? ''),
   );
 
 /** The workspace packages a `--filter` list selects, excluding the repository root. */
@@ -279,18 +277,22 @@ const diffScopes = (changedPaths: readonly string[], templates: Templates): read
  * duplicate name, or a dependency or contract producer that is not in the workspace. Nothing is narrowed from a
  * graph with a hole in it.
  */
-const unaccountedWorkspace = (packages: readonly CiWorkspacePackage[], rootPackages: readonly string[]) =>
-  new Set(packages.map(({ name }) => name)).size !== packages.length ||
-  packages.some(
-    (entry) =>
-      entry.uncertain === true ||
-      (entry.directory !== '.' &&
-        !/^(?:apps|packages|verticals)\/[a-z0-9-]+$/u.test(entry.directory) &&
-        !rootPackages.includes(entry.directory)) ||
-      (!/^(?:@(?:app|ontos)\/[a-z0-9-]+|app)$/u.test(entry.name) && !rootPackages.includes(entry.name)) ||
-      entry.dependencies.some((dependency) => !packages.some(({ name }) => name === dependency)) ||
-      (entry.contractProducer !== undefined && !packages.some(({ name }) => name === entry.contractProducer)),
+const unaccountedWorkspace = (packages: readonly CiWorkspacePackage[], rootPackages: readonly string[]) => {
+  const roots = new Set(rootPackages);
+  return (
+    new Set(packages.map(({ name }) => name)).size !== packages.length ||
+    packages.some(
+      (entry) =>
+        entry.uncertain === true ||
+        (entry.directory !== '.' &&
+          !/^(?:apps|packages|verticals)\/[a-z0-9-]+$/u.test(entry.directory) &&
+          !roots.has(entry.directory)) ||
+        (!/^(?:@(?:app|ontos)\/[a-z0-9-]+|app)$/u.test(entry.name) && !roots.has(entry.name)) ||
+        entry.dependencies.some((dependency) => !packages.some(({ name }) => name === dependency)) ||
+        (entry.contractProducer !== undefined && !packages.some(({ name }) => name === entry.contractProducer)),
+    )
   );
+};
 
 /** Whether the changed paths themselves demand the complete suite: empty, shared, sensitive or owned by nobody. */
 const broadDiff = (
@@ -388,7 +390,7 @@ export const planCiChecks = (input: PlanInput) => {
   const affectedNames = new Set([
     ...workspaceConsumerClosure(
       packages,
-      owned.filter(({ consumed }) => consumed).map(({ name }) => name),
+      owned.flatMap(({ consumed, name }) => (consumed ? [name] : [])),
     ),
     ...seeds,
   ]);
@@ -475,8 +477,8 @@ export const planCiChecks = (input: PlanInput) => {
           commands: entry.commands
             .split('\n')
             .filter((command) => {
-              const directory = /^pnpm --filter \.\/(?<directory>[a-z0-9/-]+) run test(?:\s|$)/u.exec(command)?.groups
-                ?.directory;
+              const directory = /^pnpm --filter \.\/(?<directory>[a-z0-9/-]+) run test(?:\s|$)/u.exec(command)
+                ?.groups?.['directory'];
               return (
                 directory === undefined ||
                 !packages.some((owner) => owner.directory === directory) ||
@@ -581,7 +583,7 @@ const workspaceEntries = (text: string): readonly string[] => {
     if (/^(?:\s|#|- |$)/u.test(line)) {
       continue;
     }
-    const key = /^(?<quote>['"]?)(?<key>[A-Za-z_@][\w@/.-]*)\k<quote>\s*:(?:\s|$)/u.exec(line)?.groups?.key;
+    const key = /^(?<quote>['"]?)(?<key>[A-Za-z_@][\w@/.-]*)\k<quote>\s*:(?:\s|$)/u.exec(line)?.groups?.['key'];
     if (key === undefined || keys.has(key)) {
       return [];
     }
@@ -601,11 +603,11 @@ const workspaceEntries = (text: string): readonly string[] => {
     if (item === undefined) {
       return /^[A-Za-z_][\w.-]*\s*:/u.test(line) ? declared : [];
     }
-    indentation ??= item.indent;
-    if (item.indent !== indentation || item.entry === undefined) {
+    indentation ??= item['indent'];
+    if (item['indent'] !== indentation || item['entry'] === undefined) {
       return [];
     }
-    declared.push(item.entry);
+    declared.push(item['entry']);
   }
   return declared;
 };
@@ -633,9 +635,10 @@ export const workspacePackageDirectories = (
     directories.push(
       ...(area === undefined
         ? [entry]
-        : entries(area)
-            .map((name) => `${area}/${name}`)
-            .filter(hasManifest)),
+        : entries(area).flatMap((name) => {
+            const directory = `${area}/${name}`;
+            return hasManifest(directory) ? [directory] : [];
+          })),
     );
   }
   return { directories };
@@ -695,6 +698,7 @@ export const ciWorkspacePackages = (input: {
   readonly topology: CiTopology;
 }): readonly CiWorkspacePackage[] => {
   const names = new Set(input.manifests.map(({ manifest }) => manifest.name));
+  const rootPackages = new Set(input.rootPackages);
   return withCiTopologyDependencies(
     input.manifests.map(({ directory, manifest }): CiWorkspacePackage => {
       const groups = [
@@ -721,7 +725,7 @@ export const ciWorkspacePackages = (input: {
         uncertain:
           // `topology/ownership.json` is the OntOS module map: it names the root-level storefront packages nowhere.
           (directory !== '.' &&
-            !input.rootPackages.includes(directory) &&
+            !rootPackages.has(directory) &&
             !input.owners.some((owner) => owner.package === manifest.name && owner.path === directory)) ||
           groups.some((group) => Object.values(group ?? {}).some(isLocalVersion)),
       };

@@ -1,0 +1,2 @@
+ALTER TABLE "commerce_auth"."user" ADD COLUMN "verification_refused_submissions" integer DEFAULT 0 NOT NULL;--> statement-breakpoint
+ALTER TABLE "commerce_auth"."user" ADD COLUMN "verification_send_claimed" boolean DEFAULT false NOT NULL;

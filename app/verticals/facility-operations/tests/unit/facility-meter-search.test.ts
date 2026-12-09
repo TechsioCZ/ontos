@@ -10,7 +10,8 @@ import type { CoreSearchQueryRuntimeService } from '@app/core-runtime';
 import { makeReadTestHarness } from '@app/core-runtime/testing/reads';
 import { AccessDecisionGate, makeTestAccessDecision } from '@app/core-runtime/access/enforcement';
 import { NodeCrypto } from '@effect/platform-node';
-import { Context, Crypto, Effect, Exit, Layer, Schema } from 'effect';
+import { Context, Effect, Exit, Layer, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 import { ApplyCommandResultSchema } from '../../shared/actions/apply-command.ts';
 import { MetersProviderRequestSchema, MetersProviderResponseSchema } from '../../shared/apis/meters-search.ts';
@@ -265,7 +266,7 @@ it.effect('uses the governed Read and canonical operational gate for actual Core
   Effect.scoped(
     Effect.gen(function* governedRead() {
       const cryptoServices = yield* Layer.build(NodeCrypto.layer);
-      const crypto = Context.get(cryptoServices, Crypto.Crypto);
+      const crypto = Context.get(cryptoServices, SecureRandom.SecureRandom);
       const store = makeInMemoryCoreSearchProjectionStore();
       const runtime = yield* createCoreSearchQueryRuntime.pipe(Effect.provideService(CoreSearchProjectionStore, store));
       yield* publish(meterSnapshot, store);
@@ -288,7 +289,7 @@ it.effect('uses the governed Read and canonical operational gate for actual Core
           ownerRegistration: facilityOperationsRegistration,
           permissionDecision: 'allowed',
           scope,
-        }).pipe(Effect.provideService(Crypto.Crypto, crypto));
+        }).pipe(Effect.provideService(SecureRandom.SecureRandom, crypto));
         const gate = makeTestAccessDecision({
           answers: {
             'facility.operations.api-records.read': {

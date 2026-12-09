@@ -1,5 +1,5 @@
-import { NodeCrypto } from '@effect/platform-node';
 import { Effect, Layer } from 'effect';
+import { Digest } from 'effect/crypto';
 import { describe, expect, it, test } from 'effect-rstest';
 import type { PlannedEmail } from '../../src/dispatcher/contract.ts';
 import { deliveryIdempotencyKey, scheduleScopes, submitEmail } from '../../src/dispatcher/dispatch.ts';
@@ -127,7 +127,7 @@ describe('one person in two companies', () => {
     ]);
   });
 
-  it.layer(NodeCrypto.layer)((suite) => {
+  it.layer(Digest.layerWebCrypto)((suite) => {
     suite.effect('submits each company e-mail under its own provider idempotency key', () =>
       Effect.gen(function* submitBothCompanies() {
         const keys: (string | undefined)[] = [];

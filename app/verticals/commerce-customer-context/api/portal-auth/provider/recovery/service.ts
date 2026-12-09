@@ -2,21 +2,17 @@ import { Context, DateTime, Effect, Option, Redacted, Result, Schema } from 'eff
 
 import { auditedLayer } from '../../../../src/portal-auth/audit/audit.ts';
 import { withCause } from '../../problems-support.ts';
-import { storefrontVerificationCallback } from '../storefront-verification-link.ts';
 import { normalizeCommercePortalAuthEmail } from '../../../../src/portal-auth/email-normalization.ts';
 import type { CommercePortalAuthAuditRecorder } from '../../../../src/portal-auth/audit/audit.ts';
 import type { CommercePortalAuthAuditEvent } from '../../../../src/portal-auth/audit/audit-contracts.ts';
 import { COMMERCE_PORTAL_AUTH_POLICY } from '../config.ts';
 import {
-  CommercePortalAuthEmailVerificationRequestSchema,
   CommercePortalAuthEmailVerificationTokenSchema,
   CommercePortalAuthPasswordResetRequestSchema,
   CommercePortalAuthPasswordResetSchema,
   CommercePortalAuthProviderSubjectIdSchema,
 } from './contracts.ts';
 import type {
-  CommercePortalAuthEmailVerificationRequestBoundary,
-  CommercePortalAuthEmailVerificationStarted,
   CommercePortalAuthEmailVerificationCompleted,
   CommercePortalAuthEmailVerificationTokenBoundary,
   CommercePortalAuthEmailVerificationTokenRegistration,
@@ -40,7 +36,6 @@ export type CommercePortalAuthRecoveryFailure =
   | CommercePortalAuthRecoveryUnavailable;
 
 const RecoveryResponseSchema = Schema.Struct({ status: Schema.Boolean });
-const SEND_VERIFICATION_EMAIL_OPERATION = 'send-verification-email';
 const RECOVERY_REQUEST_OPERATION = 'request-password-reset';
 const RECOVERY_RESET_OPERATION = 'reset-password';
 const VERIFY_EMAIL_OPERATION = 'verify-email';
@@ -127,11 +122,6 @@ export class CommercePortalAuthRecoveryService extends Context.Service<
     readonly registerEmailVerificationToken: (
       input: CommercePortalAuthEmailVerificationTokenRegistration,
     ) => Effect.Effect<void, CommercePortalAuthRecoveryFailure>;
-    /** `storefrontOrigin` is the trusted origin of the requesting storefront; the mailed link returns there. */
-    readonly requestEmailVerification: (
-      input: CommercePortalAuthEmailVerificationRequestBoundary,
-      storefrontOrigin: URL,
-    ) => Effect.Effect<CommercePortalAuthEmailVerificationStarted, CommercePortalAuthRecoveryFailure>;
     readonly requestPasswordReset: (
       input: CommercePortalAuthPasswordResetRequestBoundary,
     ) => Effect.Effect<CommercePortalAuthRecoveryStarted, CommercePortalAuthRecoveryFailure>;
@@ -358,39 +348,6 @@ export const makeCommercePortalAuthRecoveryService = Effect.fn('CommercePortalAu
       return { outcome: 'ACCOUNT_RECOVERY_COMPLETED_SAME_SUBJECT' };
     });
 
-    const requestEmailVerification = Effect.fn('CommercePortalAuthRecovery.requestEmailVerification')(
-      function* requestEmailVerificationEffect(
-        input: CommercePortalAuthEmailVerificationRequestBoundary,
-        storefrontOrigin: URL,
-      ): Effect.fn.Return<CommercePortalAuthEmailVerificationStarted, CommercePortalAuthRecoveryFailure> {
-        const request = yield* Schema.decodeEffect(CommercePortalAuthEmailVerificationRequestSchema, {
-          onExcessProperty: 'error',
-        })(input).pipe(Effect.mapError(invalidRequest));
-        // No browser subject or session cookie reaches Better Auth. Its anonymous native operation
-        // gives the same result for unknown/verified addresses; the delivery callback alone registers
-        // the real provider subject with a digest-backed token before sending any actual mail.
-        const response = yield* provider
-          .sendVerificationEmail({
-            body: {
-              callbackURL: storefrontVerificationCallback(storefrontOrigin),
-              email: normalizeCommercePortalAuthEmail(request.email),
-            },
-          })
-          .pipe(Effect.mapError((failure) => mapProviderFailure(failure, REQUEST_REJECTION_CODES)));
-        const decoded = yield* Schema.decodeEffect(RecoveryResponseSchema)(response).pipe(
-          Effect.mapError((cause) => unavailable(SEND_VERIFICATION_EMAIL_OPERATION, cause)),
-        );
-        if (!decoded.status) {
-          return yield* rejected(
-            SEND_VERIFICATION_EMAIL_OPERATION,
-            'PROVIDER_REJECTED',
-            'The Commerce portal authentication provider rejected the verification request',
-          );
-        }
-        return { outcome: 'EMAIL_VERIFICATION_STARTED' };
-      },
-    );
-
     const registerEmailVerificationToken = Effect.fn('CommercePortalAuthRecovery.registerEmailVerificationToken')(
       function* registerEmailVerificationTokenEffect(
         input: CommercePortalAuthEmailVerificationTokenRegistration,
@@ -480,7 +437,6 @@ export const makeCommercePortalAuthRecoveryService = Effect.fn('CommercePortalAu
 
     return {
       registerEmailVerificationToken,
-      requestEmailVerification,
       requestPasswordReset,
       resetPassword,
       verifyEmail,

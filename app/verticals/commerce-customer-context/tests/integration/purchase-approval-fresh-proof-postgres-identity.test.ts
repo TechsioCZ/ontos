@@ -308,7 +308,7 @@ it.live.concurrent(
           original[0],
         );
         for (const record of records) {
-          expect(record.evidence.requestRevision).toBe(test.approved.request.requestRevision);
+          expect(record.evidence['requestRevision']).toBe(test.approved.request.requestRevision);
         }
       }),
     ).pipe(Effect.provide(services)),

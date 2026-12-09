@@ -68,7 +68,7 @@ const input = () =>
   Option.getOrThrow(Option.fromNullOr(document.querySelector<HTMLInputElement>('input[type="checkbox"]')));
 const save = () =>
   Option.getOrThrow(
-    Option.fromNullOr(buttons(copy('eshops.listing.save'))[0] ?? buttons(copy('eshops.listing.saving'))[0]),
+    Option.fromUndefinedOr(buttons(copy('eshops.listing.save'))[0] ?? buttons(copy('eshops.listing.saving'))[0]),
   );
 const mount = (canManageCatalog = true, appId = 'akros-storefront') =>
   Effect.gen(function* mountStorefrontSetting() {
@@ -182,7 +182,7 @@ it.live('keeps a conflicting draft and lets the person reload the saved version'
     yield* waitUntil(() => text().includes(copy('failures.conflict')));
     expect(input().checked).toBe(false);
     yield* acted(() => {
-      Option.getOrThrow(Option.fromNullOr(buttons(copy('eshops.listing.reload'))[0])).click();
+      Option.getOrThrow(Option.fromUndefinedOr(buttons(copy('eshops.listing.reload'))[0])).click();
     });
     yield* settle;
     expect(input().checked).toBe(true);

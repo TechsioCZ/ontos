@@ -475,6 +475,18 @@ it('preserves only meaningful owner-local foreign keys', () => {
       foreignTable: 'retention_rules',
       name: 'privacy_retention_work_rule_fk',
     },
+    {
+      columns: ['tenant_id', 'legal_entity_id', 'authorization_id'],
+      foreignColumns: ['tenant_id', 'legal_entity_id', 'authorization_id'],
+      foreignTable: 'source_processing_authorizations',
+      name: 'privacy_source_admissions_authorization_fk',
+    },
+    {
+      columns: ['tenant_id', 'legal_entity_id', 'privacy_subject_id'],
+      foreignColumns: ['tenant_id', 'legal_entity_id', 'privacy_subject_id'],
+      foreignTable: 'privacy_subjects',
+      name: 'privacy_source_admissions_subject_fk',
+    },
   ]);
 });
 
@@ -649,9 +661,9 @@ const privacyTableDrops = (sql: string, table: string): readonly string[] => {
   return [...text.matchAll(dropStatement)]
     .filter(({ index }) => !quotedRanges.some(({ end, start }) => index >= start && index < end))
     .filter(({ groups }) =>
-      [...(groups?.targets ?? '').matchAll(targetPattern)].some(({ groups: target }) => {
-        const schemaName = target?.schema;
-        const tableName = target?.table;
+      [...(groups?.['targets'] ?? '').matchAll(targetPattern)].some(({ groups: target }) => {
+        const schemaName = target?.['schema'];
+        const tableName = target?.['table'];
         return (
           (schemaName === undefined || unquoteIdentifier(schemaName) === 'privacy') &&
           tableName !== undefined &&
@@ -836,7 +848,9 @@ it('checks in non-destructive generated migrations with forced RLS and exact imm
     'GRANT SELECT ON privacy.demo_source_processing_policies TO ontos_runtime;',
   ]);
   const actualTriggers = EffectArray.sort(
-    [...sql.matchAll(/CREATE TRIGGER "(?<name>privacy_[^"]+_immutable)"/gu)].map(({ groups }) => groups?.name ?? ''),
+    [...sql.matchAll(/CREATE TRIGGER "(?<name>privacy_[^"]+_immutable)"/gu)].map(
+      ({ groups }) => groups?.['name'] ?? '',
+    ),
     Order.String,
   );
   expect(actualTriggers).toEqual(IMMUTABLE_TRIGGER_NAMES);
@@ -897,4 +911,17 @@ it('retains one immutable acknowledgement per scoped presentation and invocation
     'privacy_notice_ack_record_binding_ck',
     'privacy_notice_ack_session_digest_ck',
   ]);
+});
+
+it('types stored External Obligation evidence: an untyped reference is an acknowledgement and keeps no effect (T2-3)', () => {
+  const migration = readFileSync(
+    new URL('../../drizzle/20261208203228_typed-external-obligation-evidence/migration.sql', import.meta.url),
+    'utf-8',
+  );
+  expect(migration).toContain("'kind', 'ACKNOWLEDGEMENT'");
+  expect(migration).not.toContain("'kind', 'EXECUTION_EFFECT'");
+  expect(migration).toContain("'executionStatus', 'INDETERMINATE'");
+  expect(migration).toContain(`"status" = 'INDETERMINATE'`);
+  expect(migration).toContain("IN ('ACHIEVED', 'PARTIAL')");
+  expect(migration).toContain('RAISE NOTICE');
 });

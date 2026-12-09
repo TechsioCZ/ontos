@@ -249,7 +249,7 @@ export const catalogStep = <A, E extends CatalogFailure, R>(
   effect.pipe(
     Effect.tapError((failure) => Console.error('Catalog diagnostic', catalogFailureDiagnostic(failure, context))),
   );
-const readRecords = (client: SeedClient, view: (typeof Request.Type)['view']) =>
+const readRecords = (client: SeedClient, view: NonNullable<(typeof Request.Type)['view']>) =>
   client.call('merchandise', '/reads/records', Request, { view }, Response);
 const jsonRead = <S extends Schema.Top>(file: string, schema: S) =>
   Effect.gen(function* readJson() {
@@ -484,9 +484,10 @@ const seedPhotoSource = (before: CatalogProduct, source: CatalogProduct): Catalo
   if (before.variants !== undefined) {
     photos.variants = before.variants.map((variant) => ({
       ...variant,
-      imageSrc: isMediaImageReference(variant.imageSrc ?? '')
-        ? variant.imageSrc
-        : (source.variants?.find(({ id }) => id === variant.id)?.imageSrc ?? source.imageSrc ?? ''),
+      imageSrc:
+        variant.imageSrc !== undefined && isMediaImageReference(variant.imageSrc)
+          ? variant.imageSrc
+          : (source.variants?.find(({ id }) => id === variant.id)?.imageSrc ?? source.imageSrc ?? ''),
     }));
   }
   return photos;
@@ -570,7 +571,7 @@ const representativesOf = (
   categories: readonly PlannedCategory[],
   candidate: (entry: PlannedProduct) => boolean,
 ) => {
-  const usable = new Set(products.filter(candidate).map(({ before }) => before.id));
+  const usable = new Set(products.flatMap((entry) => (candidate(entry) ? [entry.before.id] : [])));
   return categoryRepresentatives(
     products.map(({ before }) => before),
     categories.map(({ before }) => before),
@@ -596,7 +597,10 @@ const resolveMarketingPhotos = (root: string) =>
         isMarketingCatalogImage(image ?? '') ? replacement : (image ?? '');
       const photos: Types.Mutable<CatalogProduct> = {
         ...entry.photos,
-        images: (entry.photos.images ?? []).map(replace).filter((image) => image !== ''),
+        images: (entry.photos.images ?? []).flatMap((image) => {
+          const replaced = replace(image);
+          return replaced === '' ? [] : [replaced];
+        }),
         imageSrc: replace(entry.photos.imageSrc),
       };
       if (entry.photos.variants !== undefined) {
@@ -639,19 +643,25 @@ const summarizePlan = (root: string) =>
       estimatedApplyMinutes: Math.ceil(estimatedSeconds / 60),
       fingerprint,
       imagesToUpload: allImages.length,
-      overflowGroups: plan.products
-        .map((entry) => ({ entry, photos: productPhotoPlan(entry.photos, new Set(entry.unavailable)) }))
-        .filter(({ photos }) => photos.fallback > 0)
-        .map(({ entry, photos }) => ({
-          fallback: photos.fallback,
-          id: entry.before.id,
-          kept: photos.kept.length,
-          name: entry.before.name,
-          variantsUsingFallback: (entry.photos.variants ?? []).filter(
-            ({ imageSrc = '' }) =>
-              imageSrc !== '' && !photos.kept.includes(imageSrc) && !variantOwnUpload(photos.gallery, imageSrc),
-          ).length,
-        })),
+      overflowGroups: plan.products.flatMap((entry) => {
+        const photos = productPhotoPlan(entry.photos, new Set(entry.unavailable));
+        if (photos.fallback === 0) {
+          return [];
+        }
+        const kept = new Set(photos.kept);
+        return [
+          {
+            fallback: photos.fallback,
+            id: entry.before.id,
+            kept: photos.kept.length,
+            name: entry.before.name,
+            variantsUsingFallback: (entry.photos.variants ?? []).filter(
+              ({ imageSrc = '' }) =>
+                imageSrc !== '' && !kept.has(imageSrc) && !variantOwnUpload(photos.gallery, imageSrc),
+            ).length,
+          },
+        ];
+      }),
       products: plan.products.length,
       productsToChange: changed.length,
       productTextChanges: plan.products.filter(({ before }) => textChanges(before)).length,
@@ -683,8 +693,10 @@ const recoverUploads = (client: SeedClient, root: string, entry: PlannedProduct,
     const stored = (yield* fs.exists(journal)) ? yield* jsonRead(journal, UploadState) : { mapping: {} };
     const mapping = new Map(Object.entries(stored.mapping));
     const known = new Set(mapping.values());
+    const plannedImages = new Set(entry.before.images);
+    const currentImages = new Set(current.images);
     for (const reference of current.images ?? []) {
-      const planned = (entry.before.images ?? []).includes(reference);
+      const planned = plannedImages.has(reference);
       if (reference.startsWith('media:') && !known.has(reference)) {
         const media = yield* client.call(
           'merchandise',
@@ -705,7 +717,7 @@ const recoverUploads = (client: SeedClient, root: string, entry: PlannedProduct,
       }
     }
     for (const reference of mapping.values()) {
-      if (!(current.images ?? []).includes(reference)) {
+      if (!currentImages.has(reference)) {
         return yield* fail('A checkpoint photo was removed; manual review required.');
       }
     }
@@ -763,6 +775,7 @@ const applyProduct = (client: SeedClient, root: string, entry: PlannedProduct) =
       }
     }
     const kept = keptPhotos(entry);
+    const keptSet = new Set(kept);
     const resolve = (image: string) => mapping.get(image) ?? (isBrandedCatalogImage(image) ? '' : image);
     const order = galleryOrder(kept, resolve);
     const { product: gallery } = yield* readProduct(client, id);
@@ -782,7 +795,7 @@ const applyProduct = (client: SeedClient, root: string, entry: PlannedProduct) =
         if (isMediaImageReference(source)) {
           return { ...variant, imageSrc: source };
         }
-        return { ...variant, imageSrc: kept.includes(source) ? resolve(source) : main };
+        return { ...variant, imageSrc: keptSet.has(source) ? resolve(source) : main };
       });
     }
     const { product: current, revision } = yield* readProduct(client, id);

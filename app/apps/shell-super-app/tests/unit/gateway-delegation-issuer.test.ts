@@ -13,6 +13,7 @@ import {
   OperationContextUnavailable,
   PrincipalResolver,
   PrincipalBindingMissingError,
+  PrincipalResolverUnavailableError,
   TenantModuleStateReadUnavailableError,
   TenantModuleStateService,
   TenantModuleStateRecordSchema,
@@ -145,6 +146,8 @@ interface DelegationCase {
    * exactly these companies (D6), instead of the scripted resolver.
    */
   readonly registeredCompanies?: readonly string[];
+  /** Which identity lookup the Principal resolver cannot answer. */
+  readonly resolverOutage?: 'caller' | 'subject';
   readonly signerUnavailable?: boolean;
   readonly source?: Omit<Partial<typeof GatewayContextV2ClaimsSchema.Encoded>, 'ver'> & {
     readonly act?: unknown;
@@ -622,6 +625,9 @@ const delegationCase = Effect.fn('DelegationIssuerTest.case')(function* delegati
         PrincipalResolver,
         makePrincipalResolverDouble({
           resolveBetterAuthApiKey: (keyId) => {
+            if (input.resolverOutage === (keyId === callerKeyId ? 'caller' : 'subject')) {
+              return Effect.fail(new PrincipalResolverUnavailableError({ reason: 'Controlled resolver outage' }));
+            }
             if (keyId === callerKeyId) {
               return Effect.succeed({ ...callerIdentity, principalKind: callerKind });
             }
@@ -639,15 +645,17 @@ const delegationCase = Effect.fn('DelegationIssuerTest.case')(function* delegati
       Effect.provideService(AuthenticationNamespaceRegistry, staffNamespace),
       Effect.provide(
         Layer.mock(TenantModuleStateService, {
-          getTenantModuleStates: () =>
-            input.moduleState === 'unavailable'
-              ? Effect.fail(
-                  new TenantModuleStateReadUnavailableError({
-                    code: 'tenant_module_state_read_unavailable',
-                    reason: 'Controlled unavailable module state',
-                  }),
-                )
-              : Effect.succeed(statesHeld(input.moduleState, moduleStates)),
+          getTenantModuleStates: () => {
+            if (input.moduleState === 'unavailable') {
+              return Effect.fail(
+                new TenantModuleStateReadUnavailableError({
+                  code: 'tenant_module_state_read_unavailable',
+                  reason: 'Controlled unavailable module state',
+                }),
+              );
+            }
+            return Effect.succeed(statesHeld(input.moduleState, moduleStates));
+          },
         }),
       ),
       Effect.provideService(GatewayDelegationExchangeLedger, {
@@ -1211,6 +1219,8 @@ const cryptoNegatives: readonly (readonly [string, DelegationCase, GatewayDelega
   ['revoked-original-binding', { originalBindingRevoked: true }, 'forbidden'],
   ['unavailable-module-state', { moduleState: 'unavailable' }, 'unavailable'],
   ['unavailable-auth-database', { authUnavailable: true }, 'unavailable'],
+  ['unavailable-caller-principal-resolver', { resolverOutage: 'caller' }, 'unavailable'],
+  ['unavailable-subject-principal-resolver', { resolverOutage: 'subject' }, 'unavailable'],
   ['disabled-original-key', { authRows: [[[false, null]]] }, 'forbidden'],
   ['unavailable-verification', { verificationUnavailable: true }, 'unavailable'],
   ['unavailable-current-catalog', { catalogUnavailable: true }, 'unavailable'],

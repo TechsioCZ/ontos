@@ -128,7 +128,7 @@ const command = Command.make(
     ),
 );
 const runtimeLive = Layer.effectDiscard(Command.run(command, { version: '1.0.0' })).pipe(
-  Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+  Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layerSecureRandom)),
 );
 NodeRuntime.runMain(Effect.scoped(Layer.build(runtimeLive)), {
   disableErrorReporting: true,

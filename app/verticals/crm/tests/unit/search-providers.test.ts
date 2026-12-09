@@ -110,7 +110,7 @@ interface ReaderScenario {
   readonly expectedScore?: number;
   readonly expectedTitle?: string;
   readonly indexCount?: number;
-  readonly indexState?: typeof state;
+  readonly indexState?: typeof state | undefined;
   readonly missingPredicate?: boolean;
   readonly ownerSnapshot?:
     | 'missing'

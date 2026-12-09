@@ -79,8 +79,8 @@ const unclaimable = (reason: string) => new HostedCredentialClaimError({ reason 
 /** The exposure a bundle with exactly one copy needs; refused for any other shape. */
 const requiredExposure = (source: string): Effect.Effect<string, HostedCredentialClaimError> => {
   const copies = storeCopiesIn(source);
-  const definitions = [...source.matchAll(CLAIM_DEFINITION)].map((match) => match.groups?.name);
-  const inits = [...source.matchAll(LAZY_STORE)].map((match) => match.groups?.init);
+  const definitions = [...source.matchAll(CLAIM_DEFINITION)].map((match) => match.groups?.['name']);
+  const inits = [...source.matchAll(LAZY_STORE)].map((match) => match.groups?.['init']);
   const [name] = definitions;
   const format = formatOf(source);
   if (copies !== 1 || definitions.length !== 1 || name === undefined || inits.length > 1) {
@@ -136,7 +136,7 @@ export const commonJsClaimShim = [
 const builtScripts = (fs: FileSystem.FileSystem, directory: string): Effect.Effect<readonly string[]> =>
   fs.readDirectory(directory, { recursive: true }).pipe(
     Effect.map((entries) =>
-      entries.filter((entry) => /\.(?:c|m)?js$/u.test(entry) && !entry.split(path.sep).includes('node_modules')),
+      entries.filter((entry) => /\.[cm]?js$/u.test(entry) && !entry.split(path.sep).includes('node_modules')),
     ),
     Effect.orElseSucceed((): readonly string[] => []),
   );

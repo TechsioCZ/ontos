@@ -1,18 +1,26 @@
 import { findPostgresFailure } from '@app/core-runtime';
 import { RecordKeySchema } from '@app/core-runtime/access/ids';
 import type { ListAccessPredicate } from '@app/core-runtime/access/decision/list-access';
+import { eq } from 'drizzle-orm';
 import { Effect, Option, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { MessageIntentIdSchema } from '../../shared/communication-intake.ts';
+import type { MessageHistoryListRequest } from '../../shared/apis/message-history-list.ts';
 import { messageHistoryDetailRead } from '../../src/api/message-history-detail.read.ts';
 import { messageHistoryListRead } from '../../src/api/message-history-list.read.ts';
-import { MESSAGE_HISTORY_MAX_PAGE_SIZE, MessageHistoryCursorSchema } from '../../shared/message-history-read.ts';
+import {
+  MESSAGE_HISTORY_MAX_PAGE_SIZE,
+  MESSAGE_HISTORY_MAX_SCAN_PAGES,
+  MessageHistoryCursorSchema,
+} from '../../shared/message-history-read.ts';
 import type { MessageHistoryListResultSchema } from '../../shared/message-history-read.ts';
 import {
   attemptRetryLinks,
   communicationDecisions,
   communicationRequests,
+  deliveryAttemptBindings,
+  deliveryAttemptCalls,
   deliveryAttempts,
   intentHandoffStops,
   intentResendLinks,
@@ -28,8 +36,18 @@ import { decideOne, ingest, minutesFromNow, step, targetOf } from '../support/hi
 import { communicationRequest, handoffDouble, originalRecipient } from '../support/intake-fixtures.ts';
 import type { RequestInput } from '../support/intake-fixtures.ts';
 import { decided, intakeWorld } from '../support/intake-world.ts';
+import {
+  answers as providerAnswers,
+  attemptsOf,
+  recoverableType,
+  reconcileOnly,
+  resolutionsOf,
+  stepWith,
+} from '../support/recovery-world.ts';
+import { privacyAllowed, privacyIndeterminate, privacyNotAllowed } from '../unit/support/privacy-fixtures.ts';
 import { makeRuntimeDatabase, nativeServices } from '../support/persistence.fixture.ts';
 import { step22Double } from '../support/step22-observation-double.ts';
+import { compositionSnapshot } from '../support/production-composition.fixture.ts';
 
 /**
  * [#1409] The public history Reads through Core's REAL Read lifecycle over REAL owner SQL on native PostgreSQL as the runtime
@@ -42,6 +60,7 @@ const LIST = 'communications.core.message-history.list';
 const LIST_MASK = 'communications.core.message-history-recipient-mask.list';
 const READ = 'communications.core.message-history.read';
 const READ_MASK = 'communications.core.message-history-recipient-mask.read';
+const READ_CORRELATION = 'communications.core.message-history-provider-correlation.read';
 const allowed = { [LIST]: 'allowed', [LIST_MASK]: 'allowed', [READ]: 'allowed', [READ_MASK]: 'allowed' } as const;
 const LEGAL_ENTITY_ONE = 'a1111111-1111-4111-8111-111111111111';
 const LEGAL_ENTITY_TWO = 'a2222222-2222-4222-8222-222222222222';
@@ -115,8 +134,13 @@ const submitOne = Effect.fn('HistoryAccessTest.submitOne')(function* submitSingl
   });
 });
 
+/** The Reads as deployed: under the active composition, so their call to Core's delivery state resolves (#1660, #1672). */
 const readsOf = (client: Client, world: World, options: Partial<AccessReadOptions> = {}) =>
-  accessReads(client, { access: allowed, tenantId: world.tenantId, ...options });
+  compositionSnapshot().pipe(
+    Effect.flatMap((composition) =>
+      accessReads(client, { access: allowed, composition, tenantId: world.tenantId, ...options }),
+    ),
+  );
 
 /** The tag of the typed failure of a Read: what the caller is told, never what the store holds. */
 const failureOf = <Value, Failure, Requirements>(effect: Effect.Effect<Value, Failure, Requirements>) =>
@@ -131,6 +155,8 @@ const historyRows = (world: World) =>
     Effect.all(
       {
         attempts: tx.select().from(deliveryAttempts),
+        bindings: tx.select().from(deliveryAttemptBindings),
+        calls: tx.select().from(deliveryAttemptCalls),
         conflicts: tx.select().from(providerObservationConflicts),
         decisions: tx.select().from(communicationDecisions),
         intents: tx.select().from(messageIntents),
@@ -154,7 +180,7 @@ const cursorOf = (page: Page) =>
 const sqlStateOf = (failure: Parameters<typeof findPostgresFailure>[0]) =>
   Option.match(findPostgresFailure(failure), { onNone: () => 'none', onSome: ({ code }) => code });
 
-const ADDRESS_LIKE = /[A-Za-z0-9._+-]+@[A-Za-z0-9-]+\.[A-Za-z]|https?:\/\/|<\/?[a-z][^>]*>|token|password|\botp\b/iu;
+const ADDRESS_LIKE = /[\w.+-]@[a-z\d-]+\.[a-z]|https?:\/\/|<\/?[a-z][^>]*>|token|password|\botp\b/iu;
 
 describe('The public history Reads over native PostgreSQL (#1409)', () => {
   it.live(
@@ -196,7 +222,43 @@ describe('The public history Reads over native PostgreSQL (#1409)', () => {
           expect(text).not.toMatch(ADDRESS_LIKE);
           expect(text).not.toMatch(/"(?:body|subject|html|text|content|payload|url|link)"/u);
         }
-        expect(reads.harness.snapshot().evidenceWrites).toBe(2);
+        // per history Read: its own row, the call evidence of its call to Core's delivery state, and the row of Core's own Read
+        // that answered it (#1660, #1672)
+        expect(reads.harness.snapshot().evidenceWrites).toBe(6);
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live(
+    "[AD-5 T3-27] a drop by the provider's suppression list after the send is stored and read as a drop, naming no cause",
+    () =>
+      Effect.gen(function* suppressionListDrop() {
+        const { client, world } = yield* setup();
+        const { intentId } = yield* decideOne(world);
+        yield* step(world, handoffDouble(), intentId);
+        const [attempt] = yield* world.read((tx) => tx.select().from(deliveryAttempts));
+        yield* ingest(
+          world,
+          step22Double.droppedBySuppressionList(targetOf(world, intentId, attempt?.attemptId ?? ''), {
+            key: 'evt-suppressed-1',
+            observedAt: yield* minutesFromNow(1),
+          }),
+        );
+        const [stored] = yield* world.read((tx) => tx.select().from(providerObservations));
+        expect(stored?.evidence).toEqual({
+          basis: 'PROVIDER_EVENT',
+          failureClass: 'DROPPED_BY_PROVIDER',
+          kind: 'DELIVERY_FAILED',
+        });
+        const reads = yield* readsOf(client, world, { access: { ...allowed, [READ_CORRELATION]: 'allowed' } });
+        const detail = yield* reads.detail({ intentId }).pipe(Effect.provide(visibleToAll().layer));
+        expect(detail.message.headline.reasonCodes).toEqual(['DROPPED_BY_PROVIDER']);
+        expect(detail.message.providerCorrelation?.[0]?.lastObservation).toMatchObject({
+          failureClass: 'DROPPED_BY_PROVIDER',
+        });
+        expect(detail.message.providerCorrelation?.[0]?.lastObservation).not.toHaveProperty('dropCause');
+        expect(detail.timeline.find(({ kind }) => kind === 'PROVIDER_OBSERVED')?.reasonCodes).toEqual([
+          'DROPPED_BY_PROVIDER',
+        ]);
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 
@@ -358,8 +420,8 @@ describe('The public history Reads over native PostgreSQL (#1409)', () => {
           descriptor.accessDeclaration?.key ?? '',
           ...(descriptor.accessFieldGroups?.map(({ key }) => key) ?? []),
         ]);
-        // the two Reads' own declarations and field groups (the history of no-message decisions, links and template use added one group)
-        expect(declared).toHaveLength(5);
+        // the two Reads' own declarations and field groups (template use and the provider correlation added one group each)
+        expect(declared).toHaveLength(6);
         expect(declared.every((key) => key.startsWith('communications.core.'))).toBe(true);
         const access = Object.fromEntries(declared.map((key) => [key, 'allowed' as const]));
         const reads = yield* readsOf(client, world, { access, legalEntityId: LEGAL_ENTITY_ONE });
@@ -373,13 +435,19 @@ describe('The public history Reads over native PostgreSQL (#1409)', () => {
         // the source is only a reference: no Order, Counterparty, Party or document field exists in the result
         expect(item?.source.scope.counterpartyRef).toMatchObject({ resourceId: 'counterparty-1' });
         // `documents` and `links` are the references the message carries (#1409): Media Asset and approved link references, never a URL or bytes
+        // and what Core's Outbox does with the message (#1660, #1672): Core answered with no grant of its own, in a selected
+        // company, and holds no delivery of this one
+        expect(item?.coreDeliveries).toEqual([]);
+        expect(detail.message.coreDeliveries).toEqual([]);
         const allowedKeys = new Set([
+          'coreDeliveries',
           'decidedAt',
           'documents',
           'headline',
           'intentId',
           'lastEventAt',
           'links',
+          'providerCorrelation',
           'recipient',
           'requestId',
           'slotKey',
@@ -422,6 +490,45 @@ describe('The public history Reads over native PostgreSQL (#1409)', () => {
         expect(structural).not.toBe('ReadHandlerUnavailable');
         // the history of the SAME occurrence in the tenant-level scope is another scope: it is not here
         expect((yield* reads.list().pipe(Effect.provide(outage.layer))).items).toEqual([]);
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live(
+    '[#1660 #1672] a source-scoped backlog that asks Core page by page asks the source owner once per request, not per page',
+    () =>
+      Effect.gen(function* oneVerdict() {
+        const { client, world } = yield* setup();
+        for (const occurrenceId of ['scoped-1', 'scoped-2', 'scoped-3']) {
+          yield* submitOne(world, { counterpartyId: 'counterparty-1', occurrenceId });
+        }
+        const reads = yield* readsOf(client, world);
+        const scope = { counterpartyRef: profileRef('counterparty-1') };
+        // three messages in progress and none stuck in Core: a page of one scans all three, each in its own transaction
+        const owner = visibilityDouble(() => 'VISIBLE');
+        const stuck = yield* reads
+          .list({ attention: ['NEEDS_REEVALUATION'], limit: 1, scope })
+          .pipe(Effect.provide(owner.layer));
+        expect(stuck.items).toEqual([]);
+        expect(stuck).not.toHaveProperty('nextCursor');
+        expect(owner.asked).toHaveLength(1);
+        // the next page of the backlog is another request: it asks the owner again, and only once
+        const waiting = yield* reads
+          .list({ attention: ['IN_PROGRESS'], limit: 1, scope })
+          .pipe(Effect.provide(owner.layer));
+        expect(waiting.items).toHaveLength(1);
+        const next = yield* reads
+          .list({ attention: ['IN_PROGRESS'], cursor: yield* cursorOf(waiting), limit: 1, scope })
+          .pipe(Effect.provide(owner.layer));
+        expect(next.items).toHaveLength(1);
+        expect(owner.asked).toHaveLength(3);
+        // a verdict is never carried into a request the owner refuses
+        const hidden = visibilityDouble(() => 'NOT_VISIBLE');
+        expect(
+          yield* failureOf(
+            reads.list({ attention: ['NEEDS_REEVALUATION'], limit: 1, scope }).pipe(Effect.provide(hidden.layer)),
+          ),
+        ).toBe('ReadHandlerNotFound');
+        expect(hidden.asked).toHaveLength(1);
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 
@@ -608,10 +715,11 @@ describe('A page of the history is loaded with a bounded number of statements (#
       const many = yield* readsOf(client, world);
       expect((yield* many.list().pipe(Effect.provide(visibility.layer))).items).toHaveLength(5);
       // the page query, the three statements of requests, decisions and intents and one per append-only child table (eight,
-      // with the recovery evaluations and the conflict resolutions of #1403, and two more for the provider observations and the
-      // no-message decisions of #1402): the same for one message and for five, which is the N+1 guard
+      // with the recovery evaluations and the conflict resolutions of #1403, two more for the provider observations and the
+      // no-message decisions of #1402, the attempt bindings of #1672, and Core's one page query of the delivery state of the
+      // page's messages, #1660): the same for one message and for five, which is the N+1 guard
       expect(many.ownerStatements()).toBe(one.ownerStatements());
-      expect(many.ownerStatements()).toBeLessThanOrEqual(14);
+      expect(many.ownerStatements()).toBeLessThanOrEqual(16);
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 });
@@ -686,5 +794,411 @@ describe('History reads, refusals and permission changes never delete or rewrite
         const page = yield* reads.list().pipe(Effect.provide(visibleToAll().layer));
         expect(page.items[0]?.headline.status).toBe('DELIVERED');
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+});
+
+describe('Operational diagnostics are the same safe history (#1672, #1660)', () => {
+  it.live(
+    'shows the provider correlation of an unresolved attempt only with its field permission, and reading changes nothing',
+    () =>
+      Effect.gen(function* diagnostics() {
+        const { client, world } = yield* setup();
+        const { intentId } = yield* decideOne(world);
+        const handoff = handoffDouble(providerAnswers.timeout);
+        yield* stepWith(world, handoff, intentId);
+        const before = JSON.stringify(yield* historyRows(world));
+        const visibility = visibleToAll();
+
+        const without = yield* readsOf(client, world);
+        const plain = yield* without.detail({ intentId }).pipe(Effect.provide(visibility.layer));
+        expect(plain.message).not.toHaveProperty('providerCorrelation');
+        expect(JSON.stringify(plain)).not.toMatch(/fixture-provider|fixture-account/u);
+        // what is unresolved and who has to find out is part of the headline, with or without the correlation
+        expect(plain.message.headline).toMatchObject({
+          reasonCodes: ['EFFECT_UNKNOWN_RECONCILIATION_REQUIRED'],
+          responsibleCapability: 'MESSAGING_ADAPTER',
+          status: 'INDETERMINATE',
+        });
+
+        const granted = yield* readsOf(client, world, { access: { ...allowed, [READ_CORRELATION]: 'allowed' } });
+        const detail = yield* granted.detail({ intentId }).pipe(Effect.provide(visibility.layer));
+        expect(detail.message.providerCorrelation).toEqual([
+          {
+            accountRef: 'fixture-account',
+            attemptNumber: 1,
+            environment: 'fixture',
+            providerKey: 'fixture-provider',
+            responsibleCapability: 'MESSAGING_ADAPTER',
+            unresolvedReason: 'EFFECT_UNKNOWN_RECONCILIATION_REQUIRED',
+          },
+        ]);
+        // no digest, idempotency key, configuration or content travels with it
+        expect(JSON.stringify(detail)).not.toMatch(
+          /ontos-(?:[a-z0-9]+-)?attempt-|fixture-content-digest|fixture-digest-key/u,
+        );
+        const page = yield* granted.list().pipe(Effect.provide(visibility.layer));
+        expect(page.items).toHaveLength(1);
+        expect(page.items[0]).not.toHaveProperty('providerCorrelation');
+        expect(page.items[0]?.headline.responsibleCapability).toBe('MESSAGING_ADAPTER');
+
+        // the correlation permission alone reads nothing, and no Read sends or writes
+        const alone = yield* readsOf(client, world, { access: { [READ_CORRELATION]: 'allowed' } });
+        expect(yield* failureOf(alone.detail({ intentId }).pipe(Effect.provide(visibility.layer)))).toBe(
+          'ReadPermissionDenied',
+        );
+        expect(handoff.calls).toHaveLength(1);
+        expect(JSON.stringify(yield* historyRows(world))).toBe(before);
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live('keeps a Privacy stop, a provider suppression and an unknown effect apart in the list', () =>
+    Effect.gen(function* distinctReasons() {
+      const { client, world } = yield* setup();
+      const unknown = yield* submitOne(world, { occurrenceId: 'unknown' });
+      yield* stepWith(world, handoffDouble(providerAnswers.timeout), unknown);
+      const dropped = yield* submitOne(world, { occurrenceId: 'dropped' });
+      yield* stepWith(world, handoffDouble(providerAnswers.accepted), dropped);
+      const [attempt] = yield* world.read((tx) =>
+        tx.select().from(deliveryAttempts).where(eq(deliveryAttempts.intentId, dropped)),
+      );
+      yield* ingest(
+        world,
+        step22Double.bounced(
+          targetOf(world, dropped, attempt?.attemptId ?? ''),
+          { key: 'evt-dropped', observedAt: yield* minutesFromNow(1) },
+          'DROPPED_BY_PROVIDER',
+        ),
+      );
+      const stopped = yield* submitOne(world, { occurrenceId: 'privacy', recipient: 'customer-2' });
+      world.privacy.answers.set('customer-2', privacyNotAllowed());
+      yield* stepWith(world, handoffDouble(providerAnswers.accepted), stopped);
+
+      const reads = yield* readsOf(client, world);
+      const page = yield* reads.list().pipe(Effect.provide(visibleToAll().layer));
+      const byId = new Map(page.items.map((item) => [item.intentId, item.headline]));
+      expect(byId.get(unknown)).toMatchObject({
+        reasonCodes: ['EFFECT_UNKNOWN_RECONCILIATION_REQUIRED'],
+        status: 'INDETERMINATE',
+      });
+      expect(byId.get(stopped)).toMatchObject({ reasonCodes: ['PRIVACY_NOT_ALLOWED'], status: 'SUPPRESSED' });
+      expect(byId.get(dropped)).toMatchObject({
+        permittedNextStep: 'SOURCE_OWNER_DECIDES',
+        providerAccepted: true,
+        reasonCodes: ['DROPPED_BY_PROVIDER'],
+        responsibleCapability: 'MESSAGING_ADAPTER',
+        status: 'FAILED',
+      });
+      expect(byId.get(stopped)).toMatchObject({
+        permittedNextStep: 'SOURCE_OWNER_DECIDES',
+        responsibleCapability: 'PRIVACY',
+      });
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+});
+
+describe('The history list is the backlog of its exact scope (#1672, #1660)', () => {
+  it.live(
+    'lists only the waiting and unresolved messages, with their reason, owner, age and next step, and writes nothing',
+    () =>
+      Effect.gen(function* backlog() {
+        const { client, world } = yield* setup();
+        // oldest first, so the finished messages are the NEWEST rows a filtered page has to step over
+        const waiting = yield* submitOne(world, { occurrenceId: 'waiting' });
+        const unknown = yield* submitOne(world, { occurrenceId: 'unknown' });
+        yield* stepWith(world, handoffDouble(providerAnswers.timeout), unknown);
+        const stopped = yield* submitOne(world, { occurrenceId: 'privacy', recipient: 'customer-2' });
+        world.privacy.answers.set('customer-2', privacyNotAllowed());
+        yield* stepWith(world, handoffDouble(providerAnswers.accepted), stopped);
+        const accepted = yield* submitOne(world, { occurrenceId: 'accepted' });
+        const handoff = handoffDouble(providerAnswers.accepted);
+        yield* stepWith(world, handoff, accepted);
+        const before = JSON.stringify(yield* historyRows(world));
+        const reads = yield* readsOf(client, world);
+        const visibility = visibleToAll();
+
+        const open = yield* reads
+          .list({ attention: ['IN_PROGRESS', 'NEEDS_RECONCILIATION', 'NEEDS_REEVALUATION', 'UNKNOWN'] })
+          .pipe(Effect.provide(visibility.layer));
+        expect(open.nextCursor).toBeUndefined();
+        expect(open.items.map(({ headline, intentId }) => [intentId, headline])).toMatchObject([
+          [
+            unknown,
+            {
+              attention: 'UNKNOWN',
+              permittedNextStep: 'RECORD_QUALIFIED_EVIDENCE',
+              responsibleCapability: 'MESSAGING_ADAPTER',
+            },
+          ],
+          [
+            waiting,
+            {
+              attention: 'IN_PROGRESS',
+              permittedNextStep: 'INSPECT_CORE_DELIVERY',
+              reasonCodes: ['HANDOFF_NOT_EVALUATED'],
+              responsibleCapability: 'CORE_DELIVERY',
+            },
+          ],
+        ]);
+        expect(
+          open.items.every(({ decidedAt, lastEventAt }) => decidedAt !== undefined && lastEventAt !== undefined),
+        ).toBe(true);
+
+        const failed = yield* reads.list({ attention: ['FAILURE'] }).pipe(Effect.provide(visibility.layer));
+        expect(failed.items).toMatchObject([
+          {
+            headline: {
+              permittedNextStep: 'SOURCE_OWNER_DECIDES',
+              reasonCodes: ['PRIVACY_NOT_ALLOWED'],
+              responsibleCapability: 'PRIVACY',
+            },
+            intentId: stopped,
+          },
+        ]);
+
+        // a page is bounded by the rows it scanned: following the cursor reaches every waiting row exactly once
+        const seen: string[] = [];
+        let page = yield* reads
+          .list({ attention: ['IN_PROGRESS', 'UNKNOWN'], limit: 1 })
+          .pipe(Effect.provide(visibility.layer));
+        seen.push(...idsOf(page));
+        while (page.nextCursor !== undefined) {
+          page = yield* reads
+            .list({ attention: ['IN_PROGRESS', 'UNKNOWN'], cursor: yield* cursorOf(page), limit: 1 })
+            .pipe(Effect.provide(visibility.layer));
+          seen.push(...idsOf(page));
+        }
+        expect(seen).toEqual([unknown, waiting]);
+
+        expect(JSON.stringify([open, failed])).not.toMatch(ADDRESS_LIKE);
+        expect(handoff.calls).toHaveLength(1);
+        expect(JSON.stringify(yield* historyRows(world))).toBe(before);
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live('shows another Tenant nothing of the backlog and refuses it without the list permission', () =>
+    Effect.gen(function* foreignBacklog() {
+      const { client, world } = yield* setup();
+      const waiting = yield* submitOne(world, { occurrenceId: 'waiting' });
+      const unknown = yield* submitOne(world, { occurrenceId: 'unknown' });
+      yield* stepWith(world, handoffDouble(providerAnswers.timeout), unknown);
+      const other = yield* intakeWorld(yield* makeRuntimeDatabase(), { recipients: RECIPIENTS });
+      const visibility = visibleToAll();
+      const foreign = yield* readsOf(client, other);
+
+      const page = yield* foreign
+        .list({ attention: ['IN_PROGRESS', 'UNKNOWN'] })
+        .pipe(Effect.provide(visibility.layer));
+      expect(page.items).toEqual([]);
+      expect(page.nextCursor).toBeUndefined();
+      expect(JSON.stringify(page)).not.toContain(waiting);
+      expect(yield* failureOf(foreign.detail({ intentId: unknown }).pipe(Effect.provide(visibility.layer)))).toBe(
+        'ReadHandlerNotFound',
+      );
+      const unpermitted = yield* readsOf(client, world, { access: {} });
+      expect(
+        yield* failureOf(unpermitted.list({ attention: ['UNKNOWN'] }).pipe(Effect.provide(visibility.layer))),
+      ).toBe('ReadPermissionDenied');
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+});
+
+type Attention = NonNullable<MessageHistoryListRequest['attention']>;
+
+/** A provider double that answers by the number of the call: the first call gets the first answer, the rest the last. */
+const scripted = (...answers: readonly (typeof providerAnswers)[keyof typeof providerAnswers][]) => {
+  let index = 0;
+  return handoffDouble(() => {
+    const answer = answers[Math.min(index, answers.length - 1)] ?? providerAnswers.accepted;
+    index += 1;
+    return answer();
+  });
+};
+const unconfigured = () => Effect.succeed({ kind: 'UNAVAILABLE', reason: 'configuration' } as const);
+const ALL_ATTENTIONS = [
+  'FAILURE',
+  'IN_PROGRESS',
+  'NEEDS_RECONCILIATION',
+  'NEEDS_REEVALUATION',
+  'NO_FAILURE',
+  'UNKNOWN',
+] as const;
+
+describe('The SQL candidates of the backlog filter lose no message the derivation would list (#1672)', () => {
+  it.live('lists, for every attention value, exactly the messages the unfiltered list derives it for', () =>
+    Effect.gen(function* agreement() {
+      const client = yield* nativeRuntimeClient;
+      const world = yield* intakeWorld(yield* makeRuntimeDatabase(), {
+        recipients: RECIPIENTS,
+        types: [recoverableType()],
+      });
+      const make = (name: string, recipient = 'customer-1') => submitOne(world, { occurrenceId: name, recipient });
+      const targetOfFirst = (intentId: Parameters<typeof targetOf>[1]) =>
+        attemptsOf(world, intentId).pipe(
+          Effect.flatMap(([first]) =>
+            first === undefined
+              ? Effect.die(`the message ${intentId} has no attempt to observe`)
+              : Effect.succeed(targetOf(world, intentId, first.attemptId)),
+          ),
+        );
+      const now = yield* minutesFromNow(0);
+      const later = yield* minutesFromNow(5);
+      const at = (key: string, observedAt = now) => ({ key, observedAt });
+
+      yield* make('waiting');
+      const clean = yield* make('clean');
+      yield* stepWith(world, handoffDouble(providerAnswers.accepted), clean);
+      const delivered = yield* make('delivered');
+      yield* stepWith(world, handoffDouble(providerAnswers.accepted), delivered);
+      yield* ingest(world, step22Double.delivered(yield* targetOfFirst(delivered), at('d-1')));
+      const unknown = yield* make('unknown');
+      yield* stepWith(world, handoffDouble(providerAnswers.timeout), unknown);
+      const rejected = yield* make('rejected');
+      yield* stepWith(world, handoffDouble(providerAnswers.refused), rejected);
+      // two attempts, the first refused and the second accepted
+      const retried = yield* make('retried');
+      const retrying = scripted(providerAnswers.rateLimited, providerAnswers.accepted);
+      yield* stepWith(world, retrying, retried);
+      yield* stepWith(world, retrying, retried);
+      expect((yield* attemptsOf(world, retried)).map(({ state }) => state)).toEqual(['REJECTED', 'ACCEPTED']);
+      const soft = yield* make('soft');
+      yield* stepWith(world, handoffDouble(providerAnswers.accepted), soft);
+      yield* ingest(world, step22Double.bounced(yield* targetOfFirst(soft), at('b-soft'), 'BOUNCED_TRANSIENT'));
+      // an acceptance proven by reconciliation after a dispute, which a later reconciliation settled
+      const settled = yield* make('settled');
+      yield* stepWith(world, handoffDouble(providerAnswers.timeout), settled);
+      const settledTarget = yield* targetOfFirst(settled);
+      expect(yield* ingest(world, step22Double.acceptanceProven(settledTarget, at('r-1')))).toBe('RECORDED');
+      expect(yield* ingest(world, step22Double.acceptanceProven(settledTarget, at('r-1', later)))).toBe('CONFLICT');
+      yield* reconcileOnly(world, settled, [step22Double.acceptanceProven(settledTarget, at('r-2', later))]);
+      expect(yield* resolutionsOf(world, settled)).toHaveLength(1);
+      // a delivery that is disputed and not settled
+      const disputed = yield* make('disputed');
+      yield* stepWith(world, handoffDouble(providerAnswers.accepted), disputed);
+      const disputedTarget = yield* targetOfFirst(disputed);
+      yield* ingest(world, step22Double.delivered(disputedTarget, at('d-2')));
+      expect(yield* ingest(world, step22Double.delivered(disputedTarget, at('d-2', later)))).toBe('CONFLICT');
+      const reconciledAway = yield* make('reconciled-away');
+      yield* stepWith(world, handoffDouble(providerAnswers.timeout), reconciledAway);
+      yield* ingest(world, step22Double.nonAcceptanceProven(yield* targetOfFirst(reconciledAway), at('n-1')));
+      const contradicted = yield* make('contradicted');
+      yield* stepWith(world, handoffDouble(providerAnswers.accepted), contradicted);
+      yield* ingest(world, step22Double.nonAcceptanceProven(yield* targetOfFirst(contradicted), at('n-2')));
+      // a delivery proven on an attempt whose own answer was unknown, and on one that was refused
+      const lateDelivered = yield* make('late-delivered');
+      yield* stepWith(world, handoffDouble(providerAnswers.timeout), lateDelivered);
+      yield* ingest(world, step22Double.delivered(yield* targetOfFirst(lateDelivered), at('d-3')));
+      const refusedThenDelivered = yield* make('refused-delivered');
+      yield* stepWith(world, handoffDouble(providerAnswers.refused), refusedThenDelivered);
+      yield* ingest(world, step22Double.delivered(yield* targetOfFirst(refusedThenDelivered), at('d-4')));
+      const broken = yield* make('configuration');
+      yield* stepWith(world, handoffDouble(unconfigured), broken);
+      // a permanent bounce blocks the address, so the message after it is stopped before any send (a suppression known beforehand)
+      const hard = yield* make('hard');
+      yield* stepWith(world, handoffDouble(providerAnswers.accepted), hard);
+      yield* ingest(world, step22Double.bounced(yield* targetOfFirst(hard), at('b-hard'), 'BOUNCED_PERMANENT'));
+      const blocked = yield* make('blocked');
+      yield* stepWith(world, handoffDouble(providerAnswers.accepted), blocked);
+      expect(yield* attemptsOf(world, blocked)).toEqual([]);
+      // Privacy: a proven stop, a held one, a stop that an accepted attempt superseded, a recovery held after a refusal
+      const privacyStopped = yield* make('privacy-proven', 'customer-2');
+      world.privacy.answers.set('customer-2', privacyNotAllowed());
+      yield* stepWith(world, handoffDouble(providerAnswers.accepted), privacyStopped);
+      const held = yield* make('privacy-held', 'customer-2');
+      world.privacy.answers.set('customer-2', privacyIndeterminate);
+      yield* stepWith(world, handoffDouble(providerAnswers.accepted), held);
+      const superseded = yield* make('stop-then-accepted', 'customer-2');
+      yield* stepWith(world, handoffDouble(providerAnswers.accepted), superseded);
+      world.privacy.answers.set('customer-2', privacyAllowed);
+      yield* stepWith(world, handoffDouble(providerAnswers.accepted), superseded);
+      const recoveryHeld = yield* make('recovery-held', 'customer-2');
+      yield* stepWith(world, handoffDouble(providerAnswers.rateLimited), recoveryHeld);
+      world.privacy.answers.set('customer-2', privacyIndeterminate);
+      yield* stepWith(world, handoffDouble(providerAnswers.accepted), recoveryHeld);
+
+      world.privacy.answers.set('customer-2', privacyAllowed);
+      const dropped = yield* make('dropped', 'customer-2');
+      yield* stepWith(world, handoffDouble(providerAnswers.accepted), dropped);
+      yield* ingest(world, step22Double.bounced(yield* targetOfFirst(dropped), at('b-drop'), 'DROPPED_BY_PROVIDER'));
+
+      const reads = yield* readsOf(client, world);
+      const visibility = visibleToAll();
+      const everything = yield* reads.list().pipe(Effect.provide(visibility.layer));
+      expect(everything.items).toHaveLength(21);
+      const idsFiltered = Effect.fn('HistoryAccessTest.idsFiltered')(function* filteredIds(attention: Attention) {
+        const seen: string[] = [];
+        let page = yield* reads.list({ attention, limit: 3 }).pipe(Effect.provide(visibility.layer));
+        seen.push(...idsOf(page));
+        while (page.nextCursor !== undefined) {
+          page = yield* reads
+            .list({ attention, cursor: yield* cursorOf(page), limit: 3 })
+            .pipe(Effect.provide(visibility.layer));
+          seen.push(...idsOf(page));
+        }
+        return seen.toSorted();
+      });
+      for (const value of ALL_ATTENTIONS) {
+        const expected = everything.items
+          .filter(({ headline }) => headline.attention === value)
+          .map(({ intentId }) => intentId);
+        // the shapes above reach every value, so no comparison is vacuous
+        expect(expected.length).toBeGreaterThan(0);
+        expect(yield* idsFiltered([value])).toEqual(expected.toSorted());
+      }
+      const rare: Attention = ['IN_PROGRESS', 'NEEDS_RECONCILIATION', 'NEEDS_REEVALUATION', 'UNKNOWN'];
+      expect(yield* idsFiltered(rare)).toEqual(
+        everything.items
+          .filter(({ headline }) => rare.includes(headline.attention))
+          .map(({ intentId }) => intentId)
+          .toSorted(),
+      );
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+});
+
+describe('A filtered page is bounded by what it scans, and says so when the budget ends (#1672)', () => {
+  it.live('reaches a rare attention value past many old failed messages on its first page', () =>
+    Effect.gen(function* rare() {
+      const { client, world } = yield* setup();
+      const unknown = yield* submitOne(world, { occurrenceId: 'rare-unknown' });
+      yield* stepWith(world, handoffDouble(providerAnswers.timeout), unknown);
+      world.privacy.answers.set('customer-2', privacyNotAllowed());
+      for (let index = 0; index < 12; index += 1) {
+        const failed = yield* submitOne(world, {
+          occurrenceId: `old-failed-${String(index)}`,
+          recipient: 'customer-2',
+        });
+        yield* stepWith(world, handoffDouble(providerAnswers.accepted), failed);
+      }
+      const reads = yield* readsOf(client, world);
+      const page = yield* reads.list({ attention: ['UNKNOWN'], limit: 2 }).pipe(Effect.provide(visibleToAll().layer));
+      expect(idsOf(page)).toEqual([unknown]);
+      expect(page.nextCursor).toBeUndefined();
+      expect(page).not.toHaveProperty('scanBudgetSpent');
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live('fills a page across several scanned pages and reports a spent budget instead of a silent empty page', () =>
+    Effect.gen(function* budget() {
+      const { client, world } = yield* setup();
+      const unknown = yield* submitOne(world, { occurrenceId: 'oldest-unknown' });
+      yield* stepWith(world, handoffDouble(providerAnswers.timeout), unknown);
+      // newer messages that the SQL candidates keep (an attempt without a request) although they are only in progress
+      for (let index = 0; index < MESSAGE_HISTORY_MAX_SCAN_PAGES + 2; index += 1) {
+        const intentId = yield* submitOne(world, { occurrenceId: `broken-${String(index)}` });
+        yield* stepWith(world, handoffDouble(unconfigured), intentId);
+      }
+      const reads = yield* readsOf(client, world);
+      const visibility = visibleToAll();
+      const first = yield* reads.list({ attention: ['UNKNOWN'], limit: 1 }).pipe(Effect.provide(visibility.layer));
+      expect(first.items).toEqual([]);
+      expect(first.nextCursor).toBeDefined();
+      expect(first.scanBudgetSpent).toBe(true);
+      const second = yield* reads
+        .list({ attention: ['UNKNOWN'], cursor: yield* cursorOf(first), limit: 1 })
+        .pipe(Effect.provide(visibility.layer));
+      expect(idsOf(second)).toEqual([unknown]);
+      expect(second.nextCursor).toBeUndefined();
+      expect(second).not.toHaveProperty('scanBudgetSpent');
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 });

@@ -1,8 +1,10 @@
 import {
   loadDatabaseConnectionPair,
+  makeActiveApplicationCompositionService,
   TrustedPrincipalContextSchema,
   trustVerifiedGatewayPrincipalContext,
 } from '@app/core-runtime';
+import type { ActiveApplicationCompositionSnapshotSchema } from '@app/core-runtime/modules/active-application-composition';
 import type { TestAccessOutcome } from '@app/core-runtime/testing/access-gate';
 import { makeReadTestHarness } from '@app/core-runtime/testing/reads';
 import { PgClient } from '@effect/sql-pg';
@@ -11,6 +13,7 @@ import { DateTime, Effect, Layer, Redacted, Schema } from 'effect';
 import type { MessageHistoryDetailRequest } from '../../shared/apis/message-history-detail.ts';
 import type { MessageHistoryListRequestSchema } from '../../shared/apis/message-history-list.ts';
 import type { TemplateRevisionListRequestSchema } from '../../shared/apis/template-revision-list.ts';
+import { ultramodernDeliveryUnit } from '../../shared/ultramodern-build.ts';
 import { messageHistoryDetailRead } from '../../src/api/message-history-detail.read.ts';
 import { messageHistoryListRead } from '../../src/api/message-history-list.read.ts';
 import { templateRevisionListRead } from '../../src/api/template-revision-list.read.ts';
@@ -86,6 +89,11 @@ export const visibilityDouble = (
 
 export interface AccessReadOptions {
   readonly access: TestAccessOutcome | Readonly<Record<string, TestAccessOutcome>>;
+  /**
+   * The active Application Composition this deployment runs under. A history Read resolves its call to Core's delivery state
+   * (#1660, #1672) against the installed catalog, so without one the call is unavailable and the history has no Core facts.
+   */
+  readonly composition?: typeof ActiveApplicationCompositionSnapshotSchema.Type;
   readonly legalEntityId?: string;
   readonly principalId?: string;
   readonly tenantId: string;
@@ -114,10 +122,13 @@ const principalFieldsOf = (options: AccessReadOptions) => {
   return fields;
 };
 
+/** The composition revision every execution of the harness runs under: the given composition's, or a fixed one. */
+const revisionOf = (options: AccessReadOptions) => options.composition?.composition.revision ?? COMPOSITION_REVISION;
+
 const principalOf = (options: AccessReadOptions) =>
   trustVerifiedGatewayPrincipalContext(
     Schema.decodeUnknownSync(TrustedPrincipalContextSchema)(principalFieldsOf(options)),
-    COMPOSITION_REVISION,
+    revisionOf(options),
   );
 
 /** The trusted operation scope the Read lifecycle installs, for a test that drives the owner service directly. */
@@ -132,9 +143,18 @@ export const accessReads = Effect.fn('CommunicationsAccessTest.reads')(function*
   const scope = { ...principal, correlationId: 'history-access-read' };
   const executeOwnerQuery = nativeOwnerQuery(client);
   const statements = { count: 0 };
+  const { composition } = options;
+  const deployment =
+    composition === undefined
+      ? {}
+      : {
+          applicationComposition: makeActiveApplicationCompositionService(Effect.succeed(composition)),
+          expectedDeployment: { appId: 'communications', buildMarker: ultramodernDeliveryUnit.buildMarker },
+        };
   const harness = yield* makeReadTestHarness({
+    ...deployment,
     access: options.access,
-    compositionRevision: COMPOSITION_REVISION,
+    compositionRevision: revisionOf(options),
     executeOwnerQuery: (query) => {
       statements.count += 1;
       return executeOwnerQuery(query);

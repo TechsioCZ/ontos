@@ -44,7 +44,7 @@ const reminderProblem = (draft: ReminderDraft, canSendEmail: boolean): string | 
   if (!canSendEmail) {
     return 'Odeslání e-mailem není dostupné – e-mailový poskytovatel není nastaven. Nic se neodeslalo.';
   }
-  if (!/^\S+@\S+\.\S+$/u.test(draft.recipient.trim())) {
+  if (!/^[^\s@]+@[^\s@][^\s@.]*\.[^\s@]+$/u.test(draft.recipient.trim())) {
     return 'Zadejte platnou e-mailovou adresu příjemce.';
   }
   if (textLength === 0) {

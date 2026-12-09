@@ -324,9 +324,9 @@ const vatSelect = (): HTMLSelectElement =>
 /** The VAT options as the list offers them: label and whether it can be picked. */
 const vatOptions = () =>
   [...document.querySelectorAll<HTMLElement>('[role="option"][data-value^="cz.vat."]')].map((option) => ({
-    disabled: option.dataset.disabled !== undefined,
+    disabled: option.dataset['disabled'] !== undefined,
     label: option.textContent.trim(),
-    value: option.dataset.value,
+    value: option.dataset['value'],
   }));
 
 /** Picks a classification through the native select the select component keeps in sync. */
@@ -475,7 +475,6 @@ it.layer(network, { excludeTestServices: true })('the price including VAT on the
   suite.effect('without a stored gross a classification change still shows no stored price', () =>
     Effect.gen(function* noStoredGross() {
       const { grossPriceMinor: _none, ...withoutGross } = productInput;
-      void _none;
       shown = Schema.decodeSync(ProductRecordSchema)({ ...withoutGross, taxClassificationCode: CZ_VAT_STANDARD });
       yield* Effect.promise(mount);
       expect(fieldById('detail-price-gross').value).toBe('není nastaveno');
@@ -546,7 +545,7 @@ it.layer(network, { excludeTestServices: true })('variant editing', (suite) => {
       ]);
       shown = {
         ...original,
-        variants: original.variants?.map((variant) => ({ ...variant, priceTiers: [tier] })),
+        variants: (original.variants ?? []).map((variant) => ({ ...variant, priceTiers: [tier] })),
       };
       shownTab = 'variants';
       yield* Effect.promise(mount);

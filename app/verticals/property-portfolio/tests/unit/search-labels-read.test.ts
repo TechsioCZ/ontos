@@ -7,7 +7,8 @@ import type { ContextAccessDecision, OperationalScope } from '@app/core-runtime'
 import { makeReadTestHarness } from '@app/core-runtime/testing/reads';
 import type { ReadTestOwnerQuery } from '@app/core-runtime/testing/reads';
 import { NodeCrypto } from '@effect/platform-node';
-import { Context, Crypto, DateTime, Effect, Exit, Layer, Predicate, Schema } from 'effect';
+import { Context, DateTime, Effect, Exit, Layer, Predicate, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { ConnectionError, SqlError } from 'effect/sql/SqlError';
 import { expect, it, rs } from 'effect-rstest';
 import { SearchLabelsRequestSchema, SearchLabelsResponseSchema } from '../../shared/apis/search-labels.ts';
@@ -117,7 +118,7 @@ const scenario = <Value, Failure, Requirements>(
 ) =>
   Effect.scoped(
     Effect.gen(function* readScenario() {
-      const cryptoServices = yield* Layer.build(NodeCrypto.layer);
+      const randomServices = yield* Layer.build(NodeCrypto.layerSecureRandom);
       let outcome: 'ALLOWED' | 'DENIED' | 'UNAVAILABLE' = 'ALLOWED';
       if (options.moduleDecision === 'denied') {
         outcome = 'DENIED';
@@ -141,7 +142,7 @@ const scenario = <Value, Failure, Requirements>(
         ownerRegistration: propertyPortfolioRegistration,
         permissionDecision: 'allowed',
         scope: options.operationScope ?? scope,
-      }).pipe(Effect.provideService(Crypto.Crypto, Context.get(cryptoServices, Crypto.Crypto)));
+      }).pipe(Effect.provideService(SecureRandom.SecureRandom, Context.get(randomServices, SecureRandom.SecureRandom)));
       const access = Context.get(yield* Layer.build(harness.layer), ContextAccess);
       const moduleCheck = rs
         .spyOn(access, 'modules')
@@ -467,7 +468,6 @@ it.effect('returns no foreign-tenant labels without reading storage, and require
       }),
     );
     const { legalEntityId: _company, ...unselected } = scope;
-    void _company;
     yield* scenario(
       (harness) =>
         Effect.gen(function* missingCompany() {

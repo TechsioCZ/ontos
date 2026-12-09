@@ -358,7 +358,7 @@ const loadInsertDuplicate = Effect.fn('AgentProposalCommand.loadInsertDuplicate'
     { concurrency: 1 },
   );
   // Count EVERY sibling, including decided ones: never deduplicate against a partial pending batch.
-  const rows = yield* transaction
+  return yield* transaction
     .select()
     .from(agentProposals)
     .where(
@@ -377,7 +377,6 @@ const loadInsertDuplicate = Effect.fn('AgentProposalCommand.loadInsertDuplicate'
     .orderBy(asc(agentProposals.position))
     .limit(51)
     .pipe(Effect.mapError(unavailable));
-  return rows;
 });
 
 /** Agents propose; a person proposes only their own changes through an approval connection, never withdraws them. */

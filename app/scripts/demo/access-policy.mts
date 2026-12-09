@@ -83,7 +83,8 @@ const modesFor = (
   }
   const wanted: readonly Cell['mode'][] =
     role.proposalReview === true ? ['run', 'propose', 'approve'] : ['run', 'propose'];
-  return wanted.filter((mode) => entry.modes.includes(mode));
+  const declared = new Set(entry.modes);
+  return wanted.filter((mode) => declared.has(mode));
 };
 
 const invalidModeOverride = (
@@ -91,11 +92,13 @@ const invalidModeOverride = (
   modes: readonly Cell['mode'][],
   role: PolicyRole,
   actorKind: PolicyActorKind,
-): boolean =>
-  entry === undefined ||
-  modes.length === 0 ||
-  new Set(modes).size !== modes.length ||
-  modes.some((mode) => !modesFor(entry, role, actorKind).includes(mode));
+): boolean => {
+  if (entry === undefined || modes.length === 0 || new Set(modes).size !== modes.length) {
+    return true;
+  }
+  const reachable = new Set(modesFor(entry, role, actorKind));
+  return modes.some((mode) => !reachable.has(mode));
+};
 
 const invalidSelectorOverride = (entry: CatalogSnapshotEntry | undefined, selector: RecordSelector): boolean =>
   entry === undefined || !entry.selectors.includes(selector);
@@ -110,13 +113,15 @@ const keysForModule = (
   const restricted = (role.restrictedModules ?? []).includes(moduleId);
   const access = role.modules[moduleId];
   const moduleEntries = catalog.filter((entry) => entry.moduleKey === moduleId);
+  const withheld = new Set(role.withoutKeys);
   const generic =
     restricted || access === undefined
       ? []
-      : moduleEntries
-          .filter((entry) => (access === 'read' ? entry.kind === 'read' || entry.kind === 'field_read' : true))
-          .map((entry) => entry.key)
-          .filter((key) => !(role.withoutKeys ?? []).includes(key));
+      : moduleEntries.flatMap((entry) =>
+          (access !== 'read' || entry.kind === 'read' || entry.kind === 'field_read') && !withheld.has(entry.key)
+            ? [entry.key]
+            : [],
+        );
   return [...new Set([...generic, ...named])];
 };
 
@@ -255,7 +260,7 @@ export interface PolicyMembershipRow {
  * holds `owner` in the tenant context, and both keep the `member` row administration stands on (O28).
  */
 export const policyRoleMemberships = (input: {
-  readonly legalEntityId?: string;
+  readonly legalEntityId?: string | undefined;
   readonly principalIds: readonly string[];
   readonly role: PolicyRole;
 }): readonly PolicyMembershipRow[] =>

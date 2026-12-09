@@ -63,7 +63,7 @@ export interface FormProps {
 
 const useK = () => {
   const { t } = useModernI18n();
-  return (key: string, options?: TOptions) => t(`facility-operations.assets.${key}`, options);
+  return (key: string, options: TOptions = {}) => t(`facility-operations.assets.${key}`, options);
 };
 
 const NONE = 'none';

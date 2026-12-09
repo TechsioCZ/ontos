@@ -98,7 +98,7 @@ export const makeMarketSearchProjector = Effect.gen(function* makeMarketSearchPr
       const snapshot = yield* source.load(context, target);
       if (
         snapshot.tenantId !== context.tenantId ||
-        !/^[1-9][0-9]*$/u.test(snapshot.projectionVersion) ||
+        !/^[1-9]\d*$/u.test(snapshot.projectionVersion) ||
         new Set(snapshot.records.map(({ marketId }) => marketId)).size !== snapshot.records.length ||
         ('marketId' in target && snapshot.records.some(({ marketId }) => marketId !== target.marketId))
       ) {

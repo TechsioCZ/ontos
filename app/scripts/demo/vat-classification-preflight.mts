@@ -108,19 +108,21 @@ const companyReport = (target: Target, products: readonly ProductRow[], orders: 
   });
   const migrated = products.length > 0 && products.every((product) => product.vatRate === undefined);
   return {
-    blocking: products
-      .filter((product) => !migrated && (product.vatRate === undefined || !MAPPED_RATES.has(product.vatRate)))
-      .map((product) => ({ ...priceOf(product), rate: rateOf(product) })),
+    blocking: products.flatMap((product) =>
+      !migrated && (product.vatRate === undefined || !MAPPED_RATES.has(product.vatRate))
+        ? [{ ...priceOf(product), rate: rateOf(product) }]
+        : [],
+    ),
     company: target.label,
     migrated,
     orderLinesByRate: countBy(
       orders.flatMap((order) => order.lines),
       (line) => String(line.vatRate),
     ),
-    ordersWithLinesOutside21And12: orders
-      .filter((order) => order.lines.some((line) => line.vatRate !== 21 && line.vatRate !== 12))
-      .map((order) => order.number),
-    productsAt10: products.filter((product) => product.vatRate === 10).map(priceOf),
+    ordersWithLinesOutside21And12: orders.flatMap((order) =>
+      order.lines.some((line) => line.vatRate !== 21 && line.vatRate !== 12) ? [order.number] : [],
+    ),
+    productsAt10: products.flatMap((product) => (product.vatRate === 10 ? [priceOf(product)] : [])),
     productsByRate: countBy(products, rateOf),
   };
 };

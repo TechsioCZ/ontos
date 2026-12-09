@@ -1,7 +1,6 @@
-import { Context, Crypto, Effect, Layer, Redacted } from 'effect';
-import { Hex } from 'effect/encoding';
+import { Context, Effect, Layer, Redacted } from 'effect';
+import { Digest } from 'effect/crypto';
 import { EmailDeliveryService } from '../server.ts';
-import { EmailDeliveryUnavailable } from '../unavailable.ts';
 import { emailEnvironment, emailTransport } from '../transport.ts';
 import type { EmailEnvironment, EmailTransportRuntime } from '../transport-runtime.ts';
 import type { DeliveryOutcome, EmailDeliverySource, PlannedEmail } from './contract.ts';
@@ -48,16 +47,10 @@ export const DISPATCH_BATCH_SIZE = 10;
 export const deliveryIdempotencyKey = Effect.fn('EmailDispatch.deliveryIdempotencyKey')(function* idempotencyKey(
   planned: DeliveryIdentity,
 ) {
-  const crypto = yield* Crypto.Crypto;
+  const digest = yield* Digest.Digest;
   const identity = `${planned.tenantId}/${planned.legalEntityId}/${planned.dedupeKey}`;
-  const digest = yield* crypto.digest('SHA-256', new TextEncoder().encode(identity)).pipe(
-    Effect.mapError((cause) =>
-      Object.defineProperty(new EmailDeliveryUnavailable({ reason: 'configuration' }), 'cause', {
-        value: Redacted.make(cause),
-      }),
-    ),
-  );
-  return `ontos-delivery-v1:${Hex.encode(digest)}`;
+  const fingerprint = yield* digest.digestHex(Digest.sha256, new TextEncoder().encode(identity));
+  return `ontos-delivery-v1:${fingerprint}`;
 });
 
 /** Called only after a ledger claim. Seeded fake recipients settle visibly as SKIPPED without touching the transport. */

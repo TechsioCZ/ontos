@@ -63,5 +63,5 @@ for (const [index, command] of commands.entries()) {
   }
 }
 it.effect('owner preparation does not re-decide run after Core admits an approval', () =>
-  prepareWorkforceCommand(payload.command, { ...principal, correlationId: 'approved-command' }),
+  prepareWorkforceCommand({ ...principal, correlationId: 'approved-command' }),
 );

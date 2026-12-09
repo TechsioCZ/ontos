@@ -1,8 +1,8 @@
 import { FinanceCompanyIdSchema } from '../../shared/apis/records.ts';
-import { NodeCrypto, NodeServices } from '@effect/platform-node';
+import { NodeServices } from '@effect/platform-node';
 import { expect, it } from 'effect-rstest';
-import { ConfigProvider, Crypto, DateTime, Effect, Layer, Schema } from 'effect';
-import { Hex } from 'effect/encoding';
+import { ConfigProvider, DateTime, Effect, Layer, Schema } from 'effect';
+import { Digest } from 'effect/crypto';
 import { ApplyCommandPayloadSchema, FinanceCommandSchema } from '../../shared/actions/apply-command.ts';
 import type { FinanceState, Invoice } from '../../shared/apis/records.ts';
 import { transitionFinance } from '../../src/services/persistence.service.ts';
@@ -101,7 +101,7 @@ const received = invoice('pf-1', {
   totalMinor: 3_120_000,
 });
 
-it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layer))('S08 POHODA XML handover end-to-end', (test) => {
+it.layer(Layer.merge(NodeServices.layer, Digest.layerWebCrypto))('S08 POHODA XML handover end-to-end', (test) => {
   test.effect('Nájempark: setup IČO + session name + registry partner become a valid, hashed, versioned dataPack', () =>
     Effect.gen(function* siampark() {
       const configured = yield* run(
@@ -133,9 +133,8 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layer))('S08 POHODA XML hand
       expect(created?.issuerName).toBe('Nájempark');
       expect(created?.issuerIco).toBe('12345678');
       const content = created?.content ?? '';
-      const crypto = yield* Crypto.Crypto;
-      const digest = yield* crypto.digest('SHA-256', new TextEncoder().encode(content));
-      expect(created?.sha256).toBe(Hex.encode(digest));
+      const digest = yield* Digest.Digest;
+      expect(created?.sha256).toBe(yield* digest.digestHex(Digest.sha256, new TextEncoder().encode(content)));
       expect(content).toContain('id="UP-2026-001-v1" ico="12345678"');
       expect(content).toContain('<typ:company>Nájempark</typ:company>');
       expect(content).toContain('<typ:dic>CZ12345678</typ:dic>');

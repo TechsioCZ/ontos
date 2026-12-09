@@ -25,6 +25,7 @@ import {
   useAtomValue,
 } from '@app/core-runtime/ui/form';
 import { useModernI18n } from '@modern-js/plugin-i18n/runtime';
+import type { UseModernI18nReturn } from '@modern-js/plugin-i18n/runtime';
 import { Badge } from '@techsio/ui-kit/atoms/badge';
 import { Button } from '@techsio/ui-kit/atoms/button';
 import { StatusText } from '@techsio/ui-kit/atoms/status-text';
@@ -443,7 +444,7 @@ interface SubmitOrderFromQuoteInput {
   readonly run: RunCommand;
   readonly setError: (value: string | undefined) => void;
   readonly state: PurchasingState;
-  readonly t: ReturnType<typeof useModernI18n>['t'];
+  readonly t: UseModernI18nReturn['t'];
   readonly toast: ReturnType<typeof useToast>;
   readonly warehouseId: string;
 }
@@ -483,7 +484,7 @@ interface SubmitQuoteRejectionInput {
   readonly setBusy: (value: boolean) => void;
   readonly setError: (value: string | undefined) => void;
   readonly setRejecting: (value: boolean) => void;
-  readonly t: ReturnType<typeof useModernI18n>['t'];
+  readonly t: UseModernI18nReturn['t'];
   readonly toast: ReturnType<typeof useToast>;
 }
 const submitQuoteRejection = Effect.fn('FacilityOperations.Purchasing.submitQuoteRejection')(function* rejectQuote(

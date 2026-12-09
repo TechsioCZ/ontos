@@ -215,8 +215,9 @@ const categoryTransferred = (
       );
     }),
   );
-const fieldCovered = (field: ProfileExportField, activity: ProcessingActivity, context: SourceProcessingContext) =>
-  activity.dataCoverage.some(
+const fieldCovered = (field: ProfileExportField, activity: ProcessingActivity, context: SourceProcessingContext) => {
+  const intendedCategories = new Set(context.intendedScope.dataCategoryRefs);
+  return activity.dataCoverage.some(
     (coverage) =>
       coverage.ownerModuleId === 'party.registry' &&
       coverage.ownerCapability === 'party.registry.customer-profile-export.read' &&
@@ -224,10 +225,11 @@ const fieldCovered = (field: ProfileExportField, activity: ProcessingActivity, c
       coverage.dataCategoryRef.tenantId === context.tenantId &&
       coverage.systemOfRecordRef.tenantId === context.tenantId &&
       activity.systemOfRecordRefs.some((ref) => refEquivalent(ref, coverage.systemOfRecordRef)) &&
-      context.intendedScope.dataCategoryRefs.includes(coverage.dataCategoryRef.resourceId) &&
+      intendedCategories.has(coverage.dataCategoryRef.resourceId) &&
       activity.dataCategoryRefs.some((ref) => refEquivalent(ref, coverage.dataCategoryRef)) &&
       categoryTransferred(activity, context, coverage.dataCategoryRef),
   );
+};
 
 export interface ProfileExportApproval {
   readonly decision: PrivacyApplicabilityDecision;

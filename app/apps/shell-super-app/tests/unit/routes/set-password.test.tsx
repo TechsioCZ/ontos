@@ -36,7 +36,7 @@ it.effect('renders no password field on the server, so nothing can be posted bef
   Effect.gen(function* noFieldsBeforeHydration() {
     const document = new DOMParser().parseFromString(yield* serverHtml, 'text/html');
     expect(document.querySelector('form')).not.toBeNull();
-    expect(document.querySelectorAll('input').length).toBe(0);
+    expect(document.querySelectorAll('input')).toHaveLength(0);
     expect(document.querySelector('button')).toBeNull();
   }),
 );

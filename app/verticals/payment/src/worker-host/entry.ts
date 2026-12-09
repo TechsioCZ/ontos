@@ -3,7 +3,11 @@
 import { NodeCrypto } from '@effect/platform-node';
 import { Effect, Layer } from 'effect';
 import { FetchHttpClient, HttpClient } from 'effect/http';
-import { ActionAuthorizationPreflightDatabaseLive } from '@app/core-runtime';
+import {
+  ActionAuthorizationPreflightDatabaseLive,
+  defineDatabaseIdentityEnrollment,
+  makeDatabaseIdentityEnrollmentLive,
+} from '@app/core-runtime';
 import {
   ActiveApplicationCompositionConfigLive,
   defineOutboxWorkerEntry,
@@ -78,7 +82,11 @@ export const outboxWorkerEntry = defineOutboxWorkerEntry({
       ),
     ),
     // The driver's unscoped listing transaction and its Shell relay client.
-    Layer.provide(ActionAuthorizationPreflightDatabaseLive),
+    Layer.provide(
+      ActionAuthorizationPreflightDatabaseLive.pipe(
+        Layer.provide(makeDatabaseIdentityEnrollmentLive(defineDatabaseIdentityEnrollment([]))),
+      ),
+    ),
     Layer.provide(noStoreManualRedirectFetchLive),
     Layer.provideMerge(ProviderEvidenceStoreLive),
     Layer.provide(gatewayProviderServicesLive),

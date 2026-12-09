@@ -3,7 +3,7 @@ import { Option, Result, Schema } from 'effect';
 const diagnosticToken = Schema.String.check(
   Schema.isMinLength(1),
   Schema.isMaxLength(128),
-  Schema.isPattern(/^[a-zA-Z0-9_][a-zA-Z0-9_.:-]*$/u),
+  Schema.isPattern(/^\w[a-zA-Z0-9_.:-]*$/u),
 );
 export const OutboxDeclaredFailureIdentitySchema = Schema.Struct({
   _tag: diagnosticToken,

@@ -4,6 +4,7 @@
 import { defineVerticalRuntimeRegistration } from '@app/core-runtime';
 import { availabilityManifest } from './vertical.manifest.ts';
 // <generated-module-registration-imports>
+import { currentAvailabilityRead } from './src/api/current-availability.read.ts';
 // </generated-module-registration-imports>
 
 export const availabilityRegistration = defineVerticalRuntimeRegistration({
@@ -14,6 +15,7 @@ export const availabilityRegistration = defineVerticalRuntimeRegistration({
   entrypoints: {
     api: {
       // <generated-module-registration-apis>
+      'current-availability': () => import('@app/availability-contracts/current-availability/client'),
       // </generated-module-registration-apis>
     },
     components: {
@@ -37,6 +39,11 @@ export const availabilityRegistration = defineVerticalRuntimeRegistration({
   outboxWorkers: [
     // <generated-module-registration-workers>
     // </generated-module-registration-workers>
+  ],
+  reads: [
+    // <generated-module-registration-reads>
+    currentAvailabilityRead,
+    // </generated-module-registration-reads>
   ],
 });
 

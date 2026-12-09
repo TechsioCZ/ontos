@@ -1,5 +1,6 @@
 import { Config, Effect, Option, Schema } from 'effect';
-import type { Crypto, Layer } from 'effect';
+import type { Layer } from 'effect';
+import type { Digest } from 'effect/crypto';
 
 import type { EmailProviderView } from './dispatcher/contract.ts';
 import type { EmailDeliveryService } from './server.ts';
@@ -48,7 +49,7 @@ export const emailSettings = Config.all({
 
 /** A Layer per configured submission; its resources belong to the dispatching request. */
 export interface EmailTransportRuntime {
-  readonly deliveryLayer: (from: string, recipient: string) => Layer.Layer<EmailDeliveryService, never, Crypto.Crypto>;
+  readonly deliveryLayer: (from: string, recipient: string) => Layer.Layer<EmailDeliveryService, never, Digest.Digest>;
   readonly kind: 'cloudflare' | 'cloudflare-api' | 'smtp';
   readonly provider: EmailProviderView;
 }

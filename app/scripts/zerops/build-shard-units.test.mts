@@ -92,16 +92,16 @@ it.effect('builds, caches and uploads each shard under its own shard number', ()
     const { job, source } = yield* readBuildJob;
     const step = (name: string) => job.steps.find((candidate) => candidate.name === name);
     const build = step("Build the shard's units");
-    expect(build?.env?.SHARD).toBe(MATRIX_SHARD);
+    expect(build?.env?.['SHARD']).toBe(MATRIX_SHARD);
     expect(build?.run).toContain('scripts/zerops/build-shard-units.mts "$SHARD" "$SHARDS"');
     expect(build?.run).not.toContain('node -e');
     // Named by the shard's unit identities, never by commit (cache-budget.test.mts runs the naming step).
-    expect(step("Restore the shard's unit builds")?.with?.key).toBe(
+    expect(step("Restore the shard's unit builds")?.with?.['key']).toBe(
       `\${{ steps.unit-cache-key.outputs.key || format('zerops-units-v2-{0}-unnamed', matrix.shard) }}`,
     );
     expect(step("Restore the shard's unit builds")?.with?.['restore-keys']).toBe(`zerops-units-v2-${MATRIX_SHARD}-`);
-    expect(step("Save the shard's unit builds")?.with?.key).toBe(`\${{ steps.unit-cache-key.outputs.key }}`);
-    expect(step("Upload the shard's unit builds")?.with?.name).toBe(`zerops-units-${MATRIX_SHARD}`);
+    expect(step("Save the shard's unit builds")?.with?.['key']).toBe(`\${{ steps.unit-cache-key.outputs.key }}`);
+    expect(step("Upload the shard's unit builds")?.with?.['name']).toBe(`zerops-units-${MATRIX_SHARD}`);
     // The app deploy unpacks every shard's archive, whatever the shard count.
     expect(source).toContain('pattern: zerops-units-*');
   }).pipe(Effect.provide(NodeServices.layer)),

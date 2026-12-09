@@ -6,6 +6,7 @@ import nodePath from 'node:path';
 import { Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
+import { appRoot } from './oxlint.mts';
 import { withTemporaryWorkspace } from './temporary-workspace.mts';
 
 it('Oxlint launches through the effect-tsgo JavaScript entry point on Node without a platform shim', () => {
@@ -67,10 +68,37 @@ process.stdout.write(JSON.stringify(run));
         nodePath.dirname(createRequire(import.meta.url).resolve('@effect/tsgo/package.json')),
         'dist/effect-tsgo.cjs',
       ),
-      '--tsrs-lint',
+      '--tsrs-lint=7.1.0-beta.tsrs3',
       'oxlint',
     ]);
     expect(args?.includes(input)).toBe(true);
     expect(args?.includes(config)).toBe(true);
+  });
+});
+
+it('the production Rust diagnostics command fails on an Effect warning and accepts the corrected source', () => {
+  withTemporaryWorkspace((directory) => {
+    const project = nodePath.join(directory, 'tsconfig.json');
+    const input = nodePath.join(directory, 'probe.ts');
+    const base = nodePath.join(appRoot, 'tsconfig.base.json');
+    writeFileSync(project, JSON.stringify({ extends: base, files: ['probe.ts'] }));
+    const cli = nodePath.join(appRoot, 'scripts/check-effect-diagnostics.mts');
+    const check = () =>
+      spawnSync(process.execPath, [cli, project], {
+        cwd: appRoot,
+        encoding: 'utf-8',
+      });
+    writeFileSync(
+      input,
+      "// @effect-diagnostics floatingEffect:warning -- Deliberately warn to prove the production exit policy.\nimport { Effect } from 'effect';\nexport const task = () => { Effect.succeed(123); return 123; };\n",
+    );
+    const invalid = check();
+    expect(invalid.error).toBeUndefined();
+    expect(invalid.stdout + invalid.stderr).toContain('warning effect(floatingEffect)');
+    expect(invalid.status).toBe(1);
+    writeFileSync(input, "import { Effect } from 'effect';\nexport const task = () => Effect.succeed(123);\n");
+    const valid = check();
+    expect(valid.error).toBeUndefined();
+    expect(valid.status, valid.stdout + valid.stderr).toBe(0);
   });
 });

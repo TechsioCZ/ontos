@@ -1,5 +1,5 @@
 import { v1 } from '@authzed/authzed-node';
-import { Effect, Schema, Struct } from 'effect';
+import { Array as EffectArray, Effect, Schema } from 'effect';
 
 import type { SpiceDbRpc } from '../packages/core-runtime/src/permissions/spicedb-rpc.ts';
 import { toSpiceDbActionObjectId } from '../packages/core-runtime/src/permissions/service.ts';
@@ -62,29 +62,28 @@ export const serviceActionPermissionCases = (
   legalEntityIds: readonly string[],
 ) =>
   actions.flatMap((action) =>
-    (action.legalEntityScope === 'forbidden' ? [undefined] : [...new Set(legalEntityIds)]).map((legalEntityId) => ({
-      actionKey: action.actionKey,
-      kind: 'scoped_action',
-      legalEntityScope: action.legalEntityScope,
-      owningModuleKey: action.owningModuleKey,
-      tenantId,
-      ...Struct.pick({ legalEntityId }, ['legalEntityId']),
-      after: {
-        permission: 'execute',
-        resource: {
-          objectId: toSpiceDbActionObjectId({
-            actionKey: action.actionKey,
-            tenantId,
-            ...Struct.pick({ legalEntityId }, ['legalEntityId']),
-          }),
-          objectType: 'action',
+    (action.legalEntityScope === 'forbidden' ? [undefined] : [...new Set(legalEntityIds)]).map((legalEntityId) => {
+      const company = legalEntityId === undefined ? {} : { legalEntityId };
+      return {
+        actionKey: action.actionKey,
+        kind: 'scoped_action',
+        legalEntityScope: action.legalEntityScope,
+        owningModuleKey: action.owningModuleKey,
+        tenantId,
+        ...company,
+        after: {
+          permission: 'execute',
+          resource: {
+            objectId: toSpiceDbActionObjectId({ actionKey: action.actionKey, tenantId, ...company }),
+            objectType: 'action',
+          },
         },
-      },
-      before: {
-        permission: 'execute',
-        resource: { objectId: `ak_${Buffer.from(action.actionKey).toString('base64url')}`, objectType: 'action' },
-      },
-    })),
+        before: {
+          permission: 'execute',
+          resource: { objectId: `ak_${Buffer.from(action.actionKey).toString('base64url')}`, objectType: 'action' },
+        },
+      };
+    }),
   );
 
 /** Read-only native checks at caller-pinned historical/current revisions; errors never become denials. */
@@ -124,10 +123,12 @@ export const compareNativeServicePermissions = Effect.fn('People.compareNativeSe
           return yield* new ServicePermissionComparisonError({ reason: 'Incomplete native service permission batch' });
         }
         for (const [index, pair] of response.pairs.entries()) {
+          const item = items[index];
           if (
             pair.request === undefined ||
+            item === undefined ||
             v1.CheckBulkPermissionsRequestItem.toJsonString(pair.request) !==
-              v1.CheckBulkPermissionsRequestItem.toJsonString(items[index]) ||
+              v1.CheckBulkPermissionsRequestItem.toJsonString(item) ||
             pair.response.oneofKind !== 'item'
           ) {
             return yield* new ServicePermissionComparisonError({
@@ -150,16 +151,9 @@ export const compareNativeServicePermissions = Effect.fn('People.compareNativeSe
     });
     const before = yield* evaluate('before', beforeConsistency);
     const after = yield* evaluate('after', afterConsistency);
-    const changes = cases.flatMap((item, index) =>
-      before[index] === after[index]
-        ? []
-        : [
-            {
-              ...item,
-              afterAllowed: after[index],
-              beforeAllowed: before[index],
-            },
-          ],
+    const changes = EffectArray.zip(cases, EffectArray.zip(before, after)).flatMap(
+      ([item, [beforeAllowed, afterAllowed]]) =>
+        beforeAllowed === afterAllowed ? [] : [{ ...item, afterAllowed, beforeAllowed }],
     );
     return {
       checks: cases.length * 2,

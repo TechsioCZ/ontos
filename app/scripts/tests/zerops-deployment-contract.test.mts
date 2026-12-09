@@ -119,7 +119,7 @@ const durationSeconds = (value: string): number | undefined => {
   const groups = value === '' ? undefined : DURATION.exec(value)?.groups;
   return groups === undefined
     ? undefined
-    : Number(groups.hours ?? 0) * 3600 + Number(groups.minutes ?? 0) * 60 + Number(groups.seconds ?? 0);
+    : Number(groups['hours'] ?? 0) * 3600 + Number(groups['minutes'] ?? 0) * 60 + Number(groups['seconds'] ?? 0);
 };
 /** Zerops refuses a probe `retryPeriod` outside 10 s to 1 h: the whole build-and-deploy request answers 400. */
 const RETRY_PERIOD_SECONDS = { max: 3600, min: 10 } as const;
@@ -346,7 +346,7 @@ it('uses native Alpine Node 26 for every Node build and runtime without a custom
   const zeropsYaml = readZeropsDeploymentYaml();
   const pnpm = /"packageManager": "pnpm@(?<pnpm>[^"+]+)"/u.exec(
     readFileSync(new URL('../../package.json', import.meta.url), 'utf-8'),
-  )?.groups?.pnpm;
+  )?.groups?.['pnpm'];
   expect(pnpm).toBeDefined();
   for (const setup of ['storefront', 'n1', 'app']) {
     const service = serviceNode(zeropsYaml, setup);
@@ -465,15 +465,15 @@ it('connects the application container to each database identity only through it
   const app = serviceEnvironments().get('app') ?? {};
 
   expect(databaseUrlKeys(app)).toStrictEqual(DATABASE_URL_KEYS);
-  expect(app.DATABASE_URL).toBe(identityUrl('ontos_runtime', 'db18_password'));
-  expect(app.COMMERCE_PORTAL_AUTH_DATABASE_URL).toBe(identityUrl('ontos_runtime', 'db18_password'));
-  expect(app.PARTY_REGISTRY_DATABASE_URL).toBe(
+  expect(app['DATABASE_URL']).toBe(identityUrl('ontos_runtime', 'db18_password'));
+  expect(app['COMMERCE_PORTAL_AUTH_DATABASE_URL']).toBe(identityUrl('ontos_runtime', 'db18_password'));
+  expect(app['PARTY_REGISTRY_DATABASE_URL']).toBe(
     identityUrl('party_registry_runtime', 'PARTY_REGISTRY_DATABASE_PASSWORD'),
   );
-  expect(app.PARTY_REGISTRY_WORKER_DATABASE_URL).toBe(
+  expect(app['PARTY_REGISTRY_WORKER_DATABASE_URL']).toBe(
     identityUrl('party_registry_worker', 'PARTY_REGISTRY_WORKER_DATABASE_PASSWORD'),
   );
-  expect(app.SHELL_GATEWAY_ISSUER_DATABASE_URL).toBe(
+  expect(app['SHELL_GATEWAY_ISSUER_DATABASE_URL']).toBe(
     identityUrl('shell_gateway_issuer', 'SHELL_GATEWAY_ISSUER_DATABASE_PASSWORD'),
   );
 });
@@ -481,7 +481,7 @@ it('connects the application container to each database identity only through it
 it('uses the superuser only in the admin URLs the application supervisor reads', () => {
   const app = serviceEnvironments().get('app') ?? {};
 
-  expect(app.DATABASE_ADMIN_URL).toBe(
+  expect(app['DATABASE_ADMIN_URL']).toBe(
     `postgresql://\${db18_superUser}:\${db18_superUserPassword}@\${db18_hostname}:\${db18_port}/\${db18_dbName}`,
   );
   const superuserReferences = Object.entries(app)
@@ -667,7 +667,7 @@ it('requires full CI before stage secrets and marks the attempt before any remot
   const proof = index('Require full CI proof for this commit');
   const firstSecret = deliverApp.steps.findIndex((step) => /\bsecrets\./u.test(JSON.stringify(step)));
   expect(checkout).toBe(0);
-  expect(deliverApp.steps[checkout]?.with?.ref).toBeUndefined();
+  expect(deliverApp.steps[checkout]?.with?.['ref']).toBeUndefined();
   const targetGuard = index('Refuse any target except preserved STABLE');
   expect(targetGuard).toBe(checkout + 1);
   // Executable target/event rejection cases live in ops/zerops-stable/environment-roles.test.mjs.
@@ -732,7 +732,7 @@ it('keeps every unit of an app push for the next one, building those the Zerops 
   const aside = at(({ name }) => name === 'Set the pushed unit builds aside');
   const install = at(({ name }) => name === INSTALL_WORKSPACE);
   const build = at(({ name }) => name === 'Build the units the Zerops build builds, for the next push');
-  const kept = at(({ with: options }) => options?.name === 'zerops-units-0');
+  const kept = at(({ with: options }) => options?.['name'] === 'zerops-units-0');
   const storefront = at(({ run }) => run?.includes('build-storefront.sh') === true);
   const appWait = at(({ run }) => run === 'bash app/scripts/zerops/stage-push.sh wait app');
   // Hotfix: after the app deployment, off the path to live, and allowed to fail (a failure only costs the next push a
@@ -780,7 +780,7 @@ const scriptsReachedBy = (command: string): readonly string[] => {
   const reached = new Set<string>();
   const visit = (source: string) => {
     for (const [, name] of source.matchAll(
-      /(?:\b(?:bash|sh|source) +"?|(?:^|[\s;&|(])\. +"?|=)(?:\$script_dir\/|(?:app\/)?scripts\/zerops\/)(?<script>[\w-]+\.sh)/gmu,
+      /(?:(?:\b(?:bash|sh|source)|(?:^|[\s;&|(])\.) +"?|=)(?:\$script_dir\/|(?:app\/)?scripts\/zerops\/)(?<script>[\w-]+\.sh)/gmu,
     )) {
       if (name === undefined || reached.has(name)) {
         continue;
@@ -841,7 +841,7 @@ it('pushes the app before any install: nothing up to the upload needs the toolch
   // The one delivering job installs nothing before it pushes; the planning job installs the root importer and never
   // delivers (0fcf2ae30d).
   const { deliver, deliver_app: deliverApp } = stageJobs();
-  expect(deliverApp.steps[delivery(deliverApp)]?.with?.toolchain).toBe('none');
+  expect(deliverApp.steps[delivery(deliverApp)]?.with?.['toolchain']).toBe('none');
   for (const step of deliverApp.steps.slice(0, delivery(deliverApp))) {
     expect(step.uses ?? '', step.name).not.toBe(INSTALL_APP);
     expect(code(step.run ?? ''), step.name).not.toMatch(TOOLCHAIN);

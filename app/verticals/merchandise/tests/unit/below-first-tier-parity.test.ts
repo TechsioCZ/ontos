@@ -88,7 +88,6 @@ const priced = <Unit extends { readonly grossPriceMinor?: number }>(
   pricing: Pricing,
 ): Omit<Unit, 'grossPriceMinor'> &
   Pick<Product, 'minimumQuantity' | 'packageQuantity' | 'priceTiers'> & { grossPriceMinor?: number } => {
-  void _entered;
   const tiered = { ...unit, minimumQuantity: pricing.minimum, priceTiers: pricing.tiers };
   const packaged = pricing.package === undefined ? tiered : { ...tiered, packageQuantity: pricing.package };
   return pricing.gross === undefined ? packaged : { ...packaged, grossPriceMinor: pricing.gross };

@@ -24,6 +24,14 @@ export const symmyAdmissionOwnerOperations = [
   },
   {
     access: 'read',
+    entrypointKey: 'commerce.customer-context.api.customer-profile-source',
+    moduleId: 'commerce.customer-context',
+    requiresCompany: true,
+    routeKey: 'customerGroupCustomersBatch',
+    schemaVersion: '1',
+  },
+  {
+    access: 'read',
     entrypointKey: 'commerce.inventory.api.source-stock-position-resolution',
     moduleId: 'commerce.inventory',
     requiresCompany: false,

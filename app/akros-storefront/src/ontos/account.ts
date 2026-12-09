@@ -194,7 +194,7 @@ export const registrationInput = (
   if (
     registration.firstName.trim() === "" ||
     registration.lastName.trim() === "" ||
-    !/^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(registration.email.trim()) ||
+    !/^[^\s@]+@[^\s@][^\s@.]*\.[^\s@]+$/u.test(registration.email.trim()) ||
     registration.password !== registration.passwordConfirmation
   ) {
     throw new RequestError(400, t.server.account.invalidRegistration);

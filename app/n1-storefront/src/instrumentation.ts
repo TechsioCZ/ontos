@@ -47,17 +47,20 @@ const warmLanding = () => {
 export const register = async () => {
   if (process.env.NEXT_RUNTIME === "nodejs") {
     warmLanding();
-    const [Effect, NodeFileSystem, { startStorefrontObservability }] = await Promise.all([
-      import("effect/Effect"),
-      import("@effect/platform-node/NodeFileSystem"),
-      import("@ontos/storefront-runtime/observability"),
-    ]);
+    const [Effect, Layer, NodeFileSystem, NodeCrypto, { startStorefrontObservability }] =
+      await Promise.all([
+        import("effect/Effect"),
+        import("effect/Layer"),
+        import("@effect/platform-node/NodeFileSystem"),
+        import("@effect/platform-node/NodeCrypto"),
+        import("@ontos/storefront-runtime/observability"),
+      ]);
     Effect.runFork(
       startStorefrontObservability(
         "n1-storefront",
         process.env.ONTOS_SOURCE_REVISION ?? "unknown",
       ).pipe(
-        Effect.provide(NodeFileSystem.layer),
+        Effect.provide(Layer.mergeAll(NodeFileSystem.layer, NodeCrypto.layerSecureRandom)),
         Effect.tapCause((cause) => Effect.logError("Storefront observability stopped", cause)),
       ),
     );

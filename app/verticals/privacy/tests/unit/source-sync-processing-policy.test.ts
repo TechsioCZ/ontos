@@ -78,14 +78,18 @@ const request = Schema.decodeUnknownSync(SourceProcessingEligibilityRequestSchem
 });
 const at = '2026-11-23T01:00:00.000Z';
 const services = (protectedScope = false): SourceProcessingEligibilityServices => ({
+  // No standing route authorization exists: only the source-sync policy can answer.
+  authorizations: () => Effect.succeed([]),
   contexts: [],
   protections: () => Effect.succeed({ items: [], sourceSubjectRefs: [] }),
   purposes: { get: () => Effect.succeed(Option.none()) },
   repository: {
     listApplicabilityDecisions: () => Effect.succeed([]),
     listApplicabilityPolicies: () => Effect.succeed([]),
+    listResponsibilities: () => Effect.die('Source synchronization reads no responsibility assignment'),
     resolveEligibilityInputs: () => Effect.die('Source synchronization does not fabricate legal basis inputs'),
   },
+  resolveSubject: () => Effect.succeed(Option.none()),
   sourceSync: { hasScopeProtections: () => Effect.succeed(protectedScope), policy },
   subjectExists: () => Effect.succeed(false),
 });
@@ -271,7 +275,11 @@ it.effect(
         principalId: scope.principalId,
         tenantId: scope.tenantId,
       });
-      const receiver = { ...principal, correlationId: scope.correlationId, legalEntityId: scope.legalEntityId };
+      const receiver: OperationalScope = {
+        ...principal,
+        correlationId: scope.correlationId,
+        legalEntityId: policy.legalEntityId,
+      };
       const owner = Schema.decodeUnknownSync(RegisteredGatewayWorkloadSchema)({
         admissionInvocationId: scope.principalId,
         bindingIncarnation: scope.principalId,

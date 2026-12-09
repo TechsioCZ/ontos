@@ -14,7 +14,8 @@ import { installOperationalScope } from '@app/core-runtime/testing/actions';
 import { GatewayPrincipalVerifierConfiguration } from '@app/gateway-principal-verifier/server';
 import { defineRelations } from 'drizzle-orm';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
-import { Crypto, Effect, Layer, Redacted, Schema } from 'effect';
+import { Effect, Layer, Redacted, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { Reactivity } from 'effect/reactivity';
 import { HttpServerRequest } from 'effect/http';
 import { expect, it } from 'effect-rstest';
@@ -39,7 +40,7 @@ const nativeBoundary = Layer.mergeAll(
 );
 const nativePreparation = Effect.scoped(
   Effect.gen(function* nativePreparation() {
-    const crypto = yield* Crypto.Crypto;
+    const crypto = yield* SecureRandom.SecureRandom;
     const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
     const reactivity = yield* Reactivity.make;
     const client = yield* PgClient.make({ url: Redacted.make(connections.runtime.connectionString) }).pipe(
@@ -49,12 +50,12 @@ const nativePreparation = Effect.scoped(
       Effect.provideService(PgClient.PgClient, client),
     );
     const principal = yield* Schema.decodeEffect(TrustedPrincipalContextSchema)({
-      authBindingId: yield* crypto.randomUUIDv4(),
+      authBindingId: yield* crypto.uuidV4(),
       authContextRef: 'session:reference-preparation',
       authMethod: 'session',
-      legalEntityId: yield* crypto.randomUUIDv4(),
-      principalId: yield* crypto.randomUUIDv4(),
-      tenantId: yield* crypto.randomUUIDv4(),
+      legalEntityId: yield* crypto.uuidV4(),
+      principalId: yield* crypto.uuidV4(),
+      tenantId: yield* crypto.uuidV4(),
     });
     const scope: OperationalScope = { ...principal, correlationId: 'reference-preparation' };
     const { legalEntityId } = scope;
@@ -64,7 +65,7 @@ const nativePreparation = Effect.scoped(
         reason: 'Fixture company missing',
       });
     }
-    const resourceId = yield* crypto.randomUUIDv4();
+    const resourceId = yield* crypto.uuidV4();
     let insideTransaction = false;
     let referenceChecks = 0;
     let snapshotCount = 0;

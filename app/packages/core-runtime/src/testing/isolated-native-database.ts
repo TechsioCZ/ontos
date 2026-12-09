@@ -4,7 +4,6 @@ import {
   Clock,
   Config,
   Console,
-  Crypto,
   DateTime,
   Effect,
   Exit,
@@ -16,6 +15,7 @@ import {
   Semaphore,
   Stream,
 } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { ChildProcess } from 'effect/process';
 import type { PlatformError } from 'effect';
 
@@ -186,12 +186,16 @@ type IsolatedNativeDatabaseInput = (
         | 'stabilization-1272-party-controller'
         | 'stabilization-1225-whole-candidate'
         | 'stabilization-1225-cart-population'
-        | 'stabilization-1280-person-owner';
+        | 'stabilization-1280-person-owner'
+        | 'implementation-1633-owner-read-admission'
+        | 'implementation-1752-privacy-admission'
+        | 'implementation-1618-owner-admission';
     }
   | {
       readonly mode: 'empty';
       readonly purpose:
         | 'implementation-1118-symmy-job-admission'
+        | 'implementation-1417-storefront-client-binding'
         | 'stabilization-1287-core-operation-fence'
         | 'stabilization-1229-payment-entitlement'
         | 'stabilization-1234-outbox-clock'
@@ -209,6 +213,7 @@ type IsolatedNativeDatabaseInput = (
         | 'party-verification-removal'
         | 'merchandise-tax-classification'
         | 'finance-won-opportunity-settlement'
+        | 'github-325-portal-permission-backfill'
         | typeof coreSystemDrainPurpose
         | typeof exactDeadlinePurpose;
     }
@@ -297,10 +302,14 @@ const supportsPurpose = (input: IsolatedNativeDatabaseInput) =>
         'stabilization-1225-whole-candidate',
         'stabilization-1225-cart-population',
         'stabilization-1280-person-owner',
+        'implementation-1633-owner-read-admission',
+        'implementation-1752-privacy-admission',
+        'implementation-1618-owner-admission',
       ].includes(input.purpose)
     : input.mode === 'empty' &&
       [
         'implementation-1118-symmy-job-admission',
+        'implementation-1417-storefront-client-binding',
         'stabilization-1287-core-operation-fence',
         'stabilization-1229-payment-entitlement',
         'stabilization-1234-outbox-clock',
@@ -319,6 +328,7 @@ const supportsPurpose = (input: IsolatedNativeDatabaseInput) =>
         'party-verification-removal',
         'merchandise-tax-classification',
         'finance-won-opportunity-settlement',
+        'github-325-portal-permission-backfill',
         exactDeadlinePurpose,
       ].includes(input.purpose);
 
@@ -391,9 +401,9 @@ export const makeIsolatedNativeDatabaseFixture = Effect.fn('IsolatedNativeDataba
     ) {
       return yield* unavailable('Isolated native test databases require localhost');
     }
-    const crypto = yield* Crypto.Crypto;
+    const crypto = yield* SecureRandom.SecureRandom;
     const cloneStarted = yield* Clock.monotonicTimeNanos;
-    const databaseName = `${prefix}${(yield* crypto.randomUUIDv4()).replaceAll('-', '')}`;
+    const databaseName = `${prefix}${(yield* crypto.uuidV4()).replaceAll('-', '')}`;
     /**
      * The enrollment the clone's roles and trust routines are matched against. A suite with dedicated
      * database identities supplies its own; a Core-only suite enrolls none, exactly as a deployment

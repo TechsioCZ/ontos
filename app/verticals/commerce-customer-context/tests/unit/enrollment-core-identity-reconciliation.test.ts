@@ -224,13 +224,15 @@ const registryLive = (bindingStatus: 'active' | 'pending') =>
           }),
         }),
         Layer.succeed(CommercePortalAuthAccountLookupService, {
+          emailRouteOfSubject: unreachable('emailRouteOfSubject'),
+          emailVerifiedOfSubject: unreachable('emailVerifiedOfSubject'),
           existsByEmail: unreachable('existsByEmail'),
           existsByProviderSubject: unreachable('existsByProviderSubject'),
           subjectForOwnerInvocation: unreachable('subjectForOwnerInvocation'),
           verifiedEmailForOwnerInvocation: () => Effect.succeed(false),
         }),
         Layer.succeed(CommercePortalAuthAccountCreationReconciliationService, {
-          reissueVerificationEmail: unreachable('reissueVerificationEmail'),
+          settleCreatedAccount: unreachable('settleCreatedAccount'),
         }),
         nodeCryptoLayer,
       ),

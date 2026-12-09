@@ -5,7 +5,8 @@ import type { EffectPgDatabase } from 'drizzle-orm/effect-postgres';
 import { readMigrationFiles } from 'drizzle-orm/migrator';
 import type { MigrationMeta } from 'drizzle-orm/migrator';
 import { migrate } from 'drizzle-orm/pg-core/effect/session';
-import { Cause, Config, Crypto, Duration, Effect, FileSystem, Layer, Option, Predicate, Schema } from 'effect';
+import { Cause, Config, Duration, Effect, FileSystem, Layer, Option, Predicate, Schema } from 'effect';
+import { Digest } from 'effect/crypto';
 
 import {
   MigrationEquivalenceError,
@@ -32,17 +33,14 @@ export const loadConvergentMigrationSource = Effect.fn('MigrationConvergence.loa
 ) {
   const { history } = manifest;
   const fs = yield* FileSystem.FileSystem;
-  const crypto = yield* Crypto.Crypto;
+  const digest = yield* Digest.Digest;
   for (const [name, expected] of manifest.snapshots) {
     const bytes = yield* fs
       .readFile(`${manifest.folder}/${name}/snapshot.json`)
       .pipe(
         Effect.mapError(() => new MigrationEquivalenceError({ history, reason: 'Pinned snapshot is unavailable' })),
       );
-    const digest = yield* crypto
-      .digest('SHA-256', bytes)
-      .pipe(Effect.mapError(() => new MigrationEquivalenceError({ history, reason: 'Snapshot hashing failed' })));
-    const actual = Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('');
+    const actual = yield* digest.digestHex(Digest.sha256, bytes);
     if (actual !== expected) {
       return yield* new MigrationEquivalenceError({ history, reason: 'Pinned snapshot bytes changed' });
     }

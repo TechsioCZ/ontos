@@ -18,6 +18,19 @@ import {
 const boundedReference = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500));
 const uuid = Schema.String.check(Schema.isUUID());
 const EnrollmentAttemptIdSchema = uuid.pipe(Schema.brand('EnrollmentAttemptId'));
+/**
+ * The Shell operations a verification is asked for. `delegation-revalidate` is the Shell asking, outside the person's
+ * own request, whether a session is still live before it delegates that request.
+ */
+const AuthenticationOperationSchema = Schema.Literals([
+  'activate',
+  'delegation-revalidate',
+  'gateway-context',
+  'read',
+  'resolve',
+  'reserve',
+  'status',
+]);
 
 export const OntosExternalIdentityProviderSchema = Schema.Struct({
   /** Longest time one provider observation may back an admission, in milliseconds. */
@@ -42,12 +55,14 @@ export const ExternalIdentityVerificationRequestSchema = Schema.Struct({
   audience: boundedReference,
   authenticationNamespaceId: AuthenticationNamespaceIdSchema,
   /** The authenticated Shell operation, never a caller-selected provider purpose. */
-  authenticationOperation: Schema.Literals(['activate', 'gateway-context', 'read', 'resolve', 'reserve', 'status']),
+  authenticationOperation: AuthenticationOperationSchema,
   enrollmentAttemptId: Schema.optionalKey(EnrollmentAttemptIdSchema),
   nonce: uuid,
   operation: boundedReference,
   operationRef: boundedReference,
   providerSubjectId: ProviderSubjectIdSchema,
+  /** The customer's own session credential, relayed to be proven against `sessionRef`; printable ASCII only. */
+  sessionCredential: Schema.optionalKey(Schema.Redacted(Schema.String.check(Schema.isPattern(/^[ -~]{1,4096}$/u)))),
   sessionRef: boundedReference,
   subjectType: Schema.Literal('user'),
   tenantId: TenantIdSchema,
@@ -74,6 +89,8 @@ export const ExternalIdentityVerificationResultSchema = Schema.Union([
     observedAt: Schema.DateTimeUtc,
     outcome: Schema.Literal('ALLOWED'),
     providerSubjectId: ProviderSubjectIdSchema,
+    /** Present only when a presented session credential proved this exact session. */
+    sessionPossessionVerified: Schema.optionalKey(Schema.Literal(true)),
     sessionRef: boundedReference,
     stepUpAt: Schema.optionalKey(Schema.DateTimeUtc),
     subjectType: Schema.Literal('user'),

@@ -15,7 +15,7 @@ import type {
 } from '@app/core-runtime';
 import { makeDatabaseConfigLive, OutboxWorkerInfrastructureLive } from '@app/core-runtime/outbox/worker';
 import { Layer } from 'effect';
-import type { Crypto } from 'effect';
+import type { SecureRandom } from 'effect/crypto';
 
 import {
   PARTY_REGISTRY_DATABASE_IDENTITY_ENROLLMENT,
@@ -81,7 +81,7 @@ export const outboxWorkerLayer: Layer.Layer<
   OutboxRuntime | PartySearchProjector | PrivacyMeasureOwnerGateway,
   never,
   | Layer.Services<typeof OutboxWorkerInfrastructureLive>
-  | Crypto.Crypto
+  | SecureRandom.SecureRandom
   | CoreSearchIngestion
   | CoreSearchProjectionStore
   | PartySearchProjectionSource

@@ -325,6 +325,11 @@ it('derives trust routine executors from the identity flags', () => {
   const registrars = rolesWhere(({ registersGatewayScopeGrants }) => registersGatewayScopeGrants);
   const gatewayGrantRoles = rolesWhere(({ scopeAuthority }) => scopeAuthority === 'gateway_grant');
   const actionRunners = rolesWhere(({ runsActions }) => runsActions);
+  const sourceEffectRoutines = [
+    'trust.source_effect_outcome(text,text,jsonb)',
+    'trust.source_effect_commitment(text,jsonb)',
+    'trust.hold_admitted_source_effect(uuid,uuid,uuid,text,text,jsonb)',
+  ];
   const readOnlyHelpers = [
     'trust.verified_scope()',
     'trust.scope_payload(xid8,timestamptz,uuid,uuid)',
@@ -352,13 +357,19 @@ it('derives trust routine executors from the identity flags', () => {
       'trust.registered_workload_delivery_is_active(uuid,text,text,text,uuid)',
       EffectArray.sort([SHARED_RUNTIME_IDENTITY.role, ...gatewayGrantRoles], Order.String),
     ],
+    // Source effects run with their caller's rights: only the shared runtime records an outcome, and no runtime executes
+    // the commitment or the admitted hold directly.
+    ['trust.source_effect_outcome(text,text,jsonb)', [SHARED_RUNTIME_IDENTITY.role]],
+    ['trust.source_effect_commitment(text,jsonb)', []],
+    ['trust.hold_admitted_source_effect(uuid,uuid,uuid,text,text,jsonb)', []],
     ...readOnlyHelpers.map((signature): readonly [string, readonly string[]] => [signature, []]),
   ]);
+  const invokerRoutines = new Set([...sourceEffectRoutines, ...readOnlyHelpers]);
   for (const routine of TRUST_ROUTINES) {
     const expected = expectedExecutors.get(routine.signature);
     expect(expected, routine.signature).toBeDefined();
     expect(EffectArray.sort(routine.executableBy, Order.String), routine.signature).toEqual(expected);
-    expect(routine.securityDefiner, routine.signature).toBe(!readOnlyHelpers.includes(routine.signature));
+    expect(routine.securityDefiner, routine.signature).toBe(!invokerRoutines.has(routine.signature));
   }
   expect(TRUST_ROUTINES).toHaveLength(expectedExecutors.size);
   expect(new Set(TRUST_ROUTINES.map(({ signature }) => signature))).toEqual(new Set(expectedExecutors.keys()));

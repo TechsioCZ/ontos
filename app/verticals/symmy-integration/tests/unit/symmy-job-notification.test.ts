@@ -1,7 +1,9 @@
+import { webCryptoDigestFixture } from '@app/core-runtime/testing/webcrypto-digest';
+import { WebCrypto } from 'effect/crypto';
 import { TestClock } from 'effect/testing';
 import { SymmyJobNotificationStore } from '../../src/services/symmy-job-notification-store.ts';
 import { NodeCrypto } from '@effect/platform-node';
-import { Duration, Effect, Fiber, Layer, Schema } from 'effect';
+import { Deferred, Duration, Effect, Fiber, Layer, Schema } from 'effect';
 import { FetchHttpClient, HttpClient } from 'effect/http';
 import { expect, it } from 'effect-rstest';
 import {
@@ -218,7 +220,19 @@ it.effect('times out a notification attempt without changing any owner effect', 
       }),
   };
   return Effect.gen(function* verifyNotificationTimeout() {
-    const running = yield* Effect.forkChild(makeSymmyJobNotificationService([policy]).deliver(input).pipe(Effect.flip));
+    const sending = yield* Deferred.make<true>();
+    const running = yield* Effect.forkChild(
+      makeSymmyJobNotificationService([policy])
+        .deliver(input)
+        .pipe(
+          Effect.provideService(
+            HttpClient.HttpClient,
+            HttpClient.make(() => Deferred.succeed(sending, true).pipe(Effect.andThen(Effect.never))),
+          ),
+          Effect.flip,
+        ),
+    );
+    yield* Deferred.await(sending);
     yield* TestClock.adjust(Duration.seconds(2));
     const timeout = yield* Fiber.join(running);
     expect(timeout).toMatchObject({ code: 'notification_retry' });
@@ -227,10 +241,6 @@ it.effect('times out a notification attempt without changing any owner effect', 
   }).pipe(
     Effect.provide(NodeCrypto.layer),
     Effect.provideService(SymmyJobNotificationStore, store),
-    Effect.provideService(
-      HttpClient.HttpClient,
-      HttpClient.make(() => Effect.never),
-    ),
     Effect.provideService(FetchHttpClient.RequestInit, { cache: 'no-store', redirect: 'manual' }),
   );
 });
@@ -261,5 +271,76 @@ it.effect('refuses a private payload field before a callback claim or external r
     Effect.provideService(SymmyJobNotificationStore, store),
     Effect.provide(FetchHttpClient.layer),
     Effect.provideService(FetchHttpClient.RequestInit, { cache: 'no-store', redirect: 'manual' }),
+  );
+});
+
+it.effect('returns the configuration outage before claiming or sending a notification on a rejected host hash', () =>
+  Effect.gen(function* rejectedNotificationHash() {
+    const error = yield* makeSymmyJobNotificationService([policy]).deliver(input).pipe(Effect.flip);
+    expect(error.code).toBe('notification_configuration_unavailable');
+    expect(Object.hasOwn(error, 'cause')).toBe(false);
+  }).pipe(
+    Effect.provideService(SymmyJobNotificationStore, {
+      claim: () => Effect.die('unexpected claim'),
+      settle: () => Effect.die('unexpected settlement'),
+    }),
+    Effect.provideService(
+      HttpClient.HttpClient,
+      HttpClient.make(() => Effect.die('unexpected delivery')),
+    ),
+    Effect.provideService(FetchHttpClient.RequestInit, { redirect: 'manual' }),
+    Effect.provide(WebCrypto.layer(webCryptoDigestFixture(() => Promise.reject(new Error('private digest failure'))))),
+    Effect.provide(NodeCrypto.layer),
+  ),
+);
+
+it.effect('preserves the only delivery attempt when the idempotency digest alone stalls', () => {
+  const started = Promise.withResolvers<true>();
+  const keyMaterial = `${tenantId}:${jobId}:${policy.policyId}:${policy.revision}`;
+  const host = webCryptoDigestFixture((algorithm, data) => {
+    if (new TextDecoder().decode(data) === keyMaterial) {
+      started.resolve(true);
+      return Promise.withResolvers<ArrayBuffer>().promise;
+    }
+    return globalThis.crypto.subtle.digest(algorithm, data);
+  });
+  const keys: (string | null)[] = [];
+  let claims = 0;
+  let settlements = 0;
+  const deliver = makeSymmyJobNotificationService([{ ...policy, maxAttempts: 1 }]).deliver(input);
+  return Effect.gen(function* verifyAttemptSurvivesLocalOutage() {
+    const stalled = yield* Effect.forkChild(deliver.pipe(Effect.provide(WebCrypto.layer(host)), Effect.flip));
+    yield* Effect.promise(() => started.promise);
+    yield* TestClock.adjust(Duration.seconds(5));
+    expect((yield* Fiber.join(stalled)).code).toBe('notification_configuration_unavailable');
+    expect([claims, keys.length, settlements]).toEqual([0, 0, 0]);
+    expect(yield* deliver).toBe('delivered');
+    expect(keys).toEqual(['symmy-notification:a4f76d6ec407493a4738abf5a3c078e5230fd88c429215de823961e782a7c579']);
+    expect([claims, settlements]).toEqual([1, 1]);
+  }).pipe(
+    Effect.provideService(SymmyJobNotificationStore, {
+      claim: () =>
+        Effect.sync(() => {
+          claims += 1;
+          return { attempt: claims, mode: 'CLAIMED', version: 1 };
+        }),
+      settle: () =>
+        Effect.sync(() => {
+          settlements += 1;
+          return { applied: true };
+        }),
+    }),
+    Effect.provide(
+      FetchHttpClient.layer.pipe(
+        Layer.provide(
+          Layer.succeed(FetchHttpClient.Fetch, async (resource, init) => {
+            keys.push(new Request(resource, init).headers.get('idempotency-key'));
+            return new Response(null, { status: 204 });
+          }),
+        ),
+      ),
+    ),
+    Effect.provideService(FetchHttpClient.RequestInit, { redirect: 'manual' }),
+    Effect.provide(NodeCrypto.layer),
   );
 });

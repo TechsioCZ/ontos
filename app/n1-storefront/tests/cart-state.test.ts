@@ -49,8 +49,7 @@ describe("N1 scoped local cart", () => {
         scope,
       );
       const fresh = { ...selected, stockQuantity: 2 };
-      const { stockQuantity, ...legacy } = fresh;
-      void stockQuantity;
+      const { stockQuantity: _stockQuantity, ...legacy } = fresh;
       expect(
         yield* Effect.flip(replaceCartQuantity([{ ...entry, stockQuantity: 2 }], legacy, 3)),
       ).toBeInstanceOf(CartDraftInvalid);

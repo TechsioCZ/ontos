@@ -1,6 +1,7 @@
 "use client";
 
 import { Schema } from "effect";
+import { constVoid } from "effect/Function";
 import { usePathname, useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import { Button } from "@techsio/ui-kit/atoms/button";
@@ -43,18 +44,14 @@ const NavigationIndicator = () => {
   }, []);
 
   useEffect(() => {
-    const timer =
-      state !== null && !state.slow
-        ? window.setTimeout(
-            () => setState((current) => (current ? { ...current, slow: true } : current)),
-            SLOW_MS,
-          )
-        : undefined;
-    return () => {
-      if (timer !== undefined) {
-        window.clearTimeout(timer);
-      }
-    };
+    if (state === null || state.slow) {
+      return constVoid;
+    }
+    const timer = window.setTimeout(
+      () => setState((current) => (current ? { ...current, slow: true } : current)),
+      SLOW_MS,
+    );
+    return () => window.clearTimeout(timer);
   }, [state]);
 
   if (!state) {

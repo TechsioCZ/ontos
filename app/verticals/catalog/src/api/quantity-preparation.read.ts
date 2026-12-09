@@ -7,7 +7,7 @@ import {
   defineTenantModuleEntrypoint,
 } from '@app/core-runtime';
 import { Effect } from 'effect';
-import type { Crypto } from 'effect';
+import type { SecureRandom } from 'effect/crypto';
 import {
   QuantityPreparationRequestSchema,
   QuantityPreparationResponseSchema,
@@ -42,7 +42,11 @@ export const readQuantityPreparation = Effect.fn('QuantityPreparationRead.read')
   input: QuantityPreparationRequest,
   tenantId: string,
   services: ReturnType<typeof catalogQuantityHandoffForScope>,
-): Effect.fn.Return<QuantityPreparationResponse, ReadHandlerNotFound | ReadHandlerUnavailable, Crypto.Crypto> {
+): Effect.fn.Return<
+  QuantityPreparationResponse,
+  ReadHandlerNotFound | ReadHandlerUnavailable,
+  SecureRandom.SecureRandom
+> {
   if (input.selection.productRef.tenantId !== tenantId) {
     return yield* new ReadHandlerNotFound({
       code: 'read_handler_not_found',
@@ -55,10 +59,11 @@ export const readQuantityPreparation = Effect.fn('QuantityPreparationRead.read')
 export const quantityPreparationRead = defineRead(
   {
     accessActor: {
-      callers: ['commerce-cart', 'commerce-customer-context'],
+      callers: ['commerce-cart', 'commerce-customer-context', 'commerce-storefront-api'],
       reason:
-        'The Cart and Customer Context services prepare catalog quantity for a selection of the buyer during cart and approval work',
+        'The Cart and Customer Context services prepare catalog quantity for a selection of the buyer during cart and approval work, and the Storefront API edge prepares the one line of a display price',
       subject: 'identity',
+      subjectWorkloads: ['commerce.storefront-client'],
     },
     accessDeclaration: {
       key: 'commerce.catalog.quantity-preparation.read',

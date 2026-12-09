@@ -19,7 +19,6 @@ import { assert, expect, it } from 'effect-rstest';
 import {
   Cause,
   Config,
-  Crypto,
   DateTime,
   Duration,
   Effect,
@@ -33,6 +32,7 @@ import {
   Schema,
   Stream,
 } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient, HttpBody, HttpClient } from 'effect/http';
 import { Reactivity } from 'effect/reactivity';
 
@@ -137,7 +137,7 @@ const stockLedgerSchema = Schema.Struct({
   proposed_amount: Schema.String,
   status: Schema.String,
 });
-const nextId = Crypto.Crypto.use((crypto) => crypto.randomUUIDv4());
+const nextId = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
 const json = Schema.encodeEffect(Schema.fromJsonString(Schema.Json));
 const diagnosticJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const prettyDiagnosticJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown, { space: 2 }));
@@ -497,11 +497,13 @@ const syncConformance = Effect.fn('InternalC14Sync.ownerConformance')(function* 
       tenantId,
     },
   ];
-  const recordRetentionOf = (...routeIds: readonly string[]) =>
-    recordSymmyRetentionPolicies(
+  const recordRetentionOf = (...routeIds: readonly string[]) => {
+    const routes = new Set(routeIds);
+    return recordSymmyRetentionPolicies(
       admin,
-      lifecycle.filter(({ routeId }) => routeIds.includes(routeId)),
+      lifecycle.filter(({ routeId }) => routes.has(routeId)),
     );
+  };
   yield* recordRetentionOf(groupRouteId);
   const fs = yield* FileSystem.FileSystem;
   const faultDirectory = yield* fs.makeTempDirectoryScoped({ prefix: 'INTERNAL_C14_SYNC_ACK_' });

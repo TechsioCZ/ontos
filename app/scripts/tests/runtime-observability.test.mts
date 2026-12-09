@@ -1,8 +1,14 @@
+import { channel, tracingChannel } from 'node:diagnostics_channel';
+
 import { Effect, Scope } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { runtimeObservabilityCapabilities, startProcessObservability } from '../zerops/process-observability.mts';
 import { createRuntimeSummary, isRuntimeStall, isSlowRuntimeJob } from '../zerops/runtime-observability-model.mts';
+
+// The process-wide channels Ultramodern's server runtime publishes on; their names are the contract.
+const renderBundleLoads = channel('modern-js:server:render-bundle-load');
+const serverRequests = tracingChannel('modern-js:server:request');
 
 const job = (durationMs: number, thresholdMs = 200) => ({
   durationMs,
@@ -67,14 +73,14 @@ it.effect('registers one process hook and releases it with the host scope', () =
     const scope = yield* Scope.make();
     yield* startProcessObservability('owners').pipe(Scope.provide(scope));
     expect(globalThis.ontosRuntimeJobObserver).toBeDefined();
-    expect(globalThis.ontosRenderBundleObserver).toBeDefined();
-    expect(globalThis.ontosOwnerRequestObserver).toBeDefined();
+    expect(renderBundleLoads.hasSubscribers).toBe(true);
+    expect(serverRequests.hasSubscribers).toBe(true);
     expect(globalThis.ontosSpiceDbClientObserver).toBeDefined();
     expect(globalThis.ontosSpiceDbFirstRpcStarted).toBeDefined();
     yield* Scope.close(scope, yield* Effect.exit(Effect.void));
     expect(globalThis.ontosRuntimeJobObserver).toBeUndefined();
-    expect(globalThis.ontosRenderBundleObserver).toBeUndefined();
-    expect(globalThis.ontosOwnerRequestObserver).toBeUndefined();
+    expect(renderBundleLoads.hasSubscribers).toBe(false);
+    expect(serverRequests.hasSubscribers).toBe(false);
     expect(globalThis.ontosSpiceDbClientObserver).toBeUndefined();
     expect(globalThis.ontosSpiceDbFirstRpcStarted).toBeUndefined();
   }),

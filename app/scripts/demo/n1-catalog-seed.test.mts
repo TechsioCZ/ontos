@@ -327,7 +327,7 @@ it.effect('reuses only the exact SKU/external-ID pair and rejects conflicting pr
       validateN1Product(
         {
           ...product,
-          variants: product.variants?.map((variant) => ({ ...variant, sourceId: 'other' })),
+          variants: (product.variants ?? []).map((variant) => ({ ...variant, sourceId: 'other' })),
         },
         command,
       ),
@@ -336,7 +336,7 @@ it.effect('reuses only the exact SKU/external-ID pair and rejects conflicting pr
       validateN1Product(
         {
           ...product,
-          variants: product.variants?.map((variant) => ({ ...variant, id: 'repeated' })),
+          variants: (product.variants ?? []).map((variant) => ({ ...variant, id: 'repeated' })),
         },
         command,
       ),

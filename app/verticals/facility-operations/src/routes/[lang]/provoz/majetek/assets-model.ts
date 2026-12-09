@@ -12,7 +12,7 @@ import type {
 } from '../../../../../shared/domain/assets.ts';
 import { approvedTotal, currentServiceRecords, isActiveAsset } from '../../../../../shared/domain/assets.ts';
 
-export type Translate = (key: string, options?: TOptions) => string;
+export type Translate = (...args: [key: string, options?: TOptions]) => string;
 
 const todayFormat = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Prague' });
 /** Real current business date (Europe/Prague) as `YYYY-MM-DD`. */
@@ -31,7 +31,7 @@ export const money = (minor: number | undefined, missing: string): string =>
 /** Parses „120 000“, „120000,50“ or „1 200,5“ into haléře; undefined for empty, null for invalid. */
 export const parseCzk = (raw: string): number | undefined | null => {
   const compact = raw
-    .replaceAll(/[\s ]/gu, '')
+    .replaceAll(/\s/gu, '')
     .replace(/[Kk][Čč]$/u, '')
     .replace(',', '.');
   if (compact === '') {

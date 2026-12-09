@@ -315,7 +315,7 @@
       "unitId": "app/shell-super-app",
       "packageName": "@app/shell-super-app",
       "version": "0.1.0",
-      "buildMarker": "a0db691763b92101",
+      "buildMarker": "64c19a9642993dbc",
       "sourceRevision": "workspace"
     },
     "renderer": "react",
@@ -324,7 +324,7 @@
       "appId": "shell-super-app",
       "entryName": "index",
       "protocolVersion": 1,
-      "buildId": "a0db691763b92101"
+      "buildId": "64c19a9642993dbc"
     },
     "rendererIdentities": {
       "index": {
@@ -332,7 +332,7 @@
         "appId": "shell-super-app",
         "entryName": "index",
         "protocolVersion": 1,
-        "buildId": "a0db691763b92101"
+        "buildId": "64c19a9642993dbc"
       }
     },
     "rendererProfile": {
@@ -348,9 +348,9 @@
       },
       "router": {
         "name": "react-router",
-        "version": "7.18.4",
+        "version": "8.5.1",
         "coreName": "react-router",
-        "coreVersion": "7.18.4"
+        "coreVersion": "8.5.1"
       }
     },
     "routerBindings": {
@@ -360,17 +360,17 @@
         "defaultProvider": {
           "framework": "tanstack",
           "name": "@tanstack/react-router",
-          "version": "1.170.39",
+          "version": "1.170.46",
           "coreName": "@tanstack/router-core",
-          "coreVersion": "1.171.32"
+          "coreVersion": "1.171.39"
         },
         "providers": [
           {
             "framework": "tanstack",
             "name": "@tanstack/react-router",
-            "version": "1.170.39",
+            "version": "1.170.46",
             "coreName": "@tanstack/router-core",
-            "coreVersion": "1.171.32"
+            "coreVersion": "1.171.39"
           }
         ]
       }
@@ -411,7 +411,7 @@
           "unitId": "app/party-registry",
           "packageName": "@app/party-registry",
           "version": "0.1.0",
-          "buildMarker": "aaebe4ee5a28e557",
+          "buildMarker": "19c1c4375b709fbd",
           "sourceRevision": "workspace"
         },
         "exposes": {
@@ -479,7 +479,7 @@
             "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
             "expected": {
               "unitId": "app/party-registry",
-              "buildMarker": "aaebe4ee5a28e557"
+              "buildMarker": "19c1c4375b709fbd"
             }
           }
         },
@@ -507,7 +507,7 @@
         "unitId": "app/party-registry",
         "packageName": "@app/party-registry",
         "version": "0.1.0",
-        "buildMarker": "aaebe4ee5a28e557",
+        "buildMarker": "19c1c4375b709fbd",
         "sourceRevision": "workspace"
       },
       "api": {
@@ -721,7 +721,7 @@
         "appId": "party-registry",
         "entryName": "index",
         "protocolVersion": 1,
-        "buildId": "aaebe4ee5a28e557"
+        "buildId": "19c1c4375b709fbd"
       },
       "rendererIdentities": {
         "index": {
@@ -729,7 +729,7 @@
           "appId": "party-registry",
           "entryName": "index",
           "protocolVersion": 1,
-          "buildId": "aaebe4ee5a28e557"
+          "buildId": "19c1c4375b709fbd"
         }
       },
       "rendererProfile": {
@@ -745,9 +745,9 @@
         },
         "router": {
           "name": "react-router",
-          "version": "7.18.4",
+          "version": "8.5.1",
           "coreName": "react-router",
-          "coreVersion": "7.18.4"
+          "coreVersion": "8.5.1"
         }
       },
       "routerBindings": {
@@ -757,17 +757,17 @@
           "defaultProvider": {
             "framework": "tanstack",
             "name": "@tanstack/react-router",
-            "version": "1.170.39",
+            "version": "1.170.46",
             "coreName": "@tanstack/router-core",
-            "coreVersion": "1.171.32"
+            "coreVersion": "1.171.39"
           },
           "providers": [
             {
               "framework": "tanstack",
               "name": "@tanstack/react-router",
-              "version": "1.170.39",
+              "version": "1.170.46",
               "coreName": "@tanstack/router-core",
-              "coreVersion": "1.171.32"
+              "coreVersion": "1.171.39"
             }
           ]
         }
@@ -1473,7 +1473,7 @@
           "unitId": "app/commerce-market-catalog",
           "packageName": "@app/commerce-market-catalog",
           "version": "0.1.0",
-          "buildMarker": "7d8efde38f752475",
+          "buildMarker": "fabda984825d2c66",
           "sourceRevision": "workspace"
         },
         "exposes": {
@@ -1541,7 +1541,7 @@
             "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
             "expected": {
               "unitId": "app/commerce-market-catalog",
-              "buildMarker": "7d8efde38f752475"
+              "buildMarker": "fabda984825d2c66"
             }
           }
         },
@@ -1569,7 +1569,7 @@
         "unitId": "app/commerce-market-catalog",
         "packageName": "@app/commerce-market-catalog",
         "version": "0.1.0",
-        "buildMarker": "7d8efde38f752475",
+        "buildMarker": "fabda984825d2c66",
         "sourceRevision": "workspace"
       },
       "api": {
@@ -1781,7 +1781,7 @@
         "appId": "commerce-market-catalog",
         "entryName": "index",
         "protocolVersion": 1,
-        "buildId": "7d8efde38f752475"
+        "buildId": "fabda984825d2c66"
       },
       "rendererIdentities": {
         "index": {
@@ -1789,7 +1789,7 @@
           "appId": "commerce-market-catalog",
           "entryName": "index",
           "protocolVersion": 1,
-          "buildId": "7d8efde38f752475"
+          "buildId": "fabda984825d2c66"
         }
       },
       "rendererProfile": {
@@ -1805,9 +1805,9 @@
         },
         "router": {
           "name": "react-router",
-          "version": "7.18.4",
+          "version": "8.5.1",
           "coreName": "react-router",
-          "coreVersion": "7.18.4"
+          "coreVersion": "8.5.1"
         }
       },
       "routerBindings": {
@@ -1817,17 +1817,17 @@
           "defaultProvider": {
             "framework": "tanstack",
             "name": "@tanstack/react-router",
-            "version": "1.170.39",
+            "version": "1.170.46",
             "coreName": "@tanstack/router-core",
-            "coreVersion": "1.171.32"
+            "coreVersion": "1.171.39"
           },
           "providers": [
             {
               "framework": "tanstack",
               "name": "@tanstack/react-router",
-              "version": "1.170.39",
+              "version": "1.170.46",
               "coreName": "@tanstack/router-core",
-              "coreVersion": "1.171.32"
+              "coreVersion": "1.171.39"
             }
           ]
         }
@@ -1869,7 +1869,7 @@
           "unitId": "app/catalog",
           "packageName": "@app/catalog",
           "version": "0.1.0",
-          "buildMarker": "b5cf336487d950bb",
+          "buildMarker": "04e081c896c7c0f0",
           "sourceRevision": "workspace"
         },
         "exposes": {
@@ -1937,7 +1937,7 @@
             "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
             "expected": {
               "unitId": "app/catalog",
-              "buildMarker": "b5cf336487d950bb"
+              "buildMarker": "04e081c896c7c0f0"
             }
           }
         },
@@ -1965,7 +1965,7 @@
         "unitId": "app/catalog",
         "packageName": "@app/catalog",
         "version": "0.1.0",
-        "buildMarker": "b5cf336487d950bb",
+        "buildMarker": "04e081c896c7c0f0",
         "sourceRevision": "workspace"
       },
       "api": {
@@ -2192,7 +2192,7 @@
         "appId": "catalog",
         "entryName": "index",
         "protocolVersion": 1,
-        "buildId": "b5cf336487d950bb"
+        "buildId": "04e081c896c7c0f0"
       },
       "rendererIdentities": {
         "index": {
@@ -2200,7 +2200,7 @@
           "appId": "catalog",
           "entryName": "index",
           "protocolVersion": 1,
-          "buildId": "b5cf336487d950bb"
+          "buildId": "04e081c896c7c0f0"
         }
       },
       "rendererProfile": {
@@ -2216,9 +2216,9 @@
         },
         "router": {
           "name": "react-router",
-          "version": "7.18.4",
+          "version": "8.5.1",
           "coreName": "react-router",
-          "coreVersion": "7.18.4"
+          "coreVersion": "8.5.1"
         }
       },
       "routerBindings": {
@@ -2228,17 +2228,17 @@
           "defaultProvider": {
             "framework": "tanstack",
             "name": "@tanstack/react-router",
-            "version": "1.170.39",
+            "version": "1.170.46",
             "coreName": "@tanstack/router-core",
-            "coreVersion": "1.171.32"
+            "coreVersion": "1.171.39"
           },
           "providers": [
             {
               "framework": "tanstack",
               "name": "@tanstack/react-router",
-              "version": "1.170.39",
+              "version": "1.170.46",
               "coreName": "@tanstack/router-core",
-              "coreVersion": "1.171.32"
+              "coreVersion": "1.171.39"
             }
           ]
         }
@@ -3278,7 +3278,7 @@
           "unitId": "app/inventory",
           "packageName": "@app/inventory",
           "version": "0.1.0",
-          "buildMarker": "5f588cb1d6d14d10",
+          "buildMarker": "39aaf12c98058ad9",
           "sourceRevision": "workspace"
         },
         "exposes": {
@@ -3346,7 +3346,7 @@
             "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
             "expected": {
               "unitId": "app/inventory",
-              "buildMarker": "5f588cb1d6d14d10"
+              "buildMarker": "39aaf12c98058ad9"
             }
           }
         },
@@ -3374,7 +3374,7 @@
         "unitId": "app/inventory",
         "packageName": "@app/inventory",
         "version": "0.1.0",
-        "buildMarker": "5f588cb1d6d14d10",
+        "buildMarker": "39aaf12c98058ad9",
         "sourceRevision": "workspace"
       },
       "api": {
@@ -3608,7 +3608,7 @@
         "appId": "inventory",
         "entryName": "index",
         "protocolVersion": 1,
-        "buildId": "5f588cb1d6d14d10"
+        "buildId": "39aaf12c98058ad9"
       },
       "rendererIdentities": {
         "index": {
@@ -3616,7 +3616,7 @@
           "appId": "inventory",
           "entryName": "index",
           "protocolVersion": 1,
-          "buildId": "5f588cb1d6d14d10"
+          "buildId": "39aaf12c98058ad9"
         }
       },
       "rendererProfile": {
@@ -3632,9 +3632,9 @@
         },
         "router": {
           "name": "react-router",
-          "version": "7.18.4",
+          "version": "8.5.1",
           "coreName": "react-router",
-          "coreVersion": "7.18.4"
+          "coreVersion": "8.5.1"
         }
       },
       "routerBindings": {
@@ -3644,17 +3644,17 @@
           "defaultProvider": {
             "framework": "tanstack",
             "name": "@tanstack/react-router",
-            "version": "1.170.39",
+            "version": "1.170.46",
             "coreName": "@tanstack/router-core",
-            "coreVersion": "1.171.32"
+            "coreVersion": "1.171.39"
           },
           "providers": [
             {
               "framework": "tanstack",
               "name": "@tanstack/react-router",
-              "version": "1.170.39",
+              "version": "1.170.46",
               "coreName": "@tanstack/router-core",
-              "coreVersion": "1.171.32"
+              "coreVersion": "1.171.39"
             }
           ]
         }
@@ -3694,7 +3694,7 @@
           "unitId": "app/assortment",
           "packageName": "@app/assortment",
           "version": "0.1.0",
-          "buildMarker": "02ac649d0cba4cca",
+          "buildMarker": "a6595e1d48e6edfd",
           "sourceRevision": "workspace"
         },
         "exposes": {
@@ -3762,7 +3762,7 @@
             "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
             "expected": {
               "unitId": "app/assortment",
-              "buildMarker": "02ac649d0cba4cca"
+              "buildMarker": "a6595e1d48e6edfd"
             }
           }
         },
@@ -3790,7 +3790,7 @@
         "unitId": "app/assortment",
         "packageName": "@app/assortment",
         "version": "0.1.0",
-        "buildMarker": "02ac649d0cba4cca",
+        "buildMarker": "a6595e1d48e6edfd",
         "sourceRevision": "workspace"
       },
       "api": {
@@ -4025,7 +4025,7 @@
         "appId": "assortment",
         "entryName": "index",
         "protocolVersion": 1,
-        "buildId": "02ac649d0cba4cca"
+        "buildId": "a6595e1d48e6edfd"
       },
       "rendererIdentities": {
         "index": {
@@ -4033,7 +4033,7 @@
           "appId": "assortment",
           "entryName": "index",
           "protocolVersion": 1,
-          "buildId": "02ac649d0cba4cca"
+          "buildId": "a6595e1d48e6edfd"
         }
       },
       "rendererProfile": {
@@ -4049,9 +4049,9 @@
         },
         "router": {
           "name": "react-router",
-          "version": "7.18.4",
+          "version": "8.5.1",
           "coreName": "react-router",
-          "coreVersion": "7.18.4"
+          "coreVersion": "8.5.1"
         }
       },
       "routerBindings": {
@@ -4061,17 +4061,17 @@
           "defaultProvider": {
             "framework": "tanstack",
             "name": "@tanstack/react-router",
-            "version": "1.170.39",
+            "version": "1.170.46",
             "coreName": "@tanstack/router-core",
-            "coreVersion": "1.171.32"
+            "coreVersion": "1.171.39"
           },
           "providers": [
             {
               "framework": "tanstack",
               "name": "@tanstack/react-router",
-              "version": "1.170.39",
+              "version": "1.170.46",
               "coreName": "@tanstack/router-core",
-              "coreVersion": "1.171.32"
+              "coreVersion": "1.171.39"
             }
           ]
         }
@@ -4420,7 +4420,7 @@
           "unitId": "app/privacy",
           "packageName": "@app/privacy",
           "version": "0.1.0",
-          "buildMarker": "c339e4f5077d2392",
+          "buildMarker": "403e7ec6d8b58d6b",
           "sourceRevision": "workspace"
         },
         "exposes": {
@@ -4488,7 +4488,7 @@
             "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
             "expected": {
               "unitId": "app/privacy",
-              "buildMarker": "c339e4f5077d2392"
+              "buildMarker": "403e7ec6d8b58d6b"
             }
           }
         },
@@ -4516,7 +4516,7 @@
         "unitId": "app/privacy",
         "packageName": "@app/privacy",
         "version": "0.1.0",
-        "buildMarker": "c339e4f5077d2392",
+        "buildMarker": "403e7ec6d8b58d6b",
         "sourceRevision": "workspace"
       },
       "api": {
@@ -4751,7 +4751,7 @@
         "appId": "privacy",
         "entryName": "index",
         "protocolVersion": 1,
-        "buildId": "c339e4f5077d2392"
+        "buildId": "403e7ec6d8b58d6b"
       },
       "rendererIdentities": {
         "index": {
@@ -4759,7 +4759,7 @@
           "appId": "privacy",
           "entryName": "index",
           "protocolVersion": 1,
-          "buildId": "c339e4f5077d2392"
+          "buildId": "403e7ec6d8b58d6b"
         }
       },
       "rendererProfile": {
@@ -4775,9 +4775,9 @@
         },
         "router": {
           "name": "react-router",
-          "version": "7.18.4",
+          "version": "8.5.1",
           "coreName": "react-router",
-          "coreVersion": "7.18.4"
+          "coreVersion": "8.5.1"
         }
       },
       "routerBindings": {
@@ -4787,17 +4787,17 @@
           "defaultProvider": {
             "framework": "tanstack",
             "name": "@tanstack/react-router",
-            "version": "1.170.39",
+            "version": "1.170.46",
             "coreName": "@tanstack/router-core",
-            "coreVersion": "1.171.32"
+            "coreVersion": "1.171.39"
           },
           "providers": [
             {
               "framework": "tanstack",
               "name": "@tanstack/react-router",
-              "version": "1.170.39",
+              "version": "1.170.46",
               "coreName": "@tanstack/router-core",
-              "coreVersion": "1.171.32"
+              "coreVersion": "1.171.39"
             }
           ]
         }
@@ -5522,9 +5522,9 @@
         },
         "router": {
           "name": "react-router",
-          "version": "7.18.4",
+          "version": "8.5.1",
           "coreName": "react-router",
-          "coreVersion": "7.18.4"
+          "coreVersion": "8.5.1"
         }
       },
       "routerBindings": {
@@ -5534,17 +5534,17 @@
           "defaultProvider": {
             "framework": "tanstack",
             "name": "@tanstack/react-router",
-            "version": "1.170.39",
+            "version": "1.170.46",
             "coreName": "@tanstack/router-core",
-            "coreVersion": "1.171.32"
+            "coreVersion": "1.171.39"
           },
           "providers": [
             {
               "framework": "tanstack",
               "name": "@tanstack/react-router",
-              "version": "1.170.39",
+              "version": "1.170.46",
               "coreName": "@tanstack/router-core",
-              "coreVersion": "1.171.32"
+              "coreVersion": "1.171.39"
             }
           ]
         }
@@ -5936,9 +5936,9 @@
         },
         "router": {
           "name": "react-router",
-          "version": "7.18.4",
+          "version": "8.5.1",
           "coreName": "react-router",
-          "coreVersion": "7.18.4"
+          "coreVersion": "8.5.1"
         }
       },
       "routerBindings": {
@@ -5948,17 +5948,17 @@
           "defaultProvider": {
             "framework": "tanstack",
             "name": "@tanstack/react-router",
-            "version": "1.170.39",
+            "version": "1.170.46",
             "coreName": "@tanstack/router-core",
-            "coreVersion": "1.171.32"
+            "coreVersion": "1.171.39"
           },
           "providers": [
             {
               "framework": "tanstack",
               "name": "@tanstack/react-router",
-              "version": "1.170.39",
+              "version": "1.170.46",
               "coreName": "@tanstack/router-core",
-              "coreVersion": "1.171.32"
+              "coreVersion": "1.171.39"
             }
           ]
         }
@@ -6350,9 +6350,9 @@
         },
         "router": {
           "name": "react-router",
-          "version": "7.18.4",
+          "version": "8.5.1",
           "coreName": "react-router",
-          "coreVersion": "7.18.4"
+          "coreVersion": "8.5.1"
         }
       },
       "routerBindings": {
@@ -6362,17 +6362,17 @@
           "defaultProvider": {
             "framework": "tanstack",
             "name": "@tanstack/react-router",
-            "version": "1.170.39",
+            "version": "1.170.46",
             "coreName": "@tanstack/router-core",
-            "coreVersion": "1.171.32"
+            "coreVersion": "1.171.39"
           },
           "providers": [
             {
               "framework": "tanstack",
               "name": "@tanstack/react-router",
-              "version": "1.170.39",
+              "version": "1.170.46",
               "coreName": "@tanstack/router-core",
-              "coreVersion": "1.171.32"
+              "coreVersion": "1.171.39"
             }
           ]
         }
@@ -6764,9 +6764,9 @@
         },
         "router": {
           "name": "react-router",
-          "version": "7.18.4",
+          "version": "8.5.1",
           "coreName": "react-router",
-          "coreVersion": "7.18.4"
+          "coreVersion": "8.5.1"
         }
       },
       "routerBindings": {
@@ -6776,17 +6776,17 @@
           "defaultProvider": {
             "framework": "tanstack",
             "name": "@tanstack/react-router",
-            "version": "1.170.39",
+            "version": "1.170.46",
             "coreName": "@tanstack/router-core",
-            "coreVersion": "1.171.32"
+            "coreVersion": "1.171.39"
           },
           "providers": [
             {
               "framework": "tanstack",
               "name": "@tanstack/react-router",
-              "version": "1.170.39",
+              "version": "1.170.46",
               "coreName": "@tanstack/router-core",
-              "coreVersion": "1.171.32"
+              "coreVersion": "1.171.39"
             }
           ]
         }
@@ -7178,9 +7178,9 @@
         },
         "router": {
           "name": "react-router",
-          "version": "7.18.4",
+          "version": "8.5.1",
           "coreName": "react-router",
-          "coreVersion": "7.18.4"
+          "coreVersion": "8.5.1"
         }
       },
       "routerBindings": {
@@ -7190,17 +7190,17 @@
           "defaultProvider": {
             "framework": "tanstack",
             "name": "@tanstack/react-router",
-            "version": "1.170.39",
+            "version": "1.170.46",
             "coreName": "@tanstack/router-core",
-            "coreVersion": "1.171.32"
+            "coreVersion": "1.171.39"
           },
           "providers": [
             {
               "framework": "tanstack",
               "name": "@tanstack/react-router",
-              "version": "1.170.39",
+              "version": "1.170.46",
               "coreName": "@tanstack/router-core",
-              "coreVersion": "1.171.32"
+              "coreVersion": "1.171.39"
             }
           ]
         }
@@ -7592,9 +7592,9 @@
         },
         "router": {
           "name": "react-router",
-          "version": "7.18.4",
+          "version": "8.5.1",
           "coreName": "react-router",
-          "coreVersion": "7.18.4"
+          "coreVersion": "8.5.1"
         }
       },
       "routerBindings": {
@@ -7604,17 +7604,17 @@
           "defaultProvider": {
             "framework": "tanstack",
             "name": "@tanstack/react-router",
-            "version": "1.170.39",
+            "version": "1.170.46",
             "coreName": "@tanstack/router-core",
-            "coreVersion": "1.171.32"
+            "coreVersion": "1.171.39"
           },
           "providers": [
             {
               "framework": "tanstack",
               "name": "@tanstack/react-router",
-              "version": "1.170.39",
+              "version": "1.170.46",
               "coreName": "@tanstack/router-core",
-              "coreVersion": "1.171.32"
+              "coreVersion": "1.171.39"
             }
           ]
         }
@@ -8006,9 +8006,9 @@
         },
         "router": {
           "name": "react-router",
-          "version": "7.18.4",
+          "version": "8.5.1",
           "coreName": "react-router",
-          "coreVersion": "7.18.4"
+          "coreVersion": "8.5.1"
         }
       },
       "routerBindings": {
@@ -8018,17 +8018,17 @@
           "defaultProvider": {
             "framework": "tanstack",
             "name": "@tanstack/react-router",
-            "version": "1.170.39",
+            "version": "1.170.46",
             "coreName": "@tanstack/router-core",
-            "coreVersion": "1.171.32"
+            "coreVersion": "1.171.39"
           },
           "providers": [
             {
               "framework": "tanstack",
               "name": "@tanstack/react-router",
-              "version": "1.170.39",
+              "version": "1.170.46",
               "coreName": "@tanstack/router-core",
-              "coreVersion": "1.171.32"
+              "coreVersion": "1.171.39"
             }
           ]
         }
@@ -8420,9 +8420,9 @@
         },
         "router": {
           "name": "react-router",
-          "version": "7.18.4",
+          "version": "8.5.1",
           "coreName": "react-router",
-          "coreVersion": "7.18.4"
+          "coreVersion": "8.5.1"
         }
       },
       "routerBindings": {
@@ -8432,17 +8432,17 @@
           "defaultProvider": {
             "framework": "tanstack",
             "name": "@tanstack/react-router",
-            "version": "1.170.39",
+            "version": "1.170.46",
             "coreName": "@tanstack/router-core",
-            "coreVersion": "1.171.32"
+            "coreVersion": "1.171.39"
           },
           "providers": [
             {
               "framework": "tanstack",
               "name": "@tanstack/react-router",
-              "version": "1.170.39",
+              "version": "1.170.46",
               "coreName": "@tanstack/router-core",
-              "coreVersion": "1.171.32"
+              "coreVersion": "1.171.39"
             }
           ]
         }
@@ -8834,9 +8834,9 @@
         },
         "router": {
           "name": "react-router",
-          "version": "7.18.4",
+          "version": "8.5.1",
           "coreName": "react-router",
-          "coreVersion": "7.18.4"
+          "coreVersion": "8.5.1"
         }
       },
       "routerBindings": {
@@ -8846,17 +8846,17 @@
           "defaultProvider": {
             "framework": "tanstack",
             "name": "@tanstack/react-router",
-            "version": "1.170.39",
+            "version": "1.170.46",
             "coreName": "@tanstack/router-core",
-            "coreVersion": "1.171.32"
+            "coreVersion": "1.171.39"
           },
           "providers": [
             {
               "framework": "tanstack",
               "name": "@tanstack/react-router",
-              "version": "1.170.39",
+              "version": "1.170.46",
               "coreName": "@tanstack/router-core",
-              "coreVersion": "1.171.32"
+              "coreVersion": "1.171.39"
             }
           ]
         }
@@ -9248,9 +9248,9 @@
         },
         "router": {
           "name": "react-router",
-          "version": "7.18.4",
+          "version": "8.5.1",
           "coreName": "react-router",
-          "coreVersion": "7.18.4"
+          "coreVersion": "8.5.1"
         }
       },
       "routerBindings": {
@@ -9260,17 +9260,17 @@
           "defaultProvider": {
             "framework": "tanstack",
             "name": "@tanstack/react-router",
-            "version": "1.170.39",
+            "version": "1.170.46",
             "coreName": "@tanstack/router-core",
-            "coreVersion": "1.171.32"
+            "coreVersion": "1.171.39"
           },
           "providers": [
             {
               "framework": "tanstack",
               "name": "@tanstack/react-router",
-              "version": "1.170.39",
+              "version": "1.170.46",
               "coreName": "@tanstack/router-core",
-              "coreVersion": "1.171.32"
+              "coreVersion": "1.171.39"
             }
           ]
         }
@@ -9662,9 +9662,9 @@
         },
         "router": {
           "name": "react-router",
-          "version": "7.18.4",
+          "version": "8.5.1",
           "coreName": "react-router",
-          "coreVersion": "7.18.4"
+          "coreVersion": "8.5.1"
         }
       },
       "routerBindings": {
@@ -9674,17 +9674,17 @@
           "defaultProvider": {
             "framework": "tanstack",
             "name": "@tanstack/react-router",
-            "version": "1.170.39",
+            "version": "1.170.46",
             "coreName": "@tanstack/router-core",
-            "coreVersion": "1.171.32"
+            "coreVersion": "1.171.39"
           },
           "providers": [
             {
               "framework": "tanstack",
               "name": "@tanstack/react-router",
-              "version": "1.170.39",
+              "version": "1.170.46",
               "coreName": "@tanstack/router-core",
-              "coreVersion": "1.171.32"
+              "coreVersion": "1.171.39"
             }
           ]
         }
@@ -10076,9 +10076,9 @@
         },
         "router": {
           "name": "react-router",
-          "version": "7.18.4",
+          "version": "8.5.1",
           "coreName": "react-router",
-          "coreVersion": "7.18.4"
+          "coreVersion": "8.5.1"
         }
       },
       "routerBindings": {
@@ -10088,17 +10088,17 @@
           "defaultProvider": {
             "framework": "tanstack",
             "name": "@tanstack/react-router",
-            "version": "1.170.39",
+            "version": "1.170.46",
             "coreName": "@tanstack/router-core",
-            "coreVersion": "1.171.32"
+            "coreVersion": "1.171.39"
           },
           "providers": [
             {
               "framework": "tanstack",
               "name": "@tanstack/react-router",
-              "version": "1.170.39",
+              "version": "1.170.46",
               "coreName": "@tanstack/router-core",
-              "coreVersion": "1.171.32"
+              "coreVersion": "1.171.39"
             }
           ]
         }
@@ -10490,9 +10490,9 @@
         },
         "router": {
           "name": "react-router",
-          "version": "7.18.4",
+          "version": "8.5.1",
           "coreName": "react-router",
-          "coreVersion": "7.18.4"
+          "coreVersion": "8.5.1"
         }
       },
       "routerBindings": {
@@ -10502,17 +10502,17 @@
           "defaultProvider": {
             "framework": "tanstack",
             "name": "@tanstack/react-router",
-            "version": "1.170.39",
+            "version": "1.170.46",
             "coreName": "@tanstack/router-core",
-            "coreVersion": "1.171.32"
+            "coreVersion": "1.171.39"
           },
           "providers": [
             {
               "framework": "tanstack",
               "name": "@tanstack/react-router",
-              "version": "1.170.39",
+              "version": "1.170.46",
               "coreName": "@tanstack/router-core",
-              "coreVersion": "1.171.32"
+              "coreVersion": "1.171.39"
             }
           ]
         }
@@ -10553,7 +10553,7 @@
           "unitId": "app/projects",
           "packageName": "@app/projects",
           "version": "0.1.0",
-          "buildMarker": "73f9b5b664d77c6a",
+          "buildMarker": "2ee91c84d7315283",
           "sourceRevision": "workspace"
         },
         "exposes": {
@@ -10621,7 +10621,7 @@
             "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
             "expected": {
               "unitId": "app/projects",
-              "buildMarker": "73f9b5b664d77c6a"
+              "buildMarker": "2ee91c84d7315283"
             }
           }
         },
@@ -10649,7 +10649,7 @@
         "unitId": "app/projects",
         "packageName": "@app/projects",
         "version": "0.1.0",
-        "buildMarker": "73f9b5b664d77c6a",
+        "buildMarker": "2ee91c84d7315283",
         "sourceRevision": "workspace"
       },
       "api": {
@@ -10858,7 +10858,7 @@
         "appId": "projects",
         "entryName": "index",
         "protocolVersion": 1,
-        "buildId": "73f9b5b664d77c6a"
+        "buildId": "2ee91c84d7315283"
       },
       "rendererIdentities": {
         "index": {
@@ -10866,7 +10866,7 @@
           "appId": "projects",
           "entryName": "index",
           "protocolVersion": 1,
-          "buildId": "73f9b5b664d77c6a"
+          "buildId": "2ee91c84d7315283"
         }
       },
       "rendererProfile": {
@@ -10882,9 +10882,9 @@
         },
         "router": {
           "name": "react-router",
-          "version": "7.18.4",
+          "version": "8.5.1",
           "coreName": "react-router",
-          "coreVersion": "7.18.4"
+          "coreVersion": "8.5.1"
         }
       },
       "routerBindings": {
@@ -10894,17 +10894,17 @@
           "defaultProvider": {
             "framework": "tanstack",
             "name": "@tanstack/react-router",
-            "version": "1.170.39",
+            "version": "1.170.46",
             "coreName": "@tanstack/router-core",
-            "coreVersion": "1.171.32"
+            "coreVersion": "1.171.39"
           },
           "providers": [
             {
               "framework": "tanstack",
               "name": "@tanstack/react-router",
-              "version": "1.170.39",
+              "version": "1.170.46",
               "coreName": "@tanstack/router-core",
-              "coreVersion": "1.171.32"
+              "coreVersion": "1.171.39"
             }
           ]
         }
@@ -12531,9 +12531,9 @@
         },
         "router": {
           "name": "react-router",
-          "version": "7.18.4",
+          "version": "8.5.1",
           "coreName": "react-router",
-          "coreVersion": "7.18.4"
+          "coreVersion": "8.5.1"
         }
       },
       "routerBindings": {
@@ -12543,17 +12543,17 @@
           "defaultProvider": {
             "framework": "tanstack",
             "name": "@tanstack/react-router",
-            "version": "1.170.39",
+            "version": "1.170.46",
             "coreName": "@tanstack/router-core",
-            "coreVersion": "1.171.32"
+            "coreVersion": "1.171.39"
           },
           "providers": [
             {
               "framework": "tanstack",
               "name": "@tanstack/react-router",
-              "version": "1.170.39",
+              "version": "1.170.46",
               "coreName": "@tanstack/router-core",
-              "coreVersion": "1.171.32"
+              "coreVersion": "1.171.39"
             }
           ]
         }
@@ -12896,6 +12896,646 @@
           ]
         }
       }
+    },
+    {
+      "id": "commerce-storefront-api",
+      "kind": "vertical",
+      "renderer": "none",
+      "surfaceProfile": "api-only",
+      "domain": "commerce-storefront-api",
+      "package": "@app/commerce-storefront-api",
+      "path": "verticals/commerce-storefront-api",
+      "backendFederation": {
+        "role": "microvertical-server",
+        "name": "verticalCommerceStorefrontApiBackend",
+        "runtimeFramework": "effect",
+        "strictEffectApproach": true,
+        "deliveryUnit": {
+          "schemaVersion": 1,
+          "kind": "microvertical-delivery-unit",
+          "unitId": "app/commerce-storefront-api",
+          "packageName": "@app/commerce-storefront-api",
+          "version": "0.1.0",
+          "buildMarker": "2f4c94eff1dc339d",
+          "sourceRevision": "workspace"
+        },
+        "exposes": {
+          "./effect-api": {
+            "contract": "verticals/commerce-storefront-api/shared/api.ts",
+            "runtime": "verticals/commerce-storefront-api/api/index.ts",
+            "client": "verticals/commerce-storefront-api/src/api/commerce-storefront-api-client.ts",
+            "openapi": "/commerce-storefront-api-api/openapi.json",
+            "readiness": "/commerce-storefront-api-api/commerce-storefront-api/readiness"
+          }
+        },
+        "versionBoundary": {
+          "invariant": "web-and-api-same-build",
+          "identityRoot": "deliveryUnit",
+          "packageName": "@app/commerce-storefront-api",
+          "api": {
+            "readiness": "/commerce-storefront-api-api/commerce-storefront-api/readiness",
+            "buildMarker": "verticals/commerce-storefront-api/shared/ultramodern-build.ts",
+            "publicUrlEnv": "ULTRAMODERN_PUBLIC_URL_COMMERCE_STOREFRONT_API"
+          }
+        },
+        "executionSurfaces": {
+          "cloudflare": {
+            "kind": "cloudflare-worker-snapshot",
+            "workerName": "app-commerce-storefront-api",
+            "publicUrlEnv": "ULTRAMODERN_PUBLIC_URL_COMMERCE_STOREFRONT_API",
+            "api": {
+              "workerEntry": ".output/server/index.mjs",
+              "workerManifest": ".output/server/modern-worker-manifest.json",
+              "effectBffBundle": ".output/worker/__modern_bff_effect.js"
+            },
+            "zephyr": {
+              "runtime": "api-worker",
+              "integration": "managed-cloudflare",
+              "snapshotIdEnv": "ZEPHYR_COMMERCE_STOREFRONT_API_SNAPSHOT_ID",
+              "versionIdEnv": "ZEPHYR_COMMERCE_STOREFRONT_API_VERSION_ID",
+              "applicationUidEnv": "ZEPHYR_COMMERCE_STOREFRONT_API_APPLICATION_UID"
+            },
+            "workerDispatch": {
+              "preferred": "service-binding",
+              "serviceBinding": "VERTICAL_COMMERCE_STOREFRONT_API_WORKER",
+              "serviceBindingEnv": "VERTICAL_COMMERCE_STOREFRONT_API_WORKER_BINDING",
+              "dispatchNamespaceEnv": "VERTICAL_COMMERCE_STOREFRONT_API_DISPATCH_NAMESPACE",
+              "dispatchWorkerNameEnv": "VERTICAL_COMMERCE_STOREFRONT_API_WORKER_NAME",
+              "requestInterface": "fetch"
+            }
+          },
+          "node": {
+            "kind": "node-mf-runtime",
+            "adapterVersion": "backend-mf-effect-v2",
+            "remoteName": "verticalCommerceStorefrontApiBackend",
+            "manifestEnv": "VERTICAL_COMMERCE_STOREFRONT_API_BACKEND_MF_MANIFEST",
+            "manifestUrl": "http://localhost:4134/backend-mf-manifest.json",
+            "containerEntry": "http://localhost:4134/backendRemoteEntry.cjs",
+            "remoteType": "commonjs-module",
+            "expose": "./effect-api",
+            "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
+            "expected": {
+              "unitId": "app/commerce-storefront-api",
+              "buildMarker": "2f4c94eff1dc339d"
+            }
+          }
+        },
+        "compatibility": {
+          "contractVersion": "microvertical-server-effect-v1",
+          "packageName": "@app/commerce-storefront-api",
+          "effectVersion": "4.0.7",
+          "moduleFederationVersion": "2.9.2"
+        },
+        "cache": {
+          "cloudflareSnapshot": "immutable",
+          "nodeManifest": "no-store",
+          "nodeVersionedContainer": "immutable",
+          "nodeUnpinnedContainer": "revalidate"
+        },
+        "fallback": {
+          "timeoutMs": 1500,
+          "failureEvent": "modernjs:microvertical-server-fallback",
+          "strategy": "typed-effect-error"
+        }
+      },
+      "deliveryUnit": {
+        "schemaVersion": 1,
+        "kind": "microvertical-delivery-unit",
+        "unitId": "app/commerce-storefront-api",
+        "packageName": "@app/commerce-storefront-api",
+        "version": "0.1.0",
+        "buildMarker": "2f4c94eff1dc339d",
+        "sourceRevision": "workspace"
+      },
+      "api": {
+        "runtime": "effect",
+        "bff": {
+          "prefix": "/commerce-storefront-api-api",
+          "openapi": "/openapi.json",
+          "strictEffectApproach": true
+        },
+        "contract": {
+          "export": "./api",
+          "path": "verticals/commerce-storefront-api/shared/api.ts"
+        },
+        "client": {
+          "export": "./api/client",
+          "path": "verticals/commerce-storefront-api/src/api/commerce-storefront-api-client.ts"
+        },
+        "serverEntry": "verticals/commerce-storefront-api/api/index.ts",
+        "basePath": "/commerce-storefront-api-api/commerce-storefront-api",
+        "consumedBy": [
+          "shell-super-app",
+          "commerce-storefront-api"
+        ],
+        "readiness": {
+          "endpoint": "/commerce-storefront-api/readiness",
+          "marker": {
+            "ui": "ultramodernUiMarker",
+            "api": "ultramodernApiMarker",
+            "skew": "none"
+          },
+          "checks": [
+            "moduleFederation",
+            "ssr",
+            "translations",
+            "api"
+          ]
+        },
+        "requestContext": {
+          "propagatedHeaders": [
+            "accept-language",
+            "authorization",
+            "traceparent",
+            "x-correlation-id",
+            "x-tenant-id",
+            "x-ultramodern-env",
+            "x-vertical-version-id"
+          ],
+          "source": "shell-to-vertical-api-client"
+        },
+        "domainOperations": {}
+      },
+      "cloudflare": {
+        "target": "cloudflare",
+        "workerName": "app-commerce-storefront-api",
+        "publicUrlEnv": "ULTRAMODERN_PUBLIC_URL_COMMERCE_STOREFRONT_API",
+        "compatibilityDate": "2026-06-02",
+        "compatibilityFlags": [
+          "nodejs_compat",
+          "global_fetch_strictly_public",
+          "enable_request_signal"
+        ],
+        "assetsBinding": "ASSETS",
+        "routes": {
+          "apiReadiness": "/commerce-storefront-api-api/commerce-storefront-api/readiness"
+        },
+        "security": {
+          "enabled": true,
+          "headers": {
+            "referrerPolicy": "strict-origin-when-cross-origin",
+            "contentTypeOptions": "nosniff",
+            "permissionsPolicy": "camera=(), geolocation=(), microphone=(), payment=(), usb=()"
+          },
+          "contentSecurityPolicy": {
+            "mode": "report-only",
+            "directives": {
+              "base-uri": [
+                "'self'"
+              ],
+              "connect-src": [
+                "'self'",
+                "https:",
+                "http:",
+                "wss:",
+                "ws:"
+              ],
+              "default-src": [
+                "'self'"
+              ],
+              "font-src": [
+                "'self'",
+                "data:",
+                "https:",
+                "http:"
+              ],
+              "form-action": [
+                "'self'"
+              ],
+              "frame-ancestors": [
+                "'self'"
+              ],
+              "img-src": [
+                "'self'",
+                "data:",
+                "blob:",
+                "https:",
+                "http:"
+              ],
+              "manifest-src": [
+                "'self'",
+                "https:",
+                "http:"
+              ],
+              "object-src": [
+                "'none'"
+              ],
+              "script-src": [
+                "'self'",
+                "'unsafe-inline'",
+                "'unsafe-eval'",
+                "https:",
+                "http:",
+                "blob:"
+              ],
+              "style-src": [
+                "'self'",
+                "'unsafe-inline'",
+                "https:",
+                "http:"
+              ],
+              "worker-src": [
+                "'self'",
+                "blob:"
+              ]
+            },
+            "reason": "Report-only by default so Cloudflare Module Federation SSR can prove remote script, style, and connect compatibility before enforcement."
+          },
+          "noindex": {
+            "workersDev": true,
+            "localhost": true,
+            "previewHostnames": []
+          }
+        },
+        "qualityGates": {
+          "publicRoutes": {
+            "requireSitemapWhenPresent": true,
+            "requireRobotsSitemapConsistency": true,
+            "requireWebManifestWhenPresent": true
+          },
+          "statusCodes": {
+            "notFoundRoute": "/__ultramodern-smoke-missing/nope",
+            "unknownRouteStatus": 404
+          },
+          "indexing": {
+            "previewNoindex": true,
+            "productionPublicRoutesIndexable": true
+          },
+          "assets": {
+            "cssPreloadRequired": true,
+            "cssResponseRequired": true,
+            "cacheControlRequiredForCss": true,
+            "sourcemapsPubliclyReferenced": false
+          },
+          "budgets": {
+            "ssrHtmlMaxBytes": 250000,
+            "mfManifestMaxBytes": 500000,
+            "localeJsonMaxBytes": 100000,
+            "sitemapXmlMaxBytes": 500000,
+            "cssAssetMaxBytes": 750000
+          },
+          "csp": {
+            "finalMode": "report-only-dogfood",
+            "decision": "Report-only remains the generated final mode until public smoke proof records MF SSR script/style/connect compatibility for the deployed surface."
+          }
+        },
+        "jsonSmokeChecks": [
+          {
+            "id": "commerce-storefront-api-readiness-smoke",
+            "route": "/commerce-storefront-api-api/commerce-storefront-api/readiness",
+            "expect": {
+              "status": "ready",
+              "checks.api": "ready",
+              "checks.moduleFederation": "ready",
+              "checks.ssr": "ready"
+            }
+          }
+        ]
+      },
+      "ownership": {
+        "team": "super-app-platform",
+        "slack": "#super-app-platform",
+        "pagerDuty": "pd-super-app-platform",
+        "runbookRef": "runbooks/verticals/commerce-storefront-api.md",
+        "adrRef": "docs/super-app-rfc-adr/verticals.md#commerce-storefront-api",
+        "blastRadius": {
+          "tier": "tier-2-vertical",
+          "references": [
+            "docs/super-app-rfc-adr/blast-radius.md#commerce-storefront-api"
+          ]
+        }
+      }
+    },
+    {
+      "id": "content",
+      "kind": "vertical",
+      "renderer": "none",
+      "surfaceProfile": "api-only",
+      "domain": "content",
+      "package": "@app/content",
+      "path": "verticals/content",
+      "backendFederation": {
+        "role": "microvertical-server",
+        "name": "verticalContentBackend",
+        "runtimeFramework": "effect",
+        "strictEffectApproach": true,
+        "deliveryUnit": {
+          "schemaVersion": 1,
+          "kind": "microvertical-delivery-unit",
+          "unitId": "app/content",
+          "packageName": "@app/content",
+          "version": "0.1.0",
+          "buildMarker": "34d793dbb9daac82",
+          "sourceRevision": "workspace"
+        },
+        "exposes": {
+          "./effect-api": {
+            "contract": "verticals/content/shared/api.ts",
+            "runtime": "verticals/content/api/index.ts",
+            "client": "verticals/content/shared/content-client.ts",
+            "openapi": "/content-api/openapi.json",
+            "readiness": "/content-api/content/readiness"
+          }
+        },
+        "versionBoundary": {
+          "invariant": "web-and-api-same-build",
+          "identityRoot": "deliveryUnit",
+          "packageName": "@app/content",
+          "api": {
+            "readiness": "/content-api/content/readiness",
+            "buildMarker": "verticals/content/shared/ultramodern-build.ts",
+            "publicUrlEnv": "ULTRAMODERN_PUBLIC_URL_CONTENT"
+          }
+        },
+        "executionSurfaces": {
+          "cloudflare": {
+            "kind": "cloudflare-worker-snapshot",
+            "workerName": "app-content",
+            "publicUrlEnv": "ULTRAMODERN_PUBLIC_URL_CONTENT",
+            "api": {
+              "workerEntry": ".output/server/index.mjs",
+              "workerManifest": ".output/server/modern-worker-manifest.json",
+              "effectBffBundle": ".output/worker/__modern_bff_effect.js"
+            },
+            "zephyr": {
+              "runtime": "api-worker",
+              "integration": "managed-cloudflare",
+              "snapshotIdEnv": "ZEPHYR_CONTENT_SNAPSHOT_ID",
+              "versionIdEnv": "ZEPHYR_CONTENT_VERSION_ID",
+              "applicationUidEnv": "ZEPHYR_CONTENT_APPLICATION_UID"
+            },
+            "workerDispatch": {
+              "preferred": "service-binding",
+              "serviceBinding": "VERTICAL_CONTENT_WORKER",
+              "serviceBindingEnv": "VERTICAL_CONTENT_WORKER_BINDING",
+              "dispatchNamespaceEnv": "VERTICAL_CONTENT_DISPATCH_NAMESPACE",
+              "dispatchWorkerNameEnv": "VERTICAL_CONTENT_WORKER_NAME",
+              "requestInterface": "fetch"
+            }
+          },
+          "node": {
+            "kind": "node-mf-runtime",
+            "adapterVersion": "backend-mf-effect-v2",
+            "remoteName": "verticalContentBackend",
+            "manifestEnv": "VERTICAL_CONTENT_BACKEND_MF_MANIFEST",
+            "manifestUrl": "http://localhost:4135/backend-mf-manifest.json",
+            "containerEntry": "http://localhost:4135/backendRemoteEntry.cjs",
+            "remoteType": "commonjs-module",
+            "expose": "./effect-api",
+            "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
+            "expected": {
+              "unitId": "app/content",
+              "buildMarker": "34d793dbb9daac82"
+            }
+          }
+        },
+        "compatibility": {
+          "contractVersion": "microvertical-server-effect-v1",
+          "packageName": "@app/content",
+          "effectVersion": "4.1.4",
+          "moduleFederationVersion": "2.9.3"
+        },
+        "cache": {
+          "cloudflareSnapshot": "immutable",
+          "nodeManifest": "no-store",
+          "nodeVersionedContainer": "immutable",
+          "nodeUnpinnedContainer": "revalidate"
+        },
+        "fallback": {
+          "timeoutMs": 1500,
+          "failureEvent": "modernjs:microvertical-server-fallback",
+          "strategy": "typed-effect-error"
+        }
+      },
+      "deliveryUnit": {
+        "schemaVersion": 1,
+        "kind": "microvertical-delivery-unit",
+        "unitId": "app/content",
+        "packageName": "@app/content",
+        "version": "0.1.0",
+        "buildMarker": "34d793dbb9daac82",
+        "sourceRevision": "workspace"
+      },
+      "api": {
+        "runtime": "effect",
+        "bff": {
+          "prefix": "/content-api",
+          "openapi": "/openapi.json",
+          "strictEffectApproach": true
+        },
+        "contract": {
+          "export": "./api",
+          "path": "verticals/content/shared/api.ts"
+        },
+        "client": {
+          "export": "./api/client",
+          "path": "verticals/content/shared/content-client.ts"
+        },
+        "serverEntry": "verticals/content/api/index.ts",
+        "basePath": "/content-api/content",
+        "consumedBy": [
+          "shell-super-app",
+          "content"
+        ],
+        "readiness": {
+          "endpoint": "/content/readiness",
+          "marker": {
+            "ui": "ultramodernUiMarker",
+            "api": "ultramodernApiMarker",
+            "skew": "none"
+          },
+          "checks": [
+            "moduleFederation",
+            "ssr",
+            "translations",
+            "api"
+          ]
+        },
+        "requestContext": {
+          "propagatedHeaders": [
+            "accept-language",
+            "authorization",
+            "traceparent",
+            "x-correlation-id",
+            "x-tenant-id",
+            "x-ultramodern-env",
+            "x-vertical-version-id"
+          ],
+          "source": "shell-to-vertical-api-client"
+        },
+        "domainOperations": {
+          "workspaceFeed": {
+            "client": "listContent",
+            "method": "GET",
+            "path": "/content",
+            "resource": "workspace-items",
+            "owner": "content"
+          },
+          "workspaceDetail": {
+            "client": "getContent",
+            "method": "GET",
+            "path": "/content/:id",
+            "resource": "workspace-item",
+            "owner": "content"
+          },
+          "workspaceCreate": {
+            "client": "createContent",
+            "method": "POST",
+            "path": "/content",
+            "resource": "content",
+            "owner": "content"
+          }
+        }
+      },
+      "cloudflare": {
+        "target": "cloudflare",
+        "workerName": "app-content",
+        "publicUrlEnv": "ULTRAMODERN_PUBLIC_URL_CONTENT",
+        "compatibilityDate": "2026-06-02",
+        "compatibilityFlags": [
+          "nodejs_compat",
+          "global_fetch_strictly_public",
+          "enable_request_signal"
+        ],
+        "assetsBinding": "ASSETS",
+        "routes": {
+          "apiReadiness": "/content-api/content/readiness"
+        },
+        "security": {
+          "enabled": true,
+          "headers": {
+            "referrerPolicy": "strict-origin-when-cross-origin",
+            "contentTypeOptions": "nosniff",
+            "permissionsPolicy": "camera=(), geolocation=(), microphone=(), payment=(), usb=()"
+          },
+          "contentSecurityPolicy": {
+            "mode": "report-only",
+            "directives": {
+              "base-uri": [
+                "'self'"
+              ],
+              "connect-src": [
+                "'self'",
+                "https:",
+                "http:",
+                "wss:",
+                "ws:"
+              ],
+              "default-src": [
+                "'self'"
+              ],
+              "font-src": [
+                "'self'",
+                "data:",
+                "https:",
+                "http:"
+              ],
+              "form-action": [
+                "'self'"
+              ],
+              "frame-ancestors": [
+                "'self'"
+              ],
+              "img-src": [
+                "'self'",
+                "data:",
+                "blob:",
+                "https:",
+                "http:"
+              ],
+              "manifest-src": [
+                "'self'",
+                "https:",
+                "http:"
+              ],
+              "object-src": [
+                "'none'"
+              ],
+              "script-src": [
+                "'self'",
+                "'unsafe-inline'",
+                "'unsafe-eval'",
+                "https:",
+                "http:",
+                "blob:"
+              ],
+              "style-src": [
+                "'self'",
+                "'unsafe-inline'",
+                "https:",
+                "http:"
+              ],
+              "worker-src": [
+                "'self'",
+                "blob:"
+              ]
+            },
+            "reason": "Report-only by default so Cloudflare Module Federation SSR can prove remote script, style, and connect compatibility before enforcement."
+          },
+          "noindex": {
+            "workersDev": true,
+            "localhost": true,
+            "previewHostnames": []
+          }
+        },
+        "qualityGates": {
+          "publicRoutes": {
+            "requireSitemapWhenPresent": true,
+            "requireRobotsSitemapConsistency": true,
+            "requireWebManifestWhenPresent": true
+          },
+          "statusCodes": {
+            "notFoundRoute": "/__ultramodern-smoke-missing/nope",
+            "unknownRouteStatus": 404
+          },
+          "indexing": {
+            "previewNoindex": true,
+            "productionPublicRoutesIndexable": true
+          },
+          "assets": {
+            "cssPreloadRequired": true,
+            "cssResponseRequired": true,
+            "cacheControlRequiredForCss": true,
+            "sourcemapsPubliclyReferenced": false
+          },
+          "budgets": {
+            "ssrHtmlMaxBytes": 250000,
+            "mfManifestMaxBytes": 500000,
+            "localeJsonMaxBytes": 100000,
+            "sitemapXmlMaxBytes": 500000,
+            "cssAssetMaxBytes": 750000
+          },
+          "csp": {
+            "finalMode": "report-only-dogfood",
+            "decision": "Report-only remains the generated final mode until public smoke proof records MF SSR script/style/connect compatibility for the deployed surface."
+          }
+        },
+        "jsonSmokeChecks": [
+          {
+            "id": "content-readiness-smoke",
+            "route": "/content-api/content/readiness",
+            "expect": {
+              "status": "ready",
+              "checks.api": "ready",
+              "checks.moduleFederation": "ready",
+              "checks.ssr": "ready"
+            }
+          }
+        ]
+      },
+      "ownership": {
+        "team": "super-app-platform",
+        "slack": "#super-app-platform",
+        "pagerDuty": "pd-super-app-platform",
+        "runbookRef": "runbooks/verticals/content.md",
+        "adrRef": "docs/super-app-rfc-adr/verticals.md#content",
+        "blastRadius": {
+          "tier": "tier-2-vertical",
+          "references": [
+            "docs/super-app-rfc-adr/blast-radius.md#content"
+          ]
+        }
+      }
     }
   ],
   "sharedPackages": [
@@ -12963,6 +13603,12 @@
       "description": "Provider-neutral transactional email delivery ports and the Resend adapter."
     },
     {
+      "id": "messaging-adapter",
+      "package": "@app/messaging-adapter",
+      "path": "packages/messaging-adapter",
+      "description": "Communications' Messaging Adapter: server-owned provider configuration, provider references and the submission of one prepared Delivery Attempt."
+    },
+    {
       "id": "price-group-catalog-contracts",
       "package": "@app/price-group-catalog-contracts",
       "path": "packages/price-group-catalog-contracts",
@@ -12973,6 +13619,18 @@
       "package": "@app/pricing-contracts",
       "path": "packages/pricing-contracts",
       "description": "Pricing-owned public Current supported-currencies contracts."
+    },
+    {
+      "id": "commerce-storefront-api-contracts",
+      "package": "@app/commerce-storefront-api-contracts",
+      "path": "packages/commerce-storefront-api-contracts",
+      "description": "Commerce Storefront API-owned public error catalogue, Problem Details, partial notices and request headers."
+    },
+    {
+      "id": "commerce-customer-context-contracts",
+      "package": "@app/commerce-customer-context-contracts",
+      "path": "packages/commerce-customer-context-contracts",
+      "description": "Commerce Customer Context-owned consumer view of the Market bootstrap Read and its client."
     },
     {
       "id": "storefront-registry-contracts",
@@ -12991,6 +13649,24 @@
       "package": "@app/party-registry-identity-contracts",
       "path": "packages/party-registry-identity-contracts",
       "description": "Party-owned database identity descriptor, free of Party's schema and runtime."
+    },
+    {
+      "id": "availability-contracts",
+      "package": "@app/availability-contracts",
+      "path": "packages/availability-contracts",
+      "description": "Availability-owned current availability read contract and generated client."
+    },
+    {
+      "id": "assortment-storefront-contracts",
+      "package": "@app/assortment-storefront-contracts",
+      "path": "packages/assortment-storefront-contracts",
+      "description": "Assortment-owned anonymous storefront Product visibility contracts and generated clients."
+    },
+    {
+      "id": "catalog-customer-product-contracts",
+      "package": "@app/catalog-customer-product-contracts",
+      "path": "packages/catalog-customer-product-contracts",
+      "description": "Catalog-owned public customer-safe Product list and detail contracts and generated clients."
     },
     {
       "id": "catalog-selection-contracts",
@@ -13033,6 +13709,18 @@
       "package": "@app/portal-auth-contracts",
       "path": "packages/portal-auth-contracts",
       "description": "Portal Auth-owned issuance source Read contract, generated client and issuance vocabulary that Communications imports."
+    },
+    {
+      "id": "content-contracts",
+      "package": "@app/content-contracts",
+      "path": "packages/content-contracts",
+      "description": "Content-owned public contracts that consumers of published Content import."
+    },
+    {
+      "id": "counterparty-invitation-contracts",
+      "package": "@app/counterparty-invitation-contracts",
+      "path": "packages/counterparty-invitation-contracts",
+      "description": "Invitation-owner assessment and protected release Read contracts and generated clients that Communications consumes."
     }
   ],
   "validation": {

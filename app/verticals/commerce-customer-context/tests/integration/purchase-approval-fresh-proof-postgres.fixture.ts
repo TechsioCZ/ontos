@@ -1,3 +1,4 @@
+import { commerceAuthSha256Live } from '../../src/portal-auth/sha256.ts';
 import { consumePurchaseApprovalAction } from '../../src/actions/consume-purchase-approval.action.ts';
 import { submitPurchaseApprovalRequestAction } from '../../src/actions/submit-purchase-approval-request.action.ts';
 import { purchasingApprovalWorkflowForScope } from '../../src/persistence/purchasing-approval-persistence.ts';
@@ -384,6 +385,7 @@ const applyApprovalFreshProfileCurrentMigrations = Effect.fn('ApprovalFreshProof
 export const services = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
   Layer.provideMerge(NodeCrypto.layer),
+  Layer.provideMerge(commerceAuthSha256Live),
 );
 
 const authorityUnavailable = (cause: unknown): PurchasingApprovalRejected => {
@@ -464,7 +466,11 @@ export const scenario = Effect.fn('ApprovalFreshProofTests.scenario')(function* 
     finalProofTest: true,
     snapshot,
   });
-  const chain = yield* owner.createRequest({ hierarchyTtlMilliseconds, ttlMilliseconds: requestTtlMilliseconds });
+  const requestOptions =
+    hierarchyTtlMilliseconds === undefined
+      ? { ttlMilliseconds: requestTtlMilliseconds }
+      : { hierarchyTtlMilliseconds, ttlMilliseconds: requestTtlMilliseconds };
+  const chain = yield* owner.createRequest(requestOptions);
   const approved = yield* chain.decide();
   expect(approved.request.status).toBe('APPROVED');
   const binding = yield* Schema.decodeUnknownEffect(PurchaseApprovalFinalBindingSchema)({

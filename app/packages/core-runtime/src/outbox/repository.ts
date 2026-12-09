@@ -2,7 +2,8 @@ import { attestNativeOutboxClaim, prepareNativeOutboxClaimAdmission } from './wo
 import { and, asc, eq, gt, inArray, isNull, lte, or, sql } from 'drizzle-orm';
 import type { EffectDrizzleQueryError } from 'drizzle-orm/effect-core';
 import type { SQL } from 'drizzle-orm';
-import { Context, Crypto, DateTime, Effect, Layer, Option, Schema } from 'effect';
+import { Context, DateTime, Effect, Layer, Option, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { isSqlError } from 'effect/sql/SqlError';
 
 import { CoreDatabase } from '../db/client.ts';
@@ -272,7 +273,10 @@ const hasUnmatchedMessage = Effect.fnUntraced(
 );
 const NO_MATCH: OutboxMatchResult = Object.freeze({ deliveriesCreated: 0, messagesMatched: 0 });
 
-export const makeOutboxRepository = (executor: CoreDbExecutor, crypto: Crypto.Crypto): OutboxRepositoryService => {
+export const makeOutboxRepository = (
+  executor: CoreDbExecutor,
+  crypto: SecureRandom.SecureRandom['Service'],
+): OutboxRepositoryService => {
   const matchUnmatchedMessages = (compositionRevision: string, now: Date) =>
     executor
       .transaction(
@@ -359,44 +363,46 @@ export const makeOutboxRepository = (executor: CoreDbExecutor, crypto: Crypto.Cr
           .transaction(
             Effect.fn('claimNextEffect')(function* claimNextEffect(transaction: CoreTransaction) {
               yield* lockApplicationCompositionAuthority(transaction, compositionRevision, 'worker');
-              const candidates = yield* transaction
-                .select({
-                  actionInvocationId: domainEvents.actionInvocationId,
-                  attemptsCount: outboxDeliveries.attemptsCount,
-                  consumerModuleKey: outboxDeliveries.consumerModuleKey,
-                  deliveryId: outboxDeliveries.outboxDeliveryId,
-                  domainEventId: domainEvents.domainEventId,
-                  legalEntityId: domainEvents.legalEntityId,
-                  messageId: outboxMessages.outboxMessageId,
-                  payloadJson: outboxMessages.payloadJson,
-                  producerModuleKey: outboxMessages.producerModuleKey,
-                  status: outboxDeliveries.status,
-                  tenantId: outboxMessages.tenantId,
-                  tenantSequenceNo: domainEvents.tenantSequenceNo,
-                  topic: outboxMessages.topic,
-                  workerKey: outboxDeliveries.workerKey,
-                })
-                .from(outboxDeliveries)
-                .innerJoin(outboxMessages, eq(outboxMessages.outboxMessageId, outboxDeliveries.outboxMessageId))
-                .innerJoin(domainEvents, eq(domainEvents.domainEventId, outboxMessages.domainEventId))
-                .where(
-                  and(
-                    inArray(outboxDeliveries.workerKey, [...byWorkerKey.keys()]),
-                    backgroundEligibleConsumer(coreSystemConsumers),
-                    claimable,
-                    activeMessageTenant,
-                    dueDelivery(now),
-                  ),
-                )
-                .orderBy(
-                  asc(outboxDeliveries.availableAt),
-                  asc(domainEvents.tenantSequenceNo),
-                  asc(outboxDeliveries.outboxDeliveryId),
-                )
-                .limit(1)
-                // A message and its domain event are shared by every delivery fanned out from them. Locking those
-                // joined rows would make SKIP LOCKED silently skip a peer delivery of the same message.
-                .for('update', { of: outboxDeliveries, skipLocked: true });
+              const candidates = yield* (
+                transaction
+                  .select({
+                    actionInvocationId: domainEvents.actionInvocationId,
+                    attemptsCount: outboxDeliveries.attemptsCount,
+                    consumerModuleKey: outboxDeliveries.consumerModuleKey,
+                    deliveryId: outboxDeliveries.outboxDeliveryId,
+                    domainEventId: domainEvents.domainEventId,
+                    legalEntityId: domainEvents.legalEntityId,
+                    messageId: outboxMessages.outboxMessageId,
+                    payloadJson: outboxMessages.payloadJson,
+                    producerModuleKey: outboxMessages.producerModuleKey,
+                    status: outboxDeliveries.status,
+                    tenantId: outboxMessages.tenantId,
+                    tenantSequenceNo: domainEvents.tenantSequenceNo,
+                    topic: outboxMessages.topic,
+                    workerKey: outboxDeliveries.workerKey,
+                  })
+                  .from(outboxDeliveries)
+                  .innerJoin(outboxMessages, eq(outboxMessages.outboxMessageId, outboxDeliveries.outboxMessageId))
+                  .innerJoin(domainEvents, eq(domainEvents.domainEventId, outboxMessages.domainEventId))
+                  .where(
+                    and(
+                      inArray(outboxDeliveries.workerKey, [...byWorkerKey.keys()]),
+                      backgroundEligibleConsumer(coreSystemConsumers),
+                      claimable,
+                      activeMessageTenant,
+                      dueDelivery(now),
+                    ),
+                  )
+                  .orderBy(
+                    asc(outboxDeliveries.availableAt),
+                    asc(domainEvents.tenantSequenceNo),
+                    asc(outboxDeliveries.outboxDeliveryId),
+                  )
+                  .limit(1)
+                  // A message and its domain event are shared by every delivery fanned out from them. Locking those
+                  // joined rows would make SKIP LOCKED silently skip a peer delivery of the same message.
+                  .for('update', { of: outboxDeliveries, skipLocked: true })
+              );
               const [candidate] = candidates;
               if (candidate === undefined) {
                 // The probe saw due work the locked claim did not get: another claimer holds it, or the two
@@ -434,7 +440,7 @@ export const makeOutboxRepository = (executor: CoreDbExecutor, crypto: Crypto.Cr
                   .where(eq(outboxDeliveries.outboxDeliveryId, candidate.deliveryId));
                 return Option.none();
               }
-              const claimId = `${claimOwner}:${yield* crypto.randomUUIDv4()}`;
+              const claimId = `${claimOwner}:${yield* crypto.uuidV4()}`;
               const claimExpiresAt = addMilliseconds(now, registration.descriptor.leaseDurationMs);
               const [claimed] = yield* transaction
                 .update(outboxDeliveries)
@@ -664,18 +670,20 @@ export const makeOutboxRepository = (executor: CoreDbExecutor, crypto: Crypto.Cr
               status,
               updatedAt: now,
             };
-            const updated = yield* transaction
-              .update(outboxDeliveries)
-              // The completed wake stays in outbox_attempts without charging the ordinary retry budget.
-              .set(wakeAt === undefined ? settlement : { ...settlement, attemptsCount: claim.attemptNumber - 1 })
-              .where(
-                and(
-                  eq(outboxDeliveries.outboxDeliveryId, claim.deliveryId),
-                  eq(outboxDeliveries.status, 'processing'),
-                  eq(outboxDeliveries.claimedBy, claim.claimId),
-                ),
-              )
-              .returning({ deliveryId: outboxDeliveries.outboxDeliveryId });
+            const updated = yield* (
+              transaction
+                .update(outboxDeliveries)
+                // The completed wake stays in outbox_attempts without charging the ordinary retry budget.
+                .set(wakeAt === undefined ? settlement : { ...settlement, attemptsCount: claim.attemptNumber - 1 })
+                .where(
+                  and(
+                    eq(outboxDeliveries.outboxDeliveryId, claim.deliveryId),
+                    eq(outboxDeliveries.status, 'processing'),
+                    eq(outboxDeliveries.claimedBy, claim.claimId),
+                  ),
+                )
+                .returning({ deliveryId: outboxDeliveries.outboxDeliveryId })
+            );
             if (updated.length !== 1) {
               return yield* claimLost();
             }
@@ -699,7 +707,7 @@ export const OutboxRepositoryLive = Layer.effect(
   OutboxRepository,
   Effect.gen(function* makeOutboxRepositoryService() {
     const database = yield* CoreDatabase;
-    const crypto = yield* Crypto.Crypto;
+    const crypto = yield* SecureRandom.SecureRandom;
     return makeOutboxRepository(database.executor, crypto);
   }),
 );

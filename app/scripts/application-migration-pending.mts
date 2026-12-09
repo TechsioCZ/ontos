@@ -88,7 +88,7 @@ export const decideOwnerMigration = (input: {
   }
   const journaled = new Set(rows.map((row) => row.name));
   // Drizzle's own rule (`getMigrationsToRun`): a local migration runs when no journal row carries its name.
-  const pending = local.filter((migration) => !journaled.has(migration.name)).map((migration) => migration.name);
+  const pending = local.flatMap((migration) => (journaled.has(migration.name) ? [] : [migration.name]));
   if (pending.length > 0) {
     return { nothingToApply: false, pending, reason: `${String(pending.length)} pending (${pending.join(', ')})` };
   }
@@ -105,7 +105,7 @@ export const decideOwnerMigration = (input: {
   return { nothingToApply: true, pending: [], reason: `nothing to apply (${String(rows.length)} journaled)` };
 };
 
-const MIGRATION_NAME = /^[0-9]{14}_[a-zA-Z0-9_-]+$/u;
+const MIGRATION_NAME = /^\d{14}_[\w-]+$/u;
 const JOURNAL_NAME = /^__drizzle_migrations_[a-z0-9_]+$/u;
 const MIGRATION_FILE = 'migration.sql';
 
@@ -118,8 +118,8 @@ interface OwnerMigrationSource {
 export const ownerMigrationSourceOf = (configText: string): Option.Option<OwnerMigrationSource> => {
   const tables = [...configText.matchAll(/table:\s*'(?<journal>[^']*)'/gu)];
   const outputs = [...configText.matchAll(/out:\s*'\.\/(?<output>[a-z0-9-]+)'/gu)];
-  const journalName = tables[0]?.groups?.journal;
-  const folder = outputs[0]?.groups?.output;
+  const journalName = tables[0]?.groups?.['journal'];
+  const folder = outputs[0]?.groups?.['output'];
   if (
     !configText.includes('defineWorkspaceDrizzleConfig(') ||
     tables.length !== 1 ||

@@ -28,7 +28,8 @@ import {
 import type { PricingQuotationBinding, PricingQuotationIssuanceRequest } from '@app/pricing-contracts/domain/quotation';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
-import { Context, Crypto, DateTime, Duration, Effect, Layer, Match, Option, Schema } from 'effect';
+import { Context, DateTime, Duration, Effect, Layer, Match, Option, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { Hex } from 'effect/encoding';
 
 import {
@@ -378,7 +379,7 @@ export const makeFreshCurrentResolver = (
 export const manageQuotationFreshCurrentAuthorityLive = Layer.effect(
   ManageQuotationFreshCurrentAuthority,
   Effect.gen(function* makeManageQuotationFreshCurrentAuthority() {
-    const crypto = yield* Crypto.Crypto;
+    const crypto = yield* SecureRandom.SecureRandom;
     const evaluationFactory = yield* CurrentPricingDecisionEvaluationFactory;
     const externalValidation = yield* PricingExternalOwnerEvidenceValidation;
     const installedSubjectAuthority = yield* Effect.serviceOption(CurrentPricingDecisionSubjectAuthority);
@@ -447,7 +448,7 @@ export const manageQuotationFreshCurrentAuthorityLive = Layer.effect(
           });
         },
         Effect.provideService(PricingExternalOwnerEvidenceValidation, externalValidation),
-        Effect.provideService(Crypto.Crypto, crypto),
+        Effect.provideService(SecureRandom.SecureRandom, crypto),
       ),
       forScope: (transaction, scope, compositionRevision) => {
         // The verified scope object is passed on unchanged: a copy would drop the gateway provenance owners require.
@@ -504,7 +505,7 @@ export const manageQuotationFreshCurrentAuthorityLive = Layer.effect(
             }),
           ),
           Effect.provideService(PricingExternalOwnerEvidenceValidation, externalValidation),
-          Effect.provideService(Crypto.Crypto, crypto),
+          Effect.provideService(SecureRandom.SecureRandom, crypto),
         );
       },
     } satisfies ManageQuotationFreshCurrentAuthorityService;
@@ -687,7 +688,7 @@ const handleManageQuotation = Effect.fn('ManageQuotationAction.handle')(function
 
 const quotationActionServicesForScope: ActionServiceFactory<
   ManageQuotationActionServices,
-  Crypto.Crypto | PricingExternalOwnerEvidenceValidation
+  SecureRandom.SecureRandom | PricingExternalOwnerEvidenceValidation
 > = (transaction, scope, compositionRevision) => {
   if (scope.legalEntityId === undefined) {
     return Effect.fail(
@@ -698,7 +699,7 @@ const quotationActionServicesForScope: ActionServiceFactory<
     );
   }
   return Effect.gen(function* makeQuotationServices() {
-    const crypto = yield* Crypto.Crypto;
+    const crypto = yield* SecureRandom.SecureRandom;
     const { currentAuthority, persistence } = yield* Effect.all(
       {
         currentAuthority: Effect.serviceOption(ManageQuotationFreshCurrentAuthority).pipe(
@@ -733,13 +734,13 @@ const prepareQuotationActionServices: ActionServicePreflight<
   ManageQuotationPayload,
   ManageQuotationActionServices,
   ManageQuotationRejected | ManageQuotationUnavailable | QuotationIdentityConflict | QuotationPersistenceUnavailable,
-  Crypto.Crypto | PricingExternalOwnerEvidenceValidation
+  SecureRandom.SecureRandom | PricingExternalOwnerEvidenceValidation
 > = Effect.fn('ManageQuotationAction.prepareServices')(function* prepareServices(
   payload: ManageQuotationPayload,
   context: ActionServicePreparationContext,
 ) {
   const { compositionRevision, scope } = context;
-  const crypto = yield* Crypto.Crypto;
+  const crypto = yield* SecureRandom.SecureRandom;
   if (
     scope.legalEntityId === undefined ||
     payload.currentDecision.decision.tenantId !== scope.tenantId ||

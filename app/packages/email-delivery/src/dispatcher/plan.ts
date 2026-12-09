@@ -249,7 +249,7 @@ export const planStorefrontInquiryEmail = (
     '',
     inquiry.message,
     '',
-    `Úkol v OntOS: ${options.appUrl.replace(/\/+$/u, '')}/cs/ukoly`,
+    `Úkol v OntOS: ${options.appUrl.replace(/(?<!\/)\/+$/u, '')}/cs/ukoly`,
   ].join('\n');
 
   const email: PlannedEmail = {

@@ -69,9 +69,14 @@ const contract = (
     requirements: { intrinsic: [], operations },
   },
 });
-const carrier = (entrypointKey: string, workloads: readonly string[], declarationKey = `${entrypointKey}.read`) => ({
+const carrier = (
+  entrypointKey: string,
+  workloads: readonly string[],
+  declarationKey = `${entrypointKey}.read`,
+  schemaVersion = '1',
+) => ({
   entrypoint: { access: 'read', entrypointKey },
-  schemaVersion: '1',
+  schemaVersion,
   workloadCarrier: { declarationKey, workloads },
 });
 const customerExportCalls = (consumer: string): Calls =>
@@ -189,7 +194,7 @@ const privacyCheck = {
   entrypointKey: 'privacy.core.api.source-processing-eligibility',
   jobKey: SYMMY_JOB_KEY,
   legalEntityScope: 'required' as const,
-  schemaVersion: '1',
+  schemaVersion: '2',
   sourceWorkloadKey: 'commerce.customer-context.source-write',
   workloadKey: 'privacy.core.source-processing-check',
 };
@@ -208,8 +213,10 @@ const inventoryOf = (routeKey: SymmyEnrollmentRouteKey): SymmyRouteInventory => 
   return found.value;
 };
 const products = () => inventoryOf('productsBatch');
-const enrolledOf = (routeKey: SymmyEnrollmentRouteKey, entrypointKeys: readonly string[]) =>
-  inventoryOf(routeKey).operations.filter(({ entrypointKey }) => entrypointKeys.includes(entrypointKey));
+const enrolledOf = (routeKey: SymmyEnrollmentRouteKey, entrypointKeys: readonly string[]) => {
+  const enrolled = new Set(entrypointKeys);
+  return inventoryOf(routeKey).operations.filter(({ entrypointKey }) => enrolled.has(entrypointKey));
+};
 const enrolledProducts = () =>
   enrolledOf('productsBatch', [
     'commerce.catalog.create-product',
@@ -363,6 +370,7 @@ describe('Symmy route bindings', () => {
         actions: receivingAction('commerce.customer-context.apply-customer-group-membership-source'),
         operationContracts: [
           ...receivingRead('commerce.customer-context.api.customer-group-definition-source'),
+          ...receivingRead('commerce.customer-context.api.customer-profile-source'),
           ...receivingRead('commerce.customer-context.api.customer-group-membership-source-receipt'),
         ],
       },
@@ -374,7 +382,17 @@ describe('Symmy route bindings', () => {
     );
     const privacy = contract('privacy', 'privacy.core', {
       operationContracts: [
-        carrier(privacyCheck.entrypointKey, [privacyCheck.workloadKey], privacyCheck.declarationKey),
+        carrier(
+          privacyCheck.entrypointKey,
+          [privacyCheck.workloadKey],
+          privacyCheck.declarationKey,
+          privacyCheck.schemaVersion,
+        ),
+        carrier(
+          'privacy.core.admit-source-processing-subject',
+          [privacyCheck.workloadKey],
+          'privacy.core.source-processing-subject.admit',
+        ),
       ],
     });
     const compatibilityReceiver = contract('price-group-catalog', 'pricing.price-group-catalog', {
@@ -497,6 +515,7 @@ describe('Symmy route bindings', () => {
         actions: receivingAction('commerce.customer-context.apply-customer-group-membership-source'),
         operationContracts: [
           ...receivingRead('commerce.customer-context.api.customer-group-definition-source'),
+          ...receivingRead('commerce.customer-context.api.customer-profile-source'),
           ...receivingRead('commerce.customer-context.api.customer-group-membership-source-receipt'),
         ],
       },
@@ -508,7 +527,17 @@ describe('Symmy route bindings', () => {
       'privacy.core',
       {
         operationContracts: [
-          carrier(privacyCheck.entrypointKey, [privacyCheck.workloadKey], privacyCheck.declarationKey),
+          carrier(
+            privacyCheck.entrypointKey,
+            [privacyCheck.workloadKey],
+            privacyCheck.declarationKey,
+            privacyCheck.schemaVersion,
+          ),
+          carrier(
+            'privacy.core.admit-source-processing-subject',
+            [privacyCheck.workloadKey],
+            'privacy.core.source-processing-subject.admit',
+          ),
         ],
       },
       [],
@@ -525,7 +554,7 @@ describe('Symmy route bindings', () => {
     ).toEqual([
       {
         code: 'call_not_declared',
-        detail: `The installed privacy.core requires party.registry party.registry.api.organization-record-facts@1 for privacy.core.api.source-processing-eligibility@1 (requirement privacy.core.requirement.customer-intake-organization-party) and registers no call to it under ${privacyCheck.workloadKey}`,
+        detail: `The installed privacy.core requires party.registry party.registry.api.organization-record-facts@1 for privacy.core.api.source-processing-eligibility@2 (requirement privacy.core.requirement.customer-intake-organization-party) and registers no call to it under ${privacyCheck.workloadKey}`,
       },
     ]);
   });

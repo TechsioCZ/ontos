@@ -239,7 +239,7 @@ const main = (apply: boolean, checkpoint: string, envFile: string) =>
       .split('\n')
       .filter((line) => !values.has(line.split('=', 1).at(0) ?? ''))
       .join('\n')
-      .replace(/\n+$/u, '');
+      .replace(/(?<!\n)\n+$/u, '');
     const appended = [...values].map(([key, value]) => `${key}=${value}`).join('\n');
     yield* fs.writeFileString(envFile, `${retained}\n${appended}\n`, { mode: 0o600 });
     yield* fs.chmod(envFile, 0o600);

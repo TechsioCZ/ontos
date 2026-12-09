@@ -226,8 +226,10 @@ const fixture = Effect.fn('OAuthHostAdmission.fixture')(function* fixture(
       ),
   };
   const moduleStates = {
-    getTenantModuleStates: (_tenantId: string, moduleIds: readonly string[]) =>
-      Effect.succeed(controls.states.filter(({ moduleKey }) => moduleIds.includes(moduleKey))),
+    getTenantModuleStates: (_tenantId: string, moduleIds: readonly string[]) => {
+      const requested = new Set(moduleIds);
+      return Effect.succeed(controls.states.filter(({ moduleKey }) => requested.has(moduleKey)));
+    },
     listActiveTenantModules: neverCalled,
     listTenantModuleStates: neverCalled,
   };

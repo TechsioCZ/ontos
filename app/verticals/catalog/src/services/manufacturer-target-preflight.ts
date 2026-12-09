@@ -1,6 +1,7 @@
 import { ReadRuntime } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
-import { Crypto, DateTime, Effect, Result, Schema } from 'effect';
+import { DateTime, Effect, Result, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { ManufacturerTargetSchema } from '../../shared/domain/manufacturer-relation.ts';
 import type { ManufacturerTarget } from '../../shared/domain/manufacturer-relation.ts';
 import {
@@ -19,7 +20,7 @@ export const prepareManufacturerTarget = Effect.fn('CatalogManufacturer.prepareT
     | 'commerce.catalog.requirement.change-product-manufacturer-party',
 ) {
   const runtime = yield* ReadRuntime;
-  const crypto = yield* Crypto.Crypto;
+  const crypto = yield* SecureRandom.SecureRandom;
   const preparedAt = yield* DateTime.now;
   const resolution = yield* manufacturerTargetResolverForCoreRead(runtime, scope, crypto, requirementKey)
     .resolve(target, { requestId: scope.correlationId, tenantId: scope.tenantId })

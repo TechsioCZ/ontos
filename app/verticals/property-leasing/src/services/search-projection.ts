@@ -25,7 +25,7 @@ const uuidSchema = Schema.String.check(Schema.isUUID());
 const currentDocumentSchema = Schema.Struct(
   Struct.omit(CoreSearchProjectionDocumentSchema.fields, ['projectionVersion']),
 );
-const projectionVersionPattern = /^[1-9][0-9]*$/u;
+const projectionVersionPattern = /^[1-9]\d*$/u;
 const snapshotMatchesScope = (snapshot: SearchSourceSnapshot) =>
   Schema.is(uuidSchema)(snapshot.tenantId) &&
   projectionVersionPattern.test(snapshot.projectionVersion) &&

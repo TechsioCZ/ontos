@@ -7,7 +7,7 @@ import {
 } from '../services/manufacturer-target-preflight.ts';
 import type { PreparedManufacturerTarget } from '../services/manufacturer-target-preflight.ts';
 import { validatePreparedCatalogScope } from '../services/catalog-open-selection-preflight.ts';
-import type { Crypto } from 'effect';
+import type { SecureRandom } from 'effect/crypto';
 import { Effect, Match, Schema } from 'effect';
 import type {
   ActionHandlerContext,
@@ -160,7 +160,7 @@ export const prepareSetProductManufacturerServices = Effect.fn('CatalogManufactu
   typeof SetProductManufacturerPayloadSchema.Type,
   CapturingManufacturerPersistence,
   typeof ActionDomainErrorSchema.Type,
-  ReadRuntime | Crypto.Crypto
+  ReadRuntime | SecureRandom.SecureRandom
 >;
 
 export const setProductManufacturerAction = defineAction(

@@ -1,6 +1,6 @@
 import { Result, Schema } from 'effect';
 
-type GuideTranslate = (key: string, values?: Record<string, string>) => string;
+type GuideTranslate = (...args: [key: string, values?: Record<string, string>]) => string;
 
 const CursorConfig = Schema.fromJsonString(
   Schema.Struct({ mcpServers: Schema.Struct({ ontos: Schema.Struct({ url: Schema.String }) }) }),

@@ -775,7 +775,7 @@ describe("verification resend transport", () => {
     async (email) => {
       ownerAnswer = () =>
         Response.json(
-          { outcome: "EMAIL_VERIFICATION_STARTED", providerSubjectId: "private" },
+          { outcome: "EMAIL_VERIFICATION_REQUESTED", providerSubjectId: "private" },
           { headers: { "set-cookie": "commerce-portal.session_token=must-not-cross; HttpOnly" } },
         );
       const response = await submit({
@@ -783,7 +783,7 @@ describe("verification resend transport", () => {
         operation: "resend-verification",
       });
       expect(response.status).toBe(200);
-      expect(await response.json()).toEqual({ outcome: "EMAIL_VERIFICATION_STARTED" });
+      expect(await response.json()).toEqual({ outcome: "EMAIL_VERIFICATION_REQUESTED" });
       expect(response.headers.getSetCookie()).toEqual([]);
       expect(response.headers.get("cache-control")).toBe("no-store");
       const sent = requestAt(ownerRequests, 0);

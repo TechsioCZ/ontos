@@ -18,13 +18,14 @@ import { browserRuntime } from '../../../../runtime/browser-effect-runtime.ts';
 import type { CommandOutcome, FailureReason } from '../../../../ui/use-agenda.ts';
 import type { OpsCommand } from '../../../../../shared/agendas.ts';
 import { quantityUnitLabel } from '../../../../ui/quantity-unit.ts';
+import type { TOptions } from 'i18next';
 
 export type RunCommand = (command: OpsCommand) => Effect.Effect<CommandOutcome>;
 
 /** Translator scoped to `facility-operations.purchasing.*`. */
 export const usePurchasingT = () => {
   const { t } = useModernI18n();
-  return (key: string, options?: Parameters<typeof t>[1]) => t(`facility-operations.purchasing.${key}`, options);
+  return (key: string, options: TOptions = {}) => t(`facility-operations.purchasing.${key}`, options);
 };
 
 const pragueDate = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Prague' });

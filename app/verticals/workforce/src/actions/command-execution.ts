@@ -75,7 +75,7 @@ export const prepareApplyCommandServices = Effect.fn('Workforce.prepareApplyComm
         reason: 'Workforce requires its complete invocation-local employee target set',
       });
     }
-    yield* prepareWorkforceCommand(payload.command, context.scope);
+    yield* prepareWorkforceCommand(context.scope);
     const factory: ActionServiceFactory<Services> = Effect.fn('Workforce.revalidatePreparedCommand')(
       function* revalidatePreparedCommand(transaction, scope, compositionRevision) {
         const now = DateTime.toEpochMillis(yield* DateTime.now);

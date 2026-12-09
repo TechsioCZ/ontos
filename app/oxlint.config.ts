@@ -1,6 +1,7 @@
 import { nativeScriptTestGlob } from './tools/oxlint/effect-native/shared/native-script-test-filenames.ts';
 import { createRequire } from 'node:module';
 
+import { semanticLintOxlintRules } from '@modern-js/ultramodern-create/semantic-lint';
 import { defineConfig } from 'oxlint';
 import core from 'ultracite/oxlint/core';
 import { jsPluginSettings, selectJsPlugins } from 'ultracite/oxlint/js-plugins';
@@ -8,6 +9,7 @@ import react from 'ultracite/oxlint/react';
 
 import { testRestrictedImports } from './tools/oxlint/effect-native/shared/test-restricted-imports.ts';
 
+const baselineTestFiles = ['**/*.{test,spec,test-d,spec-d}.{ts,tsx,js,jsx}', '**/__tests__/**/*.{ts,tsx,js,jsx}'];
 const selectedJsPlugins = selectJsPlugins(['github', 'sonarjs', 'react-doctor']);
 const jsPlugins = {
   ...selectedJsPlugins,
@@ -69,6 +71,8 @@ const effectNativeRules: NonNullable<Parameters<typeof defineConfig>[0]['rules']
         // The Shell calls a remote's `preloadPage` as a Promise (ModulePagePreload); modulePagePreload is that
         // one Promise adapter over requirement-free preload steps whose loads fork on each page data's own runtime.
         'packages/shared-contracts/src/page-data.ts',
+        // Shared tooling, #1556: remove when Modern accepts an Effect-returning dev middleware.
+        'packages/shared-contracts/tooling/modern-config.ts',
       ],
     },
   ],
@@ -279,7 +283,22 @@ export default defineConfig({
     browser: true,
     node: true,
   },
-  extends: [core, react, jsPlugins],
+  extends: [
+    {
+      ...core,
+      overrides: [
+        { files: baselineTestFiles, rules: { 'no-empty-function': 'off', 'promise/prefer-await-to-then': 'off' } },
+        // Astro remains subject to main's module policy as well as 8.3's extra CommonJS diagnostics.
+        {
+          files: ['**/*.astro'],
+          rules: { 'import/no-commonjs': 'error', 'no-restricted-globals': ['error', '__dirname', '__filename'] },
+        },
+      ],
+    },
+    react,
+    // Keep the main naming policy on routes and pages; exact native-router filename scopes follow below.
+    { ...jsPlugins, overrides: [{ files: baselineTestFiles, rules: { 'sonarjs/no-duplicate-string': 'off' } }] },
+  ],
   ignorePatterns: [
     '.agents',
     '.codex/skills',
@@ -1429,6 +1448,7 @@ export default defineConfig({
         'apps/shell-super-app/src/api/vertical-clients.ts',
         'apps/shell-super-app/src/routes/**/*.{ts,tsx}',
         'packages/core-runtime/src/install/action-authorization-provisioning.ts',
+        'packages/storefront-runtime/src/index.ts',
         'verticals/party-registry/src/auth/gateway-assertion-redemption-runtime.ts',
         'verticals/party-registry/api/auth/action-principal.ts',
         'verticals/party-registry/src/db/client.ts',
@@ -1465,6 +1485,83 @@ export default defineConfig({
       rules: {
         'typescript/no-unsafe-call': 'off',
         'typescript/no-unsafe-member-access': 'off',
+      },
+    },
+    {
+      // Shared tooling, #1556: only this Connect entry point provides the Node filesystem and forwards exits.
+      // Oxlint anchors this glob at its config, rather than guessing an owner root from a filename suffix.
+      // Remove when Modern provides the layer and handles Effect exits at the host boundary.
+      files: ['packages/shared-contracts/tooling/modern-config.ts'],
+      rules: { 'effect-native/no-effect-provide-in-library': 'off', 'effect-native/no-local-defect-seam': 'off' },
+    },
+    {
+      // Codesmith, #1556: remove when discovery no longer needs computed imports.
+      // The Action HTTP generator runs unbundled on Node and loads the generated owner modules it inspects by
+      // file URL; react-doctor's rule is advice for browser bundles, where a computed path defeats code splitting.
+      files: ['scripts/scaffolding/action-http/scaffold.mts'],
+      rules: {
+        'react-doctor/no-dynamic-import-path': 'off',
+      },
+    },
+    {
+      // The PDF preview creates its render lifecycle once through React's documented lazy ref initialization.
+      files: ['verticals/facility-operations/src/ui/pdf-preview.tsx'],
+      rules: {
+        'react-doctor/no-ref-current-in-render': 'off',
+      },
+    },
+    {
+      // Node tooling run by operators and CI, never bundled for a browser: react-doctor's bundle-size and list-pass
+      // advice targets React client code and says nothing about these one-shot scripts.
+      files: ['scripts/**', 'verticals/*/scripts/**', 'packages/*/scripts/**'],
+      rules: {
+        'react-doctor/js-cache-property-access': 'off',
+        'react-doctor/js-combine-iterations': 'off',
+        'react-doctor/js-index-maps': 'off',
+        'react-doctor/no-barrel-import': 'off',
+      },
+    },
+    {
+      // N1's server route handlers read `request.originalUrl`, which the platform Request always carries as an
+      // absolute URL; constructing a URL from it cannot throw for a request that reached the handler.
+      files: ['n1-storefront/src/ontos/*-http.ts'],
+      rules: {
+        'react-doctor/no-unguarded-throwing-parse-call': 'off',
+      },
+    },
+    {
+      // Each object URL here is released where the rule cannot follow it: an Effect finalizer, the cache that owns the
+      // rendition, the gallery's cleanup of its previews, the preview's owner, or the timer after the download click.
+      files: [
+        'verticals/crm/src/routes/**/crm/prehled-prodeju/report-format.ts',
+        'verticals/facility-operations/src/ui/documents-kit.tsx',
+        'verticals/facility-operations/src/ui/finance-files.tsx',
+        'verticals/facility-operations/src/ui/ops-agenda/ui-bits.tsx',
+        'verticals/facility-operations/src/ui/use-agenda.ts',
+        'verticals/finance-billing/src/routes/**/finance/finance-ui.tsx',
+        'verticals/finance-billing/src/routes/**/finance/invoice-reminder-form.tsx',
+        'verticals/merchandise/src/routes/**/provoz/produkty/product-image-gallery-draft.ts',
+        'verticals/merchandise/src/routes/**/provoz/produkty/product-image-prepare.ts',
+        'verticals/merchandise/src/routes/**/provoz/produkty/product-image-source.ts',
+      ],
+      rules: {
+        'react-doctor/no-create-object-url-without-revoke': 'off',
+      },
+    },
+    {
+      // The demo read verifies the display context in its finish step, after the Read's transaction committed, so it
+      // composes the owner's verification services there instead of in a transaction-scoped service factory.
+      files: ['verticals/commerce-customer-context/src/api/pricing-purchase-context-verification.read.ts'],
+      rules: {
+        'anti-slop-effect/no-service-constructor-imports': 'off',
+      },
+    },
+    {
+      // Demo MCP OAuth end-to-end driver: unbundled Node code that loads the Playwright module the operator names in
+      // E2E_PLAYWRIGHT_MODULE; react-doctor's rule is advice for browser bundles, where a computed path defeats splitting.
+      files: ['scripts/demo/mcp-oauth-e2e/browser.mts'],
+      rules: {
+        'react-doctor/no-dynamic-import-path': 'off',
       },
     },
     {
@@ -1649,11 +1746,34 @@ export default defineConfig({
       },
       { partitionByComment: true },
     ],
+    // Ultracite 8 disabled these three checks. Preserve the blocking 7.11 policy, including its named-component style.
+    // Main's blocking checks are the minimum across a preset upgrade. Do not inherit relaxed options.
+    'func-style': ['error', 'expression', { allowArrowFunctions: true }],
+    'jsx-a11y/aria-role': 'error',
+    'jsx-a11y/label-has-associated-control': 'error',
+    'no-negated-condition': 'error',
+    'no-unused-vars': 'error',
+    'no-use-before-define': 'error',
+    'react-doctor/no-barrel-import': 'error',
+    'sonarjs/fixme-tag': 'error',
+    // Sonar 4.2.0 defaulted to 4; 4.2.2 defaults to 5. Preserve the actual limit, not just the severity.
+    'sonarjs/no-nested-functions': ['error', { threshold: 4 }],
+    'sonarjs/todo-tag': 'error',
+    'typescript/consistent-type-imports': 'error',
+    'unicorn/no-useless-undefined': 'error',
+    'promise/prefer-await-to-then': 'error',
+    'react/function-component-definition': ['error', { namedComponents: 'arrow-function' }],
+    'sonarjs/no-wildcard-import': 'error',
     'react/no-unknown-property': 'error',
     // The base rule conflicts with the type-aware promise-function-async rule:
     // removing `async` immediately recreates the type-aware diagnostic.
     'require-await': 'off',
     'sort-keys': 'off',
+    // One object-order policy: alphabetical members, as main enforces today. Ultracite 8 adds Sonar's
+    // shorthand grouping, which contradicts that order in every literal that mixes shorthand and named
+    // members (12,422 literals in 4,122 files when the cohort was adopted), and Perfectionist 5 has no
+    // shorthand selector that could order both. Adopting it is a repository-wide key reorder, not an upgrade.
+    'sonarjs/shorthand-property-grouping': 'off',
     // Effect error channels are intentionally explicit tagged unions; two members is not a useful ceiling.
     'sonarjs/max-union-size': 'off',
     // Property keys name domain vocabulary, not functions: React components are PascalCase,
@@ -1680,6 +1800,9 @@ export default defineConfig({
     ...antiSlopRules,
     ...antiSlopEffectRules,
     ...effectNativeRules,
+    ...semanticLintOxlintRules,
+    // tsrs3 misses repeated membership in flatMap and find. Keep main's blocking rule until parity.
+    'react-doctor/js-set-map-lookups': 'error',
     ...uiKitRules,
   },
   settings: jsPluginSettings,

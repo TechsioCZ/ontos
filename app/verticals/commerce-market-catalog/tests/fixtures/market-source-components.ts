@@ -38,8 +38,9 @@ export const marketSourceComponentContracts = Effect.fn('MarketSourceComponents.
   for (const match of configuration.matchAll(
     /['"](?<key>\.\/[A-Za-z][A-Za-z0-9._-]*(?:\/[A-Za-z][A-Za-z0-9._-]*)*)['"]\s*:\s*['"][^'"]+['"]/gu,
   )) {
-    if (match.groups?.key !== undefined) {
-      declared.add(match.groups.key);
+    const key = match.groups?.['key'];
+    if (key !== undefined) {
+      declared.add(key);
     }
   }
   const owner = yield* Effect.try({

@@ -2,6 +2,7 @@
 // replace the i18n runtime, the router blocker and the two pickers; everything else is the real form.
 import { saveLabelsFor } from '@app/admin-ui';
 import { DateTime, Effect, Option } from 'effect';
+import { createInstance } from 'i18next';
 import { constVoid } from 'effect/Function';
 import { expect } from 'effect-rstest';
 import { act } from 'react';
@@ -9,6 +10,11 @@ import type { ReactElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { Invoice } from '../../shared/apis/records.ts';
 import type { FinanceViewModel } from '../../src/routes/[lang]/finance/finance-ui.tsx';
+
+/** A translator with no copy: every key reads as itself, as the view model's `t` would before resources load. */
+const keyEchoCopy = createInstance();
+void keyEchoCopy.init({ initAsync: false });
+export const keyEcho: FinanceViewModel['t'] = keyEchoCopy.t;
 
 export const labels = saveLabelsFor('cs');
 export const CANCEL_KEY = 'finance-billing.financeUi.common.cancel';
@@ -137,7 +143,7 @@ export const fakeVm = (
       revision: 1,
       state: { financialPlanEntries: [], invoices: [], ...state },
     },
-    t: String,
+    t: keyEcho,
     voidTarget: absent<Invoice>(),
     ...rest,
   };

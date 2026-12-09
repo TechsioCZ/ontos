@@ -1,3 +1,4 @@
+import { symmyCustomerSourceRecordId } from '@app/shared-contracts/symmy';
 import {
   OrganizationBusinessCounterpartyContextReason,
   OrganizationBusinessCustomerRoleReason,
@@ -19,7 +20,6 @@ import {
   symmyCustomerAddressRecordSeed,
   symmyCustomerContactRecordSeed,
   symmyCustomerOccurrenceSeed,
-  symmyCustomerRecordSeed,
 } from '../../shared/domain/symmy-customer-batch.ts';
 import type {
   SymmyCustomerAddress,
@@ -59,7 +59,6 @@ const counterpartyProfileKey = 'counterparty-profile';
 const addressKey = 'address-add';
 const contactKey = 'contact-add';
 /** A source record id the owners accept: bounded to the Party source identifier and free of surrounding blanks. */
-const MAX_SOURCE_RECORD_LENGTH = 200;
 
 type TemplateSource = SymmyFixtureExecutionPlan['items'][number]['source'];
 
@@ -403,20 +402,7 @@ interface CustomerFacts<Failure> {
   readonly row: SymmyCustomerRow;
 }
 
-/**
- * A source record id for a customer id the owners accept, or the one derived from the customer id when they do not.
- * The membership planner derives the same record from the same customer id to find the profile this plan created.
- */
-export const symmyCustomerSourceRecordId = Effect.fn('SymmyCustomerPlan.recordId')(function* customerRecordId<Failure>(
-  customerId: string,
-  digest: Digest<Failure>,
-) {
-  if (customerId.length <= MAX_SOURCE_RECORD_LENGTH && customerId === customerId.trim()) {
-    return customerId;
-  }
-  return `symmy-customer:${yield* digest(symmyCustomerRecordSeed(customerId))}`;
-});
-
+/** The same request key and item always name the same occurrence. */
 const occurrenceOf = <Failure>(digest: Digest<Failure>, idempotencyKey: string, itemKey: string) =>
   digest(symmyCustomerOccurrenceSeed(idempotencyKey, itemKey)).pipe(Effect.map(uuidFromDigest));
 
@@ -506,7 +492,7 @@ const sameSource = (left: TemplateSource, right: TemplateSource) =>
   left.sourceNamespace === right.sourceNamespace;
 
 /** The one source every customer record shares, or none when the route does not enroll the operations the rows need. */
-const enrolledSource = (
+export const enrolledCustomerSource = (
   rows: SymmyCustomerRows,
   template: SymmyFixtureExecutionPlan,
 ): Option.Option<TemplateSource> => {
@@ -550,7 +536,7 @@ export const buildSymmyCustomerPlan = Effect.fn('SymmyCustomerPlan.build')(funct
   input: SymmyCustomerPlanInput<Failure>,
 ) {
   const { authority, digest, idempotencyKey, legalEntityId, receivedAt, rows, template, tenantId } = input;
-  const source = enrolledSource(rows, template);
+  const source = enrolledCustomerSource(rows, template);
   if (Option.isNone(source) || legalEntityId === undefined) {
     return Option.none<SymmyFixtureExecutionPlan>();
   }

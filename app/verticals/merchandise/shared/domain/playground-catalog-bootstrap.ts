@@ -1,4 +1,5 @@
-import { Crypto, Effect, Order, Predicate, Result, Schema } from 'effect';
+import { Effect, Order, Predicate, Result, Schema } from 'effect';
+import { Digest } from 'effect/crypto';
 import {
   CatalogCategorySchema,
   ProductIdReferenceSchema,
@@ -13,7 +14,7 @@ export const PLAYGROUND_SOURCE_FINGERPRINT = '11693967123223ac20a2f1a4cd2e2410cd
 /** Binds the 110 batch digests, counts and homepage IDs, derived offline from the sealed source. */
 export const PLAYGROUND_MANIFEST_DIGEST = '481ffcff756ee63ee60d645caa28357eee54e1b9395a0055d33504feaeb0b53c';
 export const BOOTSTRAP_MAX_BYTES = 524_288;
-const Digest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u));
+const Sha256Hex = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u));
 const Count = Schema.Int.check(Schema.isBetween({ maximum: 100_000, minimum: 0 }));
 export const BootstrapProductSchema = Schema.Struct({
   product: Schema.toEncoded(ProductSchema),
@@ -30,7 +31,7 @@ export const BootstrapBatchSchema = Schema.Struct({
 });
 export type BootstrapBatch = typeof BootstrapBatchSchema.Type;
 export const BootstrapManifestSchema = Schema.Struct({
-  batchDigests: Schema.Array(Digest).check(Schema.isMinLength(1), Schema.isMaxLength(1000)),
+  batchDigests: Schema.Array(Sha256Hex).check(Schema.isMinLength(1), Schema.isMaxLength(1000)),
   categories: Count,
   homepageFeaturedProductIds: Schema.Array(Schema.toEncoded(ProductIdReferenceSchema)).check(Schema.isMaxLength(20)),
   products: Count,
@@ -70,9 +71,8 @@ export const bootstrapCanonicalJson = <Value>(value: Value): string => {
   return Result.getOrThrow(encodeJson(value)) ?? 'null';
 };
 export const bootstrapDigest = <Value>(value: Value) =>
-  Crypto.Crypto.use((crypto) => crypto.digest('SHA-256', new TextEncoder().encode(bootstrapCanonicalJson(value)))).pipe(
-    Effect.mapError((cause) => bootstrapRejected('Catalog fingerprint computation is unavailable', cause)),
-    Effect.map((hash) => [...hash].map((byte) => byte.toString(16).padStart(2, '0')).join('')),
+  Digest.Digest.use((digest) =>
+    digest.digestHex(Digest.sha256, new TextEncoder().encode(bootstrapCanonicalJson(value))),
   );
 
 /** True means append atomically; false means an already committed exact batch is a safe no-op. */

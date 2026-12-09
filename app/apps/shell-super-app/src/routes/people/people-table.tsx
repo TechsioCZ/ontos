@@ -10,6 +10,7 @@ import {
   useAtomValue,
 } from '@app/core-runtime/ui/form';
 import { useModernI18n } from '@modern-js/plugin-i18n/runtime';
+import type { UseModernI18nReturn } from '@modern-js/plugin-i18n/runtime';
 import { Badge } from '@techsio/ui-kit/atoms/badge';
 import { Button } from '@techsio/ui-kit/atoms/button';
 import { Tooltip } from '@techsio/ui-kit/atoms/tooltip';
@@ -65,7 +66,7 @@ export const PersonStatusDot = ({ status }: { readonly status: PersonStatusKey }
 };
 
 const VISIBLE_ROLE_CHIPS = 2;
-type PeopleTranslator = ReturnType<typeof useModernI18n>['t'];
+type PeopleTranslator = UseModernI18nReturn['t'];
 
 export const RoleChips = ({ names }: { readonly names: readonly string[] }) => {
   const { t } = useModernI18n();

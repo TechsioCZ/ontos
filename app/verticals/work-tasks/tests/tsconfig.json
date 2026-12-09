@@ -1,7 +1,8 @@
 {
-  "extends": "../../../tsconfig.node-tooling.json",
-  "include": [
-    "**/*.ts",
-    "**/*.mts"
-  ]
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "types": ["node"]
+  },
+  "include": ["**/*.ts", "**/*.tsx", "**/*.mts"]
 }

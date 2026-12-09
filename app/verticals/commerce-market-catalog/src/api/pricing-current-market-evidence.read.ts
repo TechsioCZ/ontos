@@ -61,6 +61,7 @@ export const pricingCurrentMarketEvidenceRead = defineRead(
       callers: ['pricing'],
       reason: "Pricing reads current Market evidence while it evaluates a verified requester's prices.",
       subject: 'identity',
+      subjectWorkloads: ['commerce.storefront-client'],
     },
     accessDeclaration: {
       key: 'commerce.market-catalog.pricing-market-evidence.read',

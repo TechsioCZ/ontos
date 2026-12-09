@@ -564,7 +564,7 @@ export const buildConnectionTools = (context: McpToolContext): readonly ToolSpec
       if (!snapshotAllowsWrite(tool, snapshot)) {
         return errorResult(MSG_NO_LIVE_RIGHT(labelOf(tool.moduleId)));
       }
-      const hash = yield* requestHash(context.crypto, tool.id, payload).pipe(
+      const hash = yield* requestHash(context.digest, tool.id, payload).pipe(
         Effect.mapError((cause) => new ModuleUnavailable({ cause, message: 'Vstup změny se nepodařilo zakódovat.' })),
       );
       const replay = yield* directReplays.lookup(d.grantId, idempotencyKey, hash);

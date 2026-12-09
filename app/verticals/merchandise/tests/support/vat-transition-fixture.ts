@@ -44,7 +44,7 @@ export const withBookItAt = (value: Schema.Json, vatRate: number): Schema.Json =
     return value;
   }
   const mapped = Object.fromEntries(Object.entries(value).map(([key, item]) => [key, withBookItAt(item, vatRate)]));
-  return mapped.id === 'book-it' && 'vatRate' in mapped ? { ...mapped, vatRate } : mapped;
+  return mapped['id'] === 'book-it' && 'vatRate' in mapped ? { ...mapped, vatRate } : mapped;
 };
 
 /**

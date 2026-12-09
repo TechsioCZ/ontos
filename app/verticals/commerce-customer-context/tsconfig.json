@@ -24,7 +24,8 @@
     "api",
     "vertical.manifest.ts",
     "vertical.registration.ts",
-    "tests/support/customer-group-source-authority.fixture.ts"
+    "tests/support/customer-group-source-authority.fixture.ts",
+    "*.config.ts"
   ],
   "references": [
     {
@@ -38,6 +39,9 @@
     },
     {
       "path": "../../packages/gateway-principal-verifier"
+    },
+    {
+      "path": "../../packages/commerce-customer-context-contracts"
     },
     {
       "path": "../../packages/customer-payment-term-contracts"
@@ -56,6 +60,9 @@
     },
     {
       "path": "../../packages/portal-auth-contracts"
+    },
+    {
+      "path": "../../packages/counterparty-invitation-contracts"
     },
     {
       "path": "../../packages/pricing-contracts"
@@ -92,6 +99,7 @@
     }
   ],
   "files": [
+    "scripts/portal-auth-database-config.mts",
     "tests/support/customer-group-source-authority.fixture.ts",
     "tests/support/organization-profile-ico-native.fixture.ts",
     "tests/support/customer-context-owned-fixture.ts",

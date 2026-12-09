@@ -20,7 +20,8 @@ import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/iso
 import { NativeReadTestOwnerRegistration, makeNativeReadTestContext } from '@app/core-runtime/testing/native-reads';
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
 import { migrate } from 'drizzle-orm/effect-postgres/migrator';
-import { Crypto, DateTime, Effect, FileSystem, Layer, Option, Predicate, Redacted, Schema } from 'effect';
+import { DateTime, Effect, FileSystem, Layer, Option, Predicate, Redacted, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -194,7 +195,7 @@ const apply = Effect.fn('TriggersNoOp.apply')(function* apply(
   // A created product gets the same id in every company, so the rows compare one to one.
   const correlationId = Predicate.isTagged(command, 'CreateProduct')
     ? NEW_PRODUCT_ID
-    : yield* Crypto.Crypto.use((crypto) => crypto.randomUUIDv4());
+    : yield* SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
   const write = runCommand(database.runtimeDb, { ...company, correlationId }, command, head?.revision ?? 0);
   if (!bypassed) {
     return yield* write;

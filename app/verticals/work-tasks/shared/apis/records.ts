@@ -83,7 +83,7 @@ export const TaskCommentSchema = Schema.Struct({
 });
 /** Customer-authored contact inquiry retained with its actionable staff task. Not a marketing consent or claim case. */
 export const StorefrontInquirySchema = Schema.Struct({
-  email: Schema.Trim.check(Schema.isMaxLength(254), Schema.isPattern(/^[^\s@]+@[^\s@]+\.[^\s@]+$/u)),
+  email: Schema.Trim.check(Schema.isMaxLength(254), Schema.isPattern(/^[^\s@]+@[^\s@][^\s@.]*\.[^\s@]+$/u)),
   kind: Schema.Literals(['CONTACT', 'PRODUCT_QUESTION', 'COMPLAINT']),
   message: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(1500)),
   name: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(120)),

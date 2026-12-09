@@ -285,7 +285,7 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '120 se
               const question = QUESTIONS[index];
               return question !== undefined && pairsForeignCompany(question.testCase);
             });
-            expect(foreignPairings.length).toBe(6);
+            expect(foreignPairings).toHaveLength(6);
             for (const answer of foreignPairings) {
               expect({ case: answer.case, codes: answer.codes, mode: answer.mode }).toEqual({
                 case: answer.case,
@@ -318,7 +318,7 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '120 se
             expect(foreignPairings.map(({ case: label, codes, mode }) => ({ codes, label, mode }))).toEqual(
               foreignPairings.map(({ case: label, mode }) => ({ codes: ['deny.scope_mismatch'], label, mode })),
             );
-            expect(foreignPairings.length).toBe(6);
+            expect(foreignPairings).toHaveLength(6);
           }),
         ),
       120_000,
@@ -388,7 +388,7 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '120 se
             ).toEqual([['deny.scope_mismatch'], ['deny.scope_mismatch'], ['deny.scope_mismatch']]);
             const listed = yield* accessCase.gate.listMany(questions);
             expect(listed.map(({ decision }) => decision.outcome)).toEqual(expected);
-            expect(listed.filter(({ predicate }) => predicate !== undefined).length).toBe(3);
+            expect(listed.filter(({ predicate }) => predicate !== undefined)).toHaveLength(3);
           }),
         ),
       120_000,

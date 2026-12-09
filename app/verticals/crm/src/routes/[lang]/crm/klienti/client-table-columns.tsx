@@ -1,5 +1,5 @@
 import { formatDate } from '@app/admin-ui';
-import type { useModernI18n } from '@modern-js/plugin-i18n/runtime';
+import type { UseModernI18nReturn } from '@modern-js/plugin-i18n/runtime';
 import { Badge } from '@techsio/ui-kit/atoms/badge';
 import type { ColumnDef } from '@techsio/ui-kit/organisms/data-table';
 import { orderDateText } from '../../../../../shared/domain/imports.ts';
@@ -7,7 +7,7 @@ import type { ClientRow, ContactRow } from './client-filters.ts';
 import { segmentLabel } from './clients-model.ts';
 import { SalespersonChip } from './salesperson-chip.tsx';
 
-type ClientTranslation = ReturnType<typeof useModernI18n>['t'];
+type ClientTranslation = UseModernI18nReturn['t'];
 const noContactKey = 'crm.clientFilters.table.noContact';
 export const clientColumns = (
   t: ClientTranslation,

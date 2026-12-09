@@ -9,13 +9,13 @@ import {
   useAtomValue,
 } from '@app/core-runtime/ui/form';
 import { Link as LocalizedLink, useModernI18n } from '@modern-js/plugin-i18n/runtime';
+import type { UseModernI18nReturn } from '@modern-js/plugin-i18n/runtime';
 import { useRouter } from '@modern-js/plugin-tanstack/runtime';
 import { Badge } from '@techsio/ui-kit/atoms/badge';
 import { Icon } from '@techsio/ui-kit/atoms/icon';
 import { Link } from '@techsio/ui-kit/atoms/link';
 import { Toaster, useToast } from '@techsio/ui-kit/molecules/toast';
 import { Effect, Function as Fn, Match, Option, Schema, SchemaIssue } from 'effect';
-import type { Cause } from 'effect';
 import { HttpClient, HttpClientRequest, HttpClientResponse } from 'effect/http';
 import { AsyncResult } from 'effect/reactivity';
 import { useEffect, useRef, useState } from 'react';
@@ -59,7 +59,7 @@ const readOAuthClientName = Effect.fn('Login.readOAuthClientName')(function* rea
 const oauthBannerText = (
   request: OAuthLoginRequest | undefined,
   clientName: string | undefined,
-  t: ReturnType<typeof useModernI18n>['t'],
+  t: UseModernI18nReturn['t'],
 ) =>
   request === undefined
     ? undefined
@@ -189,6 +189,11 @@ const LoginPage = () => {
     clearPassword('');
     setFocusRequest({ field });
   };
+  const openingFailed = () =>
+    Effect.sync(() => {
+      setNavigationFailed(true);
+      retryFrom('login');
+    });
   const enterShell = () => {
     if (oauthRequest !== undefined) {
       // OAuth connect flow: back to authorization without opening a Shell page.
@@ -202,15 +207,7 @@ const LoginPage = () => {
         Effect.andThen(Effect.tryPromise(() => router.invalidate({ sync: true }))),
         Effect.andThen(Effect.suspend(() => openSignedInPage(router, window.location.href, language))),
         Effect.timeout('10 seconds'),
-        Effect.matchEffect({
-          onFailure: (failure: Cause.TimeoutError | Cause.UnknownError) =>
-            Effect.sync(() => {
-              void failure;
-              setNavigationFailed(true);
-              retryFrom('login');
-            }),
-          onSuccess: Effect.succeed,
-        }),
+        Effect.catchTags({ TimeoutError: openingFailed, UnknownError: openingFailed }),
         Effect.ensuring(Effect.sync(() => setOpening(false))),
       ),
     );

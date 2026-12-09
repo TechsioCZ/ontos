@@ -2,7 +2,7 @@ import type { OperationalScope } from '@app/core-runtime';
 import { paymentTermCatalogPort } from '../../src/integrations/payment-term-catalog.ts';
 import { ScopedRoutineInvocationError, ReadHandlerUnavailable } from '@app/core-runtime';
 import type { CurrentPaymentTermsResponse } from '@app/payment-term-catalog-contracts/current-payment-terms';
-import { Effect, Option, Predicate, Result, Schema } from 'effect';
+import { Array as EffectArray, Effect, Option, Predicate, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import type { CustomerPaymentTermsState } from '../../shared/domain/payment-term-contracts.ts';
@@ -162,8 +162,10 @@ const persistenceContext = (invoker: CustomerPaymentTermsScopedRoutineInvoker) =
 it('declares only immutable scope-injected Customer Payment Terms routines', () => {
   expect(paymentTermsRoutineAllowlist.map(({ name, routineKey }) => [name, routineKey])).toEqual([
     ['read_customer_payment_terms', 'payment-terms.read-state'],
+    ['read_reconciliation_payment_terms', 'payment-terms.read-reconciliation-state'],
     ['assess_payment_term_entitlement_use', 'payment-terms.assess-entitlement-use'],
     ['persist_customer_payment_terms', 'payment-terms.persist-state'],
+    ['persist_reconciliation_payment_terms', 'payment-terms.persist-reconciliation-state'],
     ['resolve_legacy_payment_term_grant_intent_v1', 'payment-terms.resolve-legacy-grant-intent'],
     ['reserve_payment_term_retirement', 'payment-terms.reserve-retirement'],
     ['verify_payment_terms_reconciliation_owner', 'payment-terms.reconciliation-owner-verify'],
@@ -879,9 +881,12 @@ it.effect('customer and retail unchanged preferences commit without a Catalog re
 
 it.effect('prepared Catalog evidence is restricted to the exact ordered selector and preserves failures', () =>
   Effect.gen(function* preparedSelector() {
-    const request = [
-      { at: '2026-10-01T00:00:00.000Z', expectedSemanticRevisionId: semanticRevisionId, paymentTermRef },
-    ];
+    const requested = {
+      at: '2026-10-01T00:00:00.000Z',
+      expectedSemanticRevisionId: semanticRevisionId,
+      paymentTermRef,
+    };
+    const request = [requested];
     const definitions = [currentDefinition()];
     const catalog = bindPreparedPaymentTermCatalog(request, Result.succeed(definitions));
     expect(yield* catalog.resolveDefinitions(request)).toEqual(definitions);
@@ -893,9 +898,9 @@ it.effect('prepared Catalog evidence is restricted to the exact ordered selector
     const unavailable = bindPreparedPaymentTermCatalog(request, Result.fail(cause));
     expect(yield* Effect.flip(unavailable.resolveDefinitions(request))).toBe(cause);
     for (const candidate of [
-      [{ ...request[0], at: '2026-10-02T00:00:00.000Z' }],
-      [{ ...request[0], expectedSemanticRevisionId: entitlementId }],
-      [{ ...request[0], paymentTermRef: aliasPaymentTermRef }],
+      [{ ...requested, at: '2026-10-02T00:00:00.000Z' }],
+      [{ ...requested, expectedSemanticRevisionId: entitlementId }],
+      [{ ...requested, paymentTermRef: aliasPaymentTermRef }],
     ]) {
       const failure = yield* Effect.flip(catalog.resolveDefinitions(candidate));
       expect(failure).toMatchObject({
@@ -937,7 +942,7 @@ it.effect('snapshot loaders use the actual owner profile selectors and detect ch
     ).toBe(false);
     const retailRef = { ...profileRef, resourceType: 'commerce.customer-context.retail-customer-profile' as const };
     yield* loadRetailChangeSnapshot(transaction, scope, {
-      change: customerPayload.changes[0],
+      change: EffectArray.getUnsafe(customerPayload.changes, 0),
       expectedRevision: 1,
       profileRef: retailRef,
     });

@@ -4,7 +4,7 @@ import { PartyDocuments } from '@app/facility-operations/ui/record-discussion';
 import { Badge } from '@techsio/ui-kit/atoms/badge';
 import { Link } from '@techsio/ui-kit/atoms/link';
 import { LinkButton } from '@techsio/ui-kit/atoms/link-button';
-import type { Effect, PlatformError } from 'effect';
+import type { Effect } from 'effect';
 import type { Occupancy, RecordsResponse } from '../../../../shared/apis/records.ts';
 import type { TenantDirectoryEntry } from './lease-story.tsx';
 import { TenantDossierCard } from './tenant-dossier.tsx';
@@ -77,7 +77,7 @@ export const CounterpartyDossierView = ({
   readonly entry: TenantDirectoryEntry | undefined;
   readonly feedbackText: string | undefined;
   readonly language: string;
-  readonly newContactId: Effect.Effect<string, PlatformError.PlatformError>;
+  readonly newContactId: Effect.Effect<string>;
   /** Logs a call, e-mail, meeting or note in the timeline. */
   readonly onLog: DossierLog;
   readonly onSave: DossierSave;

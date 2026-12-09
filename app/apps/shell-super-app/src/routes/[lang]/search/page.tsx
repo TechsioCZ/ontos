@@ -485,7 +485,7 @@ const useSearchPageState = ({
 
 const SearchPage = () => {
   const { language, t } = useModernI18n();
-  const loaderModel = useLoaderData({ from: '/$lang/search' });
+  const loaderModel: SearchPageModel = useLoaderData({ from: '/$lang/search', structuralSharing: false });
   const routeSearch = useRouteSearchState();
   const navigate = useNavigate();
   const { activeModel, controls, principalMissing, searching } = useSearchPageState({

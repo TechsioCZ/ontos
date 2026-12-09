@@ -242,7 +242,7 @@ const owners = (...applications: Parameters<typeof browserNetwork>[number][]) =>
       Effect.gen(function* receiveWrite() {
         const body = yield* request.json.pipe(Effect.orDie);
         writes.push({
-          authorization: request.headers.authorization,
+          authorization: request.headers['authorization'],
           body,
           key: request.headers['idempotency-key'],
           path: request.url,
@@ -401,7 +401,7 @@ const owners = (...applications: Parameters<typeof browserNetwork>[number][]) =>
           Effect.orDie,
         );
         const request = yield* HttpServerRequest.HttpServerRequest;
-        const key = Option.getOrThrow(Option.fromNullOr(request.headers['idempotency-key']));
+        const key = Option.getOrThrow(Option.fromNullishOr(request.headers['idempotency-key']));
         const reply =
           state.grantReply ??
           Effect.succeed(HttpServerResponse.jsonUnsafe(stockGrant satisfies WireReply<typeof grantStock>));
@@ -893,7 +893,7 @@ const merchandiseLedger = (initial: number, lose: 'RECEIPT' | 'ADJUSTMENT' | 'IS
   const route = HttpRouter.add(endpoint.method, endpoint.path, (request) =>
     Effect.gen(function* record() {
       state.requests += 1;
-      const key = Option.getOrThrow(Option.fromNullOr(request.headers['idempotency-key']));
+      const key = Option.getOrThrow(Option.fromNullishOr(request.headers['idempotency-key']));
       const payload = yield* HttpServerRequest.schemaBodyJson(RecordStockMovementPayloadSchema).pipe(Effect.orDie);
       attempts.push({ key, payload });
       let committed = receipts.get(key);

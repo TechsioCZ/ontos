@@ -29,8 +29,8 @@ import type { CoreSearchResourceRef } from './resource-ref.ts';
 export const CORE_SEARCH_LABEL_REFRESH_PAGE_LIMIT = 1000;
 export const CORE_SEARCH_LABEL_REFERENCE_LOOKUP_LIMIT = 100;
 
-const positiveDecimal = Schema.String.check(Schema.isPattern(/^[1-9][0-9]*$/u));
-const nonNegativeDecimal = Schema.String.check(Schema.isPattern(/^(?:0|[1-9][0-9]*)$/u));
+const positiveDecimal = Schema.String.check(Schema.isPattern(/^[1-9]\d*$/u));
+const nonNegativeDecimal = Schema.String.check(Schema.isPattern(/^(?:0|[1-9]\d*)$/u));
 const pageLimit = Schema.Number.check(Schema.isInt(), Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(1000));
 const cursorCodec = Schema.fromJsonString(Schema.Tuple([Schema.String, Schema.String]));
 /** An absent keyset position decodes to `Option.none()`; a present one to `Option.some(key)`. */

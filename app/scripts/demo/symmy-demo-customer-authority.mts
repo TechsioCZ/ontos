@@ -222,10 +222,13 @@ type RawSourceWriterCandidate = Omit<typeof SymmyDemoSourceWriterCandidateSchema
 const filterReceiverCandidates = (
   candidates: readonly SourceWriterCandidate[],
   excludedBindingIds: readonly string[],
-) =>
-  candidates.filter(({ kind }) => kind === 'system').length <= 1
-    ? candidates
-    : candidates.filter(({ bindingId }) => bindingId === undefined || !excludedBindingIds.includes(bindingId));
+) => {
+  if (candidates.filter(({ kind }) => kind === 'system').length <= 1) {
+    return candidates;
+  }
+  const excluded = new Set(excludedBindingIds);
+  return candidates.filter(({ bindingId }) => bindingId === undefined || !excluded.has(bindingId));
+};
 
 export const symmyDemoReceiverCandidates = (
   input: readonly RawSourceWriterCandidate[],
@@ -1075,7 +1078,7 @@ export const bootstrapSymmyDemoCustomerAuthority = Effect.fn('SymmyDemoCustomerA
         }
         for (const principalId of [party.principalId, commerce.principalId]) {
           const ids = stageWorkloadBindingIds(tenantId, principalId, key);
-          if (!systems.some((row) => row.bindingId === ids.bindingId)) {
+          if (!systems.some((row) => row['bindingId'] === ids.bindingId)) {
             continue;
           }
           if (mode === 'apply') {

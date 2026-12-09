@@ -1,5 +1,6 @@
 import { NodeServices } from '@effect/platform-node';
-import { Crypto, DateTime, Deferred, Duration, Effect, Fiber, Layer, Match, Option, Predicate, Schema } from 'effect';
+import { DateTime, Deferred, Duration, Effect, Fiber, Layer, Match, Option, Predicate, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
@@ -180,7 +181,7 @@ const runEntry = Effect.fn('TestCoreOutbox.runEntry')(function* runEntry(options
       throw new Error(`Unexpected Core worker fixture statement: ${statement}`);
     }),
   );
-  const crypto = yield* Crypto.Crypto;
+  const crypto = yield* SecureRandom.SecureRandom;
   const repository = makeOutboxRepository(database, crypto);
   const runtime = makeOutboxRuntime({
     ...repository,
@@ -318,321 +319,328 @@ const runEntry = Effect.fn('TestCoreOutbox.runEntry')(function* runEntry(options
   return { claimed, claims, completed, failures, observed, outcome, reconciled, results, statements };
 });
 
-it.layer(NodeServices.layer, { excludeTestServices: true })('Core native Outbox worker admission', (suite) => {
-  suite.effect('derives the bounded run reference from the complete native claim without replacing its evidence', () =>
-    Effect.gen(function* safeNativeClaimReference() {
-      const claimId = 'core-worker-native-admission:test:10000000-0000-4000-8000-000000000004';
-      const scope = yield* outboxWorkerTenantScope({ actorPrincipalId, claimId, tenantId });
-      expect(scope).toEqual({
-        authContextRef:
-          'job:core.authorization.outbox:run:0bf3800089fead9475c4bfd154954f06ff8a310527a96074dee351c05d9465b6',
-        authMethod: 'system',
-        correlationId: `core.authorization.outbox:${claimId}`,
-        principalId: actorPrincipalId,
-        tenantId,
-      });
-      expect(yield* outboxWorkerTenantScope({ actorPrincipalId, claimId, tenantId })).toEqual(scope);
-      const otherOwner = yield* outboxWorkerTenantScope({
-        actorPrincipalId,
-        claimId: 'other-owner:test:10000000-0000-4000-8000-000000000004',
-        tenantId,
-      });
-      expect(otherOwner.authContextRef).not.toBe(scope.authContextRef);
-      const otherClaim = yield* outboxWorkerTenantScope({
-        actorPrincipalId,
-        claimId: 'core-worker-native-admission:test:10000000-0000-4000-8000-000000000005',
-        tenantId,
-      });
-      expect(otherClaim.authContextRef).not.toBe(scope.authContextRef);
-      const longestNativeClaimId = `${'x'.repeat(200)}:10000000-0000-4000-8000-000000000004`;
-      const longScope = yield* outboxWorkerTenantScope({
-        actorPrincipalId,
-        claimId: longestNativeClaimId,
-        tenantId,
-      });
-      expect(longScope.authContextRef).toMatch(/^job:core\.authorization\.outbox:run:[a-f0-9]{64}$/u);
-      expect(longScope.correlationId).toBe(`core.authorization.outbox:${longestNativeClaimId}`);
-    }),
-  );
-
-  suite.effect('still rejects missing actors, empty claim references and malformed identity scope', () =>
-    Effect.gen(function* invalidCoreClaimScope() {
-      for (const input of [
-        { claimId: 'owner:claim', tenantId },
-        { actorPrincipalId, claimId: '', tenantId },
-        { actorPrincipalId: 'not-a-principal', claimId: 'owner:claim', tenantId },
-        { actorPrincipalId, claimId: 'owner:claim', tenantId: 'not-a-tenant' },
-      ]) {
-        const failure = yield* Effect.flip(outboxWorkerTenantScope(input));
-        expect(Predicate.isTagged(failure, 'CoreAuthorizationProjectionError')).toBe(true);
-      }
-    }),
-  );
-
-  suite.effect('recognizes only the original shipped Core worker values, not recreated or copied registrations', () =>
-    Effect.gen(function* originalCoreWorkerIdentities() {
-      const catalog = yield* buildApplicationCompositionCatalog(composition);
-      for (const worker of workers) {
-        expect(yield* isGenuineCoreOutboxWorker(worker)).toBe(true);
-        expect(catalog.getByModuleId(worker.descriptor.consumerModuleKey)).toBeUndefined();
-        expect(yield* isGenuineCoreOutboxWorker({ ...worker })).toBe(false);
-      }
-      const recreated = defineOutboxWorker(coreSystemOutboxWorkers[0].descriptor, () => Effect.void);
-      expect(yield* isGenuineCoreOutboxWorker(recreated)).toBe(false);
-    }),
-  );
-
-  suite.effect('retains original tenant-worker owner admission and its exact intrinsic provider closure', () =>
-    Effect.gen(function* originalTenantWorkerOwner() {
-      const moduleKey = 'worker.tenant-control';
-      const tenantWorker = defineOutboxWorker(
-        {
-          consumerModuleKey: moduleKey,
-          entrypoint: defineTenantModuleEntrypoint({
-            access: 'background',
-            authorization: { kind: 'owner_local_background' },
-            entrypointKey: `${moduleKey}.project`,
-            moduleKey,
-            role: 'worker',
-          }),
-          leaseDurationMs: 1000,
-          payloadSchema: Schema.Void,
-          producerModuleKey: 'provider.tenant-control',
-          retryPolicy: coreSystemOutboxWorkers[0].descriptor.retryPolicy,
-          topic: 'provider.tenant-control.changed',
-          workerKey: `${moduleKey}.project`,
-        },
-        () => Effect.void,
-      );
-      const fixture = makeNativeOutboxWorkerFixture([tenantWorker], {
-        additionalModules: [{ moduleId: 'provider.tenant-control' }],
-        requirements: {
-          [moduleKey]: {
-            coreCapabilities: [],
-            intrinsic: [{ moduleId: 'provider.tenant-control', requiredOperations: [] }],
-            operations: [],
-            schemaVersion: '1',
-          },
-        },
-      });
-      const admission = yield* fixture.bind(
-        [tenantWorker],
-        prepareNativeOutboxClaimAdmission([tenantWorker], fixture.revision),
-      );
-      expect(admission.intrinsic.get(moduleKey)).toEqual(['provider.tenant-control']);
-      expect(yield* isGenuineCoreOutboxWorker(tenantWorker)).toBe(false);
-      const recreated = defineOutboxWorker(tenantWorker.descriptor, () => Effect.void);
-      const refusal = yield* fixture.bind(
-        [tenantWorker],
-        Effect.flip(prepareNativeOutboxClaimAdmission([recreated], fixture.revision)),
-      );
-      expect(refusal.code).toBe('module_operation_requirement_unavailable');
-    }),
-  );
-
-  /**
-   * Every publication writes CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS into the authority, so the matcher creates a
-   * delivery for each of them. A subscription without a shipped handler is therefore a delivery nothing can
-   * ever finish, which blocks the next release's Outbox drain.
-   */
-  suite.effect('ships a handler for every core-system subscription the authority publishes', () =>
-    Effect.gen(function* coverEveryCoreSubscription() {
-      const registered = new Set(workers.map(({ descriptor }) => descriptor.workerKey));
-      const published = CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS.map(({ workerKey }) => workerKey);
-      expect(published.filter((workerKey) => !registered.has(workerKey))).toEqual([]);
-      expect([...registered].filter((workerKey) => !published.includes(workerKey))).toEqual([]);
-      return yield* Effect.void;
-    }),
-  );
-
-  suite.effect('admits all shipped Core workers against Shell without a tenant module contract', () =>
-    Effect.gen(function* admitCoreWorkerClaims() {
-      const fixture = yield* runEntry();
-      expect(fixture.outcome).toBe('succeeded');
-      expect(fixture.failures).toEqual([]);
-      expect(fixture.results[0]?.claimed).toBe(0);
-      const claim = fixture.statements.find(({ sql }) => sql.includes('skip locked'));
-      // Core is not an installable tenant module, so its own work is eligible by worker key. A tenant module's
-      // worker still waits for a background-eligible module state, now asked as a predicate rather than a join
-      // so the claim's row lock never reaches a module state row.
-      expect(claim?.sql).not.toContain('inner join "core"."tenant_module_states"');
-      expect(claim?.sql).toContain('exists (select 1 from "core"."tenant_module_states"');
-      expect(claim?.sql).toContain('from "core"."tenants"');
-      expect(claim?.params).toContain('active');
-      for (const worker of workers) {
-        expect(claim?.params).toContain(worker.descriptor.workerKey);
-      }
-      const lock = fixture.statements.findIndex(({ sql }) => sql.includes('pg_advisory_xact_lock_shared'));
-      const authority = fixture.statements.findIndex(({ sql }) =>
-        sql.includes('from "core"."application_composition_authority"'),
-      );
-      const candidates = fixture.statements.findIndex(({ sql }) => sql.includes('skip locked'));
-      expect(lock).toBeGreaterThanOrEqual(0);
-      expect(authority).toBeGreaterThan(lock);
-      expect(candidates).toBeGreaterThan(authority);
-    }),
-  );
-
-  // The shipped tuple's third worker; the first case pins its key, so a reordering cannot silently test another.
-  const { 2: lifecycleWorker } = coreSystemOutboxWorkers;
-
-  suite.effect('waits for a busy tenant fence within the attempt, then reconciles the wake-up itself', () =>
-    Effect.gen(function* waitsForBusyFence() {
-      expect(lifecycleWorker.descriptor.workerKey).toBe('core.authorization.reconcile-principal-lifecycle');
-      // Another writer holds the fence on the first try. The attempt must not count that as its failure, and must
-      // not settle the wake-up on the other writer's word either: it reconciles again once the fence is free.
-      const fixture = yield* runEntry({
-        selected: lifecycleWorker,
-        writerRefusals: [
-          projectionWriteRefusal(
-            'access_projection_write_fence_refused',
-            'fence_held_by_other_operation: Scope 1 is held by operation release-modules (Changing, revision 4) whose hold has not lapsed, so nothing may write',
-          ),
-        ],
-      });
-      expect(fixture.failures).toEqual([]);
-      expect(fixture.completed).toBe(true);
-      expect(fixture.results[0]).toMatchObject({ claimed: 1, failed: 0, succeeded: 1 });
-      // The wake-up was settled by its own successful reconcile, not by the busy refusal.
-      expect(fixture.reconciled).toHaveLength(1);
-    }),
-  );
-
-  suite.effect('still fails a lifecycle wake-up whose projection was genuinely refused', () =>
-    Effect.gen(function* failsGenuineRefusal() {
-      // Only a busy fence is waited for; an engine failure is this reconcile's own and must retry through the Outbox.
-      const fixture = yield* runEntry({
-        selected: lifecycleWorker,
-        writerRefusals: [projectionWriteRefusal('access_projection_write_unavailable', 'the engine did not complete')],
-      });
-      expect(fixture.completed).toBe(false);
-      expect(fixture.reconciled).toEqual([]);
-      expect(fixture.results[0]).toMatchObject({ claimed: 1, failed: 1, succeeded: 0 });
-    }),
-  );
-
-  for (const worker of workers) {
-    suite.effect(`executes and settles the genuine ${worker.descriptor.workerKey} handler after claim commit`, () =>
-      Effect.gen(function* deliverCoreWorkerClaim() {
-        const fixture = yield* runEntry({ selected: worker });
-        expect(fixture.outcome).toBe('succeeded');
-        expect(fixture.failures).toEqual([]);
-        if (coreSystemOutboxWorkers.some((candidate) => candidate === worker)) {
-          const [claim] = fixture.claims;
-          expect(claim).toBeDefined();
-          if (claim !== undefined) {
-            yield* outboxWorkerTenantScope(claim);
-          }
-        }
-        expect(fixture.completed).toBe(true);
-        expect(fixture.results[0]).toMatchObject({ claimed: 1, failed: 0, succeeded: 1 });
-        if (coreSystemOutboxWorkers.some((candidate) => candidate === worker)) {
-          expect(fixture.reconciled).toHaveLength(1);
-          expect(fixture.reconciled[0]).toMatchObject({
+it.layer(Layer.mergeAll(NodeServices.layer, SecureRandom.layerWebCrypto), { excludeTestServices: true })(
+  'Core native Outbox worker admission',
+  (suite) => {
+    suite.effect(
+      'derives the bounded run reference from the complete native claim without replacing its evidence',
+      () =>
+        Effect.gen(function* safeNativeClaimReference() {
+          const claimId = 'core-worker-native-admission:test:10000000-0000-4000-8000-000000000004';
+          const scope = yield* outboxWorkerTenantScope({ actorPrincipalId, claimId, tenantId });
+          expect(scope).toEqual({
+            authContextRef:
+              'job:core.authorization.outbox:run:0bf3800089fead9475c4bfd154954f06ff8a310527a96074dee351c05d9465b6',
             authMethod: 'system',
+            correlationId: `core.authorization.outbox:${claimId}`,
             principalId: actorPrincipalId,
             tenantId,
           });
-          expect(fixture.reconciled[0]?.authBindingId).toBeUndefined();
-          expect(fixture.observed).toEqual([]);
-        } else {
-          expect(fixture.reconciled).toEqual([]);
-          expect(fixture.observed).toHaveLength(1);
-          expect(fixture.observed[0]).toMatchObject({
+          expect(yield* outboxWorkerTenantScope({ actorPrincipalId, claimId, tenantId })).toEqual(scope);
+          const otherOwner = yield* outboxWorkerTenantScope({
             actorPrincipalId,
-            compositionRevision: composition.revision,
-            originatorInvocationId: invocationId,
+            claimId: 'other-owner:test:10000000-0000-4000-8000-000000000004',
             tenantId,
-            workerKey: worker.descriptor.workerKey,
           });
-          expect(fixture.statements.some(({ sql }) => sql.includes("set_config('ontos.tenant_id'"))).toBe(true);
+          expect(otherOwner.authContextRef).not.toBe(scope.authContextRef);
+          const otherClaim = yield* outboxWorkerTenantScope({
+            actorPrincipalId,
+            claimId: 'core-worker-native-admission:test:10000000-0000-4000-8000-000000000005',
+            tenantId,
+          });
+          expect(otherClaim.authContextRef).not.toBe(scope.authContextRef);
+          const longestNativeClaimId = `${'x'.repeat(200)}:10000000-0000-4000-8000-000000000004`;
+          const longScope = yield* outboxWorkerTenantScope({
+            actorPrincipalId,
+            claimId: longestNativeClaimId,
+            tenantId,
+          });
+          expect(longScope.authContextRef).toMatch(/^job:core\.authorization\.outbox:run:[a-f0-9]{64}$/u);
+          expect(longScope.correlationId).toBe(`core.authorization.outbox:${longestNativeClaimId}`);
+        }),
+    );
+
+    suite.effect('still rejects missing actors, empty claim references and malformed identity scope', () =>
+      Effect.gen(function* invalidCoreClaimScope() {
+        for (const input of [
+          { claimId: 'owner:claim', tenantId },
+          { actorPrincipalId, claimId: '', tenantId },
+          { actorPrincipalId: 'not-a-principal', claimId: 'owner:claim', tenantId },
+          { actorPrincipalId, claimId: 'owner:claim', tenantId: 'not-a-tenant' },
+        ]) {
+          const failure = yield* Effect.flip(outboxWorkerTenantScope(input));
+          expect(Predicate.isTagged(failure, 'CoreAuthorizationProjectionError')).toBe(true);
         }
       }),
     );
-  }
 
-  suite.effect(
-    'hands a worker the company its event acted in only when the event names one; other workers settle as before',
-    () =>
-      Effect.gen(function* originatorCompany() {
-        const [peopleWorker] = corePeopleSearchOutboxWorkers;
-        // The claim reads the company from the domain event itself.
-        const withCompany = yield* runEntry({ legalEntityId: companyId, selected: peopleWorker });
-        const claimSql = withCompany.statements.find(({ sql }) => sql.includes('skip locked'))?.sql ?? '';
-        expect(claimSql).toMatch(/"domain_events"\."legal_entity_id"/u);
-        expect(withCompany.claims.map((claim) => claim.originatorLegalEntityId)).toEqual([companyId]);
-        expect(withCompany.observed.map((context) => context.originatorLegalEntityId)).toEqual([companyId]);
-        expect([withCompany.completed, withCompany.failures]).toEqual([true, []]);
-        // A tenant-level event (no company): the claim and the handler context carry no company at all.
-        const tenantLevel = yield* runEntry({ selected: peopleWorker });
-        expect(tenantLevel.claims.map((claim) => Object.hasOwn(claim, 'originatorLegalEntityId'))).toEqual([false]);
-        expect(tenantLevel.observed.map((context) => Object.hasOwn(context, 'originatorLegalEntityId'))).toEqual([
-          false,
-        ]);
-        expect([tenantLevel.completed, tenantLevel.failures]).toEqual([true, []]);
-        // A worker that knows nothing of companies decodes and settles a message whose event names one, as before.
-        const system = yield* runEntry({ legalEntityId: companyId, selected: coreSystemOutboxWorkers[0] });
-        expect(system.claims.map((claim) => claim.originatorLegalEntityId)).toEqual([companyId]);
-        expect([system.completed, system.failures, system.reconciled.length]).toEqual([true, [], 1]);
-      }),
-  );
-
-  for (const authority of ['expired', 'revision-changed', 'unavailable'] as const) {
-    suite.effect(`rejects ${authority} composition observed between process admission and native claiming`, () =>
-      Effect.gen(function* rejectChangedClaimAuthority() {
-        const fixture = yield* runEntry({ authority });
-        expect(fixture.outcome).toBe('failed');
-        expect(Schema.is(ApplicationCompositionAuthorityError)(fixture.failures[0])).toBe(true);
-        expect(fixture.statements).toEqual([]);
-        expect(fixture.reconciled).toEqual([]);
-        expect(fixture.observed).toEqual([]);
+    suite.effect('recognizes only the original shipped Core worker values, not recreated or copied registrations', () =>
+      Effect.gen(function* originalCoreWorkerIdentities() {
+        const catalog = yield* buildApplicationCompositionCatalog(composition);
+        for (const worker of workers) {
+          expect(yield* isGenuineCoreOutboxWorker(worker)).toBe(true);
+          expect(catalog.getByModuleId(worker.descriptor.consumerModuleKey)).toBeUndefined();
+          expect(yield* isGenuineCoreOutboxWorker({ ...worker })).toBe(false);
+        }
+        const recreated = defineOutboxWorker(coreSystemOutboxWorkers[0].descriptor, () => Effect.void);
+        expect(yield* isGenuineCoreOutboxWorker(recreated)).toBe(false);
       }),
     );
-  }
 
-  for (const sqlAuthority of ['expired', 'sealed', 'stale'] as const) {
-    suite.effect(`retains the real SQL publication fence for ${sqlAuthority} authority`, () =>
-      Effect.gen(function* rejectSqlAuthority() {
-        const fixture = yield* runEntry({ selected: coreSystemOutboxWorkers[0], sqlAuthority });
-        expect(fixture.outcome).toBe('failed');
-        expect(Schema.is(ApplicationCompositionAuthorityError)(fixture.failures[0])).toBe(true);
-        expect(fixture.statements.some(({ sql }) => /rollback/iu.test(sql))).toBe(true);
-        expect(fixture.statements.some(({ sql }) => sql.includes('skip locked'))).toBe(false);
-        expect(fixture.claimed).toBe(false);
-        expect(fixture.reconciled).toEqual([]);
-        expect(fixture.observed).toEqual([]);
+    suite.effect('retains original tenant-worker owner admission and its exact intrinsic provider closure', () =>
+      Effect.gen(function* originalTenantWorkerOwner() {
+        const moduleKey = 'worker.tenant-control';
+        const tenantWorker = defineOutboxWorker(
+          {
+            consumerModuleKey: moduleKey,
+            entrypoint: defineTenantModuleEntrypoint({
+              access: 'background',
+              authorization: { kind: 'owner_local_background' },
+              entrypointKey: `${moduleKey}.project`,
+              moduleKey,
+              role: 'worker',
+            }),
+            leaseDurationMs: 1000,
+            payloadSchema: Schema.Void,
+            producerModuleKey: 'provider.tenant-control',
+            retryPolicy: coreSystemOutboxWorkers[0].descriptor.retryPolicy,
+            topic: 'provider.tenant-control.changed',
+            workerKey: `${moduleKey}.project`,
+          },
+          () => Effect.void,
+        );
+        const fixture = makeNativeOutboxWorkerFixture([tenantWorker], {
+          additionalModules: [{ moduleId: 'provider.tenant-control' }],
+          requirements: {
+            [moduleKey]: {
+              coreCapabilities: [],
+              intrinsic: [{ moduleId: 'provider.tenant-control', requiredOperations: [] }],
+              operations: [],
+              schemaVersion: '1',
+            },
+          },
+        });
+        const admission = yield* fixture.bind(
+          [tenantWorker],
+          prepareNativeOutboxClaimAdmission([tenantWorker], fixture.revision),
+        );
+        expect(admission.intrinsic.get(moduleKey)).toEqual(['provider.tenant-control']);
+        expect(yield* isGenuineCoreOutboxWorker(tenantWorker)).toBe(false);
+        const recreated = defineOutboxWorker(tenantWorker.descriptor, () => Effect.void);
+        const refusal = yield* fixture.bind(
+          [tenantWorker],
+          Effect.flip(prepareNativeOutboxClaimAdmission([recreated], fixture.revision)),
+        );
+        expect(refusal.code).toBe('module_operation_requirement_unavailable');
       }),
     );
-  }
 
-  for (const deployment of [
-    { ...composition.shell.deployment, appId: 'foreign-shell' },
-    { ...composition.shell.deployment, buildMarker: 'foreign-build' },
-  ]) {
-    suite.effect(`rejects an unapproved Shell artifact ${deployment.appId}/${deployment.buildMarker}`, () =>
-      Effect.gen(function* rejectForeignDeployment() {
-        const fixture = yield* runEntry({ deployment });
-        expect(fixture.outcome).toBe('failed');
-        expect(fixture.statements).toEqual([]);
-        expect(fixture.reconciled).toEqual([]);
-        expect(fixture.observed).toEqual([]);
+    /**
+     * Every publication writes CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS into the authority, so the matcher creates a
+     * delivery for each of them. A subscription without a shipped handler is therefore a delivery nothing can
+     * ever finish, which blocks the next release's Outbox drain.
+     */
+    suite.effect('ships a handler for every core-system subscription the authority publishes', () =>
+      Effect.gen(function* coverEveryCoreSubscription() {
+        const registered = new Set(workers.map(({ descriptor }) => descriptor.workerKey));
+        const published = CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS.map(({ workerKey }) => workerKey);
+        expect(published.filter((workerKey) => !registered.has(workerKey))).toEqual([]);
+        expect([...registered].filter((workerKey) => !published.includes(workerKey))).toEqual([]);
+        return yield* Effect.void;
       }),
     );
-  }
 
-  suite.effect('rejects a replacement Core handler even when every published subscription byte is unchanged', () =>
-    Effect.gen(function* rejectRecreatedCoreWorker() {
-      const replacement = defineOutboxWorker(coreSystemOutboxWorkers[0].descriptor, () =>
-        Effect.die('A replacement Core worker must never resolve'),
+    suite.effect('admits all shipped Core workers against Shell without a tenant module contract', () =>
+      Effect.gen(function* admitCoreWorkerClaims() {
+        const fixture = yield* runEntry();
+        expect(fixture.outcome).toBe('succeeded');
+        expect(fixture.failures).toEqual([]);
+        expect(fixture.results[0]?.claimed).toBe(0);
+        const claim = fixture.statements.find(({ sql }) => sql.includes('skip locked'));
+        // Core is not an installable tenant module, so its own work is eligible by worker key. A tenant module's
+        // worker still waits for a background-eligible module state, now asked as a predicate rather than a join
+        // so the claim's row lock never reaches a module state row.
+        expect(claim?.sql).not.toContain('inner join "core"."tenant_module_states"');
+        expect(claim?.sql).toContain('exists (select 1 from "core"."tenant_module_states"');
+        expect(claim?.sql).toContain('from "core"."tenants"');
+        expect(claim?.params).toContain('active');
+        for (const worker of workers) {
+          expect(claim?.params).toContain(worker.descriptor.workerKey);
+        }
+        const lock = fixture.statements.findIndex(({ sql }) => sql.includes('pg_advisory_xact_lock_shared'));
+        const authority = fixture.statements.findIndex(({ sql }) =>
+          sql.includes('from "core"."application_composition_authority"'),
+        );
+        const candidates = fixture.statements.findIndex(({ sql }) => sql.includes('skip locked'));
+        expect(lock).toBeGreaterThanOrEqual(0);
+        expect(authority).toBeGreaterThan(lock);
+        expect(candidates).toBeGreaterThan(authority);
+      }),
+    );
+
+    // The shipped tuple's third worker; the first case pins its key, so a reordering cannot silently test another.
+    const { 2: lifecycleWorker } = coreSystemOutboxWorkers;
+
+    suite.effect('waits for a busy tenant fence within the attempt, then reconciles the wake-up itself', () =>
+      Effect.gen(function* waitsForBusyFence() {
+        expect(lifecycleWorker.descriptor.workerKey).toBe('core.authorization.reconcile-principal-lifecycle');
+        // Another writer holds the fence on the first try. The attempt must not count that as its failure, and must
+        // not settle the wake-up on the other writer's word either: it reconciles again once the fence is free.
+        const fixture = yield* runEntry({
+          selected: lifecycleWorker,
+          writerRefusals: [
+            projectionWriteRefusal(
+              'access_projection_write_fence_refused',
+              'fence_held_by_other_operation: Scope 1 is held by operation release-modules (Changing, revision 4) whose hold has not lapsed, so nothing may write',
+            ),
+          ],
+        });
+        expect(fixture.failures).toEqual([]);
+        expect(fixture.completed).toBe(true);
+        expect(fixture.results[0]).toMatchObject({ claimed: 1, failed: 0, succeeded: 1 });
+        // The wake-up was settled by its own successful reconcile, not by the busy refusal.
+        expect(fixture.reconciled).toHaveLength(1);
+      }),
+    );
+
+    suite.effect('still fails a lifecycle wake-up whose projection was genuinely refused', () =>
+      Effect.gen(function* failsGenuineRefusal() {
+        // Only a busy fence is waited for; an engine failure is this reconcile's own and must retry through the Outbox.
+        const fixture = yield* runEntry({
+          selected: lifecycleWorker,
+          writerRefusals: [
+            projectionWriteRefusal('access_projection_write_unavailable', 'the engine did not complete'),
+          ],
+        });
+        expect(fixture.completed).toBe(false);
+        expect(fixture.reconciled).toEqual([]);
+        expect(fixture.results[0]).toMatchObject({ claimed: 1, failed: 1, succeeded: 0 });
+      }),
+    );
+
+    for (const worker of workers) {
+      suite.effect(`executes and settles the genuine ${worker.descriptor.workerKey} handler after claim commit`, () =>
+        Effect.gen(function* deliverCoreWorkerClaim() {
+          const fixture = yield* runEntry({ selected: worker });
+          expect(fixture.outcome).toBe('succeeded');
+          expect(fixture.failures).toEqual([]);
+          if (coreSystemOutboxWorkers.some((candidate) => candidate === worker)) {
+            const [claim] = fixture.claims;
+            expect(claim).toBeDefined();
+            if (claim !== undefined) {
+              yield* outboxWorkerTenantScope(claim);
+            }
+          }
+          expect(fixture.completed).toBe(true);
+          expect(fixture.results[0]).toMatchObject({ claimed: 1, failed: 0, succeeded: 1 });
+          if (coreSystemOutboxWorkers.some((candidate) => candidate === worker)) {
+            expect(fixture.reconciled).toHaveLength(1);
+            expect(fixture.reconciled[0]).toMatchObject({
+              authMethod: 'system',
+              principalId: actorPrincipalId,
+              tenantId,
+            });
+            expect(fixture.reconciled[0]?.authBindingId).toBeUndefined();
+            expect(fixture.observed).toEqual([]);
+          } else {
+            expect(fixture.reconciled).toEqual([]);
+            expect(fixture.observed).toHaveLength(1);
+            expect(fixture.observed[0]).toMatchObject({
+              actorPrincipalId,
+              compositionRevision: composition.revision,
+              originatorInvocationId: invocationId,
+              tenantId,
+              workerKey: worker.descriptor.workerKey,
+            });
+            expect(fixture.statements.some(({ sql }) => sql.includes("set_config('ontos.tenant_id'"))).toBe(true);
+          }
+        }),
       );
-      const fixture = yield* runEntry({
-        registrations: [replacement, ...workers.filter((worker) => worker !== coreSystemOutboxWorkers[0])],
-      });
-      expect(fixture.outcome).toBe('failed');
-      expect(Schema.is(ApplicationCompositionAuthorityError)(fixture.failures[0])).toBe(true);
-      expect(fixture.statements).toEqual([]);
-      expect(fixture.reconciled).toEqual([]);
-      expect(fixture.observed).toEqual([]);
-    }),
-  );
-});
+    }
+
+    suite.effect(
+      'hands a worker the company its event acted in only when the event names one; other workers settle as before',
+      () =>
+        Effect.gen(function* originatorCompany() {
+          const [peopleWorker] = corePeopleSearchOutboxWorkers;
+          // The claim reads the company from the domain event itself.
+          const withCompany = yield* runEntry({ legalEntityId: companyId, selected: peopleWorker });
+          const claimSql = withCompany.statements.find(({ sql }) => sql.includes('skip locked'))?.sql ?? '';
+          expect(claimSql).toMatch(/"domain_events"\."legal_entity_id"/u);
+          expect(withCompany.claims.map((claim) => claim.originatorLegalEntityId)).toEqual([companyId]);
+          expect(withCompany.observed.map((context) => context.originatorLegalEntityId)).toEqual([companyId]);
+          expect([withCompany.completed, withCompany.failures]).toEqual([true, []]);
+          // A tenant-level event (no company): the claim and the handler context carry no company at all.
+          const tenantLevel = yield* runEntry({ selected: peopleWorker });
+          expect(tenantLevel.claims.map((claim) => Object.hasOwn(claim, 'originatorLegalEntityId'))).toEqual([false]);
+          expect(tenantLevel.observed.map((context) => Object.hasOwn(context, 'originatorLegalEntityId'))).toEqual([
+            false,
+          ]);
+          expect([tenantLevel.completed, tenantLevel.failures]).toEqual([true, []]);
+          // A worker that knows nothing of companies decodes and settles a message whose event names one, as before.
+          const system = yield* runEntry({ legalEntityId: companyId, selected: coreSystemOutboxWorkers[0] });
+          expect(system.claims.map((claim) => claim.originatorLegalEntityId)).toEqual([companyId]);
+          expect([system.completed, system.failures, system.reconciled.length]).toEqual([true, [], 1]);
+        }),
+    );
+
+    for (const authority of ['expired', 'revision-changed', 'unavailable'] as const) {
+      suite.effect(`rejects ${authority} composition observed between process admission and native claiming`, () =>
+        Effect.gen(function* rejectChangedClaimAuthority() {
+          const fixture = yield* runEntry({ authority });
+          expect(fixture.outcome).toBe('failed');
+          expect(Schema.is(ApplicationCompositionAuthorityError)(fixture.failures[0])).toBe(true);
+          expect(fixture.statements).toEqual([]);
+          expect(fixture.reconciled).toEqual([]);
+          expect(fixture.observed).toEqual([]);
+        }),
+      );
+    }
+
+    for (const sqlAuthority of ['expired', 'sealed', 'stale'] as const) {
+      suite.effect(`retains the real SQL publication fence for ${sqlAuthority} authority`, () =>
+        Effect.gen(function* rejectSqlAuthority() {
+          const fixture = yield* runEntry({ selected: coreSystemOutboxWorkers[0], sqlAuthority });
+          expect(fixture.outcome).toBe('failed');
+          expect(Schema.is(ApplicationCompositionAuthorityError)(fixture.failures[0])).toBe(true);
+          expect(fixture.statements.some(({ sql }) => /rollback/iu.test(sql))).toBe(true);
+          expect(fixture.statements.some(({ sql }) => sql.includes('skip locked'))).toBe(false);
+          expect(fixture.claimed).toBe(false);
+          expect(fixture.reconciled).toEqual([]);
+          expect(fixture.observed).toEqual([]);
+        }),
+      );
+    }
+
+    for (const deployment of [
+      { ...composition.shell.deployment, appId: 'foreign-shell' },
+      { ...composition.shell.deployment, buildMarker: 'foreign-build' },
+    ]) {
+      suite.effect(`rejects an unapproved Shell artifact ${deployment.appId}/${deployment.buildMarker}`, () =>
+        Effect.gen(function* rejectForeignDeployment() {
+          const fixture = yield* runEntry({ deployment });
+          expect(fixture.outcome).toBe('failed');
+          expect(fixture.statements).toEqual([]);
+          expect(fixture.reconciled).toEqual([]);
+          expect(fixture.observed).toEqual([]);
+        }),
+      );
+    }
+
+    suite.effect('rejects a replacement Core handler even when every published subscription byte is unchanged', () =>
+      Effect.gen(function* rejectRecreatedCoreWorker() {
+        const replacement = defineOutboxWorker(coreSystemOutboxWorkers[0].descriptor, () =>
+          Effect.die('A replacement Core worker must never resolve'),
+        );
+        const fixture = yield* runEntry({
+          registrations: [replacement, ...workers.filter((worker) => worker !== coreSystemOutboxWorkers[0])],
+        });
+        expect(fixture.outcome).toBe('failed');
+        expect(Schema.is(ApplicationCompositionAuthorityError)(fixture.failures[0])).toBe(true);
+        expect(fixture.statements).toEqual([]);
+        expect(fixture.reconciled).toEqual([]);
+        expect(fixture.observed).toEqual([]);
+      }),
+    );
+  },
+);

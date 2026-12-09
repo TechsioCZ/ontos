@@ -293,11 +293,12 @@ it.effect('explicit unassignment removes stale assignment markers but rejects ma
 it.effect('projects departed task and project owners without rewriting their stored references', () =>
   Effect.gen(function* departedProjection() {
     const initial = yield* Schema.decodeEffect(WorkStateSchema)(seed);
+    const departedOwner = { principalId: scope.principalId, tenantId };
     const created = yield* evolveWorkState(
       initial,
       {
         _tag: 'CreateTask',
-        ownerPrincipalRef: { principalId: scope.principalId, tenantId },
+        ownerPrincipalRef: departedOwner,
         title: 'Historical work',
       },
       { now, resourceId: 'historical', tenantId },
@@ -311,7 +312,7 @@ it.effect('projects departed task and project owners without rewriting their sto
           milestones: [],
           plannedEnd: '2026-10-31',
           plannedStart: '2026-10-01',
-          responsiblePrincipalRef: created.task.ownerPrincipalRef,
+          responsiblePrincipalRef: departedOwner,
           state: 'ACTIVE',
           title: 'Historical project',
           updatedAt: now,

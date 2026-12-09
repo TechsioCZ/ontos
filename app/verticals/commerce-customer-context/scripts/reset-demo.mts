@@ -103,9 +103,10 @@ const seedSegments = Effect.fn('CustomerContextSalesDemo.seedSegments')(function
       const segmentGroupIds = [...groups.values()].map(({ groupId }) => groupId);
 
       let assigned = 0;
+      const roleByCounterparty = new Map(roles.customers.map((observed) => [observed.counterpartyId, observed]));
       for (const customer of input.customers) {
         const { counterpartyId } = customer;
-        const role = roles.customers.find((observed) => observed.counterpartyId === counterpartyId);
+        const role = roleByCounterparty.get(counterpartyId);
         if (role === undefined) {
           return yield* new SegmentSeedError({ reason: 'Missing committed customer role observation' });
         }

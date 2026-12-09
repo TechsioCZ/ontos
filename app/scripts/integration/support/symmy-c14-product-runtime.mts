@@ -23,8 +23,10 @@ import {
   Array as EffectArray,
   Clock,
   Config,
+  Deferred,
   Duration,
   Effect,
+  Fiber,
   FileSystem,
   Layer,
   Option,
@@ -57,7 +59,7 @@ const sourceLiteral = Schema.encodeEffect(Schema.fromJsonString(Schema.String));
 const bundleArguments = ['--bundle', '--platform=node', '--format=esm', '--packages=external'] as const;
 const redactedDiagnostic = (value: string) =>
   value
-    .replaceAll(/(?<scheme>\w+:\/\/)[^\s/@]+:[^\s/@]+@/gu, '$<scheme>[redacted]@')
+    .replaceAll(/(?<scheme>\b\w+:\/\/)[^\s/@]+@/gu, '$<scheme>[redacted]@')
     .replaceAll(/eyJ[\w-]+\.[\w-]+\.[\w-]+/gu, '[redacted]')
     .slice(-4096);
 const compositionFailure = (error: ActiveApplicationCompositionUnavailableError) => {
@@ -286,7 +288,7 @@ const cachedBundle = Effect.fn('SymmyC14ProductFixture.cachedBundle')(function* 
   readonly cache: string;
   readonly directory: string;
   readonly key: string;
-  readonly name: 'owner' | 'receiver';
+  readonly name: 'owner' | 'receiver' | 'substituted-owner';
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -337,6 +339,8 @@ const cachedBundle = Effect.fn('SymmyC14ProductFixture.cachedBundle')(function* 
 
 export const buildProductOwner = Effect.fn('SymmyC14ProductFixture.buildOwner')(function* buildOwner(
   contract: OntosModuleDeploymentContract,
+  /** A module bundled in place of the owner's API entry, for a proof that substitutes part of its composition. */
+  apiModule?: string,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -358,7 +362,7 @@ export const buildProductOwner = Effect.fn('SymmyC14ProductFixture.buildOwner')(
   const ownerArtifact = yield* cachedBundle({
     arguments: Effect.fnUntraced(function* ownerEntry(staging: string) {
       const entry = path.join(staging, 'owner-entry.ts');
-      const api = path.relative(staging, path.join(directory, 'api/index.ts'));
+      const api = path.relative(staging, apiModule ?? path.join(directory, 'api/index.ts'));
       const marker = path.relative(staging, path.join(directory, 'shared/ultramodern-build.ts'));
       // Bundled inside its own package: only the actual owner's public server entry runs in this child.
       yield* fs.writeFileString(
@@ -370,7 +374,7 @@ export const buildProductOwner = Effect.fn('SymmyC14ProductFixture.buildOwner')(
     cache,
     directory,
     key: buildMarker,
-    name: 'owner',
+    name: apiModule === undefined ? 'owner' : 'substituted-owner',
   });
   return { ownerArtifact, receiverArtifact };
 });
@@ -386,7 +390,7 @@ const moduleCredentialChannel = Effect.fn('SymmyC14ProductFixture.moduleCredenti
   const additionalFds: Record<`fd${number}`, ChildProcess.AdditionalFdConfig> = {};
   const environment: Record<string, string> = {};
   if (moduleKey !== undefined) {
-    additionalFds.fd3 = {
+    additionalFds['fd3'] = {
       stream: Stream.make(yield* encodeModuleCredentialHandover({ [appId]: moduleKey }, [appId])),
       type: 'input',
     };
@@ -407,6 +411,8 @@ export const startProductOwner = Effect.fn('SymmyC14ProductFixture.startOwner')(
   /** The owner's own module key, handed over on its private channel; absent for an owner that calls no module. */
   readonly moduleKey?: Redacted.Redacted | undefined;
   readonly port: number;
+  /** The fixture migrated its own Portal Auth realm and names it in `environment`. */
+  readonly portalAuthRealm?: boolean;
   readonly prefix:
     | '/catalog-api'
     | '/symmy-integration-api'
@@ -417,18 +423,24 @@ export const startProductOwner = Effect.fn('SymmyC14ProductFixture.startOwner')(
     | '/price-group-catalog-api'
     | '/inventory-api'
     | '/assortment-api'
+    | '/availability-api'
     | '/tax-api'
     | '/commerce-market-catalog-api'
-    | '/storefront-registry-api';
+    | '/storefront-registry-api'
+    | '/commerce-storefront-api-api'
+    | '/payment-term-catalog-api';
 }) {
   const started = yield* Clock.monotonicTimeNanos;
-  // These owner fixtures use native business routes against a clone without a Portal Auth realm.
-  const portalEnvironmentKeys = [
-    'COMMERCE_PORTAL_AUTH_DATABASE_ADMIN_URL',
-    'COMMERCE_PORTAL_AUTH_DATABASE_URL',
-    'COMMERCE_PORTAL_AUTH_SECRET',
-    'COMMERCE_PORTAL_AUTH_URL',
-  ];
+  // Unless a fixture brings its own realm, owners run native business routes against a clone without Portal Auth.
+  const portalEnvironmentKeys =
+    input.portalAuthRealm === true
+      ? []
+      : [
+          'COMMERCE_PORTAL_AUTH_DATABASE_ADMIN_URL',
+          'COMMERCE_PORTAL_AUTH_DATABASE_URL',
+          'COMMERCE_PORTAL_AUTH_SECRET',
+          'COMMERCE_PORTAL_AUTH_URL',
+        ];
   const args = [
     ...portalEnvironmentKeys.flatMap((key) => ['-u', key]),
     process.execPath,
@@ -451,6 +463,8 @@ export const startProductOwner = Effect.fn('SymmyC14ProductFixture.startOwner')(
   });
   const output = yield* Queue.unbounded<string>();
   const diagnostic = yield* Ref.make('');
+  // Everything the process wrote, unredacted and unabridged, for a proof about what it logs. Never print it.
+  const transcript = yield* Ref.make('');
   yield* Effect.forkScoped(
     child.stdout.pipe(
       Stream.decodeText(),
@@ -459,6 +473,7 @@ export const startProductOwner = Effect.fn('SymmyC14ProductFixture.startOwner')(
         Effect.all([
           Queue.offer(output, line),
           Ref.update(diagnostic, (previous) => redactedDiagnostic(`${previous + line}\n`)),
+          Ref.update(transcript, (previous) => `${previous}${line}\n`),
         ]),
       ),
     ),
@@ -466,7 +481,12 @@ export const startProductOwner = Effect.fn('SymmyC14ProductFixture.startOwner')(
   yield* Effect.forkScoped(
     child.stderr.pipe(
       Stream.decodeText(),
-      Stream.runForEach((chunk) => Ref.update(diagnostic, (previous) => redactedDiagnostic(previous + chunk))),
+      Stream.runForEach((chunk) =>
+        Effect.all([
+          Ref.update(diagnostic, (previous) => redactedDiagnostic(previous + chunk)),
+          Ref.update(transcript, (previous) => previous + chunk),
+        ]),
+      ),
     ),
   );
   const nextReady = Effect.gen(function* nextReady() {
@@ -496,8 +516,27 @@ export const startProductOwner = Effect.fn('SymmyC14ProductFixture.startOwner')(
     event: 'native-product-owner-ready',
     startupSeconds: Number((yield* Clock.monotonicTimeNanos) - started) / 1e9,
   });
-  return { child, diagnostic: Ref.get(diagnostic), origin: `http://127.0.0.1:${ready.port}`, output };
+  const origin = `http://127.0.0.1:${ready.port}`;
+  return { child, diagnostic: Ref.get(diagnostic), origin, output, transcript: Ref.get(transcript) };
 });
+
+/**
+ * What the Shell gateway and every owner process recorded. A request the Shell refuses names its cause only in these
+ * logs, so a refused admission prints them before the test fails.
+ */
+export const logOwnerDiagnostics = <Gateway, Failure, Requirements>(
+  gatewayDiagnostics: Effect.Effect<Gateway, Failure, Requirements>,
+  ownerDiagnostics: ReadonlyMap<string, Effect.Effect<string>>,
+) =>
+  Effect.all(
+    [
+      gatewayDiagnostics.pipe(Effect.flatMap((gateway) => Effect.logError({ gateway }))),
+      ...[...ownerDiagnostics].map(([appId, diagnostic]) =>
+        diagnostic.pipe(Effect.flatMap((message) => Effect.logError({ appId, message }))),
+      ),
+    ],
+    { concurrency: 1, discard: true },
+  );
 
 export const encodeProductComposition = (snapshot: ActiveApplicationCompositionSnapshot) =>
   Schema.encodeEffect(Schema.fromJsonString(ActiveApplicationCompositionSnapshotSchema))(snapshot);
@@ -539,6 +578,10 @@ export const buildProductWorker = Effect.fn('SymmyC14ProductFixture.buildWorker'
   return publishedWorker;
 });
 
+const decodeWorkerReady = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ type: Schema.Literal('ready') })),
+);
+
 /** The Symmy Outbox Worker child; its module key, if any, is handed over on its private channel. */
 export const startProductWorker = Effect.fn('SymmyC14ProductFixture.startWorker')(function* startWorker(
   artifact: string,
@@ -554,18 +597,35 @@ export const startProductWorker = Effect.fn('SymmyC14ProductFixture.startWorker'
     stderr: 'pipe',
     stdout: 'pipe',
   });
+  const ready = yield* Deferred.make<boolean>();
   const diagnostic = yield* Ref.make('');
-  yield* Effect.forkScoped(
+  const stderr = yield* Effect.forkScoped(
     child.stderr.pipe(
       Stream.decodeText(),
       Stream.runForEach((chunk) => Ref.update(diagnostic, (previous) => redactedDiagnostic(previous + chunk))),
     ),
   );
-  yield* Effect.forkScoped(
+  const stdout = yield* Effect.forkScoped(
     child.stdout.pipe(
       Stream.decodeText(),
-      Stream.runForEach((chunk) => Ref.update(diagnostic, (previous) => redactedDiagnostic(previous + chunk))),
+      Stream.tap((chunk) => Ref.update(diagnostic, (previous) => redactedDiagnostic(previous + chunk))),
+      Stream.splitLines,
+      Stream.filter((line) => Option.isSome(decodeWorkerReady(line))),
+      Stream.runForEach(() => Deferred.succeed(ready, true)),
     ),
   );
+  const notReady = (reason: string) =>
+    Ref.get(diagnostic).pipe(Effect.flatMap((text) => unavailable(`Actual worker did not start (${reason}): ${text}`)));
+  // The child emits readiness inside NodeRuntime.runMain, after it can handle SIGTERM.
+  yield* Effect.raceFirst(
+    Deferred.await(ready),
+    child.exitCode.pipe(
+      Effect.flatMap((code) =>
+        Effect.all([Fiber.join(stdout), Fiber.join(stderr)], { concurrency: 2, discard: true }).pipe(
+          Effect.andThen(notReady(`exited with code ${code}`)),
+        ),
+      ),
+    ),
+  ).pipe(Effect.timeoutOrElse({ duration: Duration.seconds(30), orElse: () => notReady('readiness timed out') }));
   return { child, diagnostic: Ref.get(diagnostic) };
 });

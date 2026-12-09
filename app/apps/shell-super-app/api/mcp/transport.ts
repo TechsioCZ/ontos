@@ -4,7 +4,8 @@
  * No grant, request identity or mutable authority is retained across requests.
  */
 import { ActionTransportMetadataSchema } from '@app/core-runtime';
-import { Context, Crypto, Effect, Option, Predicate, Schema } from 'effect';
+import { Context, Effect, Option, Predicate, Schema } from 'effect';
+import { Digest } from 'effect/crypto';
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from 'effect/http';
 
 import { mcpMetadataUrlOf } from '../../shared/mcp-resource.ts';
@@ -123,7 +124,7 @@ const authenticate = Effect.fn('Mcp.authenticateRequest')(function* authenticate
     return { kind: checked.kind } satisfies McpAuthentication;
   }
   const endpoint = yield* endpointConfig;
-  const crypto = yield* Crypto.Crypto;
+  const digest = yield* Digest.Digest;
   // Capture at the HTTP/SDK boundary, not in a native service implementation. Nothing survives this request.
   const requestServices = Context.add(
     yield* Effect.context<McpBackendServices | Effect.Services<ReturnType<typeof describeConnection>>>(),
@@ -186,8 +187,8 @@ const authenticate = Effect.fn('Mcp.authenticateRequest')(function* authenticate
         tools: buildConnectionTools({
           backend,
           catalog,
-          crypto,
           description: live.description,
+          digest,
           prmUrl: endpoint.prmUrl,
           publicOrigin: endpoint.publicOrigin,
         }),

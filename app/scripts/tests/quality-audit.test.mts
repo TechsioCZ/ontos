@@ -438,7 +438,7 @@ it.live(
     writeFileSync(path.join(root, PACKAGE_JSON), yield* encodeReport(manifest));
     yield* runFixture(root, output, 'knip');
     const result = yield* summary(output);
-    expect(result.results[0]?.coverage.modeledUsages).toBe(1);
+    expect(result.results[0]?.coverage['modeledUsages']).toBe(1);
     const modeled = readFileSync(path.join(result.runDirectory, 'knip/modeled-usages.json'), 'utf-8');
     expect(modeled).toContain(selected);
     expect(modeled).not.toContain(dormant);
@@ -446,7 +446,7 @@ it.live(
     const native = readFileSync(path.join(result.runDirectory, KNIP_REPORT), 'utf-8');
     expect(native).toContain(dormant);
     expect(native).toContain(direct);
-    expect(result.results[0]?.coverage.findingCounts).toMatchObject({ unlisted: 2 });
+    expect(result.results[0]?.coverage['findingCounts']).toMatchObject({ unlisted: 2 });
 
     writeFileSync(
       path.join(root, PACKAGE_JSON),
@@ -454,8 +454,8 @@ it.live(
     );
     yield* runFixture(root, output, 'knip');
     const control = yield* summary(output);
-    expect(control.results[0]?.coverage.modeledUsages).toBe(0);
-    expect(control.results[0]?.coverage.findingCounts).toMatchObject({ unlisted: 3 });
+    expect(control.results[0]?.coverage['modeledUsages']).toBe(0);
+    expect(control.results[0]?.coverage['findingCounts']).toMatchObject({ unlisted: 3 });
   }),
 );
 
@@ -499,10 +499,10 @@ it.live(
     yield* runFixture(root, output, 'knip');
     const result = yield* summary(output);
     expect(
-      result.results[0]?.coverage.modeledUsages,
+      result.results[0]?.coverage['modeledUsages'],
       readFileSync(path.join(result.runDirectory, KNIP_REPORT), 'utf-8'),
     ).toBe(1);
-    expect(result.results[0]?.coverage.findingCounts).toMatchObject({ unlisted: 1 });
+    expect(result.results[0]?.coverage['findingCounts']).toMatchObject({ unlisted: 1 });
     const modeled = readFileSync(path.join(result.runDirectory, 'knip/modeled-usages.json'), 'utf-8');
     expect(modeled).toContain(testFile);
     expect(modeled).not.toContain(`"file": "${SCRIPT_ENTRY}"`);
@@ -514,7 +514,7 @@ it.live(
     );
     yield* runFixture(root, output, 'knip');
     const shadowed = yield* summary(output);
-    expect(shadowed.results[0]?.coverage.modeledUsages).toBe(0);
+    expect(shadowed.results[0]?.coverage['modeledUsages']).toBe(0);
   }),
 );
 
@@ -683,7 +683,7 @@ it.live(
       const metadata = yield* Schema.decodeEffect(AnalyzerMetadataSchema)(
         readFileSync(path.join(result.directory, 'metadata.json'), 'utf-8'),
       );
-      expect(metadata.environment.KNIP_DISABLE_RAW_TRANSFER).toBe(result.name === 'knip' ? '1' : undefined);
+      expect(metadata.environment['KNIP_DISABLE_RAW_TRANSFER']).toBe(result.name === 'knip' ? '1' : undefined);
     }
 
     for (const name of ['knip', 'jscpd', FALLOW_CLONES, FALLOW_HEALTH]) {

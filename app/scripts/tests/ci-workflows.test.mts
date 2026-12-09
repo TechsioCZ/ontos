@@ -119,7 +119,7 @@ const MatricesFileSchema = Schema.Struct({
 const readGateWorkflow = () => {
   const record = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Unknown));
   const workflow = record(parse(readFileSync(GATES_WORKFLOW_URL, 'utf-8')));
-  const jobs = { ...record(workflow.jobs) };
+  const jobs = { ...record(workflow['jobs']) };
   const matrices = Schema.decodeUnknownSync(MatricesFileSchema)(MATRICES);
   // The planner hands each matrix job only its own rows (scripts/plan-ci-checks.mts).
   for (const [job, key, rows] of [
@@ -127,19 +127,23 @@ const readGateWorkflow = () => {
     [WORKSPACE_UNIT_JOB, 'unit', matrices.unit.filter((row) => row['node-artifacts'] !== true)],
     [WORKSPACE_UNIT_ARTIFACTS_JOB, 'unit-artifacts', matrices.unit.filter((row) => row['node-artifacts'] === true)],
     [SERVICE_INTEGRATION_JOB, 'integration', [{ name: 'Prepare integration database', suite: 'database' }]],
-    [OWNER_INTEGRATION_JOB, 'integrationOwners', matrices.integration.filter((row) => row.suite === 'integration')],
-    [BROWSER_INTEGRATION_JOB, 'integrationBrowser', matrices.integration.filter((row) => row.suite === 'browser')],
-    [NODE_TOPOLOGY_PROOF_JOB, 'integrationTopology', matrices.integration.filter((row) => row.suite === 'bootstrap')],
+    [OWNER_INTEGRATION_JOB, 'integrationOwners', matrices.integration.filter((row) => row['suite'] === 'integration')],
+    [BROWSER_INTEGRATION_JOB, 'integrationBrowser', matrices.integration.filter((row) => row['suite'] === 'browser')],
+    [
+      NODE_TOPOLOGY_PROOF_JOB,
+      'integrationTopology',
+      matrices.integration.filter((row) => row['suite'] === 'bootstrap'),
+    ],
   ] as const) {
     const entry = record(jobs[job]);
-    const strategy = record(entry.strategy);
-    const matrix = record(strategy.matrix);
-    expect(matrix.include).toBe(`\${{ fromJSON(needs.ci-plan.outputs.${key}) }}`);
+    const strategy = record(entry['strategy']);
+    const matrix = record(strategy['matrix']);
+    expect(matrix['include']).toBe(`\${{ fromJSON(needs.ci-plan.outputs.${key}) }}`);
     jobs[job] = { ...entry, strategy: { ...strategy, matrix: { ...matrix, include: rows } } };
   }
   // Lint always runs the same three whole-tree slices, independent of the package plan.
   const lint = record(jobs['format-and-lint']);
-  expect(record(record(lint.strategy).matrix).shard).toEqual([1, 2, 3]);
+  expect(record(record(lint['strategy'])['matrix'])['shard']).toEqual([1, 2, 3]);
   return { ...workflow, jobs };
 };
 /** The fixed system PATH a workflow step script runs with in these tests. */
@@ -318,8 +322,10 @@ it('selects work before gates and starts source checks without waiting for artif
     "inputs.force-ci-full != true && ( (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' || github.event_name == 'push' && github.ref == 'refs/heads/demo/sales-crm')",
   );
   expect(proof.permissions).toEqual({ actions: 'read', contents: 'read' });
-  expect(proof.outputs.proven).toBe(expression('steps.proof.outputs.proven || steps.candidate-proof.outputs.proven'));
-  expect(proof.outputs.run).toBe(expression('steps.proof.outputs.run || steps.candidate-proof.outputs.run'));
+  expect(proof.outputs['proven']).toBe(
+    expression('steps.proof.outputs.proven || steps.candidate-proof.outputs.proven'),
+  );
+  expect(proof.outputs['run']).toBe(expression('steps.proof.outputs.run || steps.candidate-proof.outputs.run'));
   const lookup = proof.steps.find(({ id }) => id === 'proof');
   expect(lookup?.if).toBe("github.ref == 'refs/heads/main'");
   expect(lookup?.run).toContain('runs?head_sha=$GITHUB_SHA&event=merge_group&status=success');
@@ -431,7 +437,7 @@ it('classifies documentation before installation and schedules full regression w
   expect(steps[runtime]?.if).toBe("steps.changes.outputs.mode != 'docs' && steps.changes.outputs.mode != 'proven'");
   // A candidate dispatch that is not forced full and a push to the demo trunk narrow the gates to the changed owners;
   // pull requests, merge groups and pushes to main still run the complete suite.
-  expect(selection?.env?.APPLY_AFFECTED).toBe(
+  expect(selection?.env?.['APPLY_AFFECTED']).toBe(
     expression(
       "(steps.candidate.outputs.base != '' || (github.event_name == 'push' && github.ref == 'refs/heads/demo/sales-crm')) && 'true' || 'false'",
     ),
@@ -447,14 +453,14 @@ it('classifies documentation before installation and schedules full regression w
   // A demo trunk push compares with the newest commit whose push run succeeded, never with the commit before it:
   // every push branch but main has no merge queue, which turns on the lookup in plan-ci-changes.sh.
   expect(steps.some(({ id }) => id === 'proven-base')).toBe(false);
-  expect(steps[classify]?.env?.BASE_SHA).toBe(
+  expect(steps[classify]?.env?.['BASE_SHA']).toBe(
     expression('steps.candidate.outputs.base || github.event.merge_group.base_sha || github.event.before'),
   );
-  expect(steps[classify]?.env?.NEWEST_GREEN_BASE).toBe(expression("github.ref != 'refs/heads/main'"));
-  expect(steps[classify]?.env?.QUEUE_PROVEN).toBe(expression('needs.queue-proof.outputs.proven'));
-  expect(steps[classify]?.env?.PROOF_RUN).toBe(expression('needs.queue-proof.outputs.run'));
-  expect(steps[classify]?.env?.GH_TOKEN).toBe(GITHUB_TOKEN_EXPRESSION);
-  expect(steps[classify]?.env?.CANDIDATE_DISPATCH).toBe(expression("steps.candidate.outputs.base != ''"));
+  expect(steps[classify]?.env?.['NEWEST_GREEN_BASE']).toBe(expression("github.ref != 'refs/heads/main'"));
+  expect(steps[classify]?.env?.['QUEUE_PROVEN']).toBe(expression('needs.queue-proof.outputs.proven'));
+  expect(steps[classify]?.env?.['PROOF_RUN']).toBe(expression('needs.queue-proof.outputs.run'));
+  expect(steps[classify]?.env?.['GH_TOKEN']).toBe(GITHUB_TOKEN_EXPRESSION);
+  expect(steps[classify]?.env?.['CANDIDATE_DISPATCH']).toBe(expression("steps.candidate.outputs.base != ''"));
 });
 
 it('records what a candidate plan compared with, last in the plan job, for the demo trunk proof finder', () => {
@@ -513,7 +519,7 @@ it('runs one candidate at a time without changing main, pull request or merge qu
       "startsWith(github.ref, 'refs/heads/candidate/') && (inputs.keep && format('ultramodern-workspace-kept-{0}', github.run_id) || 'ultramodern-workspace-candidates') || format('ultramodern-workspace-{0}-{1}', github.workflow, github.ref)",
     ),
   );
-  expect(workflow.on.workflow_dispatch.inputs.keep).toEqual({ default: false, type: 'boolean' });
+  expect(workflow.on.workflow_dispatch.inputs['keep']).toEqual({ default: false, type: 'boolean' });
   expect(workflow.on.workflow_dispatch.inputs['base-ref']).toMatchObject({ default: 'demo/sales-crm', type: 'string' });
   expect(workflow.on.workflow_dispatch.inputs['force-ci-full']).toMatchObject({ default: false, type: 'boolean' });
 });
@@ -748,8 +754,8 @@ it('starts no more jobs after planning than the 20 shared runners hold', () => {
 it('writes the app host entry of every served unit it builds, after its build, as the app host build does', () => {
   const { env } = readArtifactBuildJobs()[NODE_ARTIFACT_BUILD_JOB];
   // The native hosted-owner fixtures start an owner only from its dist/zerops-entry.mjs, from these same artifacts.
-  expect(env.UNIT_POST_BUILD).toBe('scripts/zerops/owner-entry.mts');
-  expect(env.UNIT_SERVED_ENTRY).toBe('dist/zerops-entry.mjs');
+  expect(env['UNIT_POST_BUILD']).toBe('scripts/zerops/owner-entry.mts');
+  expect(env['UNIT_SERVED_ENTRY']).toBe('dist/zerops-entry.mjs');
   const build = buildDriver();
   const entry = build.indexOf('node "$UNIT_POST_BUILD" "$unit"');
   expect(entry).toBeGreaterThan(build.indexOf(UNIT_BUILD_COMMAND));
@@ -838,9 +844,9 @@ it('only builds on the shards and proves every unit together on the bootstrap ro
   ).toEqual(['seed-download']);
   expect(build.steps.some(({ run }) => run?.includes('node:proof') === true)).toBe(false);
   expect(build.steps.at(-1)?.uses).toMatch(/^actions\/upload-artifact@[a-f0-9]{40}$/u);
-  expect(build.steps.at(-1)?.with?.name).toBe(`node-units-${expression(MATRIX_SHARD)}`);
+  expect(build.steps.at(-1)?.with?.['name']).toBe(`node-units-${expression(MATRIX_SHARD)}`);
   // A re-run replaces the shard's own earlier upload instead of failing on the existing name.
-  expect(build.steps.at(-1)?.with?.overwrite).toBe(true);
+  expect(build.steps.at(-1)?.with?.['overwrite']).toBe(true);
   const proof = jobs[NODE_TOPOLOGY_PROOF_JOB];
   expect(proof.needs).toEqual([CI_PLAN_JOB, NODE_ARTIFACT_BUILD_JOB]);
   // The row downloads every shard's archive in the background and unpacks every unit its row names (none: all).
@@ -1012,11 +1018,11 @@ it("builds in main's CI mode, not the stage deploy's, because the typecheck gate
   // As on main: no build-time checker, no server typecheck or declarations, and no JavaScript source maps, which made
   // every unit artifact about three times larger.
   expect(job.env).toMatchObject({ BUILD_JOBS: '2', ONTOS_CI_TYPECHECK_SEPARATE: '1' });
-  expect(job.env.ULTRAMODERN_DISABLE_BUILD_TS_CHECKER).toBeUndefined();
-  expect(job.env.ULTRAMODERN_SKIP_SERVER_TYPECHECK).toBeUndefined();
+  expect(job.env['ULTRAMODERN_DISABLE_BUILD_TS_CHECKER']).toBeUndefined();
+  expect(job.env['ULTRAMODERN_SKIP_SERVER_TYPECHECK']).toBeUndefined();
   // No public origin is baked into the gate artifacts, unlike the stage deploy.
   expect(Object.keys(job.env).some((key) => key.startsWith('ULTRAMODERN_PUBLIC_URL_'))).toBe(false);
-  expect(job.env.ONTOS_PUBLIC_ORIGIN).toBeUndefined();
+  expect(job.env['ONTOS_PUBLIC_ORIGIN']).toBeUndefined();
   expect(buildStep()?.run).toBe(BUILD_DRIVER_COMMAND);
   expect(buildDriver()).toContain('xargs -P "$BUILD_JOBS" -n 1');
   // The typecheck gate that makes the build-time checkers redundant is still a source gate.
@@ -1101,9 +1107,9 @@ it('provisions the stage proof Chromium pin only for the tooling shard that actu
   expect(install?.run).toContain(
     'mise exec -- pnpm --filter @app/shell-super-app exec playwright install --with-deps chromium',
   );
-  expect(restore?.with?.key).toContain("hashFiles('app/pnpm-lock.yaml')");
-  expect(restore?.with?.path).toContain('~/.cache/ms-playwright');
-  expect(restore?.with?.path).toContain('~/.cache/playwright-apt-debs');
+  expect(restore?.with?.['key']).toContain("hashFiles('app/pnpm-lock.yaml')");
+  expect(restore?.with?.['path']).toContain('~/.cache/ms-playwright');
+  expect(restore?.with?.['path']).toContain('~/.cache/playwright-apt-debs');
   const order = [selector, restore, install, save, run].map((step) => (step === undefined ? -1 : steps.indexOf(step)));
   expect(order.every((index) => index >= 0)).toBe(true);
   expect(order).toEqual(order.toSorted((a, b) => a - b));
@@ -1134,7 +1140,7 @@ it('provisions the stage proof Chromium pin only for the tooling shard that actu
           },
         });
         const required = readFileSync(output, 'utf-8') === 'required=true\n';
-        const shard = /\s(?<shard>\d+\/\d+)\s+scripts/u.exec(commands)?.groups?.shard ?? 'missing';
+        const shard = /\s(?<shard>\d+\/\d+)\s+scripts/u.exec(commands)?.groups?.['shard'] ?? 'missing';
         expect(required, commands).toBe(weightedShard(shard, files).includes(probe));
         return required;
       });
@@ -1180,9 +1186,9 @@ it('provisions pinned Chromium before running N1 once after the storefront sourc
   expect(collect).toBeGreaterThan(setup);
   expect(save).toBeGreaterThan(collect);
   expect(run).toBeGreaterThan(save);
-  expect(steps[restore]?.with?.path).toContain('~/.cache/ms-playwright');
-  expect(steps[restore]?.with?.path).toContain('~/.cache/playwright-apt-debs');
-  expect(steps[restore]?.with?.key).toContain("hashFiles('app/pnpm-lock.yaml')");
+  expect(steps[restore]?.with?.['path']).toContain('~/.cache/ms-playwright');
+  expect(steps[restore]?.with?.['path']).toContain('~/.cache/playwright-apt-debs');
+  expect(steps[restore]?.with?.['key']).toContain("hashFiles('app/pnpm-lock.yaml')");
   const selected = `contains(matrix.commands, '${command}')`;
   for (const index of [restore, seed, setup, collect]) {
     expect(steps[index]?.if).toBe(selected);
@@ -1237,7 +1243,7 @@ it('restores same-run Node metadata only for unit rows that execute public contr
   ]);
   for (const row of job.strategy.matrix.include) {
     const [unitCommand] = row.commands.split('\n');
-    if (unitCommand?.startsWith('pnpm -r ')) {
+    if (unitCommand?.startsWith('pnpm -r ') === true) {
       expect(unitCommand).toMatch(/^pnpm -r --no-bail /u);
     }
   }
@@ -1275,9 +1281,9 @@ it('runs the root unit and component tests of every workspace package in exactly
     const shard = WEIGHTED_UNIT_LINE.exec(unit ?? '')?.groups;
     if (shard !== undefined) {
       // A weighted shard of one package's unit project, optionally followed by that package's component tests.
-      const filter = shard.filter ?? '';
+      const filter = shard['filter'] ?? '';
       const entry = weighted.get(filter) ?? { components: 0, shards: [] };
-      entry.shards.push(shard.shard ?? '');
+      entry.shards.push(shard['shard'] ?? '');
       if (component !== undefined) {
         expect(component).toBe(`pnpm -r --no-sort --if-present --filter ${filter} run test:component`);
         entry.components += 1;
@@ -1296,7 +1302,9 @@ it('runs the root unit and component tests of every workspace package in exactly
     expect(component).toBe(`pnpm -r --no-sort --if-present ${filters} run test:component`);
     expect(rest).toEqual([]);
     return [
-      [...filters.matchAll(/--filter (?<filter>\S+)/gu)].map(({ groups }) => groups?.filter?.replaceAll("'", '') ?? ''),
+      [...filters.matchAll(/--filter (?<filter>\S+)/gu)].map(
+        ({ groups }) => groups?.['filter']?.replaceAll("'", '') ?? '',
+      ),
     ];
   });
   for (const [filter, entry] of weighted) {
@@ -1361,8 +1369,10 @@ const IntegrationShardsWorkflowSchema = Schema.Struct({
 });
 const readIntegrationJobs = () => Schema.decodeUnknownSync(IntegrationShardsWorkflowSchema)(readGateWorkflow()).jobs;
 
+type IntegrationShard = (typeof IntegrationRunnerSchema.Type)['strategy']['matrix']['include'][number];
+
 /** The workspace packages whose integration files a row's tasks run. */
-const shardFilters = (shard: { readonly tasks?: readonly string[] | undefined }) => [
+const shardFilters = (shard: Pick<IntegrationShard, 'tasks'>) => [
   ...new Set(
     (shard.tasks ?? []).flatMap((task) => {
       const directory = taskDirectory(task);
@@ -1371,7 +1381,7 @@ const shardFilters = (shard: { readonly tasks?: readonly string[] | undefined })
   ),
 ];
 /** Whether a row runs root integration files. */
-const rootRow = (shard: { readonly tasks?: readonly string[] | undefined }) =>
+const rootRow = (shard: Pick<IntegrationShard, 'tasks'>) =>
   (shard.tasks ?? []).some((task) => task.startsWith('root:'));
 /** Every owner row of the complete plan. */
 const integrationRows = () =>
@@ -1465,23 +1475,23 @@ it('publishes the verified database from its own producer and restores it only i
   const { steps } = producer;
   const migrated = steps.findIndex(({ run }) => run?.includes('pnpm db:verify') === true);
   const exported = steps.findIndex(({ run }) => run === 'bash scripts/ci/export-integration-database.sh');
-  const uploaded = steps.findIndex(({ with: inputs }) => inputs?.name === INTEGRATION_DATABASE_ARTIFACT);
+  const uploaded = steps.findIndex(({ with: inputs }) => inputs?.['name'] === INTEGRATION_DATABASE_ARTIFACT);
   expect(migrated).toBeGreaterThan(-1);
   expect(migrated < exported && exported < uploaded).toBe(true);
   for (const step of [steps[exported], steps[uploaded]]) {
     expect(step?.if).toBe("matrix.suite == 'database'");
   }
-  expect(steps[uploaded]?.with?.overwrite).toBe(true);
+  expect(steps[uploaded]?.with?.['overwrite']).toBe(true);
   // The owner rows need the producer, so the archive exists when they start. Empty clusters start first;
   // only the restore reads the archive, and the tests wait for that restore.
   expect(consumer.needs).toContain(SERVICE_INTEGRATION_JOB);
   const workers = consumer.steps.findIndex(({ run }) => run === START_INTEGRATION_WORKERS);
   const restore = consumer.steps.findIndex(({ id }) => id === INTEGRATION_WORKERS_STEP_ID);
   const restored = consumer.steps.findIndex(({ wait }) => wait === INTEGRATION_WORKERS_STEP_ID);
-  const tests = consumer.steps.findIndex(({ env }) => env?.INTEGRATION_TASKS !== undefined);
+  const tests = consumer.steps.findIndex(({ env }) => env?.['INTEGRATION_TASKS'] !== undefined);
   expect(workers).toBeGreaterThan(-1);
   expect(workers < restore && restore < restored && restored < tests).toBe(true);
-  expect(consumer.steps[workers]?.env?.INTEGRATION_DATABASE_ARCHIVE).toBeUndefined();
+  expect(consumer.steps[workers]?.env?.['INTEGRATION_DATABASE_ARCHIVE']).toBeUndefined();
   expect(consumer.steps[restore]?.background).toBe(true);
   expect(consumer.steps[restore]?.if).toBe(BACKEND_INTEGRATION_CONDITION);
   // Nothing tells the restore to wait: the archive exists when the row starts.
@@ -1490,7 +1500,7 @@ it('publishes the verified database from its own producer and restores it only i
     'INTEGRATION_DATABASE_ARCHIVE',
     'ONTOS_CI_ISOLATED_WORKERS',
   ]);
-  expect(consumer.steps[restore]?.env?.INTEGRATION_DATABASE_ARCHIVE).toBe(
+  expect(consumer.steps[restore]?.env?.['INTEGRATION_DATABASE_ARCHIVE']).toBe(
     `${RUNNER_TEMP_EXPRESSION}/integration-database`,
   );
   // The download names this run's id, so it reads only this workflow run's archive.
@@ -1504,7 +1514,7 @@ it('publishes the verified database from its own producer and restores it only i
   expect(
     consumer.steps.some(
       ({ uses, with: inputs }) =>
-        uses?.startsWith(DOWNLOAD_ARTIFACT_ACTION) === true && inputs?.name === INTEGRATION_DATABASE_ARTIFACT,
+        uses?.startsWith(DOWNLOAD_ARTIFACT_ACTION) === true && inputs?.['name'] === INTEGRATION_DATABASE_ARTIFACT,
     ),
   ).toBe(false);
 });
@@ -1543,7 +1553,7 @@ it('supplies same-run built Composition to selected native owner integration sha
   const download = steps.findIndex(({ name }) => name === BACKEND_ARTIFACT_DOWNLOAD_STEP);
   const unpack = steps.findIndex(({ wait }) => wait === NATIVE_ARTIFACTS_STEP_ID);
   const derive = steps.findIndex(({ run }) => run?.includes(DERIVE_BUILT_COMPOSITION_COMMAND) === true);
-  const tests = steps.findIndex(({ env }) => env?.INTEGRATION_TASKS !== undefined);
+  const tests = steps.findIndex(({ env }) => env?.['INTEGRATION_TASKS'] !== undefined);
   const workers = steps.findIndex(({ run }) => run === START_INTEGRATION_WORKERS);
   expect(workers).toBeGreaterThan(-1);
   expect(download < workers).toBe(true);
@@ -1595,7 +1605,7 @@ it('proves the built topology of every delivery unit in one row of the integrati
     "matrix.suite == 'bootstrap' || matrix.suite == 'browser' || matrix.suite == 'database'",
   );
   // The suites never run on this row, and its steps never run on a suite row.
-  expect(steps.find(({ env }) => env?.INTEGRATION_TASKS !== undefined)?.if).toBe(BACKEND_INTEGRATION_CONDITION);
+  expect(steps.find(({ env }) => env?.['INTEGRATION_TASKS'] !== undefined)?.if).toBe(BACKEND_INTEGRATION_CONDITION);
 });
 
 it('unpacks the bootstrap Node artifacts before it assembles the app artifact that ships them', () => {
@@ -1663,10 +1673,17 @@ const ROOT_FILES_ELSEWHERE = [
   'scripts/integration/siampark-demo-http.test.mts',
   'scripts/integration/migration-equivalence.test.mts',
 ];
+/**
+ * Root integration files no demo row runs. The D23 Content acceptance needs the Core Media object store emulator,
+ * which demo's CI does not provision (main runs it as whole:content-acceptance), and none of its cases skips.
+ */
+const ROOT_FILES_NOT_RUN = ['scripts/integration/content-acceptance.test.mts'];
 /** Integration files a sharded family runs, minus the files its whole-owner tasks run alone. */
 const familyFiles = (family: string) =>
   (family === 'root'
-    ? integrationFiles('scripts/integration', '.test.mts').filter((file) => !ROOT_FILES_ELSEWHERE.includes(file))
+    ? integrationFiles('scripts/integration', '.test.mts').filter(
+        (file) => !ROOT_FILES_ELSEWHERE.includes(file) && !ROOT_FILES_NOT_RUN.includes(file),
+      )
     : integrationFiles(`${family.slice(2)}/tests/integration`, '.test.ts')
   ).filter((file) => !Object.entries(WHOLE_FILES).some(([owner, files]) => owner === family && files.includes(file)));
 const NATIVE_TOPOLOGY_PROOFS = [
@@ -1702,7 +1719,7 @@ const shardFamilies = (tasks: readonly string[]) => {
   for (const task of tasks) {
     const shard = /^(?<family>root|\.\/[a-z0-9/-]+)[:#](?<shard>\d+\/\d+)$/u.exec(task)?.groups;
     if (shard !== undefined) {
-      families.set(shard.family ?? '', [...(families.get(shard.family ?? '') ?? []), shard.shard ?? '']);
+      families.set(shard['family'] ?? '', [...(families.get(shard['family'] ?? '') ?? []), shard['shard'] ?? '']);
     }
   }
   return families;
@@ -1715,10 +1732,14 @@ it('covers every integration file exactly once across the owner rows', () => {
   const { scripts } = readRootScripts();
   // The rows run exactly what the root script runs, split by file.
   expect(scripts['test:integration']).toBe(
-    'rstest --project integration --pool.maxWorkers 1 && pnpm -r --no-bail --no-sort --workspace-concurrency 1 --if-present run test:integration --pool.maxWorkers 1',
+    'rstest --project integration --pool.maxWorkers 1 --exclude scripts/integration/content-acceptance.test.mts && pnpm -r --no-bail --no-sort --workspace-concurrency 1 --if-present run test:integration --pool.maxWorkers 1',
   );
-  for (const file of [...Object.values(WHOLE_FILES).flat(), ...ROOT_FILES_ELSEWHERE]) {
+  for (const file of [...Object.values(WHOLE_FILES).flat(), ...ROOT_FILES_ELSEWHERE, ...ROOT_FILES_NOT_RUN]) {
     expect(existsSync(new URL(file, APP_ROOT_URL)), file).toBe(true);
+  }
+  const scheduler = readFileSync(new URL(INTEGRATION_SCHEDULER, import.meta.url), 'utf-8');
+  for (const file of ROOT_FILES_NOT_RUN) {
+    expect(scheduler).toContain(`--exclude ${file}`);
   }
   const tasks = integrationRows().flatMap((row) => row.tasks ?? []);
   expect(new Set(tasks).size).toBe(tasks.length);
@@ -1753,7 +1774,7 @@ it('covers every integration file exactly once across the owner rows', () => {
 
 it('names every package integration suite and keeps native proofs one per runner', () => {
   const run = readIntegrationJobs()[OWNER_INTEGRATION_JOB].steps.find(
-    ({ env }) => env?.INTEGRATION_TASKS !== undefined,
+    ({ env }) => env?.['INTEGRATION_TASKS'] !== undefined,
   );
   expect(run?.if).toBe(BACKEND_INTEGRATION_CONDITION);
   expect(run?.env).toMatchObject({
@@ -1992,11 +2013,11 @@ it.effect('proves Node artifacts against a migrated PostgreSQL database with eve
     // suites, instead of the retired service container of the build job.
     const integration = jobs[SERVICE_INTEGRATION_JOB];
     const environment = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.String))(integration.env);
-    const admin = yield* Schema.decodeUnknownEffect(Schema.URLFromString)(environment.DATABASE_ADMIN_URL);
-    expect(admin.port).toBe(environment.POSTGRES_PORT);
-    expect(admin.username).toBe(environment.POSTGRES_USER);
-    expect(admin.password).toBe(environment.POSTGRES_PASSWORD);
-    expect(admin.pathname).toBe(`/${environment.POSTGRES_DB ?? ''}`);
+    const admin = yield* Schema.decodeUnknownEffect(Schema.URLFromString)(environment['DATABASE_ADMIN_URL']);
+    expect(admin.port).toBe(environment['POSTGRES_PORT']);
+    expect(admin.username).toBe(environment['POSTGRES_USER']);
+    expect(admin.password).toBe(environment['POSTGRES_PASSWORD']);
+    expect(admin.pathname).toBe(`/${environment['POSTGRES_DB'] ?? ''}`);
     const provision = integration.steps.findIndex(({ run }) => (run ?? '').includes('mise exec -- pnpm db:migrate'));
     const proof = integration.steps.findIndex(({ run }) => run === NODE_PROOF_COMMAND);
     expect(provision).toBeGreaterThanOrEqual(0);
@@ -2047,7 +2068,7 @@ it('restores same-run Node artifacts for every backend integration fixture and e
   expect(steps.some(({ run }) => run?.includes('zerops:materialize --app commerce-customer-context') === true)).toBe(
     false,
   );
-  const tests = steps.findIndex(({ env }) => env?.INTEGRATION_TASKS !== undefined);
+  const tests = steps.findIndex(({ env }) => env?.['INTEGRATION_TASKS'] !== undefined);
   expect(download).toBeGreaterThan(-1);
   expect(download < unpack && unpack < tests).toBe(true);
   expect(steps[download]?.run).toBe(BACKEND_ARTIFACT_DOWNLOAD_COMMAND);
@@ -2237,14 +2258,14 @@ const artifactMayMatch = (uploaded: string, selector: string) => {
 const scriptDownloads = (run: string) =>
   [...run.matchAll(GH_RUN_DOWNLOAD)]
     .filter(({ groups }) =>
-      (groups?.options ?? '')
+      (groups?.['options'] ?? '')
         .trim()
         .split(/\s+/u)
         .some((token) => SAME_RUN_ID.test(token)),
     )
     .flatMap(({ groups }) => {
-      const selectors = [...(groups?.options ?? '').matchAll(DOWNLOAD_SELECTOR)].map(
-        (match) => match.groups?.selector ?? '*',
+      const selectors = [...(groups?.['options'] ?? '').matchAll(DOWNLOAD_SELECTOR)].map(
+        (match) => match.groups?.['selector'] ?? '*',
       );
       return selectors.length === 0 ? ['*'] : selectors;
     });
@@ -2259,7 +2280,7 @@ const sameRunDownloads = (step: RuleStep): readonly string[] => {
 /** The scripts a step runs, read from the repository, so a wait cannot hide behind a script name. */
 const stepScripts = (run: string) =>
   [...run.matchAll(/(?:^|\s)(?:bash|sh)\s+(?<script>(?:app\/)?scripts\/[\w./-]+\.sh)/gu)].flatMap(({ groups }) => {
-    const script = groups?.script ?? '';
+    const script = groups?.['script'] ?? '';
     const file = new URL(`../../${script.replace(/^app\//u, '')}`, import.meta.url);
     return existsSync(file) ? [{ script, source: readFileSync(file, 'utf-8') }] : [];
   });
@@ -2278,7 +2299,9 @@ const stepRunsOnSuites = (condition: string | undefined, suites: readonly (strin
   if (clauses.some((clause) => clause === undefined)) {
     return true;
   }
-  return suites.some((suite) => clauses.some((clause) => (clause?.operator === '==') === (suite === clause?.suite)));
+  return suites.some((suite) =>
+    clauses.some((clause) => (clause?.['operator'] === '==') === (suite === clause?.['suite'])),
+  );
 };
 /** The steps a job runs on at least one of its matrix rows. */
 const runningSteps = (jobs: RuleWorkflow['jobs'], job: string) => {
@@ -2304,7 +2327,7 @@ const readsCurrentRun = (source: string) => {
   const aliases = [...source.matchAll(/\b(?<alias>[a-zA-Z_]\w*)=["']?\$(?:GITHUB_RUN_ID|\{GITHUB_RUN_ID\})["']?/gu)];
   let normalized = source;
   for (const { groups } of aliases) {
-    const alias = groups?.alias;
+    const alias = groups?.['alias'];
     if (alias !== undefined) {
       normalized = normalized.replaceAll(new RegExp(`\\$(?:${alias}\\b|\\{${alias}\\})`, 'gu'), '$GITHUB_RUN_ID');
     }
@@ -2573,7 +2596,7 @@ it('gives every CI database tool a separate login per runtime identity and audit
       }),
     }),
   )(parse(source)).jobs[SERVICE_INTEGRATION_JOB];
-  const admin = Schema.decodeUnknownSync(Schema.URLFromString)(integration.env?.DATABASE_ADMIN_URL);
+  const admin = Schema.decodeUnknownSync(Schema.URLFromString)(integration.env?.['DATABASE_ADMIN_URL']);
   for (const [key, role] of Object.entries(RUNTIME_IDENTITY_URLS)) {
     expect(integration.env?.[key]).toBe(`postgresql://${role}:${role}@${admin.host}${admin.pathname}`);
   }
@@ -2595,9 +2618,9 @@ it('gives every CI database tool a separate login per runtime identity and audit
     DATABASE_LOGIN_ROLE_POLICY: 'initialize-local',
     ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: 'development',
   });
-  expect(integration.env?.DATABASE_LOGIN_ROLE_POLICY).toBeUndefined();
-  expect(steps[stageMigrator]?.env?.DATABASE_LOGIN_ROLE_POLICY).toBeUndefined();
-  expect(steps[stageMigrator]?.env?.ULTRAMODERN_DEPLOYMENT_ENVIRONMENT).toBe('stage');
+  expect(integration.env?.['DATABASE_LOGIN_ROLE_POLICY']).toBeUndefined();
+  expect(steps[stageMigrator]?.env?.['DATABASE_LOGIN_ROLE_POLICY']).toBeUndefined();
+  expect(steps[stageMigrator]?.env?.['ULTRAMODERN_DEPLOYMENT_ENVIRONMENT']).toBe('stage');
   // The grant audit runs once per run, on the bootstrap row only, after the migrator that provisions the
   // identities it audits. It reads no matrix input, so no other row repeats it.
   const audit = steps.findIndex(({ name }) => name === AUDIT_STEP);
@@ -2640,11 +2663,11 @@ it.effect('proves Node artifacts against a migrated PostgreSQL database with eve
     // The bootstrap row migrates the cluster it starts itself, with the same identity URLs as the suites.
     const integration = readIntegrationJobs()[NODE_TOPOLOGY_PROOF_JOB];
     const environment = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.String))(integration.env);
-    const admin = yield* Schema.decodeUnknownEffect(Schema.URLFromString)(environment.DATABASE_ADMIN_URL);
-    expect(admin.port).toBe(environment.POSTGRES_PORT);
-    expect(admin.username).toBe(environment.POSTGRES_USER);
-    expect(admin.password).toBe(environment.POSTGRES_PASSWORD);
-    expect(admin.pathname).toBe(`/${environment.POSTGRES_DB ?? ''}`);
+    const admin = yield* Schema.decodeUnknownEffect(Schema.URLFromString)(environment['DATABASE_ADMIN_URL']);
+    expect(admin.port).toBe(environment['POSTGRES_PORT']);
+    expect(admin.username).toBe(environment['POSTGRES_USER']);
+    expect(admin.password).toBe(environment['POSTGRES_PASSWORD']);
+    expect(admin.pathname).toBe(`/${environment['POSTGRES_DB'] ?? ''}`);
     const bootstrap = integration.steps.findIndex(({ name }) => name === ASSEMBLED_MIGRATOR_STEP);
     const proof = integration.steps.findIndex(({ run }) => run === NODE_PROOF_COMMAND);
     expect(integration.steps[bootstrap]?.if).toBe(BOOTSTRAP_CONDITION);
@@ -2684,7 +2707,7 @@ it('restores same-run Node artifacts for every backend integration fixture and e
   expect(steps.some(({ run }) => run?.includes('zerops:materialize') === true && !run.includes('if [ ! -f'))).toBe(
     false,
   );
-  const tests = steps.findIndex(({ env }) => env?.INTEGRATION_TASKS !== undefined);
+  const tests = steps.findIndex(({ env }) => env?.['INTEGRATION_TASKS'] !== undefined);
   expect(download).toBeGreaterThan(-1);
   expect(download < unpack && unpack < tests).toBe(true);
   expect(steps.some(({ uses }) => uses?.startsWith(DOWNLOAD_ARTIFACT_ACTION) === true)).toBe(false);
@@ -2835,10 +2858,10 @@ it('refuses root native integration when the same-run build archives are missing
 
 it('keeps deployment out of the workspace gates and guards Action transaction I/O', () => {
   const { env, jobs } = Schema.decodeUnknownSync(GatedJobsSchema)(parse(readFileSync(GATES_WORKFLOW_URL, 'utf-8')));
-  expect(env.ONTOS_ACTION_TRANSACTION_IO_GUARD).toBe('true');
+  expect(env['ONTOS_ACTION_TRANSACTION_IO_GUARD']).toBe('true');
   // Workflow-level env has no runner context: `runner.temp` there names no directory, so the cache path is literal.
-  expect(path.isAbsolute(env.NODE_COMPILE_CACHE ?? '')).toBe(true);
-  expect(env.NODE_COMPILE_CACHE).not.toContain('${{');
+  expect(path.isAbsolute(env['NODE_COMPILE_CACHE'] ?? '')).toBe(true);
+  expect(env['NODE_COMPILE_CACHE']).not.toContain('${{');
   // The retired deploy chain stays out of the gates: the workflow only plans and runs checks.
   expect(sorted(Object.keys(jobs))).toEqual(sorted([QUEUE_PROOF_JOB, CI_PLAN_JOB, ...GATE_JOBS, WORKSPACE_GATES_JOB]));
 });
@@ -2863,8 +2886,8 @@ it('runs migration equivalence proofs only against the owned CI maintenance data
   const config = readFileSync(new URL('../../rstest.config.ts', import.meta.url), 'utf-8');
   expect(config).toContain("const ownedClusterTests = ['scripts/integration/migration-equivalence.test.mts'];");
   expect(config).toContain("include: ['scripts/integration/**/*.test.mts', ...elsewhere]");
-  const tests = steps.find(({ env }) => env?.INTEGRATION_TASKS !== undefined);
-  expect(tests?.env?.MIGRATION_EQUIVALENCE_TEST_DATABASE_URL).toBeUndefined();
+  const tests = steps.find(({ env }) => env?.['INTEGRATION_TASKS'] !== undefined);
+  expect(tests?.env?.['MIGRATION_EQUIVALENCE_TEST_DATABASE_URL']).toBeUndefined();
 });
 
 const AnyStepSchema = Schema.Struct({
@@ -3059,7 +3082,9 @@ it('moves only pnpm’s lockfile record between pnpm’s cache directory and the
       const env = { HOME: home, MODE: mode, RUNNER_TEMP: temp };
       return runVerdictStep(locateStep, xdg === undefined ? env : { ...env, XDG_CACHE_HOME: xdg });
     };
-    expect(locate('reuse', path.join(home, 'xdg')).outputs.record).toBe(path.join(home, 'xdg/pnpm', LOCKFILE_RECORD));
+    expect(locate('reuse', path.join(home, 'xdg')).outputs['record']).toBe(
+      path.join(home, 'xdg/pnpm', LOCKFILE_RECORD),
+    );
     expect(locate('publish').status).toBe(0);
     expect(locate('save').status).not.toBe(0);
     const { record = '', staging = '' } = locate('reuse').outputs;
@@ -3201,7 +3226,7 @@ it('selects stage docs only for verified Markdown-only pushes and proof only for
   expect(
     plan?.steps.some(
       ({ uses, with: inputs }) =>
-        uses?.startsWith(UPLOAD_ARTIFACT_ACTION) === true && inputs?.name === 'ci-changed-paths',
+        uses?.startsWith(UPLOAD_ARTIFACT_ACTION) === true && inputs?.['name'] === 'ci-changed-paths',
     ),
   ).toBe(false);
   const choose = readFileSync(new URL('../ci/choose-stage-lint-shards.sh', import.meta.url), 'utf-8');
@@ -3320,10 +3345,10 @@ it('saves the demo trunk its own TS-Go and Chromium caches once, after the step 
   const jobs = readJobsOf(GATES_WORKFLOW);
   const tsgo = jobs[WORKSPACE_GATE_JOB]?.steps.find(
     ({ uses, with: inputs }) =>
-      uses?.startsWith(CACHE_SAVE_ACTION) === true && inputs?.path === 'app/node_modules/.cache/tsgo',
+      uses?.startsWith(CACHE_SAVE_ACTION) === true && inputs?.['path'] === 'app/node_modules/.cache/tsgo',
   );
   expect(tsgo?.if).toBe(`success() && matrix.typescript-build == true && ${DEMO_REF}`);
-  expect(tsgo?.with?.key).toBe(expression('steps.install.outputs.typescript-build-key'));
+  expect(tsgo?.with?.['key']).toBe(expression('steps.install.outputs.typescript-build-key'));
   const browser = jobs[BROWSER_INTEGRATION_JOB]?.steps ?? [];
   const wait = browser.findIndex(({ name }) => name === 'Wait for the Chromium install');
   const chromium = browser.findIndex(({ uses }) => uses?.startsWith(CACHE_SAVE_ACTION) === true);
@@ -3343,7 +3368,7 @@ it('creates schema-only native fixtures from an immutable template of the restor
   expect(environment).toContain("ONTOS_TEST_SCHEMA_TEMPLATE: 'ontos_ci_schema_template'");
   const { steps } = readIntegrationJobs()[OWNER_INTEGRATION_JOB];
   const restored = steps.findIndex(({ wait }) => wait === INTEGRATION_WORKERS_STEP_ID);
-  const tests = steps.findIndex(({ env }) => env?.INTEGRATION_TASKS !== undefined);
+  const tests = steps.findIndex(({ env }) => env?.['INTEGRATION_TASKS'] !== undefined);
   expect(restored !== -1 && restored < tests).toBe(true);
 });
 
@@ -3362,17 +3387,17 @@ it('keys browser apt archives by OS and pinned Playwright, and preserves bounded
   expect(key).not.toContain('ImageVersion');
   expect(key).not.toContain('hashFiles');
   const restore = steps.find(({ name }) => name === 'Restore the Chromium system-library packages');
-  expect(restore?.with?.key).toBe(expression('steps.chromium-debs.outputs.key'));
+  expect(restore?.with?.['key']).toBe(expression('steps.chromium-debs.outputs.key'));
   expect(restore?.with?.['restore-keys']).toBeUndefined();
   const save = steps.find(({ name }) => name === 'Save the Chromium system-library packages of the demo trunk');
-  expect(save?.with?.key).toBe(expression('steps.chromium-debs.outputs.key'));
+  expect(save?.with?.['key']).toBe(expression('steps.chromium-debs.outputs.key'));
   expect(save?.if).toContain(DEMO_REF);
   const install = steps.find(({ id }) => id === 'chromium-install');
   expect(install?.['timeout-minutes']).toBe(10);
   expect(install?.run).toBe('bash scripts/ci/install-chromium-with-diagnostics.sh');
   const upload = steps.find(({ name }) => name === 'Upload closed native startup and owner HTTP diagnostics');
   for (const artifact of ['preproposal-http-*.diag.log', 'shell-hang-*.diag.log', 'chromium-install']) {
-    expect(upload?.with?.path).toContain(artifact);
+    expect(upload?.with?.['path']).toContain(artifact);
   }
   const scheduler = readFileSync(new URL(INTEGRATION_SCHEDULER, import.meta.url), 'utf-8');
   expect(scheduler).toContain('timeout --foreground --kill-after=20s 12m');

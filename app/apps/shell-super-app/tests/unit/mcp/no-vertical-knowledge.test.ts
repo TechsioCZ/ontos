@@ -42,7 +42,7 @@ const escapeRegex = (value: string): string => value.replaceAll(/[.*+?^${}()|[\]
 
 const companies = [akrosDemoCompany, commercialDemoCompany, crmDemoCompany, eshopDemoCompany, rentalDemoCompany];
 /** The name without its legal form, e.g. `Velkoobchod Hanák` for `Velkoobchod Hanák s.r.o.`. */
-const baseName = (legalName: string): string => legalName.replace(/\s+(?:s\.r\.o\.|a\.s\.|\(demo\))$/u, '');
+const baseName = (legalName: string): string => legalName.replace(/(?<!\s)\s+(?:s\.r\.o\.|a\.s\.|\(demo\))$/u, '');
 const companyPatterns = companies.flatMap(({ legalEntityId, legalName }) => {
   const significant = (legalEntityId.split('-').at(-1) ?? '').replace(/^0+/u, '');
   return [
@@ -84,7 +84,7 @@ it('keeps runtime browser imports out of server implementation modules', () => {
 });
 
 it('keeps the Shell UI free of demo company ids and names', () => {
-  expect(companyPatterns.length).toBe(companies.length * 3);
+  expect(companyPatterns).toHaveLength(companies.length * 3);
   const hits = shellUiFiles.flatMap((file) =>
     readFileSync(file, 'utf-8')
       .split('\n')

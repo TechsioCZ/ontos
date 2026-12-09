@@ -9,14 +9,14 @@ import {
 import { makeModuleContractFixture } from '@app/core-runtime/testing/module-contract';
 import { GatewayContextClaimsSchema } from '@app/shared-contracts';
 import { NodeHttpServer } from '@effect/platform-node';
-import { Crypto, DateTime, Effect, Layer, Match, PlatformError, Schema } from 'effect';
+import { DateTime, Effect, Layer, Match, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { HttpServerRequest, HttpServerResponse } from 'effect/http';
 import { NetAddress } from 'effect/net';
 import { expect, it } from 'effect-rstest';
 import { exportJWK, generateKeyPair, jwtVerify } from 'jose';
 
 import { decideLegacy, revertLegacy } from '../../../api/agent-platform/legacy-queue.ts';
-import { AgentModuleCallError } from '../../../api/agent-platform/module-call.ts';
 import { AgentReadRequestIdentity } from '../../../api/auth/agent-request-identity.ts';
 import { makeGatewayIssuerLayer } from '../../../api/auth/gateway-issuer.ts';
 import { parseGatewayIssuerConfig } from '../../../api/auth/gateway-issuer-config.ts';
@@ -32,15 +32,7 @@ const principal: TrustedPrincipalContext = {
   principalId: '00000000-0000-4000-8000-000000000003',
   tenantId: '00000000-0000-4000-8000-000000000001',
 };
-const cryptoFailure = PlatformError.systemError({
-  _tag: 'Unknown',
-  method: 'randomUUIDv4',
-  module: 'Crypto',
-});
-const nativeCrypto = Crypto.make({
-  digest: (_algorithm, data) => Effect.succeed(data),
-  randomBytes: (size) => new Uint8Array(size).fill(5),
-});
+const fixedRandom = SecureRandom.make((size) => new Uint8Array(size).fill(5));
 const CommandEnvelope = Schema.Struct({ command: Schema.JsonObject, expectedRevision: Schema.Number });
 const baseContract = makeModuleContractFixture({ appId: 'crm', moduleId: 'fixture.crm' });
 const contract = {
@@ -156,18 +148,15 @@ it.live('generates native command keys lazily and runs decisions on the Action o
   Effect.gen(function* nativeKeys() {
     const owner = yield* legacyOwner;
     let uuidCalls = 0;
-    const crypto = Crypto.make({
-      digest: (_algorithm, data) => Effect.succeed(data),
-      randomBytes: (size) => {
-        uuidCalls += 1;
-        return new Uint8Array(size).fill(uuidCalls);
-      },
+    const random = SecureRandom.make((size) => {
+      uuidCalls += 1;
+      return new Uint8Array(size).fill(uuidCalls);
     });
     const decide = decideLegacy(principal, 'crm', ['change-a'], 'approve', '  Reviewed  ');
     const revert = revertLegacy(principal, 'crm', 'batch-a', '  Restore  ');
     expect(uuidCalls).toBe(0);
-    yield* decide.pipe(Effect.provideService(Crypto.Crypto, crypto), Effect.provide(owner.layer));
-    yield* revert.pipe(Effect.provideService(Crypto.Crypto, crypto), Effect.provide(owner.layer));
+    yield* decide.pipe(Effect.provideService(SecureRandom.SecureRandom, random), Effect.provide(owner.layer));
+    yield* revert.pipe(Effect.provideService(SecureRandom.SecureRandom, random), Effect.provide(owner.layer));
     expect(uuidCalls).toBe(2);
     expect(owner.commands).toEqual([
       {
@@ -194,36 +183,16 @@ it.live('keeps blank decision notes and short revert notes out of the command', 
   Effect.gen(function* omittedNotes() {
     const owner = yield* legacyOwner;
     yield* decideLegacy(principal, 'crm', ['change-a'], 'reject', ' ').pipe(
-      Effect.provideService(Crypto.Crypto, nativeCrypto),
+      Effect.provideService(SecureRandom.SecureRandom, fixedRandom),
       Effect.provide(owner.layer),
     );
     yield* revertLegacy(principal, 'crm', 'batch-a', ' x ').pipe(
-      Effect.provideService(Crypto.Crypto, nativeCrypto),
+      Effect.provideService(SecureRandom.SecureRandom, fixedRandom),
       Effect.provide(owner.layer),
     );
     expect(owner.commands).toHaveLength(2);
     for (const { command } of owner.commands) {
       expect(command).not.toHaveProperty('note');
     }
-  }).pipe(Effect.scoped),
-);
-
-it.live('maps Crypto failures to AgentModuleCallError without dispatching either command', () =>
-  Effect.gen(function* failedKeys() {
-    const owner = yield* legacyOwner;
-    const crypto: Crypto.Crypto = { ...nativeCrypto, randomUUIDv4: () => Effect.fail(cryptoFailure) };
-    for (const command of [
-      decideLegacy(principal, 'crm', ['change-a'], 'approve'),
-      revertLegacy(principal, 'crm', 'batch-a'),
-    ]) {
-      const error = yield* Effect.flip(
-        command.pipe(Effect.provideService(Crypto.Crypto, crypto), Effect.provide(owner.layer)),
-      );
-      expect(error).toBeInstanceOf(AgentModuleCallError);
-      expect(error).toHaveProperty('cause', cryptoFailure);
-      expect(error).toHaveProperty('stage', 'dispatch');
-    }
-    expect(owner.commands).toEqual([]);
-    expect(owner.requests).toEqual([]);
   }).pipe(Effect.scoped),
 );

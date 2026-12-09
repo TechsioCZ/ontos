@@ -1,4 +1,4 @@
-import { DateTime, Effect, Schema } from 'effect';
+import { Array as EffectArray, DateTime, Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { MerchandiseStateSchema } from '../../shared/apis/records.ts';
 import { MerchandiseCommandSchema, MerchandiseLifecycleConflict } from '../../shared/actions/apply-command.ts';
@@ -73,7 +73,7 @@ it.effect('moves a product to a subcategory and records the content change', () 
       }),
       input,
     );
-    const [product] = change.state.products;
+    const product = EffectArray.getUnsafe(change.state.products, 0);
     expect(product.categoryId).toBe('c');
     expect(product.categoryPathIds).toEqual(['c', 'r']);
     expect(product.category).toBe('Metrické');

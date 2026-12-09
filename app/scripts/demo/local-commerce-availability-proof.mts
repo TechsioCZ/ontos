@@ -6,7 +6,7 @@ import { FetchHttpClient } from 'effect/http';
 import {
   CurrentAvailabilityRequestSchema,
   CurrentAvailabilityResponseSchema,
-} from '../../verticals/availability/shared/apis/current-availability.ts';
+} from '../../packages/availability-contracts/src/apis/current-availability.ts';
 import { availabilityMaterialOwners } from '../../verticals/availability/shared/domain/availability-currentness.ts';
 import { resetChildEnvironment, resetEnvironment } from '../siampark/reset-configuration.mts';
 import { akrosDemoLegalEntityId, demoId, demoTenantId } from './fixture-ids.mts';

@@ -330,10 +330,9 @@ export const finishTaggingRecords = Effect.fn('Tagging.finishRecords')(function*
 
 /** Permission targets come only from this invocation's decoded command. */
 export const prepareTaggingCommand = Effect.fn('Tagging.prepareCommand')(function* prepareCommand(
-  command: TaggingCommand,
+  _command: TaggingCommand,
   scope: OperationalScope,
 ) {
-  void command;
   if (scope.legalEntityId === undefined) {
     return yield* referenceUnavailable();
   }

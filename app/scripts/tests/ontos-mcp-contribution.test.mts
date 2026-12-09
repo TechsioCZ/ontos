@@ -298,7 +298,7 @@ const expandShared = (node: Schema.Json, definitions: JsonObject, authored: Json
   if (!isJsonObject(node)) {
     return node;
   }
-  const ref = node.$ref;
+  const ref = node['$ref'];
   const referenceKey = Predicate.isString(ref) && ref.startsWith('#/$defs/') ? ref.slice('#/$defs/'.length) : undefined;
   if (referenceKey !== undefined && !(referenceKey in authored)) {
     const definition = definitions[referenceKey];
@@ -333,23 +333,23 @@ it.effect(
       const catalog = yield* actionCatalog(payload);
       const authored = yield* Schema.decodeUnknownEffect(Schema.JsonObject)(source.definitions);
       const definition = Object.values(catalog.definitions).find(
-        (value) => isJsonObject(value) && isJsonArray(value.required) && value.required.includes('resourceType'),
+        (value) => isJsonObject(value) && isJsonArray(value['required']) && value['required'].includes('resourceType'),
       );
       if (!isJsonObject(definition)) {
         expect.unreachable('Expected the shared counterparty schema');
       }
-      expect(definition.properties).toEqual(Schema.toJsonSchemaDocument(CounterpartyRefSchema).schema.properties);
-      expect(definition.examples).toEqual([example]);
+      expect(definition['properties']).toEqual(Schema.toJsonSchemaDocument(CounterpartyRefSchema).schema['properties']);
+      expect(definition['examples']).toEqual([example]);
       for (const tool of catalog.tools) {
         expect(expandShared(tool.inputSchema, catalog.definitions, authored)).toEqual(source.schema);
         const { properties } = tool.inputSchema;
-        if (!isJsonObject(properties) || !isJsonObject(properties.status)) {
+        if (!isJsonObject(properties) || !isJsonObject(properties['status'])) {
           expect.unreachable('Expected an inline Action property map and status schema');
         }
         const { status } = properties;
-        const ref = status.$ref;
+        const ref = status['$ref'];
         const statusSchema = Predicate.isString(ref) ? catalog.definitions[ref.slice('#/$defs/'.length)] : status;
-        expect(isJsonObject(statusSchema) && isJsonArray(statusSchema.enum)).toBe(true);
+        expect(isJsonObject(statusSchema) && isJsonArray(statusSchema['enum'])).toBe(true);
         expect(tool.agentProposalOnly).toBe(true);
         expect(tool.referenceAudiences).toEqual([APP_ID]);
         expect(tool.invoke.commandTag).toBeUndefined();
@@ -379,10 +379,12 @@ it.effect(
       for (const tool of catalog.tools) {
         expect(expandShared(tool.inputSchema, catalog.definitions, authored)).toEqual(source.schema);
       }
-      const sharedTree = catalog.definitions.SharedCounterpartyTree;
-      const properties = isJsonObject(sharedTree) ? sharedTree.properties : undefined;
+      const sharedTree = catalog.definitions['SharedCounterpartyTree'];
+      const properties = isJsonObject(sharedTree) ? sharedTree['properties'] : undefined;
       expect(
-        isJsonObject(properties) && isJsonObject(properties.counterpartyRef) && properties.counterpartyRef.$ref,
+        isJsonObject(properties) &&
+          isJsonObject(properties['counterpartyRef']) &&
+          properties['counterpartyRef']['$ref'],
       ).toEqual(expect.stringMatching(/^#\/\$defs\/S[0-9a-f]{12}$/u));
     }),
 );

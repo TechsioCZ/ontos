@@ -8,7 +8,8 @@ import { fileURLToPath } from 'node:url';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
 import { migrate } from 'drizzle-orm/effect-postgres/migrator';
-import { Crypto, Effect, FileSystem, Layer, Schema } from 'effect';
+import { Effect, FileSystem, Layer, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -72,16 +73,16 @@ it.layer(nativeServices, { excludeTestServices: true })(
         });
         yield* migrate(db, migrationOptions(yield* folderUpTo(TAX_CLASSIFICATION, false)));
 
-        const crypto = yield* Crypto.Crypto;
-        const tenantId = yield* crypto.randomUUIDv4();
-        const held = { legalEntityId: yield* crypto.randomUUIDv4(), tenantId };
-        const notHeld = { legalEntityId: yield* crypto.randomUUIDv4(), tenantId };
-        const noCatalogue = { legalEntityId: yield* crypto.randomUUIDv4(), tenantId };
+        const crypto = yield* SecureRandom.SecureRandom;
+        const tenantId = yield* crypto.uuidV4();
+        const held = { legalEntityId: yield* crypto.uuidV4(), tenantId };
+        const notHeld = { legalEntityId: yield* crypto.uuidV4(), tenantId };
+        const noCatalogue = { legalEntityId: yield* crypto.uuidV4(), tenantId };
         // The other stage shapes: a catalogue with 21 % products only, one with 12 % products and none held, and a
         // company of another tenant (one that keeps no Finance ledger: Merchandise alone).
-        const standardOnly = { legalEntityId: yield* crypto.randomUUIDv4(), tenantId };
-        const reducedNotHeld = { legalEntityId: yield* crypto.randomUUIDv4(), tenantId };
-        const otherTenant = { legalEntityId: yield* crypto.randomUUIDv4(), tenantId: yield* crypto.randomUUIDv4() };
+        const standardOnly = { legalEntityId: yield* crypto.uuidV4(), tenantId };
+        const reducedNotHeld = { legalEntityId: yield* crypto.uuidV4(), tenantId };
+        const otherTenant = { legalEntityId: yield* crypto.uuidV4(), tenantId: yield* crypto.uuidV4() };
         const catalogued = [notHeld, standardOnly, reducedNotHeld, otherTenant];
         const insertProduct = (company: typeof held, id: string, vatRate: number) =>
           client.unsafe(

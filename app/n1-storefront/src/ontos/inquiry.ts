@@ -44,7 +44,7 @@ export const parseInquiryProductQuery = (
 const InquirySchema = Schema.Struct({
   email: Schema.Trim.check(
     Schema.isMaxLength(254),
-    Schema.isPattern(/^[^\s@]+@[^\s@]+\.[^\s@]+$/u),
+    Schema.isPattern(/^[^\s@]+@[^\s@][^\s@.]*\.[^\s@]+$/u),
   ),
   locale: Schema.Literals(["cs", "en"]),
   message: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(1500)),

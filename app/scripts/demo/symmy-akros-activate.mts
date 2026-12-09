@@ -81,9 +81,7 @@ export const symmyAkrosOperatorRefusals = (principal: {
   readonly tenantId: string;
 }): readonly string[] => {
   const approved: ReadonlySet<string> = new Set(
-    stageActivationScopes
-      .filter(({ tenantId }) => tenantId === principal.tenantId)
-      .flatMap(({ moduleKeys }) => moduleKeys),
+    stageActivationScopes.flatMap(({ moduleKeys, tenantId }) => (tenantId === principal.tenantId ? moduleKeys : [])),
   );
   return [
     ...(principal.tenantId === AKROS_PLAYGROUND_TENANT_ID
@@ -92,9 +90,9 @@ export const symmyAkrosOperatorRefusals = (principal: {
     ...(principal.authMethod === 'session' && principal.legalEntityId === undefined
       ? []
       : ['Module activation requires a tenant-only operator session, not a company-scoped or machine one']),
-    ...symmyAkrosModuleKeys
-      .filter((moduleKey) => !approved.has(moduleKey))
-      .map((moduleKey) => `stageActivationScopes does not approve ${moduleKey} for this Tenant`),
+    ...symmyAkrosModuleKeys.flatMap((moduleKey) =>
+      approved.has(moduleKey) ? [] : [`stageActivationScopes does not approve ${moduleKey} for this Tenant`],
+    ),
   ];
 };
 
@@ -112,7 +110,7 @@ export const symmyAkrosActivationSteps = (
   const activate: SymmyAkrosModuleKey[] = [];
   const alreadyActive: SymmyAkrosModuleKey[] = [];
   for (const moduleKey of symmyAkrosModuleKeys) {
-    const states = rows.filter((row) => row.moduleKey === moduleKey).map(({ state }) => state);
+    const states = rows.flatMap((row) => (row.moduleKey === moduleKey ? [row.state] : []));
     const [state = INACTIVE] = states;
     if (states.length > 1) {
       refusals.push(`${moduleKey} has contradictory state rows`);

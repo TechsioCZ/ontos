@@ -104,7 +104,7 @@ const mount = (onAwaitingApproval: () => void = constVoid) =>
 const saveButton = (): HTMLButtonElement => {
   const [found] = buttons('Uložit');
   expect(found).toBeDefined();
-  return Option.getOrThrow(Option.fromNullOr(found));
+  return Option.getOrThrow(Option.fromUndefinedOr(found));
 };
 
 const rateField = (): HTMLInputElement =>

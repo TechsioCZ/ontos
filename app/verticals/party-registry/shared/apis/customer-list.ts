@@ -11,8 +11,8 @@ import { PartyRegistryResourceIdJsonSchema } from '@app/party-registry-contracts
 export const CUSTOMER_LIST_DEFAULT_LIMIT = 500;
 
 const CustomerTextSchema = Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(500));
-const CustomerIcoSchema = Schema.String.check(Schema.isPattern(/^[0-9]{8}$/u));
-const CustomerVatIdSchema = Schema.String.check(Schema.isPattern(/^CZ[0-9]{8,10}$/u));
+const CustomerIcoSchema = Schema.String.check(Schema.isPattern(/^\d{8}$/u));
+const CustomerVatIdSchema = Schema.String.check(Schema.isPattern(/^CZ\d{8,10}$/u));
 
 export const CustomerListRequestSchema = Schema.Struct({
   includeArchived: Schema.optionalKey(Schema.Boolean),

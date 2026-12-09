@@ -1,7 +1,8 @@
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { NodeCrypto } from '@effect/platform-node';
 import { and, eq, sql } from 'drizzle-orm';
-import { ConfigProvider, Crypto, DateTime, Effect, Schema, Result } from 'effect';
+import { ConfigProvider, DateTime, Effect, Schema, Result } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { assert, expect, it } from 'effect-rstest';
 import { makeTestDatabaseFromClient } from '../../../../packages/core-runtime/tests/support/database.ts';
 import { OrganizationBusinessSourceStatement } from '../../shared/apis/organization-record-facts.ts';
@@ -162,7 +163,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
               expect(ownership.sourceNameOwnership).not.toHaveProperty('businessName');
               expect(ownership.sourceNameOwnership).not.toHaveProperty('normalizedValue');
               expect(yield* readOrganizationRecordFacts(transaction, scope, request)).toEqual(current);
-              const crypto = yield* Crypto.Crypto;
+              const crypto = yield* SecureRandom.SecureRandom;
               const staffCandidate = yield* Schema.decodeUnknownEffect(PartyCandidateSchema)({
                 partyType: 'ORGANIZATION',
                 businessName: 'Native staff-owned organization fixture',
@@ -186,7 +187,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
                 legalEntityId,
                 principalId: reviewerScope.principalId,
                 sourceScope: reviewerScope,
-                actionInvocationId: yield* crypto.randomUUIDv4(),
+                actionInvocationId: yield* crypto.uuidV4(),
                 candidate: staffCandidate,
               });
               assert.isOk(staffCreated.outcome === 'CREATED');
@@ -207,7 +208,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
                   },
                 ],
               });
-              const matchActionId = yield* crypto.randomUUIDv4();
+              const matchActionId = yield* crypto.uuidV4();
               const proposed = yield* matchParty(transaction, {
                 tenantId,
                 legalEntityId,
@@ -228,7 +229,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
                 outcome: 'NOT_CURRENT_ORGANIZATION',
               });
               // An exact name and ICO nominate the staff Party; only the review establishes this source link.
-              const reviewActionId = yield* crypto.randomUUIDv4();
+              const reviewActionId = yield* crypto.uuidV4();
               const reviewed = yield* resolveDuplicateCandidateMatch(transaction, {
                 tenantId,
                 legalEntityId,

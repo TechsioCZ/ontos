@@ -185,14 +185,15 @@ describe("ProductPurchaseForm", () => {
       );
       const [minimum, maximum] = screen.getAllByRole("slider");
       minimum.focus();
-      let minimumSteps = Promise.resolve();
-      for (const expected of dimensions.slice(1)) {
-        minimumSteps = minimumSteps.then(async () => {
+      const minimumExpected = dimensions.slice(1);
+      let minimumSteps = Promise.resolve<string[]>([]);
+      for (const _expected of minimumExpected) {
+        minimumSteps = minimumSteps.then(async (values) => {
           await user.keyboard("{ArrowRight}");
-          expect(minimum.getAttribute("aria-valuenow")).toBe(String(expected));
+          return [...values, minimum.getAttribute("aria-valuenow") ?? ""];
         });
       }
-      await minimumSteps;
+      expect(await minimumSteps).toEqual(minimumExpected.map(String));
       await user.keyboard("{Home}");
       // Page keys skip the kit's fixed step as well, so the thumb never snaps back to where it was.
       await user.keyboard("{PageUp}");
@@ -200,14 +201,15 @@ describe("ProductPurchaseForm", () => {
       await user.keyboard("{PageDown}");
       expect(minimum.getAttribute("aria-valuenow")).toBe(String(dimensions[0]));
       maximum.focus();
-      let maximumSteps = Promise.resolve();
-      for (const expected of dimensions.slice(0, -1).toReversed()) {
-        maximumSteps = maximumSteps.then(async () => {
+      const maximumExpected = dimensions.slice(0, -1).toReversed();
+      let maximumSteps = Promise.resolve<string[]>([]);
+      for (const _expected of maximumExpected) {
+        maximumSteps = maximumSteps.then(async (values) => {
           await user.keyboard("{ArrowLeft}");
-          expect(maximum.getAttribute("aria-valuenow")).toBe(String(expected));
+          return [...values, maximum.getAttribute("aria-valuenow") ?? ""];
         });
       }
-      await maximumSteps;
+      expect(await maximumSteps).toEqual(maximumExpected.map(String));
       expect(screen.getAllByRole("row")).toHaveLength(2);
     },
   );

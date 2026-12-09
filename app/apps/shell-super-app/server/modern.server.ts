@@ -5,6 +5,7 @@ import { DEFAULT_DATA_BATCH_ENDPOINT } from '@modern-js/bff-effect/data-platform
 import type effectServerPlugin from '@modern-js/plugin-bff-extensions/effect-server';
 import { Data, Effect, Function as Fn, Option } from 'effect';
 import type { Schema } from 'effect';
+import { make as makeRouter } from 'effect/http/FindMyWay';
 import { Literal, String as SchemaString, TaggedStruct } from 'effect/Schema';
 
 import { documentSecurityHeaders, serveRootMetadataAlias, serveRootRoute, viaModule } from './root-routes.ts';
@@ -107,6 +108,74 @@ const rejectIntegrationBatchAliases: ReturnType<typeof effectServerPlugin> = {
   },
 };
 
+const formContentType = 'application/x-www-form-urlencoded';
+
+/** The matcher of the Effect router itself, so no spelling it routes to the token endpoint is missed. */
+const tokenRoute = makeRouter<true>();
+tokenRoute.on('POST', '/auth/oauth2/token', true);
+const routesToToken = (path: string): boolean => {
+  const route = tokenRoute.find('POST', path);
+  return route !== undefined;
+};
+
+/** The framework reads the whole body of anything naming JSON, so a form type must not name it either. */
+const isPlainForm = (contentType: string | null) => {
+  const value = contentType?.toLowerCase() ?? '';
+  return value.split(';')[0]?.trim() === formContentType && !value.includes('application/json');
+};
+
+/**
+ * The framework buffers a JSON body before any route middleware, so no limit of the unauthenticated token endpoint
+ * would bound it. Anything but a form loses its body unread here; the endpoint's boundary then counts and refuses it.
+ * A form is left alone: the framework does not read it first, so the boundary's own size limit covers it.
+ */
+export const withoutPrebufferedTokenBody = (request: Request, prefix: string): Request => {
+  if (
+    request.method === 'GET' ||
+    request.method === 'HEAD' ||
+    !routesToToken(new URL(request.url).pathname.slice(prefix.length)) ||
+    isPlainForm(request.headers.get('content-type'))
+  ) {
+    return request;
+  }
+  const headers = new Headers(request.headers);
+  headers.delete('content-length');
+  headers.delete('transfer-encoding');
+  headers.set('content-type', 'application/octet-stream');
+  // `request.body` is never touched: on Node, reading the property already starts the upload.
+  return new Request(request.url, { headers, method: request.method, signal: request.signal });
+};
+
+/** Swaps the request before the rest of the chain, the BFF handler included, reads it. */
+const boundTokenBody =
+  (prefix: string) =>
+  <Rest>(context: { readonly req: { raw: Request } }, next: () => Rest): Rest => {
+    context.req.raw = withoutPrebufferedTokenBody(context.req.raw, prefix);
+    return next();
+  };
+
+const boundStorefrontTokenBodies: ReturnType<typeof effectServerPlugin> = {
+  name: 'ontos:bound-storefront-token-bodies',
+  setup(api) {
+    api.onPrepare(() => {
+      const prefix = api.getServerConfig()?.bff?.prefix;
+      if (!Array.isArray(prefix)) {
+        return;
+      }
+      // Every mounted prefix serves the whole Shell API.
+      for (const mounted of prefix) {
+        api.getServerContext().middlewares.push({
+          handler: boundTokenBody(mounted),
+          method: 'all',
+          name: `ontos:bound-storefront-token-body:${mounted}`,
+          order: 'pre',
+          path: `${mounted}/*`,
+        });
+      }
+    });
+  },
+};
+
 export default {
   middlewares: [
     {
@@ -174,5 +243,5 @@ export default {
       order: 'pre',
     },
   ],
-  plugins: [rejectIntegrationBatchAliases],
+  plugins: [rejectIntegrationBatchAliases, boundStorefrontTokenBodies],
 };

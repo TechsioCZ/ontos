@@ -28,6 +28,7 @@ import {
   useAtomValue,
 } from '@app/core-runtime/ui/form';
 import { useModernI18n } from '@modern-js/plugin-i18n/runtime';
+import type { UseModernI18nReturn } from '@modern-js/plugin-i18n/runtime';
 import { Badge } from '@techsio/ui-kit/atoms/badge';
 import { Button } from '@techsio/ui-kit/atoms/button';
 import { Tabs } from '@techsio/ui-kit/molecules/tabs';
@@ -60,6 +61,7 @@ import { textInput } from './form-kit.tsx';
 import type { AssetSubmit } from './form-kit.tsx';
 import { FooterSlotProvider, useFooterSlot } from '../../../../ui/footer-slot.tsx';
 import { InventoryTab } from './inventory.tsx';
+import type { TOptions } from 'i18next';
 
 const ALL = 'all';
 
@@ -160,7 +162,7 @@ const AssetTodayContext = createContext('');
 
 const useAssetLabel = () => {
   const { t } = useModernI18n();
-  return (key: string, options?: Parameters<typeof t>[1]) => t(`facility-operations.assets.${key}`, options);
+  return (key: string, options: TOptions = {}) => t(`facility-operations.assets.${key}`, options);
 };
 
 const AssetNumberCell = (info: CellContext<Asset>) => (
@@ -244,7 +246,7 @@ const createPanelLabels = (panel: CreatePanel | undefined, k: ReturnType<typeof 
 const emptyRegisterDescription = (
   statusFilter: string,
   k: ReturnType<typeof useAssetLabel>,
-  t: ReturnType<typeof useModernI18n>['t'],
+  t: UseModernI18nReturn['t'],
 ) => {
   if (statusFilter === 'disposed') {
     return k('states.noDisposed');
@@ -288,7 +290,7 @@ const submitAssetCommand = Effect.fn('FacilityOperations.submitAssetCommand')(fu
     readonly k: ReturnType<typeof useAssetLabel>;
     readonly ops: Pick<ReturnType<typeof useAgendaRecords>, 'run'>;
     readonly setBusy: (busy: boolean) => void;
-    readonly t: ReturnType<typeof useModernI18n>['t'];
+    readonly t: UseModernI18nReturn['t'];
     readonly toast: ReturnType<typeof useToast>;
   },
   command: OpsCommand,

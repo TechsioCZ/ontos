@@ -19,7 +19,7 @@ import type {
   PricingCommercialFeeScheduleAcknowledgement,
 } from '@app/pricing-contracts/domain/commercial-fee';
 import { priceDecimalValuesEqual } from '@app/pricing-contracts/domain/price-definition';
-import type { Crypto } from 'effect';
+import type { SecureRandom } from 'effect/crypto';
 import { Effect, Match, Schema } from 'effect';
 
 import { ManageProductCommercialFeesBulkPayloadSchema } from '../../shared/actions/manage-product-commercial-fees-bulk.ts';
@@ -646,7 +646,7 @@ const productCommercialFeeBulkServicesWithCatalog = Effect.fn('ProductCommercial
 
 export const productCommercialFeeBulkServiceForScope: ActionServiceFactory<
   ProductCommercialFeeBulkActionServices,
-  Crypto.Crypto
+  SecureRandom.SecureRandom
 > = Effect.fn('ProductCommercialFeeBulkService.forScope')(
   function* makeProductCommercialFeeBulkActionServices(transaction, scope, compositionRevision) {
     const environment = {

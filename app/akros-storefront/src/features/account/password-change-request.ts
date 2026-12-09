@@ -21,9 +21,8 @@ export const requestPasswordChange = async (request: PasswordChangeRequest): Pro
     headers: { "content-type": "application/json" },
     method: "POST",
   });
-  if (response.ok) {
-    return;
+  if (!response.ok) {
+    const result: unknown = await response.json().catch(() => ({}));
+    throw new PasswordChangeRefusedError(isRefusalResponse(result) ? result.message : "");
   }
-  const result: unknown = await response.json().catch(() => ({}));
-  throw new PasswordChangeRefusedError(isRefusalResponse(result) ? result.message : "");
 };

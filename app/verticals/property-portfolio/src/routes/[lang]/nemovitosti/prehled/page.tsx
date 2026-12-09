@@ -1,4 +1,4 @@
-import { FederatedI18nBoundary, useModernI18n } from '@modern-js/plugin-i18n/runtime';
+import { FederatedI18nBoundary, useModernI18n } from '@modern-js/plugin-i18n/runtime/consumer';
 import { executeRecords as executeAgreements } from '@app/legal-agreements/clients/records';
 import { executeRecords as executeFinance } from '@app/finance-billing/clients/records';
 import { executeRecords as executeOccupancy } from '@app/property-leasing/clients/records';
@@ -620,22 +620,17 @@ const OverviewSearch = ({
   );
 };
 
-const overviewOverdueCount = ({ finance, work }: OverviewPortfolio, today: string) => {
-  const overdueCount =
-    (finance?.state.invoices.filter((invoice) => isOverdueInvoice(invoice, today)).length ?? 0) +
-    (work?.items.filter((task) => isOpenTask(task) && task.dueDate !== undefined && task.dueDate < today).length ?? 0);
-  return overdueCount;
-};
-const overviewNavigation = (sources: OverviewSources | undefined) => {
-  const nav = [
+const overviewOverdueCount = ({ finance, work }: OverviewPortfolio, today: string) =>
+  (finance?.state.invoices.filter((invoice) => isOverdueInvoice(invoice, today)).length ?? 0) +
+  (work?.items.filter((task) => isOpenTask(task) && task.dueDate !== undefined && task.dueDate < today).length ?? 0);
+const overviewNavigation = (sources: OverviewSources | undefined) =>
+  [
     { label: 'Nemovitosti a jednotky', owner: 'properties', source: sources?.property },
     { label: 'Nájmy a pobyty', owner: 'occupancy', source: sources?.occupancy },
     { label: 'Smlouvy', owner: 'agreements', source: sources?.agreements },
     { label: 'Provozní úkoly', owner: 'work', source: sources?.work },
     { label: 'Faktury a finance', owner: 'finance', source: sources?.finance },
   ] as const;
-  return nav;
-};
 
 const OverviewPageContent = ({ legalEntityId }: OverviewInput) => {
   const { language, t } = useModernI18n();

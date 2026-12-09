@@ -156,7 +156,7 @@ export const noTaxRates = (vat: CompanyVat): boolean => vat.regime !== 'NON_PAYE
 /** `21 %`, `10,5 %`: Czech digits with a non-breaking space before the sign. */
 export const ratePercentText = (ratePercent: number): string => `${formatNumber(ratePercent)}\u00A0%`;
 
-type Translate = (key: string, values?: Record<string, number | string>) => string;
+type Translate = (...args: [key: string, values?: Record<string, number | string>]) => string;
 
 /** How old the company's rates may be before the staff screens say when Tax last confirmed them. */
 const CONFIRMATION_SHOWN_AFTER = Duration.minutes(30);

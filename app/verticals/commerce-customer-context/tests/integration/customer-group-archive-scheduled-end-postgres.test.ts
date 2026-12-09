@@ -323,8 +323,8 @@ const migrateOwner = Effect.fn('GroupArchive.migrateOwner')(function* migrateOwn
   );
   if (Number(status) !== 0) {
     const text = diagnostics.join('');
-    const sqlState = /(?:code|sqlState|sqlstate):\s*['"](?<sqlState>[A-Z0-9]{5})['"]/u.exec(text)?.groups?.sqlState;
-    const position = /position:\s*['"]?(?<position>\d+)/u.exec(text)?.groups?.position;
+    const sqlState = /(?:code|sqlState|sqlstate):\s*['"](?<sqlState>[A-Z0-9]{5})['"]/u.exec(text)?.groups?.['sqlState'];
+    const position = /position:\s*['"]?(?<position>\d+)/u.exec(text)?.groups?.['position'];
     yield* Effect.logError({
       failureClass: 'MIGRATION_CHILD_FAILURE',
       knownLeasedBoundary: '20261019212748_group_archive_scheduled_memberships',
@@ -699,6 +699,7 @@ const nativeFixture = Effect.fn('GroupArchive.nativeFixture')(function* nativeFi
         ),
       ),
   });
+  // Non-ERP assignments and their receipt recovery must run without an ERP customer proof service.
   const ordinary = Layer.mergeAll(
     role,
     sourcePrivacy,

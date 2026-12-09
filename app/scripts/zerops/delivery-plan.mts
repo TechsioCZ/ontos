@@ -142,7 +142,7 @@ export const DELIVERY_ROOTS = [
   '.github/actions/deliver-stage/action.yml',
 ] as const;
 /** In shell and YAML, any slash-separated token can be a path a command reads (`$root/` and `${root}/` stripped). */
-const PATH_TOKEN = /(?:\$\{?root\}?\/)?(?<value>[\w@.-]+(?:\/[\w@.-]+)+)/gu;
+const PATH_TOKEN = /(?:\$\{?root\}?\/)?(?<![\w@.-])(?<value>[\w@.-]+(?:\/[\w@.-]+)+)/gu;
 /**
  * Every tracked file a delivered service reads: each unit's inputs, and every file reached from DELIVERY_ROOTS through
  * the reference graph (imports, path literals, whole workspace packages) and, in shell and YAML, through path tokens
@@ -264,9 +264,9 @@ const sharedPathReason = (filepath: string, input: DeliveryInputs): string | nul
 
 const dependentUnitIds = (
   units: readonly DeliveryUnit[],
-  closures: ReadonlyMap<string, readonly string[]>,
+  closures: ReadonlyMap<string, ReadonlySet<string>>,
   directory: string,
-): readonly string[] => units.filter((unit) => closures.get(unit.id)?.includes(directory) === true).map(({ id }) => id);
+): readonly string[] => units.flatMap(({ id }) => (closures.get(id)?.has(directory) === true ? [id] : []));
 
 /** Why the plan cannot start from a verified base and a complete list of changes, or null when it can. */
 const fullReleaseReason = (input: DeliveryInputs, base: PriorRun | null): string | null => {
@@ -308,8 +308,10 @@ const forceFull = (selection: Selection, reason: string) => {
  * deploy again. A run that never reached the mutation marker changed nothing. Anything unknown deploys everything.
  */
 const selectUnverifiedRuns = (input: DeliveryInputs, base: PriorRun, selection: Selection) => {
+  // A run's first mutation record answers for it.
+  const mutations = new Map(input.mutations.toReversed().map((entry) => [entry.runId, entry]));
   for (const run of runsSinceBase(input.previousRuns, input.runNumber, base)) {
-    const mutation = input.mutations.find((entry) => entry.runId === run.id);
+    const mutation = mutations.get(run.id);
     if (run.status !== 'completed') {
       forceFull(selection, `run ${run.id} has not ended`);
     } else if (mutation === undefined || mutation.mutated === null) {
@@ -330,10 +332,11 @@ const selectUnverifiedRuns = (input: DeliveryInputs, base: PriorRun, selection: 
   }
 };
 
+/** The workspace directories each delivered build reads. */
 interface Closures {
-  readonly n1: readonly string[];
-  readonly storefront: readonly string[];
-  readonly units: ReadonlyMap<string, readonly string[]>;
+  readonly n1: ReadonlySet<string>;
+  readonly storefront: ReadonlySet<string>;
+  readonly units: ReadonlyMap<string, ReadonlySet<string>>;
 }
 const MIGRATION_PATH = /\/(?:drizzle\/|drizzle[^/]*\.config\.|src\/database\/|scripts\/verify-.*schema)/u;
 
@@ -349,11 +352,11 @@ const selectOwnerChange = (
   for (const id of dependentUnitIds(input.units, closures.units, owner.directory)) {
     selection.affected.add(id);
   }
-  if (closures.storefront.includes(owner.directory)) {
+  if (closures.storefront.has(owner.directory)) {
     selection.selected.add('storefront');
     selection.selected.add('shop');
   }
-  if (closures.n1.includes(owner.directory)) {
+  if (closures.n1.has(owner.directory)) {
     selection.selected.add('n1');
   }
   if (MIGRATION_PATH.test(filepath)) {
@@ -404,13 +407,13 @@ export const planDelivery = (input: DeliveryInputs) =>
     if (base !== null) {
       selectUnverifiedRuns(input, base, selection);
     }
-    const units = new Map<string, readonly string[]>();
+    const units = new Map<string, ReadonlySet<string>>();
     for (const unit of input.units) {
-      units.set(unit.id, yield* workspaceClosure(unit.directory, input.packages));
+      units.set(unit.id, new Set(yield* workspaceClosure(unit.directory, input.packages)));
     }
     const closures: Closures = {
-      n1: yield* workspaceClosure(N1_DIRECTORY, input.packages),
-      storefront: yield* workspaceClosure(STOREFRONT_DIRECTORY, input.packages),
+      n1: new Set(yield* workspaceClosure(N1_DIRECTORY, input.packages)),
+      storefront: new Set(yield* workspaceClosure(STOREFRONT_DIRECTORY, input.packages)),
       units,
     };
     const changedPaths = selection.full ? [] : (input.comparison?.changedPaths ?? []);

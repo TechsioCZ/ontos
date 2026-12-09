@@ -10,8 +10,8 @@ import type {
   PriceSourceAssertionId,
 } from '@app/pricing-contracts/domain/price-source-provenance';
 import { PriceRefSchema } from '@app/pricing-contracts/resources/price';
-import type { Crypto } from 'effect';
 import { DateTime, Effect, Match, Schema } from 'effect';
+import type { SecureRandom } from 'effect/crypto';
 
 import { DefinePricePayloadSchema, DefinePriceResultSchema } from '../../shared/actions/define-price.ts';
 import type { DefinePricePayload } from '../../shared/actions/define-price.ts';
@@ -506,7 +506,7 @@ export const defineSupersedingSameSource =
 
 const definePriceServicesForScope: ActionServiceFactory<
   DefinePriceActionServices,
-  Crypto.Crypto | ExternalPriceInputBoundaryFactory
+  SecureRandom.SecureRandom | ExternalPriceInputBoundaryFactory
 > = (transaction, scope, compositionRevision) => {
   const { legalEntityId } = scope;
   if (legalEntityId === undefined) {
@@ -582,11 +582,10 @@ const prepareDefinePriceServices = Effect.fn('DefinePriceAction.prepareServices'
     catalogPurpose: DEFINE_PRICE_CATALOG_PURPOSE,
     market: DEFINE_PRICE_MARKET_REQUIREMENT,
   });
-  const factory: ActionServiceFactory<DefinePriceActionServices, Crypto.Crypto | ExternalPriceInputBoundaryFactory> = (
-    transaction,
-    scope,
-    revision,
-  ) =>
+  const factory: ActionServiceFactory<
+    DefinePriceActionServices,
+    SecureRandom.SecureRandom | ExternalPriceInputBoundaryFactory
+  > = (transaction, scope, revision) =>
     assertPreparedPricingScope(context, scope, revision).pipe(
       Effect.andThen(definePriceServicesForScope(transaction, scope, revision)),
       Effect.map(

@@ -48,6 +48,7 @@ for (const config of JSON.parse(process.argv[1])) {
   result[config] = {
     autoprefixerBrowserslist: autoprefixer.overrideBrowserslist ?? [],
     disableTsChecker: resolved.output?.disableTsChecker ?? false,
+    jsSourceMap: resolved.output?.sourceMap?.js ?? true,
     overrideBrowserslist: resolved.output?.overrideBrowserslist ?? [],
     sourceMapJs:
       typeof resolved.output?.sourceMap === 'object' ? (resolved.output.sourceMap.js ?? null) : (resolved.output?.sourceMap ?? null),
@@ -61,6 +62,7 @@ const BuildOutputsSchema = Schema.Record(
   Schema.Struct({
     autoprefixerBrowserslist: Schema.Array(Schema.String),
     disableTsChecker: Schema.Boolean,
+    jsSourceMap: Schema.Union([Schema.Boolean, Schema.String]),
     overrideBrowserslist: Schema.Array(Schema.String),
     // Unset (null) leaves Modern's default, which writes JavaScript source maps in a production build.
     sourceMapJs: Schema.Union([Schema.Boolean, Schema.String, Schema.Null]),
@@ -121,6 +123,9 @@ it.live(
     expectSharedBrowserTargets(outputs);
     for (const [config, output] of Object.entries(outputs)) {
       expect(output.disableTsChecker, `${config} must not repeat the workspace typecheck`).toBe(true);
+      expect(output.jsSourceMap, `${config} must disable JavaScript source maps through native output policy`).toBe(
+        false,
+      );
     }
   }),
 );
@@ -145,7 +150,7 @@ it.live(
   Effect.fn(function* testEffect() {
     const buildApp = readFileSync(path.join(workspaceRoot, 'scripts/zerops/build-app.sh'), 'utf-8');
     const exported = [...buildApp.matchAll(/^export ONTOS_CI_TYPECHECK_SEPARATE=(?<value>\S*)$/gmu)].map(
-      (match) => match.groups?.value,
+      (match) => match.groups?.['value'],
     );
     expect(exported).toEqual(['1']);
     const outputs = yield* resolveBuildOutputs({ NODE_ENV: 'production', ONTOS_CI_TYPECHECK_SEPARATE: '1' });

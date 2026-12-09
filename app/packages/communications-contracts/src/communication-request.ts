@@ -1,5 +1,7 @@
 import { OntosModuleIdSchema } from '@app/core-runtime/modules/manifest';
 import { LegalEntityRefSchema } from '@app/core-runtime/resources/legal-entity';
+import { PreVerificationBindingRefSchema } from '@app/privacy-contracts/domain/pre-verification-binding-ref';
+import { PrivacyIntendedUseRefSchema } from '@app/privacy-contracts/domain/privacy-intended-use-ref';
 import { Schema } from 'effect';
 
 /**
@@ -101,6 +103,50 @@ export const OriginalContactBindingSchema = Schema.Struct({
 });
 export type OriginalContactBinding = typeof OriginalContactBindingSchema.Type;
 
+const privacyRef = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300));
+
+/**
+ * How the source LOCATES the Privacy subject of THIS recipient, never who it is:
+ * - `PRIVACY_BINDING`: the subject Privacy itself bound for a source account whose address is not verified yet;
+ * - `SOURCE_ASSERTED`: an owner-qualified source record, with the Processing Activity the source declares for it (#1396);
+ * - `PARTY_TARGET`: the Party the source already holds, with the Processing Activity the source declares for it (#1396).
+ * The last two are asked of Privacy's source-processing Read together with the intended use (AD-1). No locator is an
+ * address, and none is proof of identity or of a right to process.
+ */
+export const CommunicationPrivacySubjectSchema = Schema.Union([
+  Schema.Struct({ bindingRef: PreVerificationBindingRefSchema, kind: Schema.Literal('PRIVACY_BINDING') }),
+  Schema.Struct({
+    kind: Schema.Literal('SOURCE_ASSERTED'),
+    operation: privacyRef,
+    source: Schema.Struct({
+      issuer: privacyRef,
+      namespace: privacyRef,
+      occurrenceId: privacyRef.pipe(Schema.brand('CommunicationPrivacySourceOccurrenceId')),
+      recordId: privacyRef.pipe(Schema.brand('CommunicationPrivacySourceRecordId')),
+      recordType: privacyRef,
+      routeRef: privacyRef,
+    }),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal('PARTY_TARGET'),
+    operation: privacyRef,
+    partyRef: CommunicationResourceRefSchema,
+  }),
+]);
+export type CommunicationPrivacySubject = typeof CommunicationPrivacySubjectSchema.Type;
+
+/**
+ * What the source obtained from Privacy about THIS recipient, as references only (#1752): the versioned Privacy intended
+ * use (the stable controller, purpose, activity and scope setting, which the source never restates) and the Privacy
+ * subject locator it was given for the recipient. The two are different things and never convert into each other. Neither
+ * is an ALLOWED, a Permission or a proof of identity: Privacy decides again, Now, at the decision and before the handoff.
+ */
+export const CommunicationRecipientPrivacySchema = Schema.Struct({
+  intendedUse: PrivacyIntendedUseRefSchema,
+  subject: CommunicationPrivacySubjectSchema,
+});
+export type CommunicationRecipientPrivacy = typeof CommunicationRecipientPrivacySchema.Type;
+
 /**
  * One Message Recipient exactly as the source event fixed it: who (`recipientRef`), in which audience `role`, the
  * trusted `scope` the pair was evidenced in, the instant the source event fixed it and, when evidenced, the original
@@ -109,6 +155,8 @@ export type OriginalContactBinding = typeof OriginalContactBindingSchema.Type;
  */
 export const OriginalRecipientBindingSchema = Schema.Struct({
   originalContact: Schema.optionalKey(OriginalContactBindingSchema),
+  /** Absent when the source holds no Privacy answer about this recipient: its message stops as an unresolved context. */
+  privacy: Schema.optionalKey(CommunicationRecipientPrivacySchema),
   recipientRef: CommunicationResourceRefSchema,
   role: CommunicationRecipientRoleSchema,
   scope: CommunicationRequestScopeSchema,

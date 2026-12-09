@@ -36,7 +36,7 @@ export const GET = async (request: Request) => {
   if (!/^[A-Z0-9][A-Z0-9-]{2,39}$/u.test(orderNumber)) {
     return Response.json({ message: t.invalidNumber }, { status: 400 });
   }
-  if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(email)) {
+  if (email.length > 254 || !/^[^\s@]+@[^\s@][^\s@.]*\.[^\s@]+$/u.test(email)) {
     return Response.json({ message: t.missingEmail }, { status: 400 });
   }
   try {

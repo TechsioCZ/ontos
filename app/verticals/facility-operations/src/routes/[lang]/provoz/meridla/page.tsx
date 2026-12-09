@@ -15,6 +15,7 @@ import {
 } from '@app/admin-ui';
 import { BareTextField, FormBuilder, FormReact, FormRoot, useAtomValue } from '@app/core-runtime/ui/form';
 import { useModernI18n } from '@modern-js/plugin-i18n/runtime';
+import type { UseModernI18nReturn } from '@modern-js/plugin-i18n/runtime';
 import { Badge } from '@techsio/ui-kit/atoms/badge';
 import { Tooltip } from '@techsio/ui-kit/atoms/tooltip';
 import { Button } from '@techsio/ui-kit/atoms/button';
@@ -238,7 +239,7 @@ interface MeterFilters {
   readonly anomaliesOnly: boolean;
   readonly medium: MeterMedium | 'ALL';
   readonly search: string;
-  readonly t: ReturnType<typeof useModernI18n>['t'];
+  readonly t: UseModernI18nReturn['t'];
 }
 const meterOverview = (meters: readonly Meter[], { anomaliesOnly, medium, search, t }: MeterFilters) => {
   const today = pragueToday();

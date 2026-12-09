@@ -3,12 +3,13 @@ import {
   TrustedPrincipalContextSchema,
   loadDatabaseConnectionPair,
 } from '@app/core-runtime';
-import type { ScopedTransactionExecutor } from '@app/core-runtime';
+import type { DatabaseConnectionPair, ScopedTransactionExecutor } from '@app/core-runtime';
 import { makeCoreDatabase } from '@app/core-runtime/db/client';
 import { installOperationalScope } from '@app/core-runtime/testing/actions';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { sql } from 'drizzle-orm';
-import { Crypto, Effect, Layer, Schema } from 'effect';
+import { Effect, Layer, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { Reactivity } from 'effect/reactivity';
 import type { LanguagePolicyPortContract } from '../../src/services/language-policy-port.service.ts';
 import { postgresLanguagePolicyPort } from '../../src/services/language-policy.service.ts';
@@ -17,7 +18,7 @@ import { postgresTemplateRevisionPort } from '../../src/services/template-revisi
 import type { TemplateActor } from '../../src/services/template-revision-domain.service.ts';
 
 export const nativeServices = Layer.mergeAll(NodeCrypto.layer, NodeServices.layer, Reactivity.layer);
-export const nextId = Crypto.Crypto.use((crypto) => crypto.randomUUIDv4());
+export const nextId = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
 
 export const actorWith = (actionInvocationId: string, legalEntityId: string | null = null): TemplateActor => ({
   actionInvocationId,
@@ -83,8 +84,11 @@ const scopeFor = (tenantId: string) =>
  * security and the executor the port receives are the production ones. No Core identity row is needed because the
  * template tables reference none.
  */
-export const makeRuntimeDatabase = Effect.fn('CommunicationsTest.runtimeDatabase')(function* runtimeDatabase() {
-  const connections = yield* loadDatabaseConnectionPair();
+export const makeRuntimeDatabase = Effect.fn('CommunicationsTest.runtimeDatabase')(function* runtimeDatabase(
+  /** The connections of another database of the same schema (an isolated clone); the configured one by default. */
+  other?: DatabaseConnectionPair,
+) {
+  const connections = other ?? (yield* loadDatabaseConnectionPair());
   const { executor } = yield* makeCoreDatabase(connections.runtime);
   const inTenant = <Value, Failure, Requirements>(
     tenantId: string,

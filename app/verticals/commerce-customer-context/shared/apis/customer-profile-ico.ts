@@ -4,12 +4,12 @@ import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
 import { CommerceCustomerProfileRefSchema } from '../domain/profile-decisions.ts';
-import { CustomerProfileReadRequestSchema } from '../domain/customer-profile-read-request.ts';
+import { exactCustomerProfileFields } from '../domain/customer-profile-read-request.ts';
 import { CustomerProfileIcoAssertionSchema } from '../domain/customer-profile-ico.ts';
 import { ProfileInstantSchema, ProfileBoundedKeySchema } from '../domain/profile-contracts.ts';
 
 export const CustomerProfileIcoRequestSchema = Schema.Struct({
-  ...CustomerProfileReadRequestSchema.fields,
+  ...exactCustomerProfileFields,
   asOf: Schema.optionalKey(ProfileInstantSchema),
   effectId: Schema.optionalKey(ProfileBoundedKeySchema),
 });

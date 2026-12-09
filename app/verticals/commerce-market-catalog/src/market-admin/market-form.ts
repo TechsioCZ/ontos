@@ -47,7 +47,7 @@ export type PricingField = typeof PricingFieldSchema.Type;
 const CODE_PATTERN = /^[A-Z0-9][A-Z0-9_-]{1,63}$/u;
 const LOCALE_PATTERN = /^[a-z]{2,3}(?:-[A-Z][A-Za-z0-9]{1,7})*$/u;
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/u;
-const RATE_PATTERN = /^[0-9]{1,6}(?:\.[0-9]{1,8})?$/u;
+const RATE_PATTERN = /^\d{1,6}(?:\.\d{1,8})?$/u;
 
 const unique = <A>(values: readonly A[]): readonly A[] => [...new Set(values)];
 const tokens = (value: string): readonly string[] =>

@@ -123,8 +123,8 @@ it('leaves the original Commerce customer-context generic Party create carrier u
   const original = source('verticals/party-registry/src/actions/create-party.action.ts');
   const scanned = scanAccessCatalogSource(original.source, original.file);
   const carrier = scanned.carriers.find(
-    ({ accessDeclaration }) => accessDeclaration?.key === 'party.registry.party.create',
+    ({ accessDeclaration }) => accessDeclaration?.['key'] === 'party.registry.party.create',
   );
-  expect(carrier?.accessActor?.callers).toEqual(['commerce-customer-context']);
-  expect(carrier?.accessActor?.subjectWorkloads).not.toContain(CRM_PARTY_INTAKE_WORKLOAD);
+  expect(carrier?.accessActor?.['callers']).toEqual(['commerce-customer-context']);
+  expect(carrier?.accessActor?.['subjectWorkloads']).not.toContain(CRM_PARTY_INTAKE_WORKLOAD);
 });

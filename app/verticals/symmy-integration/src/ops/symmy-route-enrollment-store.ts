@@ -35,7 +35,7 @@ import { PrincipalIdSchema } from '@app/core-runtime/auth/external-identity-cont
 import type { PriceSourceSystem } from '@app/pricing-contracts/domain/price-source-provenance';
 import { and, eq, inArray, isNull, ne, notExists, sql } from 'drizzle-orm';
 import { Effect, Option, Schema } from 'effect';
-import type { Crypto } from 'effect';
+import type { SecureRandom } from 'effect/crypto';
 
 import { SymmyExecutorWorkloadChangeSchema } from '../../shared/actions/manage-symmy-routes.ts';
 import type { SymmyExecutorWorkloadChange } from '../../shared/actions/manage-symmy-routes.ts';
@@ -136,7 +136,7 @@ export type SymmyRouteEnrollmentReceipt = typeof SymmyRouteEnrollmentReceiptSche
 export type SymmyExecutorWorkloadGrantor = (input: {
   readonly bindings: readonly SymmyRequiredBinding[];
   readonly legalEntityId?: string | undefined;
-}) => Effect.Effect<readonly SymmyExecutorWorkloadChange[], SymmyRouteEnrollmentUnavailable, Crypto.Crypto>;
+}) => Effect.Effect<readonly SymmyExecutorWorkloadChange[], SymmyRouteEnrollmentUnavailable, SecureRandom.SecureRandom>;
 
 /** Who applied a change and why: the administrator's principal and Action invocation, and the stated reason. */
 export interface SymmyRouteEnrollmentAttribution {
@@ -909,7 +909,6 @@ export const deactivateSymmyRoute = Effect.fn('SymmyRouteEnrollment.deactivate')
   if (decision.kind === 'unchanged') {
     return yield* receipt('unchanged', route.changeToken, Option.none());
   }
-  const stranded = yield* outstandingWork(transaction, route);
   yield* transaction
     .update(symmyJobRoutes)
     .set({ active: false })
@@ -936,5 +935,6 @@ export const deactivateSymmyRoute = Effect.fn('SymmyRouteEnrollment.deactivate')
     routeRevision: route.routeRevision,
     tenantId: route.tenantId,
   });
-  return yield* receipt('deactivated', changeToken, Option.some(stranded));
+  // Gate rotation settled exact ERP pins. Report only remaining work in this transaction.
+  return yield* receipt('deactivated', changeToken, Option.some(yield* outstandingWork(transaction, route)));
 });

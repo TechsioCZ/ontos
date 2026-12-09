@@ -2,8 +2,8 @@ import { Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import {
-  SymmyGroupCustomersBatchPayloadSchema,
   SymmyGroupCustomersBatchRequestSchema,
+  SymmyGroupCustomersRoutePayloadSchema,
 } from '../../api/symmy/group-customers-batch-request-contract.ts';
 
 type Body = typeof Schema.Json.Type;
@@ -44,19 +44,20 @@ describe('Symmy customers of a selected customer group', () => {
     expect(accepts({ fixtureId: 'internal-c14-fixture' })).toBe(false);
   });
 
+  it('shares its route with the internal write the route has always taken, and never mixes the two', () => {
+    const route = Schema.decodeUnknownResult(SymmyGroupCustomersRoutePayloadSchema, { onExcessProperty: 'error' });
+    const customers = [{ customerId: 'AKROS-1' }];
+    expect(Result.isSuccess(route({ customers }))).toBe(true);
+    expect(Result.isSuccess(route({ fixtureId: 'internal-c14-fixture' }))).toBe(true);
+    expect(Result.isSuccess(route({ customers, fixtureId: 'internal-c14-fixture' }))).toBe(false);
+    expect(Result.isSuccess(route({ customers: [{ ...customers[0], operation: 'REMOVE' }] }))).toBe(false);
+    expect(Result.isSuccess(route({}))).toBe(false);
+  });
+
   it('keeps the request order the job items answer in', () => {
     const body = Schema.decodeUnknownSync(SymmyGroupCustomersBatchRequestSchema)({
       customers: [{ customerId: 'AKROS-2' }, { customerId: 'AKROS-1' }],
     });
     expect(body.customers.map(({ customerId }) => customerId)).toEqual(['AKROS-2', 'AKROS-1']);
-  });
-
-  it('lets the route carry an internal fixture or plan beside the public body, never both in one body', () => {
-    const route = Schema.decodeUnknownResult(SymmyGroupCustomersBatchPayloadSchema, { onExcessProperty: 'error' });
-    expect(Result.isSuccess(route({ customers: [{ customerId: 'AKROS-1' }] }))).toBe(true);
-    expect(Result.isSuccess(route({ fixtureId: 'internal-c14-fixture' }))).toBe(true);
-    expect(Result.isSuccess(route({ customers: [{ customerId: 'AKROS-1' }], fixtureId: 'internal-c14-fixture' }))).toBe(
-      false,
-    );
   });
 });

@@ -1,5 +1,6 @@
 import { NodeServices } from '@effect/platform-node';
-import { Crypto, Effect, Layer, Result, Schema } from 'effect';
+import { Effect, Layer, Result, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
 import { TenantIdSchema } from '../../src/access/ids.ts';
@@ -57,9 +58,9 @@ const carrier = {
 
 const assignmentDatabase = Effect.gen(function* assignmentDatabaseEffect() {
   const connections = yield* loadDatabaseConnectionPair();
-  const crypto = yield* Crypto.Crypto;
+  const crypto = yield* SecureRandom.SecureRandom;
   const bootstrap = yield* makeTestPgClient(connections.admin.connectionString, { maxConnections: 1 });
-  const name = `assignable_principals_${(yield* crypto.randomUUIDv4()).replaceAll('-', '')}`;
+  const name = `assignable_principals_${(yield* crypto.uuidV4()).replaceAll('-', '')}`;
   yield* bootstrap.unsafe(`create database "${name}"`).pipe(Effect.orDie);
   yield* Effect.addFinalizer(() => dropDatabase(bootstrap, name));
   const admin = yield* makeTestPgClient(replacedDatabase(connections.admin.connectionString, name), {
@@ -72,7 +73,9 @@ const assignmentDatabase = Effect.gen(function* assignmentDatabaseEffect() {
   return { admin, executor: yield* makeTestDatabaseFromClient(runtime, coreRelations) };
 }).pipe(Effect.orDie);
 
-it.layer(NodeServices.layer, { excludeTestServices: true })('assignable principals on PostgreSQL', (suite) => {
+const nativeServices = Layer.mergeAll(NodeServices.layer, SecureRandom.layerWebCrypto);
+
+it.layer(nativeServices, { excludeTestServices: true })('assignable principals on PostgreSQL', (suite) => {
   suite.effect(
     'a company member without an access membership is left out without evidence, one without a grant is denied once',
     () =>

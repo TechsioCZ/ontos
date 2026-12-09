@@ -10,12 +10,18 @@ import { principalManagementRepositoryFromTransaction } from '../../auth/princip
 import type { PrincipalManagementRepositoryService } from '../../auth/principal-management.ts';
 import { defineSystemModuleEntrypoint } from '../module-entrypoint.ts';
 
+const domainEvents = {};
 const ProviderSubjectIdSchema = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500)).pipe(
   Schema.brand('ProviderSubjectId'),
 );
 const AuthBindingIdSchema = Schema.String.check(Schema.isUUID()).pipe(Schema.brand('AuthBindingId'));
+const ReplacedBindingSchema = Schema.Struct({
+  authBindingId: AuthBindingIdSchema,
+  reason: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500)),
+});
 const BindSelfApiKeyPayloadSchema = Schema.Struct({
   providerSubjectId: ProviderSubjectIdSchema,
+  replaces: Schema.optionalKey(ReplacedBindingSchema),
 });
 export type BindSelfApiKeyPayload = Schema.Schema.Type<typeof BindSelfApiKeyPayloadSchema>;
 const BindSelfApiKeyResultSchema = Schema.Struct({
@@ -27,15 +33,18 @@ type Input = Parameters<BindApiKey>[0];
 type Result = ReturnType<BindApiKey>;
 const handle = Effect.fn('BindSelfApiKeyAction.handle')(function* bindSelfApiKeyActionHandle(
   payload: BindSelfApiKeyPayload,
-  context: ActionHandlerContext<Readonly<Record<never, never>>, { readonly bind: (input: Input) => Result }>,
+  context: ActionHandlerContext<typeof domainEvents, { readonly bind: (input: Input) => Result }>,
 ) {
-  const result = yield* context.services.bind({
+  const binding = {
     createdByInvocationId: context.actionInvocationId,
     managed: false,
     principalId: context.scope.principalId,
     providerSubjectId: payload.providerSubjectId,
     tenantId: context.scope.tenantId,
-  });
+  };
+  const result = yield* context.services.bind(
+    payload.replaces === undefined ? binding : { ...binding, replaces: payload.replaces },
+  );
   yield* context.recordDataAccess({
     accessKind: 'read',
     queryHash: `principal-api-key-eligibility:${context.scope.principalId}`,
@@ -69,7 +78,7 @@ export const bindSelfApiKeyAction = defineAction(
     actionKey: 'core.identity.bind-self-api-key',
     auditProfile: 'sensitive',
     domainErrorSchema: PrincipalManagementErrorSchema,
-    domainEvents: {},
+    domainEvents,
     entrypoint: defineSystemModuleEntrypoint({
       access: 'write',
       authorization: { kind: 'protected' },

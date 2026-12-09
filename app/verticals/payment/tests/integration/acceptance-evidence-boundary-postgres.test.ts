@@ -2,7 +2,8 @@ import { defineDatabaseIdentityEnrollment } from '@app/core-runtime';
 import { randomUUID } from 'node:crypto';
 
 import { NodeCrypto } from '@effect/platform-node';
-import { Crypto, DateTime, Effect, Option, Schema } from 'effect';
+import { DateTime, Effect, Option, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import type { Scope } from 'effect';
 import { expect, it } from 'effect-rstest';
 
@@ -61,7 +62,7 @@ import type { EvidenceNativeDatabase } from './evidence-native-support.ts';
  * Permission and context access are opened: their matrix is the #1153 acceptance suites' subject.
  */
 
-const native = <A, E>(effect: Effect.Effect<A, E, Crypto.Crypto | Scope.Scope>) =>
+const native = <A, E>(effect: Effect.Effect<A, E, SecureRandom.SecureRandom | Scope.Scope>) =>
   Effect.scoped(effect).pipe(Effect.provide(NodeCrypto.layer));
 
 /** The exact GoPay account binding of `GATEWAY_BINDING` as the provider presents itself. */
@@ -77,7 +78,7 @@ const makeRuntimes = Effect.fn('AcceptanceEvidenceBoundary.makeRuntimes')(functi
   database: EvidenceNativeDatabase,
   compositionRevision: string,
 ) {
-  const crypto = yield* Crypto.Crypto;
+  const crypto = yield* SecureRandom.SecureRandom;
   const accessDecision = makeScriptedBoundAccessGate('allowed').bound;
   const actions = makeActionRuntime(
     { executor: database.database },

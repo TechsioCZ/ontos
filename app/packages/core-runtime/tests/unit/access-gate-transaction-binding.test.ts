@@ -1,5 +1,6 @@
 import { NodeCrypto } from '@effect/platform-node';
-import { Cause, Context, Crypto, Effect, Exit, Fiber, Layer, Option, Schema } from 'effect';
+import { Cause, Context, Effect, Exit, Fiber, Layer, Option, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
@@ -419,7 +420,7 @@ it.layer(NodeCrypto.layer)(
   (suite) => {
     suite.effect('routes every adapter through the named transaction and opens none', () =>
       Effect.gen(function* joinedAdapters() {
-        const crypto = yield* Crypto.Crypto;
+        const crypto = yield* SecureRandom.SecureRandom;
         const statements: string[] = [];
         const executor = yield* makeTestDatabase(scripted(statements));
         const principalKinds = makeDrizzleAccessPrincipalKinds({

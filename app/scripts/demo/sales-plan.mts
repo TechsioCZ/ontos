@@ -567,12 +567,20 @@ export const orders: readonly PlannedOrder[] = [
 ];
 
 /** Units of a product consumed by non-cancelled planned orders. */
-export const plannedSoldQuantity = (productKey: string): number =>
-  orders
-    .filter((order) => order.status !== 'CANCELLED')
-    .flatMap((order) => order.lines)
-    .filter((line) => line.productKey === productKey)
-    .reduce((sum, line) => sum + line.quantity, 0);
+export const plannedSoldQuantity = (productKey: string): number => {
+  let sold = 0;
+  for (const order of orders) {
+    if (order.status === 'CANCELLED') {
+      continue;
+    }
+    for (const line of order.lines) {
+      if (line.productKey === productKey) {
+        sold += line.quantity;
+      }
+    }
+  }
+  return sold;
+};
 
 /**
  * Opening RECEIPT quantity seeded ~13 months ago: planned orders then issue stock, leaving exactly

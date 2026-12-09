@@ -5,7 +5,10 @@
  */
 import { externalIdentityFailure } from '@app/core-runtime/auth/external-identity-admission';
 import type { ExternalIdentityFailure } from '@app/core-runtime/auth/external-identity-admission';
-import { ExternalIdentityVerificationResultSchema } from '@app/core-runtime/auth/external-identity-provider';
+import {
+  ExternalIdentityVerificationRequestSchema,
+  ExternalIdentityVerificationResultSchema,
+} from '@app/core-runtime/auth/external-identity-provider';
 import type {
   ExternalIdentityVerificationRequest,
   ExternalIdentityVerificationResult,
@@ -145,13 +148,17 @@ export const ExternalIdentityVerificationClientLive = Layer.effect(
         `/${installed.appId}-api${installed.declaration.verification.path}`,
         installed.backendBaseUrl,
       );
-      return yield* HttpClientRequest.post(url).pipe(
-        HttpClientRequest.setHeaders({
-          authorization: Redacted.value(authorization),
-          'x-correlation-id': options.requestCorrelation,
-        }),
-        HttpClientRequest.bodyJsonUnsafe(request),
-        httpClient.execute,
+      // Encoded through its schema, so a relayed session credential is sent as its value, never as a redaction.
+      return yield* HttpClientRequest.schemaBodyJson(ExternalIdentityVerificationRequestSchema)(
+        HttpClientRequest.post(url).pipe(
+          HttpClientRequest.setHeaders({
+            authorization: Redacted.value(authorization),
+            'x-correlation-id': options.requestCorrelation,
+          }),
+        ),
+        request,
+      ).pipe(
+        Effect.flatMap(httpClient.execute),
         Effect.flatMap(HttpClientResponse.filterStatusOk),
         Effect.flatMap(HttpClientResponse.schemaBodyJson(ExternalIdentityVerificationResultSchema)),
         Effect.mapError((cause) => providerUnavailable('Provider verification transport failed', cause)),

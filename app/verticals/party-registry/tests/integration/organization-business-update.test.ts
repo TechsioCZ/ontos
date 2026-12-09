@@ -4,7 +4,8 @@ import { PgClient } from '@effect/sql-pg';
 import { and, eq } from 'drizzle-orm';
 import { EffectLogger } from 'drizzle-orm/effect-core';
 import { DefaultServices, make } from 'drizzle-orm/effect-postgres';
-import { ConfigProvider, Crypto, DateTime, Effect, Layer, Match, Option, Result, Schema, Struct } from 'effect';
+import { ConfigProvider, DateTime, Effect, Layer, Match, Option, Result, Schema, Struct } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { assert, expect, it } from 'effect-rstest';
 
 import { UpdatePartyPayloadSchema } from '../../shared/actions/update-party.ts';
@@ -364,7 +365,7 @@ it.layer(services, { excludeTestServices: true })((suite) => {
                 .update(parties)
                 .set({ archivedAt: null, currentType: 'ORGANIZATION', revision: 2 })
                 .where(and(eq(parties.tenantId, tenantId), eq(parties.partyId, created.partyRef.resourceId)));
-              const crypto = yield* Crypto.Crypto;
+              const crypto = yield* SecureRandom.SecureRandom;
               const command = Effect.fn('OrganizationNameFixture.command')(function* command(options: {
                 readonly name: string;
                 readonly occurrenceId: string;
@@ -382,7 +383,7 @@ it.layer(services, { excludeTestServices: true })((suite) => {
                 const nextInput = {
                   ...input,
                   payload: nextPayload,
-                  actionInvocationId: yield* crypto.randomUUIDv4(),
+                  actionInvocationId: yield* crypto.uuidV4(),
                   request: yield* Schema.encodeEffect(UpdatePartyPayloadSchema)(nextPayload),
                 };
                 const nextPrepared = yield* preparePartySourceEffect(transaction, {
@@ -413,7 +414,7 @@ it.layer(services, { excludeTestServices: true })((suite) => {
                   ),
                 ),
               ).toBe(true);
-              const futureAssertionId = yield* crypto.randomUUIDv4();
+              const futureAssertionId = yield* crypto.uuidV4();
               yield* transaction.insert(partyFactAssertions).values({
                 assertionId: futureAssertionId,
                 tenantId,
@@ -423,7 +424,7 @@ it.layer(services, { excludeTestServices: true })((suite) => {
                 validFrom: DateTime.toDateUtc(DateTime.makeUnsafe('2099-01-01T00:00:00.000Z')),
                 provenanceMethod: 'DOCUMENT',
                 provenanceSource: 'explicit-future-fixture',
-                acceptedByActionInvocationId: yield* crypto.randomUUIDv4(),
+                acceptedByActionInvocationId: yield* crypto.uuidV4(),
                 acceptedByPrincipalId: principalId,
                 policyVersion: 'party-identity.v1',
               });
@@ -528,7 +529,7 @@ it.layer(services, { excludeTestServices: true })((suite) => {
                 subjectEvidence: [{ ...assertion, occurrenceId: 'source-correction-3' }],
               });
               yield* correctPartyFactRecord(transaction, tenantId, correction, {
-                actionInvocationId: yield* crypto.randomUUIDv4(),
+                actionInvocationId: yield* crypto.uuidV4(),
                 principalId,
                 sourceScope: scope,
               });
@@ -553,7 +554,7 @@ it.layer(services, { excludeTestServices: true })((suite) => {
               const genericInput = {
                 ...genericPayload,
                 partyId: created.partyRef.resourceId,
-                actionInvocationId: yield* crypto.randomUUIDv4(),
+                actionInvocationId: yield* crypto.uuidV4(),
                 principalId,
                 sourceScope: scope,
               };
@@ -596,7 +597,7 @@ it.layer(services, { excludeTestServices: true })((suite) => {
                 provenance: { method: 'MANUAL_REVIEW', source: 'fixture-staff' },
               });
               yield* correctPartyFactRecord(transaction, tenantId, staffCorrection, {
-                actionInvocationId: yield* crypto.randomUUIDv4(),
+                actionInvocationId: yield* crypto.uuidV4(),
                 principalId,
               });
               const staff = yield* resolveOrganizationSourceName(

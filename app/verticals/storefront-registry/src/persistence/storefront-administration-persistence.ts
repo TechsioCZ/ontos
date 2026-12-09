@@ -2,9 +2,14 @@ import type { ActionServiceFactory, ScopedRoutineInvocationError, ScopedRoutineI
 import { PersistenceFailure, defineScopedRoutine } from '@app/core-runtime';
 import type { RegisterStorefrontApplicationPayload } from '../../shared/actions/register-storefront-application.ts';
 import type { ReviseStorefrontApplicationPayload } from '../../shared/actions/revise-storefront-application.ts';
+import type {
+  RegisterStorefrontClientBindingPayload,
+  RevokeStorefrontClientBindingPayload,
+} from '../../shared/actions/storefront-client-binding.ts';
 import { StorefrontApplicationResourceIdSchema } from '../../shared/resources/storefront-application.ts';
 import { Effect, Schema } from 'effect';
 
+const OWNER_MODULE_KEY = 'commerce.storefront-registry';
 const positiveRevision = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1));
 const generation = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 const uuid = Schema.String.check(Schema.isUUID());
@@ -50,6 +55,39 @@ const ReviseOutcomeSchema = Schema.Union([
   }),
 ]);
 
+const BindOutcomeSchema = Schema.Union([
+  Schema.TaggedStruct('application_already_bound', {}),
+  Schema.TaggedStruct('application_not_found', {}),
+  Schema.TaggedStruct('binding_revoked', {}),
+  Schema.TaggedStruct('principal_already_bound', {}),
+  Schema.TaggedStruct('created', {
+    changed: Schema.Literal(true),
+    revision: positiveRevision,
+    storefrontApplicationId: StorefrontApplicationResourceIdSchema,
+  }),
+  Schema.TaggedStruct('reused', {
+    changed: Schema.Literal(false),
+    revision: positiveRevision,
+    storefrontApplicationId: StorefrontApplicationResourceIdSchema,
+  }),
+]);
+const RevokeClientOutcomeSchema = Schema.Union([
+  Schema.TaggedStruct('binding_not_found', {}),
+  Schema.TaggedStruct('revision_conflict', { actualRevision: positiveRevision }),
+  Schema.TaggedStruct('revoked', {
+    changed: Schema.Literal(true),
+    previousRevision: positiveRevision,
+    revision: positiveRevision,
+    storefrontApplicationId: StorefrontApplicationResourceIdSchema,
+  }),
+  Schema.TaggedStruct('reused', {
+    changed: Schema.Literal(false),
+    previousRevision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+    revision: positiveRevision,
+    storefrontApplicationId: StorefrontApplicationResourceIdSchema,
+  }),
+]);
+
 const MutationRowSchema = Schema.Struct({ payload: Schema.Unknown });
 const parameters = [
   { source: 'tenantId', type: 'uuid' },
@@ -57,7 +95,7 @@ const parameters = [
 ] as const;
 const registerRoutine = defineScopedRoutine({
   name: 'register_storefront_application',
-  ownerModuleKey: 'commerce.storefront-registry',
+  ownerModuleKey: OWNER_MODULE_KEY,
   parameters,
   resultSchema: MutationRowSchema,
   routineKey: 'storefront-administration.register',
@@ -65,10 +103,27 @@ const registerRoutine = defineScopedRoutine({
 });
 const reviseRoutine = defineScopedRoutine({
   name: 'revise_storefront_application',
-  ownerModuleKey: 'commerce.storefront-registry',
+  ownerModuleKey: OWNER_MODULE_KEY,
   parameters,
   resultSchema: MutationRowSchema,
   routineKey: 'storefront-administration.revise',
+  schema: 'storefront_registry',
+});
+
+const bindClientRoutine = defineScopedRoutine({
+  name: 'register_storefront_client_binding',
+  ownerModuleKey: OWNER_MODULE_KEY,
+  parameters,
+  resultSchema: MutationRowSchema,
+  routineKey: 'storefront-administration.bind-client',
+  schema: 'storefront_registry',
+});
+const revokeClientRoutine = defineScopedRoutine({
+  name: 'revoke_storefront_client_binding',
+  ownerModuleKey: OWNER_MODULE_KEY,
+  parameters,
+  resultSchema: MutationRowSchema,
+  routineKey: 'storefront-administration.revoke-client',
   schema: 'storefront_registry',
 });
 
@@ -80,14 +135,20 @@ const CommandContextSchema = Schema.Struct({
 type CommandContext = typeof CommandContextSchema.Type;
 type RegisterCommand = RegisterStorefrontApplicationPayload & CommandContext;
 type ReviseCommand = ReviseStorefrontApplicationPayload & CommandContext;
+type BindClientCommand = RegisterStorefrontClientBindingPayload & CommandContext;
+type RevokeClientCommand = RevokeStorefrontClientBindingPayload & CommandContext;
+type BindClientOutcome = typeof BindOutcomeSchema.Type;
+type RevokeClientOutcome = typeof RevokeClientOutcomeSchema.Type;
 type RegisterStorefrontApplicationOutcome = typeof RegisterOutcomeSchema.Type;
 type ReviseStorefrontApplicationOutcome = typeof ReviseOutcomeSchema.Type;
 
 export interface StorefrontAdministrationPersistence {
+  readonly bindClient: (command: BindClientCommand) => Effect.Effect<BindClientOutcome, PersistenceFailure>;
   readonly register: (
     command: RegisterCommand,
   ) => Effect.Effect<RegisterStorefrontApplicationOutcome, PersistenceFailure>;
   readonly revise: (command: ReviseCommand) => Effect.Effect<ReviseStorefrontApplicationOutcome, PersistenceFailure>;
+  readonly revokeClient: (command: RevokeClientCommand) => Effect.Effect<RevokeClientOutcome, PersistenceFailure>;
 }
 
 const unavailable = (cause: unknown): PersistenceFailure =>
@@ -111,8 +172,10 @@ const invoke = <A, I extends object>(
 export const storefrontAdministrationPersistence = (
   transaction: ScopedRoutineInvoker,
 ): StorefrontAdministrationPersistence => ({
+  bindClient: (command) => invoke(transaction, bindClientRoutine, command, BindOutcomeSchema),
   register: (command) => invoke(transaction, registerRoutine, command, RegisterOutcomeSchema),
   revise: (command) => invoke(transaction, reviseRoutine, command, ReviseOutcomeSchema),
+  revokeClient: (command) => invoke(transaction, revokeClientRoutine, command, RevokeClientOutcomeSchema),
 });
 
 export const storefrontAdministrationPersistenceForScope: ActionServiceFactory<StorefrontAdministrationPersistence> = (

@@ -58,8 +58,9 @@ const ContactsPage = async ({
   const productId = first(query.productId) ?? "";
   const variantIds = productId === "" ? [] : parseVariantIds(query.variantIds);
   const product = productId === "" ? undefined : await readQuestionProduct(productId, variantIds);
+  const selectedIds = new Set(variantIds);
   const variants = product
-    ? product.detail.variants.filter((variant) => variantIds.includes(variant.id))
+    ? product.detail.variants.filter((variant) => selectedIds.has(variant.id))
     : [];
   const { contact, header } = await getDictionary();
   const defaultMessage = product

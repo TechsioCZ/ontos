@@ -1,5 +1,6 @@
 import { Context, Schema } from 'effect';
-import type { Crypto, Effect, FileSystem, Scope } from 'effect';
+import type { Effect, FileSystem, Scope } from 'effect';
+import type { SecureRandom } from 'effect/crypto';
 
 import type { AccessDecisionService } from '../../src/access/enforcement/contract.ts';
 import type { TrustedPrincipalContext } from '../../src/actions/principal-context.ts';
@@ -60,7 +61,7 @@ type NativeHumanSessionsMake = (
 ) => Effect.Effect<
   NativeHumanSessionProvider,
   NativeHumanSessionFixtureError,
-  Crypto.Crypto | FileSystem.FileSystem | Scope.Scope
+  SecureRandom.SecureRandom | FileSystem.FileSystem | Scope.Scope
 >;
 export class NativeHumanSessionsFactory extends Context.Service<
   NativeHumanSessionsFactory,

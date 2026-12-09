@@ -10,12 +10,12 @@ import { LinkButton } from '@techsio/ui-kit/atoms/link-button';
 import { Option, Result } from 'effect';
 import type { Effect } from 'effect';
 import type { ReactNode } from 'react';
-import type { useModernI18n } from '@modern-js/plugin-i18n/runtime';
+import type { UseModernI18nReturn } from '@modern-js/plugin-i18n/runtime';
 
 import type { Feedback } from '../../../../shared/actions/apply-command.ts';
 import type { Occupancy, RentTerms } from '../../../../shared/apis/records.ts';
 
-type Translate = ReturnType<typeof useModernI18n>['t'];
+type Translate = UseModernI18nReturn['t'];
 export type TenantDirectoryEntry = Effect.Success<ReturnType<typeof listCustomers>>[number];
 export type LeaseContract = Effect.Success<ReturnType<typeof readAgreements>>['contracts'][number];
 export type LeaseUnit = Effect.Success<ReturnType<typeof readProperty>>['units'][number];

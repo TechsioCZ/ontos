@@ -16,7 +16,8 @@ import type { ReadRegistration } from '../reads/definition.ts';
 import { v1 } from '@authzed/authzed-node';
 import { and, eq, sql } from 'drizzle-orm';
 import type { EffectDrizzleQueryError } from 'drizzle-orm/effect-core';
-import { Crypto, Effect, Layer, Option, Predicate, Redacted, Schema, Scope, Struct } from 'effect';
+import { Effect, Layer, Option, Predicate, Redacted, Schema, Scope, Struct } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import type { SqlError } from 'effect/sql/SqlError';
 
 import { TrustedPrincipalContextSchema } from '../actions/principal-context.ts';
@@ -125,6 +126,7 @@ export interface NativeReadTestContextOptions {
    * replaces `access`; the default behaviour is unchanged (an unstated authority is a denial).
    */
   readonly accessDecision?: BoundAccessGate;
+  readonly authMethod?: 'session' | 'api_key';
   /** Only the disposable localhost database created by the isolated-native-database fixture. */
   readonly connections?: {
     readonly admin: { readonly connectionString: Redacted.Redacted };
@@ -207,6 +209,11 @@ const initializeNativeOwnerAccessScopes = (
   ).pipe(Effect.mapError((cause) => unavailable(cause, 'Native Read access fence initialization failed')));
 };
 
+const fixtureBinding = (authMethod: NativeReadTestContextOptions['authMethod']) =>
+  authMethod === 'api_key'
+    ? ({ authMethod: 'api_key', kind: 'integration', prefix: 'api-key', subjectType: 'api_key' } as const)
+    : ({ authMethod: 'session', kind: 'human', prefix: 'session', subjectType: 'user' } as const);
+
 /**
  * Isolated Core fixture for native owner Read tests. Core owns all administrative identity writes;
  * owner producers receive only the usual verified runtime-role transaction capability. No
@@ -273,8 +280,8 @@ export const makeNativeReadTestContext = Effect.fn('NativeReadTestContext.make')
   ) {
     return yield* unavailable();
   }
-  const crypto = yield* Crypto.Crypto;
-  const nextId = () => crypto.randomUUIDv4().pipe(Effect.mapError(unavailable));
+  const crypto = yield* SecureRandom.SecureRandom;
+  const nextId = () => crypto.uuidV4();
   const { authBindingId, legalEntityId, principalId, tenantId } = yield* Effect.all(
     {
       authBindingId: nextId(),
@@ -284,11 +291,12 @@ export const makeNativeReadTestContext = Effect.fn('NativeReadTestContext.make')
     },
     { concurrency: 1 },
   );
+  const binding = fixtureBinding(options.authMethod);
   const principal = yield* Schema.decodeEffect(TrustedPrincipalContextSchema)({
     authBindingId,
-    authContextRef: `better-auth-session:native-read-test-${principalId}`,
+    authContextRef: `better-auth-${binding.prefix}:native-read-test-${principalId}`,
     authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
-    authMethod: 'session',
+    authMethod: binding.authMethod,
     legalEntityId,
     principalId,
     tenantId,
@@ -386,7 +394,7 @@ export const makeNativeReadTestContext = Effect.fn('NativeReadTestContext.make')
         });
         yield* transaction.insert(principals).values({
           displayName: 'Native Read test principal',
-          kind: 'human',
+          kind: binding.kind,
           principalId,
           status: 'active',
           tenantId,
@@ -398,13 +406,13 @@ export const makeNativeReadTestContext = Effect.fn('NativeReadTestContext.make')
           provider: 'better_auth',
           providerSubjectId: principalId,
           status: 'active',
-          subjectType: 'user',
+          subjectType: binding.subjectType,
           tenantId,
         });
         if (secondaryPrincipal !== undefined) {
           yield* transaction.insert(principals).values({
             displayName: 'Unprivileged native owner test principal',
-            kind: 'human',
+            kind: binding.kind,
             principalId: secondaryPrincipal.principalId,
             status: 'active',
             tenantId,
@@ -416,7 +424,7 @@ export const makeNativeReadTestContext = Effect.fn('NativeReadTestContext.make')
             provider: 'better_auth',
             providerSubjectId: secondaryPrincipal.principalId,
             status: 'active',
-            subjectType: 'user',
+            subjectType: binding.subjectType,
             tenantId,
           });
         }
@@ -802,7 +810,7 @@ export const withVerifiedNativeReadScope = Effect.fn('NativeReadTestContext.with
     | OperationContextError
     | ModuleStateGateError
     | ApplicationCompositionAuthorityError,
-    Requirements | Crypto.Crypto | Scope.Scope | AuthenticationNamespaceRegistry
+    Requirements | SecureRandom.SecureRandom | Scope.Scope | AuthenticationNamespaceRegistry
   > {
     const { principal } = input;
     const admittedRevision = verifiedNativeReadRevision(input);

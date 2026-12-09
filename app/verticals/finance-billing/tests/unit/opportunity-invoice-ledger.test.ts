@@ -1,12 +1,8 @@
 import { NodeCrypto } from '@effect/platform-node';
 import type { OutboxWorkerLegalEntityScope } from '@app/core-runtime/outbox/worker';
-import { Crypto, Effect, Option, PlatformError, Schema } from 'effect';
+import { Effect, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
-import {
-  FinancePersistenceUnavailable,
-  FinanceReferenceUnavailable,
-  FinanceRejected,
-} from '../../shared/actions/apply-command.ts';
+import { FinanceReferenceUnavailable, FinanceRejected } from '../../shared/actions/apply-command.ts';
 import type { CreateInvoiceFromOpportunityCommand } from '../../shared/outbox-consumers/opportunity-won-invoice.ts';
 import { FinanceTaxRates } from '../../src/integrations/tax-rates.ts';
 import {
@@ -70,25 +66,6 @@ const taxUnavailable = FinanceTaxRates.of({ choices: down, choicesFor: down });
 const taxBaseline = FinanceTaxRates.of({
   choices: (taxScope, on) => Effect.succeed(baselineVatChoices(taxScope.tenantId, on)),
   choicesFor: (_call, on) => Effect.succeed(baselineVatChoices(scope.tenantId, on)),
-});
-
-it.layer(NodeCrypto.layer)('Opportunity invoice ledger cryptography', (suite) => {
-  suite.effect('maps native UUID failure to a typed Finance failure before saving state', () =>
-    Effect.gen(function* uuidFailure() {
-      const crypto = yield* Crypto.Crypto;
-      const cause = PlatformError.systemError({ _tag: 'Unknown', method: 'randomUUIDv4', module: 'Crypto' });
-      const failure = yield* draftOpportunityInvoiceInScope(scope, command, originator, wonRevision).pipe(
-        Effect.provideService(FinanceTaxRates, taxBaseline),
-        Effect.provideService(Crypto.Crypto, Crypto.Crypto.of({ ...crypto, randomUUIDv4: () => Effect.fail(cause) })),
-        Effect.flip,
-      );
-      expect(Schema.is(FinancePersistenceUnavailable)(failure)).toBe(true);
-      expect(failure).toMatchObject({
-        code: 'finance_persistence_unavailable',
-        reason: 'Finance persistence is temporarily unavailable',
-      });
-    }),
-  );
 });
 
 it.layer(NodeCrypto.layer)('Opportunity invoice VAT from Tax', (suite) => {

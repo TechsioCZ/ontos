@@ -403,12 +403,10 @@ export const finishWorkforceRecords = Effect.fn('Workforce.finishRecords')(funct
   };
 });
 
-/** Permission targets are derived only from this invocation's decoded command. */
+/** A Workforce command runs only inside a legal entity scope; permission targets come from the decoded command. */
 export const prepareWorkforceCommand = Effect.fn('Workforce.prepareCommand')(function* prepareWorkforceCommand(
-  command: WorkforceCommand,
   scope: OperationalScope,
 ) {
-  void command;
   if (scope.legalEntityId === undefined) {
     return yield* referenceUnavailable();
   }

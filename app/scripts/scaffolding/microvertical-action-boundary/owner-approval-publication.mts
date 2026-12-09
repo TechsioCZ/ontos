@@ -1,6 +1,6 @@
 import path from 'node:path';
 
-import { SyntaxKind } from '@typescript/native/unstable/ast';
+import { SyntaxKind } from 'tsrs/ast';
 import { Effect, FileSystem } from 'effect';
 
 import {

@@ -554,7 +554,7 @@ it.live('reloads on a live change of Core-owned people data, not on other module
     });
     // A reload the unrelated change started has reached the BFF by the time the network is idle.
     yield* networkIdle;
-    expect(lists.length).toBe(before);
+    expect(lists).toHaveLength(before);
     listAnswer = Schema.decodeUnknownSync(PeopleListResponseSchema)({
       ...list,
       items: [{ ...person, displayName: 'Jana Svobodová' }],
@@ -564,6 +564,6 @@ it.live('reloads on a live change of Core-owned people data, not on other module
     });
     yield* Effect.promise(() => screen.findByText('Jana Svobodová'));
     yield* networkIdle;
-    expect(lists.length).toBe(before + 1);
+    expect(lists).toHaveLength(before + 1);
   }).pipe(Effect.provide(network)),
 );

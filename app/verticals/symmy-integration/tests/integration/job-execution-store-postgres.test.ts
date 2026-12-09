@@ -103,6 +103,7 @@ type ExecutionStore = ReturnType<typeof symmyJobExecutionStore>;
 type AdmissionStore = Effect.Success<ReturnType<typeof symmyJobStoreFactory>>;
 
 const retiredReceiptProbeKey = 'integration.symmy.stock-receipt.probe';
+const domainEvents = {};
 const retiredReceiptProbe = defineAction(
   {
     accessDeclaration: {
@@ -117,7 +118,7 @@ const retiredReceiptProbe = defineAction(
     actionKey: retiredReceiptProbeKey,
     auditProfile: 'standard',
     domainErrorSchema: SymmyJobStoreError,
-    domainEvents: {},
+    domainEvents,
     entrypoint: defineTenantModuleEntrypoint({
       access: 'write',
       authorization: { kind: 'protected' },
@@ -135,7 +136,7 @@ const retiredReceiptProbe = defineAction(
   },
   (
     payload: typeof AdmitSymmySyncPayloadSchema.Type,
-    context: ActionHandlerContext<Record<never, never>, AdmissionStore>,
+    context: ActionHandlerContext<typeof domainEvents, AdmissionStore>,
   ) => context.services.admitSync(payload, context.actionInvocationId),
   symmyJobStoreFactory,
 );
@@ -160,7 +161,7 @@ const gtinAdmissionProbe = defineAction(
     actionKey: gtinAdmissionProbeKey,
     auditProfile: 'standard',
     domainErrorSchema: SymmyJobStoreError,
-    domainEvents: {},
+    domainEvents,
     entrypoint: defineTenantModuleEntrypoint({
       access: 'write',
       authorization: { kind: 'protected' },
@@ -178,7 +179,7 @@ const gtinAdmissionProbe = defineAction(
   },
   (
     payload: typeof gtinAdmissionProbePayload.Type,
-    context: ActionHandlerContext<Record<never, never>, AdmissionStore>,
+    context: ActionHandlerContext<typeof domainEvents, AdmissionStore>,
   ) =>
     context.services
       .admit(payload, context.actionInvocationId)
@@ -1194,6 +1195,7 @@ it.effect(
       const job = maybeJob.value;
       const [firstItem, secondItem] = job.plan.items;
       const [first, uncertain] = firstItem.effects;
+      assert.isDefined(first);
       const pending = secondItem?.effects[0];
       if (uncertain === undefined || pending === undefined) {
         return yield* Effect.die('bounded sibling fixture missing');
@@ -2354,7 +2356,9 @@ it.live(
           })),
         })),
       });
-      const { effectId } = savedPlan.items[0].effects[0].ref;
+      const [savedEffect] = savedPlan.items[0].effects;
+      assert.isDefined(savedEffect);
+      const { effectId } = savedEffect.ref;
       const keyDigest = yield* sha256Digest(key);
       const retentionKeyDigest = yield* sha256Digest(retentionKey);
       const intentDigest = yield* sha256Digest(

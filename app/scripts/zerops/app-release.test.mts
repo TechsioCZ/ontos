@@ -10,14 +10,21 @@ import { collectToolingProcess } from '../tests/tooling-process-fixture.mts';
 const RUNTIME_PATHS = path.join(import.meta.dirname, 'app-runtime-paths.txt');
 const EXCLUDED_PACKAGES = path.join(import.meta.dirname, 'app-runtime-excluded-packages.txt');
 const LEFT_OUT = [
-  '@effect+tsgo@0.69.0',
-  '@effect+tsgo-linux-x64@0.69.0',
-  'oxlint@1.88.0_oxlint-tsgolint@7.0.2005',
-  'workerd@1.20261012.1',
-  '@bleedingdev+modern-js-ultramodern-create@3.11.3-ultramodern.1_patch_hash=abc',
+  '@effect+tsgo@0.73.2',
+  '@effect+tsgo-linux-x64@0.73.2',
+  'tsrs@7.1.0-beta.tsrs3',
+  '@tsrs+linux-x64@7.1.0-beta.tsrs3',
+  'oxlint@1.94.0',
+  'workerd@1.20261113.1',
+  '@bleedingdev+modern-js-code-tools@3.11.3-ultramodern.17_patch_hash=abc',
 ];
 const STORE = 'app/node_modules/.pnpm';
-const KEPT = ['@effect+platform-node@4.0.7', 'oxc-resolver@11.1.0', 'typescript@5.9.3', 'drizzle-kit@1.0.0'];
+const KEPT = [
+  '@effect+platform-node@4.1.4_effect@4.1.4',
+  'oxc-resolver@11.24.2',
+  'typescript@7.0.2',
+  'drizzle-kit@1.0.0-rc.5-ab785fc',
+];
 const PACK = 'pack-app-release.sh';
 const UNPACK = 'unpack-app-release.sh';
 const HOST = 'app/scripts/zerops/app-host.mts';
@@ -58,10 +65,10 @@ const buildTree = (root: string) =>
         yield* fs.writeFileString(target, entry);
       }
     }
-    yield* fs.makeDirectory(path.join(root, 'app/node_modules/.pnpm/effect@4.0.7/node_modules/effect'), {
+    yield* fs.makeDirectory(path.join(root, 'app/node_modules/.pnpm/effect@4.1.4/node_modules/effect'), {
       recursive: true,
     });
-    yield* fs.symlink('.pnpm/effect@4.0.7/node_modules/effect', path.join(root, LINK));
+    yield* fs.symlink('.pnpm/effect@4.1.4/node_modules/effect', path.join(root, LINK));
     yield* fs.makeDirectory(path.join(root, 'app/scripts/zerops'), { recursive: true });
     yield* fs.writeFileString(path.join(root, HOST), 'export {};\n');
     yield* fs.writeFileString(path.join(root, WORKER), 'export {};\n');
@@ -125,7 +132,7 @@ it.live('packs every runtime path and unpacks it whole into app/, then keeps it 
     for (const entry of yield* runtimePaths) {
       expect(yield* fs.exists(path.join(www, entry)), entry).toBe(true);
     }
-    expect(yield* fs.readLink(path.join(www, LINK))).toBe('.pnpm/effect@4.0.7/node_modules/effect');
+    expect(yield* fs.readLink(path.join(www, LINK))).toBe('.pnpm/effect@4.1.4/node_modules/effect');
     expect(yield* fs.readFileString(path.join(www, STAMP))).toBe(`${digest}\n${hostDigest}\n`);
     expect(yield* fs.exists(path.join(www, WORKER))).toBe(true);
     for (const cache of BUILD_CACHES) {

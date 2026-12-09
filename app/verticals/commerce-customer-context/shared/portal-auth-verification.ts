@@ -1,3 +1,4 @@
+import { ExternalSessionCredentialSchema } from '@app/shared-contracts/external-identity';
 import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@app/shared-contracts/problem-details';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, Schema } from '@modern-js/bff-effect/effect-client';
 import {
@@ -34,25 +35,20 @@ export const CommercePortalAuthVerificationRequestSchema = Schema.Struct({
   sessionRef: verificationFields.sessionRef,
   subjectType: verificationFields.subjectType,
   tenantId: verificationFields.tenantId,
+  /** The customer's own session credential, relayed to be proven against `sessionRef`. */
+  sessionCredential: Schema.optionalKey(ExternalSessionCredentialSchema),
 });
 
 export type CommercePortalAuthVerificationRequest = typeof CommercePortalAuthVerificationRequestSchema.Type;
 
-/** HTTP metadata is open; the two authority headers retain their own codecs. */
-export const CommercePortalAuthVerificationHeadersSchema = Schema.StructWithRest(
-  Schema.Struct({
-    authorization: Schema.optionalKey(
-      Schema.Redacted(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2000))),
-    ),
-    'x-correlation-id': Schema.optionalKey(boundedReference),
-  }),
-  [
-    Schema.Record(
-      Schema.String.check(Schema.isPattern(/^(?!(?:authorization|x-correlation-id)$).+/u)),
-      Schema.Union([Schema.String, Schema.Redacted(Schema.String)]),
-    ),
-  ],
-);
+export const CommercePortalAuthVerificationHeadersSchema = Schema.Struct({
+  authorization: Schema.optionalKey(
+    Schema.Redacted(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2000))),
+  ),
+  'x-correlation-id': Schema.optionalKey(boundedReference),
+});
+
+export type CommercePortalAuthVerificationHeaders = typeof CommercePortalAuthVerificationHeadersSchema.Type;
 
 export const CommercePortalAuthVerificationInvalidProblemSchema = makeProblemDetailsSchema(
   'CommercePortalAuthVerificationInvalidProblem',
@@ -79,16 +75,20 @@ export const commercePortalAuthVerificationProblems = [
 ] as const;
 
 /**
- * Standalone API contract.  The root composition adds this API to its deployment
- * only when Commerce provider verification is installed.
+ * The private provider verification contract, mounted on the deployed Commerce API. It declares the headers it reads,
+ * so a strict composing API must not refuse the transport's own headers.
  */
 export const CommercePortalAuthVerificationApi = HttpApi.make('CommercePortalAuthVerificationApi').add(
-  HttpApiGroup.make('externalAuthenticationVerification').add(
-    HttpApiEndpoint.post('verifyExternalAuthentication', '/portal-auth/internal/verify', {
-      error: commercePortalAuthVerificationProblems,
-      headers: CommercePortalAuthVerificationHeadersSchema,
-      payload: CommercePortalAuthVerificationRequestSchema,
-      success: VerifyExternalAuthenticationResultSchema,
-    }),
-  ),
+  HttpApiGroup.make('externalAuthenticationVerification')
+    .add(
+      HttpApiEndpoint.post('verifyExternalAuthentication', '/portal-auth/internal/verify', {
+        error: commercePortalAuthVerificationProblems,
+        headers: CommercePortalAuthVerificationHeadersSchema,
+        payload: CommercePortalAuthVerificationRequestSchema,
+        success: VerifyExternalAuthenticationResultSchema,
+      }),
+    )
+    .annotate(HttpApi.HeadersParseOptions, { onExcessProperty: 'ignore' }),
 );
+
+export type { VerifyExternalAuthenticationResult } from './portal-auth-contracts.ts';

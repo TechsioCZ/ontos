@@ -13,11 +13,33 @@ export const SourcePersonAdmissionReferenceSchema = Schema.Struct({
   recordId: SourceRecordIdentitySchema,
   occurrenceId: SourceRecordIdentitySchema,
 });
-export const SourcePersonAdmissionRequestSchema = Schema.Struct({
+/** The exact occurrence a caller cites: Party checks that committed occurrence and the current PERSON state. */
+export const SourcePersonOccurrenceRequestSchema = Schema.Struct({
+  /** When given, Party attests this contact belongs to the same current source person. No contact value is disclosed. */
+  contactPointId: Schema.optionalKey(PartyRefSchema.fields.resourceId),
   partyRef: PartyRefSchema,
   sourceReference: SourcePersonAdmissionReferenceSchema,
 });
+const AdmittedRecordSchema = Schema.Struct({
+  source: PartyClientSourceIdentitySchema,
+  recordId: SourceRecordIdentitySchema,
+});
+/**
+ * A standing grant retains record identity, not a caller-picked Party occurrence. Party supplies its own committed
+ * proof: for a named Party, or for an exact contact point whose Party the caller does not know. Party then attests the
+ * contact point belongs to the person the admitted record identifies and returns that Party.
+ */
+export const SourcePersonContactPointRequestSchema = Schema.Struct({
+  admittedRecord: AdmittedRecordSchema,
+  contactPointId: PartyRefSchema.fields.resourceId,
+});
+export const SourcePersonAdmissionRequestSchema = Schema.Union([
+  SourcePersonOccurrenceRequestSchema,
+  Schema.Struct({ admittedRecord: AdmittedRecordSchema, partyRef: PartyRefSchema }),
+  SourcePersonContactPointRequestSchema,
+]);
 export type SourcePersonAdmissionRequest = typeof SourcePersonAdmissionRequestSchema.Type;
+export type SourcePersonOccurrenceRequest = typeof SourcePersonOccurrenceRequestSchema.Type;
 export const SourcePersonAdmissionResponseSchema = Schema.Union([
   Schema.Struct({ outcome: Schema.Literal('NOT_ADMISSIBLE') }),
   Schema.Struct({

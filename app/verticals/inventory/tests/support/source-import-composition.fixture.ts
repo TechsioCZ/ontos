@@ -18,7 +18,8 @@ import {
 import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
 import { sql } from 'drizzle-orm';
-import { Array as EffectArray, Crypto, DateTime, Effect, Order, Schema } from 'effect';
+import { Array as EffectArray, DateTime, Effect, Order, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { Hex } from 'effect/encoding';
 import { HttpApi } from 'effect/http-api';
 import { inventoryManifest } from '../../vertical.manifest.ts';
@@ -150,7 +151,7 @@ export const sourceImportGatewayFixture = Effect.fn('InventorySourceImportTest.g
   readonly tenantId: string;
   readonly tokenIssuer: string;
 }) {
-  const nextId = Crypto.Crypto.use((crypto) => crypto.randomUUIDv4());
+  const nextId = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
   const principalId = yield* nextId;
   const admissionInvocationId = yield* nextId;
   const bindingIncarnation = yield* nextId;

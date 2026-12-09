@@ -113,6 +113,7 @@ const ownerPhase = Effect.fn('PrivacySubjectsRead.ownerPhaseTest')(function* own
         Effect.provideService(
           PrivacySubjectPartyOwner,
           PrivacySubjectPartyOwner.of({
+            contactPointParty: () => Effect.die('Privacy Subjects names its Parties and resolves no contact point'),
             resolve: (requested, scope, canonicalWrite, _sourceReference, _requirement, revision) =>
               // The real Party owner is an outbound fetch; the Core guard refuses it inside the read transaction.
               refuseInsideDatabaseTransaction('outbound-fetch', 'party-registry-api/reads/party-detail').pipe(

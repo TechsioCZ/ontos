@@ -6,10 +6,12 @@ import type {
   ScopedRoutineInvocationError,
   ScopedRoutineParameter,
 } from '@app/core-runtime';
-import { Effect, Redacted, Schema } from 'effect';
-import type { Crypto } from 'effect';
+import { Effect, Match, Redacted, Schema } from 'effect';
+import type { CommerceAuthSha256 } from '../portal-auth/sha256.ts';
+import type { SecureRandom } from 'effect/crypto';
 
 import type {
+  AccessInstant,
   CounterpartyPermissionScope,
   CounterpartyRef,
   PrincipalRef,
@@ -21,14 +23,18 @@ import {
   CounterpartyAccessUnavailable,
 } from '../../shared/domain/access-error.ts';
 import type { CounterpartyInvitationClaimRedemptionService } from '../../shared/domain/invitation-claim-redemption.ts';
-import type { CounterpartyInvitationProofDeliveryService } from '../../shared/domain/invitation-proof-delivery.ts';
+import type { CounterpartyInvitationProofSealerService } from '../../shared/domain/invitation-proof-sealer.ts';
 import type { CounterpartyInvitationClaimAuthorityService } from '../../shared/domain/invitation-claim-authority.ts';
 import type {
   CounterpartyInvitationProofLifecycleService,
   CounterpartyInvitationProofRegistrationInput,
 } from '../../shared/domain/invitation-proof-lifecycle.ts';
-import { InvitationClaimProofReferenceSchema } from '../../shared/domain/invitation-contract.ts';
+import {
+  CounterpartyAccessInvitationDeliveryMethodSchema,
+  InvitationClaimProofReferenceSchema,
+} from '../../shared/domain/invitation-contract.ts';
 import type { VerifiedInvitationClaimAttestation } from '../../shared/domain/invitation-contract.ts';
+import { InvitationContactRuleSchema } from '../../shared/domain/invitation-contact-reference.ts';
 import { CounterpartyPermissionCodeSchema } from '../../shared/domain/permission-catalog.ts';
 
 const ownerModuleKey = 'commerce.customer-context';
@@ -36,8 +42,8 @@ const proofVersion = 'commerce-invitation-proof.v1' as const;
 const invitationExpiredReason = 'The invitation has expired';
 const invitationClaimProofInvalidReason = 'The invitation claim proof is invalid';
 const accessManagementPermission = 'counterparty.access.manage' as const;
-// oxlint-disable-next-line effect-native/no-nullable-schema-field -- PostgreSQL routine result codecs intentionally preserve SQL NULL at the owner boundary.
-const nullableText = Schema.NullOr(Schema.String);
+// Core checks a routine row against its decoded type, so no codec can turn SQL NULL into anything else here: every
+// nullable column below states its own suppression.
 const timestamp = Schema.Union([Schema.Date, Schema.String]);
 type ClaimVerificationInput = Parameters<CounterpartyInvitationClaimAuthorityService['verifyAndConsume']>[0];
 type ClaimRedemptionInput = Parameters<CounterpartyInvitationClaimRedemptionService['redeem']>[0];
@@ -70,7 +76,8 @@ export type CurrentOwnerAccessDecisionReader = (
 
 const RegistrationRowSchema = Schema.Struct({
   operation_outcome: Schema.Literals(['INVALID', 'EXPIRED', 'REGISTERED', 'REPLAYED']),
-  proof_reference: nullableText,
+  // oxlint-disable-next-line effect-native/no-nullable-schema-field -- PostgreSQL returns SQL NULL when no proof was registered or replayed; tracked in: #1663; expires: 2027-03-31.
+  proof_reference: Schema.NullOr(Schema.String),
 });
 type RegistrationRow = typeof RegistrationRowSchema.Type;
 
@@ -99,8 +106,11 @@ const registerProofRoutine = defineScopedRoutine({
 });
 
 const DeliveryStageRowSchema = Schema.Struct({
+  // oxlint-disable-next-line effect-native/no-nullable-schema-field -- PostgreSQL returns SQL NULL when nothing was staged; tracked in: #1663; expires: 2027-03-31.
+  issued_at: Schema.NullOr(timestamp),
   operation_outcome: Schema.Literals(['INVALID', 'STAGED', 'REPLAYED']),
-  proof_reference: nullableText,
+  // oxlint-disable-next-line effect-native/no-nullable-schema-field -- PostgreSQL returns SQL NULL when nothing was staged; tracked in: #1663; expires: 2027-03-31.
+  proof_reference: Schema.NullOr(Schema.String),
 });
 type DeliveryStageRow = typeof DeliveryStageRowSchema.Type;
 
@@ -113,19 +123,78 @@ const stageDeliveryRoutine = defineScopedRoutine({
     { source: 'input', type: 'uuid' },
     { source: 'input', type: 'text' },
     { source: 'input', type: 'uuid' },
+    { source: 'input', type: 'text' },
+    { source: 'input', type: 'text' },
+    { source: 'input', type: 'text' },
   ],
   resultSchema: DeliveryStageRowSchema,
   routineKey: 'counterparty-invitation-proof.stage-delivery',
   schema: 'commerce_customer_context',
 });
 
+/** Every fact is SQL NULL for a proof the routine does not find releasable: none of them may be presented then.
+ * A scoped routine decodes its rows against the TYPE side of this schema (`Schema.toType`), so a transforming schema such as
+ * `OptionFromNullOr` makes every release `scoped_routine_result_invalid`: the facts stay plain nullable fields. */
+const ReleaseRowSchema = Schema.Struct({
+  // oxlint-disable-next-line effect-native/no-nullable-schema-field -- PostgreSQL returns SQL NULL for a proof it does not find releasable; tracked in: #1663; expires: 2027-03-31.
+  contact_rule: Schema.NullOr(InvitationContactRuleSchema),
+  // oxlint-disable-next-line effect-native/no-nullable-schema-field -- PostgreSQL returns SQL NULL for a proof it does not find releasable; tracked in: #1663; expires: 2027-03-31.
+  delivery_method: Schema.NullOr(CounterpartyAccessInvitationDeliveryMethodSchema),
+  // oxlint-disable-next-line effect-native/no-nullable-schema-field -- PostgreSQL returns SQL NULL for a proof it does not find releasable; tracked in: #1663; expires: 2027-03-31.
+  delivery_reference: Schema.NullOr(Schema.String),
+  // oxlint-disable-next-line effect-native/no-nullable-schema-field -- PostgreSQL returns SQL NULL for a proof it does not find releasable; tracked in: #1663; expires: 2027-03-31.
+  expires_at: Schema.NullOr(timestamp),
+  // oxlint-disable-next-line effect-native/no-nullable-schema-field -- PostgreSQL returns SQL NULL for a proof it does not find releasable; tracked in: #1663; expires: 2027-03-31.
+  inviter_principal_id: Schema.NullOr(Schema.String),
+  // oxlint-disable-next-line effect-native/no-nullable-schema-field -- PostgreSQL returns SQL NULL for a proof it does not find releasable; tracked in: #1663; expires: 2027-03-31.
+  sealed_delivery_material: Schema.NullOr(Schema.String),
+  verdict: Schema.Literals([
+    'BINDING_MISMATCH',
+    'CLAIMED',
+    'EXPIRED',
+    'RELEASABLE',
+    'REVOKED',
+    'SUPERSEDED',
+    'UNCONFIRMED',
+  ]),
+});
+
+/** The owner's read-only judgement of one exact, committed invitation proof (#1662). It writes and locks nothing. */
+const readProofReleaseRoutine = defineScopedRoutine({
+  name: 'read_invitation_proof_release',
+  ownerModuleKey,
+  parameters: [
+    { source: 'tenantId', type: 'uuid' },
+    { source: 'legalEntityId', type: 'uuid' },
+    { source: 'input', type: 'uuid' },
+    { source: 'input', type: 'text' },
+    { source: 'input', type: 'uuid' },
+    { source: 'input', type: 'text' },
+    { nullable: true, source: 'input', type: 'text' },
+  ],
+  resultSchema: ReleaseRowSchema,
+  routineKey: 'counterparty-invitation-proof.read-release',
+  schema: 'commerce_customer_context',
+});
+
+/** The exact invitation operation a release is asked about. Anything that differs from the stored row is refused. */
+export interface CounterpartyInvitationReleaseSubject {
+  readonly counterpartyResourceId: string;
+  readonly invitationId: string;
+  readonly issueActionInvocationId: string;
+  readonly proofReference: string;
+  readonly storefrontResourceId: string | null;
+}
+
 const RedemptionRowSchema = Schema.Struct({
   counterparty_resource_id: Schema.String,
   expires_at: timestamp,
   intended_permission_codes: Schema.Array(CounterpartyPermissionCodeSchema),
   operation_outcome: Schema.Literals(['EXPIRED', 'INVALID', 'RATE_LIMITED', 'REDEEMED', 'REPLAYED']),
-  proof_reference: nullableText,
-  storefront_resource_id: nullableText,
+  // oxlint-disable-next-line effect-native/no-nullable-schema-field -- PostgreSQL returns SQL NULL unless the proof was redeemed or replayed; tracked in: #1663; expires: 2027-03-31.
+  proof_reference: Schema.NullOr(Schema.String),
+  // oxlint-disable-next-line effect-native/no-nullable-schema-field -- PostgreSQL returns SQL NULL for an invitation that names no Storefront; tracked in: #1663; expires: 2027-03-31.
+  storefront_resource_id: Schema.NullOr(Schema.String),
 });
 
 const redeemProofRoutine = defineScopedRoutine({
@@ -145,7 +214,8 @@ const redeemProofRoutine = defineScopedRoutine({
 });
 
 const ConsumptionRowSchema = Schema.Struct({
-  attestation_reference: nullableText,
+  // oxlint-disable-next-line effect-native/no-nullable-schema-field -- PostgreSQL returns SQL NULL unless the proof was consumed or replayed; tracked in: #1663; expires: 2027-03-31.
+  attestation_reference: Schema.NullOr(Schema.String),
   operation_outcome: Schema.Literals([
     'CONSUMED',
     'EXPIRED',
@@ -181,12 +251,15 @@ const consumeProofRoutine = defineScopedRoutine({
 });
 
 const InvitationClaimPreflightRowSchema = Schema.Struct({
-  counterparty_resource_id: nullableText,
+  // oxlint-disable-next-line effect-native/no-nullable-schema-field -- PostgreSQL returns SQL NULL when the routine finds no invitation proof to verify; tracked in: #1663; expires: 2027-03-31.
+  counterparty_resource_id: Schema.NullOr(Schema.String),
   // oxlint-disable-next-line effect-native/no-nullable-schema-field -- PostgreSQL returns SQL NULL when no intended permission projection exists; verification fails closed without changing the external codec; expires: 2027-03-31.
   intended_permission_codes: Schema.NullOr(Schema.Array(CounterpartyPermissionCodeSchema)),
-  inviter_principal_id: nullableText,
+  // oxlint-disable-next-line effect-native/no-nullable-schema-field -- PostgreSQL returns SQL NULL when the routine finds no invitation proof to verify; tracked in: #1663; expires: 2027-03-31.
+  inviter_principal_id: Schema.NullOr(Schema.String),
   operation_outcome: Schema.Literals(['CONSUMED', 'EXPIRED', 'INVALID', 'REVOKED', 'VERIFIED']),
-  storefront_resource_id: nullableText,
+  // oxlint-disable-next-line effect-native/no-nullable-schema-field -- PostgreSQL returns SQL NULL when there is no proof to verify or the invitation names no Storefront; tracked in: #1663; expires: 2027-03-31.
+  storefront_resource_id: Schema.NullOr(Schema.String),
 });
 type InvitationClaimPreflightRow = typeof InvitationClaimPreflightRowSchema.Type;
 
@@ -218,10 +291,8 @@ const unavailable = (cause?: unknown) => {
   return cause === undefined ? error : Object.defineProperty(error, 'cause', { enumerable: false, value: cause });
 };
 
-const digestRawProof = (crypto: Crypto.Crypto, rawProof: Redacted.Redacted) =>
-  crypto
-    .digest('SHA-256', new TextEncoder().encode(Redacted.value(rawProof)))
-    .pipe(Effect.map(bytesToHex), Effect.mapError(unavailable));
+const digestRawProof = (digest: CommerceAuthSha256['Service'], rawProof: Redacted.Redacted) =>
+  digest.hash(Redacted.value(rawProof)).pipe(Effect.mapError(unavailable), Effect.map(bytesToHex));
 
 const violation = (
   code: ConstructorParameters<typeof CounterpartyAccessContractViolation>[0]['code'],
@@ -239,6 +310,66 @@ const permissionScope = (storefrontResourceId: string | null): CounterpartyPermi
     : { kind: 'storefront', storefrontKey: storefrontResourceId };
 
 const instant = (value: Date | string): string => (Schema.is(Schema.String)(value) ? value : value.toISOString());
+
+type ReleaseRow = typeof ReleaseRowSchema.Type;
+type ProofReleaseRow =
+  | { readonly verdict: Exclude<ReleaseRow['verdict'], 'RELEASABLE'> }
+  | {
+      readonly contactRule: typeof InvitationContactRuleSchema.Type;
+      readonly deliveryMethod: typeof CounterpartyAccessInvitationDeliveryMethodSchema.Type;
+      readonly deliveryReference: string;
+      readonly expiresAt: AccessInstant;
+      readonly inviterPrincipalId: string;
+      readonly sealed: string;
+      readonly verdict: 'RELEASABLE';
+    };
+
+/** A releasable row names all of its facts; one that does not is an owner that cannot answer, never a refusal. */
+const proofReleaseOf = (row: ReleaseRow | undefined): Effect.Effect<ProofReleaseRow, CounterpartyAccessUnavailable> => {
+  if (row === undefined) {
+    return Effect.fail(unavailable());
+  }
+  const { verdict } = row;
+  if (verdict !== 'RELEASABLE') {
+    return Effect.succeed({ verdict });
+  }
+  if (
+    row.contact_rule === null ||
+    row.delivery_method === null ||
+    row.delivery_reference === null ||
+    row.expires_at === null ||
+    row.inviter_principal_id === null ||
+    row.sealed_delivery_material === null
+  ) {
+    return Effect.fail(unavailable());
+  }
+  return Effect.succeed({
+    contactRule: row.contact_rule,
+    deliveryMethod: row.delivery_method,
+    deliveryReference: row.delivery_reference,
+    expiresAt: instant(row.expires_at),
+    inviterPrincipalId: row.inviter_principal_id,
+    sealed: row.sealed_delivery_material,
+    verdict,
+  });
+};
+
+export const readInvitationProofRelease = (
+  transaction: InvitationClaimScopedRoutineInvoker,
+  subject: CounterpartyInvitationReleaseSubject,
+) =>
+  transaction
+    .invoke(readProofReleaseRoutine, [
+      subject.invitationId,
+      subject.proofReference,
+      subject.issueActionInvocationId,
+      subject.counterpartyResourceId,
+      subject.storefrontResourceId,
+    ])
+    .pipe(
+      Effect.mapError(routineFailure),
+      Effect.flatMap(([row]) => proofReleaseOf(row)),
+    );
 
 const counterpartyRef = (tenantId: string, resourceId: string): CounterpartyRef => ({
   moduleId: 'party.registry',
@@ -291,13 +422,14 @@ const requireInviterAuthority = (
 };
 
 interface ProofLifecycleOwnerScope {
-  readonly crypto: Crypto.Crypto;
-  readonly stageDelivery: CounterpartyInvitationProofDeliveryService['stage'];
+  readonly crypto: SecureRandom.SecureRandom['Service'];
+  readonly digest: CommerceAuthSha256['Service'];
+  readonly seal: CounterpartyInvitationProofSealerService['seal'];
   readonly transaction: InvitationClaimScopedRoutineInvoker;
 }
 
 interface ClaimAuthorityOwnerScope {
-  readonly crypto: Crypto.Crypto;
+  readonly crypto: SecureRandom.SecureRandom['Service'];
   readonly currentOwnerAccess?: CurrentOwnerAccessDecisionReader | undefined;
   readonly transaction: InvitationClaimScopedRoutineInvoker;
 }
@@ -332,40 +464,30 @@ const validateRegistrationTenant = (
       )
     : Effect.void;
 
-const validateClaimTenant = (
-  input: ClaimVerificationInput,
-): Effect.Effect<void, CounterpartyAccessContractViolation> =>
+const validateClaimTenant = (input: ClaimVerificationInput): Effect.Effect<void, CounterpartyAccessContractViolation> =>
   input.claimant.tenantId !== input.invitationRef.tenantId ||
   input.counterpartyRef.tenantId !== input.invitationRef.tenantId ||
   input.inviter.tenantId !== input.invitationRef.tenantId
     ? Effect.fail(violation('invitation_claimant_mismatch', 'The invitation claim proof is outside the trusted Tenant'))
     : Effect.void;
 
-// oxlint-disable-next-line typescript/consistent-return -- The decoded operation outcome is an exhaustive schema union, so every reachable switch branch returns an Effect.
 const validatePreflightOutcome = (
   row: InvitationClaimPreflightRow | undefined,
 ): Effect.Effect<InvitationClaimPreflightRow, CounterpartyAccessContractViolation> => {
   if (row === undefined) {
     return Effect.fail(violation('invitation_claim_proof_invalid', invitationClaimProofInvalidReason));
   }
-  // oxlint-disable-next-line eslint/default-case, effect-native/prefer-match-over-tag-switch -- The decoded operation-outcome schema is exhaustive here, and the grouped invalid/revoked branches are the validator's established failure mapping.
-  switch (row.operation_outcome) {
-    case 'INVALID':
-    case 'REVOKED': {
-      return Effect.fail(violation('invitation_claim_proof_invalid', invitationClaimProofInvalidReason));
-    }
-    case 'EXPIRED': {
-      return Effect.fail(violation('invitation_expired', invitationExpiredReason));
-    }
-    case 'CONSUMED': {
-      return Effect.fail(
-        violation('invitation_claim_proof_consumed', 'The invitation claim proof has already been consumed'),
-      );
-    }
-    case 'VERIFIED': {
-      return Effect.succeed(row);
-    }
-  }
+  return Match.value(row.operation_outcome).pipe(
+    Match.whenOr('INVALID', 'REVOKED', () =>
+      Effect.fail(violation('invitation_claim_proof_invalid', invitationClaimProofInvalidReason)),
+    ),
+    Match.when('EXPIRED', () => Effect.fail(violation('invitation_expired', invitationExpiredReason))),
+    Match.when('CONSUMED', () =>
+      Effect.fail(violation('invitation_claim_proof_consumed', 'The invitation claim proof has already been consumed')),
+    ),
+    Match.when('VERIFIED', () => Effect.succeed(row)),
+    Match.exhaustive,
+  );
 };
 
 const validatePreflightBinding = (
@@ -408,10 +530,11 @@ const validateRegistration = Effect.fn('InvitationClaimAuthorityPersistence.vali
   },
 );
 
-const validateDeliveryStage = (staged: DeliveryStageRow | undefined) =>
-  staged?.operation_outcome === 'STAGED' || staged?.operation_outcome === 'REPLAYED'
-    ? Effect.void
-    : Effect.fail(unavailable());
+/** When the sealed proof was stored. Anything else than a staged row rolls the issuing transaction back. */
+const stagedAt = (staged: DeliveryStageRow | undefined) =>
+  staged === undefined || staged.operation_outcome === 'INVALID' || staged.issued_at === null
+    ? Effect.fail(unavailable())
+    : Effect.succeed(instant(staged.issued_at));
 
 const validateConsumption = Effect.fn('InvitationClaimAuthorityPersistence.validateConsumption')(
   function* validateInvitationProofConsumption(row: ConsumptionRow | undefined): Effect.fn.Return<
@@ -493,12 +616,15 @@ const registerAndStage = Effect.fn('InvitationClaimAuthorityPersistence.register
     input: CounterpartyInvitationProofRegistrationInput,
   ) {
     yield* validateRegistrationTenant(input);
-    const rawProofBytes = yield* ownerScope.crypto.randomBytes(32).pipe(Effect.mapError(unavailable));
+    const rawProofBytes = yield* ownerScope.crypto.randomBytes(32);
     const rawProof = Redacted.make(bytesToHex(rawProofBytes));
-    const digest = yield* digestRawProof(ownerScope.crypto, rawProof);
-    const reference = yield* ownerScope.crypto
-      .randomUUIDv4()
-      .pipe(Effect.mapError(unavailable), Effect.flatMap(proofReference));
+    const [digest, reference] = yield* Effect.all(
+      [
+        digestRawProof(ownerScope.digest, rawProof),
+        Effect.suspend(() => ownerScope.crypto.uuidV4().pipe(Effect.flatMap(proofReference))),
+      ],
+      { concurrency: 1 },
+    );
     const [registration] = yield* ownerScope.transaction
       .invoke(registerProofRoutine, [
         input.invitationRef.resourceId,
@@ -523,27 +649,35 @@ const registerAndStage = Effect.fn('InvitationClaimAuthorityPersistence.register
         state: 'DELIVERY_STAGE_REPLAYED' as const,
       };
     }
-    yield* ownerScope.stageDelivery({
-      actionInvocationId: input.actionInvocationId,
-      counterpartyRef: input.counterpartyRef,
-      deliveryMethod: input.deliveryMethod,
-      deliveryReference: input.deliveryReference,
-      expiresAt: input.expiresAt,
-      invitationRef: input.invitationRef,
-      legalEntityId: input.legalEntityId,
-      proofReference: validatedRegistration.proofReference,
+    // Sealed material, safe state and the Action's outbox reference commit together (#1661): the sealer needs no external
+    // store, so nothing usable exists when this transaction does not commit.
+    const sealedMaterial = yield* ownerScope.seal(
+      {
+        counterpartyResourceId: input.counterpartyRef.resourceId,
+        deliveryMethod: input.deliveryMethod,
+        deliveryReference: input.deliveryReference,
+        expiresAt: input.expiresAt,
+        invitationId: input.invitationRef.resourceId,
+        issueActionInvocationId: input.actionInvocationId,
+        legalEntityId: input.legalEntityId,
+        proofReference: validatedRegistration.proofReference,
+        storefrontResourceId: storefrontId(input.scope),
+        tenantId: input.invitationRef.tenantId,
+      },
       rawProof,
-      scope: input.scope,
-    });
+    );
     const [staged] = yield* ownerScope.transaction
       .invoke(stageDeliveryRoutine, [
         input.invitationRef.resourceId,
         validatedRegistration.proofReference,
         input.actionInvocationId,
+        digest,
+        sealedMaterial,
+        input.contactRule ?? 'COMPANY_TIE',
       ])
       .pipe(Effect.mapError(routineFailure));
-    yield* validateDeliveryStage(staged);
     return {
+      issuedAt: yield* stagedAt(staged),
       proofReference: validatedRegistration.proofReference,
       proofVersion,
       state: 'DELIVERY_STAGED' as const,
@@ -569,9 +703,7 @@ const claimAuthorityForOwnerScope = (
       function* verifyAndConsumeInvitationProof(input: ClaimVerificationInput) {
         yield* validateClaimTenant(input);
         yield* requireInviterAuthority(ownerScope, input);
-        const attestation = yield* ownerScope.crypto
-          .randomUUIDv4()
-          .pipe(Effect.mapError(unavailable), Effect.flatMap(proofReference));
+        const attestation = yield* ownerScope.crypto.uuidV4().pipe(Effect.flatMap(proofReference));
         const [row] = yield* ownerScope.transaction
           .invoke(consumeProofRoutine, [
             input.invitationRef.resourceId,
@@ -607,8 +739,9 @@ const claimAuthorityForOwnerScope = (
 
 export const counterpartyInvitationClaimServicesForTransaction = (
   transaction: InvitationClaimScopedRoutineInvoker,
-  crypto: Crypto.Crypto,
-  delivery: { readonly stage: ProofLifecycleOwnerScope['stageDelivery'] },
+  crypto: SecureRandom.SecureRandom['Service'],
+  digest: CommerceAuthSha256['Service'],
+  proofSeal: { readonly seal: ProofLifecycleOwnerScope['seal'] },
   currentOwnerAccess?: CurrentOwnerAccessDecisionReader,
 ) =>
   Object.freeze({
@@ -619,14 +752,15 @@ export const counterpartyInvitationClaimServicesForTransaction = (
     }),
     proofLifecycle: proofLifecycleForOwnerScope({
       crypto,
-      stageDelivery: delivery.stage,
+      digest,
+      seal: proofSeal.seal,
       transaction,
     }),
   });
 
 export const counterpartyInvitationClaimRedemptionForTransaction = (
   transaction: InvitationClaimScopedRoutineInvoker,
-  crypto: Crypto.Crypto,
+  digestService: CommerceAuthSha256['Service'],
   trustedScope: OperationalScope & { readonly legalEntityId: string },
 ): CounterpartyInvitationClaimRedemptionService => ({
   redeem: Effect.fn('InvitationClaimAuthorityPersistence.redeem')(function* redeemInvitationSecret(
@@ -638,7 +772,7 @@ export const counterpartyInvitationClaimRedemptionForTransaction = (
         'The invitation proof is outside the authenticated Tenant',
       );
     }
-    const digest = yield* digestRawProof(crypto, input.rawProof);
+    const digest = yield* digestRawProof(digestService, input.rawProof);
     const [row] = yield* transaction
       .invoke(redeemProofRoutine, [
         input.invitationRef.resourceId,
@@ -673,6 +807,7 @@ export const counterpartyInvitationClaimRedemptionForTransaction = (
 export const invitationClaimProofRoutineAllowlist = Object.freeze([
   registerProofRoutine,
   stageDeliveryRoutine,
+  readProofReleaseRoutine,
   redeemProofRoutine,
   consumeProofRoutine,
   verifyInvitationClaimAuthorityRoutine,

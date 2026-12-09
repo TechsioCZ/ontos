@@ -21,7 +21,8 @@ import { normalizeContactPhone } from '@app/party-registry/domain/contact-phone-
 import type { PartyRef } from '@app/party-registry/resources/party';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
-import { Crypto, Effect, Option, Predicate, Result, Schema } from 'effect';
+import { Effect, Option, Predicate, Result, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { Hex } from 'effect/encoding';
 import type { CustomerOwnProfile, UpdateCustomerOwnProfile } from '../../../shared/portal-auth/profile-api.ts';
 import { profileConflict, profileInvalid, profileUnavailable } from './problems.ts';
@@ -52,7 +53,7 @@ const acquireOwnProfileGateway = Effect.fn('CustomerOwnProfile.acquireGateway')(
   ) {
     return yield* Effect.fail(profileUnavailable());
   }
-  const crypto = yield* Crypto.Crypto;
+  const crypto = yield* SecureRandom.SecureRandom;
   const issued = yield* acquireDelegatedGatewayContext(
     {
       audience: 'party-registry',
@@ -211,8 +212,7 @@ export const updateCustomerPartyProfile = Effect.fn('CustomerOwnProfile.updatePa
     return yield* Effect.fail(profileInvalid());
   }
   const gateway = yield* acquireOwnProfileGateway(scope);
-  const crypto = yield* Crypto.Crypto;
-  const idempotencyKey = yield* crypto.randomUUIDv4().pipe(Effect.mapError(profileUnavailable));
+  const idempotencyKey = yield* SecureRandom.SecureRandom.use((random) => random.uuidV4());
   const result = yield* executeUpdateRetailCustomerProfileWithAuthorization(
     { attestation: scope.attestation, update: input },
     gateway.authorization,

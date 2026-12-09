@@ -508,9 +508,7 @@ it.live.each(['tenant', 'target', 'composition'] as const)(
 it.live.each(['anonymous', 'selection_required', 'tenant_authenticated'] as const)(
   'does not issue restricted reads for %s, while keeping companyless choices',
   (state) => {
-    const { legalEntityId, legalName, ...tenantIdentity } = identity;
-    void legalEntityId;
-    void legalName;
+    const { legalEntityId: _legalEntityId, legalName: _legalName, ...tenantIdentity } = identity;
     const companylessSession = Schema.decodeUnknownSync(CurrentSessionSchema)(
       state === 'anonymous'
         ? { state }

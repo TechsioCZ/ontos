@@ -2,7 +2,7 @@
  * Replay of direct writes is owned by this isolate. Grant/key pairs and canonical request bytes are stable across retries.
  */
 import { Array as Arr, Clock, Duration, Effect, Schema } from 'effect';
-import type { Crypto } from 'effect';
+import { Digest } from 'effect/crypto';
 
 const TTL_MS = Duration.toMillis(Duration.hours(24));
 const MAX_ENTRIES = 5000;
@@ -48,14 +48,11 @@ const canonicalRequestJson = (value: Schema.Json | undefined): Effect.Effect<str
   return value === undefined ? Effect.succeed('null') : encodeJson(value);
 };
 
-/** SHA-256 of the tool id, newline and canonical input. A digest failure remains a platform defect. */
+/** Lowercase hex SHA-256 of the tool id, newline and canonical input. */
 export const requestHash = Effect.fn('McpReplay.requestHash')(
-  (crypto: Crypto.Crypto, id: string, input: Schema.Json): Effect.Effect<string, Schema.SchemaError> =>
+  (digest: Digest.Digest['Service'], id: string, input: Schema.Json): Effect.Effect<string, Schema.SchemaError> =>
     canonicalRequestJson(input).pipe(
-      Effect.flatMap((canonical) =>
-        crypto.digest('SHA-256', new TextEncoder().encode(`${id}\n${canonical}`)).pipe(Effect.orDie),
-      ),
-      Effect.map((digest) => [...digest].map((byte) => byte.toString(16).padStart(2, '0')).join('')),
+      Effect.flatMap((canonical) => digest.digestHex(Digest.sha256, new TextEncoder().encode(`${id}\n${canonical}`))),
     ),
 );
 

@@ -116,6 +116,8 @@ const PROVIDER_FAILURE_PATH =
   /^\/accounts\/[a-f\d]{32}\/workers\/(?:workers\/[a-z\d][a-z\d-]{0,62}|scripts\/[a-z\d][a-z\d-]{0,62}\/subdomain)$/u;
 const WORKERS_DEV_ROUTE_PATH = /^\/accounts\/[a-f\d]{32}\/workers\/scripts\/[a-z\d][a-z\d-]{0,62}\/subdomain$/u;
 
+const PROVIDER_REQUEST_LINE = /^(?:GET|POST|PUT|PATCH|DELETE) (?<providerPath>\S+) -> (?<providerStatus>[1-5]\d\d)\b/u;
+
 /**
  * An answer Wrangler cannot parse (a gateway's HTML 504, for example) carries no provider code; Wrangler names its
  * request as `METHOD path -> status` instead. Only one such workers.dev route request is kept.
@@ -124,15 +126,16 @@ const parseUnparsedProviderAnswer = (output: string): ProviderFailure | undefine
   if (!/\bReceived a malformed response from the API\b/u.test(output)) {
     return undefined;
   }
-  const requests = [
-    ...output.matchAll(/^\s*(?:GET|POST|PUT|PATCH|DELETE) (?<providerPath>\S+) -> (?<providerStatus>[1-5]\d\d)\b/gmu),
-  ];
+  const requests = output.split('\n').flatMap((line) => {
+    const request = PROVIDER_REQUEST_LINE.exec(line.trimStart());
+    return request === null ? [] : [request];
+  });
   const [request] = requests;
-  const providerPath = request?.groups?.providerPath;
+  const providerPath = request?.groups?.['providerPath'];
   if (requests.length !== 1 || providerPath === undefined || !WORKERS_DEV_ROUTE_PATH.test(providerPath)) {
     return undefined;
   }
-  return { providerPath, providerStatus: Number(request?.groups?.providerStatus) };
+  return { providerPath, providerStatus: Number(request?.groups?.['providerStatus']) };
 };
 
 /** Keeps only one unambiguous provider error pair; captured output is never exposed. */
@@ -151,7 +154,7 @@ const parseProviderFailure = (stderr: string): ProviderFailure | undefined => {
   const pathMatch = /^A request to the Cloudflare API \((?<providerPath>[^)\r\n]*)\) failed\./u.exec(
     output.slice(request.index),
   );
-  const providerPath = pathMatch?.groups?.providerPath;
+  const providerPath = pathMatch?.groups?.['providerPath'];
   const codeMatch = /^\[code: (?<providerCode>0|[1-9]\d*)\]/u.exec(output.slice(code.index));
   if (
     providerPath === undefined ||
@@ -161,7 +164,7 @@ const parseProviderFailure = (stderr: string): ProviderFailure | undefined => {
   ) {
     return undefined;
   }
-  const providerCode = Number(codeMatch.groups?.providerCode);
+  const providerCode = Number(codeMatch.groups?.['providerCode']);
   return Number.isSafeInteger(providerCode) ? { providerCode, providerPath } : undefined;
 };
 

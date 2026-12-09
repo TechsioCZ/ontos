@@ -116,6 +116,7 @@ export const seedRentalCrmOrders = (client: SeedClient, asOf: Date) =>
         snapshot = yield* client.read('crm', Records);
       }
     }
+    const clientsById = new Map(snapshot.state.clients.items.toReversed().map((item) => [item.id, item]));
     const rows: string[] = [];
     for (const spec of plan) {
       const existing = snapshot.state.imports.orders.filter(
@@ -137,7 +138,7 @@ export const seedRentalCrmOrders = (client: SeedClient, asOf: Date) =>
         }
         continue;
       }
-      const customer = snapshot.state.clients.items.find((item) => item.id === spec.clientId);
+      const customer = clientsById.get(spec.clientId);
       if (customer === undefined) {
         return yield* new DemoSeedError({ reason: 'Rental order customer disappeared.' });
       }

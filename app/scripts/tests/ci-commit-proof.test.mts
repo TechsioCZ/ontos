@@ -212,8 +212,8 @@ it.live('requires exact-commit candidate proof to skip gates, and full CI proof 
       return {
         calls: readFileSync(calls, 'utf-8').split('\n').filter(Boolean),
         log: stdout,
-        proven: /^proven=(?<proven>\w+)$/mu.exec(outputs)?.groups?.proven,
-        run: /^run=(?<run>.+)$/mu.exec(outputs)?.groups?.run,
+        proven: /^proven=(?<proven>\w+)$/mu.exec(outputs)?.groups?.['proven'],
+        run: /^run=(?<run>.+)$/mu.exec(outputs)?.groups?.['run'],
         status,
         stderr,
         summary: readFileSync(summary, 'utf-8'),

@@ -13,20 +13,25 @@ import { OwnerActionApprovalApi } from '@app/core-runtime/access/approvals/owner
 // <generated-module-manifest-imports>
 import { acknowledgePrivacyNoticeAction } from './src/actions/acknowledge-privacy-notice.action.ts';
 import { addProcessingPurposeVersionAction } from './src/actions/add-processing-purpose-version.action.ts';
+import { admitSourceProcessingSubjectAction } from './src/actions/admit-source-processing-subject.action.ts';
+import { AdmitSourceProcessingSubjectActionApi } from './shared/apis/admit-source-processing-subject-action.ts';
 import { ApplicabilityDecisionsApi } from './shared/apis/applicability-decisions.ts';
 import { assignDsrResolverAction } from './src/actions/assign-dsr-resolver.action.ts';
 import { assignLegalBasisAction } from './src/actions/assign-legal-basis.action.ts';
 import { assignPrivacyResponsibilityAction } from './src/actions/assign-privacy-responsibility.action.ts';
 import { bindPreVerificationSubjectAction } from './src/actions/bind-pre-verification-subject.action.ts';
+import { BindPreVerificationSubjectActionApi } from './shared/apis/bind-pre-verification-subject-action.ts';
 import { consentSelfServiceAction } from './src/actions/consent-self-service.action.ts';
 import { createDsrCaseAction } from './src/actions/create-dsr-case.action.ts';
 import { createNoticeVersionAction } from './src/actions/create-notice-version.action.ts';
 import { createPrivacySubjectAction } from './src/actions/create-privacy-subject.action.ts';
 import { createProcessingActivityAction } from './src/actions/create-processing-activity.action.ts';
 import { createProcessingPurposeAction } from './src/actions/create-processing-purpose.action.ts';
+import { createSourceProcessingAuthorizationAction } from './src/actions/create-source-processing-authorization.action.ts';
 import { CurrentConsentApi } from './shared/apis/current-consent.ts';
 import { dispatchPrivacyMeasureAction } from './src/actions/dispatch-privacy-measure.action.ts';
 import { DsrCasesApi } from './shared/apis/dsr-cases.ts';
+import { endSourceProcessingAuthorizationAction } from './src/actions/end-source-processing-authorization.action.ts';
 import { enqueueRetentionEvaluationAction } from './src/actions/enqueue-retention-evaluation.action.ts';
 import { evaluateProcessingEligibilityAction } from './src/actions/evaluate-processing-eligibility.action.ts';
 import { issueDsrDeliveryAccessAction } from './src/actions/issue-dsr-delivery-access.action.ts';
@@ -125,6 +130,7 @@ export const privacyRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
       // <generated-module-manifest-actions>
       acknowledgePrivacyNoticeAction,
       addProcessingPurposeVersionAction,
+      admitSourceProcessingSubjectAction,
       assignDsrResolverAction,
       assignLegalBasisAction,
       assignPrivacyResponsibilityAction,
@@ -135,7 +141,9 @@ export const privacyRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
       createPrivacySubjectAction,
       createProcessingActivityAction,
       createProcessingPurposeAction,
+      createSourceProcessingAuthorizationAction,
       dispatchPrivacyMeasureAction,
+      endSourceProcessingAuthorizationAction,
       enqueueRetentionEvaluationAction,
       evaluateProcessingEligibilityAction,
       issueDsrDeliveryAccessAction,
@@ -167,7 +175,9 @@ export const privacyRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
     ],
     api: {
       // <generated-module-manifest-apis>
+      'admit-source-processing-subject-action': AdmitSourceProcessingSubjectActionApi,
       'applicability-decisions': ApplicabilityDecisionsApi,
+      'bind-pre-verification-subject-action': BindPreVerificationSubjectActionApi,
       'current-consent': CurrentConsentApi,
       'dsr-cases': DsrCasesApi,
       'legal-basis-assignments': LegalBasisAssignmentsApi,
@@ -194,6 +204,16 @@ export const privacyRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
     },
     operationContracts: [
       // <generated-module-manifest-operation-contracts>
+      {
+        apiKey: 'admit-source-processing-subject-action',
+        operationKey: 'admitSourceProcessingSubjectAction.execute',
+        registration: admitSourceProcessingSubjectAction,
+      },
+      {
+        apiKey: 'bind-pre-verification-subject-action',
+        operationKey: 'bindPreVerificationSubjectAction.execute',
+        registration: bindPreVerificationSubjectAction,
+      },
       {
         apiKey: 'measure-execution-eligibility',
         operationKey: 'measureExecutionEligibility.execute',
@@ -406,6 +426,20 @@ export const privacyRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
         provider: {
           entrypointKey: 'communications.core.api.privacy-owner-coverage',
           moduleId: communicationsOwnerModule,
+          schemaVersion: '2',
+        },
+      },
+      {
+        // The verified requester, relayed as itself under its selected Legal Entity: commerce-customer-context states the
+        // retention obligations it hands to the Privacy owner (AD-12) only for the person who may read the owner inventory.
+        callers: [{ kind: 'person', legalEntityScope: 'subject' }],
+        condition: 'privacy.core.condition.customer-context-retention-obligations',
+        entrypointKey: 'privacy.core.api.owner-inventory',
+        evidence: ['privacy.core.evidence.current-customer-context-retention-obligations'],
+        key: 'privacy.core.requirement.customer-context-retention-obligations',
+        provider: {
+          entrypointKey: 'commerce.customer-context.api.privacy-retention-obligations',
+          moduleId: commerceOwnerModule,
           schemaVersion: '1',
         },
       },
@@ -481,6 +515,28 @@ export const privacyRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
         evidence: [currentPersonEvidence],
         key: 'privacy.core.requirement.read-subject-source-person',
         provider: { entrypointKey: sourcePersonProvider, moduleId: partyOwnerModule, schemaVersion: '1' },
+      },
+      {
+        condition: currentPersonCondition,
+        entrypointKey: sourceProcessingConsumer,
+        evidence: [currentPersonEvidence],
+        key: 'privacy.core.requirement.source-processing-profile-subject',
+        provider: {
+          entrypointKey: 'commerce.customer-context.api.source-profile-subject',
+          moduleId: commerceOwnerModule,
+          schemaVersion: '1',
+        },
+      },
+      {
+        condition: currentPersonCondition,
+        entrypointKey: 'privacy.core.admit-source-processing-subject',
+        evidence: [currentPersonEvidence],
+        key: 'privacy.core.requirement.admit-profile-subject',
+        provider: {
+          entrypointKey: 'commerce.customer-context.api.source-profile-subject',
+          moduleId: commerceOwnerModule,
+          schemaVersion: '1',
+        },
       },
       {
         condition: currentPersonCondition,

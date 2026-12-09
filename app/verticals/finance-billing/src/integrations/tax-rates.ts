@@ -7,7 +7,8 @@ import {
   executeApplicableTaxRuleSetWithAuthorization,
   executeSellerVatRegimeAtInstantWithAuthorization,
 } from '@app/tax/api/client';
-import { Context, Crypto, Effect, Layer, Match, Schema } from 'effect';
+import { Context, Effect, Layer, Match, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { GATEWAY_MODULE_NOT_INSTALLED_TYPE } from '@app/shared-contracts';
 import { FinanceReferenceUnavailable } from '../../shared/actions/apply-command.ts';
 import type { VatChoices, VatClassificationRate } from '../../shared/apis/vat-choices.ts';
@@ -86,7 +87,7 @@ export class FinanceTaxRates extends Context.Service<FinanceTaxRates, FinanceTax
 export const FinanceTaxRatesLive = Layer.effect(
   FinanceTaxRates,
   Effect.gen(function* financeTaxRatesLayer() {
-    const crypto = yield* Crypto.Crypto;
+    const crypto = yield* SecureRandom.SecureRandom;
     /** A fresh single-use module-call assertion naming Finance as the caller and the call's subject. */
     const taxCredential = (call: TaxCall) =>
       acquireDelegatedGatewayContext(

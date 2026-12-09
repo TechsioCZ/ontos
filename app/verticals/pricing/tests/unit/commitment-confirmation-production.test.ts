@@ -11,7 +11,8 @@ import type { OperationalScope } from '@app/core-runtime';
 import { makeReadTestHarness } from '@app/core-runtime/testing/reads';
 import { makeModuleContractFixture } from '@app/core-runtime/testing/module-contract';
 import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime/auth/system-principal-context-provenance';
-import { ConfigProvider, Crypto, DateTime, Effect, Layer, Match, Redacted, Schema } from 'effect';
+import { ConfigProvider, DateTime, Effect, Layer, Match, Redacted, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient } from 'effect/http';
 import { expect, it } from 'effect-rstest';
 
@@ -127,7 +128,7 @@ const productionForScope = (
   installedScope: OperationalScope,
   compositionRevision: string | undefined,
 ) =>
-  Crypto.Crypto.pipe(
+  SecureRandom.SecureRandom.pipe(
     Effect.flatMap((crypto) =>
       commitmentConfirmationProductionForScope(transaction, installedScope, compositionRevision, crypto),
     ),

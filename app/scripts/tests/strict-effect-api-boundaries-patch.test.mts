@@ -23,7 +23,7 @@ const boundaryDiagnostic =
 const boundaryDiagnosticOccurrences =
   /API modules must use concrete request, response and error schemas; Schema\.UnknownFromJsonString, Schema\.Unknown and Schema\.Any are forbidden in UltraModern API code\./gu;
 const cleanOutput =
-  /^(?:Found 0 warnings and 0 errors\.\r?\nFinished in \d+(?:\.\d+)?(?:ms|s) on \d+ files? with \d+ rules using \d+ threads?\.\r?\n)?$/u;
+  /^(?:Found 0 warnings and 0 errors\.\r?\nFinished in [\d.]+m?s on \d+ files? with \d+ rules using \d+ threads?\.\r?\n)?$/u;
 
 const require = createRequire(import.meta.url);
 const packageEntry = pathToFileURL(require.resolve(codeToolsPackage));

@@ -1,4 +1,4 @@
-import { DateTime, Effect, Schema } from 'effect';
+import { Array as EffectArray, DateTime, Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { MerchandiseStateSchema } from '../../shared/apis/records.ts';
 import type { MerchandiseState } from '../../shared/apis/records.ts';
@@ -81,7 +81,7 @@ const order = (
   shippingMethod: 'OSOBNI_ODBER',
 });
 const stockOf = (current: MerchandiseState) =>
-  recordOf(current.products[0], current.movements).variantRecords?.[0]?.stockOnHand;
+  recordOf(EffectArray.getUnsafe(current.products, 0), current.movements).variantRecords?.[0]?.stockOnHand;
 
 // Demo cleanup tests explicitly construct demo records; actual placements are never marked simulated.
 const asDemo = (current: MerchandiseState): MerchandiseState => ({
@@ -307,7 +307,7 @@ it.effect('archives a live product hidden, retains the ledger and actor audit, a
       { _tag: 'ArchiveProduct', id: 'product-1', reason: 'Úklid testovacích dat' },
       'archive',
     );
-    const [product] = archived.state.products;
+    const product = EffectArray.getUnsafe(archived.state.products, 0);
     expect([product?.active, product?.published]).toEqual([false, false]);
     expect(product?.demoArchive?.actor).toEqual(actor);
     expect(product?.demoArchive?.reason).toBe('Úklid testovacích dat');
@@ -321,7 +321,7 @@ it.effect('archives a live product hidden, retains the ledger and actor audit, a
 it.effect('legacy removed order repair is explicit and ledger-idempotent', () =>
   Effect.gen(function* merchandiseScenario10() {
     const placed = yield* run(state, order(100, 'legacy-removed-order'), 'legacy-order');
-    const [original] = placed.state.orders;
+    const original = EffectArray.getUnsafe(placed.state.orders, 0);
     const legacy = {
       ...placed.state,
       orders: [
@@ -400,7 +400,7 @@ it.effect('dry-run validates actual cart without fake contact or address and sav
 
 it.effect('dry-run and submission refuse a cart whose variant debit would narrow the parent balance', () =>
   Effect.gen(function* merchandiseScenarioInvalidParentBalance() {
-    const [product] = state.products;
+    const product = EffectArray.getUnsafe(state.products, 0);
     const [variant] = requireFixture(requireFixture(product).variants);
     const { packageQuantity: _package, ...sellable } = requireFixture(variant);
     const seeded = Schema.decodeUnknownSync(MerchandiseStateSchema)({
@@ -428,7 +428,7 @@ it.effect('dry-run and submission refuse a cart whose variant debit would narrow
 );
 
 it('replenishment uses the product minimum, independently of variant availability', () => {
-  const [product] = state.products;
+  const product = EffectArray.getUnsafe(state.products, 0);
   const { variants: _variants, ...base } = requireFixture(product);
   expect(
     toProductRecord({ ...base, lowStockThreshold: 0 }, { total: 0, variants: new Map() }, TEST_RATES, {}),
@@ -446,7 +446,10 @@ it('replenishment uses the product minimum, independently of variant availabilit
     ...product,
     variants: [
       ...requireFixture(product.variants),
-      { ...requireFixture(product.variants)[0], id: Schema.decodeUnknownSync(VariantIdSchema)('empty-variant') },
+      {
+        ...EffectArray.getUnsafe(requireFixture(product.variants), 0),
+        id: Schema.decodeUnknownSync(VariantIdSchema)('empty-variant'),
+      },
     ],
   };
   const record = toProductRecord(mixed, { total: 500, variants: new Map([['item-1', 500]]) }, TEST_RATES, {});

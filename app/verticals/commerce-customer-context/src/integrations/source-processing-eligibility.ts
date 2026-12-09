@@ -8,7 +8,8 @@ import { executeSourceProcessingEligibilityWithAuthorization } from '@app/privac
 import { SourceProcessingEligibilitySetResponseSchema } from '@app/privacy-contracts/source-processing-eligibility-set';
 import { executeSourceProcessingEligibilitySetWithAuthorization } from '@app/privacy-contracts/source-processing-eligibility-set/client';
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
-import { Context, Crypto, DateTime, Effect, Layer, Schema } from 'effect';
+import { Context, DateTime, Effect, Layer, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { sourceSyncProcessingSelected, requireSourceSyncProcessingPermit } from './source-sync-processing.ts';
 import type { CommerceSourceProcessingAuthority } from './source-sync-processing.ts';
 import { commerceSourceDelegationSubject } from './source-delegation-subject.ts';
@@ -53,7 +54,7 @@ export class CommerceSourceProcessingEligibility extends Context.Service<
 export const commerceSourceProcessingEligibilityLive = Layer.effect(
   CommerceSourceProcessingEligibility,
   Effect.gen(function* commerceSourceProcessingEligibility() {
-    const crypto = yield* Crypto.Crypto;
+    const crypto = yield* SecureRandom.SecureRandom;
     return {
       check: Effect.fn('CommerceSourceProcessingEligibility.check')(
         function* check(scope, input, operationRequirementKey) {

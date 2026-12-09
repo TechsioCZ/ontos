@@ -1,4 +1,4 @@
-import { DateTime, Effect, Schema } from 'effect';
+import { Array as EffectArray, DateTime, Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { MerchandiseCommandSchema, MerchandiseLifecycleConflict } from '../../shared/actions/apply-command.ts';
 import type { MerchandiseState } from '../../shared/apis/records.ts';
@@ -63,7 +63,7 @@ it.effect('saves a note on a 1 000-piece order without modifying quantity or sto
     const state = yield* seeded;
     const changed = yield* apply(state, {
       _tag: 'EditOrder',
-      id: state.orders[0].id,
+      id: EffectArray.getUnsafe(state.orders, 0).id,
       note: 'Upřesnění objednávky',
       reason: 'Dohoda se zákazníkem',
     });
@@ -81,7 +81,7 @@ it.effect('cleans a terminal DEMO order with retained audit and submission repla
     };
     const changed = yield* apply(terminal, {
       _tag: 'RemoveDemoOrder',
-      id: terminal.orders[0].id,
+      id: EffectArray.getUnsafe(terminal.orders, 0).id,
       reason: 'Úklid prezentace',
     });
     expect(changed.state.orders[0]?.demoCleanup?.actor).toEqual(actor);
@@ -95,7 +95,7 @@ it.effect('cleans a terminal DEMO order with retained audit and submission repla
     ).toBe(0);
     const repeat = yield* apply(changed.state, {
       _tag: 'RemoveDemoOrder',
-      id: terminal.orders[0].id,
+      id: EffectArray.getUnsafe(terminal.orders, 0).id,
       reason: 'Úklid prezentace',
     });
     expect(repeat.state).toBe(changed.state);
@@ -108,7 +108,7 @@ it.effect('never removes non-DEMO or staff orders', () =>
       const guarded = { ...state, orders: state.orders.map((order) => ({ ...order, ...patch })) };
       const failure = yield* apply(guarded, {
         _tag: 'RemoveDemoOrder',
-        id: state.orders[0].id,
+        id: EffectArray.getUnsafe(state.orders, 0).id,
         reason: 'Úklid prezentace',
       }).pipe(Effect.flip);
       expect(Schema.is(MerchandiseLifecycleConflict)(failure)).toBe(true);

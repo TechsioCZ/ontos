@@ -25,7 +25,8 @@ import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platf
 import { HttpApi, HttpApiBuilder, HttpRouter, HttpServer } from '@modern-js/bff-effect/effect-edge';
 import { sql } from 'drizzle-orm';
 import { ConfigProvider, Context, DateTime, Effect, Layer, Predicate, Redacted, Schema } from 'effect';
-import type { Crypto, Scope } from 'effect';
+import type { Scope } from 'effect';
+import type { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient, HttpServerResponse } from 'effect/http';
 import { SignJWT, decodeJwt } from 'jose';
 
@@ -230,7 +231,7 @@ export const makeEnrollmentProfileReconciliationFixture = Effect.fn('EnrollmentP
         makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
       ),
     );
-    const ambient = yield* Effect.context<Crypto.Crypto | Scope.Scope>();
+    const ambient = yield* Effect.context<SecureRandom.SecureRandom | Scope.Scope>();
     const context = Context.merge(ambient, yield* Layer.build(fixture.layer.pipe(Layer.provideMerge(owners))));
     const runtime = Context.get(context, ActionRuntime);
     const recoveries: {

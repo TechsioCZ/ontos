@@ -79,7 +79,7 @@ const decodePayload = Schema.decodeUnknownEffect(ApplyCommandPayloadSchema);
 const decodeMessagePayload = Schema.decodeUnknownEffect(OutboxPayloadSchema);
 
 const seed = Effect.fn('seed')(function* seed(id: string, stage: OpportunityStage) {
-  const command = yield* decodeCommand({
+  return yield* decodeCommand({
     _tag: 'CreateOpportunity',
     expectedCloseDate: '2026-12-31',
     lines: [productLine, freeTextLine],
@@ -88,7 +88,6 @@ const seed = Effect.fn('seed')(function* seed(id: string, stage: OpportunityStag
     stage,
     title: `Deal ${id}`,
   });
-  return command;
 });
 
 /** In-memory owner services: the real state machine, a revision counter, and a fixed clock. */

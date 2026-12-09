@@ -217,12 +217,9 @@ export const renderAccessCatalogArtifact = (
 export const registeredWorkloadCallers = (sources: readonly RegisteredWorkloadCallSource[]): readonly string[] =>
   sortedBy(
     new Set(
-      sources
-        .filter(
-          ({ calls, manifest }) =>
-            REGISTERED_WORKLOAD_CALLS_KEY.test(manifest) && REGISTERED_WORKLOAD_CALL_AUDIENCE.test(calls),
-        )
-        .map(({ appId }) => appId),
+      sources.flatMap(({ appId, calls, manifest }) =>
+        REGISTERED_WORKLOAD_CALLS_KEY.test(manifest) && REGISTERED_WORKLOAD_CALL_AUDIENCE.test(calls) ? [appId] : [],
+      ),
     ),
     compareText,
   );
@@ -351,12 +348,11 @@ export const readAccessCatalogArtifactDocument = (
           ),
         ),
       );
-    const artifact = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(AccessCatalogArtifactSchema))(source).pipe(
+    return yield* Schema.decodeUnknownEffect(Schema.fromJsonString(AccessCatalogArtifactSchema))(source).pipe(
       Effect.mapError(() =>
         refusal('artifact_unreadable', `${AUTHORIZATION_CATALOG_ARTIFACT_PATH} does not match the descriptor contract`),
       ),
     );
-    return artifact;
   });
 
 /** The human catalog projection still requires the complete, current document schema. */

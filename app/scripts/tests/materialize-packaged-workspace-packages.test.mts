@@ -128,7 +128,7 @@ const removeTypeScriptSources = async (directory: string) => {
   const relativePaths = await readdir(directory, { recursive: true });
   await Promise.all(
     relativePaths
-      .filter((relative) => /\.(?:c|m)?tsx?$/u.test(relative) && !relative.endsWith('.d.ts'))
+      .filter((relative) => /\.[cm]?tsx?$/u.test(relative) && !relative.endsWith('.d.ts'))
       .map((relative) => rm(path.join(directory, relative))),
   );
 };

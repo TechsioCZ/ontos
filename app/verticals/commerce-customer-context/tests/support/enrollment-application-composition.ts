@@ -103,16 +103,33 @@ const compiledProviderFederation = Effect.fn('EnrollmentTests.compiledProviderFe
   },
 );
 
-/** A dependency owner exactly as its build published it: no owner registration is imported, no generator runs. */
-const compiledProvider = Effect.fn('EnrollmentTests.compiledProvider')(function* compiledProvider(appId: string) {
+/**
+ * A dependency owner exactly as its build published it: no owner registration is imported, no generator runs. A
+ * provider API that runs from source in the same process names its own build; the release the composition approves
+ * for it must be that build, not the marker of the compiled output beside it.
+ */
+const compiledProvider = Effect.fn('EnrollmentTests.compiledProvider')(function* compiledProvider(
+  appId: string,
+  runtimeMarker: string | undefined,
+) {
   const contractFile = `verticals/${appId}/dist/public/.well-known/ontos-module-manifest.json`;
-  const contractDocument = yield* readCompiled(contractFile);
-  const contract = yield* Schema.decodeEffect(contractJson)(contractDocument).pipe(
+  const compiledDocument = yield* readCompiled(contractFile);
+  const compiledContract = yield* Schema.decodeEffect(contractJson)(compiledDocument).pipe(
     Effect.mapError((cause) => invalidCompiledInput(contractFile, cause)),
   );
-  if (contract.deployment.appId !== appId) {
-    return yield* invalidCompiledInput(contractFile, `it publishes ${contract.deployment.appId}, not ${appId}`);
+  if (compiledContract.deployment.appId !== appId) {
+    return yield* invalidCompiledInput(contractFile, `it publishes ${compiledContract.deployment.appId}, not ${appId}`);
   }
+  const contract =
+    runtimeMarker === undefined
+      ? compiledContract
+      : { ...compiledContract, deployment: { ...compiledContract.deployment, buildMarker: runtimeMarker } };
+  const contractDocument =
+    runtimeMarker === undefined
+      ? compiledDocument
+      : yield* Schema.encodeEffect(contractJson)(contract).pipe(
+          Effect.mapError((cause) => invalidCompiledInput(contractFile, cause)),
+        );
   const federation = yield* compiledProviderFederation(appId, contract);
   return yield* Effect.succeed({ appId, contract, contractDocument, federation });
 });
@@ -312,8 +329,16 @@ const composedModule = (
  * promotable release is claimed, and no input is ever replaced by a placeholder.
  */
 export const makeEnrollmentApplicationCompositionSnapshot = Effect.fn('EnrollmentTests.makeApplicationComposition')(
-  function* makeEnrollmentApplicationComposition(buildMarker: string, additionalAppIds: readonly string[]) {
-    const providers = yield* Effect.forEach(additionalAppIds, compiledProvider, { concurrency: 1 });
+  function* makeEnrollmentApplicationComposition(
+    buildMarker: string,
+    additionalAppIds: readonly string[],
+    providerRuntimeMarkers: Readonly<Record<string, string>> = {},
+  ) {
+    const providers = yield* Effect.forEach(
+      additionalAppIds,
+      (appId) => compiledProvider(appId, providerRuntimeMarkers[appId]),
+      { concurrency: 1 },
+    );
     const contract = yield* ownerContract(buildMarker);
     const contractDocument = yield* Schema.encodeEffect(contractJson)(contract).pipe(
       Effect.mapError(invalidOwnerSource),

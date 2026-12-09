@@ -8,7 +8,6 @@ import { sql } from 'drizzle-orm';
 import {
   Array as EffectArray,
   Context,
-  Crypto,
   DateTime,
   Deferred,
   Effect,
@@ -20,6 +19,7 @@ import {
   Schedule,
   Schema,
 } from 'effect';
+import { Digest, SecureRandom } from 'effect/crypto';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
@@ -530,9 +530,9 @@ const seedAccess = (admin: PgClient.PgClient) =>
 const disposableDatabase = Effect.gen(function* disposableDatabaseEffect() {
   // This disposable-database suite uses explicit process configuration, never the workspace .env.
   const connections = yield* loadDatabaseConnectionPair({ envPath: `${import.meta.filename}.no-environment-file` });
-  const crypto = yield* Crypto.Crypto;
+  const crypto = yield* SecureRandom.SecureRandom;
   const bootstrap = yield* makeTestPgClient(connections.admin.connectionString, { maxConnections: 1 });
-  const name = `access_owner_runner_${(yield* crypto.randomUUIDv4()).replaceAll('-', '')}`;
+  const name = `access_owner_runner_${(yield* crypto.uuidV4()).replaceAll('-', '')}`;
   yield* bootstrap.unsafe(`create database "${name}"`).pipe(Effect.orDie);
   yield* Effect.addFinalizer(() =>
     bootstrap.unsafe(`drop database if exists "${name}" with (force)`).pipe(Effect.orDie),
@@ -582,7 +582,7 @@ interface LiveMandateStores {
 const liveApprovals = Effect.fn('OwnerRunnerFixture.liveApprovals')(function* liveApprovalsEffect(
   executor: LiveDatabase,
 ) {
-  const crypto = yield* Crypto.Crypto;
+  const crypto = yield* SecureRandom.SecureRandom;
   const frozenCommands = makeDrizzleFrozenCommandStore({ enrollment: APP_DATABASE_IDENTITY_ENROLLMENT, executor });
   const changes = makeAccessChangesDrizzleStore({ enrollment: APP_DATABASE_IDENTITY_ENROLLMENT, executor });
   const records = Context.get(
@@ -801,7 +801,7 @@ interface RuntimeSeams {
 
 const makeRuntime = (
   executor: LiveDatabase,
-  crypto: Crypto.Crypto,
+  crypto: SecureRandom.SecureRandom['Service'],
   dispatch: ActionMandateDispatch,
   owner: RegisteredActionOwnerV2,
   accessDecision: BoundAccessGate = makeScriptedBoundAccessGate('allowed').bound,
@@ -1155,7 +1155,7 @@ const ownerRunnerFixture = Effect.fn('OwnerRunnerFixture.scenario')(function* ow
  */
 const parkAndApprove = Effect.fn('OwnerRunnerFixture.parkAndApprove')(function* parkAndApproveEffect(input: {
   readonly admin: PgClient.PgClient;
-  readonly crypto: Crypto.Crypto;
+  readonly crypto: SecureRandom.SecureRandom['Service'];
   readonly dispatch: ActionMandateDispatch;
   readonly eva: OperationalScope;
   readonly executor: LiveDatabase;
@@ -1224,13 +1224,14 @@ it('publishes the real registration of each Action, never a fabricated declarati
   });
 });
 
-it.layer(
-  Layer.mergeAll(
-    NodeServices.layer,
-    NodeCrypto.layer,
-    Layer.succeed(DatabaseIdentityEnrollmentContext, APP_DATABASE_IDENTITY_ENROLLMENT),
-  ),
-)('access approvals owner runner over a real catalog Action', (suite) => {
+const approvalNativeServices = Layer.mergeAll(
+  NodeServices.layer,
+  NodeCrypto.layerSecureRandom,
+  Digest.layerWebCrypto,
+  Layer.succeed(DatabaseIdentityEnrollmentContext, APP_DATABASE_IDENTITY_ENROLLMENT),
+);
+
+it.layer(approvalNativeServices)('access approvals owner runner over a real catalog Action', (suite) => {
   suite.effect('runs the real owner Action once and answers a committed retry with its receipt', () =>
     onLiveClock(
       Effect.gen(function* ownerRunsOnce() {
@@ -1238,7 +1239,7 @@ it.layer(
         const { dispatch, live, owner } = yield* ownerRunnerFixture(adminExecutor, executor);
         const jana = yield* scopeFor(JANA);
         const eva = yield* scopeFor(EVA);
-        const crypto = yield* Crypto.Crypto;
+        const crypto = yield* SecureRandom.SecureRandom;
         // The runner's own propose request parks the real command; the lifecycle approves it.
         const { approved, mandateId, proposalId } = yield* parkAndApprove({
           admin,
@@ -1282,7 +1283,7 @@ it.layer(
         const { dispatch, live, owner } = yield* ownerRunnerFixture(adminExecutor, executor);
         const jana = yield* scopeFor(JANA);
         const eva = yield* scopeFor(EVA);
-        const crypto = yield* Crypto.Crypto;
+        const crypto = yield* SecureRandom.SecureRandom;
         const { mandateId, proposalId } = yield* parkAndApprove({
           admin,
           crypto,
@@ -1330,7 +1331,7 @@ it.layer(
         // seeded for it: a grant never widens a declaration (O43/O44).
         expect(yield* refusalOf(proposeRunOnlyCoreAction(live, jana))).toBe('capability_not_proposable');
 
-        const crypto = yield* Crypto.Crypto;
+        const crypto = yield* SecureRandom.SecureRandom;
         const { mandateId, proposalId } = yield* parkAndApprove({
           admin,
           crypto,
@@ -1403,7 +1404,7 @@ it.layer(
         const eva = yield* scopeFor(EVA);
         const writerOperation = uid(997);
 
-        const crypto = yield* Crypto.Crypto;
+        const crypto = yield* SecureRandom.SecureRandom;
         const { mandateId, proposalId } = yield* parkAndApprove({
           admin,
           crypto,
@@ -1497,7 +1498,7 @@ it.layer(
         const eva = yield* scopeFor(EVA);
         const writerOperation = uid(997);
 
-        const crypto = yield* Crypto.Crypto;
+        const crypto = yield* SecureRandom.SecureRandom;
         const { mandateId, proposalId } = yield* parkAndApprove({
           admin,
           crypto,
@@ -1586,7 +1587,7 @@ it.layer(
         const { bound, calls, dispatch, owner } = yield* ownerRunnerFixture(adminExecutor, executor);
         const jana = yield* scopeFor(JANA);
         const eva = yield* scopeFor(EVA);
-        const crypto = yield* Crypto.Crypto;
+        const crypto = yield* SecureRandom.SecureRandom;
         const runtime = makeRuntime(
           executor,
           crypto,
@@ -1680,7 +1681,7 @@ it.layer(
         const { admin, adminExecutor, executor } = yield* disposableDatabase;
         const { dispatch, owner } = yield* ownerRunnerFixture(adminExecutor, executor);
         const jana = yield* scopeFor(JANA);
-        const crypto = yield* Crypto.Crypto;
+        const crypto = yield* SecureRandom.SecureRandom;
         const runtime = makeRuntime(
           executor,
           crypto,
@@ -1726,7 +1727,7 @@ it.layer(
         const { admin, adminExecutor, executor } = yield* disposableDatabase;
         const { dispatch, owner } = yield* ownerRunnerFixture(adminExecutor, executor);
         const jana = yield* scopeFor(JANA);
-        const crypto = yield* Crypto.Crypto;
+        const crypto = yield* SecureRandom.SecureRandom;
         const failNextPark = yield* Ref.make(true);
         const parksReached = yield* Ref.make(0);
         const rollbackKey = 'owner-runner-rollback';
@@ -1770,7 +1771,7 @@ it.layer(
         const { admin, adminExecutor, executor } = yield* disposableDatabase;
         const { dispatch, owner } = yield* ownerRunnerFixture(adminExecutor, executor);
         const jana = yield* scopeFor(JANA);
-        const crypto = yield* Crypto.Crypto;
+        const crypto = yield* SecureRandom.SecureRandom;
         const runtime = makeRuntime(
           executor,
           crypto,

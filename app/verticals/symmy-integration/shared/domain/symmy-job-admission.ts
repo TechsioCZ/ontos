@@ -1,7 +1,10 @@
 import { Schema } from 'effect';
 import { SymmyDurableJobRouteKeySchema, SymmyJobIdSchema } from './symmy-job-identities.ts';
 import { SymmyCustomerRowsSchema } from './symmy-customer-batch.ts';
-import { SymmyGroupCustomerRowsSchema } from './symmy-customer-group-batch.ts';
+import {
+  SymmyGroupCustomerRowsSchema,
+  SymmyGroupMembershipCustomerResolutionSchema,
+} from './symmy-customer-group-batch.ts';
 import { SymmyInternalExecutionPlanSchema } from './symmy-job-execution.ts';
 import { SymmyPriceBatchSchema, SymmyPriceReviseFactsListSchema } from './symmy-price-batch.ts';
 import { SymmyPriceListRowsSchema } from './symmy-price-list-batch.ts';
@@ -24,6 +27,7 @@ interface AdmissionFields {
   readonly contractVersion?: unknown;
   readonly customers?: unknown;
   readonly fixtureId?: unknown;
+  readonly groupCustomerFacts?: unknown;
   readonly groupCustomers?: unknown;
   readonly plan?: unknown;
   readonly priceBatch?: unknown;
@@ -35,8 +39,8 @@ interface AdmissionFields {
 }
 const carriesNoProductSource = ({ priceGroupFacts, products }: AdmissionFields) =>
   products === undefined && priceGroupFacts === undefined;
-const carriesNoCustomerSource = ({ customers, groupCustomers }: AdmissionFields) =>
-  customers === undefined && groupCustomers === undefined;
+const carriesNoCustomerSource = ({ customers, groupCustomerFacts, groupCustomers }: AdmissionFields) =>
+  customers === undefined && groupCustomers === undefined && groupCustomerFacts === undefined;
 const carriesNoFixtureSource = ({ code, contractVersion, fixtureId, plan }: AdmissionFields) =>
   code === undefined && fixtureId === undefined && contractVersion === undefined && plan === undefined;
 const priceListsAdmissionValid = (fields: AdmissionFields) =>
@@ -64,6 +68,7 @@ const productsAdmissionValid = (fields: AdmissionFields) =>
 const customersAdmissionValid = (fields: AdmissionFields) =>
   fields.customers !== undefined &&
   fields.groupCustomers === undefined &&
+  fields.groupCustomerFacts === undefined &&
   fields.priceLists === undefined &&
   fields.priceBatch === undefined &&
   fields.reviseFacts === undefined &&
@@ -100,7 +105,8 @@ export const AdmitSymmyJobPayloadSchema = Schema.Struct({
   /** The public customers. The route enrollment and the admission supply every owner fact the body lacks. */
   customers: Schema.optionalKey(SymmyCustomerRowsSchema),
   fixtureId: Schema.optionalKey(SymmyFixtureIdSchema),
-  /** The public customers of the group the code selects. The admission resolves each to its profile. */
+  /** Fresh queried customer authority and current profiles; only exact replay may omit the owner resolution. */
+  groupCustomerFacts: Schema.optionalKey(SymmyGroupMembershipCustomerResolutionSchema),
   groupCustomers: Schema.optionalKey(SymmyGroupCustomerRowsSchema),
   idempotencyKey: SymmyClientIdempotencyKeySchema,
   plan: Schema.optionalKey(SymmyInternalExecutionPlanSchema),
@@ -148,7 +154,28 @@ export type AdmitSymmyJobPayload = typeof AdmitSymmyJobPayloadSchema.Type;
 export const AdmitSymmyJobResultSchema = Schema.Struct({
   jobId: SymmyJobIdSchema,
   phase: Schema.Literal('admitted'),
-});
+  sourceBindingCommitments: Schema.optionalKey(Schema.Array(Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u)))),
+  sourceEffectCommitments: Schema.optionalKey(
+    Schema.Array(Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u))).check(Schema.isMaxLength(16)),
+  ),
+  sourcePreparationId: Schema.optionalKey(
+    Schema.String.check(Schema.isUUID()).pipe(
+      Schema.brand('SourceAdmissionPreparationId'),
+      Schema.decodeTo(Schema.String),
+    ),
+  ),
+}).check(
+  Schema.makeFilter(({ sourceBindingCommitments, sourcePreparationId }) => {
+    if (sourcePreparationId === undefined) {
+      return sourceBindingCommitments === undefined ? undefined : 'A selection must name its exact preparation';
+    }
+    return sourceBindingCommitments !== undefined &&
+      sourceBindingCommitments.length > 0 &&
+      new Set(sourceBindingCommitments).size === sourceBindingCommitments.length
+      ? undefined
+      : 'A preparation selects at least one distinct binding';
+  }),
+);
 
 export class AdmitSymmyJobRejected extends Schema.TaggedError<AdmitSymmyJobRejected>()('AdmitSymmyJobRejected', {
   code: Schema.Literals([

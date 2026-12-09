@@ -14,15 +14,17 @@ export const permissionUniverseUnion = Effect.fn('People.permissionUniverseUnion
     before: readonly PermissionUniverseEntry[],
     after: readonly PermissionUniverseEntry[],
   ) {
-    const beforeEncoded = yield* Effect.all(before.map((entry) => permissionEntryKey(entry)));
-    const afterEncoded = yield* Effect.all(after.map((entry) => permissionEntryKey(entry)));
-    const beforeKeys = new Set(beforeEncoded);
-    const afterKeys = new Set(afterEncoded);
+    const keyed = (entries: readonly PermissionUniverseEntry[]) =>
+      Effect.all(entries.map((entry) => Effect.map(permissionEntryKey(entry), (key) => ({ entry, key }))));
+    const beforeEncoded = yield* keyed(before);
+    const afterEncoded = yield* keyed(after);
+    const beforeKeys = new Set(beforeEncoded.map(({ key }) => key));
+    const afterKeys = new Set(afterEncoded.map(({ key }) => key));
     if (beforeKeys.size !== before.length || afterKeys.size !== after.length) {
       return yield* new PermissionUniverseError({ reason: 'Permission universes must contain unique exact cases' });
     }
-    const added = after.filter((_, index) => !beforeKeys.has(afterEncoded[index]));
-    const removed = before.filter((_, index) => !afterKeys.has(beforeEncoded[index]));
+    const added = afterEncoded.flatMap(({ entry, key }) => (beforeKeys.has(key) ? [] : [entry]));
+    const removed = beforeEncoded.flatMap(({ entry, key }) => (afterKeys.has(key) ? [] : [entry]));
     return { added, entries: [...before, ...added], removed };
   },
 );

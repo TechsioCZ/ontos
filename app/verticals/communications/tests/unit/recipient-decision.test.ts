@@ -44,7 +44,7 @@ import {
 } from './support/recipient-fixtures.ts';
 import type { OwnerAnswer } from './support/recipient-fixtures.ts';
 import { feedOfDecision, feedSummary } from './support/required-feed.ts';
-import { assessmentSummary, outcomeSummary, revealedAddresses, verdictSummaries } from './support/summaries.ts';
+import { assessmentSummary, outcomeSummary, boundContacts, verdictSummaries } from './support/summaries.ts';
 
 const single = fixtureType();
 
@@ -97,7 +97,7 @@ describe('#1395 Rule: the historical recipient is binding, but Current eligibili
         { outcome: 'recipient-allowed', recipient: 'recipient-a' },
       ]);
       const [first] = evaluated;
-      expect(revealedAddresses(first === undefined ? [] : [first])).toEqual([ORIGINAL_ADDRESS]);
+      expect(boundContacts(first === undefined ? [] : [first])).toEqual(['contact-original']);
       // The source context is evidenced: the occurrence, its revision, the type and the original contact.
       expect(first?.evidence).toMatchObject({
         authorization: 'RECIPIENT_ALLOWED',
@@ -123,7 +123,7 @@ describe('#1395 Rule: the historical recipient is binding, but Current eligibili
         });
         const [first] = yield* run;
 
-        expect(revealedAddresses(first === undefined ? [] : [first])).toEqual([ORIGINAL_ADDRESS]);
+        expect(boundContacts(first === undefined ? [] : [first])).toEqual(['contact-original']);
         // The gate was only ever asked about the original contact; the newer one was never offered or read.
         expect(gate.queries.map(({ contact }) => contact.contactRef.resourceId)).toEqual(['contact-original']);
         expect(JSON.stringify(gate.queries)).not.toContain('contact-new');
@@ -524,7 +524,7 @@ describe('#1395 Rule: one failing owner check never takes the other recipients d
         logged.push(JSON.stringify([options.message, String(options.cause)]));
       });
       const secret = 'customer-secret-9@example.test Bearer-token-xyz';
-      const leaking: OwnerAnswer = () => Effect.die(Object.assign(new Error(secret), { name: 'LeakyAdapterDefect' }));
+      const leaking: OwnerAnswer = () => Effect.die(Object.assign(new Error(secret), { name: 'LeakyAdapterError' }));
       const evaluated = yield* assess(evaluationInput(nRecipientPolicyType, approvers), {
         'contact-a': usable('a@example.test'),
         'contact-b': leaking,
@@ -534,7 +534,7 @@ describe('#1395 Rule: one failing owner check never takes the other recipients d
       expect(summaries(evaluated)).toEqual(othersStillEvaluated);
       const text = logged.join('\n');
       expect(text).toContain('failed unexpectedly');
-      expect(text).toContain('LeakyAdapterDefect');
+      expect(text).toContain('LeakyAdapterError');
       expect(text).not.toContain('customer-secret-9');
       expect(text).not.toContain('Bearer-token-xyz');
     }),
@@ -557,7 +557,7 @@ describe('#1395 Rule: one failing owner check never takes the other recipients d
 
 const evaluateWithMask = (mask: string) =>
   assess(evaluationInput(single, [binding(FIXTURE_ORIGINAL_ROLE, 'recipient-a', 'contact-original')]), {
-    'contact-original': usableWithMask(ORIGINAL_ADDRESS, mask),
+    'contact-original': usableWithMask(mask),
   }).run;
 
 describe('#1395 Rule: a recorded endpoint mask never exposes the protected address (BR-11)', () => {
@@ -566,6 +566,13 @@ describe('#1395 Rule: a recorded endpoint mask never exposes the protected addre
     ['equals it in another case', ORIGINAL_ADDRESS.toUpperCase()],
     ['contains the address', `to: ${ORIGINAL_ADDRESS}`],
     ['reads as a whole address', 'someone@example.test'],
+    // the gates never hold the address, so any word of a mask that reads as a whole address is refused (#1617)
+    ['names a whole address after a label', 'to: a@b.example.test'],
+    ['names a whole address in brackets', 'Holder <a@b.example.test>'],
+    ['hides a whole address behind a mask in square brackets', '***[a@b.example.test]'],
+    ['quotes a whole address', '"a@b.example.test"'],
+    ['lists a whole address between separators', '***,a@b.example.test;***'],
+    ['shows a whole address before mask characters', 'a@b.example.test***'],
   ] as const)('a mask that %s is not allowed and is never recorded', ([, mask]) =>
     Effect.gen(function* unsafeMask() {
       const [evaluated] = yield* evaluateWithMask(mask);
@@ -579,12 +586,14 @@ describe('#1395 Rule: a recorded endpoint mask never exposes the protected addre
     }),
   );
 
-  it.effect('a genuinely masked address is recorded', () =>
-    Effect.gen(function* safeMask() {
-      const [evaluated] = yield* evaluateWithMask('p***@e***.test');
+  it.effect.each(['p***@e***.test', 'j***n@example.test', 'Holder [p***@example.test]', '***n@example.test'])(
+    'a genuinely masked address is recorded: %s',
+    (mask) =>
+      Effect.gen(function* safeMask() {
+        const [evaluated] = yield* evaluateWithMask(mask);
 
-      expect(evaluated?.evidence).toMatchObject({ authorization: 'RECIPIENT_ALLOWED', endpointMask: 'p***@e***.test' });
-    }),
+        expect(evaluated?.evidence).toMatchObject({ authorization: 'RECIPIENT_ALLOWED', endpointMask: mask });
+      }),
   );
 });
 
@@ -614,7 +623,7 @@ describe('#1395 Rule: Auth and invitation owner bindings cannot be overwritten (
       });
       const [first] = yield* run;
 
-      expect(revealedAddresses(first === undefined ? [] : [first])).toEqual([ORIGINAL_ADDRESS]);
+      expect(boundContacts(first === undefined ? [] : [first])).toEqual(['contact-reset']);
       expect(gate.queries).toHaveLength(1);
       expect(gate.queries[0]?.recipient.recipientRef.resourceId).toBe('account-a');
       expect(gate.queries[0]?.contact.contactRef.resourceId).toBe('contact-reset');
@@ -634,7 +643,7 @@ describe('#1395 Rule: Auth and invitation owner bindings cannot be overwritten (
           recipient: 'account-a',
         });
         // A refusal carries no endpoint at all: there is nothing to retarget and nothing to resend.
-        expect(revealedAddresses(first === undefined ? [] : [first])).toEqual([]);
+        expect(boundContacts(first === undefined ? [] : [first])).toEqual([]);
         expect(first?.evidence.recipientRef.resourceId).toBe('account-a');
       }),
   );
@@ -711,7 +720,7 @@ describe('#1395 Rule: recipient evidence is minimal, safe and immutable (BR-10, 
 
         expect(verdictSummaries([...stoppedVerdicts, ...keptVerdicts])).toMatchObject([
           { assessment: { reason: 'ORIGINAL_CONTACT_CHANGED' }, kind: 'Stopped' },
-          { address: ORIGINAL_ADDRESS, kind: 'Proceed' },
+          { contact: 'contact-original', kind: 'Proceed' },
         ]);
         // Only the original contact was ever asked about; the rebuilt one and its address never surfaced.
         expect(gate.queries.map(({ contact }) => contact.contactRef.resourceId)).toEqual(['contact-original']);

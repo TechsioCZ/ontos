@@ -9,7 +9,7 @@ import {
   SymmyOwnerEffectRefSchema,
   SymmySourceRecordRefSchema,
 } from '@app/shared-contracts/symmy';
-import { Schema } from 'effect';
+import { Match, Schema } from 'effect';
 
 import { SymmyJobLifecyclePolicyRefSchema } from './symmy-job-notification.ts';
 import { SymmyDurableJobRouteKeySchema, SymmyJobIdSchema } from './symmy-job-identities.ts';
@@ -20,6 +20,7 @@ import {
 import {
   SymmyPartyCommerceIntentSchema,
   SymmyPartyCommerceOwnerReceiptSchema,
+  symmyMembershipCustomerSource,
 } from './symmy-party-commerce-intents.ts';
 
 import { SymmyPolicyFixtureIntentSchema } from './symmy-policy-fixture-intents.ts';
@@ -92,8 +93,8 @@ const pinnedUnsupportedBranches = Schema.optionalKey(
 
 /**
  * An item states at least one owner effect, or nothing but what it cannot deliver: an item whose source record names
- * no owner target the admission could resolve (a membership of a customer the source never sent) is refused alone,
- * with its unsupported branch as its outcome, and makes no owner call.
+ * no owner target the admission could resolve (a membership of a customer the owner names no profile for) is refused
+ * alone, with its unsupported branch as its outcome. It makes no owner call and pins nothing of its source record.
  */
 const itemStatesWork = Schema.makeFilter(
   (item: { readonly effects: readonly unknown[]; readonly unsupportedBranches?: readonly unknown[] }) =>
@@ -243,8 +244,21 @@ export const SymmyInternalExecutionPlanSchema = executionPlanDefinition.check(
         sourceMappingVersion === undefined &&
         selector === undefined &&
         items.every(
-          ({ effects, sourceOccurrenceId }) =>
-            sourceOccurrenceId !== undefined && effects.every(({ intent }) => intent !== undefined),
+          ({ effects, sourceOccurrenceId, unsupportedBranches: branches }) =>
+            branches?.some(({ kind }) => kind === 'CustomerHint') !== true &&
+            sourceOccurrenceId !== undefined &&
+            effects.every(
+              ({ intent }) =>
+                intent !== undefined &&
+                Match.value(intent).pipe(
+                  // Only an ERP admission pins the customer record its membership was resolved from.
+                  Match.tag(
+                    'CustomerGroupMembership',
+                    ({ payload }) => symmyMembershipCustomerSource(payload) === undefined,
+                  ),
+                  Match.orElse(() => true),
+                ),
+            ),
         )) ||
       'Every internal owner effect requires a finite typed intent',
   ),
@@ -343,7 +357,7 @@ export type SymmyExecutionJob = typeof SymmyExecutionJobSchema.Type;
 
 export const SymmyEffectClaimSchema = Schema.Struct({
   effect: Schema.OptionFromNullOr(SymmyPinnedEffectSchema),
-  mode: Schema.Literals(['execute', 'recover', 'settled', 'busy', 'blocked']),
+  mode: Schema.Literals(['execute', 'recover', 'settled', 'busy', 'blocked', 'waiting']),
   version: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
 });
 export type SymmyEffectClaim = typeof SymmyEffectClaimSchema.Type;
@@ -369,7 +383,7 @@ const unsupportedBranchOutcomes = {
   AttributeHint: { ...unsupportedCatalogMeaning, branchKind: 'AttributeHint' },
   CategoryHint: { ...unsupportedCatalogMeaning, branchKind: 'CategoryHint' },
   ClassificationHint: { ...unsupportedCatalogMeaning, branchKind: 'ClassificationHint' },
-  CustomerHint: { owner: 'commerce.customer-context', reason: 'missing_context' },
+  CustomerHint: { branchKind: 'CustomerHint', owner: 'commerce.customer-context', reason: 'missing_context' },
   DescriptiveHint: { ...unsupportedCatalogMeaning, branchKind: 'DescriptiveHint' },
   IdentifierHint: { branchKind: 'IdentifierHint', owner: 'party.registry', reason: 'owner_not_activated' },
   MediaHint: { ...unsupportedCatalogMeaning, branchKind: 'MediaHint' },

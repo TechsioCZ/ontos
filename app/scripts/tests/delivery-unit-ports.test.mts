@@ -52,7 +52,7 @@ const portOf = (unitId: string): number => {
 /** Every `localhost` or `127.0.0.1` port a unit's entry names, each against the unit's own port. */
 const localPortMismatches = (label: string, unitId: string, entry: Schema.Json): readonly string[] =>
   [...JSON.stringify(entry).matchAll(/\/\/(?:localhost|127\.0\.0\.1):(?<port>\d+)/gu)]
-    .map((match) => Number(match.groups?.port))
+    .map((match) => Number(match.groups?.['port']))
     .filter((port) => port !== portOf(unitId))
     .map((port) => `${label}.${unitId} uses ${port}, expected ${portOf(unitId)}`);
 
@@ -118,7 +118,7 @@ it('loads remotes from approved composition and waits for verticals on their ove
     ...readText(`${topology.shell.path}/playwright.config.ts`).matchAll(
       /url: 'http:\/\/127\.0\.0\.1:(?<port>\d+)\/(?<unit>[a-z-]+)-api\//gu,
     ),
-  ].map((match) => ({ port: match.groups?.port, unitId: match.groups?.unit ?? '' }));
+  ].map((match) => ({ port: match.groups?.['port'], unitId: match.groups?.['unit'] ?? '' }));
   expect(readinessUrls.length).toBeGreaterThan(0);
   for (const { port, unitId } of readinessUrls) {
     expect(`${unitId} ${port}`).toBe(`${unitId} ${portOf(unitId)}`);

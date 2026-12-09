@@ -73,8 +73,8 @@ export const explicitEntries: readonly ExplicitManifestEntry[] = DATABASE_ROLE_G
   entry.kind === 'explicit' ? [{ grants: entry.grants, identity: entry.identity }] : [],
 );
 
-export const legacySharedEntries: readonly LegacySharedManifestEntry[] = DATABASE_ROLE_GRANT_MANIFEST.flatMap(
-  (entry) => (entry.kind === 'legacy_shared' ? [entry] : []),
+export const legacySharedEntries: readonly LegacySharedManifestEntry[] = DATABASE_ROLE_GRANT_MANIFEST.flatMap((entry) =>
+  entry.kind === 'legacy_shared' ? [entry] : [],
 );
 
 /** Every schema the manifest assigns or withholds; explicit roles lose all access here before their grants apply. */
@@ -146,7 +146,8 @@ export const tableGrantTarget = (
   if (columnList === undefined) {
     return privilege;
   }
-  const present = columnList.filter((column) => existingColumns.includes(column));
+  const existing = new Set(existingColumns);
+  const present = columnList.filter((column) => existing.has(column));
   return present.length === 0 ? undefined : `${privilege} (${present.map(quoteIdentifier).join(', ')})`;
 };
 
@@ -498,9 +499,9 @@ export const grantTrustAuthority = (client: PgClient.PgClient): Effect.Effect<vo
       { concurrency: 1, discard: true },
     );
     if (yield* exists(client, tableExistsQuery, 'trust.gateway_audience_roles')) {
-      const audienceRoles = DATABASE_IDENTITIES.filter(
-        ({ scopeAuthority }) => scopeAuthority === 'gateway_grant',
-      ).flatMap(({ gatewayScopeAudiences, role }) => gatewayScopeAudiences.map((audience) => ({ audience, role })));
+      const audienceRoles = DATABASE_IDENTITIES.flatMap(({ gatewayScopeAudiences, role, scopeAuthority }) =>
+        scopeAuthority === 'gateway_grant' ? gatewayScopeAudiences.map((audience) => ({ audience, role })) : [],
+      );
       yield* Effect.forEach(
         audienceRoles,
         ({ audience, role }) =>

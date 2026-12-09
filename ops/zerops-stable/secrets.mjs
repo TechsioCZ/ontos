@@ -79,9 +79,12 @@ export async function initializeSecrets({ config, generateTls = generateTlsMater
       ...gateway.owners,
       // The storefront customer realm (sign-in, account read, checkout); without it every shop's account read and order
       // placement fails with a malformed-configuration 500.
+      // The purchasing context key (32 random bytes in base64) seals the display purchasing context references the
+      // storefront realm issues and verifies (ADR-0036); without it none is issued or verified.
       'commerce-customer-context': {
         ...gateway.owners['commerce-customer-context'],
         COMMERCE_PORTAL_AUTH_SECRET: secret(),
+        ONTOS_PURCHASING_CONTEXT_KEY: randomBytes(32).toString('base64'),
       },
       pricing: {
         ...gateway.owners.pricing,

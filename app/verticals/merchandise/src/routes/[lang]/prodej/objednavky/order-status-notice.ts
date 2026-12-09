@@ -1,10 +1,10 @@
-import type { useModernI18n } from '@modern-js/plugin-i18n/runtime';
+import type { UseModernI18nReturn } from '@modern-js/plugin-i18n/runtime';
 import type { useToast } from '@techsio/ui-kit/molecules/toast';
 import { pendingProposalMessage } from '../../../../api/action-result.ts';
 import type { OrderStatus } from '../../../../../shared/domain/merchandise-model.ts';
 import { statusDoneKey } from './orders-model.ts';
 
-type Translate = ReturnType<typeof useModernI18n>['t'];
+type Translate = UseModernI18nReturn['t'];
 type ToastInput = Parameters<ReturnType<typeof useToast>['create']>[0];
 type Proposal = Parameters<typeof pendingProposalMessage>[0];
 

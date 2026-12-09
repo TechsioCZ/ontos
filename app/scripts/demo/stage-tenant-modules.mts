@@ -90,7 +90,8 @@ export const activationSellingEvidence = (
   if (!sellingPrerequisite.has(moduleKey)) {
     return Result.succeed([]);
   }
-  const selling = sellingModuleKeys.filter((key) => activeModuleKeys.includes(key));
+  const active = new Set(activeModuleKeys);
+  const selling = sellingModuleKeys.filter((key) => active.has(key));
   return selling.length > 0
     ? Result.succeed(selling)
     : Result.fail(

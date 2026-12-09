@@ -357,12 +357,16 @@ const settingsFields = (market: CopySnapshot['marketOffers'][number]['settings']
   offerMode: market.offerMode,
   roundingMinor: market.currency === 'CZK' ? 1 : market.roundingMinor,
 });
+/** The frozen media of a snapshot by reference; the first entry of a reference wins, as a lookup would find it. */
+const mediaByReference = (snapshot: CopySnapshot) =>
+  new Map(snapshot.media.toReversed().map((entry) => [entry.reference, entry]));
 const copyOffers = (client: CopyClient, snapshot: CopySnapshot) =>
   Effect.gen(function* copyFrozenPriceListsAndOffers() {
     const current = yield* readCopyOffers(client);
+    const currentByMarket = new Map(current.toReversed().map((entry) => [entry.settings.marketId, entry]));
     for (const { exceptions, settings } of sourceCopyOffers(snapshot)) {
       const marketId = copyMarketId(settings.marketId);
-      const present = current.find((entry) => entry.settings.marketId === marketId);
+      const present = currentByMarket.get(marketId);
       if (present === undefined) {
         yield* writeCommand(client, {
           _tag: 'ConfigureMarket',
@@ -461,16 +465,18 @@ const copyVariantPhotos = (
       });
     }
     const present = new Map<string, string>();
-    for (const reference of copyUploadsOf(product).filter((entry) => !(product.images ?? []).includes(entry))) {
+    const gallery = new Set(product.images);
+    for (const reference of copyUploadsOf(product).filter((entry) => !gallery.has(entry))) {
       const full = yield* readCopyMedia(client, product.id, reference, 'full');
       const thumbnail = yield* readCopyMedia(client, product.id, reference, 'thumbnail');
       present.set(`${full.contentSha256}:${thumbnail.contentSha256}`, reference);
     }
+    const frozenMedia = mediaByReference(snapshot);
     for (const reference of new Set(uploads.values())) {
       if (copies.has(reference)) {
         continue;
       }
-      const media = snapshot.media.find((entry) => entry.reference === reference);
+      const media = frozenMedia.get(reference);
       if (media === undefined) {
         return yield* new AkrosPlaygroundCopyError({ reason: 'A frozen variant photo is missing its bytes.' });
       }
@@ -493,6 +499,7 @@ const copyVariantPhotos = (
 /** Resolve uploaded images by bytes on every rerun, including a lost upload response. Never reuse foreign media IDs. */
 export const copyGallery = (client: CopyClient, snapshot: CopySnapshot) =>
   Effect.gen(function* copyFrozenGalleryBytes() {
+    const frozenMedia = mediaByReference(snapshot);
     for (const source of snapshot.products) {
       const detail = yield* readCopyRecords(client, { ordersLimit: 0, productId: source.id });
       const [product] = detail.products;
@@ -510,12 +517,14 @@ export const copyGallery = (client: CopyClient, snapshot: CopySnapshot) =>
         }
       }
       const order: string[] = [];
+      const ordered = new Set<string>();
       for (const reference of source.images ?? []) {
         if (!reference.startsWith('media:')) {
           order.push(reference);
+          ordered.add(reference);
           continue;
         }
-        const media = snapshot.media.find((entry) => entry.reference === reference);
+        const media = frozenMedia.get(reference);
         if (media === undefined) {
           return yield* new AkrosPlaygroundCopyError({ reason: 'A frozen gallery image is missing its bytes.' });
         }
@@ -523,15 +532,16 @@ export const copyGallery = (client: CopyClient, snapshot: CopySnapshot) =>
           (candidate) =>
             candidate.full === media.full.contentSha256 &&
             candidate.thumbnail === media.thumbnail.contentSha256 &&
-            !order.includes(candidate.reference),
+            !ordered.has(candidate.reference),
         );
         const destinationReference =
           present === undefined ? yield* uploadCopyImage(client, source.id, media) : present.reference;
         order.push(destinationReference);
+        ordered.add(destinationReference);
       }
       const refreshed = yield* readCopyRecords(client, { ordersLimit: 0, productId: source.id });
       const gallery = refreshed.products[0]?.images ?? [];
-      if (gallery.some((reference) => !order.includes(reference)) || gallery.length !== order.length) {
+      if (gallery.some((reference) => !ordered.has(reference)) || gallery.length !== order.length) {
         return yield* new AkrosPlaygroundCopyError({
           reason: 'Destination gallery has unexpected images; refusing to remove them.',
         });
@@ -634,12 +644,15 @@ const verifyCopy = (client: CopyClient, plan: CopyPlan, checkpointRoot?: string)
         reason: 'Destination offers or price lists differ from the frozen source.',
       });
     }
-    const expectedAssociations = plan.snapshot.catalog.associations
-      .filter((entry) => plan.copyScope.marketIds.includes(entry.marketRef.resourceId))
-      .map((entry) => associationContent(entry, true));
-    const actualAssociations = destination.catalog.associations
-      .filter((entry) => entry.sellingLegalEntityRef.resourceId === akrosCopyDestination.legalEntityId)
-      .map((entry) => associationContent(entry, false));
+    const copiedMarkets = new Set(plan.copyScope.marketIds);
+    const expectedAssociations = plan.snapshot.catalog.associations.flatMap((entry) =>
+      copiedMarkets.has(entry.marketRef.resourceId) ? [associationContent(entry, true)] : [],
+    );
+    const actualAssociations = destination.catalog.associations.flatMap((entry) =>
+      entry.sellingLegalEntityRef.resourceId === akrosCopyDestination.legalEntityId
+        ? [associationContent(entry, false)]
+        : [],
+    );
     if (
       !sameCopyValue(
         sortCopyValues(expectedAssociations, ({ id }) => id),
@@ -760,7 +773,7 @@ if (import.meta.main) {
           return Console.error(
             status === null
               ? 'The governed request or selected scope was rejected.'
-              : `Governed request failed: ${status.groups?.path}; HTTP ${status.groups?.status}.`,
+              : `Governed request failed: ${status.groups?.['path']}; HTTP ${status.groups?.['status']}.`,
           );
         }),
         Effect.tapErrorTag('HttpClientError', (failure) =>

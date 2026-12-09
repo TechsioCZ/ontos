@@ -47,12 +47,39 @@ const documentation = (file: string) => file.endsWith('.md') || /(?:^|\/)(?:docs
 const toolingTest = (file: string) =>
   /^app\/scripts\/.+\.test\.mts$/u.test(file) && !/^app\/scripts\/(?:integration|scaffolding)\//u.test(file);
 
+/** The text without its block comments; an unclosed one keeps the rest of the text. */
+const withoutBlockComments = (text: string): string => {
+  const kept: string[] = [];
+  let cursor = 0;
+  let start = text.indexOf('/*');
+  let end = start === -1 ? -1 : text.indexOf('*/', start + 2);
+  while (end !== -1) {
+    kept.push(text.slice(cursor, start));
+    cursor = end + 2;
+    start = text.indexOf('/*', cursor);
+    end = start === -1 ? -1 : text.indexOf('*/', start + 2);
+  }
+  return `${kept.join('')}${text.slice(cursor)}`;
+};
+
+/** The line without its `//` comment; `//` after `:`, a quote or a backslash is part of a URL or a string. */
+const withoutLineComment = (line: string): string => {
+  let index = line.indexOf('//');
+  while (index > 0 && `:'"\`\\`.includes(line.charAt(index - 1))) {
+    index = line.indexOf('//', index + 1);
+  }
+  return index === -1 ? line : line.slice(0, index);
+};
+
 /** A file's text without comments, so that prose naming a file is not taken for a read. */
 const code = (file: string) => {
   const text = readFileSync(path.join(repository, file), 'utf-8');
   return /\.(?:[cm]?[jt]sx?)$/u.test(file)
-    ? text.replaceAll(/\/\*[\s\S]*?\*\//gu, '').replaceAll(/(?<before>^|[^:'"`\\])\/\/.*$/gmu, '$<before>')
-    : text.replaceAll(/^\s*#.*$/gmu, '');
+    ? withoutBlockComments(text).split('\n').map(withoutLineComment).join('\n')
+    : text
+        .split('\n')
+        .map((line) => (line.trimStart().startsWith('#') ? '' : line))
+        .join('\n');
 };
 const sources = new Map(
   tracked
@@ -82,7 +109,7 @@ const namedPaths = (referrer: string, text: string): NamedPaths => {
   const trees = new Set<string>();
   const globs = new Set<string>();
   const words = text
-    .replaceAll(/\$\{[^}]*\}|\$[A-Za-z_][A-Za-z0-9_]*/gu, '*')
+    .replaceAll(/\$\{[^}]*\}|\$[A-Za-z_]\w*/gu, '*')
     .split(/[\s'"`()[\]{},;=<>|&]+/u)
     .filter((word) => word.length > 0);
   for (const word of words) {
@@ -222,7 +249,7 @@ it('lints both whole storefront trees through the shared hook instead of repeati
       'pre-commit': Schema.Struct({ jobs: Schema.Array(Schema.Record(Schema.String, Schema.Unknown)) }),
     }),
   )(parse(readFileSync(path.join(repository, 'lefthook.yml'), 'utf-8')));
-  const lintJobs = hook['pre-commit'].jobs.filter((job) => job.name === 'lint');
+  const lintJobs = hook['pre-commit'].jobs.filter((job) => job['name'] === 'lint');
   expect(lintJobs).toHaveLength(1);
   const directory = mkdtempSync(path.join(os.tmpdir(), 'ontos-storefront-hook-'));
   try {
@@ -343,7 +370,7 @@ it('keeps every scoped storefront file out of everything a scoped plan skips', (
   );
   const reads = skippedReaders.flatMap(([file, text]) =>
     [...text.matchAll(/(?<root>akros-storefront|n1-storefront)\/(?<rest>[\w@./-]+)/gu)]
-      .map(({ groups }) => `app/${groups?.root ?? ''}/${groups?.rest ?? ''}`)
+      .map(({ groups }) => `app/${groups?.['root'] ?? ''}/${groups?.['rest'] ?? ''}`)
       .filter((named) =>
         tracked.some((entry) => (entry === named || entry.startsWith(`${named}/`)) && inScope(STOREFRONTS, entry)),
       )
@@ -467,14 +494,14 @@ const skippedCommandInputs = new Map<string, readonly string[]>([
   ['pnpm handler-services:check', WORKSPACE],
   [
     'pnpm lint:effect-diagnostics',
-    [...(scripts['lint:effect-diagnostics'] ?? '').matchAll(/--project (?<project>\S+)/gu)].flatMap(({ groups }) =>
-      programInputs(groups?.project ?? '.'),
+    [...(scripts['lint:effect-diagnostics'] ?? '').matchAll(/(?<!\S)(?<project>\S+\.json)/gu)].flatMap(({ groups }) =>
+      programInputs(groups?.['project'] ?? '.'),
     ),
   ],
   [
     'pnpm lint:effect-diagnostics:demo',
-    [...(scripts['lint:effect-diagnostics:demo'] ?? '').matchAll(/--project (?<project>\S+)/gu)].flatMap(({ groups }) =>
-      programInputs(groups?.project ?? '.'),
+    [...(scripts['lint:effect-diagnostics:demo'] ?? '').matchAll(/(?<!\S)(?<project>\S+\.json)/gu)].flatMap(
+      ({ groups }) => programInputs(groups?.['project'] ?? '.'),
     ),
   ],
   ['pnpm module-entrypoints:check', [...WORKSPACE, 'scripts/zerops/module-credential-callers.generated.mts']],
@@ -515,7 +542,7 @@ it('skips no source command that reads a scoped file, whether it names the file 
 
 it('runs the demo-only Effect diagnostics in pnpm check, beside the shared ones that lint runs', () => {
   // The shared `lint` line stays identical to main's, so the demo projects get their own lane of scripts/check.mts.
-  expect(scripts.lint).toMatch(/&& pnpm lint:effect-diagnostics$/u);
+  expect(scripts['lint']).toMatch(/&& pnpm lint:effect-diagnostics && pnpm lint:semantic$/u);
   expect(readFileSync(new URL('../check.mts', import.meta.url), 'utf-8')).toContain(
     "['lint:effect-diagnostics:demo'],",
   );

@@ -1,4 +1,5 @@
 import { ReadHandlerUnavailable, TrustedPrincipalContextSchema } from '@app/core-runtime';
+import type { OperationalScope } from '@app/core-runtime';
 import { NodeCrypto } from '@effect/platform-node';
 import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
 import {
@@ -54,7 +55,7 @@ const request = Schema.decodeUnknownSync(SourceProcessingEligibilityRequestSchem
   source: null,
   target: { kind: 'PARTY', resourceId: 'synthetic-local-party' },
 });
-const nativeScope = (actorAppId = 'party-registry', payload?: Schema.Json) => {
+const nativeScope = (actorAppId = 'party-registry', payload?: Schema.Json): OperationalScope => {
   const principal = Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
     authContextRef: 'job:integration.symmy.route-read:run:10000000-0000-4000-8000-000000000005',
     authMethod: 'system',
@@ -90,11 +91,12 @@ const nativeScope = (actorAppId = 'party-registry', payload?: Schema.Json) => {
     undefined,
     route,
   );
-  return preserveSystemPrincipalContextTrust(trusted, {
+  const scope: OperationalScope = {
     ...trusted,
     correlationId: 'synthetic-native-customer-export',
-    legalEntityId: route.legalEntityId,
-  });
+    legalEntityId,
+  };
+  return preserveSystemPrincipalContextTrust(trusted, scope);
 };
 const subject = Schema.decodeUnknownSync(PrivacySubjectRecordSchema)({
   createdAt: fixture.from,
@@ -144,6 +146,8 @@ const activity = makeProfileExportActivity(fixture, [
   { categoryId: 'opaque-native-name-category', field: 'PERSON_NAME' },
 ]);
 const services = (resolved = inputs): SourceProcessingEligibilityServices => ({
+  // A native export names no source record, so no standing route authorization or source subject takes part.
+  authorizations: () => Effect.succeed([]),
   contexts: [context],
   profileExportFields: (current, evidence, asOf, approval) =>
     resolveCustomerProfileExportFields([activity], current, evidence, asOf, approval, [fixture.controller]),
@@ -152,6 +156,7 @@ const services = (resolved = inputs): SourceProcessingEligibilityServices => ({
   repository: {
     listApplicabilityDecisions: () => Effect.succeed([fixture.decision]),
     listApplicabilityPolicies: () => Effect.succeed([fixture.policy]),
+    listResponsibilities: () => Effect.succeed([fixture.controller]),
     resolveEligibilityInputs: () =>
       Effect.succeed({
         authoritativeReferences: [
@@ -165,6 +170,7 @@ const services = (resolved = inputs): SourceProcessingEligibilityServices => ({
         policyRevisions: [],
       }),
   },
+  resolveSubject: () => Effect.succeed(Option.none()),
   subjectExists: (_id, actual) => Effect.succeed(sourceSubjectMatchesRequest(subject, actual)),
 });
 

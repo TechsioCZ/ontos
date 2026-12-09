@@ -120,10 +120,13 @@ it.effect('preserves original import aliases and an immutable local options obje
       sources = changed(sources, file, expression, replacement);
       sources = changed(sources, support, 'import { Effect }', 'import { Effect as NativeEffect }');
       sources = new Map([...sources, [support, (sources.get(support) ?? '').replaceAll('Effect.', 'NativeEffect.')]]);
-      sources = changed(sources, factories, 'import { Crypto, Effect }', 'import { Crypto as ActualCrypto, Effect }');
+      sources = changed(sources, factories, 'import { SecureRandom }', 'import { SecureRandom as ActualSecureRandom }');
       sources = new Map([
         ...sources,
-        [factories, (sources.get(factories) ?? '').replaceAll('Crypto.Crypto', 'ActualCrypto.Crypto')],
+        [
+          factories,
+          (sources.get(factories) ?? '').replaceAll('SecureRandom.SecureRandom', 'ActualSecureRandom.SecureRandom'),
+        ],
       ]);
       sources = changed(
         sources,
@@ -158,7 +161,7 @@ it.effect('refuses foreign, shadowed, mutable or wrapped configured handler bind
       for (const [before, after] of changes) {
         expect(proof(changed(sources, file, before, after), name, phase).result, after).toBe(false);
       }
-      const resolve = /resolve:\s*(?<binding>\w+),/u.exec(source)?.groups?.binding;
+      const resolve = /resolve:\s*(?<binding>\w+),/u.exec(source)?.groups?.['binding'];
       expect(resolve).toBeDefined();
       expect(
         proof(changed(sources, file, `resolve: ${resolve},`, `resolve: (...args) => ${resolve}(...args),`), name, phase)
@@ -210,7 +213,7 @@ it.effect('refuses supplied factory dependencies, changed defaults and changed n
       ).toBe(false);
       for (const [before, after] of [
         ['= partyAddressResolutionPorts,', '= foreign,'],
-        ['const crypto = yield* Crypto.Crypto;', 'const crypto = yield* ForeignCrypto.Crypto;'],
+        ['const crypto = yield* SecureRandom.SecureRandom;', 'const crypto = yield* ForeignRandom.SecureRandom;'],
       ]) {
         expect(
           proof(changedDeclaration(sources, factories, maker, before ?? '', after ?? ''), name, phase).result,
@@ -425,8 +428,8 @@ it.effect('rejects extra factory capture declarators that replace the transactio
           sources,
           factories,
           maker,
-          'const crypto = yield* Crypto.Crypto;',
-          `let crypto = yield* Crypto.Crypto, ignored = (${sideEffect});`,
+          'const crypto = yield* SecureRandom.SecureRandom;',
+          `let crypto = yield* SecureRandom.SecureRandom, ignored = (${sideEffect});`,
         );
         if (proof(mutated, name, phase).result) {
           accepted.push(`${name}: ${sideEffect}`);

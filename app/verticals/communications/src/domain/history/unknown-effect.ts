@@ -73,6 +73,13 @@ export const effectBlockOf = (facts: EffectFacts): Option.Option<EffectBlock> =>
   return Option.none();
 };
 
+/**
+ * Whether the external effect is still open: unknown, contradicted, or resting on provider evidence that disagrees with itself
+ * (#1660). A proven acceptance or a proven absence is known, whatever else is recorded.
+ */
+export const isEffectUnresolved = (facts: EffectFacts): boolean =>
+  Option.exists(effectBlockOf(facts), (block) => block !== 'ACCEPTANCE_ALREADY_PROVEN');
+
 /** Why another potentially duplicating send is NOT allowed now; none means the history allows it. */
 export const unknownEffectBlock = (
   facts: EffectFacts,

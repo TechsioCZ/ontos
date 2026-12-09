@@ -16,6 +16,7 @@ import { useToast } from '@techsio/ui-kit/molecules/toast';
 import { DataTable } from '@techsio/ui-kit/organisms/data-table';
 import type { ColumnDef } from '@techsio/ui-kit/organisms/data-table';
 import { useModernI18n } from '@modern-js/plugin-i18n/runtime';
+import type { UseModernI18nReturn } from '@modern-js/plugin-i18n/runtime';
 import { modulePagePreload } from '@app/shared-contracts/page-data';
 import { useRouterState } from '@modern-js/plugin-tanstack/runtime';
 import { Effect, Predicate, Schema } from 'effect';
@@ -39,7 +40,7 @@ import { UltramodernRouteHead } from '../../../ultramodern-route-head';
 import { TagCreatePanel } from './tag-create-panel.tsx';
 import { TagEditPanel } from './tag-edit-panel.tsx';
 
-type Translate = ReturnType<typeof useModernI18n>['t'];
+type Translate = UseModernI18nReturn['t'];
 
 const noTags: TagWithCounts[] = [];
 const newTagKey = 'tagging.tags.new';

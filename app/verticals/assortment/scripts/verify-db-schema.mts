@@ -37,6 +37,14 @@ interface InfrastructureRow extends Readonly<Record<string, boolean | number>> {
   readonly table_count: number;
 }
 
+/** The owner routines the runtime role reaches policy, browse contexts and Decision Evidence through. */
+const runtimeRoutines = [
+  'lock_decision_set_fence(uuid)',
+  'read_guest_visibility_candidates(uuid,uuid,jsonb)',
+  'record_guest_browse_context(uuid,uuid,jsonb)',
+  'record_guest_visibility_decision_evidence(uuid,uuid,jsonb)',
+].map((signature) => `${ASSORTMENT_SCHEMA_NAME}.${signature}`);
+
 const redemptionTable = getTableConfig(gatewayAssertionRedemptions).name;
 const permitsTable = getTableConfig(c14RuleFixturePermits).name;
 const permitUsingExpression =
@@ -82,7 +90,7 @@ const verifyFixtureInfrastructure = Effect.gen(function* verifyAssortmentFixture
     ) as valid`,
     'objects',
   );
-  if (!redemption?.valid) {
+  if (redemption?.valid !== true) {
     return yield* new AssortmentVerificationError({ reason: 'Assortment gateway replay evidence or grants mismatch' });
   }
   const [fixturePermits] = yield* database.executor.execute<
@@ -109,7 +117,7 @@ const verifyFixtureInfrastructure = Effect.gen(function* verifyAssortmentFixture
     where relation.oid = 'assortment.c14_rule_fixture_permits'::regclass`,
     'objects',
   );
-  if (!fixturePermits?.valid) {
+  if (fixturePermits?.valid !== true) {
     return yield* new AssortmentVerificationError({
       reason: 'Assortment fixture permit row security or grants mismatch',
     });
@@ -158,10 +166,40 @@ const verifyFixtureInfrastructure = Effect.gen(function* verifyAssortmentFixture
       and routine.oid = to_regprocedure('assortment.import_c14_rule_fixture(uuid,uuid,uuid,uuid,uuid,uuid,uuid,jsonb)')`,
     'objects',
   );
-  if (!fixtureRoutine?.valid) {
+  if (fixtureRoutine?.valid !== true) {
     return yield* new AssortmentVerificationError({ reason: 'Assortment fixture routine privileges mismatch' });
   }
 
+  return yield* Effect.void;
+});
+
+/** Each is SECURITY DEFINER under the table owner, pins its search path and is executable by the runtime role alone. */
+const verifyRuntimeRoutines = Effect.gen(function* verifyAssortmentRuntimeRoutines() {
+  const database = yield* AssortmentDatabase;
+  const [routines] = yield* database.executor.execute<
+    Readonly<Record<string, number>> & { readonly valid_count: number }
+  >(
+    sql`select count(*)::integer as valid_count
+    from (values ${sql.join(
+      runtimeRoutines.map((signature) => sql`(${signature})`),
+      sql`, `,
+    )}) as expected(signature)
+    join pg_catalog.pg_proc as routine on routine.oid = to_regprocedure(expected.signature)
+    join pg_catalog.pg_class as governed on governed.oid = 'assortment.assortment_stable_rules'::regclass
+    where routine.prosecdef
+      and routine.proowner = governed.relowner
+      and 'search_path=pg_catalog, assortment, pg_temp' = any(routine.proconfig)
+      and (select count(*) = 2
+        and bool_and(acl.grantee in (routine.proowner, 'ontos_runtime'::regrole)
+          and acl.grantor = routine.proowner and acl.privilege_type = 'EXECUTE' and not acl.is_grantable)
+        from pg_catalog.aclexplode(
+          coalesce(routine.proacl, pg_catalog.acldefault('f', routine.proowner))
+        ) as acl)`,
+    'objects',
+  );
+  if (routines?.valid_count !== runtimeRoutines.length) {
+    return yield* new AssortmentVerificationError({ reason: 'Assortment runtime routine privileges mismatch' });
+  }
   return yield* Effect.void;
 });
 
@@ -202,6 +240,7 @@ const verification = Effect.gen(function* verifyAssortmentDatabase() {
   }
 
   yield* verifyFixtureInfrastructure;
+  yield* verifyRuntimeRoutines;
 
   const [infrastructure] = yield* database.executor
     .execute<InfrastructureRow>(

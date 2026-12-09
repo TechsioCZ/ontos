@@ -154,8 +154,10 @@ const fixture = (controls: AdmissionControls) =>
       tenants: () => Effect.die('Retired People admission must not run'),
     };
     const moduleStates = {
-      getTenantModuleStates: (_tenantId: string, moduleIds: readonly string[]) =>
-        Effect.succeed(states.filter(({ moduleKey }) => moduleIds.includes(moduleKey))),
+      getTenantModuleStates: (_tenantId: string, moduleIds: readonly string[]) => {
+        const requested = new Set(moduleIds);
+        return Effect.succeed(states.filter(({ moduleKey }) => requested.has(moduleKey)));
+      },
       listActiveTenantModules: () => Effect.die('unexpected listActiveTenantModules'),
       listTenantModuleStates: () => Effect.die('unexpected listTenantModuleStates'),
     };

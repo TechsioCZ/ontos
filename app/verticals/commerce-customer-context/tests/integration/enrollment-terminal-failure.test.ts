@@ -1,6 +1,7 @@
 import { loadDatabaseConnectionPair, scopedRoutineInvokerFromTransaction } from '@app/core-runtime';
 import { sql } from 'drizzle-orm';
-import { Crypto, Effect, Option, Result, Schema } from 'effect';
+import { Effect, Option, Result, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -15,7 +16,7 @@ import { commerceCustomerContextRelations } from '../../src/database/schema.ts';
 import { installEnrollmentTestAuthority } from '../support/enrollment-composition-authority.ts';
 import { commercePortalAuthPlatformCryptoLive } from '../../api/portal-auth/deployment.ts';
 
-const randomId = Crypto.Crypto.pipe(Effect.flatMap((crypto) => crypto.randomUUIDv4()));
+const randomId = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
 
 it.live('fails only a proven required rejection and tracks original in-flight operation markers atomically', () =>
   Effect.scoped(

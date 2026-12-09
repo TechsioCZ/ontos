@@ -87,7 +87,7 @@ export const httpDiagnosticRequestId = (request: IncomingMessage | Http2ServerRe
 export const observeHttpRequest = (owner: string, request: IncomingMessage, response: ServerResponse) => {
   const forwardedId = request.headers['x-ontos-preproposal-request-id'];
   const requestId =
-    Predicate.isString(forwardedId) && /^[1-9][0-9]{0,8}$/u.test(forwardedId)
+    Predicate.isString(forwardedId) && /^[1-9]\d{0,8}$/u.test(forwardedId)
       ? Number(forwardedId)
       : nextHttpDiagnosticId();
   requestIds.set(request, requestId);

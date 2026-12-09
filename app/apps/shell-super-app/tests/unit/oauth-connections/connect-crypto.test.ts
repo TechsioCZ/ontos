@@ -4,22 +4,17 @@ import { shellTestScope } from '../../support/access-decision-double.ts';
 import { ContextAccess, OAuthGrantRegistry } from '@app/core-runtime';
 import { ActionAuthority } from '@app/core-runtime/actions/runtime-wiring';
 import { ConnectDraftRequestSchema } from '@app/shared-contracts/oauth-connections';
-import { Crypto, Effect, Layer, Option, PlatformError, Schema } from 'effect';
+import { Effect, Layer, Option, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
 import { makeInstalledModuleCatalogLayer } from '../../../api/modules/installed-module-catalog.ts';
 import { createDraft } from '../../../api/oauth-connections/connect-service.ts';
 import type { ConnectSession } from '../../../api/oauth-connections/connect-service.ts';
-import { ConnectionUnavailable } from '../../../api/oauth-connections/errors.ts';
 import { OAuthFlow } from '../../../api/oauth-connections/oauth-flow.ts';
 import { grantRegistryFixture, retainedGrant } from './grant-registry-fixture.ts';
 import { agentConnectionStoreDouble, unusedPeopleCommandsLayer } from '../../support/agent-connection-store-double.ts';
 
-const cryptoFailure = PlatformError.systemError({
-  _tag: 'Unknown',
-  method: 'randomUUIDv4',
-  module: 'Crypto',
-});
 const session: ConnectSession = {
   activeLegalEntityId: retainedGrant.legalEntityId,
   authBindingId: retainedGrant.authBindingId ?? undefined,
@@ -36,7 +31,7 @@ const session: ConnectSession = {
   userId: retainedGrant.userId,
 };
 
-const fixture = (previousProfileId: Option.Option<string>, failCrypto = false) =>
+const fixture = (previousProfileId: Option.Option<string>) =>
   Effect.gen(function* draftFixture() {
     const request = yield* Schema.decodeEffect(ConnectDraftRequestSchema)({
       actingPrincipalId: null,
@@ -49,23 +44,10 @@ const fixture = (previousProfileId: Option.Option<string>, failCrypto = false) =
     const { snapshot } = yield* pageCarrierCatalog(['work.tasks']);
     const inserted: string[] = [];
     let uuidCalls = 0;
-    const nativeCrypto = Crypto.make({
-      digest: (_algorithm, data) => Effect.succeed(data),
-      randomBytes: (size) => {
-        uuidCalls += 1;
-        return new Uint8Array(size).fill(7);
-      },
+    const random = SecureRandom.make((size) => {
+      uuidCalls += 1;
+      return new Uint8Array(size).fill(7);
     });
-    const crypto: Crypto.Crypto = failCrypto
-      ? {
-          ...nativeCrypto,
-          randomUUIDv4: () =>
-            Effect.suspend(() => {
-              uuidCalls += 1;
-              return Effect.fail(cryptoFailure);
-            }),
-        }
-      : nativeCrypto;
     const inspection = subjectInspectionFixture({
       capabilities: [{ key: 'work.tasks.page.open', modes: ['run'] }],
       snapshot,
@@ -81,7 +63,7 @@ const fixture = (previousProfileId: Option.Option<string>, failCrypto = false) =
       inspection.layer,
       agentConnectionStoreDouble().layer,
       unusedPeopleCommandsLayer,
-      Layer.succeed(Crypto.Crypto, crypto),
+      Layer.succeed(SecureRandom.SecureRandom, random),
       makeInstalledModuleCatalogLayer(Effect.succeed(snapshot)),
       Layer.mock(ContextAccess, { modules: () => Effect.succeed([]) }),
       Layer.mock(ActionAuthority, { checkActionAuthorities: () => Effect.succeed([]) }),
@@ -121,9 +103,9 @@ const fixture = (previousProfileId: Option.Option<string>, failCrypto = false) =
     };
   });
 
-it.effect('reuses a previous profile without generating a UUID, even when Crypto is unavailable', () =>
+it.effect('reuses a previous profile without generating a UUID', () =>
   Effect.gen(function* reuseProfile() {
-    const test = yield* fixture(Option.some(retainedGrant.profileId), true);
+    const test = yield* fixture(Option.some(retainedGrant.profileId));
     expect(yield* test.run).toEqual({ grantId: retainedGrant.grantId });
     expect(test.inserted).toEqual([retainedGrant.profileId]);
     expect(test.uuidCalls()).toBe(0);
@@ -135,17 +117,6 @@ it.effect('generates exactly one native UUIDv4 when the previous profile is abse
     const test = yield* fixture(Option.none());
     expect(yield* test.run).toEqual({ grantId: retainedGrant.grantId });
     expect(test.inserted).toEqual(['07070707-0707-4707-8707-070707070707']);
-    expect(test.uuidCalls()).toBe(1);
-  }),
-);
-
-it.effect('maps UUID failure to ConnectionUnavailable before inserting a draft', () =>
-  Effect.gen(function* failedProfile() {
-    const test = yield* fixture(Option.none(), true);
-    const error = yield* Effect.flip(test.run);
-    expect(error).toBeInstanceOf(ConnectionUnavailable);
-    expect(error).toHaveProperty('cause', cryptoFailure);
-    expect(test.inserted).toEqual([]);
     expect(test.uuidCalls()).toBe(1);
   }),
 );

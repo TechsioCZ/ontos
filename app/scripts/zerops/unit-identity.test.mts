@@ -114,9 +114,10 @@ const graphOf = (
   added: readonly (readonly [string, string])[] = [],
 ): UnitInputGraph => {
   const files = [...FILES.filter(([filepath]) => !added.some(([other]) => other === filepath)), ...added];
+  const changedPaths = new Set(changed);
   return unitInputGraph({
     entries: files.map(([filepath]) => ({
-      identity: `100644 blob ${filepath}${changed.includes(filepath) ? '-changed' : ''}`,
+      identity: `100644 blob ${filepath}${changedPaths.has(filepath) ? '-changed' : ''}`,
       path: filepath,
     })),
     packages,

@@ -13,8 +13,9 @@ import type { PrivacyOperationRepositoryService } from './privacy-operation-repo
 import type { DataAccessEventInput, OperationalScope, ReadServiceFactory } from '@app/core-runtime';
 import { capturePrivacyRead } from './privacy-read-evidence.ts';
 import { OperationContextUnavailable } from '@app/core-runtime';
-import { and, asc, desc, eq, sql } from 'drizzle-orm';
-import { Crypto, DateTime, Effect, Option, Result, Schema } from 'effect';
+import { and, asc, desc, eq, inArray, or, sql } from 'drizzle-orm';
+import { DateTime, Effect, Option, Result, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 
 import {
   AntiResurrectionProtectionSchema,
@@ -31,7 +32,11 @@ import type {
   DsrDeliveryAccessAuthorityResult,
   DsrDeliveryEvidence,
 } from '../../shared/domain/dsr-delivery-access.ts';
-import { ExternalObligationSchema } from '../../shared/domain/external-obligations.ts';
+import {
+  createExternalObligation,
+  ExternalObligationSchema,
+  reviseExternalObligation,
+} from '../../shared/domain/external-obligations.ts';
 import { OwnerContributionSchema } from '../../shared/domain/owner-contribution.ts';
 import {
   PrivacyApplicabilityDecisionSchema,
@@ -110,9 +115,11 @@ import {
   validatePrivacyApplicabilityEligibilityAuthorityResult,
 } from '../../shared/domain/privacy-processing-eligibility.ts';
 import type {
+  IntendedProcessingScope,
   PrivacyInputCurrentness,
   PrivacyProcessingIntervention,
   ProcessingInterventionAuthorityResult,
+  StandingInterventionUse,
 } from '../../shared/domain/privacy-processing-eligibility.ts';
 import type { ProcessedRetentionEvaluationWork } from '../../shared/domain/privacy-retention-disposition.ts';
 import { PrivacyResponsibilityAssignmentSchema } from '../../shared/domain/privacy-responsibility-assignment.ts';
@@ -486,6 +493,28 @@ const dsrDeliveryAccessAuthorityMatches = (
     authorityResult.evidenceRefs.length > 0,
   ].every(Boolean);
 
+const interventionUsePredicate = (scope: IntendedProcessingScope, standing?: StandingInterventionUse) => {
+  if (standing === undefined) {
+    return eq(processingInterventions.processingScopeRef, scope.processingScopeRef.scopeId);
+  }
+  return and(
+    inArray(
+      sql<string>`${processingInterventions.interventionRecord}->'scope'->'subjectRef'->>'resourceId'`,
+      standing.subjectIds,
+    ),
+    or(
+      inArray(
+        processingInterventions.processingScopeRef,
+        [scope, ...standing.priorScopes].map((prior) => prior.processingScopeRef.scopeId),
+      ),
+      and(
+        eq(sql<string>`${processingInterventions.interventionRecord}->'scope'->>'operation'`, standing.operation),
+        eq(sql<string>`${processingInterventions.interventionRecord}->'scope'->>'controllerRef'`, scope.controllerRef),
+      ),
+    ),
+  );
+};
+
 const processingInterventionAuthorityMatches = (
   authorityResult: ProcessingInterventionAuthorityResult,
   actionInvocationId: string,
@@ -570,17 +599,13 @@ const makeRepository = Effect.fn('PrivacyOperationPostgresRepository.make')(func
     readonly scope: OperationalScope;
     readonly subjectPreparation?: PreparedPrivacySubject;
   },
-): Effect.fn.Return<PrivacyOperationRepositoryService, never, Crypto.Crypto> {
+): Effect.fn.Return<PrivacyOperationRepositoryService, never, SecureRandom.SecureRandom> {
   const { scope: trustedScope, subjectPreparation } = configuration;
   const partyOwner = Option.getOrElse(
     yield* Effect.serviceOption(PrivacySubjectPartyOwner),
     () => privacySubjectPartyOwnerUnavailable,
   );
-  const crypto = yield* Crypto.Crypto;
-  const nextIdentifier = (reason: string) =>
-    crypto
-      .randomUUIDv4()
-      .pipe(Effect.mapError((cause) => failure('privacy_operation_persistence_unavailable', reason, cause)));
+  const crypto = yield* SecureRandom.SecureRandom;
   const assertScope = (tenantId: string, legalEntityId: string) =>
     tenantId === trustedScope.tenantId && legalEntityId === trustedScope.legalEntityId
       ? Effect.void
@@ -631,12 +656,11 @@ const makeRepository = Effect.fn('PrivacyOperationPostgresRepository.make')(func
       queryHash: 'privacy.subject.for-scope.v1',
       resultCount: rows.length,
     });
-    const subjects = yield* decodeAll(
+    return yield* decodeAll(
       PrivacySubjectRecordSchema,
       rows.map(({ record }) => record),
       PRIVACY_SUBJECT_LABEL,
     );
-    return subjects;
   });
 
   const listResponsibilities: PrivacyOperationRepositoryService['listResponsibilities'] = Effect.fn(
@@ -2060,7 +2084,7 @@ const makeRepository = Effect.fn('PrivacyOperationPostgresRepository.make')(func
             return yield* conflict('Notice Version effective time must follow the latest retained version');
           }
         }
-        const versionId = yield* nextIdentifier('Notice Version identifier could not be generated');
+        const versionId = yield* crypto.uuidV4();
         const version: PrivacyNoticeVersion = {
           applicableScope: input.applicableScope,
           contentIdentity: input.contentIdentity,
@@ -2370,10 +2394,7 @@ const makeRepository = Effect.fn('PrivacyOperationPostgresRepository.make')(func
         enforcementReceipt,
       ) {
         const [handoff, protectionId] = yield* Effect.all(
-          [
-            resolveValidatedOwnerExecutionHandoff(tenantId, legalEntityId, request, authority),
-            nextIdentifier('Anti-resurrection protection identifier could not be generated'),
-          ],
+          [resolveValidatedOwnerExecutionHandoff(tenantId, legalEntityId, request, authority), crypto.uuidV4()],
           { concurrency: 1 },
         );
         const protection = yield* createAntiResurrectionProtection({
@@ -2990,7 +3011,7 @@ const makeRepository = Effect.fn('PrivacyOperationPostgresRepository.make')(func
       },
     ),
     recordExternalObligation: Effect.fn('PrivacyOperationPostgresRepository.recordExternalObligation')(
-      function* recordExternalObligationEffect(tenantId, legalEntityId, actionInvocationId, obligation) {
+      function* recordExternalObligationEffect(tenantId, legalEntityId, actionInvocationId, requested) {
         yield* assertScope(tenantId, legalEntityId);
         const rows = yield* transaction
           .select({ record: externalObligations.obligationRecord })
@@ -2999,7 +3020,7 @@ const makeRepository = Effect.fn('PrivacyOperationPostgresRepository.make')(func
             and(
               eq(externalObligations.tenantId, tenantId),
               eq(externalObligations.legalEntityId, legalEntityId),
-              eq(externalObligations.obligationId, obligation.obligationId),
+              eq(externalObligations.obligationId, requested.obligationId),
             ),
           )
           .limit(1)
@@ -3007,6 +3028,8 @@ const makeRepository = Effect.fn('PrivacyOperationPostgresRepository.make')(func
         const row = rows.at(0);
         if (row !== undefined) {
           const current = yield* decode(ExternalObligationSchema, row.record, 'External Obligation');
+          // first: a refused content stays refused whatever revision it names, unlike a stale revision
+          const obligation = yield* reviseExternalObligation(current, requested);
           if (obligation.revision !== current.revision + 1) {
             return yield* conflict('External Obligation revision must advance exactly once');
           }
@@ -3034,9 +3057,10 @@ const makeRepository = Effect.fn('PrivacyOperationPostgresRepository.make')(func
           }
           return obligation;
         }
-        if (obligation.revision !== 1) {
+        if (requested.revision !== 1) {
           return yield* conflict('A new External Obligation must start at revision one');
         }
+        const obligation = yield* createExternalObligation(requested);
         yield* transaction
           .insert(externalObligations)
           .values({
@@ -3211,7 +3235,8 @@ const makeRepository = Effect.fn('PrivacyOperationPostgresRepository.make')(func
         if (!processingInterventionAuthorityMatches(authorityResult, actionInvocationId, tenantId, legalEntityId)) {
           return yield* conflict('Processing Intervention must come from an authoritative source');
         }
-        if (authorityResult.asOf < intervention.currentness.observedAt || authorityResult.receiptRef.length === 0) {
+        const observed = comparePrivacyNoticeInstants(intervention.currentness.observedAt, authorityResult.asOf);
+        if (observed === undefined || observed > 0 || authorityResult.receiptRef.length === 0) {
           return yield* conflict('Processing Intervention authority receipt does not match its materialized state');
         }
         const replayRows = yield* transaction
@@ -3356,7 +3381,7 @@ const makeRepository = Effect.fn('PrivacyOperationPostgresRepository.make')(func
     ),
     resolveEligibilityInputs: Effect.fn('PrivacyOperationPostgresRepository.resolveEligibilityInputs')(
       // fallow-ignore-next-line complexity -- Eligibility resolution atomically reconciles all independently versioned evidence streams before returning a decision input.
-      function* resolveEligibilityInputsEffect(tenantId, legalEntityId, intendedScope, asOf, authority) {
+      function* resolveEligibilityInputsEffect(tenantId, legalEntityId, intendedScope, asOf, authority, standing) {
         yield* assertScope(tenantId, legalEntityId);
         const authorityResult = yield* decode(
           PrivacyApplicabilityEligibilityAuthorityResultSchema,
@@ -3388,7 +3413,7 @@ const makeRepository = Effect.fn('PrivacyOperationPostgresRepository.make')(func
                 and(
                   eq(processingInterventions.tenantId, tenantId),
                   eq(processingInterventions.legalEntityId, legalEntityId),
-                  eq(processingInterventions.processingScopeRef, intendedScope.processingScopeRef.scopeId),
+                  interventionUsePredicate(intendedScope, standing),
                 ),
               )
               .orderBy(desc(processingInterventions.observedAt))
@@ -3451,7 +3476,9 @@ const makeRepository = Effect.fn('PrivacyOperationPostgresRepository.make')(func
             assignment.scope.purposeVersionId === intendedScope.purposeVersionId,
         );
         const basisAssignment =
-          matchingBasis.length === 1 && matchingBasis.at(0)?.decision === 'APPROVED' ? matchingBasis.at(0) : undefined;
+          matchingBasis.length === 1
+            ? matchingBasis.find((assignment) => assignment.decision === 'APPROVED')
+            : undefined;
         const legalBasis =
           basisAssignment === undefined
             ? null
@@ -3480,7 +3507,7 @@ const makeRepository = Effect.fn('PrivacyOperationPostgresRepository.make')(func
         }
 
         const currentIntervention = (kind: PrivacyProcessingIntervention['kind']) =>
-          currentProcessingIntervention(interventions, kind, intendedScope, asOf);
+          currentProcessingIntervention(interventions, kind, intendedScope, asOf, standing);
         const objectionRecord = currentIntervention('OBJECTION');
         const restrictionRecord = currentIntervention('RESTRICTION');
         const objection = {
@@ -3666,7 +3693,7 @@ const makeRepository = Effect.fn('PrivacyOperationPostgresRepository.make')(func
         if (rule.ruleVersion !== latest + 1) {
           return yield* conflict('Retention Rule version must advance exactly once');
         }
-        const retentionRuleId = yield* nextIdentifier('Retention Rule identifier could not be generated');
+        const retentionRuleId = yield* crypto.uuidV4();
         yield* transaction
           .insert(retentionRules)
           .values({
@@ -3766,7 +3793,7 @@ const makeRepository = Effect.fn('PrivacyOperationPostgresRepository.make')(func
 export const privacyOperationRepositoryForScope = (
   transaction: ScopedTransaction,
   scope: OperationalScope,
-): Effect.Effect<PrivacyOperationRepositoryService, OperationContextUnavailable, Crypto.Crypto> => {
+): Effect.Effect<PrivacyOperationRepositoryService, OperationContextUnavailable, SecureRandom.SecureRandom> => {
   const { legalEntityId } = scope;
   return legalEntityId === undefined
     ? Effect.fail(scopeUnavailable())
@@ -3779,7 +3806,7 @@ export const privacyOperationRepositoryForScope = (
 export const privacyOperationRepositoryWithReadEvidence = (
   transaction: ScopedTransaction,
   input: { readonly readEvidence: DataAccessEventInput[]; readonly scope: OperationalScope },
-): Effect.Effect<PrivacyOperationRepositoryService, OperationContextUnavailable, Crypto.Crypto> =>
+): Effect.Effect<PrivacyOperationRepositoryService, OperationContextUnavailable, SecureRandom.SecureRandom> =>
   // The exact trusted scope object is retained: its verified gateway provenance is not copied by a spread.
   input.scope.legalEntityId === undefined
     ? Effect.fail(scopeUnavailable())
@@ -3789,7 +3816,7 @@ export const privacyOperationRepositoryForPreparedSubject = Effect.fn('PrivacySu
   function* preparedRepository(
     transaction: ScopedTransaction,
     input: { readonly prepared: PreparedPrivacySubject; readonly revision: string; readonly scope: OperationalScope },
-  ): Effect.fn.Return<PrivacyOperationRepositoryService, OperationContextUnavailable, Crypto.Crypto> {
+  ): Effect.fn.Return<PrivacyOperationRepositoryService, OperationContextUnavailable, SecureRandom.SecureRandom> {
     const { prepared, revision, scope } = input;
     if (
       scope.legalEntityId === undefined ||

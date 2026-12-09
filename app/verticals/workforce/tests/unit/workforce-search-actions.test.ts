@@ -26,14 +26,7 @@ const now = DateTime.makeUnsafe('2026-11-04T01:00:00.000Z');
 const create = Schema.decodeSync(WorkforceCommandPayloadSchema)({
   command: {
     _tag: 'CreateEmployee',
-    active: employee.active,
-    department: employee.department,
-    email: employee.email,
-    fullName: employee.fullName,
-    id: employee.id,
-    phone: employee.phone,
-    principalRef: employee.principalRef,
-    role: employee.role,
+    ...Struct.pick(employee, ['active', 'department', 'email', 'fullName', 'id', 'phone', 'principalRef', 'role']),
   },
   expectedRevision: 0,
 });

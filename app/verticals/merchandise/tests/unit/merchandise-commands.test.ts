@@ -903,7 +903,9 @@ const sourceRefundOrder = Effect.fn('Test.sourceRefundOrder')(function* sourceRe
   const variants = yield* Effect.fromNullishOr(product.variants);
   const lines = variants.flatMap(({ id: variantId }, index) => {
     const quantity = owed[index];
-    return quantity === undefined || quantity === 0 ? [] : [{ productId, quantity, variantId }];
+    return quantity === undefined || quantity === 0 || variantId === undefined
+      ? []
+      : [{ productId, quantity, variantId }];
   });
   const order = yield* apply(
     opened.state,

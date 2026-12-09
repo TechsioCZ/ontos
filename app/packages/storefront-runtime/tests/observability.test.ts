@@ -1,4 +1,5 @@
 import { Effect, Fiber, FileSystem, Option, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { expect, it, rs } from 'effect-rstest';
 
 import { cgroupMemoryPath, readCgroupMemory, readStealMs, startStorefrontObservability } from '../src/observability.ts';
@@ -174,6 +175,7 @@ it.live('owns one native process hook and releases it when its observer fiber is
     const fs = FileSystem.makeNoop({});
     const observer = startStorefrontObservability('akros-storefront', 'a'.repeat(40)).pipe(
       Effect.provideService(FileSystem.FileSystem, fs),
+      Effect.provide(SecureRandom.layerWebCrypto),
     );
     const first = yield* observer.pipe(Effect.forkScoped);
     yield* Effect.yieldNow;
@@ -181,6 +183,7 @@ it.live('owns one native process hook and releases it when its observer fiber is
     expect(process.listeners('SIGINT')).toEqual(intListeners);
     yield* startStorefrontObservability('n1-storefront', 'b'.repeat(40)).pipe(
       Effect.provideService(FileSystem.FileSystem, fs),
+      Effect.provide(SecureRandom.layerWebCrypto),
     );
     yield* Fiber.interrupt(first);
     expect(process.listeners('SIGTERM')).toEqual(termListeners);

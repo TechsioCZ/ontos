@@ -10,8 +10,9 @@ import {
   SourcePersonAdmissionApi,
   SourcePersonAdmissionRequestSchema,
   SourcePersonAdmissionResponseSchema,
+  SourcePersonContactPointRequestSchema,
 } from '@app/party-registry/apis/source-person-admission';
-import { Effect } from 'effect';
+import { Effect, Schema } from 'effect';
 
 import { privacyRegistration } from '../../vertical.registration.ts';
 
@@ -67,7 +68,12 @@ const sourcePersonAdmissionContract = defineRead(
       selectors: ['all'],
     },
     accessKind: 'detail',
-    accessTarget: (input) => ({ moduleKey: partyModuleId, recordKey: input.partyRef.resourceId }),
+    accessTarget: (input) => ({
+      moduleKey: partyModuleId,
+      recordKey: Schema.is(SourcePersonContactPointRequestSchema)(input)
+        ? input.contactPointId
+        : input.partyRef.resourceId,
+    }),
     entrypoint: defineTenantModuleEntrypoint({
       access: 'read',
       authorization: { kind: 'protected' },

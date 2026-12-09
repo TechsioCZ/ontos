@@ -1,29 +1,16 @@
 // Save of the lease screen's edit panels: one command against the revision its draft builds on.
 import type { ActionProposalAccepted } from '@app/core-runtime/http/action-proposal';
 import { makeReferenceGatewayCredentials } from '@app/shared-contracts';
-import { Crypto, Effect, Option, PlatformError } from 'effect';
+import { Effect, Option } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import type { OccupancyCommand } from '../../../../shared/actions/apply-command.ts';
 import type { RecordsResponse, RentTerms, TenantContact, TenantDossier } from '../../../../shared/apis/records.ts';
 import { executeApplyCommand } from '../../../api/apply-command-action-client.ts';
 import { crownsInput, parseCrowns } from './lease-story.tsx';
 
-const browserCrypto = Crypto.make({
-  digest: (algorithm, data) =>
-    Effect.tryPromise({
-      catch: (cause) => PlatformError.systemError({ _tag: 'Unknown', cause, method: 'digest', module: 'WebCrypto' }),
-      try: globalThis.crypto.subtle.digest.bind(globalThis.crypto.subtle, algorithm, new Uint8Array(data)),
-    }).pipe(
-      Effect.map((buffer) => new Uint8Array(buffer)),
-      Effect.timeoutOrElse({
-        duration: '5 seconds',
-        orElse: () =>
-          Effect.fail(PlatformError.systemError({ _tag: 'TimedOut', method: 'digest', module: 'WebCrypto' })),
-      }),
-    ),
-  randomBytes: (size) => globalThis.crypto.getRandomValues(new Uint8Array(size)),
-});
+const browserRandom = SecureRandom.make((size) => globalThis.crypto.getRandomValues(new Uint8Array(size)));
 /** A fresh UUID for new records and idempotency keys. */
-export const newUuid = browserCrypto.randomUUIDv4();
+export const newUuid = browserRandom.uuidV4();
 
 /** Whether the records still hold the edited record as the draft's base version. */
 export type UnchangedSince = (records: RecordsResponse) => boolean;
@@ -127,7 +114,7 @@ export const sameContacts = (left: readonly TenantContact[], right: readonly Ten
     return other !== undefined && sameContact(contact, other);
   });
 
-const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/u;
+const emailPattern = /^[^\s@]+@[^\s@][^\s@.]*\.[^\s@]+$/u;
 
 /** A contact needs a name; an e-mail, when given, must look like one. */
 export const contactProblems = (contact: TenantContact) => ({

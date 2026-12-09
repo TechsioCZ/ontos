@@ -32,6 +32,7 @@ import { suspendCustomerProfileAction } from '../../src/actions/suspend-customer
 import { customerProfileReadRead } from '../../src/api/customer-profile-read.read.ts';
 import { customerProfileTradingGateRead } from '../../src/api/customer-profile-trading-gate.read.ts';
 import { guestAttributionStatusRead } from '../../src/api/guest-attribution-status.read.ts';
+import { portalAccessSubjectsRead } from '../../src/api/portal-access-subjects.read.ts';
 import { profileReconciliationReadRead } from '../../src/api/profile-reconciliation-read.read.ts';
 import { retailAccessDecisionRead } from '../../src/api/retail-access-decision.read.ts';
 import { retailPortalProfileBindingReadRead } from '../../src/api/retail-portal-profile-binding-read.read.ts';
@@ -98,6 +99,7 @@ const factories = [
   ['profile', serviceKeys(getReadServiceFactory(customerProfileReadRead)), ['readProfile']],
   ['trading', serviceKeys(getReadServiceFactory(customerProfileTradingGateRead)), ['evaluateGate']],
   ['guest', serviceKeys(getReadServiceFactory(guestAttributionStatusRead)), ['readStatus']],
+  ['portal', serviceKeys(getReadServiceFactory(portalAccessSubjectsRead)), ['readSubjects']],
   ['reconciliation', serviceKeys(getReadServiceFactory(profileReconciliationReadRead)), ['readCase']],
   ['access', serviceKeys(getReadServiceFactory(retailAccessDecisionRead)), ['decideAccess']],
   ['binding', serviceKeys(getReadServiceFactory(retailPortalProfileBindingReadRead)), ['readBinding']],

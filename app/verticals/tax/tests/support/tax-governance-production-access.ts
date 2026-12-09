@@ -15,7 +15,8 @@ import type { CoreDatabase } from '@app/core-runtime/db/client';
 import { makeTenantIntentLoader, TenantIntentLoader } from '@app/core-runtime/access/intent/tenant-intent-loader';
 import { makeActionTestAccessFences } from '@app/core-runtime/testing/actions';
 import type { ActionTestAccessFenceQuery, ActionTestAccessFenceRow } from '@app/core-runtime/testing/actions';
-import { Crypto, Effect, Layer, Option, Schema } from 'effect';
+import { Effect, Layer, Option, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { expect } from 'effect-rstest';
 
 import { createTaxRuleAction } from '../../src/actions/create-tax-rule.action.ts';
@@ -215,7 +216,7 @@ export const makeTaxGovernanceAccessFixture = Effect.fn('TaxProductionRuntimeTes
       database: TaxProductionFixtureDatabase,
     ) {
       const kinds = makeDrizzleAccessPrincipalKinds(database);
-      const log = makeDrizzleAccessDecisionLog(database, yield* Crypto.Crypto);
+      const log = makeDrizzleAccessDecisionLog(database, yield* SecureRandom.SecureRandom);
       const ports = Layer.mergeAll(
         AccessIntentLive.pipe(Layer.provide(Layer.succeed(TenantIntentLoader, makeTenantIntentLoader(database)))),
         Layer.succeed(AccessPrincipalKindSource, {

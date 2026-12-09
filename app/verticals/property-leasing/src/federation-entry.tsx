@@ -25,18 +25,14 @@ const PropertyLeasingRouteContent = () => {
   );
 };
 
-const PropertyLeasingRoute = (props: Record<string, never>): JSX.Element => {
-  void props;
-
-  return (
-    <FederatedI18nBoundary
-      defaultNamespace="property-leasing"
-      fallbackLanguage="en"
-      resources={federatedI18nResources}
-      supportedLanguages={federatedI18nLanguages}
-    >
-      <PropertyLeasingRouteContent />
-    </FederatedI18nBoundary>
-  );
-};
+const PropertyLeasingRoute = (_props: Record<string, never>): JSX.Element => (
+  <FederatedI18nBoundary
+    defaultNamespace="property-leasing"
+    fallbackLanguage="en"
+    resources={federatedI18nResources}
+    supportedLanguages={federatedI18nLanguages}
+  >
+    <PropertyLeasingRouteContent />
+  </FederatedI18nBoundary>
+);
 export default PropertyLeasingRoute;

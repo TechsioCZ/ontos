@@ -183,7 +183,7 @@ const readManifest = (root: string, directory: string) =>
     const fs = yield* FileSystem.FileSystem;
     const text = yield* fs.readFileString(path.join(root, directory, MANIFEST));
     const manifest = yield* Schema.decodeUnknownEffect(ManifestSchema)(text);
-    const targets = [...text.matchAll(MANIFEST_TARGET)].map((match) => match.groups?.value ?? '');
+    const targets = [...text.matchAll(MANIFEST_TARGET)].map((match) => match.groups?.['value'] ?? '');
     return { directory, manifest, targets };
   });
 
@@ -219,7 +219,7 @@ export const importerLinkViolations = (root: string, excluded: ReadonlySet<strin
   });
 
 const SPECIFIERS = [
-  /\b(?:import|export)\s+(?!type\b)(?:[^'";]*?\bfrom\s*)?["'](?<value>[^"'\n]+)["']/gu,
+  /\b(?:import|export)\s+(?=\S)(?!type\b)(?:[^'";]*?\bfrom\s*)?["'](?<value>[^"'\n]+)["']/gu,
   /\b(?:import|require|require\.resolve)\s*\(\s*["'](?<value>[^"'\n]+)["']\s*\)/gu,
 ];
 /** A workspace path a runtime file starts or reads: `scripts/…`, `apps/…`, `verticals/…`, `packages/…`. */
@@ -274,9 +274,9 @@ const lineReferences = (line: string) =>
   COMMENT_LINE.test(line)
     ? { paths: [], specifiers: [] }
     : {
-        paths: [...line.matchAll(WORKSPACE_PATH)].map((match) => match.groups?.value ?? ''),
+        paths: [...line.matchAll(WORKSPACE_PATH)].map((match) => match.groups?.['value'] ?? ''),
         specifiers: SPECIFIERS.flatMap((pattern) =>
-          [...line.matchAll(pattern)].map((match) => match.groups?.value ?? ''),
+          [...line.matchAll(pattern)].map((match) => match.groups?.['value'] ?? ''),
         ),
       };
 

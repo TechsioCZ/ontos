@@ -1,13 +1,13 @@
 import { assignmentLabel } from '../../../../shared/assignment.ts';
 import { StatusBadge } from '@app/admin-ui';
-import type { useModernI18n } from '@modern-js/plugin-i18n/runtime';
+import type { UseModernI18nReturn } from '@modern-js/plugin-i18n/runtime';
 import type { ColumnDef } from '@techsio/ui-kit/organisms/data-table';
 import type { LookupAccess, Task } from '../../../../shared/apis/records.ts';
 import { PRIORITY_RANK, STATE_RANK, czechCollator, formatDueDate, isOverdue } from './tasks-model.ts';
 
 const key = 'work-tasks.pages.records';
 
-type Translate = ReturnType<typeof useModernI18n>['t'];
+type Translate = UseModernI18nReturn['t'];
 
 /** Which reference lists have settled (loaded or failed). Until then their cells show a loading label. */
 export interface LookupState {

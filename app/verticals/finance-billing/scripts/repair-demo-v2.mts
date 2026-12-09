@@ -1,9 +1,9 @@
 // Scoped, optimistic demo-fixture repair. Never reseeds, deletes, rewrites payments or changes historical exports.
 import { PgClient } from '@effect/sql-pg';
 import { NodeCrypto, NodeRuntime, NodeServices } from '@effect/platform-node';
-import { Config, Console, Crypto, DateTime, Effect, FileSystem, Layer, Path, Schema } from 'effect';
+import { Config, Console, DateTime, Effect, FileSystem, Layer, Path, Schema } from 'effect';
+import { Digest, SecureRandom } from 'effect/crypto';
 import { Reactivity } from 'effect/reactivity';
-import { Hex } from 'effect/encoding';
 import { FinanceStateSchema } from '../shared/apis/records.ts';
 import { transitionFinance } from '../src/services/persistence.service.ts';
 import { alignRentalTemplates } from './align-rental-templates.ts';
@@ -25,7 +25,8 @@ const program = Effect.gen(function* repair() {
   const sql = yield* PgClient.PgClient;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const crypto = yield* Crypto.Crypto;
+  const crypto = yield* SecureRandom.SecureRandom;
+  const digest = yield* Digest.Digest;
   const [row] = yield* sql<{
     revision: number;
     state: unknown;
@@ -55,7 +56,7 @@ const program = Effect.gen(function* repair() {
           return {
             ...document,
             actorLabel: 'Finance · oprava DEMO dokladu',
-            sha256: Hex.encode(yield* crypto.digest('SHA-256', bytes)),
+            sha256: yield* digest.digestHex(Digest.sha256, bytes),
             sizeBytes: bytes.length,
             uploadedAt: repairedAt,
           };
@@ -78,10 +79,10 @@ const program = Effect.gen(function* repair() {
       { legalEntityId: entity, tenantId: tenant },
       { invoice: () => Effect.void },
       {
-        attemptId: yield* crypto.randomUUIDv4(),
+        attemptId: yield* crypto.uuidV4(),
         now,
         principalId: '72000000-0000-4000-8000-000000000023',
-        resourceId: yield* crypto.randomUUIDv4(),
+        resourceId: yield* crypto.uuidV4(),
       },
     );
     ({ state } = result);
@@ -107,6 +108,6 @@ const program = Effect.gen(function* repair() {
   );
 });
 const runtimeLive = Layer.effectDiscard(program).pipe(
-  Layer.provide(Layer.mergeAll(admin, NodeServices.layer, NodeCrypto.layer)),
+  Layer.provide(Layer.mergeAll(admin, NodeServices.layer, NodeCrypto.layerSecureRandom, Digest.layerWebCrypto)),
 );
 NodeRuntime.runMain(Effect.scoped(Layer.build(runtimeLive)));

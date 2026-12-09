@@ -114,7 +114,7 @@ describe("MiniCart", () => {
     await user.hover(preview);
     // Crossing into the portalled panel must cancel the trigger's pending close.
     await setTimeout(250);
-    expect(screen.queryByRole("dialog")).not.toBeNull();
+    expect(screen.getByRole("dialog")).toBeDefined();
     await user.unhover(preview);
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });

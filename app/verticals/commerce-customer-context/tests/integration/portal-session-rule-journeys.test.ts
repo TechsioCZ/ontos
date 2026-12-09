@@ -1,6 +1,7 @@
 import { loadDatabaseConnectionPair } from '@app/core-runtime';
 import { sql } from 'drizzle-orm';
-import { Crypto, Effect, Schema } from 'effect';
+import { Effect, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -28,7 +29,7 @@ import {
  * The answer is the same for the same identity, and nothing for any other subject, principal or binding.
  */
 
-const randomId = Crypto.Crypto.pipe(Effect.flatMap((crypto) => crypto.randomUUIDv4()));
+const randomId = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
 const decodeAccountParty = Schema.decodeUnknownSync(
   Schema.Array(Schema.Struct({ party_id: Schema.String, profile_id: Schema.String })),
 );

@@ -419,6 +419,8 @@ const fixture = Effect.fn('RetailEnrollmentBinding.fixture')(function* fixture(m
           }),
         }),
         Layer.succeed(CommercePortalAuthAccountLookupService, {
+          emailRouteOfSubject: () => Effect.die('Not used by this journey'),
+          emailVerifiedOfSubject: () => Effect.die('Not used by this journey'),
           existsByEmail: unused,
           existsByProviderSubject: unused,
           subjectForOwnerInvocation: unused,

@@ -3,9 +3,9 @@ import type { ReadLoadContext } from '@app/core-runtime';
 import { ReadHandlerNotFound, defineRead, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
-import { Effect, Schema } from 'effect';
+import { DateTime, Duration, Effect, Schema } from 'effect';
 import { Hex } from 'effect/encoding';
-import type { Crypto } from 'effect';
+import type { SecureRandom } from 'effect/crypto';
 
 import type { CatalogQuantityHandoffReady } from '@app/catalog-selection-contracts/catalog-quantity-handoff';
 import { CatalogQuantityBasisSchema } from '@app/catalog-selection-contracts/catalog-quantity-handoff';
@@ -115,14 +115,13 @@ const assessmentFor = (target: PreparedTarget): CatalogPricingPurposeEquivalence
     ? { handoff: target.handoff, role: 'ANCHOR' }
     : { handoff: target.handoff, occurrenceId: target.occurrenceId, role: 'MEMBER' };
 
+/** The grid step of the lease Catalog states for a meaning with no scheduled end; a lease lasts 5 to 10 minutes. */
+const displayPriceLeaseMillis = Duration.toMillis(Duration.minutes(5));
+
 const boundaryFor = (handoff: CatalogQuantityHandoffReady): string | undefined =>
   handoff.evidence.validUntil ?? handoff.completeness.nextApplicabilityBoundary;
 
-const finiteCurrentInterval = (
-  effectiveAt: string,
-  observedAt: string | undefined,
-  validThrough: string | undefined,
-) =>
+const finiteCurrentInterval = (effectiveAt: string, observedAt: string | undefined, validThrough: string | undefined) =>
   observedAt !== undefined &&
   validThrough !== undefined &&
   observedAt >= effectiveAt &&
@@ -159,6 +158,7 @@ const observedFailure = (
   reason: string,
   assessments: readonly CatalogPricingPurposeEquivalenceAssessment[],
   status: 'CONFLICT' | 'CURRENT' | 'STALE' | 'UNVERIFIABLE',
+  stated?: string,
 ): PricingPurposeEquivalenceResponse => {
   const handoffs = assessments.map(({ handoff }) => handoff);
   const observedAt = handoffs
@@ -176,7 +176,7 @@ const observedFailure = (
           status: status === 'STALE' ? ('STALE' as const) : ('UNVERIFIABLE' as const),
         }
       : { effectiveAt: request.effectiveAt, observedAt, status };
-  const [firstBoundary] = boundaries;
+  const firstBoundary = stated ?? boundaries[0];
   if ('observedAt' in currentness && firstBoundary !== undefined) {
     Object.assign(currentness, { validThrough: firstBoundary });
   }
@@ -217,7 +217,7 @@ const hasConflictingRepeatedSelection = (targets: readonly PreparedTarget[]): bo
 export const resolvePricingPurposeEquivalence = Effect.fn('PricingPurposeEquivalenceRead.resolve')(function* resolve(
   request: PricingPurposeEquivalenceRequest,
   services: Pick<Services, 'prepare'>,
-): Effect.fn.Return<PricingPurposeEquivalenceResponse, never, Crypto.Crypto> {
+): Effect.fn.Return<PricingPurposeEquivalenceResponse, never, SecureRandom.SecureRandom> {
   const [first] = request.members;
   if (first === undefined) {
     return {
@@ -328,7 +328,20 @@ export const resolvePricingPurposeEquivalence = Effect.fn('PricingPurposeEquival
     .map(({ handoff }) => handoff.evidence.assessedAt)
     .toSorted()
     .at(-1);
-  const boundaries = targets.map(({ handoff }) => boundaryFor(handoff));
+  // A selection with no scheduled successor has no boundary of its own; Pricing is told a short lease, so that it never
+  // holds a decision longer than Catalog stood behind the meaning (display price, ADR-0036). The lease ends on a fixed
+  // grid, so that two reads of the same meaning state the same end and are not mistaken for a changed one.
+  const lease =
+    observedAtCandidate === undefined
+      ? undefined
+      : DateTime.formatIso(
+          DateTime.makeUnsafe(
+            (Math.floor(DateTime.toEpochMillis(DateTime.makeUnsafe(observedAtCandidate)) / displayPriceLeaseMillis) +
+              2) *
+              displayPriceLeaseMillis,
+          ),
+        );
+  const boundaries = targets.map(({ handoff }) => boundaryFor(handoff) ?? lease);
   const validThroughCandidate = boundaries.every((boundary): boundary is string => boundary !== undefined)
     ? boundaries.toSorted().at(0)
     : undefined;
@@ -351,6 +364,7 @@ export const resolvePricingPurposeEquivalence = Effect.fn('PricingPurposeEquival
       'The exact selections do not share one Catalog-owner Pricing-purpose meaning',
       assessments,
       'CURRENT',
+      validThrough,
     );
   }
   const ownerGenerationFingerprint = fingerprint(
@@ -427,7 +441,7 @@ export const readPricingPurposeEquivalence = Effect.fn('PricingPurposeEquivalenc
     input: PricingPurposeEquivalenceRequest,
     tenantId: string,
     services: Pick<Services, 'prepare'>,
-  ): Effect.fn.Return<PricingPurposeEquivalenceResponse, ReadHandlerNotFound, Crypto.Crypto> {
+  ): Effect.fn.Return<PricingPurposeEquivalenceResponse, ReadHandlerNotFound, SecureRandom.SecureRandom> {
     if (input.anchorSelection.productRef.tenantId !== tenantId) {
       return yield* new ReadHandlerNotFound({
         code: 'read_handler_not_found',
@@ -444,6 +458,7 @@ export const pricingPurposeEquivalenceRead = defineRead(
       callers: ['pricing'],
       reason: 'The Pricing service checks pricing-purpose equivalence for the buyer whose price decision it evaluates',
       subject: 'identity',
+      subjectWorkloads: ['commerce.storefront-client'],
     },
     accessDeclaration: {
       key: 'commerce.catalog.pricing-purpose-equivalence.read',

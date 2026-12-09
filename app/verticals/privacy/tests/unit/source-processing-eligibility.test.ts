@@ -68,6 +68,7 @@ const trustedInputs: ResolvePrivacyEligibilityInputsInput = {
   },
 };
 const services = (input = trustedInputs): SourceProcessingEligibilityServices => ({
+  authorizations: () => Effect.succeed([]),
   contexts: [fixture.context],
   protections: () =>
     Effect.succeed({ items: [], sourceSubjectRefs: [fixture.context.intendedScope.subjectRef.resourceId] }),
@@ -75,8 +76,10 @@ const services = (input = trustedInputs): SourceProcessingEligibilityServices =>
   repository: {
     listApplicabilityDecisions: () => Effect.succeed([fixture.decision]),
     listApplicabilityPolicies: () => Effect.succeed([fixture.policy]),
+    listResponsibilities: () => Effect.succeed([]),
     resolveEligibilityInputs: () => Effect.succeed({ authoritativeReferences: [], input, policyRevisions: [] }),
   },
+  resolveSubject: () => Effect.succeed(Option.none()),
   subjectExists: () => Effect.succeed(true),
 });
 const run = (value = services(), request: SourceProcessingEligibilityRequest = fixture.request) =>

@@ -1,5 +1,5 @@
-import { NodeCrypto } from '@effect/platform-node';
-import { Context, Crypto, Effect, Layer, Predicate, Schema } from 'effect';
+import { Effect, Predicate, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
 import { defineAction } from '../../src/actions/definition.ts';
@@ -146,10 +146,9 @@ it.effect('the production repository executes both exact lookup predicates and k
       }
       statements.push({ parameters, sql });
       // Native values mode returns the SELECT columns in order, not an object with sorted property names.
-      return Effect.succeed([[invocationId, null, 'a'.repeat(64), 'received', actionKey]]);
+      return Effect.succeed([[invocationId, null, 'a'.repeat(64), 'received', null, null, null, actionKey]]);
     });
-    const crypto = Context.get(yield* Layer.build(NodeCrypto.layer), Crypto.Crypto);
-    const repository = makeActionRepository(crypto);
+    const repository = makeActionRepository(SecureRandom.make((size) => new Uint8Array(size)));
     expect(
       yield* repository.resolveInvocation(database, { expectedActionKey: actionKey, invocationId, principal }),
     ).toEqual({
@@ -158,13 +157,21 @@ it.effect('the production repository executes both exact lookup predicates and k
       completedAt: null,
       requestHash: 'a'.repeat(64),
       status: 'received',
+      targetModuleKey: null,
+      targetResourceId: null,
+      targetResourceType: null,
     });
-    expect(yield* repository.resolveInvocation(database, { actionKey, idempotencyKey, principal })).toEqual({
+    expect(
+      yield* repository.resolveInvocation(database, { expectedActionKey: actionKey, idempotencyKey, principal }),
+    ).toEqual({
       actionInvocationId: invocationId,
       actionKey,
       completedAt: null,
       requestHash: 'a'.repeat(64),
       status: 'received',
+      targetModuleKey: null,
+      targetResourceId: null,
+      targetResourceType: null,
     });
     expect(statements).toHaveLength(2);
     const [byInvocation, byKey] = statements;

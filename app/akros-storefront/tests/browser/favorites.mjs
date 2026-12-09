@@ -167,7 +167,7 @@ try {
      * @param {string} value The serialized storage value.
      * @this {Storage} The browser storage instance being called.
      */
-    Storage.prototype.setItem = function setItem(storageKey, value) {
+    const setItem = function setItem(storageKey, value) {
       if (storageKey === "akros-demo-favorites-v1") {
         throw new DOMException("Blocked", "QuotaExceededError");
       }
@@ -177,6 +177,7 @@ try {
         setLocalItem(storageKey, value);
       }
     };
+    Object.defineProperty(Storage.prototype, "setItem", { ...original, value: setItem });
     window.addEventListener(
       "akros-restore-storage",
       () => {

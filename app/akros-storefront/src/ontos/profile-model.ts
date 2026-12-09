@@ -11,8 +11,8 @@ export type CustomerProfile = typeof CustomerProfileSchema.Type;
 export const isCustomerProfile = Schema.is(CustomerProfileSchema);
 
 const displayNameInput = Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(300));
-const emailInput = Schema.Trim.check(Schema.isPattern(/^(?:|[^\s@]+@[^\s@]+\.[^\s@]+)$/u));
-const phoneInput = Schema.Trim.check(Schema.isPattern(/^(?:|\+?[()0-9 .-]{3,100})$/u));
+const emailInput = Schema.Trim.check(Schema.isPattern(/^(?:[^\s@]+@[^\s@][^\s@.]*\.[^\s@]+)?$/u));
+const phoneInput = Schema.Trim.check(Schema.isPattern(/^(?:\+?[()0-9 .-]{3,100})?$/u));
 const decodeProfileInput = Schema.decodeUnknownOption(
   Schema.Struct({
     contactEmail: CustomerProfileSchema.fields.contactEmail

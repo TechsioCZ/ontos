@@ -159,17 +159,17 @@ const derivationFindings = (owner: string, cause: Cause.Cause<unknown>): readonl
   const messages = messageChain(cause);
   const message = innermost(messages);
   const gap = MCP_GAP.exec(message)?.groups;
-  if (gap?.module !== undefined && gap.group !== undefined && gap.keys !== undefined) {
-    const kind = Schema.decodeUnknownOption(FindingKindSchema)(`mcp-${gap.group}`);
+  if (gap?.['module'] !== undefined && gap['group'] !== undefined && gap['keys'] !== undefined) {
+    const kind = Schema.decodeUnknownOption(FindingKindSchema)(`mcp-${gap['group']}`);
     const { module } = gap;
     return Option.isSome(kind)
-      ? gap.keys.split(', ').map((key) => ({ key, kind: kind.value, module, owner }))
+      ? gap['keys'].split(', ').map((key) => ({ key, kind: kind.value, module, owner }))
       : [{ kind: 'contract', message: messages.join(': '), owner }];
   }
   const stale = MCP_STALE.exec(message)?.groups;
-  if (stale?.module !== undefined && stale.keys !== undefined) {
+  if (stale?.['module'] !== undefined && stale['keys'] !== undefined) {
     const { module } = stale;
-    return stale.keys.split(', ').map((key) => ({ key, kind: 'mcp-stale', module, owner }));
+    return stale['keys'].split(', ').map((key) => ({ key, kind: 'mcp-stale', module, owner }));
   }
   return [{ kind: 'contract', message: messages.join(': '), owner }];
 };
@@ -220,9 +220,11 @@ const registeredWorkloadFindings = (derived: readonly Derived[], failedAppIds: R
         owner: caller.owner,
       });
     }
-    const others = derived
-      .filter((other) => other !== caller)
-      .map(({ contract }) => ({ ...contract, manifest: { ...contract.manifest, registeredWorkloadCalls: [] } }));
+    const others = derived.flatMap((other) =>
+      other === caller
+        ? []
+        : [{ ...other.contract, manifest: { ...other.contract.manifest, registeredWorkloadCalls: [] } }],
+    );
     for (const call of calls) {
       const alone = { ...caller.contract, manifest: { ...caller.contract.manifest, registeredWorkloadCalls: [call] } };
       const receiverMissing = failedAppIds.has(call.audience);

@@ -4,7 +4,8 @@ import {
   ConnectionModuleIdSchema,
   ConnectionPrincipalIdSchema,
 } from '@app/shared-contracts/oauth-connections';
-import { Crypto, DateTime, Duration, Effect, Fiber, Layer, Logger, Option, Ref, Result, Schema } from 'effect';
+import { DateTime, Duration, Effect, Fiber, Layer, Logger, Option, Ref, Result, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { TestClock } from 'effect/testing';
 import type {
   ConnectCompanyOption,
@@ -237,17 +238,14 @@ const draftLayers = (agentReads: string[]) =>
   Effect.gen(function* draftDependencies() {
     const snapshot = yield* makeCompositionSnapshot([]);
     const inspection = subjectInspectionFixture({ snapshot, subjects: [] });
-    const crypto = Crypto.make({
-      digest: (_algorithm, data) => Effect.succeed(data),
-      randomBytes: (size) => new Uint8Array(size).fill(7),
-    });
+    const random = SecureRandom.make((size) => new Uint8Array(size).fill(7));
     return {
       inspection,
       layer: Layer.mergeAll(
         servicesWith(agentReads),
         inspection.layer,
         makeInstalledModuleCatalogLayer(Effect.succeed(snapshot)),
-        Layer.succeed(Crypto.Crypto, crypto),
+        Layer.succeed(SecureRandom.SecureRandom, random),
         agentConnectionStoreDouble().layer,
         unusedPeopleCommandsLayer,
       ),

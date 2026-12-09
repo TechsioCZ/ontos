@@ -5,7 +5,8 @@ import type {
   OperationalScope,
   ScopedTransactionExecutor,
 } from '@app/core-runtime';
-import { Crypto, Effect, Schema } from 'effect';
+import { Effect, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 
 import { AddSavedAddressPayloadSchema, UpdateSavedAddressPayloadSchema } from '../../shared/domain/address-actions.ts';
 import type { AddSavedAddressPayload, UpdateSavedAddressPayload } from '../../shared/domain/address-actions.ts';
@@ -90,7 +91,7 @@ export const prepareAddressPartyServices = Effect.fn('AddressAction.prepareServi
       : null;
     // Party is read for the Action's own verified actor (the original scope object carries its provenance), once,
     // before any SQL, under the same module operation requirement the persistence validator uses.
-    const crypto = yield* Crypto.Crypto;
+    const crypto = yield* SecureRandom.SecureRandom;
     const requirementKey: PartyAddressRequirementKey =
       update === undefined
         ? 'commerce.customer-context.requirement.add-saved-address-party'

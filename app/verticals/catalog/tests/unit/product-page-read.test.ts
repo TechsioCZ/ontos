@@ -6,7 +6,7 @@ import {
   trustVerifiedGatewayPrincipalContext,
 } from '@app/core-runtime';
 import { makeAccessDecisionService } from '@app/core-runtime/access/enforcement';
-import type { AccessPrincipalKind } from '@app/core-runtime/access/enforcement';
+import type { AccessPrincipalKind, AccessWorkloadBindings } from '@app/core-runtime/access/enforcement';
 import { inertAccessEnforcementPorts } from '@app/core-runtime/testing/access-gate';
 import type { TestAccessOutcome } from '@app/core-runtime/testing/access-gate';
 import { makeReadTestHarness } from '@app/core-runtime/testing/reads';
@@ -67,13 +67,14 @@ const principalOf = (authMethod: 'api_key' | 'session') =>
 
 /** The real Core gate over a scripted principal kind and workload registry (O73); no grant is ever read. */
 const workloadGate = (kind: AccessPrincipalKind, boundWorkloadKeys: readonly string[]): BoundAccessGate => {
+  const workloadBindings: AccessWorkloadBindings = {
+    readWorkloadAuthority: () =>
+      Effect.succeed({ activeCompanyIds: new Set(), workloadKeys: new Set(boundWorkloadKeys) }),
+  };
   const ports: AccessEnforcementPorts = {
     ...inertAccessEnforcementPorts(),
     principalKinds: { readKind: () => Effect.succeed(Option.some(kind)) },
-    workloadBindings: {
-      readWorkloadAuthority: () =>
-        Effect.succeed({ activeCompanyIds: new Set(), workloadKeys: new Set(boundWorkloadKeys) }),
-    },
+    workloadBindings,
   };
   return bindAccessGate(
     makeAccessDecisionService({
@@ -82,7 +83,7 @@ const workloadGate = (kind: AccessPrincipalKind, boundWorkloadKeys: readonly str
       decisionLog: ports.decisionLog,
       legalEntities: ports.candidates,
       principalKinds: ports.principalKinds,
-      workloadBindings: ports.workloadBindings,
+      workloadBindings,
     }),
     ports,
   );

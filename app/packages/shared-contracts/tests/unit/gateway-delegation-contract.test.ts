@@ -4,7 +4,8 @@ import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime/auth/sys
 import { OutboxMessageCompany } from '@app/core-runtime/outbox/message-company';
 import { readFileSync } from 'node:fs';
 
-import { ConfigProvider, Crypto, Effect, Match, Option, Redacted, Schema } from 'effect';
+import { ConfigProvider, Effect, Match, Option, Redacted, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient } from 'effect/http';
 import { expect, it } from 'effect-rstest';
 
@@ -32,10 +33,7 @@ const configuration = ConfigProvider.fromEnvRecord({
 });
 /** The calling module's key, handed over the way the host does. */
 const holdCallerKey = holdTestModuleCredentials({ catalog: 'fixture-module-credential' });
-const crypto = Crypto.make({
-  digest: () => Effect.succeed(new Uint8Array()),
-  randomBytes: (size) => new Uint8Array(size).fill(1),
-});
+const crypto = SecureRandom.make((size) => new Uint8Array(size).fill(1));
 
 const makeWorkerContext = (legalEntityScope: 'forbidden' | 'required' = 'forbidden') =>
   attestOutboxWorkerHandlerContext({

@@ -194,7 +194,7 @@ it("offers email-only resend only after the owner rejects an unverified login", 
       { code: "verification_required", message: "Nejprve potvrďte e-mail." },
       { status: 403 },
     ),
-    Response.json({ outcome: "EMAIL_VERIFICATION_STARTED" }),
+    Response.json({ outcome: "EMAIL_VERIFICATION_REQUESTED" }),
   );
   render(<LoginForm />);
   expect(screen.queryByRole("button", { name: "Poslat ověřovací e-mail znovu" })).toBeNull();

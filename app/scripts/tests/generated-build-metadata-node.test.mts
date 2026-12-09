@@ -104,8 +104,9 @@ for (const format of ['cjs', 'esm', 'esm-node']) {
             const app = yield* Effect.fromNullishOr(inputs.apps.find((candidate) => candidate.id === id));
             const source = generator.createUltramodernBuildModule(scope, app);
             const json = generator.createUltramodernBuildArtifactJson(scope, app);
-            const inlineArtifact = /const buildArtifact = (?<artifact>[\s\S]*?) as const;/u.exec(source)?.groups
-              ?.artifact;
+            const inlineArtifact = /const buildArtifact = (?<artifact>[\s\S]*?) as const;/u.exec(source)?.groups?.[
+              'artifact'
+            ];
             expect(inlineArtifact).toBeDefined();
             expect(decodeJson(inlineArtifact)).toEqual(decodeJson(json));
             const canonical = Schema.decodeUnknownSync(ArtifactSchema)(json);

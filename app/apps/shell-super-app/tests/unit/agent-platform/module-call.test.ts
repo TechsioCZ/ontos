@@ -76,7 +76,7 @@ const installedModule = (published: boolean) =>
     const original = yield* makeCompositionSnapshot([
       { ...fixture, manifest: { ...fixture.manifest, publicSurface: { ...fixture.manifest.publicSurface, mcp } } },
     ]);
-    const snapshot = {
+    return {
       ...original,
       composition: sealComposition({
         ...original.composition,
@@ -86,7 +86,6 @@ const installedModule = (published: boolean) =>
         })),
       }),
     };
-    return snapshot;
   });
 
 const principal: TrustedPrincipalContext = {

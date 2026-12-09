@@ -1,4 +1,6 @@
-import { Crypto, DateTime, Duration, Effect, Option, Stream } from 'effect';
+import { DateTime, Duration, Effect, Option, Stream } from 'effect';
+import { WebCrypto } from 'effect/crypto';
+import { sha256Bytes } from '../crypto/sha256.ts';
 import { Hex } from 'effect/encoding';
 import { HttpClient, HttpClientRequest } from 'effect/http';
 import type { HttpClientError, HttpClientResponse } from 'effect/http';
@@ -61,7 +63,7 @@ const MAXIMUM_ERROR_BODY_CHARACTERS = 8192;
 const SAFE_CODE = /^[A-Za-z]{1,64}$/u;
 const SAFE_TOKEN = /^[!-~]{1,2048}$/u;
 const SAFE_VERSION = /^[!-~]{1,1024}$/u;
-const CONTENT_LENGTH = /^[0-9]{1,16}$/u;
+const CONTENT_LENGTH = /^\d{1,16}$/u;
 const TRANSFER_FAULT_CODE =
   /^(?:BadDigest|ClientDisconnect|IncompleteBody|InvalidDigest|RequestTimeout|XAmzContentSHA256Mismatch)$/u;
 
@@ -205,12 +207,15 @@ const readAnswer = (operation: Operation, response: HttpClientResponse.HttpClien
     Effect.mapError((fault) => networkError(`${operation}: the answer could not be read (${fault.reason._tag})`)),
   );
 
-const payloadDigest = (crypto: Crypto.Crypto, bytes: PartBytes): Effect.Effect<string, ObjectStorageFailure> =>
+const payloadDigest = (
+  crypto: typeof globalThis.crypto,
+  bytes: PartBytes,
+): Effect.Effect<string, ObjectStorageFailure> =>
   bytes.byteLength === 0
     ? Effect.succeed(EMPTY_PAYLOAD_SHA256)
-    : crypto.digest('SHA-256', bytes).pipe(
-        Effect.map((digest) => Hex.encode(digest)),
-        Effect.mapError((fault) => serverError(`The payload digest could not be computed (${fault.reason._tag})`)),
+    : sha256Bytes(crypto, bytes, '5 seconds').pipe(
+        Effect.map(Hex.encode),
+        Effect.catchTag('PlatformError', () => Effect.fail(serverError('The payload digest could not be computed'))),
       );
 
 interface SendInput {
@@ -226,7 +231,7 @@ interface SendInput {
 interface Wiring {
   readonly client: HttpClient.HttpClient;
   readonly config: S3ObjectStorageConfigValue;
-  readonly crypto: Crypto.Crypto;
+  readonly crypto: typeof globalThis.crypto;
 }
 
 interface PutTarget {
@@ -568,11 +573,11 @@ const put = Effect.fn('S3ObjectStorage.put')(function* put<BodyError>(
   );
 });
 
-/** The adapter, ready to be composed: it needs the Effect `HttpClient` and `Crypto` services and nothing else. */
+/** The adapter, ready to be composed: it needs the Effect `HttpClient` and host WebCrypto services and nothing else. */
 export const makeS3ObjectStorage = Effect.fn('S3ObjectStorage.make')(function* makeS3ObjectStorage(
   config: S3ObjectStorageConfigValue,
 ) {
-  const wiring: Wiring = { client: yield* HttpClient.HttpClient, config, crypto: yield* Crypto.Crypto };
+  const wiring: Wiring = { client: yield* HttpClient.HttpClient, config, crypto: yield* WebCrypto.WebCrypto };
   const service: ObjectStorageService = {
     get: (key) => get(wiring, key),
     maximumObjectBytes: S3_MAXIMUM_PARTS * S3_MAXIMUM_PART_BYTES,

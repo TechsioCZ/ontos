@@ -160,7 +160,7 @@ const writeOwnerEntry = Effect.fn('OwnerEntry.write')(function* writeOwnerEntry(
     return yield* new OwnerEntryError({ reason: `${unitDirectory}/.output/index.js has an unexpected shape` });
   }
   const entry = path.join(dist, 'zerops-entry.mjs');
-  const [carriesStore] = yield* exposeUnitClaims([unit]);
+  const carriesStore = (yield* exposeUnitClaims([unit])).includes(true);
   if (isCommonJsEntry(generated)) {
     yield* fs.writeFileString(
       path.join(dist, 'zerops-entry.cjs'),

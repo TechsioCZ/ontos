@@ -8,7 +8,8 @@ import {
 } from '@app/core-runtime';
 import { GatewayPrincipalVerifierConfiguration } from '@app/gateway-principal-verifier/server';
 import { HttpServerRequest } from 'effect/http';
-import { Layer, Crypto, Effect, Redacted, Schema } from 'effect';
+import { Layer, Effect, Redacted, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { NodeCrypto } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import type { ActionServicePreparationContext, OperationalScope } from '@app/core-runtime';
@@ -38,7 +39,7 @@ const referenceBoundary = Layer.mergeAll(
 
 const nativeActivityCommands = Effect.scoped(
   Effect.gen(function* nativeActivityCommands() {
-    const crypto = yield* Crypto.Crypto;
+    const crypto = yield* SecureRandom.SecureRandom;
     const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
     const reactivity = yield* Reactivity.make;
     const client = yield* PgClient.make({ url: Redacted.make(connections.runtime.connectionString) }).pipe(
@@ -48,15 +49,15 @@ const nativeActivityCommands = Effect.scoped(
       Effect.provideService(PgClient.PgClient, client),
     );
     const principal = yield* Schema.decodeEffect(TrustedPrincipalContextSchema)({
-      authBindingId: yield* crypto.randomUUIDv4(),
+      authBindingId: yield* crypto.uuidV4(),
       authContextRef: 'session:activity-command-test',
       authMethod: 'session',
-      legalEntityId: yield* crypto.randomUUIDv4(),
-      principalId: yield* crypto.randomUUIDv4(),
-      tenantId: yield* crypto.randomUUIDv4(),
+      legalEntityId: yield* crypto.uuidV4(),
+      principalId: yield* crypto.uuidV4(),
+      tenantId: yield* crypto.uuidV4(),
     });
     const scope: OperationalScope = { ...principal, correlationId: 'activity-command-test' };
-    const resourceId = yield* crypto.randomUUIDv4();
+    const resourceId = yield* crypto.uuidV4();
     const context: ActionServicePreparationContext = {
       actionInvocationId: resourceId,
       compositionRevision: 'activity-command-composition',

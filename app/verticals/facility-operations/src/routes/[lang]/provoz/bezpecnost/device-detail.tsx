@@ -12,6 +12,7 @@ import {
   useAtomValue,
 } from '@app/core-runtime/ui/form';
 import { useModernI18n } from '@modern-js/plugin-i18n/runtime';
+import type { UseModernI18nReturn } from '@modern-js/plugin-i18n/runtime';
 import { Badge } from '@techsio/ui-kit/atoms/badge';
 import { Button } from '@techsio/ui-kit/atoms/button';
 import { Link } from '@techsio/ui-kit/atoms/link';
@@ -311,7 +312,7 @@ interface ChangeSecurityIncidentStateInput {
   readonly run: RunCommand;
   readonly setBusy: (busy: boolean) => void;
   readonly state: SecurityIncident['state'];
-  readonly t: ReturnType<typeof useModernI18n>['t'];
+  readonly t: UseModernI18nReturn['t'];
   readonly toast: ReturnType<typeof useToast>;
 }
 
@@ -343,7 +344,7 @@ interface CreateSecurityIncidentTaskInput {
   readonly onReload: () => Effect.Effect<void>;
   readonly revision: number;
   readonly setBusy: (busy: boolean) => void;
-  readonly t: ReturnType<typeof useModernI18n>['t'];
+  readonly t: UseModernI18nReturn['t'];
   readonly tenantId: string;
   readonly toast: ReturnType<typeof useToast>;
   readonly today: SecurityIncident['occurredOn'];
@@ -396,7 +397,7 @@ interface UploadSecurityAttachmentInput {
   readonly kind: SecurityAttachmentKind;
   readonly run: RunCommand;
   readonly setBusy: (busy: boolean) => void;
-  readonly t: ReturnType<typeof useModernI18n>['t'];
+  readonly t: UseModernI18nReturn['t'];
   readonly toast: ReturnType<typeof useToast>;
 }
 

@@ -165,8 +165,7 @@ describe("owner catalogue presentation", () => {
   });
   it("uses the owner market currency when a product does not repeat it", () => {
     const [firstProduct] = response.products;
-    const { currency, ...product } = firstProduct;
-    void currency;
+    const { currency: _currency, ...product } = firstProduct;
     expect(projectCatalog({ ...response, products: [product] }, []).products[0].priceMinor).toBe(
       119_900,
     );

@@ -2,13 +2,12 @@ import { HttpApi, HttpApiEndpoint, HttpApiGroup, Schema } from '@modern-js/bff-e
 import { HttpApiMiddleware } from 'effect/http-api';
 
 import {
-  CommercePortalAuthEmailVerificationRequestSchema,
   CommercePortalAuthPasswordResetRequestSchema,
   CommercePortalAuthPasswordResetSchema,
   CommercePortalAuthRecoveryReconciliationConflictClassSchema,
+  CommercePortalAuthVerificationResendRequestSchema,
 } from '../../api/portal-auth/provider/recovery/contracts.ts';
 import {
-  CommercePortalAuthRecoveryAuthenticationProblemSchema,
   CommercePortalAuthRecoveryForbiddenProblemSchema,
   CommercePortalAuthRecoveryInvalidProblemSchema,
   CommercePortalAuthRecoveryRateLimitedProblemSchema,
@@ -29,6 +28,10 @@ const CommercePortalAuthRecoveryCompletedResultSchema = Schema.Struct({
 export const CommercePortalAuthPasswordResetPendingResultSchema = Schema.Struct({
   callbackURL: Schema.optionalKey(Schema.String),
   outcome: Schema.Literal('PASSWORD_RESET_PENDING'),
+});
+/** The one answer for every address: it says the request was taken, never whether an account or a message exists. */
+const CommercePortalAuthEmailVerificationRequestedResultSchema = Schema.Struct({
+  outcome: Schema.Literal('EMAIL_VERIFICATION_REQUESTED'),
 });
 const CommercePortalAuthEmailVerificationCompletedResultSchema = Schema.Struct({
   outcome: Schema.Literal('EMAIL_VERIFICATION_COMPLETED_SAME_SUBJECT'),
@@ -51,6 +54,13 @@ export class CommercePortalAuthRecoverySchemaErrorMiddleware extends HttpApiMidd
 const providerRouteProblems = [
   CommercePortalAuthRecoveryInvalidProblemSchema,
   CommercePortalAuthRecoveryRejectedProblemSchema,
+  CommercePortalAuthRecoveryForbiddenProblemSchema,
+  CommercePortalAuthRecoveryRateLimitedProblemSchema,
+  CommercePortalAuthRecoveryUnavailableProblemSchema,
+] as const;
+/** No rejection: a rejection of one address and not another would enumerate accounts. */
+const verificationResendProblems = [
+  CommercePortalAuthRecoveryInvalidProblemSchema,
   CommercePortalAuthRecoveryForbiddenProblemSchema,
   CommercePortalAuthRecoveryRateLimitedProblemSchema,
   CommercePortalAuthRecoveryUnavailableProblemSchema,
@@ -84,13 +94,6 @@ const verificationRouteProblems = [
  */
 const commercePortalAuthRecoveryGroupDefinition = HttpApiGroup.make('portalAuthRecovery')
   .add(
-    HttpApiEndpoint.post('requestEmailVerification', '/api/portal-auth/send-verification-email', {
-      error: [...providerRouteProblems, CommercePortalAuthRecoveryAuthenticationProblemSchema],
-      payload: Schema.toEncoded(CommercePortalAuthEmailVerificationRequestSchema),
-      success: Schema.Struct({ outcome: Schema.Literal('EMAIL_VERIFICATION_STARTED') }),
-    }),
-  )
-  .add(
     HttpApiEndpoint.post('requestPasswordReset', '/api/portal-auth/request-password-reset', {
       error: providerRouteProblems,
       payload: Schema.toEncoded(CommercePortalAuthPasswordResetRequestSchema),
@@ -113,6 +116,13 @@ const commercePortalAuthRecoveryGroupDefinition = HttpApiGroup.make('portalAuthR
       params: Schema.Struct({ token: recoveryToken }),
       query: Schema.Struct({ callbackURL: Schema.optionalKey(callbackURL) }),
       success: CommercePortalAuthPasswordResetPendingResultSchema,
+    }),
+  )
+  .add(
+    HttpApiEndpoint.post('requestEmailVerification', '/api/portal-auth/send-verification-email', {
+      error: verificationResendProblems,
+      payload: Schema.toEncoded(CommercePortalAuthVerificationResendRequestSchema),
+      success: CommercePortalAuthEmailVerificationRequestedResultSchema,
     }),
   )
   .add(

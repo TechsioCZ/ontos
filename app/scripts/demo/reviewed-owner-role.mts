@@ -176,11 +176,12 @@ const recoveredActions = (
     return [];
   }
   const unrestrictedWriter = role.modules[moduleKey] === 'write' && !(role.restrictedModules ?? []).includes(moduleKey);
+  const named = new Set(role.capabilityKeys?.[moduleKey]);
   // A second materialization keeps only already-explicit RUN/ALL cells with the same proven source grant.
   return recoveredRecordActions[moduleKey].filter(
     (key) =>
       unrestrictedWriter ||
-      (role.capabilityKeys?.[moduleKey]?.includes(key) === true &&
+      (named.has(key) &&
         role.capabilityModes?.[key]?.length === 1 &&
         role.capabilityModes[key][0] === 'run' &&
         role.capabilitySelectors?.[key] === 'all'),
@@ -223,6 +224,7 @@ export const reviewedCompanyRole = (role: DemoRole, legalEntityId?: string, sour
   const modeEntries = Object.entries(role.capabilityModes ?? {}).filter(
     ([key]) => !modules.some((moduleKey) => key.startsWith(`${moduleKey}.`)),
   );
+  const restrictedModules = new Set(role.restrictedModules);
   for (const moduleKey of modules) {
     let actions: readonly string[] = [];
     if (moduleKey === merchandiseModule) {
@@ -230,7 +232,7 @@ export const reviewedCompanyRole = (role: DemoRole, legalEntityId?: string, sour
     } else if (
       role.modules[moduleKey] === 'write' &&
       legalEntityId !== undefined &&
-      (!(role.restrictedModules ?? []).includes(moduleKey) ||
+      (!restrictedModules.has(moduleKey) ||
         role.capabilityKeys?.[moduleKey]?.includes(`${moduleKey}.apply-command.write`) === true)
     ) {
       actions = [`${moduleKey}.apply-command.write`];

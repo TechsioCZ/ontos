@@ -121,7 +121,8 @@ const batchLookup = (
     lookup: {
       existingParties: (_tenantId: string, ids: readonly string[]) => {
         calls.push(`parties:${ids.join(',')}`);
-        return Effect.succeed(new Set(ids.filter((id) => parties.includes(id))));
+        const known = new Set(parties);
+        return Effect.succeed(new Set(ids.filter((id) => known.has(id))));
       },
       findAliases: (_tenantId: string, ids: readonly string[]) => {
         calls.push(`aliases:${ids.join(',')}`);

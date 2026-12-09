@@ -3,7 +3,6 @@ import { writeTestTenantScopes } from '@app/core-runtime/testing/tenant-access';
 import { PgClient } from '@effect/sql-pg';
 import { retireSourceProcessingNativePurpose } from '@app/privacy/testing/source-processing-governance-native';
 import { ProcessingPurposeRefSchema } from '@app/privacy/resources/processing-purpose';
-import { SourceProcessingContextSchema } from '@app/privacy/api';
 import {
   seedCommittedProfileSourceProcessingNativeFixture,
   seedSourceProcessingNativeFixture,
@@ -349,7 +348,7 @@ it.live(
           'INTERNAL_C14 actual committed Retail receipt admitted independent per-profile assignment and recovery Privacy policies',
         );
         expect(policy.profileReceipt.result.profileRef).toEqual(fixture.profileReceipt.profileRef);
-        const evidencePolicy = yield* seedSourceProcessingNativeFixture({
+        const currentPolicy = yield* seedSourceProcessingNativeFixture({
           connections: fixture.isolated.connections,
           contexts: [
             {
@@ -380,12 +379,7 @@ it.live(
         yield* privacyRuntime.receiver.child.exitCode;
         const privacy = yield* startProductOwner({
           ...privacyRuntime,
-          environment: {
-            ...carrier.environment,
-            ONTOS_PRIVACY_SOURCE_PROCESSING_CONTEXTS: yield* Schema.encodeEffect(
-              Schema.fromJsonString(Schema.Array(SourceProcessingContextSchema)),
-            )([...fixture.privacy.contexts, ...policy.contexts, ...evidencePolicy.contexts]),
-          },
+          environment: carrier.environment,
           prefix: '/privacy-api',
         });
         fixture.ownerDiagnostics.set('privacy', privacy.diagnostic);
@@ -526,6 +520,7 @@ it.live(
         fixture.ownerDiagnostics.set('party-registry', recoveryParty.diagnostic);
         for (const workload of [
           'commerce.customer-context.source-read',
+          'commerce.customer-context.source-profile-proof',
           'privacy.core.source-processing-check',
           'party.registry.source-read',
         ]) {
@@ -537,7 +532,7 @@ it.live(
         }
         yield* admin`update core.access_workload_bindings set status='revoked',revoked_at=now()
           where tenant_id=${tenantId} and ((principal_id=${systemId} and workload_key in
-            ('commerce.customer-context.source-write','commerce.customer-context.source-read','privacy.core.source-processing-check','party.registry.source-read'))
+            ('commerce.customer-context.source-write','commerce.customer-context.source-read','commerce.customer-context.source-profile-proof','privacy.core.source-processing-check','party.registry.source-read'))
             or principal_id=${fixture.integration.principalId})`;
         yield* admin`update core.principals set status='disabled',disabled_at=now()
           where tenant_id=${tenantId} and principal_id=${fixture.integration.principalId}`;
@@ -711,13 +706,15 @@ it.live(
         yield* alteredScope.json.pipe(
           Effect.flatMap(Schema.decodeUnknownEffect(CustomerPriceGroupAssignmentReceiptInvalidProblemSchema)),
         );
+        // The second seed renewed this route with merged grants and the current recovery purpose. Retiring the
+        // superseded per-profile purpose cannot revoke that route; retire the current purpose to test revocation.
         const retired = yield* retireSourceProcessingNativePurpose({
           connections: fixture.isolated.connections,
           governancePrincipalId: fixture.governancePrincipalId,
           legalEntityId,
           ownedDatabase: fixture.isolated,
           purpose: 'implementation-1096-registered-workload-gateway',
-          purposeRef: yield* Schema.decodeUnknownEffect(ProcessingPurposeRefSchema)(policy.purposeRef),
+          purposeRef: yield* Schema.decodeUnknownEffect(ProcessingPurposeRefSchema)(currentPolicy.purposeRef),
           tenantId,
         });
         expect(retired.lifecycle).toBe('RETIRED');

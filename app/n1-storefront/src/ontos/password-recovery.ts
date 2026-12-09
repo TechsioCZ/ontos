@@ -6,7 +6,7 @@ const password = Schema.String.check(Schema.isMinLength(12), Schema.isMaxLength(
 export const PasswordRecoveryRequestSchema = Schema.Struct({
   email: Schema.Trim.check(
     Schema.isMaxLength(320),
-    Schema.isPattern(/^[^\s@]+@[^\s@]+\.[^\s@]+$/u),
+    Schema.isPattern(/^[^\s@]+@[^\s@][^\s@.]*\.[^\s@]+$/u),
   ),
 });
 export const PasswordRecoveryResetSchema = Schema.Struct({

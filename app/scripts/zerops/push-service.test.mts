@@ -442,7 +442,7 @@ it.live('a slow warm-up is not charged to the upload: the attempt keeps its budg
       result.stdout,
     );
     expect(logged).not.toBeNull();
-    expect(Number(logged?.groups?.seconds)).toBeLessThan(delaySeconds);
+    expect(Number(logged?.groups?.['seconds'])).toBeLessThan(delaySeconds);
   }),
 );
 

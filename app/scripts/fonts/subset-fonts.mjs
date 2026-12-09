@@ -23,10 +23,10 @@
 import path from 'node:path';
 
 import { NodeServices } from '@effect/platform-node';
-import { Console, Effect, Exit, FileSystem, Predicate, Schema } from 'effect';
+import { Console, Data, Effect, Exit, FileSystem, Predicate } from 'effect';
 import { ChildProcess, ChildProcessSpawner } from 'effect/process';
 
-class FontSubsettingError extends Schema.TaggedError()('FontSubsettingError', { message: Schema.String }) {}
+class FontSubsettingError extends Data.TaggedError('FontSubsettingError') {}
 
 const pythonScript = path.join(import.meta.dirname, 'subset-fonts.py');
 const missingUv = [

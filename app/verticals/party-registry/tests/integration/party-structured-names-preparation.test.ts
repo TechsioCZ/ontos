@@ -8,7 +8,8 @@ import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platf
 import { PgClient } from '@effect/sql-pg';
 import { sql } from 'drizzle-orm';
 import { migrate } from 'drizzle-orm/effect-postgres/migrator';
-import { ConfigProvider, Crypto, DateTime, Effect, FileSystem, Layer, Redacted, Schema } from 'effect';
+import { ConfigProvider, DateTime, Effect, FileSystem, Layer, Redacted, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 import { Reactivity } from 'effect/reactivity';
 
@@ -145,11 +146,11 @@ it.layer(nativeServices, { excludeTestServices: true })('party structured names 
       };
       yield* migrate(admin, options);
 
-      const crypto = yield* Crypto.Crypto;
-      const tenantId = yield* crypto.randomUUIDv4();
-      const legacyCaseId = yield* crypto.randomUUIDv4();
-      const partialCaseId = yield* crypto.randomUUIDv4();
-      const currentCaseId = yield* crypto.randomUUIDv4();
+      const crypto = yield* SecureRandom.SecureRandom;
+      const tenantId = yield* crypto.uuidV4();
+      const legacyCaseId = yield* crypto.uuidV4();
+      const partialCaseId = yield* crypto.uuidV4();
+      const currentCaseId = yield* crypto.uuidV4();
       const validFrom = DateTime.toDateUtc(DateTime.makeUnsafe('2024-03-04T05:06:07.000Z')).toISOString();
       const provenance = { method: 'DOCUMENT', source: 'structured-names-preparation-fixture' };
       const officialIdentifiers = [

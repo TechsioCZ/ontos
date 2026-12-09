@@ -32,6 +32,7 @@ import {
   useAtomSet,
 } from '@app/core-runtime/ui/form';
 import { useModernI18n } from '@modern-js/plugin-i18n/runtime';
+import type { UseModernI18nReturn } from '@modern-js/plugin-i18n/runtime';
 import { Badge } from '@techsio/ui-kit/atoms/badge';
 import type { BadgeProps } from '@techsio/ui-kit/atoms/badge';
 import { Button } from '@techsio/ui-kit/atoms/button';
@@ -407,7 +408,7 @@ interface SubmitSalesQuoteDraftInput {
   readonly quote: SalesQuote | undefined;
   readonly run: RunCommand;
   readonly setError: (value: string | undefined) => void;
-  readonly t: ReturnType<typeof useModernI18n>['t'];
+  readonly t: UseModernI18nReturn['t'];
   readonly valid: boolean;
   readonly validUntil: IsoDate;
 }
@@ -799,7 +800,7 @@ interface SubmitSalesQuoteCommandInput {
   readonly k: ReturnType<typeof usePurchasingT>;
   readonly run: RunCommand;
   readonly setBusy: (value: boolean) => void;
-  readonly t: ReturnType<typeof useModernI18n>['t'];
+  readonly t: UseModernI18nReturn['t'];
   readonly toast: ReturnType<typeof useToast>;
 }
 const submitSalesQuoteCommand = Effect.fn('FacilityOperations.Purchasing.submitSalesQuoteCommand')(
@@ -1121,7 +1122,7 @@ interface SubmitSalesOrderCommandInput {
   readonly setAction: (value: OrderAction) => void;
   readonly setBusy: (value: boolean) => void;
   readonly setError: (value: string | undefined) => void;
-  readonly t: ReturnType<typeof useModernI18n>['t'];
+  readonly t: UseModernI18nReturn['t'];
   readonly toast: ReturnType<typeof useToast>;
 }
 const submitSalesOrderCommand = Effect.fn('FacilityOperations.Purchasing.submitSalesOrderCommand')(

@@ -1,9 +1,10 @@
 import { and, eq, gt } from 'drizzle-orm';
-import { Context, Crypto, DateTime, Effect, Layer, Option } from 'effect';
+import { Context, DateTime, Effect, Layer, Option } from 'effect';
 import { Hex } from 'effect/encoding';
 
 import { CommercePortalAuthSessionReadUnavailable } from '../../../api/portal-auth/provider/session-read-unavailable.ts';
 import { encodeCommerceSessionReference } from '../../../api/portal-auth/provider/session-reference.ts';
+import { CommerceAuthSha256 } from '../sha256.ts';
 import { CommercePortalAuthDatabase } from './portal-auth-database-service.ts';
 import { session, user } from './portal-auth-tables.ts';
 
@@ -14,8 +15,8 @@ import { session, user } from './portal-auth-tables.ts';
 export const portalSessionRefDigestOf = Effect.fn('CommercePortalSession.refDigest')(function* refDigestOf(
   sessionRef: string,
 ) {
-  const crypto = yield* Crypto.Crypto;
-  return Hex.encode(yield* crypto.digest('SHA-256', new TextEncoder().encode(sessionRef)));
+  const sha256 = yield* CommerceAuthSha256;
+  return Hex.encode(yield* sha256.hash(sessionRef));
 });
 
 export interface CommercePortalSessionLivenessService {
@@ -49,7 +50,7 @@ export const CommercePortalSessionLivenessLive = Layer.effect(
   CommercePortalSessionLiveness,
   Effect.gen(function* makeLiveness() {
     const { executor } = yield* CommercePortalAuthDatabase;
-    const crypto = yield* Crypto.Crypto;
+    const sha256 = yield* CommerceAuthSha256;
     return {
       isLive: Effect.fn('CommercePortalSessionLiveness.isLive')(function* isLive({
         providerSubjectId,
@@ -65,7 +66,7 @@ export const CommercePortalSessionLivenessLive = Layer.effect(
           rows,
           (row) =>
             encodeCommerceSessionReference(row.sessionId).pipe(
-              Effect.flatMap((sessionRef) => crypto.digest('SHA-256', new TextEncoder().encode(sessionRef))),
+              Effect.flatMap((sessionRef) => sha256.hash(sessionRef)),
               Effect.map(Hex.encode),
               Effect.map((digest) => {
                 const banned = row.banned === true && (row.banExpiresAt === null || row.banExpiresAt > now);

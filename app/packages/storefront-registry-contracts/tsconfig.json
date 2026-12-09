@@ -11,6 +11,6 @@
     "tsBuildInfoFile": "../../node_modules/.cache/tsgo/packages__storefront-registry-contracts.tsbuildinfo",
     "types": ["node"]
   },
-  "include": ["src", "tests"],
-  "references": [{ "path": "../shared-contracts" }]
+  "include": ["src", "tests", "*.config.ts"],
+  "references": [{ "path": "../core-runtime" }, { "path": "../shared-contracts" }]
 }

@@ -124,8 +124,8 @@ describe('Better Auth adapter on the native Effect executor', () => {
           ])).map((row) => row.name),
         ).toEqual(['Alpha', 'Beta']);
         expect(
-          (yield* namesWhere([{ field: 'name', operator: 'starts_with', value: 'Gam' }, ownedBySuffix])).length,
-        ).toBe(1);
+          yield* namesWhere([{ field: 'name', operator: 'starts_with', value: 'Gam' }, ownedBySuffix]),
+        ).toHaveLength(1);
         // LIKE metacharacters in a value are literals, not wildcards.
         expect(yield* namesWhere([ownedBySuffix, { field: 'name', operator: 'contains', value: '%' }])).toEqual([]);
 

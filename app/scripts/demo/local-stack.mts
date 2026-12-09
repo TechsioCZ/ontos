@@ -36,7 +36,7 @@ const portalSettings = [
   'COMMERCE_CORE_IDENTITY_BASE_URL',
   'COMMERCE_TENANT_CREDENTIALS',
   'ONTOS_COMMERCE_EXTERNAL_IDENTITY_DEPLOYMENT',
-  'COMMERCE_PORTAL_AUTH_VERIFICATION_WORKLOAD_GRANTS',
+  'COMMERCE_PORTAL_VERIFICATION_WORKLOAD_GRANTS',
   'ONTOS_PRIVACY_GATEWAY_API_KEY',
   'COMMERCE_MARKETING_ACTOR_PRINCIPAL_ID',
 ];
@@ -111,7 +111,7 @@ const up = Effect.gen(function* up() {
     ONTOS_DEMO_PASSWORD: Redacted.value(password),
     ONTOS_DEMO_VERTICALS: verticals.join(','),
     ONTOS_LEGACY_COMPLETION_EVIDENCE_DIRECTORY: evidence,
-    ONTOS_STOREFRONT_APP_ID: full ? akrosDemoStorefrontAppId : envFile.ONTOS_STOREFRONT_APP_ID,
+    ONTOS_STOREFRONT_APP_ID: full ? akrosDemoStorefrontAppId : envFile['ONTOS_STOREFRONT_APP_ID'],
   };
   const run = Effect.fn('Demo.runStep')(function* run(
     label: string,
@@ -361,7 +361,9 @@ const up = Effect.gen(function* up() {
     const [businessResult, commerceResults] = yield* Effect.all([Effect.result(business), commerce], {
       concurrency: 2,
     });
-    const failed = [businessResult, ...commerceResults].filter(Result.isFailure).map(({ failure }) => failure.message);
+    const failed = [businessResult, ...commerceResults].flatMap((result) =>
+      Result.isFailure(result) ? [result.failure.message] : [],
+    );
     if (failed.length > 0) {
       return yield* new StackStartupError({
         message: `Local fixture seeding failed; the stack is still running.\n${failed.join('\n')}`,

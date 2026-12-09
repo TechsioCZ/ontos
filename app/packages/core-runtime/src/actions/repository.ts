@@ -1,7 +1,8 @@
 import { readVerifiedGatewayRecovery } from '../auth/system-principal-context-provenance.ts';
 import { and, eq, gte, inArray, isNull } from 'drizzle-orm';
 import { EffectDrizzleQueryError } from 'drizzle-orm/effect-core';
-import { Cause, Context, Crypto, DateTime, Effect, Layer, Option, Schema } from 'effect';
+import { Cause, Context, DateTime, Effect, Layer, Option, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { isSqlError } from 'effect/sql/SqlError';
 import type { SqlError } from 'effect/sql/SqlError';
 
@@ -80,19 +81,10 @@ export interface PrepareActionInvocationInput {
   readonly transport: ActionTransportMetadata;
 }
 
+/** One invocation of the principal: by its identifier, or by the idempotency identity its Action recorded it under. */
 type ResolveActionInvocationInput = { readonly principal: TrustedPrincipalContext } & (
-  | {
-      readonly actionKey?: never;
-      readonly expectedActionKey?: string | undefined;
-      readonly idempotencyKey?: never;
-      readonly invocationId: string;
-    }
-  | {
-      readonly actionKey: string;
-      readonly expectedActionKey?: never;
-      readonly idempotencyKey: string;
-      readonly invocationId?: never;
-    }
+  | { readonly expectedActionKey?: string | undefined; readonly invocationId: string }
+  | { readonly expectedActionKey: string; readonly idempotencyKey: string }
 );
 
 export interface ActionInvocationRecord {
@@ -100,6 +92,10 @@ export interface ActionInvocationRecord {
   readonly completedAt: Date | null;
   readonly requestHash: string;
   readonly status: ActionInvocationStatus;
+  /** The target recorded with the invocation; its request hash covers it. */
+  readonly targetModuleKey?: string | null;
+  readonly targetResourceId?: string | null;
+  readonly targetResourceType?: string | null;
 }
 
 /** The recorded reason a terminal `rejected` invocation was refused. */
@@ -254,18 +250,19 @@ const invocationSelection = {
   completedAt: actionInvocations.completedAt,
   requestHash: actionInvocations.requestHash,
   status: actionInvocations.status,
+  targetModuleKey: actionInvocations.targetModuleKey,
+  targetResourceId: actionInvocations.targetResourceId,
+  targetResourceType: actionInvocations.targetResourceType,
 } as const;
 
-const persistenceFailure = <FailureCause>(reason: string, cause?: FailureCause) => {
-  const failure = createActionInvocationPersistenceErrorWithCause(
+const persistenceFailure = <FailureCause>(reason: string, cause?: FailureCause) =>
+  createActionInvocationPersistenceErrorWithCause(
     {
       code: 'action_invocation_persistence_failed',
       reason,
     },
     cause,
   );
-  return failure;
-};
 
 /**
  * Bridge used by the transaction boundary to preserve the original defect.
@@ -291,16 +288,14 @@ export const logActionInvocationPersistenceFailureCause = (
     : Effect.annotateLogs(Effect.logError('Unexpected Action invocation persistence failure', cause), annotations);
 };
 
-const transactionFailure = <FailureCause>(reason: string, cause?: FailureCause) => {
-  const failure = createActionTransactionErrorWithCause(
+const transactionFailure = <FailureCause>(reason: string, cause?: FailureCause) =>
+  createActionTransactionErrorWithCause(
     {
       code: 'action_transaction_failed',
       reason,
     },
     cause,
   );
-  return failure;
-};
 
 /**
  * Bridge used by the transaction boundary to preserve the original defect.
@@ -423,9 +418,12 @@ export const recoverSqlTransactionError = <A, E, R>(
 
 const resolveInvocation: ActionRepositoryService['resolveInvocation'] = (executor, input) => {
   const failureReason = 'Unable to resolve the Action invocation commit state';
-  const hasInvocationId = input.invocationId !== undefined;
   const recovery = readVerifiedGatewayRecovery(input.principal);
-  if (recovery !== undefined && input.invocationId !== recovery.originalActionInvocationId) {
+  // A recovery authority names one exact invocation, so it never looks one up by key.
+  if (
+    recovery !== undefined &&
+    (!('invocationId' in input) || input.invocationId !== recovery.originalActionInvocationId)
+  ) {
     return Effect.fail(
       new ActionInvocationNotFound({
         code: 'action_invocation_not_found',
@@ -440,12 +438,9 @@ const resolveInvocation: ActionRepositoryService['resolveInvocation'] = (executo
         .from(actionInvocations)
         .where(
           and(
-            hasInvocationId
+            'invocationId' in input
               ? eq(actionInvocations.actionInvocationId, input.invocationId)
-              : and(
-                  eq(actionInvocations.actionKey, input.actionKey),
-                  eq(actionInvocations.idempotencyKey, input.idempotencyKey),
-                ),
+              : eq(actionInvocations.idempotencyKey, input.idempotencyKey),
             input.expectedActionKey === undefined
               ? undefined
               : eq(actionInvocations.actionKey, input.expectedActionKey),
@@ -465,7 +460,8 @@ const resolveInvocation: ActionRepositoryService['resolveInvocation'] = (executo
           ),
         )
         .limit(1);
-      return (recovery === undefined ? query.for('update') : query).pipe(
+      // A lookup by key only reads: locking the row would make a caller polling for its own change wait behind it.
+      return (recovery === undefined && 'invocationId' in input ? query.for('update') : query).pipe(
         Effect.mapError((cause) => persistenceFailure(failureReason, cause)),
         Effect.flatMap(([invocation]) =>
           invocation === undefined
@@ -488,7 +484,7 @@ const resolveInvocation: ActionRepositoryService['resolveInvocation'] = (executo
     );
 };
 
-export const makeActionRepository = (crypto: Crypto.Crypto): ActionRepositoryService => {
+export const makeActionRepository = (crypto: SecureRandom.SecureRandom['Service']): ActionRepositoryService => {
   const createOrResolveInvocation: ActionRepositoryService['createOrResolveInvocation'] = Effect.fn(
     'makeActionRepository.createOrResolveInvocation',
   )(function* createOrResolveInvocationEffect(
@@ -1003,8 +999,7 @@ export const makeActionRepository = (crypto: Crypto.Crypto): ActionRepositorySer
       const persistedDomainEvents = yield* Effect.forEach(
         input.evidence.domainEvents,
         (event) =>
-          crypto.randomUUIDv4().pipe(
-            Effect.mapError((cause) => transactionFailure(failureReason, cause)),
+          crypto.uuidV4().pipe(
             Effect.map((domainEventId) => ({
               actionInvocationId: input.actionInvocationId,
               domainEventId,
@@ -1121,7 +1116,7 @@ export class ActionRepository extends Context.Service<ActionRepository, ActionRe
 export const ActionRepositoryLive = Layer.effect(
   ActionRepository,
   Effect.gen(function* makeActionRepositoryService() {
-    const crypto = yield* Crypto.Crypto;
+    const crypto = yield* SecureRandom.SecureRandom;
     return makeActionRepository(crypto);
   }),
 );

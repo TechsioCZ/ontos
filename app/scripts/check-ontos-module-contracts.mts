@@ -12,18 +12,18 @@ import type { Argument, Expression } from 'oxc-parser';
 import {
   ONTOS_MODULE_CONTRACT_MAX_BYTES,
   ONTOS_MODULE_CONTRACT_PATH,
-  ONTOS_MODULE_MCP_TOOL_CATALOG_PATH,
   OntosDeploymentAppIdSchema,
   OntosModuleDeploymentContractSchema,
-  OntosMcpToolCatalogJsonSchema,
   OntosModuleIdSchema,
-  buildInstalledModuleCatalog,
-} from '../packages/core-runtime/src/index.ts';
+} from '../packages/core-runtime/src/modules/manifest.ts';
+import {
+  ONTOS_MODULE_MCP_TOOL_CATALOG_PATH,
+  OntosMcpToolCatalogJsonSchema,
+} from '../packages/core-runtime/src/modules/mcp-contribution.ts';
+import { buildInstalledModuleCatalog } from '../packages/core-runtime/src/modules/catalog.ts';
 import { coreSystemModuleDeclarations } from '../packages/core-runtime/src/modules/core-system-workloads.ts';
-import type {
-  InstalledDeploymentContractInput,
-  OntosModuleDeploymentContract,
-} from '../packages/core-runtime/src/index.ts';
+import type { InstalledDeploymentContractInput } from '../packages/core-runtime/src/modules/catalog.ts';
+import type { OntosModuleDeploymentContract } from '../packages/core-runtime/src/modules/manifest.ts';
 import { deriveOntosModuleDeploymentContract } from './generate-ontos-module-contract.mts';
 import {
   registeredWorkloadCallerIssues,
@@ -154,6 +154,16 @@ export const walkSourceFiles = (
     return files.flat();
   });
 
+const PRIVATE_DEPLOYMENT_SPECIFIER = /vertical\.(?:manifest|registration|runtime-declaration)(?:\.ts)?$/u;
+const PRODUCTION_VERTICAL_ROOT = /verticals\/|@app\/(?!core-runtime(?:\/|$))/u;
+const PRIVATE_SOURCE_SEGMENT = /\/(?:src|routes|providers|handlers|repositories|db|vertical\.registration)(?:\/|$)/u;
+
+/** True when a specifier names a private source directory below a production vertical or its package. */
+const importsProductionVerticalPrivateSource = (specifier: string): boolean => {
+  const root = PRODUCTION_VERTICAL_ROOT.exec(specifier);
+  return root !== null && PRIVATE_SOURCE_SEGMENT.test(specifier.slice(root.index + root[0].length));
+};
+
 const staticModuleSource = (node: Expression | Argument | undefined): string | undefined => {
   if (node?.type === 'Literal' && Predicate.isString(node.value)) {
     return node.value;
@@ -253,10 +263,9 @@ export const moduleImportSources = (filePath: string, content: string) => {
 export const checkModuleContractSourceImports = (filePath: string, content: string, ownerRoot?: string) =>
   Effect.gen(function* checkModuleContractImports() {
     const sources = yield* moduleImportSources(filePath, content);
-    const privateOwnerFile = /vertical\.(?:manifest|registration|runtime-declaration)(?:\.ts)?$/u;
     if (ownerRoot !== undefined) {
       const hasPrivateOwnerImportViolation = sources.some((specifier) => {
-        if (!privateOwnerFile.test(specifier)) {
+        if (!PRIVATE_DEPLOYMENT_SPECIFIER.test(specifier)) {
           return false;
         }
         if (!specifier.startsWith('.')) {
@@ -270,22 +279,16 @@ export const checkModuleContractSourceImports = (filePath: string, content: stri
       }
       return yield* Effect.void;
     }
-    if (sources.some((specifier) => privateOwnerFile.test(specifier))) {
+    if (sources.some((specifier) => PRIVATE_DEPLOYMENT_SPECIFIER.test(specifier))) {
       return yield* failure(`${filePath} imports a private deployment manifest or registration`);
     }
-    if (
-      sources.some((specifier) =>
-        /(?:verticals\/|@app\/(?!core-runtime(?:\/|$)))[\s\S]*\/(?:src|routes|providers|handlers|repositories|db|vertical\.registration)(?:\/|$)/u.test(
-          specifier,
-        ),
-      )
-    ) {
+    if (sources.some(importsProductionVerticalPrivateSource)) {
       return yield* failure(`${filePath} imports production vertical private source`);
     }
     return yield* Effect.void;
   });
 
-const checkSharedSourceFile = (fileSystem: FileSystem.FileSystem, filePath: string) =>
+export const checkSharedSourceFile = (fileSystem: FileSystem.FileSystem, filePath: string) =>
   fileSystem
     .readFileString(filePath)
     .pipe(Effect.flatMap((content) => checkModuleContractSourceImports(filePath, content)));
@@ -333,7 +336,7 @@ const validateOwner = (filePath: string, markers: readonly string[]) =>
     if (invalidMarker !== undefined) {
       return yield* failure(`${filePath} must contain exactly one ${invalidMarker}`);
     }
-    const moduleId = /^\/\/ @ontos-module-id (?<moduleId>[^\s]+)$/mu.exec(content)?.groups?.moduleId;
+    const moduleId = /^\/\/ @ontos-module-id (?<moduleId>[^\s]+)$/mu.exec(content)?.groups?.['moduleId'];
     if (moduleId === undefined) {
       return yield* failure(`${filePath} is missing its generated module ID marker`);
     }
@@ -655,8 +658,9 @@ const checkVertical = (workspaceRoot: string, vertical: TopologyVertical, contra
       validateOwner(registrationPath, declaration === undefined ? registrationMarkers : splitRegistrationMarkers),
     ]);
     if (declaration !== undefined) {
-      const deploymentMarker = /^\/\/ @ontos-deployment-app-id (?<appId>[^\s]+)$/mu.exec(declaration.content)?.groups
-        ?.appId;
+      const deploymentMarker = /^\/\/ @ontos-deployment-app-id (?<appId>[^\s]+)$/mu.exec(declaration.content)?.groups?.[
+        'appId'
+      ];
       if (deploymentMarker !== appId) {
         return yield* failure(`${appId} shared declaration deployment marker disagrees with its topology owner`);
       }
@@ -675,7 +679,7 @@ const checkVertical = (workspaceRoot: string, vertical: TopologyVertical, contra
       return yield* failure(`${appId} package, manifest, registration, and topology identities disagree`);
     }
     const verticalName = path.basename(relativePath);
-    if (!packageJson.scripts.build?.includes(`--vertical ${verticalName} --target dist`)) {
+    if (packageJson.scripts['build']?.includes(`--vertical ${verticalName} --target dist`) !== true) {
       return yield* failure(`${appId} build script does not emit its module-contract deployment target`);
     }
     if (!contractUrl.endsWith(ONTOS_MODULE_CONTRACT_PATH)) {
@@ -723,9 +727,12 @@ const checkOntosModuleContractsEffect = (workspaceRoot: string) =>
       yield* failure('development ontosModuleManifests keys must exactly match topology verticals');
     }
     const contracts = yield* Effect.all(
-      topology.verticals.map((vertical) =>
-        checkVertical(workspaceRoot, vertical, overlay.ontosModuleManifests[vertical.id]),
-      ),
+      topology.verticals.map((vertical) => {
+        const url = overlay.ontosModuleManifests[vertical.id];
+        return url === undefined
+          ? failure(`Missing module manifest URL for ${vertical.id}`)
+          : checkVertical(workspaceRoot, vertical, url);
+      }),
     );
     yield* validateCoreSystemWorkloadRegistrations(workspaceRoot);
     const moduleIds = contracts.map((entry) => entry.contract.manifest.module.id);

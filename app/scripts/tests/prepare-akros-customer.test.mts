@@ -25,7 +25,7 @@ it.effect('uses only one public AKROS registration request and returns no creden
     const http = HttpClient.make((request, url) => {
       calls.push(url.toString());
       expect(request.method).toBe('POST');
-      expect(request.headers.origin).toBe(AKROS_CUSTOMER_TARGET.storefrontOrigin);
+      expect(request.headers['origin']).toBe(AKROS_CUSTOMER_TARGET.storefrontOrigin);
       expect(request.headers['content-type']).toBe('application/json');
       const checkedBody = Match.value(request.body).pipe(
         Match.tag('Uint8Array', (body) => {

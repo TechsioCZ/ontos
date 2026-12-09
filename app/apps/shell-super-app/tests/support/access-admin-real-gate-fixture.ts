@@ -66,7 +66,8 @@ import {
 import type { AccessCatalogModule } from '../../../../packages/core-runtime/src/authorization/access-declaration.ts';
 import { CORE_MIGRATION_EQUIVALENCES } from '../../../../packages/core-runtime/src/db/migration-equivalence-data.ts';
 import type { CoreDatabaseExecutor } from '../../../../packages/core-runtime/src/db/types.ts';
-import { Cause, Context, Crypto, DateTime, Effect, FileSystem, Layer, Option, Path, Redacted, Schema } from 'effect';
+import { Cause, Context, DateTime, Effect, FileSystem, Layer, Option, Path, Redacted, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { Reactivity } from 'effect/reactivity';
 
 import type { AuthenticationService, AuthenticationServiceContract } from '../../api/auth/service.ts';
@@ -260,6 +261,11 @@ export interface AccessAdminCase {
   /** The case's own admin connection, for reading back what a write persisted. */
   readonly admin: PgClient.PgClient;
   /**
+   * Gives one persona a new role holding exactly these capabilities, in a company or, when none is named, in the tenant
+   * context, and reconciles it into the engine as the owner's command would.
+   */
+  readonly assignRole: (input: RoleGrant) => Effect.Effect<void>;
+  /**
    * Registers one active workload binding of a persona (`core.access_workload_bindings`) and, for each named
    * company, its company registration (`core.access_workload_company_bindings`), as the install path writes them.
    */
@@ -449,7 +455,8 @@ export const accessAdminTemplateLayer = Layer.effectDiscard(
         accessAdminTemplateReady = false;
       }).pipe(Effect.andThen(finalizing('template-drop', dropTemplateDatabase(ACCESS_ADMIN_TEMPLATE_DATABASE)))),
   ),
-);
+  // Every case's identities are minted from this suite-wide secure random source.
+).pipe(Layer.provideMerge(SecureRandom.layerWebCrypto));
 
 export const requireTemplate = Effect.suspend(() =>
   accessAdminTemplateReady
@@ -701,7 +708,7 @@ const seedAssignments = (
   },
 ) =>
   Effect.gen(function* seedPersonaAssignments() {
-    const crypto = yield* Crypto.Crypto;
+    const crypto = yield* SecureRandom.SecureRandom;
     const assign = (persona: Persona, role: SeededRole, extra: Partial<Parameters<typeof insertAssignment>[1]>) =>
       Effect.gen(function* assignPersona() {
         yield* labelled(
@@ -709,7 +716,7 @@ const seedAssignments = (
           insertAssignment(admin, {
             assignedBy: input.ownerPrincipal,
             holderColumn: holderColumnOf(persona),
-            incarnationId: yield* crypto.randomUUIDv4(),
+            incarnationId: yield* crypto.uuidV4(),
             principalId: input.holderOf(persona),
             roleId: role.roleId,
             roleRevisionId: role.roleRevisionId,
@@ -724,7 +731,7 @@ const seedAssignments = (
     yield* assign('expiredAssignment', input.adminRole, { validUntil: "now() - interval '1 hour'" });
     yield* assign('agent', input.agentRole, {});
 
-    const delegationId = yield* crypto.randomUUIDv4();
+    const delegationId = yield* crypto.uuidV4();
     yield* labelled(
       'delegation',
       insertDelegation(admin, {
@@ -1139,12 +1146,12 @@ const adminCapabilityKeysOf = (declarations: ReadonlyMap<string, PublishedDeclar
     .map((declaration) => declaration.key);
 
 const seedsOf = Effect.gen(function* makePersonaSeeds() {
-  const crypto = yield* Crypto.Crypto;
+  const crypto = yield* SecureRandom.SecureRandom;
   const seeds = new Map<Persona, SeedPerson>();
   for (const persona of PERSONAS) {
     seeds.set(persona, {
-      authBindingId: yield* crypto.randomUUIDv4(),
-      principalId: yield* crypto.randomUUIDv4(),
+      authBindingId: yield* crypto.uuidV4(),
+      principalId: yield* crypto.uuidV4(),
     });
   }
   return seeds;
@@ -1193,7 +1200,7 @@ const seedPeopleIntent = (
   },
 ) =>
   Effect.gen(function* seedPeopleIntentRows() {
-    const crypto = yield* Crypto.Crypto;
+    const crypto = yield* SecureRandom.SecureRandom;
     const { companyA, companyB, holderOf, tenantId } = input;
     const directory: readonly (readonly [Persona, string, 'active' | 'departed'])[] = [
       ['owner', companyA, 'active'],
@@ -1245,8 +1252,8 @@ const seedPeopleIntent = (
     const tasksRole = (legalEntityId: string, scopeId: string, name: string) =>
       Effect.gen(function* insertTasksRole() {
         const role: SeededRole = {
-          roleId: yield* crypto.randomUUIDv4(),
-          roleRevisionId: yield* crypto.randomUUIDv4(),
+          roleId: yield* crypto.uuidV4(),
+          roleRevisionId: yield* crypto.uuidV4(),
         };
         yield* insertRole(admin, {
           capabilityKeys: [TASKS_CAPABILITY_KEY],
@@ -1264,7 +1271,7 @@ const seedPeopleIntent = (
     const tasksRoleA = yield* tasksRole(companyA, input.companyScopeId, 'P14 tasks A');
     const tasksRoleB = yield* tasksRole(companyB, input.secondCompanyScopeId, 'P14 tasks B');
 
-    const managerTasksAssignmentId = yield* crypto.randomUUIDv4();
+    const managerTasksAssignmentId = yield* crypto.uuidV4();
     yield* insertAssignment(admin, {
       assignedBy: input.ownerPrincipal,
       holderColumn: 'principal_id',
@@ -1278,7 +1285,7 @@ const seedPeopleIntent = (
     yield* insertAssignment(admin, {
       assignedBy: input.ownerPrincipal,
       holderColumn: 'principal_id',
-      incarnationId: yield* crypto.randomUUIDv4(),
+      incarnationId: yield* crypto.uuidV4(),
       principalId: holderOf('lapsed'),
       roleId: tasksRoleB.roleId,
       roleRevisionId: tasksRoleB.roleRevisionId,
@@ -1286,17 +1293,17 @@ const seedPeopleIntent = (
       tenantId,
     });
 
-    const teamId = yield* crypto.randomUUIDv4();
+    const teamId = yield* crypto.uuidV4();
     yield* insertTeam(admin, {
       createdBy: input.ownerPrincipal,
-      memberId: yield* crypto.randomUUIDv4(),
+      memberId: yield* crypto.uuidV4(),
       principalId: holderOf('manager'),
       scopeId: input.companyScopeId,
       teamId,
       tenantId,
     });
 
-    const managerDelegationId = yield* crypto.randomUUIDv4();
+    const managerDelegationId = yield* crypto.uuidV4();
     yield* insertDelegation(admin, {
       capabilityKeys: [TASKS_CAPABILITY_KEY, ...MANAGER_DELEGATED_PEOPLE_KEYS],
       delegationId: managerDelegationId,
@@ -1330,18 +1337,18 @@ export const withAccessAdminCase = <Value, Failure>(
 ) =>
   Effect.scoped(
     Effect.gen(function* accessAdminCase() {
-      const crypto = yield* Crypto.Crypto;
+      const crypto = yield* SecureRandom.SecureRandom;
       const catalog = yield* loadCatalog;
       const declarations = yield* declarationsOf(catalog);
-      const seedSuffix = (yield* crypto.randomUUIDv4()).replaceAll('-', '');
-      const tenantId = yield* crypto.randomUUIDv4();
-      const foreignTenantId = yield* crypto.randomUUIDv4();
+      const seedSuffix = (yield* crypto.uuidV4()).replaceAll('-', '');
+      const tenantId = yield* crypto.uuidV4();
+      const foreignTenantId = yield* crypto.uuidV4();
       const companies = yield* Effect.forEach(
         Array.from({ length: 2 + (options.extraCompanies ?? 0) }),
-        () => crypto.randomUUIDv4(),
+        () => crypto.uuidV4(),
         { concurrency: 1 },
       );
-      const foreignCompanies = [yield* crypto.randomUUIDv4()];
+      const foreignCompanies = [yield* crypto.uuidV4()];
       const personas = yield* seedsOf;
       const foreignPersonas = yield* seedsOf;
       const [companyA, companyB] = companies;
@@ -1425,8 +1432,8 @@ export const withAccessAdminCase = <Value, Failure>(
       const ownerPrincipal = personas.get('owner')?.principalId ?? '';
       const holderOf = (persona: Persona) => personas.get(persona)?.principalId ?? '';
 
-      const adminRoleId = yield* crypto.randomUUIDv4();
-      const adminRoleRevisionId = yield* crypto.randomUUIDv4();
+      const adminRoleId = yield* crypto.uuidV4();
+      const adminRoleRevisionId = yield* crypto.uuidV4();
       yield* labelled(
         'insert-role',
         insertRole(admin, {
@@ -1442,8 +1449,8 @@ export const withAccessAdminCase = <Value, Failure>(
         }),
       );
       // An agent may only ever propose a sensitive capability (O48a), and every admin one is sensitive.
-      const agentRoleId = yield* crypto.randomUUIDv4();
-      const agentRoleRevisionId = yield* crypto.randomUUIDv4();
+      const agentRoleId = yield* crypto.uuidV4();
+      const agentRoleRevisionId = yield* crypto.uuidV4();
       yield* labelled(
         'insert-agent-role',
         insertRole(admin, {
@@ -1555,7 +1562,7 @@ export const withAccessAdminCase = <Value, Failure>(
       const questionContext: QuestionContext = { companyA, declarations, scopeFor };
       const bindWorkload = (binding: WorkloadBinding) =>
         Effect.gen(function* registerScenarioWorkload() {
-          const bindingId = yield* crypto.randomUUIDv4();
+          const bindingId = yield* crypto.uuidV4();
           yield* admin.unsafe(
             `insert into core.access_workload_bindings
                (binding_id, tenant_id, incarnation, principal_id, workload_key, status)
@@ -1573,8 +1580,8 @@ export const withAccessAdminCase = <Value, Failure>(
       const grantRole = (grant: RoleGrant) =>
         Effect.gen(function* grantScenarioRole() {
           const role: SeededRole = {
-            roleId: yield* crypto.randomUUIDv4(),
-            roleRevisionId: yield* crypto.randomUUIDv4(),
+            roleId: yield* crypto.uuidV4(),
+            roleRevisionId: yield* crypto.uuidV4(),
           };
           const scopeId = yield* companyScopeIdFor(grant.legalEntityId);
           yield* insertRole(admin, {
@@ -1591,7 +1598,7 @@ export const withAccessAdminCase = <Value, Failure>(
           yield* insertAssignment(admin, {
             assignedBy: ownerPrincipal,
             holderColumn: holderColumnOf(grant.persona),
-            incarnationId: yield* crypto.randomUUIDv4(),
+            incarnationId: yield* crypto.uuidV4(),
             principalId: holderOf(grant.persona),
             ...role,
             scopeId,
@@ -1602,6 +1609,7 @@ export const withAccessAdminCase = <Value, Failure>(
 
       return yield* run({
         admin,
+        assignRole: grantRole,
         bindWorkload,
         catalog,
         companies,

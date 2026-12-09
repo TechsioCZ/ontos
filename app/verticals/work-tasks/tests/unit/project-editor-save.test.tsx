@@ -73,7 +73,7 @@ const button = (name: string): HTMLButtonElement => {
   return found ?? document.createElement('button');
 };
 
-const saveState = () => document.querySelector<HTMLElement>('[data-save-state]')?.dataset.saveState;
+const saveState = () => document.querySelector<HTMLElement>('[data-save-state]')?.dataset['saveState'];
 
 const titleField = (): HTMLInputElement =>
   Option.getOrThrow(Option.fromNullOr(document.querySelector<HTMLInputElement>('input[id="project-title"]')));

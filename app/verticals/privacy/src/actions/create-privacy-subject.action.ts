@@ -4,7 +4,7 @@
 import type { ActionHandlerContext, ActionServicePreparationContext, ActionServiceFactory } from '@app/core-runtime';
 import { defineAction, defineTenantModuleEntrypoint, requireModuleOperation } from '@app/core-runtime';
 import { Effect, DateTime, Option } from 'effect';
-import type { Crypto } from 'effect';
+import type { SecureRandom } from 'effect/crypto';
 import type { PreparedPrivacySubject } from '../persistence/privacy-subject-preparation.ts';
 import {
   privacyOperationRepositoryForPreparedSubject,
@@ -150,7 +150,7 @@ const preparePrivacySubjectServices = Effect.fn('CreatePrivacySubjectAction.prep
     payload,
     scope: context.scope,
   };
-  const factory: ActionServiceFactory<PrivacyOperationRepositoryService, Crypto.Crypto> = Effect.fn(
+  const factory: ActionServiceFactory<PrivacyOperationRepositoryService, SecureRandom.SecureRandom> = Effect.fn(
     'CreatePrivacySubjectAction.commitServices',
   )(function* commitServices(transaction, currentScope, compositionRevision) {
     return yield* privacyOperationRepositoryForPreparedSubject(transaction, {

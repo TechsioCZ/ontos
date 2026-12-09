@@ -22,18 +22,8 @@ import type {
 import { privacySubjectPreparationScopeMatches } from '../persistence/privacy-subject-preparation.ts';
 import { AcknowledgePrivacyNoticePayloadSchema } from '../../shared/actions/acknowledge-privacy-notice.ts';
 import { COMMERCE_AUTHENTICATION_NAMESPACE_ID } from '@app/commerce-customer-context/portal-auth/contracts';
-import {
-  Array as EffectArray,
-  Context,
-  Crypto,
-  DateTime,
-  Effect,
-  Layer,
-  Option,
-  Order,
-  Redacted,
-  Schema,
-} from 'effect';
+import { Array as EffectArray, Context, DateTime, Effect, Layer, Option, Order, Redacted, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import type {
   AcknowledgePrivacyNoticePayload,
   AcknowledgePrivacyNoticeResult,
@@ -233,7 +223,7 @@ export class PrivacyNoticeInformationStep extends Context.Service<
 
 /** Dependencies come from Context; only Core-owned scope and transaction ports enter the local scope factory. */
 export const makePrivacyNoticeInformationStep = Effect.gen(function* makeInformationStep() {
-  const crypto = yield* Crypto.Crypto;
+  const crypto = yield* SecureRandom.SecureRandom;
   const integrity = yield* PrivacyNoticePresentationService;
   const currentSubject = yield* CommerceCustomerContextNoticeSubjectAuthorityService;
   return PrivacyNoticeInformationStep.of({
@@ -300,7 +290,7 @@ export const makePrivacyNoticeInformationStep = Effect.gen(function* makeInforma
           ) {
             return yield* invalid();
           }
-          const acknowledgementId = yield* crypto.randomUUIDv4().pipe(Effect.mapError(unavailable));
+          const acknowledgementId = yield* crypto.uuidV4();
           const acknowledgedAt = DateTime.formatIso(yield* DateTime.now);
           yield* resolveNoticePresentationScope(notice, claims, acknowledgedAt);
           if ((comparePrivacyNoticeInstants(claims.servedAt, acknowledgedAt) ?? Number.NaN) > 0) {
@@ -339,8 +329,13 @@ export const makePrivacyNoticeInformationStep = Effect.gen(function* makeInforma
           const session = yield* trustedSession(scope, integrity);
           yield* resolveSubject(repository, target);
           const notice = yield* exactNotice(repository, scope, target);
-          const material = yield* materialBinding(notice, target, integrity, DateTime.formatIso(yield* DateTime.now));
-          const presentationId = yield* crypto.randomUUIDv4().pipe(Effect.mapError(unavailable));
+          const [material, presentationId] = yield* Effect.all(
+            [
+              materialBinding(notice, target, integrity, DateTime.formatIso(yield* DateTime.now)),
+              Effect.suspend(() => crypto.uuidV4()),
+            ],
+            { concurrency: 1 },
+          );
           const servedAt = DateTime.formatIso(yield* DateTime.now);
           yield* resolveNoticePresentationScope(notice, target, servedAt);
           const claims: PrivacyNoticePresentationClaims = {
@@ -381,7 +376,7 @@ const acknowledgementServicesWithPreparation = Effect.fn('PrivacyNotice.acknowle
 );
 
 type NoticeAcknowledgementRequirements =
-  | Crypto.Crypto
+  | SecureRandom.SecureRandom
   | PrivacyNoticeInformationStep
   | PrivacyNoticePresentationService
   | CommerceCustomerContextNoticeSubjectAuthorityService;

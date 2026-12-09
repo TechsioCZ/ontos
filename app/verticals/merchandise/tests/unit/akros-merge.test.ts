@@ -1,4 +1,4 @@
-import { Schema } from 'effect';
+import { Array as EffectArray, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import {
   backfillProduct,
@@ -115,7 +115,10 @@ it('does not overwrite an existing non-empty imageAlt', () => {
 it('fills a missing isSale flag on an existing variant from the seed', () => {
   const current = state({ products: [product('p1', { variants: [variant()] })] });
   const seed = state({ products: [product('p1', { variants: [variant({ isSale: true })] })] });
-  expect(backfillProduct(current.products[0], seed.products[0]).variants?.[0]?.isSale).toEqual(true);
+  expect(
+    backfillProduct(EffectArray.getUnsafe(current.products, 0), EffectArray.getUnsafe(seed.products, 0)).variants?.[0]
+      ?.isSale,
+  ).toEqual(true);
 });
 
 it('adds seed categories once across repeated merges', () => {

@@ -54,7 +54,7 @@ export type OccupancyEditorAction = Data.TaggedEnum<{
   /** The person chose the guest `guestId` in the stay form, or cleared the choice (`""`). */
   GUEST_CHOSEN: { readonly guestId: string };
   /** The guest search failed for now: no earlier hit stays on offer, the chosen guest stays. */
-  GUEST_SEARCH_FAILED: Readonly<Record<never, never>>;
+  GUEST_SEARCH_FAILED: { readonly reason: 'unavailable' };
   GUESTS_LOADED: { readonly guests: OccupancyEditorState['guests'] };
   OPEN_DRAFT: {
     readonly initialUnitId: string;

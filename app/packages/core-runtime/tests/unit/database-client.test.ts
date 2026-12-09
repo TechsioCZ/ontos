@@ -511,7 +511,7 @@ it.live('opens the configured minimum for the shared runtime-role pool only, bef
     const party = yield* ownerClient(fake.url('party_registry_runtime'), scope);
     // The pool opens its minimum in the background; another role's pool opens nothing.
     yield* fake.started(2);
-    expect((yield* party.poolStatistics ?? Effect.die('no pool statistics')).total).toBe(0);
+    expect(yield* party.poolStats).toMatchObject({ idle: 0, used: 0 });
     expect(fake.sessions.map(({ statements, user }) => ({ statements, user }))).toStrictEqual([
       { statements: [], user: 'ontos_runtime' },
       { statements: [], user: 'ontos_runtime' },
@@ -550,7 +550,7 @@ it.live('does not share pools with different minimums', () =>
     const warm = yield* open(1);
     expect(cold.config).not.toBe(warm.config);
     yield* fake.started(1);
-    expect((yield* cold.poolStatistics ?? Effect.die('no pool statistics')).total).toBe(0);
+    expect(yield* cold.poolStats).toMatchObject({ idle: 0, used: 0 });
     yield* query(warm, 'select 1 as warm');
     expect(fake.sessions).toHaveLength(1);
   }).pipe(Effect.scoped, sharedPools),
@@ -633,16 +633,16 @@ it.live('reports native pool occupancy and waiters, then returns to idle after a
   Effect.gen(function* poolStatistics() {
     const fake = yield* fakePostgres;
     const client = yield* ownerClient(fake.url('ontos_runtime'), yield* Effect.scope, { maxConnections: 1 });
-    const statistics = client.poolStatistics ?? Effect.die('The pinned driver must expose native pool statistics');
-    expect(yield* statistics).toEqual({ idle: 0, inUse: 0, total: 0, waiting: 0 });
+    const statistics = client.poolStats;
+    expect(yield* statistics).toMatchObject({ idle: 0, pending: 0, used: 0 });
     const reservation = yield* Scope.make();
     yield* client.reserve.pipe(Scope.provide(reservation));
-    expect(yield* statistics).toEqual({ idle: 0, inUse: 1, total: 1, waiting: 0 });
+    expect(yield* statistics).toMatchObject({ idle: 0, pending: 0, used: 1 });
     const waiting = yield* client.reserve.pipe(Effect.scoped, Effect.forkScoped);
     yield* Effect.yieldNow;
-    expect(yield* statistics).toEqual({ idle: 0, inUse: 1, total: 1, waiting: 1 });
+    expect(yield* statistics).toMatchObject({ idle: 0, pending: 1, used: 1 });
     yield* Scope.close(reservation, Exit.void);
     yield* Fiber.join(waiting);
-    expect(yield* statistics).toEqual({ idle: 1, inUse: 0, total: 1, waiting: 0 });
+    expect(yield* statistics).toMatchObject({ idle: 1, pending: 0, used: 0 });
   }).pipe(Effect.scoped, sharedPools),
 );

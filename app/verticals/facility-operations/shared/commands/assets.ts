@@ -517,7 +517,6 @@ const restoreArchivedAsset = Effect.fn('FacilityOperations.Assets.restoreArchive
     return yield* opsConflict('The asset is not archived');
   }
   const { archive: _archive, ...rest } = asset;
-  void _archive;
   const event = makeEvent(
     { input, suffix: 'archive-restore' },
     {
@@ -541,7 +540,6 @@ const recordService = Effect.fn('FacilityOperations.Assets.recordService')(funct
     return yield* opsConflict('A service record needs the performed date or the next due date');
   }
   const { _tag, assetId: _assetId, ...fields } = value;
-  void _tag;
   const record: ServiceRecord = { ...fields, at: input.now, by: input.actor, id: `${input.resourceId}:service` };
   const next: Asset = auditUpdated({ ...asset, services: [...(asset.services ?? []), record] }, input);
   return yield* changed(replaceAsset(state, next), record.id);
@@ -560,7 +558,6 @@ const createPlan = Effect.fn('FacilityOperations.Assets.createPlan')(function* c
     return yield* opsNotFound('Depreciation template not found');
   }
   const { _tag, assetId: _assetId, ...fields } = value;
-  void _tag;
   const plan: DepreciationPlan = {
     ...fields,
     createdAt: input.now,
@@ -647,7 +644,6 @@ const createTemplate = Effect.fn('FacilityOperations.Assets.createTemplate')(fun
     return yield* opsConflict('A template with this name already exists');
   }
   const { _tag, ...fields } = value;
-  void _tag;
   const template: DepreciationTemplate = {
     ...fields,
     createdAt: input.now,

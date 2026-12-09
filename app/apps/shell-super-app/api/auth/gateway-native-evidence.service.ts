@@ -39,6 +39,7 @@ import {
   registeredRecoveryReceiverStatement,
 } from './gateway-native-enrollment-sql.service.ts';
 import { GatewayNativeEvidence } from './gateway-native-evidence.ts';
+import { INVITATION_EVIDENCE, invitationRouteOf } from './gateway-invitation-route-scope.ts';
 
 type InstalledContract = ShellInstalledCatalog['contracts'][number];
 const paymentSourceWorkload = 'payment.source-ingress';
@@ -138,39 +139,38 @@ const makeSelectOnwardNativeReadReceiver = (database: CoreDatabase['Service']) =
     principalId: TrustedPrincipalContextSchema.fields.principalId,
   });
   /** Redemption of the source's signed native binding and original admission precedes independent receiver selection. */
-  const selectOnwardNativeReadReceiver = Effect.fn('GatewayDelegation.selectOnwardNativeReadReceiver')(
-    function* select(input: {
-      readonly principal: TrustedPrincipalContext;
-      readonly routeScope: RegisteredGatewayRouteScope;
-      readonly workloadKey: string;
-    }) {
-      const native = input.routeScope.nativeReadReceiver;
-      const company = input.routeScope.legalEntityId;
-      if (
-        native === undefined ||
-        company === undefined ||
-        native.enrollmentLegalEntityId !== company ||
-        (native.originalWorkloadKey === symmyCustomerExportWorkload) !==
-          (input.routeScope.routeKey === 'adminCustomerExport')
-      ) {
-        return yield* delegationForbidden('workload_binding_not_active')();
-      }
-      const tenant = input.principal.tenantId;
-      // Alias arguments are private constants, never request-controlled SQL.
-      const eligible = (
-        principalAlias: 'source_principal' | 'receiver',
-        bindingAlias: 'current_source' | 'b',
-        key: string,
-      ) => {
-        const p = sql.raw(principalAlias);
-        const b = sql.raw(bindingAlias);
-        const systemCount = sql`(
+  return Effect.fn('GatewayDelegation.selectOnwardNativeReadReceiver')(function* select(input: {
+    readonly principal: TrustedPrincipalContext;
+    readonly routeScope: RegisteredGatewayRouteScope;
+    readonly workloadKey: string;
+  }) {
+    const native = input.routeScope.nativeReadReceiver;
+    const company = input.routeScope.legalEntityId;
+    if (
+      native === undefined ||
+      company === undefined ||
+      native.enrollmentLegalEntityId !== company ||
+      (native.originalWorkloadKey === symmyCustomerExportWorkload) !==
+        (input.routeScope.routeKey === 'adminCustomerExport')
+    ) {
+      return yield* delegationForbidden('workload_binding_not_active')();
+    }
+    const tenant = input.principal.tenantId;
+    // Alias arguments are private constants, never request-controlled SQL.
+    const eligible = (
+      principalAlias: 'source_principal' | 'receiver',
+      bindingAlias: 'current_source' | 'b',
+      key: string,
+    ) => {
+      const p = sql.raw(principalAlias);
+      const b = sql.raw(bindingAlias);
+      const systemCount = sql`(
         select count(*) from core.access_workload_bindings sb
         join core.principals sp on sp.tenant_id=sb.tenant_id and sp.principal_id=sb.principal_id
           and sp.kind='system' and sp.status='active'
         where sb.tenant_id=${tenant}::uuid and sb.workload_key=${key} and sb.status='active'
       )`;
-        const nativeEligibility = sql`(
+      const nativeEligibility = sql`(
         (${p}.kind='system' and ${systemCount}=1) or (
           ${systemCount}=0 and ${p}.kind='service' and ${p}.platform_role='internal_workload'
           and ${p}.principal_id=${internalWorkloadPrincipalId({ legalEntityId: company, tenantId: tenant, workloadKey: key })}::uuid
@@ -181,19 +181,19 @@ const makeSelectOnwardNativeReadReceiver = (database: CoreDatabase['Service']) =
           )
         )
       )`;
-        return native.originalWorkloadKey === symmyCustomerExportWorkload
-          ? sql`${nativeEligibility} and ${nativeExportCompanyRegistration(bindingAlias, company)}`
-          : nativeEligibility;
-      };
-      const rows = yield* database.executor
-        .transaction(
-          Effect.fn('GatewayDelegation.onwardNativeReadEvidence')(function* evidence(transaction) {
-            yield* transaction.execute(
-              sql`select set_config('ontos.tenant_id', ${tenant}, true), set_config('ontos.legal_entity_id', '', true)`,
-              'objects',
-            );
-            return yield* transaction.execute(
-              sql`
+      return native.originalWorkloadKey === symmyCustomerExportWorkload
+        ? sql`${nativeEligibility} and ${nativeExportCompanyRegistration(bindingAlias, company)}`
+        : nativeEligibility;
+    };
+    const rows = yield* database.executor
+      .transaction(
+        Effect.fn('GatewayDelegation.onwardNativeReadEvidence')(function* evidence(transaction) {
+          yield* transaction.execute(
+            sql`select set_config('ontos.tenant_id', ${tenant}, true), set_config('ontos.legal_entity_id', '', true)`,
+            'objects',
+          );
+          return yield* transaction.execute(
+            sql`
           select receiver.principal_id as "principalId", b.incarnation as "bindingIncarnation"
           from core.access_workload_bindings b
           join core.tenants t on t.tenant_id=b.tenant_id and t.status='active'
@@ -219,33 +219,29 @@ const makeSelectOnwardNativeReadReceiver = (database: CoreDatabase['Service']) =
             and ${eligible('source_principal', 'current_source', native.workloadKey)}
             and ${eligible('receiver', 'b', input.workloadKey)}
           limit 2`,
-              'objects',
-            );
-          }),
-        )
-        .pipe(
-          recoverSqlTransactionError,
-          Effect.mapError(delegationUnavailable('source_evidence_unavailable')),
-          Effect.flatMap((records) =>
-            Schema.decodeUnknownEffect(Schema.Array(receiverSchema))(records).pipe(
-              Effect.mapError(delegationUnavailable('source_evidence_unavailable')),
-            ),
+            'objects',
+          );
+        }),
+      )
+      .pipe(
+        recoverSqlTransactionError,
+        Effect.mapError(delegationUnavailable('source_evidence_unavailable')),
+        Effect.flatMap((records) =>
+          Schema.decodeUnknownEffect(Schema.Array(receiverSchema))(records).pipe(
+            Effect.mapError(delegationUnavailable('source_evidence_unavailable')),
           ),
-        );
-      const [receiver] = rows;
-      if (rows.length !== 1 || receiver === undefined) {
-        return yield* delegationForbidden('workload_binding_not_active')();
-      }
-      return receiver;
-    },
-  );
-  return selectOnwardNativeReadReceiver;
+        ),
+      );
+    const [receiver] = rows;
+    if (rows.length !== 1 || receiver === undefined) {
+      return yield* delegationForbidden('workload_binding_not_active')();
+    }
+    return receiver;
+  });
 };
 
-const makeValidateCurrentHuman = (database: CoreDatabase['Service']) => {
-  const validateCurrentHuman = Effect.fn('OrganizationGovernanceEvidence.currentHuman')(function* human(
-    principal: TrustedPrincipalContext,
-  ) {
+const makeValidateCurrentHuman = (database: CoreDatabase['Service']) =>
+  Effect.fn('OrganizationGovernanceEvidence.currentHuman')(function* human(principal: TrustedPrincipalContext) {
     yield* database.executor
       .transaction(
         Effect.fn('OrganizationGovernanceEvidence.nativeHuman')(function* native(transaction) {
@@ -287,11 +283,8 @@ const makeValidateCurrentHuman = (database: CoreDatabase['Service']) => {
       );
   });
 
-  return validateCurrentHuman;
-};
-
-const makeValidatePaymentRoutePrincipal = (database: CoreDatabase['Service']) => {
-  const validatePaymentRoutePrincipal = Effect.fn('PaymentRouteScope.validatePrincipal')(function* validatePrincipal(
+const makeValidatePaymentRoutePrincipal = (database: CoreDatabase['Service']) =>
+  Effect.fn('PaymentRouteScope.validatePrincipal')(function* validatePrincipal(
     candidate: TrustedPrincipalContext,
     requestedWorkload: PaymentRouteWorkload,
   ) {
@@ -345,11 +338,8 @@ const makeValidatePaymentRoutePrincipal = (database: CoreDatabase['Service']) =>
     return principal;
   });
 
-  return validatePaymentRoutePrincipal;
-};
-
-const makeValidateRoutePrincipal = (database: CoreDatabase['Service']) => {
-  const validateRoutePrincipal = Effect.fn('SymmyRouteScope.validatePrincipal')(function* validatePrincipal(
+const makeValidateRoutePrincipal = (database: CoreDatabase['Service']) =>
+  Effect.fn('SymmyRouteScope.validatePrincipal')(function* validatePrincipal(
     candidate: TrustedPrincipalContext,
     source: RouteSourceWorkloads,
   ) {
@@ -398,9 +388,6 @@ const makeValidateRoutePrincipal = (database: CoreDatabase['Service']) => {
     return principal;
   });
 
-  return validateRoutePrincipal;
-};
-
 const makeSelectNativeReadReceiver = (database: CoreDatabase['Service']) => {
   const nativeReadRowSchema = Schema.Struct({
     bindingIncarnation: Schema.String.check(Schema.isUUID()),
@@ -408,7 +395,7 @@ const makeSelectNativeReadReceiver = (database: CoreDatabase['Service']) => {
     originalWorkloadKey: RegisteredGatewayWorkloadSchema.fields.workloadKey,
     principalId: TrustedPrincipalContextSchema.fields.principalId,
   });
-  const selectNativeReadReceiver = Effect.fn('SymmyRouteScope.selectNativeReadReceiver')(function* select(
+  return Effect.fn('SymmyRouteScope.selectNativeReadReceiver')(function* select(
     principal: TrustedPrincipalContext,
     legalEntityId: string | undefined,
     workloadKey: string,
@@ -501,12 +488,10 @@ const makeSelectNativeReadReceiver = (database: CoreDatabase['Service']) => {
     }
     return receiver;
   });
-
-  return selectNativeReadReceiver;
 };
 
-const makeLoadDispatchRow = (database: CoreDatabase['Service']) => {
-  const loadDispatchRow = Effect.fn('GatewayNativeEvidence.loadDispatchRow')(function* load<A, I>(
+const makeLoadDispatchRow = (database: CoreDatabase['Service']) =>
+  Effect.fn('GatewayNativeEvidence.loadDispatchRow')(function* load<A, I>(
     input: DispatchSelection,
     contract: DispatchContract,
     schema: Schema.Codec<A, I>,
@@ -563,9 +548,6 @@ const makeLoadDispatchRow = (database: CoreDatabase['Service']) => {
       );
   });
 
-  return loadDispatchRow;
-};
-
 const requireReceiverEnrollment = (
   receiver: InstalledContract,
   operation: Parameters<typeof resolveReceiverExecutorEnrollment>[1],
@@ -597,6 +579,104 @@ const admissionAuthContextMatches = (subject: WorkloadSubject, authContextRef: s
       (admission) =>
         admission.expectedAuthContextRef === undefined || admission.expectedAuthContextRef === authContextRef,
     ),
+    Match.exhaustive,
+  );
+
+const referenceRowsSchema = Schema.Array(Schema.Struct({ reference: Schema.NonEmptyString })).check(
+  Schema.isMaxLength(1),
+);
+const isDeliveryId = Schema.is(Schema.String.check(Schema.isUUID()));
+
+/**
+ * A source worker's delivery of one relayed proof reference (or the owner's outcome observer's delivery of its own,
+ * debt-free copy, each worker only on its own topic), traced to the company-scoped Action that issued exactly that
+ * proof: its own record names the company, and its own committed delivery message names the same invitation, proof,
+ * Counterparty, Storefront and instants as the relayed reference.
+ */
+const invitationIssuedForCompany = (tenantId: string, legalEntityId: string, deliveryId: string) => sql`
+  select issued.action_invocation_id::text as "reference"
+  from core.outbox_deliveries d
+  join core.outbox_messages m on m.outbox_message_id = d.outbox_message_id and m.tenant_id = ${tenantId}::uuid
+  join core.domain_events e on e.domain_event_id = m.domain_event_id and e.tenant_id = m.tenant_id
+  join core.action_invocations relay on relay.tenant_id = e.tenant_id
+    and relay.action_invocation_id = e.action_invocation_id and relay.status = 'succeeded'
+    and relay.action_key = ${INVITATION_EVIDENCE.relayAction}
+  join core.domain_events ie on ie.tenant_id = m.tenant_id and ie.subject_module_key = ${INVITATION_EVIDENCE.customerContext}
+    and ie.subject_resource_type = m.payload_json #>> '{delivery,invitationRef,resourceType}'
+    and ie.subject_resource_id = m.payload_json #>> '{delivery,invitationRef,resourceId}'
+  join core.action_invocations issued on issued.tenant_id = ie.tenant_id
+    and issued.action_invocation_id = ie.action_invocation_id
+    and issued.action_invocation_id::text = m.payload_json #>> '{delivery,issueActionInvocationId}'
+    and issued.status = 'succeeded' and issued.legal_entity_id = ${legalEntityId}::uuid
+    and issued.action_key in (${INVITATION_EVIDENCE.issueActions[0]}, ${INVITATION_EVIDENCE.issueActions[1]})
+  join core.outbox_messages im on im.tenant_id = ie.tenant_id and im.domain_event_id = ie.domain_event_id
+    and im.producer_module_key = ${INVITATION_EVIDENCE.customerContext}
+    and im.topic = ${INVITATION_EVIDENCE.deliveryRequestedTopic}
+  where d.outbox_delivery_id = ${deliveryId}::uuid
+    and ((d.worker_key = ${INVITATION_EVIDENCE.sourceWorker} and m.topic = ${INVITATION_EVIDENCE.relayedReferenceTopic})
+      or (d.worker_key = ${INVITATION_EVIDENCE.outcomeWorker} and m.topic = ${INVITATION_EVIDENCE.observationTopic}))
+    and d.consumer_module_key = ${INVITATION_EVIDENCE.customerContext}
+    and m.producer_module_key = ${INVITATION_EVIDENCE.customerContext}
+    and m.payload_json #>> '{delivery,legalEntityId}' = ${legalEntityId}
+    and im.payload_json ->> 'legalEntityId' = ${legalEntityId}
+    and im.payload_json ->> 'proofReference' = m.payload_json #>> '{delivery,proofReference}'
+    and im.payload_json -> 'invitationRef' = m.payload_json #> '{delivery,invitationRef}'
+    and im.payload_json -> 'counterpartyRef' = m.payload_json #> '{delivery,counterpartyRef}'
+    and im.payload_json ->> 'storefrontId' is not distinct from m.payload_json #>> '{delivery,storefrontId}'
+    and im.payload_json ->> 'issuedAt' = m.payload_json #>> '{delivery,issuedAt}'
+    and im.payload_json ->> 'expiresAt' = m.payload_json #>> '{delivery,expiresAt}'
+  limit 1
+`;
+
+/**
+ * A handoff delivery the relay queued for one intent, traced to the submit that accepted that intent in the same
+ * company: the answer is the source worker's delivery which submitted it, which must itself prove the company.
+ */
+const invitationIntentAcceptedForCompany = (tenantId: string, legalEntityId: string, deliveryId: string) => sql`
+  select substr(accepted.auth_context_ref, ${INVITATION_EVIDENCE.sourceRunPrefix.length + 1}) as "reference"
+  from core.outbox_deliveries d
+  join core.outbox_messages m on m.outbox_message_id = d.outbox_message_id and m.tenant_id = ${tenantId}::uuid
+  join core.domain_events e on e.domain_event_id = m.domain_event_id and e.tenant_id = m.tenant_id
+  join core.action_invocations relay on relay.tenant_id = e.tenant_id
+    and relay.action_invocation_id = e.action_invocation_id and relay.status = 'succeeded'
+    and relay.action_key = ${INVITATION_EVIDENCE.handoffRelayAction}
+  join core.domain_events pe on pe.tenant_id = m.tenant_id
+    and pe.subject_module_key = ${INVITATION_EVIDENCE.intentModule}
+    and pe.subject_resource_type = ${INVITATION_EVIDENCE.intentResourceType}
+    and pe.subject_resource_id = m.payload_json ->> 'intentId'
+    and pe.producer_module_key = ${INVITATION_EVIDENCE.intentModule}
+    and pe.event_type = ${INVITATION_EVIDENCE.intentPreparedEvent}
+  join core.action_invocations accepted on accepted.tenant_id = pe.tenant_id
+    and accepted.action_invocation_id = pe.action_invocation_id and accepted.status = 'succeeded'
+    and accepted.action_key = ${INVITATION_EVIDENCE.submitAction} and accepted.auth_method = 'system'
+    and accepted.legal_entity_id = ${legalEntityId}::uuid
+    and starts_with(accepted.auth_context_ref, ${INVITATION_EVIDENCE.sourceRunPrefix})
+  where d.outbox_delivery_id = ${deliveryId}::uuid and d.worker_key = ${INVITATION_EVIDENCE.handoffWorker}
+    and d.consumer_module_key = ${INVITATION_EVIDENCE.intentModule}
+    and m.producer_module_key = ${INVITATION_EVIDENCE.intentModule}
+    and m.topic = ${INVITATION_EVIDENCE.handoffRequestedTopic}
+    and m.payload_json ->> 'legalEntityId' = ${legalEntityId}
+  limit 1
+`;
+
+/** The one reference a proof query answered, or none; an unreadable answer is unavailable, never a proof. */
+const invitationReferenceOf = <Failure>(rows: Effect.Effect<unknown, Failure>) =>
+  rows.pipe(
+    Effect.mapError(delegationUnavailable('source_evidence_unavailable')),
+    Effect.flatMap((answered) =>
+      Schema.decodeUnknownEffect(referenceRowsSchema)(answered).pipe(
+        Effect.mapError(delegationUnavailable('source_evidence_unavailable')),
+      ),
+    ),
+    Effect.map(([row]) => row?.reference),
+  );
+
+const workerSubjectOf = (
+  subject: WorkloadSubject,
+): Option.Option<Extract<WorkloadSubject, { readonly _tag: 'RegisteredWorkload' }>> =>
+  Match.value(subject).pipe(
+    Match.tag('RegisteredWorkload', (worker) => Option.some(worker)),
+    Match.tag('RegisteredAdmission', () => Option.none()),
     Match.exhaustive,
   );
 
@@ -670,7 +750,78 @@ const makeAdmitWorkload = (database: CoreDatabase['Service']) => {
       )
     );
   };
-  const admitWorkload = Effect.fn('GatewayNativeEvidence.admitWorkload')(function* admit(input: NativeWorkloadInput) {
+  type EvidenceTransaction = Parameters<Parameters<CoreDatabase['Service']['executor']['transaction']>[0]>[0];
+  /** The active system holder of the receiving workload; a company service holder only when its enrollment admits one. */
+  const workloadSystems = Effect.fn('GatewayDelegation.workloadSystems')(function* workloadSystems(
+    transaction: EvidenceTransaction,
+    subject: NativeWorkloadInput['subject'],
+    rule: NativeWorkloadInput['rule'],
+    enrollmentMode: string,
+    actionInvocationId: string,
+  ) {
+    let systems = yield* transaction
+      .execute(
+        sql`
+select b.incarnation as "bindingIncarnation", p.principal_id as "principalId", ${actionInvocationId} as "actionInvocationId"
+from core.access_workload_bindings b
+join core.tenants t on t.tenant_id = b.tenant_id and t.status = 'active'
+join core.principals p on p.tenant_id = b.tenant_id and p.principal_id = b.principal_id and p.kind = 'system' and p.status = 'active'
+where b.tenant_id = ${subject.tenantId}::uuid and b.workload_key = ${rule.workloadKey} and b.status = 'active'
+limit 2
+    `,
+        'objects',
+      )
+      .pipe(
+        recoverSqlTransactionError,
+        Effect.mapError(delegationUnavailable('source_evidence_unavailable')),
+        Effect.flatMap((rows) =>
+          Schema.decodeUnknownEffect(Schema.Array(RowSchema))(rows).pipe(
+            Effect.mapError(delegationUnavailable('source_evidence_unavailable')),
+          ),
+        ),
+      );
+    if (
+      systems.length === 0 &&
+      subject.legalEntityId !== undefined &&
+      enrollmentMode === 'system-or-canonical-company-service'
+    ) {
+      const principalId = internalWorkloadPrincipalId({
+        legalEntityId: subject.legalEntityId,
+        tenantId: subject.tenantId,
+        workloadKey: rule.workloadKey,
+      });
+      systems = yield* transaction
+        .execute(
+          sql`
+select b.incarnation as "bindingIncarnation", p.principal_id as "principalId", ${actionInvocationId} as "actionInvocationId"
+from core.access_workload_bindings b
+join core.tenants t on t.tenant_id = b.tenant_id and t.status = 'active'
+join core.principals p on p.tenant_id = b.tenant_id and p.principal_id = b.principal_id
+  and p.kind = 'service' and p.platform_role = 'internal_workload' and p.status = 'active'
+join core.access_workload_company_bindings cb on cb.tenant_id = b.tenant_id
+  and cb.workload_binding_id = b.binding_id and cb.status = 'active'
+join core.legal_entities le on le.tenant_id = cb.tenant_id
+  and le.legal_entity_id = cb.legal_entity_id and le.status = 'active'
+where b.tenant_id = ${subject.tenantId}::uuid and b.workload_key = ${rule.workloadKey} and b.status = 'active'
+  and p.principal_id = ${principalId}::uuid and cb.legal_entity_id = ${subject.legalEntityId}::uuid
+limit 2
+    `,
+          'objects',
+        )
+        .pipe(
+          recoverSqlTransactionError,
+          Effect.mapError(delegationUnavailable('source_evidence_unavailable')),
+          Effect.flatMap((rows) =>
+            Schema.decodeUnknownEffect(Schema.Array(RowSchema))(rows).pipe(
+              Effect.mapError(delegationUnavailable('source_evidence_unavailable')),
+            ),
+          ),
+        );
+    }
+    return systems;
+  });
+
+  return Effect.fn('GatewayNativeEvidence.admitWorkload')(function* admit(input: NativeWorkloadInput) {
     const { binding, destination, rule, source, subject } = input;
     if (!symmySourceNameOwnershipCallAllows(input)) {
       return yield* delegationForbidden('conditional_requirement_refused')();
@@ -730,65 +881,13 @@ const makeAdmitWorkload = (database: CoreDatabase['Service']) => {
             Match.exhaustive,
           );
           const enrollment = yield* requireReceiverEnrollment(destination, rule, 'admission');
-          let systems = yield* transaction
-            .execute(
-              sql`
-      select b.incarnation as "bindingIncarnation", p.principal_id as "principalId", ${actionInvocationId} as "actionInvocationId"
-      from core.access_workload_bindings b
-      join core.tenants t on t.tenant_id = b.tenant_id and t.status = 'active'
-      join core.principals p on p.tenant_id = b.tenant_id and p.principal_id = b.principal_id and p.kind = 'system' and p.status = 'active'
-      where b.tenant_id = ${subject.tenantId}::uuid and b.workload_key = ${rule.workloadKey} and b.status = 'active'
-      limit 2
-    `,
-              'objects',
-            )
-            .pipe(
-              recoverSqlTransactionError,
-              Effect.mapError(delegationUnavailable('source_evidence_unavailable')),
-              Effect.flatMap((rows) =>
-                Schema.decodeUnknownEffect(Schema.Array(RowSchema))(rows).pipe(
-                  Effect.mapError(delegationUnavailable('source_evidence_unavailable')),
-                ),
-              ),
-            );
-          if (
-            systems.length === 0 &&
-            subject.legalEntityId !== undefined &&
-            enrollment.enrollmentMode === 'system-or-canonical-company-service'
-          ) {
-            const principalId = internalWorkloadPrincipalId({
-              legalEntityId: subject.legalEntityId,
-              tenantId: subject.tenantId,
-              workloadKey: rule.workloadKey,
-            });
-            systems = yield* transaction
-              .execute(
-                sql`
-      select b.incarnation as "bindingIncarnation", p.principal_id as "principalId", ${actionInvocationId} as "actionInvocationId"
-      from core.access_workload_bindings b
-      join core.tenants t on t.tenant_id = b.tenant_id and t.status = 'active'
-      join core.principals p on p.tenant_id = b.tenant_id and p.principal_id = b.principal_id
-        and p.kind = 'service' and p.platform_role = 'internal_workload' and p.status = 'active'
-      join core.access_workload_company_bindings cb on cb.tenant_id = b.tenant_id
-        and cb.workload_binding_id = b.binding_id and cb.status = 'active'
-      join core.legal_entities le on le.tenant_id = cb.tenant_id
-        and le.legal_entity_id = cb.legal_entity_id and le.status = 'active'
-      where b.tenant_id = ${subject.tenantId}::uuid and b.workload_key = ${rule.workloadKey} and b.status = 'active'
-        and p.principal_id = ${principalId}::uuid and cb.legal_entity_id = ${subject.legalEntityId}::uuid
-      limit 2
-    `,
-                'objects',
-              )
-              .pipe(
-                recoverSqlTransactionError,
-                Effect.mapError(delegationUnavailable('source_evidence_unavailable')),
-                Effect.flatMap((rows) =>
-                  Schema.decodeUnknownEffect(Schema.Array(RowSchema))(rows).pipe(
-                    Effect.mapError(delegationUnavailable('source_evidence_unavailable')),
-                  ),
-                ),
-              );
-          }
+          const systems = yield* workloadSystems(
+            transaction,
+            subject,
+            rule,
+            enrollment.enrollmentMode,
+            actionInvocationId,
+          );
           const [row] = systems;
           if (
             systems.length !== 1 ||
@@ -828,13 +927,55 @@ const makeAdmitWorkload = (database: CoreDatabase['Service']) => {
           const actionKey = sourceActionKeyOf(subject);
           const eligible = originals.filter((original) => originalIsAllowed(original, source, actionKey));
           const [original] = eligible;
-          if (
-            eligible.length !== 1 ||
-            original === undefined ||
-            (subject.legalEntityId !== undefined &&
-              Option.getOrUndefined(original.legalEntityId) !== subject.legalEntityId)
-          ) {
+          if (eligible.length !== 1 || original === undefined) {
             return yield* delegationForbidden('workload_source_not_admitted')();
+          }
+          if (
+            subject.legalEntityId !== undefined &&
+            Option.getOrUndefined(original.legalEntityId) !== subject.legalEntityId
+          ) {
+            // A company the originating Action never had is admitted only for a tenant-wide original on the reviewed
+            // invitation chain, and only for the company Core recorded on the Action that issued the invitation.
+            const { legalEntityId } = subject;
+            const worker = Option.getOrUndefined(workerSubjectOf(subject));
+            const route =
+              worker === undefined || Option.isSome(original.legalEntityId)
+                ? undefined
+                : invitationRouteOf({
+                    audience: destination.deployment.appId,
+                    declarationKey: rule.declarationKey,
+                    entrypointKey: rule.entrypointKey,
+                    originalActionKey: original.actionKey,
+                    schemaVersion: rule.schemaVersion,
+                    sourceAppId: binding.sourceAppId,
+                    workerKey: worker.workerKey,
+                    workloadKey: rule.workloadKey,
+                  });
+            if (route === undefined || worker === undefined) {
+              return yield* delegationForbidden('workload_source_not_admitted')();
+            }
+            const sourceDeliveryId =
+              route.hop === 'SOURCE'
+                ? worker.deliveryId
+                : yield* invitationReferenceOf(
+                    transaction
+                      .execute(
+                        invitationIntentAcceptedForCompany(worker.tenantId, legalEntityId, worker.deliveryId),
+                        'objects',
+                      )
+                      .pipe(recoverSqlTransactionError),
+                  );
+            if (!isDeliveryId(sourceDeliveryId)) {
+              return yield* delegationForbidden('workload_source_not_admitted')();
+            }
+            const issued = yield* invitationReferenceOf(
+              transaction
+                .execute(invitationIssuedForCompany(worker.tenantId, legalEntityId, sourceDeliveryId), 'objects')
+                .pipe(recoverSqlTransactionError),
+            );
+            if (issued === undefined) {
+              return yield* delegationForbidden('workload_source_not_admitted')();
+            }
           }
           const admissionContractAllows = Match.value(subject).pipe(
             Match.tag('RegisteredWorkload', () => true),
@@ -910,14 +1051,10 @@ const makeAdmitWorkload = (database: CoreDatabase['Service']) => {
         ),
       );
   });
-
-  return admitWorkload;
 };
 
-const makeAdmitAssertion = (database: CoreDatabase['Service']) => {
-  const admitAssertion = Effect.fn('GatewayNativeEvidence.admitAssertion')(function* admit(
-    input: NativeAssertionInput,
-  ) {
+const makeAdmitAssertion = (database: CoreDatabase['Service']) =>
+  Effect.fn('GatewayNativeEvidence.admitAssertion')(function* admit(input: NativeAssertionInput) {
     const { binding, destination, rule, source, sourceAccess, sourcePrincipal, subject, workload } = input;
     const receiverEnrollment = yield* requireReceiverEnrollment(destination, rule, 'assertion');
     const sourceEnrollment = yield* requireReceiverEnrollment(
@@ -1061,9 +1198,6 @@ const makeAdmitAssertion = (database: CoreDatabase['Service']) => {
       );
   });
 
-  return admitAssertion;
-};
-
 const makeAdmitRecovery = (database: CoreDatabase['Service']) => {
   const workloadFields = RegisteredGatewayWorkloadSchema.fields;
   const sourceActionKeySchema = Schema.NonEmptyString.pipe(
@@ -1169,7 +1303,7 @@ const makeAdmitRecovery = (database: CoreDatabase['Service']) => {
     return Option.isSome(requiredCompany) && proof.legalEntityId === requiredCompany.value;
   };
 
-  const admitRecovery = Effect.fn('GatewayNativeEvidence.admitRecovery')(function* admit(input: NativeRecoveryInput) {
+  return Effect.fn('GatewayNativeEvidence.admitRecovery')(function* admit(input: NativeRecoveryInput) {
     const { binding, destination, historical, originalAction, recoveryOf, rule, source, subject } = input;
     const runReference = recoveryRunReference(subject.source);
     return yield* database.executor
@@ -1372,8 +1506,6 @@ const makeAdmitRecovery = (database: CoreDatabase['Service']) => {
         ),
       );
   });
-
-  return admitRecovery;
 };
 
 const makeLoadContinuationRow = (database: CoreDatabase['Service']) =>

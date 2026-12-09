@@ -38,7 +38,6 @@ import { NodeHttpServer, NodeRuntime, NodeServices, NodeCrypto, NodeSocket } fro
 import {
   Config,
   Context,
-  Crypto,
   FileSystem,
   Path,
   Duration,
@@ -51,6 +50,7 @@ import {
   Schema,
   Stream,
 } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { Socket } from 'effect/socket';
 import { FetchHttpClient, HttpServer, HttpServerRequest, HttpServerResponse } from 'effect/http';
 
@@ -207,10 +207,10 @@ const serve = Effect.scoped(
       ),
     );
     const authentication = yield* makeAuthenticationService().pipe(Effect.provideContext(authenticationContext));
-    const crypto = yield* Crypto.Crypto;
-    const suffix = yield* crypto.randomUUIDv4();
+    const crypto = yield* SecureRandom.SecureRandom;
+    const suffix = yield* crypto.uuidV4();
     const email = `native-${suffix}@fixture.invalid`;
-    const password = Redacted.make(`${yield* crypto.randomUUIDv4()}${yield* crypto.randomUUIDv4()}`);
+    const password = Redacted.make(`${yield* crypto.uuidV4()}${yield* crypto.uuidV4()}`);
     yield* startupStage('creating_provider_users');
     const providerUserId = yield* authentication.createFixtureUser(email, 'Owned native gateway fixture', password);
     const relaySource = yield* Config.schema(
@@ -236,6 +236,7 @@ const serve = Effect.scoped(
     }
     const provisionedSources = new Set<typeof ShellNativeModuleAppIdSchema.Type>();
     const gatewayOutcomes = yield* Ref.make<readonly (typeof ShellNativeGatewayDiagnosticSchema.Type)[]>([]);
+    const gatewayTotal = yield* Ref.make(0);
     const issuerOutcomes = yield* Ref.make<readonly (typeof ShellNativeIssuerDiagnosticSchema.Type)[]>([]);
     const requestOutcomes = yield* Ref.make<readonly (typeof ShellNativeRequestDiagnosticSchema.Type)[]>([]);
     const releaseOutcomes = yield* Ref.make<readonly (typeof ShellNativeReleaseDiagnosticSchema.Type)[]>([]);
@@ -245,7 +246,7 @@ const serve = Effect.scoped(
         return Option.none();
       }
       const sourceEmail = `native-source-${suffix}@fixture.invalid`;
-      const sourcePassword = Redacted.make(`${yield* crypto.randomUUIDv4()}${yield* crypto.randomUUIDv4()}`);
+      const sourcePassword = Redacted.make(`${yield* crypto.uuidV4()}${yield* crypto.uuidV4()}`);
       return Option.some({
         email: sourceEmail,
         password: sourcePassword,
@@ -407,6 +408,7 @@ const serve = Effect.scoped(
                 );
             const outcome = { problem: yield* problem, status: response.status };
             yield* Ref.update(gatewayOutcomes, (previous) => [...previous, outcome].slice(-32));
+            yield* Ref.update(gatewayTotal, (count) => count + 1);
           }
           return HttpServerResponse.fromWeb(response);
         }),
@@ -423,8 +425,9 @@ const serve = Effect.scoped(
           const identity = yield* Context.get(authenticationContext, PrincipalResolver).resolveBetterAuthApiKey(
             key.value,
           );
+          // An integration, or a storefront client, which is a service Principal.
           if (
-            identity.principalKind !== 'integration' ||
+            (identity.principalKind !== 'integration' && identity.principalKind !== 'service') ||
             identity.principalId !== target.value.principalId ||
             identity.tenantId !== target.value.tenantId
           ) {
@@ -446,9 +449,9 @@ const serve = Effect.scoped(
       );
       const provisioned = yield* provisionModuleCredentials({
         appIds: [sourceAppId],
-        bootId: yield* crypto.randomUUIDv4(),
+        bootId: yield* crypto.uuidV4(),
         hostId: 'api-key-gateway-native-child',
-        operationId: yield* crypto.randomUUIDv4(),
+        operationId: yield* crypto.uuidV4(),
         release: moduleCredentialReleaseOf(installed),
       }).pipe(
         Effect.provideService(ApiKeyService, keys),
@@ -618,7 +621,7 @@ const serve = Effect.scoped(
       yield* Ref.set(sessionCookie, Option.some(currentCookie));
       const issued = yield* keys.issue(new Headers({ cookie: currentCookie, origin: configuration.baseUrl }), {
         issuerPrincipalId: actor.value.principalId,
-        lifecycleOperationId: yield* crypto.randomUUIDv4(),
+        lifecycleOperationId: yield* crypto.uuidV4(),
         name: 'Native human setup proof',
         tenantId: actor.value.tenantId,
       });
@@ -737,6 +740,7 @@ const serve = Effect.scoped(
         return yield* sendPrivate(writer, {
           _tag: 'gateway-diagnostics',
           outcomes: yield* Ref.get(gatewayOutcomes),
+          total: yield* Ref.get(gatewayTotal),
         });
       }
       if (Schema.is(ShellNativeIssuerDiagnosticsCommandSchema)(command)) {
