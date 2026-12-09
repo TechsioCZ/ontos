@@ -1,7 +1,7 @@
 import { trustVerifiedGatewayPrincipalContext, TrustedPrincipalContextSchema } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
 import { RegisteredGatewayWorkloadSchema } from '@app/core-runtime/auth/system-principal-context-provenance';
-import { Effect, Exit, Option, Schema } from 'effect';
+import { ConfigProvider, Effect, Exit, Option, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { BindPreVerificationSubjectPayloadSchema } from '../../shared/actions/pre-verification-binding-operations.ts';
@@ -34,6 +34,8 @@ import { PreVerificationBindingRepository } from '../../src/persistence/pre-veri
 import {
   bindPreVerificationSubject,
   evaluatePreVerificationEligibilityRequest,
+  PRE_VERIFICATION_BINDING_POLICIES_KEY,
+  preVerificationBindingPolicies,
 } from '../../src/services/pre-verification-binding.service.ts';
 
 /**
@@ -728,6 +730,60 @@ describe('#1406 D.8 a Privacy operator locates the binding of a source account (
         { services },
       );
       expect(other).toEqual({ evidence: { resultCount: 0 }, result: { bindings: [] } });
+    }),
+  );
+});
+
+const policiesFrom = (environment: Readonly<Record<string, string>>) =>
+  preVerificationBindingPolicies.pipe(
+    Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown(environment))),
+    Effect.exit,
+  );
+
+describe('the deployment variable that carries the Privacy owner policies', () => {
+  it.effect('names exactly the key the deployment passes to the Privacy service', () =>
+    Effect.sync(() => {
+      expect(PRE_VERIFICATION_BINDING_POLICIES_KEY).toBe('ONTOS_PRIVACY_PRE_VERIFICATION_BINDING_POLICIES');
+    }),
+  );
+
+  it.effect('reads no policy when it is unset, empty or a reference the platform left unresolved', () =>
+    Effect.gen(function* notSet() {
+      for (const environment of [
+        {},
+        { [PRE_VERIFICATION_BINDING_POLICIES_KEY]: '' },
+        { [PRE_VERIFICATION_BINDING_POLICIES_KEY]: '  ' },
+        // the literal reference text the platform leaves when it cannot resolve a variable
+        {
+          [PRE_VERIFICATION_BINDING_POLICIES_KEY]: ['$', '{migrator_', PRE_VERIFICATION_BINDING_POLICIES_KEY, '}'].join(
+            '',
+          ),
+        },
+      ]) {
+        expect(yield* policiesFrom(environment)).toStrictEqual(Exit.succeed([]));
+      }
+    }),
+  );
+
+  it.effect('reads the policies of a valid array, which are the Privacy owner values', () =>
+    Effect.gen(function* configured() {
+      const encoded = yield* Schema.encodeEffect(
+        Schema.fromJsonString(Schema.Array(PreVerificationBindingPolicySchema)),
+      )([policyOf()]);
+      expect(yield* policiesFrom({ [PRE_VERIFICATION_BINDING_POLICIES_KEY]: encoded })).toStrictEqual(
+        Exit.succeed([policyOf()]),
+      );
+    }),
+  );
+
+  it.effect('makes the operations unavailable, never "no policy", when a set value is not a policy array', () =>
+    Effect.gen(function* unusable() {
+      for (const value of ['not json', '{}', '[{"policyRef":"fictional-policy:verify"}]']) {
+        const exit = yield* policiesFrom({ [PRE_VERIFICATION_BINDING_POLICIES_KEY]: value });
+        expect(Exit.isFailure(exit)).toBe(true);
+        expect(JSON.stringify(exit)).toContain('operation_context_unavailable');
+        expect(JSON.stringify(exit)).not.toContain('fictional-policy');
+      }
     }),
   );
 });
