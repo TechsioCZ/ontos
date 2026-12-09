@@ -11,6 +11,7 @@ import { Reactivity } from 'effect/reactivity';
 import { guestVisibilityFixture } from '../../../../verticals/assortment/tests/support/guest-visibility-fixture.ts';
 import type { GuestVisibilityIdentities } from '../../../../verticals/assortment/tests/support/guest-visibility-fixture.ts';
 import { produceCatalogSelection } from '../../../../verticals/catalog/tests/support/retired-sibling-receiver.fixture.ts';
+import { withUnrecordedStaffWrites } from '../../../../verticals/catalog/tests/support/recording-staff-writers.ts';
 import { allowUnrecordedAxisValue } from '../../../../verticals/catalog/tests/support/unrecorded-axis-value.fixture.ts';
 import { coreRelations } from '../../../../packages/core-runtime/src/db/schema.ts';
 import { installOperationalScope } from '../../../../packages/core-runtime/src/db/scoped-transaction.ts';
@@ -56,6 +57,7 @@ export const seedCatalogProducts = Effect.fn(function* seedCatalogProducts(
   const principalId = globalThis.crypto.randomUUID();
   const scope = catalogJobScope(input.tenantId, principalId);
   const effectiveAt = DateTime.toDateUtc(yield* DateTime.now);
+  // The seeded Products are storefront facts; their OntOS Search staff entries are not part of these suites.
   const productIds = yield* runtime.transaction((transaction) =>
     Effect.gen(function* produceProducts() {
       const scoped = yield* installOperationalScope(transaction, scope);
@@ -74,7 +76,7 @@ export const seedCatalogProducts = Effect.fn(function* seedCatalogProducts(
         made.push(next.selected.productRef.resourceId);
       }
       return made;
-    }),
+    }).pipe(withUnrecordedStaffWrites),
   );
   const assigned = yield* accessCase.admin
     .unsafe<{ readonly category_id: string; readonly product_id: string }>(

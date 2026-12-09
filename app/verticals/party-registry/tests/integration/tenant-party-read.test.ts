@@ -29,7 +29,7 @@ import { makeGatewayAssertionRedemption } from '../../src/auth/gateway-assertion
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 import { partyRegistryBackendRegistration } from '../../vertical.runtime-declaration.ts';
 import { partyCompositionSnapshot } from './application-composition.setup.ts';
-import { partyRegistryStaffWritersLive } from '../../api/party-registry-production-layers.ts';
+import { UnrecordedPartyStaffWritersLive } from '../support/party-staff-writers.ts';
 
 it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
   suite.effect(
@@ -89,7 +89,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
         const deniedAccess = makePartyDeniedAccess();
         // Party-changing Actions write the Party's OntOS Search staff entry in their transaction.
         const context = yield* Layer.build(
-          Layer.merge(fixture.layer.pipe(Layer.provide(deniedAccess.layer)), partyRegistryStaffWritersLive),
+          Layer.merge(fixture.layer.pipe(Layer.provide(deniedAccess.layer)), UnrecordedPartyStaffWritersLive),
         );
         const runtime = yield* ReadRuntime.pipe(Effect.provideContext(context));
         const crypto = yield* SecureRandom.SecureRandom;

@@ -89,6 +89,8 @@ const effectNativeRules: NonNullable<Parameters<typeof defineConfig>[0]['rules']
         'apps/shell-super-app/api/auth/db/client.ts',
         'verticals/party-registry/src/db/client.ts',
         'packages/core-runtime/src/testing/actions.ts',
+        // Live and native owner fixtures default the OntOS Search staff writers of their seeded owner writes.
+        'packages/core-runtime/src/testing/staff-writers.ts',
         // This CLI composes administrative Auth/Core database Layers for local initialization.
         'scripts/initialize-local-development.mts',
         'apps/shell-super-app/scripts/bootstrap-stage-accounts.mts',

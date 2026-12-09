@@ -20,7 +20,6 @@ import {
   outboxWorkerHandlerLayers,
   outboxWorkerLayer as outboxWorkerDefinitionLayer,
   outboxWorkerRepositoryLive,
-  outboxWorkerStaffWritersLive,
 } from './layer.ts';
 
 /** The combined Outbox Worker host polls this entry in its own runtime under its own claim owner. */
@@ -46,7 +45,6 @@ export const outboxWorkerEntry = defineOutboxWorkerEntry({
     Layer.provide(outboxWorkerHandlerLayers.searchIngestion),
     Layer.provide(outboxWorkerHandlerLayers.searchProjectionStore),
     Layer.provide(outboxWorkerHandlerLayers.searchWorkerSnapshot),
-    Layer.provide(outboxWorkerStaffWritersLive),
     Layer.provide(outboxWorkerRepositoryLive),
     Layer.provide(outboxWorkerCorePersistenceLive),
     Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.worker)),

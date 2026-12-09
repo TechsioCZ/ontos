@@ -58,11 +58,10 @@ import {
   outboxWorkerHandlerLayers,
   outboxWorkerLayer,
   outboxWorkerRepositoryLive,
-  outboxWorkerStaffWritersLive,
 } from '../../src/worker-host/layer.ts';
 import { outboxWorkers } from '../../src/workers/index.ts';
 import { partyCompositionSnapshot } from './application-composition.setup.ts';
-import { partyRegistryStaffWritersLive } from '../../api/party-registry-production-layers.ts';
+import { UnrecordedPartyStaffWritersLive } from '../support/party-staff-writers.ts';
 
 type EncodedPartyCandidate = typeof PartyCandidateSchema.Encoded;
 type EncodedFixturePrincipal = typeof TrustedPrincipalContextSchema.Encoded;
@@ -115,7 +114,6 @@ const partyWorkerRuntimeLive = outboxWorkerLayer.pipe(
   Layer.provide(outboxWorkerHandlerLayers.searchIngestion),
   Layer.provide(outboxWorkerHandlerLayers.searchProjectionStore),
   Layer.provide(outboxWorkerHandlerLayers.searchWorkerSnapshot),
-  Layer.provide(outboxWorkerStaffWritersLive),
   Layer.provide(outboxWorkerRepositoryLive),
   Layer.provide(outboxWorkerCorePersistenceLive),
   Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.worker)),
@@ -249,7 +247,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
           );
           const deniedAccess = makePartyDeniedAccess();
           // Party-changing Actions write the Party's OntOS Search staff entry in their transaction.
-          const staffWritersLive = partyRegistryStaffWritersLive;
+          const staffWritersLive = UnrecordedPartyStaffWritersLive;
           const fixtureContext = yield* Layer.build(
             Layer.merge(fixture.layer.pipe(Layer.provide(deniedAccess.layer)), staffWritersLive),
           );

@@ -41,6 +41,8 @@ import type { StageTenantBootstrap } from '@app/core-runtime/install/stage-conte
 import { ObjectStorage, loadS3ObjectStorageConfig, makeS3ObjectStorage } from '@app/core-runtime/media/edge';
 import {
   ActiveApplicationCompositionSnapshotSchema,
+  loadInstalledModuleCatalogForRevision,
+  makeActiveApplicationCompositionService,
   validateActiveApplicationCompositionSnapshot,
 } from '@app/core-runtime/modules/active-application-composition';
 import { createEffectBffTestHandler } from '@modern-js/bff-effect/effect-edge';
@@ -896,6 +898,11 @@ export const withMediaE2eWorld = <Value, Failure>(
         Context.get(adminContext, CoreDatabase).executor,
         options.contracts ?? [],
       );
+      // The installed contracts the stage install reconciles every tenant's OntOS Search staff corpus with.
+      const installed = yield* loadInstalledModuleCatalogForRevision(
+        makeActiveApplicationCompositionService(Effect.succeed(composition)),
+        composition.composition.revision,
+      ).pipe(Effect.orDie);
 
       const tenantId = yield* crypto.uuidV4();
       const foreignTenantId = yield* crypto.uuidV4();
@@ -904,7 +911,7 @@ export const withMediaE2eWorld = <Value, Failure>(
       // The real install path: identity rows, the derived `core.media` installation row and the owner's access.
       yield* reconcileStageContextBootstraps(
         { retiredTenants: [], tenants: [roster.bootstrap, foreignRoster.bootstrap] },
-        { authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID, modules: catalog },
+        { authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID, composition: installed, modules: catalog },
       ).pipe(
         Effect.provide(graph.context),
         Effect.mapError((cause) => failure(`stage install refused: ${cause.message}`)),

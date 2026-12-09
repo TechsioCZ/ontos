@@ -59,6 +59,7 @@ import { partyMergeReadinessReadApiLive } from './party-merge-readiness-read-ser
 import { partyOfficialIdentifierDetailReadApiLive } from './party-official-identifier-detail-read-server.ts';
 import { partyOfficialIdentifierHistoryReadApiLive } from './party-official-identifier-history-read-server.ts';
 import { partyRegistryFoundationLive } from './party-registry-foundation.ts';
+import { PartyStaffFirstBuildLive } from '../src/services/party-staff-first-build.ts';
 import {
   partyRegistryActionRuntimeLive,
   partyRegistryAresSubjectServiceLive,
@@ -118,8 +119,15 @@ const accessEnforcementLive = AccessDecisionLive.pipe(
   Layer.provide(partyRegistryDatabaseConfigLive),
   Layer.provide(nodeCryptoLayer),
 );
+/** The first build of the Party unit of the OntOS Search staff corpus for every Tenant Core provisioned it in. */
+const partyStaffFirstBuildLive = PartyStaffFirstBuildLive.pipe(
+  Layer.provide(Layer.mergeAll(partyRegistryCorePersistenceLive, partyRegistryStaffWritersLive)),
+  Layer.provide(partyRegistryDatabaseConfigLive),
+);
 const productionReadRuntimeLive = partyRegistryReadRuntimeLive.pipe(
   Layer.provide(Layer.mergeAll(partyRegistryDatabaseConfigLive, nodeCryptoLayer, accessEnforcementLive)),
+  // The first build runs for the lifetime of the process's Read runtime, as every owner runs it in its API process.
+  Layer.provide(partyStaffFirstBuildLive),
 );
 const productionSearchProjectionGatewayLive = partyRegistrySearchProjectionGatewayLive.pipe(
   Layer.provide(partyRegistryDatabaseConfigLive),

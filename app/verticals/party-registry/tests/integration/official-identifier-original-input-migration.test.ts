@@ -34,7 +34,7 @@ import {
   makePartyReconciliationGateway,
   preparePartyReconciliationNative,
 } from '../support/party-reconciliation-native.fixture.ts';
-import { partyRegistryStaffWritersLive } from '../../api/party-registry-production-layers.ts';
+import { UnrecordedPartyStaffWritersLive } from '../support/party-staff-writers.ts';
 
 const nativeServices = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
@@ -225,7 +225,7 @@ it.layer(nativeServices, { excludeTestServices: true })('original ICO input upgr
         legalEntityId: fixture.legalEntityId,
       });
       // Party-changing Actions write the Party's OntOS Search staff entry in their transaction.
-      const context = yield* Layer.build(Layer.merge(fixture.layer, partyRegistryStaffWritersLive));
+      const context = yield* Layer.build(Layer.merge(fixture.layer, UnrecordedPartyStaffWritersLive));
       const readRuntime = yield* ReadRuntime.pipe(Effect.provideContext(context));
       const partyRef = makePartyRef(fixture.tenantId, partyId);
       const history = () =>

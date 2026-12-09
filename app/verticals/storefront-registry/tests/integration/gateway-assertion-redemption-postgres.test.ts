@@ -18,6 +18,7 @@ import {
   GatewayAssertionRedemptionDatabaseLive,
   GatewayAssertionRedemptionLive,
   gatewayAssertionRedemptionPgClient,
+  sweepExpiredGatewayAssertionRedemptions,
 } from '../../src/auth/gateway-assertion-redemption-runtime.ts';
 
 class RedemptionNativeSetupFailed extends Schema.TaggedError<RedemptionNativeSetupFailed>()(
@@ -186,7 +187,8 @@ it.layer(services, { excludeTestServices: true })('Storefront Registry durable g
             const now = Math.floor(DateTime.toEpochMillis(yield* DateTime.now) / 1000);
             const expired = assertion(
               '22222222-2222-4222-8222-222222222222',
-              now - GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS - 1,
+              // Past the clock skew and the longest in-flight redemption, so the expiry sweep removes it.
+              now - GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS - 60,
             );
             yield* test.admin.unsafe(
               'insert into storefront_registry.gateway_assertion_redemptions(issuer,audience,jti,expires_at) values($1,$2,$3,$4)',
@@ -206,6 +208,8 @@ it.layer(services, { excludeTestServices: true })('Storefront Registry durable g
               yield* test.runtime.unsafe('select jti from storefront_registry.gateway_assertion_redemptions'),
             ).toHaveLength(1);
             yield* redemption.consume(assertion('33333333-3333-4333-8333-333333333333', now + 300));
+            // Redemption never cleans up; the periodic sweep of the runtime removes the expired nonce.
+            expect(yield* sweepExpiredGatewayAssertionRedemptions(test.runtime)).toBe(1);
             expect(
               yield* test.runtime.unsafe('select jti::text from storefront_registry.gateway_assertion_redemptions'),
             ).toEqual([{ jti: '33333333-3333-4333-8333-333333333333' }]);

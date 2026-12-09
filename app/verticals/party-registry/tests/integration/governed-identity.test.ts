@@ -64,7 +64,7 @@ import {
 } from '../../src/db/schema.ts';
 import { partiesRead, PartySearchProjectionGatewayLive } from '../../src/search/parties.provider.ts';
 import { partyCompositionSnapshot } from './application-composition.setup.ts';
-import { partyRegistryStaffWritersLive } from '../../api/party-registry-production-layers.ts';
+import { UnrecordedPartyStaffWritersLive } from '../support/party-staff-writers.ts';
 
 type EncodedPartyCandidate = typeof PartyCandidateSchema.Encoded;
 const testAuthenticationNamespaceId = 'test.party.better-auth.v1';
@@ -188,7 +188,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
           yield* addTestGatewayScopeGrantCleanup(adminClient, [fixture.tenantId, other.tenantId]);
           const deniedAccess = makePartyDeniedAccess();
           // Party-changing Actions write the Party's OntOS Search staff entry in their transaction.
-          const staffWritersLive = partyRegistryStaffWritersLive;
+          const staffWritersLive = UnrecordedPartyStaffWritersLive;
           const fixtureContext = yield* Layer.build(
             Layer.merge(fixture.layer.pipe(Layer.provide(deniedAccess.layer)), staffWritersLive),
           );

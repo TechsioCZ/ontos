@@ -18,6 +18,7 @@ import {
   GatewayAssertionRedemptionDatabaseLive,
   GatewayAssertionRedemptionLive,
   gatewayAssertionRedemptionPgClient,
+  sweepExpiredGatewayAssertionRedemptions,
 } from '../../src/auth/gateway-assertion-redemption-runtime.ts';
 
 class RedemptionNativeSetupFailed extends Schema.TaggedError<RedemptionNativeSetupFailed>()(
@@ -171,10 +172,10 @@ it.layer(services, { excludeTestServices: true })('Payment Term Catalog durable 
             );
             expect(rows).toHaveLength(1);
 
-            // Expired input is rejected before any cleanup runs; the next accepted redemption
-            // removes only the expired identity and leaves the live ones above untouched.
+            // Expired input is rejected and changes nothing; the expiry sweep removes only the expired
+            // identity, past the clock skew and the longest in-flight redemption, and leaves the live ones.
             const redemption = yield* test.redemption;
-            const expired = assertion(expiredJti, now - GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS - 1);
+            const expired = assertion(expiredJti, now - GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS - 60);
             yield* test.admin.unsafe(
               'insert into payment_term_catalog.gateway_assertion_redemptions(issuer,audience,jti,expires_at) values($1,$2,$3,$4)',
               [
@@ -189,17 +190,10 @@ it.layer(services, { excludeTestServices: true })('Payment Term Catalog durable 
             if (Result.isFailure(rejected)) {
               expect(Schema.is(GatewayAssertionReplayError)(rejected.failure)).toBe(true);
             }
-            expect(yield* test.runtime.unsafe(identities)).toEqual([
-              { jti: replayJti },
-              { jti: replayJti },
-              { jti: expiredJti },
-            ]);
+            expect(yield* test.runtime.unsafe(identities)).toEqual([{ jti: replayJti }, { jti: expiredJti }]);
             yield* redemption.consume(assertion(acceptedJti, now + 300));
-            expect(yield* test.runtime.unsafe(identities)).toEqual([
-              { jti: replayJti },
-              { jti: replayJti },
-              { jti: acceptedJti },
-            ]);
+            expect(yield* sweepExpiredGatewayAssertionRedemptions(test.runtime)).toBe(1);
+            expect(yield* test.runtime.unsafe(identities)).toEqual([{ jti: replayJti }, { jti: acceptedJti }]);
             yield* test.admin.unsafe('drop table payment_term_catalog.gateway_assertion_redemptions');
             const unavailable = yield* redemption.consume(assertion(absentStorageJti, now + 300)).pipe(Effect.result);
             expect(Result.isFailure(unavailable)).toBe(true);

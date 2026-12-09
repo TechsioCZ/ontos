@@ -19,6 +19,7 @@ import {
   GatewayAssertionRedemptionDatabaseLive,
   GatewayAssertionRedemptionLive,
   gatewayAssertionRedemptionPgClient,
+  sweepExpiredGatewayAssertionRedemptions,
 } from '../../src/auth/gateway-assertion-redemption-runtime.ts';
 
 const fixture = Effect.fn('commerce-market-catalog.RedemptionNative.fixture')(function* fixture() {
@@ -194,7 +195,8 @@ it.layer(redemptionSuiteServices, { excludeTestServices: true, timeout: '120 sec
               const now = Math.floor(DateTime.toEpochMillis(yield* DateTime.now) / 1000);
               const expired = assertion(
                 '22222222-2222-4222-8222-222222222222',
-                now - GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS - 1,
+                // Past the clock skew and the longest in-flight redemption, so the expiry sweep removes it.
+                now - GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS - 60,
               );
               yield* test.admin.unsafe(
                 'insert into commerce_market_catalog.gateway_assertion_redemptions(issuer,audience,jti,expires_at) values($1,$2,$3,$4)',
@@ -214,6 +216,8 @@ it.layer(redemptionSuiteServices, { excludeTestServices: true, timeout: '120 sec
                 yield* test.runtime.unsafe('select jti from commerce_market_catalog.gateway_assertion_redemptions'),
               ).toHaveLength(1);
               yield* redemption.consume(assertion('33333333-3333-4333-8333-333333333333', now + 300));
+              // Redemption never cleans up; the periodic sweep of the runtime removes the expired nonce.
+              expect(yield* sweepExpiredGatewayAssertionRedemptions(test.runtime)).toBe(1);
               expect(
                 yield* test.runtime.unsafe(
                   'select jti::text from commerce_market_catalog.gateway_assertion_redemptions',

@@ -75,6 +75,8 @@ import type { OwnerPermissionAccessTarget, ResourceAccessTarget } from '../permi
 import { loadSpiceDbConfig } from '../permissions/config.ts';
 import { openSpiceDbGrpcRpc } from '../permissions/spicedb-grpc-rpc.ts';
 import { ReadRuntime, makeReadRuntime } from '../reads/runtime.ts';
+import type { CoreSearchStaffWriters } from '../search/foundation/contracts.ts';
+import { withFixtureStaffWriters } from './staff-writers.ts';
 
 export class NativeReadTestError extends Schema.TaggedError<NativeReadTestError>()('NativeReadTestError', {
   cause: Schema.optionalKey(Schema.Redacted(Schema.Defect())),
@@ -533,13 +535,17 @@ export const makeNativeReadTestContext = Effect.fn('NativeReadTestContext.make')
       transaction: ScopedTransactionExecutor,
       scope: OperationalScope,
     ) => Effect.Effect<Value, Failure, Requirements>,
-  ): Effect.fn.Return<Value, Failure | OperationContextError | SqlError, Requirements> {
+  ): Effect.fn.Return<
+    Value,
+    Failure | OperationContextError | SqlError,
+    Exclude<Requirements, CoreSearchStaffWriters>
+  > {
     const scope = yield* fixtureScope();
     const produce = Effect.fn('NativeReadTestContext.produce')(function* produce(
       transaction: CoreTransaction,
-    ): Effect.fn.Return<Value, Failure | OperationContextError, Requirements> {
+    ): Effect.fn.Return<Value, Failure | OperationContextError, Exclude<Requirements, CoreSearchStaffWriters>> {
       const scoped = yield* installOperationalScope(transaction, scope);
-      return yield* producer(scoped, scope);
+      return yield* withFixtureStaffWriters(producer(scoped, scope));
     });
     ownerProducerStarted = true;
     return yield* database.executor.transaction(produce);

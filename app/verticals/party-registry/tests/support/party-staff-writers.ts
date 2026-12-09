@@ -1,6 +1,6 @@
 import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import type { CoreSearchStaffWritersService } from '@app/core-runtime/search/foundation/contracts';
-import { Effect } from 'effect';
+import { Effect, Layer } from 'effect';
 
 /**
  * The Party staff writers every Party-changing Action requires. Unit tests whose persistence is
@@ -15,3 +15,16 @@ export const withStubbedPersistenceStaffWriters = Effect.provideService(
   CoreSearchStaffWriters,
   stubbedPersistenceStaffWriters,
 );
+
+/**
+ * The Party staff writers of an integration suite whose fixture tenant has no provisioned OntOS Search
+ * staff corpus: every staff write of a Party change is accepted and recorded nowhere, as the suite
+ * proves other facts of the change.
+ */
+export const UnrecordedPartyStaffWritersLive = Layer.succeed(CoreSearchStaffWriters, {
+  forTransaction: () =>
+    Effect.succeed({
+      changeEpoch: () => Effect.die('a business transaction changes no staff epoch'),
+      write: () => Effect.succeed({ applied: true }),
+    }),
+});

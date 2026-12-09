@@ -66,7 +66,13 @@ import type { ActiveApplicationCompositionServiceContract } from '../modules/act
 import { OntosDeploymentIdentitySchema } from '../modules/manifest.ts';
 import { extractVerticalRuntimeSafeDescriptors } from '../modules/runtime-registration.ts';
 import type { VerticalRuntimeRegistration } from '../modules/runtime-registration.ts';
-import { makeTenantModuleStateService, TenantModuleStateSchema } from '../modules/tenant-module-state-service.ts';
+import {
+  makeTenantModuleStateService,
+  reconcileTenantStaffSearch,
+  TenantModuleStateSchema,
+} from '../modules/tenant-module-state-service.ts';
+import { loadInstalledModuleCatalogForRevision } from '../modules/active-application-composition.ts';
+import { staffFirstBuildScope } from '../search/foundation/staff-first-build.ts';
 import { makeOperationalScopeRepository, makeOperationalScopeResolver } from '../operations/context.ts';
 import { loadSpiceDbConfig } from '../permissions/config.ts';
 import {
@@ -84,6 +90,7 @@ import { OwnerAuthorizationOverlay, failClosedOwnerAuthorizationOverlay } from '
 import { openSpiceDbGrpcRpc } from '../permissions/spicedb-grpc-rpc.ts';
 import type { SpiceDbRpc, SpiceDbRpcError } from '../permissions/spicedb-rpc.ts';
 import { makeScriptedBoundAccessGate, makeTestOperationalScopeAccess, TEST_ACCESS_OUTCOMES } from './access-gate.ts';
+import { withFixtureStaffWriters } from './staff-writers.ts';
 import { ReadRuntime, makeReadRuntime } from '../reads/runtime.ts';
 import type { ReadRuntimeOptions } from '../reads/runtime.ts';
 
@@ -1243,7 +1250,7 @@ const makeLiveOperationRuntime = Effect.fn('LiveOperations.makeRuntime')(functio
     return yield* executor.transaction(
       Effect.fn('LiveOperations.produceOwner')(function* produceOwner(transaction) {
         const scoped = yield* installOperationalScope(transaction, scope);
-        return yield* producer(scoped, scope);
+        return yield* withFixtureStaffWriters(producer(scoped, scope));
       }),
     );
   });
@@ -1320,7 +1327,7 @@ const makeLiveOperationRuntime = Effect.fn('LiveOperations.makeRuntime')(functio
           faultState.active = fault;
           faultState.invocationId = null;
           faultState.next = null;
-          const actionExit = yield* Effect.exit(baseActionRuntime.runAction(actionInput)).pipe(
+          const actionExit = yield* Effect.exit(withFixtureStaffWriters(baseActionRuntime.runAction(actionInput))).pipe(
             Effect.ensuring(
               Effect.sync(() => {
                 faultState.active = null;
@@ -1567,6 +1574,28 @@ const makeLiveOperationFixtureEffect = Effect.fn('LiveOperations.makeLiveOperati
           tenantId,
           workloads: configuration.workloads ?? [],
         });
+        const { applicationComposition } = runtimeBindings;
+        if (applicationComposition !== undefined) {
+          // The fixture activated its modules, so the tenant's OntOS Search staff corpus becomes exactly the
+          // installed Composition's admitted units, as an activation leaves it.
+          const { catalog, scope } = yield* Effect.all(
+            {
+              catalog: loadInstalledModuleCatalogForRevision(
+                applicationComposition,
+                configuration.compositionRevision,
+              ).pipe(Effect.mapError((cause) => fixtureFailure('Unable to load the fixture Composition', cause))),
+              scope: staffFirstBuildScope('core', manager.principalId, tenantId),
+            },
+            { concurrency: 1 },
+          );
+          yield* admin.executor
+            .transaction((transaction) =>
+              installOperationalScope(transaction, scope).pipe(
+                Effect.flatMap((scoped) => reconcileTenantStaffSearch(scoped, { composition: catalog, tenantId })),
+              ),
+            )
+            .pipe(Effect.mapError((cause) => fixtureFailure('Unable to provision the fixture staff search', cause)));
+        }
       }),
     ).pipe(Effect.onExit((exit) => (Exit.isFailure(exit) ? closeResources : Effect.void)));
 
