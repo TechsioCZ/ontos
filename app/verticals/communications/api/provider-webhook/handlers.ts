@@ -1,6 +1,6 @@
 import { RESEND_CALLBACK_MAXIMUM_BYTES } from '@app/messaging-adapter/resend-callback';
 import { Effect, HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
-import { Option, Stream } from 'effect';
+import { Context, Option, Stream } from 'effect';
 import { HttpEffect, HttpServerResponse } from 'effect/http';
 import type { HttpServerRequest } from 'effect/http';
 
@@ -113,17 +113,26 @@ const receive = Effect.fn('ProviderWebhook.resend')(function* receive(
 /** The route of a deployment that has not turned it on: as absent as an unknown route, and nothing of it is read. */
 const absent = noStore.pipe(Effect.andThen(Effect.fail(notFound)));
 
+/** Whether this assembly mounts the route: read once, when the assembly is built (`providerWebhookEnabled`). */
+class ProviderWebhookRoute extends Context.Service<ProviderWebhookRoute, { readonly enabled: boolean }>()(
+  'communications/ProviderWebhookRoute',
+) {}
+
+const providerWebhookRouteLive = Layer.effect(
+  ProviderWebhookRoute,
+  providerWebhookEnabled.pipe(Effect.map((enabled) => ({ enabled }))),
+);
+
+const answer = (routeKey: string, request: HttpServerRequest.HttpServerRequest) =>
+  ProviderWebhookRoute.pipe(
+    Effect.flatMap(({ enabled }) => (enabled ? receive(routeKey, request) : absent)),
+    // a defect can hold the body or a credential: only its code and safe kinds are said, and the provider comes back
+    containDefect('PROVIDER_WEBHOOK_DEFECT', () => unavailable),
+  );
+
 export const providerWebhookApiLive = HttpApiBuilder.group(
   communicationsApi,
   'providerWebhooks',
-  Effect.fnUntraced(function* providerWebhooks(handlers) {
-    const enabled = yield* providerWebhookEnabled;
-    return handlers.handleRaw('resend', ({ params, request }) =>
-      (enabled ? receive(params.routeKey, request) : absent).pipe(
-        // a defect can hold the body or a credential: only its code and safe kinds are said, and the provider comes back
-        containDefect('PROVIDER_WEBHOOK_DEFECT', () => unavailable),
-      ),
-    );
-  }),
+  (handlers) => handlers.handleRaw('resend', ({ params, request }) => answer(params.routeKey, request)),
   // the refusal lines an anonymous caller can cause are throttled across the requests of one assembly
-).pipe(Layer.provide(refusalLogThrottleLive));
+).pipe(Layer.provide(refusalLogThrottleLive), Layer.provide(providerWebhookRouteLive));
