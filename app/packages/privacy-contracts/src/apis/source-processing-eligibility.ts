@@ -11,6 +11,7 @@ import {
 } from '../domain/privacy-subject.ts';
 import { PrivacyEligibilityEvidenceSchema } from '../domain/privacy-eligibility-evidence.ts';
 import { PrivacyIntendedUseRefSchema } from '../domain/privacy-intended-use-ref.ts';
+import { SourceProcessingSourceSchema } from '../domain/source-processing-source.ts';
 
 const Ref = Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(300));
 export const SymmyCustomerSourceIntakeOperation = 'CUSTOMER_SOURCE_INTAKE';
@@ -18,11 +19,7 @@ export const SymmyCustomerSourceIntakeConsumerModule = 'integration.symmy';
 /** Communications consumes the exact current Privacy decision before its last stoppable handoff (#1396). */
 export const CommunicationsSourceProcessingConsumerModule = 'communications.core';
 
-/** These identifiers locate source authority; they never carry authority themselves. */
-export const SourceProcessingIdentitySchema = Schema.Struct({
-  ...PrivacySourceRecordIdentitySchema.fields,
-  occurrenceId: Ref.pipe(Schema.brand('PrivacySourceOccurrenceId'), Schema.decodeTo(Schema.String)),
-});
+export { SourceProcessingIdentitySchema, SourceProcessingSourceSchema } from '../domain/source-processing-source.ts';
 interface SourceRequestUse {
   readonly consumerModuleId: string;
   readonly intendedUse?: unknown;
@@ -151,7 +148,7 @@ export const SourceProcessingEligibilityRequestSchema = Schema.Struct({
   ),
   partySourceReference: Schema.optionalKey(PrivacySourcePersonReferenceSchema),
   /** Null identifies a native owner operation, never an invented external issuer. */
-  source: Schema.toEncoded(Schema.OptionFromNullOr(SourceProcessingIdentitySchema)),
+  source: SourceProcessingSourceSchema,
   target: Schema.toEncoded(
     Schema.OptionFromNullOr(
       Schema.Struct({
