@@ -139,6 +139,17 @@ const requestOf = (operation: AnyReadOperationRef, encodedInput: Schema.Json): C
 
 const allowAll = () => makeTestBoundAccessGate({ defaultAnswer: { outcome: 'ALLOWED' } }).bound;
 
+it('lets only the outbox delivery-state Read bind the caller (AD-8)', () => {
+  expect(
+    coreOperationRegistrations
+      .filter((registration) => registration.bindsCaller === true)
+      .map((registration) => registration.operation.provider.entrypointKey),
+  ).toEqual([coreOperations.outboxDeliveryState.provider.entrypointKey]);
+  expect(
+    coreOperationRegistrations.find((registration) => registration.registration === legalEntityDetailRead),
+  ).not.toHaveProperty('bindsCaller');
+});
+
 it('pairs each Core operation with the genuine Core read that answers it, by the same wire schemas', () => {
   expect(coreOperationRegistrations).toEqual([
     { operation: coreOperations.legalEntityDetail, registration: legalEntityDetailRead },
@@ -249,6 +260,7 @@ it.effect('binds the calling operation own module to the delivery-state read, wh
     const { runRead, seen } = recordingRunRead(runtime);
     const request = requestOf(coreOperations.outboxDeliveryState, {
       consumerModuleKey: 'party.registry',
+      subjectResourceIds: ['result-1'],
       subjectResourceType: 'commerce.pricing.price-result',
     });
     yield* coreCallRouteFor(runRead).send(request);
@@ -256,7 +268,11 @@ it.effect('binds the calling operation own module to the delivery-state read, wh
     expect(seen[0]?.registration).toBe(deliveryStateRead);
     expect(seen[0]?.input).toEqual({
       consumerModuleKey: 'commerce.pricing',
-      request: { consumerModuleKey: 'party.registry', subjectResourceType: 'commerce.pricing.price-result' },
+      request: {
+        consumerModuleKey: 'party.registry',
+        subjectResourceIds: ['result-1'],
+        subjectResourceType: 'commerce.pricing.price-result',
+      },
     });
   }),
 );
@@ -270,6 +286,7 @@ it.effect(
       const { runRead, seen } = recordingRunRead(runtime);
       const inCompany = { ...principal, legalEntityId: legalEntityRef.resourceId };
       const request = requestOf(coreOperations.outboxDeliveryState, {
+        subjectResourceIds: ['result-1'],
         subjectResourceType: 'commerce.pricing.price-result',
       });
       const answer = yield* coreCallRouteFor(runRead).send({
