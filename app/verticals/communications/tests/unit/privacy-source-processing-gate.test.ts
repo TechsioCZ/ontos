@@ -185,12 +185,12 @@ describe('T2-5 each source-processing subject kind can be ALLOWED and DENIED', (
   );
 });
 
-describe('T2-5 the source-processing Read that cannot be answered is never a Privacy outcome', () => {
-  const failingWith =
-    (status: number): PrivacyOwnerTransport =>
-    () =>
-      Effect.fail({ status });
+const failingWith =
+  (status: number): PrivacyOwnerTransport =>
+  () =>
+    Effect.fail({ status });
 
+describe('T2-5 the source-processing Read that cannot be answered is never a Privacy outcome', () => {
   for (const [kind, scope] of [
     ['a source record', sourceScope],
     ['a Party target', partyScope],
