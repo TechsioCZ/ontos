@@ -38,6 +38,7 @@ import { resetChildEnvironment, resetEnvironment } from '../siampark/reset-confi
 import { demoId, demoTenantId, rentalDemoLegalEntityId } from './fixture-ids.mts';
 import { validateLocalFixtureTarget } from './local-demo-fixtures.mts';
 import { siamparkRentalPersonas } from './permissions.mts';
+import { seedRentalProperties } from './rental-seed.mts';
 import { existingSeedCustomer, seedCustomerList } from './rental-seed-customer.mts';
 import { seedCheckpointDirectory, seedWriteCheckpoint } from './seed-checkpoint.mts';
 import { connectSeedClient, DemoSeedError, ownerAction } from './seed-client.mts';
@@ -266,6 +267,10 @@ const main = (apply: boolean) =>
         seedFacilityOperations(environment, { missingOnly: true, salesDemo: true, validateOnly: false }).pipe(
           Effect.andThen(Effect.scoped(management.pipe(Effect.flatMap(verifyFacility)))),
         ),
+      ),
+      ownerStep(
+        'Nájempark Properties and units',
+        Effect.scoped(session(managementEmail).pipe(Effect.flatMap(seedRentalProperties), Effect.asVoid)),
       ),
       ownerStep('Privacy', Effect.scoped(operator.pipe(Effect.flatMap(seedNotice)))),
       ownerStep(

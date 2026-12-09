@@ -206,11 +206,16 @@ export const makeDevelopmentCompositionPointer = Effect.fn('NajemparkComposition
 
 export const developmentCompositionApplication = <Failure, Requirements>(
   load: Effect.Effect<Option.Option<string>, Failure, Requirements>,
+  publishedByThisProcess: Effect.Effect<boolean>,
 ) =>
   Effect.gen(function* respondWithApprovedSnapshot() {
     const request = yield* HttpServerRequest.HttpServerRequest;
     if (request.method !== 'GET') {
       return HttpServerResponse.empty({ status: 405 });
+    }
+    if (request.url === '/ready') {
+      const ready = (yield* publishedByThisProcess) && Option.isSome(yield* load);
+      return HttpServerResponse.empty({ status: ready ? 200 : 503 });
     }
     if (request.url !== '/active') {
       return HttpServerResponse.empty({ status: 404 });
@@ -412,7 +417,9 @@ export const serveDevelopmentComposition = Effect.fn('NajemparkComposition.serve
   const pointer = yield* makeDevelopmentCompositionPointer(
     configuration.statePath ?? path.join(workspaceRoot, '.scratch/development-composition-pointer.json'),
   );
-  yield* HttpServer.serveEffect(developmentCompositionApplication(pointer.load));
+  // Draining work may need the previous /active pointer while this publisher observes the new builds.
+  const publishedByThisProcess = yield* Ref.make(false);
+  yield* HttpServer.serveEffect(developmentCompositionApplication(pointer.load, Ref.get(publishedByThisProcess)));
   const database = yield* CoreDatabase;
   const verifyInitialCutover = (revision: string) =>
     Effect.gen(function* proveIsolatedNativeDevelopmentCutover() {
@@ -439,6 +446,7 @@ export const serveDevelopmentComposition = Effect.fn('NajemparkComposition.serve
       pointer.publish(snapshot),
       verifyInitialCutover(snapshot.composition.revision),
     );
+    yield* Ref.set(publishedByThisProcess, true);
     yield* Console.log(
       `Development composition ${snapshot.composition.revision} (${snapshot.composition.modules.length} owners) at ${origin}/active; valid until ${DateTime.formatIso(snapshot.validUntil)}`,
     );

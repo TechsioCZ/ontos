@@ -165,7 +165,13 @@ const up = Effect.gen(function* up() {
     args: readonly string[],
     credentialChannel: boolean,
   ) {
-    const childEnv = credentialChannel ? { ...env, ONTOS_MODULE_CREDENTIAL_HANDOVER: 'fd3' } : env;
+    const childEnv = { ...env };
+    if (label === plans.shell.id) {
+      Object.assign(childEnv, { ONTOS_SHELL_RENDER_API_URL: `http://127.0.0.1:${plans.shell.port}` });
+    }
+    if (credentialChannel) {
+      Object.assign(childEnv, { ONTOS_MODULE_CREDENTIAL_HANDOVER: 'fd3' });
+    }
     const handle = yield* processes.start(label, command, args, { credentialChannel, env: childEnv });
     live.set(label, handle);
     return handle;
@@ -257,8 +263,11 @@ const up = Effect.gen(function* up() {
       ],
       false,
     );
-    yield* waitHttp(options.compositionPort, '/active', 'composition', 180);
-    yield* issueAndHandOver('module-credentials-bootstrap');
+    yield* waitHttp(options.compositionPort, '/ready', 'composition', 180);
+    const bootstrapCredentials = yield* issueAndHandOver('module-credentials-bootstrap');
+    // The Shell served its manifest while publication was in flight. Its composition reader may still hold the
+    // previous revision, so start the Shell against the published revision before running any seed Actions.
+    yield* restart(plans.shell, bootstrapCredentials);
 
     if (options.reset) {
       yield* run('demo-reset-sales', 'pnpm', ['demo:reset:sales']);
@@ -327,7 +336,7 @@ const up = Effect.gen(function* up() {
     yield* run('check-akros-browser-bundle', node, ['akros-storefront/scripts/check-browser-bundle.mjs']);
     yield* start('akros-storefront', node, ['akros-storefront/scripts/with-demo-env.mjs', 'start'], false);
     yield* waitHttp(3070, '/cs', 'akros-storefront', 90);
-    yield* waitHttp(plans.shell.port, '/cs', 'shell-super-app', 60);
+    yield* waitHttp(plans.shell.port, '/cs/login', 'shell-super-app', 60);
   }).pipe(
     Effect.onError(() => processes.stopAll().pipe(Effect.ignore)),
     Effect.ensuring(

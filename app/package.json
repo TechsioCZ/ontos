@@ -138,6 +138,7 @@
     "dev:sales-insights": "pnpm --filter @app/sales-insights dev",
     "dev:finance-billing": "pnpm --filter @app/finance-billing dev",
     "dev:crm-activities": "pnpm --filter @app/crm-activities dev",
+    "demo:test": "pnpm --filter @app/shell-super-app exec playwright test --config playwright-demo.config.ts",
     "demo:reset": "node scripts/siampark/reset-demo-entry.mts",
     "demo:reset:sales": "node scripts/demo/reset-demo.mts",
     "demo:vat-preflight": "node scripts/demo/vat-classification-preflight.mts",

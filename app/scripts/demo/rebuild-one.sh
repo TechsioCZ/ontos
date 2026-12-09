@@ -250,7 +250,7 @@ acquire_app_lock composition
 start_unit() {
   local id="$1"
   if [ "$id" = shell-super-app ]; then
-    start shell-super-app "${WITH_ENV[@]}" pnpm --dir apps/shell-super-app exec modern serve
+    start shell-super-app env ONTOS_SHELL_RENDER_API_URL=http://127.0.0.1:3020 "${WITH_ENV[@]}" pnpm --dir apps/shell-super-app exec modern serve
     wait_http "http://127.0.0.1:3020/.well-known/ontos-shell-runtime.json" 180 shell-super-app
   else
     start "$id" "${WITH_ENV[@]}" pnpm --dir "verticals/$id" exec modern serve
@@ -284,7 +284,7 @@ docker exec ontos-demo-db psql -q -U "${POSTGRES_USER:-ontos_admin}" -d "${POSTG
   >/dev/null 2>&1 || true
 start composition "${NO_GIT[@]}" "${WITH_ENV[@]}" node scripts/siampark/development-composition.mts \
   --environment development --port "$COMPOSITION_PORT"
-wait_http "http://127.0.0.1:$COMPOSITION_PORT/active" 180 composition
+wait_http "http://127.0.0.1:$COMPOSITION_PORT/ready" 180 composition
 for id in ${RUNNING_UNITS[@]+"${RUNNING_UNITS[@]}"}; do
   stop_pid "$id"
   start_unit "$id"

@@ -955,7 +955,7 @@ export const seedLocalCommerceCatalog = (client: SeedClient, checkpointDirectory
       }
     }
     yield* Console.log(
-      'Physical stock not seeded: the selected Inventory backend effect adapter is unavailable (#806). No receipts were enqueued.',
+      'Physical stock not seeded: the local Inventory worker has no WMS effect adapter. No receipts were enqueued.',
     );
     yield* Console.log(
       'Assortment not seeded: the owner cannot establish current authorization for ordinary rule creation.',
@@ -1043,7 +1043,7 @@ const program = Effect.gen(function* runLocalCommerce() {
     return yield* fail(`Local commerce fixture failures:\n${failures.join('\n')}`);
   }
   return yield* Console.log(
-    'All writable local commerce fixture owners verified. Availability is derived and is not seeded.',
+    'Catalog, market, storefront, payment terms, prices, Inventory setup, and tax fixtures verified. Availability was not verified.',
   );
 });
 
