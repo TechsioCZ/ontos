@@ -1,6 +1,8 @@
+import { parseStoredCart } from "@/features/cart/cart-storage";
 import { describe, expect, it } from "vitest";
 
 import {
+  cartLineKey,
   cartReducer,
   createEmptyCart,
   getCartItemCount,
@@ -57,6 +59,40 @@ describe("local demo cart", () => {
       { ...variant("hex-bolt-m2x8"), quantity: 1 },
     ]);
     expect(getCartItemCount(secondVariant)).toBe(2);
+  });
+
+  it("restores equal metre quantities as distinct cut requests and removes only the chosen one", () => {
+    const profile = { ...variant("profile"), quantity: 2, quantityStep: 2, unit: "m" };
+    const twoPieces = { ...profile, cut: { cutLengthMm: 1000, pieceCount: 2 } };
+    const onePiece = { ...profile, cut: { cutLengthMm: 2000, pieceCount: 1 } };
+    const cart = parseStoredCart(
+      JSON.stringify({ lines: [profile, twoPieces, onePiece], version: 3 }),
+    );
+    expect(cart.lines).toEqual([profile, twoPieces, onePiece]);
+    expect(new Set(cart.lines.map(cartLineKey)).size).toBe(3);
+
+    const added = cartReducer(cart, { item: profile, quantity: 2, type: "add" });
+    expect(added.lines).toEqual([{ ...profile, quantity: 4 }, twoPieces, onePiece]);
+    expect(cartReducer(added, { item: twoPieces, quantity: 2, type: "add" })).toBe(added);
+    expect(cartReducer(added, { lineKey: cartLineKey(twoPieces), type: "remove" }).lines).toEqual([
+      { ...profile, quantity: 4 },
+      onePiece,
+    ]);
+  });
+
+  it("does not restore inconsistent or obsolete cutting details as plain metres", () => {
+    const profile = { ...variant("profile"), quantity: 2, unit: "m" };
+    const cart = parseStoredCart(
+      JSON.stringify({
+        lines: [
+          { ...profile, cut: { cutLengthMm: 1000, pieceCount: 1 } },
+          { ...profile, cut: { cutLengthMm: 1000, pieceCount: 2.5 } },
+          { ...profile, cutLengthMm: 1000, pieceCount: 2 },
+        ],
+        version: 3,
+      }),
+    );
+    expect(cart.lines).toEqual([]);
   });
 
   it("removes a line when its quantity is set to zero", () => {

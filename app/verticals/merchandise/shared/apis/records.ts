@@ -314,6 +314,7 @@ export const RecordsResponseSchema = Schema.Struct({
   /** With `includeProductCategories`: whether the company has a storefront category tree. */
   actorPrincipalRef: PrincipalRefSchema,
   canCleanupDemo: Schema.optionalKey(Schema.Boolean),
+  canConfigureCutting: Schema.optionalKey(Schema.Boolean),
   canEditOrders: Schema.optionalKey(Schema.Boolean),
   canManageCatalog: Schema.optionalKey(Schema.Boolean),
   /** Staff catalog administration: explicit per-storefront overrides of listing defaults. */

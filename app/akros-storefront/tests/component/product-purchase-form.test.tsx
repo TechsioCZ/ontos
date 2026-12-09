@@ -94,6 +94,158 @@ let variantReads = 0;
 afterEach(cleanup);
 
 describe("ProductPurchaseForm", () => {
+  it("uses the supplied cutting limits and keeps the ruler and length editor in sync", async () => {
+    const user = userEvent.setup();
+    render(
+      <CartProvider storage={null}>
+        <ProductPurchaseForm
+          cuttingSettings={{ minimumLengthMm: 1000, productionLengthMm: 6000, stepMm: 1000 }}
+          product={product}
+          variant={{ ...variants[0], unit: "m" }}
+        />
+      </CartProvider>,
+    );
+    const trigger = screen.getByRole("button", { name: "Dělení profilů" });
+    await user.click(trigger);
+    const dialog = within(screen.getByRole("dialog", { name: /Dělení profilů/u }));
+    const [slider, desktopSlider] = dialog.getAllByRole("slider");
+    const length = dialog.getByRole<HTMLInputElement>("spinbutton", { name: "Délka (mm)" });
+    expect(slider.getAttribute("aria-valuemax")).toBe("6000");
+    slider.focus();
+    await user.keyboard("{ArrowRight}");
+    expect(length.value.replaceAll(/\s/gu, "")).toBe("2000");
+    await user.clear(length);
+    await user.type(length, "3500");
+    expect(slider.getAttribute("aria-valuenow")).toBe("2000");
+    expect(length.getAttribute("aria-invalid")).toBe("true");
+    await user.clear(length);
+    await user.type(length, "4000");
+    expect(slider.getAttribute("aria-valuenow")).toBe("4000");
+    expect(desktopSlider.getAttribute("aria-valuenow")).toBe("4000");
+    const pieces = dialog.getByRole<HTMLInputElement>("spinbutton", { name: "Počet dílů (ks)" });
+    await user.clear(pieces);
+    await user.type(pieces, "0");
+    expect(pieces.getAttribute("aria-invalid")).toBe("true");
+    await user.clear(pieces);
+    await user.type(pieces, "2");
+    expect(pieces.getAttribute("aria-invalid")).not.toBe("true");
+    expect(
+      dialog.getByRole<HTMLButtonElement>("button", { name: "Vložit do košíku" }).disabled,
+    ).toBe(true);
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+  });
+
+  it("only offers cutting for a metre variant with explicit settings", () => {
+    render(
+      <CartProvider storage={null}>
+        <ProductPurchaseForm product={product} variant={{ ...variants[0], unit: "m" }} />
+        <ProductPurchaseForm
+          cuttingSettings={{ minimumLengthMm: 1000, productionLengthMm: 6000, stepMm: 1000 }}
+          product={product}
+          variant={variants[0]}
+        />
+      </CartProvider>,
+    );
+    expect(screen.queryByRole("button", { name: "Dělení profilů" })).toBeNull();
+  });
+
+  it("locks the cutting action until the current configuration has an owner offer and adds that exact cut", async () => {
+    const url = window.location.href;
+    const user = userEvent.setup();
+    const cutNetwork = await serveHttp(async (request) => {
+      const { cart } = await request.json();
+      const [line] = cart.lines;
+      if (line.cut.cutLengthMm === 2000 && line.cut.pieceCount === 4) {
+        return Response.json({
+          canCheckout: false,
+          issues: ["K dispozici je jen 6 m."],
+          lineIssues: [{ code: "INSUFFICIENT_STOCK" }],
+        });
+      }
+      const cutCount = line.quantity === 6 ? line.cut.pieceCount - 1 : line.cut.pieceCount;
+      const billableCutCount = Math.max(0, cutCount - 1);
+      const cutQuote = {
+        ...line.cut,
+        bars: 1,
+        billableCutCount,
+        cutCount,
+        cuttingGrossMinor: billableCutCount * 3630,
+        cuttingVatMinor: billableCutCount * 630,
+        kerfMm: 0,
+        productionLengthMm: 6000,
+      };
+      return Response.json({
+        canCheckout: true,
+        cart: { ...cart, lines: [{ ...line, cutQuote }] },
+        issues: [],
+        priceChanged: false,
+        totals: {
+          netMinor: line.quantity * 10_000 + cutQuote.cuttingGrossMinor - cutQuote.cuttingVatMinor,
+        },
+      });
+    });
+    try {
+      browserAt(cutNetwork.origin);
+      render(
+        <CartProvider storage={null}>
+          <ProductPurchaseForm
+            cuttingSettings={{
+              maximumPieces: 100,
+              minimumLengthMm: 1000,
+              productionLengthMm: 6000,
+              stepMm: 1000,
+            }}
+            product={product}
+            variant={{
+              ...variants[0],
+              minimumQuantity: 1,
+              priceMinor: 12_100,
+              stockCount: 6,
+              unit: "m",
+            }}
+          />
+          <CartLines />
+        </CartProvider>,
+      );
+      await user.click(screen.getByRole("button", { name: "Dělení profilů" }));
+      const dialog = within(screen.getByRole("dialog", { name: /Dělení profilů/u }));
+      const add = dialog.getByRole<HTMLButtonElement>("button", { name: "Vložit do košíku" });
+      expect(add.disabled).toBe(true);
+      await waitFor(() => expect(add.disabled).toBe(false));
+      const count = dialog.getByRole("spinbutton", { name: "Počet dílů (ks)" });
+      const length = dialog.getByRole("spinbutton", { name: "Délka (mm)" });
+      await user.clear(length);
+      await user.type(length, "2000");
+      await user.clear(count);
+      await user.type(count, "4");
+      await dialog.findByText(/není skladem dost celých tyčí/u);
+      expect(add.disabled).toBe(true);
+      expect(dialog.queryByRole("button", { name: "Zkusit znovu" })).toBeNull();
+      await user.clear(count);
+      await user.type(count, "3");
+      expect(add.disabled).toBe(true);
+      await waitFor(() => expect(add.disabled).toBe(false));
+      expect(dialog.getByText("Celkem bez DPH")).toBeTruthy();
+      expect(dialog.getByText("Placené řezy (1×)")).toBeTruthy();
+      await user.click(add);
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      const lines = JSON.parse(screen.getByLabelText("Řádky košíku").textContent ?? "[]");
+      expect(lines).toMatchObject([
+        {
+          cut: { cutLengthMm: 2000, pieceCount: 3 },
+          cutQuote: { bars: 1, billableCutCount: 1, cutCount: 2, cuttingGrossMinor: 3630 },
+          quantity: 6,
+        },
+      ]);
+    } finally {
+      cleanup();
+      await cutNetwork.close();
+      browserAt(url);
+    }
+  });
+
   it.each([45, 9])(
     "states the exact rounded purchase quantity for an incompatible package (stock %s)",
     async (stockCount) => {

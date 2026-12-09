@@ -35,16 +35,20 @@ import {
   OpportunityIdSchema,
   OrderAddressSchema,
   OrderContactSchema,
+  OrderCutRequestSchema,
+  OrderCutSnapshotSchema,
   OrderDeliveryRecipientSchema,
   OrderIdSchema,
   OrderStatusSchema,
   PartyIdSchema,
   ProductIdSchema,
   ProductMetadataSchema,
+  ProfileCuttingSchema,
   StorefrontAppIdSchema,
   ProductUnitSchema,
   ShippingMethodSchema,
   VariantIdSchema,
+  WholeBarCountSchema,
 } from '../domain/merchandise-model.ts';
 import {
   ExchangeRateSchema,
@@ -135,6 +139,10 @@ export const StorefrontOrderLineRequestSchema = Schema.Struct({
    * Pricing through Commerce's portal (never a browser value). Used only when it names the unit's own Catalog variant.
    */
   customerGroupPrice: Schema.optionalKey(CustomerGroupPriceSchema),
+  cut: Schema.optionalKey(OrderCutRequestSchema),
+  expectedCutGrossMinor: Schema.optionalKey(MinorAmountSchema),
+  expectedCutMaterialNetMinor: Schema.optionalKey(MinorAmountSchema),
+  expectedCutProfile: Schema.optionalKey(ProfileCuttingSchema),
   expectedUnitPriceMinor: MinorAmountSchema,
   productId: ProductIdSchema,
   quantity: QuantitySchema,
@@ -351,6 +359,7 @@ const ApplyRecordStockMovementCommandSchema = Schema.TaggedStruct('RecordStockMo
   productId: ProductIdSchema,
   reason: Schema.Literals(['RECEIPT', 'ISSUE', 'ADJUSTMENT']),
   variantId: Schema.optionalKey(VariantIdSchema),
+  wholeBarCount: Schema.optionalKey(WholeBarCountSchema),
 });
 
 const ApplyCreateOrderCommandSchema = Schema.TaggedStruct('CreateOrder', {
@@ -622,6 +631,7 @@ export const StorefrontIssueSchema = Schema.Struct({
 export type StorefrontIssue = typeof StorefrontIssueSchema.Type;
 
 export const StorefrontOrderLineResultSchema = Schema.Struct({
+  cut: Schema.optionalKey(OrderCutSnapshotSchema),
   lineTotalMinor: MinorAmountSchema,
   name: Schema.String,
   productId: ProductIdReferenceSchema,

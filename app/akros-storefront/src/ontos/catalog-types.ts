@@ -1,3 +1,4 @@
+import { ProfileCuttingSchema } from "@app/merchandise/domain/merchandise-model";
 import { Schema, Struct } from "effect";
 import { isStoreCurrency } from "@/lib/format";
 import type { StoreCurrency } from "@/lib/format";
@@ -73,6 +74,7 @@ export const CatalogProductVariantSchema = Schema.Struct({
   ...catalogPrices,
   /** OntOS holds stock it does not sell (less than one first order); `stockCount` is then 0. */
   belowPackage: Schema.optional(stockBelowPackage),
+  cutting: Schema.optional(ProfileCuttingSchema),
   /** The main Catalog variant this variant is linked to through Symmy (its prices come from Pricing). */
   catalogVariantId: Schema.optional(Schema.String),
   description: Schema.optional(Schema.String),

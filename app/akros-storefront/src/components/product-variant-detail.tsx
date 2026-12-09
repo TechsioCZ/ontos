@@ -52,10 +52,12 @@ const UnavailableVariantDetail = ({
 };
 
 const VariantDetailBody = ({
+  allowConfiguredCutting,
   descriptionParagraphs,
   product,
   variant,
 }: {
+  allowConfiguredCutting?: boolean;
   descriptionParagraphs: readonly string[];
   product: CatalogPurchaseProduct;
   variant: CatalogPurchaseVariant;
@@ -170,7 +172,12 @@ const VariantDetailBody = ({
               ))}
             </dl>
           )}
-        <ProductPurchaseForm key={variant.id} product={product} variant={variant} />
+        <ProductPurchaseForm
+          allowConfiguredCutting={allowConfiguredCutting}
+          key={variant.id}
+          product={product}
+          variant={variant}
+        />
         <section
           aria-label={cs.variants.actions}
           className="sf-product-actions flex flex-wrap gap-x-(--sf-product-actions-column-gap) gap-y-(--dimension-8)"
@@ -207,11 +214,13 @@ const VariantDetailBody = ({
  * OntOS has no variant description, so the product's is shown.
  */
 export const ProductVariantDetail = ({
+  allowConfiguredCutting,
   descriptionParagraphs,
   detailVariant,
   product,
   variants,
 }: {
+  allowConfiguredCutting?: boolean;
   descriptionParagraphs: readonly string[];
   detailVariant?: CatalogPurchaseVariant;
   product: CatalogPurchaseProduct;
@@ -296,6 +305,7 @@ export const ProductVariantDetail = ({
       />
       {variant ? (
         <VariantDetailBody
+          allowConfiguredCutting={allowConfiguredCutting}
           descriptionParagraphs={descriptionParagraphs}
           product={product}
           variant={variant}

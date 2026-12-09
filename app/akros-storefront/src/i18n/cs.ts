@@ -164,6 +164,8 @@ export const cs = {
       actionLabel: (orderNumber: string) => `Objednat znovu ${orderNumber}`,
       added: (lines: number) => `Přidáno položek: ${formatCount(lines)}.`,
       availabilityUnknown: (sku: string) => `${sku}: dostupnost nyní nelze ověřit.`,
+      configureCut: (sku: string) =>
+        `${sku}: délku a počet dílů zadejte znovu na stránce produktu.`,
       currentPrices: "Položky jsou v košíku za aktuální ceny, ne za ceny z objednávky.",
       failed: "Objednávku se nepodařilo zopakovat.",
       goToCart: "Přejít do košíku",
@@ -372,6 +374,11 @@ export const cs = {
     },
     loading: "Načítám košík…",
     miniCart: {
+      cutLength: (lengthMm: string) => `${lengthMm} mm / díl`,
+      cutPieces: (pieces: number) => {
+        const plural = pieces < 5 ? "díly" : "dílů";
+        return `${formatCount(pieces)} ${pieces === 1 ? "díl" : plural}`;
+      },
       itemFew: "položky",
       itemPlural: "položek",
       itemSingular: "položka",
@@ -890,6 +897,30 @@ export const cs = {
     cannotBuyNow: "Koupit ji proto nyní nelze.",
     chooseVariant: "Vybrat variantu",
     code: "Kód",
+    cutting: {
+      add: "Vložit do košíku",
+      billableCuts: (count: number) => `Placené řezy (${count}×)`,
+      cuts: (count: number) => `Řezání (${count}×)`,
+      excludingVat: (text: string) => `${text} bez DPH`,
+      help: "Potřebujete poradit?",
+      includingVat: (text: string) => `${text} s DPH`,
+      increment: "Krok dělení",
+      insufficientBars:
+        "Pro zadané díly není skladem dost celých tyčí. Upravte délku nebo počet dílů.",
+      invalidLength: "Zadejte délku v povoleném rozsahu a kroku.",
+      invalidPieceCount: "Zadejte celý kladný počet dílů.",
+      material: "Materiál",
+      offerUnavailable: "Cenu a dostupnost řezání teď nelze ověřit.",
+      pieceCount: "Počet dílů (ks)",
+      pilot: "Testovací režim",
+      productionLength: "Výrobní délka",
+      rate: "Cena řezu",
+      requestedPieces: "Požadované díly",
+      summary: "Cena nařezaných dílů",
+      title: "Dělení profilů",
+      totalExcludingVat: "Celkem bez DPH",
+      variantCode: (sku: string) => `Kód varianty: ${sku}`,
+    },
     decrementPackages: "Snížit počet balení",
     decrementQuantity: "Snížit množství",
     details: "Popis produktu",

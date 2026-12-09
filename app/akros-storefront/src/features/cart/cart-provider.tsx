@@ -1,5 +1,7 @@
 "use client";
 
+import { OrderCutSnapshotSchema } from "@app/merchandise/domain/merchandise-model";
+
 import { Result, Schema } from "effect";
 
 import {
@@ -13,8 +15,15 @@ import {
 } from "react";
 import type { Dispatch, ReactNode } from "react";
 
-import { cartReducer, createEmptyCart, getCartItemCount } from "@/features/cart/cart-state";
-import type { CartAction, CartState, CartLine, CartItemSnapshot } from "@/features/cart/cart-state";
+import {
+  CartCutRequestSchema,
+  cartLineKey,
+  cartReducer,
+  createEmptyCart,
+  getCartItemCount,
+  isCartLineTarget,
+} from "@/features/cart/cart-state";
+import type { CartAction, CartState, CartLine, CartSelection } from "@/features/cart/cart-state";
 
 import { parseStoredCart } from "@/features/cart/cart-storage";
 import { marketRequestHeaders } from "@/ontos/market-locale";
@@ -41,7 +50,7 @@ interface CartContextValue {
   addCart: (name: string) => void;
   adding: boolean;
   addItem: (
-    item: CartItemSnapshot,
+    item: CartSelection,
     quantity: number,
     priceTiers?: readonly CatalogPriceTier[],
   ) => Promise<boolean>;
@@ -92,7 +101,7 @@ interface CartProviderState extends CartCollection {
 
 type CartProviderAction =
   | CartAction
-  | { cart: CartState; item: CartItemSnapshot; quantity: number; type: "verified-add" }
+  | { cart: CartState; item: CartSelection; quantity: number; type: "verified-add" }
   | { collection: CartCollection; type: "hydrate" }
   | { id: string; type: typeof selectCartAction }
   | { id: string; name: string; type: "add-cart" }
@@ -165,14 +174,19 @@ const undoCartRemoval = (state: CartProviderState, removalId: number): CartProvi
   if (!removed || removed.id !== removalId) {
     return state;
   }
-  const matches = (line: CartLine) =>
-    line.productId === removed.line.productId && line.variantId === removed.line.variantId;
+  const key = cartLineKey(removed.line);
+  const matches = (line: CartLine) => cartLineKey(line) === key;
   const previous = state.cart.lines.find(matches);
-  let cart = cartReducer(state.cart, {
-    item: removed.line,
-    quantity: removed.line.quantity,
-    type: "add",
-  });
+  let { cart } = state;
+  if (removed.line.cut === undefined) {
+    cart = cartReducer(cart, {
+      item: removed.line,
+      quantity: removed.line.quantity,
+      type: "add",
+    });
+  } else if (previous === undefined) {
+    cart = { ...cart, lines: [...cart.lines, removed.line] };
+  }
   const line = cart.lines.find(matches);
   if (!line) {
     return { ...state, removedItem: null };
@@ -203,14 +217,10 @@ const applyVerifiedAddition = (
   state: CartProviderState,
   action: Extract<CartProviderAction, { type: "verified-add" }>,
 ): CartProviderState => {
-  const line = action.cart.lines.find(
-    (entry) =>
-      entry.productId === action.item.productId && entry.variantId === action.item.variantId,
-  );
-  const previous = state.cart.lines.find(
-    (entry) =>
-      entry.productId === action.item.productId && entry.variantId === action.item.variantId,
-  );
+  const key = cartLineKey(action.item);
+  const matches = (line: CartLine) => cartLineKey(line) === key;
+  const line = action.cart.lines.find(matches);
+  const previous = state.cart.lines.find(matches);
   if (!line) {
     return state;
   }
@@ -222,7 +232,7 @@ const applyVerifiedAddition = (
       kind: "added",
       limited: false,
       line,
-      quantity: getAddedQuantity(line, previous),
+      quantity: line.cut === undefined ? getAddedQuantity(line, previous) : line.quantity,
     },
     sequence: state.sequence + 1,
   };
@@ -271,9 +281,7 @@ const providerReducer = (
     return { ...state, cart: cartReducer(state.cart, action), feedback: null, removedItem: null };
   }
   if (action.type === "remove") {
-    const index = state.cart.lines.findIndex(
-      (line) => line.productId === action.productId && line.variantId === action.variantId,
-    );
+    const index = state.cart.lines.findIndex((line) => isCartLineTarget(line, action));
     if (index === -1) {
       return state;
     }
@@ -287,8 +295,7 @@ const providerReducer = (
     };
   }
   if (action.type === "add") {
-    const matches = (line: CartLine) =>
-      line.productId === action.item.productId && line.variantId === action.item.variantId;
+    const matches = (line: CartLine) => isCartLineTarget(line, action.item);
     const previous = state.cart.lines.find(matches);
     const cart = cartReducer(state.cart, action);
     const line = cart.lines.find(matches) ?? { ...action.item, quantity: 0 };
@@ -312,6 +319,8 @@ const providerReducer = (
 };
 
 const cartLineSchema = Schema.Struct({
+  cut: Schema.optionalKey(CartCutRequestSchema),
+  cutQuote: Schema.optionalKey(OrderCutSnapshotSchema),
   imageAlt: Schema.String,
   imageSrc: Schema.String,
   minimumQuantity: Schema.Number,
@@ -343,15 +352,15 @@ type CartAdditionResult =
 
 const requestCartAddition = async (
   cart: CartState,
-  item: CartItemSnapshot,
+  item: CartSelection,
   quantity: number,
   priceTiers: readonly CatalogPriceTier[],
 ): Promise<CartAdditionResult> => {
   try {
-    const previous = cart.lines.find(
-      (line) => line.productId === item.productId && line.variantId === item.variantId,
-    );
-    const cumulativeQuantity = (previous?.quantity ?? 0) + quantity;
+    const key = cartLineKey(item);
+    const previous = cart.lines.find((line) => cartLineKey(line) === key);
+    const cumulativeQuantity =
+      item.cut === undefined ? (previous?.quantity ?? 0) + quantity : quantity;
     const [tier] = priceTiers
       .filter((entry) => entry.minimumQuantity <= cumulativeQuantity)
       .toSorted((left, right) => right.minimumQuantity - left.minimumQuantity);
@@ -415,7 +424,7 @@ const useCartContextValue = (
   }, [state]);
   const addBusy = useRef(false);
   const addItem = async (
-    item: CartItemSnapshot,
+    item: CartSelection,
     quantity: number,
     priceTiers: readonly CatalogPriceTier[] = [],
   ): Promise<boolean> => {
@@ -425,6 +434,10 @@ const useCartContextValue = (
     const { current } = stateRef;
     if (!current.ready || !Number.isFinite(quantity) || quantity <= 0) {
       setPurchaseError(cs.cart.add.notReady);
+      return false;
+    }
+    if (item.cut !== undefined && item.cutQuote === undefined) {
+      setPurchaseError(cs.product.cutting.offerUnavailable);
       return false;
     }
     addBusy.current = true;

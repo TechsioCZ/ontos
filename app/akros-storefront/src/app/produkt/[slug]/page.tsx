@@ -1,3 +1,5 @@
+import { AKROS_CUT_PILOT } from "@app/merchandise/domain/merchandise-model";
+import { getConfig } from "@/ontos/config";
 import type { Metadata } from "next";
 import Image from "next/image";
 import { headers } from "next/headers";
@@ -298,6 +300,12 @@ const loadProductPage = async ({ params, searchParams }: ProductPageProps) => {
   const category = getCategoryById(product.categoryId);
   const categoryTrail = category ? getCategoryTrail(category) : [];
   const purchase = getPurchaseState(product, cs, money);
+  const { cutPilotEnabled, cutToLengthEnabled } = getConfig();
+  const allowConfiguredCutting = cutToLengthEnabled && money.currency === "CZK";
+  const cuttingSettings =
+    cutPilotEnabled && purchase.singleVariant?.sku === AKROS_CUT_PILOT.sku
+      ? AKROS_CUT_PILOT
+      : undefined;
   const table = getVariantTableState(search, purchase);
   const related = await getRecommendations(product, featuredCatalog);
   const productDescriptionParagraphs = getProductDescriptionParagraphs(
@@ -308,10 +316,12 @@ const loadProductPage = async ({ params, searchParams }: ProductPageProps) => {
     ...purchase,
     ...table,
     ...related,
+    allowConfiguredCutting,
     brand: getBrand(),
     category,
     categoryTrail,
     cs,
+    cuttingSettings,
     money,
     product,
     productDescriptionParagraphs,
@@ -582,6 +592,8 @@ const ProductBuying = ({ data }: { data: ProductPageData }) => {
 
       <div className="sf-product-detail__purchase-row lg:items-start">
         <ProductPurchaseForm
+          allowConfiguredCutting={data.allowConfiguredCutting}
+          cuttingSettings={data.cuttingSettings}
           product={purchaseProduct}
           variant={singleVariant ? purchaseVariants[0] : undefined}
         />
@@ -711,6 +723,7 @@ const ProductVariantTable = ({ data }: { data: ProductPageData }) => {
         )}
         {(!sharedIds.length || sharedVariants.length > 0) && (
           <ProductPurchaseForm
+            allowConfiguredCutting={data.allowConfiguredCutting}
             initialVariantSearch={initialVariantSearch}
             key={sharedIds.join(",") || "all"}
             product={purchaseProduct}
@@ -855,6 +868,7 @@ const ProductPage = async (props: ProductPageProps) => {
 
       {hasMultipleVariants && (
         <ProductVariantDetail
+          allowConfiguredCutting={data.allowConfiguredCutting}
           descriptionParagraphs={productDescriptionParagraphs}
           detailVariant={detailVariant}
           product={purchaseProduct}
