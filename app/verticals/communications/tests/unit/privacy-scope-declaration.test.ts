@@ -57,7 +57,7 @@ describe('the channel Communications states to Privacy (review #7)', () => {
         subject: { bindingRef, kind: 'PRIVACY_BINDING' },
       });
       expect(scope.channel).toBe('email');
-      const question = yield* privacyQuestionOf(queryOf(scope), bindingRef);
+      const question = yield* privacyQuestionOf(queryOf(scope));
       expect(question.request).toMatchObject({ channel: 'email' });
     }),
   );

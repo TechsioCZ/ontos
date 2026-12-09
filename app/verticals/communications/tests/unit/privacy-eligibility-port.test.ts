@@ -68,9 +68,10 @@ const type = fixtureType();
 const request = fixtureRequest({ purpose: type.purpose });
 const decodeRole = Schema.decodeSync(RecipientRoleSchema);
 const decodeRef = Schema.decodeSync(CommunicationResourceRefSchema);
-const partyTarget = (partyId: string) =>
+const partyTarget = (partyId: string, operation = 'FIXTURE_SEND_MESSAGE') =>
   ({
     kind: 'PARTY_TARGET',
+    operation,
     partyRef: decodeRef({ moduleId: 'fixture.party', resourceId: partyId, resourceType: 'fixture.party' }),
   }) as const;
 
@@ -308,11 +309,15 @@ describe('#1396 Rule: an ALLOWED is never reused across purpose, controller, cha
   it.each([
     ['another binding', { subject: otherBinding }],
     ['another Party target', { subject: partyTarget('party-two') }],
+    ['the Party target under another Processing Activity', { subject: partyTarget('party-one', 'FIXTURE_OTHER') }],
   ] as const)('Scenario: a subject locator that is %s is another scope', (_name, change) => {
     const base = processingScope('recipient-a');
     expect(processingScopeKey(processingScope('recipient-a', change))).not.toBe(processingScopeKey(base));
     expect(processingScopeKey(processingScope('recipient-a', { subject: partyTarget('party-one') }))).not.toBe(
       processingScopeKey(processingScope('recipient-a', { subject: partyTarget('party-two') })),
+    );
+    expect(processingScopeKey(processingScope('recipient-a', { subject: partyTarget('party-one') }))).not.toBe(
+      processingScopeKey(processingScope('recipient-a', { subject: partyTarget('party-one', 'FIXTURE_OTHER') })),
     );
   });
 
@@ -336,16 +341,23 @@ describe('#1396 Rule: an ALLOWED is never reused across purpose, controller, cha
     }),
   );
 
-  it.effect('Scenario: no evidence covers a subject Privacy did not bind: a Party target is never ALLOWED', () =>
-    Effect.gen(function* partyTargetSubject() {
-      const scope = processingScope('recipient-a', { subject: partyTarget('party-one') });
-      const double = privacyGateDouble({ 'recipient-a': privacyAllowed });
-      const assessment = yield* assessPrivacyEligibility(queryFor('recipient-a', scope)).pipe(
-        Effect.provide(double.layer),
-      );
+  it.effect(
+    'Scenario: a Party target is ALLOWED only on evidence about the Processing Activity it declared (AD-1)',
+    () =>
+      Effect.gen(function* partyTargetSubject() {
+        const scope = processingScope('recipient-a', { subject: partyTarget('party-one') });
+        const allowed = yield* assessPrivacyEligibility(queryFor('recipient-a', scope)).pipe(
+          Effect.provide(privacyGateDouble({ 'recipient-a': privacyAllowed }).layer),
+        );
+        expect(assessmentSummary(allowed).kind).toBe('Allowed');
 
-      expect(assessmentSummary(assessment)).toEqual({ cause: 'EVIDENCE_SCOPE_MISMATCH', kind: 'Indeterminate' });
-    }),
+        // the fictional owner resolves FIXTURE_SEND_MESSAGE: an ALLOWED about it never covers another declared activity
+        const otherActivity = processingScope('recipient-a', { subject: partyTarget('party-one', 'FIXTURE_OTHER') });
+        const mismatch = yield* assessPrivacyEligibility(queryFor('recipient-a', otherActivity)).pipe(
+          Effect.provide(privacyGateDouble({ 'recipient-a': privacyAllowed }).layer),
+        );
+        expect(assessmentSummary(mismatch)).toEqual({ cause: 'EVIDENCE_SCOPE_MISMATCH', kind: 'Indeterminate' });
+      }),
   );
 
   it('Scenario: the scope cannot carry an e-mail address or any field that would identify a subject by address', () => {

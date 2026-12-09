@@ -22,7 +22,7 @@ import type {
   CounterpartyInvitationReleaseTransport,
 } from '../../src/integrations/counterparty-invitation-owner.ts';
 import type { PrivacyOwnerTransport } from '../../src/integrations/privacy-eligibility-gate.ts';
-import { FIXTURE_RESOLVED_SCOPE } from '../unit/support/privacy-fixtures.ts';
+import { FIXTURE_RESOLVED_SCOPE, sourceProcessingWireAnswer } from '../unit/support/privacy-fixtures.ts';
 
 /**
  * LABELLED DOUBLE of the invitation owner (#326) at the wire of its two published Reads, and the Communication Request its
@@ -48,7 +48,7 @@ export const INVITATION_PRIVACY_REFERENCES = Schema.decodeSync(CommunicationReci
   subject: { bindingRef: '30000000-0000-4000-8000-0000000000b7', kind: 'PRIVACY_BINDING' },
 });
 
-type PrivacyQuestion = Parameters<PrivacyOwnerTransport>[0]['request'];
+type PrivacyQuestion = Extract<Parameters<PrivacyOwnerTransport>[0], { readonly kind: 'PRE_VERIFICATION' }>['request'];
 
 /** What the double says Privacy decides: `INDETERMINATE` is its answer when the authority to decide is not Current. */
 const PrivacyDoubleOutcomeSchema = Schema.Literals(['ALLOWED', 'INDETERMINATE', 'NOT_ALLOWED']);
@@ -85,8 +85,12 @@ const privacyAnswerOf = (outcome: PrivacyDoubleOutcome, request: PrivacyQuestion
 /** A LABELLED Privacy double on the wire: it answers exactly the question it was asked, with its current outcome. */
 export const privacyOwnerDouble = () => {
   const privacy: PrivacyDoubleJudgement = { outcome: 'ALLOWED' };
-  const transport: PrivacyOwnerTransport = ({ request }) =>
-    Effect.sync(() => privacyAnswerOf(privacy.outcome, request));
+  const transport: PrivacyOwnerTransport = (question) =>
+    Effect.sync(() =>
+      question.kind === 'PRE_VERIFICATION'
+        ? privacyAnswerOf(privacy.outcome, question.request)
+        : sourceProcessingWireAnswer(question.request, 'fixture-privacy-subject', privacy.outcome),
+    );
   return Object.assign(privacy, { transport });
 };
 

@@ -49,6 +49,11 @@ const RECEIVERS = {
     declarationKey: 'privacy.core.pre-verification-eligibility.read',
     workloadKey: 'privacy.core.communications-pre-verification-check',
   },
+  PRIVACY_SOURCE_PROCESSING: {
+    audience: 'privacy',
+    declarationKey: 'privacy.core.source-processing-eligibility.read',
+    workloadKey: 'privacy.core.communications-source-processing-check',
+  },
 } as const satisfies Record<
   OwnerAsk,
   Pick<OntosRegisteredWorkloadCallInput, 'audience' | 'declarationKey' | 'workloadKey'>
@@ -78,10 +83,13 @@ export const communicationsRegisteredWorkloadCalls = [
   { ...callOf('AUTH_ISSUANCE_SOURCE', 'optional'), workerKey: OWNER_ASK_CONSUMERS.PREPARE_HANDOFF },
   { ...callOf('AUTH_PROTECTED_RELEASE', 'optional'), workerKey: OWNER_ASK_CONSUMERS.PREPARE_HANDOFF },
   { ...callOf('PRIVACY_PRE_VERIFICATION', 'optional'), workerKey: OWNER_ASK_CONSUMERS.PREPARE_HANDOFF },
+  // Privacy decides a located source record or Party target only for a Legal Entity, so that Read is asked for one (AD-1)
+  { ...callOf('PRIVACY_SOURCE_PROCESSING', 'required'), workerKey: OWNER_ASK_CONSUMERS.PREPARE_HANDOFF },
   // the invitation owner's data is a company's, so both of its Reads are asked for that company only (#1405)
   { ...callOf('INVITATION_ASSESSMENT', 'required'), workerKey: OWNER_ASK_CONSUMERS.PREPARE_HANDOFF },
   { ...callOf('INVITATION_RELEASE', 'required'), workerKey: OWNER_ASK_CONSUMERS.PREPARE_HANDOFF },
   { ...callOf('AUTH_ISSUANCE_SOURCE', 'optional'), sourceWorkloadKey: REQUEST_SOURCE },
   { ...callOf('PRIVACY_PRE_VERIFICATION', 'optional'), sourceWorkloadKey: REQUEST_SOURCE },
+  { ...callOf('PRIVACY_SOURCE_PROCESSING', 'required'), sourceWorkloadKey: REQUEST_SOURCE },
   { ...callOf('INVITATION_ASSESSMENT', 'required'), sourceWorkloadKey: REQUEST_SOURCE },
 ] as const satisfies readonly OntosRegisteredWorkloadCallInput[];

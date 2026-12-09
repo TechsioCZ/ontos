@@ -1,4 +1,5 @@
 import type { OutboxWorkerHandlerContext } from '@app/core-runtime';
+import { sourceProcessingEligibilityOperation } from '@app/privacy-contracts/source-processing-eligibility';
 import { Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -237,6 +238,7 @@ describe('Communications module contract', () => {
       'AUTH_ISSUANCE_SOURCE',
       'INVITATION_ASSESSMENT',
       'PRIVACY_PRE_VERIFICATION',
+      'PRIVACY_SOURCE_PROCESSING',
     ] as const satisfies readonly OwnerAsk[];
     expect(communicationsManifest.requirements?.coreCapabilities).toEqual([
       { id: 'ontos.module-dependency-contracts', version: '1' },
@@ -285,7 +287,10 @@ describe('Communications module contract', () => {
       'commerce.customer-context.api.counterparty-invitation-assessment',
       'commerce.customer-context.api.portal-auth-issuance-source',
       'privacy.core.api.pre-verification-eligibility',
+      'privacy.core.api.source-processing-eligibility',
     ]);
+    // the source-processing Read grew the intended use a strict decoder of schema 1 refuses: both ends say schema 2 (AD-1)
+    expect(OWNER_ASKS.PRIVACY_SOURCE_PROCESSING.provider).toStrictEqual(sourceProcessingEligibilityOperation.provider);
   });
 
   it('[#1660, #1672] each history Read asks Core for its own Outbox delivery state under its own requirement', () => {
