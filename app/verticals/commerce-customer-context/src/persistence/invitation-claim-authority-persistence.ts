@@ -132,7 +132,9 @@ const stageDeliveryRoutine = defineScopedRoutine({
   schema: 'commerce_customer_context',
 });
 
-/** Every fact is SQL NULL for a proof the routine does not find releasable: none of them may be presented then. */
+/** Every fact is SQL NULL for a proof the routine does not find releasable: none of them may be presented then.
+ * A scoped routine decodes its rows against the TYPE side of this schema (`Schema.toType`), so a transforming schema such as
+ * `OptionFromNullOr` makes every release `scoped_routine_result_invalid`: the facts stay plain nullable fields. */
 const ReleaseRowSchema = Schema.Struct({
   // oxlint-disable-next-line effect-native/no-nullable-schema-field -- PostgreSQL returns SQL NULL for a proof it does not find releasable; tracked in: #1663; expires: 2027-03-31.
   contact_rule: Schema.NullOr(InvitationContactRuleSchema),
