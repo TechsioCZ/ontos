@@ -244,9 +244,15 @@ const main = (apply: boolean) =>
       target,
       `.scratch/local-business-fixtures/${environment.ONTOS_DEMO_DATABASE_NAME}`,
     );
-    const session = (email: string, checkpoint: string) =>
-      Effect.acquireRelease(connectSeedClient(target, email, password, seedWriteCheckpoint(fs, checkpoint)), (client) =>
-        Effect.ignore(client.signOut),
+    const session = (email: string, checkpoint?: string) =>
+      Effect.acquireRelease(
+        connectSeedClient(
+          target,
+          email,
+          password,
+          checkpoint === undefined ? undefined : seedWriteCheckpoint(fs, checkpoint),
+        ),
+        (client) => Effect.ignore(client.signOut),
       );
     const operator = session(localOperatorEmail, `${directory}/operator`);
     const management = session(managementEmail, directory);
@@ -283,7 +289,9 @@ const main = (apply: boolean) =>
           ),
         ),
       ),
-      ownerStep('CRM Activities', Effect.scoped(management.pipe(Effect.flatMap(seedActivities)))),
+      // The baseline replaces the Activities aggregate but retains Core's Action receipts.
+      // Reconcile by the owner record and its revision, not a key from before the reset.
+      ownerStep('CRM Activities', Effect.scoped(session(managementEmail).pipe(Effect.flatMap(seedActivities)))),
       ownerStep('Sales Insights', Effect.scoped(operator.pipe(Effect.flatMap(seedMetric)))),
     ];
     const blocked = (yield* Effect.all(steps)).flat();

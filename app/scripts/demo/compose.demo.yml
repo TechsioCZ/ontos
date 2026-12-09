@@ -8,6 +8,7 @@ name: ontos-demo
 services:
   ontos-db:
     container_name: ontos-demo-db
+    command: ['postgres', '-c', 'max_connections=200']
   ontos-spicedb:
     container_name: ontos-demo-spicedb
   # Real e-mail capture for the demo: SMTP 127.0.0.1:1025, web UI + REST API http://localhost:8025.
