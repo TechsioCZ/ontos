@@ -20,6 +20,7 @@ import type { HarnessStepError } from './outcomes.mts';
 import type { Recorder } from './recorder.mts';
 import { tokenSeed, worstCaseCodes } from './seed-data.mts';
 import { decodePayload } from './session.mts';
+import type { StorefrontRenameProbe } from './seed.mts';
 import type { StorefrontSetup } from './storefront-setup.mts';
 import { SEARCH_LOCAL_BUDGETS_MS, timeSequential } from './timing.mts';
 
@@ -38,6 +39,7 @@ const SHELL = 'shell-super-app';
 /** A word the run's realistic Products, Categories and Content share. */
 const TIMING_QUERY = 'šroubovák';
 const FRESHNESS_STEP = 'storefront lane serves the run';
+const RENAME_STEP = 'catalog rename reaches the served lane';
 /** The worst-case member the storefront offers: the Product's initial Variant, confirmed when it was published. */
 const WORST_CASE_STOREFRONT_MEMBER = 0;
 
@@ -49,6 +51,8 @@ export interface StorefrontInput {
   readonly freshnessTimeout: Duration.Duration;
   /** The Commerce Storefront API edge's module credential, which the Shell delegates storefront calls to. */
   readonly moduleApiKey: Option.Option<Redacted.Redacted>;
+  /** The storefront Product the run finds first and then renames in Catalog. */
+  readonly renameProbe: Option.Option<StorefrontRenameProbe>;
   readonly samples: number;
   readonly seededAt: number;
   readonly setup: Option.Option<StorefrontSetup>;
@@ -113,7 +117,8 @@ const searchRefused =
 const listing = (caller: SearchCaller, step: string, query: string) =>
   Effect.gen(function* list() {
     const payload = yield* decodePayload(PHASE, step, SEARCH, StorefrontProductSearchRequestSchema, {
-      facets: 'include',
+      // No facet dictionary source is installed, so Search refuses facet counts; the listing asks for none.
+      facets: 'omit',
       languageTag: caller.languageTag,
       pageSize: 24,
       query,
@@ -196,19 +201,27 @@ export const runStorefrontChecks = (
       moduleApiKey: input.moduleApiKey.value,
       shellOrigin: input.shellOrigin,
     };
-    // Freshness: from the end of seeding to the first listing that returns the run's Products.
+    if (Option.isNone(input.renameProbe)) {
+      yield* record(blocked(PHASE, FRESHNESS_STEP, 'a seeded storefront Product').outcome);
+      return;
+    }
+    const probe = input.renameProbe.value;
+    // Freshness: from the end of seeding to the first listing that finds the run's Product by its word.
     const attempts = Math.max(1, Math.ceil(Duration.toSeconds(input.freshnessTimeout)));
-    const fresh = yield* runStep(
-      listing(caller, FRESHNESS_STEP, input.token).pipe(
+    const findsProbe = (step: string, query: string) =>
+      listing(caller, step, query).pipe(
         Effect.flatMap((answer) =>
-          productIds(answer).size > 0
-            ? Effect.succeed(answer)
-            : Effect.fail(stepFailed(PHASE, FRESHNESS_STEP, 'the run Products', 'no Products yet')),
+          productIds(answer).has(probe.productId)
+            ? Effect.void
+            : Effect.fail(
+                stepFailed(PHASE, step, probe.productId, [...productIds(answer)].join(', ') || 'no Products'),
+              ),
         ),
         Effect.retry({ schedule: Schedule.spaced(Duration.seconds(1)), times: attempts }),
         Effect.flatMap(() => Clock.currentTimeMillis),
-      ),
-      (servedAt) => passed(PHASE, FRESHNESS_STEP, `fresh ${String(servedAt - input.seededAt)} ms after seeding`),
+      );
+    const fresh = yield* runStep(findsProbe(FRESHNESS_STEP, probe.marker), (servedAt) =>
+      passed(PHASE, FRESHNESS_STEP, `fresh ${String(servedAt - input.seededAt)} ms after seeding`),
     );
     if (Option.isNone(fresh)) {
       return;
@@ -242,7 +255,7 @@ export const runStorefrontChecks = (
       {
         budgetMs: SEARCH_LOCAL_BUDGETS_MS.listing,
         request: listing(caller, 'listing timing', TIMING_QUERY),
-        step: `listing "${TIMING_QUERY}" with facets`,
+        step: `listing "${TIMING_QUERY}"`,
       },
       {
         budgetMs: SEARCH_LOCAL_BUDGETS_MS.listing,
@@ -271,4 +284,19 @@ export const runStorefrontChecks = (
         }),
       );
     }
+    // Catalog renames the Product; the lane that already serves the storefront must find it by its new word.
+    yield* runStep(
+      probe.rename.pipe(
+        Effect.flatMap(() => Clock.currentTimeMillis),
+        Effect.flatMap((renamedAt) =>
+          findsProbe(RENAME_STEP, probe.renamedMarker).pipe(Effect.map((servedAt) => servedAt - renamedAt)),
+        ),
+      ),
+      (elapsedMs) =>
+        passed(
+          PHASE,
+          RENAME_STEP,
+          `${probe.productId} found by its new title ${String(elapsedMs)} ms after the rename`,
+        ),
+    );
   });

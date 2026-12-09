@@ -1,6 +1,6 @@
 import { defineScopedRoutine } from '@app/core-runtime';
 import { LegalEntityIdSchema } from '@app/core-runtime/access/ids';
-import type { ScopedTransactionExecutor } from '@app/core-runtime';
+import type { ScopedRoutineInvoker } from '@app/core-runtime';
 import { Effect, Option, Schema } from 'effect';
 
 import { ListedPaymentTermSchema } from '../../shared/apis/list-payment-terms.ts';
@@ -35,8 +35,6 @@ const listPaymentTermsRoutine = defineScopedRoutine({
   schema: 'payment_term_catalog',
 });
 
-type RoutineTransaction = Pick<ScopedTransactionExecutor, 'invoke'>;
-
 const unavailable = (cause: unknown) => {
   const failure = new PaymentTermCatalogPersistenceUnavailable({
     code: 'payment_term_catalog_persistence_unavailable',
@@ -47,7 +45,7 @@ const unavailable = (cause: unknown) => {
 };
 
 const invokeList = (
-  transaction: RoutineTransaction,
+  transaction: ScopedRoutineInvoker,
   afterPaymentTermId: string | null,
   paymentTermId: string | null,
   limit: number,
@@ -59,7 +57,7 @@ const invokeList = (
 
 /** At most `limit` Payment Terms of the session after `afterPaymentTermId`, in Payment Term id order. */
 export const listPaymentTermPage = (
-  transaction: RoutineTransaction,
+  transaction: ScopedRoutineInvoker,
   afterPaymentTermId: string | undefined,
   limit: number,
 ): Effect.Effect<readonly PaymentTermListRow[], PaymentTermCatalogPersistenceUnavailable> =>
@@ -67,7 +65,7 @@ export const listPaymentTermPage = (
 
 /** The listed facts of one Payment Term of the session, when it exists. */
 export const findPaymentTermListRow = (
-  transaction: RoutineTransaction,
+  transaction: ScopedRoutineInvoker,
   paymentTermId: string,
 ): Effect.Effect<Option.Option<PaymentTermListRow>, PaymentTermCatalogPersistenceUnavailable> =>
   invokeList(transaction, null, paymentTermId, 1).pipe(Effect.map(([row]) => Option.fromUndefinedOr(row)));

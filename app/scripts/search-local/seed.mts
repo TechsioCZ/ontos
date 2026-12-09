@@ -136,9 +136,18 @@ export interface SearchableRecord {
   readonly resourceId: string;
 }
 
+/** A storefront Product the run renames in Catalog once its lane serves, to see the rename reach the served lane. */
+export interface StorefrontRenameProbe {
+  readonly marker: string;
+  readonly productId: string;
+  readonly rename: OwnerStep;
+  readonly renamedMarker: string;
+}
+
 export interface SeedResult {
   readonly market: Option.Option<StorefrontMarket>;
   readonly records: readonly SearchableRecord[];
+  readonly renameProbe: Option.Option<StorefrontRenameProbe>;
   /** The realistic Products as Catalog created them, for the storefront to publish. */
   readonly storefrontProducts: readonly StorefrontProductSeed[];
   readonly worstCase: Option.Option<StorefrontProductSeed>;
@@ -414,6 +423,7 @@ const seedProducts = (context: SeedContext, offset: number, categoryIds: readonl
   Effect.gen(function* products() {
     const records: SearchableRecord[] = [];
     const storefront: StorefrontProductSeed[] = [];
+    const probes: StorefrontRenameProbe[] = [];
     for (const [index, name] of REALISTIC_SEED.products.entries()) {
       const ordinal = offset + index;
       const marker = recordMarker(context.token, ordinal);
@@ -447,6 +457,33 @@ const seedProducts = (context: SeedContext, offset: number, categoryIds: readonl
         const { productRef, revision: createdRevision, variantId } = created.value;
         const revision = yield* Ref.make(createdRevision);
         storefront.push({ productId: productRef.resourceId, revision, step, variantId });
+        const renamedMarker = recordMarker(context.token, ordinal, true);
+        probes.push({
+          marker,
+          productId: productRef.resourceId,
+          // The storefront language's facts carry the new marker; their first set was revision 0.
+          rename: governedAction({
+            audience: CATALOG,
+            candidate: {
+              evidenceRefs: [`search-local:${context.runId}`],
+              expectedRevision: 1,
+              facts: {
+                description: longText('cs-CZ', ordinal, 4000),
+                name: `${name} ${renamedMarker} ${longText('cs-CZ', ordinal, 120)}`,
+              },
+              locale: 'cs-CZ',
+              productRef,
+              reason: reason(context),
+            },
+            execute: executeSetProductLocalizedFactsWithAuthorization,
+            idempotencyKey: idempotencyKey(context, `${step} storefront rename`),
+            phase: PHASE,
+            schema: SetProductLocalizedFactsPayloadSchema,
+            session: context.session,
+            step: `${step} storefront rename`,
+          }),
+          renamedMarker,
+        });
         records.push({
           archive: Option.some(
             Ref.get(revision).pipe(
@@ -473,7 +510,7 @@ const seedProducts = (context: SeedContext, offset: number, categoryIds: readonl
         });
       }
     }
-    return { records, storefront };
+    return { probe: Option.fromUndefinedOr(probes[0]), records, storefront };
   });
 
 /** The four codes of one member: a SKU renamed once and a GTIN replaced once (current + historical of each). */
@@ -1076,6 +1113,7 @@ export const seedRun = (context: SeedContext) =>
     return {
       market,
       records: [...parties, ...categories, ...products.records, ...projects, ...contents, ...governance],
+      renameProbe: products.probe,
       storefrontProducts: products.storefront,
       worstCase: worstCase.pipe(Option.map(({ storefront }) => storefront)),
       worstCaseProductId: worstCase.pipe(Option.map(({ productId }) => productId)),

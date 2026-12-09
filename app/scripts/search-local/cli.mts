@@ -142,6 +142,7 @@ export const runSearchLocal = (options: HarnessOptions) =>
 
       const setup = yield* setUpStorefront({
         clientPrincipalId: options.storefrontClientPrincipalId,
+        configurationAttempts: options.freshnessTimeoutSeconds,
         languageTag: options.locale,
         legalEntityId: LOCAL_DEVELOPMENT_CONTEXT.legalEntityId,
         market: seeded.market,
@@ -156,6 +157,7 @@ export const runSearchLocal = (options: HarnessOptions) =>
         compositionRevision: owner.value.compositionRevision,
         freshnessTimeout: Duration.seconds(options.freshnessTimeoutSeconds),
         moduleApiKey: yield* secret('SEARCH_LOCAL_STOREFRONT_MODULE_API_KEY'),
+        renameProbe: seeded.renameProbe,
         samples: options.samples,
         seededAt,
         setup,

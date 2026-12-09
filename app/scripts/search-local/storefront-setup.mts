@@ -1,4 +1,4 @@
-import { Clock, Config, DateTime, Effect, Option, Redacted, Ref } from 'effect';
+import { Clock, Config, DateTime, Duration, Effect, Option, Redacted, Ref, Schedule, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import type { HttpClient } from 'effect/http';
 
@@ -21,15 +21,29 @@ import { executeUpdateProductWithAuthorization } from '../../verticals/catalog/s
 import type { CreateMarketResultSchema } from '../../verticals/commerce-market-catalog/shared/action-contracts.ts';
 import { AssociateStorefrontPayloadSchema } from '../../verticals/commerce-market-catalog/shared/action-contracts.ts';
 import { executeAssociateStorefrontWithAuthorization } from '../../verticals/commerce-market-catalog/src/api/associate-storefront-action-client.ts';
+import { ActivateStorefrontSearchConfigurationPayloadSchema } from '../../verticals/commerce-search/shared/actions/activate-storefront-search-configuration.ts';
 import { RequestSearchProjectionWorkPayloadSchema } from '../../verticals/commerce-search/shared/actions/request-search-projection-work.ts';
+import { SaveSearchConfigurationDraftPayloadSchema } from '../../verticals/commerce-search/shared/actions/save-search-configuration-draft.ts';
+import { ValidateSearchConfigurationPayloadSchema } from '../../verticals/commerce-search/shared/actions/validate-search-configuration.ts';
+import { executeActivateStorefrontSearchConfigurationWithAuthorization } from '../../verticals/commerce-search/src/api/activate-storefront-search-configuration-action-client.ts';
 import { executeRequestSearchProjectionWorkWithAuthorization } from '../../verticals/commerce-search/src/api/request-search-projection-work-action-client.ts';
+import { executeSaveSearchConfigurationDraftWithAuthorization } from '../../verticals/commerce-search/src/api/save-search-configuration-draft-action-client.ts';
+import { executeValidateSearchConfigurationWithAuthorization } from '../../verticals/commerce-search/src/api/validate-search-configuration-action-client.ts';
 import { RegisterStorefrontApplicationPayloadSchema } from '../../verticals/storefront-registry/shared/action-contracts.ts';
 import { RegisterStorefrontClientBindingPayloadSchema } from '../../verticals/storefront-registry/shared/actions/storefront-client-binding.ts';
 import { executeRegisterStorefrontApplicationWithAuthorization } from '../../verticals/storefront-registry/src/api/register-storefront-application-action-client.ts';
 import { executeRegisterStorefrontClientBindingWithAuthorization } from '../../verticals/storefront-registry/src/api/register-storefront-client-binding-action-client.ts';
 import { missingCapability } from './capabilities.mts';
 import { governedAction } from './owner-call.mts';
-import { blocked, capabilityMissing, describeFailure, ownerRefused, passed } from './outcomes.mts';
+import {
+  blocked,
+  capabilityMissing,
+  describeFailure,
+  FailedOutcomeSchema,
+  ownerRefused,
+  passed,
+  stepFailed,
+} from './outcomes.mts';
 import type { HarnessStepError } from './outcomes.mts';
 import { record, runStep } from './recorder.mts';
 import type { Recorder } from './recorder.mts';
@@ -58,6 +72,8 @@ const ENROLLMENT_STEP = 'search projection enrollment';
 const WORKLOAD_STEP = 'search projection workload';
 const TENANT_KEY_STEP = 'owner api key for the tenant context';
 const SHELL = 'shell-super-app';
+const CONFIGURATION_STEP = 'storefront search configuration';
+const isFailed = Schema.is(FailedOutcomeSchema);
 const ASSOCIATION_STEP = 'storefront market association';
 
 export type StorefrontMarket = Pick<typeof CreateMarketResultSchema.Type, 'definitionRevisionRef' | 'marketRef'>;
@@ -74,6 +90,8 @@ export interface StorefrontProductSeed {
 export interface StorefrontSetupInput {
   /** The Storefront Client Principal to bind to the run's application (its token reaches the storefront search). */
   readonly clientPrincipalId: Option.Option<string>;
+  /** How many times validation is repeated, a second apart, while the storefront has no ACTIVE slice yet. */
+  readonly configurationAttempts: number;
   /** The storefront language the projection is built for and searched in. */
   readonly languageTag: string;
   readonly legalEntityId: string;
@@ -429,6 +447,80 @@ const enrollProjectionWorkload = (input: StorefrontSetupInput) =>
     return answer._tag;
   });
 
+/**
+ * The storefront's own search configuration, saved, validated and activated through Search's Actions. It turns off
+ * what no installed owner can answer here: the Category and Content groups of Full Search and suggestions (no
+ * `catalog.category-public` or `content.publication` reader) and price-matched selections (no `pricing.listing-price`).
+ * Validation needs an ACTIVE slice of the storefront, so it is repeated while the enrolled lane is still building.
+ */
+const configureStorefrontSearch = (input: StorefrontSetupInput, storefrontAppId: string, attempts: number) =>
+  Effect.gen(function* configure() {
+    const target = { kind: 'STOREFRONT', storefrontAppId };
+    const saved = yield* governedAction({
+      audience: SEARCH,
+      candidate: {
+        expectedDraftVersion: 0,
+        options: [
+          {
+            kind: 'STOREFRONT',
+            options: {
+              autocompleteLimits: { categories: 0, content: 0 },
+              fullSearch: { categories: false, content: false },
+              priceAvailabilityPolicy: 'PRODUCT_LEVEL',
+            },
+            storefrontAppId,
+          },
+        ],
+        target,
+      },
+      execute: executeSaveSearchConfigurationDraftWithAuthorization,
+      idempotencyKey: idempotencyKey(input, `${CONFIGURATION_STEP} draft`),
+      phase: PHASE,
+      schema: SaveSearchConfigurationDraftPayloadSchema,
+      session: input.session,
+      step: `${CONFIGURATION_STEP} draft`,
+    });
+    const attempt = yield* Ref.make(0);
+    const validation = yield* Ref.getAndUpdate(attempt, (count) => count + 1).pipe(
+      Effect.flatMap((count) =>
+        governedAction({
+          audience: SEARCH,
+          candidate: { expectedGeneration: 0, revisionId: saved.revisionId, target },
+          execute: executeValidateSearchConfigurationWithAuthorization,
+          idempotencyKey: idempotencyKey(input, `${CONFIGURATION_STEP} validate ${String(count)}`),
+          phase: PHASE,
+          schema: ValidateSearchConfigurationPayloadSchema,
+          session: input.session,
+          step: `${CONFIGURATION_STEP} validate`,
+        }),
+      ),
+      Effect.flatMap((verdict) =>
+        verdict.outcome === 'READY'
+          ? Effect.succeed(verdict)
+          : Effect.fail(stepFailed(PHASE, CONFIGURATION_STEP, 'READY', verdict.problems.join(', '))),
+      ),
+      Effect.retry({
+        schedule: Schedule.spaced(Duration.seconds(1)),
+        times: attempts,
+        while: ({ outcome }) => isFailed(outcome) && outcome.observed === 'NO_ACTIVE_SLICE',
+      }),
+    );
+    return yield* governedAction({
+      audience: SEARCH,
+      candidate: {
+        expectedGeneration: 0,
+        operation: { kind: 'ACTIVATE', revisionId: saved.revisionId, validationId: validation.validationId },
+        storefrontAppId,
+      },
+      execute: executeActivateStorefrontSearchConfigurationWithAuthorization,
+      idempotencyKey: idempotencyKey(input, `${CONFIGURATION_STEP} activate`),
+      phase: PHASE,
+      schema: ActivateStorefrontSearchConfigurationPayloadSchema,
+      session: input.session,
+      step: `${CONFIGURATION_STEP} activate`,
+    });
+  });
+
 const projectionApiKey = Config.Redacted('SEARCH_LOCAL_PROJECTION_API_KEY').pipe(
   Config.option,
   Effect.orElseSucceed(() => Option.none<Redacted.Redacted>()),
@@ -514,5 +606,8 @@ export const setUpStorefront = (
       onSome: (key) =>
         runStep(requestProjection(input, key, setup), ({ requestId }) => passed(PHASE, ENROLLMENT_STEP, requestId)),
     });
+    yield* runStep(configureStorefrontSearch(input, storefrontAppId, input.configurationAttempts), (activated) =>
+      passed(PHASE, CONFIGURATION_STEP, `generation ${String(activated.generation)}`),
+    );
     return Option.some(setup);
   });
