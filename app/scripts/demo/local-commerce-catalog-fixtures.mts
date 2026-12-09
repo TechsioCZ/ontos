@@ -132,18 +132,6 @@ import {
   CatalogVariantOnHandPageResponseSchema,
 } from '../../verticals/inventory/shared/apis/catalog-variant-on-hand-page.ts';
 import {
-  CreateRulePayloadSchema,
-  CreateRuleResultSchema,
-} from '../../verticals/assortment/shared/actions/create-rule.ts';
-import {
-  CreateApplicabilityBindingPayloadSchema,
-  CreateApplicabilityBindingResultSchema,
-} from '../../verticals/assortment/shared/actions/create-applicability-binding.ts';
-import {
-  ConfigurationRequestSchema,
-  ConfigurationResponseSchema,
-} from '../../verticals/assortment/shared/apis/configuration.ts';
-import {
   PriceGroupDefinitionRequestSchema,
   PriceGroupDefinitionResponseSchema,
 } from '../../packages/price-group-catalog-contracts/src/apis/price-group-definition.ts';
@@ -845,73 +833,6 @@ const seedStock = (
     return { ...expected, stockState };
   });
 
-const seedAssortment = (client: SeedClient, spec: (typeof localCommerceProducts)[number], { productRef }: Selection) =>
-  Effect.gen(function* establishAssortment() {
-    const audience = 'assortment';
-    const stableCode = `local-${spec.sku.toLowerCase()}`;
-    const { initialRuleRevisionRef } = yield* action(
-      client,
-      audience,
-      'create-rule',
-      CreateRulePayloadSchema,
-      {
-        effect: 'ALLOW',
-        provenanceRef: source,
-        purpose: 'PURCHASE',
-        reason,
-        selector: { kind: 'PRODUCT', productRef },
-        stableCode,
-      },
-      CreateRuleResultSchema,
-    );
-    const { applicabilityBindingRef } = yield* action(
-      client,
-      audience,
-      'create-applicability-binding',
-      CreateApplicabilityBindingPayloadSchema,
-      {
-        audience: { kind: 'SHARED' },
-        commercialScope: {
-          channelRef: ref('commerce.channel', 'commerce.channel.channel', 'B2C'),
-          commerceMarketRef: market,
-          sellingLegalEntityRef: seller,
-        },
-        effectiveFrom,
-        provenanceRef: source,
-        reason,
-        ruleRevisionRef: initialRuleRevisionRef,
-      },
-      CreateApplicabilityBindingResultSchema,
-    );
-    const revision = yield* read(
-      client,
-      audience,
-      'configuration',
-      ConfigurationRequestSchema,
-      { resource: initialRuleRevisionRef.sourceRef },
-      ConfigurationResponseSchema,
-    );
-    const binding = yield* read(
-      client,
-      audience,
-      'configuration',
-      ConfigurationRequestSchema,
-      { resource: applicabilityBindingRef },
-      ConfigurationResponseSchema,
-    );
-    if (
-      revision.configuration.kind !== 'REVISION' ||
-      revision.configuration.value.effect !== 'ALLOW' ||
-      revision.configuration.value.selector.kind !== 'PRODUCT' ||
-      revision.configuration.value.selector.productRef.resourceId !== productRef.resourceId ||
-      binding.configuration.kind !== 'BINDING' ||
-      binding.configuration.value.commercialScope.commerceMarketRef?.resourceId !== market.resourceId
-    ) {
-      return yield* fail(`Assortment readback did not match ${spec.sku}.`);
-    }
-    return applicabilityBindingRef.resourceId;
-  });
-
 const observeFixture = <A, E, R>(failures: string[], label: string, operation: Effect.Effect<A, E, R>) =>
   Effect.gen(function* observe() {
     const result = yield* Effect.result(operation);
@@ -1010,7 +931,7 @@ export const seedLocalCommerceCatalog = (client: SeedClient, checkpointDirectory
     yield* observeFixture(failures, 'Payment terms', seedPaymentTerm(client));
     yield* observeFixture(failures, 'Price Group', seedPriceGroup(client, checkpointDirectory));
     if (marketReport === null) {
-      failures.push('Pricing and Assortment skipped: local Market was not verified.');
+      failures.push('Pricing skipped: local Market was not verified.');
     } else {
       const currencies = yield* observeFixture(failures, 'Pricing currencies', establishCurrencies(client));
       for (const { selection, spec } of catalogProducts) {
@@ -1021,7 +942,6 @@ export const seedLocalCommerceCatalog = (client: SeedClient, checkpointDirectory
             seedPrice(client, spec, selection),
           );
         }
-        yield* observeFixture(failures, `Assortment ${spec.sku}`, seedAssortment(client, spec, selection));
       }
     }
     const stock = yield* observeFixture(failures, 'Inventory setup', establishInventory(client));
@@ -1037,11 +957,13 @@ export const seedLocalCommerceCatalog = (client: SeedClient, checkpointDirectory
     yield* Console.log(
       'Physical stock not seeded: the selected Inventory backend effect adapter is unavailable (#806). No receipts were enqueued.',
     );
+    yield* Console.log(
+      'Assortment not seeded: the owner cannot establish current authorization for ordinary rule creation.',
+    );
     return failures;
   });
 
 const tenantOperations = new Set([
-  '/assortment/actions/create-rule',
   '/inventory/actions/create-stock-location',
   '/inventory/actions/establish-catalog-to-stock-binding',
   '/inventory/actions/establish-stock-position',

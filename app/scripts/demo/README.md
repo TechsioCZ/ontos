@@ -50,6 +50,8 @@ belong to Merchandise. A native Commerce Order needs a buyer-approved cart, a qu
 evidence. Availability computes a decision from a buyer context and current owner records; opening
 stock alone does not count as an Availability decision. Inventory has example stock positions, but the
 local worker has no physical-stock backend. The seed does not invent on-hand quantities.
+Assortment is installed, but the owner rejects ordinary rule creation because it cannot establish
+current authorization. The fixture run leaves its rules empty rather than bypassing that check.
 
 Order-customer conversion and agent operator assignment are separate operator commands. Startup does not
 change customer bindings or operator assignments through those commands.
