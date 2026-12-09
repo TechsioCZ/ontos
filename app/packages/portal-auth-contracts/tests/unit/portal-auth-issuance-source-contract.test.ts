@@ -69,7 +69,8 @@ describe('Portal Auth issuance source public contract', () => {
       provider: {
         entrypointKey: 'commerce.customer-context.api.portal-auth-issuance-source',
         moduleId: 'commerce.customer-context',
-        schemaVersion: '1',
+        // the reshaped answer (state -> verdict, FOREIGN_RECIPIENT, issuanceRef moved) is a new version (AD-7)
+        schemaVersion: '2',
       },
       request: PortalAuthIssuanceSourceRequestSchema,
       response: PortalAuthIssuanceSourceResponseSchema,

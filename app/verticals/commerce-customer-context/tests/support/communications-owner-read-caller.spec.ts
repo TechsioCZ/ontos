@@ -61,6 +61,8 @@ export const ownerReadRegistrations = {
   assessment: {
     declarationKey: 'commerce.customer-context.portal-auth-issuance-source.read',
     entrypointKey: 'commerce.customer-context.api.portal-auth-issuance-source',
+    // the reshaped answer is published as version 2 (AD-7)
+    schemaVersion: '2',
     workloadKey: ASSESS_KEY,
   },
   invitationAssessment: {
@@ -191,7 +193,7 @@ export const asWorkload = (tenant: ReaderTenant, call: WorkloadCall): TrustedPri
     originalPrincipalId: tenant.handoffRelay.principalId,
     originalWorkloadBindingIncarnation: tenant.handoffRelay.bindings[ORIGIN_KEY],
     originalWorkloadKey: ORIGIN_KEY,
-    schemaVersion: '1',
+    schemaVersion: 'schemaVersion' in target ? target.schemaVersion : '1',
     sourceAppId: 'communications',
     sourceBuildMarker: 'fixture-build',
     sourceMode: mode,
