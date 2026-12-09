@@ -1,9 +1,11 @@
 import path from 'node:path';
 
+import { resolveUltramodernSourceRevision } from '@modern-js/app-tools-extensions/release-identity';
 import { Effect, FileSystem, Option, Schema } from 'effect';
 
 import type { PlatformError } from 'effect/PlatformError';
 
+import { readCompiledNodeDeliveryIdentity } from '../ontos-shell-runtime-contract.ts';
 import { StackStartupError } from './local-stack-config.mts';
 import type { OwnerPlan } from './local-stack-config.mts';
 import { sharedBuildSourceDigest } from './shared-build-source-digest.mts';
@@ -65,6 +67,12 @@ export const buildOwners = Effect.fn('Demo.buildOwners')(function* buildOwners<E
   const stamps = path.join(app, '.scratch/demo-build');
   yield* fs.makeDirectory(stamps, { recursive: true });
   const digest = yield* sharedBuildSourceDigest(app);
+  // A build records the source revision it was made from: the clean Git HEAD, or "workspace" for a changed tree. The
+  // local composition serves an owner only when that matches the revision now, so a build of another one is stale.
+  const revision = yield* Effect.try({
+    catch: () => new StackStartupError({ message: 'The workspace source revision could not be resolved' }),
+    try: () => resolveUltramodernSourceRevision(app),
+  });
   const sharedChange =
     rebuild || reuseBuilds
       ? 0
@@ -92,7 +100,11 @@ export const buildOwners = Effect.fn('Demo.buildOwners')(function* buildOwners<E
           !rebuild &&
           (yield* fs.exists(manifest)) &&
           (yield* fs.exists(builtDigest)) &&
-          (yield* fs.readFileString(builtDigest)).trim() === digest
+          (yield* fs.readFileString(builtDigest)).trim() === digest &&
+          Option.exists(
+            yield* readCompiledNodeDeliveryIdentity(dir, owner.id).pipe(Effect.orElseSucceed(() => Option.none())),
+            (built) => built.sourceRevision === revision,
+          )
         ) {
           if (reuseBuilds) {
             return yield* Effect.void;
