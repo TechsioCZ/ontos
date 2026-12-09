@@ -162,8 +162,8 @@ export interface GateActorQuery {
   /**
    * Whether a workload kind is resolved as an actor instead of being refused here. The enforcement
    * seam sets it when a carrier is under enforcement, so it can decide the path and the refusal code
-   * itself (an `admin` declaration refuses a workload as an agent, O81). A caller without a carrier
-   * (company selection) leaves it false, because v2 never grants a workload (O29, O46).
+   * itself (an `admin` declaration refuses a workload as an agent, O81). Company selection sets it too and
+   * admits a workload only through its registered binding, because v2 never grants a workload (O29, O46).
    */
   readonly admitWorkloads?: boolean;
 }

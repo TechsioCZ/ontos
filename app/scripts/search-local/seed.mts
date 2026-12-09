@@ -7,7 +7,7 @@ import { executeCreateMarketWithAuthorization } from '../../verticals/commerce-m
 import { AddProductCategoryAssignmentPayloadSchema } from '../../verticals/catalog/shared/actions/add-product-category-assignment.ts';
 import { AssignSkuPayloadSchema } from '../../verticals/catalog/shared/actions/assign-sku.ts';
 import { ConfirmGtinPayloadSchema } from '../../verticals/catalog/shared/actions/confirm-gtin.ts';
-import { CorrectGtinPayloadSchema } from '../../verticals/catalog/shared/actions/correct-gtin.ts';
+import { RetireGtinPayloadSchema } from '../../verticals/catalog/shared/actions/retire-gtin.ts';
 import { CreateProductCategoryPayloadSchema } from '../../verticals/catalog/shared/actions/create-product-category.ts';
 import { CreateProductPayloadSchema } from '../../verticals/catalog/shared/actions/create-product.ts';
 import { CreateVariantPayloadSchema } from '../../verticals/catalog/shared/actions/create-variant.ts';
@@ -22,7 +22,7 @@ import { RetireProductPayloadSchema } from '../../verticals/catalog/shared/actio
 import { executeAddProductCategoryAssignmentWithAuthorization } from '../../verticals/catalog/src/api/add-product-category-assignment-action-client.ts';
 import { executeAssignSkuWithAuthorization } from '../../verticals/catalog/src/api/assign-sku-action-client.ts';
 import { executeConfirmGtinWithAuthorization } from '../../verticals/catalog/src/api/confirm-gtin-action-client.ts';
-import { executeCorrectGtinWithAuthorization } from '../../verticals/catalog/src/api/correct-gtin-action-client.ts';
+import { executeRetireGtinWithAuthorization } from '../../verticals/catalog/src/api/retire-gtin-action-client.ts';
 import { executeCreateProductCategoryWithAuthorization } from '../../verticals/catalog/src/api/create-product-category-action-client.ts';
 import { executeCreateProductWithAuthorization } from '../../verticals/catalog/src/api/create-product-action-client.ts';
 import { executeCreateVariantWithAuthorization } from '../../verticals/catalog/src/api/create-variant-action-client.ts';
@@ -149,6 +149,10 @@ const idempotencyKey = (context: SeedContext, step: string) => `search-local:${c
 const reason = (context: SeedContext) => `Local search harness run ${context.runId}`;
 const newId = SecureRandom.SecureRandom.use((random) => random.uuidV4());
 const isoNow = Clock.currentTimeMillis.pipe(Effect.map((millis) => DateTime.formatIso(DateTime.makeUnsafe(millis))));
+/** A minute from now: an owner that refuses an effective time before its own trusted operation time accepts it. */
+const isoSoon = Clock.currentTimeMillis.pipe(
+  Effect.map((millis) => DateTime.formatIso(DateTime.makeUnsafe(millis + 60_000))),
+);
 
 const catalogRef = (context: SeedContext, resourceType: string, resourceId: string) => ({
   moduleId: CATALOG_MODULE,
@@ -472,7 +476,7 @@ const seedProducts = (context: SeedContext, offset: number, categoryIds: readonl
     return { records, storefront };
   });
 
-/** The four codes of one member: a SKU renamed once and a GTIN corrected once (current + historical of each). */
+/** The four codes of one member: a SKU renamed once and a GTIN replaced once (current + historical of each). */
 const seedMemberCodes = (context: SeedContext, member: number, variantId: string) =>
   Effect.gen(function* memberCodes() {
     const codes = worstCaseCodes(context.token, member, tokenSeed(context.token) % 10_000);
@@ -524,24 +528,42 @@ const seedMemberCodes = (context: SeedContext, member: number, variantId: string
       session: context.session,
       step: `${prefix} gtin`,
     });
+    // A GTIN correction moves one code to another target; the member's current GTIN is a second confirmed code, and
+    // the first one is retired, so it stays as the member's historical GTIN.
     yield* governedAction({
       audience: CATALOG,
       candidate: {
         attributionEvidenceRef: evidenceRefs[0],
         code: codes.currentGtin,
         effectiveAt,
+        expectedRevision: 0,
+        reason: reason(context),
+        target,
+      },
+      execute: executeConfirmGtinWithAuthorization,
+      idempotencyKey: idempotencyKey(context, `${prefix} current gtin`),
+      phase: PHASE,
+      schema: ConfirmGtinPayloadSchema,
+      session: context.session,
+      step: `${prefix} current gtin`,
+    });
+    yield* governedAction({
+      audience: CATALOG,
+      candidate: {
+        attributionEvidenceRef: `search-local:${context.runId}:retired`,
+        code: codes.historicalGtin,
+        effectiveAt: yield* isoNow,
         expectedRevision: 1,
         previousTarget: target,
         reason: reason(context),
-        supersededEvidenceRef: `search-local:${context.runId}:superseded`,
-        target,
+        supersededEvidenceRef: evidenceRefs[0],
       },
-      execute: executeCorrectGtinWithAuthorization,
-      idempotencyKey: idempotencyKey(context, `${prefix} gtin correct`),
+      execute: executeRetireGtinWithAuthorization,
+      idempotencyKey: idempotencyKey(context, `${prefix} gtin retire`),
       phase: PHASE,
-      schema: CorrectGtinPayloadSchema,
+      schema: RetireGtinPayloadSchema,
       session: context.session,
-      step: `${prefix} gtin correct`,
+      step: `${prefix} gtin retire`,
     });
   });
 
@@ -896,11 +918,11 @@ const seedGovernanceRecords = (context: SeedContext, offset: number) =>
           audience: PRICE_GROUP_OWNER,
           candidate: {
             businessCode: `${code}_VIP`,
-            classificationPurpose: 'Velkoobchodní zákazníci pro lokální test vyhledávání',
+            classificationPurpose: `Velkoobchodní zákazníci pro lokální test vyhledávání ${code}`,
             compatibilityContracts: [{ contractId: 'commerce.pricing.price-group', version: 1 }],
             description: longText('cs-CZ', 13, 1500),
             displayName: `VIP ${priceGroupMarker}`,
-            effectiveFrom: now,
+            effectiveFrom: yield* isoSoon,
             effectiveTo: null,
             expectedCatalogRevision,
             reason: reason(context),
@@ -921,7 +943,7 @@ const seedGovernanceRecords = (context: SeedContext, offset: number) =>
       const { acceptance } = priceGroup.value;
       records.push({
         archive: Option.some(
-          isoNow.pipe(
+          isoSoon.pipe(
             Effect.flatMap((retiredAt) =>
               governedAction({
                 audience: PRICE_GROUP_OWNER,

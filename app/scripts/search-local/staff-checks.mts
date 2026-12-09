@@ -26,9 +26,9 @@ const PHASE = 'staff-search';
 const STAFF_TIMING_QUERY = 'šroubovák';
 
 /**
- * Whether a role must see a seeded record. Every seeded record is a Tenant record its owner lists in the tenant
- * context: the owner and the tenant-wide person see it; the company person holds "Plný přístup" only in its company
- * and the Shell's reads in the tenant context, so it sees none of them; `none` lists nothing.
+ * Whether a role must see a seeded record. The owner and the tenant-wide person see every record; `none` lists
+ * nothing. The company person holds "Plný přístup" only in its company and the Shell's reads in the tenant context,
+ * so it sees the records its company owns and none of the Tenant records.
  */
 const expectedVisible = {
   company: false,
@@ -36,6 +36,16 @@ const expectedVisible = {
   owner: true,
   tenant: true,
 } as const satisfies Readonly<Record<StaffRoleKey | 'owner', boolean>>;
+
+/** Owners whose records belong to one company (legalEntityScope required): the run seeds them in the company. */
+const COMPANY_OWNED_MODULES: ReadonlySet<string> = new Set([
+  'commerce.market-catalog',
+  'commerce.tax',
+  'payment.term-catalog',
+]);
+
+const visibleTo = (role: StaffRoleKey | 'owner', searchable: SearchableRecord): boolean =>
+  role === 'company' ? COMPANY_OWNED_MODULES.has(searchable.moduleId) : expectedVisible[role];
 
 const VISIBLE = 'visible';
 const NOT_VISIBLE = 'not visible';
@@ -72,8 +82,9 @@ const roleChecks = (records: readonly SearchableRecord[], role: StaffRoleKey | '
     records,
     (searchable) => {
       const step = `${role} sees ${recordLabel(searchable)}`;
-      return runStep(expectVisibility(session, step, searchable.marker, searchable, expectedVisible[role]), (detail) =>
-        passed(PHASE, step, detail),
+      return runStep(
+        expectVisibility(session, step, searchable.marker, searchable, visibleTo(role, searchable)),
+        (detail) => passed(PHASE, step, detail),
       );
     },
     { concurrency: 1, discard: true },

@@ -205,14 +205,25 @@ const validateDiscoveryBuild = Effect.fn('CurrentStorefrontApplicationRead.valid
 );
 
 /**
+ * Assortment proving a staff member's proposed storefront Binding: it relays the staff session, outside any workload,
+ * and pins the application the Binding names.
+ */
+const isStaffBindingProof = (scope: OperationalScope): boolean =>
+  readVerifiedGatewayActor(scope)?.appId === 'assortment' &&
+  readVerifiedGatewayWorkload(scope) === undefined &&
+  scope.authMethod === 'session';
+
+/**
  * A call made while serving a storefront: through the Storefront API edge, or through Assortment outside its
- * enrolled fixture workload. Both always relay the Storefront that Shell verified.
+ * enrolled fixture workload and a staff Binding proof. Both always relay the Storefront that Shell verified.
  */
 const servesAStorefront = (scope: OperationalScope): boolean => {
   const caller = readVerifiedGatewayActor(scope)?.appId;
   return (
     caller === 'commerce-storefront-api' ||
-    (caller === 'assortment' && readVerifiedGatewayWorkload(scope)?.workloadKey !== assortmentFixtureWorkloadKey)
+    (caller === 'assortment' &&
+      readVerifiedGatewayWorkload(scope)?.workloadKey !== assortmentFixtureWorkloadKey &&
+      !isStaffBindingProof(scope))
   );
 };
 
@@ -351,11 +362,13 @@ export const handleCurrentStorefrontApplication = Effect.fn('CurrentStorefrontAp
     const fixture = workload?.workloadKey === assortmentFixtureWorkloadKey;
     const pinned = input.expectedStorefrontApplicationId !== undefined;
     if (
-      fixture !== pinned ||
+      (fixture || isStaffBindingProof(context.scope)) !== pinned ||
       (fixture &&
         (workload.sourceAppId !== 'assortment' || workload.sourceMode !== 'worker' || workload.recovery !== undefined))
     ) {
-      return yield* permissionDenied('Only the exact Assortment fixture may pin the Storefront application identity');
+      return yield* permissionDenied(
+        'Only the exact Assortment fixture or a staff Binding proof may pin the Storefront application identity',
+      );
     }
     yield* validateDiscoveryBuild(input, context);
     const persistence = yield* context.services.load(input).pipe(Effect.result);

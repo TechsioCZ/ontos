@@ -38,6 +38,7 @@ import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
 import { Context, Effect, Layer, Layer as GovernedReadLayer, Logger, Option, References, Tracer } from 'effect';
 
 import { CommerceSearchCapabilities, CommerceSearchCapabilitiesLive } from '../src/capabilities/registry.ts';
+import { EffectiveConfigurationCache, EffectiveConfigurationCacheLive } from '../src/query/configuration.ts';
 import { commerceSearchApi } from '../shared/api.ts';
 import { CursorKeyring, moduleCursorKeyring } from '../src/query/cursor-keyring.ts';
 import { ultramodernDeliveryUnit } from '../shared/ultramodern-build.ts';
@@ -126,14 +127,17 @@ const productionActionRuntimeLive = makeActionRuntimeLive(ultramodernDeliveryUni
 );
 
 /*
- * Group layers produce route values; the shared router supplies the services when executing them. The cursor
- * keyring of the host's provisioned module credential reaches the storefront reads only when the host has one, the
- * same installation `CommerceSearchCapabilities` reports.
+ * Group layers produce route values; the shared router supplies the services when executing them. The storefront
+ * reads share one effective configuration cache for the host's lifetime. The cursor keyring of the host's provisioned
+ * module credential reaches the storefront reads only when the host has one, the same installation
+ * `CommerceSearchCapabilities` reports.
  */
 const commerceSearchHttpCapabilities = HttpRouter.middleware<{ provides: CommerceSearchCapabilities }>()(
-  Effect.all([CommerceSearchCapabilities, moduleCursorKeyring], { concurrency: 2 }).pipe(
-    Effect.map(([service, keyring]) => (request) => {
-      const withCapabilities = Effect.provideService(request, CommerceSearchCapabilities, service);
+  Effect.all([CommerceSearchCapabilities, EffectiveConfigurationCache, moduleCursorKeyring], { concurrency: 3 }).pipe(
+    Effect.map(([service, configurationCache, keyring]) => (request) => {
+      const withCapabilities = Effect.provideService(request, CommerceSearchCapabilities, service).pipe(
+        Effect.provideService(EffectiveConfigurationCache, configurationCache),
+      );
       return Option.isSome(keyring)
         ? Effect.provideService(withCapabilities, CursorKeyring, keyring.value)
         : withCapabilities;
@@ -219,7 +223,9 @@ export const makeCommerceSearchApiRuntime = (...args: CommerceSearchApiRuntimeAr
     // </generated-governed-http-handler-layers>
   ).pipe(
     Layer.provide(governedReadApiHandlersLive),
-    Layer.provide(commerceSearchHttpCapabilities.pipe(Layer.provide(capabilities))),
+    Layer.provide(
+      commerceSearchHttpCapabilities.pipe(Layer.provide(Layer.mergeAll(capabilities, EffectiveConfigurationCacheLive))),
+    ),
     Layer.provide(persistence),
     Layer.provide(GatewayAssertionRedemptionDatabaseLive.pipe(Layer.provide(redemptionPool))),
     Layer.provide(infrastructure),

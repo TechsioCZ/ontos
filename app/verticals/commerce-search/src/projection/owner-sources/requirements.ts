@@ -1,6 +1,7 @@
 import { sealGuestDiscoveryCoverageOperation } from '@app/assortment-contracts/seal-guest-discovery-coverage';
 import { catalogSearchSourceOperation } from '@app/catalog-selection-contracts/catalog-search-source';
 import { guestDiscoverySliceBasisOperation } from '@app/commerce-customer-context-contracts/guest-discovery-slice-basis';
+import { registerSystemWorkload } from '@app/core-runtime';
 import type { OntosOperationRequirementSchema, OntosRegisteredWorkloadCallInput } from '@app/core-runtime';
 
 import { discoveryProjectionWorker } from '../run/registration.ts';
@@ -31,6 +32,12 @@ export const discoveryBuildDestinations = {
 
 const destinations = Object.values(discoveryBuildDestinations);
 const { workerKey } = discoveryProjectionWorker;
+
+/**
+ * The Tenant's system Principal the projection worker runs as: the Shell admits the worker's discovery build calls
+ * only for the system Principal enrolled for this job and bound to its workloads.
+ */
+export const discoveryProjectionSystemWorkload = registerSystemWorkload({ jobKey: workerKey });
 
 export const discoveryBuildWorkloadCalls = destinations.map(({ audience, declarationKey, provider }) => ({
   audience,

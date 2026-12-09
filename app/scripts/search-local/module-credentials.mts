@@ -41,7 +41,7 @@ const IssuedSchema = Schema.Struct({
     Schema.Struct({
       appId: AppIdSchema,
       providerKeyId: ProviderKeyIdSchema,
-      secret: Schema.RedactedFromValue(Schema.String, { label: 'module credential' }),
+      secret: Schema.RedactedFromValue(Schema.String),
       unit: Schema.String,
     }),
   ),
@@ -152,7 +152,7 @@ const bindings = (input: string, compositionUrl: string) =>
 
 const StorefrontClientSchema = Schema.Struct({
   clientId: PrincipalIdSchema,
-  secret: Schema.RedactedFromValue(Schema.String, { label: 'storefront client secret' }),
+  secret: Schema.RedactedFromValue(Schema.String),
 });
 const StorefrontClientJson = Schema.fromJsonString(StorefrontClientSchema);
 
@@ -201,6 +201,15 @@ const registerStorefrontClient = (out: string) =>
   });
 
 const DISCOVERY_PROJECTION_WORKLOAD = 'commerce.search.discovery-projection';
+/**
+ * The requester's workloads: the projection itself and the discovery build facts the projection reads through Customer
+ * Context and Assortment. The Shell relays a nested discovery call only while the original requester holds each.
+ */
+const PROJECTION_REQUESTER_WORKLOADS = [
+  DISCOVERY_PROJECTION_WORKLOAD,
+  'commerce.assortment.discovery-build-facts',
+  'commerce.customer-context.discovery-build-facts',
+] as const;
 
 const registerProjectionRequester = (out: string) =>
   Effect.gen(function* registerLocalProjectionRequester() {
@@ -222,17 +231,20 @@ const registerProjectionRequester = (out: string) =>
     const { executor } = yield* CoreDatabase;
     const scope = yield* stageScopeOf({ principalId: session.principalId, tenantId: session.tenantId });
     const random = yield* SecureRandom.SecureRandom;
-    yield* writeWorkloadBindings({ executor }, scope, {
-      bindings: [
-        {
+    const createdAt = DateTime.toDateUtc(yield* DateTime.now);
+    const binding = (workloadKey: string) =>
+      Effect.gen(function* workloadBinding() {
+        return {
           bindingId: AccessWorkloadBindingIdSchema.make(yield* random.uuidV4()),
-          createdAt: DateTime.toDateUtc(yield* DateTime.now),
+          createdAt,
           incarnation: AccessWorkloadBindingIdSchema.make(yield* random.uuidV4()),
           principalId: PrincipalIdSchema.make(principalId),
           tenantId: TenantIdSchema.make(session.tenantId),
-          workloadKey: WorkloadKeySchema.make(DISCOVERY_PROJECTION_WORKLOAD),
-        },
-      ],
+          workloadKey: WorkloadKeySchema.make(workloadKey),
+        };
+      });
+    yield* writeWorkloadBindings({ executor }, scope, {
+      bindings: yield* Effect.all(PROJECTION_REQUESTER_WORKLOADS.map(binding)),
     });
     const key = yield* session.client.identity.issueManagedApiKey({
       headers: { 'idempotency-key': `projection-requester-key:${nonce}` },
@@ -241,7 +253,7 @@ const registerProjectionRequester = (out: string) =>
     const fileSystem = yield* FileSystem.FileSystem;
     yield* fileSystem.writeFileString(out, Redacted.value(key.secret), { mode: 0o600 });
     return yield* Console.log(
-      `Projection requester ${principalId} holds ${DISCOVERY_PROJECTION_WORKLOAD}; its API key is in ${out}. ` +
+      `Projection requester ${principalId} holds ${PROJECTION_REQUESTER_WORKLOADS.join(', ')}; its API key is in ${out}. ` +
         'Run the harness with SEARCH_LOCAL_PROJECTION_API_KEY set to that key.',
     );
   });

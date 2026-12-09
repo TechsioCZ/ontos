@@ -1198,11 +1198,9 @@ export const makeAccessDecisionService = (ports: AccessDecisionPorts): AccessDec
   /** The companies whose context this actor may select, proved in one engine snapshot (O28). */
   const selectableLegalEntities = Effect.fn('AccessDecisionGate.selectableLegalEntities')(
     function* selectableLegalEntitiesGate(input: SelectableLegalEntitiesInput) {
-      const actorResolution = yield* resolveGateActor(ports.principalKinds, input.scope, {
-        // A workload selects a company only as the subject of a verified module call (D6); on its own request it
-        // keeps no company at all (O29).
-        admitWorkloads: readVerifiedGatewayActor(input.scope) !== undefined,
-      });
+      // A workload selects a company through its registered binding, on its own request or as the subject of a
+      // verified module call (D6); an unbound workload selects none (O73).
+      const actorResolution = yield* resolveGateActor(ports.principalKinds, input.scope, { admitWorkloads: true });
       if (actorResolution.unavailable === true) {
         return yield* accessDecisionUnavailable('The acting principal could not be read');
       }
@@ -1212,8 +1210,8 @@ export const makeAccessDecisionService = (ports: AccessDecisionPorts): AccessDec
         return [];
       }
       if (actorResolution.workload === true) {
-        // A workload holds no v2 tuple. Its registered binding is tenant-wide, so the subject of a module call may
-        // act in every company of the tenant it is bound in, and in none while it holds no active binding (O73).
+        // A workload holds no v2 tuple. Its registered binding is tenant-wide, so it may act in every company of the
+        // tenant it is bound in, and in none while it holds no active binding (O73).
         const bound = yield* Effect.option(
           (ports.workloadBindings ?? FAIL_CLOSED_WORKLOADS).readActiveWorkloadKeys(workloadQueryOf(input.scope, actor)),
         );

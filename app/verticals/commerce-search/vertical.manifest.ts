@@ -14,6 +14,7 @@ import {
 import {
   discoveryBuildOperationRequirements,
   discoveryBuildWorkloadCalls,
+  discoveryProjectionSystemWorkload,
 } from './src/projection/owner-sources/requirements.ts';
 import { discoveryQueryRequirements } from './src/requirements/query-calls.ts';
 // <generated-module-manifest-imports>
@@ -243,4 +244,5 @@ export const commerceSearchManifest: CommerceSearchManifest = defineOntosModuleM
     ],
     schemaVersion: '1',
   },
+  systemWorkloads: [discoveryProjectionSystemWorkload],
 });

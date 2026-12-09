@@ -32,7 +32,7 @@ capabilities. The process exits 0 only when every executed check passed and ever
    - categories: a three-level chain (Catalog);
    - realistic products with long localized facts in `cs-CZ`, `en-GB`, `de-DE` and a category each;
    - the **worst case**: one Product with 1,000 Variants (`--worst-case-members`), each with long names and
-     descriptions in three locales and four codes (an SKU renamed once and a GTIN corrected once: current and
+     descriptions in three locales and four codes (an SKU renamed once and a GTIN replaced once: current and
      historical of each), so the Product carries 4,000 codes;
    - projects, published content (article, Czech variant, revision, publication);
    - a payment term, a price group, a tax rule and a market.
@@ -59,9 +59,10 @@ capabilities. The process exits 0 only when every executed check passed and ever
    run's market (`associate-storefront`); Catalog makes each seeded Product ACTIVE (no variant axes, its initial
    Variant confirmed) and grants the worst-case Variant's SKU and GTIN for guest lookup; Assortment publishes each
    Product with one `VISIBILITY` `ALLOW` rule and one `SHARED` Binding over B2C, the market, the seller and the
-   storefront. With `SEARCH_LOCAL_PROJECTION_API_KEY` Search's own `request-search-projection-work` enrolls the
-   storefront projection. Search's projection worker is an owner-local background worker of the combined outbox host,
-   so it needs no system workload enrollment.
+   storefront. The Shell enrolls the Tenant's system Principal of Search's projection worker
+   (`commerce.search.run-search-projection-work`, which Search declares in its `systemWorkloads`): the Shell admits the
+   worker's discovery build calls only for that Principal. With `SEARCH_LOCAL_PROJECTION_API_KEY` Search's own
+   `request-search-projection-work` then enrolls the storefront projection.
 6. **Storefront search** (`storefront-checks.mts`): a Storefront Client token from the Shell's OAuth 2.0 endpoint;
    every request then takes a fresh assertion that the Shell delegates to the edge's module credential
    (`SEARCH_LOCAL_STOREFRONT_MODULE_API_KEY`) for that token, exactly as the edge does, and calls Commerce Search's own

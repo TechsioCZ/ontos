@@ -840,6 +840,32 @@ describe('Current Storefront Application governed owner read', () => {
     }),
   );
 
+  it.effect('answers Assortment proving a staff Binding only for the application the proof pins', () =>
+    Effect.gen(function* staffBindingProof() {
+      const storefrontApplicationId = '66666666-6666-4666-8666-666666666666';
+      const services = persistence(Option.some({ ...active, storefrontApplicationId }));
+      const staffScope = relayedBy('assortment', {
+        authBindingId: '44444444-4444-4444-8444-444444444444',
+        authContextRef: 'better-auth-session:staff',
+        authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+        authMethod: 'session',
+        correlationId: scope.correlationId,
+        legalEntityId: '55555555-5555-4555-8555-555555555555',
+        principalId: scope.principalId,
+        tenantId,
+      });
+      const proved = yield* handleCurrentStorefrontApplication(
+        { ...request, expectedStorefrontApplicationId: storefrontApplicationId },
+        context(services, staffScope),
+      );
+      expect(proved.result).toMatchObject({ outcome: 'CURRENT', storefrontApplicationId });
+      const unpinned = yield* handleCurrentStorefrontApplication(request, context(services, staffScope)).pipe(
+        Effect.flip,
+      );
+      expect(Schema.is(ReadPermissionDenied)(unpinned)).toBe(true);
+    }),
+  );
+
   it.effect('carries the routine failure as the native cause of the persistence failure', () =>
     Effect.gen(function* persistenceFailureCause() {
       const driverError = new ScopedRoutineInvocationError({
