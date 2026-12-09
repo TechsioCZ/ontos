@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+
 import { ReadHandlerUnavailable } from '@app/core-runtime';
 import { DateTime, Effect, Layer, Option, Redacted, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
@@ -219,4 +222,28 @@ describe('The Portal Auth issuance source Read (#1394 BR-05, #1395 BR-03, #1632)
       ).toThrow();
     }).pipe(Effect.provide(TestClock.layer())),
   );
+
+  it('declares schemaVersion 2 in both the module read and the public contract, and never 1 (AD-7; two @generated files edited by hand, the generator still writes 1)', () => {
+    const files = [
+      path.join(import.meta.dirname, '..', '..', 'src', 'api', 'portal-auth-issuance-source.read.ts'),
+      path.join(
+        import.meta.dirname,
+        '..',
+        '..',
+        '..',
+        '..',
+        'packages',
+        'portal-auth-contracts',
+        'src',
+        'apis',
+        'portal-auth-issuance-source.ts',
+      ),
+    ];
+    for (const file of files) {
+      const versions = [...readFileSync(file, 'utf-8').matchAll(/schemaVersion:\s*'(?<version>[^']*)'/gu)].map(
+        (m) => m.groups?.['version'],
+      );
+      expect(versions, file).toEqual(['2']);
+    }
+  });
 });

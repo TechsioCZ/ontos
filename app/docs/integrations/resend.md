@@ -175,7 +175,7 @@ host polls well within it: its poll interval (`OUTBOX_WORKER_POLL_INTERVAL_MS`, 
 hour) is configuration of the worker host, which the history Read does not see. With a host that polls less
 often than once a minute, a delivery that is only waiting for the next poll, or whose lease ended and is only
 waiting to be taken again, shows as stalled and its message under `NEEDS_REEVALUATION` until that poll. A stalled one adds
-`CORE_DELIVERY_STALLED` and the step `INSPECT_CORE_DELIVERY`. A message still in progress whose delivery is
+`CORE_DELIVERY_POSSIBLY_STALLED` and the step `INSPECT_CORE_DELIVERY`. A message still in progress whose delivery is
 stuck has `attention: NEEDS_REEVALUATION` in the history, so the backlog filter lists it. Only a filter on
 `IN_PROGRESS` or `NEEDS_REEVALUATION` depends on that: such a list reads each scanned page in its own
 transaction, asks Core about that page's messages in progress by their ids (at most 50 per call), and only then

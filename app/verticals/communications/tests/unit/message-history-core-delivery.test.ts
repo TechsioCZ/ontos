@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+
 import { ReadHandlerUnavailable } from '@app/core-runtime';
 import type { CallOutcome } from '@app/core-runtime/sdk';
 import { OutboxDeliveryFactSchema, OutboxDeliveryStateCursorSchema } from '@app/core-runtime/sdk/core';
@@ -174,6 +177,15 @@ describe('Core delivery facts in the message history (#1660, #1672)', () => {
 
   it('stuck is judged per state from Core own redelivery policy, with no number of this module: it is only possibly stalled', () => {
     const { leaseDurationMs, retryPolicy } = OUTBOX_WORKER_GENERATED_DEFAULTS;
+    // pinned against the Core generator template, so the derived limits below cannot drift with the constants themselves
+    const template = readFileSync(
+      path.join(import.meta.dirname, '..', '..', '..', '..', 'scripts', 'scaffolding', 'outbox-worker', 'scaffold.mts'),
+      'utf-8',
+    );
+    const generated = (key: string) =>
+      Number((template.split(`${key}:`)[1] ?? 'NaN').trimStart().split(',')[0]?.replaceAll('_', ''));
+    expect(leaseDurationMs).toBe(generated('leaseDurationMs'));
+    expect(retryPolicy.maxBackoffMs).toBe(generated('maxBackoffMs'));
     expect(Duration.toMillis(CORE_DELIVERY_DUE_SLACK)).toBe(retryPolicy.maxBackoffMs);
     expect(Duration.toMillis(CORE_DELIVERY_RUNNING_LIMIT)).toBe(leaseDurationMs + retryPolicy.maxBackoffMs);
     // due at 12:05, possibly stalled once Core's longest redelivery wait has passed
