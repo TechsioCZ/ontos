@@ -168,7 +168,10 @@ zerops:
         - sudo chown -R "$(id -u):$(id -g)" . && git config --global --add safe.directory /build/source
         # Units the CI prebuilt arrive as one archive (zerops-stage.yml); build-app.sh keeps each unit whose digest matches.
         - if [ -f app/.zerops-prebuilt.tar.zst ]; then zstd -dc app/.zerops-prebuilt.tar.zst | tar -x -C app && rm app/.zerops-prebuilt.tar.zst; fi
-        - cd app && pnpm install --frozen-lockfile
+        # Zerops' native alpine/nodejs@26 can trail the patch release that .mise.toml pins and that packages ask for in
+        # their engines (UltraModern .17 wants >=26.13.1; the image has shipped 26.13.0). The runner builds and tests
+        # on the pinned Node; this install only lays out the runtime tree, so it does not enforce engines.
+        - cd app && pnpm install --frozen-lockfile --config.engine-strict=false
         - cd app && node scripts/verify-zerops-workspace-install.mts
         # The unit identity table once per build (15-17 s on this 2-core container), outside the checkout, whose Git tree
         # must stay clean. The unit build and the Outbox Worker host build beside the pack below both read it.
