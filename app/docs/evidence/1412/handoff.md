@@ -98,16 +98,16 @@ it was re-graded to PASS the same day. The same
 day RD-10, SEC-03 and SEC-04 were accepted without a deployment; the handoff link from #1427 is a GitHub write left to
 the user.
 
-| Scope                                  | Blocked on                                                                                                                      | Who decides or delivers |
-| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- | ----------------------- |
-| Staff administration of visibility     | Moved out of D24 (AD-7): no staff Action, routine or screen is delivered here; the anonymous routes read policy the owner seeds | Assortment, PO          |
-| Signed-in customer browsing            | Customer-specific visibility is undecided; public routes ignore a session                                                       | PO, Assortment          |
-| Guest Quotation                        | Quotation use of a price is not published on the storefront                                                                     | not D24                 |
-| Availability                           | Production Catalog selection meaning and Assortment `PURCHASE` eligibility, so the answer is `INDETERMINATE`                    | #874 and its owners     |
-| Content and media                      | Content reads are published since 7 December 2026; no media is served                                                           | #1460/#1462             |
-| Invitations                            | Create, deliveries, revoke and acceptance are published; no owner read confirms a delivery, and none is sent before #1405 runs  | #326, #1405             |
-| Reconciliation completion              | `APPROVAL` and `CONNECTOR_CORRELATION` evidence                                                                                 | Their owners, #327      |
-| Production exposure of customer routes | #325, #327, #328, #332 (and #326 for invitations) accepted and closed per #253                                                  | Owner issues, PO        |
+| Scope                                  | Blocked on                                                                                                                                             | Who decides or delivers |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------- |
+| Staff administration of visibility     | Moved out of D24 (AD-7): no staff Action, routine or screen is delivered here; the anonymous routes read policy the owner seeds                        | Assortment, PO          |
+| Signed-in customer browsing            | Customer-specific visibility is undecided; public routes ignore a session                                                                              | PO, Assortment          |
+| Guest Quotation                        | Quotation use of a price is not published on the storefront                                                                                            | not D24                 |
+| Availability                           | Production Catalog selection meaning and Assortment `PURCHASE` eligibility, so the answer is `INDETERMINATE`                                           | #874 and its owners     |
+| Content and media                      | Content reads are published since 7 December 2026; no media is served                                                                                  | #1460/#1462             |
+| Invitations                            | Create, deliveries, revoke, acceptance and the read of the recorded delivery are published; no state is a delivery, and none is sent before #1405 runs | #326, #1405             |
+| Reconciliation completion              | `APPROVAL` and `CONNECTOR_CORRELATION` evidence                                                                                                        | Their owners, #327      |
+| Production exposure of customer routes | #325, #327, #328, #332 (and #326 for invitations) accepted and closed per #253                                                                         | Owner issues, PO        |
 
 ## Kept against the answer "move out"
 
@@ -155,8 +155,9 @@ and [Deployment](../../architecture/DEPLOYMENT.md). An operator must, before fir
    `ONTOS_STOREFRONT_CURSOR_KEY`. A route without its key answers 503 `STOREFRONT_CONFIGURATION_UNAVAILABLE`, and no
    other route is affected. The REST rework adds `products.price` (`maxOwnerAttempts` at least 6),
    `products.availability` (at least 5), `contents.read`, `contents.list` and `contents.changes` (at least 4),
-   `contents.product-read` and `contents.variant-read` (at least 6), `counterparty-invitation.create`,
-   `counterparty-invitation.deliver` and `counterparty-invitation.revoke` (at least 2 each),
+   `contents.product-read` and `contents.variant-read` (at least 6), `counterparty-invitation.create` and
+   `counterparty-invitation.deliver` (at least 3 each: the delivery record is read after the change),
+   `counterparty-invitation-detail.read` and `counterparty-invitation.revoke` (at least 2 each),
    `retail-payment-term-preference.clear` and `retail-payment-term-preference.set` (at least 3),
    `invitation-acceptance.accept` (at least 2), and drops the three `change-resolution` keys.
    `products.list` needs at least 49, and its deadline also bounds its candidate scan

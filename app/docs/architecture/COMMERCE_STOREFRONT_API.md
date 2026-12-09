@@ -13,7 +13,7 @@ the anonymous [Content reads](#content), and for a signed-in Retail customer
 address changes under `/storefront/v1/retail-profiles/{profileId}`, its price, payment terms and the set and clear
 of its payment term preference, and for a signed-in Counterparty representative
 [the same under `/storefront/v1/counterparties/{counterpartyId}`](#counterparty-routes), with access grants,
-[invitations](#counterparty-invitations) (create, a new delivery and revoke) and [payment terms](#payment-terms). The
+[invitations](#counterparty-invitations) (create, a new delivery, read with its recorded delivery and revoke) and [payment terms](#payment-terms). The
 statement of them is the HttpApi definition
 `packages/commerce-storefront-api-contracts/src/storefront-api.ts` ([definition seam](#definition-seam)); what a
 storefront backend needs is in
@@ -494,6 +494,7 @@ Under `/storefront/v1/counterparties/{counterpartyId}`, with `{p}` for `profiles
 | `DELETE access-grants/{grantId}`                                 | `revoke-counterparty-commerce-access`   | `counterparty.access.manage`       |
 | `POST invitations`                                               | `create-counterparty-access-invitation` | `counterparty.access.manage`       |
 | `POST invitations/{invitationId}/deliveries?scope=`              | `resend-counterparty-access-invitation` | `counterparty.access.manage`       |
+| `GET invitations/{invitationId}?scope=`                          | `counterparty-access-invitation-read`   | `counterparty.access.read`         |
 | `DELETE invitations/{invitationId}?scope=`                       | `revoke-counterparty-access-invitation` | `counterparty.access.manage`       |
 
 - The owner checks that `{profileId}` is the purchasing profile of `{counterpartyId}`.
@@ -519,8 +520,8 @@ Under `/storefront/v1/counterparties/{counterpartyId}`, with `{p}` for `profiles
 
 #### Counterparty invitations
 
-_Implemented_: inviting a person, sending the invitation again and revoking it (#326, #1405). Each is one owner
-Action sent as the customer, and Customer Context decides whether the customer may administer the Counterparty in
+_Implemented_: inviting a person, sending the invitation again, reading it with the delivery the owner recorded and
+revoking it (#326, #1405). Each change is one owner Action sent as the customer, and Customer Context decides whether the customer may administer the Counterparty in
 that scope and delegate the permissions.
 
 - **Create.** `POST invitations` takes `{ "contactPoint": { "contactPointId", "revision" }, "expiresAt",
@@ -549,8 +550,20 @@ that scope and delegate the permissions.
   administer is `403` `ACTION_PERMISSION_DENIED`.
 - **What is answered.** `{ "invitationId", "permissions", "scope", "state", "revision", "createdAt", "expiresAt" }`.
   The claim proof, the delivery reference, the inviter and the reason stay with the owner.
-- **Delivery is unconfirmed.** Whether a message was delivered comes only from the owner, and no owner read says so
-  yet, so every create and delivery answer carries the notice `INVITATION_DELIVERY_UNCONFIRMED`.
+- **Delivery is what the owner recorded, and never a delivery.** Every create, new delivery and read answer carries
+  `delivery`: `{ "state", "observedAt" }`, the owner's record of the invitation's newest message (a new delivery
+  replaces it; an earlier message's outcome states nothing of the later one). `state` is `NOT_OBSERVED` (nothing is
+  recorded yet, with no `observedAt`), `NOT_SUBMITTED`, `PENDING`, `PROVIDER_ACCEPTED` (the provider took the message
+  over, nothing more), `NOT_SENT`, `FAILED` or `UNCERTAIN`; `UNKNOWN` states only that the record could not be read
+  just after a change was committed, and a read of the invitation answers it later. No state is a delivery: the owner
+  records no provider delivery evidence, so every answer also carries the notice `INVITATION_DELIVERY_UNCONFIRMED`.
+  Never in `delivery`: the recipient, the secret, the delivery reference, the provider or the codes behind a state.
+- **Read.** `GET invitations/{invitationId}?scope=COUNTERPARTY|STOREFRONT` answers `200` with `ETag` (the revision for
+  the `If-Match` of a new delivery or a revoke) and `{ "delivery", "invitation", "notices" }` to a customer who holds
+  `counterparty.access.read` for the Counterparty in that scope. An invitation that does not exist, is another
+  Counterparty's or lies outside the stated scope is `404` `CUSTOMER_DATA_NOT_FOUND`, the same answer for each; a
+  customer who may not read the Counterparty's access is `403` `PROFILE_ACCESS_DENIED`. It is its own route
+  (`counterparty-invitation-detail.read`), so that a storefront observes the delivery after the answer of a change.
 - **Repeats.** No lookup covers invitations, so the owner Action answers a repeat itself
   ([Repeating a change](#repeating-a-change)): the same key and body answer the stored result again, without
   `Idempotent-Replayed`, and another body is `422` `ACTION_IDEMPOTENCY_CONFLICT`. The definition declares no
