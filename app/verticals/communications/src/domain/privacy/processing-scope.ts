@@ -29,11 +29,13 @@ export const PrivacyBindingRefSchema = Ref.pipe(Schema.brand('CommunicationsPriv
  * How the subject is LOCATED, never who the subject is: an owner-qualified source record, the Party the source already
  * holds, or the subject Privacy itself bound for a source account whose address is not verified yet (#1406 D.8, a Portal
  * Auth issuance, for example). A locator is not proof of identity or of a right to process, and it is never the intended
- * use; Privacy alone decides whether it names a supported context.
+ * use; Privacy alone decides whether it names a supported context. A source record and a Party target carry the Processing
+ * Activity the source declared for them (#1396), which Privacy's source-processing Read requires (AD-1).
  */
-const SubjectLocatorSchema = Schema.Union([
+export const SubjectLocatorSchema = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal('SOURCE_ASSERTED'),
+    operation: Ref,
     source: Schema.Struct({
       issuer: Ref,
       namespace: Ref,
@@ -43,11 +45,11 @@ const SubjectLocatorSchema = Schema.Union([
       routeRef: Ref,
     }),
   }),
-  Schema.Struct({ kind: Schema.Literal('PARTY_TARGET'), partyRef: CommunicationResourceRefSchema }),
+  Schema.Struct({ kind: Schema.Literal('PARTY_TARGET'), operation: Ref, partyRef: CommunicationResourceRefSchema }),
   Schema.Struct({ bindingRef: PrivacyBindingRefSchema, kind: Schema.Literal('PRIVACY_BINDING') }),
 ]);
 
-type SubjectLocator = typeof SubjectLocatorSchema.Type;
+export type SubjectLocator = typeof SubjectLocatorSchema.Type;
 
 export const ProcessingScopeSchema = Schema.Struct({
   /** The catalog's reference to the Privacy purpose; it must be one the approved type declares. */
@@ -75,7 +77,13 @@ const lengthPrefixed = (parts: readonly string[]): string =>
 
 const subjectParts = (subject: SubjectLocator): readonly string[] => {
   if (subject.kind === 'PARTY_TARGET') {
-    return [subject.kind, subject.partyRef.moduleId, subject.partyRef.resourceType, subject.partyRef.resourceId];
+    return [
+      subject.kind,
+      subject.operation,
+      subject.partyRef.moduleId,
+      subject.partyRef.resourceType,
+      subject.partyRef.resourceId,
+    ];
   }
   if (subject.kind === 'PRIVACY_BINDING') {
     return [subject.kind, subject.bindingRef];
@@ -83,14 +91,15 @@ const subjectParts = (subject: SubjectLocator): readonly string[] => {
   // The source record fields are ordered by name, so the key never depends on how the record was assembled.
   return [
     subject.kind,
+    subject.operation,
     ...Object.entries(subject.source)
       .toSorted(([a], [b]) => a.localeCompare(b))
       .flatMap(([key, value]) => [key, value]),
   ];
 };
 
-/** Equal exactly when two locators name the same source record, Party target or Privacy binding. */
-const subjectLocatorKey = (subject: SubjectLocator): string => lengthPrefixed(subjectParts(subject));
+/** Equal exactly when two locators name the same source record, Party target or Privacy binding, for the same activity. */
+export const subjectLocatorKey = (subject: SubjectLocator): string => lengthPrefixed(subjectParts(subject));
 
 /**
  * Stable identity of a scope: equal exactly when every dimension is, whatever the order of its lists. Nothing else

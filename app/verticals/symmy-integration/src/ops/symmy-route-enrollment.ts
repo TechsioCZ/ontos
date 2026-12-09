@@ -214,7 +214,8 @@ const shellRead = (moduleId: string, entrypointKey: string, required = false): S
 });
 const read = (entrypointKey: string): SymmyRouteCallRef => ({ entrypointKey, schemaVersion: '1' });
 const customerIntakeOperations = [
-  { ...read('privacy.core.api.source-processing-eligibility'), moduleId: 'privacy.core' },
+  // 2: the source-processing Read grew the Communications intended use (AD-1); Symmy's request is unchanged
+  { entrypointKey: 'privacy.core.api.source-processing-eligibility', moduleId: 'privacy.core', schemaVersion: '2' },
   { entrypointKey: 'privacy.core.admit-source-processing-subject', moduleId: 'privacy.core', schemaVersion: '1' },
 ];
 const catalogSourceProducts = read('commerce.catalog.api.catalog-source-products');

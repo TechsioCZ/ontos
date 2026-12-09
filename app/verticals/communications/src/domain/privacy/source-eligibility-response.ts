@@ -10,6 +10,7 @@ import {
   PrivacyScopeIdSchema,
   PrivacySubjectResourceIdSchema,
 } from './processing-scope.ts';
+import type { ProcessingScope } from './processing-scope.ts';
 
 /**
  * Anti-corruption mapping of the Privacy owner's PUBLIC pre-verification eligibility response (`DENIED | ALLOWED`,
@@ -49,6 +50,10 @@ const NotEvaluatedCauseSchema = Schema.Literals([
   'SUBJECT_NOT_FOUND',
 ]);
 
+/** The outcomes a denied answer's evidence can carry, and why Privacy denied: the same in both Privacy Reads. */
+const DeniedEvidenceOutcomeSchema = Schema.Literals(['NOT_ALLOWED', 'INDETERMINATE']);
+const DeniedReasonSchema = Schema.Literals(['AUTHORITY_NOT_CURRENT', 'PROCESSING_NOT_ALLOWED', 'PROTECTED_MATERIAL']);
+
 /** The reference and the dynamic facts the owner says it evaluated. */
 const EchoFields = {
   facts: Schema.Struct({
@@ -70,14 +75,14 @@ export const PrivacySourceEligibilityResponseSchema = Schema.Union([
         Schema.Struct({
           ...EchoFields,
           evidence: OwnerEvidenceSchema,
-          outcome: Schema.Literals(['NOT_ALLOWED', 'INDETERMINATE']),
+          outcome: DeniedEvidenceOutcomeSchema,
         }),
         Schema.Struct({ outcome: Schema.Literal('NOT_EVALUATED'), reasonCode: NotEvaluatedCauseSchema }),
       ]),
     ),
     evaluatedAt: Schema.DateTimeUtcFromString,
     outcome: Schema.Literal('DENIED'),
-    reason: Schema.Literals(['AUTHORITY_NOT_CURRENT', 'PROCESSING_NOT_ALLOWED', 'PROTECTED_MATERIAL']),
+    reason: DeniedReasonSchema,
   }),
   Schema.Struct({
     ...EchoFields,
@@ -88,6 +93,25 @@ export const PrivacySourceEligibilityResponseSchema = Schema.Union([
 ]);
 export type PrivacySourceEligibilityResponse = typeof PrivacySourceEligibilityResponseSchema.Type;
 
+/** The owner's evidence with what the decision is about: Privacy's echo, or the adapter's own declaration. */
+const evidenceAbout = (evidence: OwnerEvidence, echo: EligibilityEvidence['echo']): EligibilityEvidence => ({
+  authoritativeReferences: evidence.authoritativeReferences,
+  echo,
+  evaluatedScope: {
+    controllerRef: evidence.evaluatedScope.controllerRef,
+    dataCategoryRefs: evidence.evaluatedScope.dataCategoryRefs,
+    operation: evidence.evaluatedScope.operation,
+    privacySubjectRef: evidence.evaluatedScope.subjectRef.resourceId,
+    processingScopeRef: evidence.evaluatedScope.processingScopeRef,
+    purposeRef: evidence.evaluatedScope.purposeRef,
+    purposeVersionId: evidence.evaluatedScope.purposeVersionId,
+    recipientRefs: evidence.evaluatedScope.recipientRefs,
+  },
+  policyRevisions: evidence.policyRevisions,
+  reasonCodes: evidence.reasonCodes,
+  trustedDecisionTime: evidence.trustedDecisionTime,
+});
+
 const safeEvidenceOf = (evidence: OwnerEvidence, { facts, intendedUse }: OwnerEcho): EligibilityEvidence => {
   const echo = {
     bindingRef: facts.bindingRef,
@@ -96,23 +120,10 @@ const safeEvidenceOf = (evidence: OwnerEvidence, { facts, intendedUse }: OwnerEc
     recipient: facts.recipientRef,
     sourcePurposeRef: facts.sourcePurposeRef,
   };
-  return {
-    authoritativeReferences: evidence.authoritativeReferences,
-    echo: facts.dataCategoryRefs === undefined ? echo : { ...echo, dataCategoryRefs: facts.dataCategoryRefs },
-    evaluatedScope: {
-      controllerRef: evidence.evaluatedScope.controllerRef,
-      dataCategoryRefs: evidence.evaluatedScope.dataCategoryRefs,
-      operation: evidence.evaluatedScope.operation,
-      privacySubjectRef: evidence.evaluatedScope.subjectRef.resourceId,
-      processingScopeRef: evidence.evaluatedScope.processingScopeRef,
-      purposeRef: evidence.evaluatedScope.purposeRef,
-      purposeVersionId: evidence.evaluatedScope.purposeVersionId,
-      recipientRefs: evidence.evaluatedScope.recipientRefs,
-    },
-    policyRevisions: evidence.policyRevisions,
-    reasonCodes: evidence.reasonCodes,
-    trustedDecisionTime: evidence.trustedDecisionTime,
-  };
+  return evidenceAbout(
+    evidence,
+    facts.dataCategoryRefs === undefined ? echo : { ...echo, dataCategoryRefs: facts.dataCategoryRefs },
+  );
 };
 
 const inconsistent = (evidence: OwnerEvidence, echo: OwnerEcho) =>
@@ -172,6 +183,116 @@ export const eligibilityVerdictOf = (response: PrivacySourceEligibilityResponse)
     : ProcessingEligibilityVerdict.Indeterminate({
         cause: 'INPUTS_NOT_EVIDENCED',
         evidence: safeEvidenceOf(eligibility.evidence, eligibility),
+      });
+};
+
+/* ------------------------------------------------------------------------------------------------ */
+/* A located source record or Party target: Privacy's source-processing Read (AD-1)                 */
+/* ------------------------------------------------------------------------------------------------ */
+
+/**
+ * Why Privacy's source-processing Read evaluated nothing (#1396), facts about its own configuration: no or several exact
+ * contexts, a context, purpose or applicability that is not current, or no such subject for this use.
+ */
+const SourceProcessingNotEvaluatedCauseSchema = Schema.Literals([
+  'APPLICABILITY_NOT_CURRENT',
+  'CONTEXT_NOT_CURRENT',
+  'MULTIPLE_CONTEXTS',
+  'NO_CONTEXT',
+  'PURPOSE_NOT_CURRENT',
+  'SUBJECT_NOT_FOUND',
+]);
+
+/**
+ * Anti-corruption mapping of the Privacy owner's PUBLIC source-processing response (`DENIED | ALLOWED`, #1396). Unlike the
+ * pre-verification answer it echoes no fact of the question: what the decision is about is the adapter's own declaration.
+ */
+export const PrivacySourceProcessingResponseSchema = Schema.Union([
+  Schema.Struct({
+    eligibility: Schema.optionalKey(
+      Schema.Union([
+        Schema.Struct({ evidence: OwnerEvidenceSchema, outcome: DeniedEvidenceOutcomeSchema }),
+        Schema.Struct({
+          outcome: Schema.Literal('NOT_EVALUATED'),
+          reasonCode: SourceProcessingNotEvaluatedCauseSchema,
+        }),
+      ]),
+    ),
+    evaluatedAt: Schema.DateTimeUtcFromString,
+    outcome: Schema.Literal('DENIED'),
+    reason: DeniedReasonSchema,
+  }),
+  Schema.Struct({
+    evaluatedAt: Schema.DateTimeUtcFromString,
+    evidence: OwnerEvidenceSchema,
+    outcome: Schema.Literal('ALLOWED'),
+  }),
+]);
+export type PrivacySourceProcessingResponse = typeof PrivacySourceProcessingResponseSchema.Type;
+
+/**
+ * The scope the adapter put to Privacy for THIS answer: the locator with its activity and the intended use were sent; the
+ * recipient, channel and catalog purpose bind the answer to the message. None of it is Privacy's echo.
+ */
+const declaredOf = (sent: ProcessingScope): EligibilityEvidence['echo'] => ({
+  basis: 'DECLARED_NOT_ECHOED',
+  catalogPurposeRef: sent.catalogPurposeRef,
+  channel: sent.channel,
+  intendedUse: sent.intendedUse,
+  recipient: sent.recipient,
+  subject: sent.subject,
+});
+
+const causeOfSourceNotEvaluated = (reasonCode: typeof SourceProcessingNotEvaluatedCauseSchema.Type) => {
+  if (reasonCode === 'MULTIPLE_CONTEXTS') {
+    return 'CONTEXT_AMBIGUOUS' as const;
+  }
+  return reasonCode === 'PURPOSE_NOT_CURRENT' ? ('PURPOSE_NOT_CURRENT' as const) : ('CONTEXT_NOT_SUPPORTED' as const);
+};
+
+/**
+ * The owner results of the source-processing Read, by exactly the rules of `eligibilityVerdictOf`: ALLOWED only on evidence
+ * that says ALLOWED, a prohibition only with the owner's evidence, nothing evaluated names why, and protected material is
+ * its own stop. `sent` is the scope the adapter asked about; it is kept as the declaration the evidence is about.
+ */
+export const sourceProcessingVerdictOf = (
+  response: PrivacySourceProcessingResponse,
+  sent: ProcessingScope,
+): ProcessingEligibilityVerdictCase => {
+  const declared = declaredOf(sent);
+  const about = (evidence: OwnerEvidence) => evidenceAbout(evidence, declared);
+  if (response.outcome === 'ALLOWED') {
+    return response.evidence.outcome === 'ALLOWED'
+      ? ProcessingEligibilityVerdict.Allowed({ evidence: about(response.evidence) })
+      : ProcessingEligibilityVerdict.Indeterminate({
+          cause: 'EVIDENCE_INCONSISTENT',
+          evidence: about(response.evidence),
+        });
+  }
+  const { eligibility } = response;
+  if (eligibility?.outcome === 'NOT_EVALUATED') {
+    return ProcessingEligibilityVerdict.Indeterminate({ cause: causeOfSourceNotEvaluated(eligibility.reasonCode) });
+  }
+  if (response.reason === 'AUTHORITY_NOT_CURRENT') {
+    return ProcessingEligibilityVerdict.Indeterminate({ cause: 'CONTEXT_NOT_SUPPORTED' });
+  }
+  if (response.reason === 'PROTECTED_MATERIAL') {
+    return ProcessingEligibilityVerdict.Indeterminate({ cause: 'PROTECTED_MATERIAL' });
+  }
+  if (eligibility === undefined) {
+    return ProcessingEligibilityVerdict.Indeterminate({ cause: 'EVIDENCE_MISSING' });
+  }
+  if (eligibility.evidence.outcome !== eligibility.outcome) {
+    return ProcessingEligibilityVerdict.Indeterminate({
+      cause: 'EVIDENCE_INCONSISTENT',
+      evidence: about(eligibility.evidence),
+    });
+  }
+  return eligibility.outcome === 'NOT_ALLOWED'
+    ? ProcessingEligibilityVerdict.NotAllowed({ basis: 'EVALUATED_PROHIBITION', evidence: about(eligibility.evidence) })
+    : ProcessingEligibilityVerdict.Indeterminate({
+        cause: 'INPUTS_NOT_EVIDENCED',
+        evidence: about(eligibility.evidence),
       });
 };
 

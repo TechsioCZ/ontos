@@ -490,7 +490,7 @@ const privacyNormalRule = {
   entrypointKey: privacyKey,
   jobKey: 'party-privacy-check',
   legalEntityScope: 'required',
-  schemaVersion: '1',
+  schemaVersion: '2',
   sourceWorkloadKey: targetWorkload,
   workloadKey: privacyWorkload,
 } as const;
@@ -758,7 +758,7 @@ const contractInputs = () => {
               entrypointKey: targetKey,
               evidence: ['party.registry.evidence.current-source'],
               key: privacyRequirement,
-              provider: { entrypointKey: privacyKey, moduleId: 'privacy.core', schemaVersion: '1' },
+              provider: { entrypointKey: privacyKey, moduleId: 'privacy.core', schemaVersion: '2' },
             },
             {
               condition: 'party.registry.condition.tenant-check',
@@ -772,7 +772,7 @@ const contractInputs = () => {
               entrypointKey: recoveryKey,
               evidence: ['party.registry.evidence.exact-original-owner'],
               key: privacyRecoveryRequirement,
-              provider: { entrypointKey: privacyKey, moduleId: 'privacy.core', schemaVersion: '1' },
+              provider: { entrypointKey: privacyKey, moduleId: 'privacy.core', schemaVersion: '2' },
             },
           ],
           schemaVersion: '1',

@@ -1230,6 +1230,19 @@ const traceSourceStage = (stage: string) =>
   );
 
 const communicationsAppId = 'communications';
+/** The registered workload under which the Communications module asks this Read without a delegated actor (AD-1). */
+const communicationsSourceProcessingWorkload = 'privacy.core.communications-source-processing-check';
+
+/** The sealed registered call of the Communications module under its own workload; never a recovery. */
+const isCommunicationsWorkloadCall = (scope: OperationalScope): boolean => {
+  const workload = readVerifiedGatewayWorkload(scope);
+  return (
+    workload !== undefined &&
+    workload.sourceAppId === communicationsAppId &&
+    workload.workloadKey === communicationsSourceProcessingWorkload &&
+    workload.recovery === undefined
+  );
+};
 
 /**
  * The calling module identity must equal the consumer the request claims, in both directions. The Shell signs the calling
@@ -1238,19 +1251,17 @@ const communicationsAppId = 'communications';
  * - `communications.core` is claimed only by the Communications module, and the Communications module may claim nothing else.
  * The auth method of a Communications call is not fixed here: the configured context entry pins the exact auth method
  * of the deployment, so only that one is ever evaluated. The other declared owners keep their existing admission
- * (this read is not wider for them); Communications may not
- * borrow their identity. Registered workload callers (`registered-workload-callers.mts`) are the Symmy-worker path of
- * this check workload and are not widened here: Communications is a delegated module actor, not a registered worker, and
- * its production wiring belongs to the d21-07 composition.
+ * (this read is not wider for them); Communications may not borrow their identity. Communications reaches this Read either
+ * as a verified delegated module actor or as its own registered workload
+ * (`privacy.core.communications-source-processing-check`, AD-1); the shared Symmy check workload never admits it.
  */
 export const sourceProcessingCallerAdmitted = (consumerModuleId: string, scope: OperationalScope): boolean => {
   const appId = readVerifiedGatewayActor(scope)?.appId;
   if (consumerModuleId === SymmyCustomerSourceIntakeConsumerModule) {
     return scope.authMethod === 'api_key' && appId === symmyIntegrationAppId;
   }
-  return consumerModuleId === CommunicationsSourceProcessingConsumerModule
-    ? appId === communicationsAppId
-    : appId !== communicationsAppId;
+  const communications = appId === communicationsAppId || isCommunicationsWorkloadCall(scope);
+  return consumerModuleId === CommunicationsSourceProcessingConsumerModule ? communications : !communications;
 };
 
 /** The governed Read body: bind the caller to its claimed consumer, then evaluate the exact current context. */
@@ -1345,10 +1356,12 @@ export const sourceProcessingEligibilityRead = defineRead(
       selectors: [],
     },
     accessKind: 'detail',
+    // Communications asks as its own registered workload (AD-1), as it asks the pre-verification Read; the handler admits
+    // only that module's sealed call for the Communications consumer, so holding the key grants nobody anything else
     accessWorkload: {
       reason:
         'Only explicitly enrolled source-processing machine workers may check their exact current Privacy context',
-      workloads: ['privacy.core.source-processing-check'],
+      workloads: ['privacy.core.source-processing-check', 'privacy.core.communications-source-processing-check'],
     },
     entrypoint: sourceProcessingEligibilityEntrypoint,
     evidencePolicy: {
@@ -1361,7 +1374,8 @@ export const sourceProcessingEligibilityRead = defineRead(
     policies: [],
     readKey: 'privacy.core.api.source-processing-eligibility',
     resultSchema: SourceProcessingEligibilityResponseSchema,
-    schemaVersion: '1',
+    // 2: a Communications request names its intended use (AD-1, AD-7)
+    schemaVersion: '2',
   },
   Effect.fn('Privacy.sourceProcessingEligibilityRead')(function* sourceRead(
     input: SourceProcessingEligibilityRequest,
