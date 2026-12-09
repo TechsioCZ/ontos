@@ -213,7 +213,7 @@ const INVITATION_RELAY_KEY = 'commerce.customer-context.counterparty-invitation-
 const PARTY_ADDRESS_KEY = 'party.registry.invitation-original-address-read';
 const HANDOFF_JOB = 'communications.core.message-handoff';
 const PREPARE_WORKER = OWNER_ASK_CONSUMERS.PREPARE_HANDOFF;
-const RECONCILE_WORKER = OWNER_ASK_CONSUMERS.RECONCILE_EVIDENCE;
+const RECONCILE_WORKER = 'communications.core.reconcile-provider-evidence';
 const HANDOFF_RELAY_ACTION = 'communications.core.relay-message-handoff';
 const PORTAL_RELAY_ACTION = 'commerce.customer-context.relay-portal-auth-communication-request';
 const INVITATION_RELAY_ACTION = 'commerce.customer-context.relay-counterparty-invitation-communication';
@@ -713,9 +713,11 @@ const world = Effect.gen(function* admissionWorld() {
   /** Communications asking an owner inside its own claimed delivery, as its adapters build the subject. */
   const handoffAsk = (name: OwnerCallName, delivery: Delivery, extra: Record<string, string> = {}) => {
     const call = OWNER_CALLS[name];
-    const consumer = delivery.workerKey === PREPARE_WORKER ? PREPARE_WORKER : RECONCILE_WORKER;
+    // the reconcile worker asks no owner and holds no requirement (T4-7)
+    const requirementKey =
+      delivery.workerKey === PREPARE_WORKER ? ownerAskRequirementKey(PREPARE_WORKER, call.ask) : undefined;
     return issue(COMMUNICATIONS_APP, call.audience, {
-      ...workerSubject(delivery, call.declarationKey, ownerAskRequirementKey(consumer, call.ask)),
+      ...workerSubject(delivery, call.declarationKey, requirementKey),
       ...extra,
     });
   };

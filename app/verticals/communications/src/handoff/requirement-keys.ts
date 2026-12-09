@@ -2,15 +2,11 @@
  * The operations that ask ANOTHER owner something Now: the intake Action and the pre-handoff worker. Core binds an operation
  * requirement to ONE consuming entrypoint, so each of them names its own requirement for the same ask.
  *
- * `RECONCILE_EVIDENCE` is kept ON PURPOSE although `reconcile-provider-evidence` asks no owner since #1632: it hands a due
- * continuation to the handoff relay, and the pre-handoff worker asks. No registered workload call names that worker, so the
- * Shell issues nothing for these requirements and they grant nothing. They are not removed here because the invitation lane
- * (unmerged) adds its own `RECONCILE_EVIDENCE` keys to this file and pins them in the manifest, the admission test and the
- * module contract test; removing them on both sides in one merge is a follow-up (listed in `MESSAGING_ADAPTER.md`, "Gaps and their owners").
+ * The reconcile worker (`communications.core.reconcile-provider-evidence`) asks no owner since #1632: it hands a due continuation
+ * to the handoff relay, and the pre-handoff worker asks. It is therefore no consumer here and declares no requirement (T4-7).
  */
 export const OWNER_ASK_CONSUMERS = {
   PREPARE_HANDOFF: 'communications.core.prepare-message-handoff',
-  RECONCILE_EVIDENCE: 'communications.core.reconcile-provider-evidence',
   SUBMIT: 'communications.core.submit-communication-request',
 } as const;
 
@@ -53,8 +49,6 @@ export const OWNER_ASKS = {
     ],
     keys: {
       [OWNER_ASK_CONSUMERS.PREPARE_HANDOFF]: 'communications.core.requirement.prepare-handoff-auth-issuance-source',
-      [OWNER_ASK_CONSUMERS.RECONCILE_EVIDENCE]:
-        'communications.core.requirement.reconcile-evidence-auth-issuance-source',
       [OWNER_ASK_CONSUMERS.SUBMIT]: 'communications.core.requirement.submit-auth-issuance-source',
     },
     provider: {
@@ -72,8 +66,6 @@ export const OWNER_ASKS = {
     ],
     keys: {
       [OWNER_ASK_CONSUMERS.PREPARE_HANDOFF]: 'communications.core.requirement.prepare-handoff-invitation-assessment',
-      [OWNER_ASK_CONSUMERS.RECONCILE_EVIDENCE]:
-        'communications.core.requirement.reconcile-evidence-invitation-assessment',
       [OWNER_ASK_CONSUMERS.SUBMIT]: 'communications.core.requirement.submit-invitation-assessment',
     },
     provider: {
@@ -108,8 +100,6 @@ export const OWNER_ASKS = {
     keys: {
       [OWNER_ASK_CONSUMERS.PREPARE_HANDOFF]:
         'communications.core.requirement.prepare-handoff-privacy-source-processing',
-      [OWNER_ASK_CONSUMERS.RECONCILE_EVIDENCE]:
-        'communications.core.requirement.reconcile-evidence-privacy-source-processing',
       [OWNER_ASK_CONSUMERS.SUBMIT]: 'communications.core.requirement.submit-privacy-source-processing',
     },
     provider: {
@@ -124,8 +114,6 @@ export const OWNER_ASKS = {
     evidence: ['communications.core.evidence.privacy.current-pre-verification-eligibility'],
     keys: {
       [OWNER_ASK_CONSUMERS.PREPARE_HANDOFF]: 'communications.core.requirement.prepare-handoff-privacy-pre-verification',
-      [OWNER_ASK_CONSUMERS.RECONCILE_EVIDENCE]:
-        'communications.core.requirement.reconcile-evidence-privacy-pre-verification',
       [OWNER_ASK_CONSUMERS.SUBMIT]: 'communications.core.requirement.submit-privacy-pre-verification',
     },
     provider: {
