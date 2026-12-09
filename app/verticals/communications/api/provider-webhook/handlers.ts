@@ -115,7 +115,7 @@ const absent = noStore.pipe(Effect.andThen(Effect.fail(notFound)));
 
 /** Whether this assembly mounts the route: read once, when the assembly is built (`providerWebhookEnabled`). */
 class ProviderWebhookRoute extends Context.Service<ProviderWebhookRoute, { readonly enabled: boolean }>()(
-  'communications/ProviderWebhookRoute',
+  '@app/communications/api/provider-webhook/handlers/ProviderWebhookRoute',
 ) {}
 
 const providerWebhookRouteLive = Layer.effect(
