@@ -15,7 +15,7 @@ import {
 import type { DemoResetChildEnvironment } from './reset-configuration.mts';
 
 const workspaceRoot = path.resolve(import.meta.dirname, '../..');
-const ResetStepSchema = Schema.Literals(['migrate', 'activate', 'reset', 'validate']);
+const ResetStepSchema = Schema.Literals(['migrate', 'scope', 'activate', 'reset', 'validate']);
 type ResetStep = typeof ResetStepSchema.Type;
 export const makeDemoResetCommand = (environment: DemoResetChildEnvironment, step: ResetStep) => {
   const options = {
@@ -28,6 +28,13 @@ export const makeDemoResetCommand = (environment: DemoResetChildEnvironment, ste
   } satisfies ChildProcess.CommandOptions;
   if (step === 'migrate') {
     return ChildProcess.make('pnpm', ['db:migrate'], options);
+  }
+  if (step === 'scope') {
+    return ChildProcess.make(
+      process.execPath,
+      [path.join(workspaceRoot, 'scripts/siampark/bootstrap-demo-access-scope.mts')],
+      options,
+    );
   }
   if (step === 'activate') {
     return ChildProcess.make(
@@ -52,6 +59,8 @@ export const executeDemoReset = Effect.fn('NajemparkDemo.executeGuardedReset')(f
     return yield* execute('validate');
   }
   yield* execute('migrate');
+  // A demo tenant older than Authorization v2 has no access scope yet; activation refuses a tenant without one.
+  yield* execute('scope');
   yield* execute('activate');
   return yield* execute('reset');
 });

@@ -112,7 +112,7 @@ it.effect('explains the rejected check without including the configured values',
 );
 
 it.effect(
-  'readonly validation never migrates or resets the database; writes migrate and activate the catalog before seeding',
+  'readonly validation never migrates or resets the database; writes migrate, fence the demo tenant and activate the catalog before seeding',
   () =>
     Effect.gen(function* ordersValidatedReset() {
       const readonlySteps: string[] = [];
@@ -128,7 +128,7 @@ it.effect(
           writeSteps.push(step);
         }),
       );
-      expect(writeSteps).toEqual(['migrate', 'activate', 'reset']);
+      expect(writeSteps).toEqual(['migrate', 'scope', 'activate', 'reset']);
       const failedSteps: string[] = [];
       const exit = yield* Effect.exit(
         executeDemoReset(local, false, (step) => {
