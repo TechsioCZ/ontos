@@ -87,7 +87,7 @@ export const portalAuthIssuanceSourceRead = defineRead(
     policies: [],
     readKey: 'commerce.customer-context.api.portal-auth-issuance-source',
     resultSchema: PortalAuthIssuanceSourceResponseSchema,
-    schemaVersion: '1',
+    schemaVersion: '2',
   },
   (
     input,

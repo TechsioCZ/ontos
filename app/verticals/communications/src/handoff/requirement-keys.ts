@@ -54,7 +54,7 @@ export const OWNER_ASKS = {
     provider: {
       entrypointKey: 'commerce.customer-context.api.portal-auth-issuance-source',
       moduleId: CUSTOMER_CONTEXT_MODULE,
-      schemaVersion: '1',
+      schemaVersion: '2',
     },
   },
   /** The invitation owner's judgement of one committed proof, its address mask and the approved company name (#1405). */
