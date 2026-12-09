@@ -29,8 +29,8 @@ export interface SealedProofRetentionObligation {
   readonly handedTo: 'PRIVACY_OWNER';
   readonly owner: 'commerce.customer-context';
   readonly pendingInputs: typeof SEALED_PROOF_RETENTION_PENDING_INPUTS;
-  /** No approved retention reference exists, so the obligation is open until the Privacy owner closes it. */
-  readonly state: 'OPEN';
+  /** No status lives here: Privacy's External Obligation ledger is the only authority over it (AD-11, AD-12). */
+  readonly statusAuthority: 'PRIVACY_EXTERNAL_OBLIGATION_LEDGER';
   /** Where the material is persisted. */
   readonly stored: {
     readonly columns: readonly ['sealed_delivery_material'];
@@ -46,7 +46,7 @@ export const SEALED_PROOF_RETENTION_OBLIGATION: SealedProofRetentionObligation =
   handedTo: 'PRIVACY_OWNER',
   owner: 'commerce.customer-context',
   pendingInputs: SEALED_PROOF_RETENTION_PENDING_INPUTS,
-  state: 'OPEN',
+  statusAuthority: 'PRIVACY_EXTERNAL_OBLIGATION_LEDGER',
   stored: Object.freeze({
     columns: ['sealed_delivery_material'] as const,
     table: 'counterparty_invitation_claim_proofs' as const,

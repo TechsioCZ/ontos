@@ -72,7 +72,11 @@ type DeclaredEcho = Extract<Echo, { readonly basis: 'DECLARED_NOT_ECHOED' }>;
 const sameUse = (echo: Echo, scope: ProcessingScope) =>
   echo.intendedUse.ref === scope.intendedUse.ref && echo.intendedUse.version === scope.intendedUse.version;
 
-/** The adapter's own declaration for a source-processing answer, and the activity Privacy resolved, are exactly the scope. */
+/**
+ * A source-processing answer applies only to the question asked. Privacy itself enforces the intended use and the Legal Entity
+ * when it matches its context; the echo compared here is the adapter's own copy of the asked scope, so what Communications really
+ * checks of Privacy's answer is the activity it evaluated (`evaluatedScope.operation`).
+ */
 const declarationCoversScope = (echo: DeclaredEcho, evidence: EligibilityEvidence, scope: ProcessingScope) =>
   scope.subject.kind !== 'PRIVACY_BINDING' &&
   subjectLocatorKey(echo.subject) === subjectLocatorKey(scope.subject) &&
