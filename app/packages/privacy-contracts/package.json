@@ -13,6 +13,7 @@
     "./domain/privacy-measure-handoff": "./src/domain/privacy-measure-handoff.ts",
     "./domain/privacy-owner-scope": "./src/domain/privacy-owner-scope.ts",
     "./domain/privacy-subject": "./src/domain/privacy-subject.ts",
+    "./domain/source-processing-source": "./src/domain/source-processing-source.ts",
     "./domain/processing-scope-ref": "./src/domain/processing-scope-ref.ts",
     "./outbox/privacy-measure-dispatched": "./src/outbox/privacy-measure-dispatched.ts",
     "./pre-verification-eligibility": "./src/apis/pre-verification-eligibility.ts",
