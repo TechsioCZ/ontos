@@ -19,6 +19,7 @@ import {
   nativeServices,
 } from '@app/communications/testing/source-owner-world';
 import type { CommunicationRequestEncoded } from '@app/communications/testing/source-owner-world';
+import { OutboxWorkerDeferred } from '@app/core-runtime/outbox/worker';
 import { Context, Effect, FileSystem, Layer, Option, Schema, Stream } from 'effect';
 import { assert, describe, expect, layer } from 'effect-rstest';
 import { HttpClientError } from 'effect/http';
@@ -568,10 +569,11 @@ describe('The real invitation owner and Communications, composed to the provider
               const before = yield* communications.intentRows;
               const asked = releasesAsked().length;
               const reads = owner.reads.length;
-              // the reference is visible before its commit (injected: the product commits both together)
+              // the reference is visible before its commit (injected: the product commits both together); an unconfirmed
+              // source is not final, so the hop waits while the invitation is valid (T3-31): a deferral, never a rejection
               for (let delivery = 0; delivery < 2; delivery += 1) {
                 const failure = yield* owner.publish(held.delivery, submit('FICTIONAL_PRIVACY')).pipe(Effect.flip);
-                expect(failure).toMatchObject({ retryable: true });
+                expect(Schema.is(OutboxWorkerDeferred)(failure)).toBe(true);
               }
               expect(owner.reads.slice(reads).map(({ answer }) => answer)).toEqual(['UNCONFIRMED', 'UNCONFIRMED']);
               expect(yield* communications.intentRows).toHaveLength(before.length);
