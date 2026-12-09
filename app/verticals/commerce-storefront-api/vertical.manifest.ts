@@ -17,6 +17,7 @@ import { RetailProductPriceChannelApi } from '@app/commerce-storefront-api-contr
 import { RetailProfileChannelApi } from '@app/commerce-storefront-api-contracts/retail-profile';
 import { ContentsChannelApi } from '@app/commerce-storefront-api-contracts/contents';
 import { CounterpartyInvitationChannelApi } from '@app/commerce-storefront-api-contracts/counterparty-invitation';
+import { CounterpartyInvitationDetailChannelApi } from '@app/commerce-storefront-api-contracts/counterparty-invitation-detail';
 import { InvitationAcceptanceChannelApi } from '@app/commerce-storefront-api-contracts/invitation-acceptance';
 import { RetailConsentChangeChannelApi } from '@app/commerce-storefront-api-contracts/retail-consent-change';
 import { RetailConsentsChannelApi } from '@app/commerce-storefront-api-contracts/retail-consents';
@@ -50,6 +51,7 @@ export const commerceStorefrontApiManifest = defineOntosModuleManifest({
       'counterparty-access-change': CounterpartyAccessChangeChannelApi,
       'counterparty-address-book': CounterpartyAddressBookChannelApi,
       'counterparty-invitation': CounterpartyInvitationChannelApi,
+      'counterparty-invitation-detail': CounterpartyInvitationDetailChannelApi,
       'counterparty-payment-terms': CounterpartyPaymentTermsChannelApi,
       'counterparty-profile': CounterpartyProfileChannelApi,
       'invitation-acceptance': InvitationAcceptanceChannelApi,

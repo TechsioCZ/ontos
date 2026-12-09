@@ -58,6 +58,7 @@ const addressDefaults = `${customerContext}.api.saved-address-defaults`;
 const paymentTermEntitlements = `${customerContext}.api.customer-payment-term-entitlement-read`;
 const currentPaymentTerms = 'payment.term-catalog.api.current-payment-terms';
 const accessList = `${customerContext}.api.counterparty-commerce-access-list`;
+const invitationRead = `${customerContext}.api.counterparty-access-invitation-read`;
 
 /**
  * The signed-in customer's current payment terms: Customer Context answers which terms the stated profile holds, as the
@@ -234,13 +235,15 @@ export const channelRoutes = {
   'counterparty-invitation.create': {
     channels: counterpartyOnly,
     form: 'customerAction',
-    ownerCalls: [currentApplication, `${customerContext}.create-counterparty-access-invitation`],
+    ownerCalls: [currentApplication, `${customerContext}.create-counterparty-access-invitation`, invitationRead],
   },
   'counterparty-invitation.deliver': {
     channels: counterpartyOnly,
     form: 'customerAction',
-    ownerCalls: [currentApplication, `${customerContext}.resend-counterparty-access-invitation`],
+    ownerCalls: [currentApplication, `${customerContext}.resend-counterparty-access-invitation`, invitationRead],
   },
+  /** The invitation and the delivery its owner recorded, as the customer who may read the Counterparty's access. */
+  'counterparty-invitation-detail.read': counterpartyRead(invitationRead),
   'counterparty-invitation.revoke': {
     channels: counterpartyOnly,
     form: 'customerAction',

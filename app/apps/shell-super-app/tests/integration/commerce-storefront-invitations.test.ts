@@ -5,6 +5,7 @@ import { expect, it } from 'effect-rstest';
 import {
   StorefrontCounterpartyInvitationCreateResponseSchema,
   StorefrontCounterpartyInvitationDeliveryResponseSchema,
+  StorefrontCounterpartyInvitationReadResponseSchema,
 } from '../../../../packages/commerce-storefront-api-contracts/src/counterparty-invitation.ts';
 import { makeCommerceExternalIdentityDeployment } from '../../api/auth/commerce-external-identity-deployment.ts';
 import { makeAuthDatabase } from '../../api/auth/db/client.ts';
@@ -49,6 +50,12 @@ import {
  * Registry, as that customer, whether the named e-mail contact belongs to the Counterparty's company: the Shell relays
  * the customer from Customer Context to Party Registry only (ADR-0035, amendment of 8 December 2026). No Communications
  * worker runs, so no delivery is ever confirmed and every answer says so.
+ *
+ * The answers state the delivery the owner RECORDED for the invitation's newest message (`delivery`): none until an
+ * outcome is recorded, and then no more than the provider accepted it. No provider ran and no Communications worker
+ * observed anything here, so the outcomes are written the way the owner's outcome observer writes them, through the
+ * owner's own SQL routine `record_invitation_communication_outcome` (this test is the writer, not the worker). A state so
+ * seeded proves what the storefront shows of the owner's record; it is not delivery evidence.
  */
 
 const apiBase = '/commerce-storefront-api-api/storefront/v1';
@@ -162,6 +169,44 @@ const seedInvitationWorld = Effect.fn(function* seedInvitationWorld(world: World
   };
 });
 
+/**
+ * Records one outcome on the newest proof of an invitation as the owner's outcome observer does: the owner's routine, in
+ * the invitation's own Tenant and company, which the routine's scope guard reads from the transaction.
+ */
+const recordOwnerOutcome = (
+  world: World,
+  invitationId: string,
+  outcome: 'FAILED' | 'NOT_SENT' | 'SENT',
+  codes: readonly string[],
+) => {
+  const { companyA, sql, tenantA } = world;
+  return sql(
+    `do $record$
+     declare newest text; result text;
+     begin
+       perform set_config('ontos.tenant_id', '${tenantA}', true);
+       perform set_config('ontos.legal_entity_id', '${companyA}', true);
+       select proof.proof_reference into newest
+         from commerce_customer_context.counterparty_invitation_claim_proofs as proof
+        where proof.tenant_id = '${tenantA}'::uuid and proof.invitation_id = '${invitationId}'::uuid
+        order by proof.created_at desc, proof.counterparty_invitation_claim_proof_id desc
+        limit 1;
+       if newest is null then
+         raise exception 'the invitation has no proof';
+       end if;
+       select recorded.operation_outcome into result
+         from commerce_customer_context.record_invitation_communication_outcome(
+                '${tenantA}'::uuid, '${companyA}'::uuid, '${invitationId}'::uuid, newest,
+                '${outcome}', ${codes.length === 0 ? 'null' : `'${codes.join(',')}'`}
+              ) as recorded;
+       if result is distinct from 'RECORDED' then
+         raise exception 'the owner recorded nothing';
+       end if;
+     end
+     $record$`,
+  );
+};
+
 /** What an answer may carry: never the address, the proof, the delivery reference or the inviter. */
 const keepsOwnerFactsBack = (answer: Answer, ...withheld: readonly string[]) => {
   for (const value of [inviteeAddress, strangerAddress, 'deliveryReference', 'invitedBy', ...withheld]) {
@@ -169,17 +214,119 @@ const keepsOwnerFactsBack = (answer: Answer, ...withheld: readonly string[]) => 
   }
 };
 
+type StorefrontCall = (
+  path: string,
+  request: {
+    readonly body?: Schema.JsonObject;
+    readonly idempotencyKey?: string;
+    readonly ifMatch?: string;
+    readonly method?: string;
+  },
+) => Effect.Effect<Answer>;
+
+/** An ISO instant exactly as the owner's record states it. */
+const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u;
+
+/**
+ * Reading an invitation shows the delivery the owner recorded for its newest message, and no more than the owner
+ * recorded: the provider accepting it is not a delivery, a failure is a failure, and a new delivery starts unobserved
+ * again, whatever the message before it came to. The outcomes are written as the owner's outcome observer writes them.
+ * Returns the invitation's revision after its last new delivery.
+ */
+const observesRecordedDelivery = Effect.fn(function* observesRecordedDelivery(
+  world: World,
+  call: StorefrontCall,
+  {
+    bought,
+    invitation,
+    invitationId,
+    invitations,
+    revision,
+    seeded,
+  }: {
+    readonly bought: Effect.Success<ReturnType<typeof seedInvitationWorld>>['bought'];
+    readonly invitation: string;
+    readonly invitationId: string;
+    readonly invitations: string;
+    readonly revision: number;
+    readonly seeded: Effect.Success<ReturnType<typeof seedInvitationWorld>>;
+  },
+) {
+  const { inviteeContact, representative } = seeded;
+  const read = (scope = 'COUNTERPARTY') => call(`${invitation}?scope=${scope}`, { method: 'GET' });
+  const observed = Effect.fn(function* observed(
+    expected: 'FAILED' | 'NOT_OBSERVED' | 'NOT_SENT' | 'PROVIDER_ACCEPTED',
+  ) {
+    const answer = yield* read();
+    const body = yield* decoded(world, answer, StorefrontCounterpartyInvitationReadResponseSchema, 200);
+    expect(body.delivery.state).toBe(expected);
+    expect(body.invitation).toMatchObject({ invitationId, state: 'PENDING' });
+    // The invitation's own revision for the next `If-Match`, and the notice that no state here is a delivery
+    expect(answer.headers.get('etag')).toBe(entityTag(body.invitation.revision));
+    expect(body.notices).toMatchObject([{ code: 'INVITATION_DELIVERY_UNCONFIRMED' }]);
+    expect(answer.text).not.toContain('DELIVERED');
+    keepsOwnerFactsBack(
+      answer,
+      inviteeContact.contactPointId,
+      representative.principalId,
+      'NoAddress',
+      'SubmittedByProvider',
+    );
+    return body;
+  });
+
+  // The message was committed and nothing was observed of it: no instant, no state of a message that left
+  const before = yield* observed('NOT_OBSERVED');
+  expect(before.delivery).not.toHaveProperty('observedAt');
+  expect(before.invitation.revision).toBe(revision);
+
+  // The provider accepted the message: that is all it states, with the instant the owner recorded it
+  yield* recordOwnerOutcome(world, invitationId, 'SENT', ['SubmittedByProvider']);
+  const accepted = yield* observed('PROVIDER_ACCEPTED');
+  expect(accepted.delivery.observedAt).toMatch(ISO_INSTANT);
+
+  // A later observation replaces it, and its codes stay with the owner
+  yield* recordOwnerOutcome(world, invitationId, 'FAILED', ['NoAddress']);
+  const failed = yield* observed('FAILED');
+  expect(failed.delivery.observedAt).toMatch(ISO_INSTANT);
+  expect(failed.delivery.observedAt).not.toBe(accepted.delivery.observedAt);
+  expect(failed.delivery).toStrictEqual({ observedAt: failed.delivery.observedAt, state: 'FAILED' });
+
+  // A new delivery is a new message: the answer states nothing of the earlier one's failure, and neither does the read
+  const resent = yield* call(`${invitation}/deliveries?scope=COUNTERPARTY`, {
+    idempotencyKey: yield* uuid,
+    ifMatch: entityTag(revision),
+    method: 'POST',
+  });
+  const again = yield* decoded(world, resent, StorefrontCounterpartyInvitationDeliveryResponseSchema, 201);
+  expect(again).toMatchObject({ delivery: { state: 'NOT_OBSERVED' }, outcome: 'RESENT' });
+  expect(again.invitation.revision).toBeGreaterThan(revision);
+  yield* observed('NOT_OBSERVED');
+  yield* recordOwnerOutcome(world, invitationId, 'NOT_SENT', ['NoAddress']);
+  yield* observed('NOT_SENT');
+
+  // An invitation outside the stated scope, one that does not exist and one of a Counterparty the representative does
+  // not administer are refused, and the refusal says nothing of any delivery.
+  const wrongScope = yield* read('STOREFRONT');
+  yield* expectProblem(world, wrongScope, 404, 'CUSTOMER_DATA_NOT_FOUND');
+  const absent = yield* call(`${invitations}/${yield* uuid}?scope=COUNTERPARTY`, { method: 'GET' });
+  yield* expectProblem(world, absent, 404, 'CUSTOMER_DATA_NOT_FOUND');
+  const foreign = yield* call(
+    `counterparties/${bought.counterpartyId}/invitations/${invitationId}?scope=COUNTERPARTY`,
+    {
+      method: 'GET',
+    },
+  );
+  yield* expectProblem(world, foreign, 403, 'PROFILE_ACCESS_DENIED');
+  for (const refusal of [wrongScope, absent, foreign]) {
+    expect(refusal.text).not.toMatch(/NOT_SENT|PROVIDER_ACCEPTED|FAILED|NOT_OBSERVED|observedAt|NoAddress/u);
+  }
+  return again.invitation.revision;
+});
+
 const createsResendsAndRevokes = Effect.fn(function* createsResendsAndRevokes(
   world: World,
-  call: (
-    path: string,
-    request: {
-      readonly body?: Schema.JsonObject;
-      readonly idempotencyKey?: string;
-      readonly ifMatch?: string;
-      readonly method?: string;
-    },
-  ) => Effect.Effect<Answer>,
+  call: StorefrontCall,
   seeded: Effect.Success<ReturnType<typeof seedInvitationWorld>>,
 ) {
   const { administered, bought, inviteeContact, representative, strangerContact } = seeded;
@@ -225,9 +372,12 @@ const createsResendsAndRevokes = Effect.fn(function* createsResendsAndRevokes(
   const answered = yield* decoded(world, created, StorefrontCounterpartyInvitationCreateResponseSchema, 201);
   expect(answered).toMatchObject({
     invitation: { expiresAt: statement.expiresAt, permissions, scope: 'COUNTERPARTY', state: 'PENDING' },
+    // Nothing is recorded for the new message yet: not observed, and never a delivery
+    delivery: { state: 'NOT_OBSERVED' },
     notices: [{ code: 'INVITATION_DELIVERY_UNCONFIRMED' }],
     outcome: 'CREATED',
   });
+  expect(answered.delivery).not.toHaveProperty('observedAt');
   const { invitationId, revision } = answered.invitation;
   expect(created.headers.get('location')).toBe(`${apiBase}/${invitations}/${invitationId}`);
   expect(created.headers.get('etag')).toBe(entityTag(revision));
@@ -249,6 +399,7 @@ const createsResendsAndRevokes = Effect.fn(function* createsResendsAndRevokes(
     method: 'POST',
   });
   expect(yield* decoded(world, pending, StorefrontCounterpartyInvitationCreateResponseSchema, 200)).toMatchObject({
+    delivery: { state: 'NOT_OBSERVED' },
     invitation: { invitationId, permissions, revision, state: 'PENDING' },
     outcome: 'ALREADY_PENDING',
   });
@@ -267,6 +418,7 @@ const createsResendsAndRevokes = Effect.fn(function* createsResendsAndRevokes(
   const resent = yield* call(deliveries, { idempotencyKey: yield* uuid, ifMatch: entityTag(revision), method: 'POST' });
   const delivery = yield* decoded(world, resent, StorefrontCounterpartyInvitationDeliveryResponseSchema, 201);
   expect(delivery).toMatchObject({
+    delivery: { state: 'NOT_OBSERVED' },
     invitation: { invitationId, state: 'PENDING' },
     notices: [{ code: 'INVITATION_DELIVERY_UNCONFIRMED' }],
     outcome: 'RESENT',
@@ -282,9 +434,18 @@ const createsResendsAndRevokes = Effect.fn(function* createsResendsAndRevokes(
     'ACTION_REVISION_CONFLICT',
   );
 
+  const latestRevision = yield* observesRecordedDelivery(world, call, {
+    bought,
+    invitation,
+    invitationId,
+    invitations,
+    revision: delivery.invitation.revision,
+    seeded,
+  });
+
   const revoked = yield* call(`${invitation}?scope=COUNTERPARTY`, {
     idempotencyKey: yield* uuid,
-    ifMatch: entityTag(delivery.invitation.revision),
+    ifMatch: entityTag(latestRevision),
     method: 'DELETE',
   });
   yield* expectStatus(world, revoked, 204);

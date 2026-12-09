@@ -7,7 +7,10 @@ import { StorefrontContentReadQuerySchema } from '../../src/contents.ts';
 import {
   StorefrontCounterpartyInvitationCreateRequestSchema,
   StorefrontCounterpartyInvitationQuerySchema,
+  StorefrontCounterpartyInvitationReadResponseSchema,
   StorefrontCounterpartyInvitationSchema,
+  StorefrontInvitationDeliverySchema,
+  StorefrontInvitationDeliveryStateSchema,
 } from '../../src/counterparty-invitation.ts';
 import {
   StorefrontRetailPaymentTermPreferenceSetRequestSchema,
@@ -30,7 +33,12 @@ describe('Content, invitation and payment term preference routes', () => {
     expect(
       published
         .filter(({ group }) =>
-          ['contents', 'counterparty-invitation', 'retail-payment-term-preference'].includes(group),
+          [
+            'contents',
+            'counterparty-invitation',
+            'counterparty-invitation-detail',
+            'retail-payment-term-preference',
+          ].includes(group),
         )
         .map(({ annotations, method, path }) => `${method} ${path} ${annotations.audience.actors.join(',')}`),
     ).toStrictEqual([
@@ -39,6 +47,7 @@ describe('Content, invitation and payment term preference routes', () => {
       'GET /storefront/v1/products/:productId/contents/:useKey guest',
       'GET /storefront/v1/contents/:useKey guest',
       'GET /storefront/v1/products/:productId/variants/:variantId/contents/:useKey guest',
+      'GET /storefront/v1/counterparties/:counterpartyId/invitations/:invitationId b2b',
       'POST /storefront/v1/counterparties/:counterpartyId/invitations b2b',
       'POST /storefront/v1/counterparties/:counterpartyId/invitations/:invitationId/deliveries b2b',
       'DELETE /storefront/v1/counterparties/:counterpartyId/invitations/:invitationId b2b',
@@ -78,6 +87,8 @@ describe('Content, invitation and payment term preference routes', () => {
       expect(route?.annotations.ownerOperations).toStrictEqual([
         'commerce.storefront-registry.api.current-storefront-application',
         `commerce.customer-context.${action}`,
+        // the answer states the delivery from the owner's record as it is once the Action answered
+        'commerce.customer-context.api.counterparty-access-invitation-read',
       ]);
       expect(route?.annotations.permission).toContain('party.registry.api.contact-point-counterparty-link');
       // The owner Action answers a repeat itself; no change record is asked first.
@@ -115,6 +126,46 @@ describe('Content, invitation and payment term preference routes', () => {
     const answered = Object.keys(StorefrontCounterpartyInvitationSchema.fields);
     for (const forbidden of ['claimProof', 'deliveryReference', 'invitedBy', 'reason', 'claimant']) {
       expect(answered).not.toContain(forbidden);
+    }
+  });
+
+  it('reads one invitation with the delivery the owner recorded, never a final delivery or a secret', () => {
+    const read = routeOf('counterparty-invitation-detail.read');
+    expect(read?.method).toBe('GET');
+    expect(read?.annotations.ownerOperations).toStrictEqual([
+      'commerce.storefront-registry.api.current-storefront-application',
+      'commerce.customer-context.api.counterparty-access-invitation-read',
+    ]);
+    expect(read?.annotations.permission).toContain('counterparty.access.read');
+    expect(read?.annotations.errorCodes).toContain('CUSTOMER_DATA_NOT_FOUND');
+    expect(read?.annotations.purpose).toContain('PROVIDER_ACCEPTED');
+    // A provider acceptance is not a delivery: no state states one, and the record's own states are all there is.
+    expect(StorefrontInvitationDeliveryStateSchema.literals).toStrictEqual([
+      'NOT_OBSERVED',
+      'NOT_SUBMITTED',
+      'PENDING',
+      'PROVIDER_ACCEPTED',
+      'NOT_SENT',
+      'FAILED',
+      'UNCERTAIN',
+      'UNKNOWN',
+    ]);
+    expect(Schema.is(StorefrontInvitationDeliverySchema)({ state: 'DELIVERED' })).toBe(false);
+    expect(
+      Schema.is(StorefrontInvitationDeliverySchema)({ observedAt: '2026-12-09T08:02:00.000Z', state: 'FAILED' }),
+    ).toBe(true);
+    expect(Schema.is(StorefrontInvitationDeliverySchema)({ observedAt: '2026-12-09T08:02:00Z', state: 'FAILED' })).toBe(
+      false,
+    );
+    expect(Object.keys(StorefrontInvitationDeliverySchema.fields)).toStrictEqual(['observedAt', 'state']);
+    expect(Object.keys(StorefrontCounterpartyInvitationReadResponseSchema.fields)).toStrictEqual([
+      'delivery',
+      'invitation',
+      'notices',
+    ]);
+    // every answer that says an invitation was made also says what is known of its delivery
+    for (const operationId of ['counterparty-invitation.create', 'counterparty-invitation.deliver'] as const) {
+      expect(routeOf(operationId)?.annotations.purpose).toContain('`delivery`');
     }
   });
 

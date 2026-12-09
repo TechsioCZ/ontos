@@ -2866,6 +2866,9 @@
           "response": {
             "status": 201,
             "body": {
+              "delivery": {
+                "state": "NOT_OBSERVED"
+              },
               "invitation": {
                 "createdAt": "2026-12-08T10:00:00.000Z",
                 "expiresAt": "2026-12-15T10:00:00.000Z",
@@ -2919,6 +2922,10 @@
           "response": {
             "status": 200,
             "body": {
+              "delivery": {
+                "observedAt": "2026-12-08T10:01:12.000Z",
+                "state": "PROVIDER_ACCEPTED"
+              },
               "invitation": {
                 "createdAt": "2026-12-08T10:00:00.000Z",
                 "expiresAt": "2026-12-15T10:00:00.000Z",
@@ -3007,6 +3014,9 @@
           "response": {
             "status": 201,
             "body": {
+              "delivery": {
+                "state": "NOT_OBSERVED"
+              },
               "invitation": {
                 "createdAt": "2026-12-08T10:00:00.000Z",
                 "expiresAt": "2026-12-15T10:00:00.000Z",
@@ -3060,6 +3070,130 @@
               "code": "ACTION_REVISION_REQUIRED",
               "correlationId": "example-correlation-1",
               "messageKey": "storefront.action.revisionRequired",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "counterparty-invitation-detail.read": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/invitations/77777777-7777-4777-8777-777777777777",
+            "headers": {
+              "ontos-channel": "B2B",
+              "x-correlation-id": "example-correlation-1"
+            },
+            "query": {
+              "scope": "COUNTERPARTY"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "delivery": {
+                "observedAt": "2026-12-08T10:01:12.000Z",
+                "state": "PROVIDER_ACCEPTED"
+              },
+              "invitation": {
+                "createdAt": "2026-12-08T10:00:00.000Z",
+                "expiresAt": "2026-12-15T10:00:00.000Z",
+                "invitationId": "77777777-7777-4777-8777-777777777777",
+                "permissions": [
+                  "counterparty.profile.read",
+                  "counterparty.address_book.use"
+                ],
+                "revision": 2,
+                "scope": "COUNTERPARTY",
+                "state": "PENDING"
+              },
+              "notices": [
+                {
+                  "code": "INVITATION_DELIVERY_UNCONFIRMED",
+                  "component": "invitation",
+                  "messageKey": "storefront.invitation.deliveryUnconfirmed",
+                  "retryable": false,
+                  "severity": "warning"
+                }
+              ]
+            },
+            "headers": {
+              "etag": "\"2\""
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/invitations/77777777-7777-4777-8777-777777777777",
+            "headers": {
+              "ontos-channel": "B2B",
+              "x-correlation-id": "example-correlation-1"
+            },
+            "query": {
+              "scope": "COUNTERPARTY"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "delivery": {
+                "observedAt": "2026-12-08T10:04:30.000Z",
+                "state": "FAILED"
+              },
+              "invitation": {
+                "createdAt": "2026-12-08T10:00:00.000Z",
+                "expiresAt": "2026-12-15T10:00:00.000Z",
+                "invitationId": "77777777-7777-4777-8777-777777777777",
+                "permissions": [
+                  "counterparty.profile.read",
+                  "counterparty.address_book.use"
+                ],
+                "revision": 2,
+                "scope": "COUNTERPARTY",
+                "state": "PENDING"
+              },
+              "notices": [
+                {
+                  "code": "INVITATION_DELIVERY_UNCONFIRMED",
+                  "component": "invitation",
+                  "messageKey": "storefront.invitation.deliveryUnconfirmed",
+                  "retryable": false,
+                  "severity": "warning"
+                }
+              ]
+            },
+            "headers": {
+              "etag": "\"2\""
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/invitations/88888888-8888-4888-8888-888888888888",
+            "headers": {
+              "ontos-channel": "B2B",
+              "x-correlation-id": "example-correlation-1"
+            },
+            "query": {
+              "scope": "COUNTERPARTY"
+            }
+          },
+          "response": {
+            "status": 404,
+            "body": {
+              "_tag": "StorefrontNotFoundProblem",
+              "detail": "Požadované údaje nebyly nalezeny.",
+              "status": 404,
+              "title": "customer data not found",
+              "type": "https://ontos.dev/problems/commerce-storefront/customer-data-not-found",
+              "code": "CUSTOMER_DATA_NOT_FOUND",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.customer.notFound",
               "severity": "error"
             }
           }

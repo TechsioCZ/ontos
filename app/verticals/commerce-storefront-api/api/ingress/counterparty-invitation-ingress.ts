@@ -1,7 +1,17 @@
 import { storefrontNotice } from '@app/commerce-storefront-api-contracts';
-import type { CounterpartyAccessInvitationView } from '@app/commerce-customer-context-contracts/counterparty-access-invitations';
-import { counterpartyAccessInvitationActionClient } from '@app/commerce-customer-context-contracts/retail-customer/client';
-import type { StorefrontChangeChannelContext } from '@app/commerce-storefront-api-contracts/channel-request';
+import type {
+  CounterpartyAccessInvitationDeliveryView,
+  CounterpartyAccessInvitationView,
+  ReadCounterpartyAccessInvitationViewRequest,
+} from '@app/commerce-customer-context-contracts/counterparty-access-invitations';
+import {
+  counterpartyAccessInvitationActionClient,
+  counterpartyAccessInvitationReadClient,
+} from '@app/commerce-customer-context-contracts/retail-customer/client';
+import type {
+  StorefrontChangeChannelContext,
+  StorefrontCustomerChannelContext,
+} from '@app/commerce-storefront-api-contracts/channel-request';
 import type {
   StorefrontCounterpartyInvitation,
   StorefrontCounterpartyInvitationCreateRequest,
@@ -9,6 +19,7 @@ import type {
   StorefrontCounterpartyInvitationParams,
   StorefrontCounterpartyInvitationQuery,
   StorefrontCounterpartyInvitationsParams,
+  StorefrontInvitationDelivery,
 } from '@app/commerce-storefront-api-contracts/counterparty-invitation';
 import { defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
@@ -23,7 +34,7 @@ import {
   requireExpectedRevision,
   storefrontLocation,
 } from './change-semantics.ts';
-import { customerAction, storefrontChannelBoundaryLive } from './channel-gateway.ts';
+import { callCustomerOwner, customerAction, storefrontChannelBoundaryLive } from './channel-gateway.ts';
 import { counterpartyRef, ownerPermissionScope } from './counterparty-projection.ts';
 import { retailOwnerRequest } from './retail-owner.ts';
 
@@ -37,7 +48,7 @@ export const counterpartyInvitationChannelEntrypoint = defineTenantModuleEntrypo
 
 type InvitationChannel = Pick<StorefrontChangeChannelContext, 'storefrontAppId' | 'tenantId'>;
 
-const invitationRef = ({ tenantId }: InvitationChannel, invitationId: string) => ({
+export const invitationRef = ({ tenantId }: InvitationChannel, invitationId: string) => ({
   moduleId: 'commerce.customer-context' as const,
   resourceId: invitationId,
   resourceType: 'commerce.customer-context.counterparty-access-invitation' as const,
@@ -93,10 +104,58 @@ export const projectInvitation = (invitation: CounterpartyAccessInvitationView):
 });
 
 /**
- * Delivery state comes only from the owner, and no owner answer confirms a delivery yet: a created or resent
- * invitation is answered with the unconfirmed delivery notice.
+ * Delivery state comes only from the owner's record of the invitation's newest message. A created or resent invitation is
+ * not a delivered one, and the record states at most that the provider accepted the message: no state of it states a
+ * final delivery. So every answer carries the unconfirmed delivery notice, until the owner can prove a delivery.
  */
-const DELIVERY_NOTICES = [storefrontNotice('INVITATION_DELIVERY_UNCONFIRMED')];
+export const DELIVERY_NOTICES = [storefrontNotice('INVITATION_DELIVERY_UNCONFIRMED')];
+
+/**
+ * The delivery the storefront states when the owner's record could not be read just after a change was committed: it
+ * states nothing about the record, and the invitation can be read again.
+ */
+const UNREADABLE_DELIVERY: StorefrontInvitationDelivery = { state: 'UNKNOWN' };
+
+/** The owner's delivery record as the storefront may see it: a state and when it was observed, nothing else. */
+export const projectDelivery = ({
+  observedAt,
+  state,
+}: CounterpartyAccessInvitationDeliveryView): StorefrontInvitationDelivery =>
+  observedAt === undefined ? { state } : { observedAt, state };
+
+/** One owner Read of an invitation and the delivery recorded for its newest message, as the signed-in customer. */
+export const readOwnerInvitation = Effect.fn('CounterpartyInvitationIngress.readOwner')(function* readOwnerInvitation(
+  channel: StorefrontCustomerChannelContext,
+  payload: ReadCounterpartyAccessInvitationViewRequest,
+) {
+  const owner = yield* retailOwnerRequest(channel);
+  return yield* callCustomerOwner(
+    channel,
+    counterpartyAccessInvitationReadClient(owner).pipe(
+      Effect.flatMap((client) => client.counterpartyAccessInvitationRead.execute({ payload })),
+    ),
+  );
+});
+
+/**
+ * The delivery of the invitation a change just answered, read from the owner's record as it is now: a repeat of a change
+ * is answered from the owner's saved reply, so the answer alone proves nothing about what happened to the message since.
+ * The change is already committed, so a record that cannot be read leaves the delivery unknown instead of failing it.
+ */
+const observedDelivery = Effect.fn('CounterpartyInvitationIngress.observedDelivery')(function* observedDelivery(
+  channel: StorefrontChangeChannelContext,
+  counterpartyId: string,
+  invitation: CounterpartyAccessInvitationView,
+) {
+  return yield* readOwnerInvitation(channel, {
+    counterpartyRef: counterpartyRef(channel, counterpartyId),
+    invitationRef: invitationRef(channel, invitation.invitationRef.resourceId),
+    scope: invitation.scope,
+  }).pipe(
+    Effect.map(({ delivery }) => projectDelivery(delivery)),
+    Effect.orElseSucceed(() => UNREADABLE_DELIVERY),
+  );
+});
 
 /** Where the storefront addresses the invitation: the path its revoke and resend name. */
 const invitationLocation = (counterpartyId: string, invitationId: string) =>
@@ -130,11 +189,13 @@ export const answerCreate = Effect.fn('CounterpartyInvitationIngress.create')(fu
     'invitation',
   );
   const projected = projectInvitation(invitation);
+  const delivery = yield* observedDelivery(channel, params.counterpartyId, invitation);
   const located = {
     location: invitationLocation(params.counterpartyId, projected.invitationId),
     revision: projected.revision,
   };
   const body: StorefrontCounterpartyInvitationCreateResponse = {
+    delivery,
     invitation: projected,
     notices: DELIVERY_NOTICES,
     outcome,
@@ -174,8 +235,9 @@ export const answerDeliver = Effect.fn('CounterpartyInvitationIngress.deliver')(
     'invitation',
   );
   const projected = projectInvitation(invitation);
+  const delivery = yield* observedDelivery(channel, params.counterpartyId, invitation);
   return answerCreated(
-    { invitation: projected, notices: DELIVERY_NOTICES, outcome },
+    { delivery, invitation: projected, notices: DELIVERY_NOTICES, outcome },
     { location: invitationLocation(params.counterpartyId, projected.invitationId), revision: projected.revision },
   );
 });
