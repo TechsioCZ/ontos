@@ -108,9 +108,11 @@ export const OutboxDeliveryStateCursorSchema = Schema.Struct({
 
 /**
  * The delivery-state Read (#1660, #1672): the calling module's OWN Outbox deliveries of its OWN subjects of one
- * resource type, in the caller's Tenant. Name the subjects to read their deliveries, or leave them out to read the
- * bounded backlog of that type; `states` narrows either. The module is never part of the request: Core binds the
- * calling module (see `coreOperations.outboxDeliveryState`).
+ * resource type, in the caller's Tenant. The caller names the subjects it already holds (at most
+ * `OUTBOX_DELIVERY_STATE_MAX_SUBJECTS`), so a page is found through the subject index; `states` narrows it, and `cursor`
+ * continues a page that holds more deliveries than `limit`. There is no form without named subjects: reading a whole type's
+ * backlog needs a supporting index first. The module is never part of the request: Core binds the calling module (see
+ * `coreOperations.outboxDeliveryState`).
  */
 export const OutboxDeliveryStateRequestSchema = Schema.Struct({
   cursor: Schema.optionalKey(OutboxDeliveryStateCursorSchema),
@@ -123,11 +125,9 @@ export const OutboxDeliveryStateRequestSchema = Schema.Struct({
       Schema.isMaxLength(OutboxDeliveryStateSchema.literals.length),
     ),
   ),
-  subjectResourceIds: Schema.optionalKey(
-    Schema.Array(OutboxSubjectResourceIdSchema).check(
-      Schema.isMinLength(1),
-      Schema.isMaxLength(OUTBOX_DELIVERY_STATE_MAX_SUBJECTS),
-    ),
+  subjectResourceIds: Schema.Array(OutboxSubjectResourceIdSchema).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(OUTBOX_DELIVERY_STATE_MAX_SUBJECTS),
   ),
   subjectResourceType: OutboxSubjectResourceTypeSchema,
 });
