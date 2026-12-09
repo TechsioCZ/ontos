@@ -9,11 +9,8 @@
 # All of these run only at install, build, lint, format, test or code-generation time. None is `next`, `typescript`,
 # `drizzle-kit`, `esbuild` or a build framework the unit entries import: those have runtime dependents and stay.
 
-# Type checkers: build and lint time only.
-@effect/tsgo
-@effect/tsgo-*
-tsrs
-@tsrs/*
+# The type checkers (@effect/tsgo, tsrs and their platform builds) stay: UltraModern's app-tools extensions and
+# renderer depend on them.
 
 # Linters, formatters and their plugins.
 oxlint
