@@ -6,7 +6,7 @@ import type {
   ScopedRoutineInvocationError,
   ScopedRoutineParameter,
 } from '@app/core-runtime';
-import { Effect, Match, Option, Redacted, Schema } from 'effect';
+import { Effect, Match, Redacted, Schema } from 'effect';
 import type { CommerceAuthSha256 } from '../portal-auth/sha256.ts';
 import type { SecureRandom } from 'effect/crypto';
 
@@ -134,7 +134,8 @@ const stageDeliveryRoutine = defineScopedRoutine({
 
 /** Every fact is SQL NULL for a proof the routine does not find releasable: none of them may be presented then. */
 const ReleaseRowSchema = Schema.Struct({
-  contact_rule: Schema.OptionFromNullOr(InvitationContactRuleSchema),
+  // oxlint-disable-next-line effect-native/no-nullable-schema-field -- PostgreSQL returns SQL NULL for a proof it does not find releasable; tracked in: #1663; expires: 2027-03-31.
+  contact_rule: Schema.NullOr(InvitationContactRuleSchema),
   // oxlint-disable-next-line effect-native/no-nullable-schema-field -- PostgreSQL returns SQL NULL for a proof it does not find releasable; tracked in: #1663; expires: 2027-03-31.
   delivery_method: Schema.NullOr(CounterpartyAccessInvitationDeliveryMethodSchema),
   // oxlint-disable-next-line effect-native/no-nullable-schema-field -- PostgreSQL returns SQL NULL for a proof it does not find releasable; tracked in: #1663; expires: 2027-03-31.
@@ -331,7 +332,7 @@ const proofReleaseOf = (row: ReleaseRow | undefined): Effect.Effect<ProofRelease
     return Effect.succeed({ verdict });
   }
   if (
-    Option.isNone(row.contact_rule) ||
+    row.contact_rule === null ||
     row.delivery_method === null ||
     row.delivery_reference === null ||
     row.expires_at === null ||
@@ -341,7 +342,7 @@ const proofReleaseOf = (row: ReleaseRow | undefined): Effect.Effect<ProofRelease
     return Effect.fail(unavailable());
   }
   return Effect.succeed({
-    contactRule: row.contact_rule.value,
+    contactRule: row.contact_rule,
     deliveryMethod: row.delivery_method,
     deliveryReference: row.delivery_reference,
     expiresAt: instant(row.expires_at),
