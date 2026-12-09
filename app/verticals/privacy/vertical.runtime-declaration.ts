@@ -420,6 +420,20 @@ export const privacyRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
         },
       },
       {
+        // The verified requester, relayed as itself under its selected Legal Entity: commerce-customer-context states the
+        // retention obligations it hands to the Privacy owner (AD-12) only for the person who may read the owner inventory.
+        callers: [{ kind: 'person', legalEntityScope: 'subject' }],
+        condition: 'privacy.core.condition.customer-context-retention-obligations',
+        entrypointKey: 'privacy.core.api.owner-inventory',
+        evidence: ['privacy.core.evidence.current-customer-context-retention-obligations'],
+        key: 'privacy.core.requirement.customer-context-retention-obligations',
+        provider: {
+          entrypointKey: 'commerce.customer-context.api.privacy-retention-obligations',
+          moduleId: commerceOwnerModule,
+          schemaVersion: '1',
+        },
+      },
+      {
         condition: 'privacy.core.condition.symmy-owner-execution-outcome',
         entrypointKey: 'privacy.core.record-owner-execution-outcome',
         evidence: ['privacy.core.evidence.current-symmy-owner-execution-outcome'],

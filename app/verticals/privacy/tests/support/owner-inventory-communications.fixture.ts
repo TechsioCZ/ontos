@@ -2,6 +2,10 @@ import type {
   PrivacyOwnerCoverageRequest,
   PrivacyOwnerCoverageResponse,
 } from '@app/communications-contracts/privacy-owner-coverage';
+import type {
+  PrivacyRetentionObligationsRequest,
+  PrivacyRetentionObligationsResponse,
+} from '@app/commerce-customer-context/api/privacy-retention-obligations';
 import type { CallOutcome } from '@app/core-runtime/sdk';
 import { DateTime, Effect, Option, Schema } from 'effect';
 
@@ -75,19 +79,34 @@ export const plainRequestOf = (tenantId: string): OwnerInventoryRequest =>
 
 const transactionFacts = { operationAt: DateTime.makeUnsafe('2026-11-19T10:00:00.000Z'), sequence: 1 } as const;
 
-/** The context the Read needs: a labelled activity, the governed call answered by `answer`, and the trusted scope. */
+/** The commerce-customer-context retention obligations Read answered by a double; it must not be asked unless a test says so. */
+export type CustomerContextRetentionAnswer = (
+  request: PrivacyRetentionObligationsRequest,
+) => Effect.Effect<CallOutcome<PrivacyRetentionObligationsResponse>>;
+
+const customerContextNotAsked: CustomerContextRetentionAnswer = () =>
+  Effect.succeed({ _tag: 'Unavailable', reason: 'must not be asked', retryable: true });
+
+/** The context the Read needs: a labelled activity, the governed calls answered by the doubles, and the trusted scope. */
 export const capabilitiesOf = (
   activity: OwnerInventoryActivity | undefined,
   scopeTenantId: string,
   answer: (request: PrivacyOwnerCoverageRequest) => Effect.Effect<CallOutcome<PrivacyOwnerCoverageResponse>>,
   communicationsModuleState?: PrivacyOwnerActivationState,
+  customerContextAnswer: CustomerContextRetentionAnswer = customerContextNotAsked,
 ) => {
   const asked: PrivacyOwnerCoverageRequest[] = [];
+  const askedCustomerContext: PrivacyRetentionObligationsRequest[] = [];
   const capabilities = {
     call: (_name: 'communicationsCoverage', request: PrivacyOwnerCoverageRequest) =>
       Effect.suspend(() => {
         asked.push(request);
         return answer(request);
+      }),
+    customerContextRetention: (request: PrivacyRetentionObligationsRequest) =>
+      Effect.suspend(() => {
+        askedCustomerContext.push(request);
+        return customerContextAnswer(request);
       }),
     scope: { legalEntityId, tenantId: scopeTenantId },
     transaction: (body) =>
@@ -98,6 +117,7 @@ export const capabilitiesOf = (
   } satisfies OwnerInventoryCapabilities;
   return {
     asked,
+    askedCustomerContext,
     capabilities:
       communicationsModuleState === undefined ? capabilities : { ...capabilities, communicationsModuleState },
   };

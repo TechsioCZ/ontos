@@ -43,6 +43,11 @@ export const PrivacyOwnerObservationOutcomeSchema = Schema.Literals([
   'PARTIAL',
   'UNAVAILABLE',
   'INDETERMINATE',
+  /**
+   * The owner answered with a known open obligation (its configuration gaps) and no per-subject coverage outcome (AD-12):
+   * the entry is INDETERMINATE, never UNCHECKED (the owner was asked) and never UNAVAILABLE (it answered).
+   */
+  'OWNER_OBLIGATION_OPEN',
 ]);
 export type PrivacyOwnerObservationOutcome = typeof PrivacyOwnerObservationOutcomeSchema.Type;
 
@@ -148,6 +153,8 @@ export const PrivacyOwnerInventoryStatusSchema = Schema.Literals([
   'DISABLED',
   'UNAVAILABLE',
   'UNCHECKED',
+  /** The owner answered with a known open obligation and no coverage outcome: not complete, and not unchecked (AD-12). */
+  'INDETERMINATE',
 ]);
 export type PrivacyOwnerInventoryStatus = typeof PrivacyOwnerInventoryStatusSchema.Type;
 
@@ -217,6 +224,9 @@ const statusFor = (
   }
   if (observation.outcome === 'UNAVAILABLE' || observation.outcome === 'INDETERMINATE') {
     return 'UNAVAILABLE';
+  }
+  if (observation.outcome === 'OWNER_OBLIGATION_OPEN') {
+    return 'INDETERMINATE';
   }
   return observation.outcome;
 };

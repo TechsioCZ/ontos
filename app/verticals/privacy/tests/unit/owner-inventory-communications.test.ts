@@ -91,6 +91,10 @@ const answerWith = (state?: 'active' | 'read_only' | 'suspended') =>
       .capabilities,
   );
 
+/** The entries of every owner but commerce-customer-context, whose entry changed deliberately (AD-12). */
+const unchangedOf = ({ entries }: { readonly entries: readonly { readonly moduleId: string }[] }) =>
+  entries.filter(({ moduleId }) => moduleId !== 'commerce.customer-context');
+
 describe('Privacy owner inventory with Communications coverage', () => {
   /**
    * FROZEN recording of the behavior at the base commit 3b729b184 (#1402), written down as literals and NOT derived from the
@@ -126,15 +130,23 @@ describe('Privacy owner inventory with Communications coverage', () => {
         coverageEntry(tenantId, 'party.registry', 'party-record'),
         coverageEntry(tenantId, 'commerce.customer-context', 'profile'),
       ]);
-      const { asked, capabilities } = capabilitiesOf(other, tenantId, () =>
+      const { asked, askedCustomerContext, capabilities } = capabilitiesOf(other, tenantId, () =>
         Effect.succeed({ _tag: 'Unavailable', reason: 'must not be asked', retryable: true }),
       );
+      // The one deliberate change since the base (AD-12): commerce-customer-context is now asked for its tenant-level
+      // retention obligations and no longer answers UNCHECKED (owner-inventory-customer-context.test.ts). Its double here
+      // is unreachable, so its entry is UNAVAILABLE; every other owner answers exactly as the frozen base did.
       const answer = yield* runOwnerInventory(plainRequestOf(tenantId), capabilities);
-      expect(answer.result).toEqual(baseAnswerForOtherOwners);
-      // a lookup for an activity that declares no Communications scope asks nobody either, and answers the same
+      expect(unchangedOf(answer.result)).toEqual(unchangedOf(baseAnswerForOtherOwners));
+      expect(answer.result.complete).toBe(baseAnswerForOtherOwners.complete);
+      expect(answer.result.entries.find(({ moduleId }) => moduleId === 'commerce.customer-context')?.status).toBe(
+        'UNAVAILABLE',
+      );
+      // a lookup for an activity that declares no Communications scope asks Communications nothing either
       const withLookup = yield* runOwnerInventory(lookupRequestOf(tenantId, 'customer-1'), capabilities);
-      expect(withLookup.result).toEqual(baseAnswerForOtherOwners);
+      expect(unchangedOf(withLookup.result)).toEqual(unchangedOf(baseAnswerForOtherOwners));
       expect(asked).toEqual([]);
+      expect(askedCustomerContext).toEqual([{}, {}]);
     }),
   );
 
