@@ -199,6 +199,10 @@ export const authWorld = Effect.fn('AuthCommunicationsWorld.make')(function* mak
   const privacyOutage = { current: Option.none<number>() };
   // Communications' PRODUCTION Privacy gate asks Privacy's eligibility Read body as the verified calling module `communications`
   const privacyOwner: PrivacyOwnerTransport = (question) => {
+    // this world asks Privacy only the pre-verification question; a source-processing one has no owner here
+    if (question.kind !== 'PRE_VERIFICATION') {
+      return Effect.fail(new Error('This world has no source-processing Privacy owner.'));
+    }
     privacyAsked.push(question.request);
     if (Option.isSome(privacyOutage.current)) {
       return Effect.fail({ status: privacyOutage.current.value });
