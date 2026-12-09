@@ -1,4 +1,4 @@
-import { Schema } from 'effect';
+import { Exit, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { PrivacyOwnerCoverageResponseSchema } from '../../src/apis/privacy-owner-coverage.ts';
@@ -130,16 +130,18 @@ describe('Provider-side Privacy measure capability and the open obligation per h
         },
       },
     ]);
-    expect(Schema.decodeUnknownExit(ExternalCopiesSchema)(encoded)._tag).toBe('Success');
+    expect(Exit.isSuccess(Schema.decodeUnknownExit(ExternalCopiesSchema)(encoded))).toBe(true);
     // closed values: no capability claims a result, and the Read states no status of the obligation: Privacy's ledger owns it
     expect(Schema.is(ProviderMeasureCapabilitySchema)('DELETED_AT_PROVIDER')).toBe(false);
     for (const status of ['OPEN', 'CLOSED']) {
       expect(
-        Schema.decodeUnknownExit(ProviderSideObligationSchema, { onExcessProperty: 'error' })({
-          ...holder?.providerSideObligation,
-          status,
-        })._tag,
-      ).toBe('Failure');
+        Exit.isFailure(
+          Schema.decodeUnknownExit(ProviderSideObligationSchema, { onExcessProperty: 'error' })({
+            ...holder?.providerSideObligation,
+            status,
+          }),
+        ),
+      ).toBe(true);
     }
     expect(Schema.is(ExternalCopyRelationshipSchema)('PRIOR_ACCOUNT_SAME_PROVIDER')).toBe(true);
   });
