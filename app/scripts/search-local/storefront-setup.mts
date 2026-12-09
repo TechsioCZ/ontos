@@ -1,4 +1,4 @@
-import { Clock, Config, DateTime, Effect, Option } from 'effect';
+import { Clock, Config, DateTime, Effect, Option, Ref } from 'effect';
 import type { Redacted } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import type { HttpClient } from 'effect/http';
@@ -63,7 +63,8 @@ export type StorefrontMarket = Pick<typeof CreateMarketResultSchema.Type, 'defin
 /** One seeded Product as Catalog created it: its revision and the initial Variant the storefront offers. */
 export interface StorefrontProductSeed {
   readonly productId: string;
-  readonly revision: number;
+  /** The Product's current revision: activation advances it, and a later retire expects the advanced one. */
+  readonly revision: Ref.Ref<number>;
   readonly step: string;
   readonly variantId: string;
 }
@@ -210,10 +211,10 @@ const activateProduct = (input: StorefrontSetupInput, product: StorefrontProduct
       session: input.session,
       step: `${product.step} variant`,
     });
-    yield* governedAction({
+    const activated = yield* governedAction({
       audience: CATALOG,
       candidate: {
-        expectedRevision: product.revision,
+        expectedRevision: yield* Ref.get(product.revision),
         productRef: ref,
         reason: reason(input),
         targetLifecycle: 'ACTIVE',
@@ -225,6 +226,7 @@ const activateProduct = (input: StorefrontSetupInput, product: StorefrontProduct
       session: input.session,
       step: `${product.step} activate`,
     });
+    yield* Ref.set(product.revision, activated.product.revision);
   });
 
 /** Catalog: the worst-case Variant's SKU and GTIN become guest lookup keys and its identity displayable. */

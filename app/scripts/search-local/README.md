@@ -87,6 +87,25 @@ Start the Shell and the owners with `ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL=ht
 `app/.env` value in their process environment (the gateway verifier reads `ONTOS_GATEWAY_ISSUER` and
 `ONTOS_GATEWAY_PUBLIC_JWKS` from it). Re-run the command after an owner's contract changes.
 
+## Local module credentials
+
+Module-to-module calls (Market Catalog asking Storefront Registry, the Commerce Search worker and reads asking Catalog,
+Assortment and Customer Context) need module credentials, which local development leaves unprovisioned
+(`ONTOS_GATEWAY_MODULE_BINDINGS=[]`). With the Shell running, `module-credentials.mts issue` creates one service
+Principal and one managed API key per module as the local owner and writes the keys to a file outside the repository:
+
+```sh
+mise exec -- node ./scripts/search-local/module-credentials.mts issue --modules catalog,assortment,commerce-search --out /tmp/keys.json
+```
+
+Start each owner with its key as `ONTOS_GATEWAY_MODULE_API_KEY` (the combined outbox host with
+`ONTOS_GATEWAY_MODULE_API_KEY_<UNIT>`), publish the local composition, then print the Shell's bindings for exactly that
+composition and restart the Shell with them as `ONTOS_GATEWAY_MODULE_BINDINGS`:
+
+```sh
+mise exec -- node ./scripts/search-local/module-credentials.mts bindings --in /tmp/keys.json
+```
+
 ## Timings
 
 `timing.mts` issues N sequential requests per class (`--samples`, default 20), each after the previous answer, with

@@ -436,20 +436,25 @@ const seedProducts = (context: SeedContext, offset: number, categoryIds: readonl
         ({ productRef }) => passed(PHASE, step, productRef.resourceId),
       );
       if (Option.isSome(created)) {
-        const { productRef, revision, variantId } = created.value;
+        const { productRef, revision: createdRevision, variantId } = created.value;
+        const revision = yield* Ref.make(createdRevision);
         storefront.push({ productId: productRef.resourceId, revision, step, variantId });
         records.push({
           archive: Option.some(
-            governedAction({
-              audience: CATALOG,
-              candidate: { expectedRevision: revision, productRef, reason: reason(context) },
-              execute: executeRetireProductWithAuthorization,
-              idempotencyKey: idempotencyKey(context, `${step} retire`),
-              phase: STAFF_PHASE,
-              schema: RetireProductPayloadSchema,
-              session: context.session,
-              step: `${step} retire`,
-            }),
+            Ref.get(revision).pipe(
+              Effect.flatMap((expectedRevision) =>
+                governedAction({
+                  audience: CATALOG,
+                  candidate: { expectedRevision, productRef, reason: reason(context) },
+                  execute: executeRetireProductWithAuthorization,
+                  idempotencyKey: idempotencyKey(context, `${step} retire`),
+                  phase: STAFF_PHASE,
+                  schema: RetireProductPayloadSchema,
+                  session: context.session,
+                  step: `${step} retire`,
+                }),
+              ),
+            ),
           ),
           kind: 'product',
           marker,
@@ -611,7 +616,12 @@ const seedWorstCase = (context: SeedContext) =>
       return {
         elapsedMs: endedAt - startedAt,
         productId: productRef.resourceId,
-        storefront: { productId: productRef.resourceId, revision, step, variantId } satisfies StorefrontProductSeed,
+        storefront: {
+          productId: productRef.resourceId,
+          revision: yield* Ref.make(revision),
+          step,
+          variantId,
+        } satisfies StorefrontProductSeed,
       };
     }),
     ({ elapsedMs, productId }) =>
