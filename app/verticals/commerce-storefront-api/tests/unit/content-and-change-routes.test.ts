@@ -16,7 +16,20 @@ import type { StorefrontCounterpartyInvitationCreateRequest } from '@app/commerc
 import { StorefrontContentSchema } from '@app/commerce-storefront-api-contracts/product-content';
 import { PublishedContentSetCursorSchema } from '@app/content-contracts/published-content-set';
 import { PublishedContentSchema } from '@app/content-contracts/published-projection';
-import { Context, Effect, Layer, Option, Redacted, Ref, Schema } from 'effect';
+import {
+  ConfigProvider,
+  Context,
+  Deferred,
+  Effect,
+  Exit,
+  Fiber,
+  Layer,
+  Option,
+  Redacted,
+  Ref,
+  Schema,
+  Struct,
+} from 'effect';
 import { TestClock } from 'effect/testing';
 import { Aead, SecureRandom } from 'effect/crypto';
 import { describe, expect, it } from 'effect-rstest';
@@ -24,6 +37,8 @@ import { FetchHttpClient } from 'effect/http';
 
 import { answerChanged, answerRemoved } from '../../api/ingress/change-semantics.ts';
 import { ChannelRequestState, channelOutboundTransport } from '../../api/ingress/channel-gateway.ts';
+import { channelRouteOwnerAttempts, channelRoutes } from '../../api/ingress/channel-routes.ts';
+import { ownerFactsOf } from '../../api/ingress/channel-telemetry.ts';
 import type { ChannelRequestRecord, OwnerTrail } from '../../api/ingress/channel-telemetry.ts';
 import { ContentCursorRefused, openContentCursor, sealContentCursor } from '../../api/ingress/content-cursor.ts';
 import type { ContentCursorBinding } from '../../api/ingress/content-cursor.ts';
@@ -280,14 +295,36 @@ const channelOf = (expectedRevision?: number): StorefrontChangeChannelContext =>
   tenantId,
 });
 
+/** An owner that takes the question and never answers it, until the edge stops waiting. */
+const HANGS = Symbol('owner never answers');
+
 /** Owners scripted by path. */
-type Owners = Readonly<Record<string, (sent: string) => Response>>;
+type Owners = Readonly<Record<string, (sent: string) => Response | typeof HANGS>>;
+
+const routeDeadlineMillis = 8000;
+/** The deployment document of the route limits, as the edge reads it per request. */
+const routeLimits = ConfigProvider.fromUnknown({
+  ONTOS_STOREFRONT_ROUTE_LIMITS: JSON.stringify(
+    Object.fromEntries(
+      Struct.keys(channelRoutes).map((routeKey) => [
+        routeKey,
+        {
+          deadlineMillis: routeDeadlineMillis,
+          maxBodyBytes: 65_536,
+          maxOwnerAttempts: channelRouteOwnerAttempts(routeKey),
+        },
+      ]),
+    ),
+  ),
+});
 
 /** Runs one route against owners scripted by path and records every question that reached them. */
 const run = <Answer, Failure, Requirements>(
   route: (channel: StorefrontChangeChannelContext) => Effect.Effect<Answer, Failure, Requirements>,
   owners: Owners,
   expectedRevision?: number,
+  called: readonly string[] = [],
+  hung: Deferred.Deferred<boolean> = Deferred.makeUnsafe<boolean>(),
 ) =>
   Effect.gen(function* runRoute() {
     const calls: OwnerCall[] = [];
@@ -297,15 +334,25 @@ const run = <Answer, Failure, Requirements>(
       const body = text === '' ? undefined : decodeSentBody(text);
       calls.push({ body, url: outbound.url });
       const owner = Object.entries(owners).find(([path]) => outbound.url.endsWith(path))?.[1];
-      return owner === undefined ? new Response(null, { status: 599 }) : owner(text);
+      if (owner === undefined) {
+        return new Response(null, { status: 599 });
+      }
+      const answer = owner(text);
+      if (answer !== HANGS) {
+        return answer;
+      }
+      Deferred.doneUnsafe(hung, Exit.succeed(true));
+      // the status arrives and the body never does: the edge waits until it stops waiting
+      return new Response(new ReadableStream(), { status: 200 });
     };
     const replayed = yield* Ref.make(false);
+    const trail = yield* Ref.make<OwnerTrail>({ called });
     const state = {
       answered: yield* Ref.make<Pick<ChannelRequestRecord, 'outcomeCode' | 'status'>>({
         outcomeCode: 'SUCCESS',
         status: 200,
       }),
-      owners: yield* Ref.make<OwnerTrail>({ called: [] }),
+      owners: trail,
       replayed,
     };
     const result = yield* route(channelOf(expectedRevision)).pipe(
@@ -316,8 +363,9 @@ const run = <Answer, Failure, Requirements>(
       Effect.provideContext(Context.make(ChannelRequestState, state)),
       Effect.provideContext(channelOutboundTransport),
       Effect.provide(Layer.succeed(FetchHttpClient.Fetch, fetch)),
+      Effect.provide(ConfigProvider.layer(routeLimits)),
     );
-    return { calls, replayed: yield* Ref.get(replayed), result };
+    return { calls, replayed: yield* Ref.get(replayed), result, trail: yield* Ref.get(trail) };
   });
 
 const ownerProblem = (tag: string, status: number, code?: string) => () => {
@@ -692,6 +740,55 @@ describe('Counterparty invitation create', () => {
     }),
   );
 
+  it.effect('does not state a failed owner for a committed create whose follow-up Read was refused', () =>
+    Effect.gen(function* telemetry() {
+      const { result, trail } = yield* run(
+        create,
+        {
+          [createAction]: ownerInvitation(1, 'CREATED'),
+          [invitationReadPath]: ownerProblem('CounterpartyAccessInvitationReadUnavailableProblem', 503),
+        },
+        undefined,
+        ['commerce-customer-context'],
+      );
+      expect(result).toMatchObject({ answer: { body: { delivery: { state: 'UNKNOWN' } } } });
+      // the Read's refusal stays in the owner trail, but a record states it only for the request's own refusal
+      expect(trail.failed).toBeDefined();
+      expect(
+        ownerFactsOf(trail, { outcomeCode: 'SUCCESS', routeKey: 'counterparty-invitation.create' }),
+      ).not.toHaveProperty('failedOwner');
+    }),
+  );
+
+  it.effect('answers a committed create with an unknown delivery when the owner record is not read in time', () =>
+    Effect.gen(function* slow() {
+      const started = yield* Deferred.make<boolean>();
+      const fiber = yield* Effect.forkChild(
+        run(
+          create,
+          { [createAction]: ownerInvitation(1, 'CREATED'), [invitationReadPath]: () => HANGS },
+          undefined,
+          [],
+          started,
+        ),
+      );
+      yield* Deferred.await(started);
+      yield* Effect.yieldNow;
+      // a quarter of the route's deadline is left to the boundary, which would answer a timeout for a committed change
+      yield* TestClock.adjust(`${(routeDeadlineMillis * 3) / 4 - 1} millis`);
+      expect(fiber.pollUnsafe()).toBeUndefined();
+      yield* TestClock.adjust('1 millis');
+      const { calls, result } = yield* Fiber.join(fiber);
+      expect(calls.filter(({ url }) => url.endsWith(createAction))).toHaveLength(1);
+      expect(result).toMatchObject({
+        answer: {
+          body: { delivery: { state: 'UNKNOWN' }, invitation: shownInvitation(1), notices: [unconfirmed] },
+          headers: { etag: 1, location },
+        },
+      });
+    }),
+  );
+
   it.effect('answers a repeat as the owner Action answers it: its saved reply, a committed one, or another body', () =>
     Effect.gen(function* repeated() {
       const owners = { [createAction]: ownerInvitation(1, 'CREATED'), [invitationReadPath]: ownerRead(1) };
@@ -835,6 +932,28 @@ describe('Counterparty invitation deliveries', () => {
         });
         keepsOwnerFactsBack(JSON.stringify(result));
       }
+    }),
+  );
+
+  it.effect('answers a committed resend with an unknown delivery when the owner record is not read in time', () =>
+    Effect.gen(function* slow() {
+      const started = yield* Deferred.make<boolean>();
+      const fiber = yield* Effect.forkChild(
+        run(
+          deliverInvitation,
+          { [invitationReadPath]: () => HANGS, [resendAction]: ownerInvitation(2, 'RESENT') },
+          1,
+          [],
+          started,
+        ),
+      );
+      yield* Deferred.await(started);
+      yield* Effect.yieldNow;
+      yield* TestClock.adjust(`${(routeDeadlineMillis * 3) / 4} millis`);
+      const { result } = yield* Fiber.join(fiber);
+      expect(result).toMatchObject({
+        answer: { body: { delivery: { state: 'UNKNOWN' }, notices: [unconfirmed], outcome: 'RESENT' } },
+      });
     }),
   );
 

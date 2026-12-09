@@ -16,6 +16,12 @@
  *   created invitation is not a delivered one: `PROVIDER_ACCEPTED` is the provider taking the message over and nothing
  *   more, and no state states a final delivery, because the owner records no provider delivery evidence. The
  *   `INVITATION_DELIVERY_UNCONFIRMED` notice stays on every answer; `GET` of the invitation observes the record later.
+ * - `delivery` is always the CURRENT state of the owner's record, read once the Action answered, also on a repeat: a
+ *   repeated create or resend returns the owner's saved invitation and revision, but the delivery of now. The Read is
+ *   bounded by the route's own time budget and never fails a change that committed: a record that cannot be read in
+ *   time, or at all, is `UNKNOWN`, and the change keeps its `201`/`200`. The Read needs `counterparty.access.read`, which
+ *   `counterparty.access.manage` does not imply: a delegate who holds `manage` without `read` can invite and resend, and
+ *   is answered `UNKNOWN` every time. That is intended: no permission is widened by holding another.
  * - Every change needs an Idempotency-Key, and the owner Action answers a repeat itself (no change record covers
  *   invitations). A resend and a revoke change a versioned invitation: `If-Match` with the revision the storefront holds.
  */
@@ -254,7 +260,7 @@ const versionedCodes = [...createCodes, 'ACTION_REVISION_REQUIRED'] as const sat
 const ownerIdempotentRepeat =
   ' A repeat with the same Idempotency-Key and body is answered by the owner Action from its saved reply (or ACTION_ALREADY_COMMITTED once that is gone), never sent twice; the same key with another body is ACTION_IDEMPOTENCY_CONFLICT. No change record covers invitations, so the answer carries no `Idempotent-Replayed`.';
 const unconfirmedDelivery =
-  " The answer carries `delivery`, the owner's record of the invitation's newest message (`state`, and `observedAt` once recorded; `UNKNOWN` when the record could not be read just now), and the INVITATION_DELIVERY_UNCONFIRMED notice on every answer: `PROVIDER_ACCEPTED` is the provider taking the message over and no state states a final delivery, because the owner records no provider delivery evidence. A new invitation is not a delivered one; read it with `GET` to observe the record later. The invitation secret is never in the answer.";
+  " The answer carries `delivery`, the owner's record of the invitation's newest message (`state`, and `observedAt` once recorded; `UNKNOWN` when the record could not be read just now), and the INVITATION_DELIVERY_UNCONFIRMED notice on every answer: `PROVIDER_ACCEPTED` is the provider taking the message over and no state states a final delivery, because the owner records no provider delivery evidence. `delivery` is always the current state of the owner's record: a repeat with the same Idempotency-Key returns the owner's saved invitation and revision, but the delivery of now. It is read with the customer's own authority, and the owner's Read needs `counterparty.access.read`, which `counterparty.access.manage` does not imply: a customer who holds `manage` without `read` is answered `UNKNOWN` every time (the change itself is committed and answered as usual). The Read has the time the route has left (a quarter of its deadline is kept back); a record not read in that time is `UNKNOWN` too. A new invitation is not a delivered one; read it with `GET` to observe the record later. The invitation secret is never in the answer.";
 
 const counterpartyInvitationEndpoints = [
   HttpApiEndpoint.post('create', '/storefront/v1/counterparties/:counterpartyId/invitations', {

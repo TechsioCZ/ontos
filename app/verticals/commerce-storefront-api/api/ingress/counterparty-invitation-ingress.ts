@@ -23,7 +23,7 @@ import type {
 } from '@app/commerce-storefront-api-contracts/counterparty-invitation';
 import { defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
-import { Effect, Match } from 'effect';
+import { Clock, Duration, Effect, Match } from 'effect';
 
 import { commerceStorefrontApiApi } from '../../shared/api.ts';
 import { CHANGE_REASON } from './address-book-changes.ts';
@@ -35,6 +35,7 @@ import {
   storefrontLocation,
 } from './change-semantics.ts';
 import { callCustomerOwner, customerAction, storefrontChannelBoundaryLive } from './channel-gateway.ts';
+import { channelRouteLimits } from './channel-routes.ts';
 import { counterpartyRef, ownerPermissionScope } from './counterparty-projection.ts';
 import { retailOwnerRequest } from './retail-owner.ts';
 
@@ -140,21 +141,29 @@ export const readOwnerInvitation = Effect.fn('CounterpartyInvitationIngress.read
 /**
  * The delivery of the invitation a change just answered, read from the owner's record as it is now: a repeat of a change
  * is answered from the owner's saved reply, so the answer alone proves nothing about what happened to the message since.
- * The change is already committed, so a record that cannot be read leaves the delivery unknown instead of failing it.
+ * The change is already committed, so a record that cannot be read, or not read in the time the route has left, leaves
+ * the delivery unknown instead of failing the answer. The Read is bounded by the same quarter-deadline margin as other
+ * optional work: the boundary's own deadline wraps the whole handler and would answer a timeout for a committed change.
+ * A failed Read leaves its refusal in the request's owner trail, which the request record states only when that refusal
+ * is the request's own outcome: the answered `201` states no failed owner.
  */
 const observedDelivery = Effect.fn('CounterpartyInvitationIngress.observedDelivery')(function* observedDelivery(
   channel: StorefrontChangeChannelContext,
+  routeKey: 'counterparty-invitation.create' | 'counterparty-invitation.deliver',
   counterpartyId: string,
   invitation: CounterpartyAccessInvitationView,
 ) {
-  return yield* readOwnerInvitation(channel, {
+  const read = readOwnerInvitation(channel, {
     counterpartyRef: counterpartyRef(channel, counterpartyId),
     invitationRef: invitationRef(channel, invitation.invitationRef.resourceId),
     scope: invitation.scope,
-  }).pipe(
-    Effect.map(({ delivery }) => projectDelivery(delivery)),
-    Effect.orElseSucceed(() => UNREADABLE_DELIVERY),
-  );
+  }).pipe(Effect.map(({ delivery }) => projectDelivery(delivery)));
+  return yield* Effect.gen(function* boundedRead() {
+    const { deadlineMillis } = yield* channelRouteLimits(routeKey);
+    const finishBy = channel.startedAtMillis + (deadlineMillis * 3) / 4;
+    const left = Math.max(0, finishBy - (yield* Clock.currentTimeMillis));
+    return yield* read.pipe(Effect.timeout(Duration.millis(left)));
+  }).pipe(Effect.orElseSucceed(() => UNREADABLE_DELIVERY));
 });
 
 /** Where the storefront addresses the invitation: the path its revoke and resend name. */
@@ -189,7 +198,12 @@ export const answerCreate = Effect.fn('CounterpartyInvitationIngress.create')(fu
     'invitation',
   );
   const projected = projectInvitation(invitation);
-  const delivery = yield* observedDelivery(channel, params.counterpartyId, invitation);
+  const delivery = yield* observedDelivery(
+    channel,
+    'counterparty-invitation.create',
+    params.counterpartyId,
+    invitation,
+  );
   const located = {
     location: invitationLocation(params.counterpartyId, projected.invitationId),
     revision: projected.revision,
@@ -235,7 +249,12 @@ export const answerDeliver = Effect.fn('CounterpartyInvitationIngress.deliver')(
     'invitation',
   );
   const projected = projectInvitation(invitation);
-  const delivery = yield* observedDelivery(channel, params.counterpartyId, invitation);
+  const delivery = yield* observedDelivery(
+    channel,
+    'counterparty-invitation.deliver',
+    params.counterpartyId,
+    invitation,
+  );
   return answerCreated(
     { delivery, invitation: projected, notices: DELIVERY_NOTICES, outcome },
     { location: invitationLocation(params.counterpartyId, projected.invitationId), revision: projected.revision },

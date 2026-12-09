@@ -49,7 +49,6 @@ export const CounterpartyAccessInvitationDeliveryStateSchema = Schema.Literals([
   'FAILED',
   'UNCERTAIN',
 ]);
-export type CounterpartyAccessInvitationDeliveryState = typeof CounterpartyAccessInvitationDeliveryStateSchema.Type;
 
 /** The recorded delivery of one invitation: the state and when it was observed, never the recipient, proof or codes. */
 export const CounterpartyAccessInvitationDeliverySchema = Schema.Struct({
