@@ -36,20 +36,24 @@ Communications adds no scheduler, polling loop, timer or provider lookup.
 
 ## What happens when the outcome is not known
 
-| Situation                                             | What Communications records and does                                                               |
-| ----------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| Lost, unreadable or timed out answer; missing receipt | Unknown. No further submission, also under an approved recovery rule                               |
-| A provider error answered as `provider_unavailable`   | The same, whatever status it carries (a 409 conflict or in-flight request included)                |
-| Idempotency window expired                            | Nothing changes. Unknown stays unknown                                                             |
-| 429, rate limit or quota                              | `REJECTED` / `rate_limited`. Without an approved rule: halted (`NO_RECOVERY_RULE`)                 |
-| No webhook, endpoint disabled, retries exhausted      | Nothing is derived. A later qualified observation still binds to the original attempt              |
-| Provider account replaced or no longer accessible     | Nothing is asked of another account. The original binding stays                                    |
-| Core redelivery budget exhausted                      | The delivery is `dead` and redrivable. A redrive evaluates the history again and keeps every guard |
+| Situation                                             | What Communications records and does                                                                                                |
+| ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| Lost, unreadable or timed out answer; missing receipt | Unknown. No further submission, also under an approved recovery rule                                                                |
+| A provider error answered as `provider_unavailable`   | The same, whatever status it carries (a 409 conflict or in-flight request included)                                                 |
+| Idempotency window expired                            | Nothing changes. Unknown stays unknown                                                                                              |
+| 429, per-second rate limit                            | `REJECTED` / `rate_limited` (the wait Resend asks for is logged, not stored). Without an approved rule: halted (`NO_RECOVERY_RULE`) |
+| 429, daily or monthly quota (by Resend's error name)  | `REJECTED` / `provider_rejected` (the quota kind is logged, not stored). Without an approved rule: halted                           |
+| No webhook, endpoint disabled, retries exhausted      | Nothing is derived. A later qualified observation still binds to the original attempt                                               |
+| Provider account replaced or no longer accessible     | Nothing is asked of another account. The original binding stays                                                                     |
+| Core redelivery budget exhausted                      | The delivery is `dead` and redrivable. A redrive evaluates the history again and keeps every guard                                  |
 
-**A later decision has to handle quotas first.** The transport answers a quota 429 like a rate limit,
-which recovery classes as temporary. No approved type has a recovery rule, so nothing is retried today.
-If an owner approves one, Core would redeliver after its short backoff and could spend the rule's limit
-against a quota that resets only at the next day or month. Classify quota answers apart before that.
+**Quotas are told apart from the rate limit.** The transport reads Resend's error name: a
+`daily_quota_exceeded` or `monthly_quota_exceeded` 429 is answered `provider_rejected`, a per-second limit and a 429 whose
+name is not documented stay `rate_limited`. The stored outcome holds only the closed reason: the quota kind, the
+`retry-after` wait and the kind of a 409 idempotency conflict (`invalid_idempotent_request` or
+`concurrent_idempotent_requests`) reach the log line and not the history (gap in the
+[acceptance evidence](../evidence/1598/acceptance.md#gap-table)). No approved type has a recovery rule, so nothing is
+retried today; an owner who approves one decides whether `provider_rejected` of a quota may be retried at all.
 
 Which HTTP status becomes which outcome is the adapter's mapping. A status that is not a documented
 refusal must not be answered as `REJECTED`, which Communications reads as proven non-acceptance.
@@ -85,13 +89,22 @@ The history Reads show it for as long as it is true, from the stored facts:
   `INDETERMINATE`, never as `FAILED`;
 - on the detail, under `communications.core.message-history-provider-correlation.read`: per attempt the
   original provider, account, environment, safe provider reference and last observation, with the failure
-  class of a bounce or drop and, for a drop by the provider's suppression list, its `dropCause`. No role
-  holds this permission until its owner adopts it.
+  class of a bounce or drop. No role holds this permission until its owner adopts it.
 
 What an operator may do: redrive a `dead` delivery and replay the event in Resend through the mounted
 webhook route. Neither sends an unresolved message. There is no resend button and no way to mark an attempt as not accepted by hand.
 An Explicit Resend of an unresolved original is refused (`RESEND_ORIGINAL_EFFECT_UNKNOWN`). A new source
 occurrence is the source owner's own decision, never a recovery step.
+
+**Operator procedure for `RECORD_QUALIFIED_EVIDENCE`.** The step is open until Resend's webhook is the evidence path,
+and nothing is registered at Resend yet, so today there is none that works end to end (gap, accepted under ruling 4). The
+procedure once the endpoint exists: an operator with the Resend dashboard (1) confirms the tenant's route entry
+(`ONTOS_COMMUNICATIONS_PROVIDER_WEBHOOKS`) and the flag `ONTOS_COMMUNICATIONS_PROVIDER_WEBHOOK_ENABLED` are on and the
+ingress limits exist; (2) registers `…/provider-notifications/resend/<routeKey>` at Resend with the signing secret of the
+entry; (3) finds the email of the attempt there (its tags `ontos_tenant`, `ontos_intent` and `ontos_attempt`) and replays
+its webhook events. The ingest records only what the event qualifies (see below); nothing is derived from an address, a
+subject or a time. A person reads the attempt's provider reference through
+`communications.core.message-history-provider-correlation.read`, which no role holds until its owner adopts it.
 
 Provider lookups and logs return personal data. None is built, and nothing archives a provider payload.
 
@@ -102,38 +115,43 @@ that reason (`responsibleCapability`) and one `permittedNextStep`. All of it is 
 (`domain/history/diagnosis.ts`); nothing is stored, acted on or authorized by it. "A next step is
 present" means the message needs attention; it no longer means that the effect is unresolved.
 
-| Stored facts                                         | Reason shown                                           | Next step                       |
-| ---------------------------------------------------- | ------------------------------------------------------ | ------------------------------- |
-| No evaluation recorded, Core's delivery not read     | `HANDOFF_NOT_EVALUATED`                                | `INSPECT_CORE_DELIVERY`         |
-| No evaluation recorded, Core's delivery waits/runs   | `CORE_DELIVERY_WAITING`, `_DEFERRED`, `_IN_PROGRESS`   | `AWAIT_CORE_DELIVERY`           |
-| No evaluation recorded, Core's delivery is `dead`    | `CORE_DELIVERY_DEAD`                                   | `REDRIVE_CORE_DELIVERY`         |
-| No evaluation recorded, Core's delivery released     | `CORE_DELIVERY_RELEASED`                               | `SOURCE_OWNER_DECIDES`          |
-| No request possible: broken provider configuration   | `configuration`                                        | `REPAIR_PROVIDER_CONFIGURATION` |
-| No adapter composed in this deployment               | `NO_ADAPTER_CONFIGURED`                                | `COMPOSE_MESSAGING_ADAPTER`     |
-| Refused call permit, provider refusal                | The attempt's closed reason                            | `CURRENT_RECOVERY_ELIGIBILITY`  |
-| Non-acceptance proven by reconciliation              | `NON_ACCEPTANCE_PROVEN`                                | `CURRENT_RECOVERY_ELIGIBILITY`  |
-| Stop that proved nothing                             | The stop's code                                        | `CURRENT_GATES_REEVALUATION`    |
-| Proven stop, halted recovery, message never sendable | The stop, recovery or decision code                    | `SOURCE_OWNER_DECIDES`          |
-| Permanent bounce or provider drop after acceptance   | `BOUNCED_PERMANENT` or `DROPPED_BY_PROVIDER`           | `SOURCE_OWNER_DECIDES`          |
-| Drop by the provider's suppression list after send   | `DROPPED_BY_PROVIDER`, `PROVIDER_SUPPRESSION_LIST`     | `SOURCE_OWNER_DECIDES`          |
-| Soft bounce                                          | `BOUNCED_TRANSIENT`                                    | `RECORD_QUALIFIED_EVIDENCE`     |
-| Unknown, contradicted or disputed                    | `EFFECT_UNKNOWN_RECONCILIATION_REQUIRED` if unresolved | `RECORD_QUALIFIED_EVIDENCE`     |
+| Stored facts                                         | Reason shown                                                             | Next step                       |
+| ---------------------------------------------------- | ------------------------------------------------------------------------ | ------------------------------- |
+| No evaluation recorded, Core's delivery not read     | `HANDOFF_NOT_EVALUATED`                                                  | `INSPECT_CORE_DELIVERY`         |
+| No evaluation recorded, Core's delivery waits/runs   | `CORE_DELIVERY_WAITING`, `_DEFERRED`, `_IN_PROGRESS`                     | `AWAIT_CORE_DELIVERY`           |
+| No evaluation recorded, Core's delivery is `dead`    | `CORE_DELIVERY_DEAD`                                                     | `REDRIVE_CORE_DELIVERY`         |
+| No evaluation recorded, Core's delivery released     | `CORE_DELIVERY_RELEASED`                                                 | `SOURCE_OWNER_DECIDES`          |
+| No request possible: broken provider configuration   | `configuration`                                                          | `REPAIR_PROVIDER_CONFIGURATION` |
+| No adapter composed in this deployment               | `NO_ADAPTER_CONFIGURED`                                                  | `COMPOSE_MESSAGING_ADAPTER`     |
+| Refused call permit, provider refusal                | The attempt's closed reason                                              | `CURRENT_RECOVERY_ELIGIBILITY`  |
+| Non-acceptance proven by reconciliation              | `NON_ACCEPTANCE_PROVEN`                                                  | `CURRENT_RECOVERY_ELIGIBILITY`  |
+| Stop that proved nothing                             | The stop's code                                                          | `CURRENT_GATES_REEVALUATION`    |
+| Proven stop, halted recovery, message never sendable | The stop, recovery or decision code                                      | `SOURCE_OWNER_DECIDES`          |
+| Permanent bounce or provider drop after acceptance   | `BOUNCED_PERMANENT` or `DROPPED_BY_PROVIDER` (suppression list included) | `SOURCE_OWNER_DECIDES`          |
+| Soft bounce                                          | `BOUNCED_TRANSIENT`                                                      | `RECORD_QUALIFIED_EVIDENCE`     |
+| Unknown, contradicted or disputed                    | `EFFECT_UNKNOWN_RECONCILIATION_REQUIRED` if unresolved                   | `RECORD_QUALIFIED_EVIDENCE`     |
 
-Repairing the configuration or composing the adapter sends nothing. When Core's delivery of the message
+Repairing the configuration or composing the adapter is not itself a send, but the next Core redelivery of the
+message evaluates it again and sends it once every Current gate holds. When Core's delivery of the message
 ended `dead` meanwhile, the headline adds `CORE_DELIVERY_DEAD` after the reason and keeps its step; the
 delivery still needs its own operator redrive.
 
-**Provider suppression after the send (HR-35).** A drop stays `DROPPED_BY_PROVIDER`. When Resend says that
-its own suppression list held the address (`email.suppressed`, or a `Permanent` bounce of subtype
-`Suppressed` or `OnAccountSuppressionList`), the published observation also carries
-`dropCause: PROVIDER_SUPPRESSION_LIST` (`communications-contracts`, `message-handoff`): the headline and the
-timeline then show `PROVIDER_SUPPRESSION_LIST` after the class, and the last observation of the attempt
-carries the cause. The field is optional and added under the same contract, so a reader that does not know it
-still reads the drop. A suppression known before the send stays the stop `PROVIDER_SUPPRESSED`. A
-suppression event recorded before this change and delivered again after it now carries the cause; when that
-cause is the only difference, the ingest answers `DUPLICATE` and keeps the first record as it was (migration
-`observation-replay-drop-cause`). Any other difference, a stored cause the new content lacks included, is
-still an observation conflict.
+**What a bounce and a provider event prove (#1653, AD-5).** A `Permanent` bounce is the recipient server's permanent
+rejection and is recorded `BOUNCED_PERMANENT` whatever its subtype says, `NoEmail` and a missing subtype included; only
+a subtype that names the provider's own suppression list (`Suppressed`, `OnAccountSuppressionList`) and the
+`email.suppressed` event are recorded `DROPPED_BY_PROVIDER`. A `Transient` or `Temporary` bounce is
+`BOUNCED_TRANSIENT`; a bounce of any other type is reported unqualified and recorded as nothing. `email.failed` is a
+drop only for the documented reason `reached_daily_quota`; any other reason, and `email.delivery_delayed`, are
+authentic but unqualified evidence: they are logged and change no attempt. The owner contract (#1402) carries **no drop
+cause**: the provider's subtype stays in the provider's own evidence, and a drop by its suppression list reads as any other
+`DROPPED_BY_PROVIDER`. A suppression known before the send stays the stop `PROVIDER_SUPPRESSED`. The #1396 address block
+reacts to `BOUNCED_PERMANENT`, **per provider account and environment**: a bounce through account X does not block
+sends through Y, and a delivery through Y does not lift it. Rows stored before this change keep their class: a permanent
+`NoEmail` bounce the earlier mapping recorded as a drop stays `DROPPED_BY_PROVIDER` and does not block; a redelivery of
+that event answers `DUPLICATE` and keeps the first record (migrations `20261208220400` and `20261208220449`). An
+authentic event whose body cannot be read is logged and answered 200: Resend is not asked to retry a poison event. An
+event whose attempt has no provider authority yet (no binding, no call permit) is answered `UNBOUND` and recorded as
+nothing; a callback that arrives before the attempt is bound is lost if Resend then gives up (gap).
 
 **The backlog list.** The list takes `attention` (one or more of the published attention values) as the
 backlog filter of its exact scope; `decidedAt` and `lastEventAt` give the age. The store narrows the rows
@@ -147,10 +165,10 @@ them, and a filtered list leaves them out.
 
 **Versions.** Both history Reads and their operation references are schema `2` (D7). Their responses carry
 what a strict decoder of schema `1` refuses: new closed values (`AWAIT_CORE_DELIVERY`, `REDRIVE_CORE_DELIVERY`,
-the timeline kind `CORE_DELIVERY_STATE`, the `CORE_DELIVERY_*` and `PROVIDER_SUPPRESSION_LIST` reasons) and
-optional fields (`coreDeliveries`, a timeline entry's `coreDelivery`, `lastObservation.dropCause`). The
-governed boundary of a generated module API accepts any plain positive version, so the bump is declared at
-both ends and published in the module contract; a caller pinned to schema `1` is answered "no such operation",
+the timeline kind `CORE_DELIVERY_STATE` and the `CORE_DELIVERY_*` reasons) and optional fields (`coreDeliveries`, a
+timeline entry's `coreDelivery`). The generated-module-API guard accepts a version above 1 (AD-7, approved), but only as a
+plain positive version that equals the operation's published version, so the bump is declared at both ends and
+published in the module contract; a caller pinned to schema `1` is answered "no such operation",
 never a response it cannot read.
 
 **Core's delivery of a message (#1660, #1672).** Both history Reads ask Core's published delivery-state
@@ -168,13 +186,14 @@ completed.
 A delivery is stuck when it is dead or released, or when it has not moved when Core said it would, judged
 per state from what Core publishes: a waiting delivery whose `nextAttemptAt` passed more than a minute ago, or
 a running one whose attempt began (`stateSince`) more than its lease and a minute ago (30 s + 60 s with the
-generated defaults: the minute is the workers' longest backoff). A deferred delivery whose `nextAttemptAt` is
+generated defaults: the minute is the workers' longest backoff; the numbers are Core's own generated defaults,
+`OUTBOX_WORKER_DUE_SLACK_MS` takes them from the policy and Communications chose none). A deferred delivery whose `nextAttemptAt` is
 still ahead is never stuck, and the time its message entered the Outbox counts for nothing, so a delivery an
 operator just redrove waits again with a fresh budget and is not stuck. The minute assumes the Outbox worker
 host polls well within it: its poll interval (`OUTBOX_WORKER_POLL_INTERVAL_MS`, default 1 second, up to an
 hour) is configuration of the worker host, which the history Read does not see. With a host that polls less
 often than once a minute, a delivery that is only waiting for the next poll, or whose lease ended and is only
-waiting to be taken again, shows as stalled and its message under `NEEDS_REEVALUATION` until that poll. A stalled one adds
+waiting to be taken again, shows as possibly stalled and its message under `NEEDS_REEVALUATION` until that poll. A possibly stalled one adds
 `CORE_DELIVERY_POSSIBLY_STALLED` and the step `INSPECT_CORE_DELIVERY`. A message still in progress whose delivery is
 stuck has `attention: NEEDS_REEVALUATION` in the history, so the backlog filter lists it. Only a filter on
 `IN_PROGRESS` or `NEEDS_REEVALUATION` depends on that: such a list reads each scanned page in its own
@@ -187,6 +206,17 @@ unfiltered list or a detail, the history comes without `coreDeliveries` and stil
 `INSPECT_CORE_DELIVERY`. A redrive itself stays the Core dead-delivery command
 ([Deployment](../architecture/DEPLOYMENT.md#dead-outbox-deliveries-during-a-composition-drain)), which runs
 through the administrative database identity.
+
+## Key and secret rotation
+
+The API key of a sender is read when the worker that submits starts. Order: create the new key at Resend (same account);
+put it in `ONTOS_COMMUNICATIONS_PROVIDER_SENDERS`; restart the worker host; **then** revoke the old key. Revoked first,
+every message prepared before the restart gets a 401/403, which is a final `REJECTED` of that attempt, so the messages of
+that window need a new attempt where their type's recovery rule allows one. A signing secret rotates the same way: list
+the new one beside the old one (at most two per route entry), restart, switch the endpoint's secret at Resend, then
+remove the old one. After a switch of a tenant to another provider account keep the former account's route entry for as
+long as it has unsettled attempts: a callback is verified against the route of the account the attempt was bound to, and
+nothing detects that the entry was removed ([deployment runbook](../architecture/DEPLOYMENT.md)).
 
 ## Privacy requests at the provider
 
@@ -212,7 +242,7 @@ is the provider's plan setting, not a Privacy disposition, and no proof of it is
 **What the owner Read says.** Every external copy holder in the Communications privacy-owner coverage
 Read carries `providerMeasureCapability`: `MANUAL_REQUEST_NO_PROOF_DOCUMENTED` for a Resend account,
 `NONE_DOCUMENTED` for a subprocessor behind it and for a copy whose provider no stored fact names. It
-also carries `providerSideObligation`, always `OPEN`.
+also carries `providerSideObligation`, a descriptor that claims no status: `statusAuthority` names Privacy's External Obligation ledger, which alone says whether the obligation is open or closed.
 
 **Next owner (AD-11).** Privacy stays the process owner and records the obligation through its
 External Obligation Action. The Communications module (the D22 Messaging Adapter owner) is the

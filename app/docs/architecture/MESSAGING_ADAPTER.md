@@ -9,9 +9,11 @@ domain terms are in [the Communications context](../../../docs/contexts/communic
 [Messaging Adapter](#the-messaging-adapter-1638-1641-1643-1649-1650) and
 [declares its owner calls](#composition-and-workload-authority-1618-1619-1622), but no deployment has
 provider values, the relays' workload bindings, a confirmed Privacy value or approved copy. A
-[provider callback route](#provider-callbacks-1651-1652-1653-1655) is mounted; no endpoint is
-registered at Resend and no deployment has a route entry. Nothing here is evidence of provider
-delivery.
+[provider callback route](#provider-callbacks-1651-1652-1653-1655) exists, but a deployment mounts it
+only when a flag is on (off by default); no endpoint is registered at Resend and no deployment has a
+route entry. Nothing here is evidence of provider delivery. What was run, and what was not, per
+finding of the D22 audit: [the acceptance evidence](../evidence/1598/acceptance.md). Live Resend,
+inbox and production-deployment rows there are `NOT_RUN`.
 
 ## The shared transport (#1613)
 
@@ -37,32 +39,37 @@ Four things that must stay apart:
 | Stored intent and attempt | Communications (D21) | Message Intent, Delivery Attempt, provider observations: the only business history               |
 | Next attempt              | Communications (D21) | Recovery decides it from proven non-acceptance or proven non-submission. Never from an error tag |
 
-The last two rows hold for Communications messages only. The Auth direct sender stores no attempt; an
-enrollment keeps only a count of verification e-mails that may have left, and sends nothing again while
-one may have ([enrollment](#the-enrollment-sends-no-second-verification-e-mail)).
+The last two rows hold for Communications messages only. The Auth direct sender stores no attempt; the
+enrollment continuation only observes the account and sends nothing
+([enrollment](#the-enrollment-sends-no-second-verification-e-mail)).
 
 A second `send` with the same message is a second provider request. An idempotency key is forwarded
 when the caller supplies one and is not a send approval.
 
 ### What `send` through Resend answers
 
-| Situation                                                     | Answer                                                          | Request made |
-| ------------------------------------------------------------- | --------------------------------------------------------------- | ------------ |
-| Unusable API key, sender or endpoint                          | `EmailDeliveryUnavailable` `configuration`                      | no           |
-| Invalid recipient, subject, body or idempotency key           | `EmailDeliveryInvalidMessage`                                   | no           |
-| 2xx with an id of 1 to 256 characters                         | receipt                                                         | yes          |
-| 2xx whose body cannot be read or carries no usable id         | `EmailDeliveryAcceptanceIndeterminate` `response_invalid`       | yes          |
-| Connection or transport failure                               | `EmailDeliveryAcceptanceIndeterminate` `transport`              | possibly     |
-| No complete answer within the timeout (10 seconds by default) | `EmailDeliveryAcceptanceIndeterminate` `timeout`                | possibly     |
-| A redirect, or any other status below 400 that is not 2xx     | `EmailDeliveryAcceptanceIndeterminate` `response_invalid`       | yes          |
-| 400, 401, 403, 404, 405, 422                                  | `EmailDeliveryRejected` `provider_rejected`                     | yes          |
-| 429 (rate limit, daily or monthly quota)                      | `EmailDeliveryRejected` `rate_limited`                          | yes          |
-| **Every other 4xx and 5xx**, 408 and 409 included             | `EmailDeliveryUnavailable` `provider_unavailable` with `status` | yes          |
+| Situation                                                            | Answer                                                                                                | Request made |
+| -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- | ------------ |
+| Unusable API key, sender or endpoint                                 | `EmailDeliveryUnavailable` `configuration`                                                            | no           |
+| Invalid recipient, subject, body or idempotency key                  | `EmailDeliveryInvalidMessage`                                                                         | no           |
+| 2xx with an id of 1 to 4096 characters                               | receipt                                                                                               | yes          |
+| 2xx whose body cannot be read or carries no usable id                | `EmailDeliveryAcceptanceIndeterminate` `response_invalid`                                             | yes          |
+| Connection or transport failure                                      | `EmailDeliveryAcceptanceIndeterminate` `transport`                                                    | possibly     |
+| No complete answer within the timeout (10 seconds by default)        | `EmailDeliveryAcceptanceIndeterminate` `timeout`                                                      | possibly     |
+| A redirect, or any other status below 400 that is not 2xx            | `EmailDeliveryAcceptanceIndeterminate` `response_invalid`                                             | yes          |
+| 400, 401, 403, 404, 405, 422                                         | `EmailDeliveryRejected` `provider_rejected`                                                           | yes          |
+| 429 with the error name `rate_limit_exceeded`                        | `EmailDeliveryRejected` `rate_limited`, `retryAfterSeconds` when `retry-after` is a number of seconds | yes          |
+| 429 with `daily_quota_exceeded` or `monthly_quota_exceeded`          | `EmailDeliveryRejected` `provider_rejected` with `quota`                                              | yes          |
+| 429 with any other or no readable error name                         | `EmailDeliveryRejected` `rate_limited`                                                                | yes          |
+| 409 `concurrent_idempotent_requests` or `invalid_idempotent_request` | `EmailDeliveryUnavailable` `provider_unavailable` with `status` and `conflict`                        | yes          |
+| **Every other 4xx and 5xx**, 408 and other 409 included              | `EmailDeliveryUnavailable` `provider_unavailable` with `status`                                       | yes          |
 
 Only the statuses Resend documents as refusals of a send are refusals
-([errors](https://resend.com/docs/api-reference/errors), read 2026-11-30). `provider_unavailable`
-proves nothing about acceptance: both 409 idempotency answers can exist beside an accepted original
-request. The classification is shared, so the Auth direct sender reads it too.
+([errors](https://resend.com/docs/api-reference/errors), read 2026-11-30); a 429 is told apart further
+by the error `name` of the answer (`resend.ts`, `classifyTooMany`; only the name is read, never the
+message). `provider_unavailable` proves nothing about acceptance: both 409 idempotency answers can
+exist beside an accepted original request. The classification is shared, so the Auth direct sender
+reads it too.
 
 A fetch based client never follows a redirect: after a 307 or 308 it would post the message a second
 time. The adapter controls the request it makes, not another `HttpClient` implementation or a wrapper
@@ -80,8 +87,8 @@ Proof: `packages/email-delivery/tests/unit`, and for redirects through the real 
   [the route runbook](./DEPLOYMENT.md#portal-auth-e-mail-route).
   - `DIRECT`: Auth sends them itself (`api/portal-auth/provider/transactional-email.ts`), without an
     idempotency key and without Communications.
-  - `COMMUNICATIONS`: Auth hands them to Communications, which submits nothing today
-    (`api/portal-auth/provider/communications-email-delivery.ts`).
+  - `COMMUNICATIONS`: Auth hands them to Communications, whose worker submits through the Messaging
+    Adapter once a deployment has provider values (`api/portal-auth/provider/communications-email-delivery.ts`).
 - The Messaging Adapter submits through it, and the Communications worker composes the adapter.
   Communications' own sources import the transport for types only.
 - Lean Core, staff Auth and the Shell neither depend on nor import the package
@@ -105,8 +112,10 @@ Communications prepares and releases; the adapter validates and submits. The pub
 3. `MessageTransport.bind` takes the `PreparedSubmission` without I/O and returns either a `submit`
    handle bound to that content, or `NOT_SUBMITTED` with its result. Communications records the
    attempt first, with the provider binding in the same transaction; a `NOT_SUBMITTED` result is
-   recorded in that transaction too. A binding that is not exactly the published shape records
-   nothing.
+   recorded in that transaction too. `bind` proves a malformed message (address, subject, control
+   characters, size, a document that is not a link) before any call permit, so such a message ends as
+   an attempt closed `MESSAGE_INVALID` with no permit and no provider call. A binding that is not exactly
+   the published shape records nothing.
 4. A transaction of its own then takes the one call permit (below).
 5. `submit` takes only Tenant, intent and attempt. Other identities reach no provider
    (`NOT_ATTEMPTED` / `CALL_NOT_AUTHORIZED`).
@@ -114,7 +123,8 @@ Communications prepares and releases; the adapter validates and submits. The pub
 The recomputed digest must equal the one stored with the revision and, when the pin has one, the
 pinned one (`pinned_template_content_mismatch`). A pin without a digest uses the verified stored one
 and is never rewritten. Only a `text` placeholder marked `ownerSupplied` gets a value from the source
-owner, and only when the pinned revision declares it. No approved type marks one today. A released
+owner, and only when the pinned revision declares it. Only the Counterparty invitation type marks one (its
+`companyName`); the three Auth types mark none. A released
 value that is blank counts as left out, and one with surrounding space is neither trimmed nor sent;
 either stop is `PROTECTED_RELEASE_INCOMPLETE`, which is unproven and asked again.
 
@@ -154,8 +164,16 @@ asked for that slot and may not fill it.
   them and the release, for all documents together; the last document question follows that
   reading. A refusal there keeps its own reason; there is no
   document-specific Privacy or recipient verdict.
-- An approved attachment stops with `DOCUMENT_ATTACHMENT_UNSUPPORTED`. Attachment transport (#1668)
-  is not built.
+- After the attempt begins and immediately before the call permit, the source, the original recipient
+  and endpoint, Privacy and every linked document owner are asked once more. Anything that moved refuses
+  the call (`CURRENT_GATE`, nothing sent) and the redelivered evaluation records the owner's own stop.
+  Auth's own verdict is not re-read there (ruling 2, below).
+- Before anything is bound, the prepared links are held against the pins they were made from: revision
+  1, a Core Media Asset, the original recipient, one document per slot, and exactly the document and
+  Asset pinned at each position. A mismatch stops the message with the closed document reasons and binds
+  nothing.
+- An approved attachment stops with `DOCUMENT_ATTACHMENT_UNSUPPORTED` before any document owner is asked,
+  so an owner outage cannot turn it into a redelivered stop. Attachment transport (#1668) is not built.
 
 Production composes `unavailableDocumentLinkOwnerLayer`: no owner publishes the resolution of a
 document to an Asset and its link, so a message that names a document is held. Authorization of
@@ -185,7 +203,16 @@ Portal Auth is the only source owner that publishes both Reads.
 - Auth is last asked by the protected release, after every other owner. Between it and the provider
   call lie only Communications' own transactions: the content is held in memory, and a redelivery or
   restart releases again. An invalidation in that interval is not seen; Auth's link or code stays the
-  authority on its use.
+  authority on its use (owner ruling 2 of 2026-12-02, T3-16).
+- The release is Auth's own check, not an echo. It serves only an intent that Communications decided
+  `PENDING_HANDOFF` for the issuance's request, as Auth recorded that decision; a request with no
+  recorded decision is unavailable (retryable), never a release. Auth pins the template content digest
+  per (issuance, intent) at the first release and refuses other content for that intent. The Delivery
+  Attempt is Communications' own and is bound through its intent only. If the first submission was
+  decided but its report to Auth failed, the source worker resubmits the first Privacy-bound request
+  pinned on Auth's outbox row (`submitted_request`), so Communications replays its stored decision and
+  the release is served. A row relayed before that release has no pin and can still wait for the
+  issuance's expiry.
 - A message whose pinned revision leaves no slot for the secret its type requires stops as
   `required_owner_slot_missing`, whatever the revision declares.
 
@@ -208,25 +235,43 @@ purpose version, activity or legal basis.
 - Communications stores `{intendedUse, subject, channel, catalogPurposeRef, recipient}` with the intent
   and asks the same question at the decision and before the handoff. Privacy resolves the policy by the
   reference, requires the recipient to be the bound account, and evaluates nothing for an unknown or
-  other version, another recipient or a data category outside the use. Only an answer that echoes that
-  question is applied. A source record or Party target is never asked: the context is not supported.
+  other version, another recipient, a data category outside the use or a channel the policy does not
+  cover (`CHANNEL_NOT_COVERED`; an `sms` question against an e-mail policy is not allowed). Only an answer
+  that echoes that question is applied.
+- A message about a located source record (`SOURCE_ASSERTED`) or a Party (`PARTY_TARGET`) asks Privacy's
+  source-processing Read (version 2) with the intended-use reference the source named, under the
+  registered workload `privacy.core.communications-source-processing-check` (AD-1 of the
+  [audit decisions](../../../docs/pr-2211-d22-audit-decisions.md)). That is D21's source-processing
+  consumer, restored. Privacy matches the context from its own deployment configuration and checks the
+  intended use and the Legal Entity; Communications checks the activity. A principal that holds
+  `communications.core.request-source` must also hold this workload, otherwise every such message ends
+  unavailable.
 - The request fingerprint ignores the intended-use version, so the first committed request stands. A
   queued intent whose version is no longer configured stops. A redelivery that Core or Communications
   reports as already submitted erases nothing (`REQUEST_ALREADY_SUBMITTED`).
 - No Privacy policy is configured by default, so nothing is bound and nothing is sent. Deploy Privacy,
   Communications and Commerce Customer Context first and configure policies afterwards; a skewed peer
-  makes the Read unavailable or the request unaccepted, never a send.
+  makes the Read unavailable or the request unaccepted, never a send. Privacy and Communications must
+  deploy together: the new subject kinds, `CHANNEL_NOT_COVERED` and the version 2 Reads are not read by
+  the previous release of either.
 - A provider observation changes no Privacy Measure or External Obligation (#1677). An obligation
   keeps its measure, role holder, scope, relationship, decision revision, required result and every
-  evidence reference across revisions. `ACHIEVED` or `PARTIAL` needs a reference other than the
-  obligation's own (decision, measure, subject, scope, holder, provenance), and a revision that newly
-  states one needs a reference it did not already hold. Such a refusal is final (422). References are
-  opaque: nothing proves that a new one evidences an effect.
+  piece of evidence across revisions. Evidence is typed (`ACKNOWLEDGEMENT`, `APPROVAL` or
+  `EXECUTION_EFFECT`, with issuer, target and observation time). `ACHIEVED` or `PARTIAL` needs an
+  `EXECUTION_EFFECT` issued by the role holder or the obligation's responsible owner, about the exact
+  target, with its observation time, on the first record and on every revision (AD-6). An
+  acknowledgement or a human claim alone never completes an obligation; such a refusal is final (422).
+  The kind and the issuer are stated by the caller: they are a declared claim, not proof that the effect
+  happened. The responsible owner is fixed per obligation: a migrated row without one needs a new
+  obligation.
 
-Not delivered here: provider, account and environment facts about actual or possible copies and their
-historical holders (#1670), and per-Tenant workload admission in production (#1618). Proof, with
-fictional policies and no Shell: `verticals/privacy/tests/integration/communications-pre-verification-admission.test.ts`,
-`scripts/integration/auth-communications-privacy-blocked.test.mts`.
+The provider, account and environment facts about actual or possible copies and their holders (#1670)
+are delivered by the [external copies Read](#external-copies-and-provider-changes-1670-1671). Not
+delivered here: per-Tenant workload admission in production (#1618). Proof, with fictional policies and
+no Shell: `verticals/privacy/tests/integration/communications-pre-verification-admission.test.ts`,
+`scripts/integration/auth-communications-privacy-blocked.test.mts`; for the source-processing path,
+`verticals/privacy/tests/integration/source-processing-eligibility-postgres.test.ts` and
+`verticals/communications/tests/unit/privacy-eligibility-port.test.ts`.
 
 ### The one call of an attempt (#1656)
 
@@ -238,10 +283,13 @@ digest and its key name; no secret, URL or address) and `delivery_attempt_calls`
 Right before the call, one transaction checks the pinned revision and the Current language mode again
 and then asks `worker_authorize_call`, which answers in this order: `MISSING`, `ALREADY_AUTHORIZED`,
 `NOT_PREPARED`, `UNBOUND`, `BLOCKED` (the intent is no longer pending, a proven handoff or recovery
-stop exists, an attempt of the intent is accepted, an observation evidences a presence, or a conflict
-of provider evidence is unresolved), `WINDOW_CLOSED` (the 30 second worker lease passed since the
+stop exists, an attempt of the intent is accepted, an observation evidences a presence, a conflict
+of provider evidence is unresolved, or the latest observation about the original endpoint through the
+binding's own provider account is a permanent bounce), `WINDOW_CLOSED` (the 30 second worker lease passed since the
 attempt was prepared), or it writes the permit and answers `AUTHORIZED` with the time left on the
-database clock. `submit` is bounded by the smaller of that and what is left of the delivery's lease.
+database clock. `submit` is bounded by the smaller of that and what is left of the delivery's lease. A
+call starts only when that budget covers the transport's own per-submission timeout (the adapter declares
+it on the bound handle); otherwise the step refuses `NO_TIME_LEFT`, before the permit and again after it.
 
 The one worker whose begin committed is the only one that ever holds a `submit` handle for the
 attempt: only the insert answers `BEGUN`, the attempt id is the row's key, a row is never deleted and
@@ -257,14 +305,15 @@ the call, so the committed attempt gets that record too. The server bounds each 
 on this side bounds a dead network. A lost acknowledgement of the begin is different: that worker
 cannot tell whether the attempt is its own, so it records nothing.
 
-| Case                                                                       | What happens                                                                                                |
-| -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| Gate fails, `BLOCKED`, `WINDOW_CLOSED` or no time left                     | No call; recorded `NOT_ATTEMPTED` / `CALL_NOT_AUTHORIZED`; the delivery fails and everything is asked again |
-| Permit transaction fails, its acknowledgement is lost, or a shutdown first | The same, recorded by the holder; if that cannot be saved the attempt stays `PREPARED`                      |
-| `ALREADY_AUTHORIZED`, `NOT_PREPARED`                                       | Nothing is touched or called                                                                                |
-| `PREPARED` without evidence of a presence, with or without a permit        | The delivery is never done: deferred until the window passed, then failed until `dead` (redrivable)         |
-| The attempts changed while a delivery was about to skip or halt            | When the history now asks for more, the delivery is redelivered instead of completed                        |
-| Lost begin acknowledgement, crash, expired lease, answer not saved         | The attempt stays as it is. None of these proves that no request was made, and it is never called again     |
+| Case                                                                                                                             | What happens                                                                                                |
+| -------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| Gate fails, `BLOCKED`, `WINDOW_CLOSED` or no time left                                                                           | No call; recorded `NOT_ATTEMPTED` / `CALL_NOT_AUTHORIZED`; the delivery fails and everything is asked again |
+| Permit transaction fails, its acknowledgement is lost, or a shutdown first                                                       | The same, recorded by the holder; if that cannot be saved the attempt stays `PREPARED`                      |
+| `ALREADY_AUTHORIZED`, `NOT_PREPARED`                                                                                             | Nothing is touched or called                                                                                |
+| `PREPARED`, bound, no permit row, window passed on the database clock                                                            | Closed `NOT_ATTEMPTED` / `CALL_NOT_AUTHORIZED` (`worker_close_unpermitted_attempt`): no provider was asked  |
+| `PREPARED` with a permit (also one whose acknowledgement was lost), or an attempt with no binding, and no evidence of a presence | The delivery is never done: deferred until the window passed, then failed until `dead` (redrivable)         |
+| The attempts changed while a delivery was about to skip or halt                                                                  | When the history now asks for more, the delivery is redelivered instead of completed                        |
+| Lost begin acknowledgement, crash, expired lease, answer not saved                                                               | The attempt stays as it is. None of these proves that no request was made, and it is never called again     |
 
 The delivery rules hold also under a proven stop or a halted recovery. `PreparedWithoutCallPermit` and
 `PreparedCallUnresolved` are the two failures after the window; `HandoffHistoryMoved` is the one of a
@@ -272,7 +321,8 @@ history that moved. A redrive evaluates the history again, so a refusal that the
 in the meantime lets the intent continue.
 
 Each refusal writes one `CALL_REFUSED` line with the attempt id and one closed cause: `TEMPLATE_GATE`,
-`BLOCKED`, `WINDOW_CLOSED`, `NO_TIME_LEFT` or `PERMIT_NOT_CONFIRMED`. `CALL_REFUSAL_NOT_SAVED` says
+`BLOCKED`, `WINDOW_CLOSED`, `CURRENT_GATE`, `NO_TIME_LEFT` or `PERMIT_NOT_CONFIRMED`. The same closed
+cause is stored on the attempt's `NOT_ATTEMPTED` evidence (`refusal`). `CALL_REFUSAL_NOT_SAVED` says
 that the holder could not record it.
 
 One lock order holds everywhere: the advisory lock of the intent, then of the provider observation of
@@ -350,14 +400,20 @@ only. Nothing of a request or message can add or override one. The shared packag
 are not read.
 
 - `ONTOS_COMMUNICATIONS_PROVIDER_SENDERS`: a JSON list of `{tenantId, accountRef, environment,
-  configurationRef, apiKey, from, endpoint?, sharedAccount?}`, one entry for each Tenant. `accountRef`
-  and `environment` are 1 to 64 of `A-Za-z0-9._-`; the endpoint is `https` without credentials; the API
-  key is visible ASCII.
+  configurationRef, apiKey, apiKeyAccountRef?, from, endpoint?, sharedAccount?}`, one entry for each
+  Tenant. `accountRef` and `environment` are 1 to 64 of `A-Za-z0-9._-`; the endpoint is `https` without
+  credentials and on the Resend API origin only (any other host would receive the credential and the
+  message, so the entry is refused); the API key is visible ASCII. `apiKeyAccountRef` is the account the
+  key was issued for, as its issuer names it: when present it must equal `accountRef`, else the entry is
+  refused. The check is opt-in: an entry without it is used and logged as a warning, because nothing can
+  then prove that a key belongs to the account it is declared under.
 - `ONTOS_COMMUNICATIONS_CONTENT_DIGEST_KEY`: `{ref, key}`, the key at least 32 characters
   ([RFC 2104](https://www.rfc-editor.org/rfc/rfc2104#section-3): not shorter than the hash output).
 - `ONTOS_COMMUNICATIONS_PROVIDER_WEBHOOKS`: where set, even to nothing, every sender's `(tenantId,
   accountRef, environment)` must be one of its usable entries, read exactly as the callback side reads
-  routes ([below](#provider-callbacks-1651-1652-1653-1655)); further entries are allowed. One value is
+  routes ([below](#provider-callbacks-1651-1652-1653-1655)); further entries are allowed. An entry that is
+  malformed but names a Tenant stops that Tenant's sender alone (AD-9); an entry that names none stops
+  nobody; a value that is no list at all gives no route, so every sender stops. One value is
   read as unset: an unresolved deployment reference (the whole value is `${...}`), which is what Zerops
   passes for a secret nobody created. It never turns a deployment into one without an adapter: a
   reference beside no usable sender stays broken and redrivable.
@@ -365,19 +421,22 @@ are not read.
 Two Tenants may use one `accountRef` only when both entries say `sharedAccount: true` and name the same
 environment. One API key under two account references is refused.
 
-| State                                                                 | Outcome, with no request                         | Log code                            |
-| --------------------------------------------------------------------- | ------------------------------------------------ | ----------------------------------- |
-| None of the three variables set                                       | `NOT_ATTEMPTED` / `NO_ADAPTER_CONFIGURED`, final | none                                |
-| Sender variable empty, or unset beside another of the three           | `UNAVAILABLE` / `configuration`, every Tenant    | `PROVIDER_SENDERS_MISSING`          |
-| Sender list unreadable (any entry malformed or with an unknown field) | `UNAVAILABLE` / `configuration`, every Tenant    | `PROVIDER_SENDERS_UNREADABLE`       |
-| Digest key missing, unreadable or short                               | the same, every Tenant                           | `CONTENT_DIGEST_KEY_UNUSABLE`       |
-| Webhook list set and unreadable or empty                              | the same, every Tenant                           | `PROVIDER_WEBHOOKS_UNREADABLE`      |
-| Webhook variable an unresolved `${...}` reference                     | no cross-check, senders as without it            | `PROVIDER_WEBHOOKS_UNSET_REFERENCE` |
-| No entry of the Tenant                                                | the same, that Tenant                            | none                                |
-| Two entries of one Tenant                                             | the same, that Tenant                            | `PROVIDER_SENDER_AMBIGUOUS`         |
-| Account used by two Tenants without both saying so                    | the same, those Tenants                          | `PROVIDER_ACCOUNT_NOT_SHARED`       |
-| Credential, sender or endpoint the transport would not use            | the same, that Tenant                            | `PROVIDER_SENDER_UNUSABLE`          |
-| Sender without its webhook entry                                      | the same, that Tenant                            | `PROVIDER_SENDER_WITHOUT_WEBHOOK`   |
+| State                                                                      | Outcome, with no request                         | Log code                                 |
+| -------------------------------------------------------------------------- | ------------------------------------------------ | ---------------------------------------- |
+| None of the three variables set                                            | `NOT_ATTEMPTED` / `NO_ADAPTER_CONFIGURED`, final | none                                     |
+| Sender variable empty, or unset beside another of the three                | `UNAVAILABLE` / `configuration`, every Tenant    | `PROVIDER_SENDERS_MISSING`               |
+| Sender list unreadable (any entry malformed or with an unknown field)      | `UNAVAILABLE` / `configuration`, every Tenant    | `PROVIDER_SENDERS_UNREADABLE`            |
+| Digest key missing, unreadable or short                                    | the same, every Tenant                           | `CONTENT_DIGEST_KEY_UNUSABLE`            |
+| Webhook list set and unreadable or empty                                   | the same, every Tenant                           | `PROVIDER_WEBHOOKS_UNREADABLE`           |
+| Webhook variable an unresolved `${...}` reference                          | no cross-check, senders as without it            | `PROVIDER_WEBHOOKS_UNSET_REFERENCE`      |
+| No entry of the Tenant                                                     | the same, that Tenant                            | none                                     |
+| Two entries of one Tenant                                                  | the same, that Tenant                            | `PROVIDER_SENDER_AMBIGUOUS`              |
+| Account used by two Tenants without both saying so                         | the same, those Tenants                          | `PROVIDER_ACCOUNT_NOT_SHARED`            |
+| Credential, sender or endpoint the transport would not use                 | the same, that Tenant                            | `PROVIDER_SENDER_UNUSABLE`               |
+| Endpoint other than the Resend API origin                                  | the same, that Tenant                            | `PROVIDER_SENDER_ENDPOINT_NOT_ALLOWED`   |
+| `apiKeyAccountRef` differs from `accountRef`                               | the same, that Tenant                            | `PROVIDER_SENDER_KEY_ACCOUNT_MISMATCH`   |
+| `apiKeyAccountRef` absent                                                  | used; a warning                                  | `PROVIDER_SENDER_KEY_ACCOUNT_UNDECLARED` |
+| Sender without its webhook entry, or its Tenant named by an unusable entry | the same, that Tenant                            | `PROVIDER_SENDER_WITHOUT_WEBHOOK`        |
 
 The codes are logged when the layer is built, with the variable's name only. `UNAVAILABLE` /
 `configuration` keeps the delivery redrivable (#1634), so a repaired configuration is used by a new
@@ -391,8 +450,10 @@ key and the content digest with the digest key's name. A rotated credential of t
 none of them. A changed account, environment or sender never rewrites a stored binding and sends
 nothing; later evidence is matched against the stored `providerKey` (`PROVIDER_MISMATCH`).
 
-- The idempotency key is `ontos-attempt-<attemptId>`, always sent. One attempt has one key; an
-  authorized retry is a new attempt with a new key.
+- The idempotency key is `ontos-<environment>-attempt-<attemptId>` (`idempotency-key.ts`), always sent.
+  One attempt has one key, and two deployments that share a Resend account and hold the same facts
+  (a staging copy of production) send different keys. An authorized retry is a new attempt with a new
+  key.
 - The content digest is HMAC-SHA256 over a length-prefixed encoding of the provider key, endpoint,
   sender, recipient, subject, text, HTML, template revision and content digest, language, documents and
   tags. A changed endpoint is therefore a different binding; the endpoint itself is neither stored nor
@@ -407,7 +468,9 @@ nothing; later evidence is matched against the stored `providerKey` (`PROVIDER_M
   its expiry proves nothing.
 
 `submit` accepts only the Tenant, intent and attempt it was bound for. A document that is not a link is
-refused at `bind` as `MESSAGE_INVALID` with `PROVIDER_NOT_ASKED`; nothing is dropped or converted.
+refused at `bind` as `MESSAGE_INVALID` with `PROVIDER_NOT_ASKED`, naming the field `documents`; nothing
+is dropped or converted. The same `bind` runs the email transport's own message checks against a client
+that makes no request, so every malformed message is proven before an attempt takes a permit.
 
 ### Outcomes and references (#1649, #1650)
 
@@ -421,14 +484,16 @@ refused at `bind` as `MESSAGE_INVALID` with `PROVIDER_NOT_ASKED`; nothing is dro
 | `EmailDeliveryAcceptanceIndeterminate`            | `INDETERMINATE` with its reason                                      |
 | a defect of the call                              | `INDETERMINATE` / `transport`, log code `PROVIDER_SUBMISSION_DEFECT` |
 
-The published `REJECTED` outcome keeps no status. Each refusal is therefore logged once as
-`PROVIDER_SUBMISSION_REFUSED` with the attempt id and the numeric HTTP status, and nothing of the answer,
-the message or the credential, so a refused credential or sender domain (401, 403) can be told from a
-refused message.
+The published `REJECTED` outcome keeps no status, quota or retry delay. Each refusal is therefore logged
+once as `PROVIDER_SUBMISSION_REFUSED` with the attempt id, the numeric HTTP status and, for a 429, the
+quota and `retry-after`, and nothing of the answer, the message or the credential, so a refused
+credential or sender domain (401, 403) can be told from a refused message. A 409 is logged as
+`PROVIDER_SUBMISSION_CONFLICT` with which idempotency conflict answered. Neither quota nor conflict kind
+reaches the stored evidence (a gap below).
 
 A provider id that fits the published safe identity (at most 200 of `A-Za-z0-9._:-`, starting with a
-letter or digit) and does not start with `sha256:` is the `providerRef`. Any other id of 1 to 256
-characters becomes `sha256:<64 hex>` of exactly that id; nothing is cut or replaced. The raw id is not
+letter or digit) and does not start with `sha256:` is the `providerRef`. Any other id of 1 to 4096
+characters (a longer one gives no reference; the receipt reads ids up to the same bound) becomes `sha256:<64 hex>` of exactly that id; nothing is cut or replaced. The raw id is not
 kept, so such a reference cannot be used to look a message up. A later event is correlated by passing
 its id through the same function.
 
@@ -446,14 +511,14 @@ Communications asks each input of its public owner. The Shell issues a call only
 the module's manifest declares (`src/registered-workload-calls.ts`), and each owner checks the caller
 itself.
 
-| Input                                    | Owner                     | Asked                                | Refusal                        | Owner unavailable                                                                      |
-| ---------------------------------------- | ------------------------- | ------------------------------------ | ------------------------------ | -------------------------------------------------------------------------------------- |
-| Pinned revision and language             | Communications            | own store, at preparation            | proven stop                    | delivery redelivered                                                                   |
-| Source state and original recipient mask | Portal Auth assessment    | intake and pre-handoff               | proven stop with Auth's reason | unproven stop, redelivered                                                             |
-| Original address and owner slot          | Portal Auth release       | pre-handoff worker only, per attempt | proven stop with Auth's reason | `PROTECTED_RELEASE_UNAVAILABLE`                                                        |
-| Processing eligibility                   | Privacy pre-verification  | intake and pre-handoff               | stop with Privacy's outcome    | intake: nothing stored, the source asks again; pre-handoff: unproven stop, redelivered |
-| Document link                            | document owner (none yet) | pre-handoff                          | proven stop                    | unproven stop, redelivered                                                             |
-| Provider submission                      | Messaging Adapter         | after the attempt's one call permit  | provider evidence              | `NOT_ATTEMPTED` or `UNAVAILABLE`                                                       |
+| Input                                    | Owner                                                                              | Asked                                | Refusal                        | Owner unavailable                                                                      |
+| ---------------------------------------- | ---------------------------------------------------------------------------------- | ------------------------------------ | ------------------------------ | -------------------------------------------------------------------------------------- |
+| Pinned revision and language             | Communications                                                                     | own store, at preparation            | proven stop                    | delivery redelivered                                                                   |
+| Source state and original recipient mask | Portal Auth assessment                                                             | intake and pre-handoff               | proven stop with Auth's reason | unproven stop, redelivered                                                             |
+| Original address and owner slot          | Portal Auth release                                                                | pre-handoff worker only, per attempt | proven stop with Auth's reason | `PROTECTED_RELEASE_UNAVAILABLE`                                                        |
+| Processing eligibility                   | Privacy pre-verification, or source-processing for a source record or Party target | intake and pre-handoff               | stop with Privacy's outcome    | intake: nothing stored, the source asks again; pre-handoff: unproven stop, redelivered |
+| Document link                            | document owner (none yet)                                                          | pre-handoff                          | proven stop                    | unproven stop, redelivered                                                             |
+| Provider submission                      | Messaging Adapter                                                                  | after the attempt's one call permit  | provider evidence              | `NOT_ATTEMPTED` or `UNAVAILABLE`                                                       |
 
 A Privacy question that **fails** at intake (the owner unavailable or silent past its deadline, the
 caller refused or not admitted for want of a workload binding) is no answer: the request is not
@@ -513,15 +578,20 @@ Proof, none of it provider or Shell-HTTP evidence:
 ### What became of an invitation's request (#1405 INV-COM-12)
 
 The invitation owner learns the outcome by pull. Communications pushes nothing to it. The
-`relay-counterparty-invitation-communication` Action commits the request message, which carries completion
-debt, and a second message, `counterparty-invitation-communication-observation-requested.v1`, which carries
-none. The owner's `observe-counterparty-invitation-communication-outcome` worker consumes the second one. It
+`relay-counterparty-invitation-communication` Action commits the request message and a second message,
+`counterparty-invitation-communication-observation-requested.v1`. Neither carries completion debt: the
+invitation hops (relay, Privacy bind, submit) wait for an owner while the invitation is valid and must hold
+no release drain, so a waiting delivery blocks nothing. A hop refused by the relay Action fails at once
+(`INVITATION_RELAY_REFUSED`); only an outage is waited out until expiry. The owner's `observe-counterparty-invitation-communication-outcome` worker consumes the second one. It
 reads the public `communication-outcome-feed` as `communications.core.request-source` for the invitation's
 company. The Shell admits that Read only in a delivery of the observation message to that worker (evidence:
 the relay invocation, then the issuing Action and its company).
 
 Each reading is recorded on the invitation proof. A pending observation holds no release drain, so the
-observation can run long:
+observation can run long. A message that no hop submitted before the invitation expired is recorded as
+`NOT_SUBMITTED` / `NOT_SUBMITTED_BY_EXPIRY` once its relay committed; a relay that never committed queues no
+observer, and the Tenant-wide relay hop has no company scope to record in, so that case leaves only a warning
+([gap](#gaps-and-their-owners)):
 
 | Phase  | Cadence                                      | Ends                                                              |
 | ------ | -------------------------------------------- | ----------------------------------------------------------------- |
@@ -547,41 +617,54 @@ it, `api/provider-webhook/handlers.ts` serves it, and `receiveResendCallback`
 hand over, answer. It has no OntOS credential, is excluded from OpenAPI and has no client. Do not add
 a second inbound endpoint by copying it.
 
+**The route is off by default (AD-10).** A deployment mounts it only when
+`ONTOS_COMMUNICATIONS_PROVIDER_WEBHOOK_ENABLED` is exactly `true`. Unset, `false` or unreadable (then logged
+as `PROVIDER_WEBHOOK_FLAG_UNREADABLE`), the route answers 404 like an unknown route and reads nothing. The
+flag is read once, when the API process builds its routes. No endpoint is registered at Resend today, so off
+costs nothing; the flag stays off until the ingress limits named [below](#the-public-route) exist.
+
 ### The public route
 
-| Request                                                        | Answer                        |
-| -------------------------------------------------------------- | ----------------------------- |
-| Committed ingest, or a verified event deliberately no evidence | 200                           |
-| No usable route of that key                                    | 404                           |
-| Refused signature, headers, signed time or event               | 400                           |
-| Content type other than `application/json`                     | 415                           |
-| Body above 64 KiB                                              | 413                           |
-| Not taken over, or a defect                                    | 503, retryable, without cause |
-| Another method                                                 | not found                     |
+| Request                                                                                                                         | Answer                        |
+| ------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- |
+| Committed ingest, a verified event deliberately no evidence, unqualified evidence, or an authentic event that can never be read | 200                           |
+| Route flag off, or no usable route of that key                                                                                  | 404                           |
+| Refused signature, headers or signed time                                                                                       | 400                           |
+| Content type other than `application/json`                                                                                      | 415                           |
+| Body above 64 KiB                                                                                                               | 413                           |
+| Not taken over, or a defect                                                                                                     | 503, retryable, without cause |
+| Another method                                                                                                                  | not found                     |
 
 - The body is read as bytes, counted while it is read and never decoded before the signature is
   verified. Every reply is empty or a fixed Problem Details value, with `cache-control: no-store`, and
   repeats nothing of the request.
 - No body, header value, signature, secret or address is logged. `svix-signature` is a redacted header
-  name of the endpoint, so no server span attribute records it; attributes, where a tracer records
-  them, hold the path (with the route key), the other headers and the caller's network address.
-- **Limit of the framework:** Effect's HTTP tracer makes the failure value of every 5xx server span
-  the request object itself, `svix-signature` included, and no redacted header name applies to it.
-  Nothing in this deployment exports spans. Before a span exporter that serializes error objects is
-  added, this has to be closed (the same holds for every endpoint's headers).
+  name of the endpoint, so no server span attribute records it.
+- **No server span.** Effect's HTTP tracer makes the failure value of a 5xx server span the request object
+  itself, `svix-signature` included, and no redacted header name applies to it. So the route is built with
+  tracing disabled for its path (`providerWebhookUntracedLive`, `provider-webhook/ingress.ts`); its own
+  spans carry closed values only. The same tracer behaviour still holds for every other endpoint's headers
+  before a span exporter that serializes error objects is added.
+- **Body size before buffering.** The BFF framework reads the whole body of every JSON request into memory
+  before routing. For the webhook path an `interceptRequest` hook moves the content type into a header of its
+  own and blanks the original, so the framework passes the body on unread; the route then refuses an over-cap
+  `content-length` and counts bytes while it reads, stopping at the 64 KiB chunk that passes the cap. A
+  request that did not come through the hook has no such media type and is answered 415. The path shape is
+  matched exactly as the router matches it (no `%2F` decoding, cut at `;`).
+- **Refusal logs are throttled.** The log lines an anonymous caller can cause
+  (`PROVIDER_CALLBACK_REFUSED`, `PROVIDER_CALLBACK_DEFECT`, `PROVIDER_WEBHOOK_DEFECT` and the four
+  route-configuration codes of the table below, read for every request) say one line per code, reason and route per 60 s
+  window; the next line carries how many were left out. The throttle state is bounded (64 keys).
 - The framework answers two cases before the route: a JSON content type whose body is not JSON gets a
-  400 that echoes nothing, and its batch endpoint (`/_data/batch`) carries `GET` only, so it cannot
-  deliver a callback.
+  400 that echoes nothing (not reached for this path, whose content type the hook blanks), and its batch
+  endpoint (`/_data/batch`) carries `GET` only, so it cannot deliver a callback.
 
-**Ingress protection that is still missing.** The route has no rate or concurrency limit, and none
-was invented for it. Header size and header and request time are bounded only by Node's HTTP server
-defaults. The BFF framework also reads the whole body of every JSON request into memory **before**
-routing, so the 64 KiB cap limits what is verified and decoded, not what is buffered. That holds for
-every endpoint of the deployment. Before the endpoint is registered, the ingress in front of it has to
-bound body size, request rate and concurrent requests; nothing in this repository configures or proves
-that. Each anonymous request costs a read
-of the route list and, for a known route key, one HMAC; each refusal is logged, so anonymous callers
-can also fill logs.
+**Ingress protection that is still missing.** The route has no rate or concurrency limit in this
+repository, and none was invented for it. Header size and header and request time are bounded only by
+Node's HTTP server defaults. Each anonymous request to a mounted route costs a read of the route list and,
+for a known route key, one HMAC. The access-log line the platform writes per request is not throttled by
+this code. Before the flag is turned on, the ingress in front of the route has to bound request rate and
+concurrent requests; nothing in this repository configures or proves that.
 
 ### Route configuration
 
@@ -591,16 +674,17 @@ only source of a callback's account, environment and Tenant. Keep the entry of a
 its callbacks can still arrive. To rotate a secret, list the old and the new one, then remove the old
 one. The variable is read for every callback.
 
-| State                                               | Effect         | Log code                         |
-| --------------------------------------------------- | -------------- | -------------------------------- |
-| Variable unset, or an unresolved `${...}` reference | no route       | none                             |
-| Variable not a JSON list                            | no route       | `PROVIDER_WEBHOOKS_UNREADABLE`   |
-| Entry malformed, unknown field or no usable secret  | not that entry | `PROVIDER_WEBHOOK_UNUSABLE`      |
-| One secret listed for two accounts or environments  | not those      | `PROVIDER_WEBHOOK_SECRET_SHARED` |
-| One `routeKey` twice                                | not those      | `PROVIDER_WEBHOOK_AMBIGUOUS`     |
+| State                                                                     | Effect                                    | Log code                         |
+| ------------------------------------------------------------------------- | ----------------------------------------- | -------------------------------- |
+| Variable unset, or an unresolved `${...}` reference                       | no route                                  | none                             |
+| Variable not a JSON list                                                  | no route                                  | `PROVIDER_WEBHOOKS_UNREADABLE`   |
+| Entry malformed, unknown field, no usable secret or more than two secrets | not that entry; its Tenant's sender stops | `PROVIDER_WEBHOOK_UNUSABLE`      |
+| One secret listed for two accounts or environments                        | not those                                 | `PROVIDER_WEBHOOK_SECRET_SHARED` |
+| One `routeKey` twice                                                      | not those                                 | `PROVIDER_WEBHOOK_AMBIGUOUS`     |
 
-The sender cross-check of [#1638](#configuration-1638) reads the same variable and refuses every sender
-when any entry lacks a readable account, environment or Tenant.
+The sender cross-check of [#1638](#configuration-1638) reads the same variable. An unusable entry that
+names a Tenant stops that Tenant's sender alone (AD-9); one that names none stops no sender. At most two
+signing secrets are listed per entry: the one in use and the one being retired.
 
 ### Verification (#1651)
 
@@ -619,7 +703,7 @@ either way, the Svix libraries' tolerance; the age of the event itself is not ju
 | Message Intent, Attempt   | Communications; sent as tags, echoed by the callback       | The Tenant; never the latest or a guessed attempt |
 | `providerRef`             | Resend `email_id`, through `providerReferenceOf`           | The account; not an event identity                |
 | Observation key           | `svix-id`, the same on every delivery of one event         | Attempt, provider key and kind; not `email_id`    |
-| Idempotency key of a send | `ontos-attempt-<attemptId>` (#1643)                        | One account; not a message or event identity      |
+| Idempotency key of a send | `ontos-<environment>-attempt-<attemptId>` (#1643)          | One account; not a message or event identity      |
 
 The tags are opaque UUIDs the server wrote, so no secret or personal value travels in them. Resend
 documents that a webhook payload carries the e-mail's [tags](https://resend.com/docs/webhooks/emails/sent);
@@ -631,19 +715,28 @@ correlation that fails proves no non-acceptance and permits no send.
 
 ### What an event proves (#1653)
 
-| Event                                       | Observation                              | It does not prove                       |
-| ------------------------------------------- | ---------------------------------------- | --------------------------------------- |
-| `email.sent`                                | `ACCEPTANCE_PROVEN`                      | Delivery                                |
-| `email.delivered`                           | `DELIVERY_PROVEN`                        | Inbox placement, reading, any Auth step |
-| `email.bounced`, `Permanent` and `General`  | `DELIVERY_FAILED`, `BOUNCED_PERMANENT`   | Non-acceptance of the submission        |
-| `email.bounced`, `Permanent` otherwise      | `DELIVERY_FAILED`, `DROPPED_BY_PROVIDER` | Anything about the address elsewhere    |
-| `email.bounced`, `Transient` or `Temporary` | `DELIVERY_FAILED`, `BOUNCED_TRANSIENT`   | A final failure                         |
-| `email.suppressed`                          | `DELIVERY_FAILED`, `DROPPED_BY_PROVIDER` | A recipient ban or a Privacy verdict    |
-| Any other bounce type and every other event | none                                     |                                         |
+| Event                                                                                | Observation                                                                         | It does not prove                            |
+| ------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------- | -------------------------------------------- |
+| `email.sent`                                                                         | `ACCEPTANCE_PROVEN`                                                                 | Delivery                                     |
+| `email.delivered`                                                                    | `DELIVERY_PROVEN`                                                                   | Inbox placement, reading, any Auth step      |
+| `email.bounced`, `Permanent`, with any subtype or none, except the two below         | `DELIVERY_FAILED`, `BOUNCED_PERMANENT`                                              | Non-acceptance of the submission             |
+| `email.bounced`, `Permanent` with subtype `OnAccountSuppressionList` or `Suppressed` | `DELIVERY_FAILED`, `DROPPED_BY_PROVIDER`                                            | Anything about the address elsewhere         |
+| `email.bounced`, `Transient` or `Temporary`                                          | `DELIVERY_FAILED`, `BOUNCED_TRANSIENT`                                              | A final failure                              |
+| `email.suppressed`                                                                   | `DELIVERY_FAILED`, `DROPPED_BY_PROVIDER`                                            | A recipient ban or a Privacy verdict         |
+| `email.failed` with reason `reached_daily_quota`                                     | `DELIVERY_FAILED`, `DROPPED_BY_PROVIDER`                                            | Anything about the address                   |
+| `email.failed` with any other reason, `email.delivery_delayed`                       | none: unqualified evidence, logged `PROVIDER_EVIDENCE_UNQUALIFIED` and acknowledged | Anything (no observation kind is true of it) |
+| Any other bounce type and every other event                                          | none                                                                                |                                              |
 
-The basis is always `PROVIDER_EVENT`. No Resend event proves a non-acceptance. `delivery_delayed`,
-`failed` and the account-level `suppression.*` events have no published observation kind that would be
-true of them; that gap belongs to Communications' contract (#1402, #1396), not to the adapter.
+The basis is always `PROVIDER_EVENT`. A permanent bounce is the recipient server's rejection whatever its
+subtype says (`NoEmail` and a missing subtype included), so it blocks later messages to that address through
+the same account; only a subtype that names the provider's own suppression list is a drop. The drop carries
+no cause: `dropCause: PROVIDER_SUPPRESSION_LIST` was removed from the #1402 contract (AD-5), and the subtype
+is not stored. Rows recorded under the removed field lost only `dropCause` by a forward migration
+(`20261208220400_drop-observation-drop-cause`); a `Permanent/NoEmail` bounce recorded before this change
+stays a `DROPPED_BY_PROVIDER` row and is not re-read as a bounce ([gap](#gaps-and-their-owners)). No Resend event proves a non-acceptance.
+`email.failed` for any other reason, `email.delivery_delayed` and the account-level `suppression.*` events
+have no published observation kind that would be true of them; the contract for them is a handoff to
+Communications' owners (#1402, #1396), not the adapter's.
 
 ### Handover and answer (#1655)
 
@@ -653,7 +746,9 @@ The Action idempotency key is derived from the whole observation: equal content 
 the same event identity with other content reaches the owner, which records a `CONFLICT`.
 
 The route acknowledges only a success: the Action committed (any of its six outcomes, or the same
-invocation committed before) or the verified event is deliberately no evidence. `UNBOUND`,
+invocation committed before), or the verified event is deliberately no evidence, is unqualified evidence,
+or can never be read (`PROVIDER_CALLBACK_UNREADABLE`, without the body: an authentic poison event is not
+redelivered until Resend would disable the endpoint). `UNBOUND`,
 `PROVIDER_MISMATCH`, `NOT_SUBMITTED` and `CONFLICT` are logged as `PROVIDER_EVIDENCE_NOT_RECORDED`.
 Every failure answers non-2xx. Pending evidence is only Resend's own
 [retry and replay](https://resend.com/docs/webhooks/retries-and-replays); there is no D22 store, and
@@ -675,12 +770,18 @@ provider call. No run across real processes or a killed worker exists.
 
 Only a `BOUNCED_PERMANENT` observation blocks a later message, and a later `DELIVERY_PROVEN` lifts it.
 It applies to the same channel, contact reference and original contact evidence (kind with snapshot
-reference or revision), across accounts, because it is the recipient server's statement about the
-address. `DROPPED_BY_PROVIDER`, an account's own suppression included, blocks nothing.
+reference or revision), and **per provider account and environment** (`provider_key`, AD-4): a permanent
+bounce reported through account X blocks sends through X only, a delivery through Y neither lifts it nor is
+blocked by it, and a later delivery through X lifts it. The history read answers one block per provider key
+(`providerBlocks`); which account sends is known once the message is bound, so the bind applies the blocks of
+that account before an attempt exists, and `worker_authorize_call` re-checks the binding's own key (answering
+`BLOCKED`). An indivisible audience group stops whole when a sibling is blocked through the same account.
+`DROPPED_BY_PROVIDER`, an account's own suppression included, blocks nothing.
 
 ### Before an endpoint is registered at Resend
 
-1. The ingress protection [above](#the-public-route).
+1. The ingress protection [above](#the-public-route), then the flag
+   `ONTOS_COMMUNICATIONS_PROVIDER_WEBHOOK_ENABLED=true` on the Communications API.
 2. The Tenant's enrolment of `communications.core.messaging-adapter`
    ([operator steps](./DEPLOYMENT.md#module-credentials-and-bindings)).
 3. The route entry with the endpoint's signing secret, and every sender's account listed.
@@ -715,6 +816,15 @@ returned.
   it held. It applies only to attempts prepared in that period; everything else keeps an unresolved
   holder. None is supplied today, so every holder is unresolved. A subprocessor's copy stays
   `POSSIBLE` whatever the provider proved.
+- Each holder carries `providerMeasureCapability` (what the provider documents it can do about a Privacy
+  request on its copies: `MANUAL_REQUEST_NO_PROOF_DOCUMENTED` for Resend, `NONE_DOCUMENTED` otherwise, never
+  a result) and `providerSideObligation`, a descriptor of the obligation for that holder's copies: Privacy is
+  the process owner and records it through its External Obligation Action, the Communications module (the
+  D22 Messaging Adapter owner) is the responsible owner (AD-11, a role, not a person), and the status is
+  stated only by Privacy's ledger (`statusAuthority`). The Read claims no status. The retention of the sealed
+  invitation proof material is the same kind of handoff from the invitation owner,
+  commerce-customer-context (AD-12), by a Privacy-only, configuration-only Read that writes nothing; Privacy's
+  owner inventory shows it as `CONFIGURATION_GAP` when that entry is indeterminate.
 - The part `communications.provider-copy-working-copy-protection` finds every such attempt, so it is
   never `NO_DATA`. It stays partial while an effect is `POSSIBLE` or a holder is unresolved.
 - Its retention business start is the attempt's `prepared_at`. A callback, switch or lookup does not
@@ -725,8 +835,9 @@ A change of provider, account, credential or sender configuration rewrites none 
 - The same account and environment is the same holder through a rotation or another
   `configurationRef`. Another account is another holder, and the former one stays listed.
 - The only configuration read is which account the Tenant's sender uses now, to mark holders
-  `CURRENT_TRANSPORT` or `PRIOR_PROVIDER`. Without a usable sender every holder is
-  `HISTORICAL_TRANSPORT`. The API process needs the same sender variables as the worker for this.
+  `CURRENT_TRANSPORT`, `PRIOR_ACCOUNT_SAME_PROVIDER` (another account or environment of the provider that is
+  current: the route changed, the provider was not replaced) or `PRIOR_PROVIDER` (a different provider is
+  current). Without a usable sender every holder is `HISTORICAL_TRANSPORT`. The API process needs the same sender variables as the worker for this.
 - A former account that can no longer be reached leaves its work open. Nothing is sent through it, no
   old credential is kept, and its webhook route stays listed so a late callback still verifies.
 - Configuration changes start no send, retry or deletion.
@@ -757,7 +868,9 @@ this code, and nothing here changes or removes its behaviour. Paths are under `a
 
 ### Owner inputs the demo took without a public contract
 
-Communications approves three message types today, all of Commerce Portal Auth. None of the demo's
+Communications approves four message types today: the three Commerce Portal Auth messages (verification,
+password reset, one-time code) and the Counterparty invitation message of #1661 to #1665 (production
+delivery of the last stays blocked on approvals, see the gap table). None of the demo's
 inputs has an approved message type or a published source contract, and D22 does not add one. A
 missing or unavailable owner contract stops the message; it is never replaced by a private read.
 
@@ -804,22 +917,22 @@ The code claims were read from `987b04163` under `app/packages/email-delivery/` 
 run. The demo pins an older Effect version, so any reuse is a reviewed port. Statements about providers
 and runtimes cite their documentation, read 2026-11-29; none of them was tried.
 
-| Capability in the code  | Resend (current)                                | SMTP                                                                                                                                             | Cloudflare Workers binding                                            | Cloudflare REST                                                                    |
-| ----------------------- | ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
-| Verdict                 | Use                                             | Candidate, needs changes                                                                                                                         | Candidate, needs changes                                              | Candidate, needs changes                                                           |
-| Acceptance              | 2xx with `id`                                   | `250` after `DATA`                                                                                                                               | Result with a non-blank `messageId`                                   | 2xx with the recipient in `delivered` or `queued`                                  |
-| Provider id             | 1 to 256 characters                             | Own `Message-ID`, `{64 hex}@{sender domain}`                                                                                                     | Any non-blank string, no length limit                                 | 1 to 256 characters                                                                |
-| Idempotency             | Key sent as header                              | Key only seeds the `Message-ID`. No deduplication                                                                                                | Key ignored                                                           | Key ignored                                                                        |
-| Attachments in the code | None                                            | None                                                                                                                                             | None                                                                  | None                                                                               |
-| Outcome lookup          | None                                            | None                                                                                                                                             | None                                                                  | None                                                                               |
-| `Rejected`              | 429 and any other 4xx                           | Any unexpected reply that is not 4xx, at every step from the greeting on, a failed `AUTH` included                                               | Never                                                                 | Any non-2xx below 500, and a 2xx that lists the recipient as bounced or suppressed |
-| `Unavailable`           | 5xx; unusable setup (`configuration`)           | Transport loss, a refused connection or a timeout before the body is written; any 4xx reply, also after `DATA`; unusable setup (`configuration`) | Missing binding or sender (`configuration`)                           | 5xx; missing or malformed credentials or sender (`configuration`)                  |
-| `Indeterminate`         | Transport, timeout, unreadable 2xx, redirect    | Transport loss or timeout after the message body was written                                                                                     | Every thrown error, timeout, unreadable result                        | Transport, timeout, unreadable 2xx, recipient not listed                           |
-| Runtime                 | Injected `HttpClient`, redirects not followed   | Uses `node:net` and `node:tls`; the demo wires it on Node only; not tried on Workers                                                             | Cloudflare Workers only                                               | Global `fetch` with its default redirect following                                 |
-| Transport security      | `https` endpoint only                           | **Plaintext to any host** unless `SMTP_SECURE=true`. Implicit TLS only, no `STARTTLS`                                                            | Platform binding                                                      | Fixed `https` origin                                                               |
-| Timeout                 | 10 seconds per submission                       | 10 seconds per reply, not per submission                                                                                                         | 10 seconds, the call itself is not cancelled                          | 10 seconds; the request is aborted only while it waits for the response headers    |
-| Configuration           | API key and sender required, endpoint defaulted | Silent defaults to `127.0.0.1:1025`, a demo sender and no TLS                                                                                    | Binding and sender                                                    | Account id, token and sender                                                       |
-| Tests in the demo       | `resend.test.ts`                                | `smtp.test.ts`, `smtp-config.test.ts`: no `AUTH` success or failure, no TLS connection                                                           | `cloudflare.test.ts`: no error code case; imports the demo dispatcher | `cloudflare-api.test.ts`: no redirect case                                         |
+| Capability in the code  | Resend (current)                                                           | SMTP                                                                                                                                             | Cloudflare Workers binding                                            | Cloudflare REST                                                                    |
+| ----------------------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| Verdict                 | Use                                                                        | Candidate, needs changes                                                                                                                         | Candidate, needs changes                                              | Candidate, needs changes                                                           |
+| Acceptance              | 2xx with `id`                                                              | `250` after `DATA`                                                                                                                               | Result with a non-blank `messageId`                                   | 2xx with the recipient in `delivered` or `queued`                                  |
+| Provider id             | 1 to 4096 characters                                                       | Own `Message-ID`, `{64 hex}@{sender domain}`                                                                                                     | Any non-blank string, no length limit                                 | 1 to 256 characters                                                                |
+| Idempotency             | Key sent as header                                                         | Key only seeds the `Message-ID`. No deduplication                                                                                                | Key ignored                                                           | Key ignored                                                                        |
+| Attachments in the code | None                                                                       | None                                                                                                                                             | None                                                                  | None                                                                               |
+| Outcome lookup          | None                                                                       | None                                                                                                                                             | None                                                                  | None                                                                               |
+| `Rejected`              | 400, 401, 403, 404, 405, 422, 429 (a quota is `provider_rejected`)         | Any unexpected reply that is not 4xx, at every step from the greeting on, a failed `AUTH` included                                               | Never                                                                 | Any non-2xx below 500, and a 2xx that lists the recipient as bounced or suppressed |
+| `Unavailable`           | Every other 4xx (408, other 409) and 5xx; unusable setup (`configuration`) | Transport loss, a refused connection or a timeout before the body is written; any 4xx reply, also after `DATA`; unusable setup (`configuration`) | Missing binding or sender (`configuration`)                           | 5xx; missing or malformed credentials or sender (`configuration`)                  |
+| `Indeterminate`         | Transport, timeout, unreadable 2xx, redirect                               | Transport loss or timeout after the message body was written                                                                                     | Every thrown error, timeout, unreadable result                        | Transport, timeout, unreadable 2xx, recipient not listed                           |
+| Runtime                 | Injected `HttpClient`, redirects not followed                              | Uses `node:net` and `node:tls`; the demo wires it on Node only; not tried on Workers                                                             | Cloudflare Workers only                                               | Global `fetch` with its default redirect following                                 |
+| Transport security      | `https` endpoint only                                                      | **Plaintext to any host** unless `SMTP_SECURE=true`. Implicit TLS only, no `STARTTLS`                                                            | Platform binding                                                      | Fixed `https` origin                                                               |
+| Timeout                 | 10 seconds per submission                                                  | 10 seconds per reply, not per submission                                                                                                         | 10 seconds, the call itself is not cancelled                          | 10 seconds; the request is aborted only while it waits for the response headers    |
+| Configuration           | API key and sender required, endpoint defaulted                            | Silent defaults to `127.0.0.1:1025`, a demo sender and no TLS                                                                                    | Binding and sender                                                    | Account id, token and sender                                                       |
+| Tests in the demo       | `resend.test.ts`                                                           | `smtp.test.ts`, `smtp-config.test.ts`: no `AUTH` success or failure, no TLS connection                                                           | `cloudflare.test.ts`: no error code case; imports the demo dispatcher | `cloudflare-api.test.ts`: no redirect case                                         |
 
 Key places: SMTP chooses TLS or plaintext in `smtp.ts:96-99` (default at `:298-299`), maps replies in
 `:139-142` and refuses only credentials over plaintext (`:210`). The binding hides every thrown error
@@ -903,15 +1016,15 @@ adopted.** Neither the transport nor an adapter decides a next attempt; for a Co
 Communications does (#1403). The Portal Auth enrollment holds the same property for its verification
 e-mail: see below.
 
-| Communications handoff outcome                            | What it proves                | Next submission                                                       |
-| --------------------------------------------------------- | ----------------------------- | --------------------------------------------------------------------- |
-| `NOT_ATTEMPTED`                                           | Nothing was submitted         | The same intent may continue when it is evaluated again               |
-| `UNAVAILABLE` `configuration`                             | No request was made           | The same, by Core redelivery or redrive; only before any request      |
-| `MESSAGE_INVALID` with `PROVIDER_NOT_ASKED`               | The provider was not asked    | Halted                                                                |
-| `REJECTED`                                                | The provider refused          | Only `rate_limited` under an approved recovery rule; otherwise halted |
-| `UNAVAILABLE` `provider_unavailable`, any `INDETERMINATE` | Nothing about acceptance      | None until a reconciliation proves non-acceptance                     |
-| No stored answer (attempt still `PREPARED`)               | Nothing about acceptance      | The same                                                              |
-| `ACCEPTED`                                                | The provider took the message | Never                                                                 |
+| Communications handoff outcome                            | What it proves                | Next submission                                                                                                         |
+| --------------------------------------------------------- | ----------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `NOT_ATTEMPTED`                                           | Nothing was submitted         | The same intent may continue when it is evaluated again                                                                 |
+| `UNAVAILABLE` `configuration`                             | No request was made           | The same, by Core redelivery or redrive; only before any request                                                        |
+| `MESSAGE_INVALID` with `PROVIDER_NOT_ASKED`               | The provider was not asked    | Halted                                                                                                                  |
+| `REJECTED`                                                | The provider refused          | Only `rate_limited` under an approved recovery rule; otherwise halted (a daily or monthly quota is `provider_rejected`) |
+| `UNAVAILABLE` `provider_unavailable`, any `INDETERMINATE` | Nothing about acceptance      | None until a reconciliation proves non-acceptance                                                                       |
+| No stored answer (attempt still `PREPARED`)               | Nothing about acceptance      | The same                                                                                                                |
+| `ACCEPTED`                                                | The provider took the message | Never                                                                                                                   |
 
 `UNAVAILABLE` `configuration` is recorded and the delivery then fails (#1634), so a broken deployment
 leaves it `dead` and redrivable instead of completed. An adapter may answer it only before any request.
@@ -924,22 +1037,27 @@ Such a message reads as `PREPARED` / in progress. The history headline names the
 once its delivery is `dead`, and only an operator redrive of a dead delivery moves it. The history adds
 `CORE_DELIVERY_DEAD` to the reasons, lists the delivery in `coreDeliveries` and reads the message as
 `NEEDS_REEVALUATION`, read through Core's published delivery-state Read for every caller of the history
-(#1660, #1672). The
-source outcome feed shows neither and still carries no reason, so a source with a required message cannot
-see it from the feed.
+(#1660, #1672). A delivery that has not moved when Core's own policy says it should (due time plus a slack,
+or a running limit, both taken from the Core worker defaults: 60 and 90 s) adds `CORE_DELIVERY_POSSIBLY_STALLED`
+instead: the history says it is possibly stalled, never that it is. The source outcome feed shows none of
+this and still carries no reason, so a source with a required message cannot see it from the feed (a gap
+below).
 
-**Awaiting product-owner confirmation.** Every Core delivery after such a proven non-submission starts
-a new attempt with its own protected release: up to the worker's retry budget (five deliveries) and as
-many again after each redrive. This needs no recovery rule, so it also happens for a type with recovery
-`NONE`, the three Auth types included, and these attempts do not count against an approved limit. The
-#1634 addendum says Communications adds no automatic retry and does not change Auth `NONE` /
-`NOT_ALLOWED`. This code reads a redelivery after a proven non-submission as not being a Technical Retry
-in that sense. The product owner has not confirmed that reading. Pinned by
-`verticals/communications/tests/integration/unknown-outcome-redelivery.test.ts`.
+**Accepted by owner ruling (#1634 decision, confirmed by the user, and ruling 10 of 2026-12-04).** Every Core
+delivery after such a proven non-submission starts a new attempt with its own protected release: up to the
+worker's retry budget (five deliveries) and as many again after each redrive. This needs no recovery rule,
+so it also happens for a type with recovery `NONE`, the three Auth types included, and these attempts do not
+count against an approved limit. The #1634 addendum says Communications adds no automatic retry and does not
+change Auth `NONE` / `NOT_ALLOWED`; the owners accepted the other reading, that a redelivery after a proven
+non-submission is not a Technical Retry in that sense. If the ruling is withdrawn this becomes a defect.
+Pinned by `verticals/communications/tests/integration/unknown-outcome-redelivery.test.ts`.
 
 A stop in preparation is shown in the history, Read, source feed and recovery evaluation under one
 closed code. A template, language or protected release stop shows its own cause, so
-`PROTECTED_RELEASE_UNAVAILABLE` and `PROTECTED_RELEASE_INCOMPLETE` stay distinct. The code is derived
+`PROTECTED_RELEASE_UNAVAILABLE` and `PROTECTED_RELEASE_INCOMPLETE` stay distinct; an incomplete release
+(`CONTENT_INCOMPLETE`) is the owner's answer, not an outage, and is not redelivered until dead. An
+unconfirmed invitation source (the proof is not committed yet) is kept apart from an owner outage in the
+history, and a refused call keeps which check refused it. The code is derived
 from the stored reasons when read, so rows written before show the cause too; recovery evaluations
 written before keep the code they stored.
 
@@ -968,46 +1086,50 @@ What is not proven or not closed:
 - Communications continues an intent whose attempts provably submitted nothing without any approved
   recovery rule (`verticals/communications/src/domain/recovery/retry-eligibility.ts`), and since #1634 a
   broken configuration also triggers that continuation by itself. The #1616 specification names such a
-  rule as a condition of every automatic Technical Retry. See the open confirmation above.
+  rule as a condition of every automatic Technical Retry. This stays as the ruling above accepted it.
 - An unknown outcome stays unknown. No transport can look an outcome up, and a redelivery after a lost
   answer calls nothing. The history shows such a message as unresolved; what the provider can and cannot
   tell, and what happens then, is in [Resend](../integrations/resend.md). An acceptance lost between the
   call and its record is recovered only by the provider's own later evidence.
-- End-to-end acceptance and live provider evidence belong to #1612 (#1678 to #1682). Not run.
+- End-to-end acceptance and live provider evidence belong to #1612 (#1678 to #1682). What was run, per audit
+  finding and per residual, is in [the acceptance evidence](../evidence/1598/acceptance.md); no live Resend,
+  inbox or deployed run exists (`NOT_RUN`).
 
 ### The enrollment sends no second verification e-mail
 
-Product owner decisions of 2026-12-01: after an unknown outcome the Portal Auth enrollment sends no
-verification e-mail again and issues no new link, and a public request lets the user ask for one. The
-unknown outcome stays unknown. Paths are under `verticals/commerce-customer-context/`.
+Product owner decisions of 2026-12-01 (OD-4, rebuilt as the read-only observation by AD-3 of the
+[audit decisions](../../../docs/pr-2211-d22-audit-decisions.md)): after an unknown outcome the Portal Auth
+enrollment continuation sends no verification e-mail again and issues no new link, and a public request lets
+the user ask for one. The unknown outcome stays unknown. Paths are under
+`verticals/commerce-customer-context/`.
 
 Two things run the enrollment again: the continuation (the sweeper of the API host or a read of the
-Attempt) and a repeated start of the same owner invocation. Both ask one replay rule
-(`src/portal-auth/communications/verification-replay.ts`):
+Attempt) and a repeated start of the same owner invocation.
 
-- **One claim per send.** Every enrollment send, the first included, is claimed on the account row in one
-  conditional write (`commerce_auth."user".verification_send_claimed`) before it happens, so two passes
-  never both send. A claim is given back only after a failed send that submitted nothing. A process that
-  stops while holding it leaves it taken, and nothing is then sent automatically.
-- **Direct route.** `verification_possible_submissions` starts at 0 for an enrollment account. The
-  delivery wrapper (`api/portal-auth/provider/recovery/email-delivery.ts`) adds one before it hands a
-  verification e-mail to the delivery, and takes it back only for a failure that proves nothing was
-  submitted: transport `configuration` or an invalid message. Only zero allows the send. No count
-  (accounts from before this record) sends nothing.
-- **Refusal and unknown stay apart.** A provider refusal is also counted in
-  `verification_refused_submissions`. When every possible submission was refused, the replay and the
-  continuation say the provider refused; an accepted message, a timeout, a 5xx and a process that
-  stopped after the count read as unknown. Neither is sent again automatically.
-- **Communications route.** The continuation sends only for an operation whose issuance Auth never
-  committed and for which Communications reads no request; the send is the one deterministic issuance
-  of that operation. The API composes no outcome Read, so there this cannot be proven and nothing is
-  sent.
-- **Verified address.** Nothing needs sending: the account reconciles and a repeated start settles, on
-  any route.
+- **The continuation only observes.** It reads the account row by its enrollment invocation and calls no
+  provider, on either route. No account is `NOT_FOUND`; a verified address reconciles (`FOUND`); an
+  unverified one leaves the transition unresolved until the user verifies, with a message that did arrive or
+  with a new one they request. No count, claim or submission record is kept, so the count is the same on both
+  routes by construction.
+- **A repeated start follows one replay rule**
+  (`src/portal-auth/communications/verification-replay.ts`). An operation stays on the route it started on,
+  pinned on its account. A verified account needs nothing, on any route. On `DIRECT` the existing direct path
+  is kept (#1681): a replay of an unverified account re-issues the link, because the direct sender has no
+  message, intent or outcome to correlate. On `COMMUNICATIONS` the replay issues the operation's one
+  deterministic issuance only when Auth holds none (its own record then proves no request was ever
+  committed); for a held issuance every outcome means no new issuance: owed, in progress, continuing,
+  stopped or expired. A held issuance whose outcome cannot be read (the API composes no outcome Read; only the
+  source workflow may ask) answers unavailable and the Attempt stays retryable. An operation on another route
+  than the deployment's current one sends nothing (`PREVIOUS_ROUTE_DIFFERS`).
+- **Retired columns.** The earlier build kept `verification_possible_submissions`,
+  `verification_refused_submissions` and `verification_send_claimed` on `commerce_auth."user"`. They are
+  retired: no code reads or writes them, and the Drizzle schema keeps them as unused legacy columns so that a
+  previous release still running during a rolling deploy, or after a rollback, can write them. A later
+  release drops them (a guard test proves that no migration does today; [deployment
+  notes](../evidence/1598/acceptance.md#deployment-notes)).
 
-Otherwise the `provider.account.create` transition stays unresolved until the user verifies the address,
-with a message that did arrive or with a new one they request. The sweeper stops after its budget
-(`SWEEP_BUDGET`); a later read of the Attempt resumes it.
+The `provider.account.create` transition otherwise stays unresolved until the user verifies the address. The
+sweeper stops after its budget (`SWEEP_BUDGET`); a later read of the Attempt resumes it.
 
 #### The user's request for a new e-mail
 
@@ -1037,18 +1159,70 @@ provider evidence.
 
 ## Gaps and their owners
 
-| Gap                                                                                                                                                                                                                                                          | Issue                      |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------- |
-| Core has no supported writer of an integration principal's workload binding: the relay and the Portal Auth relay cannot be enrolled in production                                                                                                            | Core owner                 |
-| An integration key cannot select a Legal Entity, so a company-scoped intent has no originator for its owner calls, except on the reviewed invitation chain                                                                                                   | Product owner              |
-| Privacy has no confirmed controller, purpose, activity or legal basis value for any message type                                                                                                                                                             | Privacy owner              |
-| No owner supplies a Processing Relationship, role holder or subprocessor of a provider account, so every external copy has an unresolved holder                                                                                                              | Privacy owner, #1670       |
-| A hashed provider reference cannot be used to look a message up, and Resend offers no lookup by key or tag                                                                                                                                                   | #1657                      |
-| Resend documents no account or team scope of an idempotency key                                                                                                                                                                                              | Provider evidence, not run |
-| For a direct caller of the shared transport, a missing sender is reported as the reason `api_key`                                                                                                                                                            | none                       |
-| For a direct caller of the shared transport, a key or API key outside Latin-1 passes its checks: on Node no request is made and the outcome reads as unknown; on Workers the request is sent (the adapter refuses such a credential and builds an ASCII key) | none                       |
-| Accepted limit, for the product owner to confirm: Auth is last asked by the protected release, so an invalidation between it and the provider call is not seen (#1633 AC5; Auth's link or code stays the authority on use)                                   | Product owner              |
-| The public provider webhook has no ingress limit on rate, concurrency or body size before the framework buffers it                                                                                                                                           | Platform owner, #1651      |
-| Nothing obtains evidence about an unknown outcome (no provider lookup, and no endpoint registered at Resend), so D21's `reconcile-provider-evidence` worker, fed by the observation ingest, gets none                                                        | #1622, #1651               |
-| The neutral message has no attachment field                                                                                                                                                                                                                  | #1668 (later)              |
-| No end-to-end proof of the composed path, and no live provider evidence                                                                                                                                                                                      | #1678 to #1682             |
+What stays open after the D22 audit remediation. Rulings are the owner rulings of the D22 implementation
+record; ADs are the [audit decisions](../../../docs/pr-2211-d22-audit-decisions.md) of 2026-12-08. Each row
+names what would close it. The per-finding status, tests and commits are in
+[the acceptance evidence](../evidence/1598/acceptance.md).
+
+### Production prerequisites and owner inputs
+
+| Gap                                                                                                                                                                                                       | Ruling or decision                                                                       | Owner                              | What closes it                                                                       |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- | ---------------------------------- | ------------------------------------------------------------------------------------ |
+| Core has no supported writer of an integration principal's workload binding: the relay and the Portal Auth relay cannot be enrolled in production                                                         | Ruling 1 (2026-12-02): a production prerequisite, not an issue criterion; OD-6           | Core owner                         | A governed Core identity Action that writes the binding                              |
+| An integration key cannot select a Legal Entity, so a company-scoped intent has no originator for its owner calls, except on the reviewed invitation chain                                                | OD-5 (reviewed Shell route scope for the invitation chain)                               | Product owner                      | A company-scoped originator for the other types                                      |
+| Privacy has no confirmed controller, purpose, activity or legal basis value for any message type; the pre-verification policies carry stand-in values                                                     | Rulings 5 (2026-12-02), 12 and 14 (2026-12-05)                                           | Privacy owner                      | The real values, configured per deployment                                           |
+| No owner supplies a Processing Relationship, role holder or subprocessor of a provider account, so every external copy has an unresolved holder (T3-40)                                                   | Rulings 5 and 8 (2026-12-04)                                                             | Privacy owner, #1670               | A Processing Relationship source                                                     |
+| #1677 has no approval or Legal Hold gate on the obligation receipt (T3-40, AC-D3)                                                                                                                         | Ruling 8 (2026-12-04), accepted without a gate                                           | Privacy owner                      | Privacy's definition of the gate                                                     |
+| Production invitation delivery cannot run end to end: no claim page, no company names or claim templates, copy `PENDING-APPROVER`, seal key unset until OD-6 (T3-35)                                      | Rulings 13 and 14 (2026-12-05)                                                           | D21 and the wording owner          | The claim page, approved wording and company-name source                             |
+| The provider-side Privacy obligation per holder names the Communications module as responsible owner and is handed to Privacy; no provider procedure exists, and Resend documents none with proof (#1677) | AD-11 (2026-12-08), [Resend](../integrations/resend.md#privacy-requests-at-the-provider) | Communications module owner        | A documented provider procedure and an `EXECUTION_EFFECT` record in Privacy's ledger |
+| The sealed invitation proof material has no destruction rule; its retention obligation is handed to Privacy as open (T3-32)                                                                               | AD-12 (2026-12-08)                                                                       | commerce-customer-context, Privacy | A retention rule decided by Privacy and executed by the owner                        |
+
+### Provider and webhook
+
+| Gap                                                                                                                                                                                                                                                                                                                                                                       | Ruling or decision                           | Owner                       | What closes it                                                                                                        |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------- | --------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| The public webhook has no rate or concurrency limit in this repository; the route is off by default and the access log of the platform is not throttled by this code                                                                                                                                                                                                      | AD-10 (2026-12-08)                           | Platform owner, #1651       | Ingress limits for the path; then the flag may be turned on                                                           |
+| Nothing obtains evidence about an unknown outcome (no provider lookup, no endpoint registered at Resend), so `reconcile-provider-evidence`, fed by the observation ingest, gets none; the history's next step `RECORD_QUALIFIED_EVIDENCE` has no operator procedure beyond registering the endpoint and replaying in Resend (T3-5)                                        | Ruling 4 (2026-12-02): unknown stays unknown | #1622, #1651, #1605         | An endpoint registered at Resend, a lookup, or an operator runbook with a role that may read the provider correlation |
+| There is no bounded store for not-yet-assignable evidence; a callback that cannot be assigned is acknowledged and dropped, and evidence is lost if Resend gives up (T3-25)                                                                                                                                                                                                | Ruling 7 (2026-12-04)                        | Provider evidence           | A D22 pending store                                                                                                   |
+| A callback that arrives before the attempt has a binding (a pre-binding unknown-outcome attempt) is answered `UNBOUND` and its evidence is lost                                                                                                                                                                                                                           | none                                         | Communications              | The reconciliation handoff for such attempts, or proof that production has none                                       |
+| `email.failed` (any reason other than `reached_daily_quota`) and `email.delivery_delayed` are authentic, logged and acknowledged, and become no observation; there is no published observation kind (T3-26)                                                                                                                                                               | #1653 GOLD AC6: named handoff                | #1402 and #1396 owners      | A published kind and its consumer rules                                                                               |
+| `Permanent/NoEmail` and subtype-less permanent bounces recorded before the mapping fix stay `DROPPED_BY_PROVIDER` and do not block the address                                                                                                                                                                                                                            | none                                         | Communications              | A reconciliation of old rows, or acceptance                                                                           |
+| The quota, retry-after and 409 conflict kind of a refusal reach the log only: the published outcome cannot hold them (T3-4)                                                                                                                                                                                                                                               | none                                         | #1402 owner                 | A field on the outcome contract                                                                                       |
+| The account block is read before the sender's account is known and re-read at the permit. The bind-time stop uses blocks read in the first transaction: a delivery through that account in between still stops the message for good (stale-read over-block). A bounce ingested on another intent's attempt that commits between the block read and the permit is not seen | AD-4                                         | Communications              | A lock per endpoint, or acceptance                                                                                    |
+| An indivisible audience group can be delivered in part when a sibling's bounce lands after the read                                                                                                                                                                                                                                                                       | AD-4, pre-existing and smaller               | Communications              | The same per-endpoint lock                                                                                            |
+| Resend documents no account or team scope of an idempotency key                                                                                                                                                                                                                                                                                                           |                                              | Provider evidence, not run  | A provider statement or a live run                                                                                    |
+| A hashed provider reference cannot be used to look a message up, and Resend offers no lookup by key or tag                                                                                                                                                                                                                                                                |                                              | #1657                       | A provider lookup                                                                                                     |
+| The `apiKeyAccountRef` check of a rotated key against its account is opt-in: an entry without it is used and warned about (T3-22)                                                                                                                                                                                                                                         |                                              | Platform owner              | Requiring the field                                                                                                   |
+| No runbook and no check detect that a former account's webhook route was removed after an account switch (T3-24); a key revoked before the restart loses the messages of that window (T3-23)                                                                                                                                                                              |                                              | Platform owner              | A check on the route list; the rotation order is in [the Resend notes](../integrations/resend.md)                     |
+| For a direct caller of the shared transport, a missing sender is reported as the reason `api_key`                                                                                                                                                                                                                                                                         |                                              | Shared transport (no owner) | A distinct reason                                                                                                     |
+| For a direct caller of the shared transport, a key outside Latin-1 passes its checks: on Node no request is made and the outcome reads as unknown; on Workers the request is sent (the adapter refuses such a credential and builds an ASCII key)                                                                                                                         |                                              | Shared transport (no owner) | A check in the transport                                                                                              |
+| The neutral message has no attachment field                                                                                                                                                                                                                                                                                                                               |                                              | #1668 (later)               | Attachment transport                                                                                                  |
+
+### Source owners, history and recovery
+
+| Gap                                                                                                                                                                                                                                        | Ruling or decision                                                                           | Owner                           | What closes it                                                                                    |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------- | ------------------------------- | ------------------------------------------------------------------------------------------------- |
+| After a proven non-submission a new attempt starts automatically, also for Auth types with recovery `NONE` (T3-1)                                                                                                                          | #1634 decision (confirmed by the user) and ruling 10 (2026-12-04)                            | Product owner                   | Withdrawing the ruling (then this is a defect)                                                    |
+| Auth is last asked by the protected release, so an invalidation between it and the provider call is not seen (T3-16)                                                                                                                       | Ruling 2 (2026-12-02)                                                                        | Product owner                   | Another Auth ask before the call                                                                  |
+| Span redaction rests on containment, with no exporter-level guarantee; Effect's tracer still puts the request into a failed server span of every other endpoint (T3-19)                                                                    | Ruling 9 (2026-12-04); HR-40 and HR-46 before any exporter                                   | Platform owner                  | Safe causes, header redaction and a canary test with a raw cause before a span exporter is added  |
+| The source outcome feed carries no reason, so a dead or possibly stalled Core delivery cannot be seen from the feed; the history says `CORE_DELIVERY_DEAD` or `CORE_DELIVERY_POSSIBLY_STALLED` only (T3-6)                                 | Contract field and Core state in the feed contradict the feed's design                       | #1660, #1672                    | A reason field and a Core delivery state in the feed                                              |
+| A stalled delivery is only possible: Core's answer lacks the worker host's poll interval                                                                                                                                                   |                                                                                              | Core owner                      | The interval in Core's answer                                                                     |
+| In production an enrollment replay never converges: the API composes an unavailable outcome transport; convergence is proven only with a test transport (T3-9)                                                                             | #1612 GOLD G                                                                                 | commerce-customer-context       | An outcome Read available to the API process                                                      |
+| The invitation proof's protected release is not bound by the owner or Shell to the intent or attempt of that proof: the Shell issuing-invocation claim and a proof reference in the delegated subject do not exist (T2-8)                  |                                                                                              | Shell and Core owners           | A claim in the registered workload and the delegated subject, then a join in the HANDOFF evidence |
+| A relay that never committed leaves only a warning at expiry: the Tenant-wide relay hop has no company scope to record in                                                                                                                  |                                                                                              | commerce-customer-context, Core | A company-scoped record                                                                           |
+| A request relayed before the Auth pin release has no `submitted_request` and can wait until its issuance expires; Communications' conflict answer for another principal is not reported; a failing report keeps failing until expiry (08c) |                                                                                              | commerce-customer-context       | Waiting for the old rows to expire                                                                |
+| An Auth request already in flight when the new build is deployed keeps stalling the same way                                                                                                                                               |                                                                                              | commerce-customer-context       | Waiting for them to expire                                                                        |
+| The defect span status of a contained Auth defect still holds a cause (repository design)                                                                                                                                                  |                                                                                              | Platform owner                  | HR-40 and HR-46                                                                                   |
+| The three retired Auth columns stay in the schema for rolling deploys                                                                                                                                                                      | AD-3                                                                                         | commerce-customer-context       | A migration in the next release                                                                   |
+| The evidence kind and issuer of an External Obligation are stated by the caller: a declared claim, not proof                                                                                                                               | AD-6 (2026-12-08, by the user as product owner and HITL; no separate Privacy owner sign-off) | Privacy owner                   | An issuer check against the role holder's own system                                              |
+| `responsibleOwnerRef` is fixed per obligation: a migrated row without one needs a new obligation                                                                                                                                           | AD-6, AD-11                                                                                  | Privacy owner                   | A revision path for the owner                                                                     |
+| The `communications.core.messaging-adapter` ingest has no real-process run: the restart proof rebuilds the handler in one process                                                                                                          |                                                                                              | Communications                  | A multi-process run                                                                               |
+| Core redelivery after a permitted unknown attempt is not covered by a Core-level test (needs a "permit committed, acknowledgement lost" fault double)                                                                                      |                                                                                              | Communications                  | That double                                                                                       |
+| Accepted limit: no HTTP gateway test of the commerce-customer-context retention Read as Privacy                                                                                                                                            |                                                                                              | commerce-customer-context       | A gateway test                                                                                    |
+| The Auth `savedReply` withhold is unused                                                                                                                                                                                                   |                                                                                              | commerce-customer-context       | Removal or use                                                                                    |
+| No end-to-end proof of the composed path, and no live provider, inbox or deployed run (T1-1, #1678 to #1682)                                                                                                                               | #1682 is not moved by the rulings                                                            | Product owner                   | A deployment with provider values; the live rows of the evidence report                           |
+
+### Reviewed with no action
+
+T4-5 (`sharedAccount`), T4-8 (the public send-verification endpoint, approved 2026-12-01), T4-9 (invitation
+features covered by rulings) and T4-10 (test and guard changes) were reviewed and need no change.
