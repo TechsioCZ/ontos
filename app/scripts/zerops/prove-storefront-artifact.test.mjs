@@ -63,10 +63,14 @@ const runFixture = (source, { observerOnly = false } = {}) => {
   }
 };
 const observerSource = (sourceRevision = revision, family = packageName) => `
-  import { Effect } from 'effect';
-  import { NodeServices } from '@effect/platform-node';
+  import { Effect, Layer } from 'effect';
+  import { NodeCrypto, NodeServices } from '@effect/platform-node';
   import { startStorefrontObservability } from './observability.js';
-  Effect.runFork(startStorefrontObservability('${family}', '${sourceRevision}').pipe(Effect.provide(NodeServices.layer)));
+  Effect.runFork(
+    startStorefrontObservability('${family}', '${sourceRevision}').pipe(
+      Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layerSecureRandom)),
+    ),
+  );
 `;
 
 void test('native observer cleans up then preserves default process termination', () => {
