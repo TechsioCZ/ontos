@@ -184,3 +184,68 @@ describe('T2-5 each source-processing subject kind can be ALLOWED and DENIED', (
     }),
   );
 });
+
+const failingWith =
+  (status: number): PrivacyOwnerTransport =>
+  () =>
+    Effect.fail({ status });
+
+describe('T2-5 the source-processing Read that cannot be answered is never a Privacy outcome', () => {
+  for (const [kind, scope] of [
+    ['a source record', sourceScope],
+    ['a Party target', partyScope],
+  ] as const) {
+    it.effect(
+      `${kind}: a denied call, an outage and an unreadable answer stop as unavailable, never as a verdict`,
+      () =>
+        Effect.gen(function* unanswered() {
+          expect((yield* Effect.flip(checkWith(failingWith(403), scope))).reason).toBe('AUTHORIZATION_DENIED');
+          expect((yield* Effect.flip(checkWith(failingWith(401), scope))).reason).toBe('AUTHORIZATION_DENIED');
+          expect((yield* Effect.flip(checkWith(failingWith(503), scope))).reason).toBe('OWNER_UNAVAILABLE');
+          // an answer that is not the published shape is no decision at all
+          expect((yield* Effect.flip(checkWith(() => Effect.succeed({ outcome: 'ALLOWED' }), scope))).reason).toBe(
+            'OWNER_UNAVAILABLE',
+          );
+        }),
+    );
+  }
+
+  it.effect('with no operation in progress Privacy is never asked, for either subject kind', () =>
+    Effect.gen(function* withoutAuthority() {
+      const asked: unknown[] = [];
+      for (const scope of [sourceScope, partyScope]) {
+        const gate = yield* ProcessingEligibilityGate.pipe(
+          Effect.provide(
+            gateOver((question) => {
+              asked.push(question);
+              return Effect.succeed({});
+            }),
+          ),
+        );
+        const refused = yield* Effect.flip(gate.check(queryOf(scope)));
+        expect(refused.reason).toBe('AUTHORIZATION_DENIED');
+      }
+      expect(asked).toEqual([]);
+    }),
+  );
+
+  for (const reasonCode of ['NO_CONTEXT', 'CONTEXT_NOT_CURRENT'] as const) {
+    it.effect(
+      `Privacy found no legal entity context (${reasonCode}): nothing was evaluated, so never ALLOWED or NOT_ALLOWED`,
+      () =>
+        Effect.gen(function* noLegalEntity() {
+          const verdict = yield* checkWith(
+            () =>
+              Effect.succeed({
+                eligibility: { outcome: 'NOT_EVALUATED', reasonCode },
+                evaluatedAt: '2026-11-19T10:00:01.000Z',
+                outcome: 'DENIED',
+                reason: 'AUTHORITY_NOT_CURRENT',
+              }),
+            sourceScope,
+          );
+          expect(verdict).toEqual(ProcessingEligibilityVerdict.Indeterminate({ cause: 'CONTEXT_NOT_SUPPORTED' }));
+        }),
+    );
+  }
+});
