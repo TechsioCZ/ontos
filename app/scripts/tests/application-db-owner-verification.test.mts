@@ -29,6 +29,7 @@ it.effect(
           'scripts/verify-core-db-schema.mts',
           'apps/shell-super-app/scripts/verify-auth-db-schema.mts',
           'verticals/assortment/scripts/verify-db-schema.mts',
+          'verticals/availability/scripts/verify-db-schema.mts',
           'verticals/party-registry/scripts/verify-db-schema.mts',
           'verticals/party-registry/scripts/verify-engagement-db-schema.mts',
           'verticals/payment/scripts/verify-db-schema.mts',
@@ -60,6 +61,7 @@ it.effect(
           'verticals/projects/scripts/verify-db-schema.mts',
           'verticals/promotion/scripts/verify-db-schema.mts',
           'verticals/communications/scripts/verify-db-schema.mts',
+          'verticals/content/scripts/verify-db-schema.mts',
           'verticals/symmy-integration/scripts/verify-db-schema.mts',
         ].toSorted(),
       );
