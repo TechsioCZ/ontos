@@ -62,6 +62,10 @@ const sourceFiles = (directory: string): readonly string[] =>
     if (['dist', 'dist-cloudflare', 'node_modules', '.output'].includes(entry.name)) {
       return [];
     }
+    // The module-contract generator bundles into transient directories that other tests may delete mid-scan.
+    if (entry.name.startsWith('.ontos-contract-')) {
+      return [];
+    }
     const relative = `${directory}/${entry.name}`;
     if (entry.isDirectory()) {
       return sourceFiles(relative);
