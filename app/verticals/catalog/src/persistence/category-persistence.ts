@@ -1,4 +1,5 @@
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
+import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import { and, eq } from 'drizzle-orm';
 import { DateTime, Effect, Match, Schema } from 'effect';
 
@@ -15,6 +16,8 @@ import { ProductCategoryRefSchema } from '@app/catalog-selection-contracts/resou
 import type { ProductCategoryRef } from '@app/catalog-selection-contracts/resources/product-category';
 import { ProductRefSchema } from '@app/catalog-selection-contracts/resources/product';
 import type { ProductRef } from '@app/catalog-selection-contracts/resources/product';
+import { writeProductCategoryStaffEntry } from '../services/catalog-staff-index.service.ts';
+import type { ProductCategoryStaffRow } from './catalog-staff-rows.ts';
 
 export class CategoryPersistenceUnavailable extends Schema.TaggedError<CategoryPersistenceUnavailable>()(
   'CategoryPersistenceUnavailable',
@@ -111,7 +114,7 @@ export interface CategoryPersistence {
   ) => Effect.Effect<CategoryAssignmentOutcome, CategoryPersistenceUnavailable>;
   readonly createCategory: (
     input: CreateCategoryInput,
-  ) => Effect.Effect<CategoryMutationOutcome, CategoryPersistenceUnavailable>;
+  ) => Effect.Effect<CategoryMutationOutcome, CategoryPersistenceUnavailable, CoreSearchStaffWriters>;
   readonly moveCategory: (
     input: MoveCategoryInput,
   ) => Effect.Effect<CategoryMutationOutcome, CategoryPersistenceUnavailable>;
@@ -120,7 +123,7 @@ export interface CategoryPersistence {
   ) => Effect.Effect<CategoryAssignmentOutcome, CategoryPersistenceUnavailable>;
   readonly renameCategory: (
     input: RenameCategoryInput,
-  ) => Effect.Effect<CategoryMutationOutcome, CategoryPersistenceUnavailable>;
+  ) => Effect.Effect<CategoryMutationOutcome, CategoryPersistenceUnavailable, CoreSearchStaffWriters>;
   readonly retireCategory: (
     input: RetireCategoryInput,
   ) => Effect.Effect<CategoryMutationOutcome, CategoryPersistenceUnavailable>;
@@ -128,6 +131,15 @@ export interface CategoryPersistence {
 
 type ScopedTransaction = Parameters<ReadServiceFactory<Readonly<Record<string, never>>>>[0];
 type CategoryRow = typeof productCategories.$inferSelect;
+
+/** The listed facts of a Category row this transaction stored: what its staff search entry is made of. */
+const staffRow = (row: CategoryRow): ProductCategoryStaffRow => ({
+  categoryId: row.categoryId,
+  lifecycleState: row.lifecycleState,
+  name: row.name,
+  parentCategoryId: row.parentCategoryId,
+  revision: row.currentRevision,
+});
 type MutationInput =
   | CreateCategoryInput
   | RenameCategoryInput
@@ -297,6 +309,8 @@ export const categoryPersistenceForScope = (
       }
       const next = yield* bump('hierarchy', revision);
       yield* event(input, 'CREATED', undefined, created, next);
+      // The new Category's staff search entry is written in this same transaction.
+      yield* writeProductCategoryStaffEntry(transaction, scope, staffRow(created), unavailable);
       return {
         _tag: 'created',
         category: record(created),
@@ -350,6 +364,8 @@ export const categoryPersistenceForScope = (
       }
       const next = yield* bump('hierarchy', revision);
       yield* event(input, 'RENAMED', current, updated, next);
+      // The new name reaches the Category's staff search entry in this same transaction.
+      yield* writeProductCategoryStaffEntry(transaction, scope, staffRow(updated), unavailable);
       return {
         _tag: 'renamed',
         category: record(updated),

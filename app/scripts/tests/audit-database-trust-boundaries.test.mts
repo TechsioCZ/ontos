@@ -1442,6 +1442,8 @@ const workerInvalidationReport = (
           {
             grants: {
               ...PARTY_REGISTRY_WORKER_DATABASE_GRANTS,
+              // Only the invalidation sink is under audit here; the snapshot carries no routines.
+              routines: [],
               schemas: ['core'],
               tables: PARTY_REGISTRY_WORKER_DATABASE_GRANTS.tables.filter(({ table }) => table === invalidationTable),
             },

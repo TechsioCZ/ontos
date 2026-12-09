@@ -103,6 +103,8 @@ import { createProductRecoveryRead } from '../../src/api/create-product-recovery
 import { effectiveAttributeValuesCurrentRead } from '../../src/api/effective-attribute-values-current.read.ts';
 import { gtinCurrentRead } from '../../src/api/gtin-current.read.ts';
 import { gtinHistoryRead } from '../../src/api/gtin-history.read.ts';
+import { listProductCategoriesRead } from '../../src/api/list-product-categories.read.ts';
+import { listProductsRead } from '../../src/api/list-products.read.ts';
 import { listRecordedVariantsRead } from '../../src/api/list-recorded-variants.read.ts';
 import { manufacturerRelationCurrentRead } from '../../src/api/manufacturer-relation-current.read.ts';
 import { manufacturerRelationHistoryRead } from '../../src/api/manufacturer-relation-history.read.ts';
@@ -244,6 +246,8 @@ const reads = [
   effectiveAttributeValuesCurrentRead,
   gtinCurrentRead,
   gtinHistoryRead,
+  listProductCategoriesRead,
+  listProductsRead,
   listRecordedVariantsRead,
   manufacturerRelationCurrentRead,
   manufacturerRelationHistoryRead,

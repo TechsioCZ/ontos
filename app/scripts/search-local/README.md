@@ -7,14 +7,14 @@ performance rulings (P-1..P-8).
 
 ```sh
 cd app
-mise exec -- node ./scripts/search-local/cli.mts \
-  --staff-accounts ~/.ontos/search-local-staff.json \
-  --samples 20
+mise exec -- node ./scripts/search-local/cli.mts --samples 20 --report /tmp/ontos-search-local/report.json
 ```
 
 It needs Docker (it runs `docker compose up`), so it is a developer-machine or CI-runner command, not a lane check.
-Every step prints one JSON outcome per line on stdout; owner process output goes to stderr. The last line is the
-summary. The process exits 0 only when every executed check passed and every timing met its budget.
+Every step prints one line of a PASS/FAIL table on stdout (`PASS|FAIL|BLOCKED|MISSING  phase  step | evidence`);
+owner process output goes to stderr. The last line is the summary with the path of the JSON report (`--report`,
+default a new temporary directory), which holds every typed outcome, the counts per outcome and the missing
+capabilities. The process exits 0 only when every executed check passed and every timing met its budget.
 
 ## What one run does
 
@@ -37,18 +37,41 @@ summary. The process exits 0 only when every executed check passed and every tim
    - projects, published content (article, Czech variant, revision, publication);
    - a payment term, a price group, a tax rule and a market.
      Every searchable title carries a run-unique word (`alfa<token><n>`), so a run only ever asks for its own records.
-3. **Access** (`staff-access.mts`), through the Shell's access administration: one role per scope shape (tenant,
-   company, team) over every governed read of the current catalog snapshot, assigned to the staff accounts named in
-   `--staff-accounts`; the `none` account keeps no role.
-4. **Staff search** (`staff-checks.mts`): for every seeded record and every role, visible or not visible through
-   `POST /shell-super-app-api/shell/search`; then **update in the same commit**: each record whose owner publishes a
-   rename is renamed to `omega<token><n>` and searched at once (new title found, old title gone), and the tenant
-   role's assignment is revoked and its search repeated at once (record gone). There is no polling: a corpus that
-   catches up later fails. Finally the owner's staff search is timed.
-5. **Storefront** (`storefront-checks.mts`): a Storefront Client token from the Shell's OAuth 2.0 endpoint, then the
-   first listing that returns the run's Products (freshness from the end of seeding), the worst-case Product found by
-   its current and historical SKU and GTIN, and timed listing (with facets and by worst-case code), full search and
-   suggestions, each decoded with the public schemas of `@app/commerce-storefront-api-contracts/search`.
+3. **Access** (`staff-access.mts`): the local staff accounts (below) sign in to the Local Legal Entity; the tenant-wide
+   person can select the second company and the company person cannot.
+4. **Staff search** (`staff-checks.mts`), through `POST /shell-super-app-api/shell/search`:
+   - **per-module coverage**: the owner finds every seeded record of every module (Party, Catalog Product and
+     Category, Projects, Content, Payment Term, Price Group, Tax Rule); a miss names the module's report
+     (`exact-lookup-only`, `not-ready`, …), so an owner that is not indexed yet fails here;
+   - **per role**: `tenant` sees every record; `company` sees none of them (they are Tenant records, listed in the
+     tenant context, where it holds only the Shell's reads); `none` gets **no hit, no count and no suggestion** for
+     every record (its word answers no hit and total 0, and so does the word's prefix: staff search has no separate
+     suggestion read);
+   - **update in the same commit**: each record whose owner publishes a rename is renamed to `omega<token><n>` and
+     searched at once (new title found, old title gone);
+   - **revocation in the same commit**: `none` gets a tenant-wide run role through access administration, finds one
+     record of every module, the role is revoked, and the very next search of each finds nothing;
+   - the owner's staff search is timed.
+     There is no polling anywhere: a corpus that catches up later fails.
+5. **Storefront setup** (`storefront-setup.mts`), as the local owner through the owners' governed Actions: Storefront
+   Registry registers the run's storefront application (`register-storefront-application`, its id a fresh UUID) and,
+   with `--storefront-client-principal-id`, binds that Storefront Client to it; Market Catalog associates it with the
+   run's market (`associate-storefront`); Catalog makes each seeded Product ACTIVE (no variant axes, its initial
+   Variant confirmed) and grants the worst-case Variant's SKU and GTIN for guest lookup; Assortment publishes each
+   Product with one `VISIBILITY` `ALLOW` rule and one `SHARED` Binding over B2C, the market, the seller and the
+   storefront. The Shell enrolls the Tenant's `commerce.search.run-search-projection-work` system Principal, and with
+   `SEARCH_LOCAL_PROJECTION_API_KEY` Search's own `request-search-projection-work` enrolls the storefront projection.
+6. **Storefront search** (`storefront-checks.mts`): a Storefront Client token from the Shell's OAuth 2.0 endpoint;
+   every request then takes a fresh assertion that the Shell delegates to the edge's module credential
+   (`SEARCH_LOCAL_STOREFRONT_MODULE_API_KEY`) for that token, exactly as the edge does, and calls Commerce Search's own
+   storefront reads directly (the edge's search routes are not mounted yet): the first listing that returns the run's
+   Products (freshness from the end of seeding), the worst-case Product found by the current and historical SKU and
+   GTIN of the Variant the storefront offers, and timed listing (with facets and by worst-case code), full search and
+   suggestions, each decoded with the schemas of `@app/commerce-search-contracts`.
+7. **Archive in the same commit** (`staff-checks.mts`, last, because a retired Product or Category also leaves the
+   storefront): one record of each kind is archived or retired through its owner (Party archive, Product and Category
+   retire, Project archive, Payment Term and Price Group retire) and the owner's very next search lacks it. Content is
+   never archived and a Tax Rule is never retired (only its revisions end), so they have no archive step.
 
 ## Local Application Composition
 
@@ -72,36 +95,29 @@ no retries; an error counts against the class and its time is kept. Each `Timing
 suggestions 300 ms. The sequential max is a local smoke signal, not the p99 proof at 50 in flight (that is the
 capacity job, P-8).
 
-## Staff accounts file
+## Local staff accounts
 
-Until Core publishes a development entrypoint that creates staff people, the accounts must already exist as members
-of the Local Tenant. The file is JSON, kept outside the repository:
+`pnpm local:initialize` provisions the Local Tenant with a second company (`Local Second Legal Entity`) and three
+staff people beside the owner `demo@test.com`, all with the local password:
 
-```json
-{
-  "accounts": [
-    { "role": "tenant", "email": "search-tenant@test.com", "password": "…" },
-    {
-      "role": "company",
-      "email": "search-company@test.com",
-      "password": "…",
-      "legalEntityId": "71000000-0000-4000-8000-000000000010"
-    },
-    { "role": "team", "email": "search-team@test.com", "password": "…" },
-    { "role": "none", "email": "search-none@test.com", "password": "…" }
-  ]
-}
-```
+| Account            | Access                                                                                                     |
+| ------------------ | ---------------------------------------------------------------------------------------------------------- |
+| `tenant@test.com`  | "Plný přístup" in the tenant context and both companies.                                                   |
+| `company@test.com` | Member of the Local Legal Entity only; "Plný přístup" there, only the Shell's reads in the tenant context. |
+| `nolist@test.com`  | Only the Shell's reads ("Jen Shell (lokální)") everywhere: no list read of any search contributor.         |
 
-Without the file the access and role checks end in `CapabilityMissing` / `Blocked`; the owner checks still run.
+## Storefront search inputs
 
-## Storefront edge
+Commerce Search's storefront reads admit only the Commerce Storefront API edge acting for a Storefront Client, so the
+harness needs what the edge has:
 
-The edge handlers for `search.list`, `search.full` and `search.suggestions` exist but no public route is mounted yet,
-so the paths are flags: `--storefront-list-path`, `--storefront-full-path`, `--storefront-suggestions-path`
-(all three), with `--storefront-origin` when the edge is not served through the Shell origin. The client is a
-registered Storefront Client (`pnpm storefront:client register …`): `--storefront-client-id` and the secret in
-`SEARCH_LOCAL_STOREFRONT_CLIENT_SECRET`.
+- a registered Storefront Client (`pnpm storefront:client register …`): `--storefront-client-id`, its secret in
+  `SEARCH_LOCAL_STOREFRONT_CLIENT_SECRET`, and its Principal in `--storefront-client-principal-id`, which the run binds
+  to its own storefront application (a Principal is bound to one application, so each run needs a fresh client);
+- the edge's module credential in `SEARCH_LOCAL_STOREFRONT_MODULE_API_KEY`, listed in the Shell's
+  `ONTOS_GATEWAY_MODULE_BINDINGS` (`moduleCredentials` below); the Commerce Search worker and API need their own;
+- the API key of an integration Principal bound to `commerce.search.discovery-projection` in
+  `SEARCH_LOCAL_PROJECTION_API_KEY`, which requests the storefront projection (`searchProjectionRequester` below).
 
 ## Outcomes
 
@@ -115,22 +131,24 @@ registered Storefront Client (`pnpm storefront:client register …`): `--storefr
 | `Blocked`           | The step needs the result of an earlier step that did not pass.                |
 | `Timing`            | p50 and max of N sequential requests against the class budget.                 |
 
+In the table `Passed` and a `Timing` within budget are `PASS`; `Blocked` is `BLOCKED`, `CapabilityMissing` is
+`MISSING`, everything else is `FAIL`.
+
 ## Owner capabilities this harness depends on that main does not publish yet
 
 `capabilities.mts` is the single list; each step that needs one ends in `CapabilityMissing` with its key.
 
-| Key                     | Owner                                    | Needed                                                                                                                                              |
-| ----------------------- | ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `freshTenant`           | core-runtime (install)                   | A development entrypoint that provisions a new Tenant with Legal Entity and owner; `local:initialize` only reconciles the fixed Local Tenant.       |
-| `moduleActivation`      | core-runtime (modules) + shell-super-app | A governed route for `core.modules.change-tenant-module-state`; `local:initialize` activates only party-registry, market catalog, customer context. |
-| `staffUserProvisioning` | core-runtime (identity) + shell auth     | A governed development entrypoint that creates further staff humans in a Tenant.                                                                    |
-| `secondLegalEntity`     | core-runtime (identity)                  | A governed way to add a second Legal Entity, for the company-scoped "other company is not visible" checks.                                          |
-| `teamCreation`          | core-runtime (access) + access admin     | A governed way to create an access Team (only membership of existing Teams is published).                                                           |
-| `storefrontApplication` | storefront-registry                      | A published action client for `register-storefront-application` (the Action is registered; no client).                                              |
-| `assortmentPublication` | assortment + catalog                     | A drivable way to put the seeded Products on the storefront for the market (rule + applicability over a published Catalog selection).               |
-| `storefrontSearchEdge`  | commerce-storefront-api                  | A mounted public route group for `search.list` / `search.full` / `search.suggestions`.                                                              |
+| Key                         | Owner                                     | Needed                                                                                                                                                      |
+| --------------------------- | ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `freshTenant`               | core-runtime (install)                    | A development entrypoint that provisions a new Tenant with Legal Entity and owner; `local:initialize` only reconciles the fixed Local Tenant.               |
+| `moduleActivation`          | core-runtime (modules) + shell-super-app  | A governed route for `core.modules.change-tenant-module-state`; `local:initialize` activates only party-registry, market catalog, customer context.         |
+| `teamCreation`              | core-runtime (access) + access admin      | A governed way to create an access Team (only membership of existing Teams is published).                                                                   |
+| `moduleCredentials`         | shell-super-app gateway + local env       | Module credentials: local development sets `ONTOS_GATEWAY_MODULE_BINDINGS=[]`, so every module-to-module call (Search worker and reads, edge) fails closed. |
+| `searchProjectionRequester` | core-runtime (identity) + commerce-search | An integration Principal bound to `commerce.search.discovery-projection` with an API key, the only caller `request-search-projection-work` admits.          |
+| `storefrontSearchEdge`      | commerce-storefront-api                   | A mounted public route group for `search.list` / `search.full` / `search.suggestions`; until then the harness calls Search's reads directly.                |
 
-Present and used: `local:initialize`, Shell sign-in / composition / gateway context / staff search / access
+Present and used: Storefront Registry application registration and client binding, Market Catalog storefront
+association, Catalog product activation and discovery authority, Assortment rules and Bindings, `local:initialize`, Shell sign-in / composition / gateway context / staff search / access
 administration, Party Registry create and update, Catalog product / variant / localized facts / SKU / GTIN /
 category, Projects, Content, Payment Term Catalog, Price Group Catalog, Tax, Market Catalog, the Commerce Search
 worker, and the Shell's Storefront Client token endpoint.
@@ -140,4 +158,5 @@ worker, and the Shell's Storefront Client token endpoint.
 These are owner behaviours the harness assumes and reports as `OwnerRefused` if they do not hold: a new Party is at
 revision 1; a new Price Group is created against Catalog fence revision 0 (true for the first Price Group of a
 Tenant, so a second run in the same Tenant is refused until `freshTenant` exists); setting localized facts does not
-advance a Product's revision; publishing content does not advance its rename version.
+advance a Product's revision nor does assigning its category (a Product is retired at the revision its creation
+answered); publishing content does not advance its rename version.

@@ -11,6 +11,7 @@ import {
   extractOutboxWorkerSubscriptions,
 } from '@app/core-runtime/outbox/worker';
 import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/modules/active-application-composition-source';
+import { CzechMorphologyDictionaryLive } from '@app/core-runtime/search/lexical/morphology/live';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 import { outboxWorkers } from '../workers/index.ts';
 import { commerceSearchRegistration } from '../../vertical.registration.ts';
@@ -39,6 +40,8 @@ export const outboxWorkerEntry = defineOutboxWorkerEntry({
     ),
     outboxWorkerDefinitionLayer,
   ).pipe(
+    // Discovery lanes index Czech slices with the installed morphology lexicons.
+    Layer.provide(CzechMorphologyDictionaryLive),
     Layer.provide(outboxWorkerRepositoryLive),
     Layer.provide(outboxWorkerCorePersistenceLive),
     Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.worker)),

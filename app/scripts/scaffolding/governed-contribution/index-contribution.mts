@@ -39,6 +39,7 @@ import {
   normalizeGeneratedSlotEntry,
   raiseScaffoldFailure,
   readGeneratedSlotEntries,
+  replaceGeneratedSlotEntry,
   RESOURCE_GENERATOR_HEADER,
   requireCanonicalSlug,
   resolveContainedPath,
@@ -1042,11 +1043,12 @@ const registrationOwner = (vertical: OntosVerticalMetadata): { readonly content:
 };
 
 /**
- * Registers the unit in the generated slot. An identical generated entry is idempotent; any other registration of the
- * unit, in the slot or built outside it (by a helper or by hand) in the evaluated manifest, is owner-owned and refused,
- * never replaced or shadowed.
+ * Registers the unit in the generated slot. An identical generated entry is idempotent and an earlier generated entry
+ * of the unit in the slot is regenerated in place (for example when its list read is bound); a registration of the
+ * unit built outside the slot (by a helper or by hand) in the evaluated manifest is owner-owned and refused, never
+ * replaced or shadowed.
  */
-const patchStaffSearchRegistration = (source: string, entry: string, registered: boolean): string => {
+export const patchStaffSearchRegistration = (source: string, entry: string, registered: boolean): string => {
   const initialized = source.includes(MODULE_MANIFEST_STAFF_SEARCH_SLOT_START)
     ? source
     : initializeStaffSearchSlot(source);
@@ -1060,7 +1062,18 @@ const patchStaffSearchRegistration = (source: string, entry: string, registered:
     return initialized;
   }
   const resourceType = registeredResourceType(entry);
-  if (registered || entries.some((candidate) => registeredResourceType(candidate) === resourceType)) {
+  const generated = entries.filter((candidate) => registeredResourceType(candidate) === resourceType);
+  const [previous] = generated;
+  if (generated.length === 1 && previous !== undefined) {
+    return replaceGeneratedSlotEntry(
+      initialized,
+      MODULE_MANIFEST_STAFF_SEARCH_SLOT_START,
+      MODULE_MANIFEST_STAFF_SEARCH_SLOT_END,
+      previous,
+      entry,
+    );
+  }
+  if (registered || generated.length > 0) {
     return raiseScaffoldFailure(
       `the module already registers the staff search unit ${resourceType} outside this generator's identical entry; refusing to replace or shadow the owner's registration`,
     );

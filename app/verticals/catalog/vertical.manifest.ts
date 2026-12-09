@@ -10,6 +10,8 @@ import { catalogRootResourceDescriptor } from './shared/resources/catalog-root.t
 import { CatalogWidget } from './src/components/catalog-widget.tsx';
 import { configurationUnitResourceDescriptor } from './shared/resources/configuration-unit.ts';
 import { controlledAttributeValueResourceDescriptor } from './shared/resources/controlled-attribute-value.ts';
+import { listProductCategoriesRead } from './src/api/list-product-categories.read.ts';
+import { listProductsRead } from './src/api/list-products.read.ts';
 import { packageDefinitionResourceDescriptor } from './shared/resources/package-definition.ts';
 import { productCategoryResourceDescriptor } from './shared/resources/product-category.ts';
 import { productResourceDescriptor } from './shared/resources/product.ts';
@@ -78,10 +80,11 @@ export const catalogManifest: OntosModuleManifestInput = defineOntosModuleManife
      * OntOS Search adoption (F-3, F-4, F-8). Catalog records belong to their Tenant and no legal
      * entity, so the Catalog units are tenant-scoped (`legalEntityScope: 'forbidden'`) and their
      * entries name no legal entity.
-     * - Product and Product Category are exact lookup only: their staff reads (product-detail,
-     *   product-category-history) are tenant-wide detail reads of one record, and the Catalog has no
-     *   governed LIST read of either, so no registration binds the list authority an entry would be
-     *   shown under (decision 2) and nothing writes a Catalog staff entry.
+     * - Product and Product Category are indexed under their staff LIST reads (list-products,
+     *   commerce.catalog.product.list; list-product-categories, commerce.catalog.product-category.list),
+     *   which list every record of the Tenant with no row selector. A Product entry shows its own and its
+     *   current localized names and descriptions, a Category entry its name; every Action that changes
+     *   them writes the entry in its own transaction.
      * - Brand is exact-lookup only (brand-history): its reads require a company scope although a
      *   Brand belongs to no company, so every legal entity of the Tenant reads it and no entry can
      *   name the one company it belongs to.
@@ -163,11 +166,14 @@ export const catalogManifest: OntosModuleManifestInput = defineOntosModuleManife
           searchable: true,
         },
         fields: { body: ['description'], identifiers: [], secondary: [], title: 'name' },
-        unit: {
-          moduleId: catalogModuleId,
-          resourceType: 'commerce.catalog.product',
-          writerModuleKey: catalogModuleId,
+        listRead: {
+          fieldGates: [
+            { field: 'name', gates: [] },
+            { field: 'description', gates: [] },
+          ],
+          read: listProductsRead,
         },
+        unit: { moduleId: catalogModuleId, resourceType: 'commerce.catalog.product', writerModuleKey: catalogModuleId },
       },
       {
         declaration: {
@@ -178,6 +184,7 @@ export const catalogManifest: OntosModuleManifestInput = defineOntosModuleManife
           searchable: true,
         },
         fields: { body: [], identifiers: [], secondary: [], title: 'name' },
+        listRead: { fieldGates: [{ field: 'name', gates: [] }], read: listProductCategoriesRead },
         unit: {
           moduleId: catalogModuleId,
           resourceType: 'commerce.catalog.product-category',

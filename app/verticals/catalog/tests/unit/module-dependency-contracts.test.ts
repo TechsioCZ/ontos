@@ -188,6 +188,8 @@ describe('Catalog owner-authored dependency contracts', () => {
         'govern-discovery-authority-recovery',
         'guest-product-classification',
         'product-detail',
+        'list-product-categories',
+        'list-products',
       ]
         .map((apiKey) => `commerce.catalog.${apiKey}`)
         .toSorted(),

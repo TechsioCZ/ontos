@@ -141,6 +141,10 @@ import { GuestProductClassificationApi } from '@app/catalog-selection-contracts/
 import { guestProductClassificationRead } from './src/api/guest-product-classification.read.ts';
 import { importSourceAssertionAction } from './src/actions/import-source-assertion.action.ts';
 import { ImportSourceAssertionRecoveryApi } from './shared/apis/import-source-assertion-recovery.ts';
+import { ListProductCategoriesApi } from './shared/apis/list-product-categories.ts';
+import { listProductCategoriesRead } from './src/api/list-product-categories.read.ts';
+import { ListProductsApi } from './shared/apis/list-products.ts';
+import { listProductsRead } from './src/api/list-products.read.ts';
 import { ListRecordedVariantsApi } from './shared/apis/list-recorded-variants.ts';
 import { ManufacturerRelationCurrentApi } from './shared/apis/manufacturer-relation-current.ts';
 import { manufacturerRelationCurrentRead } from './src/api/manufacturer-relation-current.read.ts';
@@ -470,6 +474,8 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
       'gtin-history': GtinHistoryApi,
       'guest-product-classification': GuestProductClassificationApi,
       'import-source-assertion-recovery': ImportSourceAssertionRecoveryApi,
+      'list-product-categories': ListProductCategoriesApi,
+      'list-products': ListProductsApi,
       'list-recorded-variants': ListRecordedVariantsApi,
       'manufacturer-relation-current': ManufacturerRelationCurrentApi,
       'manufacturer-relation-history': ManufacturerRelationHistoryApi,
@@ -703,6 +709,12 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
         registration: guestProductClassificationRead,
       },
       {
+        apiKey: 'list-product-categories',
+        operationKey: 'listProductCategories.execute',
+        registration: listProductCategoriesRead,
+      },
+      { apiKey: 'list-products', operationKey: 'listProducts.execute', registration: listProductsRead },
+      {
         apiKey: 'pricing-purpose-equivalence',
         operationKey: 'pricingPurposeEquivalence.execute',
         registration: pricingPurposeEquivalenceRead,
@@ -893,6 +905,8 @@ export const catalogRuntimeDeclaration: VerticalRuntimeRegistrationInput = {
     governVariantAxesRecoveryRead,
     gtinCurrentRead,
     guestProductClassificationRead,
+    listProductCategoriesRead,
+    listProductsRead,
     manufacturerRelationCurrentRead,
     pricingPurposeEquivalenceRead,
     productDetailRead,

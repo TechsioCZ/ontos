@@ -1,4 +1,9 @@
 import { ModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-call-route';
+import { projectOntosStaffSearchRegistrations } from '@app/core-runtime/modules/manifest';
+import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
+import { productStaffIndexUnit } from '../src/search/product.staff-index.ts';
+import { CatalogStaffFirstBuildLive } from '../src/services/catalog-staff-index.service.ts';
+import { catalogManifest } from '../vertical.manifest.ts';
 import { catalogBackendRegistration } from '../vertical.runtime-declaration.ts';
 import { RequestSchemaProblemLive } from '@app/shared-contracts/server/http-error-seam';
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
@@ -145,6 +150,8 @@ import { gtinHistoryReadApiLive } from './gtin-history-read-server.ts';
 import { guestProductClassificationReadApiLive } from './guest-product-classification-read-server.ts';
 import { importSourceAssertionActionApiLive } from './import-source-assertion-action-server.ts';
 import { importSourceAssertionRecoveryReadApiLive } from './import-source-assertion-recovery-read-server.ts';
+import { listProductCategoriesReadApiLive } from './list-product-categories-read-server.ts';
+import { listProductsReadApiLive } from './list-products-read-server.ts';
 import { listRecordedVariantsReadApiLive } from './list-recorded-variants-read-server.ts';
 import { manufacturerRelationCurrentReadApiLive } from './manufacturer-relation-current-read-server.ts';
 import { manufacturerRelationHistoryReadApiLive } from './manufacturer-relation-history-read-server.ts';
@@ -388,6 +395,21 @@ const catalogActionRuntime = makeActionRuntimeLive(ultramodernDeliveryUnit, cata
   Layer.provide(DatabaseConfigLive),
 );
 
+/**
+ * Catalog's OntOS Search staff writers: its Actions write the Product and Product Category entries in their own
+ * transactions, and the first build fills the units Core provisioned, each as Catalog's own writer only.
+ */
+const catalogStaffWritersLive = CoreSearchStaffWritersLive({
+  registrations: projectOntosStaffSearchRegistrations(catalogManifest) ?? [],
+  writerModuleKey: productStaffIndexUnit.writerModuleKey,
+});
+
+/** The first build of the Catalog staff units for every Tenant Core provisioned them in. */
+const catalogStaffFirstBuildLive = CatalogStaffFirstBuildLive.pipe(
+  Layer.provide(Layer.mergeAll(corePersistenceLive, catalogStaffWritersLive)),
+  Layer.provide(DatabaseConfigLive),
+);
+
 const productionGatewayAssertionRedemptionLive = GovernedGatewayAssertionRedemptionLive.pipe(
   Layer.provide(GatewayAssertionRedemptionDatabaseLive),
   Layer.provide(PgClient.layerFrom(gatewayAssertionRedemptionPgClient)),
@@ -401,6 +423,8 @@ type CatalogApiRuntimeArguments = readonly [
     GatewayAssertionRedemptionService,
     Layer.Error<typeof productionGatewayAssertionRedemptionLive>
   >,
+  /** The first build of the Catalog staff units; production runs it, a test of the HTTP assembly need not. */
+  staffFirstBuild?: Layer.Layer<never, Layer.Error<typeof catalogStaffFirstBuildLive>>,
 ];
 
 type CatalogApiGroups = (typeof catalogApi.groups)[keyof typeof catalogApi.groups];
@@ -408,13 +432,14 @@ type CatalogApiGroups = (typeof catalogApi.groups)[keyof typeof catalogApi.group
 export const makeCatalogApiRuntime = (
   ...args: CatalogApiRuntimeArguments
 ): EffectBffDefinition<typeof catalogApi> & EffectBffRuntime<typeof catalogApi> => {
-  const [governedReadRuntimeLive, actionRuntimeLive, gatewayAssertionRedemption] = args;
+  const [governedReadRuntimeLive, actionRuntimeLive, gatewayAssertionRedemption, staffFirstBuild = Layer.empty] = args;
   const governedActionRuntimeLive = Layer.mergeAll(actionRuntimeLive, governedReadRuntimeLive);
   const actionPrincipalVerifierLive = GovernedActionPrincipalVerifierLive.pipe(
     Layer.provide(governedActionRuntimeLive),
   );
   const apiHandlersLive = Layer.mergeAll(
     catalogReadinessLayer,
+    staffFirstBuild,
     // <generated-governed-http-handler-layers>
     activateLocalOverrideActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     activateLocalOverrideRecoveryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
@@ -514,6 +539,8 @@ export const makeCatalogApiRuntime = (
     guestProductClassificationReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     importSourceAssertionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     importSourceAssertionRecoveryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    listProductCategoriesReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    listProductsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     listRecordedVariantsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     manufacturerRelationCurrentReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     manufacturerRelationHistoryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
@@ -641,6 +668,7 @@ export const makeCatalogApiRuntime = (
     // </generated-governed-http-handler-layers>
   ).pipe(
     Layer.provide(catalogCartPopulationLive),
+    Layer.provide(catalogStaffWritersLive),
     Layer.provide(Layer.mergeAll(actionPrincipalVerifierLive, gatewayAssertionRedemption)),
     Layer.provide(nativeCompositionSourceLive),
   );
@@ -675,6 +703,7 @@ const apiRuntime: EffectBffDefinition<typeof catalogApi> & EffectBffRuntime<type
   catalogReadRuntime,
   catalogActionRuntime,
   productionGatewayAssertionRedemptionLive,
+  catalogStaffFirstBuildLive,
 );
 
 export default apiRuntime;

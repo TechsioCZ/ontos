@@ -32,6 +32,7 @@ import {
 } from '../../src/persistence/catalog-persistence.ts';
 import { catalogSelectionCurrentBasisForScope } from '../../src/persistence/catalog-selection-current-basis.ts';
 import type { CatalogPersistence } from '../../src/persistence/catalog-persistence.ts';
+import { withUnrecordedStaffWrites } from '../support/recording-staff-writers.ts';
 
 /* oxlint-disable anti-slop/no-unknown-parameters, anti-slop/no-unsafe-dictionary-type, sonarjs/no-nested-functions -- The Drizzle transaction fake records heterogeneous Catalog writes and implements only the exercised query chains. expires: 2027-03-31. */
 
@@ -333,17 +334,19 @@ describe('Product lifecycle acceptance (#414)', () => {
     () =>
       Effect.gen(function* createDraft() {
         const { persistence, state } = yield* persistenceFor({ product: draftProduct(), variants: [] });
-        const outcome = yield* persistence.create({
-          actionInvocationId: invocationId,
-          // oxlint-disable-next-line sonarjs/no-undefined-assignment -- Create input explicitly models absent optional facts.
-          description: undefined,
-          // oxlint-disable-next-line sonarjs/no-undefined-assignment -- Create input explicitly models absent optional facts.
-          name: undefined,
-          principalId,
-          reason: 'Initial catalog record',
-          tenantId,
-          variantId,
-        });
+        const outcome = yield* persistence
+          .create({
+            actionInvocationId: invocationId,
+            // oxlint-disable-next-line sonarjs/no-undefined-assignment -- Create input explicitly models absent optional facts.
+            description: undefined,
+            // oxlint-disable-next-line sonarjs/no-undefined-assignment -- Create input explicitly models absent optional facts.
+            name: undefined,
+            principalId,
+            reason: 'Initial catalog record',
+            tenantId,
+            variantId,
+          })
+          .pipe(withUnrecordedStaffWrites);
         const created = Match.value(outcome).pipe(
           Match.tag('created', (value) => value),
           Match.orElse(() => null),

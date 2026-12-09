@@ -114,6 +114,7 @@ import {
   productVariants,
   products,
 } from '../../src/database/schema.ts';
+import { UnrecordedStaffWritersLive } from '../support/recording-staff-writers.ts';
 
 const nativeServices = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
@@ -293,6 +294,7 @@ it.live(
           ).pipe(Layer.provide(ActiveApplicationCompositionSourceLive), Layer.provide(FetchHttpClient.layer)),
         ),
         Layer.provide(redemption),
+        Layer.provide(UnrecordedStaffWritersLive),
         Layer.provide(accessLayer),
         Layer.provide(
           ConfigProvider.layer(

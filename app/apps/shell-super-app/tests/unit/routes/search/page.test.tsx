@@ -95,6 +95,7 @@ const readyModel = (resourceType: string, resourceId: typeof plainResourceId): S
   query: 'unit',
   response: {
     partial: false,
+    reports: [],
     results: [
       {
         kind: 'resource',
@@ -102,6 +103,7 @@ const readyModel = (resourceType: string, resourceId: typeof plainResourceId): S
         title: 'Unit 1',
       },
     ],
+    total: 1,
   },
   shell: authenticatedShell(),
   state: 'ready',
@@ -160,7 +162,7 @@ it.effect('an empty result set exposes no resource affordance', () =>
   Effect.gen(function* emptyResults() {
     yield* renderSearch({
       query: 'unit',
-      response: { partial: false, results: [] },
+      response: { partial: false, reports: [], results: [], total: 0 },
       shell: authenticatedShell(),
       state: 'ready',
     });

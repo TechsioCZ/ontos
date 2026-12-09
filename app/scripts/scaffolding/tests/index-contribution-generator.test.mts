@@ -43,22 +43,34 @@ import type {
   CoreSearchStructuredPageRequestInput,
 } from '../../../packages/core-runtime/src/search/structured/contracts.ts';
 import { makeInMemoryCoreSearchStaffCorpus } from '../../../packages/core-runtime/src/search/structured/in-memory.ts';
-import {
+import type { IndexContributionScaffoldConfig } from '../governed-contribution/index-contribution.mts';
+import { normalizeGeneratedSlotEntry, readGeneratedSlotEntries, toCamelCase } from '../shared.mts';
+import type { Mutation } from '../shared.mts';
+
+/*
+ * The generator, the CLI and the contract derivation load the owner modules natively, so they are loaded natively
+ * here too: one module graph holds both the Core Runtime registrations the owners create and the Core Runtime that
+ * checks them.
+ */
+const { deriveOntosModuleDeploymentContract } = await import(
+  /* webpackIgnore: true */
+  '../../generate-ontos-module-contract.mts'
+);
+const {
   MODULE_MANIFEST_STAFF_SEARCH_SLOT_END,
   MODULE_MANIFEST_STAFF_SEARCH_SLOT_START,
+  patchStaffSearchRegistration,
   planIndexContributionScaffold,
   STAFF_INDEX_GENERATED_HEADER,
   STAFF_INDEX_LIST_ACCESS_COLUMNS,
   STAFF_INDEX_ROLES,
-} from '../governed-contribution/index-contribution.mts';
-import type { IndexContributionScaffoldConfig } from '../governed-contribution/index-contribution.mts';
-import { getHelpText, runScaffoldEffect } from '../cli.mts';
-import { normalizeGeneratedSlotEntry, readGeneratedSlotEntries, toCamelCase } from '../shared.mts';
-import type { Mutation } from '../shared.mts';
-
-const { deriveOntosModuleDeploymentContract } = await import(
+} = await import(
   /* webpackIgnore: true */
-  '../../generate-ontos-module-contract.mts'
+  '../governed-contribution/index-contribution.mts'
+);
+const { getHelpText, runScaffoldEffect } = await import(
+  /* webpackIgnore: true */
+  '../cli.mts'
 );
 
 /*
@@ -101,6 +113,8 @@ const IDENTIFIER_FIELD = 'registration-number';
 const TRADE_NAME_FIELD = 'trade-name';
 const LEGAL_ENTITY_DIMENSION = 'legal-entity';
 const RECORD_KEY_DIMENSION = 'record-key';
+/** The property that opens a manifest's staff search registrations. */
+const STAFF_SEARCH_OPENER = 'staffSearch: [';
 /** A resource the fixture module declares only in a disposable workspace; the module registers no unit of it. */
 const NICKNAME = 'nickname';
 const nicknameUnit: CoreSearchStaffUnitInput = {
@@ -966,6 +980,11 @@ const SerializedStaffSearchSchema = Schema.Struct({
         secondary: Schema.Array(Schema.String),
         title: Schema.String,
       }),
+      listRead: Schema.optionalKey(
+        Schema.Struct({
+          fieldGates: Schema.Array(Schema.Struct({ field: Schema.String, gates: Schema.Array(Schema.String) })),
+        }),
+      ),
       unit: CoreSearchStaffUnitSchema,
     }),
   ),
@@ -991,7 +1010,7 @@ describe('staff index contribution generator', () => {
         ['create', contributionFile],
       ]);
       const manifest = written(mutations, manifestFile);
-      expect(manifest).toContain('staffSearch: [');
+      expect(manifest).toContain(STAFF_SEARCH_OPENER);
       // The unit joins the module's actual Party and Counterparty registrations, which stay as they are.
       const actual = yield* actualRegistrations;
       expect(staffSearchEntries(manifest).toSorted()).toStrictEqual(
@@ -1003,7 +1022,9 @@ describe('staff index contribution generator', () => {
         ].toSorted(),
       );
       // The registration is placed after the existing search descriptors, which stay as they are.
-      expect(manifest.indexOf('</generated-module-manifest-search>')).toBeLessThan(manifest.indexOf('staffSearch: ['));
+      expect(manifest.indexOf('</generated-module-manifest-search>')).toBeLessThan(
+        manifest.indexOf(STAFF_SEARCH_OPENER),
+      );
       expect(admitCoreSearchStaffUnit(declaration)).toStrictEqual({ kind: 'indexed' });
       const contribution = written(mutations, contributionFile);
       expect(contribution.startsWith(`${STAFF_INDEX_GENERATED_HEADER}\n`)).toBe(true);
@@ -1349,6 +1370,41 @@ const cliRefusal = (argumentsList: readonly string[]) =>
     Effect.map((exit) => Exit.isFailure(exit)),
   );
 
+/** A module source whose generated staff search slot holds `entries`. */
+const slotSource = (...entries: readonly string[]): string =>
+  [
+    `    ${STAFF_SEARCH_OPENER}`,
+    `      ${MODULE_MANIFEST_STAFF_SEARCH_SLOT_START}`,
+    ...entries.map((slotEntry) => `      ${slotEntry}`),
+    `      ${MODULE_MANIFEST_STAFF_SEARCH_SLOT_END}`,
+    '    ],',
+    '',
+  ].join('\n');
+const unitEntry = (resourceType: string, listRead: string): string =>
+  `{ declaration: { dimensions: ['record-key'], exactLookup: true, fieldGrantsInexpressible: false, legalEntityScope: 'forbidden', searchable: true }, fields: { body: [], identifiers: [], secondary: [], title: 'name' },${listRead} unit: { moduleId: 'm.x', resourceType: '${resourceType}', writerModuleKey: 'm.x' } },`;
+
+describe('staff search registration slot', () => {
+  it('regenerates its own earlier entry of the unit in place, binding the list read', () => {
+    const unbound = unitEntry('m.x.thing', '');
+    const bound = unitEntry(
+      'm.x.thing',
+      " listRead: { fieldGates: [{ field: 'name', gates: [] }], read: listThingsRead },",
+    );
+    const other = unitEntry('m.x.other', '');
+    const patched = patchStaffSearchRegistration(slotSource(other, unbound), bound, true);
+    expect(
+      readGeneratedSlotEntries(
+        patched,
+        MODULE_MANIFEST_STAFF_SEARCH_SLOT_START,
+        MODULE_MANIFEST_STAFF_SEARCH_SLOT_END,
+      ).map(normalizeGeneratedSlotEntry),
+    ).toStrictEqual([normalizeGeneratedSlotEntry(other), normalizeGeneratedSlotEntry(bound)]);
+    expect(patchStaffSearchRegistration(patched, bound, true)).toBe(patched);
+    // A registration built outside the slot stays the owner's: it is never replaced or shadowed.
+    expect(() => patchStaffSearchRegistration(slotSource(other), bound, true)).toThrow(/refusing to replace/u);
+  });
+});
+
 describe('staff index scaffold command', () => {
   it('documents every flag of the declaration', () => {
     const help = getHelpText(STAFF_INDEX_COMMAND);
@@ -1455,7 +1511,24 @@ const ownerConfig = (owner: string, name: string) =>
     if (registration === undefined) {
       return yield* Effect.fail(`${owner}/${name} writes ${resourceType}, which its manifest does not register`);
     }
-    const { declaration: registered, fields } = registration;
+    const { declaration: registered, fields, listRead } = registration;
+    const manifest = yield* Effect.promise(
+      async () => await readFile(path.join(appRoot, 'verticals', owner, 'vertical.manifest.ts'), 'utf-8'),
+    );
+    // The bound list read as the owner names it: the Read export its registration names and the module it imports.
+    const slotEntry = readGeneratedSlotEntries(
+      manifest,
+      MODULE_MANIFEST_STAFF_SEARCH_SLOT_START,
+      MODULE_MANIFEST_STAFF_SEARCH_SLOT_END,
+    ).find((candidate) => candidate.includes(`resourceType: '${resourceType}'`));
+    const read =
+      slotEntry === undefined
+        ? undefined
+        : /\bread: (?<read>[\w$]+)\}/u.exec(normalizeGeneratedSlotEntry(slotEntry))?.groups?.['read'];
+    const module =
+      read === undefined
+        ? undefined
+        : new RegExp(`^import \\{ ${read} \\} from '(?<module>[^']+)';$`, 'mu').exec(manifest)?.groups?.['module'];
     const repeated = [fields.title, ...fields.secondary, ...fields.body].filter((field) =>
       new RegExp(`readonly \\$?${toCamelCase(field)}\\??: readonly \\w+Occurrence\\[\\]`, 'u').test(writer),
     );
@@ -1475,7 +1548,14 @@ const ownerConfig = (owner: string, name: string) =>
       title: fields.title,
       vertical: owner,
     };
-    return resolved;
+    if (listRead === undefined || read === undefined || module === undefined) {
+      return resolved;
+    }
+    const bound: IndexContributionScaffoldConfig = {
+      ...resolved,
+      listRead: { fieldGates: listRead.fieldGates, module, read },
+    };
+    return bound;
   });
 
 describe('committed staff writers', () => {
@@ -1484,8 +1564,8 @@ describe('committed staff writers', () => {
     () =>
       Effect.gen(function* reproducibleWriters() {
         const writers = yield* committedStaffWriters;
-        expect(writers.map(({ owner }) => owner)).toContain('tax');
-        expect(writers.map(({ owner }) => owner)).toContain('storefront-registry');
+        expect(writers.map(({ owner }) => owner)).toContain('catalog');
+        expect(writers.map(({ owner }) => owner)).toContain('projects');
         const outcomes = yield* Effect.forEach(
           writers,
           ({ name, owner }) =>

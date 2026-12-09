@@ -100,7 +100,7 @@ it('keeps every shared runtime exception within its exact owner privileges', () 
       table: 'commerce_market_catalog.market_retirement_admissions',
     },
     {
-      privileges: ['select', 'insert'],
+      privileges: ['select', 'insert', 'delete'],
       table: 'symmy_integration.gateway_assertion_redemptions',
     },
     {

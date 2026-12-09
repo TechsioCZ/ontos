@@ -22,6 +22,7 @@ import { catalogRelations } from '../../src/database/schema.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 import { catalogRegistration } from '../../vertical.registration.ts';
 import { createCatalogDeniedAccess } from '../support/live-access-authority.ts';
+import { withUnrecordedStaffWrites } from '../support/recording-staff-writers.ts';
 
 const services = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
@@ -91,24 +92,26 @@ const makeNative = Effect.fn('ProductInventoryNative.make')(function* makeNative
       const transport = { correlationId: yield* uuid, idempotencyKey: yield* uuid };
       return yield* ActionRuntime.pipe(
         Effect.flatMap((runtime) =>
-          runtime.runAction({
-            payload: imported
-              ? {
-                  name: 'Imported inventory identity',
-                  sourceCorrelation: {
-                    issuerId: 'inventory-native-source',
-                    mappingRevision: 'inventory-v1',
-                    recordId: 'native-import',
-                    recordNamespace: 'catalog-product',
-                    routeScope: 'inventory-native',
-                    sourceOccurrenceId: 'native-inventory-occurrence',
-                  },
-                }
-              : { name: 'Manual identity without source correlation' },
-            principal: fixture.manager,
-            registration: createProductAction,
-            transport,
-          }),
+          runtime
+            .runAction({
+              payload: imported
+                ? {
+                    name: 'Imported inventory identity',
+                    sourceCorrelation: {
+                      issuerId: 'inventory-native-source',
+                      mappingRevision: 'inventory-v1',
+                      recordId: 'native-import',
+                      recordNamespace: 'catalog-product',
+                      routeScope: 'inventory-native',
+                      sourceOccurrenceId: 'native-inventory-occurrence',
+                    },
+                  }
+                : { name: 'Manual identity without source correlation' },
+              principal: fixture.manager,
+              registration: createProductAction,
+              transport,
+            })
+            .pipe(withUnrecordedStaffWrites),
         ),
       ).pipe(Effect.provide(runtimeLayer));
     });
@@ -142,16 +145,18 @@ it.live('enumerates real manual/imported owner identities with honest interval s
     const retirementTransport = { correlationId: yield* uuid, idempotencyKey: yield* uuid };
     yield* ActionRuntime.pipe(
       Effect.flatMap((runtime) =>
-        runtime.runAction({
-          payload: {
-            expectedRevision: retired.product.revision,
-            productRef: retired.product.productRef,
-            reason: 'Native inventory retirement',
-          },
-          principal: native.fixture.manager,
-          registration: retireProductAction,
-          transport: retirementTransport,
-        }),
+        runtime
+          .runAction({
+            payload: {
+              expectedRevision: retired.product.revision,
+              productRef: retired.product.productRef,
+              reason: 'Native inventory retirement',
+            },
+            principal: native.fixture.manager,
+            registration: retireProductAction,
+            transport: retirementTransport,
+          })
+          .pipe(withUnrecordedStaffWrites),
       ),
     ).pipe(Effect.provide(native.runtimeLayer));
     // Owner test setup of one ACTIVE row exercises inventory classification, not Product readiness.
@@ -200,24 +205,26 @@ it.live('enumerates real manual/imported owner identities with honest interval s
     const correctionTransport = { correlationId: yield* uuid, idempotencyKey: yield* uuid };
     const corrected = yield* ActionRuntime.pipe(
       Effect.flatMap((runtime) =>
-        runtime.runAction({
-          payload: {
-            classification: {
-              affectsOpenSelection: false,
-              evidenceRefs: ['native-inventory:cosmetic-correction'],
-              kind: 'COSMETIC_CORRECTION',
+        runtime
+          .runAction({
+            payload: {
+              classification: {
+                affectsOpenSelection: false,
+                evidenceRefs: ['native-inventory:cosmetic-correction'],
+                kind: 'COSMETIC_CORRECTION',
+                productRef: manual.product.productRef,
+                reason: 'Correct spelling without changing identity',
+              },
+              expectedRevision: manual.product.revision,
+              name: 'Corrected manual name',
               productRef: manual.product.productRef,
               reason: 'Correct spelling without changing identity',
             },
-            expectedRevision: manual.product.revision,
-            name: 'Corrected manual name',
-            productRef: manual.product.productRef,
-            reason: 'Correct spelling without changing identity',
-          },
-          principal: native.fixture.manager,
-          registration: correctProductAction,
-          transport: correctionTransport,
-        }),
+            principal: native.fixture.manager,
+            registration: correctProductAction,
+            transport: correctionTransport,
+          })
+          .pipe(withUnrecordedStaffWrites),
       ),
     ).pipe(Effect.provide(native.runtimeLayer));
     yield* native.admin.unsafe('update catalog.products set lifecycle_state=lifecycle_state where product_id=$1', [
@@ -239,12 +246,14 @@ it.live('enumerates real manual/imported owner identities with honest interval s
     const otherTransport = { correlationId: yield* uuid, idempotencyKey: yield* uuid };
     const otherProduct = yield* ActionRuntime.pipe(
       Effect.flatMap((runtime) =>
-        runtime.runAction({
-          payload: { name: 'Other Tenant Product' },
-          principal: otherActor.manager,
-          registration: createProductAction,
-          transport: otherTransport,
-        }),
+        runtime
+          .runAction({
+            payload: { name: 'Other Tenant Product' },
+            principal: otherActor.manager,
+            registration: createProductAction,
+            transport: otherTransport,
+          })
+          .pipe(withUnrecordedStaffWrites),
       ),
     ).pipe(Effect.provide(otherActor.layer.pipe(Layer.provide(native.denied.layer))));
     expect(otherProduct.product.productRef.tenantId).not.toBe(native.fixture.tenantId);
@@ -258,16 +267,18 @@ it.live('enumerates real manual/imported owner identities with honest interval s
     const secondRetirementTransport = { correlationId: yield* uuid, idempotencyKey: yield* uuid };
     yield* ActionRuntime.pipe(
       Effect.flatMap((runtime) =>
-        runtime.runAction({
-          payload: {
-            expectedRevision: corrected.product.revision,
-            productRef: manual.product.productRef,
-            reason: 'Retire already emitted identity',
-          },
-          principal: native.fixture.manager,
-          registration: retireProductAction,
-          transport: secondRetirementTransport,
-        }),
+        runtime
+          .runAction({
+            payload: {
+              expectedRevision: corrected.product.revision,
+              productRef: manual.product.productRef,
+              reason: 'Retire already emitted identity',
+            },
+            principal: native.fixture.manager,
+            registration: retireProductAction,
+            transport: secondRetirementTransport,
+          })
+          .pipe(withUnrecordedStaffWrites),
       ),
     ).pipe(Effect.provide(native.runtimeLayer));
     expect((yield* native.read(forgedSuffix)).kind).toBe('restart');

@@ -60,7 +60,7 @@ export const makeGatewayAssertionRedemption = (client: SqlClient.SqlClient): Gat
       INSERT INTO "contacts"."gateway_assertion_redemptions" (audience, expires_at, issuer, jti)
       SELECT ${input.audience}, to_timestamp(${input.expiresAtEpochSeconds}::double precision), ${input.issuer}, ${input.jti}::uuid
       WHERE clock_timestamp() < to_timestamp(${acceptedUntilEpochSeconds}::double precision)
-      ON CONFLICT DO NOTHING
+      ON CONFLICT (issuer, audience, jti) DO NOTHING
       RETURNING clock_timestamp() < to_timestamp(${acceptedUntilEpochSeconds}::double precision) AS accepted
     `.pipe(
       Effect.flatMap(decodeRedeemedRows),
@@ -78,20 +78,20 @@ export const makeGatewayAssertionRedemption = (client: SqlClient.SqlClient): Gat
   }),
 });
 
-/** One bounded batch: removes at most SWEEP_BATCH nonces whose retention has passed on the database clock. */
+const decodeSweptRows = Schema.decodeUnknownEffect(Schema.Tuple([Schema.Struct({ swept: Schema.Int })]), {
+  onExcessProperty: 'error',
+});
+
+/**
+ * One bounded batch through the owner's sweep routine: it removes at most SWEEP_BATCH nonces whose retention
+ * has passed on the database clock and answers how many it removed.
+ */
 export const sweepExpiredGatewayAssertionRedemptions = Effect.fn('PartyRegistryGatewayAssertionRedemption.sweep')(
   function* sweep(client: SqlClient.SqlClient) {
-    const swept = yield* client`
-    DELETE FROM "contacts"."gateway_assertion_redemptions"
-    WHERE ctid = ANY (ARRAY (
-      SELECT ctid FROM "contacts"."gateway_assertion_redemptions"
-      WHERE expires_at < statement_timestamp() - make_interval(secs => ${RETENTION_SECONDS}::double precision)
-      ORDER BY expires_at
-      LIMIT ${SWEEP_BATCH}::integer
-    ))
-    RETURNING true AS swept
-  `;
-    return swept.length;
+    const [{ swept }] = yield* client`
+    SELECT "contacts"."sweep_expired_gateway_assertion_redemptions"(${RETENTION_SECONDS}::double precision, ${SWEEP_BATCH}::integer) AS swept
+  `.pipe(Effect.flatMap(decodeSweptRows));
+    return swept;
   },
 );
 

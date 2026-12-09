@@ -60,7 +60,7 @@ export const makeGatewayAssertionRedemption = (client: SqlClient.SqlClient): Gat
       INSERT INTO "assortment"."gateway_assertion_redemptions" (audience, expires_at, issuer, jti)
       SELECT ${input.audience}, to_timestamp(${input.expiresAtEpochSeconds}::double precision), ${input.issuer}, ${input.jti}::uuid
       WHERE clock_timestamp() < to_timestamp(${acceptedUntilEpochSeconds}::double precision)
-      ON CONFLICT DO NOTHING
+      ON CONFLICT (issuer, audience, jti) DO NOTHING
       RETURNING clock_timestamp() < to_timestamp(${acceptedUntilEpochSeconds}::double precision) AS accepted
     `.pipe(
       Effect.flatMap(decodeRedeemedRows),
@@ -78,17 +78,25 @@ export const makeGatewayAssertionRedemption = (client: SqlClient.SqlClient): Gat
   }),
 });
 
-/** One bounded batch: removes at most SWEEP_BATCH nonces whose retention has passed on the database clock. */
+/**
+ * One bounded batch: removes at most SWEEP_BATCH nonces whose retention has passed on the database clock, oldest
+ * first. Each row is deleted by its unique (issuer, audience, jti) identity, never by a physical row address, so a
+ * partitioned ledger loses only the selected expired rows. The batch takes no row-lock claim, which would need UPDATE
+ * on the ledger: a concurrent sweeper that selected the same rows waits on their delete and removes nothing twice.
+ */
 export const sweepExpiredGatewayAssertionRedemptions = Effect.fn('AssortmentGatewayAssertionRedemption.sweep')(
   function* sweep(client: SqlClient.SqlClient) {
     const swept = yield* client`
-    DELETE FROM "assortment"."gateway_assertion_redemptions"
-    WHERE ctid = ANY (ARRAY (
-      SELECT ctid FROM "assortment"."gateway_assertion_redemptions"
+    DELETE FROM "assortment"."gateway_assertion_redemptions" AS redemption
+    USING (
+      SELECT issuer, audience, jti FROM "assortment"."gateway_assertion_redemptions"
       WHERE expires_at < statement_timestamp() - make_interval(secs => ${RETENTION_SECONDS}::double precision)
       ORDER BY expires_at
       LIMIT ${SWEEP_BATCH}::integer
-    ))
+    ) AS expired
+    WHERE redemption.issuer = expired.issuer
+      AND redemption.audience = expired.audience
+      AND redemption.jti = expired.jti
     RETURNING true AS swept
   `;
     return swept.length;

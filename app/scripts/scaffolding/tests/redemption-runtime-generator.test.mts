@@ -67,10 +67,10 @@ const assertion: GatewayAssertionRedemptionInput = {
 /** The complete redemption statement, whitespace-normalized as the scripted client records it. */
 const INSERT_STATEMENT = `INSERT INTO ${ledgerTable} (audience, expires_at, issuer, jti) SELECT $1, to_timestamp($2::double precision), $3, $4::uuid WHERE clock_timestamp() < to_timestamp($5::double precision) ON CONFLICT (issuer, audience, jti) DO NOTHING RETURNING clock_timestamp() < to_timestamp($6::double precision) AS accepted`;
 /**
- * The complete direct sweep statement: a bounded oldest-first selection, claimed with FOR UPDATE SKIP LOCKED so two
- * sweepers take disjoint rows, deleted by its full nonce identity.
+ * The complete direct sweep statement: a bounded oldest-first selection deleted by its full nonce identity, with no
+ * row-lock claim, so DELETE and SELECT on the ledger suffice.
  */
-const SWEEP_STATEMENT = `DELETE FROM ${ledgerTable} AS redemption USING ( SELECT issuer, audience, jti FROM ${ledgerTable} WHERE expires_at < statement_timestamp() - make_interval(secs => $1::double precision) ORDER BY expires_at LIMIT $2::integer FOR UPDATE SKIP LOCKED ) AS expired WHERE redemption.issuer = expired.issuer AND redemption.audience = expired.audience AND redemption.jti = expired.jti RETURNING true AS swept`;
+const SWEEP_STATEMENT = `DELETE FROM ${ledgerTable} AS redemption USING ( SELECT issuer, audience, jti FROM ${ledgerTable} WHERE expires_at < statement_timestamp() - make_interval(secs => $1::double precision) ORDER BY expires_at LIMIT $2::integer ) AS expired WHERE redemption.issuer = expired.issuer AND redemption.audience = expired.audience AND redemption.jti = expired.jti RETURNING true AS swept`;
 /** The complete routine sweep statement of an owner whose ledger is restricted. */
 const ROUTINE_SWEEP_STATEMENT = `SELECT "${ledgerSchema}"."sweep_expired_gateway_assertion_redemptions"($1::double precision, $2::integer) AS swept`;
 /** PostgreSQL's answer to a conflict target no unique index arbitrates. */
@@ -530,8 +530,8 @@ const sweepMigrationFile = 'drizzle/0002_sweep/migration.sql';
 const laterMigrationFile = 'drizzle/0003_later/migration.sql';
 const ownerSchema = 'fixture_owner';
 const identityConstraint = 'CONSTRAINT "ledger_identity_uk" UNIQUE("issuer","audience","jti")';
-/** A direct sweep needs DELETE, SELECT on what it reads and the UPDATE its FOR UPDATE SKIP LOCKED claim requires. */
-const fullGrant = 'SELECT, INSERT, UPDATE (expires_at), DELETE';
+/** A direct sweep needs DELETE and SELECT on what it reads. */
+const fullGrant = 'SELECT, INSERT, DELETE';
 const noCleanupMessage = 'has no authorized cleanup';
 const unexecutableMessage = 'cannot execute it';
 const unenforcedMessage = 'does not enforce its nonce identity';
@@ -619,9 +619,12 @@ it.live('selects the cleanup the redeeming login is authorized to run, and refus
 
     const noCleanup = yield* refusedWith({ ...ownerLedger, ...redeemOnlyGrant });
     expect(noCleanup).toContain(noCleanupMessage);
-    // DELETE and SELECT alone cannot claim a batch FOR UPDATE SKIP LOCKED: the direct sweep is not authorized.
+    // DELETE without SELECT on the columns the sweep reads is not a direct sweep.
     expect(
-      yield* refusedWith({ ...ownerLedger, [grantMigrationFile]: tableGrant(ownerSchema, 'SELECT, INSERT, DELETE') }),
+      yield* refusedWith({
+        ...ownerLedger,
+        [grantMigrationFile]: `${tableGrant(ownerSchema, 'INSERT, DELETE')}${tableGrant(ownerSchema, 'SELECT (issuer, audience, jti)')}`,
+      }),
     ).toContain(noCleanupMessage);
     // A SECURITY DEFINER routine left at PostgreSQL's default PUBLIC EXECUTE is callable by every login: refused.
     const publicRoutine = yield* refusedWith({
@@ -669,30 +672,30 @@ it.live("reads effective grants through the role manifest of the audience's actu
       'party-registry',
     );
     expect(party).toContain('party_registry_runtime has no authorized cleanup');
-    // The manifest grants a routine only by its exact signature; the migrated EXECUTE alone is revoked at bootstrap.
+    // The manifest grants party_registry_runtime the contacts sweep routine by its exact signature.
     expect(
-      yield* refusedWith(
+      yield* modeOf(
         {
           [ledgerMigrationFile]: ledgerMigration('contacts'),
           [sweepMigrationFile]: routineMigration('contacts', { executor: 'party_registry_runtime' }),
         },
         'party-registry',
       ),
-    ).toContain(unexecutableMessage);
-    // Assortment's manifest grants its login SELECT, INSERT, DELETE and no UPDATE: no direct claim, no cleanup.
-    expect(yield* refusedWith({ [ledgerMigrationFile]: ledgerMigration('assortment') }, 'assortment')).toContain(
-      'assortment_runtime has no authorized cleanup',
+    ).toEqual(Option.some('routine'));
+    // Assortment's manifest grants its login SELECT, INSERT, DELETE: the direct sweep.
+    expect(yield* modeOf({ [ledgerMigrationFile]: ledgerMigration('assortment') }, 'assortment')).toEqual(
+      Option.some('ledger'),
     );
-    // A shared-runtime table exception pins Symmy to SELECT, INSERT whatever its migrations grant.
+    // A shared-runtime table exception pins Symmy to SELECT, INSERT, DELETE whatever its migrations grant.
     expect(
-      yield* refusedWith(
+      yield* modeOf(
         {
-          [grantMigrationFile]: tableGrant('symmy_integration', fullGrant),
+          [grantMigrationFile]: tableGrant('symmy_integration', 'INSERT'),
           [ledgerMigrationFile]: ledgerMigration('symmy_integration'),
         },
         'symmy-integration',
       ),
-    ).toContain('ontos_runtime has no authorized cleanup');
+    ).toEqual(Option.some('ledger'));
     expect(
       yield* modeOf(
         {

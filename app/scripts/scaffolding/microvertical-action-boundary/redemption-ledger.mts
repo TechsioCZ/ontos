@@ -1235,11 +1235,6 @@ export const canRedeem = (privileges: TablePrivileges): boolean =>
   coversColumns(privileges, INSERT_PRIVILEGE, REDEMPTION_INSERT_COLUMNS) &&
   coversColumns(privileges, SELECT_PRIVILEGE, REDEMPTION_IDENTITY_COLUMNS);
 
-/**
- * DELETE on the ledger, SELECT on every column the direct sweep reads, and UPDATE on at least one column: PostgreSQL
- * requires it for the `FOR UPDATE SKIP LOCKED` claim of the batch.
- */
+/** DELETE on the ledger and SELECT on every column the direct sweep reads. */
 export const canSweepDirectly = (privileges: TablePrivileges): boolean =>
-  privileges.table.has(DELETE_PRIVILEGE) &&
-  coversColumns(privileges, SELECT_PRIVILEGE, REDEMPTION_INSERT_COLUMNS) &&
-  (privileges.table.has(UPDATE_PRIVILEGE) || (privileges.columns.get(UPDATE_PRIVILEGE)?.size ?? 0) > 0);
+  privileges.table.has(DELETE_PRIVILEGE) && coversColumns(privileges, SELECT_PRIVILEGE, REDEMPTION_INSERT_COLUMNS);

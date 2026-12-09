@@ -17,6 +17,7 @@ import {
   Effect,
   FileSystem,
   Layer,
+  Match,
   Order,
   Path,
   Redacted,
@@ -40,7 +41,13 @@ import {
   parseDatabaseConnectionPair,
 } from '../packages/core-runtime/src/db/config.ts';
 import type { DatabaseConnectionError } from '../packages/core-runtime/src/db/connection-error.ts';
-import { LegalEntityIdSchema, PrincipalIdSchema, TenantIdSchema } from '../packages/core-runtime/src/access/ids.ts';
+import {
+  LegalEntityIdSchema,
+  PrincipalIdSchema,
+  RoleIdSchema,
+  RoleRevisionIdSchema,
+  TenantIdSchema,
+} from '../packages/core-runtime/src/access/ids.ts';
 import {
   legalEntities,
   principalAuthBindings,
@@ -75,6 +82,21 @@ import { AccessWorkloadBindingIdSchema } from '../packages/core-runtime/src/acce
 import { writeWorkloadBindings } from '../packages/core-runtime/src/access/workloads/binding-store.ts';
 import { WorkloadKeySchema } from '../packages/core-runtime/src/authorization/access-declaration.ts';
 import { stableUuid } from '../packages/core-runtime/src/access/catalog/stable-id.ts';
+import type { BootstrapTenantAccessResult } from '../packages/core-runtime/src/access/bootstrap/bootstrap-tenant-access.ts';
+import type { BootstrapScope } from '../packages/core-runtime/src/access/bootstrap/persistence.ts';
+import { AccessChangesStore } from '../packages/core-runtime/src/access/changes/persistence/store.ts';
+import { findRole } from '../packages/core-runtime/src/access/changes/role-edits.ts';
+import { writeRoleCreation } from '../packages/core-runtime/src/access/changes/role-revision.ts';
+import { AccessMembershipStore } from '../packages/core-runtime/src/access/intent/memberships.ts';
+import { writeGrantIncarnations } from '../packages/core-runtime/src/access/intent/grant-incarnations.ts';
+import { runScoped } from '../packages/core-runtime/src/access/intent/persistence.ts';
+import type { AccessIntentDatabase } from '../packages/core-runtime/src/access/intent/persistence.ts';
+import { AccessProjectionWriter } from '../packages/core-runtime/src/access/intent/projection-writer.ts';
+import {
+  recordStageHolderMemberships,
+  stageHolderOf,
+  writeStageAssignments,
+} from '../packages/core-runtime/src/install/stage-access-holders.ts';
 import { stageScopeOf } from '../packages/core-runtime/src/install/stage-context-bootstrap.ts';
 import { installOperationalScope } from '../packages/core-runtime/src/db/scoped-transaction.ts';
 import { reconcileTenantStaffSearch } from '../packages/core-runtime/src/modules/tenant-module-state-service.ts';
@@ -125,6 +147,55 @@ export const LOCAL_DEVELOPMENT_STOREFRONT_CLIENT = Object.freeze({
   principalId: '72000000-0000-4000-8000-000000000011',
   workloadKey: 'commerce.storefront-client',
 });
+
+/** The second company of the Local Tenant: what a company-restricted person must not be able to select. */
+export const LOCAL_DEVELOPMENT_SECOND_LEGAL_ENTITY = Object.freeze({
+  legalEntityId: '71000000-0000-4000-8000-000000000011',
+  legalName: 'Local Second Legal Entity',
+  registrationCountry: 'CZ',
+  registrationNumber: 'LOCAL-0002',
+});
+
+/**
+ * The further local staff people of the Local Tenant, beside its owner, signing in with the local password.
+ * They take part through the stage account holders (member of the tenant context and of their companies) and
+ * hold the tenant's "Plný přístup" role where their access says: `tenant` in every scope, `company` in the
+ * Local Legal Entity only (and a member of no other company), `none` nowhere, so no search contributor's list
+ * read admits them.
+ */
+export const LOCAL_DEVELOPMENT_STAFF_ACCOUNTS = Object.freeze([
+  {
+    access: 'tenant',
+    authBindingId: '73000000-0000-4000-8000-000000000020',
+    email: 'tenant@test.com',
+    principalDisplayName: 'Local Tenant Staff',
+    principalId: '72000000-0000-4000-8000-000000000020',
+  },
+  {
+    access: 'company',
+    authBindingId: '73000000-0000-4000-8000-000000000021',
+    email: 'company@test.com',
+    principalDisplayName: 'Local Company Staff',
+    principalId: '72000000-0000-4000-8000-000000000021',
+  },
+  {
+    access: 'none',
+    authBindingId: '73000000-0000-4000-8000-000000000022',
+    email: 'nolist@test.com',
+    principalDisplayName: 'Local Staff Without Lists',
+    principalId: '72000000-0000-4000-8000-000000000022',
+  },
+] as const);
+
+export type LocalDevelopmentStaffAccount = (typeof LOCAL_DEVELOPMENT_STAFF_ACCOUNTS)[number];
+
+/** One human account of the Local Tenant as its Core identity rows name it. */
+export interface LocalDevelopmentHumanAccount {
+  readonly authBindingId: string;
+  readonly authUserId: string;
+  readonly principalDisplayName: string;
+  readonly principalId: string;
+}
 
 /**
  * The MicroVerticals active for the Local Tenant: every owner of the local commerce launch and every
@@ -447,26 +518,33 @@ export const moduleStateIdFor = (moduleId: string): string => {
   return `${value.slice(0, 8)}-${value.slice(8, 12)}-${value.slice(12, 16)}-${value.slice(16, 20)}-${value.slice(20)}`;
 };
 
+interface LocalAuthCredentials {
+  readonly email: string;
+  readonly name: string;
+  readonly password: Redacted.Redacted;
+}
+
 const ensureAuthUser = Effect.fn('LocalDevelopment.ensureAuthUser')(function* ensureAuthUserEffect(
   configuration: LocalDevelopmentConfiguration,
+  credentials: LocalAuthCredentials,
 ) {
   const { adapter, executor: database } = yield* AuthDatabase;
   const existingUsers = yield* database
     .select({ email: user.email, id: user.id, name: user.name })
     .from(user)
-    .where(eq(user.email, configuration.email))
+    .where(eq(user.email, credentials.email))
     .limit(2)
     .pipe(Effect.mapError(() => failure('local_persistence_failed', 'The local Better Auth user could not be loaded')));
   if (existingUsers.length > 1) {
-    return yield* failure('local_conflict', 'Multiple Better Auth users use the local email');
+    return yield* failure('local_conflict', `Multiple Better Auth users use ${credentials.email}`);
   }
   const [existingUser] = existingUsers;
   if (existingUser !== undefined) {
     yield* classifyExactLocalRecord('Better Auth user', existingUser, {
-      email: configuration.email,
-      name: configuration.principalDisplayName,
+      email: credentials.email,
+      name: credentials.name,
     });
-    const credentials = yield* database
+    const credentialRows = yield* database
       .select({ password: account.password })
       .from(account)
       .where(and(eq(account.userId, existingUser.id), eq(account.providerId, 'credential')))
@@ -476,9 +554,12 @@ const ensureAuthUser = Effect.fn('LocalDevelopment.ensureAuthUser')(function* en
           failure('local_persistence_failed', 'The local Better Auth credentials could not be loaded'),
         ),
       );
-    const [credential] = credentials.length === 1 ? credentials : [];
+    const [credential] = credentialRows.length === 1 ? credentialRows : [];
     if (credential?.password === null || credential?.password === undefined) {
-      return yield* failure('local_conflict', 'The existing local user has conflicting credentials');
+      return yield* failure(
+        'local_conflict',
+        `The existing local user ${credentials.email} has conflicting credentials`,
+      );
     }
     const storedPassword = credential.password;
     const validPassword = yield* Effect.tryPromise({
@@ -486,11 +567,14 @@ const ensureAuthUser = Effect.fn('LocalDevelopment.ensureAuthUser')(function* en
       try: async () =>
         await verifyPassword({
           hash: storedPassword,
-          password: Redacted.value(configuration.password),
+          password: Redacted.value(credentials.password),
         }),
     });
     if (!validPassword) {
-      return yield* failure('local_conflict', 'The existing local user has conflicting credentials');
+      return yield* failure(
+        'local_conflict',
+        `The existing local user ${credentials.email} has conflicting credentials`,
+      );
     }
     return { status: 'existing' as const, userId: existingUser.id };
   }
@@ -511,9 +595,9 @@ const ensureAuthUser = Effect.fn('LocalDevelopment.ensureAuthUser')(function* en
       });
       return await authentication.api.createUser({
         body: {
-          email: configuration.email,
-          name: configuration.principalDisplayName,
-          password: Redacted.value(configuration.password),
+          email: credentials.email,
+          name: credentials.name,
+          password: Redacted.value(credentials.password),
         },
       });
     },
@@ -564,7 +648,7 @@ const reconcileLocalModules = Effect.fn('LocalDevelopment.reconcileLocalModules'
 
 export const reconcileCoreContext = (
   database: CoreDatabaseExecutor,
-  authUserId: string,
+  accounts: readonly LocalDevelopmentHumanAccount[],
   installedModuleKeys: readonly string[],
   staffSearch?: { readonly composition: TenantStaffSearchComposition; readonly scope: OperationalScope },
 ): Effect.Effect<void, LocalDevelopmentInitializationError> =>
@@ -597,26 +681,22 @@ export const reconcileCoreContext = (
           yield* transaction.insert(tenants).values(expectedTenant);
         }
 
-        const legalCandidates = yield* selectBootstrapLegalEntities(transaction, context);
-        if (legalCandidates.length > 1) {
-          return yield* failure('local_conflict', 'The local Legal Entity identity conflicts');
-        }
-        const expectedLegalEntity = {
-          legalEntityId: context.legalEntityId,
-          legalName: context.legalName,
-          registrationCountry: context.registrationCountry,
-          registrationNumber: context.registrationNumber,
-          status: 'active',
-          tenantId: context.tenantId,
-        } as const;
-        if ((yield* classifyExactLocalRecord('Legal Entity', legalCandidates[0], expectedLegalEntity)) === 'create') {
-          yield* transaction.insert(legalEntities).values(expectedLegalEntity);
-        }
-
-        const expectedPrincipal = bootstrapPrincipalRecord(context);
-        const principalCandidates = yield* selectBootstrapPrincipals(transaction, context);
-        if ((yield* classifyExactLocalRecord('principal', principalCandidates[0], expectedPrincipal)) === 'create') {
-          yield* transaction.insert(principals).values(expectedPrincipal);
+        for (const legalEntity of [context, LOCAL_DEVELOPMENT_SECOND_LEGAL_ENTITY]) {
+          const legalCandidates = yield* selectBootstrapLegalEntities(transaction, { ...context, ...legalEntity });
+          if (legalCandidates.length > 1) {
+            return yield* failure('local_conflict', `The ${legalEntity.legalName} identity conflicts`);
+          }
+          const expectedLegalEntity = {
+            legalEntityId: legalEntity.legalEntityId,
+            legalName: legalEntity.legalName,
+            registrationCountry: legalEntity.registrationCountry,
+            registrationNumber: legalEntity.registrationNumber,
+            status: 'active',
+            tenantId: context.tenantId,
+          } as const;
+          if ((yield* classifyExactLocalRecord('Legal Entity', legalCandidates[0], expectedLegalEntity)) === 'create') {
+            yield* transaction.insert(legalEntities).values(expectedLegalEntity);
+          }
         }
 
         // The local storefront-client workload principal (O73): a service identity of this tenant whose
@@ -645,30 +725,44 @@ export const reconcileCoreContext = (
           });
         }
 
-        const bindingCandidates = yield* selectBootstrapAuthBindings(
-          transaction,
-          context,
-          authUserId,
-          STAFF_AUTHENTICATION_NAMESPACE_ID,
-        );
-        if (bindingCandidates.length > 1) {
-          return yield* failure('local_conflict', 'The local authentication binding conflicts');
-        }
-        const expectedBinding = {
-          authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
-          principalAuthBindingId: context.authBindingId,
-          principalId: context.principalId,
-          provider: 'better_auth',
-          providerSubjectId: authUserId,
-          status: 'active',
-          subjectType: 'user',
-          tenantId: context.tenantId,
-        } as const;
-        if (
-          (yield* classifyExactLocalRecord('authentication binding', bindingCandidates[0], expectedBinding)) ===
-          'create'
-        ) {
-          yield* transaction.insert(principalAuthBindings).values(expectedBinding);
+        // Every human of the Local Tenant: its principal and its Better Auth binding in the staff namespace.
+        for (const humanAccount of accounts) {
+          const identity = {
+            ...context,
+            authBindingId: humanAccount.authBindingId,
+            principalDisplayName: humanAccount.principalDisplayName,
+            principalId: humanAccount.principalId,
+          };
+          const expectedPrincipal = bootstrapPrincipalRecord(identity);
+          const principalCandidates = yield* selectBootstrapPrincipals(transaction, identity);
+          if ((yield* classifyExactLocalRecord('principal', principalCandidates[0], expectedPrincipal)) === 'create') {
+            yield* transaction.insert(principals).values(expectedPrincipal);
+          }
+          const bindingCandidates = yield* selectBootstrapAuthBindings(
+            transaction,
+            identity,
+            humanAccount.authUserId,
+            STAFF_AUTHENTICATION_NAMESPACE_ID,
+          );
+          if (bindingCandidates.length > 1) {
+            return yield* failure('local_conflict', 'The local authentication binding conflicts');
+          }
+          const expectedBinding = {
+            authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+            principalAuthBindingId: humanAccount.authBindingId,
+            principalId: humanAccount.principalId,
+            provider: 'better_auth',
+            providerSubjectId: humanAccount.authUserId,
+            status: 'active',
+            subjectType: 'user',
+            tenantId: context.tenantId,
+          } as const;
+          if (
+            (yield* classifyExactLocalRecord('authentication binding', bindingCandidates[0], expectedBinding)) ===
+            'create'
+          ) {
+            yield* transaction.insert(principalAuthBindings).values(expectedBinding);
+          }
         }
 
         yield* reconcileLocalModules(transaction, installedModuleKeys);
@@ -720,7 +814,7 @@ export const loadRootConfiguration = () =>
 const localInstallationRuntime = (
   databaseLayers: Layer.Layer<CoreDatabase, DatabaseConnectionError>,
   spiceDb: SpiceDbConfigValue,
-): Layer.Layer<InstallationRuntime, DatabaseConnectionError, SecureRandom.SecureRandom> => {
+): Layer.Layer<InstallationRuntime | AccessChangesStore, DatabaseConnectionError, SecureRandom.SecureRandom> => {
   // The engine transport belongs to this run: it is opened with the layer and closed when the run ends.
   const engine = Layer.effect(
     AccessProjectionCompiler,
@@ -742,11 +836,161 @@ const localInstallationRuntime = (
   const writer = AccessProjectionWriterLive.pipe(Layer.provide(Layer.mergeAll(stores, platform)));
   const bootstrap = TenantAccessBootstrapLive.pipe(Layer.provide(Layer.mergeAll(stores, platform, catalog, writer)));
   return Layer.mergeAll(bootstrap, writer, catalog, stores, platform) satisfies Layer.Layer<
-    InstallationRuntime,
+    InstallationRuntime | AccessChangesStore,
     DatabaseConnectionError,
     SecureRandom.SecureRandom
   >;
 };
+
+const FULL_ACCESS = 'full-access';
+const SHELL_ONLY = 'shell-only';
+export type LocalStaffRole = typeof FULL_ACCESS | typeof SHELL_ONLY;
+
+/** The stable identity of the local role that holds the Shell's own reads and nothing of any module. */
+const localShellRoleIds = (tenantId: string) => ({
+  roleId: RoleIdSchema.make(stableUuid(['ontos.local.role', tenantId, SHELL_ONLY].join(':'))),
+  roleRevisionId: RoleRevisionIdSchema.make(stableUuid(['ontos.local.role-revision', tenantId, SHELL_ONLY].join(':'))),
+});
+
+/** The Shell's own capabilities: signing in to a company, the composition and the search box itself. */
+const SHELL_CAPABILITY_PREFIX = 'core.shell.';
+
+/** One role a local staff person holds and the scopes it is assigned in. */
+export interface LocalStaffAssignment {
+  readonly role: LocalStaffRole;
+  readonly scopes: readonly BootstrapScope[];
+}
+
+/** Where one local staff person is a member and which roles they hold where. */
+export interface LocalStaffGrant {
+  readonly assignments: readonly LocalStaffAssignment[];
+  readonly member: readonly BootstrapScope[];
+}
+
+const isTenantContext = (entry: BootstrapScope): boolean =>
+  Match.value(entry).pipe(
+    Match.tag('TenantContext', () => true),
+    Match.tag('LegalEntity', () => false),
+    Match.exhaustive,
+  );
+
+const isLocalCompany = (entry: BootstrapScope): boolean =>
+  Match.value(entry).pipe(
+    Match.tag('TenantContext', () => false),
+    Match.tag('LegalEntity', ({ legalEntityId }) => legalEntityId === LOCAL_DEVELOPMENT_CONTEXT.legalEntityId),
+    Match.exhaustive,
+  );
+
+/**
+ * `tenant` holds "Plný přístup" everywhere. `company` is a member of the tenant context and the Local Legal
+ * Entity only (it cannot select the second company) and holds "Plný přístup" only in its company; in the tenant
+ * context, where the Shell's tenant and optional reads are decided, it holds only the Shell's own reads. `none`
+ * holds only the Shell's own reads everywhere, so no search contributor's list read admits it.
+ */
+export const localStaffGrant = (
+  access: LocalDevelopmentStaffAccount['access'],
+  scopes: readonly BootstrapScope[],
+): LocalStaffGrant =>
+  Match.value(access).pipe(
+    Match.when('tenant', (): LocalStaffGrant => ({ assignments: [{ role: FULL_ACCESS, scopes }], member: scopes })),
+    Match.when('company', (): LocalStaffGrant => {
+      const tenantContext = scopes.filter(isTenantContext);
+      const ownCompany = scopes.filter(isLocalCompany);
+      return {
+        assignments: [
+          { role: SHELL_ONLY, scopes: tenantContext },
+          { role: FULL_ACCESS, scopes: ownCompany },
+        ],
+        member: [...tenantContext, ...ownCompany],
+      };
+    }),
+    Match.when('none', (): LocalStaffGrant => ({ assignments: [{ role: SHELL_ONLY, scopes }], member: scopes })),
+    Match.exhaustive,
+  );
+
+/** The grant incarnation writes of the Shell-only role keep live rows, so no unique index can collide. */
+const NO_UNIQUE_CONSTRAINTS: ReadonlySet<string> = new Set();
+
+const intentFailure = (error: { readonly code: string; readonly reason: string }) =>
+  failure('local_persistence_failed', `${error.code}: ${error.reason}`);
+
+/**
+ * The further local staff people through the stage account holders: the Shell-only role (created once), their
+ * memberships, their assignments where `localStaffGrant` says, then one projection of that intent. A re-run
+ * writes nothing new and revives nothing an administrator ended.
+ */
+const grantLocalStaffAccess = Effect.fn('LocalDevelopment.grantLocalStaffAccess')(function* grantStaffAccess(
+  database: AccessIntentDatabase,
+  scope: OperationalScope,
+  bootstrapped: BootstrapTenantAccessResult,
+) {
+  const changes = yield* AccessChangesStore;
+  const memberships = yield* AccessMembershipStore;
+  const writer = yield* AccessProjectionWriter;
+  const validFrom = yield* DateTime.nowAsDate;
+  const shellRole = localShellRoleIds(bootstrapped.tenantId);
+  const loaded = yield* changes.loadTenantChanges(scope).pipe(Effect.mapError(intentFailure));
+  const pinned = findRole(loaded.roles, shellRole.roleId);
+  const shellCells =
+    pinned?.revision.cells ??
+    bootstrapped.cells.filter(({ capabilityKey }) => capabilityKey.startsWith(SHELL_CAPABILITY_PREFIX));
+  if (pinned === undefined) {
+    yield* writeRoleCreation({
+      catalogSnapshotId: bootstrapped.catalogSnapshotId,
+      cells: shellCells,
+      decidedAt: validFrom,
+      name: 'Jen Shell (lokální)',
+      scope,
+      targetRevisionId: shellRole.roleRevisionId,
+      targetRoleId: shellRole.roleId,
+    }).pipe(Effect.mapError(intentFailure));
+  }
+  // A role grants its cells in a scope only through their grant incarnations (guarantee 9): the bootstrap wrote
+  // those of "Plný přístup"; the Shell-only role gets its own in every scope, and a re-run keeps the live ones.
+  yield* runScoped(database, scope, NO_UNIQUE_CONSTRAINTS, (transaction) =>
+    writeGrantIncarnations(transaction, {
+      addedCells: shellCells,
+      removedCells: [],
+      roleId: shellRole.roleId,
+      scopeIds: bootstrapped.scopes.map(({ scopeId }) => scopeId),
+      targetRevisionId: pinned?.revision.id ?? shellRole.roleRevisionId,
+      tenantId: bootstrapped.tenantId,
+    }),
+  ).pipe(Effect.mapError(intentFailure));
+  const authorities = {
+    [FULL_ACCESS]: { roleId: bootstrapped.roleId, roleRevisionId: bootstrapped.roleRevisionId },
+    [SHELL_ONLY]: shellRole,
+  } satisfies Readonly<Record<LocalStaffRole, ReturnType<typeof localShellRoleIds>>>;
+  const grants = LOCAL_DEVELOPMENT_STAFF_ACCOUNTS.map((staff) => ({
+    grant: localStaffGrant(staff.access, bootstrapped.scopes),
+    principalId: staff.principalId,
+  }));
+  for (const { grant, principalId } of grants) {
+    yield* recordStageHolderMemberships(memberships, scope, {
+      assignedBy: bootstrapped.ownerPrincipalId,
+      holder: stageHolderOf({
+        authority: { ...authorities[FULL_ACCESS], tenantId: bootstrapped.tenantId },
+        principalId,
+        scopes: grant.member,
+        validFrom,
+      }),
+    }).pipe(Effect.mapError(intentFailure));
+  }
+  yield* writeStageAssignments(database, scope, {
+    assignedBy: bootstrapped.ownerPrincipalId,
+    holders: grants.flatMap(({ grant, principalId }) =>
+      grant.assignments.map(({ role, scopes }) =>
+        stageHolderOf({
+          authority: { ...authorities[role], tenantId: bootstrapped.tenantId },
+          principalId,
+          scopes,
+          validFrom,
+        }),
+      ),
+    ),
+  }).pipe(Effect.mapError(intentFailure));
+  yield* writer.reconcileTenant({ scope }).pipe(Effect.mapError(intentFailure));
+});
 
 export const initializeLocalDevelopment = (
   environmentEffect?: Effect.Effect<LocalDevelopmentEnvironment, LocalDevelopmentInitializationError>,
@@ -775,7 +1019,23 @@ export const initializeLocalDevelopment = (
       Effect.mapError(() => failure('local_contract_invalid', 'The pinned access catalog artifact could not be read')),
     );
     const installedModuleKeys = installedModuleKeysOf(moduleIds, accessModules);
-    const authUser = yield* ensureAuthUser(configuration).pipe(
+    const authUsers = yield* Effect.all(
+      [
+        ensureAuthUser(configuration, {
+          email: configuration.email,
+          name: configuration.principalDisplayName,
+          password: configuration.password,
+        }),
+        ...LOCAL_DEVELOPMENT_STAFF_ACCOUNTS.map((staff) =>
+          ensureAuthUser(configuration, {
+            email: staff.email,
+            name: staff.principalDisplayName,
+            password: configuration.password,
+          }),
+        ),
+      ],
+      { concurrency: 1 },
+    ).pipe(
       Effect.provide(
         AuthDatabaseLive.pipe(
           Layer.provide(
@@ -803,26 +1063,46 @@ export const initializeLocalDevelopment = (
       Layer.provide(Layer.succeed(DatabaseConfig, databaseConfiguration)),
       Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.operator)),
     );
+    const [authUser] = authUsers;
+    const accounts = [LOCAL_DEVELOPMENT_CONTEXT, ...LOCAL_DEVELOPMENT_STAFF_ACCOUNTS].flatMap(
+      (humanAccount, index): readonly LocalDevelopmentHumanAccount[] => {
+        const authUserId = authUsers[index]?.userId;
+        return authUserId === undefined
+          ? []
+          : [
+              {
+                authBindingId: humanAccount.authBindingId,
+                authUserId,
+                principalDisplayName: humanAccount.principalDisplayName,
+                principalId: humanAccount.principalId,
+              },
+            ];
+      },
+    );
     yield* Effect.gen(function* initializeCore() {
       const database = yield* CoreDatabase;
       const scope = yield* stageScopeOf({
         principalId: LOCAL_DEVELOPMENT_CONTEXT.principalId,
         tenantId: LOCAL_DEVELOPMENT_CONTEXT.tenantId,
       }).pipe(Effect.mapError((error) => failure('local_contract_invalid', error.reason)));
-      yield* reconcileCoreContext(database.executor, authUser.userId, installedModuleKeys, {
+      yield* reconcileCoreContext(database.executor, accounts, installedModuleKeys, {
         composition: { contracts },
         scope,
       });
       // One bootstrap of the local tenant: its scopes, its owner's memberships, the release and the role
       // "Plný přístup" — projected by the single Core writer, which is what the local gate reads.
       const bootstrap = yield* TenantAccessBootstrap;
-      yield* bootstrap
+      const bootstrapped = yield* bootstrap
         .bootstrapTenantAccess({
-          legalEntityIds: [LegalEntityIdSchema.make(LOCAL_DEVELOPMENT_CONTEXT.legalEntityId)],
+          legalEntityIds: [
+            LegalEntityIdSchema.make(LOCAL_DEVELOPMENT_CONTEXT.legalEntityId),
+            LegalEntityIdSchema.make(LOCAL_DEVELOPMENT_SECOND_LEGAL_ENTITY.legalEntityId),
+          ],
           modules: accessModules,
           scope,
         })
         .pipe(Effect.mapError((error) => failure('local_persistence_failed', `${error.code}: ${error.reason}`)));
+      yield* grantLocalStaffAccess(database, scope, bootstrapped);
       // The operator-declared workload of the local tenant: the shared Storefront client, registered
       // through Core's own registry so the gate admits it on the portal-enrollment carriers (O73).
       const storefrontClient = LOCAL_DEVELOPMENT_STOREFRONT_CLIENT;
@@ -864,7 +1144,7 @@ export const initializeLocalDevelopment = (
       ),
     );
     return {
-      authUser: authUser.status,
+      authUser: authUser?.status ?? 'existing',
       email: configuration.email,
       legalEntityId: LOCAL_DEVELOPMENT_CONTEXT.legalEntityId,
       moduleIds,

@@ -1,18 +1,16 @@
-import { Console, Context, Effect, Layer, Option, Ref, Schema } from 'effect';
+import { Console, Context, Effect, Layer, Option, Ref } from 'effect';
 
-import { HarnessOutcomeSchema } from './outcomes.mts';
+import { tableLine } from './outcomes.mts';
 import type { HarnessOutcome, HarnessStepError } from './outcomes.mts';
 
 /*
- * The run's record of outcomes: every outcome is printed as one JSON line on stdout the moment it is recorded and kept
- * in order for the summary. Steps reach it as a service, so the composition root decides its lifetime.
+ * The run's record of outcomes: every outcome is printed as one line of the PASS/FAIL table on stdout the moment it
+ * is recorded and kept in order for the summary and the JSON report. Steps reach it as a service, so the composition
+ * root decides its lifetime.
  */
 
-const encodeOutcome = Schema.encodeEffect(Schema.fromJsonString(HarnessOutcomeSchema));
-
-/** One JSON outcome per stdout line; owner process output goes to stderr. */
-const printOutcome = (outcome: HarnessOutcome) =>
-  encodeOutcome(outcome).pipe(Effect.flatMap(Console.log), Effect.ignore);
+/** One table line per outcome; owner process output goes to stderr. */
+const printOutcome = (outcome: HarnessOutcome) => Console.log(tableLine(outcome));
 
 export class Recorder extends Context.Service<
   Recorder,

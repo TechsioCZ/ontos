@@ -10,9 +10,12 @@ import {
   PROJECTION_WORK_PARSE_OPTIONS,
   RequestSearchProjectionWorkPayloadSchema,
 } from '../../shared/actions/request-search-projection-work.ts';
-import { discoveryProjectionStoreLive, discoveryRunnerSteps } from '../../src/projection/discovery-store.ts';
+import { commerceSearchCapabilitiesLayer, commerceSearchCapabilityStates } from '../../src/capabilities/registry.ts';
+import { discoveryRunnerSteps } from '../../src/projection/discovery-store.ts';
+import { DiscoveryLaneStores } from '../../src/projection/lane-build/core-store.ts';
 import { DiscoveryBuildSourcesService } from '../../src/projection/owner-sources/clients.ts';
 import { runRoutines } from '../../src/projection/run/routines.sql.ts';
+import { RunStateLive } from '../../src/projection/run/run-state.ts';
 import { ProjectionContinuationWakeLive } from '../../src/projection/runner/continuation-wake.ts';
 import { ProjectionContinuationWake } from '../../src/projection/runner/notice.ts';
 import type { RunnerRequest, RunnerSteps, RunnerStore } from '../../src/projection/runner/run.ts';
@@ -133,10 +136,11 @@ const fixture = (
       topic: 'commerce.search.projection-work-requested.v1',
       workerKey: 'commerce.search.run-search-projection-work',
     };
-    return (yield* discoveryRunnerSteps(context))({ legalEntityId: sellerKey, tenantId });
+    return (yield* discoveryRunnerSteps(context, { leaseDurationMs: 300_000 }))({ legalEntityId: sellerKey, tenantId });
   }).pipe(
     Effect.provideService(DiscoveryBuildSourcesService, { forDelivery: () => discoveryOwners(answer) }),
-    Effect.provide(discoveryProjectionStoreLive),
+    Effect.provideService(DiscoveryLaneStores, { forRegistration: () => Effect.die('unused') }),
+    Effect.provide(Layer.mergeAll(RunStateLive, commerceSearchCapabilitiesLayer(commerceSearchCapabilityStates))),
   );
   return { completed, input, steps, writes };
 };
@@ -183,17 +187,14 @@ it.effect('an unavailable owner proves nothing: the enrollment stays queued and 
   }),
 );
 
-it.effect('steps that need a claimed lane are idle without work and refuse, unacknowledged, with it', () =>
-  Effect.gen(function* refusesLaneWork() {
-    const { input, steps } = fixture(Effect.die('unused'));
+it.effect('catch-up, recovery and retirement are idle without their requests', () =>
+  Effect.gen(function* idleWithoutWork() {
+    const { input, steps, writes } = fixture(Effect.die('unused'));
     const delivery = yield* steps;
     expect(yield* delivery.catchUp(yield* input([]))).toEqual({ pending: false });
-    expect(yield* delivery.reconcile(yield* input([]))).toEqual({ pending: false });
+    expect(yield* delivery.recover(yield* input([]))).toEqual({ pending: false });
     expect(yield* delivery.retire(yield* input([]))).toEqual({ pending: false });
-    for (const run of [delivery.buildRequestedLanes, delivery.recover, delivery.reconcile, delivery.retire]) {
-      const refused = yield* run(yield* input([request('REBUILD')])).pipe(Effect.flip);
-      expect(Schema.is(CoreSearchProjectionUnavailable)(refused)).toBe(true);
-    }
+    expect(writes).toEqual([]);
   }),
 );
 

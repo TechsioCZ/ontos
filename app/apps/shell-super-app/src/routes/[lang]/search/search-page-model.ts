@@ -1,7 +1,7 @@
 import { Effect, Match, Option, Schema } from 'effect';
 import { Url, UrlParams } from 'effect/http';
 
-import type { ShellSearchResponse } from '../../../../shared/browser-api.ts';
+import type { OntosSearchResponse } from '../../../../shared/browser-api.ts';
 import { searchResources } from '../../../api/auth-client.ts';
 import { browserRuntime } from '../../../runtime/browser-effect-runtime.ts';
 import { shellAuthenticationClientOptionsFromRequest } from '../../shell-authentication-client-options.ts';
@@ -20,7 +20,7 @@ export type SearchPageModel =
     }
   | {
       readonly query: string;
-      readonly response: ShellSearchResponse;
+      readonly response: OntosSearchResponse;
       readonly shell: HomePageModel;
       readonly state: 'ready';
     };
@@ -61,7 +61,7 @@ export const loader = ({ request }: SearchLoaderArguments): Promise<SearchPageMo
         if (query.length === 0) {
           return Effect.succeed<SearchPageModel>({
             query,
-            response: { partial: false, results: [] },
+            response: { partial: false, reports: [], results: [], total: 0 },
             shell,
             state: 'ready',
           });
@@ -97,6 +97,7 @@ export const loader = ({ request }: SearchLoaderArguments): Promise<SearchPageMo
                     'ShellPolicyUnprocessableProblem',
                     'ShellPreconditionRequiredProblem',
                     'ShellRateLimitedProblem',
+                    'ShellSearchRestartRequiredProblem',
                     'ShellTargetForbiddenProblem',
                     'ShellTargetNotFoundProblem',
                     () => 'unavailable' as const,

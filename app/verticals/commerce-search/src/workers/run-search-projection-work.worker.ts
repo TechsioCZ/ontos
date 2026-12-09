@@ -35,7 +35,7 @@ export const handleRunSearchProjectionWork = Effect.fn('CommerceSearch.runSearch
         reason: 'Discovery projection work requires its verified owner delivery',
       });
     }
-    const scoped = yield* discoveryRunnerSteps(context);
+    const scoped = yield* discoveryRunnerSteps(context, { leaseDurationMs: runSearchProjectionWorkLeaseDurationMs });
     return yield* runDiscoveryProjection({
       context,
       leaseDurationMs: runSearchProjectionWorkLeaseDurationMs,

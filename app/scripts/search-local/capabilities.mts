@@ -28,10 +28,10 @@ export const SEARCH_LOCAL_CAPABILITIES = {
     status: 'present',
   },
   assortmentPublication: {
-    needed:
-      'A governed way to put the seeded Products on the storefront for the market (Assortment rule + applicability binding with a published Catalog selection) that a run can drive end to end; the Assortment action clients exist but need Catalog selection evidence the harness cannot obtain through a published read.',
+    entrypoint:
+      'catalog govern-variant-axes, confirm-variant-combination, update-product (ACTIVE), govern-discovery-authority; assortment create-rule (VISIBILITY ALLOW per Product) + create-applicability-binding (SHARED, B2C + market + storefront)',
     owner: 'assortment + catalog',
-    status: 'missing',
+    status: 'present',
   },
   categories: {
     entrypoint: 'catalog create-product-category, add-product-category-assignment, rename-product-category',
@@ -65,6 +65,12 @@ export const SEARCH_LOCAL_CAPABILITIES = {
     owner: 'core-runtime (modules) + shell-super-app',
     status: 'missing',
   },
+  moduleCredentials: {
+    needed:
+      'Module credentials locally: local development sets ONTOS_GATEWAY_MODULE_BINDINGS=[], so every module-to-module call fails closed (the Commerce Search worker and storefront reads calling Assortment and Customer Context, the edge delegating to Search). Provision one service Principal + managed API key per module (docs/architecture/DEPLOYMENT.md "Module credentials and bindings"), list them in the Shell\'s ONTOS_GATEWAY_MODULE_BINDINGS, give each owner its ONTOS_GATEWAY_MODULE_API_KEY, and pass the commerce-storefront-api key to the harness as SEARCH_LOCAL_STOREFRONT_MODULE_API_KEY.',
+    owner: 'shell-super-app (gateway) + local environment',
+    status: 'missing',
+  },
   parties: { entrypoint: 'party-registry createParty / updateParty', owner: 'party-registry', status: 'present' },
   paymentTerms: {
     entrypoint: 'payment-term-catalog create-payment-term',
@@ -83,33 +89,27 @@ export const SEARCH_LOCAL_CAPABILITIES = {
     status: 'present',
   },
   projects: { entrypoint: 'projects create-project, update-project', owner: 'projects', status: 'present' },
+  searchProjectionRequester: {
+    needed:
+      "An integration Principal bound to the commerce.search.discovery-projection workload with a managed API key, the only caller request-search-projection-work admits (Core has no governed writer of an integration Principal's workload binding outside stage bootstrap and local:initialize). Pass its key as SEARCH_LOCAL_PROJECTION_API_KEY.",
+    owner: 'core-runtime (identity) + commerce-search',
+    status: 'missing',
+  },
   searchProjectionWork: {
     entrypoint: 'commerce-search request-search-projection-work + search-projection-status',
     owner: 'commerce-search',
     status: 'present',
-  },
-  secondLegalEntity: {
-    needed:
-      'A governed entrypoint that adds a second Legal Entity to the local Tenant; without it the company-scoped "not visible in the other company" checks are Blocked.',
-    owner: 'core-runtime (identity)',
-    status: 'missing',
   },
   staffSearch: {
     entrypoint: 'POST /shell-super-app-api/shell/search (OntosSearchReadInputSchema)',
     owner: 'shell-super-app (ontos-search)',
     status: 'present',
   },
-  staffUserProvisioning: {
-    needed:
-      'A governed development entrypoint that creates further staff humans (Better Auth user + Principal + staff binding + Tenant membership); only the fixed demo@test.com owner exists locally. Until then the harness signs in as staff accounts named in --staff-accounts.',
-    owner: 'core-runtime (identity) + shell-super-app (auth)',
-    status: 'missing',
-  },
   storefrontApplication: {
-    needed:
-      'A published HTTP action client for commerce.storefront-registry.register-storefront-application (the Action is registered in verticals/storefront-registry/vertical.registration.ts; only the client-binding actions have generated clients), so a run can register its storefront application through the owner.',
+    entrypoint:
+      'storefront-registry register-storefront-application + register-storefront-client-binding; commerce-market-catalog associate-storefront',
     owner: 'storefront-registry',
-    status: 'missing',
+    status: 'present',
   },
   storefrontClientToken: {
     entrypoint: 'POST /shell-super-app-api/auth/oauth2/token (client credentials of a registered Storefront Client)',
@@ -118,7 +118,7 @@ export const SEARCH_LOCAL_CAPABILITIES = {
   },
   storefrontSearchEdge: {
     needed:
-      'A published public HttpApi group (paths) for search.list / search.full / search.suggestions in @app/commerce-storefront-api-contracts/search mounted by the commerce-storefront-api edge; the handlers exist (api/ingress/search-discovery.ts) but no route is mounted. Until then pass the paths with --storefront-*-path.',
+      "A mounted public route group for search.list / search.full / search.suggestions on the commerce-storefront-api edge (the handlers exist in api/ingress/search-discovery.ts; the routes wait for the REST rework). Until then the harness calls Commerce Search's own storefront reads directly, delegated exactly as the edge delegates.",
     owner: 'commerce-storefront-api',
     status: 'missing',
   },

@@ -1,23 +1,25 @@
 import { ProductDetailRequestSchema } from '@app/catalog-selection-contracts/product-detail';
 import { projectOntosStaffSearchRegistrations } from '@app/core-runtime/modules/manifest';
 import { admitCoreSearchStaffRegistration } from '@app/core-runtime/search/foundation/contracts';
+import { Option } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { BrandHistoryRequestSchema } from '../../shared/apis/brand-history.ts';
 import { ProductCategoryHistoryRequestSchema } from '../../shared/apis/product-category-history.ts';
 import { brandHistoryRead } from '../../src/api/brand-history.read.ts';
 import { productCategoryHistoryRead } from '../../src/api/product-category-history.read.ts';
+import { listProductCategoriesRead } from '../../src/api/list-product-categories.read.ts';
+import { listProductsRead } from '../../src/api/list-products.read.ts';
 import { productDetailRead } from '../../src/api/product-detail.read.ts';
+import { productStaffIndexEntry } from '../../src/services/catalog-staff-index.service.ts';
 import { catalogManifest } from '../../vertical.manifest.ts';
 import { catalogRuntimeDeclaration } from '../../vertical.runtime-declaration.ts';
 
 /*
  * OntOS Search adoption of the Catalog (F-3, F-4, F-8), from the registrations exactly as the
  * deployment contract publishes them. Catalog records belong to their Tenant and no legal entity. The
- * Product and the Product Category are read by governed detail reads of one record (product-detail,
- * product-category-history); no governed LIST read enumerates them, so neither binds a LIST read and
- * both are exact lookup only (decision 2). Brand, the blocked units and the exact-read-only units keep
- * their own reasons.
+ * Product and the Product Category are indexed under their staff LIST reads (list-products,
+ * list-product-categories). Brand, the blocked units and the exact-read-only units keep their own reasons.
  */
 
 const moduleId = catalogManifest.module.id;
@@ -30,7 +32,10 @@ const adoptionOf = (resourceType: string) => {
   return registration === undefined ? undefined : admitCoreSearchStaffRegistration(registration);
 };
 
-const listlessTypes = ['commerce.catalog.product', 'commerce.catalog.product-category'];
+const indexedTypes = [
+  { listRead: listProductsRead, resourceType: 'commerce.catalog.product' },
+  { listRead: listProductCategoriesRead, resourceType: 'commerce.catalog.product-category' },
+];
 const blockedTypes = [
   'commerce.catalog.attribute-definition',
   'commerce.catalog.controlled-attribute-value',
@@ -42,25 +47,23 @@ const brandType = 'commerce.catalog.brand';
 const unregisteredTypes = ['commerce.catalog.catalog-root', 'commerce.catalog.unit'];
 
 describe('Catalog OntOS Search adoption', () => {
-  it('registers every Catalog record unit with its company scope, and indexes none without a LIST read', () => {
+  it('registers every Catalog record unit with its company scope, and indexes the listed ones', () => {
     const declared = catalogManifest.publicSurface.resourceTypes.map(({ key }) => key).toSorted(byText);
     const registered = registrations.map(({ unit }) => unit.resourceType).toSorted(byText);
     expect([...registered, ...unregisteredTypes].toSorted(byText)).toEqual(declared);
     for (const { unit } of registrations) {
       expect(unit).toEqual({ moduleId, resourceType: unit.resourceType, writerModuleKey: moduleId });
     }
-    for (const resourceType of listlessTypes) {
+    for (const { listRead, resourceType } of indexedTypes) {
       expect(registrationOf(resourceType)?.declaration).toMatchObject({
         dimensions: ['record-key'],
         exactLookup: true,
         legalEntityScope: 'forbidden',
         searchable: true,
       });
-      expect(registrationOf(resourceType)?.listRead).toBeUndefined();
-      expect(adoptionOf(resourceType)).toEqual({
-        kind: 'exact-lookup-only',
-        reason: 'the unit binds no governed list read',
-      });
+      expect(listRead.descriptor.accessKind).toBe('list');
+      expect(registrationOf(resourceType)?.listRead?.readKey).toBe(listRead.descriptor.readKey);
+      expect(adoptionOf(resourceType)).toEqual({ kind: 'indexed' });
     }
     expect(registrationOf(brandType)?.declaration.legalEntityScope).toBe('required');
     expect(adoptionOf(brandType)).toEqual({ kind: 'exact-lookup-only', reason: `${NOT_EVALUATED} every-legal-entity` });
@@ -73,7 +76,36 @@ describe('Catalog OntOS Search adoption', () => {
     }
   });
 
-  it('opens each searchable unit through a governed detail Catalog read of one record, never a LIST read', () => {
+  it('indexes every own and localized Product name, titled by its own name', () => {
+    const shown = { display: true, match: true };
+    const product = {
+      description: null,
+      lifecycleState: 'ACTIVE',
+      localized: [{ description: 'Křížový', locale: 'cs', name: 'Šroubovák PH2', revision: 2 }],
+      name: 'Screwdriver PH2',
+      productId: '6f9619ff-8b86-4011-b42d-00c04fc964ff',
+      revision: 3,
+    };
+    expect(productStaffIndexEntry(product)).toStrictEqual(
+      Option.some({
+        fields: {
+          description: [{ grants: shown, locus: 'cs', value: 'Křížový' }],
+          name: [
+            { grants: shown, locus: 'product', value: 'Screwdriver PH2' },
+            { grants: shown, locus: 'cs', value: 'Šroubovák PH2' },
+          ],
+        },
+        listAccess: { recordKey: product.productId },
+        resourceId: product.productId,
+        title: 'Screwdriver PH2',
+        // The Product's own revision and its localized revisions together.
+        version: '5',
+      }),
+    );
+    expect(productStaffIndexEntry({ ...product, localized: [], name: null })).toStrictEqual(Option.none());
+  });
+
+  it('opens each searchable unit through a governed detail Catalog read of one record', () => {
     const api = Object.keys(catalogRuntimeDeclaration.manifest.publicSurface.api);
     const carriers = [
       { apiKey: 'product-detail', read: productDetailRead.descriptor, request: ProductDetailRequestSchema },

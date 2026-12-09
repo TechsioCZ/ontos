@@ -287,9 +287,9 @@ export interface GatewayAssertionRedemptionLedger {
 
 const renderDirectSweep = (spanPrefix: string, ledger: string): string => `/**
  * One bounded batch: removes at most SWEEP_BATCH nonces whose retention has passed on the database clock, oldest
- * first. The batch is claimed with FOR UPDATE SKIP LOCKED, so concurrent sweepers take disjoint rows, and each row is
- * deleted by its unique (issuer, audience, jti) identity, never by a physical row address, so a partitioned ledger
- * loses only the selected expired rows.
+ * first. Each row is deleted by its unique (issuer, audience, jti) identity, never by a physical row address, so a
+ * partitioned ledger loses only the selected expired rows. The batch takes no row-lock claim, which would need UPDATE
+ * on the ledger: a concurrent sweeper that selected the same rows waits on their delete and removes nothing twice.
  */
 export const sweepExpiredGatewayAssertionRedemptions = Effect.fn('${spanPrefix}.sweep')(function* sweep(
   client: SqlClient.SqlClient,
@@ -301,7 +301,6 @@ export const sweepExpiredGatewayAssertionRedemptions = Effect.fn('${spanPrefix}.
       WHERE expires_at < statement_timestamp() - make_interval(secs => \${RETENTION_SECONDS}::double precision)
       ORDER BY expires_at
       LIMIT \${SWEEP_BATCH}::integer
-      FOR UPDATE SKIP LOCKED
     ) AS expired
     WHERE redemption.issuer = expired.issuer
       AND redemption.audience = expired.audience
@@ -662,8 +661,8 @@ const ledgerDefect = (ledger: LedgerTable): string | null => {
 };
 
 /**
- * The cleanup the login may run: its executable vetted routine, else a direct sweep on positive grants (DELETE, SELECT
- * on the read columns and the UPDATE the batch claim needs), else none.
+ * The cleanup the login may run: its executable vetted routine, else a direct sweep on positive grants (DELETE and
+ * SELECT on the read columns), else none.
  */
 const authorizedSweep = (authority: LedgerAuthority): GatewayAssertionRedemptionSweep | null => {
   if (authority.executesRoutine) {
@@ -675,7 +674,7 @@ const authorizedSweep = (authority: LedgerAuthority): GatewayAssertionRedemption
 const missingCleanup = (role: string, ledger: LedgerTable, authority: LedgerAuthority): string => {
   const routine = `${ledger.schema}.${SWEEP_ROUTINE_SIGNATURE}`;
   const unexecutable = authority.routine === null ? '' : `; the routine exists but ${role} cannot execute it`;
-  return `${role} has no authorized cleanup: add the owner routine ${routine} (SECURITY DEFINER, EXECUTE revoked from PUBLIC) with EXECUTE granted to ${role}${unexecutable}; a direct sweep needs DELETE, SELECT (${REDEMPTION_INSERT_COLUMNS.join(', ')}) and the UPDATE its FOR UPDATE SKIP LOCKED claim requires`;
+  return `${role} has no authorized cleanup: add the owner routine ${routine} (SECURITY DEFINER, EXECUTE revoked from PUBLIC) with EXECUTE granted to ${role}${unexecutable}; a direct sweep needs DELETE and SELECT (${REDEMPTION_INSERT_COLUMNS.join(', ')})`;
 };
 
 /**

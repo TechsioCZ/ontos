@@ -50,10 +50,16 @@ const unavailable = (reason: string) =>
   new CoreSearchProjectionUnavailable({ code: 'core_search_projection_unavailable', reason });
 
 type LaneSeal = Parameters<RunState['sealLane']>[0];
-interface DiscoveryPublication {
+export interface DiscoveryPublication {
   readonly payload: Omit<LaneSeal, 'runnerId' | 'releaseDeadline'> & { readonly releaseDeadline: string | null };
   readonly proof: GuestCoverageSeal;
 }
+
+/** A run-state write of the claimed run; a lease transaction around it may also be unavailable. */
+type RunStateWrite<K extends 'finishRun' | 'recordRunPage' | 'sealLane'> = Effect.Effect<
+  Effect.Success<ReturnType<RunState[K]>>,
+  Effect.Error<ReturnType<RunState[K]>> | ReturnType<typeof unavailable>
+>;
 
 type CoreStore = Pick<CoreSearchProjectionStoreService, 'readGenerationForWorker' | 'rebuildGeneration'>;
 type Activation = ReturnType<CoreStore['rebuildGeneration']>;
@@ -86,8 +92,8 @@ export interface DiscoveryRebuildPorts {
   readonly readClaimStatus: (
     run: ClaimedDiscoveryRun,
   ) => Effect.Effect<typeof abandoned | typeof activated | typeof running, ReturnType<typeof unavailable>>;
-  /** Read the claimed run's receipts in owner page order, scoped to the verified seller. */
-  readonly readPages: (runId: string) => Effect.Effect<readonly DiscoveryPageReceipt[], ReturnType<typeof unavailable>>;
+  /** Read the claimed run's stored receipts in owner page order, scoped to the verified seller; decoded on read. */
+  readonly readPages: (runId: string) => Effect.Effect<readonly unknown[], ReturnType<typeof unavailable>>;
   readonly readPublication: (
     run: ClaimedDiscoveryRun,
   ) => Effect.Effect<Option.Option<DiscoveryPublication>, ReturnType<typeof unavailable>>;
@@ -97,11 +103,12 @@ export interface DiscoveryRebuildPorts {
     basis: CatalogPage['basis'],
     proof: GuestCoverageSeal,
   ) => Effect.Effect<readonly DateTime.Utc[], ReturnType<typeof unavailable>>;
-  readonly state: Pick<RunState, 'finishRun'> & {
+  readonly state: {
+    readonly finishRun: (input: Parameters<RunState['finishRun']>[0]) => RunStateWrite<'finishRun'>;
     readonly recordRunPage: (
       input: DiscoveryPageReceipt & { readonly runId: string; readonly runnerId: string },
-    ) => ReturnType<RunState['recordRunPage']>;
-    readonly sealLane: (input: LaneSeal) => ReturnType<RunState['sealLane']>;
+    ) => RunStateWrite<'recordRunPage'>;
+    readonly sealLane: (input: LaneSeal) => RunStateWrite<'sealLane'>;
   };
   /** Expose evidence only to the scoped registration lookup during this activation call. */
   readonly withActivationEvidence: (

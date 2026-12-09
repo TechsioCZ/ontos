@@ -1591,7 +1591,7 @@ CREATE TABLE "pricing_policy"."gateway_assertion_redemptions" (
 \tCONSTRAINT "pricing_policy_gateway_redemptions_identity_uk" UNIQUE("issuer","audience","jti")
 );
 --> statement-breakpoint
-GRANT SELECT, INSERT, UPDATE (expires_at), DELETE ON TABLE "pricing_policy"."gateway_assertion_redemptions" TO ontos_runtime;
+GRANT SELECT, INSERT, DELETE ON TABLE "pricing_policy"."gateway_assertion_redemptions" TO ontos_runtime;
 `;
 const LEDGER_MIGRATION_PATH = `${OWNER_DIRECTORY}/drizzle/0000_redemption/migration.sql`;
 const FACADE_PATH = `${OWNER_DIRECTORY}/api/auth/gateway-assertion-redemption.ts`;
@@ -1618,7 +1618,9 @@ const expectLedgerHost = (tree: Readonly<Record<string, string>>) => {
   expect(tree[FACADE_PATH]).toContain('GatewayAssertionRedemptionDatabaseLive');
   expect(tree[FACADE_PATH]).toContain('gatewayAssertionRedemptionPgClient');
   expect(tree[REDEMPTION_RUNTIME_PATH]).toContain('ON CONFLICT (issuer, audience, jti) DO NOTHING');
-  expect(tree[REDEMPTION_RUNTIME_PATH]).toContain('FOR UPDATE SKIP LOCKED');
+  expect(tree[REDEMPTION_RUNTIME_PATH]).toContain(
+    'DELETE FROM "pricing_policy"."gateway_assertion_redemptions" AS redemption',
+  );
   expect(tree[OWNER_PACKAGE_PATH]).toContain('"@effect/sql-pg"');
   expect((tree[rootPath] ?? '').split(REDEMPTION_POOL).length - 1).toBe(1);
   expect(tree[rootPath]).toContain('GovernedReadLayer.provide(GatewayAssertionRedemptionDatabaseLive)');

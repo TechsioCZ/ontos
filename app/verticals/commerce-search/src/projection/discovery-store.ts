@@ -3,8 +3,17 @@ import type { OutboxWorkerHandlerContext, OutboxWorkerLegalEntityScopeError } fr
 import { Effect, Layer } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
+import {
+  CommerceSearchCapabilities,
+  commerceSearchCapabilitiesLayer,
+  commerceSearchCapabilityStates,
+} from '../capabilities/registry.ts';
+import { buildRequestedLanes } from './lane-build/build.ts';
+import { DiscoveryLaneStores, DiscoveryLaneStoresLive } from './lane-build/core-store.ts';
+import { deliveryLaneBuildPorts } from './lane-build/live.ts';
+import { catchUpStep, reconcileStep, recoverStep, retireStep } from './lane-build/maintenance.ts';
 import { DiscoveryBuildSourcesLive, DiscoveryBuildSourcesService } from './owner-sources/clients.ts';
-import { RunStateLive, readReconcileLanes } from './run/run-state.ts';
+import { RunStateLive } from './run/run-state.ts';
 import type { RunState } from './run/run-state.ts';
 import { RunStateService } from './run/run-state-service.ts';
 import { planSlicesStep } from './runner/plan-step.ts';
@@ -84,35 +93,6 @@ const readObservation = (source: SliceBasisSource, request: Parameters<SliceBasi
 const readStoredSlices = (runState: RunStateService['Service'], withLease: StepInput['withLease']) =>
   withLease((scope) => runState.forScope(scope.routineInvoker).readSlices());
 
-/**
- * The Core steps that need a claimed lane (a rebuild, a covered catch-up, reconciliation, recovery and retirement)
- * act only on seller state that exists once a lane was built. They refuse, instead of pretending to be done, as
- * soon as such work exists, so queued requests are never acknowledged unprocessed.
- */
-const refuseWork =
-  (step: string, hasWork: (input: StepInput) => Effect.Effect<boolean, StepFailure>) => (input: StepInput) =>
-    hasWork(input).pipe(
-      Effect.flatMap((work) =>
-        work
-          ? Effect.fail(unavailable(`Discovery ${step} has no lane claim composition in this deployment`))
-          : Effect.succeed({ pending: false }),
-      ),
-    );
-
-const hasRequests = ({ requests }: StepInput) => Effect.succeed(requests.length > 0);
-const hasServingLanes = ({ withLease }: StepInput) =>
-  withLease((scope) => readReconcileLanes(scope.routineInvoker)).pipe(Effect.map((lanes) => lanes.length > 0));
-const hasLaneStateOrRequests = (input: StepInput) =>
-  Effect.all([hasRequests(input), hasServingLanes(input)], { concurrency: 1 }).pipe(
-    Effect.map((found) => found.some(Boolean)),
-  );
-const hasRetirementOrRequests =
-  (runState: RunStateService['Service']) =>
-  (input: StepInput): Effect.Effect<boolean, StepFailure> =>
-    readStoredSlices(runState, input.withLease).pipe(
-      Effect.map((slices) => input.requests.length > 0 || slices.some(({ retired }) => retired)),
-    );
-
 type Owners = ReturnType<DiscoveryBuildSourcesService['Service']['forDelivery']>;
 
 /** An enrollment is a hint, Customer Context decides; the decisions commit with exactly the requests that named them. */
@@ -132,8 +112,7 @@ const planStep =
     });
 
 /**
- * The runner steps of one verified delivery. Planning is real; the lane-claiming steps refuse as soon as they have
- * work (see `refuseWork`).
+ * The runner steps of one verified delivery.
  *
  * What starts work, by design (rulings-perf P-7, W7-1, W7-10):
  * - an integration's governed `request-search-projection-work` call (ENROLL, REBUILD, RECONCILE, RECOVER, RETIRE):
@@ -141,27 +120,52 @@ const planStep =
  * - a notice from an owner topic (`recordDiscoveryNotice`): a hint only, it latches the seller's reconciliation due
  *   time at now and `ProjectionContinuationWake` moves the seller's pending continuation earlier in Core;
  * - the scheduled reconciliation pass: the continuation defers itself (30 s idle, 1 s while work is queued, never
- *   past the 1 h maximum) and a pass compares owner stamps; a STALE or UNVERIFIABLE verdict requests a lane rebuild,
- *   a covered change set of at most 1,000 Products is patched into the serving generation, and a larger one is a
- *   rebuild.
+ *   past the 1 h maximum) and a pass compares owner stamps; a moved Catalog, Assortment or Customer Context stamp
+ *   queues a REBUILD of that lane.
+ *
+ * An enrollment plans a slice; the lane build then requests the slice's lane for the active configuration,
+ * claims a run, stages the seller's Catalog through Assortment into a Core generation, seals the lane and
+ * promotes it. Every wake compares each serving lane's Catalog basis with Catalog's current one and queues a
+ * REBUILD when it moved; a REBUILD builds a new generation of the serving lane and reseals it in place.
  */
 export const discoveryRunnerSteps = Effect.fn('CommerceSearch.discoveryRunnerSteps')(function* discoveryRunnerSteps(
   context: OutboxWorkerHandlerContext,
+  options: { readonly leaseDurationMs: number },
 ) {
   const runState = yield* RunStateService;
   const sources = yield* DiscoveryBuildSourcesService;
-  return (seller: SellerIdentity): RunnerSteps<StepFailure> => ({
-    buildRequestedLanes: refuseWork('rebuild', hasRequests),
-    catchUp: refuseWork('catch-up', hasServingLanes),
-    plan: planStep(runState, sources.forDelivery({ context, legalEntityId: seller.legalEntityId }), seller),
-    reconcile: refuseWork('reconciliation', hasLaneStateOrRequests),
-    recover: refuseWork('recovery', hasRequests),
-    retire: refuseWork('retirement', hasRetirementOrRequests(runState)),
-  });
+  const stores = yield* DiscoveryLaneStores;
+  const capabilities = yield* CommerceSearchCapabilities;
+  return (seller: SellerIdentity): RunnerSteps<StepFailure> => {
+    const owners = sources.forDelivery({ context, legalEntityId: seller.legalEntityId });
+    const delivery = {
+      capabilities,
+      context,
+      leaseDurationMs: options.leaseDurationMs,
+      owners,
+      runState,
+      seller,
+      stores,
+    };
+    return {
+      buildRequestedLanes: (input) => buildRequestedLanes(deliveryLaneBuildPorts(delivery, input), input),
+      catchUp: catchUpStep(owners),
+      plan: planStep(runState, owners, seller),
+      reconcile: reconcileStep(owners),
+      recover: recoverStep(runState),
+      retire: retireStep(runState, owners),
+    };
+  };
 });
 
 /**
- * The lease-bound runner queue, the durable run state and the governed owner reads of the runner worker. Nothing
- * here reads or writes index bytes.
+ * The lease-bound runner queue, the durable run state, the governed owner reads and the lane-local Core
+ * stores of the runner worker, with the capabilities that decide each lane's analyzer.
  */
-export const discoveryProjectionStoreLive = Layer.mergeAll(RunnerStoreLive, RunStateLive, DiscoveryBuildSourcesLive);
+export const discoveryProjectionStoreLive = Layer.mergeAll(
+  RunnerStoreLive,
+  RunStateLive,
+  DiscoveryBuildSourcesLive,
+  DiscoveryLaneStoresLive,
+  commerceSearchCapabilitiesLayer(commerceSearchCapabilityStates),
+);

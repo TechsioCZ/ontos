@@ -10,6 +10,7 @@ import { identity } from 'effect';
 // <generated-governed-http-api-imports>
 import { ArchiveProjectActionApi } from './apis/archive-project-action.ts';
 import { CreateProjectActionApi } from './apis/create-project-action.ts';
+import { ListProjectsApi } from './apis/list-projects.ts';
 import { MoveProjectActionApi } from './apis/move-project-action.ts';
 import { ProjectOwnerCandidatesApi } from './apis/project-owner-candidates.ts';
 import { ReadProjectApi } from './apis/read-project.ts';
@@ -39,6 +40,7 @@ export const projectsApi = HttpApi.make('ProjectsApi')
   // <generated-governed-http-api-additions>
   .addHttpApi(ArchiveProjectActionApi)
   .addHttpApi(CreateProjectActionApi)
+  .addHttpApi(ListProjectsApi)
   .addHttpApi(MoveProjectActionApi)
   .addHttpApi(ProjectOwnerCandidatesApi)
   .addHttpApi(ReadProjectApi)

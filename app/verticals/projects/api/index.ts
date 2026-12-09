@@ -37,10 +37,16 @@ import { ActionPrincipalVerifierLive as GovernedActionPrincipalVerifierLive } fr
 import { GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLive } from './auth/gateway-assertion-redemption.ts';
 // </generated-governed-http-handler-support-imports>
 import { projectDestinationAuthorityLive } from '../src/access/project-destination-authority.ts';
+import { projectOntosStaffSearchRegistrations } from '@app/core-runtime/modules/manifest';
+import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
+import { projectStaffIndexUnit } from '../src/search/project.staff-index.ts';
+import { ProjectStaffFirstBuildLive } from '../src/services/project-staff-index.service.ts';
+import { projectsManifest } from '../vertical.manifest.ts';
 
 // <generated-governed-http-handler-imports>
 import { archiveProjectActionApiLive } from './archive-project-action-server.ts';
 import { createProjectActionApiLive } from './create-project-action-server.ts';
+import { listProjectsReadApiLive } from './list-projects-read-server.ts';
 import { moveProjectActionApiLive } from './move-project-action-server.ts';
 import { projectOwnerCandidatesReadApiLive } from './project-owner-candidates-read-server.ts';
 import { readProjectReadApiLive } from './read-project-read-server.ts';
@@ -134,10 +140,26 @@ const governedActionRuntimeLive = makeActionRuntimeLive(ultramodernDeliveryUnit,
   GovernedReadLayer.provide(GovernedDatabaseConfigLive),
 );
 
+/**
+ * Projects' OntOS Search staff writers: its Action handlers write the Project entries in their own transactions, and
+ * the first build fills the unit Core provisioned, each as Projects' own writer only.
+ */
+const projectStaffWritersLive = CoreSearchStaffWritersLive({
+  registrations: projectOntosStaffSearchRegistrations(projectsManifest) ?? [],
+  writerModuleKey: projectStaffIndexUnit.writerModuleKey,
+});
+
+/** The first build of the Project staff unit for every Tenant Core provisioned it in. */
+const projectStaffFirstBuildLive = ProjectStaffFirstBuildLive.pipe(
+  GovernedReadLayer.provide(GovernedReadLayer.mergeAll(governedCorePersistenceLive, projectStaffWritersLive)),
+);
+
 export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
+  projectStaffFirstBuildLive,
   // <generated-governed-http-handler-layers>
   archiveProjectActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   createProjectActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+  listProjectsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   moveProjectActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   projectOwnerCandidatesReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   readProjectReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
@@ -147,12 +169,16 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
 ).pipe(
   // <generated-governed-http-handler-support-layers>
   GovernedReadLayer.provide(
+    GovernedReadLayer.mergeAll(GovernedActionPrincipalVerifierLive, GovernedGatewayAssertionRedemptionLive),
+  ),
+  GovernedReadLayer.provide(
     GovernedReadLayer.mergeAll(
       GovernedActionPrincipalVerifierLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
       GovernedGatewayAssertionRedemptionLive,
     ),
   ),
   // </generated-governed-http-handler-support-layers>
+  GovernedReadLayer.provide(projectStaffWritersLive),
   GovernedReadLayer.provide(GovernedContextAccessLive),
 );
 

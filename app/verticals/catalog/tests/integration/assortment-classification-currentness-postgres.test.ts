@@ -16,6 +16,7 @@ import {
   assortmentProductClassificationV1SourceForScope,
   observeOrVerifyAssortmentProductClassificationV1,
 } from '../../src/persistence/assortment-product-classification-v1.ts';
+import { withUnrecordedStaffWrites } from '../support/recording-staff-writers.ts';
 
 const tenantId = randomUUID();
 const productId = randomUUID();
@@ -60,14 +61,16 @@ it.live('invalidates an empty Product classification proof when a category assig
       });
       yield* runScoped((transaction) =>
         Effect.flatMap(categoryPersistenceForScope(transaction, scope), (categories) =>
-          categories.createCategory({
-            actionInvocationId: randomUUID(),
-            categoryId,
-            name: 'Classification proof category',
-            principalId,
-            reason: 'Establish category fence for empty classification',
-            tenantId,
-          }),
+          categories
+            .createCategory({
+              actionInvocationId: randomUUID(),
+              categoryId,
+              name: 'Classification proof category',
+              principalId,
+              reason: 'Establish category fence for empty classification',
+              tenantId,
+            })
+            .pipe(withUnrecordedStaffWrites),
         ),
       );
       const observed = yield* runScoped((transaction) =>

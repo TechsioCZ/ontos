@@ -4,9 +4,8 @@ import { useLoaderData } from '@modern-js/plugin-tanstack/runtime';
 import { Badge } from '@techsio/ui-kit/atoms/badge';
 import { LinkButton } from '@techsio/ui-kit/atoms/link-button';
 import { StatusText } from '@techsio/ui-kit/atoms/status-text';
-import { Match } from 'effect';
 
-import type { ShellSearchResult } from '../../../../shared/browser-api.ts';
+import type { OntosSearchResult } from '../../../../shared/browser-api.ts';
 import { ShellContentLayout } from '../../shell-content-layout.tsx';
 import { useShellControls } from '../../use-shell-controls.ts';
 import type { SearchPageModel } from './search-page-model.ts';
@@ -16,23 +15,11 @@ const SearchResultItem = ({
   result,
 }: {
   readonly currentTenantId: string;
-  readonly result: ShellSearchResult;
+  readonly result: OntosSearchResult;
 }) => {
   const { t } = useModernI18n();
-  const party = Match.value(result).pipe(
-    Match.when({ kind: 'resource' }, () => null),
-    Match.when({ kind: 'party' }, (partyResult) => partyResult),
-    Match.when({ kind: 'counterparty' }, (counterparty) => counterparty.party),
-    Match.exhaustive,
-  );
-  const resultKindLabel = (): string => {
-    if (result.kind === 'resource') {
-      return result.ref.resourceType;
-    }
-    return result.kind === 'party' ? t('shell.search.party') : t('shell.search.counterparty');
-  };
   return (
-    <li className="grid gap-150" key={`${result.ref.moduleId}:${result.ref.resourceType}:${result.ref.resourceId}`}>
+    <li className="grid gap-150">
       <LinkButton
         as={LocalizedLink}
         params={{
@@ -47,42 +34,12 @@ const SearchResultItem = ({
       </LinkButton>
       <div className="flex flex-wrap gap-150">
         <Badge appearance="outline" severity="neutral" size="sm">
-          {resultKindLabel()}
+          {result.ref.resourceType}
         </Badge>
-        {party?.archived === true ? (
-          <Badge severity="warning" size="sm">
-            {t('shell.search.archived')}
-          </Badge>
-        ) : null}
-        {party?.matchedViaAlias === true ? (
-          <Badge severity="info" size="sm">
-            {t('shell.search.alias_match')}
-          </Badge>
-        ) : null}
-        {result.kind === 'counterparty'
-          ? result.currentRoles.map((role) => (
-              <Badge key={role} severity="info" size="sm">
-                {t(`shell.search.roles.${role}`)}
-              </Badge>
-            ))
-          : null}
-        {result.kind === 'counterparty' && result.collision !== undefined ? (
-          <Badge severity="warning" size="sm">
-            {t('shell.search.reconciliation_required')}
-          </Badge>
-        ) : null}
       </div>
       <p className="text-sm">
         {`${result.ref.tenantId ?? currentTenantId}:${result.ref.moduleId}:${result.ref.resourceType}:${result.ref.resourceId}`}
       </p>
-      {result.kind === 'counterparty' ? (
-        <>
-          <p className="text-sm">
-            {`${t('shell.search.party')}: ${result.party.ref.tenantId}:${result.party.ref.moduleId}:${result.party.ref.resourceType}:${result.party.ref.resourceId}`}
-          </p>
-          <p className="text-sm">{`${t('shell.search.legal_entity')}: ${result.legalEntity.legalEntityId}`}</p>
-        </>
-      ) : null}
     </li>
   );
 };

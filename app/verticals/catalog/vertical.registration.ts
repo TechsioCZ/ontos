@@ -78,6 +78,8 @@ export const catalogRegistration = defineVerticalRuntimeRegistration({
       'guest-product-classification': () =>
         import('@app/catalog-selection-contracts/guest-product-classification/client'),
       'import-source-assertion-recovery': () => import('./src/api/import-source-assertion-recovery-client.ts'),
+      'list-product-categories': () => import('./src/api/list-product-categories-client.ts'),
+      'list-products': () => import('./src/api/list-products-client.ts'),
       'list-recorded-variants': () => import('./src/api/list-recorded-variants-client.ts'),
       'manufacturer-relation-current': () => import('./src/api/manufacturer-relation-current-client.ts'),
       'manufacturer-relation-history': () => import('./src/api/manufacturer-relation-history-client.ts'),

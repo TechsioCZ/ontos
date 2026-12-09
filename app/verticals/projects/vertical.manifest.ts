@@ -5,6 +5,7 @@ import { defineOntosModuleManifest } from '@app/core-runtime';
 import type { OntosModuleManifestInput } from '@app/core-runtime';
 import CreateProjectPage from './src/routes/[lang]/projects/create-project/page.tsx';
 // <generated-module-manifest-imports>
+import { listProjectsRead } from './src/api/list-projects.read.ts';
 // </generated-module-manifest-imports>
 
 import { projectsRuntimeManifest } from './vertical.runtime-declaration.ts';
@@ -56,12 +57,11 @@ export const projectsManifest: OntosModuleManifestInput = defineOntosModuleManif
       // </generated-module-manifest-search>
     ],
     /*
-     * OntOS Search staff corpus (F-3, F-4, F-8). A Project is a Tenant record without a Legal Entity,
-     * read under `projects.core.project.read` with `legalEntityScope: 'optional'`. That read is a detail
-     * read of one Project: Projects has no governed LIST read of Projects, so no registration can bind
-     * the list authority a staff entry would be shown under, and Core admits the unit as exact lookup
-     * only (`the unit binds no governed list read`). Nothing writes a Project staff entry; a Project is
-     * opened by its exact governed read.
+     * OntOS Search staff corpus (F-3, F-4, F-8). A Project is a Tenant record without a Legal Entity, listed under
+     * the staff LIST read `projects.core.project.list` (`legalEntityScope: 'optional'`, no row selector): a caller
+     * who may list Projects lists every Project of the Tenant. The unit is indexed under that read: its entries carry
+     * the name, the short text and the prefix the list shows, no legal entity and the Project id as record key. Every
+     * Action that changes them (create, update) writes the entry in its own transaction.
      */
     staffSearch: [
       // <generated-module-manifest-staff-search>
@@ -74,6 +74,14 @@ export const projectsManifest: OntosModuleManifestInput = defineOntosModuleManif
           searchable: true,
         },
         fields: { body: [], identifiers: ['prefix'], secondary: ['short-text'], title: 'name' },
+        listRead: {
+          fieldGates: [
+            { field: 'name', gates: [] },
+            { field: 'short-text', gates: [] },
+            { field: 'prefix', gates: [] },
+          ],
+          read: listProjectsRead,
+        },
         unit: { moduleId: 'projects.core', resourceType: 'projects.project', writerModuleKey: 'projects.core' },
       },
       // </generated-module-manifest-staff-search>

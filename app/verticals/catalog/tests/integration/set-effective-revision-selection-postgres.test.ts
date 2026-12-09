@@ -133,6 +133,7 @@ import {
   variantAxisPersistenceForScope,
 } from '../../src/persistence/variant-axis-persistence.ts';
 import { variantPersistenceForScope } from '../../src/persistence/variant-persistence.ts';
+import { withUnrecordedStaffWrites } from '../support/recording-staff-writers.ts';
 
 class ProductAxisReceiverFailure extends Schema.TaggedError<ProductAxisReceiverFailure>()(
   'ProductAxisReceiverFailure',
@@ -167,15 +168,17 @@ const produceCatalogSelection = Effect.fn('SetEffectiveRevision.produceSelection
   const evidenceRefs: readonly [string, ...string[]] = ['fixture:1270:observed-matte-sample'];
   const absentText = Option.getOrUndefined(Option.none<string>());
   const catalog = yield* catalogPersistenceForScope(transaction, scope);
-  const created = yield* catalog.create({
-    actionInvocationId: yield* nextId,
-    description: absentText,
-    name: 'Observed sample',
-    principalId,
-    reason,
-    tenantId: scope.tenantId,
-    variantId: absentText,
-  });
+  const created = yield* catalog
+    .create({
+      actionInvocationId: yield* nextId,
+      description: absentText,
+      name: 'Observed sample',
+      principalId,
+      reason,
+      tenantId: scope.tenantId,
+      variantId: absentText,
+    })
+    .pipe(withUnrecordedStaffWrites);
   const createdResult = yield* Match.value(created).pipe(
     Match.tag('created', (result) => Effect.succeed(result)),
     Match.orElse(() =>
@@ -442,16 +445,18 @@ const produceCatalogSelection = Effect.fn('SetEffectiveRevision.produceSelection
       Effect.fail(new ProductAxisReceiverFailure({ reason: 'Catalog producer did not return confirmed' })),
     ),
   );
-  const localized = yield* localizedProductFactsPersistenceForScope(transaction, scope).changeProduct({
-    actionInvocationId: yield* nextId,
-    evidenceRefs,
-    expectedRevision: 0,
-    locale: 'en',
-    principalId,
-    productRef,
-    reason,
-    value: { facts: { name: 'Observed sample' }, kind: 'SET' },
-  });
+  const localized = yield* localizedProductFactsPersistenceForScope(transaction, scope)
+    .changeProduct({
+      actionInvocationId: yield* nextId,
+      evidenceRefs,
+      expectedRevision: 0,
+      locale: 'en',
+      principalId,
+      productRef,
+      reason,
+      value: { facts: { name: 'Observed sample' }, kind: 'SET' },
+    })
+    .pipe(withUnrecordedStaffWrites);
   yield* demand(
     Match.value(localized).pipe(
       Match.when({ kind: 'CHANGED' }, () => true),
@@ -526,14 +531,16 @@ const produceCatalogSelection = Effect.fn('SetEffectiveRevision.produceSelection
   }
   const categories = yield* categoryPersistenceForScope(transaction, scope);
   const categoryId = yield* nextId;
-  yield* categories.createCategory({
-    actionInvocationId: yield* nextId,
-    categoryId,
-    name: `Samples ${yield* nextId}`,
-    principalId,
-    reason,
-    tenantId: scope.tenantId,
-  });
+  yield* categories
+    .createCategory({
+      actionInvocationId: yield* nextId,
+      categoryId,
+      name: `Samples ${yield* nextId}`,
+      principalId,
+      reason,
+      tenantId: scope.tenantId,
+    })
+    .pipe(withUnrecordedStaffWrites);
   yield* categories.addAssignment({
     actionInvocationId: yield* nextId,
     categoryId,

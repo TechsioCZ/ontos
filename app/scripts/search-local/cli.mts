@@ -1,6 +1,19 @@
 #!/usr/bin/env node
 import { NodeServices } from '@effect/platform-node';
-import { Clock, Config, Console, Duration, Effect, Exit, Layer, ManagedRuntime, Option, Path, Schema } from 'effect';
+import {
+  Clock,
+  Config,
+  Console,
+  Duration,
+  Effect,
+  Exit,
+  FileSystem,
+  Layer,
+  ManagedRuntime,
+  Option,
+  Path,
+  Schema,
+} from 'effect';
 import { Command, Flag } from 'effect/cli';
 import { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient } from 'effect/http';
@@ -14,38 +27,43 @@ import {
   SEARCH_LOCAL_OWNERS,
   startOwners,
 } from './environment.mts';
-import { passed, stepFailed, summarize } from './outcomes.mts';
+import { HarnessOutcomeSchema, passed, stepFailed, summarize } from './outcomes.mts';
 import { RecorderLive, allOutcomes, record, runStep } from './recorder.mts';
 import { runToken, WORST_CASE_MEMBERS } from './seed-data.mts';
 import { seedRun } from './seed.mts';
 import { signIn } from './session.mts';
-import { provisionStaffAccess, readStaffAccounts } from './staff-access.mts';
-import { runStaffChecks } from './staff-checks.mts';
+import { secondCompanyChecks, signInStaff } from './staff-access.mts';
+import { runArchiveChecks, runStaffChecks } from './staff-checks.mts';
 import { runStorefrontChecks } from './storefront-checks.mts';
+import { setUpStorefront } from './storefront-setup.mts';
 
 /*
  * The local end-to-end search harness (#1599): one command that brings up main's local development setup, seeds a
  * run through the owners' governed Actions, and checks OntOS staff search and Commerce storefront search with
- * timings. Every step prints one JSON outcome line on stdout; the process exits 0 only when every executed check
- * passed and every timing met its budget. See README.md in this directory.
+ * timings. Every step prints one line of a PASS/FAIL table on stdout and the run ends with a JSON report file; the
+ * process exits 0 only when every executed check passed and every timing met its budget. See README.md here.
  */
 
 interface HarnessOptions {
   readonly freshnessTimeoutSeconds: number;
   readonly locale: string;
   readonly readinessTimeoutSeconds: number;
+  readonly reportPath: Option.Option<string>;
   readonly reuseRunning: boolean;
   readonly samples: number;
-  readonly staffAccounts: Option.Option<string>;
   readonly storefrontClientId: Option.Option<string>;
-  readonly storefrontFullPath: Option.Option<string>;
-  readonly storefrontListPath: Option.Option<string>;
-  readonly storefrontOrigin: Option.Option<string>;
-  readonly storefrontSuggestionsPath: Option.Option<string>;
+  readonly storefrontClientPrincipalId: Option.Option<string>;
   readonly worstCaseMembers: number;
 }
 
 const newRunId = SecureRandom.SecureRandom.use((random) => random.uuidV4());
+
+/** A secret the run reads from its environment, absent when unset. */
+const secret = (name: string) =>
+  Config.Redacted(name).pipe(
+    Config.option,
+    Effect.orElseSucceed(() => Option.none()),
+  );
 
 export const runSearchLocal = (options: HarnessOptions) =>
   Effect.scoped(
@@ -110,22 +128,11 @@ export const runSearchLocal = (options: HarnessOptions) =>
       });
       const seededAt = yield* Clock.currentTimeMillis;
 
-      const accounts = yield* Option.match(options.staffAccounts, {
-        onNone: () => Effect.succeed(Option.none()),
-        onSome: (file) =>
-          runStep(readStaffAccounts(file), (read) =>
-            passed('access', 'staff accounts', `${String(read.accounts.length)} accounts`),
-          ),
-      });
-      const access = yield* provisionStaffAccess({
-        accounts,
-        legalEntityId: LOCAL_DEVELOPMENT_CONTEXT.legalEntityId,
-        owner: owner.value,
-        runId,
-        shellOrigin,
-      });
-      yield* runStaffChecks({
-        access,
+      const staff = { password: configuration.value.password, shellOrigin };
+      const members = yield* signInStaff(staff);
+      yield* secondCompanyChecks(staff);
+      const current = yield* runStaffChecks({
+        members,
         owner: owner.value,
         records: seeded.records,
         runId,
@@ -133,29 +140,30 @@ export const runSearchLocal = (options: HarnessOptions) =>
         token,
       });
 
-      const clientSecret = yield* Config.Redacted('SEARCH_LOCAL_STOREFRONT_CLIENT_SECRET').pipe(
-        Config.option,
-        Effect.orElseSucceed(() => Option.none()),
-      );
-      const routes = Option.all({
-        full: options.storefrontFullPath,
-        list: options.storefrontListPath,
-        suggestions: options.storefrontSuggestionsPath,
+      const setup = yield* setUpStorefront({
+        clientPrincipalId: options.storefrontClientPrincipalId,
+        languageTag: options.locale,
+        legalEntityId: LOCAL_DEVELOPMENT_CONTEXT.legalEntityId,
+        market: seeded.market,
+        products: seeded.storefrontProducts,
+        runId,
+        session: owner.value,
+        worstCase: seeded.worstCase,
       });
       yield* runStorefrontChecks({
         clientId: options.storefrontClientId,
-        clientSecret,
-        edgeOrigin: Option.getOrElse(options.storefrontOrigin, () => shellOrigin),
+        clientSecret: yield* secret('SEARCH_LOCAL_STOREFRONT_CLIENT_SECRET'),
+        compositionRevision: owner.value.compositionRevision,
         freshnessTimeout: Duration.seconds(options.freshnessTimeoutSeconds),
-        locale: options.locale,
-        routes,
+        moduleApiKey: yield* secret('SEARCH_LOCAL_STOREFRONT_MODULE_API_KEY'),
         samples: options.samples,
         seededAt,
+        setup,
         shellOrigin,
         token,
-        worstCaseMembers: options.worstCaseMembers,
         worstCaseProductId: seeded.worstCaseProductId,
       });
+      yield* runArchiveChecks({ owner: owner.value, records: current });
       return yield* allOutcomes;
     }),
   );
@@ -164,29 +172,51 @@ class SearchLocalFailed extends Schema.TaggedError<SearchLocalFailed>()('SearchL
   message: Schema.String,
 }) {}
 
-const encodeRecord = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+const SearchLocalReportSchema = Schema.Struct({
+  byTag: Schema.Record(Schema.String, Schema.Int),
+  exitCode: Schema.Literals([0, 1]),
+  missingCapabilities: Schema.Array(Schema.Struct({ key: Schema.String, owner: Schema.String })),
+  outcomes: Schema.Array(HarnessOutcomeSchema),
+});
+const encodeReport = Schema.encodeEffect(Schema.fromJsonString(SearchLocalReportSchema));
+
+/** The default report file: outside the repository, overwritten by every run. */
+const defaultReportPath = Effect.gen(function* reportPath() {
+  const path = yield* Path.Path;
+  const fileSystem = yield* FileSystem.FileSystem;
+  return path.join(yield* fileSystem.makeTempDirectory({ prefix: 'ontos-search-local-' }), 'report.json');
+});
 
 const report = (options: HarnessOptions) =>
   runSearchLocal(options).pipe(
-    Effect.flatMap((outcomes) => {
-      const summary = summarize(outcomes);
-      return encodeRecord({
-        byTag: summary.byTag,
-        exitCode: summary.exitCode,
-        kind: 'summary',
-        missingCapabilities: missingCapabilities().map(([key, { owner }]) => ({ key, owner })),
-      }).pipe(
-        Effect.flatMap(Console.log),
-        Effect.ignore,
-        Effect.flatMap(() =>
-          summary.exitCode === 0
-            ? Effect.void
-            : Effect.fail(
-                new SearchLocalFailed({ message: 'Some search checks did not pass; see the outcomes above.' }),
-              ),
-        ),
-      );
-    }),
+    Effect.flatMap((outcomes) =>
+      Effect.gen(function* writeReport() {
+        const summary = summarize(outcomes);
+        const fileSystem = yield* FileSystem.FileSystem;
+        const reportPath = yield* Option.match(options.reportPath, {
+          onNone: () => defaultReportPath,
+          onSome: Effect.succeed,
+        });
+        const written = yield* encodeReport({
+          byTag: summary.byTag,
+          exitCode: summary.exitCode,
+          missingCapabilities: missingCapabilities().map(([key, { owner }]) => ({ key, owner })),
+          outcomes,
+        }).pipe(
+          Effect.flatMap((json) => fileSystem.writeFileString(reportPath, json)),
+          Effect.as(reportPath),
+          Effect.orElseSucceed(() => `not written (${reportPath})`),
+        );
+        const counts = Object.entries(summary.byTag)
+          .flatMap(([tag, count]) => (count > 0 ? [`${tag} ${String(count)}`] : []))
+          .join(', ');
+        yield* Console.log(`${summary.exitCode === 0 ? 'PASS' : 'FAIL'}    summary      ${counts} | report ${written}`);
+        if (summary.exitCode !== 0) {
+          return yield* new SearchLocalFailed({ message: 'Some search checks did not pass; see the table above.' });
+        }
+        return yield* Effect.void;
+      }),
+    ),
   );
 
 const optionalString = (name: string, description: string) =>
@@ -198,6 +228,7 @@ const cli = Command.make(
     freshnessTimeoutSeconds: Flag.Int('freshness-timeout-seconds').pipe(Flag.withDefault(120)),
     locale: Flag.String('locale').pipe(Flag.withDefault('cs-CZ')),
     readinessTimeoutSeconds: Flag.Int('readiness-timeout-seconds').pipe(Flag.withDefault(300)),
+    reportPath: optionalString('report', 'Where the JSON report is written (default: a new temporary directory)'),
     reuseRunning: Flag.Boolean('reuse-running').pipe(
       Flag.withDescription('Use the containers and owner processes already running instead of starting them'),
       Flag.withDefault(false),
@@ -206,12 +237,11 @@ const cli = Command.make(
       Flag.withDescription('Sequential requests per timed class'),
       Flag.withDefault(20),
     ),
-    staffAccounts: optionalString('staff-accounts', 'JSON file of staff accounts by role (see README.md)'),
     storefrontClientId: optionalString('storefront-client-id', 'client_id of a registered Storefront Client'),
-    storefrontFullPath: optionalString('storefront-full-path', 'Edge path of search.full'),
-    storefrontListPath: optionalString('storefront-list-path', 'Edge path of search.list'),
-    storefrontOrigin: optionalString('storefront-origin', 'Origin of the Storefront API edge (default: the Shell)'),
-    storefrontSuggestionsPath: optionalString('storefront-suggestions-path', 'Edge path of search.suggestions'),
+    storefrontClientPrincipalId: optionalString(
+      'storefront-client-principal-id',
+      "Principal of that Storefront Client, bound to the run's storefront application",
+    ),
     worstCaseMembers: Flag.Int('worst-case-members').pipe(
       Flag.withDescription(`Variants of the worst-case Product, at most ${String(WORST_CASE_MEMBERS)}`),
       Flag.withDefault(WORST_CASE_MEMBERS),

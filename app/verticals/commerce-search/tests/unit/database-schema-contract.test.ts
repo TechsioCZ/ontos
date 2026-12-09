@@ -31,6 +31,7 @@ import { CONFIGURATION_LANE_ROUTINE_SQL } from '../../src/configuration/lifecycl
 import {
   CLAIM_SLICE_RUN_REPLACEMENT_SQL,
   COMMERCE_SEARCH_ROUTINE_SQL,
+  LANE_BUILD_ROUTINE_SQL,
   PROMOTE_LANE_REPLACEMENT_SQL,
   RECOVER_SELLER_SQL,
   RUNNER_WIRING_ROUTINE_SQL,
@@ -351,6 +352,7 @@ describe('Commerce Search database contract', () => {
       'promote_lane(uuid, uuid, uuid, jsonb, integer, text)',
       'read_claim_status(uuid, uuid, uuid, uuid)',
       'read_lane_slice(uuid, uuid, uuid)',
+      'read_lane_work(uuid, uuid)',
       'read_pending_slices(uuid, uuid)',
       'read_reconcile_lanes(uuid, uuid)',
       'read_reconcile_schedule(uuid, uuid, text)',
@@ -450,8 +452,8 @@ describe('Commerce Search database contract', () => {
 
   it('installs the lane Core basis once after configuration', () => {
     const folders = migrationFolders();
-    const [configuration, folder] = folders.slice(-3, -1);
-    expect(folders).toHaveLength(7);
+    const [configuration, folder] = folders.slice(-4, -2);
+    expect(folders).toHaveLength(8);
     expect(configuration).toBe('20261205000649_configuration_lane_routines');
     expect(folder).toMatch(/_lane_core_basis$/u);
     const finalSnapshot = decodeSnapshot(snapshot(folder));
@@ -524,9 +526,9 @@ describe('Commerce Search database contract', () => {
     expect(ddl).toContain('ADD CONSTRAINT "commerce_search_slice_lanes_serving_stamps_ck"');
   });
 
-  it('installs the runner wiring routines, the reconcile pass and the notice generation as the final migration', () => {
+  it('installs the runner wiring routines, the reconcile pass and the notice generation after the lane Core basis', () => {
     const folders = migrationFolders();
-    const [laneCoreBasis, folder] = folders.slice(-2);
+    const [laneCoreBasis, folder] = folders.slice(-3, -1);
     expect(laneCoreBasis).toMatch(/_lane_core_basis$/u);
     expect(folder).toMatch(/_runner_wiring$/u);
     const installed = readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8');
@@ -561,6 +563,18 @@ describe('Commerce Search database contract', () => {
         type: 'jsonb',
       }),
     );
+  });
+
+  it('installs the lane work read as the final migration, without schema changes', () => {
+    const [runnerWiring, folder] = migrationFolders().slice(-2);
+    expect(runnerWiring).toMatch(/_runner_wiring$/u);
+    expect(folder).toMatch(/_lane_build$/u);
+    const installed = readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8');
+    expect(installed).toBe(`${LANE_BUILD_ROUTINE_SQL}\n`);
+    const finalSnapshot = decodeSnapshot(snapshot(folder));
+    const predecessor = decodeSnapshot(snapshot(runnerWiring));
+    expect(finalSnapshot.prevIds).toEqual([predecessor.id]);
+    expect(finalSnapshot.ddl).toEqual(predecessor.ddl);
   });
 
   it('restricts the effective scoped routines and drops obsolete overloads', () => {

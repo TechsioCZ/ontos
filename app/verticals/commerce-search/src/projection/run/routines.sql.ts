@@ -384,6 +384,59 @@ export const runRoutines = {
     JOIN commerce_search.projection_runners runner ON ${runnerScope}
     WHERE ${runScope} AND r.run_id = $3`,
   ),
+  // The lane work of the seller in one document: the Tenant's active search configuration (its generation and,
+  // after the first activation, the active revision's options section), every live slice with its non-retired
+  // lanes, their seal, and the RUNNING run of each lane at the seller's current recovery epoch.
+  readLaneWork: routine(
+    'read_lane_work',
+    [],
+    'work jsonb',
+    `
+    SELECT jsonb_build_object(
+      'activeGeneration', coalesce(h.active_generation, 0),
+      'configuration', (
+        SELECT jsonb_build_object(
+          'businessDefaultsVersion', rv.business_defaults_version, 'options', sec.body, 'revisionId', rv.revision_id
+        )
+        FROM commerce_search.configuration_activations a
+        JOIN commerce_search.configuration_revisions rv ON rv.tenant_id = a.tenant_id AND rv.revision_id = a.revision_id
+        JOIN commerce_search.configuration_sections sec
+          ON sec.tenant_id = rv.tenant_id AND sec.kind = rv.options_kind AND sec.fingerprint = rv.options_fingerprint
+        WHERE a.tenant_id = $1 AND a.generation = h.active_generation
+      ),
+      'slices', coalesce((
+        SELECT jsonb_agg(jsonb_build_object(
+          'languageTag', s.language_tag, 'marketId', s.market_id, 'servingLaneId', s.serving_lane_id,
+          'sliceId', s.slice_id, 'state', s.state, 'storefrontAppId', s.storefront_app_id,
+          'lanes', coalesce((
+            SELECT jsonb_agg(jsonb_build_object(
+              'attributeRoleBindings', l.attribute_role_bindings, 'catalogBasis', l.catalog_basis,
+              'coreActiveRevision', l.core_active_revision::text,
+              'coreInvalidationRevision', l.core_invalidation_revision::text,
+              'coverageDigest', l.coverage_digest, 'coverageSetId', l.coverage_set_id, 'laneId', l.lane_id,
+              'profileFingerprint', l.profile_fingerprint, 'sealRevision', l.seal_revision::text,
+              'sliceBasisKey', l.slice_basis_key, 'state', l.state,
+              'validFromMs', ${epochMs('l.valid_from')}::text, 'validUntilMs', ${epochMs('l.valid_until')}::text,
+              'run', (
+                SELECT jsonb_build_object(
+                  'generationKey', r.generation_key, 'rebuildVersion', r.rebuild_version::text, 'runId', r.run_id
+                )
+                FROM commerce_search.slice_runs r
+                WHERE ${laneRunEpoch} AND r.status = 'RUNNING'
+              )
+            ) ORDER BY l.lane_id)
+            FROM commerce_search.slice_lanes l
+            WHERE l.tenant_id = s.tenant_id AND l.slice_id = s.slice_id AND l.state <> 'RETIRED'
+          ), '[]'::jsonb)
+        ) ORDER BY s.slice_id)
+        FROM commerce_search.discovery_slices s
+        WHERE ${liveSlice}
+      ), '[]'::jsonb)
+    )
+    FROM commerce_search.projection_runners runner
+    LEFT JOIN commerce_search.configuration_heads h ON h.tenant_id = runner.tenant_id
+    WHERE ${runnerScope}`,
+  ),
   // Stored slices of the seller for the planner; the owner basis key is the one recorded with the plan.
   readSlices: routine(
     'read_slices',
@@ -731,3 +784,6 @@ export const RUNNER_WIRING_ROUTINE_SQL = [
   ].map((definition) => renderRoutine(definition)),
   renderRoutine(runRoutines.claimRunnerLease, replaceKeepAcl),
 ].join(statementBreakpoint);
+
+/** The seller's lane work read of the lane-building runner, created once after the runner wiring. */
+export const LANE_BUILD_ROUTINE_SQL = renderRoutine(runRoutines.readLaneWork);

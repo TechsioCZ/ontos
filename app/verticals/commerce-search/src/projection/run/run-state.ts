@@ -177,6 +177,7 @@ const definitions = {
       sliceState: Schema.Literals(['ACTIVE', 'BUILDING', 'PLANNED', 'RETIRED']),
     }),
   ),
+  readLaneWork: define(runRoutines.readLaneWork, Schema.Struct({ work: Schema.Json })),
   readPendingSlices: define(runRoutines.readPendingSlices, Schema.Struct({ sliceId: sliceIdSchema })),
   readReconcileLanes: define(runRoutines.readReconcileLanes, ReconcileLaneWireRowSchema),
   readReconcileSchedule: define(runRoutines.readReconcileSchedule, Schema.toEncoded(ScheduleRowSchema)),
@@ -281,7 +282,6 @@ export const rotateProjectionRequests = (
 ) => rewriteRequests(invoker, 'rotate', input);
 
 const millis = (text: Option.Option<string>) => text.pipe(Option.map(Number), Option.getOrNull);
-type JsonRecord = Readonly<Record<string, Schema.Json>> | readonly Schema.Json[];
 const invalidDue = () => unavailable('Projection due time is not an exact epoch millisecond');
 
 /** Seller-fenced release at the end of a delivery; none when another delivery has taken the lease over. */
@@ -348,7 +348,7 @@ export const writeReconcilePass = (
   input: {
     readonly dueAtMs: number;
     readonly observedNoticeGeneration: string;
-    readonly pass: Readonly<Record<string, Schema.Json>>;
+    readonly pass: object;
     readonly runnerId: string;
   },
 ) => {
@@ -559,6 +559,18 @@ export const makeRunState = (
     invoker
       .invoke(definitions.readLaneSlice, [input.laneId])
       .pipe(Effect.flatMap((rows) => atMostOne(rows, runRoutines.readLaneSlice.routineKey))),
+  /** The seller's lane work document under the held runner row: active configuration, live slices and lanes. */
+  readLaneWork: () =>
+    invoker.invoke(definitions.readLaneWork, []).pipe(
+      Effect.mapError(failedRoutine(runRoutines.readLaneWork.routineKey)),
+      Effect.flatMap((rows) => atMostOne(rows, runRoutines.readLaneWork.routineKey)),
+      Effect.flatMap(
+        Option.match({
+          onNone: () => Effect.fail(unavailable('Projection runner row is missing for the lane work read')),
+          onSome: ({ work }) => Effect.succeed(work),
+        }),
+      ),
+    ),
   /** Enrolled slices of the seller that no lane serves, at the current committed recovery epoch. */
   readPendingSlices: () =>
     invoker.invoke(definitions.readPendingSlices, []).pipe(Effect.map((rows) => rows.map(({ sliceId }) => sliceId))),
@@ -618,10 +630,10 @@ export const makeRunState = (
     ),
   /** Compare-and-set one section of the run's records under this delivery's lease; false when refused. */
   writeRunRecord: (input: {
-    readonly expected: JsonRecord | null;
+    readonly expected: object | null;
     readonly runId: string;
     readonly section: RunRecordSection;
-    readonly value: JsonRecord;
+    readonly value: object;
   }) =>
     runnerId === undefined || runnerId.length === 0
       ? Effect.fail(unboundRunner())

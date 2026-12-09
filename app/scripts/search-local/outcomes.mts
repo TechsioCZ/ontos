@@ -111,6 +111,43 @@ export const describeFailure = <Failure,>(failure: Failure): string =>
     },
   });
 
+/** The one-word verdict of an outcome in the run's table. */
+export const HarnessVerdictSchema = Schema.Literals(['BLOCKED', 'FAIL', 'MISSING', 'PASS']);
+export type HarnessVerdict = typeof HarnessVerdictSchema.Type;
+
+export const verdictOf = (outcome: HarnessOutcome): HarnessVerdict =>
+  Match.value(outcome).pipe(
+    Match.tag('Passed', (): HarnessVerdict => 'PASS'),
+    Match.tag('Timing', ({ withinBudget }): HarnessVerdict => (withinBudget ? 'PASS' : 'FAIL')),
+    Match.tag('Blocked', (): HarnessVerdict => 'BLOCKED'),
+    Match.tag('CapabilityMissing', (): HarnessVerdict => 'MISSING'),
+    Match.orElse((): HarnessVerdict => 'FAIL'),
+  );
+
+/** What the table shows after the step: the evidence of a pass, or why it did not pass. */
+const outcomeDetail = (outcome: HarnessOutcome): string =>
+  Match.value(outcome).pipe(
+    Match.tag('Passed', ({ detail }) => detail),
+    Match.tag('Failed', ({ expected, observed }) => `expected ${expected}, observed ${observed}`),
+    Match.tag('OwnerRefused', ({ owner, reason }) => `${owner} refused: ${reason}`),
+    Match.tag('PayloadRefused', ({ issue, owner }) => `${owner} payload refused: ${issue}`),
+    Match.tag('CapabilityMissing', ({ capability, owner }) => `${owner}: ${capability.split(':', 1).join('')}`),
+    Match.tag('Blocked', ({ blockedBy }) => `needs ${blockedBy}`),
+    Match.tag(
+      'Timing',
+      ({ budgetMs, errors, maxMs, p50Ms, samples }) =>
+        `p50 ${String(Math.round(p50Ms))} ms, max ${String(Math.round(maxMs))} ms, budget ${String(budgetMs)} ms, ${String(errors)}/${String(samples)} errors`,
+    ),
+    Match.exhaustive,
+  );
+
+/** One line of the run's PASS/FAIL table: verdict, phase, step and its evidence, never wrapped. */
+export const tableLine = (outcome: HarnessOutcome): string => {
+  const detail = outcomeDetail(outcome).replaceAll(/\s+/gu, ' ').trim();
+  const line = `${verdictOf(outcome).padEnd(7)} ${outcome.phase.padEnd(12)} ${outcome.step}`;
+  return detail.length === 0 ? line : `${line} | ${detail}`;
+};
+
 export interface HarnessSummary {
   readonly byTag: Readonly<Record<HarnessOutcome['_tag'], number>>;
   readonly exitCode: 0 | 1;

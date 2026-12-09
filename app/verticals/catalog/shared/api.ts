@@ -103,6 +103,8 @@ import { GtinHistoryApi } from './apis/gtin-history.ts';
 import { GuestProductClassificationApi } from '@app/catalog-selection-contracts/guest-product-classification';
 import { ImportSourceAssertionActionApi } from './apis/import-source-assertion-action.ts';
 import { ImportSourceAssertionRecoveryApi } from './apis/import-source-assertion-recovery.ts';
+import { ListProductCategoriesApi } from './apis/list-product-categories.ts';
+import { ListProductsApi } from './apis/list-products.ts';
 import { ListRecordedVariantsApi } from './apis/list-recorded-variants.ts';
 import { ManufacturerRelationCurrentApi } from './apis/manufacturer-relation-current.ts';
 import { ManufacturerRelationHistoryApi } from './apis/manufacturer-relation-history.ts';
@@ -349,6 +351,8 @@ type CatalogApiGroups = GroupsOf<
   | typeof GuestProductClassificationApi
   | typeof ImportSourceAssertionActionApi
   | typeof ImportSourceAssertionRecoveryApi
+  | typeof ListProductCategoriesApi
+  | typeof ListProductsApi
   | typeof ListRecordedVariantsApi
   | typeof ManufacturerRelationCurrentApi
   | typeof ManufacturerRelationHistoryApi
@@ -572,6 +576,8 @@ export const catalogApi: CatalogApi = HttpApi.make('CatalogApi')
   .addHttpApi(GuestProductClassificationApi)
   .addHttpApi(ImportSourceAssertionActionApi)
   .addHttpApi(ImportSourceAssertionRecoveryApi)
+  .addHttpApi(ListProductCategoriesApi)
+  .addHttpApi(ListProductsApi)
   .addHttpApi(ListRecordedVariantsApi)
   .addHttpApi(ManufacturerRelationCurrentApi)
   .addHttpApi(ManufacturerRelationHistoryApi)
@@ -1249,6 +1255,22 @@ export const catalogPublicOperationContracts = {
     authorityBundle: 'CATALOG_READER',
     businessTarget: catalogSourceBusinessTarget,
     permission: 'commerce.catalog.read.import-source-assertion-recovery',
+    scope: 'tenant',
+    version: '1',
+  },
+  'commerce.catalog.api.list-product-categories': {
+    accessKind: 'read',
+    authorityBundle: 'CATALOG_READER',
+    businessTarget: productCategoryBusinessTarget,
+    permission: 'commerce.catalog.read.list-product-categories',
+    scope: 'tenant',
+    version: '1',
+  },
+  'commerce.catalog.api.list-products': {
+    accessKind: 'read',
+    authorityBundle: 'CATALOG_READER',
+    businessTarget: 'product',
+    permission: 'commerce.catalog.read.list-products',
     scope: 'tenant',
     version: '1',
   },
@@ -2638,6 +2660,8 @@ export const catalogAuthorityBundles = {
     'commerce.catalog.read.product-variant-snapshot',
     'commerce.catalog.read.pricing-purpose-equivalence',
     'commerce.catalog.read.effective-attribute-values-current',
+    'commerce.catalog.read.list-product-categories',
+    'commerce.catalog.read.list-products',
     'commerce.catalog.read.list-recorded-variants',
     'commerce.catalog.read.product-history',
     'commerce.catalog.read.variant-history',

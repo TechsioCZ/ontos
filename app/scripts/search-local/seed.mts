@@ -1,4 +1,4 @@
-import { Clock, DateTime, Effect, Option, Schema } from 'effect';
+import { Clock, DateTime, Effect, Option, Ref, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import type { HttpClient } from 'effect/http';
 
@@ -17,6 +17,8 @@ import {
 } from '../../verticals/catalog/shared/actions/localized-facts.ts';
 import { RenameProductCategoryPayloadSchema } from '../../verticals/catalog/shared/actions/rename-product-category.ts';
 import { RenameSkuPayloadSchema } from '../../verticals/catalog/shared/actions/rename-sku.ts';
+import { RetireProductCategoryPayloadSchema } from '../../verticals/catalog/shared/actions/retire-product-category.ts';
+import { RetireProductPayloadSchema } from '../../verticals/catalog/shared/actions/retire-product.ts';
 import { executeAddProductCategoryAssignmentWithAuthorization } from '../../verticals/catalog/src/api/add-product-category-assignment-action-client.ts';
 import { executeAssignSkuWithAuthorization } from '../../verticals/catalog/src/api/assign-sku-action-client.ts';
 import { executeConfirmGtinWithAuthorization } from '../../verticals/catalog/src/api/confirm-gtin-action-client.ts';
@@ -26,6 +28,8 @@ import { executeCreateProductWithAuthorization } from '../../verticals/catalog/s
 import { executeCreateVariantWithAuthorization } from '../../verticals/catalog/src/api/create-variant-action-client.ts';
 import { executeRenameProductCategoryWithAuthorization } from '../../verticals/catalog/src/api/rename-product-category-action-client.ts';
 import { executeRenameSkuWithAuthorization } from '../../verticals/catalog/src/api/rename-sku-action-client.ts';
+import { executeRetireProductCategoryWithAuthorization } from '../../verticals/catalog/src/api/retire-product-category-action-client.ts';
+import { executeRetireProductWithAuthorization } from '../../verticals/catalog/src/api/retire-product-action-client.ts';
 import { executeSetProductLocalizedFactsWithAuthorization } from '../../verticals/catalog/src/api/set-product-localized-facts-action-client.ts';
 import { executeSetVariantLocalizedFactsWithAuthorization } from '../../verticals/catalog/src/api/set-variant-localized-facts-action-client.ts';
 import {
@@ -41,19 +45,27 @@ import { executePublishRevisionWithAuthorization } from '../../verticals/content
 import { executeRenameContentWithAuthorization } from '../../verticals/content/src/api/rename-content-action-client.ts';
 import { executeSaveRevisionWithAuthorization } from '../../verticals/content/src/api/save-revision-action-client.ts';
 import {
+  ArchivePartyPayloadSchema,
   CreatePartyPayloadSchema,
   UpdatePartyPayloadSchema,
 } from '../../verticals/party-registry/shared/command-api.ts';
 import {
+  archivePartyWithAuthorization,
   createPartyWithAuthorization,
   updatePartyWithAuthorization,
 } from '../../verticals/party-registry/src/api/party-command-client.ts';
 import { CreatePaymentTermPayloadSchema } from '../../verticals/payment-term-catalog/shared/actions/create-payment-term.ts';
+import { RetirePaymentTermPayloadSchema } from '../../verticals/payment-term-catalog/shared/actions/retire-payment-term.ts';
 import { executeCreatePaymentTermWithAuthorization } from '../../verticals/payment-term-catalog/src/api/create-payment-term-action-client.ts';
+import { executeRetirePaymentTermWithAuthorization } from '../../verticals/payment-term-catalog/src/api/retire-payment-term-action-client.ts';
 import { CreatePriceGroupPayloadSchema } from '../../verticals/price-group-catalog/shared/actions/create-price-group.ts';
+import { RetirePriceGroupPayloadSchema } from '../../verticals/price-group-catalog/shared/actions/retire-price-group.ts';
 import { executeCreatePriceGroupWithAuthorization } from '../../verticals/price-group-catalog/src/api/create-price-group-action-client.ts';
+import { executeRetirePriceGroupWithAuthorization } from '../../verticals/price-group-catalog/src/api/retire-price-group-action-client.ts';
+import { ArchiveProjectPayloadSchema } from '../../verticals/projects/shared/actions/archive-project.ts';
 import { CreateProjectPayloadSchema } from '../../verticals/projects/shared/actions/create-project.ts';
 import { UpdateProjectPayloadSchema } from '../../verticals/projects/shared/actions/update-project.ts';
+import { executeArchiveProjectWithAuthorization } from '../../verticals/projects/src/api/archive-project-action-client.ts';
 import { executeCreateProjectWithAuthorization } from '../../verticals/projects/src/api/create-project-action-client.ts';
 import { executeUpdateProjectWithAuthorization } from '../../verticals/projects/src/api/update-project-action-client.ts';
 import { CreateTaxRulePayloadSchema } from '../../verticals/tax/shared/actions/tax-governance.ts';
@@ -67,16 +79,18 @@ import { runStep } from './recorder.mts';
 import type { HarnessStepError } from './outcomes.mts';
 import { REALISTIC_SEED, SEED_LOCALES, longText, recordMarker, tokenSeed, worstCaseCodes } from './seed-data.mts';
 import type { StaffSession } from './session.mts';
+import type { StorefrontMarket, StorefrontProductSeed } from './storefront-setup.mts';
 
 /*
  * Seeds one run through the owners' governed Actions, as the Local Tenant's owner: parties, categories, realistic
  * products, the worst-case Product, projects, content, a payment term, a price group, a tax rule and a market. Each
- * searchable record is returned with the word that finds it and, where the owner publishes a rename, the rename
- * itself, so the staff checks can prove the corpus changes with the owner's own commit.
+ * searchable record is returned with the word that finds it and, where the owner publishes them, its rename and its
+ * archive (retire), so the staff checks can prove the corpus changes with the owner's own commit.
  */
 
 const PHASE = 'seed';
 const CATALOG = 'catalog';
+const PARTY_REGISTRY = 'party-registry';
 const CATALOG_MODULE = 'commerce.catalog';
 const STAFF_PHASE = 'staff-search';
 const PAYMENT_TERM_STEP = 'payment term';
@@ -92,22 +106,38 @@ export interface SeedContext {
   readonly worstCaseMembers: number;
 }
 
-export const SearchableKindSchema = Schema.Literals(['category', 'content', 'party', 'product', 'project']);
+export const SearchableKindSchema = Schema.Literals([
+  'category',
+  'content',
+  'party',
+  'payment-term',
+  'price-group',
+  'product',
+  'project',
+  'tax-rule',
+]);
 export type SearchableKind = typeof SearchableKindSchema.Type;
 
+type OwnerStep = Effect.Effect<unknown, HarnessStepError, OwnerClientServices>;
+
 export interface SearchableRecord {
+  /** Archives (retires) the record through the owner's own Action; it must leave search in the same commit. */
+  readonly archive: Option.Option<OwnerStep>;
   readonly kind: SearchableKind;
   readonly marker: string;
   readonly moduleId: string;
   readonly ordinal: number;
   /** Renames the record so that its title carries `marker` instead, through the owner's own Action. */
-  readonly rename: Option.Option<(marker: string) => Effect.Effect<unknown, HarnessStepError, OwnerClientServices>>;
+  readonly rename: Option.Option<(marker: string) => OwnerStep>;
   readonly resourceId: string;
 }
 
 export interface SeedResult {
-  readonly marketId: Option.Option<string>;
+  readonly market: Option.Option<StorefrontMarket>;
   readonly records: readonly SearchableRecord[];
+  /** The realistic Products as Catalog created them, for the storefront to publish. */
+  readonly storefrontProducts: readonly StorefrontProductSeed[];
+  readonly worstCase: Option.Option<StorefrontProductSeed>;
   readonly worstCaseProductId: Option.Option<string>;
 }
 
@@ -165,7 +195,7 @@ const seedParties = (context: SeedContext, offset: number) =>
       const validFrom = yield* isoNow;
       const created = yield* runStep(
         governedAction({
-          audience: 'party-registry',
+          audience: PARTY_REGISTRY,
           candidate: {
             candidate: {
               ...named,
@@ -204,7 +234,25 @@ const seedParties = (context: SeedContext, offset: number) =>
       );
       if (Option.isSome(created)) {
         const partyRef = created.value;
+        // A new Party is at revision 1; the rename answers the revision the archive must expect.
+        const revision = yield* Ref.make(1);
         records.push({
+          archive: Option.some(
+            Ref.get(revision).pipe(
+              Effect.flatMap((expectedRevision) =>
+                governedAction({
+                  audience: PARTY_REGISTRY,
+                  candidate: { expectedRevision, partyRef, reason: reason(context) },
+                  execute: partyCommand(archivePartyWithAuthorization),
+                  idempotencyKey: idempotencyKey(context, `${step} archive`),
+                  phase: STAFF_PHASE,
+                  schema: ArchivePartyPayloadSchema,
+                  session: context.session,
+                  step: `${step} archive`,
+                }),
+              ),
+            ),
+          ),
           kind: 'party',
           marker,
           moduleId: 'party.registry',
@@ -213,7 +261,7 @@ const seedParties = (context: SeedContext, offset: number) =>
             isoNow.pipe(
               Effect.flatMap((renamedFrom) =>
                 governedAction({
-                  audience: 'party-registry',
+                  audience: PARTY_REGISTRY,
                   candidate: {
                     ...partyNames(candidate, renamed),
                     expectedRevision: 1,
@@ -230,6 +278,7 @@ const seedParties = (context: SeedContext, offset: number) =>
                   step: `${step} rename`,
                 }),
               ),
+              Effect.tap((updated) => Ref.set(revision, updated.revision)),
             ),
           ),
           resourceId: partyRef.resourceId,
@@ -264,29 +313,46 @@ const seedCategories = (context: SeedContext, offset: number) =>
         (result) => passed(PHASE, step, result.category.categoryRef.resourceId),
       );
       if (Option.isSome(created)) {
-        const { categoryRef, revision } = created.value.category;
+        const { categoryRef } = created.value.category;
+        const revision = yield* Ref.make(created.value.category.revision);
         parentRef = Option.some(catalogRef(context, categoryRef.resourceType, categoryRef.resourceId));
         records.push({
+          archive: Option.some(
+            Ref.get(revision).pipe(
+              Effect.flatMap((expectedRevision) =>
+                governedAction({
+                  audience: CATALOG,
+                  candidate: { categoryRef, expectedRevision, reason: reason(context) },
+                  execute: executeRetireProductCategoryWithAuthorization,
+                  idempotencyKey: idempotencyKey(context, `${step} retire`),
+                  phase: STAFF_PHASE,
+                  schema: RetireProductCategoryPayloadSchema,
+                  session: context.session,
+                  step: `${step} retire`,
+                }),
+              ),
+            ),
+          ),
           kind: 'category',
           marker,
           moduleId: CATALOG_MODULE,
           ordinal,
           rename: Option.some((renamed: string) =>
-            governedAction({
-              audience: CATALOG,
-              candidate: {
-                categoryRef,
-                expectedRevision: revision,
-                name: `${name} ${renamed}`,
-                reason: reason(context),
-              },
-              execute: executeRenameProductCategoryWithAuthorization,
-              idempotencyKey: idempotencyKey(context, `${step} rename`),
-              phase: STAFF_PHASE,
-              schema: RenameProductCategoryPayloadSchema,
-              session: context.session,
-              step: `${step} rename`,
-            }),
+            Ref.get(revision).pipe(
+              Effect.flatMap((expectedRevision) =>
+                governedAction({
+                  audience: CATALOG,
+                  candidate: { categoryRef, expectedRevision, name: `${name} ${renamed}`, reason: reason(context) },
+                  execute: executeRenameProductCategoryWithAuthorization,
+                  idempotencyKey: idempotencyKey(context, `${step} rename`),
+                  phase: STAFF_PHASE,
+                  schema: RenameProductCategoryPayloadSchema,
+                  session: context.session,
+                  step: `${step} rename`,
+                }),
+              ),
+              Effect.tap((renamedCategory) => Ref.set(revision, renamedCategory.category.revision)),
+            ),
           ),
           resourceId: categoryRef.resourceId,
         });
@@ -333,12 +399,13 @@ const createProduct = (context: SeedContext, step: string, name: string, seed: n
         step: `${step} facts ${locale}`,
       });
     }
-    return { productRef, variantId: created.variantId };
+    return { productRef, revision: created.product.revision, variantId: created.variantId };
   });
 
 const seedProducts = (context: SeedContext, offset: number, categoryIds: readonly string[]) =>
   Effect.gen(function* products() {
     const records: SearchableRecord[] = [];
+    const storefront: StorefrontProductSeed[] = [];
     for (const [index, name] of REALISTIC_SEED.products.entries()) {
       const ordinal = offset + index;
       const marker = recordMarker(context.token, ordinal);
@@ -346,7 +413,8 @@ const seedProducts = (context: SeedContext, offset: number, categoryIds: readonl
       const categoryId = categoryIds[index % Math.max(1, categoryIds.length)];
       const created = yield* runStep(
         Effect.gen(function* productWithCategory() {
-          const { productRef } = yield* createProduct(context, step, `${name} ${marker}`, ordinal);
+          const product = yield* createProduct(context, step, `${name} ${marker}`, ordinal);
+          const { productRef } = product;
           if (categoryId !== undefined) {
             yield* governedAction({
               audience: CATALOG,
@@ -363,22 +431,36 @@ const seedProducts = (context: SeedContext, offset: number, categoryIds: readonl
               step: `${step} category`,
             });
           }
-          return productRef;
+          return product;
         }),
-        (productRef) => passed(PHASE, step, productRef.resourceId),
+        ({ productRef }) => passed(PHASE, step, productRef.resourceId),
       );
       if (Option.isSome(created)) {
+        const { productRef, revision, variantId } = created.value;
+        storefront.push({ productId: productRef.resourceId, revision, step, variantId });
         records.push({
+          archive: Option.some(
+            governedAction({
+              audience: CATALOG,
+              candidate: { expectedRevision: revision, productRef, reason: reason(context) },
+              execute: executeRetireProductWithAuthorization,
+              idempotencyKey: idempotencyKey(context, `${step} retire`),
+              phase: STAFF_PHASE,
+              schema: RetireProductPayloadSchema,
+              session: context.session,
+              step: `${step} retire`,
+            }),
+          ),
           kind: 'product',
           marker,
           moduleId: CATALOG_MODULE,
           ordinal,
           rename: Option.none(),
-          resourceId: created.value.resourceId,
+          resourceId: productRef.resourceId,
         });
       }
     }
-    return records;
+    return { records, storefront };
   });
 
 /** The four codes of one member: a SKU renamed once and a GTIN corrected once (current + historical of each). */
@@ -464,7 +546,7 @@ const seedWorstCase = (context: SeedContext) =>
     Effect.gen(function* worstCase() {
       const startedAt = yield* Clock.currentTimeMillis;
       const step = 'worst-case product';
-      const { productRef, variantId } = yield* createProduct(
+      const { productRef, revision, variantId } = yield* createProduct(
         context,
         step,
         `Sada nářadí ${longText('cs-CZ', 3, 160)} ${context.token}`,
@@ -526,7 +608,11 @@ const seedWorstCase = (context: SeedContext) =>
         yield* seedMemberCodes(context, member, memberVariantId);
       }
       const endedAt = yield* Clock.currentTimeMillis;
-      return { elapsedMs: endedAt - startedAt, productId: productRef.resourceId };
+      return {
+        elapsedMs: endedAt - startedAt,
+        productId: productRef.resourceId,
+        storefront: { productId: productRef.resourceId, revision, step, variantId } satisfies StorefrontProductSeed,
+      };
     }),
     ({ elapsedMs, productId }) =>
       passed(
@@ -560,6 +646,18 @@ const seedProjects = (context: SeedContext, offset: number) =>
       if (Option.isSome(created)) {
         const { projectId } = created.value;
         records.push({
+          archive: Option.some(
+            governedAction({
+              audience: 'projects',
+              candidate: { projectId },
+              execute: executeArchiveProjectWithAuthorization,
+              idempotencyKey: idempotencyKey(context, `${step} archive`),
+              phase: STAFF_PHASE,
+              schema: ArchiveProjectPayloadSchema,
+              session: context.session,
+              step: `${step} archive`,
+            }),
+          ),
           kind: 'project',
           marker,
           moduleId: 'projects',
@@ -657,6 +755,8 @@ const seedContents = (context: SeedContext, offset: number) =>
       if (Option.isSome(created)) {
         const { contentId, version } = created.value;
         records.push({
+          // No Content is ever deleted or archived, so no owner Action takes its entry out of the corpus.
+          archive: Option.none(),
           kind: 'content',
           marker,
           moduleId: 'commerce.content',
@@ -680,19 +780,24 @@ const seedContents = (context: SeedContext, offset: number) =>
     return records;
   });
 
-/** Payment term, price group, tax rule and market: the commerce facts a storefront lane is built over. */
-const seedCommerceFacts = (context: SeedContext) =>
-  Effect.gen(function* commerceFacts() {
+/**
+ * The Payment Term, the Price Group and the Tax Rule of the run, each a searchable record whose title carries its
+ * word and, where the owner publishes one, its retirement.
+ */
+const seedGovernanceRecords = (context: SeedContext, offset: number) =>
+  Effect.gen(function* governanceRecords() {
     const now = yield* isoNow;
     const code = context.token.toUpperCase();
-    yield* runStep(
+    const records: SearchableRecord[] = [];
+    const paymentTermMarker = recordMarker(context.token, offset);
+    const paymentTerm = yield* runStep(
       governedAction({
         audience: 'payment-term-catalog',
         candidate: {
           activeFrom: now,
           code: `${code}_NET30`,
           description: longText('cs-CZ', 11, 2000),
-          name: `Splatnost 30 dní ${context.token}`,
+          name: `Splatnost 30 dní ${paymentTermMarker}`,
           reason: reason(context),
           semantics: {
             calculationRuleVersion: 2,
@@ -711,7 +816,47 @@ const seedCommerceFacts = (context: SeedContext) =>
       }),
       (result) => passed(PHASE, PAYMENT_TERM_STEP, result.paymentTermRef.resourceId),
     );
-    yield* runStep(
+    if (Option.isSome(paymentTerm)) {
+      const { metadataRevision, paymentTermRef } = paymentTerm.value;
+      records.push({
+        archive: Option.some(
+          isoNow.pipe(
+            Effect.flatMap((retiredAt) =>
+              governedAction({
+                audience: 'payment-term-catalog',
+                candidate: {
+                  affectedUseAssessment: {
+                    currentCustomerEntitlementCount: 0,
+                    evidenceReference: `search-local:${context.runId}`,
+                    observedAt: retiredAt,
+                    openPurchaseCount: 0,
+                  },
+                  affectedUseDisposition: { kind: 'REJECT_IF_IN_USE' },
+                  effectiveAt: retiredAt,
+                  expectedMetadataRevision: metadataRevision,
+                  paymentTermRef,
+                  reason: reason(context),
+                },
+                execute: executeRetirePaymentTermWithAuthorization,
+                idempotencyKey: idempotencyKey(context, `${PAYMENT_TERM_STEP} retire`),
+                phase: STAFF_PHASE,
+                schema: RetirePaymentTermPayloadSchema,
+                session: context.session,
+                step: `${PAYMENT_TERM_STEP} retire`,
+              }),
+            ),
+          ),
+        ),
+        kind: 'payment-term',
+        marker: paymentTermMarker,
+        moduleId: paymentTermRef.moduleId,
+        ordinal: offset,
+        rename: Option.none(),
+        resourceId: paymentTermRef.resourceId,
+      });
+    }
+    const priceGroupMarker = recordMarker(context.token, offset + 1);
+    const priceGroup = yield* runStep(
       governedAction({
         audience: 'price-group-catalog',
         candidate: {
@@ -719,7 +864,7 @@ const seedCommerceFacts = (context: SeedContext) =>
           classificationPurpose: 'Velkoobchodní zákazníci pro lokální test vyhledávání',
           compatibilityContracts: [{ contractId: 'commerce.pricing.price-group', version: 1 }],
           description: longText('cs-CZ', 13, 1500),
-          displayName: `VIP ${context.token}`,
+          displayName: `VIP ${priceGroupMarker}`,
           effectiveFrom: now,
           effectiveTo: null,
           expectedCatalogRevision: 0,
@@ -732,9 +877,50 @@ const seedCommerceFacts = (context: SeedContext) =>
         session: context.session,
         step: PRICE_GROUP_STEP,
       }),
-      () => passed(PHASE, PRICE_GROUP_STEP),
+      (result) =>
+        passed(PHASE, PRICE_GROUP_STEP, 'acceptance' in result ? result.acceptance.priceGroupRef.resourceId : ''),
     );
-    yield* runStep(
+    // A replayed creation answers no acceptance; a fresh run never replays, so it simply has no Price Group record.
+    if (Option.isSome(priceGroup) && 'acceptance' in priceGroup.value) {
+      const { acceptance } = priceGroup.value;
+      records.push({
+        archive: Option.some(
+          isoNow.pipe(
+            Effect.flatMap((retiredAt) =>
+              governedAction({
+                audience: 'price-group-catalog',
+                candidate: {
+                  effectiveAt: retiredAt,
+                  expectedCurrent: {
+                    catalogRevision: acceptance.acceptedCatalogRevision,
+                    definitionRevisionId: acceptance.definitionRevisionId,
+                    definitionRevisionNumber: acceptance.definitionRevisionNumber,
+                    meaningFingerprint: acceptance.meaningFingerprint,
+                    priceGroupRef: acceptance.priceGroupRef,
+                  },
+                  reason: reason(context),
+                },
+                execute: executeRetirePriceGroupWithAuthorization,
+                idempotencyKey: idempotencyKey(context, `${PRICE_GROUP_STEP} retire`),
+                phase: STAFF_PHASE,
+                schema: RetirePriceGroupPayloadSchema,
+                session: context.session,
+                step: `${PRICE_GROUP_STEP} retire`,
+              }),
+            ),
+          ),
+        ),
+        kind: 'price-group',
+        marker: priceGroupMarker,
+        moduleId: acceptance.priceGroupRef.moduleId,
+        ordinal: offset + 1,
+        rename: Option.none(),
+        resourceId: acceptance.priceGroupRef.resourceId,
+      });
+    }
+    // The Tax Rule's title is its stable code, so the code is the record's word itself.
+    const taxRuleMarker = recordMarker(context.token, offset + 2);
+    const taxRule = yield* runStep(
       governedAction({
         audience: 'tax',
         candidate: {
@@ -749,7 +935,7 @@ const seedCommerceFacts = (context: SeedContext) =>
           meaningKind: 'VAT_RATE',
           provenanceRef: `search-local:${context.runId}`,
           reason: reason(context),
-          stableCode: `vat-${context.token}`,
+          stableCode: taxRuleMarker,
         },
         execute: executeCreateTaxRuleWithAuthorization,
         idempotencyKey: idempotencyKey(context, 'tax rule'),
@@ -760,7 +946,27 @@ const seedCommerceFacts = (context: SeedContext) =>
       }),
       (result) => passed(PHASE, 'tax rule', result.taxRuleRef.resourceId),
     );
-    const marketId = yield* newId;
+    if (Option.isSome(taxRule)) {
+      const { taxRuleRef } = taxRule.value;
+      records.push({
+        // A Tax Rule is never archived: ending a revision keeps the rule and needs its basis fingerprint.
+        archive: Option.none(),
+        kind: 'tax-rule',
+        marker: taxRuleMarker,
+        moduleId: taxRuleRef.moduleId,
+        ordinal: offset + 2,
+        rename: Option.none(),
+        resourceId: taxRuleRef.resourceId,
+      });
+    }
+    return records;
+  });
+
+/** The market the storefront lane is built over. */
+const seedCommerceFacts = (context: SeedContext) =>
+  Effect.gen(function* commerceFacts() {
+    const now = yield* isoNow;
+    const code = context.token.toUpperCase();
     return yield* runStep(
       governedAction({
         audience: 'commerce-market-catalog',
@@ -770,7 +976,7 @@ const seedCommerceFacts = (context: SeedContext) =>
           jurisdictions: [{ code: 'CZ', kind: 'COUNTRY' }],
           lifecycle: 'ACTIVE',
           marketCode: `${code}_B2C`,
-          marketId,
+          marketId: yield* newId,
           purpose: `Local search harness market ${context.token}`,
           reason: reason(context),
           sellingLegalEntityRef: {
@@ -787,8 +993,8 @@ const seedCommerceFacts = (context: SeedContext) =>
         schema: CreateMarketPayloadSchema,
         session: context.session,
         step: 'market',
-      }).pipe(Effect.as(marketId)),
-      (id) => passed(PHASE, 'market', id),
+      }),
+      ({ marketRef }) => passed(PHASE, 'market', marketRef.resourceId),
     );
   });
 
@@ -806,12 +1012,13 @@ export const seedRun = (context: SeedContext) =>
     const worstCase = yield* seedWorstCase(context);
     const projects = yield* seedProjects(context, 30);
     const contents = yield* seedContents(context, 40);
-    const marketId = yield* seedCommerceFacts(context);
-    yield* reportMissing('storefront application', 'storefrontApplication');
-    yield* reportMissing('storefront assortment', 'assortmentPublication');
+    const governance = yield* seedGovernanceRecords(context, 50);
+    const market = yield* seedCommerceFacts(context);
     return {
-      marketId,
-      records: [...parties, ...categories, ...products, ...projects, ...contents],
+      market,
+      records: [...parties, ...categories, ...products.records, ...projects, ...contents, ...governance],
+      storefrontProducts: products.storefront,
+      worstCase: worstCase.pipe(Option.map(({ storefront }) => storefront)),
       worstCaseProductId: worstCase.pipe(Option.map(({ productId }) => productId)),
     } satisfies SeedResult;
   });

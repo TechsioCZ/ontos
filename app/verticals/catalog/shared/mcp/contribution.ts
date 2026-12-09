@@ -639,6 +639,18 @@ export const catalogMcpContribution = defineOntosMcpContribution({
     },
     'guest-product-classification': 'hidden',
     'import-source-assertion-recovery': 'hidden',
+    'list-product-categories': {
+      title: {
+        cs: 'Seznam kategorií produktů',
+        en: 'Product categories',
+      },
+    },
+    'list-products': {
+      title: {
+        cs: 'Seznam produktů',
+        en: 'Products',
+      },
+    },
     'list-recorded-variants': {
       title: {
         cs: 'Seznam evidovaných variant',

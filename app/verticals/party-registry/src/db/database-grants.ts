@@ -34,10 +34,10 @@ const PARTY_TABLES = [
 
 /**
  * SECURITY DEFINER routine in schema contacts that deletes only expired gateway assertion redemptions.
- * The request role prunes through it and holds no DELETE on the table.
+ * The generated redemption runtime sweeps through it; the request role holds no DELETE on the table.
  */
-export const PRUNE_EXPIRED_GATEWAY_ASSERTION_REDEMPTIONS_SIGNATURE =
-  'contacts.prune_expired_gateway_assertion_redemptions(timestamp with time zone)';
+const SWEEP_EXPIRED_GATEWAY_ASSERTION_REDEMPTIONS_SIGNATURE =
+  'contacts.sweep_expired_gateway_assertion_redemptions(double precision,integer)';
 
 const CONTACTS_PROFILE_TABLES = ['organization_engagement_profiles', 'person_engagement_profiles'] as const;
 
@@ -129,7 +129,7 @@ export const PARTY_REGISTRY_REQUEST_DATABASE_GRANTS: DatabaseRoleGrants = {
         table: 'contacts.gateway_assertion_redemptions',
         privileges: ['select', 'insert'],
         reason:
-          'Party auth/gateway-assertion-redemption-runtime records single-use gateway assertion jti values; pruning goes through the contacts prune routine',
+          'Party auth/gateway-assertion-redemption-runtime records single-use gateway assertion jti values; the expiry sweep goes through the contacts sweep routine',
       },
       {
         table: 'core.tenants',
@@ -222,7 +222,7 @@ export const PARTY_REGISTRY_REQUEST_DATABASE_GRANTS: DatabaseRoleGrants = {
     ...TRUST_ROUTINES.flatMap(({ executableBy, signature }) =>
       executableBy.includes(PARTY_REGISTRY_REQUEST_IDENTITY.role) ? [signature] : [],
     ),
-    PRUNE_EXPIRED_GATEWAY_ASSERTION_REDEMPTIONS_SIGNATURE,
+    SWEEP_EXPIRED_GATEWAY_ASSERTION_REDEMPTIONS_SIGNATURE,
     'party.issue_ico_correlation_witness(uuid)',
     'party.observe_ico_correlation_coverage(uuid[],jsonb)',
     ...STRUCTURED_SEARCH_STAFF_ROUTINES,

@@ -169,8 +169,9 @@ export const SHARED_RUNTIME_TABLE_GRANT_EXCEPTIONS = [
     table: 'commerce_market_catalog.market_retirement_admissions',
   },
   {
-    privileges: ['select', 'insert'],
-    reason: 'The Symmy receiver records one-use gateway assertions before opening business scope',
+    privileges: ['select', 'insert', 'delete'],
+    reason:
+      'The Symmy receiver records one-use gateway assertions before opening business scope and sweeps expired ones',
     table: 'symmy_integration.gateway_assertion_redemptions',
   },
   {

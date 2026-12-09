@@ -249,8 +249,8 @@ it.layer(evidenceLayer, { excludeTestServices: true, timeout: 120_000 })((suite)
           redemptionIssuer,
         ]),
       ).toBe(true);
-      // A caller-supplied cutoff in the future cannot reach rows that have not expired.
-      yield* query(runtime, `select contacts.prune_expired_gateway_assertion_redemptions(now() + interval '1 day')`);
+      // A caller-supplied negative retention cannot reach rows that have not expired.
+      yield* query(runtime, 'select contacts.sweep_expired_gateway_assertion_redemptions(-86400, 1000)');
       expect(
         yield* query(
           admin,

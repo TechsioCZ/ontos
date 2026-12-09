@@ -12,6 +12,8 @@ import { Result, Schema } from 'effect';
 // <generated-module-manifest-imports>
 import { archiveProjectAction } from './src/actions/archive-project.action.ts';
 import { createProjectAction } from './src/actions/create-project.action.ts';
+import { ListProjectsApi } from './shared/apis/list-projects.ts';
+import { listProjectsRead } from './src/api/list-projects.read.ts';
 import { moveProjectAction } from './src/actions/move-project.action.ts';
 import { ProjectOwnerCandidatesApi } from './shared/apis/project-owner-candidates.ts';
 import { ReadProjectApi } from './shared/apis/read-project.ts';
@@ -51,10 +53,16 @@ export const projectsRuntimeManifest: VerticalRuntimeRegistrationInput['manifest
     ],
     api: {
       // <generated-module-manifest-apis>
+      'list-projects': ListProjectsApi,
       'project-owner-candidates': ProjectOwnerCandidatesApi,
       'read-project': ReadProjectApi,
       // </generated-module-manifest-apis>
     },
+    operationContracts: [
+      // <generated-module-manifest-operation-contracts>
+      { apiKey: 'list-projects', operationKey: 'listProjects.execute', registration: listProjectsRead },
+      // </generated-module-manifest-operation-contracts>
+    ],
     shellContributions: {
       mediaAttachments: [],
       navigation: [
@@ -117,6 +125,11 @@ export const projectsRuntimeDeclaration: VerticalRuntimeRegistrationInput = {
   outboxWorkers: [
     // <generated-module-registration-workers>
     // </generated-module-registration-workers>
+  ],
+  reads: [
+    // <generated-module-registration-reads>
+    listProjectsRead,
+    // </generated-module-registration-reads>
   ],
 };
 
