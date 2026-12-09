@@ -1,6 +1,7 @@
 import { COUNTERPARTY_INVITATION_COMMUNICATION as INVITATION } from '@app/counterparty-invitation-contracts/counterparty-invitation-communication';
 
 import { TemplateLanguageSchema } from '../../../shared/template-revision.ts';
+import type { SeedCopyApproval } from '../../../shared/template-revision.ts';
 import { INVITATION_PLACEHOLDERS } from './approved-registry.ts';
 
 /**
@@ -8,14 +9,22 @@ import { INVITATION_PLACEHOLDERS } from './approved-registry.ts';
  * an authorised administrator MAY prepare and activate as an own Template Revision, and nothing else: template
  * resolution never uses it, so an untouched Tenant has no text for this type and nothing is sent.
  *
- * The wording is a DRAFT. Neither the product owner nor the invitation owner has approved it, so every output that shows
- * it says `PENDING-APPROVER`. A change of any word is a new version.
+ * Version 1 of the wording was approved on 9 December 2026 by the product owner, who is also the invitation owner (chat
+ * approval in the implementing session: "Czech/English I approve", then "yes, I'm both, I approve"), exactly as worded
+ * below and as pinned by the two content digests. The approval is about the wording only: it never puts the text in
+ * force, a Tenant administrator still has to prepare and activate a revision, and the inviting company's display name is
+ * operator configuration that no one approved here. A change of any word is a new version that needs a new approval; the
+ * unit test pins the approved digests, so it fails until then.
  *
  * It says what PO 1B allows before the recipient is verified: that this is an invitation to OntOS Commerce, the
  * owner-approved name of the inviting company, the link to continue, that the invitation is limited and can be used once,
  * and what to do if it was not expected. No Permission, no target Counterparty, no further data.
  */
-export const INVITATION_COPY_APPROVAL = 'PENDING-APPROVER';
+export const INVITATION_COPY_APPROVAL = {
+  approvedBy: 'product owner and invitation owner',
+  approvedOn: '2026-12-09',
+  state: 'APPROVED',
+} as const satisfies SeedCopyApproval;
 export const INVITATION_COPY_VERSION = 1;
 
 type InvitationCopyLanguage = typeof TemplateLanguageSchema.Type;
@@ -83,12 +92,12 @@ export const INVITATION_PREVIEW_VALUES = {
  */
 export const invitationCopyReview = () =>
   [
-    `# Counterparty invitation e-mail seed copy, version ${INVITATION_COPY_VERSION}: ${INVITATION_COPY_APPROVAL}`,
-    'Not in use by itself: only a revision an authorised administrator prepared and activated is ever sent.',
+    `# Counterparty invitation e-mail seed copy, version ${INVITATION_COPY_VERSION}: ${INVITATION_COPY_APPROVAL.state}`,
+    'Approved wording, but not in use by itself: only a revision an authorised administrator prepared and activated is ever sent.',
     ...invitationDefaultCopy.map((copy) =>
       [
         `## ${copy.language}`,
-        `Approval: ${INVITATION_COPY_APPROVAL} (product owner and invitation owner, wording unconfirmed)`,
+        `Approval: ${INVITATION_COPY_APPROVAL.state} by ${INVITATION_COPY_APPROVAL.approvedBy} on ${INVITATION_COPY_APPROVAL.approvedOn}`,
         `Message type: ${copy.messageType}`,
         `Content digest: ${copy.contentDigest}`,
         `Subject: ${copy.subject}`,

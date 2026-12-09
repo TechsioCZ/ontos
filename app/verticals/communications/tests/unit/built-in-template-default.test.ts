@@ -41,6 +41,14 @@ const copyOf = (messageType: string, language: 'cs' | 'en') =>
   Option.getOrThrow(
     EffectArray.findFirst(SEED_COPY, (found) => found.messageType === messageType && found.language === language),
   );
+/** Only the Counterparty invitation wording, version 1, is approved (9 December 2026); Portal Auth stays pending. */
+const APPROVED_INVITATION = {
+  approvedBy: 'product owner and invitation owner',
+  approvedOn: '2026-12-09',
+  state: 'APPROVED',
+} as const;
+const approvalOf = (messageType: string) =>
+  invitationDefaultCopy.some((copy) => copy.messageType === messageType) ? APPROVED_INVITATION : 'PENDING-APPROVER';
 const entryOf = (entries: readonly BuiltInTemplateDefaultEntry[], language: 'cs' | 'en', messageType = VERIFY) =>
   entries.find((entry) => entry.identity.messageType === messageType && entry.identity.language === language);
 /** A FICTIONAL own revision of the verification type, declaring its secret slot. */
@@ -152,7 +160,7 @@ describe('Template resolution never falls back to a built-in text (#1398, R-D1)'
 });
 
 describe('The seed text review shows content, never a text in force (#1398, R-D1, E-09)', () => {
-  it.effect('lists every seeded type and language as pending the approver with nothing in force', () =>
+  it.effect('lists every seeded type and language with its approval state and nothing in force', () =>
     Effect.gen(function* review() {
       const memory = makeInMemoryTemplatePort();
       const entries = yield* reviewBuiltInTemplateDefaults(memory.port, tenantScope);
@@ -162,7 +170,7 @@ describe('The seed text review shows content, never a text in force (#1398, R-D1
       for (const entry of entries) {
         const copy = copyOf(entry.identity.messageType, entry.identity.language);
         expect(entry.builtInDefault).toEqual({
-          approval: 'PENDING-APPROVER',
+          approval: approvalOf(entry.identity.messageType),
           body: copy.body,
           contentDigest: yield* templateContentDigest({
             body: copy.body,
@@ -262,7 +270,13 @@ describe('The review Read through the Core Read runtime (#1398, #1406)', () => {
           expect(result.scope).toEqual(tenantScope);
           expect(result.entries).toHaveLength(8);
           expect(result.entries.every((entry) => entry.inForce.source === 'NONE')).toBe(true);
-          expect(result.entries.every((entry) => entry.builtInDefault.approval === 'PENDING-APPROVER')).toBe(true);
+          expect(result.entries.map((entry) => [entry.identity.messageType, entry.builtInDefault.approval])).toEqual(
+            result.entries.map((entry) => [entry.identity.messageType, approvalOf(entry.identity.messageType)]),
+          );
+          // only the two invitation texts are approved; the six Portal Auth texts stay pending
+          expect(result.entries.filter((entry) => entry.builtInDefault.approval === 'PENDING-APPROVER')).toHaveLength(
+            6,
+          );
           const denied = yield* readHarness('denied');
           const failure = yield* Effect.flip(
             denied.runtime.runRead({

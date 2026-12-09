@@ -10,7 +10,12 @@ import { communicationsOwnerPortsOver } from '../../src/composition/owner-ports.
 import { approvedMessageTypes } from '../../src/domain/catalog/approved-registry.ts';
 import { CommunicationOutcome } from '../../src/domain/catalog/decision.ts';
 import { CommunicationDecisionRequestSchema } from '../../src/domain/catalog/decision-request.ts';
-import { invitationCopyReview, invitationDefaultCopy } from '../../src/domain/catalog/invitation-copy-draft.ts';
+import {
+  INVITATION_COPY_APPROVAL,
+  INVITATION_COPY_VERSION,
+  invitationCopyReview,
+  invitationDefaultCopy,
+} from '../../src/domain/catalog/invitation-copy-draft.ts';
 import { templateContractOf } from '../../src/domain/catalog/template-contract.ts';
 import { CommunicationResourceRefSchema } from '../../src/domain/catalog/vocabulary.ts';
 import type { ProtectedReleaseRequest } from '../../src/domain/handoff/protected-release.ts';
@@ -406,9 +411,23 @@ describe('The invitation seed copy is a draft that says only what PO 1B allows (
       }).pipe(Effect.provide(NodeCrypto.layer)),
   );
 
-  it('the review marks every text PENDING-APPROVER and previews it with invented values only', () => {
+  it('pins the digests of the wording the owner approved on 9 December 2026: any reworded text fails until re-approved', () => {
+    expect(INVITATION_COPY_VERSION).toBe(1);
+    expect(INVITATION_COPY_APPROVAL).toEqual({
+      approvedBy: 'product owner and invitation owner',
+      approvedOn: '2026-12-09',
+      state: 'APPROVED',
+    });
+    expect(invitationDefaultCopy.map((copy) => [copy.language, copy.contentDigest])).toEqual([
+      ['cs', 'e40dce673d6178046bf01e4ce2851484d839e28fec61790e797e7793d2d81e4e'],
+      ['en', '63bdfd5cd2a32f89fc248c1d5788e71554a693e195c24084f61eaf4262d1aa30'],
+    ]);
+  });
+
+  it('the review marks every text approved by the owner and previews it with invented values only', () => {
     const review = invitationCopyReview();
-    expect(review.match(/Approval: PENDING-APPROVER/gu)).toHaveLength(2);
+    expect(review.match(/Approval: APPROVED by product owner and invitation owner on 2026-12-09/gu)).toHaveLength(2);
+    expect(review).not.toContain('PENDING-APPROVER');
     expect(review).toContain('FICTIONAL Example Company');
     expect(review).toContain('https://example.invalid/invitation#FICTIONAL');
   });

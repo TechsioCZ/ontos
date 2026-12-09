@@ -1585,7 +1585,18 @@ describe('Built-in template defaults with the real authorization engine (SpiceDB
           // the six Portal Auth seed texts and the two of the Counterparty invitation (#1405)
           expect(dayOne.entries).toHaveLength(8);
           expect(dayOne.entries.every((entry) => entry.inForce.source === 'NONE')).toBe(true);
-          expect(dayOne.entries.every((entry) => entry.builtInDefault.approval === 'PENDING-APPROVER')).toBe(true);
+          // the six Portal Auth texts stay pending; the two invitation texts carry the owner's approval of the wording
+          expect(dayOne.entries.filter((entry) => entry.builtInDefault.approval === 'PENDING-APPROVER')).toHaveLength(
+            6,
+          );
+          expect(
+            dayOne.entries
+              .filter((entry) => entry.builtInDefault.approval !== 'PENDING-APPROVER')
+              .map((entry) => [entry.identity.language, entry.builtInDefault.approval]),
+          ).toEqual([
+            ['cs', { approvedBy: 'product owner and invitation owner', approvedOn: '2026-12-09', state: 'APPROVED' }],
+            ['en', { approvedBy: 'product owner and invitation owner', approvedOn: '2026-12-09', state: 'APPROVED' }],
+          ]);
           expect(dayOne.entries.every((entry) => entry.revisions.length === 0)).toBe(true);
           // DENIED: a member without the capability reads nothing
           expect((yield* review(reader)).reply.status).toBe(403);
