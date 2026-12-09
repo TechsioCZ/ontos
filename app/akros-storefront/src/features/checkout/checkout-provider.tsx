@@ -343,9 +343,11 @@ const orderSignature = ({
       [
         "lines",
         cart.lines.map((line) =>
-          Object.fromEntries<string | number | undefined>([
+          Object.fromEntries<string | number | CartState["lines"][number]["cut"] | undefined>([
             ["productId", line.productId],
             ["variantId", line.variantId === "" ? undefined : line.variantId],
+            ["cut", line.cut],
+            ["expectedCutGrossMinor", line.cutQuote?.cuttingGrossMinor],
             ["quantity", line.quantity],
             ["priceMinor", line.priceMinor],
           ]),

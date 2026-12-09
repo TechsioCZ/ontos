@@ -121,11 +121,34 @@ export const CatalogFlagsSchema = Schema.Struct({
   isRecommended: Schema.optionalKey(Schema.Boolean),
   isSale: Schema.optionalKey(Schema.Boolean),
 });
+export const MAX_CUT_LENGTH_MM = 100_000;
+export const MAX_CUT_PIECES = 100;
+export const CutLengthMmSchema = Schema.Int.check(Schema.isBetween({ maximum: MAX_CUT_LENGTH_MM, minimum: 1 }));
+
+/** Nominal finished lengths, spot price per physical cut and the allowance of this bar type. */
+export const ProfileCuttingSchema = Schema.Struct({
+  cuttingNetMinorPerCut: MinorAmountSchema.check(Schema.isLessThanOrEqualTo(9_999_999)),
+  enabled: Schema.Boolean,
+  freeCutsPerBar: Schema.Literals([0, 1]),
+  kerfMm: Schema.Int.check(Schema.isBetween({ maximum: 25, minimum: 0 })),
+  minimumLengthMm: CutLengthMmSchema,
+  productionLengthMm: CutLengthMmSchema,
+  stepMm: CutLengthMmSchema,
+}).check(
+  Schema.makeFilter(({ kerfMm, minimumLengthMm, productionLengthMm, stepMm }) =>
+    minimumLengthMm <= productionLengthMm && stepMm <= productionLengthMm && kerfMm < productionLengthMm
+      ? undefined
+      : 'Cutting limits must fit the production length',
+  ),
+);
+export type ProfileCutting = typeof ProfileCuttingSchema.Type;
+
 export const ProductVariantSchema = Schema.Struct({
   ...CatalogFieldsSchema.fields,
   ...CatalogFlagsSchema.fields,
   active: Schema.optionalKey(Schema.Boolean),
   attributes: Schema.Trim.check(Schema.isMaxLength(1000)),
+  cutting: Schema.optionalKey(ProfileCuttingSchema),
   /** Variant description for the storefront variant detail; '' means none. */
   description: Schema.optionalKey(Schema.Trim.check(Schema.isMaxLength(2000))),
   /** Variant weight in grams; 0 means none. */
@@ -355,6 +378,7 @@ export const VariantRecordSchema = Schema.Struct({
   active: Schema.Boolean,
   attributes: Schema.String,
   availability: AvailabilitySchema,
+  cutting: Schema.optionalKey(ProfileCuttingSchema),
   description: Schema.optionalKey(Schema.String),
   weightGrams: Schema.optionalKey(Schema.Finite),
   /** Absent when the product's classification is not sellable now (staff reads only). */
@@ -453,6 +477,8 @@ export const ProductRecordSchema = Schema.Struct({
 export type ProductRecord = typeof ProductRecordSchema.Type;
 
 /** Signed quantity: positive for receipts, negative for issues. */
+export const WholeBarCountSchema = Schema.Int.check(Schema.isBetween({ maximum: 100_000_000, minimum: 0 }));
+
 export const StockMovementSchema = Schema.Struct({
   at: Schema.DateTimeUtcFromString,
   delta: Schema.Finite,
@@ -462,6 +488,8 @@ export const StockMovementSchema = Schema.Struct({
   reason: StockMovementReasonSchema,
   reference: Schema.optionalKey(Schema.Trim.check(Schema.isMaxLength(200))),
   variantId: Schema.optionalKey(VariantIdSchema),
+  wholeBarCount: Schema.optionalKey(WholeBarCountSchema),
+  wholeBarLengthMm: Schema.optionalKey(CutLengthMmSchema),
 });
 export type StockMovement = typeof StockMovementSchema.Type;
 
@@ -477,7 +505,39 @@ export const CustomerGroupPriceSchema = Schema.Struct({
 });
 export type CustomerGroupPrice = typeof CustomerGroupPriceSchema.Type;
 
+/** Local checkout fixture. Inventory for this variant consists exclusively of whole bars. */
+export const AKROS_CUT_PILOT = {
+  // AKROS tariff for welded tubes Ø 6–12 mm. The pilot treats the first cut on each bar as free.
+  cuttingNetMinorPerCut: 3000,
+  freeCutsPerBar: 1,
+  maximumPieces: 100,
+  minimumLengthMm: 1000,
+  productionLengthMm: 6000,
+  sku: 'AKROS-CUT-PILOT-6M',
+  stepMm: 1000,
+} as const;
+
+export const OrderCutRequestSchema = Schema.Struct({
+  cutLengthMm: CutLengthMmSchema,
+  pieceCount: Schema.Int.check(Schema.isBetween({ maximum: MAX_CUT_PIECES, minimum: 1 })),
+});
+
+export const OrderCutSnapshotSchema = Schema.Struct({
+  ...OrderCutRequestSchema.fields,
+  bars: Schema.Int.check(Schema.isGreaterThan(0)),
+  billableCutCount: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  cutCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  cuttingGrossMinor: MinorAmountSchema,
+  cuttingVatMinor: MinorAmountSchema,
+  kerfMm: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  materialGrossMinor: Schema.optionalKey(MinorAmountSchema),
+  materialNetMinor: Schema.optionalKey(MinorAmountSchema),
+  productionLengthMm: Schema.Int.check(Schema.isGreaterThan(0)),
+  profile: Schema.optionalKey(ProfileCuttingSchema),
+});
+
 export const OrderLineSchema = Schema.Struct({
+  cut: Schema.optionalKey(OrderCutSnapshotSchema),
   productId: ProductIdSchema,
   productName: TextSchema(200),
   quantity: Schema.Finite.check(Schema.isGreaterThan(0)),

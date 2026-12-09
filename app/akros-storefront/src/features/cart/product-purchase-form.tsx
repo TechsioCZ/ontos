@@ -35,7 +35,25 @@ import {
 } from "@/lib/product-variant-table";
 import type { VariantTablePage } from "@/lib/product-variant-table";
 
+import { AKROS_CUT_PILOT, MAX_CUT_PIECES } from "@app/merchandise/domain/merchandise-model";
+import { ProductCutting } from "./product-cutting";
+
+export interface CuttingSettings {
+  cuttingNetMinorPerCut?: number;
+  maximumPieces?: number;
+  minimumLengthMm: number;
+  productionLengthMm: number;
+  stepMm: number;
+}
+
+const configuredCutting = (variant: CatalogPurchaseVariant | undefined, enabled: boolean) =>
+  enabled && variant?.unit === "m" && variant.cutting?.enabled === true
+    ? { ...variant.cutting, maximumPieces: MAX_CUT_PIECES }
+    : undefined;
+
 interface ProductPurchaseFormProps {
+  allowConfiguredCutting?: boolean;
+  cuttingSettings?: CuttingSettings;
   initialVariantSearch?: string;
   product: CatalogPurchaseProduct;
   variant?: CatalogPurchaseVariant;
@@ -509,12 +527,14 @@ const tableHeaderStyle = {
 };
 
 const VariantRow = ({
+  allowConfiguredCutting,
   index,
   item,
   onAdd,
   pageOffset,
   product,
 }: {
+  allowConfiguredCutting: boolean;
   index: number;
   item: CatalogPurchaseVariant;
   onAdd: VariantOrderControlProps["onAdd"];
@@ -536,6 +556,7 @@ const VariantRow = ({
     item.orderQuantityMode === "MINIMUM_MULTIPLE" &&
     item.packageQuantity !== undefined &&
     item.packageQuantity > 0;
+  const cutting = configuredCutting(item, allowConfiguredCutting);
   // Native cells styled once in globals.css: these rows are rendered on the server.
   return (
     <tr aria-rowindex={pageOffset + index + 2} className="sf-variant-data-table__row" key={item.id}>
@@ -616,30 +637,56 @@ const VariantRow = ({
         </div>
       </td>
       <td data-align="center">
-        <div className="sf-variant-table__purchase-cell sf-variant-table__purchase-cell--row">
-          {sellsInPackages ? (
-            <>
-              <span aria-hidden="true" className="sf-variant-table__no-package">
-                —
-              </span>
-              <VariantOrderControl mode="package" onAdd={onAdd} product={product} variant={item} />
-            </>
-          ) : (
-            <>
-              <VariantOrderControl mode="minimum" onAdd={onAdd} product={product} variant={item} />
-              {hasSeparatePackage ? (
+        <div
+          className={
+            cutting === undefined
+              ? undefined
+              : "flex items-center justify-end gap-(--dimension-8) @max-sf-variant-table/sf-variants:grid @max-sf-variant-table/sf-variants:items-start @max-sf-variant-table/sf-variants:justify-stretch"
+          }
+        >
+          <div className="sf-variant-table__purchase-cell sf-variant-table__purchase-cell--row">
+            {sellsInPackages ? (
+              <>
+                <span aria-hidden="true" className="sf-variant-table__no-package">
+                  —
+                </span>
                 <VariantOrderControl
                   mode="package"
                   onAdd={onAdd}
                   product={product}
                   variant={item}
                 />
-              ) : (
-                <span aria-hidden="true" className="sf-variant-table__no-package">
-                  —
-                </span>
-              )}
-            </>
+              </>
+            ) : (
+              <>
+                <VariantOrderControl
+                  mode="minimum"
+                  onAdd={onAdd}
+                  product={product}
+                  variant={item}
+                />
+                {hasSeparatePackage ? (
+                  <VariantOrderControl
+                    mode="package"
+                    onAdd={onAdd}
+                    product={product}
+                    variant={item}
+                  />
+                ) : (
+                  <span aria-hidden="true" className="sf-variant-table__no-package">
+                    —
+                  </span>
+                )}
+              </>
+            )}
+          </div>
+          {cutting !== undefined && (
+            <ProductCutting
+              cartItem={getProductCartItem(product, item)}
+              cutting={cutting}
+              inVariantRow
+              variant={item}
+            />
           )}
         </div>
       </td>
@@ -648,10 +695,12 @@ const VariantRow = ({
 };
 
 const VariantPurchaseTable = ({
+  allowConfiguredCutting,
   onAdd,
   product,
   table,
 }: {
+  allowConfiguredCutting: boolean;
   onAdd: VariantOrderControlProps["onAdd"];
   product: CatalogPurchaseProduct;
   table: ReturnType<typeof useVariantTable>;
@@ -819,6 +868,7 @@ const VariantPurchaseTable = ({
             <Table.Body>
               {shownVariants.map((item, index) => (
                 <VariantRow
+                  allowConfiguredCutting={allowConfiguredCutting}
                   index={index}
                   item={item}
                   key={item.id}
@@ -981,7 +1031,7 @@ const SingleProductPurchase = ({
 };
 
 export const ProductPurchaseForm = (props: ProductPurchaseFormProps) => {
-  const { product, variant, variants } = props;
+  const { allowConfiguredCutting = false, cuttingSettings, product, variant, variants } = props;
   const { addItem } = useCart();
   const table = useVariantTable(props);
   const [quantity, setQuantity] = useState(variant?.minimumQuantity ?? product.minimumQuantity);
@@ -994,16 +1044,39 @@ export const ProductPurchaseForm = (props: ProductPurchaseFormProps) => {
     );
   };
   if (variants === undefined || variants.length === 0) {
+    const cutting =
+      variant?.unit === "m"
+        ? (cuttingSettings ?? configuredCutting(variant, allowConfiguredCutting))
+        : undefined;
+    const cutOnly = variant?.sku === AKROS_CUT_PILOT.sku && cuttingSettings !== undefined;
     return (
-      <SingleProductPurchase
-        product={product}
-        quantity={quantity}
-        setQuantity={setQuantity}
-        setShowQuantityError={setShowQuantityError}
-        showQuantityError={showQuantityError}
-        variant={variant}
-      />
+      <>
+        {!cutOnly && (
+          <SingleProductPurchase
+            product={product}
+            quantity={quantity}
+            setQuantity={setQuantity}
+            setShowQuantityError={setShowQuantityError}
+            showQuantityError={showQuantityError}
+            variant={variant}
+          />
+        )}
+        {cutting !== undefined && variant !== undefined && (
+          <ProductCutting
+            cartItem={getProductCartItem(product, variant)}
+            cutting={cutting}
+            variant={variant}
+          />
+        )}
+      </>
     );
   }
-  return <VariantPurchaseTable onAdd={addVariant} product={product} table={table} />;
+  return (
+    <VariantPurchaseTable
+      allowConfiguredCutting={allowConfiguredCutting}
+      onAdd={addVariant}
+      product={product}
+      table={table}
+    />
+  );
 };

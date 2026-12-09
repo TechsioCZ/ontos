@@ -57,12 +57,13 @@ const RootLayout = async ({ children }: Readonly<{ children: ReactNode }>) => {
     );
   const resolution = await getMarketResolution();
   const brand = getBrand();
+  const pageBackground = brand.id === "akros" ? "bg-base" : "bg-fill-surface";
   if (resolution.kind !== "live")
   // Unknown locale (root 404 status) or an inactive market: no catalog, cart or market data.
   {
     return (
       <html
-        className={`${inter.variable} light`}
+        className={`${inter.variable} light ${pageBackground}`}
         data-scroll-behavior="smooth"
         data-theme={previewTheme}
         lang={dictionaryLanguage(resolution.locale)}
@@ -83,7 +84,7 @@ const RootLayout = async ({ children }: Readonly<{ children: ReactNode }>) => {
   const market = toClientMarket(resolution);
   return (
     <html
-      className={`${inter.variable} light`}
+      className={`${inter.variable} light ${pageBackground}`}
       data-scroll-behavior="smooth"
       data-theme={previewTheme}
       lang={market.locale}

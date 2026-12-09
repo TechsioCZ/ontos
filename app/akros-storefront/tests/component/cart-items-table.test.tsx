@@ -40,6 +40,31 @@ beforeEach(() => {
 });
 
 describe("checkout cart quantity", () => {
+  it("shows each cut as its exact piece request and removes only that row", async () => {
+    const stored = JSON.parse(window.localStorage.getItem("akros-demo-cart-v3") ?? "null");
+    const profile = { ...stored.lines[0], quantity: 2, unit: "m", variantId: "profile" };
+    const twoPieces = { ...profile, cut: { cutLengthMm: 1000, pieceCount: 2 } };
+    const onePiece = { ...profile, cut: { cutLengthMm: 2000, pieceCount: 1 } };
+    window.localStorage.setItem(
+      "akros-demo-cart-v3",
+      JSON.stringify({ lines: [twoPieces, onePiece], version: 3 }),
+    );
+    const user = userEvent.setup();
+    render(
+      <CartProvider>
+        <CartItemsTable />
+      </CartProvider>,
+    );
+    expect(await screen.findByText(/2 × 1\s000 mm/u)).not.toBeNull();
+    expect(screen.getByText(/1 × 2\s000 mm/u)).not.toBeNull();
+    expect(screen.queryByRole("spinbutton")).toBeNull();
+    await user.click(screen.getByRole("button", { name: /2 × 1\s000 mm/u }));
+    await waitFor(() => expect(screen.queryByText(/2 × 1\s000 mm/u)).toBeNull());
+    expect(JSON.parse(window.localStorage.getItem("akros-demo-cart-v3") ?? "null").lines).toEqual([
+      onePiece,
+    ]);
+  });
+
   it("renders capitalised catalogue names in sentence case without modifying stored data", async () => {
     writeCart([{ ...line, name: "MATICE ŠESTIHRANNÉ DIN934/A2" }]);
     render(
@@ -62,11 +87,11 @@ describe("checkout cart quantity", () => {
     );
     expect(await screen.findByRole("link", { name: "Vrut" })).not.toBeNull();
     expect(screen.queryByText("Kód produktu: A2")).toBeNull();
-    expect(screen.queryByText(/1,00\sKč \/ ks/u)).toBeNull();
+    expect(screen.queryByText(/1,00\sKč \/u ks/u)).toBeNull();
     expect(screen.getByText(/30\sKč/u)).not.toBeNull();
     await user.click(screen.getByRole("button", { name: "Zvýšit množství: Vrut" }));
     await waitFor(() => expect(screen.getByText(/40\sKč/u)).not.toBeNull());
-    expect(screen.queryByText(/1,00\sKč \/ ks/u)).toBeNull();
+    expect(screen.queryByText(/1,00\sKč \/u ks/u)).toBeNull();
   });
 
   it("preserves grouped four-digit quantities while incrementing and decrementing", async () => {

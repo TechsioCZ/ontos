@@ -6,7 +6,11 @@ import type { CustomerOrder } from "./order-model";
 import { purchaseConstraints } from "./purchase-constraints";
 
 /** Why one saved order line cannot go back into the cart; the browser words it from its dictionary. */
-export type ReorderSkipReason = "not-offered" | "price-unavailable" | "availability-unknown";
+export type ReorderSkipReason =
+  | "not-offered"
+  | "price-unavailable"
+  | "availability-unknown"
+  | "configure-cut";
 
 /** Saved order lines resolved against the current OntOS catalogue of the active market. */
 export interface ReorderResolution {
@@ -34,6 +38,9 @@ const resolveReorderLine = (
   line: CustomerOrder["lines"][number],
   product: CatalogProduct | undefined,
 ): CartLine | ReorderResolution["skipped"][number] => {
+  if (line.cut !== undefined) {
+    return { reason: "configure-cut", sku: line.sku };
+  }
   const hasVariant = line.variantId !== undefined && line.variantId !== "";
   const variant = hasVariant
     ? product?.detail.variants.find((entry) => entry.id === line.variantId)

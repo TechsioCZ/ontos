@@ -326,8 +326,7 @@ describe("AKROS brand (default)", () => {
         <SiteFooter />
       </>,
     );
-    expect(markup).toContain("logo-akros.png");
-    expect(markup).toContain("akros%2Ffooter%2Flogo.png");
+    expect(markup.match(/src="\/akros\/logo-akros\.svg"/gu)).toHaveLength(2);
     expect(markup).toContain('href="tel:+420737591849"');
     expect(markup).toContain('href="mailto:akros@akros.cz"');
     // Production is reached from the catalogue sidebar; the utility bar lists informational pages only.

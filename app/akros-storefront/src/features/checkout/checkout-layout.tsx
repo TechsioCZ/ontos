@@ -209,6 +209,23 @@ const CheckoutRecommendations = ({
 const hasVerifiedPrices = (quote: ReturnType<typeof useCartQuote>) =>
   quote?.enabled !== true || (quote.status === "ready" && quote.quote?.priceChanged !== true);
 
+// A deep link past delivery waits for the first verified shipping list.
+const reachableCheckoutStep = (
+  canCheckout: boolean,
+  step: number,
+  cart: ReturnType<typeof useCart>["cart"],
+  draft: ReturnType<typeof useCheckout>["draft"],
+  methods: ReturnType<typeof useCheckout>["navigationMethods"],
+): number | null => {
+  if (!canCheckout || cart.lines.length === 0) {
+    return 0;
+  }
+  if (methods === null && step > 1) {
+    return null;
+  }
+  return getReachableStep(step, cart, draft, methods ?? []);
+};
+
 export const CheckoutLayout = ({
   children,
   recommendations,
@@ -218,11 +235,13 @@ export const CheckoutLayout = ({
 }) => {
   const cs = useDictionary();
   const quote = useCartQuote();
-  const pricesVisible = hasVerifiedPrices(quote);
   const pathname = useStorePathname();
   const router = useRouter();
   const storeHref = useStoreHref();
   const { cart } = useCart();
+  const pendingCut = cart.lines.some(
+    (line) => line.cut !== undefined && line.cutQuote === undefined,
+  );
   const {
     accountEmail,
     accountReady,
@@ -234,20 +253,14 @@ export const CheckoutLayout = ({
     storageError,
     submitted,
   } = useCheckout();
-  const canCheckout = accountEmail !== null || guestCheckout;
+  const pricesVisible = !pendingCut && hasVerifiedPrices(quote);
+  const canCheckout = !pendingCut && (accountEmail !== null || guestCheckout);
   const step = Math.max(
     0,
     checkoutSteps.findIndex((item) => item.href === pathname),
   );
-  // Steps follow the last verified list; a deep link past delivery waits (null) for the first one.
   const navigable = navigationMethods ?? [];
-  let reachable: number | null = 0;
-  if (canCheckout && cart.lines.length > 0) {
-    reachable =
-      navigationMethods === null && step > 1
-        ? null
-        : getReachableStep(step, cart, draft, navigable);
-  }
+  const reachable = reachableCheckoutStep(canCheckout, step, cart, draft, navigationMethods);
   const steps = useSteps({
     count: 4,
     onStepChange: ({ step: next }) => {
@@ -309,7 +322,11 @@ export const CheckoutLayout = ({
               </p>
             )}
             {ready && hasUnconfirmedOrder && <UnconfirmedOrder />}
-            <CheckoutStepContent pricesVisible={pricesVisible} reachable={reachable} step={step}>
+            <CheckoutStepContent
+              pricesVisible={pricesVisible || (pendingCut && step === 0)}
+              reachable={reachable}
+              step={step}
+            >
               {children}
             </CheckoutStepContent>
             <CheckoutNavigation step={step} />
@@ -318,9 +335,11 @@ export const CheckoutLayout = ({
           {ready && (
             <div className="order-2 grid min-w-0 gap-(--dimension-16) 2xl:order-none">
               <CartSelector />
-              {!hasUnconfirmedOrder && pricesVisible && cart.lines.length > 0 && step < 3 && (
-                <CheckoutSummary />
-              )}
+              {!hasUnconfirmedOrder &&
+                !pendingCut &&
+                pricesVisible &&
+                cart.lines.length > 0 &&
+                step < 3 && <CheckoutSummary />}
             </div>
           )}
         </div>

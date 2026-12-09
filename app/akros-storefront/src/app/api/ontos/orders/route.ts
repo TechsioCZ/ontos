@@ -110,7 +110,7 @@ export const POST = async (request: Request) => {
     // Shipping configuration and admitted identity are resolved before accepting the browser payload.
     const body = await jsonBody(request, t, lifetime);
     const { cart, clientRequestId, draft } = body;
-    assertCart(cart, t);
+    assertCart(cart, t, true);
     if (
       !isClientRequestId(clientRequestId) ||
       !isCheckoutDraft(draft) ||
@@ -175,6 +175,10 @@ export const POST = async (request: Request) => {
           expectedUnitPriceMinor: l.priceMinor,
           // The group price claim follows the browser's expected price.
           customerGroupPrice,
+          cut: l.cut,
+          expectedCutGrossMinor: l.cutQuote?.cuttingGrossMinor,
+          expectedCutMaterialNetMinor: l.cutQuote?.materialNetMinor,
+          expectedCutProfile: l.cutQuote?.profile,
         };
       }),
       note: [

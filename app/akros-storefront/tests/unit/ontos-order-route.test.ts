@@ -1,3 +1,4 @@
+import type { CartLine } from "@/features/cart/cart-state";
 // @vitest-environment node
 import { Schema } from "effect";
 import { StorefrontCatalogQuerySchema } from "@app/merchandise/apis/records";
@@ -204,6 +205,10 @@ const submit = async (
   company = "Company",
   deliveryId = "PPL",
   overrides: Partial<CheckoutDraft> = {},
+  lineDetails: Partial<CartLine> & {
+    cutLengthMm?: number;
+    pieceCount?: number;
+  } = {},
 ) => {
   const draft = {
     ...createCheckoutDraft(),
@@ -223,7 +228,10 @@ const submit = async (
   };
   return await routeRequest("/api/ontos/orders", {
     body: JSON.stringify({
-      cart: { lines: [{ priceMinor: 105, productId: "product-1", quantity: 5 }], version: 3 },
+      cart: {
+        lines: [{ priceMinor: 105, productId: "product-1", quantity: 5, ...lineDetails }],
+        version: 3,
+      },
       clientRequestId,
       customerAccountId: "attacker",
       draft,
@@ -262,6 +270,57 @@ const verifySubmit = async (attempt: number) => {
 };
 
 describe("real order boundary", () => {
+  it("forwards the exact cut and the accepted cutting charge on pilot checkout", async () => {
+    vi.stubEnv("ONTOS_AKROS_CUT_PILOT", "true");
+    vi.stubEnv("ULTRAMODERN_DEPLOYMENT_ENVIRONMENT", "development");
+    const cut = { cutLengthMm: 1000, pieceCount: 2 };
+    const response = await submit(
+      "Company",
+      "PPL",
+      {},
+      {
+        cut,
+        cutQuote: {
+          ...cut,
+          bars: 1,
+          cutCount: 2,
+          cuttingGrossMinor: 2420,
+          cuttingVatMinor: 420,
+          kerfMm: 3,
+          productionLengthMm: 6000,
+        },
+        quantity: 2,
+        unit: "m",
+        variantId: "variant-profile",
+      },
+    );
+    expect(response.status).toBe(200);
+    expect(await actionPayload()).toMatchObject({
+      command: { lines: [{ cut, expectedCutGrossMinor: 2420, quantity: 2 }] },
+    });
+  });
+
+  it("does not turn a cut-to-length request into an ordinary order for the same metres", async () => {
+    const response = await submit("Company", "PPL", {}, { cutLengthMm: 2500, pieceCount: 2 });
+    expect(response.status).toBe(400);
+    expect(actions()).toHaveLength(0);
+  });
+
+  it("refuses an unquoted cut line from the persisted cart without invoking the order action", async () => {
+    const response = await submit(
+      "Company",
+      "PPL",
+      {},
+      {
+        cut: { cutLengthMm: 2500, pieceCount: 2 },
+        unit: "m",
+        variantId: "variant-profile",
+      },
+    );
+    expect(response.status).toBe(400);
+    expect(actions()).toHaveLength(0);
+  });
+
   it("shares directory and selected offer through checkout and revision reads without switcher fanout", async () => {
     await verifySubmit(0);
     await verifySubmit(1);

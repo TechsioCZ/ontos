@@ -1,3 +1,4 @@
+import { ProfileCuttingSchema } from "@app/merchandise/domain/merchandise-model";
 import { Option, Predicate, Schema, SchemaTransformation } from "effect";
 import { flow, identity } from "effect/Function";
 import { CZK_MONEY, priceUnavailableCode } from "@/lib/format";
@@ -112,6 +113,7 @@ const sourceSchema = Schema.Struct({
   count: Schema.optionalKey(parsedNumber),
   currency: Schema.optionalKey(parsedText),
   currentPriceMinor: Schema.optionalKey(parsedNumber),
+  cutting: Schema.optionalKey(Schema.Unknown),
   description: Schema.optionalKey(parsedText),
   descriptionParagraphs: Schema.optionalKey(Schema.Unknown),
   detail: Schema.optionalKey(Schema.Unknown),
@@ -643,6 +645,7 @@ const variantOf = (
     v.weightGrams === undefined || v.weightGrams === 0 ? singleVariantProductWeight : v.weightGrams;
   const sourceNetWeight = weightOf(grams, text(v.sku), unit);
   const variant: CatalogProductVariant = {
+    cutting: Option.getOrUndefined(Schema.decodeUnknownOption(ProfileCuttingSchema)(v.cutting)),
     id: text(v.id),
     imageSrc: productMediaPath(text(p.id), text(v.imageSrc)) ?? safeImage(v.imageSrc),
     label: text(v.name, text(v.label, text(v.sku))),
