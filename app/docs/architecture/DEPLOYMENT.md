@@ -1177,7 +1177,11 @@ What a missing one does to the delivery is [below](#what-stops-an-invitation-mes
 - A Current Privacy policy in `ONTOS_PRIVACY_PRE_VERIFICATION_BINDING_POLICIES` for the tenant, the company,
   source purpose `commerce.customer-context.counterparty-access-invitation` and resource type
   `commerce.customer-context.counterparty-invitation-recipient`. Its values are the Privacy owner's.
-- Approved CS/EN wording: it is still `PENDING-APPROVER` and never activates itself.
+- CS/EN wording: version 1 of the Counterparty invitation e-mail copy was approved by the product owner, who is also
+  the invitation owner, on 9 December 2026 (word for word as in the catalog, digests pinned by a unit test; a change of
+  any word is a new version and needs a new approval). The approval never activates it: a Tenant administrator still
+  has to prepare and activate that revision per tenant, or nothing is sent. The inviting company's display name is
+  operator configuration and was not approved with the wording. The Portal Auth copy stays `PENDING-APPROVER`.
 
 Until the secret is set, both Actions answer unavailable and create nothing, as production did before:
 it composed no proof delivery. A value shorter than 32 characters, and a reference that nothing resolved

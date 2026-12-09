@@ -1,4 +1,4 @@
-import type { TemplateIdentity } from '../../../shared/template-revision.ts';
+import type { SeedCopyApproval, TemplateIdentity } from '../../../shared/template-revision.ts';
 import { INVITATION_COPY_APPROVAL, INVITATION_COPY_VERSION, invitationDefaultCopy } from './invitation-copy-draft.ts';
 import {
   PORTAL_AUTH_DEFAULT_COPY_APPROVAL,
@@ -14,8 +14,8 @@ import {
  * script.
  */
 export interface BuiltInTemplateDefault {
-  /** Who still has to confirm this wording; every seed text is a draft until then. */
-  readonly approval: 'PENDING-APPROVER';
+  /** Who still has to confirm this wording, or who confirmed it and when. An approval never puts the text in force. */
+  readonly approval: SeedCopyApproval;
   readonly body: string;
   readonly contentDigest: string;
   readonly language: TemplateIdentity['language'];
