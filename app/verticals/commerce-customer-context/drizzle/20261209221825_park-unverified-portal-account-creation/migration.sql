@@ -5,6 +5,8 @@
 -- earlier releases, lease-free on a lease-free Attempt parked for reconciliation, take that same parked shape here; the
 -- next reconciliation (when the user returns or after verification) records what the account then is.
 -- Only work admitted under the composition that is current now can change; anything else is left exactly as it is.
+ALTER TABLE "commerce_customer_context"."portal_enrollment_attempts" NO FORCE ROW LEVEL SECURITY;
+--> statement-breakpoint
 ALTER TABLE "commerce_customer_context"."portal_enrollment_owner_operations" NO FORCE ROW LEVEL SECURITY;
 --> statement-breakpoint
 UPDATE "commerce_customer_context"."portal_enrollment_owner_operations" AS operation
@@ -31,3 +33,5 @@ UPDATE "commerce_customer_context"."portal_enrollment_owner_operations" AS opera
    AND operation.lease_owner IS NULL AND operation.lease_token IS NULL AND operation.lease_expires_at IS NULL;
 --> statement-breakpoint
 ALTER TABLE "commerce_customer_context"."portal_enrollment_owner_operations" FORCE ROW LEVEL SECURITY;
+--> statement-breakpoint
+ALTER TABLE "commerce_customer_context"."portal_enrollment_attempts" FORCE ROW LEVEL SECURITY;
