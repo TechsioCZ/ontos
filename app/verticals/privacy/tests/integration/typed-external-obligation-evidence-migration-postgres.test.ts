@@ -141,9 +141,10 @@ describe('typed External Obligation evidence migration (20261208203228)', () => 
         sql`ALTER TABLE ${OBLIGATIONS} NO FORCE ROW LEVEL SECURITY`,
         legacy(achieved.obligationId, ['fictional-provider-ack']),
         legacy(pending.obligationId, ['fictional-request-ack', 'fictional-second-ack']),
-        ...migration.map((statement) => sql.raw(statement)),
         sql`ALTER TABLE ${OBLIGATIONS} FORCE ROW LEVEL SECURITY`,
       ]);
+      // the shipped statements run with row level security forced, as in production: they lift it themselves and restore it
+      yield* asOwner(migration.map((statement) => sql.raw(statement)));
 
       const decode = Schema.decodeUnknownSync(ExternalObligationSchema, { onExcessProperty: 'error' });
       const [achievedRow] = yield* achieved.stored;

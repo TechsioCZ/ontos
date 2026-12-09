@@ -3,6 +3,11 @@
 -- it becomes an ACKNOWLEDGEMENT with no issuer, target or time. An ACHIEVED or PARTIAL obligation that held only such
 -- references can no longer state an effect: it moves, as one visible revision, to INDETERMINATE and must be evidenced again.
 -- The number of such obligations is reported as a NOTICE.
+-- The table forces row level security and its policies name only the runtime role, so the migration role (the owner, without
+-- BYPASSRLS) would see no row: the count and both UPDATEs would report 0 and leave every legacy obligation untyped. Forcing is
+-- lifted for this migration only and restored at its end, as the communications migration 20261208220400 does.
+ALTER TABLE "privacy"."external_obligations" NO FORCE ROW LEVEL SECURITY;
+--> statement-breakpoint
 DO $$
 DECLARE
   untyped_effect_count integer;
@@ -74,3 +79,5 @@ SET
   "updated_at" = now()
 WHERE obligation."obligation_record" ? 'evidenceRefs'
   AND obligation."obligation_record"->>'executionStatus' IN ('ACHIEVED', 'PARTIAL');
+--> statement-breakpoint
+ALTER TABLE "privacy"."external_obligations" FORCE ROW LEVEL SECURITY;
