@@ -634,9 +634,10 @@ describe('Password reset: real Auth source -> public Action -> durable decision/
 
         world.releaseOutage.current = false;
         expect((yield* step(world, world.messageHandoff, intentId)).kind).toBe('HANDED_OFF');
-        // nothing of the first delivery was kept: every gate and the release were asked again
+        // nothing of the first delivery was kept: every gate and the release were asked again, and the source once more right
+        // before the call permit (T3-15): one ask in the delivery that stopped at the release, three in the delivery that sent
         const assessment = { issuanceRef: issuanceRefOf(world), recipientSubjectId: subjectId };
-        expect(world.authAsked).toEqual([assessment, assessment, assessment]);
+        expect(world.authAsked).toEqual([assessment, assessment, assessment, assessment]);
         expect(world.releaseAsked).toHaveLength(2);
         expect(world.mailbox).toHaveLength(1);
         const [mail] = world.mailbox;

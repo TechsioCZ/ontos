@@ -133,6 +133,7 @@ import { CommercePortalAuthTrustedScope } from '../../verticals/commerce-custome
 import {
   communicationStoreLayers,
   makeCommunicationStoreDouble,
+  recordDecided,
 } from '../../verticals/commerce-customer-context/tests/support/portal-auth-communication-store.double.ts';
 import { commerceCustomerContextRegistration } from '../../verticals/commerce-customer-context/vertical.registration.ts';
 import { counterpartyInvitationAssessmentRead } from '../../verticals/commerce-customer-context/src/api/counterparty-invitation-assessment.read.ts';
@@ -199,6 +200,8 @@ import { WorkloadKeySchema } from '../../packages/core-runtime/src/authorization
 const ASSESS_KEY = 'commerce.customer-context.communications-source-assessment';
 const RELEASE_KEY = 'commerce.customer-context.communications-protected-release';
 const PRIVACY_ASK_KEY = 'privacy.core.communications-pre-verification-check';
+// D21's source-processing Privacy consumer, restored by AD-1: asked for a source record or a Party target at the handoff
+const PRIVACY_SOURCE_PROCESSING_KEY = 'privacy.core.communications-source-processing-check';
 // the invitation owner's two Reads (#1405): company-scoped, so their admission is proven at the receiver's own gate (L1)
 const INVITATION_ASSESS_KEY = 'commerce.customer-context.communications-invitation-assessment';
 const INVITATION_RELEASE_KEY = 'commerce.customer-context.communications-invitation-release';
@@ -889,6 +892,8 @@ const world = Effect.gen(function* admissionWorld() {
     },
     { request: yield* portalAuthCommunicationRequest(issued, { tenantId }), supersede: true, tenantId },
   );
+  // a release is served only for an intent Communications decided PENDING_HANDOFF for this issuance's request (T3-17)
+  yield* recordDecided(store.service, ISSUANCE, ['intent-1']);
   const authServices = customerContext.pipe(
     Context.add(CommercePortalAuthProtectedHandoff, handoff),
     Context.add(CommercePortalAuthTrustedScope, { current: Effect.succeed({ tenantId }) }),
@@ -1086,6 +1091,7 @@ describe('Who the Shell issues an owner call to, and whether the owner receives 
             INVITATION_RELEASE_KEY,
             PARTY_ADDRESS_KEY,
             PRIVACY_ASK_KEY,
+            PRIVACY_SOURCE_PROCESSING_KEY,
           ].toSorted(),
           pending: [],
         });
