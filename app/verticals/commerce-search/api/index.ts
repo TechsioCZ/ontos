@@ -28,6 +28,7 @@ import {
 } from '@app/core-runtime/modules/active-application-composition';
 import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/modules/active-application-composition-source';
 import { redactingRuntimeLoggers } from '@app/core-runtime/observability/runtime-loggers';
+import { CzechMorphologyDictionaryLive } from '@app/core-runtime/search/lexical/morphology/live';
 import { GatewayPrincipalVerifierConfiguration } from '@app/gateway-principal-verifier/server';
 import { RequestSchemaProblemLive } from '@app/shared-contracts/server/http-error-seam';
 import { ModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-call-route';
@@ -41,6 +42,7 @@ import { CommerceSearchCapabilities, CommerceSearchCapabilitiesLive } from '../s
 import { EffectiveConfigurationCache, EffectiveConfigurationCacheLive } from '../src/query/configuration.ts';
 import { commerceSearchApi } from '../shared/api.ts';
 import { CursorKeyring, moduleCursorKeyring } from '../src/query/cursor-keyring.ts';
+import { DiscoveryReadStores, DiscoveryReadStoresLive } from '../src/query/lane-store.ts';
 import { ultramodernDeliveryUnit } from '../shared/ultramodern-build.ts';
 import { commerceSearchRegistration } from '../vertical.registration.ts';
 import { commerceSearchReadinessLive } from './infrastructure-health.ts';
@@ -133,10 +135,13 @@ const productionActionRuntimeLive = makeActionRuntimeLive(ultramodernDeliveryUni
  * `CommerceSearchCapabilities` reports.
  */
 const commerceSearchHttpCapabilities = HttpRouter.middleware<{ provides: CommerceSearchCapabilities }>()(
-  Effect.all([CommerceSearchCapabilities, EffectiveConfigurationCache, moduleCursorKeyring], { concurrency: 3 }).pipe(
-    Effect.map(([service, configurationCache, keyring]) => (request) => {
+  Effect.all([CommerceSearchCapabilities, EffectiveConfigurationCache, DiscoveryReadStores, moduleCursorKeyring], {
+    concurrency: 4,
+  }).pipe(
+    Effect.map(([service, configurationCache, readStores, keyring]) => (request) => {
       const withCapabilities = Effect.provideService(request, CommerceSearchCapabilities, service).pipe(
         Effect.provideService(EffectiveConfigurationCache, configurationCache),
+        Effect.provideService(DiscoveryReadStores, readStores),
       );
       return Option.isSome(keyring)
         ? Effect.provideService(withCapabilities, CursorKeyring, keyring.value)
@@ -224,7 +229,16 @@ export const makeCommerceSearchApiRuntime = (...args: CommerceSearchApiRuntimeAr
   ).pipe(
     Layer.provide(governedReadApiHandlersLive),
     Layer.provide(
-      commerceSearchHttpCapabilities.pipe(Layer.provide(Layer.mergeAll(capabilities, EffectiveConfigurationCacheLive))),
+      commerceSearchHttpCapabilities.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            capabilities,
+            EffectiveConfigurationCacheLive,
+            // Storefront reads page Czech lanes with the installed morphology lexicons the worker indexed them with.
+            DiscoveryReadStoresLive.pipe(Layer.provide(CzechMorphologyDictionaryLive)),
+          ),
+        ),
+      ),
     ),
     Layer.provide(persistence),
     Layer.provide(GatewayAssertionRedemptionDatabaseLive.pipe(Layer.provide(redemptionPool))),

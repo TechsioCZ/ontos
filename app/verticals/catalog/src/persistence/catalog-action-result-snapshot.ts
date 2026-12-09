@@ -74,12 +74,15 @@ export const catalogRecoveryIdentityMatchesScope = (
   );
 };
 
+/** A Product result carries every Variant, so the bound admits a Product with Catalog's worst case of 1,000 Variants. */
+const MAX_SNAPSHOT_BYTES = 1_048_576;
+
 const normalizedJson = Effect.fn('CatalogActionResultSnapshot.normalizedJson')(function* normalize(encoded: object) {
   const text = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(encoded).pipe(
     Effect.mapError(unavailable),
   );
   const size = Buffer.byteLength(text, 'utf-8');
-  if (size < 2 || size > 65_536) {
+  if (size < 2 || size > MAX_SNAPSHOT_BYTES) {
     return yield* unavailable();
   }
   const decoded = yield* Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown))(text).pipe(

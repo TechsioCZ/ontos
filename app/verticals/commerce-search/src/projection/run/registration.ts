@@ -781,15 +781,25 @@ export const validateDiscoveryCoverage = Effect.fn('CommerceSearch.validateDisco
   return yield* verifyOwnerEvidence(run.value, terminalBasis, proof.seal, context, evidence);
 });
 
-/** The deployment supplies trusted lane bindings; never resolve them from the proof. */
-export const discoveryProjectionRegistration = (
+const laneRegistration = (
   structured: LaneBinding,
-  evidence: DiscoveryActivationEvidence,
+  validateCoverage: CoreSearchProjectionRegistration['validateCoverage'],
 ): CoreSearchProjectionRegistration => ({
   projectionKey,
   sources: [source],
   structured,
-  validateCoverage: (input, context) => validateDiscoveryCoverage(input, context, structured, evidence),
+  validateCoverage,
   workers: [discoveryProjectionWorker],
   writerModuleKey,
 });
+
+/** The deployment supplies trusted lane bindings; never resolve them from the proof. */
+export const discoveryProjectionRegistration = (
+  structured: LaneBinding,
+  evidence: DiscoveryActivationEvidence,
+): CoreSearchProjectionRegistration =>
+  laneRegistration(structured, (input, context) => validateDiscoveryCoverage(input, context, structured, evidence));
+
+/** The storefront read host's registration of one lane: it reads the lane's pages and never activates a lane. */
+export const discoveryReadRegistration = (structured: LaneBinding): CoreSearchProjectionRegistration =>
+  laneRegistration(structured, () => Effect.fail(invalid('A storefront read host never activates a discovery lane')));

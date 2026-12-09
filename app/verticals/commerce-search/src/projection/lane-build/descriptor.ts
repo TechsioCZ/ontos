@@ -3,8 +3,13 @@ import type { GuestCoverageSlice } from '@app/assortment-contracts/guest-discove
 import { CatalogSearchBasisSchema } from '@app/catalog-selection-contracts/catalog-search-basis';
 import { CatalogSearchAttributeDefinitionRefSchema } from '@app/catalog-selection-contracts/catalog-search-member';
 import { CoreSearchProjectionUnavailable } from '@app/core-runtime';
-import type { CoreSearchProjectionRegistration, CoreSearchProjectionUnit } from '@app/core-runtime';
+import type {
+  CoreSearchProjectionRegistration,
+  CoreSearchProjectionUnit,
+  CoreSearchStructuredProfile,
+} from '@app/core-runtime';
 import { LexicalScopeSchema } from '@app/core-runtime/search/lexical/contracts';
+import type { LexicalScope } from '@app/core-runtime/search/lexical/contracts';
 import {
   coreSearchStableDigest,
   coreSearchStructuredProfileFingerprint,
@@ -155,6 +160,32 @@ const boundTo =
   (unit: CoreSearchProjectionUnit) =>
     unit.tenantId === tenantId && unit.projection.sliceKey === laneId ? value : undefined;
 
+/** The structured declaration of exactly one lane: its profile and lexical scope, bound to its projection unit. */
+export const laneStructured = (
+  { laneId, tenantId }: { readonly laneId: string; readonly tenantId: string },
+  profile: CoreSearchStructuredProfile,
+  lexicalScope: LexicalScope,
+): Structured => ({
+  lexicalScope: boundTo(tenantId, laneId, lexicalScope),
+  profile: boundTo(tenantId, laneId, profile),
+});
+
+/** The lexical scope of a storefront's discovery lanes in one language. */
+export const discoveryLexicalScope = (input: {
+  readonly language: string;
+  readonly storefrontAppId: string;
+  readonly tenantId: string;
+}) =>
+  Schema.decodeUnknownEffect(
+    LexicalScopeSchema,
+    strict,
+  )({
+    actualLanguage: input.language,
+    consumer: 'commerce-search',
+    storefrontId: input.storefrontAppId,
+    tenantId: input.tenantId,
+  });
+
 /**
  * Derive the index-time descriptor of a slice exactly as the storefront query validates it: the same profile
  * builder, analyzer evidence, metric layout (none is installed) and attribute role bindings.
@@ -171,18 +202,20 @@ export const resolveLaneDescriptor = Effect.fn('CommerceSearch.resolveLaneDescri
   if (analyzer === undefined || (language !== 'cs' && language !== 'en')) {
     return yield* unavailable('The slice language has no discovery analyzer');
   }
-  const profile = yield* discoveryStructuredProfile({
-    analyzer,
-    group: 'PRODUCTS',
-    language,
-    metrics: [],
-    options,
-  }).pipe(Effect.mapError((cause) => unavailable('The discovery profile is invalid', cause)));
-  const lexicalScope = yield* Schema.decodeUnknownEffect(
-    LexicalScopeSchema,
-    strict,
-  )({ actualLanguage: language, consumer: 'commerce-search', storefrontId: slice.storefrontAppId, tenantId }).pipe(
-    Effect.mapError((cause) => unavailable('The discovery lexical scope is invalid', cause)),
+  const [profile, lexicalScope] = yield* Effect.all(
+    [
+      discoveryStructuredProfile({
+        analyzer,
+        group: 'PRODUCTS',
+        language,
+        metrics: [],
+        options,
+      }).pipe(Effect.mapError((cause) => unavailable('The discovery profile is invalid', cause))),
+      discoveryLexicalScope({ language, storefrontAppId: slice.storefrontAppId, tenantId }).pipe(
+        Effect.mapError((cause) => unavailable('The discovery lexical scope is invalid', cause)),
+      ),
+    ],
+    { concurrency: 2 },
   );
   const attributes = enabledAttributeFields(options);
   const lexicalAttributeRefs = yield* Schema.decodeUnknownEffect(
@@ -209,9 +242,6 @@ export const resolveLaneDescriptor = Effect.fn('CommerceSearch.resolveLaneDescri
     document: { facetOptions: yield* facetOptionsOf(options), lexicalAttributeRefs },
     profileFingerprint: coreSearchStructuredProfileFingerprint(profile),
     slice: guestSlice,
-    structuredFor: (laneId) => ({
-      lexicalScope: boundTo(tenantId, laneId, lexicalScope),
-      profile: boundTo(tenantId, laneId, profile),
-    }),
+    structuredFor: (laneId) => laneStructured({ laneId, tenantId }, profile, lexicalScope),
   } satisfies LaneDescriptor;
 });

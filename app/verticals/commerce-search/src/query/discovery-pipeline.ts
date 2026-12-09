@@ -9,10 +9,10 @@ import { CoreSearchProjectionStore } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
 import type { CoreSearchCompleteSetReadService } from '@app/core-runtime/search/retrieval/complete-set-read';
 import {
-  CoreSearchStructuredStore,
   compareCoreSearchText,
   coreSearchStableDigest,
   coreSearchStableJson,
+  coreSearchStructuredProfileFingerprint,
 } from '@app/core-runtime/search/structured/contracts';
 import type {
   CoreSearchStructuredCount,
@@ -31,9 +31,10 @@ import {
 } from '@app/commerce-search-contracts/domain/facets';
 import type { FacetGroup, FacetKey } from '@app/commerce-search-contracts/domain/facets';
 import { CommerceSearchCapabilities } from '../capabilities/registry.ts';
-import { discoveryFieldRole, discoveryProfileFingerprint } from '../configuration/policy/profile.ts';
+import { discoveryFieldRole, discoveryStructuredProfile } from '../configuration/policy/profile.ts';
 import { facetKeyOf, facetTermOf, facetUnitOf } from '../facets/model.ts';
 import type { DiscoveryFacetKey, DiscoveryFacetValue } from '../facets/model.ts';
+import { discoveryLexicalScope, laneStructured } from '../projection/lane-build/descriptor.ts';
 import { discoveryProjectionUnit } from '../projection/run/registration.ts';
 import { readEffectiveConfiguration } from './configuration.ts';
 import type { ConfigurationSelector, EffectiveSearchConfiguration, QueryConfigurationReads } from './configuration.ts';
@@ -42,6 +43,7 @@ import type { DiscoveryContext, DiscoveryContextServices, DiscoveryRunContext } 
 import { buildCoreQuery } from './core-query.ts';
 import type { BuildCoreQueryInput } from './core-query.ts';
 import { CursorKeyring } from './cursor-keyring.ts';
+import { DiscoveryReadStores } from './lane-store.ts';
 import type { ActiveCursorKeyring } from './cursor-keyring.ts';
 import { openDiscoveryCursor, sealDiscoveryCursor } from './cursor.ts';
 import type { CursorBindingInput } from './cursor.ts';
@@ -443,7 +445,7 @@ const validateBoundProfile = Effect.fnUntraced(function* validateBoundProfile(
       ),
     ),
   );
-  const fingerprint = yield* discoveryProfileFingerprint({
+  const profile = yield* discoveryStructuredProfile({
     analyzer: profileAnalyzer,
     group: productGroup,
     language,
@@ -451,12 +453,18 @@ const validateBoundProfile = Effect.fnUntraced(function* validateBoundProfile(
     options: configuration.options,
   }).pipe(Effect.catch(unavailable));
   if (
-    fingerprint !== lane.profileFingerprint ||
+    coreSearchStructuredProfileFingerprint(profile) !== lane.profileFingerprint ||
     attributeBindings !== coreSearchStableJson(lane.attributeRoleBindings)
   ) {
     return yield* unavailable();
   }
-  return yield* Effect.void;
+  // The lane's own structured declaration: the profile the worker indexed it under, in the storefront's scope.
+  const lexicalScope = yield* discoveryLexicalScope({
+    language,
+    storefrontAppId: guest.storefrontAppId,
+    tenantId: guest.tenantId,
+  }).pipe(Effect.catch(unavailable));
+  return laneStructured({ laneId: lane.laneId, tenantId: guest.tenantId }, profile, lexicalScope);
 });
 
 const releaseContinuation = Effect.fnUntraced(function* releaseContinuation(
@@ -711,7 +719,13 @@ export const runBoundDiscoveryQuery = Effect.fnUntraced(function* runBoundDiscov
   const { guest, lane } = discovery;
   const { analyzerIdentity: analyzer } = identity;
   const terms = yield* input.resolveTerms(copyObservation(discovery), copyConfiguration(configuration));
-  yield* validateBoundProfile(discovery, configuration, Object.values(terms.metrics), scope, terms.analyzer);
+  const structured = yield* validateBoundProfile(
+    discovery,
+    configuration,
+    Object.values(terms.metrics),
+    scope,
+    terms.analyzer,
+  );
   const lexicalPlan = yield* planLexical(
     intent.query ?? '',
     { ...configuration, protectedIdentityTerms: terms.protectedIdentityTerms },
@@ -784,7 +798,7 @@ export const runBoundDiscoveryQuery = Effect.fnUntraced(function* runBoundDiscov
     : Effect.void;
   const completeInput = yield* bindCompleteInput(plan, request, scope);
   const slots = copyObservation(request.lexical?.request.slots ?? []);
-  const store = yield* CoreSearchStructuredStore;
+  const store = yield* (yield* DiscoveryReadStores).forLane(structured);
   const page = yield* store.queryPage(after === undefined ? request : { ...request, after }, scope).pipe(
     Effect.catchTags({
       CoreSearchProjectionInvalid: () =>

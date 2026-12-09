@@ -31,6 +31,7 @@ import { ACTION_GATEWAY_AUDIENCE } from '../../api/auth/action-principal.ts';
 import { makeCommerceSearchApiRuntime } from '../../api/index.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 import { ConfigProvider, DateTime, Effect, Layer, Option, Schema } from 'effect';
+import { DiscoveryReadStores } from '../../src/query/lane-store.ts';
 import { activateStorefrontSearchConfigurationAction } from '../../src/actions/activate-storefront-search-configuration.action.ts';
 import { activateTenantSearchConfigurationAction } from '../../src/actions/activate-tenant-search-configuration.action.ts';
 import { SecureRandom } from 'effect/crypto';
@@ -94,7 +95,6 @@ import {
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { LexicalScopeSchema } from '@app/core-runtime/search/lexical/contracts';
 import {
-  CoreSearchStructuredStore,
   coreSearchStableJson,
   coreSearchStructuredProfileFingerprint,
 } from '@app/core-runtime/search/structured/contracts';
@@ -1277,7 +1277,10 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
     provide: <A, E, R>(read: Effect.Effect<A, E, R>) =>
       read.pipe(
         Effect.provideService(CoreSearchProjectionStore, memory.projectionStore),
-        Effect.provideService(CoreSearchStructuredStore, memory.structuredStore),
+        Effect.provideService(
+          DiscoveryReadStores,
+          DiscoveryReadStores.of({ forLane: () => Effect.succeed(memory.structuredStore) }),
+        ),
         Effect.provide([capabilities, EffectiveConfigurationCacheLive]),
       ),
   };

@@ -44,6 +44,7 @@ import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
 import { DateTime, Effect, Option, Redacted, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
+import { DiscoveryReadStores } from '../../src/query/lane-store.ts';
 import { commerceSearchCapabilitiesLayer, commerceSearchCapabilityStates } from '../../src/capabilities/registry.ts';
 import type { CommerceSearchCapabilityStates } from '../../src/capabilities/registry.ts';
 import {
@@ -739,7 +740,7 @@ const fixture = Effect.fnUntraced(function* fixture({
   const provide = <A, E, R>(read: Effect.Effect<A, E, R>) =>
     read.pipe(
       Effect.provideService(CoreSearchProjectionStore, memory.projectionStore),
-      Effect.provideService(CoreSearchStructuredStore, store),
+      Effect.provideService(DiscoveryReadStores, DiscoveryReadStores.of({ forLane: () => Effect.succeed(store) })),
       Effect.provide([commerceSearchCapabilitiesLayer(states), EffectiveConfigurationCacheLive]),
     );
   return {

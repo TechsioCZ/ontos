@@ -32,11 +32,7 @@ import {
 } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { LexicalScopeSchema } from '@app/core-runtime/search/lexical/contracts';
-import {
-  CoreSearchStructuredStore,
-  coreSearchStableDigest,
-  coreSearchStableJson,
-} from '@app/core-runtime/search/structured/contracts';
+import { coreSearchStableDigest, coreSearchStableJson } from '@app/core-runtime/search/structured/contracts';
 import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
 import { makeInMemoryCoreSearchCatchUp } from '@app/core-runtime/testing/search-catch-up-in-memory';
 import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
@@ -44,6 +40,7 @@ import { DateTime, Effect, Option, Predicate, Result, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 
+import { DiscoveryReadStores } from '../../src/query/lane-store.ts';
 import { CommerceSearchCapabilitiesLive } from '../../src/capabilities/registry.ts';
 import type { sliceLanes } from '../../src/database/schema.ts';
 import { BUSINESS_DEFAULTS_VERSION, discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
@@ -910,7 +907,10 @@ const makeStorefront = (world: World, lane: LaneHolder) =>
       { call: standIn.call, scope: gatewayScope, transaction: standIn.transaction },
     ).pipe(
       Effect.provideService(CoreSearchProjectionStore, world.stores.projectionStore),
-      Effect.provideService(CoreSearchStructuredStore, world.stores.structuredStore),
+      Effect.provideService(
+        DiscoveryReadStores,
+        DiscoveryReadStores.of({ forLane: () => Effect.succeed(world.stores.structuredStore) }),
+      ),
       Effect.provide([CommerceSearchCapabilitiesLive, EffectiveConfigurationCacheLive]),
     );
     const callsSince = (offset: number) => ownerCalls(standIn.steps.slice(offset));

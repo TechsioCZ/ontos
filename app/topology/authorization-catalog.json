@@ -10377,6 +10377,12 @@
             "moduleKey": "commerce.customer-context",
             "role": "action",
             "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "payment-term-catalog"
+            ],
+            "subject": "rights"
           }
         },
         {
@@ -10403,6 +10409,12 @@
             "moduleKey": "commerce.customer-context",
             "role": "api",
             "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "payment-term-catalog"
+            ],
+            "subject": "rights"
           }
         },
         {

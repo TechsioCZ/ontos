@@ -32,6 +32,7 @@ import {
   commerceSearchCapabilitiesLayer,
   commerceSearchCapabilityStates,
 } from '../../src/capabilities/registry.ts';
+import { DiscoveryReadStores } from '../../src/query/lane-store.ts';
 import { BUSINESS_DEFAULTS_VERSION, discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
 import { OptionsSectionSchema } from '../../src/configuration/policy/schema.ts';
 import { EffectiveConfigurationCacheLive, readEffectiveConfiguration } from '../../src/query/configuration.ts';
@@ -741,8 +742,13 @@ describe('guest configuration preview admission', () => {
         Effect.provide([previewLayer, EffectiveConfigurationCacheLive]),
         Effect.provideService(CoreSearchProjectionStore, makeInMemoryCoreSearchProjectionStore([])),
         Effect.provideService(
-          CoreSearchStructuredStore,
-          CoreSearchStructuredStore.of({ queryPage: unexpectedCore, retireGenerations: unexpectedCore }),
+          DiscoveryReadStores,
+          DiscoveryReadStores.of({
+            forLane: () =>
+              Effect.succeed(
+                CoreSearchStructuredStore.of({ queryPage: unexpectedCore, retireGenerations: unexpectedCore }),
+              ),
+          }),
         ),
         Effect.result,
       );

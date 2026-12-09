@@ -37,6 +37,7 @@ import { DateTime, Effect, Fiber, Option, Redacted, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it, rs } from 'effect-rstest';
 import { FacetGroupsSchema } from '@app/commerce-search-contracts/domain/facets';
+import { DiscoveryReadStores } from '../../src/query/lane-store.ts';
 import { CommerceSearchCapabilitiesLive } from '../../src/capabilities/registry.ts';
 import { MerchandisingRuleSchema } from '../../shared/configuration/merchandising.ts';
 import { BUSINESS_DEFAULTS_VERSION, discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
@@ -956,7 +957,7 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
         : query;
     const provided = withPlanner.pipe(
       Effect.provideService(CoreSearchProjectionStore, projection),
-      Effect.provideService(CoreSearchStructuredStore, store),
+      Effect.provideService(DiscoveryReadStores, DiscoveryReadStores.of({ forLane: () => Effect.succeed(store) })),
       Effect.provide([CommerceSearchCapabilitiesLive, EffectiveConfigurationCacheLive]),
     );
     return settings.noKeyring === true ? provided : provided.pipe(Effect.provideService(CursorKeyring, tracedKeys));

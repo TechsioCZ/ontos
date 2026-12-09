@@ -27,6 +27,7 @@ import { SaveSearchConfigurationDraftPayloadSchema } from '../../verticals/comme
 import { ValidateSearchConfigurationPayloadSchema } from '../../verticals/commerce-search/shared/actions/validate-search-configuration.ts';
 import { executeActivateStorefrontSearchConfigurationWithAuthorization } from '../../verticals/commerce-search/src/api/activate-storefront-search-configuration-action-client.ts';
 import { executeRequestSearchProjectionWorkWithAuthorization } from '../../verticals/commerce-search/src/api/request-search-projection-work-action-client.ts';
+import { executeSearchConfigurationRevisionsWithAuthorization } from '../../verticals/commerce-search/src/api/search-configuration-revisions-client.ts';
 import { executeSaveSearchConfigurationDraftWithAuthorization } from '../../verticals/commerce-search/src/api/save-search-configuration-draft-action-client.ts';
 import { executeValidateSearchConfigurationWithAuthorization } from '../../verticals/commerce-search/src/api/validate-search-configuration-action-client.ts';
 import { RegisterStorefrontApplicationPayloadSchema } from '../../verticals/storefront-registry/shared/action-contracts.ts';
@@ -47,7 +48,7 @@ import {
 import type { HarnessStepError } from './outcomes.mts';
 import { record, runStep } from './recorder.mts';
 import type { Recorder } from './recorder.mts';
-import { decodePayload } from './session.mts';
+import { decodePayload, ownerCallContext } from './session.mts';
 import type { OwnerCallContext, StaffSession } from './session.mts';
 
 /*
@@ -74,6 +75,8 @@ const TENANT_KEY_STEP = 'owner api key for the tenant context';
 const SHELL = 'shell-super-app';
 const CONFIGURATION_STEP = 'storefront search configuration';
 const isFailed = Schema.is(FailedOutcomeSchema);
+/** Validation problems that clear on their own: the storefront's first slice and its profile lanes are still building. */
+const BUILDING_PROBLEMS: ReadonlySet<string> = new Set(['NO_ACTIVE_SLICE', 'PROFILE_GENERATION_REQUIRED']);
 const ASSOCIATION_STEP = 'storefront market association';
 
 export type StorefrontMarket = Pick<typeof CreateMarketResultSchema.Type, 'definitionRevisionRef' | 'marketRef'>;
@@ -447,11 +450,26 @@ const enrollProjectionWorkload = (input: StorefrontSetupInput) =>
     return answer._tag;
   });
 
+/** The Tenant's configuration draft version: every storefront's draft edit advances the one Tenant draft. */
+const configurationDraftVersion = (input: StorefrontSetupInput) =>
+  Effect.gen(function* draftVersion() {
+    const step = `${CONFIGURATION_STEP} draft version`;
+    const owner = yield* ownerCallContext(input.session, PHASE, step, SEARCH);
+    const page = yield* executeSearchConfigurationRevisionsWithAuthorization(
+      { limit: 100 },
+      Redacted.value(owner.credential),
+      yield* newId,
+      { baseUrl: owner.baseUrl, compositionRevision: owner.compositionRevision },
+    ).pipe(Effect.mapError((error) => ownerRefused(PHASE, step, SEARCH, describeFailure(error))));
+    return Math.max(0, ...page.items.map((item) => (item.kind === 'REVISION' ? item.revision.revisionNumber : 0)));
+  });
+
 /**
  * The storefront's own search configuration, saved, validated and activated through Search's Actions. It turns off
  * what no installed owner can answer here: the Category and Content groups of Full Search and suggestions (no
  * `catalog.category-public` or `content.publication` reader) and price-matched selections (no `pricing.listing-price`).
- * Validation needs an ACTIVE slice of the storefront, so it is repeated while the enrolled lane is still building.
+ * Validation needs an ACTIVE slice of the storefront and the profile lanes it requests, so it is repeated while they
+ * are still building.
  */
 const configureStorefrontSearch = (input: StorefrontSetupInput, storefrontAppId: string, attempts: number) =>
   Effect.gen(function* configure() {
@@ -459,7 +477,7 @@ const configureStorefrontSearch = (input: StorefrontSetupInput, storefrontAppId:
     const saved = yield* governedAction({
       audience: SEARCH,
       candidate: {
-        expectedDraftVersion: 0,
+        expectedDraftVersion: yield* configurationDraftVersion(input),
         options: [
           {
             kind: 'STOREFRONT',
@@ -502,7 +520,8 @@ const configureStorefrontSearch = (input: StorefrontSetupInput, storefrontAppId:
       Effect.retry({
         schedule: Schedule.spaced(Duration.seconds(1)),
         times: attempts,
-        while: ({ outcome }) => isFailed(outcome) && outcome.observed === 'NO_ACTIVE_SLICE',
+        while: ({ outcome }) =>
+          isFailed(outcome) && outcome.observed.split(', ').every((problem) => BUILDING_PROBLEMS.has(problem)),
       }),
     );
     return yield* governedAction({

@@ -28,6 +28,7 @@ import {
   commerceSearchCapabilitiesLayer,
   commerceSearchCapabilityStates,
 } from '../../src/capabilities/registry.ts';
+import { DiscoveryReadStores } from '../../src/query/lane-store.ts';
 import { ConfigurationNotFound } from '../../src/configuration/lifecycle/errors.ts';
 import { MerchandisingRuleSchema } from '../../shared/configuration/merchandising.ts';
 import { BUSINESS_DEFAULTS_VERSION, discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
@@ -445,7 +446,7 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
     previewDiscovery(request, staffScope, services).pipe(
       Effect.provide([installed ? previewLayer : CommerceSearchCapabilitiesLive, EffectiveConfigurationCacheLive]),
       Effect.provideService(CoreSearchProjectionStore, projection),
-      Effect.provideService(CoreSearchStructuredStore, core),
+      Effect.provideService(DiscoveryReadStores, DiscoveryReadStores.of({ forLane: () => Effect.succeed(core) })),
       Effect.provideService(CursorKeyring, keys),
     );
   return { configurationReads, plans, requests, run, steps };

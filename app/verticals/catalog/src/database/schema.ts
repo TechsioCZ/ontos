@@ -158,7 +158,7 @@ export const catalogResultSnapshots = catalogSchema.table.withRLS(
     check('catalog_result_snapshots_schema_version_ck', sql`${table.schemaVersion} > 0`),
     check(
       'catalog_result_snapshots_result_size_ck',
-      sql`octet_length(${table.encodedResult}::text) between 2 and 65536`,
+      sql`octet_length(${table.encodedResult}::text) between 2 and 1048576`,
     ),
     ...tenantRlsPolicies('catalog_result_snapshots_tenant', table.tenantId),
   ],
