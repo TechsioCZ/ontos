@@ -327,11 +327,14 @@ deployment runs on their defaults until they are set on the edge service:
 `ONTOS_STOREFRONT_REQUEST_RATE_PER_CLIENT` and `ONTOS_STOREFRONT_MAX_IN_FLIGHT_PER_CLIENT`, both per
 client and per instance; see the Storefront Client runbook.
 
-The Privacy API reads one more value, `ONTOS_PRIVACY_PRE_VERIFICATION_BINDING_POLICIES` (not secret; a JSON array
+Privacy code reads one more value, `ONTOS_PRIVACY_PRE_VERIFICATION_BINDING_POLICIES` (not secret; a JSON array
 of at most 1024 policies, the shape is `PreVerificationBindingPolicy`). Its values are the Privacy owner's and are
-never defaulted or invented by an engineer: unset, empty, whitespace or an unresolved `${...}` reference means **no
-policy**, so Privacy binds no invitee and no invitation message to a not yet verified e-mail is released. A value that
-is set but malformed makes Privacy refuse to answer rather than fall back to no policy. `zerops.yaml` passes it as
+never defaulted or invented by an engineer. Exactly these mean **no policy**, so Privacy binds no invitee and no
+invitation message to a not yet verified e-mail is released: the variable unset, empty or only whitespace, and a
+`${...}` reference the platform left unresolved (the case the platform wiring needs). Any other set value is decoded as the
+policy array; one that does not decode (malformed JSON, another shape) makes the two operations that read it, the bind
+Action and the eligibility Read, answer `operation_context_unavailable`: it is never read as no policy, and no other
+Privacy operation reads the variable. `zerops.yaml` passes it as
 `${migrator_ONTOS_PRIVACY_PRE_VERIFICATION_BINDING_POLICIES}` to every service that runs Privacy code (`privacy`,
 `privacy-worker` and `outbox-worker-host`, generated from `scripts/ops/owner-runtime-configuration.mts`), and
 `.env.example` documents it with no value.

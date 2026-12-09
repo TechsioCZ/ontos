@@ -40,12 +40,15 @@ import type { PreVerificationBindingRepositoryService } from '../persistence/pre
  * The Privacy owner's pre-verification binding policies of this deployment: a JSON array. Each one is a Privacy product
  * and legal decision (controller, purpose version, operation, scope, legal basis, validity) that belongs to the Privacy
  * owner; there is no default policy, so a deployment where the variable is unset binds nothing and evaluates nothing.
- * Only the Privacy service reads it: Portal Auth and the invitation source worker ask Privacy over its operations and
- * never decide a policy themselves.
+ * Only Privacy code reads it, and only two operations do: the bind Action and the eligibility Read. The variable is
+ * passed to every service that runs Privacy code (`privacy`, `privacy-worker` and `outbox-worker-host`); Portal Auth and
+ * the invitation source worker ask Privacy over those operations and never decide a policy themselves.
  *
- * Unset, empty and a reference the platform left unresolved (`${migrator_...}`, the way every deployment variable of
- * this kind is passed) all mean no policy. A value that is set but is not a valid policy array makes the operations
- * unavailable instead: it is never read as "no policy".
+ * Exactly these values mean no policy: unset (`Config.withDefault` applies to a missing variable only), empty or
+ * whitespace, and a reference the platform left unresolved (`${migrator_...}`, the way every deployment variable of this
+ * kind is passed). Any other set value is decoded as a JSON array of at
+ * most 1024 policies, and one that is not (malformed JSON, another shape, a policy that does not decode) fails only the
+ * two operations above with `operation_context_unavailable`: it is never read as "no policy" and never partly applied.
  */
 export const PRE_VERIFICATION_BINDING_POLICIES_KEY = 'ONTOS_PRIVACY_PRE_VERIFICATION_BINDING_POLICIES';
 

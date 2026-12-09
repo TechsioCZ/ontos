@@ -3,7 +3,7 @@
 The route list is the [Storefront API definition](../../../packages/commerce-storefront-api-contracts/src/storefront-api.ts)
 and the OpenAPI document generated from it,
 [`openapi/storefront-v1.json`](../../../packages/commerce-storefront-api-contracts/openapi/storefront-v1.json), served by
-the edge at `/storefront/v1/openapi.json`: 47 published operations (41 after the REST rework of 7 December 2026; on 8 December the preference set, invitation create and new delivery, the own Consent read and change, and invitation acceptance)
+the edge at `/storefront/v1/openapi.json`: 48 published operations: the 47 designed ones (41 after the REST rework of 7 December 2026; on 8 December the preference set, invitation create and new delivery, the own Consent read and change, and invitation acceptance) and, on 9 December, the invitation read with its delivery state (`counterparty-invitation-detail.read`), which the design did not name
 ([ADR-0037](../../../../docs/adr/0037-storefront-api-is-rest-defined-by-effect-httpapi.md)). Before the rework the list
 was a route inventory of 35 routes. Test revisions are those of the [acceptance evidence](acceptance.md), and what ran
 on the final tree of the rework is stated by its [run output](run-output/2026-12-07.md). Development input only: no

@@ -13,6 +13,13 @@ import type { CounterpartyAccessScopedRoutineInvoker } from './access-persistenc
  * invitation's newest proof, because a resend rotates the proof and an earlier proof's outcome states no later send, and
  * answers only the recorded outcome and the instant it was observed: never the proof, the delivery reference, the address
  * or the outcome codes. The record is read here and written only by the outcome observer.
+ *
+ * The routine checks the Tenant and Legal Entity of the verified scope and that the proof belongs to the stated
+ * Counterparty, and nothing else: whether the caller may see this invitation in the stated scope is decided before it,
+ * by `getInvitation` in the invitation Read, which must have run first. Do not call the routine from another path
+ * without that check. A proof is NOT_OBSERVED until the outcome observer recorded something for it, so a proof whose own
+ * delivery staging failed (`delivery_state = 'FAILED'`) is shown as NOT_OBSERVED exactly like a proof just issued: the
+ * routine does not read the staging state, and stating it apart needs a new routine version.
  */
 const unavailable = (cause?: ScopedRoutineInvocationError) =>
   Object.defineProperty(
