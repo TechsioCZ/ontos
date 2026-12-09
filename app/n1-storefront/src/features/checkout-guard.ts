@@ -9,6 +9,7 @@ import type { CartEntry } from "./cart-state";
 /** Only the submission identity and cart snapshot survive a page reload, never contact/address data. */
 export const CheckoutGuardSchema = Schema.Struct({
   clientRequestId: Schema.String.check(Schema.isUUID()),
+  completed: Schema.optionalKey(Schema.Literal(true)),
   lines: CartQuoteRequestSchema.fields.lines,
   scope: CartScopeSchema,
   version: Schema.Literal(1),
@@ -139,6 +140,17 @@ export const readCheckoutGuard = (scope: CartScope, storage?: CheckoutGuardStora
     return guard;
   });
 
+const writeCheckoutGuard = (store: CheckoutGuardStorage, guard: CheckoutGuard) =>
+  Effect.gen(function* writeGuardProgram() {
+    const encoded = yield* Schema.encodeEffect(Schema.fromJsonString(CheckoutGuardSchema))(
+      guard,
+    ).pipe(Effect.mapError(() => new CheckoutGuardFailure({ reason: "invalid" })));
+    yield* Effect.try({
+      catch: () => new CheckoutGuardFailure({ reason: "storage" }),
+      try: () => store.setItem(checkoutGuardKey(guard.scope), encoded),
+    });
+  });
+
 /** Call inside withCheckoutLock, before sending the first placement request. Existing guards fail closed. */
 export const saveCheckoutGuard = (input: CheckoutGuard, storage?: CheckoutGuardStorage) =>
   Effect.gen(function* saveGuardProgram() {
@@ -152,13 +164,22 @@ export const saveCheckoutGuard = (input: CheckoutGuard, storage?: CheckoutGuardS
     if (existing !== null) {
       yield* new CheckoutGuardFailure({ reason: "exists" });
     }
-    const encoded = yield* Schema.encodeEffect(Schema.fromJsonString(CheckoutGuardSchema))(
-      guard,
-    ).pipe(Effect.mapError(() => new CheckoutGuardFailure({ reason: "invalid" })));
-    yield* Effect.try({
-      catch: () => new CheckoutGuardFailure({ reason: "storage" }),
-      try: () => store.setItem(key, encoded),
-    });
+    yield* writeCheckoutGuard(store, guard);
+  });
+
+/** Call inside the same lock after confirmation and clearing the submitted cart. */
+export const markCheckoutCompleted = (guard: CheckoutGuard, storage?: CheckoutGuardStorage) =>
+  Effect.gen(function* markCheckoutCompletedProgram() {
+    const store = yield* resolveStorage(storage);
+    const current = yield* readCheckoutGuard(guard.scope, store);
+    if (
+      current !== null &&
+      current.completed !== true &&
+      current.clientRequestId === guard.clientRequestId &&
+      sameCheckoutLines(current.lines, guard.lines)
+    ) {
+      yield* writeCheckoutGuard(store, { ...current, completed: true });
+    }
   });
 
 /** Call inside the same lock only after confirmed receipt or an explicitly known refusal. */

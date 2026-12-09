@@ -12,24 +12,27 @@ import { Link } from "./plain-link";
 /** Controlled header login shares page authentication, with credentials only in mounted controls. */
 export const MiniLogin = ({
   dictionary,
+  inlineAuth = false,
   locale,
   onOpenChange,
   open,
 }: {
   dictionary: Dictionary;
+  inlineAuth?: boolean;
   locale: string;
   onOpenChange: (open: boolean) => void;
   open: boolean;
 }) => {
   const controller = usePortalAuth({ mode: "login" });
   const admitted = controller.loaded && controller.outcome.state === "admitted";
+  const showAccountLink = admitted || inlineAuth;
   const accountLink = useRef<HTMLAnchorElement>(null);
   useEffect(() => {
-    if (admitted && open) {
+    if (showAccountLink && open) {
       onOpenChange(false);
       accountLink.current?.focus();
     }
-  }, [admitted, onOpenChange, open]);
+  }, [onOpenChange, open, showAccountLink]);
 
   const accountIcon = (
     <Image
@@ -41,14 +44,14 @@ export const MiniLogin = ({
       width={28}
     />
   );
-  if (admitted) {
+  if (showAccountLink) {
     return (
       <Link
         aria-label={dictionary.account}
         as={NextLink}
         className="n1-header-touch-target inline-flex shrink-0 items-center"
-        href={`/${locale}/ucet`}
-        prefetch={false}
+        href={admitted ? `/${locale}/ucet` : "#main"}
+        prefetch={admitted}
         ref={accountLink}
       >
         {accountIcon}

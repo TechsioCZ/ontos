@@ -1,3 +1,4 @@
+import { CartQuoteProvider } from "@/ontos/cart-revalidation";
 import assert from "node:assert/strict";
 import { settleBrowser } from "../support/browser";
 import "next/dist/client/app-bootstrap";
@@ -69,7 +70,12 @@ afterEach(async () => {
   await network.close();
 });
 
-const renderCart = async () => {
+const renderCart = async (verifyCart = false) => {
+  const layout = (
+    <CheckoutLayout recommendations={[]}>
+      <CartContent />
+    </CheckoutLayout>
+  );
   await act(async () => {
     render(
       <BrandProvider brand={toClientBrand(akros, "cs")}>
@@ -77,9 +83,7 @@ const renderCart = async () => {
           <NextRouter>
             <CartProvider>
               <CheckoutProvider>
-                <CheckoutLayout recommendations={[]}>
-                  <CartContent />
-                </CheckoutLayout>
+                {verifyCart ? <CartQuoteProvider>{layout}</CartQuoteProvider> : layout}
               </CheckoutProvider>
             </CartProvider>
           </NextRouter>
@@ -118,6 +122,32 @@ const seedCart = () => {
 };
 
 describe("checkout cart composition", () => {
+  it("keeps an unquoted cut removable without offering a total or forwarding it", async () => {
+    seedCart();
+    const stored = JSON.parse(window.localStorage.getItem("akros-demo-cart-v3") ?? "null");
+    stored.lines[0] = {
+      ...stored.lines[0],
+      cut: { cutLengthMm: 1000, pieceCount: 2 },
+      quantity: 2,
+      unit: "m",
+      variantId: "profile",
+    };
+    window.localStorage.setItem("akros-demo-cart-v3", JSON.stringify(stored));
+    accountEmail = "customer@example.test";
+    await renderCart(true);
+
+    expect(await screen.findByText(/2 × 1\s000 mm/u)).not.toBeNull();
+    expect(screen.queryByRole("complementary", { name: "Shrnutí" })).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Vybrat dopravu a platbu" }).hasAttribute("disabled"),
+    ).toBe(true);
+    await userEvent.click(screen.getByRole("button", { name: /2 × 1\s000 mm/u }));
+    expect(await screen.findByText("Košík je zatím prázdný.")).not.toBeNull();
+    expect(network.requests.map((request) => new URL(request.url).pathname)).not.toContain(
+      "/api/ontos/cart",
+    );
+  });
+
   it("renders one summary and lets a signed-out customer choose guest ordering, sign-in or registration", async () => {
     seedCart();
     await renderCart();

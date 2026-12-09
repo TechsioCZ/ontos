@@ -1,8 +1,7 @@
 "use client";
 
 import { Effect, Match } from "effect";
-import { HttpApiClient } from "effect/http-api";
-import { CustomerProfileApi } from "./customer-profile";
+import { customerProfileClient } from "./customer-profile-client";
 import type { CustomerAddressCommand, CustomerAddressesRead } from "./customer-addresses";
 import type { PortalOutcome } from "./portal";
 
@@ -12,9 +11,8 @@ export interface CustomerAddressesSnapshot {
   readonly identity: CustomerAddressIdentity;
   readonly result: CustomerAddressesView;
 }
-const client = HttpApiClient.make(CustomerProfileApi);
 export const readCustomerAddresses = () =>
-  client.pipe(
+  customerProfileClient.pipe(
     Effect.flatMap((api) => api.customerProfile.readAddresses()),
     Effect.timeout("65 seconds"),
     Effect.match({
@@ -44,7 +42,7 @@ export const customerAddressesForIdentity = (
 };
 
 export const changeCustomerAddress = (command: CustomerAddressCommand) =>
-  client.pipe(
+  customerProfileClient.pipe(
     Effect.flatMap((api) => api.customerProfile.changeAddress({ payload: command })),
     Effect.timeout("65 seconds"),
     Effect.match({

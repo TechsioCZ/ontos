@@ -62,7 +62,7 @@ describe("storefront brand resolution", () => {
         phone: { display: "737 591 849", href: "tel:+420737591849" },
       },
       copyright: "Copyright (c) 2014–2026 AKROS b2c",
-      logo: { footer: "/akros/footer/logo.png", header: "/akros/logo-akros.png" },
+      logo: { footer: "/akros/logo-akros.svg", header: "/akros/logo-akros.svg" },
       name: "AKROS",
       production: {
         externalUrl: "https://www.akroscz.cz/",

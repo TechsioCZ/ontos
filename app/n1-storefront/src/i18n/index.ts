@@ -68,6 +68,7 @@ const cs = {
     reload: "Načíst aktuální údaje",
     save: "Uložit změny",
     saved: "Změny byly uložené.",
+    saveUnavailable: "Změny se nepodařilo uložit. Před dalším pokusem načtěte aktuální údaje.",
     saving: "Ukládáme změny…",
     shipping: "Doprava",
     shippingWithMethod: "Doprava ({method})",
@@ -98,13 +99,20 @@ const cs = {
     continueEnrollment: "Pokračovat v registraci",
     continuing: "Pokračujeme…",
     credentials: "Nesprávný e-mail nebo heslo.",
+    emailVerificationInvalid:
+      "Tento ověřovací odkaz nelze použít. Otevřete odkaz z posledního ověřovacího e-mailu nebo se přihlaste.",
+    emailVerificationUnconfirmed:
+      "Ověření e-mailu se zatím nepodařilo potvrdit. Za chvíli zkontrolujte stav účtu.",
     emailVerified: "E-mail je ověřený. Nyní se přihlaste ke svému účtu.",
+    emailVerifiedAccountUnconfirmed:
+      "E-mail je ověřený. Stav účtu se zatím nepodařilo načíst. Za chvíli ho zkontrolujte.",
+    emailVerifiedAdmitted: "E-mail je ověřený. Můžete pokračovat do profilu.",
     enrollment: {
-      COMPLETE: "Registrace je dokončená. Ověřte stav účtu pro přihlášení.",
-      FAILED: "Registraci se nepodařilo dokončit.",
-      IN_PROGRESS: "Registrace se dokončuje. Ověřte později stav účtu.",
-      RECONCILIATION_REQUIRED: "Dokončení účtu vyžaduje kontrolu. Kontaktujte nás prosím.",
-      TERMINATED: "Registrace byla ukončena.",
+      COMPLETE: "Registrace je dokončená. Zkontrolujte stav účtu a pokračujte.",
+      FAILED: "Registraci se nepodařilo dokončit. Pokud potřebujete pomoc, kontaktujte nás.",
+      IN_PROGRESS: "Účet se ještě připravuje. Stav můžete za chvíli zkontrolovat.",
+      RECONCILIATION_REQUIRED: "Účet zatím není připravený. Kontaktujte nás, abychom vám pomohli.",
+      TERMINATED: "Registrace byla ukončena. Pokud potřebujete pomoc, kontaktujte nás.",
       VERIFICATION_REQUIRED: "Registraci dokončíte ověřením e-mailu podle zprávy ve své schránce.",
     },
     errors: {
@@ -150,6 +158,10 @@ const cs = {
     refused: "Tento účet nyní nemá přístup do obchodu.",
     register: "Zaregistrovat se",
     registering: "Registrujeme…",
+    registrationRefused:
+      "Registraci se nepodařilo dokončit. Pokud už máte účet, přihlaste se nebo obnovte heslo na přihlašovací stránce.",
+    registrationUnconfirmed:
+      "Zatím nevíme, zda se registrace dokončila. Než ji zkusíte znovu, ověřte stav účtu.",
     rememberMe: "Zapamatovat",
     sessionLimit:
       "Tento účet je přihlášený na příliš mnoha zařízeních. Odhlaste se prosím na jiném zařízení a zkuste to znovu.",
@@ -159,7 +171,8 @@ const cs = {
     signOut: "Odhlásit se",
     termsLink: "obchodními podmínkami",
     unavailable: "Služba účtu je dočasně nedostupná. Zkuste to prosím později.",
-    unconfirmed: "Výsledek se nepodařilo potvrdit. Než odešlete údaje znovu, ověřte stav účtu.",
+    unconfirmed: "Stav účtu se zatím nepodařilo potvrdit. Za chvíli ho zkontrolujte.",
+    verificationHeading: "Ověření e-mailu",
     verificationRequired: "Před přihlášením ověřte e-mail podle zprávy ve své schránce.",
   },
   backHome: "Zpět na hlavní stránku",
@@ -182,6 +195,7 @@ const cs = {
     back: "Zpět",
     cartPreserved: "Košík zůstal zachovaný. Před dalším nákupem prosím zkontrolujte jeho obsah.",
     checking: "Ověřuji objednávku…",
+    checkingPrice: "Ověřujeme cenu objednávky…",
     checkingShort: "Ověřuji",
     checkResult: "Ověřit výsledek objednávky",
     city: "Město",
@@ -249,6 +263,7 @@ const cs = {
     unavailable: "Pokladna je dočasně nedostupná. Zkuste to prosím později.",
     uncertain:
       "Výsledek objednávky zatím není potvrzený. Neodesílejte ji znovu; ověřte výsledek nebo nás kontaktujte.",
+    unitPrice: "{price} / ks",
     verify: "Ověřit objednávku",
     verifyShort: "Ověřit",
   },
@@ -263,8 +278,7 @@ const cs = {
     forbidden:
       "Odeslání dotazu nyní není povolené. Kontaktujte nás prosím e-mailem nebo telefonicky.",
     formHeading: "Kontaktní formulář",
-    formUnavailable:
-      "Odesílání formuláře zatím není dostupné. Kontaktujte nás prosím e-mailem nebo telefonicky.",
+    formUnavailable: "Dotaz se nepodařilo odeslat. Kontaktujte nás e-mailem nebo telefonicky.",
     fullName: "Jméno a příjmení",
     invalid: "Zkontrolujte prosím jméno, e-mail a zprávu.",
     message: "Zpráva",
@@ -445,7 +459,7 @@ const cs = {
     continueShopping: "Pokračovat v nákupu",
     decreaseQuantity: "Snížit množství",
     empty: "Košík je prázdný",
-    emptyDescription: "Přidejte produkty do košíku před pokračováním na checkout.",
+    emptyDescription: "Přidejte do košíku zboží a pak pokračujte k pokladně.",
     emptyPreview: "Váš košík je prázdný",
     emptyPreviewDescription: "Přidejte si něco hezkého z naší nabídky",
     feesNote: "Doprava a platba nejsou zahrnuté.",
@@ -469,8 +483,11 @@ const cs = {
     marketChanged: "Nabídka se změnila. Načtěte košík znovu.",
     net: "Cena bez DPH",
     openCart: "Zobrazit košík",
+    priceUnconfirmed: "Cena neověřena",
+    quoteUnavailable: "Aktuální cenu se nepodařilo ověřit.",
     rejected: "Výběr nelze potvrdit. Zkontrolujte označené položky.",
     remove: "Odebrat",
+    retryQuote: "Ověřit cenu znovu",
     scopeUnavailable: "Košík nyní nelze načíst. Zkuste to prosím později.",
     shipping: "Doprava",
     stockRemaining: "Zbývá pouze {quantity} {unit}",
@@ -572,6 +589,8 @@ const en: typeof cs = {
     reload: "Load current details",
     save: "Save changes",
     saved: "Your changes were saved.",
+    saveUnavailable:
+      "Your changes could not be saved. Load the current details before trying again.",
     saving: "Saving changes…",
     shipping: "Shipping",
     shippingWithMethod: "Shipping ({method})",
@@ -602,14 +621,20 @@ const en: typeof cs = {
     continueEnrollment: "Continue registration",
     continuing: "Continuing…",
     credentials: "Incorrect email or password.",
+    emailVerificationInvalid:
+      "This verification link cannot be used. Open the link in the latest verification email or sign in.",
+    emailVerificationUnconfirmed:
+      "We could not confirm email verification yet. Check your account status in a moment.",
     emailVerified: "Your email is verified. Sign in to your account to continue.",
+    emailVerifiedAccountUnconfirmed:
+      "Your email is verified. We could not load your account status yet. Check again in a moment.",
+    emailVerifiedAdmitted: "Email verified. You can continue to your profile.",
     enrollment: {
-      COMPLETE: "Registration is complete. Check your account status to sign in.",
-      FAILED: "Registration could not be completed.",
-      IN_PROGRESS: "Registration is being completed. Check your account status later.",
-      RECONCILIATION_REQUIRED:
-        "Your account needs a review before it can be completed. Please contact us.",
-      TERMINATED: "Registration has ended.",
+      COMPLETE: "Registration is complete. Check your account status to continue.",
+      FAILED: "Registration could not be completed. Contact us if you need help.",
+      IN_PROGRESS: "Your account is still being set up. You can check its status in a moment.",
+      RECONCILIATION_REQUIRED: "Your account is not ready yet. Contact us so we can help you.",
+      TERMINATED: "Registration has ended. Contact us if you need help.",
       VERIFICATION_REQUIRED:
         "Verify your email using the message in your inbox to complete registration.",
     },
@@ -656,6 +681,10 @@ const en: typeof cs = {
     refused: "This account cannot access the shop at the moment.",
     register: "Register",
     registering: "Registering…",
+    registrationRefused:
+      "We could not complete registration. If you already have an account, sign in or reset your password on the sign-in page.",
+    registrationUnconfirmed:
+      "We could not confirm whether registration completed. Check your account status before trying again.",
     rememberMe: "Remember me",
     sessionLimit:
       "This account is signed in on too many devices. Please sign out on another device and try again.",
@@ -665,8 +694,8 @@ const en: typeof cs = {
     signOut: "Sign out",
     termsLink: "terms and conditions",
     unavailable: "The account service is temporarily unavailable. Please try again later.",
-    unconfirmed:
-      "We could not confirm the result. Check your account status before submitting again.",
+    unconfirmed: "We could not confirm your account status yet. Check again in a moment.",
+    verificationHeading: "Email verification",
     verificationRequired: "Verify your email using the message in your inbox before signing in.",
   },
   backHome: "Back to the home page",
@@ -690,6 +719,7 @@ const en: typeof cs = {
     cartPreserved:
       "Your cart was preserved. Please check its contents before placing another order.",
     checking: "Checking your order…",
+    checkingPrice: "Checking your order total…",
     checkingShort: "Checking",
     checkResult: "Check order result",
     city: "City",
@@ -758,6 +788,7 @@ const en: typeof cs = {
     unavailable: "Checkout is temporarily unavailable. Please try again later.",
     uncertain:
       "Your order result is not confirmed yet. Do not submit it again; check the result or contact us.",
+    unitPrice: "{price} / item",
     verify: "Check order",
     verifyShort: "Check",
   },
@@ -771,7 +802,7 @@ const en: typeof cs = {
     email: "Email",
     forbidden: "Sending enquiries is currently not permitted. Please contact us by email or phone.",
     formHeading: "Contact form",
-    formUnavailable: "The contact form is not available yet. Please contact us by email or phone.",
+    formUnavailable: "We couldn’t send your enquiry. Contact us by email or phone.",
     fullName: "Full name",
     invalid: "Please check your name, email and message.",
     message: "Message",
@@ -976,8 +1007,11 @@ const en: typeof cs = {
     marketChanged: "The offer has changed. Reload your cart.",
     net: "Excluding VAT",
     openCart: "View cart",
+    priceUnconfirmed: "Price not verified",
+    quoteUnavailable: "We couldn’t verify the current price.",
     rejected: "Your selection could not be confirmed. Check the highlighted items.",
     remove: "Remove",
+    retryQuote: "Check the total again",
     scopeUnavailable: "Your cart cannot be loaded right now. Please try again later.",
     shipping: "Shipping",
     stockRemaining: "Only {quantity} {unit} left",

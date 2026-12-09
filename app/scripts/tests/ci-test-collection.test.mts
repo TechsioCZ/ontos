@@ -176,6 +176,19 @@ const akrosBrowserManualReason =
   'Manual AKROS browser suite against an operator-prepared site and shared browser; no CI job invokes test:browser.';
 const manual = new Map([
   ...[
+    'commerce-storefront',
+    'commerce',
+    'communications',
+    'crm',
+    'infrastructure',
+    'rental',
+    'storefront-order',
+    'tenants',
+  ].map((name): [string, string] => [
+    `apps/shell-super-app/tests/demo-e2e/${name}.spec.ts`,
+    'Operator-run mise run demo:test against an already-running full demo composition, PostgreSQL, SpiceDB and Mailpit; storefront-order additionally requires the explicit order-write opt-in.',
+  ]),
+  ...[
     'account-profile',
     'address-autocomplete-live',
     'favorites-routing',

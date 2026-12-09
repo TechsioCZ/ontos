@@ -50,9 +50,14 @@ import { browserAtomRuntime, browserRuntime } from '../../../../runtime/browser-
 import { formatDelta, formatQuantity } from './products-format.ts';
 import { PRODUCT_LIMITS, fieldVerdict, focusFirstInvalid, tooLongMessage } from './product-form-validation.ts';
 import { useCommandFailure, useProductLabel } from './product-form-labels.ts';
-import { EMPTY_MOVEMENT_DRAFT, isMovementDraftDirty, ManualReasonSchema } from './product-movement-draft.ts';
-import type { ManualReason, MovementDraft } from './product-movement-draft.ts';
-import { VariantIdSchema } from '../../../../../shared/domain/merchandise-model.ts';
+import {
+  EMPTY_MOVEMENT_DRAFT,
+  isMovementDraftDirty,
+  ManualReasonSchema,
+  MovementFormReasonSchema,
+} from './product-movement-draft.ts';
+import type { ManualReason, MovementDraft, MovementFormReason } from './product-movement-draft.ts';
+import { VariantIdSchema, WholeBarCountSchema } from '../../../../../shared/domain/merchandise-model.ts';
 
 type VariantRow = NonNullable<ProductRecord['variantRecords']>[number];
 const NO_VARIANTS: readonly VariantRow[] = [];
@@ -71,14 +76,14 @@ const movementForm = FormReact.make(
   FormBuilder.empty
     .addField('note', Schema.String)
     .addField('quantity', NumberTextSchema)
-    .addField('reason', ManualReasonSchema)
+    .addField('reason', MovementFormReasonSchema)
     .addField('variantId', Schema.OptionFromUndefinedOr(VariantIdSchema)),
   {
     // The reason and the variant are picked in selects that write these fields.
     fields: {
       note: TextField,
       quantity: NumericField,
-      reason: unrenderedField<ManualReason>(),
+      reason: unrenderedField<MovementFormReason>(),
       variantId: unrenderedField<string | undefined>(),
     },
     onSubmit: () => Effect.void,
@@ -223,7 +228,14 @@ export const MovementsTable = ({
               <Table.Cell align="end" className="tabular-nums">
                 {formatQuantity(movement.balanceAfter)}
               </Table.Cell>
-              <Table.Cell>{movement.note ?? movement.reference ?? '—'}</Table.Cell>
+              <Table.Cell>
+                {movement.note ?? movement.reference ?? '—'}
+                {movement.wholeBarCount !== undefined && (
+                  <span className="block text-fg-secondary text-xs">
+                    Celé tyče pro dělení: {movement.wholeBarCount}
+                  </span>
+                )}
+              </Table.Cell>
             </Table.Row>
           ))}
         </Table.Body>
@@ -275,9 +287,10 @@ const movementCommand = (
   variant: VariantRow | undefined,
 ): MovementCommand => ({
   _tag: 'RecordStockMovement',
-  delta: signedDelta(reason, quantity),
+  ...(reason === 'WHOLE_BAR_COUNT'
+    ? { delta: 0, reason: 'ADJUSTMENT' as const, wholeBarCount: quantity }
+    : { delta: signedDelta(reason, quantity), reason }),
   productId,
-  reason,
   ...(variant !== undefined && { variantId: variant.id }),
   ...(note.trim() !== '' && { note: note.trim() }),
 });
@@ -297,6 +310,141 @@ interface MovementFormProps {
   readonly variants?: readonly VariantRow[] | undefined;
 }
 
+interface MovementInputsProps {
+  readonly available: number;
+  readonly barMetres: number | undefined;
+  readonly errorMessage: string | undefined;
+  readonly noteError: string | undefined;
+  readonly reason: MovementFormReason;
+  readonly submitted: boolean;
+  readonly variantId: string | undefined;
+  readonly variantMissing: boolean;
+  readonly variants: readonly VariantRow[];
+}
+
+const cutStockLengthMetresOf = (variant: VariantRow | undefined) =>
+  variant?.cutting?.enabled === true && variant.unit === 'm' ? variant.cutting.productionLengthMm / 1000 : undefined;
+const fieldsMinimum = (reason: MovementFormReason, available: number) => {
+  if (reason === 'WHOLE_BAR_COUNT') {
+    return 0;
+  }
+  return reason === 'ADJUSTMENT' ? -Math.min(available, MAX_QUANTITY) : MIN_STOCK_QUANTITY;
+};
+
+const MovementInputs = ({
+  available,
+  barMetres,
+  errorMessage,
+  noteError,
+  reason,
+  submitted,
+  variantId,
+  variantMissing,
+  variants,
+}: MovementInputsProps) => {
+  const { t } = useModernI18n();
+  const k = useProductLabel();
+  const setReasonField = useAtomSet(movementForm.getFieldAtoms(movementForm.fields.reason).setValue);
+  const setVariantField = useAtomSet(movementForm.getFieldAtoms(movementForm.fields.variantId).setValue);
+  const confirmsBars = reason === 'WHOLE_BAR_COUNT';
+  const isAdjustment = reason === 'ADJUSTMENT';
+  const needsVariant = variants.length > 0;
+  const maximumBars = barMetres === undefined ? 0 : Math.floor(available / barMetres);
+  return (
+    <>
+      {needsVariant && (
+        <div className="flex flex-col gap-100">
+          <SelectTemplate
+            id="movement-variant"
+            items={variants.map((entry) =>
+              selectItem(entry.id, `${variantLabel(entry)} – skladem ${entry.stockOnHand}`),
+            )}
+            label={t('merchandise.ui.variant')}
+            name="movementVariant"
+            onValueChange={(details) => {
+              const [next] = details.value;
+              const chosen = variants.find((entry) => entry.id === next);
+              setVariantField(chosen?.id);
+              if (confirmsBars && cutStockLengthMetresOf(chosen) === undefined) {
+                setReasonField('ADJUSTMENT');
+              }
+            }}
+            placeholder={t('merchandise.ui.selectVariant')}
+            value={variantId === undefined ? [] : [variantId]}
+          />
+          {submitted && variantMissing ? (
+            <StatusText showIcon status="error">
+              Vyberte variantu. E-shop prodává sklad jednotlivých variant.
+            </StatusText>
+          ) : (
+            <p className="text-fg-secondary text-xs">
+              E-shop prodává sklad jednotlivých variant, proto pohyb patří k jedné variantě.
+            </p>
+          )}
+        </div>
+      )}
+      <div className="grid grid-cols-1 gap-200 sm:grid-cols-2">
+        <SelectTemplate
+          items={[
+            ...MANUAL_REASONS.map((value) => selectItem(value, k(`movementType.${value}`))),
+            ...(barMetres === undefined ? [] : [selectItem('WHOLE_BAR_COUNT', 'Potvrzení celých tyčí pro dělení')]),
+          ]}
+          label={k('movements.typeField')}
+          name="movementType"
+          onValueChange={(details) => {
+            const [next] = details.value;
+            const picked = MovementFormReasonSchema.literals.find((value) => value === next);
+            if (picked !== undefined) {
+              setReasonField(picked);
+            }
+          }}
+          placeholder={k('selectPlaceholder')}
+          value={[reason]}
+        />
+        {/* Real bounds for the ARIA range, without clamping on blur: an out-of-range quantity stays visible to validation. */}
+        <movementForm.quantity
+          clampValueOnBlur={false}
+          formatOptions={QUANTITY_FORMAT}
+          hideValueMax
+          id="movement-quantity"
+          label={confirmsBars ? 'Počet celých tyčí' : k('fields.quantity')}
+          locale="cs-CZ"
+          max={confirmsBars ? maximumBars : MAX_QUANTITY}
+          min={fieldsMinimum(reason, available)}
+          name="movementQuantity"
+          step={1}
+          {...fieldVerdict(submitted, errorMessage)}
+        />
+      </div>
+      {isAdjustment && <p className="text-fg-secondary text-xs">{k('movements.quantityHint')}</p>}
+      <movementForm.note
+        autoComplete="off"
+        id="movement-note"
+        label={k('fields.note')}
+        name="movementNote"
+        {...fieldVerdict(submitted, noteError)}
+      />
+    </>
+  );
+};
+
+const movementQuantityError = (
+  t: ReturnType<typeof useProductLabel>,
+  draft: MovementDraft,
+  barMetres: number | undefined,
+  available: number | undefined,
+) => {
+  if (draft.reason !== 'WHOLE_BAR_COUNT') {
+    const key = quantityErrorKey(draft.reason, draft.quantity, available);
+    return key === undefined ? undefined : t(key);
+  }
+  const invalidCount =
+    barMetres === undefined ||
+    !Schema.is(WholeBarCountSchema)(draft.quantity) ||
+    (available !== undefined && draft.quantity * barMetres > available);
+  return invalidCount ? 'Zadejte počet ověřených celých tyčí v dostupné zásobě.' : undefined;
+};
+
 const MovementFields = ({
   onCommitted,
   onReload,
@@ -306,13 +454,10 @@ const MovementFields = ({
   symmyTarget,
   variants = NO_VARIANTS,
 }: MovementFormProps) => {
-  const { t } = useModernI18n();
   const k = useProductLabel();
   const failure = useCommandFailure();
   const draft = useAtomValue(movementDraft);
   const setValues = useAtomSet(movementForm.setValues);
-  const setReasonField = useAtomSet(movementForm.getFieldAtoms(movementForm.fields.reason).setValue);
-  const setVariantField = useAtomSet(movementForm.getFieldAtoms(movementForm.fields.variantId).setValue);
   // A half-filled stock movement comes back after "Načíst novou verzi a obnovit úpravy" like the forms' drafts.
   const keepKey = `merchandise:product-movement:${productId}`;
   const [submission, setSubmission] = useState(() => ({
@@ -325,7 +470,7 @@ const MovementFields = ({
   const stockSave = useRef<SymmyStockSave>(restored ?? {});
   const [pending, setPending] = useState(() => pendingStockCommand(restored));
   const [serverError, setServerError] = useState<string | null>(null);
-  const { note, quantity, reason, variantId } = draft;
+  const { note, reason, variantId } = draft;
   const variant = variants.find((entry) => entry.id === variantId);
   useEffect(
     () =>
@@ -353,22 +498,26 @@ const MovementFields = ({
   // Only read when sending, so a ref: the revision the last own command returned.
   const savedRevision = useRef(revision);
 
-  const isAdjustment = reason === 'ADJUSTMENT';
+  const confirmsBars = reason === 'WHOLE_BAR_COUNT';
+  const barMetres = cutStockLengthMetresOf(variant);
   const movement = movementCommand(productId, draft, variant);
   // The refreshed balance may already include this issue. Checking it again would debit it twice in validation.
   const replay = pending !== undefined && sameMovement(pending, movement);
-  const errorKey = quantityErrorKey(reason, quantity, replay ? undefined : available);
-  const noteError = tooLongMessage(k, note, PRODUCT_LIMITS.note);
+  const errorMessage = movementQuantityError(k, draft, barMetres, replay ? undefined : available);
+  const noteError =
+    confirmsBars && note.trim() === ''
+      ? 'Popište, kde jste ověřili celé tyče vyhrazené pro řezání.'
+      : tooLongMessage(k, note, PRODUCT_LIMITS.note);
 
   const submit = (form: HTMLFormElement | null) => {
     if (busy) {
       return;
     }
     setSubmitted(true);
-    if (variantMissing || errorKey !== undefined || noteError !== undefined) {
+    if (variantMissing || errorMessage !== undefined || noteError !== undefined) {
       focusFirstInvalid([
         ['movement-variant', variantMissing],
-        ['movement-quantity', errorKey !== undefined],
+        ['movement-quantity', errorMessage !== undefined],
         ['movement-note', noteError !== undefined],
       ]);
       return;
@@ -439,7 +588,7 @@ const MovementFields = ({
       record();
       return;
     }
-    const target = symmyTarget?.(variant?.id);
+    const target = confirmsBars ? undefined : symmyTarget?.(variant?.id);
     if (target === undefined) {
       if (stockSave.current.movement !== undefined && stockSave.current.movement.rejected !== true) {
         setBusy(false);
@@ -501,70 +650,16 @@ const MovementFields = ({
           {done}
         </StatusText>
       )}
-      {needsVariant && (
-        <div className="flex flex-col gap-100">
-          <SelectTemplate
-            id="movement-variant"
-            items={variants.map((entry) =>
-              selectItem(entry.id, `${variantLabel(entry)} – skladem ${entry.stockOnHand}`),
-            )}
-            label={t('merchandise.ui.variant')}
-            name="movementVariant"
-            onValueChange={(details) => {
-              const [next] = details.value;
-              setVariantField(variants.find((entry) => entry.id === next)?.id);
-            }}
-            placeholder={t('merchandise.ui.selectVariant')}
-            value={variantId === undefined ? [] : [variantId]}
-          />
-          {submitted && variantMissing ? (
-            <StatusText showIcon status="error">
-              Vyberte variantu. E-shop prodává sklad jednotlivých variant.
-            </StatusText>
-          ) : (
-            <p className="text-fg-secondary text-xs">
-              E-shop prodává sklad jednotlivých variant, proto pohyb patří k jedné variantě.
-            </p>
-          )}
-        </div>
-      )}
-      <div className="grid grid-cols-1 gap-200 sm:grid-cols-2">
-        <SelectTemplate
-          items={MANUAL_REASONS.map((value) => selectItem(value, k(`movementType.${value}`)))}
-          label={k('movements.typeField')}
-          name="movementType"
-          onValueChange={(details) => {
-            const [next] = details.value;
-            const picked = MANUAL_REASONS.find((value) => value === next);
-            if (picked !== undefined) {
-              setReasonField(picked);
-            }
-          }}
-          placeholder={k('selectPlaceholder')}
-          value={[reason]}
-        />
-        {/* Real bounds for the ARIA range, without clamping on blur: an out-of-range quantity stays visible to validation. */}
-        <movementForm.quantity
-          clampValueOnBlur={false}
-          formatOptions={QUANTITY_FORMAT}
-          hideValueMax
-          id="movement-quantity"
-          label={k('fields.quantity')}
-          locale="cs-CZ"
-          max={MAX_QUANTITY}
-          min={isAdjustment ? -Math.min(available, MAX_QUANTITY) : MIN_STOCK_QUANTITY}
-          name="movementQuantity"
-          step={1}
-          {...fieldVerdict(submitted, errorKey === undefined ? undefined : k(errorKey))}
-        />
-      </div>
-      {isAdjustment && <p className="text-fg-secondary text-xs">{k('movements.quantityHint')}</p>}
-      <movementForm.note
-        autoComplete="off"
-        id="movement-note"
-        label={k('fields.note')}
-        name="movementNote"
-        {...fieldVerdict(submitted, noteError)}
+      <MovementInputs
+        available={available}
+        barMetres={barMetres}
+        errorMessage={errorMessage}
+        noteError={noteError}
+        reason={reason}
+        submitted={submitted}
+        variantId={variantId}
+        variantMissing={variantMissing}
+        variants={variants}
       />
       <div className="flex justify-end">
         <Button

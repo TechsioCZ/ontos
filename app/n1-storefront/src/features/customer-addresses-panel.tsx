@@ -2,23 +2,18 @@
 
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { Button } from "@techsio/ui-kit/atoms/button";
+import { StatusText } from "@techsio/ui-kit/atoms/status-text";
 import { Dialog } from "@techsio/ui-kit/molecules/dialog";
 import { useToast } from "@techsio/ui-kit/molecules/toast";
-import { Exit, Fiber } from "effect";
-import type { Effect } from "effect";
+import { Effect, Exit, Fiber } from "effect";
 import type { Dictionary } from "@/i18n";
 import { countryName } from "@/i18n/country-name";
 import type { CustomerAddress, CustomerAddressCommand } from "@/ontos/customer-addresses";
-import {
-  changeCustomerAddress,
-  customerAddressesForIdentity,
-  readCustomerAddresses,
-} from "@/ontos/customer-addresses-client";
-import type {
-  CustomerAddressIdentity,
-  CustomerAddressesSnapshot,
-} from "@/ontos/customer-addresses-client";
+import { changeCustomerAddress, readCustomerAddresses } from "@/ontos/customer-addresses-client";
+import type { CustomerAddressIdentity } from "@/ontos/customer-addresses-client";
 import { clientRuntime } from "@/ontos/client-runtime";
+import { useAccountRead } from "./account-reads";
+import type { createAccountReads } from "./account-reads";
 import { CustomerAddressForm } from "./customer-address-form";
 
 type EditorAction =
@@ -315,55 +310,21 @@ const AddressBookEditor = ({
   );
 };
 
-export const useCustomerAddresses = (identity: CustomerAddressIdentity | null, active: boolean) => {
-  const [generation, setGeneration] = useState(0);
-  const [snapshot, setSnapshot] = useState<
-    (CustomerAddressesSnapshot & { generation: number }) | null
-  >(null);
-  const state =
-    identity === null
-      ? ({ state: "loading" } as const)
-      : customerAddressesForIdentity(
-          snapshot?.generation === generation ? snapshot : null,
-          identity,
-        );
-  const [requested, setRequested] = useState<{
-    generation: number;
-    identity: CustomerAddressIdentity;
-  } | null>(null);
-  if (
-    identity !== null &&
-    active &&
-    (requested?.identity !== identity || requested.generation !== generation)
-  ) {
-    setRequested({ generation, identity });
-  }
-  // A tab starts a read; leaving it must not cancel work that can populate this admission's cache.
-  const shouldRead =
-    identity !== null &&
-    requested?.identity === identity &&
-    requested.generation === generation &&
-    state.state === "loading";
-  useEffect(() => {
-    let current = true;
-    const fiber = shouldRead ? clientRuntime.runFork(readCustomerAddresses()) : null;
-    fiber?.addObserver((exit) => {
-      if (current && identity !== null) {
-        setSnapshot({
-          generation,
-          identity,
-          result: Exit.isSuccess(exit) ? exit.value : { state: "unavailable" },
-        });
-      }
-    });
-    return () => {
-      current = false;
-      if (fiber !== null) {
-        clientRuntime.runFork(Fiber.interrupt(fiber));
-      }
-    };
-  }, [identity, generation, shouldRead]);
-  return { refresh: () => setGeneration((value) => value + 1), state };
+export const useCustomerAddresses = (
+  cache: ReturnType<typeof createAccountReads>["addresses"],
+  identity: CustomerAddressIdentity | null,
+  active: boolean,
+) => {
+  const email = identity?.email;
+  const read = () =>
+    readCustomerAddresses().pipe(
+      Effect.map((result) =>
+        result.state === "ready" && result.viewerEmail !== email
+          ? { state: "forbidden" as const }
+          : result,
+      ),
+    );
+  return useAccountRead(cache, "addresses", active && identity !== null, read);
 };
 
 export const CustomerAddressesPanel = ({
@@ -397,7 +358,11 @@ export const CustomerAddressesPanel = ({
     }
     body = (
       <div className="col-span-full flex flex-col items-start gap-2">
-        <output aria-live="polite">{message}</output>
+        {state.state === "unavailable" || state.state === "forbidden" ? (
+          <StatusText status="error">{message}</StatusText>
+        ) : (
+          <output aria-live="polite">{message}</output>
+        )}
         {state.state === "unavailable" && (
           <Button onClick={refresh} severity="secondary" size="sm" type="button">
             {d.accountPage.reload}

@@ -1,4 +1,4 @@
-import { Effect, Redacted, Schema, flow } from "effect";
+import { Effect, Match, Redacted, Schema, flow } from "effect";
 import type {
   PortalEnrollmentPhase,
   PortalMfaResult,
@@ -148,7 +148,14 @@ export const verifyEmailWithPortalOwner = <E, R>(
 ) =>
   program.pipe(
     Effect.match({
-      onFailure: () => "unconfirmed" as const,
+      onFailure: (failure) =>
+        Match.value<unknown>(failure).pipe(
+          Match.when(
+            { _tag: "CommercePortalAuthRecoveryRejectedProblem", code: "INVALID_TOKEN" },
+            () => "invalid" as const,
+          ),
+          Match.orElse(() => "unconfirmed" as const),
+        ),
       onSuccess: (result) =>
         result.outcome === "EMAIL_VERIFICATION_COMPLETED_SAME_SUBJECT"
           ? ("verified" as const)

@@ -2,6 +2,7 @@
 
 import { Button } from "@techsio/ui-kit/atoms/button";
 import { Link as KitLink } from "@techsio/ui-kit/atoms/link";
+import { StatusText } from "@techsio/ui-kit/atoms/status-text";
 import { Link } from "@/features/plain-link";
 import { FormInput, FormTextarea } from "./form-controls";
 import { useToast } from "@techsio/ui-kit/molecules/toast";
@@ -207,11 +208,6 @@ export const ContactView = ({
         <h2 className="text-lg font-semibold" id="contact-form-heading">
           {d.contact.formHeading}
         </h2>
-        {statusText !== "" && (
-          <output aria-live="polite" className="mt-4 block" id="contact-form-status">
-            {statusText}
-          </output>
-        )}
         <form
           onInvalidCapture={(event) => {
             event.preventDefault();
@@ -226,7 +222,7 @@ export const ContactView = ({
           <fieldset
             aria-busy={state === "pending"}
             aria-describedby={statusText === "" ? undefined : "contact-form-status"}
-            className="n1-contact-form mt-6 grid min-w-0 grid-cols-2 gap-4"
+            className="n1-contact-form mt-6 grid min-w-0 gap-4 md:grid-cols-2"
             disabled={locked}
           >
             <legend className="sr-only">{d.contact.formHeading}</legend>
@@ -309,6 +305,13 @@ export const ContactView = ({
                   ? buttonText[state]
                   : d.contact.send}
               </Button>
+              <div className="empty:hidden" id="contact-form-status">
+                {statusText !== "" && (
+                  <StatusText status={state === "unconfirmed" ? "warning" : "error"}>
+                    {statusText}
+                  </StatusText>
+                )}
+              </div>
             </div>
           </fieldset>
         </form>

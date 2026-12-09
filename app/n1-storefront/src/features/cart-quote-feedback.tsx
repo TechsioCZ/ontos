@@ -2,6 +2,7 @@
 
 import type { Dictionary } from "@/i18n";
 import { Button } from "@techsio/ui-kit/atoms/button";
+import { StatusText } from "@techsio/ui-kit/atoms/status-text";
 import type { CartQuoteFeedbackState } from "./cart-quote-state";
 import { cartIssueText, globalCartIssues } from "./cart-validation";
 
@@ -13,7 +14,7 @@ const quoteNotice = (quote: CartQuoteFeedbackState, invalid: boolean, d: Diction
     return d.shopping.marketChanged;
   }
   if (quote.state === "unavailable") {
-    return d.checkout.unavailable;
+    return d.shopping.quoteUnavailable;
   }
   if (quote.state === "ready" && quote.result?.outcome === "REJECTED") {
     return d.shopping.rejected;
@@ -45,9 +46,9 @@ export const CartQuoteFeedback = ({
   return (
     <>
       {messages.map((message) => (
-        <output aria-live="polite" className="block" key={message}>
+        <StatusText key={message} status="error">
           {message}
-        </output>
+        </StatusText>
       ))}
       {!invalid && quote.state === "unavailable" && handleRetry !== undefined && (
         <Button
@@ -58,7 +59,7 @@ export const CartQuoteFeedback = ({
           size="sm"
           type="button"
         >
-          {dictionary.accountPage.reload}
+          {dictionary.shopping.retryQuote}
         </Button>
       )}
     </>

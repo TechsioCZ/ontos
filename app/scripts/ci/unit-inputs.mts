@@ -545,7 +545,7 @@ const exclusionReason = (filepath: string, closure: ReadonlySet<string>, graph: 
     return 'other-package' as const;
   }
   // Operator scripts enter a build only when its driver or included code reaches them.
-  if (filepath.startsWith('app/scripts/') || filepath.startsWith('ops/zerops-stable/')) {
+  if (filepath.startsWith('app/scripts/') || /^ops\/zerops-(?:stable|dev)\//u.test(filepath)) {
     return UNUSED_SCRIPT;
   }
   return NON_BUILD_PATHS.some((entry) => entry.pattern.test(filepath)) ? ('non-build' as const) : ('input' as const);

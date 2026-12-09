@@ -32,8 +32,13 @@ import { Atom } from 'effect/reactivity';
 import { useEffect, useRef, useState } from 'react';
 import { RecordStockMovementPayloadSchema } from '../../../../../shared/actions/record-stock-movement.ts';
 import type { ProductRecord } from '../../../../../shared/apis/records.ts';
-import type { Availability, ProductVariant } from '../../../../../shared/domain/merchandise-model.ts';
-import { VariantIdSchema, grossUnitPriceMinor, isRealVariant } from '../../../../../shared/domain/merchandise-model.ts';
+import type { Availability, ProfileCutting, ProductVariant } from '../../../../../shared/domain/merchandise-model.ts';
+import {
+  ProfileCuttingSchema,
+  VariantIdSchema,
+  grossUnitPriceMinor,
+  isRealVariant,
+} from '../../../../../shared/domain/merchandise-model.ts';
 import { MONEY_FORMAT, QUANTITY_FORMAT, moneyInputText } from '../../../../form-number.ts';
 import { browserAtomRuntime, browserRuntime } from '../../../../runtime/browser-effect-runtime.ts';
 import { canReleaseStockSave, productVersionOf, runStockProjection } from './products-api.ts';
@@ -69,7 +74,7 @@ import {
   variantRowOf,
   variantSearch,
 } from './product-variants-form.ts';
-import type { VariantDetailDraft, VariantDraft } from './product-variants-form.ts';
+import type { CuttingDraft, VariantDetailDraft, VariantDraft } from './product-variants-form.ts';
 import {
   czkText,
   parseCzkText,
@@ -146,7 +151,38 @@ const EMPTY_VARIANT_DETAILS: VariantDetailDraft = {
 
 const optionalText = (value: number | undefined): string => (value === undefined ? '' : String(value));
 
+const cuttingDraftOf = (cutting: ProfileCutting | undefined): CuttingDraft | undefined =>
+  cutting === undefined
+    ? undefined
+    : {
+        enabled: cutting.enabled,
+        firstCutFree: cutting.freeCutsPerBar === 1,
+        kerfMm: String(cutting.kerfMm),
+        minimumLengthMm: String(cutting.minimumLengthMm),
+        priceCzk: czkText(cutting.cuttingNetMinorPerCut),
+        productionLengthMm: String(cutting.productionLengthMm),
+        stepMm: String(cutting.stepMm),
+      };
+
+const cuttingOfDraft = (draft: CuttingDraft | undefined): ProfileCutting | undefined => {
+  if (draft === undefined) {
+    return undefined;
+  }
+  return Option.getOrUndefined(
+    Schema.decodeUnknownOption(ProfileCuttingSchema)({
+      cuttingNetMinorPerCut: parseCzkText(draft.priceCzk),
+      enabled: draft.enabled,
+      freeCutsPerBar: draft.firstCutFree ? 1 : 0,
+      kerfMm: parseQuantityText(draft.kerfMm) ?? (draft.kerfMm.trim() === '0' ? 0 : null),
+      minimumLengthMm: parseQuantityText(draft.minimumLengthMm),
+      productionLengthMm: parseQuantityText(draft.productionLengthMm),
+      stepMm: parseQuantityText(draft.stepMm),
+    }),
+  );
+};
+
 const variantDetailsOf = (variant: ProductVariant): VariantDetailDraft => ({
+  cutting: cuttingDraftOf(variant.cutting),
   description: variant.description ?? '',
   flags: {
     isAction: variant.isAction === true,
@@ -192,6 +228,7 @@ const variantDraftsOf = (product: ProductRecord): readonly VariantDraft[] => {
 
 export interface PanelProps {
   readonly active?: boolean;
+  readonly canConfigureCutting?: boolean | undefined;
   readonly canMoveStock?: boolean;
   readonly canWrite: boolean;
   /** Product photos: every staff writer curates them, also where catalog data stays with administrators. */
@@ -604,6 +641,9 @@ const withShownTiers = <Draft extends VariantDetailDraft>(draft: Draft): Draft =
   return tiers === draft.tiers ? draft : { ...draft, tiers, tiersEdited: true };
 };
 
+const invalidCuttingDraft = (draft: CuttingDraft | undefined) =>
+  draft?.enabled === true && cuttingOfDraft(draft) === undefined;
+
 /** Whether the detail fields of a variant cannot be saved. */
 const variantDetailsInvalid = (draft: VariantDetailDraft) => {
   const saved = withShownTiers(draft);
@@ -615,6 +655,7 @@ const variantDetailsInvalid = (draft: VariantDetailDraft) => {
     (saved.tiersEdited && tierRowsInvalid(saved.tiers, parseQuantityText(draft.minimumQuantityText) ?? 1)) ||
     weightInvalid(draft.weightGramsText) ||
     (draft.originalPriceText.trim() !== '' && parseCzkText(draft.originalPriceText) === null) ||
+    invalidCuttingDraft(draft.cutting) ||
     draft.description.trim().length > 2000
   );
 };
@@ -638,12 +679,20 @@ const variantsInvalid = (drafts: readonly VariantDraft[]) =>
 
 type EditableVariant = { -readonly [Key in keyof ProductVariant]?: ProductVariant[Key] };
 
+const storedCuttingForDraft = (saved: ProfileCutting | undefined, draft: CuttingDraft | undefined) => {
+  const cutting = cuttingOfDraft(draft);
+  return saved !== undefined && draft?.enabled === false
+    ? { ...(cutting ?? saved), enabled: false }
+    : (cutting ?? saved);
+};
+
 /**
  * The variant with the detail fields of its draft. A save replaces the whole variant list, so an emptied field drops
  * the key; tiers are sent only when edited (otherwise the server keeps or rescales the stored ones).
  */
 const withVariantDetails = (kept: ProductVariant | EditableVariant, draft: VariantDetailDraft): EditableVariant => {
   const {
+    cutting: savedCutting,
     description: _description,
     imageSrc: _imageSrc,
     isAction: _isAction,
@@ -660,6 +709,10 @@ const withVariantDetails = (kept: ProductVariant | EditableVariant, draft: Varia
     ...rest
   } = kept;
   const variant: EditableVariant = { ...rest };
+  const cutting = storedCuttingForDraft(savedCutting, draft.cutting);
+  if (cutting !== undefined) {
+    variant.cutting = cutting;
+  }
   const parameters: { label: string; unit: string; value: string }[] = [];
   for (const { label, unit, value } of draft.parameters) {
     if (label.trim() !== '') {
@@ -965,6 +1018,7 @@ const useVariantPaging = (drafts: readonly VariantDraft[], selectedKey: string |
 };
 
 interface VariantRowProps {
+  readonly canConfigureCutting: boolean;
   readonly canWrite: boolean;
   readonly classification: ReturnType<typeof classificationChoice>;
   readonly draft: VariantDraft;
@@ -982,8 +1036,12 @@ interface VariantRowProps {
   readonly submitted: boolean;
 }
 
+const canShowCuttingFor = (canConfigure: boolean, draft: VariantDraft, unit: ProductRecord['unit']) =>
+  canConfigure && (draft.cutting !== undefined || (draft.sourceUnit.trim() || draft.unit.trim() || unit) === 'm');
+
 /** One variant: its row of the table and, while open, the row of its detail editor. */
 const VariantRow = ({
+  canConfigureCutting,
   canWrite,
   classification,
   draft,
@@ -1103,6 +1161,7 @@ const VariantRow = ({
         <Table.Row>
           <Table.Cell colSpan={7}>
             <VariantDetailEditor
+              cuttingInvalid={invalidCuttingDraft(draft.cutting)}
               disabled={!canWrite}
               draft={draft}
               idPrefix={`variant-${draft.key}`}
@@ -1110,6 +1169,7 @@ const VariantRow = ({
               mainImage={product.images?.[0]}
               onChange={onPatch}
               productId={product.id}
+              showCutting={canShowCuttingFor(canConfigureCutting, draft, product.unit)}
               vatRate={vatRate}
             />
           </Table.Cell>
@@ -1199,6 +1259,7 @@ const VariantsEditor = (props: PanelProps & { readonly vat: CompanyVat }) => {
                   const index = drafts.indexOf(draft);
                   return (
                     <VariantRow
+                      canConfigureCutting={props.canConfigureCutting === true}
                       canWrite={canWrite}
                       classification={classification}
                       draft={draft}

@@ -573,6 +573,8 @@ export const movementRowOf = (scope: StoreScope, movement: StockMovement): Movem
   reason: movement.reason,
   reference: movement.reference ?? null,
   variantId: movement.variantId ?? null,
+  wholeBarCount: movement.wholeBarCount ?? null,
+  wholeBarLengthMm: movement.wholeBarLengthMm ?? null,
 });
 
 export const decodeMovementRow = (row: typeof stockMovements.$inferSelect) => {
@@ -585,7 +587,11 @@ export const decodeMovementRow = (row: typeof stockMovements.$inferSelect) => {
   };
   const note = row.note === null ? document : { ...document, note: row.note };
   const reference = row.reference === null ? note : { ...note, reference: row.reference };
-  return decodeMovement(row.variantId === null ? reference : { ...reference, variantId: row.variantId });
+  const variant = row.variantId === null ? reference : { ...reference, variantId: row.variantId };
+  const counted = row.wholeBarCount === null ? variant : { ...variant, wholeBarCount: row.wholeBarCount };
+  return decodeMovement(
+    row.wholeBarLengthMm === null ? counted : { ...counted, wholeBarLengthMm: row.wholeBarLengthMm },
+  );
 };
 
 export const decodeAiSlice = (value: (typeof catalogHeads.$inferSelect)['aiChanges']) =>

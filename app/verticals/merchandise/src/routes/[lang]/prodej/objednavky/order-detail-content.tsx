@@ -773,6 +773,11 @@ export const OrderDetailContent = ({
                     <span className="text-fg-secondary text-xs">
                       {line.variantName === undefined ? line.sku : `${line.variantName} · ${line.sku}`}
                     </span>
+                    {line.cut !== undefined && (
+                      <span className="text-fg-secondary text-xs">
+                        {line.cut.pieceCount} × {line.cut.cutLengthMm} mm
+                      </span>
+                    )}
                     {line.customerGroupPrice !== undefined && (
                       <span className="text-fg-secondary text-xs" data-customer-group-price="">
                         {t('merchandise.pages.orders.detail.customerGroupPrice', {

@@ -1,9 +1,22 @@
-import { orderLineVatMinor, vatInGrossMinor } from '@app/shared-contracts/order-line-amounts';
+import {
+  lineGrossMinor as materialGrossMinor,
+  orderLineVatMinor,
+  vatInGrossMinor,
+} from '@app/shared-contracts/order-line-amounts';
+import { grossUnitPriceMinor } from './merchandise-model.ts';
 import type { Order, OrderLine } from './merchandise-model.ts';
 
-export { lineGrossMinor, orderLineVatMinor, vatInGrossMinor } from '@app/shared-contracts/order-line-amounts';
+export { orderLineVatMinor, vatInGrossMinor } from '@app/shared-contracts/order-line-amounts';
 
-type OrderLineAmounts = Pick<OrderLine, 'quantity' | 'unitPriceMinor' | 'vatRate'>;
+type OrderLineAmounts = Pick<OrderLine, 'quantity' | 'unitPriceMinor' | 'vatRate' | 'cut'>;
+
+const lineMaterialGrossMinor = (line: OrderLineAmounts, pricesIncludeVat: boolean) =>
+  line.cut?.materialNetMinor === undefined
+    ? materialGrossMinor(line, pricesIncludeVat)
+    : grossUnitPriceMinor(line.cut.materialNetMinor, line.vatRate);
+
+export const lineGrossMinor = (line: OrderLineAmounts, pricesIncludeVat = false) =>
+  lineMaterialGrossMinor(line, pricesIncludeVat) + (line.cut?.cuttingGrossMinor ?? 0);
 
 /** Fixed demo order series; numbers are `OBJ-2026-0001`, `OBJ-2026-0002`, … (same convention as invoices). */
 export const ORDER_NUMBER_PREFIX = 'OBJ-2026-';
@@ -13,8 +26,9 @@ export const orderTotals = (lines: readonly OrderLineAmounts[]): Pick<Order, 'to
   let netMinor = 0;
   let totalVatMinor = 0;
   for (const line of lines) {
-    netMinor += Math.round(line.quantity * line.unitPriceMinor);
-    totalVatMinor += orderLineVatMinor(line);
+    const cuttingVatMinor = line.cut?.cuttingVatMinor ?? 0;
+    netMinor += Math.round(line.quantity * line.unitPriceMinor) + (line.cut?.cuttingGrossMinor ?? 0) - cuttingVatMinor;
+    totalVatMinor += orderLineVatMinor(line) + cuttingVatMinor;
   }
   return { totalMinor: netMinor + totalVatMinor, totalVatMinor };
 };
@@ -52,9 +66,13 @@ export const fullOrderTotals = (order: {
   let totalMinor = shippingGross;
   let totalVatMinor = shippingVat;
   for (const line of order.lines) {
-    const gross = Math.round(line.quantity * line.unitPriceMinor);
-    totalMinor += gross;
-    totalVatMinor += vatInGrossMinor(gross, line.vatRate);
+    const gross = lineMaterialGrossMinor(line, true);
+    const materialVat =
+      line.cut?.materialNetMinor === undefined
+        ? vatInGrossMinor(gross, line.vatRate)
+        : gross - line.cut.materialNetMinor;
+    totalMinor += gross + (line.cut?.cuttingGrossMinor ?? 0);
+    totalVatMinor += materialVat + (line.cut?.cuttingVatMinor ?? 0);
   }
   return { totalMinor, totalVatMinor };
 };

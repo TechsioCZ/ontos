@@ -42,10 +42,16 @@ export const contactActionFeedback = (
 export const profileActionFeedback = (
   state: ProfileFeedbackState,
   copy: Dictionary["accountPage"],
-): ActionFeedback => ({
-  statusText: state === "idle" || state === "saving" || state === "saved" ? "" : copy[state],
-  successToast: state === "saved" ? { title: copy.saved, type: "success" } : null,
-});
+): ActionFeedback => {
+  const messageKey = state === "unavailable" ? "saveUnavailable" : state;
+  return {
+    statusText:
+      messageKey === "idle" || messageKey === "saving" || messageKey === "saved"
+        ? ""
+        : copy[messageKey],
+    successToast: state === "saved" ? { title: copy.saved, type: "success" } : null,
+  };
+};
 
 export const passwordRecoveryActionFeedback = (
   state: PasswordRecoveryOutcome["state"] | null,

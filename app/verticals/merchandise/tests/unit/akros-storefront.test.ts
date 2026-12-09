@@ -1,7 +1,7 @@
-import { Array as EffectArray, DateTime, Effect, Schema } from 'effect';
+import { Array as EffectArray, DateTime, Effect, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { MerchandiseStateSchema } from '../../shared/apis/records.ts';
-import { SourceGroupIdSchema } from '../../shared/domain/merchandise-model.ts';
+import { SourceGroupIdSchema, VariantIdSchema } from '../../shared/domain/merchandise-model.ts';
 import { MerchandiseCommandSchema } from '../../shared/actions/apply-command.ts';
 import { evolveMerchandiseState } from '../../src/services/persistence.service.ts';
 import { stockLevelsOf, toProductRecord } from '../../src/services/stock-levels.ts';
@@ -72,6 +72,330 @@ const place = (quantity: number, expectedUnitPriceMinor: number, inputState = st
     }),
     { actor, now: DateTime.makeUnsafe(at), resourceId: 'order-1', tax: TEST_TAX },
   );
+
+const profile = {
+  cuttingNetMinorPerCut: 3000,
+  enabled: true,
+  freeCutsPerBar: 1,
+  kerfMm: 0,
+  minimumLengthMm: 1000,
+  productionLengthMm: 6000,
+  stepMm: 1000,
+} as const;
+
+it.effect('requires a current count of allocated bars and keeps the normal order path', () =>
+  Effect.gen(function* exactBarStock() {
+    const product = requireFixture(state.products[0]);
+    const variant = requireFixture(product.variants?.[0]);
+    const variantId = requireFixture(variant.id);
+    const second = VariantIdSchema.make('item-2');
+    const secondProfile = { ...profile, cuttingNetMinorPerCut: 4000, kerfMm: 3, productionLengthMm: 4000 };
+    const firstReceipt = requireFixture(state.movements[0]);
+    const initial = {
+      ...state,
+      movements: [
+        { ...firstReceipt, delta: 12 },
+        { ...firstReceipt, delta: 4, variantId: second },
+      ],
+      products: [
+        {
+          ...product,
+          unit: 'm',
+          variants: [
+            {
+              ...variant,
+              cutting: profile,
+              minimumQuantity: 1,
+              orderQuantityMode: 'MINIMUM_MULTIPLE',
+              packageQuantity: 6,
+              priceMinor: 3888,
+              priceTiers: [],
+              sku: '3trks021000006010',
+              sourceUnit: 'm',
+            },
+            {
+              ...variant,
+              cutting: secondProfile,
+              id: second,
+              minimumQuantity: 1,
+              orderQuantityMode: 'MINIMUM_MULTIPLE',
+              packageQuantity: 4,
+              priceMinor: 3888,
+              priceTiers: [],
+              sku: '3trks021000008010',
+              sourceUnit: 'm',
+            },
+          ],
+        },
+      ],
+    } satisfies typeof state;
+    const decode = Schema.decodeUnknownSync(MerchandiseCommandSchema, { onExcessProperty: 'error' });
+    const quantity = { expectedUnitPriceMinor: 4704, productId: product.id, quantity: 6, variantId };
+    const exact = {
+      ...quantity,
+      cut: { cutLengthMm: 2000, pieceCount: 3 },
+      expectedCutGrossMinor: 3630,
+      expectedCutMaterialNetMinor: 23_328,
+      expectedCutProfile: profile,
+    };
+    const context = {
+      actor,
+      canConfirmWholeBars: true,
+      cutToLengthEnabled: true,
+      now: DateTime.makeUnsafe(at),
+      resourceId: 'bar-stock-order',
+      tax: TEST_TAX,
+    };
+    const evolve = (
+      input: typeof state,
+      command: typeof MerchandiseCommandSchema.Encoded,
+      resourceId = context.resourceId,
+    ) => evolveMerchandiseState(input, decode(command), { ...context, resourceId });
+    const order = {
+      _tag: 'PlaceStorefrontOrder' as const,
+      clientRequestId: 'bar-stock-order',
+      contact: { email: 'preview@example.invalid', name: 'Preview Buyer' },
+      deliveryAddress: { city: 'Brno', postalCode: '60200', street: 'Ukázková 1' },
+      shippingMethod: 'OSOBNI_ODBER' as const,
+    };
+    const unavailable = yield* evolve(initial, { ...order, dryRun: true, lines: [exact] });
+    expect(unavailable.storefrontOrder?.issues[0]?.code).toBe('AVAILABILITY_UNKNOWN');
+
+    const count = {
+      _tag: 'RecordStockMovement' as const,
+      delta: 0,
+      note: 'One whole bar physically allocated for cutting',
+      productId: product.id,
+      reason: 'ADJUSTMENT' as const,
+      variantId,
+      wholeBarCount: 1,
+    };
+    const overcount = yield* evolve(initial, { ...count, wholeBarCount: 3 }, 'overcount').pipe(Effect.result);
+    expect(Result.isFailure(overcount)).toBe(true);
+    const wrongCompany = yield* evolveMerchandiseState(initial, decode(count), {
+      ...context,
+      canConfirmWholeBars: false,
+    }).pipe(Effect.result);
+    expect(Result.isFailure(wrongCompany)).toBe(true);
+
+    const confirmed = yield* evolve(initial, count, 'confirm-bar');
+    const regular = yield* evolve(confirmed.state, { ...order, dryRun: true, lines: [quantity] });
+    expect(regular.storefrontOrder?.outcome).toBe('VALID');
+    const mixed = yield* evolve(confirmed.state, { ...order, dryRun: true, lines: [quantity, exact] });
+    expect(mixed.storefrontOrder?.outcome).toBe('VALID');
+    const exhausted = yield* evolve(confirmed.state, {
+      ...order,
+      dryRun: true,
+      lines: [
+        exact,
+        {
+          ...exact,
+          cut: { cutLengthMm: 1000, pieceCount: 2 },
+          expectedCutMaterialNetMinor: 7776,
+          quantity: 2,
+        },
+      ],
+    });
+    expect(exhausted.storefrontOrder?.issues[0]?.code).toBe('INSUFFICIENT_STOCK');
+
+    const confirmedBoth = yield* evolve(confirmed.state, { ...count, variantId: second }, 'confirm-second-diameter');
+    const secondLine = {
+      ...quantity,
+      cut: { cutLengthMm: 1000, pieceCount: 2 },
+      expectedCutGrossMinor: 4840,
+      expectedCutMaterialNetMinor: 7776,
+      expectedCutProfile: secondProfile,
+      quantity: 2,
+      variantId: second,
+    };
+    const multiVariant = yield* evolve(confirmedBoth.state, { ...order, lines: [exact, secondLine] });
+    expect(multiVariant.storefrontOrder?.outcome).toBe('PLACED');
+    expect(multiVariant.state.orders[0]?.lines).toMatchObject([
+      { cut: { bars: 1, cutCount: 2, kerfMm: 0, productionLengthMm: 6000 }, variantId },
+      { cut: { bars: 1, cutCount: 2, kerfMm: 3, productionLengthMm: 4000 }, variantId: second },
+    ]);
+    expect(multiVariant.state.movements.slice(-2)).toMatchObject([
+      { delta: -6, variantId, wholeBarCount: 0, wholeBarLengthMm: 6000 },
+      { delta: -4, variantId: second, wholeBarCount: 0, wholeBarLengthMm: 4000 },
+    ]);
+    const changedProfile = yield* evolve(confirmedBoth.state, {
+      ...order,
+      lines: [
+        exact,
+        {
+          ...secondLine,
+          expectedCutProfile: { ...secondProfile, kerfMm: 2 },
+        },
+      ],
+    });
+    expect(changedProfile.storefrontOrder?.issues[0]?.code).toBe('PRICE_CHANGED');
+    const stale = yield* evolve(confirmed.state, {
+      ...order,
+      lines: [{ ...exact, expectedCutMaterialNetMinor: 23_329 }],
+    });
+    expect(stale.storefrontOrder?.issues[0]?.code).toBe('PRICE_CHANGED');
+
+    const placed = yield* evolve(confirmed.state, { ...order, lines: [exact] });
+    expect(placed.storefrontOrder?.totalMinor).toBe(31_857);
+    expect(placed.state.movements.at(-1)).toMatchObject({ delta: -6, wholeBarCount: 0 });
+
+    const placedOrder = requireFixture(placed.state.orders[0]);
+    const confirmedOrder = yield* evolve(
+      placed.state,
+      {
+        _tag: 'ChangeOrderStatus',
+        id: placedOrder.id,
+        status: 'CONFIRMED',
+      },
+      'confirm-order',
+    );
+    const cancelled = yield* evolve(
+      confirmedOrder.state,
+      {
+        _tag: 'ChangeOrderStatus',
+        id: placedOrder.id,
+        status: 'CANCELLED',
+      },
+      'cancel-order',
+    );
+    expect(cancelled.state.orders[0]?.status).toBe('CANCELLED');
+    expect(cancelled.state.movements).toEqual(placed.state.movements);
+
+    const issue = yield* evolve(
+      confirmed.state,
+      {
+        _tag: 'RecordStockMovement' as const,
+        delta: -1,
+        productId: product.id,
+        reason: 'ISSUE',
+        variantId,
+      },
+      'regular-stock-issue',
+    );
+    const needsRecount = yield* evolve(issue.state, { ...order, dryRun: true, lines: [exact] });
+    expect(needsRecount.storefrontOrder?.issues[0]?.code).toBe('AVAILABILITY_UNKNOWN');
+  }),
+);
+
+it.effect('prices and stores an exact pilot cut while debiting the whole bar once', () =>
+  Effect.gen(function* cutPilot() {
+    const product = requireFixture(state.products[0]);
+    const variant = requireFixture(product.variants?.[0]);
+    const input = {
+      ...state,
+      movements: [{ ...requireFixture(state.movements[0]), delta: 6 }],
+      products: [
+        {
+          ...product,
+          unit: 'm',
+          variants: [
+            {
+              ...variant,
+              minimumQuantity: 1,
+              orderQuantityMode: 'MINIMUM_MULTIPLE',
+              packageQuantity: 6,
+              priceMinor: 10_000,
+              priceTiers: [],
+              sku: 'AKROS-CUT-PILOT-6M',
+              sourceUnit: 'm',
+            },
+          ],
+        },
+      ],
+    } satisfies typeof state;
+    const decode = Schema.decodeUnknownSync(MerchandiseCommandSchema, { onExcessProperty: 'error' });
+    const cut = { cutLengthMm: 1000, pieceCount: 2 };
+    const line = { cut, expectedUnitPriceMinor: 12_100, productId: product.id, quantity: 2, variantId: variant.id };
+    const command = {
+      _tag: 'PlaceStorefrontOrder',
+      clientRequestId: 'akros-cut-unit-order',
+      contact: { email: 'preview@example.invalid', name: 'Preview Buyer' },
+      deliveryAddress: { city: 'Brno', postalCode: '60200', street: 'Ukázková 1' },
+      lines: [line],
+      shippingMethod: 'OSOBNI_ODBER',
+    };
+    const context = {
+      actor,
+      cutPilotEnabled: true,
+      now: DateTime.makeUnsafe(at),
+      resourceId: 'cut-order',
+      tax: TEST_TAX,
+    };
+    const disabled = yield* evolveMerchandiseState(input, decode({ ...command, dryRun: true }), {
+      ...context,
+      cutPilotEnabled: false,
+    });
+    expect(disabled.storefrontOrder?.outcome).toBe('REJECTED');
+    const preview = (cutLengthMm: number, pieceCount: number, stock = 6) =>
+      evolveMerchandiseState(
+        { ...input, movements: input.movements.map((movement) => ({ ...movement, delta: stock })) },
+        decode({
+          ...command,
+          dryRun: true,
+          lines: [{ ...line, cut: { cutLengthMm, pieceCount }, quantity: (cutLengthMm * pieceCount) / 1000 }],
+        }),
+        context,
+      );
+    expect((yield* preview(500, 1)).storefrontOrder?.outcome).toBe('REJECTED');
+    expect((yield* preview(1500, 1)).storefrontOrder?.outcome).toBe('REJECTED');
+    expect((yield* preview(2000, 2)).storefrontOrder).toMatchObject({
+      lines: [{ cut: { bars: 1, billableCutCount: 1, cutCount: 2, cuttingGrossMinor: 3630 } }],
+      outcome: 'VALID',
+    });
+    expect((yield* preview(2000, 3)).storefrontOrder).toMatchObject({
+      lines: [{ cut: { bars: 1, billableCutCount: 1, cutCount: 2, cuttingGrossMinor: 3630, kerfMm: 0 } }],
+      outcome: 'VALID',
+      totalMinor: 76_230,
+    });
+    expect((yield* preview(2000, 4)).storefrontOrder).toMatchObject({
+      issues: [{ code: 'INSUFFICIENT_STOCK' }],
+      outcome: 'REJECTED',
+    });
+    expect((yield* preview(3000, 2)).storefrontOrder).toMatchObject({
+      lines: [{ cut: { bars: 1, billableCutCount: 0, cutCount: 1, cuttingGrossMinor: 0 } }],
+      outcome: 'VALID',
+    });
+    expect((yield* preview(1000, 1)).storefrontOrder).toMatchObject({
+      lines: [{ cut: { bars: 1, billableCutCount: 0, cutCount: 1, cuttingGrossMinor: 0 } }],
+      outcome: 'VALID',
+    });
+    expect((yield* preview(6000, 1)).storefrontOrder).toMatchObject({
+      lines: [{ cut: { bars: 1, billableCutCount: 0, cutCount: 0, cuttingGrossMinor: 0 } }],
+      outcome: 'VALID',
+    });
+    expect((yield* preview(2000, 4, 12)).storefrontOrder).toMatchObject({
+      lines: [{ cut: { bars: 2, billableCutCount: 1, cutCount: 3, cuttingGrossMinor: 3630 } }],
+      outcome: 'VALID',
+    });
+    const quote = yield* evolveMerchandiseState(input, decode({ ...command, dryRun: true }), context);
+    expect(quote.storefrontOrder).toMatchObject({ outcome: 'VALID', totalMinor: 27_830 });
+    expect(quote.state.orders).toHaveLength(0);
+    const stale = yield* evolveMerchandiseState(
+      input,
+      decode({ ...command, lines: [{ ...line, expectedCutGrossMinor: 2420 }] }),
+      context,
+    );
+    expect(stale.storefrontOrder?.issues[0]?.code).toBe('PRICE_CHANGED');
+    expect(stale.state).toBe(input);
+    const placedCommand = decode({ ...command, lines: [{ ...line, expectedCutGrossMinor: 3630 }] });
+    const placed = yield* evolveMerchandiseState(input, placedCommand, context);
+    expect(placed.storefrontOrder).toMatchObject({ outcome: 'PLACED', totalMinor: 27_830 });
+    expect(placed.state.orders[0]?.lines[0]).toMatchObject({
+      cut: { ...cut, bars: 1, billableCutCount: 1, cutCount: 2, cuttingGrossMinor: 3630, cuttingVatMinor: 630 },
+      quantity: 2,
+    });
+    expect(placed.state.movements.at(-1)?.delta).toBe(-6);
+    const replay = yield* evolveMerchandiseState(placed.state, placedCommand, context);
+    expect(replay.storefrontOrder?.outcome).toBe('REPLAYED');
+    expect(replay.state.movements).toEqual(placed.state.movements);
+    const sold = yield* evolveMerchandiseState(
+      placed.state,
+      decode({ ...command, clientRequestId: 'other-order', dryRun: true }),
+      context,
+    );
+    expect(sold.storefrontOrder?.outcome).toBe('REJECTED');
+  }),
+);
 
 it.effect('accepts minimum multiples while retaining physical packaging and rejects off-step orders', () =>
   Effect.gen(function* minimumMultipleOrders() {

@@ -68,6 +68,26 @@ describe("MiniCart", () => {
     });
   });
 
+  it("labels the piece count and the length of one cut piece separately", async () => {
+    window.localStorage.setItem(
+      "akros-demo-cart-v3",
+      JSON.stringify({
+        lines: [{ ...cartLine, cut: { cutLengthMm: 3000, pieceCount: 1 }, quantity: 3 }],
+        version: 3,
+      }),
+    );
+    const user = userEvent.setup();
+    render(
+      <CartProvider storage={window.localStorage}>
+        <MiniCart />
+      </CartProvider>,
+    );
+
+    await user.hover(await screen.findByRole("link", { name: /Košík, 1 položka/u }));
+    expect(await screen.findByText("1 díl")).not.toBeNull();
+    expect(screen.getByText(/^3\s?000 mm \/ díl$/u)).not.toBeNull();
+  });
+
   it("keeps the no-price state when a restored line has no usable price", async () => {
     window.localStorage.setItem(
       "akros-demo-cart-v3",

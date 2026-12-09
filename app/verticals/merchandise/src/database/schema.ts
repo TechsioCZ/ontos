@@ -225,6 +225,8 @@ export const stockMovements = merchandiseSchema.table.withRLS(
     reason: text('reason').notNull(),
     reference: text('reference'),
     variantId: text('variant_id'),
+    wholeBarCount: integer('whole_bar_count'),
+    wholeBarLengthMm: integer('whole_bar_length_mm'),
   },
   (table) => [
     primaryKey({ columns: [table.tenantId, table.legalEntityId, table.id] }),

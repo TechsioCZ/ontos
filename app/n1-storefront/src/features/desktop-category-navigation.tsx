@@ -5,7 +5,7 @@ import NextLink from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { Option, Schema } from "effect";
 import { Image } from "@techsio/ui-kit/atoms/image";
-import { Link } from "@/features/plain-link";
+import { CatalogLink, Link } from "@/features/plain-link";
 import { Header } from "@techsio/ui-kit/organisms/header";
 import { Popover } from "@techsio/ui-kit/molecules/popover";
 import type { Dictionary } from "@/i18n";
@@ -114,7 +114,7 @@ export const DesktopCategoryNavigation = ({
                             }
                             aria-expanded={hasChildren ? active : undefined}
                             aria-haspopup={hasChildren ? "dialog" : undefined}
-                            as={NextLink}
+                            as={CatalogLink}
                             data-ownedby="n1-desktop-categories"
                             data-part="trigger"
                             data-scope="popover"
@@ -189,7 +189,7 @@ export const DesktopCategoryNavigation = ({
                             </Link>
                           )}
                           <Link
-                            as={NextLink}
+                            as={CatalogLink}
                             href={`/${locale}/kategorie/${encodeURIComponent(category.slug)}`}
                             onClick={() => api.setOpen(false)}
                             size="sm"

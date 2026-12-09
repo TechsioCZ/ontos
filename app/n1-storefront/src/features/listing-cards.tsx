@@ -1,11 +1,10 @@
 "use client";
 
 import NextImage from "next/image";
-import NextLink from "next/link";
 import { ProductCard } from "@techsio/ui-kit/molecules/product-card";
 import { AvailabilityStatus } from "@techsio/ui-kit/molecules/availability-status";
 import { PriceBlock } from "@techsio/ui-kit/molecules/price-block";
-import { Link } from "@/features/plain-link";
+import { CatalogLink, Link } from "@/features/plain-link";
 import { LinkButton } from "@techsio/ui-kit/atoms/link-button";
 import type { Dictionary } from "@/i18n";
 import type { CatalogModel } from "@/ontos/catalog-model";
@@ -31,7 +30,7 @@ export const ListingCards = ({
       const directPurchase = available && product.variantCount === 0 && product.priceMinor !== null;
       return (
         <ProductCard key={product.id} layout="column" shadow={false}>
-          <Link aria-hidden="true" as={NextLink} href={href} tabIndex={-1}>
+          <Link aria-hidden="true" as={CatalogLink} href={href} tabIndex={-1}>
             {product.image === null ? (
               <p className="py-12 text-center text-fg-secondary">{d.imageUnavailable}</p>
             ) : (
@@ -51,7 +50,7 @@ export const ListingCards = ({
           <ProductLabels dictionary={d} labels={product.labels} />
           <div className="min-h-12">
             <ProductCard.Name>
-              <Link as={NextLink} href={href}>
+              <Link as={CatalogLink} href={href}>
                 {product.name}
               </Link>
             </ProductCard.Name>
@@ -70,7 +69,7 @@ export const ListingCards = ({
             ) : (
               <LinkButton
                 appearance="outline"
-                as={NextLink}
+                as={CatalogLink}
                 block
                 href={href}
                 severity="secondary"

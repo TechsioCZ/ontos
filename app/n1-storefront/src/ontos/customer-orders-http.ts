@@ -18,7 +18,7 @@ import {
   CustomerOrdersForbiddenProblem,
   CustomerOrdersInvalidProblem,
   CustomerOrdersProblemSchema,
-  CustomerOrdersResultSchema,
+  CustomerOrdersReadSchema,
   CustomerOrdersSchemaErrorMiddleware,
   CustomerOrdersUnavailableProblem,
 } from "./customer-orders";
@@ -115,7 +115,7 @@ const handlers = HttpApiBuilder.group(CustomerOrdersApi, "customerOrders", (grou
               status: problem.status,
             });
           },
-          onSuccess: (data) => HttpServerResponse.schemaJson(CustomerOrdersResultSchema)(data),
+          onSuccess: (data) => HttpServerResponse.schemaJson(CustomerOrdersReadSchema)(data),
         }),
         Effect.orDie,
       );
