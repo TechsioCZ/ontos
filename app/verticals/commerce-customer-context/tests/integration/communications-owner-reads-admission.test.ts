@@ -48,6 +48,7 @@ import { CommercePortalAuthTrustedScope } from '../../src/portal-auth/communicat
 import {
   communicationStoreLayers,
   makeCommunicationStoreDouble,
+  recordDecided,
 } from '../support/portal-auth-communication-store.double.ts';
 import { makeEnrollmentApplicationCompositionSnapshot } from '../support/enrollment-application-composition.ts';
 import {
@@ -253,6 +254,8 @@ const owner = Effect.gen(function* authOwner() {
     { endpoint: Redacted.make(ADDRESS), issuance, secret: Redacted.make(SECRET) },
     { request, supersede: true, tenantId: randomUUID() },
   );
+  // a release is served only for an intent Communications decided PENDING_HANDOFF for this issuance's request (T3-17)
+  yield* recordDecided(store.service, ISSUANCE, [releaseInput.binding.intentId]);
   return handoff;
 });
 
