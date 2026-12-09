@@ -1717,7 +1717,13 @@ export const makeInMemoryCoreSearchStaffCorpus = Effect.fn('CoreSearchStaffCorpu
           return yield* Result.fail(invalid('Core Search staff epoch change requires a tenant-wide scope'));
         }
         const state = epochs.get(unitKey) ?? NO_EPOCHS;
-        if (command.kind === 'begin') {
+        if (
+          command.kind === 'begin-first' &&
+          (state.serving !== CORE_SEARCH_STAFF_NO_EPOCH || state.building !== undefined)
+        ) {
+          return { issued: null, state: { servingEpoch: state.serving } };
+        }
+        if (command.kind !== 'flip') {
           // The next token of the one sequence: never one any unit, incarnation, build or corpus was given.
           const building = String(nextEpoch);
           // An exhausted sequence is refused before the abandoned building epoch is dropped.

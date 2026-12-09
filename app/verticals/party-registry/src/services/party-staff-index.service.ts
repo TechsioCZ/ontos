@@ -18,6 +18,7 @@ import {
   backfillPartyStaffIndexEntry,
   beginPartyStaffIndexRebuild,
   flipPartyStaffIndexRebuild,
+  partyStaffIndexUnit,
   tombstonePartyStaffIndexEntry,
   upsertPartyStaffIndexEntry,
 } from '../search/party.staff-index.ts';
@@ -447,6 +448,30 @@ const backfillPage = Effect.fn('PartyStaffIndex.backfillPage')(function* backfil
 });
 
 /**
+ * Backfills every canonical unarchived Party into the opened `buildingEpoch` page by page, then serves
+ * it by compare-and-set on `servingEpoch`.
+ */
+const backfillAndFlip = Effect.fn('PartyStaffIndex.backfillAndFlip')(function* backfillAndFlip<
+  DriverError,
+  DriverRequirements,
+>(rebuild: PartyStaffIndexRebuild<DriverError, DriverRequirements>, servingEpoch: string, buildingEpoch: string) {
+  const { scope, transaction } = rebuild;
+  const backfillFrom = (
+    after: string | null,
+  ): Effect.Effect<void, DriverError | PartyPersistenceUnavailableError, DriverRequirements> =>
+    transaction(scope, (owner) => backfillPage(owner, scope, buildingEpoch, after)).pipe(
+      Effect.flatMap((partyIds) => {
+        const last = partyIds.at(-1);
+        return partyIds.length < PARTY_STAFF_INDEX_PAGE_SIZE || last === undefined ? Effect.void : backfillFrom(last);
+      }),
+    );
+  yield* backfillFrom(null);
+  return yield* transaction(scope, (owner) =>
+    changeEpoch(owner, scope, flipPartyStaffIndexRebuild(servingEpoch, buildingEpoch, scope)),
+  );
+});
+
+/**
  * Rebuilds the Party unit into a new unit epoch under the trusted tenant-wide scope: commits the
  * opened epoch first, then backfills every canonical unarchived Party of the Tenant from the owner
  * in short keyset-paged transactions, and only after the last page serves the epoch by
@@ -468,17 +493,34 @@ export const rebuildPartyStaffIndex = Effect.fn('PartyStaffIndex.rebuild')(funct
   if (buildingEpoch === undefined) {
     return yield* unavailable('The Party staff search rebuild did not open an epoch');
   }
-  const backfillFrom = (
-    after: string | null,
-  ): Effect.Effect<void, DriverError | PartyPersistenceUnavailableError, DriverRequirements> =>
-    transaction(scope, (owner) => backfillPage(owner, scope, buildingEpoch, after)).pipe(
-      Effect.flatMap((partyIds) => {
-        const last = partyIds.at(-1);
-        return partyIds.length < PARTY_STAFF_INDEX_PAGE_SIZE || last === undefined ? Effect.void : backfillFrom(last);
-      }),
-    );
-  yield* backfillFrom(null);
-  return yield* transaction(scope, (owner) =>
-    changeEpoch(owner, scope, flipPartyStaffIndexRebuild(servingEpoch, buildingEpoch, scope)),
+  return yield* backfillAndFlip(rebuild, servingEpoch, buildingEpoch);
+});
+
+/**
+ * The first build of the Party unit Core provisioned for the Tenant: exactly a rebuild, but it opens
+ * its epoch only while the unit has never served and builds nothing (`begin-first`). A unit already
+ * served or being built is left alone and answers its state unchanged.
+ */
+export const firstBuildPartyStaffIndex = Effect.fn('PartyStaffIndex.firstBuild')(function* firstBuildPartyStaffIndex<
+  DriverError,
+  DriverRequirements,
+>(rebuild: PartyStaffIndexRebuild<DriverError, DriverRequirements>) {
+  const { scope, transaction } = rebuild;
+  if (scope.legalEntityId !== undefined) {
+    return yield* unavailable('A Party staff search rebuild runs under a tenant-wide scope');
+  }
+  const opened = yield* transaction(scope, (owner) =>
+    changeEpoch(
+      owner,
+      scope,
+      CoreSearchStaffWriter.pipe(
+        Effect.flatMap((writer) => writer.changeEpoch({ kind: 'begin-first', unit: partyStaffIndexUnit }, scope)),
+      ),
+    ),
   );
+  const { buildingEpoch, servingEpoch } = opened;
+  if (buildingEpoch === undefined) {
+    return opened;
+  }
+  return yield* backfillAndFlip(rebuild, servingEpoch, buildingEpoch);
 });

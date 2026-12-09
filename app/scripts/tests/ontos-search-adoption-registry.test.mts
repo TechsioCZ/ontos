@@ -5,7 +5,10 @@ import { describe, expect, it } from 'effect-rstest';
 
 import { admitCoreSearchStaffUnit } from '../../packages/core-runtime/src/search/foundation/contracts.ts';
 import type { CoreSearchStaffAdoption } from '../../packages/core-runtime/src/search/foundation/contracts.ts';
-import { OntosStaffSearchRegistrationSchema } from '../../packages/core-runtime/src/modules/manifest.ts';
+import {
+  OntosStaffSearchRegistrationSchema,
+  projectOntosStaffSearchRegistrations,
+} from '../../packages/core-runtime/src/modules/manifest.ts';
 import { assortmentManifest } from '../../verticals/assortment/vertical.manifest.ts';
 import { availabilityManifest } from '../../verticals/availability/vertical.manifest.ts';
 import { catalogManifest } from '../../verticals/catalog/vertical.manifest.ts';
@@ -39,10 +42,8 @@ import { taxManifest } from '../../verticals/tax/vertical.manifest.ts';
  * staff hit could name. The verticals Core does not index declare every resource type they own.
  */
 
-interface ManifestUnderTest {
-  readonly module: { readonly id: string };
-  readonly publicSurface: unknown;
-}
+/** What the deployment projection of staff search registrations reads of a manifest. */
+type ManifestUnderTest = Parameters<typeof projectOntosStaffSearchRegistrations>[0];
 
 /** Every MicroVertical under `app/verticals`, keyed by its directory. */
 const manifests = {
@@ -72,14 +73,6 @@ const manifests = {
 } satisfies Readonly<Record<string, ManifestUnderTest>>;
 const manifestByVertical: ReadonlyMap<string, ManifestUnderTest> = new Map(Object.entries(manifests));
 
-/** Only the resource types and the registration of a public surface are read; the rest belongs to the manifest. */
-const decodeSurface = Schema.decodeUnknownResult(
-  Schema.Struct({
-    resourceTypes: Schema.Array(Schema.Struct({ key: Schema.String })),
-    staffSearch: Schema.optionalKey(Schema.Unknown),
-  }),
-  { onExcessProperty: 'ignore' },
-);
 /** The registration itself is read exactly as OntOS Search reads it: an unknown key is unreadable. */
 const decodeRegistrations = Schema.decodeUnknownResult(Schema.Array(OntosStaffSearchRegistrationSchema), {
   onExcessProperty: 'error',
@@ -95,22 +88,28 @@ type Declaration =
     }
   | { readonly kind: 'undeclared'; readonly problem: string };
 
-/** The declaration of one vertical, or why it has none. */
+/**
+ * The declaration of one vertical, or why it has none: its registrations as the deployment contract
+ * publishes them (each list read resolved against its registered descriptor), read as OntOS Search reads them.
+ */
 const declarationOf = (manifest: ManifestUnderTest): Declaration => {
-  const surface = decodeSurface(manifest.publicSurface);
-  if (Result.isFailure(surface)) {
-    return { kind: 'undeclared', problem: 'the public surface is not readable' };
+  const projected = Result.try({
+    catch: () => 'the staff search declaration is not readable',
+    try: () => projectOntosStaffSearchRegistrations(manifest),
+  });
+  if (Result.isFailure(projected)) {
+    return { kind: 'undeclared', problem: projected.failure };
   }
-  if (surface.success.staffSearch === undefined) {
+  if (projected.success === undefined) {
     return { kind: 'undeclared', problem: 'no staff search declaration' };
   }
-  const registrations = decodeRegistrations(surface.success.staffSearch);
+  const registrations = decodeRegistrations(projected.success);
   return Result.isFailure(registrations)
     ? { kind: 'undeclared', problem: 'the staff search declaration is not readable' }
     : {
         kind: 'declared',
         registrations: registrations.success,
-        resourceTypes: surface.success.resourceTypes.map(({ key }) => key),
+        resourceTypes: manifest.publicSurface.resourceTypes.map(({ key }) => key),
       };
 };
 
@@ -206,7 +205,7 @@ const notIndexed = {
 const manifestOf = (vertical: string): ManifestUnderTest => {
   const manifest = manifestByVertical.get(vertical);
   expect(manifest, `${vertical} is a MicroVertical of the registry`).toBeDefined();
-  return manifest ?? { module: { id: vertical }, publicSurface: {} };
+  return manifest ?? { module: { id: vertical }, publicSurface: { resourceTypes: [] } };
 };
 
 describe('OntOS Search adoption registry', () => {

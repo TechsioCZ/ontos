@@ -1480,9 +1480,14 @@ export type CoreSearchStaffEntryWriteInput = typeof CoreSearchStaffEntryWriteSch
  * An abandoned or flipped-away epoch is logically gone from the commit of the `begin` or `flip` on:
  * no read serves it and no write targets it. Its rows are deleted later, physically and in bounded
  * batches, by the shared runtime's retirement of dead staff epochs; nothing waits for that.
+ *
+ * `begin-first` is the first build of a provisioned unit: it opens a building epoch exactly like
+ * `begin`, but only for a unit that has never served and builds nothing; otherwise it changes
+ * nothing and answers the state without a building epoch, so an owner may ask it on every pass and
+ * builds only what nobody serves or builds yet.
  */
 export const CoreSearchStaffEpochCommandSchema = Schema.Union([
-  Schema.Struct({ kind: Schema.Literal('begin'), unit: CoreSearchStaffUnitSchema }),
+  Schema.Struct({ kind: Schema.Literals(['begin', 'begin-first']), unit: CoreSearchStaffUnitSchema }),
   Schema.Struct({
     expectedEpoch: CoreSearchServingEpochSchema,
     kind: Schema.Literal('flip'),

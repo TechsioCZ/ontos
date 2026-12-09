@@ -324,7 +324,8 @@ export const PARTY_REGISTRY_WORKER_DATABASE_GRANTS: DatabaseRoleGrants = {
     },
   ],
   sequences: [],
-  routines: [],
+  // The worker runs the Party unit's first staff search build tenant-wide under its session scope.
+  routines: [...STRUCTURED_SEARCH_STAFF_ROUTINES],
   acceptedFindings: [
     {
       code: 'runtime_role_can_forge_trusted_context',

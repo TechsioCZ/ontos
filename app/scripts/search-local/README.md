@@ -50,6 +50,20 @@ summary. The process exits 0 only when every executed check passed and every tim
    its current and historical SKU and GTIN, and timed listing (with facets and by worst-case code), full search and
    suggestions, each decoded with the public schemas of `@app/commerce-storefront-api-contracts/search`.
 
+## Local Application Composition
+
+main's local setup configures no active Application Composition, so the Shell answers 503 to every composed
+operation. With the owners running, `composition.mts` observes their served contracts (and Module Federation manifests),
+publishes the snapshot into the native authority and serves it on a loopback port:
+
+```sh
+mise exec -- node ./scripts/search-local/composition.mts --owners party-registry,content --port 6041
+```
+
+Start the Shell and the owners with `ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL=http://127.0.0.1:6041/active` and every
+`app/.env` value in their process environment (the gateway verifier reads `ONTOS_GATEWAY_ISSUER` and
+`ONTOS_GATEWAY_PUBLIC_JWKS` from it). Re-run the command after an owner's contract changes.
+
 ## Timings
 
 `timing.mts` issues N sequential requests per class (`--samples`, default 20), each after the previous answer, with

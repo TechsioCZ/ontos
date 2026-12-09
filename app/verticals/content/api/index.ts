@@ -70,6 +70,7 @@ import { contentApi, contentOperationContexts } from '../shared/api.ts';
 import type { OperationContext } from '../shared/api.ts';
 import { StorefrontContextVerifierLive } from '../src/integrations/storefront-context-verifier.ts';
 import { contentStaffIndexUnit } from '../src/search/content.staff-index.ts';
+import { ContentStaffFirstBuildLive } from '../src/services/content-staff-first-build.ts';
 import { contentManifest } from '../vertical.manifest.ts';
 
 /** This host's Core pool, stated once: every Core persistence layer of the host opens it. */
@@ -169,17 +170,27 @@ const governedActionRuntimeLive = GovernedMakeActionRuntimeLive(
       GovernedActionRepositoryLive,
       GovernedActionPermissionLive,
       governedActiveApplicationCompositionLive,
-      // Content writes its OntOS Search staff entries in its own Action transactions, as its own writer only.
-      CoreSearchStaffWritersLive({
-        registrations: projectOntosStaffSearchRegistrations(contentManifest) ?? [],
-        writerModuleKey: contentStaffIndexUnit.writerModuleKey,
-      }),
     ),
   ),
 );
 
+/**
+ * Content's OntOS Search staff writers: its Action handlers write their entries in their own transactions,
+ * and the first build fills the unit Core provisioned, each as Content's own writer only.
+ */
+const contentStaffWritersLive = CoreSearchStaffWritersLive({
+  registrations: projectOntosStaffSearchRegistrations(contentManifest) ?? [],
+  writerModuleKey: contentStaffIndexUnit.writerModuleKey,
+});
+
+/** The first build of Content's OntOS Search staff unit for every Tenant Core provisioned it in. */
+const contentStaffFirstBuildLive = ContentStaffFirstBuildLive.pipe(
+  GovernedReadLayer.provide(GovernedReadLayer.mergeAll(governedCorePersistenceLive, contentStaffWritersLive)),
+);
+
 export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   contentReadinessLayer,
+  contentStaffFirstBuildLive,
   // <generated-governed-http-handler-layers>
   changeExternalDomainActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   changeSelectionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
@@ -212,6 +223,7 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   // </generated-governed-http-handler-support-layers>
   // Storefront contexts and targets are confirmed by Storefront Registry's published Current read, or not at all.
   GovernedReadLayer.provide(StorefrontContextVerifierLive),
+  GovernedReadLayer.provide(contentStaffWritersLive),
   // Every Read and Action handler of this owner runs in the Core-owned Read runtime composed above.
   GovernedReadLayer.provide(governedReadRuntimeLive),
   GovernedReadLayer.provide(governedAccessEnforcementLive),

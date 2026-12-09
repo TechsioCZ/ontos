@@ -16,6 +16,7 @@ import type { CoreTransaction } from '../../db/types.ts';
 import { decodeDatabaseDriverFailure, isDatabaseGuardRefusal } from '../../database/driver-failure.ts';
 import type { OperationalScope } from '../../operations/context.ts';
 import {
+  CORE_SEARCH_STAFF_NO_EPOCH,
   CoreSearchStaffEntryWriteSchema,
   CoreSearchStaffEpochCommandSchema,
   coreSearchStaffRegistrationFingerprint,
@@ -24,6 +25,7 @@ import {
 } from '../foundation/contracts.ts';
 import type {
   CoreSearchStaffEntryWrite,
+  CoreSearchStaffEpochCommand,
   CoreSearchStaffEpochState,
   CoreSearchStaffUnit,
   CoreSearchStaffUnitRegistration,
@@ -864,6 +866,18 @@ const staffEpochState = (row: typeof StaffEpochRowSchema.Type): CoreSearchStaffE
     ? { servingEpoch: row.serving_epoch.toString() }
     : { buildingEpoch: row.building_epoch.toString(), servingEpoch: row.serving_epoch.toString() };
 
+/**
+ * The expected serving epoch of an epoch command: a flip's compare-and-set operand, and for a first
+ * build the epoch of a unit that never served, so the routine opens only while it serves and builds
+ * nothing. A plain `begin` expects nothing.
+ */
+const expectedEpochOf = (command: CoreSearchStaffEpochCommand): string | null => {
+  if (command.kind === 'flip') {
+    return command.expectedEpoch;
+  }
+  return command.kind === 'begin-first' ? CORE_SEARCH_STAFF_NO_EPOCH : null;
+};
+
 /** The single row a staff routine answers with; anything else is an unavailable store. */
 const singleRow = <Row>(rows: readonly Row[]): Result.Result<Row, CoreSearchProjectionUnavailableError> => {
   const [row] = rows;
@@ -1161,9 +1175,9 @@ const staffWriter = (
         unit.resourceType,
         unit.writerModuleKey,
         registrationFingerprint,
-        command.kind,
+        command.kind === 'flip' ? 'flip' : 'begin',
         command.kind === 'flip' ? command.nextEpoch : null,
-        command.kind === 'flip' ? command.expectedEpoch : null,
+        expectedEpochOf(command),
       ]);
       return staffEpochState(yield* Effect.fromResult(singleRow(rows)));
     },

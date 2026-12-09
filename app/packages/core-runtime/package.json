@@ -114,6 +114,7 @@
     "./search/foundation/contracts": "./src/search/foundation/contracts.ts",
     "./search/foundation/staff-corpus": "./src/search/foundation/staff-corpus.ts",
     "./search/foundation/staff-corpus-service": "./src/search/foundation/staff-corpus-service.ts",
+    "./search/foundation/staff-first-build": "./src/search/foundation/staff-first-build.ts",
     "./search/foundation/staff-not-provisioned": "./src/search/foundation/staff-not-provisioned.ts",
     "./search/foundation/staff-writer": "./src/search/foundation/staff-writer.ts",
     "./search/structured/contracts": "./src/search/structured/contracts.ts",

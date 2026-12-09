@@ -173,6 +173,17 @@ const seedParties = (context: SeedContext, offset: number) =>
               officialIdentifiers: [],
               partyType: candidate.kind,
               provenance: { method: 'manual', source: 'search-local harness' },
+              // The owner admits a manual Party only on the acting staff person's attestation of one concrete subject.
+              subjectEvidence: [
+                {
+                  basis: 'REVIEWED_DOCUMENT',
+                  evidenceRef: `search-local/${marker}`,
+                  kind: 'ACTOR_ATTESTATION',
+                  observedSubject: candidate.kind,
+                  statement: 'Reviewed by the search-local harness',
+                  subjectKey: `search-local-${marker}`,
+                },
+              ],
               validFrom,
             },
           },

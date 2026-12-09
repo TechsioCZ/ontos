@@ -210,13 +210,13 @@ const linkToken = (tokens: EpochTokens, canonical: string, actual: string): void
   tokens.canonical.set(actual, canonical);
 };
 const actualCommand = (tokens: EpochTokens, command: CoreSearchStaffEpochCommandInput) =>
-  command.kind === 'begin'
-    ? command
-    : {
+  command.kind === 'flip'
+    ? {
         ...command,
         expectedEpoch: actualToken(tokens, command.expectedEpoch),
         nextEpoch: actualToken(tokens, command.nextEpoch),
-      };
+      }
+    : command;
 const actualWrite = (tokens: EpochTokens, input: CoreSearchStaffEntryWriteInput): CoreSearchStaffEntryWriteInput =>
   input.kind === 'upsert' && input.rebuildEpoch !== undefined
     ? { ...input, rebuildEpoch: actualToken(tokens, input.rebuildEpoch) }

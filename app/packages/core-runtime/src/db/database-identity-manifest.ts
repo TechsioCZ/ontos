@@ -469,9 +469,10 @@ export const TRUST_ROUTINES: readonly TrustRoutine[] = [
 
 /**
  * The Core routines through which the owner identities write their own structured staff search units
- * (migration search-foundation-storage). Executable by the shared runtime, the Party request identity
- * and the Assortment request identity: an explicit identity keeps only the routines its manifest names,
- * so each of those grants lists exactly these. The Party worker holds no write path and never executes them.
+ * (migration search-foundation-storage). Executable by the shared runtime, the Party request identity,
+ * the Party worker (the first build of the Party unit, migration search-staff-first-build) and the
+ * Assortment request identity: an explicit identity keeps only the routines its manifest names, so each
+ * of those grants lists exactly these.
  */
 export const STRUCTURED_SEARCH_STAFF_ROUTINES: readonly string[] = [
   'core.search_structured_staff_scope(uuid,text,text,text)',

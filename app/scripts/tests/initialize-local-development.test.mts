@@ -50,12 +50,7 @@ const CATALOG_MODULE_ID = 'commerce.catalog';
 const TOPOLOGY_DIRECTORY = 'topology';
 const TOPOLOGY_PATH = 'topology/reference-topology.json';
 const topology = JSON.stringify({
-  verticals: [
-    { id: PARTY_REGISTRY_VERTICAL_ID },
-    { id: MARKET_CATALOG_VERTICAL_ID },
-    { id: CUSTOMER_CONTEXT_VERTICAL_ID },
-    { id: 'inventory' },
-  ],
+  verticals: [...LOCAL_DEVELOPMENT_VERTICALS, 'inventory'].map((id) => ({ id })),
 });
 
 const moduleContract = (moduleId: string): Effect.Success<ReturnType<typeof deriveOntosModuleDeploymentContract>> =>
@@ -159,12 +154,31 @@ it.effect('derives the fixed local commerce launch modules through generated own
     yield* Effect.tryPromise(() => writeFile(path.join(root, TOPOLOGY_PATH), topology, 'utf-8'));
     expect(
       yield* deriveActivatedModuleIds(root, deriveVerticalCoreContract).pipe(Effect.provide(NodeServices.layer)),
-    ).toEqual(['commerce-customer-context.core', 'commerce-market-catalog.core', 'party-registry.core']);
-    expect(LOCAL_DEVELOPMENT_VERTICALS).toEqual([
-      PARTY_REGISTRY_VERTICAL_ID,
-      MARKET_CATALOG_VERTICAL_ID,
-      CUSTOMER_CONTEXT_VERTICAL_ID,
+    ).toEqual([
+      'assortment.core',
+      'catalog.core',
+      'commerce-customer-context.core',
+      'commerce-market-catalog.core',
+      'commerce-search.core',
+      'commerce-storefront-api.core',
+      'content.core',
+      'party-registry.core',
+      'payment-term-catalog.core',
+      'price-group-catalog.core',
+      'pricing.core',
+      'projects.core',
+      'storefront-registry.core',
+      'tax.core',
     ]);
+    // The commerce launch owners and every OntOS Search staff contributor are active for the Local Tenant.
+    expect(LOCAL_DEVELOPMENT_VERTICALS).toEqual(
+      expect.arrayContaining([
+        PARTY_REGISTRY_VERTICAL_ID,
+        MARKET_CATALOG_VERTICAL_ID,
+        CUSTOMER_CONTEXT_VERTICAL_ID,
+        'content',
+      ]),
+    );
   }),
 );
 

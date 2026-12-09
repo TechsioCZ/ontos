@@ -94,13 +94,14 @@ const FORCED_TABLES: ReadonlySet<string> = new Set(['search_structured_member_po
 const RUNTIME_LOGINS = ['assortment_runtime', 'ontos_runtime', 'party_registry_runtime', 'party_registry_worker'];
 /**
  * The logins that execute the staff routines (`STRUCTURED_SEARCH_STAFF_ROUTINES` of the identity
- * manifest): the shared runtime and the Party and Assortment request logins. The Party worker holds
- * no staff write path.
+ * manifest): the shared runtime, the Party and Assortment request logins and the Party worker, which
+ * runs the Party unit's first build.
  */
 const STAFF_WRITER_LOGINS: ReadonlySet<string> = new Set([
   'assortment_runtime',
   'ontos_runtime',
   'party_registry_runtime',
+  'party_registry_worker',
 ]);
 const STAFF_ROUTINES = [
   'core.search_structured_staff_scope(uuid, text, text, text)',
@@ -969,8 +970,8 @@ it.layer(storageLayer, { excludeTestServices: true, timeout: '180 seconds' })(
         const refusals = [
           // A foreign tenant: the session is tenant B's, the call names tenant A.
           writeStaff(runtime, sharedTarget, { ...shared, version: '3' }).pipe(inSession(runtime, tenantB)),
-          // The Party worker holds no EXECUTE on any staff routine (the identity manifest).
-          writeStaff(worker, partyTarget, { ...upsert, resourceId: 'p-2', version: '1' }).pipe(
+          // The Party worker writes only the Party unit (its first build), never another owner's.
+          writeStaff(worker, assortmentTarget, { ...upsert, resourceId: 'p-2', version: '1' }).pipe(
             inSession(worker, tenantA),
           ),
           // A gateway identity without an established gateway scope.

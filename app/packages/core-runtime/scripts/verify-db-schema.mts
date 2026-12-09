@@ -695,8 +695,8 @@ interface StructuredSearchRoutine {
   readonly volatility: 's' | 'v';
 }
 
-/** The runtime and the dedicated owner request logins write their own staff units through these routines; the Party worker has no write path. */
-const STAFF_WRITER_ROLES = [SHARED_ROLE, REQUEST_ROLE, ASSORTMENT_ROLE];
+/** The runtime, the dedicated owner request logins and the Party worker (its unit's first build) write staff units through these routines. */
+const STAFF_WRITER_ROLES = [SHARED_ROLE, REQUEST_ROLE, WORKER_ROLE, ASSORTMENT_ROLE];
 const readRoutine = (signature: string): StructuredSearchRoutine => ({
   executors: [SHARED_ROLE],
   securityDefiner: true,

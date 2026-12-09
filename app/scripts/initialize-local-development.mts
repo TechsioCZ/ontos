@@ -8,7 +8,20 @@ import { verifyPassword } from 'better-auth/crypto';
 import { admin } from 'better-auth/plugins/admin';
 import { and, eq, or } from 'drizzle-orm';
 import type { SecureRandom } from 'effect/crypto';
-import { Config, ConfigProvider, Console, DateTime, Effect, FileSystem, Layer, Path, Redacted, Schema } from 'effect';
+import {
+  Array as EffectArray,
+  Config,
+  ConfigProvider,
+  Console,
+  DateTime,
+  Effect,
+  FileSystem,
+  Layer,
+  Order,
+  Path,
+  Redacted,
+  Schema,
+} from 'effect';
 import { isSqlError } from 'effect/sql/SqlError';
 
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '../packages/core-runtime/src/auth/staff-authentication-namespace.ts';
@@ -63,6 +76,10 @@ import { writeWorkloadBindings } from '../packages/core-runtime/src/access/workl
 import { WorkloadKeySchema } from '../packages/core-runtime/src/authorization/access-declaration.ts';
 import { stableUuid } from '../packages/core-runtime/src/access/catalog/stable-id.ts';
 import { stageScopeOf } from '../packages/core-runtime/src/install/stage-context-bootstrap.ts';
+import { installOperationalScope } from '../packages/core-runtime/src/db/scoped-transaction.ts';
+import { reconcileTenantStaffSearch } from '../packages/core-runtime/src/modules/tenant-module-state-service.ts';
+import type { TenantStaffSearchComposition } from '../packages/core-runtime/src/modules/tenant-module-state-service.ts';
+import type { OperationalScope } from '../packages/core-runtime/src/operations/context.ts';
 import { readAccessCatalogArtifact } from './authorization-catalog-artifact.mts';
 import { deriveOntosModuleDeploymentContract } from './generate-ontos-module-contract.mts';
 
@@ -109,10 +126,26 @@ export const LOCAL_DEVELOPMENT_STOREFRONT_CLIENT = Object.freeze({
   workloadKey: 'commerce.storefront-client',
 });
 
+/**
+ * The MicroVerticals active for the Local Tenant: every owner of the local commerce launch and every
+ * contributor of the OntOS Search staff corpus, so a fresh sandbox provisions each module's staff units
+ * exactly as an activation would and its owners' writes are accepted.
+ */
 export const LOCAL_DEVELOPMENT_VERTICALS = Object.freeze([
   'party-registry',
   'commerce-market-catalog',
   'commerce-customer-context',
+  'catalog',
+  'pricing',
+  'payment-term-catalog',
+  'price-group-catalog',
+  'storefront-registry',
+  'assortment',
+  'tax',
+  'projects',
+  'content',
+  'commerce-search',
+  'commerce-storefront-api',
 ] as const);
 
 export interface LocalDevelopmentConfiguration {
@@ -342,12 +375,13 @@ const TopologySchema = Schema.Struct({
 
 type DeriveContract = typeof deriveOntosModuleDeploymentContract;
 
-export const deriveActivatedModuleIds = (
+/** The deployment contracts of the activated MicroVerticals, in module ID order. */
+export const deriveActivatedContracts = (
   workspaceRoot: string,
   deriveContract: DeriveContract = deriveOntosModuleDeploymentContract,
   activatedVerticals: readonly string[] = LOCAL_DEVELOPMENT_VERTICALS,
 ) =>
-  Effect.gen(function* deriveModuleIds() {
+  Effect.gen(function* deriveContracts() {
     const fileSystem = yield* FileSystem.FileSystem;
     const pathService = yield* Path.Path;
     const topologySource = yield* fileSystem
@@ -388,17 +422,20 @@ export const deriveActivatedModuleIds = (
     if (new Set(moduleIds).size !== moduleIds.length) {
       return yield* failure('local_contract_invalid', 'Generated contracts contain duplicate module IDs');
     }
-    const sortedModuleIds: string[] = [];
-    for (const moduleId of moduleIds) {
-      const insertionIndex = sortedModuleIds.findIndex((existing) => moduleId.localeCompare(existing) < 0);
-      if (insertionIndex === -1) {
-        sortedModuleIds.push(moduleId);
-      } else {
-        sortedModuleIds.splice(insertionIndex, 0, moduleId);
-      }
-    }
-    return sortedModuleIds;
+    return EffectArray.sort(
+      contracts,
+      Order.mapInput(Order.String, (contract: (typeof contracts)[number]) => contract.manifest.module.id),
+    );
   });
+
+export const deriveActivatedModuleIds = (
+  workspaceRoot: string,
+  deriveContract: DeriveContract = deriveOntosModuleDeploymentContract,
+  activatedVerticals: readonly string[] = LOCAL_DEVELOPMENT_VERTICALS,
+) =>
+  deriveActivatedContracts(workspaceRoot, deriveContract, activatedVerticals).pipe(
+    Effect.map((contracts) => contracts.map((contract) => contract.manifest.module.id)),
+  );
 
 export const moduleStateIdFor = (moduleId: string): string => {
   const hexadecimal = createHash('sha256')
@@ -529,6 +566,7 @@ export const reconcileCoreContext = (
   database: CoreDatabaseExecutor,
   authUserId: string,
   installedModuleKeys: readonly string[],
+  staffSearch?: { readonly composition: TenantStaffSearchComposition; readonly scope: OperationalScope },
 ): Effect.Effect<void, LocalDevelopmentInitializationError> =>
   database
     .transaction(
@@ -634,6 +672,22 @@ export const reconcileCoreContext = (
         }
 
         yield* reconcileLocalModules(transaction, installedModuleKeys);
+        if (staffSearch !== undefined) {
+          // The module states are active, so in this same transaction the tenant's OntOS Search staff corpus
+          // becomes exactly the activated composition's admitted units, as an activation leaves it; a re-run
+          // keeps every unchanged unit with its epochs. Owners refuse staff writes for an unprovisioned unit.
+          const scoped = yield* installOperationalScope(transaction, staffSearch.scope).pipe(
+            Effect.mapError(() => failure('local_persistence_failed', 'The local tenant scope could not be installed')),
+          );
+          yield* reconcileTenantStaffSearch(scoped, {
+            composition: staffSearch.composition,
+            tenantId: context.tenantId,
+          }).pipe(
+            Effect.mapError(() =>
+              failure('local_persistence_failed', 'The local OntOS Search staff corpus could not be reconciled'),
+            ),
+          );
+        }
         return yield* Effect.void;
       }),
     )
@@ -707,11 +761,12 @@ export const initializeLocalDevelopment = (
         ? yield* loadRootConfiguration()
         : yield* environmentEffect.pipe(Effect.flatMap(parseLocalDevelopmentConfiguration));
     const workspaceRoot = path.join(import.meta.dirname, '..');
-    const moduleIds = yield* deriveActivatedModuleIds(
+    const contracts = yield* deriveActivatedContracts(
       workspaceRoot,
       deriveOntosModuleDeploymentContract,
       LOCAL_DEVELOPMENT_VERTICALS,
     );
+    const moduleIds = contracts.map((contract) => contract.manifest.module.id);
     // The declarations of the whole composition (O69): a tenant's release is compiled from them, and a
     // release without the governed reads would leave the local user unable to read anything. The set is
     // the pinned catalog artifact, so this process root never scans source code; the drift check keeps it
@@ -750,13 +805,16 @@ export const initializeLocalDevelopment = (
     );
     yield* Effect.gen(function* initializeCore() {
       const database = yield* CoreDatabase;
-      yield* reconcileCoreContext(database.executor, authUser.userId, installedModuleKeys);
-      // One bootstrap of the local tenant: its scopes, its owner's memberships, the release and the role
-      // "Plný přístup" — projected by the single Core writer, which is what the local gate reads.
       const scope = yield* stageScopeOf({
         principalId: LOCAL_DEVELOPMENT_CONTEXT.principalId,
         tenantId: LOCAL_DEVELOPMENT_CONTEXT.tenantId,
       }).pipe(Effect.mapError((error) => failure('local_contract_invalid', error.reason)));
+      yield* reconcileCoreContext(database.executor, authUser.userId, installedModuleKeys, {
+        composition: { contracts },
+        scope,
+      });
+      // One bootstrap of the local tenant: its scopes, its owner's memberships, the release and the role
+      // "Plný přístup" — projected by the single Core writer, which is what the local gate reads.
       const bootstrap = yield* TenantAccessBootstrap;
       yield* bootstrap
         .bootstrapTenantAccess({
