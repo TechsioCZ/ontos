@@ -1,5 +1,5 @@
 // @rstest-environment happy-dom
-import { acted, settle, text, unmountAll, waitUntil } from '@app/admin-ui/testing/module-ui';
+import { acted, buttons, settle, text, unmountAll, waitUntil } from '@app/admin-ui/testing/module-ui';
 import { moduleChangeEvent } from '@app/shared-contracts/page-data';
 import type { ModulePageProps } from '@app/shared-contracts/page-data';
 import {
@@ -10,9 +10,11 @@ import {
   shellGatewayIssuer,
 } from '@app/shared-contracts/testing/http-double';
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
-import { Deferred, Effect, Schema } from 'effect';
+import { Deferred, Effect, Layer, Option, Schema } from 'effect';
 import { afterEach, beforeEach, expect, it } from 'effect-rstest';
 import { createElement } from 'react';
+import { applyCommandActionSchemaErrorLive } from '../../api/apply-command-action-problems.ts';
+import { ApplyCommandActionApi } from '../../shared/apis/apply-command-action.ts';
 import { RecordsApi, RecordsForbiddenProblemSchema, RecordsResponseSchema } from '../../shared/apis/records.ts';
 import type { RecordsRequest, RecordsResponse } from '../../shared/apis/records.ts';
 import { preloadPage, RecordsPage, taskRecords } from '../../src/routes/[lang]/ukoly/page.tsx';
@@ -81,6 +83,10 @@ const propsFor = (legalEntityId: string): ModulePageProps => ({
 });
 
 const czech = moduleText('cs');
+const startButton = () => buttons(czech('work-tasks.pages.records.start'))[0];
+const completeButton = () => buttons(czech('work-tasks.pages.records.complete'))[0];
+const editButton = () => buttons(czech('work-tasks.pages.records.edit'))[0];
+const archiveButton = () => buttons(czech('work-tasks.pages.records.archive'))[0];
 const copy = {
   forbidden: czech('work-tasks.pages.records.forbidden'),
   newTask: czech('work-tasks.pages.records.newTask'),
@@ -143,4 +149,68 @@ it.live('a denied revalidation does not keep showing the previous rows or write 
       writeControl: text().includes(copy.newTask),
     }).toEqual({ forbidden: true, row: false, writeControl: false });
   }).pipe(Effect.provide(network)),
+);
+
+it.live('complete and archive wait for the current revision after a live change', () =>
+  Effect.gen(function* completeAfterStart() {
+    yield* pinTestDocument;
+    const startRefresh = yield* Deferred.make<RecordsResponse>();
+    const completeRefresh = yield* Deferred.make<RecordsResponse>();
+    const task = yield* Effect.fromOption(Option.fromUndefinedOr(allowed.items[0])).pipe(Effect.orDie);
+    const started = { ...task, state: 'IN_PROGRESS' } as const;
+    const completed = { ...task, state: 'DONE' } as const;
+    const applied: number[] = [];
+    const actionApi = ApplyCommandActionApi.prefix('/work-tasks-api');
+    const actionNetwork = browserNetwork(
+      shellGatewayIssuer({ 'work-tasks': '/work-tasks-api' }).application,
+      serveApi(
+        OwnerRecordsApi,
+        HttpApiBuilder.group(OwnerRecordsApi, 'records', (group) => group.handle('execute', () => answer)),
+      ),
+      serveApi(
+        actionApi,
+        HttpApiBuilder.group(actionApi, 'applyCommandAction', (group) =>
+          group.handle('execute', ({ payload }) =>
+            Effect.sync(() => {
+              applied.push(payload.expectedRevision);
+              if (applied.length === 1) {
+                answer = Deferred.await(startRefresh);
+                window.dispatchEvent(new Event(moduleChangeEvent));
+                return { revision: 2, task: started };
+              }
+              if (applied.length === 2) {
+                answer = Deferred.await(completeRefresh);
+                window.dispatchEvent(new Event(moduleChangeEvent));
+                return { revision: 3, task: completed };
+              }
+              answer = Effect.succeed({ ...allowed, items: [], revision: 4 });
+              return { revision: 4, task: { ...completed, archivedAt: completed.updatedAt } };
+            }),
+          ),
+        ).pipe(Layer.provide(applyCommandActionSchemaErrorLive)),
+      ),
+    );
+    yield* Effect.gen(function* scenario() {
+      const props = propsFor('20000000-0000-4000-8000-000000000103');
+      yield* Effect.promise(() => preloadPage(props));
+      yield* mountInRoute(createElement(RecordsPage, props), { url: '/cs/ukoly' });
+      yield* waitUntil(() => !(startButton()?.disabled ?? true));
+      yield* acted(() => startButton()?.click());
+      yield* waitUntil(() => text().includes(czech('work-tasks.pages.records.started')));
+      expect(completeButton()?.disabled).toBe(true);
+      yield* Deferred.succeed(startRefresh, { ...allowed, items: [started], revision: 2 });
+      yield* waitUntil(() => !(completeButton()?.disabled ?? true));
+      yield* acted(() => completeButton()?.click());
+      yield* waitUntil(() => text().includes(czech('work-tasks.pages.records.completed')));
+      yield* acted(() => editButton()?.click());
+      yield* waitUntil(() => archiveButton() !== undefined);
+      expect(archiveButton()?.disabled).toBe(true);
+      yield* Deferred.succeed(completeRefresh, { ...allowed, items: [completed], revision: 3 });
+      yield* waitUntil(() => !(archiveButton()?.disabled ?? true));
+      yield* acted(() => archiveButton()?.click());
+      yield* waitUntil(() => text().includes(czech('work-tasks.pages.records.archivedToast')));
+      expect(applied).toEqual([1, 2, 3]);
+      yield* networkIdle;
+    }).pipe(Effect.provide(actionNetwork));
+  }),
 );

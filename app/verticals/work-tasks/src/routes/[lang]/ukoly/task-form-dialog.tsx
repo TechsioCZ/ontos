@@ -340,6 +340,7 @@ const ReferencePickers = ({
 
 interface TaskFormDialogProps {
   readonly actorName: (principalId: string, displayName?: string) => string;
+  readonly archiveDisabled?: boolean;
   readonly assignmentAvailable: boolean;
   readonly busy: boolean;
   /** Names of properties, units and contracts by resourceId, for the change history. */
@@ -846,7 +847,7 @@ const TaskComments = ({
   );
 };
 
-const TaskArchiveControl = ({ busy, onArchive, task }: ResolvedTaskFormProps) => {
+const TaskArchiveControl = ({ archiveDisabled, busy, onArchive, task }: ResolvedTaskFormProps) => {
   const { t } = useModernI18n();
   if (task === undefined || !isClosedTaskState(task.state) || onArchive === undefined) {
     return null;
@@ -855,7 +856,7 @@ const TaskArchiveControl = ({ busy, onArchive, task }: ResolvedTaskFormProps) =>
     <div className="flex flex-wrap items-center gap-150">
       <Button
         appearance="outline"
-        disabled={busy}
+        disabled={busy || archiveDisabled}
         onClick={() => onArchive(task.archivedAt === undefined)}
         severity="secondary"
         size="sm"

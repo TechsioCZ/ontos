@@ -517,14 +517,12 @@ const useTasksPage = (
   // A background reload of the same list keeps the last ready one on screen, with the write access, assignees and
   // names read from it, so an open editor never turns read-only for the length of the reload. A failed or refused
   // reload, or another company or filter, replaces it at once.
-  const recordsSnapshot = useHeldSnapshot(
-    taskRecords.key(input),
-    useSyncExternalStore(
-      taskRecords.subscribe,
-      () => taskRecords.snapshot(input),
-      () => pageDataPending,
-    ),
+  const currentRecordsSnapshot = useSyncExternalStore(
+    taskRecords.subscribe,
+    () => taskRecords.snapshot(input),
+    () => pageDataPending,
   );
+  const recordsSnapshot = useHeldSnapshot(taskRecords.key(input), currentRecordsSnapshot);
   useEffect(() => {
     if (!invalidFilter) {
       taskRecords.ensure({ includeArchived: showHidden, legalEntityId, partyId });
@@ -547,9 +545,9 @@ const useTasksPage = (
   const [formError, setFormError] = useState<string>();
   const [actionError, setActionError] = useState<string>();
   const [bulkBusy, setBulkBusy] = useState(false);
-  // A start or complete command has not answered yet. Commands are checked against one list revision, so a second
-  // row action waits instead of failing as a conflict.
-  const [rowBusy, setRowBusy] = useState(false);
+  const [rowCommandPending, setRowCommandPending] = useState(false);
+  // The held list can display an optimistic row at the old revision while a live change reloads the cache.
+  const rowBusy = rowCommandPending || currentRecordsSnapshot.state !== 'ready';
   // The control that opened the task panel. The panel unmounts on close, so focus goes back there explicitly.
   const panelOpener = useRef<HTMLElement | null>(null);
 
@@ -861,16 +859,17 @@ const useTasksPage = (
 
   // Row start and complete. Only transitions the table allows are offered, so the server accepts them. The status
   // cell changes at once; the saved task replaces it when the command answers, and a failure puts the old one back.
-  // Start and complete wait for the answer, so a second click cannot race the first against the same revision.
+  // Use the live cache, not the held snapshot used to keep the table on screen during revalidation.
   const handleChangeRowState = (task: Task, toState: TaskState) => {
-    if (records === undefined) {
+    const current = taskRecords.snapshot(input);
+    if (rowCommandPending || current.state !== 'ready') {
       return;
     }
     setActionError(undefined);
-    setRowBusy(true);
+    setRowCommandPending(true);
     putRow({ ...task, state: toState });
-    runCommand({ _tag: 'ChangeTaskState', state: toState, taskRef: task.ref }, records.revision, (outcome) => {
-      setRowBusy(false);
+    runCommand({ _tag: 'ChangeTaskState', state: toState, taskRef: task.ref }, current.value.revision, (outcome) => {
+      setRowCommandPending(false);
       if (outcome.ok) {
         toaster.create({
           duration: SUCCESS_TOAST_DURATION_MS,
@@ -957,12 +956,19 @@ const useTasksPage = (
     filtersActive,
     formError,
     handleArchive: (archived: boolean) => {
-      if (editor?.mode !== 'edit' || records === undefined) {
+      const current = taskRecords.snapshot(input);
+      if (
+        editor?.mode !== 'edit' ||
+        saving ||
+        rowCommandPending ||
+        current.state !== 'ready' ||
+        !current.value.canWrite
+      ) {
         return;
       }
       setSaving(true);
       setFormError(undefined);
-      runCommand({ _tag: 'SetTaskArchived', archived, taskRef: editor.task.ref }, records.revision, (outcome) => {
+      runCommand({ _tag: 'SetTaskArchived', archived, taskRef: editor.task.ref }, current.value.revision, (outcome) => {
         setSaving(false);
         if (outcome.ok) {
           toaster.create({
@@ -1054,6 +1060,7 @@ const TaskEditor = ({ model }: { readonly model: ReturnType<typeof useTasksPage>
   return (
     <TaskFormDialog
       actorName={model.actorName}
+      archiveDisabled={model.rowBusy}
       assignmentAvailable={model.records !== undefined}
       busy={model.saving}
       contextLabels={model.contextLabels}
