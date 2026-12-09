@@ -28,6 +28,7 @@ import {
   hasGeneratedSourceHeader,
   hasGeneratedModuleApiContract,
   hasGeneratedModuleApiReadContract,
+  hasMatchingPublishedSchemaVersion,
   generatedModuleApiEntrypointReference,
   hasGeneratedOperationGatewayContract,
   hasGeneratedOperationPrincipalContract,
@@ -6849,6 +6850,9 @@ const hasCompleteGeneratedContribution = (
       path.posix.normalize(path.posix.join(verticalPath, 'api', readImport)),
       verticalPath,
     ),
+    schemaVersion:
+      contribution.kind !== MODULE_API_KIND ||
+      hasMatchingPublishedSchemaVersion(readSource, canonical.contractSource, context.moduleId, contribution.name),
     server: hasServerContract(
       serverSource,
       escapeRegExp(camel),
