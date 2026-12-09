@@ -26,6 +26,7 @@ const grantedRoutines = [
   'get_source_record_history',
   'get_source_statement',
   'list_current',
+  'list_payment_terms',
   'reconcile_term',
   'resolve_reference',
   'retire_term',

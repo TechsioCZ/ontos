@@ -1,5 +1,10 @@
 import { ModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-call-route';
 import { priceGroupCatalogRegistration } from '../vertical.registration.ts';
+import { projectOntosStaffSearchRegistrations } from '@app/core-runtime/modules/manifest';
+import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
+import { priceGroupStaffIndexUnit } from '../src/search/price-group.staff-index.ts';
+import { PriceGroupStaffFirstBuildLive } from '../src/services/price-group-staff-index.service.ts';
+import { priceGroupCatalogManifest } from '../vertical.manifest.ts';
 import { RequestSchemaProblemLive } from '@app/shared-contracts/server/http-error-seam';
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
 import {
@@ -53,6 +58,7 @@ import {
 // <generated-governed-http-handler-imports>
 import { createPriceGroupActionApiLive } from './create-price-group-action-server.ts';
 import { createPriceGroupDefinitionRevisionActionApiLive } from './create-price-group-definition-revision-action-server.ts';
+import { listPriceGroupsReadApiLive } from './list-price-groups-read-server.ts';
 import { priceGroupCatalogHeadReadApiLive } from './price-group-catalog-head-read-server.ts';
 import { priceGroupDefinitionReadApiLive } from './price-group-definition-read-server.ts';
 import { priceGroupResultLookupReadApiLive } from './price-group-result-lookup-read-server.ts';
@@ -172,6 +178,11 @@ const priceGroupCatalogOwnerOperations = [
     operationKey: 'pricing.price-group-catalog.api.price-group-definition',
   },
   {
+    capabilityKey: 'pricing.price-group-catalog.price-group.list',
+    operation: 'read',
+    operationKey: 'pricing.price-group-catalog.api.list-price-groups',
+  },
+  {
     capabilityKey: 'pricing.price-group-catalog.price-group.read.compatibility',
     operation: 'read',
     operationKey: 'pricing.price-group-catalog.api.validate-price-group-compatibility',
@@ -261,6 +272,21 @@ const priceGroupCatalogGatewayAssertionRedemptionLive = GovernedGatewayAssertion
   Layer.provide(Layer.mergeAll(DatabaseConfigLive, Reactivity.layer)),
 );
 
+/**
+ * Price Group Catalog's OntOS Search staff writers: its Actions write the Price Group entries in their own
+ * transactions, and the first build fills the unit Core provisioned, each as Price Group Catalog's own writer only.
+ */
+const priceGroupStaffWritersLive = CoreSearchStaffWritersLive({
+  registrations: projectOntosStaffSearchRegistrations(priceGroupCatalogManifest) ?? [],
+  writerModuleKey: priceGroupStaffIndexUnit.writerModuleKey,
+});
+
+/** The first build of the Price Group staff unit for every Tenant Core provisioned it in. */
+const priceGroupStaffFirstBuildLive = PriceGroupStaffFirstBuildLive.pipe(
+  Layer.provide(Layer.mergeAll(corePersistenceLive, priceGroupStaffWritersLive)),
+  Layer.provide(DatabaseConfigLive),
+);
+
 type PriceGroupCatalogApiRuntimeArguments = readonly [
   readRuntime: Layer.Layer<ReadRuntime, Layer.Error<typeof priceGroupCatalogReadRuntimeLive>>,
   actionRuntime: Layer.Layer<ActionRuntime, Layer.Error<typeof priceGroupCatalogActionRuntimeLive>>,
@@ -268,12 +294,14 @@ type PriceGroupCatalogApiRuntimeArguments = readonly [
     GatewayAssertionRedemptionService,
     Layer.Error<typeof priceGroupCatalogGatewayAssertionRedemptionLive>
   >,
+  /** The first build of the Price Group staff unit; production runs it, a test of the HTTP assembly need not. */
+  staffFirstBuild?: Layer.Layer<never, Layer.Error<typeof priceGroupStaffFirstBuildLive>>,
 ];
 
 export const makePriceGroupCatalogApiRuntime = (
   ...args: PriceGroupCatalogApiRuntimeArguments
 ): EffectBffDefinition<typeof priceGroupCatalogApi> & EffectBffRuntime<typeof priceGroupCatalogApi> => {
-  const [governedReadRuntimeLive, governedActionRuntimeLive, gatewayAssertionRedemption] = args;
+  const [governedReadRuntimeLive, governedActionRuntimeLive, gatewayAssertionRedemption, staffFirstBuild] = args;
   const actionPrincipalVerifierLive = GovernedActionPrincipalVerifierLive.pipe(
     Layer.provide(governedActionRuntimeLive),
   );
@@ -282,6 +310,7 @@ export const makePriceGroupCatalogApiRuntime = (
     // <generated-governed-http-handler-layers>
     createPriceGroupActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     createPriceGroupDefinitionRevisionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    listPriceGroupsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     priceGroupCatalogHeadReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     priceGroupDefinitionReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     priceGroupResultLookupReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
@@ -289,7 +318,12 @@ export const makePriceGroupCatalogApiRuntime = (
     retirePriceGroupActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     validatePriceGroupCompatibilityReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     // </generated-governed-http-handler-layers>
-  ).pipe(Layer.provide(Layer.mergeAll(actionPrincipalVerifierLive, gatewayAssertionRedemption)));
+  ).pipe(
+    Layer.provide(priceGroupStaffWritersLive),
+    // The first build of the staff unit runs for the lifetime of the handler layer; it serves no route.
+    Layer.provide(staffFirstBuild ?? Layer.empty),
+    Layer.provide(Layer.mergeAll(actionPrincipalVerifierLive, gatewayAssertionRedemption)),
+  );
   const resolvedApiHandlersLive = apiHandlersLive.pipe(
     Layer.provide(Layer.mergeAll(runtimeObservabilityLive, RequestSchemaProblemLive, compositionSourceLive)),
     Layer.orDie,
@@ -312,6 +346,7 @@ const apiRuntime = makePriceGroupCatalogApiRuntime(
   priceGroupCatalogReadRuntimeLive,
   priceGroupCatalogActionRuntimeLive,
   priceGroupCatalogGatewayAssertionRedemptionLive,
+  priceGroupStaffFirstBuildLive,
 );
 
 export default apiRuntime;

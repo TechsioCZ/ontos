@@ -11,7 +11,7 @@ import type {
 } from '@app/core-runtime/outbox/worker';
 import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
 import { PgDialect } from 'drizzle-orm/pg-core';
-import { Effect, Predicate, Schema } from 'effect';
+import { Effect, Layer, Predicate, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -24,7 +24,11 @@ import {
   handleRequestSearchProjectionWork,
   requestSearchProjectionWorkAction,
 } from '../../src/actions/request-search-projection-work.action.ts';
-import { discoveryProjectionStoreLive } from '../../src/projection/discovery-store.ts';
+import { commerceSearchCapabilitiesLayer, commerceSearchCapabilityStates } from '../../src/capabilities/registry.ts';
+import { DiscoveryLaneStores } from '../../src/projection/lane-build/core-store.ts';
+import { DiscoveryBuildSourcesLive } from '../../src/projection/owner-sources/clients.ts';
+import { RunStateLive } from '../../src/projection/run/run-state.ts';
+import { RunnerStoreLive } from '../../src/projection/runner/store.ts';
 import { discoveryBuildWorkloadCalls } from '../../src/projection/owner-sources/requirements.ts';
 import { discoveryProjectionWorker } from '../../src/projection/run/registration.ts';
 import { productTitleCatalogWorkloadCalls } from '../../src/workers/product-title-catalog-workload-calls.ts';
@@ -37,6 +41,17 @@ import {
 import { OutboxPayloadSchema } from '../../shared/outbox/commerce-search-projection-work-requested-v1.ts';
 import { commerceSearchManifest } from '../../vertical.manifest.ts';
 import { commerceSearchRegistration } from '../../vertical.registration.ts';
+
+/** The runner worker's stores; no delivery here reaches a lane build, so no lane-local Core store is ever opened. */
+const discoveryProjectionStoreLive = Layer.mergeAll(
+  RunnerStoreLive,
+  RunStateLive,
+  DiscoveryBuildSourcesLive,
+  Layer.succeed(DiscoveryLaneStores, {
+    forRegistration: () => Effect.die('a projection origin test opens no lane-local Core store'),
+  }),
+  commerceSearchCapabilitiesLayer(commerceSearchCapabilityStates),
+);
 
 const tenantId = 'c3948390-5bbc-464c-9d52-2507709eba16';
 const seller = 'dbcf043e-eca2-43fa-9ac7-d2fd07481001';

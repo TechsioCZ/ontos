@@ -3,6 +3,9 @@
 // @ontos-module-id commerce.tax
 import { defineOntosModuleManifest } from '@app/core-runtime';
 import type { OntosModuleManifestInput } from '@app/core-runtime';
+import { taxEvidenceReadPermission } from './shared/permissions/tax-evidence-read.ts';
+import { taxGovernedReadPermission } from './shared/permissions/tax-governed-read.ts';
+import { taxRuleManagePermission } from './shared/permissions/tax-rule-manage.ts';
 // <generated-module-manifest-imports>
 import { ApplicableTaxRuleSetApi } from './shared/apis/applicable-tax-rule-set.ts';
 import { correctTaxRuleRevisionAction } from './src/actions/correct-tax-rule-revision.action.ts';
@@ -12,20 +15,19 @@ import { declareSellerVatRegimeAction } from './src/actions/declare-seller-vat-r
 import { endTaxRuleRevisionAction } from './src/actions/end-tax-rule-revision.action.ts';
 import { finalizeOrderTaxAction } from './src/actions/finalize-order-tax.action.ts';
 import { FinalOrderTaxApi } from './shared/apis/final-order-tax.ts';
-import { ImportSellerVatRegimeDeclarationsActionApi } from './shared/apis/import-seller-vat-regime-declarations-action.ts';
 import { importSellerVatRegimeDeclarationsAction } from './src/actions/import-seller-vat-regime-declarations.action.ts';
+import { ImportSellerVatRegimeDeclarationsActionApi } from './shared/apis/import-seller-vat-regime-declarations-action.ts';
+import { ListTaxRulesApi } from './shared/apis/list-tax-rules.ts';
+import { listTaxRulesRead } from './src/api/list-tax-rules.read.ts';
 import { orderTaxFinalizationResourceDescriptor } from './shared/resources/order-tax-finalization.ts';
 import { SellerVatRegimeAtInstantApi } from './shared/apis/seller-vat-regime-at-instant.ts';
 import { sellerVatRegimeDeclarationResourceDescriptor } from './shared/resources/seller-vat-regime-declaration.ts';
 import { SellerVatRegimeHistoryApi } from './shared/apis/seller-vat-regime-history.ts';
 import { TaxCorrectionPreviewApi } from './shared/apis/tax-correction-preview.ts';
 import { TaxEvaluationApi } from './shared/apis/tax-evaluation.ts';
-import { taxEvidenceReadPermission } from './shared/permissions/tax-evidence-read.ts';
-import { taxGovernedReadPermission } from './shared/permissions/tax-governed-read.ts';
 import { TaxMaterialityComparisonApi } from './shared/apis/tax-materiality-comparison.ts';
 import { TaxPrivacyOwnerCoverageApi } from './shared/apis/tax-privacy-owner-coverage.ts';
 import { TaxRuleHistoryApi } from './shared/apis/tax-rule-history.ts';
-import { taxRuleManagePermission } from './shared/permissions/tax-rule-manage.ts';
 import { taxRuleResourceDescriptor } from './shared/resources/tax-rule.ts';
 import { taxRuleRevisionResourceDescriptor } from './shared/resources/tax-rule-revision.ts';
 // </generated-module-manifest-imports>
@@ -63,6 +65,7 @@ export const taxManifest: OntosModuleManifestInput = defineOntosModuleManifest({
       'applicable-tax-rule-set': ApplicableTaxRuleSetApi,
       'final-order-tax': FinalOrderTaxApi,
       'import-seller-vat-regime-declarations-action': ImportSellerVatRegimeDeclarationsActionApi,
+      'list-tax-rules': ListTaxRulesApi,
       'seller-vat-regime-at-instant': SellerVatRegimeAtInstantApi,
       'seller-vat-regime-history': SellerVatRegimeHistoryApi,
       'tax-correction-preview': TaxCorrectionPreviewApi,
@@ -91,6 +94,7 @@ export const taxManifest: OntosModuleManifestInput = defineOntosModuleManifest({
         operationKey: 'importSellerVatRegimeDeclarationsAction.execute',
         registration: importSellerVatRegimeDeclarationsAction,
       },
+      { apiKey: 'list-tax-rules', operationKey: 'listTaxRules.execute', registration: listTaxRulesRead },
       // </generated-module-manifest-operation-contracts>
     ],
     reports: [
@@ -161,9 +165,18 @@ export const taxManifest: OntosModuleManifestInput = defineOntosModuleManifest({
         },
         fields: {
           body: [],
-          identifiers: ['tax-classification-code', 'tax-rule-code'],
-          secondary: ['rate-percent'],
+          identifiers: ['tax-classification-code'],
+          secondary: ['jurisdiction', 'rate-percent'],
           title: 'stable-code',
+        },
+        listRead: {
+          fieldGates: [
+            { field: 'stable-code', gates: [] },
+            { field: 'jurisdiction', gates: [] },
+            { field: 'rate-percent', gates: [] },
+            { field: 'tax-classification-code', gates: [] },
+          ],
+          read: listTaxRulesRead,
         },
         unit: { moduleId: taxModuleId, resourceType: 'commerce.tax.tax-rule', writerModuleKey: taxModuleId },
       },

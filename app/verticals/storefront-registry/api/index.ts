@@ -1,4 +1,10 @@
 import { ModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-call-route';
+import { projectOntosStaffSearchRegistrations } from '@app/core-runtime/modules/manifest';
+import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
+import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
+import { storefrontApplicationStaffIndexUnit } from '../src/search/storefront-application.staff-index.ts';
+import { StorefrontApplicationStaffFirstBuildLive } from '../src/services/storefront-application-staff-index.service.ts';
+import { storefrontRegistryManifest } from '../vertical.manifest.ts';
 import { redactingRuntimeLoggers } from '@app/core-runtime/observability/runtime-loggers';
 import { ActiveApplicationCompositionConfigLive } from '@app/core-runtime/modules/active-application-composition';
 import { storefrontRegistryRegistration } from '../vertical.registration.ts';
@@ -49,6 +55,7 @@ import {
 // </generated-governed-http-handler-support-imports>
 // <generated-governed-http-handler-imports>
 import { currentStorefrontApplicationReadApiLive } from './current-storefront-application-read-server.ts';
+import { listStorefrontApplicationsReadApiLive } from './list-storefront-applications-read-server.ts';
 import { registerStorefrontApplicationActionApiLive } from './register-storefront-application-action-server.ts';
 import { registerStorefrontClientBindingActionApiLive } from './register-storefront-client-binding-action-server.ts';
 import { resolveStorefrontClientBindingReadApiLive } from './resolve-storefront-client-binding-read-server.ts';
@@ -173,6 +180,21 @@ const productionGatewayAssertionRedemptionLive = GovernedGatewayAssertionRedempt
   Layer.provide(Layer.mergeAll(DatabaseConfigLive, Reactivity.layer)),
 );
 
+/**
+ * Storefront Registry's OntOS Search staff writers: its application Actions write the application entries in their own
+ * transactions, and the first build fills the unit Core provisioned, each as Storefront Registry's own writer only.
+ */
+const storefrontApplicationStaffWritersLive = CoreSearchStaffWritersLive({
+  registrations: projectOntosStaffSearchRegistrations(storefrontRegistryManifest) ?? [],
+  writerModuleKey: storefrontApplicationStaffIndexUnit.writerModuleKey,
+});
+
+/** The first build of the Storefront application staff unit for every Tenant Core provisioned it in. */
+const storefrontApplicationStaffFirstBuildLive = StorefrontApplicationStaffFirstBuildLive.pipe(
+  Layer.provide(Layer.mergeAll(corePersistenceLive, storefrontApplicationStaffWritersLive)),
+  Layer.provide(DatabaseConfigLive),
+);
+
 type StorefrontRegistryApiRuntimeArguments = readonly [
   readRuntime: Layer.Layer<ReadRuntime, Layer.Error<typeof productionReadRuntimeLive>>,
   actionRuntime: Layer.Layer<ActionRuntime, Layer.Error<typeof productionActionRuntimeLive>>,
@@ -180,12 +202,22 @@ type StorefrontRegistryApiRuntimeArguments = readonly [
     GatewayAssertionRedemptionService,
     Layer.Error<typeof productionGatewayAssertionRedemptionLive>
   >,
+  /** The OntOS Search staff writers the Actions write their entries with. */
+  staffWriters: Layer.Layer<CoreSearchStaffWriters>,
+  /** The first build of the application staff unit; production runs it, a test of the HTTP assembly need not. */
+  staffFirstBuild?: Layer.Layer<never, Layer.Error<typeof storefrontApplicationStaffFirstBuildLive>>,
 ];
 
 export const makeStorefrontRegistryApiRuntime = (
   ...args: StorefrontRegistryApiRuntimeArguments
 ): EffectBffDefinition<typeof storefrontRegistryApi> & EffectBffRuntime<typeof storefrontRegistryApi> => {
-  const [governedReadRuntimeLive, governedActionRuntimeLive, gatewayAssertionRedemption] = args;
+  const [
+    governedReadRuntimeLive,
+    governedActionRuntimeLive,
+    gatewayAssertionRedemption,
+    staffWriters,
+    staffFirstBuild,
+  ] = args;
   const actionPrincipalVerifierLive = GovernedActionPrincipalVerifierLive.pipe(
     Layer.provide(governedActionRuntimeLive),
   );
@@ -193,13 +225,19 @@ export const makeStorefrontRegistryApiRuntime = (
     storefrontRegistryReadinessLayer,
     // <generated-governed-http-handler-layers>
     currentStorefrontApplicationReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    listStorefrontApplicationsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     registerStorefrontApplicationActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     registerStorefrontClientBindingActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     resolveStorefrontClientBindingReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     revokeStorefrontClientBindingActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     verifyCurrentStorefrontApplicationV1ReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     // </generated-governed-http-handler-layers>
-  ).pipe(Layer.provide(Layer.mergeAll(actionPrincipalVerifierLive, gatewayAssertionRedemption)));
+  ).pipe(
+    Layer.provide(staffWriters),
+    // The first build of the staff unit runs for the lifetime of the handler layer; it serves no route.
+    Layer.provide(staffFirstBuild ?? Layer.empty),
+    Layer.provide(Layer.mergeAll(actionPrincipalVerifierLive, gatewayAssertionRedemption)),
+  );
   const resolvedApiHandlersLive = apiHandlersLive.pipe(
     Layer.provide(Layer.mergeAll(runtimeObservabilityLive, RequestSchemaProblemLive, nativeCompositionSourceLive)),
     Layer.orDie,
@@ -227,6 +265,7 @@ export const storefrontRegistryApiRuntimeFromContext = Effect.gen(function* asse
     Layer.succeed(ReadRuntime, readRuntime),
     Layer.succeed(ActionRuntime, actionRuntime),
     Layer.succeed(GatewayAssertionRedemptionService, redemption),
+    Layer.succeed(CoreSearchStaffWriters, yield* CoreSearchStaffWriters),
   );
 });
 
@@ -234,6 +273,8 @@ const apiRuntime = makeStorefrontRegistryApiRuntime(
   productionReadRuntimeLive,
   productionActionRuntimeLive,
   productionGatewayAssertionRedemptionLive,
+  storefrontApplicationStaffWritersLive,
+  storefrontApplicationStaffFirstBuildLive,
 );
 
 export default apiRuntime;

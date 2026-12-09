@@ -432,14 +432,13 @@ type CatalogApiGroups = (typeof catalogApi.groups)[keyof typeof catalogApi.group
 export const makeCatalogApiRuntime = (
   ...args: CatalogApiRuntimeArguments
 ): EffectBffDefinition<typeof catalogApi> & EffectBffRuntime<typeof catalogApi> => {
-  const [governedReadRuntimeLive, actionRuntimeLive, gatewayAssertionRedemption, staffFirstBuild = Layer.empty] = args;
+  const [governedReadRuntimeLive, actionRuntimeLive, gatewayAssertionRedemption, staffFirstBuild] = args;
   const governedActionRuntimeLive = Layer.mergeAll(actionRuntimeLive, governedReadRuntimeLive);
   const actionPrincipalVerifierLive = GovernedActionPrincipalVerifierLive.pipe(
     Layer.provide(governedActionRuntimeLive),
   );
   const apiHandlersLive = Layer.mergeAll(
     catalogReadinessLayer,
-    staffFirstBuild,
     // <generated-governed-http-handler-layers>
     activateLocalOverrideActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     activateLocalOverrideRecoveryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
@@ -669,6 +668,8 @@ export const makeCatalogApiRuntime = (
   ).pipe(
     Layer.provide(catalogCartPopulationLive),
     Layer.provide(catalogStaffWritersLive),
+    // The first build of the staff units runs for the lifetime of the handler layer; it serves no route.
+    Layer.provide(staffFirstBuild ?? Layer.empty),
     Layer.provide(Layer.mergeAll(actionPrincipalVerifierLive, gatewayAssertionRedemption)),
     Layer.provide(nativeCompositionSourceLive),
   );

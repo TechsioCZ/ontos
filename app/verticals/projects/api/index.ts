@@ -161,7 +161,6 @@ const projectStaffFirstBuildLive = ProjectStaffFirstBuildLive.pipe(
 );
 
 export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
-  projectStaffFirstBuildLive,
   // <generated-governed-http-handler-layers>
   archiveProjectActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   createProjectActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
@@ -196,6 +195,8 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   ),
   // </generated-governed-http-handler-support-layers>
   GovernedReadLayer.provide(projectStaffWritersLive),
+  // The first build of the staff unit runs for the lifetime of the handler layer; it serves no route.
+  GovernedReadLayer.provide(projectStaffFirstBuildLive),
   GovernedReadLayer.provide(GovernedContextAccessLive),
 );
 

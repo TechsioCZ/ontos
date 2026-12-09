@@ -32,15 +32,47 @@ export const CHANNEL_JSON_BODY_SEAM = `const leaveJsonBodyToHttpApi = <Answer>({
 };
 `;
 
-/** The server guard of a channel edge, kept exactly as generated: the boundary compares the whole file. */
-export const renderChannelIngressServer = (appId: string): string => `${channelIngressServerHeader(
+/** One change route a channel edge publishes: its method and its path under the mount, `:name` selectors kept. */
+export interface ChannelPublishedChange {
+  readonly method: 'POST' | 'PUT';
+  readonly path: string;
+}
+
+const publishedChangeLine = /^ {2}\['(?<method>POST|PUT)', '(?<path>\/[^'\s]+)'\],$/gmu;
+
+/** The published changes a generated server guard lists, in its own order. */
+export const publishedChangesOf = (server: string): readonly ChannelPublishedChange[] =>
+  [...server.matchAll(publishedChangeLine)].flatMap(({ groups }) =>
+    groups?.['method'] === 'POST' || groups?.['method'] === 'PUT'
+      ? [{ method: groups['method'], path: groups['path'] ?? '' }]
+      : [],
+  );
+
+/** Every published change once, ordered by path and then method, so a rendering never depends on group order. */
+export const orderedPublishedChanges = (
+  changes: readonly ChannelPublishedChange[],
+): readonly ChannelPublishedChange[] =>
+  [...new Map(changes.map((change) => [`${change.path} ${change.method}`, change])).values()].toSorted((left, right) =>
+    left.path === right.path ? left.method.localeCompare(right.method) : left.path.localeCompare(right.path),
+  );
+
+const publishedChangesLiteral = (changes: readonly ChannelPublishedChange[]): string =>
+  changes.length === 0
+    ? '[]'
+    : ['[', ...changes.map(({ method, path }) => `  ['${method}', '${path}'],`), ']'].join('\n');
+
+/**
+ * The server guard of a channel edge, kept exactly as generated: the boundary compares the whole file. It lists the
+ * published changes itself and imports nothing of the unit, because the framework loads server files with Node's
+ * strip-only TypeScript, which cannot load the composition (its generated build identity uses `import x = require`).
+ */
+export const renderChannelIngressServer = (
+  appId: string,
+  changes: readonly ChannelPublishedChange[],
+): string => `${channelIngressServerHeader(
   appId,
 )}import type effectServerPlugin from '@modern-js/plugin-bff-extensions/effect-server';
 import { Schema } from 'effect';
-
-// The bundled runtime carries the composition: the Node output keeps contract packages as TypeScript sources,
-// which a plain require of the shared composition root could not load.
-import apiRuntime from '../api/index.ts';
 
 /**
  * The framework buffers and parses a JSON body of any size before routing or authentication. Only a change of a
@@ -54,15 +86,16 @@ const CONTENT_LENGTH = 'content-length';
 const TRANSFER_ENCODING = 'transfer-encoding';
 const isDeclaredLength = Schema.is(Schema.String.check(Schema.isPattern(/^\\d{1,15}$/u)));
 
-/** Every change the mounted composition publishes, at its full path; a \`:name\` selector takes one segment. */
-const publishedChanges = Object.values(apiRuntime.api.groups).flatMap((group) =>
-  Object.values<{ readonly method: string; readonly path: string }>(group.endpoints).flatMap(({ method, path }) => {
-    const selected = path.replaceAll(/:[A-Za-z][A-Za-z0-9]*/gu, '[^/]+');
-    return method === 'POST' || method === 'PUT'
-      ? [{ method, pathname: new RegExp(\`^/${appId}-api\${selected}$\`, 'u') }]
-      : [];
-  }),
-);
+/**
+ * Every change the mounted composition publishes, at its path under the mount; the channel-ingress generator writes
+ * the list with each group it mounts. A \`:name\` selector takes one segment.
+ */
+const PUBLISHED_CHANGES: readonly (readonly ['POST' | 'PUT', string])[] = ${publishedChangesLiteral(changes)};
+
+const publishedChanges = PUBLISHED_CHANGES.map(([method, path]) => ({
+  method,
+  pathname: new RegExp(\`^/${appId}-api\${path.replaceAll(/:[A-Za-z][A-Za-z0-9]*/gu, '[^/]+')}$\`, 'u'),
+}));
 
 const isBoundedChange = (request: Request): boolean => {
   const declared = request.headers.get(CONTENT_LENGTH);

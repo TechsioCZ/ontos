@@ -83,6 +83,12 @@ import { FetchHttpClient } from 'effect/http';
 import { commerceMarketCatalogApi, commerceMarketCatalogOperationContexts } from '../shared/api.ts';
 import { ultramodernApiMarker, ultramodernDeliveryUnit } from '../shared/ultramodern-build.ts';
 import { commerceMarketCatalogBackendRegistration } from '../vertical.runtime-declaration.ts';
+import { projectOntosStaffSearchRegistrations } from '@app/core-runtime/modules/manifest';
+import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
+import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
+import { marketStaffIndexUnit } from '../src/search/market.staff-index.ts';
+import { MarketStaffFirstBuildLive } from '../src/services/market-staff-index.service.ts';
+import { commerceMarketCatalogManifest } from '../vertical.manifest.ts';
 import { ActionPrincipalVerifierLive } from './auth/action-principal.ts';
 import { retirementUnavailable, retirementPreflightUnavailable } from './market-retirement-runtime.ts';
 import {
@@ -98,6 +104,7 @@ import { createMarketActionApiLive } from './create-market-action-server.ts';
 import { currentMarketCatalogReadApiLive } from './current-market-catalog-read-server.ts';
 import { eligibleMarketTuplesReadApiLive } from './eligible-market-tuples-read-server.ts';
 import { guestProjectionMarketTupleReadApiLive } from './guest-projection-market-tuple-read-server.ts';
+import { listMarketsReadApiLive } from './list-markets-read-server.ts';
 import { marketHistoryReadApiLive } from './market-history-read-server.ts';
 import { marketRetirementEffectRecoveryReadApiLive } from './market-retirement-effect-recovery-read-server.ts';
 import { pricingCurrentMarketEvidenceReadApiLive } from './pricing-current-market-evidence-read-server.ts';
@@ -573,6 +580,21 @@ const productionGatewayAssertionRedemptionLive = GatewayAssertionRedemptionLive.
   Layer.provide(Layer.mergeAll(DatabaseConfigLive, Reactivity.layer)),
 );
 
+/**
+ * Market Catalog's OntOS Search staff writers: its Market Actions write the Market entries in their own transactions,
+ * and the first build fills the unit Core provisioned, each as Market Catalog's own writer only.
+ */
+const marketStaffWritersLive = CoreSearchStaffWritersLive({
+  registrations: projectOntosStaffSearchRegistrations(commerceMarketCatalogManifest) ?? [],
+  writerModuleKey: marketStaffIndexUnit.writerModuleKey,
+});
+
+/** The first build of the Market staff unit for every Tenant Core provisioned it in. */
+const marketStaffFirstBuildLive = MarketStaffFirstBuildLive.pipe(
+  Layer.provide(Layer.mergeAll(corePersistenceLive, marketStaffWritersLive)),
+  Layer.provide(DatabaseConfigLive),
+);
+
 type CommerceMarketCatalogApiRuntimeArguments = readonly [
   readRuntime: Layer.Layer<ReadRuntime, Layer.Error<typeof productionReadRuntimeLive>>,
   actionRuntime: Layer.Layer<ActionRuntime, Layer.Error<typeof productionActionRuntimeLive>>,
@@ -580,12 +602,22 @@ type CommerceMarketCatalogApiRuntimeArguments = readonly [
     GatewayAssertionRedemptionService,
     Layer.Error<typeof productionGatewayAssertionRedemptionLive>
   >,
+  /** The OntOS Search staff writers the Actions write their entries with. */
+  staffWriters: Layer.Layer<CoreSearchStaffWriters>,
+  /** The first build of the Market staff unit; production runs it, a test of the HTTP assembly need not. */
+  staffFirstBuild?: Layer.Layer<never, Layer.Error<typeof marketStaffFirstBuildLive>>,
 ];
 
 export const makeCommerceMarketCatalogApiRuntime = (
   ...args: CommerceMarketCatalogApiRuntimeArguments
 ): EffectBffDefinition<typeof commerceMarketCatalogApi> & EffectBffRuntime<typeof commerceMarketCatalogApi> => {
-  const [governedReadRuntimeLive, governedActionRuntimeLive, gatewayAssertionRedemption] = args;
+  const [
+    governedReadRuntimeLive,
+    governedActionRuntimeLive,
+    gatewayAssertionRedemption,
+    staffWriters,
+    staffFirstBuild,
+  ] = args;
   const actionPrincipalVerifierLive = ActionPrincipalVerifierLive.pipe(Layer.provide(governedActionRuntimeLive));
   const apiHandlersLive = Layer.mergeAll(
     commerceMarketCatalogReadinessLayer,
@@ -597,6 +629,7 @@ export const makeCommerceMarketCatalogApiRuntime = (
     currentMarketCatalogReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     eligibleMarketTuplesReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     guestProjectionMarketTupleReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    listMarketsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     marketHistoryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     marketRetirementEffectRecoveryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     pricingCurrentMarketEvidenceReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
@@ -608,7 +641,12 @@ export const makeCommerceMarketCatalogApiRuntime = (
     suspendMarketActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     verifyMarketEligibilityV1ReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     // </generated-governed-http-handler-layers>
-  ).pipe(Layer.provide(Layer.mergeAll(actionPrincipalVerifierLive, gatewayAssertionRedemption)));
+  ).pipe(
+    Layer.provide(staffWriters),
+    // The first build of the staff unit runs for the lifetime of the handler layer; it serves no route.
+    Layer.provide(staffFirstBuild ?? Layer.empty),
+    Layer.provide(Layer.mergeAll(actionPrincipalVerifierLive, gatewayAssertionRedemption)),
+  );
   const resolvedApiHandlersLive = apiHandlersLive.pipe(
     Layer.provide(
       Layer.mergeAll(
@@ -650,6 +688,7 @@ export const commerceMarketCatalogApiRuntimeFromContext = Effect.gen(
       Layer.succeed(ReadRuntime, readRuntime),
       Layer.succeed(ActionRuntime, actionRuntime),
       Layer.succeed(GatewayAssertionRedemptionService, redemption),
+      Layer.succeed(CoreSearchStaffWriters, yield* CoreSearchStaffWriters),
     );
   },
 );
@@ -658,6 +697,8 @@ const apiRuntime = makeCommerceMarketCatalogApiRuntime(
   productionReadRuntimeLive,
   productionActionRuntimeLive,
   productionGatewayAssertionRedemptionLive,
+  marketStaffWritersLive,
+  marketStaffFirstBuildLive,
 );
 
 export default apiRuntime;

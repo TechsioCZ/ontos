@@ -1,9 +1,7 @@
-import { Clock, Config, DateTime, Effect, Option, Ref } from 'effect';
-import type { Redacted } from 'effect';
+import { Clock, Config, DateTime, Effect, Option, Redacted, Ref } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import type { HttpClient } from 'effect/http';
 
-import { ChangeSystemWorkloadEnrollmentPayloadSchema } from '../../apps/shell-super-app/shared/browser-api.ts';
 import { issueApiKeyGatewayContext } from '../../packages/shared-contracts/src/gateway-context-api-key.ts';
 import {
   CreateApplicabilityBindingPayloadSchema,
@@ -31,18 +29,19 @@ import { executeRegisterStorefrontClientBindingWithAuthorization } from '../../v
 import { missingCapability } from './capabilities.mts';
 import { governedAction } from './owner-call.mts';
 import { blocked, capabilityMissing, describeFailure, ownerRefused, passed } from './outcomes.mts';
+import type { HarnessStepError } from './outcomes.mts';
 import { record, runStep } from './recorder.mts';
 import type { Recorder } from './recorder.mts';
 import { decodePayload } from './session.mts';
-import type { StaffSession } from './session.mts';
+import type { OwnerCallContext, StaffSession } from './session.mts';
 
 /*
  * Puts the run's seeded Products on a storefront of the run's market, through the owners' governed Actions as the
  * Local Tenant's owner: Storefront Registry registers the run's storefront application, Market Catalog associates it
  * with the market, Catalog makes each Product ACTIVE (its initial Variant confirmed) and grants the worst-case
  * Variant's codes for guest lookup, and Assortment publishes each Product with one VISIBILITY rule and one shared
- * Binding over the storefront's commercial scope. The Commerce Search projection of that storefront is then enrolled:
- * the system projection workload through the Shell, the projection request through Search's own Action.
+ * Binding over the storefront's commercial scope. Search's own Action then enrolls the projection of that storefront.
+ * Search's projection worker runs as the owner's local background worker, so it needs no system workload enrollment.
  */
 
 const PHASE = 'storefront';
@@ -53,8 +52,8 @@ const SEARCH = 'commerce-search';
 const CHANNEL = 'B2C';
 const APPLICATION_STEP = 'storefront application';
 const BINDING_STEP = 'storefront client binding';
-const WORKLOAD_STEP = 'search projection workload';
 const ENROLLMENT_STEP = 'search projection enrollment';
+const TENANT_KEY_STEP = 'owner api key for the tenant context';
 const SHELL = 'shell-super-app';
 const ASSOCIATION_STEP = 'storefront market association';
 
@@ -89,21 +88,24 @@ export interface StorefrontSetup {
   readonly storefrontAppId: string;
 }
 
-const idempotencyKey = (input: StorefrontSetupInput, step: string) =>
+/** What a storefront step needs of the run: its id (idempotency keys and reasons) and the owner's session. */
+export type StorefrontRun = Pick<StorefrontSetupInput, 'runId' | 'session'>;
+
+const idempotencyKey = (input: StorefrontRun, step: string) =>
   `search-local:${input.runId}:storefront:${step}`.slice(0, 200);
-const reason = (input: StorefrontSetupInput) => `Local search harness run ${input.runId}`;
+const reason = (input: StorefrontRun) => `Local search harness run ${input.runId}`;
 const nowIso = Clock.currentTimeMillis.pipe(Effect.map((millis) => DateTime.formatIso(DateTime.makeUnsafe(millis))));
 const newId = SecureRandom.SecureRandom.use((random) => random.uuidV4());
 
-const tenantRef = (input: StorefrontSetupInput, moduleId: string, resourceType: string, resourceId: string) => ({
+const tenantRef = (input: StorefrontRun, moduleId: string, resourceType: string, resourceId: string) => ({
   moduleId,
   resourceId,
   resourceType,
   tenantId: input.session.tenantId,
 });
-const productRef = (input: StorefrontSetupInput, productId: string) =>
+const productRef = (input: StorefrontRun, productId: string) =>
   tenantRef(input, 'commerce.catalog', 'commerce.catalog.product', productId);
-const variantRef = (input: StorefrontSetupInput, variantId: string) =>
+const variantRef = (input: StorefrontRun, variantId: string) =>
   tenantRef(input, 'commerce.catalog', 'commerce.catalog.variant', variantId);
 const sellingLegalEntityRef = (input: StorefrontSetupInput) =>
   tenantRef(input, 'core.identity', 'core.identity.legal-entity', input.legalEntityId);
@@ -173,8 +175,11 @@ const bindClient = (input: StorefrontSetupInput, storefrontAppId: string, client
     step: BINDING_STEP,
   });
 
-/** Catalog: no variant axes, the initial Variant confirmed, the Product ACTIVE. */
-const activateProduct = (input: StorefrontSetupInput, product: StorefrontProductSeed) =>
+/**
+ * Catalog: no variant axes, the initial Variant confirmed, the Product ACTIVE. The seed activates the worst-case
+ * Product itself, because Catalog assigns codes only to a Variant of an ACTIVE Product.
+ */
+export const activateProduct = (input: StorefrontRun, product: StorefrontProductSeed) =>
   Effect.gen(function* activate() {
     const evidenceRefs = [`search-local:${input.runId}`];
     const ref = productRef(input, product.productId);
@@ -271,9 +276,51 @@ const grantCodeLookup = (input: StorefrontSetupInput, product: StorefrontProduct
     });
   });
 
+/**
+ * The owner's own API key for calls in the Tenant context. A Stable Rule is a Tenant record: Assortment runs its
+ * Actions on the Tenant (`legalEntityScope: 'forbidden'`), and its database login takes the scope from the gateway
+ * assertion. A session assertion always carries the company the person selected, so its scope would never match;
+ * an API-key assertion requested without a company is the Tenant-context assertion such an Action needs.
+ */
+const issueOwnerApiKey = (input: StorefrontSetupInput) =>
+  Effect.gen(function* issueKey() {
+    const step = TENANT_KEY_STEP;
+    const issued = yield* input.session.client.identity
+      .issueSelfApiKey({
+        headers: { 'idempotency-key': idempotencyKey(input, step) },
+        payload: { name: `search-local-${input.runId.replaceAll('-', '').slice(0, 18)}` },
+      })
+      .pipe(Effect.mapError((error) => ownerRefused(PHASE, step, SHELL, describeFailure(error))));
+    return issued.secret;
+  });
+
+/** A fresh Tenant-context assertion of the owner's API key for one owner audience. */
+const tenantContext = (
+  input: StorefrontSetupInput,
+  apiKey: Redacted.Redacted,
+  audience: string,
+  step: string,
+): Effect.Effect<OwnerCallContext, HarnessStepError, HttpClient.HttpClient | SecureRandom.SecureRandom> =>
+  Effect.gen(function* issueTenantContext() {
+    const context = yield* issueApiKeyGatewayContext(
+      { audience, compositionRevision: input.session.compositionRevision },
+      {
+        apiKey,
+        baseUrl: `${input.session.shellOrigin}/shell-super-app-api`,
+        requestCorrelation: yield* newId,
+      },
+    ).pipe(Effect.mapError((error) => ownerRefused(PHASE, step, SHELL, describeFailure(error))));
+    return {
+      baseUrl: new URL(context.apiBaseUrl, input.session.shellOrigin).toString(),
+      compositionRevision: context.compositionRevision,
+      credential: Redacted.make(`Bearer ${context.token}`),
+    };
+  });
+
 /** Assortment: one VISIBILITY ALLOW rule for the Product and one shared Binding over the storefront's scope. */
 const publishProduct = (
   input: StorefrontSetupInput,
+  ownerApiKey: Redacted.Redacted,
   product: StorefrontProductSeed,
   market: StorefrontMarket,
   storefrontAppId: string,
@@ -289,6 +336,7 @@ const publishProduct = (
         selector: { kind: 'PRODUCT', productRef: productRef(input, product.productId) },
         stableCode: `search-local-${product.productId}`,
       },
+      context: tenantContext(input, ownerApiKey, ASSORTMENT, `${product.step} rule`),
       execute: executeCreateRuleWithAuthorization,
       idempotencyKey: idempotencyKey(input, `${product.step} rule`),
       phase: PHASE,
@@ -323,22 +371,6 @@ const publishProduct = (
       session: input.session,
       step: `${product.step} binding`,
     });
-  });
-
-/** The Shell enrolls the Tenant's system Principal that runs Search's projection work (a rerun is ALREADY_ENROLLED). */
-const enrollProjectionWorkload = (input: StorefrontSetupInput) =>
-  Effect.gen(function* enroll() {
-    const step = WORKLOAD_STEP;
-    const payload = yield* decodePayload(PHASE, step, SHELL, ChangeSystemWorkloadEnrollmentPayloadSchema, {
-      _tag: 'ENROLL',
-      moduleKey: 'commerce.search',
-      reason: reason(input),
-      workloadKey: 'commerce.search.run-search-projection-work',
-    });
-    const answer = yield* input.session.client.identity
-      .changeSystemWorkloadEnrollment({ headers: { 'idempotency-key': yield* newId }, payload })
-      .pipe(Effect.mapError((error) => ownerRefused(PHASE, step, SHELL, describeFailure(error))));
-    return answer._tag;
   });
 
 /**
@@ -376,7 +408,12 @@ const projectionApiKey = Config.Redacted('SEARCH_LOCAL_PROJECTION_API_KEY').pipe
 );
 
 /** Each seeded Product made ACTIVE and published on the storefront; the ids of those that made it. */
-const publishProducts = (input: StorefrontSetupInput, market: StorefrontMarket, storefrontAppId: string) =>
+const publishProducts = (
+  input: StorefrontSetupInput,
+  ownerApiKey: Redacted.Redacted,
+  market: StorefrontMarket,
+  storefrontAppId: string,
+) =>
   Effect.gen(function* products() {
     const published: string[] = [];
     const candidates = [
@@ -386,11 +423,8 @@ const publishProducts = (input: StorefrontSetupInput, market: StorefrontMarket, 
     for (const { isWorstCase, product } of candidates) {
       const done = yield* runStep(
         Effect.gen(function* onStorefront() {
-          yield* activateProduct(input, product);
-          if (isWorstCase) {
-            yield* grantCodeLookup(input, product);
-          }
-          yield* publishProduct(input, product, market, storefrontAppId);
+          yield* isWorstCase ? grantCodeLookup(input, product) : activateProduct(input, product);
+          yield* publishProduct(input, ownerApiKey, product, market, storefrontAppId);
           return product.productId;
         }),
         (productId) => passed(PHASE, `${product.step} on the storefront`, productId),
@@ -433,14 +467,16 @@ export const setUpStorefront = (
           passed(PHASE, BINDING_STEP, bound.clientPrincipalId),
         ),
     });
-    const productIds = yield* publishProducts(input, market, storefrontAppId);
+    const ownerApiKey = yield* runStep(issueOwnerApiKey(input), () => passed(PHASE, TENANT_KEY_STEP, 'issued'));
+    const productIds = Option.isSome(ownerApiKey)
+      ? yield* publishProducts(input, ownerApiKey.value, market, storefrontAppId)
+      : [];
     const setup = {
       languageTag: input.languageTag,
       marketId: market.marketRef.resourceId,
       productIds,
       storefrontAppId,
     } satisfies StorefrontSetup;
-    yield* runStep(enrollProjectionWorkload(input), (state) => passed(PHASE, WORKLOAD_STEP, state));
     const apiKey = yield* projectionApiKey;
     yield* Option.match(apiKey, {
       onNone: () => {

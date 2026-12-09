@@ -3,7 +3,7 @@ import {
   staffFirstBuildSweep,
   staffFirstBuildTransaction,
 } from '@app/core-runtime/search/foundation/staff-first-build';
-import type { CoreDatabase } from '@app/core-runtime/db/client';
+import type { StaffFirstBuildTransactionRequirements } from '@app/core-runtime/search/foundation/staff-first-build';
 import { Effect, Schema } from 'effect';
 
 import { ContentUnavailable } from '../../shared/content-errors.ts';
@@ -28,7 +28,7 @@ const firstBuildTenant = Effect.fn('ContentStaffFirstBuild.tenant')(function* fi
     CONTENT_STAFF_FIRST_BUILD_PRINCIPAL,
     tenantId,
   );
-  const context = yield* Effect.context<CoreDatabase>();
+  const context = yield* Effect.context<StaffFirstBuildTransactionRequirements>();
   const transactions: ContentStaffRebuildTransactions = (body) =>
     staffFirstBuildTransaction(scope, body).pipe(
       Effect.provideContext(context),

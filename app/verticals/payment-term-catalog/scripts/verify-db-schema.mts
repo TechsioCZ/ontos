@@ -60,7 +60,7 @@ const schemaInfrastructureIsValid = (infrastructure: InfrastructureRow): boolean
   infrastructure.append_only_trigger_count === 6 &&
   infrastructure.identity_trigger_count === 2 &&
   infrastructure.journal_count === 1 &&
-  infrastructure.governed_routine_count === 12 &&
+  infrastructure.governed_routine_count === 13 &&
   infrastructure.unexpected_runtime_routine_count === 0;
 
 const runtimePrivilegesAreValid = (infrastructure: InfrastructureRow): boolean =>
@@ -231,6 +231,7 @@ const verification = Effect.gen(function* verifyPaymentTermCatalogDatabase() {
                 ${'payment_term_catalog.get_current(uuid,uuid,uuid)'},
                 ${'payment_term_catalog.get_history(uuid,uuid,uuid)'},
                 ${'payment_term_catalog.list_current(uuid,uuid,integer,timestamp with time zone)'},
+                ${'payment_term_catalog.list_payment_terms(uuid,uuid,uuid,integer)'},
                 ${'payment_term_catalog.reconcile_term(uuid,uuid,jsonb)'},
                 ${'payment_term_catalog.resolve_reference(uuid,uuid,uuid,timestamp with time zone,text)'},
                 ${'payment_term_catalog.retire_term(uuid,uuid,jsonb)'}
@@ -252,6 +253,7 @@ const verification = Effect.gen(function* verifyPaymentTermCatalogDatabase() {
                 ${'payment_term_catalog.get_current(uuid,uuid,uuid)'},
                 ${'payment_term_catalog.get_history(uuid,uuid,uuid)'},
                 ${'payment_term_catalog.list_current(uuid,uuid,integer,timestamp with time zone)'},
+                ${'payment_term_catalog.list_payment_terms(uuid,uuid,uuid,integer)'},
                 ${'payment_term_catalog.reconcile_term(uuid,uuid,jsonb)'},
                 ${'payment_term_catalog.resolve_reference(uuid,uuid,uuid,timestamp with time zone,text)'},
                 ${'payment_term_catalog.retire_term(uuid,uuid,jsonb)'}

@@ -44,8 +44,7 @@ import {
   StorefrontFullSearchRequestSchema,
   StorefrontListingRequestSchema,
   StorefrontSuggestionsRequestSchema,
-} from '../../verticals/commerce-search/shared/storefront-search-contracts.ts';
-import { OpenSelectionPopulationRequestSchema } from '../../packages/commerce-cart-contracts/src/apis/open-selection-population.ts';
+} from '../../packages/commerce-search-contracts/src/domain/storefront-search.ts';
 import type {
   BenchmarkBinding,
   BenchmarkNativeGateway,
@@ -63,6 +62,7 @@ import {
   benchmarkImportBounds,
   benchmarkNativeRoute,
   benchmarkProduct,
+  ProductTypeAssignmentImpactBasisRequestSchema,
   runBenchmarkSeed,
   verifyBenchmarkPopulation,
 } from '../bench/commerce-search/seed.mts';
@@ -78,7 +78,6 @@ const variantRef = (ordinal: number, position: number) => ownerRef('variant', 20
 const packageKind = 'package-definition';
 const definitionKind = 'attribute-definition';
 const commonTitle = 'Zkušební košile';
-const cartAudience = 'commerce-cart';
 const packageRef = (ordinal: number, position: number) => ownerRef(packageKind, 500 + ordinal * 5 + position);
 const categoryKind = 'product-category';
 const categories = { common: ownerRef(categoryKind, 1), rare: ownerRef(categoryKind, 2) };
@@ -154,7 +153,7 @@ const replaceFirstVariantRevision = (product: BenchmarkOwnerProduct, revision: n
 const makeSnapshot = (): BenchmarkOwnerSnapshot => ({
   products: Array.from({ length: 32 }, (_, ordinal): BenchmarkOwnerProduct => ({
     categoryRefs: [ordinal === 31 ? categories.rare : categories.common],
-    decision: ordinal < 2 ? 'DENY' : 'ALLOW',
+    decision: ordinal === 0 ? 'DENY' : 'ALLOW',
     description: recordedDescriptions.get(ordinal),
     lifecycle: ordinal === 1 ? 'RETIRED' : 'ACTIVE',
     productRef: productRef(ordinal),
@@ -241,11 +240,11 @@ const requestSchemas = new Map<string, Schema.Codec<unknown, unknown>>([
   ['govern-variant-axes', GovernVariantAxesPayloadSchema],
   ['gtin-current', GtinCurrentRequestSchema],
   ['list-recorded-variants', ListRecordedVariantsRequestSchema],
-  ['open-selection-population', OpenSelectionPopulationRequestSchema],
   ['package-definition-history', PackageDefinitionHistoryRequestSchema],
   ['product-category-classification', ProductCategoryClassificationRequestSchema],
   ['product-detail', ProductDetailRequestSchema],
   ['product-history', ProductHistoryRequestSchema],
+  ['product-type-assignment-impact-basis', ProductTypeAssignmentImpactBasisRequestSchema],
   ['retire-product', RetireProductPayloadSchema],
   ['set-product-localized-facts', SetProductLocalizedFactsPayloadSchema],
   ['set-product-type', SetProductTypePayloadSchema],
@@ -770,19 +769,6 @@ const makeRecordingOwner = (mode: ReadMode, tenant = tenantId) => {
         })),
       };
     },
-    'open-selection-population': () => ({
-      complete: true,
-      digest: cartDigest,
-      entries: [],
-      generation: '0',
-      observedAt: instant,
-      owner: 'commerce.cart',
-      protocol: 'CART_OPEN_SELECTION_POPULATION.v1',
-      revisionToken: cartToken,
-      scope: 'TENANT_ALL_DURABLE_OPEN_CART_SELECTIONS',
-      selectionCount: 0,
-      tenantId: tenant,
-    }),
     'package-definition-history': (call: BenchmarkOwnerRequest) => {
       const { reference } = decodeCall(PackageDefinitionHistoryRequestSchema, call);
       const memberPackage = packages.get(reference.resourceRef.resourceId) ?? missingPackage;
@@ -868,6 +854,7 @@ const makeRecordingOwner = (mode: ReadMode, tenant = tenantId) => {
         localizedRevisions: facts === undefined ? [] : [localizedRevision(locale, facts)],
       };
     },
+    'product-type-assignment-impact-basis': () => ({ revisionToken: cartToken, selectionCount: 0, tenantId: tenant }),
     'retire-product': (call: BenchmarkOwnerRequest) => {
       const retired = decodeCall(RetireProductPayloadSchema, call);
       const product = productOf(retired.productRef);
@@ -1059,9 +1046,6 @@ const assertRoutes = ({ calls, counter }: RecordedProof) => {
     expect(Option.isSome(call.idempotencyKey)).toBe(call.path.includes('/actions/'));
     expect(Option.getOrNull(call.legalEntityId)).toBe(sellerScoped.has(schema) ? seller.legalEntityId : null);
   }
-  expect(calls.filter(({ audience }) => audience === cartAudience).map(({ path }) => path)).toEqual([
-    '/commerce-cart-api/reads/open-selection-population',
-  ]);
   const keys = calls.flatMap(({ idempotencyKey }) => Option.toArray(idempotencyKey));
   expect(new Set(keys).size).toBe(keys.length);
   expect(counter.peak).toBeGreaterThan(1);
@@ -1141,12 +1125,8 @@ const assertDispositions = ({ calls, proof: { binding } }: RecordedProof) => {
   const denied = rules.filter(({ effect }) => effect === 'DENY').map(({ selector }) => selector);
   expect(rules).toHaveLength(population);
   expect(rules.every(({ purpose }) => purpose === 'VISIBILITY')).toBe(true);
-  expect(denied).toHaveLength(2);
-  expect(denied).toEqual(
-    expect.arrayContaining(
-      [0, 1].map((ordinal) => ({ kind: 'PRODUCT', productRef: boundProduct(binding, ordinal)?.productRef })),
-    ),
-  );
+  // Only the hidden Product is denied; the withdrawn one is allowed and retired, so Catalog lifecycle hides it.
+  expect(denied).toEqual([{ kind: 'PRODUCT', productRef: boundProduct(binding, 0)?.productRef }]);
   const withdrawn = allocatedProductId(1);
   expect(payloadsOf(calls, RetireProductPayloadSchema).map(({ productRef: owner }) => owner.resourceId)).toEqual([
     withdrawn,
@@ -1343,7 +1323,7 @@ const assertReadback = ({ calls, proof: { binding, lastProduct, snapshot } }: Re
   const withdrawn = snapshot.products.find(({ lifecycle }) => lifecycle === 'RETIRED');
   expect(withdrawn?.productRef.resourceId).toBe(allocatedProductId(1));
   expect(withdrawn?.variants).toHaveLength(5);
-  expect(withdrawn?.decision).toBe('DENY');
+  expect(withdrawn?.decision).toBe('ALLOW');
   expect(lastProduct.productRef.resourceId).toBe(ordered.at(-1));
   expect(lastProduct.productRef).toEqual(boundProduct(binding, 13)?.productRef);
   expect(lastProduct.productRef).not.toEqual(boundProduct(binding, population - 1)?.productRef);
@@ -1827,7 +1807,6 @@ describe('D26 capacity fixture and workload', () => {
       const origins = new Map([
         ['assortment', 'http://127.0.0.1:4101'],
         ['catalog', 'http://127.0.0.1:4102'],
-        [cartAudience, 'http://127.0.0.1:4103'],
       ]);
       const ingress: BenchmarkNativeGateway = {
         compositionRevision: 'composition-1',
@@ -1852,7 +1831,7 @@ describe('D26 capacity fixture and workload', () => {
         '/catalog-api/reads/gtin-current',
         '/catalog-api/reads/sku-lookup',
       ]);
-      const governed = routed.filter(({ call }) => call.audience !== cartAudience);
+      const governed = routed;
       expect(governed.map(({ outcome }) => Result.isSuccess(outcome))).toEqual(governed.map(() => true));
       for (const { call, outcome } of governed) {
         const route = Result.getOrThrow(outcome);
@@ -1867,16 +1846,6 @@ describe('D26 capacity fixture and workload', () => {
             : { audience: call.audience },
         ),
       );
-      // Provider gap: the setup gateway declares no Cart audience, so the Cart impact basis read fails closed.
-      expect(routed.filter(({ call }) => call.audience === cartAudience).map(({ outcome }) => outcome)).toMatchObject([
-        {
-          failure: {
-            _tag: 'BenchmarkOwnerFailure',
-            path: '/commerce-cart-api/reads/open-selection-population',
-            reason: 'the native setup gateway declares no commerce-cart owner audience (provider handoff)',
-          },
-        },
-      ]);
     }),
   );
 

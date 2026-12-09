@@ -4,8 +4,10 @@ import {
   staffFirstBuildSweep,
   staffFirstBuildTransaction,
 } from '@app/core-runtime/search/foundation/staff-first-build';
-import type { StaffFirstBuildTransactionError } from '@app/core-runtime/search/foundation/staff-first-build';
-import type { CoreDatabase } from '@app/core-runtime/db/client';
+import type {
+  StaffFirstBuildTransactionError,
+  StaffFirstBuildTransactionRequirements,
+} from '@app/core-runtime/search/foundation/staff-first-build';
 import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
 import { Effect } from 'effect';
@@ -19,7 +21,10 @@ const PARTY_STAFF_FIRST_BUILD_PRINCIPAL = '7c000000-0000-4000-8000-00000000c002'
 
 const firstBuildTenant = Effect.fn('PartyStaffFirstBuild.tenant')(function* firstBuildTenant(tenantId: string) {
   const scope = yield* staffFirstBuildScope(partyStaffIndexUnit.moduleId, PARTY_STAFF_FIRST_BUILD_PRINCIPAL, tenantId);
-  return yield* firstBuildPartyStaffIndex<StaffFirstBuildTransactionError, CoreDatabase | CoreSearchStaffWriters>({
+  return yield* firstBuildPartyStaffIndex<
+    StaffFirstBuildTransactionError,
+    StaffFirstBuildTransactionRequirements | CoreSearchStaffWriters
+  >({
     scope,
     transaction: (_scope, use) => staffFirstBuildTransaction(scope, use),
   });

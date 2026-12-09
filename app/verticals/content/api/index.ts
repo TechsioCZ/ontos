@@ -190,7 +190,6 @@ const contentStaffFirstBuildLive = ContentStaffFirstBuildLive.pipe(
 
 export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   contentReadinessLayer,
-  contentStaffFirstBuildLive,
   // <generated-governed-http-handler-layers>
   changeExternalDomainActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   changeSelectionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
@@ -224,6 +223,8 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   // Storefront contexts and targets are confirmed by Storefront Registry's published Current read, or not at all.
   GovernedReadLayer.provide(StorefrontContextVerifierLive),
   GovernedReadLayer.provide(contentStaffWritersLive),
+  // The first build of the staff unit runs for the lifetime of the handler layer; it serves no route.
+  GovernedReadLayer.provide(contentStaffFirstBuildLive),
   // Every Read and Action handler of this owner runs in the Core-owned Read runtime composed above.
   GovernedReadLayer.provide(governedReadRuntimeLive),
   GovernedReadLayer.provide(governedAccessEnforcementLive),

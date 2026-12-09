@@ -17,6 +17,7 @@ import { EndTaxRuleRevisionActionApi } from './apis/end-tax-rule-revision-action
 import { FinalizeOrderTaxActionApi } from './apis/finalize-order-tax-action.ts';
 import { FinalOrderTaxApi } from './apis/final-order-tax.ts';
 import { ImportSellerVatRegimeDeclarationsActionApi } from './apis/import-seller-vat-regime-declarations-action.ts';
+import { ListTaxRulesApi } from './apis/list-tax-rules.ts';
 import { SellerVatRegimeAtInstantApi } from './apis/seller-vat-regime-at-instant.ts';
 import { SellerVatRegimeHistoryApi } from './apis/seller-vat-regime-history.ts';
 import { TaxCorrectionPreviewApi } from './apis/tax-correction-preview.ts';
@@ -98,6 +99,7 @@ export const taxApi = HttpApi.make('TaxApi')
   .addHttpApi(FinalizeOrderTaxActionApi)
   .addHttpApi(FinalOrderTaxApi)
   .addHttpApi(ImportSellerVatRegimeDeclarationsActionApi)
+  .addHttpApi(ListTaxRulesApi)
   .addHttpApi(SellerVatRegimeAtInstantApi)
   .addHttpApi(SellerVatRegimeHistoryApi)
   .addHttpApi(TaxCorrectionPreviewApi)

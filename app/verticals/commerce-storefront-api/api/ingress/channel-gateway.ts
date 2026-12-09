@@ -800,17 +800,17 @@ const routeRequest = (
 const questionEndpointsOf = <Id extends string, Groups extends HttpApiGroup.Constraint>(
   api: HttpApi.HttpApi<Id, Groups>,
 ) => {
-  const endpoints = new Set<string>();
+  const endpoints: string[] = [];
   HttpApi.reflect(api, {
     onEndpoint: ({ endpoint, group }) => {
       if (isQuestionRoute(Option.getOrUndefined(decodeRouteKey(`${group.identifier}.${endpoint.identifier}`)))) {
-        endpoints.add(`${endpoint.method} ${endpoint.path}`);
+        endpoints.push(`${endpoint.method} ${endpoint.path}`);
       }
     },
     // A group states nothing of its own: only its endpoints are routes.
     onGroup: constVoid,
   });
-  return endpoints;
+  return new Set(endpoints);
 };
 
 /**

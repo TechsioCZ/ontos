@@ -6,12 +6,18 @@ import {
 import { projectOntosStaffSearchRegistrations } from '@app/core-runtime/modules/manifest';
 import { admitCoreSearchStaffRegistration } from '@app/core-runtime/search/foundation/contracts';
 import { makeReadTestHarness } from '@app/core-runtime/testing/reads';
-import { CurrentStorefrontApplicationRequestSchema } from '@app/storefront-registry-contracts';
+import {
+  CurrentStorefrontApplicationRequestSchema,
+  StorefrontApplicationIdSchema,
+} from '@app/storefront-registry-contracts';
 import { NodeCrypto } from '@effect/platform-node';
 import { DateTime, Effect, Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
+import { StorefrontApplicationRecordIdSchema } from '../../shared/apis/list-storefront-applications.ts';
 import { storefrontApplicationResourceDescriptor } from '../../shared/resources/storefront-application.ts';
+import { listStorefrontApplicationsRead } from '../../src/api/list-storefront-applications.read.ts';
+import { storefrontApplicationStaffIndexEntry } from '../../src/services/storefront-application-staff-index.service.ts';
 import { currentStorefrontApplicationRead } from '../../src/api/current-storefront-application.read.ts';
 import { storefrontRegistryManifest } from '../../vertical.manifest.ts';
 import { storefrontRegistryRegistration } from '../../vertical.registration.ts';
@@ -22,11 +28,9 @@ const moduleId = storefrontRegistryManifest.module.id;
 const registrations = projectOntosStaffSearchRegistrations(storefrontRegistryManifest) ?? [];
 
 /*
- * F-3/F-4/F-8: a Storefront application is a Tenant record without a legal entity, read by Read
- * Current Storefront Application under its `optional` company scope. That read is a detail read of
- * one application by its app id: Storefront Registry has no governed LIST read of applications, so
- * the unit binds none and is exact lookup only, never indexed. The governed exact lookup is proven
- * below against the real Read lifecycle.
+ * F-3/F-4/F-8: a Storefront application is a Tenant record without a legal entity, listed under the staff LIST read
+ * `commerce.storefront-registry.storefront-application.list` (`optional` company scope, no row selector), so the unit
+ * is indexed. The governed exact lookup by app id stays proven below against the real Read lifecycle.
  */
 describe('Storefront Registry staff search registration', () => {
   it('declares every resource type of the module, so no unit is adopted by omission', () => {
@@ -36,21 +40,47 @@ describe('Storefront Registry staff search registration', () => {
     expect(registered).toEqual([storefrontApplicationResourceDescriptor.key]);
   });
 
-  it('keeps the Storefront application exact lookup only: it binds no governed LIST read', () => {
+  it('indexes the Storefront application under its staff LIST read', () => {
     const [registration] = registrations;
     expect(registration?.unit).toEqual({
       moduleId,
       resourceType: storefrontApplicationResourceDescriptor.key,
       writerModuleKey: moduleId,
     });
-    expect(registration?.declaration.legalEntityScope).toBe(
-      currentStorefrontApplicationRead.descriptor.legalEntityScope,
+    expect(listStorefrontApplicationsRead.descriptor.accessKind).toBe('list');
+    expect(registration?.declaration.legalEntityScope).toBe(listStorefrontApplicationsRead.descriptor.legalEntityScope);
+    expect(registration?.listRead?.accessDeclaration.key).toBe(
+      'commerce.storefront-registry.storefront-application.list',
     );
-    expect(currentStorefrontApplicationRead.descriptor.accessKind).toBe('detail');
-    expect(registration?.listRead).toBeUndefined();
     expect(registration === undefined ? undefined : admitCoreSearchStaffRegistration(registration)).toEqual({
-      kind: 'exact-lookup-only',
-      reason: 'the unit binds no governed list read',
+      kind: 'indexed',
+    });
+  });
+
+  it('indexes what the application list shows, versioned by the current revision', () => {
+    const shown = { display: true, match: true };
+    const storefrontApplicationId = Schema.decodeSync(StorefrontApplicationRecordIdSchema)(
+      '6f9619ff-8b86-4011-b42d-00c04fc964ff',
+    );
+    const storefrontAppId = Schema.decodeSync(StorefrontApplicationIdSchema)('shop-cz');
+    expect(
+      storefrontApplicationStaffIndexEntry({
+        allowedChannels: ['B2B', 'B2C'],
+        lifecycle: 'ACTIVE',
+        storefrontAppId,
+        storefrontApplicationId,
+        version: '2',
+      }),
+    ).toStrictEqual({
+      fields: {
+        allowedChannels: { grants: shown, value: 'B2B B2C' },
+        lifecycle: { grants: shown, value: 'ACTIVE' },
+        storefrontAppId: { grants: shown, value: 'shop-cz' },
+      },
+      listAccess: { recordKey: storefrontApplicationId },
+      resourceId: storefrontApplicationId,
+      title: 'shop-cz',
+      version: '2',
     });
   });
 });

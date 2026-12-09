@@ -13624,6 +13624,32 @@
         },
         {
           "accessDeclaration": {
+            "key": "commerce.market-catalog.market.list",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "markets",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.market-catalog.api.list-markets",
+            "moduleKey": "commerce.market-catalog",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "commerce.market-catalog.market.manage-retirement-admission",
             "kind": "action",
             "modes": [
@@ -15972,6 +15998,32 @@
       "descriptors": [
         {
           "accessDeclaration": {
+            "key": "commerce.storefront-registry.storefront-application.list",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "storefront-applications",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.storefront-registry.api.list-storefront-applications",
+            "moduleKey": "commerce.storefront-registry",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "commerce.storefront-registry.storefront-application.read-current",
             "kind": "read",
             "modes": [
@@ -16565,6 +16617,32 @@
             "entrypointKey": "commerce.tax.create-tax-rule",
             "moduleKey": "commerce.tax",
             "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "key": "commerce.tax.tax-rule.list",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "tax-rules",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.tax.api.list-tax-rules",
+            "moduleKey": "commerce.tax",
+            "role": "api",
             "scope": "tenant"
           }
         },
@@ -21031,6 +21109,32 @@
         },
         {
           "accessDeclaration": {
+            "key": "payment.term-catalog.payment-term.list",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "payment-terms",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "payment.term-catalog.api.list-payment-terms",
+            "moduleKey": "payment.term-catalog",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "payment.term-catalog.payment-term.read-current",
             "kind": "read",
             "modes": [
@@ -21390,6 +21494,32 @@
             "entrypointKey": "pricing.price-group-catalog.create-price-group",
             "moduleKey": "pricing.price-group-catalog",
             "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "key": "pricing.price-group-catalog.price-group.list",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "price-groups",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "pricing.price-group-catalog.api.list-price-groups",
+            "moduleKey": "pricing.price-group-catalog",
+            "role": "api",
             "scope": "tenant"
           }
         },

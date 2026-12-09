@@ -4,7 +4,7 @@ import { Effect, Redacted, Schema } from 'effect';
 import { describeFailure, ownerRefused } from './outcomes.mts';
 import type { HarnessPhase, HarnessStepError } from './outcomes.mts';
 import { decodePayload, ownerCallContext } from './session.mts';
-import type { StaffSession } from './session.mts';
+import type { OwnerCallContext, StaffSession } from './session.mts';
 
 /*
  * One governed owner Action, called the way main's generated action clients are called: the candidate is decoded
@@ -27,11 +27,20 @@ export type GovernedAction<Payload, Success, Failure, Requirements> = (
   options: GovernedActionOptions,
 ) => Effect.Effect<Success, Failure, Requirements>;
 
-export interface GovernedActionInput<Payload, DecodingServices, Success, Failure, Requirements> {
+export interface GovernedActionInput<
+  Payload,
+  DecodingServices,
+  Success,
+  Failure,
+  Requirements,
+  ContextServices = never,
+> {
   /** The owner's topology app id: the gateway audience and the outcome's owner. */
   readonly audience: string;
   /** The harness's proposal of a payload, decoded through `schema` before anything is sent. */
   readonly candidate: object;
+  /** The gateway context to call with; by default a fresh one of `session` for `audience`. */
+  readonly context?: Effect.Effect<OwnerCallContext, HarnessStepError, ContextServices>;
   readonly execute: GovernedAction<Payload, Success, Failure, Requirements>;
   readonly idempotencyKey: string;
   readonly phase: HarnessPhase;
@@ -43,12 +52,19 @@ export interface GovernedActionInput<Payload, DecodingServices, Success, Failure
 type ActionProposalAccepted = typeof ActionProposalAcceptedSchema.Type;
 const isProposal = Schema.is(ActionProposalAcceptedSchema);
 
-export const governedAction = <Payload, DecodingServices, Settled, Failure, Requirements>(
-  input: GovernedActionInput<Payload, DecodingServices, Settled | ActionProposalAccepted, Failure, Requirements>,
-): Effect.Effect<Settled, HarnessStepError, DecodingServices | Requirements> =>
+export const governedAction = <Payload, DecodingServices, Settled, Failure, Requirements, ContextServices = never>(
+  input: GovernedActionInput<
+    Payload,
+    DecodingServices,
+    Settled | ActionProposalAccepted,
+    Failure,
+    Requirements,
+    ContextServices
+  >,
+): Effect.Effect<Settled, HarnessStepError, DecodingServices | Requirements | ContextServices> =>
   Effect.gen(function* callOwner() {
     const payload = yield* decodePayload(input.phase, input.step, input.audience, input.schema, input.candidate);
-    const context = yield* ownerCallContext(input.session, input.phase, input.step, input.audience);
+    const context = yield* input.context ?? ownerCallContext(input.session, input.phase, input.step, input.audience);
     const result = yield* input
       .execute(payload, Redacted.value(context.credential), input.idempotencyKey, {
         baseUrl: context.baseUrl,

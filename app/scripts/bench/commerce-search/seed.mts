@@ -589,7 +589,9 @@ const assortmentAudience = 'assortment';
  * answers only its tenant, its verified Cart revision token and the selection count, never a selection record.
  * Missing, incomplete, foreign or unavailable evidence is a refusal, never an empty population.
  */
-const ProductTypeAssignmentImpactBasisRequestSchema = Schema.Struct({ tenantId: ProductRefSchema.fields.tenantId });
+export const ProductTypeAssignmentImpactBasisRequestSchema = Schema.Struct({
+  tenantId: ProductRefSchema.fields.tenantId,
+});
 const ProductTypeAssignmentImpactBasisResultSchema = Schema.Struct({
   revisionToken: SetProductTypePayloadSchema.fields.impactBasis,
   selectionCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),

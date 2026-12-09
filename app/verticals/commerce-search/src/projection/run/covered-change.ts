@@ -56,6 +56,7 @@ export const discoveryCatchUpUnavailable = (reason: string) =>
 type Owners = Pick<ReturnType<typeof makeDiscoveryBuildSources>, 'catalog' | 'coverage'>;
 type Mutation = CoreSearchCoveredChange['mutations'][number];
 type LaneSeal = Parameters<ReturnType<typeof makeRunState>['sealLane']>[0];
+type LaneSealWrite = ReturnType<ReturnType<typeof makeRunState>['sealLane']>;
 type Unavailable = ReturnType<typeof discoveryCatchUpUnavailable>;
 
 interface ImpactSet {
@@ -510,7 +511,10 @@ export interface DiscoveryServingChangePorts {
     set: ImpactSet,
     changeKey: string,
   ) => Effect.Effect<DiscoveryPatchIdentity, Unavailable>;
-  readonly sealLane: (input: LaneSeal) => ReturnType<ReturnType<typeof makeRunState>['sealLane']>;
+  /** The run-state seal write; the lease transaction around it may also be unavailable. */
+  readonly sealLane: (
+    input: LaneSeal,
+  ) => Effect.Effect<Effect.Success<LaneSealWrite>, Effect.Error<LaneSealWrite> | Unavailable>;
 }
 
 const releaseDeadlineOf = (horizons: readonly DateTime.Utc[]) =>

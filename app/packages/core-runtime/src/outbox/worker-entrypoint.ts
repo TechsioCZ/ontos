@@ -102,6 +102,8 @@ export {
   CoreSearchResourceRefSchema,
 } from '../search/projection.ts';
 export { CoreSearchWorkerSnapshot, CoreSearchWorkerSnapshotLive } from '../search/worker-snapshot.ts';
+// A worker that builds an owner's OntOS Search staff unit loads the owner manifest, whose search provider reads use it.
+export { CoreSearchQueryRuntime } from '../search/query-runtime.ts';
 export {
   defineOutboxWorker,
   extractOutboxWorkerSubscriptions,

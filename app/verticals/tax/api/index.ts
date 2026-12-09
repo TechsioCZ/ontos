@@ -1,5 +1,10 @@
 import { ModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-call-route';
 import { taxRegistration } from '../vertical.registration.ts';
+import { projectOntosStaffSearchRegistrations } from '@app/core-runtime/modules/manifest';
+import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
+import { taxRuleStaffIndexUnit } from '../src/search/tax-rule.staff-index.ts';
+import { TaxRuleStaffFirstBuildLive } from '../src/services/tax-rule-staff-index.service.ts';
+import { taxManifest } from '../vertical.manifest.ts';
 import { RequestSchemaProblemLive } from '@app/shared-contracts/server/http-error-seam';
 import {
   ContextAccessLive,
@@ -53,6 +58,7 @@ import { endTaxRuleRevisionActionApiLive } from './end-tax-rule-revision-action-
 import { finalizeOrderTaxActionApiLive } from './finalize-order-tax-action-server.ts';
 import { finalOrderTaxReadApiLive } from './final-order-tax-read-server.ts';
 import { importSellerVatRegimeDeclarationsActionApiLive } from './import-seller-vat-regime-declarations-action-server.ts';
+import { listTaxRulesReadApiLive } from './list-tax-rules-read-server.ts';
 import { sellerVatRegimeAtInstantReadApiLive } from './seller-vat-regime-at-instant-read-server.ts';
 import { sellerVatRegimeHistoryReadApiLive } from './seller-vat-regime-history-read-server.ts';
 import { taxCorrectionPreviewReadApiLive } from './tax-correction-preview-read-server.ts';
@@ -148,10 +154,25 @@ const actionRuntimeLive = makeActionRuntimeLive(ultramodernDeliveryUnit, taxRegi
 /** Action runtime bound by generated governed Action HTTP handlers mounted in the slot below. */
 export const governedActionRuntimeLive = actionRuntimeLive;
 
-const productionGatewayAssertionRedemptionLive = GovernedGatewayAssertionRedemptionLive.pipe(
-  Layer.provide(GatewayAssertionRedemptionDatabaseLive),
+/** The database of the gateway assertion redemption ledger the generated support layer redeems on. */
+const gatewayAssertionRedemptionDatabaseLive = GatewayAssertionRedemptionDatabaseLive.pipe(
   Layer.provide(PgClient.layerFrom(gatewayAssertionRedemptionPgClient)),
   Layer.provide(Layer.mergeAll(DatabaseConfigLive, Reactivity.layer)),
+);
+
+/**
+ * Tax's OntOS Search staff writers: its Tax Rule Actions write the Tax Rule entries in their own transactions, and the
+ * first build fills the unit Core provisioned, each as Tax's own writer only.
+ */
+const taxStaffWritersLive = CoreSearchStaffWritersLive({
+  registrations: projectOntosStaffSearchRegistrations(taxManifest) ?? [],
+  writerModuleKey: taxRuleStaffIndexUnit.writerModuleKey,
+});
+
+/** The first build of the Tax Rule staff unit for every Tenant Core provisioned it in. */
+const taxStaffFirstBuildLive = TaxRuleStaffFirstBuildLive.pipe(
+  Layer.provide(Layer.mergeAll(corePersistenceLive, taxStaffWritersLive)),
+  Layer.provide(DatabaseConfigLive),
 );
 
 export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
@@ -166,6 +187,7 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   finalizeOrderTaxActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   finalOrderTaxReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   importSellerVatRegimeDeclarationsActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+  listTaxRulesReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   sellerVatRegimeAtInstantReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   sellerVatRegimeHistoryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   taxCorrectionPreviewReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
@@ -177,9 +199,13 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
 ).pipe(
   // <generated-governed-http-handler-support-layers>
   GovernedReadLayer.provide(
-    GovernedReadLayer.mergeAll(GovernedActionPrincipalVerifierLive, productionGatewayAssertionRedemptionLive),
+    GovernedReadLayer.mergeAll(GovernedActionPrincipalVerifierLive, GovernedGatewayAssertionRedemptionLive),
   ),
   // </generated-governed-http-handler-support-layers>
+  Layer.provide(gatewayAssertionRedemptionDatabaseLive),
+  Layer.provide(taxStaffWritersLive),
+  // The first build of the staff unit runs for the lifetime of the handler layer; it serves no route.
+  Layer.provide(taxStaffFirstBuildLive),
   Layer.provide(compositionSourceLive),
   Layer.provide(Layer.mergeAll(runtimeObservabilityLive, RequestSchemaProblemLive, nodeCryptoLayer)),
 );

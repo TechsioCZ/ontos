@@ -1,4 +1,4 @@
-import { Clock, DateTime, Effect, Option, Ref, Schema } from 'effect';
+import { Clock, DateTime, Effect, Option, Redacted, Ref, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import type { HttpClient } from 'effect/http';
 
@@ -61,6 +61,7 @@ import { executeRetirePaymentTermWithAuthorization } from '../../verticals/payme
 import { CreatePriceGroupPayloadSchema } from '../../verticals/price-group-catalog/shared/actions/create-price-group.ts';
 import { RetirePriceGroupPayloadSchema } from '../../verticals/price-group-catalog/shared/actions/retire-price-group.ts';
 import { executeCreatePriceGroupWithAuthorization } from '../../verticals/price-group-catalog/src/api/create-price-group-action-client.ts';
+import { executePriceGroupCatalogHeadWithAuthorization } from '../../verticals/price-group-catalog/src/api/price-group-catalog-head-client.ts';
 import { executeRetirePriceGroupWithAuthorization } from '../../verticals/price-group-catalog/src/api/retire-price-group-action-client.ts';
 import { ArchiveProjectPayloadSchema } from '../../verticals/projects/shared/actions/archive-project.ts';
 import { CreateProjectPayloadSchema } from '../../verticals/projects/shared/actions/create-project.ts';
@@ -74,11 +75,13 @@ import { missingCapability } from './capabilities.mts';
 import type { SearchLocalCapabilityKey } from './capabilities.mts';
 import { governedAction } from './owner-call.mts';
 import type { GovernedActionOptions } from './owner-call.mts';
-import { capabilityMissing, passed, stepFailed } from './outcomes.mts';
+import { capabilityMissing, describeFailure, ownerRefused, passed, stepFailed } from './outcomes.mts';
 import { runStep } from './recorder.mts';
 import type { HarnessStepError } from './outcomes.mts';
 import { REALISTIC_SEED, SEED_LOCALES, longText, recordMarker, tokenSeed, worstCaseCodes } from './seed-data.mts';
+import { ownerCallContext } from './session.mts';
 import type { StaffSession } from './session.mts';
+import { activateProduct } from './storefront-setup.mts';
 import type { StorefrontMarket, StorefrontProductSeed } from './storefront-setup.mts';
 
 /*
@@ -95,6 +98,7 @@ const CATALOG_MODULE = 'commerce.catalog';
 const STAFF_PHASE = 'staff-search';
 const PAYMENT_TERM_STEP = 'payment term';
 const PRICE_GROUP_STEP = 'price group';
+const PRICE_GROUP_OWNER = 'price-group-catalog';
 
 export type OwnerClientServices = HttpClient.HttpClient;
 
@@ -543,8 +547,9 @@ const seedMemberCodes = (context: SeedContext, member: number, variantId: string
 
 /**
  * The worst case: one Product with `worstCaseMembers` Variants (1,000 by default), each with long names in every
- * seed locale and four codes, so the Product carries 4,000 codes. The members are written one by one through the
- * owner; the outcome records the member count, the code count and the elapsed time.
+ * seed locale. The members are written one by one through the owner. Catalog assigns codes only to an ACTIVE Variant of
+ * an ACTIVE Product, so the Product is then activated with its initial Variant, the one the storefront offers, and that
+ * Variant gets its four codes. The outcome records the member count and the elapsed time.
  */
 const seedWorstCase = (context: SeedContext) =>
   runStep(
@@ -610,25 +615,23 @@ const seedWorstCase = (context: SeedContext) =>
             step: `worst-case member ${String(member)} facts ${locale}`,
           });
         }
-        yield* seedMemberCodes(context, member, memberVariantId);
       }
-      const endedAt = yield* Clock.currentTimeMillis;
-      return {
-        elapsedMs: endedAt - startedAt,
+      const storefront = {
         productId: productRef.resourceId,
-        storefront: {
-          productId: productRef.resourceId,
-          revision: yield* Ref.make(revision),
-          step,
-          variantId,
-        } satisfies StorefrontProductSeed,
-      };
+        revision: yield* Ref.make(revision),
+        step,
+        variantId,
+      } satisfies StorefrontProductSeed;
+      yield* activateProduct({ runId: context.runId, session: context.session }, storefront);
+      yield* seedMemberCodes(context, 0, variantId);
+      const endedAt = yield* Clock.currentTimeMillis;
+      return { elapsedMs: endedAt - startedAt, productId: productRef.resourceId, storefront };
     }),
     ({ elapsedMs, productId }) =>
       passed(
         PHASE,
         'worst-case product',
-        `${productId}: ${String(context.worstCaseMembers)} variants, ${String(context.worstCaseMembers * 4)} codes, ${String(SEED_LOCALES.length)} locales in ${String(elapsedMs)} ms`,
+        `${productId}: ${String(context.worstCaseMembers)} variants, 4 codes on the ACTIVE initial Variant, ${String(SEED_LOCALES.length)} locales in ${String(elapsedMs)} ms`,
       ),
   );
 
@@ -791,8 +794,27 @@ const seedContents = (context: SeedContext, offset: number) =>
   });
 
 /**
+ * The Tenant's Price Group ledger head: a create must name it exactly, and every earlier run in the Tenant advanced it.
+ */
+const priceGroupCatalogHead = (context: SeedContext) =>
+  Effect.gen(function* catalogHead() {
+    const owner = yield* ownerCallContext(context.session, PHASE, PRICE_GROUP_STEP, PRICE_GROUP_OWNER);
+    const head = yield* executePriceGroupCatalogHeadWithAuthorization(
+      {},
+      Redacted.value(owner.credential),
+      yield* newId,
+      { baseUrl: owner.baseUrl, compositionRevision: owner.compositionRevision },
+    ).pipe(
+      Effect.mapError((error) => ownerRefused(PHASE, PRICE_GROUP_STEP, PRICE_GROUP_OWNER, describeFailure(error))),
+    );
+    return head.catalogRevision;
+  });
+
+/**
  * The Payment Term, the Price Group and the Tax Rule of the run, each a searchable record whose title carries its
- * word and, where the owner publishes one, its retirement.
+ * word and, where the owner publishes one, its retirement. Each is new in the Tenant on every run: the codes carry the
+ * run token, the Payment Term's day count is the run's own (Payment Term Catalog refuses equal semantics), and the
+ * Price Group names the ledger head it reads first.
  */
 const seedGovernanceRecords = (context: SeedContext, offset: number) =>
   Effect.gen(function* governanceRecords() {
@@ -800,6 +822,7 @@ const seedGovernanceRecords = (context: SeedContext, offset: number) =>
     const code = context.token.toUpperCase();
     const records: SearchableRecord[] = [];
     const paymentTermMarker = recordMarker(context.token, offset);
+    const paymentTermDays = 30 + tokenSeed(context.token);
     const paymentTerm = yield* runStep(
       governedAction({
         audience: 'payment-term-catalog',
@@ -807,12 +830,12 @@ const seedGovernanceRecords = (context: SeedContext, offset: number) =>
           activeFrom: now,
           code: `${code}_NET30`,
           description: longText('cs-CZ', 11, 2000),
-          name: `Splatnost 30 dní ${paymentTermMarker}`,
+          name: `Splatnost ${String(paymentTermDays)} dní ${paymentTermMarker}`,
           reason: reason(context),
           semantics: {
             calculationRuleVersion: 2,
             calendarRule: 'CALENDAR_DAYS',
-            days: 30,
+            days: paymentTermDays,
             dueDateAnchor: 'INVOICE_ISSUE_DATE',
             kind: 'NET_DAYS',
           },
@@ -867,25 +890,28 @@ const seedGovernanceRecords = (context: SeedContext, offset: number) =>
     }
     const priceGroupMarker = recordMarker(context.token, offset + 1);
     const priceGroup = yield* runStep(
-      governedAction({
-        audience: 'price-group-catalog',
-        candidate: {
-          businessCode: `${code}_VIP`,
-          classificationPurpose: 'Velkoobchodní zákazníci pro lokální test vyhledávání',
-          compatibilityContracts: [{ contractId: 'commerce.pricing.price-group', version: 1 }],
-          description: longText('cs-CZ', 13, 1500),
-          displayName: `VIP ${priceGroupMarker}`,
-          effectiveFrom: now,
-          effectiveTo: null,
-          expectedCatalogRevision: 0,
-          reason: reason(context),
-        },
-        execute: executeCreatePriceGroupWithAuthorization,
-        idempotencyKey: idempotencyKey(context, PRICE_GROUP_STEP),
-        phase: PHASE,
-        schema: CreatePriceGroupPayloadSchema,
-        session: context.session,
-        step: PRICE_GROUP_STEP,
+      Effect.gen(function* createPriceGroup() {
+        const expectedCatalogRevision = yield* priceGroupCatalogHead(context);
+        return yield* governedAction({
+          audience: PRICE_GROUP_OWNER,
+          candidate: {
+            businessCode: `${code}_VIP`,
+            classificationPurpose: 'Velkoobchodní zákazníci pro lokální test vyhledávání',
+            compatibilityContracts: [{ contractId: 'commerce.pricing.price-group', version: 1 }],
+            description: longText('cs-CZ', 13, 1500),
+            displayName: `VIP ${priceGroupMarker}`,
+            effectiveFrom: now,
+            effectiveTo: null,
+            expectedCatalogRevision,
+            reason: reason(context),
+          },
+          execute: executeCreatePriceGroupWithAuthorization,
+          idempotencyKey: idempotencyKey(context, PRICE_GROUP_STEP),
+          phase: PHASE,
+          schema: CreatePriceGroupPayloadSchema,
+          session: context.session,
+          step: PRICE_GROUP_STEP,
+        });
       }),
       (result) =>
         passed(PHASE, PRICE_GROUP_STEP, 'acceptance' in result ? result.acceptance.priceGroupRef.resourceId : ''),
@@ -898,7 +924,7 @@ const seedGovernanceRecords = (context: SeedContext, offset: number) =>
           isoNow.pipe(
             Effect.flatMap((retiredAt) =>
               governedAction({
-                audience: 'price-group-catalog',
+                audience: PRICE_GROUP_OWNER,
                 candidate: {
                   effectiveAt: retiredAt,
                   expectedCurrent: {

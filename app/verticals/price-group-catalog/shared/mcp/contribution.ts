@@ -33,6 +33,12 @@ export const priceGroupCatalogMcpContribution = defineOntosMcpContribution({
     en: 'Price group catalog',
   },
   reads: {
+    'list-price-groups': {
+      title: {
+        cs: 'Seznam cenových skupin',
+        en: 'Price groups',
+      },
+    },
     // Owner-to-owner or enrolled source-workload integration read; never a general agent tool.
     'price-group-catalog-head': OntosMcpHidden,
     'price-group-definition': {

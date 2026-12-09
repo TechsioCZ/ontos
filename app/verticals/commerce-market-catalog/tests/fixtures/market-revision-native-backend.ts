@@ -110,6 +110,7 @@ import { commerceMarketCatalogApiContract } from '../../shared/api.ts';
 import { executeCreateMarketWithAuthorization } from '../../src/api/create-market-action-client.ts';
 import { executeAssociateStorefrontWithAuthorization } from '../../src/api/associate-storefront-action-client.ts';
 import { executeReviseMarketDefinitionWithAuthorization } from '../../src/api/revise-market-definition-action-client.ts';
+import { withUnrecordedStaffWrites } from '../support/unrecorded-staff-writers.ts';
 
 export const marketRevisionNativeServices = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
@@ -731,6 +732,7 @@ export const marketRevisionNativeBackend = Effect.fn('MarketRevisionNative.backe
       Effect.provideService(ReadRuntime, readRuntime),
       Effect.provideService(ActionRuntime, Context.get(actionContext, ActionRuntime)),
       Effect.provideContext(redemptionContext),
+      withUnrecordedStaffWrites,
     );
     const configured = defineEffectBff({
       api: runtime.api,

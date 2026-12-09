@@ -5,6 +5,7 @@ import { governedApiBinding } from '../../generated-governed-http-boundary.mts';
 import {
   createMutationEffect,
   createOrAcceptGeneratedMutationEffect,
+  createOrUpdateOwnedGeneratedMutationEffect,
   discoverOntosModuleEffect,
   GOVERNED_HTTP_API_ADDITION_SLOT_END,
   GOVERNED_HTTP_API_ADDITION_SLOT_START,
@@ -45,6 +46,8 @@ import {
   channelGatewayHostImports,
   channelIngressAdapterHeader,
   channelIngressServerHeader,
+  orderedPublishedChanges,
+  publishedChangesOf,
   renderChannelBoundaryContract,
   renderChannelIngressContract,
   renderChannelIngressHandlers,
@@ -103,6 +106,24 @@ const readRequired = Effect.fn('ChannelIngressScaffold.read')(function* readRequ
   return yield* fileSystem
     .readFileString(filePath)
     .pipe(Effect.mapError((cause) => scaffoldFailure(`channel ingress requires ${filePath}`, cause)));
+});
+
+/** The published changes the vertical's generated server guard lists now, with this group's changes added. */
+const serverGuardChanges = Effect.fn('ChannelIngressScaffold.serverGuardChanges')(function* serverGuardChanges(
+  serverPath: string,
+  appId: string,
+  endpoints: readonly ChannelIngressEndpoint[],
+) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const exists = yield* fileSystem
+    .exists(serverPath)
+    .pipe(Effect.mapError((cause) => scaffoldFailure(`failed to inspect ${serverPath}`, cause)));
+  const current = exists ? yield* readRequired(serverPath) : '';
+  const listed = current.startsWith(channelIngressServerHeader(appId)) ? publishedChangesOf(current) : [];
+  return orderedPublishedChanges([
+    ...listed,
+    ...endpoints.flatMap(({ method, path }) => (method === 'GET' ? [] : [{ method, path: `/storefront/v1/${path}` }])),
+  ]);
 });
 
 const pathIn = (workspaceRoot: string, ...segments: readonly string[]) =>
@@ -456,9 +477,9 @@ const planChannelIngressScaffold = Effect.fn('ChannelIngressScaffold.plan')(func
     (current) => current.startsWith(channelIngressAdapterHeader(vertical.appId)),
   );
   const serverPath = yield* pathIn(workspaceRoot, 'verticals', vertical.slug, 'server', 'modern.server.ts');
-  const server = yield* createOrAcceptGeneratedMutationEffect(
+  const server = yield* createOrUpdateOwnedGeneratedMutationEffect(
     serverPath,
-    renderChannelIngressServer(vertical.appId),
+    renderChannelIngressServer(vertical.appId, yield* serverGuardChanges(serverPath, vertical.appId, names.endpoints)),
     (current) => current.startsWith(channelIngressServerHeader(vertical.appId)),
   );
   const handlers = yield* createMutationEffect(

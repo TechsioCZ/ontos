@@ -59,8 +59,9 @@ capabilities. The process exits 0 only when every executed check passed and ever
    run's market (`associate-storefront`); Catalog makes each seeded Product ACTIVE (no variant axes, its initial
    Variant confirmed) and grants the worst-case Variant's SKU and GTIN for guest lookup; Assortment publishes each
    Product with one `VISIBILITY` `ALLOW` rule and one `SHARED` Binding over B2C, the market, the seller and the
-   storefront. The Shell enrolls the Tenant's `commerce.search.run-search-projection-work` system Principal, and with
-   `SEARCH_LOCAL_PROJECTION_API_KEY` Search's own `request-search-projection-work` enrolls the storefront projection.
+   storefront. With `SEARCH_LOCAL_PROJECTION_API_KEY` Search's own `request-search-projection-work` enrolls the
+   storefront projection. Search's projection worker is an owner-local background worker of the combined outbox host,
+   so it needs no system workload enrollment.
 6. **Storefront search** (`storefront-checks.mts`): a Storefront Client token from the Shell's OAuth 2.0 endpoint;
    every request then takes a fresh assertion that the Shell delegates to the edge's module credential
    (`SEARCH_LOCAL_STOREFRONT_MODULE_API_KEY`) for that token, exactly as the edge does, and calls Commerce Search's own
@@ -130,13 +131,17 @@ staff people beside the owner `demo@test.com`, all with the local password:
 Commerce Search's storefront reads admit only the Commerce Storefront API edge acting for a Storefront Client, so the
 harness needs what the edge has:
 
-- a registered Storefront Client (`pnpm storefront:client register …`): `--storefront-client-id`, its secret in
-  `SEARCH_LOCAL_STOREFRONT_CLIENT_SECRET`, and its Principal in `--storefront-client-principal-id`, which the run binds
-  to its own storefront application (a Principal is bound to one application, so each run needs a fresh client);
+- a fresh Storefront Client per run (a Principal is bound to one application), registered locally by
+  `module-credentials.mts storefront-client --out /tmp/sf-client.json`: a service Principal with its Core storefront
+  workloads and its managed API key. Pass its Principal as both `--storefront-client-id` and
+  `--storefront-client-principal-id` (the run binds it to its own storefront application) and its secret in
+  `SEARCH_LOCAL_STOREFRONT_CLIENT_SECRET`;
 - the edge's module credential in `SEARCH_LOCAL_STOREFRONT_MODULE_API_KEY`, listed in the Shell's
   `ONTOS_GATEWAY_MODULE_BINDINGS` (`moduleCredentials` below); the Commerce Search worker and API need their own;
 - the API key of an integration Principal bound to `commerce.search.discovery-projection` in
-  `SEARCH_LOCAL_PROJECTION_API_KEY`, which requests the storefront projection (`searchProjectionRequester` below).
+  `SEARCH_LOCAL_PROJECTION_API_KEY`, which requests the storefront projection; locally
+  `module-credentials.mts projection-requester --out /tmp/projection-key` creates that Principal, its workload binding
+  and its key.
 
 ## Outcomes
 

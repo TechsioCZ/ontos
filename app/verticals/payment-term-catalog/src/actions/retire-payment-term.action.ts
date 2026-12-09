@@ -26,11 +26,14 @@ import {
   PaymentTermRetirementReservationUnavailable,
 } from '../../shared/domain/payment-term-errors.ts';
 import type { PaymentTermRef } from '../../shared/resources/payment-term.ts';
-import type { PaymentTermCatalogPersistence } from '../persistence/payment-term-catalog-persistence.ts';
+import type {
+  PaymentTermCatalogPersistence,
+  paymentTermCatalogPersistenceForScope,
+} from '../persistence/payment-term-catalog-persistence.ts';
+import { paymentTermStaffSearchedPersistenceForScope } from '../services/payment-term-staff-index.service.ts';
 import {
   PaymentTermCatalogPersistenceConflict,
   PaymentTermCatalogPersistenceUnavailable,
-  paymentTermCatalogPersistenceForScope,
 } from '../persistence/payment-term-catalog-persistence.ts';
 import { customerPaymentTermAffectedUseAuthorityFromEnvironment } from '../integrations/customer-payment-term-affected-use.ts';
 import { customerPaymentTermRetirementAuthorityFromEnvironment } from '../integrations/customer-payment-term-retirement.ts';
@@ -117,7 +120,7 @@ const makeRetirePaymentTermServices = Effect.fn('RetirePaymentTermAction.makeRet
     transaction: Parameters<typeof paymentTermCatalogPersistenceForScope>[0],
     scope: Parameters<typeof paymentTermCatalogPersistenceForScope>[1],
   ) {
-    const catalog = yield* paymentTermCatalogPersistenceForScope(transaction, scope);
+    const catalog = yield* paymentTermStaffSearchedPersistenceForScope(transaction, scope);
     const authorityOption = yield* Effect.serviceOption(PaymentTermAffectedUseAuthorityService);
     const authority = Option.isSome(authorityOption)
       ? authorityOption.value

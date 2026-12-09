@@ -16,6 +16,7 @@ import { finalizeOrderTaxAction } from '../../src/actions/finalize-order-tax.act
 import { importSellerVatRegimeDeclarationsAction } from '../../src/actions/import-seller-vat-regime-declarations.action.ts';
 import { applicableTaxRuleSetRead } from '../../src/api/applicable-tax-rule-set.read.ts';
 import { finalOrderTaxRead } from '../../src/api/final-order-tax.read.ts';
+import { listTaxRulesRead } from '../../src/api/list-tax-rules.read.ts';
 import { taxEvaluationRead } from '../../src/api/tax-evaluation.read.ts';
 import { taxManifest } from '../../vertical.manifest.ts';
 import { taxRegistration } from '../../vertical.registration.ts';
@@ -103,6 +104,7 @@ describe('Tax module contract', () => {
       'applicable-tax-rule-set',
       'final-order-tax',
       'import-seller-vat-regime-declarations-action',
+      'list-tax-rules',
       'seller-vat-regime-at-instant',
       'seller-vat-regime-history',
       'tax-correction-preview',
@@ -223,6 +225,7 @@ describe('Tax module contract', () => {
         operationKey: 'importSellerVatRegimeDeclarationsAction.execute',
         registration: importSellerVatRegimeDeclarationsAction,
       },
+      { apiKey: 'list-tax-rules', operationKey: 'listTaxRules.execute', registration: listTaxRulesRead },
     ]);
     expect(importAction?.descriptor.legalEntityScope).toBe('required');
     expect(importAction?.descriptor.idempotency).toBe('required');

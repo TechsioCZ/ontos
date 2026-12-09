@@ -97,8 +97,11 @@ import {
   markets,
 } from '../../src/database/schema.ts';
 import { marketResolutionPersistenceForScope } from '../../src/persistence/market-resolution-persistence.ts';
+import { UnrecordedStaffWritersLive } from '../support/unrecorded-staff-writers.ts';
 
 const nativeServices = NodeChildProcessSpawner.layer.pipe(
+  // The Market writes of these scenarios record their staff search entries nowhere: pricing is the subject.
+  Layer.provideMerge(UnrecordedStaffWritersLive),
   Layer.provideMerge(NodeServices.layer),
   Layer.provideMerge(NodeCrypto.layer),
   Layer.provideMerge(FetchHttpClient.layer),

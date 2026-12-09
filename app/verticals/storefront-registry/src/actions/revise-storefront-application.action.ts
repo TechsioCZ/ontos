@@ -14,7 +14,7 @@ import {
 import type { ReviseStorefrontApplicationPayload } from '../../shared/action-contracts.ts';
 import { StorefrontApplicationRefSchema } from '../../shared/resources/storefront-application.ts';
 import type { StorefrontAdministrationService } from '../services/storefront-administration.service.ts';
-import { storefrontAdministrationService } from '../services/storefront-administration.service.ts';
+import { storefrontApplicationStaffSearchedService } from '../services/storefront-application-staff-index.service.ts';
 import {
   MODULE_KEY,
   StorefrontAdministrationPersistenceUnavailable,
@@ -156,5 +156,5 @@ export const reviseStorefrontApplicationAction = defineAction(
     schemaVersion: '1',
   },
   handleReviseStorefrontApplication,
-  storefrontAdministrationService,
+  storefrontApplicationStaffSearchedService,
 );

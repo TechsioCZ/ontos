@@ -72,13 +72,18 @@ it('bounds worker delegation to the two exact published Catalog reads, without a
     },
   });
   const revision = 'search-rebuild-contract-test';
-  const { registeredWorkloads } = withRegisteredWorkloadCalls(
+  const { registeredWorkloads: received } = withRegisteredWorkloadCalls(
     {
       compositionRevision: revision,
       sourceAppId: source.deployment.appId,
       sourceBuildMarker: source.deployment.buildMarker,
     },
     { composition: { revision }, contracts: [source, destination] },
+  );
+  // Catalog receives the two title reads and the discovery build's Catalog search source read.
+  expect(received).toHaveLength(3);
+  const registeredWorkloads = received?.filter(
+    ({ workloadKey }) => workloadKey === 'commerce.search.product-title-projection',
   );
   expect(registeredWorkloads).toHaveLength(2);
   const [deliveryContract] = source.runtime.outboxSubscriptions;
@@ -141,6 +146,20 @@ const currentApplication = {
   legalEntityScope: 'optional',
   workloadKey: customerContextBuildFacts,
 } as const;
+const discoveryCall = (
+  audience: string,
+  declarationKey: string,
+  entrypointKey: string,
+): OntosRegisteredWorkloadCallInput => ({
+  audience,
+  declarationKey,
+  entrypointKey,
+  jobKey: projectionJob,
+  legalEntityScope: required,
+  schemaVersion: '1',
+  workerKey: projectionJob,
+  workloadKey: searchBuildSource,
+});
 const titleCall = (declarationKey: string, entrypointKey: string): OntosRegisteredWorkloadCallInput => ({
   audience: catalogApp,
   declarationKey,
@@ -155,8 +174,8 @@ const titleCall = (declarationKey: string, entrypointKey: string): OntosRegister
 /**
  * The exact Search projection and title-carrier tuples the review accepted, per calling module: Assortment's two build
  * calls relayed from the Search build workload, Customer Context's Market and Registry calls relayed from each of the
- * Search build workload and Assortment's build facts, and the two worker-bound title reads that stay until the title
- * carrier is removed.
+ * Search build workload and Assortment's build facts, Search's three worker-bound discovery build reads, and the two
+ * worker-bound title reads that stay until the title carrier is removed.
  */
 const reviewedSearchTuples = {
   [assortmentApp]: [
@@ -186,6 +205,21 @@ const reviewedSearchTuples = {
     delegated(currentApplication, source),
   ]),
   [searchApp]: [
+    discoveryCall(
+      assortmentApp,
+      'commerce.assortment.seal-guest-discovery-coverage.read',
+      'commerce.assortment.api.seal-guest-discovery-coverage',
+    ),
+    discoveryCall(
+      catalogApp,
+      'commerce.catalog.catalog-search-source.read',
+      'commerce.catalog.api.catalog-search-source',
+    ),
+    discoveryCall(
+      customerContextApp,
+      'commerce.customer-context.guest-discovery-slice-basis.read',
+      'commerce.customer-context.api.guest-discovery-slice-basis',
+    ),
     titleCall('commerce.catalog.catalog-product-inventory.read', 'commerce.catalog.api.catalog-product-inventory'),
     titleCall('commerce.catalog.product-detail.read', 'commerce.catalog.api.product-detail'),
   ],
@@ -225,7 +259,7 @@ it('pins the Search projection and title workload tuples in the owner manifests 
   );
   expect(
     ofSearchJobs(callsOf(searchApp)).every(
-      (call) => call.sourceWorkloadKey === undefined && call.workerKey === titleJob,
+      (call) => call.sourceWorkloadKey === undefined && call.workerKey === call.jobKey,
     ),
   ).toBe(true);
   expect(
@@ -271,18 +305,20 @@ it('rejects a missing, extra, re-sourced or re-scoped Search workload tuple and 
       label,
     ).toHaveLength(2);
   }
-  const titleRows = callsOf(searchApp);
+  const titleRows = callsOf(searchApp).filter(({ jobKey }) => jobKey === titleJob);
+  const discoveryRows = callsOf(searchApp).filter(({ jobKey }) => jobKey === projectionJob);
+  expect(discoveryRows).toHaveLength(3);
   expect(
-    registeredWorkloadCallDrift(
-      searchApp,
-      titleRows.map((call) => ({ ...call, legalEntityScope: required })),
-    ),
+    registeredWorkloadCallDrift(searchApp, [
+      ...discoveryRows,
+      ...titleRows.map((call): OntosRegisteredWorkloadCall => ({ ...call, legalEntityScope: required })),
+    ]),
   ).toHaveLength(4);
   expect(
-    registeredWorkloadCallDrift(
-      searchApp,
-      titleRows.map((call) => ({ ...call, sourceWorkloadKey: searchBuildSource })),
-    ),
+    registeredWorkloadCallDrift(searchApp, [
+      ...discoveryRows,
+      ...titleRows.map((call): OntosRegisteredWorkloadCall => ({ ...call, sourceWorkloadKey: searchBuildSource })),
+    ]),
   ).toHaveLength(4);
   expect(
     registeredWorkloadCallerIssues([

@@ -575,6 +575,7 @@ it.live('limits forced Tenant RLS tables to governed routines and exact admissio
         executable_routines: [
           'associate_storefront(uuid, uuid, jsonb)',
           'create_market(uuid, uuid, jsonb)',
+          'list_markets(uuid, uuid, uuid, integer)',
           'read_current_market_catalog(uuid, uuid, jsonb)',
           'read_market_eligibility_snapshot(uuid, jsonb)',
           'read_market_history(uuid, uuid, jsonb)',

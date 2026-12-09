@@ -1,5 +1,10 @@
 import { ModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-call-route';
 import { paymentTermCatalogRegistration } from '../vertical.registration.ts';
+import { projectOntosStaffSearchRegistrations } from '@app/core-runtime/modules/manifest';
+import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
+import { paymentTermStaffIndexUnit } from '../src/search/payment-term.staff-index.ts';
+import { PaymentTermStaffFirstBuildLive } from '../src/services/payment-term-staff-index.service.ts';
+import { paymentTermCatalogManifest } from '../vertical.manifest.ts';
 import { RequestSchemaProblemLive } from '@app/shared-contracts/server/http-error-seam';
 import { redactingRuntimeLoggers } from '@app/core-runtime/observability/runtime-loggers';
 import {
@@ -55,6 +60,7 @@ import { configurePaymentTermSourceAuthorityActionApiLive } from './configure-pa
 import { correctPaymentTermActionApiLive } from './correct-payment-term-action-server.ts';
 import { createPaymentTermActionApiLive } from './create-payment-term-action-server.ts';
 import { currentPaymentTermsReadApiLive } from './current-payment-terms-read-server.ts';
+import { listPaymentTermsReadApiLive } from './list-payment-terms-read-server.ts';
 import { paymentTermHistoryReadApiLive } from './payment-term-history-read-server.ts';
 import { paymentTermSourceRecordHistoryReadApiLive } from './payment-term-source-record-history-read-server.ts';
 import { paymentTermSourceStatementReadApiLive } from './payment-term-source-statement-read-server.ts';
@@ -177,6 +183,21 @@ const productionGatewayAssertionRedemptionLive = GovernedGatewayAssertionRedempt
   Layer.provide(Layer.mergeAll(DatabaseConfigLive, Reactivity.layer)),
 );
 
+/**
+ * Payment Term Catalog's OntOS Search staff writers: its Actions write the Payment Term entries in their own
+ * transactions, and the first build fills the unit Core provisioned, each as Payment Term Catalog's own writer only.
+ */
+const paymentTermStaffWritersLive = CoreSearchStaffWritersLive({
+  registrations: projectOntosStaffSearchRegistrations(paymentTermCatalogManifest) ?? [],
+  writerModuleKey: paymentTermStaffIndexUnit.writerModuleKey,
+});
+
+/** The first build of the Payment Term staff unit for every Tenant Core provisioned it in. */
+const paymentTermStaffFirstBuildLive = PaymentTermStaffFirstBuildLive.pipe(
+  Layer.provide(Layer.mergeAll(corePersistenceLive, paymentTermStaffWritersLive)),
+  Layer.provide(DatabaseConfigLive),
+);
+
 type PaymentTermCatalogApiRuntimeArguments = readonly [
   readRuntime: Layer.Layer<ReadRuntime, Layer.Error<typeof productionReadRuntimeLive>>,
   actionRuntime: Layer.Layer<ActionRuntime, Layer.Error<typeof productionActionRuntimeLive>>,
@@ -184,12 +205,14 @@ type PaymentTermCatalogApiRuntimeArguments = readonly [
     GatewayAssertionRedemptionService,
     Layer.Error<typeof productionGatewayAssertionRedemptionLive>
   >,
+  /** The first build of the Payment Term staff unit; production runs it, a test of the HTTP assembly need not. */
+  staffFirstBuild?: Layer.Layer<never, Layer.Error<typeof paymentTermStaffFirstBuildLive>>,
 ];
 
 export const makePaymentTermCatalogApiRuntime = (
   ...args: PaymentTermCatalogApiRuntimeArguments
 ): EffectBffDefinition<typeof paymentTermCatalogApi> & EffectBffRuntime<typeof paymentTermCatalogApi> => {
-  const [governedReadRuntimeLive, governedActionRuntimeLive, gatewayAssertionRedemption] = args;
+  const [governedReadRuntimeLive, governedActionRuntimeLive, gatewayAssertionRedemption, staffFirstBuild] = args;
   const actionPrincipalVerifierLive = GovernedActionPrincipalVerifierLive.pipe(
     Layer.provide(governedActionRuntimeLive),
   );
@@ -201,13 +224,19 @@ export const makePaymentTermCatalogApiRuntime = (
     correctPaymentTermActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     createPaymentTermActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     currentPaymentTermsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    listPaymentTermsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     paymentTermHistoryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     paymentTermSourceRecordHistoryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     paymentTermSourceStatementReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     reconcilePaymentTermReferenceActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     retirePaymentTermActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     // </generated-governed-http-handler-layers>
-  ).pipe(Layer.provide(Layer.mergeAll(actionPrincipalVerifierLive, gatewayAssertionRedemption)));
+  ).pipe(
+    Layer.provide(paymentTermStaffWritersLive),
+    // The first build of the staff unit runs for the lifetime of the handler layer; it serves no route.
+    Layer.provide(staffFirstBuild ?? Layer.empty),
+    Layer.provide(Layer.mergeAll(actionPrincipalVerifierLive, gatewayAssertionRedemption)),
+  );
   const resolvedApiHandlersLive = apiHandlersLive.pipe(
     Layer.provide(Layer.mergeAll(runtimeObservabilityLive, RequestSchemaProblemLive, compositionSourceLive)),
     Layer.orDie,
@@ -230,6 +259,7 @@ const apiRuntime = makePaymentTermCatalogApiRuntime(
   productionReadRuntimeLive,
   productionActionRuntimeLive,
   productionGatewayAssertionRedemptionLive,
+  paymentTermStaffFirstBuildLive,
 );
 
 export default apiRuntime;

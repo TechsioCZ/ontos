@@ -23,6 +23,7 @@ import { CreateMarketPayloadSchema, createMarketAction } from '../../src/actions
 import { makeCurrentStorefrontApplicationAuthority } from '../../src/integrations/current-storefront-application.ts';
 import { marketCatalogReadPersistenceForScope } from '../../src/persistence/market-catalog-read-persistence.ts';
 import { CurrentMarketCatalogRequestSchema } from '../../shared/apis/current-market-catalog.ts';
+import { withUnrecordedStaffWrites } from '../support/unrecorded-staff-writers.ts';
 
 const tenantId = 'e346f000-0000-4000-8000-000000000001';
 const principalId = 'e346f000-0000-4000-8000-000000000002';
@@ -148,7 +149,7 @@ it.live('persists and reads the Czech Launch Market fixture through owner Action
               services,
             });
             return yield* Schema.decodeUnknownEffect(createMarketAction.descriptor.resultSchema)(result);
-          }),
+          }).pipe(withUnrecordedStaffWrites),
         );
 
       const created = yield* create();

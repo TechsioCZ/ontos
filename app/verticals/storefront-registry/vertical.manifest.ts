@@ -6,6 +6,8 @@ import type { OntosModuleManifestInput } from '@app/core-runtime';
 // <generated-module-manifest-imports>
 import { CurrentStorefrontApplicationApi } from '@app/storefront-registry-contracts/current-storefront-application';
 import { currentStorefrontApplicationRead } from './src/api/current-storefront-application.read.ts';
+import { ListStorefrontApplicationsApi } from './shared/apis/list-storefront-applications.ts';
+import { listStorefrontApplicationsRead } from './src/api/list-storefront-applications.read.ts';
 import { registerStorefrontApplicationAction } from './src/actions/register-storefront-application.action.ts';
 import { registerStorefrontClientBindingAction } from './src/actions/register-storefront-client-binding.action.ts';
 import { ResolveStorefrontClientBindingApi } from '@app/storefront-registry-contracts/resolve-storefront-client-binding';
@@ -51,6 +53,7 @@ export const storefrontRegistryManifest: OntosModuleManifestInput = defineOntosM
     api: {
       // <generated-module-manifest-apis>
       'current-storefront-application': CurrentStorefrontApplicationApi,
+      'list-storefront-applications': ListStorefrontApplicationsApi,
       'resolve-storefront-client-binding': ResolveStorefrontClientBindingApi,
       'verify-current-storefront-application-v1': VerifyCurrentStorefrontApplicationV1Api,
       // </generated-module-manifest-apis>
@@ -70,6 +73,11 @@ export const storefrontRegistryManifest: OntosModuleManifestInput = defineOntosM
         apiKey: 'current-storefront-application',
         operationKey: 'currentStorefrontApplication.execute',
         registration: currentStorefrontApplicationRead,
+      },
+      {
+        apiKey: 'list-storefront-applications',
+        operationKey: 'listStorefrontApplications.execute',
+        registration: listStorefrontApplicationsRead,
       },
       {
         apiKey: 'resolve-storefront-client-binding',
@@ -127,6 +135,14 @@ export const storefrontRegistryManifest: OntosModuleManifestInput = defineOntosM
           searchable: true,
         },
         fields: { body: [], identifiers: [], secondary: ['allowed-channels', 'lifecycle'], title: 'storefront-app-id' },
+        listRead: {
+          fieldGates: [
+            { field: 'storefront-app-id', gates: [] },
+            { field: 'allowed-channels', gates: [] },
+            { field: 'lifecycle', gates: [] },
+          ],
+          read: listStorefrontApplicationsRead,
+        },
         unit: {
           moduleId: storefrontRegistryModuleId,
           resourceType: 'commerce.storefront-registry.storefront-application',

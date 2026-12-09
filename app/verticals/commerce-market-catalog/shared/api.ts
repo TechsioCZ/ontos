@@ -15,6 +15,7 @@ import { CreateMarketActionApi } from './apis/create-market-action.ts';
 import { CurrentMarketCatalogApi } from './apis/current-market-catalog.ts';
 import { EligibleMarketTuplesApi } from './apis/eligible-market-tuples.ts';
 import { GuestProjectionMarketTupleApi } from './apis/guest-projection-market-tuple.ts';
+import { ListMarketsApi } from './apis/list-markets.ts';
 import { MarketHistoryApi } from './apis/market-history.ts';
 import { MarketRetirementEffectRecoveryApi } from './apis/market-retirement-effect-recovery.ts';
 import { PricingCurrentMarketEvidenceApi } from './apis/pricing-current-market-evidence.ts';
@@ -60,6 +61,7 @@ export const commerceMarketCatalogApi = HttpApi.make('CommerceMarketCatalogApi')
   .addHttpApi(CurrentMarketCatalogApi)
   .addHttpApi(EligibleMarketTuplesApi)
   .addHttpApi(GuestProjectionMarketTupleApi)
+  .addHttpApi(ListMarketsApi)
   .addHttpApi(MarketHistoryApi)
   .addHttpApi(MarketRetirementEffectRecoveryApi)
   .addHttpApi(PricingCurrentMarketEvidenceApi)

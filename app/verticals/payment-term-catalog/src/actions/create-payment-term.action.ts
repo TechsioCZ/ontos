@@ -13,11 +13,11 @@ import { PaymentTermAuditEvidenceSchema } from '../../shared/domain/payment-term
 import { PaymentTermCodeConflict, PaymentTermDuplicateSemantics } from '../../shared/domain/payment-term-errors.ts';
 import type { PaymentTermRef } from '../../shared/resources/payment-term.ts';
 import type { PaymentTermCatalogPersistence } from '../persistence/payment-term-catalog-persistence.ts';
+import { paymentTermStaffSearchedPersistenceForScope } from '../services/payment-term-staff-index.service.ts';
 import { paymentTermCompatibilityId } from '../domain/payment-term-behavior.ts';
 import {
   PaymentTermCatalogPersistenceConflict,
   PaymentTermCatalogPersistenceUnavailable,
-  paymentTermCatalogPersistenceForScope,
 } from '../persistence/payment-term-catalog-persistence.ts';
 import { createCreatePaymentTermPaymentTermCatalogPaymentTermCreatedV1OutboxMessage } from './create-payment-term.payment-term-catalog-payment-term-created-v1.outbox-message.ts';
 
@@ -150,7 +150,7 @@ export const createPaymentTermAction = defineAction(
     schemaVersion: '1',
   },
   handleCreatePaymentTerm,
-  paymentTermCatalogPersistenceForScope,
+  paymentTermStaffSearchedPersistenceForScope,
 );
 
 // <generated-outbox-message-exports>

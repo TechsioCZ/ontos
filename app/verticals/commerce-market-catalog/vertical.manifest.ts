@@ -5,6 +5,7 @@ import { defineOntosModuleManifest } from '@app/core-runtime';
 import type { OntosModuleManifestInput, OntosResourceType } from '@app/core-runtime';
 import type { OntosStaffSearchRegistrationInput } from '@app/core-runtime/modules/manifest';
 // <generated-module-manifest-imports>
+import { listMarketsRead } from './src/api/list-markets.read.ts';
 import { marketCatalogRootResourceDescriptor } from './shared/resources/market-catalog-root.ts';
 import { marketDefinitionRevisionResourceDescriptor } from './shared/resources/market-definition-revision.ts';
 import { marketResourceDescriptor } from './shared/resources/market.ts';
@@ -72,9 +73,9 @@ export const commerceMarketCatalogManifest: OntosModuleManifestInput = defineOnt
       // A storefront association only links a Market revision to a Storefront: it carries
       // references and provenance, no text of its own; both ends are found through their owners.
       nothingToSearch(storefrontAssociationResourceDescriptor, 'storefront-association-id'),
-      // The Market is exact lookup only (decision 2): every Market read is a detail read of one Market,
-      // and the module has no governed LIST read of Markets, so no registration binds the list authority a
-      // staff entry would be shown under, and nothing writes or enumerates Markets for staff search.
+      // The Market is indexed under the seller-scoped staff LIST read `commerce.market-catalog.market.list`;
+      // its entries carry the selling legal entity. Creating, revising and every lifecycle change of a Market
+      // write its entry in their own transaction; a retired Market leaves the corpus.
       // <generated-module-manifest-staff-search>
       {
         declaration: {
@@ -89,6 +90,16 @@ export const commerceMarketCatalogManifest: OntosModuleManifestInput = defineOnt
           identifiers: ['market-code'],
           secondary: ['jurisdictions', 'channels', 'supported-locales'],
           title: 'purpose',
+        },
+        listRead: {
+          fieldGates: [
+            { field: 'purpose', gates: [] },
+            { field: 'jurisdictions', gates: [] },
+            { field: 'channels', gates: [] },
+            { field: 'supported-locales', gates: [] },
+            { field: 'market-code', gates: [] },
+          ],
+          read: listMarketsRead,
         },
         unit: {
           moduleId: 'commerce.market-catalog',

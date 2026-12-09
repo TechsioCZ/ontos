@@ -50,6 +50,9 @@ export const staffFirstBuildScope = Effect.fn('CoreSearchStaffFirstBuild.scope')
 /** What a first-build transaction itself fails with: the database, or the scope it could not install. */
 export type StaffFirstBuildTransactionError = SqlError | OperationContextUnavailable;
 
+/** What a first-build transaction requires: the owner process's own Core database. */
+export type StaffFirstBuildTransactionRequirements = CoreDatabase;
+
 /** One short owner transaction of a first build in `scope`, on the process's own Core database identity. */
 export const staffFirstBuildTransaction = Effect.fn('CoreSearchStaffFirstBuild.transaction')(
   function* firstBuildTransaction<Value, Failure, Requirements>(

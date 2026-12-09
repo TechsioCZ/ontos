@@ -1,10 +1,17 @@
-import { NodeServices } from '@effect/platform-node';
+import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { sql } from 'drizzle-orm';
-import { Clock, Console, Effect, FileSystem, Layer, Schema } from 'effect';
+import { Clock, Console, DateTime, Effect, FileSystem, Layer, Redacted, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { Command, Flag } from 'effect/cli';
 import { FetchHttpClient, HttpClient } from 'effect/http';
 
+import { changeStorefrontClientEnrollment } from '../../packages/core-runtime/src/access/workloads/storefront-client-enrollment-store.ts';
+import { PrincipalIdSchema, TenantIdSchema } from '../../packages/core-runtime/src/access/ids.ts';
+import { writeWorkloadBindings } from '../../packages/core-runtime/src/access/workloads/binding-store.ts';
+import { AccessWorkloadBindingIdSchema } from '../../packages/core-runtime/src/access/workloads/store.ts';
+import { WorkloadKeySchema } from '../../packages/core-runtime/src/authorization/access-declaration.ts';
 import { CoreDatabase } from '../../packages/core-runtime/src/db/client.ts';
+import { stageScopeOf } from '../../packages/core-runtime/src/install/stage-context-bootstrap.ts';
 import { ApplicationCompositionAuthorityAdminDatabaseLive } from '../application-composition-authority-publication.mts';
 import { LOCAL_DEVELOPMENT_CONTEXT, loadRootConfiguration } from '../initialize-local-development.mts';
 import { signIn } from './session.mts';
@@ -17,7 +24,13 @@ import { signIn } from './session.mts';
  * `ONTOS_GATEWAY_MODULE_API_KEY` (the combined outbox host with `ONTOS_GATEWAY_MODULE_API_KEY_<UNIT>`). `bindings`
  * prints the Shell's `ONTOS_GATEWAY_MODULE_BINDINGS` for the composition the local composition server serves now: a
  * binding attests the module's app, build marker and composition revision, so it is computed after the composition is
- * published and the Shell is restarted with it.
+ * published and the Shell is restarted with it. `storefront-client` registers one fresh local Storefront Client, as
+ * `pnpm storefront:client register` does for an operator: a service Principal, its Core storefront workloads (before
+ * any key, which Core requires) and its managed API key, the OAuth client secret. A Principal serves one storefront
+ * application, so every harness run takes a client of its own and binds it to the run's application.
+ * `projection-requester` creates the integration Principal that requests Commerce Search projection work: its
+ * `commerce.search.discovery-projection` workload binding, written as local initialization writes the local workloads,
+ * and its managed API key (`SEARCH_LOCAL_PROJECTION_API_KEY`).
  */
 
 const AppIdSchema = Schema.String.pipe(Schema.brand('AppId'));
@@ -137,6 +150,102 @@ const bindings = (input: string, compositionUrl: string) =>
     yield* Console.log(yield* Schema.encodeEffect(BindingsJson)(bound));
   });
 
+const StorefrontClientSchema = Schema.Struct({
+  clientId: PrincipalIdSchema,
+  secret: Schema.RedactedFromValue(Schema.String, { label: 'storefront client secret' }),
+});
+const StorefrontClientJson = Schema.fromJsonString(StorefrontClientSchema);
+
+const registerStorefrontClient = (out: string) =>
+  Effect.gen(function* registerLocalStorefrontClient() {
+    const configuration = yield* loadRootConfiguration();
+    const session = yield* signIn('environment', configuration.authBaseUrl, {
+      email: configuration.email,
+      legalEntityId: LOCAL_DEVELOPMENT_CONTEXT.legalEntityId,
+      password: configuration.password,
+    });
+    const nonce = (yield* Clock.currentTimeMillis).toString(36);
+    const principal = yield* session.client.identity.createNonHumanPrincipal({
+      headers: { 'idempotency-key': `storefront-client:${nonce}` },
+      payload: { displayName: `Search local storefront client ${nonce}`, kind: 'service' },
+    });
+    const clientId = principal.principalId;
+    if (clientId === undefined) {
+      return yield* new ModuleCredentialError({ reason: 'no principal for the storefront client' });
+    }
+    const { executor } = yield* CoreDatabase;
+    const receipt = yield* changeStorefrontClientEnrollment(executor, {
+      action: 'register',
+      identityProvider: false,
+      operator: session.principalId,
+      principalId: clientId,
+      reason: 'Local search harness Storefront Client',
+      rebindRevoked: false,
+      tenantId: session.tenantId,
+    });
+    const key = yield* session.client.identity.issueManagedApiKey({
+      headers: { 'idempotency-key': `storefront-client-key:${nonce}` },
+      payload: { name: `sf-client-${nonce.slice(-8)}`, principalId: clientId },
+    });
+    const fileSystem = yield* FileSystem.FileSystem;
+    yield* fileSystem.writeFileString(
+      out,
+      yield* Schema.encodeEffect(StorefrontClientJson)({ clientId, secret: key.secret }),
+      { mode: 0o600 },
+    );
+    return yield* Console.log(
+      `Storefront Client ${clientId} holds ${receipt.activeWorkloads.join(', ')}; its secret is in ${out}. ` +
+        `Run the harness with --storefront-client-id ${clientId} --storefront-client-principal-id ` +
+        `${clientId} and SEARCH_LOCAL_STOREFRONT_CLIENT_SECRET set to that secret.`,
+    );
+  });
+
+const DISCOVERY_PROJECTION_WORKLOAD = 'commerce.search.discovery-projection';
+
+const registerProjectionRequester = (out: string) =>
+  Effect.gen(function* registerLocalProjectionRequester() {
+    const configuration = yield* loadRootConfiguration();
+    const session = yield* signIn('environment', configuration.authBaseUrl, {
+      email: configuration.email,
+      legalEntityId: LOCAL_DEVELOPMENT_CONTEXT.legalEntityId,
+      password: configuration.password,
+    });
+    const nonce = (yield* Clock.currentTimeMillis).toString(36);
+    const principal = yield* session.client.identity.createNonHumanPrincipal({
+      headers: { 'idempotency-key': `projection-requester:${nonce}` },
+      payload: { displayName: `Search local projection requester ${nonce}`, kind: 'integration' },
+    });
+    const { principalId } = principal;
+    if (principalId === undefined) {
+      return yield* new ModuleCredentialError({ reason: 'no principal for the projection requester' });
+    }
+    const { executor } = yield* CoreDatabase;
+    const scope = yield* stageScopeOf({ principalId: session.principalId, tenantId: session.tenantId });
+    const random = yield* SecureRandom.SecureRandom;
+    yield* writeWorkloadBindings({ executor }, scope, {
+      bindings: [
+        {
+          bindingId: AccessWorkloadBindingIdSchema.make(yield* random.uuidV4()),
+          createdAt: DateTime.toDateUtc(yield* DateTime.now),
+          incarnation: AccessWorkloadBindingIdSchema.make(yield* random.uuidV4()),
+          principalId: PrincipalIdSchema.make(principalId),
+          tenantId: TenantIdSchema.make(session.tenantId),
+          workloadKey: WorkloadKeySchema.make(DISCOVERY_PROJECTION_WORKLOAD),
+        },
+      ],
+    });
+    const key = yield* session.client.identity.issueManagedApiKey({
+      headers: { 'idempotency-key': `projection-requester-key:${nonce}` },
+      payload: { name: `sf-projection-${nonce.slice(-8)}`, principalId },
+    });
+    const fileSystem = yield* FileSystem.FileSystem;
+    yield* fileSystem.writeFileString(out, Redacted.value(key.secret), { mode: 0o600 });
+    return yield* Console.log(
+      `Projection requester ${principalId} holds ${DISCOVERY_PROJECTION_WORKLOAD}; its API key is in ${out}. ` +
+        'Run the harness with SEARCH_LOCAL_PROJECTION_API_KEY set to that key.',
+    );
+  });
+
 const issueCommand = Command.make(
   'issue',
   {
@@ -159,15 +268,36 @@ const bindingsCommand = Command.make(
   ({ compositionUrl, input }) => bindings(input, compositionUrl),
 );
 
+const storefrontClientCommand = Command.make(
+  'storefront-client',
+  {
+    out: Flag.String('out').pipe(Flag.withDescription("Where the client's secret is written (outside the repository)")),
+  },
+  ({ out }) => registerStorefrontClient(out),
+);
+
+const projectionRequesterCommand = Command.make(
+  'projection-requester',
+  {
+    out: Flag.String('out').pipe(Flag.withDescription('Where the API key is written (outside the repository)')),
+  },
+  ({ out }) => registerProjectionRequester(out),
+);
+
 const cli = Command.make('search-local-module-credentials').pipe(
-  Command.withSubcommands([issueCommand, bindingsCommand]),
+  Command.withSubcommands([issueCommand, bindingsCommand, storefrontClientCommand, projectionRequesterCommand]),
 );
 
 if (Schema.is(Schema.Struct({ main: Schema.Literal(true) }))(import.meta)) {
   await Effect.runPromise(
     Command.run(cli, { version: '1.0.0' }).pipe(
       Effect.provide(
-        Layer.mergeAll(ApplicationCompositionAuthorityAdminDatabaseLive, FetchHttpClient.layer, NodeServices.layer),
+        Layer.mergeAll(
+          ApplicationCompositionAuthorityAdminDatabaseLive,
+          FetchHttpClient.layer,
+          NodeCrypto.layer,
+          NodeServices.layer,
+        ),
       ),
     ),
   );

@@ -59,6 +59,7 @@ import {
   priceGroupSourceOperationReceipts,
   priceGroups,
 } from '../../src/database/schema.ts';
+import { withUnrecordedStaffWrites } from '../support/unrecorded-staff-writers.ts';
 
 const tenantId = randomUUID();
 const accessScopeId = randomUUID();
@@ -569,5 +570,5 @@ it.live('commits a scheduled retirement with server-trusted acceptance chronolog
       );
       expect(persistedRetirement.recordedAt.getTime()).toBe(Date.parse(accepted.verifiedAt));
     }),
-  ).pipe(Effect.provide(NodeCrypto.layer)),
+  ).pipe(Effect.provide(NodeCrypto.layer), withUnrecordedStaffWrites),
 );

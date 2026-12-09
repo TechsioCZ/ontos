@@ -18,6 +18,8 @@ import { EligibleMarketTuplesApi } from './shared/apis/eligible-market-tuples.ts
 import { eligibleMarketTuplesRead } from './src/api/eligible-market-tuples.read.ts';
 import { GuestProjectionMarketTupleApi } from './shared/apis/guest-projection-market-tuple.ts';
 import { guestProjectionMarketTupleRead } from './src/api/guest-projection-market-tuple.read.ts';
+import { ListMarketsApi } from './shared/apis/list-markets.ts';
+import { listMarketsRead } from './src/api/list-markets.read.ts';
 import { manageMarketRetirementAdmissionAction } from './src/actions/manage-market-retirement-admission.action.ts';
 import { MarketHistoryApi } from './shared/apis/market-history.ts';
 import { MarketRetirementEffectRecoveryApi } from './shared/apis/market-retirement-effect-recovery.ts';
@@ -77,6 +79,7 @@ export const commerceMarketCatalogRuntimeManifest: VerticalRuntimeRegistrationIn
       'current-market-catalog': CurrentMarketCatalogApi,
       'eligible-market-tuples': EligibleMarketTuplesApi,
       'guest-projection-market-tuple': GuestProjectionMarketTupleApi,
+      'list-markets': ListMarketsApi,
       'market-history': MarketHistoryApi,
       'market-retirement-effect-recovery': MarketRetirementEffectRecoveryApi,
       'pricing-current-market-evidence': PricingCurrentMarketEvidenceApi,
@@ -122,6 +125,7 @@ export const commerceMarketCatalogRuntimeManifest: VerticalRuntimeRegistrationIn
         operationKey: 'guestProjectionMarketTuple.execute',
         registration: guestProjectionMarketTupleRead,
       },
+      { apiKey: 'list-markets', operationKey: 'listMarkets.execute', registration: listMarketsRead },
       {
         apiKey: 'pricing-current-market-evidence',
         operationKey: 'pricingCurrentMarketEvidence.execute',
@@ -319,6 +323,7 @@ export const commerceMarketCatalogRuntimeDeclaration: VerticalRuntimeRegistratio
     currentMarketCatalogRead,
     eligibleMarketTuplesRead,
     guestProjectionMarketTupleRead,
+    listMarketsRead,
     pricingCurrentMarketEvidenceRead,
     resolveCommerceMarketRead,
     verifyMarketEligibilityV1Read,

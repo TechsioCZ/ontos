@@ -12,10 +12,8 @@ import {
 import type { CreateMarketPayload } from '../../shared/action-contracts.ts';
 import { OutboxPayloadSchema as MarketCreatedOutboxPayloadSchema } from '../../shared/outbox/commerce-market-catalog-market-created-v1.ts';
 import type { MarketAdministrationService } from '../services/market-administration.service.ts';
-import {
-  MarketAdministrationPersistenceUnavailable,
-  marketAdministrationService,
-} from '../services/market-administration.service.ts';
+import { marketStaffSearchedService } from '../services/market-staff-index.service.ts';
+import { MarketAdministrationPersistenceUnavailable } from '../services/market-administration.service.ts';
 import { createCreateMarketCommerceMarketCatalogMarketCreatedV1OutboxMessage as createOutboxMessage } from './create-market-commerce-market-catalog-market-created-v1.outbox-message.ts';
 import {
   MODULE_KEY,
@@ -144,5 +142,5 @@ export const createMarketAction = defineAction(
     schemaVersion: '1',
   },
   handleCreateMarket,
-  marketAdministrationService,
+  marketStaffSearchedService,
 );

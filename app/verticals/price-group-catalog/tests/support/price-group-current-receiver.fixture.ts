@@ -85,6 +85,7 @@ import {
   PriceGroupRetirementAcceptanceSchema,
 } from '../../shared/domain/price-group.ts';
 import { ultramodernApiMarker, ultramodernDeliveryUnit } from '../../shared/ultramodern-build.ts';
+import { UnrecordedStaffWritersLive } from './unrecorded-staff-writers.ts';
 
 // Executable owner fixture only. No exports, foreign private imports, signing capability,
 // arbitrary payload, executor, callback, or permission mutation crosses this protocol.
@@ -398,7 +399,17 @@ const serveOwner = Effect.fn('PriceGroupCurrentFixture.serveOwner')(function* se
     validatePriceGroupCompatibilityReadApiLive,
   ).pipe(
     Layer.provide(ActionPrincipalVerifierLive.pipe(Layer.provide(actions))),
-    Layer.provide(Layer.mergeAll(actions, reads, namespace, redemption, source, RequestSchemaProblemLive)),
+    Layer.provide(
+      Layer.mergeAll(
+        actions,
+        reads,
+        namespace,
+        redemption,
+        source,
+        RequestSchemaProblemLive,
+        UnrecordedStaffWritersLive,
+      ),
+    ),
   );
   const app = yield* Effect.acquireRelease(
     Effect.sync(() =>

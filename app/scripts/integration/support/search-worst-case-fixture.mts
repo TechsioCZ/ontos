@@ -19,7 +19,6 @@ import type {
   SearchWorstCaseLocale,
   SearchWorstCaseMember,
   SearchWorstCaseProduct,
-  SearchWorstCaseText,
 } from '../../../packages/core-runtime/tests/support/search-worst-case-fixture.ts';
 
 /*
@@ -261,12 +260,6 @@ const brandOf = (tenantId: string, product: SearchWorstCaseProduct, locale: Sear
         uses: [...FILTERABLE],
       } as const);
 
-const localizedText = (text: SearchWorstCaseText, locale: SearchWorstCaseLocale) => ({
-  locale,
-  revision: REVISION,
-  text: text[locale],
-});
-
 type UndigestedRow = Omit<CandidateInput, 'docDigest' | 'vector'>;
 
 /** One decision that granted uses to one public field of one resource, as Catalog records it. */
@@ -377,12 +370,12 @@ export const searchWorstCaseCatalogRow = (
     _tag: 'CANDIDATE',
     brand,
     categories,
-    description: localizedText(product.description, locale),
+    description: grantedText(locale, product.description[locale]),
     lifecycle: ACTIVE,
     locale,
     productRef,
     productValues,
-    title: localizedText(product.title, locale),
+    title: grantedText(locale, product.title[locale]),
     validUntil: { kind: 'UNBOUNDED' },
     variants,
   });

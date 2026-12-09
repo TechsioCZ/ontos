@@ -46,6 +46,7 @@ import {
   RegisterStorefrontApplicationPayloadSchema,
   RegisterStorefrontApplicationResultSchema,
 } from '../../shared/action-contracts.ts';
+import { UnrecordedStaffWritersLive } from './unrecorded-staff-writers.ts';
 
 const bounded = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200));
 const requestContext = {
@@ -118,6 +119,8 @@ const main = Effect.scoped(
     const live = Layer.mergeAll(
       actions,
       ActionPrincipalVerifierLive,
+      // The fixture proves order finalization configuration; the application's staff search entry is not its subject.
+      UnrecordedStaffWritersLive,
       GatewayAssertionRedemptionLive.pipe(
         Layer.provide(GatewayAssertionRedemptionDatabaseLive),
         Layer.provide(PgClient.layerFrom(gatewayAssertionRedemptionPgClient)),

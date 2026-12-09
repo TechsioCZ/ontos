@@ -8,6 +8,8 @@ import { createPriceGroupAction } from './src/actions/create-price-group.action.
 import { CreatePriceGroupActionApi } from './shared/apis/create-price-group-action.ts';
 import { createPriceGroupDefinitionRevisionAction } from './src/actions/create-price-group-definition-revision.action.ts';
 import { CreatePriceGroupDefinitionRevisionActionApi } from './shared/apis/create-price-group-definition-revision-action.ts';
+import { ListPriceGroupsApi } from './shared/apis/list-price-groups.ts';
+import { listPriceGroupsRead } from './src/api/list-price-groups.read.ts';
 import { PriceGroupCatalogHeadApi } from './shared/apis/price-group-catalog-head.ts';
 import { priceGroupCatalogHeadRead } from './src/api/price-group-catalog-head.read.ts';
 import { priceGroupCatalogRootResourceDescriptor } from './shared/resources/price-group-catalog-root.ts';
@@ -56,6 +58,7 @@ export const priceGroupCatalogManifest: OntosModuleManifestInput = defineOntosMo
       // <generated-module-manifest-apis>
       'create-price-group-action': CreatePriceGroupActionApi,
       'create-price-group-definition-revision-action': CreatePriceGroupDefinitionRevisionActionApi,
+      'list-price-groups': ListPriceGroupsApi,
       'price-group-catalog-head': PriceGroupCatalogHeadApi,
       'price-group-definition': PriceGroupDefinitionApi,
       'price-group-result-lookup': PriceGroupResultLookupApi,
@@ -89,6 +92,7 @@ export const priceGroupCatalogManifest: OntosModuleManifestInput = defineOntosMo
         operationKey: 'createPriceGroupDefinitionRevisionAction.execute',
         registration: createPriceGroupDefinitionRevisionAction,
       },
+      { apiKey: 'list-price-groups', operationKey: 'listPriceGroups.execute', registration: listPriceGroupsRead },
       {
         apiKey: 'price-group-catalog-head',
         operationKey: 'priceGroupCatalogHead.execute',
@@ -156,10 +160,10 @@ export const priceGroupCatalogManifest: OntosModuleManifestInput = defineOntosMo
       timelines: [],
     },
     staffSearch: [
-      // Exact lookup only, tenant-scoped (F-8), registered in the generated slot below: a Price Group carries no
-      // legal entity, exactly as every Price Group read refuses one. Every Price Group read is a detail read of
-      // one Price Group; with no governed LIST read of Price Groups, no registration binds the list authority a
-      // staff entry would be shown under, so nothing writes a Price Group staff entry (decision 2).
+      // Indexed, tenant-scoped (F-8), registered in the generated slot below: a Price Group carries no legal
+      // entity, exactly as every Price Group read refuses one. It is listed under the staff LIST read
+      // `pricing.price-group-catalog.price-group.list` (no row selector), and every Action that changes a Price
+      // Group (create, definition revision, retire) writes its entry in its own transaction.
       // Nothing to search: the catalog root is the Tenant's one implicit catalog head, a revision fence
       // with no searchable text of its own.
       {
@@ -191,6 +195,15 @@ export const priceGroupCatalogManifest: OntosModuleManifestInput = defineOntosMo
           identifiers: ['business-code'],
           secondary: ['classification-purpose'],
           title: 'display-name',
+        },
+        listRead: {
+          fieldGates: [
+            { field: 'display-name', gates: [] },
+            { field: 'classification-purpose', gates: [] },
+            { field: 'description', gates: [] },
+            { field: 'business-code', gates: [] },
+          ],
+          read: listPriceGroupsRead,
         },
         unit: {
           moduleId: priceGroupCatalogModuleId,

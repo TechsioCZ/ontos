@@ -393,6 +393,7 @@ describe('Commerce Market public contracts', () => {
       'current-market-catalog',
       'eligible-market-tuples',
       'guest-projection-market-tuple',
+      'list-markets',
       'market-history',
       'market-retirement-effect-recovery',
       'pricing-current-market-evidence',
