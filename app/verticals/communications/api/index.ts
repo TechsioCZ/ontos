@@ -229,23 +229,29 @@ const runtimeObservabilityLive = Layer.mergeAll(
  * flag is on.
  */
 export const makeCommunicationsApiRuntime = (configuration?: ConfigProvider.ConfigProvider) => {
+  // The handler environment is composed, and its build errors turned into defects, inside the one handler Layer the API is
+  // provided with. The webhook's no-server-span Reference is merged into the output: a provided Reference is visible only
+  // while a layer builds.
   const communicationsApiLayer = HttpApiBuilder.layer(communicationsApi).pipe(
-    GovernedReadLayer.provide(governedReadApiHandlersLive),
     GovernedReadLayer.provide(
-      CommunicationsDatabaseLive.pipe(
-        GovernedReadLayer.provide(CommunicationsPgClientLive),
-        GovernedReadLayer.provide(Reactivity.layer),
+      governedReadApiHandlersLive.pipe(
+        GovernedReadLayer.provide(
+          CommunicationsDatabaseLive.pipe(
+            GovernedReadLayer.provide(CommunicationsPgClientLive),
+            GovernedReadLayer.provide(Reactivity.layer),
+          ),
+        ),
+        // The owner ports the intake decision composes (catalog, source facts, Privacy scope, recipient and Privacy gates) are
+        // services of the handler's own execution, so they are provided to the whole handler environment, not only to the
+        // construction of the Action runtime (which made the first real source request fail with 'Service not found').
+        GovernedReadLayer.provide(communicationsProductionOwnerPortsLive),
+        GovernedReadLayer.provide(runtimeObservabilityLive),
+        GovernedReadLayer.provide(governedApplicationCompositionSourceLive),
+        GovernedReadLayer.provide(GovernedReadLayer.mergeAll(GovernedDatabaseConfigLive, nodeCryptoLayer)),
+        GovernedReadLayer.provide(configuration === undefined ? Layer.empty : ConfigProvider.layer(configuration)),
+        GovernedReadLayer.orDie,
       ),
     ),
-    // The owner ports the intake decision composes (catalog, source facts, Privacy scope, recipient and Privacy gates) are
-    // services of the handler's own execution, so they are provided to the whole handler environment, not only to the
-    // construction of the Action runtime (which made the first real source request fail with 'Service not found').
-    GovernedReadLayer.provide(communicationsProductionOwnerPortsLive),
-    GovernedReadLayer.provide(runtimeObservabilityLive),
-    GovernedReadLayer.provide(governedApplicationCompositionSourceLive),
-    GovernedReadLayer.provide(GovernedReadLayer.mergeAll(GovernedDatabaseConfigLive, nodeCryptoLayer)),
-    GovernedReadLayer.provide(configuration === undefined ? Layer.empty : ConfigProvider.layer(configuration)),
-    GovernedReadLayer.orDie,
     GovernedReadLayer.merge(providerWebhookUntracedLive),
   ) satisfies EffectRuntimeLayer;
   return defineEffectBff({
