@@ -15,9 +15,13 @@ export interface BasePriced extends OrderQuantityUnit {
 }
 
 /** The gross of the highest quantity break `quantity` reaches; undefined below the first break. */
+export const priceTierForQuantity = (tiers: PriceTiers, quantity: number) =>
+  tiers
+    ?.filter((tier) => tier.minimumQuantity <= quantity)
+    .toSorted((a, b) => b.minimumQuantity - a.minimumQuantity)[0];
+
 export const tierPriceForQuantity = (tiers: PriceTiers, quantity: number): number | undefined =>
-  tiers?.filter((tier) => tier.minimumQuantity <= quantity).toSorted((a, b) => b.minimumQuantity - a.minimumQuantity)[0]
-    ?.priceMinor;
+  priceTierForQuantity(tiers, quantity)?.priceMinor;
 
 /**
  * The unit's gross below its first quantity break; undefined when it has none and is not sold below the break. In

@@ -1,3 +1,9 @@
+import {
+  OrderCutRequestSchema,
+  OrderCutSnapshotSchema,
+} from "@app/merchandise/domain/merchandise-model";
+import { cartLineKey } from "@/features/cart/cart-state";
+import { getConfig } from "./config";
 import { Option, Schema } from "effect";
 import { createOperation } from "@ontos/storefront-runtime";
 import type { OperationOptions } from "@ontos/storefront-runtime";
@@ -22,6 +28,14 @@ import type { ProductPage } from "./catalog-projection";
 import type { CatalogProduct, CatalogProductVariant, CatalogPriceTier } from "./catalog-types";
 import { storefrontRuntime } from "./runtime";
 
+const decodeCutRequest = Schema.decodeUnknownOption(OrderCutRequestSchema, {
+  onExcessProperty: "error",
+});
+const sameCutQuote = Schema.toEquivalence(OrderCutSnapshotSchema);
+const decodeCutQuote = Schema.decodeUnknownOption(OrderCutSnapshotSchema, {
+  onExcessProperty: "error",
+});
+
 const isCartEnvelope = Schema.is(
   Schema.Struct({
     lines: Schema.Array(Schema.Unknown).check(Schema.isMinLength(1), Schema.isMaxLength(50)),
@@ -30,30 +44,78 @@ const isCartEnvelope = Schema.is(
 );
 const isCartLine = Schema.is(
   Schema.Struct({
+    cut: Schema.optionalKey(Schema.Unknown),
+    cutQuote: Schema.optionalKey(Schema.Unknown),
     priceMinor: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
     productId: Schema.String,
     quantity: Schema.Finite.check(
       Schema.isGreaterThan(0),
       Schema.isLessThanOrEqualTo(1_000_000_000),
     ),
+    unit: Schema.optional(Schema.String),
     variantId: Schema.optional(Schema.String),
   }),
 );
+
+const validatedLineKey = (
+  line: {
+    cut?: unknown;
+    cutQuote?: unknown;
+    productId: string;
+    quantity: number;
+    unit?: string;
+    variantId?: string;
+  },
+  submitting: boolean,
+  t: Dictionary,
+): string => {
+  if (!("cut" in line)) {
+    if ("cutQuote" in line) {
+      throw new RequestError(400, t.server.cart.invalidLine);
+    }
+    return cartLineKey({ productId: line.productId, variantId: line.variantId });
+  }
+  const { cutPilotEnabled, cutToLengthEnabled } = getConfig();
+  const cut = Option.getOrUndefined(decodeCutRequest(line.cut));
+  if (
+    (!cutPilotEnabled && !cutToLengthEnabled) ||
+    line.variantId === undefined ||
+    line.variantId === "" ||
+    line.unit !== "m" ||
+    cut === undefined ||
+    (cut.cutLengthMm * cut.pieceCount) / 1000 !== line.quantity
+  ) {
+    throw new RequestError(400, t.server.cart.invalidLine);
+  }
+  if (submitting || "cutQuote" in line) {
+    const offer = Option.getOrUndefined(decodeCutQuote(line.cutQuote));
+    if (offer?.cutLengthMm !== cut.cutLengthMm || offer.pieceCount !== cut.pieceCount) {
+      throw new RequestError(400, t.server.cart.invalidLine);
+    }
+  }
+  return cartLineKey({ cut, productId: line.productId, variantId: line.variantId });
+};
 
 /** Validate the browser cart's ordering fields; display snapshots are refreshed by the quote. */
 export const assertCart: <Value>(
   value: Value,
   t?: Dictionary,
-) => asserts value is Value & CartState = (value, t = cs) => {
+  submitting?: boolean,
+) => asserts value is Value & CartState = (value, t = cs, submitting = false) => {
   if (!isCartEnvelope(value)) {
     throw new RequestError(400, t.server.cart.invalid);
   }
   const seen = new Set<string>();
   for (const line of value.lines) {
-    if (!isCartLine(line)) {
+    if (
+      !isCartLine(line) ||
+      "cutLengthMm" in line ||
+      "pieceCount" in line ||
+      "catalogSelection" in line
+    ) {
       throw new RequestError(400, t.server.cart.invalidLine);
     }
-    const key = `${line.productId}:${line.variantId ?? ""}`;
+    const key = validatedLineKey(line, submitting, t);
     if (seen.has(key)) {
       throw new RequestError(400, t.server.cart.invalidLine);
     }
@@ -107,6 +169,15 @@ const decodeShippingMethod = Schema.decodeUnknownOption(shippingMethod);
 const dryRunVerdict = Schema.Struct({
   storefrontOrder: Schema.Struct({
     issues: Schema.optional(Schema.Array(Schema.Unknown)),
+    lines: Schema.optional(
+      Schema.Array(
+        Schema.Struct({
+          cut: Schema.optional(Schema.Unknown),
+          productId: Schema.String,
+          variantId: Schema.optional(Schema.String),
+        }),
+      ),
+    ),
     outcome: Schema.Literals(["VALID", "REJECTED"]),
     shippingPriceMinor: Schema.optional(Schema.Number),
     totalMinor: Schema.optional(Schema.Unknown),
@@ -142,6 +213,7 @@ class QuoteVerdictError extends Schema.TaggedError<QuoteVerdictError>()("QuoteVe
 
 interface OwnerQuoteLine {
   customerGroupPrice?: NonNullable<ReturnType<typeof groupPriceClaimOf>>;
+  cut?: CartLine["cut"];
   expectedUnitPriceMinor: number;
   productId: string;
   quantity: number;
@@ -161,6 +233,7 @@ const ownerLine = (line: CartLine, snapshot: ProductPage): OwnerQuoteLine => {
   // The customer's group price as this server read it from Pricing, never a price from the browser.
   const customerGroupPrice = groupPriceClaimOf(snapshot, line);
   const result: OwnerQuoteLine = {
+    cut: line.cut,
     expectedUnitPriceMinor: line.priceMinor,
     productId: line.productId,
     quantity: line.quantity,
@@ -432,6 +505,41 @@ const ownerLineIssue = (
   );
 };
 
+const applyCutOffers = (
+  lines: CartLine[],
+  offers: NonNullable<typeof dryRunVerdict.Type.storefrontOrder.lines>,
+  issues: QuoteLineIssue[],
+  t: Dictionary,
+): boolean => {
+  let priceChanged = false;
+  for (const [index, line] of lines.entries()) {
+    if (line.cut === undefined) {
+      continue;
+    }
+    const match = offers.find((quoted) => {
+      const offer = Option.getOrUndefined(decodeCutQuote(quoted.cut));
+      return (
+        offer !== undefined &&
+        cartLineKey({
+          cut: offer,
+          productId: quoted.productId,
+          variantId: quoted.variantId,
+        }) === cartLineKey(line)
+      );
+    });
+    const offer = Option.getOrUndefined(decodeCutQuote(match?.cut));
+    if (offer === undefined) {
+      issues.push(lineIssue(line, "OWNER_REJECTED", t.product.cutting.offerUnavailable));
+    } else {
+      if (line.cutQuote !== undefined && !sameCutQuote(line.cutQuote, offer)) {
+        priceChanged = true;
+      }
+      lines[index] = { ...line, cutQuote: offer };
+    }
+  }
+  return priceChanged;
+};
+
 const quoteTotals = (
   order: typeof dryRunVerdict.Type.storefrontOrder,
   shippingIncluded: boolean,
@@ -473,6 +581,7 @@ export const quoteCart = async <DeliveryId>(
     const money = { currency: market.currency, locale: market.formatLocale };
     const quoted = cart.lines.map((line) => quoteLine(line, model, t, money));
     const lineIssues = quoted.flatMap((line) => line.issues);
+    const lines = quoted.map((line) => line.line);
     let priceChanged = quoted.some((line) => line.priceChanged);
     let totals: QuoteTotals | null = null;
     if (!priceChanged && lineIssues.length === 0) {
@@ -493,12 +602,15 @@ export const quoteCart = async <DeliveryId>(
           }
         }
       }
+      if (order.outcome === "VALID") {
+        priceChanged = applyCutOffers(lines, order.lines ?? [], lineIssues, t) || priceChanged;
+      }
       totals = quoteTotals(order, shippingIncluded);
     }
     const issues = lineIssues.map((issue) => issue.message);
     return {
       canCheckout: !priceChanged && issues.length === 0 && totals !== null,
-      cart: { lines: quoted.map((line) => line.line), version: 3 },
+      cart: { lines, version: 3 },
       issues,
       lineIssues,
       priceChanged,

@@ -1,0 +1,1 @@
+ALTER TABLE "demo_merchandise"."stock_movements" ADD COLUMN "whole_bar_count" integer;

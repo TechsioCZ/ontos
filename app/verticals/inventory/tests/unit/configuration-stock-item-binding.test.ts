@@ -87,7 +87,7 @@ const configuredSelection = (input: {
 const exactMeaning = (id: string) => ({ id, kind: 'CONFIGURED_SELECTION' as const });
 
 const stockItem = (input: {
-  readonly exactSelectionMeaning: ReturnType<typeof exactMeaning>;
+  readonly exactSelectionMeaning: typeof StockItemSchema.fields.exactSelectionMeaning.Encoded;
   readonly id: string;
   readonly unitRef: StockItem['unitRef'];
 }) =>
@@ -108,7 +108,7 @@ const stockItem = (input: {
 
 const binding = (input: {
   readonly catalogSelection: ReturnType<typeof configuredSelection>;
-  readonly exactSelectionMeaning: ReturnType<typeof exactMeaning>;
+  readonly exactSelectionMeaning: typeof CatalogToStockBindingSchema.fields.exactSelectionMeaning.Encoded;
   readonly id: string;
   readonly stockItem: ReturnType<typeof stockItem>;
 }) =>
@@ -184,6 +184,34 @@ const resolverFor = (
 };
 
 describe('Configuration Stock Item Binding', () => {
+  it.effect('does not resolve a cut piece against its uncut source variant', () =>
+    Effect.gen(function* rejectRawStockSubstitution() {
+      const uncutSelection = Schema.decodeUnknownSync(CatalogSelectionSchema)({ productRef, variantRef });
+      const uncutMeaning = { id: 'catalog-owner:uncut-6000-mm-bar', kind: 'PRODUCT_VARIANT' as const };
+      const item = stockItem({
+        exactSelectionMeaning: uncutMeaning,
+        id: '81252525-2525-4525-8525-252525252525',
+        unitRef: pieceUnitRef,
+      });
+      const uncutBinding = binding({
+        catalogSelection: uncutSelection,
+        exactSelectionMeaning: uncutMeaning,
+        id: '81262626-2626-4626-8626-262626262626',
+        stockItem: item,
+      });
+      const requested = demand({
+        catalogSelection: configuredSelection({ length: '1000' }),
+        exactSelectionMeaning: exactMeaning('catalog-owner:cut-1000-mm-piece'),
+        occurrence: 'purchase-demand-two-1000-mm-pieces',
+        quantity: '2',
+        unitRef: pieceUnitRef,
+      });
+      const error = yield* resolverFor([uncutBinding], [item]).resolve(requested).pipe(Effect.flip);
+
+      expect(error.reason).toBe('MISSING_BINDING');
+    }),
+  );
+
   it.effect('keeps a 500 mm configured attribute separate from a request for 2 pieces', () =>
     Effect.gen(function* preservePieceQuantity() {
       const selection = configuredSelection({ length: '500' });

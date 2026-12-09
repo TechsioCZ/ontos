@@ -16,6 +16,9 @@ const skipNotice = (cs: Dictionary, sku: string, reason: ReorderSkipReason) => {
   if (reason === "availability-unknown") {
     return cs.account.reorder.availabilityUnknown(sku);
   }
+  if (reason === "configure-cut") {
+    return cs.account.reorder.configureCut(sku);
+  }
   return cs.account.reorder.notOffered(sku);
 };
 
@@ -34,7 +37,12 @@ const reorderItem = Schema.declare<CartLine>((cause): cause is CartLine => isReo
 const skippedLine = Schema.declare(
   Schema.is(
     Schema.Struct({
-      reason: Schema.Literals(["not-offered", "price-unavailable", "availability-unknown"]),
+      reason: Schema.Literals([
+        "not-offered",
+        "price-unavailable",
+        "availability-unknown",
+        "configure-cut",
+      ]),
       sku: Schema.String,
     }),
   ),

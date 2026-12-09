@@ -90,6 +90,10 @@ interface QuoteOwnerFixture {
     "outcome" | "totalMinor" | "totalVatMinor"
   > & {
     issues: OwnerIssue[];
+    lines?: Pick<
+      (typeof StorefrontOrderResultSchema.Encoded.lines)[number],
+      "productId" | "variantId" | "cut"
+    >[];
   };
 }
 let catalog: QuoteCatalogFixture;
@@ -202,6 +206,48 @@ const quoteInRequest = async (...args: Parameters<typeof quoteCart>) => {
 };
 
 describe("server cart quote", () => {
+  it("returns the owner's breakdown and requires confirmation if the cutting charge changes", async () => {
+    const cut = { cutLengthMm: 1000, pieceCount: 2 };
+    const cutQuote = {
+      ...cut,
+      bars: 1,
+      cutCount: 2,
+      cuttingGrossMinor: 2420,
+      cuttingVatMinor: 420,
+      kerfMm: 3,
+      productionLengthMm: 6000,
+    };
+    catalog = {
+      products: [product({ orderQuantityMode: "MINIMUM_MULTIPLE", packageQuantity: 6, unit: "m" })],
+      revision: 3,
+    };
+    ownerAnswer = {
+      storefrontOrder: {
+        issues: [],
+        lines: [{ cut: cutQuote, productId: "p", variantId: "v" }],
+        outcome: "VALID",
+        totalMinor: 2662,
+        totalVatMinor: 462,
+      },
+    };
+    const initial = cart(2, 121);
+    const line = { ...initial.lines[0], cut, unit: "m" };
+    const preview = await quoteInRequest({ ...initial, lines: [line] });
+    expect(preview).toMatchObject({ canCheckout: true, cart: { lines: [{ cut, cutQuote }] } });
+    const sent = await actionRequests()[0]?.clone().json();
+    expect(sent.command.lines[0]).toMatchObject({ cut, quantity: 2 });
+    expect(sent.command.lines[0]).not.toHaveProperty("expectedCutGrossMinor");
+    const changed = await quoteInRequest({
+      ...initial,
+      lines: [{ ...line, cutQuote: { ...cutQuote, cuttingGrossMinor: 2000 } }],
+    });
+    expect(changed).toMatchObject({
+      canCheckout: false,
+      cart: { lines: [{ cutQuote }] },
+      priceChanged: true,
+    });
+  });
+
   it("keeps an owner packaging rejection visible after valid piece-step validation", async () => {
     catalog = {
       products: [

@@ -219,10 +219,10 @@ export const SiteHeader = () => {
               <Image
                 alt=""
                 className="sf-brand__logo"
-                height={61}
+                height={246}
                 priority
                 src={brand.logo.header}
-                width={380}
+                width={1200}
               />
             ) : (
               <span aria-hidden="true" className="sf-brand__wordmark">

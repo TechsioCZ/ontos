@@ -1,7 +1,8 @@
+import { OrderCutSnapshotSchema } from "@app/merchandise/domain/merchandise-model";
 import { Effect, Option, Result, Schema } from "effect";
 
 import type { CartLine, CartState } from "./cart-state";
-import { createEmptyCart, normalizeOrderQuantity } from "./cart-state";
+import { CartCutRequestSchema, createEmptyCart, normalizeOrderQuantity } from "./cart-state";
 
 const positiveQuantity = Schema.Finite.check(Schema.isGreaterThan(0));
 const nonNegativePrice = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
@@ -13,6 +14,8 @@ const storedOptional = <S extends Schema.Constraint>(schema: S) =>
   );
 
 const storedLineSchema = Schema.Struct({
+  cut: Schema.optionalKey(CartCutRequestSchema),
+  cutQuote: storedOptional(OrderCutSnapshotSchema),
   imageAlt: Schema.String,
   imageSrc: Schema.String,
   minimumQuantity: positiveQuantity,
@@ -37,29 +40,55 @@ const storedCartSchema = Schema.fromJsonString(
   Schema.Struct({ lines: Schema.Array(Schema.Unknown), version: Schema.Literal(3) }),
 );
 
+const parseStoredLine = (
+  candidate: (typeof storedCartSchema.Type.lines)[number],
+): CartLine | undefined => {
+  if (
+    Schema.is(Schema.JsonObject)(candidate) &&
+    ("cutLengthMm" in candidate || "pieceCount" in candidate || "catalogSelection" in candidate)
+  ) {
+    return undefined;
+  }
+  const decoded = Schema.decodeUnknownResult(storedLineSchema)(candidate);
+  if (Result.isFailure(decoded)) {
+    return undefined;
+  }
+  const line: CartLine = { ...decoded.success };
+  if (line.priceExcludingVatMinor !== undefined && line.priceExcludingVatMinor > line.priceMinor) {
+    delete line.priceExcludingVatMinor;
+  }
+  if (line.cut !== undefined) {
+    const length = line.cut.cutLengthMm * line.cut.pieceCount;
+    if (
+      line.unit !== "m" ||
+      line.variantId === undefined ||
+      !Number.isSafeInteger(length) ||
+      length / 1000 !== line.quantity
+    ) {
+      return undefined;
+    }
+    if (
+      line.cutQuote?.cutLengthMm !== line.cut.cutLengthMm ||
+      line.cutQuote.pieceCount !== line.cut.pieceCount
+    ) {
+      delete line.cutQuote;
+    }
+    return line;
+  }
+  delete line.cutQuote;
+  const quantity = normalizeOrderQuantity(line, line.quantity);
+  return quantity > 0 ? { ...line, quantity } : undefined;
+};
+
 export const parseStoredCart = (value: string | null): CartState => {
   const parsed = Schema.decodeUnknownResult(storedCartSchema)(value);
   if (Result.isFailure(parsed)) {
     return createEmptyCart();
   }
 
-  const lines: CartLine[] = [];
-  for (const candidate of parsed.success.lines) {
-    const decoded = Schema.decodeUnknownResult(storedLineSchema)(candidate);
-    if (Result.isFailure(decoded)) {
-      continue;
-    }
-    const line: CartLine = { ...decoded.success };
-    if (
-      line.priceExcludingVatMinor !== undefined &&
-      line.priceExcludingVatMinor > line.priceMinor
-    ) {
-      delete line.priceExcludingVatMinor;
-    }
-    const quantity = normalizeOrderQuantity(line, line.quantity);
-    if (quantity > 0) {
-      lines.push({ ...line, quantity });
-    }
-  }
+  const lines = parsed.success.lines.flatMap((candidate) => {
+    const line = parseStoredLine(candidate);
+    return line === undefined ? [] : [line];
+  });
   return { lines, version: 3 };
 };

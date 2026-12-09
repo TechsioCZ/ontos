@@ -90,6 +90,7 @@ export interface ProductDetailViewProps {
   readonly category?: CategoryTrail | null;
   /** Path labels of the product's categories (additional ones included). */
   readonly categoryTrails?: readonly CategoryTrail[];
+  readonly cuttingCapability?: 'configure' | undefined;
   readonly hasCategoryTree?: boolean;
   /** The newest page of the product's ledger (oldest first) and whether older movements exist (loaded on request). */
   readonly ledger: { readonly hasOlder: boolean; readonly movements: readonly LedgerMovement[] };
@@ -604,6 +605,7 @@ export const ProductDetailView = ({
   canMoveStock = canWrite,
   category = null,
   categoryTrails = NO_TRAILS,
+  cuttingCapability,
   hasCategoryTree = false,
   ledger,
   markets = NO_MARKETS,
@@ -744,6 +746,7 @@ export const ProductDetailView = ({
             <SymmyWriteThroughNote product={product} />
             <VariantsPanel
               active={tab === 'variants'}
+              canConfigureCutting={cuttingCapability === 'configure'}
               canMoveStock={canMoveStock}
               canWrite={canWrite}
               onCommitted={onCommitted}

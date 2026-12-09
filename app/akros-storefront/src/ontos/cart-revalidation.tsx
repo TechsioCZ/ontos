@@ -1,11 +1,18 @@
 "use client";
+import { OrderCutSnapshotSchema } from "@app/merchandise/domain/merchandise-model";
 import { createContext, useContext, useEffect, useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
 import { Schema } from "effect";
 import { Button } from "@techsio/ui-kit/atoms/button";
 import { useCart } from "@/features/cart/cart-provider";
 import { useCheckoutDeliveryId } from "@/features/checkout/checkout-provider";
-import { getCartSubtotal, getLineTotal, formatQuantity } from "@/features/cart/cart-state";
+import {
+  CartCutRequestSchema,
+  cartLineKey,
+  getCartSubtotal,
+  getLineTotal,
+  formatQuantity,
+} from "@/features/cart/cart-state";
 import type { CartState } from "@/features/cart/cart-state";
 import { useDictionary, useFormatPrice } from "./market-context";
 import { marketRequestHeaders } from "./market-locale";
@@ -47,6 +54,8 @@ export interface CartQuoteState {
 }
 
 const quoteLine = Schema.Struct({
+  cut: Schema.optionalKey(CartCutRequestSchema),
+  cutQuote: Schema.optionalKey(OrderCutSnapshotSchema),
   imageAlt: Schema.String,
   imageSrc: Schema.String,
   minimumQuantity: Schema.Number,
@@ -121,8 +130,7 @@ const refreshSalesLimits = (cart: CartState, quote: Quote): CartState => {
     ...cart,
     lines: cart.lines.map((line) => {
       const current = quote.cart.lines.find(
-        (candidate) =>
-          candidate.productId === line.productId && candidate.variantId === line.variantId,
+        (candidate) => cartLineKey(candidate) === cartLineKey(line),
       );
       return current
         ? {
@@ -296,6 +304,9 @@ const useCartQuoteValue = (): CartQuoteState => {
   const quoteFailure = cs.cart.quote.failure;
   const { cart, dispatch, ready } = useCart();
   const enabled = ready && cart.lines.length > 0;
+  const pendingCut = cart.lines.some(
+    (line) => line.cut !== undefined && line.cutQuote === undefined,
+  );
   const deliveryId = useCheckoutDeliveryId();
   const fingerprint = JSON.stringify({ cart, deliveryId });
   const [store, setStore] = useState(createQuoteStore);
@@ -305,20 +316,24 @@ const useCartQuoteValue = (): CartQuoteState => {
     store.getServerSnapshot,
   );
   useEffect(
-    () => store.attach({ cart, deliveryId, dispatch, enabled, quoteFailure }),
-    [cart, deliveryId, dispatch, enabled, quoteFailure, store],
+    () =>
+      store.attach({ cart, deliveryId, dispatch, enabled: enabled && !pendingCut, quoteFailure }),
+    [cart, deliveryId, dispatch, enabled, pendingCut, quoteFailure, store],
   );
   const quote =
-    verified?.fingerprint === fingerprint && now - verified.startedAt < 9750
+    !pendingCut && verified?.fingerprint === fingerprint && now - verified.startedAt < 9750
       ? verified.quote
       : null;
-  const status = getQuoteStatus(quote, error);
+  const currentError = pendingCut ? cs.product.cutting.offerUnavailable : error;
+  const status = getQuoteStatus(quote, currentError);
   const canContinue = !enabled || quote?.canCheckout === true;
   return {
-    blockedReason: getBlockedReason(canContinue, status, quote, cs.cart.quote.blocked),
+    blockedReason: pendingCut
+      ? currentError
+      : getBlockedReason(canContinue, status, quote, cs.cart.quote.blocked),
     canContinue,
     enabled,
-    error,
+    error: currentError,
     lineIssues: (productId, variantId) =>
       (quote?.lineIssues ?? []).filter(
         (issue) =>
@@ -353,9 +368,7 @@ const QuotePriceChanges = ({ quote }: { quote: Quote }) => {
       <p>{cs.cart.quote.priceChangedHint}</p>
       <ul className="my-4 grid gap-4">
         {quote.cart.lines.map((next) => {
-          const previous = cart.lines.find(
-            (line) => line.productId === next.productId && line.variantId === next.variantId,
-          );
+          const previous = cart.lines.find((line) => cartLineKey(line) === cartLineKey(next));
           if (!previous || previous.priceMinor === next.priceMinor) {
             return null;
           }

@@ -166,6 +166,8 @@ export const sk: Dictionary = {
       actionLabel: (orderNumber: string) => `Objednať znova ${orderNumber}`,
       added: (lines: number) => `Pridané položky: ${formatCount(lines)}.`,
       availabilityUnknown: (sku: string) => `${sku}: dostupnosť teraz nemožno overiť.`,
+      configureCut: (sku: string) =>
+        `${sku}: dĺžku a počet dielov zadajte znova na stránke produktu.`,
       currentPrices: "Položky sú v košíku za aktuálne ceny, nie za ceny z objednávky.",
       failed: "Objednávku sa nepodarilo zopakovať.",
       goToCart: "Prejsť do košíka",
@@ -374,6 +376,11 @@ export const sk: Dictionary = {
     },
     loading: "Načítavam košík…",
     miniCart: {
+      cutLength: (lengthMm: string) => `${lengthMm} mm / diel`,
+      cutPieces: (pieces: number) => {
+        const plural = pieces < 5 ? "diely" : "dielov";
+        return `${formatCount(pieces)} ${pieces === 1 ? "diel" : plural}`;
+      },
       itemFew: "položky",
       itemPlural: "položiek",
       itemSingular: "položka",
@@ -891,6 +898,30 @@ export const sk: Dictionary = {
     cannotBuyNow: "Kúpiť ju preto teraz nemožno.",
     chooseVariant: "Vybrať variant",
     code: "Kód",
+    cutting: {
+      add: "Vložiť do košíka",
+      billableCuts: (count: number) => `Platené rezy (${count}×)`,
+      cuts: (count: number) => `Rezanie (${count}×)`,
+      excludingVat: (text: string) => `${text} bez DPH`,
+      help: "Potrebujete poradiť?",
+      includingVat: (text: string) => `${text} s DPH`,
+      increment: "Krok delenia",
+      insufficientBars:
+        "Pre zadané diely nie je na sklade dosť celých tyčí. Upravte dĺžku alebo počet dielov.",
+      invalidLength: "Zadajte dĺžku v povolenom rozsahu a kroku.",
+      invalidPieceCount: "Zadajte celý kladný počet dielov.",
+      material: "Materiál",
+      offerUnavailable: "Cenu a dostupnosť rezania teraz nemožno overiť.",
+      pieceCount: "Počet dielov (ks)",
+      pilot: "Skúšobný režim",
+      productionLength: "Výrobná dĺžka",
+      rate: "Cena rezu",
+      requestedPieces: "Požadované diely",
+      summary: "Cena narezaných dielov",
+      title: "Delenie profilov",
+      totalExcludingVat: "Celkom bez DPH",
+      variantCode: (sku: string) => `Kód variantu: ${sku}`,
+    },
     decrementPackages: "Znížiť počet balení",
     decrementQuantity: "Znížiť množstvo",
     details: "Popis produktu",
