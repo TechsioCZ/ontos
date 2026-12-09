@@ -117,6 +117,7 @@ import { PortalCounterpartySubjectsApi } from './apis/portal-counterparty-subjec
 import { PreparePurchaseProposalBasisActionApi } from './apis/prepare-purchase-proposal-basis-action.ts';
 import { PricingPurchaseContextVerificationApi } from './apis/pricing-purchase-context-verification.ts';
 import { PrivacyMeasureExecutionApi } from './apis/privacy-measure-execution.ts';
+import { PrivacyRetentionObligationsApi } from './apis/privacy-retention-obligations.ts';
 import { ProfileReconciliationReadApi } from './apis/profile-reconciliation-read.ts';
 import { PurchaseCurrencyPolicyCurrentApi } from './apis/purchase-currency-policy-current.ts';
 import { PurchaseCurrencyResolutionApi } from './apis/purchase-currency-resolution.ts';
@@ -321,6 +322,7 @@ type CommerceCustomerContextApiGroups = GroupsOf<
   | typeof PreparePurchaseProposalBasisActionApi
   | typeof PricingPurchaseContextVerificationApi
   | typeof PrivacyMeasureExecutionApi
+  | typeof PrivacyRetentionObligationsApi
   | typeof ProfileReconciliationReadApi
   | typeof PurchaseCurrencyPolicyCurrentApi
   | typeof PurchasingContextResolutionApi
@@ -494,6 +496,7 @@ export const commerceCustomerContextApi: CommerceCustomerContextHttpApi = HttpAp
   .addHttpApi(PreparePurchaseProposalBasisActionApi)
   .addHttpApi(PricingPurchaseContextVerificationApi)
   .addHttpApi(PrivacyMeasureExecutionApi)
+  .addHttpApi(PrivacyRetentionObligationsApi)
   .addHttpApi(ProfileReconciliationReadApi)
   .addHttpApi(PurchaseCurrencyPolicyCurrentApi)
   .addHttpApi(PurchaseCurrencyResolutionApi)

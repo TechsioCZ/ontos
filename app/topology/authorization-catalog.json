@@ -10333,6 +10333,38 @@
         },
         {
           "accessDeclaration": {
+            "key": "commerce.customer-context.privacy-retention-obligations.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "privacy-retention-obligations",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.customer-context.api.privacy-retention-obligations",
+            "moduleKey": "commerce.customer-context",
+            "role": "api",
+            "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "privacy"
+            ],
+            "subject": "rights"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "commerce.customer-context.profile-reconciliation.open",
             "kind": "action",
             "modes": [

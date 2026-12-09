@@ -13,17 +13,13 @@
  * automatically: no state transition, trigger or sweep clears it (#1606 addendum §5, #1598 R1-R9 §3).
  */
 
-/** The facts the material cannot be retained or disposed of without. Each is supplied by its owner, never defaulted. */
-export const SEALED_PROOF_RETENTION_PENDING_INPUTS = [
-  'PROCESSING_PURPOSE_VERSION',
-  'PROCESSING_SCOPE',
-  'DATA_CATEGORIES',
-  'CONTROLLER_AND_ROLE',
-  'RETENTION_RULE_IDENTITY_VERSION',
-  'BUSINESS_START_EVENT_CONFIRMATION',
-  'LEGAL_HOLD_APPLICABILITY',
-  'HUMAN_DISPOSITION_OWNER',
-] as const;
+import {
+  PRIVACY_RETENTION_PENDING_INPUTS,
+  SEALED_PROOF_UNUSABLE_STATES,
+} from '../../shared/apis/privacy-retention-obligations.ts';
+
+/** The facts the material cannot be retained or disposed of without, as published to Privacy. Never defaulted. */
+export const SEALED_PROOF_RETENTION_PENDING_INPUTS = PRIVACY_RETENTION_PENDING_INPUTS;
 
 export interface SealedProofRetentionObligation {
   readonly category: 'SEALED_INVITATION_PROOF_MATERIAL';
@@ -41,7 +37,7 @@ export interface SealedProofRetentionObligation {
     readonly table: 'counterparty_invitation_claim_proofs';
   };
   /** The proof states under which the material is no longer released but is still kept. */
-  readonly unusableWhen: readonly ['EXPIRED', 'REVOKED', 'CLAIMED', 'SUPERSEDED'];
+  readonly unusableWhen: typeof SEALED_PROOF_UNUSABLE_STATES;
 }
 
 export const SEALED_PROOF_RETENTION_OBLIGATION: SealedProofRetentionObligation = Object.freeze({
@@ -55,5 +51,5 @@ export const SEALED_PROOF_RETENTION_OBLIGATION: SealedProofRetentionObligation =
     columns: ['sealed_delivery_material'] as const,
     table: 'counterparty_invitation_claim_proofs' as const,
   }),
-  unusableWhen: ['EXPIRED', 'REVOKED', 'CLAIMED', 'SUPERSEDED'] as const,
+  unusableWhen: SEALED_PROOF_UNUSABLE_STATES,
 });
