@@ -12,7 +12,7 @@ import {
   EmailDeliveryUnavailable,
 } from './server.ts';
 import { ResendEmailDeliveryConfigurationError } from './configuration-error.ts';
-import { Config, ConfigProvider, Context, Effect, Layer, Match, Option, Redacted, Ref, Schema } from 'effect';
+import { Config, ConfigProvider, Context, Effect, Layer, Match, Option, Redacted, Schema } from 'effect';
 import type { Duration } from 'effect';
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from 'effect/http';
 
@@ -308,13 +308,20 @@ const errorNameOf = (response: HttpClientResponse.HttpClientResponse): Effect.Ef
       )
     : Effect.succeedNone;
 
+/**
+ * One submission. The request and a success body are each bound by the configured timeout. Once a refusal status has
+ * arrived it is proven by the status alone: the read of its error name has its own bound and, if the body stalls, the
+ * refusal the status proves is answered, never an unknown outcome.
+ */
 const submitWith = (
   httpClient: HttpClient.HttpClient,
   configuration: ResendEmailDeliveryConfigValue,
   request: HttpClientRequest.HttpClientRequest,
-  provenByStatus: Ref.Ref<Option.Option<EmailDeliveryError>>,
-): Effect.Effect<EmailDeliveryReceipt, EmailDeliveryError> =>
-  httpClient.execute(request).pipe(
+): Effect.Effect<EmailDeliveryReceipt, EmailDeliveryError> => {
+  const duration = configuration.timeout ?? DEFAULT_RESEND_TIMEOUT;
+  return httpClient.execute(request).pipe(
+    Effect.catchTag('HttpClientError', () => Effect.fail(transportFailure())),
+    Effect.timeoutOrElse({ duration, orElse: () => Effect.fail(timedOut()) }),
     Effect.flatMap((response) => {
       if (response.status >= 200 && response.status < 300) {
         return HttpClientResponse.schemaBodyJson(ResendResponseSchema, { onExcessProperty: 'ignore' })(response).pipe(
@@ -323,6 +330,7 @@ const submitWith = (
             SchemaError: invalidResponseFailure,
           }),
           Effect.map(({ id }) => ({ accepted: true as const, id })),
+          Effect.timeoutOrElse({ duration, orElse: () => Effect.fail(timedOut()) }),
         );
       }
       // A redirect says neither that the submission was accepted nor that it was refused. An opaque one has status 0.
@@ -332,20 +340,15 @@ const submitWith = (
         );
       }
       const retryAfter = response.headers['retry-after'];
-      return Ref.set(provenByStatus, Option.some(classifyRefused(response.status, undefined, retryAfter))).pipe(
-        Effect.flatMap(() => errorNameOf(response)),
+      return errorNameOf(response).pipe(
+        Effect.timeoutOrElse({ duration, orElse: () => Effect.succeedNone }),
         Effect.flatMap((name) =>
           Effect.fail(classifyRefused(response.status, Option.getOrUndefined(name), retryAfter)),
         ),
       );
     }),
-    Effect.catchTag('HttpClientError', () => Effect.fail(transportFailure())),
-    Effect.timeoutOrElse({
-      duration: configuration.timeout ?? DEFAULT_RESEND_TIMEOUT,
-      orElse: () =>
-        Ref.get(provenByStatus).pipe(Effect.flatMap((proven) => Effect.fail(Option.getOrElse(proven, timedOut)))),
-    }),
   );
+};
 
 const sendWithResend = (
   httpClient: HttpClient.HttpClient,
@@ -370,11 +373,7 @@ const sendWithResend = (
   if (message.idempotencyKey !== undefined) {
     request = HttpClientRequest.setHeader(request, 'idempotency-key', message.idempotencyKey);
   }
-  // Once a refusal status has arrived it is proven by the status alone: if its body then stalls past the timeout, the
-  // refusal the status proves is answered, never an unknown outcome.
-  return Ref.make(Option.none<EmailDeliveryError>()).pipe(
-    Effect.flatMap((provenByStatus) => submitWith(httpClient, configuration, request, provenByStatus)),
-  );
+  return submitWith(httpClient, configuration, request);
 };
 
 const parseConfig = Effect.fn('ResendEmailDeliveryConfig.parse')(function* parseConfigEffect(

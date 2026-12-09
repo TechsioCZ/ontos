@@ -48,13 +48,40 @@ const IMPORTABLE = new Map<string, ReadonlyMap<string, ReadonlySet<string>>>([
       ['Duration', new Set<string>()],
       [
         'Effect',
-        new Set(['catchTag', 'catchTags', 'fail', 'flatMap', 'fn', 'gen', 'map', 'timeoutOrElse', 'updateContext']),
+        new Set([
+          'catchTag',
+          'catchTags',
+          'fail',
+          'flatMap',
+          'fn',
+          'gen',
+          'map',
+          // an unreadable refusal body is no name; the refusal status alone still answers (#1649 F3, F4)
+          'orElseSucceed',
+          'succeedNone',
+          'timeoutOrElse',
+          'updateContext',
+        ]),
       ],
       ['Layer', new Set(['effect'])],
+      // pure matching of the error name Resend answers a 409 or 429 with; no behaviour beyond choosing a typed refusal
+      ['Match', new Set(['is', 'orElse', 'value', 'when'])],
+      // the name of a refusal, present or not
+      ['Option', new Set(['getOrElse', 'getOrUndefined', 'none', 'some'])],
       ['Redacted', new Set(['value'])],
       [
         'Schema',
-        new Set(['Int', 'Literals', 'String', 'Struct', 'TaggedError', 'isMaxLength', 'isMinLength', 'optionalKey']),
+        new Set([
+          'Int',
+          'Literals',
+          'String',
+          'Struct',
+          'TaggedError',
+          'isGreaterThanOrEqualTo',
+          'isMaxLength',
+          'isMinLength',
+          'optionalKey',
+        ]),
       ],
     ]),
   ],
@@ -72,7 +99,8 @@ const IMPORTABLE = new Map<string, ReadonlyMap<string, ReadonlySet<string>>>([
  * The runtime globals a module may name: no `fetch`, timer, `eval`, `require`, `process`, `Map`, `Worker` or `Bun`.
  * `Object` is there for reading a message's tags only; like an imported name, it may be used for nothing else.
  */
-const GLOBALS: ReadonlySet<string> = new Set(['URL', 'undefined']);
+// `Number` converts a `retry-after` the provider sent as digits to seconds, nothing else
+const GLOBALS: ReadonlySet<string> = new Set(['Number', 'URL', 'undefined']);
 const GLOBAL_MEMBERS = new Map<string, ReadonlySet<string>>([['Object', new Set(['entries'])]]);
 const COMPUTED = 'computed load';
 const GLOBAL_REQUIRE = 'global require';
