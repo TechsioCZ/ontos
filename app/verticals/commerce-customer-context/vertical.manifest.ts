@@ -177,6 +177,8 @@ import { preparePurchaseProposalBasisAction } from './src/actions/prepare-purcha
 import { PricingPurchaseContextVerificationApi } from './shared/apis/pricing-purchase-context-verification.ts';
 import { pricingPurchaseContextVerificationRead } from './src/api/pricing-purchase-context-verification.read.ts';
 import { PrivacyMeasureExecutionApi } from './shared/apis/privacy-measure-execution.ts';
+import { PrivacyRetentionObligationsApi } from './shared/apis/privacy-retention-obligations.ts';
+import { privacyRetentionObligationsRead } from './src/api/privacy-retention-obligations.read.ts';
 import { profileReconciliationCaseResourceDescriptor } from './shared/resources/profile-reconciliation-case.ts';
 import { ProfileReconciliationReadApi } from './shared/apis/profile-reconciliation-read.ts';
 import { purchaseApprovalRequestResourceDescriptor } from './shared/resources/purchase-approval-request.ts';
@@ -509,6 +511,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
       'portal-counterparty-subjects': PortalCounterpartySubjectsApi,
       'pricing-purchase-context-verification': PricingPurchaseContextVerificationApi,
       'privacy-measure-execution': PrivacyMeasureExecutionApi,
+      'privacy-retention-obligations': PrivacyRetentionObligationsApi,
       'profile-reconciliation-read': ProfileReconciliationReadApi,
       'purchase-currency-policy-current': PurchaseCurrencyPolicyCurrentApi,
       'purchase-currency-resolution': PurchaseCurrencyResolutionApi,
@@ -761,6 +764,11 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         apiKey: 'pricing-purchase-context-verification',
         operationKey: 'pricingPurchaseContextVerification.execute',
         registration: pricingPurchaseContextVerificationRead,
+      },
+      {
+        apiKey: 'privacy-retention-obligations',
+        operationKey: 'privacyRetentionObligations.execute',
+        registration: privacyRetentionObligationsRead,
       },
       {
         apiKey: 'purchasing-context-resolution',
