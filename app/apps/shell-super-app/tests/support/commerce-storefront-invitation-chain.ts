@@ -8,6 +8,7 @@ import { Reactivity } from 'effect/reactivity';
 import {
   StorefrontCounterpartyInvitationCreateResponseSchema,
   StorefrontCounterpartyInvitationDeliveryResponseSchema,
+  StorefrontCounterpartyInvitationReadResponseSchema,
 } from '../../../../packages/commerce-storefront-api-contracts/src/counterparty-invitation.ts';
 import { StorefrontMeReadResponseSchema } from '../../../../packages/commerce-storefront-api-contracts/src/me.ts';
 import { CounterpartyInvitationReleaseRequestSchema } from '../../../../packages/counterparty-invitation-contracts/src/apis/counterparty-invitation-release.ts';
@@ -265,6 +266,36 @@ export const makeInvitationOwnerReads = Effect.fn('InvitationChain.ownerReads')(
     return yield* attached.transports.release(request);
   });
 
+  /**
+   * What the owner's outcome observer records for the invitation's NEWEST proof once Communications published an outcome
+   * for its message, through the owner's own routine in the invitation's Tenant and company. No Communications request
+   * exists in this world (see the evidence's "Not proven: transport"): the test is the writer, not the observer worker.
+   */
+  const recordOutcomeOfNewestProof = (invitationId: string, outcome: 'FAILED' | 'PENDING' | 'SENT') =>
+    accessCase.admin
+      .unsafe(
+        `do $record$
+         declare newest text; result text;
+         begin
+           perform set_config('ontos.tenant_id', '${tenantId}', true);
+           perform set_config('ontos.legal_entity_id', '${legalEntityId}', true);
+           select proof.proof_reference into newest
+             from commerce_customer_context.counterparty_invitation_claim_proofs as proof
+            where proof.tenant_id = '${tenantId}'::uuid and proof.invitation_id = '${invitationId}'::uuid
+            order by proof.created_at desc, proof.counterparty_invitation_claim_proof_id desc
+            limit 1;
+           select recorded.operation_outcome into result
+             from commerce_customer_context.record_invitation_communication_outcome(
+                    '${tenantId}'::uuid, '${legalEntityId}'::uuid, '${invitationId}'::uuid, newest, '${outcome}', null
+                  ) as recorded;
+           if result is distinct from 'RECORDED' then
+             raise exception 'the owner recorded nothing';
+           end if;
+         end
+         $record$`,
+      )
+      .pipe(Effect.asVoid, Effect.orDie);
+
   return {
     attached,
     deliveries,
@@ -274,6 +305,7 @@ export const makeInvitationOwnerReads = Effect.fn('InvitationChain.ownerReads')(
     invitationOf,
     outboxMentions,
     proofsOf,
+    recordOutcomeOfNewestProof,
     release,
   };
 });
@@ -526,7 +558,16 @@ export const startInvitationChain = Effect.fn('InvitationChain.start')(function*
     });
     const delivery = yield* decodedAs(world, answer, StorefrontCounterpartyInvitationDeliveryResponseSchema, 201);
     expect(delivery.outcome).toBe('RESENT');
-    return delivery.invitation.revision;
+    return { delivery: delivery.delivery, revision: delivery.invitation.revision };
+  });
+
+  /** The invitation and the delivery its owner recorded, read over the storefront API as the signed-in customer. */
+  const read = Effect.fn('InvitationChain.read')(function* read(
+    reader: ChainSession,
+    invitation: { readonly invitationId: string },
+  ) {
+    const answer = yield* reader.call(`${invitations}/${invitation.invitationId}?scope=COUNTERPARTY`);
+    return yield* decodedAs(world, answer, StorefrontCounterpartyInvitationReadResponseSchema, 200);
   });
 
   const revoke = Effect.fn('InvitationChain.revoke')(function* revoke(
@@ -613,6 +654,7 @@ export const startInvitationChain = Effect.fn('InvitationChain.start')(function*
     ledger,
     organization,
     owner,
+    read,
     release: releaseLatest,
     releasedClaim,
     resend,

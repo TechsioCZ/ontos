@@ -65,17 +65,26 @@ const claimInvocationsOf = (chain: InvitationChain, person: Person) =>
     )
     .pipe(Effect.orDie);
 
-/** Fails the transaction that writes a SECOND grant row of the person, so that the first one was written in it. */
+/**
+ * Fails the transaction that writes a SECOND grant row of the person, so that the first one was written in it. The
+ * trigger counts each time it fires in a sequence, which a rolled back transaction does not undo: that count is the proof
+ * that the fault, and not any other 503, ended the claim.
+ */
 const failingTheSecondGrantOf = (chain: InvitationChain, person: Person) =>
   Effect.gen(function* installFault() {
     const sql = sqlOf(chain.world.accessCase);
     const name = `ontos_test_second_grant_${person.principalId.replaceAll('-', '')}`;
-    const remove = sql(`drop function if exists public.${name}() cascade`).pipe(Effect.orDie);
+    const remove = sql(`drop function if exists public.${name}() cascade`).pipe(
+      Effect.andThen(sql(`drop sequence if exists public.${name}_fired`)),
+      Effect.orDie,
+    );
     yield* Effect.addFinalizer(() => remove);
+    yield* sql(`create sequence public.${name}_fired`);
     yield* sql(`create function public.${name}() returns trigger language plpgsql security definer as $$
       begin
         if exists (select 1 from commerce_customer_context.counterparty_commerce_access_grants
                    where tenant_id = new.tenant_id and principal_id = new.principal_id) then
+          perform nextval('public.${name}_fired');
           raise exception 'FICTIONAL failure of the second grant';
         end if;
         return new;
@@ -84,7 +93,15 @@ const failingTheSecondGrantOf = (chain: InvitationChain, person: Person) =>
       `create trigger ${name} before insert on commerce_customer_context.counterparty_commerce_access_grants
        for each row when (new.principal_id = '${person.principalId}') execute function public.${name}()`,
     );
-    return remove;
+    const firedTimes = chain.world.accessCase.admin
+      .unsafe<{ readonly fired: string }>(
+        `select case when is_called then last_value else 0 end::text as fired from public.${name}_fired`,
+      )
+      .pipe(
+        Effect.map(([row]) => Number(row?.fired)),
+        Effect.orDie,
+      );
+    return { firedTimes, remove };
   });
 
 /**
@@ -100,9 +117,11 @@ const recoversAClaimThatFailedMidway = Effect.fn(function* recoversAClaimThatFai
   const { invitationId } = yield* chain.create({ address: invitee.email, inviter: chain.inviters[0] });
   const { claim } = yield* chain.releasedClaim(invitationId);
   const key = yield* uuid;
-  const removeFault = yield* failingTheSecondGrantOf(chain, invitee);
+  const fault = yield* failingTheSecondGrantOf(chain, invitee);
   const failed = yield* chain.accept(session, invitationId, claim, key);
   expect({ status: failed.status, text: failed.text }).toMatchObject({ status: 503 });
+  // the injected trigger fired once, on the second grant row: any other 503 would leave the count at zero
+  expect(yield* fault.firedTimes).toBe(1);
   // the first grant was written inside the failed transaction and is gone with it
   expect(yield* chain.owner.grantRowsOf(invitee.principalId)).toBe(0);
   expect(yield* chain.counterpartiesOf(session)).toStrictEqual([]);
@@ -116,7 +135,7 @@ const recoversAClaimThatFailedMidway = Effect.fn(function* recoversAClaimThatFai
   // so the owner no longer releases a second copy of that proof, which is what keeps the secret single-use
   expect((yield* chain.release(invitationId)).claim).toBeUndefined();
 
-  yield* removeFault;
+  yield* fault.remove;
   // the storefront repeats the same request, under the same key, now that the owner can commit
   const recovered = yield* chain.accept(session, invitationId, claim, key);
   const accepted = yield* decodedAs(world, recovered, StorefrontInvitationAcceptanceResponseSchema);

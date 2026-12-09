@@ -2,6 +2,7 @@ import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { Effect, Layer, Redacted, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
+import { StorefrontInvitationDeliveryStateSchema } from '../../../../packages/commerce-storefront-api-contracts/src/counterparty-invitation.ts';
 import { StorefrontCounterpartyAccessListResponseSchema } from '../../../../packages/commerce-storefront-api-contracts/src/counterparty-access.ts';
 import { StorefrontInvitationAcceptanceResponseSchema } from '../../../../packages/commerce-storefront-api-contracts/src/invitation-acceptance.ts';
 import { makeCommerceExternalIdentityDeployment } from '../../api/auth/commerce-external-identity-deployment.ts';
@@ -89,6 +90,10 @@ const completesTheChain = Effect.fn(function* completesTheChain(
   const { created, invitationId } = yield* chain.create({ address: invitee.email, inviter: inviterSession });
   // CREATED is not DELIVERED, CLAIMED or GRANTED: the invitee holds nothing, and the owner says so
   expect(created.notices).toMatchObject([{ code: 'INVITATION_DELIVERY_UNCONFIRMED' }]);
+  // the owner recorded nothing about the new message, and no state of the storefront says "delivered" at all
+  expect(created.delivery).toStrictEqual({ state: 'NOT_OBSERVED' });
+  expect(created.delivery.state).not.toBe('DELIVERED');
+  expect(Schema.is(StorefrontInvitationDeliveryStateSchema)('DELIVERED')).toBe(false);
   yield* holdsNothing(chain, invitee, session);
   const staged = yield* chain.owner.proofsOf(invitationId);
   expect(staged).toHaveLength(1);
@@ -100,6 +105,8 @@ const completesTheChain = Effect.fn(function* completesTheChain(
 
   // the owner's protected release of that very message records the recipient and carries the proof
   const { claim, delivery, released } = yield* chain.releasedClaim(invitationId);
+  // This line only echoes the address the test seeded into the release's own address fact (double D2); the evidence that
+  // the release recorded the recipient is `recipient_recorded` below (the recipient digest) and the mismatch refusal.
   expect(Redacted.value(released.endpoint)).toBe(invitee.email);
   expect(claim.proofReference).toBe(delivery.proofReference);
   expect((yield* chain.owner.proofsOf(invitationId))[0]).toMatchObject({
@@ -229,8 +236,21 @@ const rotatesTheProofOnResend = Effect.fn(function* rotatesTheProofOnResend(chai
   const [inviterSession] = chain.inviters;
   const session = yield* chain.signedIn(invitee.email);
   const { created, invitationId } = yield* chain.create({ address: invitee.email, inviter: inviterSession });
+  expect(created.delivery).toStrictEqual({ state: 'NOT_OBSERVED' });
   const old = yield* chain.releasedClaim(invitationId);
-  yield* chain.resend(inviterSession, { invitationId }, created.invitation.revision);
+  // the first message's outcome, as the owner's observer would record it (double D6: no Communications request exists)
+  yield* chain.owner.recordOutcomeOfNewestProof(invitationId, 'SENT');
+  const before = yield* chain.read(inviterSession, { invitationId });
+  expect(before.delivery).toMatchObject({ state: 'PROVIDER_ACCEPTED' });
+  expect(before.delivery.observedAt).toBeDefined();
+  // the resend is a new message: its delivery is the new message's (nothing recorded yet), never the earlier one's
+  const resent = yield* chain.resend(inviterSession, { invitationId }, created.invitation.revision);
+  expect(resent.delivery).toStrictEqual({ state: 'NOT_OBSERVED' });
+  expect((yield* chain.read(inviterSession, { invitationId })).delivery).toStrictEqual({ state: 'NOT_OBSERVED' });
+  yield* chain.owner.recordOutcomeOfNewestProof(invitationId, 'FAILED');
+  const after = yield* chain.read(inviterSession, { invitationId });
+  expect(after.delivery).toMatchObject({ state: 'FAILED' });
+  expect(after.delivery.state).not.toBe('DELIVERED');
   const messages = yield* chain.owner.deliveriesOf(invitationId);
   expect(messages).toHaveLength(2);
   const fresh = yield* chain.releasedClaim(invitationId);
