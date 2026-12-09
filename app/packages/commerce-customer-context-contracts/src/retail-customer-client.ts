@@ -7,7 +7,10 @@ import type { Redacted } from 'effect';
 
 import { CounterpartyAccessActionViewApi, CounterpartyAccessReadApi } from './counterparty-access.ts';
 import { CounterpartyAccessInvitationAcceptanceViewApi } from './counterparty-access-invitation-acceptance.ts';
-import { CounterpartyAccessInvitationActionViewApi } from './counterparty-access-invitations.ts';
+import {
+  CounterpartyAccessInvitationActionViewApi,
+  CounterpartyAccessInvitationReadViewApi,
+} from './counterparty-access-invitations.ts';
 import { CounterpartyProfileReadApi } from './counterparty-profile.ts';
 import { CustomerChangeCommitViewApi } from './customer-change-commits.ts';
 import { CustomerPaymentTermsReadApi } from './customer-payment-terms.ts';
@@ -75,6 +78,13 @@ export const counterpartyAccessInvitationActionClient = (
 ) =>
   makeGovernedEffectBffClient(
     { api: CounterpartyAccessInvitationActionViewApi, ...clientConfiguration(request), idempotencyKey },
+    transport(request),
+  );
+
+/** One invitation with the delivery the owner recorded, as the signed-in customer who may read the Counterparty's access. */
+export const counterpartyAccessInvitationReadClient = (request: RetailCustomerClientRequest) =>
+  makeGovernedEffectBffClient(
+    { api: CounterpartyAccessInvitationReadViewApi, ...clientConfiguration(request) },
     transport(request),
   );
 

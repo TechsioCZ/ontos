@@ -255,6 +255,18 @@ visits for the Tenant, or a context Core cannot verify, is refused instead. The 
 `tests/unit/counterparty-invitation-communication-outcome.test.ts` (the late bounce, the stop) and
 `scripts/integration/communications-owner-admission.test.mts` (the Shell admission).
 
+**The record is read back through the invitation Read.** `counterparty-access-invitation-read` answers
+`{ "delivery", "invitation" }` to the readers who may already see the invitation (the Counterparty-access read
+permission in the invitation's scope); an invitation outside that scope, or absent, is the same not found, and the
+delivery is read only after the invitation passed those checks. `delivery` is `{ "state", "observedAt" }` of the
+invitation's NEWEST proof, through the `read_invitation_delivery_state` routine (a resend rotates the proof, so an
+earlier message's outcome is never stated for a later one): `NOT_OBSERVED` (nothing recorded yet, no `observedAt`),
+`NOT_SUBMITTED`, `PENDING`, `PROVIDER_ACCEPTED`, `NOT_SENT`, `FAILED` or `UNCERTAIN`. The stored `SENT` is read as
+`PROVIDER_ACCEPTED` only: it means every message is at least provider-accepted, and the record keeps no later
+provider-reported delivery, so no state ever claims a delivery. Never in the answer: the recipient, the claim proof, the
+delivery reference or the feed's codes. Tests: `tests/unit/invitation-delivery-persistence.test.ts`,
+`tests/unit/access-reads.test.ts` and `tests/integration/counterparty-invitation-delivery-state-postgres.test.ts`.
+
 **Neither submitting worker defers a delivery.** This departs from frozen design 3.8 of #1598, which reused the Portal Auth
 deferral. Create and Resend publish their message with a completion consumer, a `pending` delivery blocks every release
 publication, and an operator can redrive or release only a `dead` one, so deferring until the invitation expired would
@@ -288,7 +300,7 @@ be sent, and every Create or Resend would leave a delivery that blocks release p
 Communications asks through two Reads published in `@app/counterparty-invitation-contracts`, both
 Legal-Entity-scoped and answered only to the Communications module calling as the exact registered workload.
 No other public operation confirms a release (`counterparty-access-invitation-read` is a person's Read of the
-invitation and its Permissions), and no other module calls the staging or release routines:
+invitation, its Permissions and its recorded delivery state), and no other module calls the staging or release routines:
 
 - `counterparty-invitation-assessment` (`…communications-invitation-assessment`): the judgement, a mask of the
   original address, the approved inviting-company name or its absence, and whether a claim link can be composed.

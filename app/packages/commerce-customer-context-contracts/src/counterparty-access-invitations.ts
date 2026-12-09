@@ -1,8 +1,8 @@
 /**
  * The consumer view of the Counterparty access invitation lifecycle (#326, #1405) a channel forwards: inviting a person
- * to one e-mail Contact Point revision, sending a pending invitation again and revoking one. The proof, the delivery
- * reference, the inviter, the claimant and the reason stay with the owner: an answer states only what the storefront may
- * show. The owner asserts that its own schemas conform to these.
+ * to one e-mail Contact Point revision, sending a pending invitation again, revoking one and reading one with the
+ * delivery the owner recorded. The proof, the delivery reference, the inviter, the claimant, the reason and the codes
+ * behind a delivery stay with the owner: an answer states only what the storefront may show. The owner asserts that its own schemas conform to these.
  */
 import { makeProblemDetailsSchema } from '@app/shared-contracts/problem-details';
 import { Schema } from 'effect';
@@ -15,7 +15,7 @@ import {
   resourceId,
   tenantId,
 } from './counterparty-refs.ts';
-import { ownerActionProblems, ownerRetryAfter } from './owner-problems.ts';
+import { ownerActionProblems, ownerReadProblems, ownerRetryAfter } from './owner-problems.ts';
 
 export const CounterpartyAccessInvitationViewRefSchema = Schema.Struct({
   moduleId: Schema.Literal('commerce.customer-context'),
@@ -41,6 +41,39 @@ export const CounterpartyAccessInvitationViewSchema = Schema.Struct({
   state: invitationState,
 });
 export type CounterpartyAccessInvitationView = typeof CounterpartyAccessInvitationViewSchema.Type;
+
+/**
+ * What the owner recorded about the message of the invitation's newest proof, in words that claim no more than the record
+ * proves: `PROVIDER_ACCEPTED` is the provider taking the message over, not an inbox, and no state states a final
+ * delivery because the owner records no provider delivery evidence. `NOT_OBSERVED`: nothing recorded yet.
+ */
+export const CounterpartyAccessInvitationDeliveryViewSchema = Schema.Struct({
+  observedAt: Schema.optionalKey(instant),
+  state: Schema.Literals([
+    'NOT_OBSERVED',
+    'NOT_SUBMITTED',
+    'PENDING',
+    'PROVIDER_ACCEPTED',
+    'NOT_SENT',
+    'FAILED',
+    'UNCERTAIN',
+  ]),
+});
+export type CounterpartyAccessInvitationDeliveryView = typeof CounterpartyAccessInvitationDeliveryViewSchema.Type;
+
+/** One invitation of the Counterparty in the stated scope, read by the references the storefront holds. */
+export const ReadCounterpartyAccessInvitationViewRequestSchema = Schema.Struct({
+  counterpartyRef: CounterpartyViewRefSchema,
+  invitationRef: CounterpartyAccessInvitationViewRefSchema,
+  scope: CounterpartyPermissionScopeViewSchema,
+});
+export type ReadCounterpartyAccessInvitationViewRequest = typeof ReadCounterpartyAccessInvitationViewRequestSchema.Type;
+
+export const ReadCounterpartyAccessInvitationViewSchema = Schema.Struct({
+  delivery: CounterpartyAccessInvitationDeliveryViewSchema,
+  invitation: CounterpartyAccessInvitationViewSchema,
+});
+export type ReadCounterpartyAccessInvitationView = typeof ReadCounterpartyAccessInvitationViewSchema.Type;
 
 /** The one delivery the owner sends to: `VERIFIED_CONTACT_POINT` naming `<contact point id>:<revision>`. */
 export const CreateCounterpartyAccessInvitationViewRequestSchema = Schema.Struct({
@@ -98,6 +131,16 @@ const invitationActionProblems = <const Prefix extends string>(prefix: Prefix) =
   ...ownerActionProblems(prefix),
   makeProblemDetailsSchema(`${prefix}ActionRateLimitedProblem`, 429, { code: Schema.String, ...ownerRetryAfter }),
 ];
+
+export const CounterpartyAccessInvitationReadViewApi = HttpApi.make('CounterpartyAccessInvitationReadViewApi').add(
+  HttpApiGroup.make('counterpartyAccessInvitationRead').add(
+    HttpApiEndpoint.post('execute', '/reads/counterparty-access-invitation-read', {
+      error: ownerReadProblems('CounterpartyAccessInvitationRead'),
+      payload: ReadCounterpartyAccessInvitationViewRequestSchema,
+      success: ReadCounterpartyAccessInvitationViewSchema,
+    }),
+  ),
+);
 
 export const CounterpartyAccessInvitationActionViewApi = HttpApi.make('CounterpartyAccessInvitationActionViewApi')
   .add(
