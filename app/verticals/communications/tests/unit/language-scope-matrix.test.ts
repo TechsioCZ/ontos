@@ -134,9 +134,12 @@ const intake = (world: World) =>
 const lastGate = (world: World, pinned: SelectedLanguageDecision) =>
   verifyLanguageForHandoff(world.templates.port, world.policies.port, pinned, world.requestScope);
 
+/** The recipient is trusted `en`: any other selected language is a wrong answer. */
+const ANSWER_OF_SELECTED_LANGUAGE: ReadonlyMap<string, Answer> = new Map([['en', SEND]]);
+
 const intakeAnswerOf = (decision: LanguageDecision): Answer => {
   if (decision.outcome === 'selected') {
-    return decision.language === 'en' ? SEND : 'other';
+    return ANSWER_OF_SELECTED_LANGUAGE.get(decision.language) ?? 'other';
   }
   return decision.reason === MISSING || decision.reason === AMBIGUOUS ? decision.reason : 'other';
 };
