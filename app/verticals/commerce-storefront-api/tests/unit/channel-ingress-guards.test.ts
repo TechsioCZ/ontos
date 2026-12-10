@@ -57,10 +57,15 @@ describe('Commerce Storefront route table', () => {
     }
   });
 
-  it('keeps Retail profile and anonymous Product and Content routes B2C only and Counterparty and invitation routes B2B only', () => {
+  it('keeps Retail profile and anonymous Product, Content and Search routes B2C only and Counterparty and invitation routes B2B only', () => {
     for (const routeKey of routeKeys) {
       const { channels, form } = channelRoutes[routeKey];
-      if (routeKey.startsWith('retail-') || routeKey.startsWith('products.') || routeKey.startsWith('contents.')) {
+      if (
+        routeKey.startsWith('retail-') ||
+        routeKey.startsWith('products.') ||
+        routeKey.startsWith('contents.') ||
+        routeKey.startsWith('search.')
+      ) {
         expect(channels).toEqual(['B2C']);
       } else if (routeKey.startsWith('counterparty') || routeKey.startsWith('invitation-')) {
         // an invitation is accepted on a B2B storefront of the inviting company

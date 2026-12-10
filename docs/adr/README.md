@@ -41,7 +41,7 @@ relevant to the task. An accepted ADR remains current unless a later ADR explici
 | [0034](0034-commerce-storefront-api-edge.md) | Commerce Storefront API is a stateless channel ingress | Partially superseded by 0037 |
 | [0035](0035-delegation-for-signed-in-shop-customers.md) | Shell may delegate a signed-in shop customer once, over reviewed owner pairs | Accepted |
 | [0036](0036-display-price-before-a-cart.md) | A price may be shown before a Cart exists | Accepted |
-| [0037](0037-storefront-api-is-rest-defined-by-effect-httpapi.md) | The Storefront API is standard REST defined by Effect HttpApi | Accepted |
+| [0037](0037-storefront-api-is-rest-defined-by-effect-httpapi.md) | The Storefront API is standard REST defined by Effect HttpApi | Accepted; amendment Questions proposed |
 
 ## Status meanings
 

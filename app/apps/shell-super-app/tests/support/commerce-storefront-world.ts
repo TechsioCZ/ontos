@@ -22,7 +22,6 @@ import {
   ActiveApplicationCompositionService,
   makeActiveApplicationCompositionService,
 } from '@app/core-runtime/modules/active-application-composition';
-import { makeGatewayScopeGrantRegistrar } from '@app/core-runtime/testing/gateway-scope-grant';
 import { createEffectBffTestHandler, defineEffectBff } from '@modern-js/bff-effect/effect-edge';
 import { betterAuth } from 'better-auth';
 import {
@@ -56,7 +55,6 @@ import {
   publishApplicationCompositionAuthority,
 } from '../../../../packages/core-runtime/src/modules/application-composition-authority.ts';
 import { deriveOntosModuleDeploymentContract } from '../../../../scripts/generate-ontos-module-contract.mts';
-import { explicitEntries, grantExplicitRole } from '../../../../scripts/postgres/runtime-role-bootstrap.mts';
 import {
   buildProductOwner,
   c14AppRoot,
@@ -65,7 +63,11 @@ import {
 } from '../../../../scripts/integration/support/symmy-c14-product-runtime.mts';
 import { localStorefrontValues } from '../../../../scripts/local-environment-values.mts';
 import { manifestEntryForRole } from '../../../../scripts/postgres/database-role-manifest.mts';
-import { grantExplicitRole, grantTrustAuthority } from '../../../../scripts/postgres/runtime-role-bootstrap.mts';
+import {
+  explicitEntries,
+  grantExplicitRole,
+  grantTrustAuthority,
+} from '../../../../scripts/postgres/runtime-role-bootstrap.mts';
 import type { makeCommerceExternalIdentityDeployment } from '../../api/auth/commerce-external-identity-deployment.ts';
 import type { makeAuthDatabase } from '../../api/auth/db/client.ts';
 import { parseGatewayIssuerConfig } from '../../api/auth/gateway-issuer-config.ts';

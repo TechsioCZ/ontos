@@ -57,6 +57,22 @@ export const anonymousProductCodes = [
   'STOREFRONT_NOT_PERMITTED',
 ] as const satisfies readonly StorefrontProblemCode[];
 
+/** The refusals of the Search questions of an anonymous visitor: the public read boundary, then Commerce Search. */
+export const anonymousSearchCodes = [
+  'AUTHORIZATION_UNAVAILABLE',
+  'INTERNAL_ERROR',
+  'OWNER_SERVICE_TIMEOUT',
+  'REQUEST_INVALID',
+  'REQUEST_LIMIT_EXCEEDED',
+  'REQUEST_TOO_LARGE',
+  'SEARCH_UNAVAILABLE',
+  'STOREFRONT_AUTHENTICATION_FAILED',
+  'STOREFRONT_CHANNEL_FORBIDDEN',
+  'STOREFRONT_CONFIGURATION_UNAVAILABLE',
+  'STOREFRONT_NOT_CURRENT',
+  'STOREFRONT_NOT_PERMITTED',
+] as const satisfies readonly StorefrontProblemCode[];
+
 /**
  * Every saved address change is one owner Action after Customer Context's record of it, so all of them can answer the
  * same refusals; a change of a versioned resource also refuses a missing `If-Match`.
@@ -105,6 +121,9 @@ export const STOREFRONT_PURCHASING_CONTEXT = 'commerce.customer-context.api.stor
 export const CUSTOMER_PURCHASING_CONTEXT = 'commerce.customer-context.api.customer-purchasing-context';
 export const QUANTITY_PREPARATION = 'commerce.catalog.api.quantity-preparation';
 export const PRICING_DECISION = 'commerce.pricing.api.current-pricing-decision';
+export const STOREFRONT_PRODUCT_SEARCH = 'commerce.search.api.storefront-product-search';
+export const STOREFRONT_SEARCH = 'commerce.search.api.storefront-search';
+export const STOREFRONT_SEARCH_SUGGESTIONS = 'commerce.search.api.storefront-search-suggestions';
 
 /** The storefront workload, delegated through the edge; no customer permission is involved. */
 const STOREFRONT_WORKLOAD_PERMISSION = 'commerce.storefront-client workload admitted by each owner accessActor';
@@ -129,6 +148,11 @@ const counterpartyGates = [COUNTERPARTY_PERMISSION_CATALOG] as const;
 /** One composed test of the Shell integration suite and the #1427 rows it asserts. */
 export const composed = (name: string, ...rows: readonly string[]): StorefrontAcceptanceTest => ({
   file: `apps/shell-super-app/tests/integration/commerce-storefront-${name}.test.ts`,
+  rows,
+});
+/** One test of the edge itself, which drives its mounted routes against scripted owners; the path is from the app root. */
+export const edgeTest = (name: string, ...rows: readonly string[]): StorefrontAcceptanceTest => ({
+  file: `verticals/commerce-storefront-api/tests/unit/${name}.test.ts`,
   rows,
 });
 export const apiContextTest = (...rows: readonly string[]) => composed('api-context', ...rows);

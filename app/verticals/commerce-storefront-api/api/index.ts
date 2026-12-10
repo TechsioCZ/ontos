@@ -56,6 +56,7 @@ import { invitationAcceptanceChannelIngressLive } from './ingress/invitation-acc
 import { retailConsentChangeChannelIngressLive } from './ingress/retail-consent-change-ingress.ts';
 import { retailConsentsChannelIngressLive } from './ingress/retail-consents-ingress.ts';
 import { retailPaymentTermPreferenceChannelIngressLive } from './ingress/retail-payment-term-preference-ingress.ts';
+import { searchChannelIngressLive } from './ingress/search-ingress.ts';
 // </generated-governed-http-handler-imports>
 
 // Readiness only: a public route is published when its owner capability is real (ADR-0034).
@@ -146,6 +147,7 @@ const apiHandlersLive = Layer.mergeAll(
   retailConsentChangeChannelIngressLive,
   invitationAcceptanceChannelIngressLive,
   retailPaymentTermPreferenceChannelIngressLive,
+  searchChannelIngressLive,
   // </generated-governed-http-handler-layers>
 );
 const compositionSourceLive = ActiveApplicationCompositionSourceLive.pipe(

@@ -19,6 +19,7 @@ import { InvitationAcceptanceChannelApi } from './invitation-acceptance.ts';
 import { RetailConsentChangeChannelApi } from './retail-consent-change.ts';
 import { RetailConsentsChannelApi } from './retail-consents.ts';
 import { RetailPaymentTermPreferenceChannelApi } from './retail-payment-term-preference.ts';
+import { SearchChannelApi } from './search.ts';
 
 /**
  * The whole Storefront API v1: every group the edge mounts, as one HttpApi. The edge composes the same groups beside
@@ -43,4 +44,5 @@ export const StorefrontApi = HttpApi.make('StorefrontApi')
   .addHttpApi(InvitationAcceptanceChannelApi)
   .addHttpApi(RetailPaymentTermPreferenceChannelApi)
   .addHttpApi(RetailConsentsChannelApi)
-  .addHttpApi(RetailConsentChangeChannelApi);
+  .addHttpApi(RetailConsentChangeChannelApi)
+  .addHttpApi(SearchChannelApi);

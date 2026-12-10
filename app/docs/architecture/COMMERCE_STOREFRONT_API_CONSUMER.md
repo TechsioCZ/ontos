@@ -47,15 +47,15 @@ Swagger UI at `/commerce-storefront-api-api/storefront/v1/docs`; the same docume
 
 ### Headers and answers
 
-| Request header           | When                                                                                 |
-| ------------------------ | ------------------------------------------------------------------------------------ |
-| `Authorization`          | always, `Bearer <access token>`                                                      |
-| `Ontos-Channel`          | always, `B2C` or `B2B`; it must be one the route admits                              |
-| `Ontos-Customer-Session` | customer routes: the Commerce Portal session cookie                                  |
-| `Idempotency-Key`        | every change method; `428` `ACTION_IDEMPOTENCY_KEY_REQUIRED` without it              |
-| `If-Match`               | a change of a versioned resource; `428` `ACTION_REVISION_REQUIRED` without it        |
-| `x-correlation-id`       | optional, at most 128 of `A-Z a-z 0-9 _ . : -`; answered back, generated when absent |
-| `traceparent`            | optional, W3C Trace Context version 00                                               |
+| Request header           | When                                                                                                                                |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `Authorization`          | always, `Bearer <access token>`                                                                                                     |
+| `Ontos-Channel`          | always, `B2C` or `B2B`; it must be one the route admits                                                                             |
+| `Ontos-Customer-Session` | customer routes: the Commerce Portal session cookie                                                                                 |
+| `Idempotency-Key`        | every change method but a Search question; `428` `ACTION_IDEMPOTENCY_KEY_REQUIRED` without it                                       |
+| `If-Match`               | a change of a versioned resource; `428` `ACTION_REVISION_REQUIRED` without it                                                       |
+| `x-correlation-id`       | optional, at most 128 of `A-Z a-z 0-9 _ . : -`; answered back, generated when absent; a Search question always gets a generated one |
+| `traceparent`            | optional, W3C Trace Context version 00                                                                                              |
 
 | Answer                           | Meaning                                                                                                                  |
 | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
@@ -190,24 +190,25 @@ or format (#1415).
 
 ## What is published
 
-| Customer function                                      | State                                                                                                                                                |
-| ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Business context (Seller, Channel, Market)             | Published                                                                                                                                            |
-| Product list and detail                                | Published for anonymous `B2C` visitors only                                                                                                          |
-| Product browsing of a signed-in customer               | Not published; visibility for it is undecided                                                                                                        |
-| Display price (before Tax, no Quotation)               | Routes published, `B2C` only; owner gate #895 open; no `B2B`                                                                                         |
-| Guest Quotation                                        | Not published                                                                                                                                        |
-| Availability                                           | Own route per Variant (`…/variants/{variantId}/availability`), `B2C`; needs `locale`, `quantity` and `unitId`; production is `INDETERMINATE`         |
-| Content and media                                      | Content reads published for anonymous `B2C` visitors (a text by use key, a Product's and a Variant's text, uses, changes); no media                  |
-| The signed-in customer's subjects (`/me`)              | Published                                                                                                                                            |
-| Retail profile and saved addresses                     | Published, including the seven address changes                                                                                                       |
-| Retail Consent                                         | The customer's own marketing Consent: list and change published (`B2C`); Privacy owns both                                                           |
-| Payment terms                                          | Read published for `B2C` and `B2B`; Retail preference set and clear published (`B2C`); no Retail profile can hold a term yet, so a set answers `422` |
-| Counterparty profile, address book and access          | Published, including access grant and revocation                                                                                                     |
-| What happened to an unconfirmed change                 | No route: repeat the change with the same `Idempotency-Key` (ADR-0037 removed the `change-resolutions` routes)                                       |
-| Counterparty invitations: create, resend, read, revoke | Published; the owner's recorded delivery is shown, never a confirmed delivery (notice)                                                               |
-| Counterparty invitation acceptance (claim)             | Published (`B2B`); the signed-in customer the invitation was sent to                                                                                 |
-| Cart, Checkout, Order, Approval, history, Search       | Not part of this API version; later roadmap steps (some owner capabilities exist: [see below](#owner-capability-exists-not-routed))                  |
+| Customer function                                      | State                                                                                                                                                 |
+| ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Business context (Seller, Channel, Market)             | Published                                                                                                                                             |
+| Product list and detail                                | Published for anonymous `B2C` visitors only                                                                                                           |
+| Product browsing of a signed-in customer               | Not published; visibility for it is undecided                                                                                                         |
+| Display price (before Tax, no Quotation)               | Routes published, `B2C` only; owner gate #895 open; no `B2B`                                                                                          |
+| Guest Quotation                                        | Not published                                                                                                                                         |
+| Availability                                           | Own route per Variant (`…/variants/{variantId}/availability`), `B2C`; needs `locale`, `quantity` and `unitId`; production is `INDETERMINATE`          |
+| Content and media                                      | Content reads published for anonymous `B2C` visitors (a text by use key, a Product's and a Variant's text, uses, changes); no media                   |
+| The signed-in customer's subjects (`/me`)              | Published                                                                                                                                             |
+| Retail profile and saved addresses                     | Published, including the seven address changes                                                                                                        |
+| Retail Consent                                         | The customer's own marketing Consent: list and change published (`B2C`); Privacy owns both                                                            |
+| Payment terms                                          | Read published for `B2C` and `B2B`; Retail preference set and clear published (`B2C`); no Retail profile can hold a term yet, so a set answers `422`  |
+| Counterparty profile, address book and access          | Published, including access grant and revocation                                                                                                      |
+| What happened to an unconfirmed change                 | No route: repeat the change with the same `Idempotency-Key` (ADR-0037 removed the `change-resolutions` routes)                                        |
+| Counterparty invitations: create, resend, read, revoke | Published; the owner's recorded delivery is shown, never a confirmed delivery (notice)                                                                |
+| Counterparty invitation acceptance (claim)             | Published (`B2B`); the signed-in customer the invitation was sent to                                                                                  |
+| Search (Product listing, full search, suggestions)     | Published for anonymous `B2C` visitors as questions: `POST` of the whole question as JSON, `200`, no `Idempotency-Key` (ADR-0037 amendment, proposed) |
+| Cart, Checkout, Order, Approval, history               | Not part of this API version; later roadmap steps (some owner capabilities exist: [see below](#owner-capability-exists-not-routed))                   |
 
 Published does not mean released. Publication decision (AD-11): all routes stay mounted; per-Tenant
 module activation (inactive by default) is the publication gate; approved by the user on 2026-12-02
@@ -274,6 +275,9 @@ and the #1427 acceptance rows it asserts; the last entry of each route is its ne
 | `retail-profile.address.list`                      | GET `/commerce-storefront-api-api/storefront/v1/retail-profiles/:profileId/addresses`                                             | B2C      | Blocked on owner | #325, #327, #332          | `commerce-storefront-api-context.test.ts` (RD-06); `commerce-storefront-diagnostics.test.ts` (RD-06); `commerce-storefront-permission-context.test.ts` (ID-07); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)         |
 | `retail-profile.address.read`                      | GET `/commerce-storefront-api-api/storefront/v1/retail-profiles/:profileId/addresses/:addressId`                                  | B2C      | Blocked on owner | #325, #327, #332          | `commerce-storefront-api-context.test.ts` (RD-06); `commerce-storefront-diagnostics.test.ts` (RD-06); `commerce-storefront-permission-context.test.ts` (ID-07); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)         |
 | `retail-profile.read`                              | GET `/commerce-storefront-api-api/storefront/v1/retail-profiles/:profileId`                                                       | B2C      | Blocked on owner | #325, #327, #332          | `commerce-storefront-api-context.test.ts` (RD-06); `commerce-storefront-diagnostics.test.ts` (RD-06); `commerce-storefront-permission-context.test.ts` (ID-07); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)         |
+| `search.full`                                      | POST `/commerce-storefront-api-api/storefront/v1/searches`                                                                        | B2C      | Available        | none                      | `verticals/commerce-storefront-api/tests/unit/search-routes.test.ts` (RD-01); `commerce-storefront-refusals.test.ts` (ID-03, RD-08)                                                                                                  |
+| `search.list`                                      | POST `/commerce-storefront-api-api/storefront/v1/product-searches`                                                                | B2C      | Available        | none                      | `verticals/commerce-storefront-api/tests/unit/search-routes.test.ts` (RD-01); `commerce-storefront-refusals.test.ts` (ID-03, RD-08)                                                                                                  |
+| `search.suggestions`                               | POST `/commerce-storefront-api-api/storefront/v1/search-suggestions`                                                              | B2C      | Available        | none                      | `verticals/commerce-storefront-api/tests/unit/search-routes.test.ts` (RD-01); `commerce-storefront-refusals.test.ts` (ID-03, RD-08)                                                                                                  |
 
 <!-- storefront-route-tables:end -->
 

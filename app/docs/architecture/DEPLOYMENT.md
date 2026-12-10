@@ -345,7 +345,8 @@ REST release adds the Variant price and availability, Content, invitation revoke
 keys and drops the three change-resolution keys. The invitation delivery release adds
 `counterparty-invitation-detail.read` (at least 2 owner attempts) and raises `counterparty-invitation.create` and
 `counterparty-invitation.deliver` to at least 3, because each now reads the owner's delivery record after the change
-([runbook](../../../docs/runbooks/commerce-storefront-client-credentials.md#deployment-configuration-commerce-storefront-api-edge)).
+([runbook](../../../docs/runbooks/commerce-storefront-client-credentials.md#deployment-configuration-commerce-storefront-api-edge)). The Search release adds `search.list`, `search.full` and `search.suggestions` (at least 2 owner
+attempts each: Storefront Registry, then Commerce Search).
 
 `party-registry` is the one worker-only unit: only its Outbox Worker makes delegated module calls, so its request service receives no module credential and none of the internal API bases its worker calls (`ONTOS_PARTY_REGISTRY_API_BASE_URL`, `ONTOS_PRIVACY_API_BASE_URL`, `ONTOS_SHELL_GATEWAY_BASE_URL`). `party-registry-worker` alone holds `ONTOS_GATEWAY_MODULE_API_KEY_PARTY_REGISTRY`.
 

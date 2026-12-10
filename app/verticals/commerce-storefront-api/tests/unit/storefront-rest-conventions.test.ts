@@ -57,13 +57,20 @@ interface Route {
   /** The declared header parameters by their lower-case name, each with whether it is required. */
   readonly headers: ReadonlyMap<string, boolean>;
   readonly id: string;
+  /** A change method on a route that is not a question (ADR-0037, decision 8, proposed). */
   readonly isChange: boolean;
+  readonly isQuestion: boolean;
   readonly requiredQuery: readonly string[];
   /** The security requirements the operation declares: the names of the schemes of each alternative. */
   readonly security: readonly (readonly string[])[];
   /** The declared 2xx answers: status to the sorted response header names, and whether it declares a body. */
   readonly successes: ReadonlyMap<number, { readonly body: boolean; readonly headers: readonly string[] }>;
 }
+
+const questionIds = new Set(
+  Object.entries(channelRoutes).flatMap(([id, declaration]) => (declaration.body === 'question' ? [id] : [])),
+);
+const isQuestion = (id: string) => questionIds.has(id);
 
 const routeOf = (endpoint: StorefrontEndpoint): Route => {
   const path = endpoint.path.replaceAll(/:(?<name>\w+)/gu, '{$<name>}');
@@ -89,7 +96,8 @@ const routeOf = (endpoint: StorefrontEndpoint): Route => {
         .map(({ name, required }) => [name, required === true]),
     ),
     id: endpoint.operationId,
-    isChange: storefrontChangeMethods.some((method) => method === endpoint.method),
+    isChange: storefrontChangeMethods.some((method) => method === endpoint.method) && !isQuestion(endpoint.operationId),
+    isQuestion: isQuestion(endpoint.operationId),
     requiredQuery: (operation.parameters ?? [])
       .filter(({ in: place, required }) => place === 'query' && required === true)
       .map(({ name }) => name)
@@ -101,7 +109,8 @@ const routeOf = (endpoint: StorefrontEndpoint): Route => {
 
 const routes = endpoints.map(routeOf);
 const changes = routes.filter(({ isChange }) => isChange);
-const reads = routes.filter(({ isChange }) => !isChange);
+const questions = routes.filter(({ isQuestion: question }) => question);
+const reads = routes.filter(({ isChange, isQuestion: question }) => !isChange && !question);
 const routeById = (id: string): Route => {
   const route = routes.find((candidate) => candidate.id === id);
   if (route === undefined) {
@@ -122,11 +131,11 @@ const known = new Set(routes.map(({ id }) => id));
 const idsExist = (ids: readonly string[]) => ids.filter((id) => !known.has(id));
 
 describe('the Storefront API definition the conventions are read from', () => {
-  it('states every endpoint fully, with 48 operations whose answers all decode', () => {
+  it('states every endpoint fully, with 51 operations whose answers all decode', () => {
     expect(gaps).toStrictEqual([]);
-    expect(routes).toHaveLength(48);
+    expect(routes).toHaveLength(51);
     const countOf = (method: string) => routes.filter(({ endpoint }) => endpoint.method === method).length;
-    expect(['DELETE', 'GET', 'PATCH', 'POST', 'PUT'].map(countOf)).toStrictEqual([9, 25, 2, 5, 7]);
+    expect(['DELETE', 'GET', 'PATCH', 'POST', 'PUT'].map(countOf)).toStrictEqual([9, 25, 2, 8, 7]);
     expect(routes.every(({ successes }) => successes.size > 0)).toBe(true);
   });
 });
@@ -177,8 +186,27 @@ describe('no verb in a path (ADR-0037 decision 2)', () => {
   });
 });
 
+describe('a question is a POST read that answers 200 (ADR-0037, decision 8, proposed)', () => {
+  it('asks the three Search questions as POST bodies with no query, answering 200 without Location or a key', () => {
+    expect(idsOf(questions)).toStrictEqual(['search.full', 'search.list', 'search.suggestions']);
+    for (const route of questions) {
+      expect(route.endpoint.method, route.id).toBe('POST');
+      expect(route.endpoint.schemas.payload.length, route.id).toBeGreaterThan(0);
+      expect(route.endpoint.schemas.query, route.id).toBeUndefined();
+      expect(route.endpoint.annotations.audience.actors, route.id).toStrictEqual(['guest']);
+      expect(statusesOf(route), route.id).toStrictEqual([200]);
+      expect(declaresHeader(route, 'location'), route.id).toBe(false);
+      expect(route.headers.has(storefrontHeaderNames.idempotencyKey), route.id).toBe(false);
+      expect(
+        [...route.codes].filter((code) => code.startsWith('ACTION_')),
+        route.id,
+      ).toStrictEqual([]);
+    }
+  });
+});
+
 describe('POST creates with 201 and Location', () => {
-  const posts = routes.filter(({ endpoint }) => endpoint.method === 'POST');
+  const posts = routes.filter(({ endpoint, isQuestion: question }) => endpoint.method === 'POST' && !question);
 
   // T4-7 / lane-4 L4-17: the invitation create also answers 200 ALREADY_PENDING, with the existing one's Location.
   const alsoAnswers200 = ['counterparty-invitation.create'];
@@ -533,7 +561,7 @@ describe('the document states the request headers and the Bearer security (T2-4,
       idsOf(declaring(storefrontHeaderNames.customerSession)),
     );
     const publicReads = routes.filter((route) => edgeFormOf(route) === 'publicRead');
-    expect(publicReads).toHaveLength(10);
+    expect(publicReads).toHaveLength(13);
     expect(idsOf(declaring(storefrontHeaderNames.customerSession))).toStrictEqual(
       idsOf(routes.filter((route) => !publicReads.includes(route))),
     );
@@ -546,7 +574,7 @@ describe('the document states the request headers and the Bearer security (T2-4,
         parameters.filter(({ in: place }) => place === 'header').map(({ schema }) => JSON.stringify(schema)),
       ),
     );
-    expect(headerSchemas).toHaveLength(222);
+    expect(headerSchemas).toHaveLength(231);
     expect(headerSchemas.filter((schema) => schema.includes('$ref'))).toStrictEqual([]);
   });
 

@@ -108,6 +108,10 @@ limits are **per instance**: N instances together admit N times a limit that say
   `retail-payment-term-preference.set` (at least 3), `counterparty-invitation.create` and
   `counterparty-invitation.deliver` (2 each).
 
+  The Search release (#1599) adds `search.list`, `search.full` and `search.suggestions` (at least 2 each:
+  Storefront Registry, then Commerce Search). Their `maxBodyBytes` bounds the question, which is the JSON
+  body of a `POST`.
+
 - `ONTOS_STOREFRONT_MAX_IN_FLIGHT_PER_CLIENT`: optional positive whole number, default `32`: the most
   requests one Storefront Client (one application of one Tenant, with all its Sellers) may have in
   flight **on one instance** of the edge. N instances admit up to N times as many together. A request

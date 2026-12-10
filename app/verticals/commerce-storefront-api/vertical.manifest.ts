@@ -22,6 +22,7 @@ import { InvitationAcceptanceChannelApi } from '@app/commerce-storefront-api-con
 import { RetailConsentChangeChannelApi } from '@app/commerce-storefront-api-contracts/retail-consent-change';
 import { RetailConsentsChannelApi } from '@app/commerce-storefront-api-contracts/retail-consents';
 import { RetailPaymentTermPreferenceChannelApi } from '@app/commerce-storefront-api-contracts/retail-payment-term-preference';
+import { SearchChannelApi } from '@app/commerce-storefront-api-contracts/search';
 // </generated-module-manifest-imports>
 
 export const commerceStorefrontApiManifest = defineOntosModuleManifest({
@@ -64,6 +65,7 @@ export const commerceStorefrontApiManifest = defineOntosModuleManifest({
       'retail-payment-terms': RetailPaymentTermsChannelApi,
       'retail-product-price': RetailProductPriceChannelApi,
       'retail-profile': RetailProfileChannelApi,
+      search: SearchChannelApi,
       // </generated-module-manifest-apis>
     },
     components: {

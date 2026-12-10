@@ -61,8 +61,14 @@ import { HttpApiError } from 'effect/http-api';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 import { admitChannelBodyLength, admitChannelRequestHeaders, channelBodyLimit } from './channel-admission.ts';
 import { ChannelClientSlots, clientInFlightLimit, clientRequestRate } from './channel-concurrency.ts';
-import { channelRouteKeys, channelRouteLimits, channelRoutes } from './channel-routes.ts';
-import type { ChangeRouteKey, ChannelRouteForm, ChannelRouteKey, ReadRouteKey } from './channel-routes.ts';
+import { channelRouteBody, channelRouteKeys, channelRouteLimits, channelRoutes } from './channel-routes.ts';
+import type {
+  ChangeRouteKey,
+  ChannelRouteForm,
+  ChannelRouteKey,
+  QuestionRouteKey,
+  ReadRouteKey,
+} from './channel-routes.ts';
 import { answeredOutcome, ownerFactsOf, recordChannelRequest } from './channel-telemetry.ts';
 import type { ChannelRequestRecord, OwnerTrail } from './channel-telemetry.ts';
 import { customerGatewayRefusal, verifyCustomerSession } from './customer-session.ts';
@@ -177,9 +183,10 @@ const noteAnswer = <Answer>(answer: Answer) =>
 
 /**
  * A public read: no customer session and no Action. The declaration names the route and exactly the Channels its
- * definition admits, so a handler cannot be published without them.
+ * definition admits, so a handler cannot be published without them. A question (ADR-0037, decision 8, proposed) is a
+ * public read sent as a `POST`.
  */
-export const publicRead = <const Key extends ReadRouteKey, Request, Success, Requirements>(
+export const publicRead = <const Key extends QuestionRouteKey | ReadRouteKey, Request, Success, Requirements>(
   declaration: RouteDeclaration<Key>,
   load: (
     request: Request,
@@ -639,20 +646,24 @@ const customerActorKind = { B2B: 'b2b', B2C: 'retail' } as const;
  * Admission of one route in the design's order: size and token before anything is decoded, the client's request rate
  * and in-flight limit, module state, Channel, Current application, and the customer session of a customer route.
  */
+/** The route of one request and the identity it was given before any of its spans started. */
+interface AdmittedRoute {
+  readonly identity: typeof ChannelRequestIdentity.Service;
+  readonly routeKey: ChannelRouteKey | undefined;
+}
+
 const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* applyBoundary(
   entrypoint: ChannelEntrypoint,
   operation: Operation,
-  operationName: string,
+  { identity, routeKey }: AdmittedRoute,
 ) {
   const request = yield* HttpServerRequest.HttpServerRequest;
   // The platform's request log carries the URL path, which holds profile and Counterparty identifiers; the request
   // record below names the route key instead.
   yield* HttpMiddleware.withLoggerDisabled(Effect.void);
   const startedAt = yield* Clock.currentTimeMillis;
-  const identity = yield* resolveChannelRequestIdentity(request.headers).pipe(Effect.orDie);
   const { correlationId } = identity;
   const propagation = yield* channelTracePropagation;
-  const routeKey = Option.getOrUndefined(decodeRouteKey(operationName));
   yield* addResponseHeader('cache-control', 'no-store');
   yield* addResponseHeader('x-correlation-id', correlationId);
 
@@ -798,29 +809,50 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
   );
 });
 
+const isQuestionRoute = (routeKey: ChannelRouteKey | undefined) =>
+  routeKey !== undefined && channelRouteBody(routeKey) === 'question';
+
 /**
- * The server span of one route. The platform's own span carries the URL path, which holds profile and Counterparty
- * identifiers, and is off for the published routes; this span names the route template and key instead, and continues
- * a valid inbound trace.
+ * Where the server span of a route starts. A question starts a new root trace, whatever the caller states: its trace
+ * context is caller text that would otherwise travel on in every span, record and outbound trace header. Any other
+ * route continues a valid inbound trace.
  */
-const withRouteServerSpan = <Value, Failure, Requirements>(
-  effect: Effect.Effect<Value, Failure, Requirements>,
+const routeTraceStart = (
+  routeKey: ChannelRouteKey | undefined,
+  headers: HttpServerRequest.HttpServerRequest['headers'],
+) =>
+  isQuestionRoute(routeKey) ? { root: true } : { parent: Option.getOrUndefined(HttpTraceContext.fromHeaders(headers)) };
+
+/**
+ * One route of the boundary. Its identity, a generated correlation for a question, is resolved before any span of the
+ * request starts; the server span then names the route template and key, never the URL path, which holds profile and
+ * Counterparty identifiers.
+ */
+const routeRequest = (
+  entrypoint: ChannelEntrypoint,
+  operation: Operation,
   route: { readonly operationName: string; readonly template: string },
 ) =>
   HttpServerRequest.HttpServerRequest.pipe(
-    Effect.flatMap((request) =>
-      effect.pipe(
-        Effect.withSpan('StorefrontChannelBoundary.request', {
-          attributes: {
-            'http.request.method': request.method,
-            'http.route': route.template,
-            routeKey: Option.getOrElse(decodeRouteKey(route.operationName), () => 'unmatched'),
-          },
-          kind: 'server',
-          parent: Option.getOrUndefined(HttpTraceContext.fromHeaders(request.headers)),
-        }),
-      ),
-    ),
+    Effect.flatMap((request) => {
+      const routeKey = Option.getOrUndefined(decodeRouteKey(route.operationName));
+      return resolveChannelRequestIdentity(request.headers, isQuestionRoute(routeKey) ? 'question' : undefined).pipe(
+        Effect.orDie,
+        Effect.flatMap((identity) =>
+          applyBoundary(entrypoint, operation, { identity, routeKey }).pipe(
+            Effect.withSpan('StorefrontChannelBoundary.request', {
+              attributes: {
+                'http.request.method': request.method,
+                'http.route': route.template,
+                routeKey: routeKey ?? 'unmatched',
+              },
+              kind: 'server',
+              ...routeTraceStart(routeKey, request.headers),
+            }),
+          ),
+        ),
+      );
+    }),
   );
 
 /** The boundary holds what its host composed, so a route's handler needs nothing but the admitted request. */
@@ -840,7 +872,7 @@ export const storefrontChannelBoundaryLive = (entrypoint: ChannelEntrypoint) =>
         Context.add(SecureRandom.SecureRandom, crypto),
       );
       return StorefrontChannelBoundary.of((operation, { endpoint, group }) =>
-        withRouteServerSpan(applyBoundary(entrypoint, operation, `${group.identifier}.${endpoint.identifier}`), {
+        routeRequest(entrypoint, operation, {
           operationName: `${group.identifier}.${endpoint.identifier}`,
           template: endpoint.path,
         }).pipe(Effect.provideContext(host)),

@@ -107,6 +107,33 @@ describe('channel ingress boundary', () => {
     ).toContainEqual(expect.stringContaining('is a change, so api/ingress/context-ingress.ts must declare a write'));
   });
 
+  it('admits a question only as a POST with a body and no query, read by publicRead alone', () => {
+    const searchContract = `${contractsPath}/src/search.ts`;
+    const searchIngress = `${verticalPath}/api/ingress/search-ingress.ts`;
+    const change = 'is a change, so api/ingress/search-ingress.ts must declare a write entrypoint';
+    expect(
+      violationsWith(searchContract, (source) =>
+        source.replace(
+          'payload: StorefrontSearchRequestSchema,',
+          'payload: StorefrontSearchRequestSchema,\n    query: StorefrontSearchRequestSchema,',
+        ),
+      ),
+    ).toContainEqual(expect.stringContaining(`${searchContract}: POST 'full' ${change}`));
+    expect(
+      violationsWith(searchContract, (source) =>
+        source.replace("HttpApiEndpoint.post('full',", "HttpApiEndpoint.put('full',"),
+      ),
+    ).toContainEqual(expect.stringContaining(`${searchContract}: PUT 'full' ${change}`));
+    expect(
+      violationsWith(searchIngress, (source) =>
+        source.replace(
+          "publicRead({ channels: ['B2C'], routeKey: 'search.full' }",
+          "customerRead({ channels: ['B2C'], routeKey: 'search.full' }",
+        ),
+      ),
+    ).toContainEqual(expect.stringContaining(`${searchContract}: POST 'list' ${change}`));
+  });
+
   it('refuses a handler outside the gateway forms', () => {
     expect(
       violationsWith(contextIngress, (source) =>

@@ -1,6 +1,6 @@
 /**
- * The three Guest discovery reads of Commerce Search behind the edge (`search.list`, `search.full`,
- * `search.suggestions`). The boundary has already checked the body size, verified the storefront token and asked
+ * The three Guest discovery questions of Commerce Search behind the edge (`search.list`, `search.full`,
+ * `search.suggestions`; ADR-0037, decision 8, proposed). The boundary has already checked the body size, verified the storefront token and asked
  * Storefront Registry for the Current application before the body was decoded; each read is then one call of Commerce
  * Search through its published client, under a fresh single-use credential of the storefront workload. The question
  * travels only as the JSON body of that call: never in a URL, a header, the correlation id, a span or a log.
@@ -56,14 +56,30 @@ import { StorefrontSearchRequestSchema as SearchFullRequestSchema } from '@app/c
 import { StorefrontSearchSuggestionsRequestSchema as SearchSuggestionsRequestSchema } from '@app/commerce-search-contracts/storefront-search-suggestions';
 import { executeStorefrontSearchSuggestionsWithAuthorization } from '@app/commerce-search-contracts/storefront-search-suggestions/client';
 import { executeStorefrontSearchWithAuthorization } from '@app/commerce-search-contracts/storefront-search/client';
+import { defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
 import { Cause, Clock, Context, Duration, Effect, Match, MutableRef, Record, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 
-import { callStorefrontOwner, refuseOwnerFailure } from './channel-gateway.ts';
+import { commerceStorefrontApiApi } from '../../shared/api.ts';
+import {
+  callStorefrontOwner,
+  publicRead,
+  refuseOwnerFailure,
+  storefrontChannelBoundaryLive,
+} from './channel-gateway.ts';
 import { channelRouteLimits } from './channel-routes.ts';
 import type { ChannelRouteKey } from './channel-routes.ts';
 import { mapSearchReadFailure, searchStateRefusals, searchUnavailable } from './search-outcome-mapping.ts';
 import { ownerCall } from './visible-product.ts';
+
+export const searchChannelEntrypoint = defineTenantModuleEntrypoint({
+  access: 'read',
+  authorization: { kind: 'authenticated_principal' },
+  entrypointKey: 'commerce.storefront-api.api.search',
+  moduleKey: 'commerce.storefront-api',
+  role: 'api',
+});
 
 /** The member when its value is stated, otherwise none: an optional member is never `undefined`. */
 const stated = <const Key extends string, Value>(key: Key, value: Value | undefined): Partial<Record<Key, Value>> =>
@@ -506,3 +522,10 @@ export const answerSearchSuggestions = Effect.fn('StorefrontSearch.suggestions')
   );
   return yield* answerable(StorefrontSearchSuggestionsResponseSchema, channel)(projectSuggestionsAnswer(answer));
 });
+
+export const searchChannelIngressLive = HttpApiBuilder.group(commerceStorefrontApiApi, 'search', (handlers) =>
+  handlers
+    .handle('list', publicRead({ channels: ['B2C'], routeKey: 'search.list' }, answerSearchList))
+    .handle('full', publicRead({ channels: ['B2C'], routeKey: 'search.full' }, answerSearchFull))
+    .handle('suggestions', publicRead({ channels: ['B2C'], routeKey: 'search.suggestions' }, answerSearchSuggestions)),
+).pipe(Layer.provide(storefrontChannelBoundaryLive(searchChannelEntrypoint)));

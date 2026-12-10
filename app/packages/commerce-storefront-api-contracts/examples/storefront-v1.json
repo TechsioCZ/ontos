@@ -3647,6 +3647,279 @@
           }
         }
       ]
+    },
+    "search.list": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/product-searches",
+            "headers": {
+              "ontos-channel": "B2C"
+            },
+            "body": {
+              "facets": true,
+              "filters": {
+                "brandIds": [
+                  "99999999-9999-4999-8999-999999999999"
+                ]
+              },
+              "limit": 12,
+              "locale": "cs-CZ",
+              "query": "horské kolo",
+              "sort": "RELEVANCE"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "facets": [
+                {
+                  "key": {
+                    "kind": "brand"
+                  },
+                  "kind": "values",
+                  "values": [
+                    {
+                      "count": 1,
+                      "value": {
+                        "brandId": "99999999-9999-4999-8999-999999999999",
+                        "kind": "brand"
+                      }
+                    }
+                  ]
+                }
+              ],
+              "items": [
+                {
+                  "matches": [
+                    {
+                      "field": "PRODUCT_TITLE",
+                      "kind": "text",
+                      "mechanism": "DIRECT"
+                    }
+                  ],
+                  "name": "Horské kolo Alpina",
+                  "productId": "77777777-7777-4777-8777-777777777777",
+                  "target": {
+                    "kind": "variant",
+                    "variantId": "88888888-8888-4888-8888-888888888888"
+                  }
+                }
+              ],
+              "nextCursor": "opaque-page-2",
+              "sort": "RELEVANCE",
+              "state": "results",
+              "total": 1
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/product-searches",
+            "headers": {
+              "ontos-channel": "B2C"
+            },
+            "body": {
+              "cursor": "opaque-page-2",
+              "locale": "cs-CZ",
+              "query": "horské kolo"
+            }
+          },
+          "response": {
+            "status": 409,
+            "body": {
+              "_tag": "StorefrontConflictProblem",
+              "detail": "Výsledky hledání se mezitím změnily. Načtěte je prosím znovu od začátku.",
+              "status": 409,
+              "title": "search restart required",
+              "type": "https://ontos.dev/problems/commerce-storefront/search-restart-required",
+              "code": "SEARCH_RESTART_REQUIRED",
+              "correlationId": "3f0b6c1e-9d2a-4c47-8e5b-2a7d9c4f1e60",
+              "messageKey": "storefront.search.restartRequired",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "search.full": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/searches",
+            "headers": {
+              "ontos-channel": "B2C"
+            },
+            "body": {
+              "limit": 12,
+              "locale": "cs-CZ",
+              "query": "horské kolo"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "categories": {
+                "items": [
+                  {
+                    "categoryId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                    "name": "Horská kola"
+                  }
+                ],
+                "state": "ready"
+              },
+              "content": {
+                "items": [
+                  {
+                    "contentId": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+                    "language": "cs-CZ",
+                    "name": "Jak vybrat horské kolo",
+                    "useKey": "buying-guide"
+                  }
+                ],
+                "state": "ready"
+              },
+              "products": {
+                "items": [
+                  {
+                    "matches": [
+                      {
+                        "field": "PRODUCT_TITLE",
+                        "kind": "text",
+                        "mechanism": "DIRECT"
+                      }
+                    ],
+                    "name": "Horské kolo Alpina",
+                    "productId": "77777777-7777-4777-8777-777777777777",
+                    "target": {
+                      "kind": "variant",
+                      "variantId": "88888888-8888-4888-8888-888888888888"
+                    }
+                  }
+                ],
+                "total": 1
+              },
+              "state": "results"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/searches",
+            "headers": {
+              "ontos-channel": "B2C"
+            },
+            "body": {
+              "locale": "cs-CZ",
+              "query": "horské kolo"
+            }
+          },
+          "response": {
+            "status": 503,
+            "body": {
+              "_tag": "StorefrontUnavailableProblem",
+              "detail": "Vyhledávání teď není k dispozici. Zkuste to prosím později.",
+              "status": 503,
+              "title": "search unavailable",
+              "type": "https://ontos.dev/problems/commerce-storefront/search-unavailable",
+              "retryable": true,
+              "code": "SEARCH_UNAVAILABLE",
+              "correlationId": "3f0b6c1e-9d2a-4c47-8e5b-2a7d9c4f1e60",
+              "messageKey": "storefront.search.unavailable",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "search.suggestions": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/search-suggestions",
+            "headers": {
+              "ontos-channel": "B2C"
+            },
+            "body": {
+              "locale": "cs-CZ",
+              "query": "hors"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "groups": [
+                {
+                  "group": "PRODUCTS",
+                  "items": [
+                    {
+                      "matches": [
+                        {
+                          "field": "PRODUCT_TITLE",
+                          "kind": "text",
+                          "mechanism": "DIRECT"
+                        }
+                      ],
+                      "name": "Horské kolo Alpina",
+                      "productId": "77777777-7777-4777-8777-777777777777",
+                      "target": {
+                        "kind": "variant",
+                        "variantId": "88888888-8888-4888-8888-888888888888"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "group": "CATEGORIES",
+                  "items": [
+                    {
+                      "categoryId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                      "name": "Horská kola"
+                    }
+                  ]
+                }
+              ],
+              "state": "suggestions"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/search-suggestions",
+            "headers": {
+              "ontos-channel": "B2C"
+            },
+            "body": {
+              "locale": "cs-CZ",
+              "query": "hors"
+            }
+          },
+          "response": {
+            "status": 503,
+            "body": {
+              "_tag": "StorefrontUnavailableProblem",
+              "detail": "Vyhledávání teď není k dispozici. Zkuste to prosím později.",
+              "status": 503,
+              "title": "search unavailable",
+              "type": "https://ontos.dev/problems/commerce-storefront/search-unavailable",
+              "retryable": true,
+              "code": "SEARCH_UNAVAILABLE",
+              "correlationId": "3f0b6c1e-9d2a-4c47-8e5b-2a7d9c4f1e60",
+              "messageKey": "storefront.search.unavailable",
+              "severity": "error"
+            }
+          }
+        }
+      ]
     }
   }
 }
