@@ -122,7 +122,18 @@ Communications prepares and releases; the adapter validates and submits. The pub
 
 The recomputed digest must equal the one stored with the revision and, when the pin has one, the
 pinned one (`pinned_template_content_mismatch`). A pin without a digest uses the verified stored one
-and is never rewritten. Only a `text` placeholder marked `ownerSupplied` gets a value from the source
+and is never rewritten. For such a pin the check shows only that the stored revision is intact, not
+that it is the text that was pinned, and the intent keeps showing a pin without a digest.
+
+Each of these checks reads the original request scope, not the scope the pin was taken from. In mode
+B a pinned English message needs the Czech revision that a new decision for that scope would use
+(R-D7): a Legal Entity that ever activated its own Czech text is answered by that history alone, and
+only one that never did by the Tenant-wide text. The pin itself is never selected again.
+
+This is fixed forward. An earlier Communications build is not a supported rollback target while
+intents are pending, because it does not ask the same Current questions about them.
+
+Only a `text` placeholder marked `ownerSupplied` gets a value from the source
 owner, and only when the pinned revision declares it. Only the Counterparty invitation type marks one (its
 `companyName`); the three Auth types mark none. A released
 value that is blank counts as left out, and one with surrounding space is neither trimmed nor sent;

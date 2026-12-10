@@ -272,7 +272,7 @@ describe('Decisions on native PostgreSQL pin the Tenant mode and survive its cha
         const pinned = selectedOf(underA);
         yield* set(tenantOne, 'B');
         const gate = yield* database.withPorts(tenantOne, (templates, policies) =>
-          verifyLanguageForHandoff(templates, policies, pinned),
+          verifyLanguageForHandoff(templates, policies, pinned, trustedEnglish.base.scope),
         );
         expect(gate).toEqual({ currentMode: 'B', outcome: 'stop', reason: 'czech_revision_required_by_mode_b' });
         // By construction only: the decision is a returned value this lane never stores, so nothing can rewrite it here.

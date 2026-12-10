@@ -269,7 +269,11 @@ const endpointPinOf = (evaluated: EvaluatedRecipient | undefined): Option.Option
   );
 };
 
-const templateScopeOf = ({ scope }: CommunicationRequest): TemplateScope =>
+/**
+ * The Template scope of a request, the one question both language gates ask (R-D7): intake chooses within it, and the last
+ * stoppable handoff reads the Current Czech revision of it again, whichever scope the pinned text was taken from.
+ */
+export const templateScopeOf = ({ scope }: CommunicationRequest): TemplateScope =>
   scope.legalEntityId === undefined
     ? { kind: 'tenant' }
     : { kind: 'legal-entity', legalEntityId: TemplateLegalEntityIdSchema.make(scope.legalEntityId) };

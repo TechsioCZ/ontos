@@ -1,5 +1,6 @@
 import { Option, Schema } from 'effect';
 import type { LanguageMode } from '../../../shared/language-policy.ts';
+import type { TemplateScope } from '../../../shared/template-revision.ts';
 import { usablePin } from './selection.ts';
 import type { LanguagePolicySnapshot, RevisionAvailability, SelectedLanguageDecision } from './vocabulary.ts';
 
@@ -16,11 +17,13 @@ export type LanguageHandoffCheck =
   | { readonly currentMode?: LanguageMode; readonly outcome: 'stop'; readonly reason: LanguageHandoffStopReason };
 
 export interface LanguageHandoffInput {
-  /** The Current availability of the Czech revision of the pinned type and scope, resolved now. */
+  /** The Current availability of the Czech revision of the pinned type in `requestScope`, resolved now. */
   readonly currentCzech: RevisionAvailability;
   /** The decision stored with the Message Intent. It is the only record of language and revision this gate reads. */
   readonly decision: SelectedLanguageDecision;
   readonly policy: LanguagePolicySnapshot;
+  /** The scope of the original request, which the decision was made for; a Tenant-wide pin does not narrow it. */
+  readonly requestScope: TemplateScope;
 }
 
 /**
@@ -29,7 +32,7 @@ export interface LanguageHandoffInput {
  * retry cannot select again. It returns the very same decision or stops; it never rewrites the language or the revision.
  * - An unreadable Tenant mode blocks the handoff.
  * - A pinned English message needs the Current mode's condition: tightening A to B without a usable Czech revision of the
- *   exact type and scope stops it, loosening B to A never resends a message that was already not sent.
+ *   exact type in the original request scope stops it, loosening B to A never resends a message that was already not sent.
  */
 export const checkLanguageHandoff = (input: LanguageHandoffInput): LanguageHandoffCheck => {
   if (input.policy.kind === 'unreadable') {
@@ -39,7 +42,7 @@ export const checkLanguageHandoff = (input: LanguageHandoffInput): LanguageHando
   if (
     input.decision.language === 'en' &&
     currentMode === 'B' &&
-    Option.isNone(usablePin(input.currentCzech, input.decision.pin, 'cs'))
+    Option.isNone(usablePin(input.currentCzech, { ...input.decision.pin, scope: input.requestScope }, 'cs'))
   ) {
     return {
       currentMode,
