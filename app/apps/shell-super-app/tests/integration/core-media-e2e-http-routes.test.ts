@@ -364,6 +364,52 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
     );
 
     suite.effect(
+      '[#1791] HEAD over HTTP is its own decision and answers from the stored object stat: no body, refused after a revoke, unavailable for another size, and it closes nothing',
+      (ctx) =>
+        withMediaE2eWorld(ctx, platform, (world) =>
+          Effect.scoped(
+            Effect.gen(function* headOverHttp() {
+              const uploader = person(world, 'uploader');
+              const reader = person(world, 'downloader');
+              const stranger = person(world, 'metadataOnly');
+              yield* world.grant(uploader, uploaderCapabilities);
+              const readerGrant = yield* world.grant(reader, readerCapabilities);
+              yield* world.grant(stranger, [MEDIA_CAPABILITIES.metadata]);
+              // The operator's enrolment of the one workload that may record proven corruption.
+              yield* world.bindSystemWorkload('core.media.integrity');
+              const edge = yield* world.shell;
+              const bytes = patternBytes(2048);
+              const id = assetIdOf(yield* reserveOverHttp(edge, uploader, bytes, { idempotencyKey: 'head' }));
+              expect((yield* putBytes(edge, uploader, id, bytes)).status).toBe(200);
+              const headOf = (actor: E2eActor) =>
+                edge.request({ actor, method: 'HEAD', path: `/core/media/assets/${id}/content` });
+
+              // Success is an empty response: 204, not the 200 of GET, and so it states no length.
+              const head = yield* headOf(reader);
+              expect(head.status).toBe(204);
+              expect(head.bytes).toHaveLength(0);
+              expect(head.headers.get('content-length')).toBeNull();
+              // Reading about an asset is no right to ask about its bytes.
+              expect((yield* headOf(stranger)).status).toBe(403);
+
+              yield* world.revoke(readerGrant.incarnationId);
+              expect((yield* headOf(reader)).status).toBe(403);
+              yield* world.grant(reader, readerCapabilities);
+
+              // Another size at the provider: never a successful HEAD. HEAD reads no byte, so it proves nothing and
+              // leaves the asset ready; the full GET is what proves the corruption and closes it.
+              yield* world.replaceStoredObject(id, patternBytes(2047));
+              expect((yield* headOf(reader)).status).toBe(503);
+              expect((yield* rowOf(world, id))?.processing_status).toBe('ready');
+              expect((yield* downloadOf(edge, reader, id)).status).toBe(422);
+              expect((yield* rowOf(world, id))?.processing_status).toBe('failed');
+              expect((yield* headOf(reader)).status).toBe(409);
+            }),
+          ),
+        ),
+    );
+
+    suite.effect(
       'a scanning asset passes the real metadata gate as unverified content: only a metadata holder reads it, and it is neither downloadable nor confirmable',
       (ctx) =>
         withMediaE2eWorld(ctx, platform, (world) =>

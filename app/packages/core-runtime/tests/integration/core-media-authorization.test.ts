@@ -1385,6 +1385,9 @@ it.layer(suiteLayer, { excludeTestServices: true })(
               expect(reasonsOfAction(rename)).toContain('deny.workload_forbidden');
               const read = yield* attemptOf(readAs(world, principalId, readyRef));
               expect(read).toMatchObject({ gateRefused: true, ran: false });
+              // The bytes are a person's declaration too: a bound machine gets none (#1791).
+              const bytes = yield* attemptOf(downloadAs(world, principalId, readyRef));
+              expect(bytes).toMatchObject({ gateRefused: true, ran: false });
               expect((yield* rowOf(world, readyRef.resourceId))?.display_filename).toBe('Brochure.pdf');
 
               // Revoking the binding ends the admission for the very next request.
@@ -1620,7 +1623,7 @@ it.layer(suiteLayer, { excludeTestServices: true })(
             // These capabilities declare an OPTIONAL legal entity, so the gate decides in the tenant context: a role held
             // only inside one company never authorizes them, whichever company the request names (or none).
             yield* grantOnly(world, seeded, {
-              keys: [UPLOAD, METADATA, RENAME],
+              keys: [UPLOAD, METADATA, RENAME, DOWNLOAD],
               legalEntityId: COMPANY_A,
               principalId: UPLOAD_HOLDER,
               slot: 1,
@@ -1637,6 +1640,11 @@ it.layer(suiteLayer, { excludeTestServices: true })(
               );
               expect(reasonsOfAction(renameRefused)).toContain('deny.insufficient_grant');
               expect(yield* attemptOf(readAs(world, UPLOAD_HOLDER, own, named))).toMatchObject({
+                gateRefused: true,
+                ran: false,
+              });
+              // No bytes either, in the asset's own company, another one or none (#1791).
+              expect(yield* attemptOf(downloadAs(world, UPLOAD_HOLDER, own, named))).toMatchObject({
                 gateRefused: true,
                 ran: false,
               });
