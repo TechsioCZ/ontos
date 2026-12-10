@@ -820,7 +820,9 @@ describe('page statement', () => {
 
     const details = render(structuredPageDetailsStatement(planOf(textQuery), [anchorRowId]));
     // Only the named page rows, every one on its member paths with the leaf bits of each path.
-    expect(unnumbered(details.sql)).toContain('and e.entry_id = any($n::uuid[])');
+    expect(unnumbered(details.sql)).toContain(
+      'unnest($n::uuid[]) p(entry_id) cross join lateral (select e.* from "core"."search_structured_entries" e where e.entry_id = p.entry_id and e.tenant_id = $n::uuid and e.scope_id = $n::bigint offset 0)',
+    );
     expect(details.params).toContain(`{"${anchorRowId}"}`);
     expect(details.sql).toContain('array[b.b0, b.b1, b.b2]::boolean[] as bits');
     // The evidence path: the lowest-ordinal matched path at the best lexical level.
