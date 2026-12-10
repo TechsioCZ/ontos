@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import { build } from "esbuild";
-import { Effect, Schema } from "effect";
+import { Effect, Layer, Schema } from "effect";
 import { FetchHttpClient, HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { TestClock } from "effect/testing";
 import { describe, expect, it } from "effect-rstest";
@@ -12,12 +12,19 @@ import { createMarketCatalogRead } from "../src/ontos/market-catalog-read";
 import { createOperation, REQUEST_LIMIT } from "@ontos/storefront-runtime";
 import { storefrontHttpClientLayer, withOwnerOperation } from "../src/ontos/owner-operation";
 import { ownerServer } from "./support/owner-server";
+import {
+  RELAY_PATH,
+  TEST_ACCESS_TOKEN,
+  TOKEN_PATH,
+  storefrontClient,
+  storefrontClientEnvironment,
+} from "./support/owner-relay";
 
 const tenantId = "70000000-0000-4000-8000-000000000099";
 const legalEntityId = "71000000-0000-4000-8000-000000000099";
 const marketId = "72000000-0000-4000-8000-000000000099";
 const environment = {
-  ONTOS_N1_STOREFRONT_API_KEY: "market-isolation-service-key",
+  ...storefrontClientEnvironment,
   ONTOS_STOREFRONT_LEGAL_ENTITY_ID: legalEntityId,
   ONTOS_STOREFRONT_TENANT_ID: tenantId,
 };
@@ -57,42 +64,58 @@ const Read = Schema.Struct({
   }),
   readName: Schema.String,
 });
+/** The Shell's token endpoint, answering every client. */
+const tokenRoute = HttpRouter.add(
+  "POST",
+  TOKEN_PATH,
+  Effect.succeed(
+    HttpServerResponse.jsonUnsafe({ access_token: TEST_ACCESS_TOKEN, expires_in: 3600 }),
+  ),
+);
+const RelayedRead = Schema.Struct({
+  body: Schema.Unknown,
+  owner: Schema.String,
+  path: Schema.String,
+});
+/** One relayed owner read as the owner receives it: its audience, request and read name. */
+const relayedRead = Effect.gen(function* relayedRead() {
+  const request = yield* HttpServerRequest.HttpServerRequest;
+  const relayed = yield* Schema.decodeUnknownEffect(RelayedRead)(yield* request.json);
+  return yield* Schema.decodeUnknownEffect(Read)({
+    audience: relayed.owner,
+    query: relayed.body,
+    readName: relayed.path.replace(/^\/reads\//u, ""),
+  });
+});
+/** The owner's answer as the edge relays it: its own body, its status stated ahead of it. */
+const relayedAnswer = (body: Schema.Json, status = 200) =>
+  HttpServerResponse.jsonUnsafe(body, {
+    headers: { "ontos-owner-set-cookies": "[]", "ontos-owner-status": String(status) },
+  });
+
 const fixture = () => {
   const requests: (typeof Read.Type)[] = [];
   let unavailable = false;
-  const application = HttpRouter.add(
-    "POST",
-    "/shell-super-app-api/auth/api-key/gateway-read",
-    Effect.gen(function* answerOwnerRead() {
-      const request = yield* HttpServerRequest.HttpServerRequest;
-      const read = yield* Schema.decodeUnknownEffect(Read)(yield* request.json);
-      requests.push(read);
-      const headers = {
-        "x-ontos-gateway-context": JSON.stringify({
-          apiBaseUrl: "/shell-super-app-api/gateway/merchandise",
-          compositionRevision: "a".repeat(64),
-          expiresAt: 9_999_999_999,
-          token: "market-isolation-read",
-        }),
-      };
-      if (read.readName === "current-market-catalog") {
-        return HttpServerResponse.jsonUnsafe(
-          unavailable ? { code: "read_handler_unavailable" } : marketCatalog,
-          {
-            headers,
-            status: unavailable ? 503 : 200,
-          },
-        );
-      }
-      return HttpServerResponse.jsonUnsafe(
-        {
+  const application = Layer.mergeAll(
+    tokenRoute,
+    HttpRouter.add(
+      "POST",
+      RELAY_PATH,
+      Effect.gen(function* answerOwnerRead() {
+        const read = yield* relayedRead;
+        requests.push(read);
+        if (read.readName === "current-market-catalog") {
+          return unavailable
+            ? relayedAnswer({ code: "read_handler_unavailable" }, 503)
+            : relayedAnswer(marketCatalog);
+        }
+        return relayedAnswer({
           market,
           products: [{ id: "current-owner-product", name: "Aktuální produkt", slug: "aktualni" }],
           revision: 7,
-        },
-        { headers },
-      );
-    }).pipe(Effect.orDie),
+        });
+      }).pipe(Effect.orDie),
+    ),
   );
   return {
     fail: () => {
@@ -413,26 +436,20 @@ const pendingMarketOwner = () => {
   const stopped = Promise.withResolvers<null>();
   const release = Promise.withResolvers<null>();
   let requests = 0;
-  const application = HttpRouter.add(
-    "POST",
-    "/shell-super-app-api/auth/api-key/gateway-read",
-    Effect.gen(function* pendingMarketRead() {
-      requests += 1;
-      started.resolve(null);
-      yield* Effect.promise(() => release.promise).pipe(
-        Effect.onInterrupt(() => Effect.sync(() => stopped.resolve(null))),
-      );
-      return HttpServerResponse.jsonUnsafe(marketCatalog, {
-        headers: {
-          "x-ontos-gateway-context": JSON.stringify({
-            apiBaseUrl: "/shell-super-app-api/market",
-            compositionRevision: "a".repeat(64),
-            expiresAt: 9_999_999_999,
-            token: "cancelled-market-read",
-          }),
-        },
-      });
-    }),
+  const application = Layer.mergeAll(
+    tokenRoute,
+    HttpRouter.add(
+      "POST",
+      RELAY_PATH,
+      Effect.gen(function* pendingMarketRead() {
+        requests += 1;
+        started.resolve(null);
+        yield* Effect.promise(() => release.promise).pipe(
+          Effect.onInterrupt(() => Effect.sync(() => stopped.resolve(null))),
+        );
+        return relayedAnswer(marketCatalog);
+      }),
+    ),
   );
   return {
     layer: ownerServer(application, environment),
@@ -456,7 +473,7 @@ describe("shared market operation cancellation", () => {
         const shared = yield* createMarketCatalogRead();
         yield* TestClock.adjust("30 seconds");
         const failure = yield* shared({
-          apiKey: "market-isolation-service-key",
+          ...storefrontClient,
           appId: "n1-storefront",
           legalEntityId,
           shellUrl: "https://shell.example",

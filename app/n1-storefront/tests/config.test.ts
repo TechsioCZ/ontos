@@ -1,6 +1,7 @@
 import { Effect } from "effect";
 import { describe, expect, it } from "effect-rstest";
 import { internalShellOrigin, readConfiguration } from "../src/ontos/config";
+import { storefrontClientEnvironment } from "./support/owner-relay";
 
 /** Builds an origin from parts, so look-alike plain-http URLs are written without a clear-text literal. */
 const originOf = (scheme: string, host: string, port?: string) => {
@@ -9,18 +10,22 @@ const originOf = (scheme: string, host: string, port?: string) => {
 };
 
 const valid = {
-  ONTOS_N1_STOREFRONT_API_KEY: "test-only-key",
+  ...storefrontClientEnvironment,
   ONTOS_STOREFRONT_LEGAL_ENTITY_ID: "71000000-0000-4000-8000-000000000099",
   ONTOS_STOREFRONT_TENANT_ID: "70000000-0000-4000-8000-000000000020",
 };
 
 describe("N1 identity isolation", () => {
-  it.effect("never borrows AKROS credentials or seller defaults", () =>
-    Effect.gen(function* rejectsAkrosCredential() {
+  it.effect("never borrows another storefront's credentials or seller defaults", () =>
+    Effect.gen(function* rejectsMissingClient() {
       const error = yield* Effect.flip(
         readConfiguration({ ONTOS_AKROS_STOREFRONT_API_KEY: "other-shop" }),
       );
-      expect(error.field).toBe("ONTOS_N1_STOREFRONT_API_KEY");
+      expect(error.field).toBe("ONTOS_STOREFRONT_CLIENT_ID");
+      const secretless = yield* Effect.flip(
+        readConfiguration({ ...valid, ONTOS_STOREFRONT_CLIENT_SECRET: " " }),
+      );
+      expect(secretless.field).toBe("ONTOS_STOREFRONT_CLIENT_SECRET");
     }),
   );
   for (const field of ["ONTOS_STOREFRONT_TENANT_ID", "ONTOS_STOREFRONT_LEGAL_ENTITY_ID"]) {

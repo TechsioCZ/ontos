@@ -162,6 +162,8 @@ const readCustomerOrdersSnapshot = (
         "records",
         { view: { storefront: true, storefrontCustomerOrders: filter } },
         snapshotSchema,
+        // The edge reads this customer's orders only for the portal session that admits them.
+        { shopper: { cookie: request.cookie, origin: request.origin } },
       ).pipe(
         Effect.mapError(
           (error) =>

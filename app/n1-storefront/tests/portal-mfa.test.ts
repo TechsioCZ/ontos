@@ -4,6 +4,7 @@ import { FetchHttpClient } from "effect/http";
 import { describe, expect, it } from "effect-rstest";
 import { currentPortalServer, portalRequestContext } from "../src/ontos/portal-server";
 import { portalWeb } from "../src/ontos/portal-http";
+import { ownerFetch, storefrontClientEnvironment } from "./support/owner-relay";
 
 afterEach(() => {
   rs.restoreAllMocks();
@@ -14,18 +15,15 @@ const origin = "https://n1.example";
 const code = "private-mfa-code";
 const tenantId = "71000000-0000-4000-8000-000000000098";
 const configure = () => {
-  rs.stubEnv("ONTOS_N1_STOREFRONT_API_KEY", "test-mfa-api-key");
+  rs.stubEnv("ONTOS_STOREFRONT_CLIENT_ID", storefrontClientEnvironment.ONTOS_STOREFRONT_CLIENT_ID);
+  rs.stubEnv(
+    "ONTOS_STOREFRONT_CLIENT_SECRET",
+    storefrontClientEnvironment.ONTOS_STOREFRONT_CLIENT_SECRET,
+  );
   rs.stubEnv("ONTOS_STOREFRONT_TENANT_ID", tenantId);
   rs.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", "71000000-0000-4000-8000-000000000097");
   rs.stubEnv("ONTOS_SHELL_URL", "https://shell.example");
 };
-const gateway = () =>
-  Response.json({
-    apiBaseUrl: "/shell-super-app-api/gateway/commerce-customer-context",
-    compositionRevision: "a".repeat(64),
-    expiresAt: 9_999_999_999,
-    token: "test-mfa-assertion",
-  });
 interface MfaRequestFixture {
   readonly code?: string;
   readonly customerId?: string;
@@ -106,23 +104,20 @@ describe("N1 MFA ongoing-login boundary", () => {
       Effect.gen(function* opaqueCustomerIdentity() {
         configure();
         let subject = "native-subject-a";
-        const fetch: typeof globalThis.fetch = (input, init) => {
-          const upstream = new Request(input, init);
-          return Promise.resolve(
-            upstream.url.endsWith("/gateway-context")
-              ? gateway()
-              : Response.json({
-                  account: {
-                    email: "shopper@example.test",
-                    id: subject,
-                    name: "Shopper",
-                    partyId: "71000000-0000-4000-8000-000000000096",
-                    tenantId,
-                  },
-                  state: "authenticated",
-                }),
-          );
-        };
+        const fetch = ownerFetch(
+          () =>
+            Response.json({
+              account: {
+                email: "shopper@example.test",
+                id: subject,
+                name: "Shopper",
+                partyId: "71000000-0000-4000-8000-000000000096",
+                tenantId,
+              },
+              state: "authenticated",
+            }),
+          [],
+        );
         const read = currentPortalServer(
           portalRequestContext(origin, "commerce-portal.session_token=test"),
         ).pipe(
@@ -141,7 +136,9 @@ describe("N1 MFA ongoing-login boundary", () => {
         expect(changed.customerKey).not.toBe(first.customerKey);
         expect(changed.email).toBe(first.email);
         expect(JSON.stringify(first)).not.toContain("native-subject");
-        expect(JSON.stringify(first)).not.toContain("test-mfa-api-key");
+        expect(JSON.stringify(first)).not.toContain(
+          storefrontClientEnvironment.ONTOS_STOREFRONT_CLIENT_SECRET,
+        );
       }),
   );
 
@@ -157,7 +154,7 @@ describe("N1 MFA ongoing-login boundary", () => {
         let calls = 0;
         const fetch: typeof globalThis.fetch = () => {
           calls += 1;
-          return Promise.resolve(gateway());
+          return Promise.resolve(Response.json({}, { status: 503 }));
         };
         const response = yield* Effect.promise(() =>
           portalWeb.handler(
@@ -177,13 +174,8 @@ describe("N1 MFA ongoing-login boundary", () => {
       configure();
       const requests: Request[] = [];
       const bodies: unknown[] = [];
-      const fetch: typeof globalThis.fetch = async (input, init) => {
-        const request = new Request(input, init);
-        requests.push(request);
+      const fetch = ownerFetch(async (request) => {
         const path = new URL(request.url).pathname;
-        if (path.endsWith("/gateway-context")) {
-          return gateway();
-        }
         if (path.endsWith("/verify-totp")) {
           bodies.push(await request.json());
           return Response.json(
@@ -206,7 +198,7 @@ describe("N1 MFA ongoing-login boundary", () => {
           },
           state: "authenticated",
         });
-      };
+      }, requests);
       const response = yield* Effect.promise(() =>
         portalWeb.handler(
           mfaRequest("verify", { code, method: "totp" }),
@@ -224,7 +216,7 @@ describe("N1 MFA ongoing-login boundary", () => {
         state: "complete",
       });
       expect(bodies).toEqual([{ code, trustDevice: false }]);
-      const ownerRequests = requests.filter((request) => !request.url.endsWith("/gateway-context"));
+      const ownerRequests = requests;
       expect(ownerRequests).toHaveLength(2);
       expect(ownerRequests[0]?.headers.get("cookie")).toBe(
         "__Secure-commerce-portal.two_factor=pending",
@@ -258,11 +250,7 @@ for (const [nativeCode, nativeTag, status, reason] of [
     Effect.gen(function* nativeMfaProblem() {
       configure();
       let writes = 0;
-      const fetch: typeof globalThis.fetch = (input, init) => {
-        const request = new Request(input, init);
-        if (request.url.endsWith("/gateway-context")) {
-          return Promise.resolve(gateway());
-        }
+      const fetch = ownerFetch(() => {
         writes += 1;
         const problemBody = {
           _tag: nativeTag,
@@ -282,7 +270,7 @@ for (const [nativeCode, nativeTag, status, reason] of [
             status,
           }),
         );
-      };
+      }, []);
       const response = yield* Effect.promise(() =>
         portalWeb.handler(
           mfaRequest("verify", { code, method: "otp" }),
@@ -305,16 +293,12 @@ for (const sent of [true, false]) {
     Effect.gen(function* explicitOtpAcknowledgement() {
       configure();
       const paths: string[] = [];
-      const fetch: typeof globalThis.fetch = async (input, init) => {
-        const request = new Request(input, init);
+      const fetch = ownerFetch(async (request) => {
         paths.push(new URL(request.url).pathname);
-        if (request.url.endsWith("/gateway-context")) {
-          return gateway();
-        }
         expect(request.url).toContain("/two-factor/send-otp");
         expect(await request.json()).toEqual({ trustDevice: false });
         return Response.json({ status: sent });
-      };
+      }, []);
       const response = yield* Effect.promise(() =>
         portalWeb.handler(mfaRequest("request", {}), Context.make(FetchHttpClient.Fetch, fetch)),
       );
@@ -322,7 +306,7 @@ for (const sent of [true, false]) {
       expect(yield* Effect.promise(() => response.json())).toMatchObject(
         sent ? { state: "otp-sent" } : { reason: "unconfirmed", state: "mfa-error" },
       );
-      expect(paths).toHaveLength(2);
+      expect(paths).toHaveLength(1);
     }),
   );
 }
@@ -332,11 +316,7 @@ for (const admission of ["anonymous", "foreign", "malformed"] as const) {
     Effect.gen(function* missingAdmissionAfterMfa() {
       configure();
       let writes = 0;
-      const fetch: typeof globalThis.fetch = (input, init) => {
-        const request = new Request(input, init);
-        if (request.url.endsWith("/gateway-context")) {
-          return Promise.resolve(gateway());
-        }
+      const fetch = ownerFetch((request) => {
         if (request.url.endsWith("/verify-otp")) {
           writes += 1;
           return Promise.resolve(
@@ -364,7 +344,7 @@ for (const admission of ["anonymous", "foreign", "malformed"] as const) {
               }
             : { state: admission };
         return Promise.resolve(Response.json(body));
-      };
+      }, []);
       const response = yield* Effect.promise(() =>
         portalWeb.handler(
           mfaRequest("verify", { code, method: "otp" }),
@@ -388,7 +368,7 @@ for (const action of ["request", "verify"] as const) {
       let calls = 0;
       const fetch: typeof globalThis.fetch = () => {
         calls += 1;
-        return Promise.resolve(gateway());
+        return Promise.resolve(Response.json({}, { status: 503 }));
       };
       const response = yield* Effect.promise(() =>
         portalWeb.handler(
