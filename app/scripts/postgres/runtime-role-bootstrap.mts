@@ -38,6 +38,11 @@ const TRUST_TABLES = [
   'trust.gateway_scope_grants',
 ] as const;
 const RUNTIME_ROLES = DATABASE_IDENTITIES.map(({ role }) => role);
+/** Each gateway audience whose scope grant installs a dedicated login, as the enrolled identities name them. */
+const gatewayAudienceRoles = () =>
+  DATABASE_IDENTITIES.flatMap(({ gatewayScopeAudiences, role, scopeAuthority }) =>
+    scopeAuthority === 'gateway_grant' ? gatewayScopeAudiences.map((audience) => ({ audience, role })) : [],
+  );
 const runtimeRoleList = RUNTIME_ROLES.map(quoteIdentifier).join(', ');
 /** The fence sweep's SECURITY DEFINER read of lapsed holds (tenant ids only); executable by `ontos_runtime` alone. */
 export const ACCESS_FENCE_SWEEP_ROUTINE = 'core.lapsed_access_fence_tenants(integer,interval,uuid[])';
@@ -516,9 +521,7 @@ export const grantTrustAuthority = (client: PgClient.PgClient): Effect.Effect<vo
       { concurrency: 1, discard: true },
     );
     if (yield* exists(client, tableExistsQuery, 'trust.gateway_audience_roles')) {
-      const audienceRoles = DATABASE_IDENTITIES.flatMap(({ gatewayScopeAudiences, role, scopeAuthority }) =>
-        scopeAuthority === 'gateway_grant' ? gatewayScopeAudiences.map((audience) => ({ audience, role })) : [],
-      );
+      const audienceRoles = gatewayAudienceRoles();
       yield* Effect.forEach(
         audienceRoles,
         ({ audience, role }) =>
@@ -911,14 +914,14 @@ export const assertDatabaseRoleManifestComplete = (
       client,
       'select audience, role_name::text from trust.gateway_audience_roles order by audience',
     );
+    const expected = gatewayAudienceRoles().map(({ audience, role }) => `${audience} -> ${role}`);
+    const actual = new Set(audiences.map(({ audience, role_name }) => `${audience} -> ${role_name}`));
     if (
-      audiences.length !== 1 ||
-      audiences[0]?.audience !== 'party-registry' ||
-      audiences[0]?.role_name !== 'party_registry_runtime'
+      actual.size !== audiences.length ||
+      actual.size !== expected.length ||
+      expected.some((row) => !actual.has(row))
     ) {
-      yield* bootstrapFailure(
-        'trust.gateway_audience_roles must contain exactly party-registry -> party_registry_runtime',
-      );
+      yield* bootstrapFailure(`trust.gateway_audience_roles must contain exactly ${expected.join(', ')}`);
     }
     for (const entry of DATABASE_ROLE_GRANT_MANIFEST) {
       yield* assertLoginRole(client, entry);
