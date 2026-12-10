@@ -30,7 +30,7 @@ import {
 import { HarnessOutcomeSchema, passed, stepFailed, summarize } from './outcomes.mts';
 import { RecorderLive, allOutcomes, record, runStep } from './recorder.mts';
 import { runToken, WORST_CASE_MEMBERS } from './seed-data.mts';
-import { seedRun } from './seed.mts';
+import { reportMissing, seedRun } from './seed.mts';
 import { signIn } from './session.mts';
 import { secondCompanyChecks, signInStaff } from './staff-access.mts';
 import { runArchiveChecks, runStaffChecks } from './staff-checks.mts';
@@ -119,6 +119,8 @@ export const runSearchLocal = (options: HarnessOptions) =>
       const runId = yield* newRunId;
       const token = runToken(runId);
       yield* record(passed('seed', 'run', `${runId} token ${token}`));
+      yield* reportMissing('fresh tenant', 'freshTenant');
+      yield* reportMissing('activate contributing modules', 'moduleActivation');
       const seeded = yield* seedRun({
         legalEntityId: LOCAL_DEVELOPMENT_CONTEXT.legalEntityId,
         runId,
@@ -147,6 +149,7 @@ export const runSearchLocal = (options: HarnessOptions) =>
         legalEntityId: LOCAL_DEVELOPMENT_CONTEXT.legalEntityId,
         market: seeded.market,
         products: seeded.storefrontProducts,
+        projectionApiKey: yield* secret('SEARCH_LOCAL_PROJECTION_API_KEY'),
         runId,
         session: owner.value,
         worstCase: seeded.worstCase,

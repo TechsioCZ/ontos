@@ -111,17 +111,24 @@ const peopleRevision = (owner: StaffSession, step: string) =>
   });
 
 /**
- * Creates a tenant-wide run role over every governed read of the current catalog snapshot and assigns it to one
- * person through access administration; answers the assignment incarnation for its revocation.
+ * Creates a tenant-wide run role over every governed read of the current catalog snapshot that `admits` keeps (all of
+ * them by default) and assigns it to one person through access administration; answers the assignment incarnation for
+ * its revocation.
  */
-export const grantRunRole = (owner: StaffSession, runId: string, step: string, principalId: string) =>
+export const grantRunRole = (
+  owner: StaffSession,
+  runId: string,
+  step: string,
+  principalId: string,
+  admits: (capabilityKey: string) => boolean = () => true,
+) =>
   Effect.gen(function* grant() {
     const page = yield* decodePayload(PHASE, step, SHELL, AccessPageSchema, { limit: 100 });
     const templates = yield* owner.client.accessAdminRoles
       .listAccessRoleTemplates({ payload: page })
       .pipe(Effect.mapError(shellFailure(step)));
     const cells = templates.entries.flatMap(({ capabilityKey, kind, modes, selectors }) =>
-      kind === 'read' && modes.includes('run') && selectors.includes('all')
+      kind === 'read' && modes.includes('run') && selectors.includes('all') && admits(capabilityKey)
         ? [{ capabilityKey, mode: 'run', selector: { _tag: 'all' } }]
         : [],
     );

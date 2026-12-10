@@ -1,4 +1,4 @@
-import { Clock, Config, DateTime, Duration, Effect, Option, Redacted, Ref, Schedule, Schema } from 'effect';
+import { Clock, DateTime, Duration, Effect, Option, Redacted, Ref, Schedule, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import type { HttpClient } from 'effect/http';
 
@@ -100,6 +100,8 @@ export interface StorefrontSetupInput {
   readonly legalEntityId: string;
   readonly market: Option.Option<StorefrontMarket>;
   readonly products: readonly StorefrontProductSeed[];
+  /** The API key of the integration Principal bound to `commerce.search.discovery-projection`, when one exists. */
+  readonly projectionApiKey: Option.Option<Redacted.Redacted>;
   readonly runId: string;
   readonly session: StaffSession;
   readonly worstCase: Option.Option<StorefrontProductSeed>;
@@ -554,11 +556,6 @@ const configureStorefrontSearch = (input: StorefrontSetupInput, storefrontAppId:
     });
   });
 
-const projectionApiKey = Config.Redacted('SEARCH_LOCAL_PROJECTION_API_KEY').pipe(
-  Config.option,
-  Effect.orElseSucceed(() => Option.none<Redacted.Redacted>()),
-);
-
 /** Each seeded Product made ACTIVE and published on the storefront; the ids of those that made it. */
 const publishProducts = (
   input: StorefrontSetupInput,
@@ -630,8 +627,7 @@ export const setUpStorefront = (
       storefrontAppId,
     } satisfies StorefrontSetup;
     yield* runStep(enrollProjectionWorkload(input), (state) => passed(PHASE, WORKLOAD_STEP, state));
-    const apiKey = yield* projectionApiKey;
-    yield* Option.match(apiKey, {
+    yield* Option.match(input.projectionApiKey, {
       onNone: () => {
         const { capability, owner } = missingCapability('searchProjectionRequester');
         return record(capabilityMissing(PHASE, ENROLLMENT_STEP, owner, capability).outcome);

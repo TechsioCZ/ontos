@@ -52,6 +52,7 @@ const CapacityProductIdSchema = uuid.pipe(Schema.brand('CapacityProductId'));
 const CapacityCategoryIdSchema = uuid.pipe(Schema.brand('CapacityCategoryId'));
 const CapacityLegalEntityIdSchema = uuid.pipe(Schema.brand('CapacityLegalEntityId'));
 const CapacityTenantIdSchema = uuid.pipe(Schema.brand('CapacityTenantId'));
+const CapacityStorefrontAppIdSchema = uuid.pipe(Schema.brand('CapacityStorefrontAppId'));
 const CapacityFixtureIdSchema = Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9.-]{0,79}$/u)).pipe(
   Schema.brand('CapacityFixtureId'),
 );
@@ -268,6 +269,8 @@ const CapacityFixtureManifestSchema = Schema.Struct({
   storefront: Schema.Struct({
     /** The Selling Legal Entity the token is issued for when the client is bound to several. */
     legalEntityId: Schema.optionalKey(CapacityLegalEntityIdSchema),
+    /** The storefront application the client is bound to: the edge keys the client's limits on it. */
+    storefrontAppId: CapacityStorefrontAppIdSchema,
     tenantId: CapacityTenantIdSchema,
   }),
 }).check(
@@ -276,6 +279,8 @@ const CapacityFixtureManifestSchema = Schema.Struct({
   Schema.makeFilter(distinctQuestionIds),
 );
 export type CapacityFixtureManifest = typeof CapacityFixtureManifestSchema.Type;
+/** The manifest as the seeder writes it. */
+export type CapacityFixtureManifestJson = typeof CapacityFixtureManifestSchema.Encoded;
 
 export const decodeCapacityFixtureManifest = Schema.decodeUnknownEffect(
   Schema.fromJsonString(CapacityFixtureManifestSchema),

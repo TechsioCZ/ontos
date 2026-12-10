@@ -59,7 +59,13 @@ import type { HttpApiGroup } from 'effect/http-api';
 
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 import { admitChannelBodyLength, admitChannelRequestHeaders, channelBodyLimit } from './channel-admission.ts';
-import { ChannelClientSlots, clientInFlightLimit, clientRequestRate } from './channel-concurrency.ts';
+import {
+  ChannelClientSlots,
+  clientInFlightLimit,
+  clientLimitEntries,
+  clientLimitsOf,
+  clientRequestRate,
+} from './channel-concurrency.ts';
 import { channelRouteBody, channelRouteKeys, channelRouteLimits, channelRoutes } from './channel-routes.ts';
 import type { ChannelRouteKey } from './channel-routes.ts';
 import { answeredOutcome, ownerFactsOf, recordChannelRequest } from './channel-telemetry.ts';
@@ -638,9 +644,11 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
     const route = channelRoutes[routeKey];
     const sent = yield* Ref.make(false);
 
-    const [inFlightLimit, requestRate] = yield* Config.all([clientInFlightLimit, clientRequestRate]).pipe(
-      Effect.catchTag('ConfigError', () => fail(configurationUnavailable)),
-    );
+    const [inFlightLimit, requestRate, namedLimits] = yield* Config.all([
+      clientInFlightLimit,
+      clientRequestRate,
+      clientLimitEntries,
+    ]).pipe(Effect.catchTag('ConfigError', () => fail(configurationUnavailable)));
     const slots = yield* ChannelClientSlots;
 
     /** What costs more than verifying the token, so it runs in a slot of the verified application. */
@@ -699,9 +707,10 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
         storefrontAppId: token.storefrontAppId,
         tenantId: token.tenantId,
       }));
+      const clientLimits = clientLimitsOf(token, { inFlight: inFlightLimit, requestRate }, namedLimits);
       yield* slots.withinRate({
         client: token,
-        rate: requestRate,
+        rate: clientLimits.requestRate,
         refused: (retryAfterSeconds) =>
           refuseLimitedClient(fail, 'Commerce storefront client request rate reached', retryAfterSeconds),
       });
@@ -709,7 +718,7 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
       return yield* serve(token).pipe(
         slots.withSlot({
           client: token,
-          limit: inFlightLimit,
+          limit: clientLimits.inFlight,
           refused: refuseLimitedClient(fail, 'Commerce storefront client limit reached', 1),
         }),
       );

@@ -37,6 +37,7 @@ limits are **per instance**: N instances together admit N times a limit that say
 | `ONTOS_STOREFRONT_ROUTE_LIMITS` | Commerce Storefront API edge | JSON, not secret | Read at start; a missing, invalid or too small entry answers 503 `STOREFRONT_CONFIGURATION_UNAVAILABLE` for that route only. Raise it before or with a release that adds routes. | `deadlineMillis`, `maxBodyBytes` and `maxOwnerAttempts` hold for one request; none is shared across instances. |
 | `ONTOS_STOREFRONT_MAX_IN_FLIGHT_PER_CLIENT` | Edge | optional number, default 32 | Read at start; `0` or an unusable value answers 503 `STOREFRONT_CONFIGURATION_UNAVAILABLE`. | Requests in flight per Storefront Client **on one instance**. |
 | `ONTOS_STOREFRONT_REQUEST_RATE_PER_CLIENT` | Edge | optional JSON, default 300 per 5 s | Read at start; an unusable value answers 503 `STOREFRONT_CONFIGURATION_UNAVAILABLE`. | Request rate per Storefront Client **to one instance**. |
+| `ONTOS_STOREFRONT_CLIENT_LIMITS` | Edge | optional JSON, default none | Read at start; an unusable value answers 503 `STOREFRONT_CONFIGURATION_UNAVAILABLE`. | In-flight limit and request rate of named Storefront Clients **on one instance**, replacing the two defaults above for those clients only. |
 | `ONTOS_STOREFRONT_CURSOR_KEY` | Edge | **secret**, 32 random bytes in base64 | Replacing it invalidates only the Product list cursors already issued (at most 30 minutes old). Every instance needs the same value. Without a usable value the Product list answers 503. | none |
 | `ONTOS_PURCHASING_CONTEXT_KEY` | Commerce Customer Context (and its worker, and the outbox worker host) | **secret**, 32 random bytes in base64 | See [ADR-0036](../adr/0036-display-price-before-a-cart.md); there is no default and no unsealed context. | none |
 | `COMMERCE_PORTAL_VERIFICATION_WORKLOAD_GRANTS` | Commerce Customer Context | JSON grants, not secret | Absent or unreadable grants nobody, so customer routes fail closed. Removing a grant stops that workload from verifying sessions after a restart. | none |
@@ -120,6 +121,15 @@ limits are **per instance**: N instances together admit N times a limit that say
   default until the variable is set on the edge service. The default is not measured.
   All visitors of a storefront share its allowance, and a revoked but unexpired token still spends it.
   Requests without a valid token are not counted; limit those at the ingress.
+
+- `ONTOS_STOREFRONT_CLIENT_LIMITS`: optional JSON array
+  `[{ "tenantId", "storefrontAppId", "inFlight", "requestRate": { "requests", "windowSeconds" } }]`: the
+  in-flight limit and request rate of each named Storefront Client (the Tenant and application of its
+  verified token), in place of `ONTOS_STOREFRONT_MAX_IN_FLIGHT_PER_CLIENT` and
+  `ONTOS_STOREFRONT_REQUEST_RATE_PER_CLIENT` for that client only; every other client keeps those. The
+  Search capacity job runs its dedicated client through such an entry, so the defaults of real shops are
+  never raised for a measurement (`scripts/bench/search-foundation/seed.mts` prints the entry). An absent
+  value names no client; an unusable one answers every route 503 `STOREFRONT_CONFIGURATION_UNAVAILABLE`.
 
 - `ONTOS_STOREFRONT_CURSOR_KEY`: secret, 32 random bytes in base64 (`openssl rand -base64 32`), no
   default. It seals the anonymous Product list cursor. Set it before or with the release; without a
