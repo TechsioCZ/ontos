@@ -1,3 +1,4 @@
+import { makeCoreSearchProjectionStoreLive } from '@app/core-runtime';
 import type { CoreSearchProjectionRegistration } from '@app/core-runtime';
 import type { CzechMorphologyDictionaryLive } from '@app/core-runtime/search/lexical/morphology/live';
 import { CoreSearchStructuredStore } from '@app/core-runtime/search/structured/contracts';
@@ -5,7 +6,7 @@ import type { CoreSearchStructuredStoreService } from '@app/core-runtime/search/
 import { makeCoreSearchStructuredStoreLive } from '@app/core-runtime/search/structured/live';
 import { Context, Effect, Layer } from 'effect';
 
-import { discoveryReadRegistration } from '../projection/run/registration.ts';
+import { discoveryGenerationReadRegistration, discoveryReadRegistration } from '../projection/run/registration.ts';
 
 type Structured = NonNullable<CoreSearchProjectionRegistration['structured']>;
 type StoreServices =
@@ -34,3 +35,6 @@ export const DiscoveryReadStoresLive = Layer.effect(
     };
   }),
 );
+
+/** The Core projection store a storefront read checks each lane's published generation with. */
+export const DiscoveryGenerationStoreLive = makeCoreSearchProjectionStoreLive([discoveryGenerationReadRegistration]);

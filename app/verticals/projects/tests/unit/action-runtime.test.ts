@@ -5,7 +5,7 @@ import { Effect, Predicate } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { createProjectAction } from '../../src/actions/create-project.action.ts';
 import { updateProjectAction } from '../../src/actions/update-project.action.ts';
-import { creatorId, ownerId, projectFixture, projectId, tenantId } from '../support/project.ts';
+import { creatorId, ownerId, projectFixture, projectId, tenantId, withoutStaffWrites } from '../support/project.ts';
 
 const principal = {
   authBindingId: '40000000-0000-4000-8000-000000000001',
@@ -51,7 +51,7 @@ it.layer(NodeCrypto.layer)('Projects Action lifecycle', (test) => {
       expect(snapshot.stages).toContain('success_evidence_flushed');
       expect(snapshot.committed[0]?.evidence.domainEvents).toHaveLength(1);
       expect(snapshot.committed[0]?.evidence.dataAccessEvents).toHaveLength(1);
-    }),
+    }).pipe(withoutStaffWrites),
   );
 
   test.effect('Update permission denial occurs before owner services or writes', () =>
@@ -86,6 +86,6 @@ it.layer(NodeCrypto.layer)('Projects Action lifecycle', (test) => {
       expect(ownerCalls).toBe(0);
       expect(harness.snapshot().committed).toHaveLength(0);
       expect(harness.snapshot().stages).not.toContain('handler_executed');
-    }),
+    }).pipe(withoutStaffWrites),
   );
 });

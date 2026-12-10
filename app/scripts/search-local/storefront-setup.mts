@@ -450,10 +450,14 @@ const enrollProjectionWorkload = (input: StorefrontSetupInput) =>
     return answer._tag;
   });
 
-/** The Tenant's configuration draft version: every storefront's draft edit advances the one Tenant draft. */
-const configurationDraftVersion = (input: StorefrontSetupInput) =>
-  Effect.gen(function* draftVersion() {
-    const step = `${CONFIGURATION_STEP} draft version`;
+/**
+ * The Tenant's configuration head as its history shows it: the draft version (every storefront's draft edit advances
+ * the one Tenant draft) and the active generation (every activation in the Tenant advances it), which a validation and
+ * an activation must name.
+ */
+const configurationHead = (input: StorefrontSetupInput) =>
+  Effect.gen(function* head() {
+    const step = `${CONFIGURATION_STEP} head`;
     const owner = yield* ownerCallContext(input.session, PHASE, step, SEARCH);
     const page = yield* executeSearchConfigurationRevisionsWithAuthorization(
       { limit: 100 },
@@ -461,7 +465,16 @@ const configurationDraftVersion = (input: StorefrontSetupInput) =>
       yield* newId,
       { baseUrl: owner.baseUrl, compositionRevision: owner.compositionRevision },
     ).pipe(Effect.mapError((error) => ownerRefused(PHASE, step, SEARCH, describeFailure(error))));
-    return Math.max(0, ...page.items.map((item) => (item.kind === 'REVISION' ? item.revision.revisionNumber : 0)));
+    return {
+      draftVersion: Math.max(
+        0,
+        ...page.items.map((item) => (item.kind === 'REVISION' ? item.revision.revisionNumber : 0)),
+      ),
+      generation: Math.max(
+        0,
+        ...page.items.map((item) => (item.kind === 'ACTIVATION' ? item.activation.generation : 0)),
+      ),
+    };
   });
 
 /**
@@ -474,10 +487,11 @@ const configurationDraftVersion = (input: StorefrontSetupInput) =>
 const configureStorefrontSearch = (input: StorefrontSetupInput, storefrontAppId: string, attempts: number) =>
   Effect.gen(function* configure() {
     const target = { kind: 'STOREFRONT', storefrontAppId };
+    const head = yield* configurationHead(input);
     const saved = yield* governedAction({
       audience: SEARCH,
       candidate: {
-        expectedDraftVersion: yield* configurationDraftVersion(input),
+        expectedDraftVersion: head.draftVersion,
         options: [
           {
             kind: 'STOREFRONT',
@@ -503,7 +517,7 @@ const configureStorefrontSearch = (input: StorefrontSetupInput, storefrontAppId:
       Effect.flatMap((count) =>
         governedAction({
           audience: SEARCH,
-          candidate: { expectedGeneration: 0, revisionId: saved.revisionId, target },
+          candidate: { expectedGeneration: head.generation, revisionId: saved.revisionId, target },
           execute: executeValidateSearchConfigurationWithAuthorization,
           idempotencyKey: idempotencyKey(input, `${CONFIGURATION_STEP} validate ${String(count)}`),
           phase: PHASE,
@@ -527,7 +541,7 @@ const configureStorefrontSearch = (input: StorefrontSetupInput, storefrontAppId:
     return yield* governedAction({
       audience: SEARCH,
       candidate: {
-        expectedGeneration: 0,
+        expectedGeneration: head.generation,
         operation: { kind: 'ACTIVATE', revisionId: saved.revisionId, validationId: validation.validationId },
         storefrontAppId,
       },

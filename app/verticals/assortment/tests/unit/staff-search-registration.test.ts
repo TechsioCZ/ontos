@@ -1,7 +1,11 @@
 import { getReadOwnerFactsResolver, TrustedPrincipalContextSchema } from '@app/core-runtime';
 import type { CoreSearchStructuredBinding, OperationalScope, OwnerAuthorizationInput } from '@app/core-runtime';
 import { ListAccessConditionSchema } from '@app/core-runtime/access/decision/list-access';
-import { admitCoreSearchStaffUnit } from '@app/core-runtime/search/foundation/contracts';
+import { projectOntosStaffSearchRegistrations } from '@app/core-runtime/modules/manifest';
+import {
+  admitCoreSearchStaffUnit,
+  coreSearchStaffRegistrationFingerprint,
+} from '@app/core-runtime/search/foundation/contracts';
 import type {
   CoreSearchStaffAuthorization,
   CoreSearchStaffEntryWriteInput,
@@ -69,7 +73,8 @@ const EFFECTIVE_PERIOD = 'effective-period';
 const EVERY_LEGAL_ENTITY = 'every-legal-entity';
 const FOREIGN_OWNER_CURRENTNESS = 'foreign-owner-currentness';
 
-const registrations = assortmentManifest.publicSurface.staffSearch;
+/** The Assortment registrations exactly as the deployment contract publishes them. */
+const registrations = projectOntosStaffSearchRegistrations(assortmentManifest) ?? [];
 const declaredResourceTypes = new Set<string>(assortmentManifest.publicSurface.resourceTypes.map(({ key }) => key));
 const unitOf = (resourceType: string): CoreSearchStaffUnitInput => ({
   moduleId: MODULE_ID,
@@ -310,15 +315,16 @@ const corpusUnit = {
 };
 /** A caller who may list every record of every Assortment unit, in the Legal Entity and tenant-wide. */
 const authorization: CoreSearchStaffAuthorization = {
-  units: registrations.map(({ unit }) => ({
+  units: registrations.map((registration) => ({
     hiddenTitle: false,
     hiddenWeightClasses: [],
     legalEntityIds: [LEGAL_ENTITY_ID],
     predicate: {
       groups: [{ clauses: [{ conditions: [Schema.decodeSync(ListAccessConditionSchema)({ _tag: 'AllInScope' })] }] }],
     },
+    registrationFingerprint: coreSearchStaffRegistrationFingerprint(registration, profileFingerprint),
     tenantWide: true,
-    unit,
+    unit: registration.unit,
   })),
 };
 

@@ -5,6 +5,7 @@ import {
   CoreDatabasePool,
   DATABASE_POOLS,
   CorePersistenceLive,
+  CoreSearchProjectionStore,
   DatabaseConfigLive,
   TenantModuleStateServiceLive,
   makeActionRuntimeLive,
@@ -42,7 +43,7 @@ import { CommerceSearchCapabilities, CommerceSearchCapabilitiesLive } from '../s
 import { EffectiveConfigurationCache, EffectiveConfigurationCacheLive } from '../src/query/configuration.ts';
 import { commerceSearchApi } from '../shared/api.ts';
 import { CursorKeyring, moduleCursorKeyring } from '../src/query/cursor-keyring.ts';
-import { DiscoveryReadStores, DiscoveryReadStoresLive } from '../src/query/lane-store.ts';
+import { DiscoveryGenerationStoreLive, DiscoveryReadStores, DiscoveryReadStoresLive } from '../src/query/lane-store.ts';
 import { ultramodernDeliveryUnit } from '../shared/ultramodern-build.ts';
 import { commerceSearchRegistration } from '../vertical.registration.ts';
 import { commerceSearchReadinessLive } from './infrastructure-health.ts';
@@ -135,13 +136,21 @@ const productionActionRuntimeLive = makeActionRuntimeLive(ultramodernDeliveryUni
  * `CommerceSearchCapabilities` reports.
  */
 const commerceSearchHttpCapabilities = HttpRouter.middleware<{ provides: CommerceSearchCapabilities }>()(
-  Effect.all([CommerceSearchCapabilities, EffectiveConfigurationCache, DiscoveryReadStores, moduleCursorKeyring], {
-    concurrency: 4,
-  }).pipe(
-    Effect.map(([service, configurationCache, readStores, keyring]) => (request) => {
+  Effect.all(
+    [
+      CommerceSearchCapabilities,
+      EffectiveConfigurationCache,
+      DiscoveryReadStores,
+      CoreSearchProjectionStore,
+      moduleCursorKeyring,
+    ],
+    { concurrency: 5 },
+  ).pipe(
+    Effect.map(([service, configurationCache, readStores, generations, keyring]) => (request) => {
       const withCapabilities = Effect.provideService(request, CommerceSearchCapabilities, service).pipe(
         Effect.provideService(EffectiveConfigurationCache, configurationCache),
         Effect.provideService(DiscoveryReadStores, readStores),
+        Effect.provideService(CoreSearchProjectionStore, generations),
       );
       return Option.isSome(keyring)
         ? Effect.provideService(withCapabilities, CursorKeyring, keyring.value)
@@ -236,6 +245,8 @@ export const makeCommerceSearchApiRuntime = (...args: CommerceSearchApiRuntimeAr
             EffectiveConfigurationCacheLive,
             // Storefront reads page Czech lanes with the installed morphology lexicons the worker indexed them with.
             DiscoveryReadStoresLive.pipe(Layer.provide(CzechMorphologyDictionaryLive)),
+            // Each storefront read checks the published generation of the lane it pages.
+            DiscoveryGenerationStoreLive,
           ),
         ),
       ),

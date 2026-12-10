@@ -2,7 +2,7 @@ import { Effect, Option, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { UpdateProjectPayloadSchema } from '../../shared/actions/update-project.ts';
 import { makeUpdateProjectHandler } from '../../src/actions/update-project.action.ts';
-import { projectFixture, projectId } from '../support/project.ts';
+import { projectFixture, projectId, withoutStaffWrites } from '../support/project.ts';
 
 it.effect('updates Name independently while preserving Prefix, Owner, hierarchy, and creation metadata', () =>
   Effect.gen(function* updateIndependentField() {
@@ -19,7 +19,7 @@ it.effect('updates Name independently while preserving Prefix, Owner, hierarchy,
     // Reassignment is a separate capability (O10, R5c-1): an update never receives the owner at all.
     expect(written).toEqual([{ name: 'Renamed', projectId, shortText: Option.getOrNull(original.shortText) }]);
     expect(updated.ownerPrincipalId).toBe(original.ownerPrincipalId);
-  }),
+  }).pipe(withoutStaffWrites),
 );
 // R5c-1 negative control: the payload cannot even express an owner change, so a caller holding only
 // `projects.core.project.update` has no path to transfer a Project to somebody else.
@@ -41,7 +41,7 @@ it.effect('removes Short text explicitly and preserves omitted Name', () =>
     })({ projectId, shortText: Option.none() });
     expect(Option.isNone(updated.shortText)).toBe(true);
     expect(updated.name).toBe(original.name);
-  }),
+  }).pipe(withoutStaffWrites),
 );
 it.effect('rejects trusted immutable metadata and Prefix in an Update payload', () =>
   Effect.gen(function* rejectImmutableFields() {

@@ -803,3 +803,16 @@ export const discoveryProjectionRegistration = (
 /** The storefront read host's registration of one lane: it reads the lane's pages and never activates a lane. */
 export const discoveryReadRegistration = (structured: LaneBinding): CoreSearchProjectionRegistration =>
   laneRegistration(structured, () => Effect.fail(invalid('A storefront read host never activates a discovery lane')));
+
+/**
+ * The storefront read host's registration of the discovery projection itself, without a lane: Core finds a unit's
+ * registration by projection key, writer and source, so this one admits the generation read of every lane the read
+ * checks before it pages that lane with `discoveryReadRegistration`.
+ */
+export const discoveryGenerationReadRegistration: CoreSearchProjectionRegistration = {
+  projectionKey,
+  sources: [source],
+  validateCoverage: () => Effect.fail(invalid('A storefront read host never activates a discovery lane')),
+  workers: [discoveryProjectionWorker],
+  writerModuleKey,
+};

@@ -58,6 +58,7 @@ import {
   outboxWorkerHandlerLayers,
   outboxWorkerLayer,
   outboxWorkerRepositoryLive,
+  outboxWorkerStaffWritersLive,
 } from '../../src/worker-host/layer.ts';
 import { outboxWorkers } from '../../src/workers/index.ts';
 import { partyCompositionSnapshot } from './application-composition.setup.ts';
@@ -114,6 +115,7 @@ const partyWorkerRuntimeLive = outboxWorkerLayer.pipe(
   Layer.provide(outboxWorkerHandlerLayers.searchIngestion),
   Layer.provide(outboxWorkerHandlerLayers.searchProjectionStore),
   Layer.provide(outboxWorkerHandlerLayers.searchWorkerSnapshot),
+  Layer.provide(outboxWorkerStaffWritersLive),
   Layer.provide(outboxWorkerRepositoryLive),
   Layer.provide(outboxWorkerCorePersistenceLive),
   Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.worker)),
