@@ -521,7 +521,7 @@ it.effect("asks every record-scoped carrier's LIST in one gate call, never one c
     const ids = ['alpha.pages', 'beta.pages', 'gamma.pages'];
     const { installed } = yield* pageCarrierCatalog(ids, ['assigned']);
     const gate = gateAnswering('ALLOWED');
-    const calls = { list: 0, listMany: 0 };
+    const calls = { list: 0, listResolutions: 0 };
     const rights = yield* callerModuleAccess(caller).pipe(
       Effect.provideService(ShellInstalledModuleCatalog, { load: Effect.succeed(installed) }),
       Effect.provide(tenantModuleStates()),
@@ -532,10 +532,10 @@ it.effect("asks every record-scoped carrier's LIST in one gate call, never one c
             calls.list += 1;
             return gate.list(input);
           }),
-        listMany: (input: Parameters<typeof gate.listMany>[0]) =>
+        listResolutions: (input: Parameters<typeof gate.listResolutions>[0]) =>
           Effect.suspend(() => {
-            calls.listMany += 1;
-            return gate.listMany(input);
+            calls.listResolutions += 1;
+            return gate.listResolutions(input);
           }),
       }),
       Effect.provideService(
@@ -545,7 +545,7 @@ it.effect("asks every record-scoped carrier's LIST in one gate call, never one c
     );
     expect([...rights.access].toSorted()).toEqual(ids);
     expect(gate.askedLists).toHaveLength(ids.length);
-    expect(calls).toEqual({ list: 0, listMany: 1 });
+    expect(calls).toEqual({ list: 0, listResolutions: 1 });
   }),
 );
 
