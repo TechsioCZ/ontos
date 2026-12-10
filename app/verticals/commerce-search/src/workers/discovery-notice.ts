@@ -22,7 +22,7 @@ export const discoveryNoticeWorker = <Payload extends Schema.ConstraintDecoder<u
         role: 'worker',
       }),
       leaseDurationMs: 30_000,
-      legalEntityScope: 'forbidden',
+      legalEntityScope: 'required',
       retryPolicy: { initialBackoffMs: 1000, maxAttempts: 5, maxBackoffMs: 60_000, multiplier: 2 },
     },
     (_payload, context: OutboxWorkerHandlerContext) => recordDiscoveryNotice(context),
