@@ -1038,6 +1038,8 @@ const moduleManifestImportPatterns = [
   /^import \{ [A-Z][A-Za-z0-9]*Page \} from '\.\/src\/routes\/.+\/page\.tsx';$/u,
   /^import \{ [A-Z][A-Za-z0-9]* \} from '\.\/src\/components\/[a-z][a-z0-9-]*\.tsx';$/u,
   /^import \{ [a-z][A-Za-z0-9]*ResourceDescriptor \} from '\.\/shared\/resources\/[a-z][a-z0-9-]*\.ts';$/u,
+  // The staff search registrations `pnpm scaffold:staff-index` generates and spreads into the manifest.
+  /^import \{ [a-z][A-Za-z0-9]*StaffSearchRegistrations \} from '\.\/src\/staff-search\.registrations\.ts';$/u,
 ] as const;
 
 export const isModuleManifestImport = (candidate: string): boolean =>
