@@ -2,9 +2,11 @@
   "name": "@app/catalog-customer-product-contracts",
   "version": "0.1.0",
   "private": true,
-  "description": "Catalog-owned public customer-safe Product list and detail and Selection stock meaning contracts and generated clients.",
+  "description": "Catalog-owned public customer-safe Product list and detail, Selection stock meaning and document disclosure contracts and generated clients.",
   "type": "module",
   "exports": {
+    "./catalog-document-disclosure": "./src/apis/catalog-document-disclosure.ts",
+    "./catalog-document-disclosure/client": "./src/api/catalog-document-disclosure-client.ts",
     "./customer-product": "./src/domain/customer-product.ts",
     "./customer-product-detail": "./src/apis/customer-product-detail.ts",
     "./customer-product-detail/client": "./src/api/customer-product-detail-client.ts",
@@ -33,6 +35,7 @@
   "ontosContractOwner": {
     "appId": "catalog",
     "moduleApis": [
+      "catalog-document-disclosure",
       "customer-product-detail",
       "customer-product-page",
       "selection-stock-meaning"

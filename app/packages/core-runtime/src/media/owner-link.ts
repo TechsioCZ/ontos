@@ -10,10 +10,11 @@ import type { MediaAssetId } from './identity.ts';
 
 /*
  * The per-asset condition of a document owner's download (#1791). A document owner is admitted by its registered
- * workload binding AND by an active document link of the exact asset; neither is enough alone, and neither reaches
- * another asset of the Tenant. The link is a `core.media_links` row that only `core.media.change-document-link`
- * writes and ends, run by a person: the owner workload can neither create nor widen it. A link is not a grant
- * (ADR-0031): without the workload binding it admits nobody.
+ * workload binding AND by an active link of the exact asset to the exact document it names; neither is enough alone,
+ * and neither reaches another asset of the Tenant. Documents of one asset share no grant. The link is a
+ * `core.media_links` row that only `core.media.change-document-link` writes and ends, run by a person: the owner
+ * workload can neither create nor widen it. A link is not a grant (ADR-0031): without the workload binding it admits
+ * nobody.
  */
 
 const DOCUMENT_OWNER_LINK_KIND = 'document_owner_download';
@@ -28,26 +29,26 @@ const persistenceUnavailable = (cause: unknown): MediaUnavailable =>
 
 export const mediaDocumentLinksFromTransaction = (transaction: ScopedTransactionExecutor) => {
   const { tenantId } = transaction.scope;
-  const activeLinksOf = (mediaAssetId: MediaAssetId) =>
+  const activeLinksTo = (mediaAssetId: MediaAssetId, document: DocumentLinkTarget) =>
     and(
       eq(mediaLinks.tenantId, tenantId),
       eq(mediaLinks.mediaAssetId, mediaAssetId),
       eq(mediaLinks.targetModuleKey, CATALOG_DOCUMENT_OWNER_MODULE_ID),
       eq(mediaLinks.linkKind, DOCUMENT_OWNER_LINK_KIND),
-      isNull(mediaLinks.deletedAt),
-    );
-  const activeLinksTo = (mediaAssetId: MediaAssetId, document: DocumentLinkTarget) =>
-    and(
-      activeLinksOf(mediaAssetId),
       eq(mediaLinks.targetResourceType, document.resourceType),
       eq(mediaLinks.targetResourceId, document.resourceId),
+      isNull(mediaLinks.deletedAt),
     );
 
-  const isLinked = Effect.fn('MediaDocumentLinks.isLinked')(function* isLinked(mediaAssetId: MediaAssetId) {
+  /** Whether the asset is linked to exactly this document: a link of another document of the same asset never counts. */
+  const isLinked = Effect.fn('MediaDocumentLinks.isLinked')(function* isLinked(
+    mediaAssetId: MediaAssetId,
+    document: DocumentLinkTarget,
+  ) {
     const rows = yield* transaction
       .select({ mediaLinkId: mediaLinks.mediaLinkId })
       .from(mediaLinks)
-      .where(activeLinksOf(mediaAssetId))
+      .where(activeLinksTo(mediaAssetId, document))
       .limit(1)
       .pipe(Effect.mapError(persistenceUnavailable));
     return rows.length > 0;

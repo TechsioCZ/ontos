@@ -1,4 +1,5 @@
 import type { MediaAssetRef } from '@app/core-runtime/resources/media-asset';
+import type { CatalogDocumentRef } from '@app/catalog-customer-product-contracts/catalog-document-disclosure';
 import { Config, Context, Effect, Redacted, Schema } from 'effect';
 import { HttpClient, HttpClientRequest } from 'effect/http';
 
@@ -23,8 +24,14 @@ const configuration = Config.all({
   baseUrl: Config.schema(Schema.URLFromString, 'ONTOS_SHELL_GATEWAY_BASE_URL'),
 });
 
+/** The Catalog document and the asset it holds: Core admits the pair only through that document's own link. */
+export interface CatalogDocumentAsset {
+  readonly documentRef: CatalogDocumentRef;
+  readonly mediaAssetRef: MediaAssetRef;
+}
+
 const askShell = Effect.fn('CatalogDocumentBytes.ask')(function* askForBytes(
-  mediaAssetRef: MediaAssetRef,
+  asset: CatalogDocumentAsset,
   requestCorrelation: string,
   statOnly: boolean,
 ) {
@@ -33,7 +40,7 @@ const askShell = Effect.fn('CatalogDocumentBytes.ask')(function* askForBytes(
   );
   const request = HttpClientRequest.post(`${baseUrl.href.replace(/\/$/u, '')}/core/media/document-downloads`, {
     headers: { 'x-api-key': Redacted.value(apiKey), 'x-correlation-id': requestCorrelation },
-  }).pipe(HttpClientRequest.bodyJsonUnsafe(statOnly ? { mediaAssetRef, statOnly } : { mediaAssetRef }));
+  }).pipe(HttpClientRequest.bodyJsonUnsafe(statOnly ? { ...asset, statOnly } : asset));
   const client = yield* HttpClient.HttpClient;
   // bounds the answer's head only; the bytes themselves are the caller's stream
   const response = yield* client.execute(request).pipe(
@@ -47,8 +54,8 @@ const askShell = Effect.fn('CatalogDocumentBytes.ask')(function* askForBytes(
   return response;
 });
 
-export const fetchCatalogDocumentBytes = (mediaAssetRef: MediaAssetRef, requestCorrelation: string) =>
-  askShell(mediaAssetRef, requestCorrelation, false).pipe(Effect.map((response) => response.stream));
+export const fetchCatalogDocumentBytes = (asset: CatalogDocumentAsset, requestCorrelation: string) =>
+  askShell(asset, requestCorrelation, false).pipe(Effect.map((response) => response.stream));
 
 /** Not found or not linked, not ready, and proven corrupt: the asset's content is not available to this owner. */
 const contentUnavailableStatuses = new Set([404, 409, 422]);
@@ -57,8 +64,8 @@ const contentUnavailableStatuses = new Set([404, 409, 422]);
  * Whether Core Media would hand this owner the asset's content now: the whole download decision and the stored
  * object's facts, with no byte read. Every other failure is no answer.
  */
-export const checkCatalogDocumentAsset = (mediaAssetRef: MediaAssetRef, requestCorrelation: string) =>
-  askShell(mediaAssetRef, requestCorrelation, true).pipe(
+export const checkCatalogDocumentAsset = (asset: CatalogDocumentAsset, requestCorrelation: string) =>
+  askShell(asset, requestCorrelation, true).pipe(
     Effect.as(true),
     Effect.catchTag('CatalogDocumentBytesUnavailable', (failure) =>
       failure.reason === 'REFUSED' && contentUnavailableStatuses.has(failure.status ?? 0)
@@ -70,7 +77,7 @@ export const checkCatalogDocumentAsset = (mediaAssetRef: MediaAssetRef, requestC
 /** The check the document disclosure asks; a test replaces it, the production default asks the Shell. */
 export const CatalogDocumentAssetCheck = Context.Reference<
   (
-    mediaAssetRef: MediaAssetRef,
+    asset: CatalogDocumentAsset,
     requestCorrelation: string,
   ) => Effect.Effect<boolean, CatalogDocumentBytesUnavailable, HttpClient.HttpClient>
 >('@app/catalog/integrations/core-media-document-bytes/CatalogDocumentAssetCheck', {

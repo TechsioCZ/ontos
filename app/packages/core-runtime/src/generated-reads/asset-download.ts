@@ -32,8 +32,9 @@ export { AssetDownloadAuthorizationSchema, AssetDownloadRequestSchema } from '..
  * the confirmed identity only; the stored object's facts go to the edge through `MediaDownloadSource`.
  *
  * Besides a person with the capability it admits one document owner workload (#1791), which Core admits by its
- * binding alone, with no engine decision. That branch therefore also needs an active document link of this exact
- * asset and the asset's own company selected (none for a company-less asset); anything else is the absent answer.
+ * binding alone, with no engine decision. That branch therefore also needs the request to name a document of the same
+ * tenant that this exact asset has an active link to, and the asset's own company selected (none for a company-less
+ * asset); anything else is the absent answer. A person's download is their own capability alone and reads no link.
  */
 
 /** An absent asset and another tenant's asset are one answer; anything the owner could not read is unavailable. */
@@ -116,7 +117,10 @@ export const assetDownloadRead = defineRead<
         Effect.mapError((cause) => readFailureOf(mediaUnavailable('The caller could not be classified', cause))),
       );
       if (asOwnerWorkload) {
-        const linked = yield* Effect.mapError(context.services.links.isLinked(mediaAssetId), readFailureOf);
+        const { documentRef } = input;
+        const linked =
+          documentRef?.tenantId === context.scope.tenantId &&
+          (yield* Effect.mapError(context.services.links.isLinked(mediaAssetId, documentRef), readFailureOf));
         if (!linked || asset.legalEntityId !== (context.scope.legalEntityId ?? null)) {
           return yield* readFailureOf(mediaAssetNotFound());
         }

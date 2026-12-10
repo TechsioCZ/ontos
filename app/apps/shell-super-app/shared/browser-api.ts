@@ -9,6 +9,7 @@ import {
 import { coreOperations } from '@app/core-runtime/sdk/core';
 import { ExternalIdentityApiGroup } from '@app/shared-contracts/external-identity';
 import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@app/shared-contracts/problem-details';
+import { LinkedDocumentRefSchema } from '@app/core-runtime/media/linked-owner';
 import { MediaAssetRefSchema } from '@app/core-runtime/resources/media-asset';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, HttpApiSchema, Schema } from '@modern-js/bff-effect/effect-client';
 import { coreHostedOperationErrors } from './core-hosted-operations.ts';
@@ -1136,7 +1137,11 @@ export const ShellAuthenticationApi = HttpApi.make('shellAuthenticationApi')
         error: identityErrors,
         headers: Schema.Struct({ 'x-api-key': Schema.optionalKey(Schema.String) }),
         // `statOnly` answers as HEAD does: the whole decision and the stored object's facts, and no byte.
-        payload: Schema.Struct({ mediaAssetRef: MediaAssetRefSchema, statOnly: Schema.optionalKey(Schema.Boolean) }),
+        payload: Schema.Struct({
+          documentRef: LinkedDocumentRefSchema,
+          mediaAssetRef: MediaAssetRefSchema,
+          statOnly: Schema.optionalKey(Schema.Boolean),
+        }),
         success: HttpApiSchema.StreamUint8Array({ contentType: 'application/octet-stream' }),
       }),
     ),

@@ -883,6 +883,14 @@ const gatedStorage = (inner: ObjectStorageService, gate: Deferred.Deferred<true>
 const receiverOf = (received: Uint8Array[], flowing: Deferred.Deferred<true>) => (chunk: Uint8Array) =>
   Effect.sync(() => received.push(chunk)).pipe(Effect.andThen(Deferred.succeed(flowing, true)));
 
+const documentOf = (tenantId: string, resourceId = 'datasheet-1') =>
+  ({
+    moduleId: 'commerce.catalog',
+    resourceId,
+    resourceType: 'commerce.catalog.document-assignment',
+    tenantId,
+  }) as const;
+
 /**
  * One download request as the Shell edge runs it: the governed `download` Read first (a fresh decision), then, only
  * for an allowed request, the verified bytes. It mirrors the host composition exactly, so every refusal below is the
@@ -893,6 +901,8 @@ const downloadAs = (
   principalId: string,
   mediaAssetRef: MediaRef,
   options: {
+    /** The document a workload names; `null` names none. A person's download ignores it. */
+    readonly document?: string | null;
     readonly legalEntityId?: string;
     readonly recorder?: typeof MediaIntegrityRecorder.Service;
     readonly runtime?: 'dead' | 'live';
@@ -905,7 +915,10 @@ const downloadAs = (
     let offered = Option.none<MediaVerifiableAsset>();
     const authorization = yield* (options.runtime === 'dead' ? world.dead : world.live)
       .runRead({
-        input: { mediaAssetRef },
+        input:
+          options.document === null
+            ? { mediaAssetRef }
+            : { documentRef: documentOf(mediaAssetRef.tenantId, options.document), mediaAssetRef },
         principal,
         registration: assetDownloadRead,
         transport: { correlationId: `d20-download-${mediaAssetRef.resourceId}` },
@@ -942,12 +955,7 @@ const linkAs = (
       world.live.runAction({
         payload: {
           change,
-          documentRef: {
-            moduleId: 'commerce.catalog',
-            resourceId: document.resourceId ?? 'datasheet-1',
-            resourceType: 'commerce.catalog.document-assignment',
-            tenantId: document.tenantId ?? mediaAssetRef.tenantId,
-          },
+          documentRef: documentOf(document.tenantId ?? mediaAssetRef.tenantId, document.resourceId),
           mediaAssetRef,
         },
         principal,
@@ -2575,6 +2583,41 @@ it.layer(suiteLayer, { excludeTestServices: true })(
               true,
             );
             expect(yield* providerCalls(world)).toBe(callsBefore);
+          }),
+        ),
+    );
+
+    suite.effect(
+      'two documents of one asset share no grant: each is read only through its own link, and a link of another or made-up document opens nothing',
+      () =>
+        withMediaWorld((world) =>
+          Effect.gen(function* ownerWorkloadPerDocument() {
+            yield* seedMediaTenant(world);
+            const { scenario } = world;
+            yield* reconcile(scenario);
+            const shared = yield* readyWithBytes(world, 'two-documents');
+            const mislinked = yield* readyWithBytes(world, 'wrong-document');
+            yield* scenario.bindWorkload({ principalId: SYSTEM_MACHINE, workloadKey: DOCUMENT_OWNER_WORKLOAD });
+            const refused = (ref: MediaRef, document: string | null) =>
+              failedWith(downloadAs(world, SYSTEM_MACHINE, ref, { document })).pipe(
+                Effect.map(Schema.is(ReadHandlerNotFound)),
+              );
+            const bytes = (ref: MediaRef, document: string) =>
+              downloadAs(world, SYSTEM_MACHINE, ref, { document }).pipe(Effect.flatMap(bodyOf));
+
+            yield* linkAs(world, OWNER, shared, 'LINK', 'link-a', { resourceId: 'document-a' });
+            // The link of document A is no grant for document B of the same asset, nor for a caller naming none.
+            expect(yield* bytes(shared, 'document-a')).toEqual(Buffer.from(content));
+            expect(yield* refused(shared, 'document-b')).toBe(true);
+            expect(yield* refused(shared, null)).toBe(true);
+            yield* linkAs(world, OWNER, shared, 'LINK', 'link-b', { resourceId: 'document-b' });
+            yield* linkAs(world, OWNER, shared, 'END', 'end-a', { resourceId: 'document-a' });
+            expect(yield* refused(shared, 'document-a')).toBe(true);
+            expect(yield* bytes(shared, 'document-b')).toEqual(Buffer.from(content));
+
+            yield* linkAs(world, OWNER, mislinked, 'LINK', 'link-wrong', { resourceId: 'made-up-document' });
+            expect(yield* refused(mislinked, 'document-a')).toBe(true);
+            expect(yield* refused(mislinked, 'document-b')).toBe(true);
           }),
         ),
     );

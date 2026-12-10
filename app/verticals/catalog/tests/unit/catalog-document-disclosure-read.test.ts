@@ -18,7 +18,7 @@ import type {
   CatalogDocumentAssignment,
   CatalogDocumentDisclosureReads,
 } from '../../src/persistence/catalog-document-reads.ts';
-import { CatalogDocumentDisclosureRequestSchema } from '../../shared/apis/catalog-document-disclosure.ts';
+import { CatalogDocumentDisclosureRequestSchema } from '@app/catalog-customer-product-contracts/catalog-document-disclosure';
 
 /**
  * [#1791] Who may ask Catalog about one of its documents and what it answers, over the labelled stand-in of its own
@@ -98,10 +98,13 @@ const ask = (options: {
   readonly asset?: 'readable' | 'silent' | 'unavailable';
   readonly assignment?: CatalogDocumentAssignment | undefined;
   readonly base?: string | undefined;
+  /** Collects the (document, asset) pairs Core Media was asked about. */
+  readonly checked?: (readonly [string, string])[];
   readonly request?: ReturnType<typeof requestFor>;
   readonly workload?: typeof handoff | undefined;
 }) => {
   const asked: string[] = [];
+  const checked = options.checked ?? [];
   const services: CatalogDocumentDisclosureReads = {
     assignment: (requested) => {
       asked.push(requested);
@@ -129,11 +132,12 @@ const ask = (options: {
         transaction: standIn.transaction,
       });
     }),
-    Effect.provideService(CatalogDocumentAssetCheck, () =>
-      options.asset === 'silent'
+    Effect.provideService(CatalogDocumentAssetCheck, ({ documentRef, mediaAssetRef }) => {
+      checked.push([documentRef.resourceId, mediaAssetRef.resourceId]);
+      return options.asset === 'silent'
         ? Effect.fail(new CatalogDocumentBytesUnavailable({ reason: 'UNREACHABLE' }))
-        : Effect.succeed(options.asset !== 'unavailable'),
-    ),
+        : Effect.succeed(options.asset !== 'unavailable');
+    }),
     Effect.map(({ result }) => ({ asked, result })),
     // the production check would use this client; the check above is a stand-in, so nothing is ever sent
     Effect.provide(FetchHttpClient.layer),
@@ -147,7 +151,8 @@ const ask = (options: {
 describe('Catalog decides the disclosure of its own document (#1791)', () => {
   it.effect('approves its active document with the exact asset and the link of that asset', () =>
     Effect.gen(function* approved() {
-      expect((yield* ask({})).result).toEqual({
+      const checked: (readonly [string, string])[] = [];
+      expect((yield* ask({ checked })).result).toEqual({
         assetRef: { moduleId: 'core.media', resourceId: assetId, resourceType: 'core.media.asset', tenantId },
         attemptId: 'attempt-1',
         link: `https://shell.example.test/api/core/media/assets/${assetId}/content`,
@@ -155,6 +160,8 @@ describe('Catalog decides the disclosure of its own document (#1791)', () => {
         revision: 1,
         status: 'APPROVED',
       });
+      // Core Media is asked for the assignment's own document and the asset that assignment holds
+      expect(checked).toEqual([[documentId, assetId]]);
     }),
   );
 

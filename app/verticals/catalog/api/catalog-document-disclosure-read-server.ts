@@ -12,7 +12,7 @@ import {
   CatalogDocumentDisclosurePolicyConflictProblemSchema,
   CatalogDocumentDisclosurePolicyProblemSchema,
   CatalogDocumentDisclosureUnavailableProblemSchema,
-} from '../shared/apis/catalog-document-disclosure.ts';
+} from '@app/catalog-customer-product-contracts/catalog-document-disclosure';
 import { catalogDocumentDisclosureRead } from '../src/api/catalog-document-disclosure.read.ts';
 import { authenticateOperationPrincipal } from './auth/action-principal.ts';
 

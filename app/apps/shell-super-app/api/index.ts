@@ -1,3 +1,4 @@
+import type { LinkedDocumentRefSchema } from '@app/core-runtime/media/linked-owner';
 import { redactingRuntimeLoggers } from '@app/core-runtime/observability/runtime-loggers';
 import { AuthenticationNamespaceRegistry } from '@app/core-runtime/auth/external-identity-admission';
 import { authenticationRequestId, isValidRequestId } from './auth/observability.ts';
@@ -3133,6 +3134,8 @@ const coreActionChangeDocumentLinkGroupLive = HttpApiBuilder.group(
  * and only an allowed decision opens the stored object, behind the verifier. `HEAD` stats it and reads no byte.
  */
 const deliverCoreMediaBytes = Effect.fn('ShellCoreMedia.deliverBytes')(function* deliverCoreMediaBytes(input: {
+  /** Named only by a document owner workload; the download Read matches it against the asset's links. */
+  readonly documentRef?: typeof LinkedDocumentRefSchema.Type | undefined;
   readonly mediaAssetId: string;
   readonly principal: TrustedPrincipalContext;
   readonly request: HttpServerRequest.HttpServerRequest;
@@ -3140,17 +3143,16 @@ const deliverCoreMediaBytes = Effect.fn('ShellCoreMedia.deliverBytes')(function*
 }) {
   const runtime = yield* ReadRuntime;
   let offered = Option.none<MediaVerifiableAssetOffer>();
+  // The tenant is the authenticated principal's, never the request's: another tenant's id is "not found".
+  const mediaAssetRef = {
+    moduleId: 'core.media',
+    resourceId: input.mediaAssetId,
+    resourceType: 'core.media.asset',
+    tenantId: input.principal.tenantId,
+  } as const;
   const authorization = yield* runtime
     .runRead({
-      input: {
-        // The tenant is the authenticated principal's, never the request's: another tenant's id is "not found".
-        mediaAssetRef: {
-          moduleId: 'core.media',
-          resourceId: input.mediaAssetId,
-          resourceType: 'core.media.asset',
-          tenantId: input.principal.tenantId,
-        },
-      },
+      input: input.documentRef === undefined ? { mediaAssetRef } : { documentRef: input.documentRef, mediaAssetRef },
       principal: input.principal,
       registration: assetDownloadRead,
       transport: { correlationId: correlationFromRequest(input.request) },
@@ -3268,8 +3270,8 @@ const authenticateCatalogDocumentCaller = Effect.fn('ShellCoreMedia.authenticate
 /**
  * The byte transport of the document owner (#1791). Catalog authenticates as its deployment; the Shell, which alone holds
  * the object store, then runs the download as the asset tenant's one enrolled workload of that owner. The `download` Read
- * still requires an active document link of the exact asset, so neither the credential nor the enrolment alone opens
- * anything. The workload selects no company: only a company-less asset is delivered this way.
+ * still requires an active link of the exact asset to the exact document the caller names, so neither the credential
+ * nor the enrolment alone opens anything. The workload selects no company: only a company-less asset is delivered this way.
  */
 const coreMediaDocumentDownloadGroupLive = HttpApiBuilder.group(
   ShellAuthenticationApi,
@@ -3297,6 +3299,7 @@ const coreMediaDocumentDownloadGroupLive = HttpApiBuilder.group(
             ),
           );
         return yield* deliverCoreMediaBytes({
+          documentRef: payload.documentRef,
           mediaAssetId: payload.mediaAssetRef.resourceId,
           principal,
           request,

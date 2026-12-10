@@ -617,6 +617,9 @@ importers:
         specifier: 19.3.1
         version: 19.3.1(react@19.3.1)
     devDependencies:
+      '@app/catalog-customer-product-contracts':
+        specifier: workspace:*
+        version: link:../../packages/catalog-customer-product-contracts
       '@app/customer-market-retirement-contracts':
         specifier: workspace:*
         version: link:../../packages/customer-market-retirement-contracts
@@ -2366,9 +2369,9 @@ importers:
 
   verticals/communications:
     dependencies:
-      '@app/catalog':
+      '@app/catalog-customer-product-contracts':
         specifier: workspace:*
-        version: link:../catalog
+        version: link:../../packages/catalog-customer-product-contracts
       '@app/communications-contracts':
         specifier: workspace:*
         version: link:../../packages/communications-contracts

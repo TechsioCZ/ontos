@@ -1,10 +1,10 @@
-import { executeCatalogDocumentDisclosureWithAuthorization } from '@app/catalog/api/catalog-document-disclosure-client';
+import { executeCatalogDocumentDisclosureWithAuthorization } from '@app/catalog-customer-product-contracts/catalog-document-disclosure/client';
 import {
   CATALOG_DOCUMENT_RESOURCE_TYPE,
   CatalogDocumentDisclosureRequestSchema,
   CatalogDocumentDisclosureResponseSchema,
-} from '@app/catalog/api/catalog-document-disclosure';
-import type { CatalogDocumentDisclosureRequest } from '@app/catalog/api/catalog-document-disclosure';
+} from '@app/catalog-customer-product-contracts/catalog-document-disclosure';
+import type { CatalogDocumentDisclosureRequest } from '@app/catalog-customer-product-contracts/catalog-document-disclosure';
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
 import { Effect, Layer, Match, Option, Redacted, Schema } from 'effect';
 import type { Duration } from 'effect';

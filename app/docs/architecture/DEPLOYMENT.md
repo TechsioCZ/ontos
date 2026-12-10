@@ -649,6 +649,7 @@ commerce.customer-context.communications-protected-release
 commerce.customer-context.communications-invitation-assessment
 commerce.customer-context.communications-invitation-release
 communications.core.handoff-relay
+commerce.catalog.communications-document-disclosure
 ```
 
 A Core system workload key is refused by name, and the whole file with it:

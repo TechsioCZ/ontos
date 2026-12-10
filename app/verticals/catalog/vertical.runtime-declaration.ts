@@ -43,7 +43,7 @@ import { BrandCurrentApi } from './shared/apis/brand-current.ts';
 import { BrandHistoryApi } from './shared/apis/brand-history.ts';
 import { CatalogDocumentCurrentApi } from './shared/apis/catalog-document-current.ts';
 import { catalogDocumentCurrentRead } from './src/api/catalog-document-current.read.ts';
-import { CatalogDocumentDisclosureApi } from './shared/apis/catalog-document-disclosure.ts';
+import { CatalogDocumentDisclosureApi } from '@app/catalog-customer-product-contracts/catalog-document-disclosure';
 import { catalogDocumentDisclosureRead } from './src/api/catalog-document-disclosure.read.ts';
 import { CatalogMediaCurrentApi } from './shared/apis/catalog-media-current.ts';
 import { CatalogSourceProductPageApi } from './shared/apis/catalog-source-product-page.ts';

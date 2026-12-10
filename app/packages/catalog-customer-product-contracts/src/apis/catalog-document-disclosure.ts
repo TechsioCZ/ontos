@@ -39,6 +39,8 @@ const DisclosureRecipientRefSchema = Schema.Struct({
   tenantId: TenantIdSchema,
 });
 
+export type CatalogDocumentRef = typeof CatalogDocumentRefSchema.Type;
+
 export const CatalogDocumentDisclosureRequestSchema = Schema.Struct({
   attemptId: AttemptIdSchema,
   documentRef: CatalogDocumentRefSchema,

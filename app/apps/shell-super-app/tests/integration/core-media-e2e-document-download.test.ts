@@ -1,4 +1,4 @@
-import { catalogDocumentLink } from '@app/catalog/api/catalog-document-disclosure';
+import { catalogDocumentLink } from '@app/catalog-customer-product-contracts/catalog-document-disclosure';
 import {
   CatalogDocumentAssetCheck,
   fetchCatalogDocumentBytes,
@@ -46,6 +46,18 @@ const platform = {
 };
 
 const CATALOG_BUILD = 'catalog-build';
+/** Two Catalog documents that share one asset, and an id that is no document at all. */
+const DOCUMENT_A = '0a000000-0000-4000-8000-00000000000a';
+const DOCUMENT_B = '0b000000-0000-4000-8000-00000000000b';
+const MADE_UP_DOCUMENT = '0f000000-0000-4000-8000-00000000000f';
+
+const documentOf = (tenantId: string, resourceId: string) =>
+  ({
+    moduleId: 'commerce.catalog',
+    resourceId,
+    resourceType: 'commerce.catalog.document-assignment',
+    tenantId,
+  }) as const;
 const catalogContract = () => makeModuleContractFixture({ appId: 'catalog', moduleId: 'commerce.catalog' });
 
 const person = (world: MediaE2eWorld, name: string): E2eActor => {
@@ -76,7 +88,12 @@ const changeLink = (
   edge: ShellEdge,
   actor: E2eActor,
   world: MediaE2eWorld,
-  input: { readonly change: 'END' | 'LINK'; readonly idempotencyKey: string | null; readonly mediaAssetId: string },
+  input: {
+    readonly change: 'END' | 'LINK';
+    readonly documentId?: string;
+    readonly idempotencyKey: string | null;
+    readonly mediaAssetId: string;
+  },
 ) => {
   const base = { 'content-type': 'application/json', 'x-correlation-id': 'e2e-document-link' };
   const headers = input.idempotencyKey === null ? base : { ...base, 'idempotency-key': input.idempotencyKey };
@@ -84,12 +101,7 @@ const changeLink = (
     actor,
     body: JSON.stringify({
       change: input.change,
-      documentRef: {
-        moduleId: 'commerce.catalog',
-        resourceId: 'datasheet-1',
-        resourceType: 'commerce.catalog.document-assignment',
-        tenantId: world.tenantId,
-      },
+      documentRef: documentOf(world.tenantId, input.documentId ?? DOCUMENT_A),
       mediaAssetRef: refOf(world.tenantId, input.mediaAssetId),
     }),
     headers,
@@ -100,12 +112,20 @@ const changeLink = (
 
 const documentBytes = (
   edge: ShellEdge,
-  input: { readonly apiKey?: string; readonly mediaAssetId: string; readonly tenantId: string },
+  input: {
+    readonly apiKey?: string;
+    readonly documentId?: string;
+    readonly mediaAssetId: string;
+    readonly tenantId: string;
+  },
 ) => {
   const base = { 'content-type': 'application/json', 'x-correlation-id': 'e2e-document-bytes' };
   const headers = input.apiKey === undefined ? base : { ...base, 'x-api-key': input.apiKey };
   return edge.request({
-    body: JSON.stringify({ mediaAssetRef: refOf(input.tenantId, input.mediaAssetId) }),
+    body: JSON.stringify({
+      documentRef: documentOf(input.tenantId, input.documentId ?? DOCUMENT_A),
+      mediaAssetRef: refOf(input.tenantId, input.mediaAssetId),
+    }),
     headers,
     method: 'POST',
     path: '/core/media/document-downloads',
@@ -119,22 +139,31 @@ const catalogDeployment = (edge: ShellEdge, apiKey: string) =>
     ONTOS_SHELL_GATEWAY_BASE_URL: `${edge.origin}${shellAuthenticationApiContract.apiPrefix}`,
   });
 
-const catalogClientOf = (edge: ShellEdge, tenantId: string, apiKey: string) => (mediaAssetId: string) =>
-  fetchCatalogDocumentBytes(refOf(tenantId, mediaAssetId), 'e2e-catalog-client').pipe(
-    Effect.flatMap((stream) => Stream.runCollect(stream)),
-    Effect.map((chunks) => Buffer.concat(chunks)),
-    Effect.provide(FetchHttpClient.layer),
-    Effect.provideService(ConfigProvider.ConfigProvider, catalogDeployment(edge, apiKey)),
-  );
+const catalogAssetOf = (tenantId: string, mediaAssetId: string, documentId: string) => ({
+  documentRef: documentOf(tenantId, documentId),
+  mediaAssetRef: refOf(tenantId, mediaAssetId),
+});
 
-const catalogCheckOf = (edge: ShellEdge, tenantId: string, apiKey: string) => (mediaAssetId: string) =>
-  Effect.gen(function* askShell() {
-    const check = yield* CatalogDocumentAssetCheck;
-    return yield* check(refOf(tenantId, mediaAssetId), 'e2e-catalog-check');
-  }).pipe(
-    Effect.provide(FetchHttpClient.layer),
-    Effect.provideService(ConfigProvider.ConfigProvider, catalogDeployment(edge, apiKey)),
-  );
+const catalogClientOf =
+  (edge: ShellEdge, tenantId: string, apiKey: string) =>
+  (mediaAssetId: string, documentId = DOCUMENT_A) =>
+    fetchCatalogDocumentBytes(catalogAssetOf(tenantId, mediaAssetId, documentId), 'e2e-catalog-client').pipe(
+      Effect.flatMap((stream) => Stream.runCollect(stream)),
+      Effect.map((chunks) => Buffer.concat(chunks)),
+      Effect.provide(FetchHttpClient.layer),
+      Effect.provideService(ConfigProvider.ConfigProvider, catalogDeployment(edge, apiKey)),
+    );
+
+const catalogCheckOf =
+  (edge: ShellEdge, tenantId: string, apiKey: string) =>
+  (mediaAssetId: string, documentId = DOCUMENT_A) =>
+    Effect.gen(function* askShell() {
+      const check = yield* CatalogDocumentAssetCheck;
+      return yield* check(catalogAssetOf(tenantId, mediaAssetId, documentId), 'e2e-catalog-check');
+    }).pipe(
+      Effect.provide(FetchHttpClient.layer),
+      Effect.provideService(ConfigProvider.ConfigProvider, catalogDeployment(edge, apiKey)),
+    );
 
 it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 seconds' })(
   'Core Media end to end: the document owner links an asset and fetches its bytes (#1791)',
@@ -177,6 +206,12 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
                 const otherKey = 'e2e-pricing-module-key-0000000000000000';
                 yield* storeApiKey(world, 'catalog-module-key', catalogKey);
                 yield* storeApiKey(world, 'other-module-key', otherKey);
+                // Catalog's own credential, still bound to a composition or a build that is no longer installed.
+                const staleRevisionKey = 'e2e-stale-revision-key-00000000000000000';
+                const staleBuildKey = 'e2e-stale-build-key-0000000000000000000';
+                yield* storeApiKey(world, 'stale-revision-key', staleRevisionKey);
+                yield* storeApiKey(world, 'stale-build-key', staleBuildKey);
+                const staleRevision = world.compositionRevision === '0'.repeat(64) ? '1'.repeat(64) : '0'.repeat(64);
                 bindings = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Json))([
                   {
                     compositionRevision: world.compositionRevision,
@@ -190,6 +225,18 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
                     sourceAppId: 'pricing',
                     sourceBuildMarker: CATALOG_BUILD,
                   },
+                  {
+                    compositionRevision: staleRevision,
+                    providerKeyId: 'stale-revision-key',
+                    sourceAppId: 'catalog',
+                    sourceBuildMarker: CATALOG_BUILD,
+                  },
+                  {
+                    compositionRevision: world.compositionRevision,
+                    providerKeyId: 'stale-build-key',
+                    sourceAppId: 'catalog',
+                    sourceBuildMarker: 'previous-catalog-build',
+                  },
                 ]).pipe(Effect.orDie);
                 const edge = yield* world.shell;
 
@@ -201,8 +248,11 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
                 });
                 const linked = yield* upload('linked');
                 const unlinked = yield* upload('unlinked');
+                const mislinked = yield* upload('mislinked');
                 const bytesFor = (mediaAssetId: string, apiKey: string, tenantId = world.tenantId) =>
                   documentBytes(edge, { apiKey, mediaAssetId, tenantId });
+                const bytesOfDocument = (documentId: string, mediaAssetId = linked) =>
+                  documentBytes(edge, { apiKey: catalogKey, documentId, mediaAssetId, tenantId: world.tenantId });
 
                 // Nothing is linked yet: even the right deployment gets the absent answer.
                 expect((yield* bytesFor(linked, catalogKey)).status).toBe(404);
@@ -255,22 +305,36 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
                 );
                 expect((yield* bytesFor(linked, 'e2e-unknown-key-000000000000000000000000')).status).toBe(401);
                 expect((yield* bytesFor(linked, otherKey)).status).toBe(403);
+                expect((yield* bytesFor(linked, staleRevisionKey)).status).toBe(403);
+                expect((yield* bytesFor(linked, staleBuildKey)).status).toBe(403);
                 expect(
                   (yield* edge.request({
                     actor: owner,
-                    body: JSON.stringify({ mediaAssetRef: refOf(world.tenantId, linked) }),
+                    body: JSON.stringify(catalogAssetOf(world.tenantId, linked, DOCUMENT_A)),
                     headers: { 'content-type': 'application/json' },
                     method: 'POST',
                     path: '/core/media/document-downloads',
                   })).status,
                 ).toBe(401);
 
-                // Ending the link stops the next fetch.
+                // Document B holds the same asset: A's link is no grant for it until B has a link of its own.
+                expect((yield* bytesOfDocument(DOCUMENT_B)).status).toBe(404);
+                const linkB = { ...link, documentId: DOCUMENT_B, idempotencyKey: 'link-b' };
+                expect((yield* changeLink(edge, owner, world, linkB)).status).toBe(200);
+                // A link naming a made-up document opens the asset for no real one.
+                const wrong = { ...link, documentId: MADE_UP_DOCUMENT, idempotencyKey: 'link-wrong' };
+                expect((yield* changeLink(edge, owner, world, { ...wrong, mediaAssetId: mislinked })).status).toBe(200);
+                expect((yield* bytesOfDocument(DOCUMENT_A, mislinked)).status).toBe(404);
+                expect(yield* readable(mislinked)).toBe(false);
+
+                // Ending A's link stops A's next fetch, while B's link still serves B alone.
                 expect(
                   (yield* changeLink(edge, owner, world, { ...link, change: 'END', idempotencyKey: 'end-1' })).status,
                 ).toBe(200);
                 expect((yield* bytesFor(linked, catalogKey)).status).toBe(404);
                 expect(yield* readable(linked)).toBe(false);
+                expect((yield* bytesOfDocument(DOCUMENT_B)).bytes).toEqual(content);
+                expect(new Uint8Array(yield* throughCatalog(linked, DOCUMENT_B))).toEqual(content);
               }),
             ),
           { contracts: [catalogContract()] },

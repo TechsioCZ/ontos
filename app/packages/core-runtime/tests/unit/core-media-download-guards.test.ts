@@ -60,8 +60,8 @@ it('carries no storage locator, key, version, URL or credential in the Read requ
     }
   }
   expect(assetDownloadRead.descriptor.resultSchema).toBe(AssetDownloadAuthorizationSchema);
-  // The request has exactly one field: the asset ref. Nothing names where the bytes live.
-  expect(Object.keys(AssetDownloadRequestSchema.fields)).toEqual(['mediaAssetRef']);
+  // The request names the asset and, for an owner workload, its document. Nothing names where the bytes live.
+  expect(Object.keys(AssetDownloadRequestSchema.fields)).toEqual(['documentRef', 'mediaAssetRef']);
   expect(Schema.is(AssetDownloadAuthorizationSchema)({ storageKey: 'x' })).toBe(false);
 });
 

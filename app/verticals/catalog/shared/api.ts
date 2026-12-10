@@ -31,7 +31,7 @@ import { BindInitialVariantSourceRecoveryApi } from './apis/bind-initial-variant
 import { BrandCurrentApi } from './apis/brand-current.ts';
 import { BrandHistoryApi } from './apis/brand-history.ts';
 import { CatalogDocumentCurrentApi } from './apis/catalog-document-current.ts';
-import { CatalogDocumentDisclosureApi } from './apis/catalog-document-disclosure.ts';
+import { CatalogDocumentDisclosureApi } from '@app/catalog-customer-product-contracts/catalog-document-disclosure';
 import { CatalogMediaCurrentApi } from './apis/catalog-media-current.ts';
 import { CatalogSourceProductPageApi } from './apis/catalog-source-product-page.ts';
 import { CatalogSourceProductsApi } from './apis/catalog-source-products.ts';

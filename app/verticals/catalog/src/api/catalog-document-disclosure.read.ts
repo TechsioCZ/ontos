@@ -13,11 +13,11 @@ import {
   CatalogDocumentDisclosureRequestSchema,
   CatalogDocumentDisclosureResponseSchema,
   catalogDocumentLink,
-} from '../../shared/apis/catalog-document-disclosure.ts';
+} from '@app/catalog-customer-product-contracts/catalog-document-disclosure';
 import type {
   CatalogDocumentDisclosureRequest,
   CatalogDocumentDisclosureResponse,
-} from '../../shared/apis/catalog-document-disclosure.ts';
+} from '@app/catalog-customer-product-contracts/catalog-document-disclosure';
 import { catalogDocumentDisclosureReadsForScope } from '../persistence/catalog-document-reads.ts';
 import { CatalogDocumentAssetCheck } from '../integrations/core-media-document-bytes.ts';
 import type { CatalogDocumentDisclosureReads } from '../persistence/catalog-document-reads.ts';
@@ -124,7 +124,9 @@ export const runCatalogDocumentDisclosure = Effect.fn('CatalogDocumentDisclosure
     tenantId: ownerTenantId,
   } as const;
   const check = yield* CatalogDocumentAssetCheck;
-  if (!(yield* check(assetRef, context.scope.correlationId).pipe(Effect.mapError(unavailable)))) {
+  // the document is the assignment this asset was just read from, so no other document's link can answer for it
+  const readable = check({ documentRef, mediaAssetRef: assetRef }, context.scope.correlationId);
+  if (!(yield* readable.pipe(Effect.mapError(unavailable)))) {
     return answered({ status: 'MEDIA_UNAVAILABLE' });
   }
   return answered({
