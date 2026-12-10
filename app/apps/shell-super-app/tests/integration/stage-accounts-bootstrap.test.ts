@@ -1,6 +1,12 @@
 import { v1 } from '@authzed/authzed-node';
 import { NodeServices } from '@effect/platform-node';
-import { SHARED_RUNTIME_IDENTITY, configureDatabasePool, loadDatabaseConnectionPair } from '@app/core-runtime';
+import {
+  DATABASE_POOLS,
+  SHARED_RUNTIME_IDENTITY,
+  buildApplicationCompositionCatalog,
+  configureDatabasePool,
+  loadDatabaseConnectionPair,
+} from '@app/core-runtime';
 import type { DatabaseConnectionPair } from '@app/core-runtime';
 import { loadSpiceDbConfig } from '@app/core-runtime/access/spicedb-config';
 import type { SpiceDbConfigValue } from '@app/core-runtime/access/spicedb-config';
@@ -70,6 +76,7 @@ import {
 } from '../../scripts/bootstrap-stage-accounts.mts';
 import { newSpiceDbGrpcClient } from '../../../../packages/core-runtime/src/permissions/spicedb-grpc-rpc.ts';
 import { ONTOS_SPICEDB_SCHEMA } from '../../../../packages/core-runtime/src/permissions/schema.ts';
+import { installedReleaseComposition } from '../support/installed-release-composition.ts';
 
 /**
  * The stage container's own pool setting (`ONTOS_DATABASE_POOL_SHARED: 'true'` in app/zerops.yaml). Every case that
@@ -596,7 +603,10 @@ describe('stage-accounts-bootstrap', () => {
             yield* writeEngineSchema(spiceDb);
             // The environment says what the stage container says: pools shared through a host registry this test has not.
             expect(
-              (yield* configureDatabasePool(Redacted.make(connections.runtime.connectionString))).processShared,
+              (yield* configureDatabasePool(
+                Redacted.make(connections.runtime.connectionString),
+                DATABASE_POOLS.shellRuntime,
+              )).processShared,
             ).toBe(true);
             // The very graph the operator command builds, from the integration environment's two URLs: no client of the
             // run is constructed here, and it builds on private pools all the same.
@@ -613,6 +623,9 @@ describe('stage-accounts-bootstrap', () => {
               { role: connections.runtime.user },
             ]);
             const { declaredWorkloadKeys, modules } = yield* stageAccessModules;
+            const composition = yield* buildApplicationCompositionCatalog(
+              (yield* installedReleaseComposition).composition,
+            );
             const tenantId = randomUUID();
             const legalEntityId = randomUUID();
             const owner = randomUUID();
@@ -622,7 +635,7 @@ describe('stage-accounts-bootstrap', () => {
             const clientId = `https://stage-run-${tenantId}.example/metadata`;
             const configurationOf = operatorConfigurationOf({ authConfiguration, connections, declaredWorkloadKeys });
             const run = runOperatorFile(configurationOf, context, (configuration) =>
-              bootstrapStageAccounts(configuration, { modules }),
+              bootstrapStageAccounts(configuration, { composition, modules }),
             );
             const cleanup = deleteLogins(auth, [ownerEmail, leaverEmail], clientId);
             yield* Effect.addFinalizer(() => cleanup);
@@ -902,6 +915,9 @@ describe('stage-accounts-bootstrap', () => {
             );
             const auth = Context.get(context, AuthDatabase).executor;
             const { declaredWorkloadKeys, modules } = yield* stageAccessModules;
+            const composition = yield* buildApplicationCompositionCatalog(
+              (yield* installedReleaseComposition).composition,
+            );
             // The tenant an e-shop login leaves, and AKROS, where the same login gets a Principal of its own.
             const source = randomUUID();
             const destination = randomUUID();
@@ -917,10 +933,10 @@ describe('stage-accounts-bootstrap', () => {
             const clientId = `https://stage-dry-${source}.example/metadata`;
             const configurationOf = operatorConfigurationOf({ authConfiguration, connections, declaredWorkloadKeys });
             const realRun = runOperatorFile(configurationOf, context, (configuration) =>
-              bootstrapStageAccounts(configuration, { modules }),
+              bootstrapStageAccounts(configuration, { composition, modules }),
             );
             const dryRun = runOperatorFile(configurationOf, context, (configuration) =>
-              rehearseStageAccounts(configuration, { modules }),
+              rehearseStageAccounts(configuration, { composition, modules }),
             );
             yield* Effect.addFinalizer(() => deleteLogins(auth, Object.values(emails), clientId));
             yield* realRun({

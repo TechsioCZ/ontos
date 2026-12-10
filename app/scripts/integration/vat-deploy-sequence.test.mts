@@ -105,7 +105,7 @@ import { AccessProjectionCompiler } from '../../packages/core-runtime/src/access
 import { AccessProjectionWriterLive } from '../../packages/core-runtime/src/access/intent/projection-writer.ts';
 import { TenantIntentLoaderLive } from '../../packages/core-runtime/src/access/intent/tenant-intent-loader.ts';
 import { AccessWriteJournalStoreLive } from '../../packages/core-runtime/src/access/lifecycle/persistence/journal-store.ts';
-import { CoreDatabaseLive } from '../../packages/core-runtime/src/db/client.ts';
+import { CoreDatabaseLive, CoreDatabasePool, DATABASE_POOLS } from '../../packages/core-runtime/src/db/client.ts';
 import { DatabaseConfig, parseDatabaseConfig } from '../../packages/core-runtime/src/db/config.ts';
 import { installReleaseTenantModules } from '../../packages/core-runtime/src/install/release-tenant-modules.ts';
 import { buildApplicationCompositionCatalog } from '../../packages/core-runtime/src/modules/application-composition-catalog.ts';
@@ -508,7 +508,10 @@ const releaseRuntimeOf = (runtimeUrl: string) =>
       const configuration = yield* parseDatabaseConfig({ DATABASE_URL: runtimeUrl }).pipe(Effect.orDie);
       const spiceDb = yield* loadSpiceDbConfig().pipe(Effect.orDie);
       const coreDatabase = Layer.mergeAll(
-        CoreDatabaseLive.pipe(Layer.provide(Layer.succeed(DatabaseConfig, configuration))),
+        CoreDatabaseLive.pipe(
+          Layer.provide(Layer.succeed(DatabaseConfig, configuration)),
+          Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.operator)),
+        ),
         makeDatabaseIdentityEnrollmentLive(defineDatabaseIdentityEnrollment([])),
       );
       const engine = Layer.effect(

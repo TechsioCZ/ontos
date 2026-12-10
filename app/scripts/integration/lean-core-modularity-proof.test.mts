@@ -62,7 +62,12 @@ import { LegalEntityIdSchema } from '../../packages/core-runtime/src/access/ids.
 import { AccessWriteJournalStoreLive } from '../../packages/core-runtime/src/access/lifecycle/persistence/journal-store.ts';
 import { loadSpiceDbConfig } from '../../packages/core-runtime/src/access/spicedb-config.ts';
 import { TrustedPrincipalContextSchema } from '../../packages/core-runtime/src/actions/principal-context.ts';
-import { CoreDatabase, CoreDatabaseLive } from '../../packages/core-runtime/src/db/client.ts';
+import {
+  CoreDatabase,
+  CoreDatabaseLive,
+  CoreDatabasePool,
+  DATABASE_POOLS,
+} from '../../packages/core-runtime/src/db/client.ts';
 import { AccessDecisionGate } from '../../packages/core-runtime/src/access/enforcement/contract.ts';
 import { ActionRuntime, makeActionRuntime } from '../../packages/core-runtime/src/actions/runtime.ts';
 import { AuthenticationNamespaceRegistrationSchema } from '../../packages/core-runtime/src/auth/external-identity-contracts.ts';
@@ -445,7 +450,10 @@ const bootstrapFixtureTenantAccess = Effect.fn('LeanCoreProof.bootstrapTenantAcc
     );
     const spiceDb = yield* loadSpiceDbConfig();
     const databaseConfiguration = yield* parseDatabaseConfig({ DATABASE_URL: input.runtimeUrl });
-    const database = CoreDatabaseLive.pipe(Layer.provide(Layer.succeed(DatabaseConfig, databaseConfiguration)));
+    const database = CoreDatabaseLive.pipe(
+      Layer.provide(Layer.succeed(DatabaseConfig, databaseConfiguration)),
+      Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.operator)),
+    );
     const engine = Layer.effect(
       AccessProjectionCompiler,
       Effect.acquireRelease(
