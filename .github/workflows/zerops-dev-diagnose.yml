@@ -1,8 +1,13 @@
 # Read-only DEV latency diagnosis of OntOS staff search, outside the DEV delivery queue: it deploys nothing, so
-# it neither replaces nor waits for a pending delivery. Dispatch it only while no install is running.
+# it neither replaces nor waits for a pending delivery. A push to demo/sales-crm that changes the request file runs
+# it while that push's delivery is still building, before its install restarts DEV.
 name: Zerops Dev Search Diagnosis
 on:
-  workflow_dispatch:
+  push:
+    branches:
+      - demo/sales-crm
+    paths:
+      - ops/zerops-dev/diagnose-search.request
 permissions:
   contents: read
 concurrency:
