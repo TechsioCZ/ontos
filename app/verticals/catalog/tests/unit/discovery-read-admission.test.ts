@@ -172,9 +172,10 @@ const categoryNodeOf = (categoryId: string, closure: readonly ClosureFixtureRow[
 
 const rowsFor = (sql: string, params: readonly unknown[], script: Script): readonly object[] => {
   if (sql.includes('search_source_basis') && sql.includes('product_category_hierarchy_revisions')) {
-    // The Guest fence: one row with the basis and the scalar fence, null when the Tenant has none.
+    // The Guest fence: one row with the basis, the scalar fence (null when the Tenant has none) and the impacted
+    // Products, null because these reads present no Product ids.
     const [fence = null] = fenceRows(params, script);
-    return [positional([...(script.verdict ?? ownerBasis), fence])];
+    return [positional([...(script.verdict ?? ownerBasis), fence, null])];
   }
   if (sql.includes('search_source_basis')) {
     return [positional(script.verdict ?? ownerBasis)];
