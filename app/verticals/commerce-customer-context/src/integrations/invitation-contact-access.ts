@@ -19,7 +19,7 @@ import {
 import type { ContactPointCounterpartyLinkRequest } from '@app/party-registry/apis/contact-point-counterparty-link';
 import { executeContactPointCounterpartyLinkWithAuthorization } from '@app/party-registry/apis/contact-point-counterparty-link/client';
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
-import { Effect, Schema } from 'effect';
+import { Effect, Option, Schema } from 'effect';
 import type { SecureRandom } from 'effect/crypto';
 
 import { withSafeCause } from '../../api/portal-auth/provider/safe-failure.ts';
@@ -28,10 +28,13 @@ import type {
   CounterpartyRef,
   PrincipalRef,
 } from '../../shared/domain/access-contract.ts';
-import type { CounterpartyAccessPortService } from '../../shared/domain/access-port.ts';
 import { CounterpartyAccessContractViolation } from '../../shared/domain/counterparty-access-contract-violation.ts';
 import { CounterpartyAccessUnavailable } from '../../shared/domain/counterparty-access-unavailable.ts';
-import type { InvitationContactPoint } from '../../shared/domain/invitation-contact-reference.ts';
+import { invitationContactRuleOf } from '../../shared/domain/invitation-contact-reference.ts';
+import type {
+  InvitationContactPoint,
+  InvitationContactRule,
+} from '../../shared/domain/invitation-contact-reference.ts';
 import type {
   INVITATION_CONTACT_LINK_REQUIREMENTS,
   INVITATION_CONTACT_READ_REQUIREMENTS,
@@ -39,13 +42,13 @@ import type {
 
 /**
  * Whoever creates or resends an invitation may only use a contact they are entitled to (#1405), and Party Registry says
- * so, never this module. Two cases, both asked with the inviter's own relayed identity, so no permission is added and
- * the module never asks as itself:
+ * so, never this module. Two cases, chosen by the kind of inviter (owner decision 2026-12-02), both asked with the
+ * inviter's own relayed identity, so no permission is added and the module never asks as itself:
  *
- * - a person who holds `counterparty.access.manage` for the Counterparty (a customer administrator) may use only a
- *   contact tied to that Counterparty's company: Party Registry's `contact-point-counterparty-link` Read;
- * - anyone else (staff) must be allowed to read the contact: Party Registry's Contact Point Read, which answers the
- *   address only to a caller who may read contact values.
+ * - a portal (customer) administrator may use only a contact tied to that Counterparty's company: Party Registry's
+ *   `contact-point-counterparty-link` Read;
+ * - staff keep the Party-read rule: they must be allowed to read the contact, Party Registry's Contact Point Read, which
+ *   answers the address only to a caller who may read contact values.
  *
  * Either way the contact must be a Current, ACTIVE e-mail revision, and every refusal is one and the same answer, so none
  * says whether a contact exists.
@@ -59,15 +62,10 @@ export interface InvitationContactQuestion {
   readonly scope: CounterpartyPermissionScope;
 }
 
-/** Succeeds only when the inviter is entitled to be mailed through that contact. */
+/** Succeeds only when the inviter is entitled to be mailed through that contact, with the rule that admitted it. */
 export type RequireReadableInvitationContact = (
   question: InvitationContactQuestion,
-) => Effect.Effect<void, CounterpartyAccessContractViolation | CounterpartyAccessUnavailable>;
-
-/** Whether the inviter holds `counterparty.access.manage` for the Counterparty in the scope. */
-export type InviterManagesCounterparty = (
-  question: InvitationContactQuestion,
-) => Effect.Effect<boolean, CounterpartyAccessUnavailable>;
+) => Effect.Effect<InvitationContactRule, CounterpartyAccessContractViolation | CounterpartyAccessUnavailable>;
 
 type ContactRequest = Parameters<typeof executePartyContactPointDetail>[0];
 type ContactAnswer = Effect.Success<ReturnType<typeof executePartyContactPointDetail>>;
@@ -218,28 +216,33 @@ const askLinkAsInviter = (
   });
 
 /**
- * The rule of one Create or Resend: a customer administrator of the Counterparty is held to its company's contacts,
- * anyone else to the contacts they may read. Only the one Read that applies is asked.
+ * The rule of one Create or Resend: a portal administrator is held to the Counterparty's company contacts, staff to the
+ * contacts they may read. Only the one Read the rule names is asked, and the rule that admitted the contact is answered.
  */
 export const requireInvitationContactUsing =
-  <ReadFailure, LinkFailure>(rule: {
-    readonly manages: InviterManagesCounterparty;
+  <ReadFailure, LinkFailure>(input: {
     readonly readContact: InvitationContactRead<ReadFailure, never>;
     readonly readLink: InvitationContactLinkRead<LinkFailure, never>;
+    readonly rule: InvitationContactRule;
     readonly tenantId: string;
   }): RequireReadableInvitationContact =>
   (question) =>
-    rule
-      .manages(question)
-      .pipe(
-        Effect.flatMap((administers) =>
-          administers
-            ? requireTiedInvitationContact(rule.tenantId, question, rule.readLink)
-            : requireReadableInvitationContact(rule.tenantId, question.contactPoint, rule.readContact),
-        ),
-      );
+    (input.rule === 'COMPANY_TIE'
+      ? requireTiedInvitationContact(input.tenantId, question, input.readLink)
+      : requireReadableInvitationContact(input.tenantId, question.contactPoint, input.readContact)
+    ).pipe(Effect.as(input.rule));
 
-/** The rule as the deployed Actions ask it: both Reads go to Party Registry with the inviter's own relayed identity. */
+/** An inviter that is neither a portal administrator nor staff: no rule admits any contact of theirs. */
+const unknownInviter = () =>
+  new CounterpartyAccessContractViolation({
+    code: 'inviter_authority_denied',
+    reason: 'This sign-in cannot choose an invitation contact',
+  });
+
+/**
+ * The rule as the deployed Actions ask it: by the inviter's kind, with the inviter's own relayed identity. An inviter of
+ * no known kind is refused before any Read is asked, so no proof is issued for them.
+ */
 export const invitationContactAccessForScope = (
   scope: OperationalScope,
   crypto: SecureRandom.SecureRandom['Service'],
@@ -247,21 +250,14 @@ export const invitationContactAccessForScope = (
     readonly link: ContactLinkRequirementKey;
     readonly read: ContactReadRequirementKey;
   },
-  manages: InviterManagesCounterparty,
 ): RequireReadableInvitationContact =>
-  requireInvitationContactUsing({
-    manages,
-    readContact: askAsInviter(scope, crypto, requirements.read),
-    readLink: askLinkAsInviter(scope, crypto, requirements.link),
-    tenantId: scope.tenantId,
+  Option.match(invitationContactRuleOf(scope), {
+    onNone: () => () => Effect.fail(unknownInviter()),
+    onSome: (rule) =>
+      requireInvitationContactUsing({
+        readContact: askAsInviter(scope, crypto, requirements.read),
+        readLink: askLinkAsInviter(scope, crypto, requirements.link),
+        rule,
+        tenantId: scope.tenantId,
+      }),
   });
-
-/** Whether the port's own access check says the inviter holds `counterparty.access.manage` for the Counterparty. */
-export const inviterManagesCounterpartyOver =
-  (check: CounterpartyAccessPortService['check']): InviterManagesCounterparty =>
-  ({ counterpartyRef, inviter, scope }) =>
-    check({ counterpartyRef, permission: 'counterparty.access.manage', principal: inviter, scope }).pipe(
-      Effect.flatMap((decision) =>
-        decision === 'UNAVAILABLE' ? Effect.fail(unavailable(decision)) : Effect.succeed(decision === 'ALLOWED'),
-      ),
-    );

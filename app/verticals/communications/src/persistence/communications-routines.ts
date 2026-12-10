@@ -186,6 +186,19 @@ export const workerCloseUnansweredAttemptRoutine = defineScopedRoutine({
   schema: ROUTINE_SCHEMA,
 });
 
+/**
+ * Closes a bound PREPARED attempt that holds no call permit once its window has closed on the database clock (#1656, #1658):
+ * no permit can be written after it, so no provider was asked. Migration `close-unpermitted-attempt`.
+ */
+export const workerCloseUnpermittedAttemptRoutine = defineScopedRoutine({
+  name: 'worker_close_unpermitted_attempt',
+  ownerModuleKey: OWNER_MODULE_KEY,
+  parameters: [tenant, input('uuid'), input('uuid'), input('integer')] as const,
+  resultSchema: documentRow,
+  routineKey: 'communications.worker-close-unpermitted-attempt',
+  schema: ROUTINE_SCHEMA,
+});
+
 export const workerRecordRecoveryEvaluationRoutine = defineScopedRoutine({
   name: 'worker_record_recovery_evaluation',
   ownerModuleKey: OWNER_MODULE_KEY,

@@ -271,15 +271,7 @@ it.live('replays a retried start to the same subject and creates no second accou
     Effect.gen(function* replaysTheRetriedStart() {
       const fixture = yield* makeCorrelationFixture('retried-start');
       const created = yield* createAccountFor(fixture);
-      // the first verification message was claimed and sent, so the retry sends no second one and stays unavailable
-      // until the address is verified (#1616); then it replays to the very subject it produced
-      expect(
-        Schema.is(CommercePortalAuthAccountCreationUnavailable)(yield* Effect.flip(createAccountFor(fixture))),
-      ).toBe(true);
-      yield* fixture.database.executor
-        .update(user)
-        .set({ emailVerified: true })
-        .where(eq(user.id, created.providerSubjectId));
+      // on the direct route the retry re-issues the link of the very subject it produced (#1681)
       const replayed = yield* createAccountFor(fixture);
 
       expect(replayed.providerSubjectId).toBe(created.providerSubjectId);
@@ -488,16 +480,14 @@ const spendVerificationLink = Effect.fn('CommerceEnrollmentAccountCorrelation.sp
 
 /**
  * DIRECT DELIVERY (a deployment that has NOT moved the verification e-mail onto Communications). The first send fails after
- * the user row committed, with nothing that proves it was never submitted. Creation awaits that send, so the outcome is
- * unavailable rather than CREATED, and a retry sends no second message (#1616). A later link from the realm, issued here in
- * process (the public request is proven in `portal-auth-verification-resend-http.test.ts`), is proven usable by spending
- * it through Better Auth's own `/verify-email`; the retry then converges.
+ * the user row committed. Creation awaits that send, so the outcome is unavailable rather than CREATED. A retry of the same
+ * invocation keeps the existing direct path (#1681): it re-issues the link exactly once, and the link is usable.
  */
 it.live(
-  'direct delivery: an unknown first send is not repeated by a retry, and a later requested link settles it',
+  'direct delivery: reports unavailable when the first send fails, then converges and re-issues once on retry',
   () =>
     Effect.scoped(
-      Effect.gen(function* reportsUnavailableWithoutResending() {
+      Effect.gen(function* reportsUnavailableThenReissuesOnRetry() {
         const fixture = yield* makeVerificationSendFixture({ failFirstSend: true, replay: false });
 
         const firstFailure = yield* Effect.flip(fixture.attemptOnce());
@@ -512,25 +502,14 @@ it.live(
         const committedSubjectId =
           committedRow?.id ?? (yield* Effect.die('The user row did not commit before the send failed'));
 
-        const retryFailure = yield* Effect.flip(fixture.attemptOnce());
-        expect(Schema.is(CommercePortalAuthAccountCreationUnavailable)(retryFailure)).toBe(true);
-        expect(fixture.sends.count).toBe(1);
-
-        yield* Effect.promise(
-          async () =>
-            await fixture.auth.api.sendVerificationEmail({
-              body: { email: fixture.email },
-              headers: new Headers({ origin: ORIGIN }),
-            }),
-        );
-        expect(fixture.sends.count).toBe(2);
-        const token =
-          fixture.deliveredTokens.at(0) ?? (yield* Effect.die('The user request delivered no verification token'));
-        yield* spendVerificationLink(fixture, token);
-
         const retried = yield* fixture.attemptOnce();
         expect(retried.providerSubjectId).toBe(committedSubjectId);
         expect(fixture.sends.count).toBe(2);
+        expect(fixture.deliveredTokens).toHaveLength(1);
+        const token =
+          fixture.deliveredTokens.at(0) ?? (yield* Effect.die('The retry re-issue delivered no verification token'));
+        const signedIn = yield* spendVerificationLink(fixture, token);
+        expect(signedIn.response.user.id).toBe(retried.providerSubjectId);
       }),
     ),
   180_000,

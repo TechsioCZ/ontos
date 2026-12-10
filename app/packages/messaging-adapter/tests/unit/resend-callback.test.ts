@@ -52,7 +52,7 @@ const delivery = signed(body, { secret });
 
 const readingOf = (text: string, options: { readonly eventId?: string } = {}) =>
   verifyResendCallback(requestOf(signed(text, { ...options, secret }))).pipe(
-    Effect.flatMap((verified) => readResendCallback(verified, scope)),
+    Effect.map((verified) => readResendCallback(verified, scope)),
   );
 
 const observationOf = (text: string, options: { readonly eventId?: string } = {}) =>
@@ -174,7 +174,7 @@ describe('the one attempt comes from the tags, inside the route Tenant (#1652)',
   it.effect('the same e-mail id in two accounts stays two identities', () =>
     Effect.gen(function* twoAccounts() {
       const verified = yield* verifyResendCallback(requestOf(delivery));
-      const other = yield* readResendCallback(verified, { ...scope, accountRef: 'account-y' });
+      const other = readResendCallback(verified, { ...scope, accountRef: 'account-y' });
       expect(other).toMatchObject({
         observation: { providerKey: 'resend:account-y:production', providerRef: EMAIL_ID },
       });
@@ -187,6 +187,44 @@ describe('the one attempt comes from the tags, inside the route Tenant (#1652)',
       const observation = yield* observationOf(eventBody('email.sent', { email_id: external }), { eventId: external });
       const reference = String(providerReferenceOf(external).valueOrUndefined);
       expect(observation).toMatchObject({ observationKey: reference, providerRef: reference });
+    }),
+  );
+
+  it.effect.each([257, 4096])(
+    'a signed event naming the exact attempt keeps an e-mail and event id of %i characters as its hash (T2-11)',
+    (length) =>
+      Effect.gen(function* longIds() {
+        const external = 'e'.repeat(length);
+        const reference = String(providerReferenceOf(external).valueOrUndefined);
+        for (const type of ['email.sent', 'email.delivered']) {
+          const observation = yield* observationOf(eventBody(type, { email_id: external }), { eventId: external });
+          expect(observation).toMatchObject({ attemptId: ATTEMPT, observationKey: reference, providerRef: reference });
+          expect(reference).toMatch(/^sha256:[0-9a-f]{64}$/u);
+        }
+      }),
+  );
+
+  it.effect.each([
+    ['over the 4 KiB bound', 'a'.repeat(4097)],
+    ['that is empty', ''],
+  ] as const)(
+    'a signed event naming the exact attempt with an e-mail id %s is its observation without a reference',
+    ([_case, emailId]) =>
+      Effect.gen(function* unrepresentableEmailId() {
+        const observation = yield* observationOf(eventBody('email.delivered', { email_id: emailId }));
+        expect(observation).toMatchObject({ attemptId: ATTEMPT, evidence: { kind: 'DELIVERY_PROVEN' } });
+        expect(observation).not.toHaveProperty('providerRef');
+        expect(Schema.is(ProviderObservationInputSchema)(observation)).toBe(true);
+      }),
+  );
+
+  it.effect('a signed event without an e-mail id is the observation of its attempt without a reference (T2-11)', () =>
+    Effect.gen(function* noEmailId() {
+      const text = `{"type":"email.delivered","created_at":"${EVENT_CREATED_AT}","data":{"tags":{"ontos_attempt":"${ATTEMPT}","ontos_intent":"${INTENT}","ontos_tenant":"${TENANT}"}}}`;
+      const observation = yield* observationOf(text);
+      expect(observation).toMatchObject({ attemptId: ATTEMPT, evidence: { kind: 'DELIVERY_PROVEN' } });
+      expect(observation).not.toHaveProperty('providerRef');
+      expect(Schema.is(ProviderObservationInputSchema)(observation)).toBe(true);
     }),
   );
 
@@ -212,8 +250,8 @@ describe('the one attempt comes from the tags, inside the route Tenant (#1652)',
 });
 
 const failedWith = (failureClass: string) => ({ basis: 'PROVIDER_EVENT', failureClass, kind: 'DELIVERY_FAILED' });
-/** HR-35 (#1672): a drop by the provider's own suppression list says so, beside the drop class it still is. */
-const suppressedDrop = { ...failedWith('DROPPED_BY_PROVIDER'), dropCause: 'PROVIDER_SUPPRESSION_LIST' };
+/** AD-5 (T3-27): a drop by the provider's own suppression list is the drop it is, and names no cause. */
+const suppressedDrop = failedWith('DROPPED_BY_PROVIDER');
 const bounced = (bounce: Readonly<Record<string, string>>) => eventBody('email.bounced', { bounce });
 
 describe('an event says only what it proves (#1653)', () => {
@@ -227,17 +265,19 @@ describe('an event says only what it proves (#1653)', () => {
       bounced({ subType: 'OnAccountSuppressionList', type: 'Permanent' }),
       suppressedDrop,
     ],
-    [
-      'a Permanent NoEmail bounce',
-      bounced({ subType: 'NoEmail', type: 'Permanent' }),
-      failedWith('DROPPED_BY_PROVIDER'),
-    ],
+    // T2-7 (#1653 GOLD F3): a permanent bounce is the recipient server's rejection unless its subtype names a suppression
+    ['a Permanent NoEmail bounce', bounced({ subType: 'NoEmail', type: 'Permanent' }), failedWith('BOUNCED_PERMANENT')],
     [
       'a Permanent MessageRejected bounce',
       bounced({ subType: 'MessageRejected', type: 'Permanent' }),
-      failedWith('DROPPED_BY_PROVIDER'),
+      failedWith('BOUNCED_PERMANENT'),
     ],
-    ['a Permanent bounce without a subtype', bounced({ type: 'Permanent' }), failedWith('DROPPED_BY_PROVIDER')],
+    [
+      'a Permanent bounce of a subtype not named here',
+      bounced({ subType: 'SomethingNew', type: 'Permanent' }),
+      failedWith('BOUNCED_PERMANENT'),
+    ],
+    ['a Permanent bounce without a subtype', bounced({ type: 'Permanent' }), failedWith('BOUNCED_PERMANENT')],
     ['a Transient bounce', bounced({ subType: 'MailboxFull', type: 'Transient' }), failedWith('BOUNCED_TRANSIENT')],
     ['a Temporary bounce', bounced({ type: 'Temporary' }), failedWith('BOUNCED_TRANSIENT')],
     [
@@ -260,9 +300,51 @@ describe('an event says only what it proves (#1653)', () => {
     ),
   );
 
+  it.effect('an email.failed whose reason proves the provider dropped the accepted e-mail is that drop (T3-26)', () =>
+    observationOf(eventBody('email.failed', { failed: { reason: 'reached_daily_quota' } })).pipe(
+      Effect.map((observation) => expect(observation?.evidence).toStrictEqual(failedWith('DROPPED_BY_PROVIDER'))),
+    ),
+  );
+
   it.effect.each([
-    'email.delivery_delayed',
-    'email.failed',
+    ['an email.failed of a reason not proven here', eventBody('email.failed', { failed: { reason: 'something_new' } })],
+    ['an email.failed without a reason', eventBody('email.failed')],
+  ] as const)('%s is unqualified evidence of its attempt, never an outcome (T3-26)', ([_case, text]) =>
+    readingOf(text).pipe(
+      Effect.map((reading) =>
+        expect(reading).toStrictEqual({
+          attemptId: ATTEMPT,
+          eventType: 'email.failed',
+          kind: 'UNQUALIFIED',
+          reason: 'FAILURE_REASON_UNPROVEN',
+        }),
+      ),
+    ),
+  );
+
+  it.effect('an email.delivery_delayed is unqualified evidence that delivery was delayed, no outcome (T3-26)', () =>
+    readingOf(eventBody('email.delivery_delayed')).pipe(
+      Effect.map((reading) =>
+        expect(reading).toStrictEqual({
+          attemptId: ATTEMPT,
+          eventType: 'email.delivery_delayed',
+          kind: 'UNQUALIFIED',
+          reason: 'DELIVERY_DELAYED',
+        }),
+      ),
+    ),
+  );
+
+  it.effect.each([
+    ['delayed', eventBody('email.delivery_delayed', {}, officialTags)],
+    ['failed', eventBody('email.failed', { failed: { reason: 'reached_daily_quota' } }, officialTags)],
+  ] as const)('an uncorrelated %s event stays unassigned', ([_case, text]) =>
+    readingOf(text).pipe(
+      Effect.map((reading) => expect(reading).toStrictEqual({ kind: 'IGNORED', reason: 'UNCORRELATED' })),
+    ),
+  );
+
+  it.effect.each([
     'email.scheduled',
     'email.received',
     'email.opened',
@@ -285,20 +367,25 @@ describe('an event says only what it proves (#1653)', () => {
   );
 
   it.effect.each([
-    ['not JSON', 'to=delivered@resend.dev'],
-    ['no type', '{"data":{}}'],
-    [
-      'a supported type without its e-mail id',
-      '{"type":"email.delivered","created_at":"2026-11-22T23:41:12.126Z","data":{}}',
-    ],
-    ['an e-mail id that is too long', eventBody('email.delivered', { email_id: 'a'.repeat(257) })],
-    ['no event time', '{"type":"email.sent","data":{"email_id":"1"}}'],
-  ] as const)('%s is refused without quoting it', ([_case, text]) =>
-    Effect.gen(function* unreadable() {
-      const failure = yield* Effect.flip(readingOf(text));
-      expect(failure).toMatchObject({ reason: 'EVENT_UNREADABLE' });
-      expect(inspect(failure, { depth: 10 })).not.toContain('resend.dev');
-    }),
+    ['not JSON', 'to=delivered@resend.dev', undefined],
+    ['no type', '{"data":{}}', undefined],
+    ['no event time', '{"type":"email.sent","data":{"email_id":"1"}}', 'email.sent'],
+    ['tags that are not an object', eventBody('email.bounced', {}, ['ontos_attempt', ATTEMPT]), 'email.bounced'],
+  ] as const)(
+    '%s is an authentic but unreadable event: said without its body, never refused (T3-28)',
+    ([_case, text, eventType]) =>
+      Effect.gen(function* unreadable() {
+        const reading = yield* readingOf(text);
+        expect(reading).toMatchObject({ kind: 'UNREADABLE' });
+        expect(reading.kind === 'UNREADABLE' ? reading.eventType : 'not unreadable').toBe(eventType);
+        expect(inspect(reading, { depth: 10 })).not.toMatch(/resend\.dev|Sending this example/u);
+      }),
+  );
+
+  it.effect('an event type outside the known ones is never carried by an unreadable reading', () =>
+    readingOf('{"type":"email.delivered x delivered@resend.dev","data":{}}').pipe(
+      Effect.map((reading) => expect(reading).toStrictEqual({ kind: 'IGNORED', reason: 'UNSUPPORTED_EVENT' })),
+    ),
   );
 
   it.effect('an old event in a freshly signed delivery keeps its own time', () =>

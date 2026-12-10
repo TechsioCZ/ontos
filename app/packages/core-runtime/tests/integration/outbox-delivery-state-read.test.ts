@@ -24,7 +24,7 @@ import { openModuleEntrypointGateway } from '../support/open-module-entrypoint-g
  * The delivery-state Read on real PostgreSQL, called the way a module calls it: through Core's in-process route, which
  * binds the calling operation's own module. Deliveries are inserted as rows in each stored status, next to rows of
  * another module and another Tenant that must never be read. What is proven: the published states, attempts and age,
- * the Tenant and module boundary, the bounded backlog with its cursor, no payload or error text, and no write. The access
+ * the Tenant and module boundary, the named subjects' bounded pages with their cursor, no payload or error text, and no write. The access
  * engine refuses everything in every test: the Read is no capability, the calling module's own Read is the gate.
  */
 
@@ -309,59 +309,76 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('core outbox delivery-
         yield* call(world, CALLER, { subjectResourceIds: ['shared'], subjectResourceType: SUBJECT_TYPE }),
       );
       expect(named.deliveries.map(({ outboxDeliveryId }) => outboxDeliveryId)).toEqual([own]);
-      const backlog = yield* answerOf(
-        yield* call(world, CALLER, { states: ['DEAD'], subjectResourceType: SUBJECT_TYPE }),
+      const narrowed = yield* answerOf(
+        yield* call(world, CALLER, {
+          states: ['DEAD'],
+          subjectResourceIds: ['shared'],
+          subjectResourceType: SUBJECT_TYPE,
+        }),
       );
-      expect(backlog.deliveries.map(({ outboxDeliveryId }) => outboxDeliveryId)).toEqual([own]);
-      const otherCaller = yield* answerOf(yield* call(world, OTHER_MODULE, { subjectResourceType: SUBJECT_TYPE }));
+      expect(narrowed.deliveries.map(({ outboxDeliveryId }) => outboxDeliveryId)).toEqual([own]);
+      // no request that names no subject is answered: there is no backlog form (T4-3)
+      const unnamed = yield* call(world, CALLER, { states: ['DEAD'], subjectResourceType: SUBJECT_TYPE });
+      expect(Schema.is(problemAnswer)(unnamed) ? unnamed.status : undefined).toBe(400);
+      const otherCaller = yield* answerOf(
+        yield* call(world, OTHER_MODULE, { subjectResourceIds: ['shared'], subjectResourceType: SUBJECT_TYPE }),
+      );
       expect(otherCaller.deliveries).toEqual([]);
     }).pipe(Effect.scoped),
   );
 
-  suite.effect('lists the backlog of the asked states oldest first, a bounded page at a time, and writes nothing', () =>
-    Effect.gen(function* backlog() {
-      const harness = yield* openHarness();
-      const world = yield* makeWorld(harness.admin, harness.database.executor);
-      const oldest = yield* seed(harness.admin, world.tenantId, { enqueuedAgo: 900, status: 'dead', subjectId: 'b-1' });
-      yield* seed(harness.admin, world.tenantId, { enqueuedAgo: 800, status: 'done', subjectId: 'b-2' });
-      const waiting = yield* seed(harness.admin, world.tenantId, {
-        enqueuedAgo: 700,
-        status: 'pending',
-        subjectId: 'b-3',
-      });
-      const deferred = yield* seed(harness.admin, world.tenantId, {
-        availableIn: 600,
-        enqueuedAgo: 600,
-        status: 'pending',
-        subjectId: 'b-4',
-      });
-      const before = yield* harness.outboxSnapshot(world.tenantId);
-      const call = harness.callAs('denied');
-      const states = ['DEAD', 'WAITING', 'DEFERRED'] as const;
-      const first = yield* answerOf(
-        yield* call(world, CALLER, { limit: 2, states, subjectResourceType: SUBJECT_TYPE }),
-      );
-      expect(first.deliveries.map(({ outboxDeliveryId }) => outboxDeliveryId)).toEqual([oldest, waiting]);
-      expect(first.nextCursor).toBeDefined();
-      const afterFirst = yield* Option.match(Option.fromNullishOr(first.nextCursor), {
-        onNone: () => Effect.die('A first page of three matches holds a cursor'),
-        onSome: Effect.succeed,
-      });
-      const cursor = yield* Schema.encodeEffect(coreOperations.outboxDeliveryState.request)({
-        cursor: afterFirst,
-        limit: 2,
-        states: [...states],
-        subjectResourceType: SUBJECT_TYPE,
-      });
-      const second = yield* answerOf(yield* call(world, CALLER, cursor));
-      expect(second.deliveries.map(({ outboxDeliveryId }) => outboxDeliveryId)).toEqual([deferred]);
-      expect(second.nextCursor).toBeUndefined();
-      const onlyDeferred = yield* answerOf(
-        yield* call(world, CALLER, { states: ['DEFERRED'], subjectResourceType: SUBJECT_TYPE }),
-      );
-      expect(onlyDeferred.deliveries.map(({ state }) => state)).toEqual(['DEFERRED']);
-      expect(yield* harness.outboxSnapshot(world.tenantId)).toEqual(before);
-    }).pipe(Effect.scoped),
+  suite.effect(
+    'lists the named subjects of the asked states oldest first, a bounded page at a time, and writes nothing',
+    () =>
+      Effect.gen(function* backlog() {
+        const harness = yield* openHarness();
+        const world = yield* makeWorld(harness.admin, harness.database.executor);
+        const oldest = yield* seed(harness.admin, world.tenantId, {
+          enqueuedAgo: 900,
+          status: 'dead',
+          subjectId: 'b-1',
+        });
+        yield* seed(harness.admin, world.tenantId, { enqueuedAgo: 800, status: 'done', subjectId: 'b-2' });
+        const waiting = yield* seed(harness.admin, world.tenantId, {
+          enqueuedAgo: 700,
+          status: 'pending',
+          subjectId: 'b-3',
+        });
+        const deferred = yield* seed(harness.admin, world.tenantId, {
+          availableIn: 600,
+          enqueuedAgo: 600,
+          status: 'pending',
+          subjectId: 'b-4',
+        });
+        const before = yield* harness.outboxSnapshot(world.tenantId);
+        const call = harness.callAs('denied');
+        const states = ['DEAD', 'WAITING', 'DEFERRED'] as const;
+        const subjectResourceIds = ['b-1', 'b-2', 'b-3', 'b-4'];
+        const first = yield* answerOf(
+          yield* call(world, CALLER, { limit: 2, states, subjectResourceIds, subjectResourceType: SUBJECT_TYPE }),
+        );
+        expect(first.deliveries.map(({ outboxDeliveryId }) => outboxDeliveryId)).toEqual([oldest, waiting]);
+        expect(first.nextCursor).toBeDefined();
+        const afterFirst = yield* Option.match(Option.fromNullishOr(first.nextCursor), {
+          onNone: () => Effect.die('A first page of three matches holds a cursor'),
+          onSome: Effect.succeed,
+        });
+        const cursor = yield* Schema.encodeUnknownEffect(coreOperations.outboxDeliveryState.request)({
+          cursor: afterFirst,
+          limit: 2,
+          states: [...states],
+          subjectResourceIds,
+          subjectResourceType: SUBJECT_TYPE,
+        });
+        const second = yield* answerOf(yield* call(world, CALLER, cursor));
+        expect(second.deliveries.map(({ outboxDeliveryId }) => outboxDeliveryId)).toEqual([deferred]);
+        expect(second.nextCursor).toBeUndefined();
+        const onlyDeferred = yield* answerOf(
+          yield* call(world, CALLER, { states: ['DEFERRED'], subjectResourceIds, subjectResourceType: SUBJECT_TYPE }),
+        );
+        expect(onlyDeferred.deliveries.map(({ state }) => state)).toEqual(['DEFERRED']);
+        expect(yield* harness.outboxSnapshot(world.tenantId)).toEqual(before);
+      }).pipe(Effect.scoped),
   );
 
   suite.effect('is no capability: a caller granted nothing still reads its own deliveries, and only those', () =>
@@ -376,7 +393,10 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('core outbox delivery-
         subjectId: 'd-1',
       });
       const answer = yield* answerOf(
-        yield* harness.callAs('denied')(world, CALLER, { subjectResourceType: SUBJECT_TYPE }),
+        yield* harness.callAs('denied')(world, CALLER, {
+          subjectResourceIds: ['d-1'],
+          subjectResourceType: SUBJECT_TYPE,
+        }),
       );
       expect(answer.deliveries.map(({ outboxDeliveryId }) => outboxDeliveryId)).toEqual([own]);
     }).pipe(Effect.scoped),

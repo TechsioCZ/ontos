@@ -9,6 +9,11 @@ import { declaredCall } from '@app/core-runtime/sdk';
 import type { CallOutcome, TransactionCapability } from '@app/core-runtime/sdk';
 import { readAnswer } from '@app/core-runtime/sdk/read';
 import type { NoAccessQuestions, ReadRunContext } from '@app/core-runtime/sdk/read';
+import { privacyRetentionObligationsOperation } from '@app/commerce-customer-context/api/privacy-retention-obligations';
+import type {
+  PrivacyRetentionObligationsRequest,
+  PrivacyRetentionObligationsResponse,
+} from '@app/commerce-customer-context/api/privacy-retention-obligations';
 import { privacyOwnerCoverageOperation } from '@app/communications-contracts/privacy-owner-coverage';
 import type {
   PrivacyOwnerCoverageRequest,
@@ -30,6 +35,12 @@ import {
   refused,
 } from '../integrations/communications-owner-coverage.ts';
 import type { CommunicationsObservation } from '../integrations/communications-owner-coverage.ts';
+import {
+  CUSTOMER_CONTEXT_MODULE_ID,
+  customerContextObservationOf,
+  customerContextRetentionRequest,
+} from '../integrations/customer-context-retention-obligations.ts';
+import type { CustomerContextObservation } from '../integrations/customer-context-retention-obligations.ts';
 import type { ProcessingActivityRegistryError } from '../domain/processing-activity-registry.ts';
 import type { ProcessingActivityRepositoryService } from '../persistence/processing-activity-repository.ts';
 import { processingActivityRepositoryForScope } from '../persistence/processing-activity-postgres-repository.ts';
@@ -48,17 +59,25 @@ const MODULE_KEY = 'privacy.core' as const;
  */
 const launchComposition = {
   modules: [
-    { moduleId: 'commerce.customer-context' },
+    { moduleId: CUSTOMER_CONTEXT_MODULE_ID },
     { moduleId: 'party.registry' },
     { moduleId: COMMUNICATIONS_MODULE_ID },
   ],
 } as const;
 
-/** The one owner Privacy asks for data-level coverage so far. Core relays the verified requester as itself. */
+/**
+ * The owners Privacy asks. Communications for data-level coverage of one subject; commerce-customer-context for the
+ * tenant-level retention obligations it hands to the Privacy owner (AD-12), never for a subject. Core relays the verified
+ * requester as itself on both.
+ */
 export const ownerInventoryCalls = {
   communicationsCoverage: declaredCall(
     privacyOwnerCoverageOperation,
     'privacy.core.requirement.communications-owner-coverage',
+  ),
+  customerContextRetention: declaredCall(
+    privacyRetentionObligationsOperation,
+    'privacy.core.requirement.customer-context-retention-obligations',
   ),
 } as const;
 
@@ -96,6 +115,10 @@ export interface OwnerInventoryCapabilities {
    * carries none today, so the Read supplies none and the entry says the state is unknown.
    */
   readonly communicationsModuleState?: PrivacyOwnerActivationState;
+  /** The governed call to commerce-customer-context's retention obligations Read. */
+  readonly customerContextRetention: (
+    request: PrivacyRetentionObligationsRequest,
+  ) => Effect.Effect<CallOutcome<PrivacyRetentionObligationsResponse>>;
   readonly scope: Pick<OwnerInventoryRunContext['scope'], 'legalEntityId' | 'tenantId'>;
   readonly transaction: TransactionCapability<OwnerInventoryActivitySource>;
 }
@@ -143,10 +166,37 @@ const communicationsEvidence = Effect.fn('PrivacyOwnerInventory.communicationsEv
 });
 
 /**
+ * What the governed call to commerce-customer-context adds: its retention obligations, asked once for the trusted Tenant
+ * whenever the activity declares the module as a System of Record, with or without a subject lookup, because the answer
+ * names no subject. Nothing is asked for an activity that does not declare the module.
+ */
+const customerContextEvidence = Effect.fn('PrivacyOwnerInventory.customerContextEvidence')(function* evidence(
+  context: OwnerInventoryCapabilities,
+  dataCoverage: OwnerInventoryActivity['dataCoverage'],
+) {
+  if (!dataCoverage.some(({ systemOfRecordRef }) => systemOfRecordRef.moduleId === CUSTOMER_CONTEXT_MODULE_ID)) {
+    return Option.none<CustomerContextObservation>();
+  }
+  const outcome = yield* context.customerContextRetention(customerContextRetentionRequest);
+  const observedAt = DateTime.formatIso(yield* DateTime.now);
+  return customerContextObservationOf(context.scope.tenantId, outcome, observedAt);
+});
+
+/** An owner the governed call reached admitted the read; which admitting state it was is a fact nobody read. */
+const admittedState = (
+  moduleId: string,
+  { availability }: { readonly availability: PrivacyOwnerAvailability },
+  state: PrivacyOwnerActivationState | undefined,
+): readonly (readonly [string, PrivacyOwnerActivationState])[] =>
+  availability === 'AVAILABLE' ? [[moduleId, state ?? 'unknown']] : [];
+
+/**
  * Resolves the declared Processing Activity System-of-Record owners against the deployed composition. For Communications, and
  * only when the request names a confirmed subject lookup, Privacy asks the owner's published Owner Coverage Read through
- * Core's governed call and reports what the owner evidenced. Every other owner, and a request without a lookup, is answered
- * exactly as before: never a search of owner data and never a missing observation turned into NO_DATA.
+ * Core's governed call and reports what the owner evidenced. For commerce-customer-context, Privacy asks the owner's
+ * tenant-level retention obligations Read and shows each open obligation as a configuration gap on an INDETERMINATE entry
+ * (AD-12). Every other owner is answered exactly as before: never a search of owner data and never a missing observation
+ * turned into NO_DATA.
  */
 export const runOwnerInventory = Effect.fn('OwnerInventoryRead.run')(function* run(
   input: OwnerInventoryRequest,
@@ -171,28 +221,50 @@ export const runOwnerInventory = Effect.fn('OwnerInventoryRead.run')(function* r
       reason: 'Processing Activity was not found',
     });
   }
-  const evidence = yield* communicationsEvidence(input, context, activity.value.dataCoverage);
+  // two independent governed calls to two owners: each returns its own outcome and neither fails the other
+  const [evidence, customerContext] = yield* Effect.all(
+    [
+      communicationsEvidence(input, context, activity.value.dataCoverage),
+      customerContextEvidence(context, activity.value.dataCoverage),
+    ],
+    { concurrency: 2 },
+  );
+  const answers = [
+    ...evidence.pipe(
+      Option.map((answer) => ({ answer, moduleId: COMMUNICATIONS_MODULE_ID })),
+      Option.toArray,
+    ),
+    ...customerContext.pipe(
+      Option.map((answer) => ({ answer, moduleId: CUSTOMER_CONTEXT_MODULE_ID })),
+      Option.toArray,
+    ),
+  ];
   const lookup = {
     activity: activity.value,
     composition: launchComposition,
   };
   const result = lookupPrivacyOwnerInventory(
-    Option.match(evidence, {
-      onNone: () => lookup,
-      onSome: ({ availability, observation }) => ({
-        ...lookup,
-        availability: new Map<string, PrivacyOwnerAvailability>([[COMMUNICATIONS_MODULE_ID, availability]]),
-        // An answer through the governed call shows that the owner's Module State Gate admitted the read, not WHICH admitting
-        // state it was (active and read_only both admit): a gate fact in the context is used as it is, and without one the
-        // state is `unknown`, never inferred.
-        moduleStates: new Map<string, PrivacyOwnerActivationState>(
-          availability === 'AVAILABLE'
-            ? [[COMMUNICATIONS_MODULE_ID, context.communicationsModuleState ?? 'unknown']]
-            : [],
-        ),
-        observations: [observation],
-      }),
-    }),
+    answers.length === 0
+      ? lookup
+      : {
+          ...lookup,
+          availability: new Map<string, PrivacyOwnerAvailability>(
+            answers.map(({ answer, moduleId }) => [moduleId, answer.availability]),
+          ),
+          // An answer through the governed call shows that the owner's Module State Gate admitted the read, not WHICH
+          // admitting state it was (active and read_only both admit): a gate fact in the context is used as it is, and
+          // without one the state is `unknown`, never inferred.
+          moduleStates: new Map<string, PrivacyOwnerActivationState>(
+            answers.flatMap(({ answer, moduleId }) =>
+              admittedState(
+                moduleId,
+                answer,
+                moduleId === COMMUNICATIONS_MODULE_ID ? context.communicationsModuleState : undefined,
+              ),
+            ),
+          ),
+          observations: answers.map(({ answer }) => answer.observation),
+        },
   );
   return readAnswer(result, { resultCount: result.entries.length });
 });
@@ -202,7 +274,12 @@ const runOwnerInventoryRead = Effect.fn('OwnerInventoryRead.runRead')(function* 
   input: OwnerInventoryRequest,
   context: OwnerInventoryRunContext,
 ) {
-  return yield* runOwnerInventory(input, context);
+  return yield* runOwnerInventory(input, {
+    call: context.call,
+    customerContextRetention: (request) => context.call('customerContextRetention', request),
+    scope: context.scope,
+    transaction: context.transaction,
+  });
 });
 
 export const ownerInventoryRead = defineRead(

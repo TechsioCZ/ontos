@@ -20,6 +20,7 @@ import {
   SUBJECT,
   submitted,
   TEXT,
+  transportOver,
 } from '../support/transport-fixture.spec.ts';
 
 /**
@@ -77,7 +78,8 @@ describe('a provider answer is read by what it proves (#1649)', () => {
         ] as const,
     ),
     ['429 rate limit', answering(429, { name: 'rate_limit_exceeded' }), rejected('rate_limited')],
-    ['429 daily quota', answering(429, { name: 'daily_quota_exceeded' }), rejected('rate_limited')],
+    ['429 daily quota halts', answering(429, { name: 'daily_quota_exceeded' }), rejected('provider_rejected')],
+    ['429 monthly quota halts', answering(429, { name: 'monthly_quota_exceeded' }), rejected('provider_rejected')],
     [
       '409 another request with the key is in progress',
       answering(409, { name: 'concurrent_idempotent_requests' }),
@@ -97,7 +99,8 @@ describe('a provider answer is read by what it proves (#1649)', () => {
     ['2xx that is not JSON', body('<html></html>'), indeterminate('response_invalid')],
     ['2xx that names no submission', body('{}'), indeterminate('response_invalid')],
     ['2xx with an empty id', body('{"id":""}'), indeterminate('response_invalid')],
-    ['2xx with an id of 257 characters', body(`{"id":"${'a'.repeat(257)}"}`), indeterminate('response_invalid')],
+    // over the 4 KiB bound the id is no reference: the effect stays unknown, never 'not sent'
+    ['2xx with an id of 4097 characters', body(`{"id":"${'a'.repeat(4097)}"}`), indeterminate('response_invalid')],
     [
       'a lost connection',
       (request) =>
@@ -130,6 +133,8 @@ describe('an accepted submission keeps its acceptance whatever its id looks like
     ['200 characters', 'a'.repeat(200), 'a'.repeat(200)],
     ['201 characters', 'a'.repeat(201), undefined],
     ['256 characters', 'a'.repeat(256), undefined],
+    ['257 characters', 'a'.repeat(257), undefined],
+    ['4096 characters', 'a'.repeat(4096), undefined],
     ['characters outside the safe alphabet', '<0102@example.com>', undefined],
   ] as const;
 
@@ -144,7 +149,7 @@ describe('an accepted submission keeps its acceptance whatever its id looks like
   );
 });
 
-describe('a message the transport cannot send makes no request (#1649)', () => {
+describe('a message the transport cannot send is refused when it is bound, before any attempt is called (#1649, #1602)', () => {
   const invalid = [
     ['a recipient that is no address', { to: Redacted.make('not an address') }, 'to', 'invalid_format'],
     [
@@ -154,21 +159,39 @@ describe('a message the transport cannot send makes no request (#1649)', () => {
       'control_character',
     ],
     ['an empty text', { text: Redacted.make('') }, 'text', 'empty'],
+    ['a subject over the header limit', { subject: Redacted.make('s'.repeat(999)) }, 'subject', 'too_long'],
+    ['a control character in the subject', { subject: Redacted.make('a\u0000b') }, 'subject', 'control_character'],
   ] as const;
 
   it.effect.each(invalid)('%s', ([, override, field, reason]) =>
     Effect.gen(function* invalidMessage() {
-      expect(yield* outcomeOf(accepting, preparedMessage(override), 0)).toStrictEqual({
-        field,
-        kind: 'MESSAGE_INVALID',
-        proof: 'PROVIDER_NOT_ASKED',
-        reason,
+      const provider = providerDouble();
+      const transport = yield* transportOver(provider);
+      const message = preparedMessage(override);
+      expect(yield* transport.bind(message)).toStrictEqual({
+        kind: 'NOT_SUBMITTED',
+        result: {
+          attemptId: message.attemptId,
+          intentId: message.intentId,
+          outcome: { field, kind: 'MESSAGE_INVALID', proof: 'PROVIDER_NOT_ASKED', reason },
+          tenantId: message.tenantId,
+        },
       });
+      expect(provider.requests).toStrictEqual([]);
     }),
   );
 });
 
-const CONTENT = [RECIPIENT, SUBJECT, TEXT, HTML, 'LEAK-', senderA.apiKey, 'ontos-attempt-', 'api.resend.com'];
+const CONTENT = [
+  RECIPIENT,
+  SUBJECT,
+  TEXT,
+  HTML,
+  'LEAK-',
+  senderA.apiKey,
+  'ontos-production-attempt-',
+  'api.resend.com',
+];
 const contentIn = (text: string) => CONTENT.filter((value) => text.includes(value));
 
 const LoggedLinesSchema = Schema.fromJsonString(Schema.Unknown);
@@ -193,6 +216,31 @@ describe('a refusal of the provider leaves its cause behind (#1649)', () => {
       expect(contentIn(text)).toStrictEqual([]);
       expect(text).not.toContain('leak_name');
     }),
+  );
+
+  it.effect('a quota refusal says which quota halted it, and nothing of the provider text', () =>
+    Effect.gen(function* quota() {
+      const { kind, lines } = yield* loggedUnder(
+        answering(429, { message: `LEAK-PROVIDER-TEXT ${RECIPIENT}`, name: 'daily_quota_exceeded' }),
+      );
+      expect(kind).toBe('REJECTED');
+      expect(lines).toStrictEqual([
+        ['Error', ['PROVIDER_SUBMISSION_REFUSED'], { attemptId: ATTEMPT, quota: 'daily', status: 429 }],
+      ]);
+    }),
+  );
+
+  it.effect.each(['concurrent_idempotent_requests', 'invalid_idempotent_request'] as const)(
+    'a 409 %s stays unknown and says which conflict answered',
+    (conflict) =>
+      Effect.gen(function* idempotencyConflict() {
+        const { kind, lines, text } = yield* loggedUnder(
+          answering(409, { message: `LEAK-PROVIDER-TEXT ${RECIPIENT}`, name: conflict }),
+        );
+        expect(kind).toBe('UNAVAILABLE');
+        expect(lines).toStrictEqual([['Warn', ['PROVIDER_SUBMISSION_CONFLICT'], { attemptId: ATTEMPT, conflict }]]);
+        expect(contentIn(text)).toStrictEqual([]);
+      }),
   );
 
   const others: readonly (readonly [string, Respond])[] = [
@@ -274,7 +322,7 @@ describe('the call leaves nothing of the message in a span or a log (#1636)', ()
           HttpClientRequest.setHeader(
             HttpClientRequest.post('https://api.resend.com/emails'),
             'idempotency-key',
-            'ontos-attempt-x',
+            'ontos-production-attempt-x',
           ),
         )
         .pipe(Effect.withTracer(spans.tracer));

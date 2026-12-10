@@ -80,6 +80,18 @@ export const STOREFRONT_CLIENT_BINDING_LOOKUP_WORKLOAD_KEY = 'commerce.storefron
 /** Marks the version 2 assertion Shell's token endpoint issued to a Storefront Client; nothing else sets it. */
 export const STOREFRONT_ACCESS_TOKEN_USE = 'storefront_client_access' as const;
 
+/**
+ * The one owner operation a customer assertion may be restricted to (ADR-0034 amendment of 8 December 2026): a signed-in
+ * Commerce portal customer accepting a Counterparty access invitation, who may hold no portal role in the inviting
+ * company yet. Shell issues such an assertion without asking whether the customer may select the company, and only for
+ * Customer Context; every receiving route refuses it unless it names this operation.
+ */
+export const INVITATION_ACCEPTANCE_GATEWAY_OPERATION =
+  'commerce.customer-context.accept-counterparty-access-invitation';
+export const INVITATION_ACCEPTANCE_GATEWAY_AUDIENCE = 'commerce-customer-context';
+export const GatewayOperationSchema = Schema.Literal(INVITATION_ACCEPTANCE_GATEWAY_OPERATION);
+export type GatewayOperation = typeof GatewayOperationSchema.Type;
+
 export const GatewayTrustedPrincipalContextSchema = TrustedPrincipalContextSchema;
 
 export type GatewayTrustedPrincipalContext = TrustedPrincipalContext;
@@ -128,6 +140,23 @@ export const GatewayContextClaimsSchema = Schema.Struct({
   }),
 );
 
+/** An operation-restricted assertion is a customer session of one Storefront, for that operation's audience only. */
+const operationRestrictionHolds = (claims: {
+  readonly aud: string;
+  readonly operation?: GatewayOperation;
+  readonly principal: typeof GatewayTrustedPrincipalContextSchema.Type;
+  readonly routeScope?: unknown;
+  readonly tokenUse?: unknown;
+}): boolean =>
+  claims.operation === undefined ||
+  (claims.aud === INVITATION_ACCEPTANCE_GATEWAY_AUDIENCE &&
+    claims.routeScope === undefined &&
+    claims.tokenUse === undefined &&
+    claims.principal.authMethod === 'session' &&
+    claims.principal.impersonatedByPrincipalId === undefined &&
+    claims.principal.legalEntityId !== undefined &&
+    claims.principal.trustedStorefrontId !== undefined);
+
 /** Version 2 retains the signing and lifetime contract; admission remains a receiving-runtime duty. */
 export const GatewayContextV2ClaimsSchema = Schema.Struct({
   aud: GatewayAudienceSchema,
@@ -136,6 +165,8 @@ export const GatewayContextV2ClaimsSchema = Schema.Struct({
   iat: epochSeconds,
   iss: nonEmptyString,
   jti: uuid,
+  /** Restricts the assertion to this one owner operation; see `INVITATION_ACCEPTANCE_GATEWAY_OPERATION`. */
+  operation: Schema.optionalKey(GatewayOperationSchema),
   principal: GatewayTrustedPrincipalContextSchema,
   routeScope: Schema.optionalKey(RegisteredGatewayRouteScopeSchema),
   sub: uuid,
@@ -144,6 +175,14 @@ export const GatewayContextV2ClaimsSchema = Schema.Struct({
   ver: Schema.Literal(EXTERNAL_GATEWAY_ASSERTION_VERSION),
 }).check(
   Schema.makeFilter((claims) => [
+    ...(operationRestrictionHolds(claims)
+      ? []
+      : [
+          {
+            issue: 'An operation-restricted assertion requires its audience and a customer session of one Storefront',
+            path: ['operation'],
+          },
+        ]),
     ...(claims.exp - claims.iat === GATEWAY_ASSERTION_TTL_SECONDS
       ? []
       : [{ issue: EXACT_LIFETIME_ISSUE, path: ['exp'] }]),

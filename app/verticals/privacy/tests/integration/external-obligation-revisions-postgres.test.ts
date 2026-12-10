@@ -80,6 +80,17 @@ const publishedRefusalIn = (scope: PrivacyLedgerScope, invocationId: string, obl
   );
 };
 
+const at = '2026-11-01T10:05:00.000Z';
+const effect = (ref: string) =>
+  ({
+    issuerRef: 'fictional-processor',
+    kind: 'EXECUTION_EFFECT',
+    observedAt: at,
+    ref,
+    targetRef: 'fictional-processor',
+  }) as const;
+const ack = (ref: string) => ({ ...effect(ref), kind: 'ACKNOWLEDGEMENT' }) as const;
+
 const world = Effect.fn('PrivacyTests.externalObligationWorld')(function* makeWorld() {
   const crypto = yield* SecureRandom.SecureRandom;
   const scope = yield* freshPrivacyLedgerScope();
@@ -88,7 +99,7 @@ const world = Effect.fn('PrivacyTests.externalObligationWorld')(function* makeWo
     Schema.decodeUnknownSync(ExternalObligationSchema)({
       affectedScopeRefs: ['fictional-scope-a'],
       createdAt: '2026-11-01T10:00:00.000Z',
-      evidenceRefs: [],
+      evidence: [],
       executionStatus: 'PENDING',
       forwardingStatus: 'ACKNOWLEDGED',
       measureId: `fictional-measure:${obligationId}`,
@@ -98,6 +109,7 @@ const world = Effect.fn('PrivacyTests.externalObligationWorld')(function* makeWo
       provenanceRefs: ['fictional-activity'],
       reason: null,
       requiredResult: 'fictional downstream restriction',
+      responsibleOwnerRef: null,
       revision,
       roleHolder: { holderKnown: true, holderRef: 'fictional-processor', role: 'PROCESSOR', unknownReason: null },
       sourceDecisionRef: 'fictional-decision',
@@ -156,8 +168,10 @@ describe('#1677 an External Obligation keeps its identity and needs evidence for
   it.live('refuses a first record that claims an effect without evidence', () =>
     Effect.gen(function* claimed() {
       const w = yield* world();
-      const refused = yield* Effect.flip(w.record(w.obligation(1, { executionStatus: 'ACHIEVED' })));
-      expect(Schema.is(ExternalObligationInvariantError)(refused)).toBe(true);
+      for (const evidence of [[], [ack('fictional-provider-ack')]]) {
+        const refused = yield* Effect.flip(w.record(w.obligation(1, { evidence, executionStatus: 'ACHIEVED' })));
+        expect(Schema.is(ExternalObligationInvariantError)(refused)).toBe(true);
+      }
       expect(yield* w.stored).toEqual([]);
     }).pipe(Effect.provide(layer)),
   );
@@ -166,7 +180,7 @@ describe('#1677 an External Obligation keeps its identity and needs evidence for
     Effect.gen(function* revisions() {
       const w = yield* world();
       yield* w.record(w.obligation(1));
-      yield* w.record(w.obligation(2, { evidenceRefs: ['fictional-partial-effect'], executionStatus: 'PARTIAL' }));
+      yield* w.record(w.obligation(2, { evidence: [effect('fictional-partial-effect')], executionStatus: 'PARTIAL' }));
       for (const change of [
         { measureId: 'fictional-measure-2' },
         { affectedScopeRefs: ['fictional-scope-a', 'fictional-scope-b'] },
@@ -183,17 +197,17 @@ describe('#1677 an External Obligation keeps its identity and needs evidence for
         },
       ] as const) {
         const refused = yield* Effect.flip(
-          w.record(w.obligation(3, { ...change, evidenceRefs: ['fictional-effect'], executionStatus: 'ACHIEVED' })),
+          w.record(w.obligation(3, { ...change, evidence: [effect('fictional-effect')], executionStatus: 'ACHIEVED' })),
         );
         expect(Schema.is(ExternalObligationInvariantError)(refused)).toBe(true);
       }
       // each read is a new transaction: what stays is what a restarted process finds
       const [row] = yield* w.stored;
       expect(Option.fromNullishOr(row).pipe(Option.map(({ record }) => record))).toEqual(
-        Option.some(w.obligation(2, { evidenceRefs: ['fictional-partial-effect'], executionStatus: 'PARTIAL' })),
+        Option.some(w.obligation(2, { evidence: [effect('fictional-partial-effect')], executionStatus: 'PARTIAL' })),
       );
       yield* w.record(
-        w.obligation(3, { evidenceRefs: ['fictional-partial-effect'], executionStatus: 'INDETERMINATE' }),
+        w.obligation(3, { evidence: [effect('fictional-partial-effect')], executionStatus: 'INDETERMINATE' }),
       );
       expect((yield* w.stored).map(({ status }) => status)).toEqual(['INDETERMINATE']);
     }).pipe(Effect.provide(layer)),
@@ -221,16 +235,20 @@ describe('#1677 an External Obligation keeps its identity and needs evidence for
   it.live('never turns a held acknowledgement or the approval record into effect evidence', () =>
     Effect.gen(function* acknowledgementReference() {
       const w = yield* world();
-      yield* w.record(w.obligation(1, { evidenceRefs: ['fictional-ack'] }));
-      for (const evidenceRefs of [['fictional-ack'], ['fictional-ack', 'fictional-decision']]) {
-        const refused = yield* w.publishedRefusal(w.obligation(2, { evidenceRefs, executionStatus: 'ACHIEVED' }));
+      yield* w.record(w.obligation(1, { evidence: [ack('fictional-ack')] }));
+      for (const evidence of [
+        [ack('fictional-ack')],
+        [ack('fictional-ack'), effect('fictional-decision')],
+        [ack('fictional-ack'), ack('fictional-new-ack')],
+      ]) {
+        const refused = yield* w.publishedRefusal(w.obligation(2, { evidence, executionStatus: 'ACHIEVED' }));
         expect(refused).toMatchObject({ code: 'privacy_action_rejected', status: 422 });
       }
       // dropping the acknowledgement first would let the next revision present it as new
       expect(yield* w.publishedRefusal(w.obligation(2))).toMatchObject({ status: 422 });
       expect((yield* w.stored).map(({ record, status }) => [record.revision, status])).toEqual([[1, 'PENDING']]);
       yield* w.record(
-        w.obligation(2, { evidenceRefs: ['fictional-ack', 'fictional-effect'], executionStatus: 'ACHIEVED' }),
+        w.obligation(2, { evidence: [ack('fictional-ack'), effect('fictional-effect')], executionStatus: 'ACHIEVED' }),
       );
       expect((yield* w.stored).map(({ status }) => status)).toEqual(['ACHIEVED']);
     }).pipe(Effect.provide(layer)),

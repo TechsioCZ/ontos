@@ -73,7 +73,8 @@
         "./verticals/commerce-customer-context#31/56",
         "root:scripts/integration/auth-communications-privacy-blocked.test.mts",
         "root:scripts/integration/access-approvals-canonical-owner.test.mts",
-        "./apps/shell-super-app#18/21",
+        "./apps/shell-super-app#18/24",
+        "./apps/shell-super-app#22/24",
         "./verticals/commerce-search"
       ]
     },
@@ -99,7 +100,8 @@
         "root:scripts/integration/application-composition-authority-publication.test.mts",
         "root:scripts/integration/auth-communications-contract.test.mts",
         "root:scripts/integration/invitation-communication-outcome-reading.test.mts",
-        "./apps/shell-super-app#19/21"
+        "./apps/shell-super-app#19/24",
+        "./apps/shell-super-app#23/24"
       ]
     },
     {
@@ -108,7 +110,7 @@
       "native-composition": true,
       "lanes": 2,
       "tasks": [
-        "./apps/shell-super-app#3/21",
+        "./apps/shell-super-app#3/24",
         "whole:organization",
         "root:scripts/integration/symmy-c14-saved-address-owner-conformance.test.mts",
         "./verticals/commerce-customer-context#56/56",
@@ -117,8 +119,8 @@
         "./verticals/commerce-order#2/2",
         "./verticals/commerce-customer-context#8/56",
         "./verticals/commerce-customer-context#20/56",
-        "./apps/shell-super-app#13/21",
-        "./apps/shell-super-app#14/21",
+        "./apps/shell-super-app#13/24",
+        "./apps/shell-super-app#14/24",
         "./verticals/privacy#7/8",
         "./verticals/price-group-catalog#1/4",
         "./verticals/commerce-customer-context#7/56",
@@ -127,7 +129,8 @@
         "./verticals/content",
         "whole:content-acceptance",
         "root:scripts/integration/auth-communications-route.test.mts",
-        "./apps/shell-super-app#17/21"
+        "./apps/shell-super-app#17/24",
+        "./apps/shell-super-app#24/24"
       ]
     },
     {
@@ -152,8 +155,8 @@
         "root:scripts/integration/auth-communications-verify-email.test.mts",
         "root:scripts/integration/symmy-c14-assortment-owner-conformance.test.mts",
         "root:scripts/integration/communications-worker-host.test.mts",
-        "./apps/shell-super-app#20/21",
-        "./apps/shell-super-app#21/21"
+        "./apps/shell-super-app#20/24",
+        "./apps/shell-super-app#21/24"
       ]
     },
     {
@@ -198,18 +201,18 @@
       "lanes": 2,
       "tasks": [
         "whole:privacy",
-        "./apps/shell-super-app#5/21",
-        "./apps/shell-super-app#6/21",
+        "./apps/shell-super-app#5/24",
+        "./apps/shell-super-app#6/24",
         "./packages/core-runtime#2/4",
         "./verticals/party-registry#1/4",
-        "./apps/shell-super-app#1/21",
-        "./apps/shell-super-app#2/21",
+        "./apps/shell-super-app#1/24",
+        "./apps/shell-super-app#2/24",
         "./verticals/symmy-integration#2/4",
         "./verticals/pricing#1/4",
         "./verticals/tax#2/4",
         "root:scripts/integration/symmy-c14-tax-owner-conformance.test.mts",
-        "./apps/shell-super-app#7/21",
-        "./apps/shell-super-app#8/21",
+        "./apps/shell-super-app#7/24",
+        "./apps/shell-super-app#8/24",
         "./verticals/catalog#4/4",
         "./verticals/privacy#8/8",
         "./verticals/commerce-customer-context#45/56",
@@ -266,8 +269,8 @@
         "root:scripts/integration/symmy-c14-product-owner-conformance.test.mts",
         "./verticals/commerce-market-catalog#3/4",
         "./verticals/commerce-customer-context#5/56",
-        "./apps/shell-super-app#15/21",
-        "./apps/shell-super-app#16/21",
+        "./apps/shell-super-app#15/24",
+        "./apps/shell-super-app#16/24",
         "./verticals/pricing#2/4",
         "./verticals/commerce-customer-context#23/56",
         "./verticals/promotion",
@@ -301,8 +304,8 @@
         "root:scripts/integration/outbox-dead-delivery-drain.test.mts",
         "./verticals/commerce-customer-context#29/56",
         "./verticals/payment#3/4",
-        "./apps/shell-super-app#9/21",
-        "./apps/shell-super-app#10/21",
+        "./apps/shell-super-app#9/24",
+        "./apps/shell-super-app#10/24",
         "./verticals/party-registry#3/4",
         "./verticals/commerce-customer-context#46/56",
         "./verticals/commerce-customer-context#50/56",
@@ -323,18 +326,19 @@
       "native-composition": true,
       "lanes": 2,
       "tasks": [
-        "./apps/shell-super-app#4/21",
+        "./apps/shell-super-app#4/24",
         "whole:pricing",
         "root:scripts/integration/organization-profile-ico-owner-conformance.test.mts",
         "root:scripts/integration/symmy-c14-membership-owner-conformance.test.mts",
         "root:scripts/integration/bootstrap-runtime-role.test.mts",
         "root:scripts/integration/application-migration-publication-cli-lifecycle.test.mts",
         "./verticals/catalog#3/4",
-        "./apps/shell-super-app#11/21",
-        "./apps/shell-super-app#12/21",
+        "./apps/shell-super-app#11/24",
+        "./apps/shell-super-app#12/24",
         "./verticals/symmy-integration#1/4",
         "root:scripts/integration/migrator-runtime-owner-access.test.mts",
         "root:scripts/integration/invitation-communications-transport.test.mts",
+        "root:scripts/integration/invitation-staff-inviter.test.mts",
         "whole:party-worker",
         "./verticals/tax#1/4",
         "./verticals/tax#3/4",

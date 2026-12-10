@@ -2,15 +2,11 @@
  * The operations that ask ANOTHER owner something Now: the intake Action and the pre-handoff worker. Core binds an operation
  * requirement to ONE consuming entrypoint, so each of them names its own requirement for the same ask.
  *
- * `RECONCILE_EVIDENCE` is kept ON PURPOSE although `reconcile-provider-evidence` asks no owner since #1632: it hands a due
- * continuation to the handoff relay, and the pre-handoff worker asks. No registered workload call names that worker, so the
- * Shell issues nothing for these requirements and they grant nothing. They are not removed here because the invitation lane
- * (unmerged) adds its own `RECONCILE_EVIDENCE` keys to this file and pins them in the manifest, the admission test and the
- * module contract test; removing them on both sides in one merge is a follow-up (listed in `MESSAGING_ADAPTER.md`, "Gaps and their owners").
+ * The reconcile worker (`communications.core.reconcile-provider-evidence`) asks no owner since #1632: it hands a due continuation
+ * to the handoff relay, and the pre-handoff worker asks. It is therefore no consumer here and declares no requirement (T4-7).
  */
 export const OWNER_ASK_CONSUMERS = {
   PREPARE_HANDOFF: 'communications.core.prepare-message-handoff',
-  RECONCILE_EVIDENCE: 'communications.core.reconcile-provider-evidence',
   SUBMIT: 'communications.core.submit-communication-request',
 } as const;
 
@@ -53,14 +49,12 @@ export const OWNER_ASKS = {
     ],
     keys: {
       [OWNER_ASK_CONSUMERS.PREPARE_HANDOFF]: 'communications.core.requirement.prepare-handoff-auth-issuance-source',
-      [OWNER_ASK_CONSUMERS.RECONCILE_EVIDENCE]:
-        'communications.core.requirement.reconcile-evidence-auth-issuance-source',
       [OWNER_ASK_CONSUMERS.SUBMIT]: 'communications.core.requirement.submit-auth-issuance-source',
     },
     provider: {
       entrypointKey: 'commerce.customer-context.api.portal-auth-issuance-source',
       moduleId: CUSTOMER_CONTEXT_MODULE,
-      schemaVersion: '1',
+      schemaVersion: '2',
     },
   },
   /** The invitation owner's judgement of one committed proof, its address mask and the approved company name (#1405). */
@@ -72,8 +66,6 @@ export const OWNER_ASKS = {
     ],
     keys: {
       [OWNER_ASK_CONSUMERS.PREPARE_HANDOFF]: 'communications.core.requirement.prepare-handoff-invitation-assessment',
-      [OWNER_ASK_CONSUMERS.RECONCILE_EVIDENCE]:
-        'communications.core.requirement.reconcile-evidence-invitation-assessment',
       [OWNER_ASK_CONSUMERS.SUBMIT]: 'communications.core.requirement.submit-invitation-assessment',
     },
     provider: {
@@ -98,14 +90,30 @@ export const OWNER_ASKS = {
       schemaVersion: '1',
     },
   },
+  /**
+   * Privacy's Current eligibility of an exact source record or Party target, for the intended use the source named (AD-1:
+   * the D21 source-processing consumer, restored).
+   */
+  PRIVACY_SOURCE_PROCESSING: {
+    condition: 'communications.core.condition.current-source-processing',
+    evidence: ['communications.core.evidence.privacy.current-source-processing-eligibility'],
+    keys: {
+      [OWNER_ASK_CONSUMERS.PREPARE_HANDOFF]:
+        'communications.core.requirement.prepare-handoff-privacy-source-processing',
+      [OWNER_ASK_CONSUMERS.SUBMIT]: 'communications.core.requirement.submit-privacy-source-processing',
+    },
+    provider: {
+      entrypointKey: 'privacy.core.api.source-processing-eligibility',
+      moduleId: 'privacy.core',
+      schemaVersion: '2',
+    },
+  },
   /** Privacy's Current eligibility of a subject Privacy bound before its address was verified. */
   PRIVACY_PRE_VERIFICATION: {
     condition: 'communications.core.condition.current-pre-verification-processing',
     evidence: ['communications.core.evidence.privacy.current-pre-verification-eligibility'],
     keys: {
       [OWNER_ASK_CONSUMERS.PREPARE_HANDOFF]: 'communications.core.requirement.prepare-handoff-privacy-pre-verification',
-      [OWNER_ASK_CONSUMERS.RECONCILE_EVIDENCE]:
-        'communications.core.requirement.reconcile-evidence-privacy-pre-verification',
       [OWNER_ASK_CONSUMERS.SUBMIT]: 'communications.core.requirement.submit-privacy-pre-verification',
     },
     provider: {

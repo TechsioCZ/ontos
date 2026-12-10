@@ -16,6 +16,7 @@ import { PartyEvidenceInsufficient, PartyPersistenceUnavailable } from '../../sh
 import type { PartyCandidate } from '../../shared/domain/identity-contracts.ts';
 import { ClaimOwnedByDifferentParty, DuplicateCandidateConflict } from '../../shared/domain/matching-contracts.ts';
 import { PartyRefSchema } from '../../shared/resources/party.ts';
+import { noCommercePortalCustomerPolicy } from '../access/commerce-portal-customer.ts';
 import {
   clientSourceAssertion,
   requireAdmittedPartySourceReference,
@@ -130,9 +131,10 @@ export const createPartyAction = defineAction(
     legalEntityScope: 'optional',
     owningModuleKey: 'party.registry',
     payloadSchema: CreatePartyPayloadSchema,
-    // No pre-handler Policy: no-strong eligibility belongs to the canonical transaction so an
-    // eligible review-required Candidate can commit AMBIGUOUS decision/case state atomically.
-    policies: [],
+    // No eligibility Policy: no-strong eligibility belongs to the canonical transaction so an
+    // eligible review-required Candidate can commit AMBIGUOUS decision/case state atomically. A relayed
+    // shop customer is refused before the handler (ADR-0035, amendment of 8 December 2026).
+    policies: [noCommercePortalCustomerPolicy],
     resultSchema: CreatePartyResultSchema,
     schemaVersion: '1',
   },

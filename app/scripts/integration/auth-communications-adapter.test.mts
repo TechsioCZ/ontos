@@ -8,12 +8,21 @@ import {
   user,
 } from '@app/commerce-customer-context/testing/portal-auth-communications';
 import type { PortalAuthEmailFlow } from '@app/commerce-customer-context/testing/portal-auth-communications';
-import { eq } from 'drizzle-orm';
-import { Effect, Exit, Option, Redacted, Schema } from 'effect';
+import { makeRuntimeDatabase } from '@app/communications/testing/source-owner-world';
+import { NodeCrypto } from '@effect/platform-node';
+import { and, eq } from 'drizzle-orm';
+import { DateTime, Effect, Exit, Option, Redacted, Schema } from 'effect';
 import { assert, describe, expect, it } from 'effect-rstest';
 import { HttpClientError } from 'effect/http';
 
+import {
+  DeliveryAttemptIdSchema,
+  MessageIntentIdSchema,
+} from '../../verticals/communications/shared/communication-intake.ts';
+import { deliveryAttemptBindings } from '../../verticals/communications/src/database/schema.ts';
+import { ingestProviderObservation } from '../../verticals/communications/src/history/provider-observations.ts';
 import { diagnostics, leaksIn } from '../../verticals/communications/tests/support/diagnostics.ts';
+import { step22Double } from '../../verticals/communications/tests/support/step22-observation-double.ts';
 import {
   providerAnswering,
   resendAdapter,
@@ -254,6 +263,49 @@ const issued = Effect.fn('AuthAdapterE2E.issued')(function* decided(flow: Portal
 
 const FLOWS = ['verify-email', 'reset-password', 'otp'] as const;
 
+const AcceptedEvidenceSchema = Schema.Struct({ providerRef: Schema.String });
+
+/**
+ * The provider's own event that THIS message was delivered (#1598 GOLD H.2, #1612 GOLD I), for the one accepted attempt of the
+ * world, recorded the way the provider-evidence path records it: under the provider account the attempt was bound to and the
+ * provider reference its acceptance stored. The event's shape is the labelled step 22 double; the ingestion and the history
+ * are Communications' REAL ones over the world's database. Answers what Communications answered.
+ */
+const deliveredEvent = Effect.fn('AuthAdapterE2E.delivered')(function* delivered(
+  world: AuthWorld,
+  intentId: string,
+  observedAt: DateTime.Utc,
+) {
+  const [attempt, ...others] = yield* world.attemptRows;
+  assert(attempt !== undefined && others.length === 0, 'exactly one attempt was made');
+  const database = yield* makeRuntimeDatabase();
+  const [binding] = yield* database.inTenant(world.tenantId, (transaction) =>
+    transaction
+      .select({ providerKey: deliveryAttemptBindings.providerKey })
+      .from(deliveryAttemptBindings)
+      .where(
+        and(eq(deliveryAttemptBindings.intentId, intentId), eq(deliveryAttemptBindings.attemptId, attempt.attemptId)),
+      ),
+  );
+  assert.isDefined(binding, 'the accepted attempt was bound to a provider account');
+  const event = step22Double.delivered(
+    {
+      attemptId: DeliveryAttemptIdSchema.make(attempt.attemptId),
+      intentId: MessageIntentIdSchema.make(attempt.intentId),
+      tenantId: world.tenantId,
+    },
+    {
+      key: `evt-delivered-${attempt.attemptId}`,
+      observedAt,
+      providerKey: binding.providerKey,
+      providerRef: Schema.decodeUnknownSync(AcceptedEvidenceSchema)(attempt.evidence).providerRef,
+    },
+  );
+  return yield* database
+    .inTenant(world.tenantId, (transaction) => ingestProviderObservation(transaction, event))
+    .pipe(Effect.provide(NodeCrypto.layer));
+});
+
 describe('A Portal Auth message through the composed Messaging Adapter (#1619)', () => {
   it.live(
     'ends in exactly one provider request with a configured sender, and in none without configuration',
@@ -297,7 +349,7 @@ describe('A Portal Auth message through the composed Messaging Adapter (#1619)',
         const [request] = adapter.requests;
         expect([request?.method, request?.headers['idempotency-key']]).toEqual([
           'POST',
-          `ontos-attempt-${sent?.attemptId ?? ''}`,
+          `ontos-production-attempt-${sent?.attemptId ?? ''}`,
         ]);
         const body = sentOf(adapter);
         expect([body.to, body.from]).toEqual([[realm.email], 'no-reply@x.example.test']);
@@ -325,7 +377,7 @@ describe('each Portal Auth e-mail, from its real issuance to the provider edge (
           const [attempt, ...moreAttempts] = yield* world.attemptRows;
           expect([attempt?.state, moreAttempts.length]).toEqual(['ACCEPTED', 0]);
           expect(adapter.requests.map(({ headers, method }) => [method, headers['idempotency-key']])).toEqual([
-            ['POST', `ontos-attempt-${attempt?.attemptId ?? ''}`],
+            ['POST', `ontos-production-attempt-${attempt?.attemptId ?? ''}`],
           ]);
           const body = sentOf(adapter);
           expect([body.to, body.from]).toEqual([[owner.email], 'no-reply@x.example.test']);
@@ -537,6 +589,52 @@ describe('each Portal Auth e-mail, from its real issuance to the provider edge (
           expect((yield* (yield* historyReads(world)).list()).items[0]?.headline.reasonCodes[0]).toBe(
             'SOURCE_NOT_RESUMABLE',
           );
+          return [secret, owner.email];
+        }),
+      ).pipe(Effect.scoped, Effect.provide(worldServices)),
+    300_000,
+  );
+});
+
+describe('qualified delivery of each Portal Auth e-mail while the Auth operation is still open (T3-42, #1678)', () => {
+  it.live.each(FLOWS)(
+    "%s: the provider's delivered event makes the history DELIVERED and leaves Auth's operation open and its issuance usable",
+    (flow) =>
+      sayingNothingProtected(
+        Effect.gen(function* deliveredWhileOpen() {
+          const { intentId, owner, secret, world } = yield* issued(flow);
+          const adapter = resendAdapter(accepting());
+          const handoff = { layer: adapter.deployed(variablesOf(senderOf(world.tenantId))) };
+          expect((yield* world.step(handoff, intentId)).kind).toBe('HANDED_OFF');
+          expect((yield* world.attemptRows).map(({ state }) => state)).toEqual(['ACCEPTED']);
+          // the account operation the message serves is not done when the delivery event arrives
+          expect(yield* owner.stillOpen).toBe(true);
+
+          const observedAt = yield* DateTime.now;
+          expect(yield* deliveredEvent(world, intentId, observedAt)).toBe('RECORDED');
+
+          // the history now proves delivery of THIS message, on top of the acceptance that stays recorded
+          const reads = yield* historyReads(world);
+          const page = yield* reads.list();
+          expect(page.items.map(({ headline }) => headline)).toEqual([
+            expect.objectContaining({ deliveryProven: true, providerAccepted: true, status: 'DELIVERED' }),
+          ]);
+          expect((yield* reads.detail(intentId)).message.headline).toMatchObject({
+            deliveryProven: true,
+            providerAccepted: true,
+            status: 'DELIVERED',
+          });
+          // delivery is a fact about the message, never about Auth's operation: it is still open, its issuance still
+          // usable, nothing was issued or sent again, and only the account owner using the secret ends it
+          expect(yield* owner.stillOpen).toBe(true);
+          expect(yield* world.handoff.currentness(issuanceRefOf(world))).toBe('CURRENT');
+          expect(owner.issued()).toEqual([secret]);
+          expect(adapter.requests).toHaveLength(1);
+          expect(world.submissions).toHaveLength(1);
+          expect(yield* world.attemptRows).toHaveLength(1);
+          // the same event again is one observation, with no second effect
+          expect(yield* deliveredEvent(world, intentId, observedAt)).toBe('DUPLICATE');
+          expect((yield* reads.list()).items).toHaveLength(1);
           return [secret, owner.email];
         }),
       ).pipe(Effect.scoped, Effect.provide(worldServices)),

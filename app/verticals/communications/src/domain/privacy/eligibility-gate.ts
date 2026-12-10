@@ -6,7 +6,7 @@ import type { CommunicationDecisionRequest } from '../catalog/decision-request.t
 import { CommunicationResourceRefSchema } from '../catalog/vocabulary.ts';
 import type { CommunicationResourceRef, MessageTypeId, RecipientRole } from '../catalog/vocabulary.ts';
 import { ProcessingEligibilityUnavailable } from './eligibility-errors.ts';
-import { PrivacyPurposeVersionIdSchema, PrivacyScopeIdSchema } from './processing-scope.ts';
+import { PrivacyPurposeVersionIdSchema, PrivacyScopeIdSchema, SubjectLocatorSchema } from './processing-scope.ts';
 import type { ProcessingScope } from './processing-scope.ts';
 
 export type { UnavailableReason } from './eligibility-errors.ts';
@@ -29,17 +29,32 @@ const EligibilityEvidenceSchema = Schema.Struct({
     Schema.Struct({ kind: Schema.String, reference: Schema.String, revision: Schema.String }),
   ),
   /**
-   * What Privacy ECHOES of the question it evaluated: the intended-use reference and the dynamic facts as it received
-   * them. Only a decision whose echo is exactly the question asked is applied.
+   * What the decision is about, in one of two ways that are never confused:
+   * - for a subject Privacy bound, what Privacy ECHOES of the question it evaluated: the intended-use reference and the
+   *   dynamic facts as it received them;
+   * - for a source record or a Party target (AD-1), Privacy's source-processing Read echoes nothing, so what the adapter
+   *   itself put to Privacy for THIS answer is kept as `DECLARED_NOT_ECHOED`: the locator with its activity and the intended
+   *   use were sent, the channel, catalog purpose and recipient are the adapter's own binding of the answer to the message.
+   * Only a decision about exactly the question asked is applied.
    */
-  echo: Schema.Struct({
-    bindingRef: Schema.String,
-    channel: Schema.String,
-    dataCategoryRefs: Schema.optionalKey(Schema.Array(Schema.String)),
-    intendedUse: PrivacyIntendedUseRefSchema,
-    recipient: CommunicationResourceRefSchema,
-    sourcePurposeRef: Schema.String,
-  }),
+  echo: Schema.Union([
+    Schema.Struct({
+      bindingRef: Schema.String,
+      channel: Schema.String,
+      dataCategoryRefs: Schema.optionalKey(Schema.Array(Schema.String)),
+      intendedUse: PrivacyIntendedUseRefSchema,
+      recipient: CommunicationResourceRefSchema,
+      sourcePurposeRef: Schema.String,
+    }),
+    Schema.Struct({
+      basis: Schema.Literal('DECLARED_NOT_ECHOED'),
+      catalogPurposeRef: Schema.String,
+      channel: Schema.String,
+      intendedUse: PrivacyIntendedUseRefSchema,
+      recipient: CommunicationResourceRefSchema,
+      subject: SubjectLocatorSchema,
+    }),
+  ]),
   /**
    * The exact scope Privacy RESOLVED and evaluated: controller, activity, processing scope, purpose and its version, data
    * and recipient dimensions and its own opaque subject. It is Privacy's own, retained as evidence; the source never

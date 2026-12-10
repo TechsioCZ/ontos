@@ -6,7 +6,7 @@ import {
   defineTenantModuleEntrypoint,
 } from '@app/core-runtime';
 import type { ReadHandlerResult, ReadLoadContext } from '@app/core-runtime';
-import { Effect } from 'effect';
+import { Effect, Match } from 'effect';
 import {
   CounterpartyAccessInvitationReadRequestSchema,
   CounterpartyAccessInvitationReadResponseSchema,
@@ -16,12 +16,23 @@ import type {
   CounterpartyAccessInvitationReadResponse,
 } from '../../shared/apis/counterparty-access-invitation-read.ts';
 import type { CounterpartyAccessPortService } from '../../shared/domain/access-port.ts';
+import type { CounterpartyAccessUnavailable } from '../../shared/domain/counterparty-access-unavailable.ts';
+import type {
+  CounterpartyAccessInvitation,
+  CounterpartyAccessInvitationDelivery,
+} from '../../shared/domain/invitation-contract.ts';
+import { readInvitationDeliveryForScope } from '../persistence/invitation-delivery-persistence.ts';
 import { counterpartyAccessServicesForTransaction } from '../access-services.ts';
 import { scopeContains } from '../../shared/domain/access-contract.ts';
 
 import { counterpartyScopeOwnerFacts } from './read-owner-facts.ts';
 
 export interface CounterpartyAccessInvitationReadServices {
+  /** The delivery the owner recorded for the newest proof of one invitation of the Counterparty. */
+  readonly getDelivery: (input: {
+    readonly counterpartyResourceId: string;
+    readonly invitationId: string;
+  }) => Effect.Effect<CounterpartyAccessInvitationDelivery, CounterpartyAccessUnavailable>;
   readonly getInvitation: CounterpartyAccessPortService['getInvitation'];
 }
 
@@ -39,6 +50,21 @@ const unavailable = (source?: string) =>
         ? 'Counterparty Access Invitation facts are temporarily unavailable'
         : `Counterparty Access Invitation facts cannot be served safely (${source})`,
   });
+
+/** Asked only once the invitation is the caller's to see: the delivery of another invitation is never read. */
+const withDelivery = (
+  invitation: CounterpartyAccessInvitation,
+  services: CounterpartyAccessInvitationReadServices,
+): Effect.Effect<CounterpartyAccessInvitationReadResponse, ReadHandlerUnavailable> =>
+  services
+    .getDelivery({
+      counterpartyResourceId: invitation.counterpartyRef.resourceId,
+      invitationId: invitation.invitationRef.resourceId,
+    })
+    .pipe(
+      Effect.mapError((failure) => unavailable(`delivery:${failure._tag}`)),
+      Effect.map((delivery) => ({ delivery, invitation })),
+    );
 
 export const readCounterpartyAccessInvitationFromServices = (
   input: CounterpartyAccessInvitationReadRequest,
@@ -61,13 +87,24 @@ export const readCounterpartyAccessInvitationFromServices = (
           scope: input.scope,
         })
         .pipe(
-          Effect.mapError((failure) => unavailable(failure._tag)),
-          Effect.flatMap((invitation) =>
-            invitation.counterpartyRef.tenantId === tenantId &&
-            invitation.counterpartyRef.resourceId === input.counterpartyRef.resourceId &&
-            scopeContains(invitation.scope, input.scope)
-              ? Effect.succeed({ invitation })
-              : Effect.fail(notFound()),
+          // an invitation that is absent, in another scope or not the caller's is answered as absent and nothing more
+          Effect.mapError((failure) =>
+            Match.value(failure).pipe(
+              Match.tag('CounterpartyAccessContractViolation', (violation) =>
+                violation.code === 'invitation_invalid' ? notFound() : unavailable(violation._tag),
+              ),
+              Match.orElse((other) => unavailable(other._tag)),
+            ),
+          ),
+          Effect.flatMap(
+            (
+              invitation,
+            ): Effect.Effect<CounterpartyAccessInvitationReadResponse, ReadHandlerNotFound | ReadHandlerUnavailable> =>
+              invitation.counterpartyRef.tenantId === tenantId &&
+              invitation.counterpartyRef.resourceId === input.counterpartyRef.resourceId &&
+              scopeContains(invitation.scope, input.scope)
+                ? withDelivery(invitation, services)
+                : Effect.fail(notFound()),
           ),
         );
 
@@ -130,6 +167,9 @@ export const counterpartyAccessInvitationReadRead = defineRead(
   { load: handleCounterpartyAccessInvitationRead },
   (transaction, scope) =>
     counterpartyAccessServicesForTransaction(transaction, scope).pipe(
-      Effect.map((port) => ({ getInvitation: port.getInvitation })),
+      Effect.map((port) => ({
+        getDelivery: (input) => readInvitationDeliveryForScope(transaction, input),
+        getInvitation: port.getInvitation,
+      })),
     ),
 );

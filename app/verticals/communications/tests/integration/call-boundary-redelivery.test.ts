@@ -10,10 +10,11 @@ import { decided, intakeWorld, requestFor } from '../support/intake-world.ts';
 import { attemptsOf, recoverableType } from '../support/recovery-world.ts';
 
 /**
- * [#1656] The call boundary under Core's own outbox runtime, at the real time: its claim lease, redelivery, deferral, dead
- * letter and redrive. A worker whose begin acknowledgement is lost, and a stalled worker, before or after its permit, whose
- * claim expires and is reclaimed, never end the delivery as done while the attempt is PREPARED, and no case reaches the
- * adapter twice. It waits the real worker lease (30 s) once per case.
+ * [#1656] The call boundary under Core's own outbox runtime, at the real time: its claim lease, redelivery and deferral. A
+ * worker whose begin acknowledgement is lost, and a stalled worker, before or after its permit, whose claim expires and is
+ * reclaimed, never end the delivery as done while the attempt is PREPARED, and no case reaches the adapter twice. An attempt
+ * that never got its permit is closed as not attempted once its window has passed (T3-2), and the intent continues by a new
+ * attempt. It waits the real worker lease (30 s) once per case.
  *
  * LABELLED doubles: the Messaging Adapter (`handoffDouble`, which counts every call that reaches it) and the owners.
  */
@@ -35,7 +36,6 @@ const makeTenant = Effect.fn('CallBoundaryRedelivery.tenant')(function* tenant()
     deliver,
     delivery: core.delivery(outboxMessageId),
     handoff,
-    redrive: core.redrive(tenantId, outboxMessageId),
     world,
   };
 });
@@ -50,7 +50,7 @@ const statesOf = (attempts: readonly { readonly state: string }[]) => attempts.m
 
 describe('Core redelivery of an attempt that stays PREPARED (#1656)', () => {
   it.live(
-    'a lost begin acknowledgement: deferred inside the window without spending the budget, then dead and redrivable, zero calls',
+    'a lost begin acknowledgement: deferred inside the window without spending the budget, closed as not attempted after it, then one call',
     () =>
       Effect.gen(function* lostBeginAck() {
         const one = yield* makeTenant();
@@ -64,15 +64,16 @@ describe('Core redelivery of an attempt that stays PREPARED (#1656)', () => {
         // and it cannot be claimed before then
         expect(yield* one.deliver('NONE', { realTime: true })).toMatchObject({ claimed: 0 });
         yield* Effect.sleep(untilPastWindowOf(attempt?.preparedAt, yield* DateTime.now));
+        // after the window no permit can be written: the permit table proves nothing was asked (T3-2), and the delivery fails
         expect(yield* one.deliver('NONE', { realTime: true })).toMatchObject({ claimed: 1, failed: 1, succeeded: 0 });
-        for (let delivery = 3; delivery <= MAX_DELIVERIES; delivery += 1) {
-          expect(yield* one.deliver()).toMatchObject({ claimed: 1, succeeded: 0 });
-        }
-        expect(yield* one.delivery).toEqual([{ attemptsCount: MAX_DELIVERIES, status: 'dead' }]);
-        expect(yield* one.redrive).toMatchObject({ action: 'redrive', deliveryStatus: 'pending' });
-        expect(yield* one.deliver()).toMatchObject({ claimed: 1, succeeded: 0 });
+        expect(yield* one.delivery).toEqual([{ attemptsCount: 2, status: 'pending' }]);
         expect(one.handoff.calls).toEqual([]);
-        expect(statesOf(yield* one.attempts)).toEqual(['PREPARED']);
+        expect(statesOf(yield* one.attempts)).toEqual(['NOT_ATTEMPTED']);
+        // the next delivery continues the intent by a new attempt with its own permit
+        expect(yield* one.deliver()).toMatchObject({ claimed: 1, succeeded: 1 });
+        expect(one.handoff.calls).toHaveLength(1);
+        expect(statesOf(yield* one.attempts)).toEqual(['NOT_ATTEMPTED', 'ACCEPTED']);
+        expect(yield* one.delivery).toMatchObject([{ status: 'done' }]);
       }).pipe(Effect.scoped, Effect.provide(coreDeliveryServices)),
     { timeout: 120_000 },
   );

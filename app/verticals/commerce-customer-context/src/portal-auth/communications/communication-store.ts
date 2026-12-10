@@ -67,6 +67,10 @@ export interface PortalAuthCommunicationStoreService {
     readonly outcome: Option.Option<string>;
     readonly state: CommunicationRequestCompletion;
   }) => Effect.Effect<boolean, PortalAuthCommunicationUnavailable>;
+  /** The safe outcome summary Auth recorded for the issuance's request; absent while its row has not ended. */
+  readonly decisionOf: (
+    issuanceRef: PortalAuthIssuanceRef,
+  ) => Effect.Effect<Option.Option<string>, PortalAuthIssuanceStateUnavailable>;
   readonly find: (
     issuanceRef: PortalAuthIssuanceRef,
   ) => Effect.Effect<Option.Option<StoredIssuance>, PortalAuthIssuanceStateUnavailable>;
@@ -78,6 +82,27 @@ export interface PortalAuthCommunicationStoreService {
   readonly holdsRequest: (
     tenantId: Option.Option<string>,
   ) => Effect.Effect<boolean, PortalAuthCommunicationUnavailable>;
+  /**
+   * Pins, per intent, the digest of the template content the issuance's value is released into, at that intent's first
+   * release. Answers whether the intent now serves exactly that content: false when an earlier release of the SAME intent
+   * pinned other content (or no issuance exists). Another intent of the same request pins its own content.
+   */
+  readonly pinReleasedContent: (input: {
+    readonly intentId: string;
+    readonly issuanceRef: PortalAuthIssuanceRef;
+    readonly now: DateTime.Utc;
+    readonly templateContentDigest: string;
+  }) => Effect.Effect<boolean, PortalAuthIssuanceStateUnavailable>;
+  /**
+   * Pins the body the source worker submits for the issuance's request, at its first submission (T3-17, #1752): a row without
+   * a pin takes `request`; a row that has one keeps it. Answers the body now pinned (this one or the earlier one), or `None`
+   * when Auth's outbox holds no row for the issuance.
+   */
+  readonly pinSubmittedRequest: (input: {
+    readonly issuanceRef: PortalAuthIssuanceRef;
+    readonly now: DateTime.Utc;
+    readonly request: string;
+  }) => Effect.Effect<Option.Option<string>, PortalAuthCommunicationUnavailable>;
   /**
    * ONE Auth transaction: the issuance with its sealed value, its Communication Request in the Auth-local outbox and, when the
    * flow replaces earlier issuances, the SUPERSEDED settlement of every earlier unsettled issuance of the same flow and subject
@@ -117,6 +142,10 @@ export interface PortalAuthCommunicationStoreService {
     readonly issuanceRef: PortalAuthIssuanceRef;
     readonly state: 'CONSUMED' | 'REVOKED';
   }) => Effect.Effect<void, PortalAuthIssuanceStateUnavailable>;
+  /** The body pinned for the issuance's request (`pinSubmittedRequest`); `None` while nothing is pinned or no row exists. */
+  readonly submittedRequestOf: (
+    issuanceRef: PortalAuthIssuanceRef,
+  ) => Effect.Effect<Option.Option<string>, PortalAuthCommunicationUnavailable>;
 }
 
 /** Auth's own durable record of the issuances it routes through Communications and of their requests (D1, D2). */

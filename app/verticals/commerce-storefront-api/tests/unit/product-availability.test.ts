@@ -1,10 +1,10 @@
 import { AvailabilityConsumerResponseSchema } from '@app/availability-contracts/current-availability-values';
 import { storefrontNotice } from '@app/commerce-storefront-api-contracts';
-import { StorefrontProductsDetailResponseSchema } from '@app/commerce-storefront-api-contracts/products';
+import { StorefrontProductVariantAvailabilityResponseSchema } from '@app/commerce-storefront-api-contracts/products';
 import { Option, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
-import { projectProductAvailability, withProductAvailability } from '../../api/ingress/product-projection.ts';
+import { projectProductAvailability, projectProductAvailabilityAnswer } from '../../api/ingress/product-projection.ts';
 
 const tenantId = '2a7b7c74-be2a-4c75-9a5b-5b8b2b5bee33';
 const productId = '0b6f5a52-9d0e-4a53-9b7e-3f6f0f3c9a11';
@@ -51,29 +51,23 @@ const answerOf = (outcome: string, currentness: string, amount = '2', authority 
 
 const projected = (outcome: string, currentness = 'OWNER_VERIFIED_CURRENT') =>
   projectProductAvailability(question, Option.some(answerOf(outcome, currentness)));
-const detail = Schema.decodeUnknownSync(StorefrontProductsDetailResponseSchema)({
-  channel: 'B2C',
-  locale: 'cs-CZ',
-  name: 'Židle',
-  notices: [],
-  productId,
-  provenance: {
-    product: 'commerce.catalog.api.customer-product-detail',
-    visibility: 'commerce.assortment.api.storefront-product-visibility',
-  },
-  variants: [{ variantId }],
-  visibilityContext: 'PUBLIC',
-});
 const availabilityOwner = 'commerce.availability.api.current-availability';
 const served = (availability: ReturnType<typeof projected>) =>
-  Schema.decodeUnknownSync(StorefrontProductsDetailResponseSchema)(withProductAvailability(detail, availability));
+  Schema.decodeUnknownSync(StorefrontProductVariantAvailabilityResponseSchema)(
+    projectProductAvailabilityAnswer(productId, availability),
+  );
 
 describe('Product availability projection', () => {
   it('states a Current positive decision with its own authority and no notice', () => {
     expect(served(projected('AVAILABLE'))).toMatchObject({
       availability: { authority: 'INFORMATIONAL_ONLY', outcome: 'AVAILABLE', reservationProof: 'NOT_PROVIDED' },
       notices: [],
-      provenance: { availability: availabilityOwner },
+      productId,
+      provenance: {
+        availability: availabilityOwner,
+        visibility: 'commerce.assortment.api.storefront-product-visibility',
+      },
+      visibilityContext: 'PUBLIC',
     });
   });
 
@@ -115,7 +109,6 @@ describe('Product availability projection', () => {
     for (const availability of uncertain) {
       expect(served(availability)).toMatchObject({
         availability: { outcome: 'INDETERMINATE', quantity: '2' },
-        name: 'Židle',
         notices: [storefrontNotice('AVAILABILITY_INDETERMINATE')],
       });
       // No owner supplied a value, so none is named.

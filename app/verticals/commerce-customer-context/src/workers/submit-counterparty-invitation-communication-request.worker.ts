@@ -15,6 +15,10 @@ import type { OutboxPayload } from '@app/commerce-customer-context/outbox/commer
 
 import { withSafeCause } from '../../api/portal-auth/provider/safe-failure.ts';
 import { counterpartyInvitationCommunicationRequest } from '../invitation-communications/communication-request.ts';
+import {
+  INVITATION_HOP_RETRY_STEP_MS,
+  waitWhileInvitationValid,
+} from '../invitation-communications/wait-while-valid.ts';
 import type { PortalAuthSubmission } from '../portal-auth/communications/communication-request-submitter.ts';
 import { OUTBOX_WORKER_GENERATED_DEFAULTS } from '../portal-auth/communications/outbox-worker-defaults.ts';
 import { communicationRequestWithPreVerificationPrivacy } from '../portal-auth/communications/pre-verification-privacy-binding.ts';
@@ -46,10 +50,11 @@ const alreadyHeld = (payload: OutboxPayload) =>
   );
 
 /**
- * What Communications decided about this proof's request, as the invitation owner learns it (#1405, INV-COM-12). The owner
- * keeps no record of message outcomes, so the closed decision is logged and nothing of the invitation changes: no
- * rollback, no new proof, no resend. An answer under which nothing will be sent is a warning. Later stops and delivery
- * results are readable in Communications' published outcome feed; this module has no reader of it yet.
+ * What Communications decided about this proof's request, as the invitation owner learns it (#1405, INV-COM-12). The
+ * decision itself is only logged and nothing of the invitation changes: no rollback, no new proof, no resend. An answer
+ * under which nothing will be sent is a warning. Later stops and results are recorded by the outcome observer worker
+ * (`record_invitation_communication_outcome`) and read through the invitation Read as its delivery state; the record
+ * states at most that the provider accepted the message, never a delivery.
  */
 const decided = (payload: OutboxPayload, submission: PortalAuthSubmission) => {
   if (submission.outcome === 'CONFLICT') {
@@ -70,9 +75,10 @@ const decided = (payload: OutboxPayload, submission: PortalAuthSubmission) => {
  * (#1405). The request is built from the reference alone, so every redelivery sends the same request under the same key.
  * First Privacy binds the invitation's recipient, who has verified no address, and the request carries Privacy's own two
  * references; where Privacy refuses to bind (no current policy, a final refusal) the request goes without them and
- * Communications stops it. Both calls are made for the invitation's own company and never without it. The worker defers nothing: an intake that stays
- * unanswered, and a call the Shell or Communications keeps refusing, end the delivery `dead` after Core's retry budget,
- * for an operator to redrive or release. A pending delivery would block every release publication.
+ * Communications stops it. Both calls are made for the invitation's own company and never without it. A Privacy or
+ * Communications that does not answer is asked again while the invitation is valid, and the delivery ends at its expiry
+ * (`waitWhileInvitationValid`); the message carries no completion debt, so the wait holds no release drain. A final refusal
+ * fails the delivery at once.
  */
 export const handleSubmitCounterpartyInvitationCommunicationRequest = Effect.fn(
   'SubmitCounterpartyInvitationCommunicationRequestWorker.handle',
@@ -115,6 +121,8 @@ export const handleSubmitCounterpartyInvitationCommunicationRequest = Effect.fn(
         Effect.logWarning('Communications refused an invitation request for good; it is not sent').pipe(
           about(payload, { code }),
         ),
+      SubmitPortalAuthCommunicationRequestRejected: (failure) =>
+        failure.retryable ? waitWhileInvitationValid(payload.delivery, failure.code) : Effect.fail(failure),
     }),
   );
 });
@@ -131,6 +139,7 @@ export const submitCounterpartyInvitationCommunicationRequestWorker = defineOutb
     }),
     leaseDurationMs: OUTBOX_WORKER_GENERATED_DEFAULTS.leaseDurationMs,
     legalEntityScope: 'forbidden',
+    maxDeferralMs: INVITATION_HOP_RETRY_STEP_MS,
     payloadSchema: OutboxPayloadSchema,
     producerModuleKey: outboxProducerModuleKey,
     retryPolicy: OUTBOX_WORKER_GENERATED_DEFAULTS.retryPolicy,

@@ -1,4 +1,4 @@
-import { PrivacySourceRecordIdentitySchema } from '@app/privacy-contracts/source-processing-identity';
+import { PrivacySourceRecordIdentitySchema } from '@app/privacy-contracts/domain/privacy-subject';
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
 import { OperationContextUnavailable } from '@app/core-runtime';
 import {

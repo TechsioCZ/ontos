@@ -1,4 +1,4 @@
-import { SourceProcessingIdentitySchema } from '@app/privacy-contracts/source-processing-identity';
+import { SourceProcessingIdentitySchema } from '@app/privacy-contracts/domain/source-processing-source';
 import { requireModuleOperation } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
 import { OrganizationMembershipSourcePayloadSchema } from '@app/commerce-customer-context/domain/organization-membership-source';

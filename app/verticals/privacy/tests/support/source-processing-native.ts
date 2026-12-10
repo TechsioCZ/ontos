@@ -1,5 +1,5 @@
-import { PrivacySourceRecordIdentitySchema } from '@app/privacy-contracts/source-processing-identity';
-import type { PrivacySourceRecordIdentity } from '@app/privacy-contracts/source-processing-identity';
+import { PrivacySourceRecordIdentitySchema } from '@app/privacy-contracts/domain/privacy-subject';
+import type { PrivacySourceRecordIdentity } from '@app/privacy-contracts/domain/privacy-subject';
 import type { DatabaseConnectionPair } from '@app/core-runtime';
 import { configureDatabasePool, DATABASE_POOLS } from '@app/core-runtime';
 import { PgClient } from '@effect/sql-pg';

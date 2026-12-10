@@ -317,7 +317,14 @@ export const OWNER_RUNTIME_CONFIGURATIONS: readonly OwnerRuntimeConfiguration[] 
   },
   {
     apiDependencies: [shellGateway],
-    credentialVariables: [],
+    // ONTOS_PRIVACY_PRE_VERIFICATION_BINDING_POLICIES is the Privacy owner's JSON array of pre-verification binding
+    // policies (#1406 D.8, #1405). It is not a secret and has no default: while it is unset (or a `${...}` nothing
+    // resolved) Privacy binds nobody, so no invitation message is sent. Its values (controller, purpose version, legal
+    // basis, validity) are the Privacy owner's decision, never this repository's. It is wired into every service that
+    // runs Privacy code (`privacy`, `privacy-worker`, `outbox-worker-host`), but only the bind Action and the
+    // eligibility Read read it; Portal Auth and the invitation source worker ask Privacy over its operations and hold
+    // no policy. A set value that is not a valid policy array makes those two operations unavailable, never "no policy".
+    credentialVariables: ['ONTOS_PRIVACY_PRE_VERIFICATION_BINDING_POLICIES'],
     moduleCredentialHolders: SERVICE_AND_WORKER,
     moduleCredentialVariable: moduleCredentialVariable(PRIVACY_UNIT),
     operatorValues: [],

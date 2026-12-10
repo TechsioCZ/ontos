@@ -15,14 +15,9 @@ import {
   CommercePortalAuthVerificationReplay,
   enrollmentVerificationIssuanceRef,
   verificationReplayLayer,
-  verificationSubmissionRecordOf,
 } from '../../src/portal-auth/communications/verification-replay.ts';
 import { CommerceAuthSha256, makeCommerceAuthSha256 } from '../../src/portal-auth/sha256.ts';
-import {
-  handoffOverDouble,
-  holdWithRequest,
-  verificationSendStoreDoubleLayer,
-} from '../support/portal-auth-communication-store.double.ts';
+import { handoffOverDouble, holdWithRequest } from '../support/portal-auth-communication-store.double.ts';
 
 /**
  * #1406 AUTH-COM-09, D.2 and D.9: one enrollment operation causes ONE verification issuance with its OWN identity, and a replay
@@ -46,11 +41,7 @@ const replayWith = (
   });
   return Layer.mergeAll(
     handoff,
-    verificationReplayLayer.pipe(
-      Layer.provide(
-        Layer.mergeAll(communicationsRoute, handoff, reader, platformCrypto, verificationSendStoreDoubleLayer),
-      ),
-    ),
+    verificationReplayLayer.pipe(Layer.provide(Layer.mergeAll(communicationsRoute, handoff, reader, platformCrypto))),
   );
 };
 
@@ -87,11 +78,11 @@ const decideReplay = (held: boolean) =>
     }
     const decision = yield* Effect.result(
       replay.begin({
+        emailVerified: false,
         ownerInvocationId: INVOCATION,
         pinnedRoute,
         providerSubjectId: SUBJECT,
         replay: true,
-        submissionRecord: 'POSSIBLY_SUBMITTED',
       }),
     );
     const reserved = yield* handoff.takeReservation('verify-email', SUBJECT);
@@ -140,37 +131,23 @@ describe('The enrollment verification issuance and its replay (#1406)', () => {
       const handoff = yield* CommercePortalAuthProtectedHandoff;
       expect(
         yield* replay.begin({
+          emailVerified: false,
           ownerInvocationId: INVOCATION,
           pinnedRoute,
           providerSubjectId: SUBJECT,
           replay: false,
-          submissionRecord: 'NEVER_SUBMITTED',
         }),
       ).toBe('ISSUE');
       const reserved = Option.getOrThrow(yield* handoff.takeReservation('verify-email', SUBJECT));
       expect(reserved.enrollmentOwnerInvocationId).toBe(INVOCATION);
       expect(reserved.issuanceRef).toBe(yield* enrollmentVerificationIssuanceRef(INVOCATION));
-      // the send is claimed: while it is, no other pass of the operation may send
-      expect(
-        yield* Effect.flip(
-          replay.begin({
-            ownerInvocationId: INVOCATION,
-            pinnedRoute,
-            providerSubjectId: SUBJECT,
-            replay: false,
-            submissionRecord: 'NEVER_SUBMITTED',
-          }),
-        ),
-      ).toMatchObject({ reason: 'PREVIOUS_OUTCOME_UNKNOWN' });
-      // a send that failed with nothing held gives the claim back
-      yield* replay.releaseUnsubmitted({ ownerInvocationId: INVOCATION, providerSubjectId: SUBJECT });
       // release drops a reservation nobody took, so a user-initiated resend can never borrow it
       yield* replay.begin({
+        emailVerified: false,
         ownerInvocationId: INVOCATION,
         pinnedRoute,
         providerSubjectId: SUBJECT,
         replay: false,
-        submissionRecord: 'NEVER_SUBMITTED',
       });
       yield* replay.release({ providerSubjectId: SUBJECT });
       expect(Option.isNone(yield* handoff.takeReservation('verify-email', SUBJECT))).toBe(true);
@@ -199,7 +176,6 @@ describe('The enrollment verification issuance and its replay (#1406)', () => {
               handoff,
               unavailableCommunicationOutcomeReaderLayer,
               commercePortalAuthPlatformCryptoLive,
-              verificationSendStoreDoubleLayer,
             ),
           ),
         ),
@@ -209,12 +185,6 @@ describe('The enrollment verification issuance and its replay (#1406)', () => {
         // no issuance held means no request was ever committed: the same deterministic issuance is issued once
         expect(decision).toMatchObject({ success: 'ISSUE' });
         expect(Option.getOrThrow(reserved).issuanceRef).toBe(yield* enrollmentVerificationIssuanceRef(INVOCATION));
-        // the account claim is taken: a second pass while it is sends nothing
-        const again = yield* decideReplay(false);
-        expect(again.decision).toMatchObject({
-          failure: { _tag: 'VerificationReplayUnavailable', reason: 'PREVIOUS_OUTCOME_UNKNOWN' },
-        });
-        expect(Option.isNone(again.reserved)).toBe(true);
       }).pipe(Effect.provide(layer), Effect.provide(commercePortalAuthPlatformCryptoLive));
     },
   );
@@ -244,11 +214,11 @@ describe('The enrollment verification issuance and its replay (#1406)', () => {
           true,
         );
         const decision = yield* replay.begin({
+          emailVerified: false,
           ownerInvocationId: INVOCATION,
           pinnedRoute,
           providerSubjectId: SUBJECT,
           replay: true,
-          submissionRecord: 'POSSIBLY_SUBMITTED',
         });
         expect(decision).toBe('NO_NEW_ISSUANCE');
         expect(Option.isNone(yield* handoff.takeReservation('verify-email', SUBJECT))).toBe(true);
@@ -274,11 +244,11 @@ describe('The enrollment verification issuance and its replay (#1406)', () => {
           true,
         );
         const begin = replay.begin({
+          emailVerified: false,
           ownerInvocationId: INVOCATION,
           pinnedRoute,
           providerSubjectId: SUBJECT,
           replay: true,
-          submissionRecord: 'POSSIBLY_SUBMITTED',
         });
         // while usable, the committed request is still owed: no second link
         yield* TestClock.setTime(DateTime.subtract(expiresAt, { minutes: 1 }).epochMilliseconds);
@@ -329,7 +299,6 @@ describe('The enrollment verification issuance and its replay (#1406)', () => {
             handoff,
             unavailableCommunicationOutcomeReaderLayer,
             commercePortalAuthPlatformCryptoLive,
-            verificationSendStoreDoubleLayer,
           ),
         ),
       ),
@@ -344,64 +313,68 @@ describe('The enrollment verification issuance and its replay (#1406)', () => {
     }).pipe(Effect.provide(commercePortalAuthPlatformCryptoLive));
   });
 
-  for (const [submissionRecord, expected] of [
-    ['NEVER_SUBMITTED', { success: 'ISSUE' }],
-    ['VERIFIED', { success: 'NO_NEW_ISSUANCE' }],
-    ['POSSIBLY_SUBMITTED', { failure: { _tag: 'VerificationReplayUnavailable', reason: 'PREVIOUS_OUTCOME_UNKNOWN' } }],
-    ['REFUSED', { failure: { _tag: 'VerificationReplayUnavailable', reason: 'PREVIOUS_SUBMISSION_REFUSED' } }],
+  for (const [emailVerified, expected] of [
+    [false, { success: 'ISSUE' }],
+    [true, { success: 'NO_NEW_ISSUANCE' }],
   ] as const) {
-    it.effect(`[#1616 DIRECT ${submissionRecord}] a direct replay sends only when no earlier message ever left`, () => {
-      const layer = verificationReplayLayer.pipe(
-        Layer.provide(
-          Layer.mergeAll(
-            declaredEmailRouteLayer('DIRECT'),
-            handoffOverDouble(() => Effect.succeed('CURRENT')),
-            unavailableCommunicationOutcomeReaderLayer,
-            commercePortalAuthPlatformCryptoLive,
-            verificationSendStoreDoubleLayer,
+    it.effect(
+      `[#1681 DIRECT verified=${String(emailVerified)}] a direct replay re-sends the link of an unverified account, every time`,
+      () => {
+        const layer = verificationReplayLayer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              declaredEmailRouteLayer('DIRECT'),
+              handoffOverDouble(() => Effect.succeed('CURRENT')),
+              unavailableCommunicationOutcomeReaderLayer,
+              commercePortalAuthPlatformCryptoLive,
+            ),
           ),
+        );
+        return Effect.gen(function* direct() {
+          const replay = yield* CommercePortalAuthVerificationReplay;
+          const beginReplay = Effect.result(
+            replay.begin({
+              emailVerified,
+              ownerInvocationId: INVOCATION,
+              pinnedRoute: Option.some('DIRECT'),
+              providerSubjectId: SUBJECT,
+              replay: true,
+            }),
+          );
+          // the existing DIRECT path (#1681): Auth keeps no send record, so each replay decides alike
+          expect(yield* beginReplay).toMatchObject(expected);
+          expect(yield* beginReplay).toMatchObject(expected);
+        }).pipe(Effect.provide(layer), Effect.provide(commercePortalAuthPlatformCryptoLive));
+      },
+    );
+  }
+
+  it.effect('[#1681] a direct operation replayed after the deployment moved to COMMUNICATIONS sends nothing', () => {
+    const layer = verificationReplayLayer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          communicationsRoute,
+          handoffOverDouble(() => Effect.succeed('CURRENT')),
+          unavailableCommunicationOutcomeReaderLayer,
+          commercePortalAuthPlatformCryptoLive,
         ),
-      );
-      return Effect.gen(function* direct() {
-        const replay = yield* CommercePortalAuthVerificationReplay;
-        const decision = yield* Effect.result(
+      ),
+    );
+    return Effect.gen(function* moved() {
+      const replay = yield* CommercePortalAuthVerificationReplay;
+      expect(
+        yield* Effect.flip(
           replay.begin({
+            emailVerified: false,
             ownerInvocationId: INVOCATION,
             pinnedRoute: Option.some('DIRECT'),
             providerSubjectId: SUBJECT,
             replay: true,
-            submissionRecord,
           }),
-        );
-        expect(decision).toMatchObject(expected);
-      }).pipe(Effect.provide(layer), Effect.provide(commercePortalAuthPlatformCryptoLive));
-    });
-  }
-
-  it.effect('[#1616] an account row proves "never submitted" only with a recorded zero', () =>
-    Effect.sync(() => {
-      const records = (
-        [
-          [false, 0, 0],
-          [false, 1, 0],
-          [false, 2, 1],
-          [false, 1, 1],
-          [false, null, 0],
-          [true, null, 0],
-        ] as const
-      ).map(([emailVerified, possibleSubmissions, refusedSubmissions]) =>
-        verificationSubmissionRecordOf({ emailVerified, possibleSubmissions, refusedSubmissions }),
-      );
-      expect(records).toEqual([
-        'NEVER_SUBMITTED',
-        'POSSIBLY_SUBMITTED',
-        'POSSIBLY_SUBMITTED',
-        'REFUSED',
-        'POSSIBLY_SUBMITTED',
-        'VERIFIED',
-      ]);
-    }),
-  );
+        ),
+      ).toMatchObject({ reason: 'PREVIOUS_ROUTE_DIFFERS' });
+    }).pipe(Effect.provide(layer), Effect.provide(commercePortalAuthPlatformCryptoLive));
+  });
 
   it.effect('[#1616] a replay of a verified Communications account needs no message and asks no outcome', () => {
     const handoff = handoffOverDouble(() => Effect.succeed('CURRENT'));
@@ -412,7 +385,6 @@ describe('The enrollment verification issuance and its replay (#1406)', () => {
           handoff,
           unavailableCommunicationOutcomeReaderLayer,
           commercePortalAuthPlatformCryptoLive,
-          verificationSendStoreDoubleLayer,
         ),
       ),
     );
@@ -420,11 +392,11 @@ describe('The enrollment verification issuance and its replay (#1406)', () => {
       const replay = yield* CommercePortalAuthVerificationReplay;
       expect(
         yield* replay.begin({
+          emailVerified: true,
           ownerInvocationId: INVOCATION,
           pinnedRoute,
           providerSubjectId: SUBJECT,
           replay: true,
-          submissionRecord: 'VERIFIED',
         }),
       ).toBe('NO_NEW_ISSUANCE');
     }).pipe(Effect.provide(layer), Effect.provide(commercePortalAuthPlatformCryptoLive));

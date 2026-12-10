@@ -37,7 +37,12 @@ import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 
 import { makeCommerceStorefrontApiApiRuntime } from '../../api/index.ts';
 import { ChannelClientSlotsLive } from '../../api/ingress/channel-concurrency.ts';
-import { callStorefrontOwner, publicRead, storefrontChannelBoundaryLive } from '../../api/ingress/channel-gateway.ts';
+import {
+  callStorefrontOwner,
+  markIdempotentReplay,
+  publicRead,
+  storefrontChannelBoundaryLive,
+} from '../../api/ingress/channel-gateway.ts';
 import {
   CHANGE_BODY_CEILING_BYTES,
   channelRouteOwnerAttempts,
@@ -394,6 +399,7 @@ const makeEdge = Effect.fnUntraced(function* makeEdge({
       const received = await response;
       return {
         cacheControl: received.headers.get('cache-control'),
+        replayed: received.headers.get('idempotent-replayed'),
         retryAfter: received.headers.get('retry-after'),
         status: received.status,
         text: await received.text(),
@@ -899,6 +905,24 @@ describe('Commerce Storefront public reads and the customer session', () => {
   );
 });
 
+describe('Commerce Storefront change repeats', () => {
+  it.effect('marks the success and the refusal of a repeat of a recorded change as replayed, and nothing else', () =>
+    Effect.gen(function* replayed() {
+      const outcomes: Handle[] = [
+        (channel) => markIdempotentReplay.pipe(Effect.andThen(channel.refuse({ code: 'ACTION_PERMISSION_DENIED' }))),
+        () => markIdempotentReplay.pipe(Effect.as('repeated')),
+        () => Effect.succeed('first'),
+      ];
+      const edge = yield* makeEdge({ handle: (channel) => (outcomes.pop() ?? (() => Effect.die('unused')))(channel) });
+      expect(yield* edge.get(shopA)).toMatchObject({ replayed: null, status: 200, text: '"first"' });
+      expect(yield* edge.get(shopA)).toMatchObject({ replayed: 'true', status: 200, text: '"repeated"' });
+      const refused = yield* edge.get(shopA);
+      expect(refused).toMatchObject({ replayed: 'true', status: 403 });
+      expect(refused.text).toContain('ACTION_PERMISSION_DENIED');
+    }),
+  );
+});
+
 const shellProblem = { detail: 'refused', title: 'refused', type: 'https://ontos.dev/problems/refused' };
 const shellThrottle = { ...shellProblem, _tag: 'GatewayRateLimitedProblem', retryAfterSeconds: 17, status: 429 };
 const shellOutage = { ...shellProblem, _tag: 'GatewayUnavailableProblem', retryable: true, status: 503 };
@@ -1254,7 +1278,7 @@ describe('Commerce Storefront telemetry surface', () => {
           [counterpartyId, 'Counterparty id'],
         ]);
         const headers = { 'ontos-customer-session': customerSession, 'x-api-key': apiKey };
-        for (const path of [`/retail-profiles/${profileId}`, `/counterparties/${counterpartyId}/access`]) {
+        for (const path of [`/retail-profiles/${profileId}`, `/counterparties/${counterpartyId}/access-grants`]) {
           // The answer is whatever the unreachable owners allow; the telemetry of every outcome is what is scanned.
           expect((yield* observed.send(path, headers)).status, path).toBeGreaterThanOrEqual(400);
         }

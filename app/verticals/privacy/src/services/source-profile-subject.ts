@@ -1,4 +1,4 @@
-import type { PrivacySourceRecordIdentity } from '@app/privacy-contracts/source-processing-identity';
+import type { PrivacySourceRecordIdentity } from '@app/privacy-contracts/domain/privacy-subject';
 import type { OperationalScope } from '@app/core-runtime';
 import { requireModuleOperation } from '@app/core-runtime';
 import { computeCanonicalValueHash } from '@app/core-runtime/access/enforcement';

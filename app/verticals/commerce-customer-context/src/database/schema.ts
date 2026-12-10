@@ -1964,6 +1964,12 @@ const counterpartyInvitationClaimProofs = commerceCustomerContextSchema.table.wi
     communicationOutcomeObservedAt: timestamp('communication_outcome_observed_at', { withTimezone: true }),
     consumeActionInvocationId: uuid('consume_action_invocation_id'),
     consumedAt: timestamp('consumed_at', { withTimezone: true }),
+    /**
+     * Which rule admitted the delivery contact at Create or Resend (#1405, owner decision 2026-12-02): a portal
+     * administrator's contact is tied to the Counterparty's company (`COMPANY_TIE`), a staff inviter's is one they may read
+     * (`PARTY_READ`). The release asks the tie again only of a tie-admitted proof. Rows before it were all tie-admitted.
+     */
+    contactRule: text('contact_rule').default('COMPANY_TIE').notNull(),
     counterpartyResourceId: text('counterparty_resource_id').notNull(),
     createdAt: createdAt(),
     deliveryAttemptCount: smallint('delivery_attempt_count').default(0).notNull(),
@@ -1980,6 +1986,12 @@ const counterpartyInvitationClaimProofs = commerceCustomerContextSchema.table.wi
     lifecycle: text('lifecycle').default('ISSUED').notNull(),
     proofReference: text('proof_reference').notNull(),
     proofVersion: text('proof_version').default('commerce-invitation-proof.v1').notNull(),
+    /**
+     * The address the released message of this proof went to, as a digest keyed by the raw proof (never the address):
+     * it lets a signed-in customer's own verified address be compared with it once the secret is presented, and nobody
+     * without the secret can test an address against it. Written once at the first release; absent until then.
+     */
+    recipientDigest: text('recipient_digest'),
     redeemedAt: timestamp('redeemed_at', { withTimezone: true }),
     /** The proof sealed by the owner, written once with `STAGED`; absent only on rows staged before it existed. */
     sealedDeliveryMaterial: text('sealed_delivery_material'),
@@ -2021,6 +2033,11 @@ const counterpartyInvitationClaimProofs = commerceCustomerContextSchema.table.wi
       sql`${table.sealedDeliveryMaterial} is null or (${table.deliveryState} = 'STAGED' and ${table.sealedDeliveryMaterial} ~ '^v1[.][A-Za-z0-9_-]+[.][A-Za-z0-9_-]+$')`,
     ),
     check('ccc_invitation_claim_proofs_version_ck', sql`${table.proofVersion} = 'commerce-invitation-proof.v1'`),
+    check('ccc_invitation_claim_proofs_contact_rule_ck', sql`${table.contactRule} in ('COMPANY_TIE', 'PARTY_READ')`),
+    check(
+      'ccc_invitation_claim_proofs_recipient_ck',
+      sql`${table.recipientDigest} is null or (${table.deliveryState} = 'STAGED' and ${table.recipientDigest} ~ '^[0-9a-f]{64}$')`,
+    ),
     check(
       'ccc_invitation_claim_proofs_communication_outcome_ck',
       sql`(${table.communicationOutcome} is null and ${table.communicationOutcomeCodes} is null and ${table.communicationOutcomeObservedAt} is null) or (${table.communicationOutcome} is not null and ${table.communicationOutcome} in ('SENT', 'NOT_SENT', 'FAILED', 'PENDING', 'UNCERTAIN', 'NOT_SUBMITTED') and ${table.communicationOutcomeObservedAt} is not null and (${table.communicationOutcomeCodes} is null or ${table.communicationOutcomeCodes} ~ '^[A-Za-z][A-Za-z0-9_]{0,79}(,[A-Za-z][A-Za-z0-9_]{0,79}){0,31}$'))`,

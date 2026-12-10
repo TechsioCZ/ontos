@@ -88,7 +88,8 @@ export const recordExternalObligationAction = defineAction(
     payloadSchema: RecordExternalObligationPayloadSchema,
     policies: [],
     resultSchema: RecordExternalObligationResultSchema,
-    schemaVersion: '1',
+    // 2: typed `evidence` replaced `evidenceRefs` and `responsibleOwnerRef` was added (AD-7)
+    schemaVersion: '2',
   },
   handleRecordExternalObligation,
   privacyOperationRepositoryForScope,

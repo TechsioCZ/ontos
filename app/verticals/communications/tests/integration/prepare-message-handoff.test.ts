@@ -43,6 +43,7 @@ import { historyOf } from '../support/history-world.ts';
 import { companyA, domainFor, fictionalDraft, fixtureTemplateTypes } from '../support/template-fixtures.ts';
 import {
   communicationRequest,
+  DOUBLE_CALL_TIMEOUT_MS,
   handoffDouble,
   handoffResultOf,
   originalRecipient,
@@ -182,8 +183,10 @@ describe('Pre-handoff step of a Message Intent (#1401)', () => {
           yield* rowsOf(world, (tx) => tx.select().from(deliveryAttempts)),
         ]);
         expect(everything).not.toContain(ORIGINAL_ADDRESS);
-        // the Current gates were asked about the ORIGINAL contact only
+        // the Current gates were asked about the ORIGINAL contact only: at the decision, in the evaluation and in the final
+        // reading right before the call permit
         expect(world.recipientAuthority.queries.map((query) => query.contact.contactRef.resourceId)).toEqual([
+          'contact-customer-1',
           'contact-customer-1',
           'contact-customer-1',
         ]);
@@ -282,6 +285,7 @@ describe('Pre-handoff step of a Message Intent (#1401)', () => {
             bind: (message) =>
               Effect.succeed({
                 binding: providerBindingOf(message),
+                callTimeoutMs: DOUBLE_CALL_TIMEOUT_MS,
                 kind: 'BOUND',
                 submit: () =>
                   Effect.sync(() => {

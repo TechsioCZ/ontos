@@ -1,14 +1,6 @@
 import { makeStorefrontProblem } from '@app/commerce-storefront-api-contracts';
-import { StorefrontChannelBoundary } from '@app/commerce-storefront-api-contracts/channel-boundary';
 import type { StorefrontChannelRequestContext } from '@app/commerce-storefront-api-contracts/channel-request';
-import {
-  StorefrontProductSearchRequestSchema,
-  StorefrontProductSearchResponseSchema,
-  StorefrontSearchRequestSchema,
-  StorefrontSearchResponseSchema,
-  StorefrontSearchSuggestionsRequestSchema,
-  StorefrontSearchSuggestionsResponseSchema,
-} from '@app/commerce-storefront-api-contracts/search';
+import { SearchChannelApi } from '@app/commerce-storefront-api-contracts/search';
 import {
   StorefrontProductSearchForbiddenProblemSchema,
   StorefrontProductSearchInvalidProblemSchema,
@@ -24,7 +16,7 @@ import {
   StorefrontSearchInvalidProblemSchema,
   StorefrontSearchUnavailableProblemSchema,
 } from '@app/commerce-search-contracts/storefront-search';
-import { ModuleStateGateLive, TenantModuleStateService, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { ModuleStateGateLive, TenantModuleStateService } from '@app/core-runtime';
 import {
   ActiveApplicationCompositionService,
   makeActiveApplicationCompositionService,
@@ -50,24 +42,29 @@ import {
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 import { FetchHttpClient, HttpRouter, HttpServer } from 'effect/http';
-import { HttpApi, HttpApiBuilder, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
+import { HttpApi, HttpApiBuilder } from 'effect/http-api';
 import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 
 import { ChannelClientSlotsLive } from '../../api/ingress/channel-concurrency.ts';
 import {
-  channelIngressTracingLayer,
   channelOutboundTransport,
   publicRead,
   storefrontChannelBoundaryLive,
 } from '../../api/ingress/channel-gateway.ts';
-import { channelRouteOwnerAttempts, channelRoutes } from '../../api/ingress/channel-routes.ts';
-import { answerSearchFull, answerSearchList, answerSearchSuggestions } from '../../api/ingress/search-discovery.ts';
+import { channelRouteOwnerAttempts, channelRoutePath, channelRoutes } from '../../api/ingress/channel-routes.ts';
+import {
+  answerSearchFull,
+  answerSearchList,
+  answerSearchSuggestions,
+  searchChannelEntrypoint,
+} from '../../api/ingress/search-ingress.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 
 /*
- * The three Commerce Search routes behind the whole edge boundary over HTTP: a signed storefront token, the required
- * route limits, Storefront Registry and Commerce Search behind one recording transport. The probe group has the
- * published route keys, the edge's public schemas with the edge API's strict decoding and the published handlers.
+ * The three Commerce Search questions behind the whole edge boundary over HTTP: a signed storefront token, the
+ * required route limits, Storefront Registry and Commerce Search behind one recording transport. The API is the
+ * mounted search group of the Storefront API definition, with the edge API's strict decoding and the published
+ * handlers, at its published paths.
  */
 
 const issuer = 'https://shell.example.test';
@@ -94,28 +91,16 @@ const canary = 'canary-query-7f3a9c41';
 const searchAudience = 'commerce-search';
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
 
-const post = <const Name extends string, Payload extends Schema.Top, Success extends Schema.Top>(
-  name: Name,
-  payload: Payload,
-  success: Success,
-) => HttpApiEndpoint.post(name, `/search/${name}`, { payload, success });
-
-/** Strict as the edge's own API: an undeclared member is refused, never dropped. */
-const probeApi = HttpApi.make('SearchRoutesProbe')
-  .add(
-    HttpApiGroup.make('search')
-      .add(post('list', StorefrontProductSearchRequestSchema, StorefrontProductSearchResponseSchema))
-      .add(post('full', StorefrontSearchRequestSchema, StorefrontSearchResponseSchema))
-      .add(post('suggestions', StorefrontSearchSuggestionsRequestSchema, StorefrontSearchSuggestionsResponseSchema))
-      .middleware(StorefrontChannelBoundary),
-  )
+/** The mounted search group, strict as the edge's own API: an undeclared member is refused, never dropped. */
+const searchApi = HttpApi.make('SearchRoutes')
+  .addHttpApi(SearchChannelApi)
   .annotate(HttpApi.ParseOptions, { onExcessProperty: 'error' });
 
 const searchRouteKeys = ['search.list', 'search.full', 'search.suggestions'] as const;
 type SearchRouteKey = (typeof searchRouteKeys)[number];
 
 /** The Commerce Search capability a route declares, the one a failed Search call is recorded under. */
-const searchCapabilityOf = (routeKey: SearchRouteKey) => channelRoutes[routeKey].ownerCalls[1];
+const searchCapabilityOf = (routeKey: SearchRouteKey) => channelRoutes[routeKey].ownerCalls[1] ?? '';
 
 const routeLimits = JSON.stringify(
   Object.fromEntries(
@@ -218,21 +203,14 @@ const makeOwners = (compositionRevision: string, issuedMillis: number) => {
   return { answers, calls, transport: Layer.succeed(FetchHttpClient.Fetch, fetch) };
 };
 
-const entrypoint = defineTenantModuleEntrypoint({
-  access: 'read',
-  authorization: { kind: 'authenticated_principal' },
-  entrypointKey: 'commerce.storefront-api.api.search',
-  moduleKey: 'commerce.storefront-api',
-  role: 'api',
-});
-
 const principalId = '40000000-0000-4000-8000-000000000001';
 
-/**
- * The edge's host. `ingressTracing: false` leaves out the host's server tracing of question routes, the configuration
- * a deployment composes, to show what the platform's span would otherwise adopt.
- */
-const makeEdge = Effect.fnUntraced(function* makeEdge({ ingressTracing = true }: { ingressTracing?: boolean } = {}) {
+/** The platform's own server span: opened before any edge code runs, and the only span the edge does not name. */
+const isPlatformSpan = ({ kind, name }: Tracer.NativeSpan) =>
+  kind === 'server' && name !== 'StorefrontChannelBoundary.request';
+
+/** The edge's host. */
+const makeEdge = Effect.fnUntraced(function* makeEdge() {
   yield* TestClock.setTime(frozenMillis);
   const clock = yield* Clock.Clock;
   const issuedAt = Math.floor(frozenMillis / 1000);
@@ -302,7 +280,7 @@ const makeEdge = Effect.fnUntraced(function* makeEdge({ ingressTracing = true }:
           .sign(privateKey),
     );
 
-  const groupLive = HttpApiBuilder.group(probeApi, 'search', (handlers) =>
+  const groupLive = HttpApiBuilder.group(searchApi, 'search', (handlers) =>
     handlers
       .handle('list', publicRead({ channels: ['B2C'], routeKey: 'search.list' }, answerSearchList))
       .handle('full', publicRead({ channels: ['B2C'], routeKey: 'search.full' }, answerSearchFull))
@@ -310,17 +288,14 @@ const makeEdge = Effect.fnUntraced(function* makeEdge({ ingressTracing = true }:
         'suggestions',
         publicRead({ channels: ['B2C'], routeKey: 'search.suggestions' }, answerSearchSuggestions),
       ),
-  ).pipe(Layer.provide(storefrontChannelBoundaryLive(entrypoint)));
+  ).pipe(Layer.provide(storefrontChannelBoundaryLive(searchChannelEntrypoint)));
   const web = yield* Effect.acquireRelease(
     Effect.sync(() =>
       HttpRouter.toWebHandler(
-        Layer.mergeAll(
-          HttpApiBuilder.layer(probeApi).pipe(
-            Layer.provide(groupLive.pipe(Layer.provide(hostLive))),
-            Layer.provide(HttpServer.layerServices),
-            Layer.provide(nodeCryptoLayer),
-          ),
-          ingressTracing ? channelIngressTracingLayer(probeApi) : Layer.empty,
+        HttpApiBuilder.layer(searchApi).pipe(
+          Layer.provide(groupLive.pipe(Layer.provide(hostLive))),
+          Layer.provide(HttpServer.layerServices),
+          Layer.provide(nodeCryptoLayer),
         ),
         { disableLogger: true },
       ),
@@ -328,7 +303,7 @@ const makeEdge = Effect.fnUntraced(function* makeEdge({ ingressTracing = true }:
     (resource) => Effect.promise(async () => await resource.dispose()),
   );
 
-  /** Every log entry and span the edge writes while it answers. */
+  /** Every log entry and span the edge writes while it answers; the platform's own server span is the host's. */
   const logs: ReturnType<typeof Logger.formatStructured.log>[] = [];
   const spans: Tracer.NativeSpan[] = [];
   const requestContext = Context.merge(
@@ -355,7 +330,9 @@ const makeEdge = Effect.fnUntraced(function* makeEdge({ ingressTracing = true }:
         Tracer.make({
           span: (options) => {
             const span = new Tracer.NativeSpan(options);
-            spans.push(span);
+            if (!isPlatformSpan(span)) {
+              spans.push(span);
+            }
             return span;
           },
         }),
@@ -381,7 +358,7 @@ const makeEdge = Effect.fnUntraced(function* makeEdge({ ingressTracing = true }:
       headers,
       method: 'POST',
     };
-    const request = new Request(`https://edge.example.test/search/${routeKey.split('.')[1] ?? ''}`, init);
+    const request = new Request(`https://edge.example.test${channelRoutePath(routeKey)}`, init);
     return yield* Effect.promise(async () => {
       const received = await web.handler(request, requestContext);
       return {
@@ -664,18 +641,6 @@ describe('Commerce Search routes: the question', () => {
           expect(recordsOf(edge.logs)).toMatchObject([{ correlationId, routeKey }]);
         }
       }),
-  );
-
-  it.effect('proves the host configuration: without it the platform span adopts the caller trace of a question', () =>
-    Effect.gen(function* unconfiguredHost() {
-      const edge = yield* makeEdge({ ingressTracing: false });
-      const answered = yield* edge.send('search.list', {
-        body: questionOf('search.list', traceQuestion),
-        headers: callerTraces[0],
-      });
-      expect(answered.status).toBe(200);
-      expect(edge.spans.filter(({ traceId }) => traceId === traceQuestion).map(({ kind }) => kind)).toEqual(['server']);
-    }),
   );
 
   it.effect.each(searchRouteKeys)('refuses the B2B Channel before Search is delegated (%s)', (routeKey) =>

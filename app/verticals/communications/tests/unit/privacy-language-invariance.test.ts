@@ -33,7 +33,6 @@ import {
   handoffItem,
   privacyAllowed,
   privacyGateDouble,
-  fixtureBindingRef,
   processingScope,
 } from './support/privacy-fixtures.ts';
 import { evaluationInput, gateDouble, TEST_GATE_CHECK_TIMEOUT, usable } from './support/recipient-fixtures.ts';
@@ -121,9 +120,7 @@ const languageOutcomeOf = (intent: Effect.Success<ReturnType<typeof decideUnder>
 
 /** The request Communications would put on the wire to Privacy for one question. */
 const wireOf = (query: ProcessingEligibilityQuery) =>
-  privacyQuestionOf(query, fixtureBindingRef(query.recipient.recipientRef.resourceId)).pipe(
-    Effect.map(({ request: wire }) => wire),
-  );
+  privacyQuestionOf(query).pipe(Effect.map(({ request: wire }) => wire));
 
 const onlyQuery = (queries: readonly ProcessingEligibilityQuery[]) => {
   expect(queries).toHaveLength(1);

@@ -68,12 +68,20 @@ it('refuses more subjects than one Read may name, an unknown state and a page ov
   expect(() => decode({ subjectResourceIds: tooMany, subjectResourceType })).toThrow();
   expect(() => decode({ states: ['FAILED'], subjectResourceType })).toThrow();
   expect(() => decode({ limit: 101, subjectResourceType })).toThrow();
-  expect(() => decode({ subjectResourceType: 'Not a type' })).toThrow();
+  expect(() => decode({ subjectResourceIds: ['a'], subjectResourceType: 'Not a type' })).toThrow();
+});
+
+it('refuses a request that names no subject: there is no unindexed backlog form (T4-3)', () => {
+  const decode = Schema.decodeUnknownSync(OutboxDeliveryStateRequestSchema);
+  const subjectResourceType = 'communications.core.message-intent';
+  expect(() => decode({ subjectResourceType })).toThrow();
+  expect(() => decode({ limit: 10, states: ['DEAD'], subjectResourceType })).toThrow();
+  expect(() => decode({ subjectResourceIds: [], subjectResourceType })).toThrow();
 });
 
 it('reads no request without the module Core bound to it, and never takes the module from the request', () => {
   const decode = Schema.decodeUnknownSync(DeliveryStateReadInputSchema);
-  const request = { subjectResourceType: 'communications.core.message-intent' };
+  const request = { subjectResourceIds: ['intent-1'], subjectResourceType: 'communications.core.message-intent' };
   expect(() => decode(request)).toThrow();
   expect(() => decode({ consumerModuleKey: 'Not A Module', request })).toThrow();
   expect(

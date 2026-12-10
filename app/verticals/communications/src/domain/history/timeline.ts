@@ -1,15 +1,9 @@
 import { Array as EffectArray, DateTime, Match, Order, Schema } from 'effect';
 
 import type { HistoryStatus } from '../../../shared/communication-history.ts';
-import { RELEASE_INCOMPLETE, RELEASE_UNAVAILABLE } from '../handoff/release-checks.ts';
+import { RELEASE_INCOMPLETE, RELEASE_SOURCE_UNCONFIRMED, RELEASE_UNAVAILABLE } from '../handoff/release-checks.ts';
 import { attemptMayHaveLeft, effectAfterObservations, submissionFactOfAttempt } from './delivery-result.ts';
-import type {
-  AttemptState,
-  FailureClass,
-  ObservationKind,
-  ProviderDropCause,
-  TechnicalEvidence,
-} from './vocabulary.ts';
+import type { AttemptState, FailureClass, ObservationKind, TechnicalEvidence } from './vocabulary.ts';
 
 /**
  * The truthful timeline of ONE Message Intent (#1402). It is a pure projection of facts that are already append-only in
@@ -41,8 +35,6 @@ export interface AttemptFacts {
 
 export interface ObservationFacts {
   readonly attemptId: string;
-  /** Why the provider dropped it, when its event said (HR-35): only a drop has one. */
-  readonly dropCause?: ProviderDropCause | undefined;
   readonly failureClass: FailureClass | undefined;
   readonly kind: ObservationKind;
   readonly observationId: string;
@@ -81,11 +73,11 @@ export interface StoredStopReason {
 const SHOWN_BY_CAUSE: ReadonlySet<string> = new Set(['LANGUAGE_GATE', 'TEMPLATE_CONTENT', 'TEMPLATE_PIN']);
 
 /**
- * A release that could not be used and a release that left the message incomplete share the category of an owner that could
- * not be asked, which keeps both redelivered, but they are different facts for whoever has to act.
+ * A release that could not be used (the category of an owner that could not be asked) and a release that left the message
+ * incomplete (`CONTENT_INCOMPLETE`) are each shown as their own cause: they are different facts for whoever has to act.
  */
 const SHOWN_RELEASE_CAUSES: ReadonlySet<string> = new Set(
-  [RELEASE_INCOMPLETE, RELEASE_UNAVAILABLE].map(({ cause }) => cause),
+  [RELEASE_INCOMPLETE, RELEASE_SOURCE_UNCONFIRMED, RELEASE_UNAVAILABLE].map(({ cause }) => cause),
 );
 
 /**
@@ -283,7 +275,7 @@ const observationDrafts = (facts: IntentTimelineFacts): readonly Draft[] =>
       observationKind: observation.kind,
       occurredAt: observation.observedAt,
       orderedAt: attempt === undefined ? observation.observedAt : laterOf(observation.observedAt, attempt.preparedAt),
-      reasonCodes: [observation.failureClass, observation.dropCause].filter((code) => code !== undefined),
+      reasonCodes: observation.failureClass === undefined ? [] : [observation.failureClass],
       recordedAt: observation.recordedAt,
       sequence: observation.recordedSeq,
       status: observationStatus(observation),

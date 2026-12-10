@@ -18,12 +18,23 @@ import {
 import type { ChannelRouteKey } from '../../api/ingress/channel-routes.ts';
 
 const routeKeys = Struct.keys(channelRoutes);
-/** The Guest discovery reads of Commerce Search: B2C only. */
-const searchRouteKeys = [
-  'search.full',
-  'search.list',
-  'search.suggestions',
-] as const satisfies readonly ChannelRouteKey[];
+
+/** How many owner calls a route may make, including the storefront registration read. */
+const maximumOwnerCalls = (routeKey: string): number => {
+  // The routes about an exact purchase also ask for its purchasing context, availability or price.
+  if (['products.availability', 'products.price', 'retail-product-price.read'].includes(routeKey)) {
+    return 7;
+  }
+  // A revocation states the grant from the owner's list before the record lookup and the Action.
+  if (routeKey === 'counterparty-access-change.revoke') {
+    return 5;
+  }
+  // Content about a Product asks Assortment and Catalog about it first, and Assortment about the Products it names.
+  if (routeKey === 'contents.product-read' || routeKey === 'contents.variant-read') {
+    return 5;
+  }
+  return 4;
+};
 
 const rejection = <Value, Failure, Requirements>(effect: Effect.Effect<Value, Failure, Requirements>) =>
   effect.pipe(
@@ -42,19 +53,22 @@ describe('Commerce Storefront route table', () => {
       const { channels, ownerCalls } = channelRoutes[routeKey];
       expect(channels.length).toBeGreaterThan(0);
       expect(ownerCalls[0]).toBe('commerce.storefront-registry.api.current-storefront-application');
-      // The routes about an exact purchase also ask for its purchasing context, availability or price.
-      const exactPurchase = routeKey === 'products.detail' || routeKey === 'retail-product-price.read';
-      expect(ownerCalls.length).toBeLessThanOrEqual(exactPurchase ? 7 : 4);
+      expect(ownerCalls.length).toBeLessThanOrEqual(maximumOwnerCalls(routeKey));
     }
   });
 
-  it('keeps Retail profile, anonymous Product and Search routes B2C only and Counterparty routes B2B only', () => {
-    expect(routeKeys.filter((routeKey) => routeKey.startsWith('search.')).toSorted()).toEqual(searchRouteKeys);
+  it('keeps Retail profile and anonymous Product, Content and Search routes B2C only and Counterparty and invitation routes B2B only', () => {
     for (const routeKey of routeKeys) {
       const { channels, form } = channelRoutes[routeKey];
-      if (routeKey.startsWith('retail-') || routeKey.startsWith('products.') || routeKey.startsWith('search.')) {
+      if (
+        routeKey.startsWith('retail-') ||
+        routeKey.startsWith('products.') ||
+        routeKey.startsWith('contents.') ||
+        routeKey.startsWith('search.')
+      ) {
         expect(channels).toEqual(['B2C']);
-      } else if (routeKey.startsWith('counterparty')) {
+      } else if (routeKey.startsWith('counterparty') || routeKey.startsWith('invitation-')) {
+        // an invitation is accepted on a B2B storefront of the inviting company
         expect(channels).toEqual(['B2B']);
       } else {
         // The market context and the signed-in customer's own subjects answer both Channels, and change nothing.
@@ -139,13 +153,6 @@ describe('Commerce Storefront header admission', () => {
       expect(yield* rejection(admit('counterparty-profile.read', { 'ontos-channel': 'B2C' }))).toBe(
         'STOREFRONT_CHANNEL_FORBIDDEN',
       );
-      // A Search question is B2C only; the market context answers both Channels.
-      for (const routeKey of searchRouteKeys) {
-        expect(yield* admit(routeKey, { 'ontos-channel': 'B2C' })).toEqual({ channel: 'B2C' });
-        expect(yield* rejection(admit(routeKey, { 'ontos-channel': 'B2B' }))).toBe('STOREFRONT_CHANNEL_FORBIDDEN');
-      }
-      expect(yield* admit('context.read', { 'ontos-channel': 'B2B' })).toEqual({ channel: 'B2B' });
-      expect(yield* admit('context.read', { 'ontos-channel': 'B2C' })).toEqual({ channel: 'B2C' });
       for (const headers of [{}, { 'ontos-channel': 'b2c' }, { 'ontos-channel': 'B2C, B2B' }]) {
         expect(yield* rejection(admit('context.read', headers))).toBe('REQUEST_INVALID');
       }
@@ -160,6 +167,9 @@ describe('Commerce Storefront header admission', () => {
         idempotencyKey: 'intent-1',
       });
       expect(yield* rejection(admit(action, { 'ontos-channel': 'B2C' }))).toBe('ACTION_IDEMPOTENCY_KEY_REQUIRED');
+      for (const invitation of ['counterparty-invitation.create', 'counterparty-invitation.deliver'] as const) {
+        expect(yield* rejection(admit(invitation, { 'ontos-channel': 'B2B' }))).toBe('ACTION_IDEMPOTENCY_KEY_REQUIRED');
+      }
       expect(yield* rejection(admit(action, { 'idempotency-key': 'x'.repeat(201), 'ontos-channel': 'B2C' }))).toBe(
         'REQUEST_INVALID',
       );

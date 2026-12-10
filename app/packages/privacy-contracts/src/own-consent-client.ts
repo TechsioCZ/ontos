@@ -1,0 +1,32 @@
+/**
+ * One owner attempt per call with its own customer credential; nothing is cached or retried here. A change carries the
+ * storefront's idempotency key unchanged.
+ */
+import { makeGovernedEffectBffClient } from '@app/shared-contracts/client-runtime';
+import type { Redacted } from 'effect';
+
+import { OwnConsentChangeViewApi, OwnConsentsViewApi } from './own-consent.ts';
+
+export interface OwnConsentClientRequest {
+  readonly baseUrl: URL;
+  readonly compositionRevision: string;
+  readonly credential: Redacted.Redacted;
+  readonly requestCorrelation: string;
+}
+
+const clientConfiguration = ({ credential, requestCorrelation }: OwnConsentClientRequest) => ({
+  credential,
+  defaultApiPrefix: '/privacy-api',
+  requestCorrelation,
+});
+
+const transport = ({ baseUrl, compositionRevision }: OwnConsentClientRequest) => ({ baseUrl, compositionRevision });
+
+export const ownConsentsClient = (request: OwnConsentClientRequest) =>
+  makeGovernedEffectBffClient({ api: OwnConsentsViewApi, ...clientConfiguration(request) }, transport(request));
+
+export const ownConsentChangeClient = (request: OwnConsentClientRequest, idempotencyKey: string) =>
+  makeGovernedEffectBffClient(
+    { api: OwnConsentChangeViewApi, ...clientConfiguration(request), idempotencyKey },
+    transport(request),
+  );

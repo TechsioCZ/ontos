@@ -1,9 +1,10 @@
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
-import { Effect, Layer, Schema } from 'effect';
+import { DateTime, Effect, Layer, Schema } from 'effect';
 import type { Types } from 'effect';
 import { expect, it } from 'effect-rstest';
 
-import { storefrontRouteInventory } from '../../../../packages/commerce-storefront-api-contracts/src/route-inventory.ts';
+import { readStorefrontEndpoints } from '../../../../packages/commerce-storefront-api-contracts/src/annotations.ts';
+import { StorefrontApi } from '../../../../packages/commerce-storefront-api-contracts/src/storefront-api.ts';
 import { makeCommerceExternalIdentityDeployment } from '../../api/auth/commerce-external-identity-deployment.ts';
 import { makeAuthDatabase } from '../../api/auth/db/client.ts';
 import { makeGatewayIssuerLayer } from '../../api/auth/gateway-issuer.ts';
@@ -22,7 +23,14 @@ import {
   followedCorrelationId,
   logsOf,
 } from '../support/commerce-storefront-evidence.ts';
-import { expectProblem, makeWorld, signIn, uuid } from '../support/commerce-storefront-world.ts';
+import {
+  expectProblem,
+  instantAhead,
+  makeWorld,
+  signIn,
+  storefrontCorrelationId,
+  uuid,
+} from '../support/commerce-storefront-world.ts';
 import type { World } from '../support/commerce-storefront-world.ts';
 import { makeAuthenticationServiceDouble } from '../support/impersonation-service-doubles.ts';
 
@@ -30,49 +38,76 @@ import { makeAuthenticationServiceDouble } from '../support/impersonation-servic
  * The refusals of every published route on the composed Commerce Storefront API (#1414; #1423 AC-1, AC-2; #1427
  * E2E-01). The route inventory is the list under test, so a published route without its refusals fails here. Each
  * route refuses a caller without a storefront token, a Channel it does not serve, the wrong kind of customer session
- * and, for a change, a missing idempotency key. Each route of a signed-in customer that names a subject also refuses
+ * and, for a change, a missing idempotency key and, for a change of a versioned resource, a missing `If-Match`. Each route of a signed-in customer that names a subject also refuses
  * a Current customer who holds nothing on that subject: another customer's existing Retail profile, and another
- * representative's existing Counterparty, purchasing profile, saved address and access grant. No refusal changes a row
+ * representative's existing Counterparty, purchasing profile, saved address and access grant, and an invitation id
+ * of that Counterparty. No refusal changes a row
  * of Customer Context or Privacy, publishes an event or completes an Action.
  */
 
-type Route = (typeof storefrontRouteInventory.routes)[number];
+/** Every published endpoint as this suite calls it, from the Storefront API definition. */
+const publishedRoutes = readStorefrontEndpoints(StorefrontApi).endpoints.map(
+  ({ annotations, method, operationId, path, schemas }) => ({
+    carriesBody: schemas.payload.length > 0,
+    channels: annotations.audience.channels,
+    errorCodes: annotations.errorCodes,
+    method,
+    path,
+    routeKey: operationId,
+    signed: !annotations.audience.actors.includes('guest'),
+  }),
+);
+type Route = (typeof publishedRoutes)[number];
 
 const postalAddress = { addressLine1: 'Dlouhá 1', city: 'Praha', countryCode: 'CZ', postalCode: '11000' };
 
-/** A well-formed body of each change, so that nothing but the stated reason can refuse it. */
-const bodyOf = (routeKey: string, { addressId, id, principalId }: Targets) => {
+/**
+ * A well-formed body of each change that has one, so that nothing but the stated reason can refuse it. An invitation
+ * lapses at `lapse`, within the owner's 7-day lifetime.
+ */
+const bodyOf = (routeKey: string, { addressId, id, principalId }: Targets, lapse: DateTime.Utc) => {
   const addressBook = new Map<string, Schema.JsonObject>([
     ['add', { postalAddress, purposes: ['DELIVERY'] }],
-    ['clear-default-billing', { expectedDefaultsRevision: 0 }],
-    ['clear-default-delivery', { expectedDefaultsRevision: 0 }],
-    ['remove', { expectedRevision: 1 }],
-    ['set-default-billing', { addressId, expectedDefaultsRevision: 0 }],
-    ['set-default-delivery', { addressId, expectedDefaultsRevision: 0 }],
-    ['update', { expectedRevision: 1, label: 'Doma' }],
+    ['set-default-billing', { addressId }],
+    ['set-default-delivery', { addressId }],
+    ['update', { label: 'Doma' }],
   ]);
   const [group = '', change = ''] = routeKey.split('.');
   if (group === 'retail-address-book' || group === 'counterparty-address-book') {
     return addressBook.get(change);
   }
   const access = { permission: 'counterparty.profile.read', principalId, scope: 'COUNTERPARTY' };
-  // A lookup of an uncertain change states the change again, with the key it was sent under.
-  const lookup = (operation: string, request: Schema.JsonObject) => ({
-    change: { operation, request },
-    idempotencyKey: id,
-  });
+  const invitation = {
+    contactPoint: { contactPointId: id, revision: 1 },
+    expiresAt: DateTime.formatIso(lapse),
+    permissions: ['counterparty.profile.read'],
+    scope: 'COUNTERPARTY',
+  };
+  // what an invitation link carries; no invitation has this secret
+  const acceptance = { claimProof: 'refused-claim-proof-0000', proofReference: 'refused-proof-reference' };
+  // A Search question (ADR-0037, decision 8, proposed) is the whole question as its body.
+  const question = { locale: 'cs-CZ', query: 'refused question' };
   return new Map<string, Schema.JsonObject>([
     ['counterparty-access-change.grant', access],
-    ['counterparty-access-change.revoke', access],
-    ['counterparty-change-resolution.access', lookup('grant', access)],
-    ['counterparty-change-resolution.profile', lookup('clear-default-billing', { expectedDefaultsRevision: 0 })],
-    ['retail-change-resolution.resolve', lookup('clear-default-billing', { expectedDefaultsRevision: 0 })],
+    ['search.full', question],
+    ['search.list', question],
+    ['search.suggestions', question],
+    ['counterparty-invitation.create', invitation],
+    ['invitation-acceptance.accept', acceptance],
+    ['retail-consent-change.change', { state: 'WITHDRAWN' }],
+    ['retail-payment-term-preference.set', { paymentTermId: id }],
   ]).get(routeKey);
 };
 
-const isSigned = (route: Route) => route.requestHeaders.some((header) => header === 'ontos-customer-session');
-const isLookup = (route: Route) => route.path.endsWith('/change-resolutions');
-const isChange = (route: Route) => route.method !== 'GET' && !isLookup(route);
+const isSigned = (route: Route) => route.signed;
+/** A public read is never a change: a Search question is a `POST` that changes nothing and takes no key. */
+const isChange = (route: Route) => route.method !== 'GET' && route.signed;
+/** A question's correlation id is always the edge's own, never the one the request sends. */
+const isQuestion = (route: Route) => route.method === 'POST' && !route.signed;
+/** A change of a versioned resource states the revision it applies to in `If-Match`. */
+const isVersioned = (route: Route) => route.errorCodes.includes('ACTION_REVISION_REQUIRED');
+/** A request body is what the definition declares, not what the method allows: a new delivery is a `POST` of none. */
+const carriesBody = (route: Route) => route.carriesBody;
 const isCounterpartyOnly = (route: Route) => route.channels.every((channel) => channel === 'B2B');
 
 /** Existing records the signed-in customer holds nothing on. */
@@ -99,14 +134,24 @@ const pathOf = (route: Route, targets: Targets) => {
       route.path.includes('/counterparties/') ? targets.counterpartyProfileId : targets.retailProfileId,
     )
     .replace(':addressId', targets.addressId)
+    .replace(':consentId', targets.id)
     .replace(':counterpartyId', targets.counterpartyId)
     .replace(':grantId', targets.grantId)
-    .replace(':productId', targets.id);
-  if (route.path.endsWith('/price')) {
-    // The exact purchase, stated together, of a price no customer holds anything on.
-    return `${path}?locale=en&quantity=2&unitId=${targets.id}&variantId=${targets.id}`;
-  }
-  return route.path.startsWith('/storefront/v1/products') ? `${path}?locale=en` : path;
+    .replace(':invitationId', targets.id)
+    .replace(':productId', targets.id)
+    .replace(':variantId', targets.id)
+    .replace(':useKey', 'about-us');
+  const queries: readonly (readonly [matches: boolean, query: string])[] = [
+    // The exact purchase, stated together, of a price or availability no customer holds anything on.
+    [/\/(?:price|availability)$/u.test(route.path), `locale=en&quantity=2&unitId=${targets.id}`],
+    [route.path.endsWith('/content-changes'), 'after=0'],
+    [route.path.endsWith('/contents'), ''],
+    [route.path.includes('/contents/'), 'language=cs'],
+    [route.path.startsWith('/storefront/v1/products'), 'locale=en'],
+    [route.path.includes('/counterparties/') && route.path.includes('/invitations/'), 'scope=COUNTERPARTY'],
+  ];
+  const [, query = ''] = queries.find(([matches]) => matches) ?? [];
+  return query === '' ? path : `${path}?${query}`;
 };
 
 /** What an attempt changes of a request that is otherwise correct; `null` sends none. */
@@ -117,11 +162,14 @@ interface Attempt {
   /** A correlation id of the request's own, for a proof that follows it into the logs. */
   readonly correlationId?: string;
   readonly idempotencyKey?: null;
+  readonly ifMatch?: null;
 }
 
 interface Caller {
   readonly bearer: string;
   readonly cookie: string;
+  /** When an invitation the caller states lapses: within the owner's 7-day lifetime. */
+  readonly invitationLapse: DateTime.Utc;
   readonly targets: Targets;
   readonly world: World;
 }
@@ -155,26 +203,38 @@ const refused = Effect.fn(function* refused(
   if (isChange(route) && attempt.idempotencyKey !== null) {
     call.idempotencyKey = yield* uuid;
   }
-  const body = bodyOf(route.routeKey, targets);
-  expect(body === undefined, `${route.routeKey} has a body exactly when it changes or looks one up`).toBe(
-    !isChange(route) && !isLookup(route),
+  if (isVersioned(route) && attempt.ifMatch !== null) {
+    call.ifMatch = '"1"';
+  }
+  const body = bodyOf(route.routeKey, targets, caller.invitationLapse);
+  expect(body === undefined, `${route.routeKey} has a body exactly when its definition declares one`).toBe(
+    !carriesBody(route),
   );
   if (body !== undefined) {
     call.body = body;
   }
   expect(route.errorCodes, `${route.routeKey} declares ${expected.code}`).toContain(expected.code);
-  yield* expectProblem(world, yield* world.storefrontCall(call), expected.status, expected.code, attempt.correlationId);
+  const answer = yield* world.storefrontCall(call);
+  const correlationId = isQuestion(route) ? (answer.headers.get('x-correlation-id') ?? '') : attempt.correlationId;
+  if (isQuestion(route)) {
+    expect(correlationId, route.routeKey).not.toBe(call.correlationId ?? storefrontCorrelationId);
+  }
+  yield* expectProblem(world, answer, expected.status, expected.code, correlationId);
 });
 
 /** A public route takes no customer session: what it answers to a presented one is what it answers to none. */
 const ignoresThePresentedSession = Effect.fn(function* ignoresThePresentedSession(caller: Caller, route: Route) {
   const { bearer, cookie, targets, world } = caller;
-  const call = { bearer, path: pathOf(route, targets) };
+  const body = bodyOf(route.routeKey, targets, caller.invitationLapse);
+  const call = { bearer, body, method: route.method, path: pathOf(route, targets) };
   const alone = yield* world.storefrontCall(call);
   const presented = yield* world.storefrontCall({ ...call, cookie });
-  expect({ status: presented.status, text: presented.text }, route.routeKey).toStrictEqual({
+  // A question's answer states its own generated correlation id, so two answers differ in it alone.
+  const comparable = (text: string) =>
+    isQuestion(route) ? text.replaceAll(/"correlationId":"[^"]*"/gu, '"correlationId":""') : text;
+  expect({ status: presented.status, text: comparable(presented.text) }, route.routeKey).toStrictEqual({
     status: alone.status,
-    text: alone.text,
+    text: comparable(alone.text),
   });
   expect(presented.text).not.toContain('CUSTOMER_SESSION');
 });
@@ -198,21 +258,31 @@ const refusesAtTheBoundary = Effect.fn(function* refusesAtTheBoundary(caller: Ca
     const expected = { code: 'ACTION_IDEMPOTENCY_KEY_REQUIRED', status: 428 };
     yield* refused(caller, route, expected, { idempotencyKey: null });
   }
+  if (isVersioned(route)) {
+    yield* refused(caller, route, { code: 'ACTION_REVISION_REQUIRED', status: 428 }, { ifMatch: null });
+  }
 });
 
+/**
+ * What a change answers a Current customer who holds nothing on the named subject, where the route reads the owner
+ * before it changes anything: the read's refusal.
+ */
+const foreignChangeRefusals = new Map<string, { readonly code: string; readonly status: number }>([
+  ['counterparty-access-change.revoke', { code: 'PROFILE_ACCESS_DENIED', status: 403 }],
+  // An invitation the secret does not open is one neutral answer, whoever asks (product owner, 8 December 2026).
+  ['invitation-acceptance.accept', { code: 'INVITATION_NOT_FOUND', status: 404 }],
+]);
+
 /** The owner's refusal of a Current customer who holds nothing on the named subject. */
-const refusesTheForeignSubject = (caller: Caller, route: Route, correlationId: string) => {
-  // A lookup of an uncertain change answers like not found for anything that is not the caller's own.
-  if (isLookup(route)) {
-    return refused(caller, route, { code: 'CUSTOMER_DATA_NOT_FOUND', status: 404 }, { correlationId });
-  }
-  return refused(
+const refusesTheForeignSubject = (caller: Caller, route: Route, correlationId: string) =>
+  refused(
     caller,
     route,
-    { code: isChange(route) ? 'ACTION_PERMISSION_DENIED' : 'PROFILE_ACCESS_DENIED', status: 403 },
+    isChange(route)
+      ? (foreignChangeRefusals.get(route.routeKey) ?? { code: 'ACTION_PERMISSION_DENIED', status: 403 })
+      : { code: 'PROFILE_ACCESS_DENIED', status: 403 },
     { correlationId },
   );
-};
 
 const TableSchema = Schema.Struct({ name: Schema.String });
 
@@ -270,7 +340,7 @@ const seedForeignCounterparty = Effect.fn(function* seedForeignCounterparty(worl
     method: 'POST',
     path: `counterparties/${profile.counterpartyId}/profiles/${profile.profileId}/addresses`,
   });
-  expect(added.status, added.text).toBe(200);
+  expect(added.status, added.text).toBe(201);
   const { address } = yield* Schema.decodeUnknownEffect(AddedSchema)(added.text);
   const [grant] = yield* accessCase.admin
     .unsafe(
@@ -310,20 +380,23 @@ const refusesEveryPublishedRoute = Effect.fn(function* refusesEveryPublishedRout
   const caller: Caller = {
     bearer,
     cookie: yield* signIn(world),
+    invitationLapse: yield* instantAhead(world, '3 days'),
     targets: { ...foreign, id: yield* uuid, retailProfileId: world.otherProfile.profileId },
     world,
   };
   const before = yield* businessFacts(world);
-  for (const route of storefrontRouteInventory.routes) {
+  for (const route of publishedRoutes) {
     yield* refusesAtTheBoundary(caller, route);
   }
-  // `me` names no subject, and Product browsing has none of a customer's.
+  // `me` names no subject, and Product browsing and Content reading have none of a customer's.
   // The display price names its Profile too; its foreign-Profile refusal needs Catalog, Assortment and Pricing, so the
   // price composed test states it.
-  const subjectRoutes = storefrontRouteInventory.routes.filter(
+  const subjectRoutes = publishedRoutes.filter(
     (route) => isSigned(route) && route.path.includes(':') && !route.path.endsWith('/price'),
   );
-  expect(subjectRoutes).toHaveLength(storefrontRouteInventory.routes.length - 5);
+  // context, me, Product list, detail, price and availability, five Content reads, the Retail price and three Search
+  // questions.
+  expect(subjectRoutes).toHaveLength(publishedRoutes.length - 15);
   // SEC-03: each of these requests is found again from its correlation id in the edge's and the owners' records.
   const followed: { readonly correlationId: string; readonly routeKey: string }[] = [];
   for (const route of subjectRoutes) {
@@ -366,7 +439,8 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 secon
                   makeInstalledModuleCatalogLoader,
                   makeShellAuthenticationApiRuntime,
                 },
-                { paymentTerms: true, routeDeadlineMillis: 60_000 },
+                // Privacy serves the customer's own Consent routes, so their refusals are its own too.
+                { paymentTerms: true, privacy: true, routeDeadlineMillis: 60_000 },
               );
               const followed = yield* refusesEveryPublishedRoute(world);
               const logs = yield* logsOf(world, shellLog);

@@ -256,7 +256,7 @@ describe('a disclosure needs every owner now, and each refusal keeps its own rea
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 
-  it.live('two documents share one reading before and one after, and each has its own owner verdict', () =>
+  it.live('two documents share one reading before, one after and a final one, and each has its own owner verdict', () =>
     Effect.gen(function* shared() {
       const world = yield* worldWith([documentType()]);
       world.documents.assign('doc-2', assetRef('asset-2'));
@@ -265,10 +265,12 @@ describe('a disclosure needs every owner now, and each refusal keeps its own rea
       const privacyBefore = world.privacy.queries.length;
       const recipientBefore = world.recipientAuthority.queries.length;
       expect(kindOf(yield* stepWith(world, handoff, intentId))).toBe('HANDED_OFF');
-      expect(world.privacy.queries.length - privacyBefore).toBe(2);
-      expect(world.recipientAuthority.queries.length - recipientBefore).toBe(2);
-      // each document: once before preparation, once more after the final reading
+      expect(world.privacy.queries.length - privacyBefore).toBe(3);
+      expect(world.recipientAuthority.queries.length - recipientBefore).toBe(3);
+      // each document: once before preparation, once more after the release and once in the final reading before the permit
       expect(world.documents.asked.map(({ subject }) => subject)).toEqual([
+        'LINK:doc-1',
+        'LINK:doc-2',
         'LINK:doc-1',
         'LINK:doc-2',
         'LINK:doc-1',
@@ -297,8 +299,9 @@ describe('a disclosure needs every owner now, and each refusal keeps its own rea
           ),
         { concurrency: 1 },
       );
-      // the allowed recipient is asked about twice, the refused one once
+      // the allowed recipient is asked about three times (the last in the final reading), the refused one once
       expect(world.documents.queries.map(({ recipient }) => recipient.recipientRef.resourceId).toSorted()).toEqual([
+        'customer-1',
         'customer-1',
         'customer-1',
         'customer-2',
@@ -415,6 +418,8 @@ describe('the document owner is asked again at the final boundary (#1667, #1680 
         'LINK:doc-2',
         'LINK:doc-1',
         'LINK:doc-2',
+        'LINK:doc-1',
+        'LINK:doc-2',
       ]);
       const [first] = world.documents.queries;
       expect(adapter.requests).toHaveLength(1);
@@ -489,6 +494,8 @@ describe('a Technical Retry keeps the original document and asks everything agai
         expect(world.documents.queries.map(({ attemptId }) => attemptId)).toEqual([
           first?.attemptId,
           first?.attemptId,
+          first?.attemptId,
+          second?.attemptId,
           second?.attemptId,
           second?.attemptId,
         ]);
@@ -527,7 +534,7 @@ describe('a Technical Retry keeps the original document and asks everything agai
       world.documents.assign('doc-1', assetRef('asset-2'));
       expect(kindOf(yield* stepWith(world, handoff, intentId))).toBe('SKIPPED:RECONCILIATION_REQUIRED');
       expect(handoff.calls).toHaveLength(1);
-      expect(world.documents.asked).toHaveLength(2);
+      expect(world.documents.asked).toHaveLength(3);
       expect(yield* pinsOf(world, intentId)).toMatchObject([{ assetId: 'asset-1' }]);
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );

@@ -111,27 +111,41 @@ const releaseRefusalOf = (reason: OwnerSlotStop['reason']): PortalAuthReleaseRef
   );
 
 /**
- * The protected release of ONE attempt: the original address and the value of the flow's own slot after a new check, echoing
- * the attempt it was asked for and the issuance and account Auth itself holds. A refusal is a fact about the issuance; a store
+ * The protected release of ONE attempt: the original address and the value of the flow's own slot after a new check, only for
+ * an intent Communications decided for the issuance's request (Auth's own record of that decision) and only into the template
+ * content the first release served; it then echoes the attempt it was asked for and the issuance and account Auth holds. A refusal is a fact about the issuance; a store
  * that cannot answer is `PortalAuthIssuanceStateUnavailable` and never a refusal.
  */
 export const protectedReleaseAnswerOf = Effect.fn('PortalAuthOwnerFacts.protectedReleaseAnswer')(function* answer(
-  handoff: Pick<ProtectedHandoffService, 'release'>,
+  handoff: Pick<ProtectedHandoffService, 'bindRelease' | 'release'>,
   request: PortalAuthProtectedReleaseRequest,
 ): Effect.fn.Return<PortalAuthProtectedReleaseResponse, PortalAuthIssuanceStateUnavailable> {
   const { binding, slot } = request;
-  return yield* handoff.release(request).pipe(
-    Effect.map(({ endpoint, issuance, secret }): PortalAuthProtectedReleaseResponse => ({
-      binding,
-      endpoint,
-      issuanceRef: issuance.issuanceRef,
-      kind: 'RELEASED',
-      recipientSubjectId: PortalAuthRecipientSubjectIdSchema.make(issuance.providerSubjectId),
-      slot,
-      value: secret,
-    })),
-    Effect.catchTag('OwnerSlotStop', ({ reason }) =>
-      Effect.succeed<PortalAuthProtectedReleaseResponse>({ kind: 'REFUSED', reason: releaseRefusalOf(reason) }),
-    ),
+  // the issuance's own checks come first (they write nothing); the binding is then checked against Auth's record, not echoed
+  const outcome = yield* handoff.release(request).pipe(
+    Effect.map((value) => ({ released: value }) as const),
+    Effect.catchTag('OwnerSlotStop', ({ reason }) => Effect.succeed({ refused: releaseRefusalOf(reason) } as const)),
   );
+  if ('refused' in outcome) {
+    return { kind: 'REFUSED', reason: outcome.refused };
+  }
+  const verdict = yield* handoff.bindRelease({
+    intentId: binding.intentId,
+    issuanceRef: request.issuanceRef,
+    templateContentDigest: binding.templateContentDigest,
+  });
+  if (verdict !== 'BOUND') {
+    // another intent's attempt, or other content than the first release served: nothing of the issuance is told
+    return { kind: 'REFUSED', reason: 'SOURCE_STATE_INELIGIBLE' };
+  }
+  const { endpoint, issuance, secret } = outcome.released;
+  return {
+    binding,
+    endpoint,
+    issuanceRef: issuance.issuanceRef,
+    kind: 'RELEASED',
+    recipientSubjectId: PortalAuthRecipientSubjectIdSchema.make(issuance.providerSubjectId),
+    slot,
+    value: secret,
+  };
 });

@@ -96,8 +96,21 @@ limits are **per instance**: N instances together admit N times a limit that say
   headroom for concurrent visitors, otherwise requests time out. A short deadline also makes the
   declared 503 `PRODUCT_DATA_UNAVAILABLE`, which the list answers instead of a short page, more frequent.
 
-  A release that adds routes needs their keys in this value **before or with** the release, here
-  `products.list` and `products.detail`. A route without its key answers 503; no other route is affected.
+  A release that adds routes needs their keys in this value **before or with** the release. The REST release
+  (ADR-0037) adds `products.price` (at least 6 owner attempts), `products.availability` (5), the Content keys
+  `contents.read`, `contents.list`, `contents.changes` (4 each), `contents.product-read` and
+  `contents.variant-read` (6 each), `counterparty-invitation.revoke` (2) and
+  `retail-payment-term-preference.clear` (3), and no longer reads `retail-change-resolution.resolve`,
+  `counterparty-change-resolution.profile` and `counterparty-change-resolution.access`. `products.detail`
+  needs only 3 now. A route without its key answers 503; no other route is affected.
+
+  The payment term preference set and the invitation create and new delivery (8 December 2026) add
+  `retail-payment-term-preference.set` (at least 3), `counterparty-invitation.create` and
+  `counterparty-invitation.deliver` (2 each).
+
+  The Search release (#1599) adds `search.list`, `search.full` and `search.suggestions` (at least 2 each:
+  Storefront Registry, then Commerce Search). Their `maxBodyBytes` bounds the question, which is the JSON
+  body of a `POST`.
 
 - `ONTOS_STOREFRONT_MAX_IN_FLIGHT_PER_CLIENT`: optional positive whole number, default `32`: the most
   requests one Storefront Client (one application of one Tenant, with all its Sellers) may have in
@@ -174,7 +187,8 @@ the laptop gives them:
 
 ## Anonymous Product routes
 
-`GET /storefront/v1/products` and `/products/{productId}` need, besides the edge values above:
+`GET /storefront/v1/products`, `/products/{productId}` and its Variant price and availability need, besides the
+edge values above:
 
 1. **Assortment's module binding.** Assortment calls Storefront Registry, Market Catalog and Catalog
    while it answers. It needs its module credential (`ONTOS_GATEWAY_MODULE_API_KEY`, in Zerops
@@ -189,15 +203,15 @@ the laptop gives them:
    Without an applicable rule both routes answer 503. How rules are published is outside D24
    ([above](#visibility-rules)).
 
-## Availability on Product detail
+## Availability of a Variant
 
-`GET /storefront/v1/products/{productId}` asks Availability when the request names `variantId`,
+`GET /storefront/v1/products/{productId}/variants/{variantId}/availability` asks Availability about the stated
 `quantity` and `unitId`
-([design](../../app/docs/architecture/COMMERCE_STOREFRONT_API.md#availability-on-product-detail)).
+([design](../../app/docs/architecture/COMMERCE_STOREFRONT_API.md#availability-of-a-variant)).
 Set these **before or with** the release:
 
-1. **Route limit.** `products.detail` in `ONTOS_STOREFRONT_ROUTE_LIMITS` needs `maxOwnerAttempts` of
-   at least 7, availability and [price](#display-price) together. A smaller value answers that route 503.
+1. **Route limit.** `products.availability` in `ONTOS_STOREFRONT_ROUTE_LIMITS` needs `maxOwnerAttempts` of
+   at least 5. A smaller value answers that route 503.
 2. **Availability database.** Run the `availability` migration stream (gateway assertion redemptions).
 3. **Availability's module binding.** Its module credential (`ONTOS_GATEWAY_MODULE_API_KEY`, in Zerops
    `ONTOS_GATEWAY_MODULE_API_KEY_AVAILABILITY`) and its entry in `ONTOS_GATEWAY_MODULE_BINDINGS`,
@@ -219,12 +233,13 @@ answered `INDETERMINATE` with `AVAILABILITY_INDETERMINATE`, and the edge log has
 
 An amount is answered only while Pricing holds a Current decision for a Catalog meaning that states a
 validity, which for a plain Variant is Catalog's 5 to 10 minute lease, a rule the Catalog owner has not yet
-reviewed ([Catalog's validity lease](../../app/docs/architecture/COMMERCE_STOREFRONT_API.md#catalogs-validity-lease)). The Product detail asks Pricing when the request names `variantId`, `quantity` and `unitId`, and
-`GET /storefront/v1/retail-profiles/{profileId}/products/{productId}/price` prices a signed-in Retail
+reviewed ([Catalog's validity lease](../../app/docs/architecture/COMMERCE_STOREFRONT_API.md#catalogs-validity-lease)).
+`GET /storefront/v1/products/{productId}/variants/{variantId}/price` prices an anonymous visitor, and
+`GET /storefront/v1/retail-profiles/{profileId}/products/{productId}/variants/{variantId}/price` a signed-in Retail
 customer ([design](../../app/docs/architecture/COMMERCE_STOREFRONT_API.md#price)). Set these
 **before or with** the release:
 
-1. **Route limits.** `products.detail` needs `maxOwnerAttempts` of at least 7, and the new key
+1. **Route limits.** `products.price` needs `maxOwnerAttempts` of at least 6, and
    `retail-product-price.read` at least 7 with a deadline for several relays (locally 30000). A
    missing key or a smaller number answers that route 503.
 2. **Modules active** for the Tenant: `commerce.pricing`, `commerce.customer-context`,
@@ -339,23 +354,29 @@ keys begin with `retail-payment-terms.` and
 and `counterparty.payment-terms.read` keys, so add them **before or with** the release. A terms read
 makes up to three owner calls.
 
-### Uncertain change resolution
+### Repeated changes
 
-A release with these routes needs the route limit keys `retail-change-resolution.resolve`,
-`counterparty-change-resolution.profile` and `counterparty-change-resolution.access` in
-`ONTOS_STOREFRONT_ROUTE_LIMITS`, **before or with** the release: a route without its key answers 503.
-Each needs `maxOwnerAttempts` of at least 2 and, with a change body, a `maxBodyBytes` that covers it.
+A change that got no answer is repeated with the same `Idempotency-Key`; before each saved address and
+Counterparty access change the edge asks Customer Context what it recorded under that key
+([design](../../app/docs/architecture/COMMERCE_STOREFRONT_API.md#repeating-a-change)). Customer Context answers
+from one governed Read, opened by one capability of a portal role:
 
-Customer Context answers them from one governed Read, opened by one capability of a portal role:
-
-| Capability                                                 | Portal roles that hold it                                                                                 |
-| ---------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `commerce.customer-context.customer-change-commit.read`    | `commerce.customer-context.retail-customer`, `commerce.customer-context.counterparty-customer`            |
+| Capability                                              | Portal roles that hold it                                                                      |
+| ------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `commerce.customer-context.customer-change-commit.read` | `commerce.customer-context.retail-customer`, `commerce.customer-context.counterparty-customer` |
 
 The published release must carry it. A Tenant that already has one of these portal roles keeps it
-as it is, so adopt the new capability into that role, as above; until then these routes answer
-`PROFILE_ACCESS_DENIED` to that Tenant's customers. No new delegation grant, workload binding or
+as it is, so adopt the new capability into that role, as above; until then every saved address and access change
+answers `ACTION_PERMISSION_DENIED` to that Tenant's customers. No new delegation grant, workload binding or
 module credential is needed.
+
+### Content routes
+
+The five Content routes read published Content as the storefront workload, for the Tenant only. They need the
+`commerce.content` module active for the Tenant with its migrations applied, the storefront Principal's
+`commerce.storefront-client` binding, which Content admits as the anonymous Product owners do (no grant or
+membership), and Content's own deployment configuration. The Product and Variant routes and every text that names a Product also ask Assortment and Catalog, as
+the anonymous Product routes do.
 
 ## Before the first deployment of this release
 
@@ -519,7 +540,8 @@ Each of these stops the next request, including requests with an unexpired token
 - disable the Principal (`POST /shell-super-app-api/auth/identity/principal-status`; the client);
 - deactivate `commerce.storefront-api` for the Tenant;
 - suspend the application or withdraw a Channel in Storefront Registry. The edge enforces this;
-  Shell does not ask the Registry, so the token endpoint still issues tokens, and a delegated second
+  Shell reads the client's binding from the Registry on every token request and exchange, but does not ask it whether
+  the application is current or which Channels it allows, so the token endpoint still issues tokens, and a delegated second
   hop for a signed-in customer is not refused for this reason within the source assertion's window.
 
 Setting `commerce.storefront-api` to `read_only` or `deprecated` does not stop a client: tokens are
@@ -532,22 +554,29 @@ For a leaked secret, revoke the key first, then rotate.
 
 ## Delegating a signed-in customer between owners
 
-Off by default ([ADR-0035](../adr/0035-delegation-for-signed-in-shop-customers.md)). Its one published
-use is the signed-in customer's display price, and it needs the security review named in the ADR before it
-is switched on. Each Tenant then needs all of the following; each missing part fails closed.
+Off by default ([ADR-0035](../adr/0035-delegation-for-signed-in-shop-customers.md)). Its published uses
+are the signed-in customer's [display price](#display-price-pricing-to-customer-context-catalog-and-market-catalog),
+a Retail [payment term preference](#payment-term-preference-customer-context-to-payment-term-catalog), a
+Counterparty [invitation's contact](#invitation-contact-customer-context-to-party-registry) and a Retail
+customer's [own Consent](#own-consent-privacy-to-customer-context). Pricing's relay needs the security review named in
+the ADR before it is switched on. The other three pairs were signed off by the Product Owner on 8 December 2026 (chat
+approval in the implementing session; a Product Owner sign-off, not an independent security audit), so the operator's
+grant is their only switch. Each pair is switched on by itself: a
+`delegation-revalidate` entry admits only the source module it names in `sourceAudience`, and an entry that
+names no source admits no relay. Each Tenant then needs all of the following; each missing part fails closed.
 
 1. **A revalidation Principal:** a new service Principal with one managed API key. It exists only for
    this: give it no workload binding, role or other grant, and never enrol its key as a module
    credential. Nobody needs to keep the key secret value. Disabling the key stops the Tenant's
    delegations.
-2. **Shell,** in `ONTOS_COMMERCE_EXTERNAL_IDENTITY_DEPLOYMENT.grants`, one entry for each destination
-   (`commerce-customer-context`, `catalog`, `commerce-market-catalog`), each with
-   `"sourceAudience": "pricing"` added to this shape:
+2. **Shell,** in `ONTOS_COMMERCE_EXTERNAL_IDENTITY_DEPLOYMENT.grants`, one entry for each pair the
+   Tenant switches on, naming its source module and its destination:
 
    ```json
    {
      "operation": "delegation-revalidate",
      "receivingAudience": "commerce-customer-context",
+     "sourceAudience": "<source module>",
      "targetAudience": "<destination>",
      "targetAuthenticationNamespaceId": "ontos.commerce.portal.better-auth.v1",
      "tenantId": "<tenant id>",
@@ -558,14 +587,18 @@ is switched on. Each Tenant then needs all of the following; each missing part f
 
 3. **Customer Context,** one entry of `COMMERCE_PORTAL_VERIFICATION_WORKLOAD_GRANTS.grants` for the
    same Principal, so the realm answers it.
-4. The storefront's own `gateway-context` entry with `"targetAudience": "pricing"`.
+4. The storefront's own `gateway-context` entry with `"targetAudience"` the source module.
 
-Removing a `delegation-revalidate` grant (a deployment change) turns the delegation off.
+Removing a `delegation-revalidate` grant (a deployment change) turns that pair off. An entry left from an
+earlier release without `sourceAudience` admits nothing: replace it with one that names its source, or
+remove it.
 
 ### Display price: Pricing to Customer Context, Catalog and Market Catalog
 
 Off until an operator switches it on by name
-([ADR-0036](../adr/0036-display-price-before-a-cart.md)), **after** a security review of the relay. A
+([ADR-0036](../adr/0036-display-price-before-a-cart.md)), **after** a security review of the relay: one
+entry for each destination (`commerce-customer-context`, `catalog`, `commerce-market-catalog`), each with
+`"sourceAudience": "pricing"`, and the storefront's `gateway-context` entry for `pricing`. A
 `delegation-revalidate` entry without `sourceAudience`, including one already granted for
 `commerce-customer-context`, never admits Pricing. Beside the list above:
 
@@ -578,3 +611,60 @@ Off until an operator switches it on by name
 Removing an entry with `"sourceAudience": "pricing"` switches that relay off again and leaves the
 other entries as they are. An older Shell does not know `sourceAudience` and does not start with it.
 
+### Payment term preference: Customer Context to Payment Term Catalog
+
+Restored on 8 December 2026 (ADR-0035 amendment) for `PUT retail-profiles/{profileId}/payment-term-preference`; off
+until an operator grants it; the pair was signed off by the Product Owner on 8 December 2026 (chat approval in the implementing session; a Product Owner sign-off, not an independent security audit). Beside the list above, with the same
+revalidation Principal and its Customer Context realm entry:
+
+- one `delegation-revalidate` entry with `"targetAudience": "payment-term-catalog"` and
+  `"sourceAudience": "commerce-customer-context"` (an entry naming no source, or Pricing, never admits Customer
+  Context);
+- the storefront's `gateway-context` entry with `"targetAudience": "commerce-customer-context"`, which every
+  signed-in route already needs;
+- Customer Context's module credential and its entry in `ONTOS_GATEWAY_MODULE_BINDINGS`, as for any of its calls.
+
+Without the entry the set answers the owner's refusal and changes nothing; the read and the clear are not affected.
+Removing the entry switches the relay off again.
+
+### Invitation contact: Customer Context to Party Registry
+
+Off until an operator switches it on by name (ADR-0035,
+[amendment of 8 December 2026](../adr/0035-delegation-for-signed-in-shop-customers.md#amendment-8-december-2026-customer-context-to-party-registry-for-an-invitations-contact)),
+and signed off by the Product Owner on 8 December 2026 (chat approval in the implementing session; a Product Owner sign-off, not an independent security audit). It serves the storefront's invitation create and new delivery
+(`POST …/counterparties/{counterpartyId}/invitations` and `…/invitations/{invitationId}/deliveries`):
+Customer Context asks Party Registry, as the inviting customer, whether the named e-mail contact belongs to
+the Counterparty's company. Beside the list above:
+
+- one `delegation-revalidate` entry with `"sourceAudience": "commerce-customer-context"` and
+  `"targetAudience": "party-registry"`; an entry for `party-registry` that names no source, or another
+  source, never admits it;
+- the storefront's `gateway-context` entry for `commerce-customer-context`, which every signed-in route
+  already needs;
+- Customer Context's `COMMERCE_INVITATION_PROOF_SEAL_KEY`.
+
+Without the entry the Shell refuses the relay, Customer Context cannot ask Party Registry, and a create
+or a new delivery answers `503` `ACTION_SERVICE_UNAVAILABLE`. Removing the entry switches the relay off
+again and leaves Pricing's entries as they are.
+
+### Own Consent: Privacy to Customer Context
+
+Off until an operator switches it on by name (ADR-0035,
+[amendment of 8 December 2026](../adr/0035-delegation-for-signed-in-shop-customers.md#amendment-8-december-2026-privacy-to-customer-context)),
+and signed off by the Product Owner on 8 December 2026 (chat approval in the implementing session; a Product Owner sign-off, not an independent security audit). It serves the storefront's own Consent routes
+(`GET retail-profiles/{profileId}/consents` and `PUT …/consents/{consentId}`): Privacy asks Customer Context, as the
+signed-in customer, for their own Retail binding to the profile and its `retail.consent.manage` permission. Beside
+the list above:
+
+- one `delegation-revalidate` entry with `"sourceAudience": "privacy"` and
+  `"targetAudience": "commerce-customer-context"`; an entry for `commerce-customer-context` that names no source, or
+  Pricing, never admits Privacy;
+- the storefront's `gateway-context` entry with `"targetAudience": "privacy"`;
+- Privacy's module credential (`ONTOS_GATEWAY_MODULE_API_KEY`) and its entry in `ONTOS_GATEWAY_MODULE_BINDINGS`;
+- a published release that carries Privacy's portal role `privacy.core.consent-subject`. A Retail binding activated
+  before that has no role until an operator holding `commerce.customer-context.consent-portal-roles.assign` runs
+  Customer Context's `commerce.customer-context.assign-consent-portal-roles` page by page
+  ([rollout](../../app/docs/architecture/COMMERCE_STOREFRONT_API.md#own-marketing-consent)).
+
+Without the entry the Shell refuses the relay, Privacy cannot confirm the customer's binding, and both routes refuse
+and change nothing. Removing the entry switches the relay off again and leaves the other entries as they are.

@@ -17,6 +17,7 @@ import type { CounterpartyAccessInvitationRef } from '../resources/counterparty-
 import type { CounterpartyCommerceAccessGrantRef } from '../resources/counterparty-commerce-access-grant.ts';
 import type { CounterpartyAccessDomainError } from './access-error.ts';
 import { CounterpartyAccessUnavailable } from './counterparty-access-unavailable.ts';
+import type { InvitationContactRule } from './invitation-contact-reference.ts';
 import type { CounterpartyInvitationDeliveryRequest } from './invitation-proof-lifecycle.ts';
 
 export {
@@ -72,6 +73,8 @@ type RevokeCounterpartyAccessOutcome = Readonly<{
 }>;
 
 export interface CreateCounterpartyAccessInvitationInput extends AccessOperationContext {
+  /** Which rule admitted the delivery contact; recorded with the proof. Omitted, the company tie is assumed. */
+  readonly contactRule?: InvitationContactRule | undefined;
   readonly counterpartyRef: CounterpartyRef;
   readonly deliveryMethod: 'VERIFIED_CONTACT_POINT' | 'APPROVED_RECIPIENT_DISCOVERY';
   readonly deliveryReference: string;
@@ -174,7 +177,7 @@ export interface CounterpartyAccessPortService {
     readonly scope: CounterpartyPermissionScope;
   }) => Effect.Effect<readonly CounterpartyAccessGrant[], CounterpartyAccessDomainError>;
   readonly resendInvitation: (
-    input: InvitationMutationInput,
+    input: InvitationMutationInput & { readonly contactRule?: InvitationContactRule | undefined },
   ) => Effect.Effect<ResendCounterpartyAccessInvitationOutcome, CounterpartyAccessDomainError>;
   readonly revoke: (
     input: RevokeCounterpartyAccessInput,

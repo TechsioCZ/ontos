@@ -120,9 +120,14 @@ interface PreparationStop {
   readonly types?: () => readonly ReturnType<typeof fixtureType>[];
 }
 
-/** The two release causes share the category of an owner that could not be asked, and are each shown as themselves. */
+/** The two release causes are each shown as themselves; only an unavailable release is an owner that could not be asked. */
 const releaseStop = (cause: 'PROTECTED_RELEASE_INCOMPLETE' | 'PROTECTED_RELEASE_UNAVAILABLE') =>
-  ({ category: 'SOURCE_AUTHORITY_UNAVAILABLE', cause, proven: false, shown: cause }) as const;
+  ({
+    category: cause === 'PROTECTED_RELEASE_INCOMPLETE' ? 'CONTENT_INCOMPLETE' : 'SOURCE_AUTHORITY_UNAVAILABLE',
+    cause,
+    proven: false,
+    shown: cause,
+  }) as const;
 const channel = { category: 'CHANNEL_UNUSABLE', proven: true, shown: 'CHANNEL_UNUSABLE' } as const;
 
 const STOPS: readonly PreparationStop[] = [
@@ -354,8 +359,9 @@ describe('every preparation stop is its own safe reason and never a provider out
       });
       expect((yield* historyOf(world, requestId)).feed.messages[0]).toMatchObject({ reason: stop.shown });
       expect((yield* readOf(world, requestId)).headline.reasonCodes).toEqual([stop.shown]);
+      // only an owner that could not be asked is delivered again; an incomplete release is the owner's answer (T3-7)
       expect(yield* redeliveryOf(processing)).toEqual(
-        stop.proven ? Option.none() : Option.some('OwnerUnavailableRetryDue'),
+        stop.category === 'SOURCE_AUTHORITY_UNAVAILABLE' ? Option.some('OwnerUnavailableRetryDue') : Option.none(),
       );
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );

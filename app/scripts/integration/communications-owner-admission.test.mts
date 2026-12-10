@@ -133,10 +133,16 @@ import { CommercePortalAuthTrustedScope } from '../../verticals/commerce-custome
 import {
   communicationStoreLayers,
   makeCommunicationStoreDouble,
+  recordDecided,
 } from '../../verticals/commerce-customer-context/tests/support/portal-auth-communication-store.double.ts';
 import { commerceCustomerContextRegistration } from '../../verticals/commerce-customer-context/vertical.registration.ts';
 import { counterpartyInvitationAssessmentRead } from '../../verticals/commerce-customer-context/src/api/counterparty-invitation-assessment.read.ts';
 import { counterpartyInvitationReleaseRead } from '../../verticals/commerce-customer-context/src/api/counterparty-invitation-release.read.ts';
+import { invitationRecipientDigest } from '../../verticals/commerce-customer-context/src/invitation-acceptance/recipient-digest.ts';
+import {
+  CommerceAuthSha256,
+  commerceAuthSha256Live,
+} from '../../verticals/commerce-customer-context/src/portal-auth/sha256.ts';
 import { invitationDeliveryRequestedPayload } from '../../verticals/commerce-customer-context/src/actions/invitation-action-support.ts';
 import { OutboxPayloadSchema as DeliveryReferenceSchema } from '../../verticals/commerce-customer-context/shared/outbox/commerce-customer-context-counterparty-invitation-delivery-requested-v1.ts';
 import { counterpartyInvitationCommunicationRequest } from '../../verticals/commerce-customer-context/src/invitation-communications/communication-request.ts';
@@ -199,6 +205,8 @@ import { WorkloadKeySchema } from '../../packages/core-runtime/src/authorization
 const ASSESS_KEY = 'commerce.customer-context.communications-source-assessment';
 const RELEASE_KEY = 'commerce.customer-context.communications-protected-release';
 const PRIVACY_ASK_KEY = 'privacy.core.communications-pre-verification-check';
+// D21's source-processing Privacy consumer, restored by AD-1: asked for a source record or a Party target at the handoff
+const PRIVACY_SOURCE_PROCESSING_KEY = 'privacy.core.communications-source-processing-check';
 // the invitation owner's two Reads (#1405): company-scoped, so their admission is proven at the receiver's own gate (L1)
 const INVITATION_ASSESS_KEY = 'commerce.customer-context.communications-invitation-assessment';
 const INVITATION_RELEASE_KEY = 'commerce.customer-context.communications-invitation-release';
@@ -210,7 +218,7 @@ const INVITATION_RELAY_KEY = 'commerce.customer-context.counterparty-invitation-
 const PARTY_ADDRESS_KEY = 'party.registry.invitation-original-address-read';
 const HANDOFF_JOB = 'communications.core.message-handoff';
 const PREPARE_WORKER = OWNER_ASK_CONSUMERS.PREPARE_HANDOFF;
-const RECONCILE_WORKER = OWNER_ASK_CONSUMERS.RECONCILE_EVIDENCE;
+const RECONCILE_WORKER = 'communications.core.reconcile-provider-evidence';
 const HANDOFF_RELAY_ACTION = 'communications.core.relay-message-handoff';
 const PORTAL_RELAY_ACTION = 'commerce.customer-context.relay-portal-auth-communication-request';
 const INVITATION_RELAY_ACTION = 'commerce.customer-context.relay-counterparty-invitation-communication';
@@ -710,9 +718,11 @@ const world = Effect.gen(function* admissionWorld() {
   /** Communications asking an owner inside its own claimed delivery, as its adapters build the subject. */
   const handoffAsk = (name: OwnerCallName, delivery: Delivery, extra: Record<string, string> = {}) => {
     const call = OWNER_CALLS[name];
-    const consumer = delivery.workerKey === PREPARE_WORKER ? PREPARE_WORKER : RECONCILE_WORKER;
+    // the reconcile worker asks no owner and holds no requirement (T4-7)
+    const requirementKey =
+      delivery.workerKey === PREPARE_WORKER ? ownerAskRequirementKey(PREPARE_WORKER, call.ask) : undefined;
     return issue(COMMUNICATIONS_APP, call.audience, {
-      ...workerSubject(delivery, call.declarationKey, ownerAskRequirementKey(consumer, call.ask)),
+      ...workerSubject(delivery, call.declarationKey, requirementKey),
       ...extra,
     });
   };
@@ -815,6 +825,7 @@ const world = Effect.gen(function* admissionWorld() {
   const policies = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Array(PreVerificationBindingPolicySchema)))(
     yield* Schema.decodeUnknownEffect(Schema.Array(PreVerificationBindingPolicySchema))([
       {
+        channelRefs: ['email'],
         effectiveFrom: '2026-01-01T00:00:00.000Z',
         legalBasisRef: 'fictional-legal-basis:contract',
         policyRef: 'fictional-policy:l2',
@@ -835,6 +846,7 @@ const world = Effect.gen(function* admissionWorld() {
         validUntil: FAR_FUTURE,
       },
       {
+        channelRefs: ['email'],
         effectiveFrom: '2026-01-01T00:00:00.000Z',
         legalBasisRef: 'fictional-legal-basis:contract',
         legalEntityId,
@@ -887,6 +899,8 @@ const world = Effect.gen(function* admissionWorld() {
     },
     { request: yield* portalAuthCommunicationRequest(issued, { tenantId }), supersede: true, tenantId },
   );
+  // a release is served only for an intent Communications decided PENDING_HANDOFF for this issuance's request (T3-17)
+  yield* recordDecided(store.service, ISSUANCE, ['intent-1']);
   const authServices = customerContext.pipe(
     Context.add(CommercePortalAuthProtectedHandoff, handoff),
     Context.add(CommercePortalAuthTrustedScope, { current: Effect.succeed({ tenantId }) }),
@@ -1084,6 +1098,7 @@ describe('Who the Shell issues an owner call to, and whether the owner receives 
             INVITATION_RELEASE_KEY,
             PARTY_ADDRESS_KEY,
             PRIVACY_ASK_KEY,
+            PRIVACY_SOURCE_PROCESSING_KEY,
           ].toSorted(),
           pending: [],
         });
@@ -1588,7 +1603,11 @@ describe('The company invitation chain (#1405, owner decision OD-5 option B)', (
         }
         const environment = ConfigProvider.fromUnknown({
           [INVITATION_CLAIM_LINK_TEMPLATES_VARIABLE]: Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))([
-            { legalEntityId: company, template: `${CLAIM_PAGE}#{proof}`, tenantId: w.tenantId },
+            {
+              legalEntityId: company,
+              template: `${CLAIM_PAGE}/{invitationId}#reference={proofReference}&proof={proof}`,
+              tenantId: w.tenantId,
+            },
           ]),
           [INVITATION_COMPANY_NAMES_VARIABLE]: Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))([
             { displayName: COMPANY_DISPLAY_NAME, legalEntityId: company, tenantId: w.tenantId },
@@ -1596,7 +1615,12 @@ describe('The company invitation chain (#1405, owner decision OD-5 option B)', (
           ONTOS_GATEWAY_MODULE_API_KEY: 'l2-customer-context-module-api-key',
           ONTOS_SHELL_GATEWAY_BASE_URL: `http://127.0.0.1:${server.address.port}/shell-super-app-api`,
         });
-        const facts = yield* Layer.build(counterpartyInvitationMessageFactsLive.pipe(Layer.provide(NodeCrypto.layer)));
+        // the release records the recipient digest with the owner's SHA-256, as the deployment's platform crypto gives it
+        const facts = yield* Layer.build(
+          Layer.merge(counterpartyInvitationMessageFactsLive, commerceAuthSha256Live).pipe(
+            Layer.provide(NodeCrypto.layer),
+          ),
+        );
         const invitationServices = w.customerContext.pipe(
           Context.merge(yield* Layer.build(c.capture.live)),
           Context.merge(facts),
@@ -1734,8 +1758,25 @@ describe('The company invitation chain (#1405, owner decision OD-5 option B)', (
           return yield* Effect.die('The Current proof was not released');
         }
         expect(Redacted.value(released.endpoint)).toBe(INVITEE_ADDRESS);
-        expect(Redacted.value(released.claimLink)).toBe(`${CLAIM_PAGE}#${encodeURIComponent(c.secret)}`);
+        expect(Redacted.value(released.claimLink)).toBe(
+          `${CLAIM_PAGE}/${c.assessmentInput.invitationId}#reference=${c.assessmentInput.proofReference}&proof=${encodeURIComponent(c.secret)}`,
+        );
         expect(released.invitingCompanyName).toBe(COMPANY_DISPLAY_NAME);
+        // the release recorded the recipient digest a signed-in customer's acceptance is compared with (8 December 2026)
+        const recorded = yield* Effect.gen(function* storedRecipient() {
+          const sql = yield* PgClient.PgClient;
+          return yield* sql<{ readonly recipient_digest: string | null }>`select recipient_digest
+            from commerce_customer_context.counterparty_invitation_claim_proofs
+            where invitation_id = ${c.assessmentInput.invitationId}
+              and proof_reference = ${c.assessmentInput.proofReference}`;
+        }).pipe(Effect.provide(w.admin));
+        const invitee = yield* CommerceAuthSha256.pipe(
+          Effect.flatMap((digest) =>
+            invitationRecipientDigest(digest, Redacted.make(c.secret), Redacted.make(INVITEE_ADDRESS)),
+          ),
+          Effect.provide(facts),
+        );
+        expect(recorded.map(({ recipient_digest }) => recipient_digest)).toStrictEqual([invitee]);
         const handoffEligibility = yield* observed(w.handoffAsk('eligibility', handoff.prepare, inCompany));
         const eligible = yield* w.received(PRIVACY_APP, handoffEligibility.token);
         expect(yield* askEligibility(eligible, bound.bindingRef, bindPayload)).toMatchObject({ outcome: 'ALLOWED' });

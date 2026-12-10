@@ -96,7 +96,7 @@ const verdictFor = (answer: OwnerAnswer) => checkWith(answering(answer)).pipe(un
 describe('#1406 D.8 the question asked for a subject Privacy bound before verification', () => {
   it.effect('asks the pre-verification Read by binding, intended use and the message facts, and nothing else', () =>
     Effect.gen(function* asked() {
-      const question = yield* privacyQuestionOf(queryOf(boundScope), BINDING);
+      const question = yield* privacyQuestionOf(queryOf(boundScope));
       expect(question.declarationKey).toBe('privacy.core.pre-verification-eligibility.read');
       expect(question.request).toEqual({
         bindingRef: BINDING,
@@ -111,7 +111,10 @@ describe('#1406 D.8 the question asked for a subject Privacy bound before verifi
 
   it.effect('refuses a binding reference that is not Privacy own identity shape: nothing is asked', () =>
     Effect.gen(function* swapped() {
-      const refused = yield* Effect.flip(privacyQuestionOf(queryOf(boundScope), boundScope.intendedUse.ref));
+      const swappedScope = processingScope('customer-1', {
+        subject: { bindingRef: boundScope.intendedUse.ref, kind: 'PRIVACY_BINDING' },
+      });
+      const refused = yield* Effect.flip(privacyQuestionOf(queryOf(swappedScope)));
       expect(refused.reason).toBe('CONTEXT_AMBIGUOUS');
     }),
   );

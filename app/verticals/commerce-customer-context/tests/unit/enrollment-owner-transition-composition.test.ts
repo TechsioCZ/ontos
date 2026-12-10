@@ -63,12 +63,12 @@ const recordBinding: CommerceEnrollmentPreparedOwnerBinding = {
 
 const accountLookupNeverRead: CommercePortalAuthAccountLookup = {
   emailRouteOfSubject: () => Effect.succeedNone,
+  emailVerifiedOfSubject: () => Effect.succeed(false),
   existsByEmail: () =>
     Effect.fail(new CommercePortalAuthAccountCreationUnavailable({ reason: 'not part of this preparation' })),
   existsByProviderSubject: () =>
     Effect.fail(new CommercePortalAuthAccountCreationUnavailable({ reason: 'not part of this preparation' })),
   subjectForOwnerInvocation: () => Effect.succeedNone,
-  verificationRecordOfSubject: () => Effect.succeed('NEVER_SUBMITTED'),
 };
 
 const portFor = (attemptFailure: CommerceEnrollmentAttemptError) =>

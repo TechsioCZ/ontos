@@ -1,4 +1,4 @@
-import { Effect, Exit, Redacted, Ref } from 'effect';
+import { DateTime, Effect, Exit, Redacted, Ref } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { communicationRequests } from '../../src/database/schema.ts';
@@ -18,11 +18,13 @@ import {
   privacyUnavailable,
 } from '../unit/support/privacy-fixtures.ts';
 import { ORIGINAL_ADDRESS, unusable, usable } from '../unit/support/recipient-fixtures.ts';
-import { decideOne, historyOf, intentHistoryOf } from '../support/history-world.ts';
+import { around, BEGIN } from '../support/call-boundary-world.spec.ts';
+import { decideOne, historyOf, ingest, intentHistoryOf, targetOf } from '../support/history-world.ts';
 import { handoffDouble } from '../support/intake-fixtures.ts';
 import type { ProviderEvidenceCase } from '../support/intake-fixtures.ts';
 import { intakeWorld, templateBase } from '../support/intake-world.ts';
 import { actorWith, makeRuntimeDatabase, nativeServices } from '../support/persistence.fixture.ts';
+import { step22Double } from '../support/step22-observation-double.ts';
 import { fixtureTemplateTypes } from '../support/template-fixtures.ts';
 import {
   answers,
@@ -695,6 +697,37 @@ describe('Two workers racing a retry (#1403)', () => {
       expect(yield* retryLinksOf(world, intentId)).toHaveLength(1);
       expect(handoff.calls[1]?.attemptId).toBe(yield* attemptIdOf(intentId, 2));
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live(
+    '[race] an acceptance of the earlier attempt proven between the read and the begin of the retry: the retry is not begun and nothing is sent again',
+    () =>
+      Effect.gen(function* acceptanceBeforeRetryBegins() {
+        const world = yield* setup({ types: [recoverableType()] });
+        const handoff = sequence(answers.rateLimited, answers.accepted);
+        const { intentId } = yield* decideOne(world);
+        yield* stepWith(world, handoff, intentId);
+        const [first] = yield* attemptsOf(world, intentId);
+        expect(first?.state).toBe('REJECTED');
+        // the provider had in fact taken the first submission: its acceptance is proven after the worker decided to retry
+        const lateAcceptance = around(world, BEGIN, (transaction) =>
+          ingest(
+            world,
+            step22Double.acceptanceProven(targetOf(world, intentId, first?.attemptId ?? ''), {
+              key: 'late-acceptance-1',
+              observedAt: DateTime.makeUnsafe(Date.UTC(2026, 10, 25, 12, 0)),
+            }),
+          ).pipe(Effect.orDie, Effect.andThen(transaction)),
+        );
+        const processing = yield* stepWith(world, handoff, intentId, world.types, undefined, lateAcceptance);
+        expect(kindOf(processing)).toBe('SKIPPED:RECONCILIATION_REQUIRED');
+        expect(handoff.calls).toHaveLength(1);
+        expect(yield* attemptsOf(world, intentId)).toHaveLength(1);
+        expect(yield* retryLinksOf(world, intentId)).toEqual([]);
+        // every later delivery keeps it so
+        expect(kindOf(yield* stepWith(world, handoff, intentId))).not.toBe('HANDED_OFF');
+        expect(handoff.calls).toHaveLength(1);
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 
   it.live(

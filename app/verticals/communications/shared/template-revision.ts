@@ -203,14 +203,30 @@ const TemplateInForceSchema = Schema.Union([
 ]);
 
 /**
+ * The approval state of a seed text's wording: either nobody who may approve it has confirmed it (`PENDING-APPROVER`),
+ * or the named approver confirmed exactly this version on a date. An approval is a statement about the wording only; it
+ * never puts the text in force.
+ */
+const SeedCopyApprovalSchema = Schema.Union([
+  Schema.Literal('PENDING-APPROVER'),
+  Schema.Struct({
+    approvedBy: Schema.String,
+    approvedOn: Schema.String,
+    state: Schema.Literal('APPROVED'),
+  }),
+]);
+export type SeedCopyApproval = typeof SeedCopyApprovalSchema.Type;
+
+/**
  * One seed text next to the Tenant's own revisions of exactly the same identity. The seed text is content an
- * administrator MAY prepare and activate as an own revision; it is never in force by itself, and no approval of its
- * wording is confirmed yet (R-D1), so the entry says so instead of claiming one.
+ * administrator MAY prepare and activate as an own revision; it is never in force by itself, whatever its approval state
+ * (R-D1): the entry says whether its wording is approved and by whom, and the Tenant's own activated revision is still
+ * the only text ever used.
  */
 export const BuiltInTemplateDefaultEntrySchema = Schema.Struct({
   builtInDefault: Schema.Struct({
     ...ReviewedTextFields,
-    approval: Schema.Literal('PENDING-APPROVER'),
+    approval: SeedCopyApprovalSchema,
     version: Schema.Number,
   }),
   identity: TemplateIdentitySchema,

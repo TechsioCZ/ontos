@@ -131,6 +131,7 @@ const prepare = Effect.fnUntraced(function* run(body: string, note: string | nul
       boundEndpoint,
       content,
       documents: [],
+      pins: [],
       release,
       slotValues: [{ slot: LINK_SLOT, value: Redacted.make(LINK) }],
     });

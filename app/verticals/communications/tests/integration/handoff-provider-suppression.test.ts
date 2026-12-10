@@ -1,6 +1,7 @@
 import { DateTime, Effect } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
+import { around, PERMIT, permitsOf, refusedBy, statesOf } from '../support/call-boundary-world.spec.ts';
 import { decideOne, historyOf, ingest, intentIdAt, targetOf } from '../support/history-world.ts';
 import type { World } from '../support/history-world.ts';
 import { communicationRequest, handoffDouble } from '../support/intake-fixtures.ts';
@@ -28,9 +29,10 @@ const handedOff = Effect.fn('ProviderSuppressionTest.handedOff')(function* send(
   world: World,
   recipient: string,
   occurrenceId: string,
+  providerKey?: string,
 ) {
   const { intentId, requestId } = yield* decideOne(world, recipient, occurrenceId);
-  const processing = yield* stepWith(world, handoffDouble(), intentId);
+  const processing = yield* stepWith(world, handoffDouble(undefined, providerKey), intentId);
   expect(processing.kind).toBe('HANDED_OFF');
   const [attempt] = yield* attemptsOf(world, intentId);
   if (attempt === undefined) {
@@ -43,8 +45,9 @@ const nextMessage = Effect.fn('ProviderSuppressionTest.nextMessage')(function* n
   world: World,
   recipient: string,
   occurrenceId: string,
+  providerKey?: string,
 ) {
-  const handoff = handoffDouble();
+  const handoff = handoffDouble(undefined, providerKey);
   const { intentId, requestId } = yield* decideOne(world, recipient, occurrenceId);
   return { handoff, intentId, processing: yield* stepWith(world, handoff, intentId), requestId };
 });
@@ -92,6 +95,9 @@ const handedOffToSnapshot = Effect.fn('ProviderSuppressionTest.handedOffToSnapsh
   const [attempt] = yield* attemptsOf(world, intentId);
   return { target: targetOf(world, intentId, attempt?.attemptId ?? '') };
 });
+
+const ACCOUNT_X = 'resend:account-x:production';
+const ACCOUNT_Y = 'resend:account-y:production';
 
 const stoppedAsProviderBounce = {
   kind: 'STOPPED',
@@ -171,6 +177,102 @@ describe('a provider block of the original endpoint is fed into the last stoppab
       const first = yield* handedOff(world, 'customer-1', 'occurrence-1');
       yield* ingest(world, step22Double.bounced(first.target, details('suppressed-1'), 'DROPPED_BY_PROVIDER'));
       expect((yield* nextMessage(world, 'customer-1', 'occurrence-2')).processing.kind).toBe('HANDED_OFF');
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live(
+    'a delivery through account Y never lifts a bounce reported through account X; a later delivery through X does (AD-4, T2-6)',
+    () =>
+      Effect.gen(function* accountScopedLift() {
+        const world = yield* setup(['customer-1']);
+        const viaX = yield* handedOff(world, 'customer-1', 'occurrence-1', ACCOUNT_X);
+        const viaY = yield* handedOff(world, 'customer-1', 'occurrence-2', ACCOUNT_Y);
+        const laterViaX = yield* handedOff(world, 'customer-1', 'occurrence-3', ACCOUNT_X);
+        yield* ingest(world, step22Double.bounced(viaX.target, { ...details('bounce-x'), providerKey: ACCOUNT_X }));
+        // #1655 GOLD F9: an account-level block of X is not lifted automatically by a delivery through Y
+        yield* ingest(
+          world,
+          step22Double.delivered(viaY.target, { ...details('delivered-y'), providerKey: ACCOUNT_Y }),
+        );
+        const stillBlocked = yield* nextMessage(world, 'customer-1', 'occurrence-4', ACCOUNT_X);
+        expect(stillBlocked.processing).toMatchObject(stoppedAsProviderBounce);
+        expect(stillBlocked.handoff.calls).toHaveLength(0);
+        // the same account proving delivery later lifts its own block
+        yield* ingest(
+          world,
+          step22Double.delivered(laterViaX.target, { ...details('delivered-x'), providerKey: ACCOUNT_X }),
+        );
+        expect((yield* nextMessage(world, 'customer-1', 'occurrence-5', ACCOUNT_X)).processing.kind).toBe('HANDED_OFF');
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live('a bounce reported through account X never blocks a send through account Y (AD-4, T2-6)', () =>
+    Effect.gen(function* otherAccountSends() {
+      const world = yield* setup(['customer-1']);
+      const viaX = yield* handedOff(world, 'customer-1', 'occurrence-1', ACCOUNT_X);
+      yield* ingest(world, step22Double.bounced(viaX.target, { ...details('bounce-x'), providerKey: ACCOUNT_X }));
+      const viaY = yield* nextMessage(world, 'customer-1', 'occurrence-2', ACCOUNT_Y);
+      expect(viaY.processing.kind).toBe('HANDED_OFF');
+      expect(viaY.handoff.calls).toHaveLength(1);
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live(
+    'a bounce reported through account X blocks the next send through X before any attempt or call permit (AD-4, T2-6)',
+    () =>
+      Effect.gen(function* sameAccountBlocked() {
+        const world = yield* setup(['customer-1']);
+        const viaX = yield* handedOff(world, 'customer-1', 'occurrence-1', ACCOUNT_X);
+        yield* ingest(world, step22Double.bounced(viaX.target, { ...details('bounce-x'), providerKey: ACCOUNT_X }));
+        const blocked = yield* nextMessage(world, 'customer-1', 'occurrence-2', ACCOUNT_X);
+        expect(blocked.processing).toMatchObject(stoppedAsProviderBounce);
+        expect(blocked.handoff.calls).toHaveLength(0);
+        expect(yield* statesOf(world, blocked.intentId)).toEqual([]);
+        expect(yield* permitsOf(world, blocked.intentId)).toEqual([]);
+        const { feed } = yield* historyOf(world, blocked.requestId);
+        expect(feed.messages[0]).toMatchObject({ reason: 'PROVIDER_SUPPRESSED', status: 'SUPPRESSED' });
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live(
+    'a bounce through the bound account recorded between the begin and the permit: no permit, no call, stopped as provider-suppressed',
+    () =>
+      Effect.gen(function* bounceBeforePermit() {
+        const world = yield* setup(['customer-1']);
+        const viaX = yield* handedOff(world, 'customer-1', 'occurrence-1', ACCOUNT_X);
+        const handoff = handoffDouble(undefined, ACCOUNT_X);
+        const { intentId, requestId } = yield* decideOne(world, 'customer-1', 'occurrence-2');
+        const bounceFirst = around(world, PERMIT, (transaction) =>
+          ingest(world, step22Double.bounced(viaX.target, { ...details('bounce-x'), providerKey: ACCOUNT_X })).pipe(
+            Effect.orDie,
+            Effect.andThen(transaction),
+          ),
+        );
+        const processing = yield* stepWith(world, handoff, intentId, world.types, undefined, bounceFirst);
+        expect(processing).toMatchObject(stoppedAsProviderBounce);
+        expect(handoff.calls).toHaveLength(0);
+        expect(yield* permitsOf(world, intentId)).toEqual([]);
+        const [attempt] = yield* attemptsOf(world, intentId);
+        expect(attempt).toMatchObject({ evidence: refusedBy('BLOCKED'), state: 'NOT_ATTEMPTED' });
+        const { feed } = yield* historyOf(world, requestId);
+        expect(feed.messages[0]).toMatchObject({ reason: 'PROVIDER_SUPPRESSED', status: 'SUPPRESSED' });
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live('a bounce through account Y recorded between the begin and the permit does not stop a send through X', () =>
+    Effect.gen(function* otherAccountBeforePermit() {
+      const world = yield* setup(['customer-1']);
+      const viaY = yield* handedOff(world, 'customer-1', 'occurrence-1', ACCOUNT_Y);
+      const handoff = handoffDouble(undefined, ACCOUNT_X);
+      const { intentId } = yield* decideOne(world, 'customer-1', 'occurrence-2');
+      const bounceFirst = around(world, PERMIT, (transaction) =>
+        ingest(world, step22Double.bounced(viaY.target, { ...details('bounce-y'), providerKey: ACCOUNT_Y })).pipe(
+          Effect.orDie,
+          Effect.andThen(transaction),
+        ),
+      );
+      expect((yield* stepWith(world, handoff, intentId, world.types, undefined, bounceFirst)).kind).toBe('HANDED_OFF');
+      expect(handoff.calls).toHaveLength(1);
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 

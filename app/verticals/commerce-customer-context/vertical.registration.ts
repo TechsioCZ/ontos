@@ -15,6 +15,7 @@ import { applyCustomerGroupMembershipSourceAction } from './src/actions/apply-cu
 import { archiveCustomerGroupAction } from './src/actions/archive-customer-group.action.ts';
 import { archiveCustomerProfileAction } from './src/actions/archive-customer-profile.action.ts';
 import { assignCommerceQuantityRuleAction } from './src/actions/assign-commerce-quantity-rule.action.ts';
+import { assignConsentPortalRolesAction } from './src/actions/assign-consent-portal-roles.action.ts';
 import { assignCounterpartyPriceGroupAction } from './src/actions/assign-counterparty-price-group.action.ts';
 import { assignCustomerGroupAction } from './src/actions/assign-customer-group.action.ts';
 import { assignCustomerPriceGroupAction } from './src/actions/assign-customer-price-group.action.ts';
@@ -108,6 +109,7 @@ import { portalAuthProtectedReleaseRead } from './src/api/portal-auth-protected-
 import { portalCounterpartySubjectsRead } from './src/api/portal-counterparty-subjects.read.ts';
 import { preparePurchaseProposalBasisAction } from './src/actions/prepare-purchase-proposal-basis.action.ts';
 import { pricingPurchaseContextVerificationRead } from './src/api/pricing-purchase-context-verification.read.ts';
+import { privacyRetentionObligationsRead } from './src/api/privacy-retention-obligations.read.ts';
 import { purchaseCurrencyResolutionRead } from './src/api/purchase-currency-resolution.read.ts';
 import { purchaseLimitEvaluationRead } from './src/api/purchase-limit-evaluation.read.ts';
 import { purchaseLimitPolicyReadRead } from './src/api/purchase-limit-policy-read.read.ts';
@@ -185,6 +187,7 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
     archiveCustomerGroupAction,
     archiveCustomerProfileAction,
     assignCommerceQuantityRuleAction,
+    assignConsentPortalRolesAction,
     assignCounterpartyPriceGroupAction,
     assignCustomerGroupAction,
     assignCustomerPriceGroupAction,
@@ -343,6 +346,7 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
       'pricing-purchase-context-verification': () =>
         import('./src/api/pricing-purchase-context-verification-client.ts'),
       'privacy-measure-execution': () => import('./src/api/privacy-measure-execution-client.ts'),
+      'privacy-retention-obligations': () => import('./src/api/privacy-retention-obligations-client.ts'),
       'profile-reconciliation-read': () => import('./src/api/profile-reconciliation-read-client.ts'),
       'purchase-currency-policy-current': () => import('./src/api/purchase-currency-policy-current-client.ts'),
       'purchase-currency-resolution': () => import('./src/api/purchase-currency-resolution-client.ts'),
@@ -467,6 +471,7 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
     portalAuthProtectedReleaseRead,
     portalCounterpartySubjectsRead,
     pricingPurchaseContextVerificationRead,
+    privacyRetentionObligationsRead,
     purchaseCurrencyResolutionRead,
     purchasingContextResolutionRead,
     retailConsentBindingRead,

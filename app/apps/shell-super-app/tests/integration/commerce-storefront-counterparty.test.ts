@@ -2,14 +2,12 @@ import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { Effect, Layer, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
-import {
-  StorefrontCounterpartyAccessChangeGrantResponseSchema,
-  StorefrontCounterpartyAccessChangeRevokeResponseSchema,
-} from '../../../../packages/commerce-storefront-api-contracts/src/counterparty-access-change.ts';
+import { StorefrontCounterpartyAccessChangeGrantResponseSchema } from '../../../../packages/commerce-storefront-api-contracts/src/counterparty-access-change.ts';
 import { StorefrontCounterpartyAccessListResponseSchema } from '../../../../packages/commerce-storefront-api-contracts/src/counterparty-access.ts';
 import {
   StorefrontCounterpartyProfileAddressDefaultsReadResponseSchema,
   StorefrontCounterpartyProfileAddressListResponseSchema,
+  StorefrontCounterpartyProfileAddressReadResponseSchema,
   StorefrontCounterpartyProfileReadResponseSchema,
 } from '../../../../packages/commerce-storefront-api-contracts/src/counterparty-profile.ts';
 import { StorefrontMeReadResponseSchema } from '../../../../packages/commerce-storefront-api-contracts/src/me.ts';
@@ -59,8 +57,12 @@ import {
 /*
  * The B2B routes of the composed Commerce Storefront API (#1418-#1423, #1427 rows ID-08, ACT-01, ACT-03, ACT-04): the
  * Counterparties a signed-in representative may act for, the purchasing profile and shared address book of one, and
- * access granted and revoked through Customer Context's published Actions while the sessions stay valid.
+ * access granted and revoked through Customer Context's published Actions while the sessions stay valid. A change is
+ * repeated by sending the same request with the same Idempotency-Key (ADR-0037).
  */
+
+/** Where the storefront calls the API; a `Location` names a path under it. */
+const apiBase = '/commerce-storefront-api-api/storefront/v1';
 
 const B2B_APP = 'shop-b2b';
 /** Distinct enough to be looked for in every log: none of them may be there. */
@@ -78,8 +80,9 @@ const decoded = Effect.fn(function* decoded<Value, Encoded>(
   world: World,
   answer: Answer,
   schema: Schema.Codec<Value, Encoded>,
+  status = 200,
 ) {
-  yield* expectStatus(world, answer, 200);
+  yield* expectStatus(world, answer, status);
   expect(answer.headers.get('cache-control')).toBe('no-store');
   return Schema.decodeUnknownSync(Schema.fromJsonString(schema))(answer.text);
 });
@@ -87,6 +90,7 @@ const decoded = Effect.fn(function* decoded<Value, Encoded>(
 interface Request {
   readonly body?: Schema.JsonObject;
   readonly idempotencyKey?: string;
+  readonly ifMatch?: string;
   readonly method?: string;
 }
 
@@ -94,8 +98,8 @@ interface Request {
 const sessionOf = (world: World, bearer: string, cookie: string) => {
   const call = (path: string, request: Request = {}) =>
     world.storefrontCall({ bearer, channel: 'B2B', cookie, path, ...request });
-  const change = Effect.fn(function* change(path: string, body: Schema.JsonObject, method = 'POST') {
-    return yield* call(path, { body, idempotencyKey: yield* uuid, method });
+  const change = Effect.fn(function* change(path: string, request: Omit<Request, 'idempotencyKey'> = {}) {
+    return yield* call(path, { method: 'POST', ...request, idempotencyKey: yield* uuid });
   });
   return { call, change };
 };
@@ -210,67 +214,61 @@ const readsOnlyWithTheExactPermission = Effect.fn(function* readsOnlyPermitted(
   );
   yield* expectProblem(
     world,
-    yield* session.call(`counterparties/${bought.counterpartyId}/access`),
+    yield* session.call(`counterparties/${bought.counterpartyId}/access-grants`),
     403,
     'PROFILE_ACCESS_DENIED',
   );
 });
 
+/** One change as the storefront sends it, and the same key with another content. */
 interface Change {
-  readonly body: Schema.JsonObject;
-  /** The same key with another canonical business input. */
-  readonly changed: Schema.JsonObject;
-  readonly method?: string;
+  readonly changed: Omit<Request, 'idempotencyKey' | 'method'>;
+  readonly method: 'DELETE' | 'PATCH' | 'POST' | 'PUT';
+  /** Another signed-in person who sends the very same request under the same key, and must neither change nor learn anything. */
+  readonly other?: Session;
   readonly path: string;
-  /** The committed change as the storefront asks about it afterwards, and a person who must learn nothing. */
-  readonly resolution?: { readonly change: Schema.JsonObject; readonly other: Session; readonly path: string };
+  readonly request: Omit<Request, 'idempotencyKey' | 'method'>;
+  /** `201` for a create, `204` for a removal, `200` otherwise. */
+  readonly status: 200 | 201 | 204;
 }
 
-/** The owner confirms the representative's committed change, and tells another signed-in person nothing (#1423). */
-const resolvesOwnCommit = Effect.fn(function* resolvesOwnCommit(
-  world: World,
-  session: Session,
-  input: {
-    readonly change: Schema.JsonObject;
-    readonly idempotencyKey: string;
-    readonly other?: Session;
-    readonly path: string;
-  },
-) {
-  const { change, idempotencyKey, other, path } = input;
-  const ask = (asking: Session) => asking.call(path, { body: { change, idempotencyKey }, method: 'POST' });
-  const answer = yield* ask(session);
-  yield* expectStatus(world, answer, 200);
-  expect(answer.text).toContain('"retryCommand":false');
-  expect(answer.text).toContain('"state":"COMMITTED"');
-  if (other !== undefined) {
-    yield* expectProblem(world, yield* ask(other), 404, 'CUSTOMER_DATA_NOT_FOUND');
-  }
-});
+/** The entity tag of a revision, as `ETag` answers it and `If-Match` states it. */
+const entityTag = (revision: number) => `"${revision}"`;
 
 /**
- * ACT-04 for one Counterparty Action: the same key and content answer the committed reply again, other content under
- * the key is the owner's 409, and Core holds one succeeded invocation of the key.
+ * ACT-04 for one Counterparty Action: the same request under the same key answers the committed reply again, marked
+ * `Idempotent-Replayed`; other content under the key is `422`; another person's identical request is refused and
+ * answered nothing of the first; and Core holds one succeeded invocation of the key.
  */
 const changesOnce = Effect.fn(function* changesOnce(world: World, session: Session, step: Change) {
   const idempotencyKey = yield* uuid;
-  const send = (body: Schema.JsonObject) =>
-    session.call(step.path, { body, idempotencyKey, method: step.method ?? 'POST' });
-  const first = yield* send(step.body);
-  yield* expectStatus(world, first, 200);
-  const again = yield* send(step.body);
-  expect({ status: again.status, text: again.text }).toStrictEqual({ status: 200, text: first.text });
-  yield* expectProblem(world, yield* send(step.changed), 409, 'ACTION_IDEMPOTENCY_CONFLICT');
+  const send = (request: Change['request'], asking = session) =>
+    asking.call(step.path, { ...request, idempotencyKey, method: step.method });
+  const first = yield* send(step.request);
+  yield* expectStatus(world, first, step.status);
+  expect(first.headers.get('idempotent-replayed')).toBeNull();
+  const again = yield* send(step.request);
+  expect({ status: again.status, text: again.text }).toStrictEqual({ status: step.status, text: first.text });
+  expect(again.headers.get('idempotent-replayed')).toBe('true');
+  for (const header of ['etag', 'location']) {
+    expect(again.headers.get(header), header).toBe(first.headers.get(header));
+  }
+  yield* expectProblem(world, yield* send(step.changed), 422, 'ACTION_IDEMPOTENCY_CONFLICT');
+  if (step.other !== undefined) {
+    const foreign = yield* send(step.request, step.other);
+    expect(foreign.status, foreign.text).toBeGreaterThanOrEqual(400);
+    expect(foreign.headers.get('idempotent-replayed')).toBeNull();
+    if (first.text !== '') {
+      expect(foreign.text).not.toBe(first.text);
+    }
+  }
   const invocations = yield* world.accessCase.admin
     .unsafe<{ readonly status: string }>(
       `select status from core.action_invocations
-       where tenant_id = '${world.tenantA}' and idempotency_key = '${idempotencyKey}'`,
+       where tenant_id = '${world.tenantA}' and idempotency_key = '${idempotencyKey}' and status = 'succeeded'`,
     )
     .pipe(Effect.orDie);
   expect(invocations).toStrictEqual([{ status: 'succeeded' }]);
-  if (step.resolution !== undefined) {
-    yield* resolvesOwnCommit(world, session, { ...step.resolution, idempotencyKey });
-  }
   return first;
 });
 
@@ -281,82 +279,81 @@ const maintainsTheSharedAddressBook = Effect.fn(function* maintainsAddressBook(
   { administered, bought }: Counterparties,
 ) {
   const book = profilePath(administered);
-  const idempotencyKey = yield* uuid;
-  const add = () => session.call(`${book}/addresses`, { body: newAddress, idempotencyKey, method: 'POST' });
-  const added = yield* decoded(world, yield* add(), StorefrontRetailAddressBookAddResponseSchema);
-  expect(added).toMatchObject({ address: { label: newAddress.label, postalAddress }, outcome: 'ADDED' });
-  const repeated = yield* decoded(world, yield* add(), StorefrontRetailAddressBookAddResponseSchema);
-  expect(repeated).toStrictEqual(added);
-  yield* resolvesOwnCommit(world, session, {
-    change: { operation: 'add', request: newAddress },
-    idempotencyKey,
-    path: `${book}/change-resolutions`,
+  const added = yield* changesOnce(world, session, {
+    changed: { body: { ...newAddress, label: 'Jiný' } },
+    method: 'POST',
+    path: `${book}/addresses`,
+    request: { body: newAddress },
+    status: 201,
   });
-  yield* expectProblem(
-    world,
-    yield* session.call(`${book}/addresses`, {
-      body: { ...newAddress, label: 'Jiný' },
-      idempotencyKey,
-      method: 'POST',
-    }),
-    409,
-    'ACTION_IDEMPOTENCY_CONFLICT',
-  );
-  const { addressId, revision } = added.address;
+  const addition = yield* decoded(world, added, StorefrontRetailAddressBookAddResponseSchema, 201);
+  expect(addition).toMatchObject({ address: { label: newAddress.label, postalAddress }, outcome: 'ADDED' });
+  const { addressId, revision } = addition.address;
+  // The created address is read where `Location` names it, at the revision `ETag` names.
+  expect(added.headers.get('location')).toBe(`${apiBase}/${book}/addresses/${addressId}`);
+  expect(added.headers.get('etag')).toBe(entityTag(revision));
   const list = yield* decoded(
     world,
     yield* session.call(`${book}/addresses`),
     StorefrontCounterpartyProfileAddressListResponseSchema,
   );
   expect(list.addresses.map((address) => address.addressId)).toStrictEqual([addressId]);
-  yield* expectStatus(world, yield* session.call(`${book}/addresses/${addressId}`), 200);
+  const read = yield* session.call(`${book}/addresses/${addressId}`);
+  expect(yield* decoded(world, read, StorefrontCounterpartyProfileAddressReadResponseSchema)).toMatchObject({
+    address: { addressId, revision },
+  });
+  expect(read.headers.get('etag')).toBe(entityTag(revision));
 
-  const defaults = () =>
-    session
-      .call(`${book}/address-defaults`)
-      .pipe(
-        Effect.flatMap((answer) =>
-          decoded(world, answer, StorefrontCounterpartyProfileAddressDefaultsReadResponseSchema),
-        ),
-      );
+  /** The defaults and their revision, as the storefront reads them before it changes them. */
+  const defaults = Effect.fn(function* defaults() {
+    const answer = yield* session.call(`${book}/default-addresses`);
+    const body = yield* decoded(world, answer, StorefrontCounterpartyProfileAddressDefaultsReadResponseSchema);
+    expect(answer.headers.get('etag')).toBe(entityTag(body.defaults.revision));
+    return body.defaults;
+  });
   for (const kind of ['billing', 'delivery']) {
-    const before = (yield* defaults()).defaults.revision;
+    const before = (yield* defaults()).revision;
     yield* changesOnce(world, session, {
-      body: { addressId, expectedDefaultsRevision: before },
-      changed: { addressId, expectedDefaultsRevision: before + 5 },
+      changed: { body: { addressId }, ifMatch: entityTag(before + 5) },
       method: 'PUT',
-      path: `${book}/address-defaults/${kind}`,
+      path: `${book}/default-addresses/${kind}`,
+      request: { body: { addressId }, ifMatch: entityTag(before) },
+      status: 200,
     });
   }
-  expect((yield* defaults()).defaults).toMatchObject({ billingAddressId: addressId, deliveryAddressId: addressId });
+  expect(yield* defaults()).toMatchObject({ billingAddressId: addressId, deliveryAddressId: addressId });
   for (const kind of ['billing', 'delivery']) {
-    const before = (yield* defaults()).defaults.revision;
-    yield* changesOnce(world, session, {
-      body: { expectedDefaultsRevision: before },
-      changed: { expectedDefaultsRevision: before + 5 },
-      path: `${book}/address-defaults/${kind}/removal`,
+    const before = (yield* defaults()).revision;
+    const cleared = yield* changesOnce(world, session, {
+      changed: { ifMatch: entityTag(before + 5) },
+      method: 'DELETE',
+      path: `${book}/default-addresses/${kind}`,
+      request: { ifMatch: entityTag(before) },
+      status: 204,
     });
+    expect(cleared.text).toBe('');
   }
-  const updated = yield* decoded(
-    world,
-    yield* changesOnce(world, session, {
-      body: { expectedRevision: revision, label: renamedLabel },
-      changed: { expectedRevision: revision, label: 'Pobočka' },
-      method: 'PUT',
-      path: `${book}/addresses/${addressId}`,
-    }),
-    StorefrontRetailAddressBookUpdateResponseSchema,
-  );
+  const renamed = yield* changesOnce(world, session, {
+    changed: { body: { label: 'Pobočka' }, ifMatch: entityTag(revision) },
+    method: 'PATCH',
+    path: `${book}/addresses/${addressId}`,
+    request: { body: { label: renamedLabel }, ifMatch: entityTag(revision) },
+    status: 200,
+  });
+  const updated = yield* decoded(world, renamed, StorefrontRetailAddressBookUpdateResponseSchema);
   expect(updated.address.label).toBe(renamedLabel);
+  expect(renamed.headers.get('etag')).toBe(entityTag(updated.address.revision));
   yield* changesOnce(world, session, {
-    body: { expectedRevision: updated.address.revision },
-    changed: { expectedRevision: updated.address.revision + 1 },
-    path: `${book}/addresses/${addressId}/removal`,
+    changed: { ifMatch: entityTag(updated.address.revision + 1) },
+    method: 'DELETE',
+    path: `${book}/addresses/${addressId}`,
+    request: { ifMatch: entityTag(updated.address.revision) },
+    status: 204,
   });
   // Using a shared address book is not managing it.
   yield* expectProblem(
     world,
-    yield* session.change(`${profilePath(bought)}/addresses`, newAddress),
+    yield* session.change(`${profilePath(bought)}/addresses`, { body: newAddress }),
     403,
     'ACTION_PERMISSION_DENIED',
   );
@@ -376,7 +373,7 @@ const neverAnswersACacheableDifference = Effect.fn(function* neverAnswersCacheab
   const paths = [
     'me',
     `${profilePath(administered)}/addresses`,
-    `counterparties/${administered.counterpartyId}/access`,
+    `counterparties/${administered.counterpartyId}/access-grants`,
   ];
   const differing: string[] = [];
   for (const path of paths) {
@@ -408,7 +405,7 @@ const delegatesAndRevokesAccess = Effect.fn(function* delegatesAccess(
 ) {
   const { bearer, representative } = input;
   const { administered, bought, colleague } = seeded;
-  const access = `counterparties/${administered.counterpartyId}/access`;
+  const access = `counterparties/${administered.counterpartyId}/access-grants`;
   const colleagueSession = sessionOf(world, bearer, yield* signIn(world, colleague.email));
   const statement = {
     permission: 'counterparty.address_book.use',
@@ -419,22 +416,18 @@ const delegatesAndRevokesAccess = Effect.fn(function* delegatesAccess(
   yield* expectProblem(world, yield* colleagueSession.call('me'), 403, 'PROFILE_ACCESS_DENIED');
 
   const otherPermission = { ...statement, permission: 'counterparty.profile.read' };
-  const granted = yield* decoded(
-    world,
-    yield* changesOnce(world, representative, {
-      body: statement,
-      changed: otherPermission,
-      path: access,
-      resolution: {
-        change: { operation: 'grant', request: statement },
-        other: colleagueSession,
-        path: `${access}/change-resolutions`,
-      },
-    }),
-    StorefrontCounterpartyAccessChangeGrantResponseSchema,
-  );
+  const created = yield* changesOnce(world, representative, {
+    changed: { body: otherPermission },
+    method: 'POST',
+    other: colleagueSession,
+    path: access,
+    request: { body: statement },
+    status: 201,
+  });
+  const granted = yield* decoded(world, created, StorefrontCounterpartyAccessChangeGrantResponseSchema, 201);
   expect(granted).toMatchObject({ grant: { ...statement, state: 'ACTIVE' }, outcome: 'APPLIED' });
   const { grantId } = granted.grant;
+  expect(created.headers.get('location')).toBe(`${apiBase}/${access}/${grantId}`);
   expect(yield* subjectsOf(world, colleagueSession)).toStrictEqual([
     {
       counterpartyId: administered.counterpartyId,
@@ -445,7 +438,12 @@ const delegatesAndRevokesAccess = Effect.fn(function* delegatesAccess(
   yield* expectStatus(world, yield* colleagueSession.call(`${profilePath(administered)}/addresses`), 200);
   yield* expectProblem(world, yield* colleagueSession.call(access), 403, 'PROFILE_ACCESS_DENIED');
   yield* neverAnswersACacheableDifference({ colleague: colleagueSession, representative }, seeded);
-  yield* expectProblem(world, yield* colleagueSession.change(access, statement), 403, 'ACTION_PERMISSION_DENIED');
+  yield* expectProblem(
+    world,
+    yield* colleagueSession.change(access, { body: statement }),
+    403,
+    'ACTION_PERMISSION_DENIED',
+  );
 
   const listed = yield* decoded(
     world,
@@ -459,7 +457,7 @@ const delegatesAndRevokesAccess = Effect.fn(function* delegatesAccess(
   // Only customer-delegable permissions can be granted, and only within the administrator's own Counterparty.
   yield* expectProblem(
     world,
-    yield* representative.change(access, { ...statement, permission: 'counterparty.address_book.manage' }),
+    yield* representative.change(access, { body: { ...statement, permission: 'counterparty.address_book.manage' } }),
     422,
     'ACTION_INVALID_INPUT',
   );
@@ -467,38 +465,44 @@ const delegatesAndRevokesAccess = Effect.fn(function* delegatesAccess(
   for (const undelivered of ['counterparty.purchase.submit', 'counterparty.approval.decide']) {
     yield* expectProblem(
       world,
-      yield* representative.change(access, { ...statement, permission: undelivered }),
+      yield* representative.change(access, { body: { ...statement, permission: undelivered } }),
       400,
       'REQUEST_INVALID',
     );
   }
   yield* expectProblem(
     world,
-    yield* representative.change(`counterparties/${bought.counterpartyId}/access`, statement),
+    yield* representative.change(`counterparties/${bought.counterpartyId}/access-grants`, { body: statement }),
     403,
     'ACTION_PERMISSION_DENIED',
   );
 
-  const removal = `${access}/${grantId}/removal`;
-  const mismatched = yield* decoded(
-    world,
-    yield* representative.change(removal, { ...statement, permission: 'counterparty.profile.read' }),
-    StorefrontCounterpartyAccessChangeRevokeResponseSchema,
-  );
-  expect(mismatched).toStrictEqual({ outcome: 'SCOPE_MISMATCH' });
-  // A grant id that names no grant of this Counterparty is a final refusal, never an answer to retry.
+  // A grant id that names no grant of this Counterparty is not found, and nothing is revoked.
   yield* expectProblem(
     world,
-    yield* representative.change(`${access}/${yield* uuid}/removal`, statement),
-    403,
-    'ACTION_PERMISSION_DENIED',
+    yield* representative.change(`${access}/${yield* uuid}`, { method: 'DELETE' }),
+    404,
+    'CUSTOMER_DATA_NOT_FOUND',
   );
-  const revoked = yield* decoded(
+  // The representative's own profile-read grant is another content under the same key: it stays as it is.
+  const own = (permission: string) => listed.grants.find((grant) => grant.permission === permission)?.grantId ?? '';
+  const revocation = yield* uuid;
+  const revoke = (id: string) =>
+    representative.call(`${access}/${id}`, { idempotencyKey: revocation, method: 'DELETE' });
+  const revoked = yield* revoke(grantId);
+  yield* expectStatus(world, revoked, 204);
+  expect(revoked.text).toBe('');
+  const repeated = yield* revoke(grantId);
+  expect({ status: repeated.status, text: repeated.text }).toStrictEqual({ status: 204, text: '' });
+  expect(repeated.headers.get('idempotent-replayed')).toBe('true');
+  yield* expectProblem(world, yield* revoke(own('counterparty.profile.read')), 422, 'ACTION_IDEMPOTENCY_CONFLICT');
+  const afterwards = yield* decoded(
     world,
-    yield* changesOnce(world, representative, { body: statement, changed: otherPermission, path: removal }),
-    StorefrontCounterpartyAccessChangeRevokeResponseSchema,
+    yield* representative.call(access),
+    StorefrontCounterpartyAccessListResponseSchema,
   );
-  expect(revoked).toMatchObject({ grant: { grantId, state: 'REVOKED' }, outcome: 'REVOKED' });
+  expect(afterwards.grants).toContainEqual({ ...statement, grantId, state: 'REVOKED' });
+  expect(afterwards.grants.find((grant) => grant.permission === 'counterparty.profile.read')?.state).toBe('ACTIVE');
   yield* expectProblem(
     world,
     yield* colleagueSession.call(`${profilePath(administered)}/addresses`),
@@ -508,23 +512,63 @@ const delegatesAndRevokesAccess = Effect.fn(function* delegatesAccess(
   yield* expectProblem(world, yield* colleagueSession.call('me'), 403, 'PROFILE_ACCESS_DENIED');
 
   // The only access administrator keeps its access, and a `STOREFRONT` grant names the calling storefront alone.
-  const own = listed.grants.find((grant) => grant.permission === 'counterparty.access.manage');
+  yield* expectProblem(
+    world,
+    yield* representative.change(`${access}/${own('counterparty.access.manage')}`, { method: 'DELETE' }),
+    403,
+    'ACTION_PERMISSION_DENIED',
+  );
   const kept = yield* decoded(
     world,
-    yield* representative.change(`${access}/${own?.grantId ?? ''}/removal`, {
-      permission: 'counterparty.access.manage',
-      principalId: seeded.representative.principalId,
-      scope: 'COUNTERPARTY',
-    }),
-    StorefrontCounterpartyAccessChangeRevokeResponseSchema,
+    yield* representative.call(access),
+    StorefrontCounterpartyAccessListResponseSchema,
   );
-  expect(kept).toMatchObject({ grant: { state: 'ACTIVE' }, outcome: 'LAST_ADMIN_PROTECTED' });
+  expect(kept.grants.find((grant) => grant.permission === 'counterparty.access.manage')?.state).toBe('ACTIVE');
   const scoped = yield* decoded(
     world,
-    yield* representative.change(access, { ...statement, scope: 'STOREFRONT' }),
+    yield* representative.change(access, { body: { ...statement, scope: 'STOREFRONT' } }),
     StorefrontCounterpartyAccessChangeGrantResponseSchema,
+    201,
   );
   expect(scoped).toMatchObject({ grant: { scope: 'STOREFRONT' }, outcome: 'APPLIED' });
+});
+
+/** A path of an invitation of the Counterparty that nobody was invited by. */
+const unknownInvitation = (counterpartyId: string) =>
+  uuid.pipe(
+    Effect.map((invitationId) => `counterparties/${counterpartyId}/invitations/${invitationId}?scope=COUNTERPARTY`),
+  );
+
+/**
+ * Revoking an invitation that does not exist (#326); creating, resending and revoking one is proven with Party Registry
+ * running (`commerce-storefront-invitations`). The revoke states its revision and reaches Customer Context, which
+ * refuses an invitation the administered Counterparty does not have as one it cannot change, and a Counterparty the
+ * representative may not administer as not theirs.
+ */
+const revokesOnlyAnInvitationItHolds = Effect.fn(function* revokesOnlyAnInvitationItHolds(
+  world: World,
+  representative: Session,
+  { administered, bought }: Counterparties,
+) {
+  const unknown = yield* unknownInvitation(administered.counterpartyId);
+  yield* expectProblem(
+    world,
+    yield* representative.change(unknown, { method: 'DELETE' }),
+    428,
+    'ACTION_REVISION_REQUIRED',
+  );
+  yield* expectProblem(
+    world,
+    yield* representative.change(unknown, { ifMatch: '"1"', method: 'DELETE' }),
+    422,
+    'ACTION_INVALID_INPUT',
+  );
+  yield* expectProblem(
+    world,
+    yield* representative.change(yield* unknownInvitation(bought.counterpartyId), { ifMatch: '"1"', method: 'DELETE' }),
+    403,
+    'ACTION_PERMISSION_DENIED',
+  );
 });
 
 /** The Channel is part of every route, and a Retail request opens no Counterparty. */
@@ -612,6 +656,7 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 secon
               yield* readsOnlyWithTheExactPermission(world, representative, seeded);
               yield* maintainsTheSharedAddressBook(world, representative, seeded);
               yield* delegatesAndRevokesAccess(world, { bearer, representative }, seeded);
+              yield* revokesOnlyAnInvitationItHolds(world, representative, seeded);
               const correlationId = yield* followedCorrelationId('counterparty');
               const path = profilePath(seeded.administered);
               yield* expectStatus(

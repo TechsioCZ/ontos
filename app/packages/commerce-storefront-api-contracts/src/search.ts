@@ -1,9 +1,24 @@
 import { Match, Option, Order, Schema } from 'effect';
+import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
+
+import { storefrontEndpoints } from './annotations.ts';
+import { StorefrontChannelBoundary } from './channel-boundary.ts';
+import {
+  anonymousSearchCodes,
+  anonymousVisitor,
+  edgeTest,
+  publicRead,
+  STOREFRONT_PRODUCT_SEARCH,
+  STOREFRONT_SEARCH,
+  STOREFRONT_SEARCH_SUGGESTIONS,
+} from './endpoint-facts.ts';
+import { storefrontProblemSchemas } from './problems.ts';
 
 /*
  * The public questions and answers of Storefront Search: a Product search, a Full Search of Products, Categories and
- * Content, and suggestions for the text typed so far. A question is the whole JSON body of one POST, so the text a
- * customer typed never travels in a URL, a header, a correlation id or a log. These schemas belong to this edge: the
+ * Content, and suggestions for the text typed so far. Each is a question (ADR-0037, decision 8, proposed): the whole
+ * question is the JSON body of one POST that answers 200 and creates nothing, so the text a customer typed never
+ * travels in a URL, a header, a correlation id or a log. These schemas belong to this edge: the
  * edge maps every question to Commerce Search and projects every answer field by field, so a change of the owner's
  * contract never changes this one unseen.
  */
@@ -344,3 +359,61 @@ export const StorefrontSearchSuggestionsResponseSchema = Schema.Union([
   StorefrontSearchSuggestionsSchema,
 ]);
 export type StorefrontSearchSuggestionsResponse = typeof StorefrontSearchSuggestionsResponseSchema.Type;
+
+/** A restarted continuation is the one refusal a paged question adds. */
+const pagedSearchCodes = [...anonymousSearchCodes, 'SEARCH_RESTART_REQUIRED'] as const;
+
+/** The edge's own test drives each question through the boundary, with Storefront Registry and Search scripted. */
+const searchTests = [edgeTest('search-routes', 'RD-01')];
+
+const searchEndpoints = [
+  HttpApiEndpoint.post('list', '/storefront/v1/product-searches', {
+    error: storefrontProblemSchemas,
+    payload: StorefrontProductSearchRequestSchema,
+    success: StorefrontProductSearchResponseSchema,
+  }),
+  HttpApiEndpoint.post('full', '/storefront/v1/searches', {
+    error: storefrontProblemSchemas,
+    payload: StorefrontSearchRequestSchema,
+    success: StorefrontSearchResponseSchema,
+  }),
+  HttpApiEndpoint.post('suggestions', '/storefront/v1/search-suggestions', {
+    error: storefrontProblemSchemas,
+    payload: StorefrontSearchSuggestionsRequestSchema,
+    success: StorefrontSearchSuggestionsResponseSchema,
+  }),
+] as const;
+
+export const SearchChannelApi = HttpApi.make('SearchChannelApi').add(
+  HttpApiGroup.make('search')
+    .add(...searchEndpoints)
+    .middleware(StorefrontChannelBoundary)
+    .annotateMerge(
+      storefrontEndpoints(searchEndpoints, {
+        full: publicRead({
+          audience: anonymousVisitor,
+          errorCodes: pagedSearchCodes,
+          ownerOperations: [STOREFRONT_SEARCH],
+          positive: searchTests,
+          purpose:
+            'A question (ADR-0037, decision 8, proposed): Products, Categories and Content an anonymous visitor may see for one query, sent as the JSON body of a POST that answers 200 and creates nothing. `cursor` and `limit` page the Products; a cursor of a result that is no longer served answers SEARCH_RESTART_REQUIRED. A group the Tenant or storefront turned off answers its `disabled` state.',
+        }),
+        list: publicRead({
+          audience: anonymousVisitor,
+          errorCodes: pagedSearchCodes,
+          ownerOperations: [STOREFRONT_PRODUCT_SEARCH],
+          positive: searchTests,
+          purpose:
+            'A question (ADR-0037, decision 8, proposed): the ranked, faceted Product listing for a query, filters or both, sent as the JSON body of a POST that answers 200 and creates nothing. Unlike `products.list`, the unfiltered catalogue page, it searches, filters, sorts and counts. A cursor of a result that is no longer served answers SEARCH_RESTART_REQUIRED: start again from the first page.',
+        }),
+        suggestions: publicRead({
+          audience: anonymousVisitor,
+          errorCodes: anonymousSearchCodes,
+          ownerOperations: [STOREFRONT_SEARCH_SUGGESTIONS],
+          positive: searchTests,
+          purpose:
+            'A question (ADR-0037, decision 8, proposed): suggestions of Products, Categories and Content for the text typed so far, sent as the JSON body of a POST that answers 200 and creates nothing.',
+        }),
+      }),
+    ),
+);
