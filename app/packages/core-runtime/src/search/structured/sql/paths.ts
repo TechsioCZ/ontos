@@ -36,6 +36,7 @@ import {
   structuredSqlInteger,
   structuredSqlList,
   structuredSqlName,
+  structuredScopePredicate,
   structuredTextArray,
   structuredTextSource,
 } from './candidates.ts';
@@ -505,7 +506,8 @@ const termsHeldSql = (source: StructuredValueSource, facet: string, ids: readonl
     return SQL_FALSE;
   }
   const selected = structuredIntegerArray(ids);
-  const segmented = sql`exists (select 1 from ${SEGMENTS} where ${segmentsWhere(source, STRUCTURED_KEY_KIND_TERM, oneKey(facet))} and s.key_ids && ${selected})`;
+  // Do not turn the keyed existence check into a hash of matching segments across all entries.
+  const segmented = sql`exists (select 1 from ${SEGMENTS} where ${segmentsWhere(source, STRUCTURED_KEY_KIND_TERM, oneKey(facet))} and s.key_ids && ${selected} offset 0)`;
   return source.level === UNIFORM_VALUES
     ? segmented
     : sql`(case when ${source.segmented} then ${segmented} else coalesce(${source.termIds} && ${selected}, false) end)`;
@@ -798,8 +800,9 @@ const memberRowsSql = (plan: StructuredSqlPlan, mode: StructuredPathsMode): SQL 
     ...memberSelectorsSql(plan),
     ...(mode.details ? [sql`${bitArray} as bits`] : []),
   ]);
-  const needed = mode.details ? sql.empty() : sql` where d.needs_members`;
-  return sql`select ${columns} from doc d join ${searchStructuredMembers} m on m.entry_id = d.entry_id${lateral}${needed}`;
+  const needed = mode.details ? SQL_TRUE : sql`d.needs_members`;
+  // Keep the member lookup parameterized by an eligible entry, even when doc estimates are high.
+  return sql`select ${columns} from doc d cross join lateral (select m.* from ${searchStructuredMembers} m where ${needed} and m.entry_id = d.entry_id and ${structuredScopePredicate(plan.scope, 'm')} offset 0) m${lateral}`;
 };
 
 /**

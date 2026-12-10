@@ -1,0 +1,2 @@
+CREATE INDEX "core_search_structured_occurrences_member_field_idx" ON "core"."search_structured_occurrences" ("entry_id","member_from") WHERE "target_kind" = 'field' and "field_level" = 'member';--> statement-breakpoint
+CREATE INDEX "core_search_structured_occurrences_code_presence_idx" ON "core"."search_structured_occurrences" ("entry_id") WHERE "target_kind" = 'code';

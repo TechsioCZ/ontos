@@ -454,7 +454,7 @@ export const structuredSomeMemberHoldsSql = (
   entry: string,
   node: TsQueryNode,
 ): SQL =>
-  sql`exists (select 1 from ${searchStructuredMembers} w where w.entry_id = ${sql.raw(entry)}.entry_id and ${structuredMemberHoldsSql(caller, 'w', node)})`;
+  sql`exists (select 1 from ${searchStructuredMembers} w where w.entry_id = ${sql.raw(entry)}.entry_id and ${structuredMemberHoldsSql(caller, 'w', node)} offset 0)`;
 
 /** Whether some facet marker of `keyIds` is in the full vector: some member or the product carries the value. */
 export const structuredMarkerHoldsSql = (scope: StructuredSqlScope, entry: string, markers: TsQueryNode): SQL => {
