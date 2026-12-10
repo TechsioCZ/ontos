@@ -1,11 +1,12 @@
 import { Effect, Exit } from 'effect';
 import { expect, it } from 'effect-rstest';
 
-import { assetCurrentRead, renameDisplayFilenameAction } from '@app/core-runtime';
+import { assetCurrentRead, assetDownloadRead, renameDisplayFilenameAction } from '@app/core-runtime';
 
 import { makeShellAuthenticationApiRuntime } from '../../api/index.ts';
 import { makeActionRepository } from '../../../../packages/core-runtime/src/actions/repository.ts';
 import { makeActionRuntime } from '../../../../packages/core-runtime/src/actions/runtime.ts';
+import { MediaDownloadSource } from '../../../../packages/core-runtime/src/media/download-contract.ts';
 import { makeReadRuntime } from '../../../../packages/core-runtime/src/reads/runtime.ts';
 import { makeCompositionSnapshot } from '../fixtures/application-composition.ts';
 import { templateDatabaseLayer } from '../support/access-admin-real-gate-fixture.ts';
@@ -291,7 +292,7 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
     );
 
     suite.effect(
-      'the integrity workload principal can record corruption and nothing else: it cannot rename or read Current (least privilege)',
+      'the integrity workload principal can record corruption and nothing else: it cannot rename, download or read Current (least privilege)',
       (ctx) =>
         withMediaE2eWorld(ctx, platform, (world) =>
           Effect.scoped(
@@ -326,6 +327,20 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
                       transport: { correlationId: 'e2e-workload-current' },
                     }),
                   ),
+                ),
+              ).toBe('ReadPermissionDenied');
+              expect(
+                yield* failureTagOf(
+                  world
+                    .withStorage(
+                      world.reads.runRead({
+                        input: { mediaAssetRef: ref },
+                        principal,
+                        registration: assetDownloadRead,
+                        transport: { correlationId: 'e2e-workload-download' },
+                      }),
+                    )
+                    .pipe(Effect.provideService(MediaDownloadSource, { offer: () => Effect.void })),
                 ),
               ).toBe('ReadPermissionDenied');
               expect((yield* rowOf(world, id))?.processing_status).toBe('ready');
