@@ -114,6 +114,9 @@ export interface StorefrontSetup {
   readonly storefrontAppId: string;
 }
 
+/** The storefront, market and language search is enabled for. */
+export type StorefrontSearchTarget = Pick<StorefrontSetup, 'languageTag' | 'marketId' | 'storefrontAppId'>;
+
 /** What a storefront step needs of the run: its id (idempotency keys and reasons) and the owner's session. */
 export type StorefrontRun = Pick<StorefrontSetupInput, 'runId' | 'session'>;
 
@@ -412,7 +415,7 @@ const publishProduct = (
  * Search's own Action enrolls the storefront's projection. Its caller is an integration Principal bound to the
  * `commerce.search.discovery-projection` workload, authenticated by its managed API key.
  */
-const requestProjection = (input: StorefrontSetupInput, apiKey: Redacted.Redacted, setup: StorefrontSetup) =>
+const requestProjection = (input: StorefrontSetupInput, apiKey: Redacted.Redacted, setup: StorefrontSearchTarget) =>
   Effect.gen(function* request() {
     const step = ENROLLMENT_STEP;
     const correlation = yield* newId;
@@ -596,6 +599,26 @@ const publishProducts = (
     return published;
   });
 
+/**
+ * Search on a registered storefront: the Tenant's projection workload, the projection enrollment its integration
+ * Principal requests and the storefront's activated search configuration. A rerun keeps what is already there.
+ */
+export const enableStorefrontSearch = (input: StorefrontSetupInput, target: StorefrontSearchTarget) =>
+  Effect.gen(function* storefrontSearch() {
+    yield* runStep(enrollProjectionWorkload(input), (state) => passed(PHASE, WORKLOAD_STEP, state));
+    yield* Option.match(input.projectionApiKey, {
+      onNone: () => {
+        const { capability, owner } = missingCapability('searchProjectionRequester');
+        return record(capabilityMissing(PHASE, ENROLLMENT_STEP, owner, capability).outcome);
+      },
+      onSome: (key) =>
+        runStep(requestProjection(input, key, target), ({ requestId }) => passed(PHASE, ENROLLMENT_STEP, requestId)),
+    });
+    yield* runStep(configureStorefrontSearch(input, target.storefrontAppId, input.configurationAttempts), (activated) =>
+      passed(PHASE, CONFIGURATION_STEP, `generation ${String(activated.generation)}`),
+    );
+  });
+
 export const setUpStorefront = (
   input: StorefrontSetupInput,
 ): Effect.Effect<Option.Option<StorefrontSetup>, never, HttpClient.HttpClient | Recorder | SecureRandom.SecureRandom> =>
@@ -639,17 +662,6 @@ export const setUpStorefront = (
       productIds,
       storefrontAppId,
     } satisfies StorefrontSetup;
-    yield* runStep(enrollProjectionWorkload(input), (state) => passed(PHASE, WORKLOAD_STEP, state));
-    yield* Option.match(input.projectionApiKey, {
-      onNone: () => {
-        const { capability, owner } = missingCapability('searchProjectionRequester');
-        return record(capabilityMissing(PHASE, ENROLLMENT_STEP, owner, capability).outcome);
-      },
-      onSome: (key) =>
-        runStep(requestProjection(input, key, setup), ({ requestId }) => passed(PHASE, ENROLLMENT_STEP, requestId)),
-    });
-    yield* runStep(configureStorefrontSearch(input, storefrontAppId, input.configurationAttempts), (activated) =>
-      passed(PHASE, CONFIGURATION_STEP, `generation ${String(activated.generation)}`),
-    );
+    yield* enableStorefrontSearch(input, setup);
     return Option.some(setup);
   });

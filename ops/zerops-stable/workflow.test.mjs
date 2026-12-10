@@ -137,10 +137,12 @@ test('a fresh project bootstraps around the first app deploy, and a bootstrap th
     "Clear this runner's VPN key and configuration"];
   const live = (names) => names.filter((name) => !['Checkout the pinned commit', 'Install the app workspace', 'Download the release packages',
     'Write the sales-stable config outside the repository', 'Plan the install'].includes(name));
+  // Every install joins the VPN; an install over a running project first creates the explicit logins it adds.
+  const logins = "Ensure the release's explicit database logins";
   assert.deepEqual(live(ranFor('bootstrap-app')), [wake, bootstrap[0], 'Bootstrap the project before the first app deploy', 'Install', ...bootstrap.slice(1)]);
   // The app already runs this release: its keys, accounts and modules are completed before any front deploys.
-  assert.deepEqual(live(ranFor('bootstrap-fronts')), [wake, ...bootstrap]);
+  assert.deepEqual(live(ranFor('bootstrap-fronts')), [wake, bootstrap[0], logins, ...bootstrap.slice(1)]);
   assert.equal(resolvedEnv('Route the installed hostnames', 'bootstrap-fronts'), 'TMP/plan.json');
   assert.equal(resolvedEnv('Route the installed hostnames', 'bootstrap-app'), 'TMP/install.json');
-  assert.deepEqual(live(ranFor('update')), [wake, 'Install', 'Route the installed hostnames', ...acceptance]);
+  assert.deepEqual(live(ranFor('update')), [wake, bootstrap[0], logins, 'Install', 'Route the installed hostnames', ...acceptance, "Clear this runner's VPN key and configuration"]);
 });

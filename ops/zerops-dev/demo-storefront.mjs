@@ -29,6 +29,11 @@ export const DEMO_STOREFRONT_APP_ID = 'ontos-demo-search';
 export const DEMO_MARKET_CODE = 'ONTOSDEMO-CZ';
 /** The Storefront Client service Principal, found again by this display name. */
 export const DEMO_CLIENT_NAME = 'ontos-demo-search-client';
+/** The integration Principal that requests Commerce Search's projection work, found again by this display name. */
+export const DEMO_PROJECTION_NAME = 'ontos-demo-search-projection';
+export const DISCOVERY_PROJECTION_WORKLOAD = 'commerce.search.discovery-projection';
+/** The storefront language the projection is built for and searched in. */
+export const DEMO_SEARCH_LANGUAGE = 'cs-CZ';
 const SHELL_AUTH = '/shell-super-app-api/auth';
 const REASON = 'DEV search proof storefront (ontos-demo)';
 
@@ -321,13 +326,136 @@ export const storefrontClient = async ({ config, demo, log, output, recipient, r
   return { clientId: principalId, marketId, storefrontAppId: DEMO_STOREFRONT_APP_ID, storefrontApplicationId: storefront.storefrontApplicationId, token: proof };
 };
 
-export const activateModules = ({ demo, log, moduleKeys, remote = runRemote }) => {
+/**
+ * Runs in the app workspace over the public Shell, as the owner: Commerce Search on the Demo storefront (the Tenant's
+ * projection workload, the projection enrollment the integration Principal requests with its key, the activated
+ * storefront configuration). stdin: the input with the password and the key; stdout: the step outcomes, then one JSON
+ * line with the failed steps.
+ */
+export const SEARCH_LAUNCHER = `
+import { Cause, Effect, Exit, Option, Redacted } from 'effect';
+import { FetchHttpClient } from 'effect/http';
+import { NodeCrypto } from '@effect/platform-node';
+import { RecorderLive, allOutcomes } from './scripts/search-local/recorder.mts';
+import { signIn } from './scripts/search-local/session.mts';
+import { enableStorefrontSearch } from './scripts/search-local/storefront-setup.mts';
+const chunks = [];
+for await (const chunk of process.stdin) chunks.push(chunk);
+const input = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+const program = Effect.gen(function* () {
+  const session = yield* signIn('storefront', input.shellUrl, { email: input.email, legalEntityId: input.legalEntityId, password: Redacted.make(input.password) });
+  yield* enableStorefrontSearch(
+    {
+      clientPrincipalId: Option.none(), configurationAttempts: 30, languageTag: input.languageTag, legalEntityId: input.legalEntityId,
+      market: Option.none(), products: [], projectionApiKey: Option.some(Redacted.make(input.apiKey)), runId: input.runId, session, worstCase: Option.none(),
+    },
+    { languageTag: input.languageTag, marketId: input.marketId, storefrontAppId: input.storefrontAppId },
+  );
+  return (yield* allOutcomes).filter(({ _tag }) => _tag !== 'Passed').map(({ _tag, step }) => _tag + ': ' + step);
+});
+const exit = await Effect.runPromiseExit(program.pipe(Effect.provide(RecorderLive), Effect.provide(FetchHttpClient.layer), Effect.provide(NodeCrypto.layer)));
+if (Exit.isSuccess(exit)) {
+  process.stdout.write(JSON.stringify({ failed: exit.value }) + '\\n');
+  process.exitCode = exit.value.length === 0 ? 0 : 1;
+} else {
+  const failure = Cause.squash(exit.cause);
+  process.stderr.write('the search step failed: ' + JSON.stringify(failure?.outcome ?? { _tag: failure?._tag ?? 'unknown' }) + '\\n');
+  process.exitCode = 1;
+}
+`;
+
+const runSearchLauncher = (input) => {
+  const result = spawnSync(process.execPath, ['--input-type=module', '--no-warnings', '-e', SEARCH_LAUNCHER], {
+    cwd: APP_ROOT,
+    encoding: 'utf8',
+    env: { PATH: process.env.PATH },
+    input: JSON.stringify(input),
+    stdio: ['pipe', 'pipe', 2],
+  });
+  process.stderr.write(result.stdout ?? '');
+  if (result.error || result.status !== 0) fail(`Commerce Search could not be enabled on ${input.storefrontAppId}`);
+  return JSON.parse(result.stdout.trim().split('\n').at(-1));
+};
+
+/**
+ * Commerce Search on the Demo storefront: the integration Principal bound to the discovery projection workload for the
+ * selling company, its managed key (a rerun rotates it; the value never leaves this process), then the search steps.
+ */
+export const enableDemoSearch = async ({ config, demo, log, remote = runRemote, search = runSearchLauncher }) => {
+  const origin = config.origins.shell;
+  const shell = makeShellIdentityClient({ origin });
+  const cookie = await shell.signIn(demo.owner.email, demo.owner.password);
+  const found = (await shell.listManaged(cookie)).filter(({ displayName }) => displayName === DEMO_PROJECTION_NAME);
+  if (found.length > 1) fail(`${DEMO_TENANT_SLUG} has ${found.length} principals named ${DEMO_PROJECTION_NAME}`);
+  if (found[0] !== undefined && (found[0].kind !== 'integration' || found[0].principalStatus !== 'active')) {
+    fail(`${DEMO_PROJECTION_NAME} is not an active integration principal`);
+  }
+  const principalId =
+    found[0]?.principalId ??
+    (
+      await shellPost(origin, '/identity/principals', { displayName: DEMO_PROJECTION_NAME, kind: 'integration' }, {
+        cookie,
+        'idempotency-key': `dev-demo-search-projection-${demo.tenantId}`,
+      })
+    ).principalId;
+  if (typeof principalId !== 'string') fail(`no principal was created for ${DEMO_PROJECTION_NAME}`);
+  log(`projection principal ${principalId}${found[0] === undefined ? ' (created)' : ''}`);
+  remote(
+    workloadsScript(
+      {
+        schemaVersion: 1,
+        tenants: [
+          {
+            ownerPrincipalId: demo.owner.principalId,
+            tenantId: demo.tenantId,
+            workloads: [{ legalEntityId: demo.legalEntityId, principalId, workloadKey: DISCOVERY_PROJECTION_WORKLOAD }],
+          },
+        ],
+      },
+      true,
+    ),
+  );
+  log(`${DISCOVERY_PROJECTION_WORKLOAD} registered for the selling company`);
+  const existing = found[0]?.key;
+  const issued =
+    existing === null || existing === undefined
+      ? await shellPost(origin, '/identity/api-keys/managed', { name: DEMO_PROJECTION_NAME, principalId, scope: 'tenant-managed' }, {
+          cookie,
+          'idempotency-key': `dev-demo-search-projection-key-${randomUUID()}`,
+        })
+      : await shellPost(
+          origin,
+          '/identity/api-keys/managed/rotate',
+          { name: DEMO_PROJECTION_NAME, oldAuthBindingId: existing.authBindingId, principalId, reason: 'DEV search projection key reissued', scope: 'tenant-managed' },
+          { cookie, 'idempotency-key': `dev-demo-search-projection-rotate-${randomUUID()}` },
+        );
+  const apiKey = secretOf(issued, DEMO_PROJECTION_NAME);
+  log(`projection key ${existing ? 'rotated' : 'issued'} (value withheld)`);
+  await fetch(`${origin}${SHELL_AUTH}/sign-out`, { body: '{}', headers: { 'content-type': 'application/json', cookie, origin }, method: 'POST' }).catch(() => undefined);
+  const marketId = demoId(demo.tenantId, `market:${DEMO_MARKET_CODE}`);
+  const answer = search({
+    apiKey,
+    email: demo.owner.email,
+    languageTag: DEMO_SEARCH_LANGUAGE,
+    legalEntityId: demo.legalEntityId,
+    marketId,
+    password: demo.owner.password,
+    runId: `dev-demo-${demo.tenantId}`,
+    shellUrl: origin,
+    storefrontAppId: DEMO_STOREFRONT_APP_ID,
+  });
+  return { failed: answer.failed, marketId, principalId, storefrontAppId: DEMO_STOREFRONT_APP_ID };
+};
+
+export const activateModules = async ({ config, demo, log, moduleKeys, remote = runRemote }) => {
   const input = { email: demo.owner.email, moduleKeys, password: demo.owner.password, tenantId: demo.tenantId };
   log(`modules ${DEMO_TENANT_SLUG}: plan ${moduleKeys.join(', ')}`);
   remote(modulesScript(input, false));
   log(`modules ${DEMO_TENANT_SLUG}: apply`);
   remote(modulesScript(input, true));
-  return { moduleKeys, tenantId: demo.tenantId };
+  // Commerce Search serves the Demo storefront once it is active there.
+  const search = moduleKeys.includes('commerce.search') ? await enableDemoSearch({ config, demo, log, remote }) : undefined;
+  return { moduleKeys, search, tenantId: demo.tenantId };
 };
 
 const USAGE =
@@ -351,7 +479,7 @@ export const main = async (argv, { env = process.env, log = (line) => process.st
   if (phase === 'modules') {
     const moduleKeys = (values.modules ?? '').split(',').map((key) => key.trim()).filter((key) => key.length > 0);
     if (moduleKeys.length === 0) fail(USAGE);
-    return activateModules({ demo, log, moduleKeys });
+    return activateModules({ config, demo, log, moduleKeys });
   }
   if (phase === 'storefront-client') {
     if (!values['recipient-file'] || !values.output) fail(USAGE);
