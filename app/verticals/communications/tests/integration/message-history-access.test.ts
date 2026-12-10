@@ -222,9 +222,9 @@ describe('The public history Reads over native PostgreSQL (#1409)', () => {
           expect(text).not.toMatch(ADDRESS_LIKE);
           expect(text).not.toMatch(/"(?:body|subject|html|text|content|payload|url|link)"/u);
         }
-        // per history Read: its own row, the call evidence of its call to Core's delivery state, and the row of Core's own Read
-        // that answered it (#1660, #1672)
-        expect(reads.harness.snapshot().evidenceWrites).toBe(6);
+        // per history Read: one insert of its own row with the call evidence of its call to Core's delivery state, and the row
+        // of Core's own Read that answered it (#1660, #1672)
+        expect(reads.harness.snapshot().evidenceWrites).toBe(4);
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 
