@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { v1 } from '@authzed/authzed-node';
 import { NodeServices } from '@effect/platform-node';
 import type { PgClient } from '@effect/sql-pg';
-import { Context, DateTime, Effect, FileSystem, Layer, Schema } from 'effect';
+import { Context, DateTime, Deferred, Effect, Fiber, FileSystem, Layer, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
@@ -240,17 +240,30 @@ interface Stage {
   >;
   /**
    * The stage bootstrap of one operator accounts file, over this suite's tenant runtime. `declarations`
-   * replaces the composition, and `projectionEndpoint` the engine the run projects into.
+   * replaces the composition, `projectionEndpoint` the engine the run projects into, and `stalledProjection`
+   * is completed once a projection that never answers has started.
    */
   readonly reconcile: (
     input: Parameters<typeof reconcileStageContextBootstraps>[0],
-    options?: { readonly declarations?: readonly AccessCatalogModule[]; readonly projectionEndpoint?: string },
+    options?: {
+      readonly declarations?: readonly AccessCatalogModule[];
+      readonly projectionEndpoint?: string;
+      readonly stalledProjection?: Deferred.Deferred<null>;
+    },
   ) => Effect.Effect<readonly { readonly owner: boolean; readonly principalId: string }[], StageFailure>;
   /** The declarations of the catalog artifact the deployment ships. */
   readonly shipped: Effect.Effect<readonly AccessCatalogModule[]>;
   /** The case's own tenant: random, so no case reads another case's tuples in the shared engine. */
   readonly tenantId: string;
 }
+
+/** The compiler over `projection`; with `stalled`, a projection starts, says so and never answers. */
+const compilerFor = (projection: SpiceDbConfigValue, stalled?: Deferred.Deferred<null>) => {
+  const compiler = makeAccessProjectionCompiler(makeAccessProjectionTransport(projection));
+  return stalled === undefined
+    ? compiler
+    : { ...compiler, reconcile: () => Deferred.succeed(stalled, null).pipe(Effect.andThen(Effect.never)) };
+};
 
 const withStage = <Value, Failure>(run: (stage: Stage) => Effect.Effect<Value, Failure>) =>
   Effect.gen(function* stageScenario() {
@@ -289,10 +302,10 @@ const withStage = <Value, Failure>(run: (stage: Stage) => Effect.Effect<Value, F
     yield* Effect.addFinalizer(() => Effect.sync(() => rpc.close()));
     const check = Layer.succeed(DecisionCheck, makeSpiceDbDecisionCheckPort(rpc));
     /** The installation writers over this case's database, projecting into the engine `projection` names. */
-    const writersFor = (projection: SpiceDbConfigValue) => {
+    const writersFor = (projection: SpiceDbConfigValue, stalled?: Deferred.Deferred<null>) => {
       const engine = Layer.effect(
         AccessProjectionCompiler,
-        Effect.sync(() => makeAccessProjectionCompiler(makeAccessProjectionTransport(projection))),
+        Effect.sync(() => compilerFor(projection, stalled)),
       );
       const platforms = Layer.mergeAll(Layer.succeed(CoreDatabase, { executor }), engine, NodeServices.layer);
       const intent = TenantIntentLoaderLive.pipe(Layer.provide(platforms));
@@ -330,7 +343,11 @@ const withStage = <Value, Failure>(run: (stage: Stage) => Effect.Effect<Value, F
       reconcile: (input, options) =>
         Effect.gen(function* reconcileStage() {
           const endpoint = options?.projectionEndpoint;
-          const writers = endpoint === undefined ? context : yield* Layer.build(writersFor({ ...spiceDb, endpoint }));
+          const stalled = options?.stalledProjection;
+          const writers =
+            endpoint === undefined && stalled === undefined
+              ? context
+              : yield* Layer.build(writersFor({ ...spiceDb, endpoint: endpoint ?? spiceDb.endpoint }, stalled));
           return yield* reconcileStageContextBootstraps(input, {
             ...INSTALLATION_OPTIONS,
             modules: options?.declarations ?? modules,
@@ -552,6 +569,30 @@ it.layer(nativeServices)('stage context bootstrap', (suite) => {
         yield* stage.reconcile(input).pipe(failClosed);
         expect((yield* stage.decide({ carrier: readCarrier, principalId: owner, tenantId })).outcome).toBe('ALLOWED');
         expect(yield* stageRowCounts(stage)).toMatchObject({ principals: 3, workload_bindings: 1 });
+      }),
+    ),
+  );
+
+  suite.effect('resumes the same tenant after a run is interrupted between its intent and its projection', () =>
+    withStage((stage) =>
+      Effect.gen(function* resumesInterruptedRun() {
+        const { tenantId } = stage;
+        const input = { retiredTenants: [], tenants: [tenantWithWorkload(tenantId)] };
+        const projecting = yield* Deferred.make<null>();
+        const run = yield* stage.reconcile(input, { stalledProjection: projecting }).pipe(Effect.forkChild);
+        yield* Deferred.await(projecting);
+        yield* Fiber.interrupt(run);
+        const partial = yield* stageRowCounts(stage);
+        expect(partial).toMatchObject({ principals: 3, workload_bindings: 0 });
+        expect(partial?.['assignments']).toBeGreaterThan(0);
+
+        yield* stage.reconcile(input).pipe(failClosed);
+        expect((yield* stage.decide({ carrier: readCarrier, principalId: owner, tenantId })).outcome).toBe('ALLOWED');
+        const resumed = yield* stageRowCounts(stage);
+        expect(resumed).toMatchObject({ principals: 3, workload_bindings: 1 });
+        // The finished tenant is the same one: an exact repeat adds nothing.
+        yield* stage.reconcile(input).pipe(failClosed);
+        expect(yield* stageRowCounts(stage)).toEqual(resumed);
       }),
     ),
   );

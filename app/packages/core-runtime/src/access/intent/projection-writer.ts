@@ -22,7 +22,7 @@ import {
   AccessWriteJournalPort,
   acquireScopeFence,
   openOperationJournal,
-  releaseScopeFence,
+  releaseFence,
   runAccessWrite,
   validateAccessChange,
 } from '../lifecycle/fence.ts';
@@ -273,9 +273,6 @@ interface TakenFence {
   readonly tenantId: TenantId;
 }
 
-const fenceCommand = (request: TakenFence) =>
-  ({ operationId: request.operationId, scopeId: request.scopeId, tenantId: request.tenantId }) as const;
-
 /**
  * D15's compare-and-set against the revision this reconcile pinned *before* it read its snapshot (R5a-1).
  *
@@ -374,9 +371,7 @@ const releaseHeldFence = Effect.fn('AccessProjectionWriter.releaseHeldFence')(fu
   if (held === undefined || held.state !== 'Changing' || held.owningOperationId !== taken.operationId) {
     return yield* Effect.void;
   }
-  const released = yield* releaseScopeFence({ current: held, operationId: taken.operationId });
-  yield* port.releaseFence({ ...fenceCommand(taken), expectedRevision: released.revision });
-  return yield* Effect.void;
+  return yield* releaseFence(held, taken.operationId);
 });
 
 /**

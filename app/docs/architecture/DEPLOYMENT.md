@@ -672,6 +672,17 @@ Action enrolls the system workloads an installed module declares in its manifest
 
 Every later canonical state change uses a typed Action.
 
+#### Repairing a stopped stage run
+
+A stage run writes identity, then access intent and its projection, then the declared bindings. Nothing rolls a
+stopped run back, and there is no command that undoes one.
+
+| What stopped it                                                 | What to do                                                                                                                                                                                          |
+| --------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A refused projection (engine unreachable) or an interrupted run | Rerun the same accounts file. It resumes the same Tenant; an exact repeat of a finished run adds nothing.                                                                                           |
+| A revoked declared binding, or a principal of another Tenant    | Correct the accounts file. The run never revives a revoked binding or adopts another Tenant's principal.                                                                                            |
+| A process killed during a projection, before it could clean up  | The Tenant's scope fence stays `Changing`, and every later access write of that Tenant is refused naming the operation that holds it. No supported command releases it: escalate to the Core owner. |
+
 ## Compatibility rules
 
 ### Database and authorization

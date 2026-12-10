@@ -413,7 +413,7 @@ interface CommitRequest {
   readonly write: AccessWriteRequest;
 }
 
-const releaseFence = Effect.fn('accessLifecycle.releaseFence')(function* releaseFenceEffect(
+export const releaseFence = Effect.fn('accessLifecycle.releaseFence')(function* releaseFenceEffect(
   fence: ScopeFence,
   operationId: AccessOperationId,
 ): Effect.fn.Return<void, AccessLifecycleError, AccessWriteJournalPort> {

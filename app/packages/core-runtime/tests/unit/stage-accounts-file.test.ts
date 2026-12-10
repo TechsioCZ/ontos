@@ -1,4 +1,5 @@
 import { fileURLToPath } from 'node:url';
+import { inspect } from 'node:util';
 
 import { NodeFileSystem } from '@effect/platform-node';
 import { Effect, FileSystem, Redacted } from 'effect';
@@ -112,9 +113,12 @@ it.effect('rejects malformed files without echoing their values', () =>
       withAccount({ grants: { explicitActions: 'all', tenantRelations: ['party_identity_reader'] } }),
       withAccount({ grants: { owner: true, roles: ['role_editor_template'] } }),
     ]) {
-      const reason = yield* rejectionReason(file);
-      expect(reason).toMatch(/documented schema/u);
-      expect(reason).not.toMatch(/fixture-|example\.invalid|short|not-an-email/u);
+      const failure = yield* Effect.flip(parse(file));
+      expect(failure.reason).toMatch(/documented schema/u);
+      // The whole failure, cause included, is what an operator log prints.
+      expect(`${String(failure.cause)} ${inspect(failure, { depth: 10 })}`).not.toMatch(
+        /fixture-|example\.invalid|'short'|"short"|not-an-email/u,
+      );
     }
   }),
 );
