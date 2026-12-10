@@ -6,6 +6,8 @@ import type { HttpClientResponse } from "effect/http";
 import { recoverableReadAdmission } from "@ontos/storefront-runtime";
 import type { OperationOptions } from "@ontos/storefront-runtime";
 import { boundedBody, withOwnerOperation } from "./owner-operation";
+import { ownerBaseUrl, relayOwnerClient, storefrontAccessToken } from "./edge";
+import type { Shopper } from "./edge";
 import type { StorefrontConfiguration } from "./config";
 
 type OwnerReadQuery =
@@ -74,13 +76,6 @@ export class StorefrontReadUnavailable extends Schema.TaggedError<StorefrontRead
     status: Schema.optionalKey(Schema.Number),
   },
 ) {}
-
-const GatewayContextSchema = Schema.Struct({
-  apiBaseUrl: Schema.String.check(Schema.isPattern(/^\/shell-super-app-api\//u)),
-  compositionRevision: Schema.String.check(Schema.isPattern(/^[\da-f]{64}$/u)),
-  expiresAt: Schema.Int,
-  token: Schema.String.check(Schema.isMinLength(1)),
-});
 
 type OwnerAudience = "merchandise" | "commerce-market-catalog";
 type OwnerReadName = "records" | "current-market-catalog" | "media";
@@ -152,26 +147,22 @@ const decodeOwnerResponse = <A, I>(
         status: response.status,
       });
     }
-    // The combined gateway returns the assertion it already redeemed; it must never be reused.
-    if (!response.headers["x-ontos-gateway-context"]) {
-      return yield* new StorefrontReadUnavailable({ reason: "contract" });
-    }
-    yield* Schema.decodeUnknownEffect(Schema.fromJsonString(GatewayContextSchema))(
-      response.headers["x-ontos-gateway-context"],
-    ).pipe(Effect.mapError(() => new StorefrontReadUnavailable({ reason: "contract" })));
     return yield* Schema.decodeUnknownEffect(schema)(body).pipe(
       Effect.mapError(() => new StorefrontReadUnavailable({ reason: "contract" })),
     );
   });
 
-/** Same combined governed read used by AKROS. The service credential never crosses the server edge. */
+/**
+ * One owner read through the Storefront API edge, with the storefront's access token; a signed-in shopper's read
+ * carries their portal session. The credential never crosses the server edge.
+ */
 export const readOwner = <A, I>(
   config: StorefrontConfiguration,
   audience: OwnerAudience,
   readName: OwnerReadName,
   query: OwnerReadQuery,
   schema: Schema.Codec<A, I>,
-  options: OperationOptions = {},
+  { shopper, ...options }: OperationOptions & { readonly shopper?: Shopper } = {},
 ) =>
   withOwnerOperation(
     Effect.suspend(() => {
@@ -180,17 +171,19 @@ export const readOwner = <A, I>(
       return Effect.gen(function* readOwnerProgram() {
         attempt += 1;
         const correlationId = randomUUID();
+        const token = yield* storefrontAccessToken(config).pipe(
+          Effect.mapError(() => new StorefrontReadUnavailable({ reason: "transport" })),
+        );
         const request = yield* HttpClientRequest.bodyJson(
-          HttpClientRequest.post(
-            `${config.shellUrl}/shell-super-app-api/auth/api-key/gateway-read`,
-          ).pipe(
+          HttpClientRequest.post(`${ownerBaseUrl(audience)}/reads/${readName}`).pipe(
             HttpClientRequest.setHeaders({
-              "x-api-key": config.apiKey,
+              authorization: `Bearer ${token}`,
               "x-correlation-id": correlationId,
             }),
           ),
-          { audience, legalEntityId: config.legalEntityId, query, readName },
+          query,
         ).pipe(Effect.mapError(() => new StorefrontReadUnavailable({ reason: "contract" })));
+        const client = relayOwnerClient(config, audience, shopper)(yield* HttpClient.HttpClient);
         const read: OwnerReadAttempt = {
           attempt,
           audience,
@@ -198,7 +191,7 @@ export const readOwner = <A, I>(
           readName,
           startedAt: yield* Clock.currentTimeMillis,
         };
-        const response = yield* HttpClient.execute(request).pipe(
+        const response = yield* client.execute(request).pipe(
           Effect.onExitIf(Exit.isFailure, () => logOwnerRead(read, "transport", null)),
           Effect.mapError(() => new StorefrontReadUnavailable({ reason: "transport" })),
         );

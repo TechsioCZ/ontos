@@ -5,6 +5,7 @@ import { describe, expect, it } from "effect-rstest";
 import { cartQuoteHandler, cartQuoteWeb } from "../src/ontos/cart-quote-http";
 import { quoteCart } from "../src/ontos/cart-quote-server";
 import { CartQuoteRequestSchema } from "../src/ontos/cart-quote";
+import { TEST_ACCESS_TOKEN, ownerFetch, storefrontClientEnvironment } from "./support/owner-relay";
 import type { CatalogResponseSchema } from "../src/ontos/catalog-model";
 
 afterEach(() => {
@@ -25,7 +26,6 @@ interface BackendOptions {
   readonly actionStatus?: number;
   readonly actionTransportFailure?: boolean;
   readonly marketConfigured?: boolean;
-  readonly mintStatus?: number;
   readonly nativeForbidden?: boolean;
   readonly nativeUnavailableCode?: string;
   readonly outcome?: "VALID" | "REJECTED";
@@ -40,7 +40,11 @@ interface BackendOptions {
   readonly stockReadStatus?: number;
 }
 const backend = (options: BackendOptions = {}) => {
-  rs.stubEnv("ONTOS_N1_STOREFRONT_API_KEY", "cart-test-key");
+  rs.stubEnv("ONTOS_STOREFRONT_CLIENT_ID", storefrontClientEnvironment.ONTOS_STOREFRONT_CLIENT_ID);
+  rs.stubEnv(
+    "ONTOS_STOREFRONT_CLIENT_SECRET",
+    storefrontClientEnvironment.ONTOS_STOREFRONT_CLIENT_SECRET,
+  );
   rs.stubEnv("ONTOS_STOREFRONT_TENANT_ID", tenantId);
   rs.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", legalEntityId);
   rs.stubEnv("ONTOS_SHELL_URL", "https://shell.example");
@@ -48,11 +52,9 @@ const backend = (options: BackendOptions = {}) => {
   const calls: Request[] = [];
   const upstreamMarker = options.secretMarker ?? "Upstream failure";
   let reads = 0;
-  const fetch: typeof globalThis.fetch = (url, init) => {
-    const request = new Request(url, init);
-    calls.push(request.clone());
+  const fetch = ownerFetch((request) => {
     const path = new URL(request.url).pathname;
-    if (path.endsWith("/gateway-read")) {
+    if (path.includes("/reads/")) {
       reads += 1;
       if (reads > 2) {
         return Promise.resolve(
@@ -62,14 +64,6 @@ const backend = (options: BackendOptions = {}) => {
               products: [],
             },
             {
-              headers: {
-                "x-ontos-gateway-context": JSON.stringify({
-                  apiBaseUrl: "/shell-super-app-api/gateway/merchandise",
-                  compositionRevision: "a".repeat(64),
-                  expiresAt: 9_999_999_999,
-                  token: "redeemed-stock-read-assertion",
-                }),
-              },
               status: options.stockReadStatus ?? 200,
             },
           ),
@@ -119,39 +113,7 @@ const backend = (options: BackendOptions = {}) => {
               market: { configured: options.marketConfigured ?? true, currency: "CZK", marketId },
               revision: 7,
             };
-      return Promise.resolve(
-        Response.json(body, {
-          headers: {
-            "x-ontos-gateway-context": JSON.stringify({
-              apiBaseUrl: "/shell-super-app-api/gateway/merchandise",
-              compositionRevision: "a".repeat(64),
-              expiresAt: 9_999_999_999,
-              token: "redeemed-read-assertion",
-            }),
-          },
-        }),
-      );
-    }
-    if (path.endsWith("/gateway-context")) {
-      if (options.mintStatus !== undefined) {
-        return Promise.resolve(
-          Response.json(
-            { message: upstreamMarker },
-            {
-              headers: { "x-private-upstream": upstreamMarker },
-              status: options.mintStatus,
-            },
-          ),
-        );
-      }
-      return Promise.resolve(
-        Response.json({
-          apiBaseUrl: "/shell-super-app-api/gateway/merchandise",
-          compositionRevision: "a".repeat(64),
-          expiresAt: 9_999_999_999,
-          token: "fresh-quote-assertion",
-        }),
-      );
+      return Promise.resolve(Response.json(body));
     }
     if (options.nativeForbidden === true) {
       return Promise.resolve(
@@ -248,7 +210,7 @@ const backend = (options: BackendOptions = {}) => {
         },
       }),
     );
-  };
+  }, calls);
   return { calls, fetch };
 };
 const request = (body: string, requestOrigin = origin) =>
@@ -279,10 +241,7 @@ describe("governed cart quote transport", () => {
           totalMinor: 15_320,
           totalVatMinor: 420,
         });
-        const commandRequest = owner.calls.find(
-          (upstream) =>
-            !upstream.url.endsWith("/gateway-read") && !upstream.url.endsWith("/gateway-context"),
-        );
+        const commandRequest = owner.calls.find((upstream) => !upstream.url.includes("/reads/"));
         if (commandRequest === undefined) {
           throw new Error("Missing native preview command");
         }
@@ -294,7 +253,8 @@ describe("governed cart quote transport", () => {
         });
         expect(payload.command).not.toHaveProperty("contact");
         expect(payload.command).not.toHaveProperty("deliveryAddress");
-        expect(owner.calls).toHaveLength(4);
+        // The Market catalog, the checkout snapshot and the preview command; no separate credential call.
+        expect(owner.calls).toHaveLength(3);
       }),
   );
   it.effect("refuses an obsolete delivery price before dispatching a preview command", () =>
@@ -311,7 +271,7 @@ describe("governed cart quote transport", () => {
         Effect.flip,
       );
       expect(error).toMatchObject({ state: "invalid" });
-      expect(owner.calls.every((upstream) => upstream.url.endsWith("/gateway-read"))).toBe(true);
+      expect(owner.calls.every((upstream) => upstream.url.includes("/reads/"))).toBe(true);
     }),
   );
 
@@ -377,19 +337,18 @@ describe("governed cart quote transport", () => {
         { productId: "product-1", stockQuantity: null, variantId: "inactive" },
         { productId: "product-1", stockQuantity: null, variantId: "missing" },
       ]);
+      expect(new URL(owner.calls.at(-1)?.url ?? "https://unexpected.example").pathname).toBe(
+        "/merchandise/reads/records",
+      );
       expect(yield* Effect.promise(async () => await owner.calls.at(-1)?.json())).toMatchObject({
-        audience: "merchandise",
-        legalEntityId,
-        query: {
-          view: {
-            storefront: true,
-            storefrontCatalog: {
-              fields: "full",
-              includeCategories: false,
-              marketId,
-              pageSize: 1,
-              productIds: ["product-1"],
-            },
+        view: {
+          storefront: true,
+          storefrontCatalog: {
+            fields: "full",
+            includeCategories: false,
+            marketId,
+            pageSize: 1,
+            productIds: ["product-1"],
           },
         },
       });
@@ -584,16 +543,14 @@ describe("governed cart quote transport", () => {
       );
       expect(quote.stocks).toHaveLength(50);
       const stockReads = owner.calls
-        .filter((call) => new URL(call.url).pathname.endsWith("/gateway-read"))
+        .filter((call) => new URL(call.url).pathname.includes("/reads/"))
         .slice(2);
       expect(stockReads).toHaveLength(3);
       for (const [index, read] of stockReads.entries()) {
         const chunk = productIds.slice(index * 24, index * 24 + 24);
         expect(yield* Effect.promise(() => read.json())).toMatchObject({
-          query: {
-            view: {
-              storefrontCatalog: { fields: "full", pageSize: chunk.length, productIds: chunk },
-            },
+          view: {
+            storefrontCatalog: { fields: "full", pageSize: chunk.length, productIds: chunk },
           },
         });
       }
@@ -639,14 +596,14 @@ describe("governed cart quote transport", () => {
           totalMinor: 2420,
           totalVatMinor: 420,
         });
-        expect(owner.calls).toHaveLength(5);
+        expect(owner.calls).toHaveLength(4);
         const action = owner.calls.find((call) =>
           new URL(call.url).pathname.endsWith("/place-storefront-order"),
         );
         expect(new URL(action?.url ?? "https://unexpected.example").pathname).toBe(
-          "/shell-super-app-api/gateway/merchandise/merchandise/actions/place-storefront-order",
+          "/merchandise/merchandise/actions/place-storefront-order",
         );
-        expect(action?.headers.get("authorization")).toBe("Bearer fresh-quote-assertion");
+        expect(action?.headers.get("authorization")).toBe(`Bearer ${TEST_ACCESS_TOKEN}`);
         expect(action?.headers.get("x-api-key")).toBeNull();
         expect(action?.headers.get("idempotency-key")).toMatch(/^n1-quote-/u);
         expect(yield* Effect.promise(async () => await action?.json())).toMatchObject({
@@ -660,15 +617,14 @@ describe("governed cart quote transport", () => {
           },
           expectedRevision: 7,
         });
-        expect(yield* Effect.promise(async () => await owner.calls[0]?.json())).toMatchObject({
-          audience: "commerce-market-catalog",
-          legalEntityId,
-          readName: "current-market-catalog",
-        });
+        expect(new URL(owner.calls[0]?.url ?? "https://unexpected.example").pathname).toBe(
+          "/commerce-market-catalog/reads/current-market-catalog",
+        );
+        expect(new URL(owner.calls[1]?.url ?? "https://unexpected.example").pathname).toBe(
+          "/merchandise/reads/records",
+        );
         expect(yield* Effect.promise(async () => await owner.calls[1]?.json())).toMatchObject({
-          audience: "merchandise",
-          legalEntityId,
-          query: { view: { storefrontCatalog: { marketId } } },
+          view: { storefrontCatalog: { marketId } },
         });
       }),
   );
@@ -746,7 +702,7 @@ describe("governed cart quote transport", () => {
           ),
       );
       expect(response.status).toBe(503);
-      expect(owner.calls).toHaveLength(4);
+      expect(owner.calls).toHaveLength(3);
       expect(yield* Effect.promise(async () => await response.json())).toMatchObject({
         diagnostic: "native-action-unavailable",
         state: "unavailable",
@@ -855,26 +811,6 @@ for (const changedScope of [
     }),
   );
 }
-it.effect("keeps definite gateway denial separate from owner rejection", () =>
-  Effect.gen(function* deniedQuoteCapability() {
-    const owner = backend({ mintStatus: 403 });
-    const response = yield* Effect.promise(
-      async () =>
-        await cartQuoteWeb.handler(
-          request(JSON.stringify(input)),
-          Context.make(FetchHttpClient.Fetch, owner.fetch),
-        ),
-    );
-    expect(response.status).toBe(403);
-    expect(owner.calls).toHaveLength(3);
-    expect(owner.calls.filter((call) => call.url.includes("/actions/"))).toHaveLength(0);
-    expect(yield* Effect.promise(async () => await response.json())).toMatchObject({
-      diagnostic: "gateway-context-forbidden",
-      state: "forbidden",
-      status: 403,
-    });
-  }),
-);
 for (const scenario of [
   {
     calls: 1,
@@ -892,27 +828,20 @@ for (const scenario of [
   },
   {
     calls: 3,
-    diagnostic: "gateway-context-unavailable",
-    label: "gateway context unavailable",
-    options: { mintStatus: 503 },
-    status: 503,
-  },
-  {
-    calls: 4,
     diagnostic: "native-action-forbidden",
     label: "decoded native Action denial",
     options: { nativeForbidden: true },
     status: 403,
   },
   {
-    calls: 4,
+    calls: 3,
     diagnostic: "native-action-unavailable",
     label: "undecodable native 403 remains unavailable",
     options: { actionStatus: 403 },
     status: 503,
   },
   {
-    calls: 4,
+    calls: 3,
     diagnostic: "native-action-unavailable",
     label: "native transport failure remains unavailable",
     options: { actionTransportFailure: true },
@@ -948,8 +877,8 @@ for (const scenario of [
       });
       for (const privateValue of [
         secretMarker,
-        "cart-test-key",
-        "fresh-quote-assertion",
+        storefrontClientEnvironment.ONTOS_STOREFRONT_CLIENT_SECRET,
+        TEST_ACCESS_TOKEN,
         "PlaceStorefrontOrderActionForbiddenProblem",
         "action_permission_denied",
         "urn:test:quote-forbidden",
@@ -960,7 +889,7 @@ for (const scenario of [
       expect(warnings).not.toHaveBeenCalled();
       expect(owner.calls).toHaveLength(scenario.calls);
       expect(owner.calls.filter((call) => call.url.includes("/actions/"))).toHaveLength(
-        scenario.calls === 4 ? 1 : 0,
+        scenario.calls === 3 ? 1 : 0,
       );
     }),
   );
@@ -1058,7 +987,11 @@ it.effect("correlates a public 503 to the server and native Action logs with gen
       nativeCode: "merchandise_reference_unavailable",
       quoteRequestId,
     });
-    for (const value of [...privateQuoteValues, "cart-test-key", "fresh-quote-assertion"]) {
+    for (const value of [
+      ...privateQuoteValues,
+      storefrontClientEnvironment.ONTOS_STOREFRONT_CLIENT_SECRET,
+      TEST_ACCESS_TOKEN,
+    ]) {
       expect(JSON.stringify(logs)).not.toContain(value);
     }
   }),
@@ -1100,8 +1033,8 @@ for (const nativeCode of [
       const text = JSON.stringify(logs);
       for (const value of [
         ...privateQuoteValues,
-        "cart-test-key",
-        "fresh-quote-assertion",
+        storefrontClientEnvironment.ONTOS_STOREFRONT_CLIENT_SECRET,
+        TEST_ACCESS_TOKEN,
         tenantId,
         legalEntityId,
         marketId,
@@ -1137,16 +1070,15 @@ for (const scenario of ["unknown-code", "malformed-body", "transport"] as const)
       const diagnostics = quoteDiagnostics(logs);
       expect(diagnostics).toHaveLength(1);
       expect(diagnostics[0]?.annotations.nativeCode).toBe("other");
-      expect(diagnostics[0]?.annotations.upstreamStatus).toBe(
-        scenario === "transport" ? "none" : 503,
-      );
+      // An owner the edge cannot reach is the edge's own 503 refusal, as an owner outage is.
+      expect(diagnostics[0]?.annotations.upstreamStatus).toBe(503);
       expect(["HttpClientError", "SchemaError"]).toContain(diagnostics[0]?.annotations.nativeTag);
       expect(diagnostics[0]?.cause).toBeUndefined();
       const text = JSON.stringify(logs);
       for (const value of [
         ...privateQuoteValues,
-        "cart-test-key",
-        "fresh-quote-assertion",
+        storefrontClientEnvironment.ONTOS_STOREFRONT_CLIENT_SECRET,
+        TEST_ACCESS_TOKEN,
         tenantId,
         legalEntityId,
         marketId,

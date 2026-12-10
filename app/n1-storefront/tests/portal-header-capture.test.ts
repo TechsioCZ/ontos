@@ -6,6 +6,7 @@ import { createOperation, RESPONSE_BYTES } from "@ontos/storefront-runtime";
 import { storefrontHttpClientLayer, withOwnerOperation } from "../src/ontos/owner-operation";
 import { portalRequestContext, readPortalOwnProfile } from "../src/ontos/portal-server";
 import { portalWeb } from "../src/ontos/portal-http";
+import { relayFetch, storefrontClient, storefrontClientEnvironment } from "./support/owner-relay";
 
 afterEach(() => {
   rs.unstubAllEnvs();
@@ -13,29 +14,20 @@ afterEach(() => {
 
 describe("Portal cookies at native header receipt", () => {
   it("applies captured cookies to the browser response even when native body bounds fail", async () => {
-    rs.stubEnv("ONTOS_N1_STOREFRONT_API_KEY", "header-test");
+    for (const [name, value] of Object.entries(storefrontClientEnvironment)) {
+      rs.stubEnv(name, value);
+    }
     rs.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", "71000000-0000-4000-8000-000000000099");
     rs.stubEnv("ONTOS_STOREFRONT_TENANT_ID", "70000000-0000-4000-8000-000000000099");
     rs.stubEnv("ONTOS_SHELL_URL", "https://shell.example");
     let writes = 0;
-    const fetch: typeof globalThis.fetch = (input, init) => {
-      const request = new Request(input, init);
-      if (request.url.endsWith("/gateway-context")) {
-        return Promise.resolve(
-          Response.json({
-            apiBaseUrl: "/shell-super-app-api/module-api/owner",
-            compositionRevision: "a".repeat(64),
-            expiresAt: 99,
-            token: "once",
-          }),
-        );
-      }
+    const fetch = relayFetch(() => {
       writes += 1;
       const headers = new Headers({ "content-type": "application/json" });
       headers.append("set-cookie", "commerce-portal.session_token=; HttpOnly; Path=/; Max-Age=0");
       headers.append("set-cookie", "staff.session=forbidden; HttpOnly; Path=/");
-      return Promise.resolve(new Response("x".repeat(RESPONSE_BYTES + 1), { headers }));
-    };
+      return new Response("x".repeat(RESPONSE_BYTES + 1), { headers });
+    });
     const response = await portalWeb.handler(
       new Request("https://n1.example/api/account/logout", {
         body: "{}",
@@ -59,16 +51,7 @@ describe("Portal cookies at native header receipt", () => {
       );
       const supplied = Promise.withResolvers<null>();
       const closed = Promise.withResolvers<null>();
-      const fetch: typeof globalThis.fetch = async (input, init) => {
-        const request = new Request(input, init);
-        if (request.url.endsWith("/gateway-context")) {
-          return Response.json({
-            apiBaseUrl: "/shell-super-app-api/module-api/owner",
-            compositionRevision: "a".repeat(64),
-            expiresAt: 99,
-            token: "once",
-          });
-        }
+      const fetch = relayFetch(() => {
         const headers = new Headers({ "content-type": "application/json" });
         for (const cookie of [
           "commerce-portal.session_token=new; HttpOnly; Path=/; SameSite=Lax",
@@ -94,9 +77,9 @@ describe("Portal cookies at native header receipt", () => {
           }),
           { headers },
         );
-      };
+      });
       const config = {
-        apiKey: "header-test",
+        ...storefrontClient,
         appId: "n1-storefront",
         legalEntityId: "71000000-0000-4000-8000-000000000099",
         shellUrl: "https://shell.example",

@@ -4,6 +4,13 @@ import { it } from "effect-rstest";
 import { Clock, Context, Effect, Fiber } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { customerOrdersWeb } from "../src/ontos/customer-orders-http";
+import {
+  TOKEN_PATH,
+  ownerCallOf,
+  relayedAnswer,
+  storefrontClientEnvironment,
+  tokenAnswer,
+} from "./support/owner-relay";
 
 afterEach(() => {
   rs.unstubAllEnvs();
@@ -28,7 +35,14 @@ describe("private own-orders HTTP boundary", () => {
     "preserves native admission cookie deletion when its body reaches the request deadline",
     () =>
       Effect.gen(function* outerOrdersDeadline() {
-        rs.stubEnv("ONTOS_N1_STOREFRONT_API_KEY", "orders-test-key");
+        rs.stubEnv(
+          "ONTOS_STOREFRONT_CLIENT_ID",
+          storefrontClientEnvironment.ONTOS_STOREFRONT_CLIENT_ID,
+        );
+        rs.stubEnv(
+          "ONTOS_STOREFRONT_CLIENT_SECRET",
+          storefrontClientEnvironment.ONTOS_STOREFRONT_CLIENT_SECRET,
+        );
         rs.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", "71000000-0000-4000-8000-000000000099");
         rs.stubEnv("ONTOS_STOREFRONT_TENANT_ID", "71000000-0000-4000-8000-000000000098");
         rs.stubEnv("ONTOS_SHELL_URL", "https://shell.example");
@@ -42,40 +56,36 @@ describe("private own-orders HTTP boundary", () => {
         let cancelled = false;
         const fetch: typeof globalThis.fetch = async (input, init) => {
           const outgoing = new Request(input, init);
-          calls.push(outgoing);
-          if (outgoing.url.endsWith("/gateway-context")) {
-            return Response.json({
-              apiBaseUrl: "/shell-super-app-api/gateway/portal",
-              compositionRevision: "a".repeat(64),
-              expiresAt: 9_999_999_999,
-              token: "orders-test-assertion",
-            });
+          if (new URL(outgoing.url).pathname === TOKEN_PATH) {
+            return tokenAnswer();
           }
-          expect(new URL(outgoing.url).pathname).toBe(
-            "/shell-super-app-api/gateway/portal/api/portal-auth/customer-account",
-          );
-          expect(outgoing.headers.get("cookie")).toBe("commerce-portal.session=customer-session");
-          return new Response(
-            new ReadableStream<Uint8Array>(
+          calls.push(outgoing);
+          const owner = await ownerCallOf(outgoing);
+          expect(owner.path).toBe("/api/portal-auth/customer-account");
+          expect(owner.cookie).toBe("commerce-portal.session=customer-session");
+          return relayedAnswer(
+            new Response(
+              new ReadableStream<Uint8Array>(
+                {
+                  cancel() {
+                    cancelled = true;
+                    release.resolve(null);
+                  },
+                  async pull() {
+                    started.resolve(null);
+                    await release.promise;
+                  },
+                },
+                { highWaterMark: 0 },
+              ),
               {
-                cancel() {
-                  cancelled = true;
-                  release.resolve(null);
-                },
-                async pull() {
-                  started.resolve(null);
-                  await release.promise;
-                },
+                headers: [
+                  ["content-type", "application/json"],
+                  ["set-cookie", "commerce-portal.session=; Path=/; Max-Age=0; HttpOnly"],
+                  ["set-cookie", "staff.session=forbidden; Path=/; HttpOnly"],
+                ],
               },
-              { highWaterMark: 0 },
             ),
-            {
-              headers: [
-                ["content-type", "application/json"],
-                ["set-cookie", "commerce-portal.session=; Path=/; Max-Age=0; HttpOnly"],
-                ["set-cookie", "staff.session=forbidden; Path=/; HttpOnly"],
-              ],
-            },
           );
         };
         const clock = yield* Clock.Clock;
@@ -102,8 +112,8 @@ describe("private own-orders HTTP boundary", () => {
         expect(yield* Effect.promise(() => response.json())).toMatchObject({
           state: "unavailable",
         });
-        expect(calls).toHaveLength(2);
-        expect(calls[1]?.signal.aborted).toBe(true);
+        expect(calls).toHaveLength(1);
+        expect(calls[0]?.signal.aborted).toBe(true);
         expect(cancelled).toBe(true);
       }).pipe(Effect.scoped),
   );

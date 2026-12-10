@@ -54,7 +54,7 @@ export const createMarketCatalogRead = (options: OperationOptions = {}) =>
     return (config: StorefrontConfiguration) =>
       withOwnerOperation(
         Effect.gen(function* subscribeMarketCatalog() {
-          const key = JSON.stringify([config.shellUrl, config.apiKey, config.legalEntityId]);
+          const key = JSON.stringify([config.shellUrl, config.clientId, config.legalEntityId]);
           let read = reads.get(key);
           if (read === undefined) {
             read = yield* Effect.cached(readMarketCatalog(config, options, deadline));

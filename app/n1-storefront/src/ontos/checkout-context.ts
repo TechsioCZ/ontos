@@ -1,8 +1,6 @@
 import { withOwnerOperation } from "./owner-operation";
 import "server-only";
-import { randomUUID } from "node:crypto";
 import { Clock, Effect, Schema } from "effect";
-import { HttpClient, HttpClientRequest } from "effect/http";
 import { StorefrontMarketSchema } from "@app/merchandise/domain/market-offers";
 import { FulfillmentSnapshotSchema, projectFulfillment } from "./fulfillment-model";
 import { readOwner } from "./gateway";
@@ -40,12 +38,6 @@ const CheckoutSnapshotSchema = Schema.Struct({
   checkout: FulfillmentSnapshotSchema.fields.checkout,
   market: StorefrontMarketSchema,
   revision: Schema.Int.check(Schema.isBetween({ maximum: Number.MAX_SAFE_INTEGER, minimum: 0 })),
-});
-const GatewayContextSchema = Schema.Struct({
-  apiBaseUrl: Schema.String.check(Schema.isPattern(/^\/shell-super-app-api\/[a-z\d/-]+$/u)),
-  compositionRevision: Schema.String.check(Schema.isPattern(/^[\da-f]{64}$/u)),
-  expiresAt: Schema.Int,
-  token: Schema.String.check(Schema.isMinLength(1)),
 });
 export const sameCheckoutScope = (left: CartScope, right: CartScope) =>
   left.tenantId === right.tenantId &&
@@ -123,31 +115,3 @@ export const readCheckoutContext = (config: StorefrontConfiguration, locale: str
       }),
     ),
   );
-
-/** An assertion redeemed by a combined read is never reused for an Action. */
-export const mintCheckoutContext = (config: StorefrontConfiguration) =>
-  Effect.gen(function* mintCheckoutContextProgram() {
-    const request = yield* HttpClientRequest.bodyJson(
-      HttpClientRequest.post(
-        `${config.shellUrl}/shell-super-app-api/auth/api-key/gateway-context`,
-      ).pipe(
-        HttpClientRequest.setHeaders({
-          "x-api-key": config.apiKey,
-          "x-correlation-id": randomUUID(),
-        }),
-      ),
-      { audience: "merchandise", legalEntityId: config.legalEntityId },
-    ).pipe(Effect.mapError(() => new CheckoutFailure({ state: "unavailable" })));
-    const response = yield* HttpClient.execute(request).pipe(
-      Effect.mapError(() => new CheckoutFailure({ state: "unavailable" })),
-    );
-    if (response.status < 200 || response.status >= 300) {
-      return yield* new CheckoutFailure({
-        state: response.status === 401 || response.status === 403 ? "forbidden" : "unavailable",
-      });
-    }
-    return yield* response.json.pipe(
-      Effect.flatMap(Schema.decodeUnknownEffect(GatewayContextSchema)),
-      Effect.mapError(() => new CheckoutFailure({ state: "unavailable" })),
-    );
-  });

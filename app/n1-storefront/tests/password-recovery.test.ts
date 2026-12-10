@@ -12,6 +12,7 @@ import {
   resetPasswordRecoveryWithConfiguration,
 } from "../src/ontos/password-recovery-server";
 import { passwordRecoveryWeb } from "../src/ontos/password-recovery-http";
+import { EdgeRefusal, ownerFetch, storefrontClient } from "./support/owner-relay";
 
 const origin = "https://n1.example";
 const token = "test-only-reset-token";
@@ -21,7 +22,7 @@ const reset = {
   passwordConfirmation: "x".repeat(16),
 };
 const config = {
-  apiKey: "test-only-recovery-key",
+  ...storefrontClient,
   appId: "n1-storefront",
   legalEntityId: "71000000-0000-4000-8000-000000000099",
   shellUrl: "https://shell.example",
@@ -38,18 +39,10 @@ interface BackendOptions {
 }
 const backend = (options: BackendOptions = {}) => {
   const calls: Request[] = [];
-  const fetch: typeof globalThis.fetch = async (url, init) => {
-    const request = new Request(url, init);
-    calls.push(request.clone());
-    if (request.url.endsWith("/gateway-context")) {
-      return options.gatewayRefusal === true
-        ? Response.json({}, { status: 403 })
-        : Response.json({
-            apiBaseUrl: "/shell-super-app-api/gateway/commerce-customer-context",
-            compositionRevision: "a".repeat(64),
-            expiresAt: 9_999_999_999,
-            token: "test-only-recovery-assertion",
-          });
+  const fetch = ownerFetch(async (request) => {
+    if (options.gatewayRefusal === true) {
+      // The edge refuses the portal relay itself.
+      throw new EdgeRefusal({ response: Response.json({}, { status: 403 }) });
     }
     if (options.status !== undefined) {
       const problems = {
@@ -92,7 +85,7 @@ const backend = (options: BackendOptions = {}) => {
       });
     }
     return Response.json({ outcome: "ACCOUNT_RECOVERY_COMPLETED_SAME_SUBJECT" });
-  };
+  }, calls);
   return { calls, context: Context.make(FetchHttpClient.Fetch, fetch), fetch };
 };
 const withBackend = <A, E>(
@@ -104,7 +97,8 @@ const withBackend = <A, E>(
     Effect.provideService(FetchHttpClient.Fetch, owner.fetch),
   );
 const configure = () => {
-  rs.stubEnv("ONTOS_N1_STOREFRONT_API_KEY", config.apiKey);
+  rs.stubEnv("ONTOS_STOREFRONT_CLIENT_ID", config.clientId);
+  rs.stubEnv("ONTOS_STOREFRONT_CLIENT_SECRET", config.clientSecret);
   rs.stubEnv("ONTOS_STOREFRONT_TENANT_ID", config.tenantId);
   rs.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", config.legalEntityId);
   rs.stubEnv("ONTOS_SHELL_URL", config.shellUrl);
@@ -136,8 +130,8 @@ describe("native password recovery", () => {
           owner,
         );
         expect(result).toEqual({ state: "requested" });
-        expect(owner.calls).toHaveLength(2);
-        const [, request] = owner.calls;
+        expect(owner.calls).toHaveLength(1);
+        const [request] = owner.calls;
         expect(request?.headers.get("cookie")).toBeNull();
         expect(request?.headers.get("origin")).toBe(origin);
         expect(yield* Effect.promise(async () => await request?.json())).toEqual({ email });
@@ -153,9 +147,9 @@ describe("native password recovery", () => {
       );
       expect(Redacted.value(result)).toBe(token);
       expect(JSON.stringify(result)).not.toContain(token);
-      expect(owner.calls[1]?.headers.get("cookie")).toBeNull();
-      expect(owner.calls[1]?.headers.get("origin")).toBeNull();
-      expect(new URL(owner.calls[1]?.url ?? origin).searchParams.get("callbackURL")).toBe("/safe");
+      expect(owner.calls[0]?.headers.get("cookie")).toBeNull();
+      expect(owner.calls[0]?.headers.get("origin")).toBeNull();
+      expect(new URL(owner.calls[0]?.url ?? origin).searchParams.get("callbackURL")).toBe("/safe");
     }),
   );
   it.effect("resets once through the native owner and preserves reconciliation", () =>
@@ -167,12 +161,12 @@ describe("native password recovery", () => {
           owner,
         );
         expect(result).toEqual({ state: reconciliation ? "reconciliation" : "completed" });
-        expect(owner.calls).toHaveLength(2);
-        expect(yield* Effect.promise(async () => await owner.calls[1]?.json())).toEqual({
+        expect(owner.calls).toHaveLength(1);
+        expect(yield* Effect.promise(async () => await owner.calls[0]?.json())).toEqual({
           newPassword: reset.newPassword,
           token,
         });
-        expect(owner.calls[1]?.headers.get("cookie")).toBeNull();
+        expect(owner.calls[0]?.headers.get("cookie")).toBeNull();
       }
     }),
   );
@@ -237,7 +231,7 @@ describe("native password recovery", () => {
           expect(result.failure.state).toBe(scenario.state);
           expect(JSON.stringify(result.failure)).not.toContain(token);
         }
-        expect(owner.calls).toHaveLength(2);
+        expect(owner.calls).toHaveLength(1);
       }),
     );
   }
@@ -252,10 +246,10 @@ describe("native password recovery", () => {
       if (Result.isFailure(result)) {
         expect(result.failure.state).toBe("unconfirmed");
       }
-      expect(owner.calls).toHaveLength(2);
+      expect(owner.calls).toHaveLength(1);
     }),
   );
-  it.effect("separates an unavailable gateway before dispatch from an unconfirmed write", () =>
+  it.effect("leaves a reset the edge refused after it was sent unconfirmed, never resent", () =>
     Effect.gen(function* gatewayFailure() {
       const owner = backend({ gatewayRefusal: true });
       const result = yield* withBackend(
@@ -264,7 +258,8 @@ describe("native password recovery", () => {
       );
       expect(Result.isFailure(result)).toBe(true);
       if (Result.isFailure(result)) {
-        expect(result.failure.state).toBe("unavailable");
+        // Once the relay is sent, its refusal cannot prove the reset did not reach the realm.
+        expect(result.failure.state).toBe("unconfirmed");
       }
       expect(owner.calls).toHaveLength(1);
     }),
@@ -298,7 +293,7 @@ describe("password recovery browser boundary", () => {
       expect(response.headers.get("location")).toBe("/cs/obnova-hesla");
       expect(response.headers.get("set-cookie")).toContain("Max-Age=0");
       expect(response.headers.get("set-cookie")).not.toContain(token);
-      expect(owner.calls).toHaveLength(2);
+      expect(owner.calls).toHaveLength(1);
     }),
   );
   it.effect(
@@ -380,7 +375,7 @@ describe("password recovery browser boundary", () => {
           const response = yield* call(post("reset", reset), owner);
           expect(response.headers.get("set-cookie")).toContain("Max-Age=0");
           expect(response.headers.get("set-cookie")).not.toContain(token);
-          expect(owner.calls).toHaveLength(2);
+          expect(owner.calls).toHaveLength(1);
         }
       }),
   );
