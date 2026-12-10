@@ -31,6 +31,7 @@ import type {
   ReserveMarketRetirementResult,
 } from '@app/customer-market-retirement-contracts';
 import { eq, sql } from 'drizzle-orm';
+import type { SQL } from 'drizzle-orm';
 import { NodeServices } from '@effect/platform-node';
 import {
   Array as EffectArray,
@@ -1128,26 +1129,37 @@ it.live(
   60_000,
 );
 
-/** Waits, polling in SQL, until `count` sessions queue on the advisory lock of `key`. */
+/** Waits, polling in SQL for about ten seconds, until `count` sessions the query selects wait for a lock. */
 const lockWaiters = (
   database: CommerceCustomerContextDatabase,
-  key: string,
+  query: SQL,
   count: number,
+  polls = 500,
 ): Effect.Effect<void, unknown> =>
-  database
-    .execute<{ readonly waiting: number }>(
-      sql`select pg_sleep(0.02), count(*)::int as waiting from pg_locks
-           where locktype = 'advisory' and not granted and objsubid = 1
-             and ((classid::bigint << 32) | objid::bigint) = hashtextextended(${key}, 0)`,
-      'objects',
-    )
-    .pipe(
-      Effect.flatMap((rows) =>
-        one(rows, 'waiter count').waiting === count ? Effect.void : lockWaiters(database, key, count),
-      ),
-    );
+  database.execute<{ readonly waiting: number }>(query, 'objects').pipe(
+    Effect.flatMap((rows) => {
+      if (one(rows, 'waiter count').waiting === count) {
+        return Effect.void;
+      }
+      return polls === 0
+        ? Effect.die(`Expected ${count} sessions waiting for a lock`)
+        : lockWaiters(database, query, count, polls - 1);
+    }),
+  );
 
-/** Runs `first` then `second` into the held lock of `key` and releases it once both wait there. */
+const advisoryWaiters = (key: string) =>
+  sql`select pg_sleep(0.02), count(*)::int as waiting from pg_locks
+       where locktype = 'advisory' and not granted and objsubid = 1
+         and ((classid::bigint << 32) | objid::bigint) = hashtextextended(${key}, 0)`;
+
+const blockedSessions = sql`select pg_sleep(0.02), count(*)::int as waiting from pg_stat_activity
+       where datname = current_database() and wait_event_type = 'Lock'`;
+
+/**
+ * Queues `first` on the held lock of `key`, then `second` behind it, and releases the lock once both wait. Core
+ * orders the Actions of one Tenant on the Tenant row, so `second` waits there while `first` holds it. The lock is
+ * held on its own connection, so the poll and both requests keep theirs.
+ */
 const queuedOnLock = Effect.fnUntraced(function* queuedOnLock<
   First,
   FirstError,
@@ -1157,6 +1169,7 @@ const queuedOnLock = Effect.fnUntraced(function* queuedOnLock<
   SecondServices,
 >(
   database: CommerceCustomerContextDatabase,
+  lockConnection: CommerceCustomerContextDatabase,
   key: string,
   first: Effect.Effect<First, FirstError, FirstServices>,
   second: Effect.Effect<Second, SecondError, SecondServices>,
@@ -1164,24 +1177,27 @@ const queuedOnLock = Effect.fnUntraced(function* queuedOnLock<
   const held = yield* Deferred.make<boolean>();
   const release = yield* Deferred.make<boolean>();
   const holder = yield* Effect.forkChild(
-    database.transaction((transaction) =>
+    lockConnection.transaction((transaction) =>
       transaction
         .execute(sql`select pg_advisory_xact_lock(hashtextextended(${key}, 0))`, 'objects')
         .pipe(Effect.andThen(Deferred.succeed(held, true)), Effect.andThen(Deferred.await(release))),
     ),
   );
   yield* Deferred.await(held);
-  const firstAttempt = yield* Effect.forkChild(Effect.exit(first));
-  yield* lockWaiters(database, key, 1);
-  const secondAttempt = yield* Effect.forkChild(Effect.exit(second));
-  yield* lockWaiters(database, key, 2);
-  yield* Deferred.succeed(release, true);
+  // The release also runs when a wait fails, so the held transaction never outlives the test.
+  const [firstAttempt, secondAttempt] = yield* Effect.gen(function* queueBoth() {
+    const queuedFirst = yield* Effect.forkChild(Effect.exit(first));
+    yield* lockWaiters(database, advisoryWaiters(key), 1);
+    const queuedSecond = yield* Effect.forkChild(Effect.exit(second));
+    yield* lockWaiters(database, blockedSessions, 2);
+    return [queuedFirst, queuedSecond] as const;
+  }).pipe(Effect.ensuring(Deferred.succeed(release, true)));
   yield* Fiber.join(holder);
   return [yield* Fiber.join(firstAttempt), yield* Fiber.join(secondAttempt)] as const;
 });
 
 // #1806: the two writers of a Market's new use meet at its retirement lock. The test holds that lock until both
-// requests queue on it, so each order is forced and neither can slip past the other.
+// requests wait, so each order is forced and neither can slip past the other.
 it.live(
   'serializes the production HTTP reservation with a concurrent new default, in either order',
   () =>
@@ -1189,6 +1205,10 @@ it.live(
       Effect.gen(function* concurrentReservationAndNewUse() {
         const { administer, assess, database, defaultFor, endsAt, fixture, grantMarket, post, retire } =
           yield* retirementOwner();
+        const lockConnection = yield* makeTestDatabaseFromClient(
+          (yield* testDatabaseClients).admin,
+          commerceCustomerContextRelations,
+        );
 
         const closedMarket = Effect.fnUntraced(function* closedMarket(generation: number, channelId: string) {
           const marketId = randomUUID();
@@ -1229,6 +1249,7 @@ it.live(
         const reservedFirst = yield* closedMarket(0, 'web');
         const [reservation, lateDefault] = yield* queuedOnLock(
           database,
+          lockConnection,
           retirementLockKey(reservedFirst.marketId),
           post(reservationPath, reservePayload(reservedFirst.assessment)),
           newDefault(2, reservedFirst.marketId, 'pos'),
@@ -1242,6 +1263,7 @@ it.live(
         const usedFirst = yield* closedMarket(2, 'mobile');
         const [earlierDefault, refused] = yield* queuedOnLock(
           database,
+          lockConnection,
           retirementLockKey(usedFirst.marketId),
           newDefault(4, usedFirst.marketId, 'kiosk'),
           post(reservationPath, reservePayload(usedFirst.assessment)),
