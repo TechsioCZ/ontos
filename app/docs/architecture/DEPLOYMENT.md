@@ -972,6 +972,8 @@ Rollback must be executable and tested before rollout:
 5. restore affected delivery units using the deployment automation's immutable release records. Composition pins public contract and MF-manifest digests; its `buildMarker` alone is not an executable artifact identity. The publisher in #374 must bind the composition revision to those release records before supporting rollback;
 6. leave additive PostgreSQL and compatible SpiceDB changes in place;
    Exception: the dedicated database identities cannot be rolled back by redeploying the previous release, because its verifiers reject the `trust` schema. Ship the forward rollback release described in [Database trust boundaries](./DATABASE_TRUST_BOUNDARIES.md#rollback) instead.
+   Exception: an earlier Communications build is not a rollback target while message intents are pending; see
+   [Messaging adapter](./MESSAGING_ADAPTER.md).
 7. rerun the complete authenticated smoke suite;
 8. record the rollback artifacts and outcome.
 
