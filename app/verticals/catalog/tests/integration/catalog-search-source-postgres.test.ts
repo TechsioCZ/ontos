@@ -46,7 +46,10 @@ import {
   readCatalogSearchBasis,
   readCatalogSearchCurrentness,
 } from '../../src/persistence/catalog-search-currentness.ts';
-import { readCatalogSearchSource } from '../../src/persistence/catalog-search-source-batch.ts';
+import {
+  readCatalogSearchSource,
+  readPublicCategoryMatches,
+} from '../../src/persistence/catalog-search-source-batch.ts';
 import { readCatalogSearchImpacts } from '../../src/persistence/catalog-search-source-impact.ts';
 import { discoveryClassificationsForScope } from '../../src/persistence/discovery-classifications.ts';
 import { CATALOG_DISCOVERY_FENCE_EPOCH_ZERO_INCARNATION } from '../../src/persistence/discovery-fence-sql.ts';
@@ -196,6 +199,7 @@ const assignCategory = (admin: Client, tenant: string, product: string, category
 interface GrantTarget {
   readonly attributeDefinitionId?: string;
   readonly field: string;
+  readonly language?: string;
   readonly memberVariantId: string | null;
   readonly resourceId: string;
   readonly resourceType: string;
@@ -215,8 +219,8 @@ const addGrant = Effect.fn('CatalogSearchSourcePostgres.addGrant')(function* add
       [
         admin.unsafe(
           `insert into catalog.discovery_field_grants
-          (tenant_id, grant_id, scope, field, resource_type, resource_id, member_variant_id, "use", attribute_definition_id, current_revision)
-          values ($1, $2, 'B2C_GUEST_DISCOVERY', $3, $4, $5, $6, $7, $8, 1)`,
+          (tenant_id, grant_id, scope, field, resource_type, resource_id, member_variant_id, "use", attribute_definition_id, language, current_revision)
+          values ($1, $2, 'B2C_GUEST_DISCOVERY', $3, $4, $5, $6, $7, $8, $9, 1)`,
           [
             tenant,
             grant,
@@ -226,6 +230,7 @@ const addGrant = Effect.fn('CatalogSearchSourcePostgres.addGrant')(function* add
             target.memberVariantId,
             target.use,
             target.attributeDefinitionId ?? null,
+            target.language ?? null,
           ],
         ),
         admin.unsafe(
@@ -593,6 +598,72 @@ const recorded = <Value, Failure, Requirements>(self: Effect.Effect<Value, Failu
     });
     return { statements: yield* Ref.get(log), value };
   });
+
+const addCategoryLabel = (admin: Client, tenant: string, categoryId: string, title: string) =>
+  admin.withTransaction(
+    Effect.gen(function* addLabel() {
+      const labelId = yield* uuid;
+      yield* admin.unsafe(
+        `insert into catalog.discovery_localized_labels
+          (tenant_id, label_id, resource_type, resource_id, locale, current_revision)
+          values ($1, $2, $3, $4, $5, 1)`,
+        [tenant, labelId, categoryType, categoryId, locale],
+      );
+      yield* admin.unsafe(
+        `insert into catalog.discovery_localized_label_revisions
+          (tenant_id, label_id, revision, label, state, reason, action_invocation_id, acting_principal_id)
+          values ($1, $2, 1, $3, 'APPROVED', 'Search source proof', gen_random_uuid(), gen_random_uuid())`,
+        [tenant, labelId, title],
+      );
+    }),
+  );
+
+it.live(
+  'limits ranked public categories in one statement after checking all three grants',
+  () =>
+    Effect.gen(function* publicCategorySearch() {
+      const { admin, principalId, runtime } = yield* setup();
+      const tenant = yield* uuid;
+      const seed = Effect.fnUntraced(function* seed(
+        title: string,
+        omit: 'identity' | 'display' | 'match' | 'future-match' | 'wrong-language' | 'none',
+      ) {
+        const id = yield* uuid;
+        yield* addCategory(admin, tenant, id, null);
+        yield* addCategoryLabel(admin, tenant, id, title);
+        if (omit !== 'identity') {
+          yield* addGrant(admin, tenant, categoryGrant(id));
+        }
+        const label = { ...categoryGrant(id), field: 'CATEGORY_LABEL', language: locale };
+        if (omit !== 'display') {
+          yield* addGrant(admin, tenant, label);
+        }
+        if (omit !== 'match') {
+          yield* addGrant(
+            admin,
+            tenant,
+            { ...label, language: omit === 'wrong-language' ? 'en' : locale, use: 'MATCH' },
+            omit === 'future-match' ? '2099-01-01T00:00:00Z' : pastInstant,
+          );
+        }
+        return id;
+      });
+      for (const omission of ['identity', 'display', 'match', 'future-match', 'wrong-language'] as const) {
+        yield* seed('Židle', omission);
+        yield* seed('Židle', omission);
+      }
+      const shown = yield* seed('Židle dřevěné', 'none');
+      yield* seed('Dřevěné židle', 'none');
+      const { statements, value } = yield* inTenant(runtime, scopeFor(tenant, principalId), (transaction) =>
+        recorded(readPublicCategoryMatches(transaction, { limit: 1, locale, query: 'zidl', wordPrefix: true })),
+      );
+      expect(value).toEqual([{ categoryId: shown, title: 'Židle dřevěné' }]);
+      expect(statements).toHaveLength(1);
+      expect(statements[0]?.sql).toMatch(/\blimit\s+\$\d+/iu);
+      expect(statements[0]?.sql).not.toMatch(/\boffset\b/iu);
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  heavy,
+);
 
 const familyOf = ({ sql: text }: RecordedStatement) =>
   /\/\* catalog-search-source (?<family>[a-zA-Z.]+) \*\//u.exec(text)?.groups?.['family'] ?? 'owner';
