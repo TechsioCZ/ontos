@@ -1741,12 +1741,8 @@ it.live(
       expect(afterFailure.invocations.filter(({ status }) => status === 'succeeded')).toHaveLength(
         beforeEvidence.invocations.filter(({ status }) => status === 'succeeded').length,
       );
-      const forbiddenLegalEntity = { ...fixture.manager, legalEntityId: fixture.legalEntityId };
-      expect(
-        Schema.is(SelectionEvidenceForbiddenProblemSchema)(
-          yield* owner.read(selection, forbiddenLegalEntity).pipe(Effect.flip),
-        ),
-      ).toBe(true);
+      const companySelected = { ...fixture.manager, legalEntityId: fixture.legalEntityId };
+      expect((yield* owner.read(selection, companySelected)).evidence).toMatchObject({ status: 'VALID' });
       // v2: the one access gate decides this read (O62), so the principal with no assignment is
       // named on the fixture's own per-request owner seam (see `live-access-authority`).
       deniedAccess.deny(fixture.denied.principalId, 'commerce.catalog.selection-evidence.read');

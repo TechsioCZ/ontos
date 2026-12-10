@@ -1225,7 +1225,8 @@ const factFamilies = [
   'profile.grants',
   'profile.labels',
   'classifications.fence',
-  'classifications.closure',
+  'classifications.direct',
+  'classifications.nodes',
   'codes.gtins',
   'members.allowances',
   'members.axes',
@@ -1240,7 +1241,13 @@ const factFamilies = [
   'values.units',
   'values.variants',
 ];
-const explainedFamilies = ['codes.gtins', 'codes.skus', 'classifications.fence', 'classifications.closure'];
+const explainedFamilies = [
+  'codes.gtins',
+  'codes.skus',
+  'classifications.fence',
+  'classifications.direct',
+  'classifications.nodes',
+];
 
 const addPageProduct = Effect.fn('CatalogSearchSourcePostgres.addPageProduct')(function* addPageProduct(
   admin: Client,
