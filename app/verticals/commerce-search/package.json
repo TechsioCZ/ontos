@@ -40,8 +40,11 @@
     "worker:start": "node --experimental-strip-types ./src/worker-host/main.ts"
   },
   "dependencies": {
+    "@app/assortment": "workspace:*",
     "@app/assortment-contracts": "workspace:*",
+    "@app/catalog": "workspace:*",
     "@app/catalog-selection-contracts": "workspace:*",
+    "@app/commerce-customer-context": "workspace:*",
     "@app/commerce-customer-context-contracts": "workspace:*",
     "@app/commerce-search-contracts": "workspace:*",
     "@app/content-contracts": "workspace:*",

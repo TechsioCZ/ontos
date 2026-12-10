@@ -4,6 +4,7 @@ import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@ap
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
+import { ProductRefSchema } from '../resources/product.ts';
 import { CatalogSearchBasisSchema } from '../domain/catalog-search-basis.ts';
 import {
   DiscoveryClassificationBasisSchema,
@@ -18,6 +19,10 @@ const storefrontId = Schema.NonEmptyString.check(Schema.isMaxLength(300));
 const StorefrontScopeIdSchema = storefrontId.pipe(
   Schema.brand('CatalogStorefrontScopeId'),
   Schema.decodeTo(storefrontId),
+);
+
+export const GuestFenceProductIdsSchema = Schema.Array(ProductRefSchema.fields.resourceId).check(
+  Schema.isMaxLength(30),
 );
 
 export const GUEST_CLASSIFICATION_OBSERVE_FENCE = 'OBSERVE_FENCE';
@@ -39,7 +44,11 @@ export const GuestProductClassificationRequestSchema = Schema.Union([
   strictClassificationCodec(
     Schema.Struct({
       channel: guestChannel,
-      request: Schema.Struct({ expectedBasis: CatalogSearchBasisSchema, operation: observeFence }),
+      request: Schema.Struct({
+        expectedBasis: CatalogSearchBasisSchema,
+        operation: observeFence,
+        productIds: Schema.optionalKey(GuestFenceProductIdsSchema),
+      }),
       storefrontAppId: StorefrontScopeIdSchema,
     }),
   ),
@@ -50,6 +59,7 @@ export const GuestProductClassificationResponseSchema = Schema.Union([
   strictClassificationCodec(
     Schema.Struct({
       classificationBasis: DiscoveryClassificationBasisSchema,
+      impactedProductIds: Schema.optionalKey(GuestFenceProductIdsSchema),
       operation: observeFence,
       searchBasis: Schema.Literals(['CURRENT', 'STALE']),
       status: Schema.Literal('OBSERVED'),

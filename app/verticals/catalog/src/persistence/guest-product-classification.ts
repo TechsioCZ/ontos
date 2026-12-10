@@ -2,9 +2,10 @@ import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runt
 import { sameCatalogSearchBasis } from '@app/catalog-selection-contracts/catalog-search-basis';
 import type { CatalogSearchBasis } from '@app/catalog-selection-contracts/catalog-search-basis';
 import { eq, sql } from 'drizzle-orm';
-import { Effect } from 'effect';
+import { DateTime, Effect, Schema } from 'effect';
+import { GuestFenceProductIdsSchema } from '@app/catalog-selection-contracts/guest-product-classification';
 
-import { productInventoryEpochs } from '../database/schema.ts';
+import { productInventoryEpochs, searchSourceImpacts } from '../database/schema.ts';
 import { assortmentProductClassificationV1SourceForScope } from './assortment-product-classification-v1.ts';
 import {
   DiscoveryClassificationUnavailable,
@@ -26,12 +27,33 @@ const invalidSnapshot = (cause?: unknown) =>
  * Guest never waits for or blocks a Catalog writer. A missing fence or basis row is unavailable, never zero.
  */
 export const observeGuestClassificationFence = Effect.fn('Catalog.observeGuestClassificationFence')(
-  function* observeGuestClassificationFence(executor: CatalogSearchBasisExecutor, expectedBasis: CatalogSearchBasis) {
+  function* observeGuestClassificationFence(
+    executor: CatalogSearchBasisExecutor,
+    expectedBasis: CatalogSearchBasis,
+    productIds?: typeof GuestFenceProductIdsSchema.Type,
+  ) {
     const { tenantId } = executor.scope;
+    const now = yield* DateTime.now;
+    // Product inserts and lifecycle transitions advance inventory and also name the Product in this ledger.
+    // Shared markers and incomplete (including oversized) suffixes cannot prove unaffected membership.
+    const impacts =
+      productIds === undefined
+        ? sql`null`
+        : sql`
+      (select case when count(*) <= 1000 and count(distinct i.epoch) = basis.epoch - ${expectedBasis.sourceEpoch}::bigint
+          and bool_and(i.product_id is not null)
+        then coalesce(jsonb_agg(distinct i.product_id) filter (
+          where i.product_id in (${sql.join(productIds.length === 0 ? [sql`null`] : productIds.map((id) => sql`${id}::uuid`), sql`, `)})
+        ), '[]'::jsonb) end
+        from (select epoch, product_id from ${searchSourceImpacts}
+          where tenant_id = ${tenantId}::uuid and epoch > ${expectedBasis.sourceEpoch}::bigint
+          order by epoch, impact_seq limit 1001) i)
+    `;
     const rows = yield* executor
       .select({
         ...catalogSearchBasisColumns(tenantId, sql`clock_timestamp()`),
         fence: observedClassificationFence(tenantId),
+        impacts: sql<unknown>`${impacts}`,
       })
       .from(sql`"catalog"."search_source_basis"() as basis`)
       .leftJoin(productInventoryEpochs, eq(productInventoryEpochs.tenantId, tenantId))
@@ -51,13 +73,28 @@ export const observeGuestClassificationFence = Effect.fn('Catalog.observeGuestCl
       { concurrency: 1 },
     );
     const searchBasis: 'CURRENT' | 'STALE' = sameCatalogSearchBasis(owner, expectedBasis) ? 'CURRENT' : 'STALE';
-    return { classificationBasis, searchBasis };
+    if (
+      searchBasis === 'STALE' &&
+      owner.incarnation === expectedBasis.incarnation &&
+      BigInt(owner.inventoryEpoch) >= BigInt(expectedBasis.inventoryEpoch) &&
+      owner.nextBoundary === expectedBasis.nextBoundary &&
+      (expectedBasis.nextBoundary === undefined ||
+        DateTime.formatIso(now).replace('Z', '000Z') < expectedBasis.nextBoundary) &&
+      row.impacts !== null
+    ) {
+      const impactedProductIds = yield* Schema.decodeUnknownEffect(GuestFenceProductIdsSchema)(row.impacts).pipe(
+        Effect.mapError(invalidSnapshot),
+      );
+      return { classificationBasis, impactedProductIds, searchBasis } as const;
+    }
+    return { classificationBasis, searchBasis } as const;
   },
 );
 
 export const guestProductClassificationForScope = (transaction: ScopedTransactionExecutor, scope: OperationalScope) =>
   Effect.succeed({
-    fence: (expectedBasis: CatalogSearchBasis) => observeGuestClassificationFence(transaction, expectedBasis),
+    fence: (expectedBasis: CatalogSearchBasis, productIds?: typeof GuestFenceProductIdsSchema.Type) =>
+      observeGuestClassificationFence(transaction, expectedBasis, productIds),
     product: assortmentProductClassificationV1SourceForScope(transaction, scope, true),
   });
 

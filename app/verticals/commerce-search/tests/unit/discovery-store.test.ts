@@ -1,3 +1,4 @@
+import { outboxWorkers } from '../../src/workers/index.ts';
 import { CoreSearchProjectionUnavailable, scopedRoutineInvokerFromTransaction } from '@app/core-runtime';
 import type { OutboxWorkerHandlerContext } from '@app/core-runtime/outbox/worker';
 import { OutboxWake } from '@app/core-runtime/outbox/worker';
@@ -233,3 +234,13 @@ it.effect('a Catalog notice wakes only the continuation of the seller it names, 
     ]);
   }),
 );
+
+it('registers Catalog description, Assortment policy and Customer Context notices in the worker host', () => {
+  expect(outboxWorkers.map(({ descriptor }) => descriptor.topic)).toEqual(
+    expect.arrayContaining([
+      'commerce.catalog.product-description-changed.v1',
+      'commerce.assortment.binding-replaced.v1',
+      'commerce.customer-context.market-bootstrap-policy.changed',
+    ]),
+  );
+});

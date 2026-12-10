@@ -36,6 +36,7 @@ export interface DiscoveryReleaseIdentity {
 
 export interface VerifiedDiscoveryRelease {
   readonly allowsReleaseAt: (at: DateTime.Utc) => boolean;
+  readonly rejectedProductRefs?: VerifyGuestDiscoveryCoverageRequest['productRefs'];
   readonly releasedAt: DateTime.Utc;
   /** The exclusive end of the coverage answer: the seal, the Guest's material and its applicability boundary. */
   readonly validUntil: DateTime.Utc;
@@ -148,8 +149,9 @@ export const verifyDiscoveryRelease = Effect.fn('CommerceSearch.verifyDiscoveryR
       requestedMarketId === undefined ? request : { ...request, requestedMarketId },
     );
     const coverageAnswer = Option.getOrUndefined(callAnswer(coverage));
-    yield* recordCoverageVerdict(context.deferredAdmission, coverageAnswer?.status === 'CURRENT');
-    if (coverageAnswer?.status !== 'CURRENT') {
+    const catchUp = coverageAnswer?.status === 'CATCHING_UP';
+    yield* recordCoverageVerdict(context.deferredAdmission, coverageAnswer?.status === 'CURRENT' || catchUp);
+    if (coverageAnswer?.status !== 'CURRENT' && !catchUp) {
       return yield* unavailable;
     }
     const fresh = yield* recheck();
@@ -175,6 +177,7 @@ export const verifyDiscoveryRelease = Effect.fn('CommerceSearch.verifyDiscoveryR
     if (DateTime.isLessThan(releasedAt, readAt) || !allowsReleaseAt(releasedAt)) {
       return yield* unavailable;
     }
-    return { allowsReleaseAt, releasedAt, validUntil: coverageEnd };
+    const proof = { allowsReleaseAt, releasedAt, validUntil: coverageEnd };
+    return catchUp ? { ...proof, rejectedProductRefs: coverageAnswer.rejectedProductRefs } : proof;
   },
 );

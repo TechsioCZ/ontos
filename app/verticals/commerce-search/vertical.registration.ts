@@ -4,6 +4,26 @@
 import { defineVerticalRuntimeRegistration } from '@app/core-runtime';
 import { commerceSearchManifest } from './vertical.manifest.ts';
 // <generated-module-registration-imports>
+import { observeAssortmentBindingCreatedWorker } from './src/workers/observe-assortment-binding-created.worker.ts';
+import { observeAssortmentBindingEndedWorker } from './src/workers/observe-assortment-binding-ended.worker.ts';
+import { observeAssortmentBindingReplacedWorker } from './src/workers/observe-assortment-binding-replaced.worker.ts';
+import { observeAssortmentBoundaryCreatedWorker } from './src/workers/observe-assortment-boundary-created.worker.ts';
+import { observeAssortmentBoundaryEndedWorker } from './src/workers/observe-assortment-boundary-ended.worker.ts';
+import { observeAssortmentBoundaryReplacedWorker } from './src/workers/observe-assortment-boundary-replaced.worker.ts';
+import { observeAssortmentRuleCreatedWorker } from './src/workers/observe-assortment-rule-created.worker.ts';
+import { observeAssortmentRuleRetiredWorker } from './src/workers/observe-assortment-rule-retired.worker.ts';
+import { observeAssortmentRuleRevisionCreatedWorker } from './src/workers/observe-assortment-rule-revision-created.worker.ts';
+import { observeCatalogBrandDescriptiveChangedWorker } from './src/workers/observe-catalog-brand-descriptive-changed.worker.ts';
+import { observeCatalogPackageDefinitionRevisedWorker } from './src/workers/observe-catalog-package-definition-revised.worker.ts';
+import { observeCatalogProductConfigurationPublishedWorker } from './src/workers/observe-catalog-product-configuration-published.worker.ts';
+import { observeCatalogProductDescriptionChangedWorker } from './src/workers/observe-catalog-product-description-changed.worker.ts';
+import { observeCatalogProductLifecycleChangedWorker } from './src/workers/observe-catalog-product-lifecycle-changed.worker.ts';
+import { observeCatalogProductRelationshipChangedWorker } from './src/workers/observe-catalog-product-relationship-changed.worker.ts';
+import { observeCatalogProductUnitRevisedWorker } from './src/workers/observe-catalog-product-unit-revised.worker.ts';
+import { observeCatalogSelectionSourceChangedWorker } from './src/workers/observe-catalog-selection-source-changed.worker.ts';
+import { observeCatalogSetCompositionRevisedWorker } from './src/workers/observe-catalog-set-composition-revised.worker.ts';
+import { observeCatalogVariantAxesChangedWorker } from './src/workers/observe-catalog-variant-axes-changed.worker.ts';
+import { observeCustomerContextMarketBootstrapPolicyChangedWorker } from './src/workers/observe-customer-context-market-bootstrap-policy-changed.worker.ts';
 import { activateStorefrontSearchConfigurationAction } from './src/actions/activate-storefront-search-configuration.action.ts';
 import { activateTenantSearchConfigurationAction } from './src/actions/activate-tenant-search-configuration.action.ts';
 import { requestSearchProjectionWorkAction } from './src/actions/request-search-projection-work.action.ts';
@@ -69,6 +89,26 @@ export const commerceSearchRegistration = defineVerticalRuntimeRegistration({
   manifest: commerceSearchManifest,
   outboxWorkers: [
     // <generated-module-registration-workers>
+    observeAssortmentBindingCreatedWorker,
+    observeAssortmentBindingEndedWorker,
+    observeAssortmentBindingReplacedWorker,
+    observeAssortmentBoundaryCreatedWorker,
+    observeAssortmentBoundaryEndedWorker,
+    observeAssortmentBoundaryReplacedWorker,
+    observeAssortmentRuleCreatedWorker,
+    observeAssortmentRuleRetiredWorker,
+    observeAssortmentRuleRevisionCreatedWorker,
+    observeCatalogBrandDescriptiveChangedWorker,
+    observeCatalogPackageDefinitionRevisedWorker,
+    observeCatalogProductConfigurationPublishedWorker,
+    observeCatalogProductDescriptionChangedWorker,
+    observeCatalogProductLifecycleChangedWorker,
+    observeCatalogProductRelationshipChangedWorker,
+    observeCatalogProductUnitRevisedWorker,
+    observeCatalogSelectionSourceChangedWorker,
+    observeCatalogSetCompositionRevisedWorker,
+    observeCatalogVariantAxesChangedWorker,
+    observeCustomerContextMarketBootstrapPolicyChangedWorker,
     runSearchProjectionWorkWorker,
     // </generated-module-registration-workers>
   ],

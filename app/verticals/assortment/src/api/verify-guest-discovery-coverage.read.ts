@@ -74,11 +74,11 @@ const runVerifyGuestDiscoveryCoverage = Effect.fn('AssortmentVerifyGuestDiscover
     {
       admit: (request) =>
         context.call('admission', request).pipe(Effect.map(callAnswer), Effect.flatMap(requireOwnerAnswer)),
-      classificationFence: (expectedBasis) =>
+      classificationFence: (expectedBasis, productIds) =>
         context
           .call('classification', {
             channel: 'B2C',
-            request: { expectedBasis, operation: GUEST_CLASSIFICATION_OBSERVE_FENCE },
+            request: { expectedBasis, operation: GUEST_CLASSIFICATION_OBSERVE_FENCE, productIds },
             storefrontAppId: trustedStorefrontId,
           })
           .pipe(
@@ -86,7 +86,7 @@ const runVerifyGuestDiscoveryCoverage = Effect.fn('AssortmentVerifyGuestDiscover
             Effect.flatMap(requireOwnerAnswer),
             Effect.flatMap((fence) =>
               fence.operation === GUEST_CLASSIFICATION_OBSERVE_FENCE && fence.status === 'OBSERVED'
-                ? Effect.succeed({ classificationBasis: fence.classificationBasis, searchBasis: fence.searchBasis })
+                ? Effect.succeed(fence)
                 : Effect.fail(unavailable()),
             ),
           ),

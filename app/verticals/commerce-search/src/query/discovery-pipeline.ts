@@ -489,6 +489,34 @@ const releaseContinuation = Effect.fnUntraced(function* releaseContinuation(
 const authorizedTotal = (page: CoreSearchStructuredPage, include: DiscoveryQueryInput<never, never>['include']) =>
   include.total ? page.total : undefined;
 
+const filterReleasedPage = (
+  page: CoreSearchStructuredPage,
+  proof: VerifiedDiscoveryRelease,
+  completeInput: Option.Option<CompleteInput>,
+  include: DiscoveryQueryInput<never, never>['include'],
+  countsUnavailable: boolean,
+  groups: readonly FacetGroup[],
+  unavailable: () => ReturnType<typeof queryUnavailable>,
+) => {
+  const rejected = proof.rejectedProductRefs;
+  if (rejected !== undefined) {
+    if (Option.isSome(completeInput)) {
+      return unavailable();
+    }
+    const ids = new Set(rejected.map(({ resourceId }) => resourceId));
+    return Effect.succeed({
+      facets: { state: unavailableCounts } as const,
+      page: { ...page, hits: page.hits.filter(({ document }) => !ids.has(document.ref.resourceId)) },
+      total: null,
+    });
+  }
+  return Effect.succeed({
+    facets: countsUnavailable ? ({ state: unavailableCounts } as const) : ({ groups, state: 'ready' } as const),
+    page,
+    total: authorizedTotal(page, include),
+  });
+};
+
 const matchesBoundExecution = ({
   configuration,
   configurationSelector,
@@ -820,7 +848,23 @@ export const runBoundDiscoveryQuery = Effect.fnUntraced(function* runBoundDiscov
   )(page.hits.map(({ document }) => document.ref)).pipe(Effect.catch(unavailable));
   const facets = yield* resolveReleaseFacets(page.counts, terms.facetValues ?? [], scope);
   const { evidence, proof } = yield* verify(productRefs, facets);
-  const next = yield* releaseContinuation(discovery, proof, page, binding(page.basis), keyring, unavailable);
+  const released = yield* filterReleasedPage(
+    page,
+    proof,
+    completeInput,
+    include,
+    terms.listingTerms?.counts === unavailableCounts,
+    evidence.facets,
+    unavailable,
+  );
+  const next = yield* releaseContinuation(
+    discovery,
+    proof,
+    released.page,
+    binding(released.page.basis),
+    keyring,
+    unavailable,
+  );
   if (!proof.allowsReleaseAt(yield* DateTime.now)) {
     return yield* unavailable();
   }
@@ -829,7 +873,7 @@ export const runBoundDiscoveryQuery = Effect.fnUntraced(function* runBoundDiscov
     evidence,
     identity,
     isAdmittedScope: (candidate: OperationalScope) => candidate === scope,
-    page,
+    page: released.page,
     proof,
     rereadIdentity,
     slots,
@@ -843,13 +887,7 @@ export const runBoundDiscoveryQuery = Effect.fnUntraced(function* runBoundDiscov
   );
   return {
     kind: 'page',
-    page: releasablePage(
-      terms.listingTerms?.counts === unavailableCounts
-        ? { state: unavailableCounts }
-        : { groups: evidence.facets, state: 'ready' },
-      next,
-      authorizedTotal(page, include),
-    ),
+    page: releasablePage(released.facets, next, released.total ?? undefined),
     verifiedPage,
   } as const;
 });

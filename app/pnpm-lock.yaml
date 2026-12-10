@@ -2305,12 +2305,21 @@ importers:
 
   verticals/commerce-search:
     dependencies:
+      '@app/assortment':
+        specifier: workspace:*
+        version: link:../assortment
       '@app/assortment-contracts':
         specifier: workspace:*
         version: link:../../packages/assortment-contracts
+      '@app/catalog':
+        specifier: workspace:*
+        version: link:../catalog
       '@app/catalog-selection-contracts':
         specifier: workspace:*
         version: link:../../packages/catalog-selection-contracts
+      '@app/commerce-customer-context':
+        specifier: workspace:*
+        version: link:../commerce-customer-context
       '@app/commerce-customer-context-contracts':
         specifier: workspace:*
         version: link:../../packages/commerce-customer-context-contracts
