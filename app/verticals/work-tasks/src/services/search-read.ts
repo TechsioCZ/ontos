@@ -83,10 +83,7 @@ export const loadSearch = Effect.fn('Tasks.loadSearch')(function* loadSearch(
   if (!owned) {
     return yield* searchUnavailable();
   }
-  const results = hits.map((hit) => {
-    const result = { ref: hit.ref, selectedLegalEntityId: legalEntityId, title: hit.title };
-    return hit.relevance === undefined ? result : { ...result, relevance: hit.relevance };
-  });
+  const results = hits.map((hit) => ({ ref: hit.ref, selectedLegalEntityId: legalEntityId, title: hit.title }));
   return yield* Schema.decodeUnknownEffect(TasksProviderResponseSchema)(results).pipe(
     Effect.mapError(searchUnavailable),
   );

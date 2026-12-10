@@ -13,6 +13,8 @@ import {
   makeDatabaseIdentityEnrollmentLive,
   makeActionRuntimeLive,
   ContextAccessLive,
+  CoreDatabasePool,
+  DATABASE_POOLS,
   CorePersistenceLive,
   DatabaseConfigLive,
   makeReadRuntimeLive,
@@ -98,6 +100,10 @@ import { paymentApi, paymentOperationContexts } from '../shared/api.ts';
 import { ultramodernApiMarker, ultramodernDeliveryUnit } from '../shared/ultramodern-build.ts';
 
 const databaseIdentitiesLive = makeDatabaseIdentityEnrollmentLive(defineDatabaseIdentityEnrollment([]));
+/** This host's Core pool, stated once: every Core persistence layer of the host opens it. */
+const corePersistenceLive = CorePersistenceLive.pipe(
+  Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
+);
 
 const paymentReadinessLayer = HttpApiBuilder.group(paymentApi, 'foundation', (handlers) =>
   handlers.handle('readiness', () =>
@@ -146,25 +152,25 @@ const activeApplicationCompositionLive = ActiveApplicationCompositionConfigLive.
   Layer.provide(compositionSourceLive),
 );
 
-const tenantModuleStateServiceLive = TenantModuleStateServiceLive.pipe(Layer.provide(CorePersistenceLive));
+const tenantModuleStateServiceLive = TenantModuleStateServiceLive.pipe(Layer.provide(corePersistenceLive));
 const moduleStateGateLive = ModuleStateGateLive.pipe(Layer.provide(tenantModuleStateServiceLive));
 const accessEnforcementLive = AccessDecisionLive.pipe(
   Layer.provideMerge(AccessEnforcementPortsLive),
   Layer.provide(TenantIntentLoaderLive),
-  Layer.provide(CorePersistenceLive),
+  Layer.provide(corePersistenceLive),
   Layer.provide(DatabaseConfigLive),
   Layer.provide(nodeCryptoLayer),
   Layer.provide(databaseIdentitiesLive),
 );
 const operationalScopeResolverLive = Layer.provide(
   OperationalScopeResolverLive,
-  Layer.mergeAll(CorePersistenceLive, ContextAccessLive, accessEnforcementLive),
+  Layer.mergeAll(corePersistenceLive, ContextAccessLive, accessEnforcementLive),
 );
 const moduleEntrypointGatewayLive = ModuleEntrypointGatewayLive.pipe(Layer.provide(moduleStateGateLive));
 const paymentReadRuntime = makeReadRuntimeLive(ultramodernDeliveryUnit, paymentRegistration).pipe(
   Layer.provide(
     Layer.mergeAll(
-      CorePersistenceLive,
+      corePersistenceLive,
       ContextAccessLive,
       moduleEntrypointGatewayLive,
       operationalScopeResolverLive,
@@ -203,7 +209,7 @@ const ownerActionApprovalsLive = makeOwnerActionApprovalsLive(ultramodernDeliver
   Layer.provide(
     Layer.mergeAll(
       activeApplicationCompositionLive,
-      CorePersistenceLive,
+      corePersistenceLive,
       ActionRepositoryLive,
       ActionPermissionLive,
       ContextAccessLive,
@@ -222,7 +228,7 @@ const paymentActionRuntime = makeActionRuntimeLive(ultramodernDeliveryUnit, paym
   Layer.provide(
     Layer.mergeAll(
       activeApplicationCompositionLive,
-      CorePersistenceLive,
+      corePersistenceLive,
       ActionRepositoryLive,
       ActionPermissionLive,
       ContextAccessLive,

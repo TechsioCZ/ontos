@@ -249,12 +249,15 @@ const accessCall = (roleKey: string, revision: number) =>
   `${roleKey}:${customer}:${legalEntityId}:commerce.customer-context.retail-portal-binding:${bindingId}:${String(revision)}`;
 const retailRole = 'commerce.customer-context.retail-customer';
 const pricingRole = 'commerce.pricing.customer';
-/** One activation stands for both roles; a grant writes the Retail role first, a revocation ends it last. */
+const consentRole = 'privacy.core.consent-subject';
+/** One activation stands for all three roles; a grant writes the Retail role first, a revocation ends it last. */
 const granted = (revision: number) => [
   `grant:${accessCall(retailRole, revision)}`,
   `grant:${accessCall(pricingRole, revision)}`,
+  `grant:${accessCall(consentRole, revision)}`,
 ];
 const ended = (revision: number) => [
+  `revoke:${accessCall(consentRole, revision)}`,
   `revoke:${accessCall(pricingRole, revision)}`,
   `revoke:${accessCall(retailRole, revision)}`,
 ];
@@ -400,6 +403,25 @@ describe('Retail Portal binding persistence', () => {
         new AccessPortalError({ code: 'access_portal_role_refused', reason: 'does not compile' }),
       );
       expect(Result.isFailure(refused.result) ? refused.result.failure.code : undefined).toBe('DEPENDENCY_UNAVAILABLE');
+    }),
+  );
+
+  it.effect('binds without the Privacy Consent Subject role where no release carries it (#332)', () =>
+    Effect.gen(function* consentRoleRelease() {
+      const { transaction } = transactionWith({
+        mutate_retail_portal_binding: [bindingRow('BINDING_ACTIVATED', 1)],
+      });
+      const portal = recordingPortalAccess(
+        new AccessPortalError({ code: 'access_portal_role_unreleased', reason: 'Privacy is not released' }),
+        consentRole,
+      );
+      const result = yield* profilePersistenceServicesForTransaction(transaction, customerScope, {
+        portalAccess: portal.portalAccess,
+      })
+        .bindRetailPortalProfile.bind(payloadOf(), context)
+        .pipe(Effect.result);
+      expect(Result.isSuccess(result)).toBe(true);
+      expect(portal.calls).toEqual(granted(1));
     }),
   );
 

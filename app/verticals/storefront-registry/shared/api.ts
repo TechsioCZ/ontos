@@ -9,6 +9,7 @@ import { HttpApi, HttpApiEndpoint, HttpApiGroup, Schema } from '@modern-js/bff-e
 import { identity } from 'effect';
 // <generated-governed-http-api-imports>
 import { CurrentStorefrontApplicationApi } from '@app/storefront-registry-contracts/current-storefront-application';
+import { ListStorefrontApplicationsApi } from './apis/list-storefront-applications.ts';
 import { RegisterStorefrontApplicationActionApi } from './apis/register-storefront-application-action.ts';
 import { ReviseStorefrontApplicationActionApi } from './apis/revise-storefront-application-action.ts';
 import { StorefrontApplicationsApi } from './apis/storefront-applications.ts';
@@ -46,6 +47,7 @@ export const storefrontRegistryApi = HttpApi.make('StorefrontRegistryApi')
   .addHttpApi(OwnerActionApprovalApi)
   // <generated-governed-http-api-additions>
   .addHttpApi(CurrentStorefrontApplicationApi)
+  .addHttpApi(ListStorefrontApplicationsApi)
   .addHttpApi(RegisterStorefrontApplicationActionApi)
   .addHttpApi(ReviseStorefrontApplicationActionApi)
   .addHttpApi(StorefrontApplicationsApi)

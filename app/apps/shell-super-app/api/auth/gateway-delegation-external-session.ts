@@ -31,9 +31,22 @@ import { API_KEY_REFERENCE_PREFIX, optionalStorefrontClientAdmission } from './s
 
 const CUSTOMER_CONTEXT = { appId: 'commerce-customer-context', moduleId: 'commerce.customer-context' } as const;
 const PRICING = { appId: 'pricing', moduleId: 'commerce.pricing' } as const;
+const PRIVACY = { appId: 'privacy', moduleId: 'privacy.core' } as const;
 
 /** The only owner pairs a customer may be relayed over. Reviewed code, never deployment configuration. */
 const CUSTOMER_DELEGATION_PAIRS = [
+  // A signed-in customer's own payment term preference (ADR-0035, amendment of 8 December 2026): Customer Context asks
+  // the catalog for the Current definition of the term the customer prefers, and nothing else.
+  {
+    destination: { appId: 'payment-term-catalog', moduleId: 'payment.term-catalog' },
+    source: CUSTOMER_CONTEXT,
+  },
+  // A signed-in customer's own Consent (#332, ADR-0035 amendment of 8 December 2026): Privacy asks Customer Context
+  // for the customer's own binding and its `retail.consent.manage` permission, and nothing else.
+  {
+    destination: CUSTOMER_CONTEXT,
+    source: PRIVACY,
+  },
   // A signed-in customer's own display price (ADR-0036): the owners one Pricing decision asks, and no other.
   {
     destination: CUSTOMER_CONTEXT,
@@ -46,6 +59,16 @@ const CUSTOMER_DELEGATION_PAIRS = [
   {
     destination: { appId: 'commerce-market-catalog', moduleId: 'commerce.market-catalog' },
     source: PRICING,
+  },
+  /*
+   * A Counterparty Access Administrator invites a person or sends an invitation again (ADR-0035 amendment of
+   * 8 December 2026): Customer Context asks Party Registry, as that customer, whether the named e-mail contact belongs
+   * to the Counterparty's company (`party.registry.api.contact-point-counterparty-link`). Party Registry's
+   * `customer-context-delegation-surface` test pins every operation this relay can reach.
+   */
+  {
+    destination: { appId: 'party-registry', moduleId: 'party.registry' },
+    source: CUSTOMER_CONTEXT,
   },
 ] as const;
 
@@ -64,6 +87,8 @@ const relayableCustomer = (source: SupportedGatewayContextClaims) => {
     source.ver !== EXTERNAL_GATEWAY_ASSERTION_VERSION ||
     source.tokenUse !== undefined ||
     source.routeScope !== undefined ||
+    // an assertion restricted to one owner operation is never relayed to another owner
+    source.operation !== undefined ||
     principal.impersonatedByPrincipalId !== undefined ||
     authBindingId === undefined ||
     authContextRef === undefined ||
@@ -111,9 +136,9 @@ const grantsOf = (
   );
 
 /**
- * The operator's opt-in for one Tenant and destination: it names exactly one revalidation Principal. Pricing's relay is
- * switched on by itself (ADR-0036): only a grant that names it in `sourceAudience` admits it, and that grant admits no
- * other source.
+ * The operator's opt-in for one Tenant, source and destination: it names exactly one revalidation Principal. Every pair
+ * is switched on by itself (ADR-0036 for Pricing, ADR-0035 for every pair): only a grant that names the calling module
+ * in `sourceAudience` admits it, and that grant admits no other source. A grant that names no source admits no relay.
  */
 const requireOptIn = Effect.fn('GatewayDelegation.requireCustomerOptIn')(function* requireOptIn(input: {
   readonly audience: string;
@@ -124,11 +149,10 @@ const requireOptIn = Effect.fn('GatewayDelegation.requireCustomerOptIn')(functio
   if (Option.isNone(configuration)) {
     return yield* delegationForbidden('subject_not_delegable')();
   }
-  const namedSource = input.sourceAppId === PRICING.appId ? PRICING.appId : undefined;
   const [grant, ...others] = grantsOf(configuration.value, 'delegation-revalidate', {
     targetAudience: input.audience,
     tenantId: input.tenantId,
-  }).filter(({ sourceAudience }) => sourceAudience === namedSource);
+  }).filter(({ sourceAudience }) => sourceAudience === input.sourceAppId);
   if (grant === undefined || others.length > 0) {
     return yield* delegationForbidden('subject_not_delegable')();
   }

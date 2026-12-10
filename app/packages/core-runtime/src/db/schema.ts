@@ -1,16 +1,20 @@
 import { defineRelations, sql } from 'drizzle-orm';
+import type { SQL } from 'drizzle-orm';
 import {
   bigint,
   boolean,
   bytea,
   check,
+  customType,
   foreignKey,
   index,
   integer,
   jsonb,
+  numeric,
   pgSchema,
   pgPolicy,
   primaryKey,
+  smallint,
   text,
   timestamp,
   uniqueIndex,
@@ -18,6 +22,12 @@ import {
 } from 'drizzle-orm/pg-core';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { Schema } from 'effect';
+import {
+  STRUCTURED_MAX_CODES,
+  STRUCTURED_MAX_MEMBERS,
+  STRUCTURED_SEGMENT_FACET_VALUES,
+} from '#search-structured-model';
+import { LEGAL_ENTITY_SCOPES } from '../operations/legal-entity-scope.ts';
 import type { OutboxWorkerSubscription } from '../outbox/definition.ts';
 import type { TenantThemeDefaults } from '../themes/contract.ts';
 import { defineAccessTables } from './access-schema.ts';
@@ -79,7 +89,12 @@ const SHARED_RUNTIME_ROLE = SHARED_RUNTIME_IDENTITY.role;
  * (`drizzle/20261103093547_authorization-v2-access-intent`). Adding an owner here without enrolling it
  * would create a policy for a role that never connects.
  */
-const ACCESS_GATEWAY_REQUEST_ROLES = ['party_registry_runtime'] as const;
+const ACCESS_GATEWAY_REQUEST_ROLES = ['party_registry_runtime', 'assortment_runtime'] as const;
+
+/** The session tenant and the Party Registry worker the Core Search tables' own policies name. */
+const SESSION_TENANT_ID = sql`nullif(current_setting('ontos.tenant_id', true), '')::uuid`;
+const PARTY_REGISTRY_WORKER_ROLE = 'party_registry_worker';
+const PARTY_REGISTRY_MODULE_KEY = sql.raw(`'party.registry'`);
 
 /** The shared runtime keeps its pre-pilot unrestricted access once RLS guards a Core table. */
 const sharedRuntimeAllPolicy = (tableName: string) =>
@@ -1290,6 +1305,407 @@ export const evidenceReferences = coreSchema.table(
   ],
 );
 
+/** PostgreSQL `tsvector`; Core Search writes application-built lexemes with an explicit cast. */
+const tsvector = customType<{ data: string; driverData: string }>({ dataType: () => 'tsvector' });
+
+/** A numeric array whose `NULL` elements mean "unknown"; the array itself is never null. */
+const structuredMetricArray = (name: string) => numeric(name).array().$type<(string | null)[]>().notNull();
+
+const structuredScopeId = () => bigint('scope_id', { mode: 'bigint' }).notNull();
+const structuredTenantId = () => uuid('tenant_id').notNull();
+
+/**
+ * Characters of `title_key` in the name-order prefix index. The index narrows a name-order seek to
+ * the rows sharing a bounded prefix; it never decides the order, which is the complete logical
+ * `(title_key, title_sort, resource_id, entry_id)` tuple in "C", so no title or resource id inside
+ * the logical bounds is refused for the size of an index tuple.
+ */
+const STRUCTURED_TITLE_PREFIX = sql.raw('128');
+
+/** Last member ordinal and last code ordinal of one document (the logical bounds of `model.ts`). */
+const STRUCTURED_LAST_MEMBER = sql.raw((STRUCTURED_MAX_MEMBERS - 1).toString());
+const STRUCTURED_LAST_CODE = sql.raw((STRUCTURED_MAX_CODES - 1).toString());
+const STRUCTURED_MEMBER_BOUND = sql.raw(STRUCTURED_MAX_MEMBERS.toString());
+
+/**
+ * The staff resource id contract (`CoreSearchResourceIdSchema`): 1 to 300 characters. It bounds the
+ * version ledger, which a tombstone writes without any name-order entry.
+ */
+const STRUCTURED_STAFF_RESOURCE_ID_LENGTH = sql.raw('300');
+
+/** PostgreSQL `bit varying`; bit i of a member bitmap is member ordinal i of its entry. */
+const varbit = customType<{ data: string; driverData: string }>({ dataType: () => 'bit varying' });
+
+/** A positive unit epoch of a staff corpus entry; 0 is "never flipped" and only a serving value. */
+const structuredUnitEpoch = () => bigint('unit_epoch', { mode: 'bigint' });
+
+/**
+ * The corpus revision: every applied staff write takes the next value. It orders nothing across
+ * transactions; it only tells a reader that the corpus changed since a page was read.
+ */
+export const searchStructuredStaffRevisions = coreSchema.sequence('search_structured_staff_revision_seq');
+
+/**
+ * The building epochs of every staff unit. `core.search_structured_staff_change_epoch` takes the next
+ * value under the unit lock, so an epoch is an opaque positive bigint that is never reused, across
+ * replaced, withdrawn and readmitted units, abandoned builds and corpus generations alike. The
+ * sequence never cycles: once exhausted a begin fails and changes nothing.
+ */
+export const searchStructuredStaffEpochs = coreSchema.sequence('search_structured_staff_epoch_seq', {
+  cycle: false,
+  increment: 1,
+  minValue: 1,
+  startWith: 1,
+});
+
+/**
+ * The dictionary key ids and typo term ids of every staff corpus scope. The staff routines take
+ * them from this sequence instead of the scope counter `next_key_id`, so owner transactions writing
+ * into one staff scope never serialize on, or deadlock over, the scope row. Ids are unique across
+ * scopes, so key ids and term ids of one scope never collide.
+ */
+export const searchStructuredStaffIds = coreSchema.sequence('search_structured_staff_id_seq', {
+  cycle: false,
+  increment: 1,
+  maxValue: 2_147_483_647,
+  minValue: 1,
+  startWith: 1,
+});
+
+/** The row-security predicates of the shared runtime on one structured table; an absent one grants nothing. */
+interface StructuredSearchPolicyPredicates {
+  readonly delete?: SQL;
+  readonly insert?: SQL;
+  readonly select: SQL;
+  readonly update?: SQL;
+}
+
+/** Structured search rows are visible to the shared runtime only inside its session tenant. */
+const structuredSearchPolicies = (tableName: string, predicates: StructuredSearchPolicyPredicates) => [
+  pgPolicy(`core_${tableName}_tenant_select`, { for: 'select', to: SHARED_RUNTIME_ROLE, using: predicates.select }),
+  ...(predicates.insert === undefined
+    ? []
+    : [
+        pgPolicy(`core_${tableName}_tenant_insert`, {
+          for: 'insert',
+          to: SHARED_RUNTIME_ROLE,
+          withCheck: predicates.insert,
+        }),
+      ]),
+  ...(predicates.update === undefined
+    ? []
+    : [
+        pgPolicy(`core_${tableName}_tenant_update`, {
+          for: 'update',
+          to: SHARED_RUNTIME_ROLE,
+          using: predicates.update,
+          withCheck: predicates.update,
+        }),
+      ]),
+  ...(predicates.delete === undefined
+    ? []
+    : [
+        pgPolicy(`core_${tableName}_tenant_delete`, {
+          for: 'delete',
+          to: SHARED_RUNTIME_ROLE,
+          using: predicates.delete,
+        }),
+      ]),
+];
+
+/** The shared runtime reads and writes the rows of its session tenant. */
+const structuredSearchTenantPolicies = (tableName: string, predicate: SQL) =>
+  structuredSearchPolicies(tableName, { delete: predicate, insert: predicate, select: predicate, update: predicate });
+
+const structuredTenantPredicate = (tenantColumn: AnyPgColumn): SQL => sql`${tenantColumn} = ${SESSION_TENANT_ID}`;
+
+/** A public entry (no unit) of the session tenant. */
+const structuredPublicEntryPredicate = (tenantColumn: AnyPgColumn, unitColumn: AnyPgColumn): SQL =>
+  sql`${tenantColumn} = ${SESSION_TENANT_ID} and ${unitColumn} is null`;
+
+/** The corpus kinds of a structured scope: a public slice generation or a staff (OntOS Search) corpus. */
+export const STRUCTURED_CORPUS_KINDS = ['public', 'staff'] as const;
+/** The company scopes of a staff unit: the `legalEntityScope` of its owner's staff LIST read (F-8). */
+const STAFF_LEGAL_ENTITY_SCOPES = sql.raw(LEGAL_ENTITY_SCOPES.map((scope) => `'${scope}'`).join(', '));
+const PUBLIC_CORPUS = sql.raw(`'${STRUCTURED_CORPUS_KINDS[0]}'`);
+const STAFF_CORPUS = sql.raw(`'${STRUCTURED_CORPUS_KINDS[1]}'`);
+
+/**
+ * The child rows of a staff entry are written only by the staff definer routines: the shared
+ * runtime reads every row of its tenant and writes only rows of a public scope.
+ */
+const structuredChildPolicies = (tableName: string, tenantColumn: AnyPgColumn, scopeColumn: AnyPgColumn) => {
+  const publicScope = sql`${tenantColumn} = ${SESSION_TENANT_ID} and exists (select 1 from core.search_structured_scopes as s where s.tenant_id = ${tenantColumn} and s.scope_id = ${scopeColumn} and s.corpus_kind = ${PUBLIC_CORPUS})`;
+  return structuredSearchPolicies(tableName, {
+    delete: publicScope,
+    insert: publicScope,
+    select: structuredTenantPredicate(tenantColumn),
+    update: publicScope,
+  });
+};
+
+/**
+ * One allocated scope per (unit, generation); it owns the facet dictionary and the index profile.
+ * Like the rebuild and index rows of the same unit, a Party Registry scope is closed to the shared
+ * runtime; the tenant-qualified foreign keys bind every child table to its scope. The index rows of
+ * the generation reference the scope together with its unit and generation, so a scope is deleted
+ * only after them. Row security is enabled and forced: no definer routine reads or writes a scope.
+ *
+ * `corpus_kind` says whether the scope holds a public slice generation or a staff corpus. Public
+ * and staff corpora never share a scope, dictionary or statistic: a staff unit references only a
+ * staff scope and an entry references the scope together with the kind its own `unit_id` implies,
+ * both through foreign keys that include the kind, so a public entry exists only in a public scope
+ * and a staff entry only in a staff scope. The kind is fixed when the scope is created: the trigger
+ * `core_search_structured_scopes_corpus_kind_guard` refuses any change of it (55000), so a staff
+ * scope whose last unit was deregistered can never hand its keys and typo terms to a public corpus.
+ */
+export const searchStructuredScopes = enableCoreGovernedRls(
+  coreSchema.table(
+    'search_structured_scopes',
+    {
+      scopeId: bigint('scope_id', { mode: 'bigint' }).primaryKey().generatedAlwaysAsIdentity(),
+      tenantId: tenantId(),
+      sourceModuleKey: text('source_module_key').notNull(),
+      sourceResourceType: text('source_resource_type').notNull(),
+      writerModuleKey: text('writer_module_key').notNull(),
+      projectionKey: text('projection_key').notNull(),
+      sliceKey: text('slice_key').notNull(),
+      generationKey: text('generation_key').notNull(),
+      profileFingerprint: text('profile_fingerprint').notNull(),
+      profileJson: jsonb('profile_json').notNull(),
+      corpusKind: text('corpus_kind').default(STRUCTURED_CORPUS_KINDS[0]).notNull(),
+      /**
+       * Next dictionary key id and next typo term id of a public scope (one id space). A staff scope
+       * takes both from `search_structured_staff_id_seq` and never advances it.
+       */
+      nextKeyId: integer('next_key_id').default(1).notNull(),
+      /** Next dense entry ordinal of a public generation (`search_structured_entries.entry_ordinal`). */
+      nextEntryOrdinal: integer('next_entry_ordinal').default(0).notNull(),
+      createdAt: createdAt(),
+    },
+    (table) => [
+      uniqueIndex('core_search_structured_scopes_unit_uk').on(
+        table.tenantId,
+        table.sourceModuleKey,
+        table.sourceResourceType,
+        table.writerModuleKey,
+        table.projectionKey,
+        table.sliceKey,
+        table.generationKey,
+      ),
+      uniqueIndex('core_search_structured_scopes_tenant_uk').on(table.tenantId, table.scopeId),
+      uniqueIndex('core_search_structured_scopes_corpus_uk').on(table.tenantId, table.scopeId, table.corpusKind),
+      /** The corpus kind, index profile and generation a staff unit names its scope by. */
+      uniqueIndex('core_search_structured_scopes_profile_uk').on(
+        table.tenantId,
+        table.scopeId,
+        table.corpusKind,
+        table.profileFingerprint,
+        table.generationKey,
+      ),
+      uniqueIndex('core_search_structured_scopes_generation_uk').on(
+        table.tenantId,
+        table.scopeId,
+        table.sourceModuleKey,
+        table.sourceResourceType,
+        table.writerModuleKey,
+        table.projectionKey,
+        table.sliceKey,
+        table.generationKey,
+      ),
+      check('core_search_structured_scopes_fingerprint_ck', sql`${table.profileFingerprint} ~ '^[a-f0-9]{64}$'`),
+      check('core_search_structured_scopes_counters_ck', sql`${table.nextEntryOrdinal} >= 0`),
+      check(
+        'core_search_structured_scopes_corpus_kind_ck',
+        sql`${table.corpusKind} in (${PUBLIC_CORPUS}, ${STAFF_CORPUS})`,
+      ),
+      ...structuredSearchTenantPolicies(
+        'search_structured_scopes',
+        sql`${table.tenantId} = ${SESSION_TENANT_ID} and coalesce(nullif(${table.writerModuleKey}, ''), ${table.sourceModuleKey}) <> ${PARTY_REGISTRY_MODULE_KEY}`,
+      ),
+    ],
+  ),
+);
+
+/** Every structured child row belongs to exactly one scope of its own tenant. */
+const structuredScopeForeignKey = (name: string, tenantColumn: AnyPgColumn, scopeColumn: AnyPgColumn) =>
+  foreignKey({
+    columns: [tenantColumn, scopeColumn],
+    foreignColumns: [searchStructuredScopes.tenantId, searchStructuredScopes.scopeId],
+    name,
+  }).onDelete('cascade');
+
+/** A row that belongs to a scope of its own tenant and of the corpus kind in `kindColumn`. */
+const structuredCorpusScopeForeignKey = (
+  name: string,
+  tenantColumn: AnyPgColumn,
+  scopeColumn: AnyPgColumn,
+  kindColumn: AnyPgColumn,
+) =>
+  foreignKey({
+    columns: [tenantColumn, scopeColumn, kindColumn],
+    foreignColumns: [
+      searchStructuredScopes.tenantId,
+      searchStructuredScopes.scopeId,
+      searchStructuredScopes.corpusKind,
+    ],
+    name,
+  }).onDelete('cascade');
+
+/**
+ * The contributing units of a staff corpus scope (one scope per tenant, consumer and corpus
+ * generation). A unit is a source module, its resource type and the registered writer; only that
+ * writer writes the unit's entries, through `core.search_structured_staff_write`. `corpus_kind` is
+ * the constant `staff`, so a unit references only a staff scope. `serving_epoch` is the epoch
+ * readers see (0 until the first flip); `building_epoch` is the rebuild in progress, written
+ * together with the serving one and made serving by compare-and-set. Epochs change only through
+ * `core.search_structured_staff_change_epoch`: `begin` opens the next value of
+ * `search_structured_staff_epoch_seq`, so an epoch is never reused by any unit, incarnation or
+ * generation, and `flip` serves the building epoch. Neither routine deletes the rows of an
+ * abandoned or previous epoch; readers filter on the serving epoch, so those rows are invisible
+ * until the runtime retires them. A public slice scope has no unit. `profile_fingerprint` and
+ * `generation_key` are the index profile and corpus generation of the unit's scope, bound to it by
+ * the foreign key, so the staff routines verify a writer's expected profile on the locked unit row
+ * without reading the (forced) scope, and resolve a writer's scope of one generation and profile
+ * from its units (`core.search_structured_staff_scope`).
+ * `registration_fingerprint` is the `coreSearchStaffRegistrationFingerprint` of the registration
+ * the unit was provisioned under. Every staff write, preparation and epoch command names the
+ * registration its writer was deployed with and is refused (55000) under the unit lock unless it
+ * is this one, so an old incarnation of a unit is never written. `legal_entity_scope` is the
+ * company scope of the unit's entries (F-8): the `legalEntityScope` of the owner's staff LIST read.
+ * `required` entries name one legal entity, `forbidden` entries none, `optional` entries either; the
+ * staff write refuses an entry or tombstone that contradicts it. Both are fixed for the life of the
+ * unit row (`core_search_structured_units_registration_guard`, 55000), so they hold for every epoch;
+ * Core re-registers a unit whose registration changed, and the new unit serves nothing until its
+ * owner rebuilds it.
+ * Row security is enabled but not forced: the routines read and lock the row as the table owner.
+ * Core provisions units on module activation (`provisionOntosSearchStaffCorpus`) as the shared
+ * runtime: it reads units, registers one with no epoch (`serving_epoch` 0, no building epoch) and
+ * deregisters one; it has no update policy.
+ */
+export const searchStructuredUnits = enableCoreGovernedRls(
+  coreSchema.table(
+    'search_structured_units',
+    {
+      tenantId: structuredTenantId(),
+      scopeId: structuredScopeId(),
+      unitId: integer('unit_id').generatedAlwaysAsIdentity(),
+      sourceModuleKey: text('source_module_key').notNull(),
+      sourceResourceType: text('source_resource_type').notNull(),
+      writerModuleKey: text('writer_module_key').notNull(),
+      servingEpoch: bigint('serving_epoch', { mode: 'bigint' })
+        .default(sql`0`)
+        .notNull(),
+      buildingEpoch: bigint('building_epoch', { mode: 'bigint' }),
+      profileFingerprint: text('profile_fingerprint').notNull(),
+      generationKey: text('generation_key').notNull(),
+      registrationFingerprint: text('registration_fingerprint').notNull(),
+      legalEntityScope: text('legal_entity_scope').notNull(),
+      createdAt: createdAt(),
+      /** Always `staff`; declared last because it is computed. */
+      corpusKind: text('corpus_kind')
+        .generatedAlwaysAs(sql`${STAFF_CORPUS}`)
+        .notNull(),
+    },
+    (table) => [
+      primaryKey({ name: 'core_search_structured_units_pk', columns: [table.tenantId, table.scopeId, table.unitId] }),
+      uniqueIndex('core_search_structured_units_writer_uk').on(
+        table.tenantId,
+        table.scopeId,
+        table.sourceModuleKey,
+        table.sourceResourceType,
+        table.writerModuleKey,
+      ),
+      foreignKey({
+        columns: [table.tenantId, table.scopeId, table.corpusKind, table.profileFingerprint, table.generationKey],
+        foreignColumns: [
+          searchStructuredScopes.tenantId,
+          searchStructuredScopes.scopeId,
+          searchStructuredScopes.corpusKind,
+          searchStructuredScopes.profileFingerprint,
+          searchStructuredScopes.generationKey,
+        ],
+        name: 'core_search_structured_units_tenant_scope_fk',
+      }).onDelete('cascade'),
+      check(
+        'core_search_structured_units_epoch_ck',
+        sql`${table.servingEpoch} >= 0 and (${table.buildingEpoch} is null or ${table.buildingEpoch} > ${table.servingEpoch})`,
+      ),
+      check(
+        'core_search_structured_units_legal_entity_scope_ck',
+        sql`${table.legalEntityScope} in (${STAFF_LEGAL_ENTITY_SCOPES})`,
+      ),
+      check('core_search_structured_units_registration_ck', sql`${table.registrationFingerprint} ~ '^[a-f0-9]{64}$'`),
+      ...structuredSearchPolicies('search_structured_units', {
+        delete: structuredTenantPredicate(table.tenantId),
+        insert: sql`${table.tenantId} = ${SESSION_TENANT_ID} and ${table.servingEpoch} = 0 and ${table.buildingEpoch} is null`,
+        select: structuredTenantPredicate(table.tenantId),
+      }),
+    ],
+  ),
+);
+
+/**
+ * The version ledger of a staff unit epoch: the last version an owner wrote for one resource,
+ * upsert or tombstone. A tombstone keeps its row, so an older version can never resurrect the
+ * resource (a rebuild reading before a delete commits after it). An equal version is a replay of
+ * the same content (`fingerprint`, null for a tombstone, and `legal_entity_id`); a lower one is
+ * refused from a live write and kept from a backfill. `legal_entity_id` is the company that owns
+ * the resource in the epoch (null: owned by the tenant), kept on a tombstone as on an upsert: the
+ * staff routines check it before any version, so a company never takes over another company's
+ * resource by advancing its version, and a tombstone must name the owner it removes the resource
+ * of. `entry_id` is the stable id of the epoch's entry of the resource. The resource id is bounded
+ * by the staff resource id contract (1 to 300 characters).
+ * Written only by `core.search_structured_staff_write`, which never deletes the rows of an abandoned
+ * or previous epoch: readers filter on the serving epoch, so those rows are invisible. Row security
+ * is enabled but not forced. The shared runtime reads the rows of its tenant and may delete only a
+ * row whose epoch is neither the serving nor the building epoch of its unit (bounded retirement of
+ * dead epochs; the delete cascades to the entry); it has no insert or update policy.
+ */
+export const searchStructuredStaffVersions = enableCoreGovernedRls(
+  coreSchema.table(
+    'search_structured_staff_versions',
+    {
+      tenantId: structuredTenantId(),
+      scopeId: structuredScopeId(),
+      unitId: integer('unit_id').notNull(),
+      unitEpoch: structuredUnitEpoch().notNull(),
+      resourceId: text('resource_id').notNull(),
+      entryId: uuid('entry_id').notNull(),
+      version: bigint('version', { mode: 'bigint' }).notNull(),
+      revision: bigint('revision', { mode: 'bigint' }).notNull(),
+      live: boolean('live').notNull(),
+      fingerprint: text('fingerprint'),
+      legalEntityId: legalEntityId(),
+    },
+    (table) => [
+      primaryKey({
+        name: 'core_search_structured_staff_versions_pk',
+        columns: [table.tenantId, table.scopeId, table.unitId, table.unitEpoch, table.resourceId],
+      }),
+      uniqueIndex('core_search_structured_staff_versions_entry_uk').on(table.entryId),
+      foreignKey({
+        columns: [table.tenantId, table.scopeId, table.unitId],
+        foreignColumns: [searchStructuredUnits.tenantId, searchStructuredUnits.scopeId, searchStructuredUnits.unitId],
+        name: 'core_search_structured_staff_versions_unit_fk',
+      }).onDelete('cascade'),
+      foreignKey({
+        columns: [table.tenantId, table.legalEntityId],
+        foreignColumns: [legalEntities.tenantId, legalEntities.legalEntityId],
+        name: 'core_search_structured_staff_versions_legal_entity_fk',
+      }).onDelete('restrict'),
+      check(
+        'core_search_structured_staff_versions_ck',
+        sql`${table.unitEpoch} > 0 and ${table.version} > 0 and ${table.revision} > 0 and ${table.live} = (${table.fingerprint} is not null) and length(${table.resourceId}) between 1 and ${STRUCTURED_STAFF_RESOURCE_ID_LENGTH}`,
+      ),
+      ...structuredSearchPolicies('search_structured_staff_versions', {
+        delete: sql`${table.tenantId} = ${SESSION_TENANT_ID} and exists (select 1 from core.search_structured_units as u where u.tenant_id = ${table.tenantId} and u.scope_id = ${table.scopeId} and u.unit_id = ${table.unitId} and u.serving_epoch <> ${table.unitEpoch} and u.building_epoch is distinct from ${table.unitEpoch})`,
+        select: structuredTenantPredicate(table.tenantId),
+      }),
+    ],
+  ),
+);
+
 export const searchIndexEntries = enableCoreGovernedRls(
   coreSchema.table(
     'search_index_entries',
@@ -1300,6 +1716,12 @@ export const searchIndexEntries = enableCoreGovernedRls(
       sourceModuleKey: text('source_module_key').notNull(),
       sourceResourceType: text('source_resource_type').notNull(),
       sourceResourceId: text('source_resource_id').notNull(),
+      writerModuleKey: text('writer_module_key').default('').notNull(),
+      projectionKey: text('projection_key').default('owner').notNull(),
+      sliceKey: text('slice_key').default('default').notNull(),
+      generationKey: text('generation_key').default('live').notNull(),
+      /** The structured scope this row is indexed in; null for a projection without a structured profile. */
+      structuredScopeId: bigint('structured_scope_id', { mode: 'bigint' }),
       title: text('title').notNull(),
       bodyText: text('body_text').notNull(),
       searchTextV1: text('search_text_v1'),
@@ -1321,6 +1743,10 @@ export const searchIndexEntries = enableCoreGovernedRls(
         table.sourceModuleKey,
         table.sourceResourceType,
         table.sourceResourceId,
+        table.writerModuleKey,
+        table.projectionKey,
+        table.sliceKey,
+        table.generationKey,
       ),
       index('core_search_index_entries_query_idx').on(
         table.tenantId,
@@ -1328,6 +1754,48 @@ export const searchIndexEntries = enableCoreGovernedRls(
         table.sourceResourceType,
         table.legalEntityId,
         table.deleted,
+        table.writerModuleKey,
+        table.projectionKey,
+        table.sliceKey,
+        table.generationKey,
+      ),
+      uniqueIndex('core_search_index_entries_structured_uk').on(
+        table.tenantId,
+        table.searchIndexEntryId,
+        table.structuredScopeId,
+        table.sourceResourceId,
+      ),
+      foreignKey({
+        columns: [
+          table.tenantId,
+          table.structuredScopeId,
+          table.sourceModuleKey,
+          table.sourceResourceType,
+          table.writerModuleKey,
+          table.projectionKey,
+          table.sliceKey,
+          table.generationKey,
+        ],
+        foreignColumns: [
+          searchStructuredScopes.tenantId,
+          searchStructuredScopes.scopeId,
+          searchStructuredScopes.sourceModuleKey,
+          searchStructuredScopes.sourceResourceType,
+          searchStructuredScopes.writerModuleKey,
+          searchStructuredScopes.projectionKey,
+          searchStructuredScopes.sliceKey,
+          searchStructuredScopes.generationKey,
+        ],
+        name: 'core_search_index_entries_structured_scope_fk',
+      }),
+      index('core_search_index_entries_generation_idx').on(
+        table.tenantId,
+        table.sourceModuleKey,
+        table.sourceResourceType,
+        table.writerModuleKey,
+        table.projectionKey,
+        table.sliceKey,
+        table.generationKey,
       ),
       index('core_search_index_entries_text_v1_idx')
         .using('gin', table.searchTextV1.op('gin_trgm_ops'))
@@ -1502,6 +1970,24 @@ export const searchProjectionRebuilds = enableCoreGovernedRls(
       tenantId: tenantId(),
       sourceModuleKey: text('source_module_key').notNull(),
       sourceResourceType: text('source_resource_type').notNull(),
+      writerModuleKey: text('writer_module_key').default('').notNull(),
+      projectionKey: text('projection_key').default('owner').notNull(),
+      sliceKey: text('slice_key').default('default').notNull(),
+      activeGenerationKey: text('active_generation_key').default('live').notNull(),
+      coverageVerified: boolean('coverage_verified').default(false).notNull(),
+      latestProjectionVersion: bigint('latest_projection_version', { mode: 'bigint' })
+        .default(sql`0`)
+        .notNull(),
+      activeRevision: bigint('active_revision', { mode: 'bigint' })
+        .default(sql`0`)
+        .notNull(),
+      invalidationRevision: bigint('invalidation_revision', { mode: 'bigint' })
+        .default(sql`0`)
+        .notNull(),
+      coveredInvalidationRevision: bigint('covered_invalidation_revision', { mode: 'bigint' })
+        .default(sql`0`)
+        .notNull(),
+      stagingJson: jsonb('staging_json'),
       rebuildVersion: bigint('rebuild_version', { mode: 'bigint' }).notNull(),
       fingerprint: text('fingerprint').notNull(),
       updatedAt: updatedAt(),
@@ -1509,10 +1995,820 @@ export const searchProjectionRebuilds = enableCoreGovernedRls(
     (table) => [
       primaryKey({
         name: 'core_search_projection_rebuilds_pk',
-        columns: [table.tenantId, table.sourceModuleKey, table.sourceResourceType],
+        columns: [
+          table.tenantId,
+          table.sourceModuleKey,
+          table.sourceResourceType,
+          table.writerModuleKey,
+          table.projectionKey,
+          table.sliceKey,
+        ],
       }),
-      check('core_search_projection_rebuilds_version_ck', sql`${table.rebuildVersion} > 0`),
+      check(
+        'core_search_projection_rebuilds_version_ck',
+        sql`${table.rebuildVersion} >= 0 and ${table.activeRevision} >= 0 and ${table.invalidationRevision} >= ${table.coveredInvalidationRevision} and ${table.coveredInvalidationRevision} >= 0`,
+      ),
       check('core_search_projection_rebuilds_fingerprint_ck', sql`${table.fingerprint} ~ '^[a-f0-9]{64}$'`),
+    ],
+  ),
+);
+
+/** Durable deduplication of known invalidations; a failed projection write cannot erase this fence. */
+export const searchProjectionInvalidations = enableCoreGovernedRls(
+  coreSchema.table(
+    'search_projection_invalidations',
+    {
+      tenantId: tenantId(),
+      sourceModuleKey: text('source_module_key').notNull(),
+      sourceResourceType: text('source_resource_type').notNull(),
+      writerModuleKey: text('writer_module_key').notNull(),
+      projectionKey: text('projection_key').notNull(),
+      sliceKey: text('slice_key').notNull(),
+      changeKey: text('change_key').notNull(),
+      coveredAdvanced: boolean('covered_advanced'),
+      coveredFingerprint: text('covered_fingerprint'),
+      revision: bigint('revision', { mode: 'bigint' }).notNull(),
+      createdAt: createdAt(),
+    },
+    (table) => [
+      primaryKey({
+        name: 'core_search_projection_invalidations_pk',
+        columns: [
+          table.tenantId,
+          table.sourceModuleKey,
+          table.sourceResourceType,
+          table.writerModuleKey,
+          table.projectionKey,
+          table.sliceKey,
+          table.changeKey,
+        ],
+      }),
+      check(
+        'core_search_projection_invalidations_covered_ck',
+        sql`(${table.coveredFingerprint} is null) = (${table.coveredAdvanced} is null) and (${table.coveredFingerprint} is null or ${table.coveredFingerprint} ~ '^[0-9a-f]{64}$')`,
+      ),
+      index('core_search_projection_invalidations_revision_idx').on(
+        table.tenantId,
+        table.sourceModuleKey,
+        table.sourceResourceType,
+        table.writerModuleKey,
+        table.projectionKey,
+        table.sliceKey,
+        table.revision,
+      ),
+      check('core_search_projection_invalidations_revision_ck', sql`${table.revision} > 0`),
+      pgPolicy('core_search_projection_invalidations_tenant_select', {
+        for: 'select',
+        to: SHARED_RUNTIME_ROLE,
+        using: sql`${table.tenantId} = ${SESSION_TENANT_ID} and ${table.writerModuleKey} <> ${PARTY_REGISTRY_MODULE_KEY}`,
+      }),
+      pgPolicy('core_search_projection_invalidations_tenant_insert', {
+        for: 'insert',
+        to: SHARED_RUNTIME_ROLE,
+        withCheck: sql`${table.tenantId} = ${SESSION_TENANT_ID} and ${table.writerModuleKey} <> ${PARTY_REGISTRY_MODULE_KEY}`,
+      }),
+      pgPolicy('core_search_invalidations_party_registry_worker_select', {
+        for: 'select',
+        to: PARTY_REGISTRY_WORKER_ROLE,
+        using: sql`${table.tenantId} = ${SESSION_TENANT_ID} and ${table.writerModuleKey} = ${PARTY_REGISTRY_MODULE_KEY} and ${table.sourceModuleKey} = ${PARTY_REGISTRY_MODULE_KEY}`,
+      }),
+      pgPolicy('core_search_invalidations_party_registry_worker_insert', {
+        for: 'insert',
+        to: PARTY_REGISTRY_WORKER_ROLE,
+        withCheck: sql`${table.tenantId} = ${SESSION_TENANT_ID} and ${table.writerModuleKey} = ${PARTY_REGISTRY_MODULE_KEY} and ${table.sourceModuleKey} = ${PARTY_REGISTRY_MODULE_KEY}`,
+      }),
+    ],
+  ),
+);
+
+/**
+ * One structured document (entry) per resource. Row security is enabled but not forced: the
+ * definer routines read the GIN index and write staff entries as the table owner. The shared
+ * runtime reads every entry of its tenant and writes only public entries; a staff entry is written
+ * only by `core.search_structured_staff_write`.
+ *
+ * Two corpus kinds share the table and never a scope. A public slice entry (`unit_id` null) hangs
+ * off its search index row: the link carries the scope and the resource id, the index row names the
+ * same scope, and that scope must be the one of the index row's own projection unit and generation
+ * (`core_search_index_entries_structured_scope_fk`), so a structured row cannot name one
+ * generation's scope and another generation's index row, and retiring a generation cannot cascade
+ * into the rows of another. A public entry has a dense generation-local `entry_ordinal` (allocated
+ * from `search_structured_scopes.next_entry_ordinal`), the key of the member-bitmap postings.
+ *
+ * A staff corpus entry (`unit_id` set) has no index row; it hangs off its version ledger row and
+ * carries the visibility columns: unit, unit epoch, legal entity (null for a record without one, as
+ * its unit's company scope allows) and the `ListRowProjection`
+ * columns (record key, assigned and entrusted holder, teams, amount), and the owner's
+ * `source_revision` when it has one (a public entry's source revision is on its index row). An
+ * absent column never matches a condition. Its resource id is unique per unit and epoch only; the
+ * name order breaks a tie of two staff entries by `entry_id`. `corpus_kind` is computed from
+ * `unit_id` and binds the entry to a scope of that kind.
+ *
+ * Name order: the complete `title_key`, `title_sort` and `resource_id` in "C" (then `entry_id`),
+ * none of them bounded by an index tuple. `core_search_structured_entries_title_prefix_idx` holds
+ * only a bounded prefix of `title_key`, to narrow a seek; equal prefixes are ordered by the uncut
+ * tuple.
+ *
+ * Text: when the logical vectors of the document fit one PostgreSQL vector, `lex_full` (scope
+ * prefixed: document lexemes positional, member lexemes and facet markers positionless) and
+ * `lex_short` hold them; otherwise `segmented` is set, both are null and every vector of the
+ * document is in `search_structured_text_segments`.
+ *
+ * Values: `product_value_ids`, `product_num_ids` / `product_num_values` and `product_metrics` are
+ * the product-level values, stored once; members store their own values only. A path carries the
+ * product values and its member's own values. When every facet of the product values holds at most
+ * `STRUCTURED_SEGMENT_FACET_VALUES` values, they are inline in these arrays; otherwise
+ * `values_segmented` is set, the three arrays are empty and every product value is in
+ * `search_structured_value_segments`. Whether an entry-level decision holds for every path is
+ * proven only by the entry's per-key summaries (`search_structured_value_summaries`).
+ */
+export const searchStructuredEntries = enableCoreGovernedRls(
+  coreSchema.table(
+    'search_structured_entries',
+    {
+      entryId: uuid('entry_id').primaryKey(),
+      tenantId: structuredTenantId(),
+      scopeId: structuredScopeId(),
+      resourceId: text('resource_id').notNull(),
+      entryOrdinal: integer('entry_ordinal'),
+      memberCount: integer('member_count').notNull(),
+      titleSort: text('title_sort').notNull(),
+      titleKey: text('title_key').notNull(),
+      segmented: boolean('segmented').notNull(),
+      lexShort: tsvector('lex_short'),
+      lexFull: tsvector('lex_full'),
+      roleSpans: integer('role_spans').array().notNull(),
+      hasMemberText: boolean('has_member_text').notNull(),
+      productValueIds: integer('product_value_ids').array().notNull(),
+      productNumIds: integer('product_num_ids').array().notNull(),
+      productNumValues: numeric('product_num_values').array().notNull(),
+      valuesSegmented: boolean('values_segmented').notNull(),
+      productMetrics: structuredMetricArray('product_metrics'),
+      typoTermIds: integer('typo_term_ids').array().notNull(),
+      structuredFingerprint: text('structured_fingerprint').notNull(),
+      sourceRevision: text('source_revision'),
+      unitId: integer('unit_id'),
+      unitEpoch: structuredUnitEpoch(),
+      legalEntityId: legalEntityId(),
+      recordKey: text('record_key'),
+      assignedKind: text('assigned_kind'),
+      assignedId: uuid('assigned_id'),
+      entrustedKind: text('entrusted_kind'),
+      entrustedId: uuid('entrusted_id'),
+      teamIds: uuid('team_ids').array(),
+      amountCurrency: text('amount_currency'),
+      amountMinor: bigint('amount_minor', { mode: 'bigint' }),
+      /**
+       * The resource id of a public entry; null for a staff entry, which has no index row. Declared
+       * last: it is computed from `unit_id` and `resource_id`.
+       */
+      publicResourceId: text('public_resource_id').generatedAlwaysAs(
+        sql`case when "unit_id" is null then "resource_id" end`,
+      ),
+      /** The corpus kind of the entry's scope: `public` without a unit, else `staff`. Computed from `unit_id`. */
+      corpusKind: text('corpus_kind')
+        .generatedAlwaysAs(sql`case when "unit_id" is null then ${PUBLIC_CORPUS} else ${STAFF_CORPUS} end`)
+        .notNull(),
+    },
+    (table) => [
+      uniqueIndex('core_search_structured_entries_resource_uk')
+        .on(table.tenantId, table.scopeId, table.resourceId)
+        .where(sql`${table.unitId} is null`),
+      uniqueIndex('core_search_structured_entries_staff_uk')
+        .on(table.tenantId, table.scopeId, table.unitId, table.unitEpoch, table.resourceId)
+        .where(sql`${table.unitId} is not null`),
+      uniqueIndex('core_search_structured_entries_scope_entry_uk').on(table.tenantId, table.scopeId, table.entryId),
+      uniqueIndex('core_search_structured_entries_ordinal_uk').on(table.tenantId, table.scopeId, table.entryOrdinal),
+      foreignKey({
+        columns: [table.tenantId, table.entryId, table.scopeId, table.publicResourceId],
+        foreignColumns: [
+          searchIndexEntries.tenantId,
+          searchIndexEntries.searchIndexEntryId,
+          searchIndexEntries.structuredScopeId,
+          searchIndexEntries.sourceResourceId,
+        ],
+        name: 'core_search_structured_entries_tenant_entry_fk',
+      }).onDelete('cascade'),
+      foreignKey({
+        columns: [table.tenantId, table.scopeId, table.unitId, table.unitEpoch, table.resourceId],
+        foreignColumns: [
+          searchStructuredStaffVersions.tenantId,
+          searchStructuredStaffVersions.scopeId,
+          searchStructuredStaffVersions.unitId,
+          searchStructuredStaffVersions.unitEpoch,
+          searchStructuredStaffVersions.resourceId,
+        ],
+        name: 'core_search_structured_entries_staff_version_fk',
+      }).onDelete('cascade'),
+      foreignKey({
+        columns: [table.tenantId, table.legalEntityId],
+        foreignColumns: [legalEntities.tenantId, legalEntities.legalEntityId],
+        name: 'core_search_structured_entries_legal_entity_fk',
+      }).onDelete('restrict'),
+      structuredCorpusScopeForeignKey(
+        'core_search_structured_entries_tenant_scope_fk',
+        table.tenantId,
+        table.scopeId,
+        table.corpusKind,
+      ),
+      index('core_search_structured_entries_lex_gin')
+        .using('gin', table.lexFull)
+        .with({ fastupdate: true, gin_pending_list_limit: 512 }),
+      index('core_search_structured_entries_title_prefix_idx').on(
+        table.tenantId,
+        table.scopeId,
+        sql`left(${table.titleKey}, ${STRUCTURED_TITLE_PREFIX}) collate "C"`,
+      ),
+      check(
+        'core_search_structured_entries_shape_ck',
+        sql`${table.memberCount} between 1 and ${STRUCTURED_MEMBER_BOUND} and ${table.segmented} = (${table.lexFull} is null) and ${table.segmented} = (${table.lexShort} is null)`,
+      ),
+      check(
+        'core_search_structured_entries_values_ck',
+        sql`not ${table.valuesSegmented} or (cardinality(${table.productValueIds}) = 0 and cardinality(${table.productNumIds}) = 0 and cardinality(${table.productNumValues}) = 0)`,
+      ),
+      check(
+        'core_search_structured_entries_corpus_ck',
+        sql`(${table.unitId} is null and ${table.entryOrdinal} is not null and ${table.entryOrdinal} >= 0 and ${table.unitEpoch} is null and ${table.legalEntityId} is null and ${table.recordKey} is null and ${table.assignedKind} is null and ${table.entrustedKind} is null and ${table.teamIds} is null and ${table.amountCurrency} is null and ${table.sourceRevision} is null) or (${table.unitId} is not null and ${table.entryOrdinal} is null and ${table.unitEpoch} is not null and ${table.unitEpoch} > 0 and ${table.recordKey} is not null and length(${table.recordKey}) between 1 and 500 and ${table.teamIds} is not null and cardinality(${table.teamIds}) <= 256 and array_position(${table.teamIds}, null) is null and (${table.sourceRevision} is null or length(${table.sourceRevision}) between 1 and 300))`,
+      ),
+      check(
+        'core_search_structured_entries_list_access_ck',
+        sql`(${table.assignedKind} is null) = (${table.assignedId} is null) and (${table.assignedKind} is null or ${table.assignedKind} in ('Principal', 'Agent')) and (${table.entrustedKind} is null) = (${table.entrustedId} is null) and (${table.entrustedKind} is null or ${table.entrustedKind} in ('Principal', 'Agent')) and (${table.amountCurrency} is null) = (${table.amountMinor} is null) and (${table.amountCurrency} is null or ${table.amountCurrency} ~ '^[A-Z]{3}$')`,
+      ),
+      ...structuredSearchPolicies('search_structured_entries', {
+        delete: structuredPublicEntryPredicate(table.tenantId, table.unitId),
+        insert: structuredPublicEntryPredicate(table.tenantId, table.unitId),
+        select: structuredTenantPredicate(table.tenantId),
+        update: structuredPublicEntryPredicate(table.tenantId, table.unitId),
+      }),
+    ],
+  ),
+);
+
+/** Members and codes belong to an entry of the same tenant and the same scope. */
+const structuredEntryForeignKey = (
+  name: string,
+  tenantColumn: AnyPgColumn,
+  scopeColumn: AnyPgColumn,
+  entryColumn: AnyPgColumn,
+) =>
+  foreignKey({
+    columns: [tenantColumn, scopeColumn, entryColumn],
+    foreignColumns: [
+      searchStructuredEntries.tenantId,
+      searchStructuredEntries.scopeId,
+      searchStructuredEntries.entryId,
+    ],
+    name,
+  }).onDelete('cascade');
+
+/**
+ * One row per document member (Variant path); a member-less document has one virtual member.
+ * `ordinal` is the dense member ordinal of the entry (0 to `member_count - 1`), the bit of the
+ * member in a member bitmap. `value_ids`, `num_ids` / `num_values` are the member's OWN values;
+ * the product values are stored once on the entry. `metrics` is positional by `profile.metrics`:
+ * own value, else the product value, null = unknown. `lexemes` is the member text when it fits one
+ * vector; otherwise `segmented` is set, `lexemes` is null and the member's vector is in
+ * `search_structured_text_segments`. When every facet of the member's own values holds at most
+ * `STRUCTURED_SEGMENT_FACET_VALUES` values they are inline; otherwise `values_segmented` is set,
+ * the three value arrays are empty and the member's values are in
+ * `search_structured_value_segments`. Row security is enabled but not forced: the staff write
+ * routine writes the members of a staff entry as the table owner; the shared runtime reads every
+ * member of its tenant and writes only members of a public scope.
+ */
+export const searchStructuredMembers = enableCoreGovernedRls(
+  coreSchema.table(
+    'search_structured_members',
+    {
+      entryId: uuid('entry_id').notNull(),
+      ordinal: integer('ordinal').notNull(),
+      tenantId: structuredTenantId(),
+      scopeId: structuredScopeId(),
+      memberKey: text('member_key'),
+      segmented: boolean('segmented').notNull(),
+      lexemes: tsvector('lexemes'),
+      roleSpans: integer('role_spans').array().notNull(),
+      valueIds: integer('value_ids').array().notNull(),
+      numIds: integer('num_ids').array().notNull(),
+      numValues: numeric('num_values').array().notNull(),
+      valuesSegmented: boolean('values_segmented').notNull(),
+      metrics: structuredMetricArray('metrics'),
+    },
+    (table) => [
+      primaryKey({ name: 'core_search_structured_members_pk', columns: [table.entryId, table.ordinal] }),
+      index('core_search_structured_members_scope_idx').on(table.tenantId, table.scopeId, table.entryId),
+      structuredEntryForeignKey(
+        'core_search_structured_members_tenant_entry_fk',
+        table.tenantId,
+        table.scopeId,
+        table.entryId,
+      ),
+      check(
+        'core_search_structured_members_ordinal_ck',
+        sql`${table.ordinal} between 0 and ${STRUCTURED_LAST_MEMBER} and (not ${table.segmented} or ${table.lexemes} is null)`,
+      ),
+      check(
+        'core_search_structured_members_values_ck',
+        sql`not ${table.valuesSegmented} or (cardinality(${table.valueIds}) = 0 and cardinality(${table.numIds}) = 0 and cardinality(${table.numValues}) = 0)`,
+      ),
+      ...structuredChildPolicies('search_structured_members', table.tenantId, table.scopeId),
+    ],
+  ),
+);
+
+/**
+ * Facet dictionary of one scope: kind 2 is a term value, kind 3 a numeric facet with its unit. The
+ * keys of a staff scope are written only by the `core.search_structured_staff_keys` definer routine
+ * (insert only, ids from `search_structured_staff_id_seq`), so row security is enabled but not
+ * forced: the routine writes as the table owner. The shared runtime reads every key of its tenant
+ * and writes only keys of a public scope, so it can never rename or remove a key a staff entry
+ * still carries.
+ */
+export const searchStructuredKeys = enableCoreGovernedRls(
+  coreSchema.table(
+    'search_structured_keys',
+    {
+      tenantId: structuredTenantId(),
+      scopeId: structuredScopeId(),
+      keyId: integer('key_id').notNull(),
+      kind: smallint('kind').notNull(),
+      facetKey: text('facet_key').notNull(),
+      valueKey: text('value_key').default('').notNull(),
+      unitKey: text('unit_key').default('').notNull(),
+    },
+    (table) => [
+      primaryKey({ name: 'core_search_structured_keys_pk', columns: [table.tenantId, table.scopeId, table.keyId] }),
+      uniqueIndex('core_search_structured_keys_uk').on(
+        table.tenantId,
+        table.scopeId,
+        table.kind,
+        table.facetKey,
+        table.valueKey,
+        table.unitKey,
+      ),
+      structuredScopeForeignKey('core_search_structured_keys_tenant_scope_fk', table.tenantId, table.scopeId),
+      check('core_search_structured_keys_kind_ck', sql`${table.kind} in (2, 3)`),
+      ...structuredChildPolicies('search_structured_keys', table.tenantId, table.scopeId),
+    ],
+  ),
+);
+
+/**
+ * Exact codes of a document, one row per code; a null member ordinal marks a product-level code.
+ * `code_ordinal` is the logical slot of the code in document order (0 to 3,999), so equal codes on
+ * different members are distinct rows and an occurrence names its code exactly. The lookup index
+ * covers the probe (value, then state, entry and member), so a code probe is an index-only scan.
+ * Row security is enabled but not forced: the staff write routine writes the codes of a staff
+ * entry as the table owner; the shared runtime reads every code of its tenant and writes only codes
+ * of a public scope.
+ */
+export const searchStructuredCodes = enableCoreGovernedRls(
+  coreSchema.table(
+    'search_structured_codes',
+    {
+      entryId: uuid('entry_id').notNull(),
+      codeOrdinal: integer('code_ordinal').notNull(),
+      tenantId: structuredTenantId(),
+      scopeId: structuredScopeId(),
+      codeKind: text('code_kind').notNull(),
+      codeValue: text('code_value').notNull(),
+      state: text('state').notNull(),
+      memberOrdinal: integer('member_ordinal'),
+      target: text('target').notNull(),
+    },
+    (table) => [
+      primaryKey({ name: 'core_search_structured_codes_pk', columns: [table.entryId, table.codeOrdinal] }),
+      index('core_search_structured_codes_lookup_idx').on(
+        table.tenantId,
+        table.scopeId,
+        table.codeValue,
+        table.state,
+        table.entryId,
+        table.memberOrdinal,
+      ),
+      structuredEntryForeignKey(
+        'core_search_structured_codes_tenant_entry_fk',
+        table.tenantId,
+        table.scopeId,
+        table.entryId,
+      ),
+      check(
+        'core_search_structured_codes_state_ck',
+        sql`${table.state} in ('current', 'historical') and ${table.codeOrdinal} between 0 and ${STRUCTURED_LAST_CODE} and (${table.memberOrdinal} is null or ${table.memberOrdinal} between 0 and ${STRUCTURED_LAST_MEMBER})`,
+      ),
+      ...structuredChildPolicies('search_structured_codes', table.tenantId, table.scopeId),
+    ],
+  ),
+);
+
+/**
+ * Symmetric-delete typo dictionary of one scope. Row security is enabled but not forced: the
+ * `core.search_structured_typo_lookup` definer routine reads the GIN index as the table owner, and
+ * the staff write routine adds new terms (insert only) as the table owner. In a staff corpus the
+ * row says only that the term exists; its statistics come from the caller-visible population. The
+ * shared runtime reads every term of its tenant and writes only terms of a public scope, so the
+ * term ids a staff entry carries always resolve.
+ */
+export const searchStructuredTypoTerms = enableCoreGovernedRls(
+  coreSchema.table(
+    'search_structured_typo_terms',
+    {
+      tenantId: structuredTenantId(),
+      scopeId: structuredScopeId(),
+      termId: integer('term_id').notNull(),
+      term: text('term').notNull(),
+      docFrequency: integer('doc_frequency').notNull(),
+      deleteKeys: bigint('delete_keys', { mode: 'bigint' }).array().notNull(),
+    },
+    (table) => [
+      primaryKey({
+        name: 'core_search_structured_typo_terms_pk',
+        columns: [table.tenantId, table.scopeId, table.termId],
+      }),
+      uniqueIndex('core_search_structured_typo_terms_uk').on(table.tenantId, table.scopeId, table.term),
+      index('core_search_structured_typo_terms_gin').using('gin', table.deleteKeys),
+      structuredScopeForeignKey('core_search_structured_typo_terms_tenant_scope_fk', table.tenantId, table.scopeId),
+      check('core_search_structured_typo_terms_frequency_ck', sql`${table.docFrequency} >= 0`),
+      ...structuredChildPolicies('search_structured_typo_terms', table.tenantId, table.scopeId),
+    ],
+  ),
+);
+
+/**
+ * The physical segments of the vectors of a `segmented` entry or member: bounded vectors of one
+ * logical vector (`segmentCoreSearchVector`), so nothing inside the logical bounds is refused for
+ * the PostgreSQL vector limits. Physical position p of a segment is logical position
+ * `base_position + p`; consecutive positional segments overlap by the longest legal phrase, so a
+ * positional operator holds when it holds inside one segment, and a lexeme when it holds in any.
+ * Vector kind 1 is the document full vector (scope prefixed, the prefilter; read through
+ * `core.search_structured_segment_candidates`), 2 the document short vector, 3 the member vector
+ * of `member_ordinal` (0 for the document kinds). Row security is enabled but not forced: the staff
+ * write routine writes the segments of a staff entry as the table owner; the shared runtime reads
+ * every segment of its tenant and writes only segments of a public scope.
+ */
+export const searchStructuredTextSegments = enableCoreGovernedRls(
+  coreSchema.table(
+    'search_structured_text_segments',
+    {
+      entryId: uuid('entry_id').notNull(),
+      vectorKind: smallint('vector_kind').notNull(),
+      memberOrdinal: integer('member_ordinal').notNull(),
+      segmentOrdinal: integer('segment_ordinal').notNull(),
+      tenantId: structuredTenantId(),
+      scopeId: structuredScopeId(),
+      basePosition: integer('base_position').notNull(),
+      lexemes: tsvector('lexemes').notNull(),
+    },
+    (table) => [
+      primaryKey({
+        name: 'core_search_structured_text_segments_pk',
+        columns: [table.entryId, table.vectorKind, table.memberOrdinal, table.segmentOrdinal],
+      }),
+      index('core_search_structured_text_segments_scope_idx').on(table.tenantId, table.scopeId, table.entryId),
+      index('core_search_structured_text_segments_lex_gin')
+        .using('gin', table.lexemes)
+        .with({ fastupdate: true, gin_pending_list_limit: 512 })
+        .where(sql`${table.vectorKind} = 1`),
+      structuredEntryForeignKey(
+        'core_search_structured_text_segments_tenant_entry_fk',
+        table.tenantId,
+        table.scopeId,
+        table.entryId,
+      ),
+      check(
+        'core_search_structured_text_segments_ck',
+        sql`${table.vectorKind} in (1, 2, 3) and ${table.memberOrdinal} between 0 and ${STRUCTURED_LAST_MEMBER} and (${table.vectorKind} = 3 or ${table.memberOrdinal} = 0) and ${table.segmentOrdinal} >= 0 and ${table.basePosition} >= 0`,
+      ),
+      ...structuredChildPolicies('search_structured_text_segments', table.tenantId, table.scopeId),
+    ],
+  ),
+);
+
+/**
+ * Occurrence evidence: one row per declared fact source of a field value or a code
+ * (`coreSearchDocumentOccurrences`), written in the same transaction as the entry. It names the
+ * members it is incident on (`member_from` to `member_to`, inclusive; a product-level value is
+ * incident on every path, so a text inherited by 1,000 members is one row), what it is incident on
+ * (a field value: level, role, logical field slot and logical positions; or a code by its
+ * `code_ordinal`), the fact, its revision, locale and locus, and the MATCH and DISPLAY grants.
+ * Evidence is read for page rows only and decided over ALL qualifying occurrences; nothing is
+ * truncated. Row security is enabled but not forced: the staff write routine writes the occurrences
+ * of a staff entry as the table owner; the shared runtime reads every occurrence of its tenant and
+ * writes only occurrences of a public scope.
+ */
+export const searchStructuredOccurrences = enableCoreGovernedRls(
+  coreSchema.table(
+    'search_structured_occurrences',
+    {
+      entryId: uuid('entry_id').notNull(),
+      occurrenceOrdinal: integer('occurrence_ordinal').notNull(),
+      tenantId: structuredTenantId(),
+      scopeId: structuredScopeId(),
+      memberFrom: integer('member_from').notNull(),
+      memberTo: integer('member_to').notNull(),
+      targetKind: text('target_kind').notNull(),
+      fieldLevel: text('field_level'),
+      fieldRole: text('field_role'),
+      fieldSlot: integer('field_slot'),
+      positionFrom: integer('position_from'),
+      positionTo: integer('position_to'),
+      codeOrdinal: integer('code_ordinal'),
+      fact: text('fact').notNull(),
+      factRevision: text('fact_revision').notNull(),
+      locale: text('locale'),
+      locus: text('locus'),
+      matchGranted: boolean('match_granted').notNull(),
+      displayGranted: boolean('display_granted').notNull(),
+    },
+    (table) => [
+      primaryKey({
+        name: 'core_search_structured_occurrences_pk',
+        columns: [table.entryId, table.occurrenceOrdinal],
+      }),
+      index('core_search_structured_occurrences_scope_idx').on(table.tenantId, table.scopeId, table.entryId),
+      structuredEntryForeignKey(
+        'core_search_structured_occurrences_tenant_entry_fk',
+        table.tenantId,
+        table.scopeId,
+        table.entryId,
+      ),
+      foreignKey({
+        columns: [table.entryId, table.codeOrdinal],
+        foreignColumns: [searchStructuredCodes.entryId, searchStructuredCodes.codeOrdinal],
+        name: 'core_search_structured_occurrences_code_fk',
+      }).onDelete('cascade'),
+      check(
+        'core_search_structured_occurrences_members_ck',
+        sql`${table.occurrenceOrdinal} >= 0 and ${table.memberFrom} >= 0 and ${table.memberTo} between ${table.memberFrom} and ${STRUCTURED_LAST_MEMBER}`,
+      ),
+      check(
+        'core_search_structured_occurrences_target_ck',
+        sql`(${table.targetKind} = 'field' and ${table.fieldLevel} is not null and ${table.fieldLevel} in ('product', 'member') and (${table.fieldLevel} = 'product' or ${table.memberFrom} = ${table.memberTo}) and ${table.fieldRole} is not null and ${table.fieldSlot} is not null and ${table.fieldSlot} >= 0 and ${table.positionFrom} is not null and ${table.positionFrom} >= 0 and ${table.positionTo} is not null and ${table.positionTo} >= ${table.positionFrom} and ${table.codeOrdinal} is null) or (${table.targetKind} = 'code' and ${table.fieldLevel} is null and ${table.fieldRole} is null and ${table.fieldSlot} is null and ${table.positionFrom} is null and ${table.positionTo} is null and ${table.codeOrdinal} is not null)`,
+      ),
+      ...structuredChildPolicies('search_structured_occurrences', table.tenantId, table.scopeId),
+    ],
+  ),
+);
+
+/** Facet values per physical segment row; the logical bounds of one row. */
+const STRUCTURED_FACET_SEGMENT_BOUND = sql.raw(STRUCTURED_SEGMENT_FACET_VALUES.toString());
+
+/** The kinds of a per-key value summary: a term facet, a numeric facet with its unit, a metric. */
+export const STRUCTURED_SUMMARY_KINDS = ['terms', 'number', 'metric'] as const;
+const SUMMARY_TERMS = sql.raw(`'${STRUCTURED_SUMMARY_KINDS[0]}'`);
+const SUMMARY_NUMBER = sql.raw(`'${STRUCTURED_SUMMARY_KINDS[1]}'`);
+const SUMMARY_METRIC = sql.raw(`'${STRUCTURED_SUMMARY_KINDS[2]}'`);
+
+/** The states of a per-key value summary. */
+export const STRUCTURED_SUMMARY_STATES = ['uniform', 'varying'] as const;
+const SUMMARY_UNIFORM = sql.raw(`'${STRUCTURED_SUMMARY_STATES[0]}'`);
+const SUMMARY_VARYING = sql.raw(`'${STRUCTURED_SUMMARY_STATES[1]}'`);
+
+/**
+ * The per-key value summaries of one entry: whether every path of the entry (the virtual member 0
+ * of a memberless entry, else every member) carries the same EFFECTIVE values of one key, under the
+ * inheritance and matching rules of the F0 oracle (a path carries the product values and its
+ * member's own values). The semantic key is `(entry_id, summary_kind, summary_key)`: `terms` with a
+ * facet key, `number` with a facet-unit key, `metric` with a metric key. A key without a row is
+ * uniformly absent on every path. `uniform` proves the common value: for `terms` and `number` the
+ * `value_count` (at least 1) values are the bounded level-3 rows of
+ * `search_structured_value_segments` under the same key; for `metric` `metric_value` is the common
+ * metric, null when it is unknown on every path. `varying` proves nothing about any value of the key
+ * and carries none. A summary is decided per key, so a varying key never disqualifies another one; a
+ * header whose segments are missing or whose count disagrees is not a proof. Written with the entry
+ * and removed with it (cascade). Row security is enabled but not forced: the staff write routine
+ * writes the summaries of a staff entry as the table owner; the shared runtime reads every summary of
+ * its tenant and writes only summaries of a public scope.
+ */
+export const searchStructuredValueSummaries = enableCoreGovernedRls(
+  coreSchema.table(
+    'search_structured_value_summaries',
+    {
+      entryId: uuid('entry_id').notNull(),
+      summaryKind: text('summary_kind').notNull(),
+      summaryKey: text('summary_key').notNull(),
+      tenantId: structuredTenantId(),
+      scopeId: structuredScopeId(),
+      state: text('state').notNull(),
+      valueCount: integer('value_count').notNull(),
+      metricValue: numeric('metric_value'),
+    },
+    (table) => [
+      primaryKey({
+        name: 'core_search_structured_value_summaries_pk',
+        columns: [table.entryId, table.summaryKind, table.summaryKey],
+      }),
+      index('core_search_structured_value_summaries_scope_idx').on(table.tenantId, table.scopeId, table.entryId),
+      structuredEntryForeignKey(
+        'core_search_structured_value_summaries_tenant_entry_fk',
+        table.tenantId,
+        table.scopeId,
+        table.entryId,
+      ),
+      check(
+        'core_search_structured_value_summaries_ck',
+        sql`${table.summaryKind} in (${SUMMARY_TERMS}, ${SUMMARY_NUMBER}, ${SUMMARY_METRIC}) and length(${table.summaryKey}) >= 1 and ((${table.state} = ${SUMMARY_VARYING} and ${table.valueCount} = 0 and ${table.metricValue} is null) or (${table.state} = ${SUMMARY_UNIFORM} and ((${table.summaryKind} = ${SUMMARY_METRIC} and ${table.valueCount} = 0) or (${table.summaryKind} <> ${SUMMARY_METRIC} and ${table.valueCount} >= 1 and ${table.metricValue} is null))))`,
+      ),
+      ...structuredChildPolicies('search_structured_value_summaries', table.tenantId, table.scopeId),
+    ],
+  ),
+);
+
+/**
+ * The facet values of one key on one level of one entry, one bounded physical row per slot segment
+ * (`segmentCoreSearchFacetValues`), so no facet inside the logical bounds is refused or truncated.
+ * `value_level` 1 is the entry's product values and 2 the own values of member `member_ordinal`
+ * (both only when the entry or member is `values_segmented`); 3 is the common values of a uniform
+ * `terms` or `number` summary (always segmented), whose `facet_key` is the summary key and whose
+ * rows belong to that summary (`core_search_structured_value_segments_summary_fk`, through the
+ * computed `summary_kind`). `member_ordinal` is 0 except on level 2. `value_kind` is the dictionary
+ * kind of the ids (2 term values, 3 numeric facets, whose `num_values` holds one value per id).
+ * Slot `first_slot + i` of the key is item i of the row, so the values in `first_slot` order are
+ * its logical value sequence. Row security is enabled but not forced: the staff write routine
+ * writes the segments of a staff entry as the table owner; the shared runtime reads every segment
+ * of its tenant and writes only segments of a public scope.
+ */
+export const searchStructuredValueSegments = enableCoreGovernedRls(
+  coreSchema.table(
+    'search_structured_value_segments',
+    {
+      entryId: uuid('entry_id').notNull(),
+      valueLevel: smallint('value_level').notNull(),
+      memberOrdinal: integer('member_ordinal').notNull(),
+      valueKind: smallint('value_kind').notNull(),
+      facetKey: text('facet_key').notNull(),
+      firstSlot: integer('first_slot').notNull(),
+      tenantId: structuredTenantId(),
+      scopeId: structuredScopeId(),
+      keyIds: integer('key_ids').array().notNull(),
+      numValues: numeric('num_values').array(),
+      /** The summary kind of a level-3 row (null on the other levels). Declared last: it is computed. */
+      summaryKind: text('summary_kind').generatedAlwaysAs(
+        sql`case when "value_level" = 3 then case when "value_kind" = 2 then ${SUMMARY_TERMS} else ${SUMMARY_NUMBER} end end`,
+      ),
+    },
+    (table) => [
+      primaryKey({
+        name: 'core_search_structured_value_segments_pk',
+        columns: [
+          table.entryId,
+          table.valueLevel,
+          table.memberOrdinal,
+          table.valueKind,
+          table.facetKey,
+          table.firstSlot,
+        ],
+      }),
+      index('core_search_structured_value_segments_scope_idx').on(table.tenantId, table.scopeId, table.entryId),
+      structuredEntryForeignKey(
+        'core_search_structured_value_segments_tenant_entry_fk',
+        table.tenantId,
+        table.scopeId,
+        table.entryId,
+      ),
+      foreignKey({
+        columns: [table.entryId, table.summaryKind, table.facetKey],
+        foreignColumns: [
+          searchStructuredValueSummaries.entryId,
+          searchStructuredValueSummaries.summaryKind,
+          searchStructuredValueSummaries.summaryKey,
+        ],
+        name: 'core_search_structured_value_segments_summary_fk',
+      }).onDelete('cascade'),
+      check(
+        'core_search_structured_value_segments_level_ck',
+        sql`${table.valueLevel} in (1, 2, 3) and ${table.memberOrdinal} between 0 and ${STRUCTURED_LAST_MEMBER} and (${table.valueLevel} = 2 or ${table.memberOrdinal} = 0)`,
+      ),
+      check(
+        'core_search_structured_value_segments_slots_ck',
+        sql`cardinality(${table.keyIds}) between 1 and ${STRUCTURED_FACET_SEGMENT_BOUND} and array_position(${table.keyIds}, null) is null and ${table.firstSlot} >= 0 and ${table.firstSlot} % ${STRUCTURED_FACET_SEGMENT_BOUND} = 0`,
+      ),
+      check(
+        'core_search_structured_value_segments_kind_ck',
+        sql`(${table.valueKind} = 2 and ${table.numValues} is null) or (${table.valueKind} = 3 and ${table.numValues} is not null and cardinality(${table.numValues}) = cardinality(${table.keyIds}) and array_position(${table.numValues}, null) is null)`,
+      ),
+      ...structuredChildPolicies('search_structured_value_segments', table.tenantId, table.scopeId),
+    ],
+  ),
+);
+
+/**
+ * Neutral keyed sets of one entry: a generation-local, nonsearchable page attachment (for example
+ * `commerce.direct-category`), never lexical evidence or a facet. The header states the `basis` the
+ * owner derived the set under and its `value_count`; the ordered values are the bounded rows of
+ * `search_structured_keyed_set_segments`. A header with `value_count` 0 attests an empty set; an
+ * absent header, a mismatched basis, a duplicate value, a disagreeing count or a missing segment is
+ * not a proof. Written with the entry and removed with it (cascade). Row security is enabled but
+ * not forced: the staff write routine writes the sets of a staff entry as the table owner; the
+ * shared runtime reads every set of its tenant and writes only sets of a public scope.
+ */
+export const searchStructuredKeyedSets = enableCoreGovernedRls(
+  coreSchema.table(
+    'search_structured_keyed_sets',
+    {
+      entryId: uuid('entry_id').notNull(),
+      setKey: text('set_key').notNull(),
+      tenantId: structuredTenantId(),
+      scopeId: structuredScopeId(),
+      basis: text('basis').notNull(),
+      valueCount: integer('value_count').notNull(),
+    },
+    (table) => [
+      primaryKey({ name: 'core_search_structured_keyed_sets_pk', columns: [table.entryId, table.setKey] }),
+      index('core_search_structured_keyed_sets_scope_idx').on(table.tenantId, table.scopeId, table.entryId),
+      structuredEntryForeignKey(
+        'core_search_structured_keyed_sets_tenant_entry_fk',
+        table.tenantId,
+        table.scopeId,
+        table.entryId,
+      ),
+      check(
+        'core_search_structured_keyed_sets_ck',
+        sql`length(${table.setKey}) >= 1 and length(${table.basis}) >= 1 and ${table.valueCount} >= 0`,
+      ),
+      ...structuredChildPolicies('search_structured_keyed_sets', table.tenantId, table.scopeId),
+    ],
+  ),
+);
+
+/**
+ * The ordered values of one keyed set, one bounded physical row per slot segment: slot
+ * `first_slot + i` of the set is item i of the row, so the values in `first_slot` order are the
+ * set's logical sequence. Row security is enabled but not forced, like its header.
+ */
+export const searchStructuredKeyedSetSegments = enableCoreGovernedRls(
+  coreSchema.table(
+    'search_structured_keyed_set_segments',
+    {
+      entryId: uuid('entry_id').notNull(),
+      setKey: text('set_key').notNull(),
+      firstSlot: integer('first_slot').notNull(),
+      tenantId: structuredTenantId(),
+      scopeId: structuredScopeId(),
+      setValues: text('set_values').array().notNull(),
+    },
+    (table) => [
+      primaryKey({
+        name: 'core_search_structured_keyed_set_segments_pk',
+        columns: [table.entryId, table.setKey, table.firstSlot],
+      }),
+      index('core_search_structured_keyed_set_segments_scope_idx').on(table.tenantId, table.scopeId, table.entryId),
+      structuredEntryForeignKey(
+        'core_search_structured_keyed_set_segments_tenant_entry_fk',
+        table.tenantId,
+        table.scopeId,
+        table.entryId,
+      ),
+      foreignKey({
+        columns: [table.entryId, table.setKey],
+        foreignColumns: [searchStructuredKeyedSets.entryId, searchStructuredKeyedSets.setKey],
+        name: 'core_search_structured_keyed_set_segments_set_fk',
+      }).onDelete('cascade'),
+      check(
+        'core_search_structured_keyed_set_segments_ck',
+        sql`cardinality(${table.setValues}) between 1 and ${STRUCTURED_FACET_SEGMENT_BOUND} and array_position(${table.setValues}, null) is null and ${table.firstSlot} >= 0 and ${table.firstSlot} % ${STRUCTURED_FACET_SEGMENT_BOUND} = 0`,
+      ),
+      ...structuredChildPolicies('search_structured_keyed_set_segments', table.tenantId, table.scopeId),
+    ],
+  ),
+);
+
+/**
+ * Member-bitmap postings: for one posting key (a lexeme or a facet marker, in the namespaces of
+ * `lex_full`) and one public entry, the bitmap of the members that carry it. Created empty; it is
+ * populated only if the row-work gate fails on the worst-case fixture (F-1). Row security is
+ * enabled and forced: the table is read and written by the runtime only.
+ */
+export const searchStructuredMemberPostings = enableCoreGovernedRls(
+  coreSchema.table(
+    'search_structured_member_postings',
+    {
+      tenantId: structuredTenantId(),
+      scopeId: structuredScopeId(),
+      postingKey: text('posting_key').notNull(),
+      entryOrdinal: integer('entry_ordinal').notNull(),
+      memberBits: varbit('member_bits').notNull(),
+    },
+    (table) => [
+      primaryKey({
+        name: 'core_search_structured_member_postings_pk',
+        columns: [table.tenantId, table.scopeId, table.postingKey, table.entryOrdinal],
+      }),
+      index('core_search_structured_member_postings_entry_idx').on(table.tenantId, table.scopeId, table.entryOrdinal),
+      foreignKey({
+        columns: [table.tenantId, table.scopeId, table.entryOrdinal],
+        foreignColumns: [
+          searchStructuredEntries.tenantId,
+          searchStructuredEntries.scopeId,
+          searchStructuredEntries.entryOrdinal,
+        ],
+        name: 'core_search_structured_member_postings_entry_fk',
+      }).onDelete('cascade'),
+      check(
+        'core_search_structured_member_postings_bits_ck',
+        sql`length(${table.memberBits}) between 1 and ${STRUCTURED_MEMBER_BOUND} and bit_count(${table.memberBits}) > 0`,
+      ),
+      ...structuredSearchTenantPolicies('search_structured_member_postings', structuredTenantPredicate(table.tenantId)),
     ],
   ),
 );
@@ -1714,6 +3010,83 @@ export const accessDatabaseSchema = accessTables.tables;
 export const ACCESS_TABLE_INVENTORY = accessTables.inventory;
 export const ACCESS_TABLES = accessTables.all;
 
+const REPRESENTATION_SOURCES_TABLE = 'search_representation_sources';
+const REPRESENTATIONS_TABLE = 'search_representations';
+const representationSourceKeyColumn = () => text('source_key').notNull();
+// Keep JSON escapes intact for extracted text containing U+0000 and for exact snapshot CAS.
+const representationSnapshotColumn = () => text('snapshot').notNull();
+
+const representationPolicies = (table: string, predicate: SQL) => [
+  pgPolicy(`core_${table}_tenant_select`, { for: 'select', to: SHARED_RUNTIME_ROLE, using: predicate }),
+  pgPolicy(`core_${table}_tenant_insert`, { for: 'insert', to: SHARED_RUNTIME_ROLE, withCheck: predicate }),
+  pgPolicy(`core_${table}_tenant_update`, {
+    for: 'update',
+    to: SHARED_RUNTIME_ROLE,
+    using: predicate,
+    withCheck: predicate,
+  }),
+];
+
+/** The current owner source fence, independent of source revision or representation generation. */
+export const searchRepresentationSources = enableCoreGovernedRls(
+  coreSchema.table(
+    REPRESENTATION_SOURCES_TABLE,
+    {
+      admission: text('admission').notNull(),
+      fence: bigint('fence', { mode: 'bigint' }).notNull(),
+      legalEntityId: legalEntityId(),
+      snapshot: representationSnapshotColumn(),
+      sourceKey: representationSourceKeyColumn(),
+      tenantId: tenantId(),
+    },
+    (table) => [
+      primaryKey({ columns: [table.tenantId, table.sourceKey], name: 'core_search_representation_sources_pk' }),
+      check('core_search_representation_sources_key_ck', sql`${table.sourceKey} ~ '^[0-9a-f]{64}$'`),
+      check('core_search_representation_sources_fence_ck', sql`${table.fence} >= 0`),
+      check(
+        'core_search_representation_sources_admission_ck',
+        sql`${table.admission} in ('current', 'unavailable', 'invalidated', 'restricted')`,
+      ),
+      ...representationPolicies(
+        REPRESENTATION_SOURCES_TABLE,
+        sql`${table.tenantId} = ${SESSION_TENANT_ID} and ${table.legalEntityId} is not distinct from nullif(current_setting('ontos.legal_entity_id', true), '')::uuid`,
+      ),
+    ],
+  ),
+);
+
+/** Owner-source representations only. The identity digest binds the complete canonical representation identity. */
+export const searchRepresentations = enableCoreGovernedRls(
+  coreSchema.table(
+    REPRESENTATIONS_TABLE,
+    {
+      identityKey: text('identity_key').notNull(),
+      snapshot: representationSnapshotColumn(),
+      sourceKey: representationSourceKeyColumn(),
+      status: text('status').notNull(),
+      tenantId: uuid('tenant_id').notNull(),
+    },
+    (table) => [
+      primaryKey({ columns: [table.tenantId, table.identityKey], name: 'core_search_representations_pk' }),
+      foreignKey({
+        columns: [table.tenantId, table.sourceKey],
+        foreignColumns: [searchRepresentationSources.tenantId, searchRepresentationSources.sourceKey],
+        name: 'core_search_representations_source_fk',
+      }).onDelete('restrict'),
+      index('core_search_representations_source_idx').on(table.tenantId, table.sourceKey),
+      check('core_search_representations_identity_ck', sql`${table.identityKey} ~ '^[0-9a-f]{64}$'`),
+      check(
+        'core_search_representations_status_ck',
+        sql`${table.status} in ('pending', 'processing', 'ready', 'unsupported', 'failed', 'invalidated')`,
+      ),
+      ...representationPolicies(
+        REPRESENTATIONS_TABLE,
+        sql`exists (select 1 from ${searchRepresentationSources} as parent where parent.tenant_id = ${table.tenantId} and parent.source_key = ${table.sourceKey})`,
+      ),
+    ],
+  ),
+);
+
 export const CORE_TABLE_INVENTORY = [
   'application_composition_authority',
   'application_composition_drain_abandonments',
@@ -1746,6 +3119,24 @@ export const CORE_TABLE_INVENTORY = [
   'search_label_source_revisions',
   'search_label_refresh_jobs',
   'search_derived_repair_jobs',
+  'search_projection_invalidations',
+  'search_representation_sources',
+  'search_representations',
+  'search_structured_scopes',
+  'search_structured_entries',
+  'search_structured_members',
+  'search_structured_keys',
+  'search_structured_codes',
+  'search_structured_typo_terms',
+  'search_structured_units',
+  'search_structured_staff_versions',
+  'search_structured_text_segments',
+  'search_structured_occurrences',
+  'search_structured_value_summaries',
+  'search_structured_value_segments',
+  'search_structured_keyed_sets',
+  'search_structured_keyed_set_segments',
+  'search_structured_member_postings',
   'worker_checkpoints',
   'agent_proposals',
   'legal_entity_navigation_exclusions',
@@ -1787,6 +3178,24 @@ export const coreDatabaseSchema = {
   searchLabelSourceRevisions,
   searchProjectionGenerations,
   searchProjectionRebuilds,
+  searchProjectionInvalidations,
+  searchRepresentationSources,
+  searchRepresentations,
+  searchStructuredScopes,
+  searchStructuredEntries,
+  searchStructuredMembers,
+  searchStructuredKeys,
+  searchStructuredCodes,
+  searchStructuredTypoTerms,
+  searchStructuredUnits,
+  searchStructuredStaffVersions,
+  searchStructuredTextSegments,
+  searchStructuredOccurrences,
+  searchStructuredValueSummaries,
+  searchStructuredValueSegments,
+  searchStructuredKeyedSets,
+  searchStructuredKeyedSetSegments,
+  searchStructuredMemberPostings,
   tenantModuleStateChanges,
   tenantModuleStates,
   tenantThemeAttachments,
@@ -1830,6 +3239,24 @@ export const CORE_TABLES = [
   searchLabelSourceRevisions,
   searchProjectionGenerations,
   searchProjectionRebuilds,
+  searchProjectionInvalidations,
+  searchRepresentationSources,
+  searchRepresentations,
+  searchStructuredScopes,
+  searchStructuredEntries,
+  searchStructuredMembers,
+  searchStructuredKeys,
+  searchStructuredCodes,
+  searchStructuredTypoTerms,
+  searchStructuredUnits,
+  searchStructuredStaffVersions,
+  searchStructuredTextSegments,
+  searchStructuredOccurrences,
+  searchStructuredValueSummaries,
+  searchStructuredValueSegments,
+  searchStructuredKeyedSets,
+  searchStructuredKeyedSetSegments,
+  searchStructuredMemberPostings,
   workerCheckpoints,
   sourceExecutionGates,
   sourceExecutionGateActions,

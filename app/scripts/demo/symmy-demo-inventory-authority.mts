@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 /** Enroll the reviewed Inventory SYSTEM receiver before stage publication; never create an external alias. */
+import { CoreDatabasePool, DATABASE_POOLS } from '../../packages/core-runtime/src/db/pool-configuration.ts';
 import { randomUUID } from 'node:crypto';
 import { NodeCrypto, NodeRuntime, NodeServices } from '@effect/platform-node';
 import { Config, Console, Effect, Exit, FileSystem, Layer, Redacted, Schema } from 'effect';
@@ -68,7 +69,10 @@ export const SymmyDemoInventoryAuthorityLive = Layer.unwrap(
       DATABASE_URL: Redacted.value(runtime),
     }).pipe(Effect.mapError(() => unavailable('The native runtime/admin database pair is required')));
     const database = Layer.mergeAll(
-      CoreDatabaseLive.pipe(Layer.provide(Layer.succeed(DatabaseConfig, connections.runtime))),
+      CoreDatabaseLive.pipe(
+        Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.operator)),
+        Layer.provide(Layer.succeed(DatabaseConfig, connections.runtime)),
+      ),
       Layer.succeed(DatabaseIdentityEnrollmentContext, APP_DATABASE_IDENTITY_ENROLLMENT),
     );
     const authority = Layer.mergeAll(database, AccessReleaseStoreLive.pipe(Layer.provide(database)));

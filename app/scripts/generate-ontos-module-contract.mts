@@ -19,6 +19,7 @@ import {
   OntosModuleDeploymentContractSchema,
   OntosModuleIdSchema,
   canonicalOntosPublicApiKey,
+  projectOntosStaffSearchRegistrations,
 } from '../packages/core-runtime/src/modules/manifest.ts';
 import { ONTOS_MODULE_MCP_TOOL_CATALOG_PATH } from '../packages/core-runtime/src/modules/mcp-contribution.ts';
 import { extractVerticalRuntimeSafeDescriptors } from '../packages/core-runtime/src/modules/runtime-registration.ts';
@@ -571,6 +572,11 @@ const deriveContract = (workspaceRoot: string, vertical: string, owner: LoadedOw
     };
     if (owner.manifest.publicSurface.operationContracts !== undefined) {
       Object.assign(publicSurface, { operationContracts: safeRuntime.operationContracts });
+    }
+    // The deployment form: each list read resolved against its registered descriptor, never the authored read.
+    const staffSearch = projectOntosStaffSearchRegistrations(owner.manifest);
+    if (staffSearch !== undefined) {
+      Object.assign(publicSurface, { staffSearch });
     }
     const manifest = {
       activation: owner.manifest.activation,

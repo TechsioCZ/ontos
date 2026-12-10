@@ -1,0 +1,235 @@
+import { CoreSearchProjectionUnavailable, scopedRoutineInvokerFromTransaction } from '@app/core-runtime';
+import type { OutboxWorkerHandlerContext } from '@app/core-runtime/outbox/worker';
+import { OutboxWake } from '@app/core-runtime/outbox/worker';
+import { GuestDiscoverySliceBasisResponseSchema } from '@app/commerce-customer-context-contracts/guest-discovery-slice-basis';
+import { PgDialect } from 'drizzle-orm/pg-core';
+import { DateTime, Effect, Layer, Schema } from 'effect';
+import { expect, it } from 'effect-rstest';
+
+import {
+  PROJECTION_WORK_PARSE_OPTIONS,
+  RequestSearchProjectionWorkPayloadSchema,
+} from '../../shared/actions/request-search-projection-work.ts';
+import { commerceSearchCapabilitiesLayer, commerceSearchCapabilityStates } from '../../src/capabilities/registry.ts';
+import { discoveryRunnerSteps } from '../../src/projection/discovery-store.ts';
+import { DiscoveryLaneStores } from '../../src/projection/lane-build/core-store.ts';
+import { DiscoveryBuildSourcesService } from '../../src/projection/owner-sources/clients.ts';
+import { runRoutines } from '../../src/projection/run/routines.sql.ts';
+import { RunStateLive } from '../../src/projection/run/run-state.ts';
+import { ProjectionContinuationWakeLive } from '../../src/projection/runner/continuation-wake.ts';
+import { ProjectionContinuationWake } from '../../src/projection/runner/notice.ts';
+import type { RunnerRequest, RunnerSteps, RunnerStore } from '../../src/projection/runner/run.ts';
+
+const tenantId = 'c3948390-5bbc-464c-9d52-2507709eba16';
+const seller = 'DBCF043E-ECA2-43FA-9AC7-D2FD07481001';
+const sellerKey = seller.toLowerCase();
+const storedSliceId = '00000000-0000-4000-8000-000000000004';
+const requestId = 'c5b94cfd-0313-42cb-8b10-00c50c217d67';
+const tuple = { languageTag: 'cs-CZ', marketId: 'cz', storefrontAppId: 'cz-shop' };
+const sliceKey = {
+  channel: 'B2C',
+  ...tuple,
+  sellingLegalEntityId: sellerKey,
+  subjectClass: 'GUEST',
+  tenantId,
+};
+const request = (kind: RunnerRequest['request']['kind']): RunnerRequest => ({
+  request: Schema.decodeUnknownSync(RequestSearchProjectionWorkPayloadSchema)(
+    { ...tuple, kind },
+    PROJECTION_WORK_PARSE_OPTIONS,
+  ),
+  requestId,
+});
+const eligible = Schema.decodeUnknownSync(GuestDiscoverySliceBasisResponseSchema)(
+  {
+    basis: {
+      basisKey: `v1:${'a'.repeat(64)}`,
+      interval: {},
+      revisions: {
+        marketAssociationId: 'association',
+        marketAssociationRevision: 1,
+        marketDefinitionRevisionId: 'definition',
+        registryOwnerRevision: '1',
+      },
+      storefrontApplicationId: '7d7506dd-70d8-47e5-be2a-65615d8af230',
+      tuple: { channel: 'B2C', ...tuple, sellingLegalEntityId: sellerKey, tenantId },
+    },
+    outcome: 'ELIGIBLE_PROJECTION_BASIS',
+  },
+  PROJECTION_WORK_PARSE_OPTIONS,
+);
+
+type SliceBasis = typeof GuestDiscoverySliceBasisResponseSchema.Type;
+const discoveryOwners = (answer: Effect.Effect<SliceBasis, InstanceType<typeof CoreSearchProjectionUnavailable>>) => ({
+  catalog: () => Effect.die('Unexpected Catalog read'),
+  coverage: () => Effect.die('Unexpected coverage call'),
+  sliceBasis: () => answer,
+});
+
+const unusedStore: RunnerStore = {
+  acknowledge: () => Effect.die('unused'),
+  claimLease: () => Effect.die('unused'),
+  readRequests: () => Effect.die('unused'),
+  release: () => Effect.die('unused'),
+  rotateEnrollment: () => Effect.die('unused'),
+};
+
+type StepInput = Parameters<RunnerSteps<never>['plan']>[0];
+type LeaseScope = Parameters<Parameters<StepInput['withLease']>[0]>[0];
+
+/** The enrollment commit callback of one planning turn; the test clock starts at zero, so the deadline is a minute. */
+const planInput = (
+  requests: readonly RunnerRequest[],
+  scope: LeaseScope,
+  completed: (readonly string[])[],
+): StepInput => ({
+  completeEnrollment: (requestIds, apply) =>
+    Effect.sync(() => completed.push(requestIds)).pipe(Effect.andThen(apply(scope))),
+  deadlineMs: 60_000,
+  requests,
+  runnerId: 'runner',
+  withLease: (work) => work(scope, unusedStore),
+});
+
+const fixture = (
+  answer: Effect.Effect<SliceBasis, InstanceType<typeof CoreSearchProjectionUnavailable>>,
+  stored: readonly object[] = [],
+) => {
+  const dialect = new PgDialect();
+  const writes: { readonly name: string; readonly params: readonly unknown[] }[] = [];
+  const rowsFor = (sql: string): readonly object[] => {
+    if (sql.includes(runRoutines.readSlices.name)) {
+      return stored;
+    }
+    if (sql.includes(runRoutines.upsertSlicePlan.name)) {
+      return [{ sliceId: storedSliceId }];
+    }
+    return sql.includes(runRoutines.retireSlice.name) ? [{ applied: true }] : [];
+  };
+  const routineInvoker = scopedRoutineInvokerFromTransaction(
+    (statement) => {
+      const query = dialect.sqlToQuery(statement);
+      const name = [runRoutines.upsertSlicePlan.name, runRoutines.retireSlice.name].find((candidate) =>
+        query.sql.includes(candidate),
+      );
+      if (name !== undefined) {
+        writes.push({ name, params: query.params });
+      }
+      return Effect.succeed(rowsFor(query.sql));
+    },
+    { legalEntityId: sellerKey, tenantId },
+  );
+  const scope = { legalEntityId: sellerKey, routineInvoker, tenantId };
+  const completed: (readonly string[])[] = [];
+  const input = (requests: readonly RunnerRequest[]) => Effect.succeed(planInput(requests, scope, completed));
+  const steps = Effect.gen(function* stepsOfOneDelivery() {
+    const context: OutboxWorkerHandlerContext = {
+      attemptNumber: 1,
+      claimId: 'claim',
+      compositionRevision: '0'.repeat(64),
+      deliveryId: 'delivery',
+      domainEventId: 'event',
+      messageId: 'message',
+      producerModuleKey: 'commerce.search',
+      tenantId,
+      tenantSequenceNo: 1n,
+      topic: 'commerce.search.projection-work-requested.v1',
+      workerKey: 'commerce.search.run-search-projection-work',
+    };
+    return (yield* discoveryRunnerSteps(context, { leaseDurationMs: 300_000 }))({ legalEntityId: sellerKey, tenantId });
+  }).pipe(
+    Effect.provideService(DiscoveryBuildSourcesService, { forDelivery: () => discoveryOwners(answer) }),
+    Effect.provideService(DiscoveryLaneStores, { forRegistration: () => Effect.die('unused') }),
+    Effect.provide(Layer.mergeAll(RunStateLive, commerceSearchCapabilitiesLayer(commerceSearchCapabilityStates))),
+  );
+  return { completed, input, steps, writes };
+};
+
+it.effect(
+  'plans an enrolled tuple from the owner basis under the verified seller and commits exactly its request',
+  () =>
+    Effect.gen(function* plansFromTheOwnerBasis() {
+      const { completed, input, steps, writes } = fixture(Effect.succeed(eligible));
+      const result = yield* (yield* steps).plan(yield* input([request('ENROLL')]));
+      expect(result).toEqual({ pending: false });
+      expect(completed).toEqual([[requestId]]);
+      expect(writes).toHaveLength(1);
+      expect(writes[0]?.name).toBe(runRoutines.upsertSlicePlan.name);
+      expect(writes[0]?.params).toEqual(expect.arrayContaining(['cz-shop', 'cz', 'cs-CZ']));
+      expect(JSON.stringify(writes[0]?.params)).toContain(`v1:${'a'.repeat(64)}`);
+    }),
+);
+
+it.effect('retires the stored slice when the owner proves the tuple no longer applies', () =>
+  Effect.gen(function* retiresWhenNotApplicable() {
+    const { completed, input, steps, writes } = fixture(Effect.succeed({ outcome: 'NOT_APPLICABLE' }), [
+      { basisKey: 'v1', key: sliceKey, retired: false, sliceId: storedSliceId },
+    ]);
+    const result = yield* (yield* steps).plan(yield* input([request('ENROLL')]));
+    expect(result).toEqual({ pending: false });
+    expect(completed).toEqual([[requestId]]);
+    expect(writes.map(({ name }) => name)).toEqual([runRoutines.retireSlice.name]);
+    expect(writes[0]?.params).toContain(storedSliceId);
+  }),
+);
+
+it.effect('an unavailable owner proves nothing: the enrollment stays queued and nothing is written', () =>
+  Effect.gen(function* keepsTheEnrollment() {
+    const failure = new CoreSearchProjectionUnavailable({
+      code: 'core_search_projection_unavailable',
+      reason: 'Customer Context is down',
+    });
+    const { completed, input, steps, writes } = fixture(Effect.fail(failure));
+    const result = yield* (yield* steps).plan(yield* input([request('ENROLL')]));
+    expect(result).toEqual({ pending: true });
+    expect(completed).toEqual([]);
+    expect(writes).toEqual([]);
+  }),
+);
+
+it.effect('catch-up, recovery and retirement are idle without their requests', () =>
+  Effect.gen(function* idleWithoutWork() {
+    const { input, steps, writes } = fixture(Effect.die('unused'));
+    const delivery = yield* steps;
+    expect(yield* delivery.catchUp(yield* input([]))).toEqual({ pending: false });
+    expect(yield* delivery.recover(yield* input([]))).toEqual({ pending: false });
+    expect(yield* delivery.retire(yield* input([]))).toEqual({ pending: false });
+    expect(writes).toEqual([]);
+  }),
+);
+
+it.effect('a Catalog notice wakes only the continuation of the seller it names, in canonical spelling', () =>
+  Effect.gen(function* wakesTheNamedSeller() {
+    const requests: unknown[] = [];
+    const wakeAt = DateTime.makeUnsafe('2026-12-09T10:00:00.000Z');
+    yield* Effect.gen(function* advance() {
+      const continuation = yield* ProjectionContinuationWake;
+      yield* continuation.advance({ legalEntityId: seller, tenantId, wakeAtMs: DateTime.toEpochMillis(wakeAt) });
+    }).pipe(
+      Effect.provide(
+        ProjectionContinuationWakeLive.pipe(
+          Layer.provide(
+            Layer.succeed(OutboxWake, {
+              advance: (wake) =>
+                Effect.sync(() => {
+                  requests.push(wake);
+                  return 1;
+                }),
+            }),
+          ),
+        ),
+      ),
+    );
+    expect(requests).toEqual([
+      {
+        consumerModuleKey: 'commerce.search',
+        payloadEquals: { sellingLegalEntityId: sellerKey },
+        producerModuleKey: 'commerce.search',
+        tenantId,
+        topic: 'commerce.search.projection-work-requested.v1',
+        wakeAt: DateTime.toDateUtc(wakeAt),
+        workerKey: 'commerce.search.run-search-projection-work',
+      },
+    ]);
+  }),
+);

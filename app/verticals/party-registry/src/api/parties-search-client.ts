@@ -40,7 +40,7 @@ export const loadPartiesClientWithAuthorization = (
   ...[credential, requestCorrelation, options = {}]: PartiesSearchAuthorizedInvocation
 ) =>
   partiesClient(Redacted.make(credential), requestCorrelation, options).pipe(
-    Effect.flatMap((client) => client.partiesSearch.execute({ payload })),
+    Effect.flatMap((client) => client.partiesSearch.execute({ headers: {}, payload })),
   );
 
 export const loadPartiesClient = (

@@ -24,6 +24,7 @@
     "./testing/c14-source-authority": "./tests/support/c14-source-authority.fixture.ts"
   },
   "scripts": {
+    "dev": "node ../../scripts/prepare-dev-module-contract.mts pricing && modern dev",
     "build": "modern build --deploy-target node && node ../../scripts/generate-ontos-module-contract.mts --vertical pricing --target dist && ultramodern-create ultramodern public-surface --app pricing --target dist && modern deploy --skip-build --deploy-target node",
     "db:check": "drizzle-kit check --dialect postgresql --out ./drizzle --output text",
     "db:generate": "drizzle-kit generate --config drizzle.config.ts",

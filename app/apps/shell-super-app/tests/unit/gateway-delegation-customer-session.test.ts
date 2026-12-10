@@ -142,12 +142,18 @@ const workloadGrant = (
 });
 type Grant = ReturnType<typeof workloadGrant> & { readonly sourceAudience?: string };
 
-/** Pricing's own opt-in names it as the source; the opt-in of a destination alone never admits it. */
-const pricingRevalidation = (destination: string): Grant => ({
+/** An operator's opt-in for one pair names its source; the opt-in of a destination alone never admits a relay. */
+const sourcedRevalidation = (destination: string, sourceAudience: string): Grant => ({
   ...workloadGrant('delegation-revalidate', verifierPrincipalId, destination),
-  sourceAudience: 'pricing',
+  sourceAudience,
 });
+const pricingRevalidation = (destination: string): Grant => sourcedRevalidation(destination, 'pricing');
 const storefrontGrant = workloadGrant('gateway-context', storefrontPrincipalId, 'pricing');
+/** Privacy's own opt-in for a customer's own Consent (#332): the storefront reaches Privacy, Privacy asks Customer Context. */
+const privacyGrants: readonly Grant[] = [
+  workloadGrant('gateway-context', storefrontPrincipalId, 'privacy'),
+  { ...workloadGrant('delegation-revalidate', verifierPrincipalId, customerContext), sourceAudience: 'privacy' },
+];
 /** What a customer who first reached Pricing needs: the storefront's grant there and the three destinations. */
 const pricingGrants: readonly Grant[] = [
   storefrontGrant,
@@ -156,6 +162,19 @@ const pricingGrants: readonly Grant[] = [
   pricingRevalidation('commerce-market-catalog'),
 ];
 const operatorGrants = pricingGrants;
+/** Customer Context's own opt-in names it as the source, as Pricing's does (ADR-0035, 8 December 2026). */
+const customerContextRevalidation: Grant = {
+  ...workloadGrant('delegation-revalidate', verifierPrincipalId, 'payment-term-catalog'),
+  sourceAudience: customerContext,
+};
+/**
+ * What a customer who first reached Customer Context needs for its payment term preference: the storefront's grant
+ * there and the operator's opt-in for Payment Term Catalog.
+ */
+const customerContextGrants: readonly Grant[] = [
+  workloadGrant('gateway-context', storefrontPrincipalId, customerContext),
+  customerContextRevalidation,
+];
 /**
  * What an operator who had granted the pairs of an earlier release still holds: every destination, for every source.
  * The reviewed list in code, not the grants, decides which pair is relayed.
@@ -166,6 +185,15 @@ const formerGrants: readonly Grant[] = [
   workloadGrant('delegation-revalidate', verifierPrincipalId, customerContext),
   workloadGrant('delegation-revalidate', verifierPrincipalId, 'party-registry'),
   workloadGrant('delegation-revalidate', verifierPrincipalId, 'payment-term-catalog'),
+];
+
+/**
+ * What a Counterparty Access Administrator who first reached Customer Context needs to invite a person: the storefront's
+ * grant there and the operator's opt-in for Party Registry, which names Customer Context as its source.
+ */
+const invitationGrants: readonly Grant[] = [
+  workloadGrant('gateway-context', storefrontPrincipalId, customerContext),
+  sourcedRevalidation('party-registry', customerContext),
 ];
 
 const alsoGranting = (destination: string) => [
@@ -655,9 +683,12 @@ const expectRefusals = Effect.fn(function* expectRefusals(
 it.effect('relays a signed-in shop customer once, over each allowlisted owner pair, unchanged', () =>
   Effect.gen(function* relaysCustomer() {
     const pairs = [
+      { audience: 'payment-term-catalog', caller: customerContext, grants: customerContextGrants },
+      { audience: customerContext, caller: 'privacy', grants: privacyGrants },
       { audience: customerContext, caller: 'pricing', grants: pricingGrants },
       { audience: 'catalog', caller: 'pricing', grants: pricingGrants },
       { audience: 'commerce-market-catalog', caller: 'pricing', grants: pricingGrants },
+      { audience: 'party-registry', caller: customerContext, grants: invitationGrants },
     ] as const;
     for (const { audience, caller, grants } of pairs) {
       const outcome = yield* customerCase({ audience, caller, grants });
@@ -717,13 +748,89 @@ it.effect('refuses the pairs withdrawn from the reviewed list although an operat
   Effect.gen(function* withdrawnPairs() {
     yield* expectRefusals(
       {
-        'Customer Context to Payment Term Catalog': {
-          audience: 'payment-term-catalog',
+        // Reinstated for a customer's own Consent, but only by an opt-in that names Privacy.
+        'Privacy to Customer Context without its own opt-in': {
+          audience: customerContext,
+          caller: 'privacy',
+          grants: formerGrants,
+        },
+        'Privacy to Party Registry': { audience: 'party-registry', caller: 'privacy', grants: formerGrants },
+      },
+      'forbidden',
+      { commerceAsked: false },
+    );
+  }),
+);
+
+it.effect('relays Customer Context to Party Registry only, and to no other destination or from no other source', () =>
+  Effect.gen(function* invitationPair() {
+    // Every destination opted in for Customer Context, and Party Registry for every other source: only the reviewed
+    // list refuses these. Payment Term Catalog keeps an opt-in that names no source, which admits no relay whichever
+    // pairs the list holds.
+    const everyDestination = [
+      ...invitationGrants,
+      ...['catalog', 'commerce-market-catalog', 'pricing', 'privacy'].map((destination) =>
+        sourcedRevalidation(destination, customerContext),
+      ),
+      workloadGrant('delegation-revalidate', verifierPrincipalId, 'payment-term-catalog'),
+      sourcedRevalidation('party-registry', 'catalog'),
+      sourcedRevalidation('party-registry', 'privacy'),
+    ];
+    yield* expectRefusals(
+      {
+        'an opt-in for Party Registry that names another source': {
+          audience: 'party-registry',
+          caller: customerContext,
+          grants: [invitationGrants[0] ?? storefrontGrant, sourcedRevalidation('party-registry', 'privacy')],
+        },
+        // An opt-in left over from an earlier release names no source, so it would switch this pair on without a
+        // decision of its own.
+        'an opt-in for Party Registry that names no source': {
+          audience: 'party-registry',
           caller: customerContext,
           grants: formerGrants,
         },
-        'Privacy to Customer Context': { audience: customerContext, caller: 'privacy', grants: formerGrants },
-        'Privacy to Party Registry': { audience: 'party-registry', caller: 'privacy', grants: formerGrants },
+        'Catalog to Party Registry': {
+          audience: 'party-registry',
+          caller: 'catalog',
+          grants: [...everyDestination, workloadGrant('gateway-context', storefrontPrincipalId, 'catalog')],
+        },
+        'Customer Context to Catalog': { audience: 'catalog', caller: customerContext, grants: everyDestination },
+        'Customer Context to Payment Term Catalog': {
+          audience: 'payment-term-catalog',
+          caller: customerContext,
+          grants: everyDestination,
+        },
+        'Customer Context to Pricing': { audience: 'pricing', caller: customerContext, grants: everyDestination },
+        'Customer Context to Privacy': { audience: 'privacy', caller: customerContext, grants: everyDestination },
+        'Pricing’s opt-in for Party Registry alone': {
+          audience: 'party-registry',
+          caller: customerContext,
+          grants: [invitationGrants[0] ?? storefrontGrant, pricingRevalidation('party-registry')],
+        },
+        'Privacy to Party Registry': {
+          audience: 'party-registry',
+          caller: 'privacy',
+          grants: [...everyDestination, workloadGrant('gateway-context', storefrontPrincipalId, 'privacy')],
+        },
+        'the storefront holds no grant for Customer Context': {
+          audience: 'party-registry',
+          caller: customerContext,
+          grants: invitationGrants.slice(1),
+        },
+      },
+      'forbidden',
+      { commerceAsked: false },
+    );
+    // Asynchronous work of Customer Context never relays a customer, whatever the operator granted.
+    yield* expectRefusals(
+      {
+        'an Originator of Customer Context': {
+          audience: 'party-registry',
+          caller: customerContext,
+          grants: invitationGrants,
+          originator: true,
+        },
       },
       'forbidden',
       { commerceAsked: false },
@@ -748,6 +855,40 @@ it.effect('stays dormant until an operator grants the destination in the custome
     );
     const outcome = yield* customerCase({ grants: [storefrontGrant] });
     expect(outcome.subjectReads).toStrictEqual([]);
+  }),
+);
+
+/*
+ * Privacy relays a customer only to Customer Context, to ask for their own binding before it serves or changes their
+ * own Consent (#332, ADR-0035 amendment of 8 December 2026), and only once an operator opts in naming Privacy.
+ */
+it.effect('relays Privacy to Customer Context only under an opt-in naming Privacy', () =>
+  Effect.gen(function* privacyOwnOptIn() {
+    expect(
+      failureCode(yield* customerCase({ audience: customerContext, caller: 'privacy', grants: privacyGrants })),
+    ).toBe('issued');
+    yield* expectRefusals(
+      {
+        'an opt-in naming Pricing': {
+          audience: customerContext,
+          caller: 'privacy',
+          grants: [privacyGrants[0] ?? storefrontGrant, pricingRevalidation(customerContext)],
+        },
+        'Privacy to Party Registry': {
+          audience: 'party-registry',
+          caller: 'privacy',
+          grants: [
+            ...privacyGrants,
+            {
+              ...workloadGrant('delegation-revalidate', verifierPrincipalId, 'party-registry'),
+              sourceAudience: 'privacy',
+            },
+          ],
+        },
+      },
+      'forbidden',
+      { commerceAsked: false },
+    );
   }),
 );
 
@@ -776,6 +917,11 @@ it.effect('keeps Pricing’s relay off until an opt-in names it, whatever the Te
           grants: unnamed,
         },
         // The other way round: switching Pricing on switches nothing else on.
+        'Pricing’s opt-in alone admits no relay of Customer Context': {
+          audience: 'payment-term-catalog',
+          caller: customerContext,
+          grants: [customerContextGrants[0] ?? storefront, pricingRevalidation('payment-term-catalog')],
+        },
         'Pricing’s opt-in alone admits no relay of Privacy': {
           caller: 'privacy',
           grants: [...formerGrants, pricingRevalidation(customerContext)],
@@ -788,6 +934,43 @@ it.effect('keeps Pricing’s relay off until an opt-in names it, whatever the Te
     expect(failureCode(yield* customerCase({ audience: customerContext, caller: 'pricing', grants: both }))).toBe(
       'issued',
     );
+  }),
+);
+
+it.effect('keeps Customer Context’s relay off until an opt-in names it, whatever else the Tenant granted', () =>
+  Effect.gen(function* customerContextOwnOptIn() {
+    const storefront = workloadGrant('gateway-context', storefrontPrincipalId, customerContext);
+    const unnamed = workloadGrant('delegation-revalidate', verifierPrincipalId, 'payment-term-catalog');
+    yield* expectRefusals(
+      {
+        'an opt-in naming Pricing': {
+          audience: 'payment-term-catalog',
+          caller: customerContext,
+          grants: [storefront, pricingRevalidation('payment-term-catalog')],
+        },
+        'an opt-in that names no source': {
+          audience: 'payment-term-catalog',
+          caller: customerContext,
+          grants: [storefront, unnamed],
+        },
+        'two opt-ins naming it': {
+          audience: 'payment-term-catalog',
+          caller: customerContext,
+          grants: [...customerContextGrants, customerContextRevalidation],
+        },
+      },
+      'forbidden',
+      { commerceAsked: false },
+    );
+    expect(
+      failureCode(
+        yield* customerCase({
+          audience: 'payment-term-catalog',
+          caller: customerContext,
+          grants: [...customerContextGrants, unnamed, pricingRevalidation('payment-term-catalog')],
+        }),
+      ),
+    ).toBe('issued');
   }),
 );
 
@@ -851,6 +1034,11 @@ it.effect('relays nothing but a single-hop customer session over an allowlisted 
         'a support impersonation of the customer': {
           principal: { authMethod: 'support_impersonation', impersonatedByPrincipalId: modulePrincipalId },
         },
+        'Customer Context to a destination of another pair': {
+          audience: 'catalog',
+          caller: customerContext,
+          grants: [...customerContextGrants, workloadGrant('delegation-revalidate', verifierPrincipalId, 'catalog')],
+        },
         'Customer Context to itself': {
           audience: customerContext,
           caller: customerContext,
@@ -858,6 +1046,11 @@ it.effect('relays nothing but a single-hop customer session over an allowlisted 
         },
         'no company': { principal: { legalEntityId: null, trustedStorefrontId: null } },
         'no trusted storefront': { principal: { trustedStorefrontId: null } },
+        'Payment Term Catalog from another module than Customer Context': {
+          audience: 'payment-term-catalog',
+          caller: 'pricing',
+          grants: [...pricingGrants, pricingRevalidation('payment-term-catalog')],
+        },
         'Pricing to a destination of another pair': {
           audience: 'party-registry',
           caller: 'pricing',

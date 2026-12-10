@@ -60,20 +60,19 @@ const makeRuntime = Effect.fn('CoreRouteSuite.makeRuntime')(function* makeRuntim
   const database = {
     executor: yield* makeTestDatabase((text) => {
       if (text.includes("current_setting('transaction_isolation')")) {
-        return Effect.succeed([{ isolation: 'read committed' }]);
+        return Effect.succeed([{ isolation: 'read committed', role: 'ontos_runtime' }]);
       }
       // A session-setting role installs its scope and reads back the connected role in one statement.
       if (text.includes('set_config')) {
         return Effect.succeed([{ legal_entity_id: '', role: 'ontos_runtime', tenant_id: tenantId }]);
       }
-      if (text.includes('transaction_timestamp')) {
-        return Effect.succeed([{ operation_at: operationAt }]);
-      }
       if (text.includes('"legal_entities"')) {
         return Effect.succeed([{ legalName: 'Example Manufacturing', status: 'active', welcome: null }]);
       }
       return text.includes('current_setting')
-        ? Effect.succeed([{ legal_entity_id: '', role: 'ontos_runtime', tenant_id: tenantId }])
+        ? Effect.succeed([
+            { legal_entity_id: '', operation_at: operationAt, role: 'ontos_runtime', tenant_id: tenantId },
+          ])
         : Effect.succeed([]);
     }),
   };

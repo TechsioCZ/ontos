@@ -11,6 +11,7 @@ import {
 import type {
   InstallationRuntime,
   StageAttachment,
+  StageContextBootstrapOptions,
   StageContextBootstrapResult,
   StageDeparture,
   StageMoves,
@@ -447,6 +448,8 @@ export interface StageAccountsBootstrapRunResult extends StageAccountsBootstrapR
 }
 
 export interface StageAccountsBootstrapOptions {
+  /** The running composition's deployment contracts: each stage tenant's OntOS Search corpus is reconciled with them. */
+  readonly composition: StageContextBootstrapOptions['composition'];
   /**
    * The declarations of every module the running composition serves (O69). A stage tenant's release is
    * compiled from them, so the operator's run is handed the catalog scan's modules, never a smaller set.
@@ -607,7 +610,11 @@ export const bootstrapStageAccounts = Effect.fn('StageAccountsBootstrap.bootstra
       retiredTenants: accountsFile.retiredTenants,
       tenants,
     },
-    { authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID, modules: options.modules },
+    {
+      authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+      composition: options.composition,
+      modules: options.modules,
+    },
   ).pipe(Effect.mapError(stageRunFailure));
   yield* finishStageConnectedAppEndings(run.connectedApps);
   const retiredAccounts = yield* Effect.forEach(accountsFile.retiredAccountEmails, retireAuthUser, {
@@ -680,7 +687,11 @@ export const rehearseStageAccounts = Effect.fn('StageAccountsBootstrap.rehearse'
   );
   const moved = yield* rehearseStageContextBootstraps(
     { attachedLogins: attachedLoginIdentities, file: accountsFile, retiredPrincipals: retiredPrincipalIdentities },
-    { authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID, modules: options.modules },
+    {
+      authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+      composition: options.composition,
+      modules: options.modules,
+    },
   ).pipe(Effect.mapError(stageRunFailure));
   return {
     accounts,

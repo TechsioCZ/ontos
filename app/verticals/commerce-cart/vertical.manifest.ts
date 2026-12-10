@@ -123,5 +123,40 @@ export const commerceCartManifest = defineOntosModuleManifest({
       ],
       timelines: [],
     },
+    // OntOS Search adoption (F-4): nothing to search. Carts and final Cart candidates carry only identifiers,
+    // context and digests, no staff-searchable text. A Cart is readable only by its owning Client and a final
+    // candidate only by the Customer Context, Order and Pricing callers; no staff read exists for either.
+    staffSearch: [
+      {
+        declaration: {
+          dimensions: ['cart-client', 'legal-entity', 'record-key'],
+          exactLookup: false,
+          fieldGrantsInexpressible: false,
+          legalEntityScope: 'required',
+          searchable: false,
+        },
+        fields: { body: [], identifiers: [], secondary: [], title: 'cart-id' },
+        unit: {
+          moduleId: cartResourceDescriptor.owningModuleId,
+          resourceType: cartResourceDescriptor.key,
+          writerModuleKey: cartResourceDescriptor.owningModuleId,
+        },
+      },
+      {
+        declaration: {
+          dimensions: ['legal-entity', 'module-caller', 'record-key'],
+          exactLookup: false,
+          fieldGrantsInexpressible: false,
+          legalEntityScope: 'required',
+          searchable: false,
+        },
+        fields: { body: [], identifiers: [], secondary: [], title: 'candidate-id' },
+        unit: {
+          moduleId: finalCartCandidateResourceDescriptor.owningModuleId,
+          resourceType: finalCartCandidateResourceDescriptor.key,
+          writerModuleKey: finalCartCandidateResourceDescriptor.owningModuleId,
+        },
+      },
+    ],
   },
 });

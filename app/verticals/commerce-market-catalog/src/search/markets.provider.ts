@@ -78,10 +78,7 @@ export const makeMarketSearchLoader = Effect.gen(function* makeMarketSearchLoade
             return Effect.fail(unavailable());
           }
           return Schema.decodeUnknownEffect(MarketsProviderResponseSchema)(
-            hits.map(({ ref, relevance, selectedLegalEntityId, title }) => {
-              const result = { ref, selectedLegalEntityId, title };
-              return relevance === undefined ? result : { ...result, relevance };
-            }),
+            hits.map(({ ref, selectedLegalEntityId, title }) => ({ ref, selectedLegalEntityId, title })),
           ).pipe(Effect.mapError(unavailable));
         }),
       );

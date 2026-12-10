@@ -4,7 +4,9 @@ import { Result, Schema } from 'effect';
 import { APP_DATABASE_IDENTITY_ENROLLMENT, TRUST_ROUTINES } from '../../database/identity-enrollment.ts';
 import type { DatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';
 
+import { ASSORTMENT_REQUEST_DATABASE_GRANTS } from '../../verticals/assortment/src/db/database-grants.ts';
 import {
+  ASSORTMENT_REQUEST_IDENTITY,
   BEARER_ASSERTION_ROLE_SETTINGS,
   SHARED_RUNTIME_IDENTITY,
   SHELL_GATEWAY_ISSUER_IDENTITY,
@@ -76,10 +78,15 @@ const validateExplicitGrants = (
   Result.gen(function* validateGrantSchemas() {
     const { grants, identity } = entry;
     const owner = enrollment.owners.find(({ moduleKey }) => moduleKey === identity.ownerModuleKey);
-    if (identity.ownerModuleKey !== null && owner === undefined) {
+    // Core enrolls Assortment's request login with every application; its schema is Assortment's own.
+    const coreEnrolledOwnerSchemas = identity.id === ASSORTMENT_REQUEST_IDENTITY.id ? ['assortment'] : undefined;
+    if (identity.ownerModuleKey !== null && owner === undefined && coreEnrolledOwnerSchemas === undefined) {
       return yield* invalidGrantManifest(`Grant identity ${identity.id} has no enrolled schema owner`);
     }
-    const allowedSchemas = new Set(owner === undefined ? ['trust'] : [...owner.schemas, 'core', 'trust', 'public']);
+    const ownerSchemas = owner?.schemas ?? coreEnrolledOwnerSchemas;
+    const allowedSchemas = new Set(
+      ownerSchemas === undefined ? ['trust'] : [...ownerSchemas, 'core', 'trust', 'public'],
+    );
     if (
       new Set(grants.schemas).size !== grants.schemas.length ||
       grants.schemas.some((schema) => !allowedSchemas.has(schema))
@@ -188,6 +195,13 @@ export const DATABASE_ROLE_GRANT_MANIFEST = defineDatabaseRoleGrantManifest(APP_
       tables: [],
     },
     identity: SHELL_GATEWAY_ISSUER_IDENTITY,
+    kind: 'explicit',
+    roleSettings: BEARER_ASSERTION_ROLE_SETTINGS,
+  },
+  {
+    databaseTemporary: false,
+    grants: ASSORTMENT_REQUEST_DATABASE_GRANTS,
+    identity: ASSORTMENT_REQUEST_IDENTITY,
     kind: 'explicit',
     roleSettings: BEARER_ASSERTION_ROLE_SETTINGS,
   },

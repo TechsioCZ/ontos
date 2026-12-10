@@ -30,6 +30,8 @@ import {
   parseDatabaseConnectionPair,
   validateActiveApplicationCompositionSnapshot,
   makeActiveApplicationCompositionService,
+  DATABASE_POOLS,
+  CoreDatabasePool,
 } from '@app/core-runtime';
 import { DATABASE_IDENTITIES, FIXTURE_DATABASE_IDENTITY_ENROLLMENT } from './database-identities.ts';
 import { DecisionLogIdSchema, LegalEntityIdSchema } from '@app/core-runtime/access/ids';
@@ -57,7 +59,7 @@ import {
   executeReviseCartDraftWithAuthorization,
 } from '@app/commerce-cart/api/client';
 import { executePreapprovalCartObservationWithAuthorization } from '@app/commerce-cart-contracts/preapproval-cart-observation/client';
-import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
+import { makeLiveOperationFixture, provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
 import { testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { grantTestTenantOwnerAccess } from '@app/core-runtime/testing/tenant-access';
@@ -2444,6 +2446,14 @@ export const makeRegisteredPreproposalNativeFixture = Effect.fn('PreproposalNati
       }),
       (resource) => resource.close().pipe(Effect.orDie),
     );
+    // The native owners write OntOS Search staff entries, so the tenant's staff corpus is provisioned as an
+    // activation leaves it.
+    yield* provisionFixtureStaffSearch({
+      adminConnectionString: Redacted.make(owned.connections.admin.connectionString),
+      principalId: core.manager.principalId,
+      snapshot,
+      tenantId: core.tenantId,
+    });
     yield* Effect.logInfo('Preproposal native: Core operation fixture ready');
     yield* requireProtocol(
       matchesAllocatedPermissionEnvironment(allocatedPermissionEnvironment, core.permissionEnvironment),
@@ -2870,7 +2880,10 @@ export const makeRegisteredPreproposalNativeFixture = Effect.fn('PreproposalNati
       DatabaseConfig,
       yield* parseDatabaseConfig({ DATABASE_URL: owned.connections.runtime.connectionString }),
     );
-    const persistence = CorePersistenceLive.pipe(Layer.provide(database));
+    const persistence = CorePersistenceLive.pipe(
+      Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
+      Layer.provide(database),
+    );
     const states = TenantModuleStateServiceLive.pipe(Layer.provide(persistence));
     const gate = ModuleStateGateLive.pipe(Layer.provide(states));
     const gateway = ModuleEntrypointGatewayLive.pipe(Layer.provide(gate));

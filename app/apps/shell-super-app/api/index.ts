@@ -60,8 +60,10 @@ import {
   makeReadRuntimeLive,
   ContextAccessLive,
   OperationalScopeResolver,
+  CoreDatabasePool,
   CorePersistenceLive,
   CoreSearchProjectionStoreLive,
+  DATABASE_POOLS,
   DatabaseConfig,
   DatabaseConfigLive,
   GatewayScopeGrantRegistrarLive,
@@ -149,7 +151,7 @@ import {
   Logger,
 } from 'effect';
 import type { Types } from 'effect';
-import { FetchHttpClient, HttpRouter, HttpServerRequest, UrlParams } from 'effect/http';
+import { FetchHttpClient, HttpClient, HttpRouter, HttpServerRequest, UrlParams } from 'effect/http';
 import { authenticationQueryRedactions } from '@app/shared-contracts/credential-url';
 import { Reactivity } from 'effect/reactivity';
 import { SHELL_DATABASE_IDENTITY_ENROLLMENT } from './database-identity-enrollment.ts';
@@ -319,6 +321,8 @@ import {
   SelfApiKeyListResponseSchema,
   ShellCompositionSchema,
   ShellDocumentContextSchema,
+  OntosSearchResponseSchema,
+  OntosSearchSuggestionsResponseSchema,
   ShellResourceResponseSchema,
   SignInResponseSchema,
   SupportImpersonationResponseSchema,
@@ -349,10 +353,10 @@ import type {
   ResolveModuleTargetsPayload,
   ShellLengthRequiredProblem,
   ShellInvalidRequestProblem,
-  ShellSearchPayload,
   ShellPolicyConflictProblem,
   ShellPolicyUnprocessableProblem,
   ShellPreconditionRequiredProblem,
+  ShellSearchRestartRequiredProblem,
   ShellSelectionRequiredProblem,
   ShellReloadRequiredProblem,
   ShellTargetForbiddenProblem,
@@ -481,6 +485,8 @@ import { InstalledOutboxMatcherLive } from './modules/installed-outbox-matcher.t
 import { logRequestServicesFailure } from './request-service-diagnostics.ts';
 import { ShellAuthenticationApiRuntimeConfiguration } from './shell-authentication-api-runtime-configuration.ts';
 import { ShellCompositionFactoryLive } from './modules/shell-composition.ts';
+import { OntosSearchRequestRejected } from './ontos-search/contracts.ts';
+import { OntosSearchCorpusLive, OntosSearchFactoryLive } from './ontos-search/service.ts';
 import { CapturedShellCompositionCatalog, narrowToCapturedRelease } from './modules/captured-shell-catalog.ts';
 import { ShellGovernedReadDefinitions } from './modules/shell-governed-read-definitions.ts';
 import { GatewayPrincipalVerifierLive } from '@app/gateway-principal-verifier/server';
@@ -1108,6 +1114,27 @@ const shellPolicyUnprocessableProblem = (): ShellPolicyUnprocessableProblem =>
     'https://ontos.dev/problems/policy-violation',
   );
 
+/**
+ * A search continuation that is not the caller's continuation of the request under its current
+ * access: a 422 the client tells apart from a refused filter and answers by restarting from the
+ * first page, never a reload of the application.
+ */
+const shellSearchRestartRequiredProblem = (): ShellSearchRestartRequiredProblem =>
+  extendedProblemDetails(
+    'ShellSearchRestartRequiredProblem',
+    'The search continuation no longer matches your access or the results. Restart from the first page.',
+    422,
+    'Search restart required',
+    'https://ontos.dev/problems/search-restart-required',
+    { reason: 'cursor' as const },
+  );
+
+/** A discovery request refused as asked: a stale continuation restarts; anything else is a policy refusal. */
+const ontosSearchRefusalProblem = (
+  refusal: OntosSearchRequestRejected,
+): ShellPolicyUnprocessableProblem | ShellSearchRestartRequiredProblem =>
+  refusal.code === 'cursor' ? shellSearchRestartRequiredProblem() : shellPolicyUnprocessableProblem();
+
 const shellInvalidRequestProblem = (): ShellInvalidRequestProblem =>
   problemDetails(
     'ShellInvalidRequestProblem',
@@ -1275,6 +1302,8 @@ const shellReadProblem = (
     Match.exhaustive,
   );
 
+const isOntosSearchRequestRejected = Schema.is(OntosSearchRequestRejected);
+
 const shellListReadProblem = (error: ReadCoreError) => {
   const mappedProblem = shellReadProblem(error);
   return Predicate.isTagged(mappedProblem, 'ShellTargetNotFoundProblem') ? shellInternalProblem() : mappedProblem;
@@ -1304,6 +1333,7 @@ type ShellProblem =
   | ShellInternalProblem
   | ShellPolicyConflictProblem
   | ShellPolicyUnprocessableProblem
+  | ShellSearchRestartRequiredProblem
   | ShellSelectionRequiredProblem
   | ShellTargetForbiddenProblem
   | ShellTargetNotFoundProblem;
@@ -2112,44 +2142,71 @@ const unavailableResourceGateways: ShellResourceGateways = {
   },
 };
 
-/** Search selectors are caller input; an unknown or unadmitted selector is the same safe 400. */
-const shellSearchReadProblem = (error: ReadCoreError) =>
-  Predicate.isTagged(error, 'ReadInputValidationError')
-    ? problemDetails(
-        'ShellInvalidRequestProblem',
-        'The search request is invalid.',
-        400,
-        'Invalid search request',
-        'https://ontos.dev/problems/search-invalid-request',
-      )
-    : shellListReadProblem(error);
-
-/** The governed search read already validated its response against ShellSearchResponseSchema, so it is returned as is. */
-export const shellSearchHandler = (request: RequestWithHeaders, payload: ShellSearchPayload) =>
-  Effect.gen(function* searchHandler() {
-    const session = yield* requireShellSession(request.headers);
-    if (session.state !== 'authenticated' && session.state !== 'tenant_authenticated') {
-      return yield* failShellProblem(shellSelectionRequiredProblem());
-    }
-    const catalog = yield* captureShellRelease(payload.compositionRevision);
-    const governedReads = yield* ShellGovernedReads;
-    return yield* governedReads
-      .search({
-        correlationId: correlationFromRequest(request),
-        principal: session.principal,
-        ...payload,
-      })
-      .pipe(
-        Effect.provideService(CapturedShellCompositionCatalog, catalog),
-        Effect.catch((error) => pipe(error, shellSearchReadProblem, failShellProblem)),
-      );
-  }).pipe(
-    recoverUnexpectedDefect(request, 'Unexpected Shell search defect', () => failShellProblem(shellInternalProblem())),
-  );
-
 const resourcesGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'resources', (handlers) =>
   handlers
-    .handle('search', ({ payload, request }) => shellSearchHandler(request, payload))
+    .handle('search', ({ payload, request }) =>
+      Effect.gen(function* searchHandler() {
+        const session = yield* requireShellSession(request.headers);
+        if (session.state !== 'authenticated' && session.state !== 'tenant_authenticated') {
+          return yield* failShellProblem(shellSelectionRequiredProblem());
+        }
+        const catalog = yield* captureShellRelease(payload.compositionRevision);
+        const governedReads = yield* ShellGovernedReads;
+        const response = yield* governedReads
+          .search({
+            correlationId: correlationFromRequest(request),
+            principal: session.principal,
+            ...payload,
+          })
+          .pipe(
+            Effect.provideService(CapturedShellCompositionCatalog, catalog),
+            Effect.provideService(HttpClient.TracerPropagationEnabled, false),
+            // A request the module cannot answer as asked is never retried as is: 422, not 503. A stale
+            // continuation is its own 422 the client answers by restarting from the first page.
+            Effect.catch((error) =>
+              failShellProblem(
+                isOntosSearchRequestRejected(error) ? ontosSearchRefusalProblem(error) : shellListReadProblem(error),
+              ),
+            ),
+          );
+        return yield* decodeResponse(OntosSearchResponseSchema, response, shellInternalProblem);
+      }).pipe(
+        recoverUnexpectedDefect(request, 'Unexpected Shell search defect', () =>
+          failShellProblem(shellInternalProblem()),
+        ),
+      ),
+    )
+    .handle('suggestions', ({ payload, request }) =>
+      Effect.gen(function* suggestionsHandler() {
+        const session = yield* requireShellSession(request.headers);
+        if (session.state !== 'authenticated' && session.state !== 'tenant_authenticated') {
+          return yield* failShellProblem(shellSelectionRequiredProblem());
+        }
+        const catalog = yield* captureShellRelease(payload.compositionRevision);
+        const governedReads = yield* ShellGovernedReads;
+        const response = yield* governedReads
+          .suggestions({
+            correlationId: correlationFromRequest(request),
+            principal: session.principal,
+            ...payload,
+          })
+          .pipe(
+            Effect.provideService(CapturedShellCompositionCatalog, catalog),
+            Effect.provideService(HttpClient.TracerPropagationEnabled, false),
+            // A typeahead request has no continuation: every refusal is a policy refusal, never retried as is.
+            Effect.catch((error) =>
+              failShellProblem(
+                isOntosSearchRequestRejected(error) ? shellPolicyUnprocessableProblem() : shellListReadProblem(error),
+              ),
+            ),
+          );
+        return yield* decodeResponse(OntosSearchSuggestionsResponseSchema, response, shellInternalProblem);
+      }).pipe(
+        recoverUnexpectedDefect(request, 'Unexpected Shell search suggestions defect', () =>
+          failShellProblem(shellInternalProblem()),
+        ),
+      ),
+    )
     .handle('resourceDetail', ({ payload, request }) =>
       Effect.gen(function* resourceDetailHandler() {
         const session = yield* requireAuthenticatedShellContext(request.headers);
@@ -4144,7 +4201,11 @@ const storefrontClientTokenHandlersLive = storefrontClientTokenGroupLive.pipe(
   Layer.provide(storefrontClientTokenBoundaryLive),
 );
 
-const corePersistenceLive = CorePersistenceLive.pipe(Layer.provide(DatabaseConfigLive));
+/** The Shell's Core pool, stated once: every Core persistence layer of the Shell opens it. */
+const shellCorePersistenceLive = CorePersistenceLive.pipe(
+  Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.shellRuntime)),
+);
+const corePersistenceLive = shellCorePersistenceLive.pipe(Layer.provide(DatabaseConfigLive));
 /**
  * The Shell's own database identity enrollment, owner-neutral for the API process: it declares only the
  * published identity contracts this process issues owner-scoped gateway grants for. Every Core access port
@@ -4158,7 +4219,7 @@ const databaseIdentitiesLive = makeDatabaseIdentityEnrollmentLive(SHELL_DATABASE
  */
 const accessEnforcementPortsLive = AccessEnforcementPortsLive.pipe(
   Layer.provide(TenantIntentLoaderLive),
-  Layer.provide(CorePersistenceLive),
+  Layer.provide(shellCorePersistenceLive),
   Layer.provide(DatabaseConfigLive),
   Layer.provide(ShellCryptoLive),
   Layer.provide(databaseIdentitiesLive),
@@ -5047,7 +5108,7 @@ const shellReadAuthorityLayerFor = (shellReadAuthority: ActiveApplicationComposi
     : Layer.succeed(ActiveApplicationCompositionService, shellReadAuthority);
 const approvedGatewayIssuerLive = GatewayIssuerLive.pipe(
   Layer.provide(approvedModuleCatalogLive),
-  Layer.provide(GatewayScopeGrantRegistrarLive),
+  Layer.provide(GatewayScopeGrantRegistrarLive.pipe(Layer.provide(Reactivity.layer))),
   Layer.provide(databaseIdentitiesLive),
 );
 type ShellGatewayIssuerLayer = Layer.Layer<GatewayIssuer, Layer.Error<typeof approvedGatewayIssuerLive>>;
@@ -5113,7 +5174,7 @@ export const makeShellAuthenticationApiRuntime = (
   const runtimeCorePersistenceLive =
     runtimeDatabase === undefined
       ? corePersistenceLive
-      : CorePersistenceLive.pipe(Layer.provide(Layer.succeed(DatabaseConfig, runtimeDatabase.runtime)));
+      : shellCorePersistenceLive.pipe(Layer.provide(Layer.succeed(DatabaseConfig, runtimeDatabase.runtime)));
   const runtimeAuthConfigLive =
     runtimeDatabase === undefined
       ? AuthConfigLive
@@ -5281,6 +5342,12 @@ export const makeShellAuthenticationApiRuntime = (
       ),
     ),
   );
+  // OntOS Search reads the tenant's staff corpus in-process over the Shell's Core pool; it calls no owner.
+  const ontosSearchFactoryLayer = OntosSearchFactoryLive.pipe(
+    Layer.provide(
+      OntosSearchCorpusLive.pipe(Layer.provide(Layer.mergeAll(runtimeCorePersistenceLive, databaseIdentitiesLive))),
+    ),
+  );
   const shellGovernedReadsLayer = Layer.unwrap(
     GatewayIssuer.pipe(
       Effect.map((gatewayIssuer) => {
@@ -5337,6 +5404,7 @@ export const makeShellAuthenticationApiRuntime = (
         contextAccessLayer,
         accessEnforcementLive,
         ShellCompositionFactoryLive,
+        ontosSearchFactoryLayer,
         ShellResourceServicesFactoryLive,
       ),
     ),

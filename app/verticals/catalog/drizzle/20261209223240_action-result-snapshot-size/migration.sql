@@ -1,0 +1,1 @@
+ALTER TABLE "catalog"."catalog_result_snapshots" DROP CONSTRAINT "catalog_result_snapshots_result_size_ck", ADD CONSTRAINT "catalog_result_snapshots_result_size_ck" CHECK (octet_length("encoded_result"::text) between 2 and 1048576);

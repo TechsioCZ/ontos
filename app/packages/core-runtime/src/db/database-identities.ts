@@ -4,10 +4,12 @@ import type { DatabaseIdentityEnrollment } from './database-identity-manifest.ts
 
 export {
   BEARER_ASSERTION_ROLE_SETTINGS,
+  ASSORTMENT_REQUEST_IDENTITY,
   DatabaseIdentityEnrollmentError,
   defineDatabaseIdentityEnrollment,
   SHARED_RUNTIME_IDENTITY,
   SHELL_GATEWAY_ISSUER_IDENTITY,
+  STRUCTURED_SEARCH_STAFF_ROUTINES,
 } from './database-identity-manifest.ts';
 export type {
   DatabaseAcceptedFinding,

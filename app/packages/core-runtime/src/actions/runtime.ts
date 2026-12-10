@@ -89,14 +89,17 @@ import { CoreDatabase as CoreDatabaseService } from '../db/client.ts';
 import { DatabaseIdentityEnrollmentContext } from '../db/database-identities.ts';
 import type { DatabaseIdentityEnrollment } from '../db/database-identity-manifest.ts';
 import { installOperationalScope } from '../db/scoped-transaction.ts';
-import { trustedTransactionTime } from '../operations/transaction-time.ts';
 import type { CoreDatabaseExecutor, CoreTransaction } from '../db/types.ts';
 import {
   ActiveApplicationCompositionService,
   loadActiveApplicationComposition,
 } from '../modules/active-application-composition.ts';
 import type { ActiveApplicationCompositionServiceContract } from '../modules/active-application-composition.ts';
-import { lockApplicationCompositionAuthority } from '../modules/application-composition-authority.ts';
+import {
+  ApplicationCompositionAuthorityError,
+  lockApplicationCompositionAuthority,
+  openGovernedTransaction,
+} from '../modules/application-composition-authority.ts';
 import type { OntosDeploymentIdentitySchema } from '../modules/manifest.ts';
 import type { ModuleEntrypointGatewayService } from '../modules/module-entrypoint-gateway.ts';
 import { ModuleEntrypointGateway } from '../modules/module-entrypoint-gateway.ts';
@@ -298,8 +301,8 @@ export const ACTION_RUNTIME_STAGES = [
   'permission_checked',
   'policy_boundary',
   'invocation_running',
-  'database_scope_installed',
   'composition_authority_locked',
+  'database_scope_installed',
   'invocation_locked',
   'module_state_rechecked',
   'handler_executed',
@@ -531,7 +534,6 @@ export interface ActionRuntimeOptions {
   readonly installScope?: typeof installOperationalScope;
   /** Scripted test seam; production uses the SQL shared row lock on the access fence. */
   readonly lockAccessExecutionFence?: typeof lockActionAccessFence;
-  readonly lockCompositionAuthority?: typeof lockApplicationCompositionAuthority;
   /**
    * The transaction-bound approvals protocol (O75, O80, O85, O90): parks a proposed owner command and
    * executes an approved mandate. Absent means both fail closed rather than take a direct-run grant.
@@ -540,6 +542,11 @@ export interface ActionRuntimeOptions {
   readonly moduleEntrypointGateway: ModuleEntrypointGatewayService;
   readonly moduleStateGate: ModuleStateGateService;
   readonly onStage?: (stage: ActionRuntimeStage) => void;
+  /**
+   * Scripted test seam; production opens every owner transaction through the governed opener fenced on the
+   * admitted composition revision.
+   */
+  readonly openGovernedTransaction?: typeof openGovernedTransaction;
   readonly ownerAuthorizationOverlay?: (typeof OwnerAuthorizationOverlay)['Service'];
   readonly ownerRegistration?: VerticalRuntimeRegistration;
   readonly resolveCompositionRevision?: (
@@ -1410,7 +1417,8 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
   const resolveServiceFactory = options.resolveServiceFactory ?? getActionServiceFactory;
   const resolveServicePreflight = options.resolveServicePreflight ?? getActionServicePreflight;
   const installScope = options.installScope ?? installOperationalScope;
-  const lockCompositionAuthority = options.lockCompositionAuthority ?? lockApplicationCompositionAuthority;
+  const openOwnerTransaction = options.openGovernedTransaction ?? openGovernedTransaction;
+  const lockCompositionAuthority = lockApplicationCompositionAuthority;
   const lockAccessExecutionFence = options.lockAccessExecutionFence ?? lockActionAccessFence;
   /**
    * Invocation evidence is recorded only after the invocation's trusted database scope is
@@ -3613,26 +3621,32 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
             ActionCoreError | DomainErrorSchema['Type'],
             HandlerRequirements
           > = Effect.fn('ActionRuntime.transaction')(function* executeTransaction(drizzleTransaction: CoreTransaction) {
-            // A genuine Core Action re-checks questions it prepared before this transaction from its own snapshot.
-            // The re-check runs the prepared question's own code with this transaction, so no other owner's executor
-            // carries it: theirs fails a re-check closed. The workload admission below wraps the same transaction.
-            const installed = yield* installScope(drizzleTransaction, scope, options.databaseIdentities);
-            let scopedTransaction = isGenuineCoreAction(input.registration)
-              ? withPreparedAccessRecheck(installed, drizzleTransaction)
-              : installed;
-            notifyStage('database_scope_installed');
-            yield* lockCompositionAuthority(drizzleTransaction, admittedCompositionRevision, 'write').pipe(
+            // Fence, post-lock authority, scope install, then the read-back whose statement time is the
+            // trusted post-wait instant of every owner decision in this transaction.
+            const opening = yield* openOwnerTransaction(drizzleTransaction, scope, options.databaseIdentities, {
+              expectedRevision: admittedCompositionRevision,
+              kind: 'write',
+            }).pipe(
               Effect.mapError((cause) =>
-                createActionTransactionErrorWithCause(
-                  {
-                    code: 'action_transaction_failed',
-                    reason: 'The approved Application Composition no longer admits owner writes',
-                  },
-                  cause,
-                ),
+                Schema.is(ApplicationCompositionAuthorityError)(cause)
+                  ? createActionTransactionErrorWithCause(
+                      {
+                        code: 'action_transaction_failed',
+                        reason: 'The approved Application Composition no longer admits owner writes',
+                      },
+                      cause,
+                    )
+                  : cause,
               ),
             );
             notifyStage('composition_authority_locked');
+            // A genuine Core Action re-checks questions it prepared before this transaction from its own snapshot.
+            // The re-check runs the prepared question's own code with this transaction, so no other owner's executor
+            // carries it: theirs fails a re-check closed. The workload admission below wraps the same transaction.
+            let scopedTransaction = isGenuineCoreAction(input.registration)
+              ? withPreparedAccessRecheck(opening.executor, drizzleTransaction)
+              : opening.executor;
+            notifyStage('database_scope_installed');
             yield* lockRegisteredSourceExecutionFence(drizzleTransaction, scope).pipe(
               Effect.mapError((cause) =>
                 createActionTransactionErrorWithCause(
@@ -3650,7 +3664,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
               return parked.value;
             }
             yield* recheckModuleStateInTransaction(drizzleTransaction);
-            const operationAt = yield* trustedTransactionTime(drizzleTransaction);
+            const { operationAt } = opening;
             const operationDate = DateTime.toDateUtc(operationAt);
             if (proposeIntent) {
               const accepted = yield* parkProposalInTransaction(

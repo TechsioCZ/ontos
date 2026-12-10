@@ -24,6 +24,7 @@ import { unarchivePartyWithReview } from '../services/party-identity-persistence
 // @ontos-action-slug unarchive-party
 import { decodeParty, recordPartyInvariantAccess } from './party-lifecycle-action-helpers.ts';
 import { createUnarchivePartyPartyRegistryPartyUnarchivedV1OutboxMessage } from './unarchive-party.party-registry-party-unarchived-v1.outbox-message.ts';
+import { indexingParty, partyStaffIndexForTransaction } from '../services/party-staff-index.service.ts';
 
 export type { UnarchivePartyPayload } from '../../shared/actions/unarchive-party.ts';
 
@@ -155,7 +156,7 @@ export const unarchivePartyAction = defineAction(
   },
   handle,
   (transaction, scope) =>
-    Effect.succeed({
+    Effect.map(partyStaffIndexForTransaction(transaction, scope), (indexParty) => ({
       unarchive: (payload: UnarchivePartyPayload, actionInvocationId: string) =>
         unarchivePartyWithReview(
           transaction,
@@ -163,6 +164,6 @@ export const unarchivePartyAction = defineAction(
           payload.partyRef.resourceId,
           payload.expectedRevision,
           actionInvocationId,
-        ),
-    }),
+        ).pipe(indexingParty(indexParty, payload.partyRef.resourceId)),
+    })),
 );

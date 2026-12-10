@@ -297,6 +297,43 @@ export const pricingManifest: OntosModuleManifestInput = defineOntosModuleManife
       ],
       timelines: [],
     },
+    // OntOS Search adoption (F-4): a Price and a Commercial Fee are keyed by Catalog references, currency and
+    // amounts; their text belongs to Catalog. A Price is exact-lookup only (not searchable, exact lookup): staff read
+    // one Price by its priceRef through the governed price-definition read. The registry reports it blocked with its
+    // reason until a Shell resource detail binds that read. A Commercial Fee has nothing to search: its reads take the
+    // fee's logical identity key, never its reference, so no hit could name one for an exact read.
+    staffSearch: [
+      {
+        declaration: {
+          dimensions: ['legal-entity', 'record-key'],
+          exactLookup: false,
+          fieldGrantsInexpressible: false,
+          legalEntityScope: 'required',
+          searchable: false,
+        },
+        fields: { body: [], identifiers: [], secondary: [], title: 'fee-ref' },
+        unit: {
+          moduleId: commercialFeeResourceDescriptor.owningModuleId,
+          resourceType: commercialFeeResourceDescriptor.key,
+          writerModuleKey: commercialFeeResourceDescriptor.owningModuleId,
+        },
+      },
+      {
+        declaration: {
+          dimensions: ['legal-entity', 'record-key'],
+          exactLookup: true,
+          fieldGrantsInexpressible: false,
+          legalEntityScope: 'required',
+          searchable: false,
+        },
+        fields: { body: [], identifiers: [], secondary: [], title: 'price-ref' },
+        unit: {
+          moduleId: priceResourceDescriptor.owningModuleId,
+          resourceType: priceResourceDescriptor.key,
+          writerModuleKey: priceResourceDescriptor.owningModuleId,
+        },
+      },
+    ],
   },
   registeredWorkloadCalls: pricingRegisteredWorkloadCalls,
   requirements: {

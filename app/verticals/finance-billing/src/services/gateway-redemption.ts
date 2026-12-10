@@ -3,6 +3,7 @@
 import {
   DatabaseConfig,
   configureDatabasePool,
+  DATABASE_POOLS,
   openDatabaseClient,
   GatewayAssertionRedemptionService,
   GatewayAssertionRedemptionUnavailableError,
@@ -31,9 +32,10 @@ export const FinanceRedemptionClientLive = Layer.effect(
   PgClient.PgClient,
   Effect.gen(function* makeClient() {
     const config = yield* DatabaseConfig;
-    const pool = yield* configureDatabasePool(Redacted.make(config.connectionString)).pipe(
-      Effect.mapError(unavailable),
-    );
+    const pool = yield* configureDatabasePool(
+      Redacted.make(config.connectionString),
+      DATABASE_POOLS.assertionRedemption,
+    ).pipe(Effect.mapError(unavailable));
     return yield* openDatabaseClient(pool).pipe(Effect.mapError(unavailable));
   }),
 );

@@ -2,9 +2,11 @@
 // @ontos-deployment-app-id commerce-market-catalog
 // @ontos-module-id commerce.market-catalog
 import { defineOntosModuleManifest } from '@app/core-runtime';
-import type { OntosModuleManifestInput } from '@app/core-runtime';
+import type { OntosModuleManifestInput, OntosResourceType } from '@app/core-runtime';
+import type { OntosStaffSearchRegistrationInput } from '@app/core-runtime/modules/manifest';
 // <generated-module-manifest-imports>
 import { EshopsPage } from './src/routes/[lang]/prodej/eshopy/page.tsx';
+import { commerceMarketCatalogStaffSearchRegistrations } from './src/staff-search.registrations.ts';
 import { marketCatalogRootResourceDescriptor } from './shared/resources/market-catalog-root.ts';
 import { marketDefinitionRevisionResourceDescriptor } from './shared/resources/market-definition-revision.ts';
 import { MarketDetailPage } from './src/routes/[lang]/prodej/eshopy/trhy/[marketId]/page.tsx';
@@ -15,6 +17,22 @@ import { commerceMarketCatalogMcpContribution } from './shared/mcp/contribution.
 import { commerceMarketCatalogRuntimeManifest } from './vertical.runtime-declaration.ts';
 
 const moduleKey = commerceMarketCatalogRuntimeManifest.module.id;
+/**
+ * A resource type with no records of its own to search: the staff corpus holds no entry of it. Every
+ * Market Catalog staff read runs in one company (`legalEntityScope: 'required'`).
+ */
+const nothingToSearch = (resource: OntosResourceType, title: string): OntosStaffSearchRegistrationInput => ({
+  declaration: {
+    dimensions: ['legal-entity', 'record-key'],
+    exactLookup: false,
+    fieldGrantsInexpressible: false,
+    legalEntityScope: 'required',
+    searchable: false,
+  },
+  fields: { body: [], identifiers: [], secondary: [], title },
+  unit: { moduleId: resource.owningModuleId, resourceType: resource.key, writerModuleKey: resource.owningModuleId },
+});
+
 export const commerceMarketCatalogManifest: OntosModuleManifestInput = defineOntosModuleManifest({
   ...commerceMarketCatalogRuntimeManifest,
   activation: {
@@ -58,6 +76,20 @@ export const commerceMarketCatalogManifest: OntosModuleManifestInput = defineOnt
         resourceType: 'commerce.market-catalog.market',
       },
       // </generated-module-manifest-search>
+    ],
+    staffSearch: [
+      // The catalog root keeps no record of its own: the Markets are the catalog.
+      nothingToSearch(marketCatalogRootResourceDescriptor, 'market-catalog-root-id'),
+      // A definition revision is read through its Market: the current definition by the Market's exact
+      // reads, a superseded one in the Market history, never a hit of its own.
+      nothingToSearch(marketDefinitionRevisionResourceDescriptor, 'market-definition-revision-id'),
+      // A storefront association only links a Market revision to a Storefront: it carries
+      // references and provenance, no text of its own; both ends are found through their owners.
+      nothingToSearch(storefrontAssociationResourceDescriptor, 'storefront-association-id'),
+      // The Market is indexed under the seller-scoped staff LIST read `commerce.market-catalog.market.list`;
+      // its entries carry the selling legal entity. Creating, revising and every lifecycle change of a Market
+      // write its entry in their own transaction; a retired Market leaves the corpus.
+      ...commerceMarketCatalogStaffSearchRegistrations,
     ],
   },
 });

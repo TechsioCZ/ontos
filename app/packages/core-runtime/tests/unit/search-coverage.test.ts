@@ -1,0 +1,523 @@
+import { DateTime, Deferred, Effect, Exit, Fiber, Schema, Scope } from 'effect';
+import { expect, it } from 'effect-rstest';
+
+import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
+import { OwnerReadAccess } from '../../src/search/coverage/access.ts';
+import {
+  OwnerCoverageOperationKeySchema,
+  OwnerReadPageSchema,
+  OwnerReadRequestSchema,
+  OwnerReadRowSchema,
+  SearchOwnerModuleIdSchema,
+} from '../../src/search/coverage/contract.ts';
+import type {
+  CurrentReadDecision,
+  OwnerReadContext,
+  OwnerReadOutcome,
+  OwnerReadPage,
+  OwnerReadPolicy,
+  OwnerReadRequest,
+} from '../../src/search/coverage/contract.ts';
+import { makeOwnerCoverageReader } from '../../src/search/coverage/runtime.ts';
+import type { OwnerReadPageInput } from '../../src/search/coverage/runtime.ts';
+import { callOkSchema, declaredCall, moduleOperation } from '../../src/sdk/index.ts';
+
+const tenantId = '00000000-0000-4000-8000-000000000001';
+const principalId = '00000000-0000-4000-8000-000000000002';
+const fixtures = Effect.gen(function* coverageFixtures() {
+  const ownerModuleId = yield* Schema.decodeUnknownEffect(SearchOwnerModuleIdSchema)('owner.catalog');
+  const operationKey = yield* Schema.decodeUnknownEffect(OwnerCoverageOperationKeySchema)(
+    'owner.catalog.controlled-set',
+  );
+  const operation = moduleOperation({
+    kind: 'read',
+    path: '/reads/controlled-set',
+    provider: { entrypointKey: 'owner.catalog.controlled-set', moduleId: 'owner.catalog', schemaVersion: '1' },
+    request: OwnerReadRequestSchema,
+    response: OwnerReadPageSchema,
+  });
+  const calls = { records: declaredCall(operation, 'search.owner-records') };
+  const principal = yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
+    authBindingId: '00000000-0000-4000-8000-000000000003',
+    authContextRef: 'session:search-coverage',
+    authMethod: 'session',
+    principalId,
+    tenantId,
+  });
+  const row = (resourceId: string) =>
+    Schema.decodeUnknownEffect(OwnerReadRowSchema)({
+      fields: [{ key: 'name', value: resourceId }],
+      ref: { moduleId: 'owner.catalog', resourceId, resourceType: 'owner.catalog.record', tenantId },
+      revision: '1',
+    });
+  const one = yield* row('one');
+  const two = yield* row('two');
+  const instant = DateTime.makeUnsafe({ day: 1, hour: 10, month: 12, year: 2026 });
+  const request: OwnerReadPageInput = {
+    callName: 'records',
+    predicate: { status: 'active' },
+    sort: { direction: 'asc', key: 'id' },
+    time: { kind: 'current' },
+  };
+
+  const page = (
+    input: OwnerReadRequest,
+    rows: Extract<OwnerReadPage, { kind: 'page' }>['rows'],
+    position: Extract<OwnerReadPage, { kind: 'page' }>['position'],
+  ): Extract<OwnerReadPage, { kind: 'page' }> => ({
+    coverage: {
+      binding: input.binding,
+      consistency: { asOf: instant, key: 'revision:1', kind: 'revision' },
+      evidenceRef: 'owner-set:1',
+      kind: 'owner-set',
+      operationKey,
+      ownerModuleId,
+    },
+    kind: 'page',
+    position,
+    rows,
+  });
+  const nextRequest = (outcome: OwnerReadOutcome): OwnerReadPageInput => {
+    expect(outcome.kind).toBe('incomplete');
+    if (outcome.kind === 'incomplete' && outcome.next.kind === 'continue') {
+      return { ...request, continuation: outcome.next.continuation };
+    }
+    return { ...request, continuation: {} };
+  };
+  const fixture = Effect.fn('CoverageTest.fixture')(function* fixture(
+    answer: (input: OwnerReadRequest) => OwnerReadPage = (input) =>
+      input.cursor === undefined
+        ? page(input, [one], { cursor: 'page:2', kind: 'more' })
+        : page(input, [two], { kind: 'end' }),
+    policyOverrides: Partial<OwnerReadPolicy> = {},
+  ) {
+    const reader = yield* makeOwnerCoverageReader();
+    const invocations: OwnerReadRequest[] = [];
+    let authorizationChecks = 0;
+    const policy: OwnerReadPolicy = {
+      authorizeCurrent: () => {
+        authorizationChecks += 1;
+        return Effect.succeed({ kind: 'allowed', scopeRevision: 'scope:1' });
+      },
+      authorizeRow: () => Effect.succeed('allowed'),
+      validateRequest: () => Effect.succeed('valid'),
+      verifyCoverage: () => Effect.succeed('valid'),
+      verifyRow: () => Effect.succeed('valid'),
+      ...policyOverrides,
+    };
+    const context: OwnerReadContext = {
+      call: (_name: string, ...args: readonly unknown[]) =>
+        Schema.decodeUnknownEffect(Schema.toType(OwnerReadRequestSchema))(args[0]).pipe(
+          Effect.orDie,
+          Effect.flatMap((input) => {
+            invocations.push(input);
+            return Schema.decodeUnknownEffect(callOkSchema(Schema.toType(OwnerReadPageSchema)))({
+              _tag: 'Ok',
+              value: answer(input),
+            }).pipe(Effect.orDie);
+          }),
+        ),
+      configurationRevision: 'config:1',
+      consumer: 'ontos-search',
+      consumerScope: 'staff:catalog',
+      purpose: 'structured-read',
+      scope: { ...principal, correlationId: 'coverage:1' },
+    };
+    return {
+      access: { calls, context, policy },
+      authorizationChecks: () => authorizationChecks,
+      context,
+      invocations,
+      reader,
+      readPage: (input: OwnerReadPageInput, authority: OwnerReadContext = context) =>
+        reader.readPage(input).pipe(Effect.provideService(OwnerReadAccess, { calls, context: authority, policy })),
+    };
+  });
+  return { fixture, instant, nextRequest, one, page, principal, request, row, two };
+});
+
+it.effect('accumulates a known authorized set across pages, preserving one owner consistency basis', () =>
+  Effect.gen(function* coverageScenario1() {
+    const { fixture, nextRequest, request } = yield* fixtures;
+    const f = yield* fixture();
+    const first = yield* f.readPage(request, f.context);
+    expect(first.kind).toBe('incomplete');
+    const result = yield* f.readPage(nextRequest(first), {
+      ...f.context,
+      scope: { ...f.context.scope, correlationId: 'coverage:2' },
+    });
+    expect(result.kind).toBe('complete');
+    if (result.kind === 'complete') {
+      expect(result.rows.map(({ ref }) => ref.resourceId)).toEqual(['one', 'two']);
+    }
+    expect(f.invocations[1]?.cursor).toBe('page:2');
+    expect(f.invocations[1]?.consistency?.kind).toBe('revision');
+    expect(f.authorizationChecks()).toBe(6);
+  }),
+);
+
+it.effect('a final transport page and ANN-like rows without owner coverage never prove completeness', () =>
+  Effect.gen(function* coverageScenario2() {
+    const { fixture, one, page, request } = yield* fixtures;
+    const f = yield* fixture((input) => ({ ...page(input, [one], { kind: 'end' }), coverage: { kind: 'unproven' } }));
+    expect(yield* f.readPage(request, f.context)).toEqual({
+      kind: 'incomplete',
+      next: { kind: 'restart' },
+      rows: [one],
+    });
+  }),
+);
+
+it.effect('owner-proven zero is complete; unsupported and unavailable are never a zero', () =>
+  Effect.gen(function* coverageScenario3() {
+    const { fixture, page, request } = yield* fixtures;
+    const zero = yield* fixture((input) => page(input, [], { kind: 'end' }));
+    expect((yield* zero.readPage(request, zero.context)).kind).toBe('complete');
+    for (const kind of ['unsupported', 'unavailable'] as const) {
+      const f = yield* fixture(() => ({ kind }));
+      expect((yield* f.readPage(request, f.context)).kind).toBe('unavailable');
+    }
+  }),
+);
+
+it.effect('revocation between pages rechecks Current authorization and sends no second owner read', () =>
+  Effect.gen(function* coverageScenario4() {
+    const { fixture, nextRequest, request } = yield* fixtures;
+    let decision: CurrentReadDecision = { kind: 'allowed', scopeRevision: 'scope:1' };
+    const f = yield* fixture(undefined, { authorizeCurrent: () => Effect.succeed(decision) });
+    const first = yield* f.readPage(request, f.context);
+    decision = { kind: 'denied' };
+    expect(yield* f.readPage(nextRequest(first), f.context)).toEqual({ kind: 'unavailable', reason: 'denied' });
+    expect(f.invocations).toHaveLength(1);
+  }),
+);
+
+it.effect(
+  'changed predicate, sort, consumer, configuration, Legal Entity or effective principal invalidates continuation',
+  () =>
+    Effect.gen(function* coverageScenario5() {
+      const { fixture, nextRequest, principal, request } = yield* fixtures;
+      const f = yield* fixture();
+      const first = yield* f.readPage(request, f.context);
+      const resumed = nextRequest(first);
+      const otherPrincipal = yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
+        ...principal,
+        principalId: '00000000-0000-4000-8000-000000000009',
+      });
+      const entityPrincipal = yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
+        ...principal,
+        legalEntityId: '00000000-0000-4000-8000-000000000008',
+      });
+      const changes: readonly [OwnerReadPageInput, OwnerReadContext][] = [
+        [{ ...resumed, predicate: { status: 'inactive' } }, f.context],
+        [{ ...resumed, sort: { direction: 'desc', key: 'id' } }, f.context],
+        [resumed, { ...f.context, consumer: 'commerce-search' }],
+        [resumed, { ...f.context, purpose: 'other-purpose' }],
+        [resumed, { ...f.context, configurationRevision: 'config:2' }],
+        [resumed, { ...f.context, scope: { ...otherPrincipal, correlationId: 'coverage:2' } }],
+        [resumed, { ...f.context, scope: { ...entityPrincipal, correlationId: 'coverage:2' } }],
+      ];
+      for (const [input, context] of changes) {
+        expect(yield* f.readPage(input, context)).toEqual({
+          kind: 'incomplete',
+          next: { kind: 'restart' },
+          rows: [],
+        });
+      }
+      expect(f.invocations).toHaveLength(1);
+    }),
+);
+
+it.effect('forged or copied continuation data cannot become a cursor or a permission grant', () =>
+  Effect.gen(function* coverageScenario6() {
+    const { fixture, request } = yield* fixtures;
+    const f = yield* fixture();
+    const first = yield* f.readPage(request, f.context);
+    const copied =
+      first.kind === 'incomplete' && first.next.kind === 'continue' ? structuredClone(first.next.continuation) : {};
+    for (const continuation of [{ cursor: 'page:2' }, copied]) {
+      expect(yield* f.readPage({ ...request, continuation }, f.context)).toEqual({
+        kind: 'incomplete',
+        next: { kind: 'restart' },
+        rows: [],
+      });
+    }
+    expect(f.invocations).toHaveLength(1);
+  }),
+);
+
+it.effect('unsupported or changed owner consistency yields verified partial rows and restart, not complete', () =>
+  Effect.gen(function* coverageScenario7() {
+    const { fixture, instant, nextRequest, one, page, request, two } = yield* fixtures;
+    for (const kind of ['unsupported', 'changed'] as const) {
+      const f = yield* fixture((input) => {
+        const result = page(input, input.cursor === undefined ? [one] : [two], {
+          cursor: input.cursor === undefined ? 'page:2' : 'page:3',
+          kind: 'more',
+        });
+        if (input.cursor === undefined || result.coverage.kind !== 'owner-set') {
+          return result;
+        }
+        return {
+          ...result,
+          coverage: {
+            ...result.coverage,
+            consistency:
+              kind === 'unsupported' ? { kind: 'unsupported' } : { asOf: instant, key: 'revision:2', kind: 'revision' },
+          },
+        };
+      });
+      const first = yield* f.readPage(request, f.context);
+      expect(yield* f.readPage(nextRequest(first), f.context)).toEqual({
+        kind: 'incomplete',
+        next: { kind: 'restart' },
+        rows: [one, two],
+      });
+    }
+  }),
+);
+
+it.effect('wrong predicate binding and rejected owner proof cannot certify complete coverage', () =>
+  Effect.gen(function* coverageScenario8() {
+    const { fixture, one, page, request } = yield* fixtures;
+    const f = yield* fixture((input) => {
+      const result = page(input, [one], { kind: 'end' });
+      if (result.coverage.kind !== 'owner-set') {
+        return result;
+      }
+      return {
+        ...result,
+        coverage: { ...result.coverage, binding: { ...input.binding, predicateFingerprint: 'wrong' } },
+      };
+    });
+    expect((yield* f.readPage(request, f.context)).kind).toBe('incomplete');
+    const rejected = yield* fixture((input) => page(input, [one], { kind: 'end' }), {
+      verifyCoverage: () => Effect.succeed('invalid'),
+    });
+    expect((yield* rejected.readPage(request, rejected.context)).kind).toBe('incomplete');
+  }),
+);
+
+it.effect('a repeated identity or looping owner cursor cannot double-count or silently omit records', () =>
+  Effect.gen(function* coverageScenario9() {
+    const { fixture, nextRequest, one, page, request, two } = yield* fixtures;
+    const duplicates = yield* fixture((input) =>
+      page(input, [one], input.cursor === undefined ? { cursor: 'page:2', kind: 'more' } : { kind: 'end' }),
+    );
+    const first = yield* duplicates.readPage(request, duplicates.context);
+    expect((yield* duplicates.readPage(nextRequest(first), duplicates.context)).kind).toBe('incomplete');
+    const loop = yield* fixture((input) =>
+      page(input, input.cursor === undefined ? [one] : [two], { cursor: 'same', kind: 'more' }),
+    );
+    const started = yield* loop.readPage(request, loop.context);
+    const result = yield* loop.readPage(nextRequest(started), loop.context);
+    expect(result.kind === 'incomplete' && result.next.kind).toBe('restart');
+  }),
+);
+
+it.effect('previously emitted rows are reauthorized and cannot survive revocation in a complete response', () =>
+  Effect.gen(function* coverageScenario10() {
+    const { fixture, nextRequest, request, two } = yield* fixtures;
+    let hidden = false;
+    const f = yield* fixture(undefined, {
+      authorizeRow: (value) => Effect.succeed(hidden && value.ref.resourceId === 'one' ? 'denied' : 'allowed'),
+    });
+    const first = yield* f.readPage(request, f.context);
+    hidden = true;
+    expect(yield* f.readPage(nextRequest(first), f.context)).toEqual({
+      kind: 'incomplete',
+      next: { kind: 'restart' },
+      rows: [two],
+    });
+  }),
+);
+
+it.effect('Commerce returns no continuation token retaining customer query hashes or row history', () =>
+  Effect.gen(function* coverageScenario11() {
+    const { fixture, nextRequest, one, request } = yield* fixtures;
+    const f = yield* fixture();
+    const context: OwnerReadContext = { ...f.context, consumer: 'commerce-search' };
+    const result = yield* f.readPage(request, context);
+    expect(result).toEqual({ kind: 'incomplete', next: { kind: 'restart' }, rows: [one] });
+    const internal = yield* f.readPage(request, f.context);
+    expect(yield* f.readPage(nextRequest(internal), context)).toEqual({
+      kind: 'incomplete',
+      next: { kind: 'restart' },
+      rows: [],
+    });
+    expect(f.invocations).toHaveLength(2);
+  }),
+);
+
+it.effect('stale owner facts cannot survive a Current partial or complete read', () =>
+  Effect.gen(function* coverageScenario12() {
+    const { fixture, one, page, request, two } = yield* fixtures;
+    const f = yield* fixture((input) => page(input, [one, two], { kind: 'end' }), {
+      verifyRow: (value) => Effect.succeed(value.ref.resourceId === 'one' ? 'invalid' : 'valid'),
+    });
+    expect(yield* f.readPage(request, f.context)).toEqual({
+      kind: 'incomplete',
+      next: { kind: 'restart' },
+      rows: [two],
+    });
+  }),
+);
+
+it.effect('a supported authorized historical cut carries its real time instead of being relabeled Current', () =>
+  Effect.gen(function* coverageScenario13() {
+    const { fixture, instant, one, page, request } = yield* fixtures;
+    const f = yield* fixture((input) => page(input, [one], { kind: 'end' }));
+    const result = yield* f.readPage({ ...request, time: { instant, kind: 'at' } }, f.context);
+    expect(result.kind).toBe('complete');
+    if (result.kind === 'complete') {
+      expect(result.coverage.binding.time.kind).toBe('at');
+    }
+    const otherTime = DateTime.makeUnsafe({ day: 1, hour: 11, month: 12, year: 2026 });
+    expect((yield* f.readPage({ ...request, time: { instant: otherTime, kind: 'at' } }, f.context)).kind).toBe(
+      'incomplete',
+    );
+  }),
+);
+
+it.effect('unsupported owner predicates and unregistered calls never reach governed retrieval', () =>
+  Effect.gen(function* coverageScenario14() {
+    const { fixture, request } = yield* fixtures;
+    const f = yield* fixture(undefined, { validateRequest: () => Effect.succeed('unsupported') });
+    expect(yield* f.readPage(request, f.context)).toEqual({ kind: 'unavailable', reason: 'unsupported' });
+    expect(f.invocations).toHaveLength(0);
+    const registered = yield* fixture();
+    expect(yield* registered.readPage({ ...request, callName: 'toString' }, registered.context)).toEqual({
+      kind: 'unavailable',
+      reason: 'unsupported',
+    });
+    expect(registered.invocations).toHaveLength(0);
+  }),
+);
+
+it.effect('mutating previously released payloads cannot tamper with retained continuation evidence', () =>
+  Effect.gen(function* coverageScenario15() {
+    const { fixture, nextRequest, page, request, row } = yield* fixtures;
+    const payload = { label: 'original' };
+    const changed = { ...(yield* row('mutable')), fields: [{ key: 'payload', value: payload }] };
+    const f = yield* fixture((input) => page(input, [changed], { cursor: 'page:2', kind: 'more' }));
+    const first = yield* f.readPage(request, f.context);
+    payload.label = 'tampered';
+    expect(yield* f.readPage(nextRequest(first), f.context)).toEqual({
+      kind: 'incomplete',
+      next: { kind: 'restart' },
+      rows: [],
+    });
+    expect(f.invocations).toHaveLength(1);
+  }),
+);
+
+it.effect('a changed authorization scope or revoked release gate cannot issue a complete result', () =>
+  Effect.gen(function* coverageScenario16() {
+    const { fixture, nextRequest, one, page, request } = yield* fixtures;
+    let revision = 'scope:1';
+    const f = yield* fixture(undefined, {
+      authorizeCurrent: () => Effect.succeed({ kind: 'allowed', scopeRevision: revision }),
+    });
+    const first = yield* f.readPage(request, f.context);
+    revision = 'scope:2';
+    expect(yield* f.readPage(nextRequest(first), f.context)).toEqual({
+      kind: 'incomplete',
+      next: { kind: 'restart' },
+      rows: [],
+    });
+    expect(f.invocations).toHaveLength(1);
+    let authorizations = 0;
+    const revoked = yield* fixture((input) => page(input, [one], { kind: 'end' }), {
+      authorizeCurrent: () => {
+        authorizations += 1;
+        return Effect.succeed(authorizations >= 3 ? { kind: 'denied' } : { kind: 'allowed', scopeRevision: 'scope:1' });
+      },
+    });
+    expect(yield* revoked.readPage(request, revoked.context)).toEqual({ kind: 'unavailable', reason: 'denied' });
+  }),
+);
+
+it.effect('the owner verifier sees the accumulated authorized set, not just pagination metadata', () =>
+  Effect.gen(function* coverageScenario17() {
+    const { fixture, nextRequest, one, page, request } = yield* fixtures;
+    const observed: string[][] = [];
+    const f = yield* fixture(undefined, {
+      verifyCoverage: (_coverage, _context, set) => {
+        const identities = set.rows.map(({ ref }) => ref.resourceId);
+        observed.push(identities);
+        return Effect.succeed(!set.endOfSet || identities.join(',') === 'one,two' ? 'valid' : 'invalid');
+      },
+    });
+    const first = yield* f.readPage(request, f.context);
+    expect((yield* f.readPage(nextRequest(first), f.context)).kind).toBe('complete');
+    expect(observed).toEqual([['one'], ['one', 'two']]);
+    const omitted = yield* fixture((input) => page(input, [one], { kind: 'end' }), {
+      verifyCoverage: (_coverage, _context, set) =>
+        Effect.succeed(set.endOfSet && set.rows.length !== 2 ? 'invalid' : 'valid'),
+    });
+    expect((yield* omitted.readPage(request, omitted.context)).kind).toBe('incomplete');
+  }),
+);
+
+it.effect('scope closure permanently revokes a leaked reader and its identity-only continuation', () =>
+  Effect.gen(function* closeReadSession() {
+    const { fixture, nextRequest, request } = yield* fixtures;
+    const leaked = yield* Effect.scoped(
+      Effect.gen(function* acquireReadSession() {
+        const f = yield* fixture();
+        const first = yield* f.readPage(request);
+        if (first.kind === 'incomplete' && first.next.kind === 'continue') {
+          expect(Reflect.ownKeys(first.next.continuation)).toEqual([]);
+        }
+        return { f, resumed: nextRequest(first) };
+      }),
+    );
+    expect(yield* leaked.f.readPage(leaked.resumed)).toEqual({
+      kind: 'incomplete',
+      next: { kind: 'restart' },
+      rows: [],
+    });
+    expect(yield* leaked.f.readPage(request)).toEqual({ kind: 'incomplete', next: { kind: 'restart' }, rows: [] });
+    expect(leaked.f.invocations).toHaveLength(1);
+    const fresh = yield* fixture();
+    expect(yield* fresh.readPage(leaked.resumed)).toEqual({ kind: 'incomplete', next: { kind: 'restart' }, rows: [] });
+    expect(fresh.invocations).toHaveLength(0);
+  }),
+);
+
+it.effect('a consumed receipt cannot replay retained owner evidence', () =>
+  Effect.gen(function* consumeContinuation() {
+    const { fixture, nextRequest, request } = yield* fixtures;
+    const f = yield* fixture();
+    const first = yield* f.readPage(request);
+    const resumed = nextRequest(first);
+    expect((yield* f.readPage(resumed)).kind).toBe('complete');
+    expect(yield* f.readPage(resumed)).toEqual({ kind: 'incomplete', next: { kind: 'restart' }, rows: [] });
+    expect(f.invocations).toHaveLength(2);
+  }),
+);
+
+it.effect('closing an active session cannot resurrect retained evidence when an owner proof resumes', () =>
+  Effect.gen(function* closeActiveSession() {
+    const { fixture, request } = yield* fixtures;
+    const verifying = yield* Deferred.make<true>();
+    const resume = yield* Deferred.make<true>();
+    const scope = yield* Effect.acquireRelease(Scope.make(), (current) => Scope.close(current, Exit.void));
+    const f = yield* fixture(undefined, {
+      verifyCoverage: () =>
+        Deferred.succeed(verifying, true).pipe(
+          Effect.andThen(Deferred.await(resume)),
+          Effect.map(() => 'valid' as const),
+        ),
+    }).pipe(Scope.provide(scope));
+    const read = yield* Effect.forkChild(
+      f.reader.readPage(request).pipe(Effect.provideService(OwnerReadAccess, f.access)),
+    );
+    yield* Deferred.await(verifying);
+    yield* Scope.close(scope, Exit.void);
+    yield* Deferred.succeed(resume, true);
+    expect(yield* Fiber.join(read)).toEqual({ kind: 'incomplete', next: { kind: 'restart' }, rows: [] });
+    expect(yield* f.readPage(request)).toEqual({ kind: 'incomplete', next: { kind: 'restart' }, rows: [] });
+    expect(f.invocations).toHaveLength(1);
+  }),
+);

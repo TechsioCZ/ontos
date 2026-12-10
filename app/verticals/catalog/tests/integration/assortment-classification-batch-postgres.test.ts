@@ -23,6 +23,7 @@ import {
   assortmentProductClassificationBatchV1SourceForScope,
   observeOrVerifyAssortmentProductClassificationBatchV1,
 } from '../../src/persistence/assortment-product-classification-batch-v1.ts';
+import { withUnrecordedStaffWrites } from '../support/recording-staff-writers.ts';
 
 const FIXTURE_DATABASE_IDENTITY_ENROLLMENT = defineDatabaseIdentityEnrollment([]);
 
@@ -111,7 +112,9 @@ it.live('proves per-Product category chains under one Tenant fence and detects l
               reason: 'Classification batch fixture',
               tenantId,
             };
-            return categories.createCategory(parentCategoryId === undefined ? input : { ...input, parentCategoryId });
+            return categories
+              .createCategory(parentCategoryId === undefined ? input : { ...input, parentCategoryId })
+              .pipe(withUnrecordedStaffWrites);
           }),
         );
       const assign = (categoryId: string, id: string) =>
@@ -206,14 +209,16 @@ it.live('never blocks a Category write and discards a read that a write cut acro
         const categoryId = randomUUID();
         return runScoped((transaction) =>
           Effect.flatMap(categoryPersistenceForScope(transaction, tenant), (categories) =>
-            categories.createCategory({
-              actionInvocationId: randomUUID(),
-              categoryId,
-              name,
-              principalId,
-              reason: 'Classification batch fixture',
-              tenantId: tenant.tenantId,
-            }),
+            categories
+              .createCategory({
+                actionInvocationId: randomUUID(),
+                categoryId,
+                name,
+                principalId,
+                reason: 'Classification batch fixture',
+                tenantId: tenant.tenantId,
+              })
+              .pipe(withUnrecordedStaffWrites),
           ),
         ).pipe(Effect.as(categoryId));
       };

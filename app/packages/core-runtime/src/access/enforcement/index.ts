@@ -48,6 +48,13 @@ export { AccessIntentLive, decisionAuthorityOf } from './intent-reader.ts';
 export { DecisionCheck } from '../decision/engine.ts';
 export { DecisionCheckLive } from './enforcement-live.ts';
 export type { AccessLegalEntityCandidates } from './legal-entities.ts';
+export type { ListAccessDimension, ListManyInput, UnitListAccess, UnitListUnsupportedDimension } from './list-many.ts';
+export {
+  LIST_ACCESS_DIMENSIONS,
+  ListAccessDimensionSchema,
+  listAccessDimensionsOf,
+  unitListAccessOf,
+} from './list-many.ts';
 export {
   LegalEntityCandidates,
   LegalEntityCandidatesLive,
@@ -97,7 +104,7 @@ export {
   writeWorkloadCompanyBindings,
 } from '../workloads/company-bindings.ts';
 export type { TestAccessDecision, TestAccessDecisionSpec, TestGateAnswer } from './testing.ts';
-export { makeTestAccessDecision } from './testing.ts';
+export { listManyOverList, makeTestAccessDecision } from './testing.ts';
 export type {
   InspectionSubject,
   SubjectAccessInspectionService,

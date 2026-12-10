@@ -17,6 +17,7 @@
  * the platform's: `release-internal-workloads.mts` registers it per company at release, and a registration made here
  * for one is never keyed.
  */
+import { CoreDatabasePool, DATABASE_POOLS } from '../../packages/core-runtime/src/db/pool-configuration.ts';
 import { createHash } from 'node:crypto';
 
 import { NodeServices } from '@effect/platform-node';
@@ -419,7 +420,10 @@ const DatabaseLive = Layer.unwrap(
     const configuration = yield* parseDatabaseConfig({ DATABASE_URL: Redacted.value(url) }).pipe(
       Effect.mapError(() => fail('DATABASE_URL is not a runtime database address')),
     );
-    return CoreDatabaseLive.pipe(Layer.provide(Layer.succeed(DatabaseConfig, configuration)));
+    return CoreDatabaseLive.pipe(
+      Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.operator)),
+      Layer.provide(Layer.succeed(DatabaseConfig, configuration)),
+    );
   }),
 );
 

@@ -1,5 +1,6 @@
 import type { Link as LocalizedLink } from '@modern-js/plugin-i18n/runtime';
 import { useModernI18n } from '@modern-js/plugin-i18n/runtime';
+import { Badge } from '@techsio/ui-kit/atoms/badge';
 import { Button } from '@techsio/ui-kit/atoms/button';
 import { Icon } from '@techsio/ui-kit/atoms/icon';
 import { StatusText } from '@techsio/ui-kit/atoms/status-text';
@@ -12,15 +13,14 @@ import type {
   KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
 
-import { ShellSearchFilters, shellSearchFamilyFilterOptions } from './shell-search-filters.tsx';
-import { ShellSearchResultRow } from './shell-search-result-row.tsx';
 import type { ShellSearchSuggestionsState } from './shell-search-suggestions.ts';
 
 type SuggestionLinkProps = ComponentProps<typeof LocalizedLink>;
 
 export interface ShellSearchBarProps {
+  /** The module's navigation label in the reader's language; a module the navigation does not name shows its id. */
+  readonly moduleLabel: (moduleId: string) => string | undefined;
   readonly onDismissSuggestions: () => void;
-  readonly onFamiliesChange: (families: readonly string[]) => void;
   readonly onSearch: (query: string) => void;
   readonly onValueChange: (value: string) => void;
   /** The Shell's route link, so a suggestion opens like any other Shell destination. */
@@ -64,21 +64,15 @@ const suggestionStatus = (
  * opens the full results page.
  */
 export const ShellSearchBar = ({
+  moduleLabel,
   onDismissSuggestions,
-  onFamiliesChange,
   onSearch,
   onValueChange,
   SuggestionLink,
   suggestions,
   value,
 }: ShellSearchBarProps) => {
-  const { language, t } = useModernI18n();
-  const groupLabel = (label: { readonly cs: string; readonly en: string } | undefined): string => {
-    if (label === undefined) {
-      return t('shell.search.groups.resource');
-    }
-    return language?.startsWith('en') ? label.en : label.cs;
-  };
+  const { t } = useModernI18n();
   const rootRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const panelId = useId();
@@ -98,9 +92,6 @@ export const ShellSearchBar = ({
 
   const open = focused && suggestions.status !== 'idle';
   const status = suggestionStatus(suggestions);
-  const filters = suggestions.status === 'idle' ? undefined : suggestions.filters;
-  const familyOptions =
-    filters === undefined ? [] : shellSearchFamilyFilterOptions(filters.availableFamilies, language ?? 'cs');
   const suggestionLinks = (): HTMLElement[] => [
     ...(rootRef.current?.querySelectorAll<HTMLElement>('[data-search-suggestion]') ?? []),
   ];
@@ -202,60 +193,45 @@ export const ShellSearchBar = ({
             </StatusText>
           ) : null}
         </div>
-        {filters === undefined || familyOptions.length === 0 ? null : (
-          <ShellSearchFilters
-            disabled={suggestions.status === 'loading'}
-            label={t('shell.search.label')}
-            onButtonBlur={handleBlur}
-            onButtonKeyDown={(event) => {
-              if (event.key === 'Escape') {
-                event.preventDefault();
-                returnToField();
-                onDismissSuggestions();
-              }
-            }}
-            onChange={onFamiliesChange}
-            options={familyOptions}
-            selected={filters.selectedFamilies}
-          />
-        )}
         {suggestions.status === 'ready'
           ? suggestions.groups.map((group) => (
-              <div className="grid gap-50" key={group.presentation.key}>
+              <div className="grid gap-50" key={group.moduleId}>
                 <h2
-                  className="flex items-center gap-100 px-200 font-medium text-fg-secondary text-xs uppercase"
-                  id={`${panelId}-${group.presentation.key}`}
+                  className="px-200 font-medium text-fg-secondary text-xs uppercase"
+                  id={`${panelId}-${group.moduleId}`}
                 >
-                  <Icon aria-hidden icon={group.presentation.icon ?? 'icon-[mdi--file-outline]'} size="sm" />
-                  {groupLabel(group.presentation.label)}
+                  {moduleLabel(group.moduleId) ?? group.moduleId}
                 </h2>
-                <ul aria-labelledby={`${panelId}-${group.presentation.key}`} className="grid gap-50">
+                <ul aria-labelledby={`${panelId}-${group.moduleId}`} className="grid gap-50">
                   {group.suggestions.map((suggestion) => (
-                    <ShellSearchResultRow
-                      density="compact"
-                      index={suggestions.index}
-                      key={suggestion.key}
-                      linkProps={{
-                        'data-search-suggestion': '',
-                        onBlur: handleBlur,
-                        onClick: onDismissSuggestions,
-                        onKeyDown: handleSuggestionKeyDown,
-                        onMouseDown: keepFieldFocus,
-                      }}
-                      query={suggestions.query}
-                      result={suggestion.result}
-                      ResultLink={SuggestionLink}
-                    />
+                    <li
+                      className="flex items-center justify-between gap-100 px-200 py-50"
+                      key={`${suggestion.ref.resourceType}:${suggestion.ref.resourceId}`}
+                    >
+                      <SuggestionLink
+                        data-search-suggestion=""
+                        onBlur={handleBlur}
+                        onClick={onDismissSuggestions}
+                        onKeyDown={handleSuggestionKeyDown}
+                        onMouseDown={keepFieldFocus}
+                        params={{
+                          moduleId: suggestion.ref.moduleId,
+                          resourceId: suggestion.ref.resourceId,
+                          resourceType: suggestion.ref.resourceType,
+                        }}
+                        to="/resources/$moduleId/$resourceType/$resourceId"
+                      >
+                        {suggestion.title ?? t('shell.search.name_hidden')}
+                      </SuggestionLink>
+                      <Badge appearance="outline" severity="neutral" size="sm">
+                        {suggestion.ref.resourceType}
+                      </Badge>
+                    </li>
                   ))}
                 </ul>
               </div>
             ))
           : null}
-        {suggestions.status === 'ready' && suggestions.partial ? (
-          <StatusText showIcon status="warning">
-            {t('shell.search.partial')}
-          </StatusText>
-        ) : null}
         {suggestions.status === 'ready' && suggestions.groups.length > 0 ? (
           <Button
             appearance="ghost"

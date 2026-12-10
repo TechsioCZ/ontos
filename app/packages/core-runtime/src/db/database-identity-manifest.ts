@@ -1,11 +1,18 @@
 import { Option, Result, Schema } from 'effect';
 
-import { freezeIdentity, SHARED_RUNTIME_IDENTITY, SHELL_GATEWAY_ISSUER_IDENTITY } from './database-identity-data.ts';
+import {
+  ASSORTMENT_REQUEST_IDENTITY,
+  freezeIdentity,
+  SHARED_RUNTIME_IDENTITY,
+  SHELL_GATEWAY_ISSUER_IDENTITY,
+} from './database-identity-data.ts';
 
 export {
+  ASSORTMENT_REQUEST_IDENTITY,
   BEARER_ASSERTION_ROLE_SETTINGS,
   SHARED_RUNTIME_IDENTITY,
   SHELL_GATEWAY_ISSUER_IDENTITY,
+  STRUCTURED_SEARCH_STAFF_ROUTINES,
 } from './database-identity-data.ts';
 
 /** Owner-neutral identity contracts and enrollment validation. */
@@ -462,6 +469,7 @@ export const defineDatabaseIdentityEnrollment = (
   const identities = Object.freeze([
     SHARED_RUNTIME_IDENTITY,
     SHELL_GATEWAY_ISSUER_IDENTITY,
+    ASSORTMENT_REQUEST_IDENTITY,
     ...owners.flatMap(({ request, worker }) => [request, worker]),
   ]);
   assertUnique(

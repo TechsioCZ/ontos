@@ -8,6 +8,7 @@ import type { ListAccessPredicate } from '../decision/list-access.ts';
 import type { LegalEntityId } from '../ids.ts';
 import type { DecisionOutcome, DecisionReason } from '../model.ts';
 import type { AccessDecisionService, GateInput, ListGateInput, SelectableLegalEntitiesInput } from './contract.ts';
+import { unitListAccessOf } from './list-many.ts';
 
 /**
  * One scripted answer. A suite names exactly what the gate should answer for a capability, so the
@@ -74,6 +75,27 @@ const decisionOf = (answer: TestGateAnswer): AccessDecision =>
 
 const UNAVAILABLE_ANSWER: TestGateAnswer = { outcome: 'UNAVAILABLE' };
 
+/** A scripted list answer: a visible outcome carries its predicate, the whole scope when none is named. */
+const listingOf = (answer: TestGateAnswer): ListAccessResolution => {
+  const decision = decisionOf(answer);
+  const visible = decision.outcome === 'ALLOWED' || decision.outcome === 'NEEDS_APPROVAL';
+  return visible ? { decision, predicate: answer.predicate ?? { groups: [] } } : { decision };
+};
+
+/**
+ * The `listMany` of a gate double: every unit is asked of the double's own `list`, one at a time, and
+ * classified against the dimensions the unit projects exactly as the live gate classifies it. It is
+ * for doubles only; the live gate decides every unit over one shared engine snapshot.
+ */
+export const listManyOverList =
+  (list: AccessDecisionService['list']): AccessDecisionService['listMany'] =>
+  (input) =>
+    Effect.forEach(
+      input,
+      (unit) => list(unit).pipe(Effect.map((listing) => unitListAccessOf(listing, unit.projectedDimensions))),
+      { concurrency: 1 },
+    );
+
 /**
  * The gate a suite provides instead of `AccessDecisionLive`: it decides nothing and proves nothing,
  * it only answers what the suite asked for — including the case where even the answer is
@@ -91,12 +113,9 @@ export const makeTestAccessDecision = (spec: TestAccessDecisionSpec = {}): TestA
     const named = key === undefined ? undefined : spec.answers?.[key];
     return named ?? spec.defaultAnswer ?? { outcome: 'DENIED' };
   };
-  const listOf = (input: ListGateInput): ListAccessResolution => {
+  const list = (input: ListGateInput): Effect.Effect<ListAccessResolution> => {
     askedLists.push(input);
-    const answer = answerFor(input);
-    const decision = decisionOf(answer);
-    const visible = decision.outcome === 'ALLOWED' || decision.outcome === 'NEEDS_APPROVAL';
-    return visible ? { decision, predicate: answer.predicate ?? { groups: [] } } : { decision };
+    return Effect.succeed(listingOf(answerFor(input)));
   };
   const double: TestAccessDecision = {
     askedDecisions,
@@ -110,8 +129,9 @@ export const makeTestAccessDecision = (spec: TestAccessDecisionSpec = {}): TestA
       askedDecisions.push(...input);
       return Effect.succeed(input.map((one) => decisionOf(answerFor(one))));
     },
-    list: (input): Effect.Effect<ListAccessResolution> => Effect.succeed(listOf(input)),
-    listMany: (input): Effect.Effect<readonly ListAccessResolution[]> => Effect.succeed(input.map(listOf)),
+    list,
+    listMany: listManyOverList(list),
+    listResolutions: (input) => Effect.forEach(input, list, { concurrency: 1 }),
     selectableLegalEntities: (input) => {
       askedSelectableLegalEntities.push(input);
       // The double fails the same way the live gate does, so a caller's 503 path is real.

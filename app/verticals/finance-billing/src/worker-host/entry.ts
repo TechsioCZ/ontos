@@ -8,6 +8,8 @@ import {
   defineOutboxWorkerEntry,
   extractOutboxWorkerSubscriptions,
   makeDatabaseIdentityEnrollmentLive,
+  CoreDatabasePool,
+  DATABASE_POOLS,
 } from '@app/core-runtime/outbox/worker';
 import { Layer } from 'effect';
 import { FetchHttpClient } from 'effect/http';
@@ -50,6 +52,7 @@ export const outboxWorkerEntry = defineOutboxWorkerEntry({
     Layer.provide(SearchIngestionRegistryLive),
     Layer.provide(outboxWorkerRepositoryLive),
     Layer.provide(outboxWorkerCorePersistenceLive),
+    Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.worker)),
     Layer.provide(outboxWorkerDatabaseConfigLive),
     Layer.provideMerge(databaseIdentitiesLive),
     Layer.provideMerge(NodeCrypto.layer),

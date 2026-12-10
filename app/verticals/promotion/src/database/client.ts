@@ -1,4 +1,10 @@
-import { DatabaseConfig, configureDatabasePool, openDatabaseClient } from '@app/core-runtime';
+import {
+  DatabaseConfig,
+  OwnerDatabasePool,
+  configureDatabasePool,
+  observeDatabasePool,
+  openDatabaseClient,
+} from '@app/core-runtime';
 import { PgClient } from '@effect/sql-pg';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
 import type { EffectPgDatabase } from 'drizzle-orm/effect-postgres';
@@ -22,10 +28,13 @@ export const PromotionPgClientLive = Layer.effect(
   PgClient.PgClient,
   Effect.gen(function* promotionPgClient() {
     const configuration = yield* DatabaseConfig;
-    const pool = yield* configureDatabasePool(Redacted.make(configuration.connectionString)).pipe(
+    const pool = yield* OwnerDatabasePool;
+    const poolConfiguration = yield* configureDatabasePool(Redacted.make(configuration.connectionString), pool).pipe(
       Effect.mapError(unavailable),
     );
-    return yield* openDatabaseClient(pool).pipe(Effect.mapError(unavailable));
+    const client = yield* openDatabaseClient(poolConfiguration).pipe(Effect.mapError(unavailable));
+    yield* observeDatabasePool(pool)(client.poolStats);
+    return client;
   }),
 );
 export const PromotionDatabaseLive = Layer.effect(

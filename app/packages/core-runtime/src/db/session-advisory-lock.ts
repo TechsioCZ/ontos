@@ -3,6 +3,7 @@ import { Context, Effect, Layer, Schema } from 'effect';
 import type { Redacted } from 'effect';
 
 import { guardedPgClientLayer } from './client.ts';
+import { DATABASE_POOLS } from './pool-configuration.ts';
 
 const SessionAdvisoryLockUnavailable = Schema.TaggedError<Error>()('SessionAdvisoryLockUnavailable', {
   cause: Schema.optionalKey(Schema.Defect()),
@@ -24,7 +25,10 @@ export const withPostgresSessionAdvisoryLock = <Value, Failure, Requirements>(
   Effect.scoped(
     Effect.gen(function* sessionAdvisoryLock() {
       const context = yield* Layer.build(
-        guardedPgClientLayer(connectionString, { maxConnections: 1, pooling: 'private' }),
+        guardedPgClientLayer(connectionString, {
+          pool: { ...DATABASE_POOLS.operator, maxConnections: 1, name: 'session-advisory-lock' },
+          pooling: 'private',
+        }),
       ).pipe(
         Effect.mapError(
           (cause) =>

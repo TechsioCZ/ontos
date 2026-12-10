@@ -1,4 +1,5 @@
 import { StorefrontChannelSchema, StorefrontIdempotencyKeySchema } from '@app/commerce-storefront-api-contracts';
+import { StorefrontEntityTagSchema } from '@app/commerce-storefront-api-contracts/request-headers';
 import { ByteSize, Context, Effect, Layer, Schema } from 'effect';
 import { HttpIncomingMessage } from 'effect/http';
 import type { Headers } from 'effect/http';
@@ -20,6 +21,17 @@ export class ChannelAdmissionRejected extends Schema.TaggedError<ChannelAdmissio
 ) {}
 
 const reject = (code: ChannelAdmissionRejected['code']) => Effect.fail(new ChannelAdmissionRejected({ code }));
+
+/**
+ * The revision a change states in `If-Match`. Its absence is the route's to judge (a versioned change answers `428`);
+ * anything but one strong tag of a revision is an invalid request, never a change of an unseen state.
+ */
+const admitIfMatch = (supplied: string | undefined) =>
+  supplied === undefined
+    ? Effect.undefined
+    : Schema.decodeUnknownEffect(StorefrontEntityTagSchema)(supplied.trim()).pipe(
+        Effect.catchTag('SchemaError', () => reject('REQUEST_INVALID')),
+      );
 
 /** The Channel is mandatory and must be one the route declares; a change also needs its key. */
 export const admitChannelRequestHeaders = Effect.fn('ChannelAdmission.headers')(function* admitHeaders(
@@ -44,7 +56,8 @@ export const admitChannelRequestHeaders = Effect.fn('ChannelAdmission.headers')(
   const idempotencyKey = yield* Schema.decodeUnknownEffect(StorefrontIdempotencyKeySchema)(supplied).pipe(
     Effect.catchTag('SchemaError', () => reject('REQUEST_INVALID')),
   );
-  return { channel, idempotencyKey };
+  const expectedRevision = yield* admitIfMatch(headers['if-match']);
+  return expectedRevision === undefined ? { channel, idempotencyKey } : { channel, expectedRevision, idempotencyKey };
 });
 
 /** Refuses a declared oversize or unreadable length from the headers alone, before any read. */

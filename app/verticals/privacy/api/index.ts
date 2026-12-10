@@ -17,6 +17,8 @@ import { redactingRuntimeLoggers } from '@app/core-runtime/observability/runtime
 import {
   ActionAuthorizationPreflightDatabaseLive,
   ContextAccessLive,
+  CoreDatabasePool,
+  DATABASE_POOLS,
   CorePersistenceLive,
   DatabaseConfigLive,
   defineDatabaseIdentityEnrollment,
@@ -86,6 +88,7 @@ import { noticeVersionsReadApiLive } from './notice-versions-read-server.ts';
 import { organizationBusinessApplicabilityReadApiLive } from './organization-business-applicability-read-server.ts';
 import { organizationIcoApplicabilityReadApiLive } from './organization-ico-applicability-read-server.ts';
 import { organizationProfileIcoApplicabilityReadApiLive } from './organization-profile-ico-applicability-read-server.ts';
+import { ownConsentsReadApiLive } from './own-consents-read-server.ts';
 import { ownerInventoryReadApiLive } from './owner-inventory-read-server.ts';
 import { preVerificationBindingsReadApiLive } from './pre-verification-bindings-read-server.ts';
 import { preVerificationEligibilityReadApiLive } from './pre-verification-eligibility-read-server.ts';
@@ -126,6 +129,7 @@ import { withdrawPreVerificationBindingActionApiLive } from './withdraw-pre-veri
 import { privacyApi, privacyMarkerSchema, privacyOperationContexts } from '../shared/api.ts';
 import type { OperationContext } from '../shared/api.ts';
 import { ConsentSelfServiceAuthorityUnavailableLive } from '../src/actions/consent-self-service-authority.ts';
+import { OwnConsentAuthorityLive } from '../src/integrations/commerce-customer-context/own-consent-authority.service.ts';
 import { PrivacyApplicabilityBusinessFactAuthorityLive } from '../src/actions/privacy-applicability-business-fact-authority-service.ts';
 import { DsrIntakeReceiptAuthorityUnavailableLive } from '../src/actions/create-dsr-case.action.ts';
 import { DsrOwnerTaskAuthorityUnavailableLive } from '../src/actions/privacy-dsr-owner-task-authority.ts';
@@ -149,6 +153,11 @@ import { privacyNoticeInformationStepLive } from '../src/services/privacy-notice
 import { privacyConsentAwareActionRuntimeLive } from './consent-aware-action-runtime.ts';
 
 const databaseIdentitiesLive = makeDatabaseIdentityEnrollmentLive(defineDatabaseIdentityEnrollment([]));
+
+/** This host's Core pool, stated once: every Core persistence layer of the host opens it. */
+const corePersistenceLive = CorePersistenceLive.pipe(
+  Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
+);
 
 const operationAttributes = (operationContext: OperationContext) => {
   const attributes = {
@@ -192,7 +201,7 @@ const runtimeObservabilityLive = Layer.mergeAll(
   Layer.succeed(Tracer.Tracer, Tracer.make({ span: (options) => new Tracer.NativeSpan(options) })),
   Layer.succeed(References.MinimumLogLevel, 'Info'),
 );
-const tenantModuleStateServiceLive = TenantModuleStateServiceLive.pipe(Layer.provide(CorePersistenceLive));
+const tenantModuleStateServiceLive = TenantModuleStateServiceLive.pipe(Layer.provide(corePersistenceLive));
 const compositionSourceLive = ActiveApplicationCompositionSourceLive.pipe(
   Layer.provide(
     FetchHttpClient.layer.pipe(
@@ -208,13 +217,13 @@ const moduleStateGateLive = ModuleStateGateLive.pipe(Layer.provide(tenantModuleS
 const accessEnforcementLive = AccessDecisionLive.pipe(
   Layer.provideMerge(AccessEnforcementPortsLive),
   Layer.provide(TenantIntentLoaderLive),
-  Layer.provide(CorePersistenceLive),
+  Layer.provide(corePersistenceLive),
   Layer.provide(DatabaseConfigLive),
   Layer.provide(nodeCryptoLayer),
 );
 const operationalScopeResolverLive = Layer.provide(
   OperationalScopeResolverLive,
-  Layer.mergeAll(CorePersistenceLive, ContextAccessLive, accessEnforcementLive),
+  Layer.mergeAll(corePersistenceLive, ContextAccessLive, accessEnforcementLive),
 );
 const moduleEntrypointGatewayLive = ModuleEntrypointGatewayLive.pipe(Layer.provide(moduleStateGateLive));
 
@@ -236,10 +245,12 @@ const privacySubjectPartyOwnerLive = PrivacySubjectPartyOwnerLive.pipe(
 const moduleCallHttpClientLive = FetchHttpClient.layer.pipe(
   Layer.provide(Layer.succeed(FetchHttpClient.RequestInit, { cache: 'no-store', redirect: 'manual' })),
 );
+/** The customer's own binding, asked of Customer Context as the customer (#332, ADR-0035 pair privacy → commerce-customer-context). */
+const ownConsentAuthorityLive = OwnConsentAuthorityLive.pipe(Layer.provide(nodeCryptoLayer));
 const productionReadRuntimeLive = makeReadRuntimeLive(ultramodernDeliveryUnit, privacyRegistration).pipe(
   Layer.provide(
     Layer.mergeAll(
-      CorePersistenceLive,
+      corePersistenceLive,
       ContextAccessLive,
       moduleEntrypointGatewayLive,
       operationalScopeResolverLive,
@@ -253,6 +264,7 @@ const productionReadRuntimeLive = makeReadRuntimeLive(ultramodernDeliveryUnit, p
       noticeInformationStepLive,
       PrivacyApplicabilityBusinessFactAuthorityLive.pipe(Layer.provide(nodeCryptoLayer)),
       privacySubjectPartyOwnerLive,
+      ownConsentAuthorityLive,
       PrivacyNoticePresentationUnavailableLive,
       CommerceCustomerContextNoticeSubjectAuthorityUnavailableLive,
     ),
@@ -263,6 +275,7 @@ const productionReadRuntimeLive = makeReadRuntimeLive(ultramodernDeliveryUnit, p
 
 const privacyActionAuthorityUnavailableLive = Layer.mergeAll(
   ConsentSelfServiceAuthorityUnavailableLive,
+  ownConsentAuthorityLive,
   PrivacyApplicabilityBusinessFactAuthorityLive.pipe(Layer.provide(nodeCryptoLayer)),
   DsrDeadlineAuthorityUnavailableLive,
   DsrDeliveryAuthorityUnavailableLive,
@@ -293,14 +306,14 @@ const ownerActionApprovalsLive = makeOwnerActionApprovalsLive(ultramodernDeliver
   Layer.provideMerge(noticeInformationStepLive),
   Layer.provide(
     Layer.mergeAll(
-      CorePersistenceLive,
+      corePersistenceLive,
       ActionRepositoryLive,
       ActionPermissionLive,
       ContextAccessLive,
       moduleStateGateLive,
       moduleEntrypointGatewayLive,
       operationalScopeResolverLive,
-      ActionAuthorizationPreflightDatabaseLive.pipe(Layer.provideMerge(CorePersistenceLive)),
+      ActionAuthorizationPreflightDatabaseLive.pipe(Layer.provideMerge(corePersistenceLive)),
       activeApplicationCompositionLive,
       accessEnforcementLive,
     ),
@@ -315,14 +328,14 @@ const productionActionRuntimeLive = privacyConsentAwareActionRuntimeLive.pipe(
   Layer.provideMerge(noticeInformationStepLive),
   Layer.provide(
     Layer.mergeAll(
-      CorePersistenceLive,
+      corePersistenceLive,
       ActionRepositoryLive,
       ActionPermissionLive,
       ContextAccessLive,
       moduleStateGateLive,
       moduleEntrypointGatewayLive,
       operationalScopeResolverLive,
-      ActionAuthorizationPreflightDatabaseLive.pipe(Layer.provideMerge(CorePersistenceLive)),
+      ActionAuthorizationPreflightDatabaseLive.pipe(Layer.provideMerge(corePersistenceLive)),
       activeApplicationCompositionLive,
       accessEnforcementLive,
     ),
@@ -398,6 +411,7 @@ export const makePrivacyApiRuntime = (
     organizationBusinessApplicabilityReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     organizationIcoApplicabilityReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     organizationProfileIcoApplicabilityReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    ownConsentsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     ownerInventoryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     preVerificationBindingsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     preVerificationEligibilityReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),

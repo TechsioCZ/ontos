@@ -7,6 +7,7 @@ import { getActionHandler } from '../../../../packages/core-runtime/src/actions/
 import type { PartyContactPoint } from '../../shared/domain/contact-point.ts';
 import { updateContactPointAction } from '../../src/actions/update-contact-point.action.ts';
 import { endContactPointAction } from '../../src/actions/end-contact-point.action.ts';
+import { withStubbedPersistenceStaffWriters } from '../support/party-staff-writers.ts';
 
 const tenantId = Schema.decodeSync(TenantIdSchema)('20000000-0000-4000-8000-000000000001');
 const principalId = Schema.decodeSync(PrincipalIdSchema)('50000000-0000-4000-8000-000000000001');
@@ -111,7 +112,7 @@ it.effect('correction publishes the corrected stable ref while returning the val
       contactPointRef: originalContactPointRef,
       partyRef,
     });
-  }),
+  }).pipe(withStubbedPersistenceStaffWriters),
 );
 
 it.effect('ending a contact publishes a JSON timestamp accepted by the real Action collector', () =>

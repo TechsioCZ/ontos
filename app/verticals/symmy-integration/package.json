@@ -58,6 +58,7 @@
   },
   "dependencies": {
     "@app/admin-ui": "workspace:*",
+    "@app/commerce-customer-context-contracts": "workspace:*",
     "@app/assortment": "workspace:*",
     "@app/catalog": "workspace:*",
     "@app/catalog-selection-contracts": "workspace:*",

@@ -4,6 +4,7 @@ import {
   loadDatabaseConnectionPair,
   TrustedPrincipalContextSchema,
   trustVerifiedGatewayPrincipalContext,
+  DATABASE_POOLS,
 } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
 import {
@@ -107,7 +108,7 @@ describe('Who may withdraw a pre-verification binding (#1406 D.8, P4)', () => {
             legalEntityIds: [foreign.legalEntityId],
             tenantId: foreign.tenantId,
           });
-          const runtime = yield* makeCoreDatabase(connections.runtime);
+          const runtime = yield* makeCoreDatabase(connections.runtime, DATABASE_POOLS.ownerRequest);
           const gate = Context.get(
             yield* Layer.build(
               AccessDecisionLive.pipe(

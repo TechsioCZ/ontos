@@ -745,6 +745,7 @@ it.live(
           assignments: [
             { role: 'Zákazník e-shopu', status: 'active' },
             { role: 'Zobrazení vlastních cen', status: 'active' },
+            { role: 'Správa vlastních souhlasů', status: 'active' },
           ],
           memberships: [
             { recordedBy: scenario.customerId, status: 'active' },

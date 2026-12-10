@@ -1,0 +1,56 @@
+# DEV search proof
+
+One rerunnable command that proves OntOS staff search and Commerce storefront search on the deployed DEV demo
+(`https://ontos.web-revolution.cz`, #1599). Every check prints one table line on stdout
+(`PASS|FAIL|MISSING|BLOCKED  phase  step | HTTP <status> | <response fields> | expected …`) and the run ends with a
+JSON report at `--out` (`kind: ontos.search-dev-proof.report`: every check with its HTTP status and fields, the
+timings, the counts and `needsOnDev`, what DEV still lacks).
+
+```sh
+cd app
+mise exec -- node ./scripts/search-dev-proof/cli.mts --dry-run --out /tmp/search-dev-proof.json   # inputs only
+mise exec -- node ./scripts/search-dev-proof/cli.mts --out /tmp/search-dev-proof.json \
+  --existing-query '<a word that finds a Demo record>'                                            # the proof
+```
+
+`--dry-run` reads and validates the inputs and sends nothing; it exits 0 when no input check FAILed (what DEV lacks is
+`MISSING`). A full run exits 0 only when every check and timing PASSed.
+
+## Inputs (read inside the run, never printed)
+
+| Input                         | Default                                             | What                                                                                                       |
+| ----------------------------- | --------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `--dev-config`                | `~/.config/ontos-zerops/dev-config.json`            | DEV ids and origins; a config whose `projectId` is STABLE's (`demoProjectId`) is refused.                  |
+| `--accounts`                  | `~/.config/ontos-dev/accounts.json` (mode 600)      | The DEV service accounts and their passwords; a group- or world-readable file is refused.                  |
+| `--storefront-client`         | `~/.config/ontos-dev/storefront-search-client.json` | `{clientId, secret, storefrontAppId, storefrontApplicationId, marketId, sellingLegalEntityId}` (mode 600). |
+| `--storefront-api`            | `<shell>/commerce-storefront-api-api`               | Base URL of the Commerce Storefront API edge.                                                              |
+| `--existing-query`            | none                                                | A word that finds a record already in the OntOS Demo tenant; repeat for each.                              |
+| `--samples`                   | 20                                                  | Sequential requests per timed kind.                                                                        |
+| `--freshness-timeout-seconds` | 120                                                 | How long the storefront may take to serve the run Product and its rename.                                  |
+
+## What one run proves
+
+1. **Sign-in** (`staff.mts`): demo-owner, demo-sales, demo-finance, demo-warehouse, demo-norole and superadmin (the
+   other tenant) sign in through the Shell (`/auth/sign-in`, `/auth/session`, `/shell/composition`) and must be
+   `authenticated` in their tenant (`access_blocked` for demo-norole).
+2. **Seed** (`seed.mts`), as demo-owner through the owners' governed Actions with run-stable idempotency keys (the local
+   harness's `governedAction`): a Party, a Category, a Product (with `cs-CZ` facts) and a Project, each titled with the
+   run's own word (`alfa<token><n>`).
+3. **Access oracle**: demo-owner asks the Shell's access explanation (`/shell/access/explain`) whether each Demo account
+   holds each owner's LIST capability. Visibility is never assumed from role names.
+4. **Staff search** (`POST /shell/search`): for every record (the run's and the `--existing-query` ones) and every
+   account, the full word (search page) and the word's prefix (as-you-type suggestions; staff search has one discovery
+   read). A person with LIST access finds it; a person without it, demo-norole and the other tenant get no hit, no count
+   and no suggestion (or a 401/403 refusal). The Party is renamed (new word found, old word gone) and the Project
+   archived (gone) through their owners; the very next search must show it, without polling.
+5. **Storefront search** (`storefront.mts`): a Storefront Client token from the Shell (`/auth/oauth2/token`,
+   `client_credentials`); Catalog activates the run Product and Assortment publishes it on the registered storefront;
+   then `POST /storefront/v1/product-searches`, `/searches` and `/search-suggestions` (`ontos-channel: B2C`) must name
+   it. A Catalog rename of its `cs-CZ` name must reach the serving lane (new word finds it, old word no longer does).
+   Each poll reports its attempts and elapsed time.
+6. **Timings** (`timing.mts`): `--samples` sequential requests per kind (staff full and suggestions, storefront
+   listing, full and suggestions), p50, p95 and max against the budgets of `rulings-perf.md` (800 ms, suggestions
+   300 ms); a kind passes when no request failed and even the slowest met the budget. Times are wall clock from this
+   machine, network included.
+
+Records the run creates stay in the OntOS Demo tenant under their run word; nothing is deleted.

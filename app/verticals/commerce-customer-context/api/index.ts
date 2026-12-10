@@ -59,6 +59,8 @@ import {
   makeActionRuntimeLive,
   ActionAuthorizationPreflightDatabaseLive,
   ContextAccessLive,
+  CoreDatabasePool,
+  DATABASE_POOLS,
   CorePersistenceLive,
   DatabaseConfigLive,
   ActionCommitLookupLive,
@@ -188,6 +190,10 @@ import { CommercePortalAuthRecoveryServiceLive } from './portal-auth/provider/re
 import { CommercePortalAuthVerificationResendServiceLive } from './portal-auth/provider/recovery/verification-resend.ts';
 import { CommercePortalAuthSessionReaderLive } from '../src/portal-auth/persistence/portal-auth-session-reader.ts';
 import { CommercePortalSessionLivenessLive } from '../src/portal-auth/persistence/portal-auth-session-liveness.ts';
+import {
+  CommercePortalAuthVerifiedAddressLive,
+  CommercePortalAuthVerifiedAddressUnavailableLive,
+} from '../src/portal-auth/persistence/portal-auth-verified-address.ts';
 import { portalAuthStepUpApiLive } from './portal-auth/provider/step-up/http.ts';
 import { CommercePortalAuthStepUpHttpProviderUnavailableLive } from './portal-auth/provider/step-up/http-provider-unavailable.ts';
 import { CommercePortalAuthStepUpLive } from './portal-auth/provider/step-up/step-up.ts';
@@ -251,6 +257,7 @@ import { admitCustomerGroupMembershipSnapshotActionApiLive } from './admit-custo
 import { applyCustomerGroupMembershipSourceActionApiLive } from './apply-customer-group-membership-source-action-server.ts';
 import { archiveCustomerGroupActionApiLive } from './archive-customer-group-action-server.ts';
 import { archiveCustomerProfileActionApiLive } from './archive-customer-profile-action-server.ts';
+import { assignConsentPortalRolesActionApiLive } from './assign-consent-portal-roles-action-server.ts';
 import { assignCounterpartyPriceGroupActionApiLive } from './assign-counterparty-price-group-action-server.ts';
 import { assignCustomerGroupActionApiLive } from './assign-customer-group-action-server.ts';
 import { assignCustomerPriceGroupActionApiLive } from './assign-customer-price-group-action-server.ts';
@@ -264,6 +271,7 @@ import { changeOrganizationCustomerProfileIcoActionApiLive } from './change-orga
 import { changePrincipalPurchaseLimitOverrideActionApiLive } from './change-principal-purchase-limit-override-action-server.ts';
 import { changeRetailPaymentTermPreferenceActionApiLive } from './change-retail-payment-term-preference-action-server.ts';
 import { claimCounterpartyAccessInvitationActionApiLive } from './claim-counterparty-access-invitation-action-server.ts';
+import { acceptCounterpartyAccessInvitationApiLive } from './accept-counterparty-access-invitation-server.ts';
 import { claimPortalEnrollmentTransitionActionApiLive } from './claim-portal-enrollment-transition-action-server.ts';
 import { clearDefaultBillingAddressActionApiLive } from './clear-default-billing-address-action-server.ts';
 import { clearDefaultDeliveryDestinationActionApiLive } from './clear-default-delivery-destination-action-server.ts';
@@ -325,7 +333,9 @@ import { executePrivacyMeasureActionApiLive } from './execute-privacy-measure-ac
 import { grantCounterpartyCommerceAccessActionApiLive } from './grant-counterparty-commerce-access-action-server.ts';
 import { grantRetailPortalPermissionActionApiLive } from './grant-retail-portal-permission-action-server.ts';
 import { guestAttributionStatusReadApiLive } from './guest-attribution-status-read-server.ts';
+import { guestDiscoverySliceBasisReadApiLive } from './guest-discovery-slice-basis-read-server.ts';
 import { guestPaymentTermsResolutionReadApiLive } from './guest-payment-terms-resolution-read-server.ts';
+import { guestStorefrontDiscoveryContextReadApiLive } from './guest-storefront-discovery-context-read-server.ts';
 import { invoiceRecipientResolutionReadApiLive } from './invoice-recipient-resolution-read-server.ts';
 import { marketAffectedUseAssessmentReadApiLive } from './market-affected-use-assessment-read-server.ts';
 import { marketBootstrapPolicyCurrentReadApiLive } from './market-bootstrap-policy-current-read-server.ts';
@@ -445,6 +455,10 @@ const commercePortalAuthPlatformEmailDeliveryLive = Layer.unwrap(
     );
   }),
 ).pipe(Layer.provide(Digest.layerWebCrypto));
+/** This host's Core pool, stated once: every Core persistence layer of the host opens it. */
+const corePersistenceLive = CorePersistenceLive.pipe(
+  Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
+);
 
 const workloadRejectedProblem = () => Effect.fail(commercePortalAuthVerificationForbiddenProblem);
 const workloadUnavailableProblem = () => Effect.fail(commercePortalAuthVerificationUnavailableProblem);
@@ -706,7 +720,7 @@ const commercePortalAuthRealmServicesLive = Layer.mergeAll(
 ).pipe(Layer.provideMerge(commercePortalAuthLifecycleLive));
 
 const actionAuthorizationPreflightDatabaseWithCoreLive = ActionAuthorizationPreflightDatabaseLive.pipe(
-  Layer.provideMerge(CorePersistenceLive),
+  Layer.provideMerge(corePersistenceLive),
   Layer.provide(databaseIdentitiesLive),
 );
 /**
@@ -819,17 +833,17 @@ const runtimeObservabilityLive = Layer.mergeAll(
   Layer.effect(Tracer.Tracer, Tracer.Tracer),
   Layer.succeed(References.MinimumLogLevel, 'Info'),
 );
-const tenantModuleStateServiceLive = TenantModuleStateServiceLive.pipe(Layer.provide(CorePersistenceLive));
+const tenantModuleStateServiceLive = TenantModuleStateServiceLive.pipe(Layer.provide(corePersistenceLive));
 const moduleStateGateLive = ModuleStateGateLive.pipe(Layer.provide(tenantModuleStateServiceLive));
 const accessEnforcementLive = AccessDecisionLive.pipe(
   Layer.provideMerge(AccessEnforcementPortsLive),
   Layer.provide(TenantIntentLoaderLive),
-  Layer.provide(CorePersistenceLive),
+  Layer.provide(corePersistenceLive),
   Layer.provide(DatabaseConfigLive),
   Layer.provide(commercePortalAuthPlatformCryptoLive),
 );
 const operationalScopeResolverLive = OperationalScopeResolverLive.pipe(
-  Layer.provide(Layer.mergeAll(CorePersistenceLive, ContextAccessLive, accessEnforcementLive)),
+  Layer.provide(Layer.mergeAll(corePersistenceLive, ContextAccessLive, accessEnforcementLive)),
 );
 const moduleEntrypointGatewayLive = ModuleEntrypointGatewayLive.pipe(Layer.provide(moduleStateGateLive));
 /** The plain fetch client the remote owner proofs and eligibility adapters call. */
@@ -844,7 +858,7 @@ const activeApplicationCompositionLive = ActiveApplicationCompositionConfigLive.
 const readRuntimeCoreLive = makeReadRuntimeLive(ultramodernDeliveryUnit, commerceCustomerContextRegistration).pipe(
   Layer.provide(
     Layer.mergeAll(
-      CorePersistenceLive,
+      corePersistenceLive,
       ContextAccessLive,
       moduleEntrypointGatewayLive,
       operationalScopeResolverLive,
@@ -860,7 +874,7 @@ const readRuntimeCoreLive = makeReadRuntimeLive(ultramodernDeliveryUnit, commerc
 );
 
 const productionOwnerRuntimeServicesLive = commerceCustomerContextOwnerRuntimeServicesLive.pipe(
-  Layer.provide(Layer.mergeAll(CorePersistenceLive, ContextAccessLive)),
+  Layer.provide(Layer.mergeAll(corePersistenceLive, ContextAccessLive)),
   Layer.provide(profileReconfirmationPolicyUnavailableLive),
 );
 /**
@@ -1233,6 +1247,22 @@ const deploymentEnrollmentAccountLookupLive = Layer.unwrap(
   ),
 );
 /**
+ * The address a signed-in customer verified, which accepting an invitation compares with the one the invitation went to.
+ * Only the realm's own session and account rows hold it; a deployment without the realm accepts no invitation.
+ */
+const deploymentVerifiedAddressLive = Layer.unwrap(
+  portalAuthRealmConfigured.pipe(
+    Effect.map((realm) =>
+      realm
+        ? CommercePortalAuthVerifiedAddressLive.pipe(
+            Layer.provide(CommercePortalAuthDatabaseLive),
+            Layer.provide(CommercePortalAuthConfigLive),
+          )
+        : CommercePortalAuthVerifiedAddressUnavailableLive,
+    ),
+  ),
+);
+/**
  * The engine transport Core's single projection writer writes through. It opens on the first portal write and
  * closes with the runtime, so this backend starts and answers readiness without reaching SpiceDB.
  */
@@ -1250,7 +1280,7 @@ const accessPortalRuntimeLive = Layer.mergeAll(
     Layer.provide(Layer.mergeAll(TenantIntentLoaderLive, AccessWriteJournalStoreLive, accessProjectionCompilerLive)),
   ),
   AccessPortalAdmissionsLive,
-).pipe(Layer.provide(Layer.mergeAll(CorePersistenceLive, commercePortalAuthPlatformCryptoLive)));
+).pipe(Layer.provide(Layer.mergeAll(corePersistenceLive, commercePortalAuthPlatformCryptoLive)));
 /** The owner preflight remains an explicit input to the enrollment-aware runtime. */
 const actionRuntimeAwaitingOwnerPreflight = commerceEnrollmentActionRuntimeLive.pipe(
   Layer.provideMerge(ownerActionApprovalsLive),
@@ -1361,10 +1391,11 @@ export const commerceCustomerContextInvitationClaimPreflightLive = invitationCla
  * Reads the caller's own invocation for the customer's change lookup Read; it needs persistence and the database
  * identities its scoped transaction installs.
  */
-const productionActionCommitLookupLive = ActionCommitLookupLive.pipe(
-  Layer.provide(Layer.mergeAll(CorePersistenceLive, ActionRepositoryLive)),
-  Layer.provide(Layer.mergeAll(DatabaseConfigLive, databaseIdentitiesLive, commercePortalAuthPlatformCryptoLive)),
+const actionCommitLookupLive = ActionCommitLookupLive.pipe(
+  Layer.provide(Layer.mergeAll(corePersistenceLive, ActionRepositoryLive)),
+  Layer.provide(Layer.mergeAll(databaseIdentitiesLive, commercePortalAuthPlatformCryptoLive)),
 );
+const productionActionCommitLookupLive = actionCommitLookupLive.pipe(Layer.provide(DatabaseConfigLive));
 const productionActionRuntimeLive = commerceCustomerContextActionRuntime.pipe(
   Layer.provideMerge(configuredProductionExternalPortsLive),
   Layer.provideMerge(ProfileReconciliationOwnerVerifierUnavailableLive),
@@ -1464,7 +1495,7 @@ export const makeCommerceCustomerContextApiRuntime = (
   const handlerAccessEnforcementLive = AccessDecisionLive.pipe(
     Layer.provideMerge(AccessEnforcementPortsLive),
     Layer.provide(TenantIntentLoaderLive),
-    Layer.provide(CorePersistenceLive),
+    Layer.provide(corePersistenceLive),
     Layer.provide(databaseConfiguration),
     Layer.provide(commercePortalAuthPlatformCryptoLive),
   );
@@ -1541,12 +1572,31 @@ export const makeCommerceCustomerContextApiRuntime = (
       GovernedReadLayer.provide(OwnerActionApprovalSchemaErrorLive),
       GovernedReadLayer.provide(governedActionRuntimeLive),
     ),
+    /**
+     * Accepting an invitation as an already signed-in customer redeems the secret in the owner's own transaction, admits
+     * the customer as the invitee in Core and runs the governed claim Action as the customer, so it is handed the same
+     * crypto, Core access and Action runtime the enrollment claim is.
+     */
+    acceptCounterpartyAccessInvitationApiLive.pipe(
+      GovernedReadLayer.provide(deploymentVerifiedAddressLive),
+      // a repeat tells whether it is the same request again by the claim invocation its Idempotency-Key committed
+      GovernedReadLayer.provide(actionCommitLookupLive.pipe(GovernedReadLayer.provide(databaseConfiguration))),
+      GovernedReadLayer.provide(commercePortalAuthPlatformCryptoLive),
+      GovernedReadLayer.provide(contextAccess),
+      GovernedReadLayer.provide(
+        actionAuthorizationPreflightDatabaseWithCoreLive.pipe(GovernedReadLayer.provide(databaseConfiguration)),
+      ),
+      // the claim Action's module-state gate is asked before the secret is redeemed, with the gateway the Action runs on
+      GovernedReadLayer.provide(moduleEntrypointGatewayLive.pipe(GovernedReadLayer.provide(databaseConfiguration))),
+      GovernedReadLayer.provide(governedActionRuntimeLive),
+    ),
     // <generated-governed-http-handler-layers>
     addSavedAddressActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     admitCustomerGroupMembershipSnapshotActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     applyCustomerGroupMembershipSourceActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     archiveCustomerGroupActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     archiveCustomerProfileActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    assignConsentPortalRolesActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     assignCounterpartyPriceGroupActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     assignCustomerGroupActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     assignCustomerPriceGroupActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
@@ -1624,7 +1674,9 @@ export const makeCommerceCustomerContextApiRuntime = (
     grantCounterpartyCommerceAccessActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     grantRetailPortalPermissionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     guestAttributionStatusReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    guestDiscoverySliceBasisReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     guestPaymentTermsResolutionReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    guestStorefrontDiscoveryContextReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     invoiceRecipientResolutionReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     marketAffectedUseAssessmentReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     marketBootstrapPolicyCurrentReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),

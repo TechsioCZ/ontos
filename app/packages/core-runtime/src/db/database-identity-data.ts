@@ -38,6 +38,41 @@ export const SHELL_GATEWAY_ISSUER_IDENTITY: DatabaseIdentity = freezeIdentity({
   urlKey: 'SHELL_GATEWAY_ISSUER_DATABASE_URL',
 });
 
+/**
+ * Assortment's sealed request login. Core enrolls it with every application because the Commerce
+ * Search guest coverage routines and policies name this role.
+ */
+export const ASSORTMENT_REQUEST_IDENTITY: DatabaseIdentity = freezeIdentity({
+  cloudflareHyperdrive: {
+    binding: 'ASSORTMENT_HYPERDRIVE',
+    idVariable: 'ULTRAMODERN_CLOUDFLARE_ASSORTMENT_HYPERDRIVE_ID',
+  },
+  gatewayScopeAudiences: ['assortment'],
+  handlesBearerAssertions: true,
+  id: 'assortment_request',
+  ownerModuleKey: 'commerce.assortment',
+  registersGatewayScopeGrants: false,
+  role: 'assortment_runtime',
+  runsActions: true,
+  scopeAuthority: 'gateway_grant',
+  urlKey: 'ASSORTMENT_DATABASE_URL',
+});
+
+/**
+ * The Core routines through which the owner identities write their own structured staff search units
+ * (migration search-foundation-storage). Executable by the shared runtime, the Party request identity,
+ * the Party worker (the first build of the Party unit, migration search-staff-first-build) and the
+ * Assortment request identity: an explicit identity keeps only the routines its manifest names, so each
+ * of those grants lists exactly these.
+ */
+export const STRUCTURED_SEARCH_STAFF_ROUTINES: readonly string[] = Object.freeze([
+  'core.search_structured_staff_scope(uuid,text,text,text)',
+  'core.search_structured_staff_keys(uuid,bigint,text,text,text,text,jsonb)',
+  'core.search_structured_staff_prepare(uuid,bigint,text,text,text,text,text,bigint,text,bigint,text,uuid)',
+  'core.search_structured_staff_write(uuid,bigint,text,text,text,text,bigint,text,bigint,uuid,jsonb)',
+  'core.search_structured_staff_change_epoch(uuid,bigint,text,text,text,text,text,bigint,bigint)',
+]);
+
 export const BEARER_ASSERTION_ROLE_SETTINGS = Object.freeze([
   'log_parameter_max_length=0',
   'log_parameter_max_length_on_error=0',

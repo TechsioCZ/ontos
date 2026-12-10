@@ -65,9 +65,10 @@ const payloadMatchesTrustedClaim = (
   ) {
     return false;
   }
-  return payload.scope.kind === 'counterparty'
-    ? scope.trustedStorefrontId === undefined
-    : scope.trustedStorefrontId === payload.scope.storefrontKey;
+  // A Counterparty-wide invitation is claimable on any Storefront of the inviting company (product owner, 8 December
+  // 2026): the company is the scope's own, and the claimant's redemption already bound the invitation to it. An
+  // enrollment claimant acts through no Storefront at all. A Storefront invitation is claimable only on its Storefront.
+  return payload.scope.kind === 'counterparty' || scope.trustedStorefrontId === payload.scope.storefrontKey;
 };
 
 const decodedClaimPayload = (

@@ -3,6 +3,7 @@ import { savedAddressReadClient } from '@app/commerce-customer-context-contracts
 import type { StorefrontCustomerChannelContext } from '@app/commerce-storefront-api-contracts/channel-request';
 import { Effect } from 'effect';
 
+import { answerVersionedRead } from './change-semantics.ts';
 import { callCustomerOwner } from './channel-gateway.ts';
 import { retailOwnerRequest } from './retail-owner.ts';
 import { projectAddress, projectDefaults, savedAddressRef } from './retail-projection.ts';
@@ -10,7 +11,8 @@ import type { AddressBookScope } from './retail-projection.ts';
 
 /*
  * The saved address reads of one kind of address book. Each is one owner call as the proven customer, who states only
- * path selectors; Customer Context checks the customer's Current right to the named profile.
+ * path selectors; Customer Context checks the customer's Current right to the named profile. One address and the
+ * defaults answer their revision as `ETag`, which a later change names in `If-Match`.
  */
 export const addressBookReads = <Selectors>(
   profileOf: (scope: AddressBookScope, params: Selectors) => AddressBookProfileView,
@@ -41,7 +43,8 @@ export const addressBookReads = <Selectors>(
       channel,
       savedAddressReadClient(owner).pipe(Effect.flatMap((client) => client.savedAddressDetail.execute({ payload }))),
     );
-    return { address: projectAddress(address) };
+    const projected = projectAddress(address);
+    return answerVersionedRead({ address: projected }, projected.revision);
   });
 
   const readDefaults = Effect.fn('AddressBook.defaults')(function* readAddressDefaults(
@@ -54,7 +57,8 @@ export const addressBookReads = <Selectors>(
       channel,
       savedAddressReadClient(owner).pipe(Effect.flatMap((client) => client.savedAddressDefaults.execute({ payload }))),
     );
-    return { defaults: projectDefaults(defaults) };
+    const projected = projectDefaults(defaults);
+    return answerVersionedRead({ defaults: projected }, projected.revision);
   });
 
   return { list, read, readDefaults };

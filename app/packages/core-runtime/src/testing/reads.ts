@@ -34,6 +34,9 @@ import type {
 import type { CallRoute, CallRouteRequest } from '../execution/contract.ts';
 import type { CoreTransaction } from '../db/types.ts';
 import type { BoundAccessGate } from '../operations/access-gate.ts';
+import { sealSelectedWorkloadDecision } from '../access/enforcement/workload-admission.ts';
+import type { GateInput } from '../access/enforcement/contract.ts';
+import type { AccessDecision } from '../access/decision/contract.ts';
 import { ReadRuntime, makeReadRuntime } from '../reads/runtime.ts';
 import type { ReadRuntimeOptions, ReadRuntimeStage } from '../reads/runtime.ts';
 import { scriptedPgClientLayer } from './scripted-pg-client.ts';
@@ -76,6 +79,12 @@ export interface ReadTestHarnessOptions extends Pick<
   readonly scope: OperationalScope;
   /** The scope admission answer on its own, for a test that scripts a gate answer *and* a refused scope. */
   readonly scopeAccess?: ContextAccessDecision;
+  /**
+   * The subject workload keys the scripted gate seals as selected on every allowed decision, as the live gate
+   * does for an enrolled workload subject. Absent means the gate seals none, so an owner factory reads the
+   * workload branch as not selected.
+   */
+  readonly selectedWorkloads?: readonly string[];
   readonly tenantPermissionDecisions?: Readonly<Partial<Record<TenantPermissionKey, ContextAccessDecision>>>;
 }
 
@@ -296,9 +305,19 @@ export const makeReadTestHarness = Effect.fn('ReadTestHarness.make')(function* m
         return installedReadScopeRows(true);
       }
       if (
-        text === 'select transaction_timestamp() as operation_at' ||
-        text === 'select statement_timestamp() as operation_at'
+        text ===
+        "select current_user::text as role, coalesce(trust.current_tenant_id()::text, '') as tenant_id, coalesce(trust.current_legal_entity_id()::text, '') as legal_entity_id, statement_timestamp() as operation_at"
       ) {
+        return [
+          {
+            legal_entity_id: scope.legalEntityId,
+            operation_at: options.operationTime,
+            role: connection.role,
+            tenant_id: scope.tenantId,
+          },
+        ];
+      }
+      if (text === 'select transaction_timestamp() as operation_at') {
         return [{ operation_at: options.operationTime }];
       }
       if (text.startsWith('insert into "core"."data_access_events"')) {
@@ -405,8 +424,36 @@ export const makeReadTestHarness = Effect.fn('ReadTestHarness.make')(function* m
       ),
     recheckWrite: () => Effect.void,
   });
+  const scripted = makeScriptedBoundAccessGate(options.access ?? options.permissionDecision ?? 'denied');
+  const baseGate = scripted.bound;
+  const { selectedWorkloads } = options;
+  const sealSelected = (input: GateInput, answer: AccessDecision) =>
+    selectedWorkloads === undefined
+      ? answer
+      : sealSelectedWorkloadDecision(answer, { carrier: input.carrier, scope: input.scope }, selectedWorkloads);
+  const sealedGate: BoundAccessGate = {
+    ...baseGate,
+    decide: (input, transaction) =>
+      baseGate.decide(input, transaction).pipe(Effect.map((answer) => sealSelected(input, answer))),
+  };
+  const { decideMany: decideManyOf } = baseGate;
+  const sealedScriptedGate: BoundAccessGate =
+    decideManyOf === undefined
+      ? sealedGate
+      : {
+          ...sealedGate,
+          decideMany: (inputs, transaction) =>
+            decideManyOf(inputs, transaction).pipe(
+              Effect.map((answers) =>
+                answers.map((answer, at) => {
+                  const input = inputs[at];
+                  return input === undefined ? answer : sealSelected(input, answer);
+                }),
+              ),
+            ),
+        };
   // The same scripted gate answers the runtime and any owner code that asks the gate itself (O62).
-  const scriptedGate = makeScriptedBoundAccessGate(options.access ?? options.permissionDecision ?? 'denied');
+  const scriptedGate = { accessDecision: scripted.accessDecision, bound: sealedScriptedGate };
   const runtimeGate = options.accessDecision ?? scriptedGate.bound;
   const observe = (transaction: CoreTransaction | undefined) => {
     gateTransactions.push(transaction === undefined ? 'none' : 'owned');

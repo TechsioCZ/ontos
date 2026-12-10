@@ -1,6 +1,12 @@
 /* oxlint-disable effect-native/no-effect-provide-in-library -- Native Drizzle construction is this owner's database factory boundary; expires: 2027-03-31. */
 import { makeEffectDrizzleAuthAdapter } from '@app/better-auth-effect-drizzle/server';
-import { configureDatabasePool, openDatabaseClient, DatabaseConfig } from '@app/core-runtime';
+import {
+  DATABASE_POOLS,
+  configureDatabasePool,
+  observeDatabasePool,
+  openDatabaseClient,
+  DatabaseConfig,
+} from '@app/core-runtime';
 import { PgClient } from '@effect/sql-pg';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
 import { Effect, Layer, Redacted } from 'effect';
@@ -26,7 +32,10 @@ export const makeCommercePortalAuthDatabase = Effect.fn('CommercePortalAuthDatab
   CommercePortalAuthDatabaseConnectionError,
   Scope.Scope
 > {
-  const poolConfiguration = yield* configureDatabasePool(configuration.connectionString).pipe(
+  const poolConfiguration = yield* configureDatabasePool(
+    configuration.connectionString,
+    DATABASE_POOLS.portalAuth,
+  ).pipe(
     Effect.mapError(
       (error) =>
         new CommercePortalAuthDatabaseConnectionError({
@@ -39,6 +48,7 @@ export const makeCommercePortalAuthDatabase = Effect.fn('CommercePortalAuthDatab
     Effect.provideService(Reactivity.Reactivity, reactivity),
     Effect.mapError(connectionFailure),
   );
+  yield* observeDatabasePool(DATABASE_POOLS.portalAuth)(client.poolStats);
   const executor = yield* makeWithDefaults({ relations: commercePortalAuthRelations }).pipe(
     Effect.provideService(PgClient.PgClient, client),
   );

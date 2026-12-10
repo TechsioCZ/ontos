@@ -27,6 +27,8 @@ import {
   makeActionAuthorizationPreflightPermit,
   ActionAuthorizationPreflightDatabaseLive,
   ContextAccessLive,
+  CoreDatabasePool,
+  DATABASE_POOLS,
   CorePersistenceLive,
   DatabaseConfig,
   DatabaseConfigLive,
@@ -79,8 +81,9 @@ import { SymmyJobPrivacyLive } from '../src/services/symmy-job-privacy.service.t
 // <generated-governed-http-handler-support-imports>
 import { ActionPrincipalVerifierLive as GovernedActionPrincipalVerifierLive } from './auth/action-principal.ts';
 import {
-  gatewayAssertionRedemptionPgClient,
+  GatewayAssertionRedemptionDatabaseLive,
   GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLive,
+  gatewayAssertionRedemptionPgClient,
 } from './auth/gateway-assertion-redemption.ts';
 // </generated-governed-http-handler-support-imports>
 // <generated-governed-http-handler-imports>
@@ -97,23 +100,28 @@ import { symmyCompanyRoutesReadApiLive } from './symmy-company-routes-read-serve
 import { symmyCompanyStockSourceReadApiLive } from './symmy-company-stock-source-read-server.ts';
 // </generated-governed-http-handler-imports>
 
+/** This host's Core pool, stated once: every Core persistence layer of the host opens it. */
+const corePersistenceLive = CorePersistenceLive.pipe(
+  Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
+);
+
 const governedModuleStateGateLive = ModuleStateGateLive.pipe(
-  GovernedReadLayer.provide(TenantModuleStateServiceLive.pipe(GovernedReadLayer.provide(CorePersistenceLive))),
+  GovernedReadLayer.provide(TenantModuleStateServiceLive.pipe(GovernedReadLayer.provide(corePersistenceLive))),
 );
 const governedAccessEnforcementLive = AccessDecisionLive.pipe(
   GovernedReadLayer.provideMerge(AccessEnforcementPortsLive),
   GovernedReadLayer.provide(TenantIntentLoaderLive),
-  GovernedReadLayer.provide(CorePersistenceLive),
+  GovernedReadLayer.provide(corePersistenceLive),
   GovernedReadLayer.provide(DatabaseConfigLive),
   GovernedReadLayer.provide(nodeCryptoLayer),
 );
 const governedReadRuntimeDependenciesLive = GovernedReadLayer.mergeAll(
-  CorePersistenceLive,
+  corePersistenceLive,
   ContextAccessLive,
   ModuleEntrypointGatewayLive.pipe(GovernedReadLayer.provide(governedModuleStateGateLive)),
   OperationalScopeResolverLive.pipe(
     GovernedReadLayer.provide(
-      GovernedReadLayer.mergeAll(CorePersistenceLive, ContextAccessLive, governedAccessEnforcementLive),
+      GovernedReadLayer.mergeAll(corePersistenceLive, ContextAccessLive, governedAccessEnforcementLive),
     ),
   ),
   governedAccessEnforcementLive,
@@ -156,7 +164,7 @@ const governedActionRuntimeCoreLive = makeActionRuntimeLive(
       governedModuleStateGateLive,
       ActionRepositoryLive,
       ActionPermissionLive,
-      ActionAuthorizationPreflightDatabaseLive.pipe(GovernedReadLayer.provideMerge(CorePersistenceLive)),
+      ActionAuthorizationPreflightDatabaseLive.pipe(GovernedReadLayer.provideMerge(corePersistenceLive)),
       governedActiveApplicationCompositionLive,
     ),
   ),
@@ -310,7 +318,7 @@ const customerIntakeActionRuntime = Layer.effect(
 const governedActionRuntimeLive = customerIntakeActionRuntime.pipe(
   GovernedReadLayer.provide(nodeCryptoLayer),
   GovernedReadLayer.provide(
-    ActionAuthorizationPreflightDatabaseLive.pipe(GovernedReadLayer.provide(CorePersistenceLive)),
+    ActionAuthorizationPreflightDatabaseLive.pipe(GovernedReadLayer.provide(corePersistenceLive)),
   ),
 );
 
@@ -338,8 +346,12 @@ const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
     ),
   ),
   // </generated-governed-http-handler-support-layers>
-  GovernedReadLayer.provide(PgClient.layerFrom(gatewayAssertionRedemptionPgClient)),
-  GovernedReadLayer.provide(Reactivity.layer),
+  GovernedReadLayer.provide(
+    GatewayAssertionRedemptionDatabaseLive.pipe(
+      GovernedReadLayer.provide(PgClient.layerFrom(gatewayAssertionRedemptionPgClient)),
+      GovernedReadLayer.provide(Reactivity.layer),
+    ),
+  ),
 );
 
 const symmyIntegrationReadinessLayer = HttpApiBuilder.group(symmyIntegrationApi, 'foundation', (handlers) =>

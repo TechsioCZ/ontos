@@ -649,6 +649,9 @@ const materializeOutboxWorkerEffect = ({
                   },
                 }),
             format: 'esm',
+            // Owner manifests reference their page components, so the bundle imports React's JSX runtime explicitly
+            // and its production dependencies then carry React for the packages that peer on it.
+            jsx: 'automatic',
             metafile: true,
             outfile: path.join(runtimeDir, WORKER_ENTRY),
             platform: 'node',

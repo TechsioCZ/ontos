@@ -20,6 +20,7 @@ import { ClaimOwnedByDifferentParty, DuplicateCandidateConflict } from '../../sh
 import { PartyRefSchema } from '../../shared/resources/party.ts';
 import { resolveDuplicateCandidateCreate } from '../services/party-matching-persistence.service.ts';
 import { createCreatePartyPartyRegistryPartyCreatedV1OutboxMessage } from './create-party.party-registry-party-created-v1.outbox-message.ts';
+import { partyStaffIndexForTransaction } from '../services/party-staff-index.service.ts';
 
 export type { ResolveDuplicateCandidateCreatePayload } from '../../shared/actions/resolve-duplicate-candidate-create.ts';
 
@@ -121,7 +122,7 @@ export const resolveDuplicateCandidateCreateAction = defineAction(
   },
   handle,
   (transaction, scope) =>
-    Effect.succeed({
+    Effect.map(partyStaffIndexForTransaction(transaction, scope), (indexParty) => ({
       resolve: (payload: ResolveDuplicateCandidateCreatePayload, invocationId: string) => {
         const input: Parameters<typeof resolveDuplicateCandidateCreate>[1] = {
           actionInvocationId: invocationId,
@@ -136,10 +137,12 @@ export const resolveDuplicateCandidateCreateAction = defineAction(
           Object.assign(input, { legalEntityId: scope.legalEntityId });
         }
         return resolveDuplicateCandidateCreate(transaction, input).pipe(
+          // The resolved Party (created) is refreshed.
+          Effect.tap(({ partyRef }) => (partyRef === null ? Effect.void : indexParty(partyRef.resourceId))),
           withPartyClientSourcePrivacyRequirement('party.registry.resolve-duplicate-candidate-create'),
         );
       },
-    }),
+    })),
 );
 // <generated-outbox-message-exports>
 // </generated-outbox-message-exports>

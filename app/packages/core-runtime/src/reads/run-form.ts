@@ -32,6 +32,7 @@ import {
   ReadHandlerExecutionError,
   ReadHandlerNotFound,
   ReadHandlerUnavailable,
+  ReadInputValidationError,
   ReadPermissionDenied,
   ReadPermissionUnavailable,
   ReadResultValidationError,
@@ -53,7 +54,8 @@ export const preserveFailureCause = <Failure extends object>(failure: Failure, c
 
 /**
  * What a read's own code may answer the caller: Core's not found, unavailable and denied answers pass;
- * a failure the descriptor's `domainErrorSchema` declares passes decoded; anything else is a generic
+ * a refusal of the input passes as Core's own generic invalid input, without the owner's reason; a
+ * failure the descriptor's `domainErrorSchema` declares passes decoded; anything else is a generic
  * execution failure, so no owner detail crosses the Core Read boundary.
  */
 export const sanitizeReadHandlerFailure = <
@@ -67,6 +69,7 @@ export const sanitizeReadHandlerFailure = <
   | ReadHandlerExecutionError
   | ReadHandlerNotFound
   | ReadHandlerUnavailable
+  | ReadInputValidationError
   | ReadPermissionDenied => {
   if (
     Schema.is(ReadHandlerUnavailable)(failure) ||
@@ -74,6 +77,9 @@ export const sanitizeReadHandlerFailure = <
     Schema.is(ReadPermissionDenied)(failure)
   ) {
     return failure;
+  }
+  if (Schema.is(ReadInputValidationError)(failure)) {
+    return new ReadInputValidationError({ code: 'read_input_invalid', reason: 'The read input is invalid' });
   }
   if (domainErrorSchema !== undefined) {
     const decoded = Schema.decodeUnknownOption(domainErrorSchema)(failure);
@@ -255,10 +261,10 @@ const executeRunFormReadEffect = Effect.fn('ReadRuntime.executeRunFormRead')(fun
 
   // 1. The owner side, closed over everything read-specific; the engine never sees a read.
   const owner: OwnerBinding<Services, Requirements> = {
-    build: (transaction, scope, compositionRevision) =>
-      serviceFactory(transaction, scope, compositionRevision, input.listAccess),
-    // Decoded through the closed owner contract, as for every other read: an answer outside it, or a
-    // failing overlay, is unavailable (fail closed).
+    // A registered Shell system read gets its access gate bound to this owner transaction, after its owner
+    // rule allowed it: in that transaction's scope, at its trusted instant, and only while its body runs.
+    build: (transaction, scope, compositionRevision, opening) =>
+      serviceFactory(transaction, scope, compositionRevision, input.listAccess, input.shellAccess?.(opening, scope)),
     decide: (transaction, operationAt) =>
       Effect.exit(
         Effect.suspend(() => overlay.authorize(transaction, Object.freeze({ ...input.ownerQuestion, operationAt }))),

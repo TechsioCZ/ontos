@@ -1,3 +1,4 @@
+import { CoreDatabasePool, DATABASE_POOLS } from '../packages/core-runtime/src/db/pool-configuration.ts';
 import { Console, Effect, Layer } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 
@@ -7,7 +8,10 @@ import { CoreDatabaseLive } from '../packages/core-runtime/src/db/client.ts';
 import { DatabaseConfigLive } from '../packages/core-runtime/src/db/config.ts';
 import { CORE_SCHEMA_NAME } from '../packages/core-runtime/src/db/schema.ts';
 
-const DatabaseRuntimeLive = CoreDatabaseLive.pipe(Layer.provide(DatabaseConfigLive));
+const DatabaseRuntimeLive = CoreDatabaseLive.pipe(
+  Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.operator)),
+  Layer.provide(DatabaseConfigLive),
+);
 
 await Effect.runPromise(
   verifyCoreDatabaseSchema(APP_DATABASE_IDENTITY_ENROLLMENT).pipe(

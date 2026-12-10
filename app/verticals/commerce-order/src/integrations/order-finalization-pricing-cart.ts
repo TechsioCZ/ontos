@@ -25,7 +25,7 @@ import { executeManageCommitmentConfirmationWithAuthorization } from '@app/prici
 import { ManageCommitmentConfirmationResultSchema } from '@app/pricing-contracts/manage-commitment-confirmation';
 import { executeCommitmentConfirmationVerificationWithAuthorization } from '@app/pricing-contracts/commitment-confirmation-verification/client';
 import { executeQuotationVerificationWithAuthorization } from '@app/pricing-contracts/quotation-verification/client';
-import { CoreSearchResourceRefSchema } from '@app/core-runtime';
+import { CoreSearchResourceRefSchema } from '@app/core-runtime/search-contract';
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
 import { Clock, Config, Context, DateTime, Effect, Layer, Option, Schema, Predicate } from 'effect';
 import { SecureRandom } from 'effect/crypto';

@@ -340,9 +340,9 @@ jobs:
       # A fresh project: the database identities, SpiceDB and the secrets the app needs before its first start, and the
       # accounts on the app container after it, over the project VPN. zcli 1.1.3 drives wg-quick and resolvectl as root;
       # its state lives in a runner-owned directory, and the token stays in env, never in arguments.
+      # Every install joins it: a release whose role manifest gains an explicit login creates it before the install.
       - name: Join the DEV project VPN
         id: vpn
-        if: steps.plan.outputs.bootstrap == 'true'
         env:
           ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
         run: &vpn-up |
@@ -363,6 +363,19 @@ jobs:
           export ZEROPS_CLI_LOG_FILE_PATH=/dev/null
           sudo --preserve-env=ZEROPS_TOKEN,ZEROPS_CLI_DATA_FILE_PATH,ZEROPS_WG_CONFIG_FILE_PATH,ZEROPS_CLI_YAML_FILE_PATH,ZEROPS_CLI_LOG_FILE_PATH \
             "$cli_path" vpn up --project-id "$ZEROPS_PROJECT_ID" --mtu 1350
+      # The app's start only reconciles explicit logins; a login the release adds is created here, its password a new
+      # app secret. A fresh project gets all of them from the bootstrap below instead.
+      - name: Ensure the release's explicit database logins
+        if: steps.plan.outputs.kind != 'bootstrap-app'
+        env:
+          ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
+          STABLE_BOOTSTRAP_JSON: ${{ secrets.STABLE_BOOTSTRAP_JSON }}
+        run: |
+          set -euo pipefail
+          DATABASE_ADMIN_URL="$(jq -er .databaseAdminUrl <<<"$STABLE_BOOTSTRAP_JSON")"
+          echo "::add-mask::$DATABASE_ADMIN_URL"
+          export DATABASE_ADMIN_URL
+          node ops/zerops-dev/login-roles.mjs --config "$STABLE_CONFIG" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Bootstrap the project before the first app deploy
         if: steps.plan.outputs.kind == 'bootstrap-app'
         env:

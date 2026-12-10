@@ -415,6 +415,7 @@ export const startProductOwner = Effect.fn('SymmyC14ProductFixture.startOwner')(
   readonly portalAuthRealm?: boolean;
   readonly prefix:
     | '/catalog-api'
+    | '/commerce-search-api'
     | '/symmy-integration-api'
     | '/pricing-api'
     | '/party-registry-api'
@@ -428,7 +429,8 @@ export const startProductOwner = Effect.fn('SymmyC14ProductFixture.startOwner')(
     | '/commerce-market-catalog-api'
     | '/storefront-registry-api'
     | '/commerce-storefront-api-api'
-    | '/payment-term-catalog-api';
+    | '/payment-term-catalog-api'
+    | '/content-api';
 }) {
   const started = yield* Clock.monotonicTimeNanos;
   // Unless a fixture brings its own realm, owners run native business routes against a clone without Portal Auth.
@@ -447,6 +449,13 @@ export const startProductOwner = Effect.fn('SymmyC14ProductFixture.startOwner')(
     input.artifacts.receiverArtifact,
   ];
   const credentialChannel = yield* moduleCredentialChannel(input.contract.deployment.appId, input.moduleKey);
+  const ownerEnvironment = { ...input.environment };
+  if (input.contract.deployment.appId === 'assortment') {
+    const assortment = yield* Config.schema(Schema.URLFromString, 'ASSORTMENT_DATABASE_URL');
+    const clone = yield* Schema.decodeUnknownEffect(Schema.URLFromString)(ownerEnvironment['DATABASE_URL']);
+    assortment.pathname = clone.pathname;
+    ownerEnvironment['ASSORTMENT_DATABASE_URL'] = assortment.href;
+  }
   const child = yield* ChildProcess.make('env', args, {
     additionalFds: credentialChannel.additionalFds,
     cwd: `${c14AppRoot}/verticals/${input.contract.deployment.appId}`,

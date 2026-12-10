@@ -9,6 +9,7 @@ import { PartyContactPointSchema } from '../../shared/domain/contact-point.ts';
 import type { PartyContactPoint } from '../../shared/domain/contact-point.ts';
 import { endContactPointAction } from '../../src/actions/end-contact-point.action.ts';
 import type { EndContactPointCommand } from '../../src/actions/end-contact-point.action.ts';
+import { withStubbedPersistenceStaffWriters } from '../support/party-staff-writers.ts';
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
 const principal = Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
@@ -155,7 +156,7 @@ for (const target of targets) {
             },
           });
         }
-      }),
+      }).pipe(withStubbedPersistenceStaffWriters),
     );
   }
 }

@@ -2,6 +2,7 @@ import { commerceAuthSha256Live } from '../../src/portal-auth/sha256.ts';
 import { expect, it } from 'effect-rstest';
 import { Effect, Layer, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
+import { TestClock } from 'effect/testing';
 import { createActionCollector } from '../../../../packages/core-runtime/src/actions/collector.ts';
 import type { ActionCollector } from '../../../../packages/core-runtime/src/actions/collector.ts';
 import { AccessPortalProjection } from '@app/core-runtime/access/portal';
@@ -73,6 +74,8 @@ const invitationRef = {
 const scope = { kind: 'counterparty' } as const;
 const grantedAt = '2026-09-09T10:00:00.000Z';
 const expiresAt = '2026-09-10T10:00:00.000Z';
+/** When the invitations of these tests are created: one day before they lapse, within the 7-day lifetime. */
+const createdAtMillis = Date.parse(grantedAt);
 const actionInvocationId = '50000000-0000-4000-8000-000000000005';
 const testCrypto = SecureRandom.make((size) => new Uint8Array(size));
 const unusedAccessDependencies = Layer.mergeAll(
@@ -435,6 +438,7 @@ it.effect('publishes the revoked event only for a grant this Action revoked', ()
 
 it.effect('attaches invitation-created outbox only for a new invitation', () =>
   Effect.gen(function* invitationCreateAttachment() {
+    yield* TestClock.setTime(createdAtMillis);
     const payload = {
       counterpartyRef,
       deliveryMethod: invitation.deliveryMethod,
@@ -513,6 +517,7 @@ it.effect(
   'accepts at Create and at Resend every binding #326 publishes and stops only the message of one without a contact (AD-2)',
   () =>
     Effect.gen(function* notMessageable() {
+      yield* TestClock.setTime(createdAtMillis);
       const sealedProof = { issuedAt: grantedAt, proofReference: 'sealed-proof-ref-1' } as const;
       const collectorOf = <Action extends typeof createCounterpartyAccessInvitationAction>(action: Action) =>
         createActionCollector(
@@ -614,6 +619,7 @@ const deliveryRequest = { issuedAt: grantedAt, proofReference: 'sealed-proof-ref
 
 it.effect('writes nothing when the inviter may not read the delivery contact', () =>
   Effect.gen(function* unreadableContact() {
+    yield* TestClock.setTime(createdAtMillis);
     const refusal = new CounterpartyAccessContractViolation({
       code: 'invitation_invalid',
       reason: 'FICTIONAL contact refusal',
@@ -685,6 +691,7 @@ const deliveryReferences = {
 
 it.effect('publishes a reference-only delivery request with each newly sealed invitation proof', () =>
   Effect.gen(function* invitationDeliveryRequest() {
+    yield* TestClock.setTime(createdAtMillis);
     const createCollector = createActionCollector(
       createCounterpartyAccessInvitationAction.descriptor.domainEvents,
       'commerce.customer-context',

@@ -12,6 +12,8 @@ import {
 } from '../../shared/domain/project.ts';
 import type { Project } from '../../shared/domain/project.ts';
 import { makeProjectPersistenceService } from '../services/project-persistence.service.ts';
+import { writeProjectStaffEntry } from '../services/project-staff-index.service.ts';
+import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import { ArchiveProjectPayloadSchema, ArchiveProjectResultSchema } from '../../shared/actions/archive-project.ts';
 import type { ArchiveProjectPayload } from '../../shared/actions/archive-project.ts';
 import { ProjectSearchRequestIdSchema } from '../../shared/actions/request-search-rebuild.ts';
@@ -33,7 +35,11 @@ const domainEvents = { 'projects.project.archived.v1': ProjectArchivedEventSchem
 interface Services {
   readonly archive: (
     projectId: string,
-  ) => Effect.Effect<Project, ProjectLifecycleConflict | ProjectNotFound | ProjectPersistenceUnavailable>;
+  ) => Effect.Effect<
+    Project,
+    ProjectLifecycleConflict | ProjectNotFound | ProjectPersistenceUnavailable,
+    CoreSearchStaffWriters
+  >;
 }
 export const makeArchiveProjectHandler = (services: Services) => (payload: ArchiveProjectPayload) =>
   services.archive(payload.projectId);
@@ -110,7 +116,11 @@ export const archiveProjectAction = defineAction(
       tenantId: scope.tenantId,
     });
     return Effect.succeed({
-      archive: (projectId: string) => persistence.transitionLifecycle(projectId, 'archived'),
+      // The Project's staff search entry follows its lifecycle in this same transaction.
+      archive: (projectId: string) =>
+        persistence
+          .transitionLifecycle(projectId, 'archived')
+          .pipe(Effect.tap((project) => writeProjectStaffEntry(transaction, scope, project.projectId))),
     });
   },
 );

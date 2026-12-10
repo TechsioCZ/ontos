@@ -28,6 +28,8 @@ import {
   loadDatabaseConnectionPair,
   loadDatabaseConfig,
   SHARED_RUNTIME_IDENTITY,
+  DATABASE_POOLS,
+  CoreDatabasePool,
 } from '@app/core-runtime';
 import { extractOutboxWorkerSubscriptions } from '@app/core-runtime/outbox/worker';
 import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/modules/active-application-composition-source';
@@ -1001,7 +1003,10 @@ const serve = Effect.scoped(
       return Response.json({ id: 'owned-native-verification-delivery' });
     };
     const compositionSource = ActiveApplicationCompositionSourceLive.pipe(Layer.provide(FetchHttpClient.layer));
-    const core = CorePersistenceLive.pipe(Layer.provide(DatabaseConfigLive));
+    const core = CorePersistenceLive.pipe(
+      Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
+      Layer.provide(DatabaseConfigLive),
+    );
     const ownerTransactions = CommerceEnrollmentOwnerTransactionRunnerLive.pipe(
       Layer.provide(fixturePreflightDatabaseLive.pipe(Layer.provide(core))),
     );

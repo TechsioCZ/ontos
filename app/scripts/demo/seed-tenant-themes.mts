@@ -11,6 +11,7 @@
  *
  *   DATABASE_URL=… node scripts/demo/seed-tenant-themes.mts
  */
+import { CoreDatabasePool, DATABASE_POOLS } from '../../packages/core-runtime/src/db/pool-configuration.ts';
 import { NodeRuntime, NodeServices } from '@effect/platform-node';
 import { and, eq } from 'drizzle-orm';
 import { Cause, Config, Console, Effect, Exit, Layer, Redacted, Schema } from 'effect';
@@ -142,7 +143,10 @@ const RuntimeLive = Layer.unwrap(
       Effect.mapError(() => failure('DATABASE_URL is not a runtime database address')),
     );
     return Layer.mergeAll(
-      CoreDatabaseLive.pipe(Layer.provide(Layer.succeed(DatabaseConfig, configuration))),
+      CoreDatabaseLive.pipe(
+        Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.operator)),
+        Layer.provide(Layer.succeed(DatabaseConfig, configuration)),
+      ),
       Layer.succeed(DatabaseIdentityEnrollmentContext, APP_DATABASE_IDENTITY_ENROLLMENT),
       TenantThemeKitLive,
     );

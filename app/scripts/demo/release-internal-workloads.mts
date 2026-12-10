@@ -14,6 +14,7 @@
  *
  *   node scripts/demo/release-internal-workloads.mts [--run <reference>]
  */
+import { CoreDatabasePool, DATABASE_POOLS } from '../../packages/core-runtime/src/db/pool-configuration.ts';
 import { randomUUID } from 'node:crypto';
 
 import { NodeRuntime, NodeServices } from '@effect/platform-node';
@@ -88,7 +89,10 @@ const ReleaseRuntimeLive = Layer.unwrap(
       Effect.mapError(() => failure('DATABASE_URL is not a runtime database address')),
     );
     const database = Layer.mergeAll(
-      CoreDatabaseLive.pipe(Layer.provide(Layer.succeed(DatabaseConfig, configuration))),
+      CoreDatabaseLive.pipe(
+        Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.operator)),
+        Layer.provide(Layer.succeed(DatabaseConfig, configuration)),
+      ),
       Layer.succeed(DatabaseIdentityEnrollmentContext, APP_DATABASE_IDENTITY_ENROLLMENT),
     );
     return Layer.mergeAll(

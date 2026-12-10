@@ -41,6 +41,7 @@ const makeClient = ({ credential, options, requestCorrelation }: MakeClientOptio
       api: CreateRuleActionApi,
       credential,
       defaultApiPrefix: '/assortment-api',
+      idempotencyKey: options.idempotencyKey,
       intent: options.intent,
       requestCorrelation,
     },
@@ -54,12 +55,7 @@ export const executeCreateRuleWithAuthorization = (
   Schema.encodeUnknownEffect(CreateRulePayloadSchema)(payload).pipe(
     Effect.flatMap((encoded) =>
       makeClient({ credential: Redacted.make(credential), options, requestCorrelation }).pipe(
-        Effect.flatMap((client) =>
-          client.createRuleAction.execute({
-            headers: { 'idempotency-key': options.idempotencyKey },
-            payload: encoded,
-          }),
-        ),
+        Effect.flatMap((client) => client.createRuleAction.execute({ payload: encoded })),
       ),
     ),
   );

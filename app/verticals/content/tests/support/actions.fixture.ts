@@ -1,4 +1,4 @@
-import { ActionRuntime, ReadRuntime, loadDatabaseConnectionPair } from '@app/core-runtime';
+import { ActionRuntime, ReadRuntime, loadDatabaseConnectionPair, DATABASE_POOLS } from '@app/core-runtime';
 import type {
   ActionCoreError,
   ActionRegistration,
@@ -8,13 +8,15 @@ import type {
 } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { makeCoreDatabase } from '@app/core-runtime/db/client';
+import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
-import { Effect, Predicate, Redacted } from 'effect';
-import type { Layer, Schema, Scope } from 'effect';
+import { Effect, Layer, Predicate, Redacted } from 'effect';
+import type { Schema, Scope } from 'effect';
 import type { SecureRandom } from 'effect/crypto';
 import { randomUUID } from 'node:crypto';
 
 import { contentRegistration } from '../../vertical.registration.ts';
+import { contentStaffWritersLive, provisionContentStaffCorpus } from './staff-corpus.fixture.ts';
 
 /** The audit evidence rows Content recorded with one outcome. */
 export const auditsWithOutcome = <Audit extends { readonly evidenceJson: unknown }>(
@@ -85,7 +87,7 @@ export interface ContentActions {
   ) => Effect.Effect<
     ResultSchema['Type'],
     ActionCoreError | DomainErrorSchema['Type'],
-    Exclude<Requirements, Layer.Success<LiveFixture['layer']>> | SecureRandom.SecureRandom
+    Exclude<Requirements, Layer.Success<LiveFixture['layer']> | CoreSearchStaffWriters> | SecureRandom.SecureRandom
   >;
   readonly tenantId: string;
 }
@@ -110,7 +112,10 @@ const acquireContentActions = Effect.fn('ContentTest.actions')(function* content
     }),
     (value) => value.close().pipe(Effect.orDie),
   );
-  const admin = yield* makeCoreDatabase(connections.admin);
+  const admin = yield* makeCoreDatabase(connections.admin, DATABASE_POOLS.operator);
+  yield* provisionContentStaffCorpus(admin, fixture.tenantId);
+  /** The fixture's runtime with the staff writers the production host binds to Content. */
+  const layer = Layer.merge(fixture.layer, contentStaffWritersLive);
   const run: ContentActions['run'] = (registration, payload, idempotencyKey) =>
     Effect.gen(function* runContentAction() {
       const key = idempotencyKey ?? randomUUID();
@@ -122,7 +127,7 @@ const acquireContentActions = Effect.fn('ContentTest.actions')(function* content
         savedReply: 'answer',
         transport: { correlationId: 'content-action-tests', idempotencyKey: key },
       });
-    }).pipe(Effect.provide(fixture.layer));
+    }).pipe(Effect.provide(layer));
   const read: ContentActions['read'] = (registration, input) =>
     Effect.gen(function* runContentRead() {
       const runtime = yield* ReadRuntime;

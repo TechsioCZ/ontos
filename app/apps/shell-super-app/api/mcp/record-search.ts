@@ -8,7 +8,7 @@ import type { ConnectionDescription } from '@app/shared-contracts/oauth-connecti
 import { Context, Data, Effect, Option, Predicate, Schema } from 'effect';
 import { HttpServerRequest } from 'effect/http';
 
-import { SHELL_SEARCH_MAX_RESOURCE_TYPES, ShellSearchPayloadSchema } from '../../shared/browser-api.ts';
+import { ShellSearchPayloadSchema } from '../../shared/browser-api.ts';
 import { AgentReadRequestIdentity } from '../auth/agent-request-identity.ts';
 import { capturedShellCatalog } from '../modules/captured-shell-catalog.ts';
 import { ShellInstalledModuleCatalog } from '../modules/installed-module-catalog.ts';
@@ -132,32 +132,35 @@ export const searchMcpRecords = Effect.fn('Mcp.searchRecords')(function* searchR
   if (selected.some((type) => !allowedSet.has(type))) {
     return yield* forbidden();
   }
-  // Never silently truncate admission to the Shell's selector budget. An explicit subset can still be searched.
-  if (selected.length > SHELL_SEARCH_MAX_RESOURCE_TYPES) {
-    return yield* new ModuleUnavailable({
-      message: 'Povolené typy přesahují limit jednoho hledání. Zadejte výslovný výběr resourceTypes.',
-    });
-  }
   if (selected.length === 0) {
     return { partial: false, results: [] };
   }
-  // Always pass a concrete, grant-filtered selector BEFORE any provider dispatch. Core owns current record-level
-  // authorization, relevance/order and full results. Do not paginate, postfilter, count or fabricate record URLs.
-  return yield* (yield* ShellGovernedReads)
-    .search({
-      ...input,
-      compositionRevision: installed.composition.revision,
-      correlationId: identity.correlationId,
-      principal,
-      resourceTypes: selected,
-    })
-    .pipe(
-      Effect.mapError((cause) =>
-        Predicate.isTagged(cause, 'ReadPermissionDenied')
-          ? problemOf(403, { code: 'read_permission_denied' })
-          : unavailable(cause),
-      ),
-    );
+  // OntOS Search answers the acting principal's own record-level access; the connection's grant narrows that
+  // answer to the resource types it admits. Relevance and order stay OntOS Search's.
+  const selectedSet = new Set(selected);
+  const { resourceTypes: _granted, ...query } = input;
+  const searchRequest = {
+    ...query,
+    compositionRevision: installed.composition.revision,
+    correlationId: identity.correlationId,
+    principal,
+  };
+  return yield* (yield* ShellGovernedReads).search(searchRequest).pipe(
+    // A request without `purpose` is a discovery read, so the answer is a discovery page.
+    Effect.map((response) =>
+      'results' in response
+        ? {
+            partial: response.partial,
+            results: response.results.filter(({ ref }) => selectedSet.has(ref.resourceType)),
+          }
+        : { partial: false, results: [] },
+    ),
+    Effect.mapError((cause) =>
+      Predicate.isTagged(cause, 'ReadPermissionDenied')
+        ? problemOf(403, { code: 'read_permission_denied' })
+        : unavailable(cause),
+    ),
+  );
 });
 
 /**

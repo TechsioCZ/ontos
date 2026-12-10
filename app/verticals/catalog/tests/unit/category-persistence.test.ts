@@ -1,4 +1,6 @@
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
+import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
+import type { CoreSearchStaffEntryWriteInput } from '@app/core-runtime/search/foundation/contracts';
 import { Effect, Match, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -8,6 +10,8 @@ import {
   productCategoryHierarchyRevisions,
 } from '../../src/database/schema.ts';
 import { categoryPersistenceForScope } from '../../src/persistence/category-persistence.ts';
+import { productCategoryStaffIndexUnit } from '../../src/search/product-category.staff-index.ts';
+import { recordingStaffWriters, withUnrecordedStaffWrites } from '../support/recording-staff-writers.ts';
 
 const tenantId = '00000000-0000-4000-8000-000000000001';
 const categoryA = '00000000-0000-4000-8000-000000000002';
@@ -80,6 +84,28 @@ const updatedCategoryQuery = <Row>(row: Row) => ({
   set: () => ({ where: () => ({ returning: () => Effect.succeed([row]) }) }),
 });
 
+/** The staff search entry a Category change writes in its own transaction. */
+const staffUpsertOf = (categoryId: string, name: string, revision: number) => ({
+  columns: { listAccess: { recordKey: categoryId, teamIds: [] }, unit: productCategoryStaffIndexUnit },
+  kind: 'upsert',
+  resourceId: categoryId,
+  structured: {
+    codes: [],
+    facets: [],
+    fields: [
+      {
+        role: 'title',
+        source: { fact: 'name', grants: { display: true, match: true }, revision: String(revision) },
+        text: name,
+      },
+    ],
+    members: [],
+    metrics: [],
+  },
+  title: name,
+  version: String(revision),
+});
+
 describe('Category persistence transaction boundary', () => {
   it.effect('stores complete before/after state on a create event', () =>
     Effect.gen(function* createHistory() {
@@ -116,9 +142,14 @@ describe('Category persistence transaction boundary', () => {
         }),
         update: () => ({ set: () => ({ where: () => Effect.succeed([]) }) }),
       };
+      const staffWrites: CoreSearchStaffEntryWriteInput[] = [];
       // @ts-expect-error The mock implements only the create path's Drizzle query chains.
       const persistence = yield* categoryPersistenceForScope(transaction, scope);
-      yield* persistence.createCategory({ ...input, categoryId: categoryA, name: 'A' });
+      yield* persistence
+        .createCategory({ ...input, categoryId: categoryA, name: 'A' })
+        .pipe(Effect.provideService(CoreSearchStaffWriters, recordingStaffWriters(staffWrites)));
+      // The new Category's staff search entry is written in the same transaction.
+      expect(staffWrites).toStrictEqual([staffUpsertOf(categoryA, 'A', 1)]);
       expect(events).toEqual([
         expect.objectContaining({
           categoryId: categoryA,
@@ -171,9 +202,14 @@ describe('Category persistence transaction boundary', () => {
           return updatedCategoryQuery(updated);
         },
       };
+      const staffWrites: CoreSearchStaffEntryWriteInput[] = [];
       // @ts-expect-error The mock implements only the rename path's Drizzle query chains.
       const persistence = yield* categoryPersistenceForScope(transaction, scope);
-      yield* persistence.renameCategory({ ...input, categoryId: categoryA, expectedRevision: 1, name: 'New' });
+      yield* persistence
+        .renameCategory({ ...input, categoryId: categoryA, expectedRevision: 1, name: 'New' })
+        .pipe(Effect.provideService(CoreSearchStaffWriters, recordingStaffWriters(staffWrites)));
+      // The new name reaches the Category's staff search entry in the same transaction.
+      expect(staffWrites).toStrictEqual([staffUpsertOf(categoryA, 'New', 2)]);
       expect(events).toEqual([
         expect.objectContaining({
           categoryRevision: 2,
@@ -199,12 +235,14 @@ describe('Category persistence transaction boundary', () => {
       );
       // @ts-expect-error The deliberately uncallable transaction proves that no DB access occurs.
       const persistence = yield* categoryPersistenceForScope(transaction, scope);
-      const outcome = yield* persistence.createCategory({
-        ...input,
-        categoryId: categoryA,
-        name: 'A',
-        tenantId: '00000000-0000-4000-8000-000000000099',
-      });
+      const outcome = yield* persistence
+        .createCategory({
+          ...input,
+          categoryId: categoryA,
+          name: 'A',
+          tenantId: '00000000-0000-4000-8000-000000000099',
+        })
+        .pipe(withUnrecordedStaffWrites);
       expect(
         Match.value(outcome).pipe(
           Match.tag('not_found', () => true),

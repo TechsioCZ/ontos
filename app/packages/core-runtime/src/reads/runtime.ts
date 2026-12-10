@@ -34,7 +34,7 @@ import { getVerticalRuntimeReads } from '../modules/runtime-registration.ts';
 import type { VerticalRuntimeRegistration } from '../modules/runtime-registration.ts';
 import { KernelCallsLive } from '../execution/call.ts';
 import { ExecutionRuleViolation } from '../execution/contract.ts';
-import type { CallRoute, CoreRunRead } from '../execution/contract.ts';
+import type { CallRoute, CoreRunRead, OwnerTransactionOpening } from '../execution/contract.ts';
 import { CoreCallRoute } from '../execution/core-call-route.ts';
 import { coreCallRouteFor } from '../execution/core-route.ts';
 import { ModuleCallRoute } from '../execution/module-call-route.ts';
@@ -55,7 +55,8 @@ import { Cause, Context, DateTime, Effect, Exit, Layer, Match, Option, Predicate
 import { agentProposalQueueReadKey } from '../auth/agent-proposal-queue-contract.ts';
 import type { AccessDeclaration, AccessFieldGroup, AccessTarget } from '../authorization/access-declaration.ts';
 import type { AccessDecision, AccessRecordTarget, ParentReadRequirement } from '../access/decision/contract.ts';
-import type { GateInput } from '../access/enforcement/contract.ts';
+import type { GateInput, ListGateInput } from '../access/enforcement/contract.ts';
+import type { ListManyInput } from '../access/enforcement/list-many.ts';
 import type { ListAccessResolution } from '../access/decision/engine.ts';
 import { capabilityPolicyOf } from '../access/enforcement/capability.ts';
 import { withOptional } from '../access/decision/optional.ts';
@@ -102,6 +103,7 @@ import type {
   ReadResourcePermissionTarget,
   ResolvedReadConditionalPermissionRequirement,
   ResolvedReadPermissionTarget,
+  ShellSystemReadAccess,
 } from './definition.ts';
 import {
   getReadAccessQuestions,
@@ -1164,6 +1166,68 @@ const unavailableReadComposition = (cause?: unknown) =>
     cause,
   );
 
+/**
+ * The access gate of one registered Shell system read, bound to the read's transaction, its trusted
+ * scope and its trusted `operationAt`. Every question is asked in that scope and at that one
+ * instant, whatever scope or `now` the caller put on it, and the joined intent reads it triggers
+ * (memberships, assignments, delegations, connections) are evaluated at the same instant. The instant
+ * is captured as epoch milliseconds, so each question and each `now` read gets its own fresh `Date`:
+ * a caller that mutates one cannot move another. A gate without batch support binds no Shell access.
+ */
+export const bindShellSystemReadAccess = (
+  gate: BoundAccessGate,
+  transaction: CoreTransaction,
+  scope: OperationalScope,
+  operationAt: DateTime.Utc,
+): ShellSystemReadAccess | undefined => {
+  const { decideMany, listMany } = gate;
+  if (decideMany === undefined || listMany === undefined) {
+    return undefined;
+  }
+  const trustedMillis = DateTime.toEpochMillis(operationAt);
+  const trustedInstant = DateTime.makeUnsafe(trustedMillis);
+  const trustedNow = () => DateTime.toDateUtc(trustedInstant);
+  const bound = <Question extends { readonly now: Date; readonly scope: OperationalScope }>(question: Question) => ({
+    ...question,
+    now: trustedNow(),
+    scope,
+  });
+  return Object.freeze({
+    decide: (question: GateInput) => gate.decide(bound(question), transaction, trustedInstant),
+    decideMany: (questions: readonly GateInput[]) => decideMany(questions.map(bound), transaction, trustedInstant),
+    list: (question: ListGateInput) => gate.list(bound(question), transaction, trustedInstant),
+    listMany: (questions: readonly ListManyInput[]) => listMany(questions.map(bound), transaction, trustedInstant),
+    get now() {
+      return trustedNow();
+    },
+  });
+};
+
+/**
+ * The access gate of one registered Shell system read written `{ run }`, bound to one owner transaction
+ * of its execution (decision 14): `bindShellSystemReadAccess` over that transaction, its scope and its
+ * opener's trusted `operationAt`, and every question asked once that transaction's body ended dies
+ * `transaction_ended`, so the gate never outlives the transaction it reads through.
+ */
+export const bindRunFormShellSystemReadAccess = (
+  gate: BoundAccessGate,
+  opening: OwnerTransactionOpening,
+  scope: OperationalScope,
+): ShellSystemReadAccess | undefined => {
+  const access = bindShellSystemReadAccess(gate, opening.transaction, scope, opening.operationAt);
+  return access === undefined
+    ? undefined
+    : Object.freeze({
+        decide: (question: GateInput) => opening.whileOpen(access.decide(question)),
+        decideMany: (questions: readonly GateInput[]) => opening.whileOpen(access.decideMany(questions)),
+        list: (question: ListGateInput) => opening.whileOpen(access.list(question)),
+        listMany: (questions: readonly ListManyInput[]) => opening.whileOpen(access.listMany(questions)),
+        get now() {
+          return access.now;
+        },
+      });
+};
+
 const fenceReadRevision = Effect.fn('ReadRuntime.fenceNativeRevision')(function* fenceNativeRevision(
   transaction: CoreTransaction,
   inboundRevision: string | undefined,
@@ -1860,44 +1924,51 @@ const readRuntimeFromDependencies = <
               registration,
               withOptional(
                 withOptional(
-                  {
-                    access: admitted.accessAnswers ?? NO_ACCESS_ANSWERS,
-                    decodedInput,
-                    deniedFieldPaths: admitted.gateAuthorization.deniedFieldPaths,
-                    facts: {
-                      compositionRevision: admitted.admittedCompositionRevision,
-                      identity: requestExecutionOf(principal),
-                      operationKey: descriptor.readKey,
-                      owningModuleKey: descriptor.owningModuleKey,
-                    },
-                    lease: (effect) =>
-                      withReadExecution(
-                        {
-                          loadCatalog: operationCatalogLoader(operationAuthority, admitted.executionRevision),
-                          ownerRegistration: options.ownerRegistration,
-                          phase: 'execution',
-                          registration,
-                          revision: admitted.executionRevision,
-                          scope: admitted.scope,
-                        },
-                        effect,
+                  withOptional(
+                    {
+                      access: admitted.accessAnswers ?? NO_ACCESS_ANSWERS,
+                      decodedInput,
+                      deniedFieldPaths: admitted.gateAuthorization.deniedFieldPaths,
+                      facts: {
+                        compositionRevision: admitted.admittedCompositionRevision,
+                        identity: requestExecutionOf(principal),
+                        operationKey: descriptor.readKey,
+                        owningModuleKey: descriptor.owningModuleKey,
+                      },
+                      lease: (effect) =>
+                        withReadExecution(
+                          {
+                            loadCatalog: operationCatalogLoader(operationAuthority, admitted.executionRevision),
+                            ownerRegistration: options.ownerRegistration,
+                            phase: 'execution',
+                            registration,
+                            revision: admitted.executionRevision,
+                            scope: admitted.scope,
+                          },
+                          effect,
+                        ),
+                      ownerQuestion: admitted.ownerQuestion,
+                      permissionTargetMetadata: admitted.permissionTargetMetadata,
+                      queryHash,
+                      scope: admitted.scope,
+                      usesAccessGate,
+                      workloadAdmission: withOptional(
+                        { carrier: accessCarrier },
+                        'decision',
+                        admitted.gateAuthorization.mainAccessDecision,
                       ),
-                    ownerQuestion: admitted.ownerQuestion,
-                    permissionTargetMetadata: admitted.permissionTargetMetadata,
-                    queryHash,
-                    scope: admitted.scope,
-                    usesAccessGate,
-                    workloadAdmission: withOptional(
-                      { carrier: accessCarrier },
-                      'decision',
-                      admitted.gateAuthorization.mainAccessDecision,
-                    ),
-                  },
-                  'listAccess',
-                  admitted.gateAuthorization.listAccess,
+                    },
+                    'listAccess',
+                    admitted.gateAuthorization.listAccess,
+                  ),
+                  'audience',
+                  input.audience,
                 ),
-                'audience',
-                input.audience,
+                'shellAccess',
+                isBoundShellSystemRead(registration, shellSystemReads) && accessDecision !== undefined
+                  ? (opening: OwnerTransactionOpening, ownerScope: OperationalScope) =>
+                      bindRunFormShellSystemReadAccess(accessDecision, opening, ownerScope)
+                  : undefined,
               ),
             ).pipe(Effect.provideContext(kernel)),
           ),
@@ -2241,11 +2312,16 @@ const readRuntimeFromDependencies = <
               reason: 'Owner-local Read authorization is temporarily unavailable',
             });
           }
+          const shellAccess =
+            isBoundShellSystemRead(registration, shellSystemReads) && accessDecision !== undefined
+              ? bindShellSystemReadAccess(accessDecision, transaction, scope, operationAt)
+              : undefined;
           const services = yield* getReadServiceFactory(registration)(
             scoped,
             scope,
             admittedCompositionRevision,
             gateAuthorization.listAccess,
+            shellAccess,
           );
           // Owner `load` (scoped database reads only) runs inside this transaction and returns the
           // after-commit `finish`; the connection is back in the pool before `finish` runs.

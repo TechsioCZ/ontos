@@ -192,3 +192,29 @@ it('keeps the governed claim payload contract exact', () => {
   expect(Schema.is(ClaimCounterpartyAccessInvitationPayloadSchema)(payload)).toBe(true);
   expect(Schema.is(ClaimCounterpartyAccessInvitationPayloadSchema)(input.payload)).toBe(true);
 });
+
+it.effect(
+  'admits a Counterparty-wide claim on any Storefront of the company and a Storefront one only on its own',
+  () =>
+    Effect.gen(function* storefrontRule() {
+      const counterpartyWide = { ...payload, scope: { kind: 'counterparty' } } as const;
+      const { trustedStorefrontId: _storefront, ...enrollmentPrincipal } = principal;
+      // an accepting customer, signed in through one Storefront of the inviting company
+      const onStorefront = yield* preflight.prepare({ ...input, payload: counterpartyWide });
+      // an enrolling recipient, who acts through no Storefront at all
+      const withoutStorefront = yield* preflight.prepare({
+        ...input,
+        payload: counterpartyWide,
+        principal: enrollmentPrincipal,
+        scope: enrollmentPrincipal,
+      });
+      const storefrontInvitationWithoutStorefront = yield* preflight.prepare({
+        ...input,
+        principal: enrollmentPrincipal,
+        scope: enrollmentPrincipal,
+      });
+      expect(onStorefront.outcome).toBe('allowed');
+      expect(withoutStorefront.outcome).toBe('allowed');
+      expect(storefrontInvitationWithoutStorefront).toEqual({ outcome: 'denied' });
+    }),
+);

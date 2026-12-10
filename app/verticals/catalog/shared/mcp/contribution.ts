@@ -178,6 +178,12 @@ export const catalogMcpContribution = defineOntosMcpContribution({
         en: 'Mark a product type as unnecessary',
       },
     },
+    'govern-discovery-authority': {
+      title: {
+        cs: 'Spravovat zveřejnění katalogových údajů ve vyhledávání',
+        en: 'Manage catalog facts disclosed to discovery',
+      },
+    },
     'govern-product-attribute-applicability': {
       title: {
         cs: 'Spravovat použitelnost atributů produktu',
@@ -529,6 +535,7 @@ export const catalogMcpContribution = defineOntosMcpContribution({
     'assign-sku-recovery': 'hidden',
     'assortment-product-classification-batch-v1': OntosMcpHidden,
     'assortment-product-classification-v1': 'hidden',
+    'assortment-product-current': 'hidden',
     'assortment-selection-assessment-v1': 'hidden',
     'assortment-set-composition-v1': 'hidden',
     // Owner-to-owner or enrolled source-workload integration read; never a general agent tool.
@@ -558,6 +565,12 @@ export const catalogMcpContribution = defineOntosMcpContribution({
         en: 'Current catalog media',
       },
     },
+    // Internal inventory handoff, not a general agent tool or public Search.
+    'catalog-product-inventory': OntosMcpHidden,
+    // Owner-to-owner build/verifier read; never a general agent tool.
+    'catalog-search-currentness': OntosMcpHidden,
+    // Owner-to-owner build/verifier read; never a general agent tool.
+    'catalog-search-source': OntosMcpHidden,
     // Owner-to-owner or enrolled source-workload integration read; never a general agent tool.
     'catalog-source-product-page': OntosMcpHidden,
     // Owner-to-owner or enrolled source-workload integration read; never a general agent tool.
@@ -600,6 +613,8 @@ export const catalogMcpContribution = defineOntosMcpContribution({
     'customer-product-detail': OntosMcpHidden,
     'customer-product-page': OntosMcpHidden,
     'decide-product-type-unnecessary-recovery': 'hidden',
+    // Owner-to-owner build/verifier read; never a general agent tool.
+    'discovery-classifications': OntosMcpHidden,
     'effective-attribute-values-current': {
       title: {
         cs: 'Aktuální účinné hodnoty atributů',
@@ -607,6 +622,7 @@ export const catalogMcpContribution = defineOntosMcpContribution({
       },
     },
     'external-target-resolution': 'hidden',
+    'govern-discovery-authority-recovery': 'hidden',
     'govern-product-attribute-applicability-recovery': 'hidden',
     'govern-variant-allowed-values-recovery': 'hidden',
     'govern-variant-axes-recovery': 'hidden',
@@ -622,7 +638,20 @@ export const catalogMcpContribution = defineOntosMcpContribution({
         en: 'GTIN identifier history',
       },
     },
+    'guest-product-classification': 'hidden',
     'import-source-assertion-recovery': 'hidden',
+    'list-product-categories': {
+      title: {
+        cs: 'Seznam kategorií produktů',
+        en: 'Product categories',
+      },
+    },
+    'list-products': {
+      title: {
+        cs: 'Seznam produktů',
+        en: 'Products',
+      },
+    },
     'list-recorded-variants': {
       title: {
         cs: 'Seznam evidovaných variant',
@@ -723,6 +752,7 @@ export const catalogMcpContribution = defineOntosMcpContribution({
       },
     },
     'promote-package-definition-recovery': 'hidden',
+    'public-category-search': 'hidden',
     'publish-product-configuration-recovery': 'hidden',
     'quantity-basis-compatibility': 'hidden',
     'quantity-preparation': 'hidden',

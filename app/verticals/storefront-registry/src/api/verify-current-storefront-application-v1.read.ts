@@ -10,12 +10,13 @@ import {
   VerifyCurrentStorefrontApplicationV1ResponseSchema,
 } from '@app/storefront-registry-contracts/verify-current-storefront-application-v1';
 import { Effect } from 'effect';
-import type { CurrentStorefrontApplicationPersistence } from '../persistence/current-storefront-application-persistence.ts';
-import { currentStorefrontApplicationPersistenceForScope } from '../persistence/current-storefront-application-persistence.ts';
-import { handleCurrentStorefrontApplication } from './current-storefront-application.read.ts';
+import type { CurrentApplicationServices } from './current-storefront-application.read.ts';
+import {
+  currentApplicationServicesForScope,
+  handleCurrentStorefrontApplication,
+} from './current-storefront-application.read.ts';
 
 type CurrentProof = typeof CurrentStorefrontApplicationCurrentSchema.Type;
-type VerifyServices = CurrentStorefrontApplicationPersistence;
 const storefrontRegistryModuleKey = 'commerce.storefront-registry';
 const verifyCurrentStorefrontApplicationReadKey =
   'commerce.storefront-registry.api.verify-current-storefront-application-v1';
@@ -39,7 +40,7 @@ const isSameCurrentFact = (observed: CurrentProof, fresh: CurrentProof): boolean
 export const handleVerifyCurrentStorefrontApplicationV1 = Effect.fn('VerifyCurrentStorefrontApplicationV1Read.handle')(
   function* handleVerifyCurrentStorefrontApplicationV1(
     input: VerifyCurrentStorefrontApplicationV1Request,
-    context: ReadLoadContext<VerifyServices>,
+    context: ReadLoadContext<CurrentApplicationServices>,
   ) {
     const original = input.originalRequest;
     if (
@@ -113,6 +114,5 @@ export const verifyCurrentStorefrontApplicationV1Read = defineRead(
     schemaVersion: '1',
   },
   { load: handleVerifyCurrentStorefrontApplicationV1 },
-  (transaction, scope, compositionRevision, listAccess) =>
-    currentStorefrontApplicationPersistenceForScope(transaction, scope, compositionRevision, listAccess),
+  currentApplicationServicesForScope,
 );

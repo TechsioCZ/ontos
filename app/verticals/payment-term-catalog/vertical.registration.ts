@@ -8,9 +8,10 @@ import { acceptPaymentTermSourceStatementAction } from './src/actions/accept-pay
 import { configurePaymentTermSourceAuthorityAction } from './src/actions/configure-payment-term-source-authority.action.ts';
 import { correctPaymentTermAction } from './src/actions/correct-payment-term.action.ts';
 import { createPaymentTermAction } from './src/actions/create-payment-term.action.ts';
+import { currentPaymentTermsRead } from './src/api/current-payment-terms.read.ts';
+import { listPaymentTermsRead } from './src/api/list-payment-terms.read.ts';
 import { reconcilePaymentTermReferenceAction } from './src/actions/reconcile-payment-term-reference.action.ts';
 import { retirePaymentTermAction } from './src/actions/retire-payment-term.action.ts';
-import { currentPaymentTermsRead } from './src/api/current-payment-terms.read.ts';
 // </generated-module-registration-imports>
 
 export const paymentTermCatalogRegistration = defineVerticalRuntimeRegistration({
@@ -28,6 +29,7 @@ export const paymentTermCatalogRegistration = defineVerticalRuntimeRegistration(
     api: {
       // <generated-module-registration-apis>
       'current-payment-terms': () => import('@app/payment-term-catalog-contracts/current-payment-terms/client'),
+      'list-payment-terms': () => import('./src/api/list-payment-terms-client.ts'),
       'owner-action-approvals': () => import('@app/core-runtime/access/approvals/owner-api'),
       'payment-term-history': () => import('./src/api/payment-term-history-client.ts'),
       'payment-term-source-record-history': () => import('./src/api/payment-term-source-record-history-client.ts'),
@@ -59,6 +61,7 @@ export const paymentTermCatalogRegistration = defineVerticalRuntimeRegistration(
   reads: [
     // <generated-module-registration-reads>
     currentPaymentTermsRead,
+    listPaymentTermsRead,
     // </generated-module-registration-reads>
   ],
 });

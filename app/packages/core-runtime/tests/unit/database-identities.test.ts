@@ -34,6 +34,7 @@ it('declares unique roles, URL keys, and Hyperdrive bindings', () => {
     'shell_gateway_issuer',
     'party_registry_runtime',
     'party_registry_worker',
+    'assortment_runtime',
   ]);
 });
 

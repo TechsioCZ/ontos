@@ -1,3 +1,4 @@
+import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import { withPartyClientSourcePrivacyRequirement } from '../services/party-client-source-privacy.service.ts';
 import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import type { ActionHandlerContext, ActionServiceFactory } from '@app/core-runtime';
@@ -37,6 +38,7 @@ import { updatePartyIdentityRecord } from '../services/party-identity-persistenc
 // @ontos-action-slug update-party
 import { recordPartyInvariantAccess, resolvePartyLifecycle } from './party-lifecycle-action-helpers.ts';
 import { createUpdatePartyPartyRegistryPartyUpdatedV1OutboxMessage } from './update-party.party-registry-party-updated-v1.outbox-message.ts';
+import { indexingParty, partyStaffIndexForTransaction } from '../services/party-staff-index.service.ts';
 
 export type { UpdatePartyPayload } from '../../shared/actions/update-party.ts';
 
@@ -148,8 +150,11 @@ const handle = Effect.fn('UpdatePartyAction.handle')(function* updateParty(
 export { ErrorSchema as UpdatePartyErrorSchema, domainEvents as updatePartyDomainEvents, handle as handleUpdateParty };
 
 /** Shared only by this owner's bounded composite Actions; permission checks stay on each outer registration. */
-export const updatePartyServices: ActionServiceFactory<UpdatePartyServices> = (transaction, scope) =>
-  Effect.succeed({
+export const updatePartyServices: ActionServiceFactory<UpdatePartyServices, CoreSearchStaffWriters> = (
+  transaction,
+  scope,
+) =>
+  Effect.map(partyStaffIndexForTransaction(transaction, scope), (indexParty) => ({
     update: Effect.fn('UpdatePartyAction.persist')(function* persist(
       { partyRef, ...command }: UpdatePartyPayload,
       actionInvocationId: string,
@@ -168,9 +173,9 @@ export const updatePartyServices: ActionServiceFactory<UpdatePartyServices> = (t
         sourceScope: scope,
         partyId: partyRef.resourceId,
         principalId: scope.principalId,
-      });
+      }).pipe(indexingParty(indexParty, partyRef.resourceId));
     }, withPartyClientSourcePrivacyRequirement('party.registry.update-party')),
-  });
+  }));
 
 export const updatePartyAction = defineAction(
   {

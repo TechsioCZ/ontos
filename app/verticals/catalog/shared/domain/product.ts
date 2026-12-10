@@ -1,18 +1,37 @@
-import { DateTime, Option, Schema, SchemaGetter } from 'effect';
+import { Schema } from 'effect';
 
 import { ProductRefSchema } from '@app/catalog-selection-contracts/resources/product';
-import { VariantRefSchema } from '@app/catalog-selection-contracts/resources/variant';
 import { ProductRevisionReferenceSchema } from '@app/catalog-selection-contracts/catalog-revision-reference';
 import type { CatalogSelectionOwnerAssessmentResult } from './catalog-selection-owner-contract.ts';
 
-export const ProductLifecycleSchema = Schema.Literals(['DRAFT', 'ACTIVE', 'RETIRED']);
-export type ProductLifecycle = typeof ProductLifecycleSchema.Type;
+import {
+  ProductDescriptionSchema,
+  ProductInstantSchema,
+  ProductLifecycleSchema,
+  ProductNameSchema,
+  ProductRevisionSchema,
+} from '@app/catalog-selection-contracts/product-current';
+import type { Product } from '@app/catalog-selection-contracts/product-current';
 
-export const ProductVariantLifecycleSchema = Schema.Literals(['WORK_IN_PROGRESS', 'ACTIVE', 'RETIRED']);
-export type ProductVariantLifecycle = typeof ProductVariantLifecycleSchema.Type;
+export {
+  ProductDescriptionSchema,
+  ProductInstantSchema,
+  ProductLifecycleSchema,
+  ProductNameSchema,
+  ProductRevisionSchema,
+  ProductSchema,
+  ProductVariantIdSchema,
+  ProductVariantIdSchema as ProductUuidSchema,
+  ProductVariantLifecycleSchema,
+  ProductVariantSchema,
+} from '@app/catalog-selection-contracts/product-current';
+export type {
+  Product,
+  ProductLifecycle,
+  ProductVariant,
+  ProductVariantLifecycle,
+} from '@app/catalog-selection-contracts/product-current';
 
-export const ProductNameSchema = Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(240));
-export const ProductDescriptionSchema = Schema.Trim.check(Schema.isMaxLength(4000));
 export const ProductReasonSchema = Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(1000));
 export const ProductEvidenceReferenceSchema = Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(300));
 export const ProductAuditEvidenceSchema = Schema.Struct({
@@ -23,74 +42,11 @@ export const CreateProductAuditEvidenceSchema = Schema.Struct({
   evidenceRefs: Schema.optionalKey(Schema.Array(ProductEvidenceReferenceSchema)),
   reason: Schema.optionalKey(ProductReasonSchema),
 });
-export const ProductRevisionSchema = Schema.Finite.check(
-  Schema.isInt(),
-  Schema.isBetween({ maximum: 2_147_483_647, minimum: 1 }),
-);
 const checkedUuid = Schema.String.check(Schema.isUUID(), Schema.isTrimmed());
-export const ProductVariantIdSchema = checkedUuid.pipe(
-  Schema.brand('CatalogProductVariantId'),
-  Schema.decodeTo(checkedUuid),
-);
 export const ProductActionInvocationIdSchema = checkedUuid.pipe(
   Schema.brand('CatalogProductActionInvocationId'),
   Schema.decodeTo(checkedUuid),
 );
-export const ProductUuidSchema = ProductVariantIdSchema;
-
-export const ProductInstantSchema = Schema.String.check(
-  Schema.isPattern(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/u),
-  Schema.makeFilter((value) => {
-    const parsed = DateTime.make(value);
-    const canonicalInput = value.length === 20 ? value.replace(/Z$/u, '.000Z') : value;
-    return Option.isSome(parsed) && DateTime.formatIso(parsed.value) === canonicalInput
-      ? undefined
-      : 'Expected a canonical UTC timestamp';
-  }),
-).pipe(
-  Schema.decode({
-    decode: SchemaGetter.dateTimeUtcFromInput<string>().pipe(SchemaGetter.map(DateTime.formatIso)),
-    encode: SchemaGetter.dateTimeUtcFromInput<string>().pipe(SchemaGetter.map(DateTime.formatIso)),
-  }),
-);
-
-export const ProductVariantSchema = Schema.Struct({
-  lifecycle: ProductVariantLifecycleSchema,
-  productRef: ProductRefSchema,
-  variantId: ProductVariantIdSchema,
-  variantRef: VariantRefSchema,
-});
-export type ProductVariant = typeof ProductVariantSchema.Type;
-
-/**
- * The foundation deliberately models a Variant only as a stable work-in-progress
- * realization. Variant axes, SKU, packages, configurations, and sets are added by
- * their owning downstream slices without changing Product identity.
- */
-export const ProductSchema = Schema.Struct({
-  catalogReady: Schema.Boolean,
-  createdAt: ProductInstantSchema,
-  description: Schema.optionalKey(ProductDescriptionSchema),
-  lifecycle: ProductLifecycleSchema,
-  name: Schema.optionalKey(ProductNameSchema),
-  productRef: ProductRefSchema,
-  revision: ProductRevisionSchema,
-  updatedAt: ProductInstantSchema,
-  variants: Schema.Array(ProductVariantSchema).check(Schema.isMinLength(1)),
-}).check(
-  Schema.makeFilter(({ productRef, variants }) =>
-    variants.every(
-      ({ productRef: owner, variantId, variantRef }) =>
-        owner.resourceId === productRef.resourceId &&
-        owner.tenantId === productRef.tenantId &&
-        variantRef.tenantId === productRef.tenantId &&
-        variantId === variantRef.resourceId,
-    )
-      ? undefined
-      : 'Every Variant must retain its Product owner, Tenant, and stable Variant identity',
-  ),
-);
-export type Product = typeof ProductSchema.Type;
 
 export const ProductChangeKindSchema = Schema.Literals(['CREATED', 'UPDATED', 'COSMETIC_CORRECTION', 'LIFECYCLE']);
 export type ProductChangeKind = typeof ProductChangeKindSchema.Type;

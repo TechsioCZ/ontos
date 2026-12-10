@@ -3,7 +3,7 @@ import { eq, inArray } from 'drizzle-orm';
 import { NodeCrypto } from '@effect/platform-node';
 import { DateTime, Effect, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
-import { makeCoreDatabase } from '../../src/db/client.ts';
+import { DATABASE_POOLS, makeCoreDatabase } from '../../src/db/client.ts';
 import { loadDatabaseConnectionPair } from '../../src/db/config.ts';
 import {
   actionInvocations,
@@ -33,8 +33,8 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('outbox worker actor e
       const legalEntityId = yield* crypto.uuidV4();
       const principalId = yield* crypto.uuidV4();
       const configuration = yield* loadDatabaseConnectionPair();
-      const { executor } = yield* makeCoreDatabase(configuration.runtime);
-      const { executor: adminExecutor } = yield* makeCoreDatabase(configuration.admin);
+      const { executor } = yield* makeCoreDatabase(configuration.runtime, DATABASE_POOLS.worker);
+      const { executor: adminExecutor } = yield* makeCoreDatabase(configuration.admin, DATABASE_POOLS.operator);
       const cleanup = Effect.gen(function* cleanupWorkerActorEvidence() {
         yield* adminExecutor
           .delete(applicationCompositionAuthority)

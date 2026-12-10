@@ -17,6 +17,8 @@ import {
   makeActionRuntimeLive,
   parseDatabaseConnectionPair,
   validateActiveApplicationCompositionSnapshot,
+  DATABASE_POOLS,
+  CoreDatabasePool,
 } from '@app/core-runtime';
 import type { RetailPartyResolutionExecutor } from '../../src/integrations/retail-party-detail-executor.ts';
 import { FIXTURE_DATABASE_IDENTITY_ENROLLMENT } from './database-identities.ts';
@@ -137,6 +139,9 @@ import {
   priceGroupTemporalProtocol,
   priceGroupDedicatedUrlMatches,
   openPriceGroupTemporalChannel,
+  catalogInputFrameLimitStage,
+  priceGroupCatalogMutationFailureStages,
+  priceGroupCatalogMutationProblemCodes,
   priceGroupTemporalSocketEnvironment,
   priceGroupTemporalLines,
   CreatedCatalogResponseTypeSchema,
@@ -183,7 +188,12 @@ const FixtureCommandSchema = Schema.Union([
     version: Schema.Literal(priceGroupTemporalProtocol),
   }).annotate(strict),
 ]);
-const CatalogResponseSchema = Schema.Union([
+export const CatalogResponseSchema = Schema.Union([
+  Schema.Struct({
+    stage: Schema.Literal(catalogInputFrameLimitStage),
+    type: Schema.Literal('FAILED'),
+    version: Schema.Literal(catalogProtocol),
+  }).annotate(strict),
   Schema.Struct({
     code: Schema.optionalKey(
       Schema.Literals([
@@ -194,6 +204,7 @@ const CatalogResponseSchema = Schema.Union([
         'price_group_persistence_unavailable',
         'module_state_check_unavailable',
         'operation_context_unavailable',
+        ...priceGroupCatalogMutationProblemCodes,
       ]),
     ),
     stage: Schema.Literals([
@@ -209,6 +220,7 @@ const CatalogResponseSchema = Schema.Union([
       'CREATE_UNAVAILABLE',
       'CREATE_INTERNAL',
       'CREATE_DECODE',
+      ...priceGroupCatalogMutationFailureStages,
     ]),
     type: Schema.Literal('FAILED'),
     version: Schema.Literal(catalogProtocol),
@@ -810,6 +822,8 @@ export const projectPriceGroupCatalogDatabaseCertificate = (
   serverPort: certificate.serverPort,
 });
 
+const catalogExitedStage = 'catalog-exited';
+
 const startCatalog = Effect.fn('PriceGroupTemporal.startCatalog')(function* startCatalog(
   bootstrap: typeof PriceGroupTemporalBootstrapSchema.Type,
   authority: Effect.Success<ReturnType<typeof makeChildAuthority>>,
@@ -845,8 +859,13 @@ const startCatalog = Effect.fn('PriceGroupTemporal.startCatalog')(function* star
   );
   yield* Stream.runDrain(child.stderr).pipe(Effect.forkScoped);
   yield* Stream.runDrain(child.stdout).pipe(Effect.forkScoped);
-  const exited = child.exitCode.pipe(Effect.flatMap(() => Effect.fail(failure('catalog-exited'))));
-  const receive = Effect.raceFirst(channel.next, exited);
+  const exited = child.exitCode.pipe(Effect.flatMap(() => Effect.fail(failure(catalogExitedStage))));
+  const classifyEnd = Effect.fnUntraced(function* classifyCatalogEnd(channelEnd: TemporalFixtureUnavailable) {
+    const running = yield* child.isRunning;
+    return yield* running ? channelEnd : failure(catalogExitedStage);
+  });
+  // Read buffered replies before classifying EOF; exit must not mask a reply or a decode failure.
+  const receive = channel.next.pipe(Effect.catchIf((error) => error.stage === 'private-channel-ended', classifyEnd));
   const send = (command: Schema.Json) =>
     Schema.encodeEffect(Schema.fromJsonString(Schema.Json))(command).pipe(Effect.flatMap(channel.send));
   const { legalEntityId: _selectedLegalEntity, ...tenantActor } = bootstrap.actor;
@@ -866,10 +885,15 @@ const startCatalog = Effect.fn('PriceGroupTemporal.startCatalog')(function* star
   yield* Effect.logInfo('PriceGroup catalog bootstrap byte count', { byteLength: bootstrapByteLength });
   yield* requireCondition(bootstrapByteLength <= 524_288, 'catalog-bootstrap-byte-budget');
   yield* diagnosticStage('C_CATALOG_BOOTSTRAP_SEND_BEGIN');
-  yield* Effect.raceFirst(channel.send(bootstrapLine), exited);
+  // Process exit can prevent connection, but cannot supersede a connected peer's final reply.
+  yield* Effect.raceFirst(channel.awaitPeer, exited);
+  yield* channel.send(bootstrapLine);
   yield* diagnosticStage('C_CATALOG_BOOTSTRAP_SEND_DONE');
   const ready = yield* receive;
   if (ready.type === 'FAILED') {
+    if (ready.stage === catalogInputFrameLimitStage) {
+      return yield* failure(ready.stage);
+    }
     if (Schema.is(ChildBootstrapDiagnosticStageSchema)(ready.stage)) {
       yield* diagnosticStage(ready.stage);
     }
@@ -980,7 +1004,10 @@ const serveCommerce = Effect.fn('PriceGroupTemporal.serveCommerce')(function* se
     commerceCustomerContextOwnerAuthorizationOverlayLive.pipe(Layer.provide(ContextAccessLive)),
   );
   const databaseConfig = Layer.succeed(DatabaseConfig, pair.runtime);
-  const persistence = CorePersistenceLive.pipe(Layer.provide(databaseConfig));
+  const persistence = CorePersistenceLive.pipe(
+    Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
+    Layer.provide(databaseConfig),
+  );
   const states = TenantModuleStateServiceLive.pipe(Layer.provide(persistence));
   const stateGate = ModuleStateGateLive.pipe(Layer.provide(states));
   const gateway = ModuleEntrypointGatewayLive.pipe(Layer.provide(stateGate));
@@ -1341,6 +1368,23 @@ const validateBootstrap = Effect.fn('PriceGroupTemporal.validateBootstrap')(func
   yield* checkFixedEnvironment(bootstrap);
 });
 
+const catalogResponseDecodeStage = 'CATALOG_RESPONSE_DECODE' as const;
+const CatalogChannelFailureStageSchema = Schema.Literals([
+  'CATALOG_EXITED',
+  'CATALOG_CHANNEL_ENDED',
+  catalogResponseDecodeStage,
+]);
+/** Name how the private Catalog channel ended; every unnamed end stays a channel end. */
+const catalogChannelFailureStage = (stage: string): typeof CatalogChannelFailureStageSchema.Type => {
+  if (stage === catalogExitedStage) {
+    return 'CATALOG_EXITED';
+  }
+  if (stage === 'private-response-decode') {
+    return catalogResponseDecodeStage;
+  }
+  return 'CATALOG_CHANNEL_ENDED';
+};
+
 export const runReceiver = Effect.fn('PriceGroupTemporal.runReceiver')(function* runPriceGroupCurrentReceiver(
   retailResolverLayerFor: RetailResolverLayerFor,
 ) {
@@ -1372,7 +1416,18 @@ export const runReceiver = Effect.fn('PriceGroupTemporal.runReceiver')(function*
   const source = yield* publishCompositionSource(bootstrap);
   const party = yield* startParty(bootstrap, authority, source);
   yield* diagnosticStage('C_PARTY_HTTP_READY');
-  const catalog = yield* startCatalog(bootstrap, authority);
+  const relayCatalogInputLimit = sendParent({
+    stage: catalogInputFrameLimitStage,
+    type: 'FAILED',
+    version: priceGroupTemporalProtocol,
+  });
+  const catalog = yield* startCatalog(bootstrap, authority).pipe(
+    Effect.tapError((error) =>
+      Schema.is(TemporalFixtureUnavailable)(error) && error.stage === catalogInputFrameLimitStage
+        ? relayCatalogInputLimit
+        : Effect.void,
+    ),
+  );
   yield* diagnosticStage('C_CATALOG_HTTP_READY');
   const receiver = yield* serveCommerce(bootstrap, authority, party, catalog, retailResolverLayerFor);
   yield* diagnosticStage('C_COMMERCE_READY');
@@ -1463,9 +1518,24 @@ export const runReceiver = Effect.fn('PriceGroupTemporal.runReceiver')(function*
       );
     } else {
       yield* requireCondition(!catalogStopped, 'catalog-alive');
-      const result = yield* catalog.invoke(command.type, command.requestId);
+      // Best-effort report of a lost Catalog child; the original error still ends this child.
+      const reportCatalogFailure = (stage: typeof CatalogChannelFailureStageSchema.Type) =>
+        sendParent({ stage, type: 'FAILED', version: priceGroupTemporalProtocol }).pipe(Effect.ignore);
+      const result = yield* catalog
+        .invoke(command.type, command.requestId)
+        .pipe(
+          Effect.tapError((error) =>
+            Schema.is(TemporalFixtureUnavailable)(error)
+              ? reportCatalogFailure(catalogChannelFailureStage(error.stage))
+              : Effect.void,
+          ),
+        );
       if (result.type === 'BOOTED' || result.type === 'STOPPED') {
         return yield* failure('catalog-mutation-order');
+      }
+      if (result.type === 'FAILED' && result.stage === catalogInputFrameLimitStage) {
+        yield* relayCatalogInputLimit;
+        return yield* failure(result.stage);
       }
       if (result.type === 'FAILED' && Schema.is(ChildBootstrapDiagnosticStageSchema)(result.stage)) {
         yield* diagnosticStage(result.stage);
@@ -1474,7 +1544,7 @@ export const runReceiver = Effect.fn('PriceGroupTemporal.runReceiver')(function*
       const businessResponse = yield* Schema.decodeUnknownEffect(Schema.toType(PriceGroupTemporalResponseSchema))({
         ...result,
         version: priceGroupTemporalProtocol,
-      });
+      }).pipe(Effect.tapError(() => reportCatalogFailure(catalogResponseDecodeStage)));
       yield* sendParent(businessResponse);
     }
   }

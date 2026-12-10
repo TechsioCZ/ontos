@@ -170,6 +170,7 @@ const verification = Effect.gen(function* verifyStorefrontRegistryDatabase() {
               join pg_catalog.pg_namespace as namespace on namespace.oid = routine.pronamespace
              where namespace.nspname = $1
                and routine.proname in (
+                 'list_storefront_applications',
                  'read_current_storefront_application',
                  'read_storefront_applications',
                  'read_storefront_client_binding',
@@ -184,6 +185,7 @@ const verification = Effect.gen(function* verifyStorefrontRegistryDatabase() {
               join pg_catalog.pg_namespace as namespace on namespace.oid = routine.pronamespace
              where namespace.nspname = $1
                and routine.proname in (
+                 'list_storefront_applications',
                  'read_current_storefront_application',
                  'read_storefront_applications',
                  'read_storefront_client_binding',

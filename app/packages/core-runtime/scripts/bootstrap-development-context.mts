@@ -5,7 +5,7 @@ import { Command, Flag } from 'effect/cli';
 import { SecureRandom } from 'effect/crypto';
 
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '../src/auth/staff-authentication-namespace.ts';
-import { CoreDatabase, CoreDatabaseLive } from '../src/db/client.ts';
+import { CoreDatabase, CoreDatabaseLive, CoreDatabasePool, DATABASE_POOLS } from '../src/db/client.ts';
 import { DatabaseConfig, parseDatabaseConfig, parseDatabaseConnectionPair } from '../src/db/config.ts';
 import type { DatabaseConfigError, DatabaseConfigValue } from '../src/db/config.ts';
 import type { DatabaseConnectionError } from '../src/db/connection-error.ts';
@@ -72,8 +72,6 @@ import type { SpiceDbConfigValue } from '../src/permissions/config.ts';
 
 import { stageScopeOf } from '../src/install/stage-context-bootstrap.ts';
 
-import { deriveCoreSearchRepresentation } from '../src/search/evidence-codec.ts';
-import { coreSearchDocumentBodyText, coreSearchDocumentPayload } from '../src/search/persistence.ts';
 import {
   CoreSearchProjectionDocumentSchema,
   coreSearchReplacementFingerprint,
@@ -287,25 +285,7 @@ const bootstrapSearchDocuments = Effect.fn('DevelopmentBootstrap.searchDocuments
         inArray(searchIndexEntries.sourceResourceType, searchResourceTypes),
       ),
     );
-  for (const fixture of documents) {
-    const document = { ...fixture, projectionVersion: String(version) };
-    const bodyText = yield* Effect.fromResult(coreSearchDocumentBodyText(document));
-    const values = {
-      ...deriveCoreSearchRepresentation(document),
-      bodyText,
-      deleted: false,
-      facetsJson: coreSearchDocumentPayload(document),
-      legalEntityId: document.selectedLegalEntityId ?? null,
-      projectionVersion: version,
-      sourceModuleKey: document.ref.moduleId,
-      sourceResourceId: document.ref.resourceId,
-      sourceResourceType: document.ref.resourceType,
-      tenantId: document.ref.tenantId,
-      title: document.title,
-      updatedAt: now,
-    };
-    yield* transaction.insert(searchIndexEntries).values(values);
-  }
+  // Local Search rows are rebuilt by their owners through the shared Core Search foundation.
   for (const resourceType of searchResourceTypes) {
     const replacement = yield* Effect.try({
       catch: (cause) => new DevelopmentBootstrapError({ cause, reason: 'Search projection generation is invalid' }),
@@ -855,7 +835,10 @@ const runDevelopmentFixture = (input: typeof FixtureSchema.Type) =>
   Effect.scoped(
     Effect.gen(function* runDevelopmentFixtureEffect() {
       const adminConfig = yield* adminDatabaseConfig;
-      const admin = CoreDatabaseLive.pipe(Layer.provide(Layer.succeed(DatabaseConfig, adminConfig)));
+      const admin = CoreDatabaseLive.pipe(
+        Layer.provide(Layer.succeed(DatabaseConfig, adminConfig)),
+        Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.operator)),
+      );
       const installedModules = installedModuleKeysOf(
         input.modules.map(({ moduleId }) => moduleId),
         input.access.modules,
@@ -870,7 +853,10 @@ const runDevelopmentFixture = (input: typeof FixtureSchema.Type) =>
             );
             const access = developmentInstallationRuntime(
               spiceDb,
-              CoreDatabaseLive.pipe(Layer.provide(Layer.succeed(DatabaseConfig, runtimeConfig))),
+              CoreDatabaseLive.pipe(
+                Layer.provide(Layer.succeed(DatabaseConfig, runtimeConfig)),
+                Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.operator)),
+              ),
             );
             // This is a second database identity, not a second use of the administrative service.
             // A root memo map prevents the nested build from inheriting the admin pool's entry.

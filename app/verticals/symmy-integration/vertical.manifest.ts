@@ -51,6 +51,40 @@ export const symmyIntegrationManifest: OntosModuleManifestInput = defineOntosMod
       // <generated-module-manifest-search>
       // </generated-module-manifest-search>
     ],
+    // OntOS Search adoption (F-4): blocked. Import jobs and sync admissions are readable only by the enrolled
+    // integration principal that owns them, a visibility Core Access does not evaluate; no staff read exists.
+    staffSearch: [
+      {
+        declaration: {
+          dimensions: ['integration-principal', 'legal-entity', 'record-key'],
+          exactLookup: false,
+          fieldGrantsInexpressible: false,
+          legalEntityScope: 'optional',
+          searchable: true,
+        },
+        fields: { body: [], identifiers: ['route-code', 'fixture-id'], secondary: [], title: 'job-id' },
+        unit: {
+          moduleId: importJobResourceDescriptor.owningModuleId,
+          resourceType: importJobResourceDescriptor.key,
+          writerModuleKey: importJobResourceDescriptor.owningModuleId,
+        },
+      },
+      {
+        declaration: {
+          dimensions: ['integration-principal', 'legal-entity', 'record-key'],
+          exactLookup: false,
+          fieldGrantsInexpressible: false,
+          legalEntityScope: 'optional',
+          searchable: true,
+        },
+        fields: { body: [], identifiers: ['route-key'], secondary: [], title: 'admission-id' },
+        unit: {
+          moduleId: syncAdmissionResourceDescriptor.owningModuleId,
+          resourceType: syncAdmissionResourceDescriptor.key,
+          writerModuleKey: syncAdmissionResourceDescriptor.owningModuleId,
+        },
+      },
+    ],
   },
   registeredWorkloadCalls: symmyIntegrationRegisteredWorkloadCalls,
   // The Symmy job worker resolves the Tenant's one enrolled system Principal under this key (resolveEnrolled).

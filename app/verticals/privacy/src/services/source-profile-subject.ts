@@ -1,3 +1,4 @@
+import type { PrivacySourceRecordIdentity } from '@app/privacy-contracts/domain/privacy-subject';
 import type { OperationalScope } from '@app/core-runtime';
 import { requireModuleOperation } from '@app/core-runtime';
 import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
@@ -15,7 +16,6 @@ import { Effect, Option, Schema } from 'effect';
 import type { SecureRandom } from 'effect/crypto';
 
 import { privacySourceSubjectIdentityKey } from '../../shared/domain/privacy-subject.ts';
-import type { PrivacySourceRecordIdentity } from '../../shared/domain/privacy-subject.ts';
 
 const ProfileTargetSchema = Schema.Struct({
   kind: Schema.Literals(['RETAIL_CUSTOMER_PROFILE', 'COUNTERPARTY_PURCHASING_PROFILE']),

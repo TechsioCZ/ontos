@@ -1,3 +1,38 @@
+import {
+  defineOntosModuleManifest,
+  defineTenantModuleEntrypoint,
+  defineVerticalRuntimeRegistration,
+  extractVerticalRuntimeSafeDescriptors,
+  ONTOS_SHELL_CONTRIBUTION_ABI,
+  trustVerifiedGatewayPrincipalContext,
+  validateActiveApplicationCompositionSnapshot,
+} from '@app/core-runtime';
+import {
+  STAFF_AUTHENTICATION_NAMESPACE_ID,
+  staffAuthenticationNamespaceRegistryLayer,
+} from '@app/core-runtime/auth/staff-authentication-namespace';
+import { makeActiveApplicationCompositionService } from '@app/core-runtime/modules/active-application-composition';
+import {
+  makeModuleContractFixture,
+  makePublishedApplicationCompositionSnapshotFixture,
+} from '@app/core-runtime/testing/module-contract';
+import { makeReadTestHarness } from '@app/core-runtime/testing/reads';
+import { NodeCrypto } from '@effect/platform-node';
+import { commerceCustomerContextManifest } from '../../vertical.manifest.ts';
+import type { CurrentStorefrontApplicationResponse } from '@app/storefront-registry-contracts/current-storefront-application';
+import {
+  GuestStorefrontDiscoveryContextApi,
+  GuestStorefrontDiscoveryContextRequestSchema,
+} from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
+import {
+  guestStorefrontDiscoveryContextCalls,
+  guestStorefrontDiscoveryContextRead,
+  runGuestStorefrontDiscoveryContext,
+} from '../../src/api/guest-storefront-discovery-context.read.ts';
+import type {
+  GuestStorefrontDiscoveryContextRunContext,
+  GuestStorefrontDiscoveryContextServices,
+} from '../../src/api/guest-storefront-discovery-context.read.ts';
 import type {
   EligibleMarketTuplesRequest,
   EligibleMarketTuplesResponse,
@@ -8,10 +43,10 @@ import {
   EligibleMarketTuplesResponseSchema,
   ResolveCommerceMarketResponseSchema,
 } from '@app/commerce-market-catalog/api/client';
-import { CallUnavailableSchema, RequestExecutionSchema } from '@app/core-runtime/sdk';
+import { CallForbiddenSchema, CallUnavailableSchema, RequestExecutionSchema } from '@app/core-runtime/sdk';
 import type { CallOutcome } from '@app/core-runtime/sdk';
 import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
-import { DateTime, Effect, Schema } from 'effect';
+import { DateTime, Effect, Option, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -37,17 +72,20 @@ const tenantId = '11111111-1111-4111-8111-111111111111';
 const sellerOneId = '22222222-2222-4222-8222-222222222221';
 const sellerTwoId = '22222222-2222-4222-8222-222222222222';
 const storefrontId = 'shop-b2b';
+const storefrontApplicationId = 'c8888888-8888-4888-8888-88888888888a';
 const evaluatedAt = '2030-06-01T00:00:00.000Z';
 const evaluatedAtInstant = Schema.decodeUnknownSync(Schema.DateTimeUtcFromString)(evaluatedAt);
 const catalogBoundary = '2030-09-01T00:00:00.000Z';
 const marketBoundary = '2030-08-01T00:00:00.000Z';
 const policyBoundary = '2030-07-01T00:00:00.000Z';
+const marketSnapshotRevision = 'market-eligibility:v1:17';
 
 type CompleteEligibleMarketResponse = Extract<
   EligibleMarketTuplesResponse,
   { readonly outcome: 'ELIGIBLE_MARKET_TUPLES' }
 >;
 type EligibleMarketTuple = CompleteEligibleMarketResponse['tuples'][number];
+type ResolvedMarketResponse = Extract<ResolveCommerceMarketResponse, { readonly outcome: 'MARKET_RESOLVED' }>;
 type PolicyCandidate = MarketBootstrapPolicyBatchCurrentResponse['sellers'][number]['candidates'][number];
 
 const storefrontRef = { appId: storefrontId, tenantId } as const;
@@ -80,11 +118,12 @@ const tuple = (index: 1 | 2, sellerId = sellerOneId): EligibleMarketTuple => ({
   },
   marketRef: marketRef(`60000000-0000-4000-8000-00000000000${index}`),
   sellingLegalEntityRef: sellerRef(sellerId),
+  supportedLocales: ['cs-CZ'],
 });
 const firstTuple = tuple(1);
 const secondTuple = tuple(2, sellerTwoId);
 
-const request = (overrides: Partial<typeof MarketBootstrapResolutionRequestSchema.Encoded> = {}) =>
+const bootstrapRequest = (overrides: Partial<typeof MarketBootstrapResolutionRequestSchema.Encoded> = {}) =>
   Schema.decodeUnknownSync(MarketBootstrapResolutionRequestSchema)({
     channel: 'B2B',
     storefrontRef,
@@ -97,8 +136,9 @@ const eligible = (
 ): CompleteEligibleMarketResponse => {
   const response = Schema.decodeUnknownSync(EligibleMarketTuplesResponseSchema)({
     completenessEvidence: {
+      ...(nextApplicabilityBoundary === undefined ? {} : { nextApplicabilityBoundary }),
       observedAt: evaluatedAt,
-      ownerRevision: 'market-catalog:eligible:17',
+      ownerRevision: marketSnapshotRevision,
       scope: { kind: 'EXACT_PREDICATE', predicateRef: 'market-catalog:shop-b2b:B2B:all-sellers' },
     },
     effectiveAt: evaluatedAt,
@@ -117,12 +157,14 @@ const resolved = (
   selectedTuple: EligibleMarketTuple,
   selectionSource: 'BOOTSTRAP_DEFAULT' | 'EXPLICIT' | 'SOLE_ELIGIBLE',
   nextApplicabilityBoundary?: string,
-): ResolveCommerceMarketResponse =>
-  Schema.decodeUnknownSync(ResolveCommerceMarketResponseSchema)({
+  ownerRevision = marketSnapshotRevision,
+): ResolvedMarketResponse => {
+  const response = Schema.decodeUnknownSync(ResolveCommerceMarketResponseSchema)({
     associationRevision: selectedTuple.associationRevision,
     completenessEvidence: {
+      ...(nextApplicabilityBoundary === undefined ? {} : { nextApplicabilityBoundary }),
       observedAt: evaluatedAt,
-      ownerRevision: 'market-catalog:resolution:17',
+      ownerRevision,
       scope: { kind: 'EXACT_PREDICATE', predicateRef: 'market-catalog:shop-b2b:B2B:all-sellers' },
     },
     effectiveAt: evaluatedAt,
@@ -133,6 +175,11 @@ const resolved = (
     selectedTuple,
     selectionSource,
   });
+  if (response.outcome !== 'MARKET_RESOLVED') {
+    throw new Error('Expected a resolved Market fixture');
+  }
+  return response;
+};
 
 const selectionRequired = (
   choices: readonly [EligibleMarketTuple, EligibleMarketTuple],
@@ -230,7 +277,7 @@ const asCallOutcome = <Value>(
  * Core's capability stand-ins over one scenario: the two Market calls answer from the scenario, every
  * transaction gets its policy owner. A call while a transaction is open dies, as it does in Core.
  */
-const harness = (scenario: MarketBootstrapScenario) => {
+const bootstrapHarness = (scenario: MarketBootstrapScenario) => {
   const standIn = makeExecutionStandIn(marketBootstrapResolutionCalls, {
     answers: {
       eligibleTuples: (input) => asCallOutcome(scenario.loadEligibleTuples(input)),
@@ -259,12 +306,12 @@ const harness = (scenario: MarketBootstrapScenario) => {
   };
 };
 
-const context = (scenario: MarketBootstrapScenario) => harness(scenario).context;
+const bootstrapContext = (scenario: MarketBootstrapScenario) => bootstrapHarness(scenario).context;
 
 describe('Market bootstrap policy resolution', () => {
   it('selects Storefront + Channel + Seller over Channel + Seller over Seller', () => {
     const decision = resolveMarketBootstrapPolicy(
-      request(),
+      bootstrapRequest(),
       eligible([firstTuple]),
       policy([
         partition(sellerOneId, [
@@ -287,7 +334,7 @@ describe('Market bootstrap policy resolution', () => {
 
   it('applies a Channel + Seller default across eligible Storefront contexts', () => {
     const decision = resolveMarketBootstrapPolicy(
-      request({ storefrontRef: { appId: 'another-shop', tenantId } }),
+      bootstrapRequest({ storefrontRef: { appId: 'another-shop', tenantId } }),
       eligible([firstTuple]),
       policy([partition(sellerOneId, [policyCandidate('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2', channelScope())])]),
       evaluatedAtInstant,
@@ -309,7 +356,7 @@ describe('Market bootstrap policy resolution', () => {
       channelId: 'B2C',
     });
     const decision = resolveMarketBootstrapPolicy(
-      request(),
+      bootstrapRequest(),
       eligible([firstTuple]),
       policy([
         partition(sellerOneId, [
@@ -334,7 +381,7 @@ describe('Market bootstrap policy resolution', () => {
     const completeEligible = eligible([firstTuple]);
     expect(
       resolveMarketBootstrapPolicy(
-        request(),
+        bootstrapRequest(),
         completeEligible,
         policy([partition(sellerOneId, [])]),
         evaluatedAtInstant,
@@ -343,7 +390,7 @@ describe('Market bootstrap policy resolution', () => {
 
     expect(
       resolveMarketBootstrapPolicy(
-        request(),
+        bootstrapRequest(),
         completeEligible,
         policy([
           partition(sellerOneId, [
@@ -357,7 +404,7 @@ describe('Market bootstrap policy resolution', () => {
 
     expect(
       resolveMarketBootstrapPolicy(
-        request(),
+        bootstrapRequest(),
         completeEligible,
         policy([
           partition(sellerTwoId, [
@@ -394,7 +441,7 @@ describe('Market bootstrap policy resolution', () => {
 describe('Governed Market bootstrap resolution', () => {
   it.effect('preserves valid and invalid explicit selections without loading policy or falling back', () =>
     Effect.gen(function* explicitSelectionIsFinal() {
-      const explicitRequest = request({
+      const explicitRequest = bootstrapRequest({
         explicitSelection: {
           marketRef: firstTuple.marketRef,
           sellingLegalEntityRef: firstTuple.sellingLegalEntityRef,
@@ -413,7 +460,7 @@ describe('Governed Market bootstrap resolution', () => {
         let observedRequest: ResolveCommerceMarketRequest | undefined;
         const result = yield* runMarketBootstrapResolution(
           explicitRequest,
-          context({
+          bootstrapContext({
             loadEligibleTuples: () => Effect.succeed(eligible([firstTuple, secondTuple])),
             loadPolicyCandidates: () => {
               policyCalls += 1;
@@ -438,8 +485,8 @@ describe('Governed Market bootstrap resolution', () => {
     Effect.gen(function* soleEligibleWithoutPolicy() {
       let observedRequest: ResolveCommerceMarketRequest | undefined;
       const result = yield* runMarketBootstrapResolution(
-        request(),
-        context({
+        bootstrapRequest(),
+        bootstrapContext({
           loadEligibleTuples: () => Effect.succeed(eligible([firstTuple])),
           loadPolicyCandidates: () => Effect.succeed(policy([partition(sellerOneId, [])])),
           resolveMarket: (input) => {
@@ -461,8 +508,8 @@ describe('Governed Market bootstrap resolution', () => {
   it.effect('returns MARKET_SELECTION_REQUIRED for a complete multi-Market set without policy', () =>
     Effect.gen(function* selectionRequiredWithoutPolicy() {
       const result = yield* runMarketBootstrapResolution(
-        request(),
-        context({
+        bootstrapRequest(),
+        bootstrapContext({
           loadEligibleTuples: () => Effect.succeed(eligible([firstTuple, secondTuple])),
           loadPolicyCandidates: () => Effect.succeed(policy([partition(sellerOneId, []), partition(sellerTwoId, [])])),
           resolveMarket: () => Effect.succeed(selectionRequired([firstTuple, secondTuple])),
@@ -478,8 +525,8 @@ describe('Governed Market bootstrap resolution', () => {
     Effect.gen(function* marketOutage() {
       let policyCalled = false;
       const result = yield* runMarketBootstrapResolution(
-        request(),
-        context({
+        bootstrapRequest(),
+        bootstrapContext({
           loadEligibleTuples: () =>
             Effect.fail(
               new MarketBootstrapDependencyUnavailable({
@@ -513,8 +560,8 @@ describe('Governed Market bootstrap resolution', () => {
     Effect.gen(function* policyOutage() {
       let resolveCalled = false;
       const result = yield* runMarketBootstrapResolution(
-        request(),
-        context({
+        bootstrapRequest(),
+        bootstrapContext({
           loadEligibleTuples: () => Effect.succeed(eligible([firstTuple])),
           loadPolicyCandidates: () =>
             Effect.fail(
@@ -545,8 +592,8 @@ describe('Governed Market bootstrap resolution', () => {
       let observedRequest: ResolveCommerceMarketRequest | undefined;
       const policyRevisionId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1';
       const result = yield* runMarketBootstrapResolution(
-        request(),
-        context({
+        bootstrapRequest(),
+        bootstrapContext({
           loadEligibleTuples: () => Effect.succeed(eligible([firstTuple, secondTuple])),
           loadPolicyCandidates: () =>
             Effect.succeed(
@@ -585,8 +632,8 @@ describe('Governed Market bootstrap resolution', () => {
       let policyAt = '';
       let marketAt = '';
       const result = yield* runMarketBootstrapResolution(
-        request(),
-        context({
+        bootstrapRequest(),
+        bootstrapContext({
           loadEligibleTuples: (input) => {
             eligibleAt = DateTime.formatIso(input.effectiveAt);
             return Effect.succeed(eligible([firstTuple], catalogBoundary));
@@ -631,7 +678,7 @@ describe('Governed Market bootstrap resolution', () => {
 describe('Market bootstrap resolution on the SDK kernel', () => {
   it.effect('calls the Market owner before and after the policy transaction, never inside it', () =>
     Effect.gen(function* callsOutsideTransaction() {
-      const fixture = harness({
+      const fixture = bootstrapHarness({
         loadEligibleTuples: () => Effect.succeed(eligible([firstTuple])),
         loadPolicyCandidates: () =>
           Effect.succeed(
@@ -639,7 +686,7 @@ describe('Market bootstrap resolution on the SDK kernel', () => {
           ),
         resolveMarket: () => Effect.succeed(resolved(firstTuple, 'BOOTSTRAP_DEFAULT')),
       });
-      const result = yield* runMarketBootstrapResolution(request(), fixture.context);
+      const result = yield* runMarketBootstrapResolution(bootstrapRequest(), fixture.context);
 
       expect(result.result.marketResolution).toMatchObject({ outcome: 'MARKET_RESOLVED' });
       expect(fixture.steps()).toEqual(['call', 'begin', 'end', 'call']);
@@ -649,7 +696,7 @@ describe('Market bootstrap resolution on the SDK kernel', () => {
 
   it.effect('answers a retryable Market outcome for every resolution call outcome other than an answer', () =>
     Effect.gen(function* resolutionWithoutAnswer() {
-      const fixture = harness({
+      const fixture = bootstrapHarness({
         loadEligibleTuples: () => Effect.succeed(eligible([firstTuple])),
         loadPolicyCandidates: () => Effect.succeed(policy([partition(sellerOneId, [])])),
         resolveMarket: () =>
@@ -657,7 +704,7 @@ describe('Market bootstrap resolution on the SDK kernel', () => {
             new MarketBootstrapDependencyUnavailable({ dependency: 'MARKET', reason: 'Owner down', retryable: true }),
           ),
       });
-      const result = yield* runMarketBootstrapResolution(request(), fixture.context);
+      const result = yield* runMarketBootstrapResolution(bootstrapRequest(), fixture.context);
 
       expect(result.result.marketResolution).toMatchObject({
         outcome: 'MARKET_ELIGIBILITY_UNAVAILABLE',
@@ -671,13 +718,16 @@ describe('Market bootstrap resolution on the SDK kernel', () => {
 
   it.effect('denies a Storefront outside the trusted scope before any call or transaction', () =>
     Effect.gen(function* outsideScope() {
-      const fixture = harness({
+      const fixture = bootstrapHarness({
         loadEligibleTuples: () => Effect.die('must not call the Market owner'),
         loadPolicyCandidates: () => Effect.die('must not load policy'),
         resolveMarket: () => Effect.die('must not call the Market owner'),
       });
       const failure = yield* Effect.flip(
-        runMarketBootstrapResolution(request({ storefrontRef: { appId: 'another-shop', tenantId } }), fixture.context),
+        runMarketBootstrapResolution(
+          bootstrapRequest({ storefrontRef: { appId: 'another-shop', tenantId } }),
+          fixture.context,
+        ),
       );
       expect(failure).toMatchObject({ code: 'read_permission_denied' });
       expect(fixture.steps()).toEqual([]);
@@ -685,3 +735,505 @@ describe('Market bootstrap resolution on the SDK kernel', () => {
   );
 });
 /* oxlint-enable anti-slop/no-conditional-empty-object-spread */
+
+const guestRequest = Schema.decodeUnknownSync(GuestStorefrontDiscoveryContextRequestSchema)({
+  channel: 'B2C',
+  languageTag: 'cs-cz',
+  marketId: firstTuple.marketRef.resourceId,
+  storefrontAppId: storefrontId,
+  tenantId,
+});
+const guestMarketProof = (
+  {
+    effectiveAt,
+    sellingLegalEntityRestriction,
+    storefrontRef: requestedStorefront,
+  }: Pick<ResolveCommerceMarketRequest, 'effectiveAt' | 'storefrontRef' | 'sellingLegalEntityRestriction'>,
+  stamp: ReturnType<typeof eligible>['completenessEvidence'],
+) =>
+  ({
+    completenessEvidence: {
+      ...stamp,
+      scope: {
+        kind: 'EXACT_PREDICATE',
+        predicateRef: `market-eligibility:v1:${requestedStorefront.tenantId}:${requestedStorefront.appId}:B2C:${DateTime.formatIso(effectiveAt)}:${sellingLegalEntityRestriction?.resourceId}:guest-or-unrestricted:none:none`,
+      },
+    },
+    guestPredicateCoveredToObservation: true,
+  }) as const;
+
+const storefrontScopeForGuest = (revision = 'a'.repeat(64)) =>
+  trustVerifiedGatewayPrincipalContext(
+    {
+      ...scope,
+      authBindingId: '55555555-5555-4555-8555-555555555555',
+      authContextRef: 'unit:shop-service',
+      authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+      authMethod: 'api_key',
+    },
+    revision,
+    undefined,
+    { appId: 'assortment', buildMarker: 'assortment-build', principalId: scope.principalId },
+  );
+const guestHarness = (
+  options: {
+    readonly market?: 'FOREIGN_SELLER' | 'OUTAGE' | 'SNAPSHOT_REVISED' | 'UNSUPPORTED_LANGUAGE';
+    readonly registry?: 'DISABLED' | 'STALE' | 'OUTAGE';
+    readonly registryAfterMarket?: 'BINDING_REVOKED' | 'BINDING_UNAVAILABLE' | 'APPLICATION_REVISED';
+    readonly registryRevision?: string;
+    readonly sealed?: boolean;
+  } = {},
+) => {
+  let registryObservations = 0;
+  let marketResolved = false;
+  const marketTuple = {
+    ...(options.market === 'FOREIGN_SELLER' ? secondTuple : firstTuple),
+    channel: 'B2C' as const,
+    supportedLocales: options.market === 'UNSUPPORTED_LANGUAGE' ? ['en'] : ['cs-CZ'],
+  };
+  const marketInputs: ResolveCommerceMarketRequest[] = [];
+  const standIn = makeExecutionStandIn(guestStorefrontDiscoveryContextCalls, {
+    answers: {
+      currentStorefront: (input) => {
+        registryObservations += 1;
+        if (options.registry === 'OUTAGE') {
+          return Effect.succeed(CallUnavailableSchema.make({ reason: 'Registry down', retryable: true }));
+        }
+        const change = marketResolved ? options.registryAfterMarket : undefined;
+        if (change === 'BINDING_REVOKED') {
+          return Effect.succeed(CallForbiddenSchema.make({ reason: 'Storefront client binding revoked' }));
+        }
+        if (change === 'BINDING_UNAVAILABLE') {
+          return Effect.succeed({
+            _tag: 'Ok',
+            value: { ...input, outcome: 'UNAVAILABLE', reason: 'Binding authority unavailable', retryable: true },
+          });
+        }
+        const ownerRevision =
+          change === 'APPLICATION_REVISED' ? 'registry:2' : (options.registryRevision ?? 'registry:1');
+        let fact: CurrentStorefrontApplicationResponse;
+        if (options.registry === 'DISABLED') {
+          fact = {
+            ...input,
+            allowedChannels: ['B2B'],
+            outcome: 'CHANNEL_NOT_ALLOWED',
+            ownerRevision,
+            reason: 'Disabled',
+          };
+        } else if (options.registry === 'STALE') {
+          fact = { ...input, observedAt: evaluatedAt, outcome: 'STALE', ownerRevision, reason: 'Stale' };
+        } else {
+          fact = {
+            ...input,
+            allowedChannels: ['B2C'],
+            effectiveInterval: { effectiveFrom: evaluatedAt },
+            lifecycle: 'ACTIVE',
+            observedAt: evaluatedAt,
+            outcome: 'CURRENT',
+            ownerRevision,
+            storefrontApplicationId,
+          };
+        }
+        return Effect.succeed({ _tag: 'Ok', value: fact });
+      },
+      eligibleTuples: (input) =>
+        Effect.sync(() => {
+          marketInputs.push(input);
+          const answer = eligible([marketTuple], marketBoundary);
+          return { _tag: 'Ok', value: { ...answer, ...guestMarketProof(input, answer.completenessEvidence) } };
+        }),
+      resolveMarket: (input) => {
+        marketInputs.push(input);
+        marketResolved = true;
+        if (options.market === 'OUTAGE') {
+          return Effect.succeed(CallUnavailableSchema.make({ reason: 'Market down', retryable: true }));
+        }
+        const answer = resolved(
+          marketTuple,
+          'EXPLICIT',
+          marketBoundary,
+          options.market === 'SNAPSHOT_REVISED' ? 'market-eligibility:v1:18' : marketSnapshotRevision,
+        );
+        return Effect.succeed({
+          _tag: 'Ok',
+          value: { ...answer, ...guestMarketProof(input, answer.completenessEvidence) },
+        });
+      },
+    },
+    operationAt: evaluatedAtInstant,
+    services: (): GuestStorefrontDiscoveryContextServices => ({
+      loadPolicyCandidates: () => Effect.die('Explicit selection must not load policy'),
+      storefrontClientAdmission: Option.some(true),
+    }),
+  });
+  const sealedScope = storefrontScopeForGuest();
+  const context: GuestStorefrontDiscoveryContextRunContext = {
+    access: {},
+    call: standIn.call,
+    execution: {
+      compositionRevision: 'a'.repeat(64),
+      identity: RequestExecutionSchema.make({ via: 'person' }),
+      operationKey: 'commerce.customer-context.api.guest-storefront-discovery-context',
+      owningModuleKey: 'commerce.customer-context',
+    },
+    readKey: 'commerce.customer-context.api.guest-storefront-discovery-context',
+    scope: options.sealed === false ? { ...sealedScope } : sealedScope,
+    transaction: standIn.transaction,
+  };
+  return { context, marketInputs, registryObservations: () => registryObservations };
+};
+
+describe('Public Guest storefront discovery', () => {
+  it.effect('admits only a fresh exact storefront and Market binding as anonymous Guest', () =>
+    Effect.gen(function* admitsGuest() {
+      yield* TestClock.setTime(Date.parse(evaluatedAt));
+      const fixture = guestHarness();
+      const response = yield* runGuestStorefrontDiscoveryContext(guestRequest, fixture.context);
+      expect(response.result).toMatchObject({
+        context: {
+          channel: 'B2C',
+          evaluatedAt: evaluatedAtInstant,
+          guestEvidence: {
+            evidenceRef: {
+              moduleId: 'commerce.customer-context',
+              resourceId: expect.stringMatching(/^v1:[a-f0-9]{64}$/u),
+              resourceType: 'commerce.customer-context.guest-storefront-discovery-admission',
+              tenantId,
+            },
+            ownerModuleId: 'commerce.customer-context',
+          },
+          languageTag: 'cs-CZ',
+          marketId: firstTuple.marketRef.resourceId,
+          nextApplicabilityBoundary: DateTime.makeUnsafe(marketBoundary),
+          sellingLegalEntityId: sellerOneId,
+          storefrontAppId: storefrontId,
+          subject: { kind: 'GUEST', subjectRef: expect.stringMatching(/^v1:[a-f0-9]{64}$/u) },
+          tenantId,
+        },
+        outcome: 'ADMITTED',
+      });
+      expect(fixture.marketInputs).toHaveLength(2);
+      for (const request of fixture.marketInputs) {
+        expect(request.subject).toMatchObject({
+          kind: 'GUEST',
+          subjectRef: expect.stringMatching(/^v1:[a-f0-9]{64}$/u),
+        });
+        expect(request.sellingLegalEntityRestriction).toEqual(sellerRef(sellerOneId));
+        expect(request.storefrontRef).toEqual(storefrontRef);
+      }
+    }),
+  );
+
+  it.effect('keeps the public subject stable while binding admission evidence to the exact owner revision', () =>
+    Effect.gen(function* stableGuest() {
+      yield* TestClock.setTime(Date.parse(evaluatedAt));
+      const first = yield* runGuestStorefrontDiscoveryContext(guestRequest, guestHarness().context);
+      const revised = yield* runGuestStorefrontDiscoveryContext(
+        guestRequest,
+        guestHarness({ registryRevision: 'registry:2' }).context,
+      );
+      if (first.result.outcome !== 'ADMITTED' || revised.result.outcome !== 'ADMITTED') {
+        yield* Effect.die('Both current owner revisions must admit');
+        return;
+      }
+      expect(first.result.context.subject).toEqual(revised.result.context.subject);
+      expect(first.result.context.guestEvidence.evidenceRef.resourceId).not.toBe(
+        revised.result.context.guestEvidence.evidenceRef.resourceId,
+      );
+    }),
+  );
+
+  it.effect('rejects copied gateway scope and foreign Storefront selectors before contacting owners', () =>
+    Effect.gen(function* rejectsForeignGuest() {
+      const copied = guestHarness({ sealed: false });
+      const foreign = guestHarness();
+      for (const { fixture, input } of [
+        { fixture: copied, input: guestRequest },
+        { fixture: foreign, input: { ...guestRequest, storefrontAppId: 'another-shop' } },
+        { fixture: foreign, input: { ...guestRequest, channel: 'B2B' as const } },
+        { fixture: foreign, input: { ...guestRequest, tenantId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' } },
+      ]) {
+        const answer = yield* runGuestStorefrontDiscoveryContext(input, fixture.context);
+        expect(answer.result).toEqual(
+          fixture === copied ? { outcome: 'UNAVAILABLE', retryable: true } : { outcome: 'DENIED' },
+        );
+        expect(fixture.registryObservations()).toBe(0);
+      }
+    }),
+  );
+
+  it.effect('separates changed or disabled owner facts from retryable owner outages', () =>
+    Effect.gen(function* separatesOwnerFailures() {
+      yield* TestClock.setTime(Date.parse(evaluatedAt));
+      for (const options of [
+        { registry: 'DISABLED' },
+        { market: 'FOREIGN_SELLER' },
+        { market: 'UNSUPPORTED_LANGUAGE' },
+      ] as const) {
+        const { context } = guestHarness(options);
+        const answer = yield* runGuestStorefrontDiscoveryContext(guestRequest, context);
+        expect(answer.result).toEqual({ outcome: 'DENIED' });
+      }
+      for (const options of [{ registry: 'OUTAGE' }, { registry: 'STALE' }, { market: 'OUTAGE' }] as const) {
+        const { context } = guestHarness(options);
+        const answer = yield* runGuestStorefrontDiscoveryContext(guestRequest, context);
+        expect(answer.result).toEqual({ outcome: 'UNAVAILABLE', retryable: true });
+      }
+    }),
+  );
+
+  it.effect('refuses Market answers from two different owner snapshots as retryable unavailable', () =>
+    Effect.gen(function* refusesMixedMarketSnapshots() {
+      yield* TestClock.setTime(Date.parse(evaluatedAt));
+      const fixture = guestHarness({ market: 'SNAPSHOT_REVISED' });
+      const answer = yield* runGuestStorefrontDiscoveryContext(guestRequest, fixture.context);
+      expect(answer.result).toEqual({ outcome: 'UNAVAILABLE', retryable: true });
+      expect(fixture.marketInputs).toHaveLength(2);
+    }),
+  );
+
+  it.effect('does not admit from stale Registry evidence after Market resolution', () =>
+    Effect.gen(function* rechecksRegistry() {
+      yield* TestClock.setTime(Date.parse(evaluatedAt));
+      const baseline = guestHarness();
+      const admitted = yield* runGuestStorefrontDiscoveryContext(guestRequest, baseline.context);
+      expect(admitted.result.outcome).toBe('ADMITTED');
+
+      for (const [registryAfterMarket, expected] of [
+        ['BINDING_REVOKED', { outcome: 'DENIED' }],
+        ['BINDING_UNAVAILABLE', { outcome: 'UNAVAILABLE', retryable: true }],
+        ['APPLICATION_REVISED', { outcome: 'UNAVAILABLE', retryable: true }],
+      ] as const) {
+        const fixture = guestHarness({ registryAfterMarket });
+        const answer = yield* runGuestStorefrontDiscoveryContext(guestRequest, fixture.context);
+        expect(fixture.marketInputs).toHaveLength(2);
+        expect(fixture.registryObservations()).toBe(2);
+        expect(answer.result).toEqual(expected);
+      }
+    }),
+  );
+
+  it('refuses caller-supplied shopper identity, seller, or evaluation time', () => {
+    const decode = Schema.decodeUnknownOption(GuestStorefrontDiscoveryContextRequestSchema, {
+      onExcessProperty: 'error',
+    });
+    for (const evidence of [
+      { subject: { kind: 'RETAIL_PROFILE', subjectRef: 'buyer' } },
+      { sellingLegalEntityId: sellerOneId },
+      { evaluatedAt },
+    ]) {
+      expect(Option.isNone(decode({ ...guestRequest, ...evidence }))).toBe(true);
+    }
+  });
+});
+
+const discoveryComposition = Effect.gen(function* discoveryComposition() {
+  const { entrypoint } = guestStorefrontDiscoveryContextRead.descriptor;
+  const consumer = makeModuleContractFixture({ appId: 'commerce-customer-context', moduleId: entrypoint.moduleKey });
+  const providers = Object.values(guestStorefrontDiscoveryContextCalls).map(({ operation }) => operation.provider);
+  const requirements = {
+    coreCapabilities: [],
+    intrinsic: [],
+    operations:
+      commerceCustomerContextManifest.requirements?.operations?.filter(
+        (item) => item.entrypointKey === entrypoint.entrypointKey,
+      ) ?? [],
+    schemaVersion: '1' as const,
+  };
+  const operationContracts =
+    commerceCustomerContextManifest.publicSurface.operationContracts?.filter(
+      ({ registration }) => registration === guestStorefrontDiscoveryContextRead,
+    ) ?? [];
+  const host = defineVerticalRuntimeRegistration({
+    actions: [],
+    manifest: defineOntosModuleManifest({
+      ...consumer.manifest,
+      publicSurface: {
+        ...consumer.manifest.publicSurface,
+        actions: [],
+        api: { 'guest-storefront-discovery-context': GuestStorefrontDiscoveryContextApi },
+        components: {},
+        operationContracts,
+      },
+      requirements,
+    }),
+    outboxWorkers: [],
+    reads: [guestStorefrontDiscoveryContextRead],
+  });
+  const owner = extractVerticalRuntimeSafeDescriptors(host);
+  const contracts = [
+    {
+      ...consumer,
+      manifest: {
+        ...consumer.manifest,
+        publicSurface: {
+          ...consumer.manifest.publicSurface,
+          api: [
+            {
+              key: 'commerce.customer-context.guest-storefront-discovery-context',
+              operationKeys: ['guestStorefrontDiscoveryContext.execute'],
+            },
+          ],
+          operationContracts: owner.operationContracts,
+        },
+        requirements,
+      },
+    },
+    ...[
+      { appId: 'storefront-registry', moduleId: 'commerce.storefront-registry' },
+      { appId: 'commerce-market-catalog', moduleId: 'commerce.market-catalog' },
+    ].map(({ appId, moduleId }) => {
+      const module = makeModuleContractFixture({ appId, moduleId });
+      const operations = providers
+        .filter((provider) => provider.moduleId === moduleId)
+        .map((provider) => ({
+          apiKey: `${moduleId}.current`,
+          entrypoint: defineTenantModuleEntrypoint({
+            access: 'read',
+            authorization: { kind: 'protected' },
+            entrypointKey: provider.entrypointKey,
+            moduleKey: moduleId,
+            role: 'api',
+          }),
+          operationKey: provider.entrypointKey,
+          schemaVersion: provider.schemaVersion,
+        }));
+      return {
+        ...module,
+        manifest: {
+          ...module.manifest,
+          publicSurface: {
+            ...module.manifest.publicSurface,
+            api: [{ key: `${moduleId}.current`, operationKeys: operations.map(({ operationKey }) => operationKey) }],
+            operationContracts: operations,
+          },
+        },
+      };
+    }),
+  ];
+  const receiverDeployment = { appId: 'shell-super-app', buildMarker: 'guest-discovery-shell' } as const;
+  const snapshot = yield* makePublishedApplicationCompositionSnapshotFixture({
+    contractInputs: contracts,
+    publishedShellRuntime: {
+      document: JSON.stringify({
+        contributionAbi: ONTOS_SHELL_CONTRIBUTION_ABI,
+        coreCapabilities: [],
+        deployment: receiverDeployment,
+        schemaVersion: '2',
+      }),
+      receiverDeployment,
+    },
+    validityMs: 3_600_000,
+  }).pipe(Effect.flatMap(validateActiveApplicationCompositionSnapshot));
+  return { deployment: consumer.deployment, host, snapshot };
+});
+
+it.layer(NodeCrypto.layer)('Guest discovery through Core admission and declared owner routes', (suite) => {
+  suite.effect('admits through the production read without a human or shopper permission', () =>
+    Effect.gen(function* guestComposition() {
+      const { deployment, host, snapshot } = yield* discoveryComposition;
+      const { revision } = snapshot.composition;
+      const principal = storefrontScopeForGuest(revision);
+      const marketTuple = { ...firstTuple, channel: 'B2C' as const, supportedLocales: ['cs-CZ'] };
+      const callContext = { ...principal, correlationId: scope.correlationId };
+      const harness = yield* makeReadTestHarness({
+        access: 'allowed',
+        applicationComposition: makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
+        compositionRevision: revision,
+        executeOwnerQuery: () => Effect.die('Explicit Guest discovery has no local business query'),
+        expectedDeployment: deployment,
+        moduleCallRoute: {
+          send: ({ encodedInput, operation }) =>
+            Effect.sync(() => {
+              const provider = operation.provider.entrypointKey;
+              if (
+                provider === guestStorefrontDiscoveryContextCalls.currentStorefront.operation.provider.entrypointKey
+              ) {
+                const request = Schema.decodeUnknownSync(
+                  guestStorefrontDiscoveryContextCalls.currentStorefront.operation.request,
+                )(encodedInput);
+                return {
+                  _tag: 'Answered',
+                  encoded: {
+                    ...request,
+                    allowedChannels: ['B2C'],
+                    effectiveInterval: { effectiveFrom: request.effectiveAt },
+                    lifecycle: 'ACTIVE',
+                    observedAt: request.effectiveAt,
+                    outcome: 'CURRENT',
+                    ownerRevision: 'registry:1',
+                    storefrontApplicationId,
+                  },
+                };
+              }
+              if (provider === guestStorefrontDiscoveryContextCalls.eligibleTuples.operation.provider.entrypointKey) {
+                const request = Schema.decodeUnknownSync(
+                  guestStorefrontDiscoveryContextCalls.eligibleTuples.operation.request,
+                )(encodedInput);
+                const at = request.effectiveAt;
+                const answer = eligible([marketTuple]);
+                return {
+                  _tag: 'Answered',
+                  encoded: Schema.encodeSync(EligibleMarketTuplesResponseSchema)({
+                    ...answer,
+                    ...guestMarketProof(request, { ...answer.completenessEvidence, observedAt: at }),
+                    effectiveAt: at,
+                    evaluatedAt: at,
+                  }),
+                };
+              }
+              const request = Schema.decodeUnknownSync(
+                guestStorefrontDiscoveryContextCalls.resolveMarket.operation.request,
+              )(encodedInput);
+              const at = request.effectiveAt;
+              const answer = resolved(marketTuple, 'EXPLICIT');
+              return {
+                _tag: 'Answered',
+                encoded: Schema.encodeSync(ResolveCommerceMarketResponseSchema)({
+                  ...answer,
+                  ...guestMarketProof(request, { ...answer.completenessEvidence, observedAt: at }),
+                  effectiveAt: at,
+                  evaluatedAt: at,
+                }),
+              };
+            }),
+        },
+        operationTime: yield* DateTime.nowAsDate,
+        ownerAuthorizationDecision: 'allowed',
+        ownerRegistration: host,
+        permissionDecision: 'denied',
+        scope: callContext,
+        scopeAccess: 'allowed',
+        selectedWorkloads: ['commerce.storefront-client'],
+      });
+      const result = yield* harness.runtime.runRead({
+        audience: 'commerce-customer-context',
+        input: guestRequest,
+        principal,
+        registration: guestStorefrontDiscoveryContextRead,
+        transport: { correlationId: scope.correlationId },
+      });
+      expect(result).toMatchObject({
+        context: {
+          channel: 'B2C',
+          languageTag: 'cs-CZ',
+          marketId: firstTuple.marketRef.resourceId,
+          sellingLegalEntityId: sellerOneId,
+          storefrontAppId: storefrontId,
+          subject: { kind: 'GUEST' },
+          tenantId,
+        },
+        outcome: 'ADMITTED',
+      });
+      expect(harness.snapshot().routedCalls).toHaveLength(4);
+      for (const call of harness.snapshot().routedCalls) {
+        expect(call.execution.callerSource.principal).toMatchObject({
+          authMethod: 'api_key',
+          legalEntityId: sellerOneId,
+          principalId: principal.principalId,
+          trustedStorefrontId: storefrontId,
+        });
+      }
+    }).pipe(Effect.provide(staffAuthenticationNamespaceRegistryLayer(['commerce-customer-context']))),
+  );
+});

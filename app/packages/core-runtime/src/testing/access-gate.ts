@@ -14,7 +14,7 @@ import { makeAccessAuthorityCurrentness } from '../access/enforcement/currentnes
 import { AccessWorkloadBindingSource } from '../access/enforcement/workload-port.ts';
 import { AccessIntent } from '../access/decision/authority.ts';
 import { LegalEntityCandidates } from '../access/enforcement/legal-entities.ts';
-import { makeTestAccessDecision } from '../access/enforcement/testing.ts';
+import { listManyOverList, makeTestAccessDecision } from '../access/enforcement/testing.ts';
 import type { TestAccessDecision, TestAccessDecisionSpec } from '../access/enforcement/testing.ts';
 import { accessDecisionUnavailable } from '../access/decision/errors.ts';
 import type { AccessDecision } from '../access/decision/contract.ts';
@@ -311,7 +311,8 @@ export const makeTestAccessGateLayers = (options: TestAccessGateScript = {}): Te
     decide: decideOf,
     decideMany: (input) => Effect.forEach(input, decideOf, { concurrency: 1 }),
     list: listOf,
-    listMany: (input: readonly ListGateInput[]) => Effect.forEach(input, listOf, { concurrency: 1 }),
+    listMany: listManyOverList(listOf),
+    listResolutions: (input: readonly ListGateInput[]) => Effect.forEach(input, listOf, { concurrency: 1 }),
     selectableLegalEntities: (input: SelectableLegalEntitiesInput) => {
       if (unavailable) {
         // An unreadable authority stays a typed failure, so the caller answers a retryable 503.

@@ -909,20 +909,35 @@ export const shellSearchScopeKey = ({
 interface DashboardHeaderSearchProps {
   readonly compositionRevision: string | undefined;
   readonly hidden: boolean;
+  readonly navigation: readonly DashboardNavigationItem[];
   readonly onSearch: (query: string) => void;
   readonly scopeKey: string | undefined;
 }
 
 /** The global search, centred between the trail and the account; hidden once sign-out has started. */
-const DashboardHeaderSearch = ({ compositionRevision, hidden, onSearch, scopeKey }: DashboardHeaderSearchProps) => {
+const DashboardHeaderSearch = ({
+  compositionRevision,
+  hidden,
+  navigation,
+  onSearch,
+  scopeKey,
+}: DashboardHeaderSearchProps) => {
+  const { language } = useModernI18n();
   const [value, setValue] = useState('');
   const suggestions = useShellSearchSuggestions(compositionRevision, scopeKey);
+  const moduleLabel = (moduleId: string): string | undefined => {
+    const label = navigation.find((item) => item.moduleId === moduleId)?.label;
+    if (label === undefined) {
+      return undefined;
+    }
+    return language?.startsWith('en') ? label.en : label.cs;
+  };
   return hidden ? null : (
     <Header.Container className="flex w-auto min-w-0 flex-1 items-center justify-center lg:min-w-64" position="center">
       <div className="w-full max-w-xl">
         <ShellSearchBar
+          moduleLabel={moduleLabel}
           onDismissSuggestions={suggestions.handleDismiss}
-          onFamiliesChange={suggestions.handleFamiliesChange}
           onSearch={onSearch}
           onValueChange={(next) => {
             setValue(next);
@@ -1230,6 +1245,7 @@ export const AuthenticatedDashboardLayout = (props: AuthenticatedDashboardLayout
             <DashboardHeaderSearch
               compositionRevision={props.compositionRevision}
               hidden={props.logoutPending}
+              navigation={props.navigation}
               onSearch={props.onSearch}
               scopeKey={searchScopeKey}
             />

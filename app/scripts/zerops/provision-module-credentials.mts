@@ -22,7 +22,7 @@
  */
 import { Socket } from 'node:net';
 
-import { CorePersistenceLive, DatabaseConfigLive } from '@app/core-runtime';
+import { CoreDatabasePool, CorePersistenceLive, DATABASE_POOLS, DatabaseConfigLive } from '@app/core-runtime';
 import { ActiveApplicationCompositionConfigLive } from '@app/core-runtime/modules/active-application-composition';
 import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/modules/active-application-composition-source';
 import { FetchHttpClient } from 'effect/http';
@@ -57,7 +57,10 @@ const authPersistenceLive = AuthPersistenceLive.pipe(Layer.provide(AuthConfigLiv
 const ProvisioningLive = Layer.mergeAll(
   ApiKeyServiceLive.pipe(Layer.provide(Layer.merge(authPersistenceLive, ShellCryptoLive))),
   authPersistenceLive,
-  CorePersistenceLive.pipe(Layer.provide(DatabaseConfigLive)),
+  CorePersistenceLive.pipe(
+    Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.operator)),
+    Layer.provide(DatabaseConfigLive),
+  ),
 );
 
 /** The release the Shell serves now, read the way the Shell reads it. */

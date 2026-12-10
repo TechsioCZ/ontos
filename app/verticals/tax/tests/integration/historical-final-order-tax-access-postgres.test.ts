@@ -27,6 +27,8 @@ import {
   toModuleAccessObjectId,
   trustVerifiedGatewayPrincipalContext,
   makeActiveApplicationCompositionService,
+  DATABASE_POOLS,
+  CoreDatabasePool,
 } from '@app/core-runtime';
 import {
   ActionPermission,
@@ -318,16 +320,32 @@ const fixture = Effect.fn('TaxHistoricalAccess.fixture')(function* fixtureEffect
   }
   relationshipsWritten = true;
   yield* changeRelationships(ownedRelations, v1.RelationshipUpdate_Operation.TOUCH);
-  const moduleStates = TenantModuleStateServiceLive.pipe(Layer.provide(CorePersistenceLive));
+  const moduleStates = TenantModuleStateServiceLive.pipe(
+    Layer.provide(
+      CorePersistenceLive.pipe(Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest))),
+    ),
+  );
   const stateGate = ModuleStateGateLive.pipe(Layer.provide(moduleStates));
   const gateway = ModuleEntrypointGatewayLive.pipe(Layer.provide(stateGate));
   // The one access gate decides every protected read and Action (CUTOVER-PLAN §3.1): this fixture
   // grants the capability in each actor's own Selling Legal Entity scope and nowhere else.
   const accessGate = makeSellerScopedAccessGate(actorScopes.map((actor) => actor.legalEntityId));
   const resolver = OperationalScopeResolverLive.pipe(
-    Layer.provide(Layer.mergeAll(CorePersistenceLive, ContextAccessLive, accessGate.layer)),
+    Layer.provide(
+      Layer.mergeAll(
+        CorePersistenceLive.pipe(Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest))),
+        ContextAccessLive,
+        accessGate.layer,
+      ),
+    ),
   );
-  const dependencies = Layer.mergeAll(CorePersistenceLive, ContextAccessLive, gateway, resolver, accessGate.layer);
+  const dependencies = Layer.mergeAll(
+    CorePersistenceLive.pipe(Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest))),
+    ContextAccessLive,
+    gateway,
+    resolver,
+    accessGate.layer,
+  );
   const compositionSource = Layer.succeed(
     ActiveApplicationCompositionService,
     makeActiveApplicationCompositionService(Effect.succeed(snapshot)),

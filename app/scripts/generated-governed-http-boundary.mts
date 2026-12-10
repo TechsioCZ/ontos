@@ -15,6 +15,7 @@ import type {
   Statement,
 } from 'oxc-parser';
 
+import { strictSuccessGroupReceiver } from './strict-success-parse-options.mts';
 import {
   DelimiterDepth,
   matchingDelimiter,
@@ -4588,7 +4589,11 @@ const httpContractEndpointExpression = (
   const escapedApiValue = escapeRegExp(apiValue);
   const expression = assignedExpression(source, new RegExp(`export const ${escapedApiValue}\\s*=\\s*`, 'u'));
   const groupExpression = addedContractMember(expression, 'HttpApi', apiValue);
-  const endpointExpression = addedContractMember(groupExpression, 'HttpApiGroup', group);
+  const nativeGroup =
+    groupExpression === undefined
+      ? undefined
+      : (strictSuccessGroupReceiver(source, groupExpression) ?? groupExpression);
+  const endpointExpression = addedContractMember(nativeGroup, 'HttpApiGroup', group);
   return isExecuteEndpoint(endpointExpression, endpointPath) ? endpointExpression : undefined;
 };
 
@@ -6301,13 +6306,14 @@ interface PublicContractSourceLocation {
 }
 
 const publicContractSpecifier = (source: string): string | undefined =>
-  /^\s*export\s+\*\s+from\s+(?<quote>['"])(?<specifier>@app\/[a-z][a-z0-9-]*(?:\/[a-z][a-z0-9-]*)*)\k<quote>;\s*$/u.exec(
+  /\bfrom\s+(?<quote>['"])(?<specifier>@app\/[a-z][a-z0-9-]*(?:\/[a-z][a-z0-9-]*)*)\k<quote>;\s*$/u.exec(
     maskComments(source),
   )?.groups?.['specifier'];
 
-const isClosedPublicContractExport = (source: string, specifier: string): boolean =>
+const isClosedPublicContractExport = (source: string, specifier: string, apiValue: string): boolean =>
   publicContractSpecifier(source) === specifier &&
-  hasExactSourceTokens(tokenizeGovernedClient(source), `export * from '${specifier}';`);
+  (hasExactSourceTokens(tokenizeGovernedClient(source), `export * from '${specifier}';`) ||
+    hasExactSourceTokens(tokenizeGovernedClient(source), `export { ${apiValue} } from '${specifier}';`));
 
 const hasExpectedPublicContractOwner = (
   manifest: PublicContractPackageManifest,
@@ -6536,10 +6542,11 @@ export const hasPublishedGeneratedActionContractShim = (
   file: string,
   source: string,
 ): boolean => {
+  const apiValue = `${toPascalCase(path.posix.basename(file, ACTION_CONTRACT_SUFFIX))}ActionApi`;
   const specifier = publicContractSpecifier(source);
   if (
     specifier === undefined ||
-    !isClosedPublicContractExport(source, specifier) ||
+    !isClosedPublicContractExport(source, specifier, apiValue) ||
     !/^(?:apps|verticals)\/[^/]+\/shared\/apis\/[a-z][a-z0-9-]*-action\.ts$/u.test(file)
   ) {
     return false;

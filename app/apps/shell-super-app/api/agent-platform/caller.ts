@@ -253,7 +253,7 @@ export const callerModuleAccess = Effect.fn('AgentPlatform.callerModuleAccess')(
     progress,
     'lists',
     gate
-      .listMany(recordScoped.map(({ carrier }) => questionFor(carrier)))
+      .listResolutions(recordScoped.map(({ carrier }) => questionFor(carrier)))
       .pipe(Effect.map((listings) => listings.map(({ decision }) => decision))),
   );
   const decisions = new Map<number, (typeof batched)[number]>();

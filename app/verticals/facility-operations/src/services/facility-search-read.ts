@@ -26,14 +26,6 @@ export interface FacilitySearchHit<Ref> {
   readonly title: string;
 }
 
-interface RelevanceCarrier {
-  readonly relevance?: unknown;
-}
-
-/** Core emits relevance only when asked; validate the actual wire shape before publishing it. */
-const readFacilitySearchRelevance = (hit: RelevanceCarrier): FacilitySearchRelevance | undefined =>
-  Schema.is(FacilitySearchRelevanceSchema)(hit.relevance) ? hit.relevance : undefined;
-
 /** The request contains search text only. Core's trusted scope chooses tenant and company. */
 export const loadFacilitySearch = Effect.fn('FacilitySearch.read')(function* loadFacilitySearch<Ref, Encoded>(
   scope: OperationalScope,
@@ -80,12 +72,11 @@ export const loadFacilitySearch = Effect.fn('FacilitySearch.read')(function* loa
       ) {
         return Effect.fail(unavailable());
       }
-      const relevance = readFacilitySearchRelevance(hit);
       return Schema.decodeUnknownEffect(refSchema)(hit.ref).pipe(
         Effect.mapError(unavailable),
         Effect.map((ref) => {
           const result: FacilitySearchHit<Ref> = { ref, selectedLegalEntityId, title: hit.title };
-          return relevance === undefined ? result : { ...result, relevance };
+          return result;
         }),
       );
     },

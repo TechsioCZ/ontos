@@ -108,6 +108,8 @@ const effectNativeRules: NonNullable<Parameters<typeof defineConfig>[0]['rules']
         'verticals/commerce-customer-context/api/portal-auth/own/own-portal-exchange.ts',
         'verticals/party-registry/src/db/client.ts',
         'packages/core-runtime/src/testing/actions.ts',
+        // Live and native owner fixtures default the OntOS Search staff writers of their seeded owner writes.
+        'packages/core-runtime/src/testing/staff-writers.ts',
         // This CLI composes administrative Auth/Core database Layers for local initialization.
         'scripts/initialize-local-development.mts',
         'apps/shell-super-app/scripts/bootstrap-stage-accounts.mts',
@@ -1670,15 +1672,6 @@ export default defineConfig({
       // Fence: the transaction I/O guard proxies forward every other member with its original receiver.
       // Typed access, or binding `this` to the target, would bypass the guard on the pooled client.
       files: ['packages/core-runtime/src/db/transaction-io-guard.ts'],
-      rules: { 'anti-slop/no-reflect-get': 'off' },
-    },
-    {
-      // These tests wrap the executor so `transaction` runs as the worker; every other member must be forwarded
-      // unchanged, as main's adversarial Schema proxy in problem-details.test.ts forwards its members.
-      files: [
-        'packages/core-runtime/tests/integration/search-derived-stamp-sweep.test.ts',
-        'packages/core-runtime/tests/integration/search-indexed-query.test.ts',
-      ],
       rules: { 'anti-slop/no-reflect-get': 'off' },
     },
     {

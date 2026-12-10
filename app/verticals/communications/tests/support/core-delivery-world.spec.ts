@@ -2,6 +2,7 @@ import {
   extractOutboxWorkerSubscriptions,
   loadActiveApplicationComposition,
   loadDatabaseConnectionPair,
+  DATABASE_POOLS,
 } from '@app/core-runtime';
 import { CoreDatabase, makeCoreDatabase } from '@app/core-runtime/db/client';
 import {
@@ -132,8 +133,8 @@ export const makeCoreDeliveryWorld = Effect.fn('CoreDeliveryWorld.make')(functio
     purpose: 'stabilization-1229-payment-entitlement',
     sourceConnections: yield* loadDatabaseConnectionPair(),
   });
-  const core = yield* makeCoreDatabase(isolated.connections.runtime);
-  const admin = yield* makeCoreDatabase(isolated.connections.admin);
+  const core = yield* makeCoreDatabase(isolated.connections.runtime, DATABASE_POOLS.ownerRequest);
+  const admin = yield* makeCoreDatabase(isolated.connections.admin, DATABASE_POOLS.operator);
   const crypto = yield* SecureRandom.SecureRandom;
   const outbox = makeOutboxRuntime(makeOutboxRepository(core.executor, crypto));
   const scope = Context.get(

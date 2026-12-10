@@ -86,6 +86,8 @@ const makeHarness = Effect.fn(function* makePricingReadAccessHarness(options: Ha
         return Effect.succeed([
           {
             legal_entity_id: operationalScope.legalEntityId ?? '',
+            // The governed opener's scope read-back also carries the trusted operation time.
+            operation_at: DateTime.toDateUtc(DateTime.makeUnsafe(observedAt)),
             role: 'ontos_runtime',
             tenant_id: operationalScope.tenantId,
           },

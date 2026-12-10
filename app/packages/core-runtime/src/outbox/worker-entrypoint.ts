@@ -114,7 +114,15 @@ export { DatabaseConfig, DatabaseConfigLive, makeDatabaseConfigLive } from '../d
 export { DatabaseIdentityEnrollmentContext, makeDatabaseIdentityEnrollmentLive } from '../db/database-identities.ts';
 // Worker hosts enrol their database identities through this entrypoint, never a Core `db/` subpath.
 export { defineDatabaseIdentityEnrollment } from '../db/database-identity-manifest.ts';
-export { configureDatabasePool } from '../db/pool-configuration.ts';
+export {
+  CoreDatabasePool,
+  DATABASE_POOLS,
+  configureDatabasePool,
+  observeDatabasePool,
+  openDatabasePool,
+} from '../db/pool-configuration.ts';
+export { OwnerDatabasePool } from '../db/owner-database-pool.ts';
+export type { DatabasePoolDeadlines, DatabasePoolSettings } from '../db/pool-configuration.ts';
 export { CorePersistenceLive } from '../runtime-infrastructure.ts';
 export { CoreSearchIngestion, CoreSearchIngestionLive } from '../search/ingestion.ts';
 export {
@@ -129,10 +137,11 @@ export {
   CoreSearchProjectionMutationSchema,
   CoreSearchProjectionReplacementSchema,
   CoreSearchProjectionStore,
-  CoreSearchQueryRuntime,
   CoreSearchResourceRefSchema,
 } from '../search/projection.ts';
 export { CoreSearchWorkerSnapshot, CoreSearchWorkerSnapshotLive } from '../search/worker-snapshot.ts';
+// A worker that builds an owner's OntOS Search staff unit loads the owner manifest, whose search provider reads use it.
+export { CoreSearchQueryRuntime } from '../search/query-runtime.ts';
 export {
   defineOutboxWorker,
   extractOutboxWorkerSubscriptions,
@@ -141,7 +150,9 @@ export {
 export { defineOutboxWorkerCompletion, OutboxWorkerCompletionPublicationError } from './completion-publication.ts';
 export { OutboxWorkerDeferred } from './outbox-worker-deferred.ts';
 export { defineOutboxWorkerEntry, OutboxWorkerInfrastructureLive, startOutboxWorkerHost } from './process.ts';
-export { OutboxRepositoryLive } from './repository.ts';
+export { OutboxRepositoryLive, OutboxWakeLive } from './repository.ts';
+export { OutboxWake } from './wake.ts';
+export type { OutboxWakeRequest, OutboxWakeService } from './wake.ts';
 export {
   makeOutboxWorkerLegalEntityScopeFanout,
   OutboxWorkerLegalEntityScopeError,

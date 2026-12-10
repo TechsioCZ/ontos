@@ -4,8 +4,8 @@ import { Schema } from 'effect';
  * Versioned public error and notice catalogue of the Commerce Storefront API (#1422, #1423, #1425).
  *
  * `csCZ` and `statuses` are contract. A storefront localizes by `messageKey`; it never derives a
- * meaning from the HTTP status alone. `wording: 'proposed'` marks a code that none of the three
- * issues defines and whose text still needs product-owner approval.
+ * meaning from the HTTP status alone. `wording: 'specified'` is a text the three issues define or the
+ * product owner approved; `wording: 'proposed'` marks a code whose text still needs product-owner approval.
  */
 export const STOREFRONT_ERROR_CATALOGUE_VERSION = '1';
 
@@ -18,7 +18,6 @@ export const StorefrontRecoverySchema = Schema.Literals([
   'REDUCE_REQUEST',
   'REFRESH_APPLICATION_CREDENTIAL',
   'REFRESH_GOVERNED_READS',
-  'RESOLVE_COMMIT',
   'RETRY_AFTER_DELAY',
   'RETRY_READ',
   'SELECT_CONTEXT',
@@ -72,18 +71,19 @@ export const storefrontProblemCatalogue = {
     statuses: [401],
   }),
   ACTION_COMMIT_UNCONFIRMED: problem({
-    csCZ: 'Výsledek změny se nepodařilo potvrdit. Ověřte stav původního požadavku.',
+    csCZ: 'Výsledek změny se nepodařilo potvrdit. Odešlete stejný požadavek znovu se stejným klíčem.',
     messageKey: 'storefront.action.commitUnconfirmed',
-    recovery: 'RESOLVE_COMMIT',
-    retry: 'no',
+    recovery: 'RETRY_READ',
+    retry: 'yes',
     statuses: [503],
   }),
+  /** `422` is always the REST answer to the same key with another body; the owner's own `409` is restated as `422` and stays in the catalogue only as the owner's status. */
   ACTION_IDEMPOTENCY_CONFLICT: problem({
     csCZ: 'Tento požadavek už byl použit pro jinou změnu.',
     messageKey: 'storefront.action.idempotencyConflict',
     recovery: 'NONE',
     retry: 'no',
-    statuses: [409],
+    statuses: [409, 422],
   }),
   ACTION_IDEMPOTENCY_KEY_REQUIRED: proposed({
     csCZ: 'Požadavek na změnu není úplný.',
@@ -113,12 +113,20 @@ export const storefrontProblemCatalogue = {
     retry: 'owner',
     statuses: [429],
   }),
+  /** `412` answers a stale `If-Match` of a versioned change; `409` answers a repeat of a refused versioned change and a change without `If-Match` that meets a stale revision. */
   ACTION_REVISION_CONFLICT: problem({
     csCZ: 'Údaje se mezitím změnily. Načtěte aktuální verzi a zkuste to znovu.',
     messageKey: 'storefront.action.revisionConflict',
     recovery: 'REFRESH_GOVERNED_READS',
     retry: 'no',
-    statuses: [409],
+    statuses: [409, 412],
+  }),
+  ACTION_REVISION_REQUIRED: problem({
+    csCZ: 'Změna musí uvádět verzi údajů, kterou mění. Načtěte aktuální údaje a zkuste to znovu.',
+    messageKey: 'storefront.action.revisionRequired',
+    recovery: 'REFRESH_GOVERNED_READS',
+    retry: 'no',
+    statuses: [428],
   }),
   ACTION_SERVICE_UNAVAILABLE: problem({
     csCZ: 'Změnu teď nelze zpracovat. Zkuste to prosím později.',
@@ -141,12 +149,54 @@ export const storefrontProblemCatalogue = {
     retry: 'yes',
     statuses: [503],
   }),
+  CONSENT_NOT_FOUND: problem({
+    csCZ: 'Tento souhlas nelze změnit.',
+    messageKey: 'storefront.consent.notFound',
+    recovery: 'REFRESH_GOVERNED_READS',
+    retry: 'no',
+    statuses: [404],
+  }),
+  CONSENT_NOTICE_INVALID: problem({
+    csCZ: 'Souhlas lze udělit jen s aktuálním poučením. Načtěte souhlasy znovu.',
+    messageKey: 'storefront.consent.noticeInvalid',
+    recovery: 'REFRESH_GOVERNED_READS',
+    retry: 'no',
+    statuses: [422],
+  }),
   CONSENT_UPDATE_REJECTED: problem({
     csCZ: 'Tento souhlas se nepodařilo změnit. Zkontrolujte jeho aktuální stav.',
     messageKey: 'storefront.consent.updateRejected',
     recovery: 'REFRESH_GOVERNED_READS',
     retry: 'no',
     statuses: [422],
+  }),
+  CONTENT_CHANGES_RESTART_REQUIRED: problem({
+    csCZ: 'Změny obsahu je potřeba načíst znovu od začátku.',
+    messageKey: 'storefront.content.changesRestartRequired',
+    recovery: 'REFRESH_GOVERNED_READS',
+    retry: 'no',
+    statuses: [409],
+  }),
+  CONTENT_LANGUAGE_MISSING: problem({
+    csCZ: 'Tento obsah není v požadovaném jazyce k dispozici.',
+    messageKey: 'storefront.content.languageMissing',
+    recovery: 'NONE',
+    retry: 'no',
+    statuses: [404],
+  }),
+  CONTENT_NOT_FOUND: problem({
+    csCZ: 'Požadovaný obsah není k dispozici.',
+    messageKey: 'storefront.content.notFound',
+    recovery: 'NONE',
+    retry: 'no',
+    statuses: [404],
+  }),
+  CONTENT_UNAVAILABLE: problem({
+    csCZ: 'Obsah teď nelze načíst. Zkuste to prosím později.',
+    messageKey: 'storefront.content.readUnavailable',
+    recovery: 'RETRY_READ',
+    retry: 'yes',
+    statuses: [503],
   }),
   CUSTOMER_DATA_NOT_FOUND: proposed({
     csCZ: 'Požadované údaje nebyly nalezeny.',
@@ -200,6 +250,30 @@ export const storefrontProblemCatalogue = {
   INVITATION_NOT_AUTHORIZED: problem({
     csCZ: 'Nemáte oprávnění pozvat uživatele s požadovaným přístupem.',
     messageKey: 'storefront.invitation.notAuthorized',
+    recovery: 'NONE',
+    retry: 'no',
+    statuses: [403],
+  }),
+  /** The secret is right, but the signed-in customer has no verified email address to compare with the invited one. */
+  INVITATION_EMAIL_UNVERIFIED: problem({
+    csCZ: 'Nejprve si prosím ověřte svou e-mailovou adresu, pak pozvánku přijměte.',
+    messageKey: 'storefront.invitation.emailUnverified',
+    recovery: 'NONE',
+    retry: 'no',
+    statuses: [403],
+  }),
+  /** Every invitation the presented secret does not open: unknown, revoked, used by someone else, or a wrong secret. */
+  INVITATION_NOT_FOUND: problem({
+    csCZ: 'Pozvánka nebyla nalezena nebo už není platná.',
+    messageKey: 'storefront.invitation.notFound',
+    recovery: 'NONE',
+    retry: 'no',
+    statuses: [404],
+  }),
+  /** The secret is right, but the signed-in customer's verified address is not the one the invitation was sent to. */
+  INVITATION_RECIPIENT_MISMATCH: problem({
+    csCZ: 'Pozvánka byla zaslána na jinou e-mailovou adresu, než se kterou jste přihlášeni.',
+    messageKey: 'storefront.invitation.recipientMismatch',
     recovery: 'NONE',
     retry: 'no',
     statuses: [403],
@@ -280,6 +354,20 @@ export const storefrontProblemCatalogue = {
     recovery: 'OWNER_RECONCILIATION',
     retry: 'no',
     statuses: [422],
+  }),
+  SEARCH_RESTART_REQUIRED: proposed({
+    csCZ: 'Výsledky hledání se mezitím změnily. Načtěte je prosím znovu od začátku.',
+    messageKey: 'storefront.search.restartRequired',
+    recovery: 'REFRESH_GOVERNED_READS',
+    retry: 'no',
+    statuses: [409],
+  }),
+  SEARCH_UNAVAILABLE: proposed({
+    csCZ: 'Vyhledávání teď není k dispozici. Zkuste to prosím později.',
+    messageKey: 'storefront.search.unavailable',
+    recovery: 'RETRY_READ',
+    retry: 'yes',
+    statuses: [503],
   }),
   STOREFRONT_AUTHENTICATION_FAILED: problem({
     csCZ: 'E-shop se nyní nemůže připojit k obchodní službě.',

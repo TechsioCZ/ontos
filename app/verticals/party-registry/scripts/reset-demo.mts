@@ -1,3 +1,4 @@
+import { DATABASE_POOLS, OwnerDatabasePool, DatabaseConfig, parseDatabaseConfig } from '@app/core-runtime';
 // Sales-demo owner seed for party.registry.
 // Contract: app/scripts/demo/reset-demo.mts spawns this script with `--sales-demo`, DATABASE_ADMIN_URL
 // and DEMO_RESET_PROFILE=sales in the environment. It writes only the party schema, with deterministic
@@ -5,7 +6,6 @@
 // seeded rows return to ACTIVE, and other current facts on seeded Parties are superseded. Fixture customers
 // are organizations, so each explicit `name` is seeded as the Party business name, never split into person parts.
 import { NodeRuntime, NodeServices } from '@effect/platform-node';
-import { DatabaseConfig, parseDatabaseConfig } from '@app/core-runtime';
 import {
   SalesDemoFixtureInvalid,
   decodeSalesDemoSeedInput,
@@ -649,6 +649,7 @@ const command = Command.make(
 );
 const runtimeLive = Layer.effectDiscard(Command.run(command, { version: '1.0.0' })).pipe(
   Layer.provide(NodeServices.layer),
+  Layer.provide(Layer.succeed(OwnerDatabasePool, DATABASE_POOLS.operator)),
 );
 if (import.meta.main) {
   NodeRuntime.runMain(Effect.scoped(Layer.build(runtimeLive)));

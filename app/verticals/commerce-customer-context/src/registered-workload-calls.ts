@@ -1,4 +1,5 @@
 import type { OntosRegisteredWorkloadCallInput } from '@app/core-runtime';
+import { guestProjectionWorkloadCalls } from './integrations/guest-projection-requirements.ts';
 
 const commerceCustomerContextOrganizationIcoFactsRead = 'commerce.customer-context.organization-ico-facts.read';
 const commerceCustomerContextSourceRead = 'commerce.customer-context.source-read';
@@ -49,6 +50,7 @@ export const commerceCustomerContextRegisteredWorkloadCalls = [
     sourceWorkloadKey: 'commerce.customer-context.customer-export',
     workloadKey: 'party.registry.customer-export',
   },
+  ...guestProjectionWorkloadCalls,
   // #1406 D1: the Portal Auth source worker submits each relayed, committed Communication Request to the public Communications
   // Action inside its own genuine delivery (no fixture names this call yet; its receiver admission is proven by the
   // Communications `registered-source-worker-admission` suite)

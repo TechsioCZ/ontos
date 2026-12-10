@@ -1,7 +1,7 @@
 import { PrivacyDispatchLivenessSource } from '../access/enforcement/privacy-dispatch-liveness.ts';
 import type { PrivacyDispatchLiveness } from '../access/enforcement/privacy-dispatch-liveness.ts';
 import { Context, Effect, Option, Predicate, Schedule } from 'effect';
-import type { Duration } from 'effect';
+import type { DateTime, Duration } from 'effect';
 
 import { AccessPrincipalKindSource } from '../access/enforcement/actor.ts';
 import type { AccessPrincipalKinds, PrincipalKindQuery } from '../access/enforcement/actor.ts';
@@ -18,6 +18,7 @@ import type {
   SelectableLegalEntitiesInput,
 } from '../access/enforcement/contract.ts';
 import { AccessDecisionGate } from '../access/enforcement/contract.ts';
+import type { ListManyInput, UnitListAccess } from '../access/enforcement/list-many.ts';
 import { withOptional } from '../access/decision/optional.ts';
 import { AccessIntent } from '../access/decision/authority.ts';
 import type { AccessIntentSource } from '../access/decision/authority.ts';
@@ -65,8 +66,14 @@ export interface BoundAccessGate {
    * the owner phase of an Action decides inside the transaction its write commits with, so every
    * port read of that decision joins it instead of opening a second connection. A caller without a
    * transaction leaves it out and the decision reads in a transaction of the request scope.
+   * `operationAt` is that joined transaction's trusted instant: every time-dependent intent read of
+   * the decision (membership, assignment, delegation and connection validity) is evaluated at it.
    */
-  readonly decide: (input: GateInput, transaction?: CoreTransaction) => Effect.Effect<AccessDecision>;
+  readonly decide: (
+    input: GateInput,
+    transaction?: CoreTransaction,
+    operationAt?: DateTime.Utc,
+  ) => Effect.Effect<AccessDecision>;
   /**
    * Many decisions of one request in ONE engine snapshot, one answer and one evidence row each, exactly
    * as `decide` would give them one at a time. `transaction` joins a transaction the caller already
@@ -75,12 +82,27 @@ export interface BoundAccessGate {
   readonly decideMany?: (
     input: readonly GateInput[],
     transaction?: CoreTransaction,
+    operationAt?: DateTime.Utc,
   ) => Effect.Effect<readonly AccessDecision[]>;
   /**
    * A list, search or history page: the owner applies the returned predicate in its own query (O25).
-   * `transaction` joins a transaction the caller already owns, exactly as for `decide`.
+   * `transaction` and `operationAt` join a transaction the caller already owns, exactly as for `decide`.
    */
-  readonly list: (input: ListGateInput, transaction?: CoreTransaction) => Effect.Effect<ListAccessResolution>;
+  readonly list: (
+    input: ListGateInput,
+    transaction?: CoreTransaction,
+    operationAt?: DateTime.Utc,
+  ) => Effect.Effect<ListAccessResolution>;
+  /**
+   * Many list questions of one request (one search over many row-scoped units), one answer per unit
+   * in input order, for a composition that supplies a gate with batch support. `transaction` and
+   * `operationAt` join a transaction the caller already owns, exactly as for `list`.
+   */
+  readonly listMany?: (
+    input: readonly ListManyInput[],
+    transaction?: CoreTransaction,
+    operationAt?: DateTime.Utc,
+  ) => Effect.Effect<readonly UnitListAccess[]>;
   readonly prepare?: (input: GateInput) => Effect.Effect<PreparedAccessDecision, AccessDecisionUnavailable>;
   /**
    * The companies whose context this actor may select (O28). An unreadable authority stays a typed
@@ -101,6 +123,9 @@ export interface UnboundAccessGate {
     input: readonly GateInput[],
   ) => Effect.Effect<readonly AccessDecision[], never, AccessDecisionRequirements>;
   readonly list: (input: ListGateInput) => Effect.Effect<ListAccessResolution, never, AccessDecisionRequirements>;
+  readonly listMany: (
+    input: readonly ListManyInput[],
+  ) => Effect.Effect<readonly UnitListAccess[], never, AccessDecisionRequirements>;
   /**
    * The same seam over other ports (O75): a binding that joins a caller's transaction rebinds the
    * gate to ports that read through it. A gate that carries no ports of its own leaves it out.
@@ -171,11 +196,14 @@ export const AccessEnforcementPortsLive = Effect.gen(function* resolveAccessEnfo
  * This is a derivation, never a detection: the transaction is the caller's explicit argument, and a
  * joined read keeps the caller's own snapshot instead of claiming one it did not open. A caller
  * without a transaction keeps the request source, whose reads open their own REPEATABLE READ
- * transaction per call.
+ * transaction per call. `operationAt`, when named, is the caller transaction's trusted instant, and
+ * the joined intent source evaluates every time-dependent read at it rather than at the application
+ * clock.
  */
 export const joinAccessEnforcementPorts = (
   ports: AccessEnforcementPorts,
   transaction: CoreTransaction,
+  operationAt?: DateTime.Utc,
 ): AccessEnforcementPorts => {
   const { privacyDispatchLiveness, workloadBindings } = ports;
   const joined = {
@@ -188,7 +216,7 @@ export const joinAccessEnforcementPorts = (
     }),
     // The intent source joins through its own factory: a composition whose loader can join answers
     // over the transaction, and one whose loader cannot keeps the request source it already has.
-    intent: ports.intent.joined?.(transaction) ?? ports.intent,
+    intent: ports.intent.joined?.(transaction, operationAt) ?? ports.intent,
     principalKinds: Object.freeze({
       readKind: (query: PrincipalKindQuery) => ports.principalKinds.readKind(query, transaction),
     }),
@@ -264,11 +292,11 @@ export const bindAccessGate = (gate: UnboundAccessGate, ports: AccessEnforcement
   const context = contextOf(ports);
   // The request read isolation is the default: only a caller that hands its own transaction gets the
   // joined ports, so a preflight or a standalone decision keeps opening its own scoped read.
-  const boundTo = (transaction: CoreTransaction | undefined) => {
+  const boundTo = (transaction: CoreTransaction | undefined, operationAt: DateTime.Utc | undefined) => {
     if (transaction === undefined) {
       return { context, seam: gate };
     }
-    const joinedPorts = joinAccessEnforcementPorts(ports, transaction);
+    const joinedPorts = joinAccessEnforcementPorts(ports, transaction, operationAt);
     // A gate that can rebind is proved from the caller's transaction; a scripted gate that cannot
     // keeps answering itself, because it reads no ports at all.
     return { context: contextOf(joinedPorts), seam: gate.rebind?.(decisionPortsOf(joinedPorts)) ?? gate };
@@ -348,17 +376,21 @@ export const bindAccessGate = (gate: UnboundAccessGate, ports: AccessEnforcement
     });
   });
   const bound = {
-    decide: (input: GateInput, transaction?: CoreTransaction) => {
-      const active = boundTo(transaction);
+    decide: (input: GateInput, transaction?: CoreTransaction, operationAt?: DateTime.Utc) => {
+      const active = boundTo(transaction, operationAt);
       return active.seam.decide(input).pipe(Effect.provideContext(active.context));
     },
-    decideMany: (input: readonly GateInput[], transaction?: CoreTransaction) => {
-      const active = boundTo(transaction);
+    decideMany: (input: readonly GateInput[], transaction?: CoreTransaction, operationAt?: DateTime.Utc) => {
+      const active = boundTo(transaction, operationAt);
       return active.seam.decideMany(input).pipe(Effect.provideContext(active.context));
     },
-    list: (input: ListGateInput, transaction?: CoreTransaction) => {
-      const active = boundTo(transaction);
+    list: (input: ListGateInput, transaction?: CoreTransaction, operationAt?: DateTime.Utc) => {
+      const active = boundTo(transaction, operationAt);
       return active.seam.list(input).pipe(Effect.provideContext(active.context));
+    },
+    listMany: (input: readonly ListManyInput[], transaction?: CoreTransaction, operationAt?: DateTime.Utc) => {
+      const active = boundTo(transaction, operationAt);
+      return active.seam.listMany(input).pipe(Effect.provideContext(active.context));
     },
     selectableLegalEntities: (input: SelectableLegalEntitiesInput) =>
       gate.selectableLegalEntities(input).pipe(Effect.provideContext(context)),

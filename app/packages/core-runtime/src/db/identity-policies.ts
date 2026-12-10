@@ -4,7 +4,11 @@ import { pgPolicy } from 'drizzle-orm/pg-core';
 import type { AnyPgColumn, PgPolicy, PgTable } from 'drizzle-orm/pg-core';
 import { Schema } from 'effect';
 
-import { defineDatabaseIdentityEnrollment, SHARED_RUNTIME_IDENTITY } from './database-identity-manifest.ts';
+import {
+  ASSORTMENT_REQUEST_IDENTITY,
+  defineDatabaseIdentityEnrollment,
+  SHARED_RUNTIME_IDENTITY,
+} from './database-identity-manifest.ts';
 import type { DatabaseIdentityEnrollment, DatabaseOwnerIdentityDescriptor } from './database-identity-manifest.ts';
 import {
   actionInvocations,
@@ -278,6 +282,137 @@ const ownerPolicies = (owner: DatabaseOwnerIdentityDescriptor): readonly CoreIde
   ];
 };
 
+/**
+ * Assortment's sealed request login (`ASSORTMENT_REQUEST_IDENTITY`) reads and writes its own Core rows
+ * under the gateway grant, as migration `assortment-request-identity` created them.
+ */
+const assortmentRequestPolicies = (): readonly CoreIdentityPolicyDescriptor[] => {
+  const { role } = ASSORTMENT_REQUEST_IDENTITY;
+  const moduleKey = moduleKeyPolicyLiteral(ASSORTMENT_REQUEST_IDENTITY.ownerModuleKey ?? '', '');
+  const actionKeyPrefix = moduleKeyPolicyLiteral(ASSORTMENT_REQUEST_IDENTITY.ownerModuleKey ?? '', '.');
+  const trusted = { trustedLegalEntity: true, trustedTenant: true } as const;
+  return [
+    linkedPolicy(
+      tenants,
+      pgPolicy('core_tenants_assortment_request_select', { for: 'select', to: role, using: sql`true` }),
+    ),
+    linkedPolicy(
+      tenants,
+      pgPolicy('core_tenants_assortment_request_lock', {
+        for: 'update',
+        to: role,
+        using: sql`${tenants.tenantId} = ${TRUSTED_TENANT_ID}`,
+        withCheck: sql`false`,
+      }),
+      { trustedTenant: true },
+    ),
+    linkedPolicy(
+      legalEntities,
+      pgPolicy('core_legal_entities_assortment_request_select', {
+        for: 'select',
+        to: role,
+        using: sql`${legalEntities.tenantId} = ${TRUSTED_TENANT_ID}`,
+      }),
+      { trustedTenant: true },
+    ),
+    linkedPolicy(
+      principals,
+      pgPolicy('core_principals_assortment_request_select', {
+        for: 'select',
+        to: role,
+        using: sql`${principals.tenantId} = ${TRUSTED_TENANT_ID}`,
+      }),
+      { trustedTenant: true },
+    ),
+    linkedPolicy(
+      principalAuthBindings,
+      pgPolicy('core_principal_auth_bindings_assortment_request_select', {
+        for: 'select',
+        to: role,
+        using: sql`${principalAuthBindings.tenantId} = ${TRUSTED_TENANT_ID}`,
+      }),
+      { trustedTenant: true },
+    ),
+    linkedPolicy(
+      tenantModuleStates,
+      pgPolicy('core_tenant_module_states_assortment_request_select', { for: 'select', to: role, using: sql`true` }),
+    ),
+    linkedPolicy(
+      actionInvocations,
+      pgPolicy('core_action_invocations_assortment_request_select', {
+        for: 'select',
+        to: role,
+        using: sql`${trustedTenantLegalEntityPredicate(actionInvocations.tenantId, actionInvocations.legalEntityId)} and starts_with(${actionInvocations.actionKey}, ${actionKeyPrefix})`,
+      }),
+      trusted,
+    ),
+    linkedPolicy(
+      actionInvocations,
+      pgPolicy('core_action_invocations_assortment_request_insert', {
+        for: 'insert',
+        to: role,
+        withCheck: sql`${trustedTenantLegalEntityPredicate(actionInvocations.tenantId, actionInvocations.legalEntityId)} and starts_with(${actionInvocations.actionKey}, ${actionKeyPrefix})`,
+      }),
+      trusted,
+    ),
+    linkedPolicy(
+      actionInvocations,
+      pgPolicy('core_action_invocations_assortment_request_update', {
+        for: 'update',
+        to: role,
+        using: sql`${trustedTenantLegalEntityPredicate(actionInvocations.tenantId, actionInvocations.legalEntityId)} and starts_with(${actionInvocations.actionKey}, ${actionKeyPrefix})`,
+        withCheck: sql`${trustedTenantLegalEntityPredicate(actionInvocations.tenantId, actionInvocations.legalEntityId)} and starts_with(${actionInvocations.actionKey}, ${actionKeyPrefix})`,
+      }),
+      trusted,
+    ),
+    linkedPolicy(
+      auditEvents,
+      pgPolicy('core_audit_events_assortment_request_select', {
+        for: 'select',
+        to: role,
+        using: sql`${trustedTenantLegalEntityPredicate(auditEvents.tenantId, auditEvents.legalEntityId)} and exists (select 1 from core.action_invocations as i where i.action_invocation_id = ${auditEvents.actionInvocationId} and starts_with(i.action_key, ${actionKeyPrefix}))`,
+      }),
+      trusted,
+    ),
+    linkedPolicy(
+      auditEvents,
+      pgPolicy('core_audit_events_assortment_request_insert', {
+        for: 'insert',
+        to: role,
+        withCheck: sql`${trustedTenantLegalEntityPredicate(auditEvents.tenantId, auditEvents.legalEntityId)} and exists (select 1 from core.action_invocations as i where i.action_invocation_id = ${auditEvents.actionInvocationId} and starts_with(i.action_key, ${actionKeyPrefix}))`,
+      }),
+      trusted,
+    ),
+    linkedPolicy(
+      dataAccessEvents,
+      pgPolicy('core_data_access_events_assortment_request_insert', {
+        for: 'insert',
+        to: role,
+        withCheck: sql`${trustedTenantLegalEntityPredicate(dataAccessEvents.tenantId, dataAccessEvents.legalEntityId)} and ${dataAccessEvents.servingModuleKey} = ${moduleKey}`,
+      }),
+      trusted,
+    ),
+    linkedPolicy(
+      domainEvents,
+      pgPolicy('core_domain_events_assortment_request_insert', {
+        for: 'insert',
+        to: role,
+        withCheck: sql`${trustedTenantLegalEntityPredicate(domainEvents.tenantId, domainEvents.legalEntityId)} and ${domainEvents.producerModuleKey} = ${moduleKey}`,
+      }),
+      trusted,
+    ),
+    linkedPolicy(
+      outboxMessages,
+      pgPolicy('core_outbox_messages_assortment_request_insert', {
+        for: 'insert',
+        to: role,
+        withCheck: sql`${outboxMessages.tenantId} = ${TRUSTED_TENANT_ID} and ${outboxMessages.producerModuleKey} = ${moduleKey}`,
+      }),
+      { trustedTenant: true },
+    ),
+  ];
+};
+
 const workerSearchPolicies = (
   owner: DatabaseOwnerIdentityDescriptor,
   table:
@@ -370,6 +505,7 @@ export const coreIdentityPolicyDescriptors = (
         for: 'select',
         to: [
           SHARED_RUNTIME_IDENTITY.role,
+          ASSORTMENT_REQUEST_IDENTITY.role,
           ...validated.owners.flatMap((owner) => [owner.request.role, owner.worker.role]),
         ],
         using: sql`true`,
@@ -406,6 +542,7 @@ export const coreIdentityPolicyDescriptors = (
       'insert',
       'update',
     ]),
+    ...assortmentRequestPolicies(),
     ...validated.owners.flatMap((owner) => [
       ...ownerPolicies(owner),
       ...workerSearchPolicies(owner, searchIndexEntries, 'core_search_index_entries'),

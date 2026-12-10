@@ -55,6 +55,7 @@ const ServiceEnvironmentSchema = Schema.Struct({
 });
 /** The four database identity URLs; only the application container holds all of them. */
 const DATABASE_URL_KEYS = [
+  'ASSORTMENT_DATABASE_URL',
   'DATABASE_URL',
   'PARTY_REGISTRY_DATABASE_URL',
   'PARTY_REGISTRY_WORKER_DATABASE_URL',

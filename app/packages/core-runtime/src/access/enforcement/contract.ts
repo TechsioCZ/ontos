@@ -14,6 +14,7 @@ import type { AccessPrincipalKinds } from './actor.ts';
 import type { AccessDecisionLogWriter } from './decision-log.ts';
 import type { AccessDecisionLogBatchWriter } from './decision-log-batch.ts';
 import type { AccessLegalEntityCandidates } from './legal-entities.ts';
+import type { ListManyInput, UnitListAccess } from './list-many.ts';
 import type { AccessWorkloadBindings } from './workload-port.ts';
 
 /**
@@ -135,14 +136,39 @@ export interface AccessDecisionPorts {
  * The one enforcement surface every protected entrypoint uses (CUTOVER-PLAN §3.1).
  *
  * `decideMany` answers many declarations for one actor: navigation and search providers ask it in
- * one call so a page composition does not become a request per button.
+ * one call so a page composition does not become a request per button. `listMany` is the same for
+ * row-scoped units: one search request asks it once for every candidate unit.
  */
 export interface AccessDecisionService {
   readonly decide: (input: GateInput) => Effect.Effect<AccessDecision>;
   readonly decideMany: (input: readonly GateInput[]) => Effect.Effect<readonly AccessDecision[]>;
   readonly list: (input: ListGateInput) => Effect.Effect<ListAccessResolution>;
+  /**
+   * Many list questions of one request, one answer per unit in input order. Each unit admits exactly
+   * the rows `list` admits for it alone; the decision equals the one `list` gives except for the two
+   * evidence-free batch refusals below. Each answer is classified against the row dimensions the
+   * unit projects: a predicate that names a dimension the unit does not project is reported as
+   * unsupported, never widened (F-3, F-4).
+   *
+   * The engine questions of every unit that joins the batch travel in ONE engine snapshot. A unit
+   * asked in a finite gateway scope (a verified organization-governance read or a privacy dispatch)
+   * does not join it: it is answered by `list` itself on its own engine call, exactly as `decideMany`
+   * answers it by `decide`, because such a scope admits exactly one registered operation and must keep
+   * its liveness and carrier checks.
+   *
+   * Evidence follows the batch seam `listMany` shares with `decideMany`. Two delegated refusals leave
+   * no evidence row where `list` writes one in the tenant scope: the subject of a module call is an
+   * agent or has no kind (`deny.actor_subject_invalid`), and a company-required unit is asked without
+   * a selected company (`deny.scope_mismatch`). Both are refused before batch evidence and neither
+   * lists a row. When `list` cannot write that refusal's evidence it answers UNAVAILABLE
+   * (`unavailable.evidence`) while `listMany`, which writes none, stays DENIED. Every
+   * other delegated answer (carrier refusal, missing declaration, identity admission, rights decision)
+   * is evidenced exactly as `list` evidences it, and an answer whose evidence cannot be recorded is
+   * UNAVAILABLE.
+   */
+  readonly listMany: (input: readonly ListManyInput[]) => Effect.Effect<readonly UnitListAccess[]>;
   /** Many LISTs, one answer each, each exactly as `list` answers it alone, from one engine snapshot per scope. */
-  readonly listMany: (input: readonly ListGateInput[]) => Effect.Effect<readonly ListAccessResolution[]>;
+  readonly listResolutions: (input: readonly ListGateInput[]) => Effect.Effect<readonly ListAccessResolution[]>;
   /**
    * The same seam over other ports (O75): a transaction-aware binding rebinds the gate to ports that
    * join the caller's transaction instead of opening a second connection. A gate that carries no ports

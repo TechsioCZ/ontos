@@ -1,12 +1,15 @@
+import { PgClient } from '@effect/sql-pg';
 import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
 import type { Context } from 'effect';
-import { Clock, DateTime, Deferred, Effect, Exit, Fiber, Layer, Option, Schema, Tracer, pipe } from 'effect';
+import { Clock, DateTime, Deferred, Effect, Exit, Fiber, Layer, Option, Redacted, Schema, Tracer, pipe } from 'effect';
 import { SecureRandom } from 'effect/crypto';
+import { Reactivity } from 'effect/reactivity';
+import { isSqlError, LockTimeoutError } from 'effect/sql/SqlError';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
-import { makeCoreDatabase } from '../../src/db/client.ts';
+import { DATABASE_POOLS, makeCoreDatabase } from '../../src/db/client.ts';
 import {
   applicationCompositionAuthority,
   domainEvents,
@@ -33,14 +36,17 @@ import { defineOutboxWorker, extractOutboxWorkerSubscriptions } from '../../src/
 import type { AnyOutboxWorkerRegistration, OutboxWorkerHandlerContext } from '../../src/outbox/definition.ts';
 import type { OutboxClaim, OutboxRepositoryService } from '../../src/outbox/repository.ts';
 import { OutboxClaimLostError, OutboxWorkerDeferred } from '../../src/outbox/errors.ts';
-import { makeOutboxRepository as makeNativeOutboxRepository } from '../../src/outbox/repository.ts';
+import { makeOutboxRepository as makeNativeOutboxRepository, makeOutboxWake } from '../../src/outbox/repository.ts';
 import { makeNativeOutboxWorkerFixture } from '../support/outbox-worker-native-fixture.ts';
 import { makeOutboxRuntime } from '../../src/outbox/runtime.ts';
 import { makeIsolatedNativeDatabaseFixture } from '../../src/testing/isolated-native-database.ts';
+import { awaitTestCoreOutboxMessageLock, matchTestCoreOutbox } from '../../src/testing/owner-evidence.ts';
 import { purgeFixtureRows } from '../support/fixture-cleanup.ts';
 
 const MessageKeySchema = Schema.String.pipe(Schema.brand('MessageKey'));
 const payloadSchema = Schema.Struct({ messageKey: MessageKeySchema });
+/** The job a wake-primitive message names; the wake matches it by payload equality. */
+const WakeJobIdSchema = Schema.String.pipe(Schema.brand('OutboxWakeJobId'));
 const dateAt = (instant: string): Date => DateTime.toDateUtc(DateTime.makeUnsafe(instant));
 const advanceDate = (date: Date, milliseconds: number): Date =>
   DateTime.makeUnsafe(date).pipe(DateTime.add({ milliseconds }), DateTime.toDateUtc);
@@ -141,16 +147,19 @@ const insertMessage = (
   tenantId: string,
   topic = 'producer.fixture.message-created',
   invalidPayload = false,
+  jobId?: string,
 ) =>
   Effect.gen(function* insertMessageEffect() {
     const messageKey = yield* SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
+    const payload = { messageKey: invalidPayload ? 42 : messageKey };
+    const payloadJson = jobId === undefined ? payload : { ...payload, jobId };
     const event = Option.getOrThrow(
       Option.fromNullishOr(
         (yield* database
           .insert(domainEvents)
           .values({
             eventType: topic,
-            payloadJson: { messageKey: invalidPayload ? 42 : messageKey },
+            payloadJson,
             producerModuleKey: 'producer.fixture',
             subjectModuleKey: 'producer.fixture',
             subjectResourceId: messageKey,
@@ -170,7 +179,7 @@ const insertMessage = (
           .insert(outboxMessages)
           .values({
             domainEventId: event.domainEventId,
-            payloadJson: { messageKey: invalidPayload ? 42 : messageKey },
+            payloadJson,
             producerModuleKey: 'producer.fixture',
             tenantId,
             topic,
@@ -215,8 +224,8 @@ const tenantFixture = Effect.gen(function* tenantFixture() {
   });
   yield* isolated.migrateCoreSchema();
   const configuration = isolated.connections;
-  const { executor: database } = yield* makeCoreDatabase(configuration.runtime);
-  const { executor: adminDatabase } = yield* makeCoreDatabase(configuration.admin);
+  const { executor: database } = yield* makeCoreDatabase(configuration.runtime, DATABASE_POOLS.worker);
+  const { executor: adminDatabase } = yield* makeCoreDatabase(configuration.admin, DATABASE_POOLS.operator);
   yield* Effect.acquireRelease(Effect.void, () =>
     adminDatabase
       .delete(applicationCompositionAuthority)
@@ -678,6 +687,57 @@ it.layer(nativeServices, { excludeTestServices: true })('outbox runtime', (suite
       expect(result.failed).toBe(1);
       expect(result.succeeded).toBe(0);
       expect(failures).toEqual(['module_operation_requirement_unavailable']);
+    }),
+  );
+  suite.effect('hands off the exact admitted message when another matcher owns its uncommitted delivery', () =>
+    Effect.gen(function* handsOffConcurrentMatch() {
+      const { adminDatabase, configuration, database, tenantId } = yield* tenantFixture;
+      const url = Redacted.make(configuration.runtime.connectionString);
+      const reactivity = yield* Reactivity.make;
+      const session = PgClient.make({ maxConnections: 1, url }).pipe(
+        Effect.provideService(Reactivity.Reactivity, reactivity),
+      );
+      const matcherClient = yield* session;
+      const observerClient = yield* session;
+      const topic = 'producer.fixture.message-created';
+      const jobId = yield* SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
+      const { messageId } = yield* insertMessage(database, tenantId, topic, false, jobId);
+      const workerKey = 'consumer.fixture.handoff';
+      const { revision } = yield* publishAuthority(adminDatabase, [makeWorker(workerKey, { topic })]);
+      const delivery = (client: PgClient.PgClient) =>
+        client`select worker_key from core.outbox_deliveries where outbox_message_id=${messageId} and worker_key=${workerKey}`;
+      const handoff = awaitTestCoreOutboxMessageLock({ jobId, tenantId, topic }).pipe(
+        Effect.provideService(PgClient.PgClient, observerClient),
+      );
+      const staged = yield* Deferred.make<null>();
+      const commit = yield* Deferred.make<null>();
+      const matcher = yield* matcherClient
+        .withTransaction(
+          Effect.gen(function* stageMatch() {
+            yield* matchTestCoreOutbox(revision).pipe(Effect.provideService(PgClient.PgClient, matcherClient));
+            expect(yield* delivery(matcherClient)).toEqual([{ worker_key: workerKey }]);
+            yield* Deferred.succeed(staged, null);
+            yield* Deferred.await(commit);
+          }),
+        )
+        .pipe(Effect.forkScoped);
+      yield* Effect.raceFirst(Deferred.await(staged), Fiber.join(matcher).pipe(Effect.asVoid));
+      yield* matchTestCoreOutbox(revision).pipe(Effect.provideService(PgClient.PgClient, observerClient));
+      expect(yield* delivery(observerClient)).toEqual([]);
+      // PostgreSQL itself proves that the handoff waits, without a timing-based fiber observation.
+      const blocked = yield* observerClient
+        .withTransaction(
+          Effect.gen(function* observeLockConflict() {
+            yield* observerClient`set local lock_timeout = '250ms'`;
+            yield* handoff;
+          }),
+        )
+        .pipe(Effect.flip);
+      expect(isSqlError(blocked) && Schema.is(LockTimeoutError)(blocked.reason)).toBe(true);
+      yield* Deferred.succeed(commit, null);
+      yield* handoff;
+      expect(yield* delivery(observerClient)).toEqual([{ worker_key: workerKey }]);
+      yield* Fiber.join(matcher);
     }),
   );
   suite.effect('matches zero, one, or multiple exact workers once without historical backfill', () =>
@@ -1412,6 +1472,77 @@ it.layer(nativeServices, { excludeTestServices: true })('outbox runtime', (suite
       }),
   );
 
+  suite.effect(
+    'advances a pending wake earliest-first without creating work and keeps a wake requested during a claim',
+    () =>
+      Effect.gen(function* advancesDurableWake() {
+        const { adminDatabase, database, tenantId } = yield* tenantFixture;
+        yield* activateConsumer(database, tenantId);
+        const jobId = yield* SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
+        const message = yield* insertMessage(database, tenantId, undefined, false, jobId);
+        const now = advanceDate(yield* DateTime.nowAsDate, 1000);
+        const dueAt = advanceDate(now, 86_400_000);
+        const worker = defineOutboxWorker(
+          {
+            ...makeWorker('consumer.fixture.wake-primitive', { maxAttempts: 1 }).descriptor,
+            maxDeferralMs: 86_400_000,
+            // The message names its job, and a payload is decoded without unknown members.
+            payloadSchema: Schema.Struct({ jobId: WakeJobIdSchema, messageKey: MessageKeySchema }),
+          },
+          () => Effect.fail(new OutboxWorkerDeferred({ wakeAtMs: dueAt.getTime() })),
+        );
+        const claimFixture = yield* publishAuthority(adminDatabase, [worker], {
+          validUntil: advanceDate(dueAt, 3_600_000),
+        });
+        const crypto = yield* SecureRandom.SecureRandom;
+        const repository = makeOutboxRepository(database, crypto, claimFixture);
+        const runtime = makeOutboxRuntime(repository);
+        yield* runtime.matchMessages({ compositionRevision: claimFixture.revision, now });
+        yield* runtime.runCycle({
+          claimOwner: 'original-worker',
+          compositionRevision: claimFixture.revision,
+          maxDeliveries: 1,
+          now,
+          registrations: [worker],
+          subscriptions: [worker.descriptor],
+        });
+        const wake = makeOutboxWake(database);
+        const request = {
+          consumerModuleKey: 'consumer.fixture',
+          payloadEquals: { jobId },
+          producerModuleKey: 'producer.fixture',
+          tenantId,
+          topic: 'producer.fixture.message-created',
+          workerKey: worker.descriptor.workerKey,
+        };
+        const deliveries = () =>
+          database.select().from(outboxDeliveries).where(eq(outboxDeliveries.outboxMessageId, message.messageId));
+        const sooner = advanceDate(now, 5000);
+        expect(yield* wake.advance({ ...request, wakeAt: sooner })).toBe(1);
+        expect((yield* deliveries()).map(({ availableAt, status }) => ({ availableAt, status }))).toEqual([
+          { availableAt: sooner, status: 'pending' },
+        ]);
+        // Earliest wins, and a payload that names another seller or job never matches.
+        expect(yield* wake.advance({ ...request, wakeAt: advanceDate(now, 10_000) })).toBe(0);
+        expect(yield* wake.advance({ ...request, payloadEquals: { jobId: 'another' }, wakeAt: now })).toBe(0);
+        expect((yield* deliveries()).map(({ availableAt }) => availableAt)).toEqual([sooner]);
+        // A wake requested while the delivery is claimed survives that claim's own later deferral.
+        const claim = Option.getOrThrow(
+          yield* repository.claimNext([worker], 'wake-owner', sooner, claimFixture.revision),
+        );
+        const hint = advanceDate(sooner, 2000);
+        expect(yield* wake.advance({ ...request, wakeAt: hint })).toBe(1);
+        const later = advanceDate(sooner, 600_000);
+        yield* repository.fail(claim, 'deferred', advanceDate(sooner, 500), later);
+        expect((yield* deliveries()).map(({ availableAt, status }) => ({ availableAt, status }))).toEqual([
+          { availableAt: hint, status: 'pending' },
+        ]);
+        expect(yield* database.select().from(outboxMessages).where(eq(outboxMessages.tenantId, tenantId))).toHaveLength(
+          1,
+        );
+      }),
+  );
+
   suite.effect('a long sequential production cycle persists each full lease and completion instant', () =>
     Effect.gen(function* sequentialNativeClock() {
       const { adminDatabase, configuration, database, tenantId } = yield* tenantFixture;
@@ -1425,7 +1556,7 @@ it.layer(nativeServices, { excludeTestServices: true })('outbox runtime', (suite
       } = yield* matchedWorker(adminDatabase, database, tenantId, 'consumer.fixture.operation-clock', { messages: 5 });
       const clock = yield* TestClock.make();
       yield* clock.setTime(now.getTime());
-      const { executor: competitorExecutor } = yield* makeCoreDatabase(configuration.runtime);
+      const { executor: competitorExecutor } = yield* makeCoreDatabase(configuration.runtime, DATABASE_POOLS.worker);
       const competitor = makeOutboxRuntime(
         makeOutboxRepository(competitorExecutor, yield* SecureRandom.SecureRandom, claimFixture),
       );
@@ -1640,7 +1771,7 @@ it.layer(nativeServices, { excludeTestServices: true })('outbox runtime', (suite
       );
       const first = yield* Effect.scoped(
         Effect.gen(function* firstRuntimeScope() {
-          const { executor } = yield* makeCoreDatabase(configuration.runtime);
+          const { executor } = yield* makeCoreDatabase(configuration.runtime, DATABASE_POOLS.worker);
           const originalRepository = makeOutboxRepository(executor, yield* SecureRandom.SecureRandom, claimFixture);
           const probeRepository = observeClaims(originalRepository, entered);
           const running = yield* makeOutboxRuntime(probeRepository)
@@ -1659,7 +1790,7 @@ it.layer(nativeServices, { excludeTestServices: true })('outbox runtime', (suite
         }),
       );
       yield* clock.setTime(now.getTime() + 999);
-      const { executor: restartedExecutor } = yield* makeCoreDatabase(configuration.runtime);
+      const { executor: restartedExecutor } = yield* makeCoreDatabase(configuration.runtime, DATABASE_POOLS.worker);
       const restarted = makeOutboxRepository(restartedExecutor, yield* SecureRandom.SecureRandom, claimFixture);
       const input = {
         claimOwner: 'after-restart',

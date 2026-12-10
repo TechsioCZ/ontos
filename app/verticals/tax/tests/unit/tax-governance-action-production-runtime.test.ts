@@ -22,6 +22,7 @@ import { ConnectionError, SqlError } from 'effect/sql/SqlError';
 import { ActionRepository } from '../../../../packages/core-runtime/src/actions/repository.ts';
 import type { ActionRepositoryService } from '../../../../packages/core-runtime/src/actions/repository.ts';
 import { CoreDatabase } from '../../../../packages/core-runtime/src/db/client.ts';
+import { CoreSearchStaffWriters } from '../../../../packages/core-runtime/src/search/foundation/contracts.ts';
 import { ActionPermission } from '../../../../packages/core-runtime/src/permissions/service.ts';
 import { makeTaxGovernanceAccessFixture } from '../support/tax-governance-production-access.ts';
 import { ultramodernDeliveryUnit } from '../../shared/ultramodern-build.ts';
@@ -251,7 +252,13 @@ const createTaxRule = (
         targetResourceType: 'commerce.tax.tax-rule',
       },
     })
-    .pipe(Effect.flip);
+    .pipe(
+      Effect.flip,
+      // The scripted database refuses owner SQL before any Tax Rule change, so no staff entry is ever written.
+      Effect.provideService(CoreSearchStaffWriters, {
+        forTransaction: () => Effect.die('no Tax Rule change reaches its staff search entry in this test'),
+      }),
+    );
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('TAX production runtime fixture', (suite) => {
   suite.effect('runs a TAX Action through the production runtime composition only with a seller-bound permission', () =>

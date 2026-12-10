@@ -87,12 +87,12 @@ describe('Content media Current over the production HTTP assembly', () => {
           revisionId: page.revisionId,
           variantId: page.variantId,
         });
-        // The person's own company reaches this read, which narrows Core Media's answer by it; no other Content
-        // operation accepts a company.
+        // The person's own company reaches this read, which narrows Core Media's answer by it; every other Content
+        // operation is Tenant-level and runs in the Tenant context whatever company is selected.
         const inOwnCompany = { ...editor, legalEntityId: fixture.legalEntityId };
         expect((yield* askMedia(content, page, inOwnCompany)).status).toBe(200);
         const management = yield* content.read(inOwnCompany, 'content-management-list', {});
-        expect(management.status, management.text).toBe(403);
+        expect(management.status, management.text).toBe(200);
         const inOtherCompany = yield* askMedia(content, page, { ...editor, legalEntityId: randomUUID() });
         expect(inOtherCompany.status, inOtherCompany.text).toBe(403);
 

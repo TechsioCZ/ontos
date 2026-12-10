@@ -114,6 +114,8 @@ const GATEWAY_REQUEST_READ_TABLES: ReadonlySet<string> = new Set([
   'access_workload_company_bindings',
 ]);
 const GATEWAY_REQUEST_INSERT_TABLES: ReadonlySet<string> = new Set(['access_decision_logs']);
+const GATEWAY_REQUEST_ROLES = ['assortment_runtime', 'party_registry_runtime'];
+const sealedTenantPredicate = (table: string) => `"core"."${table}"."tenant_id" = (select trust.current_tenant_id())`;
 
 /**
  * The access tables the authorization-v2-access-intent migration creates. The explicit workload
@@ -152,36 +154,34 @@ it('keeps the global release catalog outside tenant RLS and every intent table i
   for (const table of tenantTables) {
     const config = getTableConfig(table);
     expect(config.enableRLS).toBe(true);
-    // The shared runtime keeps its four session-setting policies on every tenant table.
-    const runtime = config.policies.filter((policy) => policyRolesOf(policy).includes('ontos_runtime'));
-    expect(runtime.map((policy) => `${policy.name}:${policy.for}`)).toEqual(
-      config.name === 'access_frozen_commands'
-        ? [`${config.name}_select:select`, `${config.name}_insert:insert`]
-        : [
-            `${config.name}_select:select`,
-            `${config.name}_insert:insert`,
-            `${config.name}_update:update`,
-            `${config.name}_delete:delete`,
-          ],
-    );
-    // An explicit request identity reaches only the tables the gate touches, through the scope it
-    // redeemed: one gateway-scoped policy per table, never a session-setting one (D6).
-    const request = config.policies.filter((policy) => policyRolesOf(policy).includes('party_registry_runtime'));
-    const expectedRequest: string[] = [];
-    if (GATEWAY_REQUEST_READ_TABLES.has(config.name)) {
-      expectedRequest.push(`${config.name}_gateway_request_select:select`);
-    }
-    if (GATEWAY_REQUEST_INSERT_TABLES.has(config.name)) {
-      expectedRequest.push(`${config.name}_gateway_request_insert:insert`);
-    }
-    expect(request.map((policy) => `${policy.name}:${policy.for}`).toSorted()).toEqual(expectedRequest);
-  }
-  // Every policy targets exactly one runtime role: the shared runtime or the Party request identity.
-  for (const table of tenantTables) {
-    for (const policy of getTableConfig(table).policies) {
-      const roles = policyRolesOf(policy);
-      expect(roles.length).toBe(1);
-      expect(['ontos_runtime', 'party_registry_runtime']).toContain(roles[0]);
+    const sharedActions =
+      config.name === 'access_frozen_commands' ? ['select', 'insert'] : ['select', 'insert', 'update', 'delete'];
+    const requestActions = [
+      ...(GATEWAY_REQUEST_READ_TABLES.has(config.name) ? ['select'] : []),
+      ...(GATEWAY_REQUEST_INSERT_TABLES.has(config.name) ? ['insert'] : []),
+    ];
+    // Compare every policy, not just policies found by role: neither request identity may appear
+    // on a shared policy, and no other identity may appear on a gateway policy.
+    const expected = [
+      ...sharedActions.map((action) => `${config.name}_${action}:${action}:ontos_runtime`),
+      ...requestActions.map(
+        (action) => `${config.name}_gateway_request_${action}:${action}:${GATEWAY_REQUEST_ROLES.join(',')}`,
+      ),
+    ];
+    expect(
+      config.policies
+        .map((policy) => `${policy.name}:${policy.for}:${policyRolesOf(policy).toSorted().join(',')}`)
+        .toSorted(),
+    ).toEqual(expected.toSorted());
+
+    const sealedTenant = sealedTenantPredicate(config.name);
+    for (const policy of config.policies.filter((candidate) =>
+      policyRolesOf(candidate).includes('assortment_runtime'),
+    )) {
+      const using = policy.using && dialect.sqlToQuery(policy.using).sql;
+      const withCheck = policy.withCheck && dialect.sqlToQuery(policy.withCheck).sql;
+      expect(using).toBe(policy.for === 'select' ? sealedTenant : undefined);
+      expect(withCheck).toBe(policy.for === 'insert' ? sealedTenant : undefined);
     }
   }
 });
@@ -675,7 +675,7 @@ it.layer(NodeFileSystem.layer)('the access intent migration', (suite) => {
       );
       for (const policy of requestPolicies) {
         expect(policy.statement).toContain('TO "party_registry_runtime"');
-        expect(policy.statement).toContain(`"core"."${policy.table}"."tenant_id" = (select trust.current_tenant_id())`);
+        expect(policy.statement).toContain(sealedTenantPredicate(policy.table));
         expect(policy.statement).not.toContain('current_setting');
       }
       const update = policies.find((policy) => policy.table === 'access_scopes' && policy.command === 'UPDATE');

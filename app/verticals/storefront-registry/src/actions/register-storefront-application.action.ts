@@ -15,7 +15,7 @@ import {
 import type { RegisterStorefrontApplicationPayload } from '../../shared/actions/register-storefront-application.ts';
 import { StorefrontApplicationRefSchema } from '../../shared/resources/storefront-application.ts';
 import type { StorefrontAdministrationService } from '../services/storefront-administration.service.ts';
-import { storefrontAdministrationService } from '../services/storefront-administration.service.ts';
+import { storefrontApplicationStaffSearchedService } from '../services/storefront-application-staff-index.service.ts';
 import {
   MODULE_KEY,
   StorefrontAdministrationPersistenceUnavailable,
@@ -154,5 +154,5 @@ export const registerStorefrontApplicationAction = defineAction(
     schemaVersion: '1',
   },
   handleRegisterStorefrontApplication,
-  storefrontAdministrationService,
+  storefrontApplicationStaffSearchedService,
 );

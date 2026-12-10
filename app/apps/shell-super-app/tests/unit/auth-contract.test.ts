@@ -185,7 +185,7 @@ it('publishes authentication, identity lifecycle, and gateway operations', () =>
   ]);
   expect(legalEntityEndpoints).toEqual(['availableLegalEntities', 'switchLegalEntity', 'switchToTenantContext']);
   expect(tenantEndpoints).toEqual(['availableTenants', 'switchTenant']);
-  expect(resourceEndpoints).toEqual(['attachMedia', 'resourceDetail', 'search']);
+  expect(resourceEndpoints).toEqual(['attachMedia', 'resourceDetail', 'search', 'suggestions']);
   expect(externalIdentityEndpoints).toEqual([
     'activatePrincipalBinding',
     'changePrincipalBindingStatus',
@@ -298,6 +298,7 @@ it('publishes authentication, identity lifecycle, and gateway operations', () =>
     startSupportImpersonation: '/auth/identity/impersonation/start',
     stopSupportImpersonation: '/auth/identity/impersonation/stop',
     submitAgentProposals: '/agent-platform/proposals',
+    suggestions: '/shell/search-suggestions',
     switchLegalEntity: '/auth/legal-entity/switch',
     switchTenant: '/auth/tenant/switch',
     switchToTenantContext: '/auth/context/tenant',

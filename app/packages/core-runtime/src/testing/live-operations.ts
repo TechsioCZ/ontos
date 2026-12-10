@@ -51,7 +51,7 @@ import {
   AuthenticationNamespaceRegistry,
   makeAuthenticationNamespaceRegistry,
 } from '../auth/external-identity/verifier.ts';
-import { CoreDatabase, makeCoreDatabase } from '../db/client.ts';
+import { CoreDatabase, DATABASE_POOLS, makeCoreDatabase } from '../db/client.ts';
 import { parseDatabaseConfig } from '../db/config.ts';
 import { DatabaseIdentityEnrollmentContext, defineDatabaseIdentityEnrollment } from '../db/database-identities.ts';
 import type { DatabaseIdentityEnrollment } from '../db/database-identities.ts';
@@ -67,6 +67,7 @@ import {
   tenantModuleStates,
   tenants,
 } from '../db/schema.ts';
+import { openGovernedTransaction } from '../modules/application-composition-authority.ts';
 import { makeModuleEntrypointGateway } from '../modules/module-entrypoint-gateway.ts';
 import { makeModuleStateGate } from '../modules/module-state-gate.ts';
 import type { ActiveApplicationCompositionServiceContract } from '../modules/active-application-composition.ts';
@@ -74,6 +75,7 @@ import { OntosDeploymentIdentitySchema } from '../modules/manifest.ts';
 import { extractVerticalRuntimeSafeDescriptors } from '../modules/runtime-registration.ts';
 import type { VerticalRuntimeRegistration } from '../modules/runtime-registration.ts';
 import { makeTenantModuleStateService, TenantModuleStateSchema } from '../modules/tenant-module-state-service.ts';
+import { loadInstalledModuleCatalogForRevision } from '../modules/active-application-composition.ts';
 import {
   OperationalScopeResolver,
   makeOperationalScopeRepository,
@@ -103,6 +105,8 @@ import {
   testAccessSpecOf,
   TEST_ACCESS_OUTCOMES,
 } from './access-gate.ts';
+import { withFixtureStaffWriters } from './staff-writers.ts';
+import { reconcileFixtureStaffSearch } from './staff-search-provisioning.ts';
 import { ReadRuntime, makeReadRuntime } from '../reads/runtime.ts';
 import type { ReadRuntimeOptions } from '../reads/runtime.ts';
 
@@ -986,7 +990,7 @@ const makeFixtureConfiguredModuleStateSetter = (
     }
     return yield* Effect.scoped(
       Effect.gen(function* mutateFixtureModuleState() {
-        const admin = yield* makeCoreDatabase({ ...adminConfiguration, maxConnections: 2 }).pipe(
+        const admin = yield* makeCoreDatabase(adminConfiguration, DATABASE_POOLS.operator).pipe(
           Effect.mapError((cause) =>
             fixtureFailure('Unable to initialize the fixture module-state admin database', cause),
           ),
@@ -1329,7 +1333,7 @@ const makeLiveOperationRuntime = Effect.fn('LiveOperations.makeRuntime')(functio
     return yield* executor.transaction(
       Effect.fn('LiveOperations.produceOwner')(function* produceOwner(transaction) {
         const scoped = yield* installOperationalScope(transaction, scope, databaseIdentities);
-        return yield* producer(scoped, scope);
+        return yield* withFixtureStaffWriters(producer(scoped, scope));
       }),
     );
   });
@@ -1386,7 +1390,8 @@ const makeLiveOperationRuntime = Effect.fn('LiveOperations.makeRuntime')(functio
         // exercised separately against its own disposable composition authority.
         actionOptions = {
           ...actionOptions,
-          lockCompositionAuthority: () => Effect.succeed([]),
+          openGovernedTransaction: (transaction, operationalScope, enrollment) =>
+            openGovernedTransaction(transaction, operationalScope, enrollment),
           resolveCompositionRevision: () => Effect.succeed(configuration.compositionRevision),
         };
       }
@@ -1403,7 +1408,7 @@ const makeLiveOperationRuntime = Effect.fn('LiveOperations.makeRuntime')(functio
           faultState.active = fault;
           faultState.invocationId = null;
           faultState.next = null;
-          const actionExit = yield* Effect.exit(baseActionRuntime.runAction(actionInput)).pipe(
+          const actionExit = yield* Effect.exit(withFixtureStaffWriters(baseActionRuntime.runAction(actionInput))).pipe(
             Effect.ensuring(
               Effect.sync(() => {
                 faultState.active = null;
@@ -1611,7 +1616,7 @@ const makeLiveOperationFixtureEffect = Effect.fn('LiveOperations.makeLiveOperati
     const bootstrapDatabaseConfiguration = Option.getOrUndefined(
       yield* validateFixtureBootstrapConfiguration(bootstrapConnectionString, databaseConfiguration),
     );
-    const { executor } = yield* makeCoreDatabase({ ...databaseConfiguration, maxConnections: 8 }).pipe(
+    const { executor } = yield* makeCoreDatabase(databaseConfiguration, DATABASE_POOLS.ownerRequest).pipe(
       Scope.provide(databaseScope),
       Effect.mapError((cause) => fixtureFailure('Unable to initialize fixture database', cause)),
     );
@@ -1620,7 +1625,9 @@ const makeLiveOperationFixtureEffect = Effect.fn('LiveOperations.makeLiveOperati
     const scopedExecutor =
       bootstrapDatabaseConfiguration === undefined
         ? executor
-        : (yield* Effect.suspend(() => makeCoreDatabase({ ...bootstrapDatabaseConfiguration, maxConnections: 2 })).pipe(
+        : (yield* Effect.suspend(() =>
+            makeCoreDatabase(bootstrapDatabaseConfiguration, { ...DATABASE_POOLS.operator, maxConnections: 2 }),
+          ).pipe(
             Scope.provide(databaseScope),
             Effect.mapError((cause) => fixtureFailure('Unable to initialize the fixture bootstrap database', cause)),
             Effect.onExit((exit) => (Exit.isFailure(exit) ? Scope.close(databaseScope, exit) : Effect.void)),
@@ -1655,7 +1662,7 @@ const makeLiveOperationFixtureEffect = Effect.fn('LiveOperations.makeLiveOperati
     // Provision identities through admin; scoped writers must use the enrolled runtime role.
     yield* Effect.scoped(
       Effect.gen(function* seedLiveOperationFixture() {
-        const admin = yield* makeCoreDatabase({ ...adminDatabaseConfiguration, maxConnections: 2 }).pipe(
+        const admin = yield* makeCoreDatabase(adminDatabaseConfiguration, DATABASE_POOLS.operator).pipe(
           Effect.mapError((cause) => fixtureFailure('Unable to initialize the fixture admin database', cause)),
         );
         yield* setupLiveOperationFixture({
@@ -1684,6 +1691,20 @@ const makeLiveOperationFixtureEffect = Effect.fn('LiveOperations.makeLiveOperati
           tenantId,
           workloads: configuration.workloads ?? [],
         });
+        const { applicationComposition } = runtimeBindings;
+        if (applicationComposition !== undefined) {
+          // The fixture activated its modules, so the tenant's OntOS Search staff corpus becomes exactly the
+          // installed Composition's admitted units, as an activation leaves it.
+          const catalog = yield* loadInstalledModuleCatalogForRevision(
+            applicationComposition,
+            configuration.compositionRevision,
+          ).pipe(Effect.mapError((cause) => fixtureFailure('Unable to load the fixture Composition', cause)));
+          yield* reconcileFixtureStaffSearch(admin.executor, {
+            composition: catalog,
+            principalId: manager.principalId,
+            tenantId,
+          }).pipe(Effect.mapError((cause) => fixtureFailure('Unable to provision the fixture staff search', cause)));
+        }
       }),
     ).pipe(Effect.onExit((exit) => (Exit.isFailure(exit) ? closeResources : Effect.void)));
 
@@ -1850,7 +1871,7 @@ export const makeLiveOperationFixtureRuntime = Effect.fn('LiveOperations.attachR
     }
     const databaseScope = yield* Scope.make();
     yield* Effect.addFinalizer((exit) => Scope.close(databaseScope, exit));
-    const { executor } = yield* makeCoreDatabase({ ...configuration, maxConnections: 8 }).pipe(
+    const { executor } = yield* makeCoreDatabase(configuration, DATABASE_POOLS.ownerRequest).pipe(
       Scope.provide(databaseScope),
     );
     // Native role metadata cannot be represented by an owner-table query builder.

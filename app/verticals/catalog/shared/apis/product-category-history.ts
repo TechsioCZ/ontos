@@ -8,7 +8,7 @@ import {
   CategoryCounterSchema,
 } from '../actions/create-product-category.ts';
 import { ProductInstantSchema } from '../domain/product.ts';
-import { ProductCategoryRefSchema } from '../resources/product-category.ts';
+import { ProductCategoryRefSchema } from '@app/catalog-selection-contracts/resources/product-category';
 import { ProductRefSchema } from '@app/catalog-selection-contracts/resources/product';
 
 const CategoryLifecycleSchema = Schema.Literals(['ACTIVE', 'RETIRED']);

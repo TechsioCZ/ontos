@@ -142,6 +142,7 @@ const eligibleTuple: EligibleMarketTuple = {
     resourceType: 'core.identity.legal-entity',
     tenantId,
   },
+  supportedLocales: ['cs-CZ', 'en-GB'],
 };
 const eligibleFact: MarketEligibilityFact = { lifecycle: 'ACTIVE', tuple: eligibleTuple };
 const snapshotFor = (

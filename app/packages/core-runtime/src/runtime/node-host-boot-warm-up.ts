@@ -4,7 +4,7 @@ import { Context, Effect, Layer, Option, Redacted, Scope } from 'effect';
 import { guardedPgClientLayer } from '../db/client.ts';
 import { loadDatabaseConfig } from '../db/config.ts';
 import { SHARED_RUNTIME_IDENTITY } from '../db/database-identity-manifest.ts';
-import { DRIVER_DEFAULT_MAX_CONNECTIONS, configureDatabasePool } from '../db/pool-configuration.ts';
+import { DATABASE_POOLS, configureDatabasePool } from '../db/pool-configuration.ts';
 import {
   ActiveApplicationCompositionService,
   loadActiveApplicationComposition,
@@ -37,16 +37,17 @@ const sharedRuntimePool = Effect.fn('BootWarmUp.sharedRuntimePool')(function* op
 ) {
   const database = yield* loadDatabaseConfig({ identity: SHARED_RUNTIME_IDENTITY });
   const connectionString = Redacted.make(database.connectionString);
-  const configuration = yield* configureDatabasePool(connectionString);
+  // The pool every owner request opens on the shared runtime role, so the warm-up meets the requests' own pool.
+  const configuration = yield* configureDatabasePool(connectionString, DATABASE_POOLS.ownerRequest);
   if (!configuration.processShared) {
     return Option.none();
   }
-  const services = yield* Layer.build(guardedPgClientLayer(connectionString, { pooling: 'pooled' })).pipe(
-    Scope.provide(processScope),
-  );
+  const services = yield* Layer.build(
+    guardedPgClientLayer(connectionString, { pool: DATABASE_POOLS.ownerRequest, pooling: 'pooled' }),
+  ).pipe(Scope.provide(processScope));
   const client = Context.get(services, PgClient.PgClient);
   return Option.some({
-    maxConnections: configuration.maxConnections ?? DRIVER_DEFAULT_MAX_CONNECTIONS,
+    maxConnections: configuration.maxConnections ?? DATABASE_POOLS.ownerRequest.maxConnections,
     run: (statement: string) => client.unsafe(statement),
   });
 });

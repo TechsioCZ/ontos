@@ -7,6 +7,8 @@ import {
   ActiveApplicationCompositionConfigLive,
   defineOutboxWorkerEntry,
   extractOutboxWorkerSubscriptions,
+  CoreDatabasePool,
+  DATABASE_POOLS,
 } from '@app/core-runtime/outbox/worker';
 import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/modules/active-application-composition-source';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
@@ -41,6 +43,7 @@ export const outboxWorkerEntry = defineOutboxWorkerEntry({
     Layer.provide(FacilitySearchIngestionRegistryLive),
     Layer.provide(outboxWorkerRepositoryLive),
     Layer.provide(outboxWorkerCorePersistenceLive),
+    Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.worker)),
     Layer.provide(outboxWorkerDatabaseConfigLive),
     Layer.provide(outboxWorkerDatabaseIdentityEnrollmentLive),
     Layer.provide(NodeCrypto.layer),

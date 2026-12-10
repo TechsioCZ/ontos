@@ -15,6 +15,7 @@ import { CreateClosedAssortmentBoundaryActionApi } from './apis/create-closed-as
 import { CreateRuleActionApi } from './apis/create-rule-action.ts';
 import { CreateRuleRevisionActionApi } from './apis/create-rule-revision-action.ts';
 import { DecisionExplanationApi } from './apis/decision-explanation.ts';
+import { DiscoveryDisclosureApi } from '@app/assortment-contracts/discovery-disclosure';
 import { EndApplicabilityBindingActionApi } from './apis/end-applicability-binding-action.ts';
 import { EndClosedAssortmentBoundaryActionApi } from './apis/end-closed-assortment-boundary-action.ts';
 import { ImportSymmyRuleActionApi } from './apis/import-symmy-rule-action.ts';
@@ -23,8 +24,10 @@ import { PurchaseApi } from './apis/purchase.ts';
 import { ReplaceApplicabilityBindingActionApi } from './apis/replace-applicability-binding-action.ts';
 import { ReplaceClosedAssortmentBoundaryActionApi } from './apis/replace-closed-assortment-boundary-action.ts';
 import { RetireRuleActionApi } from './apis/retire-rule-action.ts';
+import { SealGuestDiscoveryCoverageApi } from '@app/assortment-contracts/seal-guest-discovery-coverage';
 import { StorefrontProductListingApi } from '@app/assortment-storefront-contracts/storefront-product-listing';
 import { StorefrontProductVisibilityApi } from '@app/assortment-storefront-contracts/storefront-product-visibility';
+import { VerifyGuestDiscoveryCoverageApi } from '@app/assortment-contracts/verify-guest-discovery-coverage';
 import { VisibilityApi } from './apis/visibility.ts';
 // </generated-governed-http-api-imports>
 
@@ -62,6 +65,7 @@ export const assortmentApi = HttpApi.make('AssortmentApi')
   .addHttpApi(CreateRuleActionApi)
   .addHttpApi(CreateRuleRevisionActionApi)
   .addHttpApi(DecisionExplanationApi)
+  .addHttpApi(DiscoveryDisclosureApi)
   .addHttpApi(EndApplicabilityBindingActionApi)
   .addHttpApi(EndClosedAssortmentBoundaryActionApi)
   .addHttpApi(ImportSymmyRuleActionApi)
@@ -70,8 +74,10 @@ export const assortmentApi = HttpApi.make('AssortmentApi')
   .addHttpApi(ReplaceApplicabilityBindingActionApi)
   .addHttpApi(ReplaceClosedAssortmentBoundaryActionApi)
   .addHttpApi(RetireRuleActionApi)
+  .addHttpApi(SealGuestDiscoveryCoverageApi)
   .addHttpApi(StorefrontProductListingApi)
   .addHttpApi(StorefrontProductVisibilityApi)
+  .addHttpApi(VerifyGuestDiscoveryCoverageApi)
   .addHttpApi(VisibilityApi)
   // </generated-governed-http-api-additions>
   .annotate(HttpApi.ParseOptions, { onExcessProperty: 'error' })

@@ -24,6 +24,7 @@ import { AdmitCustomerGroupMembershipSnapshotActionApi } from './apis/admit-cust
 import { ApplyCustomerGroupMembershipSourceActionApi } from './apis/apply-customer-group-membership-source-action.ts';
 import { ArchiveCustomerGroupActionApi } from './apis/archive-customer-group-action.ts';
 import { ArchiveCustomerProfileActionApi } from './apis/archive-customer-profile-action.ts';
+import { AssignConsentPortalRolesActionApi } from './apis/assign-consent-portal-roles-action.ts';
 import { AssignCounterpartyPriceGroupActionApi } from './apis/assign-counterparty-price-group-action.ts';
 import { AssignCustomerGroupActionApi } from './apis/assign-customer-group-action.ts';
 import { AssignCustomerPriceGroupActionApi } from './apis/assign-customer-price-group-action.ts';
@@ -36,6 +37,7 @@ import { ChangeCustomerProfileIcoActionApi } from './apis/change-customer-profil
 import { ChangeOrganizationCustomerProfileIcoActionApi } from './apis/change-organization-customer-profile-ico-action.ts';
 import { ChangePrincipalPurchaseLimitOverrideActionApi } from './apis/change-principal-purchase-limit-override-action.ts';
 import { ChangeRetailPaymentTermPreferenceActionApi } from './apis/change-retail-payment-term-preference-action.ts';
+import { AcceptCounterpartyAccessInvitationApi } from './invitation-acceptance/acceptance-api.ts';
 import { ClaimCounterpartyAccessInvitationActionApi } from './apis/claim-counterparty-access-invitation-action.ts';
 import { ClaimPortalEnrollmentTransitionActionApi } from './apis/claim-portal-enrollment-transition-action.ts';
 import { ClearDefaultBillingAddressActionApi } from './apis/clear-default-billing-address-action.ts';
@@ -98,7 +100,9 @@ import { ExecutePrivacyMeasureActionApi } from './apis/execute-privacy-measure-a
 import { GrantCounterpartyCommerceAccessActionApi } from './apis/grant-counterparty-commerce-access-action.ts';
 import { GrantRetailPortalPermissionActionApi } from './apis/grant-retail-portal-permission-action.ts';
 import { GuestAttributionStatusApi } from './apis/guest-attribution-status.ts';
+import { GuestDiscoverySliceBasisApi } from '@app/commerce-customer-context-contracts/guest-discovery-slice-basis';
 import { GuestPaymentTermsResolutionApi } from './apis/guest-payment-terms-resolution.ts';
+import { GuestStorefrontDiscoveryContextApi } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
 import { InvoiceRecipientResolutionApi } from './apis/invoice-recipient-resolution.ts';
 import { MarketAffectedUseAssessmentApi } from '@app/customer-market-retirement-contracts/market-affected-use-assessment';
 import { MarketBootstrapPolicyCurrentApi } from './apis/market-bootstrap-policy-current.ts';
@@ -328,6 +332,7 @@ type CommerceCustomerContextApiGroups = GroupsOf<
   | typeof ApplyCustomerGroupMembershipSourceActionApi
   | typeof ArchiveCustomerGroupActionApi
   | typeof ArchiveCustomerProfileActionApi
+  | typeof AssignConsentPortalRolesActionApi
   | typeof AssignCounterpartyPriceGroupActionApi
   | typeof AssignCustomerGroupActionApi
   | typeof AssignCustomerPriceGroupActionApi
@@ -340,6 +345,7 @@ type CommerceCustomerContextApiGroups = GroupsOf<
   | typeof ChangeCustomerProfileIcoActionApi
   | typeof ChangePrincipalPurchaseLimitOverrideActionApi
   | typeof ChangeRetailPaymentTermPreferenceActionApi
+  | typeof AcceptCounterpartyAccessInvitationApi
   | typeof ClaimCounterpartyAccessInvitationActionApi
   | typeof ClaimPortalEnrollmentTransitionActionApi
   | typeof ClearDefaultBillingAddressActionApi
@@ -401,7 +407,9 @@ type CommerceCustomerContextApiGroups = GroupsOf<
   | typeof GrantCounterpartyCommerceAccessActionApi
   | typeof GrantRetailPortalPermissionActionApi
   | typeof GuestAttributionStatusApi
+  | typeof GuestDiscoverySliceBasisApi
   | typeof GuestPaymentTermsResolutionApi
+  | typeof GuestStorefrontDiscoveryContextApi
   | typeof InvoiceRecipientResolutionApi
   | typeof MarketAffectedUseAssessmentApi
   | typeof MarketBootstrapPolicyCurrentApi
@@ -517,6 +525,7 @@ export const commerceCustomerContextApi: CommerceCustomerContextHttpApi = HttpAp
   .addHttpApi(ApplyCustomerGroupMembershipSourceActionApi)
   .addHttpApi(ArchiveCustomerGroupActionApi)
   .addHttpApi(ArchiveCustomerProfileActionApi)
+  .addHttpApi(AssignConsentPortalRolesActionApi)
   .addHttpApi(AssignCounterpartyPriceGroupActionApi)
   .addHttpApi(AssignCustomerGroupActionApi)
   .addHttpApi(AssignCustomerPriceGroupActionApi)
@@ -529,6 +538,7 @@ export const commerceCustomerContextApi: CommerceCustomerContextHttpApi = HttpAp
   .addHttpApi(ChangeOrganizationCustomerProfileIcoActionApi)
   .addHttpApi(ChangePrincipalPurchaseLimitOverrideActionApi)
   .addHttpApi(ChangeRetailPaymentTermPreferenceActionApi)
+  .addHttpApi(AcceptCounterpartyAccessInvitationApi)
   .addHttpApi(ClaimCounterpartyAccessInvitationActionApi)
   .addHttpApi(ClaimPortalEnrollmentTransitionActionApi)
   .addHttpApi(ClearDefaultBillingAddressActionApi)
@@ -591,7 +601,9 @@ export const commerceCustomerContextApi: CommerceCustomerContextHttpApi = HttpAp
   .addHttpApi(GrantCounterpartyCommerceAccessActionApi)
   .addHttpApi(GrantRetailPortalPermissionActionApi)
   .addHttpApi(GuestAttributionStatusApi)
+  .addHttpApi(GuestDiscoverySliceBasisApi)
   .addHttpApi(GuestPaymentTermsResolutionApi)
+  .addHttpApi(GuestStorefrontDiscoveryContextApi)
   .addHttpApi(InvoiceRecipientResolutionApi)
   .addHttpApi(MarketAffectedUseAssessmentApi)
   .addHttpApi(MarketBootstrapPolicyCurrentApi)

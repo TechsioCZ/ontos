@@ -100,6 +100,7 @@ export async function initializeSecrets({ config, generateTls = generateTlsMater
       schemaVersion: 1,
       services: {
         app: {
+          ASSORTMENT_DATABASE_PASSWORD: secret(),
           ONTOS_OWNER_SECRETS_JSON: JSON.stringify(ownerSecrets),
           PARTY_REGISTRY_DATABASE_PASSWORD: secret(),
           PARTY_REGISTRY_WORKER_DATABASE_PASSWORD: secret(),

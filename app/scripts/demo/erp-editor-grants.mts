@@ -36,6 +36,7 @@
  *
  * With --dry-run it reads everything and prints each write it would make (`would …`) without making it.
  */
+import { CoreDatabasePool, DATABASE_POOLS } from '../../packages/core-runtime/src/db/pool-configuration.ts';
 import { NodeCrypto, NodeRuntime, NodeServices } from '@effect/platform-node';
 import { and, eq, inArray } from 'drizzle-orm';
 import {
@@ -393,7 +394,10 @@ const RuntimeLive = Layer.unwrap(
     );
     const spiceDb = yield* loadSpiceDbConfig().pipe(Effect.mapError(() => failure('The SpiceDB settings are missing')));
     const database = Layer.mergeAll(
-      CoreDatabaseLive.pipe(Layer.provide(Layer.succeed(DatabaseConfig, configuration))),
+      CoreDatabaseLive.pipe(
+        Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.operator)),
+        Layer.provide(Layer.succeed(DatabaseConfig, configuration)),
+      ),
       Layer.succeed(DatabaseIdentityEnrollmentContext, APP_DATABASE_IDENTITY_ENROLLMENT),
     );
     const engine = CoreAuthorizationProjectionCompilerLive.pipe(Layer.provide(Layer.succeed(SpiceDbConfig, spiceDb)));

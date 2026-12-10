@@ -1,4 +1,4 @@
-import { DatabaseConfig, configureDatabasePool, openDatabaseClient } from '@app/core-runtime';
+import { DATABASE_POOLS, DatabaseConfig, configureDatabasePool, openDatabaseClient } from '@app/core-runtime';
 import { PgClient } from '@effect/sql-pg';
 import { Effect, Layer, Redacted } from 'effect';
 
@@ -13,7 +13,10 @@ export const EmailRequestDatabaseLive = Layer.effect(
   PgClient.PgClient,
   Effect.gen(function* makeEmailRequestDatabase() {
     const config = yield* DatabaseConfig;
-    const configuration = yield* configureDatabasePool(Redacted.make(config.connectionString));
+    const configuration = yield* configureDatabasePool(
+      Redacted.make(config.connectionString),
+      DATABASE_POOLS.shellRuntime,
+    );
     return yield* openDatabaseClient(configuration);
   }),
 );

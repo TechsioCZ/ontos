@@ -10,9 +10,11 @@ import {
 } from '../services/symmy-job-privacy-dispatch-gateway.service.ts';
 import {
   ActiveApplicationCompositionConfigLive,
-  OutboxWorkerTenantScopeLive,
+  CoreDatabasePool,
+  DATABASE_POOLS,
   defineOutboxWorkerEntry,
   extractOutboxWorkerSubscriptions,
+  OutboxWorkerTenantScopeLive,
   SystemPrincipalContextResolverLive,
 } from '@app/core-runtime/outbox/worker';
 import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/modules/active-application-composition-source';
@@ -89,6 +91,7 @@ export const outboxWorkerEntry = defineOutboxWorkerEntry({
     Layer.provide(SystemPrincipalContextResolverLive),
     Layer.provide(outboxWorkerRepositoryLive),
     Layer.provide(outboxWorkerCorePersistenceLive),
+    Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.worker)),
     Layer.provide(outboxWorkerDatabaseConfigLive),
     Layer.provideMerge(NodeCrypto.layer),
     Layer.provideMerge(FetchHttpClient.layer),

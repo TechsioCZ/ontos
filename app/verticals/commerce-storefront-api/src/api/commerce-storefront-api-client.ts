@@ -2,12 +2,13 @@
 import { Effect, makeEffectHttpApiClient } from '@modern-js/bff-effect/effect-client';
 import { Context, Layer } from 'effect';
 import {
-  commerceStorefrontApiApi,
   commerceStorefrontApiApiContract,
+  commerceStorefrontApiFoundationApi,
   commerceStorefrontApiOperationContexts,
 } from '../../shared/api.ts';
 
-const foundationClient = makeEffectHttpApiClient(commerceStorefrontApiApi, {
+// Readiness is the only operation it calls, so the client is built from the foundation group alone.
+const foundationClient = makeEffectHttpApiClient(commerceStorefrontApiFoundationApi, {
   baseUrl: commerceStorefrontApiApiContract.apiPrefix,
   requestContext: { operationContext: commerceStorefrontApiOperationContexts.readiness },
 });

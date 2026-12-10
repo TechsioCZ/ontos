@@ -14,6 +14,9 @@
       "path": "packages/commerce-storefront-api-contracts"
     },
     {
+      "path": "packages/commerce-search-contracts"
+    },
+    {
       "path": "packages/customer-payment-term-contracts"
     },
     {
@@ -128,6 +131,9 @@
       "path": "packages/availability-contracts"
     },
     {
+      "path": "packages/assortment-contracts"
+    },
+    {
       "path": "packages/assortment-storefront-contracts"
     },
     {
@@ -189,6 +195,9 @@
     },
     {
       "path": "verticals/content"
+    },
+    {
+      "path": "verticals/commerce-search"
     }
   ]
 }

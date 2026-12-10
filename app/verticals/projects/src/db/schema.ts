@@ -17,6 +17,7 @@ export const PROJECTS_SCHEMA_NAME = 'projects';
 export const PROJECTS_TABLE_INVENTORY = ['gateway_assertion_redemptions', 'projects'] as const;
 
 export const projectsSchema = pgSchema(PROJECTS_SCHEMA_NAME);
+
 export const projects = projectsSchema.table.withRLS(
   'projects',
   {

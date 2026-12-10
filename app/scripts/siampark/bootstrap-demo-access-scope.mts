@@ -8,6 +8,7 @@
  * This writes the scope and its fence the tenant bootstrap writes (idempotent, conflict-free on a re-run); the
  * reset then bootstraps the rest. A database without the demo tenant has nothing to fence and is left untouched.
  */
+import { CoreDatabasePool, DATABASE_POOLS } from '../../packages/core-runtime/src/db/pool-configuration.ts';
 import { NodeServices } from '@effect/platform-node';
 import { eq } from 'drizzle-orm';
 import { Config, Console, Effect, Exit, Layer, Redacted, Schema } from 'effect';
@@ -32,7 +33,10 @@ const DatabaseLive = Layer.unwrap(
   Effect.gen(function* databaseRuntime() {
     const url = yield* Config.Redacted('DATABASE_URL');
     const configuration = yield* parseDatabaseConfig({ DATABASE_URL: Redacted.value(url) });
-    return CoreDatabaseLive.pipe(Layer.provide(Layer.succeed(DatabaseConfig, configuration)));
+    return CoreDatabaseLive.pipe(
+      Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.operator)),
+      Layer.provide(Layer.succeed(DatabaseConfig, configuration)),
+    );
   }),
 );
 

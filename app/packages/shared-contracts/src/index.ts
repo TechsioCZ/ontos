@@ -136,12 +136,16 @@ export {
   issueGatewayContext,
   shellGatewayContextContract,
   STOREFRONT_ACCESS_TOKEN_USE,
+  INVITATION_ACCEPTANCE_GATEWAY_AUDIENCE,
+  INVITATION_ACCEPTANCE_GATEWAY_OPERATION,
+  GatewayOperationSchema,
   STOREFRONT_API_AUDIENCE,
   STOREFRONT_CLIENT_BINDING_LOOKUP_WORKLOAD_KEY,
   STOREFRONT_CLIENT_WORKLOAD_KEY,
 } from './gateway-context.ts';
 export type {
   ApiKeyGatewayContextRequest,
+  GatewayOperation,
   GatewayAudienceInvalidProblem,
   GatewayAuthenticationRequiredProblem,
   GatewayContextClientEffect,

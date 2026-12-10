@@ -210,7 +210,8 @@ const scopeFor = (tenantId: string, principalId: string) =>
 
 const decisionAt = DateTime.toDateUtc(DateTime.makeUnsafe('2030-01-01T00:00:00Z'));
 
-const INSTALLATION_OPTIONS = { authenticationNamespaceId: 'staff', modules } as const;
+/** These modules register no staff search, so the tenant's corpus reconciliation provisions nothing. */
+const INSTALLATION_OPTIONS = { authenticationNamespaceId: 'staff', composition: { contracts: [] }, modules } as const;
 
 /** A stage run that reconciles nothing; each case names only what its operator file adds. */
 const emptyRun = { attachedLogins: [], retiredPrincipals: [], retiredTenants: [], tenants: [] } as const;

@@ -96,12 +96,12 @@ export * from './set-product-unit-target-divisibility-action-client.ts';
 export * from './set-variant-attribute-override-action-client.ts';
 export * from './set-variant-localized-facts-action-client.ts';
 export * from './update-product-action-client.ts';
-// </generated-action-http-client-exports>
 export {
-  executeAssortmentProductClassificationV1,
-  executeAssortmentProductClassificationV1WithAuthorization,
-} from './assortment-product-classification-v1-client.ts';
-export type { AssortmentProductClassificationV1ClientOptions } from './assortment-product-classification-v1-client.ts';
+  executeGovernDiscoveryAuthority,
+  executeGovernDiscoveryAuthorityWithAuthorization,
+} from './govern-discovery-authority-action-client.ts';
+export type { GovernDiscoveryAuthorityActionClientOptions } from './govern-discovery-authority-action-client.ts';
+// </generated-action-http-client-exports>
 export {
   executeAssortmentSelectionAssessmentV1,
   executeAssortmentSelectionAssessmentV1WithAuthorization,
@@ -112,8 +112,6 @@ export {
   executeAssortmentSetCompositionV1WithAuthorization,
 } from './assortment-set-composition-v1-client.ts';
 export type { AssortmentSetCompositionV1ClientOptions } from './assortment-set-composition-v1-client.ts';
-export { executeProductDetail, executeProductDetailWithAuthorization } from './product-detail-client.ts';
-export type { ProductDetailClientOptions } from './product-detail-client.ts';
 export { executeProductHistory, executeProductHistoryWithAuthorization } from './product-history-client.ts';
 export type { ProductHistoryClientOptions } from './product-history-client.ts';
 export {

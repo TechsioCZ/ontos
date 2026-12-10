@@ -33,6 +33,7 @@ import {
   projectOfficialIdentifierUpdatedToSearchWorker,
 } from '../../src/workers/project-official-identifier-updated-to-search.worker.ts';
 import { partySearchIngestionRegistrations } from '../../src/worker-host/search-ingestion-registrations.ts';
+import { withStubbedPersistenceStaffWriters } from '../support/party-staff-writers.ts';
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
 const partyRef = {
@@ -274,7 +275,7 @@ it.effect('CreateParty MATCHED_EXISTING publishes an attached identifier and ind
       partyRef,
     });
     yield* assertAttachedIdentifierDelivery(harness, search);
-  }),
+  }).pipe(withStubbedPersistenceStaffWriters),
 );
 
 it.effect('reviewed MATCH_EXISTING publishes an attached identifier and indexes it after delivery only', () =>
@@ -323,7 +324,7 @@ it.effect('reviewed MATCH_EXISTING publishes an attached identifier and indexes 
       partyRef,
     });
     yield* assertAttachedIdentifierDelivery(harness, search);
-  }),
+  }).pipe(withStubbedPersistenceStaffWriters),
 );
 
 it.effect('END_VALIDITY refreshes search only after its committed identifier message and remains replay-safe', () =>
@@ -378,7 +379,7 @@ it.effect('END_VALIDITY refreshes search only after its committed identifier mes
     expect(yield* search.query()).toEqual([]);
     yield* search.deliver(outbox.message);
     expect(yield* search.query()).toEqual([]);
-  }),
+  }).pipe(withStubbedPersistenceStaffWriters),
 );
 
 it.effect('a structured-name Update publishes only its reference and refreshes current search presentation', () =>
@@ -449,5 +450,5 @@ it.effect('a structured-name Update publishes only its reference and refreshes c
     expect(yield* search.query('Acme')).toEqual([]);
     yield* search.projector.project(context, { partyId: payload.partyRef.resourceId });
     expect(yield* search.query('Renamed Engines')).toEqual(hits);
-  }),
+  }).pipe(withStubbedPersistenceStaffWriters),
 );

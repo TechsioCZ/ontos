@@ -333,9 +333,9 @@ const verification = Effect.gen(function* verifySymmySchema() {
     select c.relname as name, c.relrowsecurity as enabled, c.relforcerowsecurity as forced,
       has_table_privilege('ontos_runtime', c.oid, 'SELECT') as read_allowed,
       has_table_privilege('ontos_runtime', c.oid, 'INSERT') as insert_allowed,
+      has_table_privilege('ontos_runtime', c.oid, 'DELETE') as delete_allowed,
       (
         has_table_privilege('ontos_runtime', c.oid, 'UPDATE')
-        or has_table_privilege('ontos_runtime', c.oid, 'DELETE')
         or has_table_privilege('ontos_runtime', c.oid, 'TRUNCATE')
         or has_table_privilege('ontos_runtime', c.oid, 'REFERENCES')
         or has_table_privilege('ontos_runtime', c.oid, 'TRIGGER')

@@ -4,7 +4,7 @@ import { CreateProjectPayloadSchema } from '../../shared/actions/create-project.
 import { ProjectOwnerNotEligible, makeCreateProjectHandler } from '../../src/actions/create-project.action.ts';
 import { projectOwnerCandidatesRead } from '../../src/api/project-owner-candidates.read.ts';
 import { makeReadProjectHandler, readProjectRead } from '../../src/api/read-project.read.ts';
-import { creatorId, ownerId, projectFixture, projectId, tenantId } from '../support/project.ts';
+import { creatorId, ownerId, projectFixture, projectId, tenantId, withoutStaffWrites } from '../support/project.ts';
 
 it.effect('creates without optional text/hierarchy and uses the trusted creator independently of Owner', () =>
   Effect.gen(function* createOptionalFields() {
@@ -28,7 +28,7 @@ it.effect('creates without optional text/hierarchy and uses the trusted creator 
     expect(recordedCreator).toBe(creatorId);
     expect(result.ownerPrincipalId).toBe(ownerId);
     expect(payload.shortText).toBeUndefined();
-  }),
+  }).pipe(withoutStaffWrites),
 );
 it.effect('rejects an unauthorized Owner before performing a write', () =>
   Effect.gen(function* rejectOwner() {
@@ -51,7 +51,7 @@ it.effect('rejects an unauthorized Owner before performing a write', () =>
     )(payload).pipe(Effect.flip);
     expect(Schema.is(ProjectOwnerNotEligible)(failure)).toBe(true);
     expect(writes).toBe(0);
-  }),
+  }).pipe(withoutStaffWrites),
 );
 it.effect('returns a governed same-tenant Project even when creator differs from Owner', () =>
   Effect.gen(function* readNonOwner() {

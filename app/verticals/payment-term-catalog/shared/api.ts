@@ -14,6 +14,7 @@ import { ConfigurePaymentTermSourceAuthorityActionApi } from './apis/configure-p
 import { CorrectPaymentTermActionApi } from './apis/correct-payment-term-action.ts';
 import { CreatePaymentTermActionApi } from './apis/create-payment-term-action.ts';
 import { CurrentPaymentTermsApi } from '@app/payment-term-catalog-contracts/current-payment-terms';
+import { ListPaymentTermsApi } from './apis/list-payment-terms.ts';
 import { PaymentTermHistoryApi } from './apis/payment-term-history.ts';
 import { PaymentTermSourceRecordHistoryApi } from './apis/payment-term-source-record-history.ts';
 import { PaymentTermSourceStatementApi } from './apis/payment-term-source-statement.ts';
@@ -55,6 +56,7 @@ export const paymentTermCatalogApi = HttpApi.make('PaymentTermCatalogApi')
   .addHttpApi(CorrectPaymentTermActionApi)
   .addHttpApi(CreatePaymentTermActionApi)
   .addHttpApi(CurrentPaymentTermsApi)
+  .addHttpApi(ListPaymentTermsApi)
   .addHttpApi(PaymentTermHistoryApi)
   .addHttpApi(PaymentTermSourceRecordHistoryApi)
   .addHttpApi(PaymentTermSourceStatementApi)

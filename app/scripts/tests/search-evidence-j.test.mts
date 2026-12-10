@@ -1,0 +1,466 @@
+import { Effect } from 'effect';
+import { describe, expect, it } from 'effect-rstest';
+
+import { evaluationCohorts } from '../search-evidence/cohorts.mts';
+import { commerceAcceptanceScenariosH, coreAcceptanceScenariosH } from '../search-evidence/inventory-h.mts';
+import {
+  acceptanceInventoryJ,
+  acceptanceInventoryJRevision,
+  acceptanceScenariosJ,
+} from '../search-evidence/inventory-j.mts';
+import { rollUpEvidence } from '../search-evidence/rollup.mts';
+import {
+  decodeSearchEvidenceFixtureManifest,
+  decodeSearchEvidenceInventoryEntry,
+  decodeSearchEvidenceRow,
+  searchEvidenceRowKey,
+} from '../search-evidence/schema.mts';
+
+type Entry = (typeof acceptanceInventoryJ)[number];
+
+const artifactRef = 'j9-fixture-artifact';
+const basis = {
+  buildSha: 'a'.repeat(40),
+  configRevision: 'd26-fixture-v1',
+  projectionRevision: 'fixture-projection',
+  runId: 'j9-inventory-test',
+};
+const observe = (entry: Entry, reported: Entry = entry, outcomeCode?: string) =>
+  Effect.gen(function* executeFixtureEvidence() {
+    const { outcomeCodes: _outcomeCodes, reasonCodes: _reasonCodes, ...scenario } = reported;
+    const row = yield* decodeSearchEvidenceRow({
+      ...scenario,
+      ...basis,
+      artifactRef,
+      caseCount: 1,
+      observedSafeFields: outcomeCode === undefined ? {} : { outcomeCode },
+      ownerContractVersions: { fixture: 'v1' },
+      status: 'PASS',
+    }).pipe(Effect.orDie);
+    const selected = yield* decodeSearchEvidenceInventoryEntry(entry).pipe(Effect.orDie);
+    const fixture = yield* decodeSearchEvidenceFixtureManifest({
+      fixtureId: entry.fixtureId,
+      fixtureRevision: entry.fixtureRevision,
+      recordRefs: [],
+    }).pipe(Effect.orDie);
+    return yield* rollUpEvidence({
+      basis,
+      fixtures: [fixture],
+      rows: [row],
+      scenarios: [{ artifactRefs: [artifactRef], disabledFeatures: [], entry: selected }],
+    });
+  });
+
+const referenceFormats = {
+  csv: 'csv-cells',
+  docx: 'docx-text',
+  html: 'html-text',
+  jpeg: 'jpeg-ocr',
+  odt: 'odt-text',
+  'pdf-scan': 'pdf-no-text-ocr',
+  'pdf-text': 'pdf-text-layer',
+  png: 'png-ocr',
+  pptx: 'pptx-text',
+  txt: 'txt-text',
+  webp: 'webp-ocr',
+  xlsx: 'xlsx-cells',
+};
+
+const approvedProfiles = {
+  ...referenceFormats,
+  'complete-read': 'owner-certified-set',
+  document: 'deterministic-txt-csv',
+  exact: 'exact-owner-lookup',
+  hybrid: 'configured-membership',
+  lexical: 'lexical-baseline',
+  'lexical-en': 'lexical-baseline-en-us',
+  lifecycle: 'source-processing-recovery',
+  'pdf-cell': 'pdf-verified-cell',
+  'pdf-compare-combined': 'pdf-comparison-combined',
+  'pdf-compare-text': 'pdf-comparison-text-ocr',
+  'pdf-compare-visual': 'pdf-comparison-visual',
+  'pdf-partial': 'pdf-ready-text-pending-visual',
+  planning: 'bounded-plan-validation',
+  relations: 'authorized-traversal',
+  visual: 'visual-retrieval',
+};
+
+const consumers = ['commerce', 'core', 'ontos'];
+const ids = (prefix: string, count: number) =>
+  Array.from({ length: count }, (_, index) => `${prefix}${String(index + 1).padStart(2, '0')}`);
+
+const scenarioFor = (consumer: string, scenarioId: string, profile?: string) => {
+  const row = acceptanceInventoryJ.find(
+    (entry) =>
+      entry.consumer === consumer &&
+      entry.scenarioId === scenarioId &&
+      (profile === undefined || entry.routeOrOperation === profile),
+  );
+  return row === undefined ? Effect.fail(`Missing ${consumer} ${scenarioId}`) : Effect.succeed(row);
+};
+
+const verifyOutcome = (consumer: string, scenarioId: string, codes: readonly string[]) =>
+  Effect.gen(function* verifyReportedOutcome() {
+    const entry = yield* scenarioFor(consumer, scenarioId);
+    expect(entry.outcomeCodes).toEqual(codes);
+    yield* Effect.forEach(
+      codes,
+      (code) => observe(entry, entry, code).pipe(Effect.map((result) => expect(result.passed).toBe(1))),
+      { discard: true },
+    );
+    const undeclared = consumer === 'commerce' && ['J7-04', 'J8-08'].includes(scenarioId) ? 'INCOMPLETE' : 'UNDECLARED';
+    expect((yield* observe(entry, entry, undeclared).pipe(Effect.flip)).reason).toBe('UNSAFE_OBSERVATION');
+  });
+
+const verifyConsumerEvidence = (consumer: string) =>
+  Effect.gen(function* verifyReportedEvidence() {
+    const english = yield* scenarioFor(consumer, 'H5-R04');
+    expect(english.scopedFixtureRefs.locale).toBe('en-US');
+    expect((yield* observe(english)).passed).toBe(1);
+    expect(
+      (yield* observe(english, {
+        ...english,
+        scopedFixtureRefs: { ...english.scopedFixtureRefs, locale: 'cs-CZ' },
+      }).pipe(Effect.flip)).reason,
+    ).toBe('FIXTURE_MISMATCH');
+    const pdf = yield* scenarioFor(consumer, 'J3-04');
+    const csv = yield* scenarioFor(consumer, 'J5-FORMAT', 'csv-cells');
+    expect((yield* observe(pdf)).passed).toBe(1);
+    expect(
+      (yield* observe(pdf, { ...pdf, fixtureId: csv.fixtureId, scopedFixtureRefs: csv.scopedFixtureRefs }).pipe(
+        Effect.flip,
+      )).reason,
+    ).toBe('FIXTURE_MISMATCH');
+    const completeReadOutcomes = consumer === 'commerce' ? ['UNAVAILABLE'] : ['INCOMPLETE'];
+    const outcomes = {
+      'H5-R09': ['UNAVAILABLE'],
+      'J1-04': [consumer === 'commerce' ? 'INVALID' : 'CLARIFICATION'],
+      'J1-05': [consumer === 'commerce' ? 'INVALID' : 'UNSUPPORTED_OPERATION'],
+      'J7-03': completeReadOutcomes,
+      'J7-04': completeReadOutcomes,
+      'J8-08': completeReadOutcomes,
+    };
+    yield* Effect.forEach(
+      Object.entries(outcomes),
+      ([scenarioId, codes]) => verifyOutcome(consumer, scenarioId, codes),
+      { discard: true },
+    );
+    const exhausted = yield* scenarioFor(consumer, 'J7-04');
+    const traversal = yield* scenarioFor(consumer, 'J8-08');
+    expect(traversal.expectedRef).toContain('A traversal limit is not completeness evidence.');
+    expect(traversal.boundary).toBe(consumer === 'core' ? 'UNIT_REFERENCE' : 'NATIVE_COMPOSITION');
+    const expectedDisclosure =
+      consumer === 'commerce'
+        ? /retryable unavailability; disclose no partial rows, totals or internal omission metadata/u
+        : /still-authorized verified rows with explicit incompleteness, safe continuation or restart, and no complete total/u;
+    expect(exhausted.expectedRef).toMatch(expectedDisclosure);
+    expect(traversal.expectedRef).toMatch(expectedDisclosure);
+  });
+
+const verifyPdfEvidence = (consumer: string, scenarios: typeof acceptanceScenariosJ, sourceOwner?: string) => {
+  const cellAssertions = {
+    'J3-04': 'actual cell locus',
+    'J6-02': 'content predicate matches the verified 120000 CZK cell',
+    'J6-05': 'distinct source rows and cells',
+  };
+  for (const [scenarioId, assertion] of Object.entries(cellAssertions)) {
+    const cell = scenarios.find(({ entry }) => entry.scenarioId === scenarioId);
+    expect(cell?.entry.fixtureId).toBe(`synthetic-j9-${consumer}-pdf-cell`);
+    if (consumer === 'core') {
+      expect(cell?.blocker).toBeUndefined();
+    } else {
+      expect(cell?.blocker).toMatchObject({ dependencyIssue: 1818, dependencyOwner: sourceOwner });
+      expect(cell?.blocker?.unblocksWhen).toContain(assertion);
+    }
+  }
+  for (const scenarioId of ['J4-03', 'J6-01']) {
+    const scan = scenarios.find(({ entry }) => entry.scenarioId === scenarioId);
+    expect(scan?.entry.fixtureId).toBe(`synthetic-j9-${consumer}-pdf-scan`);
+    expect(scan?.entry.routeOrOperation).toBe(referenceFormats['pdf-scan']);
+    expect(scan?.blocker?.unblocksWhen).toContain('OCR');
+  }
+};
+
+const verifyDocumentCases = (consumer: string, scenarios: typeof acceptanceScenariosJ) => {
+  const partial = scenarios.find(({ entry }) => entry.scenarioId === 'J5-02');
+  expect(partial?.entry.fixtureId).toBe(`synthetic-j9-${consumer}-pdf-partial`);
+  expect(partial?.entry.expectedRef).toMatch(
+    /only READY text evidence.*PENDING visual evidence is not used or claimed/u,
+  );
+  if (consumer === 'core') {
+    expect(partial?.blocker).toBeUndefined();
+  } else {
+    expect(partial?.blocker).toMatchObject({
+      dependencyOwner: consumer === 'commerce' ? 'Commerce / D23 Content source owner' : 'OntOS document source owner',
+    });
+  }
+  if (consumer !== 'core') {
+    expect(partial?.blocker?.unblocksWhen).toContain('authorized PDF source');
+  }
+  verifyPdfEvidence(consumer, scenarios, partial?.blocker?.dependencyOwner);
+};
+
+const verifyDeterministicFormat = (
+  consumer: string,
+  format: string,
+  row: (typeof acceptanceScenariosJ)[number] | undefined,
+) => {
+  if (consumer === 'core') {
+    expect(row?.blocker).toBeUndefined();
+    expect(row?.proof).toEqual({ files: ['search-representations.test.ts'], suiteId: 'core-search-unit' });
+  } else {
+    expect(row?.blocker).toMatchObject({
+      dependencyIssue: 1818,
+      dependencyOwner: consumer === 'commerce' ? 'Commerce / D23 Content source owner' : 'OntOS document source owner',
+    });
+    expect(row?.blocker?.unblocksWhen).toContain(
+      'authorized owner connector serve current permitted bytes and revision',
+    );
+    expect(row?.blocker?.unblocksWhen).toContain('publish the deterministically extracted representation');
+    expect(row?.blocker?.unblocksWhen).toContain(
+      `verify the source and ${format === 'txt' ? 'text locus' : 'CSV cell locus'} with a scoped native read`,
+    );
+    expect(row?.proof).toEqual({ files: [] });
+  }
+};
+
+describe('Branch J acceptance inventory', () => {
+  it.effect('declares unique schema-valid rows for every GOLD BDD scenario per consumer', () =>
+    Effect.gen(function* verifyInventory() {
+      const rows = yield* Effect.all(acceptanceInventoryJ.map((entry) => decodeSearchEvidenceInventoryEntry(entry)));
+      const combined = [
+        ...rows,
+        ...[...commerceAcceptanceScenariosH, ...coreAcceptanceScenariosH].map(({ entry }) => entry),
+      ];
+      expect(new Set(combined.map(searchEvidenceRowKey)).size).toBe(combined.length);
+      expect(rows.map(searchEvidenceRowKey)).toContain('commerce/#1815/J2-01/provider/NATIVE_COMPOSITION');
+      const counts = [9, 7, 7, 7, 7, 6, 7, 8, 8];
+      const expected = counts.flatMap((count, index) =>
+        ids(`J${index + 1}-`, count).map((scenarioId) => ({ issue: 1814 + index, scenarioId })),
+      );
+      yield* Effect.forEach(
+        [...expected, ...ids('H5-R', 9).map((scenarioId) => ({ issue: 1708, scenarioId }))],
+        ({ issue, scenarioId }) =>
+          Effect.sync(() => {
+            const matching = rows.filter((entry) => entry.issue === issue && entry.scenarioId === scenarioId);
+            expect([...new Set(matching.map(({ consumer }) => consumer))].toSorted()).toEqual(consumers);
+          }),
+      );
+    }),
+  );
+
+  it.effect(
+    'can report semantic, OCR, visual, quality, cost and ablation obligations only as blocked while the provider is missing',
+    () =>
+      Effect.gen(function* verifyProviderBlockers() {
+        const requiredIds = [
+          'J1-06',
+          'J1-09',
+          ...ids('J2-', 6),
+          'J2-RECALL',
+          'J3-01',
+          'J3-06',
+          'J4-01',
+          'J4-03',
+          'J4-05',
+          'J4-07',
+          'J6-01',
+          'J6-03',
+          'J9-01',
+          'J9-02',
+          'J9-08',
+          'J9-IMAGE',
+          'J9-COST',
+          'J9-ABLATION',
+        ];
+        const requiredVariants = [
+          ...requiredIds.map((scenarioId) => [scenarioId, undefined] as const),
+          ...['jpeg-ocr', 'png-ocr', 'webp-ocr', 'pdf-no-text-ocr'].map((profile) => ['J5-FORMAT', profile] as const),
+          ...['text-ocr', 'visual', 'combined'].map((path) => ['J6-06', `pdf-comparison-${path}`] as const),
+        ];
+        const required = requiredVariants.flatMap(([scenarioId, profile]) => {
+          const matching = acceptanceScenariosJ.filter(
+            ({ entry }) =>
+              entry.scenarioId === scenarioId && (profile === undefined || entry.routeOrOperation === profile),
+          );
+          expect(matching.map(({ entry }) => entry.consumer).toSorted()).toEqual(consumers);
+          return matching;
+        });
+        for (const { entry } of acceptanceScenariosJ) {
+          expect(entry.obligation).toBe('mandatory');
+          expect(entry.reasonCodes['N/A']).toEqual([]);
+        }
+        yield* Effect.all(
+          required.map(({ blocker, entry }) => {
+            expect(blocker?.dependencyOwner).toMatch(/approved provider/u);
+            expect(blocker?.unblocksWhen).toMatch(/\S/u);
+            const { outcomeCodes: _outcomeCodes, reasonCodes: _reasonCodes, ...scenario } = entry;
+            return decodeSearchEvidenceRow({
+              ...scenario,
+              ...blocker,
+              buildSha: 'a'.repeat(40),
+              configRevision: 'd26-fixture-v1',
+              reasonCode: 'OWNER_PREREQUISITE',
+              runId: 'j9-inventory-test',
+              status: 'BLOCKED',
+            });
+          }),
+        );
+        const baseline = acceptanceScenariosJ.filter(({ entry }) => entry.scenarioId === 'J2-MODE-POLICY');
+        expect(baseline).toHaveLength(3);
+        expect(baseline.every(({ blocker }) => blocker === undefined)).toBe(true);
+      }),
+  );
+
+  it('uses only fixed synthetic cohort fixtures with independent calibration and held-out judgments', () => {
+    expect(acceptanceInventoryJRevision).toBe('d26-j-v2');
+    const cohorts = new Map(evaluationCohorts.map((cohort) => [cohort.fixtureId, cohort]));
+    expect(cohorts.size).toBe(consumers.length * Object.keys(approvedProfiles).length);
+    expect(cohorts.size).toBe(evaluationCohorts.length);
+    for (const consumer of consumers) {
+      for (const [operation, operationProfile] of Object.entries(approvedProfiles)) {
+        const fixtureId = `synthetic-j9-${consumer}-${operation}`;
+        const sourceFixtureId = ['pdf-compare-text', 'pdf-compare-visual', 'pdf-compare-combined'].includes(operation)
+          ? `synthetic-j9-${consumer}-pdf-comparison`
+          : fixtureId;
+        const cohort = cohorts.get(fixtureId);
+        expect(cohort).toMatchObject({
+          calibration: {
+            datasetId: `${sourceFixtureId}-calibration`,
+            judgmentsId: `${sourceFixtureId}-calibration-judgments`,
+            seed: 1822,
+          },
+          consumer,
+          fixtureRevision: 'd26-j-v1',
+          heldOut: {
+            datasetId: `${sourceFixtureId}-held-out`,
+            judgmentsId: `${sourceFixtureId}-held-out-judgments`,
+            seed: 1823,
+          },
+          operation,
+          operationProfile,
+          sourceFixtureId,
+        });
+        const scope = {
+          legalEntity: `${sourceFixtureId}-le`,
+          locale: operation === 'lexical-en' ? 'en-US' : 'cs-CZ',
+          subjectClass: consumer === 'commerce' ? 'guest' : 'authorized-fixture-reader',
+          tenant: `${sourceFixtureId}-tenant`,
+        };
+        expect(cohort?.scopedFixtureRefs).toEqual(
+          consumer === 'commerce' ? { ...scope, storefront: `${sourceFixtureId}-storefront` } : scope,
+        );
+      }
+    }
+    for (const entry of acceptanceInventoryJ) {
+      const cohort = cohorts.get(entry.fixtureId);
+      expect(cohort).toMatchObject({
+        consumer: entry.consumer,
+        fixtureRevision: entry.fixtureRevision,
+        operationProfile: entry.routeOrOperation,
+      });
+      expect(entry.scopedFixtureRefs).toEqual(cohort?.scopedFixtureRefs);
+    }
+  });
+
+  it('compares J6-06 modalities for each consumer on identical inputs and judgments', () => {
+    for (const consumer of consumers) {
+      const rows = acceptanceInventoryJ.filter((entry) => entry.consumer === consumer && entry.scenarioId === 'J6-06');
+      const fixtures = new Set(rows.map(({ fixtureId }) => fixtureId));
+      expect(rows).toHaveLength(3);
+      expect(fixtures.size).toBe(rows.length);
+      const cohorts = evaluationCohorts.filter(({ fixtureId }) => fixtures.has(fixtureId));
+      expect(cohorts).toHaveLength(rows.length);
+      const [reference] = cohorts;
+      for (const cohort of cohorts) {
+        expect(cohort.calibration).toEqual(reference?.calibration);
+        expect(cohort.heldOut).toEqual(reference?.heldOut);
+      }
+    }
+  });
+
+  it('preserves translated H5 assertions, locale, closed outcomes and native prerequisites', () => {
+    const scenarios = acceptanceScenariosJ.filter(({ entry }) => ids('H5-R', 9).includes(entry.scenarioId));
+    for (const { blocker, entry } of scenarios) {
+      const sources = commerceAcceptanceScenariosH.filter(
+        ({ entry: h }) =>
+          h.scenarioId === entry.scenarioId &&
+          h.boundary === (entry.consumer === 'commerce' ? 'NATIVE_COMPOSITION' : 'UNIT_REFERENCE'),
+      );
+      const source = sources.find(({ entry: h }) => entry.variant === `j-${h.variant}`);
+      expect(source).toBeDefined();
+      expect(entry.expectedRef).toBe(source?.entry.expectedRef);
+      expect(entry.outcomeCodes).toEqual(source?.entry.outcomeCodes);
+      expect(entry.scopedFixtureRefs.locale).toBe(source?.entry.scopedFixtureRefs.locale);
+      expect(blocker).toEqual(source?.blocker);
+    }
+    const nativeMetric = commerceAcceptanceScenariosH.find(
+      ({ entry }) => entry.scenarioId === 'H5-R07' && entry.boundary === 'NATIVE_COMPOSITION',
+    )?.blocker;
+    expect(nativeMetric).toMatchObject({
+      dependencyIssue: 1696,
+      dependencyOwner: 'Pricing / Availability',
+    });
+    expect(nativeMetric?.unblocksWhen).toContain('D24');
+    for (const scenarioId of ['J3-03', 'H5-R07']) {
+      expect(
+        acceptanceScenariosJ.find(({ entry }) => entry.scenarioId === scenarioId && entry.consumer === 'commerce')
+          ?.blocker,
+      ).toEqual(nativeMetric);
+      expect(
+        acceptanceScenariosJ.find(({ entry }) => entry.scenarioId === scenarioId && entry.consumer === 'core')?.blocker,
+      ).toBeUndefined();
+    }
+    const variants = scenarios.filter(({ entry }) => entry.scenarioId === 'H5-R08' && entry.consumer === 'commerce');
+    expect(variants).toHaveLength(2);
+    const defaults = variants.find(({ entry }) => entry.variant === 'j-d24-default-groups');
+    expect(defaults?.blocker).toBeDefined();
+    expect(defaults?.entry.expectedRef).toContain('default group limits');
+    const products = variants.find(({ entry }) => entry.variant === 'j-d24-products-only');
+    expect(products?.blocker).toBeUndefined();
+    expect(products?.entry.expectedRef).toContain('configured Product limits');
+  });
+
+  it.effect('admits only matching locale, fixture and typed outcomes in executed evidence', () =>
+    Effect.forEach(consumers, verifyConsumerEvidence, { discard: true }),
+  );
+
+  it.each([
+    ['J1-07', 'search-planning.test.ts'],
+    ['J2-07', 'search-coverage.test.ts'],
+    ['J2-MODE-POLICY', 'search-retrieval.test.ts'],
+    ['J5-05', 'search-representations.test.ts'],
+    ['J8-07', 'search-relations.test.ts'],
+    ['J8-08', 'search-relations.test.ts'],
+  ])('binds %s unit proof only to Core', (scenarioId, file) => {
+    const scenarios = acceptanceScenariosJ.filter(({ entry }) => entry.scenarioId === scenarioId);
+    expect(scenarios.map(({ entry }) => entry.consumer).toSorted()).toEqual(consumers);
+    for (const { entry, proof } of scenarios) {
+      expect(proof).toEqual(entry.consumer === 'core' ? { files: [file], suiteId: 'core-search-unit' } : { files: [] });
+    }
+  });
+
+  it('distinguishes searchable formats, already-verified PDF evidence and partial readiness', () => {
+    for (const consumer of consumers) {
+      const scenarios = acceptanceScenariosJ.filter(({ entry }) => entry.consumer === consumer);
+      const formats = scenarios.filter(({ entry }) => entry.scenarioId === 'J5-FORMAT');
+      expect(formats.map(({ entry }) => entry.routeOrOperation).toSorted()).toEqual(
+        Object.values(referenceFormats).toSorted(),
+      );
+      expect(new Set(formats.map(({ entry }) => entry.fixtureId)).size).toBe(formats.length);
+      for (const [format, profile] of Object.entries(referenceFormats)) {
+        const row = formats.find(({ entry }) => entry.routeOrOperation === profile);
+        expect(row?.entry.fixtureId).toBe(`synthetic-j9-${consumer}-${format}`);
+        if (['txt', 'csv'].includes(format)) {
+          verifyDeterministicFormat(consumer, format, row);
+        } else if (['jpeg', 'png', 'webp', 'pdf-scan'].includes(format)) {
+          expect(row?.blocker?.dependencyOwner).toMatch(/approved provider/u);
+        } else {
+          expect(row?.blocker?.dependencyOwner).toMatch(/parser/u);
+          expect(row?.blocker?.unblocksWhen).toContain('searchable representation');
+        }
+      }
+      verifyDocumentCases(consumer, scenarios);
+    }
+  });
+});

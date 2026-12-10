@@ -487,6 +487,7 @@ export type ShellSelectionRequiredProblem = typeof ShellSelectionRequiredProblem
 export type ShellReloadRequiredProblem = typeof ShellReloadRequiredProblemSchema.Type;
 export type ShellPolicyConflictProblem = typeof ShellPolicyConflictProblemSchema.Type;
 export type ShellPolicyUnprocessableProblem = typeof ShellPolicyUnprocessableProblemSchema.Type;
+export type ShellSearchRestartRequiredProblem = typeof ShellSearchRestartRequiredProblemSchema.Type;
 export type ShellInvalidRequestProblem = typeof ShellInvalidRequestProblemSchema.Type;
 export type ShellPreconditionRequiredProblem = typeof ShellPreconditionRequiredProblemSchema.Type;
 export type ShellCapabilityUnavailableProblem = typeof ShellCapabilityUnavailableProblemSchema.Type;
@@ -853,6 +854,134 @@ export const ShellResourceRequestSchema = Schema.Struct({
   compositionRevision: Schema.String.check(Schema.isPattern(/^[\da-f]{64}$/u)),
 });
 
+/*
+ * The one discovery wire contract of OntOS Search (F-4), browser-safe: the governed read's input and
+ * answer are exactly what POST `/shell/search` carries. A hit is a typed resource reference, with its
+ * title only when the caller's field grants show it (O17); never an owner document.
+ */
+
+/** The longest client-held continuation the module opens; anything longer is refused unread. */
+export const ONTOS_SEARCH_MAX_CURSOR_LENGTH = 8192;
+const MAX_SEARCH_QUERY_LENGTH = 200;
+/** Titles and reasons: at most the 300 characters a Core resource id holds. */
+const MAX_SEARCH_TEXT_LENGTH = 300;
+
+const searchText = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(MAX_SEARCH_TEXT_LENGTH));
+const searchContinuation = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(ONTOS_SEARCH_MAX_CURSOR_LENGTH),
+  Schema.isPattern(/^[\w-]+$/u),
+);
+
+/** The commercial relationship role a search may narrow a Party to. */
+const PartyRoleSchema = Schema.Literals(['CUSTOMER', 'SUPPLIER']);
+
+/**
+ * One discovery request: the staff query text, the Party filters a request may carry (refused: the
+ * unified corpus evaluates no such predicate) and the opaque continuation `next` of the previous page
+ * of the same request.
+ */
+export const OntosSearchRequestSchema = Schema.Struct({
+  cursor: Schema.optionalKey(searchContinuation),
+  includeArchived: Schema.optionalKey(Schema.Boolean),
+  query: Schema.String.check(Schema.isMaxLength(MAX_SEARCH_QUERY_LENGTH)),
+  role: Schema.optionalKey(PartyRoleSchema),
+});
+export type OntosSearchRequest = typeof OntosSearchRequestSchema.Type;
+
+/** The POST `/shell/search` payload and governed read input: the request and the composition revision the Shell checks. */
+export const OntosSearchReadInputSchema = Schema.Struct({
+  ...OntosSearchRequestSchema.fields,
+  compositionRevision: Schema.String.check(Schema.isPattern(/^[\da-f]{64}$/u)),
+});
+export type OntosSearchReadInput = typeof OntosSearchReadInputSchema.Type;
+
+/**
+ * Why a unit the caller can see is not (fully) searched:
+ * - the module's adoption: `blocked` (with the reason), `exact-lookup-only`, `nothing-to-search`;
+ * - this caller's answer: `caller-unsupported` (the caller's list access or field coverage cannot
+ *   be evaluated over the unit's entries), `selection-required` (the unit lists records per company
+ *   and no company is selected), `not-ready` (the authorized unit has no serving corpus generation).
+ */
+export const ONTOS_SEARCH_REPORT_STATES = [
+  'blocked',
+  'caller-unsupported',
+  'exact-lookup-only',
+  'not-ready',
+  'nothing-to-search',
+  'selection-required',
+] as const;
+export const OntosSearchReportStateSchema = Schema.Literals(ONTOS_SEARCH_REPORT_STATES);
+export type OntosSearchReportState = typeof OntosSearchReportStateSchema.Type;
+
+/** One unit (or whole module) the answer does not cover for this caller, with the reason. */
+export const OntosSearchUnitReportSchema = Schema.Struct({
+  moduleId: ModuleIdSchema,
+  reason: Schema.optionalKey(searchText),
+  /** Absent when the whole module is reported. */
+  resourceType: Schema.optionalKey(searchText),
+  state: OntosSearchReportStateSchema,
+});
+export type OntosSearchUnitReport = typeof OntosSearchUnitReportSchema.Type;
+
+/** One result row: a resource reference, with its title only when the caller's field grants show it. */
+export const OntosSearchResultSchema = Schema.Struct({
+  kind: Schema.Literal('resource'),
+  ref: ResourceRefSchema,
+  title: Schema.optionalKey(searchText),
+});
+export type OntosSearchResult = typeof OntosSearchResultSchema.Type;
+
+/**
+ * The answer of one discovery page. `total` is the exact number of hits over the caller's whole
+ * current authorized population, equal on every page (never the remaining rows); `next` is the
+ * continuation after the last hit and is absent exactly on the last page; `partial` is true exactly
+ * when a returned report other than `nothing-to-search` names coverage the caller lacks.
+ */
+export const OntosSearchResponseSchema = Schema.Struct({
+  next: Schema.optionalKey(searchContinuation),
+  partial: Schema.Boolean,
+  reports: Schema.Array(OntosSearchUnitReportSchema),
+  results: Schema.Array(OntosSearchResultSchema),
+  total: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+});
+export type OntosSearchResponse = typeof OntosSearchResponseSchema.Type;
+
+/** The most suggestions one typeahead answer carries. */
+export const ONTOS_SEARCH_MAX_SUGGESTIONS = 8;
+
+/**
+ * The POST `/shell/search-suggestions` payload: the typeahead text of the Shell search bar. It is
+ * the same governed read as discovery (`core.shell.search`), with the same access decision over the
+ * same unified staff corpus; `purpose` selects the short answer without a total or continuation.
+ */
+export const OntosSearchSuggestionsReadInputSchema = Schema.Struct({
+  compositionRevision: Schema.String.check(Schema.isPattern(/^[\da-f]{64}$/u)),
+  purpose: Schema.Literal('suggestions'),
+  query: Schema.String.check(Schema.isMaxLength(MAX_SEARCH_QUERY_LENGTH)),
+});
+export type OntosSearchSuggestionsReadInput = typeof OntosSearchSuggestionsReadInputSchema.Type;
+
+/** The typeahead answer: the best caller-visible hits, each a reference with its title when shown. */
+export const OntosSearchSuggestionsResponseSchema = Schema.Struct({
+  suggestions: Schema.Array(OntosSearchResultSchema).check(Schema.isMaxLength(ONTOS_SEARCH_MAX_SUGGESTIONS)),
+});
+export type OntosSearchSuggestionsResponse = typeof OntosSearchSuggestionsResponseSchema.Type;
+
+/** The governed read's input: a typeahead request or a discovery request. */
+export const OntosSearchGovernedInputSchema = Schema.Union([
+  OntosSearchSuggestionsReadInputSchema,
+  OntosSearchReadInputSchema,
+]);
+export type OntosSearchGovernedInput = typeof OntosSearchGovernedInputSchema.Type;
+
+/** The governed read's answer: a discovery page or a typeahead answer. */
+export const OntosSearchGovernedResultSchema = Schema.Union([
+  OntosSearchResponseSchema,
+  OntosSearchSuggestionsResponseSchema,
+]);
+export type OntosSearchGovernedResult = typeof OntosSearchGovernedResultSchema.Type;
+
 const searchTitle = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300));
 
 /**
@@ -893,7 +1022,6 @@ export const shellSearchMatchedVariantHasQualifiedRef = (value: {
   );
 };
 
-const PartyRoleSchema = Schema.Literals(['CUSTOMER', 'SUPPLIER']);
 const ShellSearchResultSchema = Schema.Union([
   Schema.Struct({
     archived: Schema.optionalKey(Schema.Boolean),
@@ -1151,6 +1279,17 @@ export const ShellReloadRequiredProblemSchema = makeProblemDetailsSchema('ShellR
 export const ShellPolicyConflictProblemSchema = makeProblemDetailsSchema('ShellPolicyConflictProblem', 409);
 
 export const ShellPolicyUnprocessableProblemSchema = makeProblemDetailsSchema('ShellPolicyUnprocessableProblem', 422);
+
+/**
+ * A search continuation that is not this caller's continuation of this request under its current
+ * access (stale, foreign or of a population that no longer exists): restart from the first page.
+ * Distinct from a refused filter (`ShellPolicyUnprocessableProblem`) and from an outage (503).
+ */
+export const ShellSearchRestartRequiredProblemSchema = makeProblemDetailsSchema(
+  'ShellSearchRestartRequiredProblem',
+  422,
+  { reason: Schema.Literal('cursor') },
+);
 
 export const ShellInvalidRequestProblemSchema = makeProblemDetailsSchema('ShellInvalidRequestProblem', 400);
 
@@ -1590,12 +1729,29 @@ export const ShellAuthenticationApi = HttpApi.make('shellAuthenticationApi')
             ShellTargetForbiddenProblemSchema,
             ShellPolicyConflictProblemSchema,
             ShellPolicyUnprocessableProblemSchema,
+            ShellSearchRestartRequiredProblemSchema,
             ShellSelectionRequiredProblemSchema,
             ShellCapabilityUnavailableProblemSchema,
             ShellInternalProblemSchema,
           ],
-          payload: ShellSearchPayloadSchema,
-          success: ShellSearchResponseSchema,
+          payload: OntosSearchReadInputSchema,
+          success: OntosSearchResponseSchema,
+        }),
+      )
+      .add(
+        HttpApiEndpoint.post('suggestions', '/shell/search-suggestions', {
+          error: [
+            ShellReloadRequiredProblemSchema,
+            ShellAuthenticationRequiredProblemSchema,
+            ShellTargetForbiddenProblemSchema,
+            ShellPolicyConflictProblemSchema,
+            ShellPolicyUnprocessableProblemSchema,
+            ShellSelectionRequiredProblemSchema,
+            ShellCapabilityUnavailableProblemSchema,
+            ShellInternalProblemSchema,
+          ],
+          payload: OntosSearchSuggestionsReadInputSchema,
+          success: OntosSearchSuggestionsResponseSchema,
         }),
       )
       .add(

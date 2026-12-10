@@ -65,7 +65,7 @@ import { makeAuthority, makeCheck } from '../unit/access-decision-support.ts';
 import { reservePrincipalBindingAction } from '../../src/modules/actions/reserve-principal-binding.action.ts';
 import { testOperationalScopeResolver } from '../fixtures/operational-scope.ts';
 import { openActionRuntimeOptions } from '../support/action-runtime-options.ts';
-import { makeCoreDatabase } from '../../src/db/client.ts';
+import { DATABASE_POOLS, makeCoreDatabase } from '../../src/db/client.ts';
 import { injectStatementFaults } from '../support/database-faults.ts';
 import { makeTestDatabaseFromClient, testDatabaseClients } from '../support/database.ts';
 
@@ -537,7 +537,7 @@ const rollBackNeutralReservation = Effect.gen(function* externalIdentityRollback
 const runGeneratedReservationThroughActionRuntime = Effect.scoped(
   Effect.gen(function* governedExternalIdentityActionIntegration() {
     const configuration = yield* loadDatabaseConfig({ identity: SHARED_RUNTIME_IDENTITY });
-    const database = yield* makeCoreDatabase(configuration);
+    const database = yield* makeCoreDatabase(configuration, DATABASE_POOLS.ownerRequest);
     const crypto = yield* SecureRandom.SecureRandom;
     const tenantId = yield* Schema.decodeEffect(TenantIdSchema)(yield* nextUuid);
     const actorPrincipalId = yield* Schema.decodeEffect(PrincipalIdSchema)(yield* nextUuid);

@@ -21,6 +21,8 @@ import {
   makeReadRuntimeLive,
   makeAssignablePrincipals,
   TenantModuleStateServiceLive as GovernedTenantModuleStateServiceLive,
+  CoreDatabasePool as GovernedCoreDatabasePool,
+  DATABASE_POOLS as GOVERNED_DATABASE_POOLS,
 } from '@app/core-runtime';
 import {
   AccessDecisionLive,
@@ -60,6 +62,11 @@ import { recordsReadApiLive } from './records-read-server.ts';
 import { requestSearchRebuildActionApiLive } from './request-search-rebuild-action-server.ts';
 import { submitStorefrontInquiryActionApiLive } from './submit-storefront-inquiry-action-server.ts';
 import { tasksReadApiLive } from './tasks-search-server.ts';
+
+/** This host's Core pool, stated once: every Core persistence layer of the host opens it. */
+const governedCorePersistenceLive = GovernedCorePersistenceLive.pipe(
+  GovernedReadLayer.provide(GovernedReadLayer.succeed(GovernedCoreDatabasePool, GOVERNED_DATABASE_POOLS.ownerRequest)),
+);
 // </generated-governed-http-handler-imports>
 
 const databaseIdentitiesLive = makeDatabaseIdentityEnrollmentLive(defineDatabaseIdentityEnrollment([]));
@@ -77,7 +84,7 @@ const governedActiveApplicationCompositionLive = GovernedApplicationCompositionC
 );
 
 const governedTenantModuleStateServiceLive = GovernedTenantModuleStateServiceLive.pipe(
-  GovernedReadLayer.provide(GovernedCorePersistenceLive),
+  GovernedReadLayer.provide(governedCorePersistenceLive),
 );
 const governedModuleStateGateLive = GovernedModuleStateGateLive.pipe(
   GovernedReadLayer.provide(governedTenantModuleStateServiceLive),
@@ -85,7 +92,7 @@ const governedModuleStateGateLive = GovernedModuleStateGateLive.pipe(
 const governedAccessEnforcementLive = AccessDecisionLive.pipe(
   GovernedReadLayer.provideMerge(AccessEnforcementPortsLive),
   GovernedReadLayer.provideMerge(TenantIntentLoaderLive),
-  GovernedReadLayer.provide(GovernedCorePersistenceLive),
+  GovernedReadLayer.provide(governedCorePersistenceLive),
   GovernedReadLayer.provide(GovernedDatabaseConfigLive),
   GovernedReadLayer.provide(nodeCryptoLayer),
 );
@@ -96,12 +103,12 @@ const governedAssignmentLive = GovernedReadLayer.effect(
   }),
 ).pipe(GovernedReadLayer.provide(governedAccessEnforcementLive));
 const governedReadRuntimeDependenciesLive = GovernedReadLayer.mergeAll(
-  GovernedCorePersistenceLive,
+  governedCorePersistenceLive,
   GovernedContextAccessLive,
   GovernedModuleEntrypointGatewayLive.pipe(GovernedReadLayer.provide(governedModuleStateGateLive)),
   GovernedOperationalScopeResolverLive.pipe(
     GovernedReadLayer.provide(
-      GovernedReadLayer.mergeAll(GovernedCorePersistenceLive, GovernedContextAccessLive, governedAccessEnforcementLive),
+      GovernedReadLayer.mergeAll(governedCorePersistenceLive, GovernedContextAccessLive, governedAccessEnforcementLive),
     ),
   ),
   governedAccessEnforcementLive,

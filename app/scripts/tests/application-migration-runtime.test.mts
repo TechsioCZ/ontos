@@ -1,4 +1,5 @@
 import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
 
 import { NodeServices } from '@effect/platform-node';
 import { Reactivity } from 'effect/reactivity';
@@ -26,6 +27,13 @@ import { PARTY_REGISTRY_WORKER_DATABASE_GRANTS } from '../../verticals/party-reg
 
 const statementBreakpoint = '--> statement-breakpoint';
 const coreOwner = 'core-runtime';
+const commerceSearchOwner = 'commerce-search';
+const workspacePackageSchema = Schema.fromJsonString(
+  Schema.Struct({
+    name: Schema.String,
+    scripts: Schema.Record(Schema.String, Schema.String),
+  }),
+);
 const first = { hash: 'a'.repeat(64), name: '20260101000000_first' };
 const second = { hash: 'b'.repeat(64), name: '20260102000000_second' };
 const stream: ApplicationMigrationStream = {
@@ -107,6 +115,24 @@ it.effect('rejects ambiguous or misspelled migration instructions before configu
       expect(failure.reason).toBe('Invalid reviewed migration requirements document');
     }
   }),
+);
+
+it.effect('runs every required primary owner through the real workspace migration command', () =>
+  Effect.gen(function* actualMigrationCommandCoverage() {
+    const fs = yield* FileSystem.FileSystem;
+    const root = yield* fs
+      .readFileString(fileURLToPath(new URL('../../package.json', import.meta.url)))
+      .pipe(Effect.flatMap(Schema.decodeUnknownEffect(workspacePackageSchema)));
+    const inventory = yield* loadApplicationMigrationInventory();
+    const commands = root.scripts['db:migrate']?.split(' && ') ?? [];
+    for (const owner of inventory.filter(({ database, optional }) => database === 'primary' && !optional)) {
+      const ownerPackage = yield* fs
+        .readFileString(fileURLToPath(new URL(`../../${owner.directory}/package.json`, import.meta.url)))
+        .pipe(Effect.flatMap(Schema.decodeUnknownEffect(workspacePackageSchema)));
+      expect(ownerPackage.scripts['db:migrate'], ownerPackage.name).toBeDefined();
+      expect(commands, ownerPackage.name).toContain(`pnpm --filter ${ownerPackage.name} db:migrate`);
+    }
+  }).pipe(Effect.provide(NodeServices.layer)),
 );
 
 it.effect('rejects a native whole-folder migration beyond the reviewed bound before execution', () =>
@@ -307,6 +333,7 @@ it.effect(
         'promotion',
         'communications',
         'content',
+        commerceSearchOwner,
       ]);
       // Controller metadata is asserted at its actual source inventory, rather than its former inline location.
       expect(
@@ -323,6 +350,7 @@ it.effect(
         'commerce_customer_context',
         'commerce_market_catalog',
         'commerce_order',
+        'commerce_search',
         'communications',
         'contacts',
         'content',
@@ -366,7 +394,7 @@ it.effect(
         {
           journalName: '__drizzle_migrations_assortment',
           ownerId: 'assortment',
-          runtimeIdentityIds: ['shared_runtime'],
+          runtimeIdentityIds: ['shared_runtime', 'assortment_request'],
           schemas: ['assortment'],
           verifierPaths: ['verticals/assortment/scripts/verify-db-schema.mts'],
         },
@@ -376,6 +404,13 @@ it.effect(
           runtimeIdentityIds: ['shared_runtime'],
           schemas: ['catalog'],
           verifierPaths: ['verticals/catalog/scripts/verify-db-schema.mts'],
+        },
+        {
+          journalName: '__drizzle_migrations_commerce_search',
+          ownerId: commerceSearchOwner,
+          runtimeIdentityIds: ['shared_runtime'],
+          schemas: ['commerce_search'],
+          verifierPaths: ['verticals/commerce-search/scripts/verify-db-schema.mts'],
         },
         {
           journalName: '__drizzle_migrations_inventory',
@@ -467,13 +502,21 @@ it.effect(
       expect(inventory.find((owner) => owner.ownerId === 'promotion')?.prerequisites).toEqual([
         { migrate: true, ownerId: coreOwner, verify: true },
       ]);
+      expect(
+        inventory
+          .filter((owner) =>
+            owner.migrations.some((migration) => migration.name === '20261202184428_gateway_assertion_redemptions'),
+          )
+          .map((owner) => owner.ownerId),
+      ).toEqual([commerceSearchOwner]);
       const coreStreams = inventory.filter((owner) => owner.ownerId === coreOwner);
       expect(coreStreams).toHaveLength(1);
       for (const core of coreStreams) {
-        expect(core.runtimeIdentityIds).toEqual(['shared_runtime', 'shell_gateway_issuer']);
+        expect(core.runtimeIdentityIds).toEqual(['shared_runtime', 'shell_gateway_issuer', 'assortment_request']);
         expect(pendingMigrationRuntimeIdentityIds(core, core.migrations)).toEqual([
           'shared_runtime',
           'shell_gateway_issuer',
+          'assortment_request',
           'party_registry_request',
           'party_registry_worker',
         ]);

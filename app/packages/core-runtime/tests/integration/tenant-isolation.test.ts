@@ -28,6 +28,7 @@ import {
   principalAuthBindings,
   principals,
   searchIndexEntries,
+  searchStructuredScopes,
   tenantModuleStateChanges,
 } from '../../src/db/schema.ts';
 import { defineSystemModuleEntrypoint } from '../../src/modules/module-entrypoint.ts';
@@ -123,9 +124,34 @@ it('declares the composite same-tenant parent keys used by isolation foreign key
     evidenceReferences,
     searchIndexEntries,
   ];
+  const structuredScopeForeignKeyName = 'core_search_index_entries_structured_scope_fk';
+  const structuredScopeReference = getTableConfig(searchIndexEntries)
+    .foreignKeys.find((foreignKey) => foreignKey.getName() === structuredScopeForeignKeyName)
+    ?.reference();
+  expect(structuredScopeReference?.foreignTable).toBe(searchStructuredScopes);
+  expect(structuredScopeReference?.foreignColumns).toHaveLength(8);
+  expect(
+    structuredScopeReference?.columns.map((column, index) => [
+      column.name,
+      structuredScopeReference.foreignColumns[index]?.name,
+    ]),
+  ).toEqual([
+    ['tenant_id', 'tenant_id'],
+    ['structured_scope_id', 'scope_id'],
+    ['source_module_key', 'source_module_key'],
+    ['source_resource_type', 'source_resource_type'],
+    ['writer_module_key', 'writer_module_key'],
+    ['projection_key', 'projection_key'],
+    ['slice_key', 'slice_key'],
+    ['generation_key', 'generation_key'],
+  ]);
+
   for (const table of tenantQualifiedChildren) {
     const businessReferences = getTableConfig(table)
-      .foreignKeys.map((foreignKey) => foreignKey.reference().columns.map((column) => column.name))
+      .foreignKeys.filter(
+        (foreignKey) => table !== searchIndexEntries || foreignKey.getName() !== structuredScopeForeignKeyName,
+      )
+      .map((foreignKey) => foreignKey.reference().columns.map((column) => column.name))
       .filter((columns) => columns.some((column) => column !== 'tenant_id'));
     expect(businessReferences.length > 0).toBe(true);
     expect(businessReferences.every((columns) => columns.length === 2 && columns[0] === 'tenant_id')).toBe(true);

@@ -42,8 +42,10 @@ const ASSORTMENT_UNIT = 'assortment';
 const AVAILABILITY_UNIT = 'availability';
 const CART_UNIT = 'commerce-cart';
 const CUSTOMER_CONTEXT_UNIT = 'commerce-customer-context';
+const SEARCH_UNIT = 'commerce-search';
 const ORDER_UNIT = 'commerce-order';
 const PAYMENT_UNIT = 'payment';
+const PAYMENT_TERM_CATALOG_UNIT = 'payment-term-catalog';
 const PRIVACY_UNIT = 'privacy';
 const COMMUNICATIONS_UNIT = 'communications';
 const STOREFRONT_API_UNIT = 'commerce-storefront-api';
@@ -83,6 +85,13 @@ export const OWNER_RUNTIME_CONFIGURATIONS: readonly OwnerRuntimeConfiguration[] 
     ],
     operatorValues: [],
     unitId: COMMUNICATIONS_UNIT,
+  },
+  {
+    // Commerce Search reads the catalog owners' discovery facts with contexts the Shell delegates to it.
+    apiDependencies: [shellGateway],
+    credentialVariables: [],
+    operatorValues: [],
+    unitId: SEARCH_UNIT,
   },
   {
     apiDependencies: [shellGateway],
@@ -174,7 +183,7 @@ export const OWNER_RUNTIME_CONFIGURATIONS: readonly OwnerRuntimeConfiguration[] 
       customerContextApi,
       // Only the Order Outbox Worker, which runs on Zerops, calls the Order API.
       zeropsOnly(ORDER_UNIT, 'ONTOS_ORDER_API_BASE_URL'),
-      byUrl('payment-term-catalog', 'ONTOS_PAYMENT_TERM_CATALOG_API_BASE_URL'),
+      byUrl(PAYMENT_TERM_CATALOG_UNIT, 'ONTOS_PAYMENT_TERM_CATALOG_API_BASE_URL'),
       byUrl('pricing', 'ONTOS_PRICING_API_BASE_URL'),
       shellGateway,
       byUrl('tax', 'ONTOS_TAX_API_BASE_URL'),
@@ -192,6 +201,14 @@ export const OWNER_RUNTIME_CONFIGURATIONS: readonly OwnerRuntimeConfiguration[] 
     // from, is derived by the app host from the public origin (scripts/zerops/app-host.mts), not recorded.
     operatorValues: [],
     unitId: PAYMENT_UNIT,
+  },
+  {
+    // Payment Term Catalog asks Customer Context which customer payment terms use a Payment Term before retiring it,
+    // with a context the Shell delegates to its module credential.
+    apiDependencies: [shellGateway],
+    credentialVariables: [],
+    operatorValues: [],
+    unitId: PAYMENT_TERM_CATALOG_UNIT,
   },
   {
     apiDependencies: [shellGateway],

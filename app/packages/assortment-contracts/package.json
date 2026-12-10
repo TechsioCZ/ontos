@@ -1,0 +1,33 @@
+{
+  "name": "@app/assortment-contracts",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./discovery-disclosure": "./src/apis/discovery-disclosure.ts",
+    "./discovery-disclosure/client": "./src/api/discovery-disclosure-client.ts",
+    "./guest-discovery-coverage": "./src/guest-discovery-coverage.ts",
+    "./references": "./src/references.ts",
+    "./seal-guest-discovery-coverage": "./src/apis/seal-guest-discovery-coverage.ts",
+    "./seal-guest-discovery-coverage/client": "./src/api/seal-guest-discovery-coverage-client.ts",
+    "./verify-guest-discovery-coverage": "./src/apis/verify-guest-discovery-coverage.ts",
+    "./verify-guest-discovery-coverage/client": "./src/api/verify-guest-discovery-coverage-client.ts"
+  },
+  "dependencies": {
+    "@app/catalog-selection-contracts": "workspace:*",
+    "@app/commerce-customer-context-contracts": "workspace:*",
+    "@app/core-runtime": "workspace:*",
+    "@app/shared-contracts": "workspace:*",
+    "effect": "4.1.4"
+  },
+  "ontosContractOwner": {
+    "appId": "assortment",
+    "moduleApis": [
+      "discovery-disclosure",
+      "seal-guest-discovery-coverage",
+      "verify-guest-discovery-coverage"
+    ],
+    "moduleId": "commerce.assortment",
+    "packageName": "@app/assortment"
+  }
+}

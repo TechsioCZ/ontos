@@ -7,6 +7,8 @@ import { FetchHttpClient } from 'effect/http';
 import {
   ActiveApplicationCompositionConfigLive,
   defineDatabaseIdentityEnrollment,
+  CoreDatabasePool,
+  DATABASE_POOLS,
   defineOutboxWorkerEntry,
   extractOutboxWorkerSubscriptions,
   makeDatabaseIdentityEnrollmentLive,
@@ -45,6 +47,7 @@ export const outboxWorkerEntry = defineOutboxWorkerEntry({
     Layer.provide(InventoryBackendEffectsUnavailableLive),
     Layer.provide(outboxWorkerRepositoryLive),
     Layer.provide(outboxWorkerCorePersistenceLive),
+    Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.worker)),
     Layer.provide(outboxWorkerDatabaseConfigLive),
     Layer.provideMerge(databaseIdentitiesLive),
     Layer.provide(NodeCrypto.layer),

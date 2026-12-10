@@ -1,4 +1,4 @@
-import { DatabaseConfig, configureDatabasePool } from '@app/core-runtime';
+import { DatabaseConfig, OwnerDatabasePool, configureDatabasePool, observeDatabasePool } from '@app/core-runtime';
 import { PgClient } from '@effect/sql-pg';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
 import type { EffectPgDatabase } from 'drizzle-orm/effect-postgres';
@@ -23,10 +23,13 @@ export const AvailabilityPgClientLive = Layer.effect(
   PgClient.PgClient,
   Effect.gen(function* makeAvailabilityPgClient() {
     const configuration = yield* DatabaseConfig;
-    const poolConfiguration = yield* configureDatabasePool(Redacted.make(configuration.connectionString)).pipe(
+    const pool = yield* OwnerDatabasePool;
+    const poolConfiguration = yield* configureDatabasePool(Redacted.make(configuration.connectionString), pool).pipe(
       Effect.mapError((error) => new AvailabilityDatabaseConnectionError({ reason: error.reason })),
     );
-    return yield* PgClient.make(poolConfiguration).pipe(Effect.mapError(connectionFailure));
+    const client = yield* PgClient.make(poolConfiguration).pipe(Effect.mapError(connectionFailure));
+    yield* observeDatabasePool(pool)(client.poolStats);
+    return client;
   }),
 );
 

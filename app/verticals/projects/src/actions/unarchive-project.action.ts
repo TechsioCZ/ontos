@@ -12,6 +12,8 @@ import {
 } from '../../shared/domain/project.ts';
 import type { Project } from '../../shared/domain/project.ts';
 import { makeProjectPersistenceService } from '../services/project-persistence.service.ts';
+import { writeProjectStaffEntry } from '../services/project-staff-index.service.ts';
+import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import { UnarchiveProjectPayloadSchema, UnarchiveProjectResultSchema } from '../../shared/actions/unarchive-project.ts';
 import type { UnarchiveProjectPayload } from '../../shared/actions/unarchive-project.ts';
 import { ProjectSearchRequestIdSchema } from '../../shared/actions/request-search-rebuild.ts';
@@ -33,7 +35,11 @@ const domainEvents = { 'projects.project.unarchived.v1': ProjectUnarchivedEventS
 interface Services {
   readonly unarchive: (
     projectId: string,
-  ) => Effect.Effect<Project, ProjectLifecycleConflict | ProjectNotFound | ProjectPersistenceUnavailable>;
+  ) => Effect.Effect<
+    Project,
+    ProjectLifecycleConflict | ProjectNotFound | ProjectPersistenceUnavailable,
+    CoreSearchStaffWriters
+  >;
 }
 export const makeUnarchiveProjectHandler = (services: Services) => (payload: UnarchiveProjectPayload) =>
   services.unarchive(payload.projectId);
@@ -110,7 +116,11 @@ export const unarchiveProjectAction = defineAction(
       tenantId: scope.tenantId,
     });
     return Effect.succeed({
-      unarchive: (projectId: string) => persistence.transitionLifecycle(projectId, 'active'),
+      // The Project's staff search entry follows its lifecycle in this same transaction.
+      unarchive: (projectId: string) =>
+        persistence
+          .transitionLifecycle(projectId, 'active')
+          .pipe(Effect.tap((project) => writeProjectStaffEntry(transaction, scope, project.projectId))),
     });
   },
 );

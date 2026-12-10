@@ -64,10 +64,13 @@ interface ConsentBindingAuthority<Failure> {
   readonly scope: OperationalScope;
 }
 
-/** One fresh observation with a fresh credential: the owner decides the Consent permission each time. */
+/**
+ * One fresh observation with a fresh credential: the owner decides the Consent permission each time. With a Party the
+ * owner confirms the profile is that Party's; without one it names the profile's Party.
+ */
 export const observeConsentBinding = Effect.fn('CommerceConsentBinding.observe')(function* observe<Failure>(
   authority: ConsentBindingAuthority<Failure>,
-  partyRef: PrivacySubjectOwnerEvidence['partyRef'],
+  partyRef: PrivacySubjectOwnerEvidence['partyRef'] | undefined,
   profileId: string,
 ) {
   const { failures, scope } = authority;
@@ -76,16 +79,14 @@ export const observeConsentBinding = Effect.fn('CommerceConsentBinding.observe')
   if (authority.compositionRevision !== undefined && transport.compositionRevision !== authority.compositionRevision) {
     return yield* Effect.fail(failures.unavailable());
   }
+  const profileRef = {
+    moduleId: 'commerce.customer-context',
+    resourceId: profileId,
+    resourceType: 'commerce.customer-context.retail-customer-profile',
+    tenantId: scope.tenantId,
+  } as const;
   const binding = yield* executeRetailConsentBindingWithAuthorization(
-    {
-      partyRef,
-      profileRef: {
-        moduleId: 'commerce.customer-context',
-        resourceId: profileId,
-        resourceType: 'commerce.customer-context.retail-customer-profile',
-        tenantId: scope.tenantId,
-      },
-    },
+    partyRef === undefined ? { profileRef } : { partyRef, profileRef },
     Redacted.value(transport.authorization),
     scope.correlationId,
     { baseUrl: transport.baseUrl, compositionRevision: transport.compositionRevision },
@@ -98,5 +99,11 @@ export const observeConsentBinding = Effect.fn('CommerceConsentBinding.observe')
       ),
     ),
   );
+  if (
+    binding.partyRef.tenantId !== scope.tenantId ||
+    (partyRef !== undefined && binding.partyRef.resourceId !== partyRef.resourceId)
+  ) {
+    return yield* Effect.fail(failures.conflict());
+  }
   return yield* verified(binding, profileId, scope, failures);
 });

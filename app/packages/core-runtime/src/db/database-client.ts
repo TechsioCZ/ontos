@@ -45,6 +45,7 @@ const durationMillis = (duration: Duration.Input | undefined) =>
 
 /** Structural keys retain redaction and include every setting our pool configuration can produce. */
 class DatabasePoolKey extends Data.Class<{
+  readonly acquireTimeout: number | undefined;
   readonly connectTimeout: number | undefined;
   readonly idleTimeout: number | undefined;
   readonly maxConnections: number | undefined;
@@ -55,6 +56,7 @@ class DatabasePoolKey extends Data.Class<{
 
 const sharedPoolKey = (configuration: DatabasePoolConfiguration) =>
   new DatabasePoolKey({
+    acquireTimeout: durationMillis(configuration.acquireTimeout),
     connectTimeout: durationMillis(configuration.connectTimeout),
     idleTimeout: durationMillis(configuration.idleTimeout),
     maxConnections: configuration.maxConnections,
@@ -70,6 +72,7 @@ export const DatabasePoolRegistryLive = Layer.effect(
     const pools = yield* RcMap.make({
       lookup: (key: DatabasePoolKey) =>
         PgClient.make({
+          acquireTimeout: key.acquireTimeout,
           connectTimeout: key.connectTimeout,
           idleTimeout: key.idleTimeout,
           maxConnections: key.maxConnections,

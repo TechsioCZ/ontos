@@ -57,6 +57,7 @@ import { Socket } from 'effect/socket';
 const commerceAppId = 'commerce-customer-context';
 const commerceModuleId = 'commerce.customer-context';
 const temporalBundleDirectory = 'target-price-group-temporal';
+export const catalogInputFrameLimitStage = 'CATALOG_INPUT_FRAME_LIMIT' as const;
 export const priceGroupTemporalProtocol = 'ontos.customer-price-group-temporal.fixture.v1' as const;
 const CreatedCatalogResponseTypeSchema = Schema.Literals(['CREATED_G1', 'CREATED_G2', 'CREATED_INCOMPATIBLE']);
 const bounded = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1000));
@@ -138,7 +139,49 @@ export const encodePriceGroupTemporalBootstrap = Effect.fn('TemporalNative.encod
   },
 );
 
+/** Closed stages of a declared Catalog retire or definition-revision failure, shared with both children. */
+export const priceGroupCatalogMutationFailureStages = [
+  'MUTATION_INVALID',
+  'MUTATION_AUTHENTICATION',
+  'MUTATION_FORBIDDEN',
+  'MUTATION_NOT_FOUND',
+  'MUTATION_CONFLICT',
+  'MUTATION_INELIGIBLE',
+  'MUTATION_PRECONDITION',
+  'MUTATION_UNAVAILABLE',
+  'MUTATION_COMMIT_INDETERMINATE',
+  'MUTATION_INTERNAL',
+  'MUTATION_DECODE',
+] as const;
+/** Exactly the code literals of the generated retire and definition-revision problem schemas. */
+export const priceGroupCatalogMutationProblemCodes = [
+  'action_approval_required',
+  'action_permission_denied',
+  'module_state_denied',
+  'operation_context_denied',
+  'operation_context_invalid',
+  'action_invocation_not_found',
+  'price_group_not_found',
+  'action_request_hash_conflict',
+  'action_invocation_state_invalid',
+  'price_group_code_conflict',
+  'price_group_lifecycle_conflict',
+  'price_group_effective_period_conflict',
+  'price_group_retirement_effective_time_conflict',
+  'price_group_meaning_change_requires_new_identity',
+  'price_group_semantic_identity_conflict',
+  'price_group_currentness_failure',
+  'price_group_expected_current_conflict',
+  'price_group_idempotency_reuse_conflict',
+  'price_group_tenant_scope_failure',
+  'action_policy_denied',
+] as const;
 export const PriceGroupTemporalResponseSchema = Schema.Union([
+  Schema.Struct({
+    stage: Schema.Literal(catalogInputFrameLimitStage),
+    type: Schema.Literal('FAILED'),
+    version: Schema.Literal(priceGroupTemporalProtocol),
+  }).annotate(strict),
   Schema.Struct({
     type: Schema.Literal('SCHEMAS_READY'),
     version: Schema.Literal(priceGroupTemporalProtocol),
@@ -153,7 +196,7 @@ export const PriceGroupTemporalResponseSchema = Schema.Union([
         'price_group_persistence_unavailable',
         'module_state_check_unavailable',
         'operation_context_unavailable',
-        'action_policy_denied',
+        ...priceGroupCatalogMutationProblemCodes,
         'party_evidence_insufficient',
         'party_official_identifier_invalid',
         'party_contact_point_invalid',
@@ -186,6 +229,10 @@ export const PriceGroupTemporalResponseSchema = Schema.Union([
       'PARTY_COUNTERPARTY_UNAVAILABLE',
       'PARTY_COUNTERPARTY_INELIGIBLE',
       'PARTY_COUNTERPARTY_DECODE',
+      ...priceGroupCatalogMutationFailureStages,
+      'CATALOG_EXITED',
+      'CATALOG_CHANNEL_ENDED',
+      'CATALOG_RESPONSE_DECODE',
     ]),
     type: Schema.Literal('FAILED'),
     version: Schema.Literal(priceGroupTemporalProtocol),
@@ -419,6 +466,8 @@ export const priceGroupTemporalLines = (pull: Effect.Success<ReturnType<typeof S
 const normalClose = (error: Socket.SocketError | Schema.SchemaError | TemporalFixtureUnavailable) =>
   Socket.isSocketError(error) && Schema.is(Socket.SocketCloseError)(error.reason) && error.reason.code === 1000;
 
+const privateChannelEndedStage = 'private-channel-ended';
+
 /** Owner-local TEST transport; callers retain their own closed command/response schemas. */
 export const openPriceGroupTemporalChannel = <Response, Encoded>(responseSchema: Schema.Codec<Response, Encoded>) => {
   const decodeLine = (line: string) =>
@@ -431,8 +480,12 @@ export const openPriceGroupTemporalChannel = <Response, Encoded>(responseSchema:
     const socketPath = `${directory}/owner.sock`;
     const server = yield* NodeSocketServer.make({ path: socketPath });
     const writer = yield* Deferred.make<Socket.Writer>();
-    const responses = yield* Queue.unbounded<Response>();
+    const responses = yield* Queue.unbounded<Response, TemporalFixtureUnavailable>();
     const failed = yield* Deferred.make<never, TemporalFixtureUnavailable>();
+    const endChannel = (stage: string) => {
+      const error = failure(stage);
+      return Queue.fail(responses, error).pipe(Effect.andThen(Deferred.fail(failed, error)), Effect.asVoid);
+    };
     const connected = yield* Ref.make(false);
     const closing = yield* Ref.make(false);
     const stopped = yield* Ref.make(false);
@@ -464,15 +517,19 @@ export const openPriceGroupTemporalChannel = <Response, Encoded>(responseSchema:
       ).pipe(
         Effect.catchIf(normalClose, settleClose),
         Effect.matchEffect({
-          onFailure: () => Deferred.fail(failed, failure('private-channel-ended')).pipe(Effect.asVoid),
-          onSuccess: () => Effect.void,
+          // Only an undecodable received line is a decode failure; every other abnormal end keeps its stage.
+          onFailure: (error) =>
+            endChannel(Schema.isSchemaError(error) ? 'private-response-decode' : privateChannelEndedStage),
+          onSuccess: () => endChannel(privateChannelEndedStage),
         }),
       );
     yield* server.run(receivePeer).pipe(Effect.forkScoped);
-    yield* Effect.addFinalizer(() => Deferred.fail(failed, failure('private-channel-closed')));
+    yield* Effect.addFinalizer(() => endChannel('private-channel-closed'));
     return Object.freeze({
+      awaitPeer: Deferred.await(writer).pipe(Effect.asVoid),
       beginClose: Ref.set(closing, true),
-      next: Effect.raceFirst(Queue.take(responses), Deferred.await(failed)),
+      // Queue failure follows buffered replies, even when the peer has already closed.
+      next: Queue.take(responses),
       send: (encodedFrame: string) =>
         Effect.gen(function* sendPrivateFrame() {
           yield* requireCondition(
@@ -485,6 +542,34 @@ export const openPriceGroupTemporalChannel = <Response, Encoded>(responseSchema:
       socketPath,
     });
   });
+};
+
+export const receiverExitedStage = 'receiver-exited';
+
+export const receivePriceGroupTemporalReply = <E, Failure>(
+  next: Effect.Effect<typeof PriceGroupTemporalResponseSchema.Type, TemporalFixtureUnavailable>,
+  isRunning: Effect.Effect<boolean, E>,
+  replyFailure: (stage: string) => Failure,
+) => {
+  const classifyEnd = (error: TemporalFixtureUnavailable) =>
+    isRunning.pipe(
+      Effect.flatMap((running) =>
+        Effect.fail<TemporalFixtureUnavailable | Failure>(running ? error : replyFailure(receiverExitedStage)),
+      ),
+    );
+  return next.pipe(
+    Effect.catchIf((error) => error.stage === privateChannelEndedStage, classifyEnd),
+    Effect.flatMap((response) => {
+      if (response.type !== 'FAILED') {
+        return Effect.succeed(response);
+      }
+      const stage =
+        response.stage === catalogInputFrameLimitStage || response.code === undefined
+          ? response.stage
+          : `${response.stage}:${response.code}`;
+      return Effect.fail(replyFailure(stage));
+    }),
+  );
 };
 
 const temporalContract = Effect.fn('TemporalNative.actualOwnerContract')(function* actualOwnerContract(

@@ -7,7 +7,7 @@ import { Effect, FileSystem, Option, Redacted, Schema } from 'effect';
 
 import { ApplicationReleaseIntentSchema } from './application-release-intent.mts';
 import type { DatabaseConfigValue } from '../packages/core-runtime/src/db/config.ts';
-import { configureDatabasePool } from '../packages/core-runtime/src/db/pool-configuration.ts';
+import { DATABASE_POOLS, configureDatabasePool } from '../packages/core-runtime/src/db/pool-configuration.ts';
 import { loadAdministrativeDatabaseConnection } from '../packages/core-runtime/src/db/config.ts';
 import {
   ApplicationMigrationRequirementsSchema,
@@ -234,7 +234,7 @@ export const observeApplicationMigrationState = Effect.fn('ApplicationMigrationR
         };
       }
       const observed = yield* Effect.gen(function* observeDatabase() {
-        const pool = yield* configureDatabasePool(Redacted.make(connection.connectionString));
+        const pool = yield* configureDatabasePool(Redacted.make(connection.connectionString), DATABASE_POOLS.operator);
         const client = yield* PgClient.makeClient(pool);
         const [identity] = yield* client.unsafe<DatabaseIdentity>(
           'select current_database() as database,current_user as "user",d.oid::text as "databaseOid",(pg_control_system()).system_identifier::text as "systemIdentifier" from pg_database d where d.datname=current_database()',

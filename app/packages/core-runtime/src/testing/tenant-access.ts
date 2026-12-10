@@ -35,7 +35,7 @@ import type { AccessIntentDatabase } from '../access/intent/persistence.ts';
 import { TenantIntentLoaderLive } from '../access/intent/tenant-intent-loader.ts';
 import { AccessWriteJournalStoreLive } from '../access/lifecycle/persistence/journal-store.ts';
 import { TrustedPrincipalContextSchema } from '../actions/principal-context.ts';
-import { CoreDatabase, makeCoreDatabase } from '../db/client.ts';
+import { CoreDatabase, DATABASE_POOLS, makeCoreDatabase } from '../db/client.ts';
 import {
   DatabaseIdentityEnrollmentContext,
   defineDatabaseIdentityEnrollment,
@@ -182,7 +182,7 @@ const accessInstallation = Effect.fn('TestTenantAccess.installation')(function* 
   const databaseConfiguration = yield* parseDatabaseConfig({
     DATABASE_URL: Redacted.value(target.writerConnectionString),
   });
-  const database = Context.make(CoreDatabase, yield* makeCoreDatabase(databaseConfiguration));
+  const database = Context.make(CoreDatabase, yield* makeCoreDatabase(databaseConfiguration, DATABASE_POOLS.operator));
   const transport = yield* Effect.acquireRelease(
     Effect.sync(() => makeAccessProjectionTransport(target.spiceDb)),
     (opened) => Effect.sync(() => opened.close()),

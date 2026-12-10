@@ -71,7 +71,7 @@ const applicationAnswer = (
     storefrontAppId: request.storefrontAppId,
     tenantId: request.tenantId,
   };
-  const ownerRevision = `storefront-application:guest-shop:r${world.applicationRevision}:g1`;
+  const ownerRevision = `storefront-application:${fixture.storefrontApplicationId}:r${world.applicationRevision}`;
   if (!world.applicationChannels.includes(request.requestedChannel)) {
     return answered(CurrentStorefrontApplicationResponseSchema, {
       ...identity,
@@ -128,6 +128,7 @@ const marketAnswer = (world: OwnerWorld, fixture: GuestVisibilityFixture, reques
       resourceType: 'core.identity.legal-entity',
       tenantId,
     },
+    supportedLocales: ['cs-CZ'],
   });
   const base = { completenessEvidence, effectiveAt: at, evaluatedAt: at };
   const response =
@@ -226,7 +227,7 @@ export interface VisibilityContextOptions {
   readonly world: () => OwnerWorld;
 }
 
-/** One real transaction of the runtime role over the real Assortment owner services; a failed body rolls back. */
+/** One real transaction of the Assortment request login over the real Assortment owner services; a failed body rolls back. */
 const ownerTransaction = <A, E, R>(
   fixture: GuestVisibilityFixture,
   body: (services: StorefrontVisibilityServices) => Effect.Effect<A, E, R>,
@@ -239,7 +240,7 @@ const ownerTransaction = <A, E, R>(
 
 /**
  * The read's capabilities: Core's own stand-in rules (no call inside a transaction, none undeclared) around real
- * transactions of the runtime role against the real Assortment owner services.
+ * transactions of the Assortment request login against the real Assortment owner services.
  */
 export const visibilityContext = (
   fixture: GuestVisibilityFixture,

@@ -57,6 +57,8 @@ const makeHarness = Effect.fn(function* makeCustomerGroupHistoryAuthorizationHar
       return Effect.succeed([
         {
           legal_entity_id: legalEntityId,
+          // The governed opener's scope read-back also carries the trusted operation time.
+          operation_at: new Date('2026-09-21T10:00:00.000Z'),
           role: 'ontos_runtime',
           tenant_id: tenantId,
         },

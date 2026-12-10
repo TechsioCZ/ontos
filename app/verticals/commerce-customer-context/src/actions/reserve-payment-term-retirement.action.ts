@@ -114,6 +114,11 @@ const handleReservePaymentTermRetirement = Effect.fn('ReservePaymentTermRetireme
 
 export const reservePaymentTermRetirementAction = defineAction(
   {
+    accessActor: {
+      callers: ['payment-term-catalog'],
+      reason: "Payment Term Catalog retirement reservation is relayed under the retiring user's rights.",
+      subject: 'rights',
+    },
     accessDeclaration: {
       key: 'commerce.customer-context.payment-term-retirement.reserve',
       kind: 'action',

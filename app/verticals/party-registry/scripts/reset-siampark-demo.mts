@@ -1,7 +1,7 @@
+import { DATABASE_POOLS, OwnerDatabasePool, DatabaseConfig, parseDatabaseConfig } from '@app/core-runtime';
 import { NodeServices } from '@effect/platform-node';
 import { Config, Console, DateTime, Effect, FileSystem, Layer, Redacted, Schema } from 'effect';
 import { Command, Flag } from 'effect/cli';
-import { DatabaseConfig, parseDatabaseConfig } from '@app/core-runtime';
 
 import { PartyDatabase, PartyDatabaseLive } from '../src/db/client.ts';
 import {
@@ -146,5 +146,6 @@ const command = Command.make('demo-fixture', { fixture: Flag.String('fixture') }
 );
 const runtimeLive = Layer.effectDiscard(Command.run(command, { version: '1.0.0' })).pipe(
   Layer.provide(NodeServices.layer),
+  Layer.provide(Layer.succeed(OwnerDatabasePool, DATABASE_POOLS.operator)),
 );
 await Effect.runPromise(Effect.scoped(Layer.build(runtimeLive)));

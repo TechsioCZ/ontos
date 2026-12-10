@@ -9,7 +9,7 @@ import { AccessWorkloadBindingIdSchema } from '../access/workloads/store.ts';
 import { makePrincipalResolver, ProviderSubjectSchema } from '../auth/principal-resolver.ts';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '../auth/staff-authentication-namespace.ts';
 import { WorkloadKeySchema } from '../authorization/access-declaration.ts';
-import { makeCoreDatabase } from '../db/client.ts';
+import { DATABASE_POOLS, makeCoreDatabase } from '../db/client.ts';
 import { accessWorkloadBindings, principals } from '../db/schema.ts';
 import { installOperationalScope } from '../db/scoped-transaction.ts';
 import { defineDatabaseIdentityEnrollment } from '../db/database-identity-manifest.ts';
@@ -150,7 +150,7 @@ const makeOwnedWorkloadBindingControlNative = Effect.fn('NativeWorkloadBindingCo
       runtimeConnectionString: Redacted.make(connections.runtime.connectionString),
     }).pipe(Effect.mapError((cause) => unavailable('An authentic live owned clone is required', cause)));
     yield* requireOwnership;
-    const database = yield* makeCoreDatabase(connections.runtime).pipe(
+    const database = yield* makeCoreDatabase(connections.runtime, DATABASE_POOLS.ownerRequest).pipe(
       Effect.mapError((cause) => unavailable('Unable to open the owned enrollment control runtime', cause)),
     );
     const enrollment = defineDatabaseIdentityEnrollment([]);

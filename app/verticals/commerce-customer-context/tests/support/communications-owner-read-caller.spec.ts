@@ -252,11 +252,15 @@ const accessPorts = Layer.mergeAll(
 export const readRuntimeOver = (
   persistence: Layer.Layer<CoreDatabase>,
   composition: Layer.Layer<ActiveApplicationCompositionService>,
-  /** A suite that grants a person (the worst case) wraps Core's decision service; by default it is Core's own. */
-  decisions: Layer.Layer<AccessDecisionGate, never, AccessDecisionGate> = Layer.effect(
-    AccessDecisionGate,
-    AccessDecisionGate,
-  ),
+  {
+    // A suite that grants a person (the worst case) wraps Core's decision service; by default it is Core's own.
+    decisions = Layer.effect(AccessDecisionGate, AccessDecisionGate),
+    // The build this process is deployed as; by default the one its source names.
+    deployment = ultramodernApiMarker,
+  }: {
+    readonly decisions?: Layer.Layer<AccessDecisionGate, never, AccessDecisionGate>;
+    readonly deployment?: Parameters<typeof makeReadRuntimeLive>[0];
+  } = {},
 ) => {
   const access = decisions.pipe(
     Layer.provide(AccessDecisionLive),
@@ -266,7 +270,7 @@ export const readRuntimeOver = (
   const moduleState = ModuleStateGateLive.pipe(
     Layer.provide(TenantModuleStateServiceLive.pipe(Layer.provide(persistence))),
   );
-  return makeReadRuntimeLive(ultramodernApiMarker, commerceCustomerContextRegistration).pipe(
+  return makeReadRuntimeLive(deployment, commerceCustomerContextRegistration).pipe(
     Layer.provide(composition),
     // the owner registration also reads other verticals, so its host must be able to route there; neither Read here does
     Layer.provide(ModuleCallRouteLive.pipe(Layer.provide(Layer.mergeAll(NodeCrypto.layer, FetchHttpClient.layer)))),

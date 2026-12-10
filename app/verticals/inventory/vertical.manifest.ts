@@ -26,6 +26,7 @@ import { inventoryStockReceiptPermission } from './shared/permissions/inventory-
 import { inventoryStockSharingEligibilityManagePermission } from './shared/permissions/inventory-stock-sharing-eligibility-manage.ts';
 // <generated-module-manifest-imports>
 import { CatalogToStockBindingResolutionApi } from './shared/apis/catalog-to-stock-binding-resolution.ts';
+import { catalogToStockBindingResolutionRead } from './src/api/catalog-to-stock-binding-resolution.read.ts';
 import { catalogToStockBindingResourceDescriptor } from './shared/resources/catalog-to-stock-binding.ts';
 import { CatalogVariantOnHandPageApi } from './shared/apis/catalog-variant-on-hand-page.ts';
 import { catalogVariantOnHandPageRead } from './src/api/catalog-variant-on-hand-page.read.ts';
@@ -39,7 +40,9 @@ import { correctStockPositionAction } from './src/actions/correct-stock-position
 import { createInventoryReservationAction } from './src/actions/create-inventory-reservation.action.ts';
 import { createStockLocationAction } from './src/actions/create-stock-location.action.ts';
 import { CurrentRelevantStockPositionSetApi } from './shared/apis/current-relevant-stock-position-set.ts';
+import { currentRelevantStockPositionSetRead } from './src/api/current-relevant-stock-position-set.read.ts';
 import { CurrentStockEvidenceForAvailabilityApi } from './shared/apis/current-stock-evidence-for-availability.ts';
+import { currentStockEvidenceForAvailabilityRead } from './src/api/current-stock-evidence-for-availability.read.ts';
 import { defineSourceProvisioningPolicyAction } from './src/actions/define-source-provisioning-policy.action.ts';
 import { endCatalogToStockBindingAction } from './src/actions/end-catalog-to-stock-binding.action.ts';
 import { endExternalStockCorrelationAction } from './src/actions/end-external-stock-correlation.action.ts';
@@ -55,6 +58,7 @@ import { grantStaffStockSourceAuthorityAction } from './src/actions/grant-staff-
 import { importSourceAssertionAction } from './src/actions/import-source-assertion.action.ts';
 import { ImportSourceAssertionActionApi } from './shared/apis/import-source-assertion-action.ts';
 import { InventoryBackendConfigurationCurrentApi } from './shared/apis/inventory-backend-configuration-current.ts';
+import { inventoryBackendConfigurationCurrentRead } from './src/api/inventory-backend-configuration-current.read.ts';
 import { inventoryBackendConfigurationResourceDescriptor } from './shared/resources/inventory-backend-configuration.ts';
 import { InventoryEffectOutcomeApi } from './shared/apis/inventory-effect-outcome.ts';
 import { InventoryReconciliationEvidenceApi } from './shared/apis/inventory-reconciliation-evidence.ts';
@@ -64,6 +68,7 @@ import { InventorySourceConflictDetailApi } from './shared/apis/inventory-source
 import { inventorySourceConflictResourceDescriptor } from './shared/resources/inventory-source-conflict.ts';
 import { InventorySourceImportReceiptApi } from './shared/apis/inventory-source-import-receipt.ts';
 import { inventorySourceImportReceiptRead } from './src/api/inventory-source-import-receipt.read.ts';
+import { inventoryStaffSearchRegistrations } from './src/staff-search.registrations.ts';
 import { provisionSourceStockItemAction } from './src/actions/provision-source-stock-item.action.ts';
 import { ProvisionSourceStockItemActionApi } from './shared/apis/provision-source-stock-item-action.ts';
 import { recoverInventoryEffectAction } from './src/actions/recover-inventory-effect.action.ts';
@@ -84,12 +89,8 @@ import { stockLocationResourceDescriptor } from './shared/resources/stock-locati
 import { stockPositionResourceDescriptor } from './shared/resources/stock-position.ts';
 import { stockReceiptAction } from './src/actions/stock-receipt.action.ts';
 import { StockSharingEligibilityResolutionApi } from './shared/apis/stock-sharing-eligibility-resolution.ts';
-import { stockSharingEligibilityResourceDescriptor } from './shared/resources/stock-sharing-eligibility.ts';
-import { catalogToStockBindingResolutionRead } from './src/api/catalog-to-stock-binding-resolution.read.ts';
-import { currentRelevantStockPositionSetRead } from './src/api/current-relevant-stock-position-set.read.ts';
-import { currentStockEvidenceForAvailabilityRead } from './src/api/current-stock-evidence-for-availability.read.ts';
-import { inventoryBackendConfigurationCurrentRead } from './src/api/inventory-backend-configuration-current.read.ts';
 import { stockSharingEligibilityResolutionRead } from './src/api/stock-sharing-eligibility-resolution.read.ts';
+import { stockSharingEligibilityResourceDescriptor } from './shared/resources/stock-sharing-eligibility.ts';
 // </generated-module-manifest-imports>
 import { inventoryMcpContribution } from './shared/mcp/contribution.ts';
 import { inventorySourceProvisionSystemWorkload } from './src/source-provision-system-workload.ts';
@@ -108,6 +109,39 @@ const _reportContribution = (value: ReportContributionInput) =>
 const _searchContribution = (value: SearchContributionInput) =>
   Result.getOrThrow(Schema.decodeResult(ShellSearchContributionSchema)(value));
 
+/** The Inventory module: its manifest identity and the writer of its staff search units. */
+const INVENTORY_MODULE_ID = 'commerce.inventory';
+/** The staff visibility dimensions Core Access evaluates for an Inventory record. */
+const LEGAL_ENTITY = 'legal-entity';
+const RECORD_KEY = 'record-key';
+/** The visibility of a record the Tenant owns as a whole (F-8 `forbidden`): it carries no legal entity. */
+const TENANT_RECORD = { dimensions: [RECORD_KEY], legalEntityScope: 'forbidden' } as const;
+/** The visibility of a record owned by its selling legal entity (F-8 `required`). */
+const LEGAL_ENTITY_RECORD = { dimensions: [LEGAL_ENTITY, RECORD_KEY], legalEntityScope: 'required' } as const;
+
+/**
+ * OntOS Search adoption (F-4): a technical or reference record of Inventory with no text of its own
+ * to search. Staff find it through the Stock Item, Location, Reservation or Order it belongs to.
+ */
+const nothingToSearch = (
+  descriptor: { readonly key: string; readonly owningModuleId: string },
+  visibility: typeof LEGAL_ENTITY_RECORD | typeof TENANT_RECORD,
+) => ({
+  declaration: {
+    dimensions: [...visibility.dimensions],
+    exactLookup: false,
+    fieldGrantsInexpressible: false,
+    legalEntityScope: visibility.legalEntityScope,
+    searchable: false,
+  },
+  fields: { body: [], identifiers: [], secondary: [], title: 'resource-id' },
+  unit: {
+    moduleId: descriptor.owningModuleId,
+    resourceType: descriptor.key,
+    writerModuleKey: descriptor.owningModuleId,
+  },
+});
+
 export const inventoryManifest: OntosModuleManifestInput = defineOntosModuleManifest({
   activation: {
     defaultState: 'inactive',
@@ -118,7 +152,7 @@ export const inventoryManifest: OntosModuleManifestInput = defineOntosModuleMani
   module: {
     description: 'Inventory business capability.',
     displayName: 'Inventory',
-    id: 'commerce.inventory',
+    id: INVENTORY_MODULE_ID,
     implementedAs: 'ultramodern_microvertical',
     kind: 'business_module',
   },
@@ -307,6 +341,30 @@ export const inventoryManifest: OntosModuleManifestInput = defineOntosModuleMani
       ],
       timelines: [],
     },
+    // OntOS Search adoption (F-3, F-4, F-8):
+    // - An Inventory Source Conflict is a Tenant record (no legal entity) whose staff read
+    //   (inventory-source-conflict-detail, `forbidden`) is a detail read of one conflict: with no governed
+    //   LIST read of conflicts, no registration binds the list authority an entry would be shown under
+    //   (decision 2), so it is exact lookup only and nothing writes a staff entry for it.
+    // - An Inventory Reservation records no legal entity, but its staff read
+    //   (inventory-reservation-detail) is `required`: any selected company's decision admits it, which
+    //   no entry can name. Staff look one up by its reference: exact lookup only.
+    // - A Stock Location is a Tenant record, but no governed staff read returns one, so no LIST
+    //   decision can admit an entry: blocked.
+    // - The remaining types are technical or reference records: nothing to search.
+    staffSearch: [
+      nothingToSearch(catalogToStockBindingResourceDescriptor, TENANT_RECORD),
+      nothingToSearch(commitmentProtectionResourceDescriptor, TENANT_RECORD),
+      nothingToSearch(externalStockCorrelationResourceDescriptor, TENANT_RECORD),
+      nothingToSearch(importedCommittedObligationResourceDescriptor, TENANT_RECORD),
+      nothingToSearch(inventoryBackendConfigurationResourceDescriptor, TENANT_RECORD),
+      nothingToSearch(reservationConfirmationResourceDescriptor, TENANT_RECORD),
+      nothingToSearch(sourceProvisioningPolicyResourceDescriptor, TENANT_RECORD),
+      nothingToSearch(stockItemResourceDescriptor, TENANT_RECORD),
+      nothingToSearch(stockPositionResourceDescriptor, TENANT_RECORD),
+      nothingToSearch(stockSharingEligibilityResourceDescriptor, LEGAL_ENTITY_RECORD),
+      ...inventoryStaffSearchRegistrations,
+    ],
   },
   systemWorkloads: [inventorySourceProvisionSystemWorkload],
 });

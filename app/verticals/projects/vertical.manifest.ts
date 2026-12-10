@@ -5,6 +5,7 @@ import { defineOntosModuleManifest } from '@app/core-runtime';
 import type { OntosModuleManifestInput } from '@app/core-runtime';
 import CreateProjectPage from './src/routes/[lang]/projects/create-project/page.tsx';
 // <generated-module-manifest-imports>
+import { projectsStaffSearchRegistrations } from './src/staff-search.registrations.ts';
 // </generated-module-manifest-imports>
 
 import { projectsRuntimeManifest } from './vertical.runtime-declaration.ts';
@@ -65,5 +66,13 @@ export const projectsManifest: OntosModuleManifestInput = defineOntosModuleManif
       },
       // </generated-module-manifest-search>
     ],
+    /*
+     * OntOS Search staff corpus (F-3, F-4, F-8). A Project is a Tenant record without a Legal Entity, listed under
+     * the staff LIST read `projects.core.project.list` (`legalEntityScope: 'optional'`, no row selector): a caller
+     * who may list Projects lists every Project of the Tenant. The unit is indexed under that read: its entries carry
+     * the name, the short text and the prefix the list shows, no legal entity and the Project id as record key. Every
+     * Action that changes them (create, update) writes the entry in its own transaction.
+     */
+    staffSearch: [...projectsStaffSearchRegistrations],
   },
 });

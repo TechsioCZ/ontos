@@ -8,15 +8,23 @@ import type { RuntimeDatabaseConfigValue } from './config.ts';
 import { DatabaseConfig, loadDatabaseConnectionPair } from './config.ts';
 import { DatabaseConnectionError } from './connection-error.ts';
 import { openDatabaseClient } from './database-client.ts';
-import type { DatabasePoolDeadlines } from './pool-configuration.ts';
-import { configureDatabasePool } from './pool-configuration.ts';
+import type { DatabasePoolSettings } from './pool-configuration.ts';
+import { CoreDatabasePool, DATABASE_POOLS, configureDatabasePool, observeDatabasePool } from './pool-configuration.ts';
 import { coreRelations } from './schema.ts';
 import { verifySessionRoleOnFirstUse } from './session-identity.ts';
 import { guardPoolAcquisition, refuseInsideDatabaseTransaction } from './transaction-io-guard.ts';
 import type { CoreDatabaseExecutor } from './types.ts';
 
 export { DatabaseConnectionError } from './connection-error.ts';
-export type { DatabasePoolDeadlines } from './pool-configuration.ts';
+export {
+  CoreDatabasePool,
+  DATABASE_POOLS,
+  configureDatabasePool,
+  observeDatabasePool,
+  openDatabasePool,
+} from './pool-configuration.ts';
+export { OwnerDatabasePool } from './owner-database-pool.ts';
+export type { DatabasePoolDeadlines, DatabasePoolSettings } from './pool-configuration.ts';
 
 export class CoreDatabase extends Context.Service<
   CoreDatabase,
@@ -32,8 +40,7 @@ export class CoreDatabase extends Context.Service<
 export const guardedPgClientLayer = (
   connectionString: Redacted.Redacted,
   session: {
-    readonly maxConnections?: number | undefined;
-    readonly poolDeadlines?: Partial<DatabasePoolDeadlines> | undefined;
+    readonly pool: DatabasePoolSettings;
     readonly pooling: 'pooled' | 'private';
   },
 ) =>
@@ -41,11 +48,7 @@ export const guardedPgClientLayer = (
     PgClient.PgClient,
     Effect.gen(function* guardedPgClient() {
       yield* refuseInsideDatabaseTransaction('pool-acquisition', 'PostgreSQL connection pool');
-      const configuration = yield* configureDatabasePool(
-        connectionString,
-        session.poolDeadlines,
-        session.maxConnections,
-      );
+      const configuration = yield* configureDatabasePool(connectionString, session.pool);
       const reactivity = yield* Reactivity.make;
       // A private session opens its connections on demand and keeps none warm.
       const client = yield* (
@@ -53,22 +56,17 @@ export const guardedPgClientLayer = (
           ? openDatabaseClient(configuration)
           : PgClient.make({ ...configuration, minConnections: 0 })
       ).pipe(Effect.provideService(Reactivity.Reactivity, reactivity));
+      yield* observeDatabasePool(session.pool)(client.poolStats);
       return guardPoolAcquisition(client);
     }),
   );
 
 export const makeCoreDatabase = Effect.fn('Client.makeCoreDatabase')(function* makeDatabase(
-  configuration: RuntimeDatabaseConfigValue & {
-    readonly maxConnections?: number;
-    readonly poolDeadlines?: Partial<DatabasePoolDeadlines>;
-  },
+  configuration: Pick<RuntimeDatabaseConfigValue, 'connectionString' | 'expectedRole'>,
+  pool: DatabasePoolSettings,
 ): Effect.fn.Return<(typeof CoreDatabase)['Service'], DatabaseConnectionError, Scope.Scope> {
   const context = yield* Layer.build(
-    guardedPgClientLayer(Redacted.make(configuration.connectionString), {
-      maxConnections: configuration.maxConnections,
-      poolDeadlines: configuration.poolDeadlines,
-      pooling: 'pooled',
-    }),
+    guardedPgClientLayer(Redacted.make(configuration.connectionString), { pool, pooling: 'pooled' }),
   ).pipe(
     Effect.mapError(
       (cause) => new DatabaseConnectionError({ cause, reason: 'Unable to initialize the native PostgreSQL client' }),
@@ -89,7 +87,7 @@ export const CoreAdminDatabaseLive = Layer.effect(
   CoreDatabase,
   Effect.gen(function* makeAdministrativeCoreDatabaseService() {
     const configuration = yield* loadDatabaseConnectionPair();
-    return yield* makeCoreDatabase(configuration.admin);
+    return yield* makeCoreDatabase(configuration.admin, DATABASE_POOLS.operator);
   }),
 );
 
@@ -97,6 +95,7 @@ export const CoreDatabaseLive = Layer.effect(
   CoreDatabase,
   Effect.gen(function* makeCoreDatabaseService() {
     const configuration = yield* DatabaseConfig;
-    return yield* makeCoreDatabase(configuration);
+    const pool = yield* CoreDatabasePool;
+    return yield* makeCoreDatabase(configuration, pool);
   }),
 );

@@ -21,6 +21,8 @@ import { assortmentDecisionExplainPermission } from './shared/permissions/assort
 import { assortmentRuleCreatePermission } from './shared/permissions/assortment-rule-create.ts';
 import { assortmentRuleRetirePermission } from './shared/permissions/assortment-rule-retire.ts';
 import { assortmentRuleRevisionCreatePermission } from './shared/permissions/assortment-rule-revision-create.ts';
+import { assortmentProposedOwnerRequirements } from './src/adapters/assortment-proposed-owner-currentness.ts';
+import { assortmentFixtureOwnerRequirements } from './src/adapters/assortment-fixture-owner-currentness.ts';
 // <generated-module-manifest-imports>
 import { applicabilityBindingResourceDescriptor } from './shared/resources/applicability-binding.ts';
 import { closedAssortmentBoundaryResourceDescriptor } from './shared/resources/closed-assortment-boundary.ts';
@@ -31,6 +33,8 @@ import { createRuleAction } from './src/actions/create-rule.action.ts';
 import { createRuleRevisionAction } from './src/actions/create-rule-revision.action.ts';
 import { DecisionExplanationApi } from './shared/apis/decision-explanation.ts';
 import { decisionSetProofResourceDescriptor } from './shared/resources/decision-set-proof.ts';
+import { DiscoveryDisclosureApi } from '@app/assortment-contracts/discovery-disclosure';
+import { discoveryDisclosureRead } from './src/api/discovery-disclosure.read.ts';
 import { endApplicabilityBindingAction } from './src/actions/end-applicability-binding.action.ts';
 import { endClosedAssortmentBoundaryAction } from './src/actions/end-closed-assortment-boundary.action.ts';
 import { guestBrowseContextResourceDescriptor } from './shared/resources/guest-browse-context.ts';
@@ -42,14 +46,23 @@ import { replaceApplicabilityBindingAction } from './src/actions/replace-applica
 import { replaceClosedAssortmentBoundaryAction } from './src/actions/replace-closed-assortment-boundary.action.ts';
 import { retireRuleAction } from './src/actions/retire-rule.action.ts';
 import { ruleRevisionResourceDescriptor } from './shared/resources/rule-revision.ts';
+import { SealGuestDiscoveryCoverageApi } from '@app/assortment-contracts/seal-guest-discovery-coverage';
+import { sealGuestDiscoveryCoverageRead } from './src/api/seal-guest-discovery-coverage.read.ts';
 import { stableRuleResourceDescriptor } from './shared/resources/stable-rule.ts';
 import { StorefrontProductListingApi } from '@app/assortment-storefront-contracts/storefront-product-listing';
 import { storefrontProductListingRead } from './src/api/storefront-product-listing.read.ts';
 import { StorefrontProductVisibilityApi } from '@app/assortment-storefront-contracts/storefront-product-visibility';
 import { storefrontProductVisibilityRead } from './src/api/storefront-product-visibility.read.ts';
+import { VerifyGuestDiscoveryCoverageApi } from '@app/assortment-contracts/verify-guest-discovery-coverage';
+import { verifyGuestDiscoveryCoverageRead } from './src/api/verify-guest-discovery-coverage.read.ts';
 import { VisibilityApi } from './shared/apis/visibility.ts';
 // </generated-module-manifest-imports>
-import { assortmentFixtureOwnerRequirements } from './src/adapters/assortment-fixture-owner-currentness.ts';
+import { guestProductClassificationOperation } from '@app/catalog-selection-contracts/guest-product-classification';
+import { guestStorefrontDiscoveryContextOperation } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
+import type { OntosOperationRequirementSchema, OntosResourceType } from '@app/core-runtime';
+import type { OntosStaffSearchRegistrationInput } from '@app/core-runtime/modules/manifest';
+import { assortmentDiscoveryRequirements } from './src/adapters/discovery-disclosure-calls.ts';
+import { guestBuildOperationRequirements } from './src/adapters/guest-build-owner-calls.ts';
 import { assortmentMcpContribution } from './shared/mcp/contribution.ts';
 import { assortmentRegisteredWorkloadCalls } from './src/registered-workload-calls.ts';
 
@@ -69,6 +82,27 @@ const _reportContribution = (value: ReportContributionInput) =>
   Result.getOrThrow(Schema.decodeResult(ShellReportContributionSchema)(value));
 const _searchContribution = (value: SearchContributionInput) =>
   Result.getOrThrow(Schema.decodeResult(ShellSearchContributionSchema)(value));
+
+const ownerRequirements = {
+  callers: [{ kind: 'person', legalEntityScope: 'subject' }],
+  condition: 'commerce.assortment.condition.guest-coverage-verification',
+  entrypointKey: 'commerce.assortment.api.verify-guest-discovery-coverage',
+} as const;
+
+const guestCoverageVerificationRequirements = [
+  {
+    ...ownerRequirements,
+    evidence: ['commerce.catalog.evidence.discovery.product-classification-current'],
+    key: 'commerce.assortment.requirement.guest-coverage-classification-fence',
+    provider: guestProductClassificationOperation.provider,
+  },
+  {
+    ...ownerRequirements,
+    evidence: ['commerce.customer-context.evidence.discovery.selection-current'],
+    key: 'commerce.assortment.requirement.guest-coverage-admission',
+    provider: guestStorefrontDiscoveryContextOperation.provider,
+  },
+] satisfies readonly (typeof OntosOperationRequirementSchema.Encoded)[];
 
 /**
  * Anonymous visibility relays the storefront's own assertion to each owner: under its Selling Legal Entity where the
@@ -120,6 +154,41 @@ const storefrontVisibilityRequirements = [storefrontProductListingRead, storefro
   },
 );
 
+/** The Assortment module: its manifest identity and the writer of its staff search units. */
+const assortmentModuleId = 'commerce.assortment';
+/** Every Assortment record is read through the configuration read, whose company scope is `required`. */
+const assortmentRecordVisibility = ['legal-entity', 'record-key'] as const;
+/** The record stops or starts being readable at an instant of its own, without a write. */
+const effectivePeriod = 'effective-period';
+/** A Tenant record without a Legal Entity that a `required` read serves under every selected company. */
+const everyLegalEntity = 'every-legal-entity';
+/** The record is readable only while the foreign owners it names attest currentness. */
+const foreignOwnerCurrentness = 'foreign-owner-currentness';
+
+/**
+ * One Assortment record type in the OntOS Search staff corpus (F-3, F-8). Its only governed staff
+ * read is the configuration read: a `detail` read with `legalEntityScope: 'required'`, so the unit's
+ * company scope is `required` and its visibility depends on `dimensions` beyond the record and its
+ * company. Core indexes none of them; an owner exact lookup makes the unit exact-lookup only,
+ * otherwise it is blocked.
+ */
+const configurationStaffUnit = (
+  resource: Pick<OntosResourceType, 'key'>,
+  dimensions: readonly string[],
+  exactLookup: boolean,
+  title: string,
+): OntosStaffSearchRegistrationInput => ({
+  declaration: {
+    dimensions: [...dimensions, ...assortmentRecordVisibility],
+    exactLookup,
+    fieldGrantsInexpressible: false,
+    legalEntityScope: 'required',
+    searchable: true,
+  },
+  fields: { body: [], identifiers: [], secondary: [], title },
+  unit: { moduleId: assortmentModuleId, resourceType: resource.key, writerModuleKey: assortmentModuleId },
+});
+
 export const assortmentManifest = defineOntosModuleManifest({
   activation: {
     defaultState: 'inactive',
@@ -130,7 +199,7 @@ export const assortmentManifest = defineOntosModuleManifest({
   module: {
     description: 'Assortment business capability.',
     displayName: 'Assortment',
-    id: 'commerce.assortment',
+    id: assortmentModuleId,
     implementedAs: 'ultramodern_microvertical',
     kind: 'business_module',
   },
@@ -154,11 +223,14 @@ export const assortmentManifest = defineOntosModuleManifest({
       // <generated-module-manifest-apis>
       configuration: ConfigurationApi,
       'decision-explanation': DecisionExplanationApi,
+      'discovery-disclosure': DiscoveryDisclosureApi,
       'import-symmy-rule-action': ImportSymmyRuleActionApi,
       'owner-action-approvals': OwnerActionApprovalApi,
       purchase: PurchaseApi,
+      'seal-guest-discovery-coverage': SealGuestDiscoveryCoverageApi,
       'storefront-product-listing': StorefrontProductListingApi,
       'storefront-product-visibility': StorefrontProductVisibilityApi,
+      'verify-guest-discovery-coverage': VerifyGuestDiscoveryCoverageApi,
       visibility: VisibilityApi,
       // </generated-module-manifest-apis>
     },
@@ -184,9 +256,19 @@ export const assortmentManifest = defineOntosModuleManifest({
     operationContracts: [
       // <generated-module-manifest-operation-contracts>
       {
+        apiKey: 'discovery-disclosure',
+        operationKey: 'discoveryDisclosure.execute',
+        registration: discoveryDisclosureRead,
+      },
+      {
         apiKey: 'import-symmy-rule-action',
         operationKey: 'importSymmyRuleAction.execute',
         registration: importSymmyRuleAction,
+      },
+      {
+        apiKey: 'seal-guest-discovery-coverage',
+        operationKey: 'sealGuestDiscoveryCoverage.execute',
+        registration: sealGuestDiscoveryCoverageRead,
       },
       {
         apiKey: 'storefront-product-listing',
@@ -197,6 +279,11 @@ export const assortmentManifest = defineOntosModuleManifest({
         apiKey: 'storefront-product-visibility',
         operationKey: 'storefrontProductVisibility.execute',
         registration: storefrontProductVisibilityRead,
+      },
+      {
+        apiKey: 'verify-guest-discovery-coverage',
+        operationKey: 'verifyGuestDiscoveryCoverage.execute',
+        registration: verifyGuestDiscoveryCoverageRead,
       },
       // </generated-module-manifest-operation-contracts>
     ],
@@ -243,12 +330,51 @@ export const assortmentManifest = defineOntosModuleManifest({
       ],
       timelines: [],
     },
+    staffSearch: [
+      // A Stable Rule is a Tenant record without a Legal Entity that the `required` configuration read
+      // serves under every selected company: a `required` unit's entry names one company, and an entry
+      // without one is admitted only tenant-wide, which a `required` read refuses (every-legal-entity).
+      // A Rule retired with a future effective instant stops being readable then, without a write
+      // (effective-period). The configuration read returns a live Rule: exact-lookup only.
+      configurationStaffUnit(stableRuleResourceDescriptor, [effectivePeriod, everyLegalEntity], true, 'stable-code'),
+      // A Binding and a Boundary are dated (effective-period) and always depend on the currentness of
+      // the foreign owners they name; the configuration read answers foreign currentness unavailable
+      // for every live one until those owners publish currentness contracts: blocked.
+      configurationStaffUnit(
+        applicabilityBindingResourceDescriptor,
+        [effectivePeriod, foreignOwnerCurrentness],
+        false,
+        'rule-revision',
+      ),
+      configurationStaffUnit(
+        closedAssortmentBoundaryResourceDescriptor,
+        [effectivePeriod, foreignOwnerCurrentness],
+        false,
+        'subject',
+      ),
+      // A Rule Revision is a Tenant record served under every selected company like its Rule
+      // (every-legal-entity), and one whose selector is not ALL is readable only while its foreign owners
+      // attest currentness. The configuration read returns an ALL-selector Revision: exact-lookup only.
+      configurationStaffUnit(
+        ruleRevisionResourceDescriptor,
+        [everyLegalEntity, foreignOwnerCurrentness],
+        true,
+        'revision',
+      ),
+    ],
   },
   registeredWorkloadCalls: assortmentRegisteredWorkloadCalls,
   requirements: {
     coreCapabilities: [ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY],
     intrinsic: [],
-    operations: [...assortmentFixtureOwnerRequirements, ...storefrontVisibilityRequirements],
+    operations: [
+      ...assortmentFixtureOwnerRequirements,
+      ...storefrontVisibilityRequirements,
+      ...assortmentDiscoveryRequirements,
+      ...guestBuildOperationRequirements,
+      ...guestCoverageVerificationRequirements,
+      ...assortmentProposedOwnerRequirements,
+    ],
     schemaVersion: '1',
   },
 });

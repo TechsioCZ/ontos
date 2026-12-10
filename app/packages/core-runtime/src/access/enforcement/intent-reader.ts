@@ -1,4 +1,5 @@
 import { Effect, Layer } from 'effect';
+import type { DateTime } from 'effect';
 
 import type { CoreTransaction } from '../../db/types.ts';
 import type { OperationalScope } from '../../operations/context.ts';
@@ -70,10 +71,10 @@ export const AccessIntentLive: Layer.Layer<AccessIntent, never, TenantIntentLoad
     const reads = yield* TenantIntentLoader;
     const source: AccessIntentSource = {
       authorityFor: (scope: OperationalScope) => decisionAuthorityOf(reads, scope),
-      joined: (transaction: CoreTransaction) => {
+      joined: (transaction: CoreTransaction, operationAt?: DateTime.Utc) => {
         // A loader that cannot join keeps the request source; the shipped loader joins its own
         // `callerTransactions` factory, so an owner-phase decision reads the owner's transaction.
-        const joinedReads = reads.joined?.(transaction);
+        const joinedReads = reads.joined?.(transaction, operationAt);
         return {
           authorityFor: (scope: OperationalScope) =>
             joinedReads === undefined

@@ -5,6 +5,11 @@ import {
 } from '@app/core-runtime/access/approvals/owner-http';
 import { OwnerActionApprovals, makeOwnerActionApprovalsLive } from '@app/core-runtime/access/approvals/owner-runtime';
 import { ModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-call-route';
+import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
+import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
+import { storefrontApplicationStaffIndexUnit } from '../src/search/storefront-application.staff-index.ts';
+import { StorefrontApplicationStaffFirstBuildLive } from '../src/services/storefront-application-staff-index.service.ts';
+import { storefrontRegistryStaffSearchDeployment } from '../src/staff-search.registrations.ts';
 import { redactingRuntimeLoggers } from '@app/core-runtime/observability/runtime-loggers';
 import { ActiveApplicationCompositionConfigLive } from '@app/core-runtime/modules/active-application-composition';
 import { storefrontRegistryRegistration } from '../vertical.registration.ts';
@@ -16,6 +21,8 @@ import {
   makeActionRuntimeLive,
   ActionRuntime,
   ContextAccessLive,
+  CoreDatabasePool,
+  DATABASE_POOLS,
   CorePersistenceLive,
   DatabaseConfigLive,
   makeReadRuntimeLive,
@@ -38,7 +45,9 @@ import { microVerticalOperationAttributes } from '@app/shared-contracts';
 import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
 import { Effect, HttpApiBuilder, HttpRouter, Layer } from '@modern-js/bff-effect/effect-edge';
 import type { EffectBffDefinition, EffectBffRuntime } from '@modern-js/bff-effect/effect-edge';
+import { PgClient } from '@effect/sql-pg';
 import { Layer as GovernedReadLayer, References, Schema, Tracer, Logger } from 'effect';
+import { Reactivity } from 'effect/reactivity';
 import { FetchHttpClient } from 'effect/http';
 
 import { storefrontRegistryApi, storefrontRegistryOperationContexts } from '../shared/api.ts';
@@ -49,12 +58,14 @@ import {
   authenticateOperationPrincipal as authenticateOwnerApprovalPrincipal,
 } from './auth/action-principal.ts';
 import {
-  GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLive,
   GatewayAssertionRedemptionDatabaseLive,
+  GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLive,
+  gatewayAssertionRedemptionPgClient,
 } from './auth/gateway-assertion-redemption.ts';
 // </generated-governed-http-handler-support-imports>
 // <generated-governed-http-handler-imports>
 import { currentStorefrontApplicationReadApiLive } from './current-storefront-application-read-server.ts';
+import { listStorefrontApplicationsReadApiLive } from './list-storefront-applications-read-server.ts';
 import { registerStorefrontApplicationActionApiLive } from './register-storefront-application-action-server.ts';
 import { registerStorefrontClientBindingActionApiLive } from './register-storefront-client-binding-action-server.ts';
 import { resolveStorefrontClientBindingReadApiLive } from './resolve-storefront-client-binding-read-server.ts';
@@ -71,6 +82,10 @@ import {
 } from './runtime-support.ts';
 
 const databaseIdentitiesLive = makeDatabaseIdentityEnrollmentLive(defineDatabaseIdentityEnrollment([]));
+/** This host's Core pool, stated once: every Core persistence layer of the host opens it. */
+const corePersistenceLive = CorePersistenceLive.pipe(
+  Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
+);
 
 const storefrontRegistryReadinessLayer = HttpApiBuilder.group(storefrontRegistryApi, 'foundation', (handlers) =>
   handlers.handle('readiness', () =>
@@ -120,18 +135,18 @@ const compositionSourceLive = ActiveApplicationCompositionSourceLive.pipe(
     ),
   ),
 );
-const tenantModuleStateServiceLive = TenantModuleStateServiceLive.pipe(Layer.provide(CorePersistenceLive));
+const tenantModuleStateServiceLive = TenantModuleStateServiceLive.pipe(Layer.provide(corePersistenceLive));
 const moduleStateGateLive = ModuleStateGateLive.pipe(Layer.provide(tenantModuleStateServiceLive));
 const accessEnforcementLive = AccessDecisionLive.pipe(
   Layer.provideMerge(AccessEnforcementPortsLive),
   Layer.provide(TenantIntentLoaderLive),
-  Layer.provide(CorePersistenceLive),
+  Layer.provide(corePersistenceLive),
   Layer.provide(DatabaseConfigLive),
   Layer.provide(nodeCryptoLayer),
   Layer.provide(databaseIdentitiesLive),
 );
 const operationalScopeResolverLive = OperationalScopeResolverLive.pipe(
-  Layer.provide(Layer.mergeAll(CorePersistenceLive, ContextAccessLive, accessEnforcementLive)),
+  Layer.provide(Layer.mergeAll(corePersistenceLive, ContextAccessLive, accessEnforcementLive)),
 );
 const moduleEntrypointGatewayLive = ModuleEntrypointGatewayLive.pipe(Layer.provide(moduleStateGateLive));
 const ownerActionApprovalsLive = makeOwnerActionApprovalsLive(
@@ -141,7 +156,7 @@ const ownerActionApprovalsLive = makeOwnerActionApprovalsLive(
   Layer.provide(
     Layer.mergeAll(
       ActiveApplicationCompositionConfigLive.pipe(Layer.provide(compositionSourceLive)),
-      CorePersistenceLive,
+      corePersistenceLive,
       ActionRepositoryLive,
       ActionPermissionLive,
       ContextAccessLive,
@@ -160,7 +175,7 @@ const productionActionRuntimeLive = makeActionRuntimeLive(ultramodernDeliveryUni
   Layer.provide(
     Layer.mergeAll(
       ActiveApplicationCompositionConfigLive.pipe(Layer.provide(compositionSourceLive)),
-      CorePersistenceLive,
+      corePersistenceLive,
       ActionRepositoryLive,
       ActionPermissionLive,
       ContextAccessLive,
@@ -183,7 +198,7 @@ const moduleCallHttpClientLive = FetchHttpClient.layer.pipe(
 const productionReadRuntimeLive = makeReadRuntimeLive(ultramodernDeliveryUnit, storefrontRegistryRegistration).pipe(
   Layer.provide(
     Layer.mergeAll(
-      CorePersistenceLive,
+      corePersistenceLive,
       ContextAccessLive,
       moduleEntrypointGatewayLive,
       operationalScopeResolverLive,
@@ -198,6 +213,22 @@ const productionReadRuntimeLive = makeReadRuntimeLive(ultramodernDeliveryUnit, s
 
 const productionGatewayAssertionRedemptionLive = GovernedGatewayAssertionRedemptionLive.pipe(
   Layer.provide(GatewayAssertionRedemptionDatabaseLive),
+  Layer.provide(PgClient.layerFrom(gatewayAssertionRedemptionPgClient)),
+  Layer.provide(Layer.mergeAll(DatabaseConfigLive, Reactivity.layer)),
+);
+
+/**
+ * Storefront Registry's OntOS Search staff writers: its application Actions write the application entries in their own
+ * transactions, and the first build fills the unit Core provisioned, each as Storefront Registry's own writer only.
+ */
+const storefrontApplicationStaffWritersLive = CoreSearchStaffWritersLive({
+  registrations: storefrontRegistryStaffSearchDeployment,
+  writerModuleKey: storefrontApplicationStaffIndexUnit.writerModuleKey,
+});
+
+/** The first build of the Storefront application staff unit for every Tenant Core provisioned it in. */
+const storefrontApplicationStaffFirstBuildLive = StorefrontApplicationStaffFirstBuildLive.pipe(
+  Layer.provide(Layer.mergeAll(corePersistenceLive, storefrontApplicationStaffWritersLive, databaseIdentitiesLive)),
   Layer.provide(DatabaseConfigLive),
 );
 
@@ -208,12 +239,22 @@ type StorefrontRegistryApiRuntimeArguments = readonly [
     GatewayAssertionRedemptionService,
     Layer.Error<typeof productionGatewayAssertionRedemptionLive>
   >,
+  /** The OntOS Search staff writers the Actions write their entries with. */
+  staffWriters: Layer.Layer<CoreSearchStaffWriters>,
+  /** The first build of the application staff unit; production runs it, a test of the HTTP assembly need not. */
+  staffFirstBuild?: Layer.Layer<never, Layer.Error<typeof storefrontApplicationStaffFirstBuildLive>>,
 ];
 
 export const makeStorefrontRegistryApiRuntime = (
   ...args: StorefrontRegistryApiRuntimeArguments
 ): EffectBffDefinition<typeof storefrontRegistryApi> & EffectBffRuntime<typeof storefrontRegistryApi> => {
-  const [governedReadRuntimeLive, governedActionRuntimeLive, gatewayAssertionRedemption] = args;
+  const [
+    governedReadRuntimeLive,
+    governedActionRuntimeLive,
+    gatewayAssertionRedemption,
+    staffWriters,
+    staffFirstBuild,
+  ] = args;
   const actionPrincipalVerifierLive = GovernedActionPrincipalVerifierLive.pipe(
     Layer.provide(governedActionRuntimeLive),
   );
@@ -229,6 +270,7 @@ export const makeStorefrontRegistryApiRuntime = (
     ),
     // <generated-governed-http-handler-layers>
     currentStorefrontApplicationReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    listStorefrontApplicationsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     registerStorefrontApplicationActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     registerStorefrontClientBindingActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     resolveStorefrontClientBindingReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
@@ -237,7 +279,12 @@ export const makeStorefrontRegistryApiRuntime = (
     storefrontApplicationsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     verifyCurrentStorefrontApplicationV1ReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     // </generated-governed-http-handler-layers>
-  ).pipe(Layer.provide(Layer.mergeAll(actionPrincipalVerifierLive, gatewayAssertionRedemption)));
+  ).pipe(
+    Layer.provide(staffWriters),
+    // The first build of the staff unit runs for the lifetime of the handler layer; it serves no route.
+    Layer.provide(staffFirstBuild ?? Layer.empty),
+    Layer.provide(Layer.mergeAll(actionPrincipalVerifierLive, gatewayAssertionRedemption)),
+  );
   const resolvedApiHandlersLive = apiHandlersLive.pipe(
     Layer.provide(
       Layer.mergeAll(runtimeObservabilityLive, RequestSchemaProblemLive, databaseIdentitiesLive, compositionSourceLive),
@@ -268,6 +315,7 @@ export const storefrontRegistryApiRuntimeFromContext = Effect.gen(function* asse
     Layer.succeed(ReadRuntime, readRuntime),
     Layer.merge(Layer.succeed(ActionRuntime, actionRuntime), Layer.succeed(OwnerActionApprovals, ownerApprovals)),
     Layer.succeed(GatewayAssertionRedemptionService, redemption),
+    Layer.succeed(CoreSearchStaffWriters, yield* CoreSearchStaffWriters),
   );
 });
 
@@ -275,6 +323,8 @@ const apiRuntime = makeStorefrontRegistryApiRuntime(
   productionReadRuntimeLive,
   productionActionRuntimeLive,
   productionGatewayAssertionRedemptionLive,
+  storefrontApplicationStaffWritersLive,
+  storefrontApplicationStaffFirstBuildLive,
 );
 
 export default apiRuntime;

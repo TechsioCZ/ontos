@@ -1435,6 +1435,52 @@ const governedProblemsSource = (source: string): string =>
   /const problems = makeGovernedReadProblems\([\s\S]*?\n\}\);/u.exec(source)?.[0] ?? '';
 const inventorySharedApiFile = 'verticals/inventory-stock/shared/api.ts';
 
+const scaffoldInventorySearch = Effect.fn(function* scaffoldInventorySearch(fixture: Fixture) {
+  yield* run(fixture, scaffoldCommand.searchProvider, [
+    scaffoldFlag.vertical,
+    inventorySlug,
+    '--name',
+    fixtureName.inventoryItems,
+    scaffoldFlag.resource,
+    'item',
+  ]);
+});
+
+const regenerateSearchWithOptionalHeaderCodec = Effect.fn(function* regenerateSearchWithOptionalHeaderCodec(
+  fixture: Fixture,
+) {
+  const original = yield* readFixtureFile(fixture.root, inventorySearchContractFile);
+  const contract = original.replace(
+    'payload: InventoryItemsProviderRequestSchema,',
+    'headers: Schema.Struct({ authorization: Schema.optionalKey(Schema.String) }),\n      payload: InventoryItemsProviderRequestSchema,',
+  );
+  expect(contract).not.toBe(original);
+  yield* write(fixture.root, inventorySearchContractFile, contract);
+  yield* Effect.promise(() => rm(path.join(fixture.root, inventorySearchClientFile)));
+  yield* scaffoldInventorySearch(fixture);
+  expect(yield* readFixtureFile(fixture.root, inventorySearchContractFile)).toBe(contract);
+});
+
+it.live(
+  'client generation follows the authoritative optional header codec without adding headers to header-free contracts',
+  Effect.fn(function* generatedHeaderCodecEnvelope() {
+    yield* withFixture(
+      Effect.fn(function* headerCodecFixture(fixture) {
+        yield* addInventoryItemResourceType(fixture);
+        yield* scaffoldInventorySearch(fixture);
+        const headerFree = yield* readFixtureFile(fixture.root, inventorySearchClientFile);
+        expect(compactGovernedSource(headerFree)).toContain('.execute({payload})');
+        expect(headerFree).not.toContain('headers:');
+        yield* regenerateSearchWithOptionalHeaderCodec(fixture);
+        const withHeaders = yield* readFixtureFile(fixture.root, inventorySearchClientFile);
+        expect(compactGovernedSource(withHeaders)).toContain('.execute({headers:{},payload})');
+        yield* scaffoldInventorySearch(fixture);
+        expect(yield* readFixtureFile(fixture.root, inventorySearchClientFile)).toBe(withHeaders);
+      }),
+    );
+  }),
+);
+
 it.live(
   'all live Party read and search transports match actual scaffold output',
   Effect.fn(function* livePartyTransports() {
@@ -1447,14 +1493,8 @@ it.live(
           '--name',
           fixtureName.resourceDetail,
         ]);
-        yield* run(fixture, scaffoldCommand.searchProvider, [
-          scaffoldFlag.vertical,
-          inventorySlug,
-          '--name',
-          fixtureName.inventoryItems,
-          scaffoldFlag.resource,
-          'item',
-        ]);
+        yield* scaffoldInventorySearch(fixture);
+        yield* regenerateSearchWithOptionalHeaderCodec(fixture);
         const owner = path.join(appRoot, 'verticals/party-registry');
         const ownerFiles = yield* Effect.promise(() => readdir(path.join(owner, 'api')));
         const serverNames = ownerFiles.filter((name) => /-(?:read|search)-server\.ts$/u.test(name));
@@ -4570,6 +4610,8 @@ import { Layer } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import {
   ActiveApplicationCompositionConfigLive,
+  CoreDatabasePool,
+  DATABASE_POOLS,
   defineOutboxWorkerEntry,
   extractOutboxWorkerSubscriptions,
 } from '@app/core-runtime/outbox/worker';
@@ -4605,6 +4647,7 @@ export const outboxWorkerEntry = defineOutboxWorkerEntry({
   ).pipe(
     Layer.provide(outboxWorkerRepositoryLive),
     Layer.provide(outboxWorkerCorePersistenceLive),
+    Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.worker)),
     Layer.provide(outboxWorkerDatabaseConfigLive),
     Layer.provide(NodeCrypto.layer),
   ),
@@ -6297,6 +6340,8 @@ const typecheckGeneratedWorkspace = (fixture: Fixture): Effect.Effect<void, unkn
           ['packages/core-runtime/src/authorization', 'packages/core-runtime/src/authorization', 'dir'],
           ['packages/core-runtime/src/execution', 'packages/core-runtime/src/execution', 'dir'],
           ['packages/core-runtime/src/sdk', 'packages/core-runtime/src/sdk', 'dir'],
+          // Module manifests validate staff search registrations against the Core Search contracts.
+          ['packages/core-runtime/src/search', 'packages/core-runtime/src/search', 'dir'],
           ['packages/core-runtime/src/themes', 'packages/core-runtime/src/themes', 'dir'],
           [coreRuntimeModuleEntrypointFile, coreRuntimeModuleEntrypointFile, 'file'],
         ] as const
@@ -6615,6 +6660,78 @@ for (const [start, end] of [
   );
 }
 
+const redemptionModule = './auth/gateway-assertion-redemption.ts';
+const readRedemptionTestSupportEntries = (source: string) =>
+  readGeneratedSlotEntries(
+    source,
+    GOVERNED_HTTP_HANDLER_SUPPORT_IMPORT_SLOT_START,
+    GOVERNED_HTTP_HANDLER_SUPPORT_IMPORT_SLOT_END,
+  );
+const redemptionTestModuleArgs = (name: string) => [scaffoldFlag.vertical, inventorySlug, '--name', name];
+
+it.live(
+  'governed generation preserves either redemption support import order and rejects unsupported bindings',
+  Effect.fn(function* redemptionSupportImportOrder() {
+    yield* withFixture(
+      Effect.fn(function* checkRedemptionSupportImports(fixture) {
+        const rootPath = path.join(fixture.root, inventoryHandlerRootFile);
+        const readRoot = () => Effect.promise(() => readFile(rootPath, 'utf-8'));
+        const writeRoot = (source: string) => Effect.promise(() => writeFile(rootPath, source, 'utf-8'));
+        yield* run(fixture, scaffoldCommand.moduleApi, redemptionTestModuleArgs(fixtureName.resourceDetail));
+        const source = yield* readRoot();
+        const database = 'GatewayAssertionRedemptionDatabaseLive';
+        const alias = 'GovernedGatewayAssertionRedemptionLive';
+        const live = `GatewayAssertionRedemptionLive as ${alias}`;
+        const single = `import { ${live} } from '${redemptionModule}';`;
+        const pgClient = 'gatewayAssertionRedemptionPgClient';
+        const triple = (first: string, second: string, third: string) =>
+          `import {\n  ${first},\n  ${second},\n  ${third},\n} from '${redemptionModule}';`;
+        const databaseFirst = triple(database, live, pgClient);
+        const databaseFirstRoot = source.replace(single, databaseFirst);
+        yield* writeRoot(databaseFirstRoot);
+        const databaseLine = `${database},`;
+        const invalidImports = [
+          databaseFirst.replace(alias, 'OtherGatewayAssertionRedemptionLive'),
+          databaseFirst.replace(database, `${database} as RedemptionDatabaseLive`),
+          databaseFirst.replace(`\n  ${pgClient},`, ''),
+          databaseFirst.replace(databaseLine, `${databaseLine}\n  ${database},`),
+          databaseFirst.replace(redemptionModule, './auth/other-redemption.ts'),
+          `${databaseFirst}\n${single}`,
+        ];
+        yield* Effect.all(
+          invalidImports.map((invalid) =>
+            writeRoot(databaseFirstRoot.replace(databaseFirst, invalid)).pipe(
+              Effect.andThen(
+                assertScaffoldRefused(
+                  fixture,
+                  scaffoldCommand.moduleApi,
+                  redemptionTestModuleArgs(fixtureName.stockLevels),
+                  /unsupported developer content/u,
+                ),
+              ),
+              Effect.andThen(writeRoot(databaseFirstRoot)),
+            ),
+          ),
+          { concurrency: 1, discard: true },
+        );
+        yield* run(fixture, scaffoldCommand.moduleApi, redemptionTestModuleArgs(fixtureName.stockLevels));
+        const stockLevelsRoot = yield* readRoot();
+        const entries = readRedemptionTestSupportEntries(stockLevelsRoot);
+        expect(entries).toHaveLength(2);
+        expect(entries.filter((entry) => entry.includes(redemptionModule))).toEqual([databaseFirst]);
+        expect(stockLevelsRoot).toMatch(/stockLevelsReadApiLive/u);
+
+        const liveFirstRoot = stockLevelsRoot.replace(databaseFirst, triple(live, database, pgClient));
+        yield* writeRoot(liveFirstRoot);
+        yield* run(fixture, scaffoldCommand.moduleApi, redemptionTestModuleArgs(fixtureName.inventoryItems));
+        expect(readRedemptionTestSupportEntries(yield* readRoot())).toEqual(
+          readRedemptionTestSupportEntries(liveFirstRoot),
+        );
+      }),
+    );
+  }),
+);
+
 it.live(
   'Action identity boundary rejects an owned file without the authentication adapter',
   Effect.fn(function* mergedScenario98() {
@@ -6850,8 +6967,8 @@ it.live(
       ['@effect/sql-pg/PgClient', 'layerFrom'],
       ['effect/reactivity/Reactivity', 'layer'],
       ['@app/core-runtime', 'DatabaseConfigLive'],
-      ['./auth/gateway-assertion-redemption.ts', 'GatewayAssertionRedemptionDatabaseLive'],
-      ['./auth/gateway-assertion-redemption.ts', 'gatewayAssertionRedemptionPgClient'],
+      [redemptionModule, 'GatewayAssertionRedemptionDatabaseLive'],
+      [redemptionModule, 'gatewayAssertionRedemptionPgClient'],
       ['../src/auth/gateway-assertion-redemption-runtime.ts', 'GatewayAssertionRedemptionDatabaseLive'],
       ['../src/auth/gateway-assertion-redemption-runtime.ts', 'gatewayAssertionRedemptionPgClient'],
     ]) {

@@ -3,6 +3,7 @@
 import {
   startGatewayAssertionRedemptionCleanup,
   configureDatabasePool,
+  DATABASE_POOLS,
   openDatabaseClient,
   DatabaseConfig,
   GatewayAssertionRedemptionService,
@@ -37,9 +38,10 @@ export const GatewayAssertionPgClientLive = Layer.effect(
   PgClient.PgClient,
   Effect.gen(function* makeGatewayClient() {
     const configuration = yield* DatabaseConfig;
-    const pool = yield* configureDatabasePool(Redacted.make(configuration.connectionString)).pipe(
-      Effect.mapError(unavailable),
-    );
+    const pool = yield* configureDatabasePool(
+      Redacted.make(configuration.connectionString),
+      DATABASE_POOLS.assertionRedemption,
+    ).pipe(Effect.mapError(unavailable));
     return yield* openDatabaseClient(pool).pipe(Effect.mapError(unavailable));
   }),
 );

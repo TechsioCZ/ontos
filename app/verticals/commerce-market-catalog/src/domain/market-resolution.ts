@@ -22,6 +22,7 @@ export interface MarketEligibilitySnapshot {
   readonly effectiveAt: DateTime.Utc;
   readonly evaluatedAt: DateTime.Utc;
   readonly facts: readonly MarketEligibilityFact[];
+  readonly guestPredicateCoveredToObservation?: boolean;
   readonly nextApplicabilityBoundary?: DateTime.Utc;
   readonly subjectRestrictionStatus?: 'ALLOWED' | 'DENIED';
 }
@@ -92,9 +93,13 @@ export const discoverEligibleMarketTuples = (
     outcome: 'ELIGIBLE_MARKET_TUPLES',
     tuples,
   } as const;
+  const withCoverage =
+    snapshot.guestPredicateCoveredToObservation === undefined
+      ? result
+      : { ...result, guestPredicateCoveredToObservation: snapshot.guestPredicateCoveredToObservation };
   return snapshot.nextApplicabilityBoundary === undefined
-    ? result
-    : { ...result, nextApplicabilityBoundary: snapshot.nextApplicabilityBoundary };
+    ? withCoverage
+    : { ...withCoverage, nextApplicabilityBoundary: snapshot.nextApplicabilityBoundary };
 };
 
 const invalidCandidateOutcome = (
@@ -156,10 +161,14 @@ const resolved = (
     selectedTuple: tuple,
     selectionSource: source,
   };
+  const withCoverage =
+    snapshot.guestPredicateCoveredToObservation === undefined
+      ? base
+      : { ...base, guestPredicateCoveredToObservation: snapshot.guestPredicateCoveredToObservation };
   const withBoundary =
     snapshot.nextApplicabilityBoundary === undefined
-      ? base
-      : { ...base, nextApplicabilityBoundary: snapshot.nextApplicabilityBoundary };
+      ? withCoverage
+      : { ...withCoverage, nextApplicabilityBoundary: snapshot.nextApplicabilityBoundary };
   const withBootstrap =
     bootstrapPolicyRevision === undefined ? withBoundary : { ...withBoundary, bootstrapPolicyRevision };
   return subjectRestrictionEvidence === undefined ? withBootstrap : { ...withBootstrap, subjectRestrictionEvidence };

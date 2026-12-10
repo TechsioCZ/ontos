@@ -5,7 +5,11 @@ import { NodeServices } from '@effect/platform-node';
 import { ConfigProvider, Effect, Schema } from 'effect';
 import { afterAll, expect } from 'effect-rstest';
 import { checkModuleEntrypointBoundaries as checkModuleEntrypointBoundariesEffect } from '../check-module-entrypoint-boundaries.mts';
-import { hasGeneratedActionRegistrationBinding } from '../generated-governed-http-boundary.mts';
+import {
+  PublicContractOwnerAppIdSchema,
+  PublicContractOwnerModuleIdSchema,
+  hasGeneratedActionRegistrationBinding,
+} from '../generated-governed-http-boundary.mts';
 import { assertPublishedCrossMicroVerticalContractUsage } from '../published-outbox-contracts.mts';
 
 const SHELL_TSCONFIG_PATH = 'apps/shell-super-app/tsconfig.json';
@@ -39,11 +43,16 @@ export const SHARED_CONTRACTS_WORKSPACE_PATH = 'packages/shared-contracts';
 export const CATALOG_VERTICAL_PATH = 'verticals/catalog';
 export const CATALOG_SELECTION_CONTRACT_SUBPATH = 'catalog-selection-evidence';
 
+const CATALOG_SELECTION_PACKAGE_PATH = 'packages/catalog-selection-contracts';
+const CATALOG_CUSTOMER_PRODUCT_PACKAGE_PATH = 'packages/catalog-customer-product-contracts';
+const CUSTOMER_CONTEXT_VALUE_PACKAGES = [CATALOG_SELECTION_PACKAGE_PATH] as const;
+
 /**
  * What a fixture copying Customer Context needs beside it: the contract packages the module reaches, and the owner
  * modules those packages name (their package reads are judged against modules the topology knows).
  */
 const CUSTOMER_CONTEXT_REACH = [
+  'packages/commerce-customer-context-contracts',
   'packages/customer-market-retirement-contracts',
   'packages/customer-payment-term-contracts',
   'packages/payment-term-catalog-contracts',
@@ -51,7 +60,6 @@ const CUSTOMER_CONTEXT_REACH = [
   'packages/portal-auth-contracts',
   // the Counterparty invitation assessment and release Reads are published through their own contracts package
   'packages/counterparty-invitation-contracts',
-  'packages/catalog-selection-contracts',
   // customer-price-group-resolution calls the Catalog's operation reference from this package.
   'packages/price-group-catalog-contracts',
   'verticals/payment-term-catalog',
@@ -71,12 +79,14 @@ const COMMUNICATIONS_CONTRACTS_PACKAGE_JSON_PATH = 'packages/communications-cont
 /**
  * Published reads Customer Context and Party Registry take, held by their packages' manifests alone: Pricing's
  * currencies (purchase currency resolution), Communications' outcome feed (the Portal Auth delivery reader) and
- * Privacy's source processing eligibility.
+ * Privacy's source processing eligibility. Guest discovery also declares a call to Storefront Registry's current
+ * application operation; the read declaration checks that its provider publishes the subpath.
  */
 const CUSTOMER_CONTEXT_PUBLISHED_PACKAGE_MANIFESTS = [
   'packages/pricing-contracts/package.json',
   COMMUNICATIONS_CONTRACTS_PACKAGE_JSON_PATH,
   PRIVACY_CONTRACTS_PACKAGE_JSON_PATH,
+  'packages/storefront-registry-contracts/package.json',
 ] as const;
 
 const CUSTOMER_CONTEXT_REACH_OWNERS = [
@@ -1266,6 +1276,62 @@ export const readPricingSourceTree = (root: string, folder: string) => {
   return Effect.promise(async () => await readSources(path.join(root, folder)));
 };
 
+const ValueContractManifestSchema = Schema.Struct({
+  exports: Schema.Record(Schema.String, Schema.String),
+  ontosContractOwner: Schema.Struct({
+    appId: PublicContractOwnerAppIdSchema,
+    moduleApis: Schema.Array(Schema.String),
+    moduleId: PublicContractOwnerModuleIdSchema,
+    packageName: Schema.String,
+  }),
+});
+
+/**
+ * A value-publication fixture holds the package's non-API exports and their real relative-source closure.
+ * Its manifest describes that same subset; package reads and their clients belong to owner-runtime fixtures.
+ */
+export const readValueContractPackage = Effect.fn(function* valueContractPackage(root: string, folder: string) {
+  const sources = new Map(yield* readPricingSourceTree(root, folder));
+  const manifestPath = `${folder}/package.json`;
+  const manifest = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)))(
+    sources.get(manifestPath) ?? '',
+  );
+  const { exports, ontosContractOwner } = Schema.decodeUnknownSync(ValueContractManifestSchema)(manifest);
+  const apiExports = new Set(ontosContractOwner.moduleApis.flatMap((name) => [`./${name}`, `./${name}/client`]));
+  const valueExports = Object.fromEntries(Object.entries(exports).filter(([name]) => !apiExports.has(name)));
+  const held = new Map<string, string>([
+    [
+      manifestPath,
+      JSON.stringify({
+        ...manifest,
+        exports: valueExports,
+        ontosContractOwner: { ...ontosContractOwner, moduleApis: [] },
+      }),
+    ],
+  ]);
+  const pending = Object.values(valueExports).map((target) => path.posix.join(folder, target));
+  for (const file of pending) {
+    if (held.has(file)) {
+      continue;
+    }
+    const source = sources.get(file);
+    if (source === undefined) {
+      throw new Error(`Value contract fixture is missing ${file}`);
+    }
+    held.set(file, source);
+    for (const specifier of specifiersOf(source).filter((candidate) => candidate.startsWith('.'))) {
+      const target = bundlerCandidates(path.posix.join(path.posix.dirname(file), specifier)).find((candidate) =>
+        sources.has(candidate),
+      );
+      if (target === undefined) {
+        throw new Error(`Value contract fixture cannot resolve ${specifier} from ${file}`);
+      }
+      pending.push(target);
+    }
+  }
+  return [...held];
+});
+
 /**
  * The schema-only contracts packages Privacy reaches Communications' Owner Coverage and its own eligibility and
  * owner-outcome contracts through. Privacy mounts and registers its package reads from them and its owner inventory
@@ -1501,13 +1567,12 @@ export const makeActualCatalogSelectionFixture = Effect.fn(function* actualCatal
     async () => await readFile(path.join(workspace, 'verticals/catalog/vertical.manifest.ts'), 'utf-8'),
   );
   yield* write(root, 'verticals/catalog/vertical.manifest.ts', `${manifest.split('\n').slice(0, 3).join('\n')}\n`);
-  // The value kernel is copied whole below; its Quantity handoff imports @app/shared-contracts.
+  // The published value closure is copied below; its Quantity handoff imports @app/shared-contracts.
   const pending = [
     ...(extraSource === undefined ? [] : [extraSource]),
     SHARED_CONTRACTS_PACKAGE_JSON_PATH,
     'packages/shared-contracts/src/index.ts',
     'verticals/catalog/package.json',
-    'packages/catalog-selection-contracts/package.json',
   ];
   const copied = new Set<string>();
   for (const file of pending) {
@@ -1524,7 +1589,7 @@ export const makeActualCatalogSelectionFixture = Effect.fn(function* actualCatal
       }
     }
   }
-  const kernel = yield* readPricingSourceTree(workspace, 'packages/catalog-selection-contracts/src');
+  const kernel = yield* readValueContractPackage(workspace, CATALOG_SELECTION_PACKAGE_PATH);
   for (const [file, source] of kernel) {
     yield* write(root, file, source);
   }
@@ -1631,6 +1696,23 @@ export const makeActualQuantityClientFixture = Effect.fn(function* actualQuantit
   for (const [file, source] of sources) {
     yield* write(root, file, source);
   }
+  // This fixture judges Catalog's actual API runtime, including its package read and declared foreign calls.
+  for (const [file, source] of yield* readPricingSourceTree(workspace, CATALOG_SELECTION_PACKAGE_PATH)) {
+    yield* write(root, file, source);
+  }
+  // Catalog's API seam also mounts the customer Product reads from its second contracts package.
+  for (const [file, source] of yield* readPricingSourceTree(workspace, CATALOG_CUSTOMER_PRODUCT_PACKAGE_PATH)) {
+    yield* write(root, file, source);
+  }
+  yield* Effect.promise(
+    async () =>
+      await symlink(
+        path.join(root, CATALOG_CUSTOMER_PRODUCT_PACKAGE_PATH),
+        path.join(root, APP_PACKAGE_LINK_DIRECTORY, path.basename(CATALOG_CUSTOMER_PRODUCT_PACKAGE_PATH)),
+        'dir',
+      ),
+  );
+  yield* writeNamedModuleManifests(root, [INVENTORY_VERTICAL_PATH, CATALOG_VERTICAL_PATH]);
   // The Catalog selection fixture already links @app/shared-contracts; the generated client needs these leaves.
   for (const file of [SHARED_PROBLEM_DETAILS_SOURCE_PATH, SHARED_CLIENT_RUNTIME_SOURCE_PATH]) {
     yield* write(root, file, yield* Effect.promise(async () => await readFile(path.join(workspace, file), 'utf-8')));
@@ -1660,6 +1742,11 @@ export const makeActualMarketClientFixture = Effect.fn(function* actualMarketCli
   // reads name Customer Context: the module and the contract packages and owners it reaches are copied with it.
   for (const folder of [owner, CUSTOMER_CONTEXT_VERTICAL_PATH, ...CUSTOMER_CONTEXT_REACH]) {
     for (const [file, source] of yield* readPricingSourceTree(workspace, folder)) {
+      yield* write(root, file, source);
+    }
+  }
+  for (const folder of CUSTOMER_CONTEXT_VALUE_PACKAGES) {
+    for (const [file, source] of yield* readValueContractPackage(workspace, folder)) {
       yield* write(root, file, source);
     }
   }
@@ -1696,7 +1783,11 @@ export const makeActualMarketClientFixture = Effect.fn(function* actualMarketCli
       async () => await symlink(path.join(root, directory), path.join(root, APP_PACKAGE_LINK_DIRECTORY, name), 'dir'),
     );
   }
-  yield* linkWorkspacePackages(root, [CUSTOMER_CONTEXT_VERTICAL_PATH, ...CUSTOMER_CONTEXT_REACH]);
+  yield* linkWorkspacePackages(root, [
+    CUSTOMER_CONTEXT_VERTICAL_PATH,
+    ...CUSTOMER_CONTEXT_REACH,
+    ...CUSTOMER_CONTEXT_VALUE_PACKAGES,
+  ]);
   yield* writeLinkedCoreSdk(root, workspace);
   return root;
 });
@@ -1841,6 +1932,11 @@ export const makeActualCustomerContextAggregateFixture = Effect.fn(function* act
       yield* write(root, file, source);
     }
   }
+  for (const folder of CUSTOMER_CONTEXT_VALUE_PACKAGES) {
+    for (const [file, source] of yield* readValueContractPackage(workspace, folder)) {
+      yield* write(root, file, source);
+    }
+  }
   // Public contracts export operation references built by the Core SDK's `moduleOperation`.
   yield* write(
     root,
@@ -1862,6 +1958,10 @@ export const makeActualCustomerContextAggregateFixture = Effect.fn(function* act
   for (const [file, source] of yield* readPricingSourceTree(workspace, SHARED_CONTRACTS_WORKSPACE_PATH)) {
     yield* write(root, file, source);
   }
-  yield* linkWorkspacePackages(root, [CUSTOMER_CONTEXT_VERTICAL_PATH, ...CUSTOMER_CONTEXT_REACH]);
+  yield* linkWorkspacePackages(root, [
+    CUSTOMER_CONTEXT_VERTICAL_PATH,
+    ...CUSTOMER_CONTEXT_REACH,
+    ...CUSTOMER_CONTEXT_VALUE_PACKAGES,
+  ]);
   return root;
 });

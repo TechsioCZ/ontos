@@ -927,6 +927,7 @@ jobs:
       ONTOS_GATEWAY_PUBLIC_JWKS: '{"keys":[{"crv":"Ed25519","x":"QnsRCV4QqDIWrlIw_7gfUmHsm_VYzkOzxkaaQllPXqg","kty":"OKP","alg":"EdDSA","use":"sig","kid":"ontos-ci"}]}'
       ONTOS_RUNTIME_DB_PASSWORD: ontos_runtime
       # One login per runtime database identity, each with its own development-only password.
+      ASSORTMENT_DATABASE_URL: postgresql://assortment_runtime:assortment_runtime@localhost:5433/ontos_ci
       PARTY_REGISTRY_DATABASE_URL: postgresql://party_registry_runtime:party_registry_runtime@localhost:5433/ontos_ci
       PARTY_REGISTRY_WORKER_DATABASE_URL: postgresql://party_registry_worker:party_registry_worker@localhost:5433/ontos_ci
       POSTGRES_DB: ontos_ci

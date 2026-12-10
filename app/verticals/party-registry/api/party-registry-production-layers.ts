@@ -4,6 +4,8 @@ import { partyRegistryBackendRegistration } from '../vertical.runtime-declaratio
 import { makeOwnerActionApprovalsLive } from '@app/core-runtime/access/approvals/owner-runtime';
 import {
   ContextAccessLive,
+  CoreDatabasePool,
+  DATABASE_POOLS,
   CorePersistenceLive,
   CoreSearchProjectionStoreLive,
   CoreSearchQueryRuntimeLive,
@@ -35,21 +37,29 @@ import {
   ModuleStateGateLive,
   OperationalScopeResolverLive,
 } from '@app/core-runtime/actions/runtime-wiring';
+import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
 import { Layer } from '@modern-js/bff-effect/effect-edge';
 import type { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient } from 'effect/http';
 
 import { AresSubjectServiceLive } from '../src/integrations/ares/ares-subject.service.ts';
 import { PartySearchProjectionGatewayLive } from '../src/search/parties.provider.ts';
+import { partyStaffIndexUnit } from '../src/search/party.staff-index.ts';
 import { ultramodernDeliveryUnit } from '../shared/ultramodern-build.ts';
+import { partyRegistryStaffSearchDeployment } from '../src/staff-search.registrations.ts';
 
-const tenantModuleStateServiceLive = TenantModuleStateServiceLive.pipe(Layer.provide(CorePersistenceLive));
+/** The request host's Core pool, stated once: every Core persistence layer of the host opens it. */
+export const partyRegistryCorePersistenceLive = CorePersistenceLive.pipe(
+  Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
+);
+
+const tenantModuleStateServiceLive = TenantModuleStateServiceLive.pipe(Layer.provide(partyRegistryCorePersistenceLive));
 const moduleStateGateLive = ModuleStateGateLive.pipe(Layer.provide(tenantModuleStateServiceLive));
 const readRuntimeDependenciesLive = Layer.mergeAll(
-  CorePersistenceLive,
+  partyRegistryCorePersistenceLive,
   ContextAccessLive,
   ModuleEntrypointGatewayLive.pipe(Layer.provide(moduleStateGateLive)),
-  OperationalScopeResolverLive.pipe(Layer.provide(Layer.mergeAll(CorePersistenceLive, ContextAccessLive))),
+  OperationalScopeResolverLive.pipe(Layer.provide(Layer.mergeAll(partyRegistryCorePersistenceLive, ContextAccessLive))),
 );
 type PartyRegistryAccessRequirements =
   | AccessDecisionGate
@@ -87,14 +97,14 @@ export const partyRegistryReadRuntimeLive: Layer.Layer<
 );
 
 const actionRuntimeDependenciesLive = Layer.mergeAll(
-  CorePersistenceLive,
+  partyRegistryCorePersistenceLive,
   activeApplicationCompositionLive,
   ActionRepositoryLive,
   ActionPermissionLive,
   ContextAccessLive,
   moduleStateGateLive,
   ModuleEntrypointGatewayLive.pipe(Layer.provide(moduleStateGateLive)),
-  OperationalScopeResolverLive.pipe(Layer.provide(Layer.mergeAll(CorePersistenceLive, ContextAccessLive))),
+  OperationalScopeResolverLive.pipe(Layer.provide(Layer.mergeAll(partyRegistryCorePersistenceLive, ContextAccessLive))),
 );
 export const partyRegistryOwnerActionApprovalsLive = makeOwnerActionApprovalsLive(
   ultramodernDeliveryUnit,
@@ -108,11 +118,20 @@ export const partyRegistryActionRuntimeLive: Layer.Layer<
   Layer.provide(actionRuntimeDependenciesLive),
 );
 
+/**
+ * The OntOS Search staff writers bound to Party Registry. Every Party-changing Action requires them
+ * (its handler requirement), so the hosts running those Actions provide them to the Action handlers.
+ */
+export const partyRegistryStaffWritersLive = CoreSearchStaffWritersLive({
+  registrations: partyRegistryStaffSearchDeployment,
+  writerModuleKey: partyStaffIndexUnit.writerModuleKey,
+});
+
 export const partyRegistryAresSubjectServiceLive = AresSubjectServiceLive.pipe(Layer.provide(FetchHttpClient.layer));
 
 const coreSearchQueryRuntimeLive = CoreSearchQueryRuntimeLive.pipe(
   Layer.provide(CoreSearchProjectionStoreLive),
-  Layer.provide(CorePersistenceLive),
+  Layer.provide(partyRegistryCorePersistenceLive),
 );
 export const partyRegistrySearchProjectionGatewayLive = PartySearchProjectionGatewayLive.pipe(
   Layer.provide(coreSearchQueryRuntimeLive),

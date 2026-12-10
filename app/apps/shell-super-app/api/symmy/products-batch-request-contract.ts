@@ -3,7 +3,7 @@ import { ProductDescriptionSchema, ProductNameSchema } from '@app/catalog/domain
 import { AttributeDefinitionRefSchema } from '@app/catalog/resources/attribute-definition';
 import { BrandRefSchema } from '@app/catalog/resources/brand';
 import { ControlledAttributeValueRefSchema } from '@app/catalog/resources/controlled-attribute-value';
-import { ProductCategoryRefSchema } from '@app/catalog/resources/product-category';
+import { ProductCategoryRefSchema } from '@app/catalog-selection-contracts/resources/product-category';
 import { ProductTypeRefSchema } from '@app/catalog/resources/product-type';
 import { ProductRefSchema } from '@app/catalog-selection-contracts/resources/product';
 import { ProductUnitRefSchema } from '@app/catalog-selection-contracts/resources/product-unit';

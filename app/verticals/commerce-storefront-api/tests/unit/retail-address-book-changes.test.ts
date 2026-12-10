@@ -4,13 +4,15 @@ import type { StorefrontChangeChannelContext } from '@app/commerce-storefront-ap
 import {
   RetailAddressBookChannelApi,
   StorefrontRetailAddressBookAddRequestSchema,
-  StorefrontRetailAddressBookSetDefaultBillingRequestSchema,
+  StorefrontRetailAddressBookSetDefaultRequestSchema,
   StorefrontRetailAddressBookUpdateRequestSchema,
 } from '@app/commerce-storefront-api-contracts/retail-address-book';
 import { Effect, Exit, Layer, Redacted, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { FetchHttpClient } from 'effect/http';
+import { HttpApiSchema } from 'effect/http-api';
 
+import { answerRemoved } from '../../api/ingress/change-semantics.ts';
 import { channelOutboundTransport } from '../../api/ingress/channel-gateway.ts';
 import {
   addRetailAddress,
@@ -23,8 +25,9 @@ import {
 } from '../../api/ingress/retail-address-book-changes.ts';
 
 /*
- * One saved address change of the signed-in customer (#1423): forwarded once, as the customer, with the storefront's own
- * idempotency key, and answered with exactly what the owner proved happened.
+ * One saved address change of the signed-in customer (#1423): asked about first, then forwarded once, as the customer,
+ * with the storefront's own idempotency key and the If-Match revision, and answered with exactly what the owner proved
+ * happened.
  */
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
@@ -84,7 +87,7 @@ interface OwnerCall {
 
 const forwardedHeaders = ['authorization', 'idempotency-key', 'x-correlation-id', 'x-ontos-composition-revision'];
 
-const channelOf = (marks: string[]): StorefrontChangeChannelContext => {
+const channelOf = (marks: string[], expectedRevision?: number): StorefrontChangeChannelContext => {
   const delegate = () =>
     Effect.sync(() => {
       marks.push('delegated');
@@ -95,7 +98,11 @@ const channelOf = (marks: string[]): StorefrontChangeChannelContext => {
       };
     });
   return {
-    change: { forwarding: Effect.sync(() => marks.push('forwarding')), idempotencyKey },
+    change: {
+      ...(expectedRevision !== undefined && { expectedRevision }),
+      forwarding: Effect.sync(() => marks.push('forwarding')),
+      idempotencyKey,
+    },
     channel: 'B2C',
     correlationId: 'support-42',
     customer: { delegate },
@@ -109,16 +116,37 @@ const channelOf = (marks: string[]): StorefrontChangeChannelContext => {
   };
 };
 
-/** Runs one change against a scripted owner and records everything that reached it. */
+const lookupUrl = `${ownerBase}/reads/customer-change-commit`;
+/** Customer Context holds no record of the change under the key, so it is sent. */
+const unrecorded = () =>
+  Response.json(
+    {
+      _tag: 'CustomerChangeCommitNotFoundProblem',
+      detail: 'not found',
+      status: 404,
+      title: 'not found',
+      type: 'https://ontos.dev/problems/owner',
+    },
+    { headers: { 'content-type': 'application/problem+json' }, status: 404 },
+  );
+
+/** Runs one change against a scripted owner and records everything that reached its Action, and its lookup. */
 const run = <Answer, Failure, Requirements>(
   change: (channel: StorefrontChangeChannelContext) => Effect.Effect<Answer, Failure, Requirements>,
   owner: () => Response,
+  expectedRevision?: number,
 ) =>
   Effect.gen(function* runChange() {
     const calls: OwnerCall[] = [];
+    const lookups: unknown[] = [];
     const marks: string[] = [];
     const fetch: typeof globalThis.fetch = async (input, init) => {
       const request = new Request(input, init);
+      if (request.url === lookupUrl) {
+        marks.push('asked');
+        lookups.push(decodeSentBody(await request.text()));
+        return unrecorded();
+      }
       marks.push('sent');
       calls.push({
         body: decodeSentBody(await request.text()),
@@ -128,12 +156,12 @@ const run = <Answer, Failure, Requirements>(
       });
       return owner();
     };
-    const result = yield* change(channelOf(marks)).pipe(
+    const result = yield* change(channelOf(marks, expectedRevision)).pipe(
       Effect.match({ onFailure: (problem) => ({ problem }), onSuccess: (answer) => ({ answer }) }),
       Effect.provideContext(channelOutboundTransport),
       Effect.provide(Layer.succeed(FetchHttpClient.Fetch, fetch)),
     );
-    return { calls, marks, result };
+    return { calls, lookups, marks, result };
   });
 
 const committed = (body: Schema.JsonObject) => () => Response.json(body);
@@ -161,20 +189,29 @@ const params = { profileId };
 const addressParams = { addressId, profileId };
 
 interface ChangeCase {
-  readonly answered: Schema.JsonObject;
+  readonly answered: unknown;
   readonly change: (channel: StorefrontChangeChannelContext) => Effect.Effect<unknown, StorefrontProblem>;
   readonly name: string;
   readonly owner: Schema.JsonObject;
   readonly path: string;
+  /** The revision named in `If-Match`; an addition names none. */
+  readonly revision?: number;
   readonly sent: Schema.JsonObject;
 }
+
+/** A `204` removal answers what every removal answers: no body, and no header but a replay mark. */
+const removed = 'removed';
+const location = `/commerce-storefront-api-api/storefront/v1/retail-profiles/${profileId}/addresses/${addressId}`;
 
 const addOne = (channel: StorefrontChangeChannelContext) =>
   addRetailAddress({ params, payload: { label: 'Doma', postalAddress, purposes: ['DELIVERY'] } }, channel);
 
 const changes: readonly ChangeCase[] = [
   {
-    answered: { address: publicAddress, outcome: 'ADDED' },
+    answered: HttpApiSchema.withHeaders({
+      body: { address: publicAddress, outcome: 'ADDED' },
+      headers: { etag: 2, location },
+    }),
     change: addOne,
     name: 'add',
     owner: { address: ownerAddress, outcome: 'ADDED' },
@@ -188,12 +225,15 @@ const changes: readonly ChangeCase[] = [
     },
   },
   {
-    answered: { address: publicAddress, clearedDefaults: ['BILLING'], outcome: 'UPDATED' },
-    change: (channel) =>
-      updateRetailAddress({ params: addressParams, payload: { expectedRevision: 1, postalAddress } }, channel),
+    answered: HttpApiSchema.withHeaders({
+      body: { address: publicAddress, clearedDefaults: ['BILLING'], outcome: 'UPDATED' },
+      headers: { etag: 2 },
+    }),
+    change: (channel) => updateRetailAddress({ params: addressParams, payload: { postalAddress } }, channel),
     name: 'update',
     owner: { address: ownerAddress, clearedDefaults: ['BILLING'], outcome: 'UPDATED' },
     path: 'update-saved-address',
+    revision: 1,
     sent: {
       expectedRevision: 1,
       origin: { kind: 'COMMERCE_ONLY', postalAddress },
@@ -203,45 +243,51 @@ const changes: readonly ChangeCase[] = [
     },
   },
   {
-    answered: { address: publicAddress, clearedDefaults: [], outcome: 'REMOVED' },
-    change: (channel) => removeRetailAddress({ params: addressParams, payload: { expectedRevision: 1 } }, channel),
+    answered: removed,
+    change: (channel) => removeRetailAddress({ params: addressParams }, channel),
     name: 'remove',
     owner: { address: ownerAddress, clearedDefaults: [], outcome: 'REMOVED' },
     path: 'remove-saved-address',
+    revision: 1,
     sent: { expectedRevision: 1, profile, reason, savedAddressRef },
   },
   {
-    answered: { defaults: publicDefaults, outcome: 'SET' },
-    change: (channel) =>
-      setRetailBillingDefault({ params, payload: { addressId, expectedDefaultsRevision: 2 } }, channel),
+    answered: HttpApiSchema.withHeaders({ body: { defaults: publicDefaults, outcome: 'SET' }, headers: { etag: 3 } }),
+    change: (channel) => setRetailBillingDefault({ params, payload: { addressId } }, channel),
     name: 'set default billing',
     owner: { defaults: ownerDefaults, outcome: 'SET' },
     path: 'set-default-billing-address',
+    revision: 2,
     sent: { expectedDefaultsRevision: 2, profile, reason, savedAddressRef },
   },
   {
-    answered: { defaults: publicDefaults, outcome: 'UNCHANGED' },
-    change: (channel) =>
-      setRetailDeliveryDefault({ params, payload: { addressId, expectedDefaultsRevision: 0 } }, channel),
+    answered: HttpApiSchema.withHeaders({
+      body: { defaults: publicDefaults, outcome: 'UNCHANGED' },
+      headers: { etag: 3 },
+    }),
+    change: (channel) => setRetailDeliveryDefault({ params, payload: { addressId } }, channel),
     name: 'set default delivery',
     owner: { defaults: ownerDefaults, outcome: 'UNCHANGED' },
     path: 'set-default-delivery-destination',
+    revision: 0,
     sent: { expectedDefaultsRevision: 0, profile, reason, savedAddressRef },
   },
   {
-    answered: { defaults: publicDefaults, outcome: 'CLEARED' },
-    change: (channel) => clearRetailBillingDefault({ params, payload: { expectedDefaultsRevision: 2 } }, channel),
+    answered: removed,
+    change: (channel) => clearRetailBillingDefault({ params }, channel),
     name: 'clear default billing',
     owner: { defaults: ownerDefaults, outcome: 'CLEARED' },
     path: 'clear-default-billing-address',
+    revision: 2,
     sent: { expectedDefaultsRevision: 2, profile, reason },
   },
   {
-    answered: { defaults: publicDefaults, outcome: 'ALREADY_CLEAR' },
-    change: (channel) => clearRetailDeliveryDefault({ params, payload: { expectedDefaultsRevision: 2 } }, channel),
+    answered: removed,
+    change: (channel) => clearRetailDeliveryDefault({ params }, channel),
     name: 'clear default delivery',
     owner: { defaults: ownerDefaults, outcome: 'ALREADY_CLEAR' },
     path: 'clear-default-delivery-destination',
+    revision: 2,
     sent: { expectedDefaultsRevision: 2, profile, reason },
   },
 ];
@@ -249,9 +295,9 @@ const changes: readonly ChangeCase[] = [
 describe('Commerce Storefront saved address changes', () => {
   it.effect('forwards each change once as the customer with the unchanged key and answers allowlisted fields', () =>
     Effect.gen(function* forwardsOnce() {
-      for (const { answered, change, name, owner, path, sent } of changes) {
-        const { calls, marks, result } = yield* run(change, committed(owner));
-        expect(result, name).toStrictEqual({ answer: answered });
+      for (const { answered, change, name, owner, path, revision, sent } of changes) {
+        const { calls, lookups, marks, result } = yield* run(change, committed(owner), revision);
+        expect(result, name).toStrictEqual({ answer: answered === removed ? yield* answerRemoved : answered });
         expect(calls, name).toStrictEqual([
           {
             body: sent,
@@ -265,8 +311,10 @@ describe('Commerce Storefront saved address changes', () => {
             url: `${ownerBase}/commerce-customer-context/actions/${path}`,
           },
         ]);
+        // The owner is asked about exactly the change it is then sent.
+        expect(lookups, name).toStrictEqual([{ change: { action: path, payload: sent }, idempotencyKey }]);
         // The deadline only stops proving "not committed" once the credential exists and the change leaves.
-        expect(marks, name).toStrictEqual(['delegated', 'forwarding', 'sent']);
+        expect(marks, name).toStrictEqual(['delegated', 'asked', 'delegated', 'forwarding', 'sent']);
         expect(JSON.stringify(result), name).not.toContain('party-secret');
       }
     }),
@@ -286,7 +334,7 @@ describe('Commerce Storefront saved address changes', () => {
         ],
         [
           refusal(`${prefix}ConflictProblem`, 409, { code: 'action_request_hash_conflict' }),
-          { code: 'ACTION_IDEMPOTENCY_CONFLICT', status: 409 },
+          { code: 'ACTION_IDEMPOTENCY_CONFLICT', status: 422 },
         ],
         [
           refusal(`${prefix}ConflictProblem`, 409, { code: 'saved_address_conflict' }),
@@ -333,16 +381,19 @@ describe('Commerce Storefront saved address changes', () => {
       for (const extra of ['profile', 'partyRef', 'origin', 'reason', 'source', 'tenantId']) {
         expect(yield* acceptsAddRequest({ ...add, [extra]: 'x' }), extra).toBe(false);
       }
-      const staleRevision = yield* Effect.exit(
-        Schema.decodeUnknownEffect(StorefrontRetailAddressBookUpdateRequestSchema)({ expectedRevision: 0 }),
+      // The revision travels in If-Match, never in the body.
+      const revisionInBody = yield* Effect.exit(
+        Schema.decodeUnknownEffect(StorefrontRetailAddressBookUpdateRequestSchema)(
+          { expectedRevision: 1 },
+          { onExcessProperty: 'error' },
+        ),
       );
       const notAnIdentifier = yield* Effect.exit(
-        Schema.decodeUnknownEffect(StorefrontRetailAddressBookSetDefaultBillingRequestSchema)({
+        Schema.decodeUnknownEffect(StorefrontRetailAddressBookSetDefaultRequestSchema)({
           addressId: 'not-an-identifier',
-          expectedDefaultsRevision: 0,
         }),
       );
-      expect([Exit.isFailure(staleRevision), Exit.isFailure(notAnIdentifier)]).toStrictEqual([true, true]);
+      expect([Exit.isFailure(revisionInBody), Exit.isFailure(notAnIdentifier)]).toStrictEqual([true, true]);
       expect(Object.keys(RetailAddressBookChannelApi.groups['retail-address-book'].endpoints)).toHaveLength(7);
     }),
   );

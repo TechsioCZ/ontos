@@ -1,4 +1,4 @@
-import { DatabaseConfig, loadDatabaseConnectionPair } from '@app/core-runtime';
+import { DATABASE_POOLS, DatabaseConfig, OwnerDatabasePool, loadDatabaseConnectionPair } from '@app/core-runtime';
 import { sql } from 'drizzle-orm';
 import { Console, Array as EffectArray, Effect, Layer, Order, Schema } from 'effect';
 import { getTableConfig } from 'drizzle-orm/pg-core';
@@ -131,6 +131,7 @@ const verification = Effect.gen(function* verifyTaxDatabase() {
 
 const TaxVerifierLive = TaxDatabaseLive.pipe(
   Layer.provide(TaxPgClientLive),
+  Layer.provide(Layer.succeed(OwnerDatabasePool, DATABASE_POOLS.operator)),
   Layer.provide(
     Layer.mergeAll(
       Layer.effect(DatabaseConfig, loadDatabaseConnectionPair().pipe(Effect.map(({ admin }) => admin))),

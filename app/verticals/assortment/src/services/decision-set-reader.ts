@@ -69,7 +69,21 @@ const legalEntityOwners = [
   { moduleId: 'party.registry', resourceType: 'party.registry.legal-entity' },
 ] as const;
 
-const unavailable = (cause?: unknown): Failure => {
+/** Whether a Selling Legal Entity reference uses one of its published owner spellings. */
+export const isSellingLegalEntityOwner = ({
+  moduleId,
+  resourceType,
+}: AssortmentTrustedCommerceContext['sellingLegalEntityRef']) =>
+  legalEntityOwners.some((owner) => moduleId === owner.moduleId && resourceType === owner.resourceType);
+
+/** The reads of a decision set need no more of the scoped transaction than these three capabilities. */
+export type DecisionSetReadTransaction = Pick<ScopedTransactionExecutor, 'invoke' | 'scope' | 'select'>;
+
+/** An ordinary candidate query before a target is chosen; the candidate rows do not depend on the target. */
+export type OrdinaryCandidateScope = Omit<AssortmentOrdinaryCandidateQueryV1, 'target'>;
+
+/** The one failure of a decision-set read: the owner cannot prove the set now. */
+export const unavailable = (cause?: unknown): Failure => {
   const failure = new AssortmentPolicyPersistenceUnavailable({
     code: 'assortment_policy_persistence_unavailable',
     reason: 'Assortment decision-set proof is temporarily unavailable',
@@ -123,7 +137,7 @@ const commercialScopeForStored = Effect.fn('AssortmentDecisionSetReader.commerci
   },
 );
 
-const audienceMatchesFor = (query: AssortmentOrdinaryCandidateQueryV1) => {
+const audienceMatchesFor = (query: OrdinaryCandidateScope) => {
   const matchingSubject = query.subject.kind === 'IDENTIFIED' ? query.subject.subject : undefined;
   if (matchingSubject?.kind === 'RETAIL_CUSTOMER_PROFILE') {
     return or(
@@ -150,7 +164,7 @@ const audienceMatchesFor = (query: AssortmentOrdinaryCandidateQueryV1) => {
 };
 
 const audienceFromBinding = (
-  query: AssortmentOrdinaryCandidateQueryV1,
+  query: OrdinaryCandidateScope,
   bindingKind: string,
   customerGroupResourceId: string | null,
   subjectKind: string | null,
@@ -182,7 +196,7 @@ const audienceFromBinding = (
 };
 
 export const assertQueryScope = Effect.fn('AssortmentDecisionSetReader.assertQueryScope')(function* assertQueryScope(
-  transaction: ScopedTransactionExecutor,
+  transaction: DecisionSetReadTransaction,
   query: AssortmentDecisionSetQueryV1,
 ) {
   const [context, tenant] = yield* Effect.all(
@@ -197,11 +211,7 @@ export const assertQueryScope = Effect.fn('AssortmentDecisionSetReader.assertQue
     transaction.scope.legalEntityId !== query.legalEntityId ||
     context.tenantId !== tenant ||
     String(context.sellingLegalEntityRef.resourceId) !== String(query.legalEntityId) ||
-    !legalEntityOwners.some(
-      (owner) =>
-        context.sellingLegalEntityRef.moduleId === owner.moduleId &&
-        context.sellingLegalEntityRef.resourceType === owner.resourceType,
-    )
+    !isSellingLegalEntityOwner(context.sellingLegalEntityRef)
   ) {
     return yield* unavailable();
   }
@@ -250,7 +260,7 @@ export const decisionSetProofRef = Effect.fn('AssortmentDecisionSetReader.decisi
   },
 );
 
-const proofRefFor = Effect.fn('AssortmentDecisionSetReader.proofRefFor')(function* proofRefFor(
+export const proofRefFor = Effect.fn('AssortmentDecisionSetReader.proofRefFor')(function* proofRefFor(
   fenceToken: string,
   query: AssortmentDecisionSetQueryV1,
   materialRows: readonly Schema.Json[],
@@ -289,7 +299,7 @@ const selectorFromStored = (
   return decode(AssortmentCatalogSelectorSchema, selectorForKind(kind, target));
 };
 
-const queryBoundaryRows = (transaction: ScopedTransactionExecutor, query: AssortmentApplicableBoundaryQueryV1) => {
+const queryBoundaryRows = (transaction: DecisionSetReadTransaction, query: AssortmentApplicableBoundaryQueryV1) => {
   const operationAt = DateTime.toDateUtc(query.operationTime);
   const context = query.trustedContext;
   const marketMatches =
@@ -389,7 +399,7 @@ const queryBoundaryRows = (transaction: ScopedTransactionExecutor, query: Assort
 };
 
 const readBoundaries = Effect.fn('AssortmentDecisionSetReader.readBoundaries')(function* readBoundaries(
-  transaction: ScopedTransactionExecutor,
+  transaction: DecisionSetReadTransaction,
   query: AssortmentApplicableBoundaryQueryV1,
 ) {
   const { fenceToken, rows } = yield* readDecisionSetFenceToken(transaction).pipe(
@@ -596,7 +606,7 @@ const readBoundaries = Effect.fn('AssortmentDecisionSetReader.readBoundaries')(f
 });
 
 const queryOrdinaryCandidateRows = (
-  transaction: ScopedTransactionExecutor,
+  transaction: DecisionSetReadTransaction,
   query: AssortmentOrdinaryCandidateQueryV1,
 ) => {
   const operationAt = DateTime.toDateUtc(query.operationTime);
@@ -734,7 +744,7 @@ export type OrdinaryCandidateRow = Pick<
 >;
 
 export const materializeOrdinaryCandidate = Effect.fn('AssortmentDecisionSetReader.materializeOrdinaryCandidate')(
-  function* materializeOrdinaryCandidate(query: AssortmentOrdinaryCandidateQueryV1, row: OrdinaryCandidateRow) {
+  function* materializeOrdinaryCandidate(query: OrdinaryCandidateScope, row: OrdinaryCandidateRow) {
     const selectorKind = yield* decode(AssortmentCatalogSelectorKindSchema, row.selectorKind);
     const selectorTarget =
       row.selectorOwnerModuleId === null || row.selectorResourceId === null || row.selectorResourceType === null
@@ -846,7 +856,7 @@ export const ordinaryDecisionSet = Effect.fn('AssortmentDecisionSetReader.ordina
 );
 
 const readOrdinaryCandidates = Effect.fn('AssortmentDecisionSetReader.readOrdinaryCandidates')(
-  function* readOrdinaryCandidates(transaction: ScopedTransactionExecutor, query: AssortmentOrdinaryCandidateQueryV1) {
+  function* readOrdinaryCandidates(transaction: DecisionSetReadTransaction, query: AssortmentOrdinaryCandidateQueryV1) {
     const { fenceToken, rows } = yield* readDecisionSetFenceToken(transaction).pipe(
       Effect.flatMap((lockedGeneration) =>
         queryOrdinaryCandidateRows(transaction, query).pipe(
@@ -869,7 +879,7 @@ const readOrdinaryCandidates = Effect.fn('AssortmentDecisionSetReader.readOrdina
 );
 
 export const readAssortmentDecisionSetV1 = Effect.fn('AssortmentDecisionSetReader.readV1')(function* readV1(
-  transaction: ScopedTransactionExecutor,
+  transaction: DecisionSetReadTransaction,
   input: AssortmentDecisionSetQueryV1,
 ) {
   const query = yield* decode(Schema.toType(AssortmentDecisionSetQueryV1Schema), input);
@@ -880,7 +890,7 @@ export const readAssortmentDecisionSetV1 = Effect.fn('AssortmentDecisionSetReade
 });
 
 export const verifyAssortmentDecisionSetV1 = Effect.fn('AssortmentDecisionSetReader.verifyV1')(function* verifyV1(
-  transaction: ScopedTransactionExecutor,
+  transaction: DecisionSetReadTransaction,
   input: typeof AssortmentVerifyDecisionSetV1RequestSchema.Type,
 ) {
   const request = yield* decode(Schema.toType(AssortmentVerifyDecisionSetV1RequestSchema), input);

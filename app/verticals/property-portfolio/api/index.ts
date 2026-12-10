@@ -16,6 +16,8 @@ import {
   makeReadRuntimeLive,
   TenantModuleStateServiceLive as GovernedTenantModuleStateServiceLive,
   makeActionRuntimeLive,
+  CoreDatabasePool as GovernedCoreDatabasePool,
+  DATABASE_POOLS as GOVERNED_DATABASE_POOLS,
 } from '@app/core-runtime';
 import {
   AccessDecisionLive,
@@ -60,6 +62,11 @@ import { Effect, HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
 import { propertyPortfolioApi, propertyPortfolioOperationContexts } from '../shared/api.ts';
 import type { OperationContext } from '../shared/api.ts';
 
+/** This host's Core pool, stated once: every Core persistence layer of the host opens it. */
+const governedCorePersistenceLive = GovernedCorePersistenceLive.pipe(
+  GovernedReadLayer.provide(GovernedReadLayer.succeed(GovernedCoreDatabasePool, GOVERNED_DATABASE_POOLS.ownerRequest)),
+);
+
 const databaseIdentitiesLive = makeDatabaseIdentityEnrollmentLive(defineDatabaseIdentityEnrollment([]));
 
 const governedCompositionHttpClientLive = GovernedFetchHttpClient.layer.pipe(
@@ -75,7 +82,7 @@ const governedActiveApplicationCompositionLive = GovernedApplicationCompositionC
 );
 
 const governedTenantModuleStateServiceLive = GovernedTenantModuleStateServiceLive.pipe(
-  GovernedReadLayer.provide(GovernedCorePersistenceLive),
+  GovernedReadLayer.provide(governedCorePersistenceLive),
 );
 const governedModuleStateGateLive = GovernedModuleStateGateLive.pipe(
   GovernedReadLayer.provide(governedTenantModuleStateServiceLive),
@@ -83,24 +90,24 @@ const governedModuleStateGateLive = GovernedModuleStateGateLive.pipe(
 const governedAccessEnforcementLive = AccessDecisionLive.pipe(
   GovernedReadLayer.provideMerge(AccessEnforcementPortsLive),
   GovernedReadLayer.provide(TenantIntentLoaderLive),
-  GovernedReadLayer.provide(GovernedCorePersistenceLive),
+  GovernedReadLayer.provide(governedCorePersistenceLive),
   GovernedReadLayer.provide(GovernedDatabaseConfigLive),
   GovernedReadLayer.provide(nodeCryptoLayer),
 );
 const governedReadRuntimeDependenciesLive = GovernedReadLayer.mergeAll(
-  GovernedCorePersistenceLive,
+  governedCorePersistenceLive,
   GovernedContextAccessLive,
   GovernedModuleEntrypointGatewayLive.pipe(GovernedReadLayer.provide(governedModuleStateGateLive)),
   GovernedOperationalScopeResolverLive.pipe(
     GovernedReadLayer.provide(
-      GovernedReadLayer.mergeAll(GovernedCorePersistenceLive, GovernedContextAccessLive, governedAccessEnforcementLive),
+      GovernedReadLayer.mergeAll(governedCorePersistenceLive, GovernedContextAccessLive, governedAccessEnforcementLive),
     ),
   ),
   governedAccessEnforcementLive,
 );
 
 const governedActionRuntimeDependenciesLive = GovernedReadLayer.mergeAll(
-  GovernedCorePersistenceLive,
+  governedCorePersistenceLive,
   GovernedContextAccessLive,
   governedActiveApplicationCompositionLive,
   ActionRepositoryLive,
@@ -109,7 +116,7 @@ const governedActionRuntimeDependenciesLive = GovernedReadLayer.mergeAll(
   GovernedModuleEntrypointGatewayLive.pipe(GovernedReadLayer.provide(governedModuleStateGateLive)),
   GovernedOperationalScopeResolverLive.pipe(
     GovernedReadLayer.provide(
-      GovernedReadLayer.mergeAll(GovernedCorePersistenceLive, GovernedContextAccessLive, governedAccessEnforcementLive),
+      GovernedReadLayer.mergeAll(governedCorePersistenceLive, GovernedContextAccessLive, governedAccessEnforcementLive),
     ),
   ),
   governedAccessEnforcementLive,
@@ -208,7 +215,7 @@ const propertyPortfolioReadinessLayer = HttpApiBuilder.group(propertyPortfolioAp
 
 const apiHandlersLive = propertyPortfolioReadinessLayer;
 const governedResolvedApiHandlersLive = GovernedReadLayer.mergeAll(apiHandlersLive, governedReadApiHandlersLive).pipe(
-  GovernedReadLayer.provide(GovernedCorePersistenceLive),
+  GovernedReadLayer.provide(governedCorePersistenceLive),
   GovernedReadLayer.provide(GovernedApplicationCompositionConfigLive),
   GovernedReadLayer.provide(governedApplicationCompositionSourceLive),
   GovernedReadLayer.provide(GovernedDatabaseConfigLive),

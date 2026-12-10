@@ -3947,6 +3947,11 @@ class FactoryResolver {
       return false;
     }
     const projected = this.carrierProjection(reference, node, seen, hops);
+    const clientConfiguration =
+      projected === undefined ? this.nativePgClientConfiguration(reference, node.object) : undefined;
+    if (clientConfiguration !== undefined) {
+      return this.effectCarrierRead(clientConfiguration, readModule, read, seen, hops + 1);
+    }
     return (
       projected === undefined ||
       projected.some((value) => this.effectCarrierRead(value, readModule, read, seen, hops + 1)) ||
@@ -3959,6 +3964,65 @@ class FactoryResolver {
           hops + 1,
         ))
     );
+  }
+  /**
+   * The configuration of a stable binding yielded from native `PgClient.make(configuration)`, piped
+   * only through native `Effect.mapError` and the provision of a native `Reactivity.make` service.
+   * The driver builds every member of that client from the configuration alone.
+   */
+  nativePgClientConfiguration(reference: Reference, input: Expression): Reference | undefined {
+    const { captures, module } = reference;
+    const acquisition = FactoryResolver.nativeYieldedInitOperand(module, input, captures);
+    let construction = acquisition === undefined ? undefined : unwrap(acquisition);
+    if (
+      construction?.type === 'CallExpression' &&
+      construction.callee.type === 'MemberExpression' &&
+      propertyName(construction.callee) === 'pipe'
+    ) {
+      const preserving = construction.arguments.every(
+        (argument) =>
+          argument.type === 'CallExpression' &&
+          !argument.optional &&
+          ((argument.arguments.length === 1 && this.native(module, argument.callee, 'Effect', 'mapError')) ||
+            this.nativeReactivityProvision(module, argument, captures)),
+      );
+      construction = preserving ? unwrap(construction.callee.object) : undefined;
+    }
+    const [configuration] = construction?.type === 'CallExpression' ? construction.arguments : [];
+    return construction?.type === 'CallExpression' &&
+      !construction.optional &&
+      construction.arguments.length === 1 &&
+      configuration !== undefined &&
+      configuration.type !== 'SpreadElement' &&
+      this.native(module, construction.callee, 'PgClient', 'make')
+      ? FactoryResolver.reference(module, configuration, captures)
+      : undefined;
+  }
+  nativeReactivityProvision(module: Module, call: CallExpression, captures: Captures): boolean {
+    const [tag, service] = call.arguments;
+    const made =
+      service === undefined || service.type === 'SpreadElement'
+        ? undefined
+        : FactoryResolver.nativeYieldedInitOperand(module, service, captures);
+    return (
+      call.arguments.length === 2 &&
+      tag !== undefined &&
+      tag.type !== 'SpreadElement' &&
+      made !== undefined &&
+      this.native(module, call.callee, 'Effect', 'provideService') &&
+      this.native(module, tag, 'Reactivity', 'Reactivity') &&
+      this.native(module, made, 'Reactivity', 'make')
+    );
+  }
+  /** The delegated operand of a stable, uncaptured `const name = yield* operand` binding. */
+  static nativeYieldedInitOperand(module: Module, input: Expression, captures: Captures): Expression | undefined {
+    const node = unwrap(input);
+    const binding = node.type === 'Identifier' ? bindingAt(module, node.name, node) : undefined;
+    const init =
+      binding === undefined || captures.has(binding) || binding.init === undefined || !stable(module, binding)
+        ? undefined
+        : unwrap(binding.init);
+    return init?.type === 'YieldExpression' && init.delegate && init.argument !== null ? init.argument : undefined;
   }
   carrierSuccessValues(reference: Reference, hops = 0, seen = new Set<Binding>()): readonly Reference[] | undefined {
     if (hops >= budget) {
@@ -5931,8 +5995,14 @@ class FactoryResolver {
     binding: Binding,
     tuple: boolean,
     handoffs: ReadonlySet<Span>,
+    borrowers: ReadonlySet<Binding> = new Set(),
   ): boolean {
-    if (!stable(module, binding) || !this.objectCustody(module, binding, '', new Set())) {
+    if (
+      borrowers.has(binding) ||
+      borrowers.size >= budget ||
+      !stable(module, binding) ||
+      !this.objectCustody(module, binding, '', new Set())
+    ) {
       return false;
     }
     const callees = new Set<Span>(module.calls.map((call) => unwrap(call.callee)));
@@ -5968,6 +6038,9 @@ class FactoryResolver {
         }
       },
       MemberExpression: (node) => {
+        if (!node.computed) {
+          allowed.add(node.property);
+        }
         const object = unwrap(node.object);
         if (
           object.type === 'Identifier' &&
@@ -5982,16 +6055,58 @@ class FactoryResolver {
           allowed.add(object);
         }
       },
-    }).visit(module.program);
-    let closed = true;
-    new Visitor({
-      Identifier(node) {
-        if (node.name === binding.name && bindingAt(module, node.name, node) === binding && !allowed.has(node)) {
-          closed = false;
+      ObjectExpression(node) {
+        for (const property of node.properties) {
+          if (property.type === 'SpreadElement' && !tuple) {
+            allowed.add(unwrap(property.argument));
+          }
+        }
+      },
+      Property(node) {
+        if (!node.computed && !node.shorthand) {
+          allowed.add(node.key);
         }
       },
     }).visit(module.program);
-    return closed;
+    const rejected: Span[] = [];
+    new Visitor({
+      Identifier(node) {
+        if (node.name === binding.name && bindingAt(module, node.name, node) === binding && !allowed.has(node)) {
+          rejected.push(node);
+        }
+      },
+    }).visit(module.program);
+    const lenders = new Set(borrowers).add(binding);
+    return (
+      rejected.length === 0 ||
+      (!tuple && rejected.every((node) => this.memberProjectionBorrowedArgument(module, node, lenders)))
+    );
+  }
+  /** A whole-record argument to a resolved function whose formal is itself only member-read. */
+  memberProjectionBorrowedArgument(module: Module, node: Span, borrowers: ReadonlySet<Binding>): boolean {
+    for (const call of module.calls) {
+      const index = call.arguments.findIndex(
+        (argument) => argument.type !== 'SpreadElement' && unwrap(argument) === node,
+      );
+      if (index !== -1) {
+        const target =
+          call.optional || call.arguments.some((argument) => argument.type === 'SpreadElement')
+            ? undefined
+            : this.function(module, call.callee);
+        const formal = target?.fn.params[index];
+        const parameter =
+          target === undefined || formal?.type !== 'Identifier'
+            ? undefined
+            : bindingAt(target.module, formal.name, formal);
+        return (
+          target !== undefined &&
+          parameter?.parameter?.fn === target.fn &&
+          parameter.parameter.index === index &&
+          this.memberProjectionBindingClosed(target.module, parameter, false, new Set(), borrowers)
+        );
+      }
+    }
+    return false;
   }
   static projectionAliasHandoff(
     previous: ProjectionOrigin['bindings'][number] | undefined,
@@ -6070,6 +6185,7 @@ class FactoryResolver {
     const seen = new Set<Binding>();
     let current = input;
     for (let depth = hops; depth < budget; depth += 1) {
+      current = FactoryResolver.frozenProjectionInput(current);
       const node = unwrap(current.expression);
       if (node.type === 'MemberExpression') {
         const selected = this.nestedProjectionOrigin(current, node, depth + 1);
@@ -6110,6 +6226,11 @@ class FactoryResolver {
       current = { ...value, eagerProducer: current.eagerProducer ?? value.eagerProducer };
     }
     return undefined;
+  }
+  /** Native `Object.freeze(record)` returns `record` itself, so its fields are the record's own. */
+  static frozenProjectionInput(reference: Reference): Reference {
+    const frozen = FactoryResolver.comparatorFrozenRecord(reference);
+    return frozen === undefined ? reference : { ...frozen, eagerProducer: reference.eagerProducer };
   }
   resolvedProjection(
     origin: ProjectionOrigin | undefined,
@@ -11151,6 +11272,10 @@ class FactoryResolver {
             root,
             resolution,
           );
+    }
+    const frozen = FactoryResolver.comparatorFrozenRecord({ ...reference, expression: node });
+    if (frozen !== undefined) {
+      return this.nativeSqlValue(frozen, seen, depth + 1, root, resolution);
     }
     if (node.type === 'CallExpression' && node.callee.type === 'Identifier') {
       return this.nativeSqlCallValue(reference, node, seen, depth, root, resolution);

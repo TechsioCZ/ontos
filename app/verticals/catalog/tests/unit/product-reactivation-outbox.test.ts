@@ -11,6 +11,7 @@ import { ProductSchema } from '../../shared/domain/product.ts';
 import { OutboxPayloadSchema } from '../../shared/outbox/commerce-catalog-product-lifecycle-changed-v1.ts';
 import { handleReactivateProduct, reactivateProductAction } from '../../src/actions/reactivate-product.action.ts';
 import type { CatalogPersistence } from '../../src/persistence/catalog-persistence.ts';
+import { withUnrecordedStaffWrites } from '../support/recording-staff-writers.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const productRef = {
@@ -94,59 +95,65 @@ const context = (services: Partial<CatalogPersistence>) =>
 
 describe('Product reactivation committed event and outbox', () => {
   it.effect('links one activation lifecycle message to the committed reactivation', () =>
-    Effect.gen(function* reactivation() {
-      const state = yield* context({
-        reactivate: () => Effect.succeed({ _tag: 'reactivated', product: product('ACTIVE', 3) }),
-      });
-      yield* handleReactivateProduct({ expectedRevision: 2, productRef, reason: 'Reactivate Product' }, state.value);
-      expect(state.events).toHaveLength(2);
-      expect(state.events[0]?.eventType).toBe('commerce.catalog.product-reactivated.v1');
-      const event = state.events.find(({ eventType }) => eventType === 'commerce.catalog.product-lifecycle-changed.v1');
-      expect(event).toBeDefined();
-      expect(event?.payloadJson).toMatchObject({
-        changeKind: 'ACTIVATED',
-        lifecycle: 'ACTIVE',
-        productRef,
-        revision: 3,
-        tenantId,
-      });
-      expect(state.outbox).toHaveLength(1);
-      expect(state.outbox[0]?.event).toBe(event?.reference);
-      expect(state.outbox[0]?.message).toMatchObject({
-        payloadJson: {
+    withUnrecordedStaffWrites(
+      Effect.gen(function* reactivation() {
+        const state = yield* context({
+          reactivate: () => Effect.succeed({ _tag: 'reactivated', product: product('ACTIVE', 3) }),
+        });
+        yield* handleReactivateProduct({ expectedRevision: 2, productRef, reason: 'Reactivate Product' }, state.value);
+        expect(state.events).toHaveLength(2);
+        expect(state.events[0]?.eventType).toBe('commerce.catalog.product-reactivated.v1');
+        const event = state.events.find(
+          ({ eventType }) => eventType === 'commerce.catalog.product-lifecycle-changed.v1',
+        );
+        expect(event).toBeDefined();
+        expect(event?.payloadJson).toMatchObject({
           changeKind: 'ACTIVATED',
           lifecycle: 'ACTIVE',
           productRef,
           revision: 3,
           tenantId,
-        },
-        producerModuleKey: 'commerce.catalog',
-        topic: 'commerce.catalog.product-lifecycle-changed.v1',
-      });
-      expect(Object.keys(state.outbox[0]?.message.payloadJson ?? {})).not.toContain('currentAtCommit');
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+        });
+        expect(state.outbox).toHaveLength(1);
+        expect(state.outbox[0]?.event).toBe(event?.reference);
+        expect(state.outbox[0]?.message).toMatchObject({
+          payloadJson: {
+            changeKind: 'ACTIVATED',
+            lifecycle: 'ACTIVE',
+            productRef,
+            revision: 3,
+            tenantId,
+          },
+          producerModuleKey: 'commerce.catalog',
+          topic: 'commerce.catalog.product-lifecycle-changed.v1',
+        });
+        expect(Object.keys(state.outbox[0]?.message.payloadJson ?? {})).not.toContain('currentAtCommit');
+      }),
+    ).pipe(Effect.provide(NodeCrypto.layer)),
   );
 
   it.effect('emits neither event nor outbox for a rejected reactivation', () =>
-    Effect.gen(function* rejected() {
-      const stale = yield* context({
-        reactivate: () => Effect.succeed({ _tag: 'revision_conflict', actualRevision: 4 }),
-      });
-      yield* handleReactivateProduct({ expectedRevision: 2, productRef, reason: 'Stale' }, stale.value).pipe(
-        Effect.flip,
-      );
-      expect(stale.events).toHaveLength(0);
-      expect(stale.outbox).toHaveLength(0);
+    withUnrecordedStaffWrites(
+      Effect.gen(function* rejected() {
+        const stale = yield* context({
+          reactivate: () => Effect.succeed({ _tag: 'revision_conflict', actualRevision: 4 }),
+        });
+        yield* handleReactivateProduct({ expectedRevision: 2, productRef, reason: 'Stale' }, stale.value).pipe(
+          Effect.flip,
+        );
+        expect(stale.events).toHaveLength(0);
+        expect(stale.outbox).toHaveLength(0);
 
-      const conflict = yield* context({
-        reactivate: () => Effect.succeed({ _tag: 'lifecycle_conflict', product: product('ACTIVE', 2) }),
-      });
-      yield* handleReactivateProduct({ expectedRevision: 2, productRef, reason: 'Not retired' }, conflict.value).pipe(
-        Effect.flip,
-      );
-      expect(conflict.events).toHaveLength(0);
-      expect(conflict.outbox).toHaveLength(0);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+        const conflict = yield* context({
+          reactivate: () => Effect.succeed({ _tag: 'lifecycle_conflict', product: product('ACTIVE', 2) }),
+        });
+        yield* handleReactivateProduct({ expectedRevision: 2, productRef, reason: 'Not retired' }, conflict.value).pipe(
+          Effect.flip,
+        );
+        expect(conflict.events).toHaveLength(0);
+        expect(conflict.outbox).toHaveLength(0);
+      }),
+    ).pipe(Effect.provide(NodeCrypto.layer)),
   );
 
   it('rejects a lifecycle payload whose tenant or state contradicts its Product', () => {

@@ -1,9 +1,10 @@
-import { PgClient } from '@effect/sql-pg';
+import type { PgClient } from '@effect/sql-pg';
 import { Context, Duration, Effect, Layer, Option, Redacted } from 'effect';
+import type { Reactivity } from 'effect/reactivity';
 
 import { loadDatabaseConfig } from '../db/config.ts';
 import type { DatabaseConfigError } from '../db/config-error.ts';
-import { DatabaseConnectionError } from '../db/connection-error.ts';
+import type { DatabaseConnectionError } from '../db/connection-error.ts';
 import { findPostgresFailure } from '../database/postgres-failure.ts';
 import {
   DatabaseIdentityEnrollmentContext,
@@ -11,7 +12,7 @@ import {
   SHELL_GATEWAY_ISSUER_IDENTITY,
 } from '../db/database-identities.ts';
 import type { DatabaseIdentityEnrollment } from '../db/database-identities.ts';
-import { configureDatabasePool } from '../db/pool-configuration.ts';
+import { DATABASE_POOLS, openDatabasePool } from '../db/pool-configuration.ts';
 import { verifySessionRoleOnFirstUse } from '../db/session-identity.ts';
 import { GatewayScopeGrantUnavailableError } from './gateway-scope-grant-unavailable-error.ts';
 
@@ -38,10 +39,6 @@ export class GatewayScopeGrantRegistrar extends Context.Service<
 >()('@app/core-runtime/auth/gateway-scope-grant/GatewayScopeGrantRegistrar') {}
 
 const REGISTRATION_TIMEOUT = Duration.seconds(5);
-// One search starts every owner at once, and each owner call registers its own single-use assertion. Four connections
-// halve the queueing for a full fan-out while adding at most two connections per Shell process to the database budget.
-const REGISTRAR_MAX_CONNECTIONS = 4;
-
 const UNAVAILABLE_REASON = 'Gateway scope grant registration is unavailable';
 
 const unavailableError = (cause?: unknown): GatewayScopeGrantUnavailableError => {
@@ -86,32 +83,23 @@ export const makeGatewayScopeGrantRegistrar = (
   }),
 });
 
-const connectionFailure = (cause: unknown): DatabaseConnectionError =>
-  new DatabaseConnectionError({
-    cause,
-    reason: 'Unable to initialize the gateway scope grant issuer connection pool',
-  });
-
 /**
- * The issuer's own small pool on the `shell_gateway_issuer` login. It never reads `DatabaseConfig` or
- * `CoreDatabase`, so it cannot collide with the host's shared-runtime database.
+ * The issuer's own `gatewayIssuer` pool on the `shell_gateway_issuer` login. It never reads
+ * `DatabaseConfig` or `CoreDatabase`, so it cannot collide with the host's shared-runtime database.
  */
 export const GatewayScopeGrantRegistrarLive: Layer.Layer<
   GatewayScopeGrantRegistrar,
   DatabaseConfigError | DatabaseConnectionError,
-  DatabaseIdentityEnrollmentContext
+  DatabaseIdentityEnrollmentContext | Reactivity.Reactivity
 > = Layer.effect(
   GatewayScopeGrantRegistrar,
   Effect.gen(function* makeGatewayScopeGrantRegistrarService() {
     const enrollment = yield* DatabaseIdentityEnrollmentContext;
     const configuration = yield* loadDatabaseConfig({ identity: SHELL_GATEWAY_ISSUER_IDENTITY });
-    const poolConfiguration = yield* configureDatabasePool(
-      Redacted.make(configuration.connectionString),
-      undefined,
-      REGISTRAR_MAX_CONNECTIONS,
+    const client = verifySessionRoleOnFirstUse(
+      yield* openDatabasePool(Redacted.make(configuration.connectionString), DATABASE_POOLS.gatewayIssuer),
+      configuration.expectedRole,
     );
-    const services = yield* Layer.build(PgClient.layer(poolConfiguration)).pipe(Effect.mapError(connectionFailure));
-    const client = verifySessionRoleOnFirstUse(Context.get(services, PgClient.PgClient), configuration.expectedRole);
     return makeGatewayScopeGrantRegistrar(client, enrollment);
   }),
 );

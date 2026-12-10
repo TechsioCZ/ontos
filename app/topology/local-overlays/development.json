@@ -34,7 +34,8 @@
     "symmy-integration": "http://localhost:4132/.well-known/ontos-module-manifest.json",
     "communications": "http://localhost:4133/.well-known/ontos-module-manifest.json",
     "commerce-storefront-api": "http://localhost:4134/.well-known/ontos-module-manifest.json",
-    "content": "http://localhost:4135/.well-known/ontos-module-manifest.json"
+    "content": "http://localhost:4135/.well-known/ontos-module-manifest.json",
+    "commerce-search": "http://localhost:4136/.well-known/ontos-module-manifest.json"
   },
   "schemaVersion": 1,
   "environment": "development",
@@ -75,7 +76,8 @@
     "symmy-integration": 4132,
     "communications": 4133,
     "commerce-storefront-api": 4134,
-    "content": 4135
+    "content": 4135,
+    "commerce-search": 4136
   },
   "manifests": {
     "assortment": "http://localhost:4104/mf-manifest.json",
@@ -1859,6 +1861,54 @@
           "buildMarker": "34d793dbb9daac82"
         }
       }
+    },
+    "commerce-search": {
+      "apiBaseUrl": "http://localhost:4136/commerce-search-api",
+      "versionBoundary": "web-and-api-same-build",
+      "deliveryUnit": {
+        "unitId": "app/commerce-search",
+        "buildMarker": "90b851d5528c0238"
+      },
+      "cloudflare": {
+        "kind": "cloudflare-worker-snapshot",
+        "workerName": "app-commerce-search",
+        "publicUrlEnv": "ULTRAMODERN_PUBLIC_URL_COMMERCE_SEARCH",
+        "api": {
+          "workerEntry": ".output/server/index.mjs",
+          "workerManifest": ".output/server/modern-worker-manifest.json",
+          "effectBffBundle": ".output/worker/__modern_bff_effect.js"
+        },
+        "zephyr": {
+          "runtime": "api-worker",
+          "integration": "managed-cloudflare",
+          "snapshotIdEnv": "ZEPHYR_COMMERCE_SEARCH_SNAPSHOT_ID",
+          "versionIdEnv": "ZEPHYR_COMMERCE_SEARCH_VERSION_ID",
+          "applicationUidEnv": "ZEPHYR_COMMERCE_SEARCH_APPLICATION_UID"
+        },
+        "workerDispatch": {
+          "preferred": "service-binding",
+          "serviceBinding": "VERTICAL_COMMERCE_SEARCH_WORKER",
+          "serviceBindingEnv": "VERTICAL_COMMERCE_SEARCH_WORKER_BINDING",
+          "dispatchNamespaceEnv": "VERTICAL_COMMERCE_SEARCH_DISPATCH_NAMESPACE",
+          "dispatchWorkerNameEnv": "VERTICAL_COMMERCE_SEARCH_WORKER_NAME",
+          "requestInterface": "fetch"
+        }
+      },
+      "node": {
+        "kind": "node-mf-runtime",
+        "adapterVersion": "backend-mf-effect-v2",
+        "remoteName": "verticalCommerceSearchBackend",
+        "manifestEnv": "VERTICAL_COMMERCE_SEARCH_BACKEND_MF_MANIFEST",
+        "manifestUrl": "http://localhost:4123/backend-mf-manifest.json",
+        "containerEntry": "http://localhost:4123/backendRemoteEntry.cjs",
+        "remoteType": "commonjs-module",
+        "expose": "./effect-api",
+        "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
+        "expected": {
+          "unitId": "app/commerce-search",
+          "buildMarker": "90b851d5528c0238"
+        }
+      }
     }
   },
   "apis": {
@@ -1896,6 +1946,7 @@
     "symmy-integration": "http://localhost:4132/symmy-integration-api",
     "communications": "http://localhost:4133/communications-api",
     "commerce-storefront-api": "http://localhost:4134/commerce-storefront-api-api",
-    "content": "http://localhost:4135/content-api"
+    "content": "http://localhost:4135/content-api",
+    "commerce-search": "http://localhost:4136/commerce-search-api"
   }
 }

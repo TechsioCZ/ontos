@@ -1,8 +1,8 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
 
-import { Clock, DateTime, Effect, Option, Predicate, Result, Schema } from 'effect';
-import { searchRowVisible } from './visibility.ts';
+import { Clock, DateTime, Effect, Option, Order, Predicate, Ref, Result, Schema } from 'effect';
+import { searchRowVisible, SearchTitleEvidenceSchema } from './visibility.ts';
 import type { CoreSearchAuthorization, CoreSearchTextField } from './visibility.ts';
 import { Hex } from 'effect/encoding';
 import { PrincipalIdSchema } from '../access/ids.ts';
@@ -10,144 +10,129 @@ import type { OperationalScope } from '../operations/context.ts';
 import { isVerifiedOutboxWorkerHandlerContext } from '../outbox/definition.ts';
 import type { OutboxWorkerHandlerContext } from '../outbox/definition.ts';
 
-import { CoreSearchProjectionStore, coreSearchQueryMatchesScope } from './projection-store.ts';
-import type { CoreSearchProjectionRefreshStoreService, CoreSearchProjectionStoreService } from './projection-store.ts';
-import { deriveCoreSearchRepresentation } from './evidence-codec.ts';
-import {
-  CoreSearchResourceRefSchema,
-  coreSearchModuleId,
-  coreSearchResourceRefKey,
-  coreSearchResourceType,
-  coreSearchSelectedLegalEntityId,
-  coreSearchStableKey,
-  coreSearchTenantId,
-} from './resource-ref.ts';
-import type { CoreSearchResourceRef } from './resource-ref.ts';
-import {
-  CORE_SEARCH_LABEL_REFRESH_PAGE_LIMIT,
-  CoreSearchDerivedRepairCommitSchema,
-  CoreSearchDerivedRepairOpenSchema,
-  CoreSearchDerivedRepairRequestSchema,
-  CoreSearchDerivedRepairResourceIdsSchema,
-  CoreSearchLabelRefreshJobSchema,
-  CoreSearchLabelRefreshOpenSchema,
-  CoreSearchLabelRefreshPageQuerySchema,
-  advanceCoreSearchLabelBarrier,
-  compareCoreSearchLabelRefreshCursor,
-  coreSearchDerivedRepairCursor,
-  coreSearchLabelBarrierKey,
-  coreSearchLabelRefreshCursorKey,
-  coreSearchLabelBarrierViolation,
-  decodeCoreSearchLabelRefreshCursorOption,
-  planCoreSearchDerivedRepairReopen,
-} from './label-refresh.ts';
 import type {
-  CoreSearchDerivedRepairCommit,
-  CoreSearchDerivedRepairJob,
-  CoreSearchDerivedRepairOpen,
-  CoreSearchDerivedRepairProgress,
-  CoreSearchDerivedRepairRequest,
-  CoreSearchDerivedRepairResult,
-  CoreSearchDerivedRepairScan,
-  CoreSearchLabelRefreshJob,
-  CoreSearchLabelRefreshOpen,
-  CoreSearchLabelRefreshPageQuery,
-} from './label-refresh.ts';
+  CoreSearchCoveredActivation,
+  CoreSearchCoveredChange,
+  CoreSearchStagingPatch,
+} from './catch-up/contracts.ts';
+import { LexicalScopeSchema, LexicalSlotSchema } from './lexical/contracts.ts';
+import type { LexicalScope } from './lexical/contracts.ts';
+import { encodeExactLexicalSurface, prepareExactLexicalSlots } from './lexical/exact.ts';
+import type { ExactLexicalSlots } from './lexical/exact.ts';
+import {
+  CORE_SEARCH_MAX_COVERED_CHANGE_KEYS,
+  CoreSearchProjectionInvalid,
+  validatePatchedCoverage,
+} from './projection-coverage.ts';
+import type { CoreSearchCoverageInvalidation, CoreSearchStagingPatchReceipt } from './projection-coverage.ts';
+import { CoreSearchProjectionStore, coreSearchQueryMatchesScope } from './projection-store.ts';
+import type { CoreSearchProjectionStoreService } from './projection-store.ts';
 import type { CoreSearchQueryRuntimeService } from './query-runtime.ts';
 import {
-  CoreSearchQueryTextSchema,
-  CoreSearchRelevanceSchema,
-  CORE_SEARCH_MAX_RESOURCE_TYPES,
-  coreSearchResourceTypes,
-  createCoreSearchValueMatcher,
-  parseCoreSearchQuery,
-} from './search-contract.ts';
-import { compareCoreSearchHitIdentity, coreSearchRank, coreSearchRelevanceForRank } from './search-ranking.ts';
+  CoreSearchBoundedTextSchema,
+  CoreSearchDigestSchema,
+  CoreSearchModuleIdSchema,
+  CoreSearchProjectionIdentitySchema,
+  CoreSearchPositiveBigintSchema,
+  CoreSearchProjectionUnitSchema,
+  CoreSearchResourceIdSchema,
+  CoreSearchResourceTypeSchema,
+  CoreSearchRevisionSchema,
+  CoreSearchStructuredDocumentSchema,
+  compareCoreSearchText,
+  coreSearchStableJson,
+  coreSearchStructuredDocumentViolation,
+  coreSearchStructuredProfileFingerprint,
+  isCoreSearchPostgresText,
+  CoreSearchTenantIdSchema,
+  CoreSearchStructuredProfileSchema,
+} from './structured/contracts.ts';
+import type { CoreSearchStructuredProfile } from './structured/contracts.ts';
 
-export { CoreSearchProjectionRefreshStore, CoreSearchProjectionStore } from './projection-store.ts';
+export {
+  CoreSearchModuleIdSchema,
+  CoreSearchProjectionIdentitySchema,
+  CoreSearchProjectionUnitSchema,
+} from './structured/contracts.ts';
+export { CoreSearchProjectionInvalid } from './projection-coverage.ts';
+export { CoreSearchProjectionStore } from './projection-store.ts';
 export { CoreSearchQueryRuntime } from './query-runtime.ts';
-export type { CoreSearchProjectionRefreshStoreService, CoreSearchProjectionStoreService } from './projection-store.ts';
+export type { CoreSearchProjectionStoreService } from './projection-store.ts';
 export type { CoreSearchQueryRuntimeService } from './query-runtime.ts';
 export type { CoreSearchAuthorization, CoreSearchTextField } from './visibility.ts';
 
-export const CORE_SEARCH_MAX_TERM_LENGTH = 300;
-export const CORE_SEARCH_MAX_SEARCHABLE_TERMS = 2002;
-const boundedText = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(CORE_SEARCH_MAX_TERM_LENGTH));
-const stableKey = coreSearchStableKey;
-const moduleId = coreSearchModuleId;
-const resourceType = coreSearchResourceType;
-const selectedLegalEntityId = coreSearchSelectedLegalEntityId;
-const tenantId = coreSearchTenantId;
-const projectionVersion = Schema.String.check(Schema.isPattern(/^[1-9]\d*$/u));
+const boundedText = CoreSearchBoundedTextSchema;
+const stableKey = Schema.String.check(
+  Schema.isMinLength(3),
+  Schema.isMaxLength(200),
+  Schema.isPattern(/^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$/u),
+);
+const moduleId = CoreSearchModuleIdSchema;
+const resourceId = CoreSearchResourceIdSchema;
+const resourceType = CoreSearchResourceTypeSchema;
+const selectedLegalEntityId = Schema.String.check(Schema.isUUID()).pipe(Schema.brand('SelectedLegalEntityId'));
+const tenantId = CoreSearchTenantIdSchema;
+/** Projection, rebuild and expected versions: the one positive PostgreSQL `bigint` domain. */
+const projectionVersion = CoreSearchPositiveBigintSchema;
 type UnparsedCoreSearchInput = typeof Schema.Unknown.Type;
 
-export { CoreSearchResourceRefSchema, coreSearchResourceRefKey } from './resource-ref.ts';
-export type { CoreSearchResourceRef } from './resource-ref.ts';
-export {
-  CORE_SEARCH_LABEL_REFERENCE_LOOKUP_LIMIT,
-  CORE_SEARCH_LABEL_REFRESH_PAGE_LIMIT,
-  CoreSearchDerivedRepairCommitSchema,
-  CoreSearchDerivedRepairGenerationSchema,
-  CoreSearchDerivedRepairJobSchema,
-  CoreSearchDerivedRepairOpenSchema,
-  CoreSearchDerivedRepairProgressSchema,
-  CoreSearchDerivedRepairRequestSchema,
-  CoreSearchDerivedRepairResourceIdsSchema,
-  CoreSearchDerivedRepairResultSchema,
-  CoreSearchDerivedRepairScanSchema,
-  CoreSearchDerivedRepairStateSchema,
-  CoreSearchLabelRefreshJobSchema,
-  CoreSearchLabelRefreshOpenSchema,
-  CoreSearchLabelRefreshPageQuerySchema,
-  CoreSearchLabelRefreshStateSchema,
-  CoreSearchLabelSourceRevisionSchema,
-  advanceCoreSearchLabelBarrier,
-  compareCoreSearchLabelRefreshCursor,
-  coreSearchDerivedRepairCursor,
-  coreSearchLabelBarrierKey,
-  coreSearchLabelRefreshCursorKey,
-  decodeCoreSearchLabelRefreshCursor,
-  decodeCoreSearchLabelRefreshCursorOption,
-  planCoreSearchDerivedRepairReopen,
-} from './label-refresh.ts';
-export type {
-  CoreSearchDerivedRepairCommit,
-  CoreSearchDerivedRepairGeneration,
-  CoreSearchDerivedRepairJob,
-  CoreSearchDerivedRepairOpen,
-  CoreSearchDerivedRepairProgress,
-  CoreSearchDerivedRepairReopenPlan,
-  CoreSearchDerivedRepairRequest,
-  CoreSearchDerivedRepairResult,
-  CoreSearchDerivedRepairScan,
-  CoreSearchDerivedRepairState,
-  CoreSearchLabelRefreshJob,
-  CoreSearchLabelRefreshOpen,
-  CoreSearchLabelRefreshPageQuery,
-  CoreSearchLabelRefreshState,
-  CoreSearchLabelSourceRevision,
-} from './label-refresh.ts';
+const projectionUnavailableReason = 'Core Search projection is temporarily unavailable';
+const projectionUnavailableFields = {
+  cause: Schema.optionalKey(Schema.Unknown),
+  code: Schema.Literal('core_search_projection_unavailable'),
+  reason: Schema.String,
+};
+const CoreSearchProjectionUnavailableSchema = Schema.TaggedStruct(
+  'CoreSearchProjectionUnavailable',
+  projectionUnavailableFields,
+);
+type CoreSearchProjectionUnavailableFields = typeof CoreSearchProjectionUnavailableSchema.Type;
+export const CoreSearchProjectionUnavailable = Schema.TaggedError<CoreSearchProjectionUnavailableFields>()(
+  'CoreSearchProjectionUnavailable',
+  projectionUnavailableFields,
+);
+export type CoreSearchProjectionUnavailableError = InstanceType<typeof CoreSearchProjectionUnavailable>;
 
-/**
- * Canonical owner source identity and revision used to build this document. This is provenance,
- * never permission to disclose or match its label. Owners must retain current source authorization.
- * Decimal strings preserve owner bigint revisions without transport rounding. Keep the edge and
- * advance its revision on label withdrawal while the relationship exists; remove only its text.
- */
-export const CoreSearchLabelDependencySchema = Schema.Struct({
-  ref: CoreSearchResourceRefSchema,
-  selectedLegalEntityId,
-  sourceRevision: Schema.String.check(Schema.isPattern(/^(?:0|[1-9]\d*)$/u)),
-});
-export type CoreSearchLabelDependency = typeof CoreSearchLabelDependencySchema.Type;
+const invalid = (reason: string, cause?: unknown): CoreSearchProjectionInvalid => {
+  if (cause === undefined) {
+    return new CoreSearchProjectionInvalid({
+      code: 'core_search_projection_invalid',
+      reason,
+    });
+  }
+  return new CoreSearchProjectionInvalid({
+    cause,
+    code: 'core_search_projection_invalid',
+    reason,
+  });
+};
 
-export const CoreSearchProjectionDependentQuerySchema = Schema.Struct({
+/** Search mutations retain the trusted worker's owner, tenant, and executable release. */
+export const validateCoreSearchProjectionWorkerContext = (
+  context: OutboxWorkerHandlerContext,
+  owner: {
+    readonly moduleId: string;
+    readonly tenantId: string;
+  },
+): Effect.Effect<void, CoreSearchProjectionInvalid> =>
+  isVerifiedOutboxWorkerHandlerContext(context) &&
+  /^[a-f0-9]{64}$/u.test(context.compositionRevision) &&
+  context.tenantId === owner.tenantId &&
+  context.producerModuleKey === owner.moduleId &&
+  context.consumerModuleKey === owner.moduleId
+    ? Effect.void
+    : Effect.fail(invalid('Core Search mutation requires its verified owner worker and Application Composition'));
+
+export type CoreSearchProjectionIdentity = typeof CoreSearchProjectionIdentitySchema.Type;
+const projectionIdentity = Schema.optionalKey(CoreSearchProjectionIdentitySchema);
+
+export const CoreSearchResourceRefSchema = Schema.Struct({
   moduleId,
-  selectedLegalEntityId,
-  sourceRef: CoreSearchResourceRefSchema,
+  resourceId,
+  resourceType,
   tenantId,
 });
-export type CoreSearchProjectionDependentQuery = typeof CoreSearchProjectionDependentQuerySchema.Type;
+export type CoreSearchResourceRef = typeof CoreSearchResourceRefSchema.Type;
 
 export const CoreSearchFacetSchema = Schema.Struct({
   key: stableKey,
@@ -204,15 +189,16 @@ export const CoreSearchProjectionDocumentSchema = Schema.Struct({
   /** The owner-authored assignee; a private index fact used only for row visibility. */
   assignedPrincipalId: Schema.optionalKey(PrincipalIdSchema),
   facets: Schema.Array(CoreSearchFacetSchema).check(Schema.isMaxLength(50)),
-  labelDependencies: Schema.optionalKey(Schema.Array(CoreSearchLabelDependencySchema).check(Schema.isMaxLength(100))),
   matchedRef: Schema.optionalKey(CoreSearchResourceRefSchema),
   matchedSubjectRef: Schema.optionalKey(CoreSearchResourceRefSchema),
   metadata: Schema.Array(CoreSearchMetadataFieldSchema).check(Schema.isMaxLength(50)),
   projectionVersion,
   ref: CoreSearchResourceRefSchema,
-  // Merchandise supports 1,000 active variant SKU/name pairs plus the parent SKU/name.
-  searchableText: Schema.Array(boundedText).check(Schema.isMaxLength(CORE_SEARCH_MAX_SEARCHABLE_TERMS)),
+  searchableText: Schema.Array(boundedText).check(Schema.isMaxLength(100)),
   selectedLegalEntityId: Schema.optionalKey(selectedLegalEntityId),
+  sourceRevision: Schema.optionalKey(boundedText),
+  /** Required by, and only admitted for, a registration that declares a structured profile. */
+  structured: Schema.optionalKey(CoreSearchStructuredDocumentSchema),
   subjectRef: Schema.optionalKey(CoreSearchResourceRefSchema),
   temporalFacets: Schema.optionalKey(Schema.Array(CoreSearchTemporalFacetSchema).check(Schema.isMaxLength(100))),
   temporalSearchableText,
@@ -227,41 +213,94 @@ export const CoreSearchProjectionHitSchema = Schema.Struct({
   matchedSubjectRef: Schema.optionalKey(CoreSearchResourceRefSchema),
   metadata: Schema.Array(CoreSearchMetadataFieldSchema).check(Schema.isMaxLength(50)),
   ref: CoreSearchResourceRefSchema,
-  // Additive and only emitted when the caller asks for it; old arrays remain valid.
-  relevance: Schema.optionalKey(CoreSearchRelevanceSchema),
   selectedLegalEntityId: Schema.optionalKey(selectedLegalEntityId),
+  sourceRevision: Schema.optionalKey(boundedText),
   subjectRef: Schema.optionalKey(CoreSearchResourceRefSchema),
   temporalFacets: Schema.optionalKey(Schema.Array(CoreSearchTemporalFacetSchema).check(Schema.isMaxLength(100))),
-  title: boundedText,
+  /** The returned title: the document title, or empty where the caller's field grants hide it. */
+  title: Schema.Union([Schema.Literal(''), boundedText]),
 });
 export type CoreSearchProjectionHit = typeof CoreSearchProjectionHitSchema.Type;
-
-const resourceTypeList = Schema.Array(resourceType).check(Schema.isMaxLength(CORE_SEARCH_MAX_RESOURCE_TYPES));
 
 export const CoreSearchQuerySchema = Schema.Struct({
   effectiveAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
   facets: Schema.optionalKey(Schema.Array(CoreSearchFacetSchema).check(Schema.isMaxLength(20))),
   includeArchived: Schema.Boolean,
-  // Opt-in so unchanged callers keep their exact old hit arrays.
-  includeRelevance: Schema.optionalKey(Schema.Boolean),
+  mode: Schema.optionalKey(Schema.Literals(['text', 'browse'])),
   moduleId,
-  query: CoreSearchQueryTextSchema,
-  // Legacy single-type callers stay valid; new callers may select up to 64 types.
-  resourceType: Schema.optionalKey(resourceType),
-  resourceTypes: Schema.optionalKey(resourceTypeList),
+  projection: projectionIdentity,
+  query: Schema.Trim.check(Schema.isMaxLength(200)),
+  resourceType,
   selectedLegalEntityId: Schema.optionalKey(selectedLegalEntityId),
   tenantId,
-}).check(
-  Schema.makeFilter((query) => {
-    const types = coreSearchResourceTypes(query);
-    return types.length > 0 && types.length <= CORE_SEARCH_MAX_RESOURCE_TYPES;
-  }),
-);
+}).check(Schema.makeFilter((query) => (query.mode === 'browse' ? query.query.length === 0 : query.query.length > 0)));
 export type CoreSearchQuery = typeof CoreSearchQuerySchema.Type;
+
+export const CoreSearchCursorSchema = Schema.Struct({
+  activeRevision: Schema.String.check(Schema.isPattern(/^(?:0|[1-9]\d*)$/u)),
+  fingerprint: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u)),
+  invalidationRevision: Schema.String.check(Schema.isPattern(/^(?:0|[1-9]\d*)$/u)),
+  matchingAt: Schema.DateTimeUtcFromString,
+  resourceId,
+  title: Schema.String,
+});
+export type CoreSearchCursor = typeof CoreSearchCursorSchema.Type;
+const CoreSearchFacetCountRequestSchema = Schema.Struct({ key: stableKey, value: boundedText });
+export const CoreSearchPageRequestSchema = Schema.Struct({
+  after: Schema.optionalKey(CoreSearchCursorSchema),
+  countFacets: Schema.optionalKey(
+    Schema.NonEmptyArray(CoreSearchFacetCountRequestSchema).check(Schema.isMaxLength(50)),
+  ),
+  lexicalSlots: Schema.optionalKey(Schema.NonEmptyArray(LexicalSlotSchema).check(Schema.isMaxLength(32))),
+  pageSize: Schema.Number.check(
+    Schema.isInt(),
+    Schema.isBetween({
+      maximum: 200,
+      minimum: 1,
+    }),
+  ),
+  query: CoreSearchQuerySchema,
+}).check(Schema.makeFilter(({ lexicalSlots, query }) => lexicalSlots === undefined || query.mode !== 'browse'));
+export type CoreSearchPageRequest = typeof CoreSearchPageRequestSchema.Type;
+export type CoreSearchFacetCount = typeof CoreSearchFacetCountRequestSchema.Type & { readonly count: number };
+export interface CoreSearchPage {
+  readonly facetCounts?: readonly CoreSearchFacetCount[];
+  readonly hits: readonly CoreSearchProjectionHit[];
+  readonly next?: typeof CoreSearchCursorSchema.Encoded;
+  readonly total: number;
+}
+export const coreSearchQueryFingerprint = (
+  query: CoreSearchQuery,
+  scope: OperationalScope,
+  authorization?: CoreSearchAuthorization,
+  matchingAt?: string,
+  options?: Pick<CoreSearchPageRequest, 'countFacets' | 'lexicalSlots'>,
+): string =>
+  Hex.encode(
+    sha256(
+      utf8ToBytes(
+        coreSearchStableJson({
+          authorization,
+          countFacets: options?.countFacets,
+          legalEntityId: scope.legalEntityId,
+          lexicalSlots: options?.lexicalSlots,
+          matchingAt,
+          principalId: scope.principalId,
+          query: {
+            ...query,
+            effectiveAt: query.effectiveAt === undefined ? undefined : DateTime.formatIso(query.effectiveAt),
+          },
+          tenantId: scope.tenantId,
+          trustedStorefrontId: scope.trustedStorefrontId,
+        }),
+      ),
+    ),
+  );
 
 export const CoreSearchProjectionReplacementSchema = Schema.Struct({
   documents: Schema.Array(CoreSearchProjectionDocumentSchema).check(Schema.isMaxLength(10_000)),
   moduleId,
+  projection: projectionIdentity,
   rebuildVersion: projectionVersion,
   resourceType,
   tenantId,
@@ -272,115 +311,300 @@ export const CoreSearchProjectionMutationSchema = Schema.Union([
   Schema.Struct({
     document: CoreSearchProjectionDocumentSchema,
     kind: Schema.Literal('upsert'),
+    projection: projectionIdentity,
   }),
   Schema.Struct({
     kind: Schema.Literal('delete'),
+    projection: projectionIdentity,
     projectionVersion,
     ref: CoreSearchResourceRefSchema,
   }),
 ]);
 export type CoreSearchProjectionMutation = typeof CoreSearchProjectionMutationSchema.Type;
 
-/** Bounded atomic refresh work, not an arbitrarily chunked replacement snapshot. */
-export const CoreSearchProjectionBatchSchema = Schema.Struct({
+export const CoreSearchGenerationKeySchema = Schema.String.check(Schema.isUUID()).pipe(
+  Schema.brand('CoreSearchGenerationKey'),
+);
+export const CoreSearchChangeKeySchema = boundedText
+  .check(Schema.makeFilter(isCoreSearchPostgresText))
+  .pipe(Schema.brand('CoreSearchChangeKey'));
+const generationKey = CoreSearchGenerationKeySchema;
+const nonNegativeVersion = CoreSearchRevisionSchema;
+const digest = CoreSearchDigestSchema;
+export type CoreSearchProjectionUnit = typeof CoreSearchProjectionUnitSchema.Type;
+const generationUnit = {
   moduleId,
-  mutations: Schema.Array(CoreSearchProjectionMutationSchema).check(Schema.isMinLength(1), Schema.isMaxLength(1000)),
+  projection: CoreSearchProjectionIdentitySchema,
+  resourceType,
   tenantId,
+};
+export const CoreSearchGenerationCommandSchema = Schema.Union([
+  Schema.Struct({
+    ...generationUnit,
+    expectedActiveRevision: nonNegativeVersion,
+    expectedDocumentCount: Schema.optionalKey(
+      Schema.Number.check(
+        Schema.isInt(),
+        Schema.isBetween({
+          maximum: Number.MAX_SAFE_INTEGER,
+          minimum: 0,
+        }),
+      ),
+    ),
+    expectedInvalidationRevision: nonNegativeVersion,
+    generationKey,
+    kind: Schema.Literal('begin'),
+    rebuildVersion: projectionVersion,
+  }),
+  Schema.Struct({
+    ...generationUnit,
+    documents: Schema.Array(CoreSearchProjectionDocumentSchema).check(Schema.isMinLength(1), Schema.isMaxLength(1000)),
+    generationKey,
+    kind: Schema.Literal('stage'),
+    page: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
+  }),
+  Schema.Struct({
+    ...generationUnit,
+    coverage: Schema.Unknown,
+    expectedActiveRevision: nonNegativeVersion,
+    expectedDigest: digest,
+    expectedDocumentCount: Schema.Number.check(
+      Schema.isInt(),
+      Schema.isBetween({
+        maximum: Number.MAX_SAFE_INTEGER,
+        minimum: 0,
+      }),
+    ),
+    expectedInvalidationRevision: nonNegativeVersion,
+    generationKey,
+    kind: Schema.Literal('activate'),
+  }),
+]);
+export type CoreSearchGenerationCommand = typeof CoreSearchGenerationCommandSchema.Type;
+export const CoreSearchGenerationProgressSchema = Schema.Struct({
+  activeRevision: nonNegativeVersion,
+  digest,
+  documentCount: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
+  generationKey,
+  nextPage: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
+  status: Schema.Literals(['staging', 'active']),
 });
-export type CoreSearchProjectionBatch = typeof CoreSearchProjectionBatchSchema.Type;
+export type CoreSearchGenerationProgress = typeof CoreSearchGenerationProgressSchema.Type;
 
-/** One bounded durable label-refresh page of dependents, ordered by the canonical keyset cursor. */
-export const CoreSearchLabelRefreshPageSchema = Schema.Struct({
-  documents: Schema.Array(CoreSearchProjectionDocumentSchema).check(Schema.isMaxLength(1000)),
-  hasMore: Schema.Boolean,
-  /** Canonical key of the last document on this page; `Option.none()` when the sweep found nothing. */
-  pageEnd: Schema.OptionFromNullOr(Schema.String),
+export const CoreSearchInvalidationSchema = Schema.Struct({
+  ...generationUnit,
+  changeKey: CoreSearchChangeKeySchema,
 });
-export type CoreSearchLabelRefreshPage = typeof CoreSearchLabelRefreshPageSchema.Type;
-
-/** One page of target mutations plus its keyset cursor advance, committed as one transaction. */
-export const CoreSearchLabelRefreshCommitSchema = Schema.Struct({
-  job: Schema.toType(CoreSearchLabelRefreshJobSchema),
-  mutations: Schema.Array(CoreSearchProjectionMutationSchema).check(Schema.isMaxLength(1000)),
-  /** Canonical key returned by the matching read; `Option.none()` only when the page was empty. */
-  pageEnd: Schema.toType(Schema.OptionFromNullOr(Schema.String)),
+/** Authenticate only physical/source identity before malformed content can reject a known change. */
+export const CoreSearchProjectionMutationIdentitySchema = Schema.Union([
+  Schema.Struct({
+    document: Schema.Struct({
+      ref: CoreSearchResourceRefSchema,
+    }),
+    kind: Schema.Literal('upsert'),
+    projection: projectionIdentity,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal('delete'),
+    projection: projectionIdentity,
+    ref: CoreSearchResourceRefSchema,
+  }),
+]);
+export const CoreSearchApplyChangeEnvelopeSchema = Schema.Struct({
+  changeKey: CoreSearchChangeKeySchema,
+  expectedProjectionVersion: Schema.optionalKey(Schema.Unknown),
+  mutation: Schema.Unknown,
 });
-export type CoreSearchLabelRefreshCommit = typeof CoreSearchLabelRefreshCommitSchema.Type;
+export const CoreSearchApplyChangeSchema = Schema.Struct({
+  changeKey: CoreSearchChangeKeySchema,
+  expectedProjectionVersion: Schema.optionalKey(projectionVersion),
+  mutation: CoreSearchProjectionMutationSchema,
+});
+export const CoreSearchCheckpointSchema = Schema.Struct({
+  ...generationUnit,
+  coverage: Schema.Unknown,
+  expectedActiveRevision: nonNegativeVersion,
+  expectedInvalidationRevision: nonNegativeVersion,
+});
+export type CoreSearchCheckpoint = typeof CoreSearchCheckpointSchema.Type;
+export interface CoreSearchGenerationState {
+  readonly activeGenerationKey: string;
+  readonly activeRevision: string;
+  readonly coverageVerified: boolean;
+  readonly coveredInvalidationRevision: string;
+  readonly invalidationRevision: string;
+  readonly latestProjectionVersion: string;
+  readonly rebuildVersion: string;
+  readonly stage?: CoreSearchGenerationProgress;
+}
+type ActivationCoverage = Extract<CoreSearchGenerationCommand, { readonly kind: 'activate' }>;
 
-export class CoreSearchProjectionInvalid extends Schema.TaggedError<CoreSearchProjectionInvalid>()(
-  'CoreSearchProjectionInvalid',
-  {
-    cause: Schema.optionalKey(Schema.Unknown),
-    code: Schema.Literal('core_search_projection_invalid'),
-    reason: Schema.String,
+interface NoCoveredInterval {
+  readonly coveredChangeKeys?: never;
+  readonly coveredInvalidationRevision?: never;
+}
+
+export type CoreSearchCoverageValidation = (
+  | (ActivationCoverage & NoCoveredInterval)
+  | (ActivationCoverage & Pick<CoreSearchCoveredActivation, 'coveredChangeKeys' | 'coveredInvalidationRevision'>)
+  | (CoreSearchCheckpoint &
+      NoCoveredInterval & {
+        readonly expectedDigest: string;
+        readonly generationKey: string;
+        readonly kind: 'checkpoint';
+      })
+) & {
+  readonly documentCount: number;
+  readonly rebuildVersion: string;
+};
+
+/** Bound in the trusted deployment root, not supplied by an observation or public query. */
+export interface CoreSearchProjectionRegistration {
+  readonly projectionKey: string;
+  /** Only the paged title-evidence relation may read this projection. */
+  readonly requiresTitleEvidence?: true;
+  readonly sources: readonly {
+    readonly moduleId: string;
+    readonly resourceType: string;
+  }[];
+  /**
+   * Declares the structured engine for every slice of this projection. Writer authorization stays
+   * on the registration; the index-time profile is resolved per projection unit, so slices that
+   * share a writer and a source (a Czech and an English slice) keep their own language, analyzer
+   * and field configuration. `profile` returns the trusted profile of one unit, or `undefined`
+   * for a slice the deployment does not configure (every write to it is refused). Every document
+   * must carry `structured` and reads go through `CoreSearchStructuredStore` only. The fingerprint
+   * of the resolved profile is pinned to a generation when it begins: staging, activation and
+   * every later change are refused once the resolved profile differs, so a profile change needs a
+   * new generation of that slice only. A profile must satisfy `CoreSearchStructuredProfileSchema`
+   * and the declaration cannot be combined with `requiresTitleEvidence`
+   * (`resolveCoreSearchStructuredProfile`).
+   */
+  readonly structured?: {
+    /** Owner-issued lexical scope of the slice; `undefined` means not configured. */
+    readonly lexicalScope: (unit: CoreSearchProjectionUnit) => LexicalScope | undefined;
+    readonly profile: (unit: CoreSearchProjectionUnit) => CoreSearchStructuredProfile | undefined;
+  };
+  /** Owner client must verify inventory AND reconciled changes for this exact digest/scope. */
+  readonly validateCoverage: (
+    input: CoreSearchCoverageValidation,
+    context: OutboxWorkerHandlerContext,
+  ) => Effect.Effect<void, CoreSearchProjectionInvalid | CoreSearchProjectionUnavailableError>;
+  readonly workers: readonly {
+    readonly producerModuleKey: string;
+    readonly topic: string;
+    readonly workerKey: string;
+  }[];
+  readonly writerModuleKey: string;
+}
+
+export const findCoreSearchProjectionRegistration = (
+  registrations: readonly CoreSearchProjectionRegistration[],
+  projection: CoreSearchProjectionIdentity,
+  source: {
+    readonly moduleId: string;
+    readonly resourceType: string;
   },
-) {}
-
-const projectionUnavailableFields = {
-  cause: Schema.optionalKey(Schema.Unknown),
-  code: Schema.Literal('core_search_projection_unavailable'),
-  reason: Schema.String,
+): CoreSearchProjectionRegistration | undefined => {
+  const matches = registrations.filter(
+    (registration) =>
+      registration.projectionKey === projection.projectionKey &&
+      registration.writerModuleKey === projection.writerModuleKey &&
+      registration.sources.some(
+        (candidate) => candidate.moduleId === source.moduleId && candidate.resourceType === source.resourceType,
+      ),
+  );
+  return matches.length === 1 ? matches[0] : undefined;
 };
-const CoreSearchProjectionUnavailableSchema = Schema.TaggedStruct(
-  'CoreSearchProjectionUnavailable',
-  projectionUnavailableFields,
-);
-export type CoreSearchProjectionUnavailableError = typeof CoreSearchProjectionUnavailableSchema.Type;
-export const CoreSearchProjectionUnavailable = Schema.TaggedError<CoreSearchProjectionUnavailableError>()(
-  'CoreSearchProjectionUnavailable',
-  projectionUnavailableFields,
-);
-const projectionUnitKeyCodec = Schema.fromJsonString(Schema.Tuple([Schema.String, Schema.String, Schema.String]));
-const encodeProjectionUnitKey = Schema.encodeUnknownResult(projectionUnitKeyCodec);
-const projectionUnitKey = (tenant: string, module: string, type: string): string =>
-  Result.getOrThrow(encodeProjectionUnitKey([tenant, module, type]));
-const documentKey = ({ ref }: CoreSearchProjectionDocument): string => ref.resourceId;
 
-const invalid = (reason: string, cause?: unknown): CoreSearchProjectionInvalid => {
-  if (cause === undefined) {
-    return new CoreSearchProjectionInvalid({
-      code: 'core_search_projection_invalid',
-      reason,
-    });
+export const coreSearchRegistrationAllowsRead = (
+  registrations: readonly CoreSearchProjectionRegistration[],
+  query: CoreSearchQuery,
+  titleEvidencePresent: boolean,
+): boolean => {
+  if (query.projection === undefined) {
+    return true;
   }
-  return new CoreSearchProjectionInvalid({
-    cause,
-    code: 'core_search_projection_invalid',
-    reason,
-  });
+  const registration = findCoreSearchProjectionRegistration(registrations, query.projection, query);
+  // A structured projection has one read path; its unstructured rows never answer a legacy query.
+  return (
+    registration !== undefined &&
+    registration.structured === undefined &&
+    (registration.requiresTitleEvidence !== true || titleEvidencePresent)
+  );
 };
 
-const hasUniqueKeys = (values: readonly { readonly key: string }[]): boolean =>
-  new Set(values.map(({ key }) => key)).size === values.length;
+export const validateCoreSearchProjectionWriter = (
+  registrations: readonly CoreSearchProjectionRegistration[],
+  projection: CoreSearchProjectionIdentity | undefined,
+  source: {
+    readonly moduleId: string;
+    readonly resourceType: string;
+    readonly tenantId: string;
+  },
+  context: OutboxWorkerHandlerContext,
+): Effect.Effect<void, CoreSearchProjectionInvalid> => {
+  if (projection === undefined) {
+    return validateCoreSearchProjectionWorkerContext(context, source);
+  }
+  const registration = findCoreSearchProjectionRegistration(registrations, projection, source);
+  return isVerifiedOutboxWorkerHandlerContext(context) &&
+    /^[a-f0-9]{64}$/u.test(context.compositionRevision) &&
+    context.tenantId === source.tenantId &&
+    context.consumerModuleKey === projection.writerModuleKey &&
+    registration?.workers.some(
+      (worker) =>
+        worker.producerModuleKey === context.producerModuleKey &&
+        worker.topic === context.topic &&
+        worker.workerKey === context.workerKey,
+    ) === true
+    ? Effect.void
+    : Effect.fail(invalid('Core Search mutation requires its registered projection writer and verified worker'));
+};
+
+export const coreSearchGenerationPageFingerprint = (documents: readonly CoreSearchProjectionDocument[]): string =>
+  Hex.encode(sha256(utf8ToBytes(coreSearchStableJson(documents))));
+export const coreSearchGenerationDigest = (previous: string, pageFingerprint: string): string =>
+  Hex.encode(sha256(utf8ToBytes(`${previous}:${pageFingerprint}`)));
+export const CORE_SEARCH_EMPTY_GENERATION_DIGEST = Hex.encode(sha256(utf8ToBytes('')));
+
+const projectionUnitKeyCodec = Schema.fromJsonString(Schema.Array(Schema.String));
+const encodeProjectionUnitKey = Schema.encodeUnknownResult(projectionUnitKeyCodec);
+const projectionUnitKey = (
+  tenant: string,
+  module: string,
+  type: string,
+  projection?: CoreSearchProjectionIdentity,
+): string =>
+  Result.getOrThrow(
+    encodeProjectionUnitKey([
+      tenant,
+      module,
+      type,
+      projection?.writerModuleKey ?? '',
+      projection?.projectionKey ?? 'owner',
+      projection?.sliceKey ?? 'default',
+    ]),
+  );
+const documentKey = ({ ref }: CoreSearchProjectionDocument): string => ref.resourceId;
+const normalize = (value: string): string => value.normalize('NFKC').toLocaleLowerCase('und');
+
+const hasUniqueKeys = (
+  values: readonly {
+    readonly key: string;
+  }[],
+): boolean => new Set(values.map(({ key }) => key)).size === values.length;
 
 const toEpochMillis = (value: string): number | undefined =>
   DateTime.make(value).pipe(Option.map(DateTime.toEpochMillis), Option.getOrUndefined);
 
-/** Search mutations retain the trusted worker's owner, tenant, and executable release. */
-export const validateCoreSearchProjectionWorkerContext = (
-  context: OutboxWorkerHandlerContext,
-  owner: { readonly moduleId: string; readonly tenantId: string },
-): Effect.Effect<void, CoreSearchProjectionInvalid> =>
-  isVerifiedOutboxWorkerHandlerContext(context) &&
-  /^[a-f0-9]{64}$/u.test(context.compositionRevision) &&
-  context.tenantId === owner.tenantId &&
-  context.producerModuleKey === owner.moduleId
-    ? Effect.void
-    : Effect.fail(invalid('Core Search mutation requires its verified owner worker and Application Composition'));
-
-/** Foreign-source deliveries may refresh only their verified consumer's own documents. */
-export const validateCoreSearchProjectionRefreshWorkerContext = (
-  context: OutboxWorkerHandlerContext,
-  owner: { readonly moduleId: string; readonly tenantId: string },
-): Effect.Effect<void, CoreSearchProjectionInvalid> =>
-  isVerifiedOutboxWorkerHandlerContext(context) &&
-  /^[a-f0-9]{64}$/u.test(context.compositionRevision) &&
-  context.tenantId === owner.tenantId &&
-  context.consumerModuleKey === owner.moduleId
-    ? Effect.void
-    : Effect.fail(invalid('Core Search refresh requires its verified consumer worker and Application Composition'));
-
-const invalidPeriod = ({ validFrom, validTo }: Readonly<{ validFrom: string; validTo?: string }>): boolean => {
+const invalidPeriod = ({
+  validFrom,
+  validTo,
+}: Readonly<{
+  validFrom: string;
+  validTo?: string;
+}>): boolean => {
   const from = toEpochMillis(validFrom);
   const to = validTo === undefined ? undefined : toEpochMillis(validTo);
   return from === undefined || (validTo !== undefined && (to === undefined || to <= from));
@@ -404,32 +628,7 @@ const hasInvalidDocumentAliases = (document: CoreSearchProjectionDocument, tenan
     (alias) => alias.ref.tenantId !== tenant || (alias.temporalSearchableText ?? []).some(invalidPeriod),
   );
 
-const hasInvalidLabelDependencies = (document: CoreSearchProjectionDocument): boolean => {
-  const dependencies = document.labelDependencies ?? [];
-  return (
-    dependencies.some(
-      (dependency) =>
-        dependency.ref.tenantId !== document.ref.tenantId ||
-        dependency.selectedLegalEntityId !== document.selectedLegalEntityId,
-    ) || new Set(dependencies.map(({ ref }) => coreSearchResourceRefKey(ref))).size !== dependencies.length
-  );
-};
-
-/** Exact canonical reference match; never compare IDs without their owner, type and tenant. */
-export const coreSearchDocumentDependsOn = (
-  document: CoreSearchProjectionDocument,
-  query: CoreSearchProjectionDependentQuery,
-): boolean =>
-  document.ref.tenantId === query.tenantId &&
-  document.ref.moduleId === query.moduleId &&
-  document.selectedLegalEntityId === query.selectedLegalEntityId &&
-  (document.labelDependencies ?? []).some(
-    (dependency) =>
-      dependency.selectedLegalEntityId === query.selectedLegalEntityId &&
-      coreSearchResourceRefKey(dependency.ref) === coreSearchResourceRefKey(query.sourceRef),
-  );
-
-const validateDocument = (
+export const validateCoreSearchProjectionDocument = (
   document: CoreSearchProjectionDocument,
   expected: Readonly<{
     moduleId: string;
@@ -444,13 +643,208 @@ const validateDocument = (
     hasForeignDocumentReference(document, expected.tenantId) ||
     hasInvalidDocumentFacets(document) ||
     hasInvalidDocumentPeriods(document) ||
-    hasInvalidDocumentAliases(document, expected.tenantId) ||
-    hasInvalidLabelDependencies(document)
+    hasInvalidDocumentAliases(document, expected.tenantId)
   ) {
     return Result.fail(invalid('Core Search replacement contains an inconsistent document'));
   }
   return Result.succeed(true);
 };
+
+const STRUCTURED_REQUIRES_REGISTRATION =
+  'Core Search structured content requires a registration with a structured profile';
+
+type StructuredRegistration = Pick<CoreSearchProjectionRegistration, 'requiresTitleEvidence' | 'structured'>;
+
+/** The trusted profile of one projection unit and the fingerprint its generations are pinned to. */
+export interface CoreSearchStructuredBinding {
+  /** Profile fingerprint stored on the scope row. */
+  readonly fingerprint: string;
+  /** Strictly decoded with LexicalScopeSchema. */
+  readonly lexicalScope: LexicalScope;
+  /** Strictly decoded with CoreSearchStructuredProfileSchema. */
+  readonly profile: CoreSearchStructuredProfile;
+  /** Stable JSON of the lexical scope, pinned to the generation. */
+  readonly slicePin: string;
+}
+
+/**
+ * Resolves the structured profile of one projection unit: `undefined` for a registration without
+ * a structured declaration (or no registration). A registration literal is typed but never
+ * decoded, so the resolved profile is checked against the schema here. Title evidence is a legacy
+ * read requirement the structured read cannot enforce, so the two cannot be declared together. A
+ * unit the declaration has no profile for, an invalid profile or a declaration that also requires
+ * title evidence is `CoreSearchProjectionInvalid`.
+ */
+const copyProjectionUnit = (unit: CoreSearchProjectionUnit) => ({
+  moduleId: unit.moduleId,
+  projection: {
+    projectionKey: unit.projection.projectionKey,
+    sliceKey: unit.projection.sliceKey,
+    writerModuleKey: unit.projection.writerModuleKey,
+  },
+  resourceType: unit.resourceType,
+  tenantId: unit.tenantId,
+});
+
+const freezeCoverageEvidence = (evidence: CoreSearchCoverageValidation): CoreSearchCoverageValidation =>
+  Object.freeze({ ...evidence, projection: Object.freeze({ ...evidence.projection }) });
+
+export const resolveCoreSearchStructuredProfile = (
+  registration: StructuredRegistration | undefined,
+  unit: CoreSearchProjectionUnit,
+): Result.Result<CoreSearchStructuredBinding | undefined, CoreSearchProjectionInvalid> => {
+  const declaration = registration?.structured;
+  if (declaration === undefined) {
+    return Result.succeed(declaration);
+  }
+  if (registration?.requiresTitleEvidence === true) {
+    return Result.fail(invalid('Core Search structured registration cannot require title evidence'));
+  }
+  const ownerUnit = copyProjectionUnit(unit);
+  Object.freeze(ownerUnit.projection);
+  Object.freeze(ownerUnit);
+  const profile = declaration.profile(ownerUnit);
+  if (profile === undefined) {
+    return Result.fail(invalid('Core Search structured registration has no profile for this projection unit'));
+  }
+  const decodedProfile = Schema.decodeUnknownResult(CoreSearchStructuredProfileSchema, { onExcessProperty: 'error' })(
+    profile,
+  );
+  if (Result.isFailure(decodedProfile)) {
+    return Result.fail(invalid('Core Search structured registration declares an invalid profile'));
+  }
+  const lexicalScope = declaration.lexicalScope(ownerUnit);
+  if (lexicalScope === undefined) {
+    return Result.fail(invalid('Core Search structured registration has no lexical scope for this projection unit'));
+  }
+  const decodedScope = Schema.decodeUnknownResult(LexicalScopeSchema, { onExcessProperty: 'error' })(lexicalScope);
+  if (Result.isFailure(decodedScope)) {
+    return Result.fail(invalid('Core Search structured registration declares an invalid lexical scope'));
+  }
+  const lexicalTenant: string = decodedScope.success.tenantId;
+  if (lexicalTenant !== unit.tenantId) {
+    return Result.fail(invalid('Core Search structured lexical scope tenant differs from the projection unit tenant'));
+  }
+  if (decodedScope.success.actualLanguage !== decodedProfile.success.language) {
+    return Result.fail(invalid('Core Search structured lexical scope language differs from the profile language'));
+  }
+  return Result.succeed({
+    fingerprint: coreSearchStructuredProfileFingerprint(decodedProfile.success),
+    lexicalScope: decodedScope.success,
+    profile: decodedProfile.success,
+    slicePin: coreSearchStableJson(decodedScope.success),
+  });
+};
+
+/** Checks the tenant and any storefront or legal-entity restriction of the reader. */
+export const coreSearchStructuredSliceReadable = (lexicalScope: LexicalScope, scope: OperationalScope): boolean => {
+  const tenant: string = lexicalScope.tenantId;
+  if (tenant !== scope.tenantId) {
+    return false;
+  }
+  if (lexicalScope.consumer === 'commerce-search') {
+    const storefront: string = lexicalScope.storefrontId;
+    return scope.trustedStorefrontId === undefined || scope.trustedStorefrontId === storefront;
+  }
+  return lexicalScope.legalEntityId === undefined || lexicalScope.legalEntityId === scope.legalEntityId;
+};
+
+/**
+ * The structured read takes no authorization, legal entity, archive or effective-time input: the
+ * slice key is the visibility partition. A document that carries a row-visibility fact of the
+ * legacy read would be served to every reader of the slice, so it is refused.
+ */
+const carriesLegacyVisibility = (document: CoreSearchProjectionDocument): boolean =>
+  document.archived ||
+  document.assignedPrincipalId !== undefined ||
+  document.selectedLegalEntityId !== undefined ||
+  (document.aliases ?? []).length > 0 ||
+  (document.temporalFacets ?? []).length > 0 ||
+  (document.temporalSearchableText ?? []).length > 0;
+
+type ProjectionDocumentValue =
+  | string
+  | boolean
+  | number
+  | undefined
+  | readonly ProjectionDocumentValue[]
+  | {
+      readonly [key: string]: ProjectionDocumentValue;
+    };
+
+const holdsUnrepresentableText = (value: ProjectionDocumentValue): boolean => {
+  if (Predicate.isString(value)) {
+    return !isCoreSearchPostgresText(value);
+  }
+  return Predicate.isObjectOrArray(value) && Object.values(value).some(holdsUnrepresentableText);
+};
+
+const codePointLength = (text: string): number => text.match(/./gsu)?.length ?? 0;
+
+const fitsSearchIndexRowText = (document: CoreSearchProjectionDocument): boolean => {
+  // PostgreSQL btrim(title) removes only ASCII spaces; length counts Unicode code points.
+  if (!/[^ ]/u.test(document.title) || codePointLength(document.title) > 300) {
+    return false;
+  }
+  // Match the index row's bodyText in persistence.ts, including the title and separators.
+  const body = [document.title, ...document.searchableText]
+    .map((value) => value.normalize('NFKC').toLocaleLowerCase('und'))
+    .join('\n');
+  return codePointLength(body) <= 40_000;
+};
+
+export const isCoreSearchIndexRowDocument = (document: CoreSearchProjectionDocument): boolean =>
+  !holdsUnrepresentableText(document) && fitsSearchIndexRowText(document);
+
+/**
+ * Binds a document to the structured profile resolved for its projection unit
+ * (`resolveCoreSearchStructuredProfile`): with a binding the document requires `structured` within
+ * the profile's bounds and no legacy row-visibility fact (archived, assignee, legal entity,
+ * aliases, temporal facets or text); without one it must not carry `structured`.
+ */
+export const validateCoreSearchStructuredDocument = (
+  document: CoreSearchProjectionDocument,
+  binding?: CoreSearchStructuredBinding,
+): Result.Result<true, CoreSearchProjectionInvalid> => {
+  if (binding === undefined) {
+    return document.structured === undefined
+      ? Result.succeed(true)
+      : Result.fail(invalid(STRUCTURED_REQUIRES_REGISTRATION));
+  }
+  if (holdsUnrepresentableText(document)) {
+    return Result.fail(invalid('Core Search structured document holds text PostgreSQL cannot store'));
+  }
+  if (!fitsSearchIndexRowText(document)) {
+    return Result.fail(
+      invalid('Core Search structured document exceeds the index row text limits or has a blank title'),
+    );
+  }
+  if (document.structured === undefined) {
+    return Result.fail(invalid('Core Search structured registration requires structured content on every document'));
+  }
+  if (carriesLegacyVisibility(document)) {
+    return Result.fail(
+      invalid('Core Search structured document carries a row-visibility fact the structured read cannot enforce'),
+    );
+  }
+  const violation = coreSearchStructuredDocumentViolation(document.structured, binding.profile);
+  return violation === undefined ? Result.succeed(true) : Result.fail(invalid(violation));
+};
+
+/**
+ * A generation is pinned to the profile fingerprint resolved when it began. `pinned` is that
+ * fingerprint (`undefined` for an unstructured generation); `binding` is what the unit resolves
+ * to now. A difference means the slice's profile changed and the slice needs a new generation.
+ */
+export const validateCoreSearchStructuredPin = (
+  pinned: string | undefined,
+  binding: CoreSearchStructuredBinding | undefined,
+): Result.Result<true, CoreSearchProjectionInvalid> =>
+  pinned === binding?.fingerprint
+    ? Result.succeed(true)
+    : Result.fail(
+        invalid('Core Search structured profile differs from the one pinned to this generation; rebuild the slice'),
+      );
 
 const validateReplacement = (
   input: typeof CoreSearchProjectionReplacementSchema.Type,
@@ -458,9 +852,13 @@ const validateReplacement = (
   const seen = new Set<string>();
   const rebuildVersion = BigInt(input.rebuildVersion);
   for (const document of input.documents) {
-    const validity = validateDocument(document, input);
+    const validity = validateCoreSearchProjectionDocument(document, input);
     if (Result.isFailure(validity)) {
       return Result.fail(validity.failure);
+    }
+    // A replacement is the owner path; structured content exists only in a registered generation.
+    if (document.structured !== undefined) {
+      return Result.fail(invalid(STRUCTURED_REQUIRES_REGISTRATION));
     }
     if (BigInt(document.projectionVersion) > rebuildVersion) {
       return Result.fail(invalid('Core Search replacement contains an inconsistent document'));
@@ -478,10 +876,15 @@ const validateMutation = (
   mutation: typeof CoreSearchProjectionMutationSchema.Type,
 ): Result.Result<typeof CoreSearchProjectionMutationSchema.Type, CoreSearchProjectionInvalid> => {
   if (mutation.kind === 'upsert') {
-    const validity = validateDocument(mutation.document, mutation.document.ref);
+    const validity = validateCoreSearchProjectionDocument(mutation.document, mutation.document.ref);
     if (Result.isFailure(validity)) {
       return Result.fail(validity.failure);
     }
+    if (mutation.projection === undefined && mutation.document.structured !== undefined) {
+      return Result.fail(invalid(STRUCTURED_REQUIRES_REGISTRATION));
+    }
+  } else if (!isCoreSearchPostgresText(mutation.ref.resourceId)) {
+    return Result.fail(invalid('Core Search delete resource ID holds text PostgreSQL cannot store'));
   }
   return Result.succeed(mutation);
 };
@@ -508,180 +911,19 @@ export const decodeCoreSearchProjectionMutation = (input: UnparsedCoreSearchInpu
     ),
   );
 
-export const decodeCoreSearchProjectionBatch = Effect.fn('CoreSearchProjection.decodeBatch')(
-  function* decodeCoreSearchProjectionBatchEffect(
-    input: UnparsedCoreSearchInput,
-  ): Effect.fn.Return<CoreSearchProjectionBatch, CoreSearchProjectionInvalid> {
-    const batch = yield* Schema.decodeUnknownEffect(CoreSearchProjectionBatchSchema, {
-      onExcessProperty: 'error',
-    })(input).pipe(Effect.mapError((cause) => invalid('Core Search refresh batch is invalid', cause)));
-    const seen = new Set<string>();
-    yield* Effect.forEach(
-      batch.mutations,
-      (mutation) =>
-        Effect.fromResult(validateMutation(mutation)).pipe(
-          Effect.flatMap(() => {
-            const ref = mutation.kind === 'upsert' ? mutation.document.ref : mutation.ref;
-            const key = coreSearchResourceRefKey(ref);
-            if (ref.tenantId !== batch.tenantId || ref.moduleId !== batch.moduleId || seen.has(key)) {
-              return Effect.fail(invalid('Core Search refresh batch has a foreign or duplicate target'));
-            }
-            seen.add(key);
-            return Effect.void;
-          }),
-        ),
-      { concurrency: 1, discard: true },
-    );
-    return batch;
-  },
-);
-
-export const decodeCoreSearchProjectionDependentQuery = (input: UnparsedCoreSearchInput) =>
-  Schema.decodeUnknownEffect(CoreSearchProjectionDependentQuerySchema, { onExcessProperty: 'error' })(input).pipe(
-    Effect.mapError((cause) => invalid('Core Search dependency query is invalid', cause)),
-    Effect.flatMap((query) =>
-      query.sourceRef.tenantId === query.tenantId
-        ? Effect.succeed(query)
-        : Effect.fail(invalid('Core Search dependency query has a foreign source')),
-    ),
-  );
-
-export const decodeCoreSearchLabelRefreshOpen = (
-  input: UnparsedCoreSearchInput,
-): Effect.Effect<CoreSearchLabelRefreshOpen, CoreSearchProjectionInvalid> =>
-  Schema.decodeUnknownEffect(CoreSearchLabelRefreshOpenSchema, { onExcessProperty: 'error' })(input).pipe(
-    Effect.mapError((cause) => invalid('Core Search label refresh request is invalid', cause)),
-  );
-
-export const decodeCoreSearchLabelRefreshPageQuery = (
-  input: UnparsedCoreSearchInput,
-): Effect.Effect<CoreSearchLabelRefreshPageQuery, CoreSearchProjectionInvalid> =>
-  Schema.decodeUnknownEffect(CoreSearchLabelRefreshPageQuerySchema, { onExcessProperty: 'error' })(input).pipe(
-    Effect.mapError((cause) => invalid('Core Search label refresh page query is invalid', cause)),
-  );
-
-export const decodeCoreSearchLabelRefreshCommit = (
-  input: UnparsedCoreSearchInput,
-): Effect.Effect<CoreSearchLabelRefreshCommit, CoreSearchProjectionInvalid> =>
-  Schema.decodeUnknownEffect(CoreSearchLabelRefreshCommitSchema, { onExcessProperty: 'error' })(input).pipe(
-    Effect.mapError((cause) => invalid('Core Search label refresh page commit is invalid', cause)),
-  );
-
-export const decodeCoreSearchDerivedRepairRequest = (
-  input: UnparsedCoreSearchInput,
-): Effect.Effect<CoreSearchDerivedRepairRequest, CoreSearchProjectionInvalid> =>
-  Schema.decodeUnknownEffect(CoreSearchDerivedRepairRequestSchema, { onExcessProperty: 'error' })(input).pipe(
-    Effect.mapError((cause) => invalid('Core Search stamp repair request is invalid', cause)),
-  );
-
-export const decodeCoreSearchDerivedRepairOpen = (
-  input: UnparsedCoreSearchInput,
-): Effect.Effect<CoreSearchDerivedRepairOpen, CoreSearchProjectionInvalid> =>
-  Schema.decodeUnknownEffect(CoreSearchDerivedRepairOpenSchema, { onExcessProperty: 'error' })(input).pipe(
-    Effect.mapError((cause) => invalid('Core Search stamp repair request is invalid', cause)),
-  );
-
-export const decodeCoreSearchDerivedRepairCommit = (
-  input: UnparsedCoreSearchInput,
-): Effect.Effect<CoreSearchDerivedRepairCommit, CoreSearchProjectionInvalid> =>
-  Schema.decodeUnknownEffect(CoreSearchDerivedRepairCommitSchema, { onExcessProperty: 'error' })(input).pipe(
-    Effect.mapError((cause) => invalid('Core Search stamp repair page is invalid', cause)),
-  );
-
 /**
- * A newer observation of the same source edge cannot be replaced by an older one, even after the
- * dependent document or its edge was deleted. The retained barrier is keyed by the exact canonical
- * reference and selected company, never by ID alone.
+ * Private persistence identity using code-unit total order, never locale collation.
+ * Previously persisted locale-ordered hashes are not rewritten or accepted as equivalent:
+ * a changed same-version hash fails closed; the owner must submit a newer rebuild version.
  */
-export const validateCoreSearchLabelBarrier = (
-  barriers: ReadonlyMap<string, bigint>,
-  dependencies: readonly {
-    readonly ref: CoreSearchResourceRef;
-    readonly selectedLegalEntityId: string;
-    readonly sourceRevision: string;
-  }[],
-): Result.Result<true, CoreSearchProjectionInvalid> => {
-  const violation = coreSearchLabelBarrierViolation(barriers, dependencies);
-  return violation === undefined ? Result.succeed(true) : Result.fail(invalid(violation));
-};
-
-const validateCoreSearchLabelRefreshTargets = (
-  commit: CoreSearchLabelRefreshCommit,
-  lower: Option.Option<readonly [string, string]>,
-  pageEnd: readonly [string, string],
-): Result.Result<CoreSearchLabelRefreshCommit, CoreSearchProjectionInvalid> => {
-  const { job } = commit;
-  for (const mutation of commit.mutations) {
-    const ref = mutation.kind === 'upsert' ? mutation.document.ref : mutation.ref;
-    if (ref.tenantId !== job.tenantId || ref.moduleId !== job.moduleId) {
-      return Result.fail(invalid('Core Search label refresh page has a foreign target'));
-    }
-    const key = decodeCoreSearchLabelRefreshCursorOption(coreSearchLabelRefreshCursorKey(ref));
-    if (
-      Option.isNone(key) ||
-      compareCoreSearchLabelRefreshCursor(key.value, pageEnd) > 0 ||
-      (Option.isSome(lower) && compareCoreSearchLabelRefreshCursor(key.value, lower.value) <= 0)
-    ) {
-      return Result.fail(invalid('Core Search label refresh page target is outside its declared page'));
-    }
-  }
-  return Result.succeed(commit);
-};
-
-/** Page targets must be strictly ahead of the committed cursor and no further than the declared page end. */
-export const validateCoreSearchLabelRefreshPageCommit = (
-  commit: CoreSearchLabelRefreshCommit,
-): Result.Result<CoreSearchLabelRefreshCommit, CoreSearchProjectionInvalid> => {
-  const { job, pageEnd: pageEndKey } = commit;
-  if (job.state === 'complete') {
-    return commit.mutations.length === 0 && Option.isNone(pageEndKey)
-      ? Result.succeed(commit)
-      : Result.fail(invalid('Core Search label refresh cannot commit work for a complete job'));
-  }
-  if (Option.isNone(pageEndKey)) {
-    return commit.mutations.length === 0
-      ? Result.succeed(commit)
-      : Result.fail(invalid('Core Search label refresh cannot mutate a page without a page end'));
-  }
-  const pageEnd = decodeCoreSearchLabelRefreshCursorOption(pageEndKey.value);
-  if (Option.isNone(pageEnd)) {
-    return Result.fail(invalid('Core Search label refresh page end is not a canonical cursor'));
-  }
-  const lowerKey = job.state === 'resweep' ? job.sweepCursor : job.cursor;
-  const lower = Option.flatMap(decodeCoreSearchLabelRefreshCursorOption)(lowerKey);
-  if (Option.isSome(lowerKey) && Option.isNone(lower)) {
-    return Result.fail(invalid('Core Search label refresh cursor is not canonical'));
-  }
-  if (Option.isSome(lower) && compareCoreSearchLabelRefreshCursor(lower.value, pageEnd.value) >= 0) {
-    return Result.fail(invalid('Core Search label refresh page does not advance its keyset cursor'));
-  }
-  return validateCoreSearchLabelRefreshTargets(commit, lower, pageEnd.value);
-};
-
-const encodeJsonValue = Schema.encodeUnknownResult(Schema.fromJsonString(Schema.Any));
-
-const stableJson = (value: UnparsedCoreSearchInput): string => {
-  if (Array.isArray(value)) {
-    return `[${value.map(stableJson).join(',')}]`;
-  }
-  if (Predicate.isObject(value)) {
-    return `{${Object.entries(value)
-      .toSorted(([left], [right]) => left.localeCompare(right))
-      .map(([key, entry]) => `${Result.getOrThrow(encodeJsonValue(key))}:${stableJson(entry)}`)
-      .join(',')}}`;
-  }
-  return Result.getOrThrow(encodeJsonValue(value));
-};
-
-/** Private Core persistence identity, independent of transport object/document ordering. */
 export const coreSearchReplacementFingerprint = (replacement: CoreSearchProjectionReplacement): string =>
   Hex.encode(
     sha256(
       utf8ToBytes(
-        stableJson({
+        coreSearchStableJson({
           ...replacement,
           documents: replacement.documents.toSorted((left, right) =>
-            left.ref.resourceId.localeCompare(right.ref.resourceId),
+            Order.String(left.ref.resourceId, right.ref.resourceId),
           ),
         }),
       ),
@@ -690,7 +932,7 @@ export const coreSearchReplacementFingerprint = (replacement: CoreSearchProjecti
 
 const projectionDocumentEquivalence = Schema.toEquivalence(CoreSearchProjectionDocumentSchema);
 
-const decodeMutationEffect = (input: UnparsedCoreSearchInput) =>
+export const decodeCoreSearchProjectionMutationEffect = (input: UnparsedCoreSearchInput) =>
   Schema.decodeUnknownEffect(CoreSearchProjectionMutationSchema, {
     onExcessProperty: 'error',
   })(input).pipe(
@@ -698,7 +940,7 @@ const decodeMutationEffect = (input: UnparsedCoreSearchInput) =>
     Effect.flatMap((mutation) => Effect.fromResult(validateMutation(mutation))),
   );
 
-const decodeReplacementEffect = (input: UnparsedCoreSearchInput) =>
+export const decodeCoreSearchProjectionReplacementEffect = (input: UnparsedCoreSearchInput) =>
   Schema.decodeUnknownEffect(CoreSearchProjectionReplacementSchema, {
     onExcessProperty: 'error',
   })(input).pipe(
@@ -706,41 +948,74 @@ const decodeReplacementEffect = (input: UnparsedCoreSearchInput) =>
     Effect.flatMap((replacement) => Effect.fromResult(validateReplacement(replacement))),
   );
 
+/** Detach caller-owned data before the durable fence can yield; body validation still follows it. */
+export const prepareCoreSearchProjectionChange = Effect.fn('CoreSearch.prepareChange')(function* prepareChange(
+  input: UnparsedCoreSearchInput,
+) {
+  // Capture identity synchronously. A body snapshot failure is retained, not raised, until
+  // the caller has authenticated and committed the invalidation for this exact identity.
+  const prepared = Schema.decodeUnknownResult(CoreSearchApplyChangeEnvelopeSchema, {
+    onExcessProperty: 'error',
+  })(input).pipe(
+    Result.mapError((cause) => invalid('Core Search change is invalid', cause)),
+    Result.flatMap((envelope) =>
+      Schema.decodeUnknownResult(CoreSearchProjectionMutationIdentitySchema)(envelope.mutation).pipe(
+        Result.mapError((cause) => invalid('Core Search change identity is invalid', cause)),
+        Result.map((identity) => ({
+          changeKey: envelope.changeKey,
+          kind: identity.kind,
+          projection: identity.projection === undefined ? undefined : Object.freeze({ ...identity.projection }),
+          ref: Object.freeze({ ...(identity.kind === 'upsert' ? identity.document.ref : identity.ref) }),
+          snapshot: Result.try({
+            catch: (cause) => invalid('Core Search change must be cloneable boundary data', cause),
+            try: () => structuredClone(input),
+          }),
+        })),
+      ),
+    ),
+  );
+  const captured = yield* Effect.fromResult(prepared);
+  const { changeKey, projection, ref } = captured;
+  if (projection === undefined) {
+    return yield* invalid('Core Search applyChange requires a registered projection');
+  }
+  const decode = Effect.fromResult(captured.snapshot).pipe(
+    Effect.flatMap(Schema.decodeUnknownEffect(CoreSearchApplyChangeSchema, { onExcessProperty: 'error' })),
+    Effect.mapError((cause) => invalid('Core Search change does not match its declared contract', cause)),
+    Effect.flatMap(
+      Effect.fn('CoreSearch.validateFencedChange')(function* validateFencedChange({
+        changeKey: decodedChangeKey,
+        expectedProjectionVersion,
+        mutation,
+      }: typeof CoreSearchApplyChangeSchema.Type) {
+        const decodedRef = mutation.kind === 'upsert' ? mutation.document.ref : mutation.ref;
+        const version = mutation.kind === 'upsert' ? mutation.document.projectionVersion : mutation.projectionVersion;
+        if (
+          decodedChangeKey !== changeKey ||
+          mutation.kind !== captured.kind ||
+          !Schema.toEquivalence(CoreSearchResourceRefSchema)(ref, decodedRef) ||
+          mutation.projection === undefined ||
+          !Schema.toEquivalence(CoreSearchProjectionIdentitySchema)(projection, mutation.projection) ||
+          (expectedProjectionVersion !== undefined && expectedProjectionVersion !== version)
+        ) {
+          return yield* invalid('Core Search change differs from its authenticated fence or observation version');
+        }
+        return yield* Effect.fromResult(validateMutation(mutation));
+      }),
+    ),
+  );
+  return Object.freeze({ changeKey, decode, projection, ref });
+});
+
 type Stored = Readonly<{
-  /** Private derived shortlist representation; repair may replace only this. */
-  readonly derived?: CoreSearchDerivedRepresentation;
   readonly document?: CoreSearchProjectionDocument;
   readonly projectionVersion: string;
 }>;
-
-type CoreSearchDerivedRepresentation = ReturnType<typeof deriveCoreSearchRepresentation>;
-
-const deriveStored = (document: CoreSearchProjectionDocument): CoreSearchDerivedRepresentation =>
-  deriveCoreSearchRepresentation(document);
 
 const sameStoredDocument = (current: Stored, next: CoreSearchProjectionDocument | undefined): boolean =>
   current.document === undefined
     ? next === undefined
     : next !== undefined && projectionDocumentEquivalence(current.document, next);
-
-/** A newer target generation cannot roll an existing source edge back to an older observation. */
-export const validateCoreSearchDependencyRevisions = (
-  current: readonly CoreSearchLabelDependency[],
-  next: readonly CoreSearchLabelDependency[],
-): Result.Result<true, CoreSearchProjectionInvalid> => {
-  const prior = new Map(current.map((dependency) => [coreSearchResourceRefKey(dependency.ref), dependency]));
-  for (const dependency of next) {
-    const observed = prior.get(coreSearchResourceRefKey(dependency.ref));
-    if (
-      observed !== undefined &&
-      observed.selectedLegalEntityId === dependency.selectedLegalEntityId &&
-      BigInt(observed.sourceRevision) > BigInt(dependency.sourceRevision)
-    ) {
-      return Result.fail(invalid('Core Search refresh would roll back a source label revision'));
-    }
-  }
-  return Result.succeed(true);
-};
 
 const shouldApplyMutation = (
   current: Stored | undefined,
@@ -762,7 +1037,12 @@ const shouldApplyMutation = (
 };
 
 const shouldReplaceProjection = (
-  prior: Readonly<{ fingerprint: string; version: bigint }> | undefined,
+  prior:
+    | Readonly<{
+        fingerprint: string;
+        version: bigint;
+      }>
+    | undefined,
   version: bigint,
   fingerprint: string,
 ): Result.Result<boolean, CoreSearchProjectionInvalid> => {
@@ -784,15 +1064,7 @@ const mergeReplacementDocuments = (
   for (const document of documents) {
     const existing = current.get(document.ref.resourceId);
     if (existing === undefined || BigInt(existing.projectionVersion) < BigInt(document.projectionVersion)) {
-      const revisions = validateCoreSearchDependencyRevisions(
-        existing?.document?.labelDependencies ?? [],
-        document.labelDependencies ?? [],
-      );
-      if (Result.isFailure(revisions)) {
-        return revisions;
-      }
       current.set(document.ref.resourceId, {
-        derived: deriveStored(document),
         document,
         projectionVersion: document.projectionVersion,
       });
@@ -807,558 +1079,11 @@ const retireMissingDocuments = (current: Map<string, Stored>, replacement: CoreS
   const nextIds = new Set<string>(replacement.documents.map(({ ref }) => ref.resourceId));
   for (const [id, existing] of current) {
     if (!nextIds.has(id) && BigInt(existing.projectionVersion) < BigInt(replacement.rebuildVersion)) {
-      current.set(id, { projectionVersion: replacement.rebuildVersion });
-    }
-  }
-};
-
-const jobKey = (job: CoreSearchLabelRefreshJob): string =>
-  `${coreSearchResourceRefKey(job.sourceRef)}|${job.legalEntityId}|${job.moduleId}`;
-
-/** One committed label-refresh page: a non-empty page advances the keyset; a drained page flips the phase. */
-const advanceLabelRefreshJob = (
-  job: CoreSearchLabelRefreshJob,
-  pageEnd: Option.Option<string>,
-): CoreSearchLabelRefreshJob => {
-  const casVersion = (BigInt(job.casVersion) + 1n).toString();
-  if (Option.isNone(pageEnd)) {
-    return {
-      ...job,
-      casVersion,
-      state: job.state === 'sweeping' ? 'resweep' : 'complete',
-      sweepCursor: job.state === 'sweeping' ? Option.none() : job.sweepCursor,
-    };
-  }
-  return {
-    ...job,
-    casVersion,
-    cursor: job.state === 'sweeping' ? pageEnd : job.cursor,
-    sweepCursor: job.state === 'resweep' ? pageEnd : job.sweepCursor,
-  };
-};
-
-const derivedRepairJobKey = (job: CoreSearchDerivedRepairJob): string =>
-  projectionUnitKey(job.tenantId, job.moduleId, job.resourceType);
-
-const cursorResourceIdOfTuple = (tuple: readonly [string, string]): string => tuple[1];
-
-const derivedRepairCursorId = (value: Option.Option<string>): Option.Option<string> =>
-  Option.flatMap((key: string) => Option.map(cursorResourceIdOfTuple)(decodeCoreSearchLabelRefreshCursorOption(key)))(
-    value,
-  );
-
-const derivedRepairPhaseCursor = (job: CoreSearchDerivedRepairJob): Option.Option<string> =>
-  job.state === 'resweep' ? job.sweepCursor : job.cursor;
-
-/**
- * One committed repair page: a non-empty page advances the phase cursor; a drained page moves the job
- * to the resweep phase, and a drained resweep completes it. The CAS version always advances.
- */
-const advanceDerivedRepairJob = (
-  job: CoreSearchDerivedRepairJob,
-  pageEnd: Option.Option<string>,
-): CoreSearchDerivedRepairJob => {
-  const casVersion = (BigInt(job.casVersion) + 1n).toString();
-  if (Option.isNone(pageEnd)) {
-    return {
-      ...job,
-      casVersion,
-      state: job.state === 'sweeping' ? 'resweep' : 'complete',
-      sweepCursor: job.state === 'sweeping' ? Option.none() : job.sweepCursor,
-    };
-  }
-  const pageEndCursor = Option.some(coreSearchDerivedRepairCursor(job.resourceType, pageEnd.value));
-  return {
-    ...job,
-    casVersion,
-    cursor: job.state === 'sweeping' ? pageEndCursor : job.cursor,
-    sweepCursor: job.state === 'resweep' ? pageEndCursor : job.sweepCursor,
-  };
-};
-
-export const makeInMemoryCoreSearchProjectionStore = (): CoreSearchProjectionStoreService &
-  CoreSearchProjectionRefreshStoreService => {
-  const units = new Map<string, Map<string, Stored>>();
-  const rebuilds = new Map<string, { readonly fingerprint: string; readonly version: bigint }>();
-  // Retained source-revision barrier and durable refresh jobs, keyed exactly as persisted.
-  const barriers = new Map<string, bigint>();
-  const jobs = new Map<string, CoreSearchLabelRefreshJob>();
-  const apply: CoreSearchProjectionStoreService['apply'] = Effect.fn('CoreSearchProjectionStore.apply')(
-    function* applyCoreSearchProjection(input: UnparsedCoreSearchInput, context: OutboxWorkerHandlerContext) {
-      const mutation = yield* decodeMutationEffect(input);
-      const ref = mutation.kind === 'upsert' ? mutation.document.ref : mutation.ref;
-      yield* validateCoreSearchProjectionWorkerContext(context, ref);
-      const version = mutation.kind === 'upsert' ? mutation.document.projectionVersion : mutation.projectionVersion;
-      const unitKey = projectionUnitKey(ref.tenantId, ref.moduleId, ref.resourceType);
-      const rebuild = rebuilds.get(unitKey);
-      if (rebuild !== undefined && BigInt(version) <= rebuild.version) {
-        return yield* Effect.void;
-      }
-      const unit = units.get(unitKey) ?? new Map<string, Stored>();
-      const next: Stored =
-        mutation.kind === 'upsert'
-          ? { derived: deriveStored(mutation.document), document: mutation.document, projectionVersion: version }
-          : { projectionVersion: version };
-      const shouldApply = yield* Effect.fromResult(shouldApplyMutation(unit.get(ref.resourceId), next));
-      if (!shouldApply) {
-        return yield* Effect.void;
-      }
-      const dependencies = next.document?.labelDependencies ?? [];
-      yield* Effect.fromResult(
-        validateCoreSearchDependencyRevisions(
-          unit.get(ref.resourceId)?.document?.labelDependencies ?? [],
-          dependencies,
-        ),
-      );
-      yield* Effect.fromResult(validateCoreSearchLabelBarrier(barriers, dependencies));
-      advanceCoreSearchLabelBarrier(barriers, dependencies);
-      unit.set(ref.resourceId, next);
-      units.set(unitKey, unit);
-      return yield* Effect.void;
-    },
-  );
-  // Match the PostgreSQL scope guard, including tenant-global queries and tenant-wide authority.
-  const queryCandidates: CoreSearchProjectionStoreService['queryCandidates'] = (input, scope, authorization) =>
-    coreSearchQueryMatchesScope(input, scope)
-      ? Effect.sync(() => {
-          const listAccess = authorization?.listAccess;
-          const candidates: CoreSearchProjectionDocument[] = [];
-          for (const candidateType of coreSearchResourceTypes(input)) {
-            for (const { document } of units
-              .get(projectionUnitKey(input.tenantId, input.moduleId, candidateType))
-              ?.values() ?? []) {
-              if (document === undefined || document.selectedLegalEntityId !== input.selectedLegalEntityId) {
-                continue;
-              }
-              if (
-                listAccess === undefined ||
-                searchRowVisible(listAccess, {
-                  assignedPrincipalId: document.assignedPrincipalId,
-                  recordKey: document.ref.resourceId,
-                })
-              ) {
-                candidates.push(document);
-              }
-            }
-          }
-          return candidates;
-        })
-      : Effect.fail(
-          new CoreSearchProjectionUnavailable({
-            code: 'core_search_projection_unavailable',
-            reason: 'Core Search projection is temporarily unavailable',
-          }),
-        );
-  const replace: CoreSearchProjectionStoreService['replace'] = Effect.fn('CoreSearchProjectionStore.replace')(
-    function* replaceCoreSearchProjection(input: UnparsedCoreSearchInput, context: OutboxWorkerHandlerContext) {
-      const replacement = yield* decodeReplacementEffect(input);
-      yield* validateCoreSearchProjectionWorkerContext(context, replacement);
-      const unitKey = projectionUnitKey(replacement.tenantId, replacement.moduleId, replacement.resourceType);
-      const prior = rebuilds.get(unitKey);
-      const version = BigInt(replacement.rebuildVersion);
-      const fingerprint = coreSearchReplacementFingerprint(replacement);
-      const shouldReplace = yield* Effect.fromResult(shouldReplaceProjection(prior, version, fingerprint));
-      if (!shouldReplace) {
-        return yield* Effect.void;
-      }
-      const current = new Map(units.get(unitKey));
-      yield* Effect.fromResult(mergeReplacementDocuments(current, replacement.documents));
-      retireMissingDocuments(current, replacement);
-      units.set(unitKey, current);
-      rebuilds.set(unitKey, { fingerprint, version });
-      return yield* Effect.void;
-    },
-  );
-  const applyBatch: CoreSearchProjectionRefreshStoreService['applyBatch'] = Effect.fn(
-    'CoreSearchProjectionStore.applyBatch',
-  )(function* applyCoreSearchProjectionBatch(input: UnparsedCoreSearchInput, context: OutboxWorkerHandlerContext) {
-    const batch = yield* decodeCoreSearchProjectionBatch(input);
-    yield* validateCoreSearchProjectionRefreshWorkerContext(context, batch);
-    // An equal-version conflict in the last mutation must not commit the first, including its
-    // tombstone or dependency replacement. Stage every unit before making changes visible, and stage
-    // the retained barrier too so a failed batch cannot advance it either.
-    const stagedBarriers = new Map(barriers);
-    const stageMutation = Effect.fn('CoreSearchProjectionStore.stageBatchMutation')(function* stageBatchMutation(
-      staged: Map<string, Map<string, Stored>>,
-      mutation: CoreSearchProjectionMutation,
-    ) {
-      const ref = mutation.kind === 'upsert' ? mutation.document.ref : mutation.ref;
-      const version = mutation.kind === 'upsert' ? mutation.document.projectionVersion : mutation.projectionVersion;
-      const key = projectionUnitKey(ref.tenantId, ref.moduleId, ref.resourceType);
-      const floor = rebuilds.get(key);
-      if (floor !== undefined && BigInt(version) <= floor.version) {
-        return staged;
-      }
-      const unit = staged.get(key) ?? new Map(units.get(key));
-      const next: Stored =
-        mutation.kind === 'upsert'
-          ? { derived: deriveStored(mutation.document), document: mutation.document, projectionVersion: version }
-          : { projectionVersion: version };
-      const current = unit.get(ref.resourceId);
-      if (yield* Effect.fromResult(shouldApplyMutation(current, next))) {
-        const dependencies = next.document?.labelDependencies ?? [];
-        yield* Effect.fromResult(
-          validateCoreSearchDependencyRevisions(current?.document?.labelDependencies ?? [], dependencies),
-        );
-        // Validate and advance in observation order so an older revision later in the same page is rejected.
-        yield* Effect.fromResult(validateCoreSearchLabelBarrier(stagedBarriers, dependencies));
-        advanceCoreSearchLabelBarrier(stagedBarriers, dependencies);
-        unit.set(ref.resourceId, next);
-      }
-      staged.set(key, unit);
-      return staged;
-    });
-    const staged = yield* Effect.reduce(batch.mutations, () => new Map<string, Map<string, Stored>>(), stageMutation);
-    for (const [key, unit] of staged) {
-      units.set(key, unit);
-    }
-    for (const [key, value] of stagedBarriers) {
-      barriers.set(key, value);
-    }
-  });
-  const queryDependents: CoreSearchProjectionRefreshStoreService['queryDependents'] = Effect.fn(
-    'CoreSearchProjectionStore.queryDependents',
-  )(function* queryCoreSearchDependents(input: UnparsedCoreSearchInput, context: OutboxWorkerHandlerContext) {
-    const query = yield* decodeCoreSearchProjectionDependentQuery(input);
-    yield* validateCoreSearchProjectionRefreshWorkerContext(context, query);
-    const documents: CoreSearchProjectionDocument[] = [];
-    for (const unit of units.values()) {
-      for (const { document } of unit.values()) {
-        if (document !== undefined && coreSearchDocumentDependsOn(document, query)) {
-          documents.push(document);
-        }
-      }
-    }
-    if (documents.length > 10_000) {
-      return yield* new CoreSearchProjectionUnavailable({
-        code: 'core_search_projection_unavailable',
-        reason: 'Core Search dependency refresh exceeds its complete work budget',
+      current.set(id, {
+        projectionVersion: replacement.rebuildVersion,
       });
     }
-    return documents.toSorted((left, right) =>
-      coreSearchResourceRefKey(left.ref).localeCompare(coreSearchResourceRefKey(right.ref)),
-    );
-  });
-  const jobDependents = (job: CoreSearchLabelRefreshJob): readonly CoreSearchProjectionDocument[] => {
-    const documents: CoreSearchProjectionDocument[] = [];
-    for (const unit of units.values()) {
-      for (const { document } of unit.values()) {
-        if (
-          document !== undefined &&
-          document.ref.tenantId === job.tenantId &&
-          document.ref.moduleId === job.moduleId &&
-          document.selectedLegalEntityId === job.legalEntityId &&
-          (document.labelDependencies ?? []).some(
-            (dependency) =>
-              dependency.selectedLegalEntityId === job.legalEntityId &&
-              coreSearchResourceRefKey(dependency.ref) === coreSearchResourceRefKey(job.sourceRef),
-          )
-        ) {
-          documents.push(document);
-        }
-      }
-    }
-    return documents.toSorted((left, right) =>
-      compareCoreSearchLabelRefreshCursor(
-        [left.ref.resourceType, left.ref.resourceId],
-        [right.ref.resourceType, right.ref.resourceId],
-      ),
-    );
-  };
-  const openLabelRefresh: CoreSearchProjectionRefreshStoreService['openLabelRefresh'] = Effect.fn(
-    'CoreSearchProjectionStore.openLabelRefresh',
-  )(function* openCoreSearchLabelRefresh(input, context) {
-    const open = yield* decodeCoreSearchLabelRefreshOpen(input);
-    yield* validateCoreSearchProjectionRefreshWorkerContext(context, open);
-    const key = coreSearchLabelBarrierKey(open.sourceRef, open.legalEntityId);
-    const incoming = BigInt(open.sourceRevision);
-    const retained = barriers.get(key);
-    const effective = retained !== undefined && retained > incoming ? retained : incoming;
-    if (retained === undefined || effective > retained) {
-      barriers.set(key, effective);
-    }
-    const identity = `${coreSearchResourceRefKey(open.sourceRef)}|${open.legalEntityId}|${open.moduleId}`;
-    const existing = jobs.get(identity);
-    if (existing === undefined) {
-      const created: CoreSearchLabelRefreshJob = {
-        casVersion: '1',
-        cursor: Option.none(),
-        epoch: '1',
-        legalEntityId: open.legalEntityId,
-        moduleId: open.moduleId,
-        sourceRef: open.sourceRef,
-        sourceRevision: effective.toString(),
-        state: 'sweeping',
-        sweepCursor: Option.none(),
-        tenantId: open.tenantId,
-      };
-      jobs.set(identity, created);
-      return created;
-    }
-    if (BigInt(existing.sourceRevision) >= effective) {
-      return existing;
-    }
-    const advanced: CoreSearchLabelRefreshJob = {
-      ...existing,
-      casVersion: (BigInt(existing.casVersion) + 1n).toString(),
-      cursor: Option.none(),
-      epoch: (BigInt(existing.epoch) + 1n).toString(),
-      sourceRevision: effective.toString(),
-      state: 'sweeping',
-      sweepCursor: Option.none(),
-    };
-    jobs.set(identity, advanced);
-    return advanced;
-  });
-  const readLabelRefreshPage: CoreSearchProjectionRefreshStoreService['readLabelRefreshPage'] = Effect.fn(
-    'CoreSearchProjectionStore.readLabelRefreshPage',
-  )(function* readCoreSearchLabelRefreshPage(input, context) {
-    const query = yield* decodeCoreSearchLabelRefreshPageQuery(input);
-    yield* validateCoreSearchProjectionRefreshWorkerContext(context, query.job);
-    const stored = jobs.get(jobKey(query.job));
-    if (
-      stored === undefined ||
-      stored.epoch !== query.job.epoch ||
-      stored.sourceRevision !== query.job.sourceRevision
-    ) {
-      return yield* invalid('Core Search label refresh token has been superseded');
-    }
-    if (stored.state === 'complete') {
-      return { documents: [], hasMore: false, pageEnd: Option.none() };
-    }
-    const limit = query.limit ?? CORE_SEARCH_LABEL_REFRESH_PAGE_LIMIT;
-    const lower = Option.flatMap(decodeCoreSearchLabelRefreshCursorOption)(
-      stored.state === 'resweep' ? stored.sweepCursor : stored.cursor,
-    );
-    const remaining = jobDependents(stored).filter((document) => {
-      if (Option.isNone(lower)) {
-        return true;
-      }
-      return compareCoreSearchLabelRefreshCursor([document.ref.resourceType, document.ref.resourceId], lower.value) > 0;
-    });
-    const page = remaining.slice(0, limit);
-    const last = page.at(-1);
-    return {
-      documents: page,
-      hasMore: remaining.length > page.length,
-      pageEnd: last === undefined ? Option.none() : Option.some(coreSearchLabelRefreshCursorKey(last.ref)),
-    };
-  });
-  const commitLabelRefreshPage: CoreSearchProjectionRefreshStoreService['commitLabelRefreshPage'] = Effect.fn(
-    'CoreSearchProjectionStore.commitLabelRefreshPage',
-  )(function* commitCoreSearchLabelRefreshPage(input, context) {
-    const commit = yield* decodeCoreSearchLabelRefreshCommit(input);
-    yield* validateCoreSearchProjectionRefreshWorkerContext(context, commit.job);
-    yield* Effect.fromResult(validateCoreSearchLabelRefreshPageCommit(commit));
-    const identity = jobKey(commit.job);
-    const stored = jobs.get(identity);
-    const barrier = barriers.get(coreSearchLabelBarrierKey(commit.job.sourceRef, commit.job.legalEntityId));
-    if (
-      stored === undefined ||
-      stored.epoch !== commit.job.epoch ||
-      stored.casVersion !== commit.job.casVersion ||
-      stored.sourceRevision !== commit.job.sourceRevision ||
-      barrier === undefined ||
-      barrier > BigInt(stored.sourceRevision)
-    ) {
-      return yield* invalid('Core Search label refresh token has been superseded');
-    }
-    const staged = new Map<string, Map<string, Stored>>();
-    const stagedBarriers = new Map(barriers);
-    const stageMutation = Effect.fn('CoreSearchProjectionStore.stageLabelRefreshMutation')(
-      function* stageLabelRefreshMutation(
-        accumulated: Map<string, Map<string, Stored>>,
-        mutation: CoreSearchProjectionMutation,
-      ) {
-        const ref = mutation.kind === 'upsert' ? mutation.document.ref : mutation.ref;
-        const version = mutation.kind === 'upsert' ? mutation.document.projectionVersion : mutation.projectionVersion;
-        const key = projectionUnitKey(ref.tenantId, ref.moduleId, ref.resourceType);
-        const unit = accumulated.get(key) ?? new Map(units.get(key));
-        const next: Stored =
-          mutation.kind === 'upsert'
-            ? { derived: deriveStored(mutation.document), document: mutation.document, projectionVersion: version }
-            : { projectionVersion: version };
-        const current = unit.get(ref.resourceId);
-        if (yield* Effect.fromResult(shouldApplyMutation(current, next))) {
-          const dependencies = next.document?.labelDependencies ?? [];
-          yield* Effect.fromResult(
-            validateCoreSearchDependencyRevisions(current?.document?.labelDependencies ?? [], dependencies),
-          );
-          yield* Effect.fromResult(validateCoreSearchLabelBarrier(stagedBarriers, dependencies));
-          advanceCoreSearchLabelBarrier(stagedBarriers, dependencies);
-          unit.set(ref.resourceId, next);
-        }
-        accumulated.set(key, unit);
-        return accumulated;
-      },
-    );
-    yield* Effect.reduce(commit.mutations, () => staged, stageMutation);
-    for (const [key, unit] of staged) {
-      units.set(key, unit);
-    }
-    for (const [key, value] of stagedBarriers) {
-      barriers.set(key, value);
-    }
-    const nextState = advanceLabelRefreshJob(stored, commit.pageEnd);
-    jobs.set(identity, nextState);
-    return nextState;
-  });
-  const repairDerivedRepresentation: CoreSearchProjectionRefreshStoreService['repairDerivedRepresentation'] = Effect.fn(
-    'CoreSearchProjectionStore.repairDerivedRepresentation',
-  )(function* repairCoreSearchDerivedRepresentation(input, context) {
-    const request = yield* decodeCoreSearchDerivedRepairRequest(input);
-    yield* validateCoreSearchProjectionRefreshWorkerContext(context, request);
-    const limit = request.limit ?? CORE_SEARCH_LABEL_REFRESH_PAGE_LIMIT;
-    const { cursor } = request;
-    const lower = Option.flatMap(decodeCoreSearchLabelRefreshCursorOption)(cursor);
-    if (Option.isSome(cursor) && Option.isNone(lower)) {
-      return yield* invalid('Core Search stamp repair cursor is not canonical');
-    }
-    const lowerId = Option.map(cursorResourceIdOfTuple)(lower);
-    const unit =
-      units.get(projectionUnitKey(request.tenantId, request.moduleId, request.resourceType)) ??
-      new Map<string, Stored>();
-    const entries = [...unit.entries()]
-      .filter(([id, stored]) => stored.document !== undefined && (Option.isNone(lowerId) || id > lowerId.value))
-      .toSorted(([left], [right]) => left.localeCompare(right));
-    const page = entries.slice(0, limit);
-    let repaired = 0;
-    for (const [id, stored] of page) {
-      if (stored.document === undefined) {
-        continue;
-      }
-      const derived = deriveStored(stored.document);
-      if (
-        stored.derived === undefined ||
-        stored.derived.searchFormatVersion !== derived.searchFormatVersion ||
-        stored.derived.searchSourceVersion !== derived.searchSourceVersion ||
-        stored.derived.searchTextV1 !== derived.searchTextV1
-      ) {
-        unit.set(id, { ...stored, derived });
-        repaired += 1;
-      }
-    }
-    const last = page.at(-1)?.[0];
-    const complete = entries.length <= page.length;
-    const result: CoreSearchDerivedRepairResult = {
-      complete,
-      cursor:
-        complete || last === undefined
-          ? Option.none()
-          : Option.some(coreSearchDerivedRepairCursor(request.resourceType, last)),
-      repaired,
-      resweep: request.resweep === true,
-      scanned: page.length,
-    };
-    return result;
-  });
-  const derivedRepairJobs = new Map<string, CoreSearchDerivedRepairJob>();
-  const derivedRepairPageIds = (job: CoreSearchDerivedRepairJob, limit: number): readonly string[] => {
-    const unit =
-      units.get(projectionUnitKey(job.tenantId, job.moduleId, job.resourceType)) ?? new Map<string, Stored>();
-    const lower = derivedRepairCursorId(derivedRepairPhaseCursor(job));
-    return [...unit.entries()]
-      .flatMap(([id, stored]) =>
-        stored.document !== undefined && (Option.isNone(lower) || id > lower.value) ? [id] : [],
-      )
-      .toSorted((left, right) => left.localeCompare(right))
-      .slice(0, limit);
-  };
-  const openDerivedRepairJob: CoreSearchProjectionRefreshStoreService['openDerivedRepairJob'] = Effect.fn(
-    'CoreSearchProjectionStore.openDerivedRepairJob',
-  )(function* openCoreSearchDerivedRepairJob(input, context) {
-    const open = yield* decodeCoreSearchDerivedRepairOpen(input);
-    yield* validateCoreSearchProjectionRefreshWorkerContext(context, open);
-    const key = projectionUnitKey(open.tenantId, open.moduleId, open.resourceType);
-    const plan = planCoreSearchDerivedRepairReopen(open, Option.fromUndefinedOr(derivedRepairJobs.get(key)));
-    if (plan.kind === 'stale') {
-      return yield* invalid('Core Search stamp repair restart request is stale');
-    }
-    if (plan.kind !== 'resume') {
-      derivedRepairJobs.set(key, plan.job);
-    }
-    return plan.job;
-  });
-  const readDerivedRepairPage: CoreSearchProjectionRefreshStoreService['readDerivedRepairPage'] = Effect.fn(
-    'CoreSearchProjectionStore.readDerivedRepairPage',
-  )(function* readCoreSearchDerivedRepairPage(input, context) {
-    const query = yield* decodeCoreSearchDerivedRepairCommit(input);
-    yield* validateCoreSearchProjectionRefreshWorkerContext(context, query.job);
-    const stored = derivedRepairJobs.get(derivedRepairJobKey(query.job));
-    if (stored === undefined || stored.epoch !== query.job.epoch || stored.casVersion !== query.job.casVersion) {
-      return yield* invalid('Core Search stamp repair token has been superseded');
-    }
-    if (stored.state === 'complete') {
-      return { hasMore: false, pageEnd: Option.none(), resourceIds: [] };
-    }
-    const limit = query.limit ?? CORE_SEARCH_LABEL_REFRESH_PAGE_LIMIT;
-    const ids = derivedRepairPageIds(stored, limit + 1);
-    const page = ids.slice(0, limit);
-    const last = page.at(-1);
-    const resourceIds = yield* Schema.decodeUnknownEffect(CoreSearchDerivedRepairResourceIdsSchema)(page).pipe(
-      Effect.mapError((cause) => invalid('Core Search stamp repair page has a non-canonical resource identity', cause)),
-    );
-    const scan: CoreSearchDerivedRepairScan = {
-      hasMore: ids.length > limit,
-      pageEnd:
-        last === undefined ? Option.none() : Option.some(coreSearchDerivedRepairCursor(stored.resourceType, last)),
-      resourceIds,
-    };
-    return scan;
-  });
-  const commitDerivedRepairPage: CoreSearchProjectionRefreshStoreService['commitDerivedRepairPage'] = Effect.fn(
-    'CoreSearchProjectionStore.commitDerivedRepairPage',
-  )(function* commitCoreSearchDerivedRepairPage(input, context) {
-    const commit = yield* decodeCoreSearchDerivedRepairCommit(input);
-    yield* validateCoreSearchProjectionRefreshWorkerContext(context, commit.job);
-    const key = derivedRepairJobKey(commit.job);
-    const stored = derivedRepairJobs.get(key);
-    if (stored === undefined || stored.epoch !== commit.job.epoch || stored.casVersion !== commit.job.casVersion) {
-      return yield* invalid('Core Search stamp repair token has been superseded');
-    }
-    if (stored.state === 'complete') {
-      return { job: stored, repaired: 0, scanned: 0 };
-    }
-    const limit = commit.limit ?? CORE_SEARCH_LABEL_REFRESH_PAGE_LIMIT;
-    const page = derivedRepairPageIds(stored, limit);
-    const unit = units.get(key) ?? new Map<string, Stored>();
-    let repaired = 0;
-    for (const id of page) {
-      const value = unit.get(id);
-      if (value?.document === undefined) {
-        continue;
-      }
-      const derived = deriveStored(value.document);
-      if (
-        value.derived === undefined ||
-        value.derived.searchFormatVersion !== derived.searchFormatVersion ||
-        value.derived.searchSourceVersion !== derived.searchSourceVersion ||
-        value.derived.searchTextV1 !== derived.searchTextV1
-      ) {
-        unit.set(id, { ...value, derived });
-        repaired += 1;
-      }
-    }
-    units.set(key, unit);
-    const nextJob = advanceDerivedRepairJob(stored, Option.fromUndefinedOr(page.at(-1)));
-    derivedRepairJobs.set(key, nextJob);
-    const progress: CoreSearchDerivedRepairProgress = { job: nextJob, repaired, scanned: page.length };
-    return progress;
-  });
-  return Object.freeze({
-    apply,
-    applyBatch,
-    commitDerivedRepairPage,
-    commitLabelRefreshPage,
-    openDerivedRepairJob,
-    openLabelRefresh,
-    queryCandidates,
-    queryDependents,
-    readDerivedRepairPage,
-    readLabelRefreshPage,
-    repairDerivedRepresentation,
-    replace,
-  });
+  }
 };
 
 const isEffectiveTemporalFacet = (temporal: CoreSearchTemporalFacet, key: string, effectiveAt: number): boolean => {
@@ -1421,14 +1146,29 @@ const toHit = (document: CoreSearchProjectionDocument, titleVisible: boolean): C
   return hit;
 };
 
+const substringMatcher =
+  (needle: string) =>
+  (values: readonly string[]): boolean =>
+    values.some((value) => normalize(value).includes(needle));
+
+const projectionTextMatcher = (query: CoreSearchQuery, slots?: ExactLexicalSlots) => {
+  if (slots === undefined) {
+    return substringMatcher(normalize(query.query));
+  }
+  return (values: readonly string[]): boolean => {
+    const surfaces = values.map(encodeExactLexicalSurface);
+    const matchesPhrase = (phrase: string) => surfaces.some((text) => text.includes(phrase));
+    return slots.every((alternatives) => alternatives.some(matchesPhrase));
+  };
+};
+
 const matchDocument = (
   document: CoreSearchProjectionDocument,
-  tokens: readonly string[],
+  matches: (values: readonly string[]) => boolean,
   effectiveAt: number,
   hiddenTextFields: ReadonlySet<CoreSearchTextField>,
 ): CoreSearchProjectionHit | undefined => {
   const hit = toHit(document, !hiddenTextFields.has('title'));
-  const matches = createCoreSearchValueMatcher(tokens);
   const activeValues = (
     values: readonly (typeof CoreSearchTemporalSearchableTextSchema.Type)[] = [],
   ): readonly string[] => {
@@ -1444,30 +1184,1181 @@ const matchDocument = (
   };
   // A denied surface is not a surface: it never contributes a matching term, so a hidden name
   // cannot be guessed, narrowed by prefix or confirmed through the result count.
-  const matchesVisibleText = (
-    staticValues: readonly string[],
-    temporalValues: CoreSearchProjectionDocument['temporalSearchableText'],
-  ): boolean =>
-    matches(staticValues) ||
-    (!hiddenTextFields.has('temporalSearchableText') && matches([...staticValues, ...activeValues(temporalValues)]));
   const visibleText = [
     ...(hiddenTextFields.has('title') ? [] : [document.title]),
     ...(hiddenTextFields.has('searchableText') ? [] : document.searchableText),
+    ...(hiddenTextFields.has('temporalSearchableText') ? [] : activeValues(document.temporalSearchableText)),
   ];
-  if (matchesVisibleText(visibleText, document.temporalSearchableText)) {
+  if (matches(visibleText)) {
     return hit;
   }
   const alias = document.aliases?.find((candidate) =>
-    matchesVisibleText(
-      hiddenTextFields.has('searchableText') ? [] : candidate.searchableText,
-      candidate.temporalSearchableText,
-    ),
+    matches([
+      ...(hiddenTextFields.has('searchableText') ? [] : candidate.searchableText),
+      ...(hiddenTextFields.has('temporalSearchableText') ? [] : activeValues(candidate.temporalSearchableText)),
+    ]),
   );
   if (alias === undefined) {
     return undefined;
   }
-  return alias.kind === 'resource' ? { ...hit, matchedRef: alias.ref } : { ...hit, matchedSubjectRef: alias.ref };
+  return alias.kind === 'resource'
+    ? {
+        ...hit,
+        matchedRef: alias.ref,
+      }
+    : {
+        ...hit,
+        matchedSubjectRef: alias.ref,
+      };
 };
+
+export const decodeProjectionUnit = (input: UnparsedCoreSearchInput) =>
+  Schema.decodeUnknownEffect(CoreSearchProjectionUnitSchema, { onExcessProperty: 'error' })(input).pipe(
+    Effect.mapError((cause) => invalid('Core Search projection unit is invalid', cause)),
+  );
+
+const keyOf = (unit: CoreSearchProjectionUnit) =>
+  projectionUnitKey(unit.tenantId, unit.moduleId, unit.resourceType, unit.projection);
+
+interface CoveredChangeReceipt {
+  readonly advanced: boolean;
+  readonly commandText: string;
+}
+const patchedDocuments = (
+  current: ReadonlyMap<string, CoreSearchProjectionDocument>,
+  patch: CoreSearchStagingPatch,
+) => {
+  const documents = new Map(current);
+  for (const ref of patch.deletes) {
+    documents.delete(ref.resourceId);
+  }
+  for (const document of patch.documents) {
+    documents.set(document.ref.resourceId, document);
+  }
+  return documents;
+};
+
+const latestDocumentVersion = (documents: Iterable<CoreSearchProjectionDocument>, floor: bigint) => {
+  let latest = floor;
+  for (const document of documents) {
+    const version = BigInt(document.projectionVersion);
+    if (version > latest) {
+      latest = version;
+    }
+  }
+  return latest;
+};
+
+const intervalOf = (
+  unit: CoreSearchProjectionUnit,
+  keys: ReadonlyMap<CoreSearchCoveredChange['changeKey'], bigint> | undefined,
+  start: bigint,
+  end: bigint,
+) => {
+  const rows: CoreSearchCoverageInvalidation[] = [];
+  for (const [changeKey, revision] of keys ?? []) {
+    if (revision > start && revision <= end) {
+      rows.push({ changeKey, revision: revision.toString(), unit });
+    }
+  }
+  return rows;
+};
+
+const coveredChangeMatchesFence = (input: CoreSearchCoveredChange, before: CoreSearchGenerationState) =>
+  before.activeRevision === input.expectedActiveRevision &&
+  before.invalidationRevision === input.expectedInvalidationRevision &&
+  before.coveredInvalidationRevision === input.expectedInvalidationRevision;
+
+/** Prepare index rows without publishing them; commit both stores in the same synchronous step. */
+type PrepareIndexCommit = (
+  activeRevision: string,
+  before: CoreSearchGenerationState,
+) => Result.Result<() => void, CoreSearchProjectionInvalid | CoreSearchProjectionUnavailableError>;
+
+type CoreSearchCoveredMutation = CoreSearchCoveredChange['mutations'][number];
+
+type PrepareCoveredChangeIndex = (
+  unit: CoreSearchProjectionUnit,
+  advanced: readonly CoreSearchCoveredMutation[],
+  nextActiveRevision: string | undefined,
+  before: CoreSearchGenerationState,
+) => Result.Result<(() => void) | null, CoreSearchProjectionInvalid | CoreSearchProjectionUnavailableError>;
+
+type CatchUpResult<Value> = Effect.Effect<Value, CoreSearchProjectionInvalid | CoreSearchProjectionUnavailableError>;
+type CatchUpTransition<Command, Value> = (
+  input: Command,
+  context: OutboxWorkerHandlerContext,
+  prepareIndex: PrepareIndexCommit,
+) => CatchUpResult<Value>;
+
+export interface InMemoryCoreSearchCatchUpTransitions {
+  readonly activateCovered: (
+    command: CoreSearchCoveredActivation,
+    context: OutboxWorkerHandlerContext,
+    prepareIndex: (revision: string, tombstones: ReadonlyMap<string, string>) => ReturnType<PrepareIndexCommit>,
+    verifyReplay: (state: CoreSearchGenerationState) => Result.Result<true, CoreSearchProjectionInvalid>,
+  ) => CatchUpResult<CoreSearchGenerationProgress>;
+  readonly applyCoveredChange: (
+    input: CoreSearchCoveredChange,
+    context: OutboxWorkerHandlerContext,
+    prepareIndex: PrepareCoveredChangeIndex,
+  ) => CatchUpResult<CoreSearchGenerationState>;
+  readonly patchStaging: CatchUpTransition<CoreSearchStagingPatch, CoreSearchGenerationProgress>;
+}
+
+// A private slot binds transitions to the factory instance, without a shared registry or a copyable brand.
+class InMemoryProjectionOwner {
+  readonly #transitions: InMemoryCoreSearchCatchUpTransitions;
+
+  constructor(transitions: InMemoryCoreSearchCatchUpTransitions) {
+    this.#transitions = Object.freeze(transitions);
+    // Keep the service a plain object and do not expose the branding constructor.
+    Object.setPrototypeOf(this, Object.prototype);
+  }
+
+  static transitionsOf(
+    owner: Pick<CoreSearchProjectionStoreService, 'apply'>,
+  ): InMemoryCoreSearchCatchUpTransitions | undefined {
+    return #transitions in owner ? owner.#transitions : undefined;
+  }
+}
+
+export const inMemoryCoreSearchCatchUpTransitions = (owner: Pick<CoreSearchProjectionStoreService, 'apply'>) =>
+  InMemoryProjectionOwner.transitionsOf(owner);
+
+export const makeInMemoryCoreSearchProjectionStore = (
+  registrations: readonly CoreSearchProjectionRegistration[] = [],
+) => {
+  const units = new Map<string, Map<string, Stored>>();
+  const revisions = new Map<string, bigint>();
+  const latestVersions = new Map<string, bigint>();
+  const invalidationRevisions = new Map<string, bigint>();
+  const coveredInvalidationRevisions = new Map<string, bigint>();
+  const verifiedCoverage = new Set<string>();
+  const invalidationKeys = new Map<string, Map<CoreSearchCoveredChange['changeKey'], bigint>>();
+  const coveredChanges = new Map<string, Map<string, CoveredChangeReceipt>>();
+  const activeGenerations = new Map<
+    string,
+    {
+      readonly covered?: {
+        readonly command: CoreSearchCoveredActivation;
+        readonly progress: CoreSearchGenerationProgress;
+      };
+      readonly generationKey: string;
+    }
+  >();
+  /** Profile fingerprint pinned to the active generation of a structured unit. */
+  const activeStructuredFingerprints = new Map<string, string>();
+  interface StagedGeneration {
+    readonly command: Extract<
+      CoreSearchGenerationCommand,
+      {
+        readonly kind: 'begin';
+      }
+    >;
+    readonly documents: Map<string, CoreSearchProjectionDocument>;
+    readonly lastPageFingerprint?: string;
+    readonly patches?: ReadonlyMap<string, CoreSearchStagingPatchReceipt & { readonly fingerprint: string }>;
+    readonly progress: CoreSearchGenerationProgress;
+    /** Profile fingerprint resolved at begin; `undefined` for an unstructured generation. */
+    readonly structuredFingerprint: string | undefined;
+  }
+  const stages = Ref.makeUnsafe(new Map<string, StagedGeneration>());
+  const rebuilds = new Map<
+    string,
+    {
+      readonly fingerprint: string;
+      readonly version: bigint;
+    }
+  >();
+  const validateMemoryMutation = Effect.fn('CoreSearchProjectionStore.validateMemoryMutation')(
+    function* validateMemoryMutation(mutation: CoreSearchProjectionMutation, context: OutboxWorkerHandlerContext) {
+      const ref = mutation.kind === 'upsert' ? mutation.document.ref : mutation.ref;
+      yield* validateCoreSearchProjectionWriter(registrations, mutation.projection, ref, context);
+      const binding =
+        mutation.projection === undefined
+          ? undefined
+          : yield* Effect.fromResult(
+              resolveCoreSearchStructuredProfile(
+                findCoreSearchProjectionRegistration(registrations, mutation.projection, ref),
+                {
+                  moduleId: ref.moduleId,
+                  projection: mutation.projection,
+                  resourceType: ref.resourceType,
+                  tenantId: ref.tenantId,
+                },
+              ),
+            );
+      if (binding !== undefined) {
+        // A change lands in the active generation, which was built with the profile pinned to it.
+        yield* Effect.fromResult(
+          validateCoreSearchStructuredPin(
+            activeStructuredFingerprints.get(
+              projectionUnitKey(ref.tenantId, ref.moduleId, ref.resourceType, mutation.projection),
+            ),
+            binding,
+          ),
+        );
+      }
+      if (mutation.kind === 'upsert') {
+        yield* Effect.fromResult(validateCoreSearchStructuredDocument(mutation.document, binding));
+      }
+    },
+  );
+  const planMemoryMutation = (
+    mutation: CoreSearchProjectionMutation,
+    unitKey: string,
+    unit: ReadonlyMap<string, Stored>,
+  ) => {
+    const ref = mutation.kind === 'upsert' ? mutation.document.ref : mutation.ref;
+    const version = mutation.kind === 'upsert' ? mutation.document.projectionVersion : mutation.projectionVersion;
+    const rebuild = rebuilds.get(unitKey);
+    if (rebuild !== undefined && BigInt(version) <= rebuild.version) {
+      return mutation.projection === undefined
+        ? Result.succeed(null)
+        : Result.fail(invalid('Core Search registered change has a stale technical projection version'));
+    }
+    const next: Stored =
+      mutation.kind === 'upsert'
+        ? {
+            document: mutation.document,
+            projectionVersion: version,
+          }
+        : {
+            projectionVersion: version,
+          };
+    const prior = unit.get(ref.resourceId);
+    if (mutation.projection !== undefined && prior !== undefined && BigInt(prior.projectionVersion) > BigInt(version)) {
+      return Result.fail(invalid('Core Search registered change is older than its persisted technical version'));
+    }
+    const decision = shouldApplyMutation(prior, next);
+    if (Result.isFailure(decision)) {
+      return Result.fail(decision.failure);
+    }
+    if (!decision.success) {
+      return Result.succeed(null);
+    }
+    return Result.succeed({ id: ref.resourceId, row: next });
+  };
+  const applyMutation = Effect.fn('CoreSearchProjectionStore.applyMutation')(function* applyCoreSearchProjection(
+    mutation: CoreSearchProjectionMutation,
+    context: OutboxWorkerHandlerContext,
+    expectedInvalidationRevision?: string,
+  ) {
+    yield* validateMemoryMutation(mutation, context);
+    const ref = mutation.kind === 'upsert' ? mutation.document.ref : mutation.ref;
+    const key = projectionUnitKey(ref.tenantId, ref.moduleId, ref.resourceType, mutation.projection);
+    yield* Effect.sync(() => {
+      if (
+        expectedInvalidationRevision !== undefined &&
+        (invalidationRevisions.get(key) ?? 0n).toString() !== expectedInvalidationRevision
+      ) {
+        return Result.fail(invalid('Core Search change lost its invalidation fence to a newer observation'));
+      }
+      const unit = units.get(key) ?? new Map<string, Stored>();
+      return Result.map(planMemoryMutation(mutation, key, unit), (plan) => {
+        if (plan === null) {
+          return;
+        }
+        unit.set(plan.id, plan.row);
+        units.set(key, unit);
+        const latest = latestVersions.get(key) ?? 0n;
+        const version = BigInt(plan.row.projectionVersion);
+        latestVersions.set(key, version > latest ? version : latest);
+        revisions.set(key, (revisions.get(key) ?? 0n) + 1n);
+      });
+    }).pipe(Effect.flatMap(Effect.fromResult));
+  });
+
+  const apply: CoreSearchProjectionStoreService['apply'] = (input, context) =>
+    decodeCoreSearchProjectionMutationEffect(input).pipe(
+      Effect.flatMap((mutation) =>
+        mutation.projection === undefined
+          ? applyMutation(mutation, context)
+          : Effect.fail(invalid('Registered Core Search changes require applyChange and a durable invalidation')),
+      ),
+    );
+  const loadCandidates = Effect.fn('CoreSearchProjectionStore.loadCandidatesMemory')(function* queryMemoryCandidates(
+    input: CoreSearchQuery,
+    scope: OperationalScope,
+    authorization: CoreSearchAuthorization | undefined,
+    mode: 'candidates' | 'page',
+  ) {
+    const key = projectionUnitKey(input.tenantId, input.moduleId, input.resourceType, input.projection);
+    if (
+      !coreSearchQueryMatchesScope(input, scope) ||
+      !coreSearchRegistrationAllowsRead(
+        registrations,
+        input,
+        mode === 'page' && authorization?.titleEvidence !== undefined,
+      ) ||
+      (invalidationRevisions.get(key) ?? 0n) > (coveredInvalidationRevisions.get(key) ?? 0n) ||
+      (input.projection !== undefined && !verifiedCoverage.has(key))
+    ) {
+      return yield* new CoreSearchProjectionUnavailable({
+        code: 'core_search_projection_unavailable',
+        reason: projectionUnavailableReason,
+      });
+    }
+    return [...(units.get(key)?.values() ?? [])].flatMap(({ document }) => {
+      if (document === undefined || document.selectedLegalEntityId !== input.selectedLegalEntityId) {
+        return [];
+      }
+      return authorization?.listAccess === undefined ||
+        searchRowVisible(authorization.listAccess, {
+          assignedPrincipalId: document.assignedPrincipalId,
+          recordKey: document.ref.resourceId,
+        })
+        ? [document]
+        : [];
+    });
+  });
+  const queryCandidates: CoreSearchProjectionStoreService['queryCandidates'] = (input, scope, authorization) =>
+    loadCandidates(input, scope, authorization, 'candidates');
+  const replace: CoreSearchProjectionStoreService['replace'] = Effect.fn('CoreSearchProjectionStore.replace')(
+    function* replaceCoreSearchProjection(input: UnparsedCoreSearchInput, context: OutboxWorkerHandlerContext) {
+      const replacement = yield* decodeCoreSearchProjectionReplacementEffect(input);
+      if (replacement.projection !== undefined) {
+        return yield* invalid('Registered projections require staged complete-generation activation');
+      }
+      yield* validateCoreSearchProjectionWorkerContext(context, replacement);
+      const unitKey = projectionUnitKey(replacement.tenantId, replacement.moduleId, replacement.resourceType);
+      const prior = rebuilds.get(unitKey);
+      const version = BigInt(replacement.rebuildVersion);
+      const fingerprint = coreSearchReplacementFingerprint(replacement);
+      const shouldReplace = yield* Effect.fromResult(shouldReplaceProjection(prior, version, fingerprint));
+      if (!shouldReplace) {
+        return yield* Effect.void;
+      }
+      const current = new Map(units.get(unitKey));
+      yield* Effect.fromResult(mergeReplacementDocuments(current, replacement.documents));
+      retireMissingDocuments(current, replacement);
+      units.set(unitKey, current);
+      rebuilds.set(unitKey, {
+        fingerprint,
+        version,
+      });
+      revisions.set(unitKey, (revisions.get(unitKey) ?? 0n) + 1n);
+      return yield* Effect.void;
+    },
+  );
+  const beginMemoryGeneration = Effect.fn('CoreSearchProjectionStore.beginMemoryGeneration')(
+    function* beginMemoryGeneration(
+      command: Extract<
+        CoreSearchGenerationCommand,
+        {
+          readonly kind: 'begin';
+        }
+      >,
+      key: string,
+      revision: bigint,
+      existing: StagedGeneration | undefined,
+      binding: CoreSearchStructuredBinding | undefined,
+    ) {
+      if (
+        BigInt(command.expectedActiveRevision) !== revision ||
+        BigInt(command.expectedInvalidationRevision) !== (invalidationRevisions.get(key) ?? 0n) ||
+        command.generationKey === activeGenerations.get(key)?.generationKey ||
+        BigInt(command.rebuildVersion) <= (latestVersions.get(key) ?? 0n)
+      ) {
+        return yield* invalid('Core Search generation begin has a stale active fence or version');
+      }
+      if (existing?.command.generationKey === command.generationKey) {
+        if (
+          existing.command.rebuildVersion !== command.rebuildVersion ||
+          existing.command.expectedActiveRevision !== command.expectedActiveRevision ||
+          existing.command.expectedInvalidationRevision !== command.expectedInvalidationRevision ||
+          existing.command.expectedDocumentCount !== command.expectedDocumentCount
+        ) {
+          return yield* invalid('Core Search generation identity is reused for different coverage');
+        }
+        return { ...existing.progress };
+      }
+      const progress: CoreSearchGenerationProgress = {
+        activeRevision: revision.toString(),
+        digest: CORE_SEARCH_EMPTY_GENERATION_DIGEST,
+        documentCount: 0,
+        generationKey: command.generationKey,
+        nextPage: 0,
+        status: 'staging',
+      };
+      const committed = yield* Ref.modify(stages, (current): readonly [boolean, Map<string, StagedGeneration>] => {
+        if (
+          current.get(key) !== existing ||
+          (revisions.get(key) ?? 0n) !== revision ||
+          (invalidationRevisions.get(key) ?? 0n).toString() !== command.expectedInvalidationRevision
+        ) {
+          return [false, current];
+        }
+        return [
+          true,
+          new Map(current).set(key, {
+            command,
+            documents: new Map(),
+            progress,
+            structuredFingerprint: binding?.fingerprint,
+          }),
+        ];
+      });
+      if (!committed) {
+        return yield* invalid('Core Search generation changed while its begin was validated');
+      }
+      return progress;
+    },
+  );
+  const stageMemoryGeneration = Effect.fn('CoreSearchProjectionStore.stageMemoryGeneration')(
+    function* stageMemoryGeneration(
+      command: Extract<
+        CoreSearchGenerationCommand,
+        {
+          readonly kind: 'stage';
+        }
+      >,
+      key: string,
+      existing: StagedGeneration,
+      binding: CoreSearchStructuredBinding | undefined,
+    ) {
+      const fingerprint = coreSearchGenerationPageFingerprint(command.documents);
+      if (command.page === existing.progress.nextPage - 1 && fingerprint === existing.lastPageFingerprint) {
+        return { ...existing.progress };
+      }
+      if (
+        command.page !== existing.progress.nextPage ||
+        (existing.command.expectedDocumentCount !== undefined &&
+          existing.progress.documentCount + command.documents.length > existing.command.expectedDocumentCount)
+      ) {
+        return yield* invalid('Core Search generation page is out of order or exceeds declared coverage');
+      }
+      const documents = new Map(existing.documents);
+      yield* Effect.forEach(
+        command.documents,
+        Effect.fn('CoreSearchProjectionStore.stageMemoryDocument')(function* stageMemoryDocument(
+          document: CoreSearchProjectionDocument,
+        ) {
+          yield* Effect.fromResult(validateCoreSearchProjectionDocument(document, command));
+          yield* Effect.fromResult(validateCoreSearchStructuredDocument(document, binding));
+          if (
+            documents.has(document.ref.resourceId) ||
+            BigInt(document.projectionVersion) > BigInt(existing.command.rebuildVersion)
+          ) {
+            return yield* invalid('Core Search generation contains a duplicate or newer source resource');
+          }
+          documents.set(document.ref.resourceId, document);
+          return yield* Effect.void;
+        }),
+        {
+          concurrency: 1,
+          discard: true,
+        },
+      );
+      const progress: CoreSearchGenerationProgress = {
+        ...existing.progress,
+        digest: coreSearchGenerationDigest(existing.progress.digest, fingerprint),
+        documentCount: documents.size,
+        nextPage: existing.progress.nextPage + 1,
+      };
+      const committed = yield* Ref.modify(stages, (current): readonly [boolean, Map<string, StagedGeneration>] => {
+        if (
+          current.get(key) !== existing ||
+          (revisions.get(key) ?? 0n).toString() !== existing.command.expectedActiveRevision ||
+          (invalidationRevisions.get(key) ?? 0n).toString() !== existing.command.expectedInvalidationRevision
+        ) {
+          return [false, current];
+        }
+        return [
+          true,
+          new Map(current).set(key, {
+            ...existing,
+            documents,
+            lastPageFingerprint: fingerprint,
+            progress,
+          }),
+        ];
+      });
+      if (!committed) {
+        return yield* invalid('Core Search generation changed while its page was validated');
+      }
+      return progress;
+    },
+  );
+  const activateMemoryGeneration = Effect.fn('CoreSearchProjectionStore.activateMemoryGeneration')(
+    function* activateMemoryGeneration(
+      command: Extract<
+        CoreSearchGenerationCommand,
+        {
+          readonly kind: 'activate';
+        }
+      >,
+      key: string,
+      revision: bigint,
+      existing: StagedGeneration,
+      context: OutboxWorkerHandlerContext,
+      covered?: CoreSearchCoveredActivation,
+      publish?: () => void,
+      tombstones?: ReadonlyMap<string, string>,
+    ) {
+      if (
+        existing.progress.documentCount !== command.expectedDocumentCount ||
+        (existing.patches === undefined &&
+          existing.command.expectedDocumentCount !== undefined &&
+          existing.progress.documentCount !== existing.command.expectedDocumentCount) ||
+        command.expectedInvalidationRevision !== existing.command.expectedInvalidationRevision ||
+        command.expectedActiveRevision !== existing.command.expectedActiveRevision ||
+        command.expectedDigest !== existing.progress.digest
+      ) {
+        return yield* invalid('Core Search generation requires complete coverage, digest and expected active fence');
+      }
+      const registration = findCoreSearchProjectionRegistration(registrations, command.projection, command);
+      if (registration === undefined) {
+        return yield* invalid('Core Search generation writer is not registered');
+      }
+      const coveredActivation = covered === undefined ? undefined : structuredClone(covered);
+      yield* registration.validateCoverage(
+        freezeCoverageEvidence({
+          ...(covered === undefined ? command : structuredClone(covered)),
+          documentCount: existing.documents.size,
+          rebuildVersion: existing.command.rebuildVersion,
+        }),
+        context,
+      );
+      const progress: CoreSearchGenerationProgress = {
+        ...existing.progress,
+        activeRevision: (revision + 1n).toString(),
+        status: 'active',
+      };
+      const committed = yield* Ref.modify(stages, (current): readonly [boolean, Map<string, StagedGeneration>] => {
+        if (
+          (revisions.get(key) ?? 0n) !== revision ||
+          current.get(key) !== existing ||
+          (invalidationRevisions.get(key) ?? 0n).toString() !==
+            (covered?.coveredInvalidationRevision ?? existing.command.expectedInvalidationRevision)
+        ) {
+          return [false, current];
+        }
+        const promoted = new Map<string, Stored>();
+        for (const [id, version] of tombstones ?? []) {
+          promoted.set(id, { projectionVersion: version });
+        }
+        for (const [id, document] of existing.documents) {
+          promoted.set(id, { document, projectionVersion: document.projectionVersion });
+        }
+        units.set(key, promoted);
+        rebuilds.set(key, {
+          fingerprint: existing.progress.digest,
+          version: BigInt(existing.command.rebuildVersion),
+        });
+        revisions.set(key, revision + 1n);
+        const baseline = covered === undefined ? 0n : (latestVersions.get(key) ?? 0n);
+        const rebuildVersion = BigInt(existing.command.rebuildVersion);
+        latestVersions.set(
+          key,
+          latestDocumentVersion(existing.documents.values(), rebuildVersion > baseline ? rebuildVersion : baseline),
+        );
+        const pointer = { generationKey: command.generationKey };
+        activeGenerations.set(
+          key,
+          coveredActivation === undefined ? pointer : { ...pointer, covered: { command: coveredActivation, progress } },
+        );
+        if (existing.structuredFingerprint === undefined) {
+          activeStructuredFingerprints.delete(key);
+        } else {
+          activeStructuredFingerprints.set(key, existing.structuredFingerprint);
+        }
+        verifiedCoverage.add(key);
+        coveredInvalidationRevisions.set(key, invalidationRevisions.get(key) ?? 0n);
+        publish?.();
+        return [true, new Map(current).set(key, { ...existing, progress })];
+      });
+      if (!committed) {
+        return yield* invalid('Core Search generation changed while coverage was validated');
+      }
+      return covered === undefined ? progress : { ...progress };
+    },
+  );
+  const isActiveGenerationReplay = (
+    command: CoreSearchGenerationCommand,
+    existing: StagedGeneration,
+    revision: bigint,
+    key: string,
+  ): boolean =>
+    command.kind === 'activate' &&
+    command.expectedDigest === existing.progress.digest &&
+    command.expectedActiveRevision === existing.command.expectedActiveRevision &&
+    command.expectedDocumentCount === existing.progress.documentCount &&
+    command.expectedInvalidationRevision === existing.command.expectedInvalidationRevision &&
+    (invalidationRevisions.get(key) ?? 0n).toString() === command.expectedInvalidationRevision &&
+    revision.toString() === existing.progress.activeRevision;
+  const rebuildGeneration: CoreSearchProjectionStoreService['rebuildGeneration'] = Effect.fn(
+    'CoreSearchProjectionStore.rebuildGeneration',
+  )(function* rebuildCoreSearchGeneration(input: UnparsedCoreSearchInput, context: OutboxWorkerHandlerContext) {
+    const command = yield* Schema.decodeUnknownEffect(CoreSearchGenerationCommandSchema, {
+      onExcessProperty: 'error',
+    })(input).pipe(Effect.mapError((cause) => invalid('Core Search generation command is invalid', cause)));
+    yield* validateCoreSearchProjectionWriter(registrations, command.projection, command, context);
+    const key = projectionUnitKey(command.tenantId, command.moduleId, command.resourceType, command.projection);
+    const revision = revisions.get(key) ?? 0n;
+    const existing = Ref.getUnsafe(stages).get(key);
+    const binding = yield* Effect.fromResult(
+      resolveCoreSearchStructuredProfile(
+        findCoreSearchProjectionRegistration(registrations, command.projection, command),
+        {
+          moduleId: command.moduleId,
+          projection: command.projection,
+          resourceType: command.resourceType,
+          tenantId: command.tenantId,
+        },
+      ),
+    );
+    if (command.kind === 'begin') {
+      return yield* beginMemoryGeneration(command, key, revision, existing, binding);
+    }
+    if (existing === undefined || existing.command.generationKey !== command.generationKey) {
+      return yield* invalid('Core Search generation does not match the staged scope');
+    }
+    if (existing.progress.status === 'active') {
+      if (isActiveGenerationReplay(command, existing, revision, key)) {
+        return { ...existing.progress };
+      }
+      return yield* invalid('Core Search generation is already active');
+    }
+    if (
+      BigInt(existing.command.expectedActiveRevision) !== revision ||
+      BigInt(existing.command.expectedInvalidationRevision) !== (invalidationRevisions.get(key) ?? 0n)
+    ) {
+      return yield* invalid('Core Search active projection changed during generation; rebuild must be reconciled');
+    }
+    yield* Effect.fromResult(validateCoreSearchStructuredPin(existing.structuredFingerprint, binding));
+    return command.kind === 'stage'
+      ? yield* stageMemoryGeneration(command, key, existing, binding)
+      : yield* activateMemoryGeneration(command, key, revision, existing, context);
+  });
+  const stateFor = (key: string): CoreSearchGenerationState => {
+    const state = {
+      activeGenerationKey: activeGenerations.get(key)?.generationKey ?? 'live',
+      activeRevision: (revisions.get(key) ?? 0n).toString(),
+      coverageVerified: verifiedCoverage.has(key),
+      coveredInvalidationRevision: (coveredInvalidationRevisions.get(key) ?? 0n).toString(),
+      invalidationRevision: (invalidationRevisions.get(key) ?? 0n).toString(),
+      latestProjectionVersion: (latestVersions.get(key) ?? 0n).toString(),
+      rebuildVersion: rebuilds.get(key)?.version.toString() ?? '0',
+    };
+    const stage = Ref.getUnsafe(stages).get(key);
+    return stage === undefined
+      ? state
+      : {
+          ...state,
+          stage: {
+            ...stage.progress,
+            activeRevision: state.activeRevision,
+          },
+        };
+  };
+  const readGeneration: CoreSearchProjectionStoreService['readGeneration'] = Effect.fn(
+    'CoreSearchProjectionStore.readGenerationMemory',
+  )(function* readMemoryGeneration(input: UnparsedCoreSearchInput, scope: OperationalScope) {
+    const unit = yield* Schema.decodeUnknownEffect(CoreSearchProjectionUnitSchema, {
+      onExcessProperty: 'error',
+    })(input).pipe(Effect.mapError((cause) => invalid('Core Search projection unit is invalid', cause)));
+    if (
+      unit.tenantId !== scope.tenantId ||
+      findCoreSearchProjectionRegistration(registrations, unit.projection, unit) === undefined
+    ) {
+      return yield* new CoreSearchProjectionUnavailable({
+        code: 'core_search_projection_unavailable',
+        reason: projectionUnavailableReason,
+      });
+    }
+    return stateFor(projectionUnitKey(unit.tenantId, unit.moduleId, unit.resourceType, unit.projection));
+  });
+  const readGenerationForWorker: CoreSearchProjectionStoreService['readGenerationForWorker'] = Effect.fn(
+    'CoreSearchProjectionStore.readGenerationForWorkerMemory',
+  )(function* readWorkerGeneration(input, context) {
+    const unit = yield* decodeProjectionUnit(input);
+    yield* validateCoreSearchProjectionWriter(registrations, unit.projection, unit, context);
+    return stateFor(projectionUnitKey(unit.tenantId, unit.moduleId, unit.resourceType, unit.projection));
+  });
+  const invalidate: CoreSearchProjectionStoreService['invalidate'] = Effect.fn(
+    'CoreSearchProjectionStore.invalidateMemory',
+  )(function* invalidateMemoryProjection(input: UnparsedCoreSearchInput, context: OutboxWorkerHandlerContext) {
+    const parsed = yield* Schema.decodeUnknownEffect(CoreSearchInvalidationSchema, {
+      onExcessProperty: 'error',
+    })(input).pipe(Effect.mapError((cause) => invalid('Core Search invalidation is invalid', cause)));
+    yield* validateCoreSearchProjectionWriter(registrations, parsed.projection, parsed, context);
+    const key = projectionUnitKey(parsed.tenantId, parsed.moduleId, parsed.resourceType, parsed.projection);
+    if (coveredChanges.get(key)?.has(parsed.changeKey) === true) {
+      return yield* invalid('Core Search invalidation key was already used by a covered change');
+    }
+    const keys = invalidationKeys.get(key) ?? new Map<CoreSearchCoveredChange['changeKey'], bigint>();
+    const prior = keys.get(parsed.changeKey);
+    if (prior !== undefined) {
+      return {
+        invalidationRevision: prior.toString(),
+      };
+    }
+    const revision = (invalidationRevisions.get(key) ?? 0n) + 1n;
+    keys.set(parsed.changeKey, revision);
+    invalidationKeys.set(key, keys);
+    invalidationRevisions.set(key, revision);
+    return {
+      invalidationRevision: revision.toString(),
+    };
+  });
+  const applyChange: CoreSearchProjectionStoreService['applyChange'] = Effect.fn(
+    'CoreSearchProjectionStore.applyChangeMemory',
+  )(function* applyMemoryChange(input: UnparsedCoreSearchInput, context: OutboxWorkerHandlerContext) {
+    const authenticated = yield* prepareCoreSearchProjectionChange(input);
+    const { changeKey, projection, ref } = authenticated;
+    const fence = yield* invalidate(
+      { changeKey, moduleId: ref.moduleId, projection, resourceType: ref.resourceType, tenantId: ref.tenantId },
+      context,
+    );
+    const mutation = yield* authenticated.decode;
+    yield* applyMutation(mutation, context, fence.invalidationRevision);
+    return fence;
+  });
+  const checkpoint: CoreSearchProjectionStoreService['checkpoint'] = Effect.fn(
+    'CoreSearchProjectionStore.checkpointMemory',
+  )(function* checkpointMemoryProjection(input: UnparsedCoreSearchInput, context: OutboxWorkerHandlerContext) {
+    const parsed = yield* Schema.decodeUnknownEffect(CoreSearchCheckpointSchema, {
+      onExcessProperty: 'error',
+    })(input).pipe(Effect.mapError((cause) => invalid('Core Search checkpoint is invalid', cause)));
+    yield* validateCoreSearchProjectionWriter(registrations, parsed.projection, parsed, context);
+    const key = projectionUnitKey(parsed.tenantId, parsed.moduleId, parsed.resourceType, parsed.projection);
+    const state = stateFor(key);
+    if (
+      (!units.has(key) && !Ref.getUnsafe(stages).has(key) && !invalidationRevisions.has(key)) ||
+      state.activeRevision !== parsed.expectedActiveRevision ||
+      state.invalidationRevision !== parsed.expectedInvalidationRevision
+    ) {
+      return yield* invalid('Core Search checkpoint lost its active or invalidation fence');
+    }
+    const registration = findCoreSearchProjectionRegistration(registrations, parsed.projection, parsed);
+    if (registration === undefined) {
+      return yield* invalid('Core Search checkpoint writer is not registered');
+    }
+    const rebuild = rebuilds.get(key);
+    yield* registration.validateCoverage(
+      freezeCoverageEvidence({
+        ...parsed,
+        documentCount: [...(units.get(key)?.values() ?? [])].filter((row) => row.document !== undefined).length,
+        expectedDigest: rebuild?.fingerprint ?? CORE_SEARCH_EMPTY_GENERATION_DIGEST,
+        generationKey: state.activeGenerationKey,
+        kind: 'checkpoint',
+        rebuildVersion: rebuild?.version.toString() ?? '0',
+      }),
+      context,
+    );
+    if (
+      (revisions.get(key) ?? 0n).toString() !== parsed.expectedActiveRevision ||
+      (invalidationRevisions.get(key) ?? 0n).toString() !== parsed.expectedInvalidationRevision
+    ) {
+      return yield* invalid('Core Search projection changed while checkpoint coverage was validated');
+    }
+    coveredInvalidationRevisions.set(key, BigInt(parsed.expectedInvalidationRevision));
+    verifiedCoverage.add(key);
+    return stateFor(key);
+  });
+  const planCoveredMutations = Effect.fn('CoreSearchProjectionStore.planCoveredMutations')(
+    function* planCoveredMutations(
+      mutations: readonly CoreSearchCoveredMutation[],
+      key: string,
+      binding: CoreSearchStructuredBinding | undefined,
+    ) {
+      const prospective = new Map(units.get(key));
+      const advanced: CoreSearchCoveredMutation[] = [];
+      let latest = latestVersions.get(key) ?? 0n;
+      const planMember = Effect.fn('CoreSearchProjectionStore.planCoveredMember')(function* planMember(
+        mutation: CoreSearchCoveredMutation,
+      ) {
+        if (mutation.kind === 'upsert') {
+          yield* Effect.fromResult(validateCoreSearchStructuredDocument(mutation.document, binding));
+        }
+        const plan = yield* Effect.fromResult(planMemoryMutation(mutation, key, prospective));
+        if (plan !== null) {
+          prospective.set(plan.id, plan.row);
+          advanced.push(mutation);
+          const version = BigInt(plan.row.projectionVersion);
+          latest = version > latest ? version : latest;
+        }
+      });
+      yield* Effect.forEach(mutations, planMember, { concurrency: 1, discard: true });
+      return { advanced, latest, prospective };
+    },
+  );
+  const applyCoveredChange = Effect.fn('CoreSearchProjectionStore.applyCoveredChangeMemory')(
+    function* applyCoveredChangeMemory(
+      input: CoreSearchCoveredChange,
+      context: OutboxWorkerHandlerContext,
+      prepareIndex: PrepareCoveredChangeIndex,
+    ) {
+      const { changeKey, coverage, expectedActiveRevision, expectedInvalidationRevision, mutations } = input;
+      const [first] = mutations;
+      const ref = first.kind === 'upsert' ? first.document.ref : first.ref;
+      const unit = copyProjectionUnit({ ...ref, projection: first.projection });
+      const commandText = coreSearchStableJson(input);
+      const key = keyOf(unit);
+      yield* validateCoreSearchProjectionWriter(registrations, unit.projection, unit, context);
+      const before = stateFor(key);
+      const prior = coveredChanges.get(key)?.get(changeKey);
+      if (prior !== undefined) {
+        return prior.commandText === commandText
+          ? before
+          : yield* invalid('Core Search covered change key was reused with a different payload');
+      }
+      if (!coveredChangeMatchesFence(input, before) || invalidationKeys.get(key)?.has(changeKey) === true) {
+        return yield* invalid('Core Search covered change differs from its active, invalidation, or observation fence');
+      }
+      const registration = findCoreSearchProjectionRegistration(registrations, unit.projection, unit);
+      if (registration === undefined) {
+        return yield* invalid('Core Search covered change writer is not registered');
+      }
+      const binding = yield* Effect.fromResult(resolveCoreSearchStructuredProfile(registration, unit));
+      yield* Effect.fromResult(validateCoreSearchStructuredPin(activeStructuredFingerprints.get(key), binding));
+      const { advanced, latest, prospective } = yield* planCoveredMutations(mutations, key, binding);
+      const changed = advanced.length > 0;
+      const activeRevision = BigInt(before.activeRevision) + BigInt(changed);
+      const invalidationRevision = BigInt(before.invalidationRevision) + 1n;
+      const publish = yield* Effect.fromResult(
+        prepareIndex(unit, advanced, changed ? activeRevision.toString() : undefined, before),
+      );
+      const rebuild = rebuilds.get(key);
+      yield* registration.validateCoverage(
+        freezeCoverageEvidence({
+          ...unit,
+          coverage: structuredClone(coverage),
+          documentCount: [...prospective.values()].filter((row) => row.document !== undefined).length,
+          expectedActiveRevision: activeRevision.toString(),
+          expectedDigest: rebuild?.fingerprint ?? CORE_SEARCH_EMPTY_GENERATION_DIGEST,
+          expectedInvalidationRevision: invalidationRevision.toString(),
+          generationKey: before.activeGenerationKey,
+          kind: 'checkpoint',
+          rebuildVersion: before.rebuildVersion,
+        }),
+        context,
+      );
+      if (
+        (revisions.get(key) ?? 0n).toString() !== expectedActiveRevision ||
+        (invalidationRevisions.get(key) ?? 0n).toString() !== expectedInvalidationRevision
+      ) {
+        return yield* invalid('Core Search projection changed while covered change was validated');
+      }
+      if (changed) {
+        units.set(key, prospective);
+        latestVersions.set(key, latest);
+        revisions.set(key, activeRevision);
+      }
+      const keys = invalidationKeys.get(key) ?? new Map<CoreSearchCoveredChange['changeKey'], bigint>();
+      invalidationKeys.set(key, keys.set(changeKey, invalidationRevision));
+      invalidationRevisions.set(key, invalidationRevision);
+      coveredInvalidationRevisions.set(key, invalidationRevision);
+      verifiedCoverage.add(key);
+      const receipts = coveredChanges.get(key) ?? new Map<string, CoveredChangeReceipt>();
+      coveredChanges.set(key, receipts.set(changeKey, { advanced: changed, commandText }));
+      publish?.();
+      return stateFor(key);
+    },
+  );
+
+  const patchStaging = Effect.fn('CoreSearchProjectionStore.patchStagingMemory')(function* patchStagingMemory(
+    patch: CoreSearchStagingPatch,
+    context: OutboxWorkerHandlerContext,
+    prepareIndex: PrepareIndexCommit,
+  ) {
+    const unit = copyProjectionUnit(patch);
+    yield* validateCoreSearchProjectionWriter(registrations, unit.projection, unit, context);
+    const key = keyOf(unit);
+    const existing = Ref.getUnsafe(stages).get(key);
+    if (existing?.command.generationKey !== patch.generationKey || existing.progress.status !== 'staging') {
+      return yield* invalid('Core Search patch requires the matching inactive generation');
+    }
+    const fingerprint = Hex.encode(
+      sha256(utf8ToBytes(coreSearchStableJson({ deletes: patch.deletes, documents: patch.documents }))),
+    );
+    const prior = existing.patches?.get(patch.changeKey);
+    if (prior !== undefined) {
+      return prior.fingerprint === fingerprint
+        ? { ...existing.progress }
+        : yield* invalid('Core Search patch change key was reused with a different payload');
+    }
+    if ((existing.patches?.size ?? 0) >= CORE_SEARCH_MAX_COVERED_CHANGE_KEYS) {
+      return yield* invalid('Core Search staging patch receipt limit reached');
+    }
+    const revision = invalidationKeys.get(key)?.get(patch.changeKey);
+    if (revision === undefined || revision <= BigInt(existing.command.expectedInvalidationRevision)) {
+      return yield* invalid('Core Search patch requires an intervening invalidation');
+    }
+    if (
+      existing.patches !== undefined &&
+      [...existing.patches.values()].some((receipt) => BigInt(receipt.revision) >= revision)
+    ) {
+      return yield* invalid('Core Search staging patch is older than a stored patch');
+    }
+    if (
+      existing.patches === undefined &&
+      existing.command.expectedDocumentCount !== undefined &&
+      existing.progress.documentCount !== existing.command.expectedDocumentCount
+    ) {
+      return yield* invalid('Core Search patch requires complete staged pages');
+    }
+    const binding = yield* Effect.fromResult(
+      resolveCoreSearchStructuredProfile(
+        findCoreSearchProjectionRegistration(registrations, unit.projection, unit),
+        unit,
+      ),
+    );
+    yield* Effect.fromResult(validateCoreSearchStructuredPin(existing.structuredFingerprint, binding));
+    yield* Effect.forEach(
+      patch.documents,
+      (document) => Effect.fromResult(validateCoreSearchStructuredDocument(document, binding)),
+      { concurrency: 1, discard: true },
+    );
+    const documents = patchedDocuments(existing.documents, patch);
+    const publish = yield* Effect.fromResult(prepareIndex((revisions.get(key) ?? 0n).toString(), stateFor(key)));
+    const progress = {
+      ...existing.progress,
+      digest: coreSearchGenerationDigest(existing.progress.digest, fingerprint),
+      documentCount: documents.size,
+    };
+    const patches = new Map(existing.patches).set(patch.changeKey, {
+      changeKey: patch.changeKey,
+      fingerprint,
+      generationKey: patch.generationKey,
+      revision: revision.toString(),
+      unit,
+    });
+    const committed = yield* Ref.modify(stages, (current): readonly [boolean, Map<string, StagedGeneration>] => {
+      if (current.get(key) !== existing) {
+        return [false, current];
+      }
+      publish();
+      return [true, new Map(current).set(key, { ...existing, documents, patches, progress })];
+    });
+    return committed ? { ...progress } : yield* invalid('Core Search staging changed while patch was validated');
+  });
+
+  const coveredVersionFences = (key: string, existing: StagedGeneration) => {
+    const tombstones = new Map<string, string>();
+    const floor = BigInt(existing.command.rebuildVersion);
+    for (const [id, entry] of units.get(key) ?? []) {
+      const version = BigInt(entry.projectionVersion);
+      if (version <= floor) {
+        continue;
+      }
+      const staged = existing.documents.get(id);
+      if (staged === undefined) {
+        tombstones.set(id, entry.projectionVersion);
+      } else if (BigInt(staged.projectionVersion) < version) {
+        return Result.fail(invalid('Core Search covered promotion would regress a persisted resource version'));
+      } else if (BigInt(staged.projectionVersion) === version && !sameStoredDocument(entry, staged)) {
+        return Result.fail(
+          invalid('Core Search covered promotion would change content at a persisted resource version'),
+        );
+      }
+    }
+    return Result.succeed(tombstones);
+  };
+
+  const activateCovered = Effect.fn('CoreSearchProjectionStore.activateCoveredMemory')(function* activateCoveredMemory(
+    command: CoreSearchCoveredActivation,
+    context: OutboxWorkerHandlerContext,
+    prepareIndex: Parameters<InMemoryCoreSearchCatchUpTransitions['activateCovered']>[2],
+    verifyReplay: Parameters<InMemoryCoreSearchCatchUpTransitions['activateCovered']>[3],
+  ) {
+    const unit = copyProjectionUnit(command);
+    yield* validateCoreSearchProjectionWriter(registrations, unit.projection, unit, context);
+    const key = keyOf(unit);
+    const existing = Ref.getUnsafe(stages).get(key);
+    const committed = activeGenerations.get(key)?.covered;
+    if (committed?.command.generationKey === command.generationKey) {
+      const state = stateFor(key);
+      if (
+        state.activeGenerationKey !== command.generationKey ||
+        state.activeRevision !== committed.progress.activeRevision ||
+        state.invalidationRevision !== command.coveredInvalidationRevision ||
+        state.coveredInvalidationRevision !== command.coveredInvalidationRevision ||
+        coreSearchStableJson(committed.command) !== coreSearchStableJson(command)
+      ) {
+        return yield* invalid('Core Search covered activation replay no longer matches the committed promotion');
+      }
+      yield* Effect.fromResult(verifyReplay(state));
+      return { ...committed.progress };
+    }
+    if (existing?.command.generationKey !== command.generationKey || existing.progress.status !== 'staging') {
+      return yield* invalid('Core Search covered activation requires the matching inactive generation');
+    }
+    const start = BigInt(existing.command.expectedInvalidationRevision);
+    const end = invalidationRevisions.get(key) ?? 0n;
+    const invalidations = intervalOf(command, invalidationKeys.get(key), start, end);
+    yield* Effect.fromResult(
+      validatePatchedCoverage({
+        activation: command,
+        currentInvalidationRevision: end.toString(),
+        invalidations,
+        patches: [...(existing.patches?.values() ?? [])],
+        stagingExpectedInvalidationRevision: existing.command.expectedInvalidationRevision,
+      }),
+    );
+    const receipts = coveredChanges.get(key);
+    const advances = invalidations.filter(({ changeKey }) => receipts?.get(changeKey)?.advanced === true).length;
+    const expectedActive = BigInt(existing.command.expectedActiveRevision) + BigInt(advances);
+    const revision = revisions.get(key) ?? 0n;
+    if (revision !== expectedActive) {
+      return yield* invalid('Core Search active projection changed outside the covered interval');
+    }
+    const binding = yield* Effect.fromResult(
+      resolveCoreSearchStructuredProfile(
+        findCoreSearchProjectionRegistration(registrations, unit.projection, unit),
+        unit,
+      ),
+    );
+    yield* Effect.fromResult(validateCoreSearchStructuredPin(existing.structuredFingerprint, binding));
+    const tombstones = yield* Effect.fromResult(coveredVersionFences(key, existing));
+    const publish = yield* Effect.fromResult(prepareIndex((revision + 1n).toString(), tombstones));
+    return yield* activateMemoryGeneration(command, key, revision, existing, context, command, publish, tombstones);
+  });
+
+  const queryPage: CoreSearchProjectionStoreService['queryPage'] = Effect.fn(
+    'CoreSearchProjectionStore.queryPageMemory',
+  )(function* queryMemoryPage(
+    request: CoreSearchPageRequest,
+    scope: OperationalScope,
+    authorization: CoreSearchAuthorization | undefined,
+    matchingAt: number,
+    slots: ExactLexicalSlots | undefined,
+  ) {
+    if (request.query.projection === undefined) {
+      return yield* invalid('Core Search paged queries require a registered projection');
+    }
+    const key = projectionUnitKey(
+      request.query.tenantId,
+      request.query.moduleId,
+      request.query.resourceType,
+      request.query.projection,
+    );
+    const revision = (revisions.get(key) ?? 0n).toString();
+    const candidates = yield* loadCandidates(request.query, scope, authorization, 'page');
+    const evidence = authorization?.titleEvidence;
+    const byId = evidence === undefined ? undefined : new Map(evidence.map((row) => [row.resourceId, row]));
+    const documents =
+      byId === undefined
+        ? candidates
+        : candidates.filter((document) => {
+            const row = byId.get(document.ref.resourceId);
+            return (
+              row !== undefined &&
+              !document.archived &&
+              document.title === row.title &&
+              document.sourceRevision === row.sourceRevision
+            );
+          });
+    if (evidence !== undefined && evidence.length !== documents.length) {
+      return yield* new CoreSearchProjectionUnavailable({
+        code: 'core_search_projection_unavailable',
+        reason: projectionUnavailableReason,
+      });
+    }
+    if (
+      request.after !== undefined &&
+      (request.after.activeRevision !== revision ||
+        request.after.invalidationRevision !== (invalidationRevisions.get(key) ?? 0n).toString())
+    ) {
+      return yield* invalid('Core Search continuation belongs to a changed projection generation');
+    }
+    const hidden = new Set(authorization?.hiddenTextFields);
+    const titleHidden = hidden.has('title');
+    const { query } = request;
+    const matcher = projectionTextMatcher(query, slots);
+    const matches = documents.filter(
+      (document) =>
+        (query.includeArchived || !document.archived) &&
+        matchesFacets(document, query.facets ?? [], matchingAt) &&
+        (query.mode === 'browse' || matchDocument(document, matcher, matchingAt, hidden) !== undefined),
+    );
+    const compare = (left: CoreSearchProjectionDocument, right: CoreSearchProjectionDocument) =>
+      (titleHidden ? 0 : compareCoreSearchText(left.title, right.title)) ||
+      compareCoreSearchText(left.ref.resourceId, right.ref.resourceId);
+    const sorted = matches.toSorted(compare);
+    const { after } = request;
+    const eligible =
+      after === undefined
+        ? sorted
+        : sorted.filter((document) => {
+            const titleOrder = titleHidden ? 0 : compareCoreSearchText(document.title, after.title);
+            return (
+              titleOrder > 0 ||
+              (titleOrder === 0 && compareCoreSearchText(document.ref.resourceId, after.resourceId) > 0)
+            );
+          });
+    const selected = eligible.slice(0, request.pageSize);
+    const facetCounts = request.countFacets?.map(({ key: facetKey, value }) => ({
+      count: matches.filter((document) => matchesFacets(document, [{ key: facetKey, values: [value] }], matchingAt))
+        .length,
+      key: facetKey,
+      value,
+    }));
+    const countResult = facetCounts === undefined ? {} : { facetCounts };
+    const last = selected.at(-1);
+    return eligible.length <= request.pageSize || last === undefined
+      ? {
+          ...countResult,
+          documents: selected,
+          total: matches.length,
+        }
+      : {
+          ...countResult,
+          documents: selected,
+          next: {
+            activeRevision: revision,
+            invalidationRevision: (invalidationRevisions.get(key) ?? 0n).toString(),
+            resourceId: last.ref.resourceId,
+            title: titleHidden ? '' : last.title,
+          },
+          total: matches.length,
+        };
+  });
+  return Object.freeze(
+    Object.assign(new InMemoryProjectionOwner({ activateCovered, applyCoveredChange, patchStaging }), {
+      apply,
+      applyChange,
+      checkpoint,
+      invalidate,
+      queryCandidates,
+      queryPage,
+      readGeneration,
+      readGenerationForWorker,
+      rebuildGeneration,
+      replace,
+    }),
+  );
+};
+
+// Schema issues retain the submitted value; keep the error identity but not customer query text.
+const invalidPrivateQuery = (reason: string) => (failure: { readonly _tag: string }) =>
+  invalid(reason, { kind: failure._tag });
+
+const pageAuthorization = Effect.fn('CoreSearch.pageAuthorization')(function* preparePageAuthorization(
+  request: CoreSearchPageRequest,
+  authorization: CoreSearchAuthorization | undefined,
+): Effect.fn.Return<CoreSearchAuthorization | undefined, CoreSearchProjectionInvalid> {
+  if (authorization?.titleEvidence === undefined) {
+    return authorization;
+  }
+  if (
+    request.countFacets !== undefined ||
+    request.query.facets !== undefined ||
+    authorization.hiddenTextFields?.includes('title') === true
+  ) {
+    return yield* invalid('Owner title evidence admits only visible titles, not facets');
+  }
+  const evidence = yield* Schema.decodeUnknownEffect(SearchTitleEvidenceSchema, { onExcessProperty: 'error' })(
+    authorization.titleEvidence,
+  ).pipe(Effect.mapError(invalidPrivateQuery('Core Search owner title evidence is invalid')));
+  return {
+    ...authorization,
+    hiddenTextFields: ['searchableText', 'temporalSearchableText'],
+    titleEvidence: evidence.toSorted((left, right) => compareCoreSearchText(left.resourceId, right.resourceId)),
+  };
+});
 
 export const createCoreSearchQueryRuntime: Effect.Effect<
   CoreSearchQueryRuntimeService,
@@ -1484,39 +2375,113 @@ export const createCoreSearchQueryRuntime: Effect.Effect<
       const query = yield* Schema.decodeUnknownEffect(CoreSearchQuerySchema)(input).pipe(
         Effect.mapError((cause) => invalid('Core Search query does not match its declared contract', cause)),
       );
-      const parsed = yield* Effect.fromResult(parseCoreSearchQuery(query.query)).pipe(
-        Effect.mapError((cause) => invalid('Core Search query has no supported normalized tokens', cause)),
-      );
-      const documents = yield* store.queryCandidates(query, scope, authorization);
+      if (authorization?.titleEvidence !== undefined) {
+        return yield* invalid('Owner title evidence requires paged Core Search');
+      }
       const hiddenTextFields = new Set(authorization?.hiddenTextFields);
+      const titleVisible = !hiddenTextFields.has('title');
+      const matcher = projectionTextMatcher(query);
       const requestedFacets = query.facets ?? [];
-      const resourceTypes = new Set(coreSearchResourceTypes(query));
       const effectiveAt =
         query.effectiveAt === undefined ? yield* Clock.currentTimeMillis : DateTime.toEpochMillis(query.effectiveAt);
-      const ranked: { readonly hit: CoreSearchProjectionHit; readonly rank: number }[] = [];
+      const documents = yield* store.queryCandidates(query, scope, authorization, effectiveAt);
+      const hits: CoreSearchProjectionHit[] = [];
       for (const document of documents) {
         if (
-          document.ref.tenantId === query.tenantId &&
-          document.ref.moduleId === query.moduleId &&
-          resourceTypes.has(document.ref.resourceType) &&
           (query.includeArchived || !document.archived) &&
           document.selectedLegalEntityId === query.selectedLegalEntityId &&
           matchesFacets(document, requestedFacets, effectiveAt)
         ) {
-          // Exact decoded evidence has already proven the match; a flat SQL shortlist never ranks.
-          const hit = matchDocument(document, parsed.tokens, effectiveAt, hiddenTextFields);
+          const hit =
+            query.mode === 'browse'
+              ? toHit(document, titleVisible)
+              : matchDocument(document, matcher, effectiveAt, hiddenTextFields);
           if (hit !== undefined) {
-            ranked.push({ hit, rank: coreSearchRank(hit, parsed) });
+            hits.push(hit);
           }
         }
       }
-      // The tier is a pure function of the hit and query: compute it once per hit, not once per comparison.
-      return ranked
-        .toSorted((left, right) => left.rank - right.rank || compareCoreSearchHitIdentity(left.hit, right.hit))
-        .map(({ hit, rank }) =>
-          query.includeRelevance === true ? { ...hit, relevance: coreSearchRelevanceForRank(rank) } : hit,
-        );
+      // Ordering is authority too: a hidden title may not decide which hit comes first, so a denied
+      // title falls back to the resource key the caller may read.
+      const byResourceKey = (left: CoreSearchProjectionHit, right: CoreSearchProjectionHit) =>
+        Order.String(left.ref.resourceId, right.ref.resourceId);
+      return hits.toSorted(
+        titleVisible
+          ? (left, right) => left.title.localeCompare(right.title) || byResourceKey(left, right)
+          : byResourceKey,
+      );
     },
   );
-  return Object.freeze({ search });
+  const searchPage: CoreSearchQueryRuntimeService['searchPage'] = Effect.fn('CoreSearchQueryRuntime.searchPage')(
+    function* searchCoreSearchPage(
+      input: UnparsedCoreSearchInput,
+      scope: OperationalScope,
+      suppliedAuthorization?: CoreSearchAuthorization,
+    ) {
+      const request = yield* Schema.decodeUnknownEffect(CoreSearchPageRequestSchema, {
+        onExcessProperty: 'error',
+      })(input).pipe(Effect.mapError(invalidPrivateQuery('Core Search page request is invalid')));
+      const slots =
+        request.lexicalSlots === undefined
+          ? undefined
+          : yield* Effect.fromResult(prepareExactLexicalSlots(request.lexicalSlots)).pipe(
+              Effect.mapError(invalidPrivateQuery('Core Search lexical slots are invalid')),
+            );
+      const authorization = yield* pageAuthorization(request, suppliedAuthorization);
+      const matchingAt = request.after?.matchingAt ?? request.query.effectiveAt ?? (yield* DateTime.now);
+      const matchingAtText = DateTime.formatIso(matchingAt);
+      const fingerprint = coreSearchQueryFingerprint(request.query, scope, authorization, matchingAtText, request);
+      if (request.after !== undefined && request.after.fingerprint !== fingerprint) {
+        return yield* invalid('Core Search continuation is incompatible with its query or authorization');
+      }
+      const at = DateTime.toEpochMillis(matchingAt);
+      const page = yield* store.queryPage(request, scope, authorization, at, slots);
+      const matcher = projectionTextMatcher(request.query, slots);
+      const hidden = new Set(authorization?.hiddenTextFields);
+      const hits: CoreSearchProjectionHit[] = [];
+      for (const document of page.documents) {
+        const hit =
+          request.query.mode === 'browse'
+            ? toHit(document, !hidden.has('title'))
+            : matchDocument(document, matcher, at, hidden);
+        if (hit === undefined) {
+          return yield* invalid('Core Search persisted matching semantics disagree with the query runtime');
+        }
+        if (authorization?.titleEvidence === undefined) {
+          hits.push(hit);
+        } else {
+          if (document.sourceRevision === undefined) {
+            return yield* invalid('Core Search indexed source revision is missing');
+          }
+          hits.push({
+            archived: false,
+            facets: [],
+            metadata: [],
+            ref: document.ref,
+            sourceRevision: document.sourceRevision,
+            title: hit.title,
+          });
+        }
+      }
+      const basis = { hits, total: page.total };
+      const result: CoreSearchPage =
+        page.facetCounts === undefined ? basis : { ...basis, facetCounts: page.facetCounts };
+      if (page.next === undefined) {
+        return result;
+      }
+      const next = yield* Schema.encodeEffect(CoreSearchCursorSchema)({
+        ...page.next,
+        fingerprint,
+        matchingAt,
+      }).pipe(Effect.mapError((cause) => invalid('Core Search continuation could not be encoded', cause)));
+      return {
+        ...result,
+        next,
+      };
+    },
+  );
+  return Object.freeze({
+    search,
+    searchPage,
+  });
 });

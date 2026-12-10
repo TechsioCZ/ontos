@@ -1,0 +1,62 @@
+import { Effect, Redacted } from 'effect';
+
+import { DATABASE_POOLS, makeCoreDatabase } from '../db/client.ts';
+import type { CoreDatabaseExecutor } from '../db/types.ts';
+import { parseDatabaseConfig } from '../db/config.ts';
+import { installOperationalScopeFromContext } from '../db/scoped-transaction.ts';
+import type { ActiveApplicationCompositionSnapshot } from '../modules/active-application-composition.ts';
+import { buildApplicationCompositionCatalog } from '../modules/application-composition-catalog.ts';
+import { reconcileTenantStaffSearch } from '../modules/tenant-module-state-service.ts';
+import type { TenantStaffSearchComposition } from '../modules/tenant-module-state-service.ts';
+import { staffFirstBuildScope } from '../search/foundation/staff-first-build.ts';
+
+/**
+ * Leaves the tenant's OntOS Search staff corpus as an activation leaves it: exactly the admitted
+ * staff units of `composition` for the modules whose state admits reads. A fixture that activates
+ * its modules with its own SQL calls this afterwards, because owner writers refuse a staff write
+ * for a unit Core has not provisioned. `principalId` is the tenant principal the system scope names.
+ */
+export const reconcileFixtureStaffSearch = Effect.fn('FixtureStaffSearch.reconcile')(function* reconcile(
+  executor: CoreDatabaseExecutor,
+  input: {
+    readonly composition: TenantStaffSearchComposition;
+    readonly principalId: string;
+    readonly tenantId: string;
+  },
+) {
+  const scope = yield* staffFirstBuildScope('core', input.principalId, input.tenantId);
+  return yield* executor.transaction((transaction) =>
+    installOperationalScopeFromContext(transaction, scope).pipe(
+      Effect.flatMap((scoped) =>
+        reconcileTenantStaffSearch(scoped, { composition: input.composition, tenantId: input.tenantId }),
+      ),
+    ),
+  );
+});
+
+/** `reconcileFixtureStaffSearch` over the fixture's admin connection, for the published `snapshot`. */
+export const provisionFixtureStaffSearch = Effect.fn('FixtureStaffSearch.provision')(function* provision(input: {
+  readonly adminConnectionString: Redacted.Redacted;
+  readonly principalId: string;
+  readonly snapshot: ActiveApplicationCompositionSnapshot;
+  readonly tenantId: string;
+}) {
+  const { composition, configuration } = yield* Effect.all(
+    {
+      composition: buildApplicationCompositionCatalog(input.snapshot.composition),
+      configuration: parseDatabaseConfig({ DATABASE_URL: Redacted.value(input.adminConnectionString) }),
+    },
+    { concurrency: 1 },
+  );
+  return yield* Effect.scoped(
+    makeCoreDatabase(configuration, DATABASE_POOLS.operator).pipe(
+      Effect.flatMap(({ executor }) =>
+        reconcileFixtureStaffSearch(executor, {
+          composition,
+          principalId: input.principalId,
+          tenantId: input.tenantId,
+        }),
+      ),
+    ),
+  );
+});

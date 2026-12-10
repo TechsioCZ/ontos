@@ -8,6 +8,8 @@ import {
   SHARED_RUNTIME_IDENTITY,
   acceptPersonInvitationFromTransaction,
   configureDatabasePool,
+  DATABASE_POOLS,
+  observeDatabasePool,
   openDatabaseClient,
   verifySessionRoleOnFirstUse,
 } from '@app/core-runtime';
@@ -43,9 +45,10 @@ const mapPoolConfigurationError = (error: { readonly reason: string }) =>
 export const makeAuthDatabase = Effect.fn('AuthDatabase.make')(function* makeDatabase(
   configuration: RuntimeDatabaseConfigValue,
 ): Effect.fn.Return<(typeof AuthDatabase)['Service'], AuthDatabaseConnectionError, Scope.Scope> {
-  const poolConfiguration = yield* configureDatabasePool(Redacted.make(configuration.connectionString)).pipe(
-    Effect.mapError(mapPoolConfigurationError),
-  );
+  const poolConfiguration = yield* configureDatabasePool(
+    Redacted.make(configuration.connectionString),
+    DATABASE_POOLS.shellAuth,
+  ).pipe(Effect.mapError(mapPoolConfigurationError));
   const reactivity = yield* Reactivity.make;
   const pool = yield* openDatabaseClient(poolConfiguration).pipe(
     Effect.provideService(Reactivity.Reactivity, reactivity),
@@ -53,6 +56,7 @@ export const makeAuthDatabase = Effect.fn('AuthDatabase.make')(function* makeDat
   );
   // Building the authentication database opens no connection; the first use confirms the enrolled session role.
   const client = verifySessionRoleOnFirstUse(pool, configuration.expectedRole);
+  yield* observeDatabasePool(DATABASE_POOLS.shellAuth)(client.poolStats);
   const executor = yield* makeWithDefaults({ relations: authRelations }).pipe(
     Effect.provideService(PgClient.PgClient, client),
   );

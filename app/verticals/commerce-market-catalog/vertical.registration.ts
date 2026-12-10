@@ -14,6 +14,8 @@ export const commerceMarketCatalogRegistration = defineVerticalRuntimeRegistrati
         import('./src/api/assortment-fixture-market-association-client.ts'),
       'current-market-catalog': () => import('./src/api/current-market-catalog-client.ts'),
       'eligible-market-tuples': () => import('./src/api/eligible-market-tuples-client.ts'),
+      'guest-projection-market-tuple': () => import('./src/api/guest-projection-market-tuple-client.ts'),
+      'list-markets': () => import('./src/api/list-markets-client.ts'),
       'market-administration': () => import('./src/api/market-administration-client.ts'),
       'market-history': () => import('./src/api/market-history-client.ts'),
       'market-retirement-effect-recovery': () => import('./src/api/market-retirement-effect-recovery-client.ts'),

@@ -17,8 +17,10 @@ import {
 } from '@app/core-runtime/outbox/core-system-worker';
 import {
   ActiveApplicationCompositionConfigLive,
+  CoreDatabasePool,
   CorePersistenceLive,
   CoreSearchProjectionStoreLive,
+  DATABASE_POOLS,
   CoreSearchWorkerSnapshotLive,
   DatabaseConfigLive,
   defineDatabaseIdentityEnrollment,
@@ -80,6 +82,7 @@ export const outboxWorkerEntry = defineOutboxWorkerEntry({
   ).pipe(
     Layer.provideMerge(compositionLive),
     Layer.provide(CorePersistenceLive),
+    Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.worker)),
     Layer.provide(DatabaseConfigLive),
     Layer.provide(SpiceDbConfigLive),
     Layer.provideMerge(databaseIdentitiesLive),

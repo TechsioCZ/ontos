@@ -16,6 +16,7 @@ import { PartyEvidenceInsufficient, PartyPersistenceUnavailable } from '../../sh
 import type { PartyCandidate } from '../../shared/domain/identity-contracts.ts';
 import { ClaimOwnedByDifferentParty, DuplicateCandidateConflict } from '../../shared/domain/matching-contracts.ts';
 import { PartyRefSchema } from '../../shared/resources/party.ts';
+import { noCommercePortalCustomerPolicy } from '../access/commerce-portal-customer.ts';
 import {
   clientSourceAssertion,
   requireAdmittedPartySourceReference,
@@ -28,6 +29,7 @@ import {
 } from '../services/party-matching-persistence.service.ts';
 import { publishAttachedOfficialIdentifiers } from './attached-official-identifier-events.ts';
 import { createCreatePartyPartyRegistryPartyCreatedV1OutboxMessage } from './create-party.party-registry-party-created-v1.outbox-message.ts';
+import { partyStaffIndexForTransaction } from '../services/party-staff-index.service.ts';
 
 export type { CreatePartyPayload } from '../../shared/actions/create-party.ts';
 
@@ -103,7 +105,7 @@ export const handleCreateParty = Effect.fn('CreatePartyAction.handleCreateParty'
 );
 
 export const createPartyServices = (transaction: ScopedTransactionExecutor, scope: OperationalScope) =>
-  Effect.succeed({
+  Effect.map(partyStaffIndexForTransaction(transaction, scope), (indexParty) => ({
     createOrMatch: (candidate: PartyCandidate, actionInvocationId: string) => {
       const input: Parameters<typeof createOrMatchParty>[1] = {
         actionInvocationId,
@@ -121,6 +123,9 @@ export const createPartyServices = (transaction: ScopedTransactionExecutor, scop
         clientSourceAssertion(candidate.subjectEvidence),
       ).pipe(
         Effect.andThen(createOrMatchParty(transaction, input)),
+        // A created or matched Party (a matched one may gain identifiers) is refreshed; an
+        // ambiguous candidate opens a review case and changes no Party.
+        Effect.tap((result) => (result.outcome === 'AMBIGUOUS' ? Effect.void : indexParty(result.partyRef.resourceId))),
         Effect.tap(({ decisionRef }) =>
           clientSourceAssertion(candidate.subjectEvidence) === undefined
             ? Effect.void
@@ -130,7 +135,7 @@ export const createPartyServices = (transaction: ScopedTransactionExecutor, scop
         withPartyClientSourcePrivacyRequirement('party.registry.create-party'),
       );
     },
-  });
+  }));
 
 export const createPartyAction = defineAction(
   {
@@ -172,9 +177,10 @@ export const createPartyAction = defineAction(
     legalEntityScope: 'optional',
     owningModuleKey: PARTY_REGISTRY_MODULE_ID,
     payloadSchema: CreatePartyPayloadSchema,
-    // No pre-handler Policy: no-strong eligibility belongs to the canonical transaction so an
-    // eligible review-required Candidate can commit AMBIGUOUS decision/case state atomically.
-    policies: [],
+    // No eligibility Policy: no-strong eligibility belongs to the canonical transaction so an
+    // eligible review-required Candidate can commit AMBIGUOUS decision/case state atomically. A relayed
+    // shop customer is refused before the handler (ADR-0035, amendment of 8 December 2026).
+    policies: [noCommercePortalCustomerPolicy],
     resultSchema: CreatePartyResultSchema,
     schemaVersion: '1',
   },

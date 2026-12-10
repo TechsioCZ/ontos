@@ -1717,13 +1717,20 @@ const WHOLE_PROOFS = [
 const shardFamilies = (tasks: readonly string[]) => {
   const families = new Map<string, string[]>();
   for (const task of tasks) {
-    const shard = /^(?<family>root|\.\/[a-z0-9/-]+)[:#](?<shard>\d+\/\d+)$/u.exec(task)?.groups;
+    const shard = /^(?<family>\.\/[a-z0-9/-]+)#(?<shard>\d+\/\d+)$/u.exec(task)?.groups;
     if (shard !== undefined) {
       families.set(shard['family'] ?? '', [...(families.get(shard['family'] ?? '') ?? []), shard['shard'] ?? '']);
     }
   }
   return families;
 };
+
+it('names each root integration file outside whole-owner proofs exactly once', () => {
+  const tasks = integrationRows().flatMap((row) => row.tasks ?? []);
+  expect(sorted(tasks.filter((task) => task.startsWith('root:')))).toEqual(
+    sorted(familyFiles('root').map((file) => `root:${file}`)),
+  );
+});
 
 // Rstest sorts a family's files by hash and gives shard k of n its k-th slice. A row list that misses a
 // k, repeats one or names more shards than files would silently skip or fail files, so every family's
@@ -1744,7 +1751,6 @@ it('covers every integration file exactly once across the owner rows', () => {
   const tasks = integrationRows().flatMap((row) => row.tasks ?? []);
   expect(new Set(tasks).size).toBe(tasks.length);
   const families = shardFamilies(tasks);
-  expect([...families.keys()]).toContain('root');
   for (const [family, shards] of families) {
     const count = Number(shards[0]?.split('/')[1]);
     expect(
@@ -2486,9 +2492,8 @@ it('runs excluded whole-owner scenarios exactly once in isolated integration lan
   const jobs = readIntegrationJobs();
   const scheduler = readFileSync(new URL(INTEGRATION_SCHEDULER, import.meta.url), 'utf-8');
   const excluded = ['whole:organization', 'whole:pricing', 'whole:privacy'];
-  const proofs = integrationRows()
-    .flatMap((row) => row.tasks ?? [])
-    .filter((task) => excluded.includes(task));
+  const tasks = integrationRows().flatMap((row) => row.tasks ?? []);
+  const proofs = tasks.filter((task) => excluded.includes(task));
   expect(sorted(proofs)).toEqual(excluded);
   for (const file of [
     'scripts/integration/organization-source-customer-owner-conformance.test.mts',

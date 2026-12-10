@@ -14,6 +14,7 @@ import type {
   OutboxRuntime,
 } from '@app/core-runtime';
 import { makeDatabaseConfigLive, OutboxWorkerInfrastructureLive } from '@app/core-runtime/outbox/worker';
+import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import { Layer } from 'effect';
 import type { SecureRandom } from 'effect/crypto';
 
@@ -26,8 +27,11 @@ import { PartySearchProjectionSourceLive } from '../services/party-search-projec
 import type { PartySearchProjectionSource } from '../services/party-search-projection-source.service.ts';
 import { PartySearchProjectorLive } from '../services/party-search-projection.service.ts';
 import type { PartySearchProjector } from '../services/party-search-projection.service.ts';
+import { PartyStaffFirstBuildLive } from '../services/party-staff-first-build.ts';
 import type { PrivacyMeasureOwnerGateway } from '../workers/privacy-measure-owner-gateway.ts';
 import { PrivacyMeasureOwnerGatewayLive } from '../workers/privacy-measure-owner-gateway.ts';
+
+export { partyStaffFirstBuildWritersLive as outboxWorkerStaffWritersLive } from '../services/party-staff-first-build.ts';
 
 export {
   CorePersistenceLive as outboxWorkerCorePersistenceLive,
@@ -84,9 +88,13 @@ export const outboxWorkerLayer: Layer.Layer<
   | SecureRandom.SecureRandom
   | CoreSearchIngestion
   | CoreSearchProjectionStore
+  | CoreSearchStaffWriters
+  | DatabaseIdentityEnrollmentContext
   | PartySearchProjectionSource
 > = Layer.mergeAll(
   outboxWorkerInfrastructureLayer,
   outboxWorkerHandlerLayers.projector,
   PrivacyMeasureOwnerGatewayLive,
+  // The worker builds the Party unit of the OntOS Search staff corpus once Core provisioned it.
+  PartyStaffFirstBuildLive,
 );

@@ -18,7 +18,7 @@ import type {
 } from '../authorization/access-declaration.ts';
 import { withOptional } from '../access/decision/optional.ts';
 import type { ListAccessPredicate } from '../access/decision/list-access.ts';
-import type { GateCarrier } from '../access/enforcement/contract.ts';
+import type { AccessDecisionService, GateCarrier } from '../access/enforcement/contract.ts';
 import type { OwnerAccessFacts } from '../access/enforcement/owner-overlay.ts';
 import { Effect, Option, Predicate, Schema } from 'effect';
 import type { ActionPolicy } from '../actions/policy.ts';
@@ -565,6 +565,8 @@ export type ReadServiceFactory<Services, Requirements = never> = (
    * and an owner factory that both an Action and a read build simply declares no fourth parameter.
    */
   listAccess?: ListAccessPredicate,
+  /** The transaction-bound access gate is supplied only to registered Shell system reads. */
+  shellAccess?: ShellSystemReadAccess,
 ) => Effect.Effect<Services, OperationContextUnavailable, Requirements>;
 
 /**
@@ -576,8 +578,22 @@ export type ReadPrepare<Input, Prepared, Failure = never, Requirements = never> 
   context: ReadPrepareContext,
 ) => Effect.Effect<Prepared, Failure, Requirements>;
 
+/**
+ * The access gate of one registered Shell system read: bound to the read's transaction and trusted
+ * scope, with the post-wait trusted operation time the read decides at, so every access question the
+ * read asks is decided at the same instant as the read itself.
+ */
+export interface ShellSystemReadAccess extends Pick<
+  AccessDecisionService,
+  'decide' | 'decideMany' | 'list' | 'listMany'
+> {
+  /** The read's post-wait trusted operation time. */
+  readonly now: Date;
+}
+
 /** Owner work inside the scoped transaction: database reads only. */
 /** A Read whose owner work is one scoped database step; equivalent to the pipeline `{ load: handler }`. */
+
 export type ReadHandler<
   InputSchema extends Schema.ConstraintDecoder<unknown>,
   ResultSchema extends Schema.ConstraintDecoder<unknown>,

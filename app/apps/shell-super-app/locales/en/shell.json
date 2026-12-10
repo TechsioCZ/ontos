@@ -832,6 +832,7 @@
       },
       "selection_required": "Sign in and select a tenant before searching.",
       "seoDescription": "Search authorized resources in the selected OntOS context.",
+      "submit": "Search",
       "title": "Search results",
       "unavailable": "Search is temporarily unavailable. Try again.",
       "notGranted": "Search isn't part of your access. Ask your administrator for it.",

@@ -263,21 +263,18 @@ const makeRuntime = Effect.fn('ReadAccessGateSuite.makeRuntime')(function* makeR
   const database = {
     executor: yield* makeTestDatabase((text, values) => {
       if (text.includes("current_setting('transaction_isolation')")) {
-        return Effect.succeed([{ isolation: 'read committed' }]);
+        return Effect.succeed([{ isolation: 'read committed', role: 'ontos_runtime' }]);
       }
       // A session-setting role installs its scope and reads back the connected role in one statement.
       if (text === installAndReadScopeSql) {
         return Effect.succeed([{ legal_entity_id: '', role: 'ontos_runtime', tenant_id: tenant }]);
-      }
-      if (text.includes('transaction_timestamp')) {
-        return Effect.succeed([{ operation_at: operationAt }]);
       }
       if (text.includes('data_access_events')) {
         evidence.parameterRows.push([...values]);
         return Effect.succeed([]);
       }
       return text.includes('current_setting')
-        ? Effect.succeed([{ legal_entity_id: '', role: 'ontos_runtime', tenant_id: tenant }])
+        ? Effect.succeed([{ legal_entity_id: '', operation_at: operationAt, role: 'ontos_runtime', tenant_id: tenant }])
         : Effect.succeed([]);
     }),
   };

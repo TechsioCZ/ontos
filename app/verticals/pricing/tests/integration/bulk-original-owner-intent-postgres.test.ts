@@ -40,6 +40,8 @@ import {
   parseDatabaseConfig,
   makeContextPermissionRelationshipMutationLive,
   makeActiveApplicationCompositionService,
+  DATABASE_POOLS,
+  CoreDatabasePool,
 } from '@app/core-runtime';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import { AccessDecisionGate } from '@app/core-runtime/access/enforcement';
@@ -1215,7 +1217,10 @@ const bulkRegisteredRuntime = (input: BulkRegisteredRuntimeInput) => {
     DatabaseConfig,
     parseDatabaseConfig({ DATABASE_URL: Redacted.value(input.runtimeConnectionString) }),
   );
-  const persistence = CorePersistenceLive.pipe(Layer.provide(database));
+  const persistence = CorePersistenceLive.pipe(
+    Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
+    Layer.provide(database),
+  );
   const states = TenantModuleStateServiceLive.pipe(Layer.provide(persistence));
   const gate = ModuleStateGateLive.pipe(Layer.provide(states));
   const gateway = ModuleEntrypointGatewayLive.pipe(Layer.provide(gate));

@@ -35,7 +35,7 @@ import {
 } from '../../../../packages/core-runtime/src/db/schema.ts';
 import {
   isApplicationCompositionDurableWorkDrained,
-  lockApplicationCompositionAuthority,
+  openGovernedTransaction,
 } from '../../../../packages/core-runtime/src/modules/application-composition-authority.ts';
 import { makeModuleEntrypointGateway } from '../../../../packages/core-runtime/src/modules/module-entrypoint-gateway.ts';
 import {
@@ -91,7 +91,7 @@ import type { EvidenceNativeDatabase } from './evidence-native-support.ts';
  * schema-only clone of the worktree database (Core and Payment schema, no data) whose own Application
  * Composition authority row is the one under test. Nothing touches the shared database's authority.
  *
- * Every Payment call uses the real Core `lockApplicationCompositionAuthority`, never the always-open
+ * Every Payment call uses the real Core `openGovernedTransaction` fence, never the always-open
  * fixture authority of the other suites. Reads and historical reads reach it through Payment's public
  * HTTP assembly with a Shell-signed, durably redeemed gateway assertion that carries the Composition
  * revision, exactly as in production. The Tenant Module State is decided by the real module-state gate.
@@ -172,9 +172,9 @@ const isolatedPayment = Effect.fn('AcceptanceCompositionFence.isolated')(functio
       ...openActionRuntimeOptions,
       accessDecision,
       contextAccess: evidenceContextAccess,
-      lockCompositionAuthority: lockApplicationCompositionAuthority,
       moduleEntrypointGateway: gateway,
       moduleStateGate,
+      openGovernedTransaction,
       ownerAuthorizationOverlay: allowOwnerAuthorizationOverlay,
       ownerRegistration: paymentRegistration,
       resolveCompositionRevision: () => Effect.succeed(revision),

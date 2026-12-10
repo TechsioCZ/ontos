@@ -1,0 +1,139 @@
+import { Context, Schema } from 'effect';
+import { HttpApi, HttpApiEndpoint, HttpApiGroup, HttpApiMiddleware, HttpApiSecurity, OpenApi } from 'effect/http-api';
+
+import type { StorefrontEndpointAnnotations } from './annotations.ts';
+import {
+  StorefrontActionRequestHeadersSchema,
+  StorefrontCustomerSessionSchema,
+  StorefrontReadRequestHeadersSchema,
+  StorefrontVersionedChangeRequestHeadersSchema,
+  storefrontChangeMethods,
+  storefrontHeaderNames,
+} from './request-headers.ts';
+
+/*
+ * The request headers and the Bearer security the edge enforces, stated in the OpenAPI document (ADR-0037, decision 3;
+ * audit T2-4 and T2-5). The edge admits a request itself, before anything of it is decoded (`StorefrontChannelBoundary`),
+ * and refuses a header the way its own answers state, so the mounted API declares no header and no security: a
+ * framework that decoded them would answer a request the edge accepts today as another problem. The document states
+ * them instead, generated from the schemas the edge's admission is held to (`request-headers.ts`) and attached to the
+ * documented copy of the API only, never to the mounted one.
+ */
+
+/** The form of an endpoint's request: what it reads of the headers. A public read has no customer. */
+const RequestFormSchema = Schema.Literals(['customerAction', 'customerRead', 'publicRead', 'versionedChange']);
+type RequestForm = typeof RequestFormSchema.Type;
+
+const isChange = (method: string) => storefrontChangeMethods.some((changeMethod) => changeMethod === method);
+
+/**
+ * A public read sends the read headers whatever its method: a question (ADR-0037, decision 8, proposed) is a `POST`
+ * that takes no key. A change of a versioned resource answers `428` without `If-Match`, so its stated errors say so.
+ */
+const requestFormOf = (method: string, { audience, errorCodes }: StorefrontEndpointAnnotations): RequestForm => {
+  if (audience.actors.every((actor) => actor === 'guest')) {
+    return 'publicRead';
+  }
+  if (!isChange(method)) {
+    return 'customerRead';
+  }
+  return errorCodes.includes('ACTION_REVISION_REQUIRED') ? 'versionedChange' : 'customerAction';
+};
+
+const customerSessionField = { [storefrontHeaderNames.customerSession]: StorefrontCustomerSessionSchema };
+
+const headerSchemas = {
+  customerAction: Schema.Struct({ ...StorefrontActionRequestHeadersSchema.fields, ...customerSessionField }),
+  customerRead: Schema.Struct({ ...StorefrontReadRequestHeadersSchema.fields, ...customerSessionField }),
+  publicRead: StorefrontReadRequestHeadersSchema,
+  versionedChange: Schema.Struct({
+    ...StorefrontVersionedChangeRequestHeadersSchema.fields,
+    ...customerSessionField,
+  }),
+} satisfies Record<RequestForm, Schema.Top>;
+
+/** What each header means to a client; the schemas hold the shape, this holds the words. */
+const headerDescriptions = new Map(
+  Object.entries({
+    [storefrontHeaderNames.channel]:
+      'The Channel the storefront calls for, `B2C` or `B2B`, exactly so. Required; an absent or unknown value is a `400`, and a Channel the route does not serve is a `403`.',
+    [storefrontHeaderNames.correlationId]:
+      'A token of up to 128 letters, digits and `.:_-` that identifies the request in logs and authorizes nothing. It is stated back in the `X-Correlation-Id` of the answer; an absent or malformed one is replaced by one the edge makes.',
+    [storefrontHeaderNames.customerSession]:
+      'The signed-in customer’s session as the storefront holds it. Required on every customer route, which is every route but the public reads: an absent session is a `401`, and so is one the owner does not accept. A secret, never logged.',
+    [storefrontHeaderNames.idempotencyKey]:
+      'Names one intended change, 1 to 200 characters without control characters. Required on every change (absent is a `428`, malformed a `400`); a repeat of the change states the same key.',
+    [storefrontHeaderNames.ifMatch]:
+      'The revision the change applies to: exactly one strong entity tag, as an `ETag` of the resource read states it, for example `"3"`. Required on a change of a versioned resource: absent is a `428`, a weak tag, a list or `*` is a `400`, and a revision another change replaced is a `412`.',
+    [storefrontHeaderNames.traceparent]:
+      'The W3C Trace Context `traceparent`, version 00. The request continues a valid one; an absent or malformed one starts a trace of its own.',
+  }),
+);
+
+const ParametersSchema = Schema.Array(
+  Schema.Struct({ in: Schema.String, name: Schema.String, required: Schema.Boolean }),
+);
+type Parameter = (typeof ParametersSchema.Type)[number];
+const isParameters = Schema.is(ParametersSchema);
+
+/** The header parameters the framework generates for a header schema, so the document states what a mounted header would. */
+const generatedHeaderParameters = (headers: Schema.Top): readonly Parameter[] => {
+  const probe = HttpApiEndpoint.get('probe', '/probe', { headers });
+  const document = OpenApi.fromApi(HttpApi.make('Probe').add(HttpApiGroup.make('probe').add(probe)));
+  return document.paths['/probe']?.get?.parameters ?? [];
+};
+
+const requestHeaderParameters = (form: RequestForm): readonly Parameter[] =>
+  generatedHeaderParameters(headerSchemas[form]).map((parameter) => ({
+    ...parameter,
+    description: headerDescriptions.get(parameter.name),
+    // `If-Match` stays optional in the schema because its absence is an answer of its own (`428`); the client must send it.
+    required: parameter.required || (form === 'versionedChange' && parameter.name === storefrontHeaderNames.ifMatch),
+  }));
+
+const parametersByForm = {
+  customerAction: requestHeaderParameters('customerAction'),
+  customerRead: requestHeaderParameters('customerRead'),
+  publicRead: requestHeaderParameters('publicRead'),
+  versionedChange: requestHeaderParameters('versionedChange'),
+} satisfies Record<RequestForm, readonly Parameter[]>;
+
+/** The part of a generated operation this module reads; the rest passes through. */
+interface StatedOperation {
+  readonly parameters?: unknown;
+}
+
+/** The OpenAPI annotation that adds an endpoint's request headers after its path parameters. */
+export const storefrontRequestHeaderAnnotations = (method: string, annotations: StorefrontEndpointAnnotations) => {
+  const headers = parametersByForm[requestFormOf(method, annotations)];
+  return Context.make(OpenApi.Transform, (operation: StatedOperation) => {
+    const stated = isParameters(operation.parameters) ? operation.parameters : [];
+    return {
+      ...operation,
+      parameters: [
+        ...stated.filter(({ in: place }) => place === 'path'),
+        ...headers,
+        ...stated.filter(({ in: place }) => place !== 'path'),
+      ],
+    };
+  });
+};
+
+/**
+ * The Bearer security of every operation of the document: the storefront's access token, which the edge verifies before
+ * it reads anything else of a request. It is attached to the documented copy of the API only; the mounted API's
+ * `StorefrontChannelBoundary` does the verifying.
+ */
+export class StorefrontBearerSecurity extends HttpApiMiddleware.Service<StorefrontBearerSecurity>()(
+  '@app/commerce-storefront-api-contracts/openapi-request-headers/StorefrontBearerSecurity',
+  {
+    security: {
+      bearer: HttpApiSecurity.bearer.pipe(
+        HttpApiSecurity.annotate(
+          OpenApi.Description,
+          'The access token of the storefront, sent as `Authorization: Bearer <token>` on every operation of this document; a request without a valid one is a `401` with `WWW-Authenticate: Bearer`. The documentation routes `GET /storefront/v1/openapi.json` and `GET /storefront/v1/docs` are served without a token and are not operations of this document.',
+        ),
+      ),
+    },
+  },
+) {}

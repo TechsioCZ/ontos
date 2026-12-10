@@ -1,3 +1,4 @@
+import { CoreDatabasePool, DATABASE_POOLS } from '../../packages/core-runtime/src/db/pool-configuration.ts';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { Config, Effect, Layer } from 'effect';
 import { FetchHttpClient } from 'effect/http';
@@ -59,7 +60,10 @@ import type { SeededAgentIdentity } from './agent-seed-identity.mts';
 import { principalCompanyMemberships, principals } from '../../packages/core-runtime/src/db/schema.ts';
 import { AgentProfileSetupError, retainAgentOperatorSessionCookies } from './agent-operator-session.mts';
 
-const persistence = CorePersistenceLive.pipe(Layer.provide(DatabaseConfigLive));
+const persistence = CorePersistenceLive.pipe(
+  Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.operator)),
+  Layer.provide(DatabaseConfigLive),
+);
 const databaseIdentitiesLive = makeDatabaseIdentityEnrollmentLive(defineDatabaseIdentityEnrollment([]));
 const access = ContextAccessLive;
 const intentLoader = TenantIntentLoaderLive.pipe(Layer.provide(persistence), Layer.provide(databaseIdentitiesLive));

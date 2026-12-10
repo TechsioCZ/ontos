@@ -3,7 +3,7 @@
 // @ontos-action-slug end-applicability-binding
 import type { ActionHandlerContext } from '@app/core-runtime';
 import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
-import { assortmentCurrentnessFacts } from '../services/assortment-currentness.ts';
+import { assortmentCurrentnessFacts } from '../services/assortment-currentness-target.ts';
 import { endBindingCurrentnessTarget } from './policy-administration-support.ts';
 import { Effect, Schema } from 'effect';
 import {

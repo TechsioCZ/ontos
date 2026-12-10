@@ -5,22 +5,8 @@ import { CoreSearchQueryRuntime, CoreSearchProjectionHitSchema, ReadHandlerUnava
 import type { OperationalScope } from '@app/core-runtime';
 import { Effect, Schema } from 'effect';
 import { OpportunityRefSchema } from '../../shared/resources/opportunity.ts';
-import {
-  OpportunitiesProviderRelevanceSchema,
-  OpportunitiesProviderRequestSchema,
-} from '../../shared/apis/opportunities-search.ts';
-import type {
-  OpportunitiesProviderRelevance,
-  OpportunitiesProviderResponse,
-} from '../../shared/apis/opportunities-search.ts';
-
-interface RelevanceCarrier {
-  readonly relevance?: unknown;
-}
-
-/** Core emits relevance only when asked; validate the actual wire shape before publishing it. */
-const readRelevance = (hit: RelevanceCarrier): OpportunitiesProviderRelevance | undefined =>
-  Schema.is(OpportunitiesProviderRelevanceSchema)(hit.relevance) ? hit.relevance : undefined;
+import { OpportunitiesProviderRequestSchema } from '../../shared/apis/opportunities-search.ts';
+import type { OpportunitiesProviderResponse } from '../../shared/apis/opportunities-search.ts';
 
 export const searchUnavailable = (cause?: unknown) =>
   Object.defineProperty(
@@ -77,13 +63,12 @@ export const loadSearch = Effect.fn('Opportunities.loadSearch')(function* loadSe
       const ref = yield* Schema.decodeUnknownEffect(OpportunityRefSchema)(hit.ref).pipe(
         Effect.mapError(searchUnavailable),
       );
-      const relevance = readRelevance(hit);
       const result: OpportunitiesProviderResponse[number] = {
         ref,
         selectedLegalEntityId: legalEntityId,
         title: hit.title,
       };
-      return relevance === undefined ? result : { ...result, relevance };
+      return result;
     }),
     { concurrency: 1 },
   );

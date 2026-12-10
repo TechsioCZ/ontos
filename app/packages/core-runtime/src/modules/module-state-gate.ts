@@ -9,6 +9,7 @@ import type {
   ModuleEntrypointDescriptor,
   TenantModuleEntrypoint,
 } from './module-entrypoint.ts';
+import { moduleStateAllowsAccess } from './module-state-access.ts';
 import type { ModuleStateGateError } from './module-state-gate-errors.ts';
 import { ModuleStateCheckUnavailableError, ModuleStateDeniedError } from './module-state-gate-errors.ts';
 import type { ModuleStateSnapshot } from './module-state-snapshot.ts';
@@ -25,24 +26,14 @@ export type { ModuleStateSnapshot } from './module-state-snapshot.ts';
 const ModuleStateDecisionSchema = Schema.Literals(['allow', 'deny']);
 export type ModuleStateDecision = typeof ModuleStateDecisionSchema.Type;
 
-const allowedAccessByState: Readonly<Record<TenantModuleState, ReadonlySet<ModuleEntrypointAccess>>> = Object.freeze({
-  active: new Set<ModuleEntrypointAccess>(['background', 'historical_read', 'read', 'write']),
-  archived: new Set<ModuleEntrypointAccess>(['historical_read']),
-  deprecated: new Set<ModuleEntrypointAccess>(['historical_read', 'read']),
-  inactive: new Set<ModuleEntrypointAccess>(['historical_read']),
-  quarantined: new Set<ModuleEntrypointAccess>(),
-  read_only: new Set<ModuleEntrypointAccess>(['historical_read', 'read']),
-  suspended: new Set<ModuleEntrypointAccess>(['historical_read']),
-});
-
 export const decideModuleStateAccess = (
   state: TenantModuleState | null,
   access: ModuleEntrypointAccess,
-): ModuleStateDecision => (state !== null && allowedAccessByState[state].has(access) ? 'allow' : 'deny');
+): ModuleStateDecision => (state !== null && moduleStateAllowsAccess(state, access) ? 'allow' : 'deny');
 
 export const tenantStatesAllowingAccess = (access: ModuleEntrypointAccess): readonly TenantModuleState[] =>
   Object.freeze(
-    TENANT_MODULE_STATES.flatMap((state) => (allowedAccessByState[state].has(access) ? [state] : [])).toSorted(),
+    TENANT_MODULE_STATES.flatMap((state) => (moduleStateAllowsAccess(state, access) ? [state] : [])).toSorted(),
   );
 
 /**
@@ -305,14 +296,16 @@ export const makeModuleStateGate = (stateService: TenantModuleStateServiceContra
     prepareModuleStateSnapshot(stateService, tenantId, entrypoints, intrinsicDependencies),
   recheckWrite: (transaction, tenantId, entrypoint, intrinsicDependencies = []) => {
     const recheck = Effect.gen(function* recheckWriteEffect() {
-      const tenantRows = yield* transaction
-        .select({ tenantId: tenants.tenantId })
-        .from(tenants)
-        .where(eq(tenants.tenantId, tenantId))
-        // Serialize owner writes and lifecycle changes while allowing a nested provider Read
-        // to persist tenant-referencing evidence under PostgreSQL's FK KEY SHARE lock.
-        .for('no key update')
-        .pipe(Effect.mapError(unavailable));
+      const tenantRows = yield* (
+        transaction
+          .select({ tenantId: tenants.tenantId })
+          .from(tenants)
+          .where(eq(tenants.tenantId, tenantId))
+          // Serialize owner writes and lifecycle changes while allowing a nested provider Read
+          // to persist tenant-referencing evidence under PostgreSQL's FK KEY SHARE lock.
+          .for('no key update')
+          .pipe(Effect.mapError(unavailable))
+      );
       if (tenantRows[0] === undefined) {
         return yield* unavailable();
       }

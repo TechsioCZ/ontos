@@ -1,0 +1,3014 @@
+{
+  "id": "ba79384c-5a1f-460a-81dc-c95d19864794",
+  "prevIds": [
+    "78326884-1bb7-42ec-ba90-fd51a07ca487"
+  ],
+  "version": "8",
+  "dialect": "postgres",
+  "ddl": [
+    {
+      "name": "commerce_search",
+      "entityType": "schemas"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "configuration_activations",
+      "entityType": "tables",
+      "schema": "commerce_search"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "configuration_heads",
+      "entityType": "tables",
+      "schema": "commerce_search"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "configuration_revisions",
+      "entityType": "tables",
+      "schema": "commerce_search"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "configuration_sections",
+      "entityType": "tables",
+      "schema": "commerce_search"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "configuration_validations",
+      "entityType": "tables",
+      "schema": "commerce_search"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "discovery_slices",
+      "entityType": "tables",
+      "schema": "commerce_search"
+    },
+    {
+      "isRlsEnabled": false,
+      "name": "gateway_assertion_redemptions",
+      "entityType": "tables",
+      "schema": "commerce_search"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "lexicon_rule_retirements",
+      "entityType": "tables",
+      "schema": "commerce_search"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "projection_runners",
+      "entityType": "tables",
+      "schema": "commerce_search"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "slice_lanes",
+      "entityType": "tables",
+      "schema": "commerce_search"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "slice_run_pages",
+      "entityType": "tables",
+      "schema": "commerce_search"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "slice_runs",
+      "entityType": "tables",
+      "schema": "commerce_search"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "action_invocation_id",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "configuration_activations"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "gen_random_uuid()",
+      "generated": null,
+      "identity": null,
+      "name": "activation_id",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "configuration_activations"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "basis_fingerprint",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "configuration_activations"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "generation",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "configuration_activations"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "operation",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "configuration_activations"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "previous_activation_id",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "configuration_activations"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "previous_generation",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "configuration_activations"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "principal_id",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "configuration_activations"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "recorded_at",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "configuration_activations"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "revision_id",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "configuration_activations"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "source_activation_id",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "configuration_activations"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "source_generation",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "configuration_activations"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "target",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "configuration_activations"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "configuration_activations"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "validation_id",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "configuration_activations"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": {
+        "as": "'READY'",
+        "type": "stored"
+      },
+      "identity": null,
+      "name": "validation_outcome",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "configuration_activations"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "0",
+      "generated": null,
+      "identity": null,
+      "name": "active_generation",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "configuration_heads"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "0",
+      "generated": null,
+      "identity": null,
+      "name": "draft_version",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "configuration_heads"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "configuration_heads"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "updated_at",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "configuration_heads"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "action_invocation_id",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "configuration_revisions"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "based_on_revision_id",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "configuration_revisions"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "business_defaults_version",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "configuration_revisions"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "edited_section",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "configuration_revisions"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "edited_target",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "configuration_revisions"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "fingerprint",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "configuration_revisions"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "lexicon_fingerprint",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "configuration_revisions"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": {
+        "as": "'LEXICON'",
+        "type": "stored"
+      },
+      "identity": null,
+      "name": "lexicon_kind",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "configuration_revisions"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "merchandising_fingerprint",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "configuration_revisions"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": {
+        "as": "'MERCHANDISING'",
+        "type": "stored"
+      },
+      "identity": null,
+      "name": "merchandising_kind",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "configuration_revisions"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "options_fingerprint",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "configuration_revisions"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": {
+        "as": "'OPTIONS'",
+        "type": "stored"
+      },
+      "identity": null,
+      "name": "options_kind",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "configuration_revisions"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "principal_id",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "configuration_revisions"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "recorded_at",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "configuration_revisions"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "gen_random_uuid()",
+      "generated": null,
+      "identity": null,
+      "name": "revision_id",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "configuration_revisions"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "revision_number",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "configuration_revisions"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "configuration_revisions"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "body",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "configuration_sections"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "fingerprint",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "configuration_sections"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "kind",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "configuration_sections"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "recorded_at",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "configuration_sections"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "configuration_sections"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "action_invocation_id",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "configuration_validations"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "basis",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "configuration_validations"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "basis_fingerprint",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "configuration_validations"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "observed_generation",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "configuration_validations"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "outcome",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "configuration_validations"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "principal_id",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "configuration_validations"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "problems",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "configuration_validations"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "clock_timestamp()",
+      "generated": null,
+      "identity": null,
+      "name": "recorded_at",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "configuration_validations"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "revision_fingerprint",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "configuration_validations"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "revision_id",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "configuration_validations"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "configuration_validations"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "gen_random_uuid()",
+      "generated": null,
+      "identity": null,
+      "name": "validation_id",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "configuration_validations"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "warnings",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "configuration_validations"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "channel",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "discovery_slices"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "language_tag",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "discovery_slices"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "market_id",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "discovery_slices"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "planned_from",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "discovery_slices"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "retired_at",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "discovery_slices"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "selling_legal_entity_id",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "discovery_slices"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "serving_lane_id",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "discovery_slices"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "slice_id",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "discovery_slices"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "state",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "discovery_slices"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "storefront_app_id",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "discovery_slices"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "subject_class",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "discovery_slices"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "discovery_slices"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "updated_at",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "discovery_slices"
+    },
+    {
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "0",
+      "generated": null,
+      "identity": null,
+      "name": "version_counter",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "discovery_slices"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "audience",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "gateway_assertion_redemptions"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "expires_at",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "gateway_assertion_redemptions"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "issuer",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "gateway_assertion_redemptions"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "jti",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "gateway_assertion_redemptions"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "action_invocation_id",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "lexicon_rule_retirements"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "principal_id",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "lexicon_rule_retirements"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "recorded_at",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "lexicon_rule_retirements"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "retired_in_activation_id",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "lexicon_rule_retirements"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "rule_id",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "lexicon_rule_retirements"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "lexicon_rule_retirements"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "heartbeat_at",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "projection_runners"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "lease_expires_at",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "projection_runners"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "lease_owner",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "projection_runners"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "next_reconcile_at",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "projection_runners"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "'[]'",
+      "generated": null,
+      "identity": null,
+      "name": "requested",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "projection_runners"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "selling_legal_entity_id",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "projection_runners"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "projection_runners"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "analyzer_identity",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "slice_lanes"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "attribute_role_bindings",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "slice_lanes"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "catalog_basis",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "slice_lanes"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "classification_basis",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "slice_lanes"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "coverage_digest",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "slice_lanes"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "coverage_set_id",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "slice_lanes"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "lane_id",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "slice_lanes"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "policy_epoch",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "slice_lanes"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "profile_fingerprint",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "slice_lanes"
+    },
+    {
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "0",
+      "generated": null,
+      "identity": null,
+      "name": "seal_revision",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "slice_lanes"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "slice_basis_key",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "slice_lanes"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "slice_id",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "slice_lanes"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "state",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "slice_lanes"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "slice_lanes"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "valid_from",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "slice_lanes"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "valid_until",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "slice_lanes"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "cursor_after",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "slice_run_pages"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "document_count",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "slice_run_pages"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "fingerprint",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "slice_run_pages"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "page_index",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "slice_run_pages"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "run_id",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "slice_run_pages"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "slice_run_pages"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "0",
+      "generated": null,
+      "identity": null,
+      "name": "documents_staged",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "slice_runs"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "generation_key",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "slice_runs"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "lane_id",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "slice_runs"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "lease_expires_at",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "slice_runs"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "lease_owner",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "slice_runs"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "owner_cursor",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "slice_runs"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "0",
+      "generated": null,
+      "identity": null,
+      "name": "pages_staged",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "slice_runs"
+    },
+    {
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "rebuild_version",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "slice_runs"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "run_id",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "slice_runs"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "started_at",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "slice_runs"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "status",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "slice_runs"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "slice_runs"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "updated_at",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "slice_runs"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "tenant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "revision_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "recorded_at",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "validation_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "commerce_search_configuration_validations_revision_idx",
+      "entityType": "indexes",
+      "schema": "commerce_search",
+      "table": "configuration_validations"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "expires_at",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "commerce_search_gateway_redemptions_expiry_idx",
+      "entityType": "indexes",
+      "schema": "commerce_search",
+      "table": "gateway_assertion_redemptions"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "tenant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "retired_in_activation_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "commerce_search_lexicon_rule_retirements_activation_idx",
+      "entityType": "indexes",
+      "schema": "commerce_search",
+      "table": "lexicon_rule_retirements"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "tenant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "slice_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "profile_fingerprint",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "attribute_role_bindings",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": true,
+      "where": "\"state\" <> 'RETIRED'",
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "commerce_search_slice_lanes_non_retired_uk",
+      "entityType": "indexes",
+      "schema": "commerce_search",
+      "table": "slice_lanes"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "tenant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "lane_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": true,
+      "where": "\"status\" = 'RUNNING'",
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "commerce_search_slice_runs_running_uk",
+      "entityType": "indexes",
+      "schema": "commerce_search",
+      "table": "slice_runs"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "previous_activation_id",
+        "previous_generation"
+      ],
+      "schemaTo": "commerce_search",
+      "tableTo": "configuration_activations",
+      "columnsTo": [
+        "tenant_id",
+        "activation_id",
+        "generation"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "commerce_search_configuration_activations_previous_fk",
+      "entityType": "fks",
+      "schema": "commerce_search",
+      "table": "configuration_activations"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "source_activation_id",
+        "source_generation"
+      ],
+      "schemaTo": "commerce_search",
+      "tableTo": "configuration_activations",
+      "columnsTo": [
+        "tenant_id",
+        "activation_id",
+        "generation"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "commerce_search_configuration_activations_source_fk",
+      "entityType": "fks",
+      "schema": "commerce_search",
+      "table": "configuration_activations"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "validation_id",
+        "revision_id",
+        "validation_outcome"
+      ],
+      "schemaTo": "commerce_search",
+      "tableTo": "configuration_validations",
+      "columnsTo": [
+        "tenant_id",
+        "validation_id",
+        "revision_id",
+        "outcome"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "commerce_search_configuration_activations_validation_fk",
+      "entityType": "fks",
+      "schema": "commerce_search",
+      "table": "configuration_activations"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "based_on_revision_id"
+      ],
+      "schemaTo": "commerce_search",
+      "tableTo": "configuration_revisions",
+      "columnsTo": [
+        "tenant_id",
+        "revision_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "commerce_search_configuration_revisions_based_on_fk",
+      "entityType": "fks",
+      "schema": "commerce_search",
+      "table": "configuration_revisions"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "lexicon_kind",
+        "lexicon_fingerprint"
+      ],
+      "schemaTo": "commerce_search",
+      "tableTo": "configuration_sections",
+      "columnsTo": [
+        "tenant_id",
+        "kind",
+        "fingerprint"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "commerce_search_configuration_revisions_lexicon_fk",
+      "entityType": "fks",
+      "schema": "commerce_search",
+      "table": "configuration_revisions"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "merchandising_kind",
+        "merchandising_fingerprint"
+      ],
+      "schemaTo": "commerce_search",
+      "tableTo": "configuration_sections",
+      "columnsTo": [
+        "tenant_id",
+        "kind",
+        "fingerprint"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "commerce_search_configuration_revisions_merchandising_fk",
+      "entityType": "fks",
+      "schema": "commerce_search",
+      "table": "configuration_revisions"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "options_kind",
+        "options_fingerprint"
+      ],
+      "schemaTo": "commerce_search",
+      "tableTo": "configuration_sections",
+      "columnsTo": [
+        "tenant_id",
+        "kind",
+        "fingerprint"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "commerce_search_configuration_revisions_options_fk",
+      "entityType": "fks",
+      "schema": "commerce_search",
+      "table": "configuration_revisions"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "revision_id",
+        "revision_fingerprint"
+      ],
+      "schemaTo": "commerce_search",
+      "tableTo": "configuration_revisions",
+      "columnsTo": [
+        "tenant_id",
+        "revision_id",
+        "fingerprint"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "commerce_search_configuration_validations_revision_fk",
+      "entityType": "fks",
+      "schema": "commerce_search",
+      "table": "configuration_validations"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "slice_id",
+        "serving_lane_id"
+      ],
+      "schemaTo": "commerce_search",
+      "tableTo": "slice_lanes",
+      "columnsTo": [
+        "tenant_id",
+        "slice_id",
+        "lane_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "commerce_search_discovery_slices_serving_fk",
+      "entityType": "fks",
+      "schema": "commerce_search",
+      "table": "discovery_slices"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "retired_in_activation_id",
+        "action_invocation_id"
+      ],
+      "schemaTo": "commerce_search",
+      "tableTo": "configuration_activations",
+      "columnsTo": [
+        "tenant_id",
+        "activation_id",
+        "action_invocation_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "commerce_search_lexicon_rule_retirements_activation_fk",
+      "entityType": "fks",
+      "schema": "commerce_search",
+      "table": "lexicon_rule_retirements"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "slice_id"
+      ],
+      "schemaTo": "commerce_search",
+      "tableTo": "discovery_slices",
+      "columnsTo": [
+        "tenant_id",
+        "slice_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "commerce_search_slice_lanes_slice_fk",
+      "entityType": "fks",
+      "schema": "commerce_search",
+      "table": "slice_lanes"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "run_id"
+      ],
+      "schemaTo": "commerce_search",
+      "tableTo": "slice_runs",
+      "columnsTo": [
+        "tenant_id",
+        "run_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "commerce_search_slice_run_pages_run_fk",
+      "entityType": "fks",
+      "schema": "commerce_search",
+      "table": "slice_run_pages"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "lane_id"
+      ],
+      "schemaTo": "commerce_search",
+      "tableTo": "slice_lanes",
+      "columnsTo": [
+        "tenant_id",
+        "lane_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "commerce_search_slice_runs_lane_fk",
+      "entityType": "fks",
+      "schema": "commerce_search",
+      "table": "slice_runs"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "activation_id"
+      ],
+      "nameExplicit": true,
+      "name": "commerce_search_configuration_activations_pk",
+      "entityType": "pks",
+      "schema": "commerce_search",
+      "table": "configuration_activations"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "revision_id"
+      ],
+      "nameExplicit": true,
+      "name": "commerce_search_configuration_revisions_pk",
+      "entityType": "pks",
+      "schema": "commerce_search",
+      "table": "configuration_revisions"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "kind",
+        "fingerprint"
+      ],
+      "nameExplicit": true,
+      "name": "commerce_search_configuration_sections_pk",
+      "entityType": "pks",
+      "schema": "commerce_search",
+      "table": "configuration_sections"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "validation_id"
+      ],
+      "nameExplicit": true,
+      "name": "commerce_search_configuration_validations_pk",
+      "entityType": "pks",
+      "schema": "commerce_search",
+      "table": "configuration_validations"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "slice_id"
+      ],
+      "nameExplicit": true,
+      "name": "commerce_search_discovery_slices_pk",
+      "entityType": "pks",
+      "schema": "commerce_search",
+      "table": "discovery_slices"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "rule_id"
+      ],
+      "nameExplicit": true,
+      "name": "commerce_search_lexicon_rule_retirements_pk",
+      "entityType": "pks",
+      "schema": "commerce_search",
+      "table": "lexicon_rule_retirements"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "selling_legal_entity_id"
+      ],
+      "nameExplicit": true,
+      "name": "commerce_search_projection_runners_pk",
+      "entityType": "pks",
+      "schema": "commerce_search",
+      "table": "projection_runners"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "lane_id"
+      ],
+      "nameExplicit": true,
+      "name": "commerce_search_slice_lanes_pk",
+      "entityType": "pks",
+      "schema": "commerce_search",
+      "table": "slice_lanes"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "run_id",
+        "page_index"
+      ],
+      "nameExplicit": true,
+      "name": "commerce_search_slice_run_pages_pk",
+      "entityType": "pks",
+      "schema": "commerce_search",
+      "table": "slice_run_pages"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "run_id"
+      ],
+      "nameExplicit": true,
+      "name": "commerce_search_slice_runs_pk",
+      "entityType": "pks",
+      "schema": "commerce_search",
+      "table": "slice_runs"
+    },
+    {
+      "columns": [
+        "tenant_id"
+      ],
+      "nameExplicit": false,
+      "name": "configuration_heads_pkey",
+      "schema": "commerce_search",
+      "table": "configuration_heads",
+      "entityType": "pks"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "generation"
+      ],
+      "nullsNotDistinct": false,
+      "name": "commerce_search_configuration_activations_generation_uk",
+      "entityType": "uniques",
+      "schema": "commerce_search",
+      "table": "configuration_activations"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "action_invocation_id"
+      ],
+      "nullsNotDistinct": false,
+      "name": "commerce_search_configuration_activations_invocation_uk",
+      "entityType": "uniques",
+      "schema": "commerce_search",
+      "table": "configuration_activations"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "activation_id",
+        "generation"
+      ],
+      "nullsNotDistinct": false,
+      "name": "commerce_search_configuration_activations_position_uk",
+      "entityType": "uniques",
+      "schema": "commerce_search",
+      "table": "configuration_activations"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "activation_id",
+        "action_invocation_id"
+      ],
+      "nullsNotDistinct": false,
+      "name": "commerce_search_configuration_activations_receipt_uk",
+      "entityType": "uniques",
+      "schema": "commerce_search",
+      "table": "configuration_activations"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "revision_id",
+        "fingerprint"
+      ],
+      "nullsNotDistinct": false,
+      "name": "commerce_search_configuration_revisions_content_uk",
+      "entityType": "uniques",
+      "schema": "commerce_search",
+      "table": "configuration_revisions"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "action_invocation_id"
+      ],
+      "nullsNotDistinct": false,
+      "name": "commerce_search_configuration_revisions_invocation_uk",
+      "entityType": "uniques",
+      "schema": "commerce_search",
+      "table": "configuration_revisions"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "revision_number"
+      ],
+      "nullsNotDistinct": false,
+      "name": "commerce_search_configuration_revisions_number_uk",
+      "entityType": "uniques",
+      "schema": "commerce_search",
+      "table": "configuration_revisions"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "action_invocation_id"
+      ],
+      "nullsNotDistinct": false,
+      "name": "commerce_search_configuration_validations_invocation_uk",
+      "entityType": "uniques",
+      "schema": "commerce_search",
+      "table": "configuration_validations"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "validation_id",
+        "revision_id",
+        "outcome"
+      ],
+      "nullsNotDistinct": false,
+      "name": "commerce_search_configuration_validations_outcome_uk",
+      "entityType": "uniques",
+      "schema": "commerce_search",
+      "table": "configuration_validations"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "storefront_app_id",
+        "market_id",
+        "channel",
+        "selling_legal_entity_id",
+        "language_tag",
+        "subject_class"
+      ],
+      "nullsNotDistinct": false,
+      "name": "commerce_search_discovery_slices_natural_uk",
+      "entityType": "uniques",
+      "schema": "commerce_search",
+      "table": "discovery_slices"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "issuer",
+        "audience",
+        "jti"
+      ],
+      "nullsNotDistinct": false,
+      "name": "commerce_search_gateway_redemptions_identity_uk",
+      "entityType": "uniques",
+      "schema": "commerce_search",
+      "table": "gateway_assertion_redemptions"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "slice_id",
+        "lane_id"
+      ],
+      "nullsNotDistinct": false,
+      "name": "commerce_search_slice_lanes_slice_lane_uk",
+      "entityType": "uniques",
+      "schema": "commerce_search",
+      "table": "slice_lanes"
+    },
+    {
+      "value": "\"generation\" > 0 and ((\"generation\" = 1 and \"previous_activation_id\" is null and \"previous_generation\" is null) or (\"generation\" > 1 and \"previous_activation_id\" is not null and \"previous_generation\" is not null and \"previous_generation\" = \"generation\" - 1))",
+      "name": "commerce_search_configuration_activations_chain_ck",
+      "entityType": "checks",
+      "schema": "commerce_search",
+      "table": "configuration_activations"
+    },
+    {
+      "value": "\"basis_fingerprint\" ~ '^[a-f0-9]{64}$'",
+      "name": "commerce_search_configuration_activations_fingerprint_ck",
+      "entityType": "checks",
+      "schema": "commerce_search",
+      "table": "configuration_activations"
+    },
+    {
+      "value": "\"operation\" in ('ACTIVATE', 'ROLLBACK', 'RESET', 'ADOPT_DEFAULTS')",
+      "name": "commerce_search_configuration_activations_operation_ck",
+      "entityType": "checks",
+      "schema": "commerce_search",
+      "table": "configuration_activations"
+    },
+    {
+      "value": "(\"operation\" = 'ROLLBACK' and \"source_activation_id\" is not null and \"source_generation\" is not null and \"source_generation\" < \"generation\") or (\"operation\" <> 'ROLLBACK' and \"source_activation_id\" is null and \"source_generation\" is null)",
+      "name": "commerce_search_configuration_activations_source_ck",
+      "entityType": "checks",
+      "schema": "commerce_search",
+      "table": "configuration_activations"
+    },
+    {
+      "value": "(\"target\" = '{\"kind\":\"TENANT\"}'::jsonb or (\"target\" = jsonb_build_object('kind', 'STOREFRONT', 'storefrontAppId', \"target\"->>'storefrontAppId') and \"target\"->>'storefrontAppId' ~ '^[a-z0-9]+(-[a-z0-9]+)*$' and length(\"target\"->>'storefrontAppId') <= 100)) is true",
+      "name": "commerce_search_configuration_activations_target_ck",
+      "entityType": "checks",
+      "schema": "commerce_search",
+      "table": "configuration_activations"
+    },
+    {
+      "value": "\"active_generation\" >= 0 and \"draft_version\" >= 0",
+      "name": "commerce_search_configuration_heads_counters_ck",
+      "entityType": "checks",
+      "schema": "commerce_search",
+      "table": "configuration_heads"
+    },
+    {
+      "value": "\"business_defaults_version\" = btrim(\"business_defaults_version\") and length(\"business_defaults_version\") between 1 and 200",
+      "name": "commerce_search_configuration_revisions_defaults_ck",
+      "entityType": "checks",
+      "schema": "commerce_search",
+      "table": "configuration_revisions"
+    },
+    {
+      "value": "\"fingerprint\" ~ '^[a-f0-9]{64}$'",
+      "name": "commerce_search_configuration_revisions_fingerprint_ck",
+      "entityType": "checks",
+      "schema": "commerce_search",
+      "table": "configuration_revisions"
+    },
+    {
+      "value": "\"revision_number\" > 0",
+      "name": "commerce_search_configuration_revisions_number_ck",
+      "entityType": "checks",
+      "schema": "commerce_search",
+      "table": "configuration_revisions"
+    },
+    {
+      "value": "\"edited_section\" in ('OPTIONS', 'LEXICON', 'MERCHANDISING', 'DEFAULTS_ADOPTION')",
+      "name": "commerce_search_configuration_revisions_section_ck",
+      "entityType": "checks",
+      "schema": "commerce_search",
+      "table": "configuration_revisions"
+    },
+    {
+      "value": "(\"edited_target\" = '{\"kind\":\"TENANT\"}'::jsonb or (\"edited_target\" = jsonb_build_object('kind', 'STOREFRONT', 'storefrontAppId', \"edited_target\"->>'storefrontAppId') and \"edited_target\"->>'storefrontAppId' ~ '^[a-z0-9]+(-[a-z0-9]+)*$' and length(\"edited_target\"->>'storefrontAppId') <= 100)) is true",
+      "name": "commerce_search_configuration_revisions_target_ck",
+      "entityType": "checks",
+      "schema": "commerce_search",
+      "table": "configuration_revisions"
+    },
+    {
+      "value": "jsonb_typeof(\"body\") = 'object'",
+      "name": "commerce_search_configuration_sections_body_ck",
+      "entityType": "checks",
+      "schema": "commerce_search",
+      "table": "configuration_sections"
+    },
+    {
+      "value": "\"fingerprint\" ~ '^[a-f0-9]{64}$'",
+      "name": "commerce_search_configuration_sections_fingerprint_ck",
+      "entityType": "checks",
+      "schema": "commerce_search",
+      "table": "configuration_sections"
+    },
+    {
+      "value": "\"kind\" in ('OPTIONS', 'LEXICON', 'MERCHANDISING')",
+      "name": "commerce_search_configuration_sections_kind_ck",
+      "entityType": "checks",
+      "schema": "commerce_search",
+      "table": "configuration_sections"
+    },
+    {
+      "value": "jsonb_typeof(\"basis\") = 'object' and jsonb_typeof(\"warnings\") = 'array'",
+      "name": "commerce_search_configuration_validations_basis_ck",
+      "entityType": "checks",
+      "schema": "commerce_search",
+      "table": "configuration_validations"
+    },
+    {
+      "value": "\"basis_fingerprint\" ~ '^[a-f0-9]{64}$'",
+      "name": "commerce_search_configuration_validations_fingerprint_ck",
+      "entityType": "checks",
+      "schema": "commerce_search",
+      "table": "configuration_validations"
+    },
+    {
+      "value": "\"observed_generation\" >= 0",
+      "name": "commerce_search_configuration_validations_generation_ck",
+      "entityType": "checks",
+      "schema": "commerce_search",
+      "table": "configuration_validations"
+    },
+    {
+      "value": "\"outcome\" in ('READY', 'BLOCKED')",
+      "name": "commerce_search_configuration_validations_outcome_ck",
+      "entityType": "checks",
+      "schema": "commerce_search",
+      "table": "configuration_validations"
+    },
+    {
+      "value": "jsonb_typeof(\"problems\") = 'array' and (\"outcome\" = 'BLOCKED') = (jsonb_array_length(\"problems\") > 0)",
+      "name": "commerce_search_configuration_validations_problems_ck",
+      "entityType": "checks",
+      "schema": "commerce_search",
+      "table": "configuration_validations"
+    },
+    {
+      "value": "\"channel\" in ('B2C')",
+      "name": "commerce_search_discovery_slices_channel_ck",
+      "entityType": "checks",
+      "schema": "commerce_search",
+      "table": "discovery_slices"
+    },
+    {
+      "value": "\"subject_class\" in ('GUEST')",
+      "name": "commerce_search_discovery_slices_subject_ck",
+      "entityType": "checks",
+      "schema": "commerce_search",
+      "table": "discovery_slices"
+    },
+    {
+      "value": "\"state\" in ('PLANNED', 'BUILDING', 'ACTIVE', 'RETIRED')",
+      "name": "commerce_search_discovery_slices_state_ck",
+      "entityType": "checks",
+      "schema": "commerce_search",
+      "table": "discovery_slices"
+    },
+    {
+      "value": "\"version_counter\" >= 0",
+      "name": "commerce_search_discovery_slices_version_ck",
+      "entityType": "checks",
+      "schema": "commerce_search",
+      "table": "discovery_slices"
+    },
+    {
+      "value": "not (\"state\" in ('ACTIVE')) or \"serving_lane_id\" is not null",
+      "name": "commerce_search_discovery_slices_active_lane_ck",
+      "entityType": "checks",
+      "schema": "commerce_search",
+      "table": "discovery_slices"
+    },
+    {
+      "value": "\"state\" <> 'RETIRED' or \"serving_lane_id\" is null",
+      "name": "commerce_search_discovery_slices_retired_lane_ck",
+      "entityType": "checks",
+      "schema": "commerce_search",
+      "table": "discovery_slices"
+    },
+    {
+      "value": "(\"state\" in ('RETIRED')) = (\"retired_at\" is not null)",
+      "name": "commerce_search_discovery_slices_retired_at_ck",
+      "entityType": "checks",
+      "schema": "commerce_search",
+      "table": "discovery_slices"
+    },
+    {
+      "value": "\"storefront_app_id\" ~ '^[a-z0-9]+(-[a-z0-9]+)*$' and length(\"storefront_app_id\") <= 100",
+      "name": "commerce_search_discovery_slices_storefront_ck",
+      "entityType": "checks",
+      "schema": "commerce_search",
+      "table": "discovery_slices"
+    },
+    {
+      "value": "length(\"language_tag\") between 2 and 35 and \"language_tag\" = btrim(\"language_tag\", U&'\\0009\\000a\\000b\\000c\\000d\\0020\\00a0\\1680\\2000\\2001\\2002\\2003\\2004\\2005\\2006\\2007\\2008\\2009\\200a\\2028\\2029\\202f\\205f\\3000\\feff')",
+      "name": "commerce_search_discovery_slices_language_ck",
+      "entityType": "checks",
+      "schema": "commerce_search",
+      "table": "discovery_slices"
+    },
+    {
+      "value": "length(\"market_id\") + regexp_count(\"market_id\", U&'[\\+010000-\\+10ffff]') between 1 and 300 and \"market_id\" = btrim(\"market_id\", U&'\\0009\\000a\\000b\\000c\\000d\\0020\\00a0\\1680\\2000\\2001\\2002\\2003\\2004\\2005\\2006\\2007\\2008\\2009\\200a\\2028\\2029\\202f\\205f\\3000\\feff')",
+      "name": "commerce_search_discovery_slices_market_ck",
+      "entityType": "checks",
+      "schema": "commerce_search",
+      "table": "discovery_slices"
+    },
+    {
+      "value": "\"rule_id\" = btrim(\"rule_id\") and length(\"rule_id\") between 1 and 200",
+      "name": "commerce_search_lexicon_rule_retirements_rule_ck",
+      "entityType": "checks",
+      "schema": "commerce_search",
+      "table": "lexicon_rule_retirements"
+    },
+    {
+      "value": "\"state\" in ('REQUESTED', 'VERIFIED', 'SERVING', 'RETIRED')",
+      "name": "commerce_search_slice_lanes_state_ck",
+      "entityType": "checks",
+      "schema": "commerce_search",
+      "table": "slice_lanes"
+    },
+    {
+      "value": "\"seal_revision\" >= 0",
+      "name": "commerce_search_slice_lanes_revision_ck",
+      "entityType": "checks",
+      "schema": "commerce_search",
+      "table": "slice_lanes"
+    },
+    {
+      "value": "not (\"state\" in ('VERIFIED', 'SERVING')) or (\n        \"analyzer_identity\" is not null and \"catalog_basis\" is not null\n        and \"classification_basis\" is not null and \"coverage_digest\" is not null\n        and \"coverage_set_id\" is not null and \"policy_epoch\" is not null\n        and \"slice_basis_key\" is not null and \"valid_from\" is not null\n        and \"valid_until\" is not null and \"valid_from\" < \"valid_until\"\n      )",
+      "name": "commerce_search_slice_lanes_serving_stamps_ck",
+      "entityType": "checks",
+      "schema": "commerce_search",
+      "table": "slice_lanes"
+    },
+    {
+      "value": "case when jsonb_typeof(\"attribute_role_bindings\") = 'object' then\n        jsonb_array_length(jsonb_path_query_array(\"attribute_role_bindings\", '$.keyvalue()')) <= 32\n        and not jsonb_path_exists(\"attribute_role_bindings\", '$.keyvalue() ? (!(@.key like_regex \"^a[.][0-9a-f]{12}$\") || @.value.type() != \"string\" || !(@.value like_regex \"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$\"))')\n        else false end",
+      "name": "commerce_search_slice_lanes_attribute_role_bindings_ck",
+      "entityType": "checks",
+      "schema": "commerce_search",
+      "table": "slice_lanes"
+    },
+    {
+      "value": "\"page_index\" >= 0 and \"document_count\" >= 0",
+      "name": "commerce_search_slice_run_pages_counts_ck",
+      "entityType": "checks",
+      "schema": "commerce_search",
+      "table": "slice_run_pages"
+    },
+    {
+      "value": "\"status\" in ('RUNNING', 'ACTIVATED', 'ABANDONED')",
+      "name": "commerce_search_slice_runs_status_ck",
+      "entityType": "checks",
+      "schema": "commerce_search",
+      "table": "slice_runs"
+    },
+    {
+      "value": "\"rebuild_version\" >= 0 and \"pages_staged\" >= 0 and \"documents_staged\" >= 0",
+      "name": "commerce_search_slice_runs_progress_ck",
+      "entityType": "checks",
+      "schema": "commerce_search",
+      "table": "slice_runs"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"commerce_search\".\"configuration_activations\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "commerce_search_configuration_activations_tenant_select",
+      "entityType": "policies",
+      "schema": "commerce_search",
+      "table": "configuration_activations"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"commerce_search\".\"configuration_activations\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "commerce_search_configuration_activations_tenant_insert",
+      "entityType": "policies",
+      "schema": "commerce_search",
+      "table": "configuration_activations"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"commerce_search\".\"configuration_activations\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": "\"commerce_search\".\"configuration_activations\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "commerce_search_configuration_activations_tenant_update",
+      "entityType": "policies",
+      "schema": "commerce_search",
+      "table": "configuration_activations"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"commerce_search\".\"configuration_activations\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "commerce_search_configuration_activations_tenant_delete",
+      "entityType": "policies",
+      "schema": "commerce_search",
+      "table": "configuration_activations"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"commerce_search\".\"configuration_heads\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "commerce_search_configuration_heads_tenant_select",
+      "entityType": "policies",
+      "schema": "commerce_search",
+      "table": "configuration_heads"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"commerce_search\".\"configuration_heads\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "commerce_search_configuration_heads_tenant_insert",
+      "entityType": "policies",
+      "schema": "commerce_search",
+      "table": "configuration_heads"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"commerce_search\".\"configuration_heads\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": "\"commerce_search\".\"configuration_heads\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "commerce_search_configuration_heads_tenant_update",
+      "entityType": "policies",
+      "schema": "commerce_search",
+      "table": "configuration_heads"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"commerce_search\".\"configuration_heads\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "commerce_search_configuration_heads_tenant_delete",
+      "entityType": "policies",
+      "schema": "commerce_search",
+      "table": "configuration_heads"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"commerce_search\".\"configuration_revisions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "commerce_search_configuration_revisions_tenant_select",
+      "entityType": "policies",
+      "schema": "commerce_search",
+      "table": "configuration_revisions"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"commerce_search\".\"configuration_revisions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "commerce_search_configuration_revisions_tenant_insert",
+      "entityType": "policies",
+      "schema": "commerce_search",
+      "table": "configuration_revisions"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"commerce_search\".\"configuration_revisions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": "\"commerce_search\".\"configuration_revisions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "commerce_search_configuration_revisions_tenant_update",
+      "entityType": "policies",
+      "schema": "commerce_search",
+      "table": "configuration_revisions"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"commerce_search\".\"configuration_revisions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "commerce_search_configuration_revisions_tenant_delete",
+      "entityType": "policies",
+      "schema": "commerce_search",
+      "table": "configuration_revisions"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"commerce_search\".\"configuration_sections\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "commerce_search_configuration_sections_tenant_select",
+      "entityType": "policies",
+      "schema": "commerce_search",
+      "table": "configuration_sections"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"commerce_search\".\"configuration_sections\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "commerce_search_configuration_sections_tenant_insert",
+      "entityType": "policies",
+      "schema": "commerce_search",
+      "table": "configuration_sections"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"commerce_search\".\"configuration_sections\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": "\"commerce_search\".\"configuration_sections\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "commerce_search_configuration_sections_tenant_update",
+      "entityType": "policies",
+      "schema": "commerce_search",
+      "table": "configuration_sections"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"commerce_search\".\"configuration_sections\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "commerce_search_configuration_sections_tenant_delete",
+      "entityType": "policies",
+      "schema": "commerce_search",
+      "table": "configuration_sections"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"commerce_search\".\"configuration_validations\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "commerce_search_configuration_validations_tenant_select",
+      "entityType": "policies",
+      "schema": "commerce_search",
+      "table": "configuration_validations"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"commerce_search\".\"configuration_validations\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "commerce_search_configuration_validations_tenant_insert",
+      "entityType": "policies",
+      "schema": "commerce_search",
+      "table": "configuration_validations"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"commerce_search\".\"configuration_validations\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": "\"commerce_search\".\"configuration_validations\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "commerce_search_configuration_validations_tenant_update",
+      "entityType": "policies",
+      "schema": "commerce_search",
+      "table": "configuration_validations"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"commerce_search\".\"configuration_validations\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "commerce_search_configuration_validations_tenant_delete",
+      "entityType": "policies",
+      "schema": "commerce_search",
+      "table": "configuration_validations"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"commerce_search\".\"discovery_slices\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"commerce_search\".\"discovery_slices\".\"selling_legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "commerce_search_discovery_slices_seller_select",
+      "entityType": "policies",
+      "schema": "commerce_search",
+      "table": "discovery_slices"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"commerce_search\".\"lexicon_rule_retirements\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "commerce_search_lexicon_rule_retirements_tenant_select",
+      "entityType": "policies",
+      "schema": "commerce_search",
+      "table": "lexicon_rule_retirements"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"commerce_search\".\"lexicon_rule_retirements\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "commerce_search_lexicon_rule_retirements_tenant_insert",
+      "entityType": "policies",
+      "schema": "commerce_search",
+      "table": "lexicon_rule_retirements"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"commerce_search\".\"lexicon_rule_retirements\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": "\"commerce_search\".\"lexicon_rule_retirements\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "commerce_search_lexicon_rule_retirements_tenant_update",
+      "entityType": "policies",
+      "schema": "commerce_search",
+      "table": "lexicon_rule_retirements"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"commerce_search\".\"lexicon_rule_retirements\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "commerce_search_lexicon_rule_retirements_tenant_delete",
+      "entityType": "policies",
+      "schema": "commerce_search",
+      "table": "lexicon_rule_retirements"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"commerce_search\".\"projection_runners\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"commerce_search\".\"projection_runners\".\"selling_legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "commerce_search_projection_runners_seller_select",
+      "entityType": "policies",
+      "schema": "commerce_search",
+      "table": "projection_runners"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"commerce_search\".\"slice_lanes\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and exists (select 1 from \"commerce_search\".\"discovery_slices\" where \"commerce_search\".\"discovery_slices\".\"tenant_id\" = \"commerce_search\".\"slice_lanes\".\"tenant_id\" and \"commerce_search\".\"discovery_slices\".\"slice_id\" = \"commerce_search\".\"slice_lanes\".\"slice_id\")",
+      "withCheck": null,
+      "name": "commerce_search_slice_lanes_seller_select",
+      "entityType": "policies",
+      "schema": "commerce_search",
+      "table": "slice_lanes"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"commerce_search\".\"slice_run_pages\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and exists (select 1 from \"commerce_search\".\"slice_runs\" where \"commerce_search\".\"slice_runs\".\"tenant_id\" = \"commerce_search\".\"slice_run_pages\".\"tenant_id\" and \"commerce_search\".\"slice_runs\".\"run_id\" = \"commerce_search\".\"slice_run_pages\".\"run_id\")",
+      "withCheck": null,
+      "name": "commerce_search_slice_run_pages_seller_select",
+      "entityType": "policies",
+      "schema": "commerce_search",
+      "table": "slice_run_pages"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"commerce_search\".\"slice_runs\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and exists (select 1 from \"commerce_search\".\"slice_lanes\" where \"commerce_search\".\"slice_lanes\".\"tenant_id\" = \"commerce_search\".\"slice_runs\".\"tenant_id\" and \"commerce_search\".\"slice_lanes\".\"lane_id\" = \"commerce_search\".\"slice_runs\".\"lane_id\")",
+      "withCheck": null,
+      "name": "commerce_search_slice_runs_seller_select",
+      "entityType": "policies",
+      "schema": "commerce_search",
+      "table": "slice_runs"
+    }
+  ],
+  "renames": []
+}

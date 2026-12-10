@@ -13,25 +13,33 @@ import {
   RetailPortalProfileBindingSchema,
 } from '../resources/retail-portal-profile-binding.ts';
 
-/** The profile the caller is bound to, and the Party the caller expects that profile to belong to. */
+/**
+ * The profile the caller is bound to and, optionally, the Party the caller expects that profile to belong to. Every
+ * answer names the profile's own Party, so Privacy can serve a signed-in customer their own Consent (#332); with a
+ * Party the profile must be that Party's.
+ */
 export const RetailConsentBindingRequestSchema = Schema.Struct({
-  partyRef: PartyRefSchema,
+  partyRef: Schema.optionalKey(PartyRefSchema),
   profileRef: RetailCustomerProfileRefSchema,
 }).check(
   Schema.makeFilter(({ partyRef, profileRef }) =>
-    partyRef.tenantId === profileRef.tenantId ? undefined : 'Party and profile references must share one Tenant',
+    partyRef === undefined || partyRef.tenantId === profileRef.tenantId
+      ? undefined
+      : 'Party and profile references must share one Tenant',
   ),
 );
 export type RetailConsentBindingRequest = typeof RetailConsentBindingRequestSchema.Type;
 /**
- * The caller's own Active binding to that profile while it may manage Consent: the relation and its freshness,
- * and no profile or Permission data.
+ * The caller's own Active binding to that profile while it may manage Consent: the relation, the profile's Party and
+ * the freshness, and no other profile or Permission data. Any admitted caller, relayed by Privacy or direct, is the
+ * person bound to the profile and learns only their own Party.
  */
 export const RetailConsentBindingResponseSchema = Schema.Struct({
   bindingRef: RetailPortalProfileBindingRefSchema,
   bindingRevision: RetailPortalRevisionSchema,
   enrollmentEvidenceRef: ProfileBoundedKeySchema,
   freshness: DependencyFreshnessSchema,
+  partyRef: PartyRefSchema,
   principalRef: RetailPortalPrincipalRefSchema,
   profileRef: RetailCustomerProfileRefSchema,
   sellingLegalEntityRef: RetailPortalProfileBindingSchema.fields.sellingLegalEntityRef,

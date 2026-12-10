@@ -1,9 +1,11 @@
 import { NodeCrypto } from '@effect/platform-node';
 import { expect, it } from 'effect-rstest';
 import { Effect, Option, Schema } from 'effect';
+import { OpenApi } from 'effect/http-api';
 import { ReadHandlerNotFound } from '@app/core-runtime';
 
 import {
+  catalogApi,
   catalogApiContract,
   catalogAuthorityBundles,
   catalogOutcomeHttpStatus,
@@ -11,7 +13,10 @@ import {
   catalogPublicOperationContracts,
   CatalogOperationOutcomeSchema,
 } from '../../shared/api.ts';
-import { ProductDetailRequestSchema, ProductDetailResponseSchema } from '../../shared/apis/product-detail.ts';
+import {
+  ProductDetailRequestSchema,
+  ProductDetailResponseSchema,
+} from '@app/catalog-selection-contracts/product-detail';
 import {
   RemoveProductLocalizedFactsPayloadSchema,
   RemoveVariantLocalizedFactsPayloadSchema,
@@ -36,6 +41,83 @@ import { ProductCategoryHistoryResponseSchema } from '../../shared/apis/product-
 import { productDetailRead, readProductDetail } from '../../src/api/product-detail.read.ts';
 import { productHistoryRead } from '../../src/api/product-history.read.ts';
 import type { CatalogPersistence } from '../../src/persistence/catalog-persistence.ts';
+
+const openApiLiteral = (value: string) => ({ enum: [value] });
+
+it('publishes the Guest and build classification wire shapes in Catalog OpenAPI', () => {
+  const { paths } = OpenApi.fromApi(catalogApi);
+  const guest = paths['/reads/guest-product-classification']?.post;
+  const build = paths['/reads/discovery-classifications']?.post;
+  const json = 'application/json';
+  const closed = { additionalProperties: false, type: 'object' };
+  const stamp = { type: 'string' };
+  const fence = 'OBSERVE_FENCE';
+  const unavailable = 'UNAVAILABLE';
+  const buildVariant = (tag: string) => ({ ...closed, properties: { _tag: openApiLiteral(tag) } });
+  const guestVerdict = (status: string) => ({
+    ...closed,
+    properties: { operation: openApiLiteral(fence), status: openApiLiteral(status) },
+  });
+  expect(guest?.requestBody?.content[json]?.schema).toMatchObject({
+    anyOf: [
+      {
+        ...closed,
+        properties: {
+          request: {
+            anyOf: [
+              { properties: { operation: openApiLiteral('OBSERVE') } },
+              { properties: { operation: openApiLiteral('VERIFY_CURRENT') } },
+            ],
+          },
+        },
+      },
+      {
+        ...closed,
+        properties: {
+          channel: openApiLiteral('B2C'),
+          request: {
+            ...closed,
+            properties: { expectedBasis: { type: 'object' }, operation: openApiLiteral(fence) },
+            required: ['expectedBasis', 'operation'],
+          },
+          storefrontAppId: stamp,
+        },
+        required: ['channel', 'request', 'storefrontAppId'],
+      },
+    ],
+  });
+  expect(guest?.responses['200']?.content?.[json]?.schema).toMatchObject({
+    anyOf: [
+      { properties: { observation: { type: 'object' }, operation: openApiLiteral('OBSERVE') } },
+      ...['CURRENT', 'STALE', unavailable].map((status) => ({
+        properties: { operation: openApiLiteral('VERIFY_CURRENT'), status: openApiLiteral(status) },
+      })),
+      {
+        ...guestVerdict('OBSERVED'),
+        properties: {
+          ...guestVerdict('OBSERVED').properties,
+          classificationBasis: stamp,
+          searchBasis: { enum: ['CURRENT', 'STALE'] },
+        },
+      },
+      guestVerdict(unavailable),
+    ],
+  });
+  expect(build?.requestBody?.content[json]?.schema).toMatchObject({
+    anyOf: ['OBSERVE', 'VERIFY', 'COVER', 'IMPACTED', fence].map(buildVariant),
+  });
+  expect(build?.responses['200']?.content?.[json]?.schema).toMatchObject({
+    anyOf: [
+      ...['OBSERVED', 'CURRENT', 'STALE', 'COVERED', 'NOT_COVERED', 'IMPACTED', 'REBUILD', unavailable].map(
+        buildVariant,
+      ),
+      {
+        ...buildVariant('FENCE_OBSERVED'),
+        properties: { _tag: openApiLiteral('FENCE_OBSERVED'), classificationBasis: stamp },
+      },
+    ],
+  });
+});
 
 it('decodes exact stored locale keys at the public Product detail query boundary', () => {
   const productRef = {
@@ -311,7 +393,7 @@ it.effect(
             kind: 'PRESENT' as const,
             locale: 'cs-CZ',
             name: 'Police Alfa',
-            revision: 1,
+            revision: 17,
           }),
       });
       expect(present.localized).toEqual({
@@ -319,6 +401,7 @@ it.effect(
         kind: 'PRESENT',
         locale: 'cs-CZ',
         name: 'Police Alfa',
+        revision: 17,
       });
       expect(present.product.name).toBeUndefined();
       expect(present.product.description).toBeUndefined();
@@ -343,7 +426,7 @@ it.effect(
       expect(Schema.is(ProductDetailResponseSchema)(missing)).toBe(true);
       const legacyPresent = {
         ...present,
-        localized: { kind: 'PRESENT' as const, locale: 'cs-cz', name: 'Původní název' },
+        localized: { kind: 'PRESENT' as const, locale: 'cs-cz', name: 'Původní název', revision: 17 },
       };
       const legacyMissing = {
         ...missing,
@@ -404,6 +487,7 @@ it('publishes only explicitly implemented atomic permissions with disjoint autho
     'commerce.catalog.create-product-category',
     'commerce.catalog.create-product-type',
     'commerce.catalog.create-product-unit',
+    'commerce.catalog.govern-discovery-authority',
     'commerce.catalog.move-product-category',
     'commerce.catalog.promote-package-definition',
     'commerce.catalog.reactivate-brand',
@@ -443,6 +527,55 @@ it('publishes only explicitly implemented atomic permissions with disjoint autho
   expect(bundlePermissions).toHaveLength(contracts.length);
   expect(catalogAuthorityBundles.PRODUCT_EDITOR).not.toContain('commerce.catalog.retire-product');
   expect(catalogAuthorityBundles.CATALOG_READER).not.toContain('commerce.catalog.create-product');
+  // The owner-to-owner discovery reads are atomic reader permissions of their own.
+  expect(catalogAuthorityBundles.CATALOG_READER).toEqual(
+    expect.arrayContaining([
+      'commerce.catalog.read.catalog-search-currentness',
+      'commerce.catalog.read.catalog-search-source',
+      'commerce.catalog.read.discovery-classifications',
+      'commerce.catalog.read.govern-discovery-authority-recovery',
+    ]),
+  );
+  expect(catalogPublicOperationContracts['commerce.catalog.govern-discovery-authority']).toEqual({
+    accessKind: 'action',
+    authorityBundle: 'CATALOG_DEFINITION_MANAGER',
+    businessTarget: 'product',
+    permission: 'commerce.catalog.govern-discovery-authority',
+    scope: 'tenant',
+    version: '1',
+  });
+  expect(catalogPublicOperationContracts['commerce.catalog.api.govern-discovery-authority-recovery']).toEqual({
+    accessKind: 'read',
+    authorityBundle: 'CATALOG_READER',
+    businessTarget: 'product',
+    permission: 'commerce.catalog.read.govern-discovery-authority-recovery',
+    scope: 'tenant',
+    version: '1',
+  });
+  expect(catalogPublicOperationContracts['commerce.catalog.api.catalog-search-currentness']).toEqual({
+    accessKind: 'read',
+    authorityBundle: 'CATALOG_READER',
+    businessTarget: 'product',
+    permission: 'commerce.catalog.read.catalog-search-currentness',
+    scope: 'tenant',
+    version: '1',
+  });
+  expect(catalogPublicOperationContracts['commerce.catalog.api.catalog-search-source']).toEqual({
+    accessKind: 'read',
+    authorityBundle: 'CATALOG_READER',
+    businessTarget: 'product',
+    permission: 'commerce.catalog.read.catalog-search-source',
+    scope: 'tenant',
+    version: '1',
+  });
+  expect(catalogPublicOperationContracts['commerce.catalog.api.discovery-classifications']).toEqual({
+    accessKind: 'read',
+    authorityBundle: 'CATALOG_READER',
+    businessTarget: 'product',
+    permission: 'commerce.catalog.read.discovery-classifications',
+    scope: 'tenant',
+    version: '1',
+  });
 });
 
 it('publishes seven exhaustive and safely bounded Catalog outcome meanings', () => {

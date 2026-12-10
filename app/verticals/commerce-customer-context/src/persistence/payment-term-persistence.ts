@@ -43,8 +43,13 @@ import {
   projectCustomerPaymentTermsAt,
   removeCustomerPaymentTerm,
   resolvePaymentTerms,
+  settlePreferenceChange,
 } from '../../shared/domain/payment-terms.ts';
-import type { CustomerPaymentTermsChange, PaymentTermsPolicyResolution } from '../../shared/domain/payment-terms.ts';
+import type {
+  CustomerPaymentTermsChange,
+  PaymentTermsPolicyResolution,
+  PreferenceChangeRequest,
+} from '../../shared/domain/payment-terms.ts';
 import type { CounterpartyPurchasingProfileRef } from '../../shared/resources/counterparty-purchasing-profile.ts';
 import type { CustomerPaymentTermEntitlementRef } from '../../shared/resources/customer-payment-term-entitlement.ts';
 import type { RetailCustomerProfileRef } from '../../shared/resources/retail-customer-profile.ts';
@@ -206,7 +211,7 @@ type RetailPaymentTermPreferenceChange = Extract<
 >;
 
 interface ChangeRetailPaymentTermPreferencePayload {
-  readonly change: RetailPaymentTermPreferenceChange;
+  readonly change: PreferenceChangeRequest;
   readonly expectedRevision: number;
   readonly profileRef: RetailCustomerProfileRef;
 }
@@ -245,6 +250,7 @@ export interface RetailPaymentTermPreferenceActionServices {
     payload: ChangeRetailPaymentTermPreferencePayload,
     attribution: {
       readonly actionInvocationId: string;
+      readonly committedAt: string;
       readonly legalEntityId: string;
       readonly principalId: string;
       readonly tenantId: string;
@@ -1367,9 +1373,10 @@ const retailDefinitionRequests = (change: RetailPaymentTermPreferenceChange): re
 
 export const retailChangeDefinitionRequests = (
   state: CustomerPaymentTermsState,
-  payload: ChangeRetailPaymentTermPreferencePayload,
+  expectedRevision: ChangeRetailPaymentTermPreferencePayload['expectedRevision'],
+  change: RetailPaymentTermPreferenceChange,
 ): readonly PaymentTermDefinitionRequest[] =>
-  requestsForPaymentChange(state, payload.expectedRevision, [payload.change], retailDefinitionRequests(payload.change));
+  requestsForPaymentChange(state, expectedRevision, [change], retailDefinitionRequests(change));
 
 export const loadCustomerChangeSnapshot = (
   transaction: CustomerPaymentTermsScopedRoutineInvoker,
@@ -1443,7 +1450,8 @@ const makeRetailPaymentTermPreferenceServices = (
       const state = yield* readState(persistence.invoker, persistence.scope, payload.profileRef, null).pipe(
         Effect.mapError(mapRetailReadStateFailure),
       );
-      const requests = retailChangeDefinitionRequests(state, payload);
+      const change = settlePreferenceChange(payload.change, attribution.committedAt, state.preferences);
+      const requests = retailChangeDefinitionRequests(state, payload.expectedRevision, change);
       const definitions =
         requests.length === 0
           ? []
@@ -1459,7 +1467,7 @@ const makeRetailPaymentTermPreferenceServices = (
       const outcome = yield* mapRetailChangeOutcome(
         changeCustomerPaymentTerms({
           catalogDefinitions: definitions,
-          changes: [payload.change],
+          changes: [change],
           expectedRevision: payload.expectedRevision,
           state,
         }),

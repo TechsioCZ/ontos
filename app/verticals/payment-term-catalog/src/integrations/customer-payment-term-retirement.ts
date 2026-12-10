@@ -13,7 +13,7 @@ import {
 } from '../../shared/domain/payment-term-errors.ts';
 import { CustomerContextGatewayCredentialService } from '../../shared/domain/customer-context-gateway-credential.ts';
 import type { PaymentTermRef } from '../../shared/resources/payment-term.ts';
-import type { PaymentTermRetirementAuthority } from '../actions/retire-payment-term.action.ts';
+import type { PaymentTermRetirementAuthority } from '../services/payment-term-retirement-preparation.ts';
 
 type ReservationFailure = PaymentTermRetirementReservationRejected | PaymentTermRetirementReservationUnavailable;
 const unavailableCode = 'payment_term_retirement_reservation_unavailable' as const;
@@ -156,8 +156,10 @@ export const customerPaymentTermRetirementAuthorityFromEnvironment = (
           issuerOption.value
             .issue({ audience: 'commerce-customer-context', requestCorrelation: correlation, scope })
             .pipe(
-              Effect.flatMap((credential) =>
+              Effect.flatMap(({ baseUrl, compositionRevision, credential }) =>
                 executeReservePaymentTermRetirementWithAuthorization(payload, Redacted.value(credential), correlation, {
+                  baseUrl,
+                  compositionRevision,
                   idempotencyKey,
                 }),
               ),

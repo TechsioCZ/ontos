@@ -1,153 +1,191 @@
-import { and, asc, eq, gt, inArray, notInArray, or, sql } from 'drizzle-orm';
-import { Context, DateTime, Effect, Layer, Option, Result, Schema } from 'effect';
+import { and, asc, count, eq, isNull, or, sql } from 'drizzle-orm';
+import type { SQL } from 'drizzle-orm';
+import { Clock, DateTime, Effect, Layer, Option, Result, Schema } from 'effect';
 import { isSqlError } from 'effect/sql/SqlError';
 
 import { PrincipalIdSchema } from '../access/ids.ts';
 import { CoreDatabase } from '../db/client.ts';
-import { DatabaseIdentityEnrollmentContext } from '../db/database-identities.ts';
-import type { DatabaseIdentityEnrollment } from '../db/database-identity-manifest.ts';
-import {
-  searchDerivedRepairJobs,
-  searchIndexEntries,
-  searchLabelRefreshJobs,
-  searchLabelSourceRevisions,
-  searchProjectionRebuilds,
-  tenants,
-} from '../db/schema.ts';
+import { searchIndexEntries, searchProjectionRebuilds, searchProjectionInvalidations } from '../db/schema.ts';
 import { installOperationalScope } from '../db/scoped-transaction.ts';
+import { DatabaseIdentityEnrollmentContext } from '../db/database-identities.ts';
+import type { DatabaseIdentityEnrollment } from '../db/database-identities.ts';
+import type { ScopedTransactionExecutor } from '../db/scoped-transaction.ts';
 import type { CoreDatabaseExecutor, CoreTransaction } from '../db/types.ts';
 import { lockApplicationCompositionAuthority } from '../modules/application-composition-authority.ts';
 import type { OperationalScope } from '../operations/context.ts';
 import type { OutboxWorkerHandlerContext } from '../outbox/definition.ts';
 import type {
-  CoreSearchDerivedRepairCommit,
-  CoreSearchDerivedRepairJob,
-  CoreSearchDerivedRepairOpen,
-  CoreSearchDerivedRepairProgress,
-  CoreSearchDerivedRepairRequest,
-  CoreSearchDerivedRepairResult,
-  CoreSearchDerivedRepairScan,
-  CoreSearchLabelDependency,
-  CoreSearchLabelRefreshCommit,
-  CoreSearchLabelRefreshJob,
-  CoreSearchLabelRefreshOpen,
-  CoreSearchLabelRefreshPage,
-  CoreSearchLabelRefreshPageQuery,
-  CoreSearchLabelRefreshState,
-  CoreSearchProjectionBatch,
-  CoreSearchProjectionDependentQuery,
+  CoreSearchPageRequest,
   CoreSearchProjectionDocument,
   CoreSearchProjectionMutation,
-  CoreSearchProjectionRefreshStoreService,
   CoreSearchProjectionReplacement,
   CoreSearchProjectionStoreService,
+  CoreSearchProjectionUnavailableError,
   CoreSearchQuery,
   CoreSearchResourceRef,
+  CoreSearchProjectionIdentity,
+  CoreSearchProjectionRegistration,
+  CoreSearchGenerationCommand,
+  CoreSearchGenerationProgress,
+  CoreSearchGenerationState,
+  CoreSearchProjectionUnit,
+  CoreSearchCheckpoint,
+  CoreSearchCoverageValidation,
+  CoreSearchStructuredBinding,
 } from './projection.ts';
 import {
-  CORE_SEARCH_LABEL_REFRESH_PAGE_LIMIT,
+  CORE_SEARCH_EMPTY_GENERATION_DIGEST,
+  CoreSearchChangeKeySchema,
+  CoreSearchGenerationCommandSchema,
+  CoreSearchGenerationKeySchema,
+  decodeProjectionUnit,
+  CoreSearchInvalidationSchema,
+  CoreSearchCheckpointSchema,
+  coreSearchGenerationPageFingerprint,
+  coreSearchGenerationDigest,
+  coreSearchRegistrationAllowsRead,
+  findCoreSearchProjectionRegistration,
+  validateCoreSearchProjectionWriter,
+  validateCoreSearchProjectionDocument,
   CoreSearchAliasSchema,
-  CoreSearchDerivedRepairJobSchema,
   CoreSearchFacetSchema,
   CoreSearchMetadataFieldSchema,
-  CoreSearchLabelDependencySchema,
-  CoreSearchLabelRefreshJobSchema,
   CoreSearchProjectionDocumentSchema,
-  CoreSearchProjectionDependentQuerySchema,
   CoreSearchProjectionInvalid,
   CoreSearchProjectionStore,
-  CoreSearchProjectionRefreshStore,
   CoreSearchProjectionUnavailable,
   CoreSearchQueryRuntime,
   CoreSearchResourceRefSchema,
   CoreSearchTemporalFacetSchema,
   CoreSearchTemporalSearchableTextSchema,
-  CORE_SEARCH_MAX_SEARCHABLE_TERMS,
-  CORE_SEARCH_MAX_TERM_LENGTH,
-  advanceCoreSearchLabelBarrier,
-  coreSearchLabelBarrierKey,
-  coreSearchDerivedRepairCursor,
-  CoreSearchDerivedRepairResourceIdsSchema,
-  coreSearchLabelRefreshCursorKey,
   coreSearchReplacementFingerprint,
   createCoreSearchQueryRuntime,
-  decodeCoreSearchDerivedRepairCommit,
-  decodeCoreSearchDerivedRepairOpen,
-  decodeCoreSearchDerivedRepairRequest,
-  decodeCoreSearchLabelRefreshCommit,
-  decodeCoreSearchLabelRefreshCursorOption,
-  decodeCoreSearchLabelRefreshOpen,
-  decodeCoreSearchLabelRefreshPageQuery,
-  decodeCoreSearchProjectionMutation,
-  decodeCoreSearchProjectionBatch,
-  decodeCoreSearchProjectionDependentQuery,
-  decodeCoreSearchProjectionReplacement,
-  coreSearchDocumentDependsOn,
-  coreSearchResourceRefKey,
-  planCoreSearchDerivedRepairReopen,
-  validateCoreSearchLabelBarrier,
-  validateCoreSearchLabelRefreshPageCommit,
-  validateCoreSearchProjectionRefreshWorkerContext,
+  decodeCoreSearchProjectionMutationEffect,
+  decodeCoreSearchProjectionReplacementEffect,
+  prepareCoreSearchProjectionChange,
+  resolveCoreSearchStructuredProfile,
   validateCoreSearchProjectionWorkerContext,
-  validateCoreSearchDependencyRevisions,
+  validateCoreSearchStructuredDocument,
 } from './projection.ts';
-import { coreSearchQueryMatchesScope } from './projection-store.ts';
-import { decodeCoreSearchResourceRef } from './resource-ref.ts';
-import { deriveCoreSearchRepresentation } from './evidence-codec.ts';
-import type { CoreSearchAuthorization } from './visibility.ts';
-import {
-  CORE_SEARCH_CANDIDATE_BUDGET,
-  coreSearchDerivedStampOutdated,
-  selectCoreSearchCandidates,
-} from './indexed-query.ts';
 
-/** Private storage format. Version 1 rows must be retired by migration before deploying this codec. */
-export const CoreSearchPersistedPayloadSchema = Schema.Struct({
+import { encodeExactLexicalSurface } from './lexical/exact.ts';
+import type { ExactLexicalSlots } from './lexical/exact.ts';
+import { CORE_SEARCH_MAX_COVERED_CHANGE_KEYS } from './projection-coverage.ts';
+import { coreSearchQueryMatchesScope } from './projection-store.ts';
+import { coreSearchStableDigest } from './structured/contracts.ts';
+
+import {
+  applyStructuredEntry,
+  beginStructuredScope,
+  removeStructuredEntry,
+  stageStructuredPage,
+  validateStructuredPageBudget,
+  verifyStructuredScope,
+} from './structured/persistence-write.ts';
+import type { StructuredRetirement, StructuredWrite } from './structured/persistence-write.ts';
+import {
+  coreSearchStructuredEnvironment,
+  readPinnedStructuredScope,
+  readStructuredScope,
+  resolveStructuredLexicon,
+  validateStructuredSlicePin,
+} from './structured/persistence.ts';
+import type { CoreSearchStructuredEnvironment, StructuredScope } from './structured/persistence.ts';
+import type { StructuredUnitColumns } from './structured/sql/write.ts';
+import type { CoreSearchAuthorization } from './visibility.ts';
+import { searchVisibilitySql, SearchTitleEvidenceSchema } from './visibility.ts';
+
+const NormalizedTemporalTextSchema = Schema.Struct({
+  validFrom: Schema.Number,
+  validTo: Schema.optionalKey(Schema.Number),
+  value: Schema.String,
+});
+const NormalizedSearchSurfacesSchema = Schema.Struct({
+  aliases: Schema.Array(
+    Schema.Struct({
+      searchableText: Schema.Array(Schema.String),
+      temporalSearchableText: Schema.Array(NormalizedTemporalTextSchema),
+    }),
+  ),
+  searchableText: Schema.Array(Schema.String),
+  temporalSearchableText: Schema.Array(NormalizedTemporalTextSchema),
+  title: Schema.String,
+});
+const PersistedDocumentPayloadSchema = Schema.Struct({
   aliases: Schema.optionalKey(Schema.Array(CoreSearchAliasSchema).check(Schema.isMaxLength(100))),
   archived: Schema.Boolean,
   assignedPrincipalId: Schema.optionalKey(PrincipalIdSchema),
   facets: Schema.Array(CoreSearchFacetSchema),
-  labelDependencies: Schema.optionalKey(Schema.Array(CoreSearchLabelDependencySchema).check(Schema.isMaxLength(100))),
+  lexicalTextV1: Schema.optionalKey(NormalizedSearchSurfacesSchema),
   matchedRef: Schema.optionalKey(CoreSearchResourceRefSchema),
   matchedSubjectRef: Schema.optionalKey(CoreSearchResourceRefSchema),
   metadata: Schema.Array(CoreSearchMetadataFieldSchema),
-  schemaVersion: Schema.Literal('2'),
-  searchableText: CoreSearchProjectionDocumentSchema.fields.searchableText,
+  normalizedTemporalFacets: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        key: Schema.String,
+        validFrom: Schema.Number,
+        validTo: Schema.optionalKey(Schema.Number),
+        value: Schema.String,
+      }),
+    ),
+  ),
+  normalizedText: Schema.optionalKey(NormalizedSearchSurfacesSchema),
+  schemaVersion: Schema.Literal('1'),
+  sourceRevision: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300))),
+  sourceSearchableText: Schema.optionalKey(Schema.Array(Schema.String)),
+  /**
+   * Digest of the structured content only, never of its profile; detects a reused version with
+   * other structured content. The profile is pinned to each generation and checked there.
+   */
+  structuredFingerprint: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u))),
   subjectRef: Schema.optionalKey(CoreSearchResourceRefSchema),
   temporalFacets: Schema.optionalKey(Schema.Array(CoreSearchTemporalFacetSchema)),
   temporalSearchableText: Schema.optionalKey(
     Schema.Array(CoreSearchTemporalSearchableTextSchema).check(Schema.isMaxLength(100)),
   ),
 });
-const ProjectionUnitKeySchema = Schema.fromJsonString(Schema.Tuple([Schema.String, Schema.String, Schema.String]));
-const encodeDependencyPredicate = Schema.encodeResult(
-  Schema.fromJsonString(
-    Schema.Array(
-      Schema.Struct({
-        ref: CoreSearchResourceRefSchema,
-        selectedLegalEntityId: CoreSearchProjectionDependentQuerySchema.fields.selectedLegalEntityId,
-      }),
-    ),
-  ),
-);
+const ProjectionUnitKeySchema = Schema.fromJsonString(Schema.Array(Schema.String));
 
-type PersistedDocumentPayload = typeof CoreSearchPersistedPayloadSchema.Type;
+type PersistedDocumentPayload = typeof PersistedDocumentPayloadSchema.Type;
 type MutablePersistedDocumentPayload = {
   -readonly [Key in keyof PersistedDocumentPayload]: PersistedDocumentPayload[Key];
 };
-type CoreSearchPersistenceDatabase = Readonly<{
+export type CoreSearchPersistenceDatabase = Readonly<{
   executor: CoreDatabaseExecutor;
 }>;
+
 type CoreSearchProjectionInput = Parameters<CoreSearchProjectionStoreService['apply']>[0];
 type CoreSearchPersistenceCause = typeof Schema.Unknown.Type;
-type CoreSearchProjectionUnavailableInstance = InstanceType<typeof CoreSearchProjectionUnavailable>;
 type SearchIndexEntry = typeof searchIndexEntries.$inferSelect;
+/** The columns of an index row its document is decoded from. */
+export type CoreSearchPersistedDocumentRow = Pick<
+  SearchIndexEntry,
+  | 'bodyText'
+  | 'facetsJson'
+  | 'legalEntityId'
+  | 'sourceModuleKey'
+  | 'sourceResourceId'
+  | 'sourceResourceType'
+  | 'tenantId'
+  | 'title'
+  | 'writerModuleKey'
+> & { readonly projectionVersion: bigint | string };
+/** What a structured unit adds to an index row: the scope it is indexed in and its content digest. */
+interface StructuredIndexRow {
+  readonly fingerprint: string;
+  readonly scopeId: bigint;
+}
+/** Whether a write changed its index row, and the id of that row when the store knows it. */
+interface PersistedWrite {
+  readonly applied: boolean;
+  readonly entryId: Option.Option<string>;
+}
 interface PersistedDocumentInput {
   aliases?: PersistedDocumentPayload['aliases'];
   archived: boolean;
   assignedPrincipalId?: string;
   facets: PersistedDocumentPayload['facets'];
-  labelDependencies?: PersistedDocumentPayload['labelDependencies'];
   matchedRef?: PersistedDocumentPayload['matchedRef'];
   matchedSubjectRef?: PersistedDocumentPayload['matchedSubjectRef'];
   metadata: PersistedDocumentPayload['metadata'];
@@ -160,6 +198,7 @@ interface PersistedDocumentInput {
   }>;
   searchableText: readonly string[];
   selectedLegalEntityId?: string;
+  sourceRevision?: string;
   subjectRef?: PersistedDocumentPayload['subjectRef'];
   temporalFacets?: PersistedDocumentPayload['temporalFacets'];
   temporalSearchableText?: PersistedDocumentPayload['temporalSearchableText'];
@@ -189,44 +228,76 @@ const unavailable = (cause?: CoreSearchPersistenceCause) =>
         reason: 'Core Search projection is temporarily unavailable',
       });
 
-const LABEL_REFRESH_TOKEN_SUPERSEDED = 'Core Search label refresh token has been superseded';
-const STAMP_REPAIR_TOKEN_SUPERSEDED = 'Core Search stamp repair token has been superseded';
-
-// Root-locale lowercasing, identical to `toLocaleLowerCase('und')` (verified; see normalizeCoreSearchText).
-const normalize = (value: string): string => value.normalize('NFKC').toLowerCase();
-// NFKC followed by und lowercase expands one UTF-16 input unit by at most 18.
-// U+FDFA reaches 18; this was checked over every Unicode 17 scalar on the managed Node runtime.
-const normalizedTextExpansion = 18;
-export const CORE_SEARCH_BODY_TEXT_MAX_LENGTH =
-  (CORE_SEARCH_MAX_SEARCHABLE_TERMS + 1) * CORE_SEARCH_MAX_TERM_LENGTH * normalizedTextExpansion +
-  CORE_SEARCH_MAX_SEARCHABLE_TERMS;
-export const CoreSearchBodyTextSchema = Schema.String.check(Schema.isMaxLength(CORE_SEARCH_BODY_TEXT_MAX_LENGTH));
-const decodeBodyText = Schema.decodeUnknownResult(CoreSearchBodyTextSchema);
-
-/** Private codec seam shared by the SQL adapter and its storage round-trip tests. */
-export const coreSearchDocumentBodyText = (
+// Database and schema failures can retain bound customer text. Preserve the error kind only.
+const privateQueryUnavailable = (failure: { readonly _tag: string }) => unavailable({ kind: failure._tag });
+/** Unavailability that keeps only the kind of its cause, for every read that binds customer text. */
+export const coreSearchPrivateQueryUnavailable = privateQueryUnavailable;
+const encodeTitleEvidence = Schema.encodeUnknownEffect(Schema.fromJsonString(SearchTitleEvidenceSchema));
+const normalize = (value: string): string => value.normalize('NFKC').toLocaleLowerCase('und');
+const bodyText = (document: CoreSearchProjectionDocument): string =>
+  [document.title, ...document.searchableText].map(normalize).join('\n');
+// These periods have already passed validateCoreSearchProjectionDocument. Store epoch instants,
+// not PostgreSQL timezone/parser interpretations of the owner's accepted source strings.
+const periodInstant = (value: string): number =>
+  DateTime.make(value).pipe(Option.map(DateTime.toEpochMillis), Option.getOrThrow);
+const normalizedPeriod = (value: { readonly validFrom: string; readonly validTo?: string }) => {
+  const validFrom = periodInstant(value.validFrom);
+  return value.validTo === undefined
+    ? {
+        validFrom,
+      }
+    : {
+        validFrom,
+        validTo: periodInstant(value.validTo),
+      };
+};
+const encodeSearchSurfaces = (document: CoreSearchProjectionDocument, encode: (text: string) => string) => ({
+  aliases: (document.aliases ?? []).map((alias) => ({
+    searchableText: alias.searchableText.map(encode),
+    temporalSearchableText: (alias.temporalSearchableText ?? []).map((value) => ({
+      ...normalizedPeriod(value),
+      value: encode(value.value),
+    })),
+  })),
+  searchableText: document.searchableText.map(encode),
+  temporalSearchableText: (document.temporalSearchableText ?? []).map((value) => ({
+    ...normalizedPeriod(value),
+    value: encode(value.value),
+  })),
+  title: encode(document.title),
+});
+const payload = (
   document: CoreSearchProjectionDocument,
-): Result.Result<string, CoreSearchProjectionInvalid> =>
-  decodeBodyText([document.title, ...document.searchableText].map(normalize).join('\n')).pipe(
-    Result.mapError((cause) => invalid('Core Search normalized body exceeds its supported aggregate bound', cause)),
-  );
-
-export const coreSearchDocumentPayload = (document: CoreSearchProjectionDocument): PersistedDocumentPayload => {
+  registered = false,
+  structuredFingerprint?: string,
+): PersistedDocumentPayload => {
   const persisted: MutablePersistedDocumentPayload = {
     archived: document.archived,
     facets: document.facets,
     metadata: document.metadata,
-    schemaVersion: '2',
-    searchableText: document.searchableText,
+    normalizedTemporalFacets: (document.temporalFacets ?? []).map((value) => ({
+      key: value.key,
+      value: value.value,
+      ...normalizedPeriod(value),
+    })),
+    normalizedText: encodeSearchSurfaces(document, normalize),
+    schemaVersion: '1',
+    sourceSearchableText: document.searchableText,
   };
+  if (registered) {
+    persisted.lexicalTextV1 = encodeSearchSurfaces(document, encodeExactLexicalSurface);
+  }
+  if (structuredFingerprint !== undefined) {
+    persisted.structuredFingerprint = structuredFingerprint;
+  }
+  if (document.sourceRevision !== undefined) {
+    persisted.sourceRevision = document.sourceRevision;
+  }
   if (document.assignedPrincipalId !== undefined) {
     persisted.assignedPrincipalId = document.assignedPrincipalId;
   }
   if (document.aliases !== undefined) {
     persisted.aliases = document.aliases;
-  }
-  if (document.labelDependencies !== undefined) {
-    persisted.labelDependencies = document.labelDependencies;
   }
   if (document.matchedRef !== undefined) {
     persisted.matchedRef = document.matchedRef;
@@ -246,338 +317,876 @@ export const coreSearchDocumentPayload = (document: CoreSearchProjectionDocument
   return persisted;
 };
 
-const persistedPayloadEquivalence = Schema.toEquivalence(CoreSearchPersistedPayloadSchema);
-const decodePersistedPayload = Schema.decodeUnknownResult(CoreSearchPersistedPayloadSchema, {
+const payloadEquivalence = Schema.toEquivalence(PersistedDocumentPayloadSchema);
+const persistedPayloadEquivalence = (left: PersistedDocumentPayload, right: PersistedDocumentPayload): boolean => {
+  const {
+    lexicalTextV1: _leftLexical,
+    normalizedTemporalFacets: _leftPeriods,
+    normalizedText: _left,
+    sourceSearchableText: _leftText,
+    ...leftPayload
+  } = left;
+  const {
+    lexicalTextV1: _rightLexical,
+    normalizedTemporalFacets: _rightPeriods,
+    normalizedText: _right,
+    sourceSearchableText: _rightText,
+    ...rightPayload
+  } = right;
+  return payloadEquivalence(leftPayload, rightPayload);
+};
+const decodePersistedPayload = Schema.decodeUnknownResult(PersistedDocumentPayloadSchema, {
   onExcessProperty: 'error',
 });
 const encodeProjectionUnitKey = Schema.encodeUnknownResult(ProjectionUnitKeySchema);
 
-const projectionUnitKey = (tenantId: string, moduleId: string, resourceType: string): string =>
+const projectionUnitKey = (
+  tenantId: string,
+  moduleId: string,
+  resourceType: string,
+  projection?: CoreSearchProjectionIdentity,
+): string =>
   Result.getOrThrow(
-    encodeProjectionUnitKey([tenantId, moduleId, resourceType]).pipe(
-      Result.mapError((cause) => invalid('Core Search projection unit is invalid', cause)),
-    ),
+    encodeProjectionUnitKey([
+      tenantId,
+      moduleId,
+      resourceType,
+      projection?.writerModuleKey ?? '',
+      projection?.projectionKey ?? 'owner',
+      projection?.sliceKey ?? 'default',
+    ]).pipe(Result.mapError((cause) => invalid('Core Search projection unit is invalid', cause))),
   );
 
-type SearchProjectionRebuildRow = typeof searchProjectionRebuilds.$inferSelect;
-
-/**
- * Page-local read cache. One transaction owns one page or rebuild, and a batch rejects duplicate
- * targets, so a canonical reference and a projection unit each resolve at most once. Reading a
- * target row or rebuild floor once lets validation and application share the exact same read
- * without a second query.
- */
-interface PageReadCache {
-  readonly floors: Map<string, Option.Option<SearchProjectionRebuildRow>>;
-  readonly rows: Map<string, Option.Option<SearchIndexEntry>>;
+interface ProjectionLocation {
+  readonly generationKey: string;
+  readonly projectionKey: string;
+  readonly sliceKey: string;
+  readonly writerModuleKey: string;
 }
-
-const newPageReadCache = (): PageReadCache => ({ floors: new Map(), rows: new Map() });
-
-const labelBarrierPredicate = (dependency: CoreSearchLabelDependency) =>
-  and(
-    eq(searchLabelSourceRevisions.labelSourceModuleKey, dependency.ref.moduleId),
-    eq(searchLabelSourceRevisions.labelSourceResourceType, dependency.ref.resourceType),
-    eq(searchLabelSourceRevisions.labelSourceResourceId, dependency.ref.resourceId),
-    eq(searchLabelSourceRevisions.legalEntityId, dependency.selectedLegalEntityId),
-  );
-
-interface SearchLabelRefreshJobRow {
-  readonly casVersion: bigint;
-  readonly cursor: string | null;
-  readonly epoch: bigint;
-  readonly labelSourceModuleKey: string;
-  readonly labelSourceResourceId: string;
-  readonly labelSourceResourceType: string;
-  readonly legalEntityId: string;
-  readonly sourceModuleKey: string;
-  readonly sourceRevision: bigint;
-  readonly state: string;
-  readonly sweepCursor: string | null;
+const projectionLocation = (projection?: CoreSearchProjectionIdentity, generation = 'live'): ProjectionLocation => ({
+  generationKey: generation,
+  projectionKey: projection?.projectionKey ?? 'owner',
+  sliceKey: projection?.sliceKey ?? 'default',
+  writerModuleKey: projection?.writerModuleKey ?? '',
+});
+interface ProjectionUnit {
+  readonly moduleId: string;
+  readonly projection?: CoreSearchProjectionIdentity | undefined;
+  readonly resourceType: string;
   readonly tenantId: string;
 }
+const storedVersion = Schema.String.check(Schema.isPattern(/^(?:0|[1-9]\d*)$/u));
+const storedCount = Schema.Number.check(
+  Schema.isInt(),
+  Schema.isBetween({
+    maximum: Number.MAX_SAFE_INTEGER,
+    minimum: 0,
+  }),
+);
+/** A generation key as stored on a row: also the key of rows a unit wrote before its first generation. */
+const StoredGenerationKeySchema = Schema.String.pipe(Schema.brand('CoreSearchStoredGenerationKey'));
+const stageFingerprint = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u));
+const StageStateSchema = Schema.Struct({
+  /**
+   * `lexicalScope` of the active generation while another generation is staged: a begin replaces
+   * the stage of the active generation, and its pin is carried here.
+   */
+  activeLexicalScope: Schema.optionalKey(Schema.String),
+  /**
+   * The receipt of a covered promotion. The progress it produced (digest, documentCount,
+   * generationKey, nextPage) is kept together or not at all: it carries the replay result across
+   * a later begin.
+   */
+  coveredActivation: Schema.optionalKey(
+    Schema.Struct({
+      activeRevision: storedVersion,
+      digest: Schema.optionalKey(stageFingerprint),
+      documentCount: Schema.optionalKey(storedCount),
+      fingerprint: stageFingerprint,
+      generationKey: Schema.optionalKey(CoreSearchGenerationKeySchema),
+      nextPage: Schema.optionalKey(storedCount),
+    }).check(
+      Schema.makeFilter(
+        ({ digest, documentCount, generationKey, nextPage }) =>
+          new Set([digest, documentCount, generationKey, nextPage].map((value) => value === undefined)).size === 1 ||
+          'Covered activation progress must be complete or absent',
+      ),
+    ),
+  ),
+  digest: stageFingerprint,
+  documentCount: storedCount,
+  expectedActiveRevision: storedVersion,
+  expectedDocumentCount: Schema.optionalKey(storedCount),
+  expectedInvalidationRevision: storedVersion,
+  generationKey: CoreSearchGenerationKeySchema,
+  lastPageFingerprint: Schema.optionalKey(stageFingerprint),
+  /**
+   * The owner's lexical scope of the slice the staged structured generation began under, in stable
+   * form. Absent for an unstructured generation only: a structured generation never begins
+   * without it.
+   */
+  lexicalScope: Schema.optionalKey(Schema.String),
+  nextPage: storedCount,
+  patchReceipts: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        changeKey: CoreSearchChangeKeySchema,
+        fingerprint: stageFingerprint,
+        revision: storedVersion,
+      }),
+    ).check(Schema.isMaxLength(CORE_SEARCH_MAX_COVERED_CHANGE_KEYS)),
+  ),
+  rebuildVersion: Schema.String.check(Schema.isPattern(/^[1-9]\d*$/u)),
+  /**
+   * The superseded or abandoned generation whose retirement deleted rows and is not finished. Its
+   * key cannot be begun again until its last row is retired. Any stored generation key: the rows a
+   * unit wrote before its first generation are retired too.
+   */
+  retiringGenerationKey: Schema.optionalKey(StoredGenerationKeySchema),
+});
+type StageState = typeof StageStateSchema.Type;
+type MutableStageState = { -readonly [Key in keyof StageState]: StageState[Key] };
+/** What a new stage keeps of the unit beyond the generation it replaces. */
+interface CarriedStageState {
+  readonly activeLexicalScope: StageState['activeLexicalScope'] | undefined;
+  readonly coveredActivation: StageState['coveredActivation'] | undefined;
+  readonly lexicalScope: StageState['lexicalScope'] | undefined;
+  readonly retiringGenerationKey: StageState['retiringGenerationKey'] | undefined;
+}
+const decodeStage = (input: CoreSearchPersistenceCause) =>
+  Schema.decodeUnknownEffect(StageStateSchema)(input).pipe(Effect.mapError(unavailable));
 
-const jobFromRow = (row: SearchLabelRefreshJobRow): Option.Option<CoreSearchLabelRefreshJob> =>
-  Schema.decodeUnknownOption(CoreSearchLabelRefreshJobSchema)({
-    casVersion: row.casVersion.toString(),
-    cursor: row.cursor,
-    epoch: row.epoch.toString(),
-    legalEntityId: row.legalEntityId,
-    moduleId: row.sourceModuleKey,
-    sourceRef: {
-      moduleId: row.labelSourceModuleKey,
-      resourceId: row.labelSourceResourceId,
-      resourceType: row.labelSourceResourceType,
-      tenantId: row.tenantId,
-    },
-    sourceRevision: row.sourceRevision.toString(),
-    state: row.state,
-    sweepCursor: row.sweepCursor,
-    tenantId: row.tenantId,
-  });
-
-const jobIdentityWhere = (job: CoreSearchLabelRefreshJob) =>
-  and(
-    eq(searchLabelRefreshJobs.tenantId, job.tenantId),
-    eq(searchLabelRefreshJobs.sourceModuleKey, job.moduleId),
-    eq(searchLabelRefreshJobs.labelSourceModuleKey, job.sourceRef.moduleId),
-    eq(searchLabelRefreshJobs.labelSourceResourceType, job.sourceRef.resourceType),
-    eq(searchLabelRefreshJobs.labelSourceResourceId, job.sourceRef.resourceId),
-    eq(searchLabelRefreshJobs.legalEntityId, job.legalEntityId),
+const unitPredicate = (unit: ProjectionUnit) => {
+  const location = projectionLocation(unit.projection);
+  return and(
+    eq(searchProjectionRebuilds.tenantId, unit.tenantId),
+    eq(searchProjectionRebuilds.sourceModuleKey, unit.moduleId),
+    eq(searchProjectionRebuilds.sourceResourceType, unit.resourceType),
+    eq(searchProjectionRebuilds.writerModuleKey, location.writerModuleKey),
+    eq(searchProjectionRebuilds.projectionKey, location.projectionKey),
+    eq(searchProjectionRebuilds.sliceKey, location.sliceKey),
   );
+};
 
-type SearchDerivedRepairJobRow = typeof searchDerivedRepairJobs.$inferSelect;
+const facetMatchesSql = (key: string, value: string, at: number) => sql`(
+  exists (select 1 from jsonb_array_elements(${searchIndexEntries.facetsJson}->'facets') as facet(value)
+    where facet.value->>'key' = ${key} and (facet.value->'values') @> ${Result.getOrThrow(encodeProjectionUnitKey([value]))}::jsonb)
+  or exists (
+    select 1 from jsonb_array_elements(coalesce(${searchIndexEntries.facetsJson}->'normalizedTemporalFacets', '[]'::jsonb)) as facet(value)
+    where facet.value->>'key' = ${key} and facet.value->>'value' = ${value}
+      and (facet.value->>'validFrom')::numeric <= ${at}
+      and (facet.value->>'validTo' is null or ${at} < (facet.value->>'validTo')::numeric)
+  )
+)`;
 
-const repairJobFromRow = (row: SearchDerivedRepairJobRow): Option.Option<CoreSearchDerivedRepairJob> =>
-  Schema.decodeUnknownOption(CoreSearchDerivedRepairJobSchema)({
-    casVersion: row.casVersion.toString(),
-    cursor: row.cursor,
-    epoch: row.epoch.toString(),
-    moduleId: row.sourceModuleKey,
-    resourceType: row.sourceResourceType,
-    state: row.state,
-    sweepCursor: row.sweepCursor,
-    tenantId: row.tenantId,
-  });
+const searchSurfaces = (slots: ExactLexicalSlots | undefined) =>
+  slots === undefined
+    ? sql`${searchIndexEntries.facetsJson}->'normalizedText'`
+    : sql`${searchIndexEntries.facetsJson}->'lexicalTextV1'`;
 
-const repairJobIdentityWhere = (job: CoreSearchDerivedRepairJob) =>
-  and(
-    eq(searchDerivedRepairJobs.tenantId, job.tenantId),
-    eq(searchDerivedRepairJobs.sourceModuleKey, job.moduleId),
-    eq(searchDerivedRepairJobs.sourceResourceType, job.resourceType),
+const searchMatchSql = (
+  input: CoreSearchQuery,
+  authorization: CoreSearchAuthorization | undefined,
+  matchingAt: number,
+  slots: ExactLexicalSlots | undefined,
+) => {
+  const archived = input.includeArchived
+    ? undefined
+    : sql`(${searchIndexEntries.facetsJson}->>'archived')::boolean = false`;
+  if (input.projection === undefined) {
+    return archived;
+  }
+  const at = input.effectiveAt === undefined ? matchingAt : DateTime.toEpochMillis(input.effectiveAt);
+  const facets = (input.facets ?? []).flatMap(({ key, values }) =>
+    values.map((value) => facetMatchesSql(key, value, at)),
   );
-
-const repairPhaseCursor = (job: CoreSearchDerivedRepairJob): Option.Option<string> =>
-  job.state === 'resweep' ? job.sweepCursor : job.cursor;
-
-const cursorResourceIdOfTuple = (tuple: readonly [string, string]): string => tuple[1];
+  if (input.mode === 'browse') {
+    return and(archived, ...facets);
+  }
+  const hidden = new Set(authorization?.hiddenTextFields);
+  const surfaces = searchSurfaces(slots);
+  const required = slots ?? [[normalize(input.query)]];
+  // One hit must cover all slots in the document or in ONE alias, never across aliases.
+  const matches = (surface: SQL, hasTitle: boolean) =>
+    and(
+      ...required.map((alternatives) =>
+        or(
+          ...alternatives.map((needle) =>
+            or(
+              !hasTitle || hidden.has('title') ? undefined : sql`strpos(${surface}->>'title', ${needle}) > 0`,
+              hidden.has('searchableText')
+                ? undefined
+                : sql`exists (
+        select 1 from jsonb_array_elements_text(${surface}->'searchableText') as text(value)
+        where strpos(text.value, ${needle}) > 0
+      )`,
+              hidden.has('temporalSearchableText')
+                ? undefined
+                : sql`exists (
+        select 1 from jsonb_array_elements(${surface}->'temporalSearchableText') as temporal(value)
+        where (temporal.value->>'validFrom')::numeric <= ${at}
+          and (temporal.value->>'validTo' is null or ${at} < (temporal.value->>'validTo')::numeric)
+          and strpos(temporal.value->>'value', ${needle}) > 0
+      )`,
+              sql`false`,
+            ),
+          ),
+        ),
+      ),
+    ) ?? sql`false`;
+  return and(
+    archived,
+    ...facets,
+    sql`(
+    ${surfaces} is null or ${matches(surfaces, true)} or exists (
+      select 1 from jsonb_array_elements(${surfaces}->'aliases') as alias(value)
+      where ${matches(sql`alias.value`, false)}
+    )
+  )`,
+  );
+};
 
 const rowMatchesDocument = (
   row: SearchIndexEntry,
   document: CoreSearchProjectionDocument,
-): Result.Result<boolean, CoreSearchProjectionInvalid> =>
-  Result.all([decodePersistedPayload(row.facetsJson), coreSearchDocumentBodyText(document)]).pipe(
-    Result.map(
-      ([persistedPayload, normalizedBody]) =>
-        !row.deleted &&
-        row.legalEntityId === (document.selectedLegalEntityId ?? null) &&
-        row.title === document.title &&
-        row.bodyText === normalizedBody &&
-        persistedPayloadEquivalence(persistedPayload, coreSearchDocumentPayload(document)),
-    ),
-    Result.mapError((cause) => invalid('Core Search persisted payload is invalid', cause)),
-  );
-
-type PersistedSearchDocumentRow = Pick<
-  SearchIndexEntry,
-  | 'facetsJson'
-  | 'bodyText'
-  | 'legalEntityId'
-  | 'projectionVersion'
-  | 'sourceModuleKey'
-  | 'sourceResourceId'
-  | 'sourceResourceType'
-  | 'tenantId'
-  | 'title'
->;
-
-/** Strict v2 storage decoding; legacy projections are retired by migration, never guessed from normalized text. */
-export const decodeCoreSearchDocumentRow = (
-  row: PersistedSearchDocumentRow,
-): Result.Result<CoreSearchProjectionDocument, CoreSearchProjectionInvalid> =>
-  decodePersistedPayload(row.facetsJson).pipe(
-    Result.mapError((cause) => invalid('Core Search persisted payload is invalid', cause)),
-    Result.flatMap((decoded) => {
-      const document: PersistedDocumentInput = {
-        archived: decoded.archived,
-        facets: decoded.facets,
-        metadata: decoded.metadata,
-        projectionVersion: row.projectionVersion.toString(),
-        ref: {
-          moduleId: row.sourceModuleKey,
-          resourceId: row.sourceResourceId,
-          resourceType: row.sourceResourceType,
-          tenantId: row.tenantId,
-        },
-        searchableText: decoded.searchableText,
-        title: row.title,
-      };
-      if (decoded.aliases !== undefined) {
-        document.aliases = decoded.aliases;
-      }
-      if (decoded.labelDependencies !== undefined) {
-        document.labelDependencies = decoded.labelDependencies;
-      }
-      if (decoded.matchedRef !== undefined) {
-        document.matchedRef = decoded.matchedRef;
-      }
-      if (decoded.matchedSubjectRef !== undefined) {
-        document.matchedSubjectRef = decoded.matchedSubjectRef;
-      }
-      if (row.legalEntityId !== null) {
-        document.selectedLegalEntityId = row.legalEntityId;
-      }
-      if (decoded.subjectRef !== undefined) {
-        document.subjectRef = decoded.subjectRef;
-      }
-      if (decoded.temporalFacets !== undefined) {
-        document.temporalFacets = decoded.temporalFacets;
-      }
-      if (decoded.temporalSearchableText !== undefined) {
-        document.temporalSearchableText = decoded.temporalSearchableText;
-      }
-      return Result.try({
-        catch: (cause) => invalid('Core Search persisted document is invalid', cause),
-        try: () => decodeCoreSearchProjectionMutation({ document, kind: 'upsert' }),
-      }).pipe(
-        Result.flatMap((mutation) => {
-          if (mutation.kind !== 'upsert') {
-            return Result.fail(invalid('Core Search persisted document is invalid'));
-          }
-          return coreSearchDocumentBodyText(mutation.document).pipe(
-            Result.flatMap((normalizedBody) =>
-              normalizedBody === row.bodyText
-                ? Result.succeed(mutation.document)
-                : Result.fail(invalid('Core Search persisted body does not match its exact searchable terms')),
-            ),
-          );
-        }),
+  structuredFingerprint?: string,
+): Result.Result<boolean, InstanceType<typeof CoreSearchProjectionUnavailable>> =>
+  row.deleted && structuredFingerprint !== undefined
+    ? Result.succeed(false)
+    : decodePersistedPayload(row.facetsJson).pipe(
+        Result.map(
+          (persistedPayload) =>
+            !row.deleted &&
+            row.legalEntityId === (document.selectedLegalEntityId ?? null) &&
+            row.title === document.title &&
+            row.bodyText === bodyText(document) &&
+            (row.writerModuleKey === '' ||
+              (persistedPayload.sourceSearchableText !== undefined &&
+                persistedPayload.sourceSearchableText.length === document.searchableText.length &&
+                persistedPayload.sourceSearchableText.every(
+                  (text, index) => text === document.searchableText[index],
+                ))) &&
+            persistedPayloadEquivalence(persistedPayload, payload(document, false, structuredFingerprint)),
+        ),
+        Result.mapError(unavailable),
       );
-    }),
+
+const persistedDeleteMutation = (row: SearchIndexEntry, projectionVersion: string) =>
+  Schema.decodeUnknownEffect(CoreSearchResourceRefSchema)({
+    moduleId: row.sourceModuleKey,
+    resourceId: row.sourceResourceId,
+    resourceType: row.sourceResourceType,
+    tenantId: row.tenantId,
+  }).pipe(
+    Effect.mapError(unavailable),
+    Effect.map((ref) => ({ kind: 'delete', projectionVersion, ref }) satisfies CoreSearchProjectionMutation),
   );
 
-const persistedDeleteMutation = (
-  row: SearchIndexEntry,
-  projectionVersion: string,
-): Extract<CoreSearchProjectionMutation, { readonly kind: 'delete' }> => {
-  const mutation = decodeCoreSearchProjectionMutation({
-    kind: 'delete',
-    projectionVersion,
+/**
+ * `body_text` is the normalized title followed by the normalized searchable text (`bodyText()`), so
+ * the title portion is recovered exactly. A denied title is then absent from the document instead of
+ * being re-read as searchable text, and no stored row has to change shape (O25).
+ */
+const searchableTextOfRow = (row: Pick<SearchIndexEntry, 'bodyText' | 'title'>): readonly string[] => {
+  const normalizedTitle = normalize(row.title);
+  let remainder = row.bodyText;
+  if (row.bodyText.startsWith(`${normalizedTitle}\n`)) {
+    remainder = row.bodyText.slice(normalizedTitle.length + 1);
+  } else if (row.bodyText === normalizedTitle) {
+    remainder = '';
+  }
+  return remainder.length === 0 ? [] : [remainder];
+};
+
+const decodeRow = Effect.fn('CoreSearchPersistence.decodeRow')(function* decodePersistedRow(
+  row: CoreSearchPersistedDocumentRow,
+) {
+  const decoded = yield* Effect.fromResult(decodePersistedPayload(row.facetsJson)).pipe(Effect.mapError(unavailable));
+  const document: PersistedDocumentInput = {
+    archived: decoded.archived,
+    facets: decoded.facets,
+    metadata: decoded.metadata,
+    projectionVersion: row.projectionVersion.toString(),
     ref: {
       moduleId: row.sourceModuleKey,
       resourceId: row.sourceResourceId,
       resourceType: row.sourceResourceType,
       tenantId: row.tenantId,
     },
-  });
-  if (mutation.kind !== 'delete') {
-    throw invalid('Core Search persisted resource reference is invalid');
-  }
-  return mutation;
-};
-
-const decodeMutation = (input: CoreSearchProjectionInput) =>
-  Effect.try({
-    catch: (error) =>
-      Schema.is(CoreSearchProjectionInvalid)(error)
-        ? error
-        : invalid('Core Search mutation does not match its declared contract', error),
-    try: () => decodeCoreSearchProjectionMutation(input),
-  });
-
-const decodeReplacement = (input: CoreSearchProjectionInput) =>
-  Effect.try({
-    catch: (error) =>
-      Schema.is(CoreSearchProjectionInvalid)(error)
-        ? error
-        : invalid('Core Search replacement does not match its declared contract', error),
-    try: () => decodeCoreSearchProjectionReplacement(input),
-  });
-/** The persisted next state of one committed refresh page, shared by label refresh and stamp repair. */
-const advanceRefreshState = (state: CoreSearchLabelRefreshState, drained: boolean): CoreSearchLabelRefreshState => {
-  if (!drained) {
-    return state;
-  }
-  return state === 'sweeping' ? 'resweep' : 'complete';
-};
-
-interface RefreshJobCursorState {
-  readonly cursor: Option.Option<string>;
-  readonly state: CoreSearchLabelRefreshState;
-  readonly sweepCursor: Option.Option<string>;
-}
-
-interface PersistedRefreshJobState {
-  readonly cursor: string | null;
-  readonly state: CoreSearchLabelRefreshState;
-  readonly sweepCursor: string | null;
-}
-
-/** One committed page: a non-empty page advances the keyset; a drained page flips the phase. */
-const advanceRefreshJobRow = (
-  stored: RefreshJobCursorState,
-  pageEnd: Option.Option<string>,
-): PersistedRefreshJobState => {
-  const drained = Option.isNone(pageEnd);
-  let { cursor, sweepCursor } = stored;
-  if (!drained) {
-    if (stored.state === 'sweeping') {
-      cursor = pageEnd;
-    }
-    if (stored.state === 'resweep') {
-      sweepCursor = pageEnd;
-    }
-  } else if (stored.state === 'sweeping') {
-    sweepCursor = Option.none();
-  }
-  return {
-    cursor: Option.getOrNull(cursor),
-    state: advanceRefreshState(stored.state, drained),
-    sweepCursor: Option.getOrNull(sweepCursor),
+    searchableText:
+      row.writerModuleKey === ''
+        ? searchableTextOfRow(row)
+        : (decoded.sourceSearchableText ?? searchableTextOfRow(row)),
+    title: row.title,
   };
+  if (decoded.assignedPrincipalId !== undefined) {
+    document.assignedPrincipalId = decoded.assignedPrincipalId;
+  }
+  if (decoded.aliases !== undefined) {
+    document.aliases = decoded.aliases;
+  }
+  if (decoded.matchedRef !== undefined) {
+    document.matchedRef = decoded.matchedRef;
+  }
+  if (decoded.matchedSubjectRef !== undefined) {
+    document.matchedSubjectRef = decoded.matchedSubjectRef;
+  }
+  if (row.legalEntityId !== null) {
+    document.selectedLegalEntityId = row.legalEntityId;
+  }
+  if (decoded.sourceRevision !== undefined) {
+    document.sourceRevision = decoded.sourceRevision;
+  }
+  if (decoded.subjectRef !== undefined) {
+    document.subjectRef = decoded.subjectRef;
+  }
+  if (decoded.temporalFacets !== undefined) {
+    document.temporalFacets = decoded.temporalFacets;
+  }
+  if (decoded.temporalSearchableText !== undefined) {
+    document.temporalSearchableText = decoded.temporalSearchableText;
+  }
+  const parsed = yield* Schema.decodeUnknownEffect(CoreSearchProjectionDocumentSchema)(document).pipe(
+    Effect.mapError(unavailable),
+  );
+  return yield* Effect.fromResult(validateCoreSearchProjectionDocument(parsed, parsed.ref)).pipe(
+    Effect.mapError(unavailable),
+    Effect.as(parsed),
+  );
+});
+
+/** The document of an index row, as every Core Search read decodes it. */
+export const decodeCoreSearchPersistedDocument = decodeRow;
+
+const decodeMutation = decodeCoreSearchProjectionMutationEffect;
+const decodeReplacement = decodeCoreSearchProjectionReplacementEffect;
+
+const ensureProjectionUnit = (transaction: CoreTransaction, unit: ProjectionUnit) => {
+  const location = projectionLocation(unit.projection);
+  return transaction
+    .insert(searchProjectionRebuilds)
+    .values({
+      fingerprint: CORE_SEARCH_EMPTY_GENERATION_DIGEST,
+      projectionKey: location.projectionKey,
+      rebuildVersion: 0n,
+      sliceKey: location.sliceKey,
+      sourceModuleKey: unit.moduleId,
+      sourceResourceType: unit.resourceType,
+      tenantId: unit.tenantId,
+      writerModuleKey: location.writerModuleKey,
+    })
+    .onConflictDoNothing()
+    .pipe(Effect.mapError(unavailable));
 };
 
-const makeTransactionOperations = (databaseIdentities: DatabaseIdentityEnrollment) => {
-  const installTenantScope = Effect.fn('CoreSearchPersistence.installTenantScope')(function* installTenantScopeEffect(
-    transaction: CoreTransaction,
-    tenantId: string,
-    legalEntityId?: string,
-  ) {
-    const result = yield* transaction
-      .execute(
-        sql`
+const generationState = (active: typeof searchProjectionRebuilds.$inferSelect): CoreSearchGenerationState => ({
+  activeGenerationKey: active.activeGenerationKey,
+  activeRevision: active.activeRevision.toString(),
+  coverageVerified: active.coverageVerified,
+  coveredInvalidationRevision: active.coveredInvalidationRevision.toString(),
+  invalidationRevision: active.invalidationRevision.toString(),
+  latestProjectionVersion: active.latestProjectionVersion.toString(),
+  rebuildVersion: active.rebuildVersion.toString(),
+});
+const invalidationPredicate = (unit: CoreSearchProjectionUnit) =>
+  and(
+    eq(searchProjectionInvalidations.tenantId, unit.tenantId),
+    eq(searchProjectionInvalidations.sourceModuleKey, unit.moduleId),
+    eq(searchProjectionInvalidations.sourceResourceType, unit.resourceType),
+    eq(searchProjectionInvalidations.writerModuleKey, unit.projection.writerModuleKey),
+    eq(searchProjectionInvalidations.projectionKey, unit.projection.projectionKey),
+    eq(searchProjectionInvalidations.sliceKey, unit.projection.sliceKey),
+  );
+
+const persistedStructuredFingerprint = (row: SearchIndexEntry) =>
+  Effect.fromResult(decodePersistedPayload(row.facetsJson)).pipe(
+    Effect.map((stored) => stored.structuredFingerprint),
+    Effect.mapError(unavailable),
+  );
+
+const initialGenerationStage = (
+  command: Extract<
+    CoreSearchGenerationCommand,
+    {
+      readonly kind: 'begin';
+    }
+  >,
+  carried: CarriedStageState,
+): StageState => {
+  const stage: MutableStageState = {
+    digest: CORE_SEARCH_EMPTY_GENERATION_DIGEST,
+    documentCount: 0,
+    expectedActiveRevision: command.expectedActiveRevision,
+    expectedInvalidationRevision: command.expectedInvalidationRevision,
+    generationKey: command.generationKey,
+    nextPage: 0,
+    rebuildVersion: command.rebuildVersion,
+  };
+  if (command.expectedDocumentCount !== undefined) {
+    stage.expectedDocumentCount = command.expectedDocumentCount;
+  }
+  if (carried.coveredActivation !== undefined) {
+    stage.coveredActivation = carried.coveredActivation;
+  }
+  if (carried.activeLexicalScope !== undefined) {
+    stage.activeLexicalScope = carried.activeLexicalScope;
+  }
+  if (carried.lexicalScope !== undefined) {
+    stage.lexicalScope = carried.lexicalScope;
+  }
+  if (carried.retiringGenerationKey !== undefined) {
+    stage.retiringGenerationKey = carried.retiringGenerationKey;
+  }
+  return stage;
+};
+const generationProgress = (
+  stage: StageState,
+  activeRevision: bigint,
+  status: 'active' | 'staging',
+): CoreSearchGenerationProgress => ({
+  activeRevision: activeRevision.toString(),
+  digest: stage.digest,
+  documentCount: stage.documentCount,
+  generationKey: stage.generationKey,
+  nextPage: stage.nextPage,
+  status,
+});
+
+/** The state of a unit that has no rebuild row yet. */
+const UNBUILT_GENERATION_STATE: CoreSearchGenerationState = {
+  activeGenerationKey: 'live',
+  activeRevision: '0',
+  coverageVerified: false,
+  coveredInvalidationRevision: '0',
+  invalidationRevision: '0',
+  latestProjectionVersion: '0',
+  rebuildVersion: '0',
+};
+
+const generationStateWithStage = Effect.fn('CoreSearchPersistence.generationStateWithStage')(
+  function* generationStateWithStage(active: ProjectionRebuild) {
+    const state = generationState(active);
+    if (active.stagingJson === null) {
+      return state;
+    }
+    const stage = yield* decodeStage(active.stagingJson);
+    return {
+      ...state,
+      stage: generationProgress(
+        stage,
+        active.activeRevision,
+        stage.generationKey === active.activeGenerationKey ? 'active' : 'staging',
+      ),
+    };
+  },
+);
+
+/** The generation state of a unit from its rebuild row, if it has one: the one decoding every read shares. */
+const generationStateOf = (rebuild: Option.Option<ProjectionRebuild>) =>
+  Option.match(rebuild, {
+    onNone: () => Effect.succeed(UNBUILT_GENERATION_STATE),
+    onSome: generationStateWithStage,
+  });
+export const coreSearchReadTransaction = {
+  accessMode: 'read only',
+  isolationLevel: 'repeatable read',
+} satisfies Parameters<CoreTransaction['setTransaction']>[0];
+
+const facetCountSql = (request: Omit<CoreSearchPageRequest, 'lexicalSlots'>, matchingAt: number) => {
+  const at = request.query.effectiveAt === undefined ? matchingAt : DateTime.toEpochMillis(request.query.effectiveAt);
+  return sql.join(
+    (request.countFacets ?? []).map(
+      ({ key, value }) => sql`count(*) filter (where ${facetMatchesSql(key, value, at)})`,
+    ),
+    sql`, `,
+  );
+};
+
+const titleEvidenceSql = Effect.fn('CoreSearchPersistence.titleEvidenceSql')(function* prepareTitleEvidenceSql(
+  authorization: CoreSearchAuthorization | undefined,
+) {
+  if (authorization?.titleEvidence === undefined) {
+    return null;
+  }
+  const evidenceJson = yield* encodeTitleEvidence(authorization.titleEvidence).pipe(
+    Effect.mapError(privateQueryUnavailable),
+  );
+  return sql`exists (
+    select 1 from jsonb_to_recordset(${evidenceJson}::jsonb) as approved("resourceId" text, "sourceRevision" text, title text)
+    where ${searchIndexEntries.sourceResourceId} collate "C" = approved."resourceId"
+      and ${searchIndexEntries.title} collate "C" = approved.title
+      and (${searchIndexEntries.facetsJson}->>'sourceRevision') collate "C" = approved."sourceRevision"
+      and (${searchIndexEntries.facetsJson}->>'archived')::boolean = false
+  )`;
+});
+
+const pageOrdering = (after: CoreSearchPageRequest['after'], titleHidden: boolean) => {
+  const title = sql`${searchIndexEntries.title} collate "C"`;
+  const resource = sql`${searchIndexEntries.sourceResourceId} collate "C"`;
+  const order = titleHidden ? [asc(resource)] : [asc(title), asc(resource)];
+  if (after === undefined) {
+    return { order };
+  }
+  const keyset = titleHidden
+    ? sql`${resource} > ${after.resourceId} collate "C"`
+    : sql`(${title}, ${resource}) > (${after.title} collate "C", ${after.resourceId} collate "C")`;
+  return { keyset, order };
+};
+
+const decodeFacetCounts = Effect.fn('CoreSearchPersistence.decodeFacetCounts')(function* decodeFacetCountRows(
+  requested: readonly NonNullable<CoreSearchPageRequest['countFacets']>[number][],
+  raw: CoreSearchPersistenceCause,
+) {
+  const counts = yield* Schema.decodeUnknownEffect(Schema.Array(storedCount))(raw).pipe(
+    Effect.mapError(privateQueryUnavailable),
+  );
+  const facetCounts = requested.flatMap(({ key, value }, index) => {
+    const matchingCount = counts[index];
+    return matchingCount === undefined ? [] : [{ count: matchingCount, key, value }];
+  });
+  if (facetCounts.length !== requested.length) {
+    return yield* unavailable();
+  }
+  return facetCounts;
+});
+
+const installTenantScope = Effect.fn('CoreSearchPersistence.installTenantScope')(function* installTenantScopeEffect(
+  transaction: CoreTransaction,
+  tenantId: string,
+  legalEntityId?: string,
+) {
+  const result = yield* transaction
+    .execute(
+      sql`
         select
           set_config('ontos.tenant_id', ${tenantId}, true) as tenant_id,
           set_config('ontos.legal_entity_id', ${legalEntityId ?? ''}, true) as legal_entity_id
       `,
-        'objects',
-      )
-      .pipe(Effect.mapError(unavailable));
-    const verified = Schema.decodeUnknownOption(
-      Schema.Struct({
-        legal_entity_id: Schema.String,
-        tenant_id: Schema.String,
-      }),
-    )(result[0]);
-    if (
-      Option.isNone(verified) ||
-      verified.value.tenant_id !== tenantId ||
-      verified.value.legal_entity_id !== (legalEntityId ?? '')
-    ) {
-      return yield* unavailable();
-    }
-    return yield* Effect.void;
-  });
-
-  const lockProjectionUnit = Effect.fn('CoreSearchPersistence.lockProjectionUnit')(function* lockProjectionUnitEffect(
-    transaction: CoreTransaction,
-    tenantId: string,
-    moduleId: string,
-    resourceType: string,
+      'objects',
+    )
+    .pipe(Effect.mapError(unavailable));
+  const verified = Schema.decodeUnknownOption(
+    Schema.Struct({
+      legal_entity_id: Schema.String,
+      tenant_id: Schema.String,
+    }),
+  )(result[0]);
+  if (
+    Option.isNone(verified) ||
+    verified.value.tenant_id !== tenantId ||
+    verified.value.legal_entity_id !== (legalEntityId ?? '')
   ) {
-    yield* transaction
-      .execute(
-        sql`select pg_advisory_xact_lock(hashtextextended(${projectionUnitKey(tenantId, moduleId, resourceType)}, 0))`,
-      )
-      .pipe(Effect.mapError(unavailable));
-  });
+    return yield* unavailable();
+  }
+  return yield* Effect.void;
+});
 
+const lockProjectionUnit = Effect.fn('CoreSearchPersistence.lockProjectionUnit')(function* lockProjectionUnitEffect(
+  transaction: CoreTransaction,
+  tenantId: string,
+  moduleId: string,
+  resourceType: string,
+  projection?: CoreSearchProjectionIdentity,
+) {
+  yield* transaction
+    .execute(
+      sql`select pg_advisory_xact_lock(hashtextextended(${projectionUnitKey(tenantId, moduleId, resourceType, projection)}, 0))`,
+    )
+    .pipe(Effect.mapError(unavailable));
+});
+
+const currentRebuild = Effect.fn('CoreSearchPersistence.currentRebuild')(function* currentRebuildEffect(
+  transaction: CoreTransaction,
+  unit: ProjectionUnit,
+) {
+  const location = projectionLocation(unit.projection);
+  const query = transaction.query.searchProjectionRebuilds.findFirst({
+    where: {
+      projectionKey: location.projectionKey,
+      sliceKey: location.sliceKey,
+      sourceModuleKey: unit.moduleId,
+      sourceResourceType: unit.resourceType,
+      tenantId: unit.tenantId,
+      writerModuleKey: location.writerModuleKey,
+    },
+  });
+  const rebuild = yield* query.execute.bind(query)().pipe(Effect.mapError(unavailable));
+  return Option.fromNullishOr(rebuild);
+});
+
+/** Tenant scope of a worker transaction; the read path installs the operational scope instead. */
+export const installCoreSearchTenantScope = installTenantScope;
+/** The advisory lock every writer, invalidation and retirement of one projection unit holds. */
+export const lockCoreSearchProjectionUnit = lockProjectionUnit;
+/** The rebuild row of a projection unit: its active generation, revisions and read fence. */
+export const readCoreSearchProjectionRebuild = currentRebuild;
+
+type ProjectionRebuild = typeof searchProjectionRebuilds.$inferSelect;
+
+/** The read fence of a registered unit: verified coverage that no later invalidation has outrun. */
+export const coreSearchReadFenceOpen = (rebuild: ProjectionRebuild): boolean =>
+  rebuild.coverageVerified && rebuild.invalidationRevision <= rebuild.coveredInvalidationRevision;
+
+/** The unit columns of the structured scope and index rows of a projection unit. */
+export const coreSearchStructuredUnitColumns = (unit: ProjectionUnit): StructuredUnitColumns => {
+  const location = projectionLocation(unit.projection);
+  return {
+    projectionKey: location.projectionKey,
+    sliceKey: location.sliceKey,
+    sourceModuleKey: unit.moduleId,
+    sourceResourceType: unit.resourceType,
+    tenantId: unit.tenantId,
+    writerModuleKey: location.writerModuleKey,
+  };
+};
+
+/**
+ * The lexical scope pin of the active generation of a unit: none for an unstructured generation.
+ * The stage of the active generation holds it until another generation is staged, whose stage
+ * then carries it.
+ */
+export const coreSearchActiveLexicalScope = Effect.fn('CoreSearchPersistence.activeLexicalScope')(
+  function* activeLexicalScope(rebuild: ProjectionRebuild) {
+    if (rebuild.stagingJson === null) {
+      return Option.none<string>();
+    }
+    const stage = yield* decodeStage(rebuild.stagingJson);
+    return Option.fromNullishOr(
+      stage.generationKey === rebuild.activeGenerationKey ? stage.lexicalScope : stage.activeLexicalScope,
+    );
+  },
+);
+
+/**
+ * What a retirement batch of a unit starts from: the generations it must keep (the active one and
+ * the staged one; a unit without a rebuild row writes to the live generation) and the generation
+ * an earlier batch left partly deleted.
+ */
+export const coreSearchRetirementState = Effect.fn('CoreSearchPersistence.retirementState')(function* retirementState(
+  rebuild: Option.Option<ProjectionRebuild>,
+) {
+  if (Option.isNone(rebuild)) {
+    const live: StructuredRetirement = { keep: [projectionLocation().generationKey], retiring: Option.none() };
+    return live;
+  }
+  const active = rebuild.value;
+  if (active.stagingJson === null) {
+    const unstaged: StructuredRetirement = { keep: [active.activeGenerationKey], retiring: Option.none() };
+    return unstaged;
+  }
+  const stage = yield* decodeStage(active.stagingJson);
+  const staged: StructuredRetirement = {
+    keep: [active.activeGenerationKey, stage.generationKey],
+    retiring: Option.fromNullishOr(stage.retiringGenerationKey),
+  };
+  return staged;
+});
+
+/**
+ * Records, under the unit lock of the retirement transaction, the generation a batch left partly
+ * deleted (none once its last row is gone). A begin of that generation key is refused
+ * while it is recorded. Only a staged unit has generations to retire, so a unit without a stage
+ * has nowhere to record one and the batch is refused.
+ */
+export const recordCoreSearchRetirement = Effect.fn('CoreSearchPersistence.recordRetirement')(
+  function* recordRetirement(
+    transaction: CoreTransaction,
+    unit: ProjectionUnit,
+    rebuild: Option.Option<ProjectionRebuild>,
+    retiring: Option.Option<string>,
+  ) {
+    const staged = Option.flatMapNullishOr(rebuild, (row) => row.stagingJson);
+    if (Option.isNone(staged)) {
+      return Option.isNone(retiring) ? yield* Effect.void : yield* unavailable();
+    }
+    const { retiringGenerationKey: recorded, ...stage } = yield* decodeStage(staged.value);
+    if (recorded === Option.getOrUndefined(retiring)) {
+      return yield* Effect.void;
+    }
+    const next = yield* decodeStage(
+      Option.isNone(retiring) ? stage : { ...stage, retiringGenerationKey: retiring.value },
+    );
+    return yield* transaction
+      .update(searchProjectionRebuilds)
+      .set({ stagingJson: next })
+      .where(unitPredicate(unit))
+      .pipe(Effect.mapError(unavailable));
+  },
+);
+
+/** A write that left its index row as it was. */
+const NOT_APPLIED: PersistedWrite = { applied: false, entryId: Option.none() };
+
+/**
+ * The stored structured fingerprint of a document: its structured content only. Two rows of one
+ * resource version written under different profiles agree exactly when their content does.
+ */
+const structuredContentFingerprint = (document: CoreSearchProjectionDocument): string =>
+  coreSearchStableDigest({ structured: document.structured });
+
+const structuredIndexRow = (
+  structured: StructuredWrite | undefined,
+  document: CoreSearchProjectionDocument,
+): StructuredIndexRow | undefined =>
+  structured === undefined
+    ? undefined
+    : {
+        fingerprint: structuredContentFingerprint(document),
+        scopeId: BigInt(structured.scope.scopeId),
+      };
+
+/** What a begin did: a fresh stage, or the replay of the staged generation with the pin it holds. */
+interface BegunGeneration {
+  readonly fresh: boolean;
+  readonly lexicalScope: string | undefined;
+  readonly progress: CoreSearchGenerationProgress;
+}
+
+/** The structured generation a change lands in, with both of its pins checked. */
+interface PinnedStructuredScope {
+  readonly binding: CoreSearchStructuredBinding;
+  readonly scope: StructuredScope;
+}
+
+/** The unit of a command, change or checkpoint, without anything else it carries. */
+export const projectionUnitOf = (unit: CoreSearchProjectionUnit): CoreSearchProjectionUnit => ({
+  moduleId: unit.moduleId,
+  projection: { ...unit.projection },
+  resourceType: unit.resourceType,
+  tenantId: unit.tenantId,
+});
+
+export const freezePersistenceCoverageEvidence = (
+  evidence: CoreSearchCoverageValidation,
+): CoreSearchCoverageValidation =>
+  Object.freeze({ ...evidence, projection: Object.freeze({ ...evidence.projection }) });
+
+type CatchUpFailure = CoreSearchProjectionInvalid | InstanceType<typeof CoreSearchProjectionUnavailable>;
+
+interface CatchUpPersistenceSteps {
+  readonly bindingOf: (unit: CoreSearchProjectionUnit) => ReturnType<typeof resolveCoreSearchStructuredProfile>;
+  readonly checkpointDocumentCount: (
+    transaction: CoreTransaction,
+    input: CoreSearchProjectionUnit,
+    active: ProjectionRebuild,
+  ) => Effect.Effect<number, CatchUpFailure>;
+  readonly currentRebuild: typeof currentRebuild;
+  readonly currentRow: (
+    transaction: CoreTransaction,
+    ref: CoreSearchResourceRef,
+    location?: ProjectionLocation,
+  ) => Effect.Effect<Option.Option<SearchIndexEntry>, CatchUpFailure>;
+  readonly decodeStage: typeof decodeStage;
+  readonly ensureProjectionUnit: typeof ensureProjectionUnit;
+  readonly generationDocumentCount: (
+    transaction: CoreTransaction,
+    unit: CoreSearchProjectionUnit,
+    generationKey: string,
+  ) => Effect.Effect<number, CatchUpFailure>;
+  readonly generationProgress: typeof generationProgress;
+  readonly generationState: typeof generationStateWithStage;
+  readonly installTenantScope: typeof installTenantScope;
+  readonly invalid: typeof invalid;
+  readonly invalidationPredicate: typeof invalidationPredicate;
+  readonly lockProjectionUnit: typeof lockProjectionUnit;
+  readonly persistDelete: (
+    transaction: CoreTransaction,
+    mutation: Extract<CoreSearchProjectionMutation, { readonly kind: 'delete' }>,
+    updatedAt: Date,
+    location?: ProjectionLocation,
+  ) => Effect.Effect<PersistedWrite, CatchUpFailure>;
+  readonly persistedStructuredFingerprint: typeof persistedStructuredFingerprint;
+  readonly persistMutation: (
+    transaction: CoreTransaction,
+    mutation: CoreSearchProjectionMutation,
+    updatedAt: Date,
+    location: ProjectionLocation,
+    pinned: Option.Option<PinnedStructuredScope>,
+  ) => Effect.Effect<boolean, CatchUpFailure>;
+  readonly persistStructuredUpsert: (
+    transaction: CoreTransaction,
+    document: CoreSearchProjectionDocument,
+    updatedAt: Date,
+    location: ProjectionLocation,
+    structured: StructuredWrite | undefined,
+  ) => Effect.Effect<boolean, CatchUpFailure>;
+  readonly projectionLocation: typeof projectionLocation;
+  readonly readPinnedStructuredScope: typeof readPinnedStructuredScope;
+  readonly registrations: readonly CoreSearchProjectionRegistration[];
+  readonly requireSlicePin: (
+    binding: CoreSearchStructuredBinding | undefined,
+    pinned: string | undefined,
+  ) => Effect.Effect<void, CatchUpFailure>;
+  readonly rowMatchesDocument: typeof rowMatchesDocument;
+  readonly structuredChangeOf: (
+    transaction: CoreTransaction,
+    mutation: CoreSearchProjectionMutation,
+    rebuild: Option.Option<ProjectionRebuild>,
+    generationKey: string,
+  ) => Effect.Effect<Option.Option<PinnedStructuredScope>, CatchUpFailure>;
+  readonly structuredContentFingerprint: typeof structuredContentFingerprint;
+  readonly structuredWriteOf: (
+    scope: Option.Option<StructuredScope>,
+    binding: CoreSearchStructuredBinding | undefined,
+  ) => Effect.Effect<Option.Option<StructuredWrite>, CatchUpFailure>;
+  readonly unavailable: typeof unavailable;
+  readonly unitPredicate: typeof unitPredicate;
+  readonly verifyStructuredScope: typeof verifyStructuredScope;
+}
+
+/** What a deployment's store knows: its structured units and the database identities its composition enrolls. */
+export interface CoreSearchProjectionEnvironment extends CoreSearchStructuredEnvironment {
+  readonly enrollment: DatabaseIdentityEnrollment;
+}
+
+const makeTransactionOperations = (
+  registrations: readonly CoreSearchProjectionRegistration[],
+  environment: CoreSearchProjectionEnvironment,
+) => {
+  /** The structured profile of the unit; `undefined` for a registration without one. */
+  const bindingOf = (unit: CoreSearchProjectionUnit) =>
+    resolveCoreSearchStructuredProfile(
+      findCoreSearchProjectionRegistration(registrations, unit.projection, unit),
+      projectionUnitOf(unit),
+    );
+  /**
+   * The slice fence of every structured write, under the unit lock: the slice the writer's
+   * deployment resolves now must be the one pinned to the generation when it began. A unit
+   * rebound to another storefront or legal entity without a profile change is refused here and
+   * needs a new generation. An unstructured unit has no slice pin.
+   */
+  const requireSlicePin = Effect.fn('CoreSearchPersistence.requireSlicePin')(function* requireSlicePinEffect(
+    binding: CoreSearchStructuredBinding | undefined,
+    pinned: string | undefined,
+  ) {
+    const current = binding?.slicePin;
+    return current === undefined
+      ? yield* Effect.void
+      : yield* Effect.asVoid(Effect.fromResult(validateStructuredSlicePin(pinned, current)));
+  });
+  /**
+   * The structured write into a generation whose pins were checked: none for an unstructured
+   * generation, else its scope with the lexicon the analyzer of the pinned profile names.
+   */
+  const structuredWriteOf = Effect.fn('CoreSearchPersistence.structuredWriteOf')(function* structuredWriteOfEffect(
+    scope: Option.Option<StructuredScope>,
+    binding: CoreSearchStructuredBinding | undefined,
+  ) {
+    if (binding === undefined || Option.isNone(scope)) {
+      return Option.none<StructuredWrite>();
+    }
+    const lexicon = yield* Effect.fromResult(resolveStructuredLexicon(binding.profile, environment.lexicon));
+    const write: StructuredWrite = { binding, lexicon: Option.getOrUndefined(lexicon), scope: scope.value };
+    return Option.some(write);
+  });
   const currentRow = Effect.fn('CoreSearchPersistence.currentRow')(function* currentRowEffect(
     transaction: CoreTransaction,
     ref: CoreSearchResourceRef,
+    location: ProjectionLocation = projectionLocation(),
   ) {
     const query = transaction.query.searchIndexEntries.findFirst({
       where: {
+        ...location,
         sourceModuleKey: ref.moduleId,
         sourceResourceId: ref.resourceId,
         sourceResourceType: ref.resourceType,
@@ -588,197 +1197,35 @@ const makeTransactionOperations = (databaseIdentities: DatabaseIdentityEnrollmen
     return Option.fromNullishOr(row);
   });
 
-  const currentRebuild = Effect.fn('CoreSearchPersistence.currentRebuild')(function* currentRebuildEffect(
-    transaction: CoreTransaction,
-    unit: Readonly<{
-      moduleId: string;
-      resourceType: string;
-      tenantId: string;
-    }>,
-  ) {
-    const query = transaction.query.searchProjectionRebuilds.findFirst({
-      where: {
-        sourceModuleKey: unit.moduleId,
-        sourceResourceType: unit.resourceType,
-        tenantId: unit.tenantId,
-      },
-    });
-    const rebuild = yield* query.execute.bind(query)().pipe(Effect.mapError(unavailable));
-    return Option.fromNullishOr(rebuild);
-  });
-
-  const cachedCurrentRow = Effect.fn('CoreSearchPersistence.cachedCurrentRow')(function* cachedCurrentRowEffect(
-    transaction: CoreTransaction,
-    cache: PageReadCache,
-    ref: CoreSearchResourceRef,
-  ) {
-    const key = coreSearchResourceRefKey(ref);
-    const cached = cache.rows.get(key);
-    if (cached !== undefined) {
-      return cached;
-    }
-    const row = yield* currentRow(transaction, ref);
-    cache.rows.set(key, row);
-    return row;
-  });
-
-  const cachedCurrentRebuild = Effect.fn('CoreSearchPersistence.cachedCurrentRebuild')(
-    function* cachedCurrentRebuildEffect(
-      transaction: CoreTransaction,
-      cache: PageReadCache,
-      unit: Readonly<{ moduleId: string; resourceType: string; tenantId: string }>,
-    ) {
-      const key = projectionUnitKey(unit.tenantId, unit.moduleId, unit.resourceType);
-      const cached = cache.floors.get(key);
-      if (cached !== undefined) {
-        return cached;
-      }
-      const floor = yield* currentRebuild(transaction, unit);
-      cache.floors.set(key, floor);
-      return floor;
-    },
-  );
-
-  const loadLabelBarriers = Effect.fn('CoreSearchPersistence.loadLabelBarriers')(function* loadLabelBarriersEffect(
-    transaction: CoreTransaction,
-    tenantId: string,
-    sourceModuleKey: string,
-    dependencies: readonly CoreSearchLabelDependency[],
-  ) {
-    const barriers = new Map<string, bigint>();
-    if (dependencies.length === 0) {
-      return barriers;
-    }
-    const query = transaction
-      .select({
-        legalEntityId: searchLabelSourceRevisions.legalEntityId,
-        moduleId: searchLabelSourceRevisions.labelSourceModuleKey,
-        resourceId: searchLabelSourceRevisions.labelSourceResourceId,
-        resourceType: searchLabelSourceRevisions.labelSourceResourceType,
-        sourceRevision: searchLabelSourceRevisions.sourceRevision,
-      })
-      .from(searchLabelSourceRevisions)
-      .where(
-        and(
-          eq(searchLabelSourceRevisions.tenantId, tenantId),
-          eq(searchLabelSourceRevisions.sourceModuleKey, sourceModuleKey),
-          or(...dependencies.map(labelBarrierPredicate)),
-        ),
-      );
-    const rows = yield* query.execute.bind(query)().pipe(Effect.mapError(unavailable));
-    yield* Effect.forEach(
-      rows,
-      (row) => {
-        const ref = decodeCoreSearchResourceRef({
-          moduleId: row.moduleId,
-          resourceId: row.resourceId,
-          resourceType: row.resourceType,
-          tenantId,
-        });
-        if (Option.isNone(ref)) {
-          return unavailable();
-        }
-        barriers.set(coreSearchLabelBarrierKey(ref.value, row.legalEntityId), row.sourceRevision);
-        return Effect.void;
-      },
-      { concurrency: 1, discard: true },
-    );
-    return barriers;
-  });
-
-  const advanceLabelBarriers = Effect.fn('CoreSearchPersistence.advanceLabelBarriers')(
-    function* advanceLabelBarriersEffect(
-      transaction: CoreTransaction,
-      tenantId: string,
-      sourceModuleKey: string,
-      dependencies: readonly CoreSearchLabelDependency[],
-      updatedAt: Date,
-    ) {
-      if (dependencies.length === 0) {
-        return;
-      }
-      const maxByKey = new Map<string, CoreSearchLabelDependency>();
-      for (const dependency of dependencies) {
-        const key = coreSearchLabelBarrierKey(dependency.ref, dependency.selectedLegalEntityId);
-        const prior = maxByKey.get(key);
-        if (prior === undefined || BigInt(dependency.sourceRevision) > BigInt(prior.sourceRevision)) {
-          maxByKey.set(key, dependency);
-        }
-      }
-      const query = transaction
-        .insert(searchLabelSourceRevisions)
-        .values(
-          [...maxByKey.values()].map((dependency) => ({
-            labelSourceModuleKey: dependency.ref.moduleId,
-            labelSourceResourceId: dependency.ref.resourceId,
-            labelSourceResourceType: dependency.ref.resourceType,
-            legalEntityId: dependency.selectedLegalEntityId,
-            sourceModuleKey,
-            sourceRevision: BigInt(dependency.sourceRevision),
-            tenantId,
-            updatedAt,
-          })),
-        )
-        .onConflictDoUpdate({
-          set: {
-            sourceRevision: sql`greatest(${searchLabelSourceRevisions.sourceRevision}, excluded.source_revision)`,
-            updatedAt,
-          },
-          target: [
-            searchLabelSourceRevisions.tenantId,
-            searchLabelSourceRevisions.sourceModuleKey,
-            searchLabelSourceRevisions.labelSourceModuleKey,
-            searchLabelSourceRevisions.labelSourceResourceType,
-            searchLabelSourceRevisions.labelSourceResourceId,
-            searchLabelSourceRevisions.legalEntityId,
-          ],
-        });
-      yield* query.execute.bind(query)().pipe(Effect.mapError(unavailable));
-    },
-  );
-
   const persistUpsert = Effect.fn('CoreSearchPersistence.persistUpsert')(function* persistUpsertEffect(
     transaction: CoreTransaction,
-    cache: PageReadCache,
     document: CoreSearchProjectionDocument,
     updatedAt: Date,
+    location: ProjectionLocation = projectionLocation(),
+    structured?: StructuredIndexRow,
   ) {
-    const normalizedBody = yield* Effect.fromResult(coreSearchDocumentBodyText(document));
-    const current = yield* cachedCurrentRow(transaction, cache, document.ref);
+    const current = yield* currentRow(transaction, document.ref, location);
     const version = BigInt(document.projectionVersion);
+    const facetsJson = payload(document, location.writerModuleKey !== '', structured?.fingerprint);
+    const structuredColumns = structured === undefined ? {} : { structuredScopeId: structured.scopeId };
     if (Option.isSome(current)) {
       const existing = current.value;
       if (existing.projectionVersion > version) {
-        return yield* Effect.void;
+        return NOT_APPLIED;
       }
       if (existing.projectionVersion === version) {
-        const matches = yield* Effect.fromResult(rowMatchesDocument(existing, document));
-        if (!matches) {
+        if (!(yield* Effect.fromResult(rowMatchesDocument(existing, document, structured?.fingerprint)))) {
           return yield* invalid('Core Search mutation reuses a version for different content');
         }
-        // Same accepted content may repair a missing/stale derived representation without
-        // advancing its lifecycle version, rebuild floor, or publication generation.
-        const derived = deriveCoreSearchRepresentation(document);
-        if (
-          existing.searchFormatVersion !== derived.searchFormatVersion ||
-          existing.searchSourceVersion !== derived.searchSourceVersion ||
-          existing.searchTextV1 !== derived.searchTextV1
-        ) {
-          const repair = transaction
-            .update(searchIndexEntries)
-            .set(derived)
-            .where(eq(searchIndexEntries.searchIndexEntryId, existing.searchIndexEntryId));
-          yield* repair.execute.bind(repair)().pipe(Effect.mapError(unavailable));
-        }
-        return yield* Effect.void;
+        return NOT_APPLIED;
       }
       const query = transaction
         .update(searchIndexEntries)
         .set({
-          ...deriveCoreSearchRepresentation(document),
-          bodyText: normalizedBody,
+          ...structuredColumns,
+          bodyText: bodyText(document),
           deleted: false,
-          facetsJson: coreSearchDocumentPayload(document),
+          facetsJson,
           legalEntityId: document.selectedLegalEntityId ?? null,
           projectionVersion: version,
           title: document.title,
@@ -786,51 +1233,62 @@ const makeTransactionOperations = (databaseIdentities: DatabaseIdentityEnrollmen
         })
         .where(eq(searchIndexEntries.searchIndexEntryId, existing.searchIndexEntryId));
       yield* query.execute.bind(query)().pipe(Effect.mapError(unavailable));
-      return yield* Effect.void;
+      const updated: PersistedWrite = { applied: true, entryId: Option.some(existing.searchIndexEntryId) };
+      return updated;
     }
-    const query = transaction.insert(searchIndexEntries).values({
-      ...deriveCoreSearchRepresentation(document),
-      bodyText: normalizedBody,
-      deleted: false,
-      facetsJson: coreSearchDocumentPayload(document),
-      legalEntityId: document.selectedLegalEntityId ?? null,
-      projectionVersion: version,
-      sourceModuleKey: document.ref.moduleId,
-      sourceResourceId: document.ref.resourceId,
-      sourceResourceType: document.ref.resourceType,
-      tenantId: document.ref.tenantId,
-      title: document.title,
-    });
-    yield* query.execute.bind(query)().pipe(Effect.mapError(unavailable));
-    return yield* Effect.void;
+    const query = transaction
+      .insert(searchIndexEntries)
+      .values({
+        ...location,
+        ...structuredColumns,
+        bodyText: bodyText(document),
+        deleted: false,
+        facetsJson,
+        legalEntityId: document.selectedLegalEntityId ?? null,
+        projectionVersion: version,
+        sourceModuleKey: document.ref.moduleId,
+        sourceResourceId: document.ref.resourceId,
+        sourceResourceType: document.ref.resourceType,
+        tenantId: document.ref.tenantId,
+        title: document.title,
+      })
+      .returning({ entryId: searchIndexEntries.searchIndexEntryId });
+    const inserted = yield* query.execute.bind(query)().pipe(Effect.mapError(unavailable));
+    const created: PersistedWrite = { applied: true, entryId: Option.fromNullishOr(inserted[0]?.entryId) };
+    return created;
   });
 
   const persistDelete = Effect.fn('CoreSearchPersistence.persistDelete')(function* persistDeleteEffect(
     transaction: CoreTransaction,
-    cache: PageReadCache,
-    mutation: Extract<CoreSearchProjectionMutation, { readonly kind: 'delete' }>,
+    mutation: Extract<
+      CoreSearchProjectionMutation,
+      {
+        readonly kind: 'delete';
+      }
+    >,
     updatedAt: Date,
+    location: ProjectionLocation = projectionLocation(),
   ) {
-    const current = yield* cachedCurrentRow(transaction, cache, mutation.ref);
+    const current = yield* currentRow(transaction, mutation.ref, location);
     const version = BigInt(mutation.projectionVersion);
     if (Option.isSome(current) && current.value.projectionVersion > version) {
-      return yield* Effect.void;
+      return NOT_APPLIED;
     }
     if (Option.isSome(current) && current.value.projectionVersion === version) {
       if (!current.value.deleted) {
         return yield* invalid('Core Search mutation reuses a version for different content');
       }
-      return yield* Effect.void;
+      return NOT_APPLIED;
     }
     if (Option.isNone(current)) {
       const query = transaction.insert(searchIndexEntries).values({
+        ...location,
         bodyText: '',
         deleted: true,
-        facetsJson: { schemaVersion: '2' },
+        facetsJson: {
+          schemaVersion: '1',
+        },
         projectionVersion: version,
-        searchFormatVersion: null,
-        searchSourceVersion: null,
-        searchTextV1: null,
         sourceModuleKey: mutation.ref.moduleId,
         sourceResourceId: mutation.ref.resourceId,
         sourceResourceType: mutation.ref.resourceType,
@@ -838,25 +1296,27 @@ const makeTransactionOperations = (databaseIdentities: DatabaseIdentityEnrollmen
         title: '',
       });
       yield* query.execute.bind(query)().pipe(Effect.mapError(unavailable));
-      return yield* Effect.void;
+      // A new tombstone has no structured rows to remove.
+      const tombstone: PersistedWrite = { applied: true, entryId: Option.none() };
+      return tombstone;
     }
     const query = transaction
       .update(searchIndexEntries)
       .set({
         bodyText: '',
         deleted: true,
-        facetsJson: { schemaVersion: '2' },
+        facetsJson: {
+          schemaVersion: '1',
+        },
         legalEntityId: null,
         projectionVersion: version,
-        searchFormatVersion: null,
-        searchSourceVersion: null,
-        searchTextV1: null,
         title: '',
         updatedAt,
       })
       .where(eq(searchIndexEntries.searchIndexEntryId, current.value.searchIndexEntryId));
     yield* query.execute.bind(query)().pipe(Effect.mapError(unavailable));
-    return yield* Effect.void;
+    const deleted: PersistedWrite = { applied: true, entryId: Option.some(current.value.searchIndexEntryId) };
+    return deleted;
   });
 
   const persistRebuildFloor = Effect.fn('CoreSearchPersistence.persistRebuildFloor')(
@@ -870,18 +1330,30 @@ const makeTransactionOperations = (databaseIdentities: DatabaseIdentityEnrollmen
       const query = transaction
         .insert(searchProjectionRebuilds)
         .values({
+          activeRevision: 1n,
           fingerprint,
+          projectionKey: 'owner',
           rebuildVersion,
+          sliceKey: 'default',
           sourceModuleKey: replacement.moduleId,
           sourceResourceType: replacement.resourceType,
           tenantId: replacement.tenantId,
+          writerModuleKey: '',
         })
         .onConflictDoUpdate({
-          set: { fingerprint, rebuildVersion, updatedAt },
+          set: {
+            activeRevision: sql`${searchProjectionRebuilds.activeRevision} + 1`,
+            fingerprint,
+            rebuildVersion,
+            updatedAt,
+          },
           target: [
             searchProjectionRebuilds.tenantId,
             searchProjectionRebuilds.sourceModuleKey,
             searchProjectionRebuilds.sourceResourceType,
+            searchProjectionRebuilds.writerModuleKey,
+            searchProjectionRebuilds.projectionKey,
+            searchProjectionRebuilds.sliceKey,
           ],
         });
       yield* query.execute.bind(query)().pipe(Effect.mapError(unavailable));
@@ -907,78 +1379,18 @@ const makeTransactionOperations = (databaseIdentities: DatabaseIdentityEnrollmen
     }
     const query = transaction.query.searchIndexEntries.findMany({
       where: {
+        ...projectionLocation(),
         sourceModuleKey: replacement.moduleId,
         sourceResourceType: replacement.resourceType,
         tenantId: replacement.tenantId,
       },
     });
     const existing = yield* query.execute.bind(query)().pipe(Effect.mapError(unavailable));
-    return Option.some({ existing, fingerprint });
+    return Option.some({
+      existing,
+      fingerprint,
+    });
   });
-
-  /**
-   * Phase one of a page or rebuild: read-only dependency validation in observation order. Every
-   * statement issued here is a SELECT, so a rejected page never issues a business write; only the
-   * observations this phase admitted are advanced in phase two.
-   */
-  const validateDocumentLabelDependencies = Effect.fn('CoreSearchPersistence.validateDocumentLabelDependencies')(
-    function* validateDocumentLabelDependenciesEffect(
-      transaction: CoreTransaction,
-      cache: PageReadCache,
-      barrierMap: Map<string, bigint>,
-      document: CoreSearchProjectionDocument,
-    ) {
-      const floor = yield* cachedCurrentRebuild(transaction, cache, document.ref);
-      const version = BigInt(document.projectionVersion);
-      if (Option.isSome(floor) && version <= floor.value.rebuildVersion) {
-        return [];
-      }
-      const existing = yield* cachedCurrentRow(transaction, cache, document.ref);
-      if (Option.isSome(existing) && existing.value.projectionVersion >= version) {
-        // A newer or equal target is handled by its own content check, never by a dependency edge.
-        return [];
-      }
-      if (Option.isSome(existing) && !existing.value.deleted && document.labelDependencies !== undefined) {
-        const payload = yield* Effect.fromResult(decodePersistedPayload(existing.value.facetsJson)).pipe(
-          Effect.mapError((cause) => invalid('Core Search persisted dependency payload is invalid', cause)),
-        );
-        yield* Effect.fromResult(
-          validateCoreSearchDependencyRevisions(payload.labelDependencies ?? [], document.labelDependencies),
-        );
-      }
-      const dependencies = document.labelDependencies ?? [];
-      yield* Effect.fromResult(validateCoreSearchLabelBarrier(barrierMap, dependencies));
-      advanceCoreSearchLabelBarrier(barrierMap, dependencies);
-      return dependencies;
-    },
-  );
-
-  /**
-   * Phase one of a page or rebuild: read-only dependency validation in observation order. Every
-   * statement issued here is a SELECT, so a rejected page never issues a business write; only the
-   * observations this phase admitted are advanced in phase two.
-   */
-  const validateLabelDependencies = Effect.fn('CoreSearchPersistence.validateLabelDependencies')(
-    function* validateLabelDependenciesEffect(
-      transaction: CoreTransaction,
-      cache: PageReadCache,
-      tenantId: string,
-      moduleId: string,
-      documents: readonly CoreSearchProjectionDocument[],
-    ) {
-      const requested = documents.flatMap((document) => document.labelDependencies ?? []);
-      const barrierMap = yield* loadLabelBarriers(transaction, tenantId, moduleId, requested);
-      const emptyAdmitted: readonly CoreSearchLabelDependency[] = [];
-      return yield* Effect.reduce(
-        documents,
-        () => emptyAdmitted,
-        (admitted, document) =>
-          Effect.map(validateDocumentLabelDependencies(transaction, cache, barrierMap, document), (dependencies) =>
-            dependencies.length === 0 ? admitted : [...admitted, ...dependencies],
-          ),
-      );
-    },
-  );
 
   const replaceProjection = Effect.fn('CoreSearchPersistence.replaceProjection')(function* replaceProjectionEffect(
     transaction: CoreTransaction,
@@ -991,16 +1403,7 @@ const makeTransactionOperations = (databaseIdentities: DatabaseIdentityEnrollmen
       return;
     }
     const { existing, fingerprint } = work.value;
-    const cache = newPageReadCache();
-    const admitted = yield* validateLabelDependencies(
-      transaction,
-      cache,
-      replacement.tenantId,
-      replacement.moduleId,
-      replacement.documents,
-    );
-    yield* advanceLabelBarriers(transaction, replacement.tenantId, replacement.moduleId, admitted, updatedAt);
-    yield* Effect.forEach(replacement.documents, (document) => persistUpsert(transaction, cache, document, updatedAt), {
+    yield* Effect.forEach(replacement.documents, (document) => persistUpsert(transaction, document, updatedAt), {
       concurrency: 1,
       discard: true,
     });
@@ -1010,31 +1413,109 @@ const makeTransactionOperations = (databaseIdentities: DatabaseIdentityEnrollmen
     );
     yield* Effect.forEach(
       staleRows,
-      (row) => persistDelete(transaction, cache, persistedDeleteMutation(row, replacement.rebuildVersion), updatedAt),
-      { concurrency: 1, discard: true },
+      (row) =>
+        persistedDeleteMutation(row, replacement.rebuildVersion).pipe(
+          Effect.flatMap((mutation) => persistDelete(transaction, mutation, updatedAt)),
+        ),
+      {
+        concurrency: 1,
+        discard: true,
+      },
     );
     yield* persistRebuildFloor(transaction, replacement, fingerprint, updatedAt);
   });
 
-  const applyMutationCore = Effect.fn('CoreSearchPersistence.applyMutationCore')(function* applyMutationCoreEffect(
+  /**
+   * The structured generation of a registered change: none for an unstructured unit. A change
+   * lands in the active generation, whose pins must be what the unit resolves to now: the profile
+   * in both directions (a unit that gained, changed or lost its structured declaration takes no
+   * change until it is rebuilt) and the slice the generation began under. An unregistered change
+   * has no generation, and its decoder already refused structured content.
+   */
+  const structuredChangeOf = Effect.fn('CoreSearchPersistence.structuredChangeOf')(function* structuredChangeOfEffect(
     transaction: CoreTransaction,
-    cache: PageReadCache,
+    mutation: CoreSearchProjectionMutation,
+    rebuild: Option.Option<ProjectionRebuild>,
+    generationKey: string,
+  ) {
+    const { projection } = mutation;
+    if (projection === undefined) {
+      return Option.none<PinnedStructuredScope>();
+    }
+    const ref = mutation.kind === 'upsert' ? mutation.document.ref : mutation.ref;
+    const unit = { ...ref, projection };
+    const binding = yield* Effect.fromResult(bindingOf(unit));
+    const scope = yield* readPinnedStructuredScope(
+      transaction,
+      coreSearchStructuredUnitColumns(unit),
+      generationKey,
+      binding,
+    );
+    if (mutation.kind === 'upsert') {
+      yield* Effect.fromResult(validateCoreSearchStructuredDocument(mutation.document, binding));
+    }
+    if (binding === undefined || Option.isNone(scope)) {
+      return Option.none<PinnedStructuredScope>();
+    }
+    const pinned = Option.isNone(rebuild) ? Option.none<string>() : yield* coreSearchActiveLexicalScope(rebuild.value);
+    yield* requireSlicePin(binding, Option.getOrUndefined(pinned));
+    const structured: PinnedStructuredScope = { binding, scope: scope.value };
+    return Option.some(structured);
+  });
+
+  /**
+   * Writes the index row of an upsert and, with a structured write whose lexicon is already
+   * resolved, its structured rows. True when applied.
+   */
+  const persistStructuredUpsert = Effect.fn('CoreSearchPersistence.persistStructuredUpsert')(
+    function* persistStructuredUpsertEffect(
+      transaction: CoreTransaction,
+      document: CoreSearchProjectionDocument,
+      updatedAt: Date,
+      location: ProjectionLocation,
+      structured: StructuredWrite | undefined,
+    ) {
+      const written = yield* persistUpsert(
+        transaction,
+        document,
+        updatedAt,
+        location,
+        structuredIndexRow(structured, document),
+      );
+      if (written.applied && structured !== undefined) {
+        if (Option.isNone(written.entryId)) {
+          return yield* unavailable();
+        }
+        yield* applyStructuredEntry(transaction, structured, written.entryId.value, document);
+      }
+      return written.applied;
+    },
+  );
+
+  /**
+   * Writes the index row of a change and, for a structured unit, its structured rows. True when
+   * applied. A delete removes the structured rows of its entry from what is stored and resolves
+   * no lexicon; only an upsert builds rows and needs the lexicon of the pinned profile.
+   */
+  const persistMutation = Effect.fn('CoreSearchPersistence.persistMutation')(function* persistMutationEffect(
+    transaction: CoreTransaction,
     mutation: CoreSearchProjectionMutation,
     updatedAt: Date,
+    location: ProjectionLocation,
+    pinned: Option.Option<PinnedStructuredScope>,
   ) {
-    const ref = mutation.kind === 'upsert' ? mutation.document.ref : mutation.ref;
-    const rebuild = yield* cachedCurrentRebuild(transaction, cache, ref);
-    const version = BigInt(
-      mutation.kind === 'upsert' ? mutation.document.projectionVersion : mutation.projectionVersion,
-    );
-    if (Option.isSome(rebuild) && version <= rebuild.value.rebuildVersion) {
-      return;
+    if (mutation.kind === 'delete') {
+      const deleted = yield* persistDelete(transaction, mutation, updatedAt, location);
+      // A new tombstone has no entry id and no structured rows to remove.
+      if (deleted.applied && Option.isSome(pinned) && Option.isSome(deleted.entryId)) {
+        yield* removeStructuredEntry(transaction, pinned.value.scope, deleted.entryId.value);
+      }
+      return deleted.applied;
     }
-    if (mutation.kind === 'upsert') {
-      yield* persistUpsert(transaction, cache, mutation.document, updatedAt);
-      return;
-    }
-    yield* persistDelete(transaction, cache, mutation, updatedAt);
+    const structured = Option.isNone(pinned)
+      ? undefined
+      : Option.getOrUndefined(yield* structuredWriteOf(Option.some(pinned.value.scope), pinned.value.binding));
+    return yield* persistStructuredUpsert(transaction, mutation.document, updatedAt, location, structured);
   });
 
   const applyMutationTransaction = Effect.fn('CoreSearchPersistence.applyMutationTransaction')(
@@ -1042,124 +1523,757 @@ const makeTransactionOperations = (databaseIdentities: DatabaseIdentityEnrollmen
       transaction: CoreTransaction,
       mutation: CoreSearchProjectionMutation,
       updatedAt: Date,
+      expectedInvalidationRevision?: string,
     ) {
       const ref = mutation.kind === 'upsert' ? mutation.document.ref : mutation.ref;
       yield* installTenantScope(transaction, ref.tenantId);
-      yield* lockProjectionUnit(transaction, ref.tenantId, ref.moduleId, ref.resourceType);
-      const cache = newPageReadCache();
-      const admitted = yield* validateLabelDependencies(
-        transaction,
-        cache,
-        ref.tenantId,
-        ref.moduleId,
-        mutation.kind === 'upsert' ? [mutation.document] : [],
+      yield* lockProjectionUnit(transaction, ref.tenantId, ref.moduleId, ref.resourceType, mutation.projection);
+      const unit = {
+        ...ref,
+        projection: mutation.projection,
+      };
+      yield* ensureProjectionUnit(transaction, unit);
+      const rebuild = yield* currentRebuild(transaction, unit);
+      if (
+        expectedInvalidationRevision !== undefined &&
+        (Option.isNone(rebuild) || rebuild.value.invalidationRevision.toString() !== expectedInvalidationRevision)
+      ) {
+        return yield* invalid('Core Search change lost its invalidation fence to a newer observation');
+      }
+      const location = projectionLocation(
+        mutation.projection,
+        Option.isSome(rebuild) ? rebuild.value.activeGenerationKey : 'live',
       );
-      yield* advanceLabelBarriers(transaction, ref.tenantId, ref.moduleId, admitted, updatedAt);
-      yield* applyMutationCore(transaction, cache, mutation, updatedAt);
+      const version = BigInt(
+        mutation.kind === 'upsert' ? mutation.document.projectionVersion : mutation.projectionVersion,
+      );
+      if (Option.isSome(rebuild) && version <= rebuild.value.rebuildVersion) {
+        if (mutation.projection !== undefined) {
+          return yield* invalid('Core Search registered change has a stale technical projection version');
+        }
+        return yield* Effect.void;
+      }
+      const pinned = yield* structuredChangeOf(transaction, mutation, rebuild, location.generationKey);
+      if (mutation.projection !== undefined) {
+        const prior = yield* currentRow(transaction, ref, location);
+        if (Option.isSome(prior) && prior.value.projectionVersion > version) {
+          return yield* invalid('Core Search registered change is older than its persisted technical version');
+        }
+      }
+      const applied = yield* persistMutation(transaction, mutation, updatedAt, location, pinned);
+      if (applied && Option.isSome(rebuild)) {
+        const query = transaction
+          .update(searchProjectionRebuilds)
+          .set({
+            activeRevision: sql`${searchProjectionRebuilds.activeRevision} + 1`,
+            latestProjectionVersion: sql`greatest(${searchProjectionRebuilds.latestProjectionVersion}, ${version})`,
+            updatedAt,
+          })
+          .where(unitPredicate(unit));
+        yield* query.pipe(Effect.mapError(unavailable));
+      }
+      return yield* Effect.void;
     },
   );
 
-  const applyBatchTransaction = Effect.fn('CoreSearchPersistence.applyBatchTransaction')(
-    function* applyBatchTransactionEffect(
+  const beginGenerationTransaction = Effect.fn('CoreSearchPersistence.beginGenerationTransaction')(
+    function* beginGenerationTransaction(
       transaction: CoreTransaction,
-      batch: CoreSearchProjectionBatch,
-      updatedAt: Date,
-      legalEntityId?: string,
+      command: Extract<
+        CoreSearchGenerationCommand,
+        {
+          readonly kind: 'begin';
+        }
+      >,
+      active: typeof searchProjectionRebuilds.$inferSelect,
+      lexicalScope: string | undefined,
     ) {
-      yield* installTenantScope(transaction, batch.tenantId, legalEntityId);
-      // Take every unit lock in the same order before applying any mutation. Concurrent batches
-      // spanning several types cannot deadlock by visiting their types in opposite input order.
-      const types = [
-        ...new Set(
-          batch.mutations.map((mutation) =>
-            mutation.kind === 'upsert' ? mutation.document.ref.resourceType : mutation.ref.resourceType,
-          ),
-        ),
-      ].toSorted();
-      yield* Effect.forEach(
-        types,
-        (resourceType) => lockProjectionUnit(transaction, batch.tenantId, batch.moduleId, resourceType),
-        { concurrency: 1, discard: true },
-      );
-      const cache = newPageReadCache();
-      const admitted = yield* validateLabelDependencies(
-        transaction,
-        cache,
-        batch.tenantId,
-        batch.moduleId,
-        batch.mutations.flatMap((mutation) => (mutation.kind === 'upsert' ? [mutation.document] : [])),
-      );
-      yield* advanceLabelBarriers(transaction, batch.tenantId, batch.moduleId, admitted, updatedAt);
-      yield* Effect.forEach(batch.mutations, (mutation) => applyMutationCore(transaction, cache, mutation, updatedAt), {
-        concurrency: 1,
-        discard: true,
+      if (
+        command.generationKey === active.activeGenerationKey ||
+        BigInt(command.expectedActiveRevision) !== active.activeRevision ||
+        BigInt(command.expectedInvalidationRevision) !== active.invalidationRevision ||
+        BigInt(command.rebuildVersion) <= active.latestProjectionVersion
+      ) {
+        return yield* invalid('Core Search generation begin has a stale active fence or version');
+      }
+      const previous = active.stagingJson === null ? undefined : yield* decodeStage(active.stagingJson);
+      if (previous?.generationKey === command.generationKey) {
+        if (
+          previous.rebuildVersion !== command.rebuildVersion ||
+          previous.expectedDocumentCount !== command.expectedDocumentCount ||
+          previous.expectedActiveRevision !== command.expectedActiveRevision ||
+          previous.expectedInvalidationRevision !== command.expectedInvalidationRevision
+        ) {
+          return yield* invalid('Core Search generation identity is reused for different coverage');
+        }
+        const replayed: BegunGeneration = {
+          fresh: false,
+          lexicalScope: previous.lexicalScope,
+          progress: generationProgress(previous, active.activeRevision, 'staging'),
+        };
+        return replayed;
+      }
+      const begunKey: string = command.generationKey;
+      if (previous?.retiringGenerationKey === begunKey) {
+        // Some of its rows are deleted: what is left is neither the staged generation nor an empty
+        // one. Retryable: the key can be begun again once retirement deleted its last row.
+        return yield* unavailable({ kind: 'generation_retiring' });
+      }
+      // A fresh generation at current fences supersedes incomplete staging, never active rows.
+      const stage = initialGenerationStage(command, {
+        activeLexicalScope:
+          previous?.generationKey === active.activeGenerationKey ? previous.lexicalScope : previous?.activeLexicalScope,
+        coveredActivation: previous?.coveredActivation,
+        lexicalScope,
+        retiringGenerationKey: previous?.retiringGenerationKey,
       });
+      yield* transaction
+        .update(searchProjectionRebuilds)
+        .set({
+          stagingJson: stage,
+        })
+        .where(unitPredicate(command))
+        .pipe(Effect.mapError(unavailable));
+      const begun: BegunGeneration = {
+        fresh: true,
+        lexicalScope,
+        progress: generationProgress(stage, active.activeRevision, 'staging'),
+      };
+      return begun;
     },
   );
-
-  const queryDependentsTransaction = Effect.fn('CoreSearchPersistence.queryDependentsTransaction')(
-    function* queryDependentsTransactionEffect(
+  const stageGenerationTransaction = Effect.fn('CoreSearchPersistence.stageGenerationTransaction')(
+    function* stageGenerationTransaction(
       transaction: CoreTransaction,
-      input: CoreSearchProjectionDependentQuery,
+      command: Extract<
+        CoreSearchGenerationCommand,
+        {
+          readonly kind: 'stage';
+        }
+      >,
+      active: typeof searchProjectionRebuilds.$inferSelect,
+      stage: StageState,
+      binding: CoreSearchStructuredBinding | undefined,
+      scope: Option.Option<StructuredScope>,
     ) {
-      yield* installTenantScope(transaction, input.tenantId);
-      // This is a private owner-background dependency scan, not a cross-owner label-table read.
-      // The 10001st row detects overflow; it must never be presented as a complete first-N page.
-      const predicate = yield* Effect.fromResult(
-        encodeDependencyPredicate([{ ref: input.sourceRef, selectedLegalEntityId: input.selectedLegalEntityId }]),
-      ).pipe(Effect.mapError((cause) => invalid('Core Search dependency predicate is invalid', cause)));
-      const query = transaction
-        .select()
+      const fingerprint = coreSearchGenerationPageFingerprint(command.documents);
+      // The pin of the generation was checked before this point: a replayed page writes nothing.
+      if (command.page === stage.nextPage - 1 && stage.lastPageFingerprint === fingerprint) {
+        return generationProgress(stage, active.activeRevision, 'staging');
+      }
+      if (
+        command.page !== stage.nextPage ||
+        (stage.expectedDocumentCount !== undefined &&
+          stage.documentCount + command.documents.length > stage.expectedDocumentCount)
+      ) {
+        return yield* invalid('Core Search generation page is out of order or exceeds declared coverage');
+      }
+      const stagedLocation = projectionLocation(command.projection, command.generationKey);
+      if (Option.isSome(scope)) {
+        // Before any row of the page is written or built: the worker splits a page over the budget.
+        yield* Effect.fromResult(validateStructuredPageBudget(command.documents));
+      }
+      const structured = Option.getOrUndefined(yield* structuredWriteOf(scope, binding));
+      const staged = yield* Effect.forEach(
+        command.documents,
+        Effect.fn('CoreSearchPersistence.stageDocument')(function* stageDocument(
+          document: CoreSearchProjectionDocument,
+        ) {
+          yield* Effect.fromResult(validateCoreSearchProjectionDocument(document, command));
+          yield* Effect.fromResult(validateCoreSearchStructuredDocument(document, binding));
+          if (BigInt(document.projectionVersion) > BigInt(stage.rebuildVersion)) {
+            return yield* invalid('Core Search staged document exceeds the generation version');
+          }
+          const prior = yield* currentRow(transaction, document.ref, stagedLocation);
+          if (Option.isSome(prior)) {
+            return yield* invalid('Core Search generation contains a duplicate source resource');
+          }
+          const written = yield* persistUpsert(
+            transaction,
+            document,
+            DateTime.toDateUtc(yield* DateTime.now),
+            stagedLocation,
+            structuredIndexRow(structured, document),
+          );
+          return { document, entryId: written.entryId };
+        }),
+        {
+          concurrency: 1,
+        },
+      );
+      if (structured !== undefined) {
+        // Structured rows are written once per page, after every index row of the page exists.
+        const entries = staged.flatMap(({ document, entryId }) =>
+          Option.isNone(entryId) ? [] : [{ document, entryId: entryId.value }],
+        );
+        if (entries.length !== staged.length) {
+          return yield* unavailable();
+        }
+        yield* stageStructuredPage(transaction, structured, entries);
+      }
+      const next: StageState = {
+        ...stage,
+        digest: coreSearchGenerationDigest(stage.digest, fingerprint),
+        documentCount: stage.documentCount + command.documents.length,
+        lastPageFingerprint: fingerprint,
+        nextPage: stage.nextPage + 1,
+      };
+      yield* transaction
+        .update(searchProjectionRebuilds)
+        .set({
+          stagingJson: next,
+        })
+        .where(unitPredicate(command))
+        .pipe(Effect.mapError(unavailable));
+      return generationProgress(next, active.activeRevision, 'staging');
+    },
+  );
+  const activateGenerationTransaction = Effect.fn('CoreSearchPersistence.activateGenerationTransaction')(
+    function* activateGenerationTransaction(
+      transaction: CoreTransaction,
+      command: Extract<
+        CoreSearchGenerationCommand,
+        {
+          readonly kind: 'activate';
+        }
+      >,
+      active: typeof searchProjectionRebuilds.$inferSelect,
+      stage: StageState,
+      context: OutboxWorkerHandlerContext,
+      scope: Option.Option<StructuredScope>,
+    ) {
+      if (
+        command.expectedActiveRevision !== stage.expectedActiveRevision ||
+        command.expectedInvalidationRevision !== stage.expectedInvalidationRevision ||
+        command.expectedDigest !== stage.digest ||
+        stage.documentCount !== command.expectedDocumentCount ||
+        (stage.expectedDocumentCount !== undefined && stage.documentCount !== stage.expectedDocumentCount)
+      ) {
+        return yield* invalid('Core Search generation requires complete coverage, digest and expected active fence');
+      }
+      const actual = yield* transaction
+        .select({
+          total: count(),
+        })
         .from(searchIndexEntries)
         .where(
           and(
+            eq(searchIndexEntries.tenantId, command.tenantId),
+            eq(searchIndexEntries.sourceModuleKey, command.moduleId),
+            eq(searchIndexEntries.sourceResourceType, command.resourceType),
+            eq(searchIndexEntries.writerModuleKey, command.projection.writerModuleKey),
+            eq(searchIndexEntries.projectionKey, command.projection.projectionKey),
+            eq(searchIndexEntries.sliceKey, command.projection.sliceKey),
+            eq(searchIndexEntries.generationKey, command.generationKey),
             eq(searchIndexEntries.deleted, false),
-            eq(searchIndexEntries.legalEntityId, input.selectedLegalEntityId),
-            eq(searchIndexEntries.sourceModuleKey, input.moduleId),
-            eq(searchIndexEntries.tenantId, input.tenantId),
-            sql`${searchIndexEntries.facetsJson}->'labelDependencies' @> ${predicate}::jsonb`,
           ),
         )
-        .limit(CORE_SEARCH_CANDIDATE_BUDGET + 1);
-      const rows = yield* query.execute.bind(query)().pipe(Effect.mapError(unavailable));
-      if (rows.length > CORE_SEARCH_CANDIDATE_BUDGET) {
+        .pipe(Effect.mapError(unavailable));
+      if (actual[0]?.total !== stage.documentCount) {
+        return yield* invalid('Core Search staged physical coverage differs from its manifest');
+      }
+      const registration = findCoreSearchProjectionRegistration(registrations, command.projection, command);
+      if (registration === undefined) {
+        return yield* invalid('Core Search generation writer is not registered');
+      }
+      if (Option.isSome(scope)) {
+        // One structured entry per staged document, in the scope whose pin was checked.
+        yield* verifyStructuredScope(transaction, scope.value, stage.documentCount);
+      }
+      // Registration owns the proof decoder and Current owner inventory/change reconciliation.
+      // Neither a page count nor a caller boolean is authority to activate a destructive replacement.
+      yield* registration.validateCoverage(
+        freezePersistenceCoverageEvidence({
+          ...command,
+          documentCount: stage.documentCount,
+          rebuildVersion: stage.rebuildVersion,
+        }),
+        context,
+      );
+      yield* transaction
+        .update(searchProjectionRebuilds)
+        .set({
+          activeGenerationKey: command.generationKey,
+          activeRevision: active.activeRevision + 1n,
+          coverageVerified: true,
+          coveredInvalidationRevision: active.invalidationRevision,
+          fingerprint: stage.digest,
+          latestProjectionVersion: BigInt(stage.rebuildVersion),
+          rebuildVersion: BigInt(stage.rebuildVersion),
+          stagingJson: stage,
+          updatedAt: DateTime.toDateUtc(yield* DateTime.now),
+        })
+        .where(unitPredicate(command))
+        .pipe(Effect.mapError(unavailable));
+      return generationProgress(stage, active.activeRevision + 1n, 'active');
+    },
+  );
+  const rebuildGenerationTransaction = Effect.fn('CoreSearchPersistence.rebuildGenerationTransaction')(
+    function* rebuildGenerationTransactionEffect(
+      transaction: CoreTransaction,
+      command: CoreSearchGenerationCommand,
+      context: OutboxWorkerHandlerContext,
+    ) {
+      yield* installTenantScope(transaction, command.tenantId);
+      yield* lockProjectionUnit(
+        transaction,
+        command.tenantId,
+        command.moduleId,
+        command.resourceType,
+        command.projection,
+      );
+      yield* ensureProjectionUnit(transaction, command);
+      const current = yield* currentRebuild(transaction, command);
+      if (Option.isNone(current)) {
         return yield* unavailable();
       }
-      const documents = yield* Effect.fromResult(Result.all(rows.map(decodeCoreSearchDocumentRow))).pipe(
-        Effect.mapError(unavailable),
+      const active = current.value;
+      const binding = yield* Effect.fromResult(bindingOf(command));
+      if (command.kind === 'begin') {
+        // Before the stage is written: a structured generation is never begun for a slice the
+        // deployment cannot resolve, so it never replaces a readable generation with an unreadable one.
+        const lexicalScope = binding?.slicePin;
+        const begun = yield* beginGenerationTransaction(transaction, command, active, lexicalScope);
+        const columns = coreSearchStructuredUnitColumns(command);
+        if (begun.fresh) {
+          // The scope row pins the profile to the generation. A key that holds a scope is refused
+          // for a unit that no longer declares a structured profile.
+          yield* beginStructuredScope(transaction, columns, command.generationKey, binding);
+          return begun.progress;
+        }
+        // A replay allocates nothing: the generation keeps the pins of its first begin, and a unit
+        // that gained, changed or lost its declaration or its slice since then is refused.
+        yield* readPinnedStructuredScope(transaction, columns, command.generationKey, binding);
+        if (lexicalScope !== undefined) {
+          yield* Effect.fromResult(validateStructuredSlicePin(begun.lexicalScope, lexicalScope));
+        }
+        return begun.progress;
+      }
+      const stage = yield* decodeStage(active.stagingJson);
+      if (stage.generationKey !== command.generationKey) {
+        return yield* invalid('Core Search generation does not match the staged scope');
+      }
+      const alreadyActive = active.activeGenerationKey === command.generationKey;
+      if (alreadyActive) {
+        if (
+          command.kind !== 'activate' ||
+          command.expectedDigest !== active.fingerprint ||
+          command.expectedDocumentCount !== stage.documentCount ||
+          command.expectedActiveRevision !== stage.expectedActiveRevision ||
+          command.expectedInvalidationRevision !== stage.expectedInvalidationRevision ||
+          active.activeRevision !== BigInt(stage.expectedActiveRevision) + 1n ||
+          active.invalidationRevision.toString() !== stage.expectedInvalidationRevision
+        ) {
+          return yield* invalid('Core Search generation is already active');
+        }
+      } else if (
+        BigInt(stage.expectedActiveRevision) !== active.activeRevision ||
+        BigInt(stage.expectedInvalidationRevision) !== active.invalidationRevision
+      ) {
+        return yield* invalid('Core Search active projection changed during generation; rebuild must be reconciled');
+      }
+      // Both directions: a staged generation is neither continued nor activated under another
+      // profile, nor after the unit gained or lost its structured declaration.
+      const scope = yield* readPinnedStructuredScope(
+        transaction,
+        coreSearchStructuredUnitColumns(command),
+        command.generationKey,
+        binding,
       );
-      if (documents.some((document) => !coreSearchDocumentDependsOn(document, input))) {
+      // And the slice: neither a page nor an activation of another storefront or legal entity.
+      yield* requireSlicePin(binding, stage.lexicalScope);
+      if (alreadyActive) {
+        const activated: CoreSearchGenerationProgress = {
+          ...generationProgress(stage, active.activeRevision, 'staging'),
+          status: 'active',
+        };
+        return activated;
+      }
+      return command.kind === 'stage'
+        ? yield* stageGenerationTransaction(transaction, command, active, stage, binding, scope)
+        : yield* activateGenerationTransaction(transaction, command, active, stage, context, scope);
+    },
+  );
+  const invalidateTransaction = Effect.fn('CoreSearchPersistence.invalidateTransaction')(
+    function* invalidateTransactionEffect(
+      transaction: CoreTransaction,
+      input: typeof CoreSearchInvalidationSchema.Type,
+    ) {
+      yield* installTenantScope(transaction, input.tenantId);
+      yield* lockProjectionUnit(transaction, input.tenantId, input.moduleId, input.resourceType, input.projection);
+      const existing = yield* transaction
+        .select()
+        .from(searchProjectionInvalidations)
+        .where(and(invalidationPredicate(input), eq(searchProjectionInvalidations.changeKey, input.changeKey)))
+        .pipe(Effect.mapError(unavailable));
+      if (existing[0] !== undefined) {
+        if (existing[0].coveredFingerprint !== null) {
+          return yield* invalid('Core Search invalidation key belongs to a covered change');
+        }
+        return {
+          invalidationRevision: existing[0].revision.toString(),
+        };
+      }
+      yield* ensureProjectionUnit(transaction, input);
+      const current = yield* currentRebuild(transaction, input);
+      if (Option.isNone(current)) {
         return yield* unavailable();
       }
-      return documents.toSorted((left, right) =>
-        coreSearchResourceRefKey(left.ref).localeCompare(coreSearchResourceRefKey(right.ref)),
+      const revision = current.value.invalidationRevision + 1n;
+      yield* transaction
+        .insert(searchProjectionInvalidations)
+        .values({
+          changeKey: input.changeKey,
+          projectionKey: input.projection.projectionKey,
+          revision,
+          sliceKey: input.projection.sliceKey,
+          sourceModuleKey: input.moduleId,
+          sourceResourceType: input.resourceType,
+          tenantId: input.tenantId,
+          writerModuleKey: input.projection.writerModuleKey,
+        })
+        .pipe(Effect.mapError(unavailable));
+      yield* transaction
+        .update(searchProjectionRebuilds)
+        .set({
+          invalidationRevision: revision,
+          updatedAt: DateTime.toDateUtc(yield* DateTime.now),
+        })
+        .where(unitPredicate(input))
+        .pipe(Effect.mapError(unavailable));
+      return {
+        invalidationRevision: revision.toString(),
+      };
+    },
+  );
+  const generationDocumentCount = Effect.fn('CoreSearchPersistence.generationDocumentCount')(
+    function* generationDocumentCountEffect(
+      transaction: CoreTransaction,
+      input: CoreSearchProjectionUnit,
+      generationKey: string,
+    ) {
+      const totals = yield* transaction
+        .select({
+          total: count(),
+        })
+        .from(searchIndexEntries)
+        .where(
+          and(
+            eq(searchIndexEntries.tenantId, input.tenantId),
+            eq(searchIndexEntries.sourceModuleKey, input.moduleId),
+            eq(searchIndexEntries.sourceResourceType, input.resourceType),
+            eq(searchIndexEntries.writerModuleKey, input.projection.writerModuleKey),
+            eq(searchIndexEntries.projectionKey, input.projection.projectionKey),
+            eq(searchIndexEntries.sliceKey, input.projection.sliceKey),
+            eq(searchIndexEntries.generationKey, generationKey),
+            eq(searchIndexEntries.deleted, false),
+          ),
+        )
+        .pipe(Effect.mapError(unavailable));
+      const documentCount = totals[0]?.total;
+      if (documentCount === undefined) {
+        return yield* unavailable();
+      }
+      return documentCount;
+    },
+  );
+  const checkpointDocumentCount = Effect.fn('CoreSearchPersistence.checkpointDocumentCount')(
+    function* checkpointDocumentCountEffect(
+      transaction: CoreTransaction,
+      input: CoreSearchProjectionUnit,
+      active: ProjectionRebuild,
+    ) {
+      const documentCount = yield* generationDocumentCount(transaction, input, active.activeGenerationKey);
+      const binding = yield* Effect.fromResult(bindingOf(input));
+      // Both directions: coverage is not attested for a generation pinned to another declaration.
+      const scope = yield* readPinnedStructuredScope(
+        transaction,
+        coreSearchStructuredUnitColumns(input),
+        active.activeGenerationKey,
+        binding,
       );
+      if (Option.isSome(scope)) {
+        // Nor for a generation of another slice than the one the unit resolves to now.
+        yield* requireSlicePin(binding, Option.getOrUndefined(yield* coreSearchActiveLexicalScope(active)));
+        yield* verifyStructuredScope(transaction, scope.value, documentCount);
+      }
+      return documentCount;
+    },
+  );
+  const checkpointTransaction = Effect.fn('CoreSearchPersistence.checkpointTransaction')(
+    function* checkpointTransactionEffect(
+      transaction: CoreTransaction,
+      input: CoreSearchCheckpoint,
+      context: OutboxWorkerHandlerContext,
+    ) {
+      const unit = projectionUnitOf(input);
+      yield* installTenantScope(transaction, unit.tenantId);
+      yield* lockProjectionUnit(transaction, unit.tenantId, unit.moduleId, unit.resourceType, unit.projection);
+      const current = yield* currentRebuild(transaction, unit);
+      if (
+        Option.isNone(current) ||
+        current.value.activeRevision.toString() !== input.expectedActiveRevision ||
+        current.value.invalidationRevision.toString() !== input.expectedInvalidationRevision
+      ) {
+        return yield* invalid('Core Search checkpoint lost its active or invalidation fence');
+      }
+      const active = current.value;
+      const registration = findCoreSearchProjectionRegistration(registrations, unit.projection, unit);
+      if (registration === undefined) {
+        return yield* invalid('Core Search checkpoint writer is not registered');
+      }
+      const documentCount = yield* checkpointDocumentCount(transaction, unit, active);
+      yield* registration.validateCoverage(
+        freezePersistenceCoverageEvidence({
+          ...input,
+          ...unit,
+          documentCount,
+          expectedDigest: active.fingerprint,
+          generationKey: active.activeGenerationKey,
+          kind: 'checkpoint',
+          rebuildVersion: active.rebuildVersion.toString(),
+        }),
+        context,
+      );
+      // All writers and invalidations hold this unit lock. A late job cannot clear a newer fence.
+      yield* transaction
+        .update(searchProjectionRebuilds)
+        .set({
+          coverageVerified: true,
+          coveredInvalidationRevision: active.invalidationRevision,
+          updatedAt: DateTime.toDateUtc(yield* DateTime.now),
+        })
+        .where(unitPredicate(unit))
+        .pipe(Effect.mapError(unavailable));
+      return {
+        ...generationState(active),
+        coverageVerified: true,
+        coveredInvalidationRevision: active.invalidationRevision.toString(),
+      };
+    },
+  );
+  const readGenerationState = Effect.fn('CoreSearchPersistence.readGenerationState')(
+    function* readGenerationStateEffect(transaction: CoreTransaction, input: CoreSearchProjectionUnit) {
+      return yield* generationStateOf(yield* currentRebuild(transaction, input));
+    },
+  );
+  const readGenerationTransaction = Effect.fn('CoreSearchPersistence.readGenerationTransaction')(
+    function* readGenerationTransactionEffect(
+      transaction: CoreTransaction,
+      input: CoreSearchProjectionUnit,
+      scope: OperationalScope,
+    ) {
+      if (
+        scope.tenantId !== input.tenantId ||
+        findCoreSearchProjectionRegistration(registrations, input.projection, input) === undefined
+      ) {
+        return yield* unavailable();
+      }
+      yield* transaction.setTransaction(coreSearchReadTransaction).pipe(Effect.mapError(unavailable));
+      yield* installOperationalScope(transaction, scope, environment.enrollment).pipe(
+        Effect.catchTag('OperationContextUnavailable', (failure) => Effect.fail(unavailable(failure))),
+      );
+      return yield* readGenerationState(transaction, input);
+    },
+  );
+  const readWorkerGenerationTransaction = Effect.fn('CoreSearchPersistence.readWorkerGenerationTransaction')(
+    function* readWorkerGenerationTransactionEffect(transaction: CoreTransaction, input: CoreSearchProjectionUnit) {
+      yield* installTenantScope(transaction, input.tenantId);
+      return yield* readGenerationState(transaction, input);
     },
   );
 
+  const prepareQueryRelation = Effect.fn('CoreSearchPersistence.prepareQueryRelation')(
+    function* prepareQueryRelationEffect(
+      transaction: CoreTransaction,
+      input: CoreSearchQuery,
+      scope: OperationalScope,
+      authorization: CoreSearchAuthorization | undefined,
+      matchingAt: number,
+      mode: { readonly kind: 'candidates' } | { readonly kind: 'page'; readonly slots: ExactLexicalSlots | undefined },
+    ) {
+      if (
+        !coreSearchQueryMatchesScope(input, scope) ||
+        !coreSearchRegistrationAllowsRead(
+          registrations,
+          input,
+          mode.kind === 'page' && authorization?.titleEvidence !== undefined,
+        )
+      ) {
+        return yield* unavailable();
+      }
+      yield* installOperationalScope(transaction, scope, environment.enrollment).pipe(
+        Effect.catchTag('OperationContextUnavailable', (failure) => Effect.fail(unavailable(failure))),
+      );
+      // Existing Party request roles intentionally have no projection administration privilege.
+      const rebuild = input.projection === undefined ? Option.none() : yield* currentRebuild(transaction, input);
+      if (input.projection !== undefined && (Option.isNone(rebuild) || !coreSearchReadFenceOpen(rebuild.value))) {
+        return yield* unavailable();
+      }
+      if (Option.isSome(rebuild)) {
+        // In the snapshot of the fence: a legacy read serves only a generation built unstructured.
+        // A registration that dropped its structured declaration stays unavailable until an
+        // unstructured generation is activated; the structured one has pins this read cannot check.
+        const structuredScope = yield* readStructuredScope(
+          transaction,
+          coreSearchStructuredUnitColumns(input),
+          rebuild.value.activeGenerationKey,
+        );
+        if (Option.isSome(structuredScope)) {
+          return yield* unavailable();
+        }
+      }
+      const location = projectionLocation(
+        input.projection,
+        Option.isSome(rebuild) ? rebuild.value.activeGenerationKey : 'live',
+      );
+      const listAccess = authorization?.listAccess;
+      const evidencePredicate = yield* titleEvidenceSql(authorization);
+      return {
+        activeRevision: Option.isSome(rebuild) ? rebuild.value.activeRevision.toString() : '0',
+        evidencePredicate,
+        invalidationRevision: Option.isSome(rebuild) ? rebuild.value.invalidationRevision.toString() : '0',
+        matchPredicate: searchMatchSql(input, authorization, matchingAt, mode.kind === 'page' ? mode.slots : undefined),
+        scopePredicate: and(
+          eq(searchIndexEntries.deleted, false),
+          eq(searchIndexEntries.writerModuleKey, location.writerModuleKey),
+          eq(searchIndexEntries.projectionKey, location.projectionKey),
+          eq(searchIndexEntries.sliceKey, location.sliceKey),
+          eq(searchIndexEntries.generationKey, location.generationKey),
+          input.selectedLegalEntityId === undefined
+            ? isNull(searchIndexEntries.legalEntityId)
+            : eq(searchIndexEntries.legalEntityId, input.selectedLegalEntityId),
+          eq(searchIndexEntries.sourceModuleKey, input.moduleId),
+          eq(searchIndexEntries.sourceResourceType, input.resourceType),
+          eq(searchIndexEntries.tenantId, input.tenantId),
+          listAccess === undefined
+            ? undefined
+            : searchVisibilitySql(listAccess, {
+                assignedPrincipalId: sql`${searchIndexEntries.facetsJson}->>'assignedPrincipalId'`,
+                recordKey: searchIndexEntries.sourceResourceId,
+              }),
+        ),
+      };
+    },
+  );
   const queryCandidatesTransaction = Effect.fn('CoreSearchPersistence.queryCandidatesTransaction')(
     function* queryCandidatesTransactionEffect(
       transaction: CoreTransaction,
       input: CoreSearchQuery,
       scope: OperationalScope,
       authorization?: CoreSearchAuthorization,
+      matchingAt?: number,
     ) {
-      // A query may narrow a tenant-wide scope, or select global rows under an entity scope.
-      if (!coreSearchQueryMatchesScope(input, scope)) {
+      // Legacy Search runs inside an admitted ReadRuntime transaction. Its single authorized
+      // SELECT inherits that transaction; SET TRANSACTION cannot change isolation in a savepoint.
+      // Registered projections also read generation fences, so they still need one stable snapshot.
+      if (input.projection !== undefined) {
+        yield* transaction.setTransaction(coreSearchReadTransaction).pipe(Effect.mapError(unavailable));
+      }
+      const relation = yield* prepareQueryRelation(
+        transaction,
+        input,
+        scope,
+        authorization,
+        matchingAt ?? (yield* Clock.currentTimeMillis),
+        { kind: 'candidates' },
+      );
+      const rows = yield* transaction
+        .select()
+        .from(searchIndexEntries)
+        .where(and(relation.scopePredicate, relation.matchPredicate))
+        .pipe(Effect.mapError(unavailable));
+      return yield* Effect.forEach(rows, decodeRow, { concurrency: 1 });
+    },
+  );
+  const queryPageTransaction = Effect.fn('CoreSearchPersistence.queryPageTransaction')(
+    function* queryPageTransactionEffect(
+      transaction: CoreTransaction,
+      request: Parameters<CoreSearchProjectionStoreService['queryPage']>[0],
+      scope: OperationalScope,
+      authorization: CoreSearchAuthorization | undefined,
+      matchingAt: number,
+      slots: ExactLexicalSlots | undefined,
+    ) {
+      if (request.query.projection === undefined) {
+        return yield* invalid('Core Search paged queries require a registered projection');
+      }
+      yield* transaction.setTransaction(coreSearchReadTransaction).pipe(Effect.mapError(privateQueryUnavailable));
+      const relation = yield* prepareQueryRelation(transaction, request.query, scope, authorization, matchingAt, {
+        kind: 'page',
+        slots,
+      });
+      if (
+        request.after !== undefined &&
+        (request.after.activeRevision !== relation.activeRevision ||
+          request.after.invalidationRevision !== relation.invalidationRevision)
+      ) {
+        return yield* invalid('Core Search continuation belongs to a changed projection generation');
+      }
+      const titleHidden = authorization?.hiddenTextFields?.includes('title') === true;
+      const { keyset, order } = pageOrdering(request.after, titleHidden);
+      const authorized = and(relation.scopePredicate, relation.evidencePredicate ?? undefined);
+      if (authorization?.titleEvidence !== undefined) {
+        const covered = yield* transaction
+          .select({ total: count() })
+          .from(searchIndexEntries)
+          .where(authorized)
+          .pipe(Effect.mapError(privateQueryUnavailable));
+        if (covered[0]?.total !== authorization.titleEvidence.length) {
+          return yield* unavailable();
+        }
+      }
+      const matching = and(authorized, relation.matchPredicate);
+      const requestedCounts = request.countFacets ?? [];
+      const { rows, totals } = yield* Effect.all(
+        {
+          rows: transaction
+            .select()
+            .from(searchIndexEntries)
+            .where(and(matching, keyset))
+            .orderBy(...order)
+            .limit(request.pageSize + 1)
+            .pipe(Effect.mapError(privateQueryUnavailable)),
+          totals: transaction
+            .select({
+              facetCounts: sql`jsonb_build_array(${facetCountSql(request, matchingAt)})`,
+              total: count(),
+              unmigrated: sql`count(*) filter (where ${searchSurfaces(slots)} is null)`.mapWith(Number),
+            })
+            .from(searchIndexEntries)
+            .where(matching)
+            .pipe(Effect.mapError(privateQueryUnavailable)),
+        },
+        {
+          concurrency: 1,
+        },
+      );
+      const [aggregate] = totals;
+      if (aggregate === undefined || aggregate.unmigrated !== 0 || !Number.isSafeInteger(aggregate.total)) {
         return yield* unavailable();
       }
-      // The scope's own authority (session setting or gateway grant) decides which rows are visible.
-      yield* installOperationalScope(transaction, scope, databaseIdentities).pipe(
-        Effect.catchTag('OperationContextUnavailable', (failure) => Effect.fail(unavailable(failure))),
-      );
-      const query = selectCoreSearchCandidates(transaction, input, authorization);
-      const rows = yield* query.execute.bind(query)().pipe(Effect.mapError(unavailable));
-      if (rows.length > CORE_SEARCH_CANDIDATE_BUDGET) {
-        return yield* unavailable();
-      }
-      return yield* Effect.fromResult(Result.all(rows.map(decodeCoreSearchDocumentRow))).pipe(
-        Effect.mapError(unavailable),
-      );
+      const { total } = aggregate;
+      const documents = yield* Effect.forEach(rows.slice(0, request.pageSize), decodeRow, { concurrency: 1 });
+      const facetCounts = yield* decodeFacetCounts(requestedCounts, aggregate.facetCounts);
+      const countResult = request.countFacets === undefined ? {} : { facetCounts };
+      const last = documents.at(-1);
+      return rows.length <= request.pageSize || last === undefined
+        ? {
+            ...countResult,
+            documents,
+            total,
+          }
+        : {
+            ...countResult,
+            documents,
+            next: {
+              activeRevision: relation.activeRevision,
+              invalidationRevision: relation.invalidationRevision,
+              resourceId: last.ref.resourceId,
+              title: titleHidden ? '' : last.title,
+            },
+            total,
+          };
     },
   );
 
@@ -1174,687 +2288,106 @@ const makeTransactionOperations = (databaseIdentities: DatabaseIdentityEnrollmen
     },
   );
 
-  const readBarrierRevision = Effect.fn('CoreSearchPersistence.readBarrierRevision')(
-    function* readBarrierRevisionEffect(
-      transaction: CoreTransaction,
-      open: Pick<CoreSearchLabelRefreshOpen, 'legalEntityId' | 'moduleId' | 'sourceRef' | 'tenantId'>,
-    ) {
-      const query = transaction
-        .select({ sourceRevision: searchLabelSourceRevisions.sourceRevision })
-        .from(searchLabelSourceRevisions)
-        .where(
-          and(
-            eq(searchLabelSourceRevisions.tenantId, open.tenantId),
-            eq(searchLabelSourceRevisions.sourceModuleKey, open.moduleId),
-            eq(searchLabelSourceRevisions.labelSourceModuleKey, open.sourceRef.moduleId),
-            eq(searchLabelSourceRevisions.labelSourceResourceType, open.sourceRef.resourceType),
-            eq(searchLabelSourceRevisions.labelSourceResourceId, open.sourceRef.resourceId),
-            eq(searchLabelSourceRevisions.legalEntityId, open.legalEntityId),
-          ),
-        )
-        .limit(1);
-      const rows = yield* query.execute.bind(query)().pipe(Effect.mapError(unavailable));
-      return rows[0]?.sourceRevision;
-    },
-  );
-
-  const openLabelRefreshTransaction = Effect.fn('CoreSearchPersistence.openLabelRefreshTransaction')(
-    function* openLabelRefreshTransactionEffect(
-      transaction: CoreTransaction,
-      open: CoreSearchLabelRefreshOpen,
-      updatedAt: Date,
-    ) {
-      yield* installTenantScope(transaction, open.tenantId, open.legalEntityId);
-      yield* advanceLabelBarriers(
-        transaction,
-        open.tenantId,
-        open.moduleId,
-        [{ ref: open.sourceRef, selectedLegalEntityId: open.legalEntityId, sourceRevision: open.sourceRevision }],
-        updatedAt,
-      );
-      const barrier = yield* readBarrierRevision(transaction, open);
-      if (barrier === undefined) {
-        return yield* unavailable();
-      }
-      const existingQuery = transaction
-        .select()
-        .from(searchLabelRefreshJobs)
-        .where(
-          and(
-            eq(searchLabelRefreshJobs.tenantId, open.tenantId),
-            eq(searchLabelRefreshJobs.sourceModuleKey, open.moduleId),
-            eq(searchLabelRefreshJobs.labelSourceModuleKey, open.sourceRef.moduleId),
-            eq(searchLabelRefreshJobs.labelSourceResourceType, open.sourceRef.resourceType),
-            eq(searchLabelRefreshJobs.labelSourceResourceId, open.sourceRef.resourceId),
-            eq(searchLabelRefreshJobs.legalEntityId, open.legalEntityId),
-          ),
-        )
-        .for('update')
-        .limit(1);
-      const existingRows = yield* existingQuery.execute.bind(existingQuery)().pipe(Effect.mapError(unavailable));
-      const [existing] = existingRows;
-      if (existing === undefined) {
-        const insert = transaction
-          .insert(searchLabelRefreshJobs)
-          .values({
-            casVersion: 1n,
-            cursor: null,
-            epoch: 1n,
-            labelSourceModuleKey: open.sourceRef.moduleId,
-            labelSourceResourceId: open.sourceRef.resourceId,
-            labelSourceResourceType: open.sourceRef.resourceType,
-            legalEntityId: open.legalEntityId,
-            sourceModuleKey: open.moduleId,
-            sourceRevision: barrier,
-            state: 'sweeping',
-            sweepCursor: null,
-            tenantId: open.tenantId,
-            updatedAt,
-          })
-          .returning();
-        const inserted = yield* insert.execute.bind(insert)().pipe(Effect.mapError(unavailable));
-        const [created] = inserted;
-        if (created === undefined) {
-          return yield* unavailable();
-        }
-        const createdJob = jobFromRow(created);
-        if (Option.isNone(createdJob)) {
-          return yield* unavailable();
-        }
-        return createdJob.value;
-      }
-      const existingJob = jobFromRow(existing);
-      if (Option.isNone(existingJob)) {
-        return yield* unavailable();
-      }
-      if (existing.sourceRevision >= barrier) {
-        return existingJob.value;
-      }
-      const update = transaction
-        .update(searchLabelRefreshJobs)
-        .set({
-          casVersion: existing.casVersion + 1n,
-          cursor: null,
-          epoch: existing.epoch + 1n,
-          sourceRevision: barrier,
-          state: 'sweeping',
-          sweepCursor: null,
-          updatedAt,
-        })
-        .where(and(jobIdentityWhere(existingJob.value), eq(searchLabelRefreshJobs.epoch, existing.epoch)))
-        .returning();
-      const updated = yield* update.execute.bind(update)().pipe(Effect.mapError(unavailable));
-      const [advanced] = updated;
-      if (advanced === undefined) {
-        return yield* unavailable();
-      }
-      const advancedJob = jobFromRow(advanced);
-      if (Option.isNone(advancedJob)) {
-        return yield* unavailable();
-      }
-      return advancedJob.value;
-    },
-  );
-
-  const readLabelRefreshPageTransaction = Effect.fn('CoreSearchPersistence.readLabelRefreshPageTransaction')(
-    function* readLabelRefreshPageTransactionEffect(
-      transaction: CoreTransaction,
-      query: CoreSearchLabelRefreshPageQuery,
-    ) {
-      yield* installTenantScope(transaction, query.job.tenantId, query.job.legalEntityId);
-      const storedQuery = transaction.select().from(searchLabelRefreshJobs).where(jobIdentityWhere(query.job)).limit(1);
-      const storedRows = yield* storedQuery.execute.bind(storedQuery)().pipe(Effect.mapError(unavailable));
-      const [stored] = storedRows;
-      if (
-        stored === undefined ||
-        stored.epoch !== BigInt(query.job.epoch) ||
-        stored.sourceRevision !== BigInt(query.job.sourceRevision)
-      ) {
-        return yield* invalid(LABEL_REFRESH_TOKEN_SUPERSEDED);
-      }
-      if (stored.state === 'complete') {
-        return { documents: [], hasMore: false, pageEnd: Option.none() };
-      }
-      const limit = query.limit ?? CORE_SEARCH_LABEL_REFRESH_PAGE_LIMIT;
-      const lower = Option.flatMap(decodeCoreSearchLabelRefreshCursorOption)(
-        Option.fromNullOr(stored.state === 'resweep' ? stored.sweepCursor : stored.cursor),
-      );
-      const predicate = yield* Effect.fromResult(
-        encodeDependencyPredicate([{ ref: query.job.sourceRef, selectedLegalEntityId: query.job.legalEntityId }]),
-      ).pipe(Effect.mapError((cause) => invalid('Core Search dependency predicate is invalid', cause)));
-      const cursorCondition = Option.map((tuple: readonly [string, string]) => {
-        const [sourceResourceType, sourceResourceId] = tuple;
-        return or(
-          gt(searchIndexEntries.sourceResourceType, sourceResourceType),
-          and(
-            eq(searchIndexEntries.sourceResourceType, sourceResourceType),
-            gt(searchIndexEntries.sourceResourceId, sourceResourceId),
-          ),
-        );
-      })(lower);
-      const select = transaction
-        .select()
-        .from(searchIndexEntries)
-        .where(
-          and(
-            eq(searchIndexEntries.deleted, false),
-            eq(searchIndexEntries.legalEntityId, query.job.legalEntityId),
-            eq(searchIndexEntries.sourceModuleKey, query.job.moduleId),
-            eq(searchIndexEntries.tenantId, query.job.tenantId),
-            sql`${searchIndexEntries.facetsJson}->'labelDependencies' @> ${predicate}::jsonb`,
-            Option.getOrUndefined(cursorCondition),
-          ),
-        )
-        .orderBy(asc(searchIndexEntries.sourceResourceType), asc(searchIndexEntries.sourceResourceId))
-        .limit(limit + 1);
-      const rows = yield* select.execute.bind(select)().pipe(Effect.mapError(unavailable));
-      const documents = yield* Effect.fromResult(
-        Result.all(rows.slice(0, limit).map(decodeCoreSearchDocumentRow)),
-      ).pipe(Effect.mapError(unavailable));
-      if (
-        documents.some(
-          (document) =>
-            !coreSearchDocumentDependsOn(document, {
-              moduleId: query.job.moduleId,
-              selectedLegalEntityId: query.job.legalEntityId,
-              sourceRef: query.job.sourceRef,
-              tenantId: query.job.tenantId,
-            }),
-        )
-      ) {
-        return yield* unavailable();
-      }
-      const last = documents.at(-1);
-      return {
-        documents,
-        hasMore: rows.length > limit,
-        pageEnd: last === undefined ? Option.none() : Option.some(coreSearchLabelRefreshCursorKey(last.ref)),
-      } satisfies CoreSearchLabelRefreshPage;
-    },
-  );
-
-  const commitLabelRefreshPageTransaction = Effect.fn('CoreSearchPersistence.commitLabelRefreshPageTransaction')(
-    function* commitLabelRefreshPageTransactionEffect(
-      transaction: CoreTransaction,
-      commit: CoreSearchLabelRefreshCommit,
-      updatedAt: Date,
-    ) {
-      yield* Effect.fromResult(validateCoreSearchLabelRefreshPageCommit(commit));
-      yield* installTenantScope(transaction, commit.job.tenantId, commit.job.legalEntityId);
-      const storedQuery = transaction
-        .select()
-        .from(searchLabelRefreshJobs)
-        .where(jobIdentityWhere(commit.job))
-        .for('update')
-        .limit(1);
-      const storedRows = yield* storedQuery.execute.bind(storedQuery)().pipe(Effect.mapError(unavailable));
-      const [storedRow] = storedRows;
-      const barrier = yield* readBarrierRevision(transaction, commit.job);
-      if (storedRow === undefined) {
-        return yield* invalid(LABEL_REFRESH_TOKEN_SUPERSEDED);
-      }
-      const storedJob = jobFromRow(storedRow);
-      if (
-        Option.isNone(storedJob) ||
-        storedJob.value.epoch !== commit.job.epoch ||
-        storedJob.value.casVersion !== commit.job.casVersion ||
-        storedJob.value.sourceRevision !== commit.job.sourceRevision ||
-        barrier === undefined ||
-        barrier > BigInt(commit.job.sourceRevision)
-      ) {
-        return yield* invalid(LABEL_REFRESH_TOKEN_SUPERSEDED);
-      }
-      const stored = storedJob.value;
-      yield* applyBatchTransaction(
-        transaction,
-        { moduleId: commit.job.moduleId, mutations: [...commit.mutations], tenantId: commit.job.tenantId },
-        updatedAt,
-        commit.job.legalEntityId,
-      );
-      const advance = advanceRefreshJobRow(stored, commit.pageEnd);
-      const update = transaction
-        .update(searchLabelRefreshJobs)
-        .set({
-          casVersion: storedRow.casVersion + 1n,
-          cursor: advance.cursor,
-          state: advance.state,
-          sweepCursor: advance.sweepCursor,
-          updatedAt,
-        })
-        .where(and(jobIdentityWhere(commit.job), eq(searchLabelRefreshJobs.casVersion, storedRow.casVersion)))
-        .returning();
-      const updated = yield* update.execute.bind(update)().pipe(Effect.mapError(unavailable));
-      const [advanced] = updated;
-      if (advanced === undefined) {
-        return yield* invalid(LABEL_REFRESH_TOKEN_SUPERSEDED);
-      }
-      const advancedJob = jobFromRow(advanced);
-      if (Option.isNone(advancedJob)) {
-        return yield* unavailable();
-      }
-      return advancedJob.value;
-    },
-  );
-
-  /**
-   * Repairs only the derived shortlist representation of one accepted persisted document. Lifecycle
-   * version, payload, floors, tombstones and publication generations are untouched, and the locked row
-   * plus its projection_version is the compare-and-set anchor.
-   */
-  const repairPersistedRow = Effect.fn('CoreSearchPersistence.repairPersistedRow')(function* repairPersistedRowEffect(
-    transaction: CoreTransaction,
-    row: SearchIndexEntry,
-  ) {
-    const document = yield* Effect.fromResult(decodeCoreSearchDocumentRow(row)).pipe(Effect.mapError(unavailable));
-    const derived = deriveCoreSearchRepresentation(document);
-    if (
-      row.searchFormatVersion === derived.searchFormatVersion &&
-      row.searchSourceVersion === derived.searchSourceVersion &&
-      row.searchTextV1 === derived.searchTextV1
-    ) {
-      return 0;
-    }
-    const update = transaction
-      .update(searchIndexEntries)
-      .set({
-        searchFormatVersion: derived.searchFormatVersion,
-        searchSourceVersion: derived.searchSourceVersion,
-        searchTextV1: derived.searchTextV1,
-      })
-      .where(
-        and(
-          eq(searchIndexEntries.searchIndexEntryId, row.searchIndexEntryId),
-          eq(searchIndexEntries.projectionVersion, row.projectionVersion),
-        ),
-      )
-      .returning({ searchIndexEntryId: searchIndexEntries.searchIndexEntryId });
-    const updated = yield* update.execute.bind(update)().pipe(Effect.mapError(unavailable));
-    return updated.length;
-  });
-
-  const repairDerivedRepresentationTransaction = Effect.fn(
-    'CoreSearchPersistence.repairDerivedRepresentationTransaction',
-  )(function* repairDerivedRepresentationTransactionEffect(
-    transaction: CoreTransaction,
-    request: CoreSearchDerivedRepairRequest,
-  ) {
-    yield* installTenantScope(transaction, request.tenantId);
-    const limit = request.limit ?? CORE_SEARCH_LABEL_REFRESH_PAGE_LIMIT;
-    const lower = Option.flatMap(decodeCoreSearchLabelRefreshCursorOption)(request.cursor);
-    if (Option.isSome(request.cursor) && (Option.isNone(lower) || lower.value[0] !== request.resourceType)) {
-      return yield* invalid('Core Search stamp repair cursor is not canonical for its resource type');
-    }
-    const cursorId = Option.map(cursorResourceIdOfTuple)(lower);
-    const select = transaction
-      .select()
-      .from(searchIndexEntries)
-      .where(
-        and(
-          eq(searchIndexEntries.deleted, false),
-          eq(searchIndexEntries.sourceModuleKey, request.moduleId),
-          eq(searchIndexEntries.sourceResourceType, request.resourceType),
-          eq(searchIndexEntries.tenantId, request.tenantId),
-          Option.getOrUndefined(Option.map((id: string) => gt(searchIndexEntries.sourceResourceId, id))(cursorId)),
-        ),
-      )
-      .orderBy(asc(searchIndexEntries.sourceResourceId))
-      .limit(limit + 1)
-      .for('update');
-    const rows = yield* select.execute.bind(select)().pipe(Effect.mapError(unavailable));
-    const pageRows = rows.slice(0, limit);
-    const repaired = yield* Effect.reduce(
-      pageRows,
-      () => 0,
-      (count, row) => Effect.map(repairPersistedRow(transaction, row), (delta) => count + delta),
-    );
-    const complete = rows.length <= limit;
-    const last = pageRows.at(-1);
-    const result: CoreSearchDerivedRepairResult = {
-      complete,
-      cursor:
-        complete || last === undefined
-          ? Option.none()
-          : Option.some(coreSearchDerivedRepairCursor(request.resourceType, last.sourceResourceId)),
-      repaired,
-      resweep: request.resweep === true,
-      scanned: pageRows.length,
-    };
-    return result;
-  });
-
-  /** Units of one tenant that still hold a live row with a missing or stale derived stamp. */
-  const listOutdatedDerivedUnitsTransaction = Effect.fn('CoreSearchPersistence.listOutdatedDerivedUnitsTransaction')(
-    function* listOutdatedDerivedUnitsTransactionEffect(
-      transaction: CoreTransaction,
-      tenantId: string,
-      modules: CoreSearchDerivedStampModules,
-    ) {
-      yield* installTenantScope(transaction, tenantId);
-      const select = transaction
-        .selectDistinct({
-          moduleId: searchIndexEntries.sourceModuleKey,
-          resourceType: searchIndexEntries.sourceResourceType,
-        })
-        .from(searchIndexEntries)
-        .where(
-          and(
-            eq(searchIndexEntries.tenantId, tenantId),
-            eq(searchIndexEntries.deleted, false),
-            'only' in modules
-              ? inArray(searchIndexEntries.sourceModuleKey, [...modules.only])
-              : notInArray(searchIndexEntries.sourceModuleKey, [...modules.except]),
-            coreSearchDerivedStampOutdated(),
-          ),
-        )
-        .orderBy(asc(searchIndexEntries.sourceModuleKey), asc(searchIndexEntries.sourceResourceType));
-      return yield* select.execute.bind(select)().pipe(Effect.mapError(unavailable));
-    },
-  );
-
-  /** Decode the phase cursor and reject one that does not belong to this resource type. */
-  const repairCursorId = Effect.fn('CoreSearchPersistence.repairCursorId')(function* repairCursorIdEffect(
-    job: CoreSearchDerivedRepairJob,
-  ) {
-    const cursor = repairPhaseCursor(job);
-    if (Option.isNone(cursor)) {
-      return Option.none<string>();
-    }
-    const decoded = decodeCoreSearchLabelRefreshCursorOption(cursor.value);
-    if (Option.isNone(decoded) || decoded.value[0] !== job.resourceType) {
-      return yield* invalid('Core Search stamp repair cursor is not canonical for its resource type');
-    }
-    return Option.some(decoded.value[1]);
-  });
-
-  const openDerivedRepairJobTransaction = Effect.fn('CoreSearchPersistence.openDerivedRepairJobTransaction')(
-    function* openDerivedRepairJobTransactionEffect(
-      transaction: CoreTransaction,
-      open: CoreSearchDerivedRepairOpen,
-      updatedAt: Date,
-    ) {
-      yield* installTenantScope(transaction, open.tenantId);
-      const existingQuery = transaction
-        .select()
-        .from(searchDerivedRepairJobs)
-        .where(
-          and(
-            eq(searchDerivedRepairJobs.tenantId, open.tenantId),
-            eq(searchDerivedRepairJobs.sourceModuleKey, open.moduleId),
-            eq(searchDerivedRepairJobs.sourceResourceType, open.resourceType),
-          ),
-        )
-        .for('update')
-        .limit(1);
-      const existingRows = yield* existingQuery.execute.bind(existingQuery)().pipe(Effect.mapError(unavailable));
-      const [existing] = existingRows;
-      const persisted = existing === undefined ? Option.none<CoreSearchDerivedRepairJob>() : repairJobFromRow(existing);
-      if (existing !== undefined && Option.isNone(persisted)) {
-        return yield* unavailable();
-      }
-      // Both stores apply the one planner, so their ordinary-resume and restart semantics cannot drift.
-      const plan = planCoreSearchDerivedRepairReopen(open, persisted);
-      if (plan.kind === 'stale') {
-        return yield* invalid('Core Search stamp repair restart request is stale');
-      }
-      if (plan.kind === 'resume') {
-        return plan.job;
-      }
-      if (plan.kind === 'create') {
-        // A lost race on the first open must resume the winner, never fail the request.
-        const insert = transaction
-          .insert(searchDerivedRepairJobs)
-          .values({
-            casVersion: BigInt(plan.job.casVersion),
-            cursor: null,
-            epoch: BigInt(plan.job.epoch),
-            sourceModuleKey: open.moduleId,
-            sourceResourceType: open.resourceType,
-            state: plan.job.state,
-            sweepCursor: null,
-            tenantId: open.tenantId,
-            updatedAt,
-          })
-          .onConflictDoNothing()
-          .returning();
-        const inserted = yield* insert.execute.bind(insert)().pipe(Effect.mapError(unavailable));
-        const [created] = inserted;
-        if (created === undefined) {
-          const racedRows = yield* existingQuery.execute.bind(existingQuery)().pipe(Effect.mapError(unavailable));
-          const [raced] = racedRows;
-          const job = raced === undefined ? Option.none<CoreSearchDerivedRepairJob>() : repairJobFromRow(raced);
-          if (Option.isNone(job)) {
-            return yield* unavailable();
-          }
-          return job.value;
-        }
-        const job = repairJobFromRow(created);
-        if (Option.isNone(job)) {
-          return yield* unavailable();
-        }
-        return job.value;
-      }
-      // `advance`: compare-and-set on the exact observed generation. The row lock plus this predicate
-      // means a delayed duplicate restart can never reset a campaign that already moved on.
-      const expected = open.expectedGeneration;
-      if (expected === undefined) {
-        return yield* unavailable();
-      }
-      const update = transaction
-        .update(searchDerivedRepairJobs)
-        .set({
-          casVersion: BigInt(plan.job.casVersion),
-          cursor: null,
-          epoch: BigInt(plan.job.epoch),
-          state: plan.job.state,
-          sweepCursor: null,
-          updatedAt,
-        })
-        .where(
-          and(
-            repairJobIdentityWhere(plan.job),
-            eq(searchDerivedRepairJobs.epoch, BigInt(expected.epoch)),
-            eq(searchDerivedRepairJobs.casVersion, BigInt(expected.casVersion)),
-          ),
-        )
-        .returning();
-      const updated = yield* update.execute.bind(update)().pipe(Effect.mapError(unavailable));
-      const [advanced] = updated;
-      if (advanced === undefined) {
-        return yield* invalid('Core Search stamp repair restart request is stale');
-      }
-      const job = repairJobFromRow(advanced);
-      if (Option.isNone(job)) {
-        return yield* unavailable();
-      }
-      return job.value;
-    },
-  );
-
-  const readDerivedRepairPageTransaction = Effect.fn('CoreSearchPersistence.readDerivedRepairPageTransaction')(
-    function* readDerivedRepairPageTransactionEffect(
-      transaction: CoreTransaction,
-      query: CoreSearchDerivedRepairCommit,
-    ) {
-      yield* installTenantScope(transaction, query.job.tenantId);
-      const storedQuery = transaction
-        .select()
-        .from(searchDerivedRepairJobs)
-        .where(repairJobIdentityWhere(query.job))
-        .limit(1);
-      const storedRows = yield* storedQuery.execute.bind(storedQuery)().pipe(Effect.mapError(unavailable));
-      const [storedRow] = storedRows;
-      if (storedRow === undefined) {
-        return yield* invalid(STAMP_REPAIR_TOKEN_SUPERSEDED);
-      }
-      const stored = repairJobFromRow(storedRow);
-      if (
-        Option.isNone(stored) ||
-        stored.value.epoch !== query.job.epoch ||
-        stored.value.casVersion !== query.job.casVersion
-      ) {
-        return yield* invalid(STAMP_REPAIR_TOKEN_SUPERSEDED);
-      }
-      if (stored.value.state === 'complete') {
-        return { hasMore: false, pageEnd: Option.none(), resourceIds: [] } satisfies CoreSearchDerivedRepairScan;
-      }
-      const limit = query.limit ?? CORE_SEARCH_LABEL_REFRESH_PAGE_LIMIT;
-      const cursorId = yield* repairCursorId(stored.value);
-      const select = transaction
-        .select({ resourceId: searchIndexEntries.sourceResourceId })
-        .from(searchIndexEntries)
-        .where(
-          and(
-            eq(searchIndexEntries.deleted, false),
-            eq(searchIndexEntries.sourceModuleKey, stored.value.moduleId),
-            eq(searchIndexEntries.sourceResourceType, stored.value.resourceType),
-            eq(searchIndexEntries.tenantId, stored.value.tenantId),
-            Option.getOrUndefined(Option.map((id: string) => gt(searchIndexEntries.sourceResourceId, id))(cursorId)),
-          ),
-        )
-        .orderBy(asc(searchIndexEntries.sourceResourceId))
-        .limit(limit + 1);
-      const rows = yield* select.execute.bind(select)().pipe(Effect.mapError(unavailable));
-      const page = rows.slice(0, limit);
-      const last = page.at(-1)?.resourceId;
-      const resourceIds = yield* Schema.decodeUnknownEffect(CoreSearchDerivedRepairResourceIdsSchema)(
-        page.map((row) => row.resourceId),
-      ).pipe(
-        Effect.mapError((cause) =>
-          invalid('Core Search stamp repair page has a non-canonical resource identity', cause),
-        ),
-      );
-      return {
-        hasMore: rows.length > limit,
-        pageEnd:
-          last === undefined
-            ? Option.none()
-            : Option.some(coreSearchDerivedRepairCursor(stored.value.resourceType, last)),
-        resourceIds,
-      } satisfies CoreSearchDerivedRepairScan;
-    },
-  );
-
-  const commitDerivedRepairPageTransaction = Effect.fn('CoreSearchPersistence.commitDerivedRepairPageTransaction')(
-    function* commitDerivedRepairPageTransactionEffect(
-      transaction: CoreTransaction,
-      commit: CoreSearchDerivedRepairCommit,
-      updatedAt: Date,
-    ) {
-      yield* installTenantScope(transaction, commit.job.tenantId);
-      const storedQuery = transaction
-        .select()
-        .from(searchDerivedRepairJobs)
-        .where(repairJobIdentityWhere(commit.job))
-        .for('update')
-        .limit(1);
-      const storedRows = yield* storedQuery.execute.bind(storedQuery)().pipe(Effect.mapError(unavailable));
-      const [storedRow] = storedRows;
-      if (storedRow === undefined) {
-        return yield* invalid(STAMP_REPAIR_TOKEN_SUPERSEDED);
-      }
-      const stored = repairJobFromRow(storedRow);
-      if (
-        Option.isNone(stored) ||
-        stored.value.epoch !== commit.job.epoch ||
-        stored.value.casVersion !== commit.job.casVersion
-      ) {
-        return yield* invalid(STAMP_REPAIR_TOKEN_SUPERSEDED);
-      }
-      if (stored.value.state === 'complete') {
-        return { job: stored.value, repaired: 0, scanned: 0 } satisfies CoreSearchDerivedRepairProgress;
-      }
-      const limit = commit.limit ?? CORE_SEARCH_LABEL_REFRESH_PAGE_LIMIT;
-      const cursorId = yield* repairCursorId(stored.value);
-      const select = transaction
-        .select()
-        .from(searchIndexEntries)
-        .where(
-          and(
-            eq(searchIndexEntries.deleted, false),
-            eq(searchIndexEntries.sourceModuleKey, stored.value.moduleId),
-            eq(searchIndexEntries.sourceResourceType, stored.value.resourceType),
-            eq(searchIndexEntries.tenantId, stored.value.tenantId),
-            Option.getOrUndefined(Option.map((id: string) => gt(searchIndexEntries.sourceResourceId, id))(cursorId)),
-          ),
-        )
-        .orderBy(asc(searchIndexEntries.sourceResourceId))
-        .limit(limit + 1)
-        .for('update');
-      const rows = yield* select.execute.bind(select)().pipe(Effect.mapError(unavailable));
-      const pageRows = rows.slice(0, limit);
-      const repaired = yield* Effect.reduce(
-        pageRows,
-        () => 0,
-        (count, row) => Effect.map(repairPersistedRow(transaction, row), (delta) => count + delta),
-      );
-      const last = pageRows.at(-1)?.sourceResourceId;
-      const pageEnd =
-        last === undefined
-          ? Option.none()
-          : Option.some(coreSearchDerivedRepairCursor(stored.value.resourceType, last));
-      const advance = advanceRefreshJobRow(stored.value, pageEnd);
-      const update = transaction
-        .update(searchDerivedRepairJobs)
-        .set({
-          casVersion: storedRow.casVersion + 1n,
-          cursor: advance.cursor,
-          state: advance.state,
-          sweepCursor: advance.sweepCursor,
-          updatedAt,
-        })
-        .where(and(repairJobIdentityWhere(commit.job), eq(searchDerivedRepairJobs.casVersion, storedRow.casVersion)))
-        .returning();
-      const updated = yield* update.execute.bind(update)().pipe(Effect.mapError(unavailable));
-      const [advanced] = updated;
-      if (advanced === undefined) {
-        return yield* invalid(STAMP_REPAIR_TOKEN_SUPERSEDED);
-      }
-      const nextJob = repairJobFromRow(advanced);
-      if (Option.isNone(nextJob)) {
-        return yield* unavailable();
-      }
-      return { job: nextJob.value, repaired, scanned: pageRows.length } satisfies CoreSearchDerivedRepairProgress;
-    },
-  );
-
   return Object.freeze({
-    applyBatchTransaction,
     applyMutationTransaction,
-    commitDerivedRepairPageTransaction,
-    commitLabelRefreshPageTransaction,
+    catchUp: Object.freeze<CatchUpPersistenceSteps>({
+      bindingOf,
+      checkpointDocumentCount,
+      currentRebuild,
+      currentRow,
+      decodeStage,
+      ensureProjectionUnit,
+      generationDocumentCount,
+      generationProgress,
+      generationState: generationStateWithStage,
+      installTenantScope,
+      invalid,
+      invalidationPredicate,
+      lockProjectionUnit,
+      persistDelete,
+      persistedStructuredFingerprint,
+      persistMutation,
+      persistStructuredUpsert,
+      projectionLocation,
+      readPinnedStructuredScope,
+      registrations,
+      requireSlicePin,
+      rowMatchesDocument,
+      structuredChangeOf,
+      structuredContentFingerprint,
+      structuredWriteOf,
+      unavailable,
+      unitPredicate,
+      verifyStructuredScope,
+    }),
+    checkpointTransaction,
     decodeMutation,
     decodeReplacement,
-    listOutdatedDerivedUnitsTransaction,
-    openDerivedRepairJobTransaction,
-    openLabelRefreshTransaction,
+    invalidateTransaction,
     queryCandidatesTransaction,
-    queryDependentsTransaction,
-    readDerivedRepairPageTransaction,
-    readLabelRefreshPageTransaction,
-    repairDerivedRepresentationTransaction,
+    queryPageTransaction,
+    readGenerationTransaction,
+    readWorkerGenerationTransaction,
+    rebuildGenerationTransaction,
     replaceProjectionTransaction,
   });
 };
 
-const makeTransactionRunner =
-  (database: CoreSearchPersistenceDatabase) =>
-  <Value, Failure>(body: (transaction: CoreTransaction) => Effect.Effect<Value, Failure>) =>
+export const coreSearchCatchUpPersistence = (
+  registrations: readonly CoreSearchProjectionRegistration[],
+  environment: CoreSearchProjectionEnvironment,
+): CoreSearchCatchUpPersistence => makeTransactionOperations(registrations, environment).catchUp;
+
+export type CoreSearchCatchUpPersistence = CatchUpPersistenceSteps;
+
+/**
+ * The transaction entry points of the Core Search store over one database: a plain transaction, the
+ * top-level ownership check and an owned transaction, which registered operations require.
+ */
+export const coreSearchTransactionRunner = (database: CoreSearchPersistenceDatabase) => {
+  const runTransaction = <Value, Failure>(body: (transaction: CoreTransaction) => Effect.Effect<Value, Failure>) =>
     database.executor.transaction(body).pipe(
       Effect.catchDefect((defect) => (isSqlError(defect) ? Effect.fail(defect) : Effect.die(defect))),
       Effect.catchTag('SqlError', (failure) => Effect.fail(unavailable(failure))),
     );
+  // Savepoints cannot provide a durable fence: registered entry points must own BEGIN/COMMIT.
+  const requireTransactionOwnership = Effect.gen(function* requireSearchTransactionOwnership() {
+    const ambient = yield* Effect.serviceOption(database.executor.$client.transactionService);
+    if (Option.isSome(ambient)) {
+      return yield* unavailable('Registered Core Search operations require top-level SQL transaction ownership');
+    }
+    return yield* Effect.void;
+  });
+  const runOwnedTransaction = <Value, Failure>(body: (transaction: CoreTransaction) => Effect.Effect<Value, Failure>) =>
+    requireTransactionOwnership.pipe(Effect.andThen(runTransaction(body)));
+  return { requireTransactionOwnership, runOwnedTransaction, runTransaction };
+};
 
-export const makePostgresCoreSearchProjectionStore = (
+/** The registrations of a deployment with what it knows about its structured units. */
+export interface CoreSearchProjectionDeployment extends CoreSearchProjectionEnvironment {
+  readonly registrations: readonly CoreSearchProjectionRegistration[];
+}
+
+/**
+ * The projection store of a deployment. For its structured units it is built with the lexicon
+ * lookup of their morphology profiles (without one such an upsert is refused as unavailable) and
+ * the lexical scope of their slices (without one no structured generation is begun or written).
+ */
+export const makePostgresCoreSearchDeploymentStore = (
   database: CoreSearchPersistenceDatabase,
-  databaseIdentities: DatabaseIdentityEnrollment,
-): CoreSearchProjectionStoreService & CoreSearchProjectionRefreshStoreService => {
-  const transactionOperations = makeTransactionOperations(databaseIdentities);
-  const runTransaction = makeTransactionRunner(database);
+  deployment: CoreSearchProjectionDeployment,
+): CoreSearchProjectionStoreService => {
+  const { registrations } = deployment;
+  const transactionOperations = makeTransactionOperations(registrations, deployment);
+  const { requireTransactionOwnership, runOwnedTransaction, runTransaction } = coreSearchTransactionRunner(database);
   const apply: CoreSearchProjectionStoreService['apply'] = Effect.fn('CoreSearchProjectionStore.applyPostgres')(
     function* applyCoreSearchProjection(input: CoreSearchProjectionInput, context: OutboxWorkerHandlerContext) {
       const mutation = yield* transactionOperations.decodeMutation(input);
+      if (mutation.projection !== undefined) {
+        return yield* invalid('Registered Core Search changes require applyChange and a durable invalidation');
+      }
       const ref = mutation.kind === 'upsert' ? mutation.document.ref : mutation.ref;
-      yield* validateCoreSearchProjectionWorkerContext(context, ref);
+      yield* validateCoreSearchProjectionWriter(registrations, mutation.projection, ref, context);
       const updatedAt = DateTime.toDateUtc(yield* DateTime.now);
       const transactionBody = Effect.fn('CoreSearchProjectionStore.applyFencedTransaction')(
         function* applyFencedProjectionTransaction(transaction: CoreTransaction) {
@@ -1865,6 +2398,7 @@ export const makePostgresCoreSearchProjectionStore = (
         },
       );
       yield* runTransaction(transactionBody);
+      return yield* Effect.void;
     },
   );
   const queryCandidates: CoreSearchProjectionStoreService['queryCandidates'] = Effect.fn(
@@ -1873,15 +2407,24 @@ export const makePostgresCoreSearchProjectionStore = (
     input: CoreSearchQuery,
     scope: OperationalScope,
     authorization?: CoreSearchAuthorization,
+    matchingAt?: number,
   ) {
     const transactionBody = (transaction: CoreTransaction) =>
-      transactionOperations.queryCandidatesTransaction(transaction, input, scope, authorization);
-    // Every row already passed decodeCoreSearchDocumentRow, whose mutation decode validates the same document schema.
-    return yield* runTransaction(transactionBody);
+      transactionOperations.queryCandidatesTransaction(transaction, input, scope, authorization, matchingAt);
+    return yield* (input.projection === undefined ? runTransaction : runOwnedTransaction)(transactionBody);
   });
+  const queryPage: CoreSearchProjectionStoreService['queryPage'] = (input, scope, authorization, matchingAt, slots) =>
+    runOwnedTransaction((transaction) =>
+      transactionOperations.queryPageTransaction(transaction, input, scope, authorization, matchingAt, slots),
+    ).pipe(
+      Effect.catchTag('CoreSearchProjectionUnavailable', (failure) => Effect.fail(privateQueryUnavailable(failure))),
+    );
   const replace: CoreSearchProjectionStoreService['replace'] = Effect.fn('CoreSearchProjectionStore.replacePostgres')(
     function* replaceCoreSearchProjection(input: CoreSearchProjectionInput, context: OutboxWorkerHandlerContext) {
       const replacement = yield* transactionOperations.decodeReplacement(input);
+      if (replacement.projection !== undefined) {
+        return yield* invalid('Registered projections require staged complete-generation activation');
+      }
       yield* validateCoreSearchProjectionWorkerContext(context, replacement);
       const updatedAt = DateTime.toDateUtc(yield* DateTime.now);
       const transactionBody = Effect.fn('CoreSearchProjectionStore.replaceFencedTransaction')(
@@ -1893,282 +2436,202 @@ export const makePostgresCoreSearchProjectionStore = (
         },
       );
       yield* runTransaction(transactionBody);
+      return yield* Effect.void;
     },
   );
-  const applyBatch: CoreSearchProjectionRefreshStoreService['applyBatch'] = Effect.fn(
-    'CoreSearchProjectionStore.applyBatchPostgres',
-  )(function* applyCoreSearchProjectionBatch(input: CoreSearchProjectionInput, context: OutboxWorkerHandlerContext) {
-    const batch = yield* decodeCoreSearchProjectionBatch(input);
-    yield* validateCoreSearchProjectionRefreshWorkerContext(context, batch);
-    const updatedAt = DateTime.toDateUtc(yield* DateTime.now);
-    const transactionBody = Effect.fn('CoreSearchProjectionStore.applyBatchFencedTransaction')(
-      function* applyFencedBatch(transaction: CoreTransaction) {
+  const rebuildGeneration: CoreSearchProjectionStoreService['rebuildGeneration'] = Effect.fn(
+    'CoreSearchProjectionStore.rebuildGenerationPostgres',
+  )(function* rebuildCoreSearchGeneration(input: CoreSearchProjectionInput, context: OutboxWorkerHandlerContext) {
+    const command = yield* Schema.decodeUnknownEffect(CoreSearchGenerationCommandSchema, {
+      onExcessProperty: 'error',
+    })(input).pipe(Effect.mapError((cause) => invalid('Core Search generation command is invalid', cause)));
+    yield* validateCoreSearchProjectionWriter(registrations, command.projection, command, context);
+    return yield* runOwnedTransaction(
+      Effect.fn('CoreSearchPersistence.fencedGeneration')(function* fencedGeneration(transaction: CoreTransaction) {
         yield* lockApplicationCompositionAuthority(transaction, context.compositionRevision, 'worker').pipe(
           Effect.mapError(unavailable),
         );
-        yield* transactionOperations.applyBatchTransaction(transaction, batch, updatedAt);
-      },
+        return yield* transactionOperations.rebuildGenerationTransaction(transaction, command, context);
+      }),
     );
-    yield* runTransaction(transactionBody);
   });
-  const queryDependents: CoreSearchProjectionRefreshStoreService['queryDependents'] = Effect.fn(
-    'CoreSearchProjectionStore.queryDependentsPostgres',
-  )(function* queryCoreSearchDependents(input: CoreSearchProjectionInput, context: OutboxWorkerHandlerContext) {
-    const query = yield* decodeCoreSearchProjectionDependentQuery(input);
-    yield* validateCoreSearchProjectionRefreshWorkerContext(context, query);
-    const transactionBody = Effect.fn('CoreSearchProjectionStore.queryDependentsFencedTransaction')(
-      function* readFencedDependencies(transaction: CoreTransaction) {
+  const invalidate: CoreSearchProjectionStoreService['invalidate'] = Effect.fn(
+    'CoreSearchProjectionStore.invalidatePostgres',
+  )(function* invalidateProjection(input: CoreSearchProjectionInput, context: OutboxWorkerHandlerContext) {
+    const parsed = yield* Schema.decodeUnknownEffect(CoreSearchInvalidationSchema, {
+      onExcessProperty: 'error',
+    })(input).pipe(Effect.mapError((cause) => invalid('Core Search invalidation is invalid', cause)));
+    yield* validateCoreSearchProjectionWriter(registrations, parsed.projection, parsed, context);
+    return yield* runOwnedTransaction(
+      Effect.fn('CoreSearchPersistence.fencedInvalidation')(function* fencedInvalidation(transaction: CoreTransaction) {
         yield* lockApplicationCompositionAuthority(transaction, context.compositionRevision, 'worker').pipe(
           Effect.mapError(unavailable),
         );
-        return yield* transactionOperations.queryDependentsTransaction(transaction, query);
-      },
+        return yield* transactionOperations.invalidateTransaction(transaction, parsed);
+      }),
     );
-    return yield* runTransaction(transactionBody);
   });
-  const openLabelRefresh: CoreSearchProjectionRefreshStoreService['openLabelRefresh'] = Effect.fn(
-    'CoreSearchProjectionStore.openLabelRefreshPostgres',
-  )(function* openCoreSearchLabelRefresh(input, context) {
-    const open = yield* decodeCoreSearchLabelRefreshOpen(input);
-    yield* validateCoreSearchProjectionRefreshWorkerContext(context, open);
-    const updatedAt = DateTime.toDateUtc(yield* DateTime.now);
-    const transactionBody = Effect.fn('CoreSearchProjectionStore.openLabelRefreshFencedTransaction')(
-      function* openLabelRefreshFencedTransaction(transaction: CoreTransaction) {
+  const applyChange: CoreSearchProjectionStoreService['applyChange'] = Effect.fn(
+    'CoreSearchProjectionStore.applyChangePostgres',
+  )(function* applyProjectionChange(input: CoreSearchProjectionInput, context: OutboxWorkerHandlerContext) {
+    yield* requireTransactionOwnership;
+    const authenticated = yield* prepareCoreSearchProjectionChange(input);
+    const { changeKey, projection, ref } = authenticated;
+    const fence = yield* invalidate(
+      { changeKey, moduleId: ref.moduleId, projection, resourceType: ref.resourceType, tenantId: ref.tenantId },
+      context,
+    );
+    // Ownership above guarantees this fence committed, even if body validation or the next commit fails.
+    const decoded = yield* authenticated.decode;
+    yield* runOwnedTransaction(
+      Effect.fn('CoreSearchPersistence.fencedChange')(function* fencedChange(transaction: CoreTransaction) {
         yield* lockApplicationCompositionAuthority(transaction, context.compositionRevision, 'worker').pipe(
           Effect.mapError(unavailable),
         );
-        return yield* transactionOperations.openLabelRefreshTransaction(transaction, open, updatedAt);
-      },
+        yield* transactionOperations.applyMutationTransaction(
+          transaction,
+          decoded,
+          DateTime.toDateUtc(yield* DateTime.now),
+          fence.invalidationRevision,
+        );
+      }),
     );
-    return yield* runTransaction(transactionBody);
+    return fence;
   });
-  const readLabelRefreshPage: CoreSearchProjectionRefreshStoreService['readLabelRefreshPage'] = Effect.fn(
-    'CoreSearchProjectionStore.readLabelRefreshPagePostgres',
-  )(function* readCoreSearchLabelRefreshPage(input, context) {
-    const query = yield* decodeCoreSearchLabelRefreshPageQuery(input);
-    yield* validateCoreSearchProjectionRefreshWorkerContext(context, query.job);
-    const transactionBody = Effect.fn('CoreSearchProjectionStore.readLabelRefreshPageFencedTransaction')(
-      function* readLabelRefreshPageFencedTransaction(transaction: CoreTransaction) {
+
+  const checkpoint: CoreSearchProjectionStoreService['checkpoint'] = Effect.fn(
+    'CoreSearchProjectionStore.checkpointPostgres',
+  )(function* checkpointProjection(input: CoreSearchProjectionInput, context: OutboxWorkerHandlerContext) {
+    const parsed = yield* Schema.decodeUnknownEffect(CoreSearchCheckpointSchema, {
+      onExcessProperty: 'error',
+    })(input).pipe(Effect.mapError((cause) => invalid('Core Search checkpoint is invalid', cause)));
+    yield* validateCoreSearchProjectionWriter(registrations, parsed.projection, parsed, context);
+    return yield* runOwnedTransaction(
+      Effect.fn('CoreSearchPersistence.fencedCheckpoint')(function* fencedCheckpoint(transaction: CoreTransaction) {
         yield* lockApplicationCompositionAuthority(transaction, context.compositionRevision, 'worker').pipe(
           Effect.mapError(unavailable),
         );
-        return yield* transactionOperations.readLabelRefreshPageTransaction(transaction, query);
-      },
+        return yield* transactionOperations.checkpointTransaction(transaction, parsed, context);
+      }),
     );
-    return yield* runTransaction(transactionBody);
   });
-  const commitLabelRefreshPage: CoreSearchProjectionRefreshStoreService['commitLabelRefreshPage'] = Effect.fn(
-    'CoreSearchProjectionStore.commitLabelRefreshPagePostgres',
-  )(function* commitCoreSearchLabelRefreshPage(input, context) {
-    const commit = yield* decodeCoreSearchLabelRefreshCommit(input);
-    yield* validateCoreSearchProjectionRefreshWorkerContext(context, commit.job);
-    const updatedAt = DateTime.toDateUtc(yield* DateTime.now);
-    const transactionBody = Effect.fn('CoreSearchProjectionStore.commitLabelRefreshPageFencedTransaction')(
-      function* commitLabelRefreshPageFencedTransaction(transaction: CoreTransaction) {
-        yield* lockApplicationCompositionAuthority(transaction, context.compositionRevision, 'worker').pipe(
-          Effect.mapError(unavailable),
-        );
-        return yield* transactionOperations.commitLabelRefreshPageTransaction(transaction, commit, updatedAt);
-      },
+  const readGeneration: CoreSearchProjectionStoreService['readGeneration'] = Effect.fn(
+    'CoreSearchProjectionStore.readGenerationPostgres',
+  )(function* readProjectionGeneration(input: CoreSearchProjectionInput, scope: OperationalScope) {
+    const parsed = yield* decodeProjectionUnit(input);
+    return yield* runOwnedTransaction((transaction) =>
+      transactionOperations.readGenerationTransaction(transaction, parsed, scope),
     );
-    return yield* runTransaction(transactionBody);
   });
-  const repairDerivedRepresentation: CoreSearchProjectionRefreshStoreService['repairDerivedRepresentation'] = Effect.fn(
-    'CoreSearchProjectionStore.repairDerivedRepresentationPostgres',
-  )(function* repairCoreSearchDerivedRepresentation(input, context) {
-    const request = yield* decodeCoreSearchDerivedRepairRequest(input);
-    yield* validateCoreSearchProjectionRefreshWorkerContext(context, request);
-    const transactionBody = Effect.fn('CoreSearchProjectionStore.repairDerivedRepresentationFencedTransaction')(
-      function* repairDerivedRepresentationFencedTransaction(transaction: CoreTransaction) {
+  const readGenerationForWorker: CoreSearchProjectionStoreService['readGenerationForWorker'] = Effect.fn(
+    'CoreSearchProjectionStore.readGenerationForWorkerPostgres',
+  )(function* readWorkerGeneration(input, context) {
+    const parsed = yield* decodeProjectionUnit(input);
+    yield* validateCoreSearchProjectionWriter(registrations, parsed.projection, parsed, context);
+    return yield* runOwnedTransaction(
+      Effect.fn('CoreSearchPersistence.fencedWorkerGenerationRead')(function* fencedRead(transaction: CoreTransaction) {
         yield* lockApplicationCompositionAuthority(transaction, context.compositionRevision, 'worker').pipe(
           Effect.mapError(unavailable),
         );
-        return yield* transactionOperations.repairDerivedRepresentationTransaction(transaction, request);
-      },
+        return yield* transactionOperations.readWorkerGenerationTransaction(transaction, parsed);
+      }),
     );
-    return yield* runTransaction(transactionBody);
-  });
-  const openDerivedRepairJob: CoreSearchProjectionRefreshStoreService['openDerivedRepairJob'] = Effect.fn(
-    'CoreSearchProjectionStore.openDerivedRepairJobPostgres',
-  )(function* openCoreSearchDerivedRepairJob(input, context) {
-    const open = yield* decodeCoreSearchDerivedRepairOpen(input);
-    yield* validateCoreSearchProjectionRefreshWorkerContext(context, open);
-    const updatedAt = DateTime.toDateUtc(yield* DateTime.now);
-    const transactionBody = Effect.fn('CoreSearchProjectionStore.openDerivedRepairJobFencedTransaction')(
-      function* openDerivedRepairJobFencedTransaction(transaction: CoreTransaction) {
-        yield* lockApplicationCompositionAuthority(transaction, context.compositionRevision, 'worker').pipe(
-          Effect.mapError(unavailable),
-        );
-        return yield* transactionOperations.openDerivedRepairJobTransaction(transaction, open, updatedAt);
-      },
-    );
-    return yield* runTransaction(transactionBody);
-  });
-  const readDerivedRepairPage: CoreSearchProjectionRefreshStoreService['readDerivedRepairPage'] = Effect.fn(
-    'CoreSearchProjectionStore.readDerivedRepairPagePostgres',
-  )(function* readCoreSearchDerivedRepairPage(input, context) {
-    const query = yield* decodeCoreSearchDerivedRepairCommit(input);
-    yield* validateCoreSearchProjectionRefreshWorkerContext(context, query.job);
-    const transactionBody = Effect.fn('CoreSearchProjectionStore.readDerivedRepairPageFencedTransaction')(
-      function* readDerivedRepairPageFencedTransaction(transaction: CoreTransaction) {
-        yield* lockApplicationCompositionAuthority(transaction, context.compositionRevision, 'worker').pipe(
-          Effect.mapError(unavailable),
-        );
-        return yield* transactionOperations.readDerivedRepairPageTransaction(transaction, query);
-      },
-    );
-    return yield* runTransaction(transactionBody);
-  });
-  const commitDerivedRepairPage: CoreSearchProjectionRefreshStoreService['commitDerivedRepairPage'] = Effect.fn(
-    'CoreSearchProjectionStore.commitDerivedRepairPagePostgres',
-  )(function* commitCoreSearchDerivedRepairPage(input, context) {
-    const commit = yield* decodeCoreSearchDerivedRepairCommit(input);
-    yield* validateCoreSearchProjectionRefreshWorkerContext(context, commit.job);
-    const updatedAt = DateTime.toDateUtc(yield* DateTime.now);
-    const transactionBody = Effect.fn('CoreSearchProjectionStore.commitDerivedRepairPageFencedTransaction')(
-      function* commitDerivedRepairPageFencedTransaction(transaction: CoreTransaction) {
-        yield* lockApplicationCompositionAuthority(transaction, context.compositionRevision, 'worker').pipe(
-          Effect.mapError(unavailable),
-        );
-        return yield* transactionOperations.commitDerivedRepairPageTransaction(transaction, commit, updatedAt);
-      },
-    );
-    return yield* runTransaction(transactionBody);
   });
   return Object.freeze({
     apply,
-    applyBatch,
-    commitDerivedRepairPage,
-    commitLabelRefreshPage,
-    openDerivedRepairJob,
-    openLabelRefresh,
+    applyChange,
+    checkpoint,
+    invalidate,
     queryCandidates,
-    queryDependents,
-    readDerivedRepairPage,
-    readLabelRefreshPage,
-    repairDerivedRepresentation,
+    queryPage,
+    readGeneration,
+    readGenerationForWorker,
+    rebuildGeneration,
     replace,
   });
 };
 
-/** The owners one database identity may repair; Core Search RLS enforces the same split. */
-export type CoreSearchDerivedStampModules =
-  | { readonly only: readonly string[] }
-  | { readonly except: readonly string[] };
+/** The projection store of registrations without structured slices or morphology lexicons. */
+export const makePostgresCoreSearchProjectionStore = (
+  database: CoreSearchPersistenceDatabase,
+  {
+    enrollment,
+    registrations = [],
+  }: {
+    readonly enrollment: DatabaseIdentityEnrollment;
+    readonly registrations?: readonly CoreSearchProjectionRegistration[];
+  },
+): CoreSearchProjectionStoreService => makePostgresCoreSearchDeploymentStore(database, { enrollment, registrations });
 
-export interface CoreSearchDerivedStampSweepInput {
-  readonly compositionRevision: string;
-  readonly modules: CoreSearchDerivedStampModules;
-}
+/**
+ * Bind deployment-owned projection registrations without exposing the Core database service. A
+ * deployment with structured projections declares its slice bindings on the registrations and
+ * provides `StructuredMorphologyLexicons` for morphology profiles, taken here when the layer is built.
+ */
+export const makeCoreSearchProjectionStoreLive = (
+  registrations: readonly CoreSearchProjectionRegistration[],
+): Layer.Layer<CoreSearchProjectionStore, never, CoreDatabase | DatabaseIdentityEnrollmentContext> =>
+  Layer.effect(
+    CoreSearchProjectionStore,
+    Effect.gen(function* makeRegisteredCoreSearchProjectionStore() {
+      const database = yield* CoreDatabase;
+      const enrollment = yield* DatabaseIdentityEnrollmentContext;
+      const structured = yield* coreSearchStructuredEnvironment();
+      return makePostgresCoreSearchDeploymentStore(database, { ...structured, enrollment, registrations });
+    }),
+  );
 
-export interface CoreSearchDerivedStampSweepResult {
-  readonly repaired: number;
-  readonly units: number;
-}
+export const CoreSearchProjectionStoreLive = makeCoreSearchProjectionStoreLive([]);
 
-interface DerivedStampUnit {
-  readonly moduleId: string;
-  readonly resourceType: string;
-  readonly tenantId: string;
+/**
+ * The generation read of one owner transaction Core already scoped: `readGeneration(unit)` with the
+ * registration and tenant checks and the result of `CoreSearchProjectionStoreService.readGeneration`
+ * for the transaction's own tenant, observed inside that transaction (same snapshot as the rest of
+ * its body). It opens no transaction, changes no isolation and installs no scope.
+ */
+export interface CoreSearchScopedGenerationReader {
+  readonly readGeneration: (
+    input: CoreSearchProjectionInput,
+  ) => Effect.Effect<CoreSearchGenerationState, CoreSearchProjectionInvalid | CoreSearchProjectionUnavailableError>;
 }
 
 /**
- * Core-owned stamp maintenance, so the indexed query never verifies a whole owner bucket in memory after a
- * deploy, a format change or a legacy write. It re-derives missing or stale stamps of live rows from their
- * accepted persisted documents, one bounded page per transaction under the composition worker fence, so a
- * superseded release cannot rewrite them. Lifecycle versions, payloads, generations and rebuild floors never
- * change, and a row whose projection version moved meanwhile is left to its newer write.
+ * Binds the generation read of the deployment registrations to a scoped transaction; an owner's
+ * scoped service factory calls it with the transaction Core gives the factory, never with an
+ * executor a request supplies.
  */
-export const makeCoreSearchDerivedStampSweep = (
-  database: CoreSearchPersistenceDatabase,
-  databaseIdentities: DatabaseIdentityEnrollment,
-) => {
-  const transactionOperations = makeTransactionOperations(databaseIdentities);
-  const runTransaction = makeTransactionRunner(database);
-  const listTenants = runTransaction((transaction) => {
-    const select = transaction.select({ tenantId: tenants.tenantId }).from(tenants).orderBy(asc(tenants.tenantId));
-    return select.execute.bind(select)().pipe(Effect.mapError(unavailable));
+export const makeCoreSearchScopedGenerationReader =
+  (registrations: readonly CoreSearchProjectionRegistration[]) =>
+  (transaction: ScopedTransactionExecutor): CoreSearchScopedGenerationReader => ({
+    readGeneration: Effect.fn('CoreSearchScopedGeneration.read')(function* readScopedGeneration(
+      input: CoreSearchProjectionInput,
+    ) {
+      const unit = yield* decodeProjectionUnit(input);
+      if (
+        unit.tenantId !== transaction.scope.tenantId ||
+        findCoreSearchProjectionRegistration(registrations, unit.projection, unit) === undefined
+      ) {
+        return yield* unavailable();
+      }
+      const location = projectionLocation(unit.projection);
+      const rows = yield* transaction
+        .select()
+        .from(searchProjectionRebuilds)
+        .where(
+          and(
+            eq(searchProjectionRebuilds.tenantId, unit.tenantId),
+            eq(searchProjectionRebuilds.sourceModuleKey, unit.moduleId),
+            eq(searchProjectionRebuilds.sourceResourceType, unit.resourceType),
+            eq(searchProjectionRebuilds.writerModuleKey, location.writerModuleKey),
+            eq(searchProjectionRebuilds.projectionKey, location.projectionKey),
+            eq(searchProjectionRebuilds.sliceKey, location.sliceKey),
+          ),
+        )
+        .limit(1)
+        .pipe(Effect.mapError(privateQueryUnavailable));
+      return yield* generationStateOf(Option.fromNullishOr(rows[0]));
+    }),
   });
-  const repairUnit: (
-    unit: DerivedStampUnit,
-    compositionRevision: string,
-    cursor: Option.Option<string>,
-  ) => Effect.Effect<number, CoreSearchProjectionInvalid | CoreSearchProjectionUnavailableInstance> = Effect.fn(
-    'CoreSearchDerivedStampSweep.repairUnit',
-  )(function* repairDerivedStampUnit(unit, compositionRevision, cursor) {
-    const request = yield* decodeCoreSearchDerivedRepairRequest({ ...unit, cursor: Option.getOrNull(cursor) });
-    const page = yield* runTransaction((transaction) =>
-      lockApplicationCompositionAuthority(transaction, compositionRevision, 'worker').pipe(
-        Effect.mapError(unavailable),
-        Effect.andThen(transactionOperations.repairDerivedRepresentationTransaction(transaction, request)),
-      ),
-    );
-    if (page.complete || Option.isNone(page.cursor)) {
-      return page.repaired;
-    }
-    return page.repaired + (yield* repairUnit(unit, compositionRevision, page.cursor));
-  });
-  const listTenantUnits = Effect.fn('CoreSearchDerivedStampSweep.listTenantUnits')(function* listTenantUnits(
-    tenantId: string,
-    modules: CoreSearchDerivedStampModules,
-  ) {
-    const rows = yield* runTransaction((transaction) =>
-      transactionOperations.listOutdatedDerivedUnitsTransaction(transaction, tenantId, modules),
-    );
-    return rows.map((row): DerivedStampUnit => ({ ...row, tenantId }));
-  });
-  /** One unit at a time: maintenance must never compete with live searches for the host's CPU or pool. */
-  return Effect.fn('CoreSearchDerivedStampSweep.sweep')(function* sweepDerivedStamps({
-    compositionRevision,
-    modules,
-  }: CoreSearchDerivedStampSweepInput) {
-    const tenantRows = yield* listTenants;
-    const tenantUnits = yield* Effect.forEach(tenantRows, ({ tenantId }) => listTenantUnits(tenantId, modules), {
-      concurrency: 1,
-    });
-    const units = tenantUnits.flat();
-    const repaired = yield* Effect.forEach(units, (unit) => repairUnit(unit, compositionRevision, Option.none()), {
-      concurrency: 1,
-    });
-    return {
-      repaired: repaired.reduce((total, count) => total + count, 0),
-      units: units.length,
-    } satisfies CoreSearchDerivedStampSweepResult;
-  });
-};
-
-export class CoreSearchDerivedStampSweep extends Context.Service<
-  CoreSearchDerivedStampSweep,
-  { readonly sweep: ReturnType<typeof makeCoreSearchDerivedStampSweep> }
->()('@app/core-runtime/search/persistence/CoreSearchDerivedStampSweep') {}
-
-/** Sweeps with the provided database identity; its enrollment and RLS bound which owners it may repair. */
-export const CoreSearchDerivedStampSweepLive = Layer.effect(
-  CoreSearchDerivedStampSweep,
-  Effect.gen(function* makeCoreSearchDerivedStampSweepLive() {
-    const database = yield* CoreDatabase;
-    const databaseIdentities = yield* DatabaseIdentityEnrollmentContext;
-    return { sweep: makeCoreSearchDerivedStampSweep(database, databaseIdentities) };
-  }),
-);
-
-export const CoreSearchProjectionStoreLive = Layer.effect(
-  CoreSearchProjectionStore,
-  Effect.gen(function* makeCoreSearchProjectionStoreLive() {
-    const database = yield* CoreDatabase;
-    const databaseIdentities = yield* DatabaseIdentityEnrollmentContext;
-    return makePostgresCoreSearchProjectionStore(database, databaseIdentities);
-  }),
-);
-
-export const CoreSearchProjectionRefreshStoreLive = Layer.effect(
-  CoreSearchProjectionRefreshStore,
-  Effect.gen(function* makeCoreSearchProjectionRefreshStoreLive() {
-    const database = yield* CoreDatabase;
-    const databaseIdentities = yield* DatabaseIdentityEnrollmentContext;
-    return makePostgresCoreSearchProjectionStore(database, databaseIdentities);
-  }),
-);
 
 /** Query layer exposes its store requirement for composition at the application boundary. */
 export const CoreSearchQueryRuntimeLive = Layer.effect(CoreSearchQueryRuntime, createCoreSearchQueryRuntime);

@@ -4,13 +4,15 @@ import {
   ActionAuthorizationPreflightDatabaseLive,
   ActionRuntime,
   ContextAccessLive,
+  CoreDatabasePool,
   CorePersistenceLive,
+  DATABASE_POOLS,
   DatabaseConfigLive,
-  GatewayAssertionRedemptionService,
-  TenantModuleStateServiceLive,
   defineDatabaseIdentityEnrollment,
+  GatewayAssertionRedemptionService,
   makeActionRuntimeLive,
   makeDatabaseIdentityEnrollmentLive,
+  TenantModuleStateServiceLive,
 } from '@app/core-runtime';
 import {
   AccessDecisionLive,
@@ -51,6 +53,10 @@ import {
 } from '../src/enrollment/attempts/original-request-diagnostic.ts';
 import { CommerceEnrollmentOwnerTransactionRunnerLive } from '../src/enrollment/orchestration/owner-transaction-runner.ts';
 
+const corePersistenceLive = CorePersistenceLive.pipe(
+  Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.operator)),
+);
+
 const unavailable = () => new OriginalEnrollmentDiagnosticError({ code: 'ORIGINAL_REQUEST_DIAGNOSTIC_UNAVAILABLE' });
 const privateInputSchema = Schema.Struct({
   compositionRevision: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u)),
@@ -61,13 +67,13 @@ const audience = 'commerce-customer-context';
 const composition = ActiveApplicationCompositionConfigLive.pipe(
   Layer.provide(ActiveApplicationCompositionSourceLive.pipe(Layer.provide(FetchHttpClient.layer))),
 );
-const state = TenantModuleStateServiceLive.pipe(Layer.provide(CorePersistenceLive));
+const state = TenantModuleStateServiceLive.pipe(Layer.provide(corePersistenceLive));
 const gate = ModuleStateGateLive.pipe(Layer.provide(state));
-const core = Layer.mergeAll(CorePersistenceLive, ContextAccessLive);
+const core = Layer.mergeAll(corePersistenceLive, ContextAccessLive);
 const accessEnforcement = AccessDecisionLive.pipe(
   Layer.provideMerge(AccessEnforcementPortsLive),
   Layer.provide(TenantIntentLoaderLive),
-  Layer.provide(CorePersistenceLive),
+  Layer.provide(corePersistenceLive),
   Layer.provide(DatabaseConfigLive),
   Layer.provide(NodeCrypto.layer),
 );
@@ -101,7 +107,7 @@ const receiptRead = Layer.effect(
   }),
 ).pipe(Layer.provide(runtime));
 const runner = CommerceEnrollmentOwnerTransactionRunnerLive.pipe(
-  Layer.provide(ActionAuthorizationPreflightDatabaseLive.pipe(Layer.provide(CorePersistenceLive))),
+  Layer.provide(ActionAuthorizationPreflightDatabaseLive.pipe(Layer.provide(corePersistenceLive))),
 );
 const redemption = GatewayAssertionRedemptionLive.pipe(
   Layer.provide(

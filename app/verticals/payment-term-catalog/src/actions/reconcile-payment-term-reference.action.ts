@@ -17,10 +17,10 @@ import {
 } from '../../shared/domain/payment-term-errors.ts';
 import type { PaymentTermRef } from '../../shared/resources/payment-term.ts';
 import type { PaymentTermCatalogPersistence } from '../persistence/payment-term-catalog-persistence.ts';
+import { paymentTermStaffSearchedPersistenceForScope } from '../services/payment-term-staff-index.service.ts';
 import {
   PaymentTermCatalogPersistenceConflict,
   PaymentTermCatalogPersistenceUnavailable,
-  paymentTermCatalogPersistenceForScope,
 } from '../persistence/payment-term-catalog-persistence.ts';
 import { createReconcilePaymentTermReferencePaymentTermCatalogPaymentTermReferenceReconciledV1OutboxMessage } from './reconcile-payment-term-reference.payment-term-catalog-payment-term-reference-reconciled-v1.outbox-message.ts';
 
@@ -203,7 +203,7 @@ export const reconcilePaymentTermReferenceAction = defineAction(
     schemaVersion: '1',
   },
   handleReconcilePaymentTermReference,
-  paymentTermCatalogPersistenceForScope,
+  paymentTermStaffSearchedPersistenceForScope,
 );
 
 // <generated-outbox-message-exports>

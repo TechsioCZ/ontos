@@ -3,7 +3,9 @@ import { NodeCrypto, NodeRuntime } from '@effect/platform-node';
 import {
   ActionAuthorizationPreflightDatabase,
   ActionAuthorizationPreflightDatabaseLive,
+  CoreDatabasePool,
   CorePersistenceLive,
+  DATABASE_POOLS,
   DatabaseConfig,
   defineDatabaseIdentityEnrollment,
   makeDatabaseIdentityEnrollmentLive,
@@ -57,6 +59,10 @@ import type {
   RecoveryObservation,
   RecoveryRequest,
 } from './recover-admitted-retail-profile-program.mts';
+
+const corePersistenceLive = CorePersistenceLive.pipe(
+  Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.operator)),
+);
 
 const unavailable = () => new AdmittedRetailProfileRecoveryError({ reason: 'evidence-unavailable' });
 const configurationInvalid = () => new AdmittedRetailProfileRecoveryError({ reason: 'configuration-invalid' });
@@ -138,7 +144,7 @@ const makeRetailProfileRecoveryRuntime = Effect.fn('RetailProfileRecovery.makeRu
     }
     const databaseContext = yield* Layer.build(
       ActionAuthorizationPreflightDatabaseLive.pipe(
-        Layer.provideMerge(CorePersistenceLive),
+        Layer.provideMerge(corePersistenceLive),
         Layer.provide(Layer.succeed(DatabaseConfig, pair.runtime)),
         Layer.provide(makeDatabaseIdentityEnrollmentLive(defineDatabaseIdentityEnrollment([]))),
       ),

@@ -1,3 +1,10 @@
+import {
+  AssortmentOwnerModuleIdSchema as OwnerModuleIdSchema,
+  AssortmentOwnerResourceRefSchema,
+  AssortmentTenantIdSchema as TenantIdSchema,
+  NonEmptyTextSchema,
+} from '@app/assortment-contracts/references';
+import type { AssortmentOwnerResourceRef } from '@app/assortment-contracts/references';
 import { PrincipalRefSchema } from '@app/core-runtime/permissions/principal-ref';
 import { Schema } from 'effect';
 import { ApplicabilityBindingRefSchema } from '../resources/applicability-binding.ts';
@@ -5,6 +12,16 @@ import { ClosedAssortmentBoundaryRefSchema } from '../resources/closed-assortmen
 import { RuleRevisionRefSchema } from '../resources/rule-revision.ts';
 import { StableRuleRefSchema } from '../resources/stable-rule.ts';
 
+export {
+  AssortmentOwnerModuleIdSchema,
+  AssortmentOwnerResourceRefSchema,
+  AssortmentTenantIdSchema,
+} from '@app/assortment-contracts/references';
+export type {
+  AssortmentOwnerModuleId,
+  AssortmentOwnerResourceRef,
+  AssortmentTenantId,
+} from '@app/assortment-contracts/references';
 export { ApplicabilityBindingRefSchema as AssortmentApplicabilityBindingRefSchema } from '../resources/applicability-binding.ts';
 export { ClosedAssortmentBoundaryRefSchema as AssortmentClosedBoundaryRefSchema } from '../resources/closed-assortment-boundary.ts';
 export { StableRuleRefSchema as AssortmentStableRuleRefSchema } from '../resources/stable-rule.ts';
@@ -15,21 +32,6 @@ export { StableRuleRefSchema as AssortmentStableRuleRefSchema } from '../resourc
  * authorities for the referenced identities and their revisions.
  */
 
-const NonEmptyTextSchema = Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(500));
-const ResourceIdSchema = NonEmptyTextSchema.pipe(Schema.brand('AssortmentResourceId'));
-const TenantIdSchema = Schema.String.check(Schema.isUUID()).pipe(Schema.brand('AssortmentTenantId'));
-export const AssortmentTenantIdSchema = TenantIdSchema;
-export type AssortmentTenantId = typeof TenantIdSchema.Type;
-const OwnerModuleIdSchema = Schema.String.check(
-  Schema.isPattern(/^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$/u),
-  Schema.isMaxLength(200),
-).pipe(Schema.brand('AssortmentOwnerModuleId'));
-export const AssortmentOwnerModuleIdSchema = OwnerModuleIdSchema;
-export type AssortmentOwnerModuleId = typeof OwnerModuleIdSchema.Type;
-const ResourceTypeSchema = Schema.String.check(
-  Schema.isPattern(/^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$/u),
-  Schema.isMaxLength(300),
-);
 const RevisionTokenSchema = NonEmptyTextSchema.check(Schema.isMaxLength(200));
 const InstantSchema = Schema.DateTimeUtcFromString;
 
@@ -40,15 +42,6 @@ const evidenceReferenceTenants = (reference: AssortmentEvidenceReference): Assor
   reference.evidenceRef,
   ...(reference.sourceRevision === undefined ? [] : [reference.sourceRevision.sourceRef]),
 ];
-
-/** A ResourceRef always carries its owner module and resource type. */
-export const AssortmentOwnerResourceRefSchema = Schema.Struct({
-  moduleId: OwnerModuleIdSchema,
-  resourceId: ResourceIdSchema,
-  resourceType: ResourceTypeSchema,
-  tenantId: TenantIdSchema,
-});
-export type AssortmentOwnerResourceRef = typeof AssortmentOwnerResourceRefSchema.Type;
 
 export const AssortmentRevisionReferenceSchema = Schema.Struct({
   ownerModuleId: OwnerModuleIdSchema,

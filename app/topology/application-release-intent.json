@@ -83,6 +83,9 @@
     },
     {
       "appId": "symmy-integration"
+    },
+    {
+      "appId": "commerce-search"
     }
   ]
 }

@@ -24,7 +24,8 @@ import { AssignCatalogMediaRecoveryApi } from './apis/assign-catalog-media-recov
 import { AssignSkuActionApi } from './apis/assign-sku-action.ts';
 import { AssignSkuRecoveryApi } from './apis/assign-sku-recovery.ts';
 import { AssortmentProductClassificationBatchV1Api } from './apis/assortment-product-classification-batch-v1.ts';
-import { AssortmentProductClassificationV1Api } from './apis/assortment-product-classification-v1.ts';
+import { AssortmentProductClassificationV1Api } from '@app/catalog-selection-contracts/assortment-product-classification-v1';
+import { AssortmentProductCurrentApi } from '@app/catalog-selection-contracts/assortment-product-current';
 import { AssortmentSelectionAssessmentV1Api } from './apis/assortment-selection-assessment-v1.ts';
 import { AssortmentSetCompositionV1Api } from './apis/assortment-set-composition-v1.ts';
 import { BindInitialVariantSourceActionApi } from './apis/bind-initial-variant-source-action.ts';
@@ -34,6 +35,9 @@ import { BrandHistoryApi } from './apis/brand-history.ts';
 import { CatalogDocumentCurrentApi } from './apis/catalog-document-current.ts';
 import { CatalogMediaContentApi } from './apis/catalog-media-content.ts';
 import { CatalogMediaCurrentApi } from './apis/catalog-media-current.ts';
+import { CatalogProductInventoryApi } from '@app/catalog-selection-contracts/catalog-product-inventory';
+import { CatalogSearchCurrentnessApi } from '@app/catalog-selection-contracts/catalog-search-currentness';
+import { CatalogSearchSourceApi } from '@app/catalog-selection-contracts/catalog-search-source';
 import { CatalogSourceProductPageApi } from './apis/catalog-source-product-page.ts';
 import { CatalogSourceProductsApi } from './apis/catalog-source-products.ts';
 import { CatalogSourceResolutionApi } from './apis/catalog-source-resolution.ts';
@@ -85,8 +89,11 @@ import { CustomerProductDetailApi } from '@app/catalog-customer-product-contract
 import { CustomerProductPageApi } from '@app/catalog-customer-product-contracts/customer-product-page';
 import { DecideProductTypeUnnecessaryActionApi } from './apis/decide-product-type-unnecessary-action.ts';
 import { DecideProductTypeUnnecessaryRecoveryApi } from './apis/decide-product-type-unnecessary-recovery.ts';
+import { DiscoveryClassificationsApi } from '@app/catalog-selection-contracts/discovery-classifications';
 import { EffectiveAttributeValuesCurrentApi } from './apis/effective-attribute-values-current.ts';
 import { ExternalTargetResolutionApi } from './apis/external-target-resolution.ts';
+import { GovernDiscoveryAuthorityActionApi } from './apis/govern-discovery-authority-action.ts';
+import { GovernDiscoveryAuthorityRecoveryApi } from './apis/govern-discovery-authority-recovery.ts';
 import { GovernProductAttributeApplicabilityActionApi } from './apis/govern-product-attribute-applicability-action.ts';
 import { GovernProductAttributeApplicabilityRecoveryApi } from './apis/govern-product-attribute-applicability-recovery.ts';
 import { GovernVariantAllowedValuesActionApi } from './apis/govern-variant-allowed-values-action.ts';
@@ -95,8 +102,11 @@ import { GovernVariantAxesActionApi } from './apis/govern-variant-axes-action.ts
 import { GovernVariantAxesRecoveryApi } from './apis/govern-variant-axes-recovery.ts';
 import { GtinCurrentApi } from './apis/gtin-current.ts';
 import { GtinHistoryApi } from './apis/gtin-history.ts';
+import { GuestProductClassificationApi } from '@app/catalog-selection-contracts/guest-product-classification';
 import { ImportSourceAssertionActionApi } from './apis/import-source-assertion-action.ts';
 import { ImportSourceAssertionRecoveryApi } from './apis/import-source-assertion-recovery.ts';
+import { ListProductCategoriesApi } from './apis/list-product-categories.ts';
+import { ListProductsApi } from './apis/list-products.ts';
 import { ListRecordedVariantsApi } from './apis/list-recorded-variants.ts';
 import { ManufacturerRelationCurrentApi } from './apis/manufacturer-relation-current.ts';
 import { ManufacturerRelationHistoryApi } from './apis/manufacturer-relation-history.ts';
@@ -111,7 +121,7 @@ import { ProductBrandCurrentApi } from './apis/product-brand-current.ts';
 import { ProductBrandHistoryApi } from './apis/product-brand-history.ts';
 import { ProductCategoryClassificationApi } from './apis/product-category-classification.ts';
 import { ProductCategoryHistoryApi } from './apis/product-category-history.ts';
-import { ProductDetailApi } from './apis/product-detail.ts';
+import { ProductDetailApi } from '@app/catalog-selection-contracts/product-detail';
 import { ProductHistoryApi } from './apis/product-history.ts';
 import { ProductPageApi } from './apis/product-page.ts';
 import { ProductRelationshipCurrentApi } from './apis/product-relationship-current.ts';
@@ -120,6 +130,7 @@ import { ProductSizeCurrentApi } from './apis/product-size-current.ts';
 import { ProductVariantSnapshotApi } from './apis/product-variant-snapshot.ts';
 import { PromotePackageDefinitionActionApi } from './apis/promote-package-definition-action.ts';
 import { PromotePackageDefinitionRecoveryApi } from './apis/promote-package-definition-recovery.ts';
+import { PublicCategorySearchApi } from '@app/catalog-selection-contracts/public-category-search';
 import { PublishProductConfigurationActionApi } from './apis/publish-product-configuration-action.ts';
 import { PublishProductConfigurationRecoveryApi } from './apis/publish-product-configuration-recovery.ts';
 import { QuantityBasisCompatibilityApi } from './apis/quantity-basis-compatibility.ts';
@@ -268,6 +279,7 @@ type CatalogApiGroups = GroupsOf<
   | typeof AssignSkuRecoveryApi
   | typeof AssortmentProductClassificationBatchV1Api
   | typeof AssortmentProductClassificationV1Api
+  | typeof AssortmentProductCurrentApi
   | typeof AssortmentSelectionAssessmentV1Api
   | typeof AssortmentSetCompositionV1Api
   | typeof BrandCurrentApi
@@ -276,6 +288,9 @@ type CatalogApiGroups = GroupsOf<
   | typeof CatalogMediaContentApi
   | typeof CatalogMediaCurrentApi
   | typeof CatalogSourceProductPageApi
+  | typeof CatalogProductInventoryApi
+  | typeof CatalogSearchCurrentnessApi
+  | typeof CatalogSearchSourceApi
   | typeof CatalogSourceResolutionApi
   | typeof ChangeLocalOverrideActionApi
   | typeof ChangeLocalOverrideRecoveryApi
@@ -325,8 +340,11 @@ type CatalogApiGroups = GroupsOf<
   | typeof CustomerProductPageApi
   | typeof DecideProductTypeUnnecessaryActionApi
   | typeof DecideProductTypeUnnecessaryRecoveryApi
+  | typeof DiscoveryClassificationsApi
   | typeof EffectiveAttributeValuesCurrentApi
   | typeof ExternalTargetResolutionApi
+  | typeof GovernDiscoveryAuthorityActionApi
+  | typeof GovernDiscoveryAuthorityRecoveryApi
   | typeof GovernProductAttributeApplicabilityActionApi
   | typeof GovernProductAttributeApplicabilityRecoveryApi
   | typeof GovernVariantAllowedValuesActionApi
@@ -335,8 +353,11 @@ type CatalogApiGroups = GroupsOf<
   | typeof GovernVariantAxesRecoveryApi
   | typeof GtinCurrentApi
   | typeof GtinHistoryApi
+  | typeof GuestProductClassificationApi
   | typeof ImportSourceAssertionActionApi
   | typeof ImportSourceAssertionRecoveryApi
+  | typeof ListProductCategoriesApi
+  | typeof ListProductsApi
   | typeof ListRecordedVariantsApi
   | typeof ManufacturerRelationCurrentApi
   | typeof ManufacturerRelationHistoryApi
@@ -360,6 +381,7 @@ type CatalogApiGroups = GroupsOf<
   | typeof ProductVariantSnapshotApi
   | typeof PromotePackageDefinitionActionApi
   | typeof PromotePackageDefinitionRecoveryApi
+  | typeof PublicCategorySearchApi
   | typeof PublishProductConfigurationActionApi
   | typeof PublishProductConfigurationRecoveryApi
   | typeof QuantityBasisCompatibilityApi
@@ -484,6 +506,7 @@ export const catalogApi: CatalogApi = HttpApi.make('CatalogApi')
   .addHttpApi(AssignSkuRecoveryApi)
   .addHttpApi(AssortmentProductClassificationBatchV1Api)
   .addHttpApi(AssortmentProductClassificationV1Api)
+  .addHttpApi(AssortmentProductCurrentApi)
   .addHttpApi(AssortmentSelectionAssessmentV1Api)
   .addHttpApi(AssortmentSetCompositionV1Api)
   .addHttpApi(BindInitialVariantSourceActionApi)
@@ -493,6 +516,9 @@ export const catalogApi: CatalogApi = HttpApi.make('CatalogApi')
   .addHttpApi(CatalogDocumentCurrentApi)
   .addHttpApi(CatalogMediaContentApi)
   .addHttpApi(CatalogMediaCurrentApi)
+  .addHttpApi(CatalogProductInventoryApi)
+  .addHttpApi(CatalogSearchCurrentnessApi)
+  .addHttpApi(CatalogSearchSourceApi)
   .addHttpApi(CatalogSourceProductPageApi)
   .addHttpApi(CatalogSourceProductsApi)
   .addHttpApi(CatalogSourceResolutionApi)
@@ -544,8 +570,11 @@ export const catalogApi: CatalogApi = HttpApi.make('CatalogApi')
   .addHttpApi(CustomerProductPageApi)
   .addHttpApi(DecideProductTypeUnnecessaryActionApi)
   .addHttpApi(DecideProductTypeUnnecessaryRecoveryApi)
+  .addHttpApi(DiscoveryClassificationsApi)
   .addHttpApi(EffectiveAttributeValuesCurrentApi)
   .addHttpApi(ExternalTargetResolutionApi)
+  .addHttpApi(GovernDiscoveryAuthorityActionApi)
+  .addHttpApi(GovernDiscoveryAuthorityRecoveryApi)
   .addHttpApi(GovernProductAttributeApplicabilityActionApi)
   .addHttpApi(GovernProductAttributeApplicabilityRecoveryApi)
   .addHttpApi(GovernVariantAllowedValuesActionApi)
@@ -554,8 +583,11 @@ export const catalogApi: CatalogApi = HttpApi.make('CatalogApi')
   .addHttpApi(GovernVariantAxesRecoveryApi)
   .addHttpApi(GtinCurrentApi)
   .addHttpApi(GtinHistoryApi)
+  .addHttpApi(GuestProductClassificationApi)
   .addHttpApi(ImportSourceAssertionActionApi)
   .addHttpApi(ImportSourceAssertionRecoveryApi)
+  .addHttpApi(ListProductCategoriesApi)
+  .addHttpApi(ListProductsApi)
   .addHttpApi(ListRecordedVariantsApi)
   .addHttpApi(ManufacturerRelationCurrentApi)
   .addHttpApi(ManufacturerRelationHistoryApi)
@@ -579,6 +611,7 @@ export const catalogApi: CatalogApi = HttpApi.make('CatalogApi')
   .addHttpApi(ProductVariantSnapshotApi)
   .addHttpApi(PromotePackageDefinitionActionApi)
   .addHttpApi(PromotePackageDefinitionRecoveryApi)
+  .addHttpApi(PublicCategorySearchApi)
   .addHttpApi(PublishProductConfigurationActionApi)
   .addHttpApi(PublishProductConfigurationRecoveryApi)
   .addHttpApi(QuantityBasisCompatibilityApi)
@@ -829,6 +862,14 @@ export const catalogPublicOperationContracts = {
     scope: 'tenant',
     version: '1',
   },
+  'commerce.catalog.api.assortment-product-current': {
+    accessKind: 'read',
+    authorityBundle: 'CATALOG_READER',
+    businessTarget: 'product',
+    permission: 'commerce.catalog.read.assortment-product-current',
+    scope: 'tenant',
+    version: '1',
+  },
   'commerce.catalog.api.assortment-selection-assessment-v1': {
     accessKind: 'read',
     authorityBundle: 'CATALOG_READER',
@@ -890,6 +931,30 @@ export const catalogPublicOperationContracts = {
     authorityBundle: 'CATALOG_READER',
     businessTarget: 'catalog-media',
     permission: 'commerce.catalog.read.media',
+    scope: 'tenant',
+    version: '1',
+  },
+  'commerce.catalog.api.catalog-product-inventory': {
+    accessKind: 'read',
+    authorityBundle: 'CATALOG_READER',
+    businessTarget: 'product',
+    permission: 'commerce.catalog.read.catalog-product-inventory',
+    scope: 'tenant',
+    version: '1',
+  },
+  'commerce.catalog.api.catalog-search-currentness': {
+    accessKind: 'read',
+    authorityBundle: 'CATALOG_READER',
+    businessTarget: 'product',
+    permission: 'commerce.catalog.read.catalog-search-currentness',
+    scope: 'tenant',
+    version: '1',
+  },
+  'commerce.catalog.api.catalog-search-source': {
+    accessKind: 'read',
+    authorityBundle: 'CATALOG_READER',
+    businessTarget: 'product',
+    permission: 'commerce.catalog.read.catalog-search-source',
     scope: 'tenant',
     version: '1',
   },
@@ -1125,6 +1190,14 @@ export const catalogPublicOperationContracts = {
     scope: 'tenant',
     version: '1',
   },
+  'commerce.catalog.api.discovery-classifications': {
+    accessKind: 'read',
+    authorityBundle: 'CATALOG_READER',
+    businessTarget: 'product',
+    permission: 'commerce.catalog.read.discovery-classifications',
+    scope: 'tenant',
+    version: '1',
+  },
   'commerce.catalog.api.effective-attribute-values-current': {
     accessKind: 'read',
     authorityBundle: 'CATALOG_READER',
@@ -1138,6 +1211,14 @@ export const catalogPublicOperationContracts = {
     authorityBundle: 'CATALOG_READER',
     businessTarget: catalogSourceBusinessTarget,
     permission: 'commerce.catalog.read.external-target-resolution',
+    scope: 'tenant',
+    version: '1',
+  },
+  'commerce.catalog.api.govern-discovery-authority-recovery': {
+    accessKind: 'read',
+    authorityBundle: 'CATALOG_READER',
+    businessTarget: 'product',
+    permission: 'commerce.catalog.read.govern-discovery-authority-recovery',
     scope: 'tenant',
     version: '1',
   },
@@ -1181,11 +1262,35 @@ export const catalogPublicOperationContracts = {
     scope: 'tenant',
     version: '1',
   },
+  'commerce.catalog.api.guest-product-classification': {
+    accessKind: 'read',
+    authorityBundle: 'CATALOG_READER',
+    businessTarget: 'product',
+    permission: 'commerce.catalog.read.guest-product-classification',
+    scope: 'tenant',
+    version: '1',
+  },
   'commerce.catalog.api.import-source-assertion-recovery': {
     accessKind: 'read',
     authorityBundle: 'CATALOG_READER',
     businessTarget: catalogSourceBusinessTarget,
     permission: 'commerce.catalog.read.import-source-assertion-recovery',
+    scope: 'tenant',
+    version: '1',
+  },
+  'commerce.catalog.api.list-product-categories': {
+    accessKind: 'read',
+    authorityBundle: 'CATALOG_READER',
+    businessTarget: productCategoryBusinessTarget,
+    permission: 'commerce.catalog.read.list-product-categories',
+    scope: 'tenant',
+    version: '1',
+  },
+  'commerce.catalog.api.list-products': {
+    accessKind: 'read',
+    authorityBundle: 'CATALOG_READER',
+    businessTarget: 'product',
+    permission: 'commerce.catalog.read.list-products',
     scope: 'tenant',
     version: '1',
   },
@@ -1346,6 +1451,14 @@ export const catalogPublicOperationContracts = {
     authorityBundle: 'CATALOG_READER',
     businessTarget: packageDefinitionBusinessTarget,
     permission: 'commerce.catalog.read.promote-package-definition-recovery',
+    scope: 'tenant',
+    version: '1',
+  },
+  'commerce.catalog.api.public-category-search': {
+    accessKind: 'read',
+    authorityBundle: 'CATALOG_READER',
+    businessTarget: productCategoryBusinessTarget,
+    permission: 'commerce.catalog.read.public-category-search',
     scope: 'tenant',
     version: '1',
   },
@@ -1981,6 +2094,14 @@ export const catalogPublicOperationContracts = {
     scope: 'tenant',
     version: '1',
   },
+  'commerce.catalog.govern-discovery-authority': {
+    accessKind: 'action',
+    authorityBundle: 'CATALOG_DEFINITION_MANAGER',
+    businessTarget: 'product',
+    permission: 'commerce.catalog.govern-discovery-authority',
+    scope: 'tenant',
+    version: '1',
+  },
   'commerce.catalog.govern-product-attribute-applicability': {
     accessKind: 'action',
     authorityBundle: 'PRODUCT_EDITOR',
@@ -2420,6 +2541,7 @@ export const catalogAuthorityBundles = {
     'commerce.catalog.create-product-category',
     'commerce.catalog.create-product-type',
     'commerce.catalog.create-product-unit',
+    'commerce.catalog.govern-discovery-authority',
     'commerce.catalog.move-product-category',
     'commerce.catalog.promote-package-definition',
     'commerce.catalog.reactivate-brand',
@@ -2459,7 +2581,11 @@ export const catalogAuthorityBundles = {
     'commerce.catalog.read.customer-product-page',
     'commerce.catalog.read.bind-initial-variant-source-recovery',
     'commerce.catalog.read.catalog-source-products',
+    'commerce.catalog.read.catalog-product-inventory',
+    'commerce.catalog.read.catalog-search-currentness',
+    'commerce.catalog.read.catalog-search-source',
     'commerce.catalog.read.catalog-source-product-page',
+    'commerce.catalog.read.discovery-classifications',
     'commerce.catalog.read.activate-local-override-recovery',
     'commerce.catalog.read.change-local-override-recovery',
     'commerce.catalog.read.import-source-assertion-recovery',
@@ -2472,6 +2598,7 @@ export const catalogAuthorityBundles = {
     'commerce.catalog.read.assortment-set-composition-v1',
     'commerce.catalog.read.assortment-product-classification-batch-v1',
     'commerce.catalog.read.assortment-product-classification-v1',
+    'commerce.catalog.read.assortment-product-current',
     'commerce.catalog.read.decide-product-type-unnecessary-recovery',
     'commerce.catalog.read.correct-sku-recovery',
     'commerce.catalog.read.correct-product-recovery',
@@ -2503,6 +2630,7 @@ export const catalogAuthorityBundles = {
     'commerce.catalog.read.revise-product-type-recovery',
     'commerce.catalog.read.revise-product-unit-recovery',
     'commerce.catalog.read.revise-set-composition-recovery',
+    'commerce.catalog.read.govern-discovery-authority-recovery',
     'commerce.catalog.read.govern-product-attribute-applicability-recovery',
     'commerce.catalog.read.govern-variant-allowed-values-recovery',
     'commerce.catalog.read.govern-variant-axes-recovery',
@@ -2553,6 +2681,8 @@ export const catalogAuthorityBundles = {
     'commerce.catalog.read.color-history',
     'commerce.catalog.read.gtin-current',
     'commerce.catalog.read.gtin-history',
+    'commerce.catalog.read.guest-product-classification',
+    'commerce.catalog.read.public-category-search',
     'commerce.catalog.read.media',
     'commerce.catalog.read.manufacturer-relation-current',
     'commerce.catalog.read.manufacturer-relation-history',
@@ -2569,6 +2699,8 @@ export const catalogAuthorityBundles = {
     'commerce.catalog.read.product-variant-snapshot',
     'commerce.catalog.read.pricing-purpose-equivalence',
     'commerce.catalog.read.effective-attribute-values-current',
+    'commerce.catalog.read.list-product-categories',
+    'commerce.catalog.read.list-products',
     'commerce.catalog.read.list-recorded-variants',
     'commerce.catalog.read.product-history',
     'commerce.catalog.read.variant-history',

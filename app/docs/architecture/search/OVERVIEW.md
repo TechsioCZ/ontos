@@ -1,0 +1,377 @@
+# Search
+
+This document describes how search works in OntOS ([#1599](https://github.com/TechsioCZ/ontos/issues/1599)). One Core
+Search engine serves two consumers:
+
+- **OntOS Search**: staff search across MicroVerticals, inside the Shell.
+- **Commerce Search**: storefront search for Guests, through the Commerce Storefront API.
+
+How a MicroVertical contributes to staff search is in [OWNER_GUIDE.md](OWNER_GUIDE.md).
+
+## One engine
+
+There is one search engine: Core's structured store. Code is in `packages/core-runtime/src/search/structured/`, and
+the shared contract is in `packages/core-runtime/src/search/foundation/contracts.ts`. Both consumers use it. No
+consumer has a store, a ranking or a matching path of its own. The old generic store (`strpos` over JSONB in
+`search/persistence.ts` and the `searchPage` of `search/query-runtime.ts`) is being migrated to the structured store
+and will then be deleted. New code must not use it.
+
+**Bounds.** One logical document has at most 1,000 members (for example a Product's Variants) and 4,000 codes.
+Inside these bounds nothing legal is refused, cut or degraded. This includes more than 64 values in one facet, more
+than eight text fields per member, deep category ancestry and long text. Storage splits facet values, field slots
+and position vectors into bounded physical segments. Each segment keeps the logical slot, position and phrase
+identity, so evaluating the segments gives the same result as evaluating the logical document.
+
+**Evidence.** Every indexed value or code is an occurrence with these fields:
+
+- entry and member range;
+- field slot and positions, or the code target;
+- the owner fact and its revision;
+- locale and locus;
+- the owner's MATCH and DISPLAY grants.
+
+A value whose owner denies MATCH is not indexed. DISPLAY never follows from MATCH. Evidence is read only for the rows
+of the page being answered. Ambiguity is decided over all qualifying occurrences and is never truncated to a byte
+target.
+
+**Execution is entry-first.** The engine works in this order:
+
+1. GIN and btree indexes give a candidate superset.
+2. The engine decides at entry level only where the entry's summary proves that a key has the same effective
+   values on every member path.
+3. Every other entry is evaluated on its member paths. All conditions must hold on one path: "red" on member A and
+   size M on member B is not a hit for red and M.
+4. Members and evidence are read only for page rows.
+
+Exact totals and facet counts cover the complete authorized population. A cursor never narrows them.
+
+**Oracle.** `structured/evaluate.ts` and `structured/in-memory.ts` are the reference evaluator. The SQL path must
+give the same answers (`tests/integration/search-structured-differential.test.ts`).
+
+## The two consumers
+
+|               | OntOS Search                                                                                         | Commerce Search                                                                                     |
+| ------------- | ---------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| Who asks      | Staff signed in to the Shell                                                                         | A storefront backend, on behalf of a Guest                                                          |
+| Entry point   | `POST /shell/search` and `/shell/search-suggestions`, Shell read `core.shell.search` (role `search`) | `POST /storefront/v1/{product-searches,searches,search-suggestions}` on the Commerce Storefront API |
+| Module        | `apps/shell-super-app/api/ontos-search/` (its own consumer module, run in-process by the Shell API)  | `verticals/commerce-search`                                                                         |
+| Corpus        | One unified staff corpus per tenant                                                                  | One sealed public slice per storefront, market, language and seller                                 |
+| Who writes    | Each owner MicroVertical writes its own entries in its own business transaction                      | The Commerce Search runner builds and catches up the slices from owner reads                        |
+| Freshness     | Same commit as the owner's change                                                                    | Owner commit, then a runner wake and seal; measured to the last affected serving lane               |
+| Visibility    | The caller's Core Access list decision, applied before matching                                      | Owner-sealed Guest visibility, verified again at release                                            |
+| What a hit is | A resource reference; opening it is a separate governed owner read                                   | A projected public answer: Products, Categories, Content                                            |
+
+The staff corpus and the public corpora never share a scope, dictionary, typo statistic, configuration or
+permission. Code: `search/foundation/staff-corpus.ts` pins the staff deployment, i.e. module `ontos-search`,
+generation `staff-corpus-2` and the neutral profile.
+
+## OntOS Search
+
+### The staff corpus
+
+There is one corpus scope per (tenant, `ontos-search`, corpus generation). It holds the entries of every
+contributing MicroVertical.
+
+- A **unit** is one resource type of one owner: (module, resource type, writer module). The writer module is always
+  the owner itself.
+- An **entry** is identified by (unit, resource id). Each entry carries:
+  - the unit epoch;
+  - the legal entity, or none;
+  - the list-access columns the owner's own LIST is decided on: `recordKey` always, plus `amount`, `assigned`,
+    `entrusted` and `teamIds` where the unit's visibility depends on them;
+  - a title, and the facts in the neutral profile's roles: title (weight A), secondary (B), body (C) and exact
+    identifier codes.
+
+### Adoption
+
+Every MicroVertical declares in its manifest (`publicSurface.staffSearch`) how each of its resource types takes part.
+There are four kinds:
+
+- `indexed`
+- `exact-lookup-only` (with a reason)
+- `nothing-to-search`
+- `blocked` (with a reason)
+
+A missing declaration is never an allow. `scripts/tests/ontos-search-adoption-registry.test.mts` checks every
+vertical.
+
+A unit is indexed only when all of the following hold:
+
+- its complete staff visibility is expressible in the dimensions Core Access evaluates: `legal-entity`,
+  `record-key`, `amount`, `assigned`, `entrusted`, `team`;
+- the caller-dependent field grants can be expressed as hiding the title and whole weight classes;
+- it binds the governed LIST read its records are listed under (`listRead`): the owner's own read, its access
+  declaration, and the field read gates of every mapped field;
+- the owner has a real writer in every business transaction that changes an indexed field or the record's
+  visibility.
+
+If any of these is false, the unit is `exact-lookup-only` when the owner serves a governed exact lookup. Otherwise
+it is `blocked`. Either way it carries the reason, and it is never indexed as visible to everyone. The one admission
+decision is `admitCoreSearchStaffRegistration`. Provisioning and the Shell's adoption registry
+(`ontos-search/adoption.ts`) both use it.
+
+### Company scope (F-8)
+
+A unit carries the `legalEntityScope` of its owner's staff LIST read, as Core Access declares it for that
+entrypoint.
+
+| Unit scope  | Entries are written                          | A caller sees an entry when                                                  |
+| ----------- | -------------------------------------------- | ---------------------------------------------------------------------------- |
+| `required`  | always with one canonical legal entity       | the caller's LIST decision covers that legal entity                          |
+| `forbidden` | never with a legal entity (tenant-scoped)    | the caller's LIST decision for the unit admits the tenant-wide context       |
+| `optional`  | with the record's legal entity, or with none | a company entry follows `required`; an entry without one follows `forbidden` |
+
+A request with a selected company A sees:
+
+- company-A entries of `required` and `optional` units;
+- entries without a company of units whose LIST decision is tenant-wide.
+
+It never sees another company's entries.
+
+The scope belongs to the registration and to the Core unit row, and it is fixed for a unit epoch. The definer
+routine refuses an entry whose legal-entity presence contradicts its unit.
+
+### Visibility before matching
+
+The caller's authorized unit set, company coverage, row predicates and hidden field parts are applied before
+matching. They are also applied before typo top-K, ordering, counting and limiting. Typo and suggestion statistics
+come only from the population the caller can see. A non-inference suite adds arbitrarily strong hidden matches,
+including tenant-scoped and mixed-company cases, and requires identical output: hits, totals, continuation and
+coverage reports.
+
+### One discovery request
+
+`POST /shell/search` with body `{ compositionRevision, query, cursor?, includeArchived?, role? }` runs as two
+sequential phases (`ontos-search/module.ts`):
+
+1. **Admission**, in one governed READ COMMITTED transaction:
+   - read the tenant's module states in one statement;
+   - make one batched access decision (`listMany`) for every unit;
+   - use the post-wait trusted time.
+
+   This phase returns only immutable admitted data and then ends. A blank query, no active unit or no authorized
+   unit answers here. A continuation in one of those cases is refused as `cursor`.
+
+2. **Page**: one Core page (`CoreSearchStaffCorpusService.queryPage`) in its own REPEATABLE READ READ ONLY
+   snapshot. The read's evidence is then settled in one set-based write under the admitted revision, before any
+   answer is released. A failed settlement releases nothing.
+
+The answer is `{ results, total, next?, reports, partial }`:
+
+- `results` are resource references with an optional title.
+- `total` covers the whole authorized population.
+- When `next` is absent, the result is complete.
+- `reports` and `partial` name only units the caller has visibility of.
+- A stale continuation is a `422` with reason `cursor`: restart from the first page.
+
+### Typeahead suggestions
+
+The Shell search bar asks `POST /shell/search-suggestions` with body
+`{ compositionRevision, purpose: 'suggestions', query }` while the user types. It is the same governed read
+`core.shell.search` with the same admission: the same module states, the same one batched access decision and the
+same authorized population, applied before prefix and typo matching, ordering and limiting. Its one Core page asks
+at most 8 hits without a total, so it does no exact count. The answer is `{ suggestions }`: resource references
+with an optional title, without `total`, `next` or `reports`. It has no continuation, so every refusal is a `422`.
+The budget is 300 ms p99 uncached (capacity class `staff.suggestions`).
+
+Opening a hit is a separate, freshly authorized governed owner read, and so are complete owner reads and relation
+traversal. Each must finish in under one second. Discovery itself makes no owner call.
+
+### Provisioning
+
+Core creates the tenant's corpus scope and a contributing module's unit rows. It never does this on a business
+write. It runs in the module's activation transaction, at a fresh or repeated install, and in the release step after
+a migration for modules that are already active. The calls are `reconcileTenantStaffSearch` and
+`provisionOntosSearchStaffCorpus` in `packages/core-runtime/src/modules/tenant-module-state-service.ts` and
+`search/foundation/staff-provisioning.ts`.
+
+Reconciliation is idempotent per (tenant, module) and makes the module's unit rows exactly its admitted
+registrations:
+
+- **Same registration fingerprint** (`coreSearchStaffRegistrationFingerprint`): the unit keeps its epochs and
+  entries.
+- **Changed mapping, company scope or LIST authority**: a new incarnation replaces the unit. The new incarnation has
+  no epoch and serves nothing until its owner rebuilds it.
+- **No longer admitted, or the module is inactive**: the unit is withdrawn and is neither written nor served from
+  that commit on.
+
+Reconciliation returns every admitted unit without a serving epoch as rebuild work. The work is recorded durably in
+the same transaction and is idempotent on (tenant, generation, unit, fingerprint). Only the flip of a rebuilt epoch
+makes a unit ready. Until then the unit appears in the page's `unavailableUnits`.
+
+An owner write before provisioning fails with the typed refusal `CoreSearchStaffNotProvisioned`. The owner surfaces
+it to the operator. It is never a silent skip, and never an applied write.
+
+### Owner writers
+
+Each owner writes its own entries (upsert or tombstone, visibility columns included) through one Core definer
+routine, inside the business transaction that changes the record. A revoked, reassigned, renamed or archived record
+therefore changes in the corpus in the same commit. Dedicated owner logins execute only the granted definer
+routines. They get no table SELECT grant.
+
+A rebuild of one unit works like this:
+
+1. `begin` opens a new unit epoch.
+2. The owner backfills it from fresh owner reads in short transactions. Live writes reach both the serving and the
+   building epoch.
+3. `flip` makes the new epoch serving by compare-and-set.
+
+An abandoned or flipped-away epoch is gone logically at that commit. Its rows are deleted later in bounded batches.
+The write rules (versions, replays, backfill precedence) are in `CoreSearchStaffEntryWriteSchema` and
+[OWNER_GUIDE.md](OWNER_GUIDE.md).
+
+## Commerce Search
+
+### Slices, lanes and runs
+
+- A **slice** is one Guest discovery population. Its key is: tenant, selling legal entity, storefront application,
+  Market, exact language tag, channel `B2C`, subject class `GUEST`. Code: `src/projection/slice/identity.ts`.
+- The **planner** (`src/projection/slice/planner.ts`) decides what each enrolled tuple means:
+  - an eligible Customer Context build basis keeps a slice or plans a new one, even before anyone has searched;
+  - `NOT_APPLICABLE` retires the slice;
+  - `UNAVAILABLE` changes nothing.
+
+  Slice states are `PLANNED`, `BUILDING`, `ACTIVE` and `RETIRED`.
+
+- A **lane** is one built, sealed index of a slice. Its states are `REQUESTED`, `VERIFIED`, `SERVING` and
+  `RETIRED`. A sealed lane row keeps:
+  - the Assortment seal and its validity interval, exactly as issued;
+  - the Catalog basis;
+  - the Core revisions the seal covers (`core_active_revision`, `core_invalidation_revision`);
+  - a separate `release_deadline`: the earliest other time edge, e.g. a merchandising schedule or the end of the
+    material basis.
+- One **runner** per (tenant, selling legal entity) holds a lease and claims **runs**.
+  - Publication order is always: Core commit first, then `seal_lane`. Never the reverse.
+  - A **rebuild** builds a new Core generation from fresh owner reads, activates it, seals and promotes the lane.
+  - A **catch-up** applies one Catalog impact set of at most 1,000 Products as one Core covered change: one change
+    key, one coverage proof, one owner checkpoint and one transaction. A larger set is a rebuild.
+  - **Retirement** activates an empty generation under a retirement proof (no owner seal is needed or accepted),
+    then cleans up.
+  - **RECOVER** after a restore bumps the seller's recovery epoch. This takes every lane of that seller out of
+    service and abandons its running runs in one transaction. A run of an older epoch cannot seal or promote.
+    Recovery then rebuilds every tuple of that seller from the root. Other sellers are untouched.
+- **Freshness**: an owner commit wakes the runner through a Core outbox primitive. Freshness is measured from the
+  owner commit to the last affected serving lane. Bulk changes above 1,000 Products use the rebuild until an
+  owner-certified bulk protocol exists.
+
+Configuration (merchandising, lexicon, facets) has revisions with explicit draft, active and pin states, changed by
+compare-and-set. A preview of a proposed revision runs through the same pipeline as live search (see below).
+
+### Storefront lanes and the edge
+
+The storefront reaches Search only through the Commerce Storefront API, never directly:
+
+- The edge defines one HttpApi group `search` with three questions:
+  - `search.list`: `POST /storefront/v1/product-searches`
+  - `search.full`: `POST /storefront/v1/searches`
+  - `search.suggestions`: `POST /storefront/v1/search-suggestions`
+- The whole question is the JSON body. It never appears in a URL, a header, a correlation id or a log. This form
+  needs the ADR-0037 "Questions" amendment, which is proposed in the #1599 PR and in effect only once the owner of
+  ADR-0037 accepts it.
+- Search is called with the ordinary storefront carrier:
+  - actor: the edge (`commerce-storefront-api`);
+  - subject: the storefront client principal;
+  - subject workloads: `['commerce.storefront-client']`;
+  - required seller scope.
+
+  There is no separate Guest enrollment or workload.
+
+- The edge owns its public schemas. It projects Search answers field by field and depends only on the published
+  Commerce Search contracts, never on the vertical's runtime.
+- Problem codes: `SEARCH_UNAVAILABLE` (`503`, retryable) and `SEARCH_RESTART_REQUIRED` (`409`, a stale
+  continuation).
+
+### Release protocol (forward-proven read)
+
+A page is released for the instant E2 of the live admission. The protocol proves two things: every owner holds at
+E2, and the page read is exactly what the projection holds at E2. It does this by reading the lane row and the Core
+revisions before the owner calls and reading them again after. Order comes from call causality, never from comparing
+clocks of different hosts.
+
+1. **Guest admission E1** (Customer Context): selection (market, language, material basis key) and hard ends. A
+   blank query answers here. E1 may be skipped for an unambiguous lane, or for a lane-ambiguous request through an
+   owner-sealed default-selection key that E2 confirms. Either skip is allowed only with an equivalence proof that
+   every early return gives the same public answer as the admitted-first path. Without that proof E1 stays.
+2. **Local read**: the serving lane row, the effective configuration, `readAt`, and a Core `queryPage`. Then check
+   that `page.basis` revisions equal the lane's Core revisions. A mismatch is a retryable `unavailable`.
+3. **Assortment coverage** at the fresh admission E2: classification fence, policy fence, and the seal and member
+   join. Inside the same `OBSERVE_FENCE` call, Catalog observes the search-basis currentness against the exact basis
+   presented with the seal. Search makes no separate currentness call, so there are two top-level owner calls
+   instead of three. The Catalog observation still comes after E2.
+4. **Recheck** in one Search transaction: re-read the lane row, the configuration and Core `readGeneration`. Lane
+   id, seal revision and digest, Catalog basis, slice basis key, profile fingerprint, analyzer, configuration
+   generation, Core revisions and release deadline must all be identical to step 2.
+5. **Release**: sample `releasedAt` and seal the cursor. `releasedAt` must be before every hard end: coverage
+   validity, material interval, the Guest's next applicability boundary, the seal's `validUntil` and the lane's
+   `release_deadline`.
+
+Any difference or owner failure withholds hits, total, counts, facets, next and cursor together. A successful
+release also yields a request-local value that is never serialized: the verified release, its identity, the Core
+hits with their sealed documents and the recheck. Match reasons (derived only from sealed evidence with both grants)
+and the complete reader use this value. There is no second pipeline and no extra owner call. A preview binds a
+proposed revision to a verified lane of the same Guest admission and runs the same bound pipeline without a
+continuation.
+
+## Performance budgets
+
+These are p99 budgets, uncached, at 50 requests in flight, with the worst case included (1,000 Variants and 4,000
+codes per Product):
+
+| Operation                                                                                                             | Uncached p99 |
+| --------------------------------------------------------------------------------------------------------------------- | ------------ |
+| Full search, filtered listing (storefront), staff discovery                                                           | ≤ 800 ms     |
+| Suggestions                                                                                                           | ≤ 300 ms     |
+| Every other user- or operator-facing operation (opening a hit, owner reads, configuration commands, rebuild requests) | < 1 s        |
+
+Caches never hide cost. A cached tier (p99 of 400 ms for full search and 150 ms for suggestions) is optional and
+never blocks delivery. The following are not delivery: a fast refusal, a benchmark-only binding, or a budget on
+paper.
+
+### How the budgets are enforced
+
+PR gates are deterministic and use no timing:
+
+- **Per-execution counts**, recorded where the SQL is dispatched: statements, transaction controls, commits, owner
+  calls, mints, redemptions, evidence rows and connection depth per path. The recorder is
+  `packages/core-runtime/tests/support/search-cost-recorder.ts`; examples are `governed-opener-cost.test.ts`,
+  `read-settlement-cost.test.ts` and `gateway-delegation-issuer-cost.test.ts`. Each path has its own budget, not one
+  per-hop number.
+- **Plan, row-work, heap-fetch and spill bounds** on real PostgreSQL, run as the runtime role. EXPLAIN ANALYZE
+  timing is never a pass criterion.
+- **The worst-case fixture** (G-BOUND, `packages/core-runtime/tests/support/search-worst-case-fixture.ts`): one
+  deterministic owner-level dataset at the Core bounds. Core, Catalog, Commerce Search and OntOS Search each derive
+  their own representation from it. Member-bitmap postings are built only if the row-work gate fails on this
+  fixture.
+- **Differential equality**: the SQL path against the reference evaluator.
+
+The p99 itself is proven only by the capacity job (G-CAPACITY) on DEV, against the exact integrated SHA:
+
+- a fixed number of scheduled attempts per class and cohort;
+- typed expected outcomes;
+- no hidden retries;
+- errors count against their class.
+
+Running it at full scale needs the owner's budget approval. Without approval it is built and dry-run.
+
+The call path is the same for both consumers:
+
+- mint just in time;
+- redeem once under each audience's own role, with a bounded background sweep;
+- one opener per governed transaction, keeping the post-lock authority snapshot and the post-wait trusted time;
+- one set-based evidence write per run;
+- explicit pool sizing and one monotonic deadline;
+- no connection held across owner transport.
+
+## Code map
+
+| Area                                   | Where                                                                                                                   |
+| -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| Engine, oracle, SQL                    | `packages/core-runtime/src/search/structured/`                                                                          |
+| Shared contract, staff corpus, writers | `packages/core-runtime/src/search/foundation/`                                                                          |
+| Staff provisioning                     | `packages/core-runtime/src/modules/tenant-module-state-service.ts`, `search/foundation/staff-provisioning.ts`           |
+| OntOS Search module                    | `apps/shell-super-app/api/ontos-search/`                                                                                |
+| Staff contribution generator           | `scripts/scaffolding/governed-contribution/index-contribution.mts` (`pnpm scaffold:staff-index`)                        |
+| Owner staff writers                    | `verticals/<owner>/src/search/*.staff-index.ts` (generated), `src/services/*-staff-index.service.ts`                    |
+| Commerce Search                        | `verticals/commerce-search/src/{projection,query,configuration}/`                                                       |
+| Storefront edge                        | `packages/commerce-storefront-api-contracts/src/search.ts`, `verticals/commerce-storefront-api/api/ingress/search-*.ts` |
+| Cost recorder, worst-case fixture      | `packages/core-runtime/tests/support/search-cost-recorder.ts`, `search-worst-case-fixture.ts`                           |

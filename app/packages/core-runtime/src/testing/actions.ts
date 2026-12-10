@@ -41,6 +41,7 @@ import {
 } from '../db/database-identities.ts';
 import type { DatabaseIdentityEnrollment } from '../db/database-identities.ts';
 import { coreRelations } from '../db/schema.ts';
+import { openGovernedTransaction } from '../modules/application-composition-authority.ts';
 import { makeModuleEntrypointGateway } from '../modules/module-entrypoint-gateway.ts';
 import type { ModuleStateGateService } from '../modules/module-state-gate.ts';
 import { checkModuleEntrypoint, makeModuleStateSnapshot } from '../modules/module-state-gate.ts';
@@ -286,7 +287,10 @@ export interface ActionTestHarnessOptions extends Pick<
     readonly tenantId: string;
   }[];
   readonly tenantPermission?: ContextAccessDecision;
-  /** PostgreSQL's `transaction_timestamp()`, a clock apart from the Effect clock. Defaults to the epoch. */
+  /**
+   * PostgreSQL's trusted operation time: the `statement_timestamp()` the governed opener's scope read-back
+   * returns, a clock apart from the Effect clock. Defaults to the epoch.
+   */
   readonly transactionTime?: () => Date;
 }
 
@@ -783,13 +787,15 @@ const actionTestHarness = Effect.fn('ActionTestHarness.make')(
       databaseIdentities,
       // This scripted harness rejects owner SQL and tests the Action lifecycle only.
       lockAccessExecutionFence: options.lockAccessExecutionFence ?? (() => Effect.void),
-      lockCompositionAuthority: () => Effect.succeed([]),
       ...mandateOptions,
       moduleEntrypointGateway: makeModuleEntrypointGateway(moduleStateGate),
       moduleStateGate,
       onStage: (stage) => {
         stages.push(stage);
       },
+      // Unfenced: this scripted harness has no composition authority row.
+      openGovernedTransaction: (transaction, operationalScope, enrollment) =>
+        openGovernedTransaction(transaction, operationalScope, enrollment),
       ownerAuthorizationOverlay: scriptedOwnerOverlay,
       resolveServiceFactory,
       // A service fixture replaces only transaction-scoped acquisition. The original preparation
@@ -917,6 +923,7 @@ export {
   LiveOperationFixtureBootstrapResponseSchema,
 } from './live-operations.ts';
 export type { LiveOperationFixtureRuntimeHandoff, LiveOperationFixtureBootstrapRequest } from './live-operations.ts';
+export { provisionFixtureStaffSearch, reconcileFixtureStaffSearch } from './staff-search-provisioning.ts';
 
 /** Test-owned access to the original registration, without publishing private storage in production. */
 export { createActionCollector } from '../actions/collector.ts';

@@ -7,6 +7,8 @@ import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
 import { PartySearchResultViewSchema } from '../domain/search-result.ts';
 
+import { SearchTransportHeadersSchema } from './search-headers.ts';
+
 export const PartiesProviderRequestSchema = Schema.Struct({
   includeArchived: Schema.optionalKey(Schema.Boolean),
   query: CoreSearchQueryTextSchema,
@@ -36,20 +38,23 @@ export const PartiesProviderPolicyConflictProblemSchema = makeProblemDetailsSche
 export const PartiesProviderInternalProblemSchema = makeProblemDetailsSchema('PartiesProviderInternalProblem', 500);
 
 export const PartiesSearchApi = HttpApi.make('PartiesSearchApi').add(
-  HttpApiGroup.make('partiesSearch').add(
-    HttpApiEndpoint.post('execute', '/party.registry/search/parties', {
-      error: [
-        PartiesProviderInvalidProblemSchema,
-        PartiesProviderAuthenticationProblemSchema,
-        PartiesProviderForbiddenProblemSchema,
-        PartiesProviderNotFoundProblemSchema,
-        PartiesProviderPolicyConflictProblemSchema,
-        PartiesProviderPolicyProblemSchema,
-        PartiesProviderUnavailableProblemSchema,
-        PartiesProviderInternalProblemSchema,
-      ],
-      payload: PartiesProviderRequestSchema,
-      success: PartiesProviderResponseSchema,
-    }),
-  ),
+  HttpApiGroup.make('partiesSearch')
+    .add(
+      HttpApiEndpoint.post('execute', '/party.registry/search/parties', {
+        error: [
+          PartiesProviderInvalidProblemSchema,
+          PartiesProviderAuthenticationProblemSchema,
+          PartiesProviderForbiddenProblemSchema,
+          PartiesProviderNotFoundProblemSchema,
+          PartiesProviderPolicyConflictProblemSchema,
+          PartiesProviderPolicyProblemSchema,
+          PartiesProviderUnavailableProblemSchema,
+          PartiesProviderInternalProblemSchema,
+        ],
+        headers: SearchTransportHeadersSchema,
+        payload: PartiesProviderRequestSchema,
+        success: PartiesProviderResponseSchema,
+      }),
+    )
+    .annotate(HttpApi.SuccessParseOptions, { onExcessProperty: 'error' }),
 );

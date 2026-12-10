@@ -1,5 +1,5 @@
 import type { ScopedRoutineInvoker } from '@app/core-runtime';
-import { Effect } from 'effect';
+import { DateTime, Effect } from 'effect';
 import type { Option } from 'effect';
 import type { CounterpartyAccessInvitation } from '../../shared/domain/invitation-contract.ts';
 import { invitationHasUniquePermissions } from '../../shared/domain/invitation-contract.ts';
@@ -13,7 +13,30 @@ import type { InvitationCommunicationObservation } from '../invitation-communica
 import type { CounterpartyInvitationDeliveryRequest } from '../../shared/domain/access-port.ts';
 import { permissionAllowsScope, permissionDescriptor } from '../../shared/domain/permission-catalog.ts';
 
-export const validateInvitationIntent = (
+/** Product-owner decision of 8 December 2026: an invitation lives at most this long from the moment it is created. */
+const INVITATION_MAX_LIFETIME = { days: 7 } as const;
+
+const invalidExpiry = (reason: string) =>
+  Effect.fail(new CounterpartyAccessContractViolation({ code: 'invitation_invalid', reason }));
+
+/**
+ * An invitation lapses after now and no later than 7 days from now. Any other expiry is refused as invalid input,
+ * never as unavailable.
+ */
+const requireExpiryWithinLifetime = (expiresAt: string): Effect.Effect<void, CounterpartyAccessContractViolation> =>
+  DateTime.now.pipe(
+    Effect.flatMap((now) => {
+      // all are canonical UTC instants (`2026-12-15T10:00:00.000Z`), so they order as strings, as the owner's own checks do
+      if (expiresAt <= DateTime.formatIso(now)) {
+        return invalidExpiry('An invitation must expire in the future');
+      }
+      return expiresAt > DateTime.formatIso(DateTime.add(now, INVITATION_MAX_LIFETIME))
+        ? invalidExpiry('An invitation must expire no later than 7 days from now')
+        : Effect.void;
+    }),
+  );
+
+const validatePermissionIntent = (
   invitation: Pick<CounterpartyAccessInvitation, 'intendedPermissions' | 'scope'>,
 ): Effect.Effect<void, CounterpartyAccessContractViolation> => {
   if (!invitationHasUniquePermissions(invitation.intendedPermissions)) {
@@ -40,6 +63,11 @@ export const validateInvitationIntent = (
   }
   return Effect.void;
 };
+
+export const validateInvitationIntent = (
+  invitation: Pick<CounterpartyAccessInvitation, 'expiresAt' | 'intendedPermissions' | 'scope'>,
+): Effect.Effect<void, CounterpartyAccessContractViolation> =>
+  validatePermissionIntent(invitation).pipe(Effect.andThen(requireExpiryWithinLifetime(invitation.expiresAt)));
 
 /**
  * The contact an invitation MESSAGE can be sent to, when the delivery binding names one (#1405). Create and Resend accept

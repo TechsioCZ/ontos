@@ -5,8 +5,11 @@
   "exports": {
     "./api": "./shared/api.ts",
     "./api/assortment-fixture-market-association": "./shared/apis/assortment-fixture-market-association.ts",
+    "./api/current-market-catalog": "./shared/apis/current-market-catalog.ts",
     "./api/client": "./src/api/commerce-market-catalog-client.ts",
     "./api/eligible-market-tuples": "./shared/apis/eligible-market-tuples.ts",
+    "./api/guest-projection-market-tuple": "./shared/apis/guest-projection-market-tuple.ts",
+    "./api/guest-projection-market-tuple-client": "./src/api/guest-projection-market-tuple-client.ts",
     "./api/pricing-current-market-evidence": "./shared/apis/pricing-current-market-evidence.ts",
     "./api/pricing-current-market-evidence-client": "./src/api/pricing-current-market-evidence-client.ts",
     "./api/resolve-commerce-market": "./shared/apis/resolve-commerce-market.ts",

@@ -1,7 +1,7 @@
 import { Schema } from 'effect';
 
 import { CategoryReasonSchema } from './create-product-category.ts';
-import { ProductCategoryRefSchema } from '../resources/product-category.ts';
+import { ProductCategoryRefSchema } from '@app/catalog-selection-contracts/resources/product-category';
 import { ProductRefSchema } from '@app/catalog-selection-contracts/resources/product';
 
 export const RemoveProductCategoryAssignmentPayloadSchema = Schema.Struct({

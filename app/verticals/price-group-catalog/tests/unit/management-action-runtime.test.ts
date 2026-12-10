@@ -42,6 +42,7 @@ import {
 } from '../../../../packages/core-runtime/tests/support/outbox-worker-composition.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 import { priceGroupCatalogRegistration } from '../../vertical.registration.ts';
+import { withUnrecordedStaffWrites } from '../support/unrecorded-staff-writers.ts';
 import type { CreatePriceGroupDefinitionRevisionPayload } from '../../shared/actions/create-price-group-definition-revision.ts';
 import type { CreatePriceGroupPayload } from '../../shared/actions/create-price-group.ts';
 import type { RetirePriceGroupPayload } from '../../shared/actions/retire-price-group.ts';
@@ -344,7 +345,8 @@ const makeHarness = Effect.fn(function* makeHarness(options: HarnessOptions = {}
         rollbackCount += 1;
       }
       if (sql.includes("current_setting('transaction_isolation')")) {
-        return Effect.succeed([{ isolation: 'read committed' }]);
+        // The governed opener's fence statement also reports the connected role.
+        return Effect.succeed([{ isolation: 'read committed', role: 'ontos_runtime' }]);
       }
       if (sql.includes('pg_advisory_xact_lock_shared')) {
         return Effect.succeed([]);
@@ -495,26 +497,32 @@ const makeHarness = Effect.fn(function* makeHarness(options: HarnessOptions = {}
     principal: typeof legalPrincipal = tenantPrincipal,
     candidate: CreatePriceGroupPayload = createPayload,
   ) =>
-    runtime.runAction({
-      payload: candidate,
-      principal: trustVerifiedGatewayPrincipalContext(principal, approvedComposition.composition.revision),
-      registration: createRegistration,
-      transport: { correlationId: 'create-price-group', idempotencyKey: 'create-dealer' },
-    });
+    runtime
+      .runAction({
+        payload: candidate,
+        principal: trustVerifiedGatewayPrincipalContext(principal, approvedComposition.composition.revision),
+        registration: createRegistration,
+        transport: { correlationId: 'create-price-group', idempotencyKey: 'create-dealer' },
+      })
+      .pipe(withUnrecordedStaffWrites);
   const runRevision = (candidate: CreatePriceGroupDefinitionRevisionPayload = revisionPayload) =>
-    runtime.runAction({
-      payload: candidate,
-      principal: admittedTenantPrincipal,
-      registration: revisionRegistration,
-      transport: { correlationId: 'revise-price-group', idempotencyKey: 'revise-dealer' },
-    });
+    runtime
+      .runAction({
+        payload: candidate,
+        principal: admittedTenantPrincipal,
+        registration: revisionRegistration,
+        transport: { correlationId: 'revise-price-group', idempotencyKey: 'revise-dealer' },
+      })
+      .pipe(withUnrecordedStaffWrites);
   const runRetirement = (candidate: RetirePriceGroupPayload = retirementPayload) =>
-    runtime.runAction({
-      payload: candidate,
-      principal: admittedTenantPrincipal,
-      registration: retirementRegistration,
-      transport: { correlationId: 'retire-price-group', idempotencyKey: 'retire-dealer' },
-    });
+    runtime
+      .runAction({
+        payload: candidate,
+        principal: admittedTenantPrincipal,
+        registration: retirementRegistration,
+        transport: { correlationId: 'retire-price-group', idempotencyKey: 'retire-dealer' },
+      })
+      .pipe(withUnrecordedStaffWrites);
 
   return {
     askedCapabilities: () =>
@@ -536,18 +544,12 @@ const makeHarness = Effect.fn(function* makeHarness(options: HarnessOptions = {}
 });
 
 describe('Price Group management Actions through the Core runtime', () => {
-  it.effect('rejects a forbidden legal-entity context before service or handler resolution', () =>
-    Effect.gen(function* rejectInvalidTrustedScope() {
-      // A cross-Tenant payload is refused by the owner persistence that reads it
-      // (`price-group-catalog-persistence.test.ts`); v2 carries no per-record target that could.
+  it.effect('runs a caller that selects a legal entity in the Tenant context of the tenant-scoped Action', () =>
+    Effect.gen(function* tenantContextFromCompany() {
       const legalEntity = yield* makeHarness();
-      const legalEntityFailure = yield* Effect.flip(legalEntity.runCreate(legalPrincipal));
-      expect(Predicate.isTagged(legalEntityFailure, 'OperationContextInvalid')).toBe(true);
-      expect(legalEntity.counts()).toMatchObject({
-        createInvocationCount: 0,
-        handlerResolutionCount: 0,
-        serviceResolutionCount: 0,
-      });
+      yield* legalEntity.runCreate(legalPrincipal);
+      expect(legalEntity.counts()).toMatchObject({ handlerResolutionCount: 1, serviceResolutionCount: 1 });
+      expect(legalEntity.successfulFlushes).toHaveLength(1);
     }),
   );
 

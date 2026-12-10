@@ -13,39 +13,43 @@ import type { VerticalRuntimeRegistrationInput } from '@app/core-runtime';
 import { Result, Schema } from 'effect';
 // <generated-module-manifest-imports>
 import { activateMarketAction } from './src/actions/activate-market.action.ts';
+import { ActivateMarketActionApi } from './shared/apis/activate-market-action.ts';
 import { associateStorefrontAction } from './src/actions/associate-storefront.action.ts';
+import { AssociateStorefrontActionApi } from './shared/apis/associate-storefront-action.ts';
+import { AssortmentFixtureMarketAssociationApi } from './shared/apis/assortment-fixture-market-association.ts';
+import { assortmentFixtureMarketAssociationRead } from './src/api/assortment-fixture-market-association.read.ts';
 import { createMarketAction } from './src/actions/create-market.action.ts';
+import { CreateMarketActionApi } from './shared/apis/create-market-action.ts';
 import { CurrentMarketCatalogApi } from './shared/apis/current-market-catalog.ts';
+import { currentMarketCatalogRead } from './src/api/current-market-catalog.read.ts';
 import { EligibleMarketTuplesApi } from './shared/apis/eligible-market-tuples.ts';
 import { MarketAdministrationApi } from './shared/apis/market-administration.ts';
+import { eligibleMarketTuplesRead } from './src/api/eligible-market-tuples.read.ts';
+import { GuestProjectionMarketTupleApi } from './shared/apis/guest-projection-market-tuple.ts';
+import { guestProjectionMarketTupleRead } from './src/api/guest-projection-market-tuple.read.ts';
+import { ListMarketsApi } from './shared/apis/list-markets.ts';
+import { listMarketsRead } from './src/api/list-markets.read.ts';
 import { manageMarketRetirementAdmissionAction } from './src/actions/manage-market-retirement-admission.action.ts';
 import { MarketHistoryApi } from './shared/apis/market-history.ts';
 import { MarketRetirementEffectRecoveryApi } from './shared/apis/market-retirement-effect-recovery.ts';
 import { PricingCurrentMarketEvidenceApi } from './shared/apis/pricing-current-market-evidence.ts';
+import { pricingCurrentMarketEvidenceRead } from './src/api/pricing-current-market-evidence.read.ts';
 import { removeStorefrontAssociationAction } from './src/actions/remove-storefront-association.action.ts';
 import { requestSearchRebuildAction } from './src/actions/request-search-rebuild.action.ts';
-import { ResolveCommerceMarketApi } from './shared/apis/resolve-commerce-market.ts';
-import { retireMarketAction } from './src/actions/retire-market.action.ts';
-import { reviseMarketDefinitionAction } from './src/actions/revise-market-definition.action.ts';
-import { reviseStorefrontAssociationAction } from './src/actions/revise-storefront-association.action.ts';
-import { suspendMarketAction } from './src/actions/suspend-market.action.ts';
-import { VerifyMarketEligibilityV1Api } from './shared/apis/verify-market-eligibility-v1.ts';
-import { currentMarketCatalogRead } from './src/api/current-market-catalog.read.ts';
-import { eligibleMarketTuplesRead } from './src/api/eligible-market-tuples.read.ts';
-import { resolveCommerceMarketRead } from './src/api/resolve-commerce-market.read.ts';
-import { verifyMarketEligibilityV1Read } from './src/api/verify-market-eligibility-v1.read.ts';
-import { pricingCurrentMarketEvidenceRead } from './src/api/pricing-current-market-evidence.read.ts';
-import { ActivateMarketActionApi } from './shared/apis/activate-market-action.ts';
-import { AssociateStorefrontActionApi } from './shared/apis/associate-storefront-action.ts';
-import { CreateMarketActionApi } from './shared/apis/create-market-action.ts';
 import { RemoveStorefrontAssociationActionApi } from './shared/apis/remove-storefront-association-action.ts';
-import { RequestSearchRebuildActionApi } from './shared/apis/request-search-rebuild-action.ts';
+import { ResolveCommerceMarketApi } from './shared/apis/resolve-commerce-market.ts';
+import { resolveCommerceMarketRead } from './src/api/resolve-commerce-market.read.ts';
+import { retireMarketAction } from './src/actions/retire-market.action.ts';
 import { RetireMarketActionApi } from './shared/apis/retire-market-action.ts';
+import { reviseMarketDefinitionAction } from './src/actions/revise-market-definition.action.ts';
 import { ReviseMarketDefinitionActionApi } from './shared/apis/revise-market-definition-action.ts';
+import { reviseStorefrontAssociationAction } from './src/actions/revise-storefront-association.action.ts';
 import { ReviseStorefrontAssociationActionApi } from './shared/apis/revise-storefront-association-action.ts';
+import { suspendMarketAction } from './src/actions/suspend-market.action.ts';
 import { SuspendMarketActionApi } from './shared/apis/suspend-market-action.ts';
-import { AssortmentFixtureMarketAssociationApi } from './shared/apis/assortment-fixture-market-association.ts';
-import { assortmentFixtureMarketAssociationRead } from './src/api/assortment-fixture-market-association.read.ts';
+import { VerifyMarketEligibilityV1Api } from './shared/apis/verify-market-eligibility-v1.ts';
+import { verifyMarketEligibilityV1Read } from './src/api/verify-market-eligibility-v1.read.ts';
+import { RequestSearchRebuildActionApi } from './shared/apis/request-search-rebuild-action.ts';
 // </generated-module-manifest-imports>
 // <generated-module-registration-imports>
 import { projectMarketActivatedToSearchWorker } from './src/workers/project-market-activated-to-search.worker.ts';
@@ -114,6 +118,8 @@ export const commerceMarketCatalogRuntimeManifest: VerticalRuntimeRegistrationIn
       'create-market-action': CreateMarketActionApi,
       'current-market-catalog': CurrentMarketCatalogApi,
       'eligible-market-tuples': EligibleMarketTuplesApi,
+      'guest-projection-market-tuple': GuestProjectionMarketTupleApi,
+      'list-markets': ListMarketsApi,
       'market-administration': MarketAdministrationApi,
       'market-history': MarketHistoryApi,
       'market-retirement-effect-recovery': MarketRetirementEffectRecoveryApi,
@@ -132,10 +138,21 @@ export const commerceMarketCatalogRuntimeManifest: VerticalRuntimeRegistrationIn
     operationContracts: [
       // <generated-module-manifest-operation-contracts>
       {
+        apiKey: 'activate-market-action',
+        operationKey: 'activateMarketAction.execute',
+        registration: activateMarketAction,
+      },
+      {
+        apiKey: 'associate-storefront-action',
+        operationKey: 'associateStorefrontAction.execute',
+        registration: associateStorefrontAction,
+      },
+      {
         apiKey: 'assortment-fixture-market-association',
         operationKey: 'assortmentFixtureMarketAssociation.execute',
         registration: assortmentFixtureMarketAssociationRead,
       },
+      { apiKey: 'create-market-action', operationKey: 'createMarketAction.execute', registration: createMarketAction },
       {
         apiKey: 'current-market-catalog',
         operationKey: 'currentMarketCatalog.execute',
@@ -147,31 +164,16 @@ export const commerceMarketCatalogRuntimeManifest: VerticalRuntimeRegistrationIn
         registration: eligibleMarketTuplesRead,
       },
       {
-        apiKey: 'resolve-commerce-market',
-        operationKey: 'resolveCommerceMarket.execute',
-        registration: resolveCommerceMarketRead,
+        apiKey: 'guest-projection-market-tuple',
+        operationKey: 'guestProjectionMarketTuple.execute',
+        registration: guestProjectionMarketTupleRead,
       },
-      {
-        apiKey: 'verify-market-eligibility-v1',
-        operationKey: 'verifyMarketEligibilityV1.execute',
-        registration: verifyMarketEligibilityV1Read,
-      },
+      { apiKey: 'list-markets', operationKey: 'listMarkets.execute', registration: listMarketsRead },
       {
         apiKey: 'pricing-current-market-evidence',
         operationKey: 'pricingCurrentMarketEvidence.execute',
         registration: pricingCurrentMarketEvidenceRead,
       },
-      {
-        apiKey: 'activate-market-action',
-        operationKey: 'activateMarketAction.execute',
-        registration: activateMarketAction,
-      },
-      {
-        apiKey: 'associate-storefront-action',
-        operationKey: 'associateStorefrontAction.execute',
-        registration: associateStorefrontAction,
-      },
-      { apiKey: 'create-market-action', operationKey: 'createMarketAction.execute', registration: createMarketAction },
       {
         apiKey: 'remove-storefront-association-action',
         operationKey: 'removeStorefrontAssociationAction.execute',
@@ -181,6 +183,11 @@ export const commerceMarketCatalogRuntimeManifest: VerticalRuntimeRegistrationIn
         apiKey: 'request-search-rebuild-action',
         operationKey: 'requestSearchRebuildAction.execute',
         registration: requestSearchRebuildAction,
+      },
+      {
+        apiKey: 'resolve-commerce-market',
+        operationKey: 'resolveCommerceMarket.execute',
+        registration: resolveCommerceMarketRead,
       },
       { apiKey: 'retire-market-action', operationKey: 'retireMarketAction.execute', registration: retireMarketAction },
       {
@@ -197,6 +204,11 @@ export const commerceMarketCatalogRuntimeManifest: VerticalRuntimeRegistrationIn
         apiKey: 'suspend-market-action',
         operationKey: 'suspendMarketAction.execute',
         registration: suspendMarketAction,
+      },
+      {
+        apiKey: 'verify-market-eligibility-v1',
+        operationKey: 'verifyMarketEligibilityV1.execute',
+        registration: verifyMarketEligibilityV1Read,
       },
       // </generated-module-manifest-operation-contracts>
     ],
@@ -466,9 +478,11 @@ export const commerceMarketCatalogRuntimeDeclaration: VerticalRuntimeRegistratio
     assortmentFixtureMarketAssociationRead,
     currentMarketCatalogRead,
     eligibleMarketTuplesRead,
+    guestProjectionMarketTupleRead,
+    listMarketsRead,
+    pricingCurrentMarketEvidenceRead,
     resolveCommerceMarketRead,
     verifyMarketEligibilityV1Read,
-    pricingCurrentMarketEvidenceRead,
     // </generated-module-registration-reads>
   ],
 };

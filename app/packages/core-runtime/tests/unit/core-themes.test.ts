@@ -16,7 +16,6 @@ import { tenantThemeRead } from '../../src/generated-reads/tenant-theme.ts';
 import { attachTenantThemeAction, coreActionCatalog, saveTenantThemeAction } from '../../src/index.ts';
 import { isGenuineCoreOperation } from '../../src/modules/module-operation-execution.ts';
 import type { OperationalScope } from '../../src/operations/context.ts';
-import { OperationContextInvalid } from '../../src/operations/operation-context-invalid.ts';
 import { ReadHandlerUnavailable } from '../../src/reads/errors.ts';
 import { AttachTenantThemePayloadSchema } from '../../src/themes/contract.ts';
 import type { TenantThemeDefinition } from '../../src/themes/contract.ts';
@@ -231,10 +230,10 @@ it.layer(TenantThemeKitLive)('with the kit bound as the Shell binds it', (suite)
 
   /*
    * Both Actions through the real Action runtime, as the Shell calls them for an administrator who has a company
-   * selected. They are tenant-wide (`forbidden` company scope), so the runtime refuses a principal that carries one:
-   * the Shell drops the selected company, as it does for the tenant theme read.
+   * selected. They are tenant-wide (`forbidden` company scope), so the runtime runs them in the Tenant context
+   * whatever company the principal carries, as their access gate decides them.
    */
-  suite.effect('saves and attaches for an administrator with a company selected once the company is dropped', () =>
+  suite.effect('saves and attaches for an administrator with a company selected, in the Tenant context', () =>
     Effect.gen(function* administratorWithCompany() {
       const kit = yield* TenantThemeKit;
       const store = memoryThemes();
@@ -249,31 +248,20 @@ it.layer(TenantThemeKitLive)('with the kit bound as the Shell binds it', (suite)
         ...Struct.omit(scope, ['correlationId']),
         legalEntityId: '00000000-0000-4000-8000-000000000003',
       });
-      const tenantWide = Struct.omit(withCompany, ['legalEntityId']);
 
-      const refused = yield* harness.runtime
-        .runAction({
+      expect(
+        yield* harness.runtime.runAction({
           payload: acme,
           principal: withCompany,
           registration: saveTenantThemeAction,
           transport: themeTransport('save-with-company'),
-        })
-        .pipe(Effect.flip);
-      expect(Schema.is(OperationContextInvalid)(refused)).toBe(true);
-      expect(store.themes.size).toBe(0);
-
-      expect(
-        yield* harness.runtime.runAction({
-          payload: acme,
-          principal: tenantWide,
-          registration: saveTenantThemeAction,
-          transport: themeTransport('save'),
         }),
       ).toEqual({ themeKey: 'acme' });
+      expect(store.themes.size).toBe(1);
       expect(
         yield* harness.runtime.runAction({
           payload: yield* Schema.decodeEffect(AttachTenantThemePayloadSchema)({ themeKey: 'acme' }),
-          principal: tenantWide,
+          principal: withCompany,
           registration: attachTenantThemeAction,
           transport: themeTransport('attach'),
         }),

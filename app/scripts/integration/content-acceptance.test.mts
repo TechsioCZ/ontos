@@ -568,10 +568,10 @@ it.layer(world, { excludeTestServices: true, timeout: 600_000 })('D23 Content co
     () =>
       Effect.gen(function* createEditPublishRead() {
         const j = yield* openCase('C4-01');
-        // A browser session's assertion names the selected company, which no Tenant-level operation accepts.
+        // A browser session's assertion names the selected company; a Tenant-level operation runs in the Tenant
+        // context whatever company is selected, as its access gate decides it.
         const browser = yield* j.action('browser', 'create-content', { internalName: 'Browser', kind: 'PAGE' });
-        expect(browser.status, browser.text).toBe(403);
-        expect(browser.body).toMatchObject({ code: 'operation_context_invalid' });
+        expect(browser.status, browser.text).toBe(200);
 
         const page = yield* j.newVariant('PAGE');
         const first = yield* j.save(page, textPage('O nás', 'Rodinná dílna od roku 1998.'), {

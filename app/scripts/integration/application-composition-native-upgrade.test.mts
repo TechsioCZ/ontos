@@ -4,7 +4,7 @@ import { sql } from 'drizzle-orm';
 import { DateTime, Effect, FileSystem, Layer, Path, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
-import { CoreDatabase, makeCoreDatabase } from '../../packages/core-runtime/src/db/client.ts';
+import { CoreDatabase, makeCoreDatabase, DATABASE_POOLS } from '../../packages/core-runtime/src/db/client.ts';
 import { applicationCompositionAuthority } from '../../packages/core-runtime/src/db/schema.ts';
 import {
   LegacyCompletionPublication,
@@ -34,7 +34,7 @@ const fixture = Effect.gen(function* baseCoreFixture() {
     mode: 'empty',
     purpose: 'stabilization-1258-privacy-drain',
   });
-  const database = yield* makeCoreDatabase(isolated.connections.admin);
+  const database = yield* makeCoreDatabase(isolated.connections.admin, DATABASE_POOLS.operator);
   const filesystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const directory = yield* filesystem.makeTempDirectoryScoped({ prefix: 'composition-base-schema-' });

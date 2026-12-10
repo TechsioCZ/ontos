@@ -10,13 +10,14 @@ import type { GateCarrier } from '../access/enforcement/contract.ts';
 import type { OwnerAuthorizationInput, OwnerAuthorizationOverlay } from '../access/enforcement/owner-overlay.ts';
 import type { ActionPolicyTarget } from '../actions/policy.ts';
 import type { CoreTransaction } from '../db/types.ts';
+import type { OwnerTransactionOpening } from '../execution/contract.ts';
 import type { KernelSessions } from '../execution/kernel-sessions.ts';
 import type { BoundAccessGate } from '../operations/access-gate.ts';
 import type { OperationalScope } from '../operations/context.ts';
 import type { LegalEntityScope } from '../operations/legal-entity-scope.ts';
 import type { ExecutionFacts, RequestExecution } from '../sdk/index.ts';
 import type { AccessAnswers, AccessQuestions } from '../sdk/read.ts';
-import type { ReadRegistration } from './definition.ts';
+import type { ReadRegistration, ShellSystemReadAccess } from './definition.ts';
 import type { ReadCoreError } from './errors.ts';
 import type { ReadRunEvidence } from './run-evidence.ts';
 
@@ -104,6 +105,16 @@ export interface RunFormReadInput {
   readonly permissionTargetMetadata: ActionPolicyTarget;
   readonly queryHash: string | undefined;
   readonly scope: OperationalScope;
+  /**
+   * Present exactly for a registered Shell system read (decision 14): binds the read's access gate to one
+   * owner transaction after its owner rule allowed it, in that transaction's scope and at its trusted
+   * `operationAt`, usable only while that transaction's body runs. The service factory receives it as its
+   * fifth argument; no other read ever does.
+   */
+  readonly shellAccess?: (
+    opening: OwnerTransactionOpening,
+    scope: OperationalScope,
+  ) => ShellSystemReadAccess | undefined;
   /** True when the access gate decided this read: `deniedFieldPaths` is then handed to `run`. */
   readonly usesAccessGate: boolean;
   /** The main decision and carrier, for the scoped workload admission seal (as today). */
@@ -113,7 +124,8 @@ export interface RunFormReadInput {
 /**
  * Runs a `{ run }` read after admission (`reads/run-form.ts`). Obligations, in order:
  *
- * 1. Builds the `OwnerBinding`: `build` = the read's service factory closed over `listAccess`;
+ * 1. Builds the `OwnerBinding`: `build` = the read's service factory closed over `listAccess` and, for a
+ *    registered Shell system read, the access gate `shellAccess` binds to that owner transaction;
  *    `decide` = `OwnerAuthorizationOverlay.authorize(sealed, { ...ownerQuestion, operationAt })`;
  *    `seal` = `bindScopedWorkloadAdmission(tx, { carrier, scope }, decision)`. `callerSource` is
  *    `{ _tag: 'RequestPrincipal', principal: scope, audience }`: the very scope object the lease was opened

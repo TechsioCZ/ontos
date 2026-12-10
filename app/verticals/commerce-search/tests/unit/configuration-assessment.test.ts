@@ -1,0 +1,653 @@
+import { MorphologyIdentitySchema } from '@app/core-runtime/search/lexical/contracts';
+import { coreSearchStableJson } from '@app/core-runtime/search/structured/contracts';
+import { Effect, Result, Schema } from 'effect';
+import { expect, it } from 'effect-rstest';
+
+import { ValidationVerdictSchema } from '../../shared/actions/validate-search-configuration.ts';
+import { AttributeDefinitionRefSchema, ConfigurationScopeSchema } from '../../shared/configuration/policy.ts';
+import { commerceSearchCapabilityStates } from '../../src/capabilities/registry.ts';
+import {
+  assessConfigurationReadiness,
+  deriveConfigurationLifecycle,
+} from '../../src/configuration/lifecycle/assessment.ts';
+import type {
+  AssessConfigurationReadinessInput,
+  ProfileLaneRequest,
+} from '../../src/configuration/lifecycle/assessment.ts';
+import {
+  ReadinessBasisSchema,
+  ReadinessLaneIdSchema,
+  ReadinessSliceIdSchema,
+} from '../../src/configuration/lifecycle/contracts.ts';
+import { discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
+import { effectiveCapabilityRequirements, resolveEffectivePolicy } from '../../src/configuration/policy/effective.ts';
+import type { SearchOptionsPatch } from '../../src/configuration/policy/schema.ts';
+
+const scope = Schema.decodeUnknownSync(ConfigurationScopeSchema)({
+  languageTag: 'en',
+  storefrontAppId: 'kitchen-shop',
+  tenantId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+});
+const installed = { adapterRevision: 'v1', kind: 'installed' } as const;
+const policyWith = (options: SearchOptionsPatch) =>
+  ({
+    businessDefaults: discoveryDefaultsV1,
+    revisionId: 'revision-1',
+    section: { layers: [{ kind: 'TENANT', options }], schemaVersion: 1 },
+  }) as const;
+const slice = (name: string) =>
+  ({
+    currentLanes: [],
+    metricBindings: {},
+    metrics: [],
+    servingLaneId: null,
+    sliceId: ReadinessSliceIdSchema.make(name),
+    state: 'ACTIVE',
+  }) as const;
+const fixture = Effect.fn('test.assessmentFixture')(function* fixture() {
+  const policy = policyWith({});
+  const baseline = yield* resolveEffectivePolicy({ ...policy, scope });
+  const { catalogUses } = yield* effectiveCapabilityRequirements(baseline);
+  return {
+    capabilities: {
+      ...commerceSearchCapabilityStates,
+      'catalog.category-public': installed,
+      'catalog.search-source': installed,
+      'content.publication': installed,
+      'pricing.listing-price': installed,
+    },
+    lexiconBounds: { maxAlternatives: 4, maxDirections: 10, maxPhraseTokens: 4, maxRules: 20 },
+    lexiconSection: { layers: [], schemaVersion: 1 },
+    policy,
+    retiredRuleIds: [],
+    retirementRevision: '0',
+    scopes: [
+      {
+        analyzer: { id: 'core.fold-only', version: 'v1' },
+        catalog: { grants: catalogUses, protectedIdentityTerms: ['SKU-42'], revision: 'catalog-1' },
+        merchandisingRules: [],
+        profileAnalyzer: { kind: 'none' },
+        scope: { languageTag: scope.languageTag, storefrontAppId: scope.storefrontAppId },
+        slices: [slice('slice-1'), slice('slice-2')],
+      },
+    ],
+    target: { kind: 'TENANT' },
+    tenantId: scope.tenantId,
+  } satisfies AssessConfigurationReadinessInput;
+});
+const withVerified = (input: AssessConfigurationReadinessInput, requests: readonly ProfileLaneRequest[]) => ({
+  ...input,
+  scopes: input.scopes.map((entry) => ({
+    ...entry,
+    slices: entry.slices.map((candidate) => ({
+      ...candidate,
+      currentLanes: requests.flatMap(({ attributeRoleBindings, profileFingerprint, sliceId }) =>
+        sliceId === candidate.sliceId
+          ? [
+              {
+                attributeRoleBindings,
+                laneId: ReadinessLaneIdSchema.make(`lane-${sliceId}`),
+                profileFingerprint,
+                state: 'VERIFIED' as const,
+              },
+            ]
+          : [],
+      ),
+    })),
+  })),
+});
+
+it.effect('blocks on an unavailable required capability and never treats an empty affected set as ready', () =>
+  Effect.gen(function* blocksMissingReadiness() {
+    const input = yield* fixture();
+    const { laneRequests } = yield* assessConfigurationReadiness(input);
+    const readyInputs = withVerified(input, laneRequests);
+    const blocked = yield* assessConfigurationReadiness({
+      ...readyInputs,
+      capabilities: commerceSearchCapabilityStates,
+    });
+    expect(blocked.outcome).toBe('BLOCKED');
+    expect(blocked.problems).toEqual(['CAPABILITY_NOT_INSTALLED']);
+    const empty = yield* assessConfigurationReadiness({ ...input, scopes: [] });
+    expect(empty.outcome).toBe('BLOCKED');
+    expect(empty.problems).toEqual(['NO_ACTIVE_SLICE']);
+    const decode = Schema.decodeUnknownEffect(ValidationVerdictSchema, { onExcessProperty: 'error' });
+    const { outcome, problems, warnings } = empty;
+    const verdict = { outcome, problems, warnings };
+    expect(yield* decode(verdict)).toEqual(verdict);
+    yield* Effect.forEach(
+      ['CATALOG_USE_NOT_GRANTED', 'INVALID_LEXICON', 'INVALID_MERCHANDISING', 'INVALID_OPTIONS'],
+      (code) =>
+        Effect.gen(function* decodesProducerCode() {
+          const producerVerdict = { outcome: 'BLOCKED', problems: [code], warnings };
+          expect(yield* decode(producerVerdict)).toEqual(producerVerdict);
+        }),
+    );
+    expect(Result.isFailure(yield* Effect.result(decode({ ...verdict, problems: ['NOT_A_VALIDATION_CODE'] })))).toBe(
+      true,
+    );
+  }),
+);
+
+it.effect('requires a newly verified profile for every affected slice, but not for changed class weights', () =>
+  Effect.gen(function* requiresEveryLane() {
+    const input = yield* fixture();
+    const baseline = yield* assessConfigurationReadiness(input);
+    const readyInputs = withVerified(input, baseline.laneRequests);
+    const weighted = yield* assessConfigurationReadiness({
+      ...readyInputs,
+      policy: policyWith({ classWeights: { A: 950 } }),
+    });
+    expect(weighted.outcome).toBe('READY');
+    expect(weighted.laneRequests).toEqual([]);
+    const changedInputs = {
+      ...readyInputs,
+      policy: policyWith({ fields: [{ key: { kind: 'PRODUCT_TITLE' }, typo: false }] }),
+    };
+    const changed = yield* assessConfigurationReadiness(changedInputs);
+    expect(changed.outcome).toBe('BLOCKED');
+    expect(changed.problems).toEqual(['PROFILE_GENERATION_REQUIRED']);
+    expect(changed.laneRequests).toHaveLength(2);
+    const partial = yield* assessConfigurationReadiness(withVerified(changedInputs, changed.laneRequests.slice(0, 1)));
+    expect(partial.laneRequests.map(({ sliceId }) => sliceId)).toEqual(['slice-2']);
+    expect(partial.problems).toEqual(['PROFILE_GENERATION_REQUIRED']);
+    const ready = yield* assessConfigurationReadiness(withVerified(changedInputs, changed.laneRequests));
+    expect(ready.outcome).toBe('READY');
+    expect(yield* Schema.decodeUnknownEffect(ReadinessBasisSchema, { onExcessProperty: 'error' })(ready.basis)).toEqual(
+      ready.basis,
+    );
+  }),
+);
+
+it.effect('reuses verified lanes for a tenant-owned merchandising-only revision', () =>
+  Effect.gen(function* reusesMerchandisingLane() {
+    const input = yield* fixture();
+    const first = yield* assessConfigurationReadiness(input);
+    const readyInputs = withVerified(input, first.laneRequests);
+    const ready = yield* assessConfigurationReadiness(readyInputs);
+    const edited = yield* assessConfigurationReadiness({
+      ...readyInputs,
+      policy: { ...input.policy, revisionId: 'revision-2' },
+      scopes: readyInputs.scopes.map((entry) => ({
+        ...entry,
+        merchandisingRules: [
+          {
+            amount: 100,
+            id: 'boost-1',
+            kind: 'BOOST',
+            priority: 0,
+            revision: '1',
+            selector: {
+              kind: 'PRODUCT',
+              ref: {
+                moduleId: 'commerce.catalog',
+                resourceId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+                resourceType: 'commerce.catalog.product',
+                tenantId: scope.tenantId,
+              },
+            },
+          },
+        ],
+      })),
+    });
+    expect(ready.outcome).toBe('READY');
+    expect(edited.outcome).toBe('READY');
+    expect(edited.laneRequests).toEqual([]);
+    expect(edited.basis).toEqual(ready.basis);
+  }),
+);
+
+const attribute = (resourceId: string) =>
+  Schema.decodeUnknownSync(AttributeDefinitionRefSchema)({
+    moduleId: 'commerce.catalog',
+    resourceId,
+    resourceType: 'commerce.catalog.attribute-definition',
+    tenantId: scope.tenantId,
+  });
+
+it.effect('does not reuse a verified short role bound to another definition and checks grants per use', () =>
+  Effect.gen(function* checksAttributeBinding() {
+    const input = yield* fixture();
+    const firstRef = attribute('12345678-9abc-4aaa-8aaa-aaaaaaaaaaaa');
+    const secondRef = attribute('12345678-9abc-4bbb-8bbb-bbbbbbbbbbbb');
+    const matchKey = { definitionRef: secondRef, kind: 'ATTRIBUTE' } as const;
+    const facetKey = { definitionRef: secondRef, kind: 'DESCRIPTIVE_ATTRIBUTE' } as const;
+    const field = { enabled: true, key: matchKey, typo: false, weightClass: 'D' } as const;
+    const firstKey = { ...matchKey, definitionRef: firstRef };
+    const firstInput = {
+      ...input,
+      policy: policyWith({ fields: [{ ...field, key: firstKey }] }),
+      scopes: input.scopes.map((entry) => ({
+        ...entry,
+        catalog: { ...entry.catalog, grants: [...entry.catalog.grants, { key: firstKey, use: 'MATCH' as const }] },
+      })),
+    };
+    const first = yield* assessConfigurationReadiness(firstInput);
+    expect((yield* assessConfigurationReadiness(withVerified(firstInput, first.laneRequests))).outcome).toBe('READY');
+    const verified = withVerified(input, first.laneRequests);
+    const secondInput = { ...verified, policy: policyWith({ fields: [field] }) };
+    const ungranted = yield* assessConfigurationReadiness(secondInput);
+    expect(ungranted.problems).toContain('CATALOG_USE_NOT_GRANTED');
+    expect(ungranted.laneRequests.map(({ profileFingerprint }) => profileFingerprint)).toEqual(
+      first.laneRequests.map(({ profileFingerprint }) => profileFingerprint),
+    );
+    expect(ungranted.laneRequests.map(({ attributeRoleBindings }) => attributeRoleBindings)).not.toEqual(
+      first.laneRequests.map(({ attributeRoleBindings }) => attributeRoleBindings),
+    );
+    const secondVerified = withVerified(secondInput, ungranted.laneRequests);
+    const granted = {
+      ...secondVerified,
+      scopes: secondVerified.scopes.map((entry) =>
+        entry.catalog === undefined
+          ? entry
+          : {
+              ...entry,
+              catalog: {
+                ...entry.catalog,
+                grants: [...entry.catalog.grants, { key: matchKey, use: 'MATCH' as const }],
+              },
+            },
+      ),
+    };
+    expect((yield* assessConfigurationReadiness(granted)).outcome).toBe('READY');
+    const wantsFacet = yield* assessConfigurationReadiness({
+      ...granted,
+      policy: policyWith({ facetSelections: [{ enabled: true, key: facetKey, order: 5 }], fields: [field] }),
+    });
+    expect(wantsFacet.problems).toEqual(['CATALOG_USE_NOT_GRANTED']);
+    expect(wantsFacet.laneRequests).toEqual([]);
+  }),
+);
+
+it('derives readiness against the current basis and generation without overwriting history', () => {
+  const input = {
+    activations: [{ generation: 1, revisionId: 'revision-1' }],
+    currentBasisFingerprint: 'basis-1',
+    head: { activeGeneration: 2, draftVersion: 1 },
+    latestValidation: {
+      basisFingerprint: 'basis-1',
+      observedGeneration: 2,
+      outcome: 'READY',
+      revisionFingerprint: 'fingerprint-1',
+      revisionId: 'revision-1',
+    },
+    revision: { fingerprint: 'fingerprint-1', revisionId: 'revision-1', revisionNumber: 1 },
+  };
+  expect(deriveConfigurationLifecycle(input)).toEqual(['DRAFT', 'VALIDATED', 'READY', 'HISTORY']);
+  expect(
+    deriveConfigurationLifecycle({ ...input, activations: [{ generation: 2, revisionId: 'revision-1' }] }),
+  ).toEqual(['DRAFT', 'VALIDATED', 'READY', 'ACTIVE']);
+  expect(
+    deriveConfigurationLifecycle({ ...input, latestValidation: { ...input.latestValidation, observedGeneration: 1 } }),
+  ).toEqual(['DRAFT', 'VALIDATED', 'HISTORY']);
+  expect(
+    deriveConfigurationLifecycle({
+      ...input,
+      latestValidation: { ...input.latestValidation, revisionFingerprint: 'other' },
+    }),
+  ).toEqual(['DRAFT', 'HISTORY']);
+  expect(deriveConfigurationLifecycle({ ...input, currentBasisFingerprint: 'basis-2' })).toEqual([
+    'DRAFT',
+    'VALIDATED',
+    'HISTORY',
+  ]);
+});
+
+it.effect('returns only unrecorded retirements authorized in the defining target layer', () =>
+  Effect.gen(function* authorizedRetirements() {
+    const input = yield* fixture();
+    const initial = yield* assessConfigurationReadiness(input);
+    const ruleId = 'rule-screen';
+    const add = {
+      kind: 'ADD',
+      rule: { from: 'television', kind: 'ONE_WAY', languageTag: 'en', revision: '1', ruleId, to: ['screen'] },
+    };
+    const retire = { kind: 'RETIRE', ruleId };
+    const candidate = withVerified(input, initial.laneRequests);
+    const valid = yield* assessConfigurationReadiness({
+      ...candidate,
+      lexiconSection: { layers: [{ changes: [add, retire], kind: 'TENANT' }], schemaVersion: 1 },
+    });
+    expect(valid.outcome).toBe('READY');
+    expect(valid.targetRetirementIds).toEqual([ruleId]);
+    const inherited = yield* assessConfigurationReadiness({
+      ...candidate,
+      lexiconSection: {
+        layers: [
+          { changes: [add], kind: 'TENANT' },
+          { changes: [retire], kind: 'STOREFRONT', storefrontAppId: scope.storefrontAppId },
+        ],
+        schemaVersion: 1,
+      },
+      target: { kind: 'STOREFRONT', storefrontAppId: scope.storefrontAppId },
+    });
+    expect(inherited.problems).toEqual(['INVALID_LEXICON']);
+    expect(inherited.targetRetirementIds).toEqual([]);
+  }),
+);
+
+it.effect('requires a Czech lane attested for the planner morphology identity', () =>
+  Effect.gen(function* checksMorphology() {
+    const input = yield* fixture();
+    const english = withVerified(input, (yield* assessConfigurationReadiness(input)).laneRequests);
+    const { languageTag } = Schema.decodeUnknownSync(ConfigurationScopeSchema)({
+      ...scope,
+      languageTag: 'cs-CZ',
+    });
+    const identity = Schema.decodeUnknownSync(MorphologyIdentitySchema)({
+      analyzerId: 'czech-inflection',
+      analyzerVersion: '1',
+      dictionaryId: 'cs-fixture',
+      dictionaryVersion: '1',
+    });
+    const czech = {
+      ...english,
+      capabilities: {
+        ...english.capabilities,
+        'morphology.cs': { ...installed, data: { coverage: 'seed' as const, version: '1' } },
+      },
+      scopes: english.scopes.map((entry) => ({
+        ...entry,
+        morphologyIdentity: identity,
+        scope: { ...entry.scope, languageTag },
+      })),
+    };
+    const foldOnly = yield* assessConfigurationReadiness(czech);
+    expect(foldOnly.problems).toEqual(['INVALID_OPTIONS']);
+    expect(foldOnly.laneRequests).toEqual([]);
+    const attested = {
+      ...czech,
+      scopes: czech.scopes.map((entry) => ({
+        ...entry,
+        analyzer: { id: 'core.cs-conservative' as const, version: 'v1' },
+        profileAnalyzer: { identity, kind: 'morphology' as const },
+      })),
+    };
+    const wrongIdentity = yield* assessConfigurationReadiness({
+      ...attested,
+      scopes: attested.scopes.map((entry) => ({
+        ...entry,
+        morphologyIdentity: { ...identity, dictionaryVersion: '2' },
+      })),
+    });
+    expect(wrongIdentity.problems).toEqual(['INVALID_OPTIONS']);
+    expect(wrongIdentity.laneRequests).toEqual([]);
+    const englishLanes = yield* assessConfigurationReadiness(attested);
+    expect(englishLanes.problems).toEqual(['PROFILE_GENERATION_REQUIRED']);
+    expect(englishLanes.laneRequests).toHaveLength(2);
+    expect(englishLanes.laneRequests[0]?.profileFingerprint).not.toBe(
+      english.scopes[0]?.slices[0]?.currentLanes[0]?.profileFingerprint,
+    );
+    const verified = withVerified(attested, englishLanes.laneRequests);
+    const enabled = yield* assessConfigurationReadiness(verified);
+    const disabled = yield* assessConfigurationReadiness({
+      ...verified,
+      policy: policyWith({ morphologyEnabled: false }),
+    });
+    expect(enabled.outcome).toBe('READY');
+    expect(disabled.outcome).toBe('READY');
+    expect(disabled.laneRequests).toEqual([]);
+    expect(disabled.basis).toEqual(enabled.basis);
+  }),
+);
+
+const pin = (id: string, resourceId: string) => ({
+  id,
+  kind: 'PIN',
+  position: 1,
+  priority: 0,
+  revision: '1',
+  selector: {
+    kind: 'PRODUCT',
+    ref: {
+      moduleId: 'commerce.catalog',
+      resourceId,
+      resourceType: 'commerce.catalog.product',
+      tenantId: scope.tenantId,
+    },
+  },
+});
+
+it.effect('validates pins within each storefront’s effective rule set', () =>
+  Effect.gen(function* checksScopedPins() {
+    const input = yield* fixture();
+    const first = pin('pin-a', 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb');
+    const second = pin('pin-b', 'cccccccc-cccc-4ccc-8ccc-cccccccccccc');
+    const otherScope = Schema.decodeUnknownSync(ConfigurationScopeSchema)({ ...scope, storefrontAppId: 'other-shop' });
+    const scoped = {
+      ...input,
+      scopes: input.scopes.flatMap((entry) => [
+        { ...entry, merchandisingRules: [first] },
+        { ...entry, merchandisingRules: [second], scope: otherScope, slices: [slice('slice-b')] },
+      ]),
+    };
+    const verified = withVerified(scoped, (yield* assessConfigurationReadiness(scoped)).laneRequests);
+    const ready = yield* assessConfigurationReadiness(verified);
+    expect(ready.outcome).toBe('READY');
+    expect(ready.laneRequests).toEqual([]);
+    const conflict = yield* assessConfigurationReadiness({
+      ...verified,
+      scopes: verified.scopes.map((entry) =>
+        entry.scope.storefrontAppId === otherScope.storefrontAppId
+          ? { ...entry, merchandisingRules: [first, second] }
+          : entry,
+      ),
+    });
+    expect(conflict.problems).toEqual(['INVALID_MERCHANDISING']);
+    expect(conflict.laneRequests).toEqual([]);
+  }),
+);
+
+it.effect('requires the admitted price key in each fixed metric layout before using or requesting a lane', () =>
+  Effect.gen(function* checksPriceBinding() {
+    const input = yield* fixture();
+    const price = 'listing-price';
+    const policy = policyWith({ allowedSorts: ['RELEVANCE', 'PRICE_ASC'], defaultSort: 'PRICE_ASC' });
+    const withLayout = (metrics: readonly string[], metricBindings: { readonly price?: string }) => ({
+      ...input,
+      scopes: input.scopes.map((entry) => ({
+        ...entry,
+        slices: entry.slices.map((candidate) => ({ ...candidate, metricBindings, metrics })),
+      })),
+    });
+    yield* Effect.forEach(
+      [withLayout([], { price }), withLayout(['unrelated'], { price }), withLayout([price], {})],
+      (layout) =>
+        Effect.gen(function* rejectsLayout() {
+          const verified = withVerified(layout, (yield* assessConfigurationReadiness(layout)).laneRequests);
+          const blocked = yield* assessConfigurationReadiness({ ...verified, policy });
+          expect(blocked.problems).toEqual(['INVALID_OPTIONS']);
+          expect(blocked.laneRequests).toEqual([]);
+        }),
+    );
+    const layout = withLayout([price], { price });
+    const verified = withVerified(layout, (yield* assessConfigurationReadiness(layout)).laneRequests);
+    const ready = yield* assessConfigurationReadiness({ ...verified, policy });
+    expect(ready.outcome).toBe('READY');
+    expect(ready.laneRequests).toEqual([]);
+  }),
+);
+
+it.effect('blocks AVAILABLE_FIRST even with installed availability and verified metric lanes', () =>
+  Effect.gen(function* checksUnsupportedAvailabilitySort() {
+    const input = yield* fixture();
+    const availability = 'listing-availability';
+    const layout = {
+      ...input,
+      capabilities: { ...input.capabilities, 'availability.listing-availability': installed },
+      policy: policyWith({ allowedSorts: ['RELEVANCE'], defaultSort: 'RELEVANCE' }),
+      scopes: input.scopes.map((entry) => ({
+        ...entry,
+        slices: entry.slices.map((candidate) => ({
+          ...candidate,
+          metricBindings: { availability },
+          metrics: [availability],
+        })),
+      })),
+    };
+    const verified = withVerified(layout, (yield* assessConfigurationReadiness(layout)).laneRequests);
+    const ready = yield* assessConfigurationReadiness(verified);
+    expect(ready.outcome).toBe('READY');
+    expect(ready.laneRequests).toEqual([]);
+    const allowedSorts = ['RELEVANCE', 'AVAILABLE_FIRST'] as const;
+    const assessWithDefault = (defaultSort: (typeof allowedSorts)[number]) =>
+      assessConfigurationReadiness({ ...verified, policy: policyWith({ allowedSorts, defaultSort }) });
+    const relevanceDefault = yield* assessWithDefault('RELEVANCE');
+    const availabilityDefault = yield* assessWithDefault('AVAILABLE_FIRST');
+    const verdicts = [relevanceDefault, availabilityDefault].map(({ laneRequests, outcome, problems }) => ({
+      laneRequests,
+      outcome,
+      problems,
+    }));
+    const unsupported = { laneRequests: [], outcome: 'BLOCKED', problems: ['UNSUPPORTED_SORT'] };
+    expect(verdicts).toEqual([unsupported, unsupported]);
+  }),
+);
+
+const serving = (
+  verified: AssessConfigurationReadinessInput,
+  sealRevision: number,
+  changeId = false,
+  current = true,
+) => ({
+  ...verified,
+  scopes: verified.scopes.map((entry) => ({
+    ...entry,
+    slices: entry.slices.map((candidate) => {
+      const lanes = candidate.currentLanes.map((lane) => ({
+        ...lane,
+        laneId: changeId ? ReadinessLaneIdSchema.make(`new-${lane.laneId}`) : lane.laneId,
+        sealRevision,
+        state: 'SERVING' as const,
+      }));
+      return { ...candidate, currentLanes: current ? lanes : [], servingLaneId: lanes[0]?.laneId ?? null };
+    }),
+  })),
+});
+
+it.effect(
+  'keeps the readiness basis stable across serving-lane reseals, but still requires current lane evidence',
+  () =>
+    Effect.gen(function* checksReseal() {
+      const input = yield* fixture();
+      const verified = withVerified(input, (yield* assessConfigurationReadiness(input)).laneRequests);
+      const before = yield* assessConfigurationReadiness(serving(verified, 1));
+      const after = yield* assessConfigurationReadiness(serving(verified, 2));
+      expect(before.outcome).toBe('READY');
+      expect(after.outcome).toBe('READY');
+      expect(coreSearchStableJson(after.basis)).toBe(coreSearchStableJson(before.basis));
+      expect(after.basis.scopes[0]?.slices[0]).toMatchObject({ lane: { laneId: 'lane-slice-1' } });
+      expect(coreSearchStableJson(after.basis)).not.toContain('sealRevision');
+      const notCurrent = yield* assessConfigurationReadiness(serving(verified, 2, false, false));
+      expect(notCurrent.problems).toEqual(['PROFILE_GENERATION_REQUIRED']);
+      const replaced = yield* assessConfigurationReadiness(serving(verified, 2, true));
+      expect(replaced.outcome).toBe('READY');
+      expect(replaced.basis).not.toEqual(after.basis);
+    }),
+);
+
+it.effect('distinguishes missing protected identity evidence from a confirmed collision', () =>
+  Effect.gen(function* checksProtectedTerms() {
+    const input = yield* fixture();
+    const ready = withVerified(input, (yield* assessConfigurationReadiness(input)).laneRequests);
+    const candidate = {
+      ...ready,
+      lexiconSection: {
+        layers: [
+          {
+            changes: [
+              {
+                kind: 'ADD',
+                rule: {
+                  from: 'television',
+                  kind: 'ONE_WAY',
+                  languageTag: 'en',
+                  revision: '1',
+                  ruleId: 'rule-screen',
+                  to: ['screen'],
+                },
+              },
+            ],
+            kind: 'TENANT',
+          },
+        ],
+        schemaVersion: 1,
+      },
+    };
+    const withoutCatalog = {
+      ...candidate,
+      scopes: candidate.scopes.map(({ catalog: _catalog, ...entry }) => entry),
+    };
+    const missing = yield* assessConfigurationReadiness(withoutCatalog);
+    expect(missing.outcome).toBe('BLOCKED');
+    expect(missing.problems).toEqual(['CATALOG_USE_NOT_GRANTED']);
+    const invalidOptions = {
+      ...withoutCatalog,
+      policy: policyWith({ allowedSorts: ['RELEVANCE'], defaultSort: 'TITLE_ASC' }),
+    };
+    const withRule = yield* assessConfigurationReadiness(invalidOptions);
+    expect(withRule.outcome).toBe('BLOCKED');
+    expect(withRule.problems).toEqual(['CATALOG_USE_NOT_GRANTED', 'INVALID_OPTIONS']);
+    const withoutRule = yield* assessConfigurationReadiness({
+      ...invalidOptions,
+      lexiconSection: { layers: [], schemaVersion: 1 },
+    });
+    expect(withoutRule.outcome).toBe('BLOCKED');
+    expect(withoutRule.problems).toEqual(['INVALID_OPTIONS']);
+    const invalidWithoutCatalog = yield* assessConfigurationReadiness({
+      ...withoutCatalog,
+      lexiconSection: {
+        ...candidate.lexiconSection,
+        layers: candidate.lexiconSection.layers.map((layer) => ({
+          ...layer,
+          changes: layer.changes.map((change) => ({
+            ...change,
+            rule: { ...change.rule, to: [change.rule.from] },
+          })),
+        })),
+      },
+    });
+    expect(invalidWithoutCatalog.outcome).toBe('BLOCKED');
+    expect(invalidWithoutCatalog.problems).toEqual(['CATALOG_USE_NOT_GRANTED', 'INVALID_LEXICON']);
+    expect((yield* assessConfigurationReadiness(candidate)).outcome).toBe('READY');
+    const collision = yield* assessConfigurationReadiness({
+      ...candidate,
+      scopes: candidate.scopes.map((entry) =>
+        entry.catalog === undefined
+          ? entry
+          : {
+              ...entry,
+              catalog: { ...entry.catalog, protectedIdentityTerms: ['television'] },
+            },
+      ),
+    });
+    expect(collision.problems).toEqual(['INVALID_LEXICON']);
+  }),
+);
+
+it.effect('blocks enrolled scopes without an active slice and storefronts without matching enrollment', () =>
+  Effect.gen(function* checksAffectedInventory() {
+    const input = yield* fixture();
+    const ready = withVerified(input, (yield* assessConfigurationReadiness(input)).laneRequests);
+    const inactive = yield* assessConfigurationReadiness({
+      ...ready,
+      scopes: ready.scopes.map((entry) => ({
+        ...entry,
+        slices: entry.slices.map((candidate, index) => ({ ...candidate, state: index === 0 ? 'BUILDING' : 'PLANNED' })),
+      })),
+    });
+    expect(inactive.outcome).toBe('BLOCKED');
+    expect(inactive.problems).toEqual(['NO_ACTIVE_SLICE']);
+    expect(inactive.laneRequests).toEqual([]);
+    const { storefrontAppId } = Schema.decodeUnknownSync(ConfigurationScopeSchema)({
+      ...scope,
+      storefrontAppId: 'unenrolled',
+    });
+    const unenrolled = yield* assessConfigurationReadiness({
+      ...ready,
+      target: { kind: 'STOREFRONT', storefrontAppId },
+    });
+    expect(unenrolled.outcome).toBe('BLOCKED');
+    expect(unenrolled.problems).toEqual(['NO_ACTIVE_SLICE']);
+  }),
+);

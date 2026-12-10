@@ -1,3 +1,4 @@
+import { CoreDatabasePool, DATABASE_POOLS } from '../../packages/core-runtime/src/db/pool-configuration.ts';
 import { NodeCrypto } from '@effect/platform-node';
 import { Clock, Console, Context, Duration, Effect, Layer, Ref } from 'effect';
 
@@ -35,7 +36,10 @@ const identity = Layer.merge(
   DatabaseConfigLive,
   Layer.succeed(DatabaseIdentityEnrollmentContext, defineDatabaseIdentityEnrollment([])),
 );
-const database = CoreDatabaseLive.pipe(Layer.provideMerge(identity));
+const database = CoreDatabaseLive.pipe(
+  Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.worker)),
+  Layer.provideMerge(identity),
+);
 const stores = Layer.mergeAll(
   TenantIntentLoaderLive,
   AccessWriteJournalStoreLive,

@@ -21,10 +21,19 @@ const retailConsentBindingEntrypoint = defineTenantModuleEntrypoint({
 
 /**
  * Lets Privacy establish the customer's own binding before Consent management, gated on exactly
- * `retail.consent.manage`: revoking `retail.profile.read` leaves it open (#325).
+ * `retail.consent.manage`: revoking `retail.profile.read` leaves it open (#325). The answer names the profile's Party
+ * to every admitted caller, Privacy relaying the customer or the customer calling directly: the caller is the person
+ * actively bound to that profile, so it is their own Party. Core does not tell a Read which module relayed the call,
+ * so the Read cannot keep the Party to Privacy alone (#332).
  */
 export const retailConsentBindingRead = defineRead(
   {
+    accessActor: {
+      callers: ['privacy'],
+      // `rights`: a relayed customer needs its own capability and the owner rule below, as in a direct call.
+      reason: "Privacy verifies the requester's own binding and Consent Permission before it serves Consent",
+      subject: 'rights',
+    },
     accessDeclaration: {
       key: 'commerce.customer-context.retail-consent-binding.read',
       kind: 'read',

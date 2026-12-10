@@ -675,20 +675,21 @@ export const captureShellSystemReadRegistrations = (
     return undefined;
   }
   const { composition, moduleTarget, resourceDetail, search, tenantModuleTarget } = registrations;
+  // OntOS Search is the `{ run }` read of schema version 2; the other system reads are version 1.
   const definitions = [
-    [composition, 'core.shell.composition', 'api'],
-    [moduleTarget, 'core.shell.module-target', 'api'],
-    [resourceDetail, 'core.shell.resource-detail-timeline', 'api'],
-    [search, 'core.shell.search', 'search'],
-    [tenantModuleTarget, 'core.shell.tenant-module-target', 'api'],
+    [composition, 'core.shell.composition', 'api', '1'],
+    [moduleTarget, 'core.shell.module-target', 'api', '1'],
+    [resourceDetail, 'core.shell.resource-detail-timeline', 'api', '1'],
+    [search, 'core.shell.search', 'search', '2'],
+    [tenantModuleTarget, 'core.shell.tenant-module-target', 'api', '1'],
   ] as const;
   if (
     definitions.some(
-      ([read, key, role]) =>
+      ([read, key, role, schemaVersion]) =>
         !isReadRegistration(read) ||
         read.descriptor.owningModuleKey !== 'core.shell' ||
         read.descriptor.readKey !== key ||
-        read.descriptor.schemaVersion !== '1' ||
+        read.descriptor.schemaVersion !== schemaVersion ||
         read.descriptor.entrypoint.moduleKey !== 'core.shell' ||
         read.descriptor.entrypoint.entrypointKey !== key ||
         read.descriptor.entrypoint.scope !== 'system' ||

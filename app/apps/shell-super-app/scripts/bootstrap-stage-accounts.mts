@@ -16,12 +16,18 @@ import { AccessTeamStoreLive } from '@app/core-runtime/access/intent/teams';
 import { TenantIntentLoaderLive } from '@app/core-runtime/access/intent/tenant-intent-loader';
 import { AccessWriteJournalStoreLive } from '@app/core-runtime/access/lifecycle/persistence/journal-store';
 import type { SpiceDbConfigValue } from '@app/core-runtime/access/spicedb-config';
-import { CoreDatabaseLive } from '@app/core-runtime/db/client';
+import { CoreDatabaseLive, CoreDatabasePool, DATABASE_POOLS } from '@app/core-runtime/db/client';
 import type { CoreDatabase } from '@app/core-runtime/db/client';
 import { readStageAccountsFileContents } from '@app/core-runtime/install/stage-accounts-file';
 import { loadStageContextBootstrapConfiguration } from '@app/core-runtime/install/stage-context-bootstrap';
 import type { InstallationRuntime } from '@app/core-runtime/install/stage-context-bootstrap';
-import { AccessWorkloadSchema, DatabaseConfig, makeDatabaseIdentityEnrollmentLive } from '@app/core-runtime';
+import {
+  AccessWorkloadSchema,
+  ActiveApplicationCompositionConfigLive,
+  DatabaseConfig,
+  makeDatabaseIdentityEnrollmentLive,
+} from '@app/core-runtime';
+import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/modules/active-application-composition-source';
 import type {
   AccessCatalogModule,
   DatabaseConnectionError,
@@ -30,6 +36,7 @@ import type {
 } from '@app/core-runtime';
 import { ConfigProvider, Console, Effect, Exit, FileSystem, Layer, Path, Redacted, Schema, Stdio } from 'effect';
 import type { SecureRandom } from 'effect/crypto';
+import { FetchHttpClient } from 'effect/http';
 
 import { AuthDatabaseForExpectedRoleLive } from '../api/auth/db/client.ts';
 import type { AuthDatabaseConnectionError } from '../api/auth/db/connection-error.ts';
@@ -53,6 +60,7 @@ import {
   loadStageAccountsConfiguration,
   rehearseStageAccounts,
 } from '../api/auth/stage-accounts-bootstrap-runtime-infrastructure.ts';
+import { ShellInstalledModuleCatalogLive, installedModuleCatalog } from '../api/modules/installed-module-catalog.ts';
 
 /** Reads the operator accounts file named by `ONTOS_STAGE_ACCOUNTS_FILE`; its values are never logged. */
 const readAccountsFile: StageAccountsFileReader = (path) =>
@@ -160,6 +168,28 @@ export const makeStageAccountsAuthDatabase = (databases: DatabaseConnectionPair)
   AuthDatabaseForExpectedRoleLive(databases.admin).pipe(Layer.provide(FinitePoolsLive));
 
 /**
+ * The deployment contracts of the running composition, read from the active Application Composition the
+ * Shell serves: each stage tenant's OntOS Search corpus is reconciled with exactly them.
+ */
+const stageCompositionContracts = installedModuleCatalog.pipe(
+  Effect.provide(
+    ShellInstalledModuleCatalogLive.pipe(
+      Layer.provide(ActiveApplicationCompositionConfigLive),
+      Layer.provide(ActiveApplicationCompositionSourceLive),
+      Layer.provide(FetchHttpClient.layer),
+    ),
+  ),
+  Effect.map(({ contracts }) => contracts),
+  Effect.mapError(
+    () =>
+      new StageAccountsBootstrapError({
+        code: 'stage_accounts_configuration_invalid',
+        reason: 'The active Application Composition could not be loaded',
+      }),
+  ),
+);
+
+/**
  * The whole graph of one stage accounts run, composed here because this script is a process root, and the only
  * composition the operator command and its integration test build: Core from `connections.databases.runtime`
  * (`DATABASE_URL`) and Better Auth from `connections.databases.admin` (`DATABASE_ADMIN_URL`), each on a private pool
@@ -172,7 +202,10 @@ export const makeStageAccountsAuthDatabase = (databases: DatabaseConnectionPair)
  * fails closed for any role but the session-setting one its enrollment names, before Core reads or writes a tenant row.
  */
 export const makeStageAccountsRuntime = (connections: StageAccountsConnections) => {
-  const database = CoreDatabaseLive.pipe(Layer.provide(Layer.succeed(DatabaseConfig, connections.databases.runtime)));
+  const database = CoreDatabaseLive.pipe(
+    Layer.provide(Layer.succeed(DatabaseConfig, connections.databases.runtime)),
+    Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.operator)),
+  );
   const engine = Layer.effect(
     AccessProjectionCompiler,
     Effect.acquireRelease(
@@ -232,10 +265,10 @@ const dryRunOf = Effect.fn('StageAccountsBootstrap.dryRun')(function* dryRunEffe
   modules: readonly AccessCatalogModule[],
   connections: StageAccountsConnections,
 ) {
-  const rehearsal = yield* rehearseStageAccounts(configuration, { modules }).pipe(
-    Effect.provide(makeStageAccountsRuntime(connections)),
-    reportUnopenedPools,
-  );
+  const rehearsal = yield* rehearseStageAccounts(configuration, {
+    composition: { contracts: yield* stageCompositionContracts },
+    modules,
+  }).pipe(Effect.provide(makeStageAccountsRuntime(connections)), reportUnopenedPools);
   yield* Effect.forEach(stageAccountsDryRunLines(rehearsal), (line) => Console.log(line), { discard: true });
 });
 
@@ -245,10 +278,10 @@ const realRunOf = Effect.fn('StageAccountsBootstrap.realRun')(function* realRunE
   modules: readonly AccessCatalogModule[],
   connections: StageAccountsConnections,
 ) {
-  const result = yield* bootstrapStageAccounts(configuration, { modules }).pipe(
-    Effect.provide(makeStageAccountsRuntime(connections)),
-    reportUnopenedPools,
-  );
+  const result = yield* bootstrapStageAccounts(configuration, {
+    composition: { contracts: yield* stageCompositionContracts },
+    modules,
+  }).pipe(Effect.provide(makeStageAccountsRuntime(connections)), reportUnopenedPools);
   yield* Effect.forEach(
     result.accounts,
     (account) =>

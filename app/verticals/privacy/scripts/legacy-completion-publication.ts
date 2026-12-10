@@ -1,7 +1,7 @@
 import { verifyPrivacyLegacyRuntimePair } from './legacy-completion-runtime-pair.ts';
 import { PrivacyLegacyConnections, PrivacyLegacyConnectionsLive } from './legacy-completion-connections.ts';
 import type { PrivacyLegacyConnectionPair } from './legacy-completion-connections.ts';
-import { configureDatabasePool } from '@app/core-runtime';
+import { DATABASE_POOLS, configureDatabasePool } from '@app/core-runtime';
 import type {
   LegacyCompletionNativeBinding,
   LegacyCompletionOwnerLease,
@@ -49,12 +49,11 @@ const PrivacyLegacyClientLive = Layer.effect(
   PgClient.PgClient,
   Effect.gen(function* makeOperatorClient() {
     const connections = yield* PrivacyLegacyConnections;
-    const configuration = yield* configureDatabasePool(Redacted.make(connections.admin.connectionString)).pipe(
-      Effect.mapError(unavailable),
-    );
-    return yield* PgClient.make({ ...configuration, maxConnections: 1, minConnections: 0 }).pipe(
-      Effect.mapError(unavailable),
-    );
+    const configuration = yield* configureDatabasePool(
+      Redacted.make(connections.admin.connectionString),
+      DATABASE_POOLS.operator,
+    ).pipe(Effect.mapError(unavailable));
+    return yield* PgClient.make(configuration).pipe(Effect.mapError(unavailable));
   }),
 ).pipe(Layer.provideMerge(PrivacyLegacyConnectionsLive), Layer.provide(Reactivity.layer));
 
@@ -73,12 +72,11 @@ const PrivacyLegacyDatabaseLive = Layer.effect(
   Effect.gen(function* makeOperatorDatabase() {
     const connections = yield* PrivacyLegacyConnections;
     const executor = yield* makeWithDefaults({ relations: privacyRelations });
-    const runtimeConfiguration = yield* configureDatabasePool(Redacted.make(connections.runtime.connectionString)).pipe(
-      Effect.mapError(unavailable),
-    );
-    const runtimeClient = yield* PgClient.make({ ...runtimeConfiguration, maxConnections: 1, minConnections: 0 }).pipe(
-      Effect.mapError(unavailable),
-    );
+    const runtimeConfiguration = yield* configureDatabasePool(
+      Redacted.make(connections.runtime.connectionString),
+      DATABASE_POOLS.operator,
+    ).pipe(Effect.mapError(unavailable));
+    const runtimeClient = yield* PgClient.make(runtimeConfiguration).pipe(Effect.mapError(unavailable));
     return { connections, executor, runtimeClient };
   }),
 ).pipe(Layer.provide(PrivacyLegacyClientLive), Layer.provide(Reactivity.layer));

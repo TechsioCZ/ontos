@@ -5,6 +5,8 @@ import {
 } from '../shared/ultramodern-build.ts';
 import {
   ContextAccessLive as GovernedContextAccessLive,
+  CoreDatabasePool,
+  DATABASE_POOLS,
   CorePersistenceLive as GovernedCorePersistenceLive,
   DatabaseConfigLive as GovernedDatabaseConfigLive,
   defineDatabaseIdentityEnrollment,
@@ -26,12 +28,18 @@ import {
 import { ActiveApplicationCompositionConfigLive as GovernedApplicationCompositionConfigLive } from '@app/core-runtime/modules/active-application-composition';
 import { ActiveApplicationCompositionSourceLive as GovernedApplicationCompositionSourceLive } from '@app/core-runtime/modules/active-application-composition-source';
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
+import { PgClient } from '@effect/sql-pg';
 import { ConfigProvider, Layer as GovernedReadLayer, Logger, References, Tracer } from 'effect';
 import { FetchHttpClient as GovernedFetchHttpClient } from 'effect/http';
 import { ModuleCallRouteLive as GovernedModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-call-route';
+import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
 // <generated-governed-http-handler-support-imports>
 import { ActionPrincipalVerifierLive as GovernedActionPrincipalVerifierLive } from './auth/action-principal.ts';
-import { GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLive } from './auth/gateway-assertion-redemption.ts';
+import {
+  GatewayAssertionRedemptionDatabaseLive,
+  GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLive,
+  gatewayAssertionRedemptionPgClient,
+} from './auth/gateway-assertion-redemption.ts';
 // </generated-governed-http-handler-support-imports>
 
 // <generated-governed-http-handler-imports>
@@ -48,6 +56,7 @@ import { contentSelectionListReadApiLive } from './content-selection-list-read-s
 import { createContentActionApiLive } from './create-content-action-server.ts';
 import { createVariantActionApiLive } from './create-variant-action-server.ts';
 import { publishedContentReadApiLive } from './published-content-read-server.ts';
+import { publishedContentSearchReadApiLive } from './published-content-search-read-server.ts';
 import { publishedContentSetReadApiLive } from './published-content-set-read-server.ts';
 import { publishedWordingReadApiLive } from './published-wording-read-server.ts';
 import { publishRevisionActionApiLive } from './publish-revision-action-server.ts';
@@ -61,30 +70,37 @@ import { Reactivity } from 'effect/reactivity';
 
 import { contentApi, contentOperationContexts } from '../shared/api.ts';
 import type { OperationContext } from '../shared/api.ts';
-import { ContentDatabaseLive, ContentPgClientLive } from '../src/database/client.ts';
 import { StorefrontContextVerifierLive } from '../src/integrations/storefront-context-verifier.ts';
+import { contentStaffIndexUnit } from '../src/search/content.staff-index.ts';
+import { ContentStaffFirstBuildLive } from '../src/services/content-staff-first-build.ts';
+import { contentStaffSearchDeployment } from '../src/staff-search.registrations.ts';
+
+/** This host's Core pool, stated once: every Core persistence layer of the host opens it. */
+const governedCorePersistenceLive = GovernedCorePersistenceLive.pipe(
+  GovernedReadLayer.provide(GovernedReadLayer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
+);
 
 // Content serves from the shared runtime database identity and enrolls no owner-specific one.
 const databaseIdentitiesLive = makeDatabaseIdentityEnrollmentLive(defineDatabaseIdentityEnrollment([]));
 
 const governedTenantModuleStateServiceLive = GovernedTenantModuleStateServiceLive.pipe(
-  GovernedReadLayer.provide(GovernedCorePersistenceLive),
+  GovernedReadLayer.provide(governedCorePersistenceLive),
 );
 const governedModuleStateGateLive = GovernedModuleStateGateLive.pipe(
   GovernedReadLayer.provide(governedTenantModuleStateServiceLive),
 );
 const governedReadRuntimeDependenciesLive = GovernedReadLayer.mergeAll(
-  GovernedCorePersistenceLive,
+  governedCorePersistenceLive,
   GovernedContextAccessLive,
   GovernedModuleEntrypointGatewayLive.pipe(GovernedReadLayer.provide(governedModuleStateGateLive)),
   GovernedOperationalScopeResolverLive.pipe(
-    GovernedReadLayer.provide(GovernedReadLayer.mergeAll(GovernedCorePersistenceLive, GovernedContextAccessLive)),
+    GovernedReadLayer.provide(GovernedReadLayer.mergeAll(governedCorePersistenceLive, GovernedContextAccessLive)),
   ),
 );
 const governedAccessEnforcementLive = GovernedAccessDecisionLive.pipe(
   GovernedReadLayer.provideMerge(GovernedAccessEnforcementPortsLive),
   GovernedReadLayer.provide(GovernedTenantIntentLoaderLive),
-  GovernedReadLayer.provide(GovernedCorePersistenceLive),
+  GovernedReadLayer.provide(governedCorePersistenceLive),
   GovernedReadLayer.provide(GovernedDatabaseConfigLive),
   GovernedReadLayer.provide(nodeCryptoLayer),
 );
@@ -163,6 +179,20 @@ const governedActionRuntimeLive = GovernedMakeActionRuntimeLive(
   ),
 );
 
+/**
+ * Content's OntOS Search staff writers: its Action handlers write their entries in their own transactions,
+ * and the first build fills the unit Core provisioned, each as Content's own writer only.
+ */
+const contentStaffWritersLive = CoreSearchStaffWritersLive({
+  registrations: contentStaffSearchDeployment,
+  writerModuleKey: contentStaffIndexUnit.writerModuleKey,
+});
+
+/** The first build of Content's OntOS Search staff unit for every Tenant Core provisioned it in. */
+const contentStaffFirstBuildLive = ContentStaffFirstBuildLive.pipe(
+  GovernedReadLayer.provide(GovernedReadLayer.mergeAll(governedCorePersistenceLive, contentStaffWritersLive)),
+);
+
 export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   contentReadinessLayer,
   // <generated-governed-http-handler-layers>
@@ -179,6 +209,7 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   createContentActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   createVariantActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   publishedContentReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+  publishedContentSearchReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   publishedContentSetReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   publishedWordingReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   publishRevisionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
@@ -197,6 +228,9 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   // </generated-governed-http-handler-support-layers>
   // Storefront contexts and targets are confirmed by Storefront Registry's published Current read, or not at all.
   GovernedReadLayer.provide(StorefrontContextVerifierLive),
+  GovernedReadLayer.provide(contentStaffWritersLive),
+  // The first build of the staff unit runs for the lifetime of the handler layer; it serves no route.
+  GovernedReadLayer.provide(contentStaffFirstBuildLive),
   // Every Read and Action handler of this owner runs in the Core-owned Read runtime composed above.
   GovernedReadLayer.provide(governedReadRuntimeLive),
   GovernedReadLayer.provide(governedAccessEnforcementLive),
@@ -216,10 +250,10 @@ export const makeContentApiRuntime = (configuration?: ConfigProvider.ConfigProvi
   assembleEffectBffRuntime({
     api: contentApi,
     handlers: governedReadApiHandlersLive.pipe(
-      // The owner database serves assertion redemption; business handlers receive only Core's scoped transaction.
+      // Assertion redemption opens its own pool under this audience's login; business handlers receive only Core's scoped transaction.
       GovernedReadLayer.provide(
-        ContentDatabaseLive.pipe(
-          GovernedReadLayer.provide(ContentPgClientLive),
+        GatewayAssertionRedemptionDatabaseLive.pipe(
+          GovernedReadLayer.provide(PgClient.layerFrom(gatewayAssertionRedemptionPgClient)),
           GovernedReadLayer.provide(Reactivity.layer),
         ),
       ),

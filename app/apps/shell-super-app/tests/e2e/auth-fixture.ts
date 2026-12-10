@@ -37,7 +37,7 @@ import { SecureRandom } from 'effect/crypto';
 import { AccessChangesStore } from '../../../../packages/core-runtime/src/access/changes/persistence/store.ts';
 import type { Cell } from '../../../../packages/core-runtime/src/access/model.ts';
 import { writeGrantIncarnations } from '../../../../packages/core-runtime/src/access/intent/grant-incarnations.ts';
-import { configureDatabasePool } from '../../../../packages/core-runtime/src/db/pool-configuration.ts';
+import { DATABASE_POOLS, configureDatabasePool } from '../../../../packages/core-runtime/src/db/pool-configuration.ts';
 import {
   accessAssignments,
   accessMemberships,
@@ -67,9 +67,9 @@ const shellAppModuleId = 'shell-super-app';
 // otherwise keep a pooled connection busy and hold the client scope open. Keep the shared
 // connect bound and shorten the statement bound so PostgreSQL cancels stuck work itself.
 // Never use query_timeout or a Promise race -- neither cancels server work.
-const e2ePoolDeadlines = {
-  connectTimeoutMillis: 5000,
-  statement_timeout: 10_000,
+const e2ePool = {
+  ...DATABASE_POOLS.operator,
+  deadlines: { connectTimeoutMillis: 5000, statement_timeout: 10_000 },
 } as const;
 
 class E2eAuthorizationFixtureError extends Schema.TaggedError<E2eAuthorizationFixtureError>()(
@@ -248,7 +248,7 @@ export const createAuthenticationFixture = Effect.fn('createAuthenticationFixtur
 
     const { connectTimeout, startupParameters } = yield* configureDatabasePool(
       Redacted.make(connectionString),
-      e2ePoolDeadlines,
+      e2ePool,
     );
     const coreClient = yield* makeTestPgClient(connectionString, { connectTimeout, startupParameters });
     const coreDatabase = yield* makeTestDatabaseFromClient(coreClient, coreRelations);

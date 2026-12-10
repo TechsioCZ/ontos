@@ -1,6 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off -- Migration contract reads checked-in Catalog SQL; expires: 2027-03-31.
 import { expect, it } from 'effect-rstest';
-import { getTableConfig } from 'drizzle-orm/pg-core';
+import { getTableConfig, PgDialect } from 'drizzle-orm/pg-core';
 import { Array as EffectArray, Order } from 'effect';
 import { readdirSync, readFileSync } from 'node:fs';
 
@@ -29,6 +29,12 @@ import {
   catalogResultSnapshots,
   controlledAttributeValueRevisions,
   controlledAttributeValues,
+  discoveryFieldGrantRevisions,
+  discoveryFieldGrants,
+  discoveryLocalizedLabelRevisions,
+  discoveryLocalizedLabels,
+  discoveryUnitBindingRevisions,
+  discoveryUnitBindings,
   productConfigurationChoiceOptions,
   productConfigurationChoices,
   productConfigurationCompatibilityRules,
@@ -80,14 +86,43 @@ import {
   productVariantAxisEvents,
   productVariantRevisions,
   products,
+  searchSourceEpochs,
+  searchSourceImpacts,
   setCompositionComponents,
   setCompositionRevisions,
   setCompositions,
   variantLocalizedFactRevisions,
   variantLocalizedFacts,
 } from '../../src/database/schema.ts';
+import { catalogDiscoveryFenceMigrationSql } from '../../src/persistence/discovery-fence-sql.ts';
 
-it('owns eighty-one tenant-scoped Catalog tables plus the global gateway replay table, with RLS and immutable history', () => {
+const DISCOVERY_AUTHORITY_MIGRATION = new URL(
+  '../../drizzle/20261204081645_discovery-authority/migration.sql',
+  import.meta.url,
+);
+const MIGRATION_ROOT = new URL('../../drizzle/', import.meta.url);
+const discoveryChangeFenceFolders = () =>
+  readdirSync(MIGRATION_ROOT).filter((folder) => folder.endsWith('_discovery-change-fence'));
+const EPOCH_CHECK_REPLACEMENT =
+  'ALTER TABLE "catalog"."search_source_epochs" DROP CONSTRAINT "catalog_search_source_epochs_epoch_ck", ADD CONSTRAINT "catalog_search_source_epochs_epoch_ck" CHECK ("epoch" > 0);';
+const DISCOVERY_HEAD_TABLES = {
+  discovery_field_grants: discoveryFieldGrants,
+  discovery_localized_labels: discoveryLocalizedLabels,
+  discovery_unit_bindings: discoveryUnitBindings,
+} as const;
+/** Head table, its append-only decision table and the head key both carry. */
+const DISCOVERY_HEADS = [
+  ['discovery_field_grants', 'discovery_field_grant_revisions', 'grant_id'],
+  ['discovery_localized_labels', 'discovery_localized_label_revisions', 'label_id'],
+  ['discovery_unit_bindings', 'discovery_unit_binding_revisions', 'binding_id'],
+] as const;
+const DISCOVERY_DECISION_TABLES = DISCOVERY_HEADS.map(([, decisions]) => decisions);
+const immutableColumns = (table: Parameters<typeof getTableConfig>[0]) =>
+  getTableConfig(table)
+    .columns.map((column) => column.name)
+    .filter((name) => !['current_revision', 'updated_at'].includes(name));
+
+it('owns tenant-scoped Catalog tables plus the global gateway replay table, with RLS and immutable history', () => {
   const qualifiedNames = EffectArray.sort(
     CATALOG_TABLES.map((table) => {
       const config = getTableConfig(table);
@@ -122,6 +157,12 @@ it('owns eighty-one tenant-scoped Catalog tables plus the global gateway replay 
     'configuration_units',
     'controlled_attribute_value_revisions',
     'controlled_attribute_values',
+    'discovery_field_grant_revisions',
+    'discovery_field_grants',
+    'discovery_localized_label_revisions',
+    'discovery_localized_labels',
+    'discovery_unit_binding_revisions',
+    'discovery_unit_bindings',
     'gateway_assertion_redemptions',
     'manufacturer_relation_revisions',
     'manufacturer_relations',
@@ -147,6 +188,7 @@ it('owns eighty-one tenant-scoped Catalog tables plus the global gateway replay 
     'product_configuration_measured_rules',
     'product_configuration_option_allowances',
     'product_configuration_revision_activations',
+    'product_inventory_epochs',
     'product_lifecycle_events',
     'product_localized_fact_revisions',
     'product_localized_facts',
@@ -172,6 +214,8 @@ it('owns eighty-one tenant-scoped Catalog tables plus the global gateway replay 
     'product_variant_revisions',
     'product_variants',
     'products',
+    'search_source_epochs',
+    'search_source_impacts',
     'set_composition_components',
     'set_composition_revisions',
     'set_compositions',
@@ -900,4 +944,308 @@ it('keeps the latest Set head guard structural for successors and preserves the 
   expect(forward).not.toContain('DROP TRIGGER');
   expect(forward).not.toContain('ALTER TABLE');
   expect(original).toContain('AFTER INSERT OR UPDATE ON "catalog"."set_compositions" DEFERRABLE INITIALLY DEFERRED');
+});
+
+it('stores discovery authority as one exact head per fact, use and language behind immutable decisions', () => {
+  const heads = getTableConfig(discoveryFieldGrants);
+  const head = heads.uniqueConstraints.find((key) => key.name === 'catalog_discovery_field_grants_head_uk');
+  expect(head?.columns.map((column) => column.name)).toEqual([
+    'tenant_id',
+    'scope',
+    'field',
+    'resource_type',
+    'resource_id',
+    'attribute_definition_id',
+    'member_variant_id',
+    'use',
+    'language',
+  ]);
+  // A nonlinguistic fact has no language; two such heads of one fact and use must still collide.
+  expect(head?.nullsNotDistinct).toBe(true);
+  expect(heads.columns.filter((column) => !column.notNull).map((column) => column.name)).toEqual([
+    'attribute_definition_id',
+    'member_variant_id',
+    'language',
+  ]);
+  expect(heads.checks.map((rule) => rule.name)).toEqual([
+    'catalog_discovery_field_grants_scope_ck',
+    'catalog_discovery_field_grants_field_ck',
+    'catalog_discovery_field_grants_resource_type_ck',
+    'catalog_discovery_field_grants_use_ck',
+    'catalog_discovery_field_grants_language_ck',
+    'catalog_discovery_field_grants_revision_ck',
+  ]);
+  expect(heads.foreignKeys.map((key) => key.getName())).toEqual([
+    'catalog_discovery_field_grants_definition_fk',
+    'catalog_discovery_field_grants_member_fk',
+  ]);
+
+  const decisions = getTableConfig(discoveryFieldGrantRevisions);
+  expect(decisions.primaryKeys.map((key) => key.getName())).toEqual(['catalog_discovery_field_grant_revisions_pk']);
+  expect(decisions.primaryKeys[0]?.columns.map((column) => column.name)).toEqual(['tenant_id', 'grant_id', 'revision']);
+  expect(decisions.foreignKeys.map((key) => key.getName())).toEqual([
+    'catalog_discovery_field_grant_revisions_grant_fk',
+  ]);
+  expect(decisions.columns.map((column) => column.name)).toEqual(
+    expect.arrayContaining(['state', 'effective_from', 'effective_to', 'reason', 'action_invocation_id']),
+  );
+
+  const labels = getTableConfig(discoveryLocalizedLabels);
+  expect(
+    labels.uniqueConstraints
+      .find((key) => key.name === 'catalog_discovery_localized_labels_head_uk')
+      ?.columns.map((column) => column.name),
+  ).toEqual(['tenant_id', 'resource_type', 'resource_id', 'locale']);
+  // The head is identity plus the pointer; the approved text lives only in immutable revisions.
+  expect(labels.columns.map((column) => column.name)).toEqual([
+    'label_id',
+    'tenant_id',
+    'resource_type',
+    'resource_id',
+    'locale',
+    'current_revision',
+    'created_at',
+    'updated_at',
+  ]);
+  const labelDecisions = getTableConfig(discoveryLocalizedLabelRevisions);
+  expect(labelDecisions.primaryKeys[0]?.columns.map((column) => column.name)).toEqual([
+    'tenant_id',
+    'label_id',
+    'revision',
+  ]);
+  expect(labelDecisions.columns.map((column) => [column.name, column.notNull])).toEqual([
+    ['tenant_id', true],
+    ['label_id', true],
+    ['revision', true],
+    ['label', true],
+    ['state', true],
+    ['reason', true],
+    ['action_invocation_id', true],
+    ['acting_principal_id', true],
+    ['recorded_at', true],
+  ]);
+  expect(labelDecisions.foreignKeys.map((key) => key.getName())).toEqual([
+    'catalog_discovery_localized_label_revisions_label_fk',
+  ]);
+
+  const bindings = getTableConfig(discoveryUnitBindings);
+  expect(
+    bindings.uniqueConstraints
+      .find((key) => key.name === 'catalog_discovery_unit_bindings_head_uk')
+      ?.columns.map((column) => column.name),
+  ).toEqual(['tenant_id', 'attribute_definition_id', 'unit_symbol']);
+  expect(bindings.columns.map((column) => column.name)).toEqual([
+    'binding_id',
+    'tenant_id',
+    'attribute_definition_id',
+    'unit_symbol',
+    'current_revision',
+    'created_at',
+    'updated_at',
+  ]);
+  expect(bindings.foreignKeys.map((key) => key.getName())).toEqual(['catalog_discovery_unit_bindings_definition_fk']);
+  const bindingDecisions = getTableConfig(discoveryUnitBindingRevisions);
+  expect(bindingDecisions.primaryKeys[0]?.columns.map((column) => column.name)).toEqual([
+    'tenant_id',
+    'binding_id',
+    'revision',
+  ]);
+  expect(bindingDecisions.columns.map((column) => [column.name, column.notNull])).toEqual([
+    ['tenant_id', true],
+    ['binding_id', true],
+    ['revision', true],
+    ['unit_id', true],
+    ['unit_revision', true],
+    ['state', true],
+    ['reason', true],
+    ['action_invocation_id', true],
+    ['acting_principal_id', true],
+    ['recorded_at', true],
+  ]);
+  expect(bindingDecisions.foreignKeys.map((key) => key.getName())).toEqual([
+    'catalog_discovery_unit_binding_revisions_binding_fk',
+    'catalog_discovery_unit_binding_revisions_unit_revision_fk',
+  ]);
+
+  const migration = readFileSync(DISCOVERY_AUTHORITY_MIGRATION, 'utf-8');
+  expect(migration).toContain(
+    'CONSTRAINT "catalog_discovery_field_grants_head_uk" UNIQUE NULLS NOT DISTINCT("tenant_id","scope","field","resource_type","resource_id","attribute_definition_id","member_variant_id","use","language")',
+  );
+  for (const table of DISCOVERY_DECISION_TABLES) {
+    expect(migration).toContain(`CREATE TRIGGER "catalog_${table}_append_only"
+BEFORE UPDATE OR DELETE ON "catalog"."${table}"
+FOR EACH ROW EXECUTE FUNCTION "catalog"."reject_ledger_mutation"();`);
+    expect(migration).toContain(`REVOKE ALL ON TABLE "catalog"."${table}" FROM PUBLIC, ontos_runtime;`);
+    expect(migration).toContain(`GRANT SELECT, INSERT ON TABLE "catalog"."${table}" TO ontos_runtime;`);
+    expect(migration).not.toMatch(
+      new RegExp(`GRANT [A-Z, ]*(UPDATE|DELETE|TRUNCATE)[A-Z, ]* ON TABLE "catalog"."${table}"`, 'u'),
+    );
+  }
+});
+
+it('declares the discovery head guards: fixed identity, ordered decisions and a commit-time latest-decision check', () => {
+  const migration = readFileSync(DISCOVERY_AUTHORITY_MIGRATION, 'utf-8');
+  // Everything except the pointer and the refresh timestamp is identity: scope, field, resource,
+  // definition, member, use and language of a grant cannot be changed under an existing decision.
+  const identity = migration.split('CREATE FUNCTION "catalog"."protect_discovery_head_identity"()')[1]?.split('$$;')[0];
+  // A head starts at its first decision; a later revision number cannot be claimed at creation.
+  expect(identity).toContain(`IF TG_OP = 'INSERT' THEN
+    IF NEW.current_revision <> 1 THEN
+      RAISE EXCEPTION 'Catalog discovery head is not created at its first decision' USING ERRCODE = '23514';`);
+  expect(identity).toContain(`IF TG_OP = 'DELETE' THEN`);
+  expect(identity).toContain(
+    `(to_jsonb(NEW) - 'current_revision' - 'updated_at') IS DISTINCT FROM (to_jsonb(OLD) - 'current_revision' - 'updated_at')`,
+  );
+  expect(identity).toContain('NEW.current_revision < OLD.current_revision');
+  expect(immutableColumns(discoveryFieldGrants)).toEqual([
+    'grant_id',
+    'tenant_id',
+    'scope',
+    'field',
+    'resource_type',
+    'resource_id',
+    'attribute_definition_id',
+    'member_variant_id',
+    'use',
+    'language',
+    'created_at',
+  ]);
+
+  // Decisions directly follow the latest one of their head, so a revision is neither skipped nor
+  // filled in after a later decision was recorded.
+  const successor = migration
+    .split('CREATE FUNCTION "catalog"."require_discovery_decision_successor"()')[1]
+    ?.split('$$;')[0];
+  expect(successor).toContain(
+    `'SELECT coalesce(max(r.revision), 0) FROM %1$I.%2$I r WHERE r.tenant_id = $1 AND r.%3$I = $2'`,
+  );
+  expect(successor).toContain(`IF NEW.revision IS DISTINCT FROM v_latest + 1 THEN
+    RAISE EXCEPTION`);
+
+  // A stale pointer, a pointer to a missing decision and a decision appended without advancing
+  // the head all fail the same commit-time comparison with the latest decision. The rejections
+  // themselves are exercised against PostgreSQL in set-effective-revision-selection-postgres.
+  const current = migration.split('CREATE FUNCTION "catalog"."validate_discovery_head_current"()')[1]?.split('$$;')[0];
+  expect(current).toContain('SELECT max(r.revision) FROM catalog.%2$I r');
+  expect(current).toContain(`IF v_current IS NULL OR v_latest IS NULL OR v_current <> v_latest THEN
+    RAISE EXCEPTION`);
+  for (const [head, decisions, key] of DISCOVERY_HEADS) {
+    expect(migration).toContain(`CREATE TRIGGER "catalog_${head}_identity_immutable"
+BEFORE INSERT OR UPDATE OR DELETE ON "catalog"."${head}"
+FOR EACH ROW EXECUTE FUNCTION "catalog"."protect_discovery_head_identity"();`);
+    expect(migration).toContain(`CREATE TRIGGER "catalog_${decisions}_ordered_append"
+BEFORE INSERT ON "catalog"."${decisions}"
+FOR EACH ROW EXECUTE FUNCTION "catalog"."require_discovery_decision_successor"('${key}');`);
+    const guard = `EXECUTE FUNCTION "catalog"."validate_discovery_head_current"('${head}', '${decisions}', '${key}');`;
+    expect(migration).toContain(`CREATE CONSTRAINT TRIGGER "catalog_${head}_current_revision_valid"
+AFTER INSERT OR UPDATE ON "catalog"."${head}" DEFERRABLE INITIALLY DEFERRED
+FOR EACH ROW ${guard}`);
+    expect(migration).toContain(`CREATE CONSTRAINT TRIGGER "catalog_${decisions}_head_advanced"
+AFTER INSERT ON "catalog"."${decisions}" DEFERRABLE INITIALLY DEFERRED
+FOR EACH ROW ${guard}`);
+    expect(getTableConfig(DISCOVERY_HEAD_TABLES[head]).columns.map((column) => column.name)).toContain(key);
+  }
+});
+
+it('keeps the source epoch and its impact ledger read-only for the runtime role', () => {
+  const epochs = getTableConfig(searchSourceEpochs);
+  expect(epochs.columns.map((column) => [column.name, column.notNull, column.primary])).toEqual([
+    ['tenant_id', true, true],
+    ['incarnation', true, false],
+    ['epoch', true, false],
+  ]);
+  expect(epochs.foreignKeys).toEqual([]);
+  // A tenant row starts at epoch one; epoch zero has no row.
+  expect(epochs.checks.map((rule) => [rule.name, new PgDialect().sqlToQuery(rule.value, 'indexes').sql])).toEqual([
+    ['catalog_search_source_epochs_epoch_ck', '"epoch" > 0'],
+  ]);
+
+  const impacts = getTableConfig(searchSourceImpacts);
+  expect(impacts.columns.map((column) => column.name)).toEqual([
+    'tenant_id',
+    'impact_seq',
+    'epoch',
+    'family',
+    'impact_kind',
+    'product_id',
+    'statement_id',
+  ]);
+  // The fence supplies the shared command reservation; the ledger must not allocate its own.
+  const statementId = impacts.columns.find((column) => column.name === 'statement_id');
+  expect([statementId?.getSQLType(), statementId?.notNull, statementId?.hasDefault]).toEqual(['bigint', true, false]);
+  expect(impacts.primaryKeys[0]?.columns.map((column) => column.name)).toEqual(['tenant_id', 'impact_seq']);
+  // A pending row has no epoch yet; a shared-family marker names no Product.
+  expect(impacts.columns.filter((column) => !column.notNull).map((column) => column.name)).toEqual([
+    'epoch',
+    'product_id',
+  ]);
+  expect(impacts.checks.map((rule) => rule.name)).toEqual([
+    'catalog_search_source_impacts_epoch_ck',
+    'catalog_search_source_impacts_family_ck',
+    'catalog_search_source_impacts_kind_ck',
+  ]);
+  expect(impacts.indexes.map((item) => item.config.name)).toEqual([
+    'catalog_search_source_impacts_statement_idx',
+    'catalog_search_source_impacts_pending_idx',
+    'catalog_search_source_impacts_epoch_idx',
+  ]);
+  // Catch-up reads settled rows of one tenant above an epoch in ledger order.
+  const epochIndex = impacts.indexes.find((item) => item.config.name === 'catalog_search_source_impacts_epoch_idx');
+  expect(epochIndex?.config.columns.map((item) => ('name' in item ? item.name : undefined))).toEqual([
+    'tenant_id',
+    'epoch',
+    'impact_seq',
+  ]);
+  expect([epochIndex?.config.unique, epochIndex?.config.where]).toEqual([false, undefined]);
+
+  const migration = readFileSync(DISCOVERY_AUTHORITY_MIGRATION, 'utf-8');
+  expect(migration).toContain('"impact_seq" bigint GENERATED ALWAYS AS IDENTITY');
+  expect(migration).toContain('"statement_id" bigint NOT NULL,');
+  expect(migration).toContain(
+    'CREATE INDEX "catalog_search_source_impacts_statement_idx" ON "catalog"."search_source_impacts" ("tenant_id","statement_id")',
+  );
+  expect(migration).toContain(
+    'REVOKE ALL ON SEQUENCE "catalog"."search_source_impacts_impact_seq_seq" FROM PUBLIC, ontos_runtime;',
+  );
+  // The fence migration replaces the epoch check: a tenant row starts at one, epoch zero has no row.
+  const [fenceFolder] = discoveryChangeFenceFolders();
+  expect(readFileSync(new URL(`${fenceFolder}/migration.sql`, MIGRATION_ROOT), 'utf-8')).toContain(
+    EPOCH_CHECK_REPLACEMENT,
+  );
+  // The fence writes these exact statements against this storage; no migration writes an epoch row.
+  const fence = catalogDiscoveryFenceMigrationSql();
+  expect(fence).toContain('gen_random_uuid(),\n        1');
+  expect(fence).not.toContain("VALUES ('00000000-0000-0000-0000-000000000000'");
+  expect(fence).toContain('("tenant_id", "family", "impact_kind", "product_id", "statement_id")');
+  expect(fence).toContain(`nextval('"catalog"."search_source_impacts_impact_seq_seq"'::regclass)`);
+  expect(fence).toContain('settled."tenant_id" = NEW."tenant_id" AND settled."statement_id" = v_statement');
+  for (const table of ['search_source_epochs', 'search_source_impacts']) {
+    expect(migration).toContain(`REVOKE ALL ON TABLE "catalog"."${table}" FROM PUBLIC, ontos_runtime;`);
+    expect(migration).toContain(`GRANT SELECT ON TABLE "catalog"."${table}" TO ontos_runtime;`);
+    expect(migration).not.toMatch(
+      new RegExp(`GRANT [A-Z, ]*(INSERT|UPDATE|DELETE)[A-Z, ]* ON TABLE "catalog"."${table}"`, 'u'),
+    );
+  }
+});
+
+it('installs the ledger epoch index and exactly the rendered discovery fence in one forward migration', () => {
+  const fences = discoveryChangeFenceFolders();
+  expect(fences).toHaveLength(1);
+  const [fence] = fences;
+  // Generated statements in generated order and spelling, then the rendered fence.
+  const installed = readFileSync(new URL(`${fence}/migration.sql`, MIGRATION_ROOT), 'utf-8');
+  const rendered = catalogDiscoveryFenceMigrationSql();
+  expect(installed).toBe(
+    'CREATE INDEX "catalog_search_source_impacts_epoch_idx" ON "catalog"."search_source_impacts" ("tenant_id","epoch","impact_seq");--> statement-breakpoint\n' +
+      `${EPOCH_CHECK_REPLACEMENT}\n--> statement-breakpoint\n${rendered}\n`,
+  );
+  const statements = rendered.split('\n--> statement-breakpoint\n');
+  for (const table of ['commercial_sku_assignment_revisions', 'commercial_gtin_assignment_revisions']) {
+    const relation = `ON "catalog"."${table}"`;
+    const trigger = statements.find(
+      (statement) => statement.startsWith('CREATE TRIGGER') && statement.includes(`AFTER INSERT ${relation}`),
+    );
+    expect(trigger).toBeDefined();
+    expect(installed).toContain(trigger ?? 'Missing rendered history trigger');
+  }
 });

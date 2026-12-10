@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { CoreDatabasePool, DATABASE_POOLS } from '../../packages/core-runtime/src/db/pool-configuration.ts';
 import { APP_DATABASE_IDENTITY_ENROLLMENT } from '../../database/identity-enrollment.ts';
 import { findPostgresFailure } from '../../packages/core-runtime/src/database/postgres-failure.ts';
 import { DatabaseIdentityEnrollmentContext } from '../../packages/core-runtime/src/db/database-identities.ts';
@@ -314,6 +315,7 @@ const OWNED_KEYS = {
 } as const satisfies Readonly<Record<string, readonly string[]>>;
 /** Never passed to an owner process: migration and authority credentials and the provider secret bundle. */
 const SUPERVISOR_ONLY_KEYS: readonly string[] = [
+  'ASSORTMENT_DATABASE_PASSWORD',
   'COMMERCE_PORTAL_AUTH_DATABASE_ADMIN_URL',
   'DATABASE_ADMIN_URL',
   'ONTOS_OWNER_SECRETS_JSON',
@@ -2876,7 +2878,12 @@ export const ReleaseAccessIntentReaderLive = Layer.effect(
     const provider = yield* ConfigProvider.ConfigProvider;
     const configuration = yield* loadReleaseAccessDatabaseConfiguration(provider);
     const reader = TenantIntentLoaderLive.pipe(
-      Layer.provide(CoreDatabaseLive.pipe(Layer.provide(Layer.succeed(DatabaseConfig, configuration)))),
+      Layer.provide(
+        CoreDatabaseLive.pipe(
+          Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.operator)),
+          Layer.provide(Layer.succeed(DatabaseConfig, configuration)),
+        ),
+      ),
     );
     const memoMap = yield* Layer.makeMemoMap;
     const scope = yield* Effect.scope;

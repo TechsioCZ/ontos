@@ -1,4 +1,9 @@
-import { TrustedPrincipalContextSchema, findPostgresFailure, loadDatabaseConnectionPair } from '@app/core-runtime';
+import {
+  TrustedPrincipalContextSchema,
+  findPostgresFailure,
+  loadDatabaseConnectionPair,
+  DATABASE_POOLS,
+} from '@app/core-runtime';
 import type { ScopedTransactionExecutor } from '@app/core-runtime';
 import { makeCoreDatabase } from '@app/core-runtime/db/client';
 import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';
@@ -20,6 +25,7 @@ import {
   selectionEvents,
   useSelections,
 } from '../../src/database/schema.ts';
+import { contentAuthoringService } from '../../src/services/content-authoring.service.ts';
 import { contentChangeFeed } from '../../src/services/content-change-feed.service.ts';
 
 export const nativeServices = Layer.mergeAll(NodeCrypto.layer, NodeServices.layer, Reactivity.layer);
@@ -54,6 +60,10 @@ const scopeFor = (tenantId: string) =>
     Effect.orDie,
   );
 
+/** The authoring services of one Tenant transaction, under the system scope these tests run as. */
+export const authoringServicesIn = (transaction: ScopedTransactionExecutor) =>
+  scopeFor(transaction.scope.tenantId).pipe(Effect.flatMap((scope) => contentAuthoringService(transaction, scope)));
+
 /**
  * The Content tables as the runtime role sees them: one connection pool as `ontos_runtime`, every program in one Core
  * transaction with the Tenant installed by Core's own scoped-transaction installer, so row-level security and the
@@ -64,8 +74,8 @@ const contentDatabaseIdentities = defineDatabaseIdentityEnrollment([]);
 
 export const makeContentDatabase = Effect.fn('ContentTest.database')(function* contentDatabase() {
   const connections = yield* loadDatabaseConnectionPair();
-  const runtime = yield* makeCoreDatabase(connections.runtime);
-  const owner = yield* makeCoreDatabase(connections.admin);
+  const runtime = yield* makeCoreDatabase(connections.runtime, DATABASE_POOLS.ownerRequest);
+  const owner = yield* makeCoreDatabase(connections.admin, DATABASE_POOLS.operator);
   const inTenant = <Value, Failure, Requirements>(
     tenantId: string,
     program: (

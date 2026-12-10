@@ -6,6 +6,7 @@ import { priceGroupCatalogManifest } from './vertical.manifest.ts';
 // <generated-module-registration-imports>
 import { createPriceGroupAction } from './src/actions/create-price-group.action.ts';
 import { createPriceGroupDefinitionRevisionAction } from './src/actions/create-price-group-definition-revision.action.ts';
+import { listPriceGroupsRead } from './src/api/list-price-groups.read.ts';
 import { priceGroupCatalogHeadRead } from './src/api/price-group-catalog-head.read.ts';
 import { priceGroupDefinitionRead } from './src/api/price-group-definition.read.ts';
 import { priceGroupResultLookupRead } from './src/api/price-group-result-lookup.read.ts';
@@ -25,6 +26,7 @@ export const priceGroupCatalogRegistration = defineVerticalRuntimeRegistration({
   entrypoints: {
     api: {
       // <generated-module-registration-apis>
+      'list-price-groups': () => import('./src/api/list-price-groups-client.ts'),
       'owner-action-approvals': () => import('@app/core-runtime/access/approvals/owner-api'),
       'price-group-catalog-head': () => import('./src/api/price-group-catalog-head-client.ts'),
       'price-group-definition': () => import('@app/price-group-catalog-contracts/price-group-definition/client'),
@@ -58,6 +60,7 @@ export const priceGroupCatalogRegistration = defineVerticalRuntimeRegistration({
   ],
   reads: [
     // <generated-module-registration-reads>
+    listPriceGroupsRead,
     priceGroupCatalogHeadRead,
     priceGroupDefinitionRead,
     priceGroupResultLookupRead,

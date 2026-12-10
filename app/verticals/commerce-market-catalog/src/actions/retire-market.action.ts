@@ -2,6 +2,7 @@
 // @ontos-action-owner commerce.market-catalog
 // @ontos-action-slug retire-market
 import type { ActionHandlerContext, ActionServiceFactory } from '@app/core-runtime';
+import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import { OperationContextUnavailable, defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import type { SecureRandom } from 'effect/crypto';
 import { DateTime, Effect, Match, Option, Schema } from 'effect';
@@ -18,10 +19,8 @@ import type {
 } from '../../shared/domain/market-retirement-impact.ts';
 import { OutboxPayloadSchema as MarketRetiredOutboxPayloadSchema } from '../../shared/outbox/commerce-market-catalog-market-retired-v1.ts';
 import type { MarketAdministrationService } from '../services/market-administration.service.ts';
-import {
-  MarketAdministrationPersistenceUnavailable,
-  marketAdministrationService,
-} from '../services/market-administration.service.ts';
+import { marketStaffSearchedService } from '../services/market-staff-index.service.ts';
+import { MarketAdministrationPersistenceUnavailable } from '../services/market-administration.service.ts';
 import {
   PreparedMarketRetirementImpact,
   marketRetirementRecoveryService,
@@ -65,9 +64,10 @@ export type RetireMarketServices = MarketAdministrationService &
       MarketRetirementImpactAssessmentUnavailable
     >;
   };
-const makeRetireMarketServices: ActionServiceFactory<RetireMarketServices, SecureRandom.SecureRandom> = Effect.fn(
-  'RetireMarketAction.makeServices',
-)(function* makeServices(transaction, scope, compositionRevision) {
+const makeRetireMarketServices: ActionServiceFactory<
+  RetireMarketServices,
+  SecureRandom.SecureRandom | CoreSearchStaffWriters
+> = Effect.fn('RetireMarketAction.makeServices')(function* makeServices(transaction, scope, compositionRevision) {
   const prepared = yield* Effect.serviceOption(PreparedMarketRetirementImpact);
   if (Option.isNone(prepared)) {
     return yield* new OperationContextUnavailable({
@@ -78,7 +78,7 @@ const makeRetireMarketServices: ActionServiceFactory<RetireMarketServices, Secur
   const preparedRetirement = prepared.value.take;
   const [catalog, admission] = yield* Effect.all(
     [
-      marketAdministrationService(transaction, scope, compositionRevision),
+      marketStaffSearchedService(transaction, scope, compositionRevision),
       marketRetirementRecoveryService(transaction, scope, compositionRevision),
     ],
     { concurrency: 1 },

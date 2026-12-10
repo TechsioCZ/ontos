@@ -5,7 +5,7 @@ import { ListAccessConditionSchema, evaluateListAccessPredicate } from '@app/cor
 import type { ListAccessPredicate } from '@app/core-runtime/access/decision/list-access';
 import { RecordKeySchema } from '@app/core-runtime/access/ids';
 import { matchesCoreSearchValues, parseCoreSearchQuery } from '@app/core-runtime/search-contract';
-import { compareCoreSearchHits, coreSearchRelevance } from '@app/core-runtime/search-ranking';
+import { compareCoreSearchHits } from '@app/core-runtime/search-ranking';
 import type { PropertyState } from '../../shared/apis/records.ts';
 import { buildCurrentSearchDocuments } from './search-projection.ts';
 
@@ -41,7 +41,6 @@ export const prepareOwnerSearch = Effect.fn('PropertySearch.prepare')(function* 
 });
 interface OwnerSearchResult {
   readonly ref: CoreSearchProjectionHit['ref'];
-  readonly relevance?: CoreSearchProjectionHit['relevance'];
   readonly selectedLegalEntityId: string;
   readonly title: string;
 }
@@ -78,10 +77,9 @@ export const loadOwnerSearch = Effect.fn('PropertySearch.load')(function* loadSe
   );
   return matched
     .toSorted((left, right) => compareCoreSearchHits(left, right, parsed))
-    .map((document): OwnerSearchResult => {
-      const result = { ref: document.ref, selectedLegalEntityId: legalEntityId, title: document.title };
-      return resourceType === 'property.portfolio.asset'
-        ? { ...result, relevance: coreSearchRelevance(document, parsed) }
-        : result;
-    });
+    .map((document): OwnerSearchResult => ({
+      ref: document.ref,
+      selectedLegalEntityId: legalEntityId,
+      title: document.title,
+    }));
 });

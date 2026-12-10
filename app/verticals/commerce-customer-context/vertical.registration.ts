@@ -15,6 +15,7 @@ import { applyCustomerGroupMembershipSourceAction } from './src/actions/apply-cu
 import { archiveCustomerGroupAction } from './src/actions/archive-customer-group.action.ts';
 import { archiveCustomerProfileAction } from './src/actions/archive-customer-profile.action.ts';
 import { assignCommerceQuantityRuleAction } from './src/actions/assign-commerce-quantity-rule.action.ts';
+import { assignConsentPortalRolesAction } from './src/actions/assign-consent-portal-roles.action.ts';
 import { assignCounterpartyPriceGroupAction } from './src/actions/assign-counterparty-price-group.action.ts';
 import { assignCustomerGroupAction } from './src/actions/assign-customer-group.action.ts';
 import { assignCustomerPriceGroupAction } from './src/actions/assign-customer-price-group.action.ts';
@@ -85,7 +86,9 @@ import { executePrivacyMeasureAction } from './src/actions/execute-privacy-measu
 import { executePrivacyMeasureWorker } from './src/workers/execute-privacy-measure.worker.ts';
 import { grantCounterpartyCommerceAccessAction } from './src/actions/grant-counterparty-commerce-access.action.ts';
 import { grantRetailPortalPermissionAction } from './src/actions/grant-retail-portal-permission.action.ts';
+import { guestDiscoverySliceBasisRead } from './src/api/guest-discovery-slice-basis.read.ts';
 import { guestPaymentTermsResolutionRead } from './src/api/guest-payment-terms-resolution.read.ts';
+import { guestStorefrontDiscoveryContextRead } from './src/api/guest-storefront-discovery-context.read.ts';
 import { invoiceRecipientResolutionRead } from './src/api/invoice-recipient-resolution.read.ts';
 import { marketAffectedUseAssessmentRead } from './src/api/market-affected-use-assessment.read.ts';
 import { marketBootstrapResolutionRead } from './src/api/market-bootstrap-resolution.read.ts';
@@ -194,6 +197,7 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
     archiveCustomerGroupAction,
     archiveCustomerProfileAction,
     assignCommerceQuantityRuleAction,
+    assignConsentPortalRolesAction,
     assignCounterpartyPriceGroupAction,
     assignCustomerGroupAction,
     assignCustomerPriceGroupAction,
@@ -327,7 +331,11 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
         import('./src/api/effective-customer-group-membership-set-v1-client.ts'),
       'effective-customer-group-memberships': () => import('./src/api/effective-customer-group-memberships-client.ts'),
       'guest-attribution-status': () => import('./src/api/guest-attribution-status-client.ts'),
+      'guest-discovery-slice-basis': () =>
+        import('@app/commerce-customer-context-contracts/guest-discovery-slice-basis/client'),
       'guest-payment-terms-resolution': () => import('./src/api/guest-payment-terms-resolution-client.ts'),
+      'guest-storefront-discovery-context': () =>
+        import('@app/commerce-customer-context-contracts/guest-storefront-discovery-context/client'),
       'invoice-recipient-resolution': () => import('./src/api/invoice-recipient-resolution-client.ts'),
       'market-affected-use-assessment': () =>
         import('@app/customer-market-retirement-contracts/market-affected-use-assessment/client'),
@@ -466,7 +474,9 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
     customerSourceRouteRead,
     deliveryDestinationResolutionRead,
     effectiveCustomerGroupMembershipSetV1Read,
+    guestDiscoverySliceBasisRead,
     guestPaymentTermsResolutionRead,
+    guestStorefrontDiscoveryContextRead,
     invoiceRecipientResolutionRead,
     marketAffectedUseAssessmentRead,
     marketBootstrapResolutionRead,

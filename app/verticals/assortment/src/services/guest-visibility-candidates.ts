@@ -147,11 +147,15 @@ const candidateRow = (binding: StoredBinding): OrdinaryCandidateRow => ({
 });
 
 const readState = Effect.fn('AssortmentGuestVisibilityCandidates.readState')(function* readState(
-  transaction: ScopedTransactionExecutor,
+  transaction: Pick<ScopedTransactionExecutor, 'invoke'>,
   operationTime: DateTime.Utc,
+  selection: 'CURRENT' | 'CURRENT_AND_SCHEDULED' = 'CURRENT',
 ) {
+  const at = DateTime.formatIso(operationTime);
   const [row] = yield* transaction
-    .invoke(readGuestVisibilityCandidates, [{ operationTime: DateTime.formatIso(operationTime) }])
+    .invoke(readGuestVisibilityCandidates, [
+      selection === 'CURRENT' ? { operationTime: at } : { includeScheduled: true, operationTime: at },
+    ])
     .pipe(Effect.mapError(readUnavailable));
   const state = yield* Schema.decodeUnknownEffect(GuestVisibilityStateSchema)(row?.payload).pipe(
     Effect.mapError(readUnavailable),
@@ -231,5 +235,73 @@ export const readAssortmentGuestVisibilityCandidatesV1 = Effect.fn('AssortmentGu
       query,
     }));
     return sets;
+  },
+);
+
+/** The Commercial Scope a Guest candidate population is read for. */
+export interface AssortmentGuestVisibilityPopulationRequest {
+  readonly channelResourceId: string;
+  /**
+   * Also return Bindings that start after the operation time, so a sealed coverage build can end its validity at their
+   * start. Only that build sets it, after it has taken the decision-set fence lock.
+   */
+  readonly includeScheduled: boolean;
+  readonly marketResourceId: string;
+  readonly operationTime: DateTime.Utc;
+  /**
+   * The Storefront Registry application id the Storefront owner attested for this request, or none when the caller
+   * holds only the external app slug. Then every Storefront-narrowed Binding makes the population unprovable.
+   */
+  readonly storefrontResourceId: Option.Option<string>;
+}
+
+/** A stored canonical id can be compared only with a context id the owner attested in the same canonical form. */
+const comparable = (stored: Option.Option<string>, current: Option.Option<string>) =>
+  Option.isNone(stored) || Option.exists(current, isCanonicalAssortmentOwnerId);
+
+/**
+ * Every SHARED VISIBILITY Binding of the Seller that applies in one Commercial Scope, as one owner read with its fence
+ * generation. It applies the same checks as the storefront read: any Binding of the Seller stored in a form that cannot
+ * be compared with certainty fails the whole read, and so does a narrowed Binding whose dimension the caller cannot
+ * compare, because skipping it could drop a DENY. It takes no lock; a caller that needs one takes the fence lock first
+ * and compares the returned generation with it.
+ */
+export const readAssortmentGuestVisibilityPopulationV1 = Effect.fn('AssortmentGuestVisibilityCandidates.population')(
+  function* population(
+    transaction: Pick<ScopedTransactionExecutor, 'invoke'>,
+    request: AssortmentGuestVisibilityPopulationRequest,
+  ) {
+    const { bindings, generation } = yield* readState(
+      transaction,
+      request.operationTime,
+      request.includeScheduled ? 'CURRENT_AND_SCHEDULED' : 'CURRENT',
+    );
+    const market = Option.some(request.marketResourceId);
+    const inChannel = bindings.filter((binding) => String(binding.channelResourceId) === request.channelResourceId);
+    const unrecognised = Option.fromUndefinedOr(
+      bindings.find((binding) => !isCanonicalBinding(binding)) ??
+        inChannel.find(
+          (binding) =>
+            !comparable(binding.marketResourceId, market) ||
+            !comparable(binding.storefrontResourceId, request.storefrontResourceId),
+        ),
+    );
+    if (Option.isSome(unrecognised)) {
+      yield* Effect.logError('A SHARED Assortment visibility Binding cannot be compared in this Commercial Scope', {
+        applicabilityBindingId: unrecognised.value.bindingId,
+        ruleRevisionId: unrecognised.value.revisionId,
+      });
+      return yield* unavailable('Assortment visibility configuration cannot be compared in this Commercial Scope');
+    }
+    const rows: readonly OrdinaryCandidateRow[] = inChannel.flatMap((binding) =>
+      admits(binding.marketResourceId, request.marketResourceId) &&
+      Option.match(binding.storefrontResourceId, {
+        onNone: () => true,
+        onSome: (id) => Option.contains(request.storefrontResourceId, String(id)),
+      })
+        ? [candidateRow(binding)]
+        : [],
+    );
+    return { generation: String(generation), rows };
   },
 );

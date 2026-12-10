@@ -838,6 +838,7 @@
       },
       "selection_required": "Před vyhledáváním se přihlaste a vyberte tenanta.",
       "seoDescription": "Vyhledávání autorizovaných zdrojů ve vybraném kontextu OntOS.",
+      "submit": "Hledat",
       "title": "Výsledky hledání",
       "unavailable": "Vyhledávání je dočasně nedostupné. Zkuste to znovu.",
       "notGranted": "Vyhledávání není součástí vašich oprávnění. Požádejte o něj správce.",

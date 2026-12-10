@@ -23,6 +23,7 @@ import {
   makeOperationalScopeResolver,
   makePrincipalResolver,
   makeTenantModuleStateService,
+  DATABASE_POOLS,
 } from '@app/core-runtime';
 import { GatewayNativeEvidenceLive } from '../../api/auth/gateway-native-evidence.service.ts';
 import { enrolledModuleCredentials } from '../support/module-credential-enrolment.ts';
@@ -383,8 +384,8 @@ it.live(
           mode: 'schema-only',
           purpose: 'implementation-1096-registered-workload-gateway',
         });
-        const admin = yield* makeCoreDatabase(fixture.connections.admin);
-        const runtime = yield* makeCoreDatabase(fixture.connections.runtime);
+        const admin = yield* makeCoreDatabase(fixture.connections.admin, DATABASE_POOLS.operator);
+        const runtime = yield* makeCoreDatabase(fixture.connections.runtime, DATABASE_POOLS.ownerRequest);
         const exec = (statement: ReturnType<typeof sql>) => admin.executor.execute(statement, 'objects');
 
         // Two Tenants, each with its governance company, its Privacy dispatcher and a Communications evidence recorder.

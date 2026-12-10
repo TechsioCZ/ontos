@@ -18,6 +18,7 @@
  * A parent host must hand these environment additions to the owner processes; setting this child's environment
  * cannot reconfigure an already running owner. This script does not claim an end-to-end owner smoke passed.
  */
+import { CoreDatabasePool, DATABASE_POOLS } from '../../packages/core-runtime/src/db/pool-configuration.ts';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
@@ -772,7 +773,10 @@ const EnrollmentLive = Layer.unwrap(
       DATABASE_URL: Redacted.value(runtime),
     }).pipe(Effect.mapError(() => fail(enrollmentDatabaseConfig)));
     const database = Layer.mergeAll(
-      CoreDatabaseLive.pipe(Layer.provide(Layer.succeed(DatabaseConfig, connections.runtime))),
+      CoreDatabaseLive.pipe(
+        Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.operator)),
+        Layer.provide(Layer.succeed(DatabaseConfig, connections.runtime)),
+      ),
       Layer.succeed(DatabaseIdentityEnrollmentContext, APP_DATABASE_IDENTITY_ENROLLMENT),
     );
     const authority = Layer.mergeAll(

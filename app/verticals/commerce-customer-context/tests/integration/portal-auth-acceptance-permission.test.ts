@@ -19,6 +19,7 @@ import {
   publishApplicationCompositionAuthority,
   ReadRuntime,
   makeActiveApplicationCompositionService,
+  DATABASE_POOLS,
 } from '@app/core-runtime';
 import type { ActiveApplicationCompositionSnapshot } from '@app/core-runtime';
 import { makeOwnerActionApprovalsLive } from '@app/core-runtime/access/approvals/owner-runtime';
@@ -197,8 +198,8 @@ const acquirePermissionDatabase = Effect.fn('PermissionAcceptance.acquireDatabas
       }
     }
     yield* bootstrapPermissionRuntimeRole(isolated);
-    const admin = yield* acquireOutlivingCleanup(makeCoreDatabase(isolated.admin));
-    const runtime = yield* acquireOutlivingCleanup(makeCoreDatabase(isolated.runtime));
+    const admin = yield* acquireOutlivingCleanup(makeCoreDatabase(isolated.admin, DATABASE_POOLS.operator));
+    const runtime = yield* acquireOutlivingCleanup(makeCoreDatabase(isolated.runtime, DATABASE_POOLS.ownerRequest));
     const snapshot = yield* enrollmentApplicationCompositionSnapshot;
     yield* admin.executor.transaction((transaction) => publishApplicationCompositionAuthority(transaction, snapshot));
     return { admin, runtime, runtimeConfiguration: isolated.runtime, snapshot };

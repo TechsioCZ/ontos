@@ -1,3 +1,5 @@
+import { Reactivity } from 'effect/reactivity';
+import { PgClient } from '@effect/sql-pg';
 import { readFileSync, writeSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import type {
@@ -15,6 +17,8 @@ import {
   parseDatabaseConfig,
   defineDatabaseIdentityEnrollment,
   makeDatabaseIdentityEnrollmentLive,
+  DATABASE_POOLS,
+  CoreDatabasePool,
 } from '@app/core-runtime';
 import {
   AccessDecisionLive,
@@ -40,6 +44,7 @@ import { ActionPrincipalVerifierLive } from '../../api/auth/action-principal.ts'
 import {
   GatewayAssertionRedemptionDatabaseLive,
   GatewayAssertionRedemptionLive,
+  gatewayAssertionRedemptionPgClient,
 } from '../../api/auth/gateway-assertion-redemption.ts';
 import { ultramodernApiMarker, ultramodernDeliveryUnit } from '../../shared/ultramodern-build.ts';
 import { commerceMarketCatalogBackendRegistration } from '../../vertical.runtime-declaration.ts';
@@ -51,6 +56,7 @@ import {
   AssociateStorefrontPayloadSchema,
   StorefrontAssociationResultSchema,
 } from '../../shared/action-contracts.ts';
+import { UnrecordedStaffWritersLive } from './unrecorded-staff-writers.ts';
 
 const OWNER_AUDIENCE = 'commerce-market-catalog';
 const bounded = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200));
@@ -118,7 +124,10 @@ const main = Effect.scoped(
       yield* unavailable();
     }
     const database = Layer.succeed(DatabaseConfig, configuration);
-    const persistence = CorePersistenceLive.pipe(Layer.provide(database));
+    const persistence = CorePersistenceLive.pipe(
+      Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
+      Layer.provide(database),
+    );
     const states = TenantModuleStateServiceLive.pipe(Layer.provide(persistence));
     const gate = ModuleStateGateLive.pipe(Layer.provide(states));
     const gateway = ModuleEntrypointGatewayLive.pipe(Layer.provide(gate));
@@ -141,7 +150,13 @@ const main = Effect.scoped(
     const live = Layer.mergeAll(
       actions,
       ActionPrincipalVerifierLive,
-      GatewayAssertionRedemptionLive.pipe(Layer.provide(GatewayAssertionRedemptionDatabaseLive)),
+      // The fixture proves order finalization configuration; the Market's staff search entry is not its subject.
+      UnrecordedStaffWritersLive,
+      GatewayAssertionRedemptionLive.pipe(
+        Layer.provide(GatewayAssertionRedemptionDatabaseLive),
+        Layer.provide(PgClient.layerFrom(gatewayAssertionRedemptionPgClient)),
+        Layer.provide(Reactivity.layer),
+      ),
     ).pipe(
       Layer.provide(database),
       Layer.provide(

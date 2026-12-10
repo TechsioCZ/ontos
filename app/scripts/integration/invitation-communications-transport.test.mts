@@ -50,8 +50,8 @@ import type { ProviderSide } from '../../verticals/communications/tests/support/
  * deployment variables.
  *
  * providerMode: CONTROLLED_DOUBLE. LABELLED DOUBLES: the provider's HTTP side (it counts what reaches it), every key and
- * sender, the copy, Privacy and its references (Privacy publishes no way to bind an invitee), the approved company name, the
- * original address and the claim link (no deployment supplies them), the grant engine of the owner Reads and the signed
+ * sender, the copy, Privacy and its references (Privacy binds no invitee unless a policy exists, and no deployment has one),
+ * the approved company name, the original address and the claim link (no deployment supplies them), the grant engine of the owner Reads and the signed
  * workload context. Intake runs the real handler with an in-memory Action collector, and the Read transports are test code
  * that answer every failure as 503. A STAND-IN confirmation (the Communications double of the owner's assessment) is used
  * only to queue and gate a message the real owner would never have let in, so that a handoff really runs against the real

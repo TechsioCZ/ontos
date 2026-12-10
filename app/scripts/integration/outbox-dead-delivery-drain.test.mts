@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 
-import { applicationCompositionContentRevision } from '@app/core-runtime';
+import { applicationCompositionContentRevision, DATABASE_POOLS } from '@app/core-runtime';
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
 import { eq, sql } from 'drizzle-orm';
 import { DateTime, Deferred, Effect, Layer, Option, Schema } from 'effect';
@@ -117,8 +117,8 @@ const fixture = Effect.gen(function* deadDeliveryDrainFixture() {
     composition: { ...composition, revision: yield* applicationCompositionContentRevision(composition) },
   });
   yield* isolated.publishInitialComposition(snapshot);
-  const admin = yield* makeCoreDatabase(isolated.connections.admin);
-  const { executor: runtime } = yield* makeCoreDatabase(isolated.connections.runtime);
+  const admin = yield* makeCoreDatabase(isolated.connections.admin, DATABASE_POOLS.operator);
+  const { executor: runtime } = yield* makeCoreDatabase(isolated.connections.runtime, DATABASE_POOLS.ownerRequest);
   const [identity] = yield* admin.executor.execute<{
     readonly databaseName: string;
     readonly databaseOid: string;

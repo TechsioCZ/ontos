@@ -24,6 +24,7 @@
   ],
   "references": [
     { "path": "../../packages/availability-contracts" },
+    { "path": "../../packages/commerce-search-contracts" },
     {
       "path": "../../packages/assortment-storefront-contracts"
     },
@@ -37,6 +38,9 @@
       "path": "../../packages/commerce-storefront-api-contracts"
     },
     {
+      "path": "../../packages/content-contracts"
+    },
+    {
       "path": "../../packages/core-runtime"
     },
     {
@@ -47,6 +51,9 @@
     },
     {
       "path": "../../packages/pricing-contracts"
+    },
+    {
+      "path": "../../packages/privacy-contracts"
     },
     {
       "path": "../../packages/shared-contracts"

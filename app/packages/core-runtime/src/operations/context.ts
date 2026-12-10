@@ -1,6 +1,6 @@
 import { and, eq, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
-import { Context, DateTime, Effect, Layer, Option } from 'effect';
+import { Context, DateTime, Effect, Layer, Option, Struct } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
 import type { TrustedPrincipalContext } from '../actions/principal-context.ts';
@@ -256,12 +256,6 @@ const validateRequestedScope = (
     return new OperationContextDenied({
       code: 'operation_context_denied',
       reason: 'An active legal entity is required for this operation',
-    });
-  }
-  if (legalEntityScope === 'forbidden' && principal.legalEntityId !== undefined) {
-    return new OperationContextInvalid({
-      code: 'operation_context_invalid',
-      reason: 'This operation does not accept legal-entity context',
     });
   }
   if (principal.authMethod === 'system' && !isTrustedSystemPrincipalContext(principal)) {
@@ -601,13 +595,19 @@ export const makeOperationalScopeResolver = Effect.fnUntraced(function* makeOper
     const readRoute = readVerifiedGatewayRouteScope(input.principal);
     const registeredCompany =
       workload?.legalEntityId ?? (readRoute?.nativeReadReceiver === undefined ? undefined : readRoute.legalEntityId);
-    const principal =
+    const selected =
       registeredCompany === undefined
         ? input.principal
         : preserveSystemPrincipalContextTrust(input.principal, {
             ...input.principal,
             legalEntityId: registeredCompany,
           });
+    // A tenant-scoped (`forbidden`) operation runs in the tenant context whatever company the caller selected,
+    // exactly as its access gate decides it (`gateScopeOf`, O7, O12, O67-Q3).
+    const principal =
+      input.legalEntityScope === 'forbidden' && selected.legalEntityId !== undefined
+        ? preserveSystemPrincipalContextTrust(selected, Struct.omit(selected, ['legalEntityId']))
+        : selected;
     const requestFailure = validateRequestedScope(input, input.legalEntityScope, principal);
     if (requestFailure !== undefined) {
       return yield* requestFailure;

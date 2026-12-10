@@ -11,6 +11,7 @@ import { HttpApi, HttpApiEndpoint, HttpApiGroup, HttpApiSchema, Schema } from '@
 // <generated-governed-http-api-imports>
 import { CreatePriceGroupActionApi } from './apis/create-price-group-action.ts';
 import { CreatePriceGroupDefinitionRevisionActionApi } from './apis/create-price-group-definition-revision-action.ts';
+import { ListPriceGroupsApi } from './apis/list-price-groups.ts';
 import { PriceGroupCatalogHeadApi } from './apis/price-group-catalog-head.ts';
 import { PriceGroupDefinitionApi } from '@app/price-group-catalog-contracts/price-group-definition';
 import { PriceGroupResultLookupApi } from './apis/price-group-result-lookup.ts';
@@ -73,6 +74,7 @@ export const priceGroupCatalogApi = HttpApi.make('PriceGroupCatalogApi')
   // <generated-governed-http-api-additions>
   .addHttpApi(CreatePriceGroupActionApi)
   .addHttpApi(CreatePriceGroupDefinitionRevisionActionApi)
+  .addHttpApi(ListPriceGroupsApi)
   .addHttpApi(PriceGroupCatalogHeadApi)
   .addHttpApi(PriceGroupDefinitionApi)
   .addHttpApi(PriceGroupResultLookupApi)

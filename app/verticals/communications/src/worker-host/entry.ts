@@ -6,6 +6,8 @@ import { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient, HttpClient } from 'effect/http';
 import {
   ActiveApplicationCompositionConfigLive,
+  CoreDatabasePool,
+  DATABASE_POOLS,
   defineOutboxWorkerEntry,
   extractOutboxWorkerSubscriptions,
   OutboxWorkerTenantScopeLive,
@@ -73,6 +75,7 @@ export const outboxWorkerEntry = defineOutboxWorkerEntry({
     Layer.provide(SystemPrincipalContextResolverLive),
     Layer.provide(outboxWorkerRepositoryLive),
     Layer.provide(outboxWorkerCorePersistenceLive),
+    Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.worker)),
     Layer.provide(outboxWorkerDatabaseConfigLive),
     Layer.provideMerge(NodeCrypto.layer),
     // The Privacy question is asked over the delegated gateway: no cache, no redirect, so the credential reaches only

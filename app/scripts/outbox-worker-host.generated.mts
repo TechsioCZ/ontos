@@ -22,6 +22,7 @@ import { outboxWorkerEntry as commerceOrderOutboxWorkerEntry } from '@app/commer
 import { outboxWorkerEntry as paymentOutboxWorkerEntry } from '@app/payment/outbox-worker-host';
 import { outboxWorkerEntry as symmyIntegrationOutboxWorkerEntry } from '@app/symmy-integration/outbox-worker-host';
 import { outboxWorkerEntry as communicationsOutboxWorkerEntry } from '@app/communications/outbox-worker-host';
+import { outboxWorkerEntry as commerceSearchOutboxWorkerEntry } from '@app/commerce-search/outbox-worker-host';
 
 startOutboxWorkerHost({
   entries: [
@@ -46,6 +47,7 @@ startOutboxWorkerHost({
     paymentOutboxWorkerEntry,
     symmyIntegrationOutboxWorkerEntry,
     communicationsOutboxWorkerEntry,
+    commerceSearchOutboxWorkerEntry,
   ],
   health: true,
   startup: startZeropsOutboxHost,

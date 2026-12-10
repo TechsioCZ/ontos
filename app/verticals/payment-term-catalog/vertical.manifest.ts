@@ -10,16 +10,21 @@ import { configurePaymentTermSourceAuthorityAction } from './src/actions/configu
 import { correctPaymentTermAction } from './src/actions/correct-payment-term.action.ts';
 import { createPaymentTermAction } from './src/actions/create-payment-term.action.ts';
 import { CurrentPaymentTermsApi } from '@app/payment-term-catalog-contracts/current-payment-terms';
+import { currentPaymentTermsRead } from './src/api/current-payment-terms.read.ts';
+import { ListPaymentTermsApi } from './shared/apis/list-payment-terms.ts';
+import { listPaymentTermsRead } from './src/api/list-payment-terms.read.ts';
 import { paymentTermCatalogRootResourceDescriptor } from './shared/resources/payment-term-catalog-root.ts';
+import { paymentTermCatalogStaffSearchRegistrations } from './src/staff-search.registrations.ts';
 import { PaymentTermHistoryApi } from './shared/apis/payment-term-history.ts';
 import { paymentTermResourceDescriptor } from './shared/resources/payment-term.ts';
 import { PaymentTermSourceRecordHistoryApi } from './shared/apis/payment-term-source-record-history.ts';
 import { PaymentTermSourceStatementApi } from './shared/apis/payment-term-source-statement.ts';
 import { reconcilePaymentTermReferenceAction } from './src/actions/reconcile-payment-term-reference.action.ts';
 import { retirePaymentTermAction } from './src/actions/retire-payment-term.action.ts';
-import { currentPaymentTermsRead } from './src/api/current-payment-terms.read.ts';
 // </generated-module-manifest-imports>
 import { paymentTermCatalogMcpContribution } from './shared/mcp/contribution.ts';
+
+const paymentTermCatalogModuleId = 'payment.term-catalog';
 
 export const paymentTermCatalogManifest: OntosModuleManifestInput = defineOntosModuleManifest({
   activation: {
@@ -31,7 +36,7 @@ export const paymentTermCatalogManifest: OntosModuleManifestInput = defineOntosM
   module: {
     description: 'Payment Term Catalog business capability.',
     displayName: 'Payment Term Catalog',
-    id: 'payment.term-catalog',
+    id: paymentTermCatalogModuleId,
     implementedAs: 'ultramodern_microvertical',
     kind: 'business_module',
   },
@@ -49,6 +54,7 @@ export const paymentTermCatalogManifest: OntosModuleManifestInput = defineOntosM
     api: {
       // <generated-module-manifest-apis>
       'current-payment-terms': CurrentPaymentTermsApi,
+      'list-payment-terms': ListPaymentTermsApi,
       'owner-action-approvals': OwnerActionApprovalApi,
       'payment-term-history': PaymentTermHistoryApi,
       'payment-term-source-record-history': PaymentTermSourceRecordHistoryApi,
@@ -72,6 +78,7 @@ export const paymentTermCatalogManifest: OntosModuleManifestInput = defineOntosM
         operationKey: 'currentPaymentTerms.execute',
         registration: currentPaymentTermsRead,
       },
+      { apiKey: 'list-payment-terms', operationKey: 'listPaymentTerms.execute', registration: listPaymentTermsRead },
       // </generated-module-manifest-operation-contracts>
     ],
     reports: [
@@ -113,6 +120,30 @@ export const paymentTermCatalogManifest: OntosModuleManifestInput = defineOntosM
       ],
       timelines: [],
     },
+    staffSearch: [
+      // OntOS Search adoption (F-3, F-8): the Payment Term, registered in the generated slot below, is indexed under
+      // the legal-entity scoped ('required') staff LIST read `payment.term-catalog.payment-term.list`; its entries
+      // carry the term's legal entity. Every Action that changes a Payment Term (create, correct, retire, reconcile,
+      // source statement acceptance) writes its entry in its own transaction; retired and aliased terms leave it.
+      // Nothing to search: the catalog root is the legal entity's anchor of source authority and statements; it
+      // holds no staff-searchable text of its own.
+      {
+        declaration: {
+          dimensions: ['legal-entity', 'record-key'],
+          exactLookup: false,
+          fieldGrantsInexpressible: false,
+          legalEntityScope: 'required',
+          searchable: false,
+        },
+        fields: { body: [], identifiers: [], secondary: [], title: 'payment-term-catalog-root-id' },
+        unit: {
+          moduleId: paymentTermCatalogRootResourceDescriptor.owningModuleId,
+          resourceType: paymentTermCatalogRootResourceDescriptor.key,
+          writerModuleKey: paymentTermCatalogRootResourceDescriptor.owningModuleId,
+        },
+      },
+      ...paymentTermCatalogStaffSearchRegistrations,
+    ],
   },
   requirements: {
     coreCapabilities: [ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY],

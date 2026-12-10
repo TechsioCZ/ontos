@@ -25,7 +25,6 @@ import { makeTestOperationalScopeAccess } from '../../src/testing/access-gate.ts
 import {
   OperationAuthenticationRequired,
   OperationContextDenied,
-  OperationContextInvalid,
   OperationContextUnavailable,
 } from '../../src/operations/errors.ts';
 
@@ -53,51 +52,53 @@ const access = (decision: 'allowed' | 'denied' | 'unavailable') => makeTestOpera
 const InactiveContextError = Schema.Union([OperationAuthenticationRequired, OperationContextDenied]);
 
 it.layer(NodeCrypto.layer)('operation context', (suite) => {
-  suite.effect('classifies required, optional, forbidden, denied, unavailable, and valid scope before handlers', () =>
-    Effect.gen(function* scopeClassification() {
-      const repository = { load: () => Effect.succeed(active) };
-      const allowed = yield* makeOperationalScopeResolver(repository, access('allowed'));
-      const valid = yield* allowed.resolve({
-        correlationId: 'c-1',
-        legalEntityScope: 'required',
-        principal,
-      });
-      const { legalEntityId: _legalEntityId, ...principalWithoutLegalEntity } = principal;
-      const missing = yield* Effect.flip(
-        allowed.resolve({
+  suite.effect(
+    'classifies required, optional, denied, unavailable, and valid scope and runs forbidden in the tenant context',
+    () =>
+      Effect.gen(function* scopeClassification() {
+        const repository = { load: () => Effect.succeed(active) };
+        const allowed = yield* makeOperationalScopeResolver(repository, access('allowed'));
+        const valid = yield* allowed.resolve({
           correlationId: 'c-1',
           legalEntityScope: 'required',
-          principal: principalWithoutLegalEntity,
-        }),
-      );
-      const forbidden = yield* Effect.flip(
-        allowed.resolve({
+          principal,
+        });
+        const { legalEntityId: _legalEntityId, ...principalWithoutLegalEntity } = principal;
+        const missing = yield* Effect.flip(
+          allowed.resolve({
+            correlationId: 'c-1',
+            legalEntityScope: 'required',
+            principal: principalWithoutLegalEntity,
+          }),
+        );
+        // A tenant-scoped operation runs in the tenant context whatever company the caller selected.
+        const forbidden = yield* allowed.resolve({
           correlationId: 'c-1',
           legalEntityScope: 'forbidden',
           principal,
-        }),
-      );
-      const denied = yield* Effect.flip(
-        (yield* makeOperationalScopeResolver(repository, access('denied'))).resolve({
-          correlationId: 'c-1',
-          legalEntityScope: 'optional',
-          principal,
-        }),
-      );
-      const unavailable = yield* Effect.flip(
-        (yield* makeOperationalScopeResolver(repository, access('unavailable'))).resolve({
-          correlationId: 'c-1',
-          legalEntityScope: 'optional',
-          principal,
-        }),
-      );
+        });
+        const denied = yield* Effect.flip(
+          (yield* makeOperationalScopeResolver(repository, access('denied'))).resolve({
+            correlationId: 'c-1',
+            legalEntityScope: 'optional',
+            principal,
+          }),
+        );
+        const unavailable = yield* Effect.flip(
+          (yield* makeOperationalScopeResolver(repository, access('unavailable'))).resolve({
+            correlationId: 'c-1',
+            legalEntityScope: 'optional',
+            principal,
+          }),
+        );
 
-      expect(Object.isFrozen(valid)).toBe(true);
-      expect(Schema.is(OperationContextDenied)(missing)).toBe(true);
-      expect(Schema.is(OperationContextInvalid)(forbidden)).toBe(true);
-      expect(Schema.is(OperationContextDenied)(denied)).toBe(true);
-      expect(Schema.is(OperationContextUnavailable)(unavailable)).toBe(true);
-    }),
+        expect(Object.isFrozen(valid)).toBe(true);
+        expect(Schema.is(OperationContextDenied)(missing)).toBe(true);
+        expect(forbidden.legalEntityId).toBeUndefined();
+        expect(forbidden.tenantId).toBe(principal.tenantId);
+        expect(Schema.is(OperationContextDenied)(denied)).toBe(true);
+        expect(Schema.is(OperationContextUnavailable)(unavailable)).toBe(true);
+      }),
   );
 
   suite.effect('rejects stale tenant, principal, revoked auth binding, and cross-tenant entity records', () =>

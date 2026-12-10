@@ -6,7 +6,6 @@ export {
   isPrivacyInstantAtOrBefore,
   isPrivacyInstantBefore,
   AnonymousPrivacyContextSchema,
-  PrivacySourceRecordIdentitySchema,
   privacySourceSubjectIdentityKey,
   PrivacySourceSubjectAdmissionSchema,
   PrivacySourcePersonReferenceSchema,
@@ -19,7 +18,6 @@ export {
   PrivacySubjectRecordSchema,
 } from '@app/privacy-contracts/domain/privacy-subject';
 export type {
-  PrivacySourceRecordIdentity,
   PrivacySourceSubjectAdmission,
   PrivacySourcePersonReference,
   PrivacySubject,

@@ -1,6 +1,6 @@
 // oxlint-disable sonarjs/no-duplicate-string -- Exact PostgreSQL routine signatures deliberately repeat across independent inventories; expires: 2027-03-31.
 // @effect-diagnostics globalConsole:off strictEffectProvide:off -- Operator verifier is an executable boundary; expires: 2027-03-31.
-import { DatabaseConfig, loadDatabaseConnectionPair } from '@app/core-runtime';
+import { DATABASE_POOLS, DatabaseConfig, OwnerDatabasePool, loadDatabaseConnectionPair } from '@app/core-runtime';
 import { getTableConfig } from 'drizzle-orm/pg-core';
 import { PgClient } from '@effect/sql-pg';
 import { Array as EffectArray, Effect, Layer, Order, Redacted, Schema } from 'effect';
@@ -92,6 +92,7 @@ const expectedFunctions = [
   'guard_interval_insert()',
   'guard_price_group_update()',
   'guard_retirement_insert()',
+  'list_price_groups(uuid, uuid, uuid, integer)',
   'price_group_meaning_fingerprint(text)',
   'read_current_definition(uuid, uuid, timestamp with time zone)',
   'read_current_definition_with_retirement(uuid, uuid, timestamp with time zone)',
@@ -114,6 +115,7 @@ const expectedRuntimeFunctions = [
   'create_definition_revision_with_source_correlation(uuid, jsonb)',
   'create_price_group_with_complete_schedule(uuid, jsonb)',
   'create_price_group_with_source_correlation(uuid, jsonb)',
+  'list_price_groups(uuid, uuid, uuid, integer)',
   'read_current_definition_with_retirement(uuid, uuid, timestamp with time zone)',
   'read_definition_revision_with_retirement(uuid, uuid, uuid, timestamp with time zone)',
   'read_price_group_catalog_head(uuid)',
@@ -137,6 +139,7 @@ const expectedSecurityDefinerFunctions = new Set([
   'create_price_group_with_source_correlation(uuid, jsonb)',
   'execute_source_occurrence(uuid, jsonb, text)',
   'definition_json(uuid, uuid, uuid, bigint)',
+  'list_price_groups(uuid, uuid, uuid, integer)',
   'read_current_definition(uuid, uuid, timestamp with time zone)',
   'read_current_definition_with_retirement(uuid, uuid, timestamp with time zone)',
   'read_definition_revision(uuid, uuid, uuid, timestamp with time zone)',
@@ -462,6 +465,7 @@ const verification = Effect.gen(function* verifyPriceGroupCatalogDatabase() {
 const runtime = Layer.merge(
   PriceGroupCatalogDatabaseLive.pipe(
     Layer.provide(Layer.effect(DatabaseConfig, loadDatabaseConnectionPair().pipe(Effect.map(({ admin }) => admin)))),
+    Layer.provide(Layer.succeed(OwnerDatabasePool, DATABASE_POOLS.operator)),
   ),
   Reactivity.layer,
 );
