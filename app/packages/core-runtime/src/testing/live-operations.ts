@@ -32,6 +32,7 @@ import type { ScopedTransactionExecutor } from '../db/scoped-transaction.ts';
 import type { OperationalScope } from '../operations/context.ts';
 import type { ActionRepositoryService } from '../actions/repository.ts';
 import { makeActionRepository } from '../actions/repository.ts';
+import { ActionAuthorizationPreflight } from '../actions/owner-proof-preflight.ts';
 import { ActionRuntime, makeActionRuntime } from '../actions/runtime.ts';
 import type { ActionRuntimeOptions } from '../actions/runtime.ts';
 import { TargetModuleKeySchema } from '../actions/string-schemas.ts';
@@ -1298,6 +1299,11 @@ const makeLiveOperationRuntime = Effect.fn('LiveOperations.makeRuntime')(functio
       if (ownerRegistration !== undefined) {
         actionOptions = { ...actionOptions, ownerRegistration };
         readOptions = { ...readOptions, ownerRegistration };
+      }
+      // A suite installs an owner's preflight as it installs its authorization overlay.
+      const authorizationPreflight = yield* Effect.serviceOption(ActionAuthorizationPreflight);
+      if (Option.isSome(authorizationPreflight)) {
+        actionOptions = { ...actionOptions, authorizationPreflight: authorizationPreflight.value };
       }
       if (applicationComposition !== undefined && expectedDeployment !== undefined) {
         // Core owns the actual revision resolver, authority lock and receiving checks in this mode.

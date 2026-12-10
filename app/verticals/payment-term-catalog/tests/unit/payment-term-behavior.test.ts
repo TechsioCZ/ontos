@@ -83,6 +83,8 @@ const retired: PaymentTermDefinition = {
 
 const unused = () => Effect.die('unused test service');
 const services = (overrides: Partial<RetirePaymentTermServices>): RetirePaymentTermServices => ({
+  claimForRetirement: unused,
+  confirmReservation: () => Effect.void,
   correct: unused,
   create: unused,
   getCurrent: () => Effect.succeed(Option.some(active)),

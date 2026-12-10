@@ -1,7 +1,12 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import {
+  ActionAuthorizationPreflight,
+  ActionAuthorizationPreflightDatabaseLive,
+  CorePersistenceLive,
+  DatabaseConfig,
   defineScopedRoutine,
   makeActiveApplicationCompositionService,
+  parseDatabaseConfig,
   ONTOS_SHELL_CONTRIBUTION_ABI,
   OntosModuleDeploymentContractSchema,
   OntosShellRuntimeContractSchema,
@@ -9,15 +14,18 @@ import {
   validateActiveApplicationCompositionSnapshot,
 } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
-import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
+import { makeLiveOperationFixture, makeLiveOperationFixtureRuntime } from '@app/core-runtime/testing/actions';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { makePublishedApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
-import type { PaymentTermRetirementReservationOperationSchema } from '@app/customer-payment-term-contracts/reserve-payment-term-retirement';
+import type { PaymentTermRetirementReservationOperationSchema } from '../../../packages/customer-payment-term-contracts/src/apis/reserve-payment-term-retirement.ts';
 import {
   ReservePaymentTermRetirementPayloadSchema,
   ReservePaymentTermRetirementResultSchema,
-} from '@app/customer-payment-term-contracts/reserve-payment-term-retirement';
-import { PaymentTermAffectedUseAssessmentRequestSchema } from '@app/customer-payment-term-contracts/payment-term-affected-use-assessment';
+} from '../../../packages/customer-payment-term-contracts/src/apis/reserve-payment-term-retirement.ts';
+import { reservePaymentTermRetirementAction } from '../../../verticals/commerce-customer-context/src/actions/reserve-payment-term-retirement.action.ts';
+import { mapReservePaymentTermRetirementActionProblem } from '../../../verticals/commerce-customer-context/api/reserve-payment-term-retirement-action-problems.ts';
+import { commerceCustomerContextRegistration } from '../../../verticals/commerce-customer-context/vertical.registration.ts';
+import { PaymentTermAffectedUseAssessmentRequestSchema } from '../../../packages/customer-payment-term-contracts/src/apis/payment-term-affected-use-assessment.ts';
 import { NodeCrypto } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { Context, Effect, Layer, Option, Redacted, Result, Schema, Stream } from 'effect';
@@ -27,34 +35,26 @@ import { Reactivity } from 'effect/reactivity';
 import { SqlClient } from 'effect/sql';
 import { expect } from 'effect-rstest';
 
-import { CustomerContextGatewayCredentialService } from '../../shared/domain/customer-context-gateway-credential.ts';
-import { createPaymentTermAction } from '../../src/actions/create-payment-term.action.ts';
-import {
-  RetirePaymentTermPayloadSchema,
-  retirePaymentTermAction,
-} from '../../src/actions/retire-payment-term.action.ts';
-import { customerPaymentTermRetirementAuthorityFromEnvironment } from '../../src/integrations/customer-payment-term-retirement.ts';
-import {
-  PaymentTermRetirementSettlements,
-  PaymentTermRetirementSettlementsLive,
-  paymentTermRetirementSettlementKey,
-  reserveFencedRetirement,
-  settlePaymentTermRetirementAttempt,
-} from '../../src/integrations/customer-payment-term-retirement-settlement.ts';
-import { paymentTermCatalogPersistenceForScope } from '../../src/persistence/payment-term-catalog-persistence.ts';
-import { paymentTermCatalogRegistration } from '../../vertical.registration.ts';
+import { CustomerContextGatewayCredentialService } from '../../../verticals/payment-term-catalog/shared/domain/customer-context-gateway-credential.ts';
+import { createPaymentTermAction } from '../../../verticals/payment-term-catalog/src/actions/create-payment-term.action.ts';
+import { retirePaymentTermAction } from '../../../verticals/payment-term-catalog/src/actions/retire-payment-term.action.ts';
+import { PaymentTermRetirementAttemptsLive } from '../../../verticals/payment-term-catalog/src/integrations/customer-payment-term-retirement-settlement.ts';
+import { PaymentTermRetirementPreflightLive } from '../../../verticals/payment-term-catalog/src/integrations/payment-term-retirement-preflight.ts';
+import { paymentTermCatalogPersistenceForScope } from '../../../verticals/payment-term-catalog/src/persistence/payment-term-catalog-persistence.ts';
+import { paymentTermCatalogRegistration } from '../../../verticals/payment-term-catalog/vertical.registration.ts';
 
 /**
- * #1807 native scenario: the public Payment Term retirement Action on a real Core runtime, Postgres and SpiceDB,
- * with a real Payment Term Catalog owner and the real Customer Context reservation routine behind a
- * fault-injecting receiver. Substituted: the Customer Context Action wrapper and gateway credential (the receiver
- * applies the owner routine in its own transaction and keeps the same-key saved reply an Action replay returns)
- * and the affected-use read (the receiver verifies the caller's claim; no Accepted Order owner exists here).
+ * #1807 native scenario: the public Payment Term retirement Action and the Customer Context reservation Action, each
+ * on its own owner's real Core runtime over one Postgres and SpiceDB, with the retirement preflight production
+ * installs. Between them an in-process HTTP receiver injects faults. Substituted: the gateway credential and the
+ * HTTP principal check (the credential only names the company), the access gate's answer, and the affected-use read
+ * (the receiver verifies the caller's claim; no Accepted Order owner exists here).
  */
+const CUSTOMER_CONTEXT = 'commerce.customer-context';
 const reservationRow = Schema.Struct({ outcome: Schema.String, payload: Schema.Unknown });
 const reserveRoutine = defineScopedRoutine({
   name: 'reserve_payment_term_retirement',
-  ownerModuleKey: 'commerce.customer-context',
+  ownerModuleKey: CUSTOMER_CONTEXT,
   parameters: [
     { source: 'tenantId', type: 'uuid' },
     { source: 'legalEntityId', type: 'uuid' },
@@ -67,7 +67,6 @@ const reserveRoutine = defineScopedRoutine({
 
 type Operation = typeof PaymentTermRetirementReservationOperationSchema.Type;
 type ReservationRequest = typeof ReservePaymentTermRetirementPayloadSchema.Type;
-type ReservationRow = typeof reservationRow.Type;
 /** What the owner routine reads of a request: the term identities, never the whole public reference. */
 type ReservationTarget = Pick<ReservationRequest, 'effectiveAt' | 'operation' | 'reason'> & {
   readonly creationKey?: string | undefined;
@@ -84,16 +83,11 @@ const RESERVE_PATH = '/actions/reserve-payment-term-retirement';
 const AFFECTED_USE_PATH = '/reads/payment-term-affected-use-assessment';
 const EFFECTIVE_AT = '2030-01-01T00:00:00.000Z';
 
-const uuidFromKey = (key: string) => {
-  const hex = createHash('sha256').update(key).digest('hex');
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
-};
-
-const transport = (idempotencyKey: string, correlationId: string = randomUUID()) => ({
-  correlationId,
-  idempotencyKey,
-  targetModuleKey: 'payment.term-catalog',
-});
+const transport = (
+  idempotencyKey: string,
+  correlationId: string = randomUUID(),
+  targetModuleKey = 'payment.term-catalog',
+) => ({ correlationId, idempotencyKey, targetModuleKey });
 
 const unavailableProblem = () =>
   HttpServerResponse.jsonUnsafe(
@@ -106,22 +100,6 @@ const unavailableProblem = () =>
       type: 'https://ontos.dev/problems/unavailable',
     },
     { status: 503 },
-  );
-const refusalTags = {
-  404: 'ReservePaymentTermRetirementActionNotFoundProblem',
-  409: 'ReservePaymentTermRetirementActionConflictProblem',
-  422: 'ReservePaymentTermRetirementActionIneligibleProblem',
-} as const;
-const refusalProblem = (status: 404 | 409 | 422) =>
-  HttpServerResponse.jsonUnsafe(
-    {
-      _tag: refusalTags[status],
-      detail: 'Refused',
-      status,
-      title: 'Refused',
-      type: 'https://ontos.dev/problems/refused',
-    },
-    { status },
   );
 
 const retirePayload = (
@@ -144,16 +122,16 @@ const retirePayload = (
 const migrateOwner = Effect.fn('PaymentTermRetirement.migrateOwner')(function* migrateOwner(
   packageName: string,
   connections: {
-    readonly admin: { readonly connectionString: string };
-    readonly runtime: { readonly connectionString: string };
+    readonly admin: Redacted.Redacted;
+    readonly runtime: Redacted.Redacted;
   },
 ) {
   const child = yield* ChildProcess.make('mise', ['exec', '--', 'pnpm', '--filter', packageName, 'db:migrate'], {
-    cwd: new URL('../../../../', import.meta.url).pathname,
+    cwd: new URL('../../../', import.meta.url).pathname,
     env: {
       APP_ENV_PATH: '/dev/null',
-      DATABASE_ADMIN_URL: connections.admin.connectionString,
-      DATABASE_URL: connections.runtime.connectionString,
+      DATABASE_ADMIN_URL: Redacted.value(connections.admin),
+      DATABASE_URL: Redacted.value(connections.runtime),
     },
     extendEnv: true,
     stderr: 'pipe',
@@ -174,12 +152,13 @@ const deriveContracts = Effect.fn('PaymentTermRetirement.deriveContracts')(funct
       'exec',
       '--',
       'node',
-      new URL('derive-module-contracts.mts', import.meta.url).pathname,
+      new URL('../../../verticals/payment-term-catalog/tests/support/derive-module-contracts.mts', import.meta.url)
+        .pathname,
       'payment-term-catalog',
       'commerce-customer-context',
     ],
     {
-      cwd: new URL('../../../../', import.meta.url).pathname,
+      cwd: new URL('../../../', import.meta.url).pathname,
       extendEnv: true,
       stderr: 'pipe',
       stdin: 'ignore',
@@ -234,8 +213,12 @@ const makeScenario = Effect.fn('PaymentTermRetirement.scenario')(function* makeS
     purpose: 'stabilization-1807-payment-term-retirement',
   });
   yield* isolated.migrateCoreSchema();
-  yield* migrateOwner('@app/payment-term-catalog', isolated.connections);
-  yield* migrateOwner('@app/commerce-customer-context', isolated.connections);
+  const migrationConnections = {
+    admin: Redacted.make(isolated.connections.admin.connectionString),
+    runtime: Redacted.make(isolated.connections.runtime.connectionString),
+  };
+  yield* migrateOwner('@app/payment-term-catalog', migrationConnections);
+  yield* migrateOwner('@app/commerce-customer-context', migrationConnections);
   yield* isolated.publishInitialComposition(snapshot);
   const adminServices = yield* Layer.build(
     PgClient.layer({ url: Redacted.make(isolated.connections.admin.connectionString) }).pipe(
@@ -246,8 +229,12 @@ const makeScenario = Effect.fn('PaymentTermRetirement.scenario')(function* makeS
   const fixture = yield* Effect.acquireRelease(
     makeLiveOperationFixture({
       access: 'allowed',
-      // A second company of the same Tenant, for the reservation another company's aborted attempt left behind.
-      actionKeys: [createPaymentTermAction.descriptor.actionKey, retirePaymentTermAction.descriptor.actionKey],
+      // A second company of the same Tenant, with its own terms and reservations.
+      actionKeys: [
+        createPaymentTermAction.descriptor.actionKey,
+        retirePaymentTermAction.descriptor.actionKey,
+        reservePaymentTermRetirementAction.descriptor.actionKey,
+      ],
       additionalLegalEntity: 'same-tenant',
       adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),
       allowedAudiences: ['payment-term-catalog'],
@@ -255,30 +242,56 @@ const makeScenario = Effect.fn('PaymentTermRetirement.scenario')(function* makeS
       authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
       compositionRevision: snapshot.composition.revision,
       expectedDeployment: catalogContract.deployment,
-      moduleKeys: ['payment.term-catalog', 'commerce.customer-context'],
+      moduleKeys: ['payment.term-catalog', CUSTOMER_CONTEXT],
       ownerRegistration: paymentTermCatalogRegistration,
       runtimeConnectionString: Redacted.make(isolated.connections.runtime.connectionString),
     }),
     (resource) => resource.close().pipe(Effect.orDie),
   );
-  const runtimeLayer = Layer.mergeAll(
-    fixture.layer,
-    FetchHttpClient.layer,
-    NodeCrypto.layer,
-    PaymentTermRetirementSettlementsLive,
-    Layer.succeed(CustomerContextGatewayCredentialService, {
-      // The credential names the company it was issued for, as the real one would.
-      issue: ({ scope }) => Effect.succeed(Redacted.make(`native-credential.${scope.legalEntityId}`)),
-    }),
-  );
+  // Customer Context's own deployment: the same Tenant and database, its registration and its own pool.
+  const customerDeployment = yield* makeLiveOperationFixtureRuntime({
+    applicationComposition: makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
+    configuration: fixture.runtimeHandoff.configuration,
+    expectedDeployment: customerContract.deployment,
+    handoff: fixture.runtimeHandoff,
+    ownerRegistration: commerceCustomerContextRegistration,
+    runtimeConnectionString: Redacted.make(isolated.connections.runtime.connectionString),
+  });
+  const credentialLive = Layer.succeed(CustomerContextGatewayCredentialService, {
+    // The credential names the company it was issued for, as the real one would.
+    issue: ({ scope }) => Effect.succeed(Redacted.make(`native-credential.${scope.legalEntityId}`)),
+  });
   const scenarioScope = yield* Effect.scope;
-  const buildRuntime = Effect.suspend(() =>
-    Layer.buildWithMemoMap(runtimeLayer, Layer.makeMemoMapUnsafe(), scenarioScope),
+  /** The Catalog deployment; `preflight` off is a composition that forgot to install the reservation step. */
+  const databaseConfig = Layer.effect(
+    DatabaseConfig,
+    parseDatabaseConfig({ DATABASE_URL: isolated.connections.runtime.connectionString }),
   );
-  let context = yield* buildRuntime;
+  const buildRuntime = Effect.fn('PaymentTermRetirement.buildRuntime')(function* buildRuntime(preflight: boolean) {
+    const memo = Layer.makeMemoMapUnsafe();
+    const customer = yield* Layer.buildWithMemoMap(customerDeployment.layer, memo, scenarioScope);
+    const ownerServices = Layer.mergeAll(
+      PaymentTermRetirementAttemptsLive,
+      credentialLive,
+      NodeCrypto.layer,
+      FetchHttpClient.layer,
+    );
+    const reservationStep = PaymentTermRetirementPreflightLive.pipe(
+      Layer.provide(ActionAuthorizationPreflightDatabaseLive),
+      Layer.provide(CorePersistenceLive),
+      Layer.provide(databaseConfig),
+      Layer.provideMerge(ownerServices),
+    );
+    const catalog = yield* Layer.buildWithMemoMap(
+      preflight ? fixture.layer.pipe(Layer.provideMerge(reservationStep)) : Layer.merge(fixture.layer, ownerServices),
+      memo,
+      scenarioScope,
+    );
+    return { catalog, customer };
+  });
+  let runtimes = yield* buildRuntime(true);
   const secondaryLegalEntityId = (yield* Effect.fromNullishOr(fixture.secondaryLegalEntity).pipe(Effect.orDie))
     .legalEntityId;
-
   // --- Customer Context receiver ------------------------------------------------------------------------------
   const server = yield* HttpServer.HttpServer;
   if (!Schema.is(Schema.Struct({ port: Schema.Number }))(server.address)) {
@@ -290,10 +303,25 @@ const makeScenario = Effect.fn('PaymentTermRetirement.scenario')(function* makeS
   let down = false;
   let releaseDown = false;
   let lostReserveReplies = 0;
+  let afterReserve = Option.none<Effect.Effect<unknown, unknown>>();
+  let beforeReserve = Option.none<Effect.Effect<unknown, unknown>>();
   let duringAssessment = Option.none<Effect.Effect<unknown, unknown>>();
   const requests: Operation[] = [];
   const injected: Fault[] = [];
-  const saved = new Map<string, ReservationRow>();
+  /** Owner calls made while the Catalog held the Tenant row or the term's row. */
+  const lockedCalls: Operation[] = [];
+  const principal = { ...fixture.manager, legalEntityId: fixture.legalEntityId };
+  const termLockable = (resourceId: string) =>
+    adminSql`select 1 from payment_term_catalog.payment_terms
+      where tenant_id = ${fixture.tenantId}::uuid and payment_term_id = ${resourceId}::uuid for update nowait`.pipe(
+      Effect.result,
+      Effect.map(Result.isSuccess),
+    );
+  const tenantLockable = adminSql`select 1 from core.tenants
+    where tenant_id = ${fixture.tenantId}::uuid for no key update nowait`.pipe(
+    Effect.result,
+    Effect.map(Result.isSuccess),
+  );
   const routineInput = (input: { readonly actionInvocationId: string; readonly body: ReservationTarget }) => ({
     actionInvocationId: input.actionInvocationId,
     actorPrincipalId: fixture.manager.principalId,
@@ -306,34 +334,23 @@ const makeScenario = Effect.fn('PaymentTermRetirement.scenario')(function* makeS
     reason: input.body.reason,
     reservationRef: input.body.reservationRef ?? null,
   });
+  /** The owner routine called straight, as a late or foreign caller would reach it. */
   const applyReservation = (input: { readonly actionInvocationId: string; readonly body: ReservationTarget }) =>
     fixture
       .prepareOwner((transaction) => transaction.invoke(reserveRoutine, [routineInput(input)]), 'required')
-      .pipe(Effect.provideContext(context));
-  /** The same owner routine under the second company's scope; the fixture's own producer is bound to the first. */
-  const applySecondaryReservation = (input: {
-    readonly actionInvocationId: string;
-    readonly body: ReservationTarget;
-  }) =>
-    adminSql.withTransaction(
-      adminSql`select set_config('ontos.tenant_id', ${fixture.tenantId}, true),
-        set_config('ontos.legal_entity_id', ${secondaryLegalEntityId}, true)`.pipe(
-        Effect.andThen(
-          adminSql<ReservationRow>`select outcome, payload
-            from commerce_customer_context.reserve_payment_term_retirement(
-              ${fixture.tenantId}::uuid, ${secondaryLegalEntityId}::uuid,
-              ${JSON.stringify(routineInput(input))}::jsonb)`,
-        ),
-      ),
-    );
+      .pipe(Effect.provideContext(runtimes.catalog));
+  /** Customer Context's reservation Action, as its public route runs it for the company the credential names. */
   const reserve = Effect.fn('PaymentTermRetirement.receiveReservation')(function* reserve(
     request: HttpServerRequest.HttpServerRequest,
   ) {
     const body = yield* request.json.pipe(
       Effect.flatMap(Schema.decodeUnknownEffect(ReservePaymentTermRetirementPayloadSchema)),
     );
-    const key = request.headers['idempotency-key'] ?? '';
     requests.push(body.operation);
+    const tenantFree = yield* tenantLockable;
+    if (!tenantFree || !(yield* termLockable(body.paymentTermRef.resourceId))) {
+      lockedCalls.push(body.operation);
+    }
     if (down || (releaseDown && body.operation === 'RELEASE')) {
       return unavailableProblem();
     }
@@ -345,38 +362,40 @@ const makeScenario = Effect.fn('PaymentTermRetirement.scenario')(function* makeS
         return unavailableProblem();
       }
     }
-    // A committed Customer Context invocation answers a same-key retry with its saved reply.
-    const replay = saved.get(key);
-    const apply = (request.headers['authorization'] ?? '').endsWith(secondaryLegalEntityId)
-      ? applySecondaryReservation
-      : applyReservation;
-    const applied =
-      replay ?? (yield* apply({ actionInvocationId: uuidFromKey(key), body }).pipe(Effect.map(([row]) => row)));
-    if (applied === undefined) {
-      return refusalProblem(422);
+    if (body.operation === 'RESERVE' && Option.isSome(beforeReserve)) {
+      const interleaved = beforeReserve.value;
+      beforeReserve = Option.none();
+      yield* interleaved;
     }
-    if (replay === undefined && ['COMMITTED', 'RELEASED', 'RESERVED'].includes(applied.outcome)) {
-      saved.set(key, applied);
-    }
+    const answered = yield* runAction({
+      payload: yield* Schema.encodeEffect(ReservePaymentTermRetirementPayloadSchema)(body),
+      principal: {
+        ...fixture.manager,
+        legalEntityId: (request.headers['authorization'] ?? '').split('.').at(-1) ?? '',
+      },
+      registration: reservePaymentTermRetirementAction,
+      savedReply: 'answer',
+      transport: transport(request.headers['idempotency-key'] ?? '', randomUUID(), CUSTOMER_CONTEXT),
+    }).pipe(Effect.provideContext(runtimes.customer), Effect.result);
     if (Option.isSome(fault)) {
       return unavailableProblem();
     }
-    if (body.operation === 'RESERVE' && lostReserveReplies > 0) {
-      lostReserveReplies -= 1;
-      return unavailableProblem();
+    if (body.operation === 'RESERVE' && Result.isSuccess(answered)) {
+      if (lostReserveReplies > 0) {
+        lostReserveReplies -= 1;
+        return unavailableProblem();
+      }
+      if (Option.isSome(afterReserve)) {
+        const interleaved = afterReserve.value;
+        afterReserve = Option.none();
+        yield* interleaved;
+      }
     }
-    if (applied.outcome === 'CONFLICT') {
-      return refusalProblem(409);
+    if (Result.isFailure(answered)) {
+      const problem = mapReservePaymentTermRetirementActionProblem(answered.failure);
+      return HttpServerResponse.jsonUnsafe(problem, { status: problem.status });
     }
-    if (applied.outcome === 'NOT_FOUND') {
-      return refusalProblem(404);
-    }
-    if (applied.outcome === 'INVALID_REQUEST') {
-      return refusalProblem(422);
-    }
-    // The public result schema is strict about the instant, as the owner's own persistence is.
-    return yield* Schema.decodeUnknownEffect(ReservePaymentTermRetirementResultSchema)(applied.payload).pipe(
-      Effect.flatMap(Schema.encodeEffect(ReservePaymentTermRetirementResultSchema)),
+    return yield* Schema.encodeEffect(ReservePaymentTermRetirementResultSchema)(answered.success).pipe(
       Effect.flatMap((encoded) => HttpServerResponse.json(encoded)),
     );
   });
@@ -434,9 +453,11 @@ const makeScenario = Effect.fn('PaymentTermRetirement.scenario')(function* makeS
   );
 
   // --- Action execution -----------------------------------------------------------------------------------------
-  const principal = { ...fixture.manager, legalEntityId: fixture.legalEntityId };
+  const actorOf = (legalEntityId: string) => ({ ...fixture.manager, legalEntityId });
   let sequence = 0;
-  const createTerm = Effect.fn('PaymentTermRetirement.createTerm')(function* createTerm() {
+  const createTerm = Effect.fn('PaymentTermRetirement.createTerm')(function* createTerm(
+    legalEntityId: string = fixture.legalEntityId,
+  ) {
     sequence += 1;
     return yield* runAction({
       payload: {
@@ -453,10 +474,10 @@ const makeScenario = Effect.fn('PaymentTermRetirement.scenario')(function* makeS
           kind: 'NET_DAYS',
         },
       },
-      principal,
+      principal: actorOf(legalEntityId),
       registration: createPaymentTermAction,
       transport: transport(randomUUID()),
-    }).pipe(Effect.provideContext(context));
+    }).pipe(Effect.provideContext(runtimes.catalog));
   });
   const retire = (
     term: { readonly metadataRevision: number; readonly paymentTermRef: unknown },
@@ -465,52 +486,40 @@ const makeScenario = Effect.fn('PaymentTermRetirement.scenario')(function* makeS
       readonly correlationId?: string;
       readonly expectedMetadataRevision?: number;
       readonly inUse?: boolean;
+      readonly legalEntityId?: string;
     } = {},
   ) =>
     runAction({
       payload: retirePayload(term, overrides),
-      principal,
+      principal: overrides.legalEntityId === undefined ? principal : actorOf(overrides.legalEntityId),
       registration: retirePaymentTermAction,
       transport: transport(key, overrides.correlationId),
       // A transport that asks gets the saved reply of an invocation that already committed, as an HTTP caller does.
       savedReply: 'answer',
-    }).pipe(Effect.provideContext(context), Effect.result);
-  /** A fresh Core scope: each attempt of an invocation resolves its own, which is what tells attempts apart. */
-  const freshScope = () =>
+    }).pipe(Effect.provideContext(runtimes.catalog), Effect.result);
+  /** The reservation step Core runs before the transaction, as it asks it for one request. */
+  const preflightOutcome = (proposeIntent: boolean) =>
     fixture
       .prepareOwner((_transaction, scope) => Effect.succeed(scope), 'required')
-      .pipe(Effect.provideContext(context));
-  /** The handler's reservation step and the hook, driven by hand so an interleaving of two attempts is exact. */
-  const reserveAs = (
-    scope: Effect.Success<ReturnType<typeof freshScope>>,
-    term: { readonly paymentTermRef: Parameters<typeof reserveFencedRetirement>[2]['paymentTermRef'] },
-    invocationId: string,
-  ) =>
-    customerPaymentTermRetirementAuthorityFromEnvironment(scope).pipe(
-      Effect.flatMap((authority) =>
-        reserveFencedRetirement(scope, authority, {
-          actionInvocationId: invocationId,
-          effectiveAt: EFFECTIVE_AT,
-          equivalentPaymentTermRefs: [term.paymentTermRef],
-          paymentTermRef: term.paymentTermRef,
-          reason: 'Interleaved attempt',
-        }),
-      ),
-      Effect.provideContext(context),
-    );
-  const hookAs = (
-    scope: Effect.Success<ReturnType<typeof freshScope>>,
-    term: { readonly metadataRevision: number; readonly paymentTermRef: unknown },
-    invocationId: string,
-    outcome: 'DefinitelyUncommitted' | 'Interrupted',
-  ) =>
-    settlePaymentTermRetirementAttempt({
-      actionInvocationId: invocationId,
-      compositionRevision: 'c'.repeat(64),
-      outcome: { _tag: outcome },
-      payload: Schema.decodeUnknownSync(RetirePaymentTermPayloadSchema)(retirePayload(term)),
-      scope,
-    }).pipe(Effect.provideContext(context));
+      .pipe(
+        Effect.flatMap((scope) =>
+          Effect.fromOption(Context.getOption(runtimes.catalog, ActionAuthorizationPreflight)).pipe(
+            Effect.flatMap((preflight) =>
+              preflight.prepare({
+                actionInvocationId: randomUUID(),
+                actionKey: retirePaymentTermAction.descriptor.actionKey,
+                correlationId: scope.correlationId,
+                payload: {},
+                principal,
+                proposeIntent,
+                scope,
+              }),
+            ),
+          ),
+        ),
+        Effect.provideContext(runtimes.catalog),
+        Effect.map(({ outcome }) => outcome),
+      );
 
   // --- Observation ----------------------------------------------------------------------------------------------
   const reservations = (resourceId: string) =>
@@ -529,7 +538,7 @@ const makeScenario = Effect.fn('PaymentTermRetirement.scenario')(function* makeS
         'required',
       )
       .pipe(
-        Effect.provideContext(context),
+        Effect.provideContext(runtimes.catalog),
         Effect.map((current) => current.pipe(Option.map((definition) => definition.lifecycle.state))),
       );
   /** Which company holds each reservation of a term, and in what state. */
@@ -539,13 +548,6 @@ const makeScenario = Effect.fn('PaymentTermRetirement.scenario')(function* makeS
       from commerce_customer_context.payment_term_retirement_reservations
       where tenant_id = ${fixture.tenantId}::uuid and payment_term_resource_ids @> array[${resourceId}]::text[]
       order by created_at`;
-  /** Whether another session could lock the term's row now; the Catalog keeps it while a retirement works. */
-  const termLockable = (resourceId: string) =>
-    adminSql`select 1 from payment_term_catalog.payment_terms
-      where tenant_id = ${fixture.tenantId}::uuid and payment_term_id = ${resourceId}::uuid for update nowait`.pipe(
-      Effect.result,
-      Effect.map(Result.isSuccess),
-    );
   const createProfile = () => {
     const id = randomUUID();
     return adminSql`insert into commerce_customer_context.customer_profiles
@@ -565,27 +567,16 @@ const makeScenario = Effect.fn('PaymentTermRetirement.scenario')(function* makeS
       values (${fixture.tenantId}::uuid, ${fixture.legalEntityId}::uuid, ${input.profileId}::uuid, ${input.resourceId},
        'rev-1', ${input.from}::timestamptz, ${input.to}::timestamptz, 1, ${randomUUID()}::uuid,
        ${fixture.manager.principalId}::uuid)`.pipe(Effect.result);
-  /** New runtimes, pools and an empty ledger over the same database, as a restarted process would have. */
+  /** New runtimes and pools over the same database, as a restarted process would have. */
   const restart = () =>
     Effect.gen(function* restartRuntime() {
-      const ledger = Context.get(context, PaymentTermRetirementSettlements);
-      context = yield* buildRuntime;
-      expect(Context.get(context, PaymentTermRetirementSettlements)).not.toBe(ledger);
+      runtimes = yield* buildRuntime(true);
     });
-  /** The process forgets every reservation it recorded, as a restart or a retry on another replica would. */
-  const loseLedger = Effect.fn('PaymentTermRetirement.loseLedger')(function* loseLedger() {
-    const ledger = Context.get(context, PaymentTermRetirementSettlements);
-    const invocations = yield* adminSql<{ readonly id: string }>`
-      select action_invocation_id::text as id from core.action_invocations
-      where tenant_id = ${fixture.tenantId}::uuid and action_key = ${retirePaymentTermAction.descriptor.actionKey}`;
-    for (const { id } of invocations) {
-      const key = paymentTermRetirementSettlementKey(fixture.tenantId, id);
-      const record = yield* ledger.recall(key);
-      if (Option.isSome(record)) {
-        yield* ledger.forget(key, record.value);
-      }
-    }
-  });
+  /** From here the Catalog runs without the reservation step, until the next restart. */
+  const forgetReservationStep = () =>
+    Effect.gen(function* withoutPreflight() {
+      runtimes = yield* buildRuntime(false);
+    });
   const retiredEvents = () =>
     adminSql<{ readonly count: number }>`
       select count(*)::integer as count from core.domain_events
@@ -626,8 +617,16 @@ const makeScenario = Effect.fn('PaymentTermRetirement.scenario')(function* makeS
     }).pipe(Effect.map(([row]) => row));
   return {
     adminSql,
+    /** Runs once, after the owner applied the next RESERVE and before its reply leaves. */
+    afterReserve: (effect: Effect.Effect<unknown, unknown>) => {
+      afterReserve = Option.some(effect);
+    },
     arm: (fault: Fault) => {
       armed = Option.some(fault);
+    },
+    /** Runs once, before the owner applies the next RESERVE. */
+    beforeReserve: (effect: Effect.Effect<unknown, unknown>) => {
+      beforeReserve = Option.some(effect);
     },
     createProfile,
     createTerm,
@@ -636,16 +635,15 @@ const makeScenario = Effect.fn('PaymentTermRetirement.scenario')(function* makeS
       duringAssessment = Option.some(effect);
     },
     fixture,
-    freshScope,
+    forgetReservationStep,
     grant,
-    hookAs,
     injected: () => injected.length,
     lifecycleOf,
+    lockedCalls: () => [...lockedCalls],
     lookup,
-    loseLedger,
+    preflightOutcome,
     reservationOwners,
     reservations,
-    reserveAs,
     reset: () => {
       releaseDown = false;
       lostReserveReplies = 0;
@@ -653,12 +651,16 @@ const makeScenario = Effect.fn('PaymentTermRetirement.scenario')(function* makeS
       governance = 'VERIFY';
       down = false;
       duringAssessment = Option.none();
+      afterReserve = Option.none();
+      beforeReserve = Option.none();
       requests.length = 0;
       injected.length = 0;
+      lockedCalls.length = 0;
     },
     restart,
     retire,
     retiredEvents,
+    scope: scenarioScope,
     secondaryLegalEntityId,
     sent: () => [...requests],
     setDown: (value: boolean) => {
@@ -673,6 +675,7 @@ const makeScenario = Effect.fn('PaymentTermRetirement.scenario')(function* makeS
     setReleaseDown: (value: boolean) => {
       releaseDown = value;
     },
+    tenantLockable,
     termLockable,
   };
 });

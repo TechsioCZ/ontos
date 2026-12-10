@@ -126,3 +126,16 @@ export const lockPaymentTermForRetirementRoutine = defineScopedRoutine({
   routineKey: 'catalog.lock-term-for-retirement',
   schema,
 });
+
+export const claimPaymentTermsForRetirementRoutine = defineScopedRoutine({
+  name: 'claim_terms_for_retirement',
+  ownerModuleKey,
+  parameters: [
+    { source: 'tenantId', type: 'uuid' },
+    { source: 'legalEntityId', type: 'uuid' },
+    { source: 'input', type: 'jsonb' },
+  ],
+  resultSchema: PaymentTermRoutineRowSchema,
+  routineKey: 'catalog.claim-for-retirement',
+  schema,
+});

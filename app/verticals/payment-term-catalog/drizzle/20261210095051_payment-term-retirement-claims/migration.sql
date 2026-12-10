@@ -1,0 +1,16 @@
+CREATE TABLE "payment_term_catalog"."payment_term_retirement_claims" (
+	"payment_term_id" uuid,
+	"tenant_id" uuid,
+	"legal_entity_id" uuid,
+	"claim_key" text NOT NULL,
+	"claimed_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "payment_term_catalog_retirement_claims_pk" PRIMARY KEY("tenant_id","legal_entity_id","payment_term_id"),
+	CONSTRAINT "payment_term_catalog_retirement_claims_key_ck" CHECK ("claim_key" = btrim("claim_key") and length("claim_key") between 1 and 200)
+);
+--> statement-breakpoint
+ALTER TABLE "payment_term_catalog"."payment_term_retirement_claims" ENABLE ROW LEVEL SECURITY;--> statement-breakpoint
+ALTER TABLE "payment_term_catalog"."payment_term_retirement_claims" ADD CONSTRAINT "payment_term_catalog_retirement_claims_term_fk" FOREIGN KEY ("tenant_id","legal_entity_id","payment_term_id") REFERENCES "payment_term_catalog"."payment_terms"("tenant_id","legal_entity_id","payment_term_id") ON DELETE RESTRICT;--> statement-breakpoint
+CREATE POLICY "payment_term_catalog_retirement_claims_scope_select" ON "payment_term_catalog"."payment_term_retirement_claims" AS PERMISSIVE FOR SELECT TO "ontos_runtime" USING ("payment_term_catalog"."payment_term_retirement_claims"."tenant_id" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and "payment_term_catalog"."payment_term_retirement_claims"."legal_entity_id" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid);--> statement-breakpoint
+CREATE POLICY "payment_term_catalog_retirement_claims_scope_insert" ON "payment_term_catalog"."payment_term_retirement_claims" AS PERMISSIVE FOR INSERT TO "ontos_runtime" WITH CHECK ("payment_term_catalog"."payment_term_retirement_claims"."tenant_id" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and "payment_term_catalog"."payment_term_retirement_claims"."legal_entity_id" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid);--> statement-breakpoint
+CREATE POLICY "payment_term_catalog_retirement_claims_scope_update" ON "payment_term_catalog"."payment_term_retirement_claims" AS PERMISSIVE FOR UPDATE TO "ontos_runtime" USING ("payment_term_catalog"."payment_term_retirement_claims"."tenant_id" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and "payment_term_catalog"."payment_term_retirement_claims"."legal_entity_id" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid) WITH CHECK ("payment_term_catalog"."payment_term_retirement_claims"."tenant_id" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and "payment_term_catalog"."payment_term_retirement_claims"."legal_entity_id" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid);--> statement-breakpoint
+CREATE POLICY "payment_term_catalog_retirement_claims_scope_delete" ON "payment_term_catalog"."payment_term_retirement_claims" AS PERMISSIVE FOR DELETE TO "ontos_runtime" USING ("payment_term_catalog"."payment_term_retirement_claims"."tenant_id" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and "payment_term_catalog"."payment_term_retirement_claims"."legal_entity_id" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid);

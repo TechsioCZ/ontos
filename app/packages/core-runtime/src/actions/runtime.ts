@@ -2113,6 +2113,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
                     correlationId: transport.correlationId,
                     payload,
                     principal,
+                    proposeIntent,
                     scope,
                   })
                   .pipe(Effect.tapError((error) => Effect.logError(error.reason)));
