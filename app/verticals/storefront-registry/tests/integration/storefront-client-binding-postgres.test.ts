@@ -107,6 +107,7 @@ const registerApplication = (runtime: Runtime, index: number, storefrontAppId: s
   call(runtime, tenantId, 'register_storefront_application', {
     ...context(index),
     allowedChannels: ['B2C'],
+    allowedOrigins: [],
     effectiveInterval: { effectiveFrom: '2026-12-01T00:00:00.000Z' },
     lifecycle: 'ACTIVE',
     reason: 'Approve the storefront application.',
@@ -173,6 +174,62 @@ it.layer(services, { excludeTestServices: true })('Storefront Registry client bi
             outcome: 'created',
             revision: 1,
           });
+        }),
+      ),
+      Effect.scoped,
+    ),
+  );
+
+  suite.effect('admits the origins effective at the instant while a scheduled revision only fences later writes', () =>
+    fixture().pipe(
+      Effect.flatMap(({ runtime }) =>
+        Effect.gen(function* scheduledOriginChange() {
+          const registered = yield* call(runtime, tenantId, 'register_storefront_application', {
+            ...context(1),
+            allowedChannels: ['B2C'],
+            allowedOrigins: ['https://shop.example.cz'],
+            effectiveInterval: { effectiveFrom: '2026-12-01T00:00:00.000Z' },
+            lifecycle: 'ACTIVE',
+            reason: 'Approve the storefront application.',
+            storefrontAppId: 'shop-cz',
+          });
+          const resourceId = yield* Schema.decodeUnknownEffect(Schema.String)(registered['storefrontApplicationId']);
+          const revise = (index: number, expectedRevision: number) =>
+            call(runtime, tenantId, 'revise_storefront_application', {
+              ...context(index),
+              allowedChannels: ['B2C'],
+              allowedOrigins: ['https://new.example.cz'],
+              effectiveInterval: { effectiveFrom: '2027-01-01T00:00:00.000Z' },
+              expectedRevision,
+              lifecycle: 'ACTIVE',
+              reason: 'Move the storefront to its new origin next year.',
+              storefrontApplicationRef: {
+                moduleId: 'commerce.storefront-registry',
+                resourceId,
+                resourceType: 'commerce.storefront-registry.storefront-application',
+                tenantId,
+              },
+            });
+          expect(yield* revise(2, 1)).toMatchObject({ outcome: 'revised', revision: 2 });
+          const currentAt = (effectiveAt: string) =>
+            call(runtime, tenantId, 'read_current_storefront_application', { effectiveAt, storefrontAppId: 'shop-cz' });
+
+          // Until the scheduled revision takes effect the storefront is admitted from the origin it has today.
+          expect(yield* currentAt('2026-12-10T10:00:00.000Z')).toMatchObject({
+            current: {
+              allowedOrigins: ['https://shop.example.cz'],
+              // Today's revision ends where the scheduled one begins, so the eligibility proof carries that boundary.
+              effectiveTo: expect.stringMatching(/^2027-01-01T00:00:00/u),
+              revision: 1,
+            },
+            outcome: 'found',
+          });
+          expect(yield* currentAt('2027-01-01T00:00:00.000Z')).toMatchObject({
+            current: { allowedOrigins: ['https://new.example.cz'], revision: 2 },
+            outcome: 'found',
+          });
+          // The scheduled revision is still the one a later write must name.
+          expect(yield* revise(3, 1)).toEqual({ actualRevision: 2, outcome: 'revision_conflict' });
         }),
       ),
       Effect.scoped,

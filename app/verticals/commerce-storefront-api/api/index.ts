@@ -57,6 +57,9 @@ import { retailConsentChangeChannelIngressLive } from './ingress/retail-consent-
 import { retailConsentsChannelIngressLive } from './ingress/retail-consents-ingress.ts';
 import { retailPaymentTermPreferenceChannelIngressLive } from './ingress/retail-payment-term-preference-ingress.ts';
 import { searchChannelIngressLive } from './ingress/search-ingress.ts';
+import { marketsChannelIngressLive } from './ingress/markets-ingress.ts';
+import { customerEnrollmentsChannelIngressLive } from './ingress/customer-enrollments-ingress.ts';
+import { customerEnrollmentDetailChannelIngressLive } from './ingress/customer-enrollment-detail-ingress.ts';
 
 /** This host's Core pool, stated once: every Core persistence layer of the host opens it. */
 const corePersistenceLive = CorePersistenceLive.pipe(
@@ -153,6 +156,9 @@ const apiHandlersLive = Layer.mergeAll(
   invitationAcceptanceChannelIngressLive,
   retailPaymentTermPreferenceChannelIngressLive,
   searchChannelIngressLive,
+  marketsChannelIngressLive,
+  customerEnrollmentsChannelIngressLive,
+  customerEnrollmentDetailChannelIngressLive,
   // </generated-governed-http-handler-layers>
 );
 const compositionSourceLive = ActiveApplicationCompositionSourceLive.pipe(
@@ -223,6 +229,7 @@ export const makeCommerceStorefrontApiApiRuntime = (
   });
 // The server entry reaches contract values only through this bundled composition, never by a plain require.
 export { storefrontMethodCarriesBody } from '@app/commerce-storefront-api-contracts/channel-request';
+export { storefrontPreflightAnswer } from './ingress/channel-cors.ts';
 
 const apiRuntime: CommerceStorefrontApiApiRuntime = makeCommerceStorefrontApiApiRuntime();
 

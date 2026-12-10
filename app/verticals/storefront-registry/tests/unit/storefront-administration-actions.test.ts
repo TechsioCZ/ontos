@@ -35,6 +35,7 @@ const applicationRef = Schema.decodeSync(StorefrontApplicationRefSchema)({
 });
 const registerPayload = Schema.decodeSync(RegisterStorefrontApplicationPayloadSchema)({
   allowedChannels: ['B2C', 'B2B'],
+  allowedOrigins: ['https://shop.example.cz'],
   effectiveInterval: { effectiveFrom: '2026-09-22T10:00:00.000Z' },
   lifecycle: 'ACTIVE',
   reason: 'Approve the Czech Storefront application.',
@@ -42,6 +43,7 @@ const registerPayload = Schema.decodeSync(RegisterStorefrontApplicationPayloadSc
 });
 const revisePayload = Schema.decodeSync(ReviseStorefrontApplicationPayloadSchema)({
   allowedChannels: ['B2B'],
+  allowedOrigins: [],
   effectiveInterval: { effectiveFrom: '2026-10-01T00:00:00.000Z' },
   expectedRevision: 1,
   lifecycle: 'SUSPENDED',

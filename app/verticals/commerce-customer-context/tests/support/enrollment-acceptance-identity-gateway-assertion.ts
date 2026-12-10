@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import { sql } from 'drizzle-orm';
 import { Context, Effect, Layer } from 'effect';
+import type { ActiveApplicationCompositionSnapshot } from '@app/core-runtime';
 import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 import type { JWK, KeyObject } from 'jose';
 
@@ -36,8 +37,10 @@ export interface AcceptanceGatewayIssuer {
 export const makeAcceptanceGatewayIssuer = Effect.fnUntraced(function* makeAcceptanceGatewayIssuer(
   issuer: string,
   keyId: string,
+  /** The approved composition the deployed verifier reads; this module's own enrollment composition by default. */
+  composition?: ActiveApplicationCompositionSnapshot,
 ) {
-  const snapshot = yield* enrollmentApplicationCompositionSnapshot;
+  const snapshot = composition ?? (yield* enrollmentApplicationCompositionSnapshot);
   const pair = yield* Effect.promise(async () => await generateKeyPair('EdDSA', { crv: 'Ed25519', extractable: true }));
   const exported = yield* Effect.promise(async () => await exportJWK(pair.publicKey));
   const publicJwk: JWK = { ...exported, alg: 'EdDSA', kid: keyId, use: 'sig' };
@@ -67,7 +70,7 @@ export interface AcceptanceGatewayPrincipal {
   readonly authBindingId: string;
   readonly authContextRef: string;
   readonly authenticationNamespaceId: string;
-  /** A portal session, or a Storefront client presenting its API key (a `service` principal of the staff namespace). */
+  /** A portal session, or the managed key of a Storefront client a module relays. */
   readonly authMethod: 'api_key' | 'session';
   /** Omitted for a caller whose operation forbids a Legal Entity in its operational scope. */
   readonly legalEntityId?: string | undefined;

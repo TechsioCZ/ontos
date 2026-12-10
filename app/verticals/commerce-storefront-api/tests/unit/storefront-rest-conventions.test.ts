@@ -133,9 +133,9 @@ const idsExist = (ids: readonly string[]) => ids.filter((id) => !known.has(id));
 describe('the Storefront API definition the conventions are read from', () => {
   it('states every endpoint fully, with 51 operations whose answers all decode', () => {
     expect(gaps).toStrictEqual([]);
-    expect(routes).toHaveLength(51);
+    expect(routes).toHaveLength(54);
     const countOf = (method: string) => routes.filter(({ endpoint }) => endpoint.method === method).length;
-    expect(['DELETE', 'GET', 'PATCH', 'POST', 'PUT'].map(countOf)).toStrictEqual([9, 25, 2, 8, 7]);
+    expect(['DELETE', 'GET', 'PATCH', 'POST', 'PUT'].map(countOf)).toStrictEqual([9, 27, 2, 9, 7]);
     expect(routes.every(({ successes }) => successes.size > 0)).toBe(true);
   });
 });
@@ -208,8 +208,9 @@ describe('a question is a POST read that answers 200 (ADR-0037, decision 8, prop
 describe('POST creates with 201 and Location', () => {
   const posts = routes.filter(({ endpoint, isQuestion: question }) => endpoint.method === 'POST' && !question);
 
-  // T4-7 / lane-4 L4-17: the invitation create also answers 200 ALREADY_PENDING, with the existing one's Location.
-  const alsoAnswers200 = ['counterparty-invitation.create'];
+  // T4-7 / lane-4 L4-17: the invitation create also answers 200 ALREADY_PENDING, with the existing one's Location;
+  // an enrollment start answers 200 EXISTING where an equivalent start already created the enrollment (ADR-0039).
+  const alsoAnswers200 = ['counterparty-invitation.create', 'customer-enrollments.start'];
 
   it('declares 201 with Location on every POST, and no other status than the listed 200', () => {
     expect(idsOf(posts)).toStrictEqual([
@@ -217,6 +218,7 @@ describe('POST creates with 201 and Location', () => {
       'counterparty-address-book.add',
       'counterparty-invitation.create',
       'counterparty-invitation.deliver',
+      'customer-enrollments.start',
       'retail-address-book.add',
     ]);
     for (const route of posts) {
@@ -257,7 +259,7 @@ describe('PUT and PATCH answer 200', () => {
 describe('every change requires an Idempotency-Key, which is a 428', () => {
   it('declares ACTION_IDEMPOTENCY_KEY_REQUIRED, a 428, on every change route', () => {
     expect(statusesOfCode('ACTION_IDEMPOTENCY_KEY_REQUIRED')).toStrictEqual([428]);
-    expect(changes).toHaveLength(23);
+    expect(changes).toHaveLength(24);
     expect(idsOf(changes.filter((route) => !hasCode(route, 'ACTION_IDEMPOTENCY_KEY_REQUIRED')))).toStrictEqual([]);
   });
 
@@ -268,7 +270,7 @@ describe('every change requires an Idempotency-Key, which is a 428', () => {
 
 describe('a read declares no ACTION_ code', () => {
   it('states no ACTION_ error code on any GET, and never a Replayed or revision refusal', () => {
-    expect(reads).toHaveLength(25);
+    expect(reads).toHaveLength(27);
     expect(reads.flatMap((route) => [...route.codes].filter((code) => code.startsWith('ACTION_')))).toStrictEqual([]);
     expect(reads.filter((route) => declaresHeader(route, 'idempotent-replayed')).map(({ id }) => id)).toStrictEqual([]);
   });
@@ -377,9 +379,10 @@ describe('Idempotent-Replayed and ETag declarations', () => {
     expect(idsOf(lookupRoutes.filter((route) => !declaresHeader(route, 'idempotent-replayed')))).toStrictEqual([]);
   });
 
-  it('declares Idempotent-Replayed on those 16, the acceptance, the preference set and the consent change (T2-9, T3-29)', () => {
-    expect(replayDeclared).toHaveLength(19);
+  it('declares Idempotent-Replayed on those 16, the acceptance, the enrollment start, the preference set and the consent change (T2-9, T3-29)', () => {
+    expect(replayDeclared).toHaveLength(20);
     expect(idsOf(replayDeclared.filter((route) => !lookupRoutes.includes(route)))).toStrictEqual([
+      'customer-enrollments.start',
       'invitation-acceptance.accept',
       'retail-consent-change.change',
       'retail-payment-term-preference.set',
@@ -502,12 +505,13 @@ const edgeFormOf = ({ id }: Route) => edgeForms.get(id);
  * definition's own schemas, the edge's route table and the versioned changes above.
  */
 describe('the document states the request headers and the Bearer security (T2-4, T2-5)', () => {
-  // The six changes that read and validate an If-Match they never use (a malformed one is a 400): none names a revision.
+  // The seven changes that read and validate an If-Match they never use (a malformed one is a 400): none names a revision.
   const readsIfMatchWithoutNeedingIt = [
     'counterparty-access-change.grant',
     'counterparty-access-change.revoke',
     'counterparty-address-book.add',
     'counterparty-invitation.create',
+    'customer-enrollments.start',
     'invitation-acceptance.accept',
     'retail-address-book.add',
   ];
@@ -549,7 +553,7 @@ describe('the document states the request headers and the Bearer security (T2-4,
     expect(idsOf(declaring(storefrontHeaderNames.ifMatch))).toStrictEqual(idsOf(versioned));
   });
 
-  it('lists the changes that read an If-Match without declaring one, so a seventh fails here', () => {
+  it('lists the changes that read an If-Match without declaring one, so an eighth fails here', () => {
     expect(idsExist(readsIfMatchWithoutNeedingIt)).toStrictEqual([]);
     expect(idsOf(changes.filter(({ headers }) => !headers.has(storefrontHeaderNames.ifMatch)))).toStrictEqual(
       readsIfMatchWithoutNeedingIt,
@@ -557,15 +561,18 @@ describe('the document states the request headers and the Bearer security (T2-4,
   });
 
   it('declares Ontos-Customer-Session as required on every customer route, which the edge route table decides', () => {
+    const publicRoutes = routes.filter((route) => ['publicAction', 'publicRead'].includes(edgeFormOf(route) ?? ''));
+    expect(publicRoutes).toHaveLength(16);
     expect(idsOf(requiring(storefrontHeaderNames.customerSession))).toStrictEqual(
-      idsOf(declaring(storefrontHeaderNames.customerSession)),
+      idsOf(routes.filter((route) => !publicRoutes.includes(route))),
     );
-    const publicReads = routes.filter((route) => edgeFormOf(route) === 'publicRead');
-    expect(publicReads).toHaveLength(13);
-    expect(idsOf(declaring(storefrontHeaderNames.customerSession))).toStrictEqual(
-      idsOf(routes.filter((route) => !publicReads.includes(route))),
-    );
-    expect(idsOf(changes.filter((route) => edgeFormOf(route) !== 'customerAction'))).toStrictEqual([]);
+    // A visitor's change states it optional: the enrollment of an existing account hands it to the realm.
+    expect(
+      idsOf(declaring(storefrontHeaderNames.customerSession).filter((route) => publicRoutes.includes(route))),
+    ).toStrictEqual(['customer-enrollments.start']);
+    expect(idsOf(changes.filter((route) => edgeFormOf(route) !== 'customerAction'))).toStrictEqual([
+      'customer-enrollments.start',
+    ]);
   });
 
   it('states each header inline, with no schema component the document would have to carry', () => {
@@ -574,7 +581,7 @@ describe('the document states the request headers and the Bearer security (T2-4,
         parameters.filter(({ in: place }) => place === 'header').map(({ schema }) => JSON.stringify(schema)),
       ),
     );
-    expect(headerSchemas).toHaveLength(231);
+    expect(headerSchemas).toHaveLength(242);
     expect(headerSchemas.filter((schema) => schema.includes('$ref'))).toStrictEqual([]);
   });
 

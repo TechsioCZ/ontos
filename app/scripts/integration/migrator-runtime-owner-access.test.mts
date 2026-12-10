@@ -142,6 +142,7 @@ const verifyRuntimeCalls = Effect.fn('MigratorRuntimeAccess.verifyRuntimeCalls')
         JSON.stringify({
           actionInvocationId: randomUUID(),
           allowedChannels: ['B2B'],
+          allowedOrigins: [],
           effectiveInterval: { effectiveFrom, effectiveTo: null },
           lifecycle: 'ACTIVE',
           principalId: randomUUID(),

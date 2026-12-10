@@ -9,6 +9,7 @@ import {
   CommercePortalAuthEnrollmentAuthenticationProblemSchema,
   CommercePortalAuthEnrollmentConflictProblemSchema,
   CommercePortalAuthEnrollmentForbiddenProblemSchema,
+  CommercePortalAuthEnrollmentIdempotencyConflictProblemSchema,
   CommercePortalAuthEnrollmentInvalidProblemSchema,
   CommercePortalAuthEnrollmentJourneyUnavailableProblemSchema,
   CommercePortalAuthEnrollmentNotFoundProblemSchema,
@@ -59,6 +60,19 @@ export const commercePortalAuthEnrollmentAuthenticationProblem =
     type: `${PROBLEM_TYPE_PREFIX}authentication`,
   });
 
+/**
+ * The journey proves an existing account from the caller's own portal session, and the request carries none that is
+ * live: a missing, expired or revoked session. The caller's gateway assertion itself was accepted.
+ */
+export const commercePortalAuthEnrollmentSessionRequiredProblem =
+  CommercePortalAuthEnrollmentAuthenticationProblemSchema.make({
+    code: 'session_required',
+    detail: 'This Commerce portal enrollment requires a live portal session of the account it enrolls.',
+    status: 401,
+    title: 'Enrollment session required',
+    type: `${PROBLEM_TYPE_PREFIX}authentication`,
+  });
+
 const forbiddenProblem = (code: 'enrollment_rejected' | 'origin_not_trusted') =>
   CommercePortalAuthEnrollmentForbiddenProblemSchema.make({
     code,
@@ -79,6 +93,16 @@ export const commercePortalAuthEnrollmentNotFoundProblem = () =>
     status: 404,
     title: 'Enrollment attempt not found',
     type: `${PROBLEM_TYPE_PREFIX}not-found`,
+  });
+
+/** The Idempotency-Key already started a different enrollment; Core's request-hash conflict, restated. */
+export const commercePortalAuthEnrollmentIdempotencyConflictProblem = () =>
+  CommercePortalAuthEnrollmentIdempotencyConflictProblemSchema.make({
+    code: 'idempotency_key_reused',
+    detail: 'This Idempotency-Key was already used for a different Commerce portal enrollment request.',
+    status: 422,
+    title: 'Enrollment Idempotency-Key reused',
+    type: `${PROBLEM_TYPE_PREFIX}idempotency-conflict`,
   });
 
 /**

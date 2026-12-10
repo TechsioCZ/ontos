@@ -232,11 +232,30 @@ export const EligibleMarketTupleSchema = Schema.Struct({
 );
 export type EligibleMarketTuple = typeof EligibleMarketTupleSchema.Type;
 
+/**
+ * What the Market of an eligible tuple is now, from the definition revision the tuple names: its code, its supported
+ * locales (the primary one first), its lifecycle and the interval in which the tuple holds for the storefront (the
+ * latest start and the earliest end of its association, definition revision and lifecycle period).
+ */
+export const EligibleMarketSchema = Schema.Struct({
+  lifecycle: MarketLifecycleSchema,
+  marketCode: shortCode,
+  marketRef: MarketRefSchema,
+  supportedLocales: MarketSupportedLocalesSchema,
+  validity: Schema.Struct({
+    from: Schema.DateTimeUtcFromString,
+    until: Schema.optionalKey(Schema.DateTimeUtcFromString),
+  }),
+});
+export type EligibleMarket = typeof EligibleMarketSchema.Type;
+
 export const EligibleMarketTupleSetSchema = Schema.Struct({
   completenessEvidence: OwnerVerifiableSetCompletenessEvidenceSchema,
   effectiveAt: Schema.DateTimeUtcFromString,
   evaluatedAt: Schema.DateTimeUtcFromString,
   guestPredicateCoveredToObservation: Schema.optionalKey(Schema.Boolean),
+  /** The Market of each tuple once, as its definition revision states it. */
+  markets: Schema.optionalKey(Schema.Array(EligibleMarketSchema)),
   nextApplicabilityBoundary: Schema.optionalKey(Schema.DateTimeUtcFromString),
   outcome: Schema.Literal('ELIGIBLE_MARKET_TUPLES'),
   tuples: Schema.Array(EligibleMarketTupleSchema),

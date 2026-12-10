@@ -48,8 +48,20 @@ export const MarketBootstrapTupleSchema = Schema.Struct({
 });
 export type MarketBootstrapTuple = typeof MarketBootstrapTupleSchema.Type;
 
+/** The Market of an eligible tuple as the Market Catalog's definition revision states it. */
+export const MarketBootstrapMarketSchema = Schema.Struct({
+  lifecycle: Schema.Literals(['ACTIVE', 'SUSPENDED', 'RETIRED']),
+  marketCode: Schema.String,
+  marketRef: Schema.Struct({ resourceId }),
+  /** The primary locale first. */
+  supportedLocales: Schema.Array(Schema.String),
+  validity: Schema.Struct({ from: Schema.String, until: Schema.optionalKey(Schema.String) }),
+});
+export type MarketBootstrapMarket = typeof MarketBootstrapMarketSchema.Type;
+
 const eligibleMarketResponse = Schema.Union([
   Schema.Struct({
+    markets: Schema.optionalKey(Schema.Array(MarketBootstrapMarketSchema)),
     outcome: Schema.Literal('ELIGIBLE_MARKET_TUPLES'),
     tuples: Schema.Array(MarketBootstrapTupleSchema),
   }),

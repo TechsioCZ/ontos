@@ -2,6 +2,8 @@ import { Reactivity } from 'effect/reactivity';
 import { PgClient } from '@effect/sql-pg';
 import { PARTY_REGISTRY_REQUEST_IDENTITY } from '@app/party-registry-identity-contracts';
 import {
+  defineDatabaseIdentityEnrollment,
+  makeDatabaseIdentityEnrollmentLive,
   ActionRuntime,
   ReadRuntime,
   ActiveApplicationCompositionService,
@@ -351,10 +353,12 @@ const failureHttpStatusSchema = Schema.Literals([400, 401, 403, 404, 409, 422, 4
 const failureProblemCodeSchema = Schema.Literals([
   'invalid_request',
   'authentication_required',
+  'session_required',
   'enrollment_rejected',
   'origin_not_trusted',
   'attempt_not_found',
   'enrollment_journey_unavailable',
+  'idempotency_key_reused',
   'enrollment_binding_pending',
   'rate_limited',
   'enrollment_unavailable',
@@ -450,6 +454,7 @@ const nativeServices = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
   Layer.provideMerge(NodeCrypto.layer),
   Layer.provideMerge(FetchHttpClient.layer),
+  Layer.provideMerge(makeDatabaseIdentityEnrollmentLive(defineDatabaseIdentityEnrollment([]))),
 );
 
 const retainedNativeCloneTargetMatches = (

@@ -43,7 +43,7 @@ export interface StorefrontCustomerAccess {
   ) => Effect.Effect<StorefrontOwnerDelegation, StorefrontProblem>;
 }
 
-/** A change of the customer, forwarded once with the storefront's own idempotency key. */
+/** A change of the customer or of a visitor, forwarded once with the storefront's own idempotency key. */
 export interface StorefrontCustomerChange {
   /** The owner revision the storefront stated in `If-Match`; absent when it sent none. */
   readonly expectedRevision?: StorefrontRevision;
@@ -56,7 +56,7 @@ export interface StorefrontCustomerChange {
 export class StorefrontChannelRequest extends Context.Service<
   StorefrontChannelRequest,
   {
-    /** Present only for an admitted customer change. */
+    /** Present only for an admitted change: a customer's, or a visitor's made with the storefront's credential. */
     readonly change?: StorefrontCustomerChange;
     readonly channel: StorefrontChannel;
     readonly correlationId: string;
@@ -82,5 +82,9 @@ export type StorefrontCustomerChannelContext = StorefrontChannelRequestContext &
   readonly customer: StorefrontCustomerAccess;
 };
 export type StorefrontChangeChannelContext = StorefrontCustomerChannelContext & {
+  readonly change: StorefrontCustomerChange;
+};
+/** An admitted change of a visitor: the storefront's own credential, no customer session. */
+export type StorefrontPublicChangeChannelContext = StorefrontChannelRequestContext & {
   readonly change: StorefrontCustomerChange;
 };
