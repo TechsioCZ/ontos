@@ -12303,6 +12303,9 @@ const hasScopedPublicReadCalls = (
     if (imported?.modulePath.startsWith(`${CORE_RUNTIME_MODULE}/`) !== true) {
       return true;
     }
+    if (binding === 'readAnswer' && hasNativeSdkReadAnswer(owner, source)) {
+      return true;
+    }
     const opening = match.index + match[0].length - 1;
     const closing = matchingDelimiterEnd(expression, opening, '(', ')');
     const call = closing === undefined ? undefined : expression.slice(match.index, closing + 1);
@@ -21113,7 +21116,7 @@ const nativeReadProgramPackageSource = (
   const segments = modulePath.split('/');
   const packageName = `${segments[0]}/${segments[1]}`;
   const subpath = segments.length === 2 ? '.' : `./${segments.slice(2).join('/')}`;
-  const schema = Schema.Struct({ exports: Schema.Record(Schema.String, Schema.String), name: Schema.String });
+  const schema = Schema.Struct({ exports: Schema.Record(Schema.String, Schema.Unknown), name: Schema.String });
   let found: { readonly file: string; readonly source: string } | undefined;
   for (const [file, metadata] of owner.sources) {
     const isManifest = /^(?:packages|verticals|apps)\/[^/]+\/package\.json$/u.test(file);
@@ -21121,11 +21124,11 @@ const nativeReadProgramPackageSource = (
       const manifest = Option.getOrUndefined(Schema.decodeUnknownOption(Schema.fromJsonString(schema))(metadata));
       if (manifest?.name === packageName) {
         const { exports } = manifest;
-        const exported = exports[subpath];
+        const exported = Option.getOrUndefined(Schema.decodeUnknownOption(Schema.String)(exports[subpath]));
         if (exported !== undefined && exported.startsWith('./')) {
           const targetFile = path.posix.normalize(path.posix.join(path.posix.dirname(file), exported));
           const source = owner.sources.get(targetFile);
-          if (source !== undefined) {
+          if (source !== undefined && targetFile.startsWith(`${path.posix.dirname(file)}/`)) {
             found = { file: targetFile, source };
           }
         }
@@ -25653,12 +25656,26 @@ const hasScopedEvidenceReadContract = (
   );
 };
 
+/** A plain `{ services }` binds the same scoped member without an alias, default or rest binding. */
+const scopedEvidenceParameters = (parameters: readonly string[]): readonly string[] => {
+  const [input, context] = parameters;
+  return parameters.length === 2 &&
+    input !== undefined &&
+    context !== undefined &&
+    /^\{\s*services\s*\}\s*:\s*ReadLoadContext</u.test(context)
+    ? [input, context.replace(/^\{\s*services\s*\}/u, 'services')]
+    : parameters;
+};
+
 const scopedEvidenceServiceCall = (parameters: readonly string[], pipeline: OutputPipeExpression | undefined) => {
-  const [input, context] = phaseParameterNames(parameters) ?? [];
-  const callee = new RegExp(
-    `^${escapeRegExp(context ?? '')}\\s*\\.\\s*services\\s*\\.\\s*(?<method>[A-Za-z_$][A-Za-z0-9_$]*)\\s*\\(`,
-    'u',
-  );
+  const normalized = scopedEvidenceParameters(parameters);
+  const [input, context] = phaseParameterNames(normalized) ?? [];
+  const receiver = normalized === parameters ? `${context ?? ''}.services` : (context ?? '');
+  const receiverPattern = receiver
+    .split('.')
+    .map(escapeRegExp)
+    .join(String.raw`\s*\.\s*`);
+  const callee = new RegExp(`^${receiverPattern}\\s*\\.\\s*(?<method>[A-Za-z_$][A-Za-z0-9_$]*)\\s*\\(`, 'u');
   const member = callee.exec(pipeline?.base ?? '')?.groups?.['method'];
   const args = wholeCallArguments(pipeline?.base ?? '', callee, true);
   return context !== undefined &&
@@ -25669,13 +25686,71 @@ const scopedEvidenceServiceCall = (parameters: readonly string[], pipeline: Outp
     : undefined;
 };
 
+/** The public SDK helper is itself a pure, immutable freeze of its two unchanged arguments. */
+const hasNativeSdkReadAnswer = (owner: ReadPhaseOwner, source: string): boolean => {
+  const modulePath = `${CORE_RUNTIME_MODULE}/sdk/read`;
+  const sdk = nativeReadProgramPackageSource(owner, modulePath);
+  const program = sdk === undefined ? undefined : parseTypeScript(sdk.file, sdk.source);
+  const factory = program === undefined ? undefined : topLevelConstInitializers(program).get('readAnswer');
+  if (
+    sdk === undefined ||
+    factory?.type !== 'ArrowFunctionExpression' ||
+    factory.async ||
+    factory.params.length !== 2 ||
+    factory.params[0]?.type !== 'Identifier' ||
+    factory.params[1]?.type !== 'Identifier' ||
+    factory.params[0].name !== 'result' ||
+    factory.params[1].name !== 'evidence' ||
+    factory.body.type === 'BlockStatement'
+  ) {
+    owner.diagnostics?.push('SDK answer constructor: public pure factory not found');
+    return false;
+  }
+  return hasReadProofChecks(owner, 'SDK answer constructor', {
+    body: hasExactSourceTokens(
+      tokenizeGovernedClient(sdk.source.slice(factory.body.start, factory.body.end)),
+      'Object.freeze({ evidence, result })',
+    ),
+    import: hasRuntimeNamedSourceImport(source, 'readAnswer', 'readAnswer', modulePath),
+    sdkBindings: hasStableReadFactoryBindingsStaged(
+      sdk.source,
+      new Map([
+        ['Object', 0],
+        ['readAnswer', 1],
+      ]),
+      '',
+    ),
+    sourceBindings: hasStableReadFactoryBindingsStaged(source, new Map([['readAnswer', 0]]), ''),
+  });
+};
+
+/** Interpret only the native SDK constructor; the ordinary evidence proof still checks its result and metadata. */
+const scopedEvidenceTransform = (owner: ReadPhaseOwner, source: string, transform: string | undefined) => {
+  const callback = transform === undefined ? undefined : nativeReadEvidenceCallback(transform);
+  const args = callback === undefined ? undefined : wholeCallArguments(callback.returned, /^readAnswer\(/u, true);
+  if (
+    transform !== undefined &&
+    callback !== undefined &&
+    args?.length === 2 &&
+    args[0] === callback.result &&
+    hasNativeSdkReadAnswer(owner, source)
+  ) {
+    return transform.replace(callback.returned, `({ evidence: ${args[1]}, result: ${args[0]} })`);
+  }
+  return transform;
+};
+
 /** Only the loaded result and pure owner-local computations may form this read's evidence record. */
 const hasScopedServiceEvidenceRead = (owner: ReadPhaseOwner, source: string, phaseSource: string): boolean => {
   const parameters = readCallableParameters(phaseSource) ?? [];
   const returned = callbackReturnedExpressionStaged(phaseSource);
   const pipeline = returned === undefined ? undefined : outputPipeExpression(returned);
   const call = scopedEvidenceServiceCall(parameters, pipeline);
-  const transform = pipeline?.transforms.length === 1 ? pipeline.transforms[0] : undefined;
+  const transform = scopedEvidenceTransform(
+    owner,
+    source,
+    pipeline?.transforms.length === 1 ? pipeline.transforms[0] : undefined,
+  );
   const callback = transform === undefined ? undefined : nativeReadEvidenceCallback(transform);
   return (
     returned !== undefined &&
@@ -25683,7 +25758,7 @@ const hasScopedServiceEvidenceRead = (owner: ReadPhaseOwner, source: string, pha
     transform !== undefined &&
     callback !== undefined &&
     hasScopedEvidenceReadContract(owner, source, parameters, call.member, call.args.length) &&
-    hasStablePhaseReferences(source, returned, parameters, 'load', owner) &&
+    hasStablePhaseReferences(source, returned, scopedEvidenceParameters(parameters), 'load', owner) &&
     hasNativeReadEvidenceMap(transform) &&
     readValueProvenance.projection(owner, source, callback.returned, new Set(), new Set([callback.result]))
   );

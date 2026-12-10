@@ -67,6 +67,81 @@ const retailConsent = customerContext('retail-consent-binding');
 const configuration = assortment('configuration');
 const configurationLoadCall = 'context.services.configuration.read(input)';
 const purchase = assortment('purchase');
+const destructuredServicesParameter = '{ services }: ReadLoadContext';
+const sdkAnswerImport = "from '@app/core-runtime/sdk/read'";
+const scopedServicesReceiver = 'context.services';
+
+const retailConsentSdkAnswer = () =>
+  readSource(retailConsent)
+    .replace(
+      "import { Effect } from 'effect';",
+      "import { Effect } from 'effect';\nimport { readAnswer } from '@app/core-runtime/sdk/read';",
+    )
+    .replace('context: ReadLoadContext', destructuredServicesParameter)
+    .replace(scopedServicesReceiver, 'services')
+    .replace('({ evidence: { resultCount: 1 }, result })', 'readAnswer(result, { resultCount: 1 })');
+
+it('proves a destructured scoped service and the actual public SDK answer constructor', () => {
+  const source = retailConsentSdkAnswer();
+  expect(parseSync(readFile(retailConsent), source).errors).toEqual([]);
+  const diagnostics: string[] = [];
+  expect(accepts(retailConsent, source, diagnostics), diagnostics.join('\n')).toBe(true);
+});
+
+it('refuses substituted SDK answers and altered destructured service authority', () => {
+  const source = retailConsentSdkAnswer();
+  for (const [before, after] of [
+    [sdkAnswerImport, "from '@app/foreign-sdk/read'"],
+    ['import { readAnswer }', 'import type { readAnswer }'],
+    ['readAnswer(result,', 'readAnswer(input,'],
+    [destructuredServicesParameter, '{ services = foreign }: ReadLoadContext'],
+    [destructuredServicesParameter, '{ services: foreign }: ReadLoadContext'],
+    ['.readConsentBinding(input)', '.readConsentBinding(foreign)'],
+  ] as const) {
+    const invalid = source.replace(before, after);
+    expect(invalid).not.toBe(source);
+    expect(parseSync(readFile(retailConsent), invalid).errors).toEqual([]);
+    expect(accepts(retailConsent, invalid)).toBe(false);
+  }
+});
+
+it('requires the actual SDK answer implementation and a direct package-contained export', () => {
+  const sdkFile = 'packages/core-runtime/src/sdk/read.ts';
+  const manifestFile = 'packages/core-runtime/package.json';
+  const sdk = sources.get(sdkFile) ?? '';
+  const manifest = sources.get(manifestFile) ?? '';
+  const outsideFile = 'verticals/commerce-customer-context/src/sdk/read.ts';
+  for (const [file, original, before, after] of [
+    [sdkFile, sdk, 'Object.freeze({ evidence, result })', 'Object.freeze({ evidence: result, result: evidence })'],
+    [sdkFile, sdk, 'Object.freeze({ evidence, result })', 'Object.seal({ evidence, result })'],
+    [manifestFile, manifest, '"./sdk/read": "./src/sdk/read.ts"', '"./sdk/read": { "node": "./src/sdk/read.ts" }'],
+    [
+      manifestFile,
+      manifest,
+      '"./sdk/read": "./src/sdk/read.ts"',
+      '"./sdk/read": "./../../verticals/commerce-customer-context/src/sdk/read.ts"',
+    ],
+  ] as const) {
+    const invalid = original.replace(before, after);
+    expect(invalid).not.toBe(original);
+    const edited = new Map([
+      ...sources,
+      [sdkFile, sdk],
+      [outsideFile, sdk],
+      [file, invalid],
+      [readFile(retailConsent), retailConsentSdkAnswer()],
+    ]);
+    expect(
+      hasCompleteGeneratedModuleRead(
+        edited,
+        readFile(retailConsent),
+        retailConsent.owner,
+        retailConsent.moduleId,
+        retailConsent.name,
+      ),
+    ).toBe(false);
+  }
+});
 
 it('proves an imported readonly retail consent service selected with inferred return type', () => {
   const diagnostics: string[] = [];
@@ -77,7 +152,7 @@ it('refuses substituted retail consent input, service and result projections', (
   const original = readSource(retailConsent);
   for (const [before, after] of [
     ['.readConsentBinding(input)', '.readConsentBinding(foreign)'],
-    ['context.services', 'foreign.services'],
+    [scopedServicesReceiver, 'foreign.services'],
     ['({ retailConsentBinding }) => retailConsentBinding', '({ retailConsentBinding }) => foreign'],
     ["from '../persistence/profile-persistence.ts'", "from '../../../foreign/profile-persistence.ts'"],
     ['resultCount: 1 }, result', 'resultCount: 1 }, result: input'],
@@ -158,7 +233,7 @@ it('rejects undeclared scoped methods and executable evidence in a zero-argument
   const original = readSource(portalSubjects);
   for (const [before, after] of [
     ['.readSubjects()', '.forged()'],
-    ['context.services', 'foreign.services'],
+    [scopedServicesReceiver, 'foreign.services'],
     ['Effect.map((result)', 'foreign.map((result)'],
     ['resultCount: resultCountOf(result)', 'resultCount: fetch(result)'],
     ['retailProfiles.length', "(fetch('/private'), retailProfiles.length)"],
