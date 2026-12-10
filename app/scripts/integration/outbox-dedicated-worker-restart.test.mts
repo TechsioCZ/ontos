@@ -780,6 +780,59 @@ it.live(
         yield* sibling.untilReady;
         expect(yield* sibling.child.isRunning).toBe(true);
 
+        // Drain (a deployment's stop, not a crash) with the same acknowledgement in flight.
+        const drainLocked = yield* Deferred.make<null>();
+        const drainUnlock = yield* Deferred.make<null>();
+        const drainHolder = yield* database
+          .transaction((transaction) =>
+            transaction
+              .select({ tenantId: tenants.tenantId })
+              .from(tenants)
+              .where(eq(tenants.tenantId, partyTenant))
+              .for('no key update')
+              .pipe(Effect.andThen(Deferred.succeed(drainLocked, null)), Effect.andThen(Deferred.await(drainUnlock))),
+          )
+          .pipe(Effect.forkScoped);
+        yield* Deferred.await(drainLocked);
+        const a3 = yield* enqueueParty('a3');
+        const a4 = yield* enqueueParty('a4');
+        yield* eventually(
+          'the draining worker acknowledgement waiting on the held row',
+          blockedBackends.pipe(Effect.map(({ waiting }) => waiting > 0)),
+        );
+        yield* partyThird.child.kill({ forceKillAfter: '40 seconds', killSignal: 'SIGTERM' }).pipe(Effect.forkScoped);
+        yield* eventually(
+          'the host reporting the shutdown signal',
+          partyThird.output.pipe(Effect.map((text) => text.includes('received SIGTERM; shutting down'))),
+        );
+        yield* Deferred.succeed(drainUnlock, null);
+        yield* Fiber.join(drainHolder);
+        expect(Number(yield* partyThird.child.exitCode)).toBe(0);
+        yield* eventually(
+          'the drained worker transactions ending',
+          blockedBackends.pipe(Effect.map(({ open }) => open === 0)),
+        );
+        // Nothing is lost or claimed anew by the stopping process: the claimed delivery is settled or still its
+        // own durable claim, and the untouched one stays pending.
+        const drained = yield* delivery(a3.deliveryId);
+        yield* Console.info(`Drain left a3 ${drained.status} attempts=${drained.attempts}`);
+        expect(['done', 'processing']).toContain(drained.status);
+        expect(drained.attempts).toBe(1);
+        expect(yield* delivery(a4.deliveryId)).toMatchObject({ attempts: 0, claimedBy: null, status: 'pending' });
+        yield* sibling.untilReady;
+
+        // The successor drains what stayed; a claim the stopped process kept is reclaimed after its lease.
+        const partyFourth = yield* startWorker(logs, 'party#4', partyWorker, partyEnvironment(compositionUrl));
+        yield* untilDone(a4.deliveryId);
+        yield* eventually(
+          'the drained delivery settled',
+          delivery(a3.deliveryId).pipe(Effect.map(({ status }) => status === 'done')),
+          '45 seconds',
+        );
+        yield* partyFourth.untilReady;
+        expect((yield* projection(a3.partyId)).map(({ title }) => title)).toEqual(['Witness a3']);
+        expect((yield* projection(a4.partyId)).map(({ title }) => title)).toEqual(['Witness a4']);
+
         const ledger = yield* database.execute<{
           readonly at: string;
           readonly attempts_count: number;
@@ -803,5 +856,5 @@ it.live(
         );
       }).pipe(Effect.tapCause(() => printLogs));
     }).pipe(Effect.provide(services)),
-  420_000,
+  540_000,
 );
