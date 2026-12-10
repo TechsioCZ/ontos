@@ -57,6 +57,8 @@
   "dependencies": {
     "@app/assortment-storefront-contracts": "workspace:*",
     "@app/catalog": "workspace:*",
+    "@app/catalog-customer-product-contracts": "workspace:*",
+    "@app/catalog-selection-contracts": "workspace:*",
     "@app/commerce-customer-context": "workspace:*",
     "@app/commerce-market-catalog": "workspace:*",
     "@app/core-runtime": "workspace:*",

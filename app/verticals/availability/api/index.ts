@@ -30,8 +30,6 @@ import { Reactivity } from 'effect/reactivity';
 import { AvailabilityDatabaseLive, AvailabilityPgClientLive } from '../src/database/client.ts';
 import { availabilityApi, availabilityOperationContexts } from '../shared/api.ts';
 import type { OperationContext } from '../shared/api.ts';
-import { availabilityEvidenceOwnersUnavailableLive } from '../shared/domain/availability-evidence-owners.ts';
-import type { AvailabilityAssortmentOwner } from '../shared/domain/availability-assortment-owner.ts';
 import { ultramodernApiMarker, ultramodernDeliveryUnit } from '../shared/ultramodern-build.ts';
 import { availabilityRegistration } from '../vertical.registration.ts';
 
@@ -146,21 +144,18 @@ type AvailabilityApiRuntimeArguments = readonly [
     GatewayAssertionRedemptionService,
     Layer.Error<typeof productionGatewayAssertionRedemptionLive>
   >,
-  evidenceOwners: Layer.Layer<AvailabilityAssortmentOwner>,
 ];
 
 export const makeAvailabilityApiRuntime = (
   ...args: AvailabilityApiRuntimeArguments
 ): EffectBffDefinition<typeof availabilityApi> & EffectBffRuntime<typeof availabilityApi> => {
-  const [governedReadRuntimeLive, gatewayAssertionRedemption, evidenceOwners] = args;
+  const [governedReadRuntimeLive, gatewayAssertionRedemption] = args;
   const apiHandlersLive = Layer.mergeAll(
     availabilityReadinessLayer,
     // <generated-governed-http-handler-layers>
     currentAvailabilityReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     // </generated-governed-http-handler-layers>
-  ).pipe(
-    Layer.provide(Layer.mergeAll(GovernedActionPrincipalVerifierLive, gatewayAssertionRedemption, evidenceOwners)),
-  );
+  ).pipe(Layer.provide(Layer.mergeAll(GovernedActionPrincipalVerifierLive, gatewayAssertionRedemption)));
 
   return assembleEffectBffRuntime({
     api: availabilityApi,
@@ -171,13 +166,6 @@ export const makeAvailabilityApiRuntime = (
   });
 };
 
-const apiRuntime = makeAvailabilityApiRuntime(
-  productionReadRuntimeLive,
-  productionGatewayAssertionRedemptionLive,
-  availabilityEvidenceOwnersUnavailableLive,
-);
+const apiRuntime = makeAvailabilityApiRuntime(productionReadRuntimeLive, productionGatewayAssertionRedemptionLive);
 
 export default apiRuntime;
-
-/** The deployed Read runtime and redemption, for a composed proof that substitutes only the evidence owners. */
-export { productionGatewayAssertionRedemptionLive, productionReadRuntimeLive };

@@ -24,6 +24,9 @@
   ],
   "references": [
     {
+      "path": "../../packages/assortment-storefront-contracts"
+    },
+    {
       "path": "../../packages/availability-contracts"
     },
     {

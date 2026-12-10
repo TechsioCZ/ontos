@@ -41,8 +41,8 @@ import {
   issueAssortmentGuestBrowseContext,
 } from './guest-browse-context.repository.ts';
 import type { AssortmentGuestBrowseFacts } from './guest-browse-context.repository.ts';
-import { readAssortmentGuestVisibilityCandidatesV1 } from './guest-visibility-candidates.ts';
-import type { AssortmentGuestVisibilityCandidateRequest } from './guest-visibility-candidates.ts';
+import { readAssortmentGuestVisibilityCandidatesV1 } from './guest-candidates.ts';
+import type { AssortmentGuestVisibilityCandidateRequest } from './guest-candidates.ts';
 import {
   guestCategoryClassification,
   guestProductProofs,
@@ -88,6 +88,9 @@ export type StorefrontVisibilityContext = Pick<
   'call' | 'scope' | 'transaction'
 >;
 
+/** What asking the owner facts of an anonymous storefront request needs, whatever is decided from them. */
+export type StorefrontOwnerContext = Pick<StorefrontVisibilityContext, 'call' | 'scope'>;
+
 export interface StorefrontVisibilityQuestion {
   readonly marketId?: string | undefined;
   readonly productIds: readonly StorefrontVisibilityProductId[];
@@ -123,7 +126,7 @@ interface Storefront {
   readonly tenantId: string;
 }
 
-const anonymousStorefront = (scope: OperationalScope) => {
+export const anonymousStorefront = (scope: OperationalScope) => {
   const { authMethod, legalEntityId, tenantId, trustedStorefrontId } = scope;
   return authMethod === 'api_key' && legalEntityId !== undefined && trustedStorefrontId !== undefined
     ? Effect.succeed<Storefront>({ appId: trustedStorefrontId, legalEntityId, tenantId })
@@ -145,7 +148,7 @@ const marketCatalogRef = (resourceId: string, tenantId: string) => ({
 });
 
 const currentApplication = Effect.fn('StorefrontVisibility.currentApplication')(function* currentApplication(
-  context: StorefrontVisibilityContext,
+  context: StorefrontOwnerContext,
   storefront: Storefront,
   operationTime: DateTime.Utc,
 ) {
@@ -181,7 +184,7 @@ const applicationFacts = (current: Effect.Success<ReturnType<typeof currentAppli
     : Option.none();
 
 const resolveMarket = Effect.fn('StorefrontVisibility.resolveMarket')(function* resolveMarket(
-  context: StorefrontVisibilityContext,
+  context: StorefrontOwnerContext,
   storefront: Storefront,
   operationTime: DateTime.Utc,
   marketId: string | undefined,
@@ -229,8 +232,8 @@ const marketFacts = (answer: MarketAnswer, storefront: Storefront, marketId: str
     : Option.none();
 };
 
-const classify = Effect.fn('StorefrontVisibility.classify')(function* classify(
-  context: StorefrontVisibilityContext,
+export const classify = Effect.fn('StorefrontVisibility.classify')(function* classify(
+  context: StorefrontOwnerContext,
   operationTime: DateTime.Utc,
   productIds: readonly StorefrontVisibilityProductId[],
 ) {
@@ -255,9 +258,9 @@ const classify = Effect.fn('StorefrontVisibility.classify')(function* classify(
   return { observation, products };
 });
 
-const classificationStillCurrent = Effect.fn('StorefrontVisibility.classificationStillCurrent')(
+export const classificationStillCurrent = Effect.fn('StorefrontVisibility.classificationStillCurrent')(
   function* classificationStillCurrent(
-    context: StorefrontVisibilityContext,
+    context: StorefrontOwnerContext,
     observation: AssortmentClassificationBatchObservationV1,
   ) {
     const answer = callAnswer(
@@ -388,10 +391,10 @@ const decideProduct = Effect.fn('StorefrontVisibility.decideProduct')(function* 
   return Option.some<DecidedProduct>({ classification, decision, index, productId, request });
 });
 
-/** The final publication gate for one outcome, over proofs re-established in this transaction. */
-const publishable = Effect.fn('StorefrontVisibility.publishable')(function* publishable(
-  attempt: AttemptContext,
-  item: DecidedProduct,
+/** The final publication gate for one outcome of either purpose, over proofs re-established in this transaction. */
+export const publishable = Effect.fn('StorefrontDecision.publishable')(function* publishable(
+  attempt: Pick<AttemptContext, 'operationTime' | 'owners' | 'trustedContext'>,
+  item: Pick<DecidedProduct, 'classification' | 'decision'> & { readonly productRef: CatalogProductRef },
   fresh: AssortmentCompleteOrdinaryCandidateSetV1,
 ) {
   const { operationTime, owners, trustedContext } = attempt;
@@ -413,7 +416,7 @@ const publishable = Effect.fn('StorefrontVisibility.publishable')(function* publ
           asOf: operationTime,
           predicate,
           scope,
-          scopeRef: item.request.productRef,
+          scopeRef: item.productRef,
           tenantId,
         })),
       }),
@@ -439,8 +442,8 @@ const discoveryInclusion = (attempt: AttemptContext, item: DecidedProduct) => {
 const sameOwnerFacts = Schema.toEquivalence(AssortmentGuestBrowseFactsSchema);
 
 /** Registry and Market facts of this request, or the Market answer that ends it before any Product is read. */
-const establishOwners = Effect.fn('StorefrontVisibility.establishOwners')(function* establishOwners(
-  context: StorefrontVisibilityContext,
+export const establishOwners = Effect.fn('StorefrontVisibility.establishOwners')(function* establishOwners(
+  context: StorefrontOwnerContext,
   storefront: Storefront,
   operationTime: DateTime.Utc,
   marketId: string | undefined,
@@ -483,8 +486,8 @@ const establishOwners = Effect.fn('StorefrontVisibility.establishOwners')(functi
 });
 
 /** Whether Registry and Market still answer exactly the facts the attempt used. */
-const ownersStillCurrent = Effect.fn('StorefrontVisibility.ownersStillCurrent')(function* ownersStillCurrent(
-  context: StorefrontVisibilityContext,
+export const ownersStillCurrent = Effect.fn('StorefrontVisibility.ownersStillCurrent')(function* ownersStillCurrent(
+  context: StorefrontOwnerContext,
   storefront: Storefront,
   operationTime: DateTime.Utc,
   marketId: string | undefined,
@@ -508,7 +511,7 @@ const ownersStillCurrent = Effect.fn('StorefrontVisibility.ownersStillCurrent')(
 });
 
 /** The attempt's own trusted context: every reference is owner-verified or comes from the verified scope. */
-const attemptReferences = Effect.fn('StorefrontVisibility.attemptReferences')(function* attemptReferences(
+export const attemptReferences = Effect.fn('StorefrontVisibility.attemptReferences')(function* attemptReferences(
   storefront: Storefront,
   operationTime: DateTime.Utc,
   owners: AssortmentGuestBrowseFacts,
@@ -562,7 +565,7 @@ const observeCandidates = (
 
 type Observed = Effect.Success<ReturnType<typeof observeCandidates>>;
 
-const sameSets = (observed: Observed['sets'], current: Observed['sets']) =>
+export const sameSets = (observed: Observed['sets'], current: Observed['sets']) =>
   observed.length === current.length &&
   current.every(
     (set, index) =>
@@ -592,7 +595,9 @@ const publish = (
         decided,
         (item) => {
           const fresh = sets[item.index];
-          return fresh === undefined ? Effect.succeed(false) : publishable(attempt, item, fresh);
+          return fresh === undefined
+            ? Effect.succeed(false)
+            : publishable(attempt, { ...item, productRef: item.request.productRef }, fresh);
         },
         { concurrency: 1 },
       );

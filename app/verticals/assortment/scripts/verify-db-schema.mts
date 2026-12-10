@@ -40,8 +40,10 @@ interface InfrastructureRow extends Readonly<Record<string, boolean | number>> {
 /** The owner routines the runtime role reaches policy, browse contexts and Decision Evidence through. */
 const runtimeRoutines = [
   'lock_decision_set_fence(uuid)',
+  'read_guest_purchase_candidates(uuid,uuid,jsonb)',
   'read_guest_visibility_candidates(uuid,uuid,jsonb)',
   'record_guest_browse_context(uuid,uuid,jsonb)',
+  'record_guest_purchase_decision_evidence(uuid,uuid,jsonb)',
   'record_guest_visibility_decision_evidence(uuid,uuid,jsonb)',
 ].map((signature) => `${ASSORTMENT_SCHEMA_NAME}.${signature}`);
 

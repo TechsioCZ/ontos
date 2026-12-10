@@ -698,6 +698,9 @@ importers:
 
   packages/assortment-storefront-contracts:
     dependencies:
+      '@app/catalog-selection-contracts':
+        specifier: workspace:*
+        version: link:../catalog-selection-contracts
       '@app/core-runtime':
         specifier: workspace:*
         version: link:../core-runtime
@@ -1365,6 +1368,12 @@ importers:
       '@app/catalog':
         specifier: workspace:*
         version: link:../catalog
+      '@app/catalog-customer-product-contracts':
+        specifier: workspace:*
+        version: link:../../packages/catalog-customer-product-contracts
+      '@app/catalog-selection-contracts':
+        specifier: workspace:*
+        version: link:../../packages/catalog-selection-contracts
       '@app/commerce-customer-context':
         specifier: workspace:*
         version: link:../commerce-customer-context
@@ -1507,6 +1516,9 @@ importers:
 
   verticals/availability:
     dependencies:
+      '@app/assortment-storefront-contracts':
+        specifier: workspace:*
+        version: link:../../packages/assortment-storefront-contracts
       '@app/availability-contracts':
         specifier: workspace:*
         version: link:../../packages/availability-contracts

@@ -622,6 +622,41 @@
         },
         {
           "accessDeclaration": {
+            "key": "commerce.assortment.storefront-purchase-eligibility.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "decisions",
+              "level": "basic"
+            },
+            "risk": "routine",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.assortment.api.storefront-purchase-eligibility",
+            "moduleKey": "commerce.assortment",
+            "role": "api",
+            "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "availability"
+            ],
+            "subject": "identity",
+            "subjectWorkloads": [
+              "commerce.storefront-client"
+            ]
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "commerce.assortment.symmy-fixture-rule.import",
             "kind": "action",
             "modes": [
@@ -5785,6 +5820,7 @@
           },
           "actor": {
             "callers": [
+              "assortment",
               "availability"
             ],
             "subject": "identity",

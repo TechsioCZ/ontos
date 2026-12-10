@@ -1156,9 +1156,6 @@ the moved-out staff commands).
 ### Availability of a Variant
 
 _Implemented_ (`api/ingress/product-availability.ts`, `GET products/{productId}/variants/{variantId}/availability`).
-Production answers `INDETERMINATE` or the notice only, because two owner facts it needs have no operation yet
-(below).
-
 A request with `quantity` and `unitId` (the canonical Catalog Unit) asks Availability's
 protected `current-availability` Read once, as the same storefront workload, about that exact Variant,
 quantity and Unit for informational use. Assortment and Catalog have answered first: a hidden or
@@ -1211,13 +1208,14 @@ meaning is `catalog-variant:<variantId>`; a Package Option, configuration or Set
 published, and a quantity the Variant's Unit rule would round, another Unit or a Selection that is no
 longer sold is not stated. Each of those is `INDETERMINATE`.
 
-**Not available in production.** Availability binds this one to an unavailable implementation
-(`verticals/availability/shared/domain/availability-evidence-owners.ts`), so its Read decides only
-`INDETERMINATE` and the edge answers the notice:
-
-| Missing operation                                                                              | Owner      |
-| ---------------------------------------------------------------------------------------------- | ---------- |
-| A production decision source for the `PURCHASE` eligibility evaluation, admitting Availability | Assortment |
+Availability also asks Assortment, on every use, whether the exact Selection may be purchased
+(`commerce.assortment.storefront-purchase-eligibility`). Assortment decides from its own `PURCHASE`
+Rules and `SHARED` Bindings for the anonymous visitor of the verified `B2C` storefront; a `VISIBILITY`
+rule never permits a purchase. Only its `ELIGIBLE` lets Availability claim `AVAILABLE` or
+`UNAVAILABLE`. `INELIGIBLE`, no applicable or conflicting rules, a Selection that is not a plain
+Current Variant and anything that cannot be verified are `INDETERMINATE`. A signed-in buyer and a
+Cart, Checkout or Order use get no Assortment answer, so they are `INDETERMINATE` too. The staff of a
+company that has published no `PURCHASE` rule therefore sees no availability on its storefront.
 
 ## Content
 

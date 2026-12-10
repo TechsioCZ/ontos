@@ -16,7 +16,7 @@ import { coreRelations } from '../../../../packages/core-runtime/src/db/schema.t
 import { runStorefrontProductListing } from '../../src/api/storefront-product-listing.read.ts';
 import { runStorefrontProductVisibility } from '../../src/api/storefront-product-visibility.read.ts';
 import { AssortmentGuestPurchaseContextSchema } from '../../shared/domain/decision-contracts.ts';
-import { readAssortmentGuestVisibilityCandidatesV1 } from '../../src/services/guest-visibility-candidates.ts';
+import { readAssortmentGuestVisibilityCandidatesV1 } from '../../src/services/guest-candidates.ts';
 import { guestVisibilityFixture } from '../support/guest-visibility-fixture.ts';
 import type { GuestVisibilityDatabases, GuestVisibilityFixture } from '../support/guest-visibility-fixture.ts';
 import { ownerWorld, visibilityContext } from '../support/storefront-visibility-owners.ts';

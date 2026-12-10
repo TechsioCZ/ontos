@@ -34,14 +34,11 @@ import type { World } from '../support/commerce-storefront-world.ts';
 import { makeAuthenticationServiceDouble } from '../support/impersonation-service-doubles.ts';
 
 /*
- * Customer Context, Catalog and Inventory to Availability, and into the storefront (#874, #1805, #1427 RD-03), through
- * the real Shell, edge, Customer Context, Catalog, Assortment, Inventory and Availability processes over one case
- * database. Assortment PURCHASE eligibility, which no production decision source answers, is controlled in the first
- * case; the second runs the deployed Availability composition with nothing substituted. The purchasing context
- * reference is sealed by a Customer Context fixture: this world runs no Pricing, so it cannot issue one, and the
- * storefront therefore claims nothing.
+ * Customer Context, Catalog, Assortment and Inventory to Availability, and into the storefront (#874, #1805, #1427
+ * RD-03), through the real Shell, edge and owner processes over one case database, with nothing substituted. The
+ * purchasing context reference is sealed by a Customer Context fixture: this world runs no Pricing, so it cannot issue
+ * one, and the storefront therefore claims nothing.
  */
-const controlledEntry = new URL('../support/availability-controlled-owners-entry.ts', import.meta.url).pathname;
 const composed = {
   makeAuthDatabase,
   makeAuthenticationServiceDouble,
@@ -156,13 +153,12 @@ const activeVariantsOf = Effect.fn(function* activeVariantsOf(accessCase: Access
 });
 
 /**
- * Two Catalog Products with their Product Units, an Assortment rule that allows them, and Inventory's stock: 3 usable
- * units for one Variant, a proven empty set for a second and no binding for the third.
+ * Two Catalog Products with their Product Units, an Assortment rule that shows them, and Inventory's stock: 3 usable
+ * units for one Variant, a proven empty set for a second and no binding for the third. No PURCHASE rule is published.
  */
-const stockedWorld = Effect.fn(function* stockedWorld(accessCase: AccessAdminCase, apiModule?: string) {
-  const option = { customerConfigurationId, purchasingContextKey };
+const stockedWorld = Effect.fn(function* stockedWorld(accessCase: AccessAdminCase) {
   const world = yield* makeWorld(accessCase, composed, {
-    availability: apiModule === undefined ? option : { ...option, apiModule },
+    availability: { customerConfigurationId, purchasingContextKey },
     routeDeadlineMillis: 60_000,
   });
   const [first, second] = yield* seedCatalogProducts(accessCase, { count: 2, tenantId: world.tenantA });
@@ -224,7 +220,7 @@ const stockedWorld = Effect.fn(function* stockedWorld(accessCase: AccessAdminCas
     });
     return currentDecision;
   });
-  return { ask, decide, empty, stock, stocked, unbound, unsharedPosition, usablePosition, world };
+  return { ask, bind, decide, empty, stock, stocked, unbound, unsharedPosition, usablePosition, world };
 });
 
 /** Every row of every owner that a Reservation, commitment, Order or Payment would add. */
@@ -239,12 +235,38 @@ const commitmentsOf = Effect.fn(function* commitmentsOf(accessCase: AccessAdminC
   return rows[0]?.commitments;
 });
 
+/** The distinct PURCHASE outcomes Assortment has recorded evidence for. */
+const purchaseOutcomesOf = Effect.fn(function* purchaseOutcomesOf(accessCase: AccessAdminCase) {
+  const rows = yield* accessCase.admin
+    .unsafe<{ readonly outcome: string }>(
+      `select distinct outcome from assortment.assortment_decision_evidence
+       where request_json ->> 'decisionPurpose' = 'PURCHASE' order by outcome`,
+    )
+    .pipe(Effect.orDie);
+  return rows.map((row) => row.outcome);
+});
+
 const decidesFromOwnerFacts = withAccessAdminCase((accessCase) =>
   Effect.scoped(
     Effect.gen(function* storefrontAvailability() {
-      const { ask, decide, empty, stock, stocked, unbound, unsharedPosition, usablePosition, world } =
-        yield* stockedWorld(accessCase, controlledEntry);
+      const { ask, bind, decide, empty, stock, stocked, unbound, unsharedPosition, usablePosition, world } =
+        yield* stockedWorld(accessCase);
       const { unitId } = stocked;
+
+      /*
+       * A published VISIBILITY rule makes nothing purchasable. `INDETERMINATE`, not `SOURCE_UNAVAILABLE`: Catalog stated
+       * the meaning and Inventory answered, and only the owners' verification failed.
+       */
+      const unpublished = yield* decide(stocked, '2');
+      expect(unpublished).toMatchObject({
+        currentness: 'INDETERMINATE',
+        materialEvidence: [],
+        outcome: 'INDETERMINATE',
+        reasons: ['INDETERMINATE'],
+        reservationProof: 'NOT_PROVIDED',
+      });
+      expect(yield* purchaseOutcomesOf(accessCase)).toStrictEqual([]);
+      yield* bind({ effect: 'ALLOW', purpose: 'PURCHASE' }).pipe(Effect.orDie);
 
       // Row 1 and row 5: 3 provably usable units; the exact subject, no Reservation and no delivery promise.
       const two = yield* decide(stocked, '2');
@@ -272,6 +294,25 @@ const decidesFromOwnerFacts = withAccessAdminCase((accessCase) =>
         outcome: 'UNAVAILABLE',
         reasons: ['INSUFFICIENT_REUSABLE_QUANTITY'],
       });
+
+      expect(yield* purchaseOutcomesOf(accessCase)).toStrictEqual(['ELIGIBLE']);
+
+      // The owner's own DENY ends every claim, positive or negative, and its end restores them.
+      const denial = yield* bind({
+        effect: 'DENY',
+        purpose: 'PURCHASE',
+        selector: { productId: stocked.productId },
+      }).pipe(Effect.orDie);
+      for (const subject of [stocked, empty]) {
+        expect(yield* decide(subject, '1')).toMatchObject({
+          currentness: 'INDETERMINATE',
+          materialEvidence: [],
+          outcome: 'INDETERMINATE',
+        });
+      }
+      expect(yield* purchaseOutcomesOf(accessCase)).toContain('INELIGIBLE');
+      yield* denial.end().pipe(Effect.orDie);
+      expect((yield* decide(stocked, '2')).outcome).toBe('AVAILABLE');
 
       // Row 2: a proven empty set is a negative; a missing binding or a stale quantity is not.
       expect(yield* decide(empty, '1')).toMatchObject({
@@ -418,43 +459,12 @@ const decidesFromOwnerFacts = withAccessAdminCase((accessCase) =>
   ),
 );
 
-/*
- * The deployed composition: the Read is reached on its default mount with real Catalog and Inventory behind it, and
- * claims nothing while no production source decides Assortment PURCHASE.
- */
-const claimsNothingAsDeployed = withAccessAdminCase((accessCase) =>
-  Effect.scoped(
-    Effect.gen(function* deployedAvailability() {
-      const { decide, stocked, unbound } = yield* stockedWorld(accessCase);
-      const covered = yield* decide(stocked, '2');
-      expect(covered).toMatchObject({
-        currentness: 'INDETERMINATE',
-        materialEvidence: [],
-        outcome: 'INDETERMINATE',
-        reservationProof: 'NOT_PROVIDED',
-      });
-      /*
-       * `INDETERMINATE`, not `SOURCE_UNAVAILABLE`: Catalog stated the meaning and Inventory answered, and only the
-       * owners' verification failed. A Variant with no binding does not get that far.
-       */
-      expect(covered.reasons).toStrictEqual(['INDETERMINATE']);
-      expect((yield* decide(unbound, '1')).reasons).toStrictEqual(['SOURCE_UNAVAILABLE']);
-      expect(yield* commitmentsOf(accessCase)).toBe('0');
-    }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
-  ),
-);
-
 it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '300 seconds' })(
   'availability on the Commerce Storefront API',
   (suite) => {
     suite.effect(
-      'decides from real Customer Context, Catalog and Inventory reads, and claims nothing through an unpriced storefront',
+      'decides from real Customer Context, Catalog, Assortment and Inventory reads, and claims nothing through an unpriced storefront',
       () => decidesFromOwnerFacts,
-      1_200_000,
-    );
-    suite.effect(
-      'reaches Catalog and Inventory as deployed, and claims nothing without an Assortment decision source',
-      () => claimsNothingAsDeployed,
       1_200_000,
     );
   },

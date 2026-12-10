@@ -55,6 +55,14 @@ const selectionMeaningRequirement = requirement(
   'commerce.catalog.selection-stock-meaning.read',
 );
 
+/** Assortment decides, under the same company, whether the exact Selection may be purchased at all. */
+const assortmentPurchaseRequirement = requirement(
+  'assortment-purchase',
+  { api: 'storefront-purchase-eligibility', moduleId: 'commerce.assortment' },
+  'subject',
+  'commerce.assortment.storefront-purchase-eligibility.read',
+);
+
 /** The reference a storefront or buyer was issued is resolved by Customer Context, under the same company. */
 const purchasingContextRequirement = requirement(
   'purchasing-context',
@@ -147,7 +155,12 @@ export const availabilityManifest = defineOntosModuleManifest({
   requirements: {
     coreCapabilities: [ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY],
     intrinsic: [],
-    operations: [purchasingContextRequirement, selectionMeaningRequirement, ...inventoryRequirements],
+    operations: [
+      assortmentPurchaseRequirement,
+      purchasingContextRequirement,
+      selectionMeaningRequirement,
+      ...inventoryRequirements,
+    ],
     schemaVersion: '1',
   },
 });

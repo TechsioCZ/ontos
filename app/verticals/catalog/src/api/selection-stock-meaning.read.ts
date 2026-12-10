@@ -59,9 +59,9 @@ export const readSelectionStockMeaning = Effect.fn('SelectionStockMeaningRead.re
 export const selectionStockMeaningRead = defineRead(
   {
     accessActor: {
-      callers: ['availability'],
+      callers: ['assortment', 'availability'],
       reason:
-        'Availability asks Catalog what exactly is selected before it reads Inventory, and discloses only its own decision',
+        'Availability asks Catalog what exactly is selected before it reads Inventory, and Assortment before it decides purchase; each discloses only its own decision',
       subject: 'identity',
       subjectWorkloads: ['commerce.storefront-client'],
     },

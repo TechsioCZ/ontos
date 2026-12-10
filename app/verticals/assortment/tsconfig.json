@@ -27,6 +27,12 @@
       "path": "../../packages/assortment-storefront-contracts"
     },
     {
+      "path": "../../packages/catalog-customer-product-contracts"
+    },
+    {
+      "path": "../../packages/catalog-selection-contracts"
+    },
+    {
       "path": "../../packages/shared-contracts"
     },
   ]

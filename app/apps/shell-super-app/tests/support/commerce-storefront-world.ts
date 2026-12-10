@@ -245,12 +245,8 @@ const migrateOwners = Effect.fn(function* migrateOwners(accessCase: AccessAdminC
 
 /** Availability and Inventory as real processes. */
 export interface AvailabilityOption {
-  /** A module bundled in place of the Availability API entry; absent, the production entry runs. */
-  readonly apiModule?: string;
   /** The Inventory Customer Configuration the deployment setting names for Tenant A. */
   readonly customerConfigurationId: string;
-  /** Further settings of the Availability process, for a substituted entry. */
-  readonly environment?: Readonly<Record<string, string>>;
   /** Customer Context's purchasing context key: 32 bytes in base64. */
   readonly purchasingContextKey: string;
 }
@@ -1231,7 +1227,6 @@ export const makeWorld = Effect.fn(function* makeWorld(
   };
   const stockEnvironment = () => ({
     ...ownerEnvironment,
-    ...worldOptions.availability?.environment,
     ONTOS_AVAILABILITY_CUSTOMER_CONFIGURATIONS: JSON.stringify([
       { customerConfigurationId: worldOptions.availability?.customerConfigurationId, tenantId: tenantA },
     ]),
@@ -1239,7 +1234,6 @@ export const makeWorld = Effect.fn(function* makeWorld(
   });
   const processes = new Map<Unit, Effect.Success<ReturnType<typeof startProductOwner>>>();
   const originOf = (unit: Unit) => processes.get(unit)?.origin ?? '';
-  const substitutedApiOf = (unit: Unit) => (unit === availability ? worldOptions.availability?.apiModule : undefined);
   const startedEnvironmentOf = (unit: Unit) =>
     processEnvironment(worldOptions, unit, unit === availability ? stockEnvironment() : environmentOf(unit));
   for (const unit of [...delegation.units, ...stock.units]) {
@@ -1251,7 +1245,7 @@ export const makeWorld = Effect.fn(function* makeWorld(
     processes.set(
       unit,
       yield* startProductOwner({
-        artifacts: yield* buildProductOwner(contract, substitutedApiOf(unit)),
+        artifacts: yield* buildProductOwner(contract),
         contract,
         environment: startedEnvironmentOf(unit),
         port,

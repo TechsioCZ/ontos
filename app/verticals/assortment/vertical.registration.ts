@@ -20,6 +20,7 @@ import { replaceClosedAssortmentBoundaryAction } from './src/actions/replace-clo
 import { retireRuleAction } from './src/actions/retire-rule.action.ts';
 import { storefrontProductListingRead } from './src/api/storefront-product-listing.read.ts';
 import { storefrontProductVisibilityRead } from './src/api/storefront-product-visibility.read.ts';
+import { storefrontPurchaseEligibilityRead } from './src/api/storefront-purchase-eligibility.read.ts';
 import { visibilityRead } from './src/api/visibility.read.ts';
 // </generated-module-registration-imports>
 
@@ -49,6 +50,8 @@ export const assortmentRegistration = defineVerticalRuntimeRegistration({
         import('@app/assortment-storefront-contracts/storefront-product-listing/client'),
       'storefront-product-visibility': () =>
         import('@app/assortment-storefront-contracts/storefront-product-visibility/client'),
+      'storefront-purchase-eligibility': () =>
+        import('@app/assortment-storefront-contracts/storefront-purchase-eligibility/client'),
       visibility: () => import('./src/api/visibility-client.ts'),
       // </generated-module-registration-apis>
     },
@@ -81,6 +84,7 @@ export const assortmentRegistration = defineVerticalRuntimeRegistration({
     purchaseRead,
     storefrontProductListingRead,
     storefrontProductVisibilityRead,
+    storefrontPurchaseEligibilityRead,
     visibilityRead,
     // </generated-module-registration-reads>
   ],

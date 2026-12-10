@@ -11,7 +11,7 @@ import type { AvailabilityMaterialEvidence } from '../../shared/domain/availabil
 import type { AvailabilityOwnerVerificationRequest } from '../../shared/domain/availability-currentness-owner-port.ts';
 import { AvailabilityOwnerQualificationSchema } from '../../shared/domain/availability-decision.ts';
 import type { AvailabilityEvaluationInput } from '../../shared/domain/availability-decision.ts';
-import { AvailabilityAssortmentOwner } from '../../shared/domain/availability-assortment-owner.ts';
+import type { AvailabilityAssortmentOwner } from '../../shared/domain/availability-assortment-owner.ts';
 import type { AvailabilityCatalogOwner } from '../../shared/domain/availability-catalog-owner.ts';
 import type { AvailabilityAttestationRequest } from '../../shared/domain/availability-owner-attestation.ts';
 import type { AvailabilityPurchasingContextOwner } from '../../shared/domain/availability-purchasing-context-owner.ts';
@@ -31,6 +31,7 @@ type ConsumerOwner = typeof AvailabilityConsumerOwner.Service;
 
 /** What is specific to one governed execution. */
 export interface AvailabilityOwnerExecution {
+  readonly assortment: AvailabilityAssortmentOwner;
   readonly catalog: AvailabilityCatalogOwner;
   /** The Inventory Customer Configuration of the trusted Tenant, from deployment settings. */
   readonly customerConfigurationId: Option.Option<string>;
@@ -144,15 +145,14 @@ const policyEvidence = (
  * The consumer owner of one governed execution: the trusted scope, the published owner reads and nothing retained.
  * Every use reads Current facts again, so an earlier result never authorizes a later one.
  */
-export const availabilityConsumerOwnerService = Effect.fn('availabilityConsumerOwnerService')(function* build({
+export const availabilityConsumerOwnerService = ({
+  assortment,
   catalog,
   customerConfigurationId,
   inventory,
   purchasingContext: context,
   scope,
-}: AvailabilityOwnerExecution) {
-  const assortment = yield* AvailabilityAssortmentOwner;
-
+}: AvailabilityOwnerExecution) => {
   const collect = Effect.fn('AvailabilityConsumerOwner.collect')(function* collect(
     subject: AvailabilitySubject,
     previousCompleteness?: AvailabilityPreviousCompleteness,
@@ -273,4 +273,4 @@ export const availabilityConsumerOwnerService = Effect.fn('availabilityConsumerO
     resolve,
     verify,
   } satisfies ConsumerOwner;
-});
+};

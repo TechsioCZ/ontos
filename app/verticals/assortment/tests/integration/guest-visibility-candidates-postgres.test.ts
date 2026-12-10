@@ -9,7 +9,7 @@ import {
 } from '../../shared/domain/ordinary-resolution.ts';
 import { AssortmentGuestPurchaseContextSchema } from '../../shared/domain/decision-contracts.ts';
 import type { AssortmentCompleteOrdinaryCandidateSetV1 } from '../../shared/domain/decision-set-query.ts';
-import { readAssortmentGuestVisibilityCandidatesV1 } from '../../src/services/guest-visibility-candidates.ts';
+import { readAssortmentGuestVisibilityCandidatesV1 } from '../../src/services/guest-candidates.ts';
 import { guestVisibilityFixture } from '../support/guest-visibility-fixture.ts';
 import type { GuestVisibilityFixture } from '../support/guest-visibility-fixture.ts';
 import {
