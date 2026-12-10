@@ -81,6 +81,16 @@ const scopeEligible = (candidate: PromotionCandidate, context: PromotionSelectio
     : isPromotionProspectivelyUsable(candidate.promotion, context.at)) &&
   candidate.promotion.meaning.eligibility.commercialScopes.some((scope) => sameScope(scope, context.commercialScope));
 
+const hasPositiveConfiguredBenefit = (candidate: PromotionCandidate): boolean => {
+  const { meaning } = candidate.promotion;
+  return (
+    isMonetaryPromotion(meaning) &&
+    (meaning.benefit.kind === 'FIXED_MONETARY_AMOUNT'
+      ? meaning.benefit.amount !== '0'
+      : meaning.benefit.percentage !== '0')
+  );
+};
+
 /**
  * Whether an automatic offer could reach this purchase at all, before any amount or monetary basis is
  * known: Current, in this commercial scope and eligible for at least one original occurrence.
@@ -93,6 +103,7 @@ export const hasReachableAutomaticCartPromotion = (
   promotions.some(
     (promotion) =>
       promotion.meaning.family === 'AUTOMATIC_CART' &&
+      hasPositiveConfiguredBenefit({ promotion }) &&
       scopeEligible({ promotion }, context) &&
       occurrences.some((occurrence) => isPromotionOccurrenceEligible(promotion.meaning, occurrence)),
   );
@@ -133,16 +144,6 @@ const hasActivation = (candidate: PromotionCandidate, context: PromotionSelectio
   candidate.promotion.meaning.activation !== 'VOUCHER' ||
   candidate.voucherId !== undefined ||
   (candidate.preview === 'EXPLICIT_DRAFT_PREVIEW' && context.evaluationMode === 'MANAGEMENT_PREVIEW');
-
-const hasPositiveConfiguredBenefit = (candidate: PromotionCandidate): boolean => {
-  const { meaning } = candidate.promotion;
-  return (
-    isMonetaryPromotion(meaning) &&
-    (meaning.benefit.kind === 'FIXED_MONETARY_AMOUNT'
-      ? meaning.benefit.amount !== '0'
-      : meaning.benefit.percentage !== '0')
-  );
-};
 
 const decimalFailure = <Cause>(cause: Cause) =>
   new PromotionSelectionFailure({

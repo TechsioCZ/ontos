@@ -9,6 +9,7 @@ import { createPromotionDraft } from '../../src/services/lifecycle.service.ts';
 import type { PromotionLifecycleRecord } from '../../src/services/lifecycle.service.ts';
 import {
   chooseRankedPromotion,
+  hasReachableAutomaticCartPromotion,
   PromotionSelectionFailure,
   selectMerchandisePromotions,
   selectShippingPromotion,
@@ -185,6 +186,21 @@ describe('complete purchase with non-positive lines', () => {
       expect(result.notApplicable).toEqual([
         expect.objectContaining({ layer: 'CART', reason: 'NO_POSITIVE_ELIGIBLE_BASIS' }),
       ]);
+    }),
+  );
+});
+
+describe('reachability of an automatic cart offer', () => {
+  it.effect('treats a configured zero benefit as no offer', () =>
+    Effect.gen(function* zeroBenefitReachability() {
+      const { occurrence } = yield* makeLine(a);
+      const reachable = (effect: PromotionMonetaryEffect) =>
+        makePromotion('AUTOMATIC_CART', c, effect).pipe(
+          Effect.map((promotion) => hasReachableAutomaticCartPromotion([promotion], [occurrence], purchase([]))),
+        );
+      expect(yield* reachable(fixed('0'))).toBe(false);
+      expect(yield* reachable(percentage('0'))).toBe(false);
+      expect(yield* reachable(percentage('10'))).toBe(true);
     }),
   );
 });
