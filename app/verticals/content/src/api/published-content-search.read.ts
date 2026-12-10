@@ -14,7 +14,6 @@ import {
   readVerifiedGatewayActor,
 } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
-import { lexicalPrefixMatchRank } from '@app/core-runtime/search/lexical/text';
 import { readAnswer } from '@app/core-runtime/sdk/read';
 import type { NoAccessQuestions, NoReadCalls, ReadRunContext } from '@app/core-runtime/sdk/read';
 import { Effect } from 'effect';
@@ -45,39 +44,26 @@ const admitsStorefrontSearch = (scope: OperationalScope): boolean =>
   scope.trustedStorefrontId !== undefined;
 
 const readable = readableResponse(PublishedContentSearchResponseSchema);
-const compareText = (left: string, right: string) => (left < right ? -1 : Number(left > right));
-
 type Page = Effect.Success<ReturnType<PublishedContentQueries['searchablePages']>>[number];
 
-/** The published pages whose title answers the query, best first: rank, then title, then use. */
-export const rankPublishedPages = (
+const publishedPageHits = (
   pages: readonly Page[],
-  { language, limit, query, wordPrefix }: PublishedContentSearchRequest,
+  language: PublishedContentSearchRequest['language'],
   tenantId: string,
 ): PublishedContentSearchResponse => ({
-  hits: pages
-    .flatMap(({ title, ...page }) => {
-      const rank = title === null ? undefined : lexicalPrefixMatchRank(query, title, wordPrefix);
-      return title === null || rank === undefined ? [] : [{ ...page, rank, title }];
-    })
-    .toSorted(
-      (left, right) =>
-        left.rank - right.rank || compareText(left.title, right.title) || compareText(left.useKey, right.useKey),
-    )
-    .slice(0, limit)
-    .map(({ contentId, revisionId, title, useKey, variantId }) => ({
-      contentRef: {
-        moduleId: OWNER,
-        resourceId: contentId,
-        resourceType: 'commerce.content.content',
-        tenantId,
-      },
-      language,
-      revisionId,
-      title,
-      useKey,
-      variantId,
-    })),
+  hits: pages.map(({ contentId, revisionId, title, useKey, variantId }) => ({
+    contentRef: {
+      moduleId: OWNER,
+      resourceId: contentId,
+      resourceType: 'commerce.content.content',
+      tenantId,
+    },
+    language,
+    revisionId,
+    title,
+    useKey,
+    variantId,
+  })),
 });
 
 const runPublishedContentSearch = Effect.fn('PublishedContentSearchRead.run')(function* run(
@@ -90,10 +76,8 @@ const runPublishedContentSearch = Effect.fn('PublishedContentSearchRead.run')(fu
       reason: 'Published Content search is outside the trusted storefront Search scope',
     });
   }
-  const pages = yield* context.transaction((services) =>
-    answerableOrUnavailable(services.searchablePages(input.language)),
-  );
-  const result = yield* readable(rankPublishedPages(pages, input, context.scope.tenantId));
+  const pages = yield* context.transaction((services) => answerableOrUnavailable(services.searchablePages(input)));
+  const result = yield* readable(publishedPageHits(pages, input.language, context.scope.tenantId));
   return readAnswer(result, { resultCount: result.hits.length });
 });
 
