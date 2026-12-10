@@ -45,9 +45,11 @@ import { ActionPrincipalVerifierLive } from '../../api/auth/action-principal.ts'
 import { externalPriceSourcePolicyReadApiLive } from '../../api/external-price-source-policy-read-server.ts';
 import { manageExternalPriceSourcePolicyActionApiLive } from '../../api/manage-external-price-source-policy-action-server.ts';
 import { manageExternalPriceSourcePolicyCommitApiLive } from '../../api/manage-external-price-source-policy-commit-server.ts';
+import { priceResultLookupReadApiLive } from '../../api/price-result-lookup-read-server.ts';
 import { revisePriceActionApiLive } from '../../api/revise-price-action-server.ts';
 import { pricingApi } from '../../shared/api.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
+import { PriceResultLookupRequestSchema } from '../../shared/apis/price-result-lookup.ts';
 import { ManageExternalPriceSourcePolicyCommitOpenSchema } from '../../shared/apis/manage-external-price-source-policy-action.ts';
 import { ExternalPriceSourcePolicyIdSchema } from '../../shared/domain/external-price-source-policy.ts';
 import { RevisePricePayloadSchema } from '../../shared/actions/revise-price.ts';
@@ -59,6 +61,7 @@ import {
   executeManageExternalPriceSourcePolicyWithAuthorization,
   resolveManageExternalPriceSourcePolicyCommitWithAuthorization,
 } from '../../src/api/manage-external-price-source-policy-action-client.ts';
+import { executePriceResultLookupWithAuthorization } from '../../src/api/price-result-lookup-client.ts';
 import { executeRevisePriceWithAuthorization } from '../../src/api/revise-price-action-client.ts';
 import { ExternalPriceInputBoundaryFactoryLive } from '../../src/services/external-price-input-boundary.service.ts';
 import { pricePersistenceForScope } from '../../src/services/price-persistence.service.ts';
@@ -74,6 +77,7 @@ import {
 } from '../support/standing-price-source-policy.fixture.ts';
 import { coreRelations } from '../../../../packages/core-runtime/src/db/schema.ts';
 import { makeTestDatabaseFromClient } from '../../../../packages/core-runtime/tests/support/database.ts';
+import { startPostgresFaultProxy } from '../../../../packages/core-runtime/tests/support/postgres-fault-proxy.ts';
 import { sql } from 'drizzle-orm';
 
 /*
@@ -103,7 +107,7 @@ const firstPage = { limit: 20, offset: 0 } as const;
 const InvocationReferenceSchema = Schema.Struct({ invocationId: Schema.toEncoded(ActionInvocationIdSchema) });
 const PolicyReferenceSchema = Schema.Struct({ policyId: ExternalPriceSourcePolicyIdSchema });
 
-const makeRouteHarness = Effect.fn('SourcePolicyRoute.harness')(function* harness() {
+const makeRouteHarness = Effect.fn('SourcePolicyRoute.harness')(function* harness(runtimeUrl?: string) {
   const clock = yield* Clock.Clock;
   const composition = yield* makeApplicationCompositionSnapshotFixture(['pricing'], ultramodernApiMarker.buildMarker);
   const connections = yield* loadDatabaseConnectionPair();
@@ -126,9 +130,10 @@ const makeRouteHarness = Effect.fn('SourcePolicyRoute.harness')(function* harnes
       allowedAudiences: ['pricing'],
       authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
       compositionRevision: composition.composition.revision,
+      moduleAccess: 'configured-modules',
       moduleKeys: ['commerce.pricing'],
       ownerRegistration: pricingRegistration,
-      runtimeConnectionString: Redacted.make(connections.runtime.connectionString),
+      runtimeConnectionString: Redacted.make(runtimeUrl ?? connections.runtime.connectionString),
     }),
     (value) => value.close().pipe(Effect.orDie),
   );
@@ -197,12 +202,14 @@ const makeRouteHarness = Effect.fn('SourcePolicyRoute.harness')(function* harnes
     .add(pricingApi.groups.manageExternalPriceSourcePolicyAction)
     .add(pricingApi.groups.manageExternalPriceSourcePolicyCommit)
     .add(pricingApi.groups.externalPriceSourcePolicy)
-    .add(pricingApi.groups.revisePriceAction);
+    .add(pricingApi.groups.revisePriceAction)
+    .add(pricingApi.groups.priceResultLookup);
   const handlers = Layer.mergeAll(
     manageExternalPriceSourcePolicyActionApiLive,
     manageExternalPriceSourcePolicyCommitApiLive,
     externalPriceSourcePolicyReadApiLive,
     revisePriceActionApiLive,
+    priceResultLookupReadApiLive,
   ).pipe(
     Layer.provide(
       Layer.mergeAll(
@@ -425,6 +432,18 @@ const makeRouteHarness = Effect.fn('SourcePolicyRoute.harness')(function* harnes
     }).pipe(Effect.provideService(FetchHttpClient.Fetch, nativeFetch));
   });
 
+  const lookupPriceResult = Effect.fn('SourcePolicyRoute.lookupPriceResult')(function* lookup(
+    actionInvocationId: string,
+    actor: Actor = operator,
+  ) {
+    return yield* executePriceResultLookupWithAuthorization(
+      yield* Schema.decodeEffect(PriceResultLookupRequestSchema)({ actionInvocationId }),
+      yield* authorization(actor),
+      yield* nextId,
+      transport,
+    ).pipe(Effect.provideService(FetchHttpClient.Fetch, nativeFetch));
+  });
+
   /** PostgreSQL's own view of who waits for whom, restricted to this database. */
   const waitingBackend = (predicate: ReturnType<typeof sql>) =>
     Effect.gen(function* findWaiting() {
@@ -479,6 +498,7 @@ const makeRouteHarness = Effect.fn('SourcePolicyRoute.harness')(function* harnes
     currentValueRevision,
     establish,
     fixture,
+    lookupPriceResult,
     manage,
     operator,
     ordered,
@@ -711,6 +731,71 @@ it.live('judges a late source row on the date the source states, even after the 
       code: 'revise_price_source_held',
       status: 422,
     });
+    return yield* Effect.void;
+  }).pipe(Effect.scoped, Effect.provide(NodeCrypto.layer)),
+);
+
+it.live('answers an unavailable owner database as unavailable, never as a result, and recovers', () =>
+  Effect.gen(function* unavailableOwner() {
+    const connections = yield* loadDatabaseConnectionPair();
+    const proxy = yield* startPostgresFaultProxy(connections.runtime.connectionString);
+    const route = yield* makeRouteHarness(proxy.url);
+    const { establish, fixture, manage, readPolicies, resolve } = route;
+    fixture.faultNextTransaction('lost-ack');
+    const key = yield* nextId;
+    const lost = yield* manage(establish, key).pipe(Effect.flip);
+    const { invocationId } = yield* Schema.decodeUnknownEffect(InvocationReferenceSchema)(lost);
+    const [standing] = (yield* readPolicies()).policies;
+    if (standing === undefined) {
+      return yield* Effect.die('expected the established policy');
+    }
+    const end = endPayload(standing.policy.policyId);
+    const endKey = yield* nextId;
+
+    // CONTROLLED FAULT: every open database session is cut and new ones are refused.
+    proxy.setOutage(true);
+    for (const refused of [
+      yield* resolve(invocationId).pipe(Effect.flip),
+      yield* readPolicies().pipe(Effect.flip),
+      yield* manage(end, endKey).pipe(Effect.flip),
+    ]) {
+      expect(refused).toMatchObject({ status: 503 });
+    }
+    proxy.setOutage(false);
+
+    // Nothing was decided during the outage: the commit is still known and the END has not happened.
+    expect(yield* resolve(invocationId).pipe(Effect.flip)).toMatchObject({ code: 'action_already_committed' });
+    expect((yield* readPolicies()).policies).toMatchObject([{ policy: { policyId: standing.policy.policyId } }]);
+    expect((yield* readPolicies()).policies[0]?.end).toBeUndefined();
+    expect(yield* manage(end, endKey)).toMatchObject({ outcome: 'ENDED' });
+    return yield* Effect.void;
+  }).pipe(Effect.scoped, Effect.provide(NodeCrypto.layer)),
+);
+
+it.live('answers a Price result lookup of another Selling Legal Entity commit like an unknown invocation', () =>
+  Effect.gen(function* lookupAcrossLegalEntities() {
+    const route = yield* makeRouteHarness();
+    const { establish, fixture, lookupPriceResult, manage, world } = route;
+    const secondary = fixture.secondaryLegalEntity;
+    if (secondary === undefined) {
+      return yield* Effect.die('expected a second Legal Entity');
+    }
+    // The same Principal commits a command with another Selling Legal Entity selected.
+    fixture.faultNextTransaction('lost-ack');
+    const lost = yield* manage(
+      { ...establish, policy: policyTerms({ ...world, legalEntityId: secondary.legalEntityId }) },
+      yield* nextId,
+      secondary.manager,
+    ).pipe(Effect.flip);
+    const { invocationId } = yield* Schema.decodeUnknownEffect(InvocationReferenceSchema)(lost);
+
+    // From the first Legal Entity that commit is not there: the same answer as an id nobody ever used.
+    for (const actionInvocationId of [invocationId, yield* nextId]) {
+      expect(yield* lookupPriceResult(actionInvocationId)).toEqual({
+        actionInvocationId,
+        outcome: 'PRICE_ACTION_RESULT_ABSENT',
+      });
+    }
     return yield* Effect.void;
   }).pipe(Effect.scoped, Effect.provide(NodeCrypto.layer)),
 );
