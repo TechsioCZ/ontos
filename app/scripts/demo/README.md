@@ -26,14 +26,14 @@ mise run demo:down
 
 N1 serves at <http://localhost:3071/cs>. This profile migrates and verifies the database, builds the required
 owners with their normal checks, publishes the composition, registers internal workloads, reconciles the
-tenant's staff search corpus, and starts the worker and N1 development frontend. It preserves business records,
+tenant's staff search corpus, and starts the worker. Start the frontend separately with `demo:n1:frontend`.
+It preserves business records,
 access assignments and portal identities. It runs no Sales fixture, permissions reset or AKROS storefront setup.
 `DEMO_RESET` must be `0`; another value is rejected before the existing stack is stopped. `DEMO_VERTICALS` adds
 owners to N1's required set. The normal Sales profile keeps its existing behavior.
 
-The frontend receives the actual Git HEAD for observability and a 1.5 GiB JavaScript heap budget to leave room
-for the backend services on a small WSL VM. Run the profile from a Git checkout; an unavailable revision fails
-before stopping the existing stack.
+The frontend task receives the actual Git HEAD for observability and a 3 GiB JavaScript heap budget.
+Run it from a Git checkout; an unavailable revision fails before launching the frontend.
 
 Prepare two private, gitignored files before starting. The profile does not create a tenant, issue credentials,
 or import a catalog. Missing configuration fails before stopping the existing stack.
@@ -55,22 +55,22 @@ through `register-stage-workloads.mts`; do not add SQL grants or hand-written au
 
 Use `N1_LOCAL_BACKEND_ENV_PATH` and `N1_LOCAL_STOREFRONT_ENV_PATH` to select other private files. Credentials stay
 server-side and are never printed. The database and shared infrastructure still use the normal root environment.
-On Windows, run the command in the Linux checkout with its Linux dependencies and Docker access; the process
-manager uses POSIX process groups. Stop a separately launched Windows frontend on `3071` before starting this profile.
+On Windows, run the backend command in the Linux checkout with its Linux dependencies and Docker access;
+the backend process manager uses POSIX process groups.
 
 For development in a Windows checkout, keep the frontend beside the files you edit and the backend in WSL:
 
 ```sh
 # WSL/Linux backend checkout, from app/:
-mise run demo:n1:backend
+mise run demo:n1:up
 # Windows working checkout, from app/, in another terminal:
 mise run demo:n1:frontend
 ```
 
 The frontend task needs only the private `storefront.env` in its own checkout. It obtains its real Git SHA,
 keeps provider credentials in the backend checkout, and runs on port `3071` with file watching in the working tree.
-Stop this foreground frontend with Ctrl+C; `demo:down` stops the Linux backend. The backend task sets
-`N1_LOCAL_FRONTEND_MODE=external`, so it neither starts a second frontend nor claims that one is ready.
+Stop this foreground frontend with Ctrl+C; `demo:down` stops the Linux backend. The backend reports its own readiness;
+verify the frontend after starting it. Keeping Next.js outside a small WSL VM also leaves room for backend services.
 
 `mise run demo:up` sets up the local database and services:
 

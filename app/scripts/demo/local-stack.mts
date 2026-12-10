@@ -22,7 +22,6 @@ import {
   ownerPlans,
   readDemoEnv,
   readN1LocalEnvironment,
-  readN1SourceRevision,
   StackOptions,
   StackStartupError,
 } from './local-stack-config.mts';
@@ -34,7 +33,6 @@ const scratch = path.join(app, '.scratch');
 const logDir = path.join(scratch, 'demo-logs');
 const node = process.execPath;
 const worker = 'outbox-worker-host';
-const n1Storefront = 'n1-storefront';
 const portalSettings = [
   'COMMERCE_CORE_IDENTITY_BASE_URL',
   'COMMERCE_TENANT_CREDENTIALS',
@@ -98,10 +96,7 @@ const up = Effect.gen(function* up() {
   const initialEnvFile = yield* readDemoEnv(app);
   const provider = ConfigProvider.orElse(ConfigProvider.fromEnv(), ConfigProvider.fromUnknown(initialEnvFile));
   const options = yield* StackOptions.parse(provider);
-  const n1 =
-    options.profile === 'n1'
-      ? { ...(yield* readN1LocalEnvironment(app, options)), revision: yield* readN1SourceRevision(app) }
-      : undefined;
+  const n1 = options.profile === 'n1' ? yield* readN1LocalEnvironment(app, options) : undefined;
   yield* processes.run('env-local-ensure', 'pnpm', ['env:local:ensure']);
   const envFile = yield* readDemoEnv(app);
   const password = yield* demoPassword.parse(provider);
@@ -109,7 +104,6 @@ const up = Effect.gen(function* up() {
     .pipe(Config.withDefault('siampark_demo'))
     .parse(provider);
   const plans = yield* ownerPlans(app, options.verticals);
-  const externalN1Frontend = n1 !== undefined && options.n1FrontendMode === 'external';
   const full = options.verticals === undefined;
   const verticals = plans.modules.map(({ id }) => id);
   const evidence = path.join(scratch, 'legacy-completion-evidence');
@@ -158,7 +152,7 @@ const up = Effect.gen(function* up() {
     [
       options.compositionPort,
       options.dispatcherPort,
-      ...(externalN1Frontend ? [] : [n1 === undefined ? 3070 : 3071]),
+      ...(n1 === undefined ? [3070] : []),
       ...plans.all.map(({ port }) => port),
     ],
     portAvailable,
@@ -391,30 +385,6 @@ const up = Effect.gen(function* up() {
       yield* run('check-akros-browser-bundle', node, ['akros-storefront/scripts/check-browser-bundle.mjs']);
       yield* start('akros-storefront', node, ['akros-storefront/scripts/with-demo-env.mjs', 'start'], false);
       yield* waitHttp(3070, '/cs', 'akros-storefront', 90);
-    } else if (!externalN1Frontend) {
-      yield* start(
-        n1Storefront,
-        node,
-        [
-          `${n1Storefront}/node_modules/next/dist/bin/next`,
-          'dev',
-          n1Storefront,
-          '--webpack',
-          '--hostname',
-          '127.0.0.1',
-          '--port',
-          '3071',
-        ],
-        false,
-        {
-          ...n1.storefront,
-          GITHUB_SHA: n1.revision,
-          NEXT_TELEMETRY_DISABLED: '1',
-          NODE_OPTIONS: '--max-old-space-size=1536',
-          PORT: '3071',
-        },
-      );
-      yield* waitHttp(3071, '/cs', n1Storefront, 180);
     }
     yield* waitHttp(plans.shell.port, '/cs/login', 'shell-super-app', 60);
   }).pipe(
@@ -451,9 +421,9 @@ const up = Effect.gen(function* up() {
     }
   }
   yield* say(
-    externalN1Frontend
-      ? `UP. Backend/Shell: http://localhost:${plans.shell.port}/cs | Start N1 frontend in its checkout: mise run demo:n1:frontend`
-      : `UP. Shell: http://localhost:${plans.shell.port}/cs | Storefront: http://localhost:${n1 === undefined ? 3070 : 3071}/cs | Mailpit: http://localhost:8025`,
+    n1 === undefined
+      ? `UP. Shell: http://localhost:${plans.shell.port}/cs | Storefront: http://localhost:3070/cs | Mailpit: http://localhost:8025`
+      : `UP. Backend/Shell: http://localhost:${plans.shell.port}/cs | Start N1 frontend in its checkout: mise run demo:n1:frontend`,
   );
   return yield* say(`Logs: ${logDir} | Stop: mise run demo:down`);
 });

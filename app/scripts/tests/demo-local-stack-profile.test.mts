@@ -151,21 +151,6 @@ it.effect('refuses to start storefront observability without a real Git revision
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
-it.effect('keeps N1 owners and preserved data when the frontend runs in the Windows checkout', () =>
-  Effect.gen(function* externalFrontend() {
-    const options = yield* optionsFrom({ DEMO_PROFILE: 'n1', N1_LOCAL_FRONTEND_MODE: 'external' });
-    expect(options).toMatchObject({ n1FrontendMode: 'external', reset: false });
-    expect(options.verticals).toContain('merchandise');
-  }),
-);
-
-it.effect('rejects an unknown frontend mode before stopping the stack', () =>
-  Effect.gen(function* invalidFrontendMode() {
-    const exit = yield* optionsFrom({ DEMO_PROFILE: 'n1', N1_LOCAL_FRONTEND_MODE: 'unknown' }).pipe(Effect.exit);
-    expect(Exit.isFailure(exit)).toBe(true);
-  }),
-);
-
 it.effect('loads standalone frontend configuration without a backend provider file', () =>
   Effect.gen(function* standaloneFrontend() {
     const { app, files } = yield* environmentFixture('http://localhost:3020');

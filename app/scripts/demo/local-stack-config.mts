@@ -41,9 +41,6 @@ export const StackOptions = Config.schema(Schema.Literals(['sales', 'n1']), 'DEM
       n1BackendEnvPath: Config.String('N1_LOCAL_BACKEND_ENV_PATH').pipe(
         Config.withDefault('.scratch/n1-local/backend.env'),
       ),
-      n1FrontendMode: Config.schema(Schema.Literals(['managed', 'external']), 'N1_LOCAL_FRONTEND_MODE').pipe(
-        Config.withDefault('managed'),
-      ),
       n1StorefrontEnvPath: N1StorefrontEnvPath,
       profile: Config.succeed(profile),
       rebuild: Config.String('DEMO_REBUILD').pipe(

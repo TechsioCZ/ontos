@@ -19,14 +19,9 @@ description = "Stop the local Sales CRM demo; use --containers to stop Docker se
 run = "node scripts/demo/local-stack.mts down"
 
 [tasks."demo:n1:up"]
-description = "Start N1 against its existing local tenant and private environment files, preserving demo data"
+description = "Start the preserved local N1 backend; run demo:n1:frontend in its working checkout"
 run = "node scripts/demo/local-stack.mts up"
 env = { DEMO_PROFILE = "n1", DEMO_RESET = "0", GIT_CEILING_DIRECTORIES = "{{config_root}}/..", pnpm_config_verify_deps_before_run = "false" }
-
-[tasks."demo:n1:backend"]
-description = "Start the preserved N1 backend in WSL/Linux; the frontend runs in its working checkout"
-run = "node scripts/demo/local-stack.mts up"
-env = { DEMO_PROFILE = "n1", DEMO_RESET = "0", N1_LOCAL_FRONTEND_MODE = "external", pnpm_config_verify_deps_before_run = "false" }
 
 [tasks."demo:n1:frontend"]
 description = "Run the N1 frontend from this checkout against its local backend"
