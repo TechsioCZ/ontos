@@ -24,6 +24,7 @@ import type { GatewayAssertionClaimsVerification } from '@app/gateway-principal-
 import { EXTERNAL_GATEWAY_ASSERTION_VERSION, STOREFRONT_ACCESS_TOKEN_USE } from '@app/shared-contracts';
 import { ExternalGatewayContextRequestSchema } from '@app/shared-contracts/external-identity';
 import { issueExternalGatewayContext } from '@app/shared-contracts/server/external-identity-client';
+import { withOwnModuleCredential } from '@app/shared-contracts/gateway-context-server';
 import { issueDelegatedGatewayContext } from '@app/shared-contracts/server/gateway-context-api-key';
 import { CurrentStorefrontApplicationRequestSchema } from '@app/storefront-registry-contracts/current-storefront-application';
 import type { CurrentStorefrontApplicationResponse } from '@app/storefront-registry-contracts/current-storefront-application';
@@ -214,10 +215,8 @@ export const channelOutboundTransport = Context.make(FetchHttpClient.RequestInit
 });
 
 /** Required deployment configuration, read per request so that a missing value fails only that request. */
-const ownerCallConfiguration = Config.all({
-  apiKey: Config.Redacted('ONTOS_GATEWAY_MODULE_API_KEY'),
-  shellBaseUrl: Config.schema(Schema.URLFromString, 'ONTOS_SHELL_GATEWAY_BASE_URL'),
-});
+/** The edge calls the Shell as this module, with the credential its host handed over (never an environment key). */
+const STOREFRONT_API_APP_ID = 'commerce-storefront-api';
 
 /** A refusal decided by the edge, as the declared public problem of this request. */
 type Refuse = (cause: StorefrontProblemCause) => Effect.Effect<never, StorefrontProblem>;
@@ -357,24 +356,28 @@ const makeDelegate = Effect.fnUntraced(function* makeDelegate(input: DelegationI
     const { claimAttempt, owners, refuse, token } = input;
     yield* claimAttempt;
     yield* noteOwnerCalled(owners, audience);
-    const configuration = yield* ownerCallConfiguration.pipe(
-      Effect.catchTag('ConfigError', () => refuse(configurationUnavailable)),
-    );
     const exchangeId = yield* crypto.uuidV4();
-    const issued = yield* issueDelegatedGatewayContext(
-      {
-        audience,
-        compositionRevision: token.compositionRevision,
-        exchangeId,
-        legalEntityScope,
-        subject: { _tag: 'Assertion', sourceAssertion: token.token },
-      },
-      { apiKey: configuration.apiKey, baseUrl: configuration.shellBaseUrl, requestCorrelation: correlationId },
+    return yield* withOwnModuleCredential(
+      { callingAppId: STOREFRONT_API_APP_ID, requestCorrelation: correlationId },
+      (transport) =>
+        issueDelegatedGatewayContext(
+          {
+            audience,
+            compositionRevision: token.compositionRevision,
+            exchangeId,
+            legalEntityScope,
+            subject: { _tag: 'Assertion', sourceAssertion: token.token },
+          },
+          transport,
+        ).pipe(Effect.map((issued) => ownerDelegation(issued, transport.baseUrl))),
     ).pipe(
       Effect.provideContext(channelOutboundTransport),
-      Effect.catch((error) => refuseExchange(input, error)),
+      Effect.catch((error) =>
+        Predicate.isTagged(error, 'GatewayDelegationSourceError')
+          ? refuse(configurationUnavailable)
+          : refuseExchange(input, error),
+      ),
     );
-    return ownerDelegation(issued, configuration.shellBaseUrl);
   });
 });
 
@@ -391,9 +394,6 @@ const makeCustomerDelegate = Effect.fnUntraced(function* makeCustomerDelegate(
     const { change, claimAttempt, owners, refuse, session, token } = input;
     yield* claimAttempt;
     yield* noteOwnerCalled(owners, audience);
-    const configuration = yield* ownerCallConfiguration.pipe(
-      Effect.catchTag('ConfigError', () => refuse(configurationUnavailable)),
-    );
     const payload = yield* Schema.decodeUnknownEffect(ExternalGatewayContextRequestSchema)({
       audience,
       authenticationNamespaceId: COMMERCE_PORTAL_AUTHENTICATION_NAMESPACE_ID,
@@ -405,15 +405,20 @@ const makeCustomerDelegate = Effect.fnUntraced(function* makeCustomerDelegate(
       sessionCredential: session.credential,
       subjectType: 'user',
     }).pipe(Effect.catchTag('SchemaError', () => refuse(authorizationUnavailable)));
-    const issued = yield* issueExternalGatewayContext(payload, {
-      apiKey: configuration.apiKey,
-      baseUrl: configuration.shellBaseUrl,
-      requestCorrelation: correlationId,
-    }).pipe(
+    return yield* withOwnModuleCredential(
+      { callingAppId: STOREFRONT_API_APP_ID, requestCorrelation: correlationId },
+      (transport) =>
+        issueExternalGatewayContext(payload, transport).pipe(
+          Effect.map((issued) => ownerDelegation(issued, transport.baseUrl)),
+        ),
+    ).pipe(
       Effect.provideContext(channelOutboundTransport),
-      Effect.catch((error) => refuseUnreachableOwner(input, customerGatewayRefusal(error, change))),
+      Effect.catch((error) =>
+        Predicate.isTagged(error, 'GatewayDelegationSourceError')
+          ? refuse(configurationUnavailable)
+          : refuseUnreachableOwner(input, customerGatewayRefusal(error, change)),
+      ),
     );
-    return ownerDelegation(issued, configuration.shellBaseUrl);
   });
 });
 

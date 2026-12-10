@@ -25,6 +25,7 @@ import {
   Logger,
   Metric,
   Queue,
+  Redacted,
   Schema,
   Struct,
   Tracer,
@@ -35,6 +36,7 @@ import { FetchHttpClient, HttpRouter, HttpServer, HttpServerRequest, HttpServerR
 import { HttpApi, HttpApiBuilder, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 
+import { claimHostedModuleCredentials } from '../../../../packages/core-runtime/src/auth/hosted-module-credential-store.ts';
 import { makeCommerceStorefrontApiApiRuntime } from '../../api/index.ts';
 import { ChannelClientSlotsLive } from '../../api/ingress/channel-concurrency.ts';
 import { callStorefrontOwner, publicRead, storefrontChannelBoundaryLive } from '../../api/ingress/channel-gateway.ts';
@@ -304,9 +306,22 @@ const makeWorld = Effect.fnUntraced(function* makeWorld(moduleState: 'active' | 
   return { hostLive, owners, stateReads, token };
 });
 
+/**
+ * The app host hands the edge its own module credential on its private channel, as it does every caller's; the edge
+ * never reads a key from its environment. The first edge of this file claims the slot, and the key stays for the rest.
+ */
+const handOverEdgeKey = claimHostedModuleCredentials(['commerce-storefront-api']).pipe(
+  Effect.flatMap((receiver) =>
+    receiver.accept({
+      credentials: { 'commerce-storefront-api': Redacted.make('commerce-storefront-api-module-key') },
+      schemaVersion: 1,
+    }),
+  ),
+  Effect.catchTag('HostedModuleCredentialsSealedError', () => Effect.void),
+);
+
 const environmentOf = (environment: Readonly<Record<string, string>>) =>
   ConfigProvider.fromUnknown({
-    ONTOS_GATEWAY_MODULE_API_KEY: 'module-key',
     ONTOS_SHELL_GATEWAY_BASE_URL: shellBaseUrl,
     ONTOS_STOREFRONT_ROUTE_LIMITS: routeLimitsOf(deadlineMillis),
     ...environment,
@@ -320,6 +335,7 @@ const makeEdge = Effect.fnUntraced(function* makeEdge({
   published,
   serverSpan = false,
 }: EdgeOptions = {}) {
+  yield* handOverEdgeKey;
   yield* TestClock.setTime(frozenMillis);
   const { hostLive, owners, stateReads, token } = yield* makeWorld(moduleState);
   const clock = yield* Clock.Clock;
@@ -866,7 +882,6 @@ describe('Commerce Storefront edge configuration', () => {
       'route limits entry that holds a nested object',
       { ONTOS_STOREFRONT_ROUTE_LIMITS: '{"me.read":{"deadlineMillis":{"nested":1}}}' },
     ],
-    ['module key', { ONTOS_GATEWAY_MODULE_API_KEY: '' }],
     ['Shell URL', { ONTOS_SHELL_GATEWAY_BASE_URL: 'not a url' }],
   ] as const)(
     'answers a missing or unusable %s as the configuration, never as an unavailable authority',

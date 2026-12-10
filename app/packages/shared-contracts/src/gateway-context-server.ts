@@ -752,6 +752,39 @@ const subjectTenantOf = (subject: GatewayDelegationSubject): string =>
     Match.exhaustive,
   );
 
+/** The Shell transport of one exchange made with the calling module's own credential. */
+export interface OwnModuleGatewayTransport {
+  readonly apiKey: Redacted.Redacted;
+  readonly baseUrl: URL;
+  readonly requestCorrelation: string;
+}
+
+/**
+ * Runs one Shell exchange whose payload the calling module states itself, authenticated by that module's own
+ * credential from the slot the host claimed for it, read on every call. The Commerce Storefront API edge relays its
+ * client's access token this way, as the source of a delegated or an external context. Without a handed-over key or a
+ * usable Shell gateway address it fails closed before any request; nothing is read from the environment as a key.
+ */
+export const withOwnModuleCredential = Effect.fn('GatewayDelegation.withOwnModuleCredential')(
+  function* ownModuleExchange<Value, Failure, Requirements>(
+    request: { readonly callingAppId: string; readonly requestCorrelation: string },
+    exchange: (transport: OwnModuleGatewayTransport) => Effect.Effect<Value, Failure, Requirements>,
+  ) {
+    const apiKey = yield* ownModuleCredential(request.callingAppId);
+    if (Option.isNone(apiKey)) {
+      return yield* new GatewayDelegationSourceError({
+        reason: `No module credential of ${request.callingAppId} in this process: the host has not handed one over`,
+      });
+    }
+    const baseUrl = yield* ShellGatewayBaseUrl.parse(yield* ConfigProvider.ConfigProvider).pipe(
+      Effect.mapError(
+        (cause) => new GatewayDelegationSourceError({ cause, reason: 'Gateway delegation transport is unavailable' }),
+      ),
+    );
+    return yield* exchange({ apiKey: apiKey.value, baseUrl, requestCorrelation: request.requestCorrelation });
+  },
+);
+
 /** Requests a fresh module-to-module context authenticated by this deployment's own module credential. */
 export const acquireDelegatedGatewayContext = Effect.fn('GatewayDelegation.acquire')(
   function* acquire(request: GatewayDelegationRequest, crypto: SecureRandom.SecureRandom['Service']) {
