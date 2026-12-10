@@ -16,12 +16,39 @@ import {
   testSqlConnection,
 } from '../../packages/core-runtime/src/testing/scripted-pg-client.ts';
 import {
+  assertGatewayAudienceRoles,
   bootstrapRuntimeRoles,
   grantSharedRuntimeRole,
   legacySharedEntries,
 } from '../postgres/runtime-role-bootstrap.mts';
 import { collectToolingProcess } from './tooling-process-fixture.mts';
 
+const enrolledAudienceRoles = [
+  { audience: 'assortment', role_name: 'assortment_runtime' },
+  { audience: 'party-registry', role_name: 'party_registry_runtime' },
+] as const;
+
+it.effect('accepts both enrolled gateway audience roles independently of catalog order', () =>
+  Effect.gen(function* enrolledGatewayAudiences() {
+    yield* assertGatewayAudienceRoles(enrolledAudienceRoles);
+    yield* assertGatewayAudienceRoles(enrolledAudienceRoles.toReversed());
+  }),
+);
+
+for (const actual of [
+  [],
+  [enrolledAudienceRoles[1]],
+  [enrolledAudienceRoles[0], { audience: 'party-registry', role_name: 'party_registry_worker' }],
+  [...enrolledAudienceRoles, { audience: 'unknown', role_name: 'ontos_runtime' }],
+  [enrolledAudienceRoles[0], enrolledAudienceRoles[0]],
+]) {
+  it.effect(`rejects gateway audience drift: ${JSON.stringify(actual)}`, () =>
+    Effect.gen(function* gatewayAudienceDrift() {
+      const failure = yield* assertGatewayAudienceRoles(actual).pipe(Effect.flip);
+      expect(failure.reason).toContain('must exactly match the enrolled gateway identities');
+    }),
+  );
+}
 const appRoot = fileURLToPath(new URL('../../', import.meta.url));
 const bootstrapScript = fileURLToPath(new URL('../postgres/bootstrap-runtime-role.mts', import.meta.url));
 const passwords = new Map(DATABASE_IDENTITIES.map(({ role }) => [role, Redacted.make('fixture')]));
