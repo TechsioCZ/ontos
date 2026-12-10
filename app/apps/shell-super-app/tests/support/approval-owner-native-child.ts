@@ -8,7 +8,7 @@ import {
   makeActiveApplicationCompositionService,
 } from '@app/core-runtime';
 import { makeOwnerActionApprovalsLive } from '@app/core-runtime/access/approvals/owner-runtime';
-import { CoreDatabase, makeCoreDatabase } from '@app/core-runtime/db/client';
+import { CoreDatabase, DATABASE_POOLS, makeCoreDatabase } from '@app/core-runtime/db/client';
 import {
   OperationalScopeResolverLive,
   makeNativeActionV2Owner,
@@ -92,7 +92,7 @@ const serve = Effect.gen(function* independentOwner() {
   if (connection === undefined) {
     return yield* unavailable();
   }
-  const database = yield* makeCoreDatabase(connection);
+  const database = yield* makeCoreDatabase(connection, DATABASE_POOLS.ownerRequest);
   const applicationComposition = makeActiveApplicationCompositionService(Effect.succeed(input.compositionSnapshot));
   const attached = yield* makeNativeActionV2OwnerRuntime({
     configuration: yield* parseSpiceDbConfig(Redacted.value(input.spiceDbEnvironment)),

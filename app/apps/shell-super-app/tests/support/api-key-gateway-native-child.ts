@@ -60,7 +60,8 @@ import { AuthenticationServiceLive, makeAuthenticationService } from '../../api/
 import { shellAuthenticationFrameworkLive } from './shell-authentication.ts';
 import { ApiKeyService, makeApiKeyService } from '../../api/auth/api-key-service.ts';
 import { loadModuleCredentialEnrolment } from '@app/core-runtime/auth/module-credentials';
-import { CoreDatabase } from '@app/core-runtime/db/client';
+import { CoreDatabase, CoreDatabasePool, DATABASE_POOLS } from '@app/core-runtime/db/client';
+import { Reactivity } from 'effect/reactivity';
 import { GatewayIssuerLive } from '../../api/auth/gateway-issuer.ts';
 import { ShellGatewayReleaseObserver } from '../../api/auth/gateway-release-diagnostic.ts';
 import { StaffAuthenticationNamespaceRegistryLive } from '../../api/auth/authentication-namespace-registry.ts';
@@ -196,7 +197,10 @@ const serve = Effect.scoped(
       connectionString: configuration.connectionString,
       expectedRole: connections.runtime.expectedRole,
     });
-    const core = CorePersistenceLive.pipe(Layer.provide(Layer.succeed(DatabaseConfig, connections.runtime)));
+    const core = CorePersistenceLive.pipe(
+      Layer.provide(Layer.succeed(DatabaseConfig, connections.runtime)),
+      Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.shellRuntime)),
+    );
     const authenticationContext = yield* Layer.build(
       shellAuthenticationFrameworkLive({ allowFixtureSignUp: true }).pipe(
         Layer.provideMerge(PrincipalResolverLive({ authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID })),
@@ -277,7 +281,10 @@ const serve = Effect.scoped(
     const setupKeyBound = yield* Ref.make(false);
     const selectedCookies = new Map<string, string>();
     yield* startupStage('composing_runtime');
-    const runtimeCore = CorePersistenceLive.pipe(Layer.provide(DatabaseConfigLive));
+    const runtimeCore = CorePersistenceLive.pipe(
+      Layer.provide(DatabaseConfigLive),
+      Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.shellRuntime)),
+    );
     const coreDatabase = Context.get(yield* Layer.build(runtimeCore), CoreDatabase);
     const runtimeResolver = PrincipalResolverLive({
       authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
@@ -298,7 +305,7 @@ const serve = Effect.scoped(
     );
     const issuer = GatewayIssuerLive.pipe(
       Layer.provide(ShellInstalledModuleCatalogLive.pipe(Layer.provide(composition))),
-      Layer.provide(GatewayScopeGrantRegistrarLive),
+      Layer.provide(GatewayScopeGrantRegistrarLive.pipe(Layer.provide(Reactivity.layer))),
       // The Shell's production enrollment: Party Registry gateway grants target its dedicated identity.
       Layer.provide(makeDatabaseIdentityEnrollmentLive(SHELL_DATABASE_IDENTITY_ENROLLMENT)),
     );

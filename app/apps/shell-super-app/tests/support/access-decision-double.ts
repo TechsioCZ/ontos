@@ -6,7 +6,7 @@ import type {
   SelectableLegalEntitiesInput,
   TestAccessDecision,
 } from '@app/core-runtime/access/enforcement';
-import { makeTestAccessDecision } from '@app/core-runtime/access/enforcement';
+import { makeTestAccessDecision, unitListAccessOf } from '@app/core-runtime/access/enforcement';
 import { Effect, Schema } from 'effect';
 
 /**
@@ -123,7 +123,8 @@ export const makeShellTestAccessGate = (options: ShellTestAccessGateOptions = {}
     },
     decisions,
     list: (input) => Effect.succeed(listOf(input)),
-    listMany: (input) => Effect.succeed(input.map(listOf)),
+    listMany: (input) => Effect.succeed(input.map((unit) => unitListAccessOf(listOf(unit), unit.projectedDimensions))),
+    listResolutions: (input) => Effect.forEach(input, (unit) => Effect.succeed(listOf(unit)), { concurrency: 1 }),
     selectableAsks,
     selectableLegalEntities: (input) => {
       selectableAsks.push(input);

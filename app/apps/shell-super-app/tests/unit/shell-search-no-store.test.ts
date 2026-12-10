@@ -17,7 +17,8 @@ import { expect, it } from 'effect-rstest';
 
 import { AuthenticationService } from '../../api/auth/service.ts';
 import type { ShellContextResult } from '../../api/auth/service.ts';
-import { makeShellSearchNoStoreLayer, shellSearchHandler } from '../../api/index.ts';
+import { makeShellSearchNoStoreLayer, searchResourcesHandler } from '../../api/index.ts';
+import { OntosSearchRequestRejected } from '../../api/ontos-search/contracts.ts';
 import {
   makeInstalledModuleCatalogLoader,
   ShellInstalledModuleCatalog,
@@ -70,7 +71,7 @@ const searchHttpResponse = Effect.fn('test.searchNoStoreResponse')(function* sea
   // Production composes the group handlers through Layer.provide, never by merging the global
   // middleware into the handler Layer (which widens the handler Layer's output with request markers).
   const handlers = HttpApiBuilder.group(searchHttpApi, 'resources', (builder) =>
-    builder.handle('search', ({ payload, request: httpRequest }) => shellSearchHandler(httpRequest, payload)),
+    builder.handle('search', ({ payload, request: httpRequest }) => searchResourcesHandler(httpRequest, payload)),
   ).pipe(Layer.provide(makeShellSearchNoStoreLayer()));
   const services = Layer.mergeAll(
     Layer.succeed(
@@ -109,16 +110,20 @@ const searchHttpResponse = Effect.fn('test.searchNoStoreResponse')(function* sea
 
 it.effect('marks the encoded successful search response no-store', () =>
   Effect.gen(function* successfulSearchIsNotCacheable() {
-    const response = yield* searchHttpResponse(() => Effect.succeed({ partial: false, results: [] }));
+    const response = yield* searchHttpResponse(() =>
+      Effect.succeed({ partial: false, reports: [], results: [], total: 0 }),
+    );
     expect(response.status).toBe(200);
     expect(response.headers.get('cache-control')).toBe('no-store');
   }).pipe(Effect.scoped),
 );
 
 for (const [status, failure] of [
-  [400, new ReadInputValidationError({ code: 'read_input_invalid', reason: 'Invalid selector' })],
+  [500, new ReadInputValidationError({ code: 'read_input_invalid', reason: 'Internal input contract mismatch' })],
   [403, new ReadPermissionDenied({ code: 'read_permission_denied', reason: 'Read denied' })],
   [503, new ReadHandlerUnavailable({ code: 'read_handler_unavailable', reason: 'Owner unavailable' })],
+  [422, new OntosSearchRequestRejected({ code: 'filter' })],
+  [422, new OntosSearchRequestRejected({ code: 'cursor' })],
 ] as const) {
   it.effect(`marks the encoded search ${status} problem no-store`, () =>
     Effect.gen(function* failedSearchIsNotCacheable() {

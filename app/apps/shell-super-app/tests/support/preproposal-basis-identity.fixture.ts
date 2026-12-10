@@ -523,7 +523,7 @@ export const serve = Effect.scoped(
       catch: () => unavailable('module-credential-enrolment-import'),
       try: async () => await import('@app/core-runtime/auth/module-credentials'),
     });
-    const { CoreDatabase } = yield* Effect.tryPromise({
+    const { CoreDatabase, CoreDatabasePool, DATABASE_POOLS } = yield* Effect.tryPromise({
       catch: () => unavailable('core-database-import'),
       try: async () => await import('@app/core-runtime/db/client'),
     });
@@ -541,7 +541,10 @@ export const serve = Effect.scoped(
       connectionString: authConfiguration.connectionString,
       expectedRole: databaseConfig.expectedRole,
     });
-    const persistence = CorePersistenceLive.pipe(Layer.provide(Layer.succeed(DatabaseConfig, databaseConfig)));
+    const persistence = CorePersistenceLive.pipe(
+      Layer.provide(Layer.succeed(DatabaseConfig, databaseConfig)),
+      Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.shellRuntime)),
+    );
     const states = TenantModuleStateServiceLive.pipe(Layer.provide(persistence));
     const gate = ModuleStateGateLive.pipe(Layer.provide(states));
     const gateway = ModuleEntrypointGatewayLive.pipe(Layer.provide(gate));

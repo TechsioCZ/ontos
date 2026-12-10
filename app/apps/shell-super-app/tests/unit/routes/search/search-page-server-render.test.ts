@@ -8,7 +8,7 @@ import { expect, it } from 'effect-rstest';
 import { HttpRouter, HttpServer } from 'effect/http';
 
 import { AvailableLegalEntitiesResponseSchema, ShellDocumentContextSchema } from '../../../../shared/browser-api.ts';
-import type { ShellSearchPayload } from '../../../../shared/browser-api.ts';
+import type { OntosSearchRequest } from '../../../../shared/browser-api.ts';
 import { loader } from '../../../../src/routes/[lang]/search/search-page-model.ts';
 import {
   adaSignedIn,
@@ -45,13 +45,13 @@ const signedInDocument = Schema.decodeUnknownSync(ShellDocumentContextSchema)({
 });
 
 /** Every search payload the BFF received, in order. */
-const searchPayloads: ShellSearchPayload[] = [];
+const searchPayloads: OntosSearchRequest[] = [];
 const bff = makeShellBff({
   documentContext: () => Effect.succeed(signedInDocument),
   search: (payload) =>
     Effect.sync(() => {
       searchPayloads.push(payload);
-      return { partial: false, results: [] };
+      return { partial: false, reports: [], results: [], total: 0 };
     }),
 });
 const shellBffOnLoopback = HttpRouter.serve(bff.application, { disableListenLog: true, disableLogger: true }).pipe(
@@ -59,7 +59,7 @@ const shellBffOnLoopback = HttpRouter.serve(bff.application, { disableListenLog:
 );
 
 it.layer(shellBffOnLoopback, { excludeTestServices: true })('search page server render', (suite) => {
-  suite.effect('a server render returns the shell with the query pending and never runs the search', () =>
+  suite.effect('a server render searches through the BFF with the visitor cookie and current composition', () =>
     Effect.gen(function* serverRenderSearch() {
       const { address } = yield* HttpServer.HttpServer;
       const port = yield* Match.value(address).pipe(
@@ -74,8 +74,15 @@ it.layer(shellBffOnLoopback, { excludeTestServices: true })('search page server 
       expect(bff.requests.find(({ endpoint }) => endpoint === 'documentContext')?.cookie).toBe(
         'better-auth.session_token=test-session',
       );
-      expect(searchPayloads).toEqual([]);
-      expect(model).toMatchObject({ query: 'Morava', state: 'pending' });
+      expect(searchPayloads).toEqual([{ compositionRevision: shellCompositionRevision, query: 'Morava' }]);
+      expect(bff.requests.find(({ endpoint }) => endpoint === 'search')?.cookie).toBe(
+        'better-auth.session_token=test-session',
+      );
+      expect(model).toMatchObject({
+        query: 'Morava',
+        response: { partial: false, reports: [], results: [], total: 0 },
+        state: 'ready',
+      });
       expect(model.shell.state).toBe('authenticated');
     }),
   );

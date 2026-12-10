@@ -22,6 +22,7 @@ export const nativeShellAccessGateLive = Layer.effect(
       decideMany: scripted.decideMany,
       list: scripted.list,
       listMany: scripted.listMany,
+      listResolutions: scripted.listResolutions,
       rebind: () => gate,
       selectableLegalEntities: ({ scope }) =>
         legalEntityContext.listActiveForTenant(scope.tenantId).pipe(
