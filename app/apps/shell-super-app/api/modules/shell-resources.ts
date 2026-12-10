@@ -61,7 +61,7 @@ const ShellResourceDetailSchema = Schema.Struct({
 /** Every Shell resource question is asked of the trusted request scope, never of loose ids (O66). */
 export type ShellResourceContext = OperationalScope;
 
-interface ShellResourceProviderRequest {
+export interface ShellResourceProviderRequest {
   readonly apiBaseUrl: string;
   readonly appId: string;
   readonly authorization: Redacted.Redacted;
@@ -71,7 +71,7 @@ interface ShellResourceProviderRequest {
   readonly ref: ResourceRef;
 }
 
-interface ShellResourceProviderHandler {
+export interface ShellResourceProviderHandler {
   readonly detail: (input: ShellResourceProviderRequest) => Effect.Effect<unknown, ShellProviderUnavailableError>;
   readonly timeline: (input: ShellResourceProviderRequest) => Effect.Effect<
     {
