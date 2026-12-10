@@ -386,6 +386,8 @@ const takeScopeFence = Effect.fn('accessLifecycle.takeScopeFence')(function* tak
 export interface AccessWriteRequest {
   readonly change: AccessChangeReceipt;
   readonly commandDigest: CommandDigest;
+  /** A recovery's write: a failed projection leaves the journal unfinished and the fence held for a retry. */
+  readonly holdsFenceOnFailure?: boolean;
   readonly operationId: AccessOperationId;
   /** Writes the projection of this change and returns the projection token of that write. */
   readonly project: (scopeId: AccessScopeId) => Effect.Effect<string, AccessLifecycleError>;
@@ -466,7 +468,9 @@ const commitProjection = Effect.fn('accessLifecycle.commitProjection')(function*
     ? Result.succeed<string>(request.fencedJournal.projectionToken ?? '')
     : yield* Effect.result(request.write.project(request.write.scopeId));
   if (Result.isFailure(projection)) {
-    yield* failOperation(request, 'projection_failed');
+    if (request.write.holdsFenceOnFailure !== true) {
+      yield* failOperation(request, 'projection_failed');
+    }
     return yield* projection.failure;
   }
   const now = nowDate(yield* Clock.currentTimeMillis);

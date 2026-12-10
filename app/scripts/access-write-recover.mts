@@ -13,6 +13,7 @@ import { CoreDatabaseLive } from '@app/core-runtime/db/client';
 import { DatabaseConfig, parseDatabaseConfig } from '@app/core-runtime';
 import { Config, Console, Effect, Layer, Redacted, Schema } from 'effect';
 import { Command, Flag } from 'effect/cli';
+import { SecureRandom } from 'effect/crypto';
 
 /**
  * `access:write:recover` — frees a tenant whose access write ended with its process while it held the
@@ -48,7 +49,7 @@ const runtimeLayer = Layer.unwrap(
       ).pipe(Effect.map((transport) => makeAccessProjectionCompiler(transport))),
     );
     const stores = Layer.mergeAll(TenantIntentLoaderLive, AccessWriteJournalStoreLive).pipe(Layer.provide(database));
-    return Layer.merge(engine, stores);
+    return Layer.mergeAll(engine, stores, SecureRandom.layerWebCrypto);
   }),
 );
 
@@ -74,8 +75,8 @@ const command = Command.make(
       );
       return yield* Console.log(
         recovered.outcome === 'completed'
-          ? `Completed access operation ${recovered.operationId}; the tenant's scope fence is Ready`
-          : `Released the scope fence of access operation ${recovered.operationId}, which had already ended as ${recovered.phase}`,
+          ? `Projected the tenant's current access intent as operation ${recovered.operationId}, superseding ${recovered.supersededOperationId}; the scope fence is Ready`
+          : `Released the scope fence of access operation ${recovered.operationId}, which had already committed`,
       );
     }),
 ).pipe(Command.provide(() => runtimeLayer));

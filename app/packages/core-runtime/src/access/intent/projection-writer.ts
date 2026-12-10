@@ -23,12 +23,12 @@ import {
   AccessWriteJournalPort,
   acquireScopeFence,
   openOperationJournal,
-  recoverAccessWrite,
+  advanceOperationJournal,
   releaseFence,
   runAccessWrite,
   validateAccessChange,
 } from '../lifecycle/fence.ts';
-import type { AccessWriteRequest } from '../lifecycle/fence.ts';
+import type { AccessWriteRequest, JournalReadCommand } from '../lifecycle/fence.ts';
 import { AccessWriteJournalStore, accessWriteJournalPortOf } from '../lifecycle/persistence/journal-store.ts';
 import type { AccessIntentError } from './errors.ts';
 import { AccessProjectionCompiler } from './projection-compiler.ts';
@@ -36,7 +36,7 @@ import { projectionWriteRefusal, projectionWriteViolation } from './projection-w
 import type { AccessProjectionWriteError, AccessProjectionWriteErrorCode } from './projection-write-error.ts';
 import { TenantIntentLoader } from './tenant-intent-loader.ts';
 import type { TenantIntentLoaderService } from './tenant-intent-loader.ts';
-import type { ScopeFence } from '../model.ts';
+import type { OperationJournal, ScopeFence } from '../model.ts';
 
 /*
  * The single Core writer (D9, D24). Intent lives in PostgreSQL and SpiceDB is only its projection, so
@@ -393,6 +393,7 @@ const projectionStep = Effect.fn('AccessProjectionWriter.projectionStep')(functi
   readonly refused: Ref.Ref<Option.Option<readonly AccessProjectionError[]>>;
   readonly report: Ref.Ref<Option.Option<ReconcileReport>>;
   readonly taken: TakenFence;
+  readonly wrote: Ref.Ref<boolean>;
 }) {
   const violated = (failures: readonly AccessProjectionError[]) =>
     Ref.set(input.refused, Option.some(failures)).pipe(
@@ -406,7 +407,20 @@ const projectionStep = Effect.fn('AccessProjectionWriter.projectionStep')(functi
   if (Option.isSome(moved)) {
     return yield* violated(fenceFailure(moved.value));
   }
-  const projected = yield* Effect.result(input.compiler.reconcile({ tenants: [input.intent] }, { fence: input.fence }));
+  // The fence is proved again before every write request, so a writer whose fence a recovery claimed stops
+  // at its next one. `wrote` is set first: a request that was interrupted may still have been applied.
+  const beforeWrite = input.readFence.pipe(
+    Effect.mapError((cause) => fenceFailure(`The tenant's scope fence could not be read: ${cause.reason}`)),
+    Effect.flatMap((current) =>
+      Option.match(fenceMovedIssue(current, input.taken.fence), {
+        onNone: () => Ref.set(input.wrote, true),
+        onSome: (reason) => Effect.fail(fenceFailure(reason)),
+      }),
+    ),
+  );
+  const projected = yield* Effect.result(
+    input.compiler.reconcile({ tenants: [input.intent] }, { beforeWrite, fence: input.fence }),
+  );
   if (Result.isFailure(projected)) {
     return yield* violated(projected.failure);
   }
@@ -468,12 +482,13 @@ const projectUnderHeldFence = Effect.fn('AccessProjectionWriter.projectUnderHeld
     readonly change: AccessWriteRequest['change'];
     readonly compiler: AccessProjectionCompilerEngine;
     readonly digest: CommandDigest;
+    readonly holdsFenceOnFailure: boolean;
     readonly intent: TenantProjectionIntent;
     readonly taken: TakenFence;
-    /** A new write, or the lifecycle's own recovery of the write this operation left unfinished. */
-    readonly write: typeof runAccessWrite;
+    /** Set once a write request may have reached the engine. */
+    readonly wrote: Ref.Ref<boolean>;
   }) {
-    const { change, compiler, digest, intent, taken } = input;
+    const { change, compiler, digest, holdsFenceOnFailure, intent, taken, wrote } = input;
     const { operationId, scopeId, tenantId } = taken;
     const port = yield* AccessWriteJournalPort;
     // The tenant's fence is read once and remembered: every scope the plan writes rides the same lock.
@@ -491,9 +506,10 @@ const projectUnderHeldFence = Effect.fn('AccessProjectionWriter.projectUnderHeld
     const report = yield* Ref.make(Option.none<ReconcileReport>());
     const refused = yield* Ref.make(Option.none<readonly AccessProjectionError[]>());
     const write = yield* Effect.result(
-      input.write({
+      runAccessWrite({
         change,
         commandDigest: digest,
+        holdsFenceOnFailure,
         operationId,
         project: () =>
           projectionStep({
@@ -505,6 +521,7 @@ const projectUnderHeldFence = Effect.fn('AccessProjectionWriter.projectUnderHeld
             refused,
             report,
             taken,
+            wrote,
           }),
         scopeId,
         tenantId,
@@ -588,6 +605,7 @@ export const reconcileTenantIntent = (
       tenantId,
     }).pipe(Effect.mapError(fenceRefusalError));
     const owned = { operationId, scopeId: tenantScopeId, tenantId };
+    const wrote = yield* Ref.make(false);
     return yield* Effect.gen(function* reconcileUnderFenceEffect() {
       const fence = yield* takeTenantFence({ ...owned, expectedRevision: pinnedRevision }).pipe(
         Effect.mapError(fenceRefusalError),
@@ -596,9 +614,10 @@ export const reconcileTenantIntent = (
         change,
         compiler,
         digest,
+        holdsFenceOnFailure: false,
         intent,
         taken: { ...owned, fence },
-        write: runAccessWrite,
+        wrote,
       });
       const written = Option.match(reconciled, {
         onNone: (): Pick<TenantProjectionWrite, 'deletions' | 'touches' | 'units' | 'verified'> => ({
@@ -625,14 +644,16 @@ export const reconcileTenantIntent = (
         scopeId: tenantScopeId,
       };
     }).pipe(
-      // A reconcile that stops before the write path committed releases the fence itself; a committed one
-      // already did, and releasing an operation's released fence is a `Ready` no-op (D15). The release covers
-      // the acquisition too: an interrupt can arrive after the store took the fence and before the take
-      // returned, and a fence this operation does not hold is left alone. A release that fails leaves the
-      // fence to the operation that owns it, and the refusal this reconcile is already reporting is the one
-      // the caller needs, so the failure is recorded and never replaces it.
+      // A reconcile that stops before it sent the engine anything releases the fence itself, including a stop
+      // during the acquisition: an interrupt can arrive after the store took the fence and before the take
+      // returned, and a fence this operation does not hold is left alone. Once a write request may have reached
+      // the engine the graph may be half written, so an interrupted reconcile keeps the fence for recovery (a
+      // projection the engine refused is still failed and released by the write path). A release that fails
+      // leaves the fence to the operation that owns it, and the refusal this reconcile is already reporting is
+      // the one the caller needs, so the failure is recorded and never replaces it.
       Effect.ensuring(
-        releaseHeldFence(owned).pipe(
+        Ref.get(wrote).pipe(
+          Effect.flatMap((sent) => (sent ? Effect.void : releaseHeldFence(owned))),
           Effect.catch((error: AccessLifecycleError) =>
             Effect.logWarning(
               `The tenant scope fence could not be released after a refused reconcile (${error.code}: ${error.reason})`,
@@ -647,32 +668,77 @@ export const reconcileTenantIntent = (
 const RECOVERY_ACTOR = '00000000-0000-4000-8000-000000000a12';
 
 export interface TenantAccessWriteRecoveryRequest {
+  /** The operation that holds the tenant's fence now, as every refusal reports it. */
   readonly operationId: AccessOperationId;
   readonly tenantId: TenantId;
 }
 
 /**
- * `completed`: the interrupted operation was resumed and committed under its own journal. `released`: its
- * journal had already ended, so only the fence it still held was given back.
+ * `completed`: the tenant's current intent was projected under `operationId`, a new operation that took the
+ * fence over from `supersededOperationId`. `released`: the holding operation had committed, so only the fence
+ * it still held was given back.
  */
-export interface TenantAccessWriteRecovery {
-  readonly operationId: AccessOperationId;
-  readonly outcome: 'completed' | 'released';
-  readonly phase: 'committed' | 'failed';
-}
+export type TenantAccessWriteRecovery =
+  | {
+      readonly operationId: AccessOperationId;
+      readonly outcome: 'completed';
+      readonly supersededOperationId: AccessOperationId;
+    }
+  | { readonly operationId: AccessOperationId; readonly outcome: 'released' };
+
+/** Ends the journal of an operation a recovery superseded, unless it has already ended by itself. */
+const supersedeJournal = Effect.fn('AccessProjectionWriter.supersedeJournal')(function* supersedeJournalEffect(
+  current: OperationJournal,
+  failureCode: string,
+) {
+  if (current.phase === 'committed' || current.phase === 'failed') {
+    return;
+  }
+  const port = yield* AccessWriteJournalPort;
+  const millis = yield* Clock.currentTimeMillis;
+  const failed = yield* advanceOperationJournal({
+    current,
+    failureCode,
+    operationId: current.operationId,
+    phase: 'failed',
+    updatedAt: DateTime.toDateUtc(DateTime.makeUnsafe(millis)),
+  });
+  // The writer this recovery replaces may end its journal in the meantime; either end is final.
+  yield* port.writeJournal(failed).pipe(
+    Effect.catchIf(
+      (error) => error.code === 'operation_terminal',
+      () => Effect.void,
+    ),
+  );
+});
+
+/** Ends the journal a recovery opened for itself and never got the fence for. */
+const abandonSuccessor = Effect.fn('AccessProjectionWriter.abandonSuccessor')(function* abandonSuccessorEffect(
+  request: JournalReadCommand,
+) {
+  const port = yield* AccessWriteJournalPort;
+  const unused = yield* port.readJournal(request);
+  if (Option.isSome(unused)) {
+    yield* supersedeJournal(unused.value, 'recovery_claim_lost');
+  }
+});
 
 /**
- * Recovery of a write whose process ended while it held the tenant's fence (D24). It never starts or adopts
- * work: the named operation must own that fence and have a journal, and an unfinished one is resumed through
- * `recoverAccessWrite` only while the tenant's intent still plans the digest it journaled. Everything else is
- * refused and the fence stays held. The caller states that the original process no longer runs; the store
- * cannot know it.
+ * Recovery of a write that ended while it held the tenant's fence. The named operation must own that fence.
+ * One that committed only releases it. Any other may have left the graph half written and the intent may have
+ * moved since, so the recovery projects the tenant's current complete intent, which is a full difference
+ * against the graph, under a new operation: it claims the fence by a compare-and-set on the revision it read,
+ * ends the old journal as superseded and releases the fence only when its own projection committed. A failed
+ * recovery keeps the fence under the new operation, which the next run names. The caller states that the
+ * original process no longer runs; the store cannot know it.
  */
 export const recoverTenantAccessWrite = Effect.fn('AccessProjectionWriter.recoverTenantAccessWrite')(
   function* recoverTenantAccessWriteEffect(request: TenantAccessWriteRecoveryRequest) {
     const { operationId, tenantId } = request;
     const compiler = yield* AccessProjectionCompiler;
+    const crypto = yield* SecureRandom.SecureRandom;
     const loader = yield* TenantIntentLoader;
+    const store = yield* AccessWriteJournalStore;
     const context = yield* Schema.decodeEffect(TrustedPrincipalContextSchema)({
       authBindingId: RECOVERY_ACTOR,
       authContextRef: 'job:access-write-recovery',
@@ -681,7 +747,7 @@ export const recoverTenantAccessWrite = Effect.fn('AccessProjectionWriter.recove
       tenantId,
     }).pipe(Effect.mapError((issue) => projectionWriteRefusal('access_projection_write_scope_missing', issue.message)));
     const scope: OperationalScope = { ...context, correlationId: 'access-write-recovery' };
-    return yield* Effect.gen(function* recoverUnderOwnFenceEffect() {
+    return yield* Effect.gen(function* recoverHeldFenceEffect() {
       const port = yield* AccessWriteJournalPort;
       const fenceScope = yield* loader.loadTenantContextScopeId(scope).pipe(Effect.mapError(intentFailure));
       if (Option.isNone(fenceScope)) {
@@ -705,22 +771,58 @@ export const recoverTenantAccessWrite = Effect.fn('AccessProjectionWriter.recove
           `Operation ${operationId} does not hold the tenant's scope fence (held by ${holder}), so there is nothing it may recover`,
         );
       }
-      const { phase } = journal.value;
-      if (phase === 'committed' || phase === 'failed') {
+      if (journal.value.phase === 'committed') {
         yield* releaseFence(owned.value, operationId).pipe(Effect.mapError(fenceRefusalError));
-        const released: TenantAccessWriteRecovery = { operationId, outcome: 'released', phase };
+        const released: TenantAccessWriteRecovery = { operationId, outcome: 'released' };
         return released;
       }
       const { change, digest, intent } = yield* planTenantProjection({ loader, scope, tenantId, tenantScopeId });
+      const successor = AccessOperationIdSchema.make(yield* crypto.uuidV4().pipe(Effect.orDie));
+      const owner = { operationId: successor, scopeId: tenantScopeId, tenantId };
+      // The fence may only name a journaled operation, so the new journal is opened before the claim.
+      yield* openProjectionJournal({ ...owner, commandDigest: digest }).pipe(Effect.mapError(fenceRefusalError));
+      const claim = yield* store
+        .claimFence(scope, { ...owner, expectedRevision: owned.value.revision, previousOperationId: operationId })
+        .pipe(Effect.mapError(fenceRefusalError));
+      const claimed = yield* Match.value(claim).pipe(
+        Match.tag('Acquired', ({ fence }) => Effect.succeed(fence)),
+        Match.tag('Conflict', ({ fence }) =>
+          abandonSuccessor({ operationId: successor, tenantId }).pipe(
+            Effect.mapError(fenceRefusalError),
+            Effect.andThen(
+              Effect.fail(
+                projectionWriteRefusal(
+                  'access_projection_write_fence_refused',
+                  `The tenant's scope fence moved while operation ${operationId} was being recovered; it is held by ${fence.owningOperationId ?? 'nobody'}`,
+                ),
+              ),
+            ),
+          ),
+        ),
+        Match.exhaustive,
+      );
+      yield* supersedeJournal(journal.value, 'superseded_by_recovery').pipe(Effect.mapError(fenceRefusalError));
       yield* projectUnderHeldFence({
         change,
         compiler,
         digest,
+        holdsFenceOnFailure: true,
         intent,
-        taken: { fence: owned.value, operationId, scopeId: tenantScopeId, tenantId },
-        write: recoverAccessWrite,
-      });
-      const completed: TenantAccessWriteRecovery = { operationId, outcome: 'completed', phase: 'committed' };
+        taken: { ...owner, fence: claimed },
+        wrote: yield* Ref.make(false),
+      }).pipe(
+        Effect.mapError((error) =>
+          projectionWriteRefusal(
+            error.code,
+            `${error.reason}. The tenant's scope fence stays held by operation ${successor}; run the recovery again naming it`,
+          ),
+        ),
+      );
+      const completed: TenantAccessWriteRecovery = {
+        operationId: successor,
+        outcome: 'completed',
+        supersededOperationId: operationId,
+      };
       return completed;
     }).pipe(Effect.provideContext(Context.make(AccessWriteJournalPort, yield* accessWriteJournalPortOf(scope))));
   },
