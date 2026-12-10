@@ -270,6 +270,10 @@ export const verifyReleaseAccessWith = <Requirements,>(input: {
     } satisfies ReleaseAccessVerificationResult;
   });
 
+/** The distinct failure codes of a refused projection, each with its engine status where the engine answered. */
+const projectionFailureCodes = (failures: readonly { readonly code: string; readonly grpcStatus?: string }[]) =>
+  [...new Set(failures.map(({ code, grpcStatus }) => [code, grpcStatus ?? ''].join(' ').trim()))].join(', ');
+
 /** One Tenant's read-only verification: owner, scope, intent, projection. */
 const verifyOneTenant = (
   tenantId: string,
@@ -290,11 +294,15 @@ const verifyOneTenant = (
     const intent = yield* loader
       .loadProjection(scope)
       .pipe(Effect.mapError(() => refusal(`The access intent of Tenant ${tenantId} could not be read`, tenantId)));
-    const verification = yield* engine
-      .verify({ tenants: [intent] })
-      .pipe(
-        Effect.mapError(() => refusal(`The SpiceDB projection of Tenant ${tenantId} could not be verified`, tenantId)),
-      );
+    const verification = yield* engine.verify({ tenants: [intent] }).pipe(
+      // The codes are code-authored literals; the reasons can name records, so they stay out of the refusal.
+      Effect.mapError((failures) =>
+        refusal(
+          `The SpiceDB projection of Tenant ${tenantId} could not be verified (${projectionFailureCodes(failures)})`,
+          tenantId,
+        ),
+      ),
+    );
     const problem = verifyTenantAccessIntent({ intent, tenantId, verification });
     if (problem !== undefined) {
       return yield* problem;
