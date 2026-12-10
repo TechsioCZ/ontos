@@ -39,14 +39,14 @@ const DISCOVERY_BUILD_WORKLOADS = [
   'commerce.customer-context.discovery-build-facts',
 ];
 
-// Redrive only this Demo tenant's search worker after fixing the authority that caused its failures.
+// Redrive only the two search workers used by the Demo proof, after verifying the discovery authority.
 const redriveSearchScript = (tenantId) => [
   ...REMOTE_PREAMBLE,
   'export ONTOS_DATABASE_POOL_SHARED=false',
   `node scripts/outbox-dead-delivery.mts list --tenant-id ${quoted(tenantId)} > "$private/dead.txt" || { echo 'Could not list dead Demo Outbox deliveries' >&2; exit 1; }`,
-  `awk -v worker=${quoted(DISCOVERY_PROJECTION_WORKER)} '$1 == "--tenant-id" && $3 == "--message-id" && $5 == "--worker-key" && $6 == worker { print $4 }' "$private/dead.txt" > "$private/search.txt"`,
-  'while IFS= read -r message; do',
-  `  node scripts/outbox-dead-delivery.mts redrive --tenant-id ${quoted(tenantId)} --message-id "$message" --worker-key ${quoted(DISCOVERY_PROJECTION_WORKER)} --operator 'DEV Commerce Search setup' --reason 'Restore projection work after verifying requester and system workload bindings'`,
+  `awk -v projection=${quoted(DISCOVERY_PROJECTION_WORKER)} '$1 == "--tenant-id" && $3 == "--message-id" && $5 == "--worker-key" && ($6 == projection || $6 == "projects.core.refresh-search") { print $4, $6 }' "$private/dead.txt" > "$private/search.txt"`,
+  'while read -r message worker; do',
+  `  node scripts/outbox-dead-delivery.mts redrive --tenant-id ${quoted(tenantId)} --message-id "$message" --worker-key "$worker" --operator 'DEV Commerce Search setup' --reason 'Reprocess search work from the OntOS Demo proof after scope and workload reconciliation'`,
   'done < "$private/search.txt"',
 ].join('\n');
 /** The storefront language the projection is built for and searched in. */
@@ -474,7 +474,7 @@ export const enableDemoSearch = async ({ config, demo, log, redrive = false, rem
     legalEntityId: demo.legalEntityId,
     marketId,
     password: demo.owner.password,
-    runId: `dev-demo-${demo.tenantId}`,
+    runId: `dev-demo-${randomUUID()}`,
     shellUrl: origin,
     storefrontAppId: DEMO_STOREFRONT_APP_ID,
   });

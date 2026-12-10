@@ -39,7 +39,7 @@ on:
         required: false
         default: party.registry,commerce.catalog,projects.core,commerce.storefront-registry,commerce.market-catalog,commerce.assortment,commerce.customer-context,commerce.storefront-api
       redrive_search:
-        description: Redrive only dead OntOS Demo projection deliveries after verifying their workload bindings (demo-modules only)
+        description: Redrive only dead OntOS Demo search deliveries after verifying discovery workload bindings (demo-modules only)
         type: boolean
         required: false
         default: false
