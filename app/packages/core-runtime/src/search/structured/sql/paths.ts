@@ -656,10 +656,10 @@ const docCodesSql = (plan: StructuredSqlPlan): { readonly columns: SQL; readonly
  * the caller's grants hide the title; `pc`, `ph` are the probed current and historical
  * product-level codes, `ac`, `ah` any probed codes, `mc` a probed member-level code.
  */
-export const structuredDocSql = (plan: StructuredSqlPlan, restriction: SQL): SQL => {
+export const structuredDocSql = (plan: StructuredSqlPlan, restriction: SQL, entryIds?: readonly string[]): SQL => {
   const { compiled, scope } = plan;
   const keys = summaryKeys(plan);
-  const population = structuredPopulationSql(plan, restriction);
+  const population = structuredPopulationSql(plan, restriction, entryIds);
   const caller = structuredCallerColumns(plan, POPULATION);
   const hiddenTitle =
     plan.visibility === undefined

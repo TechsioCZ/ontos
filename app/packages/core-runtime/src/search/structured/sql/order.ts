@@ -49,7 +49,6 @@ import {
   structuredTenantParam,
   structuredTextArray,
   structuredTsQuerySql,
-  structuredUuidArray,
 } from './candidates.ts';
 import type { StructuredCallerColumns, StructuredSqlPlan } from './candidates.ts';
 import type { StructuredCountColumn, StructuredCountRow } from './counts.ts';
@@ -784,7 +783,7 @@ export const structuredPageDetailsStatement = (plan: StructuredSqlPlan, entryIds
   const { compiled, scope } = plan;
   const relations = [
     ...(compiled.codes === undefined ? [] : [relation('code', structuredCodeProbesSql(scope, compiled.codes.probes))]),
-    relation('doc', structuredDocSql(plan, sql`e.entry_id = any(${structuredUuidArray(entryIds)})`)),
+    relation('doc', structuredDocSql(plan, sql`true`, entryIds)),
     relation('paths', structuredPathsSql(plan, { details: true })),
   ];
   // Fetch vectors and spans by page entry, not by scanning and joining the staff corpus.

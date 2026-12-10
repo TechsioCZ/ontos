@@ -192,8 +192,9 @@ const carriedValuesSql = (compiled: CompiledStructuredQuery): SQL => {
   const facets = [...new Set(termsCounts(compiled).map(({ request }) => request.facet))];
   const productIncidences = structuredEntryTermIncidencesSql('d', facets);
   const ownIncidences = structuredTermIncidencesSql(structuredPathValues('p'), facets);
-  const product = sql`select ${structuredSqlList([PRODUCT_CARRIED_COLUMNS, ...carriedFoldColumns(compiled, 'l')])} from lf l join doc d on d.entry_id = l.entry_id cross join lateral (${productIncidences}) v join req r on r.key_id = v.key_id and r.own_bit = l.own_bit`;
-  const own = sql`select ${structuredSqlList([OWN_CARRIED_COLUMNS, ...pathFoldColumns(compiled)])} from paths p cross join lateral (${ownIncidences}) v join req r on r.key_id = v.key_id where p.live and (p.fails & ~r.own_bit) = 0`;
+  // Expand a path’s incidences before joining dictionary keys; do not re-read its segments per key.
+  const product = sql`select ${structuredSqlList([PRODUCT_CARRIED_COLUMNS, ...carriedFoldColumns(compiled, 'l')])} from lf l join doc d on d.entry_id = l.entry_id cross join lateral (${productIncidences} offset 0) v join req r on r.key_id = v.key_id and r.own_bit = l.own_bit`;
+  const own = sql`select ${structuredSqlList([OWN_CARRIED_COLUMNS, ...pathFoldColumns(compiled)])} from paths p cross join lateral (${ownIncidences} offset 0) v join req r on r.key_id = v.key_id where p.live and (p.fails & ~r.own_bit) = 0`;
   return sql`select ${structuredSqlList([CARRIED_COLUMNS, ...combinedFoldColumns(compiled)])} from (${product} union all ${own}) x group by x.key_id, x.own_bit, x.entry_id`;
 };
 
