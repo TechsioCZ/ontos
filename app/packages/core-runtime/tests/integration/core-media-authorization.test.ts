@@ -74,6 +74,7 @@ import { deriveMediaStorageKey } from '../../src/media/storage-key.ts';
 import { StoredMediaObjectVerification, verifyStoredMediaObject } from '../../src/media/verification.ts';
 import { MediaIntegrityFindingSchema } from '../../src/media/verified-read.ts';
 import type { MediaIntegrityFinding, MediaVerifiableAsset } from '../../src/media/verified-read.ts';
+import { changeDocumentLinkAction } from '../../src/modules/actions/change-document-link.action.ts';
 import { confirmAssetAction } from '../../src/modules/actions/confirm-asset.action.ts';
 import { recordAssetIntegrityFailureAction } from '../../src/modules/actions/record-asset-integrity-failure.action.ts';
 import { renameDisplayFilenameAction } from '../../src/modules/actions/rename-display-filename.action.ts';
@@ -155,6 +156,8 @@ const DOWNLOAD = 'core.media.asset-download.read';
 const CURRENT = 'core.media.asset-current.read';
 const INGEST = 'core.media.ingest';
 const INTEGRITY_WORKLOAD = 'core.media.integrity';
+const DOCUMENT_OWNER_WORKLOAD = 'core.media.catalog-document-download';
+const LINK = 'core.media.document-link.change';
 
 /** The catalog a bootstrap releases: the seven real Core Media declarations, taken from the real descriptors. */
 const mediaModules: readonly AccessCatalogModule[] = [
@@ -167,6 +170,7 @@ const mediaModules: readonly AccessCatalogModule[] = [
       assetMetadataRead.descriptor,
       assetDownloadRead.descriptor,
       assetCurrentRead.descriptor,
+      changeDocumentLinkAction.descriptor,
     ].flatMap((descriptor) =>
       descriptor.accessDeclaration === undefined
         ? []
@@ -923,6 +927,45 @@ const downloadAs = (
       Effect.provideService(MediaIntegrityRecorder, options.recorder ?? noRecorder),
     );
   });
+
+/** Which Catalog document one asset is, or no longer is: the real document link Action as one principal. */
+const linkAs = (
+  world: MediaWorld,
+  principalId: string,
+  mediaAssetRef: MediaRef,
+  change: 'END' | 'LINK',
+  key: string,
+  document: { readonly resourceId?: string; readonly tenantId?: string } = {},
+) =>
+  world.scenario.scopeFor(principalId).pipe(
+    Effect.flatMap((principal) =>
+      world.live.runAction({
+        payload: {
+          change,
+          documentRef: {
+            moduleId: 'catalog',
+            resourceId: document.resourceId ?? 'datasheet-1',
+            resourceType: 'catalog.product-document',
+            tenantId: document.tenantId ?? mediaAssetRef.tenantId,
+          },
+          mediaAssetRef,
+        },
+        principal,
+        registration: changeDocumentLinkAction,
+        transport: transport(key),
+      }),
+    ),
+    Effect.provideService(MediaRestoreHold, releasedMediaRestoreHold),
+  );
+
+const activeLinkCount = (world: MediaWorld, ref: MediaRef) =>
+  world.scenario.admin
+    .unsafe<{ count: string }>(
+      `select count(*)::text as count from core.media_links
+       where tenant_id = $1 and media_asset_id = $2 and deleted_at is null`,
+      [world.scenario.tenantId, ref.resourceId],
+    )
+    .pipe(Effect.map((rows) => Number(rows[0]?.count ?? '0')));
 
 /**
  * The Current V1 owner read (#1443) through the real runtime as one principal: one governed call for a whole set of
@@ -2470,6 +2513,118 @@ it.layer(suiteLayer, { excludeTestServices: true })(
               .slice(callsBefore)
               .filter(({ operation }) => operation === 'stat');
             expect(stats).toHaveLength(1);
+          }),
+        ),
+    );
+    suite.effect(
+      'the document owner workload gets the bytes of exactly the linked asset: no other asset, tenant, company, workload or person gets them through it',
+      () =>
+        withMediaWorld((world) =>
+          Effect.gen(function* ownerWorkloadExactAsset() {
+            const seeded = yield* seedMediaTenant(world);
+            const { scenario } = world;
+            yield* grantOnly(world, seeded, { keys: [METADATA], principalId: METADATA_HOLDER, slot: 3 });
+            yield* reconcile(scenario);
+            const linked = yield* readyWithBytes(world, 'owner-linked');
+            const unlinked = yield* readyWithBytes(world, 'owner-unlinked');
+            yield* scenario.bindWorkload({ principalId: SYSTEM_MACHINE, workloadKey: DOCUMENT_OWNER_WORKLOAD });
+            // The binding alone reaches nothing: without a link the asset is the answer a missing one gets.
+            expect(Schema.is(ReadHandlerNotFound)(yield* failedWith(downloadAs(world, SYSTEM_MACHINE, linked)))).toBe(
+              true,
+            );
+            yield* linkAs(world, OWNER, linked, 'LINK', 'owner-link');
+            yield* linkAs(world, OWNER, linked, 'LINK', 'owner-link-again');
+            expect(yield* activeLinkCount(world, linked)).toBe(1);
+
+            const download = yield* downloadAs(world, SYSTEM_MACHINE, linked);
+            expect(yield* bodyOf(download)).toEqual(Buffer.from(content));
+            expect(yield* downloadEventCount(world, linked)).toBe(1);
+            const callsBefore = yield* providerCalls(world);
+
+            // Another asset of the same tenant, an id that does not exist and another tenant's ref.
+            for (const ref of [unlinked, refOf(scenario.tenantId, uid(999)), refOf(uid(998), linked.resourceId)]) {
+              expect(Schema.is(ReadHandlerNotFound)(yield* failedWith(downloadAs(world, SYSTEM_MACHINE, ref)))).toBe(
+                true,
+              );
+            }
+            // A company selected for a company-less asset, and none selected for a company's own asset.
+            expect(
+              Schema.is(ReadHandlerNotFound)(
+                yield* failedWith(downloadAs(world, SYSTEM_MACHINE, linked, { legalEntityId: COMPANY_A })),
+              ),
+            ).toBe(true);
+            const inCompanyA = yield* seedAsset(world, { legalEntityId: COMPANY_A });
+            yield* linkAs(world, OWNER, inCompanyA, 'LINK', 'owner-link-company');
+            for (const company of [{}, { legalEntityId: COMPANY_B }]) {
+              expect(
+                Schema.is(ReadHandlerNotFound)(
+                  yield* failedWith(downloadAs(world, SYSTEM_MACHINE, inCompanyA, company)),
+                ),
+              ).toBe(true);
+            }
+            // No other machine, whatever else it is bound for, and no metadata-only person.
+            yield* scenario.bindWorkload({ principalId: INTEGRATION_MACHINE, workloadKey: INGEST });
+            yield* scenario.bindWorkload({ principalId: IMPORT_MACHINE, workloadKey: INTEGRITY_WORKLOAD });
+            for (const principalId of [INTEGRATION_MACHINE, IMPORT_MACHINE, METADATA_HOLDER, PLAIN]) {
+              expect(
+                Schema.is(ReadPermissionDenied)(yield* readRefusalOf(downloadAs(world, principalId, linked))),
+              ).toBe(true);
+            }
+            // The workload holds this one Read: not the metadata of the very asset it may download.
+            expect(Schema.is(ReadPermissionDenied)(yield* readRefusalOf(readAs(world, SYSTEM_MACHINE, linked)))).toBe(
+              true,
+            );
+            expect(yield* providerCalls(world)).toBe(callsBefore);
+          }),
+        ),
+    );
+
+    suite.effect(
+      'only a person with the link capability changes a document link; ending one link or the binding stops the next download and leaves the other assets',
+      () =>
+        withMediaWorld((world) =>
+          Effect.gen(function* ownerWorkloadRevocation() {
+            const seeded = yield* seedMediaTenant(world);
+            const { scenario } = world;
+            yield* grantOnly(world, seeded, { keys: [DOWNLOAD], principalId: DOWNLOAD_HOLDER, slot: 13 });
+            yield* grantOnly(world, seeded, { keys: [LINK], mode: 'propose', principalId: PROPOSE_HOLDER, slot: 14 });
+            yield* reconcile(scenario);
+            const first = yield* readyWithBytes(world, 'revoke-first');
+            const second = yield* readyWithBytes(world, 'revoke-second');
+            yield* scenario.bindWorkload({ principalId: SYSTEM_MACHINE, workloadKey: DOCUMENT_OWNER_WORKLOAD });
+
+            // The owner workload cannot widen what it reads, and neither downloading nor proposing links an asset.
+            const byWorkload = yield* refusalOf(linkAs(world, SYSTEM_MACHINE, first, 'LINK', 'by-workload'));
+            expect(reasonsOfAction(byWorkload)).toContain('deny.workload_forbidden');
+            for (const principalId of [DOWNLOAD_HOLDER, PROPOSE_HOLDER, PLAIN, AGENT]) {
+              expect(yield* failedWith(linkAs(world, principalId, first, 'LINK', `by-${principalId}`))).toBeDefined();
+            }
+            expect(yield* activeLinkCount(world, first)).toBe(0);
+            // A document of another tenant is not linked.
+            expect(
+              Schema.is(MediaAssetNotFound)(
+                yield* failedWith(linkAs(world, OWNER, first, 'LINK', 'foreign-document', { tenantId: uid(998) })),
+              ),
+            ).toBe(true);
+            expect(yield* activeLinkCount(world, first)).toBe(0);
+
+            yield* linkAs(world, OWNER, first, 'LINK', 'link-first');
+            yield* linkAs(world, OWNER, second, 'LINK', 'link-second');
+            // A transfer authorized at its start finishes after the link ended; the next request is refused.
+            const started = yield* downloadAs(world, SYSTEM_MACHINE, first);
+            yield* linkAs(world, OWNER, first, 'END', 'end-first');
+            expect(yield* bodyOf(started)).toEqual(Buffer.from(content));
+            expect(Schema.is(ReadHandlerNotFound)(yield* failedWith(downloadAs(world, SYSTEM_MACHINE, first)))).toBe(
+              true,
+            );
+            expect(yield* bodyOf(yield* downloadAs(world, SYSTEM_MACHINE, second))).toEqual(Buffer.from(content));
+            // The same holds for the workload binding.
+            yield* scenario.revokeWorkload({ principalId: SYSTEM_MACHINE, workloadKey: DOCUMENT_OWNER_WORKLOAD });
+            expect(
+              Schema.is(ReadPermissionDenied)(yield* readRefusalOf(downloadAs(world, SYSTEM_MACHINE, second))),
+            ).toBe(true);
+            // The person path never needed a link and still does not.
+            expect(yield* bodyOf(yield* downloadAs(world, DOWNLOAD_HOLDER, first))).toEqual(Buffer.from(content));
           }),
         ),
     );

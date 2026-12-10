@@ -43,6 +43,12 @@ import { SaveTenantThemeRequestSchema, SaveTenantThemeResultSchema } from './cor
 // @ontos-core-action attach-tenant-theme
 import { AttachTenantThemePayloadSchema } from '@app/core-runtime/themes/contract';
 import { AttachTenantThemeRequestSchema } from './core-actions/attach-tenant-theme.ts';
+
+// @ontos-core-action change-document-link
+import {
+  ChangeDocumentLinkRequestSchema,
+  ChangeDocumentLinkResultSchema,
+} from './core-actions/change-document-link.ts';
 // @ontos-codesmith-core-action-contract-imports:end
 
 export type SafeTenantIdentity = typeof SafeTenantIdentitySchema.Type;
@@ -1092,6 +1098,18 @@ export const ShellAuthenticationApi = HttpApi.make('shellAuthenticationApi')
         headers: IdentityRequestHeadersSchema,
         payload: AttachTenantThemeRequestSchema,
         success: AttachTenantThemePayloadSchema,
+      }),
+    ),
+  )
+
+  // @ontos-core-action change-document-link
+  .add(
+    HttpApiGroup.make('coreActionChangeDocumentLink').add(
+      HttpApiEndpoint.post('executeChangeDocumentLink', '/core/actions/change-document-link', {
+        error: identityErrors,
+        headers: IdentityRequestHeadersSchema,
+        payload: ChangeDocumentLinkRequestSchema,
+        success: ChangeDocumentLinkResultSchema,
       }),
     ),
   )

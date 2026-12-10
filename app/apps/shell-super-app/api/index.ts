@@ -67,6 +67,7 @@ import {
   tenantThemeRead,
   saveTenantThemeAction,
   attachTenantThemeAction,
+  changeDocumentLinkAction,
 } from '@app/core-runtime';
 import { TenantThemeKitLive } from '@app/core-runtime/themes/kit';
 import {
@@ -309,6 +310,9 @@ import { ApiKeyService, ApiKeyServiceLive } from './auth/api-key-service.ts';
 
 // @ontos-core-action attach-tenant-theme
 // attachTenantThemeAction is imported once by the host root
+
+// @ontos-core-action change-document-link
+// changeDocumentLinkAction is imported once by the host root
 // @ontos-codesmith-core-action-server-imports:end
 import type { ApiKeyProviderError } from './auth/api-key-service.ts';
 import { StaffAuthenticationNamespaceRegistryLive } from './auth/authentication-namespace-registry.ts';
@@ -3073,6 +3077,54 @@ const coreActionAttachTenantThemeGroupLive = HttpApiBuilder.group(
       ),
     ),
 );
+
+// @ontos-core-action change-document-link
+const coreActionChangeDocumentLinkProblem = (
+  error: ActionCoreError | typeof changeDocumentLinkAction.descriptor.domainErrorSchema.Type,
+): IdentityProblem =>
+  Schema.is(changeDocumentLinkAction.descriptor.domainErrorSchema)(error)
+    ? Match.value(error).pipe(
+        Match.tags({
+          MediaAssetNotFound: shellTargetNotFoundProblem,
+          MediaUnavailable: shellCapabilityUnavailableProblem,
+        }),
+        Match.exhaustive,
+      )
+    : identityProblem(error);
+
+const coreActionChangeDocumentLinkGroupLive = HttpApiBuilder.group(
+  ShellAuthenticationApi,
+  'coreActionChangeDocumentLink',
+  (handlers) =>
+    handlers.handle('executeChangeDocumentLink', ({ headers, payload, request }) =>
+      Effect.gen(function* executeChangeDocumentLinkCoreAction() {
+        const authentication = yield* AuthenticationService;
+        const resolved = yield* authentication
+          .resolveTenantContext(requestHeaders(request.headers))
+          .pipe(Effect.catch((error) => pipe(error, identityProblem, failIdentityProblem)));
+        yield* forwardSetCookieHeaders(resolved.setCookieHeaders);
+        if (resolved.state !== 'authenticated') {
+          return yield* failIdentityProblem(shellAuthenticationRequiredProblem());
+        }
+        const idempotencyKey = yield* requiredIdempotencyKey(headers);
+        const correlationId = correlationFromRequest(request);
+        const runtime = yield* ActionRuntime;
+        return yield* runtime
+          .runAction({
+            payload,
+            principal: resolved.principal,
+            registration: changeDocumentLinkAction,
+            savedReply: 'answer',
+            transport: { correlationId, idempotencyKey },
+          })
+          .pipe(Effect.catch((error) => pipe(error, coreActionChangeDocumentLinkProblem, failIdentityProblem)));
+      }).pipe(
+        recoverUnexpectedDefect(request, 'Unexpected Shell Core Action defect', () =>
+          failIdentityProblem(shellInternalProblem()),
+        ),
+      ),
+    ),
+);
 // @ontos-codesmith-core-action-server-groups:end
 
 /**
@@ -3316,6 +3368,9 @@ const coreMediaRestoreHoldLive = mediaRestoreHoldLayer();
 /** The metadata Read and the rename Action are withheld for a held tenant like the byte routes (#1792). */
 const coreReadAssetMetadataHeldGroupLive = coreReadAssetMetadataGroupLive.pipe(Layer.provide(coreMediaRestoreHoldLive));
 const coreActionRenameDisplayFilenameHeldGroupLive = coreActionRenameDisplayFilenameGroupLive.pipe(
+  Layer.provide(coreMediaRestoreHoldLive),
+);
+const coreActionChangeDocumentLinkHeldGroupLive = coreActionChangeDocumentLinkGroupLive.pipe(
   Layer.provide(coreMediaRestoreHoldLive),
 );
 
@@ -4034,6 +4089,9 @@ export const makeShellAuthenticationApiRuntime = (
 
     // @ontos-core-action attach-tenant-theme
     coreActionAttachTenantThemeGroupLive,
+
+    // @ontos-core-action change-document-link
+    coreActionChangeDocumentLinkHeldGroupLive,
     // @ontos-codesmith-core-action-server-layers:end
     coreMediaDownloadHandlersLive,
     coreMediaUploadHandlersLive,

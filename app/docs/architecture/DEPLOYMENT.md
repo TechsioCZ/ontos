@@ -656,11 +656,13 @@ A Core system workload key is refused by name, and the whole file with it:
 <!-- core-system-workload-keys -->
 
 ```text
+core.media.catalog-document-download
 core.media.integrity
 ```
 
 Only `core.identity.change-system-workload-enrollment` binds it: a tenant administrator runs it with `ENROLL` for the
-module and the key (for the key above, [Core Media](CORE_MEDIA.md#enrolling-the-integrity-principal)). The same
+module and the key (see [Core Media](CORE_MEDIA.md#enrolling-the-integrity-principal) and
+[the document owner](CORE_MEDIA.md#the-document-owner-download)). The same
 Action enrolls the system workloads an installed module declares in its manifest.
 
 | Value                                                                        | Who provides it                                                                                                |

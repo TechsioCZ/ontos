@@ -151,6 +151,7 @@ it('publishes authentication, identity lifecycle, and gateway operations', () =>
     executeAccessApproval: '/shell/access/approvals/execute',
     executeAssetMetadata: '/core/reads/asset-metadata',
     executeAttachTenantTheme: '/core/actions/attach-tenant-theme',
+    executeChangeDocumentLink: '/core/actions/change-document-link',
     executeConfirmAsset: '/core/actions/confirm-asset',
     executeLegalEntityDetail: '/core/reads/legal-entity-detail',
     executeRenameDisplayFilename: '/core/actions/rename-display-filename',

@@ -995,6 +995,7 @@ export { activatePrincipalBindingAction } from './modules/actions/activate-princ
 export { attachTenantThemeAction } from './modules/actions/attach-tenant-theme.action.ts';
 export { bindManagedApiKeyAction } from './modules/actions/bind-managed-api-key.action.ts';
 export { bindSelfApiKeyAction } from './modules/actions/bind-self-api-key.action.ts';
+export { changeDocumentLinkAction } from './modules/actions/change-document-link.action.ts';
 export { changePrincipalBindingStatusAction } from './modules/actions/change-principal-binding-status.action.ts';
 export { changePrincipalStatusAction } from './modules/actions/change-principal-status.action.ts';
 export { changeSystemWorkloadEnrollmentAction } from './modules/actions/change-system-workload-enrollment.action.ts';

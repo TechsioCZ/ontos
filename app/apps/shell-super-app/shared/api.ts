@@ -198,6 +198,9 @@ export const ShellAuthenticationApi = HttpApi.make('shellAuthenticationApi')
 
   // @ontos-core-action attach-tenant-theme
   .add(ShellBrowserApi.groups.coreActionAttachTenantTheme)
+
+  // @ontos-core-action change-document-link
+  .add(ShellBrowserApi.groups.coreActionChangeDocumentLink)
   // @ontos-codesmith-core-action-server-api-groups:end
   .add(ShellBrowserApi.groups.coreMediaDownload)
   .add(ShellBrowserApi.groups.coreHostedOperations)

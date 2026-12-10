@@ -129,9 +129,10 @@ it('exposes no storage location, provider or key in either Action payload or res
   }
 });
 
-it('adds only the upload legs, the display-name rename and the integrity record as Core Media Actions: no delete or link', () => {
+it('adds only the upload legs, the rename, the integrity record and the document link as Core Media Actions: no delete', () => {
   const mediaActions = coreActionCatalog.filter(({ owningModuleKey }) => owningModuleKey === 'core.media');
   expect(mediaActions.map(({ actionKey }) => actionKey).toSorted()).toEqual([
+    'core.media.change-document-link',
     'core.media.confirm-asset',
     'core.media.record-asset-integrity-failure',
     'core.media.rename-display-filename',

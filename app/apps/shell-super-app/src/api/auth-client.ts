@@ -91,6 +91,13 @@ import type { SaveTenantThemePayload, SaveTenantThemeResult } from '../../shared
 // @ontos-core-action attach-tenant-theme
 import { encodeAttachTenantThemePayload } from '../../shared/core-actions/attach-tenant-theme.ts';
 import type { AttachTenantThemePayload } from '../../shared/core-actions/attach-tenant-theme.ts';
+
+// @ontos-core-action change-document-link
+import { encodeChangeDocumentLinkPayload } from '../../shared/core-actions/change-document-link.ts';
+import type {
+  ChangeDocumentLinkPayload,
+  ChangeDocumentLinkResult,
+} from '../../shared/core-actions/change-document-link.ts';
 // @ontos-codesmith-core-action-client-imports:end
 import type {
   AvailableLegalEntitiesResponse,
@@ -593,6 +600,22 @@ export const executeAttachTenantTheme = (
       ),
     ),
     Effect.tap(() => announceTenantThemeChange),
+  );
+
+// @ontos-core-action change-document-link
+export const executeChangeDocumentLink = (
+  payload: ChangeDocumentLinkPayload,
+  options: IdentityClientOptions,
+): Effect.Effect<ChangeDocumentLinkResult, IdentityClientError> =>
+  encodeChangeDocumentLinkPayload(payload).pipe(
+    Effect.flatMap((encoded) =>
+      invokeShellAuthenticationClient(options, (client) =>
+        client.coreActionChangeDocumentLink.executeChangeDocumentLink({
+          headers: identityHeaders(options),
+          payload: encoded,
+        }),
+      ),
+    ),
   );
 // @ontos-codesmith-core-action-client-operations:end
 

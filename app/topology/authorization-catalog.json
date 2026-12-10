@@ -17182,6 +17182,36 @@
             "role": "action",
             "scope": "system"
           }
+        },
+        {
+          "accessDeclaration": {
+            "key": "core.media.document-link.change",
+            "kind": "action",
+            "modes": [
+              "run",
+              "propose",
+              "approve"
+            ],
+            "placement": {
+              "group": "media",
+              "level": "extended"
+            },
+            "risk": "critical",
+            "selectors": [
+              "all"
+            ]
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "core.media.change-document-link",
+            "moduleKey": "core.media",
+            "role": "action",
+            "scope": "system"
+          }
         }
       ],
       "moduleId": "core.media"
