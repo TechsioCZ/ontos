@@ -4532,6 +4532,14 @@ it.live(
             expect(authority?.revision).toBe(current.composition.revision);
             expect(authority?.phase).toBe('active');
             expect(authority?.durableWorkAdmission).toBe('open');
+            // Party writes staff entries for the Parties it creates, so the tenant's staff corpus is provisioned
+            // for the published Composition as an activation leaves it.
+            yield* provisionFixtureStaffSearch({
+              adminConnectionString: Redacted.make(connections.admin.connectionString),
+              principalId: fixture.core.manager.principalId,
+              snapshot: approved,
+              tenantId: fixture.core.tenantId,
+            });
 
             yield* grantNativeIdentityAdministration(fixture.core);
             const crypto = yield* SecureRandom.SecureRandom;
@@ -5324,6 +5332,14 @@ it.live(
             expect(authority?.revision).toBe(current.composition.revision);
             expect(authority?.phase).toBe('active');
             expect(authority?.durableWorkAdmission).toBe('open');
+            // Party writes staff entries for the Parties it creates, so the tenant's staff corpus is provisioned
+            // for the published Composition as an activation leaves it.
+            yield* provisionFixtureStaffSearch({
+              adminConnectionString: Redacted.make(connections.admin.connectionString),
+              principalId: fixture.core.manager.principalId,
+              snapshot: approved,
+              tenantId: fixture.core.tenantId,
+            });
 
             yield* grantNativeIdentityAdministration(fixture.core);
             const crypto = yield* SecureRandom.SecureRandom;
