@@ -1806,10 +1806,13 @@ it.layer(writeStorageLayer, { excludeTestServices: true, timeout: '300 seconds' 
           );
         const expected = yield* answers(oracle);
         expect(yield* answers(postgres)).toEqual(expected);
-        // The red filter admits only entries where every path is red: uniform and inherited.
+        // The red filter holds on one member path: the uniform, inherited, partial and varying entries have one,
+        // the memberless blue and the absent entry none.
         expect(expected[0]?.hits).toEqual([
           `${partyUnit.resourceType}/inherited:Souhrn inherited`,
+          `${partyUnit.resourceType}/partial:Souhrn partial`,
           `${partyUnit.resourceType}/uniform:Souhrn uniform`,
+          `${partyUnit.resourceType}/varying:Souhrn varying`,
         ]);
       }),
     );
