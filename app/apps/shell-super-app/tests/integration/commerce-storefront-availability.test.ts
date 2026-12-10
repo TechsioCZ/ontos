@@ -231,9 +231,9 @@ const stockedWorld = Effect.fn(function* stockedWorld(accessCase: AccessAdminCas
 const commitmentsOf = Effect.fn(function* commitmentsOf(accessCase: AccessAdminCase) {
   const rows = yield* accessCase.admin
     .unsafe<{ readonly commitments: string }>(
-      `select (select count(*) from inventory.reservation_create_effects)
+      `select ((select count(*) from inventory.reservation_create_effects)
             + (select count(*) from inventory.reservation_confirmations)
-            + (select count(*) from inventory.commitment_protections) as commitments`,
+            + (select count(*) from inventory.commitment_protections))::text as commitments`,
     )
     .pipe(Effect.orDie);
   return rows[0]?.commitments;
@@ -433,12 +433,13 @@ const claimsNothingAsDeployed = withAccessAdminCase((accessCase) =>
         outcome: 'INDETERMINATE',
         reservationProof: 'NOT_PROVIDED',
       });
-      // Inventory's facts were reached: the same stock is short for 5, which no unreached owner could tell.
-      const short = yield* decide(stocked, '5');
-      expect(short.outcome).toBe('INDETERMINATE');
-      expect(short.reasons).toContain('INSUFFICIENT_REUSABLE_QUANTITY');
-      expect(covered.reasons).not.toContain('SOURCE_UNAVAILABLE');
+      /*
+       * `INDETERMINATE`, not `SOURCE_UNAVAILABLE`: Catalog stated the meaning and Inventory answered, and only the
+       * owners' verification failed. A Variant with no binding does not get that far.
+       */
+      expect(covered.reasons).toStrictEqual(['INDETERMINATE']);
       expect((yield* decide(unbound, '1')).reasons).toStrictEqual(['SOURCE_UNAVAILABLE']);
+      expect(yield* commitmentsOf(accessCase)).toBe('0');
     }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
   ),
 );
