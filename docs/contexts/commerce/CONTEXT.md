@@ -173,9 +173,9 @@ Entity, Price or a visitor's Permission.
 _Avoid_: Storefront Client Binding, hostname as Market or customer authority.
 
 **Storefront Route Target** — Explicit typed subject of a Storefront page: a Product, Product
-Category or Content with its exact page use; its identity persists when Current public use is
-unavailable. A Variant can be an exact choice within a Product page; a homepage is the Storefront
-presentation root, not a new Catalog or Content Resource.
+Category, Content with its approved page use and exact **Content Scope**, or the Storefront's
+own homepage root. Its identity persists when Current public use is unavailable; a Variant
+is a choice within a Product page, and the homepage is not a Catalog or Content Resource.
 _Avoid_: slug as Resource identity, unqualified Category, implicit Content use.
 
 **Storefront Address Assignment** — Durable, authorized association of a public address with an
@@ -210,16 +210,23 @@ _Avoid_: Resource Alias used for a URL change, reusable slug, automatic alias ex
 approved usable replacement. It preserves the historical address reservation and is distinct from
 Content Withdrawal, missing translation, denied visibility or an owner outage.
 
-**Storefront URL Resolution** — Current result establishing whether an exact Storefront Route Target
-has a safely usable address for the requested Storefront, actual language and disclosure context.
-Each Content language representation requires its own explicit Content Variant Selection for the
-same page use, without automatic substitution by language or scope.
+**Storefront URL Resolution** — Current, purpose-scoped result establishing whether an exact
+**Storefront Route Target** has a safely usable address for the requested **Storefront
+Application**, actual language and authorized disclosure context, including commercial context
+where material. Each Content language representation requires its own explicit **Content
+Variant Selection** for the approved page use and exact **Content Scope**, without automatic
+substitution by language or scope.
 
 **Storefront Site Scope** — An explicitly approved public host and applicable path boundary of one
 **Storefront Application**, within which eligible public representations in their actual languages
 are determined. It remains distinguishable when no representation is currently eligible; it is
 not the eligible set, a Commerce Market or a separate application identity.
 _Avoid_: whole Tenant as site, all hosts of an application as one implicit publication scope.
+
+**Storefront Address Inventory** — Owner-governed set of **Storefront Address Assignments** and
+their relevant address dispositions in an explicitly authorized scope. Completeness of this set
+does not by itself prove completeness of currently disclosable, indexable or purchasable targets.
+_Avoid_: Product listing as complete URL inventory, public eligible set as the durable address state.
 
 ## Commerce Search
 
@@ -967,9 +974,15 @@ Its position and the relationships that give it meaning, such as which Product a
 comparison value, are part of the Content Revision. A separately selected block has its own variant
 and revision.
 
+**Content Scope** — The Tenant, a specified Channel in that Tenant, or a specified **Storefront
+Application** in a Channel within that Tenant, identifying a variant's intended applicability
+or a selection's exact target. A scope is not a Commerce Market, language, hostname or permission.
+_Avoid_: implicit scope precedence, host as scope authority, scope as publication or access grant.
+
 **Content Variant Selection** — The Tenant's explicit choice of one Content Variant, or none, for a
-particular use, actual language and target scope. Several uses may select the same shared variant.
-An absent or unusable selection authorizes no substitution by language, scope or publication date.
+particular use, actual language and exact target **Content Scope**. Several uses may select the
+same shared variant; an absent or unusable selection authorizes no substitution by language,
+scope or publication date.
 
 **Content Publication** — The authorized release of one exact Content Revision for its variant.
 At most one revision is published as Current per variant. A new draft leaves that revision in place. Public use also requires a matching Content Variant Selection.
