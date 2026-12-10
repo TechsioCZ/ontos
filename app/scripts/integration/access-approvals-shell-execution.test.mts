@@ -486,6 +486,9 @@ it.layer(Layer.mergeAll(templateDatabaseLayer, NodeServices.layer), {
           const approved = yield* approve(world, proposalId);
           expect(approved.status).toBe('approved');
           expect(approved.execution).toEqual({ available: true, reason: 'ready' });
+          // The approver sees which brand they approved; the other fields stay redacted.
+          expect(approved.command.fields.map(({ label }) => label)).toEqual(['Brand name', 'Brand ID']);
+          expect(approved.command.redactedFieldCount).toBe(2);
           const mandateId = yield* mandateOf(accessCase, proposalId);
 
           // The requester, another fully entitled person and another tenant cannot run it.
@@ -566,8 +569,31 @@ it.layer(Layer.mergeAll(templateDatabaseLayer, NodeServices.layer), {
           });
           expect(expiredDirect.status, expiredDirect.text).toBe(403);
 
+          // Executions that race each other run the command once and all answer.
+          const raced = yield* propose(world, accessCase);
+          yield* approve(world, raced.proposalId);
+          const racedMandateId = yield* mandateOf(accessCase, raced.proposalId);
+          const direct = () =>
+            world.callCatalog('owner', `${CREATE_BRAND}/execute-approved`, { mandateId: racedMandateId });
+          const replies = yield* Effect.all(
+            [
+              execute(world, 'owner', raced.proposalId),
+              execute(world, 'owner', raced.proposalId),
+              execute(world, 'owner', raced.proposalId),
+              direct(),
+              direct(),
+            ],
+            { concurrency: 'unbounded' },
+          );
+          expect(replies.map(({ status }) => status)).toEqual(replies.map(() => 200));
+          expect(yield* brandsOf(accessCase)).toBe(2);
+
+          // Two approvals under one incarnation: one is refused while revoked, the other only meets the reassignment.
           const revoked = yield* propose(world, accessCase);
           yield* approve(world, revoked.proposalId);
+          const reassigned = yield* propose(world, accessCase);
+          yield* approve(world, reassigned.proposalId);
+          const reassignedMandateId = yield* mandateOf(accessCase, reassigned.proposalId);
           const revokedMandateId = yield* mandateOf(accessCase, revoked.proposalId);
           yield* accessCase.admin.unsafe(
             `update core.access_assignments set status = 'revoked'
@@ -586,14 +612,14 @@ it.layer(Layer.mergeAll(templateDatabaseLayer, NodeServices.layer), {
             modes: ['approve', 'run'],
             persona: 'owner',
           });
-          const afterReassign = yield* execute(world, 'owner', revoked.proposalId);
+          const afterReassign = yield* execute(world, 'owner', reassigned.proposalId);
           expect(afterReassign.status, afterReassign.text).toBe(403);
           const reassignDirect = yield* world.callCatalog('owner', `${CREATE_BRAND}/execute-approved`, {
-            mandateId: revokedMandateId,
+            mandateId: reassignedMandateId,
           });
           expect(reassignDirect.status, reassignDirect.text).toBe(403);
-          // Still only the one brand the one valid approval created.
-          expect(yield* brandsOf(accessCase)).toBe(1);
+          // Still only the two brands the two valid approvals created.
+          expect(yield* brandsOf(accessCase)).toBe(2);
         }),
       ).pipe(Effect.provide(platform)),
     ),

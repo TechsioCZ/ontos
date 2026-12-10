@@ -1,3 +1,4 @@
+import { createBrandApprovalFields } from '@app/catalog/api/client';
 import type { OperationalScope } from '@app/core-runtime';
 import { frozenCommandAmount } from '@app/core-runtime/access/approvals/governed-amount';
 import type { GovernedAmountDescriptor } from '@app/core-runtime/access/approvals/governed-amount';
@@ -41,9 +42,9 @@ import { publishedDeclaration, releaseReader } from './explain.ts';
  * - **Nothing executes here.** The inbox binds no owner transaction, so Core's `execute` is
  *   unavailable from this seam. An approved command runs at its owner, through the closed relay of
  *   `approvals-execution-relay.ts` (P6).
- * - **The preview shows no payload field.** Core does not yet publish which fields of a frozen command
- *   are safe to show, so every field is counted as redacted and the screen shows the Action, the
- *   capability, the digest and the target. Nothing a person could misread as the full command is shown.
+ * - **The preview shows only what an owner declares.** Core publishes no safe-field list, so an owner
+ *   names the fields of its own executable command; every other field is counted as redacted. Nothing a
+ *   person could misread as the full command is shown.
  * - **The governed amount comes from the owner Action** (O18). A command whose Action this process
  *   registers is resolved by `frozenCommandAmount` with that registration. A command of an Action this
  *   process does not hold is resolved only when the published declaration names no amount at all;
@@ -170,6 +171,9 @@ const boundOf = (witness: ApprovalWitness): BoundWitness => ({
 
 /** A frozen payload's top-level fields; each one is counted as redacted on the screen. */
 const decodePayloadFields = Schema.decodeUnknownOption(Schema.Record(Schema.String, Schema.Json));
+
+/** The owner's declaration per executable Action; an Action without one shows no payload field. */
+const approvalFieldsOf = new Map([['commerce.catalog.create-brand', createBrandApprovalFields]]);
 
 /* ------------------------------------------------------------------------------------------------
  * The two live ports
@@ -317,15 +321,19 @@ const liveCommands = Effect.gen(function* liveApprovalsCommands() {
         return Option.none<ApprovalCommandPreview>();
       }
       const record = stored.value;
+      const fields = Option.fromUndefinedOr(approvalFieldsOf.get(record.actionKey)).pipe(
+        Option.flatMap((fieldsOf) => fieldsOf(record.command.payload)),
+        Option.getOrElse(() => []),
+      );
       const base: ApprovalCommandPreview = {
         actionKey: record.actionKey,
         capabilityKey: record.command.capabilityKey,
         digestShort: record.commandDigest.slice(0, 12),
-        fields: [],
+        fields,
         frozenAt: stored.value.frozenAt,
         redactedFieldCount: Option.match(decodePayloadFields(record.command.payload), {
           onNone: () => 1,
-          onSome: (fields) => Object.keys(fields).length,
+          onSome: (payload) => Object.keys(payload).length - fields.length,
         }),
       };
       const { target } = record.command;
