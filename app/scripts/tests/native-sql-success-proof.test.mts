@@ -462,7 +462,7 @@ it.effect('keeps trusted capture facts private when public map storage is replac
 const coreDatabaseDirectory = `${nodePath.resolve(import.meta.dirname, '../../packages/core-runtime/src/db')}/`;
 const coreDatabaseModule = (name: string) => {
   const file = `${coreDatabaseDirectory}${name}`;
-  const source = readFileSync(file, 'utf-8');
+  const source = readFileSync(file, 'utf-8').replaceAll('\r\n', '\n');
   return {
     module: (text: string) => ({ file, program: parseSync(file, text).program, source: text }),
     source,
@@ -475,6 +475,9 @@ it.each(['database-client.ts', 'session-identity.ts', 'transaction-io-guard.ts']
   (name) => {
     const { module, source } = coreDatabaseModule(name);
     expect(isReviewedCoreDatabaseGuardModule(module(source), coreDatabaseDirectory), reviewDigest(name)).toBe(true);
+    expect(isReviewedCoreDatabaseGuardModule(module(source.replaceAll('\n', '\r\n')), coreDatabaseDirectory)).toBe(
+      true,
+    );
     expect(isReviewedCoreDatabaseGuardModule(module(source), '/elsewhere/packages/core-runtime/src/db/')).toBe(false);
     expect(
       isReviewedCoreDatabaseGuardModule(module(`${source}\nexport const appended = 1;`), coreDatabaseDirectory),
@@ -485,14 +488,12 @@ it("pins Core's reviewed pool configuration without exempting its code from the 
   const name = 'pool-configuration.ts';
   const { module, source } = coreDatabaseModule(name);
   expect(isReviewedCoreDatabaseModule(module(source), coreDatabaseDirectory), reviewDigest(name)).toBe(true);
+  expect(isReviewedCoreDatabaseModule(module(source.replaceAll('\n', '\r\n')), coreDatabaseDirectory)).toBe(true);
   expect(isReviewedCoreDatabaseModule(module(source), '/elsewhere/packages/core-runtime/src/db/')).toBe(false);
   expect(
     isReviewedCoreDatabaseModule(
       module(
-        source.replace(
-          'const startupParameters: Record<string, string> = {};',
-          "const startupParameters: Record<string, string> = { search_path: 'attacker' };",
-        ),
+        source.replace('startupParameters,', "startupParameters: { ...startupParameters, search_path: 'attacker' },"),
       ),
       coreDatabaseDirectory,
     ),

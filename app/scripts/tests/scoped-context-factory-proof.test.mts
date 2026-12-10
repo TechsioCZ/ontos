@@ -3541,15 +3541,11 @@ const poolConfigurationEdits = {
   'pool configuration with a reworded comment': (source: string) =>
     replaceOnce(
       source,
-      '/** The native pool opens at most ten connections',
-      '/** The native pool opens up to ten connections',
+      '* One pool a host opens on the shared PostgreSQL node.',
+      '* One explicitly configured host pool on the shared PostgreSQL node.',
     ),
   'pool configuration with a search_path startup parameter': (source: string) =>
-    replaceOnce(
-      source,
-      'const startupParameters: Record<string, string> = {};',
-      "const startupParameters: Record<string, string> = { search_path: 'attacker' };",
-    ),
+    replaceOnce(source, 'startupParameters,', "startupParameters: { ...startupParameters, search_path: 'attacker' },"),
 } satisfies Readonly<Record<string, (source: string) => string>>;
 /** The named pool configuration edit, or the unchanged source. */
 const poolConfigurationEdit = (name: string): ((source: string) => string) =>
@@ -3583,11 +3579,18 @@ it.effect.each([
       : coreDb;
     const clientFile = nodePath.join(db, 'client.ts');
     const poolFile = nodePath.join(db, 'pool-configuration.ts');
-    const original = yield* Effect.tryPromise(() => readFile(nodePath.join(coreDb, 'client.ts'), 'utf-8'));
+    const original = (yield* Effect.tryPromise(() => readFile(nodePath.join(coreDb, 'client.ts'), 'utf-8'))).replaceAll(
+      '\r\n',
+      '\n',
+    );
     const clientSource = guardedPoolEdit(name)?.(original) ?? original;
-    let poolSource = yield* Effect.tryPromise(() => readFile(nodePath.join(coreDb, 'pool-configuration.ts'), 'utf-8'));
+    let poolSource = (yield* Effect.tryPromise(() =>
+      readFile(nodePath.join(coreDb, 'pool-configuration.ts'), 'utf-8'),
+    )).replaceAll('\r\n', '\n');
     poolSource = poolConfigurationEdit(name)(poolSource);
-    let errorSource = yield* Effect.tryPromise(() => readFile(nodePath.join(coreDb, 'connection-error.ts'), 'utf-8'));
+    let errorSource = (yield* Effect.tryPromise(() =>
+      readFile(nodePath.join(coreDb, 'connection-error.ts'), 'utf-8'),
+    )).replaceAll('\r\n', '\n');
     if (name === 'counterfeit error native') {
       errorSource = errorSource.replace("from 'effect'", "from 'counterfeit'");
     }
@@ -3623,7 +3626,9 @@ it.effect.each([
       [nodePath.join(db, 'foreign-guard.ts'), foreignGuardSource],
     ]);
     for (const guard of coreDatabaseGuardFiles) {
-      const source = yield* Effect.tryPromise(() => readFile(nodePath.join(coreDb, `${guard}.ts`), 'utf-8'));
+      const source = (yield* Effect.tryPromise(() =>
+        readFile(nodePath.join(coreDb, `${guard}.ts`), 'utf-8'),
+      )).replaceAll('\r\n', '\n');
       const edited = guardModuleEdit(name, guard)?.(source) ?? source;
       snapshot.set(
         nodePath.join(db, `${guard}.ts`),
@@ -3815,7 +3820,7 @@ it.effect.each([
     const snapshot = sources();
     for (const name of ['client', 'pool-configuration', 'connection-error', 'config', ...coreDatabaseGuardFiles]) {
       const file = nodePath.join(app, `packages/core-runtime/src/db/${name}.ts`);
-      const source = yield* Effect.tryPromise(() => readFile(file, 'utf-8'));
+      const source = (yield* Effect.tryPromise(() => readFile(file, 'utf-8'))).replaceAll('\r\n', '\n');
       snapshot.set(file, sqlRootConfigSource(source, name, variant));
     }
     const acquisition = 'Effect.gen(function*(){return yield* CoreDatabase})';

@@ -352,13 +352,13 @@ const coreDatabaseExports = new Map([
 /**
  * Security fence: guarded Core pool. The proofs do not close the guard modules' own code (Proxy traps, session
  * state, the shared-pool registry); they trust it only as the exact reviewed source. Each digest is SHA-256 over the
- * module's source text, so any change (a no-op guard, a skipped role query, injected codecs, an appended statement,
+ * module's source text with Git's LF line endings, so any change (a no-op guard, a skipped role query, injected codecs, an appended statement,
  * and equally a reworded comment) fails closed until the guard is reviewed again and its digest updated here.
  */
 const reviewedCoreDatabaseGuardModules = new Map([
-  ['database-client.ts', '227325c0b8730b20cd2363ea1796af5876e826353af3d548ed127ba8803cf111'],
-  ['session-identity.ts', 'f3f193b79b717163ec79197fb3db7abc829a86d6939c13cab5e6f374fca01223'],
-  [transactionIoGuardModule, '64121170dc1b892e24d799d513a70adf4253dc0041959295ac35c99393f2e380'],
+  ['database-client.ts', 'f16577efbfa3c4e80938f57b2767f15ee883e703f003d4f97b824d19d23fc827'],
+  ['session-identity.ts', 'ce3f96c2390a56dd536cfa69fa5aeebc5b881326071931185bbcdd72f8602674'],
+  [transactionIoGuardModule, '4458949cd8fd162895635fd3414ed0b2bd8521ec9e400f33d77aefca7657df3b'],
 ]);
 /**
  * Security fence: guarded Core pool. Core's pool configuration decides every setting of the guarded pool (URL,
@@ -366,7 +366,7 @@ const reviewedCoreDatabaseGuardModules = new Map([
  * the exact reviewed source too. Unlike the guard modules its own code is still proved like any other Core module.
  */
 const reviewedCorePoolConfigurationModule = 'pool-configuration.ts';
-const reviewedCorePoolConfigurationDigest = '2cf48adda3fdfca78de4dcf4fe1af76f6e5376cf8fbffded9d7e0462ea00f761';
+const reviewedCorePoolConfigurationDigest = '32609dae05e6e3ce3222c3338c69537efeebb1546140e00c8917007289cda4ba';
 const reviewedCoreDatabaseModules = new Map([
   ...reviewedCoreDatabaseGuardModules,
   [reviewedCorePoolConfigurationModule, reviewedCorePoolConfigurationDigest],
@@ -388,7 +388,7 @@ export const isReviewedCoreDatabaseModule = (
   }
   let matches = reviewedSources.get(module.program);
   if (matches === undefined) {
-    matches = createHash('sha256').update(module.source).digest('hex') === reviewed;
+    matches = createHash('sha256').update(module.source.replaceAll('\r\n', '\n')).digest('hex') === reviewed;
     reviewedSources.set(module.program, matches);
   }
   return matches;

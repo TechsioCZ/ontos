@@ -25,7 +25,7 @@ const loadSources = Effect.fn(function* loadActualDependencyClosure() {
       return;
     }
     const source = yield* Effect.promise(() => readSource(path.join(root, file), 'utf-8'));
-    sources.set(file, source);
+    sources.set(file, source.replaceAll('\r\n', '\n'));
     for (const statement of parseSync(file, source).program.body) {
       if (statement.type !== 'ImportDeclaration' || !statement.source.value.startsWith('.')) {
         continue;
