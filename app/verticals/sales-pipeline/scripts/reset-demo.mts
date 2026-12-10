@@ -2,7 +2,8 @@
 // Contract: app/scripts/demo/reset-demo.mts spawns this script with `--sales-demo`, DATABASE_ADMIN_URL
 // and DEMO_RESET_PROFILE=sales in the environment, in a fixed owner order. Opportunities come from the shared
 // plan in app/scripts/demo/sales-plan.mts; IDs come from demoId() in app/scripts/demo/fixture-ids.mts. This script
-// writes only the sales-pipeline state row of the demo tenant (revision 0).
+// writes only sales-pipeline state rows of the demo tenant (revision 0): the planned opportunities of the commercial
+// company, and an empty pipeline for Nájempark, whose reviewed cases the local business fixtures seed afterwards.
 import { NodeRuntime, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
@@ -10,7 +11,12 @@ import { Command, Flag } from 'effect/cli';
 import { Config, ConfigProvider, Console, DateTime, Effect, Layer, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 
-import { demoId, demoLegalEntityId, demoTenantId } from '../../../scripts/demo/fixture-ids.mts';
+import {
+  demoId,
+  demoLegalEntityId,
+  demoTenantId,
+  rentalDemoLegalEntityId,
+} from '../../../scripts/demo/fixture-ids.mts';
 import type { PlannedOpportunity } from '../../../scripts/demo/sales-plan.mts';
 import { opportunities, productByKey, snapshotPriceMinor } from '../../../scripts/demo/sales-plan.mts';
 import { SalesPipelineStateSchema } from '../shared/apis/records.ts';
@@ -123,14 +129,17 @@ const AdminDatabaseLive = Layer.effect(
   }),
 ).pipe(Layer.provide(Reactivity.layer));
 
-const writeState = Effect.fn('SalesPipeline.writeDemoState')(function* writeDemoState(state: SalesPipelineState) {
+const writeCompanyState = Effect.fn('SalesPipeline.writeCompanyState')(function* writeCompanyState(
+  legalEntityId: string,
+  state: SalesPipelineState,
+) {
   const encoded = yield* Schema.encodeEffect(SalesPipelineStateSchema)(state);
   const db = yield* makeWithDefaults({ relations: salesPipelineRelations });
   const now = yield* DateTime.now;
   yield* db
     .insert(salesPipelineStates)
     .values({
-      legalEntityId: demoLegalEntityId,
+      legalEntityId,
       revision: 0,
       state: encoded,
       tenantId: demoTenantId,
@@ -140,7 +149,17 @@ const writeState = Effect.fn('SalesPipeline.writeDemoState')(function* writeDemo
       set: { revision: 0, state: encoded, updatedAt: DateTime.toDateUtc(now) },
       target: [salesPipelineStates.tenantId, salesPipelineStates.legalEntityId],
     });
+});
+
+const writeState = Effect.fn('SalesPipeline.writeDemoState')(function* writeDemoState(state: SalesPipelineState) {
+  yield* writeCompanyState(demoLegalEntityId, state);
   yield* Console.log(`sales-pipeline demo state reset to revision 0: ${summarize(state)}`);
+  // Nájempark's baseline is exactly the reviewed cases the business fixtures add; nothing an earlier seed left stays.
+  yield* writeCompanyState(
+    rentalDemoLegalEntityId,
+    yield* Schema.decodeUnknownEffect(SalesPipelineStateSchema)({ opportunities: [] }),
+  );
+  yield* Console.log('sales-pipeline Nájempark state reset to revision 0: no opportunities');
 });
 
 const writeDemoState = (state: SalesPipelineState) =>
