@@ -311,55 +311,49 @@ export interface ShopperOptions extends OperationOptions {
   readonly shopper?: Shopper;
 }
 const OwnerStatusSchema = Schema.Int.check(Schema.isBetween({ maximum: 599, minimum: 200 }));
-const OwnerAnswerSchema = Schema.Struct({
-  body: Schema.optionalKey(Schema.Json),
-  location: Schema.optionalKey(Schema.String),
-  retryAfter: Schema.optionalKey(Schema.String),
-  status: OwnerStatusSchema,
-});
-type OwnerAnswer = typeof OwnerAnswerSchema.Type;
-/** The edge states the owner's status and portal cookies ahead of the body (`ontos-owner-*`). */
+/**
+ * The edge answers a relayed owner request `200` with the owner's own body and states the owner's answer ahead of it
+ * (`ontos-owner-*`): its status, its portal cookies, its `Location` and `Retry-After`.
+ */
 const OwnerHeadSchema = Schema.Struct({
+  "ontos-owner-location": Schema.optionalKey(Schema.String),
+  "ontos-owner-retry-after": Schema.optionalKey(Schema.String),
   "ontos-owner-set-cookies": Schema.fromJsonString(Schema.Array(Schema.String)),
   "ontos-owner-status": Schema.NumberFromString.pipe(Schema.decodeTo(OwnerStatusSchema)),
 });
-interface OwnerHead {
-  readonly setCookies: readonly string[];
+type OwnerHead = typeof OwnerHeadSchema.Type;
+/** The owner's answer: its status and its JSON body, absent when it sent none. */
+interface OwnerAnswer {
+  readonly body: Schema.Json | undefined;
   readonly status: number;
 }
 
-/** The owner's status and cookies as the head of the Response the owner sent. */
-const headResponse = ({ setCookies, status }: OwnerHead): Response => {
+/** The owner's status, cookies, location and delay as the head of the Response the owner sent. */
+const ownerHeaders = (head: OwnerHead) => {
   const headers = new Headers();
-  for (const cookie of setCookies) {
+  for (const cookie of head["ontos-owner-set-cookies"]) {
     headers.append("set-cookie", cookie);
   }
-  return new Response(null, {
-    headers,
-    status: [101, 204, 205, 304].includes(status) ? 204 : status,
-  });
+  if (head["ontos-owner-location"] !== undefined) {
+    headers.set("location", head["ontos-owner-location"]);
+  }
+  if (head["ontos-owner-retry-after"] !== undefined) {
+    headers.set("retry-after", head["ontos-owner-retry-after"]);
+  }
+  return headers;
 };
 
+const noBodyStatus = (status: number) => [204, 205, 304].includes(status);
+
 /** The owner's answer as the Response the owner would have sent. */
-const toResponse = (answer: OwnerAnswer, head: OwnerHead): Response => {
-  const headers = new Headers();
-  for (const cookie of head.setCookies) {
-    headers.append("set-cookie", cookie);
-  }
-  if (answer.location !== undefined) {
-    headers.set("location", answer.location);
-  }
-  if (answer.retryAfter !== undefined) {
-    headers.set("retry-after", answer.retryAfter);
-  }
-  const empty = answer.body === undefined || [204, 205, 304].includes(answer.status);
-  if (!empty) {
+const toResponse = (head: OwnerHead, bytes: Uint8Array<ArrayBuffer> | null): Response => {
+  const headers = ownerHeaders(head);
+  const status = head["ontos-owner-status"];
+  const body = bytes === null || bytes.byteLength === 0 || noBodyStatus(status) ? null : bytes;
+  if (body !== null) {
     headers.set("content-type", "application/json");
   }
-  return new Response(empty ? null : JSON.stringify(answer.body), {
-    headers,
-    status: answer.status,
-  });
+  return new Response(body, { headers, status });
 };
 
 const relayHeaders = (token: string, shopper: Shopper) => {
@@ -412,31 +406,31 @@ const relayOwner = Effect.fn("akros.relayOwner")(function* relayOwner(
   }
   const head = response.ok
     ? yield* Schema.decodeUnknownEffect(OwnerHeadSchema)(Object.fromEntries(response.headers)).pipe(
-        Effect.map((stated): OwnerHead => ({
-          setCookies: stated["ontos-owner-set-cookies"],
-          status: stated["ontos-owner-status"],
-        })),
         Effect.mapError(malformed),
       )
     : undefined;
   // Cookies the owner set survive a body this storefront cannot read: they are observed before it is.
   if (head !== undefined && onResponse !== undefined) {
-    yield* onResponse(headResponse(head));
+    yield* onResponse(toResponse(head, null));
   }
+  const ownerStatus = head?.["ontos-owner-status"];
   // An owner's refusal is held to the refusal bound, as when the storefront read the owner itself.
   const bytes = yield* readBytes(response, {
-    maxBytes: head !== undefined && head.status < 400 ? RESPONSE_BYTES : ERROR_BYTES,
+    maxBytes: ownerStatus !== undefined && ownerStatus < 400 ? RESPONSE_BYTES : ERROR_BYTES,
     operation,
   });
-  if (head === undefined) {
+  if (head === undefined || ownerStatus === undefined) {
     const body = yield* parseJson(bytes).pipe(Effect.option);
     return yield* Effect.fail(failure(response, Option.getOrUndefined(body), request.path));
   }
-  const answer = yield* parseJson(bytes).pipe(
-    Effect.flatMap(Schema.decodeUnknownEffect(OwnerAnswerSchema)),
-    Effect.mapError(malformed),
-  );
-  return { answer, response: toResponse(answer, head) };
+  // A successful owner answer must be JSON; a refusal's body is read where it is.
+  const parsed = parseJson(bytes);
+  let body: Schema.Json | undefined;
+  if (bytes.byteLength > 0) {
+    body = ownerStatus < 300 ? yield* parsed : Option.getOrUndefined(yield* Effect.option(parsed));
+  }
+  const answer: OwnerAnswer = { body, status: ownerStatus };
+  return { answer, response: toResponse(head, bytes) };
 });
 
 /** The owner's answer of a read or Action: its JSON body, or its refusal. */
