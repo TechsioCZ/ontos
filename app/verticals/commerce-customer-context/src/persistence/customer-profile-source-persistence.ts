@@ -214,9 +214,10 @@ export interface CustomerProfileSourcePartiesReadServices {
  * Each page item is admitted by its own Party proof and Privacy decision, and Privacy reads back into this owner and
  * Party: about half a second per item. In sequence a 50-item page reached the 30 s inter-unit deadline and a 100-item
  * page could never answer. Items are independent; the page transaction holds one connection and each in-flight item
- * briefly uses one more for Privacy's read back, which stays inside the default pool of 10.
+ * briefly uses one more for Privacy's read back, so four in flight stay inside the `ownerRequest` pool of 8 and answer
+ * a 50-item page in about seven seconds.
  */
-const PAGE_ITEM_CONCURRENCY = 8;
+const PAGE_ITEM_CONCURRENCY = 4;
 
 const readPeers = Effect.all(
   { privacy: CommerceSourceProcessingEligibility, proof: CommerceSourceProfileOwnerProof },
