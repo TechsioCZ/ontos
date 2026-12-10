@@ -1,4 +1,4 @@
-import { defineOntosMcpContribution } from '@app/core-runtime';
+import { defineOntosMcpContribution, OntosMcpHidden } from '@app/core-runtime';
 
 export const storefrontRegistryMcpContribution = defineOntosMcpContribution({
   actions: {
@@ -30,6 +30,8 @@ export const storefrontRegistryMcpContribution = defineOntosMcpContribution({
     en: 'Storefront registry',
   },
   reads: {
+    // Introduced by main for search: an owner-to-owner, workload or staff list read, never a general agent tool.
+    'list-storefront-applications': OntosMcpHidden,
     // Introduced by main; an owner-to-owner or workload read, never a general agent tool.
     'current-storefront-application': {
       title: {

@@ -3,7 +3,7 @@
  * imports, evaluations and correction previews are system steps, reachable only through the generic tools
  * (`genericOnly`), so they do not crowd the connection's typed-tool budget. Rights are the same either way.
  */
-import { defineOntosMcpContribution } from '@app/core-runtime';
+import { defineOntosMcpContribution, OntosMcpHidden } from '@app/core-runtime';
 
 export const taxMcpContribution = defineOntosMcpContribution({
   actions: {
@@ -65,6 +65,7 @@ export const taxMcpContribution = defineOntosMcpContribution({
     en: 'Tax and VAT',
   },
   reads: {
+    // Introduced by main for search: an owner-to-owner, workload or staff list read, never a general agent tool.
     'applicable-tax-rule-set': {
       description: {
         cs: 'Platná sazba DPH pro daňovou klasifikaci (taxClassificationCode, např. cz.vat.standard nebo cz.vat.reduced) k danému okamžiku (taxRelevantTime).',
@@ -76,6 +77,7 @@ export const taxMcpContribution = defineOntosMcpContribution({
       genericOnly: true,
       title: { cs: 'Konečná daň objednávky', en: 'Final order tax' },
     },
+    'list-tax-rules': OntosMcpHidden,
     'seller-vat-regime-at-instant': {
       description: {
         cs: 'Režim DPH firmy k zadanému okamžiku (instant) a headRevision pro jeho změnu.',

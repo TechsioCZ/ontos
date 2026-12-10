@@ -3,6 +3,8 @@ import { defineOntosMcpContribution, OntosMcpHidden } from '@app/core-runtime/mo
 export const commerceCustomerContextMcpContribution = defineOntosMcpContribution({
   actions: {
     // Introduced by main; an owner-to-owner or workload Action, never a general agent tool.
+    'assign-consent-portal-roles': OntosMcpHidden,
+    // Introduced by main; an owner-to-owner or workload Action, never a general agent tool.
     'end-reconciliation-address-facts': OntosMcpHidden,
     // Introduced by main; an owner-to-owner or workload Action, never a general agent tool.
     'end-reconciliation-payment-term': OntosMcpHidden,
@@ -431,6 +433,10 @@ export const commerceCustomerContextMcpContribution = defineOntosMcpContribution
     en: 'Commerce customer context',
   },
   reads: {
+    // Introduced by main for search: an owner-to-owner, workload or staff list read, never a general agent tool.
+    'guest-discovery-slice-basis': OntosMcpHidden,
+    // Introduced by main for search: an owner-to-owner, workload or staff list read, never a general agent tool.
+    'guest-storefront-discovery-context': OntosMcpHidden,
     // Introduced by main; an owner-to-owner or workload read, never a general agent tool.
     'counterparty-invitation-assessment': OntosMcpHidden,
     // Introduced by main; an owner-to-owner or workload read, never a general agent tool.

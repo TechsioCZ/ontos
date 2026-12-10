@@ -73,6 +73,10 @@ export const commerceMarketCatalogMcpContribution = defineOntosMcpContribution({
     en: 'Commerce markets',
   },
   reads: {
+    // Introduced by main for search: an owner-to-owner, workload or staff list read, never a general agent tool.
+    'guest-projection-market-tuple': OntosMcpHidden,
+    // Introduced by main for search: an owner-to-owner, workload or staff list read, never a general agent tool.
+    'list-markets': OntosMcpHidden,
     // Owner-to-owner or enrolled source-workload integration read; never a general agent tool.
     'assortment-fixture-market-association': OntosMcpHidden,
     'current-market-catalog': {
